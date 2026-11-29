@@ -3319,6 +3319,9 @@ export default function AiChatPanel({
     // 浏览阶段只加载最近会话；仅当前业务阶段接收新的规划事件，不把上游事件写入历史计划。
     planningSessionKeyRef.current = ''
     if (!isApplicationPlanningPhase || loadingSessions || !businessPlanningSessionActive) return
+    // 技术修订已创建 PLAN 会话；入场前无节点的短暂需求视图不能额外创建 DESIGN 空会话。
+    if (planningSessionPhase === 'product' && planningThreadId &&
+        pendingTechnicalRevisionEntry?.threadId === planningThreadId) return
     const current = planningCurrentStateRef.current
     const canCreateForExecution =
       current?.transportState === 'running' ||
@@ -3357,6 +3360,7 @@ export default function AiChatPanel({
     existingPlanningSession?.id,
     planningSessionPhase,
     planningThreadId,
+    pendingTechnicalRevisionEntry?.threadId,
     restorePlanningArtifactsFromDisk,
     planningState?.transportState
   ])
