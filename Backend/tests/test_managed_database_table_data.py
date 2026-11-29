@@ -1,4 +1,4 @@
-"""内置表数据 AG-UI 适配及身份隔离测试，不读取实际数据库。"""
+"""内置表数据 JSON 适配及身份隔离测试，不读取实际数据库。"""
 
 import json
 import tempfile
@@ -8,8 +8,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from ag_ui.core import RunStartedEvent, RunFinishedEvent, CustomEvent, StateSnapshotEvent
-from ag_ui.encoder import EventEncoder
 
 from app.config import Settings
 from app.protocols.data_sources import DataSourceRequest, data_sources_capabilities
@@ -19,7 +17,7 @@ from tests.managed_database_http_fixture import saas_success
 
 
 class ManagedDatabaseTableDataTests(unittest.TestCase):
-    """使用当前配置、官方事件模型和模拟 HTTP 验证完整查询边界。"""
+    """使用当前配置和模拟 HTTP 验证完整查询边界。"""
 
     def setUp(self):
         """构造当前应用与真实形状响应，所有远端请求均由替身接管。"""
@@ -39,7 +37,7 @@ class ManagedDatabaseTableDataTests(unittest.TestCase):
                         {"name": "reason", "type": "text", "nullable": True, "primaryKey": False, "autoIncrement": False, "defaultValue": None, "description": "原因"}],
             "rows": [{"id": "18446744073709551615", "reason": None}], "pageNumber": 1, "pageSize": 20,
             "hasMore": False, "truncated": False, "columnFormats": {"id": "TEXT", "reason": "TEXT"}, "filteringSupported": False}
-        self.finish, self.same_snapshot, self.same_identity = True, True, True
+        self.invalid_response = None
         self.failure_code = None
         self.calls = []
         settings = Settings(model_base_url="http://model.invalid", model_api_key="test", model_name="test", managed_database_service_key="test-only-key")
@@ -50,23 +48,19 @@ class ManagedDatabaseTableDataTests(unittest.TestCase):
         self.listing = self.enterContext(patch("app.services.managed_database_table_data.read_managed_tables", return_value={"tables": [{"name": self.table}]}))
 
     def reply(self, request):
-        """用官方编码器模拟 SaaS 事件，检查凭据只在后端请求头中。"""
+        """模拟 SaaS JSON 响应，检查凭据只在后端请求头中。"""
 
         self.calls.append(request)
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.headers["Authorization"], "Bearer test-only-key")
+        self.assertEqual(request.headers["Accept"], "application/json")
         body = json.loads(request.content)
         self.assertEqual(body["forwardedProps"]["query"]["filter"]["conditions"], [])
-        thread, run = body["threadId"], body["runId"]
-        value = {"status": "FAILED", "code": self.failure_code} if self.failure_code else self.page
-        state = value if self.same_snapshot else {"status": "SUCCEEDED"}
-        events = [RunStartedEvent(thread_id=thread if self.same_identity else "foreign", run_id=run),
-                  CustomEvent(name="TABLE_DATA_ERROR" if self.failure_code else "TABLE_DATA_RESULT", value=value),
-                  StateSnapshotEvent(snapshot={"tableData": state})]
-        if self.finish:
-            events.append(RunFinishedEvent(thread_id=thread, run_id=run, result=value))
-        text = "".join(EventEncoder().encode(event) for event in events)
-        return httpx.Response(200, text=text, headers={"Content-Type": "text/event-stream"})
+        if self.invalid_response is not None:
+            return httpx.Response(200, content=self.invalid_response)
+        if self.failure_code:
+            return httpx.Response(409, json={"returnCode": self.failure_code, "errorMsg": "fixture-only", "body": None})
+        return saas_success(200, self.page)
 
     def read(self):
         """读取当前工作区应用的一页，测试不允许客户端指定 datasourceKey。"""
@@ -82,15 +76,13 @@ class ManagedDatabaseTableDataTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertNotIn("test-only-key", json.dumps(result))
 
-    def test_rejects_incomplete_or_inconsistent_event_streams(self):
-        """缺结束、串运行身份及终态不一致均不能发布已有数据。"""
+    def test_rejects_incomplete_or_invalid_json(self):
+        """响应截断、缺少 Bee 包装或业务失败码均不能发布数据。"""
 
-        for attr in ["finish", "same_snapshot", "same_identity"]:
-            with self.subTest(attr=attr):
-                setattr(self, attr, False)
-                with self.assertRaises(ValueError):
-                    self.read()
-                setattr(self, attr, True)
+        for response in [b'{"returnCode":', b'{"rows":[]}', b'{"returnCode":"FAILED","errorMsg":"bad","body":null}']:
+            self.invalid_response = response
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                self.read()
 
     def test_rejects_foreign_table_or_app_and_invalid_rows(self):
         """SaaS 响应应用、表、分页和字段形状必须与本次请求精确对应。"""

@@ -48,7 +48,7 @@ def _available_table(workspace: str, source_id: str, table: str):
 
 
 def read_table_page(workspace: str, source_id: str, table: str, page_number: int, page_size: int) -> dict[str, Any]:
-    """读取当前表一页数据，完整生命周期及资源身份均通过后才返回。"""
+    """读取当前表一页数据，核对返回的资源身份、分页及字段后再投影给界面。"""
 
     if page_number < 1 or not 1 <= page_size <= 100 or (page_number - 1) * page_size > 100000:
         raise ValueError("分页参数无效或超出支持的分页范围。")

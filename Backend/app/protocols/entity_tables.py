@@ -23,7 +23,9 @@ def entity_tables_capabilities() -> dict[str, Any]:
     """发布实体 DDL 审阅、保存和受控建表动作合同。"""
 
     return {"name": "entity-tables", "endpoint": "/entity-tables/run", "transport": "ag-ui-sse",
-            "actions": ["preview_ddl", "revise_ddl", "confirm_ddl", "prepare", "execute", "rebuild", "refresh"],
+            "actions": ["read_ddl", "generate_ddl", "generate_ddl_from_current", "import_ddl_from_database",
+                        "revise_ddl", "confirm_ddl",
+                        "prepare", "execute", "rebuild", "refresh", "preview_upgrade", "execute_upgrade"],
             "customEventName": "entity-tables",
             "stateSnapshotKey": "entityTables", "workflowIndependent": True}
 
@@ -41,13 +43,19 @@ def build_entity_tables_stream(*, payload: dict[str, Any], accept: str | None = 
         request = EntityTableRequest.model_validate(arguments if arguments is not None else {})
         result = await asyncio.to_thread(run_entity_table_action, request)
         return AgUiActionResult(data=result, message={
-            "preview_ddl": "已加载当前实体建表 DDL。",
-            "revise_ddl": "已按修改意见重新生成建表 DDL，请审阅并确认保存。",
-            "confirm_ddl": "已确认并保存建表 DDL。",
-            "prepare": "已加载正式建表 DDL，请确认后执行。",
+            "read_ddl": "已读取实体当前 DDL 和可用的已保存版本。",
+            "generate_ddl": "已生成当前实体的 DDL 草稿，请审阅并确认保存。",
+            "generate_ddl_from_current": "已基于当前建表语句生成草稿，请审阅并确认保存。",
+            "import_ddl_from_database": "已从模拟数据库导入建表语句，请审阅并确认保存。",
+            "revise_ddl": "已按修改意见重新生成 DDL 草稿，请审阅并确认保存。",
+            "confirm_ddl": "已确认并保存本版目标建表语句。",
+            "prepare": ("已读取目标表名，当前版本 DDL 待确认。" if result.get("preview", {}).get("ddlIssue")
+                        else "已加载正式建表 DDL，请确认后执行。"),
             "execute": "SaaS 已受理，请刷新查看执行结果。",
             "rebuild": "SaaS 已受理重建请求，请等待原操作完成；期间请勿启动应用。",
-            "refresh": "已读取原操作及当前实体结构检查结果。",
+            "refresh": "已读取当前数据表状态和最近操作。",
+            "preview_upgrade": "已生成 ALTER 语句，请审阅并确认。",
+            "execute_upgrade": "数据库服务已受理保留数据升级，请刷新查看执行结果。",
         }[request.action])
 
     return build_ag_ui_action_stream(
@@ -56,5 +64,5 @@ def build_entity_tables_stream(*, payload: dict[str, Any], accept: str | None = 
         error_message_prefix="实体建表操作失败", accept=accept,
         error_data=_entity_table_error_data,
         # DDL 生成和修订只更新内存草稿，确认及原模拟数据表动作沿用工作区登记。
-        register_workspace_run=action in ("confirm_ddl", "prepare", "execute", "rebuild", "refresh"),
+        register_workspace_run=action in ("confirm_ddl", "prepare", "execute", "rebuild", "refresh", "execute_upgrade"),
     )

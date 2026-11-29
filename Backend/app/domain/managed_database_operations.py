@@ -19,7 +19,7 @@ class DatabaseTableOperation(BaseModel):
 
     model_config = ConfigDict(strict=True, extra="ignore")
     operationId: str = Field(pattern=r"^[1-9][0-9]*$")
-    mode: Literal["CREATE", "CREATE_BATCH", "REBUILD", "DROP", "RELEASE"]
+    mode: Literal["CREATE", "CREATE_BATCH", "REBUILD", "UPGRADE", "ALTER", "DROP", "RELEASE"]
     tableName: str = Field(default="", max_length=64)
     tableNames: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(max_length=200)
     status: Literal["RUNNING", "SUCCEEDED", "FAILED", "UNKNOWN"]

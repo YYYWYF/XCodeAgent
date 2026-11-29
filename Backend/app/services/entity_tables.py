@@ -10,21 +10,25 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.domain.entity_tables import EntityTableRequest, OperationReceipt, TableReadiness
+from app.domain.entity_tables import ActualTableDdl, EntityTableRequest, OperationReceipt, TableDifference, TableReadiness
+from app.agents.entity_ddl import generate_entity_alter
 from app.domain.managed_database_operations import parse_database_operations
 from app.domain.managed_database import ManagedDatabaseRegistration
 from app.services.application_config.repository import ApplicationConfigRepository
-from app.services.entity_ddl import require_confirmed_entity_ddl, run_entity_ddl_action
+from app.services.authorization_table_projection import sql_tokens
+from app.services.entity_ddl import EntityDdlRequiredError, require_confirmed_entity_ddl, run_entity_ddl_action
+from app.services.entity_ddl_validation import format_actual_entity_ddl
 from app.services.entity_table_binding import bind_plan_entity_tables
+from app.services.entity_definitions import entity_database_table_name
 from app.services.managed_database_client import ManagedDatabaseClient
+from app.services.managed_database_metadata import ManagedMetadataResourceBusyError, read_managed_columns, read_managed_tables
 from app.services.backend_process_registry import backend_launch_lock
 from app.services.project_launcher import inspect_project_preview
 from app.workspace.endpoint_design_documents import technical_plan_path
-from app.workspace.entity_ddl_documents import require_ddl_plan_version
 
 
-def prepare_entity_table(request: EntityTableRequest) -> dict[str, Any]:
-    """读取当前正式 DDL 和注册绑定，签发应用于本次建表确认的指纹。"""
+def prepare_entity_table(request: EntityTableRequest, *, allow_pending_ddl: bool = False) -> dict[str, Any]:
+    """导入时读取实际表身份，执行时还需要已确认的 DDL 和指纹。"""
 
     application = ApplicationConfigRepository(request.workspace_root).load()
     datasource = application.get("datasource") or {}
@@ -38,8 +42,7 @@ def prepare_entity_table(request: EntityTableRequest) -> dict[str, Any]:
     if not plan_path.is_relative_to(workspace):
         raise ValueError("技术规划路径超出当前工作区。")
     try:
-        plan_bytes = plan_path.read_bytes()
-        plan = json.loads(plan_bytes.decode("utf-8"))
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise ValueError("请先完成并确认技术规划，再使用实体建表 DDL。") from None
     if not isinstance(plan, dict) or plan.get("artifact_type") != "technical-plan" or plan.get("confirmation_status") != "confirmed":
@@ -52,27 +55,156 @@ def prepare_entity_table(request: EntityTableRequest) -> dict[str, Any]:
     if len(matches) != 1:
         raise ValueError("当前技术规划中不存在唯一的目标实体。")
     entity = matches[0]
-    plan_digest = hashlib.sha256(plan_bytes).hexdigest()
-    ddl = require_confirmed_entity_ddl(workspace, entity, plan_digest)
-    require_ddl_plan_version(plan_path, plan_digest)
-    # 把应用绑定与完整当前规划纳入确认指纹，上游变更后旧确认不能执行。
+    identity = {
+        "entityId": request.entity_id, "entityName": entity.get("name") or request.entity_id,
+        "datasourceKey": binding.datasource_key, "datasourceId": binding.datasource_id,
+        "tableName": entity_database_table_name(entity),
+    }
+    if request.action == "import_ddl_from_database":
+        return identity
+    try:
+        ddl = require_confirmed_entity_ddl(workspace, entity)
+    except EntityDdlRequiredError as exc:
+        if not allow_pending_ddl:
+            raise
+        return {**identity, "ddlIssue": str(exc)}
+    # 把应用绑定和正式实体 DDL 纳入指纹，变更后须重新预览并确认。
     fingerprint = json.dumps({"ddl": ddl.model_dump(), "binding": binding.model_dump()},
                              ensure_ascii=False, sort_keys=True).encode()
     return {
-        "entityId": request.entity_id, "entityName": entity.get("name") or request.entity_id,
-        "datasourceKey": binding.datasource_key, "datasourceId": binding.datasource_id,
-        "tableName": ddl.table_name, "sql": ddl.sql,
+        **identity, "sql": ddl.sql,
         "previewHash": hashlib.sha256(fingerprint).hexdigest(),
     }
+
+
+def _read_actual_create_sql(remote: ManagedDatabaseClient, preview: dict[str, Any]) -> str:
+    """核对实际表身份，统一展示、导入和升级所用的建表语句格式。"""
+
+    try:
+        ddl = ActualTableDdl.model_validate(remote.get_table_ddl(preview["datasourceKey"], preview["tableName"]))
+    except ValueError:
+        raise ValueError("无法读取模拟数据库建表语句，请确认数据表已创建且数据库服务可用。") from None
+    sql = ddl.sql.rstrip()
+    if ddl.datasourceKey != preview["datasourceKey"] or ddl.tableName != preview["tableName"] or not sql:
+        raise ValueError("模拟数据库返回的建表语句与当前数据表不匹配。")
+    return format_actual_entity_ddl(sql if sql.endswith(";") else f"{sql};", ddl.tableName)
+
+
+def _include_actual_create_sql(result: dict[str, Any], remote: ManagedDatabaseClient, preview: dict[str, Any]) -> None:
+    """建表语句读取失败时仍返回字段和差异所需的表状态。"""
+
+    try:
+        result["actualCreateSql"] = _read_actual_create_sql(remote, preview)
+    except ValueError as error:
+        result["actualCreateSqlWarning"] = str(error)
+
+
+def _check_column_removals(
+    remote: ManagedDatabaseClient, preview: dict[str, Any], columns: list[str],
+) -> list[TableDifference]:
+    """核对勾选字段仍是实际表的多余字段，并返回需要同步的其他差异。"""
+    readiness = TableReadiness.model_validate(remote.check_tables(preview["datasourceKey"], [preview["sql"]]))
+    name = preview["tableName"]
+    table = next((item for item in readiness.tables if item.tableName == name), None)
+    if (readiness.datasourceId != preview["datasourceId"] or readiness.operationStatus in {"RUNNING", "UNKNOWN"}
+            or table is None or table.status != "STRUCTURE_MISMATCH"):
+        raise ValueError("无法核对当前数据表的多余字段，请刷新结果。")
+    extra, changes = set(), []
+    for item in table.differences:
+        if item.category == "COLUMN" and item.expected == "不存在" and item.actual == "存在":
+            extra.add(item.target)
+        else:
+            changes.append(item)
+    if not set(columns) <= extra:
+        raise ValueError("所选字段已变化，请刷新结果并重新选择。")
+    return changes
+
+
+def _column_removal_clauses(columns: list[str]) -> str:
+    """按用户勾选顺序生成可追加到同一条 ALTER 的删列子句。"""
+    return ",\n".join(f"  DROP COLUMN `{column}`" for column in columns)
+
+
+def _structure_alter_body(sql: str, table_name: str, changes: list[TableDifference]) -> str:
+    """检查与删列合并的 ALTER 指向同一张表、覆盖缺列，并取出不含末尾分号的 SQL。"""
+    tokens = sql_tokens(sql)
+    words = [word for word, _, _ in tokens]
+    keywords = [word.upper() for word in words]
+    if (len(words) < 6 or keywords[:2] != ["ALTER", "TABLE"] or words[2].strip("`") != table_name
+            or keywords[3] not in {"ADD", "MODIFY"} or "DROP" in keywords or ";" in keywords[:-1]):
+        raise ValueError("表结构变更语句无法与所选删列合并，请重新生成。")
+    missing = {item.target.casefold() for item in changes
+               if item.category == "COLUMN" and item.expected == "存在" and item.actual == "缺失"}
+    added = {column.strip("`").casefold() for verb, kind, column in zip(keywords[3:], keywords[4:], words[5:])
+             if verb == "ADD" and kind == "COLUMN"}
+    if missing - added:
+        raise ValueError("变更语句未包含缺少的字段 " + "、".join(sorted(missing - added)) + "，请重新生成。")
+    end = tokens[-1][1] if words[-1] == ";" else tokens[-1][2]
+    body = sql[:end].rstrip()
+    if body.endswith(",") or sql[tokens[-1][2]:].strip():
+        raise ValueError("表结构变更语句无法与所选删列合并，请重新生成。")
+    return body
+
+
+def _preview_column_removals(
+    remote: ManagedDatabaseClient, preview: dict[str, Any], columns: list[str],
+) -> dict[str, Any]:
+    """有待同步结构时先生成普通变更，再追加用户明确选择的删列。"""
+    changes = _check_column_removals(remote, preview, columns)
+    name = preview["tableName"]
+    clauses = _column_removal_clauses(columns)
+    result: dict[str, Any] = {}
+    if changes:
+        current_sql = _read_actual_create_sql(remote, preview)
+        structure_sql = generate_entity_alter(name, current_sql, preview["sql"])
+        sql = f"{_structure_alter_body(structure_sql, name, changes)},\n{clauses};"
+        result["actualCreateSql"] = current_sql
+    else:
+        sql = f"ALTER TABLE `{name}`\n{clauses};"
+    if len(sql) > 65536:
+        raise ValueError("本次变更语句过长，请减少所选字段数量。")
+    return {**result, "upgradePreview": {"sql": sql, "removeColumns": columns}}
+
+
+def _verify_column_removal_upgrade(
+    remote: ManagedDatabaseClient, preview: dict[str, Any], columns: list[str], sql: str,
+) -> None:
+    """执行前核对所选字段及完整删列后缀，保留已审阅的普通变更原文。"""
+    changes = _check_column_removals(remote, preview, columns)
+    name = preview["tableName"]
+    clauses = _column_removal_clauses(columns)
+    if not changes and sql == f"ALTER TABLE `{name}`\n{clauses};":
+        return
+    suffix = f",\n{clauses};"
+    if changes and sql.endswith(suffix):
+        structure = sql.removesuffix(suffix)
+        if structure == _structure_alter_body(structure, name, changes):
+            return
+    raise ValueError("待执行语句与当前差异或所选字段不一致，请重新预览。")
 
 
 def run_entity_table_action(request: EntityTableRequest, *, client: ManagedDatabaseClient | None = None) -> dict[str, Any]:
     """执行一次明确动作；查询只读，不自动重试、轮询或创建远端资源。"""
 
     # DDL 审阅和保存是本地动作，不进入模拟数据库配置校验或执行。
-    if request.action in {"preview_ddl", "revise_ddl", "confirm_ddl"}:
+    if request.action in {"read_ddl", "generate_ddl", "generate_ddl_from_current", "revise_ddl", "confirm_ddl"}:
         return {"action": request.action, "ddlPreview": run_entity_ddl_action(request)}
-    preview = prepare_entity_table(request)
+    if request.action == "import_ddl_from_database":
+        preview = prepare_entity_table(request)
+        remote = client or ManagedDatabaseClient(Settings.from_env())
+        table_name = preview["tableName"]
+        sql = _read_actual_create_sql(remote, preview)
+        column_names = ()
+        try:
+            metadata = read_managed_columns(request.workspace_root, "application-database", table_name, client=remote)
+            if metadata["managedDatasourceKey"] == preview["datasourceKey"]:
+                column_names = tuple(column["name"] for column in metadata["columns"])
+        except (ValueError, ManagedMetadataResourceBusyError):
+            # 列名只供原有差异展示，元数据读取失败时仍可导入 SQL。
+            pass
+        ddl = run_entity_ddl_action(request, imported_ddl=(table_name, sql, column_names))
+        return {"action": request.action, "ddlPreview": ddl}
+    preview = prepare_entity_table(request, allow_pending_ddl=request.action in {"prepare", "refresh"})
     result: dict[str, Any] = {"action": request.action, "preview": preview}
     if request.action == "prepare":
         return result
@@ -82,16 +214,32 @@ def run_entity_table_action(request: EntityTableRequest, *, client: ManagedDatab
         raise ValueError("重建将清空该表全部数据，请明确确认允许丢弃数据后再提交。")
     remote = client or ManagedDatabaseClient(Settings.from_env())
     datasource_key = preview["datasourceKey"]
-    if request.action in {"execute", "rebuild"}:
+    if request.action == "preview_upgrade":
+        if request.remove_columns:
+            return {**result, **_preview_column_removals(remote, preview, request.remove_columns)}
+        current_sql = _read_actual_create_sql(remote, preview)
+        sql = generate_entity_alter(preview["tableName"], current_sql, preview["sql"])
+        if any(word.upper() == "DROP" for word, _, _ in sql_tokens(sql)):
+            raise ValueError("普通结构更新不包含删列操作，请选择要移除的多余字段。")
+        return {**result, "actualCreateSql": current_sql, "upgradePreview": {"sql": sql}}
+    if request.action in {"execute", "rebuild", "execute_upgrade"}:
         if request.action == "rebuild":
             # 与受控预览启动共用锁，检查已停止后再受理；不代替 SaaS 的应用占用。
-            with backend_launch_lock(Path(request.workspace_root).expanduser().resolve()):
+            workspace = Path(request.workspace_root).expanduser()
+            with backend_launch_lock(workspace.resolve()):
                 if inspect_project_preview(request.workspace_root)["running"]:
                     raise ValueError("当前应用预览仍在运行，请先停止预览服务，再确认重建表。")
                 # 等待启动锁期间设计可能变化，删除数据前再次核对用户确认的版本。
                 if prepare_entity_table(request)["previewHash"] != request.preview_hash:
                     raise ValueError("等待期间实体设计已变化，请重新加载 SQL 后确认重建。")
                 raw_receipt = remote.submit_table(datasource_key, mode="REBUILD", sql=preview["sql"], allow_data_loss=True)
+        elif request.action == "execute_upgrade":
+            sql = request.upgrade_sql or ""
+            if request.remove_columns:
+                _verify_column_removal_upgrade(remote, preview, request.remove_columns, sql)
+                raw_receipt = remote.submit_table_alter(datasource_key, preview["tableName"], sql, allow_column_removal=True)
+            else:
+                raw_receipt = remote.submit_table_alter(datasource_key, preview["tableName"], sql)
         else:
             raw_receipt = remote.submit_table(datasource_key, mode="CREATE", sql=preview["sql"])
         try:
@@ -104,6 +252,20 @@ def run_entity_table_action(request: EntityTableRequest, *, client: ManagedDatab
     history = parse_database_operations(operations)
     selected = next((item for item in history if item.targets_table(preview["tableName"])), None)
     result["operation"] = selected.model_dump() if selected else None
+    operation_pending = selected is not None and selected.status in {"RUNNING", "UNKNOWN"}
+    if "ddlIssue" in preview:
+        # 新版 DDL 待确认时独立查询已建表目录，不借旧 SQL 判断新版结构。
+        if not operation_pending:
+            listing = read_managed_tables(request.workspace_root, "application-database", client=remote)
+            if listing["managedDatasourceKey"] != datasource_key:
+                raise ValueError("查询期间内置数据库绑定已变化，请刷新结果。")
+            exists = any(item["name"] == preview["tableName"] for item in listing["tables"])
+            result["tablePresence"] = "PRESENT" if exists else "NOT_LISTED"
+            if exists:
+                _include_actual_create_sql(result, remote, preview)
+        if prepare_entity_table(request, allow_pending_ddl=True) != preview:
+            raise ValueError("读取期间实体设计或应用绑定已变化，请重新加载后检查。")
+        return result
     raw_readiness = remote.check_tables(datasource_key, [preview["sql"]])
     try:
         readiness = TableReadiness.model_validate(raw_readiness)
@@ -115,6 +277,10 @@ def run_entity_table_action(request: EntityTableRequest, *, client: ManagedDatab
         raise ValueError("SaaS 检查结果包含非目标表。")
     if readiness.ready and (len(readiness.tables) != 1 or readiness.tables[0].status != "SYNCED"):
         raise ValueError("SaaS 检查结果未完整确认当前实体表。")
+    if not operation_pending and readiness.operationStatus not in {"RUNNING", "UNKNOWN"} and any(
+        item.status in {"SYNCED", "STRUCTURE_MISMATCH"} for item in readiness.tables
+    ):
+        _include_actual_create_sql(result, remote, preview)
     if prepare_entity_table(request)["previewHash"] != preview["previewHash"]:
         raise ValueError("结构检查期间实体设计或应用绑定已变化，请重新加载后检查。")
     result["readiness"] = readiness.model_dump()

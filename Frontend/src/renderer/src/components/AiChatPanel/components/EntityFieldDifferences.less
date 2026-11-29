@@ -1,0 +1,100 @@
+.@{class-prefix}-entity-field-differences {
+  min-width: 0;
+  padding: 14px 16px;
+  color: var(--wb-text);
+  background: var(--wb-canvas);
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+
+  .@{class-prefix}-entity-field-differences-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .@{class-prefix}-entity-field-differences-summary {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 210px;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .@{class-prefix}-entity-field-differences-icon {
+    display: grid;
+    width: 26px;
+    height: 26px;
+    flex: 0 0 26px;
+    place-items: center;
+    color: var(--wb-warning);
+    background: var(--wb-code-modify);
+    border-radius: 50%;
+  }
+
+  .@{class-prefix}-entity-field-differences-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  .@{class-prefix}-entity-field-differences-description {
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .@{class-prefix}-entity-field-differences-toggle {
+    padding: 3px 6px; color: var(--wb-text-secondary); background: transparent; border: 0; border-radius: 4px; cursor: pointer;
+    &:hover { color: var(--wb-accent); background: var(--wb-surface-hover); }
+    &:focus-visible { outline: 2px solid var(--wb-accent-border); outline-offset: 2px; }
+  }
+  .@{class-prefix}-entity-field-difference-note { color: var(--wb-text-secondary); font-size: 12px; }
+
+  .@{class-prefix}-entity-field-differences-count {
+    padding: 1px 7px;
+    color: var(--wb-warning);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    background: var(--wb-code-modify);
+    border-radius: 5px;
+  }
+
+  .@{class-prefix}-entity-field-difference-groups { display: grid; gap: 10px; margin-top: 12px; &:empty { display: none; } }
+  .@{class-prefix}-entity-field-difference-group {
+    padding: 10px 12px; background: var(--wb-canvas); border: 1px solid var(--wb-border); border-radius: 6px;
+  }
+  .@{class-prefix}-entity-field-difference-group-label {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+    span { padding: 1px 7px; border-radius: 5px; }
+  }
+  [data-kind='missing'] .@{class-prefix}-entity-field-difference-group-label { color: var(--wb-danger); span { background: var(--wb-code-delete); } }
+  [data-kind='extra'] .@{class-prefix}-entity-field-difference-group-label { color: var(--wb-code-add-text); span { background: var(--wb-code-add); } }
+  .@{class-prefix}-entity-field-difference-names {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px;
+    background: var(--wb-surface-subtle); border: 1px solid var(--wb-border); border-radius: 6px;
+    code { padding: 2px 6px; color: var(--wb-text); background: var(--wb-canvas); border-radius: 4px; overflow-wrap: anywhere; }
+  }
+  .@{class-prefix}-entity-field-difference-types {
+    margin-top: 10px; padding: 10px 12px; border: 1px solid var(--wb-border); border-radius: 6px;
+  }
+  .@{class-prefix}-entity-field-difference-types-title {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--wb-warning);
+    span { padding: 1px 7px; background: var(--wb-code-modify); border-radius: 5px; }
+  }
+  .@{class-prefix}-entity-field-difference-table-wrap {
+    overflow-x: auto; border: 1px solid var(--wb-border); border-radius: 6px;
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--wb-border); }
+    th { color: var(--wb-text-secondary); background: var(--wb-surface-subtle); white-space: nowrap; }
+    tr:last-child td { border-bottom: 0; }
+    code { color: var(--wb-text); overflow-wrap: anywhere; }
+    td:nth-child(3) code { color: var(--wb-warning); }
+  }
+
+  @media (max-width: 720px) { padding: 12px; }
+}

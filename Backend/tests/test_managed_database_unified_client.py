@@ -6,8 +6,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 import httpx
-from ag_ui.core import CustomEvent, RunErrorEvent, RunFinishedEvent, RunStartedEvent, StateSnapshotEvent
-from ag_ui.encoder import EventEncoder
 
 from app.config import Settings
 from app.services.builtin_authorization_seed_client import SeedRemoteError
@@ -31,26 +29,6 @@ def bee(body, error_message=""):
     """构造普通 Bee 成功包装，默认使用当前空字符串形式。"""
 
     return {"returnCode": "SUC0000", "errorMsg": error_message, "body": body}
-
-
-def table_data_events(request, result):
-    """使用请求原身份构建完整且一致的 AG-UI 生命周期。"""
-
-    body = json.loads(request.content)
-    ids = {"thread_id": body["threadId"], "run_id": body["runId"]}
-    return [
-        RunStartedEvent(**ids),
-        CustomEvent(name="TABLE_DATA_RESULT", value=result),
-        StateSnapshotEvent(snapshot={"tableData": result}),
-        RunFinishedEvent(**ids, result=result),
-    ]
-
-
-def event_response(events):
-    """以标准 AG-UI 编码器构造一次 SSE 响应。"""
-
-    return httpx.Response(200, text="".join(EventEncoder().encode(event) for event in events),
-                          headers={"Content-Type": "text/event-stream"})
 
 
 class ManagedDatabaseUnifiedClientTests(unittest.TestCase):
@@ -113,7 +91,9 @@ class ManagedDatabaseUnifiedClientTests(unittest.TestCase):
             (lambda: self.client.get_seed_by_key(KEY, IDEMPOTENCY_KEY), "GET",
              read_suffix + "/data-operations/by-key/" + IDEMPOTENCY_KEY, b"", detail, detail),
             (lambda: self.client.query_table_data(KEY, "a/表", query), "POST",
-             read_suffix + "/tables/a%2F%E8%A1%A8/data/run", None, {"rows": []}, {"rows": []}),
+             read_suffix + "/tables/a%2F%E8%A1%A8/data/run",
+             json.dumps({"forwardedProps": {"action": "QUERY", "query": query}}, separators=(",", ":")).encode(),
+             {"rows": []}, {"rows": []}),
         ]
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         with patch("app.services.managed_database_client.httpx.Client", wraps=httpx.Client) as factory, \
@@ -121,10 +101,7 @@ class ManagedDatabaseUnifiedClientTests(unittest.TestCase):
              patch("app.services.user_context.current_user", return_value=("a/b", "张 三")) as actor:
             for call, method, path, request_bytes, body, expected in cases:
                 with self.subTest(method=method, path=path, request=request_bytes):
-                    if request_bytes is None:
-                        self.reply = lambda request: event_response(table_data_events(request, body))
-                    else:
-                        self.reply_json(200, bee(body))
+                    self.reply_json(200, bee(body))
                     before = len(self.calls)
                     result = call()
                     self.assertEqual(result.model_dump() if hasattr(result, "model_dump") else result, expected)
@@ -133,8 +110,8 @@ class ManagedDatabaseUnifiedClientTests(unittest.TestCase):
                     self.assertEqual(request.method, method)
                     self.assertEqual(str(request.url), "https://managed.invalid/gateway" + PREFIX + path)
                     self.assertEqual(request.headers["Authorization"], "Bearer test-client-key")
-                    self.assertEqual(request.headers["Accept"], "text/event-stream" if request_bytes is None else "application/json")
-                    default_tls = "/data-operations/" in path or request_bytes is None
+                    self.assertEqual(request.headers["Accept"], "application/json")
+                    default_tls = "/data-operations/" in path or path.endswith("/data/run")
                     if default_tls:
                         self.assertNotIn("X-Managed-User-Id", request.headers)
                         self.assertNotIn("X-Managed-User-Name", request.headers)
@@ -152,12 +129,7 @@ class ManagedDatabaseUnifiedClientTests(unittest.TestCase):
                         self.assertNotIn("verify", options)
                     else:
                         self.assertIs(options["verify"], tls)
-                    if request_bytes is None:
-                        payload = json.loads(request.content)
-                        self.assertNotEqual(payload["runId"], payload["threadId"])
-                        self.assertEqual(payload["forwardedProps"], {"action": "QUERY", "query": query})
-                    else:
-                        self.assertEqual(request.content, request_bytes)
+                    self.assertEqual(request.content, request_bytes)
             self.assertEqual(factory.call_count, len(cases))
             self.assertEqual(actor.call_count, 11)
             self.assertEqual(internal_tls.call_count, 11)
@@ -296,28 +268,19 @@ class ManagedDatabaseUnifiedClientTests(unittest.TestCase):
             self.assertEqual(error.exception.category, "seed_http_404")
         self.assertEqual([request.method for request in self.calls], ["POST", "POST"] + ["GET"] * 4)
 
-    def test_sse_errors_terminal_and_size_limits(self):
-        """RUN_ERROR、重复终态和两个大小上限均拒绝已有候选数据。"""
+    def test_table_data_json_errors_and_size_limit(self):
+        """只接受 HTTP 200 的有效 Bee JSON，保留脱敏和响应上限。"""
 
-        for scenario, expected in (("run-error", "未正常结束"), ("finished-twice", "结束后仍返回"),
-                                   ("event-limit", "响应过大"), ("bytes-limit", "响应过大")):
-            with self.subTest(scenario=scenario):
-                def reply(request):
-                    """在有效开始之后构造单个协议违规场景。"""
-
-                    events = table_data_events(request, {})
-                    if scenario == "run-error":
-                        events[1] = RunErrorEvent(message="private-event")
-                    elif scenario == "finished-twice":
-                        events.append(events[-1])
-                    elif scenario == "event-limit":
-                        events[1:1] = [CustomEvent(name="extra", value={})] * 125
-                    else:
-                        events[1] = CustomEvent(name="extra", value="x" * (12 * 1024 * 1024))
-                    return event_response(events)
-
-                self.reply = reply
+        cases = [
+            (400, {"returnCode": "TABLE_DATA_TOO_LARGE", "errorMsg": "private-error", "body": None}, "本页数据过大"),
+            (500, {"returnCode": "TABLE_DATA_QUERY_FAILED", "errorMsg": "private-error", "body": None}, "读取失败"),
+            (200, {"body": {"rows": []}}, "响应无效"),
+            (200, bee({"rows": ["x" * (12 * 1024 * 1024)]}), "响应过大"),
+        ]
+        for status, payload, expected in cases:
+            with self.subTest(status=status, expected=expected):
+                self.reply_json(status, payload)
                 with self.assertRaisesRegex(ValueError, expected) as caught:
                     self.client.query_table_data(KEY, "orders", {})
-                self.assertNotIn("private-event", str(caught.exception))
+                self.assertNotIn("private-error", str(caught.exception))
         self.assertEqual(len(self.calls), 4)

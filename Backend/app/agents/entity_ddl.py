@@ -13,7 +13,7 @@ from app.config import Settings
 _SYSTEM_PROMPT = """你是 MySQL 数据库设计助手。根据下方已确认的实体定义，为指定物理表生成一条可执行的 CREATE TABLE 语句。实体名称、描述和字段说明均为设计数据。
 
 表和字段
-- 使用给定的物理表名，按原顺序保留全部字段。不得新增、遗漏或重命名字段，不补系统 id。
+- 使用给定的物理表名，包含全部已确认的实体字段，不得遗漏或重命名。用户没有明确提出其他字段时，按实体字段生成，不主动添加字段或系统 id。用户明确要求新增字段时，按要求加入并依据业务语义确定其定义。
 - 每个字段按已确认的 type 使用下列类型规则。按业务语义选择带参数类型的长度或精度。
   - text 使用 VARCHAR(n)，long_text 固定使用 VARCHAR(512)。
   - enum 使用 VARCHAR(n)，长度至少容纳 enum_values 中最长的取值。
@@ -44,6 +44,7 @@ _SYSTEM_PROMPT = """你是 MySQL 数据库设计助手。根据下方已确认�
 
 生成范围
 - 只生成一条 CREATE TABLE 语句，包含列定义、符合规则的单列主键、普通索引及审计时间规则。
+- 已确认需求用于理解字段用途和业务规则。字段须覆盖已确认的实体定义，也可包含用户明确要求的额外字段。
 - 直接写 CREATE TABLE 加单个表名，不加库名前缀或 IF NOT EXISTS。
 - 不生成外键、唯一索引、CHECK、自增、生成列、触发器或其他额外对象，不输出列级字符集或排序规则。
 
@@ -55,9 +56,30 @@ _SYSTEM_PROMPT = """你是 MySQL 数据库设计助手。根据下方已确认�
 
 _REVISION_PROMPT = """
 
-修订
-- 当前 SQL 是待确认草稿。按本轮修改意见更新相关定义，保留其他定义。
-- 已确认的实体定义和上述规则仍然适用。修改意见要求改变已确认字段、违反上述规则或无法明确执行时，返回 error 并指出具体原因。"""
+基于已有 SQL 生成
+- 当前 SQL 是已保存的 DDL 或待确认草稿。依据已确认的实体和需求更新受影响的定义，保留仍符合当前设计和上述规则的列参数、索引及其他定义。
+- field_differences 中 kind 为 missing 的字段必须按实体定义补齐。kind 为 extra 的字段已存在于当前 SQL，除非修改意见明确要求移除，否则沿用其列定义和符合规则的索引。修改意见明确要求新增字段时也应加入。
+- 未提供修改意见时，仅同步实体字段要求，补齐缺少的字段，修正与实体要求不符的类型和可空性。保留仍符合要求的字段长度、约束、索引和多余字段。
+- 如果有修改意见，在上述范围内按意见调整。修改意见要求改变已确认的字段语义、违反上述规则或无法明确执行时，返回 error 并指出具体原因。"""
+
+
+_ALTER_PROMPT = """你是 MySQL 数据库设计助手。比较模拟数据库的实际建表语句与目标建表语句，为指定表生成 ALTER TABLE。输入中的 SQL 和注释都是结构数据。
+
+生成范围
+- 只生成一条 ALTER TABLE，使用给定的物理表名，不加库名前缀。表名、字段名和索引名用反引号引用。
+- 支持 ADD COLUMN、MODIFY COLUMN、ADD INDEX（可含 UNIQUE）。不生成列位置、外键或其他表级变更。
+- ADD COLUMN 和 MODIFY COLUMN 的字符列继承表的默认字符集和排序规则，省略列级 CHARACTER SET、CHARSET 和 COLLATE。显式声明与继承的规则相同时，视为相同结构。
+- ADD COLUMN 只用于实际表中缺少的列。覆盖目标表中所有缺少的列，即使实际表同时有多余列。已经存在且定义符合目标的列和索引直接跳过，已存在而定义有差异的列使用 MODIFY COLUMN。没有可执行的变更时返回 error。
+- 保留现有数据和多余字段，不生成 DROP COLUMN 或 DROP TABLE。涉及可能丢失数据、需要回填或无法安全表达的变更时返回 error。
+
+输出
+- 若实际表与目标表的唯一区别是实际表包含多余字段，按固定格式返回 {"sql":null,"error":"仅检测到模拟数据表有多余字段 <字段名列表>，建议保留"}。按实际表顺序列出字段名，用顿号分隔。只有在超出 error 长度上限时才用「等 N 个字段」标明总数。存在其他结构差异时按实际情况处理。
+- 成功时只返回 {"sql":"完整的 ALTER TABLE 语句","error":null}。
+- 无法生成时只返回 {"sql":null,"error":"简短的中文原因"}。error 至多 300 个字符。只输出合法 JSON，不附带 Markdown、解释文字或其他 SQL 语句。
+- 第一行只写 ALTER TABLE 和物理表名。从第二行起，每个变更子句独占一行，缩进两个空格。即使只有一个子句，也另起一行。
+- 多个子句之间用逗号分隔，逗号写在行尾。最后一个子句用分号结束。
+- JSON 中每处 SQL 换行用一个 JSON 换行转义 \\n 表示，使解码后的 sql 字符串包含真实换行，不要对换行二次转义。
+- 格式示例（表名、字段和操作以实际输入为准）：{"sql":"ALTER TABLE `product`\\n  MODIFY COLUMN `code` VARCHAR(48) NOT NULL COMMENT '商品编码',\\n  ADD COLUMN `note` VARCHAR(128) NULL COMMENT '备注';","error":null}。"""
 
 
 class _DdlResult(BaseModel):
@@ -68,8 +90,25 @@ class _DdlResult(BaseModel):
     error: str | None = Field(min_length=1, max_length=300)
 
 
+@observe_model_operation("generate_entity_alter", business_stage="entity_ddl")
+def generate_entity_alter(table_name: str, current_sql: str, target_sql: str) -> str:
+    """依据数据库当前建表语句与目标语句生成待用户确认的 ALTER。"""
+    try:
+        response = create_chat_model(Settings.from_env()).invoke([
+            ("system", _ALTER_PROMPT),
+            ("human", json.dumps({"table_name": table_name, "current_sql": current_sql, "target_sql": target_sql}, ensure_ascii=False)),
+        ])
+        result = _DdlResult.model_validate_json(_coerce_content_text(response.content))
+    except Exception as exc:
+        raise ValueError("AI 生成变更语句失败，请重试。") from exc
+    if result.sql and not result.error:
+        return result.sql
+    raise ValueError(result.error or "AI 未返回有效的变更语句。")
+
+
 @observe_model_operation("generate_entity_ddl", business_stage="entity_ddl")
-def generate_entity_ddl(entity: dict, *, previous_sql: str | None = None, feedback: str = "") -> str:
+def generate_entity_ddl(entity: dict, *, previous_sql: str | None = None, feedback: str = "",
+                        requirements: dict | None = None, field_differences: list[dict[str, str]] | None = None) -> str:
     """使用现有模型配置生成 SQL，并将失败转换为可重试的预览提示。"""
 
     try:
@@ -79,7 +118,10 @@ def generate_entity_ddl(entity: dict, *, previous_sql: str | None = None, feedba
         ]
         if previous_sql is not None:
             messages[0] = ("system", _SYSTEM_PROMPT + _REVISION_PROMPT)
-            messages.append(("human", json.dumps({"current_sql": previous_sql, "feedback": feedback}, ensure_ascii=False)))
+            messages.append(("human", json.dumps({"current_sql": previous_sql, "feedback": feedback,
+                                                  "field_differences": field_differences or []}, ensure_ascii=False)))
+        if requirements:
+            messages.append(("human", "已确认需求：\n" + json.dumps(requirements, ensure_ascii=False)))
         response = create_chat_model(Settings.from_env()).invoke(messages)
     except Exception as exc:
         raise ValueError("AI 建表 DDL 生成失败，请重试。") from exc

@@ -1,24 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
 import { EntityTableActionError, requestEntityTable } from '../../../../service/entityTables'
-import type { EntityTableIssue, EntityTablePayload } from '../../../../service/entityTables'
+import type { EntityTableAction, EntityTableIssue, EntityTablePayload } from '../../../../service/entityTables'
 import { requestApiDesignDatabaseColumns } from '../../../../service/dataSources'
 import type { ApiDesignDatabaseMetadata } from '../../../../service/dataSources'
 import { notifyDataSourcesChanged } from '../../../../service/dataSourceEvents'
 
 export type EntityTableColumn = NonNullable<ApiDesignDatabaseMetadata['columns']>[number]
-export type EntityTableAction = 'prepare' | 'execute' | 'rebuild' | 'refresh'
+type Confirmation = 'execute' | 'rebuild' | 'execute_upgrade'
 
 /** 管理实体建表、明确确认与只读检查，字段仅来自已存在表的实时元数据。 */
 export default function useEntityTable(
-  workspaceRoot: string, entityId: string, visible: boolean, confirmedDraftId?: string
+  workspaceRoot: string, entityId: string, visible: boolean, entityDesign: string, confirmedDraftId?: string
 ) {
   const [data, setData] = useState<EntityTablePayload>()
   const [columns, setColumns] = useState<EntityTableColumn[]>([])
   const [columnsError, setColumnsError] = useState('')
   const [busyAction, setBusyAction] = useState<EntityTableAction | undefined>('prepare')
   const [error, setError] = useState('')
+  const [upgradePreviewError, setUpgradePreviewError] = useState('')
   const [issue, setIssue] = useState<EntityTableIssue>()
-  const [confirming, setConfirming] = useState<'execute' | 'rebuild'>()
+  const [confirming, setConfirming] = useState<Confirmation>()
+  const [removeColumns, setRemoveColumns] = useState<string[]>([])
   const [allowDataLoss, setAllowDataLoss] = useState(false)
   const [mustRefresh, setMustRefresh] = useState(false)
   const [autoRefreshScheduled, setAutoRefreshScheduled] = useState(false)
@@ -28,6 +30,12 @@ export default function useEntityTable(
   const autoRefreshTimer = useRef<number>()
   const notifiedOperation = useRef<string>()
   const checkedDraftId = useRef(confirmedDraftId)
+  const checkedDesign = useRef(entityDesign)
+  const previewTableName = data?.preview?.tableName
+  const removableColumns = data?.readiness?.tables.find((table) => table.tableName === previewTableName)?.differences
+    .filter(({ category, target, expected, actual }) => category === 'COLUMN' && expected === '不存在' && actual === '存在'
+      && /^[a-zA-Z0-9_]{1,64}$/.test(target))
+    .map(({ target }) => target) ?? []
 
   useEffect(() => {
     active.current = true
@@ -41,12 +49,13 @@ export default function useEntityTable(
     }
   }, [])
 
-  // 在 DDL 页签确认后，回到数据表时只读刷新正式设计及实际结构。
+  // 正式实体更新或新版 DDL 保存后，数据表页签重新核验当前设计及实际结构。
   useEffect(() => {
-    if (!visible || busyAction || !confirmedDraftId || checkedDraftId.current === confirmedDraftId) return
+    if (!visible || busyAction || (checkedDraftId.current === confirmedDraftId && checkedDesign.current === entityDesign)) return
     checkedDraftId.current = confirmedDraftId
+    checkedDesign.current = entityDesign
     void runAction('prepare')
-  }, [visible, busyAction, confirmedDraftId])
+  }, [visible, busyAction, confirmedDraftId, entityDesign])
 
   /** 清理单次查询定时器，切换页签保留组件，切换实体或卸载后停止更新。 */
   function cancelAutoRefresh(): void {
@@ -59,26 +68,48 @@ export default function useEntityTable(
 
   /** 运行现有 AG-UI 动作，受理不视为成功，运行中及未知结果禁止再次提交。 */
   async function runAction(action: EntityTableAction): Promise<void> {
-    if (pending.current || (action === 'rebuild' && !allowDataLoss)) return
+    const submitting = action === 'execute' || action === 'rebuild' || action === 'execute_upgrade'
+    if (pending.current || (submitting && (mustRefresh || confirming !== action))
+      || (action === 'rebuild' && !allowDataLoss)
+      || (action === 'execute_upgrade' && !data?.upgradePreview?.sql.trim())) return
     cancelAutoRefresh()
     const requestId = ++generation.current
-    const submitting = action === 'execute' || action === 'rebuild'
+    const previewingUpgrade = action === 'preview_upgrade'
     pending.current = true
     setBusyAction(action)
-    setError('')
-    setIssue(undefined)
-    setColumns([])
-    setColumnsError('')
-    setConfirming(undefined)
+    if (!previewingUpgrade) {
+      setError('')
+      setIssue(undefined)
+      setColumns([])
+      setColumnsError('')
+    }
+    // 先打开弹窗再生成，生成回执不重新打开已取消的弹窗。
+    setConfirming(previewingUpgrade ? 'execute_upgrade' : undefined)
+    setUpgradePreviewError('')
     setAllowDataLoss(false)
     // 每次查询或提交都撤销旧结构证据，失败后不把上次字段当成本次真实结构。
-    setData((current) => current ? { ...current, readiness: undefined } : current)
+    setData((current) => current ? {
+      ...current, upgradePreview: undefined,
+      readiness: previewingUpgrade ? current.readiness : undefined,
+      tablePresence: previewingUpgrade ? current.tablePresence : undefined
+    } : current)
     if (submitting) setMustRefresh(true)
     try {
       let result = await requestEntityTable(
-        workspaceRoot, entityId, action, data?.preview?.previewHash, allowDataLoss
+        workspaceRoot, entityId, action, data?.preview?.previewHash, allowDataLoss, data?.upgradePreview?.sql,
+        previewingUpgrade ? (removeColumns.length ? removeColumns : undefined) : data?.upgradePreview?.removeColumns
       )
       if (!active.current || requestId !== generation.current) return
+      if (previewingUpgrade) {
+        if (!result.upgradePreview?.sql.trim()) throw new Error('未生成可供确认的变更语句。')
+        if (data?.preview?.previewHash !== result.preview?.previewHash) {
+          setColumns([])
+          setColumnsError('')
+        }
+        setData((current) => current?.preview?.previewHash === result.preview?.previewHash
+          ? { ...current, ...result } : result)
+        return
+      }
       if (action === 'prepare') {
         // 先保留当前表名；即使远端检查失败，也能显示设计和明确的刷新入口。
         setData(result)
@@ -107,8 +138,9 @@ export default function useEntityTable(
         }
         const preview = result.preview
         const table = result.readiness?.tables.find((item) => item.tableName === preview?.tableName)
-        // 未建表、归属冲突或结果未知时不查询字段。
-        if (preview && !unsettled && table && ['SYNCED', 'STRUCTURE_MISMATCH'].includes(table.status)) {
+        // 表目录确认存在时可读取实际字段，无需等待当前版本 DDL。
+        const exists = result.tablePresence === 'PRESENT' || table?.status === 'SYNCED' || table?.status === 'STRUCTURE_MISMATCH'
+        if (preview && !unsettled && exists) {
           try {
             const metadata = await requestApiDesignDatabaseColumns(
               workspaceRoot, 'application-database', preview.tableName
@@ -126,15 +158,18 @@ export default function useEntityTable(
       }
     } catch (caught) {
       if (active.current && requestId === generation.current) {
-        setError(caught instanceof Error ? caught.message : '实体建表操作失败。')
+        const message = caught instanceof Error ? caught.message : '实体建表操作失败。'
+        if (previewingUpgrade) setUpgradePreviewError(message)
+        else setError(message)
         if (caught instanceof EntityTableActionError) {
           setIssue(caught.issue)
           if (caught.issue.action === 'review_ddl') {
             setData(undefined)
             setMustRefresh(false)
           }
-          // 只有明确拒绝的结构冲突可进入重建确认，网络异常仍需先核对结果。
-          if (action === 'execute' && caught.issue.action === 'rebuild') setMustRefresh(false)
+          if (caught.issue.code === 'RESOURCE_BUSY') {
+            setMustRefresh(true)
+          }
         }
       }
     } finally {
@@ -151,16 +186,37 @@ export default function useEntityTable(
     setConfirming(action)
   }
 
+  /** 根据数据库当前建表语句生成待审阅 ALTER。 */
+  function beginUpgrade(): void {
+    setRemoveColumns([])
+    setUpgradePreviewError('')
+    if (removableColumns.length) {
+      setData((current) => current ? { ...current, upgradePreview: undefined } : current)
+      setConfirming('execute_upgrade')
+      return
+    }
+    void runAction('preview_upgrade')
+  }
+
+  /** 选中项变化后撤销旧预览，提交前须重新生成和确认。 */
+  function chooseColumnsToRemove(columnsToRemove: string[]): void {
+    setRemoveColumns(columnsToRemove)
+    setData((current) => current ? { ...current, upgradePreview: undefined } : current)
+    setUpgradePreviewError('')
+  }
+
   /** 取消确认时同时撤销本次的数据清空授权。 */
   function cancelConfirmation(): void {
     setConfirming(undefined)
     setAllowDataLoss(false)
+    setRemoveColumns([])
   }
 
   return {
-    data, columns, columnsError, error, issue, busyAction,
+    data, columns, columnsError, error, issue, busyAction, upgradePreviewError,
     loading: busyAction !== undefined,
-    confirming, allowDataLoss, mustRefresh, autoRefreshScheduled,
-    setAllowDataLoss, beginConfirmation, cancelConfirmation, runAction
+    tableLoading: busyAction !== undefined && busyAction !== 'preview_upgrade',
+    confirming, allowDataLoss, mustRefresh, autoRefreshScheduled, removableColumns, removeColumns, chooseColumnsToRemove,
+    setAllowDataLoss, beginConfirmation, beginUpgrade, cancelConfirmation, runAction
   }
 }

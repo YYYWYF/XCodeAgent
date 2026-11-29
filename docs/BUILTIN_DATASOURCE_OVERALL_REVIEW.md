@@ -13,7 +13,7 @@ Studio 生成的应用在用户本地运行和调试。部分用户缺少可用�
 
 ## 整体方案
 
-建设独立的 `managed-database-service`，统一管理平台 TDSQL 资源。生成应用的前后端在用户本地运行，数据库由平台集中提供。
+由 `springboot-template` 的 `engine-service` 内置 Managed Database 模块统一管理平台 TDSQL 资源。生成应用的前后端在用户本地运行，数据库由平台集中提供。
 
 考虑到当前资源最多支持 10 个 Schema，采用共享 Schema、按数据源 Key 区分物理表的方式。例如，两个应用均包含请假申请实体时，对应的物理表分别为：
 
@@ -208,7 +208,7 @@ REBUILD 必须明确允许丢弃数据。执行前完整校验新 SQL，随后�
 
 ### 数据管理
 
-表数据通过 `POST /managed-database/datasources/{datasourceKey}/tables/{tableName}/data/run` 查询，返回 AG-UI 事件。SaaS 根据 Key 和管理目录定位精确表名，核对真实字段后执行只读分页查询。
+表数据通过 `POST /managed-database/datasources/{datasourceKey}/tables/{tableName}/data/run` 查询。SaaS 根据 Key 和管理目录定位精确表名，核对真实字段后执行只读分页查询，以 Bee JSON 返回一页数据。
 
 默认每页 20 条，最多 100 条，按主键排序，通过额外读取一条记录判断 hasMore。单元格以字符串或 null 返回，保留 bigint、decimal 精度；长字段截断时返回相应标记供界面提示。
 
@@ -216,7 +216,7 @@ REBUILD 必须明确允许丢弃数据。执行前完整校验新 SQL，随后�
 
 ### 远端资源清理（目前只提供了接口，studio未对接）
 
-资源清理接口为 `POST /managed-database/datasources/{datasourceKey}/cleanup/run`，支持单表删除和整份数据源资源回收。流程包括精确清单预览、明确确认丢弃数据及按操作 ID 查询结果。
+资源清理接口为 `POST /managed-database/datasources/{datasourceKey}/cleanup/run`，支持单表删除和整份数据源资源回收。预览、确认受理和按操作 ID 查询结果均返回 Bee JSON。
 
 单表删除保留资源注册；整份数据源资源回收在全部归属表确认删除后，将资源标为 RELEASED。存在外键时按依赖处理，部分删除后失败也保留逐表证据。整个过程只操作目录中的表，不删除共享 Schema。
 

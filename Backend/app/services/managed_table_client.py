@@ -15,11 +15,11 @@ class ManagedTableQueryTransientError(ManagedDatabaseRegistrationError):
 class ManagedTableError(ManagedDatabaseRegistrationError):
     """保存经过允许列表转换的产品提示，不透传 SaaS 原始错误正文。"""
 
-    def __init__(self, code: str, title: str, message: str, action: str = "refresh") -> None:
-        """区分明确拒绝建表与结果未知，提供对应的用户操作建议。"""
+    def __init__(self, code: str, title: str, message: str, *, uncertain: bool = True) -> None:
+        """保留明确拒绝或结果待核对的状态，引导用户重新核验。"""
 
-        super().__init__(message, uncertain=action != "rebuild")
-        self.issue = {"code": code, "title": title, "message": message, "action": action}
+        super().__init__(message, uncertain=uncertain)
+        self.issue = {"code": code, "title": title, "message": message, "action": "refresh"}
 
 
 def _response_error(status: int, code: str | None, *, creating: bool) -> ManagedTableError:
@@ -30,8 +30,8 @@ def _response_error(status: int, code: str | None, *, creating: bool) -> Managed
             return ManagedTableError(
                 code, "表结构已变更",
                 "当前实体设计与已有表结构不一致，普通建表不会更新已有表。"
-                "请点击“重建表”应用当前设计；重建会清空该表全部数据。",
-                "rebuild",
+                "请刷新结果并查看结构差异，以确认是否可以保留数据升级。",
+                uncertain=False,
             )
         return ManagedTableError(code, "表结构与当前设计不一致", "请刷新执行结果查看当前结构差异，再决定后续操作。")
     if status == 409 and code == "RESOURCE_BUSY":
@@ -63,6 +63,17 @@ def decode_table_response(response: httpx.Response, path: str, *, body: dict | N
             raise ManagedTableQueryTransientError("SaaS 原操作查询暂时不可用。")
         wrapped = isinstance(payload, dict) and set(payload) == {"returnCode", "errorMsg", "body"}
         code = payload["returnCode"] if wrapped and isinstance(payload["errorMsg"], str) else None
+        if path == "table-alters":
+            if response.status_code in {405, 501} or (response.status_code == 404 and code != "RESOURCE_NOT_FOUND"):
+                raise ManagedTableError(
+                    "ALTER_UNAVAILABLE", "ALTER 接口不可用",
+                    "请确认内置数据库服务已部署 ALTER 接口。", uncertain=False,
+                )
+            if response.status_code == 400 and code in ("SQL_UNSUPPORTED", "INVALID_ARGUMENT"):
+                raise ManagedTableError(
+                    code, "未受理 ALTER",
+                    "仅支持已确认的单表 ALTER，包括新增列、修改列和新增索引。", uncertain=False,
+                )
         raise _response_error(
             response.status_code, code if isinstance(code, str) else None,
             creating=path == "table-operations" and body is not None and body.get("mode") == "CREATE",

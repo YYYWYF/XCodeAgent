@@ -1,5 +1,7 @@
 # Managed Database 通信基线
 
+本文记录统一客户端改造时的基线。当前表数据 SaaS 接口使用 Bee JSON，见 [数据源元数据](../../docs/BUILTIN_DATASOURCE_METADATA.md)。
+
 源码基线 `60711561`。以下路径相对于 `/managed-database/datasources`，其中 `{key}` 为应用绑定的 datasourceKey。所有请求使用配置中的地址、Bearer 和超时。每次请求独立创建并关闭 httpx 客户端，禁用环境代理和重定向，支持 MockTransport。注册、表操作和 Runtime 使用内网 TLS 上下文及当前用户的 URL 编码身份头。Seed 和 SSE 使用默认 TLS 且不附用户身份。JSON 接口的 Accept 为 application/json，SSE 为 text/event-stream。无自动重试。
 
 | 原入口 → 统一入口 | 方法与路径 | 请求与成功校验 | 异常与副作用 |

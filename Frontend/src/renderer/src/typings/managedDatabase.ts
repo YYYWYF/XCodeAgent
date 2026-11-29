@@ -25,7 +25,7 @@ export type DatabaseDataPage = {
 /** 当前表最近资源操作摘要，编号使用文本，不含 SQL 或管理账号。 */
 export type DatabaseTableOperation = {
   operationId: string
-  mode: 'CREATE' | 'CREATE_BATCH' | 'REBUILD' | 'DROP' | 'RELEASE'
+  mode: 'CREATE' | 'CREATE_BATCH' | 'REBUILD' | 'UPGRADE' | 'ALTER' | 'DROP' | 'RELEASE'
   tableName: string
   tableNames: string[]
   status: 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN'

@@ -43,6 +43,12 @@
   .ant-alert-error .ant-alert-icon {
     color: var(--wb-danger);
   }
+  .ant-alert-info .ant-alert-icon {
+    color: var(--wb-accent);
+  }
+  .ant-alert-warning .ant-alert-icon {
+    color: var(--wb-warning);
+  }
   .ant-spin-dot-item {
     background: var(--wb-accent);
   }
@@ -53,6 +59,28 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 12px;
+  }
+
+  .@{class-prefix}-entity-ddl-section {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .@{class-prefix}-entity-ddl-previous {
+    min-width: 0;
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+
+    > summary {
+      cursor: pointer;
+
+      &:hover { color: var(--wb-accent); }
+      &:focus-visible { outline: 2px solid var(--wb-accent-border); outline-offset: 2px; }
+    }
+
+    &[open] > summary { margin-bottom: 8px; }
   }
 
   .@{class-prefix}-entity-ddl-file {
@@ -80,91 +108,10 @@
     }
   }
 
-  .@{class-prefix}-entity-ddl-code-shell {
-    min-width: 0;
-    overflow: hidden;
-    background: var(--wb-surface-subtle);
-    border: 1px solid var(--wb-border);
-    border-radius: 8px;
-  }
-
-  .@{class-prefix}-entity-ddl-code {
-    margin: 0;
-    padding: 18px 16px 18px 48px;
-    color: var(--wb-text);
-    font-family: var(--ui-font-mono);
-    font-size: 12px;
-    line-height: 2;
-    list-style: decimal;
-    tab-size: 2;
-
-    li {
-      padding-left: 8px;
-      &::marker {
-        color: var(--wb-text-secondary);
-        font-size: 11px;
-      }
-    }
-    code {
-      padding: 0;
-      color: inherit;
-      font: inherit;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      background: transparent;
-      border: 0;
-    }
-    .hljs-keyword {
-      color: var(--wb-accent);
-    }
-    .hljs-type,
-    .hljs-string {
-      color: var(--wb-text-secondary);
-    }
-  }
-
-  .@{class-prefix}-entity-ddl-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 9px 14px;
-    color: var(--wb-text-secondary);
-    font-size: 11px;
-    background: var(--wb-canvas);
-    border-top: 1px solid var(--wb-border);
-
-    > span:last-child {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-    }
-  }
-
-  .@{class-prefix}-entity-ddl-note {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    margin: 0;
-    color: var(--wb-text-secondary);
-    font-size: 12px;
-    line-height: 1.6;
-    > .anticon {
-      margin-top: 3px;
-    }
-  }
-
   .@{class-prefix}-entity-ddl-review {
     display: flex;
     flex-direction: column;
     gap: 10px;
-
-    label {
-      display: block;
-      color: var(--wb-text);
-      font-size: 12px;
-    }
 
     .ant-input {
       margin-top: 6px;
@@ -197,6 +144,108 @@
     gap: 8px;
   }
 
+  .@{class-prefix}-entity-ddl-current-trigger {
+    position: relative;
+
+    &[data-expanded='true']::after {
+      position: absolute;
+      z-index: 1;
+      bottom: -17px;
+      left: 50%;
+      width: 12px;
+      height: 12px;
+      content: '';
+      background: var(--wb-surface);
+      border-top: 1px solid color-mix(in srgb, var(--wb-text) 30%, var(--wb-surface));
+      border-left: 1px solid color-mix(in srgb, var(--wb-text) 30%, var(--wb-surface));
+      transform: translateX(-50%) rotate(45deg);
+    }
+  }
+
+  .@{class-prefix}-entity-ddl-feedback-panel {
+    margin-top: 4px;
+    background: var(--wb-surface);
+    border: 1px solid color-mix(in srgb, var(--wb-text) 30%, var(--wb-surface));
+    border-radius: 8px;
+  }
+
+  .@{class-prefix}-entity-ddl-feedback-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    background: var(--wb-surface);
+    border-radius: 7px 7px 0 0;
+
+    .anticon { color: var(--wb-text-secondary); }
+    span:last-child { color: var(--wb-text-secondary); }
+  }
+
+  .@{class-prefix}-entity-ddl-feedback-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 16px 16px;
+
+    .ant-input { margin-top: 0; }
+  }
+
+  .@{class-prefix}-entity-ddl-empty {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px 24px;
+    padding: 18px 20px;
+    background: var(--wb-surface-subtle);
+    border: 1px solid var(--wb-border);
+    border-radius: 8px;
+  }
+
+  .@{class-prefix}-entity-ddl-empty-info {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 280px;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .@{class-prefix}-entity-ddl-empty-icon {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
+    place-items: center;
+    color: var(--wb-accent);
+    font-size: 17px;
+    background: var(--wb-accent-soft);
+    border: 1px solid var(--wb-accent-border);
+    border-radius: 8px;
+  }
+
+  .@{class-prefix}-entity-ddl-empty-copy {
+    min-width: 0;
+
+    strong {
+      display: block;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    p {
+      margin: 4px 0 0;
+      color: var(--wb-text-secondary);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    code {
+      margin-inline-start: 4px;
+      color: var(--wb-text);
+      font-family: var(--ui-font-mono);
+    }
+  }
+
   .@{class-prefix}-entity-ddl-loading {
     display: flex;
     align-items: center;
@@ -216,5 +265,24 @@
     overflow: hidden;
     white-space: nowrap;
     clip-path: inset(50%);
+  }
+}
+
+// 菜单挂载到页面浮层，直接使用全局明暗主题变量。
+.@{class-prefix}-entity-ddl-current-menu.ant-dropdown-menu {
+  width: max-content;
+  background: var(--wb-canvas);
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+  box-shadow: var(--wb-shadow);
+
+  .ant-dropdown-menu-item {
+    color: var(--wb-text);
+    white-space: nowrap;
+    border-radius: 4px;
+
+    &:not(.ant-dropdown-menu-item-disabled):hover,
+    &:not(.ant-dropdown-menu-item-disabled):focus-visible { color: var(--wb-accent); background: var(--wb-surface-hover); }
+    &.ant-dropdown-menu-item-disabled { color: var(--wb-text-tertiary); }
   }
 }

@@ -6,6 +6,8 @@ const operationNames: Record<DatabaseTableOperation['mode'], string> = {
   CREATE: '创建',
   CREATE_BATCH: '批量创建',
   REBUILD: '重建',
+  UPGRADE: '保留数据升级',
+  ALTER: '保留数据升级',
   DROP: '删除',
   RELEASE: '资源回收'
 }

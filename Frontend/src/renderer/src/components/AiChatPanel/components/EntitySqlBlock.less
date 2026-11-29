@@ -1,0 +1,63 @@
+.@{class-prefix}-entity-sql-block {
+  position: relative;
+  min-width: 0;
+  background: var(--wb-surface-subtle);
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+
+  .@{class-prefix}-entity-sql-action {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: 18px;
+    inset-inline-end: 10px;
+  }
+
+  .@{class-prefix}-entity-sql-scroll {
+    overflow-x: auto;
+    border-radius: inherit;
+  }
+
+  // 仅首行给复制图标留空间，后续行可以使用代码框的完整宽度。
+  &:has(> .@{class-prefix}-entity-sql-action) .@{class-prefix}-entity-sql-lines > li:first-child {
+    padding-inline-end: 32px;
+  }
+
+  .@{class-prefix}-entity-sql-lines {
+    width: max-content;
+    min-width: 100%;
+    margin: 0;
+    padding: 18px 16px 18px 48px;
+    color: var(--wb-text);
+    font-family: var(--ui-font-mono);
+    font-size: 12px;
+    line-height: 2;
+    list-style: decimal;
+    tab-size: 2;
+
+    li {
+      padding-left: 8px;
+      &::marker {
+        color: var(--wb-text-secondary);
+        font-size: 11px;
+      }
+    }
+
+    code {
+      padding: 0;
+      color: inherit;
+      font: inherit;
+      white-space: pre;
+      overflow-wrap: normal;
+      background: transparent;
+      border: 0;
+    }
+
+    .hljs-keyword {
+      color: var(--wb-accent);
+    }
+    .hljs-type,
+    .hljs-string {
+      color: var(--wb-text-secondary);
+    }
+  }
+}

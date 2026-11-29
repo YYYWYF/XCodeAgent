@@ -235,9 +235,13 @@ class EntityTableTests(unittest.TestCase):
     def test_refresh_only_queries_history_and_current_structure(self) -> None:
         """刷新读取 SaaS 历史和当前 SQL 结构，不提交表操作。"""
 
+        actual_sql = self.sql.replace("DECIMAL(16,2)", "BIGINT").rstrip().rstrip(";")
+
         def handler(request: httpx.Request) -> httpx.Response:
             """仅接受只读查询和单实体检查，其他调用立即失败。"""
             self.calls.append(request)
+            if request.method == "GET" and request.url.path.endswith("/tables/12ab34cd56ef_order/ddl"):
+                return saas_success(200, {"datasourceKey": "12ab34cd56ef", "tableName": "12ab34cd56ef_order", "sql": actual_sql})
             if request.method == "GET":
                 return saas_success(200, [{"operationId": "123", "tableName": "12ab34cd56ef_order",
                     "tableNames": ["12ab34cd56ef_order"], "createdAt": "2026-10-15T02:00:00Z",
@@ -251,7 +255,8 @@ class EntityTableTests(unittest.TestCase):
         result = run_entity_table_action(self.request("refresh"), client=self.client(handler))
         self.assertEqual(result["operation"]["status"], "SUCCEEDED")
         self.assertFalse(result["readiness"]["ready"])
-        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(result["actualCreateSql"], f"{actual_sql};")
+        self.assertEqual(len(self.calls), 3)
 
     def test_refresh_accepts_cleanup_history_and_matches_exact_target(self) -> None:
         """删除及资源回收记录不会阻断实体刷新，也不能匹配相似表名前缀。"""
@@ -281,6 +286,8 @@ class EntityTableTests(unittest.TestCase):
                     """只返回历史与当前结构，不受理任何删除或回收请求。"""
 
                     self.calls.append(request)
+                    if request.method == "GET" and request.url.path.endswith(f"/tables/{table}/ddl"):
+                        return saas_success(200, {"datasourceKey": "12ab34cd56ef", "tableName": table, "sql": self.sql})
                     if request.method == "GET":
                         self.assertTrue(request.url.path.endswith("/table-operations"))
                         return saas_success(200, history)
@@ -296,7 +303,7 @@ class EntityTableTests(unittest.TestCase):
                 else:
                     self.assertEqual(result["operation"]["operationId"], expected)
                     self.assertEqual(result["operation"]["mode"], mode)
-                self.assertEqual(len(self.calls), 2)
+                self.assertEqual(len(self.calls), 3 if mode in {"CREATE", "REBUILD"} else 2)
                 self.assertNotIn("private-sql", json.dumps(result))
 
     def test_cleanup_modes_cannot_be_submitted_as_entity_actions(self) -> None:
@@ -362,10 +369,14 @@ class EntityTableTests(unittest.TestCase):
             success = asyncio.run(collect(payload))
             self.plan["entities"][0]["name"] = "新订单"
             self.write_inputs()
+            pending = asyncio.run(collect(payload))
+            payload["forwardedProps"]["entityTables"]["action"] = "execute"
             failure = asyncio.run(collect(payload))
-        for output in [success, failure]:
+        for output in [success, pending, failure]:
             for event in ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_END", "STATE_SNAPSHOT", "RUN_FINISHED", "entity-tables"]:
                 self.assertIn(event, output)
         self.assertIn('"status":"completed"', success)
+        self.assertIn('"status":"completed"', pending)
+        self.assertIn('"ddlIssue":', pending)
         self.assertIn('"status":"failed"', failure)
         self.assertIn('"action":"review_ddl"', failure)

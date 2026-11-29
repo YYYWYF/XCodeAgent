@@ -1,12 +1,14 @@
 # 实体建表接入
 
-模拟数据库应用与普通实体共用“开发产物 → 实体”的标题、说明、字段设计与建表 DDL，在“字段设计”和“建表 DDL”之间增加“模拟数据表”页签。表名、平台内置数据库、刷新设计、创建表、重建表和刷新结果集中放在该页签；完整带前缀表名可通过原生剪贴板复制。DDL 页签展示 AI 根据已确认实体生成的 SQL，支持提交修改意见、确认保存、原生复制及失败重试。模拟数据表使用同一份正式 DDL 创建、重建和检查结构。外部数据库保留原有实体信息与绑定流程。
+模拟数据库应用与普通实体共用“开发产物 → 实体”的标题、说明、字段设计与建表语句。建表语句页签生成 CREATE TABLE，供用户审阅并确认保存。模拟数据表有结构差异时，可选择“保留数据更新表结构”。AI 根据模拟数据库的当前建表语句与已保存的目标建表语句生成 ALTER，用户审阅确认后通过专用接口提交。
 
-模拟数据表页签首次打开先 prepare，再 refresh。当前规划没有正式 DDL 时，AG-UI 返回 `DDL_CONFIRMATION_REQUIRED`，界面显示“去确认 DDL”。在当前实体确认保存后返回，界面自动刷新设计和结构。未建表、运行中或结果未知时不展示数据表字段；检查确认表存在后，复用数据源 database_columns AG-UI 动作读取当前应用的实际列，字段名称、标识、数据库类型、必填分列展示。实际字段读取失败时显示错误并允许刷新。
+“模拟数据表”和“建表 DDL”共用结构差异清单，红色标记缺少字段，绿色标记多余字段。模拟数据表将实际字段与实体字段设计比较，建表 DDL 将当前展示的建表语句与实体字段设计比较。模拟数据表首次打开先 prepare，再 refresh。最新版 DDL 待确认时，仍按正式技术规划的表名查询已建表目录及最近操作。表已存在且实际字段读取成功后，页面按字段标识比对实际列和当前设计，并显示“去确认 DDL”。“刷新结果”位于表名工具栏。创建、重建或升级请求需要先确认当前 DDL。DDL 保存后返回页签会自动检查完整 SQL 结构，检查结果仍用于判断数据表操作。实际字段始终通过 database_columns AG-UI 读取。表未列出、操作在途、结果未知或读取失败时不展示实际字段。
+
+模拟数据表的「当前建表语句」默认折叠。数据库管理服务通过 `GET /managed-database/datasources/{datasourceKey}/tables/{tableName}/ddl` 返回 `SHOW CREATE TABLE` 的实际定义。Studio 在共用读取入口省略列定义中直接声明的 `COLLATE`，保留表级 `COLLATE`、注释、主键和索引。支持实体 DDL 格式时，类型用大写，可空列用 `NULL` 表示。无表时隐藏，刷新时读取数据库最新结果。建表和重建提交时只返回操作回执。
 
 字段从已确认的 `plans/technical-plan.json` 读取。平台重新核对 application.json 中的 REGISTERED 绑定与 `entities[].table_name`，不在详情入口给旧产物补前缀。字段需要修改时，走原有技术规划修订与确认，再刷新设计。
 
-模拟数据表提交的唯一 SQL 来源是已确认记录。后端重新校验完整物理表名、当前技术规划摘要、字段和约束，按原文发送给 SaaS。只有明确标注为唯一标识的正式字段才用作单列主键。正式规划中显式的 `id` 按业务字段处理，保持已确认的类型和约束。
+模拟数据表提交的目标结构唯一来源是已确认 DDL。后端直接核对 SQL 的完整物理表名、字段和约束。只有明确标注为唯一标识的正式字段才用作单列主键。正式规划中显式的 `id` 按业务字段处理，保持已确认的类型和约束。
 
 仅内置数据库应用的实体 `name`、`description` 及字段 `label`、`description` 必须是非空中文文案，可包含 ID、API 等技术缩写，不能使用纯英文说明。技术规划提示词、生成及确认校验、正式修订提交校验均从 application.json 判断模式，外置数据库不增加此约束。表 COMMENT 取实体 description，字段 COMMENT 优先取字段 label；实体 ID、物理表名和字段名保持原有技术命名规则。不会自动翻译或改写已确认产物与已建表注释；需要通过技术规划修订、重新确认后再明确更新数据库。
 
@@ -14,27 +16,35 @@
 
 Studio 使用独立 `/entity-tables/run` AG-UI 流，forwardedProps.entityTables 包含 action、workspaceRoot、entityId；模拟数据表创建和重建额外传 previewHash 和 confirmed，重建还必须明确传 allowDataLoss=true。各动作通过现有标准流发送消息、结果、状态快照、成功或失败和结束事件。密钥仅由后端使用。
 
-- preview_ddl：优先读取当前规划版本的正式 DDL，其次使用后端进程内的待确认草稿。两者均缺失时调用模型生成新稿。`ddlPreview.confirmationStatus` 表示 `draft` 或 `confirmed`，`draftId` 标识当前内容。提示词要求每列、主键和普通索引各占一行，展示、复制和保存直接使用模型返回的 SQL。
-- revise_ddl：携带当前 `draftId` 和 `feedback`，以审核中的 SQL 为基线重新生成。只有生成通过校验且已确认技术规划版本一致时才替换内存草稿，并签发新 `draftId`。失败保留当前草稿。草稿保存在后端进程内。
-- confirm_ddl：携带当前 `draftId` 和 `confirmed=true`，核对计划摘要后原子保存 `.devagentstudio/plans/entity-ddl/<实体 ID 摘要>.json`。重复确认同一稿可读取上次保存结果。技术规划更新后须审核并确认新稿。确认只保存工作区产物。
-- prepare：只读取当前正式 DDL；界面刷新设计后另行调用 refresh，更新实际表状态。
+- read_ddl：优先显示待确认草稿，否则直接展示已保存的 DDL 原文并返回 `confirmed`。首次无记录返回 `empty`。查看已保存记录不校验 SQL 是否符合当前设计，执行和交付时按各自入口校验。
+- `import_ddl_from_database` 仅用于模拟数据库应用。点击「从模拟数据库导入」时复用当前表的 CREATE 读取结果，直接作为目标建表语句的待确认草稿。复用模拟数据表的元数据查询获取实际列名，随草稿保留，点击「确认并保存」时将列名写入正式 DDL 的 `imported_column_names`。列名仅供差异展示，元数据读取失败时仍可导入和确认。
+- DDL 动作通过 `ddlPreview.fieldDifferences` 返回当前展示的目标建表语句相对实体设计缺少或多余的字段。导入的草稿和已保存版本使用导入时的列名，其他记录使用既有 CREATE 解析。每项含 `kind`（`missing` 或 `extra`）和字段 `name`。无法获得列名时返回空清单，原 SQL 仍可查看。
+- `generate_ddl` 根据已确认的技术规划和需求重新生成 CREATE 草稿。「基于现有语句生成」提供同步实体字段和按意见调整两种操作。`generate_ddl_from_current` 使用已保存的 CREATE，传入 `draftId` 时使用对应的待确认稿。无 `feedback` 时仅在当前语句缺少实体字段时允许同步，有 `feedback` 时可按意见调整。模型默认保留多余字段。生成校验允许额外字段，要求新 CREATE 包含全部已确认字段，成功后签发草稿 ID。
+- `revise_ddl` 携带当前 `draftId` 和 `feedback`，以审阅中的 CREATE 为修改对象。生成失败时保留现有草稿，成功后签发新的 `draftId`。
+- `confirm_ddl` 携带当前 `draftId` 和 `confirmed=true`。核对用户确认的草稿 ID 和目标表后，生成的草稿还需校验 SQL。正式记录以原子方式保存到 `.devagentstudio/plans/entity-ddl/<实体ID>_ddl.json`。草稿中的上一版 CREATE 仅用于审阅。发起迭代时保留记录，实际使用时按当前设计检查 SQL。确认只保存工作区产物。
+- prepare：读取正式实体和数据库绑定。已有本版正式 DDL 时签发执行指纹；待确认时仅返回实际表名和 `ddlIssue`。
+
 - execute：一次 `POST /managed-database/datasources/{datasourceKey}/table-operations`，只提交 `{mode: "CREATE", sql}`，HTTP 200 的 operationId/RUNNING 只表示受理。
+- preview_upgrade：重新查询数据库当前建表语句，与已保存的目标建表语句一起交给 AI 生成 ALTER。提示词要求字符列继承表级配置，省略列级字符集和排序规则。读取失败时停止生成。生成结果等待用户审阅。
+- 仅在实际表存在目标 DDL 未定义的字段时，升级弹窗提供字段勾选，默认全部保留。`preview_upgrade` 携带 `removeColumns` 时先核对实时差异。还有缺列或其他待同步差异时，先让 AI 生成普通变更，再将所选字段的 `DROP COLUMN` 追加到同一条 ALTER。仅有多余字段时直接生成所选删列子句。`upgradePreview.removeColumns` 返回本次选择，移除会永久删除所选列的数据。
+- execute_upgrade：用户确认后，通过数据库服务的 `POST /managed-database/datasources/{datasourceKey}/table-alters` 以普通 JSON 提交展示的 SQL。接口接受一条属于当前应用已有表的 ALTER，支持新增列、修改列和新增索引。勾选移除字段时，Studio 按实时差异核对待同步字段以及预览语句中的删列子句，再附带 `allowColumnRemoval: true` 提交。数据库服务仅在此授权标记为真时接受 `DROP COLUMN`。受理后返回 JSON 操作回执，刷新结果时通过原操作记录查询最终执行状态并比对实际结构。
+- 保留数据更新只通过专用 ALTER 接口提交。已有 `UPGRADE` 类型的操作仍可在历史记录中查询。
 - rebuild：通过弹窗展示表名、删除全部数据的影响及确认勾选；每次打开确认均重置勾选。后端复核 SQL 指纹与数据丢弃确认，与标准预览启动共用启动锁，检查受控预览 PID 已停止后再次核对当前设计，再提交一次 `{mode: "REBUILD", sql, allowDataLoss: true}`。SaaS 负责表归属、外键引用、逐步删除/创建及应用占用检查。本地不会自动停服务、生成 DROP SQL 或把 CREATE 失败自动转换成 REBUILD。
-- refresh：读取 SaaS 最近最多 100 条历史，展示当前表最新原操作；以当前 SQL 调用 tables/check，只检查这个实体。历史成功和本次结构一致分别展示。返回数据源必须与已注册挂载一致，检查期间上游设计变化时丢弃结果。
+- refresh：读取 SaaS 最近最多 100 条历史，使用当前表最新操作判断是否仍在执行或结果待核对。有当前正式 SQL 时调用 tables/check 比对这个实体。DDL 待确认时查询已建表目录，以 `tablePresence` 表示目标是否出现在当前应用已建表清单中。实际表存在且没有待核对操作时，通过 `actualCreateSql` 返回当前建表语句，读取失败时通过 `actualCreateSqlWarning` 提示。返回数据源必须与已注册挂载一致，检查期间上游设计变化时丢弃结果。
 
 AI 预览按已确认的字段类型选择 MySQL 类型。文本和枚举使用 `VARCHAR(n)`，长文本使用 `VARCHAR(512)`，整数默认使用 `INT`，设计明确要求 64 位整数或超出有符号 `INT` 的取值范围时使用 `BIGINT`。小数使用 `DECIMAL(p,s)`，日期和时间点均使用 `TIMESTAMP`，布尔使用 `TINYINT(1)`。用于主键或普通索引的 `VARCHAR` 上限为 255 个字符。提示词也约定列声明顺序、审计时间表达式、单列索引写法和模型 JSON 输出格式。整数范围、查询用途和审计时间语义由模型根据已确认设计判断。
 
 提交执行并收到 RUNNING 受理回执后，前端等待 10 秒自动刷新一次结果；无论该次查询成功、失败或仍在执行，都不再自动查询。提前手动刷新、刷新设计、切换实体或离开面板会取消未触发的定时器；同一实体内切换字段设计、模拟数据表和 DDL 页签会保留组件及原定时器。响应丢失或执行失败提示后仍由用户手动刷新，不自动重发建表请求；RUNNING/UNKNOWN 不再提交。刷新会读取应用占用，因此其他实体的在途操作也会阻止新提交。SaaS 应用占用与 CREATE 自身校验负责服务端并发保护，不依赖前端按钮状态。历史查询有条数上限，未找到原记录不证明请求未受理；结构检查才反映本次目标和应用占用。重新进入实体界面先只读检查，不缓存永久绿色同步标记。
 
-重建受理后也复用 10 秒单次刷新。“最近操作”标签仅表示原操作类型与结果，状态包含成功、失败、执行中、结果待核对；当前实体是否符合本次设计以相邻的结构检查标签为准。其他实体造成的 SaaS 应用占用不冒充当前实体的最近操作。
+重建受理后也复用 10 秒单次刷新。模拟数据表使用状态栏显示执行中、结果待核对和结构检查结果。操作记录可在数据源页查看。
 
-实体刷新与数据源操作记录共用完整的只读历史合同，接受 CREATE、REBUILD、DROP、RELEASE；先校验安全记录，再按 tableName 或 tableNames 的精确成员筛选当前表。资源回收允许 tableName 为空，其他表的删除或回收记录不阻断本实体刷新。已知操作类型时，标签展示“最近操作：创建 / 重建 / 删除 / 资源回收 · 状态”；只有受理回执时仍只展示状态。该响应合同不扩大实体动作入口，不能提交删除或回收，也不新增按操作 ID 查询接口。
+实体刷新与数据源操作记录共用只读历史合同，接受 CREATE、CREATE_BATCH、REBUILD、UPGRADE、DROP、RELEASE。按 tableName 或 tableNames 的精确成员筛选当前表。已知操作类型时，标签展示对应类型和状态。只有受理回执时仍只展示状态。
 
-SaaS 拒绝请求时，根据 HTTP 状态与当前错误码共同生成安全提示，经 AG-UI 失败载荷的 issue 返回 code、title、message、action，不透传原始 message。CREATE 收到 HTTP 409 / STRUCTURE_MISMATCH 时显示“表结构已变更”，说明普通建表不会更新已有结构，并引导用户明确确认重建及清空数据；只有这一明确未受理分支解除提交锁。RESOURCE_BUSY 提示等待并刷新，TABLE_BINDING_CONFLICT 提示核对表归属；未知 409、异常响应及网络错误仍先核对结果，不能解锁重建。新提交会清除上次结构检查展示，避免旧绿色状态误导。
+SaaS 拒绝请求时，由 Studio 经 AG-UI `issue` 返回已知故障及建议动作。CREATE 收到 HTTP 409 / STRUCTURE_MISMATCH 时，引导用户刷新并查看数据保留升级方案。资源占用、归属冲突、异常响应或网络错误均先核对原操作或当前结构。新提交会清除上次结构检查展示。部署 `springboot-template` 的新版 `engine-service` 后，将 Studio 后端的 `DEVAGENTSTUDIO_MANAGED_DATABASE_BASE_URL` 指向该服务地址。本地组合服务默认监听 `http://127.0.0.1:18080`。
 
 重建仅在提交时检查平台管理的标准预览进程，不探测用户从终端或其他机器启动的应用。全应用启动检查会拒绝存在未完成操作的资源，本地启动锁与 SaaS 操作占用不构成跨机器运行租约。缺少表归属、跨应用或外键引用等拒绝由 SaaS 返回，响应丢失后不自动重发 REBUILD。
 
-启动流程读取全部实体的正式 DDL 并提交全应用结构检查。任一实体缺少当前版本的正式 DDL 时，提示前往该实体确认。Java 启动前复核结构和正式工件，并注入运行时连接。前端沿用现有 Ant Design 和工作台主题。见 [整体方案](BUILTIN_DATASOURCE_OVERALL_REVIEW.md)。
+启动流程读取全部实体的正式 DDL 并提交全应用结构检查。任一实体缺少正式 DDL 或已保存 SQL 无法用于当前设计时，提示前往该实体确认。Java 启动前复核结构和正式工件，并注入运行时连接。前端沿用现有 Ant Design 和工作台主题。见 [整体方案](BUILTIN_DATASOURCE_OVERALL_REVIEW.md)。
 
 建表回执、操作历史和详情、结构检查及表元数据使用 SaaS 的统一 JSON 响应。后端先核对接口预期的 HTTP 状态及 `returnCode: "SUC0000"`、空字符串或 null 的 `errorMsg`，再将 `body` 交给各业务模型校验。历史数组为空时正常返回空历史。非成功响应按 HTTP 状态和 `returnCode` 映射提示。
 

@@ -1,4 +1,4 @@
-"""内置数据库 SaaS 的 HTTP/SSE 通信入口，每次调用只发送一次请求。"""
+"""内置数据库 SaaS 的 JSON 通信入口，每次调用只发送一次请求。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
-from httpx_sse import SSEError, connect_sse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import Settings
@@ -20,7 +19,6 @@ from app.services.builtin_authorization_seed_client import (
 )
 from app.services.database_credentials import DatabaseCredentialError
 from app.services.internal_service_tls import build_internal_service_ssl_context
-from app.services.managed_database_agui import decode_table_data, require_table_data, table_data_input
 from app.services.managed_database_bee import unwrap_bee_envelope
 
 
@@ -194,6 +192,14 @@ class ManagedDatabaseClient:
             body["allowDataLoss"] = True
         return self._request_table(datasource_key, "table-operations", body=body)
 
+    def submit_table_alter(self, datasource_key: str, table_name: str, sql: str, *, allow_column_removal: bool = False) -> Any:
+        """沿用建表的 JSON 传输提交已确认的 ALTER 并取得操作回执。"""
+
+        body: dict[str, Any] = {"tableName": table_name, "sql": sql, "confirmed": True}
+        if allow_column_removal:
+            body["allowColumnRemoval"] = True
+        return self._request_table(datasource_key, "table-alters", body=body)
+
     def batch_create_tables(self, datasource_key: str, sqls: list[str]) -> Any:
         """一次提交完整 CREATE 列表，不复用单表请求体或自动重试。"""
 
@@ -223,6 +229,11 @@ class ManagedDatabaseClient:
         """按原路径编码读取单表列定义。"""
 
         return self._request_table(datasource_key, f"tables/{quote(table, safe='')}/columns")
+
+    def get_table_ddl(self, datasource_key: str, table: str) -> Any:
+        """读取指定受管表当前的建表语句。"""
+
+        return self._request_table(datasource_key, f"tables/{quote(table, safe='')}/ddl")
 
     def _request_table(self, datasource_key: str, path: str, *, body: dict | None = None) -> Any:
         """发送一次请求；错误脱敏，提交结果未知时提示先查询原记录。"""
@@ -345,19 +356,38 @@ class ManagedDatabaseClient:
         return decode_seed_response(response, submitting=payload is not None, allow_missing=allow_missing)
 
     def query_table_data(self, datasource_key: str, table: str, query: dict[str, Any]) -> Any:
-        """建立一次只读 SSE 连接，收到完整 AG-UI 结果后返回。"""
+        """提交一次只读分页查询，读取 Bee JSON 结果并按业务码显示脱敏提示。"""
 
-        thread_id, run_id, payload = table_data_input(query)
         path = f"tables/{quote(table, safe='')}/data/run"
         try:
             with self._http_client(internal_tls=False) as client:
-                with connect_sse(
-                    client, "POST", f"{self._url}/{datasource_key}/{path}", json=payload,
-                    headers=self._headers("text/event-stream"),
-                ) as source:
-                    if source.response.status_code != 200:
-                        raise ValueError("SaaS 表数据查询接口不可用，请确认新接口已部署及服务鉴权配置。")
-                    state = decode_table_data(source, thread_id, run_id)
-        except (httpx.HTTPError, SSEError, ValidationError):
-            raise ValueError("SaaS 表数据查询连接中断或响应无效，请重新查询。") from None
-        return require_table_data(*state)
+                response = client.post(
+                    f"{self._url}/{datasource_key}/{path}",
+                    json={"forwardedProps": {"action": "QUERY", "query": query}},
+                    headers=self._headers("application/json"),
+                )
+        except httpx.RequestError:
+            raise ValueError("SaaS 表数据查询连接中断，请重新查询。") from None
+        if len(response.content) > 12 * 1024 * 1024:
+            raise ValueError("SaaS 表数据响应过大，请减小每页条数后重新查询。")
+        try:
+            payload = response.json()
+            if response.status_code == 200:
+                return unwrap_bee_envelope(payload)
+        except ValueError:
+            payload = None
+        if response.status_code == 200:
+            raise ValueError("SaaS 表数据响应无效，请核对服务版本后重新查询。")
+        code = payload.get("returnCode") if isinstance(payload, dict) else None
+        hints = {
+            "RESOURCE_BUSY": "数据库正在变更，请稍后刷新表数据。",
+            "RESOURCE_NOT_FOUND": "当前应用或数据表已不可用，请刷新数据表清单。",
+            "TABLE_BINDING_CONFLICT": "当前数据表归属不可用，请刷新数据表清单。",
+            "TABLE_DATA_TOO_LARGE": "本页数据过大，请减小每页条数。",
+            "TABLE_DATA_UNSUPPORTED": "该表暂不支持数据预览，请核对主键及字段数量。",
+        }
+        if isinstance(code, str) and code in hints:
+            raise ValueError(hints[code])
+        if response.status_code in {401, 403, 404, 406}:
+            raise ValueError("SaaS 表数据查询接口不可用，请确认接口已部署及服务鉴权配置。")
+        raise ValueError("SaaS 表数据读取失败，请检查资源状态后重新查询。")

@@ -10,35 +10,47 @@ export type EntityTablePreview = {
   datasourceKey: string
   datasourceId: number
   tableName: string
-  sql: string
-  previewHash: string
+  sql?: string
+  previewHash?: string
+  ddlIssue?: string
 }
 
-export type EntityDdlPreview = {
+export type EntityFieldDifference = { kind: 'missing' | 'extra'; name: string }
+
+type EntityDdlIdentity = {
   entityId: string
   entityName: string
   tableName: string
-  sql: string
-  draftId: string
-  confirmationStatus: 'draft' | 'confirmed'
+  fieldDifferences: EntityFieldDifference[]
+  previous?: { table_name: string; sql: string }
 }
 
-type EntityDdlCommand =
-  | { action: 'preview_ddl' }
+export type EntityDdlPreview = EntityDdlIdentity & (
+  | { confirmationStatus: 'empty'; sql?: undefined; draftId?: undefined }
+  | { confirmationStatus: 'draft' | 'confirmed'; sql: string; draftId: string }
+)
+
+export type EntityDdlCommand =
+  | { action: 'read_ddl' | 'generate_ddl' | 'import_ddl_from_database' }
+  | { action: 'generate_ddl_from_current'; feedback?: string; draftId?: string }
   | { action: 'revise_ddl'; draftId: string; feedback: string }
   | { action: 'confirm_ddl'; draftId: string; confirmed: true }
 
 type EntityTableCommand =
   | EntityDdlCommand
   | { action: 'prepare' | 'refresh' }
+  | { action: 'preview_upgrade'; removeColumns?: string[] }
   | { action: 'execute'; previewHash?: string; confirmed: true }
   | { action: 'rebuild'; previewHash?: string; confirmed: true; allowDataLoss: boolean }
+  | { action: 'execute_upgrade'; upgradeSql: string; confirmed: true; removeColumns?: string[] }
+
+export type EntityTableAction = Exclude<EntityTableCommand['action'], EntityDdlCommand['action']>
 
 export type EntityTableIssue = {
   code: string
   title: string
   message: string
-  action: 'rebuild' | 'refresh' | 'review_ddl'
+  action: 'refresh' | 'review_ddl'
 }
 
 /** 保留后端签发的明确业务提示，不根据错误文案判断能否重建。 */
@@ -57,8 +69,12 @@ export type EntityTablePayload = {
   status: 'completed' | 'failed'
   preview?: EntityTablePreview
   ddlPreview?: EntityDdlPreview
+  upgradePreview?: { sql: string; removeColumns?: string[] }
   receipt?: { operationId: string; status: 'RUNNING' }
   operation?: DatabaseTableOperation | null
+  tablePresence?: 'PRESENT' | 'NOT_LISTED'
+  actualCreateSql?: string
+  actualCreateSqlWarning?: string
   readiness?: {
     ready: boolean
     reason?: string
@@ -101,13 +117,18 @@ async function requestEntityTableAction(
     id: randomUUID(),
     role: 'user',
     content: {
-      preview_ddl: '查看实体建表 DDL。',
+      read_ddl: '读取当前 DDL 和上一版 DDL。',
+      generate_ddl: '根据已确认的实体和需求重新生成目标建表语句。',
+      generate_ddl_from_current: '基于当前建表语句生成目标建表语句。',
+      import_ddl_from_database: '从模拟数据库导入当前建表语句作为目标草稿。',
       revise_ddl: '按修改意见重新生成实体建表 DDL。',
       confirm_ddl: '确认保存本版实体建表 DDL。',
       prepare: '读取已确认的实体建表 DDL。',
       execute: '确认执行当前实体建表 SQL。',
       rebuild: '确认清空该表数据并按当前 SQL 重建。',
-      refresh: '刷新实体表结构及原操作结果。'
+      refresh: '刷新实体表结构及原操作结果。',
+      preview_upgrade: '根据当前数据表和目标建表语句生成 ALTER。',
+      execute_upgrade: '明确确认本次保留数据升级。'
     }[command.action]
   })
   let payload: EntityTablePayload | undefined
@@ -143,18 +164,23 @@ async function requestEntityTableAction(
 export async function requestEntityTable(
   workspaceRoot: string,
   entityId: string,
-  action: 'prepare' | 'execute' | 'rebuild' | 'refresh',
+  action: EntityTableAction,
   previewHash?: string,
-  allowDataLoss = false
+  allowDataLoss = false,
+  upgradeSql = '',
+  removeColumns?: string[]
 ): Promise<EntityTablePayload> {
-  const command: EntityTableCommand =
-    action === 'rebuild'
-      ? { action, previewHash, confirmed: true, allowDataLoss }
-      : action === 'execute'
-        ? { action, previewHash, confirmed: true }
-        : { action }
+  let command: EntityTableCommand
+  switch (action) {
+    case 'rebuild': command = { action, previewHash, confirmed: true, allowDataLoss }; break
+    case 'preview_upgrade': command = { action, removeColumns }; break
+    case 'execute_upgrade': command = { action, upgradeSql, confirmed: true, removeColumns }; break
+    case 'execute': command = { action, previewHash, confirmed: true }; break
+    default: command = { action }
+  }
   const payload = await requestEntityTableAction(workspaceRoot, entityId, command)
   if (!payload.preview) throw new Error('实体建表接口未返回当前 SQL。')
+  if (action === 'preview_upgrade' && !payload.upgradePreview) throw new Error('实体建表接口未返回升级方案。')
   return payload
 }
 
@@ -162,22 +188,31 @@ export async function requestEntityTable(
 export async function requestEntityDdl(
   workspaceRoot: string,
   entityId: string,
-  command: EntityDdlCommand = { action: 'preview_ddl' }
+  command: EntityDdlCommand = { action: 'read_ddl' }
 ): Promise<EntityDdlPreview> {
   const payload = await requestEntityTableAction(workspaceRoot, entityId, command)
   const preview = payload.ddlPreview
+  if (!preview || preview.entityId !== entityId || typeof preview.tableName !== 'string' ||
+    !preview.tableName.trim()) {
+    throw new Error('实体接口未返回有效的表信息。')
+  }
+  if (!Array.isArray(preview.fieldDifferences) || preview.fieldDifferences.some((item) =>
+    !item || !['missing', 'extra'].includes(item.kind) || typeof item.name !== 'string' || !item.name.trim()
+  )) {
+    throw new Error('实体接口未返回有效的字段差异。')
+  }
+  if (command.action === 'read_ddl' && preview.confirmationStatus === 'empty') return preview
   if (
-    !preview ||
-    preview.entityId !== entityId ||
-    typeof preview.sql !== 'string' ||
-    !preview.sql.trim() ||
-    typeof preview.tableName !== 'string' ||
-    !preview.tableName.trim() ||
+    typeof preview.sql !== 'string' || !preview.sql.trim() ||
     typeof preview.draftId !== 'string' ||
     !/^[0-9a-f]{32}$/.test(preview.draftId) ||
     !['draft', 'confirmed'].includes(preview.confirmationStatus) ||
+    ((command.action === 'generate_ddl' || command.action === 'generate_ddl_from_current' ||
+      command.action === 'import_ddl_from_database') &&
+      preview.confirmationStatus !== 'draft') ||
     (command.action === 'revise_ddl' &&
       (preview.confirmationStatus !== 'draft' || preview.draftId === command.draftId)) ||
+    (command.action === 'generate_ddl_from_current' && preview.draftId === command.draftId) ||
     (command.action === 'confirm_ddl' &&
       (preview.confirmationStatus !== 'confirmed' || preview.draftId !== command.draftId))
   ) {

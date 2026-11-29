@@ -64,12 +64,12 @@ class EntityDdlTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.plan, ensure_ascii=False), encoding="utf-8")
 
     def request(self, **extra) -> EntityTableRequest:
-        """构造只包含工作区与实体身份的只读动作。"""
-        return EntityTableRequest.model_validate({"action": "preview_ddl", "entityId": "Product",
+        """构造默认生成草稿的请求，调用方可指定其他动作。"""
+        return EntityTableRequest.model_validate({"action": "generate_ddl", "entityId": "Product",
                                                    "workspaceRoot": str(self.workspace), **extra})
 
-    def test_preview_returns_validated_ai_sql_without_config_remote_or_writes(self) -> None:
-        """保留 AI 生成的主键、索引及审计规则，并复用同一规划的结果。"""
+    def test_generate_then_read_draft_without_remote_or_writes(self) -> None:
+        """读取草稿时复用生成结果，并保留主键、索引及审计规则。"""
         before = self.path.read_bytes()
         with patch("app.services.entity_tables.ApplicationConfigRepository") as repository, \
                 patch("app.services.entity_tables.ManagedDatabaseClient") as remote, \
@@ -77,7 +77,7 @@ class EntityDdlTests(unittest.TestCase):
             invoke = factory.return_value.invoke
             invoke.return_value.content = json.dumps({"sql": _PRODUCT_SQL, "error": None})
             preview = run_entity_table_action(self.request())["ddlPreview"]
-            self.assertEqual(run_entity_table_action(self.request())["ddlPreview"], preview)
+            self.assertEqual(run_entity_table_action(self.request(action="read_ddl"))["ddlPreview"], preview)
             invoke.assert_called_once()
             system, human = invoke.call_args.args[0]
             self.assertIn("DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP", system[1])
@@ -110,10 +110,11 @@ class EntityDdlTests(unittest.TestCase):
             revise = self.request(action="revise_ddl", draftId=first["draftId"], feedback=feedback)
             with self.assertRaisesRegex(ValueError, "生成失败"):
                 run_entity_table_action(revise)
-            self.assertEqual(run_entity_table_action(self.request())["ddlPreview"], first)
+            self.assertEqual(run_entity_table_action(self.request(action="read_ddl"))["ddlPreview"], first)
 
             revised = run_entity_table_action(revise)["ddlPreview"]
-            self.assertEqual(model.call_args.kwargs, {"previous_sql": _PRODUCT_SQL, "feedback": feedback})
+            self.assertEqual(model.call_args.kwargs, {"previous_sql": _PRODUCT_SQL, "feedback": feedback,
+                                                      "requirements": {}, "field_differences": []})
             self.assertNotEqual(revised["draftId"], first["draftId"])
             self.assertEqual(revised["confirmationStatus"], "draft")
             self.assertEqual(revised["sql"], revised_sql)
@@ -127,35 +128,35 @@ class EntityDdlTests(unittest.TestCase):
             expected = {**revised, "confirmationStatus": "confirmed"}
             self.assertEqual(run_entity_table_action(confirm)["ddlPreview"], expected)
             self.assertEqual(run_entity_table_action(confirm)["ddlPreview"], expected)
-            self.assertEqual(run_entity_table_action(self.request())["ddlPreview"], expected)
+            self.assertEqual(run_entity_table_action(self.request(action="read_ddl"))["ddlPreview"], expected)
             self.assertEqual(model.call_count, 3)
         record_path, = saved_dir.glob("*.json")
         self.assertEqual(json.loads(record_path.read_text(encoding="utf-8"))["sql"], revised_sql)
 
-    def test_plan_change_invalidates_ddl_confirmation(self) -> None:
-        """技术规划确认新版本后，先前生成的草稿不能成为正式 DDL。"""
+    def test_description_change_keeps_ddl_confirmation_available(self) -> None:
+        """设计说明变化且 SQL 仍符合结构时，可以确认现有草稿。"""
         with patch("app.services.entity_ddl.generate_entity_ddl", return_value=_PRODUCT_SQL) as model:
             draft = run_entity_table_action(self.request())["ddlPreview"]
             self.plan["entities"][0]["description"] = "商品基础信息"
             self.write_plan()
-            with self.assertRaisesRegex(ValueError, "草稿已变化"):
-                run_entity_table_action(self.request(action="confirm_ddl", draftId=draft["draftId"], confirmed=True))
-            current = run_entity_table_action(self.request())["ddlPreview"]
-            self.assertNotEqual(current["draftId"], draft["draftId"])
-            self.assertEqual(model.call_count, 2)
-        self.assertFalse((self.path.parent / "entity-ddl").exists())
+            confirm = self.request(action="confirm_ddl", draftId=draft["draftId"], confirmed=True)
+            confirmed = run_entity_table_action(confirm)["ddlPreview"]
+            self.assertEqual(confirmed["draftId"], draft["draftId"])
+            self.assertEqual(confirmed["confirmationStatus"], "confirmed")
+            self.assertEqual(model.call_count, 1)
 
-    def test_preview_regenerates_with_current_fields_and_escaped_table_name(self) -> None:
-        """规划修改后重新调用模型，显式物理表名和字段可空性使用当前版本。"""
+    def test_revision_uses_current_fields_and_escaped_table_name(self) -> None:
+        """明确修订时，以当前技术规划的物理表名和字段可空性生成 SQL。"""
         revised_sql = _PRODUCT_SQL.replace("`product`", "`商品``资料`").replace(
             "`category_code` VARCHAR(64) NOT NULL", "`category_code` VARCHAR(64) NULL",
         )
         with patch("app.services.entity_ddl.generate_entity_ddl", side_effect=[_PRODUCT_SQL, revised_sql]) as model:
-            run_entity_table_action(self.request())
+            draft = run_entity_table_action(self.request())["ddlPreview"]
             self.plan["entities"][0]["table_name"] = "商品`资料"
             self.plan["entities"][0]["fields"][1]["required"] = False
             self.write_plan()
-            preview = run_entity_table_action(self.request())["ddlPreview"]
+            revise = self.request(action="revise_ddl", draftId=draft["draftId"], feedback="按当前技术规划调整建表语句。")
+            preview = run_entity_table_action(revise)["ddlPreview"]
         self.assertEqual(model.call_count, 2)
         self.assertEqual(preview["tableName"], "商品`资料")
         self.assertEqual(preview["sql"], revised_sql)
@@ -165,7 +166,6 @@ class EntityDdlTests(unittest.TestCase):
         examples = [
             _PRODUCT_SQL + " SELECT 1;",
             _PRODUCT_SQL.replace("CREATE TABLE `product`", "CREATE TABLE `other`"),
-            _PRODUCT_SQL.replace("  `code`", "  `id` BIGINT NOT NULL COMMENT '系统主键',\n  `code`"),
             _PRODUCT_SQL.replace("`code` VARCHAR(64)", "`code` CHAR(64)"),
             _PRODUCT_SQL.replace("`code` VARCHAR(64)", "`code` VARCHAR(256)"),
             _PRODUCT_SQL.replace("`category_code` VARCHAR(64)", "`category_code` VARCHAR(256)"),
@@ -229,7 +229,7 @@ class EntityDdlTests(unittest.TestCase):
             """收集正式协议事件，不使用另建的测试专用传输。"""
             return "".join([part async for part in build_entity_tables_stream(payload={
                 "threadId": "ddl-test", "runId": "ddl-run", "forwardedProps": {"entityTables": {
-                    "action": "preview_ddl", "entityId": "Product", "workspaceRoot": str(self.workspace)}}})])
+                    "action": "generate_ddl", "entityId": "Product", "workspaceRoot": str(self.workspace)}}})])
         with patch("app.services.preview_runtime_guard.record_product_interaction") as interaction, \
                 patch("app.services.entity_ddl.generate_entity_ddl", side_effect=[ValueError("模型不可用"), _PRODUCT_SQL]):
             failure = asyncio.run(collect())
@@ -242,4 +242,4 @@ class EntityDdlTests(unittest.TestCase):
         self.assertIn('"ddlPreview"', success)
         self.assertIn('"status":"failed"', failure)
         self.assertIn("模型不可用", failure)
-        self.assertIn("preview_ddl", entity_tables_capabilities()["actions"])
+        self.assertIn("generate_ddl", entity_tables_capabilities()["actions"])

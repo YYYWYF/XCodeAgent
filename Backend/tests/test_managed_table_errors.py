@@ -35,13 +35,13 @@ class ManagedTableErrorTests(unittest.TestCase):
         self.assertNotIn("HTTP", str(caught.exception))
         return caught.exception
 
-    def test_confirmed_structure_mismatch_offers_explicit_rebuild(self) -> None:
-        """只有明确拒绝 CREATE 的结构冲突才建议重建。"""
+    def test_confirmed_structure_mismatch_offers_upgrade_review(self) -> None:
+        """明确拒绝 CREATE 后引导结构检查和保留数据升级。"""
 
         error = self.failure(409, "STRUCTURE_MISMATCH")
         self.assertEqual(error.issue["title"], "表结构已变更")
-        self.assertEqual(error.issue["action"], "rebuild")
-        self.assertIn("清空", str(error))
+        self.assertEqual(error.issue["action"], "refresh")
+        self.assertIn("保留数据升级", str(error))
         self.assertFalse(error.uncertain)
 
     def test_busy_and_ownership_conflicts_never_offer_rebuild(self) -> None:
@@ -97,5 +97,5 @@ class ManagedTableErrorTests(unittest.TestCase):
         self.assertIn('"status":"failed"', output)
         self.assertIn('"issue":', output)
         self.assertIn("STRUCTURE_MISMATCH", output)
-        self.assertIn("rebuild", output)
+        self.assertIn("保留数据升级", output)
         self.assertNotIn("do-not-expose", output)

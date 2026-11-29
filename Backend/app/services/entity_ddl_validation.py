@@ -4,15 +4,19 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.authorization_table_projection import sql_tokens
+
 
 _IDENTIFIER = r"`(?:``|[^`\x00])+`"
 _COMMENT = r"'(?:''|\\\\|[^'\\\x00])*'"
 _TYPE = r"[A-Z]+(?:\s*\(\s*[0-9]+(?:\s*,\s*[0-9]+)?\s*\))?"
 _CREATE = re.compile(rf"CREATE\s+TABLE\s+(?P<table>{_IDENTIFIER})\s*\(\s*", re.I)
+# SHOW CREATE TABLE 可能显式输出列排序规则，并用 DEFAULT NULL 表示可空列。
 _COLUMN = re.compile(
-    rf"(?P<name>{_IDENTIFIER})\s+(?P<type>{_TYPE})\s+(?P<required>NOT\s+)?NULL"
-    r"(?P<default>\s+DEFAULT\s+CURRENT_TIMESTAMP(?:\(\))?"
-    r"(?:\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\))?)?)?"
+    rf"(?P<name>{_IDENTIFIER})\s+(?P<type>{_TYPE})"
+    r"(?:\s+COLLATE\s+(?P<collation>utf8mb4_bin))?(?:\s+(?P<required>NOT\s+)?NULL)?"
+    r"(?:(?P<default>\s+DEFAULT\s+CURRENT_TIMESTAMP(?:\(\))?"
+    r"(?:\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\))?)?)|(?P<default_null>\s+DEFAULT\s+NULL))?"
     rf"\s+COMMENT\s+(?P<comment>{_COMMENT})\s*",
     re.I,
 )
@@ -58,27 +62,32 @@ def _identifier(quoted: str) -> str:
     return quoted[1:-1].replace("``", "`")
 
 
-def _validate_column(match: re.Match, field: dict[str, Any]) -> str:
+def _validate_column(match: re.Match, field: dict[str, Any] | None) -> str:
     """核对列身份、语义类型、可空性以及允许的时间默认值语法。"""
 
     name = _identifier(match["name"])
     sql_type = re.sub(r"\s+", "", match["type"]).upper()
-    if name != field["name"]:
-        raise ValueError("AI 生成的 DDL 列名或顺序与已确认字段清单不一致。")
-    if re.fullmatch(_TYPES[field["type"]], sql_type) is None:
-        raise ValueError(f"AI 生成的字段 `{name}` 类型不符合已确认设计或 DDL 规则。")
+    allowed_types = (_TYPES[field["type"]],) if field is not None else _TYPES.values()
+    if not any(re.fullmatch(pattern, sql_type) for pattern in allowed_types):
+        raise ValueError(f"字段 `{name}` 的类型不符合已确认设计或 DDL 规则。")
     if size := _VARCHAR.fullmatch(sql_type):
         length = int(size[1])
         if length > 16383:
-            raise ValueError(f"AI 生成的字段 `{name}` 字符长度超出 MySQL 限制。")
-        if field["type"] == "enum" and any(len(value) > length for value in field.get("enum_values", [])):
+            raise ValueError(f"字段 `{name}` 的字符长度超出 MySQL 限制。")
+        if field is not None and field["type"] == "enum" and any(
+            len(value) > length for value in field.get("enum_values", [])
+        ):
             raise ValueError(f"字段 `{name}` 的 VARCHAR 长度不足以容纳已确认的枚举取值。")
+    elif match["collation"]:
+        raise ValueError(f"字段 `{name}` 的类型不支持 COLLATE。")
     if precision := _DECIMAL.fullmatch(sql_type):
         total, scale = int(precision[1]), int(precision[2])
         if total > 65 or scale > min(30, total):
-            raise ValueError(f"AI 生成的字段 `{name}` 小数精度超出 MySQL 限制。")
-    if bool(match["required"]) != field["required"]:
-        raise ValueError(f"AI 生成的字段 `{name}` 可空性与已确认设计不一致。")
+            raise ValueError(f"字段 `{name}` 的小数精度超出 MySQL 限制。")
+    if field is not None and bool(match["required"]) != field["required"]:
+        raise ValueError(f"字段 `{name}` 的可空性与已确认设计不一致。")
+    if match["required"] and match["default_null"]:
+        raise ValueError(f"非空字段 `{name}` 不能使用 DEFAULT NULL。")
     if match["default"] and sql_type != "TIMESTAMP":
         raise ValueError(f"字段 `{name}` 不能使用审计时间默认值。")
     return sql_type
@@ -89,7 +98,7 @@ def parse_entity_ddl(sql: str, table_name: str) -> EntityDdlStructure:
 
     create = _CREATE.match(sql)
     if not create or _identifier(create["table"]) != table_name:
-        raise ValueError("AI 必须为当前目标表生成一条 CREATE TABLE 语句。")
+        raise ValueError("DDL 必须是当前目标表的一条 CREATE TABLE 语句。")
 
     columns: dict[str, re.Match[str]] = {}
     primary = None
@@ -100,50 +109,106 @@ def parse_entity_ddl(sql: str, table_name: str) -> EntityDdlStructure:
         if column := _COLUMN.match(sql, cursor):
             name = _identifier(column["name"])
             if not _FIELD_NAME.fullmatch(name) or name in columns:
-                raise ValueError("AI 生成的 DDL 包含无效或重复字段。")
+                raise ValueError("DDL 包含无效或重复字段。")
             columns[name] = column
             cursor = column.end()
         elif key := _PRIMARY.match(sql, cursor):
             if primary is not None:
-                raise ValueError("AI 生成的 DDL 最多允许一个单列主键。")
+                raise ValueError("DDL 最多允许一个单列主键。")
             primary = _identifier(key["column"])
             cursor = key.end()
         elif index := _INDEX.match(sql, cursor):
             name = _identifier(index["index"])
             target = _identifier(index["column"])
             if name != f"idx_{target}" or len(name) > 64 or target in indexes:
-                raise ValueError("AI 生成的普通索引名称无效或重复。")
+                raise ValueError("普通索引名称无效或重复。")
             indexes.add(target)
             cursor = index.end()
         else:
-            raise ValueError("AI 生成的 DDL 含有不支持的列定义或约束。")
+            raise ValueError("DDL 含有不支持的列定义或约束。")
 
         if sql[cursor:cursor + 1] == ")":
             break
         separator = _SEPARATOR.match(sql, cursor)
         if separator is None:
-            raise ValueError("AI 生成的 DDL 建表定义不完整。")
+            raise ValueError("DDL 建表定义不完整。")
         cursor = separator.end()
 
     options = _OPTIONS.fullmatch(sql, cursor + 1)
     if not options:
-        raise ValueError("AI 生成的 DDL 表选项无效，或包含额外 SQL 语句。")
+        raise ValueError("DDL 表选项无效，或包含额外 SQL 语句。")
     if not columns or not indexes <= columns.keys() or (primary is not None and primary not in columns):
         raise ValueError("DDL 缺少字段或键引用了不存在的字段。")
     return EntityDdlStructure(columns, primary, indexes, options["comment"])
 
 
+def _omit_actual_column_collations(sql: str) -> str:
+    """省略 CREATE 表体中直接声明的列排序规则，保留表选项及原始注释。"""
+    create = _CREATE.match(sql)
+    if not create:
+        return sql
+
+    body = sql[create.end():]
+    try:
+        tokens = sql_tokens(body)
+    except ValueError:
+        return sql
+
+    parts = [sql[:create.end()]]
+    cursor = depth = 0
+    is_column = False
+    for index, (word, start, _) in enumerate(tokens):
+        if depth == 0:
+            if word == ")":
+                break
+            # SHOW CREATE TABLE 为列名加反引号。顶层分隔符之后也可能是索引或约束。
+            if index == 0 or tokens[index - 1][0] == ",":
+                is_column = word.startswith("`")
+            if is_column and word.upper() == "COLLATE" and index + 1 < len(tokens):
+                collation, _, end = tokens[index + 1]
+                if re.fullmatch(r"[a-zA-Z0-9_]+", collation.strip("`")):
+                    parts.append(body[cursor:start].rstrip(" \t"))
+                    cursor = end
+
+        # 字段类型、表达式和索引字段内的逗号不分隔表定义。
+        if word == "(":
+            depth += 1
+        elif word == ")":
+            depth -= 1
+    parts.append(body[cursor:])
+    return "".join(parts)
+
+
+def format_actual_entity_ddl(sql: str, table_name: str) -> str:
+    """把数据库读回的列定义整理成目标建表语句的展示格式。"""
+    sql = _omit_actual_column_collations(sql)
+    try:
+        structure = parse_entity_ddl(sql, table_name)
+    except ValueError:
+        # 完整列格式化失败时仍返回已移除列级排序规则的 SQL。
+        return sql
+
+    parts: list[str] = []
+    cursor = 0
+    for column in structure.columns.values():
+        parts.append(sql[cursor:column.start()])
+        nullable = "NOT NULL" if column["required"] else "NULL"
+        default = (column["default"] or "").upper()
+        parts.append(f"{column['name']} {column['type'].upper()} {nullable}{default} COMMENT {column['comment']}")
+        cursor = column.end("comment")
+    parts.append(sql[cursor:])
+    return "".join(parts)
+
+
 def validate_entity_ddl(sql: str, entity: dict[str, Any]) -> None:
-    """将已解析的字段和键约束与当前已确认技术规划逐一核对。"""
+    """核对正式实体字段和键，允许存在额外列。"""
 
     structure = parse_entity_ddl(sql, entity["table_name"])
     fields = entity["fields"]
-    if len(structure.columns) > len(fields):
-        raise ValueError("AI 生成的 DDL 包含未确认的实体字段。")
-    if len(structure.columns) < len(fields):
-        raise ValueError("AI 生成的 DDL 遗漏了已确认的实体字段。")
-    column_types = {field["name"]: _validate_column(column, field)
-                    for column, field in zip(structure.columns.values(), fields)}
+    by_name = {field["name"]: field for field in fields}
+    if missing := "、".join(name for name in by_name if name not in structure.columns):
+        raise ValueError(f"DDL 缺少已确认的字段 {missing}。")
+    column_types = {name: _validate_column(column, by_name.get(name)) for name, column in structure.columns.items()}
     _validate_keys(fields, column_types, structure.primary, structure.indexes)
 
 
@@ -158,15 +223,15 @@ def _validate_keys(
         if any(_MARKED_IDENTITY.search(field.get(key, "")) for key in ("label", "description"))
     }
     if marked and {primary} != marked:
-        raise ValueError("AI 生成的单列主键必须对应正式设计中标注为唯一标识的字段。")
+        raise ValueError("DDL 的单列主键必须对应正式设计中标注为唯一标识的字段。")
     if primary is not None:
         field = by_name.get(primary)
         if not field or not field["required"] or not any(
             "唯一标识" in field.get(key, "") for key in ("label", "description")
         ):
-            raise ValueError("AI 生成的单列主键缺少非空唯一标识依据。")
-    if not indexes <= by_name.keys() or primary in indexes or len(indexes) > 64:
-        raise ValueError("AI 生成的普通索引目标不存在、重复覆盖主键或超过数量限制。")
+            raise ValueError("DDL 的单列主键缺少非空唯一标识依据。")
+    if primary in indexes or len(indexes) > 64:
+        raise ValueError("普通索引目标不存在、重复覆盖主键或超过数量限制。")
     # 布尔和二值枚举的取值范围可以从正式设计直接确定，其他字段由模型按业务语义判断。
     for field in fields:
         if field["name"] in indexes and (

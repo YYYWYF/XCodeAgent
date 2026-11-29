@@ -1,10 +1,10 @@
 # Studio 接入 SaaS 数据源资源注册
 
-本文件记录内置数据源资源注册合同。实体建表与单表结构检查见 [实体建表接入](ENTITY_TABLE_EXECUTION.md)，全应用启动检查与连接注入见 [整体方案](BUILTIN_DATASOURCE_OVERALL_REVIEW.md)。SaaS 接口与部署说明见同级项目的 [项目说明](../../managed-database-service/README.md) 和 [服务设计](../../managed-database-service/docs/managed-database-design.md)。
+本文件记录内置数据源资源注册合同。实体建表与单表结构检查见 [实体建表接入](ENTITY_TABLE_EXECUTION.md)，全应用启动检查与连接注入见 [整体方案](BUILTIN_DATASOURCE_OVERALL_REVIEW.md)。数据库服务部署说明见 `springboot-template` 仓库的 `README.md` 和 `template-engine/engine-service/docs/managed-database.md`。
 
 ## 资源标识
 
-`datasourceKey` 标识应用绑定的一份逻辑数据源资源，`datasourceId` 标识其物理挂载。Studio 应用 ID 保持原定义；当前每应用绑定一份资源，同应用分支复用。资源接口根路径为 `/managed-database/datasources`，全新管理库使用同级项目的 [初始化建表脚本](../../managed-database-service/src/main/resources/db/manual/managed-database-schema.sql)。
+`datasourceKey` 标识应用绑定的一份逻辑数据源资源，`datasourceId` 标识其物理挂载。Studio 应用 ID 保持原定义；当前每应用绑定一份资源，同应用分支复用。资源接口根路径为 `/managed-database/datasources`。新管理库的初始化脚本位于 `springboot-template` 的 `template-engine/engine-service/src/main/resources/db/manual/managed-database-schema.sql`。
 
 ## 触发位置
 
@@ -97,7 +97,7 @@ datasourceKey 可以数字开头，SQL 必须引用完整标识符，例如 `` `
 后端配置如下，密钥与 SaaS 的 MANAGED_DATABASE_SERVICE_KEY 保持一致：
 
 ```dotenv
-DEVAGENTSTUDIO_MANAGED_DATABASE_BASE_URL=http://127.0.0.1:18081
+DEVAGENTSTUDIO_MANAGED_DATABASE_BASE_URL=http://127.0.0.1:18080
 MANAGED_DATABASE_SERVICE_KEY=
 DEVAGENTSTUDIO_MANAGED_DATABASE_TIMEOUT_SECONDS=15
 ```

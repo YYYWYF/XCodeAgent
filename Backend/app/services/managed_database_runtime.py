@@ -23,7 +23,6 @@ from app.services.entity_table_binding import bind_plan_entity_tables
 from app.services.managed_database_client import ManagedDatabaseClient, ManagedDatabaseStartupError
 from app.services.managed_database_readiness import database_check_report
 from app.workspace.endpoint_design_documents import technical_plan_path
-from app.workspace.entity_ddl_documents import read_confirmed_ddl
 
 
 class RuntimeConnection(BaseModel):
@@ -60,7 +59,7 @@ class StartupSnapshot:
     entities: tuple[tuple[str, str, str], ...] = ()
 
 
-def _current_documents(root: Path) -> tuple[dict, dict, str, str]:
+def _current_documents(root: Path) -> tuple[dict, dict, str]:
     """读取唯一应用配置和当前技术规划，计算不持久化的启动指纹。"""
 
     try:
@@ -74,22 +73,23 @@ def _current_documents(root: Path) -> tuple[dict, dict, str, str]:
         raise ManagedDatabaseStartupError("请先完成应用配置并确认技术规划，再启动内置数据库应用。") from None
     if not isinstance(plan, dict) or plan.get("artifact_type") != "technical-plan" or plan.get("confirmation_status") != "confirmed":
         raise ManagedDatabaseStartupError("技术规划尚未确认，请先确认当前实体设计，再启动应用。")
-    # DDL 绑定技术规划原文件的摘要，启动检查沿用同一版本边界。
+    # 启动检查仍绑定完整规划和配置，DDL 单独校验当前实体设计。
     plan_digest = hashlib.sha256(plan_bytes).hexdigest()
     digest = hashlib.sha256(json.dumps([application, plan_digest], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    return application, plan, plan_digest, digest
+    return application, plan, digest
 
 
 def _require_current(root: Path, snapshot: StartupSnapshot) -> None:
     """等待、构建或取密期间发生配置和设计变更时拒绝旧启动快照。"""
 
-    _, _, plan_digest, digest = _current_documents(root)
+    _, plan, digest = _current_documents(root)
     if digest != snapshot.digest:
         raise ManagedDatabaseStartupError("应用配置或技术规划已变化，请重新启动，不能沿用本次数据库检查。")
     try:
         for (entity_id, _, table_name), sql in zip(snapshot.entities, snapshot.sqls):
-            record = read_confirmed_ddl(root, entity_id, plan_digest)
-            if record is None or record.table_name != table_name or record.sql != sql:
+            entity = next(item for item in plan["entities"] if item["id"] == entity_id)
+            record = require_confirmed_entity_ddl(root, entity)
+            if record.table_name != table_name or record.sql != sql:
                 raise ValueError("已确认的 DDL 与启动快照不一致。")
     except ValueError:
         raise ManagedDatabaseStartupError("已确认的实体 DDL 已变化或不可读取，请核对后重新启动。") from None
@@ -162,7 +162,7 @@ def prepare_managed_startup(
     datasource = application.get("datasource") or {}
     if not isinstance(datasource, dict) or not isinstance(datasource.get("db"), dict) or datasource["db"].get("useBuiltin") is not True:
         return None
-    application, plan, plan_digest, digest = _current_documents(root)
+    application, plan, digest = _current_documents(root)
     try:
         binding = ManagedDatabaseRegistration.model_validate(application.get("managedDatabase") or {})
         current_datasource = application.get("datasource") or {}
@@ -174,7 +174,7 @@ def prepare_managed_startup(
             raise ValueError()
         if bind_plan_entity_tables(plan, application).get("entities") != entities:
             raise ValueError()
-        records = [require_confirmed_entity_ddl(root, entity, plan_digest) for entity in entities]
+        records = [require_confirmed_entity_ddl(root, entity) for entity in entities]
     except EntityDdlRequiredError as exc:
         raise ManagedDatabaseStartupError(str(exc)) from None
     except (ValueError, KeyError, TypeError):

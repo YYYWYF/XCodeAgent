@@ -261,6 +261,16 @@ def _clear_iteration_artifacts(
             if name == "ui-design" and carried_keys:
                 # 只清掉没被继承的设计稿，保留登记过的页面代码目录。
                 _clear_ui_design_except(entry, carried_keys)
+            elif (name == "plans" and not entry.is_symlink() and not entry.is_junction()
+                  and (entry / "entity-ddl").is_dir()):
+                # 保留已确认实体 DDL，供新迭代查看和生成变更。
+                for artifact in entry.iterdir():
+                    if artifact.name == "entity-ddl":
+                        continue
+                    if artifact.is_dir():
+                        shutil.rmtree(artifact, ignore_errors=True)
+                    else:
+                        artifact.unlink(missing_ok=True)
             else:
                 shutil.rmtree(entry, ignore_errors=True)
             cleared_any = True

@@ -8,7 +8,7 @@
 
 新增 `/data-sources/database-rows` 与 `/data-sources/database-operations`，继续使用原独立数据源 AG-UI 生命周期。表数据动作只接受 workspaceRoot、sourceId、table、pageNumber、pageSize；后端从权威配置解析数据源 Key，先通过 SaaS 归属目录，再向 SaaS `/tables/{tableName}/data/run` 提交空条件 QUERY。服务密钥始终留在后端。
 
-`managed_database_agui.py` 使用 httpx-sse 处理标准 SSE、ag_ui.core 官方事件模型校验事件，核对开始/结束身份及 CUSTOM、STATE_SNAPSHOT、RUN_FINISHED 的结果一致性。完整结束且响应中的应用、表、页码、列名和行数都通过校验后才向页面返回，不自动重试、不自写 SSE 行解析器。httpx-sse 已显式声明在 requirements.txt。
+`managed_database_client.py` 向 SaaS 发送一次 JSON 请求，并校验 HTTP 200 与 Bee 响应包装。`managed_database_table_data.py` 核对返回的应用、表、页码、列名与行数后，才通过原 AG-UI 动作向页面返回数据。
 
 数据分页使用 hasMore 和每页 10/20/50/100 条选项，不伪造总数；刷新重新读取当前页，实体建表通知后回第一页。显示精确文本、SQL NULL、空字符串和 HEX 格式；长内容可打开只读详情，截断结果有提示。错误、空结果和加载状态独立显示，使用现有紫色明暗主题与弹窗令牌。本期不提供筛选、SQL 控制台或数据编辑。
 

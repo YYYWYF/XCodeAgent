@@ -2,7 +2,6 @@
 
 import json
 from collections import OrderedDict
-from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -10,15 +9,18 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from app.agents.entity_ddl import generate_entity_ddl
-from app.domain.entity_tables import EntityDdlRecord, EntityTableRequest
-from app.services.entity_ddl_validation import validate_entity_ddl
+from app.branding import WORKSPACE_ARTIFACT_DIR
+from app.domain.entity_tables import EntityDdlRecord, EntityTableRequest, PreviousEntityDdl
+from app.services.entity_ddl_validation import parse_entity_ddl, validate_entity_ddl
 from app.services.entity_definitions import ENTITY_FIELD_NAME_RE, ENTITY_FIELD_TYPES, entity_database_table_name
 from app.workspace.endpoint_design_documents import technical_plan_path
-from app.workspace.entity_ddl_documents import read_confirmed_ddl, require_ddl_plan_version, write_confirmed_ddl
+from app.workspace.entity_ddl_documents import read_saved_entity_ddl, write_confirmed_ddl
 
 
 _STATE_LOCK = Lock()
 _ENTITY_LOCKS = WeakValueDictionary()
+
+
 _DRAFTS: OrderedDict[tuple[Path, str], EntityDdlRecord] = OrderedDict()
 _MAX_DRAFTS = 64
 
@@ -59,11 +61,10 @@ def _model_entity(entity: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _read_entity(path: Path, entity_id: str) -> tuple[dict[str, Any], str]:
-    """从同一份已确认文件取得实体输入及其版本摘要。"""
+def _read_entity(path: Path, entity_id: str) -> dict[str, Any]:
+    """从当前已确认技术规划读取实体输入。"""
     try:
-        content = path.read_bytes()
-        plan = json.loads(content.decode("utf-8"))
+        plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise ValueError("请先完成并确认技术规划，再查看建表 DDL。") from None
     if (not isinstance(plan, dict) or plan.get("artifact_type") != "technical-plan"
@@ -74,27 +75,68 @@ def _read_entity(path: Path, entity_id: str) -> tuple[dict[str, Any], str]:
         if isinstance(entities, list) else []
     if len(matches) != 1:
         raise ValueError("当前技术规划中不存在唯一的目标实体。")
-    return _model_entity(matches[0]), sha256(content).hexdigest()
+    return _model_entity(matches[0])
 
 
-def _draft_for_version(key: tuple[Path, str], plan_digest: str) -> EntityDdlRecord | None:
-    """恢复相同版本的内存草稿，释放已过期的规划版本。"""
+def _confirmed_requirements(workspace: Path, entity_id: str, entity_name: str) -> dict[str, Any]:
+    """只投影已确认需求的摘要、原需求和匹配当前实体的定义。"""
+    path = workspace / WORKSPACE_ARTIFACT_DIR / "specs" / "requirement-spec.json"
+    if not path.resolve().is_relative_to(workspace):
+        raise ValueError("需求文档路径超出当前工作区。")
+    try:
+        requirements = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError("无法读取当前已确认需求。") from exc
+    if not isinstance(requirements, dict) or requirements.get("confirmation_status") != "confirmed":
+        return {}
+    context = {key: value[:12000] for key in ("summary", "source_request")
+               if isinstance(value := requirements.get(key), str)}
+    entities = requirements.get("entities")
+    if isinstance(entities, list):
+        matches = [item for item in entities if isinstance(item, dict) and
+                   (item.get("id") == entity_id or item.get("name") == entity_name)]
+        if len(matches) == 1:
+            context["entity_requirements"] = json.dumps(matches[0], ensure_ascii=False, sort_keys=True)[:12000]
+    return context
+
+
+def _read_draft(key: tuple[Path, str]) -> EntityDdlRecord | None:
+    """读取该实体最近一次生成的待确认草稿。"""
     with _STATE_LOCK:
         draft = _DRAFTS.get(key)
-        if draft is not None and draft.plan_digest == plan_digest:
+        if draft is not None:
             _DRAFTS.move_to_end(key)
-            return draft
-        _DRAFTS.pop(key, None)
-    return None
+        return draft
 
 
 def _stage_draft(key: tuple[Path, str], draft: EntityDdlRecord) -> None:
-    """仅在校验成功后替换旧草稿，并限制进程内保留数量。"""
+    """保存待确认内容并限制进程内保留数量。"""
     with _STATE_LOCK:
         _DRAFTS[key] = draft
         _DRAFTS.move_to_end(key)
         if len(_DRAFTS) > _MAX_DRAFTS:
             _DRAFTS.popitem(last=False)
+
+
+def _field_differences(saved: EntityDdlRecord | None, entity: dict[str, Any]) -> list[dict[str, str]]:
+    """使用现有比对规则处理导入时的列名或从建表 SQL 读取的列名。"""
+    if saved is None:
+        return []
+    saved_columns = saved.imported_column_names
+    if not saved_columns:
+        try:
+            saved_columns = tuple(parse_entity_ddl(saved.sql, saved.table_name).columns)
+        except ValueError:
+            # 无法提取字段时继续显示原 SQL，避免把所有字段误判为缺少。
+            return []
+    saved_names = set(saved_columns)
+    target_names = {field["name"] for field in entity["fields"]}
+    return [
+        *({"kind": "missing", "name": field["name"]} for field in entity["fields"] if field["name"] not in saved_names),
+        *({"kind": "extra", "name": name} for name in saved_columns if name not in target_names),
+    ]
 
 
 def _view(record: EntityDdlRecord, entity: dict[str, Any], *, confirmed: bool) -> dict[str, Any]:
@@ -106,36 +148,38 @@ def _view(record: EntityDdlRecord, entity: dict[str, Any], *, confirmed: bool) -
         "sql": record.sql,
         "draftId": record.draft_id,
         "confirmationStatus": "confirmed" if confirmed else "draft",
+        "fieldDifferences": _field_differences(record, entity),
+        **({"previous": record.previous.model_dump()} if record.previous else {}),
     }
 
 
-def _confirmed_view(record: EntityDdlRecord, entity: dict[str, Any]) -> dict[str, Any]:
-    """展示或执行前复核正式记录仍对应已确认实体。"""
-    _validate_confirmed_record(record, entity)
-    return _view(record, entity, confirmed=True)
-
-
 def require_confirmed_entity_ddl(
-    workspace: Path, entity: dict[str, Any], plan_digest: str,
+    workspace: Path, entity: dict[str, Any],
 ) -> EntityDdlRecord:
-    """使用调用方读取的同一规划版本验明正式 SQL，不调用模型或读取草稿。"""
+    """按调用方读取的当前实体校验已保存的正式 SQL。"""
     model_entity = _model_entity(entity)
-    record = read_confirmed_ddl(workspace, entity["id"], plan_digest)
+    record = read_saved_entity_ddl(workspace, entity["id"])
+    review_message = f"请先在实体「{model_entity['name']}」的「建表 DDL」页签确认并保存当前版本。"
     if record is None:
-        raise EntityDdlRequiredError(f"请先在实体「{model_entity['name']}」的「建表 DDL」页签确认并保存当前版本。")
-    _validate_confirmed_record(record, model_entity)
+        raise EntityDdlRequiredError(review_message)
+    try:
+        _validate_confirmed_record(record, model_entity)
+    except ValueError:
+        raise EntityDdlRequiredError(review_message) from None
     return record
 
 
 def _validate_confirmed_record(record: EntityDdlRecord, entity: dict[str, Any]) -> None:
-    """按正式规划校验已保存 SQL 的表名、字段和约束。"""
+    """按正式规划校验建表 SQL 的表名、字段和约束。"""
     if record.table_name != entity["table_name"]:
         raise ValueError("已保存的建表 DDL 与当前表名不一致。")
     validate_entity_ddl(record.sql, entity)
 
 
-def run_entity_ddl_action(request: EntityTableRequest) -> dict[str, Any]:
-    """对当前实体串行读取、修订或确认，模型输出仅进入内存待确认稿。"""
+def run_entity_ddl_action(
+    request: EntityTableRequest, *, imported_ddl: tuple[str, str, tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
+    """对当前实体串行处理 DDL，数据库导入和模型生成均进入待确认稿。"""
     workspace = Path(request.workspace_root).expanduser().resolve()
     plan_path = technical_plan_path(workspace).resolve()
     if not plan_path.is_relative_to(workspace):
@@ -144,49 +188,85 @@ def run_entity_ddl_action(request: EntityTableRequest) -> dict[str, Any]:
     with _STATE_LOCK:
         lock = _ENTITY_LOCKS.setdefault(key, Lock())
     with lock:
-        return _apply_ddl_action(request, workspace, plan_path, key)
+        return _apply_ddl_action(request, workspace, plan_path, key, imported_ddl=imported_ddl)
 
 
 def _apply_ddl_action(
     request: EntityTableRequest, workspace: Path, plan_path: Path, key: tuple[Path, str],
+    *, imported_ddl: tuple[str, str, tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
-    """核对当前规划和草稿版本，并在显式确认后提升为正式记录。"""
-    entity, plan_digest = _read_entity(plan_path, request.entity_id)
-    confirmed = read_confirmed_ddl(workspace, request.entity_id, plan_digest)
-    if confirmed is not None:
-        if request.action == "preview_ddl" or (
-            request.action == "confirm_ddl" and request.draft_id == confirmed.draft_id
-        ):
-            return _confirmed_view(confirmed, entity)
-        raise ValueError("当前实体已有已确认 DDL，请重新读取。")
+    """读取、生成或修订 DDL，并在明确确认对应草稿后保存。"""
+    entity = _read_entity(plan_path, request.entity_id)
+    saved = read_saved_entity_ddl(workspace, request.entity_id)
+    if (request.action == "confirm_ddl" and saved is not None and request.draft_id == saved.draft_id
+            and saved.table_name == entity["table_name"]):
+        return _view(saved, entity, confirmed=True)
 
-    draft = _draft_for_version(key, plan_digest)
-    if request.action == "preview_ddl" and draft is not None:
-        return _view(draft, entity, confirmed=False)
-    if request.action != "preview_ddl" and (draft is None or draft.draft_id != request.draft_id):
-        raise ValueError("DDL 草稿已变化或失效，请重新读取后再操作。")
+    draft = _read_draft(key)
+    if request.action == "read_ddl":
+        if draft is not None:
+            return _view(draft, entity, confirmed=False)
+        # 已保存的 SQL 直接展示，字段差异仅供阅读。
+        if saved is not None:
+            return _view(saved, entity, confirmed=True)
+        return {
+            "entityId": request.entity_id, "entityName": entity["name"], "tableName": entity["table_name"],
+            "confirmationStatus": "empty", "fieldDifferences": [],
+        }
+    if request.action in {"revise_ddl", "confirm_ddl"} or (
+        request.action == "generate_ddl_from_current" and request.draft_id is not None
+    ):
+        if draft is None or draft.draft_id != request.draft_id:
+            raise ValueError("DDL 草稿已变化或失效，请重新读取后再操作。")
     if request.action == "confirm_ddl" and draft is not None:
-        confirmed = write_confirmed_ddl(workspace, plan_path, draft)
+        if draft.imported_column_names is not None:
+            if draft.table_name != entity["table_name"]:
+                raise ValueError("当前实体表名已变化，请重新导入建表语句。")
+        else:
+            _validate_confirmed_record(draft, entity)
+        confirmed = write_confirmed_ddl(workspace, draft)
         with _STATE_LOCK:
             _DRAFTS.pop(key, None)
-        return _confirmed_view(confirmed, entity)
+        return _view(confirmed, entity, confirmed=True)
 
-    # 修订基于用户实际审阅的 SQL。模型调用、校验或上游检查失败时保留旧草稿。
-    if draft is None:
-        sql = generate_entity_ddl(entity)
-    else:
-        sql = generate_entity_ddl(entity, previous_sql=draft.sql, feedback=(request.feedback or "").strip())
+    previous = PreviousEntityDdl(table_name=saved.table_name, draft_id=saved.draft_id, sql=saved.sql) if saved else None
+    if request.action == "import_ddl_from_database":
+        if imported_ddl is None:
+            raise ValueError("模拟数据库未返回建表语句。")
+        table_name, sql, column_names = imported_ddl
+        if table_name != entity["table_name"]:
+            raise ValueError("模拟数据库返回的建表语句与当前数据表不匹配。")
+        imported = EntityDdlRecord(
+            entity_id=request.entity_id, table_name=table_name, draft_id=uuid4().hex,
+            sql=sql, previous=previous, imported_column_names=column_names,
+        )
+        _stage_draft(key, imported)
+        return _view(imported, entity, confirmed=False)
+
+    model_baseline = None
+    feedback = (request.feedback or "").strip()
+    if request.action == "generate_ddl_from_current":
+        # 已有草稿时按用户正在查看的版本同步，正式记录仅作为审阅时的上一版。
+        model_baseline = draft if request.draft_id is not None else saved
+        if model_baseline is None:
+            raise ValueError("请先生成建表语句。")
+    elif request.action == "revise_ddl":
+        model_baseline = draft
+    differences = _field_differences(model_baseline, entity)
+    # 仅在缺少实体字段时发起同步。只有多余字段时仍可按意见调整。
+    if request.action == "generate_ddl_from_current" and not feedback and not any(
+        item["kind"] == "missing" for item in differences
+    ):
+        raise ValueError("未检测到需要同步的实体字段。")
+
+    # 旧版原文用于审阅比对。按实体生成时，模型只读取当前实体和已确认需求。
+    requirements = _confirmed_requirements(workspace, request.entity_id, entity["name"])
+    sql = generate_entity_ddl(entity, previous_sql=model_baseline.sql if model_baseline else None,
+                              feedback=feedback, requirements=requirements, field_differences=differences)
     validate_entity_ddl(sql, entity)
-    require_ddl_plan_version(plan_path, plan_digest)
-    confirmed = read_confirmed_ddl(workspace, request.entity_id, plan_digest)
-    if confirmed is not None:
-        if request.action == "preview_ddl":
-            return _confirmed_view(confirmed, entity)
-        raise ValueError("生成期间当前实体已确认 DDL，请重新读取。")
-
     revised = EntityDdlRecord(
-        entity_id=request.entity_id, table_name=entity["table_name"],
-        plan_digest=plan_digest, draft_id=uuid4().hex, sql=sql,
+        entity_id=request.entity_id, table_name=entity["table_name"], draft_id=uuid4().hex,
+        sql=sql, previous=previous,
     )
     _stage_draft(key, revised)
     return _view(revised, entity, confirmed=False)

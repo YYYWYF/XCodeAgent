@@ -2,6 +2,7 @@ import { CodeOutlined, DatabaseOutlined } from '@ant-design/icons'
 import { Tabs, Typography } from 'antd'
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useState } from 'react'
+import type { DevelopmentPlanningEntityOption } from '../../../../typings'
 import { cx } from '../../../../utils'
 import EntityTablePanel from '../EntityTablePanel'
 import EntityDdlPreview from './EntityDdlPreview'
@@ -9,7 +10,8 @@ import EntityDdlPreview from './EntityDdlPreview'
 type Props = {
   workspaceRoot?: string
   entityId: string
-  fieldCount: number
+  entityDesign: string
+  entityFields: NonNullable<DevelopmentPlanningEntityOption['fields']>
   useBuiltinDatabase?: boolean
   initialTab?: 'fields' | 'database'
   children: ReactNode
@@ -19,7 +21,8 @@ type Props = {
 export default function EntityContentTabs({
   workspaceRoot,
   entityId,
-  fieldCount,
+  entityDesign,
+  entityFields,
   useBuiltinDatabase = false,
   initialTab = 'fields',
   children
@@ -40,10 +43,28 @@ export default function EntityContentTabs({
           key: 'fields',
           label: (
             <span className={cx('entity-info-tab-label')}>
-              字段设计<span className={cx('entity-info-count')}>{fieldCount}</span>
+              字段设计<span className={cx('entity-info-count')}>{entityFields.length}</span>
             </span>
           ),
           children
+        },
+        {
+          key: 'ddl',
+          label: (
+            <span className={cx('entity-info-tab-label')}>
+              <CodeOutlined />
+              建表语句
+            </span>
+          ),
+          children: activeKey === 'ddl' ? (
+            <EntityDdlPreview
+              key={JSON.stringify([scope, entityDesign])}
+              workspaceRoot={workspaceRoot}
+              entityId={entityId}
+              useBuiltinDatabase={useBuiltinDatabase}
+              onConfirmed={(draftId) => setSavedDdl({ scope, draftId })}
+            />
+          ) : null
         },
         ...(useBuiltinDatabase ? [{
           key: 'database',
@@ -58,6 +79,8 @@ export default function EntityContentTabs({
               key={scope}
               workspaceRoot={workspaceRoot}
               entityId={entityId}
+              entityDesign={entityDesign}
+              entityFields={entityFields}
               active={activeKey === 'database'}
               confirmedDraftId={savedDdl?.scope === scope ? savedDdl.draftId : undefined}
               onReviewDdl={() => setActiveKey('ddl')}
@@ -67,24 +90,7 @@ export default function EntityContentTabs({
               请先打开当前应用工作区，再管理模拟数据表。
             </Typography.Text>
           )
-        }] : []),
-        {
-          key: 'ddl',
-          label: (
-            <span className={cx('entity-info-tab-label')}>
-              <CodeOutlined />
-              建表 DDL
-            </span>
-          ),
-          children: activeKey === 'ddl' ? (
-            <EntityDdlPreview
-              key={scope}
-              workspaceRoot={workspaceRoot}
-              entityId={entityId}
-              onConfirmed={(draftId) => setSavedDdl({ scope, draftId })}
-            />
-          ) : null
-        }
+        }] : [])
       ]}
     />
   )

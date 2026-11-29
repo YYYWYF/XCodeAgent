@@ -99,7 +99,9 @@ def _table_changes(before: DeliveryTable, after: DeliveryTable) -> list[str]:
         changes.append(f"COMMENT={new.table_comment}")
     if not changes:
         return []
-    return ["\n".join([*warnings, f"ALTER TABLE `{after.name}`\n  " + ",\n  ".join(changes) + ";"])]
+    table = after.name.replace("`", "``")
+    sql = f"ALTER TABLE `{table}`\n  " + ",\n  ".join(changes) + ";"
+    return ["\n".join([*warnings, sql])]
 
 
 def incremental_schema_sql(before: list[DeliveryTable], after: list[DeliveryTable]) -> str:

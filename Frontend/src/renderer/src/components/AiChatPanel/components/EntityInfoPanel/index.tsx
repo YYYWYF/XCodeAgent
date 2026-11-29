@@ -165,7 +165,8 @@ export default function EntityInfoPanel({
         key={`${workspaceRoot}:${entity?.id}:${useBuiltinDatabase}`}
         workspaceRoot={workspaceRoot}
         entityId={entity?.id || ''}
-        fieldCount={fields.length}
+        entityDesign={JSON.stringify([entity?.label, entity?.purpose, fields])}
+        entityFields={fields}
         useBuiltinDatabase={useBuiltinDatabase}
         initialTab={initialTab}
       >
