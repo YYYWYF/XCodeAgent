@@ -293,7 +293,8 @@ export function planningWorkflowPhase(workflow?: WorkflowRunPayload): string {
   const node = String((running && last?.type === 'workflow.node.started' ? last.nodeName || last.node?.id : '') ||
     workflow?.state?.planning_node || workflow?.state?.phase || workflow?.summary.phase || '')
   if (node.startsWith('technical_planning')) return 'technical_planning'
-  return ({ requirements_review: 'requirements', requirement_document_review: 'product_planning',
+  // 联合需求文档的原生确认门使用 requirement_document，与生成及审阅节点同属需求阶段。
+  return ({ requirements_review: 'requirements', requirement_document: 'product_planning', requirement_document_review: 'product_planning',
     ui_confirmation_review: 'ui_confirmation' } as Record<string, string>)[node] || node
 }
 // 从 Workflow 或生命周期快照读取当前需求是否已通过用户确认门禁。

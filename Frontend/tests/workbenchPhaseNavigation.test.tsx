@@ -15,6 +15,7 @@ import {
   type WorkbenchPhaseContextValue
 } from '../src/renderer/src/context/workbenchPhaseState'
 import { clearApplicationWorkbenchState } from '../src/renderer/src/workbenchPhase'
+import { ensureApplicationPlanningAction, planningWorkflowClarification } from '../src/renderer/src/service/applicationPlanningWorkflowState'
 import {
   getReachedWorkbenchPhase,
   reachedPhaseFromSessions
@@ -352,6 +353,28 @@ function planningMetadata(): ApplicationLifecycle {
     initialization: { stage: 'collecting_requirement', status: 'failed', threadId: 'old-machine', iterationId: 'same-iteration' },
     activeExecutions: {} }
 }
+
+test('联合需求文档生成后停在需求确认，当前会话可确认且开发导航不开放', () => {
+  withStorage(() => {
+    const clarification = { mode: 'requirement_document_confirmation', status: 'requires_user_input' }
+    const workflow = { ...planningFacts('requirement_document'), state: {
+      phase: 'requirement_document', clarification,
+      application_planning_interrupt: { type: 'application_planning_review', phase: 'requirement_document',
+        artifact: 'requirement_document', gateId: 'requirement-document-gate', artifactRevision: 'current-draft', clarification }
+    } }
+    const { html, context } = renderNavigation('requirement-confirmation', undefined, allowed, false, false, workflow)
+    assert.equal(context.phase, 'product')
+    assertPhaseEnabled(html, '开发', false)
+    const access = planningStageAccess({ phase: 'product', workflow, enteredDevelopment: false,
+      sessionThreadId: workflow.threadId })
+    assert.equal(access.stageActive, true)
+    assert.equal(access.historyOnly, false)
+    assert.equal(planningWorkflowClarification(workflow)?.mode, 'requirement_document_confirmation')
+    assert.equal(ensureApplicationPlanningAction(workflow, {
+      requirement_document_confirmation: '确认需求文档，继续'
+    }).__applicationPlanningAction, 'confirm')
+  })
+})
 
 test('进入计划后需求仅可回看，当前计划可对话，旧计划会话不能操作当前确认', () => {
   const input = { lifecycle: planningMetadata(), workflow: planningFacts('technical_planning_review'),
