@@ -22,7 +22,6 @@ from app.domain.execution_recovery import (
     WorkflowReentryReason,
 )
 from app.domain.application_lifecycle import (
-    ApplicationInitialization,
     ApplicationLifecycleStage,
     ApplicationLifecycleStatus,
     WorkbenchExecutionStatus,
@@ -134,15 +133,11 @@ class InterruptedCheckpointTruthTests(unittest.IsolatedAsyncioTestCase):
         lifecycle = create_application_lifecycle(
             application_id="interrupted-app",
             application_name="Interrupted App",
-            initialization_thread_id=self.source.thread_id,
+
             active_run_id=run_id,
         ).model_copy(
             update={
-                "initialization": ApplicationInitialization(
-                    stage=ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    status=ApplicationLifecycleStatus.COMPLETED,
-                    threadId=self.source.thread_id,
-                )
+
             }
         )
         write_application_lifecycle(self.workspace, lifecycle, expected_revision=0)

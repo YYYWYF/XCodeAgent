@@ -5,7 +5,8 @@ import type {
   ApplicationPlanningCurrentEvent,
   ApplicationPlanningCurrentState
 } from '../service/activeApplicationPlanning'
-import { getApplicationLifecycle } from '../service/applicationLifecycle'
+import { planningWorkflowStage } from '../service/applicationPlanningWorkflowState'
+import { readApplicationPlanningAuthoritativeSnapshot } from '../service/applicationPlanningRecovery'
 import { isBackendTransportError } from '../service/backendRequestFailure'
 import { applicationWorkspaceKey, sameApplicationWorkspace } from '../service/applicationWorkspace'
 import {
@@ -59,15 +60,20 @@ export function useApplicationTemplateGeneration({
 
       const applicationId = planning.application.id
       const workspaceKey = applicationWorkspaceKey(planning.application)
+      const stopGeneration = getPlanningState(applicationId)?.stopGeneration || 0
       /** 旧目录任务可完成后端工作，但不能覆盖新目录的索引、提示和当前界面。 */
       const isCurrentWorkspace = (): boolean => sameApplicationWorkspace(planning.application, getPlanningState(applicationId)?.application)
+      /** 停止完成后的同步会撤下停止中标记，代次仍使原模板回执失效。 */
+      const isCurrentTask = (): boolean => isCurrentWorkspace() &&
+        (getPlanningState(applicationId)?.stopGeneration || 0) === stopGeneration &&
+        !getPlanningState(applicationId)?.endRequested
       if (!isCurrentWorkspace()) return Promise.resolve(false)
       const runningTask = tasksRef.current.get(workspaceKey)
       if (runningTask) return runningTask
 
       const task = (async (): Promise<boolean> => {
         setGeneratingWorkspaceKeys((current) => new Set(current).add(workspaceKey))
-        // 新一轮模板任务开始时清掉上一轮临时错误，生命周期仍由后端权威快照驱动。
+        // 新一轮模板任务开始时清掉上一轮临时错误，任务状态由对应 Thread 的 checkpoint 驱动。
         dispatchPlanningEvent({
           type: 'clear_error',
           applicationId,
@@ -75,11 +81,13 @@ export function useApplicationTemplateGeneration({
           threadId: planning.threadId
         })
         try {
-          const bootstrap = retry
-            ? await retryApplicationTemplateReadiness(planning.application, planning.threadId)
-            : await ensureApplicationTemplateReadiness(planning.application, planning.threadId)
-          const lifecycle = bootstrap.lifecycle
-          if (!isCurrentWorkspace()) return false
+          const ready = planningWorkflowStage(planning.workflow) === 'ready_for_workbench'
+          const bootstrap = ready ? { templateReady: true } : retry
+              ? await retryApplicationTemplateReadiness(planning.application, planning.threadId)
+              : await ensureApplicationTemplateReadiness(planning.application, planning.threadId)
+          const snapshot = ready ? undefined : await readApplicationPlanningAuthoritativeSnapshot(planning.application, planning.threadId)
+          // 停止请求优先于在途模板完成回执，避免停止期间迟到成功自动切换界面。
+          if (!isCurrentTask()) return false
           const confirmedApplication = {
             ...planning.application,
             planningThreadId: planning.threadId,
@@ -95,7 +103,7 @@ export function useApplicationTemplateGeneration({
               : {})
           }
           const persistedApplication = await saveApplication(confirmedApplication)
-          if (!isCurrentWorkspace()) return false
+          if (!isCurrentTask()) return false
           const shouldOpenWorkbench = getVisiblePlanningId() === applicationId
           dispatchPlanningEvent({
             type: 'application_received',
@@ -104,15 +112,13 @@ export function useApplicationTemplateGeneration({
             threadId: planning.threadId,
             application: persistedApplication
           })
-          dispatchPlanningEvent({
-            type: 'lifecycle_received',
-            applicationId,
-            workspaceRoot: planning.application.workspaceRoot,
-            threadId: planning.threadId,
-            lifecycle
-          })
+          // 模板完成后的完整现场同时接管节点和恢复状态，撤下旧的中断/继续入口。
+          if (snapshot) dispatchPlanningEvent({ type: 'reconcile_received', applicationId,
+            workspaceRoot: planning.application.workspaceRoot, threadId: planning.threadId,
+            workflow: snapshot.workflow, recovery: snapshot.recovery,
+            requestGeneration: getPlanningState(applicationId)?.connection.requestGeneration || 0 })
           hidePlanning(applicationId)
-          await onOpenWorkbench(persistedApplication, lifecycle)
+          await onOpenWorkbench(persistedApplication, planning.lifecycle)
           message.success(
             shouldOpenWorkbench
               ? '应用模板初始化完成，正在进入工作台'
@@ -122,23 +128,19 @@ export function useApplicationTemplateGeneration({
           // 不再用 toast 打扰用户——"未提交到远端"的提示已由卡片自行承载。
           return true
         } catch (reason) {
-          if (!isCurrentWorkspace()) return false
+          if (!isCurrentTask()) return false
           console.error('[应用模板初始化失败]', reason)
           let connectionError: string | undefined
           let syncError: string | undefined
           try {
-            const lifecycle = await getApplicationLifecycle(planning.application)
-            if (!isCurrentWorkspace()) return false
-            dispatchPlanningEvent({
-              type: 'lifecycle_received',
-              applicationId,
-              workspaceRoot: planning.application.workspaceRoot,
-              threadId: planning.threadId,
-              lifecycle
-            })
-            onApplicationLifecycleChange?.(lifecycle)
+            const snapshot = await readApplicationPlanningAuthoritativeSnapshot(planning.application, planning.threadId)
+            if (!isCurrentTask()) return false
+            if (snapshot) dispatchPlanningEvent({ type: 'reconcile_received', applicationId,
+              workspaceRoot: planning.application.workspaceRoot, threadId: planning.threadId,
+              workflow: snapshot.workflow, recovery: snapshot.recovery,
+              requestGeneration: getPlanningState(applicationId)?.connection.requestGeneration || 0 })
           } catch (lifecycleError) {
-            console.warn('[模板初始化失败后读取生命周期失败]', lifecycleError)
+            console.warn('[模板初始化失败后读取 Thread 状态失败]', lifecycleError)
             if (isBackendTransportError(lifecycleError)) connectionError = (lifecycleError as Error).message
             else syncError = lifecycleError instanceof Error ? lifecycleError.message : '无法同步模板初始化状态。'
           }
@@ -198,24 +200,8 @@ export function useApplicationTemplateGeneration({
   /** 模板失败后只执行 Bootstrap retry，保持当前 Planning Runtime 与线程不变。 */
   const retryApplicationTemplateFiles = useCallback(
     async (planning: ApplicationPlanningCurrentState): Promise<boolean> => {
-      // 先读取后端现场并校准孤儿 Bootstrap；真实运行、成功或未知状态不能重发生成动作。
-      let lifecycle: ApplicationLifecycle
-      try {
-        lifecycle = await getApplicationLifecycle(planning.application)
-      } catch (reason) {
-        const error = reason instanceof Error ? reason.message : '无法同步模板初始化状态。'
-        if (!sameApplicationWorkspace(planning.application, getPlanningState(planning.application.id)?.application)) return false
-        dispatchPlanningEvent({ type: 'template_generation_failed', applicationId: planning.application.id, workspaceRoot: planning.application.workspaceRoot,
-          threadId: planning.threadId, error, connectionError: isBackendTransportError(reason) ? error : undefined,
-          syncError: isBackendTransportError(reason) ? undefined : error })
-        return false
-      }
-      if (!sameApplicationWorkspace(planning.application, getPlanningState(planning.application.id)?.application)) return false
-      dispatchPlanningEvent({ type: 'lifecycle_received', applicationId: planning.application.id, workspaceRoot: planning.application.workspaceRoot,
-        threadId: planning.threadId, lifecycle })
-      onApplicationLifecycleChange?.(lifecycle)
-      if (lifecycle.initialization.stage !== 'application_template_generation_failed') return false
-      return runApplicationTemplateFiles({ ...planning, lifecycle }, true)
+      // 点击重试直接使用当前工作区和 Thread，不以旧 lifecycle 或失败标记决定资格。
+      return runApplicationTemplateFiles(planning, true)
     },
     [runApplicationTemplateFiles, dispatchPlanningEvent, getPlanningState, onApplicationLifecycleChange]
   )

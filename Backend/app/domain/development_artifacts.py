@@ -108,7 +108,8 @@ class DevelopmentArtifacts(DevelopmentArtifactModel):
     pages: dict[str, DevelopmentArtifactProgress] = Field(default_factory=dict)
     entities: dict[str, EntityDevelopmentProgress] = Field(default_factory=dict)
     endpoints: dict[str, dict[str, DevelopmentArtifactProgress]] = Field(default_factory=dict)
-    catalog_error: str | None = Field(default="开发产物目录尚未就绪。", alias="catalogError")
+    # 目录错误只描述本次读取；共享元数据和嵌套快照均不持久化该诊断。
+    catalog_error: str | None = Field(default=None, alias="catalogError", exclude=True)
     # 记录当前 Build 计划范围外的产物，仅作执行范围诊断；测试门禁仍检查完整目录。
     out_of_scope: list[str] = Field(default_factory=list, alias="outOfScope")
 

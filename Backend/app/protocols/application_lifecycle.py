@@ -18,13 +18,13 @@ from app.protocols.ag_ui_action_stream import (
 from app.services.application_lifecycle import (
     ApplicationLifecycleMissingError,
     application_lifecycle_payload,
+    application_lifecycle_snapshot_payload,
     completed_development_artifacts,
     cleanup_session_failed_executions,
     best_effort_delete_planning_recovery,
     end_workbench_execution,
     ensure_application_lifecycle,
     load_application_lifecycle,
-    retry_application_template_generation,
 )
 from app.persistence.checkpoints import delete_workflow_checkpoints_for_threads
 from app.protocols.workflow.run_control import workflow_run_registry
@@ -32,7 +32,6 @@ from app.services.build_task_plan_lifecycle import (
     release_session_owned_pending_build_task_plan,
 )
 from app.services.planning_refresh_recovery import resolve_planning_refresh_state
-from app.services.planning_confirmation_projection import prioritize_checkpoint_confirmation
 from app.services.workbench_progress_projection import project_workbench_progress
 from app.services.workbench_result_projection import project_workbench_result
 from app.services.session_workflow_projection import project_session_workflow
@@ -153,7 +152,7 @@ def application_lifecycle_capabilities() -> dict[str, Any]:
         "customEventName": APPLICATION_LIFECYCLE_EVENT_NAME,
         "stateSnapshotKey": "applicationLifecycle",
         "summaryRead": {"action": "get", "field": "includeRecovery", "value": False, "readOnly": True,
-            "fields": ["application", "initialization", "revision", "updatedAt"]},
+            "fields": ["application", "revision", "updatedAt", "activeExecutions", "resourceLocks", "activeFormalRevision", "pendingRevisionImpact", "extensions", "error"]},
         "workspaceAttach": {"returnsRecovery": True, "sessionOnlyField": "reconcileWorkspace"},
         "documentReview": {"field": "extensions.documentReview", "prepareAction": "prepare_document_review",
             "callsModel": False, "requiresExplicitConfirmation": True},
@@ -199,7 +198,7 @@ def application_lifecycle_input(payload: dict[str, Any]) -> dict[str, Any] | Non
 
 async def _current_planning_refresh(workspace: str) -> dict[str, Any]:
     """读取旧任务候选后，由当前 checkpoint 确认门决定其展示优先级。"""
-    return await prioritize_checkpoint_confirmation(workspace, resolve_planning_refresh_state(workspace))
+    return resolve_planning_refresh_state(workspace)
 
 
 async def _prepare_session_deletion(request: ApplicationLifecycleAction) -> Any:
@@ -305,13 +304,13 @@ def build_application_lifecycle_ag_ui_stream(
                 request.workspace_root,
                 application_id=application.id,
                 application_name=application.app_name,
-                initialization_thread_id=str(payload.get("threadId") or "") or None,
-                active_run_id=str(payload.get("runId") or "") or None,
                 inherited_artifacts=completed_development_artifacts(
                     request.inherited_development_artifacts
                 ),
             )
             message = "应用生命周期已创建。"
+            from app.services.planning_initial_request import save_initial_request_state
+            await save_initial_request_state(request.workspace_root, str(payload.get("threadId") or ""), application.id)
         elif request.action == "register_managed_database":
             from app.protocols.managed_database_registration import register_managed_database_action
 
@@ -321,8 +320,11 @@ def build_application_lifecycle_ag_ui_stream(
         elif request.action == "end_planning_execution":
             from app.services.planning_execution_end import end_planning_execution
 
-            state = await end_planning_execution(request.workspace_root, str(payload.get("threadId") or ""))
-            message = "本轮任务已结束，已有文件已保留。"
+            if bootstrap_service is not None:
+                await bootstrap_service.stop(request.workspace_root)
+            await end_planning_execution(request.workspace_root, str(payload.get("threadId") or ""))
+            return AgUiActionResult(data={"action": request.action, "threadId": payload.get("threadId")},
+                                   message="生成已停止，已有文件已保留。")
         elif request.action == "prepare_document_review":
             from app.services.document_review_rebuild import prepare_document_review
             state = load_application_lifecycle(request.workspace_root)
@@ -351,22 +353,12 @@ def build_application_lifecycle_ag_ui_stream(
         }:
             if bootstrap_service is None:
                 raise RuntimeError("Workspace Bootstrap 服务尚未初始化。")
-            if request.action == "retry_bootstrap_template_generation":
-                await asyncio.to_thread(
-                    retry_application_template_generation,
-                    request.workspace_root,
-                    active_run_id=str(payload.get("runId") or "") or None,
-                )
-            task = await bootstrap_service.trigger(request.workspace_root)
+            task = await bootstrap_service.trigger(request.workspace_root, thread_id=str(payload.get("threadId") or ""))
             result = await asyncio.shield(task)
-            state = load_application_lifecycle(request.workspace_root)
-            if state is None:
-                raise RuntimeError("Bootstrap 完成后缺少 lifecycle。")
             message = "Workspace Bootstrap 已完成，可以进入工作台。"
             data = {
                 "action": request.action,
                 **result,
-                "lifecycle": application_lifecycle_payload(state),
             }
             return AgUiActionResult(data=data, message=message)
         elif request.action == "workspace_attach":
@@ -428,9 +420,8 @@ def build_application_lifecycle_ag_ui_stream(
             message = "已按用户决定跳过当前实体开发，保留实体定义。"
         data = {
             "action": request.action,
-            # 首页识别只需身份和阶段；不计算结束任务的工作区指纹或签发恢复资格。
-            "lifecycle": application_lifecycle_payload(state) if request.include_recovery else state.model_dump(
-                mode="json", by_alias=True, include={"application", "initialization", "revision", "updated_at"}),
+            # 只读当前元数据，不扫描规划进度或签发恢复资格。
+            "lifecycle": application_lifecycle_payload(state) if request.include_recovery else application_lifecycle_snapshot_payload(state),
         }
         if request.action == "workspace_attach":
             data["workspaceAttach"] = {

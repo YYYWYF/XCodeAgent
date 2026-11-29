@@ -16,7 +16,6 @@ from langgraph.graph import END, START, StateGraph
 from app.branding import WORKSPACE_ARTIFACT_DIR
 
 from app.domain.application_lifecycle import (
-    ApplicationInitialization,
     ApplicationLifecycleStage,
     ApplicationLifecycleStatus,
 )
@@ -185,15 +184,11 @@ def _seed_lifecycle(
     lifecycle = create_application_lifecycle(
         application_id="app-native-recovery",
         application_name="Native Recovery",
-        initialization_thread_id=thread_id,
+
         active_run_id=active_run_id,
     ).model_copy(
         update={
-            "initialization": ApplicationInitialization(
-                stage=stage,
-                status=status,
-                threadId=thread_id,
-            )
+
         }
     )
     write_application_lifecycle(workspace, lifecycle, expected_revision=0)
@@ -231,9 +226,7 @@ def _initial_state(
             operation_id=f"technical-plan-{run_id}",
             operation=operation,
             boundary=ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED,
-            request=request,
             gate_id=gate_id,
-            baseline=baseline,
         ),
     }
     if baseline is not None:
@@ -454,10 +447,7 @@ class TechnicalPlanningNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(lifecycle)
         assert lifecycle is not None
         self.assertEqual(lifecycle.active_run_id, context.new_run_id)
-        self.assertEqual(
-            lifecycle.initialization.stage,
-            ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-        )
+        self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
         self.assertIsNotNone(lifecycle.active_formal_revision)
         self.assertEqual(tuple(child_snapshot.next), ("technical_planning_review",))
 
@@ -567,10 +557,7 @@ class TechnicalPlanningNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         after = load_application_lifecycle(scenario.workspace)
         self.assertIsNotNone(after)
         assert after is not None
-        self.assertEqual(
-            after.initialization.stage,
-            ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-        )
+        self.assertNotIn('initialization', after.model_dump(by_alias=True))
         self.assertEqual(after.revision, before.revision + 2)
         self.assertEqual(scenario.counters["model"], 1)
 

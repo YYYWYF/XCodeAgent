@@ -33,23 +33,18 @@ export function planningSnapshotForStage(
   return workflow && workbenchPhaseForNode(node, 'development') === phase ? workflow : undefined
 }
 
-/** 后端当前阶段的恢复入口独立于本机历史；已有历史仍按精确运行归属隔离。 */
+/** 当前阶段直接展示实时或 checkpoint 恢复现场，不用聊天历史 Run 判断恢复入口。 */
 export function planningFailureStateForSession(input: {
   state?: ApplicationPlanningCurrentState
   session?: SessionIdentity
-  sessionWorkflow?: WorkflowRunPayload
   currentPhase: string
   executionPhase: string
 }): ApplicationPlanningCurrentState | undefined {
-  const { state, session, sessionWorkflow, currentPhase, executionPhase } = input
+  const { state, session, currentPhase, executionPhase } = input
   if (!state || state.checkpointMissing) return undefined
   // 阶段交接期间同一 Graph thread 可同时留在设计、计划历史中，不能跨阶段复用失败。
   if (!['product', 'planning'].includes(currentPhase) || currentPhase !== executionPhase) return undefined
   if (!session) return state
   if (session.workbenchPhase !== currentPhase || session.workflowId !== state.application.id) return undefined
-  if (!sessionWorkflow) return state
-  const sourceRunId = state.recovery?.sourceRunId || state.workflow?.runId
-  return sourceRunId && sessionWorkflow.runId === sourceRunId &&
-    sessionWorkflow.threadId === state.threadId
-    ? state : undefined
+  return state
 }

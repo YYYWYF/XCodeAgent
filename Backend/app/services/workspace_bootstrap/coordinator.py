@@ -9,17 +9,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from app.domain.application_lifecycle import (
-    ApplicationLifecycleError,
-    ApplicationLifecycleStage,
-    ApplicationLifecycleStatus,
-    utc_now,
-)
-from app.services.application_lifecycle import load_application_lifecycle, persist_application_lifecycle_transition
-from app.services.workspace_bootstrap.materializer import (
-    BOOTSTRAP_MANAGED_RELATIVE_PATHS,
-    clear_bootstrap_managed_artifacts,
-)
 from app.services.workspace_bootstrap.models import WorkspaceBootstrapError
 
 
@@ -124,48 +113,8 @@ class TemplateMutationCoordinator:
             return _workspace_key(workspace) in self._active
 
     def attach_workspace(self, workspace: str | Path) -> WorkspaceAttachResult:
-        """仅在孤儿 GENERATING 状态下清理首次 Bootstrap 受管范围并标记失败。"""
-
-        root = Path(workspace).expanduser().resolve(strict=False)
-        lifecycle = load_application_lifecycle(root)
-        if lifecycle is None or lifecycle.initialization.stage != ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES:
-            return WorkspaceAttachResult("none", False, False)
-        with self._condition:
-            if self.has_active_mutation(root):
-                return WorkspaceAttachResult("active", False, False)
-            self._deleting.add(_workspace_key(root))
-        try:
-            _cleanup_interrupted_bootstrap(root)
-            updated = persist_application_lifecycle_transition(
-                root,
-                stage=ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-                status=ApplicationLifecycleStatus.FAILED,
-                error=ApplicationLifecycleError(
-                    code="application_template_generation_interrupted",
-                    message="Backend 在 Bootstrap 完成前停止，Workspace Attach 已完成受管范围清理。",
-                    recoverable=False,
-                    occurredAt=utc_now(),
-                ),
-            )
-            return WorkspaceAttachResult("recovered", True, updated.initialization.stage == ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED)
-        except Exception:
-            # 清理失败必须保持 GENERATING，下一次 Attach 才能继续确定性收尾。
-            return WorkspaceAttachResult("cleanup_failed", False, False)
-        finally:
-            self.cancel_deletion(root)
-
-
-def _cleanup_interrupted_bootstrap(workspace: Path) -> None:
-    """精确删除首次 Bootstrap 受管 roots、仓库、State 与 staging。"""
-
-    clear_bootstrap_managed_artifacts(workspace)
-    remaining = [
-        str(relative)
-        for relative in BOOTSTRAP_MANAGED_RELATIVE_PATHS
-        if (workspace / relative).exists() or (workspace / relative).is_symlink()
-    ]
-    if remaining:
-        raise WorkspaceBootstrapError("Workspace Attach 未能清理受管产物：" + "、".join(remaining))
+        """只报告本进程真实模板任务，不从 lifecycle 恢复、清理或改写生成进度。"""
+        return WorkspaceAttachResult("active" if self.has_active_mutation(workspace) else "none", False, False)
 
 
 def _workspace_key(workspace: str | Path) -> str:

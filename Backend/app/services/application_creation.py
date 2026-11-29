@@ -108,7 +108,7 @@ def initialize_application(
                 repository.save(configuration)
             state = ensure_application_lifecycle(
                 staging, application_id=application_id,
-                application_name=application_name, initialization_thread_id=thread_id,
+                application_name=application_name,
             )
             if uses_managed_database:
                 saved = ensure_managed_database_registration(

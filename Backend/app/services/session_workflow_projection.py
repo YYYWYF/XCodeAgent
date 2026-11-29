@@ -53,7 +53,7 @@ async def project_session_workflow(workspace: str, *, session_id: str, thread_id
         for field in ("clarification", "application_planning_interrupt", "revision_continuation"):
             values.pop(field, None)
     continuation = values.get("revision_continuation")
-    if not isinstance(continuation, dict) or len(str(continuation.get("token") or "")) < 32:
+    if not isinstance(continuation, dict) or not continuation.get("planningThreadId"):
         values.pop("revision_continuation", None)
     return _workflow_visual_payload(run_id=execution.run_id, thread_id=thread_id,
         summary=_workflow_summary(values, []), events=[], result=values, workspace=workspace)

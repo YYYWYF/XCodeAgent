@@ -1,100 +1,49 @@
-import type { ApplicationLifecycle, WorkflowDesignStageRevisionStart, WorkflowRevisionImpact } from '../../typings'
+import type { WorkflowDesignStageRevisionStart, WorkflowRevisionImpact } from '../../typings'
 import type { ApplicationPlanningAuthoritativeSnapshot } from '../../service/applicationPlanningRecovery'
 import type { SessionIdentity } from './hooks/sessionRuntime'
-import { bindRevisionSessionChangeId, initialFormalRevisionPhase } from './hooks/revisionSession'
-import { workflowApplicationLifecycle } from '../../service/activeApplicationPlanning'
 import type { WorkflowRunPayload } from '../../typings'
 
-/** 本轮 begin 已返回成功生命周期且界面已同步后，才允许进入技术修订会话。 */
+/** 技术修订的当前 Thread 已进入真实节点时显示原阶段会话。 */
 export function technicalRevisionStageEntryReady(
-  session: SessionIdentity,
-  workflow: WorkflowRunPayload | undefined,
-  lifecycle: ApplicationLifecycle | undefined
+  session: SessionIdentity, workflow: WorkflowRunPayload | undefined
 ): boolean {
-  const projected = workflowApplicationLifecycle(workflow)
-  const context = bindRevisionSessionChangeId(session.revisionContext, projected)
-  const active = projected?.activeFormalRevision
-  const technicalStages = ['generating_technical_plan', 'awaiting_technical_plan_confirmation']
-  return Boolean(
-    context?.formalBranch === 'workbench_plan_revision' && context.changeId &&
-    active?.changeId === context.changeId && active.formalBranch === context.formalBranch &&
-    active.impactInteractionId === context.impactInteractionId &&
-    active.sourceThreadId === context.sourceConversationThreadId && active.sourceRunId === context.sourceRunId &&
-    projected?.application.id === session.workflowId &&
-    projected.initialization.threadId === session.threadId &&
-    workflow?.threadId === session.threadId && workflow.runId === projected.activeRunId &&
-    technicalStages.includes(projected.initialization.stage) &&
-    lifecycle?.activeFormalRevision?.changeId === context.changeId &&
-    lifecycle.initialization.threadId === session.threadId &&
-    technicalStages.includes(lifecycle.initialization.stage)
-  )
+  return Boolean(workflow?.threadId === session.threadId && workflow.state?.change_id &&
+    String(workflow.state?.phase || workflow.summary.phase || '').startsWith('technical_planning'))
 }
 
-/** 已入场技术修订按完整来源绑定当前权威 Graph；其他请求仍使用已保存的 checkpoint。 */
-export function formalRevisionRetryThread(session: SessionIdentity, lifecycle: ApplicationLifecycle): string {
-  return bindRevisionSessionChangeId(session.revisionContext, lifecycle)?.planningThreadId || ''
+/** 来源会话只负责定位 Thread，继续位置由其 checkpoint 决定。 */
+export function formalRevisionRetryThread(session: SessionIdentity): string {
+  return session.revisionContext?.planningThreadId || session.threadId
 }
 
-/** 只从已确认创建的目标阶段会话和 Backend 当前 pending impact 还原原启动请求。 */
+/** 只从已确认创建的目标阶段会话和来源 Thread checkpoint 还原原启动请求。 */
 export function pendingFormalRevisionStart(
-  lifecycle: ApplicationLifecycle | undefined,
+  workflow: WorkflowRunPayload | undefined,
   session: SessionIdentity | undefined
 ): WorkflowDesignStageRevisionStart | undefined {
   const context = session?.revisionContext
-  const pending = lifecycle?.pendingRevisionImpact
-  if (!lifecycle || !session || !context || !pending || lifecycle.activeFormalRevision ||
-      session.workflowId !== lifecycle.application.id ||
-      session.workbenchPhase !== initialFormalRevisionPhase(context.formalBranch) ||
-      context.planningThreadId !== lifecycle.initialization.threadId ||
-      pending.status !== 'pending' || pending.interactionId !== context.impactInteractionId ||
-      pending.sourceThreadId !== context.sourceConversationThreadId || pending.sourceRunId !== context.sourceRunId ||
-      typeof pending.request !== 'string' || !pending.request.trim()) return undefined
-  const impact = pending.impact as WorkflowRevisionImpact | undefined
-  const target = pending.target as Record<string, unknown> | undefined
-  if (!impact || impact.formalBranch !== context.formalBranch || !target ||
-      !['application', 'page', 'endpoint'].includes(String(target.type))) return undefined
-  return {
-    request: pending.request,
-    target,
-    impact: { ...impact, interactionId: context.impactInteractionId, status: 'pending' },
-    sourceSessionId: context.sourceSessionId,
-    sourceConversationThreadId: context.sourceConversationThreadId,
-    sourceRunId: context.sourceRunId
-  }
+  const state = workflow?.state
+  const impact = state?.revision_impact as WorkflowRevisionImpact | undefined
+  const request = String(state?.request || '')
+  const target = state?.change_target as Record<string, unknown> | undefined
+  if (!context || !impact || !request || !target) return undefined
+  return { request, target, impact, sourceSessionId: context.sourceSessionId,
+    sourceConversationThreadId: context.sourceConversationThreadId, sourceRunId: context.sourceRunId }
 }
 
-/** 显式重试先证明当前交接状态：未入场重发原确认，已入场只走原执行恢复。 */
+/** 显式重试直接消费 Thread 的当前事实，不比较旧 lifecycle 阶段、版本或归属。 */
 export async function retryFormalRevisionStart(input: {
   session: SessionIdentity
-  read: () => Promise<{ lifecycle: ApplicationLifecycle; snapshot?: ApplicationPlanningAuthoritativeSnapshot }>
-  onLifecycle: (lifecycle: ApplicationLifecycle) => void
+  read: () => Promise<{ snapshot?: ApplicationPlanningAuthoritativeSnapshot }>
   start: (request: WorkflowDesignStageRevisionStart) => Promise<void>
   recover: () => void
 }): Promise<void> {
-  const { lifecycle, snapshot } = await input.read()
-  input.onLifecycle(lifecycle)
-  const context = input.session.revisionContext
-  if (!context) { input.recover(); return }
-  const planningThreadId = formalRevisionRetryThread(input.session, lifecycle)
-  if (input.session.workflowId !== lifecycle.application.id ||
-      planningThreadId !== lifecycle.initialization.threadId) {
-    throw new Error('正式修改的应用或规划会话已变化，请同步最新状态。')
-  }
-  const active = lifecycle.activeFormalRevision
-  if (active && active.impactInteractionId === context.impactInteractionId &&
-      active.formalBranch === context.formalBranch && active.sourceRunId === context.sourceRunId &&
-      active.sourceThreadId === context.sourceConversationThreadId && active.planningThreadId === planningThreadId) {
+  const { snapshot } = await input.read()
+  if (snapshot?.workflow.state?.change_id) {
     input.recover()
     return
   }
-  const request = pendingFormalRevisionStart(lifecycle, input.session)
-  if (!request) throw new Error('这次正式修改的确认已失效，请返回原开发会话同步最新状态。')
-  // 设计意图节点已落盘但尚未批准 impact 的窗口同样属于已入场，不重发确认。
-  const phase = snapshot?.workflow.state?.phase || snapshot?.workflow.summary.phase
-  if (phase === 'design_intent_analysis' && snapshot?.workflow.threadId === context.planningThreadId &&
-      snapshot.recovery.classification !== 'completed') {
-    input.recover()
-    return
-  }
-  await input.start(request)
+  const request = pendingFormalRevisionStart(snapshot?.workflow, input.session)
+  if (request) await input.start(request)
+  else input.recover()
 }

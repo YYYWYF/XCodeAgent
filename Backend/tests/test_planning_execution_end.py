@@ -61,7 +61,7 @@ class PlanningExecutionEndTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(exited.is_set())
             self.assertIsNone(state.active_formal_revision)
             self.assertIsNone(state.active_run_id)
-            self.assertEqual(state.initialization.stage, "ready_for_workbench")
+            self.assertNotIn('initialization', state.model_dump(by_alias=True))
             self.assertEqual(artifact.read_text(), "保留已有草稿")
             self.assertEqual((await get_execution(workspace, "design-run")).status, "cancelled")
             again = await end_planning_execution(workspace, "thread")
@@ -77,10 +77,7 @@ class PlanningExecutionEndTests(unittest.IsolatedAsyncioTestCase):
             before = load_application_lifecycle(workspace)
             write_application_lifecycle(workspace, before.model_copy(update={
                 "active_formal_revision": None,
-                "initialization": before.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-                    "status": ApplicationLifecycleStatus.RUNNING,
-                }),
+
             }))
             exited = asyncio.Event()
 
@@ -98,8 +95,8 @@ class PlanningExecutionEndTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(exited.is_set())
             self.assertIsNone(stopped.active_formal_revision)
             self.assertIsNone(stopped.active_run_id)
-            self.assertEqual(stopped.initialization.stage, "generating_technical_plan")
-            self.assertEqual(stopped.initialization.status, "cancelled")
+            self.assertNotIn('initialization', stopped.model_dump(by_alias=True))
+            self.assertNotIn('initialization', stopped.model_dump(by_alias=True))
             execution = await get_execution(workspace, "design-run")
             self.assertEqual(execution.status, "cancelled")
             self.assertIsNotNone(execution.ended_at)

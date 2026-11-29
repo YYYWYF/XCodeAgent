@@ -93,6 +93,17 @@ import {
 } from '../src/renderer/src/components/AiChatPanel/components/MessageList/planningMessageWorkflow'
 import { deriveWorkbenchPhase, resolveWorkbenchPhase } from '../src/renderer/src/workbenchPhase'
 
+test('技术规划生成失败保留实际节点归属，继续入口仍留在计划阶段', () => {
+  const workflow = {
+    threadId: 'planning-thread', runId: 'new-run', events: [],
+    summary: { status: 'failed', phase: 'technical_planning_generate', message: '本次生成失败' },
+    state: { workflow_scope: 'application_planning', phase: 'technical_planning_generate',
+      planning_node: 'technical_planning_generate', status: 'failed' }
+  } as WorkflowRunPayload
+  assert.equal(planningWorkflowPhase(workflow), 'technical_planning')
+  assert.equal(deriveWorkbenchPhase(undefined, workflow), 'planning')
+})
+
 const canonicalPlanningApplication = {
   id: 'canonical-app',
   appName: 'Canonical App'
@@ -203,11 +214,13 @@ test('只有 planning StageSession handoff 失败才回滚到设计阶段', asyn
   assert.equal(state.discarded, 1)
 })
 
-test('Technical Planning lifecycle generating 或 failed 都推导为计划阶段', () => {
+test('Technical Planning Workflow generating 或 failed 都推导为计划阶段', () => {
   for (const status of ['running', 'failed'] as const) {
     const lifecycle = canonicalPlanningLifecycle(11, status)
     lifecycle.initialization.stage = 'generating_technical_plan'
-    const derivedPhase = deriveWorkbenchPhase(lifecycle)
+    const workflow = { runId: 'actual-run', threadId: 'actual-thread', events: [],
+      summary: { status, phase: 'technical_planning' }, state: { workflow_scope: 'application_planning', phase: 'technical_planning' } } as WorkflowRunPayload
+    const derivedPhase = deriveWorkbenchPhase(lifecycle, workflow)
     assert.equal(derivedPhase, 'planning')
     assert.equal(resolveWorkbenchPhase(derivedPhase, null), 'planning')
     // 手动覆盖语义保持不变；这里只验证系统未通过 catch 主动写入 product。
@@ -666,6 +679,12 @@ const activeRevisionLifecycle = {
     status: 'design_planning'
   }
 } as ApplicationLifecycle
+/** 正式修订展示身份从当前 Thread 的 checkpoint 提供，不由 lifecycle 还原。 */
+function revisionWorkflowFacts(lifecycle: ApplicationLifecycle): WorkflowRunPayload {
+  return { runId: 'actual-run', threadId: lifecycle.activeFormalRevision!.planningThreadId, events: [],
+    summary: { status: 'requires_user_input', phase: 'requirements' },
+    state: { workflow_scope: 'application_planning', formal_revision: lifecycle.activeFormalRevision } }
+}
 const revisionSessionBase = {
   title: '二次修改 · 产品 Agent',
   editorMode: 'frontend' as const,
@@ -725,7 +744,7 @@ const revisionSessionCandidates: ChatSessionSummary[] = [
 assert.equal(
   activeFormalRevisionStageSession(
     revisionSessionCandidates,
-    activeRevisionLifecycle,
+    revisionWorkflowFacts(activeRevisionLifecycle),
     'workflow-1',
     'product'
   )?.threadId,
@@ -742,7 +761,7 @@ assert.equal(
       },
       ...revisionSessionCandidates
     ],
-    activeRevisionLifecycle,
+    revisionWorkflowFacts(activeRevisionLifecycle),
     'workflow-1'
   )?.threadId,
   'revision-design-thread'
@@ -750,7 +769,7 @@ assert.equal(
 assert.equal(
   activeFormalRevisionStageSession(
     [...revisionSessionCandidates].reverse(),
-    activeRevisionLifecycle,
+    revisionWorkflowFacts(activeRevisionLifecycle),
     'workflow-1',
     'planning'
   )?.threadId,
@@ -770,7 +789,7 @@ assert.equal(
       },
       revisionSessionCandidates[3]
     ],
-    activeRevisionLifecycle,
+    revisionWorkflowFacts(activeRevisionLifecycle),
     'workflow-1'
   )?.threadId,
   'revision-design-thread'
@@ -800,8 +819,7 @@ assert.deepEqual(
         changeId: 'change-workbench',
         formalBranch: 'workbench_plan_revision',
         action: 'continue_revision_build',
-        token: 't'.repeat(48),
-        technicalPlanSha256: 'a'.repeat(64)
+        planningThreadId: 'planning-thread'
       }
     }
   } as WorkflowRunPayload),
@@ -809,8 +827,7 @@ assert.deepEqual(
     changeId: 'change-workbench',
     formalBranch: 'workbench_plan_revision',
     action: 'continue_revision_build',
-    token: 't'.repeat(48),
-    technicalPlanSha256: 'a'.repeat(64)
+    planningThreadId: 'planning-thread'
   }
 )
 const continuationLifecycle = {
@@ -830,57 +847,23 @@ const continuationWorkflow = {
       changeId: 'change-1',
       formalBranch: 'design_stage_revision',
       action: 'continue_revision_build',
-      token: 't'.repeat(48),
-      technicalPlanSha256: 'a'.repeat(64)
+      planningThreadId: 'planning-thread'
     }
   },
   state: { lifecycle: continuationLifecycle }
 } as WorkflowRunPayload
-assert.deepEqual(revisionContinuationHandoffFromWorkflow(continuationWorkflow), {
-  continuation: continuationWorkflow.summary.revisionContinuation,
-  lifecycle: continuationLifecycle
+assert.deepEqual(revisionContinuationHandoffFromWorkflow({ ...continuationWorkflow, state: {} }), {
+  continuation: continuationWorkflow.summary.revisionContinuation
 })
-assert.equal(
-  revisionContinuationHandoffFromWorkflow({
-    ...continuationWorkflow,
-    state: {
-      lifecycle: {
-        ...continuationLifecycle,
-        activeFormalRevision: {
-          ...continuationLifecycle.activeFormalRevision,
-          changeId: 'next-change',
-          status: 'design_planning',
-          technicalPlanSha256: null
-        }
-      }
-    }
-  } as WorkflowRunPayload),
-  undefined
-)
-assert.throws(
-  () =>
-    revisionContinuationHandoffFromWorkflow({
-      ...continuationWorkflow,
-      state: {
-        lifecycle: {
-          ...continuationLifecycle,
-          activeFormalRevision: {
-            ...continuationLifecycle.activeFormalRevision,
-            changeId: 'another-change'
-          }
-        }
-      }
-    } as WorkflowRunPayload),
-  /缺少匹配的权威 lifecycle 快照/
-)
-assert.deepEqual(bindRevisionSessionChangeId(designRevisionContext, activeRevisionLifecycle), {
+
+assert.deepEqual(bindRevisionSessionChangeId(designRevisionContext, revisionWorkflowFacts(activeRevisionLifecycle)), {
   ...designRevisionContext,
   changeId: 'change-1'
 })
 
 const boundDesignRevisionContext = bindRevisionSessionChangeId(
   designRevisionContext,
-  activeRevisionLifecycle
+  revisionWorkflowFacts(activeRevisionLifecycle)
 )
 const designRevisionIdentity = createSessionIdentity({
   workspaceRoot: '/workspace',
@@ -912,8 +895,7 @@ const developmentContinuation = {
   changeId: 'change-1',
   formalBranch: 'design_stage_revision' as const,
   action: 'continue_revision_build' as const,
-  token: 't'.repeat(48),
-  technicalPlanSha256: 'b'.repeat(64)
+  planningThreadId: 'planning-thread'
 }
 const developmentSession = {
   ...revisionSessionBase,
@@ -981,7 +963,7 @@ assert.equal(
 assert.equal(
   activeFormalRevisionStageSession(
     [developmentSession],
-    activeRevisionLifecycle,
+    revisionWorkflowFacts(activeRevisionLifecycle),
     'workflow-1',
     'planning'
   ),
@@ -1017,7 +999,7 @@ assert.deepEqual(
 assert.deepEqual(
   bindRevisionSessionChangeId(
     { ...designRevisionContext, sourceRunId: 'another-run' },
-    activeRevisionLifecycle
+    revisionWorkflowFacts(activeRevisionLifecycle)
   ),
   { ...designRevisionContext, sourceRunId: 'another-run' }
 )
@@ -1112,7 +1094,7 @@ assert.equal(planningTechnicalPlanConfirmed({
   state: { ...completedTechnicalPlanWorkflow.state, lifecycle: {
     initialization: { stage: 'awaiting_technical_plan_confirmation' }
   } }
-}), false)
+}), true)
 assert.equal(planningWorkflowPhase(completedTechnicalPlanWorkflow), 'technical_planning')
 assert.deepEqual(planningWorkflowActivity({
   ...completedTechnicalPlanWorkflow,
@@ -1620,6 +1602,27 @@ assert.equal(
   'technical_planning'
 )
 
+// 后台真实停在计划入口时，原生确认门必须覆盖同 Run 提前发出的技术生成预告。
+const checkpointPlanningEntry = {
+  ...latePlanningEntryFrame,
+  state: {
+    phase: 'planning_stage_entry',
+    clarification: { mode: 'planning_stage_entry_confirmation', status: 'requires_user_input' },
+    application_planning_interrupt: {
+      type: 'application_planning_review', phase: 'planning_stage_entry',
+      gateId: 'ui_designs:confirmed', artifact: 'ui_designs', artifactRevision: 'confirmed-ui'
+    }
+  }
+} as WorkflowRunPayload
+const restoredPlanningEntry = retainApplicationPlanningInterrupt(
+  technicalPlanningWithStaleEntry, checkpointPlanningEntry
+)
+assert.equal(restoredPlanningEntry, checkpointPlanningEntry)
+assert.equal(planningWorkflowPhase(restoredPlanningEntry), 'planning_stage_entry')
+assert.equal(planningWorkflowRequiresUserInput(restoredPlanningEntry), true)
+assert.equal(planningWorkflowIsActivelyRunning(restoredPlanningEntry), false)
+assert.equal(planningWorkflowSettlesLoading(restoredPlanningEntry), true)
+
 const awaitingPlanningEntryWithStaleTechnicalProjection = {
   ...summaryOnlyQuestionsWorkflow,
   summary: {
@@ -1631,6 +1634,7 @@ const awaitingPlanningEntryWithStaleTechnicalProjection = {
     }
   },
   state: {
+    planning_node: 'planning_stage_entry',
     lifecycle: {
       initialization: { stage: 'awaiting_planning_stage_entry', status: 'awaiting_user' }
     },
@@ -1772,6 +1776,7 @@ const generatingRequirementDocumentWorkflow = {
     status: 'running',
     phase: 'product_planning'
   },
+  events: [{ type: 'workflow.node.started', nodeName: 'product_planning', status: 'running' }],
   state: {
     lifecycle: {
       initialization: { stage: 'generating_requirement_document' }
@@ -1803,8 +1808,8 @@ const initialProductPlanningWorkflow = {
 
 assert.deepEqual(planningWorkflowActivity(initialProductPlanningWorkflow), {
   status: 'running',
-  title: '正在整理需求',
-  detail: '正在梳理页面目标、核心操作、状态与产品验收标准。',
+  title: '正在生成需求文档',
+  detail: '正在把已确认的需求草稿写入正式 Markdown 文档。',
   intentLabel: undefined
 })
 
@@ -1819,8 +1824,8 @@ const firstProductPlanWithPendingArtifact = {
 
 assert.deepEqual(planningWorkflowActivity(firstProductPlanWithPendingArtifact), {
   status: 'running',
-  title: '正在整理需求',
-  detail: '正在梳理页面目标、核心操作、状态与产品验收标准。',
+  title: '正在生成需求文档',
+  detail: '正在把已确认的需求草稿写入正式 Markdown 文档。',
   intentLabel: undefined
 })
 
@@ -1940,7 +1945,7 @@ const regeneratingProductPlanWorkflow = {
 
 assert.deepEqual(planningWorkflowActivity(regeneratingProductPlanWorkflow), {
   status: 'running',
-  title: '正在调整需求',
+  title: '正在重新生成需求文档',
   detail: '页面操作和可见结果发生变化',
   intentLabel: '产品行为调整'
 })

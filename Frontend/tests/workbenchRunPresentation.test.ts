@@ -10,7 +10,9 @@ import {
   planningGenerationRunning,
   ownedWorkbenchExecution,
   restoreWorkbenchPresentation,
-  workbenchExecutionRunning
+  resolveCurrentWorkbenchWorkflow,
+  workbenchExecutionRunning,
+  workbenchWorkflowRunning
 } from '../src/renderer/src/components/AiChatPanel/workbenchRunPresentation'
 import { latestApplicationLifecycle } from '../src/renderer/src/service/activeApplicationPlanning'
 import { workflowInteractionAvailability, workflowMessageInteractionAvailability, deriveDisplayedPlanExecutionMode } from '../src/renderer/src/components/AiChatPanel/planExecutionMode'
@@ -118,7 +120,7 @@ test('二次修改重开后无本地流，恢复的真实执行仍显示可用�
   assert.equal(generationControlOwner(false, false, true), 'planning')
 })
 
-test('冷进入以当前待确认覆盖旧暂停，确认入口可提交且不再显示继续', () => {
+test('冷进入以 checkpoint 的真实确认覆盖旧暂停，不从 lifecycle 待确认镜像恢复', () => {
   const lifecycle = fixture()
   const execution = lifecycle.activeExecutions['run-1']
   execution.status = 'awaiting_user'
@@ -128,15 +130,80 @@ test('冷进入以当前待确认覆盖旧暂停，确认入口可提交且不�
   const messages = [{ id: 99, role: 'assistant', content: '已停止生成。',
     workflow: { runId: execution.runId, threadId: execution.threadId, events: [],
       summary: { status: 'stopped', phase: execution.phase } } }] as AgentChatMessage[]
+  assert.equal(restoreWorkbenchPresentation(messages, lifecycle, session).workflow, undefined)
+  lifecycle.extensions.sessionWorkflow = {
+    runId: execution.runId, threadId: execution.threadId, events: [],
+    summary: { status: 'requires_user_input', phase: execution.phase, lifecycle },
+    state: { clarification: { mode: 'test_phase_confirmation', message: '进入测试阶段' } }
+  }
   const restored = restoreWorkbenchPresentation(messages, lifecycle, session)
   assert.equal(restored.messages.length, 1)
   assert.equal(restored.messages[0].id, 99)
   assert.equal(restored.workflow?.summary.status, 'requires_user_input')
-  assert.equal(restored.workflow?.summary.clarification?.message, '进入测试阶段')
+  assert.equal(restored.workflow?.state?.clarification?.message, '进入测试阶段')
   assert.equal(workflowInteractionAvailability(restored.workflow!, lifecycle), 'active')
   assert.equal(workflowMessageInteractionAvailability(restored.workflow!, lifecycle, true, false), 'active')
-  assert.equal(deriveDisplayedPlanExecutionMode(execution, restored.workflow?.summary.status, false, true), 'awaiting_test_phase_confirmation')
+  assert.equal(deriveDisplayedPlanExecutionMode(restored.workflow, false), 'awaiting_test_phase_confirmation')
   assert.equal(messages[0].workflow?.summary.status, 'stopped')
+})
+
+test('旧来源确认不能覆盖当前 Runtime 或 checkpoint 的开发目标选择结果', () => {
+  const lifecycle = fixture()
+  lifecycle.activeExecutions['run-1'].status = 'awaiting_user'
+  lifecycle.activeExecutions['run-1'].phase = 'conversation'
+  lifecycle.activeExecutions['run-1'].pendingInteraction = {
+    id: 'old-impact', type: 'impact_confirmation', basedOnRevision: 1,
+    payload: { mode: 'revision_impact_confirmation' }, artifactRefs: [], createdAt: '', submittedAt: null
+  }
+  const selected = { runId: 'development', threadId: 'graph-thread', events: [],
+    summary: { status: 'completed', phase: 'api_design_readiness_gate' },
+    state: { clarification: { mode: 'development_target_selection', message: '你想开发哪个页面或 API？' } }
+  }
+  const messages = [{ id: 101, role: 'assistant', content: '', workflow: selected }] as AgentChatMessage[]
+  assert.equal(resolveCurrentWorkbenchWorkflow(undefined, lifecycle), undefined)
+  assert.equal(deriveDisplayedPlanExecutionMode(resolveCurrentWorkbenchWorkflow(undefined, lifecycle), false), 'idle')
+  const live = restoreWorkbenchPresentation(messages, lifecycle, session, selected)
+  assert.equal(live.workflow, selected)
+  assert.equal(live.messages, messages)
+  lifecycle.extensions.sessionWorkflow = selected
+  const cold = restoreWorkbenchPresentation(messages, lifecycle, session)
+  assert.equal(cold.workflow?.state?.clarification?.mode, 'development_target_selection')
+  assert.equal(cold.messages, messages)
+  for (const restored of [live, cold]) {
+    assert.equal(workbenchWorkflowRunning(restored.workflow), false)
+    assert.equal(deriveDisplayedPlanExecutionMode(restored.workflow, false), 'idle')
+    assert.equal(generationControlOwner(false, workbenchWorkflowRunning(restored.workflow), false), undefined)
+    const html = renderToStaticMarkup(createElement(ChatComposer, {
+      activeWorkflow: restored.workflow, copy: { title: '应用开发助手', placeholder: '描述需求' } as any,
+      draft: '', loading: workbenchWorkflowRunning(restored.workflow), stopping: false, workspaceBusy: false,
+      workspaceRoot: '/tmp/completed-revision-input', selectedSkills: [],
+      onDraftChange: () => undefined, onSelectedSkillsChange: () => undefined,
+      onSend: async () => undefined, onStopGenerating: () => undefined
+    }))
+    assert.match(html, /textarea/)
+    assert.doesNotMatch(html, /aria-label="结束任务"/)
+  }
+  // 旧来源仍登记为 running 时，当前 checkpoint 的完成事实也不能被反向改写为 loading。
+  lifecycle.activeExecutions['run-1'].status = 'running'
+  const completed = restoreWorkbenchPresentation(messages, lifecycle, session)
+  assert.equal(workbenchWorkflowRunning(completed.workflow), false)
+  assert.equal(deriveDisplayedPlanExecutionMode(completed.workflow, false), 'idle')
+  lifecycle.extensions.sessionWorkflow = undefined
+  assert.equal(workbenchWorkflowRunning(resolveCurrentWorkbenchWorkflow(undefined, lifecycle)), false)
+})
+
+test('重入真正运行及停止中的 checkpoint 保留原停止等待入口', () => {
+  const lifecycle = fixture()
+  lifecycle.activeExecutions['run-1'].status = 'stopping'
+  const draining = restoreWorkbenchPresentation([], lifecycle, session)
+  assert.equal(workbenchWorkflowRunning(draining.workflow), true)
+  assert.equal(deriveDisplayedPlanExecutionMode(draining.workflow, true), 'stopping')
+  lifecycle.extensions.sessionWorkflow = {
+    runId: 'current', threadId: 'graph-thread', events: [], summary: { status: 'stopped', phase: 'build' }
+  }
+  const stopped = restoreWorkbenchPresentation([], lifecycle, session)
+  assert.equal(workbenchWorkflowRunning(stopped.workflow), false)
+  assert.equal(deriveDisplayedPlanExecutionMode(stopped.workflow, false), 'stopped')
 })
 
 test('其它会话和错线程进度不能借用', () => {
@@ -183,6 +250,29 @@ test('相同 lifecycle revision 的进度可更新，迟到读取不能倒退或
   const ended = { ...fixture(), revision: 2, activeExecutions: {}, extensions: {} }
   assert.deepEqual(latestApplicationLifecycle(late, ended).extensions.workbenchProgress, {})
   assert.equal(latestApplicationLifecycle(ended, fixture()), ended)
+})
+
+test('checkpoint 会话投影独立更新，不受 lifecycle revision 限制，也能明确撤下旧结果', () => {
+  const current = fixture()
+  const previous = { runId: 'source', threadId: 'graph-thread', events: [],
+    summary: { status: 'completed', phase: 'conversation' } }
+  const selected = { runId: 'development', threadId: 'graph-thread', events: [],
+    summary: { status: 'completed', phase: 'api_design_readiness_gate' },
+    state: { clarification: { mode: 'development_target_selection' } } }
+  current.extensions.sessionWorkflow = previous
+  const result = { runId: selected.runId, threadId: selected.threadId, ownerSessionId: session.sessionId,
+    startedAt: '2026-11-29T00:00:00Z', workflow: selected }
+  for (const revision of [current.revision, current.revision - 1]) {
+    const incoming = { ...current, revision, extensions: { sessionWorkflow: selected, workbenchResult: result } }
+    const merged = latestApplicationLifecycle(current, incoming)
+    assert.equal(merged.revision, current.revision)
+    assert.equal(resolveCurrentWorkbenchWorkflow(undefined, merged)?.runId, selected.runId)
+    assert.equal(merged.extensions.workbenchResult, result)
+    const cleared = latestApplicationLifecycle(merged, { ...incoming,
+      extensions: { sessionWorkflow: null, workbenchResult: undefined } })
+    assert.equal(resolveCurrentWorkbenchWorkflow(undefined, cleared), undefined)
+    assert.equal(cleared.extensions.workbenchResult, undefined)
+  }
 })
 
 test('重复或较旧的同运行进度保留生命周期引用，真实新进度仍更新', () => {

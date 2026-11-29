@@ -5,11 +5,8 @@ from __future__ import annotations
 from copy import deepcopy
 import logging
 from typing import Any
+from uuid import uuid4
 
-from app.domain.application_lifecycle import (
-    ApplicationLifecycleStage,
-    ApplicationLifecycleStatus,
-)
 from app.domain.application_revision import RevisionTarget
 from app.domain.application_planning_recovery import (
     ApplicationPlanningRecoveryBoundary,
@@ -17,7 +14,6 @@ from app.domain.application_planning_recovery import (
     application_planning_boundary_payload,
     application_planning_sha256,
     parse_application_planning_boundary,
-    validate_application_planning_baseline,
 )
 from app.graph.nodes.common import workspace_from_state
 
@@ -38,20 +34,10 @@ from app.services.technical_plan_merger import (
     technical_plan_revision_diff,
 )
 from app.agents.main.technical_plan_revision import generate_technical_plan_revision
-from app.services.application_lifecycle import (
-    application_lifecycle_payload,
-    load_application_lifecycle,
-    persist_application_lifecycle_transition,
-)
 from app.services.application_planning_persistence import (
     confirm_application_planning_artifacts,
 )
 from app.services.development_change_snapshot import write_change_snapshot
-from app.services.application_revision_lifecycle import (
-    begin_technical_plan_revision_generation,
-    ensure_technical_plan_generation_lifecycle,
-    update_active_revision_progress,
-)
 from app.workspace.plan_documents import (
     commit_technical_plan_document,
     current_technical_plan_json_path,
@@ -102,9 +88,7 @@ def _technical_plan_transaction_baseline(state: ProjectState, workspace: str) ->
         current = state.get("technical_plan")
         if isinstance(current, dict) and current:
             return drop_generated_fields(deepcopy(current))
-    # 校验通过的 state 规划就是本事务的基线：begin 冷进入时读到它，说明它还没被
-    # 新一轮生成覆盖（derive 分支残留的旧规划已在 derive 阶段清空）。校验没过时
-    # 上面的异常已经抛出，不会走到这里，因此这里取 state 不会绕过基线一致性校验。
+    # 生产阶段入口已把磁盘当前规划加载到 state，直接把其业务内容作为本次修改基础。
     current = state.get("technical_plan")
     if isinstance(current, dict) and current:
         return drop_generated_fields(deepcopy(current))
@@ -138,17 +122,16 @@ def _technical_plan_review_baseline(
     return _technical_plan_transaction_baseline(state, workspace)
 
 
-def _technical_boundary(state: ProjectState):
-    """读取当前 Graph State 中的 TechnicalPlan boundary。"""
+def _technical_operation(state: ProjectState) -> ApplicationPlanningOperation:
+    """读取本次操作类型；boundary 只提供操作元数据，不决定节点能否继续。"""
     boundary = parse_application_planning_boundary(
         state.get("application_planning_recovery_boundary")
     )
-    if boundary is None or boundary.artifact.value != "technical_plan":
-        raise ValueError(
-            "TechnicalPlan 缺少可验证的 application-planning-boundary，"
-            "拒绝猜测恢复位置。"
-        )
-    return boundary
+    if boundary is not None:
+        return boundary.operation
+    if state.get("change_id"):
+        return ApplicationPlanningOperation.REVISE
+    return ApplicationPlanningOperation.REPAIR if state.get("technical_plan") else ApplicationPlanningOperation.INITIAL
 
 
 def _technical_request(state: ProjectState) -> str:
@@ -165,16 +148,9 @@ def _technical_request(state: ProjectState) -> str:
     ).strip()
 
 
-def _ensure_technical_lifecycle(state: ProjectState):
-    """读取 TechnicalPlan 所属的权威 ApplicationLifecycle。"""
-
-    workspace = workspace_from_state(state)
-    if not workspace:
-        raise ValueError("TechnicalPlan 必须提供 workspaceRoot。")
-    lifecycle = load_application_lifecycle(workspace)
-    if lifecycle is None:
-        raise ValueError("TechnicalPlan 缺少权威 ApplicationLifecycle。")
-    return workspace, lifecycle
+def _technical_workspace(state: ProjectState) -> str:
+    """从当前节点输入取工作区，不读取生命周期来定位或允许生成。"""
+    return workspace_from_state(state)
 
 
 def _boundary_payload_for_state(
@@ -182,58 +158,28 @@ def _boundary_payload_for_state(
     *,
     boundary: ApplicationPlanningRecoveryBoundary,
     candidate: Any | None = None,
-    drop_baseline: bool = False,
 ) -> dict[str, Any]:
-    """沿用既有 operation identity 生成下一事务边界，避免重复分配操作。
+    """沿用当前操作身份记录节点进度，不保存或比较请求与输入基线的内容指纹。"""
 
-    `drop_baseline` 用于冷进入清空 `technical_plan` 的场景：此时 state 里的旧规划
-    已不再作为基线，boundary 若继续沿用旧摘要，续修时会拿着"有摘要但没有基线"
-    的状态去校验，必然报 baseline 与 boundary 不匹配。
-    """
-
-    current = _technical_boundary(state)
-    # 与校验侧（`validate_application_planning_baseline`）同口径：都按业务内容算摘要。
-    # 确认界面的 state 计划可能是带 `_change_status` / `confirmation_status` 的展示版，
-    # 直接算会让"同一份计划"在两侧得到不同摘要。
-    baseline = (
-        None
-        if drop_baseline
-        else drop_generated_fields(state.get("technical_plan"))
-        if isinstance(state.get("technical_plan"), dict) and state.get("technical_plan")
-        else None
-    )
-    payload = application_planning_boundary_payload(
-        operation_id=current.operation_id,
-        operation=ApplicationPlanningOperation(current.operation.value),
+    current = parse_application_planning_boundary(state.get("application_planning_recovery_boundary"))
+    return application_planning_boundary_payload(
+        operation_id=current.operation_id if current else f"technical-plan-{uuid4().hex}",
+        operation=_technical_operation(state),
         boundary=boundary,
-        request=_technical_request(state),
-        gate_id=current.gate_id,
-        artifact_revision=current.artifact_revision,
-        baseline=baseline if isinstance(baseline, dict) and baseline else None,
+        gate_id=current.gate_id if current else None,
+        artifact_revision=current.artifact_revision if current else None,
         candidate=candidate,
     )
-    # 后续 boundary 必须沿用同一个事务的 request/baseline identity，不能因 State
-    # 在 begin 或 commit 期间改变展示字段而重新计算成另一笔操作。
-    payload["requestSha256"] = current.request_sha256
-    if current.baseline_sha256 is None or drop_baseline:
-        payload.pop("baselineSha256", None)
-    else:
-        payload["baselineSha256"] = current.baseline_sha256
-    return payload
 
 
 async def technical_planning_begin(state: ProjectState) -> dict[str, Any]:
-    """校验 TechnicalPlan 输入事务并幂等推进到模型生成阶段。"""
+    """整理当前 TechnicalPlan 输入并推进到模型生成阶段，不检查旧 boundary 状态。"""
 
-    boundary = _technical_boundary(state)
-    if boundary.boundary is not ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED:
-        raise ValueError("TechnicalPlan begin 只能从 INPUT_COMMITTED boundary 开始。")
-    workspace, _lifecycle = _ensure_technical_lifecycle(state)
-    operation = boundary.operation
+    workspace = _technical_workspace(state)
+    operation = _technical_operation(state)
     request = _technical_request(state)
     if operation is ApplicationPlanningOperation.REVISE and not request:
         raise ValueError("TechnicalPlan revise 必须提供明确的修改要求。")
-    validate_application_planning_baseline(boundary, state.get("technical_plan"))
 
     # 冷进入先取迭代 carryover；续用当前草稿时，下方把审阅基线推进到本轮修改前的上一版。
     transaction_baseline = _technical_plan_transaction_baseline(state, workspace)
@@ -264,48 +210,16 @@ async def technical_planning_begin(state: ProjectState) -> dict[str, Any]:
         technical_plan_baseline = transaction_baseline
 
     change_id = str(state.get("change_id") or "").strip()
-    repair_source = str(state.get("technical_plan_repair_source_run_id") or "")
-    if repair_source and _lifecycle.initialization.stage is ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN:
-        # 阶段重试由原 checkpoint 证明来源，再用既有 CAS 把生成归属交给新 Run。
-        ensure_technical_plan_generation_lifecycle(
-            workspace, active_run_id=state.get("active_run_id"),
-            thread_id=state.get("active_thread_id"), change_id=change_id or None,
-            repair_source_run_id=repair_source,
-        )
     # 需求/设计正式修订已经拥有自己的 revision，不得再次按技术专项修订入场。
-    active_revision = _lifecycle.active_formal_revision
+    active_revision = state.get("formal_revision") or {}
     design_revision = (
-        active_revision is not None
-        and active_revision.change_id == change_id
-        and active_revision.formal_branch.value == "design_stage_revision"
-        and active_revision.status == "design_planning"
+        active_revision.get("formalBranch") == "design_stage_revision"
     )
     if operation is ApplicationPlanningOperation.REVISE and change_id and not design_revision:
         target = state.get("change_target")
         if not isinstance(target, dict) or not target:
             raise ValueError("TechnicalPlan formal revision 缺少 change target。")
         target_model = RevisionTarget.model_validate(target)
-        lifecycle = begin_technical_plan_revision_generation(
-            workspace,
-            change_id=change_id,
-            interaction_id=boundary.gate_id or "",
-            request=request,
-            target=target_model,
-            thread_id=str(state.get("active_thread_id") or ""),
-            active_run_id=str(state.get("active_run_id") or ""),
-        )
-    else:
-        lifecycle = ensure_technical_plan_generation_lifecycle(
-            workspace,
-            active_run_id=state.get("active_run_id"),
-            thread_id=state.get("active_thread_id"),
-            change_id=change_id or None,
-            repair_source_run_id=(
-                state.get("technical_plan_repair_source_run_id")
-                if operation is ApplicationPlanningOperation.REPAIR
-                else None
-            ),
-        )
     # 冷进入 begin 且 state 残留了别的分支的旧规划：不能带着它进 generate，
     # 否则整份计划被当成"上一版现状"，合并后既丢了本轮产出、又全部标错。
     # 判定依据是基线取值来源，而不是"baseline 是否非空"——旧规划可能在下一轮
@@ -329,15 +243,11 @@ async def technical_planning_begin(state: ProjectState) -> dict[str, Any]:
         "application_planning_recovery_boundary": _boundary_payload_for_state(
             state,
             boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
-            # 旧规划被清空时必须同步去掉 boundary 里的基线摘要，否则后续续修
-            # 会以"有摘要、无基线"的状态校验失败。
-            drop_baseline=cold_stale_plan,
         ),
         "application_planning_interaction": {},
         "technical_plan_candidate": {},
         "technical_plan_candidate_sha256": "",
         "technical_plan_repair_source_run_id": "",
-        "lifecycle": application_lifecycle_payload(lifecycle),
         "timeline": ["technical_planning_begin"],
     }
 
@@ -345,9 +255,7 @@ async def technical_planning_begin(state: ProjectState) -> dict[str, Any]:
 def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     """生成和校验候选并保存内部片段，不写正式文档或消费确认。"""
 
-    boundary = _technical_boundary(state)
-    if boundary.boundary is not ApplicationPlanningRecoveryBoundary.GENERATION_READY:
-        raise ValueError("TechnicalPlan generate 只能从 GENERATION_READY boundary 开始。")
+    operation = _technical_operation(state)
     requirement_spec = state.get("requirement_spec")
     if not isinstance(requirement_spec, dict):
         raise ValueError("TechnicalPlan 必须读取已确认的 RequirementSpec。")
@@ -396,7 +304,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         new_iteration_revision
         or (
             existing_plan is not None
-            and boundary.operation in {
+            and operation in {
                 ApplicationPlanningOperation.REVISE, ApplicationPlanningOperation.REPAIR,
             }
         )
@@ -404,7 +312,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     # 只为当前草稿的直接修订识别目标；新迭代仍允许 ChangeSet 新增原基线没有的内容。
     targets, schema_targets, questions = (
         resolve_technical_plan_revision_scope(request, existing_plan)
-        if existing_plan is not None and boundary.operation in {
+        if existing_plan is not None and operation in {
             ApplicationPlanningOperation.REVISE, ApplicationPlanningOperation.REPAIR,
         } else ({}, {}, [])
     )
@@ -547,18 +455,13 @@ def _technical_generation_error_payload(errors: list[str]) -> dict[str, Any]:
 
 
 def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
-    """校验候选摘要并幂等原子保存 TechnicalPlan 草稿，等待用户确认。"""
+    """按当前候选原子保存 TechnicalPlan 草稿，保留原用户确认门。"""
 
-    boundary = _technical_boundary(state)
-    if boundary.boundary is not ApplicationPlanningRecoveryBoundary.CANDIDATE_COMMITTED:
-        raise ValueError("TechnicalPlan commit 只能从 CANDIDATE_COMMITTED boundary 开始。")
     candidate = state.get("technical_plan_candidate")
-    candidate_sha256 = str(state.get("technical_plan_candidate_sha256") or "")
     if not isinstance(candidate, dict) or not candidate:
         raise ValueError("TechnicalPlan candidate 缺失，拒绝执行 commit。")
-    actual_sha256 = application_planning_sha256(candidate)
-    if actual_sha256 != candidate_sha256 or actual_sha256 != boundary.candidate_sha256:
-        raise ValueError("TechnicalPlan candidate SHA-256 不匹配，拒绝执行 commit。")
+    # checkpoint 中已有当前候选，按该候选继续提交，不以旧摘要判断能否继续。
+    candidate_sha256 = application_planning_sha256(candidate)
     # 展示版只用于确认界面的分区与徽标；剥离标记后必须与候选完全一致，
     # 否则说明展示版被篡改，宁可退回不带标记的视图也不能给用户看错的分区。
     display_plan = state.get("technical_plan_candidate_diff")
@@ -569,33 +472,15 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
         and application_planning_sha256(strip_change_status(display_plan)) == candidate_sha256
         else {}
     )
-    workspace, lifecycle = _ensure_technical_lifecycle(state)
-    if lifecycle.initialization.stage is ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN:
-        if lifecycle.initialization.status is not ApplicationLifecycleStatus.RUNNING:
-            raise ValueError("TechnicalPlan commit 的生成 lifecycle 不在运行状态。")
-    elif not (
-        lifecycle.initialization.stage
-        is ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION
-        and lifecycle.initialization.status is ApplicationLifecycleStatus.AWAITING_USER
-    ):
-        raise ValueError("TechnicalPlan commit 的 lifecycle 不在可确认状态。")
+    workspace = _technical_workspace(state)
     json_path = commit_technical_plan_document(
         state, candidate,
         expected_sha256=candidate_sha256,
     )
     TechnicalPlanFragmentStore(workspace).clear(str(state.get("technical_plan_generation_input_sha256") or ""))
-    if lifecycle.initialization.stage is ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN:
-        lifecycle = persist_application_lifecycle_transition(
-            workspace,
-            stage=ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            status=ApplicationLifecycleStatus.AWAITING_USER,
-            active_run_id=state.get("active_run_id"),
-        )
     from app.graph.nodes.planning import _planning_confirmation_payload
 
-    # 确认界面的 state 规划是展示版；boundary 必须按**展示版剥离后**的口径写基线摘要，
-    # 与入口侧 `_technical_input_boundary` 完全同源。这样用户在确认卡上点"修改"或
-    # 触发 repair 时，begin 拿 state 校验才不会因为"摘要按候选算、state 是展示版"而对不上。
+    # 确认界面保留变更展示；下次修改直接读取当前磁盘计划，不保存输入一致性凭据。
     committed_plan = display_plan or candidate
     return {
         "phase": "technical_planning",
@@ -618,16 +503,12 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
         "technical_plan_candidate": {},
         "technical_plan_candidate_sha256": "",
         "timeline": ["technical_planning_commit"],
-        "lifecycle": application_lifecycle_payload(lifecycle),
     }
 
 
 def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
     """确认当前 TechnicalPlan 并执行既有 continuation/template 收口逻辑。"""
 
-    boundary = _technical_boundary(state)
-    if boundary.boundary is not ApplicationPlanningRecoveryBoundary.ARTIFACT_COMMITTED:
-        raise ValueError("TechnicalPlan confirm 只能从 ARTIFACT_COMMITTED boundary 开始。")
     plan = state.get("technical_plan")
     if not isinstance(plan, dict) or not plan:
         raise ValueError("TechnicalPlan 正式候选缺失，无法确认。")
@@ -667,7 +548,7 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
             "timeline": ["technical_planning_confirm"],
         }
 
-    workspace, lifecycle = _ensure_technical_lifecycle(state)
+    workspace = _technical_workspace(state)
     technical_plan_json = commit_technical_plan_document(
         state,
         confirmed_plan,
@@ -682,35 +563,14 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
     # 开发资格独立基于最终正式规划与迭代起始基线计算，不能复制计划审阅标记。
     write_change_snapshot(
         workspace, technical_plan=confirmed_plan, product_plan=state.get("product_plan") or {},
-        change_id=lifecycle.active_formal_revision.change_id if lifecycle.active_formal_revision else None,
+        change_id=state.get("change_id") or None,
     )
     revision_continuation: dict[str, Any] = {}
-    active_revision = lifecycle.active_formal_revision
-    if active_revision is not None and active_revision.formal_branch.value == "design_stage_revision":
-        # 确认文件与全部正式产物校验完成后，先提交修订进度再进入模板节点；
-        # 新事务节点必须保留原确认节点的生命周期同步，不能只更新磁盘文件。
-        update_active_revision_progress(
-            workspace,
-            change_id=active_revision.change_id,
-            status="design_planning",
-            current_artifact="technical-plan",
-            remaining_artifacts=[],
-        )
-        _, lifecycle = _ensure_technical_lifecycle(state)
-    template_reconcile_pending = bool(
-        active_revision is not None
-        and active_revision.formal_branch.value
-        in {"design_stage_revision", "workbench_plan_revision"}
-    )
-    if not template_reconcile_pending:
-        lifecycle = persist_application_lifecycle_transition(
-            workspace,
-            stage=ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-            status=ApplicationLifecycleStatus.RUNNING,
-            active_run_id=state.get("active_run_id"),
-        )
+    from app.services.template_state import template_state_path
+    template_reconcile_pending = template_state_path(workspace).is_file()
     return {
         "phase": "technical_planning_confirm",
+        "planning_development_entered": False,
         "status": "completed",
         "technical_plan": confirmed_plan,
         "project_plan": confirmed_plan,
@@ -725,7 +585,6 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
         "technical_plan_repair_errors": [],
         "application_planning_review_route": "",
         "application_planning_interaction": {},
-        "lifecycle": application_lifecycle_payload(lifecycle),
         "timeline": ["technical_planning_confirm"],
         **cleared_design_change_context(),
     }

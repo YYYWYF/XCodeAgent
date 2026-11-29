@@ -38,7 +38,6 @@ class InternalApiDebugTests(unittest.IsolatedAsyncioTestCase):
         self.lifecycle = {
             "application": {"id": "posts", "name": "文章"},
             "revision": 1, "updatedAt": "2026-01-01T00:00:00Z",
-            "initialization": {"stage": "ready_for_workbench", "status": "completed", "iterationId": "iteration"},
             "developmentArtifacts": {"endpoints": {"posts": {"update": {
                 "initialDevelopmentStatus": "completed", "changeStatus": "unchanged",
                 "completedAt": "2026-01-01T00:00:00Z", "completedRunId": "run", "completedThreadId": "thread"
@@ -74,7 +73,7 @@ class InternalApiDebugTests(unittest.IsolatedAsyncioTestCase):
         self.runtime_read = self.enterContext(patch(
             "app.services.internal_api_debug.runtime_snapshot", return_value=self.runtime,
         ))
-        self.target = {"workspaceRoot": str(root), "iterationId": "iteration", "apiContractId": "posts", "endpointId": "update"}
+        self.target = {"workspaceRoot": str(root), "apiContractId": "posts", "endpointId": "update"}
         self.request = SendInternalDebug(
             action="send", **self.target, attemptId="current",
             expectedMethod="PATCH", expectedPath="/api/posts/{id}",
@@ -111,9 +110,8 @@ class InternalApiDebugTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["headers"]["content-type"], "application/json")
 
     async def test_outdated_targets_and_stopped_backend_do_not_send(self) -> None:
-        """迭代、接口定义或运行轮次失效时禁止把草稿发送到其他实例。"""
+        """接口定义或运行轮次失效时禁止把草稿发送到其他实例。"""
         for fields, message in (
-            ({"iterationId": "different"}, "迭代已变化"),
             ({"expectedMethod": "GET"}, "接口定义已变化"),
             ({"attemptId": "previous"}, "运行实例已变化"),
         ):

@@ -15,15 +15,11 @@ from app.domain.application_revision import (
 from app.services.entity_design import normalize_entity_design_action
 from app.services.api_design import ApiDesignError, normalize_api_design_gate_action
 from app.domain.application_planning_interaction import ApplicationPlanningInteraction
-from app.domain.application_planning_recovery import (
-    ApplicationPlanningOperation,
-    ApplicationPlanningRecoveryBoundary,
-    application_planning_boundary_payload,
-)
 from app.services.execution_resource_scope import resolve_execution_resource_claims
 from app.services.frontend_page_tree import project_plan_page_records
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.services.project_plan import TECHNICAL_PLAN_ARTIFACT_TYPE
+from app.services.initial_requirement_request import merge_initial_requirement_request
 
 from app.workspace.plan_documents import load_project_plan_json
 from app.workspace.spec_documents import load_requirement_spec_json, load_ui_designs_json
@@ -31,11 +27,9 @@ from app.workspace.task_documents import load_build_task_plan_json
 from app.workspace.workspace_snapshot_documents import load_workspace_snapshot_json
 from app.services.build_task_planner import tasks_from_build_task_plan
 from app.services.application_revision_lifecycle import (
-    validate_revision_continuation,
     submit_revision_impact,
 )
 from app.services.application_lifecycle import load_application_lifecycle
-from app.services.design_revision_admission import design_revision_input
 from app.services.workspace_inspector import snapshot_hash
 from app.protocols.workflow.revision import (
     bind_revision_draft_interaction,
@@ -367,17 +361,6 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         or _optional_text(forwarded_props.get("workspaceRoot"))
         or _optional_text(application.get("workspaceRoot"))
     )
-    technical_revision_values = _validated_technical_revision_intent(
-        forwarded_props,
-        workflow_scope=workflow_scope,
-        resume_from=resume_from,
-        workspace=workspace,
-        request=request,
-    )
-    design_revision_values = design_revision_input(
-        forwarded_props.get("_designRevisionIntent"), workspace=workspace,
-        request=request, workflow_scope=workflow_scope, resume_from=resume_from,
-    )
     selectedPageId = (
         _optional_text(payload.get("selectedPageId"))
         or _optional_text(payload.get("selected_page_id"))
@@ -461,7 +444,6 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         or _optional_text(forwarded_props.get("session_id"))
     )
     continuation_change_id = ""
-    revision_continuation_replaces_run_id = ""
     revision_build_target_type = ""
     revision_interaction_binding: dict[str, Any] = {}
     if workflow_action == "submit_revision_interaction":
@@ -487,56 +469,19 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
             detail_target_type = "endpoint"
     if workflow_action == "continue_revision_build":
         assert revision_continuation is not None
-        active_revision = validate_revision_continuation(
-            workspace,
-            change_id=revision_continuation.change_id,
-            token=revision_continuation.token,
-            technical_plan_path=(
-                Path(workspace) / WORKSPACE_ARTIFACT_DIR / "plans" / "technical-plan.json"
-            ),
-        )
-        # continuation 的 request、target 和固定开发入口全部以 lifecycle 为权威；
-        # TechnicalPlan 已在 application_planning 完成，不再重复进入 application_revision。
-        request = active_revision.request
-        resume_values_from_state = {}
-        continuation_change_id = active_revision.change_id
-        revision_continuation_replaces_run_id = str(
-            active_revision.continuation_source_run_id or ""
-        )
-        continuation_target = active_revision.regeneration_target or active_revision.target
-        revision_build_target_type = continuation_target.type
-        # revision continuation 必须清空客户端与旧会话目标，再由 lifecycle
-        # 唯一重建入口和构建范围，避免历史 page/endpoint/entity scope 回流。
-        selectedPageId = ""
-        selected_api_contract_id = ""
-        selected_endpoint_id = ""
+        # 原提问和目标直接来自对应规划 checkpoint；当前磁盘产物仍由原开发入口读取。
+        revision = dict((server_state or {}).get("formal_revision") or {})
+        request = str(revision.get("request") or (server_state or {}).get("request") or request)
+        resume_values_from_state = {"formal_revision": revision}
+        continuation_change_id = revision_continuation.change_id
+        continuation_target = revision.get("regenerationTarget") or revision.get("target") or {"type": "application"}
+        revision_build_target_type = continuation_target["type"]
+        selectedPageId = str(continuation_target.get("pageId") or "") if revision_build_target_type == "page" else ""
+        selected_api_contract_id = str(continuation_target.get("apiContractId") or "") if revision_build_target_type == "endpoint" else ""
+        selected_endpoint_id = str(continuation_target.get("endpointId") or "") if revision_build_target_type == "endpoint" else ""
         selected_entity_id = ""
-        detail_target_type = ""
-        if revision_build_target_type == "application":
-            resume_from = "api_design_readiness_gate"
-        elif revision_build_target_type == "page":
-            selectedPageId = str(continuation_target.page_id or "").strip()
-            if not selectedPageId:
-                raise ValueError("revision lifecycle 页面目标缺少 pageId。")
-            resume_from = "api_design_readiness_gate"
-            selected_api_contract_id = ""
-            selected_endpoint_id = ""
-            detail_target_type = "page"
-        elif revision_build_target_type == "endpoint":
-            selected_api_contract_id = str(
-                continuation_target.api_contract_id or ""
-            ).strip()
-            selected_endpoint_id = str(
-                continuation_target.endpoint_id or ""
-            ).strip()
-            if not selected_api_contract_id or not selected_endpoint_id:
-                raise ValueError("revision lifecycle Endpoint 目标缺少完整接口标识。")
-            resume_from = "api_design_readiness_gate"
-            detail_target_type = "endpoint"
-        else:
-            raise ValueError(
-                f"revision lifecycle 包含不支持的目标类型：{revision_build_target_type or '<empty>'}。"
-            )
+        detail_target_type = "endpoint" if revision_build_target_type == "endpoint" else ""
+        resume_from = "api_design_readiness_gate"
     if workflow_action == "start_revision":
         assert revision_start is not None
         if revision_start.formal_branch != FormalRevisionBranch.WORKBENCH_PLAN_REVISION:
@@ -659,7 +604,7 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         raise ValueError("retry_code_review 必须携带失败执行的 resumeExecutionRunId。")
     resume_values = {
         **resume_values_from_state,
-        "completed_development_analysis": workflow_action == "continue_revision_build" and active_revision.regeneration_target is None,
+        "completed_development_analysis": workflow_action == "continue_revision_build" and not revision.get("regenerationTarget"),
         **project_plan_start_values,
         **pregraph_artifact_values(workspace, artifact_entry_node,
             lambda: _debug_resume_values(debug_state, workspace=workspace), state=artifact_target),
@@ -667,18 +612,7 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         "retry_failed_tasks": (
             workflow_action == "retry_failed_tasks" and resume_from == "build"
         ),
-        **technical_revision_values,
-        **design_revision_values,
         **({"change_id": continuation_change_id} if continuation_change_id else {}),
-        **(
-            {
-                "revision_continuation_replaces_run_id": (
-                    revision_continuation_replaces_run_id
-                )
-            }
-            if revision_continuation_replaces_run_id
-            else {}
-        ),
         **(
             {"revision_interaction": revision_interaction_binding["interaction"]}
             if revision_interaction_binding
@@ -774,6 +708,11 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
             else {}
         ),
     }
+    if (workflow_scope in APPLICATION_PLANNING_SCOPES and resume_from in {"", "requirements"}
+            and not application_planning_interaction and not clarification_answers):
+        request = merge_initial_requirement_request(workspace, request, original_request)
+    if workflow_scope in APPLICATION_PLANNING_SCOPES:
+        resume_values["awaiting_initial_request"] = False
     return {
         "plan_control_run_id": (
             _optional_text(payload.get("planControlRunId"))
@@ -807,10 +746,7 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         ),
         "request": request,
         "workflow_action": workflow_action,
-        # 凭据仅留在当前请求适配器内，不写入公开 Workflow 或开发 checkpoint。
-        "revision_continuation_consume": (
-            revision_continuation.model_dump() if workflow_action == "continue_revision_build" else None
-        ),
+        "revision_planning_thread_id": revision_continuation.planning_thread_id if revision_continuation else "",
         "application_planning_interaction": application_planning_interaction,
         "resume_from": resume_from,
         "resume_values": resume_values,
@@ -1267,6 +1203,15 @@ def _server_resume_values(value: dict[str, Any] | None) -> dict[str, Any]:
     """仅从服务端 checkpoint 取当前允许继续的内部字段，不接收前端投影别名。"""
 
     allowed_keys = {
+        "formal_revision", "change_id", "change_target", "revision_impact", "design_revision_intent",
+        "revision_source_handoff_complete",
+        "application_planning_recovery_boundary", "application_planning_interaction",
+        "design_change_request", "design_change_generation_request",
+        "technical_plan_candidate", "technical_plan_candidate_sha256",
+        "technical_plan_baseline_origin",
+        "formal_revision_pending_artifacts",
+        "technical_plan_repair_candidate", "technical_plan_repair_errors",
+        "technical_plan_generation_input_sha256", "technical_plan_repair_source_run_id",
         "acceptance_decision",
         "acceptance_phase_confirmation",
         "acceptance_request",
@@ -1314,6 +1259,7 @@ def _server_resume_values(value: dict[str, Any] | None) -> dict[str, Any]:
         "pages",
         "pending_project_plan",
         "preview_url",
+        "planning_scope_id",
         "product_plan",
         "product_plan_json_path",
         "product_plan_path",
@@ -1377,80 +1323,6 @@ def _server_resume_values(value: dict[str, Any] | None) -> dict[str, Any]:
         "workspace_snapshot_summary",
     }
     return {key: item for key, item in (value or {}).items() if key in allowed_keys and item is not None}
-
-
-def _validated_technical_revision_intent(
-    forwarded_props: dict[str, Any],
-    *,
-    workflow_scope: str | None,
-    resume_from: str,
-    workspace: str,
-    request: str,
-) -> dict[str, Any]:
-    """校验 TechnicalPlan revision admission credential，并构造服务端事务输入。"""
-
-    marker = forwarded_props.get("_technicalRevisionIntent")
-    if marker is None:
-        return {}
-    if workflow_scope != "application_planning" or resume_from != "technical_planning_begin":
-        raise ValueError(
-            "TechnicalPlan revision intent 只能进入 application_planning technical_planning_begin。"
-        )
-    marker = _optional_dict(marker)
-    if marker is None or set(marker) != {"changeId", "interactionId"}:
-        raise ValueError("TechnicalPlan revision intent 结构无效。")
-    change_id = _optional_text(marker.get("changeId"))
-    interaction_id = _optional_text(marker.get("interactionId"))
-    if not change_id or not interaction_id or not workspace or not request.strip():
-        raise ValueError("TechnicalPlan revision intent 缺少有效 changeId、interactionId、workspace 或 request。")
-    lifecycle = load_application_lifecycle(workspace)
-    pending = lifecycle.pending_revision_impact if lifecycle is not None else None
-    if pending is None:
-        raise ValueError("TechnicalPlan revision intent 缺少当前 pending revision impact。")
-    if (
-        pending.change_id != change_id
-        or pending.interaction_id != interaction_id
-        or pending.request != request.strip()
-        or pending.based_on_lifecycle_revision != lifecycle.revision
-        or pending.target is None
-        or pending.impact.formal_branch is not FormalRevisionBranch.WORKBENCH_PLAN_REVISION
-    ):
-        raise ValueError("TechnicalPlan revision intent 与当前 pending revision impact 不匹配。")
-    from app.workspace.plan_documents import current_technical_plan_json_path
-
-    baseline_path = current_technical_plan_json_path({"workspace": workspace})
-    baseline = load_project_plan_json(
-        baseline_path,
-        hydrate_detail_designs=True,
-    )
-    if (
-        not isinstance(baseline, dict)
-        or not baseline
-        or baseline.get("artifact_type") != TECHNICAL_PLAN_ARTIFACT_TYPE
-    ):
-        raise ValueError("当前 TechnicalPlan baseline 不存在或不是有效的正式产物。")
-    # 与校验侧同口径：正式计划文件可能残留 `confirmation_status`、`_change_status`
-    # 等派生字段，写进 state 的基线和 boundary 摘要统一按业务内容计算。
-    from app.services.technical_plan_carryover import drop_generated_fields
-
-    baseline = drop_generated_fields(baseline)
-    boundary = application_planning_boundary_payload(
-        operation_id=f"technical-plan-revision:{pending.change_id}",
-        operation=ApplicationPlanningOperation.REVISE,
-        boundary=ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED,
-        request=pending.request,
-        gate_id=pending.interaction_id,
-        baseline=baseline,
-    )
-    from app.graph.application_planning_revision import technical_plan_revision_reset_state
-    return {
-        **technical_plan_revision_reset_state(),
-        "change_id": pending.change_id,
-        "change_target": pending.target.model_dump(mode="python", by_alias=False),
-        "revision_impact": pending.impact.model_dump(mode="python", by_alias=False),
-        "technical_plan": baseline,
-        "application_planning_recovery_boundary": boundary,
-    }
 
 
 def _project_plan_start_values(

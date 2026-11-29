@@ -16,7 +16,6 @@ import './InternalApiDebug.less'
 
 type Props = {
   workspaceRoot: string
-  iterationId: string
   contracts: DevelopmentPlanningApiContract[]
   artifacts?: DevelopmentArtifacts
   selectionRequest?: DebugSelectionRequest
@@ -36,7 +35,7 @@ function workspacePopup(trigger: HTMLElement): HTMLElement {
 
 /** 展示当前迭代的正式接口、共享后端维护与底部日志。 */
 export default function InternalApiDebugPanel({
-  workspaceRoot, iterationId, contracts, artifacts, selectionRequest, catalogLoading, catalogError, onCatalogRetry,
+  workspaceRoot, contracts, artifacts, selectionRequest, catalogLoading, catalogError, onCatalogRetry,
   control, logsOpen, onLogsOpenChange
 }: Props) {
   const logsId = useId()
@@ -48,9 +47,9 @@ export default function InternalApiDebugPanel({
   const selected = endpoints.find((endpoint) => endpoint.key === selection) ?? endpoints[0]
   const contractId = selected?.apiContractId
   const endpointId = selected?.endpointId
-  const target = useMemo<InternalDebugTarget | undefined>(() => contractId && endpointId && iterationId
-    ? { workspaceRoot, iterationId, apiContractId: contractId, endpointId }
-    : undefined, [workspaceRoot, iterationId, contractId, endpointId])
+  const target = useMemo<InternalDebugTarget | undefined>(() => contractId && endpointId
+    ? { workspaceRoot, apiContractId: contractId, endpointId }
+    : undefined, [workspaceRoot, contractId, endpointId])
   const definitionKey = JSON.stringify([target, selected?.method, selected?.path, retry])
   const detail = definitionState?.key === definitionKey ? definitionState : undefined
   const definition = detail?.value

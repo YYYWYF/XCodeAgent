@@ -1,10 +1,8 @@
 import { randomUUID } from '@ag-ui/client'
 import type { AgentSubscriber, HttpAgent } from '@ag-ui/client'
 import type { Message } from '@ag-ui/core'
-import type { ApplicationConfig, ApplicationLifecycle, WorkflowRunPayload } from '../typings'
+import type { ApplicationConfig, WorkflowRunPayload } from '../typings'
 import { readWorkflowPayload } from './agUiAgent'
-import { workflowApplicationLifecycle } from './activeApplicationPlanning'
-import { getApplicationLifecycle } from './applicationLifecycle'
 import { getApplicationPlanningUrl } from './applicationPagePlanning'
 import { createAgUiHttpAgent, isAuthenticationFailure } from './authentication'
 import {
@@ -31,7 +29,6 @@ type ApplicationPlanningRecoveryEnvelope = {
 
 export type ApplicationPlanningAuthoritativeSnapshot = {
   workflow: WorkflowRunPayload
-  lifecycle: ApplicationLifecycle
   recovery: ApplicationPlanningRecoveryProjection
 }
 
@@ -77,13 +74,6 @@ export type ApplicationPlanningRecoveryProjection = {
   failureDiagnostic?: ApplicationPlanningFailureDiagnostic | null
   recoveryActionPlan?: ApplicationPlanningRecoveryActionPlan | null
   uiGenerationRecovery?: { pageIds: string[] } | null
-}
-
-/** 只在后端确认的当前 UI 中断任务存在时显示统一重试，不用本地生成中状态猜测。 */
-export function uiDesignRecoveryError(recovery?: ApplicationPlanningRecoveryProjection): string | undefined {
-  return recovery?.classification === 'awaiting_user' && recovery.uiGenerationRecovery?.pageIds.length
-    ? 'UI 设计生成已中断，请在对应页面重新生成，或停止该页任务；刷新只同步状态。'
-    : undefined
 }
 
 const APPLICATION_PLANNING_RECOVERY_CLASSIFICATIONS = new Set([
@@ -240,8 +230,9 @@ function readRecoveryState(value: unknown): ApplicationPlanningRecoveryEnvelope 
 
 /** 在限定时间内执行一次只读 AG-UI recovery，并在超时后中止本次 HttpAgent。 */
 async function readRecoveryEnvelopeOnce(
-  application: ApplicationConfig,
-  threadId: string
+  application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>,
+  threadId: string,
+  action: 'get' | 'enter_development' = 'get'
 ): Promise<ApplicationPlanningRecoveryEnvelope> {
   if (!application.workspaceRoot) throw new Error('应用缺少 workspaceRoot。')
   const agent: HttpAgent = createAgUiHttpAgent({
@@ -279,7 +270,7 @@ async function readRecoveryEnvelopeOnce(
           runId: randomUUID(),
           forwardedProps: {
             applicationPlanningRecovery: {
-              action: 'get',
+              action,
               workspaceRoot: application.workspaceRoot,
               applicationId: application.id
             }
@@ -297,12 +288,13 @@ async function readRecoveryEnvelopeOnce(
   return envelope
 }
 
-/** 读取 checkpoint 与 lifecycle 的同一次后端权威投影，并校验应用和线程身份。 */
+/** 读取 Runtime、Thread checkpoint 或文档的统一事实投影。 */
 async function readApplicationPlanningAuthoritativeSnapshotOnce(
-  application: ApplicationConfig,
-  threadId: string
+  application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>,
+  threadId: string,
+  action: 'get' | 'enter_development' = 'get'
 ): Promise<ApplicationPlanningAuthoritativeSnapshot | undefined> {
-  const envelope = await readRecoveryEnvelopeOnce(application, threadId)
+  const envelope = await readRecoveryEnvelopeOnce(application, threadId, action)
   if (envelope.status === 'failed') {
     const message = envelope.error?.message || '读取应用规划权威状态失败。'
     throw new Error(message)
@@ -317,13 +309,12 @@ async function readApplicationPlanningAuthoritativeSnapshotOnce(
   if (!recovery || recovery.threadId !== threadId) {
     throw new Error('读取应用规划权威状态没有返回有效的 Recovery Projection。')
   }
-  const lifecycle =
-    workflowApplicationLifecycle(workflow) ??
-    (await getApplicationLifecycle(application, threadId))
-  if (lifecycle.application.id !== application.id) {
-    throw new Error('应用规划权威状态与请求 application 不匹配。')
-  }
-  return { workflow, lifecycle, recovery }
+  return { workflow, recovery }
+}
+
+/** 显式进入开发时只把用户决定记录到当前 Thread，不发起生成或资格校验。 */
+export async function enterApplicationPlanningDevelopment(application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>, threadId: string): Promise<void> {
+  await readApplicationPlanningAuthoritativeSnapshotOnce(application, threadId, 'enter_development')
 }
 
 /** 以最多两次、单次二十秒的有界读取获取 application planning 权威状态。 */

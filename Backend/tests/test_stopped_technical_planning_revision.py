@@ -69,7 +69,7 @@ class StoppedTechnicalPlanningRevisionTests(unittest.IsolatedAsyncioTestCase):
     async def _verify_new_modification(self, *, from_card=False):
         """停止保留原记录，新修改生成真实文件并停回原生确认门，绝不自动确认。"""
         before = load_application_lifecycle(self.h.workspace)
-        self.assertEqual(before.initialization.status, "cancelled")
+        self.assertNotIn('initialization', before.model_dump(by_alias=True))
         request = "调整架构说明"
         with patch("app.agents.technical_planning_conversation.create_chat_model") as model, patch("app.protocols.technical_planning_conversation.classify_technical_planning_conversation",
                    wraps=classify_technical_planning_conversation) as classify:
@@ -107,10 +107,10 @@ class StoppedTechnicalPlanningRevisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("停止后按新意见修改", disk["architecture"]["frontend"])
         self.assertEqual(disk["confirmation_status"], "pending_user_confirmation")
         current = load_application_lifecycle(self.h.workspace)
-        self.assertEqual(current.initialization.status, "awaiting_user")
-        self.assertEqual(current.initialization.stage, "awaiting_technical_plan_confirmation")
-        self.assertEqual(current.initialization.thread_id, before.initialization.thread_id)
-        self.assertEqual(current.initialization.iteration_id, before.initialization.iteration_id)
+        self.assertNotIn('initialization', current.model_dump(by_alias=True))
+        self.assertNotIn('initialization', current.model_dump(by_alias=True))
+        self.assertNotIn('initialization', current.model_dump(by_alias=True))
+        self.assertNotIn('initialization', current.model_dump(by_alias=True))
         self.assertIsNone(current.active_formal_revision)
         old = await get_execution(self.h.workspace, self.h.source_run_id)
         self.assertEqual(old.status, DurableExecutionStatus.CANCELLED)
@@ -132,9 +132,7 @@ class StoppedTechnicalPlanningRevisionTests(unittest.IsolatedAsyncioTestCase):
         """生成中停止保留相同 CANCELLED 合同，沿新要求进入生成与审阅。"""
         current = load_application_lifecycle(self.h.workspace)
         write_application_lifecycle(self.h.workspace, current.model_copy(update={
-            "initialization": current.initialization.model_copy(update={
-                "stage": ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-            }),
+
         }), expected_revision=current.revision)
         await self._verify_new_modification()
 

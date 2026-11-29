@@ -29,7 +29,7 @@ export function useApplicationPlanningWorkbenchBridge(activePlanningThreadId?: s
       const pending = pendingRevisionContinuationByAppRef.current[applicationId]
       if (
         pending?.handoff.continuation.changeId === handoff.continuation.changeId &&
-        pending.handoff.continuation.token === handoff.continuation.token
+        pending.handoff.continuation.planningThreadId === handoff.continuation.planningThreadId
       ) {
         return pending.promise
       }

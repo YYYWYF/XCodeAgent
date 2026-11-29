@@ -284,17 +284,20 @@ class WorkflowRunRegistry:
             and (not workspace_key or entry[0] == workspace_key)
         ) or run_id in active_worker_runs(workspace_key)
 
-    def active_run_ids(self, workspace: str | None = None) -> set[str]:
+    def active_run_ids(self, workspace: str | None = None, *, thread_id: str | None = None) -> set[str]:
         """返回当前进程仍活跃且属于目标 workspace 的 Workflow runId。"""
 
         workspace_key = _workspace_key(workspace)
         with self._lock:
             entries = list(self._tasks.items())
+            threads = dict(self._run_threads)
         return {
             run_id
             for run_id, (entry_workspace, task) in entries
             if not task.done() and (not workspace_key or entry_workspace == workspace_key)
-        } | active_worker_runs(workspace_key)
+            and (thread_id is None or threads.get(run_id) == thread_id)
+        } | {run_id for run_id in active_worker_runs(workspace_key)
+             if thread_id is None or threads.get(run_id) == thread_id}
 
     def begin_workspace_deletion(
         self,

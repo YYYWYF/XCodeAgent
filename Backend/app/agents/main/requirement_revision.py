@@ -141,16 +141,6 @@ def new_iteration_revision_state(
     # carryover 只由显式发起新迭代登记；首次创建即使读到旧文件也不能误入增量事务。
     if read_requirement_spec_carryover(workspace) is None:
         return None
-    from app.domain.application_lifecycle import ApplicationLifecycleStage
-    from app.services.application_lifecycle import load_application_lifecycle
-
-    lifecycle = load_application_lifecycle(workspace)
-    if lifecycle is None or lifecycle.initialization.stage not in {
-        ApplicationLifecycleStage.COLLECTING_REQUIREMENT,
-        # 真实 Graph 包装器会在业务节点前把收集需求推进为分析中。
-        ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-    }:
-        return None
     from app.services.product_plan_carryover import read_product_plan_iteration_baseline
 
     return {

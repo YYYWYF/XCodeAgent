@@ -137,15 +137,6 @@ class PendingInteraction(ApplicationLifecycleModel):
     submitted_at: datetime | None = Field(default=None, alias="submittedAt")
 
 
-class ApplicationInitialization(ApplicationLifecycleModel):
-    """保存应用初始化阶段及其通用执行状态。"""
-
-    stage: ApplicationLifecycleStage
-    status: ApplicationLifecycleStatus
-    thread_id: str | None = Field(default=None, alias="threadId", max_length=512)
-    iteration_id: str | None = Field(default=None, alias="iterationId", max_length=512)
-
-
 class ApplicationLifecycleError(ApplicationLifecycleModel):
     """保存最近一次可恢复或终止错误的短摘要。"""
 
@@ -227,13 +218,14 @@ class WorkbenchExecution(ApplicationLifecycleModel):
 class ApplicationLifecycle(ApplicationLifecycleModel):
     """表示 application-lifecycle.json 的完整业务快照。"""
 
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
     application: ApplicationIdentity
     updated_at: datetime = Field(alias="updatedAt")
     revision: int = Field(ge=1)
     development_artifacts: DevelopmentArtifacts = Field(
         default_factory=DevelopmentArtifacts, alias="developmentArtifacts"
     )
-    initialization: ApplicationInitialization
     active_run_id: str | None = Field(default=None, alias="activeRunId", max_length=512)
     active_executions: dict[str, WorkbenchExecution] = Field(
         default_factory=dict,

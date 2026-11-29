@@ -34,6 +34,10 @@ class PageArtifactTests(unittest.TestCase):
             "api_contracts": [{"id": "api", "endpoints": [{"id": "api.list", "name": "查询订单", "method": "GET", "path": "/api/orders"}]}]}
         self.write("plans/product-plan.json", self.product)
         self.write("plans/technical-plan.json", self.technical)
+        self.write("development-change-snapshot.json", {
+            "schemaVersion": 1, "pages": {"orders": "unchanged", "other": "unchanged"},
+            "endpoints": {"api": {"api.list": "unchanged"}},
+        })
         self.write("application.json", {"branchName": "v2_0"})
         lifecycle = create_application_lifecycle(application_id="app", application_name="测试应用")
         lifecycle.development_artifacts.catalog_error = None

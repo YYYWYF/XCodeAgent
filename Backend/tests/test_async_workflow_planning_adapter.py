@@ -292,10 +292,7 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
             application_id="native-regenerate", application_name="Native Regenerate",
         )
         lifecycle = lifecycle.model_copy(update={
-            "initialization": lifecycle.initialization.model_copy(update={
-                "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                "status": ApplicationLifecycleStatus.COMPLETED,
-            }),
+
         })
         write_application_lifecycle(self.workspace, lifecycle)
         start_workbench_execution(

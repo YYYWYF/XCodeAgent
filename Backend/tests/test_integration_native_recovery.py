@@ -34,10 +34,7 @@ class IntegrationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 root = Path(raw)
                 lifecycle = create_application_lifecycle(application_id="test", application_name="test")
                 write_application_lifecycle(root, lifecycle.model_copy(update={
-                    "initialization": lifecycle.initialization.model_copy(update={
-                        "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                        "status": ApplicationLifecycleStatus.COMPLETED,
-                    }),
+
                 }))
                 start_workbench_execution(root, scope="application", target_id="application", page_id=None,
                                          thread_id="thread", run_id="source", phase="integration_test", owner_session_id="owner")
@@ -159,10 +156,7 @@ class IntegrationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
             workspace = Path(raw)
             lifecycle = create_application_lifecycle(application_id="test", application_name="test")
             write_application_lifecycle(workspace, lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }),
+
             }))
             start_workbench_execution(workspace, scope="application", target_id="application", page_id=None,
                                      thread_id="thread", run_id="source", phase="integration_test")

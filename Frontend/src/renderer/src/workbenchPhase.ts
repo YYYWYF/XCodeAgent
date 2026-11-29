@@ -1,10 +1,10 @@
-import type { ApplicationLifecycle } from './typings'
+import type { ApplicationConfig, ApplicationLifecycle, WorkflowRunPayload } from './typings'
+import { planningWorkflowPhase, planningWorkflowStage } from './service/applicationPlanningWorkflowState'
 import {
   clearReachedWorkbenchPhase,
   removeLocalStorageKeysWithPrefix
 } from './workbenchPhaseNavigation'
 
-const DEVELOPMENT_ENTRY_STORAGE_PREFIX = 'devagentstudio:enter-dev-confirmed:'
 const DEVELOPMENT_ENTRY_EVENT = 'devagentstudio:development-entered'
 const WORKBENCH_PHASE_STORAGE_PREFIX = 'devagentstudio:workbench-phase:'
 
@@ -21,8 +21,8 @@ const WORKBENCH_PHASE_STORAGE_PREFIX = 'devagentstudio:workbench-phase:'
  * application.json 抹掉后，用户重新生成 v1.1，新版本复用了旧 id，于是**继承了上一轮
  * v1.1 留下的 `planning` 覆盖**，一进新迭代就停在计划阶段。
  *
- * `iterationToken`（版本自带的 lifecycle threadId）每次发起迭代都是新的 randomUUID，
- * 用它区分"同名但不同轮"的迭代。缺省时退回 versionId，保持旧行为。
+ * `iterationToken` 来自本机 Runtime / Thread checkpoint 的规划作用域，
+ * 用它区分同名分支上的不同轮；没有本机现场时仅按分支保存本地浏览偏好。
  */
 function workbenchPhaseStorageKey(
   applicationId: string,
@@ -49,8 +49,8 @@ export function getPersistedWorkbenchPhase(
  * 记录阶段覆盖的来源，便于排查"新迭代一进来就停在计划阶段"这类问题。
  *
  * 覆盖本身没有来源信息时，只能靠反复复现去猜是谁写的 —— 而 `switchPhase` 既被
- * 用户点击调用、也被平台的自动锁调用（AiChatPanel 在 lifecycle=ready_for_workbench
- * 时锁住计划阶段）。这条旁路记录把"何时、被谁、当时的 lifecycle stage 是什么"留在
+ * 用户点击调用、也被平台的自动锁调用（AiChatPanel 在规划事实为 ready_for_workbench
+ * 时锁住计划阶段）。这条旁路记录把何时、被谁、当时的规划阶段留在
  * 存储里，直接回答"是谁写的"，不改变任何业务行为。
  */
 export type WorkbenchPhaseOverrideSource = 'user' | 'auto' | 'test-gate'
@@ -107,46 +107,18 @@ export function setPersistedWorkbenchPhase(
   })
 }
 
-/**
- * "已进入开发"按「应用 + 版本」隔离。每次迭代都从设计/计划重新走一遍，进入开发是
- * **本轮迭代**的事实；若按应用存，v1.0 进入过开发就会永久压制后续迭代的模板就绪卡，
- * 用户在新迭代里既看不到就绪卡也拿不到"进入开发阶段"入口。
- */
-function developmentEntryStorageKey(
-  applicationId: string,
-  versionId: string,
-  iterationToken?: string
-): string {
-  // 与阶段覆盖同一理由：版本 id 可重复，同名不同轮必须靠 iterationToken 区分。
-  const scope = iterationToken ? `${versionId}:${iterationToken}` : versionId
-  return `${DEVELOPMENT_ENTRY_STORAGE_PREFIX}${applicationId}:${scope}`
+/** 进入开发事实只来自当前 Runtime/Thread checkpoint，不读取本地旧标记。 */
+export function hasApplicationEnteredDevelopment(workflow?: WorkflowRunPayload): boolean {
+  return workflow?.state?.planning_development_entered === true
 }
 
-/** 判断用户是否已明确让当前迭代进入开发阶段。 */
-export function hasApplicationEnteredDevelopment(
-  applicationId: string,
-  versionId: string,
-  iterationToken?: string
-): boolean {
-  return (
-    window.localStorage.getItem(
-      developmentEntryStorageKey(applicationId, versionId, iterationToken)
-    ) === '1'
-  )
-}
-
-/** 持久化当前迭代进入开发阶段的决定，并通知当前窗口内依赖该门禁的功能。 */
-export function markApplicationEnteredDevelopment(
-  applicationId: string,
-  versionId: string,
-  iterationToken?: string
-): void {
-  window.localStorage.setItem(
-    developmentEntryStorageKey(applicationId, versionId, iterationToken),
-    '1'
-  )
+/** 将用户这次进入开发的决定写入对应 Thread，再通知当前窗口同步原界面。 */
+export async function markApplicationEnteredDevelopment(application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>, threadId: string): Promise<void> {
+  const { enterApplicationPlanningDevelopment } = await import('./service/applicationPlanningRecovery')
+  await enterApplicationPlanningDevelopment(application, threadId)
   window.dispatchEvent(
-    new CustomEvent(DEVELOPMENT_ENTRY_EVENT, { detail: { applicationId, versionId } })
+    new CustomEvent(DEVELOPMENT_ENTRY_EVENT, { detail: { applicationId: application.id,
+      workspaceRoot: application.workspaceRoot, threadId } })
   )
 }
 
@@ -154,7 +126,6 @@ export function markApplicationEnteredDevelopment(
 export function clearApplicationWorkbenchState(applicationId: string): void {
   clearReachedWorkbenchPhase(applicationId)
   removeLocalStorageKeysWithPrefix(`${WORKBENCH_PHASE_STORAGE_PREFIX}${applicationId}:`)
-  removeLocalStorageKeysWithPrefix(`${DEVELOPMENT_ENTRY_STORAGE_PREFIX}${applicationId}:`)
 }
 
 /** 判断应用的模板准备卡是否仍有资格出现。
@@ -171,26 +142,17 @@ export function isApplicationTemplatePreparationEligible(
 /** 监听指定迭代进入开发阶段的决定，兼顾当前窗口操作与其他窗口同步。 */
 export function subscribeApplicationDevelopmentEntry(
   applicationId: string,
-  versionId: string,
+  workspaceRoot: string | undefined,
+  threadId: string | undefined,
   listener: () => void
 ): () => void {
   const handleDevelopmentEntry = (event: Event): void => {
-    const detail = (event as CustomEvent<{ applicationId?: string; versionId?: string }>).detail
-    if (detail?.applicationId === applicationId && detail?.versionId === versionId) listener()
-  }
-  const handleStorage = (event: StorageEvent): void => {
-    if (
-      event.key === developmentEntryStorageKey(applicationId, versionId) &&
-      event.newValue === '1'
-    ) {
-      listener()
-    }
+    const detail = (event as CustomEvent<{ applicationId: string; workspaceRoot?: string; threadId: string }>).detail
+    if (detail?.applicationId === applicationId && detail.workspaceRoot === workspaceRoot && detail.threadId === threadId) listener()
   }
   window.addEventListener(DEVELOPMENT_ENTRY_EVENT, handleDevelopmentEntry)
-  window.addEventListener('storage', handleStorage)
   return () => {
     window.removeEventListener(DEVELOPMENT_ENTRY_EVENT, handleDevelopmentEntry)
-    window.removeEventListener('storage', handleStorage)
   }
 }
 
@@ -312,27 +274,9 @@ export function isObjectEditableInPhase(
   return PHASE_EDITABLE_OBJECTS[phase].includes(objectType)
 }
 
-/** 规划期(设计阶段初始)的 lifecycle stage：应用还没完成需求确认/项目规划。 */
-const PLANNING_STAGES = new Set([
-  'collecting_requirement',
-  'analyzing_requirement',
-  'awaiting_requirement_clarification',
-  'generating_requirement_document',
-  'awaiting_requirement_document_confirmation',
-  'generating_build_task_plan'
-])
-
-/** 独立技术计划阶段及模板准备阶段的生命周期节点。 */
-const TECHNICAL_PLANNING_STAGES = new Set([
-  'generating_technical_plan',
-  'awaiting_technical_plan_confirmation',
-  'generating_application_template_files',
-  'application_template_generation_failed'
-])
-
-/** 应用是否仍处于初始设计(规划)阶段——新应用自动开始澄清的依据。 */
-export function isInitialPlanningPhase(lifecycle?: ApplicationLifecycle): boolean {
-  return Boolean(lifecycle && PLANNING_STAGES.has(lifecycle.initialization?.stage || ''))
+/** 根据本次规划 Thread 的实际节点判断是否仍在设计阶段。 */
+export function isInitialPlanningPhase(workflow?: WorkflowRunPayload): boolean {
+  return Boolean(workflow && ['requirements', 'product_planning', 'ui_confirmation', 'planning_stage_entry'].includes(planningWorkflowPhase(workflow)))
 }
 
 /** 开发阶段的工作流节点 phase（开发前置检查 → 工作区检查 → DAG → Build →单元测试-> 测试确认）。 */
@@ -414,41 +358,20 @@ const TERMINAL_EXECUTION_STATUSES = new Set(['completed', 'stopped', 'failed'])
  * 根据后端权威 lifecycle 推导当前阶段（旅程驱动的自动值，不受手动覆盖影响）。
  * 规划期（进工作台之前）= 设计；进工作台后按活跃 execution 的节点归属开发/测试/审查/验收。
  */
-export function deriveWorkbenchPhase(lifecycle?: ApplicationLifecycle): WorkbenchPhase {
+export function deriveWorkbenchPhase(lifecycle?: ApplicationLifecycle, planningWorkflow?: WorkflowRunPayload): WorkbenchPhase {
   // 工作台里 lifecycle 尚未加载时默认研发（工作台本就是研发领地；产品阶段由手动切回触发）。
+
+  // 开发前阶段只取当前 Runtime/Thread checkpoint/文档投影，旧初始化元数据不参与判断。
+  if (planningWorkflow) {
+    const phase = planningWorkflowPhase(planningWorkflow)
+    // 首次规划尚无节点时留在设计，不能把传输启动误当作已经进入开发。
+    if (!phase) return hasApplicationEnteredDevelopment(planningWorkflow) ? 'development' : 'product'
+    if (['template_preparation', 'template_reconcile', 'completed'].includes(phase))
+      return hasApplicationEnteredDevelopment(planningWorkflow) ? 'development' : 'planning'
+    const resolved = workbenchPhaseForNode(phase, 'development')
+    if (resolved === 'product' || resolved === 'planning') return resolved
+  }
   if (!lifecycle) return 'development'
-
-  // 影响范围刚批准但原 planning Graph 尚未写回 initialization stage 时，
-  // active formal revision 已是更及时的恢复事实，不能短暂回落到开发阶段。
-  const activeFormalRevision = lifecycle.activeFormalRevision
-  // TechnicalPlan 已确认且 continuation 已签发时，过时的 initialization 不能再把界面锁回规划。
-  if (activeFormalRevision?.status === 'continuation_ready') return 'development'
-  if (
-    activeFormalRevision?.formalBranch === 'design_stage_revision' &&
-    activeFormalRevision.status === 'design_planning'
-  ) {
-    // 技术生成已实际开始时，修订的 currentArtifact 可能仍停留在上一份 UI 产物；
-    // 展示和失败入口应跟随当前技术阶段，不能因此把计划会话当成历史会话。
-    if (TECHNICAL_PLANNING_STAGES.has(lifecycle.initialization.stage)) return 'planning'
-    return activeFormalRevision.currentArtifact === 'technical-plan' ? 'planning' : 'product'
-  }
-  if (
-    activeFormalRevision?.formalBranch === 'workbench_plan_revision' &&
-    ['drafting', 'awaiting_user'].includes(activeFormalRevision.status)
-  ) {
-    return 'planning'
-  }
-
-  const stage = lifecycle.initialization?.stage
-  if (stage && TECHNICAL_PLANNING_STAGES.has(stage)) return 'planning'
-  if (
-    stage &&
-    stage !== 'ready_for_workbench' &&
-    stage !== 'application_template_generation_failed'
-  ) {
-    // 还在规划期（澄清/需求文档/项目计划），属产品阶段。
-    return 'product'
-  }
 
   const executions = Object.values(lifecycle.activeExecutions || {})
   const activeIn = (nodes: Set<string>): boolean =>
@@ -466,7 +389,7 @@ export function deriveWorkbenchPhase(lifecycle?: ApplicationLifecycle): Workbenc
   return 'development'
 }
 
-/** 规划期 initialization.stage 的中文节点标签。 */
+/** 规划 Workflow 阶段的中文节点标签。 */
 const INITIALIZATION_STAGE_LABELS: Record<string, string> = {
   collecting_requirement: '收集需求',
   analyzing_requirement: '分析需求',
@@ -512,19 +435,13 @@ const TERMINAL_NODE_STATUSES = new Set(['completed', 'stopped', 'failed'])
 
 /**
  * 当前旅程节点的可读标签（ribbon 副标用）。
- * 规划期取 initialization.stage；工作台期取最近活跃 execution 的 phase；空闲取"待设计"。
+ * 规划期取当前 Workflow；工作台期取最近活跃 execution 的 phase；空闲取"待设计"。
  */
-export function workbenchPhaseNodeLabel(lifecycle?: ApplicationLifecycle): string {
-  if (!lifecycle) return '加载中'
-
-  const stage = lifecycle.initialization?.stage
-  if (
-    stage &&
-    stage !== 'ready_for_workbench' &&
-    stage !== 'application_template_generation_failed'
-  ) {
-    return INITIALIZATION_STAGE_LABELS[stage] || '规划中'
+export function workbenchPhaseNodeLabel(lifecycle?: ApplicationLifecycle, planningWorkflow?: WorkflowRunPayload): string {
+  if (planningWorkflow) {
+    return INITIALIZATION_STAGE_LABELS[planningWorkflowStage(planningWorkflow)] || '规划中'
   }
+  if (!lifecycle) return '加载中'
 
   const activeExecutions = Object.values(lifecycle.activeExecutions || {}).filter(
     (execution) => !TERMINAL_NODE_STATUSES.has(execution.status)

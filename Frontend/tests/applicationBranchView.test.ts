@@ -1,3 +1,4 @@
+import { planningWorkflowScope } from '../src/renderer/src/service/applicationPlanningWorkflowState'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { HttpAgent } from '@ag-ui/client'
@@ -237,7 +238,7 @@ test('磁盘没有分支表时才回退到内存那份', () => {
     }),
     { branches: memory, branchName: 'dev' }
   )
-  // 空数组同样视为"没有分支表"。
+  // 空表也是磁盘事实，不能让旧内存补回已移除的分支。
   assert.deepEqual(
     resolveBranchChain({
       diskBranches: [],
@@ -245,8 +246,14 @@ test('磁盘没有分支表时才回退到内存那份', () => {
       memoryBranches: memory as never,
       memoryBranchName: 'dev'
     }),
-    { branches: memory, branchName: 'dev' }
+    { branches: [], branchName: 'dev' }
   )
+})
+
+test('首次模板完成时磁盘空分支表仍保留当前分支名，不被旧规划快照写回', () => {
+  assert.deepEqual(resolveBranchChain({ diskBranches: [], diskBranchName: 'v1_34',
+    memoryBranches: [{ name: 'v1_0', createdAt: 0 }] as never, memoryBranchName: 'v1_0' }),
+  { branches: [], branchName: 'v1_34' })
 })
 
 test('磁盘有分支表但指针缺失时，指针退回内存那份', () => {
@@ -432,34 +439,17 @@ test('写回合并时指针也走不变式', () => {
   )
 })
 
-/**
- * 回归：发起新迭代后界面必须回到设计阶段。
- *
- * 同一条分支上继续迭代时分支名不变，阶段 Provider 的 React key 如果只用分支名就
- * 不会重挂载，它会一直沿用内存里上一轮的手动阶段覆盖（例如"验收"），于是用户点了
- * 「发起新迭代」却发现还停在验收阶段。迭代令牌（lifecycle iterationId，每次发起迭代
- * 都是新的 randomUUID）必须进 key。
- */
-test('同一分支的新一轮迭代要产生不同的作用域键', () => {
-  const firstRound = branchIterationScope('dev', {
-    initialization: { iterationId: 'thread-round-1', threadId: 'design-thread' }
-  } as never)
-  const secondRound = branchIterationScope('dev', {
-    initialization: { iterationId: 'thread-round-2', threadId: 'another-design-thread' }
-  } as never)
-
-  assert.notEqual(firstRound, secondRound, '同一分支的不同轮必须区分开，否则 Provider 不重挂载')
+/** 本机 checkpoint 的作用域隔离新一轮，阶段 Thread 交接时保持原作用域。 */
+test('同一分支的新一轮使用本机现场隔离，不读取 lifecycle', () => {
+  const firstRound = branchIterationScope('dev', planningWorkflowScope(undefined, 'thread-round-1'))
+  const nextRound = branchIterationScope('dev', planningWorkflowScope(undefined, 'thread-round-2'))
+  assert.notEqual(firstRound, nextRound)
   assert.equal(firstRound, 'dev:thread-round-1')
-  // 同一轮内重复计算要稳定，否则 Provider 会被无谓地重挂载。
-  assert.equal(
-    branchIterationScope('dev', { initialization: { iterationId: 'thread-round-1', threadId: 'design-thread' } } as never),
-    firstRound
-  )
-  assert.equal(branchIterationScope('dev', { initialization: { iterationId: 'thread-round-1', threadId: 'plan-thread' } } as never), firstRound, '同一迭代换阶段线程不能重挂载工作台')
-  // 换分支同样产生新作用域。
-  assert.notEqual(branchIterationScope('feature-x', { initialization: { iterationId: 'thread-round-1', threadId: 'design-thread' } } as never), firstRound)
-  // 没有迭代令牌时退回分支名，保持可用。
-  assert.equal(branchIterationScope('dev', undefined), 'dev')
+  assert.equal(branchIterationScope('dev', planningWorkflowScope({
+    threadId: 'plan-thread', state: { planningScopeId: 'thread-round-1' }
+  } as never, 'plan-thread')), firstRound)
+  assert.notEqual(branchIterationScope('feature-x', 'thread-round-1'), firstRound)
+  assert.equal(branchIterationScope('dev'), 'dev')
 })
 
 /**

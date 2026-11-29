@@ -46,7 +46,6 @@ from app.protocols.workflow.request import workflow_run_inputs
 from app.protocols.workflow.resume_source import resume_reference, read_resume_source
 from app.services.technical_planning_retry import (
     TechnicalPlanningMessageRevision, prepare_technical_planning_retry,
-    restart_stopped_technical_plan_revision,
 )
 from app.protocols.workflow.lifecycle import (
     begin_workflow_lifecycle,
@@ -89,7 +88,6 @@ from app.services.application_lifecycle import (
     load_application_lifecycle,
 )
 from app.services.planning_refresh_recovery import resolve_planning_refresh_state
-from app.services.planning_confirmation_projection import prioritize_checkpoint_confirmation
 from app.services.execution_recovery import (
     assert_run_id_available,
     best_effort_recovery_observation,
@@ -234,7 +232,7 @@ async def _lifecycle_payload_with_planning_refresh(
         payload = application_lifecycle_payload(lifecycle)
         payload["extensions"] = {
             **dict(payload.get("extensions") or {}),
-            "planningRefresh": await prioritize_checkpoint_confirmation(workspace, resolve_planning_refresh_state(workspace)),
+            "planningRefresh": resolve_planning_refresh_state(workspace),
         }
         return payload
     except (OSError, TypeError, ValueError):
@@ -473,6 +471,10 @@ def build_workflow_ag_ui_stream(
     """以 AG-UI SSE 事件流运行或取消一次主工作流请求。"""
 
     encoder = EventEncoder(accept or "text/event-stream")
+    if ((payload.get("forwardedProps") or {}).get("workflowAction") == "continue_revision_build"
+            and _server_resume_state is None and _source_error is None):
+        from app.services.revision_continuation_handoff import build_revision_handoff_stream
+        return build_revision_handoff_stream(graph=graph, payload=payload, accept=accept)
     reference = None
     if native_recovery_context is None and _source_error is None:
         try:
@@ -669,9 +671,6 @@ def build_workflow_ag_ui_stream(
                 )
                 await application_planning_run_lock_instance.acquire()
                 application_planning_run_lock_acquired = True
-                if workspace:
-                    from app.protocols.planning_stage_handoff import assert_current_planning_thread
-                    assert_current_planning_thread(workspace, thread_id)
             if native_recovery_context is None:
                 from app.services.execution_cleanup import best_effort_checkpoint_housekeeping
                 await best_effort_checkpoint_housekeeping(workspace, project_id)
@@ -725,11 +724,6 @@ def build_workflow_ag_ui_stream(
                         application_planning_interaction,
                     )
                 checkpoint_values = dict(checkpoint_snapshot.values)
-            if technical_planning_revision is not None:
-                # 分类与启动之间重新持锁核对版本，禁止旧问答结果覆盖新计划或另一轮输入。
-                if (workflow_scope != "application_planning" or resume_from != technical_planning_revision.target_node
-                        or checkpoint_snapshot.config["configurable"]["checkpoint_id"] != technical_planning_revision.checkpoint_id):
-                    raise ValueError("技术规划状态已变化，请同步后重新提交修改要求。")
             snapshot_only = (
                 native_recovery_context is None
                 and workflow_scope == "application_planning"
@@ -744,12 +738,7 @@ def build_workflow_ag_ui_stream(
                     checkpoint_values,
                     checkpoint_snapshot,
                 )
-                current_lifecycle = (
-                    load_application_lifecycle(workspace) if workspace else None
-                )
-                if current_lifecycle is not None:
-                    lifecycle_payload = application_lifecycle_payload(current_lifecycle)
-                    result["lifecycle"] = lifecycle_payload
+                result.pop("lifecycle", None)
                 if workspace:
                     result["template_preparation"] = template_preparation_projection_v2(workspace)
                 _workflow_event(
@@ -875,6 +864,9 @@ def build_workflow_ag_ui_stream(
                 "active_run_id": run_id,
             }
             initial_state.update(resume_values)
+            if workflow_scope == "application_planning":
+                initial_state.pop("lifecycle", None)
+                initial_state["awaiting_initial_request"] = False
             business_request = await control_business_request(active_graph, workspace or "", thread_id, resume_values)
             if business_request:
                 # 任务计划/阶段确认和按钮文案不能覆盖下次失败重试使用的原提问。
@@ -891,23 +883,16 @@ def build_workflow_ag_ui_stream(
                 initial_state["workspace"] = workspace
                 current_artifacts = load_stage_artifacts(initial_state, "technical_planning_begin")
                 initial_state.update(current_artifacts)
-                current_lifecycle = load_application_lifecycle(workspace) if workspace else None
                 initial_state.update(prepare_technical_planning_retry(
                     {**initial_state,
                      "request": checkpoint_values.get("request") or initial_state["request"],
                      # 仅从服务端原门禁读取补充语义，并由 prepare 统一合并一次。
                      "clarification": checkpoint_values.get("clarification"),
-                     "active_run_id": current_lifecycle.active_run_id if current_lifecycle else ""},
+                     "active_run_id": checkpoint_values.get("active_run_id") or ""},
                     new_request=technical_planning_revision.request if technical_planning_revision else None,
                     allow_initial_generation=bool(technical_planning_revision and
                         technical_planning_revision.conversation_target == "technical_planning"),
                 ))
-                if (technical_planning_revision is not None and current_lifecycle is not None
-                        and current_lifecycle.initialization.status == "cancelled"):
-                    # 明确的新修改已经通过版本与已有计划校验；重新登记本轮运行，旧 End 保持终态。
-                    restart_stopped_technical_plan_revision(
-                        workspace, lifecycle=current_lifecycle, thread_id=thread_id, new_run_id=run_id,
-                    )
             if entity_test_entry_id:
                 initial_state["entity_test_entry_id"] = entity_test_entry_id
                 initial_state["selected_entity_id"] = entity_test_entry_id
@@ -953,12 +938,6 @@ def build_workflow_ag_ui_stream(
                 application_planning_interaction
             ) or _workflow_start_node(resume_from, workflow_scope)
             current_phase = first_node_name
-            if workflow_inputs.get("revision_continuation_consume") is not None:
-                from app.services.revision_continuation_handoff import persist_revision_build_entry
-
-                # 原提问和真实开发入口先进入 checkpoint，再原子消费凭据并登记执行。
-                await persist_revision_build_entry(active_graph, inputs=workflow_inputs, state=initial_state,
-                    thread_id=thread_id, run_id=run_id)
             if not workflow_scope and native_recovery_context is None:
                 # 独立创建规划 Graph 只维护创建阶段生命周期，不能登记为工作台开发执行。
                 lifecycle_payload = begin_workflow_lifecycle(
@@ -990,6 +969,10 @@ def build_workflow_ag_ui_stream(
                         )
                     )
 
+            if workflow_inputs.get("workflow_action") == "continue_revision_build":
+                from app.services.revision_continuation_handoff import persist_revision_build_entry
+                await persist_revision_build_entry(active_graph, inputs=workflow_inputs, state=initial_state,
+                    thread_id=thread_id, run_id=run_id)
             if native_recovery_context is not None:
                 # Native Recovery 只把 fork snapshot 用作投影；真正传给 Graph 的 input
                 # 仍然在下方固定为 None，避免 reducer 重新注入完整业务 state。
@@ -997,10 +980,10 @@ def build_workflow_ag_ui_stream(
                 observability = native_recovery_context.observability
                 first_node_name = native_recovery_context.recovery_plan.target_node
                 current_phase = first_node_name
-            elif _is_formal_revision_reentry(initial_state):
+            elif workflow_inputs.get("workflow_action") != "continue_revision_build" and _is_formal_revision_reentry(initial_state):
                 # ChangeImpactAnalyzer 与 Revision Coordinator 已经决定 target/context；
                 # 此处只通过共享 Reentry Executor 固化语义 authority 并覆盖本轮身份。
-                current_lifecycle = load_application_lifecycle(workspace) if workspace else None
+                current_lifecycle = load_application_lifecycle(workspace) if workspace and workflow_scope != "application_planning" else None
                 revision_plan = RevisionTargetResolver().resolve(
                     execution_kind=(
                         "application_planning"
@@ -1130,7 +1113,10 @@ def build_workflow_ag_ui_stream(
                 run_id=run_id,
                 thread_id=thread_id,
                 events=events,
-                result=result,
+                # 开发前运行首帧携带已确定的实际起点，不能用空结果抹掉恢复节点。
+                result=({**result, "phase": first_node_name,
+                         **{key: initial_state[key] for key in ("planning_development_entered", "formal_revision") if key in initial_state}}
+                        if workflow_scope == "application_planning" else result),
                 workspace=workspace,
             ):
                 yield frame
@@ -2431,7 +2417,7 @@ def build_workflow_ag_ui_stream(
                 failed_run = True
                 # 正常返回的业务失败也必须等待残留线程和命令退出，才发布可重试终态。
                 failure_drained = await wait_failed_run(run_id)
-                released = release_failed_execution_resources(workspace, run_id) if failure_drained else None
+                released = release_failed_execution_resources(workspace, run_id) if failure_drained and workflow_lifecycle_owned else None
                 if released is not None and workflow_lifecycle_owned:
                     lifecycle_payload = application_lifecycle_payload(released)
                     result["lifecycle"] = lifecycle_payload
@@ -2631,7 +2617,7 @@ def build_workflow_ag_ui_stream(
                     workspace,
                     lifecycle_payload,
                 )
-                released = release_failed_execution_resources(workspace, run_id) if failure_drained else None
+                released = release_failed_execution_resources(workspace, run_id) if failure_drained and workflow_lifecycle_owned else None
                 if released is not None:
                     lifecycle_payload = await _lifecycle_payload_with_planning_refresh(
                         workspace, application_lifecycle_payload(released),
@@ -2643,7 +2629,9 @@ def build_workflow_ag_ui_stream(
             )
             result = {
                 "status": "requires_user_input" if gate_blocked else "failed",
-                "phase": "test_phase_confirmation" if gate_blocked else "failed",
+                # 规划失败保留实际节点归属，不能让通用 failed 标签把计划界面推到开发阶段。
+                "phase": "test_phase_confirmation" if gate_blocked else current_phase if workflow_scope == "application_planning" else "failed",
+                **({"planning_node": current_phase} if workflow_scope == "application_planning" else {}),
                 "error": safe_error_message,
                 **({"lifecycle": lifecycle_payload} if lifecycle_payload else {}),
                 **({"error_code": error_code} if error_code else {}),
@@ -2789,7 +2777,8 @@ def build_workflow_ag_ui_stream(
                     execution = current.active_executions.get(run_id) if current else None
                     if execution is not None and execution.status.value != "failed":
                         fail_workflow_lifecycle(workspace, run_id=run_id, phase=current_phase, error=failure_error)
-                release_failed_execution_resources(workspace, run_id)
+                if workflow_lifecycle_owned:
+                    release_failed_execution_resources(workspace, run_id)
                 if failure_error is not None and durable_execution_started and workspace:
                     await observe_drained_failure(workspace=workspace, run_id=run_id, thread_id=thread_id,
                         workflow_scope=workflow_scope, graph=active_graph, error=failure_error)

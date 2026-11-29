@@ -183,7 +183,6 @@ class RequirementChangeSetTests(unittest.TestCase):
                 "requirement_changeset_context": frozen,
             }
             lifecycle = MagicMock()
-            lifecycle.initialization.stage = ApplicationLifecycleStage.ANALYZING_REQUIREMENT
             with (
                 patch("app.services.requirement_spec_carryover.read_requirement_spec_carryover", return_value={"spec": confirmed}),
                 patch("app.services.application_lifecycle.load_application_lifecycle", return_value=lifecycle),
@@ -276,7 +275,6 @@ class RequirementChangeSetTests(unittest.TestCase):
 
         from app.domain.application_lifecycle import ApplicationLifecycleStage
         from app.services.application_lifecycle import create_application_lifecycle, write_application_lifecycle
-        from app.services.application_planning_generation_lifecycle import ensure_generation_running
         from app.services.product_plan_carryover import write_product_plan_carryover
         from app.services.requirement_spec_carryover import write_requirement_spec_carryover
         from app.services.stage_artifacts import load_stage_artifacts
@@ -306,11 +304,6 @@ class RequirementChangeSetTests(unittest.TestCase):
             write_application_lifecycle(
                 workspace,
                 create_application_lifecycle(application_id="iteration-changeset", application_name="人员管理"),
-            )
-            ensure_generation_running(
-                workspace, stage=ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-                active_run_id="new-iteration-run",
-                predecessor_stages={ApplicationLifecycleStage.COLLECTING_REQUIREMENT},
             )
             request = "人员页面补充政治面貌说明"
             old_spec_description = spec["pages"][0]["description"]

@@ -287,16 +287,33 @@ def artifact_progress(
     return artifacts.endpoints.get(target.api_contract_id or "", {}).get(target.endpoint_id or "")
 
 
+def _read_development_catalog(workspace: str | Path) -> tuple[list[DevelopmentArtifactTarget], dict[str, Any], dict[str, Any]]:
+    """读取现有目录判断所需的正式文档与变更快照，不写盘或扫描工程代码。"""
+
+    targets = catalog_targets(workspace)
+    technical = hydrate_external_detail_designs(
+        Path(workspace) / WORKSPACE_ARTIFACT_DIR / 'plans/technical-plan.json',
+        _confirmed_plan(workspace, "technical-plan"),
+    )
+    return targets, technical, read_change_snapshot(workspace) or {}
+
+
+def development_catalog_error(workspace: str | Path) -> str | None:
+    """只按本次文档读取返回原有目录诊断，不使用 lifecycle 中保存的错误。"""
+
+    try:
+        _, _, changes = _read_development_catalog(workspace)
+    except (OSError, UnicodeError, ValueError) as exc:
+        return f"开发产物目录不可用：{exc}"
+    return None if changes else "缺少本轮变更快照，无法判断已完成产物是否需要重做，请重新确认技术规划。"
+
+
 def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLifecycle) -> ApplicationLifecycle:
-    """在 lifecycle 写入锁内同步已确认目录，并从当前开发执行推导未完成项状态。"""
+    """同步已确认目录与开发完成事实，目录诊断只保留在当前内存对象中。"""
 
     old = state.development_artifacts
     try:
-        targets = catalog_targets(workspace)
-        technical = hydrate_external_detail_designs(
-            Path(workspace) / WORKSPACE_ARTIFACT_DIR / 'plans/technical-plan.json',
-            _confirmed_plan(workspace, "technical-plan"),
-        )
+        targets, technical, changes = _read_development_catalog(workspace)
     except (OSError, UnicodeError, ValueError) as exc:
         # 草稿/文件错误不删除原完成事实，但必须关闭测试入口。
         return state.model_copy(update={"development_artifacts": old.model_copy(update={
@@ -309,7 +326,6 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
     current_branch = read_workspace_branch_name(workspace)
     # 本轮的变更结论来自技术规划确认时冻结的快照。它决定"已完成但本轮改过"的产物
     # 必须重做（见 test_entry_gate 与 completed_page_backend_endpoints）。
-    changes = read_change_snapshot(workspace) or {}
     changed_pages = changes.get("pages") or {}
     changed_entities = changes.get("entities") or {}
     changed_endpoints = changes.get("endpoints") or {}
@@ -407,9 +423,7 @@ def test_entry_gate(state: ApplicationLifecycle) -> TestEntryGate:
                     for _, progress in records)
     in_progress = sum(progress.initial_development_status == "in_progress" for _, progress in records)
     reason = artifacts.catalog_error
-    if state.initialization.stage != "ready_for_workbench":
-        reason = "应用尚未完成创建规划。"
-    elif not reason and not records:
+    if not reason and not records:
         reason = "暂无可开发产物。"
     elif not reason and completed != len(records):
         reason = f"完成全部开发产物后可进入测试，当前 {completed}/{len(records)}。"
@@ -427,19 +441,20 @@ def refresh_development_artifacts(workspace: str | Path) -> ApplicationLifecycle
 
     from app.services.application_lifecycle import (
         _application_lifecycle_lock, application_lifecycle_path,
-        ApplicationLifecycleMissingError, load_application_lifecycle,
-        write_application_lifecycle,
+        ApplicationLifecycleMissingError, _read_application_lifecycle,
+        _write_reconciled_application_lifecycle,
     )
 
     with _application_lifecycle_lock(application_lifecycle_path(workspace)):
-        current = load_application_lifecycle(workspace)
+        current = _read_application_lifecycle(application_lifecycle_path(workspace))
         if current is None:
             raise ApplicationLifecycleMissingError("应用生命周期尚未创建。")
         updated = reconcile_development_artifacts(workspace, current)
-        if updated.development_artifacts == current.development_artifacts:
-            return current
+        # catalog_error 只用于当次展示；比较既有持久化字段，诊断变化不能制造写盘。
+        if updated.development_artifacts.model_dump() == current.development_artifacts.model_dump():
+            return updated
         updated = updated.model_copy(update={"revision": current.revision + 1, "updated_at": utc_now()})
-        return write_application_lifecycle(workspace, updated, expected_revision=current.revision)
+        return _write_reconciled_application_lifecycle(workspace, updated, expected_revision=current.revision)
 
 
 def require_test_entry(workspace: str | Path) -> ApplicationLifecycle:

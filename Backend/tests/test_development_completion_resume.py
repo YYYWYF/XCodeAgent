@@ -29,8 +29,6 @@ class DevelopmentCompletionResumeTests(unittest.TestCase):
             (plans / "product-plan.json").write_text(json.dumps({"confirmation_status": "confirmed", "pages": [{"pageId": "one"}]}))
             (plans / "technical-plan.json").write_text(json.dumps({"confirmation_status": "confirmed", "api_contracts": [{"id": "api", "endpoints": [{"id": "get"}]}]}))
             lifecycle = create_application_lifecycle(application_id="test", application_name="测试")
-            lifecycle.initialization.stage = ApplicationLifecycleStage.READY_FOR_WORKBENCH
-            lifecycle.initialization.status = ApplicationLifecycleStatus.COMPLETED
             if formal:
                 lifecycle.active_formal_revision = ActiveFormalRevision(
                     changeId="change", formalBranch="workbench_plan_revision", sourceThreadId="thread",

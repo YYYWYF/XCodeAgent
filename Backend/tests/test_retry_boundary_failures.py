@@ -61,7 +61,7 @@ class RetryBoundaryFailureTests(unittest.IsolatedAsyncioTestCase):
             lifecycle_service.write_application_lifecycle(root, current.model_copy(update={
                 "active_run_id": source.run_id, "active_executions": {},
                 "resource_locks": lifecycle_service._resource_locks_without_run(current.resource_locks, source.run_id),
-                "initialization": current.initialization.model_copy(update={"thread_id": source.thread_id}),
+
             }))
             register = recovery_service.observe_execution_started
             child_ids = []

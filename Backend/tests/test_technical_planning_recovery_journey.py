@@ -46,7 +46,6 @@ from app.protocols.application_page_planning import (
 from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
 from app.services.application_lifecycle import (
     create_application_lifecycle,
-    persist_application_lifecycle_transition,
     write_application_lifecycle,
     load_application_lifecycle,
 )
@@ -184,38 +183,10 @@ class TechnicalPlanningRecoveryJourneyHarness:
         lifecycle = create_application_lifecycle(
             application_id=self.project_id,
             application_name="天气预报应用",
-            initialization_thread_id=self.thread_id,
+
             active_run_id=self.source_run_id,
         )
         write_application_lifecycle(self.workspace, lifecycle, expected_revision=0)
-        for stage, status in (
-            (
-                ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-                ApplicationLifecycleStatus.RUNNING,
-            ),
-            (
-                ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-                ApplicationLifecycleStatus.RUNNING,
-            ),
-            (
-                ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-                ApplicationLifecycleStatus.RUNNING,
-            ),
-            (
-                ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-                ApplicationLifecycleStatus.AWAITING_USER,
-            ),
-            (
-                ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-                ApplicationLifecycleStatus.RUNNING,
-            ),
-        ):
-            lifecycle = persist_application_lifecycle_transition(
-                self.workspace,
-                stage=stage,
-                status=status,
-                active_run_id=self.source_run_id,
-            )
 
     async def initialize_graph(self) -> None:
         """使用生产 Graph 工厂写入正式 INPUT_COMMITTED checkpoint 初始边界。"""
@@ -242,7 +213,6 @@ class TechnicalPlanningRecoveryJourneyHarness:
                     operation_id=f"technical-plan-{self.source_run_id}",
                     operation=ApplicationPlanningOperation.INITIAL,
                     boundary=ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED,
-                    request=self.request,
                 ),
                 "application_planning_interaction": {},
                 "technical_plan_candidate": {},
@@ -303,16 +273,13 @@ class TechnicalPlanningRecoveryJourneyHarness:
         ]
 
     async def current_head(self) -> Any:
-        """解析当前线程唯一 canonical lineage head，禁止测试猜测 child runId。"""
-
-        resolution = await resolve_recovery_lineage_head(
-            self.workspace,
-            thread_id=self.thread_id,
-            execution_kind="application_planning",
-        )
-        if resolution.head is None:
-            raise AssertionError(f"missing canonical recovery head: {resolution.state}")
-        return resolution.head
+        """直接从对应 Thread 的当前 checkpoint 定位执行，不借生命周期或旧 lineage。"""
+        snapshot = await self.graph.aget_state({"configurable": {"thread_id": self.thread_id}})
+        run_id = snapshot.values.get("active_run_id")
+        execution = await get_execution(self.workspace, run_id) if run_id else None
+        if execution is None:
+            raise AssertionError("当前 Thread checkpoint 没有对应的执行记录")
+        return execution
 
     async def resolve_action(self) -> tuple[Any, Any, dict[str, Any]]:
         """通过公开 Recovery Projection 读取当前 Backend action 身份。"""
@@ -339,26 +306,14 @@ class TechnicalPlanningRecoveryJourneyHarness:
         return source, projection, action_plan
 
     async def execute_action(self, action_plan: dict[str, Any]) -> Any:
-        """经由公开 execution-recovery execute 语义执行 Backend 签发的 action。"""
-
-        primary_action = action_plan.get("primaryAction")
-        if not isinstance(primary_action, dict):
-            raise AssertionError("action plan has no primary action")
-        self.last_recovery_frames = [
-            frame
-            async for frame in build_execution_recovery_ag_ui_stream(
-                payload={
-                    "forwardedProps": {
-                        "workspaceRoot": str(self.workspace),
-                        "executionRecovery": {
-                            "action": "execute",
-                            "incidentId": action_plan["incidentId"],
-                            "actionId": primary_action["actionId"],
-                        },
-                    }
-                }
-            )
-        ]
+        """通过当前规划 AG-UI Thread 继续，不带旧 action/hash/lifecycle 凭据。"""
+        from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
+        self.last_recovery_frames = [frame async for frame in build_application_page_planning_ag_ui_stream(
+            graph=self.graph, payload={"threadId": self.thread_id, "forwardedProps": {
+                "applicationPlanningRecovery": {"action": "continue", "applicationId": self.project_id,
+                    "workspaceRoot": str(self.workspace)},
+            }},
+        )]
         return await self.current_head()
 
 
@@ -384,12 +339,7 @@ class TechnicalPlanningRecoveryJourneyTests(unittest.IsolatedAsyncioTestCase):
         """技术规划确认同时推进正式修订进度，下一模板节点无需重放确认。"""
 
         harness = self.harness
-        lifecycle = persist_application_lifecycle_transition(
-            harness.workspace,
-            stage=ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            status=ApplicationLifecycleStatus.AWAITING_USER,
-            active_run_id=harness.source_run_id,
-        )
+        lifecycle = load_application_lifecycle(harness.workspace)
         active = ActiveFormalRevision(
             changeId="chg-design-confirmation",
             formalBranch="design_stage_revision",
@@ -411,6 +361,7 @@ class TechnicalPlanningRecoveryJourneyTests(unittest.IsolatedAsyncioTestCase):
             }),
             expected_revision=lifecycle.revision,
         )
+        (harness.workspace / ".devagentstudio/template-state.json").write_text("{}")
         review_plan = deepcopy(harness.candidate)
         for page in review_plan["pages"]:
             page["_change_status"] = "unchanged"
@@ -431,7 +382,6 @@ class TechnicalPlanningRecoveryJourneyTests(unittest.IsolatedAsyncioTestCase):
                 operation_id="technical-plan-confirmation",
                 operation=ApplicationPlanningOperation.INITIAL,
                 boundary=ApplicationPlanningRecoveryBoundary.ARTIFACT_COMMITTED,
-                request="",
                 candidate=harness.candidate,
             ),
         }
@@ -509,14 +459,8 @@ class TechnicalPlanningRecoveryJourneyTests(unittest.IsolatedAsyncioTestCase):
             lifecycle = load_application_lifecycle(self.harness.workspace)
             self.assertIsNotNone(lifecycle)
             assert lifecycle is not None
-            self.assertEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            )
-            self.assertEqual(
-                lifecycle.initialization.status,
-                ApplicationLifecycleStatus.AWAITING_USER,
-            )
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
             self.assertEqual(lifecycle.active_run_id, run_b.run_id)
             # 真实恢复终帧必须使用节点写入的新 lifecycle，不能被 admission 的失败快照覆盖。
             snapshots = [json.loads(line[5:].strip())["snapshot"]["workflow"]
@@ -524,8 +468,8 @@ class TechnicalPlanningRecoveryJourneyTests(unittest.IsolatedAsyncioTestCase):
                 if line.startswith("data:") and json.loads(line[5:].strip()).get("type") == "STATE_SNAPSHOT"]
             self.assertTrue(snapshots)
             final_lifecycle = snapshots[-1]["state"]["lifecycle"]
-            self.assertEqual(final_lifecycle["initialization"]["status"], "awaiting_user")
-            self.assertEqual(final_lifecycle["initialization"]["stage"], "awaiting_technical_plan_confirmation")
+            self.assertNotIn('initialization', final_lifecycle)
+            self.assertNotIn('initialization', final_lifecycle)
             self.assertTrue(
                 technical_plan_draft_json_path(
                     {"workspace": str(self.harness.workspace)}
@@ -597,10 +541,7 @@ class TechnicalPlanningRecoveryJourneyTests(unittest.IsolatedAsyncioTestCase):
             lifecycle = load_application_lifecycle(self.harness.workspace)
             self.assertIsNotNone(lifecycle)
             assert lifecycle is not None
-            self.assertEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            )
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
             self.assertEqual(lifecycle.active_run_id, run_c.run_id)
             self.assertEqual(
                 self.harness.called_models,

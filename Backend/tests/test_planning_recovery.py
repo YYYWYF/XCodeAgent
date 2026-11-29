@@ -717,10 +717,7 @@ class PlanningRecoveryGcTests(unittest.TestCase):
                 application_name="GC",
             )
             lifecycle = lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }),
+
                 "active_executions": {},
             })
             write_application_lifecycle(directory, lifecycle)
@@ -757,10 +754,7 @@ class PlanningRecoveryGcTests(unittest.TestCase):
                 application_name="GC",
             )
             lifecycle = lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }),
+
             })
             write_application_lifecycle(directory, lifecycle)
             start_workbench_execution(

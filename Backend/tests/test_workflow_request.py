@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 from app.agents.test_generation.generator import _build_prompt
 from app.domain.application_lifecycle import (
-    ApplicationInitialization,
     ApplicationLifecycleStage,
     ApplicationLifecycleStatus,
 )
@@ -59,179 +58,23 @@ class WorkflowRequestTests(unittest.TestCase):
 
         self.assertEqual(inputs["resume_values"]["owner_session_id"], "session-owner-1")
 
-    def test_application_revision_continuation_ignores_stale_client_scope(self) -> None:
-        """application continuation 清空旧目标并进入共用映射门禁。"""
-
-        active_revision = SimpleNamespace(
-            regeneration_target=None,
-            request="调整全局技术方案",
-            change_id="chg_application",
-            continuation_source_run_id=None,
-            target=SimpleNamespace(
-                type="application",
-                page_id=None,
-                api_contract_id=None,
-                endpoint_id=None,
-            ),
-        )
-        with patch(
-            "app.protocols.workflow.request.validate_revision_continuation",
-            return_value=active_revision,
-        ):
-            inputs = workflow_run_inputs(
-                {
-                    "request": "继续旧页面开发",
-                    "forwardedProps": {
-                        "workflowAction": "continue_revision_build",
-                        "revisionContinuation": {
-                            "changeId": "chg_application",
-                            "token": "x" * 48,
-                        },
-                        "selectedPageId": "old-page",
-                        "selectedEntityId": "old-entity",
-                        "detailTargetType": "entity",
-                        "buildExecutionScope": {
-                            "type": "page",
-                            "targetId": "old-page",
-                        },
-                    },
-                }
-            )
-
-        self.assertEqual(inputs["request"], "调整全局技术方案")
-        self.assertEqual(inputs["resume_from"], "api_design_readiness_gate")
-        self.assertTrue(inputs["resume_values"]["completed_development_analysis"])
-        self.assertEqual(inputs["resume_values"]["api_design_gate_action"], {})
-        self.assertEqual(
-            inputs["resume_values"]["build_execution_scope"],
-            {"type": "application", "targetId": "application"},
-        )
-        self.assertNotIn("selectedPageId", inputs["resume_values"])
-        self.assertNotIn("selected_endpoint_id", inputs["resume_values"])
-        self.assertNotIn("selected_entity_id", inputs["resume_values"])
-        self.assertNotIn("detail_target_type", inputs["resume_values"])
-
-    def test_page_revision_continuation_ignores_stale_application_scope(self) -> None:
-        """page continuation 由 lifecycle 锁定页面并进入映射门禁。"""
-
-        active_revision = SimpleNamespace(
-            regeneration_target=None,
-            request="修改订单页",
-            change_id="chg_page",
-            continuation_source_run_id=None,
-            target=SimpleNamespace(
-                type="page",
-                page_id="orders",
-                api_contract_id=None,
-                endpoint_id=None,
-            ),
-        )
-        with patch(
-            "app.protocols.workflow.request.validate_revision_continuation",
-            return_value=active_revision,
-        ):
-            inputs = workflow_run_inputs(
-                {
-                    "forwardedProps": {
-                        "workflowAction": "continue_revision_build",
-                        "revisionContinuation": {
-                            "changeId": "chg_page",
-                            "token": "x" * 48,
-                        },
-                        "buildExecutionScope": {
-                            "type": "application",
-                            "targetId": "application",
-                        },
-                    },
-                }
-            )
-
-        self.assertEqual(inputs["resume_from"], "api_design_readiness_gate")
-        self.assertEqual(inputs["resume_values"]["selectedPageId"], "orders")
-        self.assertEqual(
-            inputs["resume_values"]["build_execution_scope"],
-            {"type": "page", "targetId": "orders"},
-        )
-
-    def test_endpoint_revision_continuation_ignores_stale_page_scope(self) -> None:
-        """endpoint continuation 由 lifecycle 锁定完整接口标识并保留门禁。"""
-
-        active_revision = SimpleNamespace(
-            regeneration_target=None,
-            request="修改订单查询接口",
-            change_id="chg_endpoint",
-            continuation_source_run_id=None,
-            target=SimpleNamespace(
-                type="endpoint",
-                page_id=None,
-                api_contract_id="orders-api",
-                endpoint_id="orders.list",
-            ),
-        )
-        with patch(
-            "app.protocols.workflow.request.validate_revision_continuation",
-            return_value=active_revision,
-        ):
-            inputs = workflow_run_inputs(
-                {
-                    "forwardedProps": {
-                        "workflowAction": "continue_revision_build",
-                        "revisionContinuation": {
-                            "changeId": "chg_endpoint",
-                            "token": "x" * 48,
-                        },
-                        "selectedPageId": "old-page",
-                        "buildExecutionScope": {
-                            "type": "page",
-                            "targetId": "old-page",
-                        },
-                    },
-                }
-            )
-
-        self.assertEqual(inputs["resume_from"], "api_design_readiness_gate")
-        self.assertNotIn("selectedPageId", inputs["resume_values"])
-        self.assertEqual(inputs["resume_values"]["selected_api_contract_id"], "orders-api")
-        self.assertEqual(inputs["resume_values"]["selected_endpoint_id"], "orders.list")
-        self.assertEqual(
-            inputs["resume_values"]["build_execution_scope"],
-            {
-                "type": "endpoint",
-                "targetId": "orders.list",
-                "apiContractId": "orders-api",
-            },
-        )
-
-    def test_revision_continuation_rejects_malformed_lifecycle_target(self) -> None:
-        """lifecycle 页面目标不完整时必须失败，不得回退为 application。"""
-
-        active_revision = SimpleNamespace(
-            regeneration_target=None,
-            request="修改页面",
-            change_id="chg_invalid",
-            continuation_source_run_id=None,
-            target=SimpleNamespace(
-                type="page",
-                page_id="",
-                api_contract_id=None,
-                endpoint_id=None,
-            ),
-        )
-        with patch(
-            "app.protocols.workflow.request.validate_revision_continuation",
-            return_value=active_revision,
-        ), self.assertRaisesRegex(ValueError, "缺少 pageId"):
-            workflow_run_inputs(
-                {
-                    "forwardedProps": {
-                        "workflowAction": "continue_revision_build",
-                        "revisionContinuation": {
-                            "changeId": "chg_invalid",
-                            "token": "x" * 48,
-                        },
-                    },
-                }
-            )
+    def test_revision_continuation_uses_checkpoint_target_without_lifecycle(self):
+        """同轮交接直接带原提问及正式目标，不读取 lifecycle 或摘要凭据。"""
+        for target, scope in [({'type': 'application'}, {'type': 'application', 'targetId': 'application'}),
+                ({'type': 'page', 'pageId': 'orders'}, {'type': 'page', 'targetId': 'orders'}),
+                ({'type': 'endpoint', 'apiContractId': 'orders-api', 'endpointId': 'orders.list'},
+                 {'type': 'endpoint', 'targetId': 'orders.list', 'apiContractId': 'orders-api'})]:
+            with self.subTest(target=target), patch('app.protocols.workflow.request.load_application_lifecycle',
+                    side_effect=AssertionError('交接不能读取 lifecycle')):
+                inputs = workflow_run_inputs({'request': '旧按钮文案', 'forwardedProps': {
+                    'workflowAction': 'continue_revision_build', 'selectedPageId': 'old-page',
+                    'revisionContinuation': {'changeId': 'change', 'planningThreadId': 'planning'}}},
+                    server_state={'formal_revision': {'changeId': 'change', 'request': '原二次修改要求', 'target': target}})
+                self.assertEqual(inputs['request'], '原二次修改要求')
+                self.assertEqual(inputs['resume_from'], 'api_design_readiness_gate')
+                self.assertEqual(inputs['resume_values']['build_execution_scope'], scope)
+                self.assertTrue(inputs['resume_values']['completed_development_analysis'])
+                self.assertNotIn('revision_continuation_consume', inputs)
 
     def test_server_resume_values_accept_only_internal_state(self) -> None:
         """恢复公开快照时应把 Markdown 测试报告路径写回内部状态字段。"""
@@ -1202,73 +1045,17 @@ class WorkflowRequestTests(unittest.TestCase):
 
         self.assertEqual(inputs["resume_from"], "technical_planning")
 
-    def test_technical_revision_intent_injects_canonical_baseline(self) -> None:
-        """TechnicalPlan revision intent 必须由服务端补回 canonical baseline 与 boundary。"""
+    def test_planning_revision_uses_server_checkpoint_facts(self) -> None:
+        """正式修订只接受服务端来源 Thread 的事实，不读取生命周期凭据。"""
+        facts = {"workflow_scope": "application_planning", "request": "增加分页",
+                 "change_id": "new-change", "formal_revision": {"changeId": "new-change"},
+                 "technical_plan": {"artifact_type": "technical-plan"},
+                 "application_planning_recovery_boundary": {"boundary": "input_committed"}}
+        inputs = workflow_run_inputs({"resumeFrom": "technical_planning_begin"}, server_state=facts)
+        self.assertEqual(inputs["resume_values"]["change_id"], "new-change")
+        self.assertEqual(inputs["resume_values"]["formal_revision"], facts["formal_revision"])
+        self.assertNotIn("lifecycle", inputs["resume_values"])
 
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory)
-            lifecycle = create_application_lifecycle(
-                application_id="app-1",
-                application_name="任务中心",
-                initialization_thread_id="planning-thread",
-            ).model_copy(
-                update={
-                    "initialization": ApplicationInitialization(
-                        stage=ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                        status=ApplicationLifecycleStatus.COMPLETED,
-                        threadId="planning-thread",
-                    )
-                }
-            )
-            write_application_lifecycle(workspace, lifecycle)
-            pending = register_revision_impact(
-                workspace,
-                interaction_id="impact-technical-request",
-                source_thread_id="conversation-thread",
-                source_run_id="conversation-run",
-                request="查询接口增加分页",
-                target=RevisionTarget(type="application"),
-                impact=RevisionImpact(
-                    formalBranch="workbench_plan_revision",
-                    revisionType="technical_contract_change",
-                    earliestArtifact="technical-plan",
-                    affectedArtifacts=["technical-plan"],
-                    affectedResources=["application"],
-                    reason="技术契约变化",
-                ),
-            )
-            baseline = {
-                "artifact_type": "technical-plan",
-                "confirmation_status": "confirmed",
-                "app": {"name": "任务中心"},
-            }
-            plan_path = workspace / ".devagentstudio" / "plans" / "technical-plan.json"
-            plan_path.parent.mkdir(parents=True, exist_ok=True)
-            plan_path.write_text(json.dumps(baseline), encoding="utf-8")
-
-            inputs = workflow_run_inputs(
-                {
-                    "request": "查询接口增加分页",
-                    "resumeFrom": "technical_planning_begin",
-                    "forwardedProps": {
-                        "workspaceRoot": str(workspace),
-                        "workflowScope": "application_planning",
-                        "_technicalRevisionIntent": {
-                            "changeId": pending.change_id,
-                            "interactionId": pending.interaction_id,
-                        },
-                    },
-                }
-            )
-
-        self.assertEqual(inputs["resume_from"], "technical_planning_begin")
-        self.assertEqual(inputs["resume_values"]["change_id"], pending.change_id)
-        from app.services.technical_plan_carryover import drop_generated_fields
-        self.assertEqual(inputs["resume_values"]["technical_plan"], drop_generated_fields(baseline))
-        self.assertEqual(
-            inputs["resume_values"]["application_planning_recovery_boundary"]["boundary"],
-            "input_committed",
-        )
 
     def test_explicit_debug_resume_node_overrides_resume_snapshot(self) -> None:
         """节点调试选择必须覆盖旧快照中的阻断节点。"""

@@ -24,6 +24,7 @@ type ApplicationLifecyclePayload = {
     | 'register_managed_database'
     | 'end_planning_execution'
   lifecycle?: ApplicationLifecycle
+  templateReady?: boolean
   managedDatabase?: ManagedDatabaseRegistration
   configRevision?: number
   configuration?: ApplicationSchemaConfig
@@ -40,13 +41,8 @@ const LIFECYCLE_STATUS_REQUEST_TIMEOUT_MS = 60_000
 
 /** Bootstrap 动作的结果：权威 lifecycle + 非致命的远端分支推送结果。 */
 export type ApplicationTemplateBootstrapResult = {
-  lifecycle: ApplicationLifecycle
+  templateReady: boolean
   repositoryBranch?: RepositoryBranchOutcome
-}
-
-/** 已确认带 lifecycle 的响应载荷：runApplicationLifecycleRequest 已校验过。 */
-type ResolvedApplicationLifecyclePayload = ApplicationLifecyclePayload & {
-  lifecycle: ApplicationLifecycle
 }
 
 /** 携带后端错误类型的业务失败；收到此错误表示 Backend 已正常响应。 */
@@ -84,10 +80,10 @@ export function openApplicationWorkspace(
   return getApplicationLifecycle(application)
 }
 
-/** 首页只读取持久化生命周期以识别未完成规划，不扫描恢复现场或执行 Attach。 */
+/** 只读应用身份和开发元数据；规划进度由对应 Thread 的 Workflow 提供。 */
 export async function getApplicationLifecycleSummary(
   application: Pick<ApplicationConfig, 'workspaceRoot'> & Partial<Pick<ApplicationConfig, 'id'>>
-): Promise<Pick<ApplicationLifecycle, 'application' | 'initialization' | 'revision' | 'updatedAt'>> {
+): Promise<ApplicationLifecycle> {
   return assertApplicationLifecycleOwnership(await runApplicationLifecycleAction(randomUUID(), {
     action: 'get', workspaceRoot: application.workspaceRoot, includeRecovery: false
   }), application.id)
@@ -106,6 +102,7 @@ export async function initializeApplication(
   if (!result.configuration || !result.workspaceRoot) throw new Error('创建接口没有返回完整应用配置和目录。')
   // 暂存事务续接可能来自上次窗口，由后端返回原应用和规划线程身份。
   const lifecycle = result.lifecycle
+  if (!lifecycle) throw new Error('创建接口没有返回应用身份。')
   return { application: {
     ...application, ...result.configuration,
     id: lifecycle.application.id, workspaceRoot: result.workspaceRoot
@@ -162,7 +159,7 @@ function readApplicationLifecycleState(value: unknown): ApplicationLifecyclePayl
 async function runApplicationLifecycleRequest(
   threadId: string,
   action: Record<string, unknown>
-): Promise<ResolvedApplicationLifecyclePayload> {
+): Promise<ApplicationLifecyclePayload> {
   const agent = createAgUiHttpAgent({ url: getApplicationLifecycleUrl(), threadId })
   agent.addMessage({ id: randomUUID(), role: 'user', content: '同步应用生命周期状态。' })
   let payload: ApplicationLifecyclePayload | undefined
@@ -202,9 +199,7 @@ async function runApplicationLifecycleRequest(
       payload.error?.message || '生命周期操作失败。'
     )
   }
-  if (!payload.lifecycle) throw new Error('生命周期接口没有返回 lifecycle。')
-  // 显式带上已校验的 lifecycle：属性收窄不会改变 payload 本身的类型。
-  return { ...payload, lifecycle: payload.lifecycle }
+  return payload
 }
 
 // 只取 lifecycle 的便捷包装：不需要其它响应载荷的调用方用它。
@@ -252,7 +247,7 @@ export async function registerManagedDatabaseApplication(
     workspaceRoot: application.workspaceRoot,
     application: { id: application.id, appName: application.appName }
   })
-  assertApplicationLifecycleOwnership(payload.lifecycle, application.id, threadId)
+  if (payload.lifecycle) assertApplicationLifecycleOwnership(payload.lifecycle, application.id, threadId)
   if (payload.managedDatabase?.status !== 'REGISTERED' || !Number.isInteger(payload.configRevision)) {
     throw new Error('模拟数据库注册未返回完整绑定。')
   }
@@ -267,11 +262,11 @@ export async function registerManagedDatabaseApplication(
 export async function endApplicationPlanningExecution(
   application: Pick<ApplicationConfig, 'workspaceRoot' | 'id'>,
   threadId: string
-): Promise<ApplicationLifecycle> {
+): Promise<void> {
   if (!application.workspaceRoot) throw new Error('应用缺少 workspaceRoot。')
-  return assertApplicationLifecycleOwnership(await runApplicationLifecycleAction(threadId, {
+  await runApplicationLifecycleRequest(threadId, {
     action: 'end_planning_execution', workspaceRoot: application.workspaceRoot
-  }), application.id)
+  })
 }
 
 // 首次进入校准后直接消费完整回执，后续只读 Get；会话校准保持独立归属边界。
@@ -386,12 +381,14 @@ async function runWorkspaceAttachment(
     workspaceRoot,
     ...scope,
     reconcileWorkspace
-  }).then((payload): WorkspaceAttachmentResult => ({
-    lifecycle: assertApplicationLifecycleOwnership(payload.lifecycle, application.id),
+  }).then((payload): WorkspaceAttachmentResult => {
+    if (!payload.lifecycle) throw new Error('工作区接口没有返回应用元数据。')
+    return { lifecycle: assertApplicationLifecycleOwnership(payload.lifecycle, application.id),
     calibrated: Boolean(payload.workspaceAttach && (reconcileWorkspace
       ? payload.workspaceAttach.workspaceReconciled
       : !payload.workspaceAttach.sessionDeferred)) && !payload.lifecycle.extensions?.executionRecovery?.error
-  }))
+    }
+  })
   workspaceAttachRequests.set(requestKey, request)
   try {
     return await request
@@ -413,7 +410,7 @@ export async function bootstrapApplicationTemplateGeneration(
     action: 'bootstrap_template_generation',
     workspaceRoot: application.workspaceRoot
   })
-  return { lifecycle: payload.lifecycle, repositoryBranch: payload.repositoryBranch }
+  return { templateReady: payload.templateReady === true, repositoryBranch: payload.repositoryBranch }
 }
 
 // 仅在后端已标记模板生成失败时，显式开启一轮新的 Bootstrap。
@@ -426,5 +423,5 @@ export async function retryApplicationTemplateGeneration(
     action: 'retry_bootstrap_template_generation',
     workspaceRoot: application.workspaceRoot
   })
-  return { lifecycle: payload.lifecycle, repositoryBranch: payload.repositoryBranch }
+  return { templateReady: payload.templateReady === true, repositoryBranch: payload.repositoryBranch }
 }

@@ -257,8 +257,12 @@ export function derivePlanExecutionMode(execution?: WorkbenchExecution): PlanExe
   if (execution.status === 'failed') return 'failed'
   if (execution.status === 'stopped') return 'stopped'
 
-  const interactionType = execution.pendingInteraction?.type
-  if (execution.phase === 'build' && !execution.pendingInteraction) return 'awaiting_build_task_retry'
+  return pendingPlanExecutionMode(execution.pendingInteraction?.type, execution.phase)
+}
+
+/** 将当前确认类型映射到原控制栏，不改变确认动作及输入交互。 */
+function pendingPlanExecutionMode(interactionType?: string, phase?: string): PlanExecutionMode {
+  if (phase === 'build' && !interactionType) return 'awaiting_build_task_retry'
   if (interactionType === 'agent_approval') return 'awaiting_authorization'
   if (interactionType === 'repair_scope_confirmation') {
     return 'awaiting_repair_confirmation'
@@ -285,29 +289,22 @@ export function derivePlanExecutionMode(execution?: WorkbenchExecution): PlanExe
   return 'awaiting_plan_adjustment'
 }
 
-/** 在生命周期快照暂缺时用当前 Workflow 状态守住输入锁，只有明确终态才恢复自由输入。 */
+/** 底部只采用当前 Runtime / checkpoint 的进度，历史及 lifecycle 镜像不决定控制模式。 */
 export function deriveDisplayedPlanExecutionMode(
-  execution: WorkbenchExecution | undefined,
-  workflowStatus: string | undefined,
+  workflow: WorkflowRunPayload | undefined,
   requestRunning: boolean,
-  hasLifecycleSnapshot = false
+  stopping = false
 ): PlanExecutionMode {
-  if (requestRunning && workflowStatus === 'stopping') return 'stopping'
-  if (
-    !hasLifecycleSnapshot && !execution &&
-    (workflowStatus === 'stopped' || workflowStatus === 'cancelled')
-  ) {
-    return 'stopped'
+  if (requestRunning && stopping) return 'stopping'
+  const workflowStatus = workflow?.summary.status
+  // 原生确认可能先于 transport 收尾到达，保留真正的确认门，不能误当作仍在生成。
+  if (workflow && workflowStatus === 'requires_user_input') {
+    return pendingPlanExecutionMode(workflowClarification(workflow)?.mode, workflow.summary.phase)
   }
-  const executionMode = derivePlanExecutionMode(execution)
-  if (executionMode !== 'idle') return executionMode
-  if (requestRunning) {
-    return 'running'
-  }
-  // 已加载的应用生命周期是当前锁权威；其中没有 execution 时，历史会话状态不能重新锁住输入框。
-  if (hasLifecycleSnapshot) return 'idle'
   if (workflowStatus === 'stopping') return 'stopping'
-  if (workflowStatus === 'running' || workflowStatus === 'requires_user_input') return 'running'
+  if (requestRunning) return 'running'
+  if (workflowStatus === 'starting' || workflowStatus === 'running') return 'running'
+  if (workflowStatus === 'stopped' || workflowStatus === 'cancelled') return 'stopped'
   if (workflowStatus === 'failed') return 'failed'
   return 'idle'
 }

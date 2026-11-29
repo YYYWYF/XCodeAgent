@@ -79,7 +79,7 @@ async def retry_action_plan(source: DurableExecutionRecord, graph: Any) -> Recov
     """用同一轻量节点定位为 Planning 和 Workbench 签发重试或可关闭提示。"""
     hint = await read_retry_hint(source, graph)
     from app.services.application_lifecycle import load_application_lifecycle
-    lifecycle = load_application_lifecycle(source.workspace)
+    lifecycle = None if source.execution_kind == "application_planning" else load_application_lifecycle(source.workspace)
     execution = lifecycle.active_executions.get(source.run_id) if lifecycle else None
     inputs = {"workspace": source.workspace}
     if execution:
@@ -130,6 +130,8 @@ async def release_unretryable_execution(source: DurableExecutionRecord) -> Any:
     await require_failed_run_drained(source.run_id)
     from app.workspace.run_lease import workspace_run_leases
     workspace_run_leases.release_run(workspace_root=source.workspace, run_id=source.run_id)
+    if source.execution_kind == "application_planning":
+        return None
     if load_application_lifecycle(source.workspace) is None:
         return None
     if source.execution_kind == "workbench":
@@ -148,25 +150,6 @@ async def release_unretryable_execution(source: DurableExecutionRecord) -> Any:
                             for execution in current.active_executions.values())):
             # 无业务入口的修订已无法继续，释放其唯一占用；文件和其他会话保持原样。
             updates["active_formal_revision"] = None
-        # 正式返回设计只暂时借用 initialization 展示进度；放弃无入口的修订时，
-        # 必须一起恢复应用早已完成首次创建的事实，不能遗留“分析中”阻断新会话。
-        # durable 的 design_intent_analysis 也能识别已释放修订、尚未收齐投影的同次收尾。
-        released_design = (
-            updates.get("active_formal_revision", active) is None
-            and current.initialization.thread_id == source.thread_id
-            and not current.active_executions
-            and (active is not None or source.first_node == "design_intent_analysis")
-        )
-        if released_design:
-            from app.domain.application_lifecycle import (
-                ApplicationLifecycleStage, ApplicationLifecycleStatus,
-            )
-            initialization = current.initialization.model_copy(update={
-                "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                "status": ApplicationLifecycleStatus.COMPLETED,
-            })
-            if initialization != current.initialization:
-                updates.update(initialization=initialization, error=None)
         if not updates:
             return current
         return write_application_lifecycle(source.workspace, current.model_copy(update={
@@ -185,36 +168,18 @@ def _stopped_workbench_source(source: DurableExecutionRecord) -> bool:
                 and execution.owner_session_id == source.owner_session_id)
 
 
-def _planning_retry_owner(source: DurableExecutionRecord, lifecycle: Any, checkpoint: Any, node: str) -> str:
-    """只允许已提交的技术失败审阅输入接管尚未交接的原生成 Run。"""
-    if not lifecycle or lifecycle.active_run_id in {None, source.run_id}:
-        return source.run_id
-    from app.domain.application_lifecycle import ApplicationLifecycleStage, ApplicationLifecycleStatus
-    from app.domain.application_planning_recovery import (
-        ApplicationPlanningOperation, ApplicationPlanningRecoveryBoundary, parse_application_planning_boundary,
-    )
-    values = checkpoint.snapshot.values if checkpoint else {}
-    boundary = parse_application_planning_boundary(values.get("application_planning_recovery_boundary"))
-    if (node == "technical_planning_begin" and boundary
-            and boundary.boundary is ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED
-            and boundary.operation is ApplicationPlanningOperation.REPAIR
-            and lifecycle.initialization.stage is ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN
-            and lifecycle.initialization.status is ApplicationLifecycleStatus.RUNNING
-            and lifecycle.initialization.thread_id == source.thread_id
-            and values.get("active_run_id") == source.run_id
-            and values.get("technical_plan_repair_source_run_id") == lifecycle.active_run_id):
-        return lifecycle.active_run_id
-    raise RecoveryExecutionError("RETRY_SOURCE_SUPERSEDED", "原任务已被新的执行替代，请查看当前流程。")
-
-
 async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any, *, allow_stopped: bool = False):
     """读取完整失败现场、刷新磁盘输入，再串行交接运行归属并重新执行一次。"""
+    if source.execution_kind == "application_planning":
+        from app.services.planning_recovery_facts import read_planning_facts, planning_continue_context
+        facts = await read_planning_facts(source.workspace, source.thread_id, graph)
+        return await planning_continue_context(workspace=source.workspace, thread_id=source.thread_id,
+            application_id=source.project_id, graph=graph, facts=facts, run_id=f"retry-{uuid4().hex}")
     if source.status not in {DurableExecutionStatus.FAILED, DurableExecutionStatus.INTERRUPTED} and not (allow_stopped and _stopped_workbench_source(source)):
         raise RecoveryExecutionError("RETRY_SOURCE_ACTIVE", "当前执行不是失败或中断状态。")
     from app.services.application_lifecycle import (
         application_lifecycle_payload, load_application_lifecycle,
-        handoff_application_planning_run_for_recovery, handoff_workbench_execution_for_recovery,
-        claim_application_planning_run_for_recovery,
+        handoff_workbench_execution_for_recovery,
     )
     from app.services.execution_recovery import observe_execution_started
     from app.services.execution_recovery_executor import NativeRecoveryRuntimeContext, _acquire_workspace_lease, _recovery_observability
@@ -230,29 +195,17 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
             await release_unretryable_execution(source)
             raise RecoveryExecutionError("RETRY_ENTRY_NOT_FOUND", NO_RETRY_ENTRY)
         lifecycle = load_application_lifecycle(source.workspace)
-        owner = _planning_retry_owner(source, lifecycle, checkpoint, hint.node) if source.execution_kind == "application_planning" else source.run_id
         await require_failed_run_drained(source.run_id)
-        if owner != source.run_id:
-            # 审阅提交不意味着旧模型线程已退出，必须先确认原 owner 真正收口。
-            await require_failed_run_drained(owner)
         from app.services.failed_execution_reconciliation import reconcile_failed_execution_lifecycle
         reconcile_failed_execution_lifecycle(source)
         lifecycle = load_application_lifecycle(source.workspace)
-        if source.execution_kind == "application_planning":
-            owner = _planning_retry_owner(source, lifecycle, checkpoint, hint.node)
         execution = lifecycle.active_executions.get(source.run_id) if lifecycle else None
         node = hint.node
         issue = _retry_artifact_issue(source, node, graph, {**checkpoint.values, "workspace": source.workspace})
         # 开发重试只重新检查原节点，不能把“重试”解释为修订上游文档。
         if issue and (source.execution_kind == "application_planning" or issue.key == "build_task_plan"):
             node = "api_design_readiness_gate" if issue.key == "build_task_plan" else issue.node
-        planning_handoff = (source.execution_kind == "application_planning" and node not in graph.nodes
-            and node in {"requirements", "product_planning", "ui_confirmation", "technical_planning_begin"})
-        if planning_handoff:
-            from app.graph.application_planning_workflow import application_planning_graph_for_request
-            graph = await application_planning_graph_for_request(workspace=source.workspace, project_id=source.project_id)
-        state = retry_node_state(checkpoint.values, node,
-                                 planning=source.execution_kind == "application_planning" or planning_handoff)
+        state = retry_node_state(checkpoint.values, node, planning=False)
         if issue and node == "technical_planning_begin":
             state["application_planning_recovery_boundary"] = {}
         if _failed_test_retry(source) and node == "integration_test":
@@ -274,19 +227,8 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
         revision = lifecycle.active_formal_revision if lifecycle else None
         if revision:
             state.update(change_id=revision.change_id, change_target=revision.target.model_dump(mode="json", by_alias=True))
-            if source.execution_kind == "application_planning" and revision.planning_thread_id == source.thread_id:
-                generation_target = "technical_planning" if node.startswith("technical_planning_") else node
-                state.update(design_change_submission=True, design_change_request=hint.request,
-                    design_change_target=generation_target, design_change_generation_target=generation_target,
-                    design_change_generation_request=hint.request)
         if node == "template_reconcile":
             state["workflow_action"] = "retry_template_reconcile"
-        if planning_handoff:
-            state["workflow_scope"] = "application_planning"
-            generation_target = "technical_planning" if node.startswith("technical_planning_") else node
-            state.update(design_change_submission=True, design_change_request=hint.request,
-                design_change_target=generation_target, design_change_generation_target=generation_target,
-                design_change_generation_request=hint.request)
         try:
             refresh_retry_node_inputs(state, node)
         except ManagedMetadataResourceBusyError:
@@ -302,21 +244,10 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
         before_handoff = lifecycle
         lease = None
         try:
-            if planning_handoff:
-                from app.services.artifact_regeneration_handoff import handoff_artifact_generation
-                lifecycle = handoff_artifact_generation(source, new_run_id=new_run, node=node, request=hint.request)
-                state.update(change_id=lifecycle.active_formal_revision.change_id,
-                    change_target=lifecycle.active_formal_revision.target.model_dump(mode="json", by_alias=True))
-            elif source.execution_kind == "workbench":
+            if source.execution_kind == "workbench":
                 lifecycle = handoff_workbench_execution_for_recovery(source.workspace, source_run_id=source.run_id,
                     new_run_id=new_run, thread_id=source.thread_id, phase=node, expected_lifecycle_revision=revision_number)
-            elif lifecycle and lifecycle.active_run_id == owner:
-                lifecycle = handoff_application_planning_run_for_recovery(source.workspace, source_run_id=owner,
-                    new_run_id=new_run, thread_id=source.thread_id, expected_lifecycle_revision=revision_number)
-            else:
-                lifecycle = claim_application_planning_run_for_recovery(source.workspace, new_run_id=new_run,
-                    thread_id=source.thread_id, expected_lifecycle_revision=revision_number)
-            lease = None if planning_handoff else _acquire_workspace_lease(
+            lease = _acquire_workspace_lease(
                 workspace=source.workspace, source=source, new_run_id=new_run, lifecycle=lifecycle)
             child = await observe_execution_started(workspace=source.workspace, project_id=source.project_id,
                     thread_id=source.thread_id, run_id=new_run, workflow_scope=state["workflow_scope"] or None,

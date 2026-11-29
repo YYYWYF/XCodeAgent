@@ -165,8 +165,7 @@ export type WorkflowRevisionContinuation = {
   changeId: string
   formalBranch: WorkflowFormalRevisionBranch
   action: 'continue_revision_build'
-  token: string
-  technicalPlanSha256: string
+  planningThreadId: string
 }
 
 export type WorkflowRevisionDraft = {
@@ -1324,6 +1323,7 @@ export type DevelopmentArtifacts = {
   entities: Record<string, DevelopmentArtifactProgress>
   pages: Record<string, DevelopmentArtifactProgress>
   endpoints: Record<string, Record<string, DevelopmentArtifactProgress>>
+  /** 当次读取的目录诊断，仅用于展示和现有入口判断，不持久化到 lifecycle。 */
   catalogError?: string | null
 }
 
@@ -1356,20 +1356,6 @@ export type ApplicationLifecycle = {
   application: { id: string; name: string }
   updatedAt: string
   revision: number
-  initialization: {
-    iterationId?: string | null
-    stage: ApplicationLifecycleStage
-    threadId?: string
-    status:
-      | 'pending'
-      | 'running'
-      | 'awaiting_user'
-      | 'failed'
-      | 'completed'
-      | 'cancelled'
-      | 'stopping'
-      | 'stopped'
-  }
   activeRunId?: string
   activeExecutions: Record<string, WorkbenchExecution>
   resourceLocks?: {
@@ -1401,7 +1387,6 @@ export type ApplicationLifecycle = {
       reason: string
       evidence: string
     }>
-    continuationSourceRunId?: string
     [key: string]: unknown
   }
   recovery?: Record<string, unknown>

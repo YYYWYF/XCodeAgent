@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { getApplicationLifecycle } from '../../../service/applicationLifecycle'
-import type { ApplicationConfig, ApplicationLifecycle } from '../../../typings'
+import type { ApplicationLifecycle } from '../../../typings'
 
 export type WorkbenchRunRefreshConnection = {
   scopeKey?: string
@@ -30,29 +29,20 @@ export async function refreshWorkbenchRun(
 
 /** 原实时连接不存在时只读刷新当前 Run；离开会话或到达终态即停止刷新。 */
 export function useWorkbenchRunRefresh(
-  application: ApplicationConfig,
   runId: string | undefined,
-  onLifecycle: (lifecycle: ApplicationLifecycle) => void,
-  connection: WorkbenchRunRefreshConnection
+  sessionKey: string | undefined,
+  refreshSession: () => Promise<boolean>
 ): void {
-  const onLifecycleRef = useRef(onLifecycle)
-  onLifecycleRef.current = onLifecycle
-  const connectionRef = useRef(connection)
-  connectionRef.current = connection
+  const refreshSessionRef = useRef(refreshSession)
+  refreshSessionRef.current = refreshSession
   useEffect(() => {
-    if (!runId || !application.workspaceRoot) return
+    if (!runId || !sessionKey) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
-    const scopeKey = connection.scopeKey
-    /** 串行查询避免重叠，旧会话的迟到结果不再回写当前视图。 */
+    /** 复用会话读取的作用域和请求代次，串行更新当前 checkpoint 与连接状态。 */
     const refresh = async (): Promise<void> => {
       try {
-        await refreshWorkbenchRun(
-          () => getApplicationLifecycle(application),
-          onLifecycleRef.current,
-          connectionRef.current,
-          () => !cancelled && connectionRef.current.scopeKey === scopeKey
-        )
+        await refreshSessionRef.current()
       } finally {
         if (!cancelled) timer = setTimeout(() => void refresh(), 3000)
       }
@@ -62,5 +52,5 @@ export function useWorkbenchRunRefresh(
       cancelled = true
       clearTimeout(timer)
     }
-  }, [application.id, application.workspaceRoot, runId, connection.scopeKey])
+  }, [runId, sessionKey])
 }

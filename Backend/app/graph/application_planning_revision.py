@@ -11,18 +11,11 @@ from app.agents.design_conversation import (
     product_conversation_response,
     resolve_design_target,
 )
-from app.domain.application_lifecycle import ApplicationLifecycleStage
 from app.graph.state import ProjectState
-from app.services.application_lifecycle import (
-    application_lifecycle_payload,
-    load_application_lifecycle,
-    restart_application_planning_lifecycle,
-)
 from app.services.access_control_intent import (
     has_explicit_capability_change,
     has_explicit_business_access_control_change,
 )
-from app.services.design_revision_admission import approve_design_revision_from_checkpoint
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -92,11 +85,6 @@ def analyze_design_intent(state: ProjectState) -> dict[str, Any]:
 
     intent = state.get("design_revision_intent")
     formal_entry = isinstance(intent, dict) and bool(intent)
-    if formal_entry:
-        # 当前节点已有 durable 输入；批准后即使在需求节点前退出，也能从本节点幂等恢复。
-        approve_design_revision_from_checkpoint(
-            _workspace(state), intent, str(state.get("active_thread_id") or ""),
-        )
     request = str(state.get("request") or "").strip()
     if not request:
         raise ValueError("设计变更必须提供用户输入。")
@@ -239,16 +227,6 @@ def analyze_design_intent(state: ProjectState) -> dict[str, Any]:
         # RequirementSpec、ProductPlan 或 UiDesign 任一上游发生变化后，上一版
         # TechnicalPlan 只能作为磁盘历史保留，不能继续充当当前 checkpoint 产物。
         update.update(invalidated_downstream_planning_state())
-        lifecycle = restart_application_planning_lifecycle(
-            _workspace(state),
-            stage={
-                "requirements": ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-                "product_planning": ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-                "ui_confirmation": ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-            }[target],
-            active_run_id=state.get("active_run_id"),
-        )
-        update["lifecycle"] = application_lifecycle_payload(lifecycle)
         if target == "requirements":
             # 需求层变更立即撤销旧确认和旧路径，避免旧 Markdown 在新分析期间继续可见。
             update["requirements_confirmed"] = False
@@ -273,26 +251,14 @@ def formal_revision_design_target(request: str, authoritative_target: str) -> st
 
 
 def _formal_revision_context(state: ProjectState) -> tuple[str | None, list[str]]:
-    """读取 formal revision 的生命周期起点和服务端目标页面上下文。"""
-
-    workspace = str(state.get("workspace") or state.get("workspace_path") or "").strip()
-    if not workspace:
+    """从已提交的 Thread 输入读取本轮修订起点，不读生命周期进度。"""
+    revision = state.get("formal_revision") or {}
+    if revision.get("formalBranch") != "design_stage_revision":
         return None, []
-    lifecycle = load_application_lifecycle(workspace)
-    active = lifecycle.active_formal_revision if lifecycle is not None else None
-    if active is None or active.formal_branch.value != "design_stage_revision":
-        return None, []
-    artifact = str(active.current_artifact or "").strip()
-    target = _FORMAL_REVISION_DESIGN_TARGETS.get(artifact)
-    if target is None:
-        raise ValueError(
-            "design_stage_revision 的 lifecycle.currentArtifact 无法映射到当前设计节点。"
-        )
-    page_ids: list[str] = []
-    revision_target = active.target
-    if revision_target.type == "page" and str(revision_target.page_id or "").strip():
-        page_ids.append(str(revision_target.page_id).strip())
-    return target, page_ids
+    target = _FORMAL_REVISION_DESIGN_TARGETS.get(str(revision.get("earliestArtifact") or ""))
+    resource = revision.get("target") or {}
+    page_id = resource.get("page_id") or resource.get("pageId")
+    return target, [str(page_id)] if resource.get("type") == "page" and page_id else []
 
 
 def route_design_intent(state: ProjectState) -> str:
@@ -479,6 +445,7 @@ def begin_current_artifact_revision(
     update = {
         **invalidation,
         "application_planning_confirmation": {},
+        "template_bootstrap": {},
         "design_change_submission": True,
         "design_change_request": instruction,
         "design_change_target": node_name,

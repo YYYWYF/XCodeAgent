@@ -1,6 +1,8 @@
 import { buildFailureMessageForDisplay } from '../../service/buildFailureMessage'
 import { BuiltinAuthorizationActionsContext, AuthorizationBootstrapRecoveryContext, AuthorizationBootstrapRetryNotice, authorizationBootstrapRecoveryOwner } from './authorizationBootstrapRecovery'
 import { Alert, Button, message } from 'antd'
+import PlanningStopNotice, { planningStopInProgress } from './components/PlanningStopNotice'
+import { planningWorkflowScope } from '../../service/applicationPlanningWorkflowState'
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWorkbench, useWorkbenchPhase } from '../../context'
@@ -54,7 +56,7 @@ import { isAuthenticationFailure } from '../../service/authentication'
 import { ApplicationPlanningSubmissionNotCommittedError } from '../../service/applicationPlanningRuntime'
 import { appendPlanningEndMessage } from './components/MessageList/planningEndMessage'
 import { workflowEndedPlanControl } from './planExecutionMode'
-import { revisionContinuationIsCurrent, revisionContinuationRecoveryVisible } from '../../service/revisionContinuationGuard'
+import { revisionContinuationRecoveryVisible, revisionDevelopmentEntered } from '../../service/revisionContinuationGuard'
 import { isWorkflowCompletionStatusMessage } from '../../service/processStepHistory'
 import { formatError } from '../Welcome/utils'
 import {
@@ -62,6 +64,7 @@ import {
   planningWorkflowClarification,
   planningWorkflowIsActivelyRunning,
   planningWorkflowPhase,
+  planningWorkflowStage,
   planningRequirementsConfirmed,
   ensureApplicationPlanningAction,
   planningWorkflowRequiresUserInput,
@@ -74,6 +77,7 @@ import BrowserPreviewPanel from '../BrowserPreviewPanel/BrowserPreviewPanel'
 import PreviewRepairControls from '../BrowserPreviewPanel/PreviewRepairControls'
 import { previewRepairExecutionBlocks } from '../BrowserPreviewPanel/serviceStatusPolicy'
 import { usePreviewRuntime } from './hooks/usePreviewRuntime'
+import { usePlanningSessionPersistence } from './hooks/usePlanningSessionPersistence'
 import {
   acceptancePreviewForOwner,
   acceptancePreviewWhenReady,
@@ -95,7 +99,7 @@ import SessionExecutionLockDock from './components/SessionExecutionLockDock'
 import PlanningHistoryNotice from './components/PlanningHistoryNotice'
 import PlanningTaskNotice from './components/PlanningTaskNotice'
 import { planningTaskBlock } from './planningTaskAdmission'
-import { planningStageAccess, planningStageEntryTransferred, planningSessionOwnsThread } from './planningStageAccess'
+import { planningStageAccess, planningStageEntryTransferred, planningSessionOwnsThread, runningDevelopmentSession } from './planningStageAccess'
 import { shouldPreserveTechnicalPlanningReply } from '../../service/technicalPlanningConversation'
 import DocPanel from './components/DocPanel'
 import SourcePanel from './components/SourcePanel'
@@ -118,7 +122,6 @@ import {
 import type { ApiDesignConfigTarget } from './components/WorkflowRunCard/ApiDesignConfigModal'
 import { workflowClarification } from './components/WorkflowRunCard/workflowClarification'
 import {
-  compactPlanningMessageHistory,
   rollbackPlanningSubmissionMessages,
   rollbackUnansweredPlanningSubmission,
   type PlanningSubmissionTransaction
@@ -152,7 +155,6 @@ import {
   useAssistantPreviewLayout
 } from './hooks/useAssistantPreviewLayout'
 import { useChatSessions } from './hooks/useChatSessions'
-import { getApplicationLifecycle } from '../../service/applicationLifecycle'
 import { useDevelopmentArtifactDetail } from './hooks/useDevelopmentArtifactDetail'
 import { useCodeChangeRevert } from './hooks/useCodeChangeRevert'
 import { useCodeReviewReportPanel } from './hooks/useCodeReviewReportPanel'
@@ -164,9 +166,9 @@ import { useWorkbenchRunRefresh } from './hooks/useWorkbenchRunRefresh'
 import {
   generationControlOwner,
   planningGenerationRunning,
-  ownedWorkbenchExecution,
   restoreWorkbenchPresentation,
-  workbenchExecutionRunning
+  resolveCurrentWorkbenchWorkflow,
+  workbenchWorkflowRunning
 } from './workbenchRunPresentation'
 import {
   appendRevisionDevelopmentEntryMessage,
@@ -176,8 +178,7 @@ import {
   formalRevisionPlanningSourceSession,
   initialFormalRevisionPhase,
   planningStageTransitionKey,
-  retainFormalRevisionSessionAfterStart,
-  revisionDevelopmentSessionForContinuation
+  retainFormalRevisionSessionAfterStart
 } from './hooks/revisionSession'
 import { sessionIdentityFromSummary, sessionRuntimeKey } from './hooks/sessionRuntime'
 import { sessionToRestoreForPhase } from './hooks/phaseSessionSelection'
@@ -273,7 +274,6 @@ import {
   type PlanExecutionMode
 } from './planExecutionMode'
 import './AiChatPanel.less'
-import { uiDesignRecoveryError } from '../../service/applicationPlanningRecovery'
 
 // 把规划确认答案转成可读的用户操作文案，用于对话区留痕。
 // 不同 mode 对应不同的操作语义：确认全部设计稿/确认保存需求文档/进入项目规划等。
@@ -1122,8 +1122,7 @@ export default function AiChatPanel({
   )
   // 同一 change 的 handoff 在当前进程只执行一次；失败后删除，允许用户显式重试。
   const revisionDevelopmentHandoffPromisesRef = useRef<Record<string, Promise<void>>>({})
-  // 同一 lifecycle execution 只恢复一次缺失的 DEVELOPMENT 会话和规划回执。
-  const revisionDevelopmentRecoveryRef = useRef('')
+  // 同一规划 checkpoint 的交接只恢复一次显示，执行去重由开发 checkpoint 承担。
   const restoredRevisionContinuationRef = useRef('')
   const [revisionHandoffFailure, setRevisionHandoffFailure] = useState<{
     handoff: WorkflowRevisionContinuationHandoff
@@ -1188,35 +1187,32 @@ export default function AiChatPanel({
 
   // 左侧快捷入口（历史对话/文件/技能/设置等）在各阶段保持一致，不再随阶段收回，
   // 因此这里也不再强制把工具页面切回 chat。
-  // 模板生成完成后（lifecycle 变为 ready_for_workbench），derivedPhase 自动变 development。
-  // 前端拦截：保持 product 阶段，等用户点"进入开发"按钮后才放开（switchPhase(null) 恢复跟随旅程）。
-  // 用 sessionStorage 按 applicationId 记录用户是否已确认进入开发，跨重挂载保持。
-  // 关键：必须检查 lifecycle.initialization.stage === 'ready_for_workbench'，而非仅 derivedPhase=development。
-  // 因为 deriveWorkbenchPhase 在 lifecycle 未加载时也默认返回 'development'（workbenchPhase.ts:114），
-  // 仅凭 derivedPhase 会误触发拦截，导致后续真正完成时 ref 已置位、gate 不再出现。
+  // 模板完成仍停在计划阶段；明确进入开发后由当前 Thread checkpoint 恢复该决定。
+  // 旧的本地进入标记不参与阶段或卡片恢复。
   const lifecycleReadyForWorkbench =
-    applicationLifecycle?.initialization?.stage === 'ready_for_workbench'
+    planningWorkflowStage(currentPlanningWorkflow) === 'ready_for_workbench'
   // 进入开发门禁按「应用 + 当前分支」隔离：每次迭代都要重新走一遍设计/计划并进入开发，
   // 若按应用存，上一轮迭代进入过开发就会永久压制本轮的就绪卡与"进入开发阶段"入口。
   const iterationScopeId = application.branchName || application.id
-  // 分支名会跨多轮迭代复用（同一条分支上可以继续迭代多次），
-  // 再带上 lifecycle iterationId（每次迭代都是新 randomUUID）才能区分"同一分支的不同轮"，
-  // 否则新迭代会继承上一轮的"已进入开发"标记。
-  const iterationToken = String(applicationLifecycle?.initialization?.iterationId || '')
+  // 本机 Runtime 或历史定位的 Thread 隔离界面偏好，协作者只从自己的现场或文档恢复。
+  const iterationToken = planningWorkflowScope(currentPlanningWorkflow, planningThreadId || application.planningThreadId)
   const internalDebugAllowed = Boolean(application.workspaceRoot && !versionReadOnly &&
     !isApplicationPlanningPhase && lifecycleReadyForWorkbench)
   const pageDebugAllowed = internalDebugAllowed
   const [enterDevConfirmed, setEnterDevConfirmed] = useState(() =>
-    hasApplicationEnteredDevelopment(application.id, iterationScopeId, iterationToken)
+    hasApplicationEnteredDevelopment(currentPlanningWorkflow)
   )
+  const reconcileDevelopmentEntryRef = useRef(onReconcilePlanning)
+  reconcileDevelopmentEntryRef.current = onReconcilePlanning
   // “进入开发”可能来自模板卡或顶部阶段切换；本轮迭代确认后即关闭本轮的模板卡。
   useEffect(() => {
-    const scopeId = application.branchName || application.id
-    setEnterDevConfirmed(hasApplicationEnteredDevelopment(application.id, scopeId, iterationToken))
-    return subscribeApplicationDevelopmentEntry(application.id, scopeId, () => {
+    setEnterDevConfirmed(hasApplicationEnteredDevelopment(currentPlanningWorkflow))
+    return subscribeApplicationDevelopmentEntry(application.id, application.workspaceRoot, planningThreadId, () => {
       setEnterDevConfirmed(true)
+      reconcileDevelopmentEntryRef.current?.()
     })
-  }, [application.id, application.branchName, iterationToken])
+  }, [application.id, application.workspaceRoot, application.branchName, planningThreadId,
+    currentPlanningWorkflow?.state?.planning_development_entered])
   const applicationTemplatePreparationEligible = isApplicationTemplatePreparationEligible(
     application.source,
     enterDevConfirmed
@@ -1226,20 +1222,20 @@ export default function AiChatPanel({
   const reusingExistingTemplate = (application.branches?.length ?? 0) > 1
   const [recoveryProjectionSyncing, setRecoveryProjectionSyncing] = useState(false)
   const templateGenerationFailed =
-    applicationLifecycle?.initialization?.stage === 'application_template_generation_failed'
+    planningWorkflowStage(currentPlanningWorkflow) === 'application_template_generation_failed'
   const templateGenerationOrphaned = isTemplateGenerationOrphaned(
-    applicationLifecycle,
+    currentPlanningWorkflow,
     generatingTemplate
   )
   const templateGenerationRecoverable = templateGenerationFailed || templateGenerationOrphaned
-  // 只在 lifecycle 首次到达 ready_for_workbench 时锁一次，不依赖 activeWorkbenchPhase（避免覆盖用户切换）。
+  // 只在规划现场首次到达 ready_for_workbench 时锁一次，避免覆盖用户手动切换。
   const planningConfirmedSeenRef = useRef(false)
   useEffect(() => {
     if (!lifecycleReadyForWorkbench) return
     if (planningConfirmedSeenRef.current) return
     planningConfirmedSeenRef.current = true
     if (enterDevConfirmed) return
-    // 后端已完成模板生成（lifecycle=ready_for_workbench）：锁住计划阶段，等用户手动进入开发。
+    // 当前规划事实已完成模板生成：锁住计划阶段，等用户手动进入开发。
     switchPhase('planning', 'auto')
   }, [lifecycleReadyForWorkbench, enterDevConfirmed, switchPhase])
 
@@ -1389,7 +1385,7 @@ export default function AiChatPanel({
   })
 
   // 已交接但未消费的入口仍展示已确认上游，避免断网或冷启动后出现空技术文档。
-  const pendingPlanningStageEntry = planningStageEntryTransferred(currentPlanningWorkflow, applicationLifecycle)
+  const pendingPlanningStageEntry = planningStageEntryTransferred(currentPlanningWorkflow)
   const showRequirementDocuments = isDesignPhase || pendingPlanningStageEntry
   // ---- 技术生成实际开始前展示已确认上游，开始后展示 TechnicalPlan。 ----
   const planningDocumentView = usePlanningDocumentView(
@@ -1769,10 +1765,14 @@ export default function AiChatPanel({
   const planningComposerDraftRef = useRef({ key: draftKey, value: draft })
   planningComposerDraftRef.current = { key: draftKey, value: draft }
   const [planningEntry, setPlanningEntry] = useState<{ workspace?: string; key: string }>()
+  const runningDevelopmentExecution = runningDevelopmentSession(sessionExecutions, application)
   const planningAccess = planningStageAccess({
     phase: activeWorkbenchPhase,
     lifecycle: applicationLifecycle,
+    workflow: currentPlanningWorkflow,
+    awaitingInitialRequest: planningState?.awaitingInitialRequest,
     enteredDevelopment: enterDevConfirmed,
+    developmentRunning: Boolean(runningDevelopmentExecution),
     sessionThreadId: activeSession?.threadId,
     sessionEntryKey: activeSession?.entryKey,
     pendingStageEntryTransferred: pendingPlanningStageEntry,
@@ -1780,7 +1780,7 @@ export default function AiChatPanel({
   })
   const planningHistoryOnly = planningAccess.historyOnly
   const developmentPlanningBlock = activeWorkbenchPhase === 'development'
-    ? planningTaskBlock(applicationLifecycle) : undefined
+    ? planningTaskBlock(planningState) : undefined
 
   const previewRuntime = usePreviewRuntime({
     workspace: application.workspaceRoot || '',
@@ -1971,11 +1971,7 @@ export default function AiChatPanel({
   const initialProductPlanningAvailable = isTechnicalPlanningPhase || activeProductConversationRoute === 'initial_planning'
   const planningReturnedToDesign = isTechnicalPlanningPhase && (
     (currentPlanningWorkflow?.state?.planning_stage_handoff as { targetPhase?: string } | undefined)?.targetPhase === 'product' ||
-    Boolean(applicationLifecycle && ![
-      ...(pendingPlanningStageEntry ? ['awaiting_planning_stage_entry'] : []),
-      'generating_technical_plan', 'awaiting_technical_plan_confirmation',
-      'generating_application_template_files', 'application_template_generation_failed', 'ready_for_workbench'
-    ].includes(applicationLifecycle.initialization.stage))
+    ['requirements', 'product_planning', 'ui_confirmation'].includes(planningPhase)
   )
   const productConversationSendDisabled = planningHistoryOnly || planningReturnedToDesign || productConversationSendBlocked(
     productConversationAvailable,
@@ -2060,70 +2056,6 @@ export default function AiChatPanel({
     }))
   }, [previewBaseUrl, previewLaunchError])
 
-  /** 按后端签发的 TechnicalPlan continuation 准备开发输出会话，不要求本机历史存在。 */
-  const handleRevisionContinuation = useCallback(
-    (handoff: WorkflowRevisionContinuationHandoff): Promise<void> => {
-      const { continuation } = handoff
-      const inFlight = revisionDevelopmentHandoffPromisesRef.current[continuation.changeId]
-      if (inFlight) return inFlight
-      setRevisionHandoffFailure(undefined)
-      const promise = new Promise<void>((resolve, reject) => {
-        const rejectAndRelease = (reason?: unknown): void => {
-          delete revisionDevelopmentHandoffPromisesRef.current[continuation.changeId]
-          setRevisionHandoffFailure({ handoff, error: formatError(reason, '开发交接尚未完成，请重试继续开发。') })
-          reject(reason)
-        }
-        void (async () => {
-          // Runtime 终态快照可能在重新挂载后再次交付，不能把其中的旧 lifecycle 当作当前授权。
-          const lifecycle = await getApplicationLifecycle(application)
-          onApplicationLifecycleChange(lifecycle)
-          if (!revisionContinuationIsCurrent(lifecycle, continuation)) {
-            resolve()
-            return
-          }
-          const activeRevision = lifecycle.activeFormalRevision
-          // 来源聊天只用于可选回执；权威续接身份由下方后端 lifecycle 校验。
-          const sourceSession = formalRevisionContinuationSourceSession(
-            allSessions,
-            lifecycle,
-            application.id
-          )
-          const sourceIdentity = sourceSession
-            ? await loadSessionIdentity(sourceSession.id).catch(() => undefined)
-            : undefined
-          // 续接资格来自同一后端 lifecycle 与一次性 continuation，不依赖本机聊天来源。
-          if (
-            activeRevision?.changeId !== continuation.changeId ||
-            activeRevision.formalBranch !== continuation.formalBranch
-          ) {
-            throw new Error('服务端当前正式修订与 continuation 不匹配。')
-          }
-          const revisionContext = bindRevisionSessionChangeId(
-            sourceIdentity?.revisionContext,
-            lifecycle
-          )
-          const boundSourceIdentity = sourceIdentity
-            ? { ...sourceIdentity, revisionContext }
-            : undefined
-          const targetIdentity = await ensureRevisionDevelopmentSession(
-            boundSourceIdentity,
-            continuation
-          )
-          setPendingRevisionContinuation({
-            continuation,
-            reject: rejectAndRelease,
-            resolve,
-            sourceIdentity: boundSourceIdentity,
-            targetIdentity
-          })
-        })().catch(rejectAndRelease)
-      })
-      revisionDevelopmentHandoffPromisesRef.current[continuation.changeId] = promise
-      return promise
-    },
-    [allSessions, application, ensureRevisionDevelopmentSession, loadSessionIdentity, onApplicationLifecycleChange]
-  )
-
   /** 在规划来源会话持久化可重复打开的 DEVELOPMENT 交接回执。 */
   const persistRevisionDevelopmentReceipt = useCallback(
     async (
@@ -2194,13 +2126,8 @@ export default function AiChatPanel({
       if (entryExists) return
       const impactInteractionId = String(
         sourceIdentity?.revisionContext?.impactInteractionId ||
-          (applicationLifecycle?.activeFormalRevision?.changeId === continuation.changeId
-            ? applicationLifecycle.activeFormalRevision.impactInteractionId
-            : '')
+          (currentPlanningWorkflow?.state?.formal_revision as { impactInteractionId?: string } | undefined)?.impactInteractionId || ''
       ).trim()
-      if (!impactInteractionId) {
-        throw new Error('当前规划会话缺少 revision impact 身份，无法写入开发交接卡。')
-      }
       const entryId = Date.now() * 1000
       const entryMessage: AgentChatMessage = {
         id: entryId,
@@ -2234,111 +2161,77 @@ export default function AiChatPanel({
         message.warning(formatError(error, '开发会话交接卡保存失败'))
       }
     },
-    [applicationLifecycle, getSessionMessages, persistSession, setSessionMessages]
+    [currentPlanningWorkflow, getSessionMessages, persistSession, setSessionMessages]
   )
-  useEffect(() => {
-    // formal revision 的交接恢复不依赖用户当前浏览阶段；应用直接恢复在 DEVELOPMENT
-    // 时也必须补齐目标会话卡和来源回执。
-    if (loadingSessions || !applicationLifecycle) return
-    const active = applicationLifecycle.activeFormalRevision
-    const sourceSession = formalRevisionContinuationSourceSession(
-      allSessions,
-      applicationLifecycle,
-      application.id
-    )
-    const technicalPlanSha256 = String(active?.technicalPlanSha256 || '').trim()
-    if (
-      !active ||
-      !sourceSession ||
-      !technicalPlanSha256 ||
-      !['building', 'failed', 'stopped'].includes(String(active.status || ''))
-    ) {
-      return
-    }
-    const recoveryKey = `${active.changeId}:${technicalPlanSha256}`
-    if (revisionDevelopmentRecoveryRef.current === recoveryKey) return
-    revisionDevelopmentRecoveryRef.current = recoveryKey
-    void (async () => {
-      const sourceIdentity = await loadSessionIdentity(sourceSession.id)
-      const boundContext = bindRevisionSessionChangeId(
-        sourceIdentity.revisionContext,
-        applicationLifecycle
-      )
-      if (!boundContext || boundContext.changeId !== active.changeId) {
-        throw new Error('规划会话与待恢复的 development execution 身份不匹配。')
-      }
-      const boundSourceIdentity: SessionIdentity = {
-        ...sourceIdentity,
-        revisionContext: boundContext
-      }
-      const continuation: WorkflowRevisionContinuation = {
-        changeId: active.changeId,
-        formalBranch: active.formalBranch,
-        action: 'continue_revision_build',
-        token: 'recovery-only',
-        technicalPlanSha256
-      }
-      // 正常路径和冷恢复都只允许回到发起 revision 的原始 DEVELOPMENT 会话；
-      // 原会话缺失时禁止补建新会话，避免后续内容再次被拆到新的 Thread。
-      const originalTarget = revisionDevelopmentSessionForContinuation(
-        allSessions,
-        boundSourceIdentity,
-        continuation
-      )
-      if (!originalTarget) {
-        throw new Error('找不到发起二次修改的原始开发会话。')
-      }
-      const targetIdentity = await loadSessionIdentity(originalTarget.id)
-      await persistRevisionDevelopmentEntry(
-        boundSourceIdentity,
-        targetIdentity,
-        continuation,
-        String(active.request || '')
-      )
-      await persistRevisionDevelopmentReceipt(
-        boundSourceIdentity,
-        targetIdentity,
-        continuation,
-        String(active.request || '')
-      )
-    })().catch((error) => {
-      if (revisionDevelopmentRecoveryRef.current === recoveryKey) {
-        revisionDevelopmentRecoveryRef.current = ''
-      }
-      message.error(formatError(error, '恢复二次修改开发会话失败'))
-    })
-  }, [
-    allSessions,
-    application.id,
-    applicationLifecycle,
-    loadSessionIdentity,
-    loadingSessions,
-    persistRevisionDevelopmentEntry,
-    persistRevisionDevelopmentReceipt
-  ])
-  /** 创建 formal revision 的独立会话，随后将服务端规划上下文交接到该会话线程。 */
+  /** 按后端签发的 TechnicalPlan continuation 准备开发输出会话，不要求本机历史存在。 */
+  const handleRevisionContinuation = useCallback(
+    (handoff: WorkflowRevisionContinuationHandoff): Promise<void> => {
+      const { continuation } = handoff
+      const inFlight = revisionDevelopmentHandoffPromisesRef.current[continuation.changeId]
+      if (inFlight) return inFlight
+      setRevisionHandoffFailure(undefined)
+      const promise = new Promise<void>((resolve, reject) => {
+        const rejectAndRelease = (reason?: unknown): void => {
+          delete revisionDevelopmentHandoffPromisesRef.current[continuation.changeId]
+          setRevisionHandoffFailure({ handoff, error: formatError(reason, '开发交接尚未完成，请重试继续开发。') })
+          reject(reason)
+        }
+        void (async () => {
+          // 来源会话定位本次规划线程，是否已交接只读取目标开发 checkpoint。
+          const sourceSession = formalRevisionContinuationSourceSession(
+            allSessions,
+            currentPlanningWorkflow,
+            application.id
+          )
+          const sourceIdentity = sourceSession
+            ? await loadSessionIdentity(sourceSession.id).catch(() => undefined)
+            : undefined
+          const revisionContext = bindRevisionSessionChangeId(
+            sourceIdentity?.revisionContext,
+            currentPlanningWorkflow
+          )
+          const boundSourceIdentity = sourceIdentity
+            ? { ...sourceIdentity, revisionContext }
+            : undefined
+          const targetIdentity = await ensureRevisionDevelopmentSession(
+            boundSourceIdentity,
+            continuation
+          )
+          if (await revisionDevelopmentEntered({ workspace: String(application.workspaceRoot || ''),
+            applicationId: application.id, developmentThreadId: targetIdentity.threadId, continuation })) {
+            // 已交接只补回原消息，不切换用户当前回看的阶段，也不发送新开发请求。
+            const request = String((currentPlanningWorkflow?.state?.formal_revision as { request?: string } | undefined)?.request || '')
+            await persistRevisionDevelopmentEntry(boundSourceIdentity, targetIdentity, continuation, request)
+            if (boundSourceIdentity) await persistRevisionDevelopmentReceipt(boundSourceIdentity, targetIdentity, continuation, request)
+            resolve()
+            return
+          }
+          setPendingRevisionContinuation({
+            continuation,
+            reject: rejectAndRelease,
+            resolve,
+            sourceIdentity: boundSourceIdentity,
+            targetIdentity
+          })
+        })().catch(rejectAndRelease)
+      })
+      revisionDevelopmentHandoffPromisesRef.current[continuation.changeId] = promise
+      return promise
+    },
+    [allSessions, application, currentPlanningWorkflow, ensureRevisionDevelopmentSession, loadSessionIdentity,
+      persistRevisionDevelopmentEntry, persistRevisionDevelopmentReceipt]
+  )
+
+  /** 创建独立修订会话，只绑定本次来源和新的目标 Thread，不借用旧规划现场。 */
   const prepareFormalRevisionSession = useCallback(
     async (input: WorkflowDesignStageRevisionStart): Promise<SessionIdentity> => {
       const cached = formalRevisionSessionIdentitiesRef.current[input.impact.interactionId]
       if (cached) return cached
-      // 准备期间仍从当前 planning thread 定位来源；交接成功后目标会话线程成为 lifecycle 权威身份。
-      // application.planningThreadId 是创建时快照、不随迭代更新，只能排在所有实时来源之后兜底。
-      const checkpointThreadId = String(
-        planningThreadId ||
-        applicationLifecycle?.activeFormalRevision?.planningThreadId ||
-        applicationLifecycle?.initialization?.threadId ||
-        application.planningThreadId ||
-        ''
-      ).trim()
       const workspaceRoot = String(application.workspaceRoot || '').trim()
-      if (!checkpointThreadId || !workspaceRoot) {
-        throw new Error('当前应用缺少原 planning checkpoint，无法创建独立正式修改会话。')
-      }
       setGeneratingDetailTargetKey('')
       const stageEntryKey = `revision:${input.impact.formalBranch}:${input.impact.interactionId}`
       const sessionPhase = initialFormalRevisionPhase(input.impact.formalBranch)
       formalRevisionSourcePhasesRef.current[input.impact.interactionId] = activeWorkbenchPhase
-      let revisionContext = createFormalRevisionSessionContext(input, checkpointThreadId)
       const sourceIdentity =
         activeSession?.sessionId === input.sourceSessionId &&
           activeSession.threadId === input.sourceConversationThreadId
@@ -2359,10 +2252,10 @@ export default function AiChatPanel({
       let revisionIdentity = await ensurePlanningSession(
         stageEntryKey,
         sessionPhase,
-        revisionContext,
+        undefined,
         sourceIdentity
       )
-      revisionContext = { ...revisionContext, planningThreadId: revisionIdentity.threadId }
+      const revisionContext = createFormalRevisionSessionContext(input, revisionIdentity.threadId)
       revisionIdentity = { ...revisionIdentity, revisionContext }
       const messageBaseId = Date.now() * 1000
       // TechnicalPlan 回退的下一条 AG-UI action 会真实携带原始请求；不要先把同一请求
@@ -2444,7 +2337,6 @@ export default function AiChatPanel({
       return revisionIdentity
     },
     [
-      application.planningThreadId,
       application.workspaceRoot,
       application.id,
       applicationLifecycle,
@@ -2456,7 +2348,6 @@ export default function AiChatPanel({
       ensurePlanningSession,
       getSessionMessages,
       persistSession,
-      planningThreadId,
       setSessionMessages,
       switchPhase
     ]
@@ -2469,13 +2360,7 @@ export default function AiChatPanel({
       identity: SessionIdentity
     ): Promise<void> => {
       // 传输断线不等于后端未入场；必须先只读确认，不能删除已接纳修订的计划会话。
-      let authoritativeLifecycle: ApplicationLifecycle | undefined
-      try {
-        authoritativeLifecycle = await getApplicationLifecycle(application)
-      } catch {
-        // 后端暂不可达时保留展示身份，等重连后按当前修订恢复。
-      }
-      if (retainFormalRevisionSessionAfterStart(input, authoritativeLifecycle, identity.threadId)) return
+      if (retainFormalRevisionSessionAfterStart(input, currentPlanningWorkflow, identity.threadId)) return
       const sourceSessionKey = sessionRuntimeKey(
         String(application.workspaceRoot || ''),
         editorMode,
@@ -2532,6 +2417,10 @@ export default function AiChatPanel({
       let revisionIdentity: SessionIdentity | undefined
       try {
         revisionIdentity = await prepareFormalRevisionSession(input)
+        // 新会话从本次请求开始接收消息，不回放上一轮尚未绑定的规划片段。
+        pendingPlanningChunksRef.current = []
+        planningSessionKeyRef.current = ''
+        planningNewRoundRef.current = true
         if (input.impact.formalBranch === 'workbench_plan_revision') {
           setPendingTechnicalRevisionEntry(revisionIdentity)
           switchPhase(activeWorkbenchPhase, 'auto')
@@ -2553,11 +2442,11 @@ export default function AiChatPanel({
   // 入场前的流式片段沿既有缓存保存；切换后由规划会话绑定逻辑回放到目标线程。
   useEffect(() => {
     if (!pendingTechnicalRevisionEntry || !technicalRevisionStageEntryReady(
-      pendingTechnicalRevisionEntry, planningState?.workflow, applicationLifecycle
+      pendingTechnicalRevisionEntry, planningState?.workflow
     )) return
     setPendingTechnicalRevisionEntry(undefined)
     switchPhase('planning', 'auto')
-  }, [pendingTechnicalRevisionEntry, planningState?.workflow, applicationLifecycle, switchPhase])
+  }, [pendingTechnicalRevisionEntry, planningState?.workflow, switchPhase])
 
   /** 技术专项修订复用同一会话准备、Runtime 执行及失败回滚，不另建聊天发送路径。 */
   const handleStartWorkbenchPlanRevision = useCallback(
@@ -2578,13 +2467,11 @@ export default function AiChatPanel({
     void retryFormalRevisionStart({
       session: activeSession,
       read: async () => {
-        const lifecycle = await getApplicationLifecycle(application)
         const snapshot = await readApplicationPlanningAuthoritativeSnapshot(
-          application, formalRevisionRetryThread(activeSession, lifecycle)
+          application, formalRevisionRetryThread(activeSession)
         )
-        return { snapshot, lifecycle: snapshot?.lifecycle || lifecycle }
+        return { snapshot }
       },
-      onLifecycle: (lifecycle) => onApplicationLifecycleChange(lifecycle),
       start: async (input) => {
         designRevisionStartInteractionRef.current = ''
         await handleStartDesignStageRevision(input)
@@ -2598,12 +2485,12 @@ export default function AiChatPanel({
 
   const {
     activeWorkflow: localActiveWorkflow,
+    runtimeWorkflow,
     conversationRunning,
     connectionState,
     lifecycleSyncError,
     sessionStatusReady,
     sessionStatusError,
-    workbenchRefreshConnection,
     error,
     handleAcceptPreview,
     handleExecuteRecoveryAction,
@@ -2694,26 +2581,27 @@ export default function AiChatPanel({
     updateSessionExecutionStatus
   })
 
-  // 重入后以 Backend execution 衔接运行展示；只读投影不冒充本地流连接。
-  const ownedExecution = ownedWorkbenchExecution(applicationLifecycle, activeSession)
+  // 重入使用当前 Thread 的公开投影；历史消息只补充正文，不重新锁住底部输入区。
+  const currentWorkbenchWorkflow = localWorkflowLoading
+    ? localActiveWorkflow
+    : resolveCurrentWorkbenchWorkflow(runtimeWorkflow, applicationLifecycle)
   const restoredRun = localWorkflowLoading
     ? { messages, workflow: undefined }
-    : restoreWorkbenchPresentation(messages, applicationLifecycle, activeSession)
-  const activeWorkflow = localWorkflowLoading
-    ? localActiveWorkflow
-    : restoredRun.workflow || localActiveWorkflow
+    : restoreWorkbenchPresentation(messages, applicationLifecycle, activeSession, currentWorkbenchWorkflow)
+  const activeWorkflow = currentWorkbenchWorkflow || restoredRun.workflow || localActiveWorkflow
   const displayedMessages = restoredRun.messages
-  const restoredRunRunning = !planEnded && workbenchExecutionRunning(ownedExecution)
+  const restoredRunRunning = !planEnded && workbenchWorkflowRunning(currentWorkbenchWorkflow)
   const loading = localWorkflowLoading || restoredRunRunning
   const [stopGenerationPending, setStopGenerationPending] = useState(false)
   const stopGenerationPendingRef = useRef(false)
-  const stopping = stopGenerationPending || localWorkflowStopping || (restoredRunRunning && ownedExecution?.status === 'stopping')
-  // 只跟进脱离本地流的运行中任务；任务结束即停止轮询，点击继续时再校验工作区资格。
+  const stopping = stopGenerationPending || localWorkflowStopping || (restoredRunRunning && currentWorkbenchWorkflow?.summary.status === 'stopping')
+  const planningStopPending = isApplicationPlanningPhase && !runningDevelopmentExecution &&
+    planningStopInProgress(planningState, stopGenerationPending)
+  // 冷重入轮询同一 Thread 的 checkpoint，后台到达确认或终态后立即更新原控制栏。
   useWorkbenchRunRefresh(
-    application,
-    sessionStatusReady && !localWorkflowLoading && restoredRunRunning ? ownedExecution?.runId : undefined,
-    onApplicationLifecycleChange,
-    workbenchRefreshConnection
+    sessionStatusReady && !localWorkflowLoading && restoredRunRunning ? currentWorkbenchWorkflow?.runId : undefined,
+    activeSession?.key,
+    refreshExecutionRecoveryLifecycle
   )
 
   // 同一归属决定结束按钮显示和调用路径；重开后仍运行的 Backend Run 也保留结束入口。
@@ -2725,6 +2613,13 @@ export default function AiChatPanel({
   )
   const currentGenerationLoading = stopGenerationPending || currentGenerationOwner !== undefined
 
+  /** 后端真实停止后等待原会话保存；继续入口仍由当前节点事实决定。 */
+  const stopPlanningAndPersist = async (): Promise<void> => {
+    const stoppedSession = activeSessionRef.current
+    await onStopPlanning()
+    await flushPlanningSession(stoppedSession)
+  }
+
   /** 点击后立即显示停止进度，等待所属执行收口，期间拒绝重复点击。 */
   const handleStopCurrentGeneration = (): void => {
     if (stopGenerationPendingRef.current) return
@@ -2734,11 +2629,11 @@ export default function AiChatPanel({
     void (async () => {
       try {
         if (currentGenerationOwner === 'planning') {
-          await onStopPlanning()
+          await stopPlanningAndPersist()
           // Backend 已排空 UI writer，清掉尚未入队的本地页面意图与预览加载态。
           setUiDesignActingPageIds([])
         }
-        else await handleEndPlan(ownedExecution?.runId || activeWorkflow?.runId)
+        else await handleEndPlan(currentWorkbenchWorkflow?.runId || activeWorkflow?.runId)
       } catch (reason) {
         if (!isAuthenticationFailure(reason)) message.error(formatError(reason, '停止生成失败'))
       } finally {
@@ -2775,11 +2670,14 @@ export default function AiChatPanel({
       // TechnicalPlan 已确认即切到开发输出会话；无本地历史也能承接扫描与 DAG。
       await activateRevisionDevelopmentSession(pending.targetIdentity)
       switchPhase('development')
+      // 正式修订沿原流程回到开发时，同样记录本次真实进入，不借用旧本地标记。
+      if (planningThreadId) void markApplicationEnteredDevelopment(application, planningThreadId)
+        .catch((reason) => message.error(formatError(reason, '保存进入开发状态失败')))
       onPlanningArtifactsRefresh()
 
       // 先在目标会话落前置产物更新卡，再写来源回执并自动消费 continuation；
       // 扫描或 DAG 失败时两边都保留可恢复的用户上下文。
-      const revisionRequest = String(applicationLifecycle?.activeFormalRevision?.request || '')
+      const revisionRequest = String((currentPlanningWorkflow?.state?.formal_revision as { request?: string } | undefined)?.request || currentPlanningWorkflow?.state?.request || '')
       await persistRevisionDevelopmentEntry(
         pending.sourceIdentity,
         pending.targetIdentity,
@@ -2808,7 +2706,9 @@ export default function AiChatPanel({
     })
   }, [
     activateRevisionDevelopmentSession,
+    application,
     applicationLifecycle,
+    planningThreadId,
     handleContinueRevisionBuild,
     pendingRevisionContinuation,
     persistRevisionDevelopmentEntry,
@@ -2817,27 +2717,20 @@ export default function AiChatPanel({
     switchPhase
   ])
   useEffect(() => {
-    // 重启后只补交当前 checkpoint 已签发且后端尚未消费的同一续接，不重跑规划节点。
-    if (loadingSessions || applicationLifecycle?.activeFormalRevision?.status !== 'continuation_ready') return
+    // 重启后读取规划 checkpoint 的下一步；目标开发 checkpoint 负责重复交接去重。
+    if (loadingSessions) return
     const handoff = revisionContinuationHandoffFromWorkflow(currentPlanningWorkflow)
-    if (!handoff || handoff.continuation.changeId !== applicationLifecycle.activeFormalRevision.changeId) return
-    const key = `${handoff.continuation.changeId}:${handoff.continuation.token}`
+    if (!handoff) return
+    const key = `${handoff.continuation.planningThreadId}:${handoff.continuation.changeId}`
     if (restoredRevisionContinuationRef.current === key) return
     restoredRevisionContinuationRef.current = key
     void handleRevisionContinuation(handoff).catch(() => { /* 原交接处理器保留错误和显式重试入口。 */ })
-  }, [applicationLifecycle, currentPlanningWorkflow, handleRevisionContinuation, loadingSessions])
+  }, [currentPlanningWorkflow, handleRevisionContinuation, loadingSessions])
   /** 重试前只读同步；已消费的交接转交统一执行恢复，不重复使用一次性凭据。 */
   const retryRevisionDevelopmentHandoff = async (): Promise<void> => {
     if (!revisionHandoffFailure) return
     try {
-      const lifecycle = await getApplicationLifecycle(application)
-      onApplicationLifecycleChange(lifecycle)
-      if (lifecycle.activeFormalRevision?.status !== 'continuation_ready') {
-        await refreshExecutionRecoveryLifecycle()
-        setRevisionHandoffFailure(undefined)
-        return
-      }
-      await handleRevisionContinuation({ ...revisionHandoffFailure.handoff, lifecycle })
+      await handleRevisionContinuation(revisionHandoffFailure.handoff)
     } catch (error) {
       setRevisionHandoffFailure((current) => current && ({ ...current,
         error: formatError(error, '暂时无法继续开发，请重试同步当前状态。') }))
@@ -2886,60 +2779,20 @@ export default function AiChatPanel({
   const getSessionMessagesRef = useRef(getSessionMessages)
   const setSessionMessagesRef = useRef(setSessionMessages)
   const activeSessionIdRef = useRef(activeSessionId)
-  const persistSessionRef = useRef(persistSession)
   const activeSessionRef = useRef(activeSession)
   const applicationLifecycleRef = useRef(applicationLifecycle)
   getSessionMessagesRef.current = getSessionMessages
   setSessionMessagesRef.current = setSessionMessages
   activeSessionIdRef.current = activeSessionId
-  persistSessionRef.current = persistSession
   activeSessionRef.current = activeSession
   applicationLifecycleRef.current = applicationLifecycle
-  // 规划消息落盘防抖：workflow 到达稳定点（requires_user_input/completed）时延迟落盘，
-  // 避免频繁写文件；切换工作区或重启后可从磁盘恢复历史对话。
-  const persistPlanningTimerRef = useRef<number | undefined>(undefined)
-  const persistPlanningSession = useCallback((sessionKey: string) => {
-    if (persistPlanningTimerRef.current !== undefined) {
-      window.clearTimeout(persistPlanningTimerRef.current)
-    }
-    persistPlanningTimerRef.current = window.setTimeout(() => {
-      persistPlanningTimerRef.current = undefined
-      const identity = activeSessionRef.current
-      if (!identity || identity.key !== sessionKey) return
-      const currentMessages = getSessionMessagesRef.current(sessionKey)
-      const msgs = compactPlanningMessageHistory(
-        currentMessages,
-        planningCurrentStateRef.current?.workflow
-      )
-      if (!msgs.length) return
-      if (msgs !== currentMessages) {
-        setSessionMessagesRef.current(sessionKey, msgs)
-      }
-      void persistSessionRef
-        .current({
-          editorMode: identity.editorMode,
-          messages: msgs,
-          sessionId: identity.sessionId,
-          threadId: identity.threadId,
-          revisionContext: bindRevisionSessionChangeId(
-            identity.revisionContext,
-            applicationLifecycleRef.current
-          ),
-          titleFrom: '产品 Agent'
-        })
-        .catch((error) => console.warn('持久化规划会话失败。', error))
-    }, 800)
-  }, [])
-
-  // 卸载时清掉未触发的落盘定时器，避免在已卸载组件上写状态。
-  useEffect(() => {
-    return () => {
-      if (persistPlanningTimerRef.current !== undefined) {
-        window.clearTimeout(persistPlanningTimerRef.current)
-        persistPlanningTimerRef.current = undefined
-      }
-    }
-  }, [])
+  const { persistPlanningSession, flushPlanningSession } = usePlanningSessionPersistence({
+    identity: activeSession,
+    workflow: currentPlanningWorkflow,
+    getMessages: getSessionMessages,
+    setMessages: setSessionMessages,
+    persist: persistSession
+  })
 
   // 把用户的规划操作（确认/放弃/填表/进入下一阶段）作为一条 user 消息留痕到对话区，
   // 让用户能看到自己每一步操作的痕迹，而非只看到产品 Agent 的回复。
@@ -3277,11 +3130,11 @@ export default function AiChatPanel({
   const businessPlanningSessionActive = planningAccess.stageActive
   const planningSessionPhase = isTechnicalPlanningPhase ? 'planning' : 'product'
   const existingPlanningSession = useMemo(
-    () => businessPlanningSessionActive && applicationLifecycle?.initialization.threadId
+    () => businessPlanningSessionActive && planningState?.threadId
       ? allSessions.find((session) => session.workbenchPhase === planningSessionPhase &&
-        planningSessionOwnsThread(session, applicationLifecycle.initialization.threadId))
+        planningSessionOwnsThread(session, planningState.threadId))
       : sessionToRestoreForPhase(allSessions, planningSessionPhase),
-    [allSessions, planningSessionPhase, businessPlanningSessionActive, applicationLifecycle?.initialization.threadId]
+    [allSessions, planningSessionPhase, businessPlanningSessionActive, planningState?.threadId]
   )
   const pendingDagDeclaredSessionId = pendingDagOwnerSessionId(applicationLifecycle) || ''
   const pendingDagDeclaredSession = useMemo(
@@ -3381,7 +3234,6 @@ export default function AiChatPanel({
     (!existingPlanningSession || existingPlanningSession.id !== activeSessionId)
   )
   const otherSessionExecutionLocked =
-    Boolean(developmentPlanningBlock) ||
     sessionExecutionLocked ||
     applicationMutationReadonly ||
     planningRunLockedByOtherSession ||
@@ -3430,8 +3282,9 @@ export default function AiChatPanel({
   const phaseExecutionLabel = applicationOwnership.owner?.workbenchPhase
     ? WORKBENCH_PHASE_AGENTS[applicationOwnership.owner.workbenchPhase].label
     : WORKBENCH_PHASE_AGENTS[activeWorkbenchPhase].label
-  // 输入只沿用现有任务控制，不因应用级规划错误或同步状态禁用。
-  const workflowInputLocked = workspaceBusy || pendingPlanActionable || Boolean(developmentPlanningBlock)
+  // 规划真实运行期间保留原开发输入限制；停止、待继续及文档状态不形成锁。
+  const workflowInputLocked = workspaceBusy || pendingPlanActionable ||
+    Boolean(developmentPlanningBlock && !currentSessionExecuting)
   const builtinPatch = useBuiltinPatchCard(application.workspaceRoot || '', !isApplicationPlanningPhase)
   const builtinPatchDisabled = workflowInputLocked || loading || currentGenerationLoading || endingPlan
   const builtinPatchContent = builtinPatch.card && (
@@ -3578,20 +3431,11 @@ export default function AiChatPanel({
   // 新建对话的空白草稿不归属于任何历史 Run；应用级 execution 不能重新锁住输入区。
   const detachedConversationDraft =
     !isApplicationPlanningPhase && !activeSession && activeDetailTarget.type === 'none'
-  // 同一 Run 的 Durable 失败或中断均证明旧执行已停止；可恢复中断也必须覆盖 lifecycle 的旧 running，展示恢复入口。
+  // 底部和正文共用当前 Runtime / checkpoint；旧来源 execution 不能把完成结果改回待确认。
   const displayedPlanExecutionMode =
     detachedConversationDraft || planEnded
       ? 'idle'
-      : (activeExecutionRecovery?.executionStatus === 'failed' ||
-        activeExecutionRecovery?.executionStatus === 'interrupted') &&
-        scopedExecution?.runId === activeExecutionRecovery.sourceRunId
-        ? 'failed'
-        : deriveDisplayedPlanExecutionMode(
-          scopedExecution,
-          stopping ? 'stopping' : activeWorkflow?.summary.status,
-          loading,
-          Boolean(applicationLifecycle)
-        )
+      : deriveDisplayedPlanExecutionMode(currentWorkbenchWorkflow, loading, stopping)
   const workspaceRoot = application.workspaceRoot || '未选择工作目录'
   const showPreviewActions = editorMode === 'frontend'
   const activePageTitle =
@@ -3700,7 +3544,6 @@ export default function AiChatPanel({
   )
   // 正式修订失败必须同时看到 lifecycle 失败态和 V2 Attempt 的 retryable 投影，才能提供安全重试。
   const templateReconcileRetryable = isTemplateReconcileRetryable(
-    applicationLifecycle,
     (latestWorkflowForDisplay?.summary?.templatePreparation ||
       latestWorkflowForDisplay?.state?.templatePreparation ||
       latestWorkflowForDisplay?.state?.templatePreparation) as
@@ -4130,18 +3973,15 @@ export default function AiChatPanel({
     ]
   )
   const conversationActive = conversationRunning || isConversationWorkflow(latestWorkflowForDisplay)
-  // 确认入口继续读取后端状态；失败入口必须另行校验当前会话与执行的精确归属。
+  // 确认卡和继续入口均读取当前规划现场，聊天历史不裁决恢复展示。
   const pendingRevisionStart = isApplicationPlanningPhase
-    ? pendingFormalRevisionStart(applicationLifecycle, activeSession) : undefined
+    ? pendingFormalRevisionStart(currentPlanningWorkflow, activeSession) : undefined
   const pendingRevisionStartError = pendingRevisionStart && planningState?.transportState !== 'running' &&
     planningState?.transportState !== 'reconciling'
     ? '正式修改尚未启动，请重试提交已确认的修改要求。' : undefined
   const sessionPlanningFailureState = planningFailureStateForSession({
     state: planningState,
     session: activeSession,
-    // Planning Runtime 独立更新会话消息，普通聊天 Hook 的缓存可能仍是上一轮 Run。
-    // 失败归属只读当前会话最新消息，不能让旧缓存遮住本轮已经落盘的恢复入口。
-    sessionWorkflow: resolveWorkflowForDisplay(undefined, displayedMessages),
     currentPhase: activeWorkbenchPhase,
     executionPhase: derivedWorkbenchPhase
   })
@@ -4264,9 +4104,6 @@ export default function AiChatPanel({
         : workbenchRecoveryIncident(activeExecutionRecovery, latestWorkflowForDisplay)
   const globalFallbackError =
     pendingRevisionStartError || recoveryProjectionError ||
-    (isApplicationPlanningPhase
-      ? uiDesignRecoveryError(sessionPlanningFailureState?.recovery)
-      : undefined) ||
     technicalPlanningError ||
     (!planningNeedsRecovery && !conversationNeedsRecovery ? previewFallbackError : undefined) ||
     (!templateRecoveryInline && !workbenchExecutionInProgress && !endedWorkbenchRecovery
@@ -4328,8 +4165,9 @@ export default function AiChatPanel({
     !authorizationRecoveryNotice && globalFallback.visible && (activeConnectionState.status !== 'healthy' ||
       !isApplicationPlanningPhase || Boolean(recoveryProjectionError) || Boolean(pendingRevisionStartError) || Boolean(sessionPlanningFailureState))
   const revisionHandoffErrorVisible = Boolean(revisionHandoffFailure &&
-    revisionContinuationRecoveryVisible(applicationLifecycle,
-      revisionHandoffFailure.handoff.continuation, activeSession?.threadId))
+    revisionContinuationRecoveryVisible(
+      revisionHandoffFailure.handoff.continuation, activeSession?.threadId,
+      activeSession?.revisionContext?.sourceConversationThreadId))
   // 所有能明确归属会话的失败恢复都留在原聊天区；共享连接和工作区读取故障才弹全局提示。
   const sessionRecoveryInline = recoveryNoticeIsInline({
     revisionHandoff: revisionHandoffErrorVisible,
@@ -4788,12 +4626,12 @@ export default function AiChatPanel({
     switchPhase(targetSession.workbenchPhase)
   }
 
-  /** 返回生命周期当前线程所属的需求或计划会话，不重新启动或交接后台任务。 */
+  /** 返回当前运行 Thread 的需求或计划会话，仅切换浏览位置，不发起后台任务。 */
   const handleReturnToCurrentPlanning = (): void => {
     if (!developmentPlanningBlock) return
     const current = allSessions.find((session) =>
       session.workbenchPhase === developmentPlanningBlock.phase &&
-      planningSessionOwnsThread(session, applicationLifecycle?.initialization.threadId))
+      planningSessionOwnsThread(session, planningState?.threadId))
     if (current) void handleOpenApplicationSession(current.id)
     else switchPhase(developmentPlanningBlock.phase)
   }
@@ -4949,7 +4787,7 @@ export default function AiChatPanel({
         // 避免后续阶段的纯 content 被误当作 UI 轮询 content 丢弃。
         lastUiDesignRunIdRef.current = undefined
         if (planningAnswers.__applicationPlanningAction === 'enter_planning' &&
-            !planningStageEntryTransferred(workflow, applicationLifecycle)) {
+            !planningStageEntryTransferred(workflow)) {
           const checkpointThreadId = String(planningThreadId || workflow.threadId || '').trim()
           if (!checkpointThreadId) {
             message.error('当前规划 checkpoint 标识缺失，请重新打开应用后重试。')
@@ -4959,7 +4797,7 @@ export default function AiChatPanel({
           // 本地设计会话仅用于可选的交接回执；缺失时仍进入计划阶段，
           // 资产读取与后端确认不以本机是否保留设计聊天历史为前提。
           const formalRevisionSourceSession = activeFormalRevision
-            ? formalRevisionPlanningSourceSession(allSessions, applicationLifecycle, application.id)
+            ? formalRevisionPlanningSourceSession(allSessions, currentPlanningWorkflow, application.id)
             : undefined
           const sourceIdentity = activeFormalRevision
             ? formalRevisionSourceSession
@@ -4968,7 +4806,7 @@ export default function AiChatPanel({
             : activeSession
           const revisionContext = bindRevisionSessionChangeId(
             sourceIdentity?.revisionContext,
-            applicationLifecycle
+            currentPlanningWorkflow
           )
           const planningInterrupt = [workflow.state]
             .map((value) => value?.application_planning_interrupt)
@@ -5264,7 +5102,7 @@ export default function AiChatPanel({
   const prepareDesignThread = async (): Promise<SessionIdentity> => {
     if (!currentPlanningWorkflow) throw new Error('当前规划状态尚未同步。')
     const source = allSessions.find((session) => session.threadId === planningThreadId)
-    const context = bindRevisionSessionChangeId(source?.revisionContext || activeSession?.revisionContext, applicationLifecycle)
+    const context = bindRevisionSessionChangeId(source?.revisionContext || activeSession?.revisionContext, currentPlanningWorkflow)
     let identity = await ensurePlanningSessionRef.current(
       `design-reentry:${currentPlanningWorkflow.threadId}:${currentPlanningWorkflow.runId}`, 'product', context
     )
@@ -5378,7 +5216,8 @@ export default function AiChatPanel({
 
   /** 用户点击"进入开发阶段"：放开 planning 锁并进入带快捷任务的空白对话。 */
   const handleEnterDevelopment = useCallback((): void => {
-    markApplicationEnteredDevelopment(application.id, iterationScopeId, iterationToken)
+    void markApplicationEnteredDevelopment(application, planningThreadId || currentPlanningWorkflow!.threadId)
+      .catch((reason) => message.error(formatError(reason, '保存进入开发状态失败')))
     setEnterDevConfirmed(true)
     clearActiveSession()
     setActiveDetailTarget({ type: 'none' })
@@ -5386,8 +5225,8 @@ export default function AiChatPanel({
     setGeneratingDetailTargetKey('')
     setRightPanel(undefined)
     setActiveView('chat')
-    switchPhase(null)
-  }, [application.id, iterationScopeId, switchPhase, clearActiveSession, setRightPanel])
+    switchPhase('development')
+  }, [application, planningThreadId, currentPlanningWorkflow, switchPhase, clearActiveSession, setRightPanel])
 
   /** 把底部结构化确认转换为当前 Workflow 已支持的确认答案。 */
   const handleConfirmPlanInteraction = (decision: 'reject' | 'once' | 'always'): void => {
@@ -5699,7 +5538,7 @@ export default function AiChatPanel({
                 title="保存当前改动为版本"
               />
 
-              <WorkbenchRecoveryNotice workspace={workspaceRoot} noticeId={globalErrorNoticeId}
+              {!planningStopPending && <WorkbenchRecoveryNotice workspace={workspaceRoot} noticeId={globalErrorNoticeId}
                 inline={sessionRecoveryInline}>
                 {revisionHandoffErrorVisible && revisionHandoffFailure ? (
                   <AgentErrorCard title="开发交接尚未完成" error={revisionHandoffFailure.error}
@@ -5726,7 +5565,7 @@ export default function AiChatPanel({
                       error={sessionPlanningFailureState.recoveryActionError || '正在等待后台退出，请稍候。'}
                       retryLabel="重试结束任务"
                       retrying={sessionPlanningFailureState.transportState === 'running'}
-                      onRetry={() => { void onStopPlanning().catch((reason) => {
+                      onRetry={() => { void stopPlanningAndPersist().catch((reason) => {
                         if (!isAuthenticationFailure(reason)) message.error(formatError(reason, '结束任务失败'))
                       }) }}
                     />
@@ -5771,16 +5610,18 @@ export default function AiChatPanel({
                         Boolean(planningStateReadError && planningState?.transportState === 'reconciling')}
                     />
                   ) : null}
-              </WorkbenchRecoveryNotice>
+              </WorkbenchRecoveryNotice>}
 
-              {planningHistoryOnly ? (
+              {planningStopPending ? <PlanningStopNotice /> : planningHistoryOnly ? (
                 <PlanningHistoryNotice access={planningAccess} onReturn={() => {
                   const destination = planningAccess.destination
                   if (!destination) return
                   const current = allSessions.find((session) =>
                     session.workbenchPhase === destination &&
-                    planningSessionOwnsThread(session, applicationLifecycle?.initialization.threadId))
-                  if (destination !== 'development' && current) {
+                    planningSessionOwnsThread(session, planningState?.threadId))
+                  if (destination === 'development' && runningDevelopmentExecution) {
+                    void handleOpenApplicationSession(runningDevelopmentExecution.identity.sessionId)
+                  } else if (destination !== 'development' && current) {
                     void handleOpenApplicationSession(current.id)
                   } else switchPhase(destination)
                 }} />
@@ -5841,7 +5682,7 @@ export default function AiChatPanel({
                       onConfirmInteraction={handleConfirmPlanInteraction}
                       ending={endingPlan}
                       onEnd={async () => {
-                        await handleEndPlan(scopedExecution?.runId)
+                        await handleEndPlan(currentWorkbenchWorkflow?.runId)
                       }}
                       onOpenPreview={() => void handleOpenFullscreenPreview()}
                     />
@@ -6066,7 +5907,7 @@ export default function AiChatPanel({
             }} />
           <div className={cx('workspace-content')}>
             <InternalApiDebugPanel key={internalDebugScope}
-              workspaceRoot={application.workspaceRoot} iterationId={iterationToken}
+              workspaceRoot={application.workspaceRoot}
               selectionRequest={debugSelectionRequest}
               contracts={developmentPlanningApiContracts} artifacts={applicationLifecycle?.developmentArtifacts}
               catalogLoading={planningCatalogStatus?.loading}

@@ -1,15 +1,15 @@
 import { useEffect, useRef } from 'react'
-import type { ApplicationLifecycle } from '../../../typings'
+import type { WorkflowRunPayload } from '../../../typings'
 import type { ChatSessionRevisionContext, ChatSessionSummary } from '../../../service/chatSessions'
 import type { WorkbenchPhase } from '../../../workbenchPhase'
 import type { AgentChatMessage } from '../types'
 import type { SessionIdentity } from './sessionRuntime'
 import type { PersistSessionInput } from './useChatSessions'
-import { activeFormalRevisionStageSession, formalRevisionHandoffRestorable } from './revisionSession'
+import { activeFormalRevisionStageSession, formalRevisionHandoffRestorable, planningFormalRevision } from './revisionSession'
 
 type HandoffRecoveryInput = {
   applicationId: string
-  lifecycle?: ApplicationLifecycle
+  workflow?: WorkflowRunPayload
   sessions: ChatSessionSummary[]
   phase: WorkbenchPhase
   loading: boolean
@@ -27,20 +27,19 @@ type HandoffRecoveryInput = {
 
 /** 只用当前批准修订和精确来源会话恢复展示归属，不发送请求或启动新的 Graph。 */
 export async function restoreFormalRevisionHandoff(input: HandoffRecoveryInput): Promise<SessionIdentity> {
-  const active = input.lifecycle?.activeFormalRevision
-  if (!active || !formalRevisionHandoffRestorable(input.lifecycle, input.phase)) {
+  const active = planningFormalRevision(input.workflow)
+  if (!active || !formalRevisionHandoffRestorable(input.workflow, input.phase)) {
     throw new Error('当前生命周期没有可恢复的正式修订阶段交接。')
   }
   const phase = input.phase as 'product' | 'planning'
   const source = input.sessions.find((session) => session.workflowId === input.applicationId &&
     session.stage === 'DEVELOPMENT' && session.threadId === active.sourceThreadId)
-  if (!source) throw new Error('找不到发起本次正式修订的原开发会话。')
-  const sourceIdentity = await input.loadSessionIdentity(source.id)
-  const existing = activeFormalRevisionStageSession(input.sessions, input.lifecycle, input.applicationId, phase)
+  const sourceIdentity = source ? await input.loadSessionIdentity(source.id) : undefined
+  const existing = activeFormalRevisionStageSession(input.sessions, input.workflow, input.applicationId, phase)
   const context: ChatSessionRevisionContext = {
     kind: 'formal_revision', sessionRole: 'design', formalBranch: active.formalBranch,
     impactInteractionId: active.impactInteractionId, changeId: active.changeId,
-    sourceSessionId: source.id, sourceConversationThreadId: active.sourceThreadId,
+    sourceSessionId: source?.id || '', sourceConversationThreadId: active.sourceThreadId,
     sourceRunId: active.sourceRunId, planningThreadId: active.planningThreadId
   }
   // 后端已证明批准和交接完成；展示会话缺失时只补当前修订的 StageSession。
@@ -55,8 +54,8 @@ export async function restoreFormalRevisionHandoff(input: HandoffRecoveryInput):
     editorMode: identity.editorMode, sessionId: identity.sessionId, threadId: identity.threadId,
     revisionContext: context, messages: input.getSessionMessages(identity.key)
   })
-  const sourceMessages = input.getSessionMessages(sourceIdentity.key)
-  if (!sourceMessages.some((item) => item.revisionHandoff?.impactInteractionId === active.impactInteractionId &&
+  const sourceMessages = sourceIdentity ? input.getSessionMessages(sourceIdentity.key) : []
+  if (sourceIdentity && !sourceMessages.some((item) => item.revisionHandoff?.impactInteractionId === active.impactInteractionId &&
     item.revisionHandoff.targetSessionId === identity.sessionId)) {
     const timestamp = Date.now() * 1000
     const messages: AgentChatMessage[] = [...sourceMessages, {
@@ -85,14 +84,14 @@ export function useFormalRevisionHandoffRecovery(input: HandoffRecoveryInput): v
   const latest = useRef(input)
   latest.current = input
   useEffect(() => {
-    const active = input.lifecycle?.activeFormalRevision
-    if (input.loading || !active || !formalRevisionHandoffRestorable(input.lifecycle, input.phase)) return
+    const active = planningFormalRevision(input.workflow)
+    if (input.loading || !active || !formalRevisionHandoffRestorable(input.workflow, input.phase)) return
     const key = `${input.applicationId}:${active.changeId}:${input.phase}`
     if (attempted.current.has(key)) return
     attempted.current.add(key)
     /** 工作区或当前修订切换后，旧异步恢复不能改写新界面的阶段选择。 */
     const isCurrent = (): boolean => latest.current.applicationId === input.applicationId &&
-      latest.current.lifecycle?.activeFormalRevision?.changeId === active.changeId &&
+      planningFormalRevision(latest.current.workflow)?.changeId === active.changeId &&
       latest.current.phase === input.phase
     void restoreFormalRevisionHandoff({
       ...input,
@@ -100,5 +99,5 @@ export function useFormalRevisionHandoffRecovery(input: HandoffRecoveryInput): v
         if (isCurrent()) latest.current.onRestored(identity, phase)
       }
     }).catch((error) => { if (isCurrent()) latest.current.onError(error) })
-  }, [input.applicationId, input.lifecycle, input.sessions, input.phase, input.loading])
+  }, [input.applicationId, input.workflow, input.sessions, input.phase, input.loading])
 }

@@ -33,9 +33,7 @@ class WorkbenchResultProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.workspace = self.directory.name
         state = create_application_lifecycle(application_id="app", application_name="结果恢复")
-        self.state = state.model_copy(update={"initialization": state.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-            "status": ApplicationLifecycleStatus.COMPLETED})})
+        self.state = state.model_copy(update={})
         write_application_lifecycle(self.workspace, self.state)
         self.record = DurableExecutionRecord(run_id="run", thread_id="thread", owner_session_id="owner",
             workspace=self.workspace, execution_kind="workbench", first_node="api_design_readiness_gate",

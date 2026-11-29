@@ -32,6 +32,7 @@ import type {
 } from '../typings'
 
 export type SendWorkflowMessageOptions = {
+  applicationPlanningRecovery?: { action: 'continue'; workspaceRoot: string; applicationId: string }
   workspaceRoot?: string
   sessionId?: string
   editorMode: EditorMode
@@ -53,7 +54,7 @@ export type SendWorkflowMessageOptions = {
   revisionRequest?: Record<string, unknown>
   revisionContinuation?: {
     changeId: string
-    token: string
+    planningThreadId: string
   }
   revisionInteraction?: WorkflowRevisionDraftInteraction
   workflowDebug?: WorkflowDebugOptions
@@ -123,6 +124,7 @@ export function buildWorkflowForwardedProps(
     application: options.application,
     clarificationAnswers: options.clarificationAnswers,
     applicationPlanningInteraction: options.applicationPlanningInteraction,
+    applicationPlanningRecovery: options.applicationPlanningRecovery,
     technicalPlanningConversation: options.technicalPlanningConversation,
     editedRequirementSpec: options.editedRequirementSpec,
     requirementSpecFeedback: options.requirementSpecFeedback,
@@ -1526,6 +1528,7 @@ export function readWorkflowPayload(value: unknown): WorkflowRunPayload | undefi
     events: compactWorkflowEvents(payload.events).map(readWorkflowEvent),
     confirmationArtifact: readConfirmationArtifact(payload.confirmationArtifact),
     codeChanges,
+    technicalPlanningOutput: payload.technicalPlanningOutput,
     state:
       payload.state && typeof payload.state === 'object'
         ? (payload.state as Record<string, unknown>)
@@ -1541,8 +1544,6 @@ export function readApplicationLifecycle(value: unknown): ApplicationLifecycle |
     typeof lifecycle.revision !== 'number' ||
     !lifecycle.application ||
     typeof lifecycle.application.id !== 'string' ||
-    !lifecycle.initialization ||
-    typeof lifecycle.initialization.stage !== 'string' ||
     !lifecycle.activeExecutions ||
     typeof lifecycle.activeExecutions !== 'object'
   ) {

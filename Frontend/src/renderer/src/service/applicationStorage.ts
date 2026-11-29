@@ -2,12 +2,13 @@ import type {
   ApplicationConfig,
   ApplicationIndex,
   ApplicationSchemaConfig,
-  ApplicationLifecycle,
+  WorkflowRunPayload,
   DevelopmentPlanningApiContract,
   DevelopmentPlanningEntityOption,
   DevelopmentPlanningPageTreeNode,
   DevelopmentPlanningPageOption
 } from '../typings';
+import { planningWorkflowStage } from './applicationPlanningWorkflowState'
 import {
   clearApplicationActiveSessionCache,
   clearWorkspaceChatSessionCache,
@@ -21,8 +22,8 @@ const LOCAL_FILE_API = '/api/local-applications';
 export const APPLICATIONS_CHANGED_EVENT = 'devagentstudio-applications-changed';
 
 // 判断创建规划是否已经完成；工作台内部运行状态不得影响该结果。
-export function isApplicationCreationComplete(lifecycle?: ApplicationLifecycle): boolean {
-  return lifecycle?.initialization.stage === 'ready_for_workbench';
+export function isApplicationCreationComplete(workflow?: WorkflowRunPayload): boolean {
+  return planningWorkflowStage(workflow) === 'ready_for_workbench';
 }
 
 /** 校验并过滤应用索引，拒绝任何夹带 application.json 配置字段的记录。 */
@@ -282,10 +283,21 @@ export async function saveWorkspaceApplicationConfig(
   }
   // SaaS 身份只由后端注册动作写入；设置、分支和旧规划快照都必须保留磁盘事实。
   const disk = await loadWorkspaceApplicationConfig(workspaceRoot)
+  // 分支中的 lifecycle 副本也只保存共享事实，不能把本次目录读取错误带回 application.json。
+  const branches = application.branches?.map((branch) => {
+    const artifacts = branch.lifecycle.developmentArtifacts
+    if (!artifacts) return branch
+    const { catalogError: _catalogError, ...persistedArtifacts } = artifacts
+    return {
+      ...branch,
+      lifecycle: { ...branch.lifecycle, developmentArtifacts: persistedArtifacts }
+    }
+  })
   const result = await workspaceApi.writeApplication({
     workspaceRoot,
     application: {
       ...application,
+      ...(branches ? { branches } : {}),
       managedDatabase: disk.managedDatabase,
       // 受管字段只由 AG-UI 操作提交；普通设置/规划保存以磁盘最新事实为准。
       appName: disk.appName,

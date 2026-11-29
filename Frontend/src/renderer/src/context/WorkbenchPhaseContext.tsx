@@ -1,10 +1,13 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
-import type { ApplicationLifecycle } from '../typings'
+import type { ApplicationLifecycle, WorkflowRunPayload } from '../typings'
+import { planningWorkflowStage } from '../service/applicationPlanningWorkflowState'
 import { WorkbenchPhaseContext, type WorkbenchPhaseContextValue } from './workbenchPhaseState'
 import { gateWorkbenchPhase } from '../developmentArtifacts'
 import {
   furthestWorkbenchPhase,
   getReachedWorkbenchPhase,
+  limitWorkbenchPhase,
+  planningNavigationLimit,
   recordReachedWorkbenchPhase
 } from '../workbenchPhaseNavigation'
 import {
@@ -25,32 +28,37 @@ import {
 export function WorkbenchPhaseProvider({
   applicationId,
   versionId,
+  planningThreadId = '',
   lifecycle,
+  planningWorkflow,
+  planningPending,
   locked = false,
   children
 }: {
   applicationId: string
   versionId: string
+  planningThreadId?: string
   lifecycle?: ApplicationLifecycle
+  planningWorkflow?: WorkflowRunPayload
+  planningPending?: boolean
   locked?: boolean
   children: ReactNode
 }): JSX.Element {
   const testEntryGate = lifecycle?.testEntryGate
-  const derivedPhase = gateWorkbenchPhase(deriveWorkbenchPhase(lifecycle), testEntryGate)
-  // 迭代作用域：版本自带的 lifecycle iterationId 每次发起迭代都是新的 randomUUID。
-  // 版本 id 是确定性的（`${applicationId}-v${major}-${minor}`），重建同名版本会复用，
-  // 所以"按版本隔离"必须再带上它，否则新迭代会继承同名旧版本的阶段覆盖。
-  const iterationToken = String(lifecycle?.initialization?.iterationId || '')
-  // 恢复用户在当前迭代里手动选择的阶段；未覆盖时始终跟随后端生命周期。
+  const planningLimit = planningNavigationLimit(planningWorkflow)
+  const derivedPhase = gateWorkbenchPhase(planningPending ? 'product' : deriveWorkbenchPhase(lifecycle, planningWorkflow), testEntryGate)
+  // 本机规划 Thread 仅隔离本机浏览偏好，不写入共享元数据，也不作为继续资格。
+  const iterationToken = planningThreadId
+  // 恢复本机当前轮的阶段选择；未覆盖时跟随 Runtime、checkpoint 或文档投影。
   const [overrides, setOverrides] = useState<Record<string, WorkbenchPhase | null>>(() => {
     const persistedPhase = getPersistedWorkbenchPhase(applicationId, versionId, iterationToken)
     return persistedPhase ? { [applicationId]: persistedPhase } : {}
   })
   const manualOverride = overrides[applicationId] ?? null
-  const phase = gateWorkbenchPhase(
+  const phase = limitWorkbenchPhase(gateWorkbenchPhase(
     resolveWorkbenchPhase(derivedPhase, manualOverride),
     testEntryGate
-  )
+  ), planningLimit)
   const [reachedByApplication, setReachedByApplication] = useState<Record<string, WorkbenchPhase>>(
     {}
   )
@@ -58,21 +66,21 @@ export function WorkbenchPhaseProvider({
   // 看 v1.0（推导出验收）之后切回刚发起的 v1.2，会带着验收/开发的到达事实，
   // 于是本不该可点的计划/开发页签被解锁，用户点进去还会把该值写进新版本的存储。
   const reachedScopeKey = `${applicationId}:${versionId}:${iterationToken}`
-  const reachedPhase = furthestWorkbenchPhase(
+  const reachedPhase = limitWorkbenchPhase(furthestWorkbenchPhase(
     reachedByApplication[reachedScopeKey] ??
       getReachedWorkbenchPhase(applicationId, versionId, iterationToken),
     derivedPhase,
     phase
-  )
+  ), planningLimit)
   /** 运行推进和当前会话目录均可补充到达记录，切换视图只会扩大而不会缩小范围。 */
   const recordReachedPhase = useCallback(
     (next: WorkbenchPhase): void => {
-      const reached = recordReachedWorkbenchPhase(applicationId, versionId, next, iterationToken)
+      const reached = recordReachedWorkbenchPhase(applicationId, versionId, next, iterationToken, planningLimit)
       setReachedByApplication((current) =>
         current[reachedScopeKey] === reached ? current : { ...current, [reachedScopeKey]: reached }
       )
     },
-    [applicationId, versionId, iterationToken, reachedScopeKey]
+    [applicationId, versionId, iterationToken, reachedScopeKey, planningLimit]
   )
   useEffect(() => {
     recordReachedPhase(reachedPhase)
@@ -117,7 +125,7 @@ export function WorkbenchPhaseProvider({
         // source 只进诊断记录，便于事后分辨"用户点的"还是"平台自动锁的"。
         setPersistedWorkbenchPhase(applicationId, versionId, next, {
           source,
-          stage: lifecycle?.initialization?.stage,
+          stage: planningWorkflowStage(planningWorkflow),
           iterationToken
         })
         setOverrides((current) => ({ ...current, [applicationId]: next ?? null }))

@@ -128,13 +128,9 @@ async def resolve_execution_recovery_projection(
 
 async def _record_has_current_owner(workspace: str, record: DurableExecutionRecord) -> bool:
     """只解释当前 owner，历史等待记录不能触发历史解码或覆盖已结束、已交接的线程。"""
-    lifecycle = load_application_lifecycle(workspace)
-    if lifecycle is None:
-        return True
     if record.execution_kind == "workbench":
-        return record.run_id in lifecycle.active_executions
-    if record.thread_id != lifecycle.initialization.thread_id:
-        return False
+        lifecycle = load_application_lifecycle(workspace)
+        return lifecycle is None or record.run_id in lifecycle.active_executions
     # 当前线程最新执行负责定位 Run，生命周期中的镜像字段不再否决 checkpoint。
     from app.persistence.execution_recovery import get_latest_execution_for_thread
     latest = await get_latest_execution_for_thread(workspace, thread_id=record.thread_id)

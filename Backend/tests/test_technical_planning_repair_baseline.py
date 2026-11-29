@@ -71,7 +71,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             "application_planning_recovery_boundary": application_planning_boundary_payload(
                 operation_id="technical-plan-baseline-test", operation=operation,
                 boundary=ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED,
-                request=harness.request, baseline=boundary_baseline,
+
             ),
         }
 
@@ -97,8 +97,8 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             workspace=str(harness.workspace), source=source, graph=graph, plan=plan,
         )
 
-    async def test_both_entries_preserve_existing_baseline_validation(self) -> None:
-        """无基线 repair 放行；已有计划、已有摘要与 revise 均保持严格一致性校验。"""
+    async def test_both_entries_use_available_facts_without_baseline_hash_gate(self) -> None:
+        """恢复只带可用的计划事实，缺失或变化的旧摘要不阻止继续。"""
 
         plan = deepcopy(self.harness.candidate)
         changed = {**plan, "app": {"name": "changed"}}
@@ -124,19 +124,12 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         call = self._recover_authority(state)
                         error = RecoveryExecutionError
-                    if allowed:
-                        result = await call
-                        if entry == "node":
-                            # 基线是"本轮计划"的业务视图：确认状态等派生字段不进对比基线。
-                            self.assertEqual(
-                                result["technical_plan_baseline"],
-                                drop_generated_fields(baseline or {}),
-                            )
-                            if isinstance(baseline, dict) and baseline:
-                                self.assertIsNot(result["technical_plan_baseline"], baseline)
-                    else:
-                        with self.assertRaisesRegex(error, "baseline"):
-                            await call
+                    result = await call
+                    if entry == "node":
+                        self.assertEqual(result["technical_plan_baseline"],
+                            drop_generated_fields(baseline) if isinstance(baseline, dict) else {})
+                        if isinstance(baseline, dict) and baseline:
+                            self.assertIsNot(result["technical_plan_baseline"], baseline)
 
     async def test_second_revision_uses_current_plan_as_review_baseline(self) -> None:
         """二次修订与上一版草稿比较，首次新增内容不得在本轮继续显示新增。"""
@@ -177,8 +170,8 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                 "technical_plan_repair_errors": ["候选契约错误"],
             }
             state["application_planning_recovery_boundary"] = _technical_input_boundary(
-                state, operation=ApplicationPlanningOperation.REPAIR,
-                gate_id="retry-gate", artifact_revision="retry-revision", request=harness.request,
+                operation=ApplicationPlanningOperation.REPAIR,
+                gate_id="retry-gate", artifact_revision="retry-revision",
             )
             if before_handoff:
                 # 审阅已经提交到新 Run，但 begin 尚未完成原生成 Run 的归属交接。
@@ -189,7 +182,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             await harness.graph.aupdate_state(snapshot.config, state, as_node="workflow_entry")
             # 模拟 begin 内部一次异常，随后由底部重试整理新一轮生成输入。
             with patch(
-                "app.graph.nodes.application_technical_planning._ensure_technical_lifecycle",
+                "app.graph.nodes.application_technical_planning._technical_workspace",
                 side_effect=ValueError("测试技术入口临时失败"),
             ):
                 failure_frames = [frame async for frame in build_workflow_ag_ui_stream(
@@ -249,10 +242,9 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
 
         await self._retry_failed_begin(has_candidate=True, before_handoff=True)
 
-    async def test_repair_cannot_claim_unrelated_generation_run(self) -> None:
-        """失败续修来源为空或不属于当前 lifecycle 时，两处入口都拒绝抢占 Run。"""
+    async def test_repair_uses_checkpoint_node_without_comparing_old_lifecycle_run(self) -> None:
+        """失败续修已有节点上下文时，旧 lifecycle 的 Run 不能阻断本次生成。"""
 
-        owner = self.harness.source_run_id
         self.harness.source_run_id = "unrelated-repair-run"
         for repair_source in ("", "another-generation-run"):
             for entry in ("node", "executor"):
@@ -260,13 +252,12 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                     state = self._state(ApplicationPlanningOperation.REPAIR, {}, None)
                     state["technical_plan_repair_source_run_id"] = repair_source
                     if entry == "node":
-                        with self.assertRaisesRegex(ValueError, "activeRunId"):
-                            await technical_planning_begin(state)
+                        result = await technical_planning_begin(state)
+                        self.assertEqual(result["phase"], "technical_planning_begin")
                     else:
-                        with self.assertRaises(RecoveryExecutionError) as raised:
-                            await self._recover_authority(state)
-                        self.assertEqual(raised.exception.code, "LIFECYCLE_DRIFT")
-                    self.assertEqual(load_application_lifecycle(self.harness.workspace).active_run_id, owner)
+                        await self._recover_authority(state)
+                    self.assertEqual(load_application_lifecycle(self.harness.workspace).active_run_id,
+                                     "technical-planning-run-a")
 
     async def test_initial_generation_error_review_retries_without_baseline(self) -> None:
         """初次生成耗尽内部预算后，原审阅门重新生成，不使用上次失败候选。"""
@@ -312,7 +303,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(recovered.values["application_planning_recovery_boundary"]["operation"], "repair")
             self.assertEqual(recovered.values["technical_plan"]["confirmation_status"], "pending_user_confirmation")
             self.assertEqual(recovered.values["technical_plan_repair_source_run_id"], "")
-            self.assertEqual(load_application_lifecycle(harness.workspace).active_run_id, "technical-plan-review-retry")
+            self.assertEqual(load_application_lifecycle(harness.workspace).active_run_id, "technical-planning-run-a")
             self.assertTrue(any(task.interrupts for task in recovered.tasks))
             self.assertEqual(recovered.tasks[0].interrupts[0].value["clarification"]["mode"], "technical_plan_confirmation")
     async def test_merge_failure_stops_before_document_confirmation(self) -> None:
@@ -557,7 +548,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                     "application_planning_recovery_boundary": application_planning_boundary_payload(
                         operation_id="direct-revision-test", operation=operation,
                         boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
-                        request=request, baseline=current,
+
                     ),
                 }
                 changeset = _changeset(current, request, [{
@@ -600,7 +591,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             "application_planning_recovery_boundary": application_planning_boundary_payload(
                 operation_id="new-iteration-changeset-test", operation=ApplicationPlanningOperation.INITIAL,
                 boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
-                request=request, baseline=baseline,
+
             ),
         }
         with (
@@ -738,7 +729,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             "application_planning_recovery_boundary": application_planning_boundary_payload(
                 operation_id="schema-revision-test", operation=ApplicationPlanningOperation.REVISE,
                 boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
-                request=request, baseline=baseline,
+
             ),
         }
         source = "/api_contracts/greeting_contract/schemas/MorningGreetingResponse/properties/morningGreetingText"
@@ -782,7 +773,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                 "application_planning_recovery_boundary": application_planning_boundary_payload(
                     operation_id="direct-match-test", operation=ApplicationPlanningOperation.REVISE,
                     boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
-                    request=request, baseline=base,
+
                 ),
             }
             with (
@@ -811,7 +802,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                     "application_planning_recovery_boundary": application_planning_boundary_payload(
                         operation_id="direct-match-test", operation=ApplicationPlanningOperation.REVISE,
                         boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
-                        request=request, baseline=base,
+
                     ),
                 }
                 with (
@@ -868,18 +859,12 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(drop_generated_fields(after.values["technical_plan"]), drop_generated_fields(before.values["technical_plan"]))
             self.assertEqual(draft_path.read_bytes(), draft_before)
             self.assertEqual(after.tasks[0].interrupts[0].value["clarification"]["mode"], "project_plan_dependency_validation_error")
-            self.assertEqual(load_application_lifecycle(harness.workspace).initialization.stage.value, "awaiting_technical_plan_confirmation")
+            self.assertNotIn('initialization', load_application_lifecycle(harness.workspace).model_dump(by_alias=True))
             self.assertNotIn('"type":"RUN_ERROR"', "".join(frames))
 
 
 class ColdStalePlanBoundaryTests(unittest.TestCase):
-    """冷进入清空旧规划时，boundary 不能继续携带旧基线摘要。
-
-    回归：新迭代从 checkpoint 残留的上一轮 `technical_plan` 取到基线摘要，随后
-    又因 `technical_plan_baseline_origin` 不是 resumed 把它清空，于是留下
-    "boundary 有摘要、state 无基线"的矛盾状态，续修时必然报
-    "baseline 与 boundary 不匹配"。
-    """
+    """首次生成与续跑均不保存输入基线 hash，当前规划内容不成为恢复资格。"""
 
     def _state(self, *, stale_plan: dict, origin: str) -> dict:
         """构造冷进入 begin 所需的最小状态（只覆盖基线判定用到的字段）。"""
@@ -888,8 +873,6 @@ class ColdStalePlanBoundaryTests(unittest.TestCase):
             operation_id="technical-plan-repair-test",
             operation=ApplicationPlanningOperation.REPAIR,
             boundary=ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED,
-            request="删除页面",
-            baseline=stale_plan,
         )
         return {
             "workspace": "/nonexistent-workspace",
@@ -908,13 +891,12 @@ class ColdStalePlanBoundaryTests(unittest.TestCase):
         payload = _boundary_payload_for_state(
             state,
             boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
-            drop_baseline=True,
         )
 
         self.assertNotIn("baselineSha256", payload)
 
-    def test_boundary_keeps_baseline_when_resumed(self) -> None:
-        """续跑场景仍必须保留基线摘要，基线一致性校验才能生效。"""
+    def test_boundary_does_not_hash_baseline_when_resumed(self) -> None:
+        """续跑只保留操作及节点信息，不计算或比较输入指纹。"""
 
         from app.graph.nodes.application_technical_planning import _boundary_payload_for_state
 
@@ -925,4 +907,5 @@ class ColdStalePlanBoundaryTests(unittest.TestCase):
             boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
         )
 
-        self.assertIn("baselineSha256", payload)
+        self.assertNotIn("baselineSha256", payload)
+        self.assertNotIn("requestSha256", payload)

@@ -18,7 +18,7 @@ from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
 from app.protocols.application_page_planning import _build_application_planning_recovery_projection
 from app.workspace.plan_documents import commit_technical_plan_document
 from app.services.application_lifecycle import (
-    load_application_lifecycle, persist_application_lifecycle_transition, write_application_lifecycle,
+    load_application_lifecycle, write_application_lifecycle,
 )
 from tests.test_technical_plan_content_changes import _changeset
 from tests.test_technical_planning_recovery_journey import TechnicalPlanningRecoveryJourneyHarness
@@ -188,12 +188,7 @@ class TechnicalPlanningStageRetryTests(unittest.IsolatedAsyncioTestCase):
         """真实 Graph 用当前要求和审阅门重跑原修订，不再比对最初的请求与影响确认门。"""
         harness = self.harness
         harness.request = "将分页默认值改为8，保留其他接口契约。"
-        lifecycle = persist_application_lifecycle_transition(
-            harness.workspace,
-            stage=ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            status=ApplicationLifecycleStatus.AWAITING_USER,
-            active_run_id=harness.source_run_id,
-        )
+        lifecycle = load_application_lifecycle(harness.workspace)
         active = ActiveFormalRevision(
             changeId="chg-current-technical-revision",
             formalBranch="design_stage_revision" if design else "workbench_plan_revision",
@@ -317,5 +312,5 @@ class TechnicalPlanningStageRetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(projected.recovery_action_plan)
             stopped = load_application_lifecycle(harness.workspace)
             self.assertIsNone(stopped.active_run_id)
-            self.assertEqual(stopped.initialization.status, ApplicationLifecycleStatus.CANCELLED)
+            self.assertNotIn('initialization', stopped.model_dump(by_alias=True))
             self.assertNotIn("endedPlanningExecution", stopped.model_dump(by_alias=True))

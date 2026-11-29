@@ -3,6 +3,8 @@ import './documentReviewRecovery.test'
 import './workspaceRecoveryAttachments.test'
 import './workbenchLifecycleRecovery.test'
 import './previewRuntimeConnection.test'
+import './planningStageNavigation.test'
+import './planningStopPersistence.test'
 import { test, beforeEach } from 'node:test'
 import { workspaceRecoveryAttachments } from '../src/renderer/src/service/workspaceRecoveryAttachments'
 
@@ -20,6 +22,8 @@ import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ConnectionStatusBanner from '../src/renderer/src/components/ConnectionStatusBanner'
 import RecoverySurface from '../src/renderer/src/components/AiChatPanel/recoverySurface'
+import { planningFailureStateForSession } from '../src/renderer/src/components/AiChatPanel/planningFailureScope'
+import type { ApplicationPlanningCurrentState } from '../src/renderer/src/service/activeApplicationPlanning'
 import RetryEntryNotice from '../src/renderer/src/components/RetryEntryNotice'
 import {
   globalFallbackState,
@@ -49,8 +53,56 @@ import './workflowConversationRuntime.test'
 import './workbenchRunPresentation.test'
 import './workbenchRunRefresh.test'
 import './templateRecovery.test'
+import './planningStopNotice.test'
+import './planningDevelopmentEntry.test'
 import './planningFailureScope.test'
 import './applicationLifecycleTimeout.test'
+
+test('技术规划续跑已换 Run、聊天未落盘时，当前节点仍显示继续生成；待确认时让位原确认卡', () => {
+  const workflow = {
+    runId: 'checkpoint-run', threadId: 'planning-thread',
+    summary: { phase: 'technical_planning_generate', status: 'stopped' },
+    state: { phase: 'technical_planning_generate', status: 'stopped' }
+  }
+  const state = {
+    application: { id: 'app' }, threadId: workflow.threadId, workflow, transportState: 'idle',
+    recovery: {
+      classification: 'ready_to_continue', sourceRunId: workflow.runId, threadId: workflow.threadId,
+      canContinue: true, message: '生成已停止，可以继续生成，也可以输入新的要求。',
+      recoveryActionPlan: {
+        status: 'recoverable', incidentId: 'planning:planning-thread', reasonCode: 'PLANNING_NODE_CONTINUE',
+        message: '生成已停止，可以继续生成，也可以输入新的要求。',
+        primaryAction: { actionId: 'continue-planning', kind: 'retry_business_node',
+          targetNode: 'technical_planning_generate', label: '继续生成', requiresConfirmation: false }
+      }
+    }
+  } as ApplicationPlanningCurrentState
+  const input = {
+    state, currentPhase: 'planning', executionPhase: 'planning',
+    session: { key: 'planning-session', sessionId: 'planning-session', threadId: workflow.threadId,
+      workflowId: 'app', workbenchPhase: 'planning' as const, editorMode: 'frontend' as const,
+      workspaceRoot: '/workspace' },
+    sessionWorkflow: { ...workflow, runId: 'history-before-continue' }
+  }
+  /** 用实际恢复组件验证当前节点的入口，不发送请求或依赖 lifecycle。 */
+  const render = (current: ApplicationPlanningCurrentState): string => renderToStaticMarkup(
+    createElement(RecoverySurface, {
+      isApplicationPlanningPhase: true,
+      planningState: planningFailureStateForSession({ ...input, state: current }),
+      recoveryRunning: false, onRetryPlanning: () => undefined, onExecuteRecoveryAction: () => undefined
+    })
+  )
+  assert.match(render(state), /继续生成/)
+  const awaitingReview = {
+    ...state,
+    workflow: { ...state.workflow!, summary: { ...state.workflow!.summary,
+      phase: 'technical_planning', status: 'requires_user_input' } },
+    recovery: { ...state.recovery!, classification: 'awaiting_user' as const,
+      canContinue: false, recoveryActionPlan: null }
+  }
+  assert.equal(planningFailureStateForSession({ ...input, state: awaitingReview }), awaitingReview)
+  assert.equal(render(awaitingReview), '')
+})
 
 test('二次修改断线及恢复候选始终复用 Workflow 重试，预览断线不抢入口', () => {
   const healthy = { conversationActive: true, workflowConnectionStatus: 'healthy',

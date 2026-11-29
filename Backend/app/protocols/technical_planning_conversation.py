@@ -7,12 +7,10 @@ from langchain_core.runnables import RunnableLambda
 from app.agents.model_operations import model_operation
 
 from app.agents.technical_planning_conversation import classify_technical_planning_conversation
-from app.domain.application_lifecycle import ApplicationLifecycleStage
 from app.domain.application_planning_interaction import PlanningConversationTarget
 from app.persistence.execution_recovery import get_execution
 from app.protocols.ag_ui_action_stream import AgUiActionResult, build_ag_ui_action_stream
 from app.protocols.application_planning_run_lock import application_planning_run_lock
-from app.services.application_lifecycle import load_application_lifecycle
 from app.services.execution_recovery_projection import recovery_failure_diagnostic
 from app.services.technical_planning_retry import (
     TechnicalPlanningMessageRevision, prepare_technical_planning_retry,
@@ -51,27 +49,17 @@ async def _current_context(graph, request: TechnicalPlanningConversationRequest)
 
     if request.conversationPhase != "planning":
         raise ValueError("需求阶段已完成，仅供查看历史会话。如需调整需求，请在当前计划阶段提出。")
-    lifecycle = load_application_lifecycle(request.workspaceRoot)
-    if (lifecycle is None or lifecycle.application.id != request.applicationId
-            or lifecycle.initialization.thread_id != request.planningThreadId):
-        raise ValueError("技术规划对话与当前应用或规划线程不匹配。")
-    if lifecycle.initialization.stage not in {
-        ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-        ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-        # 模板失败仍属于原计划会话，允许提问和发起新的规划修改。
-        ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-    }:
-        raise ValueError("当前不在技术规划阶段，请使用对应阶段的输入入口。")
     active_graph = await graph(workspace=request.workspaceRoot, project_id=request.applicationId) if callable(graph) else graph
     async with application_planning_run_lock(request.planningThreadId):
         snapshot = await active_graph.aget_state({"configurable": {"thread_id": request.planningThreadId}})
     values = dict(snapshot.values)
     if not values:
-        raise ValueError("技术规划状态不可用，请先同步或使用上方重试入口。")
+        from app.services.planning_recovery_facts import read_planning_document_facts
+        values = read_planning_document_facts(request.workspaceRoot).values
     if request.action != "revise_design" and values.get("planning_stage_handoff", {}).get("targetPhase") == "product":
         raise ValueError("当前会话已返回需求阶段，请完成上游确认后重新进入技术规划。")
     source = await get_execution(request.workspaceRoot, str(values.get("active_run_id") or ""))
-    return snapshot, values, lifecycle, source
+    return snapshot, values, source
 
 
 def build_technical_planning_conversation_stream(*, graph, payload: dict[str, Any], raw: dict, accept=None) -> AsyncIterator[str]:
@@ -80,7 +68,7 @@ def build_technical_planning_conversation_stream(*, graph, payload: dict[str, An
     async def classify() -> AgUiActionResult:
         """用权威规划事实回答问题，并返回仅绑定当前版本的修改意图。"""
         request = TechnicalPlanningConversationRequest.model_validate(raw)
-        snapshot, values, lifecycle, source = await _current_context(graph, request)
+        snapshot, values, source = await _current_context(graph, request)
         # 问答允许没有计划；分类不得把失败候选当成已有技术规划。
         prepared = prepare_technical_planning_retry(values)
         if request.action == "prepare_revision":
@@ -102,7 +90,7 @@ def build_technical_planning_conversation_stream(*, graph, payload: dict[str, An
             "pending_clarification": values.get("clarification"),
             "execution_status": source.status.value if source else None,
             "failure": recovery_failure_diagnostic(source) if source else None,
-            "lifecycle_error": lifecycle.error.model_dump(mode="json") if lifecycle.error else None,
+            "execution_error": values.get("error"),
         }
         def classify_context(current: dict):
             """分类模型也绑定当前阶段会话，不能复用共享模型实例的独立调用身份。"""
@@ -111,7 +99,7 @@ def build_technical_planning_conversation_stream(*, graph, payload: dict[str, An
 
         decision = await RunnableLambda(classify_context).ainvoke(context,
             config={"configurable": {"thread_id": str(payload.get("threadId") or request.planningThreadId)},
-                    "metadata": {"project_id": lifecycle.application.id}})
+                    "metadata": {"project_id": request.applicationId}})
         intent, message = decision.intent, decision.message
         if intent == "revise" and not prepared["technical_plan"] and request.conversationTarget is None:
             intent, message = "reply", "当前尚无技术规划，请使用上方重试入口重新生成；生成后可以在这里提出修改要求。"
@@ -128,11 +116,8 @@ def build_technical_planning_conversation_stream(*, graph, payload: dict[str, An
 
         try:
             request = TechnicalPlanningConversationRequest.model_validate(raw)
-            snapshot, values, _, _ = await _current_context(graph, request)
+            snapshot, values, _ = await _current_context(graph, request)
             checkpoint_id = snapshot.config["configurable"]["checkpoint_id"]
-            if (not request.sourceRunId or request.sourceRunId != values.get("active_run_id")
-                    or not request.checkpointId or request.checkpointId != checkpoint_id):
-                raise ValueError("技术规划状态已变化，请同步最新状态后重新提交修改要求。")
             # 显式 @ 按指定分支执行；未指定目标时保留原有权限语义路由，不跳过确认门。
             requirement = values.get("requirement_spec")
             upstream = request.action == "revise_design" or (

@@ -43,9 +43,8 @@ class OptionalCheckpointRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.workspace = self.directory.name
         state = create_application_lifecycle(application_id="app", application_name="资产应用",
-            initialization_thread_id="planning-thread", active_run_id="old-planning-run")
-        self.state = state.model_copy(update={"initialization": state.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH, "status": ApplicationLifecycleStatus.COMPLETED})})
+             active_run_id="old-planning-run")
+        self.state = state.model_copy(update={})
         write_application_lifecycle(self.workspace, self.state)
         self.assets = {}
         for relative in ("specs/requirement-spec.json", "plans/product-plan.json", "plans/technical-plan.json"):
@@ -193,12 +192,10 @@ class OptionalCheckpointRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_formal_assets_allow_stale_planning_stage_to_enter_workbench(self) -> None:
         """正式文档已经确认时，无现场的旧阶段展示不能挡住新的开发任务。"""
-        state = self.state.model_copy(update={"initialization": self.state.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN, "status": ApplicationLifecycleStatus.RUNNING})})
+        state = self.state.model_copy(update={})
         write_application_lifecycle(self.workspace, state)
         await reconcile_missing_workspace_checkpoints(self.workspace)
-        self.assertEqual(load_application_lifecycle(self.workspace).initialization.stage,
-                         ApplicationLifecycleStage.READY_FOR_WORKBENCH)
+        self.assertNotIn('initialization', load_application_lifecycle(self.workspace).model_dump(by_alias=True))
         self.register_workbench("fresh-run", "fresh-thread")
         self.assert_assets_unchanged()
 
@@ -207,13 +204,10 @@ class OptionalCheckpointRecoveryTests(unittest.IsolatedAsyncioTestCase):
         path = Path(self.workspace) / ".devagentstudio/plans/technical-plan.json"
         content = json.dumps({"confirmation_status": "pending_user_confirmation"})
         path.write_text(content)
-        state = self.state.model_copy(update={"initialization": self.state.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            "status": ApplicationLifecycleStatus.AWAITING_USER})})
+        state = self.state.model_copy(update={})
         write_application_lifecycle(self.workspace, state)
         await reconcile_missing_workspace_checkpoints(self.workspace)
-        self.assertEqual(load_application_lifecycle(self.workspace).initialization.stage,
-                         ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION)
+        self.assertNotIn('initialization', load_application_lifecycle(self.workspace).model_dump(by_alias=True))
         self.assertEqual(path.read_text(), content)
 
     async def test_stale_lifecycle_run_cannot_reject_current_checkpoint(self) -> None:

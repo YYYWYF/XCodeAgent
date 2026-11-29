@@ -37,7 +37,7 @@ test('确认断线不因旧恢复源或缺失 checkpoint 隐藏，同线程重�
   const connection = { status: 'unavailable' as const, requestGeneration: 3, lastError: 'Failed to fetch' }
   const state = { ...input.state, connection,
     recovery: { ...input.state.recovery!, sourceRunId: 'previous-run' } }
-  assert.equal(planningFailureStateForSession({ ...input, state }), undefined)
+  assert.equal(planningFailureStateForSession({ ...input, state }), state)
   assert.equal(planningConnectionForSession({ ...input, state }), connection)
   assert.equal(planningConnectionForSession({ ...input, state: { ...state, checkpointMissing: true } }), connection)
   assert.equal(planningConnectionForSession({ ...input, state: { ...state,
@@ -54,15 +54,15 @@ test('当前执行所属计划会话保留失败和重试状态', () => {
   assert.equal(planningFailureStateForSession(input), input.state)
 })
 
-test('独立 Planning 流已写入本轮失败消息时，旧聊天 Run 缓存不能遮住恢复入口', () => {
+test('冷打开仍保留旧聊天 Run 时，当前 checkpoint 恢复入口直接可见', () => {
   const input = fixture()
   const stale = { ...input.sessionWorkflow, runId: 'old-confirmed-run' }
   const messages = [{ id: 1, role: 'assistant', content: '', workflow: stale },
     { id: 2, role: 'assistant', content: '', workflow: input.sessionWorkflow }] as AgentChatMessage[]
-  assert.equal(planningFailureStateForSession({ ...input,
-    sessionWorkflow: resolveWorkflowForDisplay(stale, messages) }), undefined)
-  assert.equal(planningFailureStateForSession({ ...input,
-    sessionWorkflow: resolveWorkflowForDisplay(undefined, messages) }), input.state)
+  const staleHistory = { ...input, sessionWorkflow: resolveWorkflowForDisplay(stale, messages) }
+  const latestHistory = { ...input, sessionWorkflow: resolveWorkflowForDisplay(undefined, messages) }
+  assert.equal(planningFailureStateForSession(staleHistory), input.state)
+  assert.equal(planningFailureStateForSession(latestHistory), input.state)
 })
 
 test('设计与计划共享线程也不能串用失败，切回所属阶段仍可重试', () => {
@@ -77,23 +77,25 @@ test('设计与计划共享线程也不能串用失败，切回所属阶段仍�
     session: input.session }), undefined)
 })
 
-test('无本地历史仍展示后端恢复入口，其他执行历史保持隔离', () => {
+test('没有历史或历史停在旧 Thread 和 Run 时，仍使用当前规划现场', () => {
   const input = fixture()
   assert.equal(planningFailureStateForSession({ ...input, session: undefined }), input.state)
-  assert.equal(planningFailureStateForSession({ ...input, sessionWorkflow: undefined }), input.state)
-  assert.equal(planningFailureStateForSession({ ...input,
-    sessionWorkflow: { ...input.sessionWorkflow, runId: 'other-run' } }), undefined)
-  assert.equal(planningFailureStateForSession({ ...input,
-    sessionWorkflow: { ...input.sessionWorkflow, threadId: 'other-thread' } }), undefined)
+  const emptyHistory = { ...input, sessionWorkflow: undefined }
+  const oldRun = { ...input, sessionWorkflow: { ...input.sessionWorkflow, runId: 'other-run' } }
+  const oldThread = { ...input, sessionWorkflow: { ...input.sessionWorkflow, threadId: 'other-thread' } }
+  assert.equal(planningFailureStateForSession(emptyHistory), input.state)
+  assert.equal(planningFailureStateForSession(oldRun), input.state)
+  assert.equal(planningFailureStateForSession(oldThread), input.state)
   assert.equal(planningFailureStateForSession({ ...input,
     session: { ...input.session, workflowId: 'other-app' } }), undefined)
 })
 
-test('无存档以及恢复源 Run 与会话执行不一致时不显示旧错误', () => {
+test('读取不到现场时不展示恢复，恢复源 Run 与历史不一致不影响当前现场', () => {
   const input = fixture()
   assert.equal(planningFailureStateForSession({ ...input,
     state: { ...input.state, checkpointMissing: true } }), undefined)
-  assert.equal(planningFailureStateForSession({ ...input, state: {
+  const state = {
     ...input.state, recovery: { ...input.state.recovery!, sourceRunId: 'different-source' }
-  } }), undefined)
+  }
+  assert.equal(planningFailureStateForSession({ ...input, state }), state)
 })

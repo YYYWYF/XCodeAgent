@@ -112,16 +112,9 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
             "application_planning_recovery_boundary": application_planning_boundary_payload(
                 operation_id="document-operation", operation=ApplicationPlanningOperation.INITIAL,
                 boundary=ApplicationPlanningRecoveryBoundary.CANDIDATE_COMMITTED,
-                request="生成技术规划", candidate=candidate)}
-        lifecycle = SimpleNamespace(initialization=SimpleNamespace(
-            stage=ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-            status=ApplicationLifecycleStatus.RUNNING))
-        with patch("app.graph.nodes.application_technical_planning._ensure_technical_lifecycle",
-                   return_value=(str(self.root), lifecycle)), \
-             patch("app.graph.nodes.application_technical_planning.persist_application_lifecycle_transition"), \
-             patch("app.graph.nodes.application_technical_planning.application_lifecycle_payload", return_value={}):
-            result = technical_planning_commit(state)
-            technical_planning_commit(state)
+                candidate=candidate)}
+        result = technical_planning_commit(state)
+        technical_planning_commit(state)
         self.assertEqual(self.records(), [])
         self.post.assert_not_called()
         self.assertTrue(Path(result["technical_plan_json_path"]).is_file())

@@ -60,7 +60,7 @@ def restore_retry_source(workspace: str, source, before, new_run_id: str) -> Non
                 # 上游重新生成跨入规划 Graph 的未启动交接，也恢复原工作台入口。
                 updates.update(active_run_id=before.active_run_id,
                     active_executions={**current.active_executions, source.run_id: original},
-                    initialization=before.initialization, active_formal_revision=before.active_formal_revision,
+                    active_formal_revision=before.active_formal_revision,
                     resource_locks=lifecycle_service._resource_locks_without_run(current.resource_locks, new_run_id))
             elif child is None or original is None or child.thread_id != source.thread_id:
                 return

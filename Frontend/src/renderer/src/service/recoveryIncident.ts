@@ -107,9 +107,7 @@ function currentPlanningFailureMessage(
     state.recovery?.failureDiagnostic?.message,
     state.error,
     state.workflow?.summary?.status === 'failed' ? state.workflow.summary.message : undefined,
-    state.lifecycle.initialization.status === 'failed'
-      ? state.lifecycle.error?.message
-      : undefined
+    (state.workflow?.state?.template_bootstrap as { error?: string } | undefined)?.error
   ]
   return candidates.find((value) => {
     const normalized = value?.trim()

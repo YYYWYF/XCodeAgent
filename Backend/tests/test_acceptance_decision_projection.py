@@ -26,10 +26,7 @@ class AcceptanceDecisionProjectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as workspace:
             lifecycle = create_application_lifecycle(application_id="app", application_name="验收")
             lifecycle = lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }),
+
                 "extensions": {"unrelated": "preserved"},
             })
             write_application_lifecycle(workspace, lifecycle, expected_revision=0)

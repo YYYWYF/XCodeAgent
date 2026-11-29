@@ -162,19 +162,6 @@ def begin_workflow_lifecycle(
                 "id": pending.id,
                 "basedOnRevision": pending.based_on_revision,
             }
-    revision_continuation_replaces_run_id = (
-        str(resume_values.get("revision_continuation_replaces_run_id") or "").strip()
-        if workflow_inputs.get("workflow_action") == "continue_revision_build"
-        else ""
-    )
-    if revision_continuation_replaces_run_id:
-        _validate_revision_continuation_replacement(
-            lifecycle,
-            run_id=revision_continuation_replaces_run_id,
-            scope=scope_type,
-            target_id=target_id,
-            pending_consumption=workflow_inputs.get("revision_continuation_consume") is not None,
-        )
     submission_run_id = (
         str(submission.get("runId") or "")
         if isinstance(submission, dict)
@@ -192,13 +179,11 @@ def begin_workflow_lifecycle(
         run_id=run_id,
         phase=phase,
         replaces_run_id=(
-            revision_continuation_replaces_run_id
-            or explicit_resume_run_id
+            explicit_resume_run_id
             or submission_run_id
             or None
         ),
         resource_claims=resource_claims,
-        revision_continuation_consume=workflow_inputs.get("revision_continuation_consume"),
         initial_development_entry=(
             (phase == "api_design_readiness_gate" or use_executed_scope)
             and workflow_inputs.get("workflow_action") != "continue_revision_build"
@@ -211,35 +196,10 @@ def begin_workflow_lifecycle(
     )
     # application_revision 仍可能停在草稿确认门，只有节点确认全部正式产物后
     # 才能把 formal revision 切成 building，避免运行登记提前改变业务事实。
-    if phase != "application_revision":
+    if phase != "application_revision" and workflow_inputs.get("workflow_action") != "continue_revision_build":
         _sync_active_revision_status(workspace, "building")
         state = load_application_lifecycle(workspace) or state
     return application_lifecycle_payload(state)
-
-
-def _validate_revision_continuation_replacement(
-    lifecycle: ApplicationLifecycle,
-    *,
-    run_id: str,
-    scope: str,
-    target_id: str,
-    pending_consumption: bool = False,
-) -> None:
-    """校验存在来源 execution 时的 continuation 原子接管边界。"""
-
-    active_revision = lifecycle.active_formal_revision
-    execution = lifecycle.active_executions.get(run_id)
-    if (
-        active_revision is None
-        or active_revision.status != ("continuation_ready" if pending_consumption else "building")
-        or (not pending_consumption and active_revision.continuation_consumed_at is None)
-        or active_revision.continuation_source_run_id != run_id
-        or execution is None
-        or execution.phase != "application_revision"
-    ):
-        raise ApplicationLifecycleConflictError("revision continuation 的计划执行绑定无效。")
-    if execution.scope != scope or execution.target_id != target_id:
-        raise ApplicationLifecycleConflictError("revision continuation 的开发目标与计划执行不一致。")
 
 
 def _validate_resumable_execution(

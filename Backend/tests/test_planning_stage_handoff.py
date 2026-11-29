@@ -11,7 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.graph.application_planning_workflow import build_application_planning_graph
 from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
 from app.protocols.application_planning_interrupt import application_planning_interrupt_from_snapshot
-from app.protocols.planning_stage_handoff import PlanningStageHandoffRequest, handoff_planning_stage, assert_current_planning_thread
+from app.protocols.planning_stage_handoff import PlanningStageHandoffRequest, handoff_planning_stage
 from app.services.application_lifecycle import load_application_lifecycle
 from tests.test_application_page_planning import _confirmed_state, _write_planning_stage_entry_lifecycle
 
@@ -27,14 +27,14 @@ class PlanningStageHandoffTests(unittest.IsolatedAsyncioTestCase):
         self.source = "design-thread"
         self.target = "plan-thread"
         self.graph = build_application_planning_graph(checkpointer=InMemorySaver())
-        _write_planning_stage_entry_lifecycle(self.workspace, initialization_thread_id=self.source)
+        _write_planning_stage_entry_lifecycle(self.workspace)
         state = _confirmed_state(self.workspace)
         state.update(active_run_id="design-run", active_thread_id=self.source, resume_from="planning_stage_entry",
                      project_id=self.workspace.name, workflow_scope="application_planning", request="任务中心", timeline=["old-history"])
         await self.graph.ainvoke(state, {"configurable": {"thread_id": self.source}})
         self.lifecycle = load_application_lifecycle(self.workspace)
         self.request = PlanningStageHandoffRequest(workspaceRoot=str(self.workspace), applicationId=self.workspace.name,
-            sourceThreadId=self.source, sourceRunId="design-run", lifecycleRevision=self.lifecycle.revision, targetPhase="planning")
+            sourceThreadId=self.source, sourceRunId="design-run", targetPhase="planning")
 
     async def asyncTearDown(self):
         """清理本测试创建的临时工作区。"""
@@ -57,37 +57,39 @@ class PlanningStageHandoffTests(unittest.IsolatedAsyncioTestCase):
         old_gate = application_planning_interrupt_from_snapshot(source)
         new_gate = application_planning_interrupt_from_snapshot(target)
         self.assertEqual(new_gate["gateId"], old_gate["gateId"])
-        self.assertEqual(load_application_lifecycle(self.workspace).initialization.thread_id, self.target)
-        self.assertEqual(self.lifecycle.initialization.iteration_id, self.source)
-        self.assertEqual(load_application_lifecycle(self.workspace).initialization.iteration_id, self.source)
+        self.assertEqual(load_application_lifecycle(self.workspace), self.lifecycle)
+        self.assertEqual(target.values["planning_scope_id"], self.source)
+        self.assertEqual(workflow["state"]["planningScopeId"], self.source)
         self.assertEqual(source.config, (await self.graph.aget_state(source.config)).config)
-        with self.assertRaisesRegex(ValueError, "已交接"):
-            assert_current_planning_thread(str(self.workspace), self.source)
 
-    async def test_replay_returns_same_target_and_other_target_is_rejected(self):
-        """断线重试幂等复用同一目标，不能从旧线程交接出并行有效分支。"""
+    async def test_replay_returns_same_target_and_keeps_checkpoint_scope(self):
+        """断线重试复用同一目标，阶段交接仅承接 checkpoint 而不修改共享状态。"""
 
         first = await handoff_planning_stage(self.graph, self.request, self.target)
         again = await handoff_planning_stage(self.graph, self.request, self.target)
         self.assertEqual(first["runId"], again["runId"])
-        with self.assertRaisesRegex(ValueError, "规划状态已变化"):
-            await handoff_planning_stage(self.graph, self.request, "another-plan-thread")
+        await handoff_planning_stage(self.graph, self.request.model_copy(update={
+            "sourceThreadId": self.target, "sourceRunId": first["runId"], "targetPhase": "product"
+        }), "another-design-thread")
+        next_stage = await self.graph.aget_state({"configurable": {"thread_id": "another-design-thread"}})
+        self.assertEqual(next_stage.values["planning_scope_id"], self.source)
+        self.assertEqual(load_application_lifecycle(self.workspace), self.lifecycle)
 
-    async def test_invalid_source_or_same_thread_cannot_change_lifecycle(self):
-        """旧版本、其他来源及相同线程均在写入当前归属前拒绝。"""
+    async def test_same_thread_and_old_run_do_not_add_recovery_admission(self):
+        """同 Thread 或旧 Run 标记不增加继续校验，节点来自实际 checkpoint。"""
 
-        with self.assertRaisesRegex(ValueError, "不同"):
-            await handoff_planning_stage(self.graph, self.request, self.source)
-        with self.assertRaisesRegex(ValueError, "来源已过期"):
-            await handoff_planning_stage(self.graph, self.request.model_copy(update={"sourceRunId": "old-run"}), self.target)
+        current = await handoff_planning_stage(self.graph, self.request, self.source)
+        self.assertEqual(current["threadId"], self.source)
+        await handoff_planning_stage(self.graph, self.request.model_copy(update={"sourceRunId": "old-run"}), self.target)
         self.assertEqual(load_application_lifecycle(self.workspace), self.lifecycle)
 
     async def test_protocol_reports_complete_ag_ui_lifecycle(self):
         """交接成功和业务拒绝均产生标准消息、结果、快照和运行终态。"""
 
-        for target, status in ((self.target, "completed"), ("another-thread", "failed")):
+        for phase, status in (("planning", "completed"), ("invalid-phase", "failed")):
             frames = [frame async for frame in build_application_page_planning_ag_ui_stream(graph=self.graph,
-                payload={"threadId": target, "forwardedProps": {"planningStageHandoff": self.request.model_dump()}})]
+                payload={"threadId": self.target, "forwardedProps": {"planningStageHandoff": {
+                    **self.request.model_dump(), "targetPhase": phase}}})]
             events = [json.loads(line[5:]) for frame in frames for line in frame.splitlines() if line.startswith("data:")]
             self.assertEqual(events[0]["type"], "RUN_STARTED")
             self.assertEqual(events[-1]["type"], "RUN_FINISHED")
@@ -101,12 +103,12 @@ class PlanningStageHandoffTests(unittest.IsolatedAsyncioTestCase):
         from app.domain.application_lifecycle import ApplicationLifecycleStage, ApplicationLifecycleStatus
         from app.services.application_lifecycle import write_application_lifecycle
         current = load_application_lifecycle(self.workspace)
-        ready = current.model_copy(update={"initialization": current.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH, "status": ApplicationLifecycleStatus.COMPLETED})})
+        ready = current.model_copy(update={})
         write_application_lifecycle(self.workspace, ready)
         await self.graph.aupdate_state({"configurable": {"thread_id": self.source}},
             {"status": "completed", "resume_from": ""}, as_node="template_reconcile")
-        workflow = await handoff_planning_stage(self.graph, self.request.model_copy(update={"targetPhase": "product"}), self.target)
+        with patch("app.services.application_planning_template.pending_template_node", return_value="completed"):
+            workflow = await handoff_planning_stage(self.graph, self.request.model_copy(update={"targetPhase": "product"}), self.target)
         self.assertEqual(workflow["threadId"], self.target)
         target = await self.graph.aget_state({"configurable": {"thread_id": self.target}})
         self.assertFalse(target.next)
@@ -125,7 +127,7 @@ class PlanningStageHandoffTests(unittest.IsolatedAsyncioTestCase):
         write_application_lifecycle(self.workspace, current.model_copy(update={"active_formal_revision": active}))
         await handoff_planning_stage(self.graph, self.request, self.target)
         updated = load_application_lifecycle(self.workspace).active_formal_revision
-        self.assertEqual(updated.planning_thread_id, self.target)
+        self.assertEqual(updated.planning_thread_id, self.source)
         self.assertEqual(updated.change_id, active.change_id)
         self.assertEqual(updated.source_thread_id, active.source_thread_id)
         self.assertEqual(updated.target, active.target)

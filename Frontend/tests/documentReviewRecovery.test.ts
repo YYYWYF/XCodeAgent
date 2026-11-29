@@ -7,13 +7,13 @@ import { ApplicationPlanningRuntime } from '../src/renderer/src/service/applicat
 import { loadActiveApplicationPlannings, reduceApplicationPlanningCurrentState, type ApplicationPlanningCurrentState } from '../src/renderer/src/service/activeApplicationPlanning'
 import { initialConnectionState } from '../src/renderer/src/service/connectionState'
 
-test('首页摘要未完成但 Attach 校准已就绪时，不登记多余的规划 Runtime', async () => {
+test('首页只按 Thread 事实判断完成，不按 lifecycle 阶段登记规划 Runtime', async () => {
   const previousWindow = globalThis.window
   const previousFetch = globalThis.fetch
   const application = { id: 'attach-completed', workspaceRoot: '/attach-completed', name: '校准完成', lastOpenedAt: 1 }
-  const inputs: Array<{ action: string; includeRecovery?: boolean }> = []
+  const inputs: Array<{ action: string; includeRecovery?: boolean; threadId?: string }> = []
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: {
-    localStorage: { setItem: () => undefined },
+    localStorage: { setItem: () => undefined, getItem: () => null },
     devAgentStudio: { agentBaseUrl: 'http://attachment-completed.test',
       applications: { load: async () => ({ applications: [application] }) },
       workspace: { readApplication: async () => ({ application: { appName: application.name } }) } }
@@ -21,7 +21,26 @@ test('首页摘要未完成但 Attach 校准已就绪时，不登记多余的规
   /** 使用官方 AG-UI 客户端模拟摘要与正式校准之间发生的阶段变化。 */
   globalThis.fetch = async (_url, init) => {
     const request = JSON.parse(String(init?.body))
+    if (request.forwardedProps.applicationPlanningRecovery?.action === 'resolve_thread') {
+      inputs.push({ action: 'resolveThread' })
+      return new Response([
+        { type: 'RUN_STARTED', threadId: request.threadId, runId: request.runId },
+        { type: 'CUSTOM', name: 'planning-thread-resolved', value: { status: 'completed', threadId: 'current-checkpoint-thread' } },
+        { type: 'RUN_FINISHED', threadId: request.threadId, runId: request.runId }
+      ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
+    }
     const input = request.forwardedProps.applicationLifecycle
+    if (!input) {
+      inputs.push({ action: 'getFacts', threadId: request.threadId })
+      const workflow = { schemaVersion: 1, status: 'completed', runId: 'finished', threadId: request.threadId, events: [], summary: { status: 'completed', phase: 'completed' },
+        state: { workflow_scope: 'application_planning', phase: 'completed', status: 'completed',
+          applicationPlanningRecovery: { schemaVersion: 'application-planning-recovery.v1', classification: 'completed', threadId: request.threadId,
+            canContinue: false, userActionRequired: false, inputCommitted: true, reasonCode: 'PLANNING_DOCUMENTS', message: '规划已完成' } } }
+      return new Response([{ type: 'RUN_STARTED', threadId: request.threadId, runId: request.runId },
+        { type: 'CUSTOM', name: 'workflow-run', value: workflow },
+        { type: 'RUN_FINISHED', threadId: request.threadId, runId: request.runId }]
+        .map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
+    }
     inputs.push(input)
     const lifecycle = { application: { id: application.id }, revision: 1,
       initialization: { threadId: 'original-thread', stage: input.includeRecovery === false
@@ -36,8 +55,8 @@ test('首页摘要未完成但 Attach 校准已就绪时，不登记多余的规
   }
   try {
     assert.deepEqual(await loadActiveApplicationPlannings(), [])
-    assert.deepEqual(inputs.map((input) => input.action), ['get', 'workspace_attach'])
-    assert.equal(inputs[0].includeRecovery, false)
+    assert.deepEqual(inputs.map((input) => input.action), ['resolveThread', 'getFacts'])
+    assert.equal(inputs[1].threadId, 'current-checkpoint-thread')
   } finally {
     globalThis.fetch = previousFetch
     Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: previousWindow })

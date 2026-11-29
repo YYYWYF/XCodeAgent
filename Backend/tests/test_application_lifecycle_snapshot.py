@@ -47,18 +47,18 @@ class ApplicationLifecycleSnapshotTests(unittest.TestCase):
             loaded = load_application_lifecycle(directory)
             self.assertIsNotNone(loaded)
             self.assertEqual(loaded.active_executions, {})
-            self.assertIsNone(loaded.initialization.thread_id)
+            self.assertFalse(hasattr(loaded, "initialization"))
             self.assertIsNone(loaded.active_formal_revision.continuation_token_sha256)
             self.assertEqual(loaded.active_formal_revision.remaining_artifacts, [])
             write_application_lifecycle(directory, loaded)
             reloaded = load_application_lifecycle(directory).model_dump(mode="json", by_alias=True)
-            self.assertEqual(reloaded["displayHint"], payload["displayHint"])
+            self.assertNotIn("displayHint", reloaded)
             self.assertEqual(reloaded["application"], payload["application"])
             revision = reloaded["activeFormalRevision"]
             self.assertEqual(revision["pendingApplicationConfigChanges"], [])
             self.assertEqual(revision["pendingInitialAdministratorSubjects"], [])
             self.assertEqual(revision["target"]["displayHint"], "应用")
-            self.assertEqual(reloaded["initialization"]["displayHint"], "就绪")
+            self.assertNotIn("initialization", reloaded)
 
     def test_required_identity_and_invalid_json_still_fail(self) -> None:
         """宽松读取不凭空补造应用身份，也不吞掉文件损坏。"""

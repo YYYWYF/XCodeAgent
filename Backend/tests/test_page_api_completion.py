@@ -43,8 +43,6 @@ class PageApiCompletionTests(unittest.TestCase):
                 **plan, "confirmation_status": "confirmed",
             }), encoding="utf-8")
         lifecycle = create_application_lifecycle(application_id="test", application_name="测试")
-        lifecycle.initialization.stage = ApplicationLifecycleStage.READY_FOR_WORKBENCH
-        lifecycle.initialization.status = ApplicationLifecycleStatus.COMPLETED
         write_application_lifecycle(self.workspace, lifecycle)
 
     def start_page(self, run_id: str = "run") -> None:

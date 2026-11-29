@@ -102,9 +102,6 @@ def blocking_task(workspace: str, thread_id: str = "") -> dict[str, Any] | None:
         return {**owner, "message": "当前应用有预览维护任务，请完成或停止后再操作。"}
     lifecycle = load_application_lifecycle(workspace)
     if lifecycle:
-        initialization = getattr(lifecycle, "initialization", None)
-        if initialization and str(initialization.status) in {"running", "stopping", "awaiting_user"}:
-            return {"threadId": initialization.thread_id, "message": "当前应用的规划或模板任务尚未结束，请完成或明确停止后再操作。"}
         for execution in lifecycle.active_executions.values():
             # 等待单元测试等用户确认时没有代码执行，允许另开预览修复会话。
             # 原工作流确认状态保持不变；实际运行、规划初始化和预览维护仍互斥。

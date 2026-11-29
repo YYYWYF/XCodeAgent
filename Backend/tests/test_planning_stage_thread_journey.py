@@ -112,8 +112,7 @@ class PlanningStageThreadJourneyTests(unittest.IsolatedAsyncioTestCase):
         from app.domain.application_lifecycle import ApplicationLifecycleStage, ApplicationLifecycleStatus
         from app.services.application_lifecycle import write_application_lifecycle
         current = load_application_lifecycle(self.h.workspace)
-        write_application_lifecycle(self.h.workspace, current.model_copy(update={"initialization": current.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY, "status": ApplicationLifecycleStatus.AWAITING_USER})}))
+        write_application_lifecycle(self.h.workspace, current.model_copy(update={}))
         await self.h.graph.ainvoke({"resume_from": "planning_stage_entry"}, self.config)
         await self._handoff("planning", "new-plan-thread")
         def generate(*args, **kwargs):
@@ -138,7 +137,7 @@ class PlanningStageThreadJourneyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.values["technical_plan"]["confirmation_status"], "confirmed")
         self.assertFalse((self.h.workspace / ".devagentstudio/drafts/plans/technical-plan.json").exists())
         self.assertTrue((self.h.workspace / ".devagentstudio/plans/technical-plan.json").is_file())
-        self.assertEqual(load_application_lifecycle(self.h.workspace).initialization.thread_id, "new-plan-thread")
+        self.assertNotIn('initialization', load_application_lifecycle(self.h.workspace).model_dump(by_alias=True))
 
     async def test_completed_product_history_cannot_start_conversation(self):
         """进入开发及后续阶段后历史需求入口拒绝对话，开发仍由正式修订入口提出修改。"""
@@ -146,8 +145,7 @@ class PlanningStageThreadJourneyTests(unittest.IsolatedAsyncioTestCase):
         from app.domain.application_lifecycle import ApplicationLifecycleStage, ApplicationLifecycleStatus
         from app.services.application_lifecycle import write_application_lifecycle
         current = load_application_lifecycle(self.h.workspace)
-        ready = current.model_copy(update={"initialization": current.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH, "status": ApplicationLifecycleStatus.COMPLETED})})
+        ready = current.model_copy(update={})
         write_application_lifecycle(self.h.workspace, ready)
         before = await self.h.graph.aget_state(self.config)
 
@@ -176,8 +174,7 @@ class PlanningStageThreadJourneyTests(unittest.IsolatedAsyncioTestCase):
         plan["confirmation_status"] = "confirmed"
         commit_technical_plan_document({"workspace": str(self.h.workspace)}, plan)
         current = load_application_lifecycle(self.h.workspace)
-        write_application_lifecycle(self.h.workspace, current.model_copy(update={"initialization": current.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH, "status": ApplicationLifecycleStatus.COMPLETED})}))
+        write_application_lifecycle(self.h.workspace, current.model_copy(update={}))
         await self.h.graph.aupdate_state(self.config, {"technical_plan": plan, "status": "completed", "resume_from": ""}, as_node="template_reconcile")
         request = "修改页面说明" if branch == "design_stage_revision" else "修改技术架构说明"
         target = RevisionTarget(type="application")

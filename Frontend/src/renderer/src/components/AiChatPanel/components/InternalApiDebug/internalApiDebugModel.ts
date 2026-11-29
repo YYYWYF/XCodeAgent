@@ -47,7 +47,7 @@ export function internalDebugDraft(definition: InternalDebugDefinition): Draft<D
 /** 草稿跟随当前迭代和接口定义，服务重启或换端口时继续可用。 */
 export function internalDebugStorageKey(target: InternalDebugTarget, definition: InternalDebugDefinition): string {
   return 'internal-api-debug.v1:' + JSON.stringify([
-    target.workspaceRoot, target.iterationId, target.apiContractId, target.endpointId, definition.method, definition.path
+    target.workspaceRoot, target.apiContractId, target.endpointId, definition.method, definition.path
   ])
 }
 

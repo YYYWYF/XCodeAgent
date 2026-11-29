@@ -109,7 +109,10 @@ def regeneration_for_retry(workspace: str, node: str, graph=None, *, state: dict
         if key not in required:
             continue
         path = root / paths[key]
-        if node in _REQUIREMENT_STAGES and (root / "drafts" / paths[key]).is_file():
+        # 与节点实际输入保持相同来源；新修订不读取上一轮未确认草稿。
+        if (node in _REQUIREMENT_STAGES
+                and key not in ((state or {}).get("formal_revision_pending_artifacts") or [])
+                and (root / "drafts" / paths[key]).is_file()):
             path = root / "drafts" / paths[key]
         detail = ""
         try:

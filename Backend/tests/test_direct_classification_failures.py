@@ -11,7 +11,6 @@ import openai
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agents.direct_modification import classify_direct_modification_intent
-from app.domain.application_lifecycle import ApplicationInitialization
 from app.graph.direct_modification_workflow import build_direct_modification_graph
 from app.persistence.execution_recovery import get_execution
 from app.protocols.direct_modification import build_conversation_ag_ui_stream
@@ -104,9 +103,7 @@ class DirectClassificationStreamFailureTests(unittest.IsolatedAsyncioTestCase):
         for error in model_errors():
             with self.subTest(error=repr(error)), tempfile.TemporaryDirectory() as workspace:
                 lifecycle = create_application_lifecycle(application_id="app", application_name="分类故障验证")
-                lifecycle = lifecycle.model_copy(update={"initialization": ApplicationInitialization(
-                    stage="ready_for_workbench", status="completed", threadId="planning",
-                )})
+                lifecycle = lifecycle.model_copy(update={})
                 write_application_lifecycle(workspace, lifecycle, expected_revision=0)
                 async def scan(_state):
                     """只替换无关扫描，保留真实分类节点和执行器。"""

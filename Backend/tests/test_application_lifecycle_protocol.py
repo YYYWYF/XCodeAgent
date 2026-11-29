@@ -23,7 +23,6 @@ from app.services.application_lifecycle import (
     application_lifecycle_path,
     create_application_lifecycle,
     start_workbench_execution,
-    transition_application_lifecycle,
     update_workbench_execution,
     write_application_lifecycle,
 )
@@ -252,10 +251,7 @@ class ApplicationLifecycleProtocolTests(unittest.TestCase):
                 application_name="收口测试",
             )
             lifecycle = lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                })
+
             })
             write_application_lifecycle(directory, lifecycle)
             start_workbench_execution(
@@ -310,10 +306,7 @@ class ApplicationLifecycleProtocolTests(unittest.TestCase):
                 application_id="app-delete-session", application_name="会话删除测试"
             )
             lifecycle = lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                })
+
             })
             write_application_lifecycle(directory, lifecycle)
             start_workbench_execution(
@@ -399,7 +392,7 @@ class ApplicationLifecycleProtocolTests(unittest.TestCase):
         self.assertIn("RUN_STARTED", frames)
         self.assertIn("STATE_SNAPSHOT", frames)
         self.assertIn("RUN_FINISHED", frames)
-        self.assertEqual(saved["initialization"]["threadId"], "lifecycle-thread")
+        self.assertNotIn('initialization', saved)
 
     def test_create_action_rejects_another_application_without_writing(self) -> None:
         """创建动作命中其他应用时应失败，并保持原生命周期文件不变。"""

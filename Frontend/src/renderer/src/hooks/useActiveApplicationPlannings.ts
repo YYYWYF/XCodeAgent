@@ -9,6 +9,7 @@ import {
 } from '../service/activeApplicationPlanning'
 import { APPLICATIONS_CHANGED_EVENT, loadStoredApplications } from '../service/applicationStorage'
 import { getApplicationLifecycle } from '../service/applicationLifecycle'
+import { resolveApplicationPlanningThread } from '../service/planningThreadLocator'
 import type { ApplicationConfig, ApplicationLifecycle } from '../typings'
 import { initialConnectionState } from '../service/connectionState'
 import { useApplicationTemplateGeneration } from './useApplicationTemplateGeneration'
@@ -39,7 +40,8 @@ type ActiveApplicationPlanningsController = {
     threadId: string,
     lifecycle: ApplicationLifecycle,
     visible?: boolean,
-    restoreArtifactsFromDisk?: boolean
+    restoreArtifactsFromDisk?: boolean,
+    awaitingInitialRequest?: boolean
   ) => ApplicationPlanningCurrentState
   visiblePlanningId?: string
 }
@@ -124,13 +126,15 @@ export function useActiveApplicationPlannings({
       threadId: string,
       lifecycle: ApplicationLifecycle,
       visible = true,
-      restoreArtifactsFromDisk = false
+      restoreArtifactsFromDisk = false,
+      awaitingInitialRequest = false
     ): ApplicationPlanningCurrentState => {
       refreshIdRef.current += 1
       const planning: ApplicationPlanningCurrentState = {
         application,
         lifecycle,
-        restoreArtifactsFromDisk,
+        restoreArtifactsFromDisk: restoreArtifactsFromDisk || awaitingInitialRequest,
+        awaitingInitialRequest,
         threadId,
         connection: initialConnectionState(true),
         transportState: 'idle'
@@ -251,7 +255,7 @@ export function useActiveApplicationPlannings({
         return false
       }
       const lifecycle = await getApplicationLifecycle(application)
-      const threadId = lifecycle.initialization.threadId || application.planningThreadId
+      const threadId = await resolveApplicationPlanningThread(application)
       if (!threadId) {
         message.error('无法重试模板生成：该应用缺少初始化线程标识。')
         return false

@@ -13,7 +13,6 @@ from app.domain.application_lifecycle import (
 from app.services.application_lifecycle import (
     create_application_lifecycle,
     load_application_lifecycle,
-    transition_application_lifecycle,
     write_application_lifecycle,
 )
 from app.services.workspace_bootstrap.coordinator import TemplateMutationCoordinator
@@ -36,12 +35,6 @@ def _generating_workspace(workspace: Path) -> None:
         ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
         ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
     ]
-    for stage in route:
-        state = transition_application_lifecycle(
-            state,
-            stage=stage,
-            status=ApplicationLifecycleStatus.RUNNING,
-        )
     write_application_lifecycle(workspace, state)
 
 
@@ -89,8 +82,8 @@ class TemplateMutationCoordinatorTests(unittest.TestCase):
             self.assertTrue(finished.wait(0.5))
             thread.join(timeout=0.5)
 
-    def test_attach_cleans_orphaned_generating_workspace_and_marks_failed(self) -> None:
-        """无 active Task 的 GENERATING 工作区必须清理精确受管范围后转为失败。"""
+    def test_attach_preserves_files_without_local_template_task(self) -> None:
+        """没有本机模板任务时，不从共享 lifecycle 猜测进度或清理工程文件。"""
 
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
@@ -104,11 +97,11 @@ class TemplateMutationCoordinatorTests(unittest.TestCase):
             result = TemplateMutationCoordinator().attach_workspace(workspace)
             lifecycle = load_application_lifecycle(workspace)
 
-            self.assertEqual(result.action, "recovered")
+            self.assertEqual(result.action, "none")
             assert lifecycle is not None
-            self.assertEqual(lifecycle.initialization.stage, ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED)
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
             for relative in ("frontend", "backend", ".git", TEMPLATE_STATE_RELATIVE_PATH, BOOTSTRAP_STAGING_RELATIVE_PATH):
-                self.assertFalse((workspace / relative).exists(), relative)
+                self.assertTrue((workspace / relative).exists(), relative)
 
     def test_attach_returns_active_without_touching_backend_owned_bootstrap(self) -> None:
         """当前 Backend 持有 Bootstrap 时 Attach 只能返回 active，不能修改生命周期或文件。"""
@@ -127,10 +120,7 @@ class TemplateMutationCoordinatorTests(unittest.TestCase):
             self.assertEqual(result.action, "active")
             self.assertFalse(result.cleaned)
             assert lifecycle is not None
-            self.assertEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-            )
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
 
     def test_attach_returns_none_for_terminal_workspace(self) -> None:
         """READY 或 FAILED Workspace 的重复 Attach 必须幂等且不改变生命周期。"""
@@ -138,11 +128,7 @@ class TemplateMutationCoordinatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             _generating_workspace(workspace)
-            failed = transition_application_lifecycle(
-                load_application_lifecycle(workspace),
-                stage=ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-                status=ApplicationLifecycleStatus.FAILED,
-            )
+            failed = load_application_lifecycle(workspace).model_copy(update={"revision": load_application_lifecycle(workspace).revision + 1})
             write_application_lifecycle(workspace, failed)
 
             result = TemplateMutationCoordinator().attach_workspace(workspace)
@@ -151,51 +137,9 @@ class TemplateMutationCoordinatorTests(unittest.TestCase):
             self.assertEqual(result.action, "none")
             self.assertFalse(result.cleaned)
             assert lifecycle is not None
-            self.assertEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-            )
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
 
-    def test_attach_cleanup_failure_keeps_generating_for_later_retry(self) -> None:
-        """受管清理失败时 Attach 不得伪造失败完成，应保留 GENERATING。"""
 
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory)
-            _generating_workspace(workspace)
-            (workspace / "frontend").mkdir()
-            # 受管清理已收敛到 materializer.clear_bootstrap_managed_artifacts，
-            # 故障注入点随之移到该实现的删除原语上。
-            with patch(
-                "app.services.workspace_bootstrap.materializer.shutil.rmtree",
-                side_effect=OSError("busy"),
-            ):
-                result = TemplateMutationCoordinator().attach_workspace(workspace)
-
-            lifecycle = load_application_lifecycle(workspace)
-            self.assertEqual(result.action, "cleanup_failed")
-            assert lifecycle is not None
-            self.assertEqual(lifecycle.initialization.stage, ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES)
-
-    def test_attach_lifecycle_cas_failure_is_retried_idempotently(self) -> None:
-        """最终 lifecycle 写入冲突时下次 Attach 仍应从已清理范围安全完成收尾。"""
-
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory)
-            _generating_workspace(workspace)
-            (workspace / "frontend").mkdir()
-            coordinator = TemplateMutationCoordinator()
-            with patch(
-                "app.services.workspace_bootstrap.coordinator.persist_application_lifecycle_transition",
-                side_effect=RuntimeError("cas failed"),
-            ):
-                failed = coordinator.attach_workspace(workspace)
-
-            recovered = coordinator.attach_workspace(workspace)
-            lifecycle = load_application_lifecycle(workspace)
-            self.assertEqual(failed.action, "cleanup_failed")
-            self.assertEqual(recovered.action, "recovered")
-            assert lifecycle is not None
-            self.assertEqual(lifecycle.initialization.stage, ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED)
 
 
 def _wait_for_cancel(coordinator: TemplateMutationCoordinator, workspace: str, attempts: int = 20) -> bool:

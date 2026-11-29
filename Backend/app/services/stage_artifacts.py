@@ -85,7 +85,8 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         # 技术规划阶段消费当前草稿；模板及开发阶段继续只读正式计划。
         if key == "technical_plan" and node in _TECHNICAL_STAGES - {"template_reconcile"}:
             path = current_technical_plan_json_path(state)
-        if node in _REQUIREMENT_STAGES and key in required:
+        if (node in _REQUIREMENT_STAGES and key in required
+                and key not in (state.get("formal_revision_pending_artifacts") or [])):
             draft = root / "drafts" / relative
             if draft.is_file():
                 path = draft
@@ -93,22 +94,20 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         exists = key in required and path.is_file()
         if exists and _GENERATED_BASELINES.get(node) == key:
             exists = prepare_generation_baseline(path)
-        # 可选设计稿读取失败时使用空参考，不能影响技术规划、开发或恢复。
-        value = (load_ui_designs_json(path) if key == "ui_designs" else
-                 load_project_plan_json(path, hydrate_detail_designs=True)) if exists else {}
+        # 联合需求文档的产品节点可消费同轮已生成、尚未落盘的需求候选。
+        # 新二次修改尚未生成需求时仍只读正式输入，不借用上一轮草稿。
+        candidate = state.get("requirement_spec") or {}
+        if (node == "product_planning" and key == "requirement_spec" and candidate
+                and candidate.get("confirmation_status") != "confirmed"
+                and key not in (state.get("formal_revision_pending_artifacts") or [])):
+            value, exists = candidate, False
+        else:
+            # 其它输入继续读取当前磁盘，UI 仍只作为可选设计参考。
+            value = (load_ui_designs_json(path) if key == "ui_designs" else
+                     load_project_plan_json(path, hydrate_detail_designs=True)) if exists else {}
         if not isinstance(value, dict):
             raise ValueError(f"阶段产物不是有效对象：{path.name}")
         fields[key] = value
-        if key == "technical_plan" and node in {"technical_planning_begin", "technical_planning_generate"}:
-            from app.domain.application_planning_recovery import parse_application_planning_boundary, validate_application_planning_baseline
-
-            boundary = parse_application_planning_boundary(state.get("application_planning_recovery_boundary"))
-            if boundary is not None and boundary.baseline_sha256 is not None:
-                # 事务摘要只验证磁盘业务内容；正常节点保持完整元数据，Native Recovery 的基线单独统一。
-                validate_application_planning_baseline(boundary, value)
-                if state.get("retry_source_run_id"):
-                    from app.services.technical_plan_carryover import drop_generated_fields
-                    fields[key] = drop_generated_fields(value)
         # 标记该字段是"磁盘自动加载"而非"本轮 LLM 生成"——requirements 节点据此
         # 识别"上一轮 confirmed 旧产物"，避免误走"已确认直接复用"分支跳过 LLM。
         fields[f"{key}_loaded_from_disk"] = exists
@@ -152,8 +151,13 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
     return fields
 
 
-def _stage_result(fields: dict[str, Any], result: Any) -> Any:
-    """合并磁盘资产，同时保留确认节点 Command 的路由和续接语义。"""
+def _stage_result(fields: dict[str, Any], result: Any, state: dict[str, Any], node: str) -> Any:
+    """合并磁盘资产；本轮写出草稿后使用本轮草稿，保留原确认和路由。"""
+    generated = "technical_plan" if node == "technical_planning_commit" else _GENERATED_BASELINES.get(node)
+    pending = state.get("formal_revision_pending_artifacts") or []
+    update = (result.update or {}) if isinstance(result, Command) else result
+    if generated in pending and isinstance(update, dict) and update.get(generated):
+        fields = {**fields, "formal_revision_pending_artifacts": [key for key in pending if key != generated]}
     if isinstance(result, Command):
         return replace(result, update={**fields, **(result.update or {})})
     return {**fields, **result}
@@ -171,7 +175,7 @@ class ArtifactStateGraph(WorkerStateGraph):
                 """子图也在阶段入口刷新磁盘资产，并保留父图运行配置。"""
                 fields = load_stage_artifacts(state, name)
                 result = await target.ainvoke({**state, **fields}, config)
-                return _stage_result(fields, result)
+                return _stage_result(fields, result, state, name)
             return super().add_node(name, hydrated_subgraph, **kwargs)
         if name in _STAGES and callable(target):
             if iscoroutinefunction(target):
@@ -180,13 +184,13 @@ class ArtifactStateGraph(WorkerStateGraph):
                     """异步阶段先读取当前资产，再保留节点返回的最新修改。"""
                     fields = load_stage_artifacts(state, name)
                     result = await target({**state, **fields}, *args, **call_kwargs)
-                    return _stage_result(fields, result)
+                    return _stage_result(fields, result, state, name)
             else:
                 @wraps(target)
                 def hydrated(state, *args, **call_kwargs):
                     """同步阶段先读取当前资产，再保留节点返回的最新修改。"""
                     fields = load_stage_artifacts(state, name)
                     result = target({**state, **fields}, *args, **call_kwargs)
-                    return _stage_result(fields, result)
+                    return _stage_result(fields, result, state, name)
             return super().add_node(name, hydrated, **kwargs)
         return super().add_node(node, action, **kwargs)

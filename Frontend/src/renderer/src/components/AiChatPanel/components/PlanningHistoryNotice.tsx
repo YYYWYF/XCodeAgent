@@ -12,7 +12,8 @@ export default function PlanningHistoryNotice({ access, onReturn }: {
 }): ReactElement {
   const label = access.destination === 'development' ? '前往开发阶段'
     : access.destination === 'planning' ? '返回当前计划会话' : '返回当前需求会话'
-  const title = access.transitioning ? '正在进入计划阶段' : '历史会话只读'
+  const title = access.developmentRunning ? '开发阶段正在运行'
+    : access.transitioning ? '正在进入计划阶段' : '历史会话只读'
   return (
     <section aria-label={title} aria-busy={access.transitioning || undefined} className={cx('session-execution-lock-dock')}>
       <span aria-hidden="true" className={cx('session-execution-lock-dock-icon')}>

@@ -11,7 +11,6 @@ export type DebugHttpValues = {
 }
 export type InternalDebugTarget = {
   workspaceRoot: string
-  iterationId: string
   apiContractId: string
   endpointId: string
 }

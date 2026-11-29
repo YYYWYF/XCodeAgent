@@ -1,4 +1,6 @@
 import type { WorkbenchPhase } from './workbenchPhase'
+import { planningWorkflowPhase } from './service/applicationPlanningWorkflowState'
+import type { WorkflowRunPayload } from './typings'
 
 export const WORKBENCH_PHASE_ORDER: readonly WorkbenchPhase[] = [
   'product',
@@ -58,22 +60,44 @@ export function getReachedWorkbenchPhase(
   return WORKBENCH_PHASE_ORDER.find((phase) => phase === stored) || 'product'
 }
 
-/** 单调保存最远浏览阶段，避免手动回退覆盖已经到达的审查或验收。 */
+/** 保存最远浏览阶段；首次规划按真实节点纠正误记，其余阶段仍保留已到达的回访范围。 */
 export function recordReachedWorkbenchPhase(
   applicationId: string,
   versionId: string,
   phase: WorkbenchPhase,
-  iterationToken?: string
+  iterationToken?: string,
+  planningLimit?: WorkbenchPhase
 ): WorkbenchPhase {
-  const reached = furthestWorkbenchPhase(
+  const reached = limitWorkbenchPhase(furthestWorkbenchPhase(
     getReachedWorkbenchPhase(applicationId, versionId, iterationToken),
     phase
-  )
+  ), planningLimit)
   window.localStorage.setItem(
     reachedPhaseStorageKey(applicationId, versionId, iterationToken),
     reached
   )
   return reached
+}
+
+/** 首次规划按实时／checkpoint／文档节点确定浏览范围；开发来源修订保留既有回访。 */
+export function planningNavigationLimit(workflow?: WorkflowRunPayload): WorkbenchPhase | undefined {
+  if (!workflow || workflow.state?.planning_development_entered === true) return undefined
+  const revision = workflow.state?.formal_revision as { sourceThreadId?: string } | undefined
+  if (revision?.sourceThreadId) return undefined
+  const node = planningWorkflowPhase(workflow)
+  if (!node) return 'product'
+  if (node === 'planning_stage_entry') {
+    const handoff = workflow.state?.planning_stage_handoff as { targetPhase?: string } | undefined
+    return handoff?.targetPhase === 'planning' ? 'planning' : 'product'
+  }
+  if (['requirements', 'product_planning', 'ui_confirmation', 'design_intent_analysis', 'design_chat_response'].includes(node)) return 'product'
+  if (['technical_planning', 'template_preparation', 'template_reconcile', 'completed'].includes(node)) return 'planning'
+  return undefined
+}
+
+/** 只纠正超出真实规划进度的浏览记录，不影响任务执行或继续入口。 */
+export function limitWorkbenchPhase(phase: WorkbenchPhase, limit?: WorkbenchPhase): WorkbenchPhase {
+  return limit && WORKBENCH_PHASE_ORDER.indexOf(phase) > WORKBENCH_PHASE_ORDER.indexOf(limit) ? limit : phase
 }
 
 /** 删除应用时同步清理其全部版本的浏览进度。 */

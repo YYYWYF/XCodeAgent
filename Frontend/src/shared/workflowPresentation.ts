@@ -30,11 +30,10 @@ export function displayWorkflowSummary(
   return { ...state, ...summary }
 }
 
-/** 会话展示只保存一份状态，排除仅供本次查看的内存过程记录。 */
+/** 会话展示只保存一份状态，已显示的技术规划过程记录随原会话保存。 */
 export function persistentWorkflowView(workflow: Record<string, unknown>): Record<string, unknown> {
   const {
-    summary: rawSummary, state: rawState, result: _result,
-    technicalPlanningOutput: _technicalPlanningOutput, ...rest
+    summary: rawSummary, state: rawState, result: _result, ...rest
   } = workflow
   const summary =
     rawSummary && typeof rawSummary === 'object' ? (rawSummary as Record<string, unknown>) : {}

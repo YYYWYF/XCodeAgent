@@ -39,11 +39,9 @@ from app.services.application_lifecycle import (
     ApplicationLifecycleConflictError,
     create_application_lifecycle,
     load_application_lifecycle,
-    transition_application_lifecycle,
     write_application_lifecycle,
 )
 from app.services.application_revision_lifecycle import (
-    consume_revision_continuation,
     register_revision_impact,
     submit_revision_impact,
 )
@@ -118,33 +116,14 @@ def _confirmed_state(workspace: Path) -> dict[str, object]:
 
 def _write_planning_stage_entry_lifecycle(
     workspace: Path,
-    *,
-    initialization_thread_id: str | None = None,
 ) -> None:
-    """把测试生命周期推进到等待进入规划阶段，模拟已确认或已跳过 UI。"""
+    """只准备共享应用身份；规划位置由本次 Graph 输入或文档给出。"""
 
     state = create_application_lifecycle(
         application_id=workspace.name,
         application_name="业务管理应用",
-        initialization_thread_id=initialization_thread_id,
+
     )
-    for stage, status in (
-        (ApplicationLifecycleStage.ANALYZING_REQUIREMENT, ApplicationLifecycleStatus.RUNNING),
-        (
-            ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-            ApplicationLifecycleStatus.RUNNING,
-        ),
-        (
-            ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION,
-            ApplicationLifecycleStatus.AWAITING_USER,
-        ),
-        (ApplicationLifecycleStage.GENERATING_UI_DESIGNS, ApplicationLifecycleStatus.RUNNING),
-        (
-            ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-            ApplicationLifecycleStatus.AWAITING_USER,
-        ),
-    ):
-        state = transition_application_lifecycle(state, stage=stage, status=status)
     write_application_lifecycle(workspace, state)
 
 
@@ -196,6 +175,8 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             product_artifact = Path(directory) / ".devagentstudio/drafts/plans/product-plan.md"
             product_artifact.parent.mkdir(parents=True, exist_ok=True)
             product_artifact.write_text("# ProductPlan\n", encoding="utf-8")
+            write_application_lifecycle(directory, create_application_lifecycle(
+                application_id="app-1", application_name="任务中心"))
             now = datetime.now(timezone.utc)
             asyncio.run(
                 insert_execution(
@@ -383,7 +364,7 @@ class ApplicationPagePlanningTests(unittest.TestCase):
 
         self.assertTrue(model.bound)
         self.assertNotIn("Do not call ask_user", model.prompt)
-        self.assertIn("If any required field is missing or empty", model.prompt)
+        self.assertIn("call ask_user once", model.prompt.lower())
         self.assertEqual(result["clarification"]["status"], "requires_user_input")
         self.assertEqual(result["clarification"]["questions"][0]["header"], "用户角色")
         self.assertEqual(result["requirement_spec"]["pages"], [])
@@ -487,27 +468,19 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             "product_planning",
         )
 
-    def test_existing_planning_lifecycle_without_resume_fails_closed(self) -> None:
-        """已有规划生命周期缺少恢复动作时不能静默回到 requirements。"""
+    def test_new_input_without_resume_ignores_old_planning_lifecycle(self) -> None:
+        """普通新输入从需求入口处理，旧元数据不能要求额外恢复凭据。"""
 
         with tempfile.TemporaryDirectory() as directory:
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
-            lifecycle = transition_application_lifecycle(
-                lifecycle,
-                stage=ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-                status=ApplicationLifecycleStatus.RUNNING,
-            )
+            lifecycle = lifecycle.model_copy(update={"revision": lifecycle.revision + 1})
             write_application_lifecycle(directory, lifecycle)
 
-            with self.assertRaisesRegex(
-                ApplicationLifecycleConflictError,
-                "缺少明确的 interaction 或 resume_from",
-            ):
-                _route_start({"workspace": directory, "resume_from": ""})
+            self.assertEqual(_route_start({"workspace": directory, "resume_from": ""}), "requirements")
 
     def test_explicit_node_reentry_is_not_blocked_by_lifecycle_stage(self) -> None:
         """显式节点重入由当前线程和入口合同控制，生命周期阶段不代替线程归属校验。"""
@@ -516,40 +489,13 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
-            for stage, status in (
-                (ApplicationLifecycleStage.ANALYZING_REQUIREMENT, ApplicationLifecycleStatus.RUNNING),
-                (ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT, ApplicationLifecycleStatus.RUNNING),
-                (
-                    ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION,
-                    ApplicationLifecycleStatus.AWAITING_USER,
-                ),
-                (ApplicationLifecycleStage.GENERATING_UI_DESIGNS, ApplicationLifecycleStatus.RUNNING),
-                (
-                    ApplicationLifecycleStage.AWAITING_UI_DESIGN_CONFIRMATION,
-                    ApplicationLifecycleStatus.AWAITING_USER,
-                ),
-                (
-                    ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-                    ApplicationLifecycleStatus.AWAITING_USER,
-                ),
-                (ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN, ApplicationLifecycleStatus.RUNNING),
-                (
-                    ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-                    ApplicationLifecycleStatus.AWAITING_USER,
-                ),
-            ):
-                lifecycle = transition_application_lifecycle(
-                    lifecycle,
-                    stage=stage,
-                    status=status,
-                )
             write_application_lifecycle(directory, lifecycle)
 
             self.assertEqual(_route_start({"workspace": directory, "resume_from": "requirements"}), "requirements")
 
-    def test_requirement_failure_and_retry_update_lifecycle(self) -> None:
+    def test_requirement_failure_and_retry_leave_lifecycle_untouched(self) -> None:
         """需求生成失败应持久化错误，同一阶段重试后可恢复到待澄清。"""
 
         with tempfile.TemporaryDirectory() as directory:
@@ -566,9 +512,7 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(RuntimeError, "model unavailable"):
                     _requirements(state)
-            failed = load_application_lifecycle(directory)
-            assert failed is not None and failed.error is not None
-            self.assertEqual(failed.initialization.status.value, "failed")
+            self.assertIsNone(load_application_lifecycle(directory))
 
             with patch(
                 "app.graph.application_planning_workflow.nodes.requirements",
@@ -587,11 +531,9 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             ):
                 retried = _requirements({**state, "active_run_id": "run-2"})
 
-            self.assertEqual(
-                retried["lifecycle"]["initialization"]["stage"],
-                "awaiting_requirement_clarification",
-            )
-            self.assertIsNone(retried["lifecycle"]["error"])
+            self.assertEqual(retried["status"], "requires_user_input")
+            self.assertNotIn("lifecycle", retried)
+            self.assertIsNone(load_application_lifecycle(directory))
 
     def test_requirement_confirmation_status_drives_lifecycle_mapping(self) -> None:
         """RequirementSpec 草稿完成后仍需生成 ProductPlan，再进入联合文档确认门。"""
@@ -619,11 +561,8 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             ):
                 result = _requirements(state)
 
-            self.assertEqual(
-                result["lifecycle"]["initialization"]["stage"],
-                "generating_requirement_document",
-            )
-            self.assertNotIn("pendingInteraction", result["lifecycle"])
+            self.assertEqual(result["requirement_spec"]["confirmation_status"], "pending_user_confirmation")
+            self.assertNotIn("lifecycle", result)
 
     def test_requirement_cancellation_is_recoverable(self) -> None:
         """取消需求生成应保留阶段并写入 cancelled，而不是伪装成完成。"""
@@ -640,9 +579,7 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             ):
                 with self.assertRaises(asyncio.CancelledError):
                     _requirements(state)
-            cancelled = load_application_lifecycle(directory)
-            assert cancelled is not None
-            self.assertEqual(cancelled.initialization.status.value, "cancelled")
+            self.assertIsNone(load_application_lifecycle(directory))
 
     def test_confirmed_plan_only_validates_planning_artifacts(self) -> None:
         """项目规划确认后只应校验 specs/plans 产物，不改写 application.json。"""
@@ -697,15 +634,12 @@ class ApplicationPagePlanningTests(unittest.TestCase):
 
             project_planning.assert_called_once_with({**state, "workflow_scope": "application_planning"})
             self.assertEqual(result["status"], "completed")
-            self.assertEqual(result["workflow_scope"], "application_planning")
+            self.assertNotIn("lifecycle", result)
             self.assertIn("application_planning_confirmation", result)
             self.assertEqual(result["revision_continuation"], {})
             lifecycle = load_application_lifecycle(workspace)
             assert lifecycle is not None
-            self.assertEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-            )
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
 
     def test_old_confirmed_plan_does_not_advance_lifecycle_before_regeneration(self) -> None:
         """进入规划时旧 confirmed TechnicalPlan 不能提前触发待确认生命周期。"""
@@ -718,14 +652,14 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                 "action": "enter_planning",
                 "artifact": "ui_designs",
             }
-            observed_stages: list[ApplicationLifecycleStage] = []
+            observed_metadata: list[dict] = []
 
             def project_planning(_state: dict[str, object]) -> dict[str, object]:
-                """记录模型节点执行时的生命周期，并返回本轮新待确认计划。"""
+                """确认生成中也不写规划阶段，返回本轮新待确认计划。"""
 
                 current = load_application_lifecycle(workspace)
                 assert current is not None
-                observed_stages.append(current.initialization.stage)
+                observed_metadata.append(current.model_dump(by_alias=True))
                 return {
                     "phase": "technical_planning",
                     "status": "requires_user_input",
@@ -747,16 +681,53 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                     {**state, "workflow_scope": "application_planning"}
                 )
 
-            self.assertEqual(
-                observed_stages,
-                [ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN],
-            )
+            self.assertEqual(len(observed_metadata), 1)
+            self.assertNotIn("initialization", observed_metadata[0])
             lifecycle = load_application_lifecycle(workspace)
             assert lifecycle is not None
-            self.assertEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            )
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
+
+    def test_existing_template_updates_without_formal_revision(self) -> None:
+        """已有模板即走更新；没有 A 的正式修订身份也可完成并进入工作台。"""
+        from tests.test_template_capability_reconcile import _application, _state
+        from app.services.template_reconcile.state_v3 import write_template_state_v3
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            state = _confirmed_state(workspace)
+            _write_planning_stage_entry_lifecycle(workspace)
+            (workspace / ".devagentstudio/application.json").write_text(json.dumps(_application(False, False)))
+            write_template_state_v3(workspace, _state({}))
+            state["application_planning_interaction"] = {"action": "enter_planning", "artifact": "ui_designs"}
+            with patch("app.graph.application_planning_workflow.nodes.project_planning", return_value={
+                "phase": "technical_planning", "status": "completed", "technical_plan": state["technical_plan"],
+            }):
+                confirmed = _technical_planning(state)
+            self.assertTrue(confirmed["template_reconcile_pending"])
+            with patch("app.services.template_reconcile.service.TemplateEngineClient", side_effect=AssertionError("能力一致不得下载")):
+                completed = _reconcile_confirmed_revision({**state, **confirmed})
+            self.assertEqual(completed["status"], "completed")
+            self.assertEqual(completed["revision_continuation"], {})
+            self.assertNotIn('initialization', load_application_lifecycle(workspace).model_dump(by_alias=True))
+
+    def test_missing_template_state_uses_initial_generation_even_with_revision(self) -> None:
+        """没有模板状态文件即首次生成，不再用正式修订身份选择更新。"""
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            state = _confirmed_state(workspace)
+            _write_planning_stage_entry_lifecycle(workspace)
+            lifecycle = load_application_lifecycle(workspace)
+            active = ActiveFormalRevision(changeId="change", formalBranch="design_stage_revision",
+                sourceThreadId="source", sourceRunId="run", request="修改", target=RevisionTarget(type="application"),
+                impactInteractionId="impact", planningThreadId="planning-thread", status="design_planning",
+                currentArtifact="technical-plan")
+            write_application_lifecycle(workspace, lifecycle.model_copy(update={"active_formal_revision": active}))
+            state["application_planning_interaction"] = {"action": "enter_planning", "artifact": "ui_designs"}
+            with patch("app.graph.application_planning_workflow.nodes.project_planning", return_value={
+                "phase": "technical_planning", "status": "completed", "technical_plan": state["technical_plan"],
+            }):
+                confirmed = _technical_planning(state)
+            self.assertFalse(confirmed["template_reconcile_pending"])
+            self.assertNotIn('initialization', load_application_lifecycle(workspace).model_dump(by_alias=True))
 
     def test_design_revision_confirmation_commits_before_template_reconcile(self) -> None:
         """二次修改确认先提交 TechnicalPlan，下一节点才执行模板收口。"""
@@ -764,32 +735,13 @@ class ApplicationPagePlanningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             state = _confirmed_state(workspace)
+            (workspace / ".devagentstudio/template-state.json").write_text("{}")
             _write_planning_stage_entry_lifecycle(
                 workspace,
-                initialization_thread_id="planning-thread",
+
             )
-            register_revision_impact(
-                workspace,
-                interaction_id="impact-design",
-                source_thread_id="conversation-thread",
-                source_run_id="conversation-run",
-                request="把订单页改成双列布局",
-                target=RevisionTarget(type="page", pageId="orders"),
-                impact=RevisionImpact(
-                    formalBranch="design_stage_revision",
-                    revisionType="ui_visual_change",
-                    earliestArtifact="ui-design",
-                    affectedArtifacts=["ui-design", "technical-plan"],
-                    affectedResources=["page:orders"],
-                    reason="页面视觉目标变化",
-                ),
-            )
-            active = submit_revision_impact(
-                workspace,
-                interaction_id="impact-design",
-                decision="approved",
-            )
-            assert active is not None
+            state["change_id"] = "design-change"
+            state["formal_revision"] = {"changeId": "design-change", "formalBranch": "design_stage_revision"}
             state["application_planning_interaction"] = {
                 "action": "enter_planning",
                 "artifact": "ui_designs",
@@ -814,16 +766,8 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             self.assertEqual(result["application_planning_interaction"], {})
             lifecycle = load_application_lifecycle(workspace)
             assert lifecycle is not None
-            self.assertEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            )
-            self.assertNotEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-            )
-            assert lifecycle.active_formal_revision is not None
-            self.assertEqual(lifecycle.active_formal_revision.status, "design_planning")
+            self.assertIsNone(lifecycle.active_formal_revision)
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
 
     def test_revision_reconcile_preserves_business_sources_and_issues_continuation(self) -> None:
         """两类修订在模板无变化或更新后均不生成业务文件，并可正常消费续接。"""
@@ -876,6 +820,9 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                             extension.write_bytes(b"// template-owned extension\n")
                         return outcome
 
+                    state["formal_revision"] = active.model_dump(mode="json", by_alias=True)
+                    state["change_id"] = active.change_id
+                    state["active_thread_id"] = "planning-thread"
                     ensure = AsyncMock(side_effect=reconcile_capabilities)
                     with patch.object(TemplateReconcileService, "reconcile_capabilities", ensure):
                         result = _reconcile_confirmed_revision(state)
@@ -887,166 +834,39 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                     self.assertFalse(result["template_reconcile_pending"])
                     continuation = result["revision_continuation"]
                     self.assertEqual(continuation["action"], "continue_revision_build")
-                    consumed = consume_revision_continuation(
-                        workspace, change_id=active.change_id,
-                        token=continuation["token"], technical_plan_path=plan_path,
-                    )
-                    self.assertEqual(consumed.status, "building")
+                    self.assertEqual(continuation['planningThreadId'], 'planning-thread')
+                    self.assertNotIn('token', continuation)
+                    self.assertNotIn('technicalPlanSha256', continuation)
+                    self.assertEqual(load_application_lifecycle(workspace).revision, 1)
 
     def test_reconcile_retry_reuses_confirmed_plan_without_confirm_interaction(self) -> None:
-        """模板收口失败后只能重试收口，不得重放已消费的 TechnicalPlan 确认。"""
-
+        """模板失败只重跑本节点，失败事实不写 lifecycle，也不加 Run 或 hash 门槛。"""
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             state = _confirmed_state(workspace)
-            _write_planning_stage_entry_lifecycle(
-                workspace,
-                initialization_thread_id="planning-thread",
-            )
-            register_revision_impact(
-                workspace,
-                interaction_id="impact-workbench",
-                source_thread_id="conversation-thread",
-                source_run_id="conversation-run",
-                request="修改订单接口契约",
-                target=RevisionTarget(type="application"),
-                impact=RevisionImpact(
-                    formalBranch="workbench_plan_revision",
-                    revisionType="technical_contract_change",
-                    earliestArtifact="technical-plan",
-                    affectedArtifacts=["technical-plan"],
-                    affectedResources=["application"],
-                    reason="接口契约变化",
-                ),
-            )
-            active = submit_revision_impact(
-                workspace,
-                interaction_id="impact-workbench",
-                decision="approved",
-            )
-            assert active is not None
-            state["active_run_id"] = "planning-run"
-            state["application_planning_interaction"] = {
-                "action": "enter_planning",
-                "artifact": "ui_designs",
-            }
-            update = {
-                "phase": "technical_planning",
-                "status": "completed",
-                "technical_plan": state["technical_plan"],
-                "technical_plan_json_path": state["technical_plan_json_path"],
-            }
-
-            with patch(
-                "app.graph.application_planning_workflow.nodes.project_planning",
-                return_value=update,
-            ):
-                result = _technical_planning(
-                    {**state, "workflow_scope": "application_planning"}
-                )
-
-            self.assertTrue(result["template_reconcile_pending"])
-            self.assertEqual(result["application_planning_interaction"], {})
-
-            # 正式修订模板节点只执行 V4 Ensure；不能再依赖 TechnicalPlan SHA、V3
-            # requestedConfig 或 template-preparation retry attempt。
-            ensure = AsyncMock(return_value="NO_CHANGE")
-            with patch(
-                "app.graph.application_planning_workflow.Settings.from_env",
-                return_value=SimpleNamespace(template_reconcile_enabled=True),
-            ), patch(
-                "app.graph.application_planning_workflow.claim_template_reconcile_finalization",
-                return_value=SimpleNamespace(acquired=True),
-            ), patch.object(
-                TemplateReconcileService,
-                "reconcile_capabilities",
-                ensure,
-            ):
-                _reconcile_revision_template_capabilities(str(workspace), active.change_id)
-            ensure.assert_awaited_once_with(str(workspace))
-
-            def failing_reconcile(root: str, change_id: str) -> None:
-                """模拟已取得 Reconcile 进入权后 Engine 更新失败。"""
-
-                claim_template_reconcile_finalization(
-                    root,
-                    change_id=change_id,
-                    technical_plan_path=workspace / ".devagentstudio" / "plans" / "technical-plan.json",
-                )
-                raise ValueError("engine update failed")
-
-            with patch(
-                "app.graph.application_planning_workflow._reconcile_revision_template_capabilities",
-                side_effect=failing_reconcile,
-            ):
+            _write_planning_stage_entry_lifecycle(workspace)
+            metadata = workspace / ".devagentstudio/application-lifecycle.json"
+            before = metadata.read_bytes()
+            with patch.object(TemplateReconcileService, "reconcile_capabilities", AsyncMock(side_effect=ValueError("engine update failed"))):
                 with self.assertRaisesRegex(ValueError, "engine update failed"):
-                    _reconcile_confirmed_revision({**state, **result})
+                    _reconcile_confirmed_revision(state)
+            self.assertEqual(metadata.read_bytes(), before)
+            self.assertEqual(_route_start({"resume_from": "template_reconcile"}), "template_reconcile")
+            with patch.object(TemplateReconcileService, "reconcile_capabilities", AsyncMock(return_value="NO_CHANGE")) as reconcile:
+                result = _reconcile_confirmed_revision(state)
+            reconcile.assert_awaited_once_with(str(workspace))
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(metadata.read_bytes(), before)
 
-            lifecycle = load_application_lifecycle(workspace)
-            assert lifecycle is not None and lifecycle.active_formal_revision is not None
-            self.assertEqual(
-                lifecycle.active_formal_revision.status,
-                "template_reconcile_failed",
-            )
-            persisted = json.loads(
-                (workspace / ".devagentstudio" / "plans" / "technical-plan.json").read_text(encoding="utf-8")
-            )
-            self.assertEqual(persisted["confirmation_status"], "confirmed")
-            self.assertEqual(
-                _route_start(
-                    {
-                        "workspace": str(workspace),
-                        "resume_from": "template_reconcile",
-                        "workflow_action": "retry_template_reconcile",
-                    }
-                ),
-                "template_reconcile",
-            )
-            with self.assertRaisesRegex(ApplicationLifecycleConflictError, "只能通过"):
-                _route_start(
-                    {"workspace": str(workspace), "resume_from": "template_reconcile"}
-                )
-
-            issued = SimpleNamespace(
-                change_id=active.change_id,
-                formal_branch=active.formal_branch,
-                technical_plan_sha256="a" * 64,
-            )
-
-            def retry_reconcile(root: str, change_id: str) -> None:
-                """模拟重试时基于已确认 canonical TechnicalPlan 重新取得进入权。"""
-
-                claim_template_reconcile_finalization(
-                    root,
-                    change_id=change_id,
-                    technical_plan_path=workspace / ".devagentstudio" / "plans" / "technical-plan.json",
-                )
-
-            with patch(
-                "app.graph.application_planning_workflow._reconcile_revision_template_capabilities",
-                side_effect=retry_reconcile,
-            ) as reconcile, patch(
-                "app.graph.application_planning_workflow.issue_revision_continuation",
-                return_value=("continuation-token", issued),
-            ):
-                retried = _reconcile_confirmed_revision({**state, **result})
-
-            reconcile.assert_called_once_with(str(workspace), active.change_id)
-            self.assertEqual(retried["application_planning_interaction"], {})
-            self.assertFalse(retried["template_reconcile_pending"])
-            self.assertEqual(retried["revision_continuation"]["action"], "continue_revision_build")
-
-    def test_technical_planning_cannot_run_before_stage_entry(self) -> None:
-        """直接调度 TechnicalPlan 时必须在模型调用前拒绝，不能绕过规划入口。"""
-
+    def test_technical_planning_has_no_lifecycle_stage_gate(self) -> None:
+        """节点生成不受 lifecycle 阶段限制，原用户确认交互由 Graph 保留。"""
         with tempfile.TemporaryDirectory() as directory:
             state = _confirmed_state(Path(directory))
-            with patch(
-                "app.graph.application_planning_workflow.nodes.project_planning"
-            ) as project_planning:
-                with self.assertRaisesRegex(ValueError, "明确进入计划阶段"):
-                    _technical_planning({**state, "workflow_scope": "application_planning"})
-            project_planning.assert_not_called()
+            with patch("app.graph.application_planning_workflow.nodes.project_planning", return_value={"phase": "technical_planning", "status": "requires_user_input"}) as generate:
+                result = _technical_planning({**state, "workflow_scope": "application_planning"})
+            generate.assert_called_once()
+            self.assertEqual(result["status"], "requires_user_input")
+            self.assertIsNone(load_application_lifecycle(directory))
 
     def test_artifact_gate_rejects_unconfirmed_plan_json(self) -> None:
         """plans 中未确认的 TechnicalPlan JSON 不得通过工作区入口门禁。"""
@@ -1060,21 +880,21 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "必须是已确认的 JSON 对象"):
                 confirm_application_planning_artifacts(state)
 
-    def test_artifact_gate_rejects_unconfirmed_ui_design(self) -> None:
-        """工作区入口只接受当前已确认 UI Manifest，不以 skipped 状态替代确认。"""
+    def test_confirmation_receipt_preserves_existing_ui_contract(self) -> None:
+        """回执沿用需求、产品与技术文件合同，UI 用户确认仍由原 Graph 门负责。"""
 
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             state = _confirmed_state(workspace)
-            skipped = {"confirmation_status": "skipped", "pages": []}
+            skipped = {"confirmation_status": "pending_user_confirmation", "pages": []}
             state["ui_designs"] = skipped
             (workspace / ".devagentstudio" / "specs" / "ui-designs.json").write_text(
                 json.dumps(skipped),
                 encoding="utf-8",
             )
 
-            with self.assertRaisesRegex(ValueError, "UI 设计稿必须经产品角色确认"):
-                confirm_application_planning_artifacts(state)
+            confirmation = confirm_application_planning_artifacts(state)
+            self.assertNotIn("uiDesigns", confirmation["artifacts"])
 
     def test_capability_exposes_workflow_visualization_contract(self) -> None:
         """页面规划端点应声明标准 Workflow 事件和两阶段。"""
@@ -1085,6 +905,10 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             capability["recoveryActionField"],
             "forwardedProps.applicationPlanningRecovery",
         )
+        self.assertEqual(capability["recoveryActions"], ["resolve_thread", "get", "continue", "enter_development", "development_entry"])
+        self.assertEqual(capability["threadResolution"], {
+            "customEventName": "planning-thread-resolved", "stateSnapshotKey": "planningThread", "readOnly": True,
+        })
         self.assertEqual(
             capability["phases"],
             [
@@ -1214,48 +1038,18 @@ class ApplicationPagePlanningTests(unittest.TestCase):
         self.assertIs(result, sentinel)
         self.assertEqual(stream.call_args.kwargs["payload"]["workflowScope"], "application_planning")
 
-    def test_template_reconcile_retry_rebuilds_server_owned_thread_and_request(self) -> None:
-        """模板更新重试只能重用 lifecycle 绑定的 Planning 身份，不能信任客户端输入。"""
-
-        with tempfile.TemporaryDirectory() as directory:
-            plan_path = Path(directory) / ".devagentstudio" / "plans" / "technical-plan.json"
-            plan_path.parent.mkdir(parents=True)
-            plan_path.write_text(
-                json.dumps(
-                    {"artifact_type": "technical-plan", "confirmation_status": "confirmed"}
-                ),
-                encoding="utf-8",
-            )
-            active = SimpleNamespace(
-                status="template_reconcile_failed",
-                planning_thread_id="authoritative-thread",
-                request="生命周期绑定的修订请求",
-            )
-            lifecycle = SimpleNamespace(active_formal_revision=active)
-            attempt = SimpleNamespace(status="FAILED", phase="FAILED")
-            with patch(
-                "app.protocols.application_page_planning.load_application_lifecycle",
-                return_value=lifecycle,
-            ), patch(
-                "app.protocols.application_page_planning.load_current_attempt",
-                return_value=attempt,
-            ):
-                result = _prepare_retry_template_reconcile_payload(
-                    {
-                        "threadId": "forged-thread",
-                        "request": "forged request",
-                        "forwardedProps": {
-                            "workspaceRoot": directory,
-                            "workflowAction": "retry_template_reconcile",
-                        },
-                    }
-                )
-
-        self.assertEqual(result["threadId"], "authoritative-thread")
-        self.assertEqual(result["request"], "生命周期绑定的修订请求")
-        self.assertEqual(
-            result["forwardedProps"]["workflowAction"], "retry_template_reconcile"
-        )
+    def test_template_reconcile_retry_uses_thread_facts_without_lifecycle_or_attempt(self) -> None:
+        """模板卡重试只带当前 Thread，不从 lifecycle 恢复原请求或校验 Attempt。"""
+        with patch("app.services.application_lifecycle.load_application_lifecycle",
+                   side_effect=AssertionError("不能读取 lifecycle 判断继续资格")):
+            result = _prepare_retry_template_reconcile_payload({
+                "threadId": "current-thread", "request": "继续生成",
+                "forwardedProps": {"workspaceRoot": "/workspace/app", "workflowAction": "retry_template_reconcile"},
+            })
+        self.assertEqual(result["threadId"], "current-thread")
+        self.assertEqual(result["forwardedProps"]["applicationPlanningRecovery"], {
+            "action": "continue", "workspaceRoot": "/workspace/app", "applicationId": None,
+        })
 
 
 if __name__ == "__main__":

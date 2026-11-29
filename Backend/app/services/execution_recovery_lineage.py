@@ -24,7 +24,6 @@ from app.persistence.execution_recovery import (
     update_recovery_attempt,
 )
 from app.services.application_lifecycle import (
-    claim_application_planning_run_for_recovery,
     load_application_lifecycle,
 )
 
@@ -478,33 +477,6 @@ async def reconcile_recovery_attempt(
                 new_run_id=new_run_id,
                 status=RecoveryAttemptStatus.HANDED_OFF,
             )
-        elif attempt.lifecycle_ownership_mode is RecoveryLifecycleOwnershipMode.PRE_OWNERSHIP:
-            if lifecycle is None or attempt.source_lifecycle_revision is None:
-                attempt = await fail_recovery_attempt_prestart(
-                    workspace=workspace,
-                    new_run_id=new_run_id,
-                    failure_code="RECOVERY_STATE_DRIFT",
-                )
-            else:
-                try:
-                    claim_application_planning_run_for_recovery(
-                        workspace,
-                        new_run_id=attempt.new_run_id,
-                        thread_id=attempt.thread_id,
-                        expected_lifecycle_revision=attempt.source_lifecycle_revision,
-                    )
-                except Exception:
-                    attempt = await fail_recovery_attempt_prestart(
-                        workspace=workspace,
-                        new_run_id=new_run_id,
-                        failure_code="RECOVERY_STATE_DRIFT",
-                    )
-                else:
-                    attempt = await update_recovery_attempt(
-                        workspace=workspace,
-                        new_run_id=new_run_id,
-                        status=RecoveryAttemptStatus.HANDED_OFF,
-                    )
         elif source_owned or lifecycle is None:
             attempt = await fail_recovery_attempt_prestart(
                 workspace=workspace,

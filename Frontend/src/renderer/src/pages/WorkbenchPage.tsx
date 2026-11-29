@@ -3,6 +3,7 @@ import { sameApplicationWorkspace } from '../service/applicationWorkspace'
 import { useWorkbenchEntry } from './useWorkbenchEntry'
 import { useWorkbenchPlanningCatalog } from './useWorkbenchPlanningCatalog'
 import { useWorkbenchLifecycleRecovery } from './useWorkbenchLifecycleRecovery'
+import { planningWorkflowScope } from '../service/applicationPlanningWorkflowState'
 import { Layout, message, notification } from 'antd'
 import { randomUUID } from '@ag-ui/client'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -259,7 +260,7 @@ function WorkbenchPage({
     }
   }, [historicalIterationSource, iterationSubmitting, historicalIterationValidation.suggestion])
   // 模板是否就绪（lifecycle=ready_for_workbench），用于校准正式规划产物。
-  const lifecycleReadyForWorkbench = isApplicationCreationComplete(applicationLifecycle)
+  const lifecycleReadyForWorkbench = isApplicationCreationComplete(planningState?.workflow)
 
   const catalog = useWorkbenchPlanningCatalog(application.workspaceRoot, JSON.stringify([
     planningRefreshRevision, lifecycleReadyForWorkbench,
@@ -321,7 +322,7 @@ function WorkbenchPage({
       if (!active) return
       if (lifecycle) {
         onApplicationLifecycleChange(lifecycle)
-        if (!isApplicationCreationComplete(lifecycle)) return
+        if (!isApplicationCreationComplete(planningState?.workflow)) return
       }
       message.warning('规划文件缺失或不完整。执行时会提供对应步骤的重新生成入口。')
     }
@@ -361,23 +362,26 @@ function WorkbenchPage({
   const activeBranchName = workspaceApplication.branchName || ''
   const viewedBranch =
     findBranch(workspaceApplication, viewingBranchName) || currentBranch(workspaceApplication)
-  const isViewingActiveVersion = viewedBranch?.name === activeBranchName
-  // 查看非当前分支时锁定阶段切换，只能回看。
-  const versionLocked = !isViewingActiveVersion
   // 是否在回看历史分支（非当前分支）。顶部栏与内容区共用这一个口径。
   const viewingHistoricalVersion = isViewingHistoricalBranch(
     activeBranchName,
     viewedBranch?.name
   )
+  // 当前分支尚无分支表记录时仍是当前工作区；仅明确回看其它分支才锁定导航。
+  const isViewingActiveVersion = !viewingHistoricalVersion
+  const versionLocked = viewingHistoricalVersion
   // 当前分支顶部计数必须跟随当前正式规划目录；新迭代清空目录后应立即显示 0/0，
   // 不能把 lifecycle 内为增量门禁保留的上一轮完成事实展示成当前分支产物。
   const topBarLifecycle = isViewingActiveVersion ? applicationLifecycle : viewedBranch?.lifecycle
+  const planningThreadId = planningWorkflowScope(
+    planningState?.workflow, planningState?.threadId || workspaceApplication.planningThreadId
+  )
   // 阶段 Provider 的重挂载键：分支名 + 迭代令牌。同一条分支上继续迭代时分支名不变，
   // 必须靠迭代令牌让 Provider 重挂载，否则它会沿用上一轮的手动阶段覆盖、界面停在
   // 上一轮阶段（详见 branchIterationScope 的说明）。
   const phaseProviderKey = branchIterationScope(
     viewedBranch?.name || workspaceApplication.id,
-    topBarLifecycle
+    planningThreadId
   )
   const topBarDevelopmentTotals = isViewingActiveVersion
     ? developmentPlanningTotals(
@@ -735,23 +739,13 @@ function WorkbenchPage({
       //    （本轮构建范围只覆盖改动的产物，不会再去开发其余已完成的产物）。
       const inheritedArtifacts =
         viewedBranch.lifecycle?.developmentArtifacts ?? applicationLifecycle.developmentArtifacts
+      const newThreadId = randomUUID()
       const newLifecycle = await createApplicationLifecycle(
-        workspaceApplication,
-        randomUUID(),
-        inheritedArtifacts
+        workspaceApplication, newThreadId, inheritedArtifacts
       )
-      // 标记为 awaiting_user，确保 planning runtime 不自动发起分析，等用户输入需求后再触发。
-      const awaitingLifecycle: ApplicationLifecycle = {
-        ...newLifecycle,
-        initialization: { ...newLifecycle.initialization, status: 'awaiting_user' }
-      }
-      onApplicationLifecycleReset(awaitingLifecycle)
-      // 3.5 登记 planning state（restoreArtifactsFromDisk=false 避免 reconcile 触发自动分析），
-      // 让用户输入需求后能触发 planning workflow。
-      const newThreadId = awaitingLifecycle.initialization?.threadId
-      if (newThreadId) {
-        onIterationStarted(workspaceApplication, newThreadId, awaitingLifecycle)
-      }
+      const awaitingLifecycle = newLifecycle
+      onApplicationLifecycleReset(newLifecycle)
+      onIterationStarted({ ...workspaceApplication, planningThreadId: newThreadId }, newThreadId, newLifecycle)
       // 4. 更新分支表：固定新建分支，追加一条记录并把当前分支指针移过去。
       //    不再支持「在当前分支继续」，因此无需清该分支的 gitRef。
       //    baseBranch 记录基线分支（即发起新迭代时所在的分支），用于在版本
@@ -882,20 +876,13 @@ function WorkbenchPage({
       const inheritedArtifacts =
         sourceBranch?.lifecycle?.developmentArtifacts ??
         applicationLifecycle.developmentArtifacts
+      const newThreadId = randomUUID()
       const newLifecycle = await createApplicationLifecycle(
-        workspaceApplication,
-        randomUUID(),
-        inheritedArtifacts
+        workspaceApplication, newThreadId, inheritedArtifacts
       )
-      const awaitingLifecycle: ApplicationLifecycle = {
-        ...newLifecycle,
-        initialization: { ...newLifecycle.initialization, status: 'awaiting_user' }
-      }
-      onApplicationLifecycleReset(awaitingLifecycle)
-      const newThreadId = awaitingLifecycle.initialization?.threadId
-      if (newThreadId) {
-        onIterationStarted(workspaceApplication, newThreadId, awaitingLifecycle)
-      }
+      const awaitingLifecycle = newLifecycle
+      onApplicationLifecycleReset(newLifecycle)
+      onIterationStarted({ ...workspaceApplication, planningThreadId: newThreadId }, newThreadId, newLifecycle)
       // 5. 更新分支表：追加新分支记录，并把当前分支指针移过去。
       //    baseBranch 记录基线分支（用户选择的"基于此版本迭代"的起点），
       //    用于在版本切换下拉里显示迭代链路（"v1_2 基线 v1_0"）。
@@ -955,7 +942,10 @@ function WorkbenchPage({
           key={phaseProviderKey}
           applicationId={workspaceApplication.id}
           versionId={viewedBranch?.name || workspaceApplication.id}
+          planningThreadId={planningThreadId}
           lifecycle={topBarLifecycle}
+          planningWorkflow={planningState?.workflow}
+          planningPending={Boolean(planningState && !planningState.workflow)}
           locked={versionLocked}
         >
           <UncommittedChangesProvider
@@ -975,6 +965,7 @@ function WorkbenchPage({
                 onReturnWelcome={onReturnWelcome}
                 returningWelcome={returningWelcome}
                 lifecycle={topBarLifecycle}
+                planningWorkflow={planningState?.workflow}
                 developmentTotals={topBarDevelopmentTotals}
                 theme={theme}
                 onThemeChange={handleThemeChange}

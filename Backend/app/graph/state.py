@@ -21,6 +21,8 @@ class ProjectState(TypedDict, total=False):
     change_target: dict[str, Any]
     element_context: dict[str, Any]
     lifecycle: dict[str, Any]
+    formal_revision: dict[str, Any]
+    awaiting_initial_request: bool
     lifecycle_interaction_submission: dict[str, Any]
     selected_skill_names: list[str]
     phase: str
@@ -46,11 +48,15 @@ class ProjectState(TypedDict, total=False):
     change_impact_code_scan: dict[str, Any]
     revision_impact: dict[str, Any]
     revision_continuation: dict[str, Any]
+    revision_build_entries: dict[str, Any]
+    revision_source_handoff_complete: bool
     revision_draft: dict[str, Any]
     revision_interaction: dict[str, Any]
     document_review: dict[str, Any]
     design_change_submission: bool
     design_revision_intent: dict[str, Any]
+    # 新修订中尚未生成本轮草稿的产物，只以正式文档作为首次输入。
+    formal_revision_pending_artifacts: list[str]
     design_change_request: str
     design_conversation_target: PlanningConversationTarget | None
     design_change_target: str
@@ -64,6 +70,8 @@ class ProjectState(TypedDict, total=False):
     product_stage_conversation: bool
     application_planning_interaction: dict[str, Any]
     planning_stage_handoff: dict[str, Any]
+    planning_scope_id: str
+    planning_development_entered: bool
     application_planning_review_route: str
     requirement_revision_id: str
     direct_modification_owner: str
@@ -148,6 +156,7 @@ class ProjectState(TypedDict, total=False):
     application_planning_confirmation: dict[str, Any]
     template_reconcile_pending: bool
     template_preparation: dict[str, Any] | None
+    template_bootstrap: dict[str, Any]
     ui_designs: dict[str, Any]
     ui_design_action: dict[str, Any]
     workspace_snapshot_summary: dict[str, Any]

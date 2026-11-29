@@ -29,8 +29,7 @@ class WorkbenchDocumentReviewTests(unittest.IsolatedAsyncioTestCase):
         commit_technical_plan_document({"workspace": str(self.h.workspace)},
             {**deepcopy(self.h.candidate), "confirmation_status": "confirmed"})
         state = load_application_lifecycle(self.h.workspace)
-        write_application_lifecycle(self.h.workspace, state.model_copy(update={"initialization": state.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH, "status": ApplicationLifecycleStatus.COMPLETED})}))
+        write_application_lifecycle(self.h.workspace, state.model_copy(update={}))
 
     async def asyncTearDown(self) -> None:
         """关闭两个工作区的 SQLite 线程，不留下测试执行。"""

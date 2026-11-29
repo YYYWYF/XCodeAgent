@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { Modal } from 'antd'
 import { WorkbenchPhaseContext } from '../src/renderer/src/context/workbenchPhaseState'
 import RecoveryIncidentCard from '../src/renderer/src/components/RecoveryIncidentCard/RecoveryIncidentCard'
 import ApplicationPagePlanningModal from '../src/renderer/src/components/Welcome/ApplicationPagePlanningModal'
@@ -18,6 +19,41 @@ import { isDirectModificationScopeDenied, workbenchRecoveryIncident } from '../s
 import { recoveryFailureMessage } from '../src/renderer/src/service/recoveryFailureMessage'
 import type { ExecutionRecoveryCandidate, WorkflowRunPayload } from '../src/renderer/src/typings'
 import { workflowClarification } from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/workflowClarification'
+
+test('正常停止使用紧凑紫色状态卡，继续动作与原确认和禁用语义保持一致', () => {
+  const incident = { kind: 'recoverable' as const, title: '执行已中断', incidentId: 'stopped-preview',
+    recoveryMessage: '生成已停止，可以继续生成，也可以输入新的要求。',
+    action: { actionId: 'continue-original', kind: 'retry_business_node' as const,
+      targetNode: 'technical_planning_generate', label: '继续生成', description: '继续原任务', requiresConfirmation: false } }
+  let continued = 0
+  const onAction = (): void => { continued++ }
+  const markup = renderToStaticMarkup(createElement(RecoveryIncidentCard, { incident, onAction }))
+  assert.match(markup, /role="status"/)
+  assert.match(markup, /已停止任务/)
+  assert.match(markup, /继续生成/)
+  assert.doesNotMatch(markup, /agent-error-card|错误详情|执行已中断|生成已停止，可以/)
+  const originalAction = incident.action
+  // 直接触发真实组件上的原动作处理器，不启动 AI，也不需要模拟 Ant Design 浏览器环境。
+  const card = RecoveryIncidentCard({ incident, onAction })
+  card.props.children.props.children.at(-1).props.onClick()
+  assert.equal(continued, 1)
+  for (const state of [{ disabled: true }, { retrying: true }]) {
+    RecoveryIncidentCard({ incident, onAction, ...state }).props.children.props.children.at(-1).props.onClick()
+  }
+  assert.equal(continued, 1)
+  const savedConfirm = Modal.confirm
+  let confirmation: Parameters<typeof Modal.confirm>[0] | undefined
+  Modal.confirm = ((config) => { confirmation = config; return {} }) as typeof Modal.confirm
+  try {
+    incident.action = { ...incident.action, requiresConfirmation: true }
+    RecoveryIncidentCard({ incident, onAction }).props.children.props.children.at(-1).props.onClick()
+    assert.equal(continued, 1, '后端要求确认时不直接执行')
+    assert.ok(confirmation)
+    confirmation.onOk?.()
+    assert.equal(continued, 2)
+    assert.deepEqual(originalAction, { ...incident.action, requiresConfirmation: false }, 'UI 不修改 Backend 动作')
+  } finally { Modal.confirm = savedConfirm }
+})
 
 /** 产物问题只在详情保留文件名和解析错误，外层展示业务产物名称及明确生成动作。 */
 test('产品计划损坏的解析细节只出现在可展开详情中', () => {

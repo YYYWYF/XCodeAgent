@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, patch
 
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.domain.application_lifecycle import ApplicationInitialization
 from app.graph.direct_modification_workflow import build_direct_modification_graph
 from app.protocols.direct_modification import build_conversation_ag_ui_stream
 from app.services.application_lifecycle import (
@@ -32,8 +31,7 @@ class WorkbenchPlanningAdmissionTests(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(stage=stage, status=status), tempfile.TemporaryDirectory() as workspace:
                 state = create_application_lifecycle(application_id="app", application_name="阶段准入")
-                state = state.model_copy(update={"initialization": ApplicationInitialization(
-                    stage=stage, status=status, threadId="current-planning-thread")})
+                state = state.model_copy(update={})
                 write_application_lifecycle(workspace, state)
                 state = load_application_lifecycle(workspace)
                 with self.assertRaises(ApplicationPlanningInProgressError) as raised:
@@ -51,8 +49,7 @@ class WorkbenchPlanningAdmissionTests(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as workspace:
                 state = create_application_lifecycle(application_id="app", application_name="阶段准入")
-                state = state.model_copy(update={"initialization": ApplicationInitialization(
-                    stage=stage, status="running", threadId="current-planning-thread")})
+                state = state.model_copy(update={})
                 write_application_lifecycle(workspace, state)
                 state = load_application_lifecycle(workspace)
                 graph = build_direct_modification_graph(checkpointer=InMemorySaver())
@@ -75,5 +72,5 @@ class WorkbenchPlanningAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["status"], "failed")
                 self.assertEqual(result["summary"]["errorCode"], code)
                 self.assertEqual(result["summary"]["message"], str(ApplicationPlanningInProgressError(state)))
-                self.assertEqual(result["summary"]["lifecycle"]["initialization"]["threadId"], "current-planning-thread")
+                self.assertNotIn('lifecycle', result["summary"])
                 self.assertEqual(load_application_lifecycle(workspace), state)

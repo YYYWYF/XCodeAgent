@@ -60,7 +60,7 @@ export type ApplicationPlanningRuntimeDependencies = {
   publishContent: (content: string) => void
   publishReply: (reply: TechnicalPlanningReply) => void
   publishWorkflow: (workflow: WorkflowRunPayload) => void
-  onTechnicalPlanConfirmed: (confirmation: ApplicationPlanningConfirmation) => Promise<boolean>
+  onTechnicalPlanConfirmed: (confirmation?: ApplicationPlanningConfirmation) => Promise<boolean>
   onRevisionContinuation: (handoff: WorkflowRevisionContinuationHandoff) => Promise<void>
   session?: Pick<AgUiChatSession, 'sendMessage' | 'stop' | 'hasActiveRun'>
   /** 测试可替换短生命周期 Native Recovery 会话；生产不复用普通 Planning endpoint。 */
@@ -173,12 +173,9 @@ export class ApplicationPlanningRuntime {
     })
   }
 
-  /** 判断 lifecycle 是否仍是唯一允许在 checkpoint 缺失时首次启动 Graph 的初始状态。 */
+  /** 只识别本机刚创建且没有 Workflow 的首次输入，不靠磁盘生命周期恢复旧执行。 */
   private isFreshInitialState(state: ApplicationPlanningCurrentState): boolean {
-    return (
-      state.lifecycle.initialization.stage === 'collecting_requirement' &&
-      state.lifecycle.initialization.status === 'pending'
-    )
+    return !state.workflow && !state.restoreArtifactsFromDisk
   }
 
   /** 先提交实时帧，再同步读取 reducer 合并结果供聊天历史投递。 */
@@ -228,30 +225,12 @@ export class ApplicationPlanningRuntime {
       // ActionPlan 尚未签发也不能落入普通阶段启动，否则会抢在孤儿识别前重复生成。
       return
     }
-    if (
-      [
-        'generating_application_template_files',
-        'application_template_generation_failed',
-        'ready_for_workbench'
-      ].includes(current.lifecycle.initialization.stage)
-    )
-      return
-    if (current.lifecycle.initialization.status === 'awaiting_user') {
-      // 新迭代发起时前端标记 awaiting_user 但后端 checkpoint 尚未建立，
-      // 跳过 reconcile 避免误报"规划状态尚未同步"，等用户输入需求后再触发。
-      //
-      // 判据必须带上 stage：后端写盘的 lifecycle 是 pending，只有前端
-      // handleConfirmIteration 在内存里把它标成 awaiting_user（与 utils.ts 的
-      // shouldInjectPlanningPlaceholder 同一约定）。只按 status + 无 workflow 判，
-      // 会把「恢复既有会话、尚未产出 workflow」这一正常情形一起拦掉。
-      const awaitingIterationRequest =
-        !current.restoreArtifactsFromDisk &&
-        !current.workflow &&
-        current.lifecycle.initialization.stage === 'collecting_requirement'
-      if (awaitingIterationRequest) return
-      await this.reconcileCurrentState()
+    if (current.awaitingInitialRequest) return
+    if (!current.workflow) {
+      await this.runPlanning(buildApplicationPlanningRequest(current.application))
       return
     }
+    if (current.recovery?.classification === 'awaiting_user' || current.recovery?.classification === 'completed') return
     if (applicationPlanningDisplayStatus(current) !== 'running') return
     await this.runPlanning(
       current.workflow
@@ -260,7 +239,7 @@ export class ApplicationPlanningRuntime {
     )
   }
 
-  /** 先对账，再提交 Backend 签发的恢复动作；缺少 action identity 时保持 fail closed。 */
+  /** 先读取当前事实，再从原节点继续；等待确认时保留原卡片。 */
   async retryCurrentFailure(): Promise<void> {
     this.dispatch({
       type: 'recovery_action_started',
@@ -277,8 +256,13 @@ export class ApplicationPlanningRuntime {
       if (outcome.status !== 'recovered') return
       const current = this.requireCurrentState()
       const recovery = current.recovery
+      if (recovery?.canContinue) {
+        await this.continueGeneration()
+        return
+      }
       // 重试对账发现同一规划已完成时，只消费服务端已签发的原续接，不重新执行模板节点。
-      if (current.workflow?.summary.status === 'completed' && revisionContinuationHandoffFromWorkflow(current.workflow)) {
+      if (current.workflow?.summary.status === 'completed' &&
+          (revisionContinuationHandoffFromWorkflow(current.workflow) || workflowConfirmation(current.workflow))) {
         await this.handlePlanningResult(this.runToken, current.workflow)
         return
       }
@@ -307,6 +291,28 @@ export class ApplicationPlanningRuntime {
     }
   }
 
+  /** 继续只携带工作区和线程；服务端按当前节点事实执行，不要求旧恢复凭据。 */
+  private async continueGeneration(): Promise<void> {
+    const node = this.requireCurrentState().recovery?.recoveryActionPlan?.primaryAction?.targetNode
+    await this.withExclusiveTransport(async (token) => {
+      const current = this.requireCurrentState()
+      const workspaceRoot = current.application.workspaceRoot
+      if (!workspaceRoot) throw new Error('应用缺少 workspaceRoot。')
+      if (node === 'template_preparation') {
+        // 初次模板继续复用原下载、停止及成功导航编排，不另造一个只更新元数据的入口。
+        const succeeded = await this.dependencies.onTechnicalPlanConfirmed()
+        if (this.isCurrentRun(token)) this.completed = succeeded
+        return
+      }
+      const merged = await this.sendMessageWithinTransport(token, '继续生成', {
+        application: current.application, editorMode: 'frontend', workspaceRoot,
+        applicationPlanningRecovery: { action: 'continue', workspaceRoot, applicationId: this.applicationId }
+      })
+      await this.handlePlanningResult(token, merged)
+    })
+    await this.reconcileCurrentState()
+  }
+
   /** 新迭代发起后用户输入需求，用用户输入的消息启动 planning workflow。 */
   async startIterationPlanning(
     userRequest: string,
@@ -331,22 +337,14 @@ export class ApplicationPlanningRuntime {
     await this.runPlanning(request)
   }
 
-  /** 通过独立 AG-UI 动作重试失败的 Template Reconcile，不伪造技术规划恢复。 */
+  /** 模板卡沿相同事实恢复入口继续，不以 lifecycle 中的失败标记决定资格。 */
   async retryTemplateReconcile(): Promise<void> {
-    const outcome = await this.reconcileCurrentState()
-    if (outcome.status !== 'recovered') return
-    const current = this.requireCurrentState()
-    if (current.lifecycle.activeFormalRevision?.status !== 'template_reconcile_failed') return
-    await this.runPlanning(
-      buildApplicationPlanningRequest(current.application),
-      undefined,
-      undefined,
-      'retry_template_reconcile'
-    )
+    await this.retryCurrentFailure()
   }
 
   /** 正式设计或技术修订统一使用原 Planning Runtime 更新当前规划并发送用户请求。 */
   async startDesignRevision(input: WorkflowDesignStageRevisionStart): Promise<void> {
+    this.started = true
     await this.runPlanning(input.request, undefined, input)
   }
 
@@ -367,6 +365,11 @@ export class ApplicationPlanningRuntime {
     }
     let current = this.requireCurrentState()
     if (workflow.threadId !== current.threadId) throw new Error('当前规划确认卡已经失效。')
+    if (designChangeRequest?.trim() && current.recovery?.canContinue) {
+      // 生成已停止时新文字是新请求；新 Run 的 Workflow 到达后撤下旧继续入口。
+      await this.runPlanning(designChangeRequest.trim())
+      return
+    }
     const cardRevision = answers.__applicationPlanningAction === 'revise' &&
       typeof answers.technical_plan_confirmation === 'string'
       ? answers.technical_plan_confirmation.trim() : ''
@@ -477,20 +480,13 @@ export class ApplicationPlanningRuntime {
     this.dispatch({ type: 'planning_end_started', applicationId: this.applicationId, threadId: this.threadId })
     try {
       const end = this.dependencies.endPlanningExecution ?? endApplicationPlanningExecution
-      const lifecycle = await end(current.application, this.threadId)
+      await end(current.application, this.threadId)
       // 服务端已确认真实退出；旧 transport 的收口异常不撤销成功的结束。
       await this.session.stop().catch(() => undefined)
       if (!this.isCurrentRun(token)) return
-      const message = '本轮任务已结束，已有文件已保留。'
-      const workflow: WorkflowRunPayload = {
-        runId: current.workflow?.runId || current.lifecycle.activeRunId || 'planning-ended',
-        threadId: this.threadId, events: [], state: { workflow_scope: 'application_planning' },
-        summary: { status: 'completed', phase: 'plan_control', message, lifecycle,
-          planControl: { action: 'end', status: 'ended', targetRunId: current.workflow?.runId || current.lifecycle.activeRunId } }
-      }
       this.runActive = false
-      this.dispatch({ type: 'planning_ended', applicationId: this.applicationId, threadId: this.threadId, lifecycle, workflow })
-      this.dependencies.publishWorkflow(workflow)
+      // 停止只终止后台；原生确认门仍显示确认卡，其他节点由现场提供继续生成。
+      await this.reconcileCurrentState()
       acknowledgeEnd(true)
     } catch (reason) {
       this.reportRecoveryActionFailure(reason, '结束任务失败，请重试结束任务。')
@@ -595,7 +591,7 @@ export class ApplicationPlanningRuntime {
   /** 执行一次只读对账，失败只更新 Connection State，不伪造业务 Recovery。 */
   private async performReconcile(background: boolean): Promise<PlanningReconcileOutcome> {
     const current = this.requireCurrentState()
-    if (this.runActive) throw new Error('当前 Planning write transport 尚未结束。')
+    if (this.runActive || this.session.hasActiveRun()) return { status: 'recovered' }
     // Runtime 重建后本地 token 从零开始，但 Canonical State 保留上一实例的连接代次。
     // 新对账必须越过该代次，否则 reducer 会丢弃权威结果并一直停在 reconciling。
     this.runToken = Math.max(this.runToken, current.connection.requestGeneration)
@@ -617,17 +613,13 @@ export class ApplicationPlanningRuntime {
           threadId: this.threadId, requestGeneration: token })
         return { status: 'checkpoint_missing' }
       }
-      if (
-        snapshot.workflow.threadId !== this.threadId ||
-        snapshot.lifecycle.application.id !== this.applicationId
-      ) {
+      if (snapshot.workflow.threadId !== this.threadId) {
         throw new Error('应用规划权威快照身份不匹配。')
       }
       this.dispatch({
         type: 'reconcile_received',
         applicationId: this.applicationId,
         threadId: this.threadId,
-        lifecycle: snapshot.lifecycle,
         workflow: snapshot.workflow,
         recovery: snapshot.recovery,
         requestGeneration: token
@@ -850,12 +842,8 @@ export class ApplicationPlanningRuntime {
       )
       // 断线只证明本轮 transport 结束，不能证明正式修订尚未进入。
       // 保留已准备的设计会话和来源回执，重连后通过权威对账恢复原 Graph。
-      const activeRevision = this.requireCurrentState().lifecycle.activeFormalRevision
-      const designRevisionEntered = designRevision && activeRevision &&
-        activeRevision.impactInteractionId === designRevision.impact.interactionId &&
-        activeRevision.sourceThreadId === designRevision.sourceConversationThreadId &&
-        activeRevision.sourceRunId === designRevision.sourceRunId &&
-        activeRevision.planningThreadId === this.threadId
+      const revision = this.requireCurrentState().workflow?.state?.formal_revision as { changeId?: string } | undefined
+      const designRevisionEntered = Boolean(designRevision && revision?.changeId)
       if (designRevision && (outcome === 'uncertain' || designRevisionEntered)) return
       if ((interaction || designRevision || workflowAction) && outcome !== 'recovered') throw reason
     }
@@ -882,6 +870,8 @@ export class ApplicationPlanningRuntime {
       revisionRequest: designRevision
         ? {
             source: 'conversation_handoff',
+            sourceThreadId: designRevision.sourceConversationThreadId,
+            sourceRunId: designRevision.sourceRunId,
             formalBranch: designRevision.impact.formalBranch,
             target: designRevision.target,
             request: designRevision.request,
@@ -893,7 +883,7 @@ export class ApplicationPlanningRuntime {
           ? undefined
           : workflowDebugOverride || {
               enabled: true,
-              resumeFrom: planningResumeFrom(current.lifecycle)
+              resumeFrom: planningResumeFrom(current.workflow)
             },
       workflowScope: 'application_planning',
       workspaceRoot: current.application.workspaceRoot

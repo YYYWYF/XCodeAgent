@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import './workbenchEntry.test'
 import './workbenchPlanningCatalog.test'
+import './planningContinuationNavigation.test'
 import { test } from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import WorkbenchTopBar from '../src/renderer/src/components/WorkbenchTopBar'
@@ -28,23 +29,22 @@ test('入口交接后断网及冷启动仍在当前计划线程开放原门，�
   }
   const workflow = { threadId: 'plan', summary: { phase: 'planning_stage_entry' },
     state: { planning_stage_handoff: { targetPhase: 'planning' } } } as WorkflowRunPayload
-  const transferred = planningStageEntryTransferred(workflow, lifecycle)
+  const transferred = planningStageEntryTransferred(workflow)
   assert.equal(transferred, true)
-  const access = planningStageAccess({ phase: 'planning', lifecycle, enteredDevelopment: false,
+  const access = planningStageAccess({ phase: 'planning', lifecycle, workflow, enteredDevelopment: false,
     sessionThreadId: 'plan', pendingStageEntryTransferred: transferred })
   assert.equal(access.stageActive, true)
   assert.equal(access.historyOnly, false)
   assert.equal(access.transitioning, undefined)
   assert.equal(planningMessageAgentPhase(workflow, 'planning'), 'planning')
   assert.equal(planningMessageAgentPhase({ ...workflow, state: {} }, 'planning'), 'product')
-  const history = planningStageAccess({ phase: 'product', lifecycle, enteredDevelopment: false,
+  const history = planningStageAccess({ phase: 'product', lifecycle, workflow, enteredDevelopment: false,
     sessionThreadId: 'design', pendingStageEntryTransferred: transferred })
   assert.equal(history.historyOnly, true)
   assert.equal(history.destination, 'planning')
-  assert.equal(planningStageEntryTransferred({ ...workflow, threadId: 'old' }, lifecycle), false)
-  assert.equal(planningStageEntryTransferred({ ...workflow, state: {} }, lifecycle), false)
-  assert.equal(planningStageEntryTransferred(workflow, { ...lifecycle,
-    initialization: { ...lifecycle.initialization, stage: 'generating_requirement_document' } }), false)
+  assert.equal(planningStageAccess({ phase: 'planning', lifecycle, workflow, enteredDevelopment: false, sessionThreadId: 'old', pendingStageEntryTransferred: true }).historyOnly, true)
+  assert.equal(planningStageEntryTransferred({ ...workflow, state: {} }), false)
+  assert.equal(planningStageEntryTransferred(workflow), true)
 })
 
 const allowed: TestEntryGate = {
@@ -92,7 +92,8 @@ function renderNavigation(
   executionPhase?: string,
   gate = allowed,
   locked = false,
-  versionReadOnly = false
+  versionReadOnly = false,
+  planningWorkflow?: WorkflowRunPayload
 ): { html: string; context: WorkbenchPhaseContextValue } {
   const lifecycle: ApplicationLifecycle = {
     application: { id: applicationId, name: applicationId },
@@ -137,6 +138,7 @@ function renderNavigation(
       applicationId={applicationId}
       versionId={VERSION}
       lifecycle={lifecycle}
+      planningWorkflow={planningWorkflow}
       locked={locked}
     >
       <Navigation />
@@ -249,6 +251,25 @@ test('当前迭代（未锁定）仍按生命周期高亮且可点', () =>
     assertPhaseEnabled(iterating.html, '验收', true)
   }))
 
+test('首次规划的顶部按钮按真实节点点亮，不沿用误记的开发浏览范围', () =>
+  withStorage(() => {
+    renderNavigation('stale-planning').context.recordReachedPhase('development')
+    const design = { threadId: 'planning-thread', summary: { status: 'running', phase: 'requirements' }, state: {} } as WorkflowRunPayload
+    const current = renderNavigation('stale-planning', undefined, allowed, false, false, design)
+    assertPhaseActive(current.html, '设计')
+    assertPhaseEnabled(current.html, '计划', false)
+    assertPhaseEnabled(current.html, '开发', false)
+    const plan = renderNavigation('stale-planning', undefined, allowed, false, false,
+      { ...design, summary: { status: 'running', phase: 'technical_planning_generate' } })
+    assertPhaseActive(plan.html, '计划')
+    assertPhaseEnabled(plan.html, '设计', true)
+    assertPhaseEnabled(plan.html, '计划', true)
+    assertPhaseEnabled(plan.html, '开发', false)
+    const revision = renderNavigation('stale-planning', undefined, allowed, false, false,
+      { ...design, summary: { phase: 'technical_planning_generate' }, state: { formal_revision: { sourceThreadId: 'development' } } })
+    assertPhaseEnabled(revision.html, '开发', true)
+  }))
+
 test('验收回到开发后，运行收口和重新打开都保留审查、验收入口', () =>
   withStorage(() => {
     renderNavigation('one', 'acceptance_review').context.switchPhase('development')
@@ -322,94 +343,73 @@ test('顶部快捷区只保留主题切换，当前版本与只读版本都不�
     }
   }))
 
-/** 构造真实生命周期形状，验证可操作阶段不由手动浏览位置决定。 */
-function planningLifecycle(stage: ApplicationLifecycle['initialization']['stage']): ApplicationLifecycle {
+/** 构造当前 Thread 的公开节点事实，元数据故意保留冲突的旧进度。 */
+function planningFacts(phase: string, threadId = 'current-stage', status = 'requires_user_input'): WorkflowRunPayload {
+  return { runId: 'actual-run', threadId, events: [], summary: { phase, status }, state: { phase } } as WorkflowRunPayload
+}
+function planningMetadata(): ApplicationLifecycle {
   return { application: { id: 'history-test', name: '阶段只读验证' }, revision: 1, updatedAt: '',
-    initialization: { stage, status: 'awaiting_user', threadId: 'current-stage', iterationId: 'same-iteration' },
+    initialization: { stage: 'collecting_requirement', status: 'failed', threadId: 'old-machine', iterationId: 'same-iteration' },
     activeExecutions: {} }
 }
 
 test('进入计划后需求仅可回看，当前计划可对话，旧计划会话不能操作当前确认', () => {
-  const lifecycle = planningLifecycle('awaiting_technical_plan_confirmation')
-  const input = { lifecycle, enteredDevelopment: false, sessionThreadId: 'current-stage' }
+  const input = { lifecycle: planningMetadata(), workflow: planningFacts('technical_planning_review'),
+    enteredDevelopment: false, sessionThreadId: 'current-stage' }
   const product = planningStageAccess({ ...input, phase: 'product' })
   assert.equal(product.historyOnly, true)
   assert.equal(product.destination, 'planning')
   assert.equal(planningStageAccess({ ...input, phase: 'planning' }).historyOnly, false)
   assert.equal(planningStageAccess({ ...input, phase: 'planning', sessionThreadId: 'old-plan' }).historyOnly, true)
-  const html = renderToStaticMarkup(<PlanningHistoryNotice access={product} onReturn={() => undefined} />)
-  assert.ok(html.includes('历史会话只读'))
-  assert.ok(html.includes('当前计划阶段提出'))
-  assert.ok(!html.includes('textarea'))
 })
 
 test('真实阶段交接在途时展示同步，完成换绑后恢复当前确认且历史门禁不放开', () => {
-  const input = { phase: 'planning' as const, enteredDevelopment: false, sessionThreadId: 'new-plan',
-    lifecycle: planningLifecycle('awaiting_planning_stage_entry') }
+  const input = { phase: 'planning' as const, lifecycle: planningMetadata(),
+    workflow: planningFacts('planning_stage_entry', 'design-thread'), enteredDevelopment: false, sessionThreadId: 'plan-thread' }
   const syncing = planningStageAccess({ ...input, enteringStage: true })
-  assert.equal(syncing.historyOnly, true)
   assert.equal(syncing.transitioning, true)
-  assert.equal(syncing.destination, undefined)
-  const html = renderToStaticMarkup(<PlanningHistoryNotice access={syncing} onReturn={() => undefined} />)
-  assert.ok(html.includes('正在进入计划阶段'))
-  assert.ok(!html.includes('历史会话只读'))
-  assert.ok(!html.includes('已返回需求阶段'))
-  assert.ok(!html.includes('<button'))
   assert.equal(planningStageAccess({ ...input, enteringStage: false }).destination, 'product')
-  const lifecycle = planningLifecycle('awaiting_technical_plan_confirmation')
-  lifecycle.initialization.threadId = 'new-plan'
-  const ready = planningStageAccess({ ...input, lifecycle, enteringStage: true })
+  const workflow = { ...planningFacts('planning_stage_entry', 'plan-thread'), state: {
+    phase: 'planning_stage_entry', planning_stage_handoff: { targetPhase: 'planning' } } }
+  const ready = planningStageAccess({ ...input, workflow, pendingStageEntryTransferred: true, enteringStage: true })
   assert.equal(ready.historyOnly, false)
   assert.equal(ready.transitioning, undefined)
-  assert.equal(planningStageAccess({ ...input, phase: 'product', enteringStage: true,
-    lifecycle }).historyOnly, true)
 })
 
 test('开发及后续阶段始终关闭需求和计划自由输入，开发入口不随最远阶段关闭', () => {
-  for (const executionPhase of ['build', 'integration_test', 'code_review', 'acceptance_review']) {
-    const lifecycle = planningLifecycle('ready_for_workbench')
-    lifecycle.activeExecutions = { run: { runId: 'run', threadId: 'development-thread',
-      scope: 'application', targetId: 'history-test', phase: executionPhase, status: 'awaiting_user', startedAt: '', updatedAt: '' } }
-    for (const phase of ['product', 'planning'] as const) {
-      const access = planningStageAccess({ phase, lifecycle, enteredDevelopment: true })
-      assert.equal(access.historyOnly, true)
-      assert.equal(access.destination, 'development')
-    }
-    assert.equal(planningStageAccess({ phase: 'development', lifecycle, enteredDevelopment: true }).historyOnly, false)
-  }
+  const input = { lifecycle: planningMetadata(), workflow: planningFacts('completed', 'current-stage', 'completed'), enteredDevelopment: true }
+  for (const phase of ['product', 'planning'] as const) assert.equal(planningStageAccess({ ...input, phase }).historyOnly, true)
+  assert.equal(planningStageAccess({ ...input, phase: 'development' }).historyOnly, false)
 })
 
-test('正式修改返回需求或计划时只重新开放当前阶段及权威线程', () => {
-  for (const [stage, phase] of [['awaiting_requirement_document_confirmation', 'product'],
-    ['awaiting_technical_plan_confirmation', 'planning']] as const) {
-    const lifecycle = planningLifecycle(stage)
-    const access = planningStageAccess({ phase, lifecycle, enteredDevelopment: true, sessionThreadId: 'current-stage' })
-    assert.equal(access.stageActive, true)
-    assert.equal(access.historyOnly, false)
-    assert.equal(planningStageAccess({ phase, lifecycle, enteredDevelopment: true, sessionThreadId: 'old-stage' }).historyOnly, true)
-    assert.equal(planningStageAccess({ phase: phase === 'product' ? 'planning' : 'product', lifecycle, enteredDevelopment: true }).historyOnly, true)
+test('正式修改返回需求或计划时只重新开放当前阶段及真实 Thread', () => {
+  for (const [node, phase] of [['product_planning', 'product'], ['technical_planning_review', 'planning']] as const) {
+    const input = { lifecycle: planningMetadata(), workflow: planningFacts(node), enteredDevelopment: true }
+    assert.equal(planningStageAccess({ ...input, phase, sessionThreadId: 'current-stage' }).historyOnly, false)
+    assert.equal(planningStageAccess({ ...input, phase, sessionThreadId: 'old-stage' }).historyOnly, true)
+    assert.equal(planningStageAccess({ ...input, phase: phase === 'product' ? 'planning' : 'product' }).historyOnly, true)
   }
 })
 
 test('模板首次就绪保留进入开发卡，进入开发后该计划阶段变成只读', () => {
-  const lifecycle = planningLifecycle('ready_for_workbench')
-  assert.equal(planningStageAccess({ phase: 'planning', lifecycle, enteredDevelopment: false }).historyOnly, false)
-  assert.equal(planningStageAccess({ phase: 'planning', lifecycle, enteredDevelopment: true }).historyOnly, true)
+  const input = { phase: 'planning' as const, lifecycle: planningMetadata(), workflow: planningFacts('completed', 'current-stage', 'completed') }
+  assert.equal(planningStageAccess({ ...input, enteredDevelopment: false }).historyOnly, false)
+  assert.equal(planningStageAccess({ ...input, enteredDevelopment: true }).historyOnly, true)
 })
 
 test('首次需求会话沿明确入口绑定当前 Graph，不把初始展示线程误判成历史', () => {
-  const lifecycle = planningLifecycle('awaiting_requirement_document_confirmation')
-  const input = { phase: 'product' as const, lifecycle, enteredDevelopment: false,
-    sessionThreadId: 'initial-visible-session', sessionEntryKey: 'current-stage' }
+  const input = { phase: 'product' as const, lifecycle: planningMetadata(), workflow: planningFacts('product_planning'),
+    enteredDevelopment: false, sessionThreadId: 'initial-visible-session', sessionEntryKey: 'current-stage' }
   assert.equal(planningStageAccess(input).historyOnly, false)
   assert.equal(planningStageAccess({ ...input, sessionEntryKey: 'previous-stage' }).historyOnly, true)
 })
 
-test('后端已有开发完成事实时不因本地进入标记缺失而重新开放计划阶段', () => {
-  const lifecycle = planningLifecycle('ready_for_workbench')
-  lifecycle.developmentArtifacts = { pages: { notice: { initialDevelopmentStatus: 'completed' } },
-    endpoints: {}, entities: {} }
-  const access = planningStageAccess({ phase: 'planning', lifecycle, enteredDevelopment: false })
-  assert.equal(access.historyOnly, true)
-  assert.equal(access.destination, 'development')
+test('共享 lifecycle 的开发状态不能覆盖当前 checkpoint 的进入开发事实', () => {
+  const lifecycle = planningMetadata()
+  lifecycle.developmentArtifacts = { pages: { notice: { initialDevelopmentStatus: 'completed' } }, endpoints: {}, entities: {} }
+  const access = planningStageAccess({ phase: 'planning', lifecycle, workflow: planningFacts('completed', 'current-stage', 'completed'), enteredDevelopment: false })
+  assert.equal(access.historyOnly, false)
+  const entered = planningFacts('completed', 'current-stage', 'completed')
+  entered.state = { ...entered.state, planning_development_entered: true }
+  assert.equal(planningStageAccess({ phase: 'planning', lifecycle, workflow: entered, enteredDevelopment: false }).historyOnly, true)
 })

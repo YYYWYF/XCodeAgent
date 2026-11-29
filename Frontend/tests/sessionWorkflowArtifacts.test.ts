@@ -8,7 +8,7 @@ import { appendTechnicalPlanningOutput } from '../src/renderer/src/service/techn
 import { readWorkflowPayload } from '../src/renderer/src/service/agUiAgent'
 import type { WorkflowRunPayload } from '../src/renderer/src/typings'
 
-test('过程记录只留在当前内存，保存和重读会话保留确认门但不包含输出正文', async () => {
+test('过程记录随原会话保存，重读后正文和确认门都完整保留', async () => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'session-transient-output-'))
   try {
     const file = path.join(workspace, 'session.json')
@@ -30,13 +30,14 @@ test('过程记录只留在当前内存，保存和重读会话保留确认门�
       messages: [{ id: 1, role: 'assistant', content: '等待确认技术规划', workflow: live }]
     })
     const stored = await fs.readFile(file, 'utf8')
-    assert.doesNotMatch(stored, /technicalPlanningOutput|TRANSIENT_PROCESS_BODY_ONLY/)
+    assert.match(stored, /technicalPlanningOutput/)
+    assert.match(stored, /TRANSIENT_PROCESS_BODY_ONLY/)
     assert.equal(live.technicalPlanningOutput, output)
     assert.equal(live.technicalPlanningOutput?.entries[0].text, text)
 
     const page = await readSessionPage(file)
     const restored = readWorkflowPayload(page.session.messages[0].workflow)!
-    assert.equal(restored.technicalPlanningOutput, undefined)
+    assert.deepEqual(restored.technicalPlanningOutput, output)
     assert.equal(restored.runId, live.runId)
     assert.equal(restored.threadId, live.threadId)
     assert.equal(restored.summary.status, 'requires_user_input')

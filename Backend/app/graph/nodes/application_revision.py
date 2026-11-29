@@ -19,7 +19,6 @@ from app.services.application_config import read_application_config
 from app.services.entity_table_binding import bind_plan_entity_tables
 from app.services.application_revision_lifecycle import (
     discard_active_revision,
-    issue_revision_continuation,
     update_active_revision_progress,
 )
 from app.services.api_contract_validation import validate_api_contract_consistency
@@ -61,7 +60,7 @@ def start_application_revision(state: ProjectState) -> dict[str, Any]:
             workspace,
             active,
             interaction,
-            source_execution_run_id=str(state.get("active_run_id") or ""),
+            state=state,
         )
     if active.status == "building":
         # TechnicalPlan 确认后的 continuation 已由另一条前端开发会话消费；
@@ -128,7 +127,7 @@ def _handle_revision_interaction(
     active: Any,
     interaction: dict[str, Any],
     *,
-    source_execution_run_id: str,
+    state: dict,
 ) -> dict[str, Any]:
     """执行当前草稿的修订、确认或放弃，确认前不覆盖正式产物。"""
 
@@ -179,7 +178,7 @@ def _handle_revision_interaction(
     return _revision_continuation_ready(
         workspace,
         active.change_id,
-        source_execution_run_id=source_execution_run_id,
+        state={**state, "formal_revision": active.model_dump(mode="json", by_alias=True)},
     )
 
 
@@ -189,37 +188,14 @@ def _continue_design_revision(workspace: Path, active: Any) -> dict[str, Any]:
     return _revision_artifacts_confirmed(workspace, active.change_id)
 
 
-def _revision_continuation_ready(
-    workspace: Path,
-    change_id: str,
-    *,
-    source_execution_run_id: str,
-) -> dict[str, Any]:
-    """确认工作台 TechnicalPlan 后停图，并把 DAG continuation 交给开发会话。"""
-
-    technical_plan_path = workspace / WORKSPACE_ARTIFACT_DIR / "plans" / "technical-plan.json"
-    token, active = issue_revision_continuation(
-        workspace,
-        change_id=change_id,
-        technical_plan_path=technical_plan_path,
-        source_execution_run_id=source_execution_run_id,
-    )
-    return {
-        **_current_plan_state(workspace),
-        "phase": "application_revision",
-        "status": "revision_continuation_ready",
-        "change_id": change_id,
-        "revision_draft": {},
-        "revision_continuation": {
-            "changeId": active.change_id,
-            "formalBranch": active.formal_branch.value,
-            "action": "continue_revision_build",
-            "token": token,
-            "technicalPlanSha256": active.technical_plan_sha256,
-        },
-        "clarification": {},
-        "timeline": ["application_revision"],
-    }
+def _revision_continuation_ready(workspace: Path, change_id: str, *, state: dict) -> dict[str, Any]:
+    """确认后将下一步及上下文留在本线程，不向生命周期签发或保存凭据。"""
+    from app.services.revision_continuation_handoff import revision_continuation
+    revision = state["formal_revision"]
+    return {**_current_plan_state(workspace), "formal_revision": revision,
+        "phase": "application_revision", "status": "revision_continuation_ready", "change_id": change_id,
+        "revision_draft": {}, "revision_continuation": revision_continuation({**state, "formal_revision": revision}),
+        "clarification": {}, "timeline": ["application_revision"]}
 
 
 def _revision_artifacts_confirmed(workspace: Path, change_id: str) -> dict[str, Any]:

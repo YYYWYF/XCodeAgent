@@ -31,7 +31,6 @@ from app.protocols.application_page_planning import (
 )
 from app.services.application_lifecycle import (
     create_application_lifecycle,
-    transition_application_lifecycle,
     write_application_lifecycle,
 )
 
@@ -109,13 +108,9 @@ class ApplicationPlanningRecoveryProjectionTests(unittest.IsolatedAsyncioTestCas
     async def test_user_ended_execution_reopens_as_separate_end_receipt(self) -> None:
         """主动结束后只读恢复保持结束语义，不重放 Graph 或再次签发旧确认门。"""
         source = self.source.model_copy(update={"status": DurableExecutionStatus.CANCELLED, "failure": None})
-        lifecycle = create_application_lifecycle(application_id="planning-app", application_name="结束恢复",
-            initialization_thread_id=source.thread_id)
+        lifecycle = create_application_lifecycle(application_id="planning-app", application_name="结束恢复")
         write_application_lifecycle(self.workspace, lifecycle.model_copy(update={
-            "initialization": lifecycle.initialization.model_copy(update={
-                "stage": ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-                "status": ApplicationLifecycleStatus.CANCELLED,
-            }),
+
         }))
         graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(
             values={"active_run_id": source.run_id, "phase": "technical_planning",
@@ -152,11 +147,8 @@ class ApplicationPlanningRecoveryProjectionTests(unittest.IsolatedAsyncioTestCas
 
     async def test_released_failed_owner_still_gets_missing_entry_notice(self) -> None:
         """先读 lifecycle 释放 owner 后，同一失败 thread 仍显示无入口提示。"""
-        lifecycle = create_application_lifecycle(application_id="planning-app", application_name="验收",
-            initialization_thread_id=self.source.thread_id)
-        lifecycle = lifecycle.model_copy(update={"initialization": lifecycle.initialization.model_copy(
-            update={"stage": ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-                    "status": ApplicationLifecycleStatus.FAILED})})
+        lifecycle = create_application_lifecycle(application_id="planning-app", application_name="验收")
+        lifecycle = lifecycle.model_copy(update={})
         write_application_lifecycle(str(self.workspace), lifecycle)
 
         async def empty_history(config):
@@ -191,7 +183,6 @@ class ApplicationPlanningRecoveryProjectionTests(unittest.IsolatedAsyncioTestCas
                         operation_id="technical-plan-operation",
                         operation=ApplicationPlanningOperation.INITIAL,
                         boundary=boundary,
-                        request="创建任务中心",
                     )
                 ),
             }
@@ -235,25 +226,9 @@ class ApplicationPlanningRecoveryProjectionTests(unittest.IsolatedAsyncioTestCas
         lifecycle = create_application_lifecycle(
             application_id="planning-app",
             application_name="任务中心",
-            initialization_thread_id=self.source.thread_id,
+
             active_run_id=self.source.run_id,
         )
-        for stage, status in (
-            (ApplicationLifecycleStage.ANALYZING_REQUIREMENT, ApplicationLifecycleStatus.RUNNING),
-            (
-                ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-                ApplicationLifecycleStatus.RUNNING,
-            ),
-            (
-                ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION,
-                ApplicationLifecycleStatus.AWAITING_USER,
-            ),
-        ):
-            lifecycle = transition_application_lifecycle(
-                lifecycle,
-                stage=stage,
-                status=status,
-            )
         write_application_lifecycle(self.workspace, lifecycle)
 
         projection = await self._project(

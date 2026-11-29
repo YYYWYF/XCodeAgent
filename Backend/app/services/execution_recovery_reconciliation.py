@@ -7,8 +7,6 @@ from typing import Any
 
 from app.domain.application_lifecycle import (
     ApplicationLifecycle,
-    ApplicationLifecycleStage,
-    ApplicationLifecycleStatus,
     WorkbenchExecutionStatus,
 )
 from app.domain.execution_recovery import (
@@ -25,7 +23,6 @@ from app.protocols.workflow.lifecycle import (
 from app.services.application_lifecycle import (
     complete_workbench_execution,
     load_application_lifecycle,
-    persist_application_lifecycle_transition,
 )
 
 
@@ -48,13 +45,6 @@ async def reconcile_interrupted_execution_state(
             status=status,
             values=values,
             snapshot=snapshot,
-        )
-    else:
-        _reconcile_application_planning_lifecycle(
-            workspace,
-            source=source,
-            status=status,
-            values=values,
         )
     # lifecycle 写盘成功后才收口 Durable；若此处再次崩溃，下一次启动仍会看到
     # INTERRUPTED source，并可幂等重做 mirror 对账，而不会重跑任何 Graph Node。
@@ -149,93 +139,6 @@ def _reconcile_workbench_lifecycle(
     raise ValueError(f"不支持的 Workbench checkpoint 终态：{status.value}")
 
 
-def _reconcile_application_planning_lifecycle(
-    workspace: str | Path,
-    *,
-    source: DurableExecutionRecord,
-    status: DurableExecutionStatus,
-    values: dict[str, Any],
-) -> ApplicationLifecycle | None:
-    """验证 Planning 节点已写下的生命周期，缺口时仅用现有状态 API 补写终态。"""
-
-    lifecycle = load_application_lifecycle(workspace)
-    if lifecycle is None:
-        return lifecycle
-    if lifecycle.active_run_id not in {None, source.run_id}:
-        raise ValueError("ApplicationLifecycle active_run_id 与 checkpoint source 不一致。")
-    committed = _committed_planning_lifecycle(values)
-    if committed is not None:
-        committed_stage, committed_status, committed_run_id = committed
-        if committed_run_id not in {None, source.run_id}:
-            raise ValueError("checkpoint lifecycle 镜像的 active_run_id 与 source 不一致。")
-        if (
-            lifecycle.initialization.stage is committed_stage
-            and lifecycle.initialization.status is committed_status
-            and (
-                committed_run_id is None
-                or lifecycle.active_run_id == committed_run_id
-            )
-        ):
-            # 业务节点已经把同一份 lifecycle 写盘；Graph terminal 只能验证它，
-            # 不能把模板生成等仍在异步收口的阶段误标成 completed。
-            return lifecycle
-        return persist_application_lifecycle_transition(
-            workspace,
-            stage=committed_stage,
-            status=committed_status,
-            active_run_id=committed_run_id or source.run_id,
-            error=lifecycle.error if committed_status is ApplicationLifecycleStatus.FAILED else None,
-        )
-    if status is DurableExecutionStatus.COMPLETED:
-        # 当前 planning checkpoint 没有镜像载荷时，保留业务节点已经写下的 lifecycle；
-        # Durable terminal status 不等价于 ApplicationLifecycle 已完成。
-        return lifecycle
-    desired = {
-        DurableExecutionStatus.AWAITING_USER: ApplicationLifecycleStatus.AWAITING_USER,
-        DurableExecutionStatus.FAILED: ApplicationLifecycleStatus.FAILED,
-        DurableExecutionStatus.CANCELLED: ApplicationLifecycleStatus.CANCELLED,
-        DurableExecutionStatus.STOPPED: ApplicationLifecycleStatus.STOPPED,
-    }.get(status)
-    if desired is None:
-        raise ValueError(f"不支持的 Planning checkpoint 终态：{status.value}")
-    if (
-        lifecycle.initialization.status is desired
-        and lifecycle.active_run_id == source.run_id
-    ):
-        return lifecycle
-    return persist_application_lifecycle_transition(
-        workspace,
-        stage=lifecycle.initialization.stage,
-        status=desired,
-        active_run_id=source.run_id,
-        error=lifecycle.error if desired is ApplicationLifecycleStatus.FAILED else None,
-    )
-
-
-def _committed_planning_lifecycle(
-    values: dict[str, Any],
-) -> tuple[ApplicationLifecycleStage, ApplicationLifecycleStatus, str | None] | None:
-    """解析 checkpoint 携带的 Planning lifecycle 镜像，供 API 对账而非直接改文件。"""
-
-    payload = values.get("lifecycle")
-    if not isinstance(payload, dict):
-        return None
-    initialization = payload.get("initialization")
-    if not isinstance(initialization, dict):
-        return None
-    stage_value = str(initialization.get("stage") or "").strip()
-    status_value = str(initialization.get("status") or "").strip()
-    if not stage_value or not status_value:
-        return None
-    try:
-        stage = ApplicationLifecycleStage(stage_value)
-        lifecycle_status = ApplicationLifecycleStatus(status_value)
-    except ValueError as exc:
-        raise ValueError("checkpoint 携带了无法识别的 ApplicationLifecycle 镜像。") from exc
-    active_run_id = str(
-        payload.get("activeRunId") or payload.get("active_run_id") or ""
-    ).strip() or None
-    return stage, lifecycle_status, active_run_id
 
 
 def _snapshot_values(snapshot: Any | None) -> dict[str, Any]:

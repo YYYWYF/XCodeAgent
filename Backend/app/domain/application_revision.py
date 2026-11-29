@@ -171,10 +171,10 @@ class StartRevisionRequest(RevisionModel):
 
 
 class RevisionContinuationRequest(RevisionModel):
-    """校验前端只能回传 changeId 与不透明一次性 continuation token。"""
+    """开发交接只携带修改身份和对应规划线程，不接收恢复凭据。"""
 
     change_id: str = Field(alias="changeId", min_length=1, max_length=256)
-    token: str = Field(min_length=32, max_length=1024)
+    planning_thread_id: str = Field(alias="planningThreadId", min_length=1, max_length=512)
 
 
 class RevisionDraftInteraction(RevisionModel):
@@ -281,28 +281,4 @@ class ActiveFormalRevision(RevisionModel):
         default_factory=list,
         alias="remainingArtifacts",
         max_length=100,
-    )
-    technical_plan_sha256: str | None = Field(
-        default=None,
-        alias="technicalPlanSha256",
-        pattern=r"^[0-9a-f]{64}$",
-    )
-    continuation_token_sha256: str | None = Field(
-        default=None,
-        alias="continuationTokenSha256",
-        pattern=r"^[0-9a-f]{64}$",
-    )
-    continuation_lifecycle_revision: int | None = Field(
-        default=None,
-        alias="continuationLifecycleRevision",
-        ge=1,
-    )
-    continuation_source_run_id: str | None = Field(
-        default=None,
-        alias="continuationSourceRunId",
-        max_length=512,
-    )
-    continuation_consumed_at: datetime | None = Field(
-        default=None,
-        alias="continuationConsumedAt",
     )

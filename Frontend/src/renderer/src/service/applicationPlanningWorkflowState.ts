@@ -5,6 +5,11 @@ import type {
 } from '../typings'
 import { retainTechnicalPlanningOutput } from './technicalPlanningOutput'
 
+/** 本轮界面作用域来自本机现场；阶段交接保留 checkpoint 中的原始作用域。 */
+export function planningWorkflowScope(workflow: WorkflowRunPayload | undefined, threadId = ''): string {
+  return String(workflow?.state?.planningScopeId || threadId)
+}
+
 export type PlanningWorkflowActivity = {
   status: 'running' | 'completed' | 'failed'
   title: string
@@ -121,21 +126,15 @@ export function retainApplicationPlanningInterrupt(
   incoming = retainTechnicalPlanningOutput(previous, incoming)
   const sameRun =
     previous?.threadId === incoming.threadId && previous?.runId === incoming.runId
-  // 同一恢复轮一旦开始生成 TechnicalPlan，晚到的入口 checkpoint 帧只能视为旧投影，
-  // 不能把计划阶段重新拉回“进入计划阶段”的确认卡。
+  // 原生 checkpoint 确认门优先于 UI 预告，不能被此前预测的生成进度判作阶段回退。
+  if (!previous || !sameRun || applicationPlanningInterrupt(incoming)) return incoming
+  // 没有原生确认门的旧入口进度帧，仍不能覆盖同轮已经开始的技术规划展示。
   if (
     sameRun &&
     planningWorkflowPhase(previous) === 'technical_planning' &&
     planningWorkflowPhase(incoming) === 'planning_stage_entry'
   ) {
     return previous
-  }
-  if (
-    !previous ||
-    !sameRun ||
-    applicationPlanningInterrupt(incoming)
-  ) {
-    return incoming
   }
   const retainedInterrupt = applicationPlanningInterrupt(previous)
   if (!retainedInterrupt) return incoming
@@ -286,49 +285,16 @@ export function shouldBackfillPlanningWorkflow(
   return !newRoundPending && planningWorkflowSettlesLoading(workflow)
 }
 
-/** 把应用初始化生命周期节点映射为创建规划 Graph 的当前阶段。 */
-function planningPhaseForLifecycleStage(stage: string): string {
-  if (
-    [
-      'collecting_requirement',
-      'analyzing_requirement',
-      'awaiting_requirement_clarification'
-    ].includes(stage)
-  ) {
-    return 'requirements'
-  }
-  if (
-    ['generating_requirement_document', 'awaiting_requirement_document_confirmation'].includes(
-      stage
-    )
-  ) {
-    return 'product_planning'
-  }
-  if (['generating_ui_designs', 'awaiting_ui_design_confirmation'].includes(stage)) {
-    return 'ui_confirmation'
-  }
-  if (stage === 'awaiting_planning_stage_entry') return 'planning_stage_entry'
-  if (['generating_technical_plan', 'awaiting_technical_plan_confirmation'].includes(stage)) {
-    return 'technical_planning'
-  }
-  return ''
-}
-
-// 优先使用权威生命周期收口设计到规划的边界，再读取节点事件兼容流式摘要滞后。
+/** 直接按实时节点事件或当前 Thread 快照判断可见阶段。 */
 export function planningWorkflowPhase(workflow?: WorkflowRunPayload): string {
   const events = workflow?.events || []
-  const lastEvent = events.length ? events[events.length - 1] : undefined
-  const startedPhase =
-    lastEvent?.type === 'workflow.node.started'
-      ? lastEvent.nodeName || lastEvent.node?.id
-      : undefined
-  const phase = String(startedPhase || workflow?.summary?.phase || '')
-  // 模板收口已进入独立节点时，旧的技术规划确认 lifecycle 不能覆盖真实执行阶段。
-  if (phase === 'template_reconcile') return phase
-  const lifecyclePhase = planningPhaseForLifecycleStage(planningWorkflowLifecycleStage(workflow))
-  if (lifecyclePhase) return lifecyclePhase
-  // TechnicalPlan 的事务子节点都属于同一个可见规划阶段；首帧尚无 lifecycle 时也要显示生成进度。
-  return phase.startsWith('technical_planning_') ? 'technical_planning' : phase
+  const last = events.length ? events[events.length - 1] : undefined
+  const running = ['running', 'in_progress'].includes(String(workflow?.summary.status || ''))
+  const node = String((running && last?.type === 'workflow.node.started' ? last.nodeName || last.node?.id : '') ||
+    workflow?.state?.planning_node || workflow?.state?.phase || workflow?.summary.phase || '')
+  if (node.startsWith('technical_planning')) return 'technical_planning'
+  return ({ requirements_review: 'requirements', requirement_document_review: 'product_planning',
+    ui_confirmation_review: 'ui_confirmation' } as Record<string, string>)[node] || node
 }
 // 从 Workflow 或生命周期快照读取当前需求是否已通过用户确认门禁。
 export function planningRequirementsConfirmed(
@@ -365,25 +331,33 @@ export function planningRequirementsConfirmed(
   return Boolean(requirementSpecPath && !requirementSpecPath.match(/[\\/]drafts[\\/]/))
 }
 
-// 从公开 Workflow 状态读取应用规划生命周期的当前阶段。
-export function planningWorkflowLifecycleStage(workflow?: WorkflowRunPayload): string {
-  for (const source of [workflow?.state, workflow?.state, workflow?.summary]) {
-    const lifecycle = source?.lifecycle
-    if (!lifecycle || typeof lifecycle !== 'object') continue
-    const initialization = (lifecycle as Record<string, unknown>).initialization
-    if (!initialization || typeof initialization !== 'object') continue
-    const stage = (initialization as Record<string, unknown>).stage
-    if (typeof stage === 'string' && stage) return stage
+/** 将本次 Runtime/checkpoint/文档事实转换为现有界面的阶段标签，不读取 lifecycle。 */
+export function planningWorkflowStage(workflow?: WorkflowRunPayload): string {
+  if (!workflow) return ''
+  const phase = planningWorkflowPhase(workflow)
+  const waiting = workflow.summary.status === 'requires_user_input'
+  const template = workflow.state?.template_bootstrap as { status?: string; error?: string } | undefined
+  if (phase === 'completed' || (phase === 'template_preparation' && template?.status === 'completed')) return 'ready_for_workbench'
+  if (phase === 'template_preparation') return template?.error ? 'application_template_generation_failed' : 'generating_application_template_files'
+  if (phase === 'template_reconcile') return workflow.summary.status === 'completed' ? 'ready_for_workbench' : 'generating_technical_plan'
+  if (phase === 'planning_stage_entry') return 'awaiting_planning_stage_entry'
+  if (phase === 'technical_planning') {
+    if (workflow.summary.status === 'completed' && workflow.state?.application_planning_confirmation) return 'generating_application_template_files'
+    return waiting ? 'awaiting_technical_plan_confirmation' : 'generating_technical_plan'
   }
-  return ''
+  if (phase === 'ui_confirmation') return waiting ? 'awaiting_ui_design_confirmation' : 'generating_ui_designs'
+  if (phase === 'product_planning') return waiting ? 'awaiting_requirement_document_confirmation' : 'generating_requirement_document'
+  return waiting ? 'awaiting_requirement_clarification' : 'analyzing_requirement'
 }
 
 // 只在本轮 TechnicalPlan 已确认并进入模板阶段时允许触发模板初始化，拒绝上游修订快照携带的旧终态确认。
 export function planningTechnicalPlanConfirmed(workflow?: WorkflowRunPayload): boolean {
+  const phase = planningWorkflowPhase(workflow)
+  const stage = planningWorkflowStage(workflow)
+  const templateUpdated = phase === 'template_reconcile' && stage === 'ready_for_workbench'
   if (
-    planningWorkflowPhase(workflow) !== 'technical_planning' ||
-    workflow?.summary.status !== 'completed' ||
-    planningWorkflowLifecycleStage(workflow) !== 'generating_application_template_files'
+    !(templateUpdated || (phase === 'technical_planning' && stage === 'generating_application_template_files')) ||
+    workflow?.summary.status !== 'completed'
   ) {
     return false
   }
@@ -399,8 +373,7 @@ export function planningTechnicalPlanConfirmed(workflow?: WorkflowRunPayload): b
 
 // 判断当前是否正在生成由需求事实与产品规划共同组成的需求文档。
 export function planningRequirementsDocumentGenerating(
-  workflow?: WorkflowRunPayload,
-  lifecycleStage?: string
+  workflow?: WorkflowRunPayload
 ): boolean {
   for (const source of [workflow?.state]) {
     const interaction = source?.application_planning_interaction
@@ -415,8 +388,7 @@ export function planningRequirementsDocumentGenerating(
   }
   return (
     planningWorkflowPhase(workflow) === 'product_planning' &&
-    (lifecycleStage === 'generating_requirement_document' ||
-      planningWorkflowLifecycleStage(workflow) === 'generating_requirement_document')
+    planningWorkflowStage(workflow) === 'generating_requirement_document'
   )
 }
 
@@ -483,10 +455,7 @@ export function planningWorkflowActivity(
   const copy = PLANNING_ACTIVITY_COPY[phase]
   const isRevision =
     designChangeSubmission && Boolean(intent.target) && hasExistingPlanningArtifact(workflow, phase)
-  const requirementsDocumentGenerating = planningRequirementsDocumentGenerating(
-    workflow,
-    planningWorkflowLifecycleStage(workflow)
-  )
+  const requirementsDocumentGenerating = planningRequirementsDocumentGenerating(workflow)
   const effectiveCopy =
     copy && phase === 'product_planning' && requirementsDocumentGenerating
       ? {

@@ -108,7 +108,7 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
         lastOpenedAt: Date.now()
       }
       const created = await initializeApplication(application, persistedSchema, planningThreadId)
-      const persistedApplication = await saveApplication(created.application)
+      const persistedApplication = await saveApplication({ ...created.application, planningThreadId })
       // 业务功能埋点：新建应用完成
       emitTelemetryEvent({
         record_id: `application_created:${persistedApplication.id}`,
@@ -117,7 +117,7 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
       })
 
       setModalOpen(false)
-      onStartPlanning(persistedApplication, created.lifecycle.initialization.threadId || planningThreadId, created.lifecycle)
+      onStartPlanning(persistedApplication, planningThreadId, created.lifecycle)
       creationIdentity.current = { id: createApplicationId(), threadId: createPagePlanningThreadId() }
     } catch (error) {
       message.error(formatError(error, '创建应用失败'))

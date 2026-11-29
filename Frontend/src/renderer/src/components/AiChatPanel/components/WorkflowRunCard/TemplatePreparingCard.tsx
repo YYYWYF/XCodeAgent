@@ -7,19 +7,19 @@ import {
 import { Button, Progress, Typography } from 'antd'
 import type { ReactElement } from 'react'
 import type {
-  ApplicationLifecycle,
   WorkflowTemplatePreparation
 } from '../../../../typings'
 import { cx } from '../../../../utils'
 import MilestoneCommitModal from '../MilestoneCommitReminder/MilestoneCommitModal'
 import { useMilestoneCommit } from '../MilestoneCommitReminder/useMilestoneCommit'
 import { resolveTemplateCommitRow } from './templateCommitRow'
+import { planningWorkflowStage } from '../../../../service/applicationPlanningWorkflowState'
 
 const { Text } = Typography
 
 type Props = {
-  /** 应用生命周期：用 initialization.stage 驱动加载/就绪/失败/中断态。 */
-  lifecycle?: ApplicationLifecycle
+  /** 当前 Thread 的 Workflow：按真实模板节点驱动加载/就绪/失败/中断态。 */
+  workflow?: import('../../../../typings').WorkflowRunPayload
   /** V2 durable Attempt 的 AG-UI 投影；优先展示增量更新的精确阶段。 */
   templatePreparation?: WorkflowTemplatePreparation
   /** 模板就绪后点击进入开发阶段。 */
@@ -48,20 +48,20 @@ const TEMPLATE_STAGES = new Set([
   'application_template_generation_failed'
 ])
 
-/** 判断 lifecycle 是否已进入模板准备阶段（TechnicalPlan 确认后）。 */
-export function isTemplatePreparing(lifecycle?: ApplicationLifecycle): boolean {
-  const stage = lifecycle?.initialization?.stage
+/** 判断当前 Workflow 是否已进入模板准备阶段（TechnicalPlan 确认后）。 */
+export function isTemplatePreparing(workflow?: import('../../../../typings').WorkflowRunPayload): boolean {
+  const stage = planningWorkflowStage(workflow)
   return Boolean(stage && TEMPLATE_STAGES.has(stage))
 }
 
 /** TechnicalPlan 确认后"产品 Agent 正在准备模板"卡片。
- *  由 applicationLifecycle.initialization.stage 与本地任务状态驱动四态：
+ *  由对应 Thread 的 Workflow 与本地实时任务驱动四态：
  *  - generating_application_template_files：加载态（拉取模板工程 + 生成应用骨架）
  *  - generating_application_template_files 且无本地任务：中断态，可继续生成
  *  - ready_for_workbench：就绪态，出现"进入开发阶段"按钮
  *  - application_template_generation_failed：失败态，展示错误信息 */
 export default function TemplatePreparingCard({
-  lifecycle,
+  workflow,
   templatePreparation,
   onEnterDevelopment,
   onRetry,
@@ -73,7 +73,7 @@ export default function TemplatePreparingCard({
   reusedExistingTemplate = false,
   branchName
 }: Props): ReactElement {
-  const stage = lifecycle?.initialization?.stage
+  const stage = planningWorkflowStage(workflow)
   const preparationFailed = templatePreparation?.status === 'FAILED'
   const failed = stage === 'application_template_generation_failed'
   const reconcilingTemplate = Boolean(templatePreparation)
@@ -89,7 +89,7 @@ export default function TemplatePreparingCard({
         </div>
         <Text type="secondary" className={cx('template-preparing-desc')}>
           {templatePreparation?.errorMessage ||
-            lifecycle?.error?.message ||
+            String((workflow?.state?.template_bootstrap as { error?: string } | undefined)?.error || '') ||
             '应用模板文件生成失败，请查看错误信息。'}
         </Text>
         <Button

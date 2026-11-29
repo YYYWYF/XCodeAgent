@@ -16,12 +16,13 @@ import { useApplicationPlanningWorkbenchBridge } from '../hooks/useApplicationPl
 import { useApplicationTheme } from '../hooks/useApplicationTheme'
 import { UiReadVisibility } from '../hooks/uiReadVisibility'
 import {
-  workflowApplicationLifecycle,
   type ApplicationPlanningCurrentEvent
 } from '../service/activeApplicationPlanning'
 import { getApplicationLifecycle, openApplicationWorkspace } from '../service/applicationLifecycle'
+import { readApplicationPlanningAuthoritativeSnapshot } from '../service/applicationPlanningRecovery'
 import { applicationWorkspaceKey, sameApplicationWorkspace } from '../service/applicationWorkspace'
 import { isTemplateGenerationOrphaned, isTemplateReconcileRetryable } from '../service/templateApi'
+import { resolveApplicationPlanningThread } from '../service/planningThreadLocator'
 import { stopProjectPreview } from '../service/projectLaunch'
 import { leavePreviewRuntime } from '../service/previewRuntime'
 import { useReturnWelcome } from '../hooks/useReturnWelcome'
@@ -32,7 +33,6 @@ import type {
 } from '../typings'
 import WelcomePage from './WelcomePage'
 import WorkbenchPage from './WorkbenchPage'
-import { hasApplicationEnteredDevelopment } from '../workbenchPhase'
 
 type ActiveSurface = 'welcome' | 'workbench'
 
@@ -109,16 +109,7 @@ function AppEntryContent(): JSX.Element {
       planningController.dispatchPlanningEvent(event)
       if (activeApplication?.id !== event.applicationId) return
       if (event.workspaceRoot !== undefined && !sameApplicationWorkspace(activeApplication, { id: event.applicationId, workspaceRoot: event.workspaceRoot })) return
-      const lifecycle =
-        event.type === 'reconcile_received'
-          ? event.lifecycle
-          : event.type === 'lifecycle_received' || event.type === 'planning_ended'
-            ? event.lifecycle
-            : event.type === 'workflow_received' || event.type === 'stage_thread_handed_off'
-              ? workflowApplicationLifecycle(event.workflow)
-              : event.type === 'run_failed' && event.workflow
-                ? workflowApplicationLifecycle(event.workflow)
-                : undefined
+      const lifecycle = event.type === 'lifecycle_received' ? event.lifecycle : undefined
       if (lifecycle) mergeApplicationLifecycle(lifecycle)
     },
     [activeApplication, mergeApplicationLifecycle, planningController.dispatchPlanningEvent]
@@ -169,8 +160,7 @@ function AppEntryContent(): JSX.Element {
       let planning = planningController.getPlanningState(application.id)
       if (!planning || !sameApplicationWorkspace(planning.application, application)) {
         const lifecycle = await getApplicationLifecycle(application)
-        const threadId = lifecycle.initialization.threadId
-        if (!threadId) throw new Error('当前应用缺少原 planning thread，无法返回设计阶段。')
+        const threadId = await resolveApplicationPlanningThread(application)
         planning = planningController.startPlanning(application, threadId, lifecycle, false)
       }
       planningRuntimeController.ensureRuntime(planning)
@@ -242,27 +232,21 @@ function AppEntryContent(): JSX.Element {
       if (existingPlanning) planningController.dismissPlanning(application.id)
 
       try {
-        const lifecycle = await openApplicationWorkspace(application)
+        const attachedLifecycle = await openApplicationWorkspace(application)
+        const threadId = await resolveApplicationPlanningThread(application)
+        // 冷进入先读真实 Thread/文档事实；旧 lifecycle 的 ready 不能遮掉已停止的规划。
+        const restored = threadId
+          ? await readApplicationPlanningAuthoritativeSnapshot(application, threadId)
+          : undefined
         if (requestId !== openRequestRef.current) return
-        const readyForWorkbench = lifecycle?.initialization?.stage === 'ready_for_workbench'
-        // 进入开发门禁按「应用 + 当前分支」隔离：新迭代已就绪但本轮还没进过开发时，
-        // 不能跳过规划状态恢复，否则就绪卡与"进入开发阶段"入口都不会出现。
-        if (
-          readyForWorkbench &&
-          hasApplicationEnteredDevelopment(
-            application.id,
-            application.branchName || application.id
-          )
-        ) {
-          planningController.dismissPlanning(application.id)
-          await openWorkbench(application, lifecycle)
-          return
-        }
-
-        // 后端在模板就绪后会清空 lifecycle.threadId；仍用应用持久化的原线程恢复规划历史。
-        const threadId = lifecycle?.initialization?.threadId || application.planningThreadId
+        const lifecycle = attachedLifecycle
         if (threadId) {
-          planningController.startPlanning(application, threadId, lifecycle, false, true)
+          const planning = planningController.startPlanning(application, threadId, lifecycle, false, true)
+          // 阶段及进入开发事实一起恢复，旧的本地浏览/进入标记不能覆盖 checkpoint。
+          if (restored) planningController.dispatchPlanningEvent({ type: 'reconcile_received',
+            applicationId: application.id, workspaceRoot: application.workspaceRoot, threadId,
+            workflow: restored.workflow, recovery: restored.recovery,
+            requestGeneration: planning.connection.requestGeneration })
         }
         await openWorkbench(application, lifecycle)
       } catch (error) {
@@ -308,11 +292,11 @@ function AppEntryContent(): JSX.Element {
             planningRuntimeController.saveRequirementSpec(visiblePlanning.application.id, spec)
           }
           onRetry={() => {
-            const generationFailed = visiblePlanning.lifecycle.initialization.stage === 'application_template_generation_failed' ||
-              isTemplateGenerationOrphaned(visiblePlanning.lifecycle, planningController.generatingWorkspaceKeys.has(applicationWorkspaceKey(visiblePlanning.application)))
+            const generationFailed = Boolean((visiblePlanning.workflow?.state?.template_bootstrap as { error?: string } | undefined)?.error) ||
+              isTemplateGenerationOrphaned(visiblePlanning.workflow, planningController.generatingWorkspaceKeys.has(applicationWorkspaceKey(visiblePlanning.application)))
             if (generationFailed) {
               void planningController.retryTemplateGeneration(visiblePlanning.application.id)
-            } else if (isTemplateReconcileRetryable(visiblePlanning.lifecycle, visiblePlanning.workflow?.summary.templatePreparation)) {
+            } else if (isTemplateReconcileRetryable(visiblePlanning.workflow?.summary.templatePreparation)) {
               void planningRuntimeController.retryTemplateReconcile(visiblePlanning.application.id)
             } else {
               void planningRuntimeController.retryCurrentFailure(visiblePlanning.application.id)
@@ -350,7 +334,7 @@ function AppEntryContent(): JSX.Element {
                 handleStartDesignStageRevision(activeApplication, input, target)
               }
               onIterationStarted={(application, threadId, lifecycle) => {
-                planningController.startPlanning(application, threadId, lifecycle, false, false)
+                planningController.startPlanning(application, threadId, lifecycle, false, false, true)
               }}
               onStartIterationPlanning={(applicationId, request, workflowDebug, debugStage) =>
                 planningRuntimeController.startIterationPlanning(

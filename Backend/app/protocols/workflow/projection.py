@@ -462,13 +462,14 @@ def _workflow_next_nodes(node_name: str, update: dict[str, Any]) -> list[str]:
             "design_chat_response",
         } else ["design_chat_response"]
     if node_name == "ui_confirmation":
-        # 仅 application_planning 使用：待确认时 Graph 走 END 等待用户，不发 started；
-        # 用户确认全部设计稿后同 run 内流转到 project_planning，必须预测下一节点，
-        # 否则 project_planning 执行期间前端 phase 仍停留在 ui_confirmation，
-        # 误判为"设计稿生成中"继续渲染设计稿区域。
+        # 与真实 Graph 路由一致：UI 确认或跳过后先到计划入口，尚未开始技术规划生成。
         if update.get("status") == "requires_user_input":
             return []
-        return ["technical_planning_begin"]
+        return ["planning_stage_entry"]
+    if node_name == "planning_stage_entry":
+        # 入口动作已由原确认节点消费，展示只承接该节点给出的实际后继。
+        target = update.get("application_planning_review_route")
+        return [target] if target else []
     if node_name == "product_planning":
         if update.get("status") == "requires_user_input":
             return []
@@ -1665,6 +1666,7 @@ def _workflow_visual_payload(
     state_payload = {
         "status": summary.get("status"),
         "request": result.get("request"),
+        "planningScopeId": result.get("planning_scope_id"),
         "phase": summary.get("phase"),
         "timeline": summary.get("timeline", []),
         "artifacts": summary.get("artifacts", {}),

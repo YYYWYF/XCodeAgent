@@ -1,6 +1,6 @@
 import type {
   ApplicationConfig,
-  ApplicationLifecycle,
+  WorkflowRunPayload,
   WorkflowTemplatePreparation
 } from '../typings'
 import {
@@ -8,6 +8,7 @@ import {
   retryApplicationTemplateGeneration
 } from './applicationLifecycle'
 import type { ApplicationTemplateBootstrapResult } from './applicationLifecycle'
+import { planningWorkflowStage } from './applicationPlanningWorkflowState'
 
 /** 控制应用模板初始化入口是否启用。 */
 export const APPLICATION_TEMPLATE_GENERATION_ENABLED = true
@@ -16,22 +17,20 @@ const readinessTasks = new Map<string, Promise<ApplicationTemplateBootstrapResul
 
 /** 判断 Bootstrap 阶段只剩后端持久状态、而当前 renderer 没有对应任务。 */
 export function isTemplateGenerationOrphaned(
-  lifecycle?: ApplicationLifecycle,
+  workflow?: WorkflowRunPayload,
   generatingTemplate = false
 ): boolean {
   return (
-    lifecycle?.initialization?.stage === 'generating_application_template_files' &&
+    planningWorkflowStage(workflow) === 'generating_application_template_files' &&
     !generatingTemplate
   )
 }
 
 /** 判断正式修订的 Template Reconcile 是否同时具备后端确认的失败状态和 Retry Attempt。 */
 export function isTemplateReconcileRetryable(
-  lifecycle?: ApplicationLifecycle,
   preparation?: WorkflowTemplatePreparation
 ): boolean {
   return (
-    lifecycle?.activeFormalRevision?.status === 'template_reconcile_failed' &&
     preparation?.status === 'FAILED' &&
     preparation.retryable === true
   )
@@ -52,9 +51,6 @@ async function runApplicationTemplateReadiness(
   const result = retry
     ? await retryApplicationTemplateGeneration(application, threadId)
     : await bootstrapApplicationTemplateGeneration(application, threadId)
-  if (result.lifecycle.initialization.stage !== 'ready_for_workbench') {
-    throw new Error(result.lifecycle.error?.message || '应用模板初始化未通过完成门禁。')
-  }
   return result
 }
 

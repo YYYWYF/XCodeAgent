@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from langgraph.checkpoint.memory import InMemorySaver
-from app.domain.application_lifecycle import ApplicationInitialization
 from app.persistence.execution_recovery import get_execution
 from app.services.application_lifecycle import create_application_lifecycle, write_application_lifecycle, load_application_lifecycle
 from app.protocols.direct_modification import build_conversation_ag_ui_stream
@@ -30,8 +29,7 @@ class ConversationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
             for decision in ('approved', 'rejected', 'stale'):
                 with self.subTest(branch=branch, decision=decision), tempfile.TemporaryDirectory() as directory:
                     lifecycle = create_application_lifecycle(application_id='app', application_name='修改交接')
-                    lifecycle = lifecycle.model_copy(update={'initialization': ApplicationInitialization(
-                        stage='ready_for_workbench', status='completed', threadId='planning')})
+                    lifecycle = lifecycle.model_copy(update={})
                     write_application_lifecycle(directory, lifecycle)
                     start_workbench_execution(directory, scope='application', target_id='conversation',
                         page_id=None, thread_id='thread', run_id='source', phase='classify_intent')
@@ -105,8 +103,7 @@ class ConversationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             lifecycle = create_application_lifecycle(application_id="app", application_name="修改恢复")
-            lifecycle = lifecycle.model_copy(update={"initialization": ApplicationInitialization(
-                stage="ready_for_workbench", status="completed", threadId="planning")})
+            lifecycle = lifecycle.model_copy(update={})
             write_application_lifecycle(workspace, lifecycle, expected_revision=0)
             with (
                 patch("app.graph.direct_modification_workflow.scan_workspace_code", scan),

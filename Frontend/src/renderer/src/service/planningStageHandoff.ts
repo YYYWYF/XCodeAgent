@@ -2,7 +2,7 @@ import { randomUUID, type AgentSubscriber } from '@ag-ui/client'
 import type { WorkflowRunPayload } from '../typings'
 import { createAgUiHttpAgent } from './authentication'
 import { getApplicationPlanningUrl } from './applicationPagePlanning'
-import { workflowApplicationLifecycle, type ApplicationPlanningCurrentState } from './activeApplicationPlanning'
+import { type ApplicationPlanningCurrentState } from './activeApplicationPlanning'
 
 export type PlanningStageTarget = { threadId: string; phase: 'product' | 'planning' }
 export type PlanningStageEntry = PlanningStageTarget | (() => Promise<PlanningStageTarget>)
@@ -24,16 +24,13 @@ export async function handoffPlanningStage(
   }
   await agent.runAgent({ forwardedProps: { planningStageHandoff: {
     workspaceRoot: current.application.workspaceRoot, applicationId: current.application.id,
-    sourceThreadId: current.threadId, sourceRunId, lifecycleRevision: current.lifecycle.revision,
+    sourceThreadId: current.threadId, sourceRunId,
     targetPhase: target.phase
   } } }, subscriber)
   if (result?.status === 'failed')
     throw new Error((result.error as { message?: string } | undefined)?.message || '阶段会话交接失败。')
   const workflow = result?.workflow as WorkflowRunPayload | undefined
-  const lifecycle = workflowApplicationLifecycle(workflow)
-  if (result?.status !== 'completed' || workflow?.threadId !== target.threadId ||
-      lifecycle?.application.id !== current.application.id || lifecycle.initialization.threadId !== target.threadId ||
-      lifecycle.revision <= current.lifecycle.revision)
-    throw new Error('阶段交接未返回有效的目标线程与生命周期。')
+  if (result?.status !== 'completed' || workflow?.threadId !== target.threadId)
+    throw new Error('阶段交接未返回目标线程的当前状态。')
   return workflow
 }

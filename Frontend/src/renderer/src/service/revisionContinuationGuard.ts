@@ -1,61 +1,62 @@
-import type { ApplicationLifecycle, WorkflowRevisionContinuation } from '../typings'
+import { randomUUID, type AgentSubscriber } from '@ag-ui/client'
+import type { WorkflowRevisionContinuation } from '../typings'
+import { createAgUiHttpAgent } from './authentication'
+import { getApplicationPlanningUrl } from './applicationPagePlanning'
 
 type ContinuationAttempt = {
   workspace: string
   applicationId: string
+  developmentThreadId: string
   continuation: WorkflowRevisionContinuation
-  readLifecycle: () => Promise<ApplicationLifecycle>
-  onLifecycle: (lifecycle: ApplicationLifecycle) => void
+  readEntry?: () => Promise<boolean>
   submit: () => Promise<boolean>
 }
 
-// 续接可能同时来自 Runtime、冷恢复和重试；锁独立于工作台挂载，完成后释放。
 const pending = new Map<string, Promise<boolean>>()
 
-/** 只有后端当前仍待消费的同一修订才允许提交；历史快照不授予执行资格。 */
-export function revisionContinuationIsCurrent(
-  lifecycle: ApplicationLifecycle,
-  continuation: WorkflowRevisionContinuation
-): boolean {
-  const active = lifecycle.activeFormalRevision
-  return active?.changeId === continuation.changeId &&
-    active.formalBranch === continuation.formalBranch &&
-    active.status === 'continuation_ready' &&
-    !active.continuationConsumedAt &&
-    active.technicalPlanSha256 === continuation.technicalPlanSha256
+/** 经既有 AG-UI 读取目标开发 checkpoint 的接纳记录，不读取 lifecycle 或文件摘要。 */
+export async function revisionDevelopmentEntered(attempt: Pick<ContinuationAttempt,
+  'workspace' | 'applicationId' | 'developmentThreadId' | 'continuation'>): Promise<boolean> {
+  const agent = createAgUiHttpAgent({ url: getApplicationPlanningUrl(), threadId: attempt.developmentThreadId })
+  agent.addMessage({ id: randomUUID(), role: 'user', content: '读取本次修改的开发交接记录。' })
+  let result: { status?: string; entries?: Record<string, unknown>; error?: { message?: string } } | undefined
+  const subscriber: AgentSubscriber = {
+    onCustomEvent: ({ event }) => {
+      if (event.name === 'revision-development-entry') result = event.value
+    }
+  }
+  await agent.runAgent({ forwardedProps: { applicationPlanningRecovery: {
+    action: 'development_entry', workspaceRoot: attempt.workspace, applicationId: attempt.applicationId
+  } } }, subscriber)
+  if (result?.status !== 'completed') throw new Error(result?.error?.message || '读取开发交接记录失败。')
+  return Boolean(result.entries?.[attempt.continuation.changeId])
 }
 
-/** 仅当前修订的来源规划/原开发会话可恢复平台交接，历史只读不隐藏该恢复入口。 */
+/** 交接失败沿原来源或目标会话展示重试，只用线程事实确定归属。 */
 export function revisionContinuationRecoveryVisible(
-  lifecycle: ApplicationLifecycle | undefined,
   continuation: WorkflowRevisionContinuation | undefined,
-  threadId: string | undefined
+  threadId: string | undefined,
+  sourceThreadId?: string
 ): boolean {
-  if (!lifecycle || !continuation || !threadId || !revisionContinuationIsCurrent(lifecycle, continuation)) return false
-  const active = lifecycle.activeFormalRevision!
-  return threadId === active.planningThreadId || threadId === active.sourceThreadId
+  return Boolean(continuation && threadId &&
+    (threadId === continuation.planningThreadId || threadId === sourceThreadId))
 }
 
-/** 在写消息和发送 AG-UI 请求前去重并读取当前状态；失败后只允许尚未消费的凭据重试。 */
+/** 合并同次交接，重启后读取开发 checkpoint；已接纳的交接交给原执行恢复。 */
 export function continueRevisionOnce(attempt: ContinuationAttempt): Promise<boolean> {
-  const { continuation } = attempt
-  const key = JSON.stringify([attempt.workspace, attempt.applicationId, continuation.changeId, continuation.token])
+  const key = JSON.stringify([attempt.workspace, attempt.applicationId, attempt.continuation.changeId])
   const existing = pending.get(key)
   if (existing) return existing
+  const readEntry = attempt.readEntry || (() => revisionDevelopmentEntered(attempt))
   const promise = Promise.resolve().then(async () => {
-    const lifecycle = await attempt.readLifecycle()
-    attempt.onLifecycle(lifecycle)
-    if (!revisionContinuationIsCurrent(lifecycle, continuation)) return true
-    // submit 返回 false 也可能是已登记执行后的节点失败或断连，必须再读后端事实。
+    if (await readEntry()) return true
     let failure: unknown
     try {
       if (await attempt.submit()) return true
     } catch (error) {
       failure = error
     }
-    const after = await attempt.readLifecycle()
-    attempt.onLifecycle(after)
-    if (!revisionContinuationIsCurrent(after, continuation)) return true
+    if (await readEntry()) return true
     if (failure) throw failure
     return false
   }).finally(() => {

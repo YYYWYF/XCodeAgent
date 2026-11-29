@@ -264,7 +264,7 @@ class ManagedDatabaseRegistrationTests(unittest.TestCase):
         """注册动作成功与业务失败都完成消息、结果、快照和 RUN_FINISHED。"""
 
         write_application_lifecycle(self.workspace, create_application_lifecycle(
-            application_id="local-app", application_name="注册测试", initialization_thread_id="thread",
+            application_id="local-app", application_name="注册测试",
         ))
 
         async def collect() -> list[dict]:

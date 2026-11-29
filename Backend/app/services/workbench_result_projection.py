@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Any
 
-from app.domain.application_lifecycle import ApplicationLifecycle, ApplicationLifecycleStage
+from app.domain.application_lifecycle import ApplicationLifecycle
 from app.persistence.checkpoints import workflow_checkpoint_db_path, workflow_checkpointer
 from app.persistence.execution_recovery import execution_recovery_db_path, get_latest_execution_for_thread
 from app.protocols.workflow.projection import _workflow_summary, _workflow_visual_payload
@@ -14,7 +14,6 @@ async def project_workbench_result(
 ) -> dict[str, Any] | None:
     """只返回当前会话最新 Run 的开发目标选择，拒绝跨会话、旧 Run 和未完成结果。"""
     if (state.active_formal_revision is not None
-            or state.initialization.stage != ApplicationLifecycleStage.READY_FOR_WORKBENCH
             or not execution_recovery_db_path(workspace).is_file()
             or not workflow_checkpoint_db_path(workspace=workspace).is_file()):
         return None

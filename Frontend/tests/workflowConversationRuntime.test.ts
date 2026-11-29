@@ -22,10 +22,14 @@ import {
   type SessionIdentity
 } from '../src/renderer/src/components/AiChatPanel/hooks/sessionRuntime'
 import { useWorkflowConversation } from '../src/renderer/src/components/AiChatPanel/hooks/useWorkflowConversation'
+import { useWorkbenchRunRefresh } from '../src/renderer/src/components/AiChatPanel/hooks/useWorkbenchRunRefresh'
 import { mergeWorkbenchResult } from '../src/renderer/src/components/AiChatPanel/workbenchResultRecovery'
 import NextDevelopmentGuide from '../src/renderer/src/components/AiChatPanel/components/NextDevelopmentGuide'
 import { canRestorePendingWorkflowInput, type PendingWorkflowInput } from '../src/renderer/src/components/AiChatPanel/pendingWorkflowInput'
 import { workflowClarification } from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/workflowClarification'
+import { deriveDisplayedPlanExecutionMode, resolveWorkflowForDisplay } from '../src/renderer/src/components/AiChatPanel/planExecutionMode'
+import { resolveCurrentWorkbenchWorkflow } from '../src/renderer/src/components/AiChatPanel/workbenchRunPresentation'
+import { latestApplicationLifecycle } from '../src/renderer/src/service/activeApplicationPlanning'
 import type {
   ApplicationConfig,
   ApplicationLifecycle,
@@ -40,6 +44,69 @@ const OWNER_SESSION_ID = 'session-owner'
 const OWNER_THREAD_ID = 'thread-owner'
 const WORKFLOW_EXECUTION_THREAD_ID = 'workflow-thread-regenerate'
 const DRAFT_DIGEST = 'a'.repeat(64)
+
+test('底部读取的 Runtime 不借用历史确认，冷读取后采用当前 checkpoint 的完成结果', async () => {
+  const savedFetch = globalThis.fetch
+  const savedWindow = globalThis.window
+  Object.defineProperty(globalThis, 'window', { configurable: true,
+    value: Object.assign(new EventTarget(), { devAgentStudio: { agentBaseUrl: 'http://agent.test' } }) })
+  const identity = buildSessionIdentity()
+  const history = { runId: 'source', threadId: identity.threadId, events: [],
+    summary: { status: 'requires_user_input', phase: 'conversation' }
+  } as WorkflowRunPayload
+  const current = { runId: 'development', threadId: identity.threadId, events: [],
+    summary: { status: 'completed', phase: 'api_design_readiness_gate',
+      clarification: { mode: 'development_target_selection' } }
+  } as WorkflowRunPayload
+  const lifecycle = buildIdleLifecycle()
+  lifecycle.extensions.sessionWorkflow = current
+  let scopedReads = 0
+  let finishRead!: () => void
+  let runtime!: ReturnType<typeof useWorkflowConversation>
+  let root: ReactTestRenderer | undefined
+  const params = buildRuntimeParams({ activeSession: identity,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: buildIdleLifecycle(), agUiSessionsRef: { current: {} },
+    acquireSessionExecution: () => undefined, releaseSessionExecution: () => undefined,
+    onApplicationLifecycleChange: () => undefined })
+  params.getSessionMessages = () => [{ id: 1, role: 'assistant', content: '', workflow: history }]
+  /** 挂载真实 Hook，区分读取前的历史回看与读取后的当前执行投影。 */
+  function Probe(): ReactElement {
+    runtime = useWorkflowConversation(params)
+    useWorkbenchRunRefresh(runtime.runtimeWorkflow?.summary.status === 'running' ? current.runId : undefined,
+      identity.key, runtime.refreshExecutionRecoveryLifecycle)
+    return createElement('div')
+  }
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(String(init?.body))
+    if (request.forwardedProps.applicationLifecycle.sessionId) {
+      scopedReads++
+      if (scopedReads === 1) {
+        await new Promise<void>((resolve) => { finishRead = resolve })
+        return sseResponse(request.threadId, request.runId, { applicationLifecycle: {
+          ...lifecycle, extensions: { ...lifecycle.extensions, sessionWorkflow: {
+            ...current, summary: { status: 'running', phase: 'api_design_readiness_gate' }
+          } }
+        } })
+      }
+    }
+    return sseResponse(request.threadId, request.runId, { applicationLifecycle: lifecycle })
+  }
+  try {
+    await act(async () => { root = create(createElement(Probe)) })
+    assert.equal(runtime.activeWorkflow, history)
+    assert.equal(runtime.runtimeWorkflow, undefined)
+    await act(async () => { finishRead() })
+    assert.equal(runtime.runtimeWorkflow?.runId, current.runId)
+    assert.equal(runtime.runtimeWorkflow?.summary.status, 'completed')
+    assert.equal(runtime.loading, false)
+    assert.equal(scopedReads, 2, '冷重入轮询必须重新读取同一会话的 checkpoint 才能释放输入区')
+  } finally {
+    await act(async () => { root?.unmount() })
+    globalThis.fetch = savedFetch
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
+  }
+})
 
 test('无生命周期冷启动收口连接：业务失败展示真实错误，显式同步成功后清除', async () => {
   const savedFetch = globalThis.fetch
@@ -236,7 +303,7 @@ test('规划来源只读时，正式续接按显式开发 owner 判断；其他�
     function Probe(): ReactElement { runtime = useWorkflowConversation(params); return createElement('div') }
     renderToStaticMarkup(createElement(Probe))
     const continuation = { action: 'continue_revision_build', formalBranch: 'workbench_plan_revision',
-      changeId: 'change', token: 't'.repeat(48), technicalPlanSha256: 'a'.repeat(64) } as const
+      changeId: 'change', planningThreadId: 'planning-thread' } as const
     assert.equal(await runtime!.handleContinueRevisionBuild(continuation, target), true)
     assert.equal(sent, 1)
     assert.equal(await runtime!.handleContinueRevisionBuild(continuation, source), false)
@@ -280,8 +347,7 @@ test('运行中前插历史后，最终回复保存包含新读入的历史而�
   try {
     renderToStaticMarkup(createElement(Probe))
     assert.equal(await runtime.handleContinueRevisionBuild({ action: 'continue_revision_build',
-      formalBranch: 'workbench_plan_revision', changeId: 'change', token: 't'.repeat(48),
-      technicalPlanSha256: 'a'.repeat(64) }, identity), true)
+      formalBranch: 'workbench_plan_revision', changeId: 'change', planningThreadId: 'planning-thread' }, identity), true)
     assert.equal(saved.at(-1)?.find((message) => message.id === 1)?.content, historical.content)
     assert.equal(messages.find((message) => message.id === 1)?.content, historical.content)
     assert.equal(saved.at(-1)?.at(-1)?.content, '已完成')
@@ -291,20 +357,122 @@ test('运行中前插历史后，最终回复保存包含新读入的历史而�
   }
 })
 
-/** 正式续接测试必须提供真实 AG-UI 生命周期读取，不能跳过当前凭据资格的网络边界。 */
+/** 正式续接仅读取开发 checkpoint 接纳回执，生命周期读取仍供其他开发功能使用。 */
 function mockReadyContinuationReads(): () => void {
   const previous = globalThis.fetch
   globalThis.fetch = async (input, init) => {
-    assert.ok(String(input).endsWith('/application-lifecycle/run'))
     const request = JSON.parse(String(init?.body))
-    const lifecycle = { ...buildIdleLifecycle(), activeFormalRevision: {
-      changeId: 'change', formalBranch: 'workbench_plan_revision', status: 'continuation_ready',
-      technicalPlanSha256: 'a'.repeat(64)
-    } } as ApplicationLifecycle
-    return sseResponse(request.threadId, request.runId, { applicationLifecycle: lifecycle })
+    if (String(input).endsWith('/application-page-planning/run')) {
+      assert.equal(request.forwardedProps.applicationPlanningRecovery.action, 'development_entry')
+      const result = { status: 'completed', entries: {} }
+      const events = [{ type: 'RUN_STARTED', threadId: request.threadId, runId: request.runId },
+        { type: 'CUSTOM', name: 'revision-development-entry', value: result },
+        { type: 'RUN_FINISHED', threadId: request.threadId, runId: request.runId }]
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
+        { headers: { 'content-type': 'text/event-stream' } })
+    }
+    assert.ok(String(input).endsWith('/application-lifecycle/run'))
+    return sseResponse(request.threadId, request.runId, { applicationLifecycle: buildIdleLifecycle() })
   }
   return () => { globalThis.fetch = previous }
 }
+
+test('续接完成不切阶段立即显示开发选择，checkpoint 读取未返回时保留本次 Runtime 结果', async () => {
+  const oldWindow = globalThis.window
+  const restoreFetch = mockReadyContinuationReads()
+  const entryFetch = globalThis.fetch
+  Object.defineProperty(globalThis, 'window', { configurable: true,
+    value: Object.assign(new EventTarget(), { devAgentStudio: { agentBaseUrl: 'http://agent.test' } }) })
+  const identity = buildSessionIdentity()
+  const previous = { runId: 'old-source', threadId: identity.threadId, events: [],
+    summary: { status: 'completed', phase: 'conversation' }, state: { clarification: {} }
+  } as WorkflowRunPayload
+  const completed = { runId: 'direct-selection', threadId: identity.threadId, events: [],
+    summary: { status: 'completed', phase: 'api_design_readiness_gate', message: '你想开发哪个页面或 API？' },
+    state: { clarification: { mode: 'development_target_selection', message: '你想开发哪个页面或 API？' } }
+  } as WorkflowRunPayload
+  const lifecycle = buildIdleLifecycle()
+  lifecycle.extensions.sessionWorkflow = previous
+  let messages: AgentChatMessage[] = []
+  let finishRun!: () => void
+  let runStarted!: () => void
+  const started = new Promise<void>((resolve) => { runStarted = resolve })
+  let finishRead!: () => void
+  let readStarted!: () => void
+  const reading = new Promise<void>((resolve) => { readStarted = resolve })
+  let waitingForFinalRead = false
+  const session = { threadId: identity.threadId, endpointUrl: 'http://agent.test/workflow/run',
+    /** 实时执行结束后延迟 checkpoint 响应，复现收尾清空 Runtime 的实际空档。 */
+    sendMessage: async (_message: string, options: { onWorkflow?: (workflow: WorkflowRunPayload) => void }) => {
+      options.onWorkflow?.({ ...completed, summary: { status: 'running', phase: 'api_design_readiness_gate' }, state: {} })
+      runStarted()
+      await new Promise<void>((resolve) => { finishRun = resolve })
+      options.onWorkflow?.(completed)
+      waitingForFinalRead = true
+      return { answer: completed.summary.message, toolCalls: [], workflow: completed }
+    }
+  } as unknown as AgUiChatSession
+  let runtime!: ReturnType<typeof useWorkflowConversation>
+  let displayed: WorkflowRunPayload | undefined
+  let root: ReactTestRenderer | undefined
+  let sent: Promise<boolean> | undefined
+  const params = buildRuntimeParams({ activeSession: identity,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: lifecycle, agUiSessionsRef: { current: { [identity.key]: session } },
+    acquireSessionExecution: () => undefined, releaseSessionExecution: () => undefined,
+    onApplicationLifecycleChange: (incoming) => {
+      params.applicationLifecycle = latestApplicationLifecycle(params.applicationLifecycle, incoming)
+    } })
+  params.getSessionMessages = () => messages
+  params.setSessionMessages = (_key, value) => { messages = typeof value === 'function' ? value(messages) : value }
+  /** 使用面板的真实快照选择链，测试期间始终保持同一会话与阶段。 */
+  function Probe(): ReactElement {
+    runtime = useWorkflowConversation(params)
+    const current = resolveCurrentWorkbenchWorkflow(runtime.runtimeWorkflow, params.applicationLifecycle)
+    displayed = resolveWorkflowForDisplay(current || runtime.activeWorkflow, messages)
+    return createElement('div')
+  }
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith('/application-page-planning/run')) return entryFetch(input, init)
+    const request = JSON.parse(String(init?.body))
+    if (waitingForFinalRead) {
+      readStarted()
+      await new Promise<void>((resolve) => { finishRead = resolve })
+      return sseResponse(request.threadId, request.runId, { applicationLifecycle: {
+        ...lifecycle, extensions: { ...lifecycle.extensions, sessionWorkflow: completed }
+      } })
+    }
+    return sseResponse(request.threadId, request.runId, { applicationLifecycle: lifecycle })
+  }
+  try {
+    await act(async () => { root = create(createElement(Probe)) })
+    await act(async () => {
+      sent = runtime.handleContinueRevisionBuild({ action: 'continue_revision_build',
+        formalBranch: 'workbench_plan_revision', changeId: 'direct-selection', planningThreadId: 'planning-thread' }, identity)
+      await started
+    })
+    await act(async () => { finishRun(); await reading })
+    assert.equal(displayed?.runId, completed.runId)
+    assert.equal(workflowClarification(displayed!)?.mode, 'development_target_selection')
+    assert.equal(deriveDisplayedPlanExecutionMode(displayed, runtime.loading), 'idle')
+    const html = renderToStaticMarkup(createElement(NextDevelopmentGuide, {
+      step: { key: displayed!.runId, reason: 'selection', message: workflowClarification(displayed!)?.message },
+      tasks: [], disabled: false, loading: false, onStart: async () => undefined
+    }))
+    assert.match(html, /等待选择开发目标/)
+    await act(async () => { finishRead(); assert.equal(await sent, true) })
+    assert.equal(displayed?.runId, completed.runId)
+    assert.equal((params.applicationLifecycle?.extensions.sessionWorkflow as WorkflowRunPayload)?.runId, completed.runId)
+    assert.equal(messages.filter((message) => message.workflow?.runId === completed.runId).length, 1)
+  } finally {
+    finishRun?.()
+    finishRead?.()
+    if (sent) await act(async () => { await sent })
+    await act(async () => { root?.unmount() })
+    restoreFetch()
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: oldWindow })
+  }
+})
 
 test('断连续接完成后 scoped Get 恢复并保存页面选择，重新挂载不重复回复或续接', async () => {
   const oldFetch = globalThis.fetch

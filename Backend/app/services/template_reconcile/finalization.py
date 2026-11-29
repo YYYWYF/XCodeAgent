@@ -37,7 +37,7 @@ def claim_template_reconcile_finalization(
         raise ApplicationLifecycleConflictError("没有匹配的 active formal revision。")
     if active.status == "template_reconciling":
         return ReconcileFinalizationClaim(acquired=False, active_revision=active)
-    if active.continuation_token_sha256 is not None or active.continuation_consumed_at is not None:
+    if active.status in {"continuation_ready", "building"}:
         raise ApplicationLifecycleConflictError("当前 formal revision 已进入 continuation，不能再进入 Template Reconcile。")
     if not _can_enter_template_reconcile(active, technical_plan_path):
         raise ApplicationLifecycleConflictError(

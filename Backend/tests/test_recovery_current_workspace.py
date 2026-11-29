@@ -33,9 +33,7 @@ class CurrentWorkspaceRecoveryTests(unittest.IsolatedAsyncioTestCase):
             tracked.write_text("before")
             old_revision = workspace_inventory(root)[1]
             lifecycle = create_application_lifecycle(application_id="planning", application_name="planning")
-            write_application_lifecycle(root, lifecycle.model_copy(update={"initialization": lifecycle.initialization.model_copy(update={
-                "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH, "status": ApplicationLifecycleStatus.COMPLETED,
-            })}))
+            write_application_lifecycle(root, lifecycle.model_copy(update={}))
             start_workbench_execution(root, scope="application", target_id="application", page_id=None,
                                      thread_id="thread", run_id="source", phase="prepare_build_tasks")
             await observe_execution_started(workspace=raw, project_id=None, thread_id="thread", run_id="source",

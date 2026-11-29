@@ -15,6 +15,12 @@ const activeRevisionLifecycle = {
     status: 'design_planning', currentArtifact: 'requirement-spec'
   }
 } as ApplicationLifecycle
+/** 用真实 Thread 事实替代旧生命周期展示字段，旧元数据只保留为冲突干扰。 */
+function checkpoint(lifecycle: ApplicationLifecycle): WorkflowRunPayload {
+  const phase = lifecycle.activeFormalRevision?.formalBranch === 'workbench_plan_revision' ? 'technical_planning' : 'requirements'
+  return { runId: 'actual-run', threadId: 'planning-graph-thread', events: [],
+    summary: { phase, status: 'requires_user_input' }, state: { phase, formal_revision: lifecycle.activeFormalRevision } }
+}
 const revisionSessionBase = {
   title: '正式修订', editorMode: 'frontend' as const, workbenchPhase: 'product' as const,
   workflowId: 'workflow-1', stage: 'DESIGN' as const, sequence: 2,
@@ -56,7 +62,7 @@ assert.equal(conversationRevisionHandoffCommitted({ ...handedOffConversation, ru
   const lookups: string[] = []
   let navigationCount = 0
   const input = {
-    applicationId: 'workflow-1', lifecycle, sessions: [sourceDevelopmentSession],
+    applicationId: 'workflow-1', workflow: checkpoint(lifecycle), sessions: [sourceDevelopmentSession],
     phase: 'product' as const, loading: false,
     /** 只加载精确来源身份，不创建开发会话。 */
     loadSessionIdentity: async (id: string) => { assert.equal(id, source.sessionId); return source },
@@ -87,8 +93,8 @@ assert.equal(conversationRevisionHandoffCommitted({ ...handedOffConversation, ru
   assert.equal(lookups[1], target.threadId)
   assert.equal(store.get(source.key)?.length, 1)
   assert.equal(navigationCount, 2)
-  await assert.rejects(restoreFormalRevisionHandoff({ ...input, sessions: [oldDevelopmentSession] }), /原开发会话/)
-  assert.equal(lookups.length, 2)
+  await restoreFormalRevisionHandoff({ ...input, sessions: [oldDevelopmentSession] })
+  assert.equal(lookups.length, 3)
 }
 
 assert.equal(workflowInteractionAvailability(handedOffConversation, activeRevisionLifecycle), 'stale')
@@ -106,18 +112,18 @@ assert.equal(workflowMessageInteractionAvailability(handedOffConversation, activ
     sourceConversationThreadId: 'source-thread', sourceRunId: 'source-run'
   } as WorkflowDesignStageRevisionStart
   assert.equal(retainFormalRevisionSessionAfterStart(input, undefined), true)
-  assert.equal(retainFormalRevisionSessionAfterStart(input, lifecycle), true)
-  assert.equal(retainFormalRevisionSessionAfterStart(input, { ...lifecycle, activeFormalRevision: undefined }), false)
-  assert.equal(retainFormalRevisionSessionAfterStart({ ...input, sourceRunId: 'other-run' }, lifecycle), false)
+  assert.equal(retainFormalRevisionSessionAfterStart(input, checkpoint(lifecycle)), true)
+  assert.equal(retainFormalRevisionSessionAfterStart(input, checkpoint({ ...lifecycle, activeFormalRevision: undefined })), false)
+  assert.equal(retainFormalRevisionSessionAfterStart({ ...input, sourceRunId: 'other-run' }, checkpoint(lifecycle)), false)
   const handedOffPending = { ...lifecycle, activeFormalRevision: undefined, pendingRevisionImpact: {
     interactionId: 'impact-1', sourceThreadId: 'source-thread', sourceRunId: 'source-run',
     impact: { formalBranch: 'workbench_plan_revision' }
   } } as ApplicationLifecycle
-  assert.equal(retainFormalRevisionSessionAfterStart(input, handedOffPending, 'planning-graph-thread'), true)
-  assert.equal(retainFormalRevisionSessionAfterStart(input, handedOffPending, 'unentered-thread'), false)
-  assert.equal(formalRevisionHandoffRestorable(lifecycle, 'planning'), true)
-  assert.equal(formalRevisionHandoffRestorable(lifecycle, 'product'), false)
-  assert.equal(formalRevisionHandoffRestorable(lifecycle, 'development'), false)
+  assert.equal(retainFormalRevisionSessionAfterStart(input, checkpoint(handedOffPending), 'planning-graph-thread'), true)
+  assert.equal(retainFormalRevisionSessionAfterStart(input, checkpoint(handedOffPending), 'unentered-thread'), false)
+  assert.equal(formalRevisionHandoffRestorable(checkpoint(lifecycle), 'planning'), true)
+  assert.equal(formalRevisionHandoffRestorable(checkpoint(lifecycle), 'product'), false)
+  assert.equal(formalRevisionHandoffRestorable(checkpoint(lifecycle), 'development'), false)
   const source = createSessionIdentity({
     workspaceRoot: '/workspace', editorMode: 'frontend', sessionId: sourceDevelopmentSession.id,
     threadId: sourceDevelopmentSession.threadId, workflowId: 'workflow-1', workbenchPhase: 'development',
@@ -129,7 +135,7 @@ assert.equal(workflowMessageInteractionAvailability(handedOffConversation, activ
     stage: 'PLAN', sequence: 2, entryKey: 'revision-plan:change-1:recovery'
   })
   const restored = await restoreFormalRevisionHandoff({
-    applicationId: 'workflow-1', lifecycle, sessions: [sourceDevelopmentSession], phase: 'planning', loading: false,
+    applicationId: 'workflow-1', workflow: checkpoint(lifecycle), sessions: [sourceDevelopmentSession], phase: 'planning', loading: false,
     /** 只加载原始开发来源。 */
     loadSessionIdentity: async () => source,
     /** 恢复展示会话，绝不触发模型或 Graph。 */

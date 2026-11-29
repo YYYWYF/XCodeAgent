@@ -10,18 +10,14 @@ from app.agents.technical_planning_conversation import (
 )
 from app.domain.application_revision import ActiveFormalRevision, RevisionTarget
 from app.domain.application_lifecycle import ApplicationLifecycleStage, ApplicationLifecycleStatus
-from app.services.application_revision_lifecycle import ensure_technical_plan_generation_lifecycle
 from app.persistence.checkpoints import close_workflow_checkpointer_for_workspace
 from app.persistence.execution_recovery import get_execution
 from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
 from app.protocols.planning_stage_handoff import PlanningStageHandoffRequest, handoff_planning_stage
-from app.services.application_lifecycle import load_application_lifecycle, persist_application_lifecycle_transition
+from app.services.application_lifecycle import load_application_lifecycle, write_application_lifecycle
 from app.services.product_plan import create_product_plan
 from app.tools.ask_user import clear_clarification
 from app.services.technical_planning_retry import prepare_technical_planning_retry
-from app.services.execution_recovery_executor import (
-    _technical_request_from_values, _validate_formal_revision_transaction_identity,
-)
 from app.domain.application_planning_recovery import application_planning_sha256
 from app.workspace.plan_documents import commit_technical_plan_document
 from tests.test_technical_planning_recovery_journey import TechnicalPlanningRecoveryJourneyHarness
@@ -93,7 +89,7 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
         await handoff_planning_stage(self.h.graph, PlanningStageHandoffRequest(
             workspaceRoot=str(self.h.workspace), applicationId=self.h.project_id,
             sourceThreadId=self.h.thread_id, sourceRunId=snapshot.values["active_run_id"],
-            lifecycleRevision=lifecycle.revision, targetPhase="product"), target)
+            targetPhase="product"), target)
         self.h.thread_id = target
         self.config = {"configurable": {"thread_id": target}}
         transferred = await self.h.graph.aget_state(self.config)
@@ -106,15 +102,9 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
         plan = self._seed_plan()
         plan["confirmation_status"] = "confirmed"
         commit_technical_plan_document({"workspace": str(self.h.workspace)}, plan)
-        for stage, status in (
-            (ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION, ApplicationLifecycleStatus.AWAITING_USER),
-            (ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES, ApplicationLifecycleStatus.RUNNING),
-            (ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED, ApplicationLifecycleStatus.FAILED),
-        ):
-            persist_application_lifecycle_transition(self.h.workspace, stage=stage, status=status,
-                                                     active_run_id=self.h.source_run_id)
         await self.h.graph.aupdate_state(self.config, {
-            "technical_plan": plan, "phase": "template_reconcile", "status": "failed",
+            "technical_plan": plan, "phase": "template_preparation", "status": "failed",
+            "template_bootstrap": {"status": "failed", "error": "模板生成失败"},
             "resume_from": "", "application_planning_interaction": {},
         }, as_node="template_reconcile")
 
@@ -161,8 +151,7 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.values["design_change_target"], "requirements")
         self.assertIn("random_name", [page["pageId"] for page in snapshot.values["requirement_spec"]["pages"]])
         self.assertTrue(any(task.interrupts for task in snapshot.tasks))
-        self.assertEqual(load_application_lifecycle(self.h.workspace).initialization.stage,
-                         ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION)
+        self.assertEqual(snapshot.values["status"], "requires_user_input")
         # 已进入需求阶段后不再允许技术入口消费新设计线程；后续沿需求对话入口提交。
         followup, _ = await self._send(request="@需求设计 调整新页面名称")
         self.assertEqual(followup.get("status"), "failed")
@@ -251,21 +240,19 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final.values["request"], request)
         self.assertEqual(tuple(final.next), ("technical_planning_review",))
         self.assertTrue(any(task.interrupts for task in final.tasks))
-        self.assertEqual(load_application_lifecycle(self.h.workspace).initialization.stage,
-            ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION)
+        self.assertTrue((await self.h.graph.aget_state(self.config)).tasks)
 
-    async def test_explicit_target_rejects_stale_version_and_mismatched_branch(self):
-        """@ 不授予跨分支或旧版本执行权限，拒绝时不改变原 checkpoint。"""
-        before = await self.h.graph.aget_state(self.config)
-        decision, _ = await self._send(request="执行这个节点", conversationTarget="technical_planning")
-        for identity in (
-            {"conversationTarget": "technical_planning", "checkpointId": "stale"},
-            {"conversationTarget": "ui_confirmation", "checkpointId": decision["checkpointId"]},
-        ):
-            rejected, _ = await self._send("revise", "执行这个节点",
-                sourceRunId=decision["sourceRunId"], **identity)
-            self.assertEqual(rejected["status"], "failed")
-            self.assertEqual(before.config, (await self.h.graph.aget_state(self.config)).config)
+    async def test_explicit_target_uses_latest_facts_without_checkpoint_version_gate(self):
+        """旧分类版本只是上下文；显式技术修改仍沿当前事实生成并等待原确认。"""
+        request = "在前端架构说明追加新内容"
+        self._seed_plan()
+        with (patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset", side_effect=self._revision_changeset),
+              patch("app.graph.nodes.planning._project_plan_validation_errors", return_value=[])):
+            _, events = await self._send("revise", request, sourceRunId="old-run", checkpointId="old-checkpoint", conversationTarget="technical_planning")
+        self.assertFalse(any(event["type"] == "RUN_ERROR" for event in events))
+        saved = await self.h.graph.aget_state(self.config)
+        self.assertEqual(saved.values["request"], request)
+        self.assertTrue(any(task.interrupts for task in saved.tasks))
 
     async def test_revision_uses_changeset_with_new_request_and_existing_plan(self):
         """失败后输入新修改要求，基于已有计划执行 ChangeSet 并停回正式确认门。"""
@@ -301,17 +288,6 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rejected["status"], "failed")
         self.assertIn("上方重试", rejected["error"]["message"])
         self.assertEqual(before.config, (await self.h.graph.aget_state(self.config)).config)
-
-    async def test_stale_decision_cannot_override_new_state(self):
-        """分类后出现新状态时，拒绝旧输入，不覆盖其他执行的计划或要求。"""
-        self._seed_plan()
-        snapshot = await self.h.graph.aget_state(self.config)
-        await self.h.graph.aupdate_state(self.config, {"request": "另一轮最新输入", "resume_from": "technical_planning"}, as_node="workflow_entry")
-        rejected, _ = await self._send("revise", "旧输入", sourceRunId=self.h.source_run_id,
-                                       checkpointId=snapshot.config["configurable"]["checkpoint_id"])
-        self.assertEqual(rejected["status"], "failed")
-        self.assertIn("状态已变化", rejected["error"]["message"])
-        self.assertEqual((await self.h.graph.aget_state(self.config)).values["request"], "另一轮最新输入")
 
     async def test_natural_confirmation_is_read_only(self):
         """自由文本确认不能交给分类模型授权生成或推进正式确认。"""
@@ -414,12 +390,11 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await self.h.graph.aget_state(self.config)
         self.assertEqual(rejected["status"], "failed")
         self.assertIn("独立需求会话", rejected["error"]["message"])
-        self.assertEqual(load_application_lifecycle(self.h.workspace).initialization.stage,
-                         ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED)
+        self.assertEqual(snapshot.values["template_bootstrap"]["status"], "failed")
         self.assertFalse(any(event["type"] == "RUN_ERROR" for event in events))
 
-    async def test_design_change_keeps_checkpoint_version_guard(self):
-        """上游回退和技术修改一样拒绝分类后已过期的 checkpoint。"""
+    async def test_design_change_preserves_separate_session_interaction(self):
+        """上游回退保持原独立需求会话交互，不以旧版本作为继续门槛。"""
         snapshot = await self.h.graph.aget_state(self.config)
         await self.h.graph.aupdate_state(self.config, {"request": "更新后的输入", "resume_from": "technical_planning"}, as_node="workflow_entry")
         rejected, _ = await self._send(
@@ -427,43 +402,7 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
             checkpointId=snapshot.config["configurable"]["checkpoint_id"],
         )
         self.assertEqual(rejected["status"], "failed")
-        self.assertIn("状态已变化", rejected["error"]["message"])
-
-    async def test_design_revision_feedback_retains_formal_revision_identity(self):
-        """设计修订到达技术确认后仍可修改，不把原需求修订改成新正式修订。"""
-        lifecycle = load_application_lifecycle(self.h.workspace)
-        active = ActiveFormalRevision(
-            changeId="existing-design-change", formalBranch="design_stage_revision",
-            sourceThreadId="conversation", sourceRunId="source", request="原需求修改",
-            target=RevisionTarget(type="application"), impactInteractionId="impact",
-            planningThreadId=self.h.thread_id, status="design_planning",
-            currentArtifact="ui-design", remainingArtifacts=["technical-plan"],
-        )
-        for stage in (
-            ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-        ):
-            with self.subTest(stage=stage):
-                current = lifecycle.model_copy(update={
-                    "active_formal_revision": active,
-                    "initialization": lifecycle.initialization.model_copy(update={
-                        "stage": stage, "status": ApplicationLifecycleStatus.AWAITING_USER,
-                    }),
-                })
-                with (
-                    patch("app.services.application_revision_lifecycle._required_lifecycle", return_value=current),
-                    patch("app.services.application_revision_lifecycle.restart_application_planning_lifecycle", return_value=current) as restart,
-                ):
-                    result = ensure_technical_plan_generation_lifecycle(
-                        self.h.workspace, active_run_id="feedback", thread_id=self.h.thread_id,
-                        change_id=active.change_id,
-                    )
-                self.assertEqual(result.active_formal_revision, active)
-                restart.assert_called_once_with(self.h.workspace, stage=ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN, active_run_id="feedback")
-                _validate_formal_revision_transaction_identity(values={
-                    "change_id": active.change_id,
-                    "change_target": active.target.model_dump(mode="json"),
-                }, lifecycle=current)
+        self.assertIn("独立需求会话", rejected["error"]["message"])
 
     async def test_retry_retains_input_authority_after_clearing_interaction(self):
         """重试清空交互后，原业务要求仍是生成节点与事务边界共同的权威输入。"""
@@ -474,6 +413,5 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
             "design_change_generation_request": "上一轮残留的要求",
         }
         updated = {**state, **prepare_technical_planning_retry(state)}
-        self.assertEqual(_technical_request_from_values(updated), "本轮已确认的技术修改要求")
-        self.assertEqual(updated["application_planning_recovery_boundary"]["requestSha256"],
-                         application_planning_sha256("本轮已确认的技术修改要求"))
+        self.assertEqual(updated["design_change_generation_request"], "本轮已确认的技术修改要求")
+        self.assertNotIn("requestSha256", updated["application_planning_recovery_boundary"])

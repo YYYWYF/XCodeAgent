@@ -21,7 +21,6 @@ from app.domain.application_lifecycle import (
 from app.services.application_lifecycle import (
     ApplicationLifecycleConflictError,
     create_application_lifecycle,
-    transition_application_lifecycle,
     start_workbench_execution,
     update_workbench_execution,
     write_application_lifecycle,
@@ -29,9 +28,7 @@ from app.services.application_lifecycle import (
     end_workbench_execution,
 )
 from app.services.application_revision_lifecycle import (
-    consume_revision_continuation,
     discard_active_revision,
-    issue_revision_continuation,
     register_revision_impact,
     submit_revision_impact,
     update_active_revision_progress,
@@ -100,16 +97,11 @@ class RevisionRoutingTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -177,16 +169,11 @@ class RevisionRoutingTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-config-change",
                 application_name="配置测试",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -284,87 +271,33 @@ class RevisionRoutingTests(unittest.TestCase):
                 )
                 self.assertEqual(result.candidate.earliest_artifact.value, "technical-plan")
 
-    def test_start_technical_revision_preserves_checkpoint_baseline(self) -> None:
-        """工作台技术修订入口的 resumeState 不得再覆盖原 planning checkpoint 计划。"""
-
+    def test_start_technical_revision_uses_source_checkpoint_without_shared_session(self) -> None:
+        """正式技术修订从来源 Thread 冻结输入，不读取或修改生命周期会话信息。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as directory:
-            lifecycle = create_application_lifecycle(
-                application_id="app-1",
-                application_name="任务中心",
-                initialization_thread_id="planning-thread",
-            )
-            lifecycle = lifecycle.model_copy(
-                update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
-                }
-            )
+            lifecycle = create_application_lifecycle(application_id="app-1", application_name="任务中心")
             write_application_lifecycle(directory, lifecycle)
-            register_revision_impact(
-                directory,
-                interaction_id="impact_technical",
-                source_thread_id="conversation-thread",
-                source_run_id="conversation-run",
-                request="查询接口增加分页",
-                target=RevisionTarget(type="application"),
-                impact=RevisionImpact(
-                    formalBranch="workbench_plan_revision",
-                    revisionType="technical_contract_change",
-                    earliestArtifact="technical-plan",
-                    affectedArtifacts=["technical-plan"],
-                    affectedResources=["application"],
-                    reason="技术契约变化",
-                ),
-            )
-            before = load_application_lifecycle(directory)
-            assert before is not None
-            result = _prepare_start_design_revision_payload(
-                {
-                    "forwardedProps": {
-                        "workspaceRoot": directory,
-                        "workflowAction": "start_technical_revision",
-                        "revisionRequest": {
-                            "source": "conversation_handoff",
-                            "formalBranch": "workbench_plan_revision",
-                            "target": {"type": "application"},
-                            "request": "查询接口增加分页",
-                            "confirmedImpact": {
-                                "interactionId": "impact_technical"
-                            },
-                        },
-                    }
-                },
-                {
-                    "source": "conversation_handoff",
-                    "formalBranch": "workbench_plan_revision",
-                    "target": {"type": "application"},
-                    "request": "查询接口增加分页",
-                    "confirmedImpact": {"interactionId": "impact_technical"},
-                },
-            )
-            after = load_application_lifecycle(directory)
-            assert after is not None
-            self.assertEqual(after.revision, before.revision)
-            self.assertEqual(after.initialization, before.initialization)
-            self.assertIsNotNone(after.pending_revision_impact)
-            self.assertIsNone(after.active_formal_revision)
-
-        self.assertNotIn("resumeState", result["forwardedProps"])
-        self.assertEqual(result["request"], "查询接口增加分页")
-        self.assertEqual(result["resumeFrom"], "technical_planning_begin")
-        self.assertEqual(
-            result["forwardedProps"]["_technicalRevisionIntent"],
-            {
-                "changeId": before.pending_revision_impact.change_id
-                if before.pending_revision_impact is not None
-                else "",
-                "interactionId": "impact_technical",
-            },
-        )
+            path = Path(directory, ".devagentstudio/application-lifecycle.json")
+            before = path.read_bytes()
+            saver = SimpleNamespace(aget_tuple=AsyncMock(return_value=SimpleNamespace(checkpoint={
+                "channel_values": {"request": "查询接口增加分页", "revision_impact": {
+                    "interactionId": "impact_technical", "formalBranch": "workbench_plan_revision",
+                    "earliestArtifact": "technical-plan"}, "change_target": {"type": "application"}}
+            })))
+            with patch("app.persistence.checkpoints.workflow_checkpointer", AsyncMock(return_value=saver)):
+                result, state = asyncio.run(_prepare_start_design_revision_payload(
+                    {"threadId": "target-thread", "forwardedProps": {"workspaceRoot": directory}},
+                    {"source": "conversation_handoff", "sourceThreadId": "source-thread", "sourceRunId": "source-run",
+                     "formalBranch": "workbench_plan_revision", "target": {"type": "application"},
+                     "request": "查询接口增加分页", "confirmedImpact": {"interactionId": "impact_technical"}},
+                ))
+            self.assertEqual(path.read_bytes(), before)
+            self.assertNotIn("resumeState", result["forwardedProps"])
+            self.assertEqual(result["resumeFrom"], "technical_planning_begin")
+            self.assertEqual(state["formal_revision"]["sourceThreadId"], "source-thread")
+            self.assertNotIn("lifecycle", state)
 
     def test_formal_route_keeps_transitive_downstream_artifact_closure(self) -> None:
         """单次分类 JSON 仍须由服务端补齐最早产物的下游闭包。"""
@@ -486,19 +419,10 @@ class RevisionRoutingTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             ).model_copy(
                 update={
-                    "initialization": create_application_lifecycle(
-                        application_id="app-1",
-                        application_name="任务中心",
-                        initialization_thread_id="planning-thread",
-                    ).initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -538,6 +462,8 @@ class RevisionRoutingTests(unittest.TestCase):
                         "active_run_id": "run-design",
                         "active_thread_id": "planning-thread",
                         "design_revision_intent": {"changeId": active.change_id, "interactionId": "impact-design"},
+                        "formal_revision": {"formalBranch": "design_stage_revision", "earliestArtifact": "ui-design",
+                            "target": {"type": "page", "pageId": "orders"}},
                         "requirement_spec": {"confirmation_status": "confirmed"},
                         "product_plan": {"confirmation_status": "confirmed"},
                         "ui_designs": {"confirmation_status": "confirmed"},
@@ -755,16 +681,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -793,7 +714,7 @@ class RevisionLifecycleTests(unittest.TestCase):
                 decision="approved",
             )
             assert active is not None
-            self.assertEqual(active.planning_thread_id, "planning-thread")
+            self.assertEqual(active.planning_thread_id, "conversation-thread")
             self.assertEqual(active.source_thread_id, "conversation-thread")
             self.assertEqual(active.source_run_id, "conversation-run")
 
@@ -802,27 +723,13 @@ class RevisionLifecycleTests(unittest.TestCase):
                 '{"artifact_type":"technical-plan","confirmation_status":"confirmed"}',
                 encoding="utf-8",
             )
-            token, issued = issue_revision_continuation(
-                directory,
-                change_id=active.change_id,
-                technical_plan_path=technical_plan,
-            )
-            self.assertGreaterEqual(len(token), 32)
-            self.assertIsNone(issued.continuation_consumed_at)
-            consumed = consume_revision_continuation(
-                directory,
-                change_id=active.change_id,
-                token=token,
-                technical_plan_path=technical_plan,
-            )
-            self.assertEqual(consumed.status, "building")
-            with self.assertRaisesRegex(ValueError, "已消费"):
-                consume_revision_continuation(
-                    directory,
-                    change_id=active.change_id,
-                    token=token,
-                    technical_plan_path=technical_plan,
-                )
+            from app.services.revision_continuation_handoff import revision_continuation
+            before = load_application_lifecycle(directory)
+            continuation = revision_continuation({'formal_revision': active.model_dump(mode='json', by_alias=True),
+                'active_thread_id': 'planning-thread'})
+            self.assertEqual(continuation['changeId'], active.change_id)
+            self.assertNotIn('token', continuation)
+            self.assertEqual(load_application_lifecycle(directory), before)
 
     def test_workbench_continuation_starts_development_without_planning_execution(self) -> None:
         """独立 application_planning 完成 TechnicalPlan 后可直接启动开发执行。"""
@@ -831,16 +738,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -871,18 +773,6 @@ class RevisionLifecycleTests(unittest.TestCase):
                 '{"artifact_type":"technical-plan","confirmation_status":"confirmed"}',
                 encoding="utf-8",
             )
-            token, issued = issue_revision_continuation(
-                directory,
-                change_id=active.change_id,
-                technical_plan_path=technical_plan,
-            )
-            self.assertIsNone(issued.continuation_source_run_id)
-            consumed = consume_revision_continuation(
-                directory,
-                change_id=active.change_id,
-                token=token,
-                technical_plan_path=technical_plan,
-            )
 
             begin_workflow_lifecycle(
                 {
@@ -910,6 +800,7 @@ class RevisionLifecycleTests(unittest.TestCase):
             from unittest.mock import patch
             from app.graph.nodes.application_revision import start_application_revision
 
+            update_active_revision_progress(directory, change_id=active.change_id, status="building", current_artifact="technical-plan")
             with patch(
                 "app.graph.nodes.application_revision.generate_technical_plan_revision"
             ) as planner, patch(
@@ -927,16 +818,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -1017,16 +903,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -1098,16 +979,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -1132,16 +1008,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -1212,16 +1083,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -1284,16 +1150,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-2",
                 application_name="订单中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -1363,16 +1224,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(directory, lifecycle)
@@ -1422,16 +1278,11 @@ class RevisionLifecycleTests(unittest.TestCase):
             lifecycle = create_application_lifecycle(
                 application_id="app-1",
                 application_name="任务中心",
-                initialization_thread_id="planning-thread",
+
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(workspace, lifecycle)

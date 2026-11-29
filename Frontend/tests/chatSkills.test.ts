@@ -415,8 +415,7 @@ test('design TechnicalPlan 完成后只读取完整的一次性 continuation 合
         changeId: 'chg-1',
         formalBranch: 'design_stage_revision',
         action: 'continue_revision_build',
-        token: 't'.repeat(48),
-        technicalPlanSha256: 'a'.repeat(64)
+        planningThreadId: 'planning-thread'
       }
     },
     events: []
@@ -429,8 +428,7 @@ test('design TechnicalPlan 完成后只读取完整的一次性 continuation 合
         changeId: 'chg-1',
         formalBranch: 'design_stage_revision',
         action: 'continue_revision_build',
-        token: 'inspect_workspace',
-        technicalPlanSha256: 'a'.repeat(64)
+        planningThreadId: ''
       }
     },
     events: []
@@ -1175,7 +1173,7 @@ test('正式续接响应提前结束时必须进入状态同步，不能当作�
   try {
     const session = new AgUiChatSession('continuation-thread', 'http://agent.test/workflow/run')
     await assert.rejects(session.sendMessage('继续开发', { workflowAction: 'continue_revision_build',
-      revisionContinuation: { changeId: 'change', token: 't'.repeat(48) } }), /未收到运行结束回执/)
+      revisionContinuation: { changeId: 'change', planningThreadId: 'planning-thread' } }), /未收到运行结束回执/)
   } finally { globalThis.fetch = originalFetch }
 })
 

@@ -16,7 +16,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from app.domain.application_lifecycle import (
-    ApplicationInitialization,
     ApplicationLifecycleStage,
     ApplicationLifecycleStatus,
 )
@@ -143,15 +142,11 @@ async def _prepare_handed_off_replay_world(
     lifecycle = create_application_lifecycle(
         application_id=f"{identity}-app",
         application_name="LangGraph Native Replay",
-        initialization_thread_id=thread_id,
+
         active_run_id=source_run_id,
     ).model_copy(
         update={
-            "initialization": ApplicationInitialization(
-                stage=ApplicationLifecycleStage.COLLECTING_REQUIREMENT,
-                status=ApplicationLifecycleStatus.RUNNING,
-                threadId=thread_id,
-            )
+
         }
     )
     lifecycle = write_application_lifecycle(

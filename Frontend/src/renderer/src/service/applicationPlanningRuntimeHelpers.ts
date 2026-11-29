@@ -1,13 +1,10 @@
 import type {
-  ApplicationConfig,
-  ApplicationLifecycle,
   ApplicationPlanningConfirmation,
   ApplicationPlanningInteraction,
   WorkflowClarificationAnswers,
   WorkflowRunPayload
 } from '../typings'
 import type { SendWorkflowMessageOptions } from './agUiAgent'
-import { getApplicationLifecycle } from './applicationLifecycle'
 import type { saveRequirementSpecDraft } from './applicationPagePlanning'
 import { planningTechnicalPlanConfirmed } from './applicationPlanningWorkflowState'
 import { buildProductConversationInteraction } from './applicationPlanningProductConversation'
@@ -24,14 +21,6 @@ export function workflowConfirmation(
     if (value && typeof value === 'object') return value as ApplicationPlanningConfirmation
   }
   return undefined
-}
-
-/** 只更新展示快照里的权威生命周期，不构造 Graph 恢复状态。 */
-export function withAuthoritativeLifecycle(
-  workflow: WorkflowRunPayload,
-  lifecycle: ApplicationLifecycle
-): WorkflowRunPayload {
-  return { ...workflow, summary: { ...workflow.summary, lifecycle }, state: { ...workflow.state, lifecycle } }
 }
 
 /** 把保存服务返回的需求文档和 Markdown 确认产物合并到最新快照。 */
@@ -128,33 +117,15 @@ export function buildPlanningInteraction(
   }
 }
 
-/** 根据本轮读取的权威阶段保持原有恢复节点映射。 */
+/** 普通新请求沿当前 Workflow 的业务节点进入，不从 lifecycle 推测执行位置。 */
 export function planningResumeFrom(
-  lifecycle: ApplicationLifecycle
+  workflow?: WorkflowRunPayload
 ): NonNullable<SendWorkflowMessageOptions['workflowDebug']>['resumeFrom'] {
-  switch (lifecycle.initialization.stage) {
-    case 'generating_technical_plan':
-    case 'awaiting_technical_plan_confirmation': return 'technical_planning'
-    case 'generating_ui_designs':
-    case 'awaiting_ui_design_confirmation': return 'ui_confirmation'
-    case 'generating_requirement_document':
-    case 'awaiting_requirement_document_confirmation': return 'product_planning'
-    default: return 'requirements'
-  }
-}
-
-/** 等待取消动作落入权威生命周期，保持原有最多二十次的有界等待。 */
-export async function waitForStoppedPlanningLifecycle(
-  getApplication: () => ApplicationConfig,
-  threadId: string
-): Promise<ApplicationLifecycle> {
-  let latest = await getApplicationLifecycle(getApplication(), threadId)
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (!['pending', 'running', 'stopping'].includes(latest.initialization.status)) return latest
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 100))
-    latest = await getApplicationLifecycle(getApplication(), threadId)
-  }
-  throw new Error('规划停止后生命周期仍处于运行状态，请重试。')
+  const phase = String(workflow?.state?.phase || workflow?.summary.phase || '')
+  if (phase.startsWith('technical_planning')) return 'technical_planning'
+  if (phase.startsWith('ui_confirmation')) return 'ui_confirmation'
+  if (['product_planning', 'requirement_document_review'].includes(phase)) return 'product_planning'
+  return 'requirements'
 }
 
 /** 将未知异常转换成运行错误文案，保持原界面的兜底规则。 */

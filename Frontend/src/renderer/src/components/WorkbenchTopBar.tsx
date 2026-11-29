@@ -14,12 +14,14 @@ import WorkbenchSettings from './BackendLogDrawer'
 import PhaseSwitchConfirmModal from './PhaseSwitchConfirmModal'
 import VersionActions from './VersionActions'
 import { useWorkbenchPhase } from '../context'
-import type { ApplicationConfig, ApplicationLifecycle } from '../typings'
+import type { ApplicationConfig, ApplicationLifecycle, WorkflowRunPayload } from '../typings'
 import { cx } from '../utils'
 import { developmentArtifactTotals, testEntryGateReason } from '../developmentArtifacts'
 import { WORKBENCH_PHASE_ORDER as PHASE_ORDER } from '../workbenchPhaseNavigation'
+import { planningWorkflowStage } from '../service/applicationPlanningWorkflowState'
 import {
   markApplicationEnteredDevelopment,
+  hasApplicationEnteredDevelopment,
   WORKBENCH_PHASE_AGENTS,
   type WorkbenchPhase
 } from '../workbenchPhase'
@@ -32,6 +34,7 @@ type Props = {
   /** 轻量检查及确认期间禁用应用卡的返回按钮。 */
   returningWelcome?: boolean
   lifecycle?: ApplicationLifecycle
+  planningWorkflow?: WorkflowRunPayload
   developmentTotals?: { completed: number; total: number }
   /** 当前主题：驱动右侧快捷区里月亮/太阳图标按钮的形态。 */
   theme: 'light' | 'dark'
@@ -56,6 +59,7 @@ type Props = {
 export default function WorkbenchTopBar({
   application,
   lifecycle,
+  planningWorkflow,
   developmentTotals: providedDevelopmentTotals,
   workspaceRoot,
   onReturnWelcome,
@@ -98,13 +102,10 @@ export default function WorkbenchTopBar({
     }
     // 用户主动切到开发阶段时，标记已确认进入开发（与对话区"进入开发"按钮一致），
     // 避免重挂载后自动阶段推导再次回到 product。作用域为当前分支。
-    if (phaseKey === 'development') {
-      markApplicationEnteredDevelopment(
-        application.id,
-        application.branchName || application.id,
-        // 与 AiChatPanel 同一作用域口径：同一条分支上会有多轮迭代，需再带 lifecycle iterationId。
-        String(lifecycle?.initialization?.iterationId || '')
-      )
+    if (phaseKey === 'development' && planningWorkflow &&
+      planningWorkflowStage(planningWorkflow) === 'ready_for_workbench' && !hasApplicationEnteredDevelopment(planningWorkflow)) {
+      void markApplicationEnteredDevelopment({ id: application.id, workspaceRoot }, planningWorkflow.threadId)
+        .catch((reason) => message.error(reason instanceof Error ? reason.message : '保存进入开发状态失败'))
     }
     switchPhase(phaseKey)
   }

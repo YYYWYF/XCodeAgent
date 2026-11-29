@@ -14,6 +14,7 @@ import type { ApplicationConfig, ApplicationLifecycle } from '../src/renderer/sr
 function planning(workspaceRoot: string, revision = 1): ApplicationPlanningCurrentState {
   return { application: { id: 'same-project', appName: '克隆项目', workspaceRoot } as ApplicationConfig,
     threadId: 'same-thread', transportState: 'idle', connection: initialConnectionState(true),
+    workflow: { runId: 'waiting', threadId: 'same-thread', events: [], state: { workflow_scope: 'application_planning', status: 'requires_user_input', phase: 'requirements' }, summary: { status: 'requires_user_input', phase: 'requirements' } },
     lifecycle: { application: { id: 'same-project', name: '克隆项目' }, revision, updatedAt: '2026-11-09T00:00:00Z',
       initialization: { threadId: 'same-thread', stage: 'collecting_requirement', status: 'awaiting_user' },
       activeExecutions: {}, extensions: {} } }

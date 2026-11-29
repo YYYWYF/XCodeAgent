@@ -12,7 +12,6 @@ from app.agents.main import planner
 from app.graph.nodes.planning import _generate_valid_technical_plan
 from tests.test_technical_plan_modular_generation import modular_fixture
 from tests.test_technical_plan_contract_batches import BatchModel, batch_fixture
-from app.domain.application_planning_recovery import application_planning_sha256
 from app.services.project_plan import _attach_technical_entity_field_refs, create_technical_plan
 from app.services.requirement_spec import create_requirement_spec
 from app.services.product_plan import create_product_plan
@@ -77,7 +76,7 @@ class ApiRecordIdentityTests(TestCase):
             decision = prepare_application_planning_review_resume(state, "technical_planning")
         self.assertEqual(decision.update["request"], state["request"])
         self.assertEqual(decision.update["application_planning_interaction"]["request"], state["request"])
-        self.assertEqual(decision.update["application_planning_recovery_boundary"]["requestSha256"], application_planning_sha256(state["request"]))
+        self.assertNotIn("requestSha256", decision.update["application_planning_recovery_boundary"])
         self.assertEqual(decision.target_node, "technical_planning_begin")
         self.assertEqual(decision.update["technical_plan_repair_source_run_id"], "source-run")
         changed = deepcopy(submission)

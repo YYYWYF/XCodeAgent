@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import './formalRevisionHandoffRecovery.test'
 import './formalRevisionStartRetry.test'
+import './planningThreadLocator.test'
 import './phaseSessionSelection.test'
 import './planningStageReentry.test'
 import './applicationWorkspaceIsolation.test'
@@ -15,7 +16,6 @@ import {
 } from '../src/renderer/src/service/activeApplicationPlanning'
 import { AgUiRunError, type AgUiChatResult, type SendWorkflowMessageOptions } from '../src/renderer/src/service/agUiAgent'
 import {
-  uiDesignRecoveryError,
   type ApplicationPlanningRecoveryProjection
 } from '../src/renderer/src/service/applicationPlanningRecovery'
 import type {
@@ -28,6 +28,7 @@ import { initialConnectionState } from '../src/renderer/src/service/connectionSt
 import { technicalPlanningReplyPresentation, shouldPreserveTechnicalPlanningReply, type TechnicalPlanningReply } from '../src/renderer/src/service/technicalPlanningConversation'
 import { applicationPlanningRecoveryIncident } from '../src/renderer/src/service/recoveryIncident'
 
+
 /** 构造带稳定身份的最小 Planning 当前状态，不挂载任何 React 视图。 */
 function planningState(applicationId = 'app-A', threadId = 'thread-A'): ApplicationPlanningCurrentState {
   const application = { id: applicationId, appName: applicationId, workspaceRoot: `/workspace/${applicationId}` } as ApplicationConfig
@@ -39,6 +40,41 @@ function planningState(applicationId = 'app-A', threadId = 'thread-A'): Applicat
       activeExecutions: {}, extensions: {}
     }
   }
+}
+
+// 模板继续只使用当前节点事实：首次生成复用原模板编排，更新完成复用原成功交接。
+for (const node of ['template_preparation', 'template_reconcile']) {
+  const initial = planningState()
+  const ready = authoritativeLifecycle(initial, { stage: 'ready_for_workbench', status: 'completed' })
+  const receipt = { confirmedAt: '2026-11-26T00:00:00Z', directories: {},
+    artifacts: { technicalPlan: { json: { sha256: 'a'.repeat(64) } } } }
+  const completed: WorkflowRunPayload = { runId: 'template-done', threadId: initial.threadId, events: [],
+    summary: { phase: 'template_reconcile', status: 'completed' }, state: {
+      lifecycle: ready, technicalPlanConfirmed: true, application_planning_confirmation: receipt
+    } }
+  let opened = 0
+  const h = harness(initial, {
+    /** 首次继续和模板更新都交给已有成功导航，不能要求原电脑的修订身份。 */
+    onTechnicalPlanConfirmed: async received => {
+      opened++
+      assert.deepEqual(received, node === 'template_preparation' ? undefined : receipt)
+      return true
+    },
+    /** 新电脑没有原开发任务，不应产生开发任务续接。 */
+    onRevisionContinuation: async () => { throw new Error('不得恢复另一台电脑的开发任务') }
+  })
+  const recovery = recoveryProjection(initial.threadId, { classification: 'ready_to_continue', canContinue: true })
+  recovery.recoveryActionPlan!.primaryAction!.targetNode = node
+  h.onRead(async () => opened
+    ? { lifecycle: ready, workflow: completed, recovery: recoveryProjection(initial.threadId, { classification: 'completed' }) }
+    : { lifecycle: initial.lifecycle, workflow: confirmationWorkflow(), recovery })
+  h.onSend(async options => { options.onWorkflow?.(completed); return result(completed) })
+  await h.runtime.retryCurrentFailure()
+  assert.equal(opened, 1)
+  assert.equal(h.calls.length, node === 'template_preparation' ? 0 : 1)
+  if (node === 'template_reconcile') assert.deepEqual(h.calls[0].options.applicationPlanningRecovery, {
+    action: 'continue', workspaceRoot: initial.application.workspaceRoot, applicationId: initial.application.id
+  })
 }
 
 /** 构造当前线程的技术规划确认快照，业务状态明确保持待输入。 */
@@ -261,6 +297,8 @@ for (const confirmed of [true, false]) {
 {
   const current = planningState()
   current.lifecycle.initialization.status = 'awaiting_user'
+  current.restoreArtifactsFromDisk = true
+  current.workflow = confirmationWorkflow()
   const h = harness(current)
   await h.runtime.ensureStarted()
   assert.equal(h.readCalls(), 1)
@@ -310,9 +348,10 @@ for (const confirmed of [true, false]) {
       }
     }
   })
-  h.onRead(async () => ({ lifecycle: h.current()!.lifecycle, workflow: confirmationWorkflow(), recovery: recoveryProjection() }))
+  h.onRead(async () => ({ lifecycle: h.current()!.lifecycle, workflow: confirmationWorkflow(),
+    recovery: recoveryProjection('thread-A', { classification: 'ready_to_continue', canContinue: true }) }))
   await h.runtime.retryTemplateReconcile()
-  assert.equal(h.calls[0].options.workflowAction, 'retry_template_reconcile')
+  assert.equal(h.calls[0].options.applicationPlanningRecovery?.action, 'continue')
   assert.equal(h.calls[0].options.workflowDebug, undefined)
 }
 
@@ -330,10 +369,11 @@ for (const confirmed of [true, false]) {
   await h.runtime.retryTemplateReconcile()
   assert.equal(h.calls.length, 0)
   assert.equal(h.current()?.connection.status, 'unavailable')
-  h.onRead(async () => ({ lifecycle, workflow: confirmationWorkflow(), recovery: recoveryProjection() }))
+  h.onRead(async () => ({ lifecycle, workflow: confirmationWorkflow(),
+    recovery: recoveryProjection('thread-A', { classification: 'ready_to_continue', canContinue: true }) }))
   await h.runtime.retryTemplateReconcile()
   assert.equal(h.calls.length, 1)
-  assert.equal(h.calls[0].options.workflowAction, 'retry_template_reconcile')
+  assert.equal(h.calls[0].options.applicationPlanningRecovery?.action, 'continue')
   assert.equal(h.calls[0].options.workflowDebug, undefined)
 }
 {
@@ -449,7 +489,7 @@ for (const confirmed of [true, false]) {
     onTechnicalPlanConfirmed: async (received) => {
       bootstrapCalls += 1
       assert.deepEqual(received, confirmation)
-      assert.equal(h.current()?.lifecycle.initialization.stage, 'generating_application_template_files')
+      assert.equal(h.current()?.workflow?.summary.phase, 'technical_planning_confirm')
       assert.equal(h.current()?.workflow?.state?.technical_plan, undefined)
       return true
     }
@@ -964,7 +1004,7 @@ for (const confirmed of [true, false]) {
   assert.equal(h.calls.length, 0)
 }
 
-// U：只有 collecting_requirement/pending 且 checkpoint 缺失时允许首次启动 Graph。
+// U：冷进入缺少现场时不凭 lifecycle 自动启动，等待文档恢复或用户显式生成。
 {
   const current = planningState()
   current.restoreArtifactsFromDisk = true
@@ -977,8 +1017,7 @@ for (const confirmed of [true, false]) {
     return undefined
   })
   await h.runtime.ensureStarted()
-  assert.equal(h.calls.length, 1)
-  assert.equal(h.calls[0].options.workflowDebug?.resumeFrom, 'requirements')
+  assert.equal(h.calls.length, 0)
 }
 
 // V：已有应用无 checkpoint 是正常无恢复结果，不报错，也不重跑 requirements。
@@ -1024,7 +1063,46 @@ for (const confirmed of [true, false]) {
   assert.equal(h.current()?.recoveryActionError, undefined)
 }
 
-// 正式返回设计后结束必须完成后端 End，再收口旧连接并清除本地恢复残留。
+// 后台 AI 仍在退出和现场仍在读取时，不能提前发布失败或继续生成。
+{
+  const current = planningState()
+  current.recoveryActionError = 'network error'
+  let finishBackend!: () => void
+  let finishRead!: () => void
+  let transportStops = 0
+  const h = harness(current, {
+    /** 后端仅在真实 AI 任务退出后返回，不能靠前端固定延时猜测。 */
+    endPlanningExecution: async () => new Promise<void>(resolve => { finishBackend = resolve })
+  })
+  h.onStop(async () => { transportStops++ })
+  h.onRead(async () => {
+    await new Promise<void>(resolve => { finishRead = resolve })
+    return { workflow: workflowWithoutInterrupt(),
+      recovery: recoveryProjection(current.threadId, { classification: 'ready_to_continue' }) }
+  })
+  const stopping = h.runtime.stop()
+  await waitForCondition(() => finishBackend, '后端正在停止 AI 任务')
+  assert.equal(h.current()?.endRequested, true)
+  assert.equal(h.current()?.transportState, 'running')
+  assert.equal(h.current()?.recoveryActionError, undefined)
+  assert.equal(transportStops, 0)
+  assert.equal(h.readCalls(), 0)
+  assert.equal(h.published.length, 0)
+  finishBackend()
+  await waitForCondition(() => finishRead, '后端退出后正在同步原 Thread')
+  assert.equal(h.current()?.endRequested, true)
+  assert.equal(h.current()?.transportState, 'reconciling')
+  assert.equal(h.current()?.recoveryActionError, undefined)
+  assert.equal(h.published.length, 0)
+  finishRead()
+  await stopping
+  assert.equal(transportStops, 1)
+  assert.equal(h.current()?.endRequested, false)
+  assert.equal(h.current()?.transportState, 'idle')
+  assert.equal(h.current()?.recovery?.classification, 'ready_to_continue')
+}
+
+// 停止等待原生确认的任务时，完成后台退出后重新展示原确认卡。
 {
   const current = planningState()
   current.lifecycle.activeFormalRevision = { changeId: 'design-change', planningThreadId: current.threadId } as any
@@ -1042,15 +1120,15 @@ for (const confirmed of [true, false]) {
   h.onStop(async () => { order.push('transport-stop'); throw new Error('旧连接已退出') })
   await h.runtime.stop()
   assert.deepEqual(order, ['backend-end', 'transport-stop'])
-  assert.equal(h.current()?.lifecycle.activeFormalRevision, undefined)
-  assert.equal(h.current()?.recovery, undefined)
+  assert.deepEqual(h.current()?.lifecycle.activeFormalRevision, current.lifecycle.activeFormalRevision)
+  assert.equal(h.current()?.recovery?.classification, 'awaiting_user')
   assert.equal(h.current()?.error, undefined)
   assert.equal(h.current()?.transportState, 'idle')
-  assert.equal(h.current()?.workflow?.summary.planControl?.status, 'ended')
-  assert.equal(h.current()?.workflow?.state?.workflow_scope, 'application_planning')
-  // 结束提示随独立 Workflow 一起发布，不能先用纯正文覆盖原审阅卡。
+  assert.equal(h.current()?.workflow?.summary.planControl, undefined)
+  assert.ok(h.current()?.workflow?.state?.application_planning_interrupt)
+  // 停止后的确认卡随 Workflow 一起发布，不能用结束提示覆盖原审阅卡。
   assert.equal(h.contents.length, 0)
-  assert.match(h.published.at(-1)?.summary.message || '', /任务已结束/)
+  assert.equal(h.published.at(-1)?.summary.status, 'requires_user_input')
 }
 
 // 生成期间主动 End 导致旧交接请求先断开时，等 End 成功后正常返回来源会话。
@@ -1074,8 +1152,8 @@ for (const confirmed of [true, false]) {
   await waitForCondition(() => rejectGeneration, '交接请求已进入生成')
   await h.runtime.stop()
   await starting
-  assert.equal(h.current()?.workflow?.summary.planControl?.status, 'ended')
-  assert.equal(h.current()?.lifecycle.activeFormalRevision, undefined)
+  assert.equal(h.current()?.workflow?.summary.planControl, undefined)
+  assert.deepEqual(h.current()?.lifecycle.activeFormalRevision, current.lifecycle.activeFormalRevision)
   assert.equal(h.current()?.error, undefined)
 }
 
@@ -1099,12 +1177,12 @@ for (const confirmed of [true, false]) {
   assert.equal(h.current()?.endRequested, true)
   await h.runtime.stop()
   assert.equal(attempts, 2)
-  assert.equal(h.current()?.lifecycle.activeFormalRevision, undefined)
+  assert.deepEqual(h.current()?.lifecycle.activeFormalRevision, current.lifecycle.activeFormalRevision)
   assert.equal(h.current()?.recoveryActionError, undefined)
   assert.equal(h.current()?.endRequested, false)
 }
 
-// 首次规划的停止也调用后端结束，旧 transport 失败不会恢复已结束执行。
+// 首次规划停止仍等待后端退出，随后按 checkpoint 恢复原确认交互。
 {
   const current = planningState()
   current.workflow = confirmationWorkflow()
@@ -1113,10 +1191,10 @@ for (const confirmed of [true, false]) {
   const h = harness(current, { endPlanningExecution: async () => cancelled })
   h.onStop(async () => { throw new Error('cancel timeout') })
   await h.runtime.stop()
-  assert.equal(h.readCalls(), 0)
-  assert.equal(h.current()?.lifecycle.initialization.status, 'cancelled')
-  assert.equal(h.current()?.workflow?.summary.planControl?.status, 'ended')
-  assert.equal(h.current()?.recovery, undefined)
+  assert.equal(h.readCalls(), 1)
+  assert.deepEqual(h.current()?.lifecycle.initialization, current.lifecycle.initialization)
+  assert.equal(h.current()?.workflow?.summary.planControl, undefined)
+  assert.equal(h.current()?.recovery?.classification, 'awaiting_user')
   assert.equal(h.current()?.transportState, 'idle')
 }
 
@@ -1317,6 +1395,12 @@ for (const confirmed of [true, false]) {
       }
     }
   })
+  h.onSend(async options => {
+    recoveryThreadId = current.threadId
+    recoveryOptions = options
+    options.onWorkflow?.(childWorkflow)
+    return result(childWorkflow)
+  })
   h.onRead(async () => {
     authoritativeReads += 1
     if (authoritativeReads > 1) {
@@ -1364,10 +1448,10 @@ for (const confirmed of [true, false]) {
   await h.runtime.retryCurrentFailure()
 
   assert.equal(recoveryThreadId, 'thread-A')
-  assert.deepEqual(recoveryOptions?.executionRecovery, {
-    action: 'execute',
-    incidentId: 'incident-AA',
-    actionId: 'action-AA'
+  assert.deepEqual(recoveryOptions?.applicationPlanningRecovery, {
+    action: 'continue',
+    workspaceRoot: current.application.workspaceRoot,
+    applicationId: current.application.id
   })
   assert.equal('sourceRunId' in (recoveryOptions?.executionRecovery || {}), false)
   assert.equal('targetNode' in (recoveryOptions?.executionRecovery || {}), false)
@@ -1375,7 +1459,7 @@ for (const confirmed of [true, false]) {
   assert.equal('phase' in (recoveryOptions?.executionRecovery || {}), false)
   assert.equal(recoveryOptions?.applicationPlanningInteraction, undefined)
   assert.equal(recoveryOptions?.workflowDebug, undefined)
-  assert.equal(h.calls.length, 0)
+  assert.equal(h.calls.length, 1)
   assert.equal(h.current()?.workflow?.runId, 'run-B')
 }
 
@@ -1530,11 +1614,10 @@ for (const confirmed of [true, false]) {
     assert.equal(options.executionRecovery, undefined)
     return result(workflow)
   })
-  assert.ok(uiDesignRecoveryError(recoveryProjection('thread-A', { uiGenerationRecovery: { pageIds: ['orphan'] } })))
   await h.runtime.retryCurrentFailure()
   assert.equal(h.calls.length, 1)
   assert.equal(h.readCalls(), 2)
-  assert.equal(uiDesignRecoveryError(h.current()?.recovery), undefined)
+  assert.equal(h.current()?.recovery?.uiGenerationRecovery, null)
   assert.equal(h.current()?.workflow?.summary.status, 'requires_user_input')
 }
 
@@ -1545,21 +1628,20 @@ for (const confirmed of [true, false]) {
   await h.runtime.retryCurrentFailure()
   assert.equal(h.calls.length, 0)
   assert.equal(h.readCalls(), 1)
-  assert.equal(uiDesignRecoveryError(h.current()?.recovery), undefined)
 }
 
 // 显式重试对账到已完成的模板节点时，续接原事务，不重复生成模板或重放技术规划确认。
 {
   const initial = planningState()
   const continuation = { action: 'continue_revision_build' as const, changeId: 'change-ready',
-    formalBranch: 'design_stage_revision' as const, token: 'c'.repeat(48), technicalPlanSha256: 'a'.repeat(64) }
+    formalBranch: 'design_stage_revision' as const, planningThreadId: initial.threadId }
   const lifecycle = { ...authoritativeLifecycle(initial), activeFormalRevision: {
     changeId: continuation.changeId, formalBranch: continuation.formalBranch,
-    status: 'continuation_ready', technicalPlanSha256: continuation.technicalPlanSha256
+    status: 'continuation_ready', planningThreadId: continuation.planningThreadId
   } } as ApplicationLifecycle
   const workflow: WorkflowRunPayload = { runId: 'template-completed', threadId: initial.threadId, events: [],
     summary: { status: 'completed', phase: 'template_reconcile', revisionContinuation: continuation },
-    state: { ...({ lifecycle, revision_continuation: continuation }), ...({ lifecycle }) }}
+    state: { workflow_scope: 'application_planning', revision_continuation: continuation }}
   let handoffs = 0
   const h = harness(initial, {
     /** 仅记录服务端已签发的原事务交接。 */
@@ -1572,24 +1654,24 @@ for (const confirmed of [true, false]) {
   assert.equal(h.calls.length, 0)
 }
 
-// 规划 checkpoint 保留旧凭据而最新 lifecycle 已收口：显式重试仅同步，不再交付或报身份错误。
+// 规划只交付 checkpoint 产生的开发回执；是否已消费由原开发入口处理。
 {
   const initial = planningState()
   const lifecycle = authoritativeLifecycle(initial, { stage: 'ready_for_workbench', status: 'completed' })
   const workflow: WorkflowRunPayload = { runId: 'consumed-template', threadId: initial.threadId, events: [],
     summary: { status: 'completed', phase: 'template_reconcile', revisionContinuation: {
       action: 'continue_revision_build', changeId: 'old-change', formalBranch: 'workbench_plan_revision',
-      token: 'c'.repeat(48), technicalPlanSha256: 'a'.repeat(64)
+      planningThreadId: initial.threadId
     } }, state: { ...({ lifecycle }), ...({ lifecycle }) }}
   let handoffs = 0
   const h = harness(initial, {
-    /** 已消费凭据不允许再交给工作台。 */
+    /** 规划不读取元数据判断开发凭据，由既有开发入口处理。 */
     onRevisionContinuation: async () => { handoffs++ }
   })
   h.onRead(async () => ({ workflow, lifecycle,
     recovery: recoveryProjection(initial.threadId, { classification: 'completed', sourceRunId: workflow.runId }) }))
   await h.runtime.retryCurrentFailure()
-  assert.equal(handoffs, 0)
+  assert.equal(handoffs, 1)
   assert.equal(h.calls.length, 0)
   assert.equal(h.current()?.recoveryActionError, undefined)
 }
@@ -1691,7 +1773,7 @@ for (const target of ['technical_planning', 'requirements', 'ui_confirmation'] a
   await assert.rejects(h.runtime.submitClarification(initial.workflow, {}, undefined, undefined, '@需求设计 增加角色', true), /独立会话/)
 }
 
-// 线程交接只接受同应用、更新版本、生命周期明确指向的新线程；旧线程迟到帧不得回滚它。
+// 线程交接依据目标 Workflow，不依赖生命周期版本；旧线程迟到帧不得回滚它。
 {
   const initial = planningState()
   initial.workflow = confirmationWorkflow()
@@ -1706,7 +1788,7 @@ for (const target of ['technical_planning', 'requirements', 'ui_confirmation'] a
     applicationId: initial.application.id, threadId: initial.threadId, workflow: confirmationWorkflow() }), next)
   assert.equal(reduceApplicationPlanningCurrentState(initial, { type: 'stage_thread_handed_off',
     applicationId: initial.application.id, threadId: initial.threadId,
-    workflow: { ...workflow, state: { lifecycle: initial.lifecycle }, result: {} } }), initial)
+    workflow: { ...workflow, state: {}, result: {} } }).threadId, 'plan-thread')
 }
 
 // 停止只读提问后，晚到的修改分类不能自动触发生成。
@@ -1838,8 +1920,8 @@ console.log('application planning runtime tests passed')
     await stopping
     const submissionError = await submissionResult
     assert.equal(submissionError, undefined)
-    assert.equal(h.readCalls(), 0)
-    assert.equal(h.current()?.workflow?.summary.planControl?.status, 'ended')
+    assert.equal(h.readCalls(), 1)
+    assert.equal(h.current()?.workflow?.summary.planControl, undefined)
     assert.equal(h.current()?.endRequested, false)
     assert.equal(h.current()?.transportState, 'idle')
     assert.equal(h.current()?.error, undefined)
@@ -1847,7 +1929,7 @@ console.log('application planning runtime tests passed')
   }
 }
 
-// 计划生成中点击停止即完整结束修订，释放开发准入，不再读取继续生成动作。
+// 计划停止后读取实际节点；本例现场仍在确认门，不能制造结束归档。
 {
   const current = planningState()
   current.lifecycle.activeFormalRevision = { changeId: 'end-change', planningThreadId: current.threadId } as any
@@ -1864,11 +1946,11 @@ console.log('application planning runtime tests passed')
   h.onStop(async () => { order.push('transport-stop') })
   await h.runtime.stop()
   assert.deepEqual(order, ['backend-end', 'transport-stop'])
-  assert.equal(h.current()?.lifecycle.activeFormalRevision, undefined)
-  assert.equal(h.current()?.lifecycle.initialization.stage, 'ready_for_workbench')
-  assert.equal(h.current()?.recovery, undefined)
-  assert.equal(h.readCalls(), 0)
-  assert.equal(h.current()?.workflow?.summary.planControl?.status, 'ended')
+  assert.deepEqual(h.current()?.lifecycle.activeFormalRevision, current.lifecycle.activeFormalRevision)
+  assert.deepEqual(h.current()?.lifecycle.initialization, current.lifecycle.initialization)
+  assert.equal(h.current()?.recovery?.classification, 'awaiting_user')
+  assert.equal(h.readCalls(), 1)
+  assert.equal(h.current()?.workflow?.summary.planControl, undefined)
   assert.equal(h.current()?.endRequested, false)
   assert.equal(h.current()?.transportState, 'idle')
 }
@@ -1902,9 +1984,9 @@ console.log('application planning runtime tests passed')
   assert.equal(next.recovery, undefined)
   assert.equal(next.workflow?.runId, failed.runId)
   assert.equal(next.workflow?.state?.clarification?.mode, 'technical_plan_generation_error')
-  // 同一 Run 的增量仍保留其当前恢复来源；普通只读答复不经此分支。
+  // 当前帧没有恢复动作时直接撤下旧入口，同一 Run 也不能保留过期恢复来源。
   assert.equal(reduceApplicationPlanningCurrentState(current, {
     type: 'workflow_received', applicationId: current.application.id, threadId: current.threadId,
     workflow: { ...current.workflow, summary: { ...current.workflow.summary, message: '同轮更新' } }
-  }).recovery, current.recovery)
+  }).recovery, undefined)
 }

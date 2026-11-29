@@ -39,7 +39,7 @@ class UiDesignRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_ui_interrupt_keeps_confirmation_and_exposes_worker_recovery(self):
         """真实确认门仍 awaiting_user，投影单独报告孤立任务且不伪造 Graph 失败。"""
         snapshot = SimpleNamespace(values=self.state, tasks=[SimpleNamespace(interrupts=[SimpleNamespace(value={"type": "application_planning_review", "artifact": "ui_designs"}, id="gate")])])
-        with patch("app.protocols.application_page_planning.interrupted_ui_design_pages", return_value=["orphan"]):
+        with patch("app.services.ui_design_recovery.interrupted_ui_design_pages", return_value=["orphan"]):
             projection = await _build_application_planning_recovery_projection(workspace="/workspace", thread_id="thread", graph=MagicMock(), snapshot=snapshot, source=None)
         self.assertEqual(projection.classification, "awaiting_user")
         self.assertEqual(projection.to_payload()["uiGenerationRecovery"], {"pageIds": ["orphan"]})

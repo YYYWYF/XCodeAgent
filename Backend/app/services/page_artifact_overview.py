@@ -92,8 +92,8 @@ def page_artifact_overview(workspace_root: str, page_id: str) -> dict[str, Any]:
             artifacts = lifecycle.development_artifacts.model_dump(by_alias=True, mode="json")
             overview["progress"] = artifacts["pages"].get(page_id)
             endpoint_progress = artifacts["endpoints"]
-            if artifacts.get("catalogError"):
-                overview["issues"]["progress"] = artifacts["catalogError"]
+            if lifecycle.development_artifacts.catalog_error:
+                overview["issues"]["progress"] = lifecycle.development_artifacts.catalog_error
         else:
             overview["issues"]["progress"] = "尚无应用开发状态记录。"
     except (OSError, ValueError) as exc:

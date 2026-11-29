@@ -46,13 +46,6 @@ class CompletedDevelopmentAnalysisTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.write_inputs()
         state = create_application_lifecycle(application_id="analysis", application_name="分析")
-        state.initialization.stage = ApplicationLifecycleStage.READY_FOR_WORKBENCH
-        state.initialization.status = ApplicationLifecycleStatus.COMPLETED
-        state.active_formal_revision = ActiveFormalRevision(
-            changeId="revision", formalBranch="design_stage_revision", sourceThreadId="source",
-            sourceRunId="source", request="修改订单", target={"type": "page", "pageId": "orders"},
-            impactInteractionId="impact", planningThreadId="planning", status="building",
-        )
         done = DevelopmentArtifactProgress(initialDevelopmentStatus="completed", completedAt=utc_now(),
                                            completedRunId="old", completedThreadId="old", completedBranchName="v1")
         state.development_artifacts.pages["orders"] = done
@@ -127,6 +120,20 @@ class CompletedDevelopmentAnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(call.args[1].page_id == "orders" or call.args[1].endpoint_id == "orders.list"
                             for call in analyze.call_args_list))
 
+    def test_old_lifecycle_revision_does_not_block_current_analysis(self):
+        """共享元数据中的其他修订及非 building 状态不阻止当前事实的分析，也不被改写。"""
+        state = load_application_lifecycle(self.root)
+        state.active_formal_revision = ActiveFormalRevision(
+            changeId="other-revision", formalBranch="design_stage_revision", sourceThreadId="source",
+            sourceRunId="source", request="旧修改", target={"type": "page", "pageId": "orders"},
+            impactInteractionId="impact", planningThreadId="planning", status="continuation_ready",
+        )
+        write_application_lifecycle(self.root, state)
+        self.assertEqual(self.analyze(), {"checked": 2, "changed": 0, "unavailable": 0})
+        updated = load_application_lifecycle(self.root)
+        self.assertEqual(updated.active_formal_revision, state.active_formal_revision)
+        self.assertEqual(updated.development_artifacts.pages["orders"].checked_change_id, "revision")
+
     def test_invalid_baseline_is_unavailable_not_unchanged(self):
         """损坏基线不能误标无变更，保留完成证据并明确待检查。"""
         write_json(self.root, ".devagentstudio/plans/build-task-plan.json", {})
@@ -180,7 +187,7 @@ class CompletedDevelopmentAnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(test_entry_gate(state).allowed)
 
     async def test_real_graph_returns_selection_without_planning_or_build(self):
-        """即便来源是具体页面，修订续接也只分析全部完成项并结束 Graph。"""
+        """无 lifecycle 修订身份时仍沿真实 Graph 显示原选择卡，不生成任务或进入 Build。"""
         planning = AsyncMock(side_effect=AssertionError("不能生成 DAG"))
         graph = build_graph(checkpointer=InMemorySaver(), prepare_build_tasks_node=planning)
         with patch("app.services.completed_development_analysis._load_current_confirmation_plan", return_value=self.plan):

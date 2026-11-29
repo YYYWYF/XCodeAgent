@@ -76,10 +76,7 @@ class NativeBuildEntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 application_id="build-ordinary-interrupt-app", application_name="Build ordinary interrupt",
             )
             write_application_lifecycle(workspace, lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }),
+
             }))
             start_workbench_execution(
                 workspace, scope="application", target_id="application", page_id=None,
@@ -201,10 +198,7 @@ class NativeBuildEntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 application_id="build-entry-app", application_name="Build entry recovery",
             )
             lifecycle = lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }),
+
             })
             write_application_lifecycle(workspace, lifecycle)
             start_workbench_execution(
@@ -382,10 +376,7 @@ class NativeBuildEntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 application_id="build-business-app", application_name="Build business recovery",
             )
             lifecycle = lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }),
+
             })
             write_application_lifecycle(workspace, lifecycle)
             start_workbench_execution(
@@ -561,10 +552,7 @@ class NativeBuildEntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 application_id="build-chain-app", application_name="Build chain recovery",
             )
             write_application_lifecycle(workspace, lifecycle.model_copy(update={
-                "initialization": lifecycle.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }),
+
             }))
             tasks = [
                 {"id": name, "owner": "backend", "status": "pending", "dependencies": [],

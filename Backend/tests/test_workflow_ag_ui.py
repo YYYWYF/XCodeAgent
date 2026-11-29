@@ -1627,12 +1627,7 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
             )
             lifecycle = lifecycle.model_copy(
                 update={
-                    "initialization": lifecycle.initialization.model_copy(
-                        update={
-                            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                            "status": ApplicationLifecycleStatus.COMPLETED,
-                        }
-                    )
+
                 }
             )
             write_application_lifecycle(workspace, lifecycle)

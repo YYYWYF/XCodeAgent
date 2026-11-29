@@ -26,11 +26,11 @@ async def prepare_document_review(workspace: str, *, application_id: str, thread
         if (workflow_run_registry.active_run_ids(workspace)
                 or active_ui_design_count(workspace) or application_planning_run_lock(thread_id).locked()):
             raise RecoveryExecutionError("DOCUMENT_REVIEW_BUSY", "当前应用仍有真实任务，请等待其结束后重新同步。")
-        before = lifecycle_service.load_application_lifecycle(workspace)
-        if before is None or before.application.id != application_id:
+        before = None if planning else lifecycle_service.load_application_lifecycle(workspace)
+        if not planning and (before is None or before.application.id != application_id):
             raise ValueError("文档审阅不属于当前应用。")
         from app.services.workspace_checkpoint_reconciliation import _run_is_live
-        if any(_run_is_live(workspace, run_id) for run_id in before.active_executions):
+        if not planning and any(_run_is_live(workspace, run_id) for run_id in before.active_executions):
             raise RecoveryExecutionError("DOCUMENT_REVIEW_BUSY", "原任务的后台工作尚未退出，请稍后重新同步。")
         from app.graph.application_planning_workflow import application_planning_graph_for_request
         from app.graph.workflow import workflow_graph_for_request
@@ -58,33 +58,21 @@ async def prepare_document_review(workspace: str, *, application_id: str, thread
         run_id = "document-review-" + uuid4().hex
         now = datetime.now(timezone.utc)
         state = {**candidate.state, "active_run_id": run_id, "active_thread_id": thread_id,
-            "owner_session_id": session_id or "", "document_review": identity,
+            "owner_session_id": session_id or "", "document_review": identity, "project_id": application_id,
             "resume_from": candidate.node, "resume_execution_run_id": "", "retry_source_run_id": "",
             "application_planning_review_route": "", "revision_interaction": {}, "timeline": []}
         if graph is None:
             graph = await factory(workspace=workspace, project_id=application_id)
         # 校验读取期间未被外部修改；新的 checkpoint 只记录审阅上下文，不写文档正文。
-        if not document_review_is_current(workspace, identity):
+        if not planning and not document_review_is_current(workspace, identity):
             raise RecoveryExecutionError("DOCUMENT_REVIEW_SOURCE_CHANGED", "文档已变化，请重新同步后审阅。")
         from app.services.preview_runtime_guard import maintenance_lock
         from app.workspace.task_documents import build_task_plan_lifecycle_lock
         with maintenance_lock, build_task_plan_lifecycle_lock(workspace), lifecycle_service._application_lifecycle_lock(lifecycle_service.application_lifecycle_path(workspace)):
-            current = lifecycle_service.load_application_lifecycle(workspace)
-            if current is None or current.revision != before.revision:
-                raise RecoveryExecutionError("DOCUMENT_REVIEW_STATE_CHANGED", "应用状态已变化，请重新同步。")
-            if planning:
-                active = current.active_formal_revision
-                updates = {"initialization": current.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage(candidate.stage), "status": ApplicationLifecycleStatus.AWAITING_USER,
-                    "thread_id": thread_id}), "active_run_id": run_id, "error": None}
-                if active:
-                    # 保留正式修订分支自身的状态；设计修订后续修改仍由原设计规划上下文处理。
-                    updates["active_formal_revision"] = active.model_copy(update={"planning_thread_id": thread_id,
-                        "planning_run_id": run_id})
-                lifecycle_service.write_application_lifecycle(workspace, current.model_copy(update={
-                    **updates, "updated_at": lifecycle_service.utc_now(), "revision": current.revision + 1,
-                }), expected_revision=current.revision)
-            else:
+            if not planning:
+                current = lifecycle_service.load_application_lifecycle(workspace)
+                if current is None or current.revision != before.revision:
+                    raise RecoveryExecutionError("DOCUMENT_REVIEW_STATE_CHANGED", "应用状态已变化，请重新同步。")
                 _prepare_workbench(candidate, state, workspace, thread_id, run_id, session_id)
                 identity["digest"] = find_document_review(workspace, planning=False).digest
         await insert_execution(DurableExecutionRecord(run_id=run_id, thread_id=thread_id, workspace=workspace,
@@ -104,7 +92,7 @@ async def prepare_document_review(workspace: str, *, application_id: str, thread
 def candidate_review_next(snapshot) -> bool:
     """只允许继续建立被中断的审阅节点，不重放任何生成或确认节点。"""
     return bool(snapshot.next) and set(snapshot.next) <= {
-        "requirement_document_review", "ui_confirmation_review", "technical_planning_review"}
+        "requirement_document_review", "ui_confirmation_review", "technical_planning_review", "planning_stage_entry"}
 
 
 def _prepare_workbench(candidate, state: dict, workspace: str, thread_id: str, run_id: str, session_id: str | None) -> None:

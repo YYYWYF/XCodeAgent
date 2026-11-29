@@ -82,10 +82,10 @@ def _require_confirmed(value: dict, name: str) -> None:
         raise ValueError(f"请先完成{name}确认，保留当前文档后再审阅下游。")
 
 
-def find_document_review(workspace: str, *, planning: bool) -> DocumentReview | None:
+def find_document_review(workspace: str, *, planning: bool, document_only: bool = False) -> DocumentReview | None:
     """按当前资产顺序发现最早的待确认文档，读取只做校验，不调用模型。"""
-    lifecycle = load_application_lifecycle(workspace)
-    if lifecycle is None:
+    lifecycle = None if planning else load_application_lifecycle(workspace)
+    if not planning and lifecycle is None:
         return None
     files = ReviewFiles(workspace)
     config, _ = files.read("application.json", track=False)
@@ -97,9 +97,9 @@ def find_document_review(workspace: str, *, planning: bool) -> DocumentReview | 
         "datasourceType": datasource.get("type"),
         "builtinDatabase": datasource.get("type") == "database" and (datasource.get("db") or {}).get("useBuiltin", False),
     })
-    active = lifecycle.active_formal_revision
+    active = None if planning or document_only else lifecycle.active_formal_revision
     state: dict[str, Any] = {
-        "workspace": files.workspace, "project_id": lifecycle.application.id,
+        "workspace": files.workspace, "project_id": str(config.get("id") or "") if planning else lifecycle.application.id,
         "workflow_scope": "application_planning" if planning else "",
         "request": active.request if active else str(config.get("senario") or "审阅当前已有文档"),
         "editor_mode": "plan", "application_planning_interaction": {}, "error": None,
@@ -138,8 +138,7 @@ def find_document_review(workspace: str, *, planning: bool) -> DocumentReview | 
         if not _pending(ui):
             raise
         plan, plan_path = {}, files.root / "plans/technical-plan.json"
-    if (planning and _pending(ui) and not _pending(plan)
-            and (not plan or lifecycle.initialization.stage == "awaiting_ui_design_confirmation")):
+    if planning and _pending(ui) and not _pending(plan):
         _require_confirmed(spec, "需求文档")
         _require_confirmed(product, "产品规划")
         from app.graph.nodes.ui_confirmation import _ui_design_confirmation_payload
@@ -148,6 +147,12 @@ def find_document_review(workspace: str, *, planning: bool) -> DocumentReview | 
         state.update(ui_designs=ui, phase="ui_confirmation", status="requires_user_input",
                      clarification=_ui_design_confirmation_payload(state, ui))
         return DocumentReview("ui_designs", "ui_confirmation_review", "awaiting_ui_design_confirmation", state, files.sources)
+    if planning and not plan and ui.get("confirmation_status") in {"confirmed", "skipped"}:
+        # UI 已确认而技术规划尚未生成时，恢复原阶段入口卡，不多插一张继续生成卡。
+        _require_confirmed(spec, "需求文档")
+        _require_confirmed(product, "产品规划")
+        state.update(phase="planning_stage_entry", status="requires_user_input")
+        return DocumentReview("planning_stage_entry", "planning_stage_entry", "awaiting_planning_stage_entry", state, files.sources)
     if not planning:
         from app.services.document_review_workbench import find_workbench_document_review
         return find_workbench_document_review(files, state, lifecycle)
@@ -172,7 +177,7 @@ def find_document_review(workspace: str, *, planning: bool) -> DocumentReview | 
             operation_id="document-review:" + application_planning_sha256(plan),
             operation=ApplicationPlanningOperation.INITIAL,
             boundary=ApplicationPlanningRecoveryBoundary.ARTIFACT_COMMITTED,
-            request=state["request"], candidate=plan))
+            candidate=plan))
     return DocumentReview("technical_plan", "technical_planning_review",
         "awaiting_technical_plan_confirmation", state, files.sources)
 
@@ -208,8 +213,8 @@ async def project_document_review_availability(workspace: str, *, thread_id: str
             return {"status": "blocked", "message": str(exc)}
         if not stale:
             return None
-    lifecycle = load_application_lifecycle(workspace)
-    if not planning and lifecycle:
+    lifecycle = None if planning else load_application_lifecycle(workspace)
+    if lifecycle:
         for item in lifecycle.active_executions.values():
             if item.thread_id != thread_id and await checkpoint_thread_exists(workspace, item.thread_id):
                 return None

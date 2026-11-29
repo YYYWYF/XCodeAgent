@@ -295,6 +295,7 @@ type UseWorkflowConversationParams = {
 }
 
 type UseWorkflowConversationResult = {
+  runtimeWorkflow?: WorkflowRunPayload
   activeWorkflow?: WorkflowRunPayload
   connectionState: ConnectionState
   lifecycleSyncError?: string
@@ -1018,13 +1019,12 @@ export function useWorkflowConversation({
       workspace: sessionIdentity.workspaceRoot,
       applicationId: application.id,
       continuation,
-      readLifecycle: () => getApplicationLifecycle(application),
-      onLifecycle: onApplicationLifecycleChange,
+      developmentThreadId: sessionIdentity.threadId,
       submit: async () => {
         let accepted = false
         const completed = await sendWorkflowMessage('技术规划已确认，正在衔接本次修改的开发流程。', {
           workflowAction: 'continue_revision_build',
-          revisionContinuation: { changeId: continuation.changeId, token: continuation.token },
+          revisionContinuation: { changeId: continuation.changeId, planningThreadId: continuation.planningThreadId },
           sessionIdentity,
           titleFrom: '技术规划修改 · 继续开发',
           onExecutionStarted: () => { accepted = true },
@@ -1260,7 +1260,7 @@ export function useWorkflowConversation({
       conversationConfigOperationId?: string
       conversationConfigDecision?: 'applied' | 'cancelled'
       revisionRequest?: Record<string, unknown>
-      revisionContinuation?: { changeId: string; token: string }
+      revisionContinuation?: { changeId: string; planningThreadId: string }
       revisionInteraction?: WorkflowRevisionDraftInteraction
       workflowScope?: string
       buildTaskRetry?: BuildTaskRetryRequest
@@ -1870,8 +1870,10 @@ export function useWorkflowConversation({
       return false
     } finally {
       finalizeSessionExecution()
-      // 终态快照已在消息正文中保留；释放重复的大对象引用，让历史缓存能真正回收。
-      setLiveWorkflows((current) => omitKey(current, identity.key))
+      // 开发续接的完成快照继续承接原选择卡；checkpoint 读取返回前不能让旧缓存顶替本次结果。
+      // 新请求仍在入口清空该会话 Runtime，其余结果保持原有收尾回收。
+      setLiveWorkflows((current) => options?.workflowAction === 'continue_revision_build' &&
+        current[identity.key]?.summary.status === 'completed' ? current : omitKey(current, identity.key))
       // 断连也可能发生在已消费并完成之后；收口本地流后只读恢复同一 Run 的结果。
       if (options?.workflowAction === 'continue_revision_build' && activeInputRef.current.key === identity.key) {
         await refreshExecutionRecoveryLifecycle(true)
@@ -2107,7 +2109,7 @@ export function useWorkflowConversation({
       if (!originalRequest || loading || workspaceBusy) return false
       const sourceIdentity = activeSession || (await ensureActiveSession())
       // 确认的是本卡已分析并绑定的目标，不能用此刻的右侧选择重新推导。
-      const target = revisionStartTarget(workflow, applicationLifecycleRef.current)
+      const target = revisionStartTarget(workflow)
       if (impact.formalBranch === 'design_stage_revision') {
         try {
           await onStartDesignStageRevision({
@@ -2752,6 +2754,8 @@ export function useWorkflowConversation({
 
   return {
     activeWorkflow,
+    // 实时及服务端 checkpoint 投影独立暴露，历史消息只负责回看，不能裁决底部运行状态。
+    runtimeWorkflow: activeRuntimeKey ? liveWorkflows[activeRuntimeKey] : undefined,
     connectionState,
     lifecycleSyncError,
     sessionStatusReady: sessionStatus.ready,

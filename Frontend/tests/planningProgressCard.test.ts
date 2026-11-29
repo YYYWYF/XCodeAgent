@@ -99,6 +99,16 @@ test('技术规划子节点完成后继续显示原进度卡', () => {
   }
 })
 
+test('已保存的技术规划停止记录尚无正文时，冷打开不额外显示进度卡', () => {
+  const workflow = planningProgress('technical_planning_generate', 'stopped')
+  workflow.summary.message = '生成已停止，可以继续生成，也可以输入新的要求。'
+  workflow.summary.request = '查询蛋糕列表的那个接口，url还是改成/api/cakes吧'
+  const restored = readWorkflowPayload(JSON.parse(JSON.stringify(persistentWorkflowView({ ...workflow }))))!
+  const markup = renderPlanningMessage(restored)
+  assert.doesNotMatch(markup, /技术规划生成已停止|planning-workflow-activity|anticon-loading|技术规划输出已结束|查看过程记录/)
+  assert.equal(restored.summary.request, workflow.summary.request)
+})
+
 /** 检查真实消息列表的 HTML 祖先，防止输出结束后被移到卡片外或重复展示。 */
 function assertOutputInsideCard(markup: string, cardClass: string): void {
   const ancestors: string[] = []
@@ -118,9 +128,9 @@ function assertOutputInsideCard(markup: string, cardClass: string): void {
     `实时输出必须在 ${cardClass} 卡片边框内，实际祖先：${outputAncestors[0].join(' > ')}`)
 }
 
-test('技术规划实时输出在生成中、待确认和失败后始终嵌在对应卡片内', () => {
-  for (const status of ['running', 'requires_user_input', 'failed']) {
-    const workflow = planningProgress(status === 'failed' ? 'technical_planning_generate' : 'technical_planning', status)
+test('技术规划实时输出在生成中、待确认、停止和失败后始终嵌在对应卡片内', () => {
+  for (const status of ['running', 'requires_user_input', 'stopped', 'failed']) {
+    const workflow = planningProgress(['stopped', 'failed'].includes(status) ? 'technical_planning_generate' : 'technical_planning', status)
     workflow.technicalPlanningOutput = { entries: [{
       id: 'read-1', kind: 'activity', text: '读取规划片段完成', status: 'completed', timestamp: '2026-11-24T04:00:00Z'
     }], truncated: false }
@@ -135,7 +145,8 @@ test('技术规划实时输出在生成中、待确认和失败后始终嵌在�
     if (status !== 'running') assert.doesNotMatch(markup, /anticon-loading/)
     const restored = readWorkflowPayload(persistentWorkflowView({ ...workflow }))!
     const restoredMarkup = renderPlanningMessage(restored)
-    assert.doesNotMatch(restoredMarkup, /technical-planning-output|查看过程记录/)
+    assert.match(restoredMarkup, /technical-planning-output/)
+    assert.match(restoredMarkup, /查看过程记录/)
     if (status === 'requires_user_input') assert.match(restoredMarkup, /确认保存/)
   }
 })

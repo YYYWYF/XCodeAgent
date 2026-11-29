@@ -105,8 +105,6 @@ class PageEndpointCompletionTests(unittest.TestCase):
                 "endpoints": {"api": {"get": "added", "other": "added"}}, "entities": {},
             }))
             lifecycle = create_application_lifecycle(application_id="test", application_name="测试")
-            lifecycle.initialization.stage = ApplicationLifecycleStage.READY_FOR_WORKBENCH
-            lifecycle.initialization.status = ApplicationLifecycleStatus.COMPLETED
             write_application_lifecycle(workspace, lifecycle)
             start_workbench_execution(
                 workspace, scope="page", target_id="one", page_id="one", thread_id="thread",

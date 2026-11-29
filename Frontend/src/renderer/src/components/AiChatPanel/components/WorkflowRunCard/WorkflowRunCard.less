@@ -1464,7 +1464,7 @@ body:has(.@{class-prefix}-workbench-shell[data-theme='light']) {
 }
 
 // 项目计划确认后"产品 Agent 正在准备模板"卡片：加载/就绪/失败三态。
-// 复用 artifact-auth-bar 容器风格，内部按 lifecycle.initialization.stage 切换。
+// 复用 artifact-auth-bar 容器风格，内部按当前 Workflow 的模板事实切换。
 .@{class-prefix}-template-preparing-card {
   display: flex;
   flex-direction: column;

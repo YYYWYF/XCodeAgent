@@ -5,9 +5,11 @@ import type {
   PlanningRefreshState,
   WorkflowRunPayload
 } from '../typings'
-import { retainApplicationPlanningInterrupt } from './applicationPlanningWorkflowState'
+import { planningWorkflowPhase, planningWorkflowScope, planningWorkflowStage, retainApplicationPlanningInterrupt } from './applicationPlanningWorkflowState'
+import { applicationPlanningRecoveryProjection, readApplicationPlanningAuthoritativeSnapshot } from './applicationPlanningRecovery'
+import { resolveApplicationPlanningThread } from './planningThreadLocator'
 import { loadStoredApplications } from './applicationStorage'
-import { getApplicationLifecycle, getApplicationLifecycleSummary } from './applicationLifecycle'
+import { getApplicationLifecycleSummary } from './applicationLifecycle'
 import type { ApplicationPlanningRecoveryProjection } from './applicationPlanningRecovery'
 import { mergeWorkbenchProgress } from './workbenchProgressMerge'
 import {
@@ -38,20 +40,23 @@ export type ApplicationPlanningCurrentState = {
   syncError?: string
   /** 当前一次显式恢复动作的失败原因，不覆盖后端签发的 Recovery ActionPlan。 */
   recoveryActionError?: string
-  /** 用户正在结束本轮修订；失败后的按钮继续 End，不改为恢复已取消的 Graph。 */
+  /** 用户正在停止生成；等待后台真实退出期间保留停止中的交互。 */
   endRequested?: boolean
+  /** 本机停止代次使独立模板请求的迟到回执失效，不写入工程元数据。 */
+  stopGeneration?: number
+  /** 新迭代明确等待第一条需求输入；来自本次用户操作，不由生命周期推断。 */
+  awaitingInitialRequest?: boolean
   workflow?: WorkflowRunPayload
   /** Backend 根据 Durable Execution、checkpoint 与 Native Interrupt 生成的唯一恢复解释。 */
   recovery?: ApplicationPlanningRecoveryProjection
 }
 
 export type ApplicationPlanningCurrentEvent = { workspaceRoot?: string } & (
+  | { type: 'revision_thread_started'; applicationId: string; threadId: string; targetThreadId: string }
   | { type: 'stage_thread_handed_off'; applicationId: string; threadId: string; workflow: WorkflowRunPayload }
   | { type: 'run_started'; applicationId: string; threadId: string }
   | { type: 'run_settled'; applicationId: string; threadId: string }
   | { type: 'planning_end_started'; applicationId: string; threadId: string }
-  | { type: 'planning_ended'; applicationId: string; threadId: string;
-      lifecycle: ApplicationLifecycle; workflow: WorkflowRunPayload }
   | { type: 'template_generation_failed'; applicationId: string; threadId: string; error: string; connectionError?: string; syncError?: string }
   | { type: 'recovery_action_started'; applicationId: string; threadId: string }
   | { type: 'recovery_action_failed'; applicationId: string; threadId: string; error: string }
@@ -84,7 +89,6 @@ export type ApplicationPlanningCurrentEvent = { workspaceRoot?: string } & (
       type: 'reconcile_received'
       applicationId: string
       threadId: string
-      lifecycle: ApplicationLifecycle
       workflow: WorkflowRunPayload
       recovery: ApplicationPlanningRecoveryProjection
       requestGeneration: number
@@ -229,8 +233,8 @@ function mergeExecutionRecovery(
 
 /**
  * 按应用标识和单调 revision 合并持久化 lifecycle。
- * planningRefresh 是 Backend GET 时临时计算的恢复投影，不参与持久化 revision；
- * 因此同 revision 的重新校准允许只替换该 extension，不能让旧持久化字段倒退。
+ * GET 时读取的会话 checkpoint 投影独立更新，不以持久化 revision 判断节点进度；
+ * planningRefresh、执行恢复及任务进度仍保留各自已有的合并语义。
  */
 export function latestApplicationLifecycle(
   current: ApplicationLifecycle | undefined,
@@ -238,24 +242,25 @@ export function latestApplicationLifecycle(
 ): ApplicationLifecycle {
   if (!current || current.application.id !== incoming.application.id) return incoming
   const base = incoming.revision > current.revision ? incoming : current
-  const merged = mergeExecutionRecovery(
+  let merged = mergeExecutionRecovery(
     mergePlanningRefresh(base, current, incoming),
     current,
     incoming
   )
+  // 只读查询返回哪个会话结果就展示哪个结果；缺字段的普通帧不冒充一次会话查询。
+  for (const key of ['sessionWorkflow', 'workbenchResult'] as const) {
+    if (key in incoming.extensions && merged.extensions[key] !== incoming.extensions[key]) {
+      merged = { ...merged, extensions: { ...merged.extensions, [key]: incoming.extensions[key] } }
+    }
+  }
   return mergeWorkbenchProgress(merged, current, incoming)
 }
 
 // 直接根据权威 lifecycle 状态计算首页展示状态。
-export function activePlanningStatus(lifecycle: ApplicationLifecycle): ActivePlanningStatus {
-  if (lifecycle.initialization.status === 'failed') return 'error'
-  if (
-    lifecycle.initialization.status === 'awaiting_user' ||
-    lifecycle.initialization.status === 'cancelled' ||
-    lifecycle.initialization.status === 'stopped'
-  )
-    return 'ready'
-  return 'running'
+export function activePlanningStatus(workflow?: WorkflowRunPayload): ActivePlanningStatus {
+  const status = workflow?.summary.status
+  if (status === 'failed') return 'error'
+  return status === 'running' || status === 'in_progress' ? 'running' : 'ready'
 }
 
 /** 从唯一当前状态派生首页与错误卡片所需的展示状态。 */
@@ -264,7 +269,7 @@ export function applicationPlanningDisplayStatus(
 ): ActivePlanningStatus {
   if (planningTransportBusy(state)) return 'running'
   if (state.error) return 'error'
-  return activePlanningStatus(state.lifecycle)
+  return activePlanningStatus(state.workflow)
 }
 
 /** 判断当前 transport 是否正在执行 Graph 写入或权威状态同步。 */
@@ -278,7 +283,6 @@ export function planningTransportBusy(
 function recoverablePlanningFailureMessage(
   current: ApplicationPlanningCurrentState,
   workflow: WorkflowRunPayload,
-  lifecycle: ApplicationLifecycle,
   recovery: ApplicationPlanningRecoveryProjection
 ): string {
   const diagnosticMessage = recovery.failureDiagnostic?.message?.trim()
@@ -287,10 +291,6 @@ function recoverablePlanningFailureMessage(
   const workflowFailure =
     workflow.summary.status === 'failed' ? workflow.summary.message?.trim() : ''
   if (workflowFailure) return workflowFailure
-
-  const lifecycleFailure =
-    lifecycle.initialization.status === 'failed' ? lifecycle.error?.message?.trim() : ''
-  if (lifecycleFailure) return lifecycleFailure
 
   const currentError = current.error?.trim()
   if (currentError && currentError !== recovery.message.trim()) return currentError
@@ -304,29 +304,44 @@ function recoverablePlanningFailureMessage(
   return '上一次计划执行失败。'
 }
 
-/** 合并 Workflow 及其 lifecycle，并保留同一运行中的原生中断投影。 */
+/** 合并当前节点现场及其恢复状态；旧继续入口不由 Run 身份决定是否保留。 */
 function reducePlanningWorkflow(
   current: ApplicationPlanningCurrentState,
   workflow: WorkflowRunPayload
 ): ApplicationPlanningCurrentState {
   if (workflow.threadId !== current.threadId) return current
+  // 新请求的进度首帧可能不带界面作用域；沿用本线程已知事实，避免重挂工作台丢失待跳转状态。
+  // 仅补充展示身份，不保留旧节点、不比较 Run，也不影响新请求继续执行。
+  const planningScopeId = current.workflow?.state?.planningScopeId
+  if (planningScopeId && !workflow.state?.planningScopeId) {
+    workflow = { ...workflow, state: { ...workflow.state, planningScopeId } }
+  }
+  // 运行开始不是节点切换；缺少节点的进度帧沿用本 Thread 已知位置，不保留旧确认卡。
+  const previousPhase = planningWorkflowPhase(current.workflow)
+  if (!planningWorkflowPhase(workflow) && previousPhase) {
+    workflow = { ...workflow, summary: { ...workflow.summary, phase: previousPhase },
+      state: { ...workflow.state, phase: previousPhase } }
+  }
+  // 进入开发及正式修订来源是导航事实；稀疏帧省略它们不代表撤销，显式新值仍直接接管。
+  for (const key of ['planning_development_entered', 'formal_revision']) {
+    if (workflow.state?.[key] === undefined && current.workflow?.state?.[key] !== undefined) {
+      workflow = { ...workflow, state: { ...workflow.state, [key]: current.workflow.state[key] } }
+    }
+  }
   const mergedWorkflow = retainApplicationPlanningInterrupt(current.workflow, workflow)
-  const workflowLifecycle = workflowApplicationLifecycle(mergedWorkflow)
-  const lifecycle = workflowLifecycle
-    ? latestApplicationLifecycle(current.lifecycle, workflowLifecycle)
-    : current.lifecycle
-  if (mergedWorkflow === current.workflow && lifecycle === current.lifecycle) return current
+  if (mergedWorkflow === current.workflow) return current
+  const completed = planningWorkflowStage(mergedWorkflow) === 'ready_for_workbench'
   return {
     ...current,
     connection: completeConnectionRequest(
       current.connection,
       current.connection.requestGeneration
     ),
-    lifecycle,
     workflow: mergedWorkflow,
-    // 新 Run 的正式快照已接管线程，旧恢复源不能继续遮住本轮失败与重试入口。
-    recovery: mergedWorkflow.runId !== current.workflow?.runId &&
-      current.recovery?.sourceRunId !== mergedWorkflow.runId ? undefined : current.recovery,
+    awaitingInitialRequest: false,
+    // 当前帧携带的恢复事实随节点一起接管；没有恢复动作就撤下旧入口。
+    recovery: applicationPlanningRecoveryProjection(mergedWorkflow),
+    ...(completed ? { error: undefined, recoveryActionError: undefined } : {}),
     checkpointMissing: false
   }
 }
@@ -342,12 +357,19 @@ export function reduceApplicationPlanningCurrentState(
   // 同业务 ID 和线程也可能来自另一个本机克隆目录；旧目录帧不能覆盖新目录。
   if (event.workspaceRoot !== undefined && normalizeWorkspaceRoot(event.workspaceRoot) !== normalizeWorkspaceRoot(current.application.workspaceRoot)) return current
 
+  if (event.type === 'revision_thread_started') {
+    // 新修改只保留界面作用域；旧节点、确认卡、输出和恢复入口留在原 Thread。
+    return { ...current, threadId: event.targetThreadId,
+      application: { ...current.application, planningThreadId: event.targetThreadId },
+      workflow: { runId: '', threadId: event.targetThreadId, events: [], summary: { status: 'running' },
+        state: { planningScopeId: planningWorkflowScope(current.workflow, current.threadId) } },
+      transportState: 'idle', recovery: undefined, error: undefined, syncError: undefined,
+      recoveryActionError: undefined, checkpointMissing: false, endRequested: false,
+      restoreArtifactsFromDisk: false, awaitingInitialRequest: false }
+  }
+
   if (event.type === 'stage_thread_handed_off') {
-    const lifecycle = workflowApplicationLifecycle(event.workflow)
-    if (!lifecycle || lifecycle.application.id !== current.application.id ||
-        lifecycle.initialization.threadId !== event.workflow.threadId || lifecycle.revision <= current.lifecycle.revision)
-      return current
-    return { ...current, threadId: event.workflow.threadId, lifecycle, workflow: event.workflow,
+    return { ...current, threadId: event.workflow.threadId, workflow: event.workflow,
       restoreArtifactsFromDisk: true, transportState: 'idle', recovery: undefined, error: undefined,
       syncError: undefined, recoveryActionError: undefined, checkpointMissing: false,
       endRequested: false }
@@ -365,12 +387,8 @@ export function reduceApplicationPlanningCurrentState(
     return { ...current, transportState: 'idle' }
   }
   if (event.type === 'planning_end_started') {
-    return { ...current, endRequested: true, transportState: 'running', error: undefined, recoveryActionError: undefined }
-  }
-  if (event.type === 'planning_ended') {
-    return { ...current, lifecycle: latestApplicationLifecycle(current.lifecycle, event.lifecycle),
-      workflow: event.workflow, transportState: 'idle', recovery: undefined,
-      error: undefined, recoveryActionError: undefined, checkpointMissing: false, endRequested: false }
+    return { ...current, endRequested: true, stopGeneration: (current.stopGeneration || 0) + 1,
+      transportState: 'running', error: undefined, recoveryActionError: undefined }
   }
   if (event.type === 'template_generation_failed') {
     // 模板任务与 Planning Graph 独立；仅失败的后端校准改变连接，不制造 Graph 恢复事实。
@@ -428,26 +446,17 @@ export function reduceApplicationPlanningCurrentState(
   }
   if (event.type === 'reconcile_received') {
     if (event.requestGeneration < current.connection.requestGeneration) return current
-    if (
-      event.lifecycle.application.id !== current.application.id ||
-      event.workflow.threadId !== current.threadId
-    ) {
+    if (event.workflow.threadId !== current.threadId) {
       return current
     }
     // reconcile 是完整权威快照，必须覆盖本地为流式增量保留的旧 interrupt。
-    const workflowLifecycle = workflowApplicationLifecycle(event.workflow)
-    const lifecycle = latestApplicationLifecycle(
-      current.lifecycle,
-      workflowLifecycle
-        ? latestApplicationLifecycle(workflowLifecycle, event.lifecycle)
-        : event.lifecycle
-    )
     let error = current.error
-    if (event.recovery.classification === 'ready_to_continue') {
+    if (event.recovery.reasonCode === 'PLANNING_CHECKPOINT' || event.recovery.reasonCode === 'PLANNING_DOCUMENTS') {
+      error = event.workflow.summary.status === 'failed' ? event.workflow.summary.message : undefined
+    } else if (event.recovery.classification === 'ready_to_continue') {
       error = recoverablePlanningFailureMessage(
         current,
         event.workflow,
-        lifecycle,
         event.recovery
       )
     } else if (
@@ -458,17 +467,18 @@ export function reduceApplicationPlanningCurrentState(
       error = event.recovery.message
     } else if (event.workflow.summary.status === 'failed') {
       error = event.workflow.summary.message || current.error || '规划运行失败。'
-    } else if (lifecycle.initialization.status === 'failed') {
-      error = lifecycle.error?.message || current.error || '规划运行失败。'
     } else {
       error = undefined
     }
     return {
       ...current,
-      workflow: event.workflow,
+      // 停止读取只恢复节点事实；已展示的过程正文仍来自本次内存，随原会话保存。
+      workflow: current.endRequested && current.workflow?.technicalPlanningOutput
+        ? { ...event.workflow, technicalPlanningOutput: current.workflow.technicalPlanningOutput }
+        : event.workflow,
       checkpointMissing: false,
-      lifecycle,
       recovery: event.recovery,
+      endRequested: false,
       error,
       recoveryActionError: undefined,
       syncError: undefined,
@@ -520,7 +530,7 @@ export function mergeRecoveredApplicationPlanning(existing: ApplicationPlanningC
     applicationId: incoming.application.id, threadId: incoming.threadId, application: incoming.application })
 }
 
-// 从应用目录逐一读取生命周期，并返回全部未完成创建流程。
+// 从应用目录逐一读取 Thread 或文档事实，返回全部未完成规划。
 export async function loadActiveApplicationPlannings(): Promise<ApplicationPlanningCurrentState[]> {
   const recoveredActive: ApplicationPlanningCurrentState[] = []
   const applications = (await loadStoredApplications())
@@ -530,21 +540,18 @@ export async function loadActiveApplicationPlannings(): Promise<ApplicationPlann
 
   for (const application of applications) {
     try {
-      const summary = await getApplicationLifecycleSummary(application)
-      if (summary.initialization.stage === 'ready_for_workbench') continue
-      // 只有未完成规划进入正式恢复；摘要不能成为确认权限或运行状态的来源。
-      const lifecycle = await getApplicationLifecycle(application)
-      // Attach 可能依据当前正式资产校准到已就绪，必须保留原有的最终阶段检查。
-      if (lifecycle.initialization.stage === 'ready_for_workbench') continue
-      const threadId = lifecycle.initialization.threadId
-      if (!threadId) {
-        throw new Error(`应用 ${application.id} 缺少初始化线程标识。`)
-      }
+      const threadId = await resolveApplicationPlanningThread(application)
+      const snapshot = await readApplicationPlanningAuthoritativeSnapshot(application, threadId)
+      if (!snapshot || snapshot.recovery.classification === 'completed') continue
+      // 身份/开发元数据不参与筛选、节点选择和卡片恢复。
+      const lifecycle = await getApplicationLifecycleSummary(application)
       recoveredActive.push({
         application,
         lifecycle,
         restoreArtifactsFromDisk: true,
         threadId,
+        workflow: snapshot.workflow,
+        recovery: snapshot.recovery,
         connection: initialConnectionState(true),
         transportState: 'idle'
       })
@@ -558,17 +565,4 @@ export async function loadActiveApplicationPlannings(): Promise<ApplicationPlann
     }
   }
   return recoveredActive
-}
-
-// 从 AG-UI Workflow 快照读取后端直接投影的 lifecycle。
-export function workflowApplicationLifecycle(
-  workflow?: WorkflowRunPayload
-): ApplicationLifecycle | undefined {
-  for (const source of [workflow?.state]) {
-    const lifecycle = source?.lifecycle
-    if (lifecycle && typeof lifecycle === 'object') {
-      return lifecycle as ApplicationLifecycle
-    }
-  }
-  return undefined
 }

@@ -34,12 +34,7 @@ def _write_ready_workbench_lifecycle(workspace: str) -> None:
     )
     state = state.model_copy(
         update={
-            "initialization": state.initialization.model_copy(
-                update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }
-            )
+
         }
     )
     write_application_lifecycle(workspace, state)

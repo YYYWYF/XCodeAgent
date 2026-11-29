@@ -3,6 +3,7 @@ import type { AgentChatMessage } from './types'
 import type { SessionIdentity } from './hooks/sessionRuntime'
 import type { ApplicationPlanningCurrentState } from '../../service/activeApplicationPlanning'
 import { planningWorkflowIsActivelyRunning } from '../../service/applicationPlanningWorkflowState'
+import { readWorkflowPayload } from '../../service/agUiAgent'
 
 /** 重入后的后台规划继续提供停止入口；权威待确认或终态不能被旧 running 消息覆盖。 */
 export function planningGenerationRunning(state?: ApplicationPlanningCurrentState): boolean {
@@ -42,6 +43,19 @@ export function workbenchExecutionRunning(execution?: WorkbenchExecution): boole
   return Boolean(execution && ['starting', 'running', 'stopping'].includes(execution.status))
 }
 
+/** 当前 Runtime 或 Thread checkpoint 决定运行展示，终态不受旧 execution 镜像影响。 */
+export function workbenchWorkflowRunning(workflow?: WorkflowRunPayload): boolean {
+  return ['starting', 'running', 'stopping'].includes(String(workflow?.summary.status || ''))
+}
+
+/** 只选择实时 Runtime 或当前 Thread checkpoint；旧执行登记仅可补充历史进度正文。 */
+export function resolveCurrentWorkbenchWorkflow(
+  runtimeWorkflow?: WorkflowRunPayload,
+  lifecycle?: ApplicationLifecycle
+): WorkflowRunPayload | undefined {
+  return runtimeWorkflow || readWorkflowPayload(lifecycle?.extensions.sessionWorkflow)
+}
+
 /** 本地流或重开后恢复的当前执行共用结束入口，不因缺少本地连接隐藏控制。 */
 export function generationControlOwner(
   localWorkflowRunning: boolean,
@@ -56,12 +70,14 @@ export function generationControlOwner(
 export function restoreWorkbenchPresentation(
   messages: AgentChatMessage[],
   lifecycle?: ApplicationLifecycle,
-  session?: SessionIdentity
+  session?: SessionIdentity,
+  currentWorkflow?: WorkflowRunPayload
 ): { workflow?: WorkflowRunPayload; messages: AgentChatMessage[] } {
+  // 当前 Runtime 优先，其次服务端读取的 Thread checkpoint；旧待确认镜像不重建业务卡片。
+  const workflowForDisplay = resolveCurrentWorkbenchWorkflow(currentWorkflow, lifecycle)
+  if (workflowForDisplay) return { workflow: workflowForDisplay, messages }
   const execution = ownedWorkbenchExecution(lifecycle, session)
-  const awaiting = execution?.status === 'awaiting_user' &&
-    execution.pendingInteraction && !execution.pendingInteraction.submittedAt
-  if (!execution || (!workbenchExecutionRunning(execution) && execution.status !== 'failed' && !awaiting))
+  if (!execution || (!workbenchExecutionRunning(execution) && execution.status !== 'failed'))
     return { messages }
   const projection = lifecycle?.extensions.workbenchProgress?.[execution.runId]
   const dag =
@@ -75,14 +91,13 @@ export function restoreWorkbenchPresentation(
   )
   const existing = messages[existingIndex]
   const title = execution.phase === 'prepare_build_tasks' ? '生成执行计划' : '执行当前任务'
-  const status = awaiting ? 'requires_user_input' : execution.status === 'failed' ? 'failed' : 'running'
+  const status = execution.status === 'failed' ? 'failed' : execution.status === 'stopping' ? 'stopping' : 'running'
   const target = execution.developmentTarget
   const workflow: WorkflowRunPayload = {
     ...existing?.workflow,
     runId: execution.runId,
     threadId: execution.threadId,
-    summary: { ...existing?.workflow?.summary, status, phase: execution.phase, lifecycle,
-      ...(awaiting ? { clarification: execution.pendingInteraction!.payload } : {}) },
+    summary: { ...existing?.workflow?.summary, status, phase: execution.phase, lifecycle },
     state: {
       ...existing?.workflow?.state,
       selectedPageId:
@@ -108,11 +123,11 @@ export function restoreWorkbenchPresentation(
     previous.revision > dag.revision
       ? previous
       : dag
-  if (!awaiting && (snapshot || !steps.length)) {
+  if (snapshot || !steps.length) {
     const step = {
       id: `restored:${execution.runId}:${execution.phase}`,
       kind: 'workflow' as const,
-      status: status as 'running' | 'failed',
+      status: status === 'failed' ? 'failed' as const : 'running' as const,
       title,
       detail: status === 'failed' ? '执行计划生成失败' : '正在执行',
       sequence: 0,

@@ -89,9 +89,7 @@ class MissingEntryRevisionReleaseTests(unittest.IsolatedAsyncioTestCase):
             current = self.revision(workspace)
             active = current.active_formal_revision
             self.assertEqual(current.active_formal_revision.planning_run_id, "source")
-            write_application_lifecycle(workspace, current.model_copy(update={"active_run_id": None,
-                "initialization": current.initialization.model_copy(update={
-                    "stage": ApplicationLifecycleStage.ANALYZING_REQUIREMENT, "status": ApplicationLifecycleStatus.RUNNING})}))
+            write_application_lifecycle(workspace, current.model_copy(update={"active_run_id": None}))
             from app.services.conversation_execution import ConversationExecution
             from types import SimpleNamespace
             blocked = ConversationExecution(workspace, "new-session", "not-started", None)
@@ -101,7 +99,7 @@ class MissingEntryRevisionReleaseTests(unittest.IsolatedAsyncioTestCase):
             await release_unretryable_execution(source)
             self.assertIsNone(load_application_lifecycle(workspace).active_formal_revision)
             self.assertIsNone(load_application_lifecycle(workspace).active_run_id)
-            self.assertEqual(load_application_lifecycle(workspace).initialization.stage, "ready_for_workbench")
+            self.assertNotIn('initialization', load_application_lifecycle(workspace).model_dump(by_alias=True))
             # 不只证明能登记 impact：真实 ConversationExecution.start 也必须能入场。
             execution = ConversationExecution(workspace, "new-session", "new-conversation", None)
             await execution.start({}, SimpleNamespace(values={}, next=()), None)
@@ -125,11 +123,9 @@ class MissingEntryRevisionReleaseTests(unittest.IsolatedAsyncioTestCase):
                 self.revision(workspace)
                 current = load_application_lifecycle(workspace)
                 write_application_lifecycle(workspace, current.model_copy(update={"active_run_id": None,
-                    "active_formal_revision": None, "initialization": current.initialization.model_copy(
-                        update={"stage": ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-                                "status": ApplicationLifecycleStatus.RUNNING})}))
+                    "active_formal_revision": None}))
                 await release_unretryable_execution(self.source(workspace).model_copy(update={"first_node": first_node}))
-                self.assertEqual(load_application_lifecycle(workspace).initialization.stage, expected)
+                self.assertNotIn('initialization', load_application_lifecycle(workspace).model_dump(by_alias=True))
 
     async def test_late_old_cleanup_preserves_new_revision_even_on_same_thread(self):
         """同一规划线程的新 Run 已接手，旧失败的延迟清理不能删除新修订。"""

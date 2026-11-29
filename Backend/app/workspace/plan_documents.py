@@ -931,8 +931,10 @@ def technical_plan_draft_json_path(state: dict[str, Any]) -> Path:
 
 
 def current_technical_plan_json_path(state: dict[str, Any]) -> Path:
-    """审阅和继续修改优先读取当前草稿，没有草稿时沿用 plans 中的已有计划。"""
+    """新技术修订先读正式计划；本轮审阅和继续修改读取当前草稿。"""
 
+    if "technical_plan" in (state.get("formal_revision_pending_artifacts") or []):
+        return technical_plan_json_path(state)
     draft = technical_plan_draft_json_path(state)
     return draft if draft.is_file() else technical_plan_json_path(state)
 

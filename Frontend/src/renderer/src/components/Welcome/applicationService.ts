@@ -21,7 +21,7 @@ import type { ApplicationConfig, ApplicationBranch } from '../../typings'
  *
  * 用「合并、内存优先」的口径会让快照把指针拉回去：线上出现过 `dev` 已切到 `dev_1`、模板就绪时
  * 被快照写回 `branchName: dev`，顶部从 dev_1 掉回 dev，下拉里 dev 还被标成"当前分支"。
- * 磁盘没有分支表时（新建应用刚写完 application.json）才回退到入参那份。
+ * 磁盘没有分支表或指针时才使用入参；首次模板前的空表也保留磁盘当前分支。
  *
  * 工作台自己改分支状态走的是 `pages/WorkbenchPage.tsx` 的 `persistApplicationConfig`，
  * 那里用 `mergeBranches`（内存是权威、只能增不能减），两条路径口径不同是刻意的。

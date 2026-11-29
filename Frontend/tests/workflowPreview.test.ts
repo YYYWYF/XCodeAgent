@@ -1349,17 +1349,13 @@ test('代码生成和集成测试阶段始终保持计划控制模式', () => {
   assert.equal(derivePlanExecutionMode(pageExecution({ phase: 'integration_test' })), 'running')
 })
 
-test('等待用户确认的 Workflow 即使暂缺 execution 快照也不会恢复输入框', () => {
-  assert.equal(deriveDisplayedPlanExecutionMode(undefined, 'requires_user_input', false), 'running')
-  assert.equal(deriveDisplayedPlanExecutionMode(undefined, 'completed', false), 'idle')
+test('等待用户确认的 Workflow 即使暂缺 execution 快照也保留原确认控制栏', () => {
+  assert.equal(deriveDisplayedPlanExecutionMode(previewWorkflow(), false), 'awaiting_plan_adjustment')
+  assert.equal(deriveDisplayedPlanExecutionMode(previewWorkflow({ status: 'completed' }), false), 'idle')
 })
 
-test('权威生命周期已移除 execution 时忽略历史取消快照并恢复输入框', () => {
-  assert.equal(deriveDisplayedPlanExecutionMode(undefined, 'cancelled', false, true), 'idle')
-  assert.equal(
-    deriveDisplayedPlanExecutionMode(undefined, 'requires_user_input', false, true),
-    'idle'
-  )
+test('没有当前 Workflow 时历史与生命周期不能重新锁住底部输入框', () => {
+  assert.equal(deriveDisplayedPlanExecutionMode(undefined, false), 'idle')
 })
 
 test('结束计划的成功控制回执覆盖迟到的旧执行快照并恢复输入框', () => {
@@ -1375,7 +1371,7 @@ test('结束计划的成功控制回执覆盖迟到的旧执行快照并恢复�
 })
 
 test('当前请求仍在运行时即使生命周期暂为空也保持输入锁', () => {
-  assert.equal(deriveDisplayedPlanExecutionMode(undefined, 'running', true, true), 'running')
+  assert.equal(deriveDisplayedPlanExecutionMode(undefined, true), 'running')
 })
 
 test('简单模式运行时保留对话框，正式计划运行时显示计划控制栏', () => {
@@ -1388,14 +1384,13 @@ test('简单模式运行时保留对话框，正式计划运行时显示计划�
 })
 
 test('本地停止请求在 Workflow 快照到达前立即进入停止 loading', () => {
-  assert.equal(deriveDisplayedPlanExecutionMode(undefined, 'stopping', true, true), 'stopping')
+  assert.equal(deriveDisplayedPlanExecutionMode(undefined, true, true), 'stopping')
 })
 
-test('在途停止保留反馈，最终暂停展示以当前后端执行为准', () => {
-  const execution = pageExecution()
-
-  assert.equal(deriveDisplayedPlanExecutionMode(execution, 'stopping', true), 'stopping')
-  assert.equal(deriveDisplayedPlanExecutionMode(execution, 'stopped', false), 'running')
+test('在途停止等待退出，当前 checkpoint 已停止后不被旧 running 镜像覆盖', () => {
+  const lifecycle = planLifecycle(pageExecution())
+  assert.equal(deriveDisplayedPlanExecutionMode(previewWorkflow({ lifecycle, status: 'running' }), true, true), 'stopping')
+  assert.equal(deriveDisplayedPlanExecutionMode(previewWorkflow({ lifecycle, status: 'stopped' }), false), 'stopped')
 })
 
 test('暂停请求不能覆盖已提交的测试确认门', () => {
@@ -1406,7 +1401,7 @@ test('暂停请求不能覆盖已提交的测试确认门', () => {
   const workflow = { ...previewWorkflow({ lifecycle, status: 'requires_user_input', phase: execution.phase }),
     runId: execution.runId, threadId: execution.threadId }
   assert.equal(withWorkflowExecutionStatus(workflow, 'stopped'), workflow)
-  assert.equal(deriveDisplayedPlanExecutionMode(execution, 'stopped', false, true), 'awaiting_test_phase_confirmation')
+  assert.equal(deriveDisplayedPlanExecutionMode(workflow, false), 'awaiting_test_phase_confirmation')
 })
 
 test('暂停后的调试窗口默认选中最近完成的可恢复节点', () => {
@@ -1468,7 +1463,29 @@ test('乐观停止只更新目标 execution，不覆盖创建生命周期', () =
 })
 
 test('Workflow 异常终态进入失败控制模式而不是自由输入', () => {
-  assert.equal(deriveDisplayedPlanExecutionMode(undefined, 'failed', false), 'failed')
+  assert.equal(deriveDisplayedPlanExecutionMode(previewWorkflow({ status: 'failed' }), false), 'failed')
+})
+
+test('当前确认类型恢复原控制栏，不依赖 lifecycle 中的旧 pendingInteraction', () => {
+  const modes = {
+    agent_approval: 'awaiting_authorization',
+    repair_scope_confirmation: 'awaiting_repair_confirmation',
+    unit_test_confirmation: 'awaiting_unit_test_confirmation',
+    frontend_performance_confirmation: 'awaiting_frontend_performance_confirmation',
+    test_phase_confirmation: 'awaiting_test_phase_confirmation',
+    review_phase_confirmation: 'awaiting_review_phase_confirmation',
+    acceptance_phase_confirmation: 'awaiting_acceptance_phase_confirmation',
+    code_review_repair_confirmation: 'awaiting_code_review_repair_confirmation',
+    page_acceptance: 'awaiting_acceptance'
+  }
+  for (const [mode, expected] of Object.entries(modes)) {
+    const workflow = previewWorkflow({ phase: mode, clarification: { mode } })
+    assert.equal(deriveDisplayedPlanExecutionMode(workflow, false), expected)
+    assert.equal(deriveDisplayedPlanExecutionMode(workflow, true), expected)
+  }
+  assert.equal(deriveDisplayedPlanExecutionMode(previewWorkflow({ phase: 'build' }), false), 'awaiting_build_task_retry')
+  // 新请求刚发出时可能尚未收到首帧，上一轮 completed 不能释放正在执行的输入区。
+  assert.equal(deriveDisplayedPlanExecutionMode(previewWorkflow({ status: 'completed' }), true), 'running')
 })
 
 test('页面 ID 历史前缀差异不会让未完成计划恢复自由输入', () => {

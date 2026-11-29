@@ -91,8 +91,8 @@ export function isBranchPublishable(lifecycle?: ApplicationLifecycle): boolean {
 /**
  * 迭代作用域键：标识"哪条分支的第几轮迭代"。
  *
- * 同一条分支上可以继续迭代多轮，所以分支名单独不足以标识一轮 —— 必须带上**迭代令牌**
- * （lifecycle 的 iterationId，每次发起迭代分配，阶段线程交接时保持不变）。
+ * 同一分支的新一轮界面状态由本机 Runtime 或历史定位的规划 Thread 区分，
+ * 没有本机 Thread 时仅按分支与当前文档展示，不从共享 lifecycle 获取会话信息。
  *
  * 用途之一是阶段 Provider 的 React key：只用分支名的话，在当前分支继续迭代时 key 不变、
  * Provider 不会重挂载，它会一直沿用内存里上一轮的手动阶段覆盖（例如"验收"），于是发起
@@ -100,9 +100,9 @@ export function isBranchPublishable(lifecycle?: ApplicationLifecycle): boolean {
  */
 export function branchIterationScope(
   branchName: string,
-  lifecycle?: ApplicationLifecycle
+  planningThreadId?: string
 ): string {
-  const token = String(lifecycle?.initialization?.iterationId || '')
+  const token = planningThreadId || ''
   return token ? `${branchName}:${token}` : branchName
 }
 
@@ -177,7 +177,7 @@ export function resolveBranchChain(input: {
   memoryBranchName?: string
 }): { branches?: ApplicationBranch[]; branchName?: string } {
   const diskBranches = Array.isArray(input.diskBranches) ? input.diskBranches : []
-  if (diskBranches.length > 0) {
+  if (Array.isArray(input.diskBranches) || input.diskBranchName) {
     return {
       branches: diskBranches,
       // 同一不变式：磁盘指针也可能陈旧（见 resolveCurrentBranchName）。

@@ -24,6 +24,7 @@ import {
 import {
   planningWorkflowActivity,
   planningWorkflowPhase,
+  planningWorkflowStage,
   planningWorkflowRequiresUserInput,
   workflowCardRequiresUserInput
 } from '../../../Welcome/planningWorkflowState'
@@ -474,7 +475,7 @@ export default function MessageList({
   const visibleError = error?.trim() || ''
   const latestAssistantMessage = findLastAssistantMessage(messages)
   const templateGenerationFailed =
-    applicationLifecycle?.initialization?.stage === 'application_template_generation_failed'
+    planningWorkflowStage(planningWorkflow) === 'application_template_generation_failed'
   const templatePreparation =
     readTemplatePreparation(planningWorkflow) ||
     readTemplatePreparation(latestAssistantMessage?.workflow)
@@ -496,14 +497,14 @@ export default function MessageList({
     !planningTaskEnded && ((templatePreparationFailed && !phaseLocked) ||
     (designPhasePlanning &&
       ((applicationTemplatePreparationEligible &&
-        (generatingTemplate || isTemplatePreparing(applicationLifecycle))) ||
+        (generatingTemplate || isTemplatePreparing(planningWorkflow))) ||
         // 回到计划阶段时仍展示已就绪模板，方便用户看见当前结果并重新进入开发。
         (currentPhase === 'planning' &&
-          applicationLifecycle?.initialization?.stage === 'ready_for_workbench') ||
+          planningWorkflowStage(planningWorkflow) === 'ready_for_workbench') ||
         templatePreparation?.status === 'RUNNING')))
   const templateReadyActionsDisabled = mutationDisabled || (
     currentPhase === 'planning' &&
-    applicationLifecycle?.initialization?.stage === 'ready_for_workbench' &&
+    planningWorkflowStage(planningWorkflow) === 'ready_for_workbench' &&
     !applicationTemplatePreparationEligible)
 
   /** 根据滚动事件同步用户的跟随意图与悬浮按钮状态。 */
@@ -629,7 +630,7 @@ export default function MessageList({
             // （原判据用 designPhasePlanning，它同时覆盖设计与计划两个阶段）。
             currentPhase === 'product' &&
             !mutationDisabled &&
-            applicationLifecycle?.initialization?.stage === 'collecting_requirement' ? (
+            (planningState?.awaitingInitialRequest || planningWorkflow?.state?.awaiting_initial_request === true) ? (
               // 新迭代 collecting_requirement 阶段（pending 或 awaiting_user）：显示需求输入卡片，
               // 用户提交后启动 planning workflow。
               <IterationRequestCard
@@ -861,11 +862,11 @@ export default function MessageList({
               // 手动切回设计阶段浏览已完成应用时（lifecycle 已就绪且无活跃 formal revision），
               // 末尾的历史确认卡也已过期，不能判 active，否则跳过/确认按钮会错误可点。
               const lifecycleReadyForWorkbench =
-                applicationLifecycle?.initialization?.stage === 'ready_for_workbench'
+                planningWorkflowStage(planningWorkflow) === 'ready_for_workbench'
               const browsingDesignHistory =
                 designPhasePlanning &&
                 lifecycleReadyForWorkbench &&
-                !applicationLifecycle?.activeFormalRevision
+                !planningWorkflow?.state?.formal_revision
               const interactionAvailability =
                 planningCardWorkflow && requiresClarification
                   ? designPhasePlanning || browsingDesignHistory || conversationRevisionHandoffCommitted(planningCardWorkflow, applicationLifecycle)
@@ -1289,7 +1290,7 @@ export default function MessageList({
             <article className={cx('ai-message', 'assistant', 'template-preparing-message')}>
               <div className={cx('ai-message-content')}>
                 <TemplatePreparingCard
-                  lifecycle={applicationLifecycle}
+                  workflow={planningWorkflow}
                   templatePreparation={templatePreparation}
                   actionsDisabled={templateReadyActionsDisabled}
                   onEnterDevelopment={onEnterDevelopment}

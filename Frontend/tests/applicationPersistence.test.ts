@@ -8,7 +8,7 @@ import { assertCurrentApplicationSchema } from '../src/main/managedWorkspace'
 import { configChangesDigest } from '../src/renderer/src/service/applicationConfigOperation'
 import { saveApplication } from '../src/renderer/src/components/Welcome/applicationService'
 import { saveWorkspaceApplicationConfig } from '../src/renderer/src/service/applicationStorage'
-import type { ApplicationConfig, ApplicationDraft } from '../src/renderer/src/typings'
+import type { ApplicationConfig, ApplicationDraft, ApplicationLifecycle } from '../src/renderer/src/typings'
 
 /** 构造当前版本新建应用，并使用无真实含义的测试凭据。 */
 function schema(login: boolean, authorization: boolean) {
@@ -62,6 +62,36 @@ test('已有工作区读取失败必须中止 saveApplication，不能以旧内�
   try {
     await assert.rejects(saveApplication({ ...schema(false, false), workspaceRoot: '/tmp/existing-config' } as ApplicationConfig), /读取失败，已中止保存/)
     assert.equal(writes, 0)
+  } finally {
+    Object.assign(globalThis, { window: originalWindow })
+  }
+})
+
+test('分支 lifecycle 保存时排除实时目录错误，内存展示不受影响', async () => {
+  const originalWindow = globalThis.window
+  const current = schema(false, false)
+  const lifecycle: ApplicationLifecycle = {
+    application: { id: 'catalog', name: '目录测试' }, updatedAt: '', revision: 1,
+    activeExecutions: {},
+    developmentArtifacts: { pages: {}, entities: {}, endpoints: {}, catalogError: '本机目录读取失败' }
+  }
+  current.branches = [{ name: 'v1_0', createdAt: 1, lifecycle }]
+  let written: typeof current | undefined
+  Object.assign(globalThis, { window: { devAgentStudio: { workspace: {
+    readApplication: async () => ({ application: current }),
+    writeApplication: async (payload: { application: typeof current }) => {
+      written = payload.application
+      return { application: payload.application }
+    }
+  } } } })
+  try {
+    await saveWorkspaceApplicationConfig('/tmp/catalog-projection', current)
+    assert.ok(written)
+    const saved = written.branches?.[0].lifecycle
+    assert.equal('catalogError' in saved!.developmentArtifacts!, false)
+    assert.equal(lifecycle.developmentArtifacts?.catalogError, '本机目录读取失败')
+    assert.equal(saved?.revision, lifecycle.revision)
+    assert.deepEqual(saved?.activeExecutions, lifecycle.activeExecutions)
   } finally {
     Object.assign(globalThis, { window: originalWindow })
   }

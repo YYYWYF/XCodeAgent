@@ -18,7 +18,6 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from app.agents.change_impact_analyzer import ChangeImpactAnalyzer
 from app.config import Settings
 from app.domain.application_lifecycle import (
-    ApplicationInitialization,
     ApplicationLifecycleStage,
     ApplicationLifecycleStatus,
     WorkbenchExecutionStatus,
@@ -648,15 +647,11 @@ def _write_planning_lifecycle(
     lifecycle = create_application_lifecycle(
         application_id=project_id,
         application_name="生产旅程应用",
-        initialization_thread_id=thread_id,
+
         active_run_id=run_id,
     ).model_copy(
         update={
-            "initialization": ApplicationInitialization(
-                stage=stage,
-                status=status,
-                threadId=thread_id,
-            )
+
         }
     )
     write_application_lifecycle(workspace, lifecycle, expected_revision=0)
@@ -1301,10 +1296,7 @@ class P04GProductionJourneyTests(unittest.IsolatedAsyncioTestCase):
                 lifecycle = load_application_lifecycle(workspace)
                 self.assertIsNotNone(lifecycle)
                 assert lifecycle is not None
-                self.assertEqual(
-                    lifecycle.initialization.status,
-                    ApplicationLifecycleStatus.AWAITING_USER,
-                )
+                self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
                 self.assertEqual(
                     await list_recovery_attempts_from_source(workspace, source_run_id),
                     [],
@@ -2215,7 +2207,6 @@ class P04GProductionJourneyTests(unittest.IsolatedAsyncioTestCase):
                         operation_id="p0-5-e-technical-plan",
                         operation=ApplicationPlanningOperation.INITIAL,
                         boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
-                        request=request,
                     ),
                 },
             )

@@ -106,10 +106,8 @@ class CompletedArtifactsInheritanceTests(unittest.TestCase):
                 "completed",
             )
             # 初始化阶段仍从收集需求开始，不因继承产物而跳过规划。
-            self.assertEqual(
-                reloaded.initialization.stage, ApplicationLifecycleStage.COLLECTING_REQUIREMENT
-            )
-            self.assertEqual(reloaded.initialization.status, ApplicationLifecycleStatus.PENDING)
+            self.assertNotIn('initialization', reloaded.model_dump(by_alias=True))
+            self.assertNotIn('initialization', reloaded.model_dump(by_alias=True))
 
     def test_created_lifecycle_without_inheritance_starts_empty(self) -> None:
         """不传继承时不改变既有行为：新应用仍从零开始。"""

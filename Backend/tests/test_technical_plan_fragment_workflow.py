@@ -51,7 +51,7 @@ class TechnicalPlanFragmentWorkflowTests(IsolatedAsyncioTestCase):
             "application_planning_recovery_boundary": application_planning_boundary_payload(
                 operation_id="fragment-revision", operation=ApplicationPlanningOperation.REPAIR,
                 boundary=ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED,
-                request=h.request, baseline=baseline,
+
             ),
         }, as_node="workflow_entry")
         return baseline

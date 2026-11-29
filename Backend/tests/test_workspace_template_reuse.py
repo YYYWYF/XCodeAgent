@@ -22,7 +22,6 @@ from app.domain.application_lifecycle import (
 from app.services.application_lifecycle import (
     create_application_lifecycle,
     load_application_lifecycle,
-    transition_application_lifecycle,
     write_application_lifecycle,
 )
 from app.services.template_state import TEMPLATE_STATE_RELATIVE_PATH
@@ -170,20 +169,6 @@ class BootstrapReuseTests(unittest.TestCase):
         """把 lifecycle 推进到模板生成阶段，模拟 TechnicalPlan 确认后的入口状态。"""
 
         state = create_application_lifecycle(application_id="app-1", application_name="测试应用")
-        for stage in (
-            ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-            ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-            ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION,
-            ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-            ApplicationLifecycleStage.AWAITING_UI_DESIGN_CONFIRMATION,
-            ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-            ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-            ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-        ):
-            state = transition_application_lifecycle(
-                state, stage=stage, status=ApplicationLifecycleStatus.RUNNING
-            )
         write_application_lifecycle(workspace, state)
 
     def test_reuses_existing_template_without_download(self) -> None:
@@ -209,9 +194,7 @@ class BootstrapReuseTests(unittest.TestCase):
             self.assertTrue(result.get("reusedExistingTemplate"))
             lifecycle = load_application_lifecycle(workspace)
             assert lifecycle is not None
-            self.assertEqual(
-                lifecycle.initialization.stage, ApplicationLifecycleStage.READY_FOR_WORKBENCH
-            )
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
 
     def test_stale_template_reports_error_without_touching_files(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

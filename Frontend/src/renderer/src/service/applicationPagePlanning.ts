@@ -3,19 +3,16 @@ import type { AgentSubscriber } from '@ag-ui/client'
 import type { Message } from '@ag-ui/core'
 import type {
   ApplicationConfig,
-  ApplicationLifecycle,
   WorkflowConfirmationArtifact,
   WorkflowRevisionContinuation,
   WorkflowRunPayload
 } from '../typings'
 import { DatasourceEnum } from '../typings'
 import { AgUiChatSession } from './agUiAgent'
-import { workflowApplicationLifecycle } from './activeApplicationPlanning'
 import { createAgUiHttpAgent } from './authentication'
 
 export type WorkflowRevisionContinuationHandoff = {
   continuation: WorkflowRevisionContinuation
-  lifecycle: ApplicationLifecycle
 }
 
 export type RequirementSpecDraftSaveResult = {
@@ -74,38 +71,17 @@ export function revisionContinuationFromWorkflow(
       ) &&
       typeof value.changeId === 'string' &&
       value.changeId.length > 0 &&
-      typeof value.token === 'string' &&
-      value.token.length >= 32 &&
-      typeof value.technicalPlanSha256 === 'string' &&
-      /^[0-9a-f]{64}$/.test(value.technicalPlanSha256)
+      typeof value.planningThreadId === 'string' && value.planningThreadId.length > 0
     )
   })
 }
 
-/** 从签发 continuation 的同一份 Workflow 快照读取并校验权威生命周期。 */
+/** 将 checkpoint 已产出的开发交接回执交给原开发入口，不以 lifecycle 判断规划是否能结束。 */
 export function revisionContinuationHandoffFromWorkflow(
   workflow: WorkflowRunPayload | undefined
 ): WorkflowRevisionContinuationHandoff | undefined {
   const continuation = revisionContinuationFromWorkflow(workflow)
-  if (!continuation) return undefined
-  const lifecycle = workflowApplicationLifecycle(workflow)
-  const activeRevision = lifecycle?.activeFormalRevision
-  // 新一轮设计修订会复用原 planning checkpoint；在新 TechnicalPlan 确认前，
-  // checkpoint 可能仍投影上一轮 continuation。当前 lifecycle 尚未签发 continuation
-  // 时忽略该残留，避免把合法的需求/UI 确认误报为 lifecycle 身份冲突。
-  // 已消费并收口后 checkpoint 仍可保留原凭据；重新进入或同步只读历史不能再交付它。
-  if (lifecycle && (!activeRevision || activeRevision.status !== 'continuation_ready')) return undefined
-  if (
-    !lifecycle ||
-    !activeRevision ||
-    activeRevision.changeId !== continuation.changeId ||
-    activeRevision.formalBranch !== continuation.formalBranch ||
-    activeRevision.status !== 'continuation_ready' ||
-    activeRevision.technicalPlanSha256 !== continuation.technicalPlanSha256
-  ) {
-    throw new Error('revision continuation 缺少匹配的权威 lifecycle 快照。')
-  }
-  return { continuation, lifecycle }
+  return continuation ? { continuation } : undefined
 }
 
 // 校验需求文档草稿保存动作的 AG-UI 响应信封。

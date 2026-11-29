@@ -47,8 +47,7 @@ class LocalDocumentReviewRecoveryTests(unittest.IsolatedAsyncioTestCase):
             {**deepcopy(self.h.candidate), "confirmation_status": "confirmed"})
         lifecycle = lifecycle_service.load_application_lifecycle(self.workspace)
         lifecycle_service.write_application_lifecycle(self.workspace, lifecycle.model_copy(update={
-            "initialization": lifecycle.initialization.model_copy(update={
-                "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH, "status": ApplicationLifecycleStatus.COMPLETED})}))
+            }))
         plan = _validated_plan()
         write_pending_build_task_plan_atomic({"workspace": self.workspace}, plan,
             owner_session_id=self.session, planning_run_id="original-planning", workflow_run_id=self.run,

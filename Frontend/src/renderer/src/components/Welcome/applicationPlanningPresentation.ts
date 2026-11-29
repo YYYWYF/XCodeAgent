@@ -2,7 +2,6 @@ import type { WorkflowClarification, WorkflowRunPayload } from '../../typings'
 import type { ApplicationPlanningProgressEvent } from './ApplicationPlanningProgress'
 import {
   planningRequirementsDocumentGenerating,
-  planningWorkflowLifecycleStage,
   planningWorkflowPhase
 } from './planningWorkflowState'
 
@@ -100,7 +99,7 @@ export function workflowProgressEvents(
   const events = phaseOrder.slice(0, currentIndex + 1).map((stage, index) => {
     const meta =
       stage === 'product_planning' &&
-      planningRequirementsDocumentGenerating(workflow, planningWorkflowLifecycleStage(workflow))
+      planningRequirementsDocumentGenerating(workflow)
         ? {
             ...phaseProgress.requirements,
             message: '正在生成需求文档…',

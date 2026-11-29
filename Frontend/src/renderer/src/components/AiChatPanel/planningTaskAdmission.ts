@@ -1,4 +1,7 @@
-import type { ApplicationLifecycle, WorkflowRunPayload } from '../../typings'
+import type { WorkflowRunPayload } from '../../typings'
+import type { ApplicationPlanningCurrentState } from '../../service/activeApplicationPlanning'
+import { planningWorkflowPhase } from '../../service/applicationPlanningWorkflowState'
+import { workbenchPhaseForNode } from '../../workbenchPhase'
 
 export type PlanningTaskBlock = {
   phase: 'product' | 'planning'
@@ -6,20 +9,18 @@ export type PlanningTaskBlock = {
   actionLabel: string
 }
 
-const PLAN_STAGES = new Set([
-  'generating_technical_plan', 'awaiting_technical_plan_confirmation',
-  'generating_application_template_files', 'application_template_generation_failed'
-])
-
-/** 与后端开发准入保持一致，未完成的需求或计划不能因浏览开发阶段而放行。 */
-export function planningTaskBlock(lifecycle?: ApplicationLifecycle): PlanningTaskBlock | undefined {
-  if (!lifecycle || lifecycle.initialization.stage === 'ready_for_workbench') return undefined
-  const planning = PLAN_STAGES.has(lifecycle.initialization.stage)
-  const label = planning ? '计划' : '需求'
-  const task = planning ? '计划' : '需求任务'
-  const status = ['cancelled', 'failed'].includes(lifecycle.initialization.status) ? '尚未完成' : '正在运行'
-  return { phase: planning ? 'planning' : 'product',
-    message: `${label}阶段${status}，请先完成或结束当前${task}`, actionLabel: `返回${label}阶段` }
+/** 实时运行优先，其次使用当前 Thread 的恢复事实；文档和未完成节点不能证明后台仍在运行。 */
+export function planningTaskBlock(state?: ApplicationPlanningCurrentState): PlanningTaskBlock | undefined {
+  const runtimeRunning = state?.transportState === 'running' ||
+    Boolean(state?.endRequested && state.transportState === 'reconciling')
+  const checkpointRunning = !state?.checkpointMissing && state?.recovery?.classification === 'running'
+  if (!runtimeRunning && !checkpointRunning) return undefined
+  const phase = workbenchPhaseForNode(planningWorkflowPhase(state?.workflow), 'planning') === 'product'
+    ? 'product' : 'planning'
+  const label = phase === 'product' ? '需求' : '计划'
+  const task = phase === 'product' ? '需求任务' : '计划'
+  return { phase, message: `${label}阶段正在运行，请先完成或结束当前${task}`,
+    actionLabel: `返回${label}阶段` }
 }
 
 /** 阶段准入失败只显示后端业务说明，传输层异常类型不作为用户提示。 */

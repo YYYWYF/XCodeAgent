@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import uuid4
 
-from app.domain.application_lifecycle import ApplicationLifecycle, ApplicationLifecycleStage, ApplicationLifecycleStatus
 from app.domain.application_planning_interaction import PlanningConversationTarget
 from app.domain.application_planning_recovery import (
     ApplicationPlanningOperation,
@@ -15,10 +14,7 @@ from app.domain.application_planning_recovery import (
 )
 from app.workspace.plan_documents import load_project_plan_json, current_technical_plan_json_path
 from app.services.technical_plan_carryover import drop_generated_fields
-from app.services.application_lifecycle import (
-    ApplicationLifecycleConflictError, _application_lifecycle_lock, application_lifecycle_path,
-    load_application_lifecycle, restart_application_planning_lifecycle,
-)
+
 
 TECHNICAL_PLANNING_RETRY_NODES = frozenset({
     "technical_planning_begin", "technical_planning_generate", "technical_planning_commit",
@@ -35,29 +31,6 @@ class TechnicalPlanningMessageRevision:
     conversation_target: PlanningConversationTarget | None = None
 
 
-def restart_stopped_technical_plan_revision(
-    workspace: str, *, lifecycle: ApplicationLifecycle, thread_id: str, new_run_id: str,
-) -> ApplicationLifecycle:
-    """仅为已验证 checkpoint 的明确新修改接管停止态，不恢复旧执行或签发确认。"""
-
-    with _application_lifecycle_lock(application_lifecycle_path(workspace)):
-        current = load_application_lifecycle(workspace)
-        # Graph 写锁之外还需 lifecycle CAS，阻止分类后阶段切换、正式修订或其他 owner 的竞争。
-        if (current is None or current.revision != lifecycle.revision
-                or current.initialization.thread_id != thread_id
-                or current.initialization.status is not ApplicationLifecycleStatus.CANCELLED
-                or current.initialization.stage not in {
-                    ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-                    ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-                }
-                or current.active_run_id or current.active_formal_revision
-                or current.active_executions
-                or any(current.resource_locks.model_dump().values()) or not new_run_id.strip()):
-            raise ApplicationLifecycleConflictError("当前停止的技术规划状态已变化，请同步后重新提交修改要求。")
-        return restart_application_planning_lifecycle(
-            workspace, stage=ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-            active_run_id=new_run_id,
-        )
 
 
 def technical_planning_clarification_request(
@@ -97,9 +70,7 @@ def prepare_technical_planning_retry(
     path = current_technical_plan_json_path(state)
     baseline = load_project_plan_json(path, hydrate_detail_designs=True) if path.is_file() else state.get("technical_plan")
     baseline = deepcopy(baseline) if isinstance(baseline, dict) and baseline else {}
-    # 与 `validate_application_planning_baseline` 同口径：磁盘上的正式计划 / state 里的
-    # 展示版都可能带 `confirmation_status`、`_change_status` 等派生字段。这里写进 state
-    # 的基线与 boundary 摘要必须都是剥离后的业务内容，否则 begin 校验会因展示字段对不上。
+    # 正式文件和展示状态可能带派生字段；生成基线只保留业务内容。
     baseline = drop_generated_fields(baseline)
     if new_request is not None:
         # 显式 @技术规划可重新发起首次生成，旧计划只是可选基线；普通修订仍要求已有计划。
@@ -120,7 +91,7 @@ def prepare_technical_planning_retry(
         source_run_id = str(state.get("technical_plan_repair_source_run_id") or source_run_id)
     return {
         "request": request,
-        # 清空原 interaction 后，生成节点与恢复校验仍须读取同一笔已冻结的业务要求，
+        # 清空原 interaction 后，生成节点仍须读取同一笔已冻结的业务要求，
         # 不能回退到更早一轮残留的 design_change_generation_request。
         "design_change_generation_request": request,
         **({"design_change_request": request, "design_change_generation_request": request} if new_request is not None else {}),
@@ -132,7 +103,6 @@ def prepare_technical_planning_retry(
                 if target_node == "technical_planning_generate"
                 else ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED
             ),
-            request=request, baseline=baseline or None,
             gate_id=previous.gate_id if previous else None,
             artifact_revision=previous.artifact_revision if previous else None,
         ),

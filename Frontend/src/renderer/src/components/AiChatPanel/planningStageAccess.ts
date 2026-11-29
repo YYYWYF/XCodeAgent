@@ -1,5 +1,8 @@
-import type { ApplicationLifecycle, WorkflowRunPayload } from '../../typings'
-import { deriveWorkbenchPhase, type WorkbenchPhase } from '../../workbenchPhase'
+import type { ApplicationConfig, ApplicationLifecycle, WorkflowRunPayload } from '../../typings'
+import { deriveWorkbenchPhase, hasApplicationEnteredDevelopment, type WorkbenchPhase } from '../../workbenchPhase'
+import { planningWorkflowPhase, planningWorkflowStage } from '../../service/applicationPlanningWorkflowState'
+import { sameApplicationWorkspace } from '../../service/applicationWorkspace'
+import type { SessionExecutionEntry } from './hooks/sessionRuntime'
 
 export type PlanningStageAccess = {
   stageActive: boolean
@@ -7,15 +10,23 @@ export type PlanningStageAccess = {
   message: string
   destination?: WorkbenchPhase
   transitioning?: boolean
+  developmentRunning?: boolean
+}
+
+/** 只定位当前应用目录里仍登记的开发运行，切换浏览阶段不会结束或转移该运行。 */
+export function runningDevelopmentSession(
+  executions: readonly SessionExecutionEntry[],
+  application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>
+): SessionExecutionEntry | undefined {
+  return executions.find((entry) => entry.identity.workbenchPhase === 'development' &&
+    sameApplicationWorkspace(application, { id: entry.identity.workflowId, workspaceRoot: entry.identity.workspaceRoot }))
 }
 
 /** 阶段线程已交接但入口确认尚未提交时，原确认门仍归当前 PLAN 会话处理。 */
 export function planningStageEntryTransferred(
-  workflow: WorkflowRunPayload | undefined,
-  lifecycle: ApplicationLifecycle | undefined
+  workflow: WorkflowRunPayload | undefined
 ): boolean {
-  return lifecycle?.initialization.stage === 'awaiting_planning_stage_entry' &&
-    workflow?.threadId === lifecycle.initialization.threadId &&
+  return planningWorkflowPhase(workflow) === 'planning_stage_entry' &&
     (workflow?.state?.planning_stage_handoff as { targetPhase?: string } | undefined)?.targetPhase === 'planning'
 }
 
@@ -31,37 +42,40 @@ export function planningSessionOwnsThread(
 export function planningStageAccess(input: {
   phase: WorkbenchPhase
   lifecycle?: ApplicationLifecycle
+  workflow?: WorkflowRunPayload
+  awaitingInitialRequest?: boolean
   enteredDevelopment: boolean
+  developmentRunning?: boolean
   sessionThreadId?: string
   sessionEntryKey?: string
   enteringStage?: boolean
   pendingStageEntryTransferred?: boolean
 }): PlanningStageAccess {
-  const { phase, lifecycle, enteredDevelopment, sessionThreadId } = input
+  const { phase, sessionThreadId } = input
+  const enteredDevelopment = input.enteredDevelopment || hasApplicationEnteredDevelopment(input.workflow)
   if (!['product', 'planning'].includes(phase)) {
     return { stageActive: false, historyOnly: false, message: '' }
   }
-  if (!lifecycle) {
+  // 实时开发任务优先于旧规划 checkpoint；上游只回看，不显示开发任务的结束或调试入口。
+  if (input.developmentRunning) {
+    return { stageActive: false, historyOnly: true, developmentRunning: true, destination: 'development',
+      message: '当前会话仅供查看，暂时不能对话。请前往开发阶段查看任务进度。' }
+  }
+  if (!input.workflow) {
+    if (input.awaitingInitialRequest && phase === 'product') return { stageActive: true, historyOnly: false, message: '' }
     if (phase === 'planning' && input.enteringStage) return planningStageTransitionAccess()
     return { stageActive: false, historyOnly: true, message: '正在同步当前流程，历史会话暂时仅供查看。' }
   }
-  const current = input.pendingStageEntryTransferred ? 'planning' : deriveWorkbenchPhase(lifecycle)
-  const developmentArtifacts = lifecycle.developmentArtifacts
-  const developmentStarted = [
-    ...Object.values(developmentArtifacts?.pages || {}),
-    ...Object.values(developmentArtifacts?.endpoints || {}).flatMap((group) => Object.values(group))
-  ].some((artifact) => artifact.initialDevelopmentStatus !== 'pending')
+  const finished = planningWorkflowStage(input.workflow) === 'ready_for_workbench'
+  const current = finished && enteredDevelopment ? 'development'
+    : input.pendingStageEntryTransferred ? 'planning' : deriveWorkbenchPhase(undefined, input.workflow)
   // 首次模板就绪后保留计划卡的“进入开发”操作；进入开发后不再开放该历史阶段。
-  const initialPlanningReady = current === 'development' && phase === 'planning' && !enteredDevelopment && !developmentStarted &&
-    lifecycle.initialization.stage === 'ready_for_workbench' && Boolean(lifecycle.initialization.threadId) &&
-    !lifecycle.activeFormalRevision && Object.keys(lifecycle.activeExecutions || {}).length === 0
-  const formalPlanning = lifecycle.activeFormalRevision &&
-    ['design_planning', 'drafting', 'awaiting_user'].includes(lifecycle.activeFormalRevision.status)
-  const stageActive = initialPlanningReady || (current === phase &&
-    (lifecycle.initialization.stage !== 'ready_for_workbench' || Boolean(formalPlanning)))
+  const initialPlanningReady = current === 'development' && phase === 'planning' && !enteredDevelopment &&
+    input.workflow.summary.status === 'completed'
+  const stageActive = initialPlanningReady || current === phase
   const historicalSession = Boolean(sessionThreadId && !planningSessionOwnsThread({
     threadId: sessionThreadId, entryKey: input.sessionEntryKey
-  }, lifecycle.initialization.threadId))
+  }, input.workflow.threadId))
   // 仅真实交接事务在途时展示同步态，不把尚未换绑的 Lifecycle 当作历史回退。
   if (phase === 'planning' && input.enteringStage && (!stageActive || historicalSession)) {
     return planningStageTransitionAccess()

@@ -54,15 +54,4 @@ def refresh_retry_node_inputs(state: dict[str, Any], node: str) -> dict[str, Any
     if node == "technical_planning_begin" and not state.get("application_planning_recovery_boundary"):
         from app.services.technical_planning_retry import prepare_technical_planning_retry
         state.update(prepare_technical_planning_retry(state))
-    if node in {"technical_planning_begin", "technical_planning_generate"}:
-        from app.domain.application_planning_recovery import application_planning_sha256
-
-        # 基线可被用户更新，生成事务仍保留原请求及操作身份，并绑定当前基线。
-        boundary = deepcopy(state.get("application_planning_recovery_boundary") or {})
-        baseline = state.get("technical_plan")
-        if baseline:
-            boundary["baselineSha256"] = application_planning_sha256(baseline)
-        else:
-            boundary.pop("baselineSha256", None)
-        state["application_planning_recovery_boundary"] = boundary
     return state

@@ -1,4 +1,5 @@
-import { Modal, Typography } from 'antd'
+import { ArrowRightOutlined, PauseOutlined } from '@ant-design/icons'
+import { Button, Modal, Typography } from 'antd'
 import type { ReactElement } from 'react'
 import type { RecoveryFailureDiagnostic } from '../../service/recoveryActionPlan'
 import type { RecoveryIncidentPresentation } from '../../service/recoveryIncident'
@@ -36,6 +37,8 @@ export default function RecoveryIncidentCard({
   const action = incident.kind === 'recoverable' ? incident.action : undefined
   const hasAction = incident.kind === 'recoverable' && Boolean(action)
   const canRetry = incident.kind === 'needs_attention'
+  // 没有实际失败诊断的中断属于可继续提示，使用淡紫色区分正常停止与执行错误。
+  const stopped = incident.kind === 'recoverable' && !error && !incident.failureMessage && !incident.failureDiagnostic
 
   /** 遵循 Backend requiresConfirmation，确认策略不由前端猜测。 */
   const handleAction = (): void => {
@@ -53,8 +56,28 @@ export default function RecoveryIncidentCard({
     onAction()
   }
 
+  // 正常停止只换成紧凑提示卡，继续动作、确认要求和禁用状态仍复用原入口。
+  if (stopped && incident.title === '执行已中断') {
+    return (
+      <div className={cx('application-planning-recovery-incident')} data-testid={testId}>
+        <section className={cx('stopped-task-notice')} role="status" aria-label="已停止任务"
+          aria-live="polite" aria-busy={retrying}>
+          <span className={cx('stopped-task-notice-icon')} aria-hidden="true"><PauseOutlined /></span>
+          <Text className={cx('stopped-task-notice-title')}>已停止任务</Text>
+          {(hasAction || canRetry) && onAction ? (
+            <Button className={cx('stopped-task-notice-action')} onClick={handleAction}
+              loading={retrying} disabled={disabled}>
+              继续生成 <ArrowRightOutlined aria-hidden="true" />
+            </Button>
+          ) : null}
+        </section>
+      </div>
+    )
+  }
+
   return (
-    <div className={cx('application-planning-recovery-incident')} data-testid={testId}>
+    <div className={cx('application-planning-recovery-incident',
+      stopped && 'application-planning-recovery-incident--stopped')} data-testid={testId}>
       <AgentErrorCard title={incident.title} error={incident.recoveryMessage}
         summary={<>
           {(recoveryFailureMessage(incident.failureDiagnostic) || incident.failureMessage)?.trim() !== incident.recoveryMessage.trim()

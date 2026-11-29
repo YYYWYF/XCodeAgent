@@ -22,7 +22,7 @@ export type ApplicationPlanningRuntimesOptions = {
   publishContent: (applicationId: string, content: string) => void
   publishReply: (applicationId: string, reply: TechnicalPlanningReply) => void
   publishWorkflow: (applicationId: string, workflow: WorkflowRunPayload) => void
-  onTechnicalPlanConfirmed: (applicationId: string, confirmation: ApplicationPlanningConfirmation) => Promise<boolean>
+  onTechnicalPlanConfirmed: (applicationId: string, confirmation?: ApplicationPlanningConfirmation) => Promise<boolean>
   onRevisionContinuation: (applicationId: string, handoff: WorkflowRevisionContinuationHandoff) => Promise<void>
   /** 允许管理器测试注入会话；生产默认由 Runtime 创建 AG-UI 会话。 */
   createSession?: (threadId: string) => NonNullable<ApplicationPlanningRuntimeDependencies['session']>
@@ -121,6 +121,8 @@ export function useApplicationPlanningRuntimes(
     if (!sameApplicationWorkspace(current.application, optionsRef.current.getPlanningState(applicationId)?.application)) throw new Error('工作区已切换，本次阶段交接不再更新当前界面。')
     optionsRef.current.dispatchPlanningEvent({ type: 'stage_thread_handed_off', applicationId,
       threadId: current.threadId, workflow })
+    optionsRef.current.dispatchPlanningEvent({ type: 'application_received', applicationId,
+      threadId: target.threadId, application: { ...current.application, planningThreadId: target.threadId } })
     const next = optionsRef.current.getPlanningState(applicationId)
     if (next?.threadId !== target.threadId) throw new Error('阶段交接状态已被其他请求替换，请同步后重试。')
     ensureRuntime(next).acceptStageHandoff()
@@ -188,8 +190,11 @@ export function useApplicationPlanningRuntimes(
     /** 转交正式设计修订。 */
     startDesignRevision: async (applicationId, input, target) => {
       if (target) {
-        await requireRuntime(applicationId).reconcileCurrentState()
-        await handoffStage(applicationId, target)
+        const current = optionsRef.current.getPlanningState(applicationId)!
+        // 开发发起的是独立新修改，不读取或交接上一轮规划 checkpoint。
+        optionsRef.current.dispatchPlanningEvent({ type: 'revision_thread_started', applicationId,
+          threadId: current.threadId, targetThreadId: target.threadId,
+          workspaceRoot: current.application.workspaceRoot })
       }
       await requireRuntime(applicationId).startDesignRevision(input)
     },

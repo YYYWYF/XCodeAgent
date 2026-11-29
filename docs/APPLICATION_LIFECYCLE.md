@@ -2,18 +2,32 @@
 
 ## 设计边界
 
-- 生命周期文件只保存当前阶段、revision、引用、待交互和短错误摘要；正式 Markdown/JSON、Build DAG、测试日志和会话记录按需从各自文件加载，不复制进生命周期或模型上下文。
-- 阶段入口统一从磁盘读取当前正式产物，需求联合节点也读取已有草稿。失败重试仅从同 Run 的 checkpoint 提取失败节点与原提问，以新 Run 重新执行业务节点，不恢复旧 State 或旧确认动作。找不到节点时，旧工作真实退出后释放其生命周期占用与进程内租约，返回“找不到恢复入口，请手动发起流程。”可关闭提示，不阻塞其他会话；确认门仍由各业务节点负责。
+`developmentArtifacts.catalogError` 不是持久化字段。每次读取当前工作区时，按现有正式目录与变更快照实时计算诊断，只通过既有 AG-UI 响应展示；测试入口及开发操作继续使用相同判断。目录错误出现或消失本身不改写 lifecycle 或增加 revision，分支配置保存也不复制该字段。
+
+- 生命周期文件保存应用身份、迭代身份、revision，以及开发执行的引用、待交互和短错误摘要；正式 Markdown/JSON、Build DAG、测试日志和会话记录按需从各自文件加载，不复制进生命周期或模型上下文。
+- 阶段入口统一从磁盘读取当前正式产物，需求联合节点也读取已有草稿。开发前的恢复依次使用实时 Runtime、对应 Thread 的 checkpoint、现有工程文档；从实际节点带业务上下文继续，确认动作仍由用户明确提交。开发阶段的失败恢复保留现有合同。
 
 ## 权威边界
 
-生命周期不保存结束任务归档或继续凭据。明确结束后只释放当前执行、资源和修订占用，保留业务产物、会话与原生 checkpoint；保留的 checkpoint 不赋予已结束任务继续权限。结束、状态读取和失败恢复入口均不再执行结束记录的工作区扫描、内容哈希或自动失效清理。
+模板完成仍停在原“进入开发阶段”卡。只有本次明确进入开发的动作通过 `applicationPlanningRecovery.action=enter_development` 写入对应 Thread checkpoint 的 `planning_development_entered`；该动作不运行 Graph 或检查旧 Run/hash/lifecycle。重开只按当前 Runtime、该 checkpoint、当前文档恢复，不读取本地旧进入标记或 lifecycle 开发目录来隐藏计划卡。新 TechnicalPlan 确认后重置该事实。分支名在模板成功保存时以当前磁盘为准，磁盘空分支表不授权旧规划快照写回旧名称。
 
-执行恢复是可选能力，不是打开工作区或使用资产的前置条件。只按当前线程实际存在的 checkpoint 恢复；没有文件、没有线程现场时返回空恢复，不从 lifecycle 的 Run、运行状态或恢复索引补造执行。Lifecycle 的 `activeRunId` 不再与 checkpoint 的 Run 作恢复准入比对，交接期间由实际运行登记防止旧确认重开。应用、阶段/迭代及明确结束的业务边界仍须核对。
+技术规划继续时，checkpoint 用于恢复这次修改要求、实际节点及中间上下文，修改基础使用当次读取的磁盘技术规划。创建新的 Run ID 后从该节点执行，不保存或比较请求／基线 hash，也不要求当前文档与上一次内容相同。新结果仍由原确认卡等待用户确认；生成失败保留技术规划节点归属，不自动切到开发阶段。
 
-显式 Workspace Attach 只释放无 checkpoint 且已退出的执行占用，保留资产正文和确认状态；正式 RequirementSpec、ProductPlan、TechnicalPlan 已确认时，可将无现场的阶段展示校准为工作台就绪，后续节点继续校验各自当前资产及原有确认门。无可恢复执行的 Pending Build DAG 不占用新任务入口，文件仍保留。真实 Graph、Worker、子进程、已接受提交及 UI 生成不能被当作旧占用释放。恢复存储读取故障保留原占用并报告诊断，不阻断基础 Attach，也不冒充没有 checkpoint。
+生命周期不保存结束任务归档或继续凭据。开发前（需求、UI、技术规划、模板生成与更新）的停止生成和结束任务统一等待后台真实退出；随后按实际节点显示输入框和既有“继续生成”入口。若已停在原生确认门，则继续显示原确认卡。应用重开也沿同一规则恢复。开发阶段的结束计划仍沿现有语义处理，不在本次修改范围内。
 
-没有 checkpoint 但当前文件明确待确认时，scoped Get 只返回 `extensions.documentReview` 提示。前端随后通过既有 Lifecycle AG-UI `prepare_document_review` 动作，按现有文档重建本机审阅 Run 和原确认门；该动作不调用模型、不重新生成、不自动确认。支持需求与产品联合文档、UI、TechnicalPlan、工作台 TechnicalPlan 修订草稿和 Pending Build DAG。当前草稿优先于旧正式版本；Attach 发现待确认草稿时不能将应用误标为已完成。没有待确认文档时保持空恢复，不要求补造生命周期字段或原电脑 checkpoint。
+`/application-page-planning/run` 的 `applicationPlanningRecovery.action=resolve_thread|get|continue` 负责开发前恢复。冷打开先从本机会话元数据取得 Thread 候选，包括空阶段会话和二次修改的执行 Thread；`resolve_thread` 优先真实 Runtime，再按当前根 checkpoint 的阶段交接、修订来源和实际写入时间定位当前执行，不读取消息正文或按阶段高低选择。随后沿原 `get|continue` 读取节点与业务输入。没有本机现场时，只根据工程文档的内容和确认状态重建原审阅卡，或提供缺失节点的继续入口。继续请求只提交应用、工作区与 Thread，不提交恢复 hash、lifecycle revision、旧 Run 或恢复 token。原正式产物确认门和正常业务输入检查保持不变。
+
+新电脑没有对应 checkpoint 时，lifecycle 中原电脑尚未写成文档的修改视为从未发生，不从元数据复活请求或修订；已经落盘的新草稿仍按文档状态审阅。停止后发送新的要求沿原输入流程处理，旧继续入口随新请求的执行事实替换。首次模板后台任务也接入停止动作，等下载、同步读取或原子提交退出后才返回；已经完成的文件保留。
+
+TechnicalPlan 确认后固定进入模板处理。存在 `.devagentstudio/template-state.json` 就走模板更新，不存在就首次生成；不再以 `activeFormalRevision` 区分这两条路径，也不额外扫描目录来纠正分类。文件损坏沿现有读取错误处理。更新比较 `application.json` 的所需能力与 TemplateState 的已安装能力，一致就完成，有差异才调用模板引擎。没有原电脑修订身份也可完成更新并进入工作台；有本机 checkpoint 的正式修订保留原开发续接。完成后的导航复用现有回调，不再次启动 Bootstrap。
+
+显式打开应用时，已有 Runtime 优先；冷进入先读取规划事实，再决定是否已完成，旧 `ready_for_workbench` 不能遮掉停止现场。UI 文档已确认而 TechnicalPlan 尚未生成时，文档恢复直接重建原“进入计划阶段”卡，不额外插入继续卡。已完成的规划 checkpoint 不复活已经消费或结束的开发续接。
+
+执行恢复是可选能力，不是打开工作区或使用资产的前置条件。开发阶段只按当前线程实际存在的 checkpoint 恢复，没有现场时返回空执行恢复；开发前另按上面的文档规则恢复。两者均不从 lifecycle 的 Run 或运行状态补造执行。Lifecycle 的 `activeRunId` 不再与 checkpoint 的 Run 作恢复准入比对，交接期间由实际运行登记防止旧确认重开。应用身份和正式产物确认边界仍须核对。
+
+显式 Workspace Attach 只释放无 checkpoint 且已退出的执行占用，保留资产正文和确认状态；规划阶段展示直接由文档或 checkpoint 提供，不回写 lifecycle；后续节点仍经过原有正式产物确认门。无可恢复执行的 Pending Build DAG 不占用新任务入口，文件仍保留。真实 Graph、Worker、子进程、已接受提交及 UI 生成不能被当作旧占用释放。恢复存储读取故障保留原占用并报告诊断，不阻断基础 Attach，也不冒充没有 checkpoint。
+
+开发前没有 checkpoint 而文档待确认时，`applicationPlanningRecovery.action=get` 直接按文档重建原确认门；不调用模型、不重新生成、不自动确认。工作台开发会话仍使用 scoped Get 的 `extensions.documentReview` 和既有 `prepare_document_review` 动作。支持需求与产品联合文档、UI、TechnicalPlan、工作台 TechnicalPlan 修订草稿和 Pending Build DAG。当前草稿优先于旧正式版本；Attach 发现待确认草稿时不能将应用误标为已完成。没有待确认文档时保持空恢复，不要求补造生命周期字段或原电脑 checkpoint。
 
 `checkpointAvailable` 表示当前线程实际存在 root 现场，不能以 Workflow 投影是否为空代替。已有普通现场时不提供文档重建；只有现场确实缺失，或带私有 `document_review` 绑定的既有重建稿已过期时，才发现文档重建候选。会话冷读取通过 scoped Workspace Attach 同时传入 `sessionId/sessionThreadId`，`session_checkpoint_reconciliation.py` 校验当前 root 的工作区、应用及 owner 后，只补原 Run 的执行索引和缺失归属；不运行 Graph、不改 checkpoint、不分配新 Run。其他会话、明确结束、更新的提交和真实在途工作均不能被旧现场接管。无作用域 Attach 不扫描历史会话，Get 不重建执行，仅允许清理已失效的结束任务继续凭据。
 
@@ -23,7 +37,7 @@
 
 重建只读取当前路径和当前存储格式。文档缺失、损坏或直接上游未确认时明确提示并保留文件，不生成替代内容。新审阅绑定文档与上游摘要，重复请求复用同一现场；外部修改使旧卡片失效，再同步可审阅新内容。原电脑 Run 和会话凭据不作为新确认依据；已有本机 checkpoint 仍沿原恢复，真实在途工作不能被抢占。Pending DAG 只重绑本机执行归属，保留任务正文与规划依据。导入本地项目从持久化 lifecycle 读取应用身份，仅登记本机索引，不重写项目配置及资产。跨目录 Git 克隆回归见 `tests.test_document_review_cross_workspace`、`tests.test_document_review_workbench`，客户端 AG-UI 请求链回归见 `Frontend/tests/documentReviewRecovery.test.ts`。
 
-`.devagentstudio/application-lifecycle.json` 是用户可见、跨会话应用初始化、工作台执行和资源锁的持久化权威来源。应用索引只负责统一列出和打开应用，不保存阶段准入事实；设计、计划或开发阶段均可进入工作台。`checkpoints.sqlite` 继续负责 LangGraph 技术断点；RequirementSpec、ProductPlan、UiDesign 和 TechnicalPlan 各自负责正式内容与确认状态；Build DAG、ExecutionRun 和 TestReport 继续负责执行和测试事实。
+`.devagentstudio/application-lifecycle.json` 保存应用身份、迭代身份、工作台开发执行和资源锁元数据。开发前的进度、恢复位置、继续入口和卡片展示均不读写该文件；Runtime、Thread checkpoint、工程文档直接驱动原界面。应用索引只负责统一列出和打开应用，不保存阶段准入事实；设计、计划或开发阶段均可进入工作台。`checkpoints.sqlite` 负责 LangGraph 技术断点；RequirementSpec、ProductPlan、UiDesign 和 TechnicalPlan 各自负责正式内容与确认状态；Build DAG、ExecutionRun 和 TestReport 继续负责执行和测试事实。
 
 生命周期文件只承担冷启动、断线重连和显式校准，不作为渲染进程的实时轮询源。后端每次原子写入成功后，必须先通过主 Workflow AG-UI 流发送独立的 `application-lifecycle` 自定义事件，再继续投影对应节点或控制动作。工作台顶层 application store 按应用标识与单调 `revision` 合并冷启动读取、重连校准和实时事件；页面控制栏、应用大纲及 API 大纲只消费这一个 store。较旧的文件读取结果不得覆盖更新的实时 revision。
 
@@ -31,13 +45,15 @@
 
 ## Schema 与一致性
 
-顶层只保存 application 标识、UTC `updatedAt`、单调递增 `revision`、`initialization`、活动 run 引用、按 runId 索引的 `activeExecutions`、按稳定业务标识索引的 `resourceLocks`、当前 revision impact/formal revision、错误和扩展容器，不保存 schema 版本字段。应用标识同时作为当前工作区业务身份，不再重复保存同值的 project 标识。`initialization.threadId` 定位当前阶段的 application-planning checkpoint；阶段交接成功后指向新的 DESIGN/PLAN thread。`initialization.iterationId` 定位稳定迭代身份，创建新迭代时分配，阶段交接不改变它。进入 `ready_for_workbench` 后继续保留当前线程，正式修订先校验影响确认，再把服务端上下文交给新阶段线程，不能重新打开旧线程的初始化状态。工作台待交互与错误只嵌入各自 execution，避免一个页面的确认覆盖另一个页面。
+顶层只保存 application 标识、UTC `updatedAt`、单调递增 `revision`、开发阶段活动 run 引用、按 runId 索引的 `activeExecutions`、按稳定业务标识索引的 `resourceLocks`、当前 revision impact/formal revision、错误和扩展容器，不保存 schema 版本字段。应用标识同时作为当前工作区业务身份，不再重复保存同值的 project 标识。不声明或保存 `initialization`、开发前 Thread、会话状态与 `iterationId`，读取仅接受当前模型字段，不将这些未声明字段带回响应或写盘。规划 Thread 由实时 Runtime 或本机历史定位；阶段交接只更新目标 checkpoint 和当前内存，不保存 Thread、stage、status 的元数据副本。工作台待交互与错误只嵌入各自 execution，避免一个页面的确认覆盖另一个页面。
 
 写入使用同目录临时文件、文件 fsync、原子替换和目录 fsync。损坏或不符合当前结构的文件会显式拒绝读取，不根据旧索引、localStorage、checkpoint 或正式文档反向生成状态文件。所有状态文件和动作输入先经过 Pydantic 校验。
 
-设计阶段正式修订从开发工作台返回时，HTTP 入口只验证并冻结原影响确认凭据，不提前消费 `pendingRevisionImpact`。原规划 Graph 先持久化本次输入与 Run，随后 `design_intent_analysis` 节点幂等批准原 changeId，再提交配置变化并回退到最早产物。批准完成但需求节点尚未开始时异常中止，由原节点 checkpoint 签发显式兜底动作；重启不自动重新生成。恢复 handoff 合法推进 lifecycle revision，不要求它仍等于首次批准前的版本。内部 `design_revision_intent` 不进入公开状态，节点完成后清空。
+正式修订从开发工作台返回时，入口读取来源 Thread checkpoint 中已经展示并由用户确认的影响卡，冻结本次请求、目标和分支到目标 Thread。生成、修改和停止均只更新该 Thread 的执行事实；继续不比较 lifecycle revision、旧 Run 或 hash。模板更新完成后，既有开发续接事务仍在原开发边界建立，不把开发前进度写入 lifecycle。
 
-## 新建应用状态机
+本轮界面作用域 `planning_scope_id` 只保存在 Thread checkpoint，阶段交接时承接，供本机阶段选择和进入开发标记使用。它不进入 lifecycle，也不是继续资格。模板 Bootstrap 的状态和错误保存在对应 Thread 的 `template_bootstrap` 中；新迭代的初始输入卡以 `awaiting_initial_request` 保存在其 Thread。应用退出后若后台也已退出，运行中的 checkpoint 会显示原“继续生成”入口；已有原生 interrupt 则显示原确认卡。新电脑没有 checkpoint 时只按文档恢复，不复活原电脑未生成的修改。
+
+## 新建应用界面阶段（由 Workflow 事实计算）
 
 ```text
 collecting_requirement
@@ -54,15 +70,14 @@ collecting_requirement
   -> awaiting_technical_plan_confirmation -> generating_technical_plan
   -> generating_application_template_files
        ├─ success -> ready_for_workbench
-       └─ failure -> application_template_generation_failed（终止）
+       └─ failure -> application_template_generation_failed（原失败卡可重试）
 ```
 
-UI 设计确认或明确跳过只会进入 `awaiting_planning_stage_entry`，不会自动执行 TechnicalPlan。只有交接到当前 PLAN 线程、通过 `gateId + artifactRevision` 校验的 `enter_planning` 动作才能进入 `generating_technical_plan`。模板生成只由用户确认 TechnicalPlan 后的确认回调启动；模板失败后，用户可通过独立的模板重试动作重新打开模板阶段，不能回到任何上游规划阶段。失败、应用重启、再次打开和进入工作台都不会自动重新启动模板生成。
+UI 设计确认或明确跳过只会进入 `awaiting_planning_stage_entry`，不会自动执行 TechnicalPlan。只有交接到当前 PLAN 线程、通过 `gateId + artifactRevision` 校验的 `enter_planning` 动作才能进入 `generating_technical_plan`。用户确认 TechnicalPlan 后，有模板状态文件就进入 Graph 的模板更新节点，没有就由原确认回调启动首次 Bootstrap。模板停止或失败后沿原节点显式继续，不重放上游确认。失败、应用重启、再次打开和进入工作台都不会自动重新启动模板生成。
 
 ## 全应用生命周期与计划执行模式
 
-创建流程与工作台执行是互不覆盖的两套状态。应用从创建开始就出现在统一首页列表并可进入工作台；顶层 `initialization.stage/status` 在创建流程完成后固定保持
-`ready_for_workbench/completed`，用于模板、开发和预览就绪校验，不作为首页显示或工作台入口门禁；
+创建流程与工作台开发执行分别记录。应用从创建开始就出现在统一首页列表并可进入工作台；开发前阶段取 Workflow 事实，lifecycle 不保存初始化进度，也不据此限制模板、开发或预览功能；
 页面设计、代码生成、等待确认、失败、停止和验收记录在 `activeExecutions`，
 不得反向把初始化改回待确认或运行中。不符合当前结构的阶段和字段不做迁移或兼容，
 读取时直接拒绝。
@@ -73,7 +88,7 @@ UI 设计确认或明确跳过只会进入 `awaiting_planning_stage_entry`，不
 
 主 Workflow、创建规划与自由对话的异常或终止性业务失败，先按精确 Run 封锁后续 Agent/工具调用并终止受控命令及启动验收进程，再等待真实后台线程（含写盘和回滚）退出。清理不因 AG-UI 连接取消而中止；在途线程尚未退出时继续保留运行占用。退出后停止心跳、注销活动任务、释放工作区运行租约与规划线程锁。Workbench 的 `FAILED` execution、原始诊断、完整 `resourceKeys` 和 LangGraph checkpoint 保留用于显式重试，仅清除该 Run 当前拥有的 `resourceLocks`，不影响其他运行。Native Recovery 重试从失败记录的完整资源键重新申请恢复集合；若被后来的任务占用则拒绝覆盖，仍保留原失败与 checkpoint。重新生成的正式产物继续经过原确认门，不自动重试或确认。
 
-用户点击结束统一终止本轮任务。规划阶段通过 `end_planning_execution` 等待真实退出后标记执行 cancelled/ended，释放修订和占用并保留文件；开发阶段沿现有结束计划动作处理。结束后不保存结束记录、不提供继续生成、继续任务、首次创建重新生成或补充意见续接。首次创建未完成时保留原业务阶段与 cancelled 状态，不绕过确认门。后台尚未退出时保留占用并允许重试结束；网络中断与真实失败仍使用独立的故障恢复规则。
+用户点击停止或结束均终止真实后台工作。开发前通过 `end_planning_execution` 等待退出后释放占用并保留文件；随后 Runtime 重新读取 checkpoint 或文档，显示原确认卡或“继续生成”。继续不依赖 ended 记录，也不绕过正式确认门。开发阶段沿现有结束计划动作处理。后台尚未退出时保留占用并允许重试结束；网络错误不被当作停止成功。
 
 普通启动不执行业务资源集合互斥，不放宽文件、命令、敏感操作或 Agent 工具权限。失败重试的资源重获单独检查后来 owner，防止旧恢复覆盖新任务；它不改变普通启动规则。`resourceLocks` 只保存稳定资源键和紧凑 owner 元数据，恢复全面业务互斥前应重新引入显式策略开关和冲突 UX。
 
@@ -96,12 +111,6 @@ Build 完成后，工作台 execution 会以 `pendingInteraction.type=test_phase
 ```json
 {
   "revision": 27,
-  "initialization": {
-    "stage": "ready_for_workbench",
-    "status": "completed",
-    "threadId": "planning-thread-current-stage",
-    "iterationId": "iteration-stable-id"
-  },
   "activeExecutions": {
     "run-orders-7": {
       "scope": "page",
@@ -179,15 +188,15 @@ Build 完成后，工作台 execution 会以 `pendingInteraction.type=test_phase
 
 RepairPlanner 若请求扩大业务资源范围，必须在确认载荷中给出 `requestedResources`，不能从文件路径猜测页面或 API。拒绝时不新增登记；批准时把新增资源与旧 run 当前记录一起写入，新资源与已有运行重叠也不阻断恢复。
 
-参考架构映射：OpenCode 把 session 的 busy/idle 状态独立投影，不覆盖项目是否可打开的稳定事实；learn-coding-agent 的关键消息持久化与独立进度边界用于分离初始化门禁和执行恢复；Deep Agents 的 HITL 门禁只暂停对应执行。DevAgent Studio 因此把初始化完成事实固定在顶层 `initialization`，把产品级授权、RepairPlanner 确认和交付验收限定在 execution 投影中，以支持桌面端重启恢复；它不会把完整事件流、DAG 或工具结果复制进该文件，继续满足 128k 上下文预算。
+参考架构映射：OpenCode 把 session 的 busy/idle 状态独立投影，不覆盖项目是否可打开的稳定事实；learn-coding-agent 的关键消息持久化与独立进度边界用于分离初始化门禁和执行恢复；Deep Agents 的 HITL 门禁只暂停对应执行。DevAgent Studio 因此把开发前运行事实保存在各自 Thread checkpoint，把产品级授权、RepairPlanner 确认和交付验收限定在 execution 投影中，以支持桌面端重启恢复；它不会把完整事件流、DAG 或工具结果复制进该文件，继续满足 128k 上下文预算。
 
-同一初始化阶段允许更新运行状态或活动 run 引用；跨阶段只允许图中边。初始化确认和澄清由对应 thread 的 Graph checkpoint 与历史 Workflow 快照恢复，不在状态文件根节点重复保存 pending interaction。工作台 execution 的待处理交互仍使用 `id + basedOnRevision` 校验，过期提交显式冲突。
+初始化澄清与确认由对应 Thread 的原生 Graph interrupt 恢复，不在元数据重复保存。工作台开发 execution 的待处理交互继续沿既有 `id + basedOnRevision` 合同。
 
-新应用创建时必须通过 AG-UI `applicationLifecycle.action = create` 显式创建状态文件。客户端重启后只使用 `get` 读取当前状态；缺失状态不会触发历史数据推断。TechnicalPlan 经开发确认后进入“生成应用模板文件”阶段，前端在下载前通过 `begin_template_generation` 显式打开该阶段，完成真实文件写入后通过 `complete_template_generation` 提交结果；失败会保留可重试的模板失败态，后端复核 RequirementSpec、ProductPlan、TechnicalPlan 已确认，且 UiDesign 已确认或明确跳过后，才允许进入工作台。
+新应用通过现有 AG-UI 创建事务登记身份。TechnicalPlan 明确确认后，首次 Bootstrap 或模板更新沿现有交互执行；`template_bootstrap` 与 Graph 节点结果保存到对应 Thread，元数据不再接收初始化 stage/status/threadId。模板未完成时不自动重新生成，由用户使用原继续或失败重试入口。
 
 
 ### 正式规划修订的结束控制
 
-设计/计划中的正式修订使用既有 `/application-lifecycle/run` AG-UI 动作 `end_planning_execution`，由请求 threadId 定位本轮规划，不另启业务 Graph。控制层等待本轮 Run、真实 worker 和命令退出，再取消其执行索引、释放精确 Run 占用与本轮正式修订，恢复 `ready_for_workbench/completed`。已经生成的文件保留，后续修改仍需重新生成并显式确认。等待退出超时保留修订及“重试结束任务”入口；不得把 End 失败转为 checkpoint 重试。工作台已经接管的开发执行仍沿原工作台 End 处理。
+设计/计划中的正式修订使用既有 `/application-lifecycle/run` AG-UI 动作 `end_planning_execution`，由请求 threadId 定位本轮规划，不另启业务 Graph。控制层等待本轮 Run、真实 worker 和命令退出，再将该 Thread 执行索引记录为停止并释放精确 Run 的运行租约，不改 lifecycle；读取 checkpoint 后显示原确认卡或“继续生成”。已经生成的文件保留，后续修改仍需重新生成并显式确认。等待退出超时保留修订及“重试结束任务”入口；不得把 End 失败转为 checkpoint 重试。工作台已经接管的开发执行仍沿原工作台 End 处理。
 
 生成中 End 会使原返回设计请求断开。前端仅在后端确认 End 成功后，将这次断开作为正常结束收口；来源开发会话保留已交接记录，不显示取消引起的网络错误，也不撤销设计会话。真正的交接失败仍沿原错误处理。

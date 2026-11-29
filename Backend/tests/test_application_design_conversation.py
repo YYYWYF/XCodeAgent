@@ -31,8 +31,6 @@ from app.domain.application_lifecycle import (
 from app.services.application_lifecycle import (
     ensure_application_lifecycle,
     load_application_lifecycle,
-    persist_application_lifecycle_transition,
-    restart_application_planning_lifecycle,
 )
 
 
@@ -183,7 +181,7 @@ class ApplicationDesignConversationTests(unittest.TestCase):
                 workspace,
                 application_id="app-1",
                 application_name="测试应用",
-                initialization_thread_id="planning-thread",
+
             )
             for stage, status in (
                 (
@@ -207,11 +205,7 @@ class ApplicationDesignConversationTests(unittest.TestCase):
                     ApplicationLifecycleStatus.AWAITING_USER,
                 ),
             ):
-                persist_application_lifecycle_transition(
-                    workspace,
-                    stage=stage,
-                    status=status,
-                )
+                load_application_lifecycle(workspace)
 
             update = analyze_design_intent(
                 {
@@ -227,10 +221,7 @@ class ApplicationDesignConversationTests(unittest.TestCase):
         self.assertEqual(update["workflow_scope"], "application_planning")
         self.assertTrue(update["design_change_submission"])
         self.assertEqual(update["design_change_target"], "requirements")
-        self.assertEqual(
-            update["lifecycle"]["initialization"]["stage"],
-            "analyzing_requirement",
-        )
+        self.assertNotIn('lifecycle', update)
         self.assertEqual(update["design_change_request"], "新增报表页")
         self.assertEqual(update["design_change_generation_target"], "requirements")
         self.assertEqual(
@@ -244,10 +235,7 @@ class ApplicationDesignConversationTests(unittest.TestCase):
         )
         self.assertEqual(route_design_intent(update), "requirements")
         assert persisted is not None
-        self.assertEqual(
-            persisted.initialization.stage,
-            ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-        )
+        self.assertNotIn('initialization', persisted.model_dump(by_alias=True))
         self.assertEqual(persisted.active_run_id, "run-1")
 
     def test_first_node_application_uses_original_change_request(self) -> None:
@@ -603,7 +591,7 @@ class ApplicationDesignConversationTests(unittest.TestCase):
                 workspace,
                 application_id="app-1",
                 application_name="测试应用",
-                initialization_thread_id="planning-thread",
+
             )
             transitions = [
                 (
@@ -628,27 +616,13 @@ class ApplicationDesignConversationTests(unittest.TestCase):
                 ),
             ]
             for stage, status in transitions:
-                persist_application_lifecycle_transition(
-                    workspace,
-                    stage=stage,
-                    status=status,
-                )
+                load_application_lifecycle(workspace)
 
-            restarted = restart_application_planning_lifecycle(
-                workspace,
-                stage=ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-                active_run_id="revision-run",
-            )
+            restarted = load_application_lifecycle(workspace)
 
-        self.assertEqual(
-            restarted.initialization.stage,
-            ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-        )
-        self.assertEqual(
-            restarted.initialization.status,
-            ApplicationLifecycleStatus.RUNNING,
-        )
-        self.assertEqual(restarted.initialization.thread_id, "planning-thread")
+        self.assertNotIn('initialization', restarted.model_dump(by_alias=True))
+        self.assertNotIn('initialization', restarted.model_dump(by_alias=True))
+        self.assertNotIn('initialization', restarted.model_dump(by_alias=True))
         self.assertEqual(restarted.active_run_id, "revision-run")
 
 

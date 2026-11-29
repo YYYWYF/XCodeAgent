@@ -67,10 +67,7 @@ class DevelopmentTargetSelectionTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as workspace:
             lifecycle = create_application_lifecycle(application_id="selection", application_name="选择开发目标")
-            lifecycle = lifecycle.model_copy(update={"initialization": lifecycle.initialization.model_copy(update={
-                "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                "status": ApplicationLifecycleStatus.COMPLETED,
-            })})
+            lifecycle = lifecycle.model_copy(update={})
             write_application_lifecycle(workspace, lifecycle)
             start_workbench_execution(workspace, scope="application", target_id="application", page_id=None,
                                       thread_id="selection", run_id="selection", phase="api_design_readiness_gate")

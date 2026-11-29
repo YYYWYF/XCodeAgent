@@ -226,7 +226,7 @@ class ApplicationCreationTests(unittest.TestCase):
             )
             self.assertEqual(client.return_value.register.call_count, 1)
             self.assertEqual(state.application.id, "application-test")
-            self.assertEqual(state.initialization.thread_id, "thread-test")
+            self.assertNotIn("initialization", state.model_dump(by_alias=True))
             self.assertEqual(saved["managedDatabase"]["datasourceKey"], "12ab34cd56ef")
 
     def test_disabling_database_bypasses_retained_registration(self):
@@ -264,7 +264,7 @@ class ApplicationCreationTests(unittest.TestCase):
                         configuration=self.configuration, thread_id="without-database-thread",
                     )
                     self.assertEqual(state.application.id, "without-database")
-                    self.assertEqual(state.initialization.thread_id, "without-database-thread")
+                    self.assertNotIn("initialization", state.model_dump(by_alias=True))
                     self.assertEqual(saved, self.configuration)
                     self.assertNotIn("managedDatabase", saved)
                     self.assertEqual(client.return_value.register.call_count, 1)

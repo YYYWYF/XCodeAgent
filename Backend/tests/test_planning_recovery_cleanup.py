@@ -41,10 +41,7 @@ def _ready_lifecycle() -> object:
 
     state = create_application_lifecycle(application_id="app-cleanup", application_name="Cleanup")
     return state.model_copy(update={
-        "initialization": state.initialization.model_copy(update={
-            "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-            "status": ApplicationLifecycleStatus.COMPLETED,
-        })
+
     })
 
 

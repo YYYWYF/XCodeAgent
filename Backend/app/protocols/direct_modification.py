@@ -42,7 +42,6 @@ from app.protocols.workflow.stream_events import (
     integration_test_checks,
 )
 from app.services.application_lifecycle import (
-    ApplicationPlanningInProgressError,
     application_lifecycle_payload,
     load_application_lifecycle,
 )
@@ -948,12 +947,7 @@ def build_conversation_ag_ui_stream(
             "summary": {
                 "status": "failed",
                 "phase": "conversation",
-                "message": (
-                    str(exc) if isinstance(exc, ApplicationPlanningInProgressError)
-                    else f"自由对话执行失败（{type(exc).__name__}）：{sanitize_failure_diagnostic(exc) or '后台未提供具体原因。'}"
-                ),
-                **({"errorCode": exc.code, "lifecycle": application_lifecycle_payload(exc.lifecycle)}
-                   if isinstance(exc, ApplicationPlanningInProgressError) else {}),
+                "message": f"自由对话执行失败（{type(exc).__name__}）：{sanitize_failure_diagnostic(exc) or '后台未提供具体原因。'}",
             },
             "events": failure_progress.get("events", []),
             "state": {"status": "failed", "phase": "conversation"},

@@ -18,19 +18,13 @@ from app.services.workflow_quality_results import (
     CODE_MUTATION_PHASES,
     pending_quality_results,
 )
-from app.services.workspace_bootstrap.materializer import (
-    clear_bootstrap_managed_artifacts,
-)
 
 from app.domain.development_artifacts import DevelopmentArtifacts
 from app.domain.application_lifecycle import (
     ApplicationIdentity,
-    ApplicationInitialization,
     ArtifactReference,
     ApplicationLifecycleError,
-    ApplicationLifecycleStage,
     ApplicationLifecycle,
-    ApplicationLifecycleStatus,
     ExecutionResourceClaim,
     ExecutionResourceLock,
     ExecutionResourceLocks,
@@ -64,104 +58,12 @@ class ApplicationLifecycleConflictError(ApplicationLifecyclePersistenceError):
     """表示 revision、交互 ID 或状态转换发生冲突。"""
 
 
-class ApplicationPlanningInProgressError(ApplicationLifecycleConflictError):
-    """携带阻止开发入场的当前规划阶段，供 AG-UI 返回明确提示和权威状态。"""
-
-    def __init__(self, lifecycle: ApplicationLifecycle):
-        """按实际创建阶段区分需求与计划，不以用户当前浏览的界面判断。"""
-        self.lifecycle = lifecycle
-        planning = lifecycle.initialization.stage in {
-            ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-            ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-            ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-        }
-        self.code = "APPLICATION_PLAN_IN_PROGRESS" if planning else "APPLICATION_REQUIREMENT_IN_PROGRESS"
-        label, task = ("计划", "计划") if planning else ("需求", "需求任务")
-        state = "尚未完成" if lifecycle.initialization.status in {
-            ApplicationLifecycleStatus.CANCELLED, ApplicationLifecycleStatus.FAILED,
-        } else "正在运行"
-        super().__init__(f"{label}阶段{state}，请先完成或结束当前{task}")
-
-
 class ApplicationLifecycleMissingError(ApplicationLifecyclePersistenceError):
     """表示工作区尚未建立生命周期状态（文件不存在）。
 
     单独成类是为了让客户端能区分"缺状态可补建"与"状态损坏/归属冲突"，
     从而只在前者上做幂等补建，不掩盖真实故障。
     """
-
-
-ALLOWED_STAGE_TRANSITIONS: dict[
-    ApplicationLifecycleStage, set[ApplicationLifecycleStage]
-] = {
-    ApplicationLifecycleStage.COLLECTING_REQUIREMENT: {
-        ApplicationLifecycleStage.ANALYZING_REQUIREMENT
-    },
-    ApplicationLifecycleStage.ANALYZING_REQUIREMENT: {
-        ApplicationLifecycleStage.AWAITING_REQUIREMENT_CLARIFICATION,
-        ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-    },
-    ApplicationLifecycleStage.AWAITING_REQUIREMENT_CLARIFICATION: {
-        ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-    },
-    ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT: {
-        ApplicationLifecycleStage.AWAITING_REQUIREMENT_CLARIFICATION,
-        ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION,
-        ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-    },
-    ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION: {
-        ApplicationLifecycleStage.AWAITING_REQUIREMENT_CLARIFICATION,
-        ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-        ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-        ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-    },
-    ApplicationLifecycleStage.GENERATING_UI_DESIGNS: {
-        ApplicationLifecycleStage.AWAITING_UI_DESIGN_CONFIRMATION,
-        ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-    },
-    ApplicationLifecycleStage.AWAITING_UI_DESIGN_CONFIRMATION: {
-        ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-        ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-    },
-    ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY: {
-        ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-    },
-    ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN: {
-        ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-    },
-    ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION: {
-        ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-        ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-    },
-    ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES: {
-        ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-        ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-    },
-    ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED: {
-        ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-    },
-}
-
-APPLICATION_PLANNING_REVISION_STAGES = {
-    ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-    ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-    ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-    ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-}
-
-APPLICATION_PLANNING_ACTIVE_STAGES = {
-    ApplicationLifecycleStage.COLLECTING_REQUIREMENT,
-    ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-    ApplicationLifecycleStage.AWAITING_REQUIREMENT_CLARIFICATION,
-    ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-    ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION,
-    ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-    ApplicationLifecycleStage.AWAITING_UI_DESIGN_CONFIRMATION,
-    ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-    ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-    ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-}
 
 
 def application_lifecycle_path(workspace: str | Path) -> Path:
@@ -219,11 +121,10 @@ def create_application_lifecycle(
     *,
     application_id: str,
     application_name: str,
-    initialization_thread_id: str | None = None,
     active_run_id: str | None = None,
     inherited_artifacts: DevelopmentArtifacts | None = None,
 ) -> ApplicationLifecycle:
-    """创建处于收集需求阶段的首个生命周期快照。
+    """创建仅含应用身份与开发资源元数据的首个生命周期快照。
 
     `inherited_artifacts` 供发起新迭代时继承上一版本**已完成**的产物进度使用：
     新迭代保留已有工程代码，上一版本已开发的产物仍然存在，不应重新变回"未开发"，
@@ -235,27 +136,27 @@ def create_application_lifecycle(
         updatedAt=utc_now(),
         revision=1,
         developmentArtifacts=inherited_artifacts or DevelopmentArtifacts(),
-        initialization=ApplicationInitialization(
-            stage=ApplicationLifecycleStage.COLLECTING_REQUIREMENT,
-            status=ApplicationLifecycleStatus.PENDING,
-            threadId=initialization_thread_id,
-            iterationId=initialization_thread_id,
-        ),
         activeRunId=active_run_id,
     )
 
 
 def read_application_lifecycle_snapshot(workspace: str | Path) -> ApplicationLifecycle | None:
     """供只读面板获取正式快照，不触发生命周期修订或清理。"""
-    return _read_application_lifecycle(application_lifecycle_path(workspace))
+    return load_application_lifecycle(workspace)
 
 
 def load_application_lifecycle(workspace: str | Path) -> ApplicationLifecycle | None:
-    """只读取并校验当前生命周期，不扫描工作区或计算文件指纹。"""
+    """读取当前生命周期并实时投影目录诊断，不写盘、扫描代码或计算文件指纹。"""
 
     path = application_lifecycle_path(workspace)
     with _application_lifecycle_lock(path):
-        return _read_application_lifecycle(path)
+        state = _read_application_lifecycle(path)
+        if state is not None:
+            from app.services.development_artifacts import development_catalog_error
+
+            # 只用当前电脑实际读到的文档判断；磁盘中的错误文本不是展示或阻断依据。
+            state.development_artifacts.catalog_error = development_catalog_error(workspace)
+        return state
 
 
 def _read_application_lifecycle(path: Path) -> ApplicationLifecycle | None:
@@ -272,9 +173,9 @@ def _read_application_lifecycle(path: Path) -> ApplicationLifecycle | None:
     if not isinstance(raw, dict):
         raise ApplicationLifecycleCorruptedError("生命周期状态文件根节点必须是对象。")
     try:
-        # 磁盘快照不套用动作请求的额外字段禁令；递归保留扩展数据，避免读后写回丢失字段。
-        # 可选字段沿用模型默认值；身份、执行归属等必要数据仍按其实际类型读取。
-        return ApplicationLifecycle.model_validate(raw, extra="allow")
+        # 共享快照只读取当前模型字段，不能把已删除的规划会话数据作为额外字段带回写盘。
+        # 业务扩展使用明确的 extensions；嵌套正式产物仍按各自模型读取。
+        return ApplicationLifecycle.model_validate(raw)
     except ValidationError as exc:
         raise ApplicationLifecycleCorruptedError(
             "生命周期状态文件中的必要字段缺失或字段内容无效。"
@@ -295,6 +196,19 @@ def write_application_lifecycle(
         from app.services.development_artifacts import reconcile_development_artifacts
 
         state = reconcile_development_artifacts(workspace, state)
+        return _write_reconciled_application_lifecycle(workspace, state, expected_revision=expected_revision)
+
+
+def _write_reconciled_application_lifecycle(
+    workspace: str | Path,
+    state: ApplicationLifecycle,
+    *,
+    expected_revision: int | None = None,
+) -> ApplicationLifecycle:
+    """保存已校准的状态，沿用原子写与 CAS，不再次读取开发目录。"""
+
+    path = application_lifecycle_path(workspace)
+    with _application_lifecycle_lock(path):
         # 只记录现有规划归属，不增加准入校验；清空 activeRunId 后仍保留失败修订的归属。
         if state.active_formal_revision is not None and state.active_run_id:
             state = state.model_copy(
@@ -357,7 +271,6 @@ def ensure_application_lifecycle(
     *,
     application_id: str,
     application_name: str,
-    initialization_thread_id: str | None = None,
     active_run_id: str | None = None,
     inherited_artifacts: DevelopmentArtifacts | None = None,
 ) -> ApplicationLifecycle:
@@ -369,96 +282,10 @@ def ensure_application_lifecycle(
     created = create_application_lifecycle(
         application_id=application_id,
         application_name=application_name,
-        initialization_thread_id=initialization_thread_id,
         active_run_id=active_run_id,
         inherited_artifacts=inherited_artifacts,
     )
     return write_application_lifecycle(workspace, created, expected_revision=0)
-
-
-def persist_application_lifecycle_transition(
-    workspace: str | Path,
-    *,
-    stage: ApplicationLifecycleStage,
-    status: ApplicationLifecycleStatus,
-    active_run_id: str | None = None,
-    error: ApplicationLifecycleError | None = None,
-) -> ApplicationLifecycle:
-    """从文件权威状态执行幂等转换并以 revision CAS 落盘。"""
-
-    current = load_application_lifecycle(workspace)
-    if current is None:
-        raise ApplicationLifecycleConflictError("生命周期状态尚未初始化。")
-    if _transition_already_applied(
-        current,
-        stage=stage,
-        status=status,
-        active_run_id=active_run_id,
-        error=error,
-    ):
-        return current
-    updated = transition_application_lifecycle(
-        current,
-        stage=stage,
-        status=status,
-        active_run_id=active_run_id,
-        error=error,
-    )
-    return write_application_lifecycle(
-        workspace,
-        updated,
-        expected_revision=current.revision,
-    )
-
-
-def restart_application_planning_lifecycle(
-    workspace: str | Path,
-    *,
-    stage: ApplicationLifecycleStage,
-    active_run_id: str | None = None,
-) -> ApplicationLifecycle:
-    """为设计产物修订把创建生命周期回退到指定规划入口阶段。"""
-
-    if stage not in APPLICATION_PLANNING_REVISION_STAGES:
-        raise ApplicationLifecycleConflictError(
-            f"设计修订不能回退到阶段：{stage.value}"
-        )
-    current = load_application_lifecycle(workspace)
-    if current is None:
-        raise ApplicationLifecycleConflictError("生命周期状态尚未初始化。")
-    if current.initialization.stage not in {
-        *APPLICATION_PLANNING_ACTIVE_STAGES,
-        # 已确认技术规划后的模板失败不结束产品修订能力，仍可回退原设计产物。
-        ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-        ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-    }:
-        raise ApplicationLifecycleConflictError(
-            "只有原创建规划或已进入工作台的应用可以修订设计产物，当前阶段为 "
-            f"{current.initialization.stage.value}。"
-        )
-    if not str(current.initialization.thread_id or "").strip():
-        raise ApplicationLifecycleConflictError(
-            "设计修订缺少原 application planning thread。"
-        )
-    updated = current.model_copy(
-        update={
-            "updated_at": utc_now(),
-            "revision": current.revision + 1,
-            "initialization": ApplicationInitialization(
-                stage=stage,
-                status=ApplicationLifecycleStatus.RUNNING,
-                threadId=current.initialization.thread_id,
-                iterationId=current.initialization.iteration_id,
-            ),
-            "active_run_id": active_run_id or current.active_run_id,
-            "error": None,
-        }
-    )
-    return write_application_lifecycle(
-        workspace,
-        updated,
-        expected_revision=current.revision,
-    )
 
 
 def start_workbench_execution(
@@ -473,7 +300,6 @@ def start_workbench_execution(
     owner_session_id: str | None = None,
     replaces_run_id: str | None = None,
     resource_claims: list[ExecutionResourceClaim] | None = None,
-    revision_continuation_consume: dict[str, str] | None = None,
     initial_development_entry: bool = False,
     api_contract_id: str | None = None,
     requires_test_entry: bool = False,
@@ -506,24 +332,6 @@ def start_workbench_execution(
             raise ApplicationLifecycleConflictError(
                 "进入计划执行模式前必须先创建生命周期状态。"
             )
-        if revision_continuation_consume is not None:
-            from app.services.revision_continuation_handoff import (
-                consumed_continuation_state,
-            )
-
-            # 仅修改内存；后面的既有入场检查全部通过后，与 execution/资源锁一次落盘。
-            current = consumed_continuation_state(
-                current,
-                **revision_continuation_consume,
-                technical_plan_path=Path(workspace)
-                / WORKSPACE_ARTIFACT_DIR
-                / "plans/technical-plan.json",
-            )
-        if (
-            current.initialization.stage
-            != ApplicationLifecycleStage.READY_FOR_WORKBENCH
-        ):
-            raise ApplicationPlanningInProgressError(current)
         if replaces_run_id and replaces_run_id not in current.active_executions:
             raise ApplicationLifecycleConflictError("要继续的工作台执行已不存在，请重新发起任务。")
         _assert_application_mutation_admission(
@@ -754,99 +562,6 @@ def handoff_workbench_execution_for_recovery(
                         new_run_id=new_run_id,
                     )
                 ),
-            }
-        )
-        return write_application_lifecycle(
-            workspace,
-            updated,
-            expected_revision=current.revision,
-        )
-
-
-def handoff_application_planning_run_for_recovery(
-    workspace: str | Path,
-    *,
-    source_run_id: str,
-    new_run_id: str,
-    thread_id: str,
-    expected_lifecycle_revision: int | None,
-) -> ApplicationLifecycle | None:
-    """只替换 Application Planning 的 activeRunId，保留阶段和正式产物状态。"""
-
-    path = application_lifecycle_path(workspace)
-    with _application_lifecycle_lock(path):
-        current = load_application_lifecycle(workspace)
-        if current is None:
-            return None
-        if (
-            expected_lifecycle_revision is not None
-            and current.revision != expected_lifecycle_revision
-        ):
-            raise ApplicationLifecycleConflictError(
-                "RECOVERY_STATE_DRIFT: ApplicationLifecycle revision 已变化。"
-            )
-        if current.initialization.thread_id != thread_id:
-            raise ApplicationLifecycleConflictError(
-                "RECOVERY_STATE_DRIFT: application planning threadId 不匹配。"
-            )
-        if current.active_run_id == new_run_id:
-            return current
-        if current.active_run_id != source_run_id:
-            raise ApplicationLifecycleConflictError(
-                "RECOVERY_STATE_DRIFT: activeRunId 已不再属于 source execution。"
-            )
-        updated = current.model_copy(
-            update={
-                "updated_at": utc_now(),
-                "revision": current.revision + 1,
-                "active_run_id": new_run_id,
-            }
-        )
-        return write_application_lifecycle(
-            workspace,
-            updated,
-            expected_revision=current.revision,
-        )
-
-
-def claim_application_planning_run_for_recovery(
-    workspace: str | Path,
-    *,
-    new_run_id: str,
-    thread_id: str,
-    expected_lifecycle_revision: int | None,
-) -> ApplicationLifecycle:
-    """以 lifecycle revision CAS 让 pre-ownership child 取得运行时 ownership。"""
-
-    path = application_lifecycle_path(workspace)
-    with _application_lifecycle_lock(path):
-        current = load_application_lifecycle(workspace)
-        if current is None:
-            raise ApplicationLifecycleConflictError(
-                "RECOVERY_STATE_DRIFT: Application Planning lifecycle 不存在。"
-            )
-        if (
-            expected_lifecycle_revision is not None
-            and current.revision != expected_lifecycle_revision
-        ):
-            raise ApplicationLifecycleConflictError(
-                "RECOVERY_STATE_DRIFT: ApplicationLifecycle revision 已变化。"
-            )
-        if current.initialization.thread_id != thread_id:
-            raise ApplicationLifecycleConflictError(
-                "RECOVERY_STATE_DRIFT: application planning threadId 不匹配。"
-            )
-        if current.active_run_id == new_run_id:
-            return current
-        if not str(new_run_id or "").strip():
-            raise ApplicationLifecycleConflictError(
-                "RECOVERY_STATE_DRIFT: child activeRunId 不能为空。"
-            )
-        updated = current.model_copy(
-            update={
-                "updated_at": utc_now(),
-                "revision": current.revision + 1,
-                "active_run_id": new_run_id,
             }
         )
         return write_application_lifecycle(
@@ -1355,7 +1070,7 @@ def _persist_workbench_execution_snapshot(
     execution: WorkbenchExecution,
     resource_locks: ExecutionResourceLocks,
 ) -> ApplicationLifecycle:
-    """原子提交工作台执行快照，同时保持创建生命周期已经完成。"""
+    """原子提交工作台执行快照，不记录开发前规划会话。"""
 
     executions = dict(current.active_executions)
     executions[execution.run_id] = execution
@@ -1364,12 +1079,6 @@ def _persist_workbench_execution_snapshot(
         update={
             "updated_at": utc_now(),
             "revision": next_revision,
-            "initialization": ApplicationInitialization(
-                stage=ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                status=ApplicationLifecycleStatus.COMPLETED,
-                threadId=current.initialization.thread_id,
-                iterationId=current.initialization.iteration_id,
-            ),
             "active_run_id": execution.run_id,
             "active_executions": executions,
             "resource_locks": resource_locks,
@@ -1402,12 +1111,6 @@ def _persist_workbench_execution_removal(
         update={
             "updated_at": utc_now(),
             "revision": next_revision,
-            "initialization": ApplicationInitialization(
-                stage=ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                status=ApplicationLifecycleStatus.COMPLETED,
-                threadId=current.initialization.thread_id,
-                iterationId=current.initialization.iteration_id,
-            ),
             "active_run_id": latest.run_id if latest else None,
             "active_executions": executions,
             "resource_locks": resource_locks,
@@ -1630,158 +1333,24 @@ def _transfer_resource_locks(
     )
 
 
-def application_lifecycle_payload(state: ApplicationLifecycle) -> dict[str, Any]:
-    """生成可安全放入 Graph State 和 AG-UI 快照的生命周期对象。"""
+def application_lifecycle_snapshot_payload(state: ApplicationLifecycle) -> dict[str, Any]:
+    """为读取响应附加本次目录诊断；该字段不属于 lifecycle 文件的序列化内容。"""
 
     payload = state.model_dump(mode="json", by_alias=True)
+    payload["developmentArtifacts"]["catalogError"] = state.development_artifacts.catalog_error
+    return payload
+
+
+def application_lifecycle_payload(state: ApplicationLifecycle) -> dict[str, Any]:
+    """生成带实时目录诊断与原有测试入口状态的 AG-UI 生命周期对象。"""
+
+    payload = application_lifecycle_snapshot_payload(state)
     from app.services.development_artifacts import test_entry_gate
 
     payload["testEntryGate"] = test_entry_gate(state).model_dump(
         mode="json", by_alias=True
     )
     return payload
-
-
-def transition_application_lifecycle(
-    state: ApplicationLifecycle,
-    *,
-    stage: ApplicationLifecycleStage,
-    status: ApplicationLifecycleStatus,
-    active_run_id: str | None = None,
-    error: ApplicationLifecycleError | None = None,
-) -> ApplicationLifecycle:
-    """校验状态机边并生成 revision 递增的新快照。"""
-
-    if (
-        stage != state.initialization.stage
-        and stage not in ALLOWED_STAGE_TRANSITIONS[state.initialization.stage]
-    ):
-        raise ApplicationLifecycleConflictError(
-            f"非法应用初始化转换：{state.initialization.stage.value} -> {stage.value}"
-        )
-    next_revision = state.revision + 1
-    return state.model_copy(
-        update={
-            "updated_at": utc_now(),
-            "revision": next_revision,
-            "initialization": ApplicationInitialization(
-                stage=stage,
-                status=status,
-                threadId=state.initialization.thread_id,
-                iterationId=state.initialization.iteration_id,
-            ),
-            "active_run_id": active_run_id or state.active_run_id,
-            "error": error,
-        }
-    )
-
-
-def complete_workspace_bootstrap(
-    workspace: str | Path,
-    *,
-    succeeded: bool,
-    readiness_verified: bool = False,
-    error_message: str | None = None,
-) -> ApplicationLifecycle:
-    """仅接受事务内已验证的 Bootstrap 成功提交，或记录不可恢复失败。"""
-
-    current = load_application_lifecycle(workspace)
-    if current is None:
-        raise ApplicationLifecycleConflictError("Bootstrap 前必须先创建生命周期状态。")
-    if (
-        current.initialization.stage
-        != ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES
-    ):
-        raise ApplicationLifecycleConflictError(
-            "当前生命周期不允许提交 Bootstrap 结果。"
-        )
-    if succeeded and not readiness_verified:
-        raise ApplicationLifecycleConflictError(
-            "Bootstrap 必须先在物化事务内通过 Readiness 校验。"
-        )
-    if succeeded:
-        return persist_application_lifecycle_transition(
-            workspace,
-            stage=ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-            status=ApplicationLifecycleStatus.COMPLETED,
-        )
-    return persist_application_lifecycle_transition(
-        workspace,
-        stage=ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-        status=ApplicationLifecycleStatus.FAILED,
-        error=ApplicationLifecycleError(
-            code="application_template_generation_failed",
-            message=(error_message or "Workspace Bootstrap 失败。")[:2048],
-            recoverable=False,
-            occurredAt=utc_now(),
-        ),
-    )
-
-
-def begin_application_template_generation(
-    workspace: str | Path,
-    *,
-    active_run_id: str | None = None,
-) -> ApplicationLifecycle:
-    """只允许 TechnicalPlan 确认后的模板阶段开始或从失败态重试。"""
-
-    current = load_application_lifecycle(workspace)
-    if current is None:
-        raise ApplicationLifecycleConflictError(
-            "生成应用模板文件前必须先创建生命周期状态。"
-        )
-    if (
-        current.initialization.stage
-        == ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES
-    ):
-        return current
-    if (
-        current.initialization.stage
-        == ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED
-    ):
-        return persist_application_lifecycle_transition(
-            workspace,
-            stage=ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-            status=ApplicationLifecycleStatus.RUNNING,
-            active_run_id=active_run_id,
-            error=None,
-        )
-    raise ApplicationLifecycleConflictError(
-        "只有用户确认 TechnicalPlan 后才能开始或重试模板初始化；当前阶段为 "
-        f"{current.initialization.stage.value}。"
-    )
-
-
-def retry_application_template_generation(
-    workspace: str | Path,
-    *,
-    active_run_id: str | None = None,
-) -> ApplicationLifecycle:
-    """仅允许失败的首次 Bootstrap 显式重试，清理上轮受管残留后重新开始。"""
-
-    current = load_application_lifecycle(workspace)
-    if current is None:
-        raise ApplicationLifecycleConflictError(
-            "重试应用模板前必须先创建生命周期状态。"
-        )
-    if (
-        current.initialization.stage
-        != ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED
-    ):
-        raise ApplicationLifecycleConflictError(
-            "只有失败的应用模板生成可以重试；当前阶段为 "
-            f"{current.initialization.stage.value}。"
-        )
-    # 失败态是唯一允许清理 frontend/backend/.git/TemplateState 的入口：这些路径仅属于
-    # 尚未成功交付的首次 Bootstrap，清理后才能避免下一轮被 preflight 误判为覆盖工程。
-    clear_bootstrap_managed_artifacts(workspace)
-    return persist_application_lifecycle_transition(
-        workspace,
-        stage=ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-        status=ApplicationLifecycleStatus.RUNNING,
-        active_run_id=active_run_id,
-        error=None,
-    )
 
 
 def _pending_interaction(
@@ -1830,27 +1399,6 @@ def _artifact_confirmation_status(
         value.get("confirmation_status") if isinstance(value, dict) else None
     )
     return confirmation_status if isinstance(confirmation_status, str) else "invalid"
-
-
-def _transition_already_applied(
-    state: ApplicationLifecycle,
-    *,
-    stage: ApplicationLifecycleStage,
-    status: ApplicationLifecycleStatus,
-    active_run_id: str | None,
-    error: ApplicationLifecycleError | None,
-) -> bool:
-    """识别节点重放产生的同义更新，避免无意义 revision 增长。"""
-
-    return (
-        state.initialization.stage == stage
-        and state.initialization.status == status
-        and (not active_run_id or state.active_run_id == active_run_id)
-        and (
-            (error is None and state.error is None)
-            or (error is not None and state.error == error)
-        )
-    )
 
 
 def _fsync_directory(directory: Path) -> None:

@@ -7,7 +7,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.application_lifecycle import ApplicationLifecycleStage
 from app.services.api_design import ApiDesignError, endpoint_api_fields, find_endpoint
 from app.services.api_design_schema import resolve_mapping_schema
 from app.services.api_schema_refs import normalize_local_schema_ref
@@ -22,7 +21,6 @@ class InternalDebugTarget(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     workspaceRoot: str = Field(min_length=1, max_length=4096)
-    iterationId: str = Field(min_length=1, max_length=512)
     apiContractId: str = Field(min_length=1, max_length=256)
     endpointId: str = Field(min_length=1, max_length=256)
 
@@ -46,9 +44,8 @@ def _target(data: InternalDebugTarget) -> tuple[Path, dict[str, Any], dict[str, 
     """只接受已完成且与当前正式契约一致的接口。"""
     root = Path(data.workspaceRoot).expanduser().resolve()
     lifecycle = read_application_lifecycle_snapshot(root)
-    if (lifecycle is None or lifecycle.initialization.stage != ApplicationLifecycleStage.READY_FOR_WORKBENCH
-            or lifecycle.initialization.iteration_id != data.iterationId):
-        raise ValueError("当前开发迭代已变化，请重新打开接口调试。")
+    if lifecycle is None:
+        raise ValueError("接口开发记录未找到，请重新选择接口。")
     progress = lifecycle.development_artifacts.endpoints.get(data.apiContractId, {}).get(data.endpointId)
     if progress is None or progress.initial_development_status != "completed" or progress.change_status != "unchanged":
         raise ValueError("接口尚未按当前契约完成开发，请完成后再调试。")

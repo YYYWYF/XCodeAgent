@@ -379,12 +379,11 @@ def _validated_managed_workspace(workspace_root: str, *, application_id: str) ->
 
 
 def _application_thread_ids(lifecycle: Any) -> set[str]:
-    """收集应用初始化和全部工作台 execution 使用过的线程标识。"""
+    """收集工作台执行线程；规划线程由本机 checkpoint 与执行登记清理。"""
 
     if lifecycle is None:
         return set()
-    thread_ids = {str(lifecycle.initialization.thread_id or "").strip()}
-    thread_ids.update(
+    thread_ids = set(
         str(execution.thread_id or "").strip()
         for execution in lifecycle.active_executions.values()
     )

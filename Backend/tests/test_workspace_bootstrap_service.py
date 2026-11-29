@@ -15,7 +15,6 @@ from app.domain.application_lifecycle import ApplicationLifecycleStage, Applicat
 from app.services.application_lifecycle import (
     create_application_lifecycle,
     load_application_lifecycle,
-    transition_application_lifecycle,
     write_application_lifecycle,
 )
 from app.services.workspace_bootstrap.coordinator import template_mutation_coordinator
@@ -73,18 +72,6 @@ def _prepare_generating_workspace(workspace: Path) -> None:
     ):
         path.write_text(json.dumps(payload), encoding="utf-8")
     state = create_application_lifecycle(application_id="app-1", application_name="任务中心")
-    for stage in (
-        ApplicationLifecycleStage.ANALYZING_REQUIREMENT,
-        ApplicationLifecycleStage.GENERATING_REQUIREMENT_DOCUMENT,
-        ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION,
-        ApplicationLifecycleStage.GENERATING_UI_DESIGNS,
-        ApplicationLifecycleStage.AWAITING_UI_DESIGN_CONFIRMATION,
-        ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-        ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-        ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-        ApplicationLifecycleStage.GENERATING_APPLICATION_TEMPLATE_FILES,
-    ):
-        state = transition_application_lifecycle(state, stage=stage, status=ApplicationLifecycleStatus.RUNNING)
     write_application_lifecycle(workspace, state)
 
 
@@ -119,6 +106,12 @@ def _write_package(path: Path, *, include_application: bool) -> None:
 class WorkspaceBootstrapServiceTests(unittest.TestCase):
     """验证服务把 Readiness 失败限定在物化事务并投影为不可恢复失败。"""
 
+    def setUp(self):
+        """本套仅覆盖下载物化与日志；真实 checkpoint 回归位于独立规划测试。"""
+        self.checkpoint = patch("app.services.workspace_bootstrap.service.save_template_task_state", new=AsyncMock())
+        self.checkpoint.start()
+        self.addCleanup(self.checkpoint.stop)
+
     def test_first_bootstrap_rechecks_remote_before_download(self) -> None:
         """首次初始化远端已占名或查询失败时，不下载或物化模板代码。"""
 
@@ -137,7 +130,7 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
                 patch("app.services.workspace_bootstrap.service.TemplateEngineClient.generate", new=AsyncMock()) as download,
             ):
                 with self.assertRaisesRegex(WorkspaceBootstrapError, "分支已被占用"):
-                    asyncio.run(WorkspaceBootstrapService(_settings())._run(workspace))
+                    asyncio.run(WorkspaceBootstrapService(_settings())._run(workspace, "template-thread"))
             download.assert_not_awaited()
             self.assertFalse((workspace / "frontend").exists())
             self.assertFalse((workspace / "backend").exists())
@@ -169,8 +162,8 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
                 patch.object(Path, "unlink", new=unlink),
                 patch.object(template_mutation_coordinator, "finish", wraps=template_mutation_coordinator.finish) as finish,
             ):
-                result = asyncio.run(WorkspaceBootstrapService(_settings())._run(workspace))
-            self.assertIn("lifecycle", result)
+                result = asyncio.run(WorkspaceBootstrapService(_settings())._run(workspace, "template-thread"))
+            self.assertEqual(result["templateReady"], True)
             finish.assert_called_once_with(workspace)
             self.assertTrue(package.exists())
 
@@ -200,7 +193,7 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
                     return_value={"status": "skipped"},
                 ),
             ):
-                result = asyncio.run(service._run(workspace))
+                result = asyncio.run(service._run(workspace, "template-thread"))
 
             generated = (workspace / "frontend/.env").read_text(
                 encoding="utf-8"
@@ -208,7 +201,7 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
             self.assertIn('PUBLIC_APP_NAME="任务中心"', generated)
             self.assertIn('PUBLIC_APP_ICON="AppstoreOutlined"', generated)
             self.assertIn('PUBLIC_THEME_PRIMARY_COLOR="#6b3cf0"', generated)
-            self.assertIn("lifecycle", result)
+            self.assertEqual(result["templateReady"], True)
             state = json.loads(
                 (workspace / ".devagentstudio/template-state.json").read_text(encoding="utf-8")
             )
@@ -226,8 +219,8 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
             ).stdout
             self.assertEqual(committed, generated)
 
-    def test_readiness_failure_rolls_back_roots_and_marks_lifecycle_failed(self) -> None:
-        """缺少后端入口时不得留下模板半成品，且 lifecycle 必须为 FAILED。"""
+    def test_readiness_failure_rolls_back_roots(self) -> None:
+        """缺少后端入口时不得留下模板半成品，错误由对应 Thread 的执行层保存。"""
 
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
@@ -246,14 +239,8 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
                 new=AsyncMock(return_value=download),
             ):
                 with self.assertRaisesRegex(WorkspaceBootstrapError, "Application"):
-                    asyncio.run(service._run(workspace))
+                    asyncio.run(service._run(workspace, "template-thread"))
 
-            lifecycle = load_application_lifecycle(workspace)
-            self.assertIsNotNone(lifecycle)
-            self.assertEqual(
-                lifecycle.initialization.stage,
-                ApplicationLifecycleStage.APPLICATION_TEMPLATE_GENERATION_FAILED,
-            )
             for relative in ("frontend", "backend", ".git", ".devagentstudio/template-state.json"):
                 self.assertFalse((workspace / relative).exists(), relative)
             self.assertTrue((workspace / ".devagentstudio/application.json").is_file())
@@ -286,7 +273,7 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
                 new=AsyncMock(return_value=download),
             ):
                 with self.assertRaisesRegex(WorkspaceBootstrapError, "损坏"):
-                    asyncio.run(service._run(workspace))
+                    asyncio.run(service._run(workspace, "template-thread"))
 
             logs = list((workspace / ".devagentstudio/runtime/template-download").glob("*.log"))
             self.assertEqual(1, len(logs))
@@ -297,19 +284,19 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
 
     def test_cancel_waits_for_archive_reader_before_cleanup(self) -> None:
         """校验或物化仍打开 ZIP 时，连续取消不能提前删文件或释放协调器。"""
-        for stage in ("validation", "materialization"):
-            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+        for stage, explicit_stop in (("validation", False), ("materialization", False), ("validation", True), ("materialization", True)):
+            with self.subTest(stage=stage, explicit_stop=explicit_stop), tempfile.TemporaryDirectory() as directory:
                 workspace = Path(directory)
                 _prepare_generating_workspace(workspace)
                 package = workspace / "engine.zip"
                 _write_package(package, include_application=True)
                 download = TemplatePackageDownload(package, "ignored", package.stat().st_size, "application/zip")
-                asyncio.run(self._assert_cancel_drains_reader(workspace, download, stage))
+                asyncio.run(self._assert_cancel_drains_reader(workspace, download, stage, explicit_stop=explicit_stop))
                 self.assertFalse(package.exists())
                 self.assertFalse(template_mutation_coordinator.has_active_mutation(workspace))
 
     async def _assert_cancel_drains_reader(
-        self, workspace: Path, download: TemplatePackageDownload, stage: str,
+        self, workspace: Path, download: TemplatePackageDownload, stage: str, *, explicit_stop: bool,
     ) -> None:
         """以同步读取线程构造可确定的取消时序。"""
         loop = asyncio.get_running_loop()
@@ -338,43 +325,28 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
             patch(stub, side_effect=read_archive),
         ):
             service = WorkspaceBootstrapService(_settings())
-            task = asyncio.create_task(service._run(workspace))
+            task = await service.trigger(workspace, thread_id="template-thread")
+            stopping = None
             try:
                 await asyncio.wait_for(started.wait(), timeout=5)
                 for _ in range(2):
-                    task.cancel()
+                    if explicit_stop:
+                        if stopping is None:
+                            stopping = asyncio.create_task(service.stop(workspace))
+                    else:
+                        task.cancel()
                     await asyncio.sleep(0)
                     self.assertFalse(task.done())
+                    if stopping is not None:
+                        self.assertFalse(stopping.done())
                     self.assertTrue(download.temporary_path.exists())
                     self.assertTrue(template_mutation_coordinator.has_active_mutation(workspace))
             finally:
                 finish.set()
-                if not task.done():
+                if stopping is not None:
+                    await asyncio.wait_for(stopping, timeout=5)
+                elif not task.done():
                     task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
         self.assertEqual(bytes_read, [b"PK"])
-
-    def test_non_generating_lifecycle_rejects_before_calling_engine(self) -> None:
-        """READY 等非生成阶段必须在网络调用前被 lifecycle gate 拒绝。"""
-
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory)
-            state = create_application_lifecycle(application_id="app-1", application_name="任务中心")
-            write_application_lifecycle(workspace, state)
-            service = WorkspaceBootstrapService(_settings())
-            generate = AsyncMock()
-            with patch(
-                "app.services.workspace_bootstrap.service.TemplateEngineClient.generate",
-                new=generate,
-            ):
-                for _ in range(2):
-                    with self.assertRaisesRegex(Exception, "只有用户确认 TechnicalPlan"):
-                        asyncio.run(service._run(workspace))
-
-            generate.assert_not_awaited()
-            logs = list((workspace / ".devagentstudio/runtime/template-download").glob("*.log"))
-            self.assertEqual(2, len(logs))
-            self.assertEqual(2, len({path.stem for path in logs}))
-            for path in logs:
-                self.assertIn('stage="lifecycle_precondition"', path.read_text(encoding="utf-8"))

@@ -101,14 +101,14 @@ class PregraphArtifactRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("product-plan.json", action.message)
             self.assertIn("产品计划检查未通过", action.message)
             lifecycle = load_application_lifecycle(root)
-            self.assertEqual(lifecycle.initialization.stage.value, "ready_for_workbench")
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
             self.assertIsNone(lifecycle.active_formal_revision)
             # 再次检查仍失败也只能停在原开发节点，不能趁重试创建规划归属。
             with self.assertRaises(StagePrerequisiteError):
                 await prepare_business_node_retry(source, graph)
             self.assertEqual(agent_calls, [])
             lifecycle = load_application_lifecycle(root)
-            self.assertEqual(lifecycle.initialization.stage.value, "ready_for_workbench")
+            self.assertNotIn('initialization', lifecycle.model_dump(by_alias=True))
             self.assertIsNone(lifecycle.active_formal_revision)
             self.assertIn("product-plan.json", source.failure.diagnostic_message)
             self.assertIn("Expecting", source.failure.diagnostic_message)

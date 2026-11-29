@@ -11,7 +11,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from app.domain.application_lifecycle import (
-    ApplicationInitialization,
     ApplicationLifecycleStage,
     ApplicationLifecycleStatus,
 )
@@ -50,14 +49,10 @@ def _revision_lifecycle(workspace: Path, *, thread_id: str) -> None:
     lifecycle = create_application_lifecycle(
         application_id="app-1",
         application_name="事务边界测试",
-        initialization_thread_id=thread_id,
+
     ).model_copy(
         update={
-            "initialization": ApplicationInitialization(
-                stage=ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                status=ApplicationLifecycleStatus.COMPLETED,
-                threadId=thread_id,
-            )
+
         }
     )
     write_application_lifecycle(workspace, lifecycle, expected_revision=0)
@@ -127,9 +122,7 @@ class TechnicalPlanningTransactionRecoveryTests(unittest.IsolatedAsyncioTestCase
                     operation_id=f"technical-plan-revision:{pending.change_id}",
                     operation=ApplicationPlanningOperation.REVISE,
                     boundary=ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED,
-                    request=request,
                     gate_id=pending.interaction_id,
-                    baseline=baseline,
                 ),
             }
 
@@ -145,11 +138,8 @@ class TechnicalPlanningTransactionRecoveryTests(unittest.IsolatedAsyncioTestCase
                 result["application_planning_recovery_boundary"]["boundary"],
                 ApplicationPlanningRecoveryBoundary.GENERATION_READY.value,
             )
-            self.assertEqual(
-                after_graph.initialization.stage,
-                ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN,
-            )
-            self.assertEqual(after_graph.initialization.status, ApplicationLifecycleStatus.RUNNING)
+            self.assertNotIn('initialization', after_graph.model_dump(by_alias=True))
+            self.assertNotIn('initialization', after_graph.model_dump(by_alias=True))
             self.assertEqual(after_graph.active_run_id, run_id)
             self.assertIsNone(after_graph.pending_revision_impact)
             self.assertIsNotNone(after_graph.active_formal_revision)

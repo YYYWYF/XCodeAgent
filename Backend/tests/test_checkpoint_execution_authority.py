@@ -292,4 +292,4 @@ class ArtifactPrerequisiteRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await abandon_prepared_retry(workspace=root, source=source, before=before,
                     new_run_id=context.new_run_id, lease=context.workspace_lease)
             self.assertIn(source.run_id, load_application_lifecycle(root).active_executions)
-            self.assertEqual(load_application_lifecycle(root).initialization, before.initialization)
+            self.assertNotIn('initialization', load_application_lifecycle(root).model_dump(by_alias=True))

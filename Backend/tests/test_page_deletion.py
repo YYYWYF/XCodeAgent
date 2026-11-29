@@ -166,8 +166,6 @@ class DeletePageNodeTests(unittest.TestCase):
         from app.services.application_lifecycle import create_application_lifecycle, write_application_lifecycle
 
         lifecycle = create_application_lifecycle(application_id="test", application_name="测试")
-        lifecycle.initialization.stage = ApplicationLifecycleStage.READY_FOR_WORKBENCH
-        lifecycle.initialization.status = ApplicationLifecycleStatus.COMPLETED
         write_application_lifecycle(self.root, lifecycle)
 
     def _state(self, page_id: str) -> dict:

@@ -58,12 +58,7 @@ def _write_ready_lifecycle(workspace: str) -> None:
     state = create_application_lifecycle(application_id="app-t5-1", application_name="T5.1")
     state = state.model_copy(
         update={
-            "initialization": state.initialization.model_copy(
-                update={
-                    "stage": ApplicationLifecycleStage.READY_FOR_WORKBENCH,
-                    "status": ApplicationLifecycleStatus.COMPLETED,
-                }
-            )
+
         }
     )
     write_application_lifecycle(workspace, state)

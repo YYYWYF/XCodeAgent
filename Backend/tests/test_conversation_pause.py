@@ -6,7 +6,6 @@ import unittest
 from unittest.mock import patch
 from contextlib import AsyncExitStack
 from app.persistence.checkpoints import workflow_checkpointer, close_workflow_checkpointer_for_workspace
-from app.domain.application_lifecycle import ApplicationInitialization
 from app.graph.direct_modification_workflow import build_direct_modification_graph
 from app.persistence.execution_recovery import get_execution
 from app.protocols.direct_modification import build_conversation_ag_ui_stream
@@ -60,8 +59,7 @@ class ConversationPauseTests(unittest.IsolatedAsyncioTestCase):
             directory = cleanup.enter_context(tempfile.TemporaryDirectory())
             cleanup.push_async_callback(close_workflow_checkpointer_for_workspace, workspace=directory)
             lifecycle = create_application_lifecycle(application_id="app", application_name="暂停验证")
-            write_application_lifecycle(directory, lifecycle.model_copy(update={"initialization": ApplicationInitialization(
-                stage="ready_for_workbench", status="completed", threadId="planning")}))
+            write_application_lifecycle(directory, lifecycle.model_copy(update={}))
             with (patch("app.graph.direct_modification_workflow.scan_workspace_code", scan),
                   patch("app.graph.direct_modification_workflow.classify_direct_modification", classify),
                   patch("app.graph.direct_modification_workflow.finalize_direct_modification", finalize)):

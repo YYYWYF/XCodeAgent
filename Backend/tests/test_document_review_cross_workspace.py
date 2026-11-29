@@ -67,6 +67,11 @@ class DocumentReviewCrossWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                                       thread_id=self.h.thread_id)
         self.assertTrue(workflow_checkpoint_db_path(workspace=str(self.h.workspace)).is_file())
         self.assertEqual(self.hashes(str(self.h.workspace)), before)
+        self.clone_current_project()
+        self.assertEqual(self.hashes(self.other), before)
+
+    def clone_current_project(self) -> None:
+        """仅通过 Git 交付工程文件，排除本机 checkpoint 和执行恢复存储。"""
         root = self.h.workspace
         (root / ".gitignore").write_text(".devagentstudio/checkpoints/\n.devagentstudio/recovery/\n.devagentstudio/runtime/\n")
         commands = (["git", "init", "-q", str(root)], ["git", "-C", str(root), "add", "."],
@@ -75,7 +80,6 @@ class DocumentReviewCrossWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         for command in commands:
             subprocess.run(command, check=True, capture_output=True)
         self.assertFalse(workflow_checkpoint_db_path(workspace=self.other).exists())
-        self.assertEqual(self.hashes(self.other), before)
 
     async def action(self, workspace: str, action: str, **scope) -> dict:
         """消费真实独立 AG-UI 生命周期，不用手写 HTTP/SSE 作为产品调用。"""
@@ -118,13 +122,124 @@ class DocumentReviewCrossWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await read_document_review_state(workspace=self.other, application_id=self.h.project_id,
             thread_id=self.h.thread_id, planning=True)
         self.assertEqual(snapshot["workflow"]["state"]["applicationPlanningRecovery"]["classification"], "awaiting_user")
-        self.assertNotEqual(load_application_lifecycle(self.other).active_run_id,
+        self.assertEqual(load_application_lifecycle(self.other).active_run_id,
                             load_application_lifecycle(str(self.h.workspace)).active_run_id)
         self.assertEqual(self.hashes(self.other), before)
         await close_workflow_checkpointer_for_workspace(workspace=self.other)
         reloaded = await read_document_review_state(workspace=self.other, application_id=self.h.project_id,
             thread_id=self.h.thread_id, planning=True)
         self.assertEqual(reloaded["workflow"]["runId"], snapshot["workflow"]["runId"])
+        self.assertEqual(self.hashes(self.other), before)
+
+    async def test_git_clone_without_checkpoint_reads_original_confirmation_card(self) -> None:
+        """新用户只拉取 Git 工程即可显示技术确认卡，不复活远端未生成修改。"""
+        await self.clone_after_source_review("technical_plan")
+        before = self.hashes(self.other)
+        from tests.document_review_read_fixture import read_planning_review
+        workflow, _, _ = await read_planning_review(workspace=self.other, application_id=self.h.project_id,
+                                                    thread_id="new-user-B")
+        self.assertEqual(workflow["state"]["clarification"]["mode"], "technical_plan_confirmation")
+        self.assertEqual(workflow["state"]["applicationPlanningRecovery"]["classification"], "awaiting_user")
+        self.assertFalse(workflow["state"]["applicationPlanningRecovery"]["canContinue"])
+        self.assertEqual(before, self.hashes(self.other))
+
+    async def test_git_clone_continues_template_update_without_revision_identity(self) -> None:
+        """B 只拉工程即可按配置与模板差异继续更新，完成后不复活 A 的开发请求。"""
+        from unittest.mock import AsyncMock
+        from tests.test_application_page_planning import _confirmed_state
+        from tests.test_template_capability_reconcile import _application, _state
+        from tests.document_review_read_fixture import read_planning_review
+        from app.graph.application_planning_workflow import application_planning_graph_for_request
+        from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
+        from app.services.template_reconcile.service import TemplateReconcileService
+        from app.services.template_reconcile.state_v3 import write_template_state_v3
+
+        state = _confirmed_state(self.h.workspace)
+        (self.h.workspace / ".devagentstudio/application.json").write_text(json.dumps(_application(True, False)))
+        write_template_state_v3(self.h.workspace, _state({}))
+        graph = await application_planning_graph_for_request(workspace=str(self.h.workspace), project_id=self.h.project_id)
+        await graph.aupdate_state({"configurable": {"thread_id": self.h.thread_id}},
+            {**state, "status": "completed", "template_reconcile_pending": True}, as_node="technical_planning_confirm")
+        self.clone_current_project()
+        before = self.hashes(self.other)
+        workflow, _, _ = await read_planning_review(workspace=self.other, application_id=self.h.project_id, thread_id="user-b")
+        projection = workflow["state"]["applicationPlanningRecovery"]
+        self.assertTrue(projection["canContinue"])
+        self.assertEqual(projection["recoveryActionPlan"]["primaryAction"]["targetNode"], "template_reconcile")
+        self.assertFalse(workflow_checkpoint_db_path(workspace=self.other).exists())
+
+        async def install_capability(workspace):
+            """代替外部模板引擎提交已安装事实，执行其余生产恢复与 Graph 链路。"""
+            write_template_state_v3(workspace, _state({"login": {"enabled": True, "config": {}}}))
+            return "CHANGED"
+
+        ensure = AsyncMock(side_effect=install_capability)
+        with patch.object(TemplateReconcileService, "reconcile_capabilities", ensure):
+            frames = [frame async for frame in build_application_page_planning_ag_ui_stream(
+                graph=application_planning_graph_for_request,
+                payload={"threadId": "user-b", "runId": "b-template-update", "forwardedProps": {
+                    "applicationPlanningRecovery": {"action": "continue", "workspaceRoot": self.other,
+                                                      "applicationId": self.h.project_id}}})]
+        self.assertNotIn('"type":"RUN_ERROR"', "".join(frames), "".join(frames)[-4000:])
+        ensure.assert_awaited_once_with(self.other)
+        local_graph = await application_planning_graph_for_request(workspace=self.other, project_id=self.h.project_id)
+        saved = await local_graph.aget_state({"configurable": {"thread_id": "user-b"}})
+        self.assertEqual(saved.values["status"], "completed")
+        self.assertEqual(saved.values["revision_continuation"], {})
+        self.assertIsNone(load_application_lifecycle(self.other).active_formal_revision)
+        self.assertNotIn("initialization", load_application_lifecycle(self.other).model_dump(by_alias=True))
+        self.assertEqual(self.hashes(self.other), before)
+        reopened, _, _ = await read_planning_review(workspace=self.other, application_id=self.h.project_id, thread_id="user-b")
+        self.assertEqual(reopened["state"]["applicationPlanningRecovery"]["classification"], "completed")
+
+    async def test_confirmed_ui_restores_planning_entry_card_without_generation(self) -> None:
+        """UI 已确认且尚无技术规划时，新电脑直接显示原计划入口卡，不插入继续生成。"""
+        from tests.document_review_read_fixture import read_planning_review
+        self.clone_current_project()
+        with patch("app.graph.application_planning_workflow.technical_planning_generate",
+                   side_effect=AssertionError("未确认进入计划前不得生成技术规划")):
+            workflow, _, _ = await read_planning_review(workspace=self.other, application_id=self.h.project_id,
+                                                       thread_id="user-b-plan-entry")
+        self.assertEqual(workflow["state"]["clarification"]["mode"], "planning_stage_entry_confirmation")
+        self.assertEqual(workflow["state"]["applicationPlanningRecovery"]["classification"], "awaiting_user")
+        self.assertFalse(workflow["state"]["applicationPlanningRecovery"]["canContinue"])
+
+    async def test_skipped_ui_restores_planning_entry_from_git_documents(self) -> None:
+        """A 明确跳过 UI 后退出，B 不带 checkpoint 也能从文档恢复同一个计划入口。"""
+        from tests.document_review_read_fixture import read_planning_review
+
+        write_ui_designs_json({"workspace": str(self.h.workspace)}, {
+            **self.h.ui_designs, "confirmation_status": "skipped", "pages": [],
+        })
+        self.clone_current_project()
+        before = self.hashes(self.other)
+        with patch("app.graph.application_planning_workflow.nodes.ui_confirmation",
+                   side_effect=AssertionError("已跳过 UI，不应重新生成")), \
+             patch("app.graph.nodes.planning.plan_project_with_chat_model",
+                   side_effect=AssertionError("计划入口待确认时不能开始技术规划")):
+            workflow, _, _ = await read_planning_review(workspace=self.other, application_id=self.h.project_id,
+                                                       thread_id="user-b-skipped-ui")
+        self.assertEqual(workflow["state"]["application_planning_interrupt"]["phase"], "planning_stage_entry")
+        self.assertEqual(workflow["state"]["applicationPlanningRecovery"]["classification"], "awaiting_user")
+        self.assertFalse(workflow["state"]["applicationPlanningRecovery"]["canContinue"])
+        self.assertEqual(self.hashes(self.other), before)
+
+    async def test_missing_ui_on_new_computer_continues_ui_instead_of_planning(self) -> None:
+        """A 没有落盘 UI 时，B 只按已确认需求定位 UI，不能推断 UI 已完成。"""
+        from tests.document_review_read_fixture import read_planning_review
+
+        (self.h.workspace / ".devagentstudio/specs/ui-designs.json").unlink()
+        self.clone_current_project()
+        before = self.hashes(self.other)
+        with patch("app.graph.application_planning_workflow.nodes.ui_confirmation",
+                   side_effect=AssertionError("读取入口不能自动开始 UI 生成")):
+            workflow, _, _ = await read_planning_review(workspace=self.other, application_id=self.h.project_id,
+                                                       thread_id="user-b-no-ui")
+        recovery = workflow["state"]["applicationPlanningRecovery"]
+        self.assertEqual(recovery["classification"], "ready_to_continue")
+        self.assertEqual(recovery["recoveryActionPlan"]["primaryAction"]["targetNode"], "ui_confirmation")
+        self.assertNotIn("application_planning_interrupt", workflow["state"])
+        self.assertFalse(workflow_checkpoint_db_path(workspace=self.other).exists())
         self.assertEqual(self.hashes(self.other), before)
 
     async def test_repeated_and_concurrent_prepare_is_idempotent(self) -> None:
@@ -189,7 +304,9 @@ class DocumentReviewCrossWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         formal.write_text(json.dumps(confirmed))
         await self.action(str(self.h.workspace), "workspace_attach")
         state = load_application_lifecycle(str(self.h.workspace))
-        self.assertEqual(state.initialization.stage.value, "awaiting_technical_plan_confirmation")
+        from app.services.planning_recovery_facts import read_planning_document_facts
+        self.assertEqual(read_planning_document_facts(str(self.h.workspace)).node, "technical_planning_review")
+        self.assertNotIn("initialization", state.model_dump(by_alias=True))
         self.assertFalse(workflow_checkpoint_db_path(workspace=str(self.h.workspace)).exists())
 
     async def test_incomplete_documents_are_blocked_without_generation(self) -> None:
@@ -241,10 +358,10 @@ class DocumentReviewCrossWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         config = {"configurable": {"thread_id": self.h.thread_id}}
         gate = application_planning_interrupt_from_snapshot(await graph.aget_state(config))
         submission = {key: gate[key] for key in ("gateId", "artifact", "artifactRevision")}
-        await graph.ainvoke(Command(resume={**submission, "action": "revise", "request": "补充需求说明"}),
-            config, interrupt_before=["design_intent_analysis"])
+        await graph.ainvoke(Command(resume={**submission, "action": "revise", "request": "补充需求说明"}), config,
+                            interrupt_before=["requirements"])
         saved = await graph.aget_state(config)
-        self.assertEqual(saved.next, ("design_intent_analysis",))
+        self.assertEqual(saved.next, ("requirements",))
         self.assertFalse(saved.values.get("document_review"))
 
     async def test_design_revision_keeps_its_branch_when_user_requests_another_edit(self) -> None:

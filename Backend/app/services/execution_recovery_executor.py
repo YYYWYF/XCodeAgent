@@ -18,10 +18,8 @@ from app.domain.application_planning_recovery import (
     ApplicationPlanningRecoveryBoundary,
     application_planning_sha256,
     parse_application_planning_boundary,
-    validate_application_planning_baseline,
 )
 from app.domain.application_revision import RevisionTarget
-from app.services.design_revision_admission import design_revision_matches
 from app.domain.execution_recovery import (
     DurableExecutionRecord,
     DurableExecutionStatus,
@@ -49,8 +47,6 @@ from app.persistence.execution_recovery import (
 )
 from app.services.application_lifecycle import (
     application_lifecycle_payload,
-    claim_application_planning_run_for_recovery,
-    handoff_application_planning_run_for_recovery,
     handoff_workbench_execution_for_recovery,
     load_application_lifecycle,
     resource_claims_for_run,
@@ -458,237 +454,10 @@ async def prepare_native_recovery(
 
 
 async def _apply_application_planning_transaction_authority(
-    *,
-    workspace: str,
-    source: DurableExecutionRecord,
-    graph: Any,
-    plan: RecoveryPlan,
+    *, workspace: str, source: DurableExecutionRecord, graph: Any, plan: RecoveryPlan,
 ) -> RecoveryPlan:
-    """直接读取 TechnicalPlan INPUT_COMMITTED boundary，保留既有 lifecycle handoff 语义。"""
-
-    if source.execution_kind != "application_planning":
-        return plan
-    state_reader = getattr(graph, "aget_state", None)
-    if not callable(state_reader):
-        return plan
-    config = {
-        "configurable": {
-            "thread_id": source.thread_id,
-            "checkpoint_ns": plan.checkpoint_ns,
-            "checkpoint_id": plan.checkpoint_id,
-        }
-    }
-    try:
-        snapshot = await state_reader(config)
-    except Exception as exc:
-        raise RecoveryExecutionError(
-            "RECOVERY_SOURCE_CHECKPOINT_INVALID",
-            "TechnicalPlan transaction boundary 的 source checkpoint 无法读取。",
-        ) from exc
-    values = getattr(snapshot, "values", {})
-    values = values if isinstance(values, dict) else {}
-    if plan.target_node in TECHNICAL_PLANNING_RETRY_NODES and source.status is DurableExecutionStatus.FAILED:
-        # 已证明来源 checkpoint 后，按本轮用户输入和已有计划重建生成事务。
-        values = {**values, **prepare_technical_planning_retry(values)}
-    if plan.target_node == "design_intent_analysis":
-        # 设计意图识别先读取输入，正式产物节点才取得生命周期 ownership；
-        # 识别失败时保留原审阅阶段，以同 thread、revision CAS 领取 child。
-        lifecycle = load_application_lifecycle(workspace)
-        intent = values.get("design_revision_intent")
-        if (
-            isinstance(intent, dict) and intent
-            and design_revision_matches(lifecycle, intent, source.thread_id)
-            and lifecycle.revision == plan.lifecycle_revision
-            and str(values.get("active_run_id") or "") == source.run_id
-            and lifecycle.initialization.stage is ApplicationLifecycleStage.READY_FOR_WORKBENCH
-            and lifecycle.initialization.status is ApplicationLifecycleStatus.COMPLETED
-        ):
-            # 正式设计修订已在 Graph 冻结输入，但尚未进入需求节点取得生命周期运行归属。
-            return plan.model_copy(update={
-                "lifecycle_ownership_mode": RecoveryLifecycleOwnershipMode.PRE_OWNERSHIP
-            })
-        if (
-            lifecycle is not None
-            and lifecycle.initialization.thread_id == source.thread_id
-            and lifecycle.initialization.status is ApplicationLifecycleStatus.AWAITING_USER
-            and lifecycle.initialization.stage in {
-                ApplicationLifecycleStage.AWAITING_REQUIREMENT_DOCUMENT_CONFIRMATION,
-                ApplicationLifecycleStage.AWAITING_UI_DESIGN_CONFIRMATION,
-                ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY,
-                ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION,
-            }
-            and lifecycle.revision == plan.lifecycle_revision
-            and str(values.get("active_run_id") or "") == source.run_id
-        ):
-            return plan.model_copy(update={
-                "lifecycle_ownership_mode": RecoveryLifecycleOwnershipMode.PRE_OWNERSHIP
-            })
-    boundary = parse_application_planning_boundary(
-        values.get("application_planning_recovery_boundary")
-    )
-    if boundary is None or boundary.boundary is not ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED:
-        return plan
-
-    lifecycle = load_application_lifecycle(workspace)
-    if lifecycle is None:
-        raise RecoveryExecutionError(
-            "LIFECYCLE_DRIFT",
-            "TechnicalPlan INPUT_COMMITTED boundary 缺少 ApplicationLifecycle authority。",
-        )
-    request = _technical_request_from_values(values)
-    if boundary.request_sha256 != application_planning_sha256(request):
-        raise RecoveryExecutionError(
-            "LIFECYCLE_DRIFT",
-            "TechnicalPlan transaction boundary 的 request authority 已发生变化。",
-        )
-    try:
-        validate_application_planning_baseline(boundary, values.get("technical_plan"))
-    except ValueError as exc:
-        raise RecoveryExecutionError(
-            "LIFECYCLE_DRIFT",
-            str(exc),
-        ) from exc
-
-    change_id = str(values.get("change_id") or "").strip()
-    if boundary.operation is ApplicationPlanningOperation.REVISE and change_id:
-        _validate_formal_revision_transaction_identity(
-            values=values,
-            lifecycle=lifecycle,
-        )
-
-    stage = lifecycle.initialization.stage
-    status = lifecycle.initialization.status
-    mode = RecoveryLifecycleOwnershipMode.SOURCE_OWNED
-    if stage is ApplicationLifecycleStage.AWAITING_PLANNING_STAGE_ENTRY:
-        # 设计修订也经过同一显式入口；上方已验证该 change、branch 与 target 的权威归属。
-        active = lifecycle.active_formal_revision
-        design_revision_entry = (
-            boundary.operation is ApplicationPlanningOperation.REVISE
-            and active is not None
-            and active.change_id == change_id
-            and active.formal_branch.value == "design_stage_revision"
-            and active.status == "design_planning"
-        )
-        if (
-            (boundary.operation is not ApplicationPlanningOperation.INITIAL and not design_revision_entry)
-            or status is not ApplicationLifecycleStatus.AWAITING_USER
-        ):
-            raise RecoveryExecutionError(
-                "LIFECYCLE_DRIFT",
-                "TechnicalPlan initial INPUT_COMMITTED boundary 不在允许的 lifecycle 窗口。",
-            )
-        mode = RecoveryLifecycleOwnershipMode.PRE_OWNERSHIP
-    elif stage is ApplicationLifecycleStage.AWAITING_TECHNICAL_PLAN_CONFIRMATION:
-        if (
-            boundary.operation
-            not in {
-                ApplicationPlanningOperation.REVISE,
-                ApplicationPlanningOperation.REPAIR,
-            }
-            or status is not ApplicationLifecycleStatus.AWAITING_USER
-        ):
-            raise RecoveryExecutionError(
-                "LIFECYCLE_DRIFT",
-                "TechnicalPlan 修订 INPUT_COMMITTED boundary 不在允许的 lifecycle 窗口。",
-            )
-        mode = RecoveryLifecycleOwnershipMode.PRE_OWNERSHIP
-    elif (
-        boundary.operation is ApplicationPlanningOperation.REVISE
-        and lifecycle.initialization.status is ApplicationLifecycleStatus.COMPLETED
-        and stage is ApplicationLifecycleStage.READY_FOR_WORKBENCH
-        and (
-            lifecycle.pending_revision_impact is not None
-            or lifecycle.active_formal_revision is not None
-        )
-    ):
-        mode = RecoveryLifecycleOwnershipMode.PRE_OWNERSHIP
-    elif (
-        stage is ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN
-        and status is ApplicationLifecycleStatus.RUNNING
-        and lifecycle.active_run_id != source.run_id
-        and boundary.operation is ApplicationPlanningOperation.REPAIR
-        and str(values.get("technical_plan_repair_source_run_id") or "") == lifecycle.active_run_id
-        and str(values.get("active_run_id") or "") == source.run_id
-        and lifecycle.initialization.thread_id == source.thread_id
-    ):
-        # 失败审阅已提交输入，但 begin 尚未交接旧生成 Run；child 以现有 CAS 领取归属。
-        mode = RecoveryLifecycleOwnershipMode.PRE_OWNERSHIP
-    elif not (
-        stage is ApplicationLifecycleStage.GENERATING_TECHNICAL_PLAN
-        and status is ApplicationLifecycleStatus.RUNNING
-        and lifecycle.active_run_id == source.run_id
-    ):
-        raise RecoveryExecutionError(
-            "LIFECYCLE_DRIFT",
-            "TechnicalPlan INPUT_COMMITTED boundary 的 lifecycle ownership 已发生变化。",
-        )
-    return plan.model_copy(update={"lifecycle_ownership_mode": mode})
-
-
-def _validate_formal_revision_transaction_identity(
-    *,
-    values: dict[str, Any],
-    lifecycle: Any,
-) -> None:
-    """验证原修订、分支和目标归属，不用最初确认门或请求阻止节点重入。"""
-
-    change_id = str(values.get("change_id") or "").strip()
-    target_value = values.get("change_target")
-    if not change_id or not isinstance(target_value, dict):
-        raise RecoveryExecutionError(
-            "LIFECYCLE_DRIFT",
-            "Formal Revision INPUT_COMMITTED boundary 缺少 change identity。",
-        )
-    try:
-        target = RevisionTarget.model_validate(target_value)
-    except Exception as exc:
-        raise RecoveryExecutionError(
-            "LIFECYCLE_DRIFT",
-            "Formal Revision INPUT_COMMITTED boundary 的 target identity 无效。",
-        ) from exc
-    pending = lifecycle.pending_revision_impact
-    active = lifecycle.active_formal_revision
-    if pending is not None and active is not None:
-        raise RecoveryExecutionError(
-            "LIFECYCLE_DRIFT",
-            "Formal Revision lifecycle 同时存在 pending 与 active authority。",
-        )
-    if pending is not None:
-        matches = (
-            pending.change_id == change_id
-            and pending.impact.formal_branch.value == "workbench_plan_revision"
-            and pending.target == target
-        )
-    elif active is not None:
-        matches = (
-            active.change_id == change_id
-            and (
-                active.formal_branch.value == "workbench_plan_revision"
-                or (active.formal_branch.value == "design_stage_revision" and active.status == "design_planning")
-            )
-            and active.target == target
-        )
-    else:
-        matches = False
-    if not matches:
-        raise RecoveryExecutionError(
-            "LIFECYCLE_DRIFT",
-            "Formal Revision INPUT_COMMITTED boundary 的 lifecycle authority 不匹配。",
-        )
-
-
-def _technical_request_from_values(values: dict[str, Any]) -> str:
-    """按 Graph State 当前请求优先级读取 TechnicalPlan transaction 的输入原文。"""
-
-    interaction = values.get("application_planning_interaction")
-    if isinstance(interaction, dict) and interaction:
-        return str(interaction.get("request") or "").strip()
-    return str(
-        values.get("design_change_generation_request")
-        or values.get("design_change_request")
-        or values.get("request")
-        or ""
-    ).strip()
+    """规划恢复只沿已定位的 checkpoint 节点继续，不以 lifecycle 或摘要裁决资格。"""
+    return plan
 
 
 async def finalize_handed_off_recovery_attempt(
@@ -741,7 +510,7 @@ async def finalize_handed_off_recovery_attempt(
                 "WORKFLOW_REENTRY_PLAN_INVALID",
                 "当前 source 不是 FAILED 或 INTERRUPTED，不能执行 checkpoint re-entry。",
             )
-        lifecycle = load_application_lifecycle(workspace)
+        lifecycle = None if source.execution_kind == "application_planning" else load_application_lifecycle(workspace)
         plan = RecoveryPlan(
             source_run_id=source.run_id,
             thread_id=source.thread_id,
@@ -1329,26 +1098,10 @@ def _validate_finalization_lifecycle(
 ) -> None:
     """验证 handoff 后 child 仍拥有正确的生命周期和资源锁。"""
 
-    if lifecycle is None:
-        raise RecoveryExecutionError(
-            "RECOVERY_STATE_DRIFT",
-            (
-                "Application Planning Recovery finalization 缺少 ApplicationLifecycle，"
-                "无法证明 child ownership。"
-                if source.execution_kind == "application_planning"
-                else "Workbench finalization 缺少 ApplicationLifecycle。"
-            ),
-        )
     if source.execution_kind == "application_planning":
-        if (
-            lifecycle.active_run_id != attempt.new_run_id
-            or lifecycle.initialization.thread_id != attempt.thread_id
-        ):
-            raise RecoveryExecutionError(
-                "RECOVERY_STATE_DRIFT",
-                "Application Planning lifecycle 不再属于 child execution。",
-            )
         return
+    if lifecycle is None:
+        raise RecoveryExecutionError("RECOVERY_STATE_DRIFT", "Workbench finalization 缺少 ApplicationLifecycle。")
 
     execution = lifecycle.active_executions.get(attempt.new_run_id)
     if execution is None:
@@ -1387,25 +1140,7 @@ def _handoff_lifecycle(
     """按 execution kind 选择 Workbench 或 Application Planning 的 handoff。"""
 
     if source.execution_kind == "application_planning":
-        if plan.lifecycle_revision is None:
-            raise RecoveryExecutionError(
-                "RECOVERY_LIFECYCLE_REVISION_MISSING",
-                "Native Application Planning Recovery 缺少 Lifecycle revision。",
-            )
-        if plan.lifecycle_ownership_mode is RecoveryLifecycleOwnershipMode.PRE_OWNERSHIP:
-            return claim_application_planning_run_for_recovery(
-                workspace,
-                new_run_id=new_run_id,
-                thread_id=source.thread_id,
-                expected_lifecycle_revision=plan.lifecycle_revision,
-            )
-        return handoff_application_planning_run_for_recovery(
-            workspace,
-            source_run_id=source.run_id,
-            new_run_id=new_run_id,
-            thread_id=source.thread_id,
-            expected_lifecycle_revision=plan.lifecycle_revision,
-        )
+        return None
     return handoff_workbench_execution_for_recovery(
         workspace,
         source_run_id=source.run_id,

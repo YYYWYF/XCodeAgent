@@ -72,7 +72,7 @@ def _target_analysis(workspace: Path, target: DevelopmentArtifactTarget, plan: d
 
 
 def analyze_completed_development(workspace: str, *, change_id: str) -> dict[str, int]:
-    """在当前修订归属下批量检查并提交状态；未完成页面/API完全跳过，首次完成证据不改写。"""
+    """按当前正式产物和开发完成记录批量分析；修订上下文由调用方的运行或 checkpoint 提供。"""
 
     from app.services.application_lifecycle import (
         _application_lifecycle_lock, application_lifecycle_path, load_application_lifecycle,
@@ -82,9 +82,6 @@ def analyze_completed_development(workspace: str, *, change_id: str) -> dict[str
     root = Path(workspace).expanduser().resolve()
     with _application_lifecycle_lock(application_lifecycle_path(root)):
         current = load_application_lifecycle(root)
-        active = current.active_formal_revision if current else None
-        if active is None or active.change_id != change_id or active.status != "building":
-            raise ValueError("已完成目标变更分析必须属于当前正式修订的开发续接。")
         state = reconcile_development_artifacts(root, current).model_copy(deep=True)
         if state.development_artifacts.catalog_error:
             raise ValueError(state.development_artifacts.catalog_error)
