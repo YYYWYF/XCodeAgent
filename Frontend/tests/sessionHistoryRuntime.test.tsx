@@ -130,7 +130,6 @@ test('生产 Hook + 真实文件：尾页恢复、上滚并发新回复、部分
       application,
       editorMode: 'frontend',
       workbenchPhase: 'development',
-      onCloseRightPanel: () => undefined,
       onApplicationLifecycleChange: () => undefined
     })
     return createElement('output')

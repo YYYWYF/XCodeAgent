@@ -14,8 +14,8 @@ type Props = {
 
 const LAYOUT_OPTIONS: Array<{ label: string; text: string; value: RightPanelLayout }> = [
   { value: 'hidden', label: '隐藏右侧面板', text: '隐藏' },
-  { value: 'split', label: '分栏显示右侧面板', text: '分栏' },
-  { value: 'full', label: '右侧面板全宽覆盖', text: '全宽' }
+  { value: 'split', label: '半屏显示右侧面板', text: '半屏' },
+  { value: 'full', label: '全屏显示右侧面板', text: '全屏' }
 ]
 
 /** 右侧布局三档控制器：展开时带用途说明与文字标签，收起时退化为贴边细条。 */

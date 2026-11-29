@@ -8,6 +8,12 @@ import { usePlanningDocumentView } from '../src/renderer/src/components/AiChatPa
 import DocPanel from '../src/renderer/src/components/AiChatPanel/components/DocPanel'
 import type { WorkflowRunPayload } from '../src/renderer/src/typings'
 import type { ArtifactReference } from '../src/renderer/src/service/workflowArtifacts'
+import { planningDocumentPanel } from '../src/renderer/src/components/AiChatPanel/planningDocumentPanel'
+import { useAssistantPreviewLayout } from '../src/renderer/src/components/AiChatPanel/hooks/useAssistantPreviewLayout'
+import RightPanelLayoutControl from '../src/renderer/src/components/AiChatPanel/components/RightPanelLayoutControl'
+import RightPanelTabs from '../src/renderer/src/components/AiChatPanel/components/RightPanelTabs'
+import { shouldShowRightWorkspace } from '../src/renderer/src/components/AiChatPanel/utils'
+import type { WorkbenchPhase } from '../src/renderer/src/workbenchPhase'
 
 /** 为不同版本构造当前内容寻址引用，不使用文件路径或完整执行状态。 */
 function reference(character: string): ArtifactReference {
@@ -228,4 +234,69 @@ test('右侧加载与错误态可见，空态不要求先确认才能查看', ()
   const empty = renderToStaticMarkup(createElement(DocPanel, { docName: '需求文档' }))
   assert.match(empty, /待生成/)
   assert.doesNotMatch(empty, /完成当前阶段确认后/)
+})
+
+test('设计与计划首帧保留文档，阶段交接不会沿用失效页签或影响开发面板', () => {
+  assert.deepEqual(planningDocumentPanel('product', undefined, false), {
+    type: 'doc', docKey: 'requirement-spec'
+  })
+  const design = { type: 'doc', docKey: 'ui-design' } as const
+  assert.equal(planningDocumentPanel('product', design, false), design)
+  assert.deepEqual(planningDocumentPanel('planning', design, true), {
+    type: 'doc', docKey: 'requirement-spec'
+  })
+  assert.deepEqual(planningDocumentPanel('planning', design, false), {
+    type: 'doc', docKey: 'technical-plan'
+  })
+  const source = { type: 'source' } as const
+  assert.equal(planningDocumentPanel('development', source, false), source)
+})
+
+test('文档区默认可见，隐藏、半屏和全屏由用户切换且跨设计与计划阶段保留', async () => {
+  const savedWindow = globalThis.window
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  let root: ReactTestRenderer | undefined
+  let layout!: ReturnType<typeof useAssistantPreviewLayout>
+  /** 用真实布局 Hook 与文档选择器验证空文档和阶段变化不会决定区域是否显示。 */
+  function Probe({ phase }: { phase: WorkbenchPhase }): ReturnType<typeof createElement> {
+    layout = useAssistantPreviewLayout()
+    const panel = planningDocumentPanel(phase, layout.rightPanel, false)
+    const visible = shouldShowRightWorkspace({
+      versionReadOnly: false,
+      rightPanelOpen: layout.rightPanelLayout !== 'hidden',
+      hasRightPanel: Boolean(panel)
+    })
+    return createElement('main', null,
+      createElement(RightPanelLayoutControl, {
+        value: layout.rightPanelLayout, onChange: layout.setRightPanelLayout
+      }),
+      visible && createElement('article', { 'data-document': panel?.type === 'doc' ? panel.docKey : '' },
+        createElement(RightPanelTabs, {
+          tabs: [], active: 'requirement-spec', onChange: () => undefined
+        })
+      )
+    )
+  }
+  try {
+    await act(async () => { root = create(createElement(Probe, { phase: 'product' })) })
+    assert.equal(root!.root.findByType('article').props['data-document'], 'requirement-spec')
+    assert.equal(root!.root.findAllByProps({ 'aria-label': '关闭右侧面板' }).length, 0)
+    await act(async () => layout.setRightPanel({ type: 'doc', docKey: 'ui-design' }))
+    await act(async () => layout.setRightPanelLayout('hidden'))
+    assert.equal(root!.root.findAllByType('article').length, 0)
+    assert.equal(root!.root.findAllByType(RightPanelLayoutControl).length, 1)
+    await act(async () => { root!.update(createElement(Probe, { phase: 'planning' })) })
+    assert.equal(layout.rightPanelLayout, 'hidden')
+    await act(async () => layout.setRightPanelLayout('full'))
+    assert.equal(root!.root.findByType('article').props['data-document'], 'technical-plan')
+    await act(async () => layout.setRightPanel(undefined))
+    assert.equal(root!.root.findAllByType('article').length, 1)
+    await act(async () => { root!.update(createElement(Probe, { phase: 'product' })) })
+    assert.equal(layout.rightPanelLayout, 'full')
+    await act(async () => layout.setRightPanelLayout('split'))
+    assert.equal(root!.root.findByType('article').props['data-document'], 'requirement-spec')
+  } finally {
+    await act(async () => root?.unmount())
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
+  }
 })

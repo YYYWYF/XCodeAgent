@@ -99,7 +99,6 @@ type UseChatSessionsParams = {
   application: ApplicationConfig
   editorMode: EditorMode
   workbenchPhase: WorkbenchPhase
-  onCloseRightPanel: () => void
   onApplicationLifecycleChange: (lifecycle: ApplicationLifecycle) => void
 }
 
@@ -154,11 +153,11 @@ type UseChatSessionsResult = {
   setSessionMessages: (sessionKey: string, value: SetStateAction<AgentChatMessage[]>) => void
 }
 
+/** 管理当前阶段的会话加载、选择与持久化；切换对话时保留共用右侧工作区。 */
 export function useChatSessions({
   application,
   editorMode,
   workbenchPhase,
-  onCloseRightPanel,
   onApplicationLifecycleChange
 }: UseChatSessionsParams): UseChatSessionsResult {
   const { recordReachedPhase } = useWorkbenchPhase()
@@ -351,7 +350,6 @@ export function useChatSessions({
 
     setActiveSessionIds((current) => withSelectedSessionForPhase(current, mode, phase, sessionId))
     setPersistedActiveSessionId(application.id, mode, phase, sessionId)
-    onCloseRightPanel()
   }
 
   /** 只把持久化会话装入运行时，不改变当前阶段和当前选中会话。 */
@@ -472,7 +470,6 @@ export function useChatSessions({
       withSelectedSessionForPhase(current, editorMode, workbenchPhase, undefined)
     )
     setPersistedActiveSessionId(application.id, editorMode, workbenchPhase, undefined)
-    onCloseRightPanel()
   }
 
   /** 创建只归属于工作台阶段的独立会话。 */
@@ -524,7 +521,6 @@ export function useChatSessions({
         withSelectedSessionForPhase(current, editorMode, sessionWorkbenchPhase, session.id)
       )
       setPersistedActiveSessionId(application.id, editorMode, sessionWorkbenchPhase, session.id)
-      onCloseRightPanel()
     }
 
     try {
@@ -762,7 +758,6 @@ export function useChatSessions({
     )
     setPersistedActiveSessionId(application.id, editorMode, workbenchPhase, undefined)
     setSessionErrors((current) => ({ ...current, [editorMode]: undefined }))
-    onCloseRightPanel()
   }
 
   const reportSessionError = (caughtError: unknown): void => {

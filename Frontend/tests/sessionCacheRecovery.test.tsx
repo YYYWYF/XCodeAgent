@@ -85,7 +85,6 @@ test('真实会话链路：回收后重新读盘恢复原 Thread，失败保存�
       application,
       editorMode: 'frontend',
       workbenchPhase: 'development',
-      onCloseRightPanel: () => undefined,
       onApplicationLifecycleChange: () => undefined
     })
     return createElement('output')

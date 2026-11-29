@@ -254,6 +254,7 @@ import {
 import { isConversationWorkflow } from './conversationMode'
 import { LOCAL_DESIGN_ARTIFACTS } from './designArtifacts'
 import { usePlanningDocumentView } from './hooks/usePlanningDocumentView'
+import { planningDocumentPanel } from './planningDocumentPanel'
 import {
   planningArtifactRecoveryKeys,
   technicalPlanBaselineStatus,
@@ -1266,11 +1267,16 @@ export default function AiChatPanel({
     panelRef,
     panelStyle,
     rightPanelLayout,
-    rightPanel,
+    rightPanel: selectedRightPanel,
     setRightPanelLayout,
     setRightPanel,
     splitDragging
   } = useAssistantPreviewLayout()
+  const pendingPlanningStageEntry = planningStageEntryTransferred(currentPlanningWorkflow)
+  const rightPanel = useMemo(
+    () => planningDocumentPanel(activeWorkbenchPhase, selectedRightPanel, pendingPlanningStageEntry),
+    [activeWorkbenchPhase, selectedRightPanel, pendingPlanningStageEntry]
+  )
   const internalDebugVisible = internalDebugAllowed && rightPanel?.type === 'internal-api-debug' &&
     rightPanelLayout !== 'hidden'
   const internalDebugScope = JSON.stringify([application.workspaceRoot, iterationToken])
@@ -1385,7 +1391,6 @@ export default function AiChatPanel({
   })
 
   // 已交接但未消费的入口仍展示已确认上游，避免断网或冷启动后出现空技术文档。
-  const pendingPlanningStageEntry = planningStageEntryTransferred(currentPlanningWorkflow)
   const showRequirementDocuments = isDesignPhase || pendingPlanningStageEntry
   // ---- 技术生成实际开始前展示已确认上游，开始后展示 TechnicalPlan。 ----
   const planningDocumentView = usePlanningDocumentView(
@@ -1754,11 +1759,6 @@ export default function AiChatPanel({
     application,
     editorMode,
     workbenchPhase: activeWorkbenchPhase,
-    // 开发阶段切换页面/接口目标时保留右侧面板（源码/预览/文档随选中目标自动更新），
-    // 仅设计阶段切换规划会话时清空右侧文档面板。
-    onCloseRightPanel: () => {
-      if (isApplicationPlanningPhase) setRightPanel(undefined)
-    },
     onApplicationLifecycleChange
   })
 
@@ -1877,7 +1877,8 @@ export default function AiChatPanel({
   //       3. 文档就绪时自动打开或替换失效文档
   const lastAutoSyncedPhaseRef = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!isApplicationPlanningPhase || rightPanelLayout === 'hidden') return
+    // 隐藏时仍同步当前文档，恢复显示不依赖后续 Workflow 事件；不改变用户布局。
+    if (!isApplicationPlanningPhase) return
 
     // --- 阶段切换自动切 tab ---
     const phase = planningPhase
@@ -1922,7 +1923,6 @@ export default function AiChatPanel({
   }, [
     isApplicationPlanningPhase,
     isDesignPhase,
-    rightPanelLayout,
     rightPanel,
     designDocs,
     planningPhase,
@@ -6014,7 +6014,7 @@ export default function AiChatPanel({
             tabs={displayedWorkspaceTabs}
             active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab}
-            onClose={() => {
+            onClose={isApplicationPlanningPhase ? undefined : () => {
               setRightPanel(undefined)
               setRightPanelLayout('hidden')
             }}
