@@ -20,7 +20,6 @@ from app.services.page_implementation_contract import materialize_technical_plan
 from app.services.product_plan import create_product_plan, validate_product_plan
 from app.services.project_plan import create_technical_plan
 from app.services.requirement_spec import create_requirement_spec
-from app.services.technical_action_binding_repair import apply_technical_action_binding_patch
 
 
 def technical_model_entities(requirement_spec: dict) -> dict:
@@ -343,8 +342,8 @@ class ProductPlanningRetryTests(unittest.TestCase):
         self.assertEqual(resolved_plan["pages"][0]["actions"][0]["name"], "停用人员")
         self.assertEqual(validate_product_plan(resolved_plan, requirement_spec), [])
 
-    def test_technical_plan_retries_missing_business_action_binding(self) -> None:
-        """缺少业务 action endpoint 实现时，TechnicalPlan 必须在同一轮自动修复。"""
+    def test_technical_plan_accepts_unbound_business_action_without_retry(self) -> None:
+        """业务动作未绑定接口时直接进入技术规划确认，不强制自动补齐绑定。"""
 
         requirement_spec = create_requirement_spec("创建一个库存管理系统")
         target_page = requirement_spec["pages"][0]
@@ -420,16 +419,6 @@ class ProductPlanningRetryTests(unittest.TestCase):
                 }
             ],
         }
-        repair_patch = {
-            "status": "resolved",
-            "bindings": [
-                {
-                    "pageId": target_page["pageId"],
-                    "actionId": "guide_list_page_search_guides",
-                    "endpointId": "guides.search",
-                }
-            ]
-        }
         state = {
             "workspace": self._technical_planning_state()["workspace"],
             "workflow_scope": "application_planning",
@@ -442,7 +431,7 @@ class ProductPlanningRetryTests(unittest.TestCase):
         with (
             patch(
                 "app.graph.nodes.planning.plan_project_with_chat_model",
-                side_effect=[invalid_plan, apply_technical_action_binding_patch(invalid_plan, repair_patch)],
+                return_value=invalid_plan,
             ) as planner_mock,
             patch(
                 "app.graph.nodes.planning.validate_project_plan_dependencies",
@@ -467,8 +456,7 @@ class ProductPlanningRetryTests(unittest.TestCase):
         ):
             update = project_planning(state)
 
-        self.assertEqual(planner_mock.call_count, 2)
-        self.assertTrue(planner_mock.call_args.kwargs["existing_plan"])
+        self.assertEqual(planner_mock.call_count, 1)
         self.assertEqual(update["status"], "requires_user_input")
         self.assertEqual(update["clarification"]["mode"], "technical_plan_confirmation")
         self.assertNotIn("page_implementation_contracts", update["technical_plan"])
@@ -481,7 +469,8 @@ class ProductPlanningRetryTests(unittest.TestCase):
         binding = runtime_plan["page_implementation_contracts"][0][
             "actionBindings"
         ][0]
-        self.assertEqual(binding["endpointId"], "guides.search")
+        self.assertEqual(binding["bindingType"], "local")
+        self.assertEqual(binding["localEffect"], "按关键字查询指南。")
 
     def test_candidate_repair_uses_editor_route_for_all_validation_errors(self) -> None:
         """动作绑定、Contract 与混合错误统一传递完整候选，由局部编辑器处理。"""

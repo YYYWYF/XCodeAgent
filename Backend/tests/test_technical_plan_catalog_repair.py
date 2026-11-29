@@ -1,4 +1,4 @@
-"""验证撤除模型目录否决后仍保留动作覆盖、局部重试和持久化。"""
+"""验证可选业务接口绑定仍保留引用校验、局部重试和持久化。"""
 
 from copy import deepcopy
 import json
@@ -40,17 +40,13 @@ class TechnicalPlanCatalogRepairTests(TestCase):
 
         return invoke
 
-    def test_catalog_requires_exact_business_action_and_step_coverage(self):
-        """空目录、漏业务步骤、重复或越界绑定在生成 Contract 前即被拒绝。"""
+    def test_catalog_rejects_invalid_declared_bindings(self):
+        """已填写的重复或越界绑定在生成 Contract 前即被拒绝。"""
 
-        for kind in ("empty", "missing_step", "duplicate", "unknown_action", "unknown_endpoint", "wrong_page"):
+        for kind in ("duplicate", "unknown_action", "unknown_endpoint", "wrong_page"):
             with self.subTest(kind=kind):
                 catalog = deepcopy(self.catalog)
-                if kind == "empty":
-                    catalog = {"entities": [], "contracts": [], "action_bindings": []}
-                elif kind == "missing_step":
-                    catalog["action_bindings"] = [b for b in catalog["action_bindings"] if b["stepId"] is None]
-                elif kind == "duplicate":
+                if kind == "duplicate":
                     catalog["action_bindings"].append(deepcopy(catalog["action_bindings"][0]))
                 elif kind == "unknown_action":
                     catalog["action_bindings"][0]["actionId"] = "not_declared"
@@ -60,6 +56,15 @@ class TechnicalPlanCatalogRepairTests(TestCase):
                     catalog["contracts"][0]["page_ids"] = ["order_detail"]
                 with self.assertRaises(ValueError):
                     validate_catalog(catalog, self.requirement["confirmed_product_plan"])
+
+    def test_catalog_allows_empty_or_partial_business_bindings(self):
+        """业务动作存在时仍允许空目录和只绑定部分业务步骤。"""
+
+        empty = {"entities": [], "contracts": [], "action_bindings": []}
+        self.assertEqual(validate_catalog(empty, self.requirement["confirmed_product_plan"]), empty)
+        catalog = deepcopy(self.catalog)
+        catalog["action_bindings"] = [b for b in catalog["action_bindings"] if b["stepId"] is None]
+        self.assertEqual(validate_catalog(catalog, self.requirement["confirmed_product_plan"]), catalog)
 
     def test_report_retries_binding_without_replanning_directory(self):
         """审查报告按错误输出在原映射片段重试，不撤下身份、实体或接口目录。"""
@@ -140,7 +145,7 @@ class TechnicalPlanCatalogRepairTests(TestCase):
         self.assertTrue(any(key.startswith("catalog-part:") for key in progress["completed"]))
 
     def test_confirmed_product_prose_does_not_add_a_separate_semantic_gate(self):
-        """已确认动作的文字不触发额外目录审查，也不引入跳过业务绑定的例外。"""
+        """已确认动作的文字不触发额外目录审查，也不改变产品事实。"""
 
         action = self.requirement["confirmed_product_plan"]["pages"][0]["actions"][0]
         action["name"] = "查看详情"
@@ -154,16 +159,14 @@ class TechnicalPlanCatalogRepairTests(TestCase):
         self.assertEqual(self.requirement, before)
         self.assertFalse(any("catalog_issue" in prompt for prompt in calls))
 
-    def test_page_still_rejects_missing_binding_and_unknown_endpoint(self):
-        """撤除模型审查后，原有动作覆盖和未知接口校验仍拒绝不完整页面。"""
+    def test_page_allows_missing_binding_but_rejects_unknown_endpoint(self):
+        """业务动作未选择接口时允许通过，已填写的未知接口仍被拒绝。"""
 
         product_page = self.requirement["confirmed_product_plan"]["pages"][0]
-        for kind in ("missing", "unknown"):
-            with self.subTest(kind=kind):
-                page = deepcopy(self.pages[0])
-                if kind == "missing":
-                    page["references"]["action_implementations"] = []
-                else:
-                    page["references"]["action_implementations"][0]["endpointId"] = "missing.read"
-                with self.assertRaises(ValueError):
-                    validate_page({"pages": [page]}, product_page, self.contracts)
+        page = deepcopy(self.pages[0])
+        page["references"]["action_implementations"] = []
+        self.assertEqual(validate_page({"pages": [page]}, product_page, self.contracts), page)
+        page = deepcopy(self.pages[0])
+        page["references"]["action_implementations"][0]["endpointId"] = "missing.read"
+        with self.assertRaisesRegex(ValueError, "不存在的 endpoint"):
+            validate_page({"pages": [page]}, product_page, self.contracts)

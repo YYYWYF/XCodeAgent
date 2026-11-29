@@ -138,7 +138,8 @@ def registry_prompt(requirement: dict, entities: list[dict]) -> str:
         "Contract 可供多页共享。"
         "page_ids 汇总该主体操作涉及的页面，page_ids 非空。"
         "entity_ids 汇总该能力涉及的实体，若能力不涉及实体，则将 entity_ids 填为 []。"
-        "所有业务动作所在页面必须被相应 Contract 覆盖。\n"
+        "根据已确认需求判断哪些能力需要接口，仅为这些能力建立 Contract 并关联使用页面。"
+        "business 动作可以完全由前端实现，不要求所有业务页面都有 Contract。\n"
         "只返回 {contracts:[{id,name,entity_ids,base_path,page_ids}]}。纯静态应用可以返回空数组。"
     )
     return _prompt("catalog_registry（全局 Contract 分组）", rules, context, requirement)
@@ -192,7 +193,8 @@ def endpoints_prompt(requirement: dict, identity: dict, entities: list, complete
         "本次只生成 contract 指定的业务实体或聚合的接口。entities 提供该 Contract 关联的实体及已生成字段。\n"
         "用户原始要求描述整个应用。其他业务主体的接口由各自的 Contract 生成。\n\n"
         "【2. 覆盖业务操作并复用接口】\n"
-        "检查 pages，完整覆盖当前主体的页面读取、business 动作及 sequence 中的 business 步骤，兼顾所需的读取与写入。\n"
+        "检查 pages，根据已确认需求只生成当前主体确实需要接口的读取和业务操作。"
+        "纯前端 business 动作及 sequence 中的本地业务步骤无需接口，不为补齐绑定生成接口。\n"
         "接口可跨页复用。普通 business 动作只使用一个主要业务接口，不能虚构步骤。\n"
         "页面刷新涉及主体和关联列表时，复用已有读取接口，后续页面阶段通过 endpoint_dependencies 的 trigger 声明完整刷新。\n"
         "现有接口确实缺少业务操作或所需数据时才补齐能力，不为解决映射格式错误重复创建接口。\n\n"
@@ -239,16 +241,17 @@ def bindings_prompt(requirement: dict, page: dict, catalog: dict) -> str:
     """根据已确认业务动作和接口目录生成单页动作映射。"""
 
     return _prompt("catalog_bindings（单页动作映射）", "只返回 {action_bindings:[{pageId,actionId,stepId,endpointId}]}。"
-        "完整且仅覆盖当前页面每个 business action 以及 sequence 的每个 business step，直接 action 的 stepId=null。"
-        "navigation/interface/external 不生成映射。同一槽位恰好映射一个现有接口，允许多个槽位复用同一接口。"
-        "required_slots 是已确认产品定义的完整合法槽位，pageId/actionId/stepId 必须逐字一致，不能增删或虚构步骤。"
-        "一个普通 business 动作即使刷新多类数据，也仍只有一个 stepId=null 的槽位，绑定主体的主要接口；"
+        "根据已确认需求判断哪些 business action 或 sequence 的 business step 需要接口，仅为这些槽位填写映射。"
+        "纯前端实现的动作和步骤省略映射；本页不需要接口时 action_bindings=[]。直接 action 的 stepId=null。"
+        "navigation/interface/external 不生成映射。已填写的同一槽位只能映射一个现有接口，允许多个槽位复用同一接口。"
+        "business_slots 列出允许绑定的合法槽位，不要求全部填写；所选 pageId/actionId/stepId 必须逐字一致，不能虚构步骤。"
+        "一个普通 business 动作即使刷新多类数据，也仍只有一个 stepId=null 的槽位，需要接口时绑定主体的主要接口；"
         "相关数据已有读取接口时，后续页面阶段在 endpoint_dependencies 中声明这些读取及刷新 trigger，"
         "不能把页面重读虚构成新的业务步骤，也不能声称主要接口会返回其他接口的数据。"
         "不能修改已确认 ProductPlan。"
         "只输出本页动作映射，不输出审查报告或其他章节。",
         {"page": _page_facts(page),
-            "required_slots": [{"pageId": page_id, "actionId": action_id, "stepId": step_id}
+            "business_slots": [{"pageId": page_id, "actionId": action_id, "stepId": step_id}
                 for page_id, action_id, step_id in sorted(business_slots({"pages": [page]}), key=str)],
             "endpoints": [{"contractId": contract["id"], **endpoint}
             for contract in catalog["contracts"] if page["pageId"] in contract["page_ids"] for endpoint in contract["endpoints"]]}, requirement)

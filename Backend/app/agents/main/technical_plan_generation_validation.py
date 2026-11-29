@@ -109,7 +109,7 @@ class _Dependency(_StrictFragment):
 
 
 class _DirectBinding(_StrictFragment):
-    """直接业务动作只选择一个 Endpoint。"""
+    """需要接口的直接业务动作只选择一个 Endpoint。"""
 
     actionId: str = Field(min_length=1)
     endpointId: str = Field(min_length=1)
@@ -229,7 +229,7 @@ def validate_contract(value: dict, catalog: dict, spec: dict) -> dict:
 
 
 def validate_page(value: dict, page: dict, contracts: list[dict]) -> dict:
-    """检查单页身份、业务动作和步骤覆盖，避免依赖最终归一化掩盖片段错误。"""
+    """检查单页身份和已填写的业务接口引用，避免归一化掩盖片段错误。"""
 
     items = value.get("pages")
     if set(value) != {"pages"} or not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):

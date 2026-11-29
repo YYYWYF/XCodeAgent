@@ -182,7 +182,7 @@ TechnicalPlan 包含：
 - `architecture` 三段技术架构、业务实体、API Contract、请求/响应 Schema；
 - `entities` 由技术规划模型根据已确认 ProductPlan 的页面、信息项、业务操作与业务流程独立生成，是实体与 API 的唯一字段事实源；技术规划不读取 RequirementSpec 的 `entities`；
 - API Contract 通过 `entity_ids` 关联实体。Schema 定义接口字段的结构和约束，字段的数据来源由后续 Endpoint API Design 建立映射；
-- ProductPlan 中 `business` action/step 到 endpoint 的 `action_implementations`；
+- ProductPlan 中需要接口的 `business` action/step 到 endpoint 的可选 `action_implementations`；
 - ProductPlan 与 UiManifest 的上游内容哈希。
 
 首版技术规划在同一个生成节点内分段完成：
@@ -198,7 +198,7 @@ TechnicalPlan 包含：
 
 技术规划片段仅在 `catalog_relationships` 调用开启模型思考。实体关系阶段收齐模型响应后提取 JSON 正文，供前端展示和目录解析。
 
-`catalog_entity` 只返回当前实体的 `{fields:[...]}`。`catalog_endpoints` 只返回当前 Contract 的 `{endpoints:[{id,name,method,path,summary}]}`。`catalog_bindings` 只返回当前页面的 `{action_bindings:[...]}`。字段和接口身份不能在其他片段重写。每个接口目录提交前检查能力归属：路径必须位于当前 `base_path` 的完整路径段范围内，不得占用其他已登记 Contract 的 ID 命名空间或更具体的路由范围；不同能力可以共享同一个 `base_path`，但仍不得重复声明相同接口。跨 Contract 的 Endpoint ID 与规范化 method/path 冲突反馈双方接口及归属。接口模型只额外读取其他能力的轻量 ID、名称和路径范围，不携带完整业务正文。恢复时重新校验当前候选接口缓存，原子撤下无效片段后定向重生成，保留有效身份、实体和其他接口；后续目录、映射依赖键包含已完成接口内容，来源改变后不会复用原错误依赖。各生成片段独立最多尝试三次，沿现有恢复入口执行。每页映射提交前检查真实业务槽位完整覆盖。静态页面不额外调用业务映射模型。
+`catalog_entity` 只返回当前实体的 `{fields:[...]}`。`catalog_endpoints` 只返回当前 Contract 的 `{endpoints:[{id,name,method,path,summary}]}`。`catalog_bindings` 只返回当前页面的 `{action_bindings:[...]}`。字段和接口身份不能在其他片段重写。每个接口目录提交前检查能力归属：路径必须位于当前 `base_path` 的完整路径段范围内，不得占用其他已登记 Contract 的 ID 命名空间或更具体的路由范围；不同能力可以共享同一个 `base_path`，但仍不得重复声明相同接口。跨 Contract 的 Endpoint ID 与规范化 method/path 冲突反馈双方接口及归属。接口模型只额外读取其他能力的轻量 ID、名称和路径范围，不携带完整业务正文。恢复时重新校验当前候选接口缓存，原子撤下无效片段后定向重生成，保留有效身份、实体和其他接口；后续目录、映射依赖键包含已完成接口内容，来源改变后不会复用原错误依赖。各生成片段独立最多尝试三次，沿现有恢复入口执行。每页映射只校验已填写槽位的身份、唯一性和接口归属；business 动作不强制绑定接口，目录可以为空。没有业务槽位的页面不额外调用业务映射模型。
 
 目录子片段以 `catalog-part:` 加阶段和内容摘要标识，校验后先落盘，连接中断或进程退出可从未完成片段继续。完整目录校验成功后，一次原子发布 `catalog`，同时撤下目录子片段引用；完整目录发布前不生成完整 Contract。映射或页面输出错误只在当前片段内重试，不撤下已通过的目录，也不要求目录变更。
 
@@ -218,7 +218,7 @@ API 契约中，`required` 约束请求参数和请求体。响应 Schema 在 `p
 
 实体描述用一句话说明对象及业务用途，避免罗列字段。每个实体在必填的唯一标识字段的 `label` 末尾加「（唯一标识）」。优先沿用已有的单字段业务标识。需求未指定时，技术规划可以选定一个稳定、每条记录都有值且适合在实体内保持唯一的业务字段。没有合适的字段时，显式声明整数 `id`，实体语义类型使用 `number`。接口响应、请求和路径参数保持同一身份类型，文本标识使用 `string`，整数标识使用 `integer`。技术规划的兜底契约也从显式字段生成。API JSON Schema 中，正整数业务输入使用 `integer` 和 `minimum=1`，非负数值包含 `minimum=0`。实体字段阶段将数值约束写入说明。
 
-逐页映射提示列出从已确认 ProductPlan 提取的全部合法动作/步骤槽位。普通 business 动作始终只有 stepId=null，不能因为刷新多个数据结果就在技术规划中虚构步骤。动作绑定主要业务接口；主体和关联列表已有独立读取接口时，在页面 endpoint_dependencies 中完整声明读取，并通过 trigger 明确初始加载/刷新时触发。不为此重复创建业务接口，也不能声称主要接口返回其他接口的数据。页面生成读取本页已生成的动作映射，补齐页面读取依赖，不再独立返回目录审查报告。片段独立尝试、Schema 依赖修复有界，保留原确认门，不修改已确认产品动作。
+逐页映射提示列出从已确认 ProductPlan 提取的全部合法动作/步骤槽位，模型根据已确认需求仅为需要接口的槽位填写映射，不要求完整覆盖。普通 business 动作始终只有 stepId=null，不能因为刷新多个数据结果就在技术规划中虚构步骤。需要接口的动作绑定主要业务接口；主体和关联列表已有独立读取接口时，在页面 endpoint_dependencies 中完整声明读取，并通过 trigger 明确初始加载/刷新时触发。不为补齐绑定创建业务接口，也不能声称主要接口返回其他接口的数据。纯前端业务动作或组合步骤省略映射，页面无接口需求时两个引用数组都可以为空。页面生成读取本页已生成的动作映射，补齐确实需要的页面读取依赖，不再独立返回目录审查报告。片段独立尝试、Schema 依赖修复有界，保留原确认门，不修改已确认产品动作。
 
 分批 Contract 提示将冻结目录、Schema 和引用标记为只读输入，并在输入之后重申当前响应的唯一根结构；接口批次仅返回 endpoints，禁止回传 schemas、endpoint_refs 或根级 authentication。Schema 目录给出 base 与 fields/required/references 同级的示例，字段批次仅返回 properties。意外回传只读上下文仍严格拒绝，不通过丢弃多余字段掩盖 Schema 变化；已通过片段保留，每个失败批次独立最多尝试三次。
 
@@ -318,7 +318,7 @@ TechnicalPlan 模型不再生成 `navigation`、`local`、`external` 或产品�
 平台规范化 TechnicalPlan 候选以及恢复失败 checkpoint 时，会把 `action_implementations` 和
 `stepBindings` 已明确选择且真实存在的 Endpoint 确定性并入同页 `endpoint_dependencies`。已有依赖的
 `usage`、`trigger` 和首屏标记保持不变；未知 Endpoint 不会被自动创建或掩盖，仍由一致性校验拒绝。
-存在完整候选后，缺失的业务 `action_implementations`、Contract、Schema、页面引用和混合错误统一通过
+存在完整候选后，已填写业务绑定的无效引用、Contract、Schema、页面引用和混合错误统一通过
 `grep/read_file/edit_file` 局部修复。模型按需查阅已确认 ProductPlan，并编辑绑定及必要依赖；平台仍严格
 校验业务 action/step、Endpoint 身份和全量引用闭合。首版修复与二次修改使用同一入口，不再按错误类别
 要求重写整个 Contract 或回落整份规划；修复预算耗尽后返回原错误审阅门。
@@ -375,7 +375,7 @@ TechnicalPlan 模型不再生成 `navigation`、`local`、`external` 或产品�
 - `external`：打开明确的外部目标；
 - `sequence`：由以上原子步骤组成的有序组合，例如提交成功后关闭弹窗并刷新。
 
-纯装饰控件和没有产品语义的 UI 内部控件不进入 ProductPlan actions，也不要求 TechnicalPlan 绑定。ProductPlan 决定导航、外部和组合业务结果，UiDesign 决定本地界面效果，TechnicalPlan 模型显式生成 `action_implementations`；确定性编译器合并三者且绝不根据按钮名称或 HTTP Method 猜测 endpoint。
+纯装饰控件和没有产品语义的 UI 内部控件不进入 ProductPlan actions，也不要求 TechnicalPlan 绑定。ProductPlan 决定导航、外部和组合业务结果，UiDesign 决定本地界面效果，TechnicalPlan 模型仅为需要接口的业务动作或步骤生成 `action_implementations`；未绑定接口的 business 动作和步骤沿已有 local 类型编译，效果读取可选 UI 说明或产品 expectedResult。确定性编译器合并三者且绝不根据按钮名称或 HTTP Method 猜测 endpoint。
 
 ### TechnicalPlan 上下文预算
 
@@ -421,7 +421,7 @@ TechnicalPlan -> independent Endpoint mapping -> api_design_readiness_gate confi
 
 ProductPlan 或 UiDesign 变化时重新确认受影响 TechnicalPlan/运行时页面契约；TechnicalPlan API 或 Schema 变化时使相关 Endpoint 设计和 Build DAG 失效。纯代码实现错误进入 SmallTask 修复，不回到规划阶段。
 
-TechnicalPlan 确认前执行确定性一致性检查：UI 中声明的每个业务操作、显示项和跳转必须能映射到 ProductPlan；每个 ProductPlan `business` action 和组合中的每个 `business` step 必须有且只有一个 endpoint 实现；TechnicalPlan 不得为 `navigation`、`interface` 或 `external` 行为重复作产品/UI 决策；每个技术绑定必须引用已存在的 action/step、endpoint、Schema 和页面。启用权限时，`authorization-manifest.v3` 必须完整覆盖 RequirementSpec 页面/操作规则及 ProductPlan 目标，确定性生成页面、顶层 action 和唯一系统资源，以及 Endpoint `operationResourceKeys` 的 ANY-OF 绑定；V1 出现数据权限字段必须拒绝确认。资源键、系统资源及 endpoint resource binding 均由确定性编译器生成。编译后的 `endpoint`、`navigation`、`local`、`external`、`sequence` 联合契约必须完整闭合，失败时不得进入工作台。
+TechnicalPlan 确认前执行确定性一致性检查：UI 中声明的每个业务操作、显示项和跳转必须能映射到 ProductPlan；ProductPlan `business` action 和组合中的 `business` step 可以不绑定接口，由模型根据已确认需求决定；已填写的接口绑定必须唯一，并引用已存在的业务 action/step、endpoint、Schema 和页面，所用接口也必须在同页依赖中声明。TechnicalPlan 不得为 `navigation`、`interface` 或 `external` 行为重复作产品/UI 决策。启用权限时，`authorization-manifest.v3` 必须完整覆盖 RequirementSpec 页面/操作规则及 ProductPlan 目标，确定性生成页面、顶层 action 和唯一系统资源，以及 Endpoint `operationResourceKeys` 的 ANY-OF 绑定；V1 出现数据权限字段必须拒绝确认。资源键、系统资源及 endpoint resource binding 均由确定性编译器生成。未绑定接口的业务动作及步骤编译为本地产品效果；编译后的 `endpoint`、`navigation`、`local`、`external`、`sequence` 联合契约必须完整闭合，失败时不得进入工作台。
 
 ## 上下文预算
 

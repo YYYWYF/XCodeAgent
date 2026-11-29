@@ -1,10 +1,10 @@
-"""校验接口目录对已确认业务动作的引用与完整覆盖。"""
+"""校验接口目录中已填写的业务动作引用。"""
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class CatalogBinding(BaseModel):
-    """一个页面内的业务动作或业务步骤必须由一个目录接口承接。"""
+    """记录选择了接口的业务动作或业务步骤。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     pageId: str = Field(min_length=1)
@@ -29,7 +29,7 @@ def business_slots(product: dict) -> set[tuple[str, str, str | None]]:
 
 
 def validate_catalog_coverage(catalog: dict, product: dict) -> None:
-    """完整覆盖产品业务槽位，拒绝漏项、重复、未知接口及错误页面归属。"""
+    """允许省略业务槽位，拒绝已填写映射的重复、未知引用及错误页面归属。"""
 
     expected, actual = business_slots(product), set()
     endpoints = {endpoint["id"]: set(contract["page_ids"])
@@ -41,6 +41,3 @@ def validate_catalog_coverage(catalog: dict, product: dict) -> None:
         if binding["pageId"] not in endpoints.get(binding["endpointId"], set()):
             raise ValueError(f"目录业务覆盖 {slot} 引用了未知接口或未声明所属页面。")
         actual.add(slot)
-    if expected - actual:
-        missing = sorted(expected - actual, key=str)
-        raise ValueError(f"目录遗漏业务 action/step 的接口覆盖：{missing}。")

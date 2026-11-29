@@ -178,11 +178,11 @@ class TechnicalPlanModularGenerationTests(TestCase):
         editor.assert_not_called()
 
     def test_failed_page_preserves_contracts_and_previous_pages(self):
-        """缺失业务步骤时只重生成失败页面，并保留其他页面和接口。"""
+        """引用未知业务步骤时只重生成失败页面，并保留其他页面和接口。"""
 
         outputs = fragment_outputs(self.catalog, self.contracts, self.pages)
         broken = deepcopy(self.pages[-1])
-        broken["references"]["action_implementations"][0]["stepBindings"] = []
+        broken["references"]["action_implementations"][0]["stepBindings"][0]["stepId"] = "unknown_step"
         outputs.insert(self.catalog_count + 4, json.dumps({"pages": [broken]}))
         with patch.object(planner.Settings, "from_env", return_value=self.settings), patch.object(
             planner, "_invoke_prompt_with_chat_model", side_effect=outputs,
@@ -192,7 +192,7 @@ class TechnicalPlanModularGenerationTests(TestCase):
             plan, errors, _ = planning._generate_valid_technical_plan({}, self.requirement, None)
         self.assertIsNotNone(plan, errors)
         self.assertEqual(model.call_count, self.catalog_count + 6)
-        self.assertIn("load", model.call_args_list[-1].args[0])
+        self.assertIn("已声明的业务 stepId", model.call_args_list[-1].args[0])
 
     def test_exhausted_fragment_budget_preserves_completed_fragments_for_retry(self):
         """持续失败仅消耗本模块三次机会，已完成片段能在同输入的后续调用复用。"""

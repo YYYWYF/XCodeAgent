@@ -65,7 +65,7 @@ def _technical_implementations(page: dict[str, Any]) -> list[dict[str, Any]]:
 def expected_business_action_implementations(
     product_page: dict[str, Any],
 ) -> dict[str, set[str] | None]:
-    """从 ProductPlan 提取 TechnicalPlan 必须实现的直接业务动作与组合业务步骤。"""
+    """从 ProductPlan 提取允许选择接口的直接业务动作与组合业务步骤。"""
 
     expected: dict[str, set[str] | None] = {}
     for action in _dict_items(product_page.get("actions")):
@@ -91,30 +91,20 @@ def _technical_action_binding_issues_for_page(
     *,
     page_id: str,
 ) -> list[dict[str, Any]]:
-    """以结构化 issue 表达单页缺失或不完整的业务 Action Endpoint 绑定。"""
+    """以结构化 issue 表达已填写组合映射中的未知或重复业务步骤。"""
 
     expected = expected_business_action_implementations(product_page)
     implementations = _implementation_index(page)
     issues: list[dict[str, Any]] = []
     for action_id, required_steps in expected.items():
         implementation = implementations.get(action_id)
-        if implementation is None:
-            issues.append(
-                {
-                    "kind": "missing_business_action_binding",
-                    "pageId": page_id,
-                    "actionId": action_id,
-                    "requiredStepIds": sorted(required_steps or set()),
-                }
-            )
-            continue
-        if required_steps is None:
+        if implementation is None or required_steps is None:
             continue
         actual_step_ids = [
             str(step.get("stepId") or "").strip()
             for step in _dict_items(implementation.get("stepBindings"))
         ]
-        if set(actual_step_ids) != required_steps or len(actual_step_ids) != len(
+        if set(actual_step_ids) - required_steps or len(actual_step_ids) != len(
             set(actual_step_ids)
         ):
             actual_steps = set(actual_step_ids)
@@ -124,7 +114,6 @@ def _technical_action_binding_issues_for_page(
                     "pageId": page_id,
                     "actionId": action_id,
                     "requiredStepIds": sorted(required_steps),
-                    "missingStepIds": sorted(required_steps - actual_steps),
                     "unexpectedStepIds": sorted(actual_steps - required_steps),
                 }
             )
@@ -135,7 +124,7 @@ def technical_action_binding_issues(
     technical_plan: dict[str, Any],
     product_plan: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """按 ProductPlan 权威行为规则汇总 TechnicalPlan 的结构化绑定缺口。"""
+    """按 ProductPlan 权威行为规则汇总已填写步骤映射的结构错误。"""
 
     technical_pages = {
         str(page.get("pageId") or "").strip(): page
@@ -162,26 +151,15 @@ def technical_action_binding_issue_messages(
 ) -> list[str]:
     """把结构化绑定 issue 转成既有的用户可读校验消息。"""
 
-    missing_by_page: dict[str, list[str]] = {}
     messages: list[str] = []
     for issue in issues:
         page_id = str(issue.get("pageId") or "").strip()
         action_id = str(issue.get("actionId") or "").strip()
-        if issue.get("kind") == "missing_business_action_binding":
-            missing_by_page.setdefault(page_id, []).append(action_id)
-        elif issue.get("kind") == "incomplete_business_sequence_binding":
+        if issue.get("kind") == "incomplete_business_sequence_binding":
             messages.append(
-                f"页面 {page_id} 的组合 action {action_id} 必须逐一绑定全部业务 stepId。"
+                f"页面 {page_id} 的组合 action {action_id} 只能绑定已声明的业务 stepId，且不得重复。"
             )
-    return [
-        *[
-            f"页面 {page_id} 的 TechnicalPlan 缺少业务 action endpoint 实现："
-            + "、".join(sorted(action_ids))
-            + "。"
-            for page_id, action_ids in missing_by_page.items()
-        ],
-        *messages,
-    ]
+    return messages
 
 
 def _product_behavior(action: dict[str, Any]) -> dict[str, Any]:
@@ -235,11 +213,12 @@ def _compile_product_action_binding(
     behavior = _product_behavior(action)
     behavior_type = str(behavior.get("type") or "business")
     if behavior_type == "business":
-        return {
-            "actionId": action_id,
-            "bindingType": "endpoint",
-            "endpointId": str(implementation.get("endpointId") or "").strip(),
-        }
+        endpoint_id = str(implementation.get("endpointId") or "").strip()
+        if endpoint_id:
+            return {"actionId": action_id, "bindingType": "endpoint", "endpointId": endpoint_id}
+        # business 表达产品结果；没有选择接口时，沿用该结果生成本地实现约定。
+        return {"actionId": action_id, "bindingType": "local",
+            "localEffect": ui_effect or str(behavior.get("expectedResult") or "").strip()}
     if behavior_type == "navigation":
         return {
             "actionId": action_id,
@@ -272,7 +251,12 @@ def _compile_product_action_binding(
         step_id = str(step.get("stepId") or "").strip()
         step_type = str(step.get("type") or "business")
         if step_type == "business":
-            steps.append({"type": "endpoint", "endpointId": step_bindings.get(step_id, "")})
+            endpoint_id = step_bindings.get(step_id, "")
+            if endpoint_id:
+                steps.append({"type": "endpoint", "endpointId": endpoint_id})
+            else:
+                steps.append({"type": "local", "localEffect": ui_step_effects.get(step_id, "")
+                    or str(step.get("expectedResult") or "").strip()})
         elif step_type == "navigation":
             steps.append({"type": "navigation", "targetPageId": str(step.get("targetPageId") or "")})
         elif step_type == "interface":
@@ -293,7 +277,7 @@ def _validate_technical_action_implementations(
     required_endpoint_ids: set[str],
     errors: list[str],
 ) -> None:
-    """校验 TechnicalPlan 只覆盖产品业务动作及业务步骤的 endpoint 决策。"""
+    """校验已填写的业务接口选择，未绑定的动作和步骤允许本地实现。"""
 
     implementations = _technical_implementations(page)
     by_action = {
@@ -333,7 +317,8 @@ def _validate_technical_action_implementations(
                 errors.append(f"页面 {page_id} 的直接业务 action {action_id} 不得声明 stepBindings。")
             continue
         step_bindings = _dict_items(implementation.get("stepBindings"))
-        actual_steps = [str(step.get("stepId") or "").strip() for step in step_bindings]
+        if "endpointId" in implementation:
+            errors.append(f"页面 {page_id} 的组合 action {action_id} 只能通过 stepBindings 选择业务步骤接口。")
         for step in step_bindings:
             step_id = str(step.get("stepId") or "").strip()
             endpoint_id = str(step.get("endpointId") or "").strip()

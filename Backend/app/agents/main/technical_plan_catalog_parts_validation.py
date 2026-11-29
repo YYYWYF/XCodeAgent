@@ -6,7 +6,7 @@ import re
 from pydantic import Field
 
 from app.agents.main.technical_plan_catalog_conflict import CatalogContractConflict
-from app.agents.main.technical_plan_catalog_repair import CatalogBinding, business_slots, validate_catalog_coverage
+from app.agents.main.technical_plan_catalog_repair import CatalogBinding, validate_catalog_coverage
 from app.agents.main.technical_plan_generation_validation import (
     _StrictFragment, _Entity, _Endpoint, _check, _unique, validate_catalog,
 )
@@ -69,24 +69,21 @@ def validate_relationships(value: dict) -> dict:
 
 
 def validate_registry(value: dict, product: dict, *, entities: list[dict]) -> dict:
-    """检查 Contract 使用已确定的实体，并覆盖已确认的业务页面。"""
+    """检查已声明 Contract 的实体和页面引用，允许业务页面不使用接口。"""
 
     registry = _Registry.model_validate(value).model_dump()
     _unique([contract["id"] for contract in registry["contracts"]], "Contract ID")
     entity_ids = {entity["id"] for entity in entities}
     pages = {page["pageId"] for page in product.get("pages", [])}
-    claimed, groups = set(), {}
+    groups = {}
     for contract in registry["contracts"]:
         _unique(contract["entity_ids"], "Contract 实体引用")
         _unique(contract["page_ids"], "Contract 页面引用")
         if set(contract["entity_ids"]) - entity_ids or set(contract["page_ids"]) - pages:
             raise ValueError("全局身份目录引用了未知实体或页面。")
-        claimed.update(contract["page_ids"])
         # 同一实体集合及同一路径边界不能仅因页面或读写用途拆为多个分组。
         signature = (tuple(sorted(contract["entity_ids"])), _route(contract["base_path"]))
         groups.setdefault(signature, []).append(contract)
-    if {slot[0] for slot in business_slots(product)} - claimed:
-        raise ValueError("目录遗漏业务页面的 Contract 归属。")
     _check(validate_technical_plan_chinese_prose({"api_contracts": registry["contracts"]}))
     # 先完成整个响应的基础检查，避免无关名称错误阻塞只允许修改冲突组的联合片段。
     if any(not re.search(r"[\u3400-\u9fff]", contract["name"]) for contract in registry["contracts"]):
@@ -178,13 +175,13 @@ def validate_endpoint_directory(value: dict, *, identity: dict, entities: list, 
     _validate_endpoint_conflicts(part["endpoints"], identity, completed)
     _validate_endpoint_ownership(part["endpoints"], identity, registry)
     candidate = {"entities": entities, "contracts": [*completed, {**identity, **part}], "action_bindings": []}
-    # 此阶段尚未生成动作映射，只检查全部已完成接口的全局身份和引用；完整覆盖在逐页阶段验证。
+    # 此阶段尚未生成动作映射，只检查全部已完成接口的全局身份和引用。
     validate_catalog(candidate, {"pages": [{"pageId": page["pageId"], "actions": []} for page in product.get("pages", [])]})
     return part
 
 
 def validate_page_bindings(value: dict, *, page: dict, catalog: dict) -> dict:
-    """逐页校验业务槽位完整覆盖及接口引用，不改变共享目录。"""
+    """逐页校验已填写业务槽位及接口引用，允许省略本地实现的动作。"""
 
     if set(value) != {"action_bindings"} or not isinstance(value["action_bindings"], list):
         raise ValueError("页面映射阶段只能返回 {action_bindings:[业务映射]}。")

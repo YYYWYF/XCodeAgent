@@ -124,13 +124,15 @@ class TechnicalPlanCatalogPartsTests(TestCase):
         self.assertEqual(sum("catalog_entity" in prompt.splitlines()[0] for prompt in resumed.calls), 1)
 
     def test_bad_binding_retries_same_page_without_replanning_apis(self):
-        """动作映射漏组合步骤时，不重复全局身份、实体字段或接口目录。"""
+        """动作映射引用未知接口时，不重复全局身份、实体字段或接口目录。"""
 
         progress = {}
-        missing = self.catalog["action_bindings"].pop()
-        with self.assertRaisesRegex(ValueError, "目录遗漏业务"):
+        binding = self.catalog["action_bindings"][-1]
+        endpoint_id = binding["endpointId"]
+        binding["endpointId"] = "missing.read"
+        with self.assertRaisesRegex(ValueError, "未知接口"):
             generate_technical_plan_sections(self.requirement, invoke=self.model, fragments=progress)
-        self.catalog["action_bindings"].append(missing)
+        binding["endpointId"] = endpoint_id
         resumed = CatalogModel(self.catalog, self.contracts, self.pages)
         result = generate_technical_plan_sections(self.requirement, invoke=resumed, fragments=progress)
         self.assertEqual(result["pages"], self.pages)

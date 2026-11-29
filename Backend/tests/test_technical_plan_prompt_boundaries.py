@@ -52,7 +52,8 @@ class TechnicalPlanPromptBoundaryTests(TestCase):
         for page, step_id in ((self.page, None), (self.requirement["confirmed_product_plan"]["pages"][2], "load")):
             prompt = bindings_prompt(self.requirement, page, self.catalog)
             context = json.loads(prompt.splitlines()[-1])
-            self.assertEqual(context["required_slots"], [{"pageId": page["pageId"], "actionId": "refresh", "stepId": step_id}])
+            self.assertEqual(context["business_slots"], [{"pageId": page["pageId"], "actionId": "refresh", "stepId": step_id}])
+            self.assertIn("不要求全部填写", prompt)
         self.assertEqual(self.requirement, self.original)
 
     def test_invented_step_has_actionable_feedback_without_invalidating_catalog(self):
@@ -75,7 +76,7 @@ class TechnicalPlanPromptBoundaryTests(TestCase):
         page["actions"].append({"actionId": "open_customer", "name": "查看客户", "description": "跳转客户详情。",
             "requiresConfirmation": False, "behavior": {"type": "navigation", "targetPageId": "customers", "expectedResult": "查看客户。"}})
         prompt = page_prompt(self.requirement, self.catalog, page, self.contracts)
-        line = next(line for line in prompt.splitlines() if line.startswith("合法业务槽位"))
+        line = next(line for line in prompt.splitlines() if line.startswith("可选业务槽位"))
         slots = json.loads(line.split("：", 1)[1])
         self.assertEqual(slots, [{"pageId": page["pageId"], "actionId": "refresh", "stepId": None}])
         self.assertIn("即使跳转目标有读取接口也不能把导航动作", prompt)

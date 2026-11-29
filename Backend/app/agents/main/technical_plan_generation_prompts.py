@@ -21,6 +21,7 @@ COMMON_RULES = (
     "只返回本阶段要求的一个完整 JSON 根对象，不返回 Markdown、说明或其他章节。"
     "所有用户可见名称、说明和 trigger 使用简体中文；ID、字段名、路径和类型保留技术标识。"
     "只实现已确认 ProductPlan 的业务事实，不新增业务需求。"
+    "business 表达业务结果，由模型根据已确认需求判断是否需要接口；纯前端动作可以没有接口绑定，不为绑定补造接口。"
     "后端固定 Java8 + Springboot，数据库 MySQL8，缓存 Redis。"
     "实体只定义业务语义，不输出 data_source、data_sources、物理来源、字段映射或 SQL。"
     "不输出 authorization_manifest、角色、资源键、策略或权限绑定，平台稍后统一编译。"
@@ -112,7 +113,7 @@ def contract_prompt(requirement: dict, catalog: dict, spec: dict) -> str:
 def page_prompt(requirement: dict, catalog: dict, page: dict, contracts: list[dict]) -> str:
     """为一个页面提供所有精简接口条目，保留跨模块复用且不灌入完整 Schema。"""
 
-    required_slots = [{"pageId": page_id, "actionId": action_id, "stepId": step_id}
+    allowed_slots = [{"pageId": page_id, "actionId": action_id, "stepId": step_id}
         for page_id, action_id, step_id in sorted(business_slots({"pages": [page]}), key=str)]
     endpoints = [
         {"contractId": contract["id"], "entity_ids": contract["entity_ids"], **endpoint,
@@ -126,24 +127,25 @@ def page_prompt(requirement: dict, catalog: dict, page: dict, contracts: list[di
         "只返回 {pages: [{pageId,references: {endpoint_dependencies: [...],action_implementations: [...]}}]}，"
         "且只能返回目标页面。只能选择目录中已有 Endpoint，不能生成实体、API 或 Schema。"
         "endpoint_dependencies 每项为 {endpoint_id,usage,trigger,required_for_initial_load}，"
-        "必须覆盖初始页面读取和本页全部业务操作，初始读取设 required_for_initial_load=true。"
+        "只声明本页实际使用的接口，包括需要接口的初始读取和业务操作；纯前端页面可返回空数组。"
+        "需要接口的初始读取设 required_for_initial_load=true。"
         "同一页面的同一 endpoint_id 在 endpoint_dependencies 中必须且只能声明一次；"
         "初始读取、多个 action 或多个 step 复用同一接口时合并为一条依赖，"
         "只要初始读取需要该接口就设 required_for_initial_load=true，trigger 合并说明触发场景。"
-        "直接 business action 恰好一个 {actionId,endpointId}；"
+        "仅为需要接口的直接 business action 填写一个 {actionId,endpointId}；纯前端动作省略。"
         "这里绑定主要业务接口；页面刷新若涉及主体和关联列表，必须在 endpoint_dependencies 中完整声明所有读取接口，"
         "并在每条 trigger 明确初始加载/刷新动作，不能漏掉关联数据或虚构 stepBindings。"
         "不得声称主要接口返回其他接口的数据。"
-        "包含 business 步骤的 sequence 恰好一个 {actionId,stepBindings:[{stepId,endpointId}]}，"
-        "覆盖每个且仅包含 business stepId。navigation/interface/external 不进入 action_implementations。"
+        "sequence 只为其中需要接口的 business 步骤填写 {actionId,stepBindings:[{stepId,endpointId}]}，"
+        "本地业务步骤省略；没有接口步骤时省略该 action。navigation/interface/external 不进入 action_implementations。"
         "actionId 只在当前 pageId 内解释。所有选择的接口也必须进入 endpoint_dependencies。"
-        "只读展示页面的 action_implementations 可以为空，但仍应绑定所需的页面读取接口。\n"
+        "任何页面的 action_implementations 都可以为空，是否需要读取接口依据已确认需求判断。\n"
         f"目标页面：{_json(page)}\n"
-        f"合法业务槽位（只能为这些动作生成 action_implementations）：{_json(required_slots)}\n"
+        f"可选业务槽位（仅为需要接口的动作或步骤填写 action_implementations）：{_json(allowed_slots)}\n"
         f"本页目录动作映射：{_json([binding for binding in catalog['action_bindings'] if binding['pageId'] == page['pageId']])}\n"
         f"只读接口目录：{_json(endpoints)}\n"
         + technical_plan_feedback_prompt(requirement)
         + "只输出页面技术引用，不输出审查报告或其他章节。\n"
-        "返回前按合法业务槽位逐项核对：其他 actionId 属于上游导航/界面/外部行为，不得绑定 Endpoint，"
+        "返回前核对已填写的接口映射：必须引用合法业务槽位；其他 actionId 属于上游导航/界面/外部行为，不得绑定 Endpoint，"
         "即使跳转目标有读取接口也不能把导航动作写入 action_implementations。\n"
     )
