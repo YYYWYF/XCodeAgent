@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from app.agents.main.technical_plan_generation import generate_technical_plan_sections
-from app.agents.main.technical_plan_catalog_parts_validation import validate_registry
+from app.agents.main.technical_plan_catalog_parts_validation import validate_backend_registry
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
 from tests.technical_plan_catalog_fixture import catalog_response, catalog_responses
 from tests.test_technical_plan_modular_generation import modular_fixture, fragment_outputs
@@ -60,7 +60,7 @@ class TechnicalPlanCatalogPartsTests(TestCase):
                 self.assertIn("只有已确认需求明确要求由该接口返回记录标识或其他数据时", prompt)
         contexts = [json.loads(prompt.splitlines()[-1]) for prompt in self.model.calls[:8]]
         self.assertNotIn("fields", catalog_response(self.model.calls[0], self.catalog)["entities"][0])
-        self.assertEqual({page["pageId"] for page in contexts[2]["pages"]}, {"orders", "order_detail"})
+        self.assertEqual({page["pageId"] for page in contexts[1]["pages"]}, {"orders", "order_detail"})
         self.assertNotIn("SECRET-DO-NOT-PROMPT", "".join(self.model.calls))
         self.assertFalse(any(key.startswith("catalog-part:") for key in progress["completed"]))
         self.assertEqual(progress["completed"]["catalog"], self.catalog)
@@ -68,11 +68,11 @@ class TechnicalPlanCatalogPartsTests(TestCase):
     def test_registry_rejects_unknown_ownership_and_old_bulk_response(self):
         """旧的整目录包络及未知实体归属不能作为当前全局身份响应。"""
 
-        registry = catalog_responses(self.catalog)[1]
-        for value in (self.catalog, {"entities": [], "contracts": []},
+        registry = catalog_responses(self.catalog)[0]
+        for value in (self.catalog, {"contracts": []}, {"entities": []},
                 {**registry, "contracts": [{**registry["contracts"][0], "entity_ids": ["unknown"]}]}):
             with self.subTest(value=list(value)), self.assertRaises(ValueError):
-                validate_registry(value, self.requirement["confirmed_product_plan"], entities=self.catalog["entities"])
+                validate_backend_registry(value, self.requirement["confirmed_product_plan"])
 
     def test_cross_contract_route_conflict_uses_bounded_joint_repair(self):
         """跨组路由冲突改用联合片段，耗尽后保留原分组及成功接口。"""
@@ -153,10 +153,10 @@ from tests.technical_plan_catalog_fixture import catalog_response
 req,catalog=json.load(open(sys.argv[1]))
 count=0
 def invoke(prompt):
-    """两个身份阶段及首实体同步成功后，模拟测试进程立即结束。"""
+    """联合目录及首实体同步成功后，模拟测试进程立即结束。"""
     global count
     count+=1
-    if count>3:os._exit(73)
+    if count>2:os._exit(73)
     return json.dumps(catalog_response(prompt,catalog))
 generate_technical_plan_sections(req,invoke=invoke)
 '''
@@ -165,7 +165,7 @@ generate_technical_plan_sections(req,invoke=invoke)
             store = TechnicalPlanFragmentStore(workspace)
             directory = json.loads(store.path.read_text())
             self.assertNotIn("catalog", directory["completed"])
-            self.assertEqual(len(directory["completed"]), 3)
+            self.assertEqual(len(directory["completed"]), 2)
             resumed = CatalogModel(self.catalog, self.contracts, self.pages)
             result = generate_technical_plan_sections(requirement, invoke=resumed)
             self.assertEqual(result["api_contracts"], self.contracts)
@@ -181,7 +181,7 @@ generate_technical_plan_sections(req,invoke=invoke)
                     generate_technical_plan_sections(requirement, invoke=self.model)
             directory = json.loads(TechnicalPlanFragmentStore(workspace).path.read_text())
             self.assertNotIn("catalog", directory["completed"])
-            self.assertEqual(len(directory["completed"]), 9)
+            self.assertEqual(len(directory["completed"]), 8)
             resumed = CatalogModel(self.catalog, self.contracts, self.pages)
             generate_technical_plan_sections(requirement, invoke=resumed)
             self.assertFalse(any("catalog_" in prompt.splitlines()[0] for prompt in resumed.calls))

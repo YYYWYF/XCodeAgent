@@ -180,29 +180,29 @@ TechnicalPlan 通过结构化面板审阅，完整展示所有 Path/Query/Header
 TechnicalPlan 包含：
 
 - `architecture` 三段技术架构、业务实体、API Contract、请求/响应 Schema；
-- `entities` 由技术规划模型根据已确认 ProductPlan 的页面、信息项、业务操作与业务流程独立生成，是实体与 API 的唯一字段事实源；技术规划不读取 RequirementSpec 的 `entities`；
+- `entities` 仅描述后端需要持久化管理的建表对象，由技术规划模型根据已确认 ProductPlan 与业务 API 联合决定；前端固定数据、展示字段和本地筛选不生成实体。技术规划不读取 RequirementSpec 的 `entities`；
 - API Contract 通过 `entity_ids` 关联实体。Schema 定义接口字段的结构和约束，字段的数据来源由后续 Endpoint API Design 建立映射；
 - ProductPlan 中需要接口的 `business` action/step 到 endpoint 的可选 `action_implementations`；
 - ProductPlan 与 UiManifest 的上游内容哈希。
 
 首版技术规划在同一个生成节点内分段完成：
 
-1. `catalog_relationships` 先统一全应用的实体身份和从属关系，`catalog_registry` 再引用这些实体确定业务 Contract 的页面归属。随后逐实体展开字段、逐 Contract 生成精简接口目录，逐页面生成业务 action/step 的 `action_bindings`。程序合并并验证完整目录。
+1. `catalog_registry` 在同一次轻量决策中确定全应用后端实体、直接从属关系及业务 API Contract 的页面归属。没有后端需求时实体和 Contract 同时为空；数据库模式不代表每种页面数据都需要建表。随后仅为已确定的后端范围逐实体展开字段、逐 Contract 生成精简接口目录，逐页面生成业务 action/step 的 `action_bindings`。程序合并并验证完整目录。
 2. 按业务能力划分 Contract；小 Contract 一次生成参数、请求/响应 Schema 和 Endpoint，大 Contract 在同一身份内分批生成后拼接，只读取关联实体与页面需求，各 Contract 的 Schema 引用在自身内部闭合。
 3. 按页面分别生成 `endpoint_dependencies` 和 `action_implementations`，读取精简全局接口目录，支持跨页面及跨模块复用同一接口，不重复生成实体或 API。
 4. 程序组装现有 TechnicalPlan，补齐固定架构、权限 Manifest、上游哈希并执行原完整校验，保存完整内部 JSON 后停在原技术规划确认门。
 
-`catalog_relationships` 返回 `{entities:[{id,name,description,owned_entity_ids}]}`。模型根据已确认的流程和页面操作推导资源归属，并在 `owned_entity_ids` 中列出直接从属于当前主体的实体 ID。跨主体共用按实体类型判断，同一类型的多条记录仍属于同一主体。`catalog_registry` 读取确定的实体，返回 `{contracts:[{id,name,entity_ids,base_path,page_ids}]}`，其缓存键包含实体身份和关系的摘要。平台先生成从属实体的字段，再通过 `owned_entities` 向主体提供已生成的直接从属实体字段。字段引用由已确认业务操作决定。字段片段的缓存键包含目录实体摘要及已注入的从属实体内容摘要。目录规则纳入候选生成的缓存摘要。正式 TechnicalPlan 实体按目录原顺序组装，由 `id`、`name`、`description` 和 `fields` 构成。
+`catalog_registry` 只返回 `{entities:[{id,name,description,owned_entity_ids}],contracts:[{id,name,entity_ids,base_path,page_ids}]}`，不展开字段或 Endpoint。每个实体必须由至少一个 Contract 的 `entity_ids` 引用，包括实际使用的从属实体；孤立实体由当前片段重试修正，不能静默删除或通过补造 CRUD 保留。无需建表的 API 不虚构实体。模型在 `owned_entity_ids` 中列出直接从属于当前主体的实体 ID；跨主体共用按实体类型判断，同一类型的多条记录仍属于同一主体。平台先生成从属实体字段，再通过 `owned_entities` 向主体提供只读字段参考。字段片段的缓存键包含实体目录及已注入从属字段摘要，联合目录规则纳入整轮候选生成摘要。正式 TechnicalPlan 实体按目录原顺序组装，由 `id`、`name`、`description` 和 `fields` 构成。
 
-目录阶段的页面上下文使用页面 ID、名称、用途、去重后的信息项标签，以及业务动作说明和组合动作中的业务步骤结果。实体字段、接口目录和动作映射阶段继续读取各自所需的页面详情。
+仅联合目录阶段保留页面 ID、名称、用途、描述、信息项的完整说明与验收要求，以及业务动作说明和组合动作中的业务步骤结果，避免裁剪掉固定数据、本地筛选或持久化需求。实体字段、接口目录、动作映射和冲突修复阶段沿用原页面上下文，不额外增加页面描述与验收要求；从属关系沿用原处理方式，不新增引用强校验。没有实体时，前端仍从 ProductPlan 的页面描述、操作及验收要求获得展示字段与交互目标。
 
-技术规划片段仅在 `catalog_relationships` 调用开启模型思考。实体关系阶段收齐模型响应后提取 JSON 正文，供前端展示和目录解析。
+技术规划片段仅在 `catalog_registry` 联合目录调用开启模型思考。该阶段收齐模型响应后提取 JSON 正文，供原过程展示和目录解析。
 
 `catalog_entity` 只返回当前实体的 `{fields:[...]}`。`catalog_endpoints` 只返回当前 Contract 的 `{endpoints:[{id,name,method,path,summary}]}`。`catalog_bindings` 只返回当前页面的 `{action_bindings:[...]}`。字段和接口身份不能在其他片段重写。每个接口目录提交前检查能力归属：路径必须位于当前 `base_path` 的完整路径段范围内，不得占用其他已登记 Contract 的 ID 命名空间或更具体的路由范围；不同能力可以共享同一个 `base_path`，但仍不得重复声明相同接口。跨 Contract 的 Endpoint ID 与规范化 method/path 冲突反馈双方接口及归属。接口模型只额外读取其他能力的轻量 ID、名称和路径范围，不携带完整业务正文。恢复时重新校验当前候选接口缓存，原子撤下无效片段后定向重生成，保留有效身份、实体和其他接口；后续目录、映射依赖键包含已完成接口内容，来源改变后不会复用原错误依赖。各生成片段独立最多尝试三次，沿现有恢复入口执行。每页映射只校验已填写槽位的身份、唯一性和接口归属；business 动作不强制绑定接口，目录可以为空。没有业务槽位的页面不额外调用业务映射模型。
 
 目录子片段以 `catalog-part:` 加阶段和内容摘要标识，校验后先落盘，连接中断或进程退出可从未完成片段继续。完整目录校验成功后，一次原子发布 `catalog`，同时撤下目录子片段引用；完整目录发布前不生成完整 Contract。映射或页面输出错误只在当前片段内重试，不撤下已通过的目录，也不要求目录变更。
 
-实体关系、Contract 分组、单个实体字段和单个 Contract 的精简接口目录各为一个独立重试单位。整个应用的完整目录由代码组装，沿用原有全局引用校验和业务确认规则。
+实体与 Contract 联合目录、单个实体字段和单个 Contract 的精简接口目录各为一个独立重试单位。整个应用的完整目录由代码组装，沿用原有全局引用校验和业务确认规则。首次生成、正式修订及确认共用后端范围校验；删除后端能力时，同一修订操作批次须删除不再被任何 API 使用的实体及其引用，共享实体仍被使用时保留。空 Endpoint 壳不能证明实体仍在使用。所有新版本仍需显式确认，不自动改写已确认计划或数据库。
 
 分组阶段校验相同实体集合与相同规范化路径边界的重叠分组，不能仅按页面、管理/展示或读写拆开同一主体；实体集合不同的能力仍可共享路径范围。此类分组冲突，以及接口阶段实际发现的跨组 Endpoint ID 或规范化 method/path 冲突，通过内部结构化异常携带冲突双方和候选，立即进入同一个 `catalog_joint_repair` 模型片段，不再要求后生成的一组独自修正。模型同时读取冲突组的定义、已有或失败接口、相关实体及已确认页面，可以保留不同业务边界并联合调整接口，或合并同一业务主体。只能保留冲突组原 ID（合并保留其一），完整保留实体和页面引用并集；无关分组及其已生成接口只读，不允许修改 ProductPlan、实体字段、Schema 或正式产物。所有返回分组和接口一起通过原归属、全局身份、路由及引用校验后，才原子发布当前分组及接口缓存，重算依赖键并复用无关已完成接口；失败、停止或存储错误不能发布单侧结果。联合片段仍最多尝试三次，同一分组组合反复引起的回溯链最多三轮；其他片段预算和最终显式确认门保持不变。前端失败提示保留具体路由、参数、双方分组和尝试数，不因诊断包含斜杠或括号而整条隐藏；内部片段哈希及堆栈继续剔除。
 
@@ -216,7 +216,7 @@ API 契约中，`required` 约束请求参数和请求体。响应 Schema 在 `p
 
 契约阶段为默认写操作生成当前 Contract 共享的 `OperationResult` 响应 Schema，只包含布尔属性 `success`（例如 `{"success":true}`）。明确要求返回业务数据时，响应按要求定义。删除接口明确要求无响应体时，`response_schema_ref` 取 `null`。
 
-实体描述用一句话说明对象及业务用途，避免罗列字段。每个实体在必填的唯一标识字段的 `label` 末尾加「（唯一标识）」。优先沿用已有的单字段业务标识。需求未指定时，技术规划可以选定一个稳定、每条记录都有值且适合在实体内保持唯一的业务字段。没有合适的字段时，显式声明整数 `id`，实体语义类型使用 `number`。接口响应、请求和路径参数保持同一身份类型，文本标识使用 `string`，整数标识使用 `integer`。TechnicalPlan 只保存模型根据已确认需求生成的接口；有实体也可以没有接口，空接口目录保持为空，平台不从实体补造 CRUD，也不向已有接口合并默认 Schema 或鉴权。API JSON Schema 中，正整数业务输入使用 `integer` 和 `minimum=1`，非负数值包含 `minimum=0`。实体字段阶段将数值约束写入说明。
+实体描述用一句话说明对象及业务用途，避免罗列字段。每个实体在必填的唯一标识字段的 `label` 末尾加「（唯一标识）」。优先沿用已有的单字段业务标识。需求未指定时，技术规划可以选定一个稳定、每条记录都有值且适合在实体内保持唯一的业务字段。没有合适的字段时，显式声明整数 `id`，实体语义类型使用 `number`。接口响应、请求和路径参数保持同一身份类型，文本标识使用 `string`，整数标识使用 `integer`。TechnicalPlan 只保存模型根据已确认后端需求共同决定的实体和接口；没有后端需求时两份目录同时为空，平台不从实体补造 CRUD，也不向已有接口合并默认 Schema 或鉴权。API JSON Schema 中，正整数业务输入使用 `integer` 和 `minimum=1`，非负数值包含 `minimum=0`。实体字段阶段将数值约束写入说明。
 
 逐页映射提示列出从已确认 ProductPlan 提取的全部合法动作/步骤槽位，模型根据已确认需求仅为需要接口的槽位填写映射，不要求完整覆盖。普通 business 动作始终只有 stepId=null，不能因为刷新多个数据结果就在技术规划中虚构步骤。需要接口的动作绑定主要业务接口；主体和关联列表已有独立读取接口时，在页面 endpoint_dependencies 中完整声明读取，并通过 trigger 明确初始加载/刷新时触发。不为补齐绑定创建业务接口，也不能声称主要接口返回其他接口的数据。纯前端业务动作或组合步骤省略映射，页面无接口需求时两个引用数组都可以为空。页面生成读取本页已生成的动作映射，补齐确实需要的页面读取依赖，不再独立返回目录审查报告。片段独立尝试、Schema 依赖修复有界，保留原确认门，不修改已确认产品动作。
 
@@ -439,6 +439,6 @@ ProductPlan 每次自动修复只回灌最多八条校验摘要，TechnicalPlan 
 
 TechnicalPlan 分模块生成时，每个身份目录、实体字段、接口目录、页面绑定、完整小 Contract、Schema 目录、字段组、接口批次和页面技术引用各自拥有最多三次尝试。片段耗尽后不再进入外层重试；同一目录或 Contract Schema 决策的依赖修复链单独最多三轮，成功片段继续复用。完整候选取得后，正式契约的“校验 → 局部编辑修复”仍保留最多三轮预算，与片段次数分离。任一预算耗尽时，节点停留在 `technical_planning` 并返回 `technical_plan_generation_error`，仅包含精简错误与重新生成操作，不写入 TechnicalPlan JSON，也不发出确认产物。失败后的重新生成仍标记为 `repair`：当前 TechnicalPlan 缺失或为空且事务未声明基线摘要时，技术入口与统一兜底执行器允许重入，由节点使用内部候选和错误续修，候选缺失时重新生成；已有计划或已声明摘要必须严格匹配，`revise` 始终要求有效基线。修复或重新生成通过校验后仍必须等待用户确认。规划模型的 `llm.token` 原始 JSON 只用于内部生成过程，前端聊天和历史消息均不得展示；确认卡和右侧文档通过唯一 Workflow `state.artifactRefs` 按需读取结构化计划。服务端在正文外置前投影 `state.technicalPlanConfirmed`，前端只有在当前技术阶段 completed、该值为 true、lifecycle 已进入模板阶段且正式 TechnicalPlan JSON 的确认回执完整时才能触发模板交接；正文引用本身与旧确认回执都不代表新版本已确认。
 
-TechnicalPlan 的实体定义严格校验和页面行为闭合校验暂时暂停。TechnicalPlan 校验页面路由，以及 API Contract 的 `entity_ids`、Schema 引用和 Endpoint 结构。
+TechnicalPlan 的实体字段定义严格校验和页面行为闭合校验暂时暂停。建表实体必须被实际 API 使用的范围校验保持启用；TechnicalPlan 同时校验页面路由，以及 API Contract 的 `entity_ids`、Schema 引用和 Endpoint 结构。
 
 任何完整 TSX、数据库工具原始输出、仓库扫描结果和历史日志都写入文件，只向主上下文返回路径、哈希和有界摘要。

@@ -423,6 +423,9 @@ class ProductPlanningRetryTests(unittest.TestCase):
                 }
             ],
         }
+        # 本用例只声明指南 API，其他业务实体不能作为无接口的建表对象混入候选。
+        invalid_plan["entities"] = [entity for entity in invalid_plan["entities"]
+            if entity["id"] == requirement_spec["entities"][0]["id"]]
         state = {
             "workspace": self._technical_planning_state()["workspace"],
             "workflow_scope": "application_planning",

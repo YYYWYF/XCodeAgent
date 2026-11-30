@@ -11,6 +11,7 @@ from app.services.page_implementation_contract import (
     build_page_implementation_contracts, validate_page_implementation_contracts,
 )
 from app.services.project_plan import create_technical_plan, validate_technical_plan_api_contracts
+from app.graph.nodes.planning import _project_plan_validation_errors
 from tests.test_technical_plan_modular_generation import modular_fixture
 
 
@@ -32,7 +33,7 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
         page = {"pageId": product_page["pageId"], "references": {
             "endpoint_dependencies": [], "action_implementations": [],
         }}
-        responses = iter([{"entities": []}, {"contracts": []}, {"action_bindings": []}, {"pages": [page]}])
+        responses = iter([{"entities": [], "contracts": []}, {"action_bindings": []}, {"pages": [page]}])
         prompts = []
 
         def invoke(prompt):
@@ -43,7 +44,8 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
 
         sections = generate_technical_plan_sections(self.requirement, invoke=invoke)
         plan = create_technical_plan(self.requirement, agent_plan=sections)
-        self.assertEqual(len(prompts), 4)
+        self.assertEqual(len(prompts), 3)
+        self.assertEqual(plan["entities"], [])
         self.assertEqual(plan["api_contracts"], [])
         self.assertEqual(validate_page_implementation_contracts(plan, self.product), [])
         binding = build_page_implementation_contracts(plan, self.product, {})[0]["actionBindings"][0]
@@ -62,8 +64,8 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
         )}]}
         self.assertEqual(validate_registry(registry, self.product, entities=self.catalog["entities"]), registry)
 
-    def test_entities_do_not_create_api_when_model_returns_empty_catalog(self):
-        """存在实体和否定增删改要求时，物化后仍保留空接口及可执行的本地动作。"""
+    def test_orphan_entities_are_rejected_without_creating_api_or_silent_deletion(self):
+        """模型遗留无接口实体时完整候选报错，不补造 CRUD，也不偷偷清空实体。"""
 
         self.product["pages"] = [self.product["pages"][0]]
         self.product["pages"][0]["actions"][0]["behavior"]["expectedResult"] = (
@@ -78,6 +80,8 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
         self.assertTrue(plan["entities"])
         self.assertEqual(plan["api_contracts"], [])
         self.assertEqual(validate_technical_plan_api_contracts(plan), [])
+        self.assertTrue(any("没有业务 API 使用的建表实体" in error
+            for error in _project_plan_validation_errors(plan)))
         self.assertEqual(validate_page_implementation_contracts(plan, self.product), [])
         binding = build_page_implementation_contracts(plan, self.product, {})[0]["actionBindings"][0]
         self.assertEqual(binding["bindingType"], "local")

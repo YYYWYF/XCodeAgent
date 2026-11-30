@@ -34,7 +34,7 @@ def _page_facts(page: dict) -> dict:
 
 
 def _registry_page_facts(page: dict) -> dict:
-    """为全局目录保留页面身份、信息项标签及业务操作摘要。"""
+    """仅为联合目录保留完整页面用途与验收要求，其他片段沿用原上下文。"""
 
     facts = _page_facts(page)
     actions = []
@@ -49,8 +49,7 @@ def _registry_page_facts(page: dict) -> dict:
             summary["steps"] = [step["expectedResult"] for step in behavior["steps"] if step.get("expectedResult")]
         actions.append(summary)
     return {
-        **{key: facts[key] for key in ("pageId", "name", "goal") if key in facts},
-        "information_labels": list(dict.fromkeys(item["label"] for item in facts.get("information_items", []) if item.get("label"))),
+        **{key: deepcopy(page[key]) for key in ("pageId", "name", "description", "goal", "information_items", "acceptance_criteria") if key in page},
         "actions": actions,
     }
 
@@ -75,8 +74,8 @@ def _catalog_context(requirement: dict) -> dict:
     }
 
 
-def relationships_prompt(requirement: dict) -> str:
-    """根据业务用途确定实体身份和直接从属关系。"""
+def _entity_relationship_rules() -> str:
+    """在联合后端目录中保留实体身份及直接从属关系的生成规则。"""
 
     rules = (
         "【1. 识别与命名实体】\n"
@@ -113,18 +112,26 @@ def relationships_prompt(requirement: dict) -> str:
         "   - 能够从已确认的实际用途判断归属关系时，应填写主体的 `owned_entity_ids`，不要因为资源具有独立维护页面而遗漏从属关系。\n"
         "   - 每个实体的 `owned_entity_ids` 只填写本次实体目录中直接从属于它的实体 ID，不填写间接从属实体。\n"
         "   - 没有直接从属实体时，填写 `[]`。\n\n"
-        "只返回 {entities:[{id,name,description,owned_entity_ids}]}。纯静态应用可以返回空数组。"
     )
-    return _prompt("catalog_relationships（实体身份与从属关系）", rules, _catalog_context(requirement), requirement)
+    return rules
 
 
-def registry_prompt(requirement: dict, entities: list[dict]) -> str:
-    """使用已确定的实体生成全应用业务 Contract 分组。"""
+def registry_prompt(requirement: dict) -> str:
+    """按已确认的数据管理需求一次决定建表实体、从属关系和业务 API 分组。"""
 
-    context = {**_catalog_context(requirement), "entities": entities}
     rules = (
-        "【1. 确定每个动作管理的对象】\n"
-        "entities 是前一阶段确定的实体身份和从属关系，本次直接使用其中的实体 ID。\n"
+        "【先联合确定后端范围】\n"
+        "实体仅表示应用后端需要持久化保存和管理的建表对象，不是页面展示字段或前端类型。"
+        "根据已确认的页面、数据用途、操作及验收要求，同时决定业务 API 和其使用的建表实体。"
+        "固定数据展示、本地筛选及其他纯前端功能不生成实体或 API；"
+        "配置允许使用数据库不等于每种页面数据都必须建表。不得仅凭业务名词推导实体。"
+        "没有后端需求时 entities 和 contracts 必须同时为 []。"
+        "每个实体必须由至少一个 Contract 的 entity_ids 引用，包括其实际使用的从属实体；"
+        "不能先生成实体再为它补造 CRUD。API 不涉及持久化时不虚构建表实体。"
+        "前端所需字段由产品页面的信息项、描述和验收要求表达，不为前端类型生成实体。\n"
+        + _entity_relationship_rules()
+        + "【1. 确定每个动作管理的对象】\n"
+        "entities 和 contracts 在本次共同决定，entity_ids 只引用本次确实需要建表的实体。\n"
         "先确定操作所属的业务主体。引用关联实体不改变操作主体，例如订单引用商品不代表订单与商品必须合为一组。\n"
         "已确认的普通 business 动作不能改成 sequence 或新增步骤。页面刷新可复用多个现有读取能力，"
         "不要仅为刷新关联列表重复创建业务接口。\n\n"
@@ -140,9 +147,10 @@ def registry_prompt(requirement: dict, entities: list[dict]) -> str:
         "entity_ids 汇总该能力涉及的实体，若能力不涉及实体，则将 entity_ids 填为 []。"
         "根据已确认需求判断哪些能力需要接口，仅为这些能力建立 Contract 并关联使用页面。"
         "business 动作可以完全由前端实现，不要求所有业务页面都有 Contract。\n"
-        "只返回 {contracts:[{id,name,entity_ids,base_path,page_ids}]}。纯静态应用可以返回空数组。"
+        "只返回 {entities:[{id,name,description,owned_entity_ids}],"
+        "contracts:[{id,name,entity_ids,base_path,page_ids}]}，不生成实体字段或接口详情。"
     )
-    return _prompt("catalog_registry（全局 Contract 分组）", rules, context, requirement)
+    return _prompt("catalog_registry（后端实体与 API 联合目录）", rules, _catalog_context(requirement), requirement)
 
 
 def entity_prompt(requirement: dict, registry: dict, identity: dict, *, owned_entities: list[dict] | None = None) -> str:

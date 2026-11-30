@@ -304,10 +304,10 @@ class TechnicalPlanModularGenerationTests(TestCase):
     def test_static_page_generates_no_business_contract(self):
         """纯静态展示仍有页面片段，但无需虚构实体或接口。"""
 
-        self.requirement["confirmed_product_plan"]["pages"] = [{"pageId": "about", "actions": [], "information_items": []}]
+        self.requirement["confirmed_product_plan"]["pages"] = [{"pageId": "about", "name": "关于应用", "actions": [], "information_items": []}]
         page = {"pageId": "about", "references": {"endpoint_dependencies": [], "action_implementations": []}}
         plan, prompts = self._generate(fragment_outputs({"entities": [], "contracts": [], "action_bindings": []}, [], [page]))
-        self.assertEqual(len(prompts), 3)
+        self.assertEqual(len(prompts), 2)
         self.assertEqual(plan["api_contracts"], [])
         self.assertEqual(plan["entities"], [])
 

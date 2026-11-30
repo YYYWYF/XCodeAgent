@@ -11,6 +11,7 @@ from app.agents.main.technical_plan_generation_validation import (
     _StrictFragment, _Entity, _Endpoint, _check, _unique, validate_catalog,
 )
 from app.agents.main.technical_plan_language import validate_technical_plan_chinese_prose
+from app.services.technical_plan_backend_scope import validate_backend_entity_scope
 
 
 class EntityIdentity(_StrictFragment):
@@ -32,16 +33,16 @@ class ContractIdentity(_StrictFragment):
     page_ids: list[str] = Field(min_length=1)
 
 
-class _Relationships(_StrictFragment):
-    """实体关系阶段只接收实体身份和从属信息。"""
-
-    entities: list[EntityIdentity]
-
-
 class _Registry(_StrictFragment):
     """目录阶段只接收业务 Contract 分组。"""
 
     contracts: list[ContractIdentity]
+
+
+class _BackendRegistry(_Registry):
+    """同一模型响应共同确定建表实体、从属关系与业务 API 分组。"""
+
+    entities: list[EntityIdentity]
 
 
 class _Endpoints(_StrictFragment):
@@ -59,13 +60,19 @@ def catalog_registry(catalog: dict) -> dict:
             for contract in catalog["contracts"]]}
 
 
-def validate_relationships(value: dict) -> dict:
-    """检查实体身份结构、ID 唯一性和中文说明。"""
+def validate_backend_registry(value: dict, product: dict) -> dict:
+    """在字段生成前拒绝孤立实体，并为原有分组联合修正保留完整目录身份。"""
 
-    relationships = _Relationships.model_validate(value).model_dump()
-    _unique([entity["id"] for entity in relationships["entities"]], "实体 ID")
-    _check(validate_technical_plan_chinese_prose(relationships))
-    return relationships
+    registry = _BackendRegistry.model_validate(value).model_dump()
+    entities = registry["entities"]
+    _unique([entity["id"] for entity in entities], "实体 ID")
+    _check(validate_technical_plan_chinese_prose({"entities": entities}))
+    _check(validate_backend_entity_scope(entities, registry["contracts"]))
+    try:
+        validate_registry({"contracts": registry["contracts"]}, product, entities=entities)
+    except CatalogContractConflict as exc:
+        raise CatalogContractConflict(str(exc), list(exc.contract_ids), exc.contracts, entities=entities) from exc
+    return registry
 
 
 def validate_registry(value: dict, product: dict, *, entities: list[dict]) -> dict:

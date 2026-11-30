@@ -146,7 +146,7 @@ def repair_contract_conflict(requirement: dict, registry: dict, conflict: Catalo
     candidate = _replace_groups(registry, ids, repaired)
     updated = {name: value for name, value in cache.items()
         if name != "catalog" and not name.startswith((prefix + "bindings:", prefix + "joint:"))}
-    updated[registry_key] = {"contracts": candidate["contracts"]}
+    updated[registry_key] = {"entities": candidate["entities"], "contracts": candidate["contracts"]}
     if with_endpoints:
         known = _cached_directories(prefix, registry, entities, cache)
         known.update({item["id"]: item for item in completed})

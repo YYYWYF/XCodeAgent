@@ -28,7 +28,7 @@ def generate_technical_plan_sections(
         "product": product,
         "application_config": frozen.get("application_config"),
         "request": frozen.get("planning_adjustment_request", ""),
-        "catalog_registry_rules": "separate_relationships_and_contracts",
+        "catalog_registry_rules": "joint_backend_entities_and_contracts",
         "api_record_identity_rule": API_RECORD_IDENTITY_RULE,
         "api_schema_rules": API_SCHEMA_RULES,
         "list_query_rule": LIST_QUERY_RULE,

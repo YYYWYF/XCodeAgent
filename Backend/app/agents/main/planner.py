@@ -293,19 +293,19 @@ def _invoke_live_chat_model(
 ) -> str:
     """技术规划分段生成后返回完整候选，其他规划仍透传数据源实现边界。
 
-    实体从属关系阶段开启思考。其余片段关闭思考，把输出预算留给完整 JSON。
+    后端联合目录阶段开启思考。其余片段关闭思考，把输出预算留给完整 JSON。
     """
 
     active_settings = settings or Settings.from_env()
     if isinstance(requirement_spec.get("confirmed_product_plan"), dict):
         def invoke_fragment(prompt: str) -> str:
-            """沿用模型回调与取消协议，仅在实体从属关系请求中开启思考。"""
+            """沿用模型回调与取消协议，仅在后端联合目录请求中开启思考。"""
 
             return _invoke_prompt_with_chat_model(
                 prompt,
                 settings=active_settings,
                 on_token=on_token,
-                thinking_enabled=prompt.startswith("生成阶段：catalog_relationships（"),
+                thinking_enabled=prompt.startswith("生成阶段：catalog_registry（"),
             )
 
         sections = generate_technical_plan_sections(

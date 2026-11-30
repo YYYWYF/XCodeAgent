@@ -1617,8 +1617,8 @@ def create_technical_plan(
         entities = bind_plan_entity_tables(
             {"entities": entities}, spec["application_config"],
         )["entities"]
-    # 接口需求由模型根据已确认需求决定；实体本身不代表需要接口，
-    # 空目录保留为空，已有契约也不混入推导的 CRUD、Schema 或鉴权字段。
+    # 实体与 API 由模型联合决定；此处只物化原候选，孤立实体交由完整候选校验反馈，
+    # 不从实体补造 CRUD，也不向已有契约混入推导的 Schema 或鉴权字段。
     api_contracts = _technical_api_contracts(
         _dict_items(_agent_section(agent_plan, "api_contracts"))
     )

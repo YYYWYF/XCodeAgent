@@ -71,10 +71,9 @@ class TechnicalPlanCatalogJointRepairTests(TestCase):
         return generate_catalog(self.requirement, cache=self.cache, fragment=self.fragment, publish=self.publish)
 
     def registry_key(self):
-        """使用生产输入计算当前实体关系对应的分组片段键。"""
+        """使用生产规则定位共同保存实体及分组的联合目录片段。"""
 
-        relationships = catalog_responses(self.catalog)[0]
-        return "catalog-part:" + fragment_digest({"initial": True}) + ":registry:" + fragment_digest(relationships["entities"])
+        return "catalog-part:" + fragment_digest({"initial": True}) + ":registry"
 
     def duplicate_groups(self):
         """复现同一业务主体按管理页面和展示页面被错误拆成两组。"""
@@ -113,7 +112,7 @@ class TechnicalPlanCatalogJointRepairTests(TestCase):
         """只拒绝实体集合及路径边界都相同的分组，不拒绝合法共享路径范围。"""
 
         self.duplicate_groups()
-        registry = catalog_responses(self.catalog)[1]
+        registry = {"contracts": catalog_responses(self.catalog)[0]["contracts"]}
         with self.assertRaises(CatalogContractConflict) as caught:
             validate_registry(registry, self.requirement["confirmed_product_plan"], entities=self.catalog["entities"])
         self.assertEqual(caught.exception.contract_ids, ("orders_api", "orders_display"))
@@ -142,7 +141,7 @@ class TechnicalPlanCatalogJointRepairTests(TestCase):
             with self.subTest(cached=cached):
                 self.catalog, self.cache, self.calls = deepcopy(original), {}, []
                 if cached:
-                    self.cache[self.registry_key()] = catalog_responses(self.catalog)[1]
+                    self.cache[self.registry_key()] = catalog_responses(self.catalog)[0]
                 self.joint = merge
                 result = self.generate()
                 self.assertEqual(len(result["contracts"]), 2)

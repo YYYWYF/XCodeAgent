@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.services.technical_plan_changeset import revision_document
+from app.services.technical_plan_backend_scope import validate_backend_entity_scope
 from app.services.technical_plan_logical_patch import item_identity
 
 
@@ -42,6 +43,8 @@ def technical_plan_content_errors(plan: dict[str, Any], product_plan: dict[str, 
         entity_fields = rows(entity.get("fields"), f"entities/{identity}/fields", "name")
         fields[str(identity)] = {str(field.get("name")) for field in entity_fields}
     contracts = rows(document["api_contracts"], "api_contracts", "id")
+    # 首次生成、正式修订及确认统一检查后端范围，不补接口或静默清理孤立实体。
+    errors.extend(validate_backend_entity_scope(entities, contracts))
     endpoints: set[str] = set()
     routes: set[tuple[str, str]] = set()
 

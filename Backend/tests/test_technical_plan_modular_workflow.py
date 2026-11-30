@@ -104,10 +104,10 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
         self.assertFalse(any('"RUN_ERROR"' in frame for frame in frames))
         self.assertFalse(any("technical_plan_generation_input_sha256" in frame for frame in frames))
 
-    async def test_entities_with_empty_api_catalog_keep_confirmation_and_page_readiness(self):
-        """有实体的纯前端候选经过真实 Graph 落盘确认门，页面开发无需接口映射。"""
+    async def test_empty_backend_catalog_keeps_confirmation_and_page_readiness(self):
+        """无后端需求时实体和 API 同时为空，真实 Graph 仍保留确认门与页面开发入口。"""
 
-        catalog = {"entities": self.catalog["entities"], "contracts": [], "action_bindings": []}
+        catalog = {"entities": [], "contracts": [], "action_bindings": []}
         pages = [{"pageId": page["pageId"], "references": {
             "endpoint_dependencies": [], "action_implementations": [],
         }} for page in self.h.candidate["pages"]]
@@ -115,9 +115,10 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.next, ("technical_planning_review",), "\n".join(frames))
         self.assertTrue(any(task.interrupts for task in snapshot.tasks))
         plan = strip_change_status(snapshot.values["technical_plan"])
-        self.assertTrue(plan["entities"])
+        self.assertEqual(plan["entities"], [])
         self.assertEqual(plan["api_contracts"], [])
         saved = json.loads(technical_plan_draft_json_path(snapshot.values).read_text(encoding="utf-8"))
+        self.assertEqual(saved["entities"], [])
         self.assertEqual(saved["api_contracts"], [])
         self.assertFalse(technical_plan_json_path(snapshot.values).exists())
         runtime = materialize_technical_plan_runtime(
@@ -155,10 +156,10 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
     async def test_joint_group_repair_keeps_original_ag_ui_confirmation_gate(self):
         """联合修正仅替换冲突目录，真实流程仍产出待确认草稿并停在原审阅门。"""
 
-        registry = catalog_responses(self.catalog)[1]
+        registry = catalog_responses(self.catalog)[0]
         original = deepcopy(registry["contracts"][0])
         registry["contracts"].insert(1, {**deepcopy(original), "id": original["id"] + "_display", "name": original["name"] + "展示"})
-        outputs = [self.outputs[0], json.dumps(registry), json.dumps({"contracts": [original]}), *self.outputs[2:]]
+        outputs = [json.dumps(registry), json.dumps({"contracts": [original]}), *self.outputs[1:]]
         snapshot, frames, count = await self._run(outputs)
         self.assertEqual(count, len(outputs), "\n".join(frames))
         self.assertEqual(snapshot.next, ("technical_planning_review",))

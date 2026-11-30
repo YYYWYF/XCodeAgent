@@ -9,10 +9,10 @@ from app.agents.main.technical_plan_fragment_retry import PlanningFragmentFailed
 from app.agents.main.technical_plan_catalog_repair import business_slots
 from app.agents.main.technical_plan_contract_budget import fragment_digest
 from app.agents.main.technical_plan_catalog_parts_prompts import (
-    bindings_prompt, endpoints_prompt, entity_prompt, registry_prompt, relationships_prompt,
+    bindings_prompt, endpoints_prompt, entity_prompt, registry_prompt,
 )
 from app.agents.main.technical_plan_catalog_parts_validation import (
-    validate_endpoint_directory, validate_entity_fields, validate_page_bindings, validate_registry, validate_relationships,
+    validate_backend_registry, validate_endpoint_directory, validate_entity_fields, validate_page_bindings,
 )
 from app.agents.main.technical_plan_generation_validation import validate_catalog
 
@@ -34,30 +34,26 @@ def _entity_generation_order(entities_by_id: dict[str, dict]) -> list[str]:
 
 
 def generate_catalog(requirement: dict, *, cache: dict, fragment, publish) -> dict:
-    """全局生成轻量身份与实体从属关系，其余按实体、Contract 和页面局部生成并复用。"""
+    """联合决定后端实体和 API 范围，其余按实体、Contract 和页面局部生成并复用。"""
 
     if "catalog" in cache:
         return deepcopy(cache["catalog"])
     product = requirement["confirmed_product_plan"]
     prefix = "catalog-part:" + fragment_digest({"initial": True}) + ":"
     frozen = deepcopy(requirement)
-    relationships = fragment(prefix + "relationships", relationships_prompt(frozen), validate_relationships,
-        label="实体身份与从属关系")
-    entity_identities = relationships["entities"]
-    entity_registry_digest = fragment_digest(entity_identities)
-    registry_key = prefix + "registry:" + entity_registry_digest
+    registry_key = prefix + "registry"
     try:
         # 当前候选也须执行分组校验，不能因先前已保存就跳过本轮冲突处理。
         if registry_key in cache:
-            validate_registry(cache[registry_key], product, entities=entity_identities)
-        contract_registry = fragment(registry_key, registry_prompt(frozen, entity_identities),
-            lambda value: validate_registry(value, product, entities=entity_identities), label="接口分组目录")
+            validate_backend_registry(cache[registry_key], product)
+        registry = fragment(registry_key, registry_prompt(frozen),
+            lambda value: validate_backend_registry(value, product), label="后端实体与 API 联合目录")
     except CatalogContractConflict as exc:
-        repaired = repair_contract_conflict(frozen, {**relationships, "contracts": exc.contracts}, exc,
-            entities=entity_identities, completed=[], prefix=prefix, registry_key=registry_key,
+        registry = repair_contract_conflict(frozen, {"entities": exc.entities, "contracts": exc.contracts}, exc,
+            entities=exc.entities, completed=[], prefix=prefix, registry_key=registry_key,
             cache=cache, fragment=fragment, publish=publish, with_endpoints=False)
-        contract_registry = {"contracts": repaired["contracts"]}
-    registry = {**relationships, **contract_registry}
+    entity_identities = registry["entities"]
+    entity_registry_digest = fragment_digest(entity_identities)
     entities_by_id = {entity["id"]: entity for entity in entity_identities}
     generated_entities = {}
     for entity_id in _entity_generation_order(entities_by_id):

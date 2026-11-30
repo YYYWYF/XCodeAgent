@@ -112,7 +112,7 @@ class TechnicalPlanContractBatchTests(TestCase):
             result = generate_technical_plan_sections(requirement, invoke=model)
             self.assertEqual(result["api_contracts"], [contract])
             if count == 12:
-                self.assertEqual(len(model.prompts), 7)
+                self.assertEqual(len(model.prompts), 6)
         complex_catalog = deepcopy(self.catalog)
         complex_catalog["contracts"][0]["endpoints"] = complex_catalog["contracts"][0]["endpoints"][:1]
         complex_catalog["entities"][0]["fields"] *= 100
