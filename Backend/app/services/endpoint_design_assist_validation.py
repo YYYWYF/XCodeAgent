@@ -66,7 +66,7 @@ def validate_candidate(candidate: MappingCandidate, context: dict[str, Any]) -> 
             raise ValueError("接口映射说明格式无效。")
         return value.strip()
     if area == "query":
-        if key != "databaseQuery" or operation == "create":
+        if key != "databaseQuery" or operation == "insert":
             raise ValueError("当前操作不支持查询条件建议。")
         query = DatabaseQuery.model_validate(value) if value is not None else None
         if operation in {"update", "delete"} and not _query_conditions(query):
@@ -78,7 +78,7 @@ def validate_candidate(candidate: MappingCandidate, context: dict[str, Any]) -> 
         _validate_query_references(query, fields)
         return query.model_dump(mode="json", by_alias=True, exclude_none=True) if query else None
     if area == "write":
-        if operation not in {"create", "update"}:
+        if operation not in {"insert", "update"}:
             raise ValueError("当前操作不支持写入建议。")
         if key not in {item["name"] for item in context["columns"]}:
             raise ValueError("写入目标列不存在。")
@@ -147,7 +147,7 @@ def merge_candidates(draft: dict[str, Any], candidates: list[MappingCandidate], 
     columns = [item.get("column") for item in result.get("databaseWrites", []) if item.get("column")]
     if len(columns) != len(set(columns)):
         raise ValueError("组合后的写入目标列重复。")
-    if any(item.area == "write" for item in candidates) and draft["databaseOperation"] in {"create", "update"} and not result.get("databaseWrites"):
+    if any(item.area == "write" for item in candidates) and draft["databaseOperation"] in {"insert", "update"} and not result.get("databaseWrites"):
         raise ValueError("新增或修改至少需要一项写入配置。")
     return result
 
@@ -204,6 +204,6 @@ def incomplete_mapping_questions(mapping: dict[str, Any], operation: str) -> lis
     questions = []
     if operation in {"update", "delete"} and not (mapping.get("databaseQuery") or {}).get("items"):
         questions.append(MappingQuestion(text="请明确修改或删除的查询条件，保存确认前必须补全。"))
-    if operation in {"create", "update"} and not mapping["databaseWrites"]:
+    if operation in {"insert", "update"} and not mapping["databaseWrites"]:
         questions.append(MappingQuestion(text="请明确写入字段及取值，保存确认前必须补全。"))
     return questions

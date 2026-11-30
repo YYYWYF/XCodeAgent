@@ -190,7 +190,7 @@ def _endpoint_api_design() -> dict:
             "path": "/orders",
             "successStatusCode": 200,
         },
-        "databaseOperation": "read",
+        "databaseOperation": "select",
         "databaseWrites": [],
         "fieldMappings": [
             {"endpointField": api_id, "mappingType": "source_mapping", "processingType": "direct", "sourceFields": [{"sourceType": "database", "sourceId": "orders-db", "schema": "app", "table": "orders", "column": "order_id", "type": "string", "usage": "read", "description": ""}]},

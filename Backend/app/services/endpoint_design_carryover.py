@@ -1,7 +1,7 @@
 """跨迭代交接已确认的 Endpoint 字段映射，避免新迭代把用户配好的映射清空。
 
 **为什么需要它**：Endpoint 的字段映射正式产物写在 `.devagentstudio/plans/endpoints/`
-下（`endpoint--<contract>--<endpoint>.json/.md`），而 `plans/` 在
+下（`endpoint--<contract>--<endpoint>.json`），而 `plans/` 在
 `iteration_service._CLEARABLE_DIRS` 里，发起新迭代时会被整个删除。
 
 这和产品规划、技术规划的处境完全一样：那些产物同样是用户在上一轮确认过的成果，
@@ -10,11 +10,11 @@
 必须逐项重配一遍才能继续。
 
 本文件在 `start_iteration` 清空 `plans/` 之前，把当轮 `plans/endpoints/` 下的
-已确认设计（JSON + Markdown 成对）登记到
+已确认设计（JSON）登记到
 `.devagentstudio/endpoint-design-carryover.json`，新一轮启动后原样恢复到
 `plans/endpoints/`，再由 `read_endpoint_design` 的内容级校验决定是否仍然有效。
 
-**为什么恢复而不是由读取方直接回退读交接文件**：`endpoint_design_paths` 是唯一的
+**为什么恢复而不是由读取方直接回退读交接文件**：`endpoint_design_path` 是唯一的
 规范位置，其它诊断、导出与工作台都按这个路径读取。在启动时一次性恢复到规范位置，
 比让每个读取方都懂"两处查找"要简单，也不会出现两份来源不一致的问题。
 """
@@ -58,7 +58,8 @@ def read_endpoint_design_carryover(workspace: str | Path) -> dict[str, str]:
     return {
         str(name): str(content)
         for name, content in files.items()
-        if isinstance(name, str) and isinstance(content, str) and content.strip()
+        if isinstance(name, str) and Path(name).suffix == ".json"
+        and isinstance(content, str) and content.strip()
     }
 
 
@@ -70,7 +71,7 @@ def write_endpoint_design_carryover(
 ) -> None:
     """登记本轮映射产物；`files` 为空时清掉旧记录。
 
-    只登记 `.json` / `.md` 文件本身，不登记目录结构：规范路径是固定的
+    只登记 `.json` 文件本身，不登记目录结构：规范路径是固定的
     `plans/endpoints/<name>`，恢复时按文件名放回即可。
     """
 
@@ -95,29 +96,21 @@ def write_endpoint_design_carryover(
 
 
 def collect_endpoint_design_files(devagentstudio_dir: Path) -> dict[str, str]:
-    """读取当前目录下全部映射产物内容，供新一轮恢复。
-
-    只收 `.json` 与 `.md`；一份设计是成对使用的，只要有一半缺失就整对跳过 ——
-    恢复出半套文件只会让 `read_endpoint_design` 判成"双文件不完整"。
-    """
+    """读取当前目录下全部非空 JSON 映射产物，供新一轮恢复。"""
 
     directory = devagentstudio_dir / ENDPOINT_DESIGN_DIR_RELATIVE
     if not directory.is_dir():
         return {}
-    by_stem: dict[str, dict[str, str]] = {}
+    result: dict[str, str] = {}
     for entry in sorted(directory.iterdir()):
-        if not entry.is_file() or entry.suffix not in {".json", ".md"}:
+        if not entry.is_file() or entry.suffix != ".json":
             continue
         try:
-            by_stem.setdefault(entry.stem, {})[entry.suffix] = entry.read_text(encoding="utf-8")
+            content = entry.read_text(encoding="utf-8")
+            if content.strip():
+                result[entry.name] = content
         except (OSError, UnicodeError):
             logger.warning("endpoint_design_carryover_read_failed: %s", entry.name)
-    # 成对校验：设计 JSON 与 Markdown 缺一不可，否则恢复出来也是"双文件不完整"。
-    result: dict[str, str] = {}
-    for stem, parts in by_stem.items():
-        if ".json" in parts and ".md" in parts and parts[".json"].strip() and parts[".md"].strip():
-            result[f"{stem}.json"] = parts[".json"]
-            result[f"{stem}.md"] = parts[".md"]
     return result
 
 

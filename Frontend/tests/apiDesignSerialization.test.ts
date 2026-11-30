@@ -49,7 +49,7 @@ function payload(): WorkflowApiDesignPayload {
 /** 清空参数和引用失效分别提示，未选择查询字段优先提示补全。 */
 test('validation distinguishes cleared query parameters from stale references', () => {
   const draft = normalizeApiDesignDraft(payload())
-  draft.databaseOperation = 'read'
+  draft.databaseOperation = 'select'
   const condition = {
     kind: 'condition' as const, sourceType: 'database' as const, sourceId: 'db', schema: 'public',
     table: 'product', column: 'id', type: 'int', operator: 'eq' as const,
@@ -68,7 +68,7 @@ test('validation distinguishes cleared query parameters from stale references', 
 /** 返回字段的未配置和固定值错误应包含字段名，且零值有效。 */
 test('validation gives actionable response value messages and preserves zero', () => {
   const draft = normalizeApiDesignDraft(payload())
-  draft.databaseOperation = 'read'
+  draft.databaseOperation = 'select'
   const field = draft.fieldMappings[1].endpointField
   const key = apiDesignFieldKey(field)
   assert.equal(validateApiDesignDraft(draft)[key], '请配置返回字段「total」的取值内容。')
@@ -158,7 +158,7 @@ test('table rows derive from fieldMappings', () => {
 
 /** 当前确认动作省略尚未使用的请求字段和未配置记录。 */
 test('confirmation action serializes current contract only', () => {
-  const draft = { ...normalizeApiDesignDraft(payload()), databaseOperation: 'read' as const }
+  const draft = { ...normalizeApiDesignDraft(payload()), databaseOperation: 'select' as const }
   const action = createApiDesignAction(draft, 'confirm')
   assert.equal(action.draft.fieldMappings.length, 1)
   assert.equal(action.draft.fieldMappings[0].endpointField.side, 'response')
@@ -193,7 +193,7 @@ test('query tree keeps grouped repeated parameter while omitting unused request 
   }
   const draft = replaceFieldMapping({
     ...normalizeApiDesignDraft(data),
-    databaseOperation: 'read' as const,
+    databaseOperation: 'select' as const,
     databaseQuery: { join: 'and' as const, items: [{ kind: 'group' as const, join: 'or' as const, items: [leaf, { ...leaf, column: 'parent_id' }] }, { ...leaf, column: 'owner_id' }] }
   }, {
     endpointField: endpointFieldSnapshot(response), mappingType: 'source_mapping', processingType: 'direct',
@@ -227,7 +227,7 @@ test('database temporal fields match JSON strings without weakening other source
     column: 'created_at', type: 'timestamp', usage: 'read' as const
   }
   const draft = {
-    ...data.draft, databaseOperation: 'read' as const,
+    ...data.draft, databaseOperation: 'select' as const,
     fieldMappings: [createBusinessDescriptionMapping(data.endpointFields[0], '分页页码'), {
       endpointField: response, mappingType: 'source_mapping' as const,
       processingType: 'direct' as const, sourceFields: [source]

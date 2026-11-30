@@ -17,7 +17,7 @@ def fixture(workspace: str) -> tuple[dict, dict, dict]:
     parameter = {"side": "request", "location": "path", "path": "id", "type": "integer", "required": True, "description": "商品 ID"}
     response = {"side": "response", "location": "response_body", "path": "price", "type": "number", "required": True, "description": "售价"}
     draft = {"apiContractId": "products", "endpointId": "detail", "sourceBinding": selection,
-             "databaseOperation": "read", "fieldMappings": [{"mappingType": "unconfigured", "endpointField": response}], "databaseWrites": []}
+             "databaseOperation": "select", "fieldMappings": [{"mappingType": "unconfigured", "endpointField": response}], "databaseWrites": []}
     request = {"workspaceRoot": workspace, "apiContractId": "products", "endpointId": "detail",
                "technicalPlanHash": "a" * 64, "selection": selection, "draft": draft}
     preparation = {"technicalPlanHash": "a" * 64, "artifactRevision": None,
@@ -49,7 +49,7 @@ def price_candidate(request: dict, preparation: dict) -> dict:
                       "sourceFields": [{**request["selection"], "column": "price", "type": "decimal", "usage": "read", "description": "售价"}], "processingType": "direct"}}
 
 
-def step_model(candidates: list[dict] | None = None, questions: list[dict] | None = None, *, operation: str = "read") -> AsyncMock:
+def step_model(candidates: list[dict] | None = None, questions: list[dict] | None = None, *, operation: str = "select") -> AsyncMock:
     """模拟分步调用已完成转换的结果，各步骤只返回自身区域。"""
     def result(_context, *, step, **_kwargs):
         """按步骤返回候选，保留服务层范围与组合校验。"""
@@ -68,7 +68,7 @@ class EndpointDesignAssistTests(unittest.IsolatedAsyncioTestCase):
         request, preparation, metadata = fixture("E:/test")
         p1, p2, p3 = patches(preparation, metadata)
         with p1, p2, p3, patch("app.services.endpoint_design_assist.invoke_mapping_assistant", new=AsyncMock(side_effect=[
-            {"operation": "read", "reason": "查询商品", "questions": []},
+            {"operation": "select", "reason": "查询商品", "questions": []},
             {"candidates": [], "questions": [{"target": None, "text": "请核对查询范围"}]}, ValueError("返回步骤失败")])) as model:
             with self.assertRaises(MappingGenerationFailure) as caught:
                 await generate_mapping(generation_request(request), AsyncMock())
@@ -113,7 +113,7 @@ class EndpointDesignAssistTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("draft", sent)
                 self.assertNotIn("baseline", sent)
                 self.assertNotIn("OLD_", str(sent))
-                self.assertEqual(sent["databaseOperation"], "read")
+                self.assertEqual(sent["databaseOperation"], "select")
                 applied = replace_mapping(ReplaceMappingRequest(**request, baseline=result["baseline"], mapping=result["mapping"]))
                 self.assertNotIn("databaseQuery", applied["draft"])
                 self.assertEqual(applied["draft"]["databaseWrites"], [])
@@ -198,20 +198,20 @@ class EndpointDesignAssistTests(unittest.IsolatedAsyncioTestCase):
             tree = {"join": "and", "items": [{"kind": "group", "join": "or", "items": [condition]}]}
             query = {"area": "query", "key": "databaseQuery", "value": tree, "reason": "按 ID"}
             write = {"area": "write", "key": "id", "value": {**request["selection"], "column": "id", "type": "int", "right": condition["right"]}, "reason": "写入"}
-            for operation in ("read", "create", "update", "delete"):
+            for operation in ("select", "insert", "update", "delete"):
                 request["draft"]["databaseOperation"] = operation
-                candidates = ([query] if operation != "create" else []) + ([write] if operation in {"create", "update"} else [])
+                candidates = ([query] if operation != "insert" else []) + ([write] if operation in {"insert", "update"} else [])
                 p1, p2, p3 = patches(preparation, metadata)
                 with p1, p2, p3, patch("app.services.endpoint_design_assist.invoke_mapping_assistant", new=step_model(candidates, operation=operation)) as model:
                     result = await generate_mapping(generation_request(request), AsyncMock())
-                    expected = ["operation"] + (["query"] if operation != "create" else []) + (["write"] if operation in {"create", "update"} else []) + ["return", "description"]
+                    expected = ["operation"] + (["query"] if operation != "insert" else []) + (["write"] if operation in {"insert", "update"} else []) + ["return", "description"]
                     self.assertEqual([call.kwargs["step"] for call in model.await_args_list], expected)
                     applied = replace_mapping(ReplaceMappingRequest(**request, baseline=result["baseline"], mapping=result["mapping"]))
-                    if operation != "create":
+                    if operation != "insert":
                         self.assertEqual(applied["draft"]["databaseQuery"]["items"][0]["join"], "or")
                     else:
                         self.assertNotIn("databaseQuery", applied["draft"])
-                invalid = [query] if operation == "create" else [write] if operation in {"read", "delete"} else [query, query]
+                invalid = [query] if operation == "insert" else [write] if operation in {"select", "delete"} else [query, query]
                 p1, p2, p3 = patches(preparation, metadata)
                 with p1, p2, p3, patch("app.services.endpoint_design_assist.invoke_mapping_assistant", new=AsyncMock(side_effect=[
                     {"operation": operation, "reason": "契约指定操作", "questions": []}, {"candidates": invalid}
@@ -265,7 +265,7 @@ class EndpointDesignAssistTests(unittest.IsolatedAsyncioTestCase):
         from app.agents.endpoint_design_assist import invoke_mapping_assistant
         request, preparation, metadata = fixture("E:/test")
         context = {"endpoint": preparation["payload"]["endpoint"], "endpointFields": preparation["payload"]["endpointFields"],
-                   "columns": metadata["columns"], "selection": request["selection"], "databaseOperation": "read",
+                   "columns": metadata["columns"], "selection": request["selection"], "databaseOperation": "select",
                    "tableDdl": None, "instruction": "根据商品 ID 查询售价"}
         model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content=(
             '{"returns":[{"field":"response:response_body:price","inputs":["column:price"]}],'
@@ -305,7 +305,7 @@ class EndpointDesignAssistTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("generatedSummary", model.await_args_list[0].args[0])
         for failure in (ValueError("模型失败"), asyncio.CancelledError()):
             p1, p2, p3 = patches(preparation, metadata)
-            with p1, p2, p3, patch("app.services.endpoint_design_assist.invoke_mapping_assistant", new=AsyncMock(side_effect=[{"operation": "read", "reason": "查询", "questions": []}, failure])) as model:
+            with p1, p2, p3, patch("app.services.endpoint_design_assist.invoke_mapping_assistant", new=AsyncMock(side_effect=[{"operation": "select", "reason": "查询", "questions": []}, failure])) as model:
                 with self.assertRaises(type(failure)):
                     await generate_mapping(generation_request(request), AsyncMock())
                 self.assertEqual(model.await_count, 2)

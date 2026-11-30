@@ -154,8 +154,8 @@ class ExternalAssistTests(unittest.TestCase):
             ExternalGenerateRequest(**request, unexpected=True)
         p1, p2 = patches(preparation, metadata)
         with p1, p2:
-            request["draft"]["databaseOperation"] = "read"
+            request["draft"]["databaseOperation"] = "select"
             with self.assertRaisesRegex(ValueError, "混合"):
                 load_external_assist_context(ExternalGenerateRequest(**request, instruction="查询"))
         with self.assertRaises(ValueError):
-            ExternalGeneratedMapping(fieldMappings=[], databaseOperation="read")
+            ExternalGeneratedMapping(fieldMappings=[], databaseOperation="select")

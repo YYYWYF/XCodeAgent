@@ -13,7 +13,7 @@ from app.services.api_design import confirm_api_design, endpoint_field_nodes, in
 from app.services.binding_workspace import BindingDraftRequest, save_binding_draft, read_binding_draft
 from app.services.unit_generation_requirement_targets import endpoint_source_types
 from app.services.unit_generation_requirements import _backend_requirements
-from app.workspace.endpoint_design_documents import read_endpoint_design, technical_plan_sha256, render_endpoint_design_markdown
+from app.workspace.endpoint_design_documents import read_endpoint_design, technical_plan_sha256
 
 
 def fixture():
@@ -91,9 +91,6 @@ class StaticApiDesignTests(unittest.TestCase):
                 ready = api_design_readiness(workspace, plan, target_type="endpoint", target_id="categories.list", api_contract_id="categories")
                 self.assertTrue(ready["ready"])
                 self.assertEqual(ready["missing_api_designs"], [])
-            markdown = render_endpoint_design_markdown(result["design"])
-            self.assertIn("电子产品", markdown)
-            self.assertNotIn("接口映射说明", markdown)
 
     def test_draft_round_trip(self):
         """独立草稿保持静态内容和来源身份，未影响正式确认。"""
@@ -116,7 +113,7 @@ class StaticApiDesignTests(unittest.TestCase):
             with self.subTest(value=str(invalid)[:40]), self.assertRaises(ValueError):
                 static_fields(invalid)
         _, draft = fixture()
-        for update in ({"staticData": [{"code": 1}]}, {"implementationDescription": "说明"}, {"databaseOperation": "read"}, {"sourceBinding": {"sourceType": "database"}}):
+        for update in ({"staticData": [{"code": 1}]}, {"implementationDescription": "说明"}, {"databaseOperation": "select"}, {"sourceBinding": {"sourceType": "database"}}):
             with self.assertRaises(ValueError):
                 validate_static_design({**draft, **update})
         broken = copy.deepcopy(draft)

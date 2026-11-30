@@ -926,7 +926,7 @@ def _default_database_operation(method: Any) -> str | None:
     """按 HTTP 方法生成数据库操作初值，未知方法交给用户选择。"""
 
     value = str(method or "").upper()
-    return {"POST": "create", "GET": "read", "HEAD": "read", "PUT": "update", "PATCH": "update", "DELETE": "delete"}.get(value)
+    return {"POST": "insert", "GET": "select", "HEAD": "select", "PUT": "update", "PATCH": "update", "DELETE": "delete"}.get(value)
 
 
 def _validate_database_contract(
@@ -952,17 +952,17 @@ def _validate_database_contract(
         if operation:
             raise ApiDesignError("没有数据库映射时不能指定 databaseOperation。")
         return None
-    if operation not in {"create", "read", "update", "delete"}:
-        raise ApiDesignError("数据库映射必须指定 create/read/update/delete 操作。")
-    if operation == "create" and query:
+    if operation not in {"insert", "select", "update", "delete"}:
+        raise ApiDesignError("数据库映射必须指定 insert/select/update/delete 操作。")
+    if operation == "insert" and query:
         raise ApiDesignError("新增操作不能包含查询条件。")
-    if operation in {"read", "delete"} and database_writes:
+    if operation in {"select", "delete"} and database_writes:
         raise ApiDesignError(f"{operation} 操作不能包含 databaseWrites。")
-    if operation in {"create", "update"} and any(source.usage == "write" for source in database_sources):
+    if operation in {"insert", "update"} and any(source.usage == "write" for source in database_sources):
         raise ApiDesignError("数据库写入字段必须使用 databaseWrites 配置。")
     filters = len(_query_conditions(query))
     writes = len(database_writes)
-    if operation == "create" and writes == 0:
+    if operation == "insert" and writes == 0:
         raise ApiDesignError("新增操作至少需要一个写入字段。")
     if operation == "update" and (filters == 0 or writes == 0):
         raise ApiDesignError("修改操作至少需要查询条件和写入字段。")

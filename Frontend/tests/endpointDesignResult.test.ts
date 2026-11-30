@@ -11,7 +11,7 @@ test('Endpoint 设计结果投影保留请求和返回映射', () => {
     designed: true,
     reason: '',
     design: {
-      databaseOperation: 'create',
+      databaseOperation: 'insert',
       databaseWrites: [{ sourceType: 'database', sourceId: 'db', schema: 'app', table: 'orders', column: 'page', type: 'integer', right: { kind: 'endpoint', endpointField: { side: 'request', location: 'query', path: 'page', type: 'integer' } } }],
       sourceSnapshots: [{ sourceType: 'database', sourceId: 'db', name: '业务数据库', details: {} }],
       fieldMappings: [

@@ -17,7 +17,7 @@ type MockServer = { calls: string[]; failed: boolean; truncate: boolean; delayed
 function streamResponse(threadId: string, runId: string, server: MockServer, action: string): Response {
   const value = { schemaVersion: 1, runId, threadId, action, status: server.failed ? 'failed' : 'completed',
     error: server.failed ? { message: '建议字段无效' } : undefined,
-    assistance: { baseline: { draftHash: 'a'.repeat(64), metadataHash: 'b'.repeat(64) }, operation: 'read', operationReason: '根据契约查询', mapping: { databaseOperation: 'read', databaseQuery: null, databaseWrites: [], fieldMappings: [], implementationDescription: '' }, questions: [], reviews: [] },
+    assistance: { baseline: { draftHash: 'a'.repeat(64), metadataHash: 'b'.repeat(64) }, operation: 'select', operationReason: '根据契约查询', mapping: { databaseOperation: 'select', databaseQuery: null, databaseWrites: [], fieldMappings: [], implementationDescription: '' }, questions: [], reviews: [] },
     refinedRule: { description: '保留两位小数', questions: [] },
     applied: { draft: assistRequest().draft, areas: ['return', 'description'], targets: [] } }
   const events: unknown[] = [
@@ -107,7 +107,7 @@ test('mapping review exposes pending fields and adopt or discard actions without
   /** 只读渲染不发出网络请求。 */
   const noop = (): void => {}
   const assist = { open: true, instruction: '查询商品列表', clarification: '', answers: {}, requirementsLength: 6, requirementsChanged: false, phase: 'idle', error: '', stale: false, canApply: true,
-    result: { baseline: { draftHash: '', metadataHash: '' }, operation: 'read', operationReason: '接口返回商品列表', mapping: { databaseOperation: 'read', databaseQuery: null, databaseWrites: [], implementationDescription: '', fieldMappings: [
+    result: { baseline: { draftHash: '', metadataHash: '' }, operation: 'select', operationReason: '接口返回商品列表', mapping: { databaseOperation: 'select', databaseQuery: null, databaseWrites: [], implementationDescription: '', fieldMappings: [
       { mappingType: 'unconfigured', endpointField: { side: 'response', location: 'response_body', path: 'categoryName', type: 'string', required: true } }
     ] }, questions: [{ target: 'response:response_body:categoryName', text: '分类名称如何返回？' }], reviews: [{ area: 'return', key: 'response:response_body:price', reason: '用户要求金额转为分', needsReview: true }] },
     close: noop, cancel: noop, setInstruction: noop, setClarification: noop, setAnswer: noop, generate: noop, apply: noop } as unknown as MappingAssistState

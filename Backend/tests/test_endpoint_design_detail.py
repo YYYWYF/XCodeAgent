@@ -22,8 +22,8 @@ from app.services.api_design import ApiDesignError
 class EndpointDesignDetailTests(unittest.TestCase):
     """验证查询目标隔离、编辑准备、revision 冲突以及 pending/stale 投影。"""
 
-    def test_missing_pair_is_pending_without_writing(self) -> None:
-        """缺少双文件时返回 pending，查询不会创建目录或产物。"""
+    def test_missing_json_is_pending_without_writing(self) -> None:
+        """缺少 JSON 时返回 pending，查询不会创建目录或产物。"""
 
         with tempfile.TemporaryDirectory() as workspace:
             detail = read_endpoint_design_detail(
@@ -47,11 +47,7 @@ class EndpointDesignDetailTests(unittest.TestCase):
             ), patch(
                 "app.services.endpoint_design_detail.read_endpoint_design",
                 return_value={"apiContractId": "orders-api", "endpointId": "orders.list", "fieldMappings": []},
-            ), patch(
-                "app.services.endpoint_design_detail.endpoint_design_paths",
-                return_value=(Path(workspace) / "design.json", Path(workspace) / "design.md"),
             ):
-                Path(workspace, "design.md").write_text("# old design", encoding="utf-8")
                 detail = read_endpoint_design_detail(
                     EndpointDesignPrepareRequest(
                         workspaceRoot=workspace,
@@ -61,7 +57,7 @@ class EndpointDesignDetailTests(unittest.TestCase):
                 )
             self.assertEqual(detail["status"], "stale")
             self.assertEqual(detail["design"]["endpointId"], "orders.list")
-            self.assertEqual(detail["markdown"], "# old design")
+            self.assertNotIn("markdown", detail)
 
     def test_save_rejects_revision_conflict_before_writing(self) -> None:
         """编辑器基于旧 revision 保存时应拒绝覆盖其他操作的新版本。"""

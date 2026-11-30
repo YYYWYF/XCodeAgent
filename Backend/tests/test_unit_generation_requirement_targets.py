@@ -125,7 +125,7 @@ class UnitGenerationRequirementTargetTests(unittest.TestCase):
         """即使请求参数不在字段映射中，查询树仍声明数据库职责。"""
 
         design = _design()
-        design["databaseOperation"] = "read"
+        design["databaseOperation"] = "select"
         design["databaseQuery"] = {"join": "and", "items": [{
             "kind": "condition", "sourceType": "database", "sourceId": "db", "schema": "app",
             "table": "orders", "column": "deleted_at", "type": "datetime", "operator": "is_null",

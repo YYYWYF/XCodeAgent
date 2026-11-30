@@ -173,7 +173,7 @@ def write_confirmed_endpoint_designs(
                 "apiContractId": contract_id,
                 "endpointId": endpoint_id,
                 "endpointContract": endpoint,
-                "databaseOperation": "read" if source_type == "database" else None,
+                "databaseOperation": "select" if source_type == "database" else None,
                 "fieldMappings": [{
                     "endpointField": {
                         "side": "response",

@@ -100,9 +100,9 @@ class EndpointDesignAssistRetryTests(unittest.TestCase):
         p1, p2, p3 = patches(preparation, metadata)
         with p1, p2, p3:
             context = load_assist_context(generation_request(request))
-            mapping = complete_mapping([], {**context, "databaseOperation": "create"})
+            mapping = complete_mapping([], {**context, "databaseOperation": "insert"})
             applied = replace_mapping(ReplaceMappingRequest(**request, baseline=context["baseline"], mapping=mapping))
-        self.assertEqual(applied["draft"]["databaseOperation"], "create")
+        self.assertEqual(applied["draft"]["databaseOperation"], "insert")
         self.assertNotIn("databaseQuery", applied["draft"])
         self.assertIn("write", applied["areas"])
         self.assertNotIn("query", applied["areas"])

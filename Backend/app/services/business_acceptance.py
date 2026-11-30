@@ -777,7 +777,8 @@ def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
             for mapping in field_mappings
         )
         declared_operation = _text(design.get("databaseOperation"))
-        operation_kind = declared_operation or ("list" if response_is_collection else "read")
+        # 将 SQL 操作投影为业务验收使用的操作类型。
+        operation_kind = {"insert": "create", "select": "read"}.get(declared_operation, declared_operation) or ("list" if response_is_collection else "read")
         # read 的列表/详情差异仍由响应集合形态投影给下游生成器。
         if operation_kind == "read" and response_is_collection:
             operation_kind = "list"

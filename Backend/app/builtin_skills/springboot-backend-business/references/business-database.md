@@ -7,7 +7,7 @@ table, and column structures.
 
 Database-specific fields:
 
-- `databaseOperation`: the database operation type.
+- `databaseOperation`: `insert`, `select`, `update`, or `delete`.
 - `databaseQuery`: query conditions, grouping, sorting, and pagination.
 - `databaseWrites`: the target source, columns, and values.
 
@@ -15,7 +15,7 @@ For example:
 
 ```json
 {
-  "databaseOperation": "create",
+  "databaseOperation": "insert",
   "databaseWrites": {
     "source": "database_1",
     "values": {

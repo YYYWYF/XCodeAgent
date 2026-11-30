@@ -638,7 +638,7 @@ function pageBuildTaskSummary(
   }
 }
 
-/** 按当前版双文件、确认状态和 TechnicalPlan 指纹合并 Endpoint API 设计状态。 */
+/** 按当前版 JSON、确认状态和 TechnicalPlan 指纹合并 Endpoint API 设计状态。 */
 async function mergeWorkbenchApiStatus(
   workspaceRoot: string,
   contracts: WorkbenchApiContract[]

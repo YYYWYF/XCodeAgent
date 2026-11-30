@@ -11,7 +11,7 @@ from app.domain.endpoint_design_assist import GeneratedMapping, GenerateMappingR
 from tests.test_endpoint_design_assist import fixture
 
 
-def context_fixture(operation: str = "read") -> dict:
+def context_fixture(operation: str = "select") -> dict:
     """用正式请求快照与公开列元数据构造纯内存上下文。"""
     request, preparation, metadata = fixture("E:/test")
     request["draft"]["databaseOperation"] = operation
@@ -171,7 +171,7 @@ class EndpointDesignAssistStepsTests(unittest.TestCase):
                 complete_mapping(candidates("return", raw, context), context)
         with self.assertRaises(ValueError):
             complete_mapping(candidates("write", {"writes": [{"column": "id", "value": 1}]}, context), context)
-        context["databaseOperation"] = "create"
+        context["databaseOperation"] = "insert"
         with self.assertRaises(ValueError):
             complete_mapping(candidates("query", {"query": {"items": [{"column": "id", "op": "eq", "value": 1}]}}, context), context)
 
@@ -268,8 +268,8 @@ class EndpointDesignAssistStepsTests(unittest.TestCase):
 
     def test_step_order_and_query_depth_limits(self):
         """每种 CRUD 自动跳过不适用区域，查询不增加第三层嵌套。"""
-        self.assertEqual(generation_steps("create"), ["write", "return", "description"])
-        self.assertEqual(generation_steps("read"), ["query", "return", "description"])
+        self.assertEqual(generation_steps("insert"), ["write", "return", "description"])
+        self.assertEqual(generation_steps("select"), ["query", "return", "description"])
         self.assertEqual(generation_steps("update"), ["query", "write", "return", "description"])
         self.assertEqual(generation_steps("delete"), ["query", "return", "description"])
         with self.assertRaises(ValueError):
@@ -305,7 +305,7 @@ class EndpointDesignAssistStepsTests(unittest.TestCase):
         self.assertNotIn("数据库操作：delete", human)
         self.assertNotIn("response:response_body:price", human)
         for raw in ({"operation": None, "reason": "删除含义不明"}, {"operation": "drop", "reason": "猜测"},
-                    {"operation": "read", "reason": " "}, {"operation": "read", "reason": "查询", "draft": {}}):
+                    {"operation": "select", "reason": " "}, {"operation": "select", "reason": "查询", "draft": {}}):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 ASSIST_STEP_MODELS["operation"].model_validate(raw)
         decision = ASSIST_STEP_MODELS["operation"].model_validate({"operation": "delete", "reason": "删除方式不明", "questions": [{"target": None, "text": "物理删除还是软删除？"}]})
@@ -344,9 +344,9 @@ class EndpointDesignAssistStepsTests(unittest.TestCase):
     def test_replacement_validates_against_new_operation(self):
         """旧草稿为查询时允许整体替换为新增，同时拒绝保留新增不适用的查询。"""
         context = context_fixture()
-        generated_context = {**context, "databaseOperation": "create"}
+        generated_context = {**context, "databaseOperation": "insert"}
         mapping = complete_mapping(candidates("write", {"writes": [{"column": "id", "inputs": ["request:path:id"]}]}, generated_context), generated_context)
-        self.assertEqual(validate_generated_mapping(GeneratedMapping(**mapping), context)["databaseOperation"], "create")
+        self.assertEqual(validate_generated_mapping(GeneratedMapping(**mapping), context)["databaseOperation"], "insert")
         query = candidates("query", {"query": {"items": [{"column": "id", "op": "eq", "inputs": ["request:path:id"]}]}}, context)[0].value
         with self.assertRaises(ValueError):
             validate_generated_mapping(GeneratedMapping(**{**mapping, "databaseQuery": query}), context)

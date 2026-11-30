@@ -7,7 +7,7 @@ import { assistInputKey, assistResultIsCurrent, canUndoMapping } from '../src/re
 export function assistRequest(): MappingAssistRequest {
   const selection = { sourceType: 'database' as const, sourceId: 'db', schema: 'shop', table: 'product' }
   return { workspaceRoot: 'E:/shop', apiContractId: 'product', endpointId: 'detail', selection,
-    baseRevision: null, technicalPlanHash: 'a'.repeat(64), draft: { apiContractId: 'product', endpointId: 'detail', sourceBinding: selection, databaseOperation: 'read', fieldMappings: [] } }
+    baseRevision: null, technicalPlanHash: 'a'.repeat(64), draft: { apiContractId: 'product', endpointId: 'detail', sourceBinding: selection, databaseOperation: 'select', fieldMappings: [] } }
 }
 
 

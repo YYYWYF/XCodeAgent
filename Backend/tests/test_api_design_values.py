@@ -94,9 +94,9 @@ class ApiDesignValueTests(unittest.TestCase):
         source = {"sourceType": "database", "sourceId": "db", "schema": "app", "table": "orders", "column": "status", "type": "string", "usage": "read"}
         mapping = SourceMapping(endpointField=endpoint, sourceFields=[source], processingType="single_field_description",
             endpointFields=[parameter()], builtinFields=["current_time"], businessDescription="根据订单状态、页码和当前时间计算。", missingBehavior="default", defaultValue=False)
-        _validate_field_mappings([mapping], [parameter(), endpoint], "read")
+        _validate_field_mappings([mapping], [parameter(), endpoint], "select")
         with self.assertRaisesRegex(ValueError, "不属于当前"):
-            _validate_field_mappings([mapping], [parameter("other"), endpoint], "read")
+            _validate_field_mappings([mapping], [parameter("other"), endpoint], "select")
         from app.workspace.endpoint_design_documents import _business_description_lines
         text = "\n".join(_business_description_lines({"fieldMappings": [mapping.model_dump(by_alias=True)]}))
         self.assertIn("当前时间", text)

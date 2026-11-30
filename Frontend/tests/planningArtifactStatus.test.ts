@@ -6,7 +6,6 @@ import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import {
   endpointDesignDocumentExists,
-  endpointDesignDocumentPath,
   endpointDesignJsonPath,
   endpointDesignDocumentStatus,
   PRODUCT_PLAN_SCHEMA_VERSION
@@ -171,7 +170,7 @@ async function withTemporaryWorkspace(
 }
 
 /** 验证 TechnicalPlan 中声明 endpoint 但没有独立文档时仍保持待设计。 */
-test('没有 endpoint Markdown 时接口保持待设计', async () => {
+test('没有 endpoint JSON 时接口保持待设计', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {
     assert.equal(
       await endpointDesignDocumentExists(workspaceRoot, 'employee-api', 'employee.list'),
@@ -181,9 +180,9 @@ test('没有 endpoint Markdown 时接口保持待设计', async () => {
 })
 
 /** 验证空文件不属于已产出的有效 endpoint 设计文档。 */
-test('空 endpoint Markdown 不会标记为已设计', async () => {
+test('空 endpoint JSON 不会标记为已设计', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {
-    const documentPath = endpointDesignDocumentPath(
+    const documentPath = endpointDesignJsonPath(
       workspaceRoot,
       'employee-api',
       'employee.list'
@@ -198,8 +197,8 @@ test('空 endpoint Markdown 不会标记为已设计', async () => {
   })
 })
 
-/** 验证只有当前版双文件与 TechnicalPlan 指纹一致时才标记为已设计。 */
-test('当前版 endpoint 双文件和指纹有效时接口标记为已设计', async () => {
+/** 验证只有当前版 JSON 与 TechnicalPlan 指纹一致时才标记为已设计。 */
+test('当前版 endpoint JSON 和指纹有效时接口标记为已设计', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {
     await writeCurrentEndpointDesign(workspaceRoot)
 
@@ -220,17 +219,6 @@ test('v4 endpoint 产物需重新配置', async () => {
   })
 })
 
-/** 验证 JSON 与 Markdown 修订号不一致时不会误判为已设计。 */
-test('endpoint JSON 与 Markdown 修订号不一致时需重新设计', async () => {
-  await withTemporaryWorkspace(async (workspaceRoot) => {
-    await writeCurrentEndpointDesign(workspaceRoot)
-    const markdownPath = endpointDesignDocumentPath(workspaceRoot, 'employee-api', 'employee.list')
-    await fs.writeFile(markdownPath, '# Employee list endpoint\n<!-- devagentstudio-artifact-revision: ffffffffffffffffffffffffffffffff -->\n', 'utf8')
-    const status = await endpointDesignDocumentStatus(workspaceRoot, 'employee-api', 'employee.list')
-    assert.equal(status.status, 'stale')
-    assert.equal(status.designed, false)
-  })
-})
 
 /** 验证 TechnicalPlan 修改后 Endpoint 进入需重新设计状态。 */
 test('TechnicalPlan 指纹改变后接口需重新设计', async () => {
@@ -253,16 +241,16 @@ test('TechnicalPlan 指纹改变后接口需重新设计', async () => {
   })
 })
 
-/** 验证内部 JSON 单独存在时会被识别为残缺 stale。 */
-test('只有 endpoint JSON 时接口需重新设计', async () => {
+/** 验证无效 JSON 会被识别为 stale。 */
+test('endpoint JSON 结构不完整时需重新设计', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {
-    const markdownPath = endpointDesignDocumentPath(
+    const jsonPath = endpointDesignJsonPath(
       workspaceRoot,
       'employee-api',
       'employee.list'
     )
-    await fs.mkdir(path.dirname(markdownPath), { recursive: true })
-    await fs.writeFile(markdownPath.replace(/\.md$/, '.json'), '{"status":"confirmed"}\n', 'utf8')
+    await fs.mkdir(path.dirname(jsonPath), { recursive: true })
+    await fs.writeFile(jsonPath, '{"status":"confirmed"}\n', 'utf8')
 
     const status = await endpointDesignDocumentStatus(workspaceRoot, 'employee-api', 'employee.list')
     assert.equal(status.status, 'stale')
@@ -329,11 +317,6 @@ async function writeCurrentEndpointDesign(
     omitFieldMappings?: boolean
   } = {}
 ): Promise<void> {
-  const markdownPath = endpointDesignDocumentPath(
-    workspaceRoot,
-    'employee-api',
-    'employee.list'
-  )
   const jsonPath = endpointDesignJsonPath(workspaceRoot, 'employee-api', 'employee.list')
   const technicalPlanPath = path.join(
     workspaceRoot,
@@ -341,13 +324,12 @@ async function writeCurrentEndpointDesign(
     'plans',
     'technical-plan.json'
   )
-  await fs.mkdir(path.dirname(markdownPath), { recursive: true })
+  await fs.mkdir(path.dirname(jsonPath), { recursive: true })
   const technicalPlan = Buffer.from(JSON.stringify(options.technicalPlan || {
     artifact_type: 'technical-plan', revision: 1
   }) + '\n')
   await fs.writeFile(technicalPlanPath, technicalPlan)
   const artifactRevision = '0123456789abcdef0123456789abcdef'
-  await fs.writeFile(markdownPath, `# Employee list endpoint\n<!-- devagentstudio-artifact-revision: ${artifactRevision} -->\n`, 'utf8')
   await fs.writeFile(
     jsonPath,
     JSON.stringify({

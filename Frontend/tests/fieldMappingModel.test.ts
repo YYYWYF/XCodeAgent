@@ -9,7 +9,7 @@ import { valueSummary } from '../src/renderer/src/components/AiChatPanel/compone
 test('builtin table writes preserve empty schema without losing selection', () => {
   const body = field('request_body', 'name')
   const draft: WorkflowApiDesignDraft = {
-    apiContractId: 'orders', endpointId: 'create', databaseOperation: 'create',
+    apiContractId: 'orders', endpointId: 'create', databaseOperation: 'insert',
     fieldMappings: [{ endpointField: body, mappingType: 'business_description', businessDescription: '写入名称' }],
     databaseWrites: [{ sourceType: 'database', sourceId: 'application-database', schema: '',
       table: '12ab34cd56ef_orders', column: 'name', type: 'varchar(255)',
@@ -26,8 +26,8 @@ function field(location: WorkflowApiField['location'], path: string): WorkflowAp
 
 /** 验证 HTTP 方法到单一数据库 CRUD 操作的默认推导。 */
 test('database CRUD defaults follow HTTP method', () => {
-  assert.equal(defaultDatabaseOperation('POST'), 'create')
-  assert.equal(defaultDatabaseOperation('GET'), 'read')
+  assert.equal(defaultDatabaseOperation('POST'), 'insert')
+  assert.equal(defaultDatabaseOperation('GET'), 'select')
   assert.equal(defaultDatabaseOperation('PATCH'), 'update')
   assert.equal(defaultDatabaseOperation('OPTIONS'), undefined)
 })
@@ -42,7 +42,7 @@ test('changing CRUD operation clears query when creating', () => {
     databaseWrites: [{ sourceType: 'database', sourceId: 'db', schema: 'app', table: 'orders', column: 'name', type: 'string', right: { kind: 'endpoint', endpointField: { side: 'request', location: 'request_body', path: 'name', type: 'string', required: true, description: '' } } }],
     fieldMappings: [{ endpointField: bodyField, mappingType: 'business_description', businessDescription: '写入订单名称' }]
   }
-  const next = resetDraftForDatabaseOperation(draft, 'create')
+  const next = resetDraftForDatabaseOperation(draft, 'insert')
   assert.equal(next.databaseWrites?.[0].column, 'name')
   assert.equal(next.databaseQuery, undefined)
   assert.equal(defaultDatabaseUsageForOperation(pathField, 'delete'), 'write')
@@ -59,7 +59,7 @@ test('database query tree keeps repeated columns', () => {
   response.side = 'response'
   const condition = { kind: 'condition' as const, sourceType: 'database' as const, sourceId: 'db', schema: 'app', table: 'orders', column: 'deleted_at', type: 'datetime', operator: 'is_null' as const }
   const draft: WorkflowApiDesignDraft = {
-    apiContractId: 'orders', endpointId: 'list', databaseOperation: 'read', databaseQuery: { join: 'and', items: [condition, { kind: 'group', join: 'or', items: [{ ...condition }] }] },
+    apiContractId: 'orders', endpointId: 'list', databaseOperation: 'select', databaseQuery: { join: 'and', items: [condition, { kind: 'group', join: 'or', items: [{ ...condition }] }] },
     fieldMappings: [{ endpointField: response, mappingType: 'source_mapping', processingType: 'direct', sourceFields: [{ sourceType: 'database', sourceId: 'db', schema: 'app', table: 'orders', column: 'id', type: 'integer', usage: 'read' }] }]
   }
   assert.equal(validateApiDesignDraft(draft).__databaseQuery, undefined)
@@ -109,7 +109,7 @@ test('external source binding validates without physical field mappings', () => 
 test('processed source fields stay in the single-source workspace', () => {
   const endpoint = { ...field('response_body', 'label'), side: 'response' as const }
   const sourceBinding = { sourceType: 'database' as const, sourceId: 'db', schema: 'app', table: 'products' }
-  const draft: WorkflowApiDesignDraft = { apiContractId: 'products', endpointId: 'list', sourceBinding, databaseOperation: 'read', fieldMappings: [{ endpointField: endpoint, mappingType: 'source_mapping', processingType: 'multi_field_description', sourceFields: ['name', 'code'].map((column) => ({ ...sourceBinding, column, type: 'string', usage: 'read' })), businessDescription: '名称与编码拼接。' }] }
+  const draft: WorkflowApiDesignDraft = { apiContractId: 'products', endpointId: 'list', sourceBinding, databaseOperation: 'select', fieldMappings: [{ endpointField: endpoint, mappingType: 'source_mapping', processingType: 'multi_field_description', sourceFields: ['name', 'code'].map((column) => ({ ...sourceBinding, column, type: 'string', usage: 'read' })), businessDescription: '名称与编码拼接。' }] }
   assert.deepEqual(inferSelection(draft), { selection: sourceBinding, complex: false })
   assert.deepEqual(inferSelection({ ...draft, fieldMappings: [] }), { selection: sourceBinding, complex: false })
 })

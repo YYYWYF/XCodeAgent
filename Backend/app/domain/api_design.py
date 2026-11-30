@@ -210,7 +210,7 @@ class EndpointFieldMappingDesign(ApiDesignModel):
     endpoint_id: str = Field(alias="endpointId", min_length=1, max_length=256)
     endpoint_contract: dict[str, Any] = Field(alias="endpointContract")
     implementation_description: str | None = Field(default=None, alias="implementationDescription", max_length=4000)
-    database_operation: Literal["create", "read", "update", "delete"] | None = Field(default=None, alias="databaseOperation")
+    database_operation: Literal["insert", "select", "update", "delete"] | None = Field(default=None, alias="databaseOperation")
     source_binding: SourceBinding | None = Field(default=None, alias="sourceBinding")
     static_data: dict[str, Any] | list[dict[str, Any]] | None = Field(default=None, alias="staticData")
     field_mappings: list[ConfirmedFieldMapping] = Field(alias="fieldMappings", max_length=3000)
@@ -237,13 +237,13 @@ class EndpointFieldMappingDesign(ApiDesignModel):
         if has_database_source or has_conditions or has_writes or isinstance(self.source_binding, DatabaseBinding):
             if self.database_operation is None:
                 raise ValueError("数据库正式映射必须包含 databaseOperation。")
-            if self.database_operation == "create" and has_conditions:
+            if self.database_operation == "insert" and has_conditions:
                 raise ValueError("新增正式映射不能包含 databaseQuery。")
-            if self.database_operation in {"create", "update"} and not has_writes:
+            if self.database_operation in {"insert", "update"} and not has_writes:
                 raise ValueError("新增和修改正式映射必须包含 databaseWrites。")
             if self.database_operation == "update" and not has_conditions:
                 raise ValueError("修改正式映射必须包含 databaseQuery。")
-            if self.database_operation in {"read", "delete"} and has_writes:
+            if self.database_operation in {"select", "delete"} and has_writes:
                 raise ValueError("查询和删除正式映射不能包含 databaseWrites。")
         elif self.database_operation is not None:
             raise ValueError("纯外部 API 正式映射不能包含 databaseOperation。")

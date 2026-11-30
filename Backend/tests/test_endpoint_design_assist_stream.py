@@ -18,7 +18,7 @@ def payload(action: str) -> dict:
         "target": {"area": "return", "key": "response:response_body:price"}, "dependencies": [], "description": "保留两位小数"
     } if action == "refine_rule" else {
         "baseline": {"draftHash": "a" * 64, "metadataHash": "b" * 64},
-        "mapping": {"databaseOperation": "read", "fieldMappings": request["draft"]["fieldMappings"], "implementationDescription": "商品详情"}
+        "mapping": {"databaseOperation": "select", "fieldMappings": request["draft"]["fieldMappings"], "implementationDescription": "商品详情"}
     }
     return {"runId": "assist-run", "threadId": "assist-thread", "forwardedProps": {"endpointDesigns": {"action": action, **request, **extra}}}
 

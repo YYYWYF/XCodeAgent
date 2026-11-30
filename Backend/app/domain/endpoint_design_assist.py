@@ -8,7 +8,7 @@ from app.domain.api_design import DatabaseBinding
 from app.domain.api_design_fields import ApiDesignModel
 
 AssistArea = Literal["query", "write", "request", "return", "description"]
-AssistDatabaseOperation = Literal["create", "read", "update", "delete"]
+AssistDatabaseOperation = Literal["insert", "select", "update", "delete"]
 
 
 class AssistBaseline(ApiDesignModel):

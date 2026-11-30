@@ -183,7 +183,7 @@ def _write_formal_confirmation_context(workspace: Path) -> None:
                 "apiContractId": contract["id"],
                 "endpointId": endpoint["id"],
                 "endpointContract": endpoint,
-                "databaseOperation": "read",
+                "databaseOperation": "select",
                 "databaseQuery": {"join": "and", "items": query_items} if query_items else None,
                 "fieldMappings": field_mappings,
                 "databaseWrites": [],

@@ -87,7 +87,7 @@ function response(input: Input, threadId: string, runId: string, failed: boolean
 /** 保存并还原全局网络；刻意允许取消后的请求迟到，用生产代码证明隔离。 */
 export async function withAssistServer(run: (server: AssistTestServer) => Promise<void>): Promise<void> {
   const originalWindow = globalThis.window, originalFetch = globalThis.fetch
-  const server: AssistTestServer = { held: false, failStage: false, operation: 'read', requests: [] }
+  const server: AssistTestServer = { held: false, failStage: false, operation: 'select', requests: [] }
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { devAgentStudio: { agentBaseUrl: 'http://assist.test' } } })
   globalThis.fetch = async (_url, init) => {
     const payload = JSON.parse(String(init?.body))

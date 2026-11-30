@@ -52,7 +52,7 @@ export default function ApiDesignPanel({
   payload,
   workspaceRoot,
   submitLabel = '确认映射设计',
-  submitHint = '保存后将生成当前 Endpoint 的字段映射 JSON/Markdown；开发是否继续由原会话门禁确认，TechnicalPlan 契约不会被修改。',
+  submitHint = '保存后将生成当前 Endpoint 的字段映射 JSON；开发是否继续由原会话门禁确认，TechnicalPlan 契约不会被修改。',
   onAction
 }: ApiDesignPanelProps): ReactElement {
   const [editingRules, setEditingRules] = useState(0)
@@ -154,8 +154,8 @@ export default function ApiDesignPanel({
   const endpointPath = String(payload.endpoint?.path || draft.endpointId)
   const hasMappedDatabase = draft.fieldMappings.some((mapping) => mapping.mappingType === 'source_mapping' && mapping.sourceFields.some((source) => source.sourceType === 'database'))
   const hasDatabaseMapping = hasMappedDatabase || Boolean(draft.databaseWrites?.length) || Boolean(draft.databaseQuery?.items.length) || Boolean(querySourceId)
-  const queryOperation = draft.databaseOperation || (querySourceId && defaultDatabaseOperation(endpointMethod) === 'create' ? 'read' : defaultDatabaseOperation(endpointMethod))
-  const databaseOperationLabels: Record<WorkflowApiDatabaseOperation, string> = { create: '新增', read: '查询', update: '修改', delete: '删除' }
+  const queryOperation = draft.databaseOperation || (querySourceId && defaultDatabaseOperation(endpointMethod) === 'insert' ? 'select' : defaultDatabaseOperation(endpointMethod))
+  const databaseOperationLabels: Record<WorkflowApiDatabaseOperation, string> = { insert: '新增', select: '查询', update: '修改', delete: '删除' }
 
   /** 更换数据库来源时明确清空原表查询和写入字段并加载新表清单。 */
   const selectQuerySource = (sourceId: string): void => {
@@ -367,22 +367,22 @@ export default function ApiDesignPanel({
       {querySourceId ? <Select className="api-design-query-table" placeholder="选择数据表" disabled={disabled} value={queryTable || undefined}
         options={queryMetadata?.sourceId === querySourceId ? (queryMetadata.tables || []).map((table) => ({ value: table.name, label: table.name })) : []}
         onChange={selectQueryTable} /> : null}
-      {draft.databaseOperation === 'create' ? <Text type="secondary">新增操作不使用查询条件。</Text> : null}
-      {draft.databaseOperation !== 'create' && querySourceId && queryTable && queryMetadata?.sourceId === querySourceId && queryMetadata.table === queryTable
+      {draft.databaseOperation === 'insert' ? <Text type="secondary">新增操作不使用查询条件。</Text> : null}
+      {draft.databaseOperation !== 'insert' && querySourceId && queryTable && queryMetadata?.sourceId === querySourceId && queryMetadata.table === queryTable
         ? <DatabaseQueryEditor selection={{ sourceType: 'database', sourceId: querySourceId, schema: queryMetadata.schema || '', table: queryTable }}
           columns={queryMetadata.columns || []} fields={payload.endpointFields} query={draft.databaseQuery}
           editable={!disabled} readOnly={false} busy={false} error={errors.__databaseQuery}
-          onChange={(databaseQuery) => setDraft({ ...draft, databaseQuery, databaseOperation: databaseQuery ? queryOperation || 'read' : hasDatabaseMapping ? draft.databaseOperation : undefined })} />
+          onChange={(databaseQuery) => setDraft({ ...draft, databaseQuery, databaseOperation: databaseQuery ? queryOperation || 'select' : hasDatabaseMapping ? draft.databaseOperation : undefined })} />
         : null}
     </section>
 
-    {draft.databaseOperation === 'create' || draft.databaseOperation === 'update' ? <section className="api-design-query-section" aria-label="数据库写入字段">
+    {draft.databaseOperation === 'insert' || draft.databaseOperation === 'update' ? <section className="api-design-query-section" aria-label="数据库写入字段">
       <Typography.Title level={5}>写入字段</Typography.Title>
       {querySourceId && queryTable && queryMetadata?.sourceId === querySourceId && queryMetadata.table === queryTable
         ? <DatabaseWriteEditor selection={{ sourceType: 'database', sourceId: querySourceId, schema: queryMetadata.schema || '', table: queryTable }}
           columns={queryMetadata.columns || []} fields={payload.endpointFields} writes={draft.databaseWrites || []}
           editable={!disabled} readOnly={false} busy={false} errors={errors}
-          onChange={(databaseWrites) => setDraft({ ...draft, databaseWrites, databaseOperation: databaseWrites.length ? queryOperation || 'create' : draft.databaseOperation })} />
+          onChange={(databaseWrites) => setDraft({ ...draft, databaseWrites, databaseOperation: databaseWrites.length ? queryOperation || 'insert' : draft.databaseOperation })} />
         : <Text type="secondary">请先选择数据库数据表，再配置写入列和值来源。</Text>}
     </section> : null}
 

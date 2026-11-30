@@ -14,21 +14,6 @@ function endpointDocumentStem(apiContractId: string, endpointId: string): string
   return `endpoint--${normalized || 'unknown'}`
 }
 
-/** 返回 endpoint 用户可读设计文档的当前约定路径。 */
-export function endpointDesignDocumentPath(
-  workspaceRoot: string,
-  apiContractId: string,
-  endpointId: string
-): string {
-  return path.join(
-    workspaceRoot,
-    WORKSPACE_ARTIFACT_DIR_NAME,
-    'plans',
-    'endpoints',
-    `${endpointDocumentStem(apiContractId, endpointId)}.md`
-  )
-}
-
 /** 返回 endpoint 内部当前版设计 JSON 的规范路径。 */
 export function endpointDesignJsonPath(
   workspaceRoot: string,
@@ -222,14 +207,14 @@ function endpointFieldMappingsMatchCurrentContract(design: Record<string, unknow
       }
     }
   }
-  if (writes.length && !['create', 'update'].includes(operation)) return false
-  if ((operation === 'create' || operation === 'update') && writes.length === 0) return false
+  if (writes.length && !['insert', 'update'].includes(operation)) return false
+  if ((operation === 'insert' || operation === 'update') && writes.length === 0) return false
   if (operation === 'update' && writeTables.size && conditions.length) {
     const queryTables = new Set(conditions.map((item) => JSON.stringify([item.sourceId, item.schema, item.table])))
     if (queryTables.size !== 1 || !queryTables.has([...writeTables][0])) return false
   }
-  if ((conditions.length > 0 || hasDatabaseSource) && !['create', 'read', 'update', 'delete'].includes(operation)) return false
-  if (operation === 'create' && conditions.length > 0) return false
+  if ((conditions.length > 0 || hasDatabaseSource) && !['insert', 'select', 'update', 'delete'].includes(operation)) return false
+  if (operation === 'insert' && conditions.length > 0) return false
   if (operation === 'update' && (conditions.length === 0 || writes.length === 0)) return false
   if (operation === 'delete' && conditions.length === 0) return false
   if (!conditions.length && !hasDatabaseSource && !writes.length && operation) return false
@@ -247,34 +232,21 @@ async function endpointArtifactFileExists(filePath: string): Promise<boolean> {
   }
 }
 
-/** 严格校验 API 设计双文件、确认状态、目标标识和当前 TechnicalPlan 指纹。 */
+/** 严格校验 API 设计 JSON、确认状态、目标标识和当前 TechnicalPlan 指纹。 */
 export async function endpointDesignDocumentStatus(
   workspaceRoot: string,
   apiContractId: string,
   endpointId: string
 ): Promise<EndpointDesignDocumentStatus> {
-  const markdownPath = endpointDesignDocumentPath(workspaceRoot, apiContractId, endpointId)
   const jsonPath = endpointDesignJsonPath(workspaceRoot, apiContractId, endpointId)
-  const [markdownExists, jsonExists] = await Promise.all([
-    endpointArtifactFileExists(markdownPath),
-    endpointArtifactFileExists(jsonPath)
-  ])
-  if (!markdownExists && !jsonExists) {
+  if (!await endpointArtifactFileExists(jsonPath)) {
     return { designed: false, status: 'pending', reason: '缺少当前版 API 设计产物。' }
   }
-  if (!markdownExists || !jsonExists) {
-    return { designed: false, status: 'stale', reason: 'API 设计双文件不完整。' }
-  }
   try {
-    const [markdown, jsonText, technicalPlan] = await Promise.all([
-      fs.readFile(markdownPath, 'utf8'),
+    const [jsonText, technicalPlan] = await Promise.all([
       fs.readFile(jsonPath, 'utf8'),
       fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, 'plans', 'technical-plan.json'))
     ])
-    if (!markdown.trim()) {
-      return { designed: false, status: 'stale', reason: 'API 设计 Markdown 为空。' }
-    }
-    const markdownRevision = markdown.match(/devagentstudio-artifact-revision:\s*([0-9a-f]{32})/)?.[1] || ''
     const design = JSON.parse(jsonText) as Record<string, unknown>
     if (design.schemaVersion !== ENDPOINT_API_DESIGN_SCHEMA_VERSION) {
       return { designed: false, status: 'stale', reason: 'API 设计需重新配置。' }
@@ -304,7 +276,6 @@ export async function endpointDesignDocumentStatus(
       design.endpointId === endpointId &&
       typeof design.artifactRevision === 'string' &&
       /^[0-9a-f]{32}$/.test(design.artifactRevision) &&
-      markdownRevision === design.artifactRevision &&
       typeof design.confirmedAt === 'string' &&
       !('nodes' in design) &&
       !('mappings' in design) &&

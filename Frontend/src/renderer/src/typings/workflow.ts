@@ -502,7 +502,7 @@ export type WorkflowApiDatabaseConditionOperator =
   | 'is_null' | 'is_not_null'
 
 /** Endpoint 绑定数据库时的单一 CRUD 操作。 */
-export type WorkflowApiDatabaseOperation = 'create' | 'read' | 'update' | 'delete'
+export type WorkflowApiDatabaseOperation = 'insert' | 'select' | 'update' | 'delete'
 
 /** 手动添加的数据库查询条件，可复用接口参数。 */
 export type WorkflowApiDatabaseCondition = {

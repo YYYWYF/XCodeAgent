@@ -71,8 +71,8 @@ class ApiDesignTests(unittest.TestCase):
     def test_database_crud_defaults_and_filter_operator_contract(self) -> None:
         """HTTP 方法默认 CRUD 与类型感知运算符保持当前 v5 语义。"""
 
-        self.assertEqual(_default_database_operation("POST"), "create")
-        self.assertEqual(_default_database_operation("HEAD"), "read")
+        self.assertEqual(_default_database_operation("POST"), "insert")
+        self.assertEqual(_default_database_operation("HEAD"), "select")
         self.assertEqual(_default_database_operation("PATCH"), "update")
         self.assertIsNone(_default_database_operation("OPTIONS"))
         self.assertIn("contains", _allowed_filter_operators("string", "varchar(100)"))
@@ -121,7 +121,7 @@ class ApiDesignTests(unittest.TestCase):
                 "table": "orders", "column": "created_at", "type": "timestamp", "usage": "read",
             }],
         })
-        _validate_field_mappings([mapping], [endpoint], "read")
+        _validate_field_mappings([mapping], [endpoint], "select")
 
     def test_query_tree_allows_duplicate_columns_and_checks_fixed_values(self) -> None:
         """条件树允许重复列和混合 AND/OR，并校验固定值类型。"""
@@ -136,7 +136,7 @@ class ApiDesignTests(unittest.TestCase):
         ]})
         self.assertIsInstance(parsed, DatabaseQuery)
         self.assertEqual(len(parsed.items[0].items), 2)
-        flow = api_design_mapping_flows([{"databaseOperation": "read", "databaseQuery": parsed.model_dump(mode="json", by_alias=True, exclude_none=True), "fieldMappings": []}])
+        flow = api_design_mapping_flows([{"databaseOperation": "select", "databaseQuery": parsed.model_dump(mode="json", by_alias=True, exclude_none=True), "fieldMappings": []}])
         self.assertIn("(orders.deleted_at is_null OR orders.deleted_at is_null)", flow[1])
         self.assertEqual(_parse_database_query({"join": "and", "items": [{**condition, "column": "amount", "type": "decimal", "operator": "between", "right": {"kind": "fixed", "value": [1, 10]}}]}).items[0].right.value, [1, 10])
         with self.assertRaisesRegex(ValueError, "上下界倒置"):
@@ -158,15 +158,15 @@ class ApiDesignTests(unittest.TestCase):
             {**condition, "column": "id"},
         ]})
         _validate_query_references(query, [field])
-        self.assertEqual(_validate_database_contract({}, [], query, [], "read"), "read")
+        self.assertEqual(_validate_database_contract({}, [], query, [], "select"), "select")
         self.assertEqual(_validate_database_contract({}, [], None, [], None), None)
         with self.assertRaisesRegex(ValueError, "新增操作不能包含"):
-            _validate_database_contract({}, [], query, [], "create")
+            _validate_database_contract({}, [], query, [], "insert")
         with self.assertRaisesRegex(ValueError, "没有数据库映射"):
             _validate_database_contract({}, [], None, [], "delete")
-        _validate_field_mappings([], [field], "read")
+        _validate_field_mappings([], [field], "select")
         with self.assertRaisesRegex(ValueError, "缺少"):
-            _validate_field_mappings([], [{"side": "response", "location": "response_body", "path": "id", "type": "integer", "required": True, "description": ""}], "read")
+            _validate_field_mappings([], [{"side": "response", "location": "response_body", "path": "id", "type": "integer", "required": True, "description": ""}], "select")
         with self.assertRaises(ValueError):
             _parse_database_query({"join": "and", "items": [{"kind": "group", "join": "or", "items": []}]})
 

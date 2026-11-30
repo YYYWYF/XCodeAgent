@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.services.binding_workspace import BINDING_STATE_LOCK, BindingTarget, read_binding_draft, clear_binding_draft, validate_binding_selection
 
 from app.workspace.endpoint_design_documents import (
-    endpoint_design_paths,
     endpoint_design_status,
     read_endpoint_design,
     technical_plan_path,
@@ -51,7 +50,7 @@ class EndpointDesignSaveRequest(EndpointDesignDetailRequest):
 
 
 def read_endpoint_design_detail(request: EndpointDesignDetailRequest) -> dict[str, Any]:
-    """读取当前 Endpoint 的状态、正式 JSON 设计和用户可读 Markdown。"""
+    """读取当前 Endpoint 的状态和正式 JSON 设计。"""
 
     workspace = Path(request.workspace_root).expanduser().resolve()
     status = endpoint_design_status(workspace, request.api_contract_id, request.endpoint_id)
@@ -62,15 +61,6 @@ def read_endpoint_design_detail(request: EndpointDesignDetailRequest) -> dict[st
         request.endpoint_id,
         require_current=False,
     )
-    markdown = ""
-    if design is not None:
-        _json_path, markdown_path = endpoint_design_paths(
-            workspace, request.api_contract_id, request.endpoint_id
-        )
-        try:
-            markdown = markdown_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            markdown = ""
     return {
         "apiContractId": request.api_contract_id,
         "endpointId": request.endpoint_id,
@@ -78,7 +68,6 @@ def read_endpoint_design_detail(request: EndpointDesignDetailRequest) -> dict[st
         "designed": bool(status.get("designed")),
         "reason": str(status.get("reason") or ""),
         "design": design,
-        "markdown": markdown,
     }
 
 

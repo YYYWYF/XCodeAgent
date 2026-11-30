@@ -22,12 +22,12 @@ class EndpointDesignAssistOperationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_inferred_operation_replaces_unselected_or_different_draft(self):
         """新增操作从零生成写入、返回和说明，不因旧查询操作生成查询条件。"""
-        for old_operation in (None, "read"):
+        for old_operation in (None, "select"):
             request, preparation, metadata = fixture("E:/test")
             request["draft"]["databaseOperation"] = old_operation
             before = copy.deepcopy(request["draft"])
             model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
-                answer('{"operation":"create","reason":"契约要求新增商品"}'),
+                answer('{"operation":"insert","reason":"契约要求新增商品"}'),
                 answer('{"writes":[{"column":"id","inputs":["request:path:id"]}]}'),
                 answer('{"returns":[{"field":"response:response_body:price","inputs":["column:price"]}]}'),
                 answer('{"description":"按约定新增商品并返回售价"}'),
@@ -45,9 +45,9 @@ class EndpointDesignAssistOperationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("request:path:id", first_prompt)
                 self.assertNotIn("column:price", first_prompt)
                 self.assertIn("request:path:id", str(model.ainvoke.await_args_list[1].args[0]))
-                self.assertEqual(result["mapping"]["databaseOperation"], "create")
+                self.assertEqual(result["mapping"]["databaseOperation"], "insert")
                 applied = replace_mapping(ReplaceMappingRequest(**request, baseline=result["baseline"], mapping=result["mapping"]))
-                self.assertEqual(applied["draft"]["databaseOperation"], "create")
+                self.assertEqual(applied["draft"]["databaseOperation"], "insert")
                 self.assertNotIn("databaseQuery", applied["draft"])
                 self.assertEqual(request["draft"], before)
 

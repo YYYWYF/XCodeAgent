@@ -4,7 +4,7 @@ import type { ApiDesignDatabaseMetadata, ApiDesignExternalOperationMetadata, Sel
 import { apiDesignFieldKey, defaultDatabaseUsageForOperation, defaultDatabaseOperation, endpointFieldSnapshot } from '../WorkflowRunCard/apiDesignSerialization'
 
 export const DATABASE_OPERATION_LABELS: Record<WorkflowApiDatabaseOperation, string> = {
-  create: '新增', read: '查询', update: '修改', delete: '删除'
+  insert: '新增', select: '查询', update: '修改', delete: '删除'
 }
 
 /** 将 HTTP 方法和 Endpoint 字段转换为数据库操作的初始分区。 */
@@ -20,8 +20,8 @@ export function resetDraftForDatabaseOperation(
   return {
     ...draft,
     databaseOperation: operation,
-    databaseQuery: operation === 'create' ? undefined : draft.databaseQuery,
-    databaseWrites: operation === 'create' || operation === 'update' ? draft.databaseWrites || [] : [],
+    databaseQuery: operation === 'insert' ? undefined : draft.databaseQuery,
+    databaseWrites: operation === 'insert' || operation === 'update' ? draft.databaseWrites || [] : [],
     fieldMappings: draft.fieldMappings.map((mapping) => {
       if (mapping.mappingType !== 'source_mapping') return mapping
       const endpoint = mapping.endpointField

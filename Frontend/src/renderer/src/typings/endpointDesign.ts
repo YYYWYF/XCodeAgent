@@ -25,7 +25,6 @@ export type EndpointDesignDetail = {
   designed: boolean
   reason: string
   design?: Record<string, unknown>
-  markdown?: string
 }
 
 /** 独立编辑器准备阶段返回的草稿与乐观并发版本。 */

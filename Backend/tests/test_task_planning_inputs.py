@@ -19,7 +19,7 @@ def _endpoint_design() -> dict:
         "apiContractId": "orders-api",
         "endpointId": "orders.list",
         "endpointContract": {"id": "orders.list", "method": "GET"},
-        "databaseOperation": "read",
+        "databaseOperation": "select",
         "fieldMappings": [{
             "endpointField": {
                 "side": "response",

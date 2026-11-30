@@ -67,9 +67,9 @@ export function databaseConditionValueValid(condition: WorkflowApiDatabaseCondit
 /** 按 HTTP 方法推导数据库操作；未知方法必须由用户显式选择。 */
 export function defaultDatabaseOperation(method?: string): WorkflowApiDatabaseOperation | undefined {
   switch (String(method || '').toUpperCase()) {
-    case 'POST': return 'create'
+    case 'POST': return 'insert'
     case 'GET':
-    case 'HEAD': return 'read'
+    case 'HEAD': return 'select'
     case 'PUT':
     case 'PATCH': return 'update'
     case 'DELETE': return 'delete'
@@ -94,7 +94,7 @@ export function defaultDatabaseUsageForOperation(
   operation?: WorkflowApiDatabaseOperation
 ): ApiDatabaseUsage {
   if (field.side === 'response') return 'read'
-  if (operation === 'create') return 'write'
+  if (operation === 'insert') return 'write'
   return 'write'
 }
 
@@ -104,8 +104,8 @@ export function allowedDatabaseUsagesForOperation(
   operation?: WorkflowApiDatabaseOperation
 ): ApiDatabaseUsage[] {
   if (field.side === 'response') return ['read']
-  if (operation === 'create') return ['write']
-  if (operation === 'read' || operation === 'delete') return []
+  if (operation === 'insert') return ['write']
+  if (operation === 'select' || operation === 'delete') return []
   return ['write']
 }
 
@@ -409,11 +409,11 @@ export function validateApiDesignDraft(draft: WorkflowApiDesignDraft): ApiDesign
   const operation = draft.databaseOperation
   const filters = conditions.length
   const validWrites = databaseWrites.filter((write) => Boolean(write.column) && valueRightValid(write.right, write.type, true)).length
-  if (operation === 'create' && validWrites === 0) errors.__databaseOperation = '新增操作至少需要一个完整的写入字段。'
+  if (operation === 'insert' && validWrites === 0) errors.__databaseOperation = '新增操作至少需要一个完整的写入字段。'
   if (operation === 'update' && (filters === 0 || validWrites === 0)) errors.__databaseOperation = '修改操作至少需要查询条件和完整的写入字段。'
   if (operation === 'delete' && filters === 0) errors.__databaseOperation = '删除操作至少需要一个查询条件。'
-  if (operation === 'create' && conditions.length) errors.__databaseOperation = '新增操作不能包含查询条件。'
-  if (databaseWrites.length && operation !== 'create' && operation !== 'update') errors.__databaseWrites = '只有新增和修改操作可以配置写入字段。'
+  if (operation === 'insert' && conditions.length) errors.__databaseOperation = '新增操作不能包含查询条件。'
+  if (databaseWrites.length && operation !== 'insert' && operation !== 'update') errors.__databaseWrites = '只有新增和修改操作可以配置写入字段。'
   if (databaseWrites.length > 3000) errors.__databaseWrites = '写入字段最多 3000 项。'
   const writeColumns = new Set<string>()
   databaseWrites.forEach((write, index) => {

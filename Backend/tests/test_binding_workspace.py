@@ -57,7 +57,7 @@ class BindingWorkspaceTests(unittest.TestCase):
     def test_incomplete_query_draft_roundtrip_and_old_draft_ignored(self):
         """未完成的查询行可暂存，旧格式草稿不作为当前草稿恢复。"""
         request = self.request()
-        request.draft["databaseOperation"] = "read"
+        request.draft["databaseOperation"] = "select"
         request.draft["databaseQuery"] = {"join": "and", "items": [{
             "kind": "condition", "sourceType": "database", "sourceId": "db", "schema": "app",
             "table": "orders", "column": "", "type": "", "operator": "eq",
@@ -189,7 +189,7 @@ class BindingWorkspaceTests(unittest.TestCase):
             "column": "id", "type": "integer", "operator": "eq",
             "right": {"kind": "endpoint", "endpointField": field},
         }]}
-        request.draft["databaseOperation"] = "read"
+        request.draft["databaseOperation"] = "select"
         metadata = {"schema": "app", "tables": [{"name": "orders"}], "columns": [{"name": "id", "type": "integer"}]}
         with patch("app.services.api_design.load_database_tables", return_value=metadata), patch("app.services.api_design.load_database_columns", return_value=metadata):
             change_selected_tables(self.root, "db", ["orders"], False)
@@ -296,7 +296,7 @@ class BindingWorkspaceTests(unittest.TestCase):
         confirmation.base_revision = first["artifactRevision"]
         second = save_endpoint_design(confirmation)
         self.assertNotEqual(first["artifactRevision"], second["artifactRevision"])
-        self.assertIn("乘以 20", second["detail"]["markdown"])
+        self.assertIn("乘以 20", second["detail"]["design"]["externalApiBindings"][0]["right"]["businessDescription"])
 
 
 if __name__ == "__main__":

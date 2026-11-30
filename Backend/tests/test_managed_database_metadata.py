@@ -33,7 +33,7 @@ from app.services.managed_database_metadata import ManagedMetadataResourceBusyEr
 from app.services.stage_artifacts import ArtifactStateGraph, load_stage_artifacts
 from app.services.stage_prerequisites import StagePrerequisiteError, regeneration_for_retry
 from app.services.workflow_input_artifacts import pregraph_artifact_values
-from app.workspace.endpoint_design_documents import endpoint_design_paths, technical_plan_sha256
+from app.workspace.endpoint_design_documents import endpoint_design_path, technical_plan_sha256
 from app.workspace.task_documents import build_task_plan_sha256, write_build_task_plan_json
 from tests.managed_database_http_fixture import saas_success
 from tests.test_confirmed_build_task_plan_loader import _confirmed_plan
@@ -158,7 +158,7 @@ class ManagedDatabaseMetadataTests(unittest.TestCase):
         selection = BindingTarget(sourceType="database", sourceId="application-database", schema="", table=self.table)
         draft["fieldMappings"] = []
         draft["sourceBinding"] = selection.model_dump(by_alias=True, exclude_none=True)
-        draft["databaseOperation"] = "read"
+        draft["databaseOperation"] = "select"
         draft["databaseQuery"] = {"join": "and", "items": [{"kind": "condition", **draft["sourceBinding"],
             "column": "id", "type": "bigint", "operator": "eq", "right": {"kind": "endpoint", "endpointField": field}}]}
         digest = technical_plan_sha256(self.root)
@@ -224,7 +224,7 @@ class ManagedDatabaseMetadataTests(unittest.TestCase):
             digest = build_task_plan_sha256(formal)
             scope = {"type": "endpoint", "targetId": "list", "apiContractId": "orders"}
             stage_state = {"workspace": workspace, "build_execution_scope": scope, "build_run_plan_sha256": digest}
-            before = {path: path.read_bytes() for path in (plan_path, *endpoint_design_paths(workspace, "orders", "list"))}
+            before = {path: path.read_bytes() for path in (plan_path, endpoint_design_path(workspace, "orders", "list"))}
             payload = {"runId": "metadata-run", "threadId": "metadata-thread", "resumeFrom": "build",
                        "request": "保留原始 Build 请求", "buildExecutionScope": scope,
                        "forwardedProps": {"workspaceRoot": workspace, "sessionId": "metadata-session"}}

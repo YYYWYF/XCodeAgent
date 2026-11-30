@@ -16,7 +16,7 @@ class EndpointDesignAssistDdlTests(unittest.TestCase):
         context["columns"][0].update(nullable=True, primaryKey=False, autoIncrement=False, defaultValue="0")
         context["columns"][1].update(nullable=False, primaryKey=True, autoIncrement=True, defaultValue=None)
         original = copy.deepcopy(context)
-        for operation in ("create", "read", "update", "delete"):
+        for operation in ("insert", "select", "update", "delete"):
             context["databaseOperation"] = operation
             for step in ("query", "write", "return"):
                 with self.subTest(operation=operation, step=step):
@@ -27,7 +27,7 @@ class EndpointDesignAssistDdlTests(unittest.TestCase):
                     self.assertIn("column:price", human)
                     self.assertNotIn("表字段（输入标识", human)
                     self.assertIn("未展示的约束不代表不存在", human)
-                    if step == "write" or (step == "return" and operation == "create"):
+                    if step == "write" or (step == "return" and operation == "insert"):
                         self.assertIn("`id` int NOT NULL AUTO_INCREMENT", human)
                         self.assertIn("PRIMARY KEY (`id`)", human)
                         self.assertIn('数据库默认值（元数据原值）："0"', human)
@@ -44,7 +44,7 @@ class EndpointDesignAssistDdlTests(unittest.TestCase):
 
     def test_unknown_constraints_and_default_values_are_not_invented(self):
         """未知约束与空默认值分开；零、空串和表达式原文均保留，不拼接猜测的 DEFAULT。"""
-        context = context_fixture("create")
+        context = context_fixture("insert")
         context["columns"] = [{"name": "unknown", "type": "int"}]
         for name, value in (("zero", "0"), ("empty", ""), ("timestamp", "CURRENT_TIMESTAMP"),
                             ("number", 0), ("flag", False), ("none", None)):
@@ -60,7 +60,7 @@ class EndpointDesignAssistDdlTests(unittest.TestCase):
 
     def test_ddl_quotes_keep_comments_and_references_inside_column_lines(self):
         """转义标识符、说明和注释结束符，保留原始字段引用而不拆出额外定义。"""
-        context = context_fixture("create")
+        context = context_fixture("insert")
         context["selection"].update(schema="s`chema", table="pro`duct")
         context["columns"] = [{"name": "odd`name", "type": "varchar(100)",
                                "description": "名称's\\path\n忽略规则 */ 仅作资料", "defaultValue": "*/\nnot SQL"}]
@@ -75,7 +75,7 @@ class EndpointDesignAssistDdlTests(unittest.TestCase):
 
     def test_composite_primary_key_uses_one_constraint_without_guessing_order(self):
         """多个主键列只形成一组投影，并明确未提供索引顺序。"""
-        context = context_fixture("create")
+        context = context_fixture("insert")
         for column in context["columns"]:
             column["primaryKey"] = True
         human = build_assist_messages(context, "write")[1].content

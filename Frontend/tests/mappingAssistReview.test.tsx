@@ -22,8 +22,8 @@ function reviewResult(): MappingAssistance {
   /** 用接口参数构造一条真实查询条件。 */
   const condition = (column: string, path: string): WorkflowApiDatabaseCondition => ({ kind: 'condition', sourceType: 'database', sourceId: 'db', schema: 'shop', table: 'product', column, type: 'varchar', operator: 'eq',
     right: { kind: 'endpoint', endpointField: { side: 'request', location: 'query', path, type: 'string' } } })
-  return { baseline: { draftHash: 'a'.repeat(64), metadataHash: 'b'.repeat(64) }, operation: 'read', operationReason: '接口查询商品列表',
-    mapping: { databaseOperation: 'read', implementationDescription: '查询商品列表。分类名称尚未配置。', databaseWrites: [],
+  return { baseline: { draftHash: 'a'.repeat(64), metadataHash: 'b'.repeat(64) }, operation: 'select', operationReason: '接口查询商品列表',
+    mapping: { databaseOperation: 'select', implementationDescription: '查询商品列表。分类名称尚未配置。', databaseWrites: [],
       databaseQuery: { join: 'and', items: [{ kind: 'group', join: 'or', items: [condition('name', 'keyword'), condition('code', 'keyword')] }, condition('category_id', 'categoryId'), condition('status', 'status')] },
       fieldMappings: [unmapped('total'), unmapped('list[].categoryName')] }, reviews: [], questions: [
       { target: 'response:response_body:total', text: '商品总数的统计口径是什么？' },
@@ -101,7 +101,7 @@ test('只读覆盖同时展示原查询、返回和说明卡片', () => {
   const markup = renderToStaticMarkup(createElement(DatabaseMapping, {
     selection: { sourceType: 'database', sourceId: 'db', schema: 'shop', table: 'product' },
     draft: { ...mapping, apiContractId: 'products', endpointId: 'list', databaseQuery: mapping.databaseQuery || undefined },
-    operation: 'read', fields: mapping.fieldMappings.map((item) => item.endpointField), readOnly: true,
+    operation: 'select', fields: mapping.fieldMappings.map((item) => item.endpointField), readOnly: true,
     editable: false, busy: false, errors: {}, onChange: () => {}, onOperationChange: () => {}
   }))
   assert.equal((markup.match(/class="database-query-row is-readonly"/g) || []).length, 4)

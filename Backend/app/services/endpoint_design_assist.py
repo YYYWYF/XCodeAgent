@@ -36,7 +36,7 @@ def load_assist_context(request: AssistRequest) -> dict[str, Any]:
     draft, selection = request.draft, request.selection.model_dump(by_alias=True)
     if draft.get("apiContractId") != request.api_contract_id or draft.get("endpointId") != request.endpoint_id:
         raise ValueError("草稿不属于当前 Endpoint。")
-    if draft.get("sourceBinding") != selection or draft.get("databaseOperation") not in {None, "create", "read", "update", "delete"}:
+    if draft.get("sourceBinding") != selection or draft.get("databaseOperation") not in {None, "insert", "select", "update", "delete"}:
         raise ValueError("AI 辅助只支持当前绑定的单表数据库操作。")
     if draft.get("externalApiBindings") or draft.get("staticData") is not None:
         raise ValueError("AI 辅助不支持混合或静态来源。")
@@ -136,7 +136,7 @@ def replace_mapping(request: ReplaceMappingRequest) -> dict[str, Any]:
     if merged["databaseQuery"] is None:
         merged.pop("databaseQuery")
     operation = mapping["databaseOperation"]
-    areas = ["description", "return"] + (["query"] if operation != "create" else []) + (["write"] if operation in {"create", "update"} else [])
+    areas = ["description", "return"] + (["query"] if operation != "insert" else []) + (["write"] if operation in {"insert", "update"} else [])
     return {"draft": merged, "areas": areas,
             "targets": [{"area": "return", "key": field_key(item["endpointField"])} for item in mapping["fieldMappings"] if item["endpointField"]["side"] == "response"]}
 
@@ -147,7 +147,7 @@ def rule_context(request: RefineRuleRequest, context: dict[str, Any]) -> dict[st
     operation = request.draft.get("databaseOperation")
     if operation is None:
         raise ValueError("请先明确数据库操作，再完善业务规则。")
-    if target.area == "query" and operation == "create" or target.area == "write" and operation in {"read", "delete"}:
+    if target.area == "query" and operation == "insert" or target.area == "write" and operation in {"select", "delete"}:
         raise ValueError("当前操作不支持该规则场景。")
     if target.area == "return":
         field = next((item for item in context["endpointFields"] if item["side"] == "response" and field_key(item) == target.key), None)

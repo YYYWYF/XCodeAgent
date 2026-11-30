@@ -34,7 +34,7 @@ def _fixture_endpoint_designs(plan: dict) -> list[dict]:
                 "apiContractId": contract_id,
                 "endpointId": endpoint_id,
                 "endpointContract": endpoint,
-                "databaseOperation": "read",
+                "databaseOperation": "select",
                 "fieldMappings": [{
                     "endpointField": {
                         "side": "response",

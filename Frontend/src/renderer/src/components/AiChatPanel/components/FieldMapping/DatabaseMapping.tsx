@@ -77,11 +77,11 @@ export default function DatabaseMapping({ fields, selection, metadata, draft, op
       {errors.__databaseOperation && !busy ? <small className="database-mapping-error">{errors.__databaseOperation}</small> : null}</section>
     <MappingDescription draft={draft} disabled={!editable || busy} readOnly={readOnly} onChange={onChange}
       expandSignal={applied?.areas.includes('description') ? applied.serial : undefined} />
-    {operation && operation !== 'create' ? <section className={`binding-section database-query-section${collapsed.query ? ' is-collapsed' : ''}`}>{heading('query', '查询条件')}
+    {operation && operation !== 'insert' ? <section className={`binding-section database-query-section${collapsed.query ? ' is-collapsed' : ''}`}>{heading('query', '查询条件')}
       {!collapsed.query ? <div className="database-section-content"><DatabaseQueryEditor selection={selection} columns={columns} fields={fields} query={draft.databaseQuery}
         editable={editable} readOnly={readOnly} busy={busy} error={errors.__databaseQuery} onChange={(databaseQuery) => onChange({ ...draft, databaseQuery })} />
         {readOnly && <MappingAssistReview area="query" target="databaseQuery" />}</div> : null}</section> : null}
-    {operation === 'create' || operation === 'update' ? <section className={`binding-section database-write-section${collapsed.write ? ' is-collapsed' : ''}`}>{heading('write', '写入字段')}
+    {operation === 'insert' || operation === 'update' ? <section className={`binding-section database-write-section${collapsed.write ? ' is-collapsed' : ''}`}>{heading('write', '写入字段')}
       {!collapsed.write ? <div className="database-section-content"><DatabaseWriteEditor selection={selection} columns={columns} fields={fields}
         writes={draft.databaseWrites || []} editable={editable} readOnly={readOnly} busy={busy} errors={errors}
         onChange={(databaseWrites) => onChange({ ...draft, databaseWrites })} /></div> : null}</section> : null}

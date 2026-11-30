@@ -14,12 +14,12 @@ from app.services.endpoint_design_assist_validation import field_key, merge_cand
 
 def generation_steps(operation: str) -> list[AssistStep]:
     """按固定 CRUD 顺序逐步生成，所有步骤完成后统一返回结果。"""
-    if operation not in {"create", "read", "update", "delete"}:
+    if operation not in {"insert", "select", "update", "delete"}:
         raise ValueError("不支持的数据库操作。")
     steps: list[AssistStep] = []
-    if operation != "create":
+    if operation != "insert":
         steps.append("query")
-    if operation in {"create", "update"}:
+    if operation in {"insert", "update"}:
         steps.append("write")
     steps.extend(["return", "description"])
     return steps
