@@ -587,6 +587,8 @@ TestGeneration 写入边界在平铺测试文件外，仅允许当前 Jest 契�
 
 集成修复规划与前后端执行采用受限调用。集成规划由 `agents/repair_planner/integration.py` 复用当前失败诊断和必读 Skill，最多两次模型调用。平台物化任务与授权，范围确认复用本轮计划，正式语义升级进入现有 Revision Impact 确认。`agents/small_task/integration_repair.py` 和 `services/integration_repair_execution.py` 供前后端集成 SmallTask 共用。执行包至多 12,000 字符，后端保留 Maven 源码位置、启动异常链及本轮有界日志。Agent 仅使用文件工具，最多一次 12 轮编码运行和一次无工作区工具的结果收尾。平台按真实差异确认归属，回到同一集成质量门禁运行检查。其他 SmallTask 入口继续使用原有执行策略。观测字段、按 Run 聚合和配对验收见 [集成修复采集说明](design/observability/telemetry-usage.md#集成修复对照回放)。
 
+集成修复和单测代码修复的 `agents/small_task/scope.py` 直接限制 DeepAgents `grep`／`glob` 的匹配列表。先排除依赖、缓存和构建目录，再保留至多 24 项，`grep` 每条文本至多 240 字符。回归见 `tests.test_small_task`。
+
 TechnicalPlan 继续复用原 begin/generate/commit 节点：`services/technical_planning_retry.py` 保留本次用户要求并读取当前计划作为可选基线，清空已废弃候选和临时错误；不比较旧 boundary、baseline hash 或 lifecycle 归属。内部摘要仍供生成片段存储与正常产物提交使用，不构成继续门槛。生成成功后仍暂停在原正式确认门。回归：`tests.test_technical_planning_conversation`、`tests.test_planning_without_lifecycle`。
 
 技术规划 begin/generate/commit 的“停止生成”是可恢复暂停：`protocols/workflow/runtime.py` 保留取消控制回执，同时把 Durable execution 记为 `interrupted`，由现有 InterruptedTargetResolver 和恢复动作继续；工作台取消与结束保持原语义。`service/applicationPlanningRecovery.ts` 接受后端当前合法的 `cancelled/stopped` 终态投影，但不为终态自行制造恢复动作，也不重写已有取消记录。回归：`tests.test_technical_planning_stage_retry` 的真实 AG-UI 暂停→恢复→确认门，`pnpm test:application-planning-recovery`、`pnpm test:application-planning-runtime`。

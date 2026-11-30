@@ -143,6 +143,39 @@ class SmallTaskScopeTests(unittest.TestCase):
             [item["path"] for item in listed.entries or []],
         )
 
+    def test_limited_search_preserves_filters_and_context_caps(self) -> None:
+        """集成修复的搜索应使用真实 DeepAgents 结果并保留上下文上限。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            frontend = Path(workspace) / "Frontend"
+            source = frontend / "src"
+            dependency = frontend / "node_modules" / "pkg"
+            source.mkdir(parents=True)
+            dependency.mkdir(parents=True)
+            content = "SearchMarker " + "x" * 300
+            for index in range(26):
+                (source / f"Page{index:02d}.tsx").write_text(content + "\n", encoding="utf-8")
+            (dependency / "Page.tsx").write_text(content + "\n", encoding="utf-8")
+            backend = ScopedSmallTaskBackend(create_workspace_backend(workspace), limit_context=True)
+
+            with small_task_path_scope(["Frontend/src/**"]):
+                searched = backend.grep("SearchMarker", "/Frontend")
+                globbed = backend.glob("**/*.tsx", "/Frontend")
+                empty_search = backend.grep("AbsentMarker", "/Frontend")
+                empty_glob = backend.glob("**/*.java", "/Frontend")
+
+        self.assertIsNone(searched.error)
+        self.assertIsNone(globbed.error)
+        grep_matches = searched.matches or []
+        glob_matches = globbed.matches or []
+        self.assertEqual(len(grep_matches), 24)
+        self.assertEqual(len(glob_matches), 24)
+        self.assertTrue(all(match["path"].startswith("/Frontend/src/") for match in grep_matches))
+        self.assertTrue(all(match["path"].startswith("/Frontend/src/") for match in glob_matches))
+        self.assertTrue(all(match["text"] == content[:240] for match in grep_matches))
+        self.assertEqual(empty_search.matches, [])
+        self.assertEqual(empty_glob.matches, [])
+
     def test_normalizer_preserves_escalation_without_trusting_free_text(self) -> None:
         """Agent 的升级状态和路径被保留在有界结构中。"""
 

@@ -154,8 +154,9 @@ class ScopedSmallTaskBackend(BackendProtocol):
             return result
         if self._limit_context:
             visible = [item for item in matches if not _is_ignored_code_context_path(item["path"])]
+            # 当前 DeepAgents 搜索结果只返回 matches 和 error，限制直接应用于匹配项。
             return replace(
-                result, truncated=result.truncated or len(visible) > 24,
+                result,
                 matches=[{"path": item["path"], "line": item["line"], "text": item["text"][:240]}
                          for item in visible[:24]],
             )
@@ -182,7 +183,7 @@ class ScopedSmallTaskBackend(BackendProtocol):
             return result
         if self._limit_context:
             visible = [item for item in matches if not _is_ignored_code_context_path(item["path"])]
-            return replace(result, matches=visible[:24], truncated=result.truncated or len(visible) > 24)
+            return replace(result, matches=visible[:24])
         return GlobResult(
             error=result.error,
             matches=[
