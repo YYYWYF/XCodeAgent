@@ -259,14 +259,11 @@ function AppEntryContent(): JSX.Element {
     [openWorkbench, planningController]
   )
 
-  const planningVisible = Boolean(visiblePlanning)
+  const welcomeVisible = activeSurface === 'welcome' && !visiblePlanning
 
   return (
     <>
-      <div
-        aria-hidden={activeSurface !== 'welcome' || planningVisible}
-        hidden={activeSurface !== 'welcome' || planningVisible}
-      >
+      <div aria-hidden={!welcomeVisible} hidden={!welcomeVisible}>
         <WelcomePage
           onBeforeDeleteApplication={async (application) => {
             planningController.dismissPlanning(application.id)
@@ -274,6 +271,7 @@ function AppEntryContent(): JSX.Element {
           onOpenApplication={handleOpenApplication}
           onStartPlanning={handleOpenWorkbenchAfterCreate}
           theme={theme}
+          visible={welcomeVisible}
         />
       </div>
 

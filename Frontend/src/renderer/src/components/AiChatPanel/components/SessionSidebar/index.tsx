@@ -1,7 +1,6 @@
 import {
   DatabaseOutlined,
   ApiOutlined,
-  FolderOutlined,
   HourglassOutlined,
   LeftOutlined,
   RightOutlined,
@@ -60,7 +59,6 @@ type SessionSidebarProps = {
   application: ApplicationConfig
   deletingSessionId?: string
   advancingSessionId?: string
-  filesActive: boolean
   dataSourcesActive: boolean
   dataSourcesEnabled: boolean
   externalApisActive: boolean
@@ -80,7 +78,6 @@ type SessionSidebarProps = {
   onEntitySelect: (entity: DevelopmentPlanningEntityOption) => void
   onPageSelect: (page: DevelopmentPlanningPageOption) => void
   onReturnWelcome: () => void
-  onShowFiles: () => void
   onShowDataSources: () => void
   onShowExternalApis: () => void
   onShowSettings: () => void
@@ -119,7 +116,6 @@ export default function SessionSidebar({
   entities = [],
   application,
   advancingSessionId,
-  filesActive,
   dataSourcesActive,
   dataSourcesEnabled,
   externalApisActive,
@@ -132,7 +128,6 @@ export default function SessionSidebar({
   onApiEndpointSelect,
   onEntitySelect,
   onPageSelect,
-  onShowFiles,
   onShowDataSources,
   onShowExternalApis,
   onShowSettings,
@@ -168,24 +163,18 @@ export default function SessionSidebar({
 
   /** 关闭历史侧栏并执行用户选择的左栏导航。
    *
-   * `railTarget` 标识本次导航的侧栏目标（数据源/外部 API/文件/设置），供
-   * onBeforeNavigate 判断"是不是在 toggle 当前已打开的抽屉"——是则直接收起，
-   * 不能让 action() 里的 toggle 又把抽屉打开（导致"重复点击不收起"）。
+   * 数据源和外部 API 传递目标标识，以便导航守卫处理当前抽屉的重复点击。
    */
   const handleRailNavigation = (
     navigate: () => void,
-    railTarget?: 'dataSources' | 'externalApis' | 'files' | 'settings'
+    railTarget?: 'dataSources' | 'externalApis'
   ): void => {
     const action = (): void => {
       setHistoryOpen(false)
       setActiveTemporaryChatId(null)
       navigate()
     }
-    // 仅数据源/外部API 两类目标需要传给 onBeforeNavigate 做 toggle-当前 判断；
-    // 文件/设置走 WorkbenchDrawer，其 toggle 在 handler 内自给自足，不需要 onBeforeNavigate 参与。
-    const mappedTarget =
-      railTarget === 'dataSources' || railTarget === 'externalApis' ? railTarget : undefined
-    if (onBeforeNavigate) onBeforeNavigate(action, mappedTarget)
+    if (onBeforeNavigate) onBeforeNavigate(action, railTarget)
     else action()
   }
 
@@ -389,16 +378,6 @@ export default function SessionSidebar({
           <span className={cx('session-rail-divider')} aria-hidden="true" />
           <div className={cx('session-rail-secondary')}>
             <button
-              className={cx(filesActive && 'active')}
-              data-sidebar-menu="true"
-              onClick={() => handleRailNavigation(onShowFiles, 'files')}
-              title="文件"
-              type="button"
-            >
-              <FolderOutlined />
-              <span>文件</span>
-            </button>
-            <button
               aria-disabled="true"
               disabled
               title="技能版块尚未完善，暂不可用"
@@ -410,7 +389,7 @@ export default function SessionSidebar({
             <button
               className={cx(settingsActive && 'active')}
               data-sidebar-menu="true"
-              onClick={() => handleRailNavigation(onShowSettings, 'settings')}
+              onClick={() => handleRailNavigation(onShowSettings)}
               title="设置"
               type="button"
             >

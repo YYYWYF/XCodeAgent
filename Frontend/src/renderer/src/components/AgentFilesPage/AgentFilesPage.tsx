@@ -10,12 +10,14 @@ import './AgentFilesPage.less'
 
 const { Text, Title } = Typography
 
+// 将文件大小转换为列表中易读的单位。
 function formatFileSize(sizeBytes: number): string {
   if (sizeBytes < 1024) return `${sizeBytes} B`
   if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} kB`
   return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+// 近期更新时间显示为相对时间，更早的更新时间显示为日期。
 function formatUpdatedAt(value: string): string {
   const updatedAt = Date.parse(value)
   if (!Number.isFinite(updatedAt)) return '未知时间'
@@ -38,10 +40,10 @@ function formatUpdatedAt(value: string): string {
 }
 
 type Props = {
-  /** 作为抽屉展示时的关闭入口；不传则不渲染关闭按钮。 */
-  onClose?: () => void
+  onClose: () => void
 }
 
+/** 展示并编辑当前环境共享的 Agent 指令文件。 */
 export default function AgentFilesPage({ onClose }: Props): ReactElement {
   const [agentFile, setAgentFile] = useState<AgentFile>()
   const [content, setContent] = useState('')
@@ -49,6 +51,7 @@ export default function AgentFilesPage({ onClose }: Props): ReactElement {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
 
+  // 每次打开抽屉或重试时读取全局文件及其修订版本。
   const loadFile = useCallback(async (): Promise<void> => {
     setLoading(true)
     setError('')
@@ -79,6 +82,7 @@ export default function AgentFilesPage({ onClose }: Props): ReactElement {
     return `${agentFile.root}/${agentFile.document.relativePath}`
   }, [agentFile])
 
+  // 基于读取时的版本保存，以便后端检测其他窗口的并发编辑。
   const handleSave = async (): Promise<void> => {
     if (!agentFile || !hasChanges || saving) return
 
@@ -106,7 +110,7 @@ export default function AgentFilesPage({ onClose }: Props): ReactElement {
       <aside className={cx('agent-files-list')} aria-label="核心文件">
         <div className={cx('agent-files-list-heading')}>
           <Title level={4}>核心文件</Title>
-          <Text>管理 Agent 的角色与工作方式</Text>
+          <Text>管理当前环境所有应用共用的 Agent 指令</Text>
         </div>
         <button aria-current="page" className={cx('agent-file-item', 'active')} type="button">
           <span className={cx('agent-file-item-icon')} aria-hidden="true">
@@ -117,7 +121,9 @@ export default function AgentFilesPage({ onClose }: Props): ReactElement {
             <Text className={cx('agent-file-item-meta')}>
               {agentFile
                 ? `${formatFileSize(agentFile.document.sizeBytes)} · ${formatUpdatedAt(agentFile.document.updatedAt)}`
-                : '正在读取文件'}
+                : loading
+                  ? '正在读取文件'
+                  : '文件读取失败'}
             </Text>
           </span>
         </button>
@@ -145,15 +151,13 @@ export default function AgentFilesPage({ onClose }: Props): ReactElement {
             >
               保存
             </Button>
-            {onClose ? (
-              <Button
-                aria-label="关闭文件"
-                icon={<CloseOutlined />}
-                onClick={onClose}
-                title="关闭文件"
-                type="text"
-              />
-            ) : null}
+            <Button
+              aria-label="关闭文件"
+              icon={<CloseOutlined />}
+              onClick={onClose}
+              title="关闭文件"
+              type="text"
+            />
           </div>
         </header>
 

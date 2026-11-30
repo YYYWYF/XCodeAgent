@@ -146,7 +146,6 @@ import WorkspaceDebugDock from './components/WorkspaceDebugDock'
 import BuiltinPatchCard, { useBuiltinPatchCard } from './components/WorkspaceDebugDock/BuiltinPatchCard'
 import { BUILTIN_AUTHORIZATION_PATCH_NODE } from '../../service/workflowDebugNodes'
 import type { ClarificationAnswers } from './components/WorkflowRunCard'
-import AgentFilesPage from '../AgentFilesPage/AgentFilesPage'
 import DataSourcesDrawer from '../DataSourcesPage/DataSourcesDrawer'
 import SettingsPage from '../SettingsPage/SettingsPage'
 import SkillsPage from '../SkillsPage/SkillsPage'
@@ -448,7 +447,7 @@ type Props = {
   viewedBranchName?: string
 }
 
-type ActiveView = 'chat' | 'skills' | 'files' | 'settings' | 'dataSources' | 'externalApis'
+type ActiveView = 'chat' | 'skills' | 'settings' | 'dataSources' | 'externalApis'
 
 type ActiveApiEndpointTarget = {
   apiContractId: string
@@ -4429,10 +4428,6 @@ export default function AiChatPanel({
     setActiveView((current) => (current === 'skills' ? 'chat' : 'skills'))
   }
 
-  const handleShowFiles = (): void => {
-    setActiveView((current) => (current === 'files' ? 'chat' : 'files'))
-  }
-
   const handleShowSettings = (): void => {
     setActiveView((current) => (current === 'settings' ? 'chat' : 'settings'))
   }
@@ -5296,7 +5291,6 @@ export default function AiChatPanel({
             onDeleteSession={handleDeleteSession}
             onOpenSession={handleOpenChatSession}
             onReturnWelcome={onReturnWelcome}
-            onShowFiles={handleShowFiles}
             onShowDataSources={handleShowDataSources}
             onShowExternalApis={handleShowExternalApis}
             onShowSettings={handleShowSettings}
@@ -5307,7 +5301,6 @@ export default function AiChatPanel({
             entities={developmentPlanningEntities}
             {...artifactOutlineProps}
             currentBranch={application.branchName}
-            filesActive={activeView === 'files'}
             dataSourcesActive={activeView === 'dataSources'}
             externalApisActive={activeView === 'externalApis'}
             dataSourcesEnabled={!isApplicationPlanningPhase && Boolean(application.workspaceRoot)}
@@ -5809,19 +5802,12 @@ export default function AiChatPanel({
         />
       ) : null}
 
-      {/* 左下角三个入口改为抽屉：与临时对话/历史对话/数据源同一套浮层形态，
-          对话区不再被整块替换。宽度按内容型页面放宽（设置是锚点+表单，用 wide）。
-          点击抽屉外部（对话区/右侧栏）自动收起，与各页面头部关闭按钮等价。
-          关键：三个抽屉合并为一个 WorkbenchDrawer 实例 + 内部条件 children——避免
-          菜单间切换时 React 卸载旧 drawer 再挂新 drawer，中间空帧让下方 PageContextHeader
-          的"打开预览"按钮闪现。 */}
-      {activeView === 'skills' || activeView === 'files' || activeView === 'settings' ? (
+      {/* 技能与应用设置共用同一个抽屉，避免切换时右侧预览按钮闪现。 */}
+      {activeView === 'skills' || activeView === 'settings' ? (
         <WorkbenchDrawer
-          label={
-            activeView === 'skills' ? '技能' : activeView === 'files' ? '文件' : '应用设置'
-          }
+          label={activeView === 'skills' ? '技能' : '应用设置'}
           onClose={() => setActiveView('chat')}
-          size={activeView === 'files' ? 'medium' : 'wide'}
+          size="wide"
         >
           {activeView === 'skills' ? (
             <SkillsPage
@@ -5829,8 +5815,6 @@ export default function AiChatPanel({
               onSkillDisabled={handleSkillDisabled}
               theme={theme}
             />
-          ) : activeView === 'files' ? (
-            <AgentFilesPage onClose={() => setActiveView('chat')} />
           ) : (
             <SettingsPage
               application={application}

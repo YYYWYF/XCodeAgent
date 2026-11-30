@@ -9,6 +9,7 @@ import {
   WelcomeHero,
   WelcomeRecentProjects
 } from '../components/Welcome'
+import WelcomeSettings from '../components/Welcome/WelcomeSettings'
 import type { ApplicationConfig, ApplicationLifecycle } from '../typings'
 import { cx } from '../utils'
 import studioLogoUrl from '../assets/studio_logo.png'
@@ -24,6 +25,7 @@ type Props = {
     lifecycle: ApplicationLifecycle
   ) => void
   theme: WelcomeTheme
+  visible: boolean
 }
 
 type WelcomeTheme = 'dark' | 'light'
@@ -33,7 +35,8 @@ export default function WelcomePage({
   onBeforeDeleteApplication,
   onOpenApplication,
   onStartPlanning,
-  theme
+  theme,
+  visible
 }: Props): JSX.Element {
   return (
     <main className={cx('welcome-page')} data-theme={theme}>
@@ -61,6 +64,7 @@ export default function WelcomePage({
                 type="text"
               />
             </Tooltip>
+            {visible && <WelcomeSettings theme={theme} />}
             <DesktopWindowControls />
           </nav>
         </header>

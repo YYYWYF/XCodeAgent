@@ -1,3 +1,63 @@
+.@{class-prefix}-agent-files-drawer {
+  .ant-drawer-content {
+    background: var(--wb-canvas);
+  }
+
+  .ant-drawer-wrapper-body {
+    height: 100%;
+  }
+
+  .ant-drawer-body {
+    display: flex;
+    min-height: 0;
+    padding: 0;
+  }
+
+  .ant-btn-text,
+  .ant-btn-default {
+    color: var(--wb-text);
+
+    &:hover,
+    &:focus-visible {
+      color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+    }
+  }
+
+  .ant-btn-default {
+    background: var(--wb-surface);
+    border-color: var(--wb-border-strong);
+
+    &:hover,
+    &:focus-visible {
+      border-color: var(--wb-accent);
+    }
+  }
+
+  .ant-typography-secondary,
+  .ant-empty-description {
+    color: var(--wb-text-secondary);
+  }
+
+  .ant-alert-error {
+    background: color-mix(in srgb, var(--wb-danger) 10%, var(--wb-canvas));
+    border-color: color-mix(in srgb, var(--wb-danger) 40%, var(--wb-border));
+
+    .ant-alert-icon {
+      color: var(--wb-danger);
+    }
+  }
+
+  .ant-alert-message,
+  .ant-alert-description {
+    color: var(--wb-text);
+  }
+
+  .ant-spin-dot-item {
+    background: var(--wb-accent);
+  }
+}
+
 .@{class-prefix}-agent-files-page {
   display: flex;
   flex: 1;
@@ -167,12 +227,30 @@
   font-size: 19px;
 }
 
-.@{class-prefix}-agent-files-save-button.ant-btn-primary:not([disabled]) {
+.@{class-prefix}-agent-files-save-button.ant-btn-primary {
   height: 40px;
   padding-right: 17px;
   padding-left: 17px;
   font-weight: 600;
   border-radius: 8px;
+
+  &:not([disabled]) {
+    color: var(--wb-canvas);
+    background: var(--wb-accent);
+    border-color: var(--wb-accent);
+
+    &:hover,
+    &:focus-visible {
+      background: var(--wb-accent-hover);
+      border-color: var(--wb-accent-hover);
+    }
+  }
+
+  &[disabled] {
+    color: var(--wb-text-secondary);
+    background: var(--wb-control);
+    border-color: var(--wb-border-strong);
+  }
 }
 
 .@{class-prefix}-agent-files-content {
