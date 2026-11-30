@@ -111,8 +111,6 @@ class SourceMapping(ApiDesignModel):
     builtin_fields: list[Literal["current_user_id", "current_time"]] = Field(default_factory=list, alias="builtinFields", max_length=2)
     processing_type: Literal["direct", "single_field_description", "multi_field_description"] = Field(alias="processingType")
     business_description: str | None = Field(default=None, alias="businessDescription", max_length=2000)
-    missing_behavior: Literal["error", "omit", "default"] = Field(default="error", alias="missingBehavior")
-    default_value: Any = Field(default=None, alias="defaultValue")
 
     @model_validator(mode="after")
     def validate_processing(self) -> "SourceMapping":
@@ -131,11 +129,7 @@ class SourceMapping(ApiDesignModel):
             raise ValueError("业务处理内容不能为空。")
         if self.processing_type != "direct":
             BusinessQueryRight(origin="business", endpointFields=self.endpoint_fields, builtinFields=self.builtin_fields,
-                               businessDescription=self.business_description, missingBehavior=self.missing_behavior, defaultValue=self.default_value)
-        if self.missing_behavior == "default" and self.default_value is None:
-            raise ValueError("请填写缺值时使用的默认值。")
-        if self.missing_behavior != "default" and self.default_value is not None:
-            raise ValueError("当前缺值策略不允许默认值。")
+                               businessDescription=self.business_description)
         return self
 
 

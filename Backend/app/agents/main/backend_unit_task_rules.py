@@ -68,14 +68,20 @@ def _bootstrap_rules(context: UnitGenerationContext) -> tuple[str, ...]:
     return tuple(rules)
 
 
-def _backend_common_rules() -> tuple[str, ...]:
+def _backend_common_rules(stages: set[str]) -> tuple[str, ...]:
     """声明 Endpoint 级路径、命名、描述和权限边界。"""
 
+    if stages == {"controller"}:
+        return (
+            "Plan only the module Controller under backend/src/main/java. Resolve its package from "
+            "Application.java and neighboring classes. Modify an existing Controller in place, "
+            "preserving its other handlers; use add for a missing file. The tree gives paths only. "
+            "Write concise Simplified Chinese titles and file descriptions.",
+        )
     return (
         "Plan business files only under backend/src/main/java or backend/src/main/resources. "
         "Resolve the base package from Application.java or neighboring classes in the backend tree; "
-        "resolve module/type names from the confirmed API Contract and Endpoint API Design. "
-        "Never derive task identity, sources or deliverable targets from TechnicalPlan entity_ids.",
+        "resolve module and type names from the current interface.",
         "Path selection:\n"
         "- Existing implementation: modify its exact existing path and preserve existing members. "
         "Prefer reuse over a second implementation of the same responsibility.\n"
@@ -86,34 +92,14 @@ def _backend_common_rules() -> tuple[str, ...]:
         "- Directory migration is outside this plan. A directory listing proves existence, not method "
         "signatures or implementation compatibility.\n"
         "- Use add for missing files and modify for existing files or files created by earlier module tasks.",
-        "File descriptions: use only sections needed by the file's actual responsibility, in Simplified Chinese. "
-        "There is no mandatory five-section template. Put each included section on its own line. "
-        "Simple DTO/domain data classes: list fields, types and contract-required nullability/validation; "
-        "POs also need table/column/key mappings. Do not invent processing logic for data containers. "
-        "Repository interfaces: method signatures and only caller-visible semantics needed to interpret them; "
-        "leave query implementation details to RepositoryImpl. Feign interfaces also need exact HTTP bindings. "
-        "Foundation skeletons: inheritance, injection and intentionally empty methods only. "
-        "Implementation files: describe only their own logic and relevant boundaries — Service business "
-        "decisions/orchestration, RepositoryImpl filters/pagination/write guards, external adapters request "
-        "or response adaptation, Converter/Assembler field mappings and any required nontrivial conversion. "
-        "Direct mappings need only a concise mapping statement, not generic boundary boilerplate. "
-        "Controllers need route/binding/envelope/authorization/delegation details, not business algorithms. "
-        "Use labels such as 字段、接口/方法、处理逻辑、边界约束、复用要求 only when useful; omit empty "
-        "or redundant sections. Mention specific members to preserve only when modifying shared files. "
-        "Separate sections with actual line breaks encoded as \\n inside the JSON string, not literal "
-        "backslash-n text after JSON decoding. Do not insert raw unescaped newlines inside JSON strings. "
-        "Never fill placeholders or repeat the file path, generic architecture rules, or another layer's "
-        "full algorithm. Preserve all contract-required details in their responsible file descriptions. "
-        "Labels are description text, not additional JSON fields.",
+        "Write concise Simplified Chinese file descriptions. Reference the confirmed schema, table or "
+        "mapping instead of copying fields, paths or another layer's algorithm.",
         "Do not change auth/common infrastructure, AuthConstants, authorization services or invent "
         "request-derived permission checks/data rules.",
-        "No extra tasks, standalone mapping tasks, database-owner work, DDL, schema/table changes, migrations, seed data, "
-        "tests, builds, lint, runtime verification or acceptance work. Only backend:bootstrap owns "
-        "pom.xml and global datasource/MyBatis/OpenFeign activation.",
     )
 
 
-def _module_layout_rules(sources: set[str]) -> tuple[str, ...]:
+def _module_layout_rules(sources: set[str], stages: set[str]) -> tuple[str, ...]:
     """从现有规范的文件清单投影目录表，不内联示例工程树或修改 Skill。"""
 
     reference = (
@@ -137,34 +123,47 @@ def _module_layout_rules(sources: set[str]) -> tuple[str, ...]:
         if "database" not in sources and path.startswith(database_prefixes):
             continue
         directory = path.rsplit("/", 1)[0]
+        if stages == {"foundation"} and directory not in {
+            "infrastructure/po", "infrastructure/mapper", "domain/repository",
+            "infrastructure/repository/impl",
+        }:
+            continue
+        if stages == {"controller"} and directory != "adapter/web":
+            continue
+        if stages == {"business"} and directory == "adapter/web":
+            continue
         directories.setdefault(directory, []).append(cells[-1])
-    if not directories:
-        raise ValueError("module-layout.md 缺少可投影的模块目录清单。")
-    if "external_api" in sources:
+    if "external_api" in sources and stages != {"controller"}:
         directories.update({
             "infrastructure/client": ["Client"], "infrastructure/client/dto": ["Upstream transport DTO"],
             "infrastructure/client/config": ["Client-local configuration, if needed"],
             "infrastructure/client/adapter": ["Transport adapter, if needed"],
         })
+        if stages == {"foundation"}:
+            directories.pop("infrastructure/client/dto")
+            directories.pop("infrastructure/client/adapter")
+    if not directories:
+        raise ValueError("module-layout.md 缺少可投影的模块目录清单。")
     rows = ["| File role | Directory |", "| --- | --- |"]
     rows.extend(f"| {' / '.join(roles)} | `{directory}` |" for directory, roles in directories.items())
-    return (
-        "Required new Java files use these directories relative to the resolved module package. "
-        "resources/mapper is relative to backend/src/main. Create only contract-required files, "
-        "not every role in the table.\n" + "\n".join(rows),
-    )
+    mapper_note = " resources/mapper is relative to backend/src/main." if any(
+        path.startswith("resources/mapper") for path in directories
+    ) else ""
+    return ("Use these module-relative directories for required new files." + mapper_note + "\n" + "\n".join(rows),)
 
 
 def _foundation_rules(sources: set[str]) -> tuple[str, ...]:
     """定义共享基础骨架的文件边界与复用要求。"""
 
-    rules = [
-        "Plan shared foundations from confirmed sourceSnapshots, reusing existing implementations."
-    ]
+    rules = []
     if "database" in sources:
-        rules.append("Database foundation: PO, Mapper and Repository foundations.")
+        rules.append("Plan the table-mapped PO, BaseMapper<PO>, and empty Repository interface and "
+                     "RepositoryImpl skeleton (implements the interface; mapper injection if needed). "
+                     "Leave existing members intact. All Endpoint method signatures and implementations, "
+                     "including existence checks, save, queries and conversions, belong to business.")
     if "external_api" in sources:
-        rules.append("External foundation: Client foundation and connection configuration.")
+        rules.append("Plan the shared Client skeleton and connection configuration only. "
+                     "Operation methods, transport DTOs and adaptation belong to business.")
     return tuple(rules)
 
 
@@ -173,7 +172,7 @@ def _repository_rules() -> tuple[str, ...]:
 
     return (
         "Repository business work: plan matching domain Repository signatures and RepositoryImpl methods "
-        "for confirmed databaseQuery/databaseWrites/fieldMappings, with necessary domain results and PO "
+        "for the planned reads and writes, with necessary domain results and PO "
         "conversions. Keep PO, MyBatis Page and wrappers inside infrastructure; domain interfaces must not "
         "import infrastructure or application DTOs. Use BaseMapper and LambdaQueryWrapper/LambdaUpdateWrapper "
         "for ordinary single-table CRUD, filters, count, pagination, sorting, LIKE and IN. Custom Mapper/XML "
@@ -186,13 +185,13 @@ def _upstream_rules() -> tuple[str, ...]:
     """定义 external_api 分支的 Endpoint upstream 职责边界。"""
 
     return (
-        "Upstream business work: complete the prepared Client method and full typed transport DTOs from "
-        "sourceSnapshots[].details.operation, preserving Path/Query/Header/body locations, names, types, "
+        "Complete the Client method and transport DTOs for the upstream operation, preserving "
+        "Path/Query/Header/body locations, names, types, "
         "required flags, optional/unmapped parameters and nested request/response structure. Reuse the same "
-        "method/DTOs for the same operation. externalApiBindings supplies Service call-site values, never "
-        "a reduced transport signature. Omit unmapped optional request targets; keep their declarations. "
-        "Keep shared headers in existing configuration, transport adaptation in upstream, and response "
-        "fieldMappings/source composition in Service. Retain the selected upstream call even with no "
+        "method/DTOs for the same operation. "
+        "Omit unmapped optional request targets; keep their declarations. "
+        "Keep shared headers in existing configuration and transport adaptation in upstream. "
+        "Retain the selected upstream call even with no "
         "parameter bindings or source-mapped response fields. Add no unrelated persistence work.",
     )
 
@@ -202,13 +201,10 @@ def _service_rules(sources: set[str]) -> tuple[str, ...]:
 
     rules = [
         "Each business task implements one Endpoint's methods and required types, not an exclusive set "
-        "of classes. Plan all module tasks together to choose consistent shared file paths before "
-        "assigning per-task changes. Default to one module ApplicationService and one module Assembler, "
+        "of classes. Reuse shared file paths and methods from earlier batch summaries. "
+        "Default to one module ApplicationService and one module Assembler, "
         "adding separately named methods for different Endpoints rather than generating an "
-        "Endpoint-specific Service or Assembler for each operation. For example, detail and list tasks "
-        "extend the same ProductApplicationService and ProductAssembler, not GetProductApplicationService "
-        "and ListProductsApplicationService or ProductDetailAssembler and ProductListItemAssembler. "
-        "Use actual module names; these examples are not mandatory file names. "
+        "Endpoint-specific Service or Assembler for each operation. "
         "Reuse compatible existing classes without renaming or migrating them. Split shared classes only "
         "when confirmed responsibility boundaries require it, and state the reason in the file description.",
         "The first responsible business task creates a missing shared class with only its own methods; "
@@ -220,14 +216,13 @@ def _service_rules(sources: set[str]) -> tuple[str, ...]:
         "API Endpoints may share the module Service, Assembler and compatible domain models, but keep their "
         "transport types, access layers and conversion boundaries distinct. Never create duplicate mapping "
         "methods for the same semantics or one generic converter mixing unrelated sources.",
-        "Request/response DTOs follow endpointContract; reuse only when fields, types, validation and "
+        "Reuse request/response DTOs only when fields, types, validation and "
         "business semantics match, otherwise keep distinct DTOs and mapping methods in the shared Assembler. "
         "Keep internal DTOs separate from "
-        "source models. Service alone owns business decisions, source composition and final response "
-        "fieldMappings. Plan matching typed boundaries in the same responsible task.",
+        "source models. Service owns business decisions, source composition and response mapping.",
         "When a confirmed business failure needs BizException, plan the concrete module "
-        "domain/exception/<Module>ErrorCode.java enum implementing IBizErrorCode from API Contract "
-        "error_codes. Reuse/extend it and include its path/covers; never reference a missing type. "
+        "domain/exception/<Module>ErrorCode.java enum implementing IBizErrorCode using the declared "
+        "error codes. Reuse/extend it and include its path/covers; never reference a missing type. "
         "Prefer business-task ownership and throwing in ApplicationService, preserving explicit existing conventions.",
     ]
     if "database" in sources:
@@ -239,21 +234,14 @@ def _service_rules(sources: set[str]) -> tuple[str, ...]:
 def _field_planning_rules(sources: set[str]) -> tuple[str, ...]:
     """按来源概括字段实现职责，格式与空值语义直接引用已确认契约。"""
 
-    values = ["fieldMappings"]
+    rules = ["按已确认的数据源规划。返回字段按「返回绑定」取值；业务说明与绑定不一致时，以绑定为准。"]
     if "database" in sources:
-        values.extend(("databaseQuery", "databaseWrites"))
+        rules.append("数据库读写以用户配置的「查询规则」和「写入规则」为准，包括查询条件和固定值。")
     if "external_api" in sources:
-        values.append("externalApiBindings")
-    return (
-        f"Plan methods and supporting types from confirmed {', '.join(values)} and optional "
-        "implementationDescription. Keep physical sources fixed by sourceBinding/sourceSnapshots. "
-        "Describe each file's own responsibility; describe direct conversions by source/target types "
-        "and contract mappings, expanding only nontrivial conversions.",
-        "Use API schemas for field types, formats, required presence and nullability. Keep required "
-        "field presence distinct from nullability and database column constraints. Do not invent time "
-        "formats, timezones, default values or validation branches. Identify unresolved contract gaps "
-        "in the plan instead of prescribing a provisional implementation.",
-    )
+        rules.append("调用上游时按「上游入参绑定」取值，以已配置的绑定为准。")
+    rules.append("按接口字段定义处理类型、格式、必填性和可空性。仅指出影响实现的未决事项，"
+                 "避免自行补充默认值、时区或校验逻辑。")
+    return tuple(rules)
 
 
 def _controller_rules() -> tuple[str, ...]:
@@ -264,8 +252,7 @@ def _controller_rules() -> tuple[str, ...]:
         "request binding, BeeResponseEntity wrapping and delegation to the completed Service.",
         "Describe routes by HTTP method and effective full path. Account for existing class-level "
         "mappings when specifying method annotations; preserve compatible handlers and other routes.",
-        "Include resource authorization details only for endpoints with confirmed operationResourceKeys; "
-        "reference constants prepared by the preceding authorization-resource task.",
+        "对「接口资源权限」中已绑定资源的接口，引用前序授权任务准备的对应常量。",
     )
 
 
@@ -286,9 +273,11 @@ def resolve_backend_unit_task_rules(
     sources = {source for item in manifest for source in item["data_source_types"]}
     rules = [
         "### Common paths and file descriptions",
-        *_backend_common_rules(),
-        *_module_layout_rules(sources),
+        *_backend_common_rules(stages),
+        *_module_layout_rules(sources, stages),
     ]
+    if "database" in sources and stages & {"foundation", "business"}:
+        rules.append("Plan persistence code against the confirmed existing tables.")
     if "foundation" in stages:
         foundation_sources = {source for item in manifest if item["stage"] == "foundation"
                               for source in item["data_source_types"]}
@@ -297,6 +286,12 @@ def resolve_backend_unit_task_rules(
         business_sources = {source for item in manifest if item["stage"] == "business"
                             for source in item["data_source_types"]}
         rules.append("### business — one Endpoint per task")
+        rules.append("Business owns Service and its supporting types. Leave Controller files, HTTP handlers, "
+                     "route registration and response wrapping to the controller task. For the callable Service, "
+                     "put the complete Java method signature (including return and parameter types) alone on "
+                     "the first description line; put implementation decisions on subsequent lines.")
+        rules.append("Start shared file descriptions with the exact methods added or reused. "
+                     "Expand only nontrivial conversions and business constraints.")
         rules.extend(_service_rules(business_sources))
         if "backend.repository" in kinds:
             rules.extend(_repository_rules())

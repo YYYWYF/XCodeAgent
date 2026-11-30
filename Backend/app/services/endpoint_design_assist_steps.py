@@ -50,7 +50,7 @@ def _right(value: StepValue, context: dict[str, Any]) -> dict[str, Any]:
     fields = [_request(item, context) for item in value.inputs]
     if value.rule.strip():
         return {"kind": "business", "origin": "business", "endpointFields": fields,
-                "businessDescription": value.rule.strip(), "missingBehavior": "error"}
+                "businessDescription": value.rule.strip()}
     if len(fields) != 1:
         raise ValueError("直接取值必须指定一个输入，或提供明确处理规则。")
     return {"kind": "endpoint", "endpointField": fields[0]}
@@ -85,7 +85,7 @@ def _return(value: StepReturn, context: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("多输入返回映射必须提供处理规则。")
         return {**result, "processingType": "direct"}
     return {**result, "processingType": "multi_field_description" if len(sources) > 1 else "single_field_description",
-            "endpointFields": parameters, "businessDescription": value.rule.strip(), "missingBehavior": "error"}
+            "endpointFields": parameters, "businessDescription": value.rule.strip()}
 
 
 def expand_step_result(result: Any, context: dict[str, Any]) -> list[MappingCandidate]:

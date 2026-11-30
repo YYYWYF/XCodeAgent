@@ -56,7 +56,7 @@ export default function ValueRuleEditor({ right, fields, type, title, readOnly, 
     if (!pending) return
     const endpointFields = requestFields.filter((field) => value.dependencies.includes(apiDesignFieldKey(field))).map(endpointFieldSnapshot)
     const builtinFields = BUILTIN_OPTIONS.filter((item) => value.dependencies.includes(`builtin:${item.value}`)).map((item) => item.value as WorkflowApiBusinessValue['builtinFields'][number])
-    onChange({ kind: 'business', origin: 'business', endpointFields, builtinFields, businessDescription: value.description, missingBehavior: value.missing, ...(value.missing === 'default' ? { defaultValue: value.defaultValue } : {}) })
+    onChange({ kind: 'business', origin: 'business', endpointFields, builtinFields, businessDescription: value.description })
     setPending(undefined)
   }
   /** 切换来源时先编辑复杂规则，取消可恢复原值。 */
@@ -78,7 +78,7 @@ export default function ValueRuleEditor({ right, fields, type, title, readOnly, 
           onClick={() => { if (onBusiness) onBusiness(); else setPending(businessValue(right)) }} />
           : <div ref={parameterAnchor} className="field-parameter-anchor"><TreeSelect<string> allowClear showSearch treeDefaultExpandAll treeLine treeNodeFilterProp="searchText" treeNodeLabelProp="label" popupClassName="field-parameter-tree" placement={popupLayout.placement} listHeight={popupLayout.height} dropdownAlign={{ overflow: { adjustX: true, adjustY: false } }} onDropdownVisibleChange={updateParameterPopup} getPopupContainer={parameterPopupContainer} aria-label={`${title}接口参数`} disabled={disabled} placeholder="选择接口参数" value={right?.kind === 'endpoint' && right.endpointField ? apiDesignFieldKey(right.endpointField) : undefined} treeData={parameterTree} onChange={(key) => { const field = requestFields.find((item) => apiDesignFieldKey(item) === key); onChange({ kind: 'endpoint', ...(field ? { endpointField: endpointFieldSnapshot(field) } : {}) }) }} /></div>}
     </div>
-    {pending && !readOnly ? <RuleEditor key={pending.origin} title={`业务规则 · ${title}`} initial={{ dependencies: [...pending.endpointFields.map(apiDesignFieldKey), ...pending.builtinFields.map((key) => `builtin:${key}`)], description: pending.businessDescription, missing: pending.missingBehavior, defaultValue: pending.defaultValue }}
+    {pending && !readOnly ? <RuleEditor key={pending.origin} title={`业务规则 · ${title}`} initial={{ dependencies: [...pending.endpointFields.map(apiDesignFieldKey), ...pending.builtinFields.map((key) => `builtin:${key}`)], description: pending.businessDescription }}
       options={[...options, ...BUILTIN_OPTIONS.map((item) => ({ ...item, value: `builtin:${item.value}` }))]} type={type} collection={collection} disabled={disabled} ruleTarget={ruleTarget} canDirect={pending.endpointFields.length === 1 && !pending.builtinFields.length}
       onDirect={() => { onChange({ kind: 'endpoint', endpointField: pending.endpointFields[0] }); setPending(undefined) }} onClose={() => { setPending(undefined); onCancelPending?.() }} onApply={apply} /> : null}
   </div>

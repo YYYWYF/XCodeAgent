@@ -6,11 +6,16 @@ import asyncio
 from collections.abc import Sequence
 from typing import Literal
 
+from langchain_core.messages import HumanMessage, SystemMessage
+
 from app.agents.model_operations import model_operation, unit_planning_operation
 from app.agents.main.unit_task_prompt import build_unit_generation_prompt
+from app.agents.main.unit_task_output import backend_batch_system_prompt
 from app.agents.messages import extract_candidate_text
 from app.agents.model_factory import create_chat_model
 from app.config import Settings
+from app.services.backend_module_batches import BatchPrefixes, generate_backend_batches
+from app.services.frozen_contract_catalog import FormalContractSourceRef
 from app.services.frozen_contract_reader import FrozenContractReader
 from app.services.frozen_contract_store import FrozenContractStore
 from app.services.planning_issues import ValidationIssue
@@ -28,6 +33,7 @@ from app.services.unit_generation_tool_session import (
     UnitGenerationPlatformError,
     model_turn_limit_issue,
 )
+from app.services.unit_task_manifest import BACKEND_MODULE_PREFIX
 from app.services.unit_model_failure import (
     UnitModelFailure,
     classify_unit_model_failure,
@@ -117,6 +123,33 @@ async def generate_unit_candidate_once(
     unit_kind_rules: Sequence[str] = (),
     settings: Settings | None = None,
     frozen_contract_store: FrozenContractStore | None = None,
+    formal_source_refs: Sequence[FormalContractSourceRef] | None = None,
+    batch_prefixes: BatchPrefixes | None = None,
+) -> UnitGenerationAttemptResult:
+    """按 Unit 类型调度后端分批生成或原有单会话生成。"""
+
+    job = UnitAttemptJob.model_validate(job)
+    if job.context.unit_id.startswith(BACKEND_MODULE_PREFIX):
+        return await generate_backend_batches(
+            job, generate=_generate_session, bindings=formal_source_refs, store=frozen_contract_store,
+            prefixes=batch_prefixes if batch_prefixes is not None else {},
+            global_feedback=global_feedback, local_feedback=local_feedback,
+            unit_kind_rules=unit_kind_rules, settings=settings,
+        )
+    return await _generate_session(
+        job, global_feedback=global_feedback, local_feedback=local_feedback,
+        unit_kind_rules=unit_kind_rules, settings=settings, frozen_contract_store=frozen_contract_store,
+    )
+
+
+async def _generate_session(
+    job: UnitAttemptJob,
+    *,
+    global_feedback: Sequence[ValidationIssue] = (),
+    local_feedback: Sequence[ValidationIssue] = (),
+    unit_kind_rules: Sequence[str] = (),
+    settings: Settings | None = None,
+    frozen_contract_store: FrozenContractStore | None = None,
 ) -> UnitGenerationAttemptResult:
     """为一个已分配 Attempt 执行有界 Model/Reader 多轮并只返回一个最终结果。
 
@@ -166,7 +199,7 @@ async def generate_unit_candidate_once(
         )
         runnable = (
             model.bind_tools(list(tool_session.tools))
-            if tool_session is not None
+            if tool_session is not None and tool_session.tools
             else model
         )
     except Exception as exc:
@@ -184,6 +217,8 @@ async def generate_unit_candidate_once(
         async with asyncio.timeout(frozen_job.policy.unit_session_timeout) as session_deadline:
             while model_turns < frozen_job.policy.model_turn_limit:
                 model_input = tool_session.messages if tool_session is not None else prompt
+                if tool_session is None and frozen_job.context.unit_id.startswith(BACKEND_MODULE_PREFIX):
+                    model_input = [SystemMessage(content=backend_batch_system_prompt(frozen_job.context)), HumanMessage(content=prompt)]
                 try:
                     with model_operation(business_operation, business_stage="planning"):
                         response = await runnable.ainvoke(model_input)

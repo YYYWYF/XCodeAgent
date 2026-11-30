@@ -43,11 +43,8 @@ FIELD_VALUE_SEMANTICS = (
     "businessDescription using all declared sourceFields, endpointFields, and builtinFields. Preserve array "
     "item correspondence; do not flatten arrays or select only the first item unless explicitly required.\n"
     "Missing is distinct from false, zero, an empty query result, or an upstream failure. The confirmed rule "
-    "and field constraints determine whether an empty string or null is missing. missingBehavior=error "
-    "fails according to the confirmed error contract; omit leaves the target absent or removes the predicate; "
-    "default uses the typed defaultValue. When a rule explicitly permits a missing dependency and specifies "
-    "a branch, execute that branch; do not short-circuit every null dependency into an error. Apply "
-    "missingBehavior to other missing required inputs not handled by that rule. Treat invalid input separately "
+    "and field constraints determine whether an empty string or null is missing. Execute any explicit "
+    "branch for absent dependencies. Treat invalid input separately "
     "from missing input; never hide validation failures with a default. Never omit required external parameters "
     "or required response fields, or treat upstream timeouts/errors as missing input. Report a concrete "
     "contract gap when essential algorithms, time zones, rounding, or error semantics are absent; do not guess."
@@ -56,7 +53,7 @@ FIELD_VALUE_SEMANTICS = (
 FIELD_VALUE_PLANNING_RULES = (
     FIELD_VALUE_SEMANTICS,
     "[Field-value task planning] In each applicable Task's numbered Simplified Chinese execution steps, "
-    "identify the target location/path or column, input dependencies, processing rule, missing policy, and "
+    "identify the target location/path or column, input dependencies, processing rule, and "
     "pre-call or post-call phase. Do not merely say 'implement field mappings'. Keep the manifest's fixed "
     "Task count: no per-field Task, standalone mapping Task, or new deliverable kind. objects owns shared "
     "typed boundaries; repository owns parameterized access and AND/OR structure; upstream owns transport "
@@ -66,6 +63,6 @@ FIELD_VALUE_PLANNING_RULES = (
     "to the access layer. Plan matching signatures and necessary value objects together within existing "
     "responsible stages and authorized paths; never require one execution Task to modify another stage's "
     "files outside its scope. Retain upstream responsibility for sourceBinding-only operations. Explicitly "
-    "require rejecting update/delete when omit removes all effective predicates. Describe boundary behavior "
+    "require rejecting update/delete without effective predicates. Describe boundary behavior "
     "in implementation steps without adding test, build, or acceptance Tasks.",
 )

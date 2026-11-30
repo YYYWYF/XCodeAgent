@@ -218,6 +218,17 @@ class FrozenContractReader:
 
         return self._read_count
 
+    def keep_unread_selectors(self, completed: set[tuple[str, str]]) -> tuple[ContractCatalogEntry, ...]:
+        """预读后收窄本会话的授权，保留未读选择器、分页游标和原有累计预算。"""
+        with self._lock:
+            remaining = {}
+            for ref, entry in self._allowed.items():
+                selectors = tuple(s for s in entry.selectors if (ref, s) not in completed)
+                if selectors:
+                    remaining[ref] = entry.model_copy(update={"selectors": selectors})
+            self._allowed = remaining
+            return tuple(remaining.values())
+
     @property
     def accumulated_bytes(self) -> int:
         """返回本会话已经成功返回的 UTF-8 内容字节数。"""

@@ -105,7 +105,7 @@ class EndpointDesignAssistTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as workspace:
             request, preparation, metadata = fixture(workspace)
             request["draft"].update(databaseQuery={"join": "and", "items": []}, databaseWrites=[{"column": "old"}], implementationDescription="OLD_SECRET")
-            request["draft"]["fieldMappings"][0] = {**price_candidate(request, preparation)["value"], "processingType": "single_field_description", "businessDescription": "OLD_RULE", "missingBehavior": "default", "defaultValue": 7}
+            request["draft"]["fieldMappings"][0] = {**price_candidate(request, preparation)["value"], "processingType": "single_field_description", "businessDescription": "OLD_RULE"}
             p1, p2, p3 = patches(preparation, metadata)
             with p1, p2, p3, patch("app.services.endpoint_design_assist.invoke_mapping_assistant", new=step_model([price_candidate(request, preparation)])) as model:
                 result = await generate_mapping(generation_request(request), AsyncMock())

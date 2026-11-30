@@ -84,20 +84,13 @@ def _generation_issue(
     )
 
 
-def parse_raw_unit_candidate(
+def parse_unit_task_envelope(
     raw_text: str,
     *,
     unit_id: str,
-    task_identity_context: UnitGenerationContext | None = None,
     parse_metadata: dict[str, object] | None = None,
-) -> list[dict[str, Any]]:
-    """严格解析 ``{"tasks": [...]}``，失败时不返回任何部分任务。
-
-    外围说明只允许定位唯一完整的任务根对象，不从截断外层提取嵌套对象。
-    严格解析 envelope/Task object；仅在显式提供冻结 Context 时，允许唯一职责绑定补入
-    缺失的任务 ID，再校验 ID。原始响应不修改，已有字段不覆盖，其他字段留给完整
-    Local Validator；不调用 ``build_task_planner`` normalize 路径。
-    """
+) -> list[Any]:
+    """按统一 JSON 规则解析任务信封，保留待绑定的原始任务字段。"""
 
     if not isinstance(raw_text, str):
         raise RawUnitCandidateParseError(
@@ -224,6 +217,19 @@ def parse_raw_unit_candidate(
             ]
         )
 
+    return raw_tasks
+
+
+def parse_raw_unit_candidate(
+    raw_text: str,
+    *,
+    unit_id: str,
+    task_identity_context: UnitGenerationContext | None = None,
+    parse_metadata: dict[str, object] | None = None,
+) -> list[dict[str, Any]]:
+    """解析完整任务信封，按冻结职责绑定身份并校验任务 ID。"""
+
+    raw_tasks = parse_unit_task_envelope(raw_text, unit_id=unit_id, parse_metadata=parse_metadata)
     if task_identity_context is not None and unit_id.startswith(BACKEND_MODULE_PREFIX):
         from app.services.backend_module_candidate import BackendModuleCandidateError, materialize_backend_candidate
 

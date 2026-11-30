@@ -108,7 +108,7 @@ class EndpointDesignAssistStepsTests(unittest.TestCase):
         items = candidates("query", {"query": {"items": [{**value, "op": "eq"}]}}, context)
         items += candidates("write", {"writes": [value]}, context)
         mapping = complete_mapping(items, context)
-        self.assertEqual(mapping["databaseWrites"][0]["right"]["missingBehavior"], "error")
+        self.assertNotIn("missingBehavior", mapping["databaseWrites"][0]["right"])
         self.assertEqual(mapping["databaseWrites"][0]["right"]["endpointFields"][0]["path"], "id")
         for step, raw in (("write", {"writes": [{**value, "inputs": ["column:price"]}]}),
                           ("query", {"query": {"items": [{**value, "op": "eq", "inputs": ["column:price"]}]}})):

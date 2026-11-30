@@ -585,8 +585,6 @@ export type WorkflowApiBusinessValue = {
   endpointFields: WorkflowApiEndpointFieldSnapshot[]
   builtinFields: WorkflowApiBuiltinField[]
   businessDescription: string
-  missingBehavior: 'error' | 'omit' | 'default'
-  defaultValue?: unknown
 }
 
 /** 查询、写入、外部入参与业务返回值共用的取值契约。 */
@@ -619,8 +617,6 @@ export type WorkflowApiFieldMapping = {
   sourceFields: WorkflowApiSourceField[]
   endpointFields?: WorkflowApiEndpointFieldSnapshot[]
   builtinFields?: WorkflowApiBuiltinField[]
-  missingBehavior?: 'error' | 'omit' | 'default'
-  defaultValue?: unknown
 } & ({ processingType: 'direct'; businessDescription?: never } | {
   processingType: 'single_field_description' | 'multi_field_description'
   businessDescription: string

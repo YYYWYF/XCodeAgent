@@ -71,14 +71,11 @@ test('database query tree keeps repeated columns', () => {
 })
 
 /** 同一入参可供多个外部目标加工，目标重复和失效依赖仍阻止确认。 */
-test('external target rules reuse inputs and retain missing policy', () => {
+test('external target rules reuse inputs', () => {
   const request = field('query', 'page')
-  const right = { kind: 'business' as const, origin: 'endpoint' as const, endpointFields: [request], builtinFields: [], businessDescription: '将页码转成偏移量。', missingBehavior: 'default' as const, defaultValue: 0 }
+  const right = { kind: 'business' as const, origin: 'endpoint' as const, endpointFields: [request], builtinFields: [], businessDescription: '将页码转成偏移量。' }
   const draft: WorkflowApiDesignDraft = { apiContractId: 'products', endpointId: 'list', fieldMappings: [{ endpointField: request, mappingType: 'unconfigured' }], externalApiBindings: ['offset', 'start'].map((path) => ({ externalField: { sourceType: 'external_api', sourceId: 'api', directoryId: 'dir', operationId: 'op', section: 'query', path, type: 'integer' }, right })) }
   assert.deepEqual(validateApiDesignDraft(draft), {})
-  // 缺值策略仍保存在契约内，但当前界面摘要按产品规则隐藏它。
-  assert.equal(right.missingBehavior, 'default')
-  assert.equal(right.defaultValue, 0)
   assert.match(valueSummary(right), /输入：page/)
   assert.doesNotMatch(valueSummary(right), /默认值/)
   assert.equal(inferSelection(draft).complex, false)
@@ -97,7 +94,7 @@ test('external source binding validates without physical field mappings', () => 
     externalApiBindings: [],
     fieldMappings: [
       { endpointField: request, mappingType: 'unconfigured' },
-      { endpointField: response, mappingType: 'value_mapping', right: { kind: 'business', origin: 'business', endpointFields: [], builtinFields: [], businessDescription: '刷新调用成功后返回 true。', missingBehavior: 'error' } }
+      { endpointField: response, mappingType: 'value_mapping', right: { kind: 'business', origin: 'business', endpointFields: [], builtinFields: [], businessDescription: '刷新调用成功后返回 true。' } }
     ]
   }
   assert.deepEqual(validateApiDesignDraft(draft), {})

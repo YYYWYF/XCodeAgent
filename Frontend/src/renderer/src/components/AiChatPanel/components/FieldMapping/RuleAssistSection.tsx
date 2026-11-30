@@ -17,7 +17,7 @@ export default function RuleAssistSection({ target, dependencies, description, d
       {running && <><Spin size="small" /><Button type="text" onClick={cancel}>取消</Button></>}
     </Space>
     {error && <Alert type="error" message={error} showIcon />}
-    {candidate && <div className="rule-assist-candidate"><strong>建议规则</strong><span className="mapping-assist-secondary">输入字段与缺值策略保持原值</span>
+    {candidate && <div className="rule-assist-candidate"><strong>建议规则</strong><span className="mapping-assist-secondary">沿用已选输入字段</span>
       {candidate.description && <><p>{candidate.description}</p><Button disabled={disabled} onClick={adopt}>采用到编辑框</Button></>}
       {candidate.questions.length > 0 && <Alert type="warning" message="需要你明确" description={<ul>{candidate.questions.map((text, index) => <li key={index}>{readableMappingQuestion(text)}</li>)}</ul>} />}
     </div>}

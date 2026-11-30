@@ -17,7 +17,7 @@ def validate_value_references(right: Any, nodes: list[dict[str, Any]]) -> None:
 
 
 def value_rule_summary(right: Any) -> str:
-    """把结构化依赖、规则和缺值策略完整投影到 Markdown 与构建摘要。"""
+    """把结构化依赖和规则完整投影到 Markdown 与构建摘要。"""
     if not isinstance(right, dict):
         return "未配置值来源"
     if right.get("kind") == "endpoint":
@@ -30,5 +30,4 @@ def value_rule_summary(right: Any) -> str:
     dependencies = [f"{field.get('location')}.{field.get('path')}" for field in right.get("endpointFields", [])]
     labels = {"current_user_id": "当前用户 ID", "current_time": "当前时间"}
     dependencies.extend(labels.get(key, key) for key in right.get("builtinFields", []))
-    missing = {"error": "报错", "omit": "省略目标值（查询时跳过该条件）", "default": f"默认值 {right.get('defaultValue')!r}"}.get(right.get("missingBehavior", "error"))
-    return f"业务规则：{right.get('businessDescription', '')}；依赖：{'、'.join(dependencies) or '无'}；缺值时：{missing}"
+    return f"业务规则：{right.get('businessDescription', '')}；依赖：{'、'.join(dependencies) or '无'}"

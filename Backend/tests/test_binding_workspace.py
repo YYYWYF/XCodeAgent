@@ -279,10 +279,10 @@ class BindingWorkspaceTests(unittest.TestCase):
         request = self.request()
         request.selection = BindingTarget(sourceType="external_api", sourceId="external", directoryId="directory", operationId="operation")
         field = request.draft["fieldMappings"][0]["endpointField"]
-        right = {"kind": "business", "origin": "endpoint", "endpointFields": [field], "builtinFields": [], "businessDescription": "将 id 减一作为偏移量。", "missingBehavior": "default", "defaultValue": 0}
+        right = {"kind": "business", "origin": "endpoint", "endpointFields": [field], "builtinFields": [], "businessDescription": "将 id 减一作为偏移量。"}
         request.draft["externalApiBindings"] = [{"externalField": {**request.selection.model_dump(by_alias=True, exclude_none=True), "section": "query", "path": path, "type": "integer"}, "right": right} for path in ("offset", "cursor")]
         saved = save_binding_draft(request)
-        self.assertEqual(saved["draft"]["externalApiBindings"][0]["right"]["defaultValue"], 0)
+        self.assertEqual(saved["draft"]["externalApiBindings"][0]["right"], right)
         plan = json.loads(self.plan.read_text(encoding="utf-8"))
         self.assertFalse(api_design_readiness(self.root, plan, target_type="endpoint", target_id="list", api_contract_id="orders")["ready"])
         confirmation = EndpointDesignSaveRequest(workspaceRoot=str(self.root), apiContractId="orders", endpointId="list", draft=request.draft, bindingSelection=request.selection, technicalPlanHash=self.hash)

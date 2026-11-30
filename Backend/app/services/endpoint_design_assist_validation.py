@@ -50,8 +50,6 @@ def _validate_generation_policy(after: Any) -> None:
     rule = after.get("right") or after
     if rule.get("builtinFields", []):
         raise ValueError("AI 生成不能新增内置参数依赖。")
-    if rule.get("missingBehavior", "error") != "error" or rule.get("defaultValue") is not None:
-        raise ValueError("AI 生成不能配置隐藏缺值策略或默认值。")
 
 
 def validate_candidate(candidate: MappingCandidate, context: dict[str, Any]) -> Any:

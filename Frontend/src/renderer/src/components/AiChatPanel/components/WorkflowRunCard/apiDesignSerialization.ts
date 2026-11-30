@@ -44,7 +44,7 @@ export function databaseConditionValueValid(condition: WorkflowApiDatabaseCondit
   if (!allowedDatabaseConditionOperators(condition.type).includes(operator)) return false
   if (operator === 'is_null' || operator === 'is_not_null') return right === undefined
   if (!right) return false
-  if (right.kind === 'business') return valueRightValid(right, condition.type, true, operator)
+  if (right.kind === 'business') return valueRightValid(right, condition.type, true)
   if (right.kind === 'endpoint') return Boolean(right.endpointField && queryParameterCompatible(right.endpointField.type, condition.type, operator))
   const value = right.value
   const family = typeFamily(condition.type)
@@ -345,7 +345,7 @@ function fixedScalarValueValid(value: unknown, fieldType: string): boolean {
 }
 
 /** 统一校验直接取值与业务规则，转换依赖的类型可不同于目标类型。 */
-export function valueRightValid(right: WorkflowApiValueRight | undefined, type: string, database = false, operator?: WorkflowApiDatabaseConditionOperator): boolean {
+export function valueRightValid(right: WorkflowApiValueRight | undefined, type: string, database = false): boolean {
   if (!right) return false
   if (right.kind === 'endpoint') return Boolean(right.endpointField?.side === 'request' && apiDesignTypesCompatible(right.endpointField.type, type, database))
   if (right.kind === 'fixed') return fixedScalarValueValid(right.value, type)
@@ -353,11 +353,7 @@ export function valueRightValid(right: WorkflowApiValueRight | undefined, type: 
   if (right.origin === 'endpoint' && !right.endpointFields.length || right.origin === 'builtin' && !right.builtinFields.length) return false
   if (right.endpointFields.some((field) => field.side !== 'request')) return false
   if (new Set(right.endpointFields.map(apiDesignFieldKey)).size !== right.endpointFields.length || new Set(right.builtinFields).size !== right.builtinFields.length) return false
-  if (right.missingBehavior === 'default') {
-    if (operator) return databaseConditionValueValid({ kind: 'condition', sourceType: 'database', sourceId: '', schema: '', table: '', column: '', type, operator, right: { kind: 'fixed', value: right.defaultValue } })
-    return fixedScalarValueValid(right.defaultValue, type)
-  }
-  return right.defaultValue === undefined
+  return true
 }
 
 /** 校验自包含字段映射的完整覆盖、来源方向和类型。 */
@@ -458,7 +454,6 @@ export function validateApiDesignDraft(draft: WorkflowApiDesignDraft): ApiDesign
       return
     }
     if (mapping.mappingType === 'value_mapping') {
-      if (mapping.endpointField.side === 'response' && mapping.endpointField.required && mapping.right.kind === 'business' && mapping.right.missingBehavior === 'omit') errors[key] = '必填返回字段不能省略。'
       if (!valueRightValid(mapping.right, mapping.endpointField.type)) errors[key] = valueConfigurationError(mapping.right, mapping.endpointField.path)
       return
     }
@@ -471,9 +466,7 @@ export function validateApiDesignDraft(draft: WorkflowApiDesignDraft): ApiDesign
       return
     }
     const sources = mapping.sourceFields
-    if (mapping.endpointField.side === 'response' && mapping.endpointField.required && mapping.missingBehavior === 'omit') errors[key] = '必填返回字段不能省略。'
-    if (mapping.processingType !== 'direct' && !valueRightValid({ kind: 'business', origin: 'business', endpointFields: mapping.endpointFields || [], builtinFields: mapping.builtinFields || [], businessDescription: mapping.businessDescription || '', missingBehavior: mapping.missingBehavior || 'error', ...(mapping.defaultValue !== undefined ? { defaultValue: mapping.defaultValue } : {}) }, mapping.endpointField.type)) errors[key] = `请完善字段「${mapping.endpointField.path}」的业务规则。`
-    if (mapping.missingBehavior === 'default' && !fixedScalarValueValid(mapping.defaultValue, mapping.endpointField.type)) errors[key] = '默认值与返回字段类型不兼容。'
+    if (mapping.processingType !== 'direct' && !valueRightValid({ kind: 'business', origin: 'business', endpointFields: mapping.endpointFields || [], builtinFields: mapping.builtinFields || [], businessDescription: mapping.businessDescription || '' }, mapping.endpointField.type)) errors[key] = `请完善字段「${mapping.endpointField.path}」的业务规则。`
     const kind = mapping.processingType
     if (!['direct', 'single_field_description', 'multi_field_description'].includes(kind)) {
       errors[key] = '请选择处理类型。'

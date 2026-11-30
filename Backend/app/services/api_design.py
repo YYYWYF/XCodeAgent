@@ -849,20 +849,20 @@ def _validate_external_api_bindings(
 
 
 def _validate_value_rule(right: Any, endpoint_nodes: list[dict[str, Any]], target_type: str, operator: str | None = None) -> None:
-    """校验所有赋值位置的依赖和固定默认值，转换输出由已确认规则约束。"""
+    """校验所有赋值位置的依赖和固定值，转换输出由已确认规则约束。"""
     try:
         validate_value_references(right, endpoint_nodes)
     except ValueError as exc:
         raise ApiDesignError(str(exc)) from exc
-    value = right.value if isinstance(right, FixedQueryRight) else right.default_value if isinstance(right, BusinessQueryRight) and right.missing_behavior == "default" else None
-    if isinstance(right, FixedQueryRight) or isinstance(right, BusinessQueryRight) and right.missing_behavior == "default":
+    if isinstance(right, FixedQueryRight):
+        value = right.value
         values = value if operator in {"in", "not_in", "between", "not_between"} and isinstance(value, list) else [value]
         if operator in {"in", "not_in", "between", "not_between"} and (not isinstance(value, list) or not value or operator in {"between", "not_between"} and len(value) != 2):
-            raise ApiDesignError("查询默认值必须符合集合或区间形态。")
+            raise ApiDesignError("查询固定值必须符合集合或区间形态。")
         if not all(_fixed_scalar_valid(item, target_type) for item in values):
-            raise ApiDesignError("固定值或默认值与目标字段类型不兼容。")
+            raise ApiDesignError("固定值与目标字段类型不兼容。")
         if operator in {"between", "not_between"} and values[0] > values[1]:
-            raise ApiDesignError("查询默认区间上下界倒置。")
+            raise ApiDesignError("查询固定区间上下界倒置。")
 
 
 def _fixed_scalar_valid(value: Any, column_type: str) -> bool:
@@ -1039,22 +1039,16 @@ def _validate_field_mappings(
         if isinstance(mapping, BusinessDescriptionFieldMapping):
             continue
         if isinstance(mapping, ValueFieldMapping):
-            if endpoint.side == "response" and endpoint.required and isinstance(mapping.right, BusinessQueryRight) and mapping.right.missing_behavior == "omit":
-                raise ApiDesignError("必填返回字段不能在缺值时省略。")
             _validate_value_rule(mapping.right, endpoint_nodes, endpoint.type)
             if isinstance(mapping.right, EndpointQueryRight) and not _types_compatible(mapping.right.endpoint_field.type, endpoint.type):
                 raise ApiDesignError("直接取值与目标字段类型不兼容。")
             continue
         if isinstance(mapping, SourceMapping):
-            if endpoint.side == "response" and endpoint.required and mapping.missing_behavior == "omit":
-                raise ApiDesignError("必填返回字段不能在缺值时省略。")
             if endpoint.side == "request":
                 raise ApiDesignError("请求目标应使用 databaseWrites 或 externalApiBindings 配置。")
-            if mapping.missing_behavior == "default" and not _fixed_scalar_valid(mapping.default_value, endpoint.type):
-                raise ApiDesignError("返回字段默认值类型不兼容。")
             if mapping.processing_type != "direct":
                 _validate_value_rule(BusinessQueryRight(origin="business", endpointFields=mapping.endpoint_fields, builtinFields=mapping.builtin_fields,
-                    businessDescription=mapping.business_description, missingBehavior=mapping.missing_behavior, defaultValue=mapping.default_value), endpoint_nodes, endpoint.type)
+                    businessDescription=mapping.business_description), endpoint_nodes, endpoint.type)
             try:
                 validate_unique_sources([item.model_dump(by_alias=True) for item in mapping.source_fields])
             except ValueError as exc:
@@ -1242,8 +1236,6 @@ def _validated_source_snapshots(
                 item = configured.get(identity)
                 if item is None:
                     raise ApiDesignError(f"外部接口必填字段尚未映射：{identity[0]}.{identity[1]}。")
-                if isinstance(item.right, BusinessQueryRight) and item.right.missing_behavior == "omit":
-                    raise ApiDesignError(f"必填外部参数不能在缺值时省略：{identity[1]}。")
         for ref in refs:
             actual = available.get((ref.section, ref.path))
             if actual is None:

@@ -11,7 +11,7 @@ export function useRuleEditingLock(): void {
   const editing = useContext(RuleEditingContext)
   useEffect(() => { editing(1); return () => editing(-1) }, [editing])
 }
-export type RuleContent = { dependencies: string[]; description: string; missing: 'error' | 'omit' | 'default'; defaultValue?: unknown }
+export type RuleContent = { dependencies: string[]; description: string }
 type InputSource = 'source' | 'endpoint' | 'builtin'
 type InputRow = { id: number; source: InputSource; field?: string }
 type Props = { title: string; initial: RuleContent; options: Array<{ value: string; label: string; group?: string }>; type: string; collection?: boolean; disabled: boolean; canDirect?: boolean; purposeOnly?: boolean; ruleTarget?: RuleAssistTarget; onDirect?: () => void; onApply: (value: RuleContent) => void; onClose: () => void }
@@ -35,7 +35,7 @@ export default function RuleEditor({ title, initial, options, type, disabled, pu
   ].filter((source) => options.some((option) => inputSource(option.value) === source.value))
   const selectableSources = [...sourceOptions, { value: 'builtin', label: '内置参数', disabled: true }]
   const nextOption = options.find((option) => inputSource(option.value) !== 'builtin' && !rows.some((row) => row.field === option.value))
-  /** 按行验证输入后提交完整依赖，保留暂不开放编辑的缺值策略。 */
+  /** 按行验证输入后提交完整依赖。 */
   const apply = (): void => {
     if (!value.description.trim()) { setError('请填写明确的处理规则。'); return }
     if (rows.some((row) => !row.field || !options.some((option) => option.value === row.field && inputSource(option.value) === row.source))) { setError('请为每项输入选择有效字段，或删除不需要的输入。'); return }

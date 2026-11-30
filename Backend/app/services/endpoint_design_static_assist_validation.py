@@ -44,7 +44,7 @@ def _return_value(item: StepReturn, context: dict) -> dict:
         return {**result, "mappingType": "source_mapping", "sourceFields": sources, "processingType": "direct"}
     return {**result, "mappingType": "source_mapping", "sourceFields": sources, "endpointFields": parameters,
             "processingType": "multi_field_description" if len(sources) > 1 else "single_field_description",
-            "businessDescription": item.rule.strip(), "missingBehavior": "error"}
+            "businessDescription": item.rule.strip()}
 
 
 def validate_static_candidate(candidate: MappingCandidate, context: dict) -> dict:

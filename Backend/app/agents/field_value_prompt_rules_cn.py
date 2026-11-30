@@ -32,9 +32,8 @@ FIELD_VALUE_SEMANTICS = (
     "使用全部已声明 sourceFields、endpointFields、builtinFields 并执行 businessDescription。"
     "保留数组元素的对应关系，除非契约明确要求，不展开合并数组，也不只取首项。\n"
     "缺值不等于 false、0、空查询结果或上游失败；空字符串和 null 是否算缺值由已确认规则及字段约束决定。"
-    "missingBehavior=error 按已确认错误契约失败；omit 省略目标或移除该查询条件；default 使用类型匹配的 defaultValue。"
     "规则明确允许某个依赖缺失并指定分支时执行该分支，不能先将所有依赖的空值一律短路为错误；"
-    "其余未被规则处理的必需输入缺失再按 missingBehavior 处理。非法输入与缺值分别处理，不擅自用默认值掩盖校验失败。"
+    "非法输入与缺值分别处理，不擅自用默认值掩盖校验失败。"
     "禁止省略必填外部参数或必填响应字段，禁止把上游超时或错误当成输入缺失。"
     "缺少关键算法、时区、舍入方式或错误语义时报告具体契约缺口，不能猜测补齐。"
 )
@@ -42,12 +41,12 @@ FIELD_VALUE_SEMANTICS = (
 FIELD_VALUE_PLANNING_RULES = (
     FIELD_VALUE_SEMANTICS,
     "【字段取值任务规划】在适用 Task 的中文编号执行步骤中写明目标 location/path 或列、输入依赖、"
-    "处理规则、缺值策略及调用前或调用后阶段，不能仅写‘完成字段映射’。保持 manifest 的固定任务数量，"
+    "处理规则及调用前或调用后阶段，不能仅写‘完成字段映射’。保持 manifest 的固定任务数量，"
     "不新增逐字段 Task、独立映射 Task 或 deliverable 种类。objects 负责共享类型边界；repository 负责参数化访问和 "
     "AND/OR 条件结构；upstream 负责传输 DTO、请求区段和响应结构；service 负责业务取值和响应组装；controller 负责 HTTP 绑定与委托。"
     "service 调用前计算 databaseQuery 的 right、databaseWrites 和 externalApiBindings，向访问层传递类型化值与显式存在状态。"
     "在既有负责阶段及授权路径内成对规划调用签名与必要值对象，不能要求单个执行 Task 越权补齐其他阶段文件。"
-    "仅有 sourceBinding 的外部操作也必须保留 upstream 职责。update/delete 必须拒绝所有有效条件均被 omit 的情况。"
+    "仅有 sourceBinding 的外部操作也必须保留 upstream 职责。update/delete 必须拒绝没有有效条件的操作。"
     "边界行为写入实现步骤，不额外生成测试、构建或验收任务。",
 )
 

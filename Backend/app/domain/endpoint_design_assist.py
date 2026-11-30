@@ -104,7 +104,7 @@ class RuleTarget(ApiDesignModel):
 
 
 class RefineRuleRequest(AssistRequest):
-    """仅完善已有依赖对应的说明，不替换字段或缺值策略。"""
+    """仅完善已有依赖对应的说明，不替换字段。"""
 
     target: RuleTarget
     dependencies: list[RuleDependency] = Field(default_factory=list, max_length=100)

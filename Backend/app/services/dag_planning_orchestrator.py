@@ -14,6 +14,7 @@ from app.services.build_task_progress import create_planning_run_progress_publis
 from app.services.dag_planning_inputs import SequentialPlanningInputs
 from app.services.deterministic_unit_candidates import build_auth_guard_candidate
 from app.services.backend_auth_resource_candidate import build_backend_auth_resource_candidate
+from app.services.backend_module_batches import BatchPrefixes
 from app.services.backend_authorization_resources import BACKEND_AUTH_UNIT
 from app.services.frozen_contract_store import FrozenContractStore
 from app.services.global_issue_attribution import GlobalRepairDecision, attribute_global_issues
@@ -221,12 +222,16 @@ async def plan_dag_sequential(
     assembled: ScopeAssemblyResult | None = None
 
     if generate_once is None:
+        batch_prefixes: BatchPrefixes = {}
+
         async def active_generate_once(job, **kwargs) -> UnitGenerationAttemptResult:
             """为默认 Worker 显式绑定当前 PlanningRun 的内存 Frozen Store。"""
 
             return await generate_unit_candidate_once(
                 job,
                 frozen_contract_store=contract_store,
+                formal_source_refs=frozen.formal_source_refs,
+                batch_prefixes=batch_prefixes,
                 **kwargs,
             )
     else:

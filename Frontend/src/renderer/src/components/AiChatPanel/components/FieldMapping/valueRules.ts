@@ -6,7 +6,7 @@ export const VALUE_SOURCE_OPTIONS = [{ value: 'endpoint', label: '接口参数' 
 /** 为规则编辑生成独立草稿，保留直接参数作为初始依赖。 */
 export function businessValue(right?: WorkflowApiValueRight, origin: WorkflowApiBusinessValue['origin'] = 'business'): WorkflowApiBusinessValue {
   if (right?.kind === 'business') return { ...right, endpointFields: [...right.endpointFields], builtinFields: [...right.builtinFields] }
-  return { kind: 'business', origin, endpointFields: right?.kind === 'endpoint' && right.endpointField ? [right.endpointField] : [], builtinFields: [], businessDescription: '', missingBehavior: 'error' }
+  return { kind: 'business', origin, endpointFields: right?.kind === 'endpoint' && right.endpointField ? [right.endpointField] : [], builtinFields: [], businessDescription: '' }
 }
 
 /** 将类型化固定值恢复为输入文本，保留 false 和零值。 */
@@ -21,7 +21,7 @@ export function parseValue(raw: string, type: string, collection = false): unkno
   return raw
 }
 
-/** 生成精简取值摘要，界面不再展示已隐藏的缺值策略。 */
+/** 生成精简取值摘要。 */
 export function valueSummary(right?: WorkflowApiValueRight): string {
   if (!right) return '未配置'
   if (right.kind === 'endpoint') return right.endpointField ? `${right.endpointField.path} · ${right.endpointField.type}` : '待选接口参数'

@@ -47,7 +47,7 @@ _WRITE_ENDING = """【待明确问题】
 【输出要求】
 只返回包含 writes、questions 的一个 JSON 对象，不附加 Markdown、其他步骤结果或额外属性。
 每列最多一项；没有可确定的写入时 writes 为 []，没有问题时 questions 为 []。
-不输出类型、来源 ID、字段快照或缺值策略，由平台补齐。
+不输出类型、来源 ID、字段快照，由平台补齐。
 {"writes":[{"column":"name","inputs":["request:request_body:name"]}],"questions":[]}
 以上字段仅作格式示例，不能照抄为本次映射。"""
 
@@ -89,7 +89,7 @@ operation 只能为 "insert"、"select"、"update"、"delete" 或 null；reason 
 
 【处理规则】
 - column 只填当前表原始列名；inputs 只能使用资料中 request: 开头的请求标识，不引用表列、返回字段或内置参数。
-- 请求参数不必全部成为条件；分页、排序等控制参数不作业务筛选。参数选填不代表不能参与筛选，不自行设置缺值策略。
+- 请求参数不必全部成为条件；分页、排序等控制参数不作业务筛选。参数选填不代表不能参与筛选。
 - 模糊包含用 contains，精确匹配用 eq；其他比较依明确要求选择，不根据数据库默认值或示例擅加条件。
 - query 使用 join、items；join 只能为 and/or，items 放条件或子组。子组也用 join、items，内部只能放条件，最多一层括号。
 - 按业务要求保留 AND/OR；名称或编号任一匹配用 OR 子组，与其他必需条件用 AND，不能由共用参数推定关系。
@@ -116,7 +116,7 @@ questions 只询问查询条件问题；返回字段、统计返回值等问题�
 
 【输出要求】
 只返回包含 query、questions 的一个 JSON 对象，不附加 Markdown、其他步骤结果或额外属性；没有问题时 questions 为 []。
-不输出类型、来源 ID、字段快照、缺值策略或默认值，由平台补齐。
+不输出类型、来源 ID、字段快照，由平台补齐。
 {"query":{"join":"and","items":[{"join":"or","items":[{"column":"name","op":"contains","inputs":["request:query:keyword"]},{"column":"code","op":"contains","inputs":["request:query:keyword"]}]},{"column":"category_id","op":"eq","inputs":["request:query:categoryId"]},{"column":"status","op":"eq","inputs":["request:query:status"]}]},"questions":[]}
 以上字段仅作格式示例，不能照抄为本次映射。""",
     "write": """【本步任务】
@@ -174,7 +174,7 @@ rule 使用具体自然语言描述处理方式和输出含义，不能只写“
 【输出要求】
 只返回包含 returns、questions 的一个 JSON 对象，不附加 Markdown、其他步骤结果或额外属性。
 将已确定的返回项放入 returns，将待明确的问题对象放入 questions；没有可确定项时 returns 为 []，没有问题时 questions 为 []。
-不输出类型、来源 ID、字段快照或缺值策略，由平台补齐。
+不输出类型、来源 ID、字段快照，由平台补齐。
 {"returns":[],"questions":[]}""",
     "description": """【本步任务】
 生成简短的接口映射说明，只概括业务用途和已配置的关键特殊规则。
@@ -195,7 +195,7 @@ rule 使用具体自然语言描述处理方式和输出含义，不能只写“
 完善当前目标的一条业务处理说明，不生成其他映射。
 
 【处理规则】
-- 严格使用已选输入，只完善说明文字，不增加或删除依赖，不修改缺值策略或默认值。
+- 严格使用已选输入，只完善说明文字，不增加或删除依赖。
 - 根据当前处理说明明确输入如何参与处理及结果含义，不把字段存在当作业务规则依据，不编造枚举、单位或权限条件。
 - 规则使用自然语言，不输出 SQL、脚本或可执行表达式；不推定资料中未提供的契约、表结构或业务背景。
 
@@ -240,10 +240,10 @@ def _ddl_literal(value: str) -> str:
     return "'" + escaped + "'"
 
 
-def _column_ddl(column: dict[str, Any], *, constraints: bool) -> str:
+def _column_ddl(column: dict[str, Any], *, constraints: bool, compact: bool) -> str:
     """内置来源沿用真实列元数据投影，不猜测未知约束或默认值表达式。"""
     parts = [_ddl_identifier(column["name"]), column["type"]]
-    notes = [f"column:{column['name']}"]
+    notes = [] if compact else [f"column:{column['name']}"]
     if constraints:
         if "nullable" in column:
             parts.append("NULL" if column["nullable"] else "NOT NULL")
@@ -255,23 +255,25 @@ def _column_ddl(column: dict[str, Any], *, constraints: bool) -> str:
         # 内置元数据未提供默认值表达式标志，保留原文而不猜测 SQL 表达形式。
         if "defaultValue" not in column:
             notes.append("默认值：未知")
-        elif column["defaultValue"] is None:
+        elif column["defaultValue"] is None and not compact:
             notes.append("默认值：无非空默认值")
-        else:
+        elif column["defaultValue"] is not None:
             notes.append(f"数据库默认值（元数据原值）：{_text(column['defaultValue'])}")
-    parts.extend(["COMMENT", _ddl_literal(column.get("description") or "")])
+    if column.get("description") or not compact:
+        parts.extend(["COMMENT", _ddl_literal(column.get("description") or "")])
     annotation = "；".join(notes).replace("\r", "\\r").replace("\n", "\\n").replace("/", "\\/")
-    return " ".join(parts) + f" /* {annotation} */"
+    return " ".join(parts) + (f" /* {annotation} */" if notes else "")
 
 
-def _table_ddl(context: dict[str, Any], step: AssistStep) -> str:
-    """仅供内置来源暂用字段元数据拼接结构摘要，不当作数据库原始 DDL。"""
-    selection = context["selection"]
-    constraints = step == "write" or (step == "return" and context["databaseOperation"] == "insert")
-    definitions = [_column_ddl(column, constraints=constraints) for column in context["columns"]]
+def render_metadata_table_ddl(selection: dict, columns: list[dict], *, constraints: bool,
+                              compact: bool = False, partial: bool = False) -> str:
+    """根据已知列生成只读 MySQL 结构示意，供接口设计和后端规划共用。"""
+    definitions = [_column_ddl(column, constraints=constraints, compact=compact) for column in columns]
     if constraints:
-        primary = [_ddl_identifier(column["name"]) for column in context["columns"] if column.get("primaryKey")]
-        if primary:
+        primary = [_ddl_identifier(column["name"]) for column in columns if column.get("primaryKey")]
+        if primary and partial:
+            definitions[-1] += " /* 已知主键列：" + ", ".join(primary).replace("/", "\\/") + "；完整键待确认 */"
+        elif primary:
             suffix = " /* 复合主键列，索引顺序未提供 */" if len(primary) > 1 else ""
             definitions.append("PRIMARY KEY (" + ", ".join(primary) + ")" + suffix)
     # 内置挂载不公开物理 Schema，不能生成空 Schema 限定符。
@@ -279,6 +281,12 @@ def _table_ddl(context: dict[str, Any], step: AssistStep) -> str:
     if selection["schema"]:
         table = _ddl_identifier(selection["schema"]) + "." + table
     return "CREATE TABLE " + table + " (\n  " + ",\n  ".join(definitions) + "\n);"
+
+
+def _table_ddl(context: dict[str, Any], step: AssistStep) -> str:
+    """按当前设计步骤选择是否展示写入约束。"""
+    constraints = step == "write" or (step == "return" and context["databaseOperation"] == "insert")
+    return render_metadata_table_ddl(context["selection"], context["columns"], constraints=constraints)
 
 
 def _table_structure_lines(context: dict[str, Any], step: AssistStep) -> list[str]:
@@ -529,7 +537,7 @@ _EXTERNAL_VALUES = """【取值方式】
 3. 业务处理：inputs 列出全部真实依赖，rule 写明自然语言处理，basis 引用明确要求，不写 value。
 {"field":"external:query:keyword","inputs":["request:query:keyword"],"rule":"去除关键词首尾空格","basis":"补充信息要求去除关键词首尾空格"}
 多个输入必须写明组合规则；明确规则确实不依赖字段时才用空 inputs。basis 不得使用模型推断作为依据。
-不得输出来源 ID、字段快照、类型或隐藏缺值策略，由平台补齐。
+不得输出来源 ID、字段快照、类型，由平台补齐。
 【待明确问题】
 未知取值省略对应目标并在 questions 提问，不能填 null、空串或 0 占位。只询问当前步骤的必要信息。
 没有问题时 questions 为 []。只返回本步 JSON，不附加 Markdown、其他步骤结果或额外属性。"""

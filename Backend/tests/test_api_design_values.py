@@ -6,7 +6,7 @@ from unittest.mock import patch
 from app.domain.api_design import BusinessQueryRight, ExternalApiBinding, ValueFieldMapping, SourceMapping
 from app.services.api_design import (
     _parse_database_query, _validate_query_references, _validate_external_api_bindings,
-    _validate_field_mappings, _validated_source_snapshots, api_design_mapping_flows,
+    _validate_field_mappings, api_design_mapping_flows,
 )
 from app.services.binding_workspace import BindingTarget, validate_binding_selection, _draft_database_writes, _draft_field_mappings
 from app.services.api_design_values import value_rule_summary
@@ -21,7 +21,7 @@ def parameter(path="page", field_type="integer"):
 def rule(**changes):
     """构造分页转换规则，允许各用例覆盖边界行为。"""
     return {"kind": "business", "origin": "endpoint", "endpointFields": [parameter()], "builtinFields": [],
-            "businessDescription": "从页码计算偏移量：(page - 1) × 20。", "missingBehavior": "error", **changes}
+            "businessDescription": "从页码计算偏移量：(page - 1) × 20。", **changes}
 
 
 def external(path="offset"):
@@ -44,11 +44,11 @@ class ApiDesignValueTests(unittest.TestCase):
             _validate_query_references(query, [parameter("different", "string")])
 
     def test_invalid_dependency_and_defaults(self):
-        """禁止使用响应生成当前请求，禁止重复依赖及不匹配的默认值。"""
-        for invalid in (rule(endpointFields=[{**parameter(), "side": "response"}]), rule(endpointFields=[parameter(), parameter()]), rule(businessDescription=" "), rule(missingBehavior="default")):
+        """禁止使用响应生成当前请求，禁止重复依赖及不匹配的固定值。"""
+        for invalid in (rule(endpointFields=[{**parameter(), "side": "response"}]), rule(endpointFields=[parameter(), parameter()]), rule(businessDescription=" ")):
             with self.assertRaises(ValueError):
                 BusinessQueryRight.model_validate(invalid)
-        binding = ExternalApiBinding(externalField=external(), right=rule(missingBehavior="default", defaultValue="wrong"))
+        binding = ExternalApiBinding(externalField=external(), right={"kind": "fixed", "value": "wrong"})
         with self.assertRaisesRegex(ValueError, "类型不兼容"):
             _validate_external_api_bindings([binding], [parameter()])
         duplicate = ExternalApiBinding(externalField=external(), right={"kind": "fixed", "value": 0})
@@ -65,26 +65,21 @@ class ApiDesignValueTests(unittest.TestCase):
         self.assertEqual(_draft_database_writes([write])[0]["right"], generated)
         lines = _mapping_lines({"fieldMappings": [mapping.model_dump(by_alias=True)]}, side="response")
         self.assertIn("当前时间", "\n".join(lines))
-        self.assertIn("报错", "\n".join(lines))
 
     def test_single_operation_required_and_optional_targets(self):
-        """必填目标必须配置，不能通过省略规则跳过，响应字段可以复用。"""
+        """必填目标必须配置，缺少必填目标时拒绝确认。"""
         metadata = {"fields": [{"section": "query", "path": "offset", "type": "integer", "required": True}]}
-        binding = ExternalApiBinding(externalField=external(), right=rule(missingBehavior="omit"))
         with patch("app.services.api_design.load_external_operation", return_value=metadata):
-            with self.assertRaisesRegex(ValueError, "不能在缺值时省略"):
-                _validated_source_snapshots("unused", [], external_api_bindings=[binding])
             selection = BindingTarget(sourceType="external_api", sourceId="api", directoryId="dir", operationId="op")
             with self.assertRaisesRegex(ValueError, "必填字段"):
                 validate_binding_selection("unused", selection, {"fieldMappings": [{"mappingType": "business_description", "businessDescription": "校验", "endpointField": parameter()}]})
 
-    def test_rule_projection_retains_dependencies_and_missing_policy(self):
-        """Markdown、构建数据流和取值摘要保留同一规则与缺值默认值。"""
-        configured = rule(missingBehavior="default", defaultValue=0)
+    def test_rule_projection_retains_dependencies(self):
+        """Markdown、构建数据流和取值摘要保留同一规则。"""
+        configured = rule()
         design = {"externalApiBindings": [{"externalField": external(), "right": configured}], "fieldMappings": []}
         text = "\n".join(_external_api_binding_lines(design) + api_design_mapping_flows([design]))
         self.assertIn("page", text)
-        self.assertIn("默认值 0", text)
         self.assertIn("offset", text)
         self.assertIn(configured["businessDescription"], value_rule_summary(configured))
 
@@ -93,14 +88,13 @@ class ApiDesignValueTests(unittest.TestCase):
         endpoint = {**parameter("canCancel", "boolean"), "side": "response", "location": "response_body"}
         source = {"sourceType": "database", "sourceId": "db", "schema": "app", "table": "orders", "column": "status", "type": "string", "usage": "read"}
         mapping = SourceMapping(endpointField=endpoint, sourceFields=[source], processingType="single_field_description",
-            endpointFields=[parameter()], builtinFields=["current_time"], businessDescription="根据订单状态、页码和当前时间计算。", missingBehavior="default", defaultValue=False)
+            endpointFields=[parameter()], builtinFields=["current_time"], businessDescription="根据订单状态、页码和当前时间计算。")
         _validate_field_mappings([mapping], [parameter(), endpoint], "select")
         with self.assertRaisesRegex(ValueError, "不属于当前"):
             _validate_field_mappings([mapping], [parameter("other"), endpoint], "select")
         from app.workspace.endpoint_design_documents import _business_description_lines
         text = "\n".join(_business_description_lines({"fieldMappings": [mapping.model_dump(by_alias=True)]}))
         self.assertIn("当前时间", text)
-        self.assertIn("默认值 False", text)
 
     def test_incomplete_value_draft_is_not_a_confirmed_mapping(self):
         """未选参数可暂存为当前草稿，但不能成为正式返回值映射。"""
@@ -112,7 +106,7 @@ class ApiDesignValueTests(unittest.TestCase):
     def test_write_acceptance_retains_business_rule(self):
         """写入验收必须消费完整业务规则，不能只投影为空参数或固定值。"""
         from app.services.business_acceptance import _database_write_expectations
-        right = rule(missingBehavior="default", defaultValue=0)
+        right = rule()
         rows = _database_write_expectations({"databaseWrites": [{"sourceId": "db", "schema": "app", "table": "orders", "column": "offset", "type": "integer", "right": right}]})
         self.assertEqual(rows[0]["value_rule"], right)
 

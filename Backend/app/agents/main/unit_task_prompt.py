@@ -8,7 +8,7 @@ from typing import Any
 
 from app.agents.main.backend_unit_task_prompt import build_backend_unit_generation_prompt
 from app.agents.main.frontend_unit_workspace import project_frontend_workspace_context
-from app.agents.main.unit_task_output import UNIT_TASK_FINAL_OUTPUT_RULE
+from app.agents.main.unit_task_output import BACKEND_FILES_SCHEMA, UNIT_TASK_FINAL_OUTPUT_RULE
 from app.agents.main.unit_task_rules import (
     example_task_id,
     expected_task_owner,
@@ -83,18 +83,7 @@ def _output_contract(context: UnitGenerationContext) -> str:
     """按 Unit 声明精简文件计划或完整 Candidate 的输出格式。"""
 
     if context.unit_id.startswith(BACKEND_MODULE_PREFIX):
-        return (
-            "## 2. Strict Output Contract\n"
-            "Return only one JSON object with the single top-level key `tasks`. "
-            "Each task contains exactly `key`, `title`, and `files`. Each file contains "
-            "exactly `path`, `operation` (add or modify), `description`, and `covers` "
-            "(a list of 1-based deliverable indices). Use the exact task keys and "
-            "deliverable indices in the module manifest. Include no IDs, dependencies, "
-            "deliverable objects, or other platform fields. Example file plan shape:\n"
-            '{"tasks":[{"key":"<manifest key>","title":"简体中文标题","files":'
-            '[{"path":"<workspace-relative path>","operation":"add",'
-            '"description":"该文件的精确变更","covers":[1]}]}]}'
-        )
+        return "## 2. Strict Output Contract\n" + BACKEND_FILES_SCHEMA
 
     requirement_contracts = requirement_output_contracts(
         context.generation_requirements

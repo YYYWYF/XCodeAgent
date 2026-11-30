@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.domain.models import BuildUnitKind
+from app.services.backend_business_schema import business_schema_selectors
 from app.services.frozen_contract_catalog import (
     ContractCatalogBindingError,
     FormalContractSourceRef,
@@ -141,7 +142,6 @@ def compile_expected_unit_formal_source_refs(
 
     for raw_requirement in generation_requirements:
         requirement_id, source_refs = requirement_record(raw_requirement)
-        grant(requirement_id, technical, {"/architecture"})
         if source_refs.get("kind") == "backend.auth.resources":
             grant(requirement_id, technical, {"/authorization_manifest", "/api_contracts"})
         page_id, relevant_keys = _endpoint_keys_for_requirement(
@@ -156,6 +156,28 @@ def compile_expected_unit_formal_source_refs(
             grant(requirement_id, pages[page_id], {"/"})
 
         requirement_kind = source_refs["kind"]
+        if requirement_kind == "backend.foundation":
+            # 骨架只需按接口识别物理来源；查询、写入、响应和授权由业务与路由批次读取。
+            for key in relevant_keys:
+                design = _required_endpoint_api_design(endpoint_api_designs, key)
+                selectors = {"/endpointId"}
+                snapshots = design.content.get("sourceSnapshots", ())
+                if any(s.get("sourceType") == "external_api" for s in snapshots):
+                    for index, snapshot in enumerate(snapshots):
+                        base = f"/sourceSnapshots/{index}"
+                        if snapshot.get("sourceType") == "external_api":
+                            selectors.add(base + "/sourceId")
+                            if snapshot.get("name"):
+                                selectors.add(base + "/name")
+                            if "connection" in snapshot.get("details", {}):
+                                selectors.add(base + "/details/connection")
+                        else:
+                            selectors.add(base)
+                else:
+                    selectors.add("/sourceSnapshots")
+                grant(requirement_id, design, selectors)
+            continue
+        grant(requirement_id, technical, {"/architecture"})
         source_type = source_refs.get("data_source_type")
         if requirement_kind == "backend.bootstrap":
             source_type = exact_manifest_id(source_type, "backend.bootstrap.data_source_type")
@@ -173,7 +195,13 @@ def compile_expected_unit_formal_source_refs(
             indexes_by_contract.setdefault(contract.ref_id, set()).add(endpoint_index)
         for ref_id, endpoint_indexes in indexes_by_contract.items():
             contract = store[ref_id]
-            grant(requirement_id, contract, api_selectors(contract, endpoint_indexes))
+            selectors = api_selectors(contract, endpoint_indexes)
+            if requirement_kind in {"backend.objects", "backend.application_service", "backend.repository",
+                                     "backend.upstream", "backend.endpoint_controller"}:
+                request_only = (requirement_kind == "backend.endpoint_controller"
+                                and "external_api" in source_refs.get("data_source_types", ()))
+                selectors.update(business_schema_selectors(contract, endpoint_indexes, request_only=request_only))
+            grant(requirement_id, contract, selectors)
             for key in relevant_keys:
                 if key[0] != contract.content.get("id"):
                     continue

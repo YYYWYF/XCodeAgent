@@ -35,12 +35,10 @@ class BusinessQueryRight(ApiDesignModel):
     endpoint_fields: list[EndpointField] = Field(default_factory=list, alias="endpointFields", max_length=100)
     builtin_fields: list[Literal["current_user_id", "current_time"]] = Field(default_factory=list, alias="builtinFields", max_length=2)
     business_description: str = Field(alias="businessDescription", min_length=1, max_length=2000)
-    missing_behavior: Literal["error", "omit", "default"] = Field(default="error", alias="missingBehavior")
-    default_value: Any = Field(default=None, alias="defaultValue")
 
     @model_validator(mode="after")
     def validate_rule(self) -> "BusinessQueryRight":
-        """拒绝未说明规则、响应依赖、重复依赖和缺失默认值。"""
+        """验证业务说明、请求字段与内置依赖。"""
         if not self.business_description.strip():
             raise ValueError("业务处理内容不能为空。")
         if any(field.side != "request" for field in self.endpoint_fields):
@@ -52,10 +50,6 @@ class BusinessQueryRight(ApiDesignModel):
             raise ValueError("接口参数业务处理必须选择依赖参数。")
         if self.origin == "builtin" and not self.builtin_fields:
             raise ValueError("内置参数业务处理必须选择内置依赖。")
-        if self.missing_behavior == "default" and self.default_value is None:
-            raise ValueError("缺值行为为默认值时必须填写默认值。")
-        if self.missing_behavior != "default" and self.default_value is not None:
-            raise ValueError("非默认值策略不能携带默认值。")
         return self
 
 
