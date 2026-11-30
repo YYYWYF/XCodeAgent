@@ -42,6 +42,7 @@ class UiDesignGenerationTask:
     page_key: str
     action: str
     template_id: str = ""
+    thread_id: str = ""
 
 
 class UiDesignGenerationCancelled(RuntimeError):

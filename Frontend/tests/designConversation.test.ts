@@ -1562,6 +1562,57 @@ assert.equal(
   undefined
 )
 
+/** 构造带真实用量快照的规划卡，验证跨阶段时不继承旧统计。 */
+function workflowWithUsage(
+  runId: string,
+  phase: string,
+  withUsage = true
+): WorkflowRunPayload {
+  return {
+    runId,
+    threadId: 'usage-thread',
+    summary: { status: 'requires_user_input', phase },
+    events: [],
+    state: {},
+    ...(withUsage ? {
+      modelUsageBySource: {
+        [`run:${runId}`]: {
+          callCount: 3,
+          durationMs: 21_600,
+          inputTokens: 12_068,
+          outputTokens: 1_155,
+          totalTokens: 13_223,
+          tokenCallCount: 3,
+          tokenCoverage: 'complete' as const
+        }
+      }
+    } : {})
+  }
+}
+
+test('进入新阶段且没有模型调用时不重复上一阶段的用量文案', () => {
+  const product = workflowWithUsage('product-run', 'product_planning')
+  const uiWithoutCalls = workflowWithUsage('ui-run', 'ui_confirmation', false)
+  assert.equal(
+    retainApplicationPlanningInterrupt(product, uiWithoutCalls).modelUsageBySource,
+    undefined
+  )
+
+  // 同一 UI 审阅阶段的无操作轮询仍保留既有统计，不被新 Run 清空。
+  const uiResumed = retainApplicationPlanningInterrupt(
+    workflowWithUsage('ui-first-run', 'ui_confirmation'),
+    uiWithoutCalls
+  )
+  assert.equal(uiResumed.modelUsageBySource?.['run:ui-first-run']?.totalTokens, 13_223)
+
+  // 同一 Run 的后续快照即使没有重复统计字段，也保留该 Run 已累计的结果。
+  const sameRun = retainApplicationPlanningInterrupt(product, {
+    ...product,
+    modelUsageBySource: undefined
+  })
+  assert.equal(sameRun.modelUsageBySource?.['run:product-run']?.totalTokens, 13_223)
+})
+
 const technicalPlanningWithStaleEntry = {
   ...summaryOnlyQuestionsWorkflow,
   runId: 'technical-planning-run',

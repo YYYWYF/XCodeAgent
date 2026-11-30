@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agents.code_analyze.scope import is_code_review_change_path
+from app.observability.model_usage_callback import model_usage_for_workflow
 from app.protocols.workflow.definition import (
     WORKFLOW_ARTIFACT_FIELDS,
     WORKFLOW_EVENT_PROTOCOL,
@@ -1774,6 +1775,15 @@ def _workflow_visual_payload(
         "state": state_payload,
         "result": _public_workflow_state(result, phase=summary.get("phase")),
     }
+    phase = str(summary.get("phase") or result.get("phase") or "")
+    model_usage = model_usage_for_workflow(
+        run_id,
+        thread_id=thread_id,
+        workspace=workspace or str(result.get("workspace") or ""),
+        ui_design=phase in {"ui_confirmation", "ui_confirmation_review"},
+    )
+    if model_usage:
+        payload["modelUsageBySource"] = model_usage
     if code_changes:
         payload["codeChanges"] = code_changes
         state_payload["codeChanges"] = code_changes

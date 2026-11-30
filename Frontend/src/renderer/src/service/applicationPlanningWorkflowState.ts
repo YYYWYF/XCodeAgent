@@ -4,6 +4,7 @@ import type {
   WorkflowRunPayload
 } from '../typings'
 import { retainTechnicalPlanningOutput } from './technicalPlanningOutput'
+import { mergeWorkflowModelUsage } from '../../../shared/workflowPresentation'
 
 export type PlanningWorkflowActivity = {
   status: 'running' | 'completed' | 'failed'
@@ -112,15 +113,36 @@ function applicationPlanningInterrupt(
   return undefined
 }
 
+/** 判断连续快照是否仍属于同一张模型用量统计卡，禁止跨阶段继承旧文案。 */
+function shouldRetainPlanningModelUsage(
+  previous: WorkflowRunPayload,
+  incoming: WorkflowRunPayload,
+  sameRun: boolean
+): boolean {
+  if (sameRun) return true
+  if (previous.threadId !== incoming.threadId) return false
+  const previousPhase = planningWorkflowPhase(previous)
+  const incomingPhase = planningWorkflowPhase(incoming)
+  if (previousPhase && incomingPhase) return previousPhase === incomingPhase
+  // UI 后台任务的轮询帧可能短暂缺 phase，仍属于原 UI 审阅卡；下一阶段明确后即切断。
+  if (previousPhase === 'ui_confirmation' && !incomingPhase) return true
+  const previousMode = planningWorkflowClarification(previous)?.mode
+  const incomingMode = planningWorkflowClarification(incoming)?.mode
+  return Boolean(previousMode && incomingMode && previousMode === incomingMode)
+}
+
 // 合并同一规划线程的连续 AG-UI 快照：新帧未携带中断时保留最近一次服务端中断，
 // 新帧一旦投影了新的中断则完整采用新值，客户端不推断 gateId、artifact 或版本号。
 export function retainApplicationPlanningInterrupt(
   previous: WorkflowRunPayload | undefined,
   incoming: WorkflowRunPayload
 ): WorkflowRunPayload {
-  incoming = retainTechnicalPlanningOutput(previous, incoming)
   const sameRun =
     previous?.threadId === incoming.threadId && previous?.runId === incoming.runId
+  if (previous && shouldRetainPlanningModelUsage(previous, incoming, sameRun)) {
+    incoming = mergeWorkflowModelUsage(previous, incoming)
+  }
+  incoming = retainTechnicalPlanningOutput(previous, incoming)
   // 同一恢复轮一旦开始生成 TechnicalPlan，晚到的入口 checkpoint 帧只能视为旧投影，
   // 不能把计划阶段重新拉回“进入计划阶段”的确认卡。
   if (

@@ -26,6 +26,8 @@ class Settings:
     model_provider: str = "openai"
     model_trust_env: bool = False
     model_output_log_enabled: bool = False
+    # 是否在对话卡片底部展示真实模型耗时和 Token 消耗；默认关闭。
+    model_usage_display_enabled: bool = False
     model_timeout_seconds: float = 120.0
     model_max_retries: int = 2
     anthropic_api_version: str = "2023-06-01"
@@ -182,6 +184,9 @@ class Settings:
             model_trust_env=_env_bool("MODEL_TRUST_ENV", default=False),
             model_output_log_enabled=_env_bool(
                 "MODEL_OUTPUT_LOG_ENABLED", default=False
+            ),
+            model_usage_display_enabled=_env_bool(
+                "DEVAGENTSTUDIO_MODEL_USAGE_DISPLAY_ENABLED", default=False
             ),
             model_timeout_seconds=float(os.getenv("MODEL_TIMEOUT_SECONDS", "120.0")),
             model_max_retries=int(os.getenv("MODEL_MAX_RETRIES", "2")),

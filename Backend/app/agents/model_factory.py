@@ -18,11 +18,11 @@ from app.services.model_request_cancellation import (
 
 
 def _model_callbacks(settings: Settings):
-    """保留模型输出日志，按需附加终态 Usage 观察器。"""
+    """保留模型输出日志，按 Telemetry 或界面展示开关附加 Usage 观察器。"""
     from app.observability.telemetry import enabled
 
     callbacks = [ModelOutputLogHandler()] if settings.model_output_log_enabled else []
-    if enabled():
+    if enabled() or settings.model_usage_display_enabled:
         try:
             from app.observability.model_usage_callback import BuildModelUsageCallback
 
@@ -30,6 +30,7 @@ def _model_callbacks(settings: Settings):
             callbacks.append(BuildModelUsageCallback(
                 settings.model_provider if direct else None,
                 settings.model_api_name if direct else None,
+                display_enabled=settings.model_usage_display_enabled,
             ))
         except Exception:
             pass

@@ -26,6 +26,7 @@ from uuid import uuid4
 
 from app.config import Settings
 from app.agents.model_business_context import bind_model_action_run
+from app.observability.model_usage_callback import bind_model_usage_scope, ui_design_model_usage_scope
 from app.services.run_workers import bind_run_workers
 from app.services.ui_design_generation_task import (
     UiDesignGenerationCancelled, UiDesignGenerationTask, generate_page_entry,
@@ -187,7 +188,13 @@ class UiDesignGenerationPool:
 
     async def _process(self, job: _Generation) -> None:
         """逐任务绑定模型取消身份，并等待同步线程完成后才能收口。"""
-        with bind_run_workers(job.id, job.task.workspace), bind_model_action_run(job.id):
+        with (
+            bind_run_workers(job.id, job.task.workspace),
+            bind_model_action_run(job.id),
+            bind_model_usage_scope(
+                ui_design_model_usage_scope(job.task.thread_id, job.task.workspace)
+            ),
+        ):
             future = asyncio.create_task(asyncio.to_thread(
                 generate_page_entry, job.task, should_cancel=job.cancelled.is_set))
             try:

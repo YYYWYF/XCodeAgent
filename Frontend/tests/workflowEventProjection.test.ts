@@ -3,6 +3,12 @@ import { test } from 'node:test'
 import { compactWorkflowEvents } from '../src/shared/workflowEventProjection'
 import { normalizePersistentSessionMessage } from '../src/main/sessionMessageNormalization'
 import { readWorkflowPayload } from '../src/renderer/src/service/agUiAgent'
+import {
+  mergeWorkflowModelUsage,
+  readModelUsageSources,
+  summarizeModelUsageSources,
+  type ModelUsageSummary
+} from '../src/shared/workflowPresentation'
 import { processStepsForDisplay } from '../src/renderer/src/service/processStepHistory'
 
 test('接收和落盘保留十三个失败轮次，事件不带重复状态且当前只存一份 state', () => {
@@ -141,4 +147,43 @@ test('有界展示增量仍能恢复节点步骤、授权结果、扫描结果�
     'plans/product-plan.md'
   )
   assert.equal((workflow.events[0].data?.stateDelta as any).technical_plan_json_path, undefined)
+})
+
+/** 验证模型用量快照解析、跨 Run 合并、同源覆盖和会话持久化。 */
+test('模型用量按稳定来源去重合并，未知 Token 不会变成零', () => {
+  const usage = (callCount: number, durationMs: number, inputTokens: number,
+    outputTokens: number, totalTokens: number): ModelUsageSummary => ({
+    callCount, durationMs, inputTokens, outputTokens, totalTokens,
+    tokenCallCount: callCount, tokenCoverage: 'complete'
+  })
+  const first = readWorkflowPayload({
+    runId: 'run-a', threadId: 'thread', summary: { status: 'completed' }, events: [],
+    modelUsageBySource: { 'run:run-a': usage(1, 1000, 10, 5, 15) }
+  })!
+  assert.deepEqual(first.modelUsageBySource, { 'run:run-a': usage(1, 1000, 10, 5, 15) })
+  const merged = mergeWorkflowModelUsage(first, {
+    runId: 'run-b', threadId: 'thread', summary: { status: 'completed' }, events: [],
+    modelUsageBySource: { 'run:run-b': usage(2, 2000, 20, 10, 30) }
+  })
+  assert.deepEqual(summarizeModelUsageSources(merged.modelUsageBySource), {
+    callCount: 3, durationMs: 3000, inputTokens: 30, outputTokens: 15, totalTokens: 45,
+    tokenCallCount: 3, tokenCoverage: 'complete'
+  })
+  const updated = mergeWorkflowModelUsage(merged, {
+    runId: 'run-a', threadId: 'thread', summary: { status: 'completed' }, events: [],
+    modelUsageBySource: { 'run:run-a': usage(1, 1500, 12, 8, 20) }
+  })
+  assert.deepEqual(summarizeModelUsageSources(updated.modelUsageBySource), {
+    callCount: 3, durationMs: 3500, inputTokens: 32, outputTokens: 18, totalTokens: 50,
+    tokenCallCount: 3, tokenCoverage: 'complete'
+  })
+  const stored = normalizePersistentSessionMessage({ id: 2, role: 'assistant', content: '', workflow: updated })
+  assert.deepEqual(readWorkflowPayload(stored.workflow)?.modelUsageBySource, updated.modelUsageBySource)
+  assert.equal(readModelUsageSources({ bad: { ...usage(1, 1, 1, 1, 2), callCount: -1 } }), undefined)
+  assert.deepEqual(summarizeModelUsageSources({
+    'run:unknown': {
+      callCount: 2, durationMs: 50, inputTokens: null, outputTokens: null,
+      totalTokens: null, tokenCallCount: 0, tokenCoverage: 'unavailable'
+    }
+  })?.totalTokens, null)
 })

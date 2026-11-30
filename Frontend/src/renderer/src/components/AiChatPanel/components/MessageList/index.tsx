@@ -77,7 +77,10 @@ import {
 } from '../../utils'
 import { workflowEndedPlanControl, workflowMessageInteractionAvailability } from '../../planExecutionMode'
 import { isMessageListNearBottom, shouldShowScrollToBottom } from './scrollState'
-import PlanningWorkflowActivity from './PlanningWorkflowActivity'
+import PlanningWorkflowActivity, {
+  ModelUsageFooter,
+  useModelUsageDisplayEnabled
+} from './PlanningWorkflowActivity'
 import { isTemplateEngineFailure } from '../../../../service/recoveryFailureMessage'
 import {
   isResiduePlanningPlaceholder,
@@ -423,6 +426,7 @@ export default function MessageList({
   workspaceRoot,
   commitDisabled = false
 }: MessageListProps): ReactElement {
+  const modelUsageDisplayEnabled = useModelUsageDisplayEnabled()
   const planningWorkflow = planningState?.workflow
   const uiDesignReviewWorkflow = useUiDesignReviewWorkflow(planningWorkflow, workspaceRoot)
   const mutationDisabled = loading || actionsDisabled
@@ -973,6 +977,8 @@ export default function MessageList({
                     !hasConversationToolActivity) ||
                   (!messageLoading && visibleCodeChanges) ||
                   displayAssistantContent.trim() ||
+                  (modelUsageDisplayEnabled &&
+                    Boolean((planningCardWorkflow || message.workflow)?.modelUsageBySource)) ||
                   (message.workflow && (entityDesignCardVisible || showWorkflowCard)) ||
                   (entityDesignSession && messageLoading && !requiresClarification)
               )
@@ -1231,6 +1237,10 @@ export default function MessageList({
                               workflow={message.workflow}
                             />
                           )}
+                        <ModelUsageFooter
+                          enabled={modelUsageDisplayEnabled}
+                          sources={(planningCardWorkflow || message.workflow)?.modelUsageBySource}
+                        />
                       </>
                     ) : (
                       <>
@@ -1281,6 +1291,10 @@ export default function MessageList({
                 onUiDesignActingPageIdsChange={onUiDesignActingPageIdsChange}
                 rootPath={rootPath}
                 workspaceRoot={workspaceRoot}
+              />
+              <ModelUsageFooter
+                enabled={modelUsageDisplayEnabled}
+                sources={currentPlanningConfirmation.modelUsageBySource}
               />
             </div>
           ) : null}

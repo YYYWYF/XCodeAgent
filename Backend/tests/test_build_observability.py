@@ -21,7 +21,12 @@ from app.agents.execution_control import RunCancellationMiddleware
 from app.agents.model_operations import model_operation
 from app.observability import build_instrumentation as observe
 from app.observability.build_baseline_report import render_report
-from app.observability.model_usage_callback import BuildModelUsageCallback
+from app.observability.model_usage_callback import (
+    BuildModelUsageCallback,
+    bind_model_usage_scope,
+    model_usage_for_workflow,
+    ui_design_model_usage_scope,
+)
 from app.observability.telemetry_models import ExecutionTraceRecord
 
 
@@ -328,6 +333,74 @@ class ModelTimingCallbackTests(unittest.TestCase):
                     self.assertEqual(data["model"]["total_tokens"], 7 if provider == "anthropic" else 6)
                     self.assertEqual(data["status"], "completed" if error is None else "cancelled" if isinstance(error, CancelledError) else "failed")
                     self.assertFalse(callback.inflight)
+
+    def test_real_chat_model_display_usage_uses_workflow_metadata(self):
+        """真实 LangChain 调用没有 Build Trace 时也按 Runnable metadata 归属。"""
+        run_id = f"real-display-{uuid4()}"
+        callback = BuildModelUsageCallback("fake", "fake-model", display_enabled=True)
+        model = ToolCapableTestModel(callbacks=[callback], responses=[AIMessage(
+            content="done", usage_metadata={"input_tokens": 4, "output_tokens": 2, "total_tokens": 6},
+        )])
+        model.invoke("test", config={"metadata": {"run_id": run_id}})
+        snapshot = model_usage_for_workflow(run_id)[f"run:{run_id}"]
+        self.assertEqual(snapshot["callCount"], 1)
+        self.assertGreaterEqual(snapshot["durationMs"], 0)
+        self.assertEqual(snapshot["inputTokens"], 4)
+        self.assertEqual(snapshot["outputTokens"], 2)
+        self.assertEqual(snapshot["totalTokens"], 6)
+        self.assertEqual(snapshot["tokenCoverage"], "complete")
+
+    def test_display_usage_without_trace_preserves_unknown_tokens(self):
+        """没有 Trace 时也统计真实耗时，部分 Usage 不被当作完整总量。"""
+        run_id = f"display-{uuid4()}"
+        callback = BuildModelUsageCallback("anthropic", "test", display_enabled=True)
+        response = LLMResult(generations=[[ChatGeneration(message=AIMessage(
+            content="done", usage_metadata={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}))]])
+        with patch("app.observability.model_usage_callback.start_model", return_value=None), patch(
+            "app.observability.model_usage_callback.monotonic_ns", return_value=1_000_000,
+        ) as clock:
+            callback.on_chat_model_start({}, [], run_id="call-1", metadata={"run_id": run_id})
+            clock.return_value = 6_000_000
+            callback.on_llm_end(response, run_id="call-1")
+            callback.on_llm_end(response, run_id="call-1")
+            callback.on_chat_model_start({}, [], run_id="call-2", metadata={"run_id": run_id})
+            clock.return_value = 10_000_000
+            callback.on_llm_error(ValueError("no usage"), run_id="call-2")
+        snapshot = model_usage_for_workflow(run_id)[f"run:{run_id}"]
+        self.assertEqual(snapshot["callCount"], 2)
+        self.assertEqual(snapshot["durationMs"], 9)
+        self.assertEqual(snapshot["totalTokens"], 7)
+        self.assertEqual(snapshot["tokenCallCount"], 1)
+        self.assertEqual(snapshot["tokenCoverage"], "partial")
+        self.assertFalse(callback.inflight)
+
+    def test_display_usage_disabled_and_background_ui_scope(self):
+        """关闭开关不采集；后台 UI 调用归入规划线程而不是临时 worker。"""
+        disabled_run = f"disabled-{uuid4()}"
+        disabled = BuildModelUsageCallback("openai", "test")
+        with patch("app.observability.model_usage_callback.start_model", return_value=None):
+            disabled.on_chat_model_start({}, [], run_id="off-call", metadata={"run_id": disabled_run})
+        self.assertIsNone(model_usage_for_workflow(disabled_run))
+
+        thread_id = f"thread-{uuid4()}"
+        worker_run = f"worker-{uuid4()}"
+        callback = BuildModelUsageCallback("openai", "test", display_enabled=True)
+        response = LLMResult(generations=[[ChatGeneration(message=AIMessage(
+            content="done", usage_metadata={"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}))]])
+        with patch("app.observability.model_usage_callback.start_model", return_value=None), patch(
+            "app.observability.model_usage_callback.monotonic_ns", return_value=2_000_000,
+        ) as clock, bind_model_usage_scope(ui_design_model_usage_scope(thread_id, "/tmp/ui")):
+            callback.on_chat_model_start({}, [], run_id="ui-call", metadata={"run_id": worker_run})
+            clock.return_value = 5_000_000
+            callback.on_llm_end(response, run_id="ui-call")
+        parts = model_usage_for_workflow(
+            f"poll-{uuid4()}", thread_id=thread_id, workspace="/tmp/ui", ui_design=True,
+        )
+        snapshot = parts[ui_design_model_usage_scope(thread_id, "/tmp/ui")]
+        self.assertEqual(snapshot["durationMs"], 3)
+        self.assertEqual(snapshot["totalTokens"], 4)
+        self.assertEqual(snapshot["tokenCoverage"], "complete")
+        self.assertIsNone(model_usage_for_workflow(worker_run))
 
     def test_concurrent_ids_eviction_and_observation_failure(self):
         """并发 run 独立，淘汰用真实边界，观测错误不能丢弃 Usage。"""

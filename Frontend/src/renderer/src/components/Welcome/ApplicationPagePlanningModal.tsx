@@ -17,6 +17,10 @@ import ApplicationPlanningProgress from './ApplicationPlanningProgress'
 import ApplicationPlanningQuestionPanel from './ApplicationPlanningQuestionPanel'
 import UiDesignStreamingPreview from './UiDesignStreamingPreview'
 import {
+  ModelUsageFooter,
+  useModelUsageDisplayEnabled
+} from '../AiChatPanel/components/MessageList/PlanningWorkflowActivity'
+import {
   planningWorkflowPhase,
   planningWorkflowRequiresUserInput
 } from './planningWorkflowState'
@@ -75,6 +79,7 @@ export default function ApplicationPagePlanningModal({
   onRetry,
   onReconnect
 }: Props): JSX.Element {
+  const modelUsageDisplayEnabled = useModelUsageDisplayEnabled()
   const application = planning.application
   // UI 确认期间保留面板，避免逐页动作的中间快照短暂丢失 clarification 时回切进度页。
   const enteredUiConfirmationRef = useRef(false)
@@ -218,6 +223,10 @@ export default function ApplicationPagePlanningModal({
                   <Spin />
                 </div>
               ) : null}
+              <ModelUsageFooter
+                enabled={modelUsageDisplayEnabled}
+                sources={workflow?.modelUsageBySource}
+              />
             </section>
           )}
         </div>

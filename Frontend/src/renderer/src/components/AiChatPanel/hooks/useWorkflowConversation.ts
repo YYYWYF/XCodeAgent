@@ -1,4 +1,5 @@
 import { readWorkflowPayload } from '../../../service/agUiAgent'
+import { mergeWorkflowModelUsage } from '../../../../../shared/workflowPresentation'
 import { enqueueBuildTaskRetry, getBuildTaskRetryUrl, type BuildTaskRetryRequest } from '../../../service/buildTaskRetry'
 import { mergeBuildRetrySteps } from '../buildTaskRetryPresentation'
 import { runBuildTaskRepairAction, getBuildTaskRepairUrl, type BuildTaskRepairRequest, type RepairTaskAction } from '../../../service/buildTaskRepair'
@@ -1488,19 +1489,20 @@ export function useWorkflowConversation({
     ): AgentChatMessage[] => {
       const nextCodeChanges = workflowCodeChanges(workflow)
       const updateMessages = (currentMessages: AgentChatMessage[]): AgentChatMessage[] =>
-        currentMessages.map((currentMessage) =>
-          currentMessage.id === assistantMessageId
-            ? {
-                ...currentMessage,
-                content,
-                workflow: workflow ?? currentMessage.workflow,
-                error,
-                codeChanges: nextCodeChanges ?? currentMessage.codeChanges,
-                toolCalls: toolCalls ?? currentMessage.toolCalls,
-                processSteps: processSteps ?? currentMessage.processSteps
-              }
-            : currentMessage
-        )
+        currentMessages.map((currentMessage) => {
+          if (currentMessage.id !== assistantMessageId) return currentMessage
+          return {
+            ...currentMessage,
+            content,
+            workflow: workflow
+              ? mergeWorkflowModelUsage(currentMessage.workflow, workflow)
+              : currentMessage.workflow,
+            error,
+            codeChanges: nextCodeChanges ?? currentMessage.codeChanges,
+            toolCalls: toolCalls ?? currentMessage.toolCalls,
+            processSteps: processSteps ?? currentMessage.processSteps
+          }
+        })
       latestMessages = updateMessages(latestMessages)
       setSessionMessages(identity.key, (currentMessages) => {
         // 运行期间上滚可能前插历史；最终保存必须包含当前缓存，不能使用开跑时的旧数组。

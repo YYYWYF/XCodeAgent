@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 import tempfile
+from unittest.mock import patch
 
 from app.protocols.workflow.projection import (
     _public_workflow_state,
@@ -14,6 +15,37 @@ from app.protocols.workflow.projection import (
 
 
 class WorkflowProjectionTests(unittest.TestCase):
+    def test_model_usage_is_projected_without_entering_business_state(self) -> None:
+        """模型用量只进入可视化载荷，不写入正式 Workflow State。"""
+        parts = {"run:run-usage": {
+            "callCount": 2, "durationMs": 1250, "inputTokens": 10,
+            "outputTokens": 4, "totalTokens": 14, "tokenCallCount": 2,
+            "tokenCoverage": "complete",
+        }}
+        with patch(
+            "app.protocols.workflow.projection.model_usage_for_workflow", return_value=parts,
+        ) as usage:
+            payload = _workflow_visual_payload(
+                run_id="run-usage", thread_id="thread-usage",
+                summary={"phase": "ui_confirmation", "status": "running"}, events=[],
+                result={"phase": "ui_confirmation"}, workspace="/tmp/workspace",
+            )
+        self.assertEqual(payload["modelUsageBySource"], parts)
+        self.assertNotIn("modelUsageBySource", payload["state"])
+        self.assertNotIn("modelUsageBySource", payload.get("result", {}))
+        usage.assert_called_once_with(
+            "run-usage", thread_id="thread-usage", workspace="/tmp/workspace", ui_design=True,
+        )
+
+    def test_visual_payload_omits_usage_when_no_model_call_finished(self) -> None:
+        """未结束模型调用或开关关闭时不产生空统计字段。"""
+        with patch("app.protocols.workflow.projection.model_usage_for_workflow", return_value=None):
+            payload = _workflow_visual_payload(
+                run_id="run-no-usage", thread_id="thread-no-usage",
+                summary={"phase": "requirements", "status": "running"}, events=[], result={},
+            )
+        self.assertNotIn("modelUsageBySource", payload)
+
     def test_confirmed_ui_keeps_product_page_labels_after_stage_entry(self) -> None:
         """确认门切到阶段入口后仍投影中文页名，不修改内部 Manifest。"""
         designs = {"confirmation_status": "confirmed", "pages": [{"pageId": "notice", "status": "confirmed"}]}

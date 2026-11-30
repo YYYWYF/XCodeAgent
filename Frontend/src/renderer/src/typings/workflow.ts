@@ -1,4 +1,5 @@
 import type { WorkspaceCodeChangeSet } from './codeChanges'
+import type { ModelUsageSources } from '../../../shared/workflowPresentation'
 import type { PreviewAuthorizationAdvisory } from './previewAuthorization'
 import type { ToolApproval } from '../service/workspaceTools'
 import type {
@@ -1429,6 +1430,8 @@ export type WorkflowRunPayload = {
   summary: WorkflowSummary
   events: WorkflowEvent[]
   technicalPlanningOutput?: import('./technicalPlanningOutput').TechnicalPlanningOutput
+  /** 按 Run 或后台任务稳定键保存的真实模型用量快照。 */
+  modelUsageBySource?: ModelUsageSources
   confirmationArtifact?: WorkflowConfirmationArtifact
   codeChanges?: WorkspaceCodeChangeSet
   state?: Record<string, unknown>

@@ -214,6 +214,7 @@ async def health() -> dict[str, object]:
         } if settings.model_transport == "transmit" else None),
         "builtin_skills": available_builtin_skills(),
         "observability": {
+            "modelUsageDisplayEnabled": settings.model_usage_display_enabled,
             "langsmith": {
                 "enabled": settings.langsmith_tracing_enabled,
                 "project": settings.langsmith_project,

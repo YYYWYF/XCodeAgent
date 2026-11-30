@@ -946,6 +946,7 @@ async def _enqueue_ui_design_generation(
                 page_key=page_key,
                 action=sub_type,
                 template_id=str(item.get("templateId") or "").strip(),
+                thread_id=str(state.get("active_thread_id") or ""),
             )
         )
 

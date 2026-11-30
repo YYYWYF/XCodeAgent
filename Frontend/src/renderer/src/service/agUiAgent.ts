@@ -1,4 +1,4 @@
-import { displayWorkflowSummary } from "../../../shared/workflowPresentation"
+import { displayWorkflowSummary, readModelUsageSources } from "../../../shared/workflowPresentation"
 import { readAuthorizationBootstrap } from './authorizationBootstrap'
 export type { WorkflowAuthorizationBootstrap } from './authorizationBootstrap'
 export { readAuthorizationBootstrap } from './authorizationBootstrap'
@@ -1518,12 +1518,14 @@ export function readWorkflowPayload(value: unknown): WorkflowRunPayload | undefi
       : undefined
   const codeChanges =
     readCodeChangesPayload(payload.codeChanges) ?? readCodeChangesPayload(state?.codeChanges)
+  const modelUsageBySource = readModelUsageSources(payload.modelUsageBySource)
 
   return {
     runId: payload.runId,
     threadId: payload.threadId,
     summary: displayWorkflowSummary(state, payload.summary || { status: 'unknown' }),
     events: compactWorkflowEvents(payload.events).map(readWorkflowEvent),
+    ...(modelUsageBySource ? { modelUsageBySource } : {}),
     confirmationArtifact: readConfirmationArtifact(payload.confirmationArtifact),
     codeChanges,
     state:

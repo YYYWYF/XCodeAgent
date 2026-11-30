@@ -13,6 +13,7 @@ import { persistentWorkflowView } from '../src/shared/workflowPresentation'
 import { readWorkflowPayload } from '../src/renderer/src/service/agUiAgent'
 
 import { appendPlanningEndMessage } from '../src/renderer/src/components/AiChatPanel/components/MessageList/planningEndMessage'
+import { ModelUsageFooter } from '../src/renderer/src/components/AiChatPanel/components/MessageList/PlanningWorkflowActivity'
 
 test('停止回执追加在历史卡后，保留正文、提交结果并在冷绑定时去重', () => {
   const workflow: WorkflowRunPayload = {
@@ -306,4 +307,34 @@ test('当前模板失败不显示技术规划中断卡', () => {
   assert.doesNotMatch(renderPlanningMessage(workflow, { ...recovery,
     failureDiagnostic: { ...recovery.failureDiagnostic!, sourceRunId: 'other-run' }
   }), /技术规划已中断/)
+})
+
+/** 检查底部小号统计的真实文案、格式化、部分 Token 覆盖和关闭行为。 */
+test('模型用量底部行按开关展示耗时和 Token', () => {
+  const sources = {
+    'run:a': {
+      callCount: 1, durationMs: 1500, inputTokens: 12, outputTokens: 8,
+      totalTokens: 20, tokenCallCount: 1, tokenCoverage: 'complete' as const
+    },
+    'run:b': {
+      callCount: 2, durationMs: 2000, inputTokens: 20, outputTokens: 10,
+      totalTokens: 30, tokenCallCount: 2, tokenCoverage: 'complete' as const
+    }
+  }
+  const markup = renderToStaticMarkup(createElement(ModelUsageFooter, { enabled: true, sources }))
+  assert.match(markup, /模型调用 3 次/)
+  assert.match(markup, /累计耗时 3.5s/)
+  assert.match(markup, /Token 50/)
+  assert.match(markup, /输入 32/)
+  assert.match(markup, /输出 18/)
+  assert.equal(renderToStaticMarkup(createElement(ModelUsageFooter, { enabled: false, sources })), '')
+  const partial = renderToStaticMarkup(createElement(ModelUsageFooter, {
+    enabled: true,
+    sources: { 'run:partial': {
+      callCount: 2, durationMs: 2000, inputTokens: 12, outputTokens: null,
+      totalTokens: 20, tokenCallCount: 1, tokenCoverage: 'partial' as const
+    } }
+  }))
+  assert.match(partial, /1\/2 次有 Token 数据/)
+  assert.doesNotMatch(partial, /输出 0/)
 })

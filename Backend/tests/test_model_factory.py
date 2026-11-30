@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import asdict, replace
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -149,14 +150,36 @@ class ModelFactoryOverrideTests(unittest.TestCase):
         self.sync_factory.assert_not_called()
         self.async_factory.assert_not_called()
 
-    def test_telemetry_callback_registration_is_independent_of_output_log(self):
-        """原有开关分别启用 Usage 和输出日志，不改变模型流式配置。"""
+    def test_model_usage_display_env_switch(self) -> None:
+        """展示开关默认关闭，并识别常用布尔值而不影响其他模型配置。"""
+        base = {
+            "MODEL_BASE_URL": "https://example.com/v1",
+            "MODEL_API_KEY": "test-key",
+            "MODEL_NAME": "test-model",
+        }
+        for raw, expected in ((None, False), ("false", False), ("true", True), ("1", True)):
+            with self.subTest(raw=raw), patch.dict(os.environ, base, clear=True):
+                if raw is not None:
+                    os.environ["DEVAGENTSTUDIO_MODEL_USAGE_DISPLAY_ENABLED"] = raw
+                self.assertIs(Settings.from_env().model_usage_display_enabled, expected)
+
+    def test_usage_callbacks_follow_telemetry_and_display_switches(self):
+        """Telemetry 与界面展示分别启用 Usage，不改变模型流式配置。"""
         from app.observability.model_usage_callback import BuildModelUsageCallback
-        for enabled in (True, False):
-            for output_log in (True, False):
-                with patch("app.observability.telemetry.enabled", return_value=enabled):
-                    create_chat_model(replace(self.settings, model_output_log_enabled=output_log))
-                callbacks = self.model_factory.call_args.kwargs["callbacks"] or []
-                self.assertEqual(sum(isinstance(item, BuildModelUsageCallback) for item in callbacks), int(enabled))
-                self.assertEqual(self.handler_factory.return_value in callbacks, output_log)
-                self.assertTrue(self.model_factory.call_args.kwargs["streaming"])
+        for telemetry_enabled in (True, False):
+            for display_enabled in (True, False):
+                for output_log in (True, False):
+                    with self.subTest(telemetry=telemetry_enabled, display=display_enabled, output_log=output_log):
+                        with patch("app.observability.telemetry.enabled", return_value=telemetry_enabled):
+                            create_chat_model(replace(
+                                self.settings,
+                                model_output_log_enabled=output_log,
+                                model_usage_display_enabled=display_enabled,
+                            ))
+                        callbacks = self.model_factory.call_args.kwargs["callbacks"] or []
+                        usage_callbacks = [item for item in callbacks if isinstance(item, BuildModelUsageCallback)]
+                        self.assertEqual(len(usage_callbacks), int(telemetry_enabled or display_enabled))
+                        if usage_callbacks:
+                            self.assertEqual(usage_callbacks[0].display_enabled, display_enabled)
+                        self.assertEqual(self.handler_factory.return_value in callbacks, output_log)
+                        self.assertTrue(self.model_factory.call_args.kwargs["streaming"])
