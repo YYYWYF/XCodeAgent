@@ -51,7 +51,7 @@ from app.services.application_lifecycle import (
 )
 from app.services.development_change_snapshot import read_change_snapshot
 from app.services.product_plan import create_product_plan
-from app.services.project_plan import create_technical_plan
+from app.services.project_plan import _api_contracts, create_technical_plan
 from app.services.page_implementation_contract import _artifact_hash
 from app.services.requirement_spec import create_requirement_spec
 from app.services.execution_recovery_lineage import (
@@ -155,12 +155,19 @@ class TechnicalPlanningRecoveryJourneyHarness:
         }
         write_ui_designs_json(state, ui_designs)
 
+        entities = deepcopy(requirement_spec.get("entities", []))
+        # 恢复用例明确提供模型接口夹具，不再依赖技术规划物化时自动补接口。
+        contracts = _api_contracts(
+            [{"id": "unbound", "type": "database", "entities": entities}],
+            {**requirement_spec, "confirmed_product_plan": product_plan, "entities": entities},
+            explicit_identity=True,
+        )
         base_candidate = create_technical_plan(
             {
                 **requirement_spec,
                 "confirmed_product_plan": product_plan,
             },
-            agent_plan={"entities": deepcopy(requirement_spec.get("entities", []))},
+            agent_plan={"entities": entities, "api_contracts": contracts},
         )
         self.candidate = _attach_technical_plan_contracts(
             {

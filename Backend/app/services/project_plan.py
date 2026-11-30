@@ -1617,20 +1617,10 @@ def create_technical_plan(
         entities = bind_plan_entity_tables(
             {"entities": entities}, spec["application_config"],
         )["entities"]
-    contract_sources = [
-        {
-            "id": "unbound",
-            "type": "database",
-            "entities": entities,
-        }
-    ]
+    # 接口需求由模型根据已确认需求决定；实体本身不代表需要接口，
+    # 空目录保留为空，已有契约也不混入推导的 CRUD、Schema 或鉴权字段。
     api_contracts = _technical_api_contracts(
-        _merge_agent_items(
-            _api_contracts(contract_sources, {**spec, "entities": entities}, explicit_identity=True),
-            agent_plan,
-            "api_contracts",
-            authoritative=True,
-        )
+        _dict_items(_agent_section(agent_plan, "api_contracts"))
     )
     policy = _architecture_for_datasource_type(effective_datasource_type)
     architecture = {

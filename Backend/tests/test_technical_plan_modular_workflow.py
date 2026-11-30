@@ -12,6 +12,8 @@ from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
 from app.services.technical_planning_retry import prepare_technical_planning_retry
 from app.services.technical_plan_merger import strip_change_status
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
+from app.services.api_design import api_design_readiness
+from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.workspace.plan_documents import technical_plan_json_path, technical_plan_draft_json_path
 from tests.test_technical_plan_modular_generation import fragment_outputs, catalog_bindings
 from tests.technical_plan_catalog_fixture import catalog_responses
@@ -101,6 +103,33 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
         self.assertTrue(any('"RUN_FINISHED"' in frame for frame in frames))
         self.assertFalse(any('"RUN_ERROR"' in frame for frame in frames))
         self.assertFalse(any("technical_plan_generation_input_sha256" in frame for frame in frames))
+
+    async def test_entities_with_empty_api_catalog_keep_confirmation_and_page_readiness(self):
+        """有实体的纯前端候选经过真实 Graph 落盘确认门，页面开发无需接口映射。"""
+
+        catalog = {"entities": self.catalog["entities"], "contracts": [], "action_bindings": []}
+        pages = [{"pageId": page["pageId"], "references": {
+            "endpoint_dependencies": [], "action_implementations": [],
+        }} for page in self.h.candidate["pages"]]
+        snapshot, frames, _ = await self._run(fragment_outputs(catalog, [], pages))
+        self.assertEqual(snapshot.next, ("technical_planning_review",), "\n".join(frames))
+        self.assertTrue(any(task.interrupts for task in snapshot.tasks))
+        plan = strip_change_status(snapshot.values["technical_plan"])
+        self.assertTrue(plan["entities"])
+        self.assertEqual(plan["api_contracts"], [])
+        saved = json.loads(technical_plan_draft_json_path(snapshot.values).read_text(encoding="utf-8"))
+        self.assertEqual(saved["api_contracts"], [])
+        self.assertFalse(technical_plan_json_path(snapshot.values).exists())
+        runtime = materialize_technical_plan_runtime(
+            plan, self.h.requirement_spec, self.h.product_plan, self.h.ui_designs,
+        )
+        for page in pages:
+            readiness = api_design_readiness(
+                self.h.workspace, runtime, target_type="page", target_id=page["pageId"],
+            )
+            self.assertTrue(readiness["ready"])
+            self.assertEqual(readiness["endpoint_ids"], [])
+        self.assertFalse(any('"RUN_ERROR"' in frame for frame in frames))
 
     async def test_page_report_retries_locally_and_waits_for_confirmation(self):
         """模型审查报告只作为页面错误输出重试，目录不变也能完成并保留原确认门。"""

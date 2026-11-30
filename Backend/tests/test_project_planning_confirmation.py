@@ -11,6 +11,7 @@ from app.graph.nodes.planning import project_planning as run_project_planning
 from app.services.entity_definitions import plan_data_sources
 from app.services.product_plan import create_product_plan
 from app.services.project_plan import (
+    _api_contracts,
     apply_project_plan_datasource_policy,
     apply_project_plan_feedback,
     create_project_plan,
@@ -22,9 +23,13 @@ from tests.entity_design_test_utils import confirm_entity_designs
 
 
 def technical_model_entities(requirement_spec: dict) -> dict:
-    """构造测试中的技术规划模型实体输出。"""
+    """显式构造模型实体和接口夹具，使确认用例不依赖物化兜底。"""
 
-    return {"entities": deepcopy(requirement_spec.get("entities", []))}
+    entities = deepcopy(requirement_spec.get("entities", []))
+    return {"entities": entities, "api_contracts": _api_contracts(
+        [{"id": "unbound", "type": "database", "entities": entities}],
+        {**requirement_spec, "entities": entities}, explicit_identity=True,
+    )}
 
 
 def project_planning(state: dict) -> dict:

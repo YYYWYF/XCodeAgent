@@ -10,7 +10,7 @@ from app.agents.main.technical_plan_generation_validation import validate_page
 from app.services.page_implementation_contract import (
     build_page_implementation_contracts, validate_page_implementation_contracts,
 )
-from app.services.project_plan import create_technical_plan
+from app.services.project_plan import create_technical_plan, validate_technical_plan_api_contracts
 from tests.test_technical_plan_modular_generation import modular_fixture
 
 
@@ -61,6 +61,55 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
             "id", "name", "entity_ids", "base_path", "page_ids",
         )}]}
         self.assertEqual(validate_registry(registry, self.product, entities=self.catalog["entities"]), registry)
+
+    def test_entities_do_not_create_api_when_model_returns_empty_catalog(self):
+        """存在实体和否定增删改要求时，物化后仍保留空接口及可执行的本地动作。"""
+
+        self.product["pages"] = [self.product["pages"][0]]
+        self.product["pages"][0]["actions"][0]["behavior"]["expectedResult"] = (
+            "前端展示和筛选固定数据，不提供新增、编辑、删除或登录。"
+        )
+        page = {"pageId": self.product["pages"][0]["pageId"], "references": {
+            "endpoint_dependencies": [], "action_implementations": [],
+        }}
+        plan = create_technical_plan(self.requirement, agent_plan={
+            "entities": self.catalog["entities"], "api_contracts": [], "pages": [page],
+        })
+        self.assertTrue(plan["entities"])
+        self.assertEqual(plan["api_contracts"], [])
+        self.assertEqual(validate_technical_plan_api_contracts(plan), [])
+        self.assertEqual(validate_page_implementation_contracts(plan, self.product), [])
+        binding = build_page_implementation_contracts(plan, self.product, {})[0]["actionBindings"][0]
+        self.assertEqual(binding["bindingType"], "local")
+
+    def test_model_contract_does_not_inherit_default_crud_or_authentication(self):
+        """模型只提供读取接口且省略鉴权时，不继承实体推导的鉴权和其他接口。"""
+
+        contract = deepcopy(self.contracts[0])
+        contract.pop("authentication")
+        for endpoint in contract["endpoints"]:
+            endpoint.pop("authentication")
+        plan = create_technical_plan(self.requirement, agent_plan={
+            "entities": self.catalog["entities"][:1], "api_contracts": [contract],
+        })
+        result = plan["api_contracts"][0]
+        self.assertEqual(result["id"], contract["id"])
+        self.assertEqual(result["authentication"], {"required": False})
+        self.assertEqual(result["schemas"], contract["schemas"])
+        self.assertEqual([item["id"] for item in result["endpoints"]], [contract["endpoints"][0]["id"]])
+
+    def test_model_required_authentication_and_shared_contracts_are_preserved(self):
+        """真实需要接口和鉴权时，保留模型声明的多个契约及页面引用。"""
+
+        contracts = deepcopy(self.contracts)
+        contracts[0]["authentication"] = {"required": True}
+        contracts[0]["endpoints"][0]["authentication"] = {"required": True}
+        plan = create_technical_plan(self.requirement, agent_plan={
+            "entities": self.catalog["entities"], "api_contracts": contracts, "pages": self.pages,
+        })
+        self.assertEqual(plan["api_contracts"], contracts)
+        self.assertEqual(validate_technical_plan_api_contracts(plan), [])
+        self.assertEqual(validate_page_implementation_contracts(plan, self.product), [])
 
     def test_sequence_keeps_api_step_and_compiles_unbound_business_step_locally(self):
         """组合动作可同时包含接口步骤、本地业务步骤和原有界面步骤。"""

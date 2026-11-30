@@ -18,14 +18,18 @@ from app.graph.nodes.product_planning import product_planning
 from app.graph.nodes.ui_confirmation import ui_confirmation
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.services.product_plan import create_product_plan, validate_product_plan
-from app.services.project_plan import create_technical_plan
+from app.services.project_plan import _api_contracts, create_technical_plan
 from app.services.requirement_spec import create_requirement_spec
 
 
 def technical_model_entities(requirement_spec: dict) -> dict:
-    """构造测试中的技术规划模型实体输出。"""
+    """显式构造模型实体和接口夹具，使接口修复用例不依赖物化兜底。"""
 
-    return {"entities": deepcopy(requirement_spec.get("entities", []))}
+    entities = deepcopy(requirement_spec.get("entities", []))
+    return {"entities": entities, "api_contracts": _api_contracts(
+        [{"id": "unbound", "type": "database", "entities": entities}],
+        {**requirement_spec, "entities": entities}, explicit_identity=True,
+    )}
 
 
 class ProductPlanningRetryTests(unittest.TestCase):
