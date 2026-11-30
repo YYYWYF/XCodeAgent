@@ -1,8 +1,6 @@
 @import './NextDevelopmentPicker.less';
 
 .@{class-prefix}-next-development-guide {
-  --next-development-action: #4e65d9;
-  --next-development-action-hover: #445bc7;
   display: flex;
   min-width: 0;
   width: 100%;
@@ -14,11 +12,6 @@
   background: linear-gradient(135deg, var(--wb-accent-soft), transparent 70%), var(--wb-canvas);
   border: 1px solid var(--wb-accent-border);
   border-radius: 18px;
-
-  .@{class-prefix}-workbench-shell[data-theme='dark'] & {
-    --next-development-action: #526ad6;
-    --next-development-action-hover: #4a61ca;
-  }
 
   .ant-typography {
     color: var(--wb-text);
@@ -49,18 +42,18 @@
     }
   }
   .ant-btn-primary {
-    background: var(--next-development-action);
-    border-color: var(--next-development-action);
+    background: var(--wb-accent);
+    border-color: var(--wb-accent);
     color: #fff;
     &:hover,
     &:focus-visible,
     &:active {
-      background: var(--next-development-action-hover);
-      border-color: var(--next-development-action-hover);
+      background: var(--wb-accent-hover);
+      border-color: var(--wb-accent-hover);
       color: #fff;
     }
     &:focus-visible {
-      outline: 2px solid var(--next-development-action);
+      outline: 2px solid var(--wb-accent);
       outline-offset: 2px;
     }
   }
@@ -71,8 +64,8 @@
   }
   .ant-btn-primary[disabled] {
     color: var(--wb-text-secondary);
-    background: color-mix(in srgb, var(--next-development-action) 12%, var(--wb-canvas));
-    border-color: color-mix(in srgb, var(--next-development-action) 18%, var(--wb-canvas));
+    background: color-mix(in srgb, var(--wb-accent) 12%, var(--wb-canvas));
+    border-color: color-mix(in srgb, var(--wb-accent) 18%, var(--wb-canvas));
   }
   .ant-btn-text[disabled] {
     background: transparent;
