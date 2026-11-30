@@ -59,7 +59,6 @@ class EntityDdlRecord(PreviousEntityDdl):
 
     entity_id: str = Field(min_length=1, max_length=256)
     previous: PreviousEntityDdl | None = None
-    imported_column_names: tuple[str, ...] | None = Field(default=None, max_length=4096)
 
 
 class SafeSaasModel(BaseModel):

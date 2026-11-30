@@ -93,6 +93,42 @@ class EntityTableTests(unittest.TestCase):
         self.assertNotIn("IF NOT EXISTS", sql)
         self.assertNotIn("test-service-key", json.dumps(result))
 
+    def test_import_with_missing_fields_still_confirms_without_storing_column_metadata(self) -> None:
+        """导入只查询 CREATE，缺列可确认保存，正式执行仍校验当前设计。"""
+        table_name = "12ab34cd56ef_order"
+        sql = self.sql.replace(
+            "`amount` DECIMAL(16,2) NOT NULL COMMENT '金额'",
+            "`legacy_note` VARCHAR(40) NULL COMMENT '旧备注'",
+        )
+        record_path = self.plan_path.parent / "entity-ddl" / "Order_ddl.json"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """返回真实表 CREATE 并记录远端调用，检查没有额外的元数据读取。"""
+            self.calls.append(request)
+            return saas_success(200, {"datasourceKey": "12ab34cd56ef", "tableName": table_name, "sql": sql})
+
+        draft = run_entity_table_action(self.request("import_ddl_from_database"), client=self.client(handler))["ddlPreview"]
+        self.assertEqual([(call.method, call.url.path) for call in self.calls], [
+            ("GET", f"/managed-database/datasources/12ab34cd56ef/tables/{table_name}/ddl"),
+        ])
+        self.assertEqual(draft["confirmationStatus"], "draft")
+        self.assertEqual(draft["fieldDifferences"], [{"kind": "missing", "name": "amount"},
+                                                     {"kind": "extra", "name": "legacy_note"}])
+        self.assertEqual(json.loads(record_path.read_bytes())["sql"], self.sql)
+
+        confirm = self.request("confirm_ddl", draftId=draft["draftId"], confirmed=True)
+        confirmed = run_entity_table_action(confirm)["ddlPreview"]
+        self.assertEqual(confirmed, {
+            **{key: value for key, value in draft.items() if key != "previous"},
+            "confirmationStatus": "confirmed",
+        })
+        self.assertEqual(run_entity_table_action(self.request("read_ddl"))["ddlPreview"], confirmed)
+        self.assertEqual(json.loads(record_path.read_bytes()), {
+            "entity_id": "Order", "table_name": table_name, "draft_id": draft["draftId"], "sql": sql,
+        })
+        with self.assertRaisesRegex(ValueError, "确认并保存当前版本"):
+            prepare_entity_table(self.request())
+
     def test_execute_requires_current_confirmation_and_only_submits_once(self) -> None:
         """当前确认通过后只发一次 CREATE，受理不伪装为建表成功。"""
 

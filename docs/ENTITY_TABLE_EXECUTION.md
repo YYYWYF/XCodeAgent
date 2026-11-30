@@ -17,8 +17,8 @@
 Studio 使用独立 `/entity-tables/run` AG-UI 流，forwardedProps.entityTables 包含 action、workspaceRoot、entityId；模拟数据表创建和重建额外传 previewHash 和 confirmed，重建还必须明确传 allowDataLoss=true。各动作通过现有标准流发送消息、结果、状态快照、成功或失败和结束事件。密钥仅由后端使用。
 
 - read_ddl：优先显示待确认草稿，否则直接展示已保存的 DDL 原文并返回 `confirmed`。首次无记录返回 `empty`。查看已保存记录不校验 SQL 是否符合当前设计，执行和交付时按各自入口校验。
-- `import_ddl_from_database` 仅用于模拟数据库应用。点击「从模拟数据库导入」时复用当前表的 CREATE 读取结果，直接作为目标建表语句的待确认草稿。复用模拟数据表的元数据查询获取实际列名，随草稿保留，点击「确认并保存」时将列名写入正式 DDL 的 `imported_column_names`。列名仅供差异展示，元数据读取失败时仍可导入和确认。
-- DDL 动作通过 `ddlPreview.fieldDifferences` 返回当前展示的目标建表语句相对实体设计缺少或多余的字段。导入的草稿和已保存版本使用导入时的列名，其他记录使用既有 CREATE 解析。每项含 `kind`（`missing` 或 `extra`）和字段 `name`。无法获得列名时返回空清单，原 SQL 仍可查看。
+- `import_ddl_from_database` 仅用于模拟数据库应用。点击「从模拟数据表导入」时读取实际表的 CREATE，作为目标建表语句的待确认草稿。导入标记是进程内布尔值。点击「确认并保存」后，正式记录保存实体 ID、表名、草稿 ID 和 SQL，允许保留实际表与实体设计之间的差异。
+- DDL 动作从当前展示的 CREATE 表体提取列名，并通过 `ddlPreview.fieldDifferences` 返回相对实体设计缺少或多余的字段。每项含 `kind`（`missing` 或 `extra`）和字段 `name`。无法获得列名时返回空清单，原 SQL 仍可查看。
 - `generate_ddl` 根据已确认的技术规划和需求重新生成 CREATE 草稿。「基于现有语句生成」提供同步实体字段和按意见调整两种操作。`generate_ddl_from_current` 使用已保存的 CREATE，传入 `draftId` 时使用对应的待确认稿。无 `feedback` 时仅在当前语句缺少实体字段时允许同步，有 `feedback` 时可按意见调整。模型默认保留多余字段。生成校验允许额外字段，要求新 CREATE 包含全部已确认字段，成功后签发草稿 ID。
 - `revise_ddl` 携带当前 `draftId` 和 `feedback`，以审阅中的 CREATE 为修改对象。生成失败时保留现有草稿，成功后签发新的 `draftId`。
 - `confirm_ddl` 携带当前 `draftId` 和 `confirmed=true`。核对用户确认的草稿 ID 和目标表后，生成的草稿还需校验 SQL。正式记录以原子方式保存到 `.devagentstudio/plans/entity-ddl/<实体ID>_ddl.json`。草稿中的上一版 CREATE 仅用于审阅。发起迭代时保留记录，实际使用时按当前设计检查 SQL。确认只保存工作区产物。

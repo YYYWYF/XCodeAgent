@@ -46,7 +46,7 @@ def build_entity_tables_stream(*, payload: dict[str, Any], accept: str | None = 
             "read_ddl": "已读取实体当前 DDL 和可用的已保存版本。",
             "generate_ddl": "已生成当前实体的 DDL 草稿，请审阅并确认保存。",
             "generate_ddl_from_current": "已基于当前建表语句生成草稿，请审阅并确认保存。",
-            "import_ddl_from_database": "已从模拟数据库导入建表语句，请审阅并确认保存。",
+            "import_ddl_from_database": "已从模拟数据表导入建表语句，请审阅并确认保存。",
             "revise_ddl": "已按修改意见重新生成 DDL 草稿，请审阅并确认保存。",
             "confirm_ddl": "已确认并保存本版目标建表语句。",
             "prepare": ("已读取目标表名，当前版本 DDL 待确认。" if result.get("preview", {}).get("ddlIssue")

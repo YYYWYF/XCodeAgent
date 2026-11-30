@@ -120,7 +120,7 @@ async function requestEntityTableAction(
       read_ddl: '读取当前 DDL 和上一版 DDL。',
       generate_ddl: '根据已确认的实体和需求重新生成目标建表语句。',
       generate_ddl_from_current: '基于当前建表语句生成目标建表语句。',
-      import_ddl_from_database: '从模拟数据库导入当前建表语句作为目标草稿。',
+      import_ddl_from_database: '从模拟数据表导入当前建表语句作为目标草稿。',
       revise_ddl: '按修改意见重新生成实体建表 DDL。',
       confirm_ddl: '确认保存本版实体建表 DDL。',
       prepare: '读取已确认的实体建表 DDL。',

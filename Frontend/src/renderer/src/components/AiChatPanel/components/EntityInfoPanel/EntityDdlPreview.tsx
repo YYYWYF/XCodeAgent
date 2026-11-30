@@ -186,7 +186,7 @@ export default function EntityDdlPreview({ workspaceRoot, entityId, useBuiltinDa
     <Button loading={pending === 'import_ddl_from_database'}
       disabled={Boolean(pending && pending !== 'import_ddl_from_database')}
       onClick={() => void reviewDdl('import_ddl_from_database')}>
-      从模拟数据库导入
+      从模拟数据表导入
     </Button>
   ) : null
   return (

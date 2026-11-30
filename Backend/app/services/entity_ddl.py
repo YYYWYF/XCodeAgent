@@ -2,6 +2,7 @@
 
 import json
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -21,7 +22,15 @@ _STATE_LOCK = Lock()
 _ENTITY_LOCKS = WeakValueDictionary()
 
 
-_DRAFTS: OrderedDict[tuple[Path, str], EntityDdlRecord] = OrderedDict()
+@dataclass(frozen=True)
+class _EntityDdlDraft:
+    """保留待确认的语句和导入标记，确认后只持久化语句记录。"""
+
+    record: EntityDdlRecord
+    imported: bool
+
+
+_DRAFTS: OrderedDict[tuple[Path, str], _EntityDdlDraft] = OrderedDict()
 _MAX_DRAFTS = 64
 
 
@@ -102,8 +111,8 @@ def _confirmed_requirements(workspace: Path, entity_id: str, entity_name: str) -
     return context
 
 
-def _read_draft(key: tuple[Path, str]) -> EntityDdlRecord | None:
-    """读取该实体最近一次生成的待确认草稿。"""
+def _read_draft(key: tuple[Path, str]) -> _EntityDdlDraft | None:
+    """读取该实体最近一次待确认草稿及其导入标记。"""
     with _STATE_LOCK:
         draft = _DRAFTS.get(key)
         if draft is not None:
@@ -111,30 +120,27 @@ def _read_draft(key: tuple[Path, str]) -> EntityDdlRecord | None:
         return draft
 
 
-def _stage_draft(key: tuple[Path, str], draft: EntityDdlRecord) -> None:
-    """保存待确认内容并限制进程内保留数量。"""
+def _stage_draft(key: tuple[Path, str], record: EntityDdlRecord, *, imported: bool = False) -> None:
+    """保存待确认记录及导入标记，并限制进程内草稿数量。"""
     with _STATE_LOCK:
-        _DRAFTS[key] = draft
+        _DRAFTS[key] = _EntityDdlDraft(record, imported=imported)
         _DRAFTS.move_to_end(key)
         if len(_DRAFTS) > _MAX_DRAFTS:
             _DRAFTS.popitem(last=False)
 
 
 def _field_differences(saved: EntityDdlRecord | None, entity: dict[str, Any]) -> list[dict[str, str]]:
-    """使用现有比对规则处理导入时的列名或从建表 SQL 读取的列名。"""
+    """从当前建表 SQL 提取列名并与已确认实体字段比对。"""
     if saved is None:
         return []
-    saved_columns = saved.imported_column_names
-    if not saved_columns:
-        try:
-            saved_columns = tuple(parse_entity_ddl(saved.sql, saved.table_name).columns)
-        except ValueError:
-            # 无法提取字段时继续显示原 SQL，避免把所有字段误判为缺少。
-            return []
-    saved_names = set(saved_columns)
+    try:
+        saved_columns = parse_entity_ddl(saved.sql, saved.table_name).columns
+    except ValueError:
+        # 无法提取字段时继续显示原 SQL，避免把所有字段误判为缺少。
+        return []
     target_names = {field["name"] for field in entity["fields"]}
     return [
-        *({"kind": "missing", "name": field["name"]} for field in entity["fields"] if field["name"] not in saved_names),
+        *({"kind": "missing", "name": field["name"]} for field in entity["fields"] if field["name"] not in saved_columns),
         *({"kind": "extra", "name": name} for name in saved_columns if name not in target_names),
     ]
 
@@ -177,7 +183,7 @@ def _validate_confirmed_record(record: EntityDdlRecord, entity: dict[str, Any]) 
 
 
 def run_entity_ddl_action(
-    request: EntityTableRequest, *, imported_ddl: tuple[str, str, tuple[str, ...]] | None = None,
+    request: EntityTableRequest, *, imported_ddl: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """对当前实体串行处理 DDL，数据库导入和模型生成均进入待确认稿。"""
     workspace = Path(request.workspace_root).expanduser().resolve()
@@ -193,7 +199,7 @@ def run_entity_ddl_action(
 
 def _apply_ddl_action(
     request: EntityTableRequest, workspace: Path, plan_path: Path, key: tuple[Path, str],
-    *, imported_ddl: tuple[str, str, tuple[str, ...]] | None = None,
+    *, imported_ddl: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """读取、生成或修订 DDL，并在明确确认对应草稿后保存。"""
     entity = _read_entity(plan_path, request.entity_id)
@@ -202,7 +208,8 @@ def _apply_ddl_action(
             and saved.table_name == entity["table_name"]):
         return _view(saved, entity, confirmed=True)
 
-    draft = _read_draft(key)
+    staged = _read_draft(key)
+    draft = staged.record if staged is not None else None
     if request.action == "read_ddl":
         if draft is not None:
             return _view(draft, entity, confirmed=False)
@@ -218,13 +225,13 @@ def _apply_ddl_action(
     ):
         if draft is None or draft.draft_id != request.draft_id:
             raise ValueError("DDL 草稿已变化或失效，请重新读取后再操作。")
-    if request.action == "confirm_ddl" and draft is not None:
-        if draft.imported_column_names is not None:
-            if draft.table_name != entity["table_name"]:
+    if request.action == "confirm_ddl" and staged is not None:
+        if staged.imported:
+            if staged.record.table_name != entity["table_name"]:
                 raise ValueError("当前实体表名已变化，请重新导入建表语句。")
         else:
-            _validate_confirmed_record(draft, entity)
-        confirmed = write_confirmed_ddl(workspace, draft)
+            _validate_confirmed_record(staged.record, entity)
+        confirmed = write_confirmed_ddl(workspace, staged.record)
         with _STATE_LOCK:
             _DRAFTS.pop(key, None)
         return _view(confirmed, entity, confirmed=True)
@@ -233,14 +240,14 @@ def _apply_ddl_action(
     if request.action == "import_ddl_from_database":
         if imported_ddl is None:
             raise ValueError("模拟数据库未返回建表语句。")
-        table_name, sql, column_names = imported_ddl
+        table_name, sql = imported_ddl
         if table_name != entity["table_name"]:
             raise ValueError("模拟数据库返回的建表语句与当前数据表不匹配。")
         imported = EntityDdlRecord(
             entity_id=request.entity_id, table_name=table_name, draft_id=uuid4().hex,
-            sql=sql, previous=previous, imported_column_names=column_names,
+            sql=sql, previous=previous,
         )
-        _stage_draft(key, imported)
+        _stage_draft(key, imported, imported=True)
         return _view(imported, entity, confirmed=False)
 
     model_baseline = None

@@ -21,7 +21,7 @@ from app.services.entity_ddl_validation import format_actual_entity_ddl
 from app.services.entity_table_binding import bind_plan_entity_tables
 from app.services.entity_definitions import entity_database_table_name
 from app.services.managed_database_client import ManagedDatabaseClient
-from app.services.managed_database_metadata import ManagedMetadataResourceBusyError, read_managed_columns, read_managed_tables
+from app.services.managed_database_metadata import read_managed_tables
 from app.services.backend_process_registry import backend_launch_lock
 from app.services.project_launcher import inspect_project_preview
 from app.workspace.endpoint_design_documents import technical_plan_path
@@ -194,15 +194,7 @@ def run_entity_table_action(request: EntityTableRequest, *, client: ManagedDatab
         remote = client or ManagedDatabaseClient(Settings.from_env())
         table_name = preview["tableName"]
         sql = _read_actual_create_sql(remote, preview)
-        column_names = ()
-        try:
-            metadata = read_managed_columns(request.workspace_root, "application-database", table_name, client=remote)
-            if metadata["managedDatasourceKey"] == preview["datasourceKey"]:
-                column_names = tuple(column["name"] for column in metadata["columns"])
-        except (ValueError, ManagedMetadataResourceBusyError):
-            # 列名只供原有差异展示，元数据读取失败时仍可导入 SQL。
-            pass
-        ddl = run_entity_ddl_action(request, imported_ddl=(table_name, sql, column_names))
+        ddl = run_entity_ddl_action(request, imported_ddl=(table_name, sql))
         return {"action": request.action, "ddlPreview": ddl}
     preview = prepare_entity_table(request, allow_pending_ddl=request.action in {"prepare", "refresh"})
     result: dict[str, Any] = {"action": request.action, "preview": preview}
