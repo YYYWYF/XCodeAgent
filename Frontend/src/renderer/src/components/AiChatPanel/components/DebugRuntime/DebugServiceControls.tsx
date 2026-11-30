@@ -11,7 +11,7 @@ import {
 import { Alert, Button, Popover, Typography } from 'antd'
 import { useId } from 'react'
 import type { ReactElement } from 'react'
-import type { PreviewServiceLayer, PreviewServiceState } from '../../../../service/previewRuntime'
+import type { PreviewServiceState } from '../../../../service/previewRuntime'
 import { cx } from '../../../../utils'
 import type { DebugServiceControl } from '../../hooks/usePreviewRuntime'
 import { previewServiceActionAvailability } from '../../../BrowserPreviewPanel/serviceStatusPolicy'
@@ -31,14 +31,12 @@ const statusMeta: Record<
 
 /** 按当前进程状态提示调试页的维护操作。 */
 function serviceHint(
-  layer: PreviewServiceLayer,
   status: PreviewServiceState['status'],
   resourceFailure: boolean
 ): string {
   if (status === 'skipped') return '当前项目无需启动后端进程'
   if (status === 'starting') return '正在执行依赖、构建与就绪检测'
-  if (status === 'running')
-    return layer === 'backend' ? '后端服务已就绪，可发送请求' : '前端服务已就绪，可调试页面'
+  if (status === 'running') return '后端服务已就绪，可发送请求'
   if (status === 'failed')
     return resourceFailure
       ? '请先处理实体表或内置数据库配置，再重新启动'
@@ -59,25 +57,18 @@ function servicePort(service?: PreviewServiceState): string {
   }
 }
 
-type ServiceProps = { control: DebugServiceControl; layer: PreviewServiceLayer; address?: string }
+type ServiceProps = { control: DebugServiceControl; address?: string }
 
-/** 联动预览跳过前端时记录的是其他服务的启动原因，页面调试只显示前端自身的消息。 */
-export function debugServiceStatusMessage(layer: PreviewServiceLayer, service?: PreviewServiceState): string | undefined {
-  if (layer === 'frontend' && service?.status === 'stopped' && !service.stoppedByUser) return undefined
-  return service?.message
-}
-
-/** 展示指定进程状态，并通过预览运行时停止当前服务。 */
-function DebugServiceCard({ control, layer, address }: ServiceProps): ReactElement {
+/** 展示受管后端状态，并通过预览运行时停止该服务。 */
+function DebugServiceCard({ control, address }: ServiceProps): ReactElement {
   const runtime = control.snapshot?.runtime
-  const service = runtime?.[layer]
+  const service = runtime?.backend
   const status = service?.status || 'stopped'
   const stopped = status === 'stopped' && service?.stoppedByUser
   const stopping =
-    control.busyStopLayer === layer || runtime?.maintenance?.action === `stop_${layer}`
-  const label = layer === 'backend' ? '后端服务' : '前端服务'
+    control.busyStopLayer === 'backend' || runtime?.maintenance?.action === 'stop_backend'
   const meta = statusMeta[status]
-  const message = debugServiceStatusMessage(layer, service)
+  const message = service?.message
   const port = servicePort(service)
   const busy = control.busy
   return (
@@ -87,7 +78,7 @@ function DebugServiceCard({ control, layer, address }: ServiceProps): ReactEleme
           <span className="preview-service-card__icon">
             <CloudServerOutlined />
           </span>
-          <strong>{label}</strong>
+          <strong>后端服务</strong>
         </div>
         <span className={`preview-service-status-pill is-${meta.tone}`}>
           <span>{meta.icon}</span>
@@ -100,7 +91,7 @@ function DebugServiceCard({ control, layer, address }: ServiceProps): ReactEleme
       <p className="preview-service-card__hint">
         {stopped
           ? '可通过维护操作重新启动'
-          : serviceHint(layer, status, service?.failedStage === 'backend_database_resource')}
+          : serviceHint(status, service?.failedStage === 'backend_database_resource')}
       </p>
       <div className="preview-service-card__endpoint">
         <span>{address ? '访问地址' : '服务端口'}</span>
@@ -119,13 +110,13 @@ function DebugServiceCard({ control, layer, address }: ServiceProps): ReactEleme
         </div>
       )}
       <Button
-        aria-label={`停止${label}`}
+        aria-label="停止后端服务"
         className="preview-service-card__stop"
         size="small"
         icon={<StopOutlined />}
         loading={stopping}
         disabled={status !== 'running' || busy || Boolean(runtime?.maintenance)}
-        onClick={() => control.onStop(layer)}
+        onClick={() => control.onStop('backend')}
       >
         {stopping ? '停止中' : '停止服务'}
       </Button>
@@ -133,12 +124,12 @@ function DebugServiceCard({ control, layer, address }: ServiceProps): ReactEleme
   )
 }
 
-/** 展示当前服务的启动、诊断与修复操作。 */
-function DebugServiceMaintenance({ control, layer }: ServiceProps): ReactElement {
+/** 展示后端服务的启动、诊断与修复操作。 */
+function DebugServiceMaintenance({ control }: ServiceProps): ReactElement {
   const headingId = useId()
   const { blockedReason, busy, snapshot } = control
   const runtime = snapshot?.runtime
-  const service = runtime?.[layer]
+  const service = runtime?.backend
   const occupied = busy || Boolean(runtime?.maintenance)
   const actionAvailability = previewServiceActionAvailability({
     busy: occupied,
@@ -148,10 +139,7 @@ function DebugServiceMaintenance({ control, layer }: ServiceProps): ReactElement
   const actionTone = busy ? 'is-busy' : 'is-ready'
   const actionLabel = busy ? '处理中' : runtime ? '可操作' : '可启动'
   const launchLabel = service?.status === 'running' ? '重启服务' : '启动服务'
-  const launching =
-    busy &&
-    Boolean(control.busyLaunchLabel) &&
-    (!control.busyLaunchLayer || control.busyLaunchLayer === layer)
+  const launching = busy && Boolean(control.busyLaunchLabel)
   return (
     <section className="preview-service-actions" aria-labelledby={headingId}>
       <div className="preview-section-heading">
@@ -171,7 +159,7 @@ function DebugServiceMaintenance({ control, layer }: ServiceProps): ReactElement
           icon={<ReloadOutlined />}
           loading={launching}
           disabled={!actionAvailability.canRestart}
-          onClick={() => control.onRestartService(layer)}
+          onClick={control.onRestartBackend}
         >
           {launching ? `${control.busyLaunchLabel}中` : launchLabel}
         </Button>
@@ -180,7 +168,7 @@ function DebugServiceMaintenance({ control, layer }: ServiceProps): ReactElement
           type="primary"
           icon={<ToolOutlined />}
           disabled={!actionAvailability.canDiagnose}
-          onClick={() => control.onDiagnoseService(layer)}
+          onClick={control.onDiagnoseBackend}
         >
           诊断并修复
         </Button>
@@ -197,7 +185,7 @@ function DebugServiceMaintenance({ control, layer }: ServiceProps): ReactElement
   )
 }
 
-/** 让两个调试页的弹层沿用同一工作台主题及定位。 */
+/** 让接口调试的弹层沿用工作台主题及定位。 */
 function workspacePopup(trigger: HTMLElement): HTMLElement {
   return (
     trigger.closest<HTMLElement>(`.${cx('workbench-shell')}`) ??
@@ -206,17 +194,16 @@ function workspacePopup(trigger: HTMLElement): HTMLElement {
   )
 }
 
-/** 提供原接口调试样式的服务状态弹层，按入口绑定到前端或后端。 */
+/** 提供接口调试的后端服务状态弹层。 */
 export default function DebugServiceStatusButton({
   control,
-  layer,
   address
 }: ServiceProps): ReactElement {
   const runtime = control.snapshot?.runtime
-  const service = runtime?.[layer]
+  const service = runtime?.backend
   const status = statusMeta[service?.status ?? 'stopped']
   const stopping =
-    control.busyStopLayer === layer || runtime?.maintenance?.action === `stop_${layer}`
+    control.busyStopLayer === 'backend' || runtime?.maintenance?.action === 'stop_backend'
   const stopped = service?.status === 'stopped' && service.stoppedByUser
   const label = stopping ? '停止中' : stopped ? '已停止' : service ? status.label : '读取状态'
   const tone = service?.status === 'running' && !stopping ? 'running' : status.tone
@@ -228,8 +215,8 @@ export default function DebugServiceStatusButton({
       overlayClassName="debug-service-popover"
       content={
         <div className="debug-service-content">
-          <DebugServiceCard control={control} layer={layer} address={address} />
-          <DebugServiceMaintenance control={control} layer={layer} />
+          <DebugServiceCard control={control} address={address} />
+          <DebugServiceMaintenance control={control} />
         </div>
       }
     >

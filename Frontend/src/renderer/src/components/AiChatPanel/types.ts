@@ -47,8 +47,13 @@ export type DebugSelectionRequest = {
 export type RightPanelState =
   | { type: 'field-mapping' }
   | { type: 'internal-api-debug'; selectionRequest?: DebugSelectionRequest }
-  | { type: 'page-debug'; selectionRequest?: DebugSelectionRequest }
-  | { type: 'preview'; requestKey?: string; url?: string; acceptanceLoadKey?: string }
+  | {
+      type: 'preview'
+      requestKey?: string
+      url?: string
+      acceptanceLoadKey?: string
+      pageRequest?: { path: string; key: string }
+    }
   | {
       type: 'diff'
       sessionKey: string

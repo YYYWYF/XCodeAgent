@@ -177,7 +177,7 @@ def prepare_repair(workspace: str, thread_id: str, previous: dict[str, Any], fee
 def execute_repair(workspace: str, repair: dict[str, Any], report: Any, cancelled: Any) -> dict[str, Any]:
     """执行已确认计划并复用受影响层检查和统一启动器。"""
     from app.services.small_task import execute_small_task_batch
-    from app.services.debug_service_launcher import restart_debug_service
+    from app.services.debug_service_launcher import restart_debug_backend
     from app.services.integration_test_runner import run_integration_checks
     from app.services.project_launcher import launch_project_preview
     if source_digest(workspace, repair["paths"]) != repair["digest"]:
@@ -196,10 +196,9 @@ def execute_repair(workspace: str, repair: dict[str, Any], report: Any, cancelle
         return {**updated, "status": "stopped", "message": "修复已停止，已产生的修改保留。"}
     if any(item.get("passed") is False for item in checks.get("test_results", [])):
         return {**updated, "status": "retry", "message": "修复后的检查仍失败，需要重新诊断。"}
-    layer = repair.get("layer")
-    if layer:
-        report("restart", "正在重新启动前端服务…" if layer == "frontend" else "正在重新启动后端服务…")
-        launch = restart_debug_service(workspace, layer, on_progress=lambda stage, status, message: report(stage, message))
+    if repair.get("layer") == "backend":
+        report("restart", "正在重新启动后端服务…")
+        launch = restart_debug_backend(workspace, on_progress=lambda stage, status, message: report(stage, message))
     else:
         report("restart", "正在重新启动前后端服务…")
         launch = launch_project_preview(workspace, force_restart=True, on_progress=lambda stage, status, message: report(stage, message))

@@ -10,8 +10,7 @@ export function usePreviewRuntimeConnection(
   threadId: string | undefined,
   includeLogs: boolean,
   receive: (value: PreviewRuntimePayload, threadId?: string) => void,
-  watchEnabled: boolean,
-  pageDebug = false
+  watchEnabled: boolean
 ) {
   const [connection, setConnection] = useState(() => initialConnectionState())
   const [readError, setReadError] = useState('')
@@ -33,13 +32,13 @@ export function usePreviewRuntimeConnection(
   const read = useCallback(async (currentThread = threadId): Promise<PreviewRuntimePayload> => {
     const generation = ++generationRef.current
     try {
-      const value = await runPreviewRuntime({ workspace, action: 'get', includeLogs, pageDebug: pageDebug || undefined }, { threadId: currentThread })
+      const value = await runPreviewRuntime({ workspace, action: 'get', includeLogs }, { threadId: currentThread })
       if (scopeRef.current === workspace) {
         setReadError('')
         setConnection((current) => completeConnectionRequest(current, generation))
         receive(value, currentThread)
         // 用户正常读取成功后才恢复必要的业务订阅，不用定时器探测服务是否恢复。
-        readScopeRef.current = JSON.stringify([workspace, threadId, includeLogs, pageDebug])
+        readScopeRef.current = JSON.stringify([workspace, threadId, includeLogs])
         setSubscriptionRevision((revision) => revision + 1)
       }
       return value
@@ -52,13 +51,13 @@ export function usePreviewRuntimeConnection(
       }
       throw reason
     }
-  }, [workspace, threadId, includeLogs, pageDebug, receive])
+  }, [workspace, threadId, includeLogs, receive])
 
   useEffect(() => { setReadError('') }, [workspace])
 
   useEffect(() => {
     const controller = new AbortController()
-    const scope = JSON.stringify([workspace, threadId, includeLogs, pageDebug])
+    const scope = JSON.stringify([workspace, threadId, includeLogs])
     const alreadyRead = readScopeRef.current === scope
     readScopeRef.current = undefined
     /** 工作区首次读取及可见/运行中的预览订阅；失败后停止，等待下一次正常请求。 */
@@ -68,7 +67,7 @@ export function usePreviewRuntimeConnection(
         if (!initialRead && !watchEnabled) return
         const generation = ++generationRef.current
         try {
-          await runPreviewRuntime({ workspace, action: initialRead ? 'get' : 'watch', includeLogs, pageDebug: pageDebug || undefined }, {
+          await runPreviewRuntime({ workspace, action: initialRead ? 'get' : 'watch', includeLogs }, {
             threadId,
             signal: controller.signal,
             onUpdate: (value) => {
@@ -92,6 +91,6 @@ export function usePreviewRuntimeConnection(
     }
     void watch()
     return () => controller.abort()
-  }, [workspace, threadId, includeLogs, pageDebug, receive, watchEnabled, subscriptionRevision])
+  }, [workspace, threadId, includeLogs, receive, watchEnabled, subscriptionRevision])
   return { connection, read, reportFailure, readError }
 }

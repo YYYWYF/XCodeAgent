@@ -81,12 +81,12 @@ export default function WorkbenchTopBar({
       ? developmentArtifactTotals(lifecycle.developmentArtifacts)
       : testEntryGate)
 
-  // 进入开发阶段时提醒用户通过服务状态抽屉手动启动前后端预览服务。
+  // 进入开发阶段时提醒用户通过页面预览的服务状态抽屉启动项目。
   useEffect(() => {
     // lifecycle 未同步完成时阶段默认为 development，等待权威状态避免误提示。
     if (!lifecycle && manualOverride === null) return
     if (phase === 'development' && previousPhaseRef.current !== 'development') {
-      message.info('可在预览->服务状态内点击启动服务按钮进行前后端服务启动并预览。')
+      message.info('可在「页面预览」的「服务状态」中启动服务。')
     }
     previousPhaseRef.current = phase
   }, [lifecycle, manualOverride, phase])

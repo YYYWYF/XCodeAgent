@@ -9,7 +9,6 @@ export type PreviewAction =
   | 'get'
   | 'watch'
   | 'restart'
-  | 'restart_frontend'
   | 'restart_backend'
   | 'stop'
   | 'stop_frontend'
@@ -49,7 +48,7 @@ export type PreviewLog = {
 }
 export type PreviewRepair = {
   interrupted?: boolean
-  layer?: PreviewServiceLayer
+  layer?: 'backend'
   status?:
     | 'awaiting_confirmation'
     | 'running'
@@ -93,12 +92,6 @@ export type PreviewRuntimePayload = {
     logs?: Record<PreviewServiceLayer, PreviewLog[]>
     maintenance?: { threadId: string; action: string; layer?: PreviewServiceLayer }
   }
-  pageDebug?: {
-    origin?: string
-    frontendAttemptId?: string
-    backendRequestBlockedAt?: number
-  }
-  pageDebugSample?: number
   blockedBy?: { threadId?: string; runId?: string; message: string }
   repair?: PreviewRepair
   launchResult?: ProjectLaunchResult
@@ -119,7 +112,8 @@ export function previewServiceInMaintenance(
 ): boolean {
   const maintenance = runtime?.maintenance
   if (!maintenance) return false
-  return ['restart', 'stop', `restart_${layer}`, `stop_${layer}`].includes(maintenance.action) ||
+  return ['restart', 'stop', `stop_${layer}`].includes(maintenance.action) ||
+    (maintenance.action === 'restart_backend' && layer === 'backend') ||
     (maintenance.action === 'confirm' && (!maintenance.layer || maintenance.layer === layer))
 }
 
@@ -141,8 +135,7 @@ export async function runPreviewRuntime(
     planId?: string
     feedback?: string
     includeLogs?: boolean
-    layer?: PreviewServiceLayer
-    pageDebug?: boolean
+    layer?: 'backend'
   },
   options: {
     threadId?: string

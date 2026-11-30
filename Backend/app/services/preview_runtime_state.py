@@ -45,8 +45,10 @@ def service_in_maintenance(owner: dict[str, Any] | None, layer: PreviewLayer) ->
     """判断当前维护是否会停止或替换目标服务。"""
     owner = owner or {}
     action = owner.get("action")
-    return action in {"restart", "stop", f"restart_{layer}", f"stop_{layer}"} or (
-        action == "confirm" and owner.get("layer") in {None, layer}
+    return (
+        action in {"restart", "stop", f"stop_{layer}"}
+        or (action == "restart_backend" and layer == "backend")
+        or (action == "confirm" and owner.get("layer") in {None, layer})
     )
 
 
@@ -159,19 +161,17 @@ def _clear_service_logs(root: Path, layer: PreviewLayer) -> None:
             path.write_text("", encoding="utf-8")
 
 
-def begin_service_attempt(workspace: str | Path, layer: PreviewLayer) -> str:
-    """建立独立启动轮次，保留另一端的身份、日志和运行事实。"""
+def begin_backend_attempt(workspace: str | Path) -> str:
+    """建立接口调试的后端启动轮次，保留前端身份、日志和运行事实。"""
     with _lock:
         value = read_record(workspace)
-        _clear_service_logs(runtime_root(workspace), layer)
-        other = "backend" if layer == "frontend" else "frontend"
-        value[other].setdefault("attemptId", service_attempt_id(value, other))
+        _clear_service_logs(runtime_root(workspace), "backend")
+        value["frontend"].setdefault("attemptId", service_attempt_id(value, "frontend"))
         attempt = uuid4().hex
         value.update(attemptId=attempt, startedAt=datetime.now(UTC).isoformat())
-        value[layer] = {"attemptId": attempt, "status": "starting"}
-        if layer == "backend":
-            value.pop("databaseCheck", None)
-        _summarize_services(value, layer)
+        value["backend"] = {"attemptId": attempt, "status": "starting"}
+        value.pop("databaseCheck", None)
+        _summarize_services(value, "backend")
         write_record(workspace, value)
         return attempt
 
@@ -282,15 +282,15 @@ def _summarize_services(value: dict[str, Any], layer: str) -> None:
                  failedStage=current.get("failedStage"), diagnostics=current.get("diagnostics", []))
 
 
-def finish_service_attempt(workspace: str | Path, layer: PreviewLayer, result: dict[str, Any]) -> None:
-    """提交单端启动结果，避免触碰仍在运行的另一端。"""
+def finish_backend_attempt(workspace: str | Path, result: dict[str, Any]) -> None:
+    """提交独立后端的启动结果，保留前端状态。"""
     with _lock:
         value = read_record(workspace)
-        part = {**_service_result(result), "attemptId": service_attempt_id(value, layer)}
+        part = {**_service_result(result), "attemptId": service_attempt_id(value, "backend")}
         if part["status"] == "failed":
-            _record_service_failure(part, workspace, layer, result, result.get("failed_stage"))
-        value[layer] = part
-        _summarize_services(value, layer)
+            _record_service_failure(part, workspace, "backend", result, result.get("failed_stage"))
+        value["backend"] = part
+        _summarize_services(value, "backend")
         write_record(workspace, value)
 
 

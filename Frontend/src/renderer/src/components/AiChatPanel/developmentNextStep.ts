@@ -11,7 +11,6 @@ import { isConversationWorkflow } from './conversationMode'
 import { workflowEndedPlanControl } from './planExecutionMode'
 import { workflowClarification } from './components/WorkflowRunCard/workflowClarification'
 import { completedInternalEndpoints } from './components/InternalApiDebug/internalApiDebugModel'
-import { debugPageOptions } from './components/PageDebug/pageDebugModel'
 import type { QuickTaskItem } from './components/QuickTaskGuide/quickTasks'
 import { developmentDisplayStatus } from '../../developmentArtifacts'
 
@@ -79,18 +78,22 @@ export function developmentTargetTaskId(target?: ChatSessionDevelopmentTarget): 
     : `endpoint:${target.apiContractId}:${target.endpointId}`
 }
 
-/** 完成提示只引导到仍在调试列表中的同一个产物。 */
-export function developmentDebugTarget(
+/** 完成提示核对正式目录，使用对应页面路由或当前已完成接口的完整身份。 */
+export function developmentCompletionShortcut(
   step: DevelopmentNextStep | undefined,
   pages: DevelopmentPlanningPageOption[],
   contracts: DevelopmentPlanningApiContract[],
   artifacts?: DevelopmentArtifacts
-): { type: 'page-debug' | 'internal-api-debug'; optionKey: string } | undefined {
+): { type: 'preview'; path: string } | { type: 'internal-api-debug'; optionKey: string } | undefined {
   const target = step?.reason === 'completed' ? step.target : undefined
   if (!target) return undefined
   if (target.type === 'page') {
-    const page = debugPageOptions(pages, artifacts).find((option) => option.pageId === target.pageId)
-    return page && { type: 'page-debug', optionKey: page.pageId }
+    const page = pages.find((option) => option.pageId === target.pageId && option.changeStatus !== 'deleted')
+    const path = page?.path.trim()
+    if (path && developmentDisplayStatus(artifacts?.pages[target.pageId]) === 'completed') {
+      return { type: 'preview', path }
+    }
+    return undefined
   }
   const endpoint = completedInternalEndpoints(contracts, artifacts).find(
     (option) => option.apiContractId === target.apiContractId && option.endpointId === target.endpointId

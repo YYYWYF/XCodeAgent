@@ -106,7 +106,6 @@ import SourcePanel from './components/SourcePanel'
 import StageOutputPanel from './components/StageOutputPanel'
 import DevelopmentArtifactsPanel from './components/DevelopmentArtifactsPanel'
 import InternalApiDebugPanel from './components/InternalApiDebug'
-import PageDebugPanel from './components/PageDebug'
 import UiDesignPreviewPanel from './components/UiDesignPreviewPanel'
 import MessageList from './components/MessageList'
 import AgentErrorCard from '../AgentErrorCard'
@@ -141,7 +140,7 @@ import QuickTaskGuide from './components/QuickTaskGuide'
 import type { QuickTaskItem } from './components/QuickTaskGuide/quickTasks'
 import { buildQuickTasks, quickTaskBlocked } from './components/QuickTaskGuide/quickTasks'
 import NextDevelopmentGuide from './components/NextDevelopmentGuide'
-import { developmentDebugTarget, developmentNextStep, latestDevelopmentTarget } from './developmentNextStep'
+import { developmentCompletionShortcut, developmentNextStep, latestDevelopmentTarget } from './developmentNextStep'
 import WorkspaceDebugDock from './components/WorkspaceDebugDock'
 import BuiltinPatchCard, { useBuiltinPatchCard } from './components/WorkspaceDebugDock/BuiltinPatchCard'
 import { BUILTIN_AUTHORIZATION_PATCH_NODE } from '../../service/workflowDebugNodes'
@@ -190,7 +189,7 @@ import {
   resolveApplicationMutationOwnership
 } from './applicationOwnership'
 import { chatCopy } from './constants'
-import type { AgentChatMessage, RightPanelLayout, WorkspaceDocKey } from './types'
+import type { AgentChatMessage, RightPanelLayout, RightPanelState, WorkspaceDocKey } from './types'
 import type { EndpointDesignSaveResult } from '../../typings'
 import {
   bindDagConfirmationDraftIdentity,
@@ -1198,7 +1197,6 @@ export default function AiChatPanel({
   const iterationToken = planningWorkflowScope(currentPlanningWorkflow, planningThreadId || application.planningThreadId)
   const internalDebugAllowed = Boolean(application.workspaceRoot && !versionReadOnly &&
     !isApplicationPlanningPhase && lifecycleReadyForWorkbench)
-  const pageDebugAllowed = internalDebugAllowed
   const [enterDevConfirmed, setEnterDevConfirmed] = useState(() =>
     hasApplicationEnteredDevelopment(currentPlanningWorkflow)
   )
@@ -1284,24 +1282,11 @@ export default function AiChatPanel({
   useEffect(() => {
     if (!internalDebugAllowed && rightPanel?.type === 'internal-api-debug') setRightPanel({ type: 'outline' })
   }, [internalDebugAllowed, rightPanel?.type, setRightPanel])
-  const pageDebugVisible = pageDebugAllowed && rightPanel?.type === 'page-debug' && rightPanelLayout !== 'hidden'
-  const pageDebugScope = JSON.stringify([application.workspaceRoot, iterationScopeId, iterationToken])
-  const debugSelectionRequest =
-    (rightPanel?.type === 'internal-api-debug' || rightPanel?.type === 'page-debug') &&
-    rightPanel.selectionRequest?.scope === pageDebugScope
+  const internalDebugSelectionScope = JSON.stringify([application.workspaceRoot, iterationScopeId, iterationToken])
+  const internalDebugSelectionRequest =
+    rightPanel?.type === 'internal-api-debug' &&
+    rightPanel.selectionRequest?.scope === internalDebugSelectionScope
       ? rightPanel.selectionRequest : undefined
-  const [visitedPageDebugScope, setVisitedPageDebugScope] = useState<string>()
-  // 从页面调试切去启动后端时保留 iframe，回到调试页继续使用原来的页面状态。
-  const keepPageDebug = pageDebugAllowed && (pageDebugVisible ||
-    (internalDebugVisible && visitedPageDebugScope === pageDebugScope))
-  const [pageDebugLogScope, setPageDebugLogScope] = useState<string>()
-  const pageDebugLogsOpen = pageDebugLogScope === pageDebugScope
-  useEffect(() => {
-    if (pageDebugVisible) setVisitedPageDebugScope(pageDebugScope)
-  }, [pageDebugScope, pageDebugVisible])
-  useEffect(() => {
-    if (!pageDebugAllowed && rightPanel?.type === 'page-debug') setRightPanel({ type: 'outline' })
-  }, [pageDebugAllowed, rightPanel?.type, setRightPanel])
   /**
    * 需要展示右侧内容时确保它可见：隐藏态切回分栏；已是分栏/全宽则保持用户当前布局，
    * 不把用户特意选的「全宽」降级回分栏。
@@ -1785,10 +1770,8 @@ export default function AiChatPanel({
     workspace: application.workspaceRoot || '',
     activeSession,
     watchForAcceptance: activeWorkbenchPhase === 'acceptance' && !versionReadOnly,
-    watchForDevelopmentDebug: internalDebugVisible || pageDebugVisible,
-    watchForPageDebug: keepPageDebug,
-    includeDevelopmentDebugLogs: (internalDebugVisible && internalDebugLogsOpen) ||
-      (pageDebugVisible && pageDebugLogsOpen),
+    watchForInternalDebug: internalDebugVisible,
+    includeInternalDebugLogs: internalDebugVisible && internalDebugLogsOpen,
     localBlocked:
       Object.values(sessionExecutions).some(
         (entry) => entry.identity.workspaceRoot === application.workspaceRoot
@@ -1855,7 +1838,7 @@ export default function AiChatPanel({
   const generatingDesignDocKey = planningPhaseRunning
     ? PHASE_DOC_KEY[String(planningPhase || '')]
     : undefined
-  // 进入开发阶段时重置右侧面板：设计阶段的 doc/docKey 布局切换为开发阶段的预览/文档。
+  // 进入开发阶段时将设计文档面板切换为应用产物。
   useEffect(() => {
     if (isApplicationPlanningPhase) return
     if (rightPanelLayout === 'hidden') return
@@ -3825,8 +3808,7 @@ export default function AiChatPanel({
     : [
         { key: 'outline', label: '应用产物', available: true },
         ...(internalDebugAllowed ? [{ key: 'internal-api-debug' as const, label: '接口调试', available: true }] : []),
-        ...(pageDebugAllowed ? [{ key: 'page-debug' as const, label: '页面调试', available: true }] : []),
-        { key: 'preview', label: '预览', available: Boolean(application.workspaceRoot) },
+        { key: 'preview', label: '页面预览', available: Boolean(application.workspaceRoot) },
         { key: 'source', label: '代码', available: Boolean(application.workspaceRoot) },
         { key: 'field-mapping', label: '字段映射', available: Boolean(application.workspaceRoot) },
         ...(shouldRenderPendingDagConfirmationTab(hasOwnedPendingPlan)
@@ -3850,21 +3832,17 @@ export default function AiChatPanel({
       designDocs?.find((doc) => doc.available)?.key ||
       designDocs?.[0]?.key ||
       'requirement-spec'
-    : rightPanel?.type === 'page-debug' && pageDebugAllowed
-      ? 'page-debug'
-      : rightPanel?.type === 'internal-api-debug' && internalDebugAllowed
-        ? 'internal-api-debug'
-        : rightPanel?.type === 'field-mapping'
-          ? 'field-mapping'
-          : rightPanel?.type === 'outline'
-            ? 'outline'
-            : rightPanel?.type === 'preview'
-              ? 'preview'
-              : rightPanel?.type === 'source'
-                ? 'source'
-                : rightPanel?.type === 'stage-output' && hasOwnedPendingPlan
-                  ? 'stage-output'
-                  : 'outline'
+    : rightPanel?.type === 'internal-api-debug' && internalDebugAllowed
+      ? 'internal-api-debug'
+      : rightPanel?.type === 'field-mapping'
+        ? 'field-mapping'
+        : rightPanel?.type === 'preview'
+          ? 'preview'
+          : rightPanel?.type === 'source'
+            ? 'source'
+            : rightPanel?.type === 'stage-output' && hasOwnedPendingPlan
+              ? 'stage-output'
+              : 'outline'
   const openWorkspaceTab = useCallback(
     (key: WorkspaceTabKey) => {
       if (isApplicationPlanningPhase) {
@@ -3878,8 +3856,6 @@ export default function AiChatPanel({
         setRightPanel({ type: 'outline' })
       } else if (key === 'internal-api-debug' && internalDebugAllowed) {
         setRightPanel({ type: 'internal-api-debug' })
-      } else if (key === 'page-debug' && pageDebugAllowed) {
-        setRightPanel({ type: 'page-debug' })
       } else if (key === 'preview') {
         setAcceptancePreviewRequest(undefined)
         setRightPanel({ type: 'preview' })
@@ -3887,7 +3863,7 @@ export default function AiChatPanel({
         setRightPanel({ type: 'source' })
       }
     },
-    [designDocs, generatingDesignDocKey, internalDebugAllowed, isApplicationPlanningPhase, pageDebugAllowed, setRightPanel]
+    [designDocs, generatingDesignDocKey, internalDebugAllowed, isApplicationPlanningPhase, setRightPanel]
   )
 
   // 离开开发会话后退出旧差异，避免切回分栏时重新出现其他会话的文件。
@@ -4018,7 +3994,6 @@ export default function AiChatPanel({
         '验收预览服务未就绪，请重试。'
       : undefined
   const previewFallbackError = previewRuntime.control.busy ? undefined
-    : pageDebugVisible ? previewRuntime.pageDebugError
     : previewRuntime.control.error ||
       acceptanceLaunchError ||
       ((previewRuntime.repairState?.interrupted && acceptanceRuntime?.status !== 'running') ||
@@ -4228,8 +4203,9 @@ export default function AiChatPanel({
   const preloadingAcceptancePreview =
     readyAcceptancePreview?.reveal === 'iframe-load' ? readyAcceptancePreview : undefined
   const visiblePreview = showRightPanel && rightPanel?.type === 'preview' ? rightPanel : undefined
-  const previewPane = preloadingAcceptancePreview
+  const previewPane: Extract<RightPanelState, { type: 'preview' }> | undefined = preloadingAcceptancePreview
     ? {
+        type: 'preview',
         requestKey: preloadingAcceptancePreview.key,
         url: preloadingAcceptancePreview.url,
         acceptanceLoadKey: preloadingAcceptancePreview.key
@@ -4576,8 +4552,8 @@ export default function AiChatPanel({
     ? developmentNextStep(displayedMessages, applicationLifecycle) : undefined
   const nextDevelopmentStep = activeWorkbenchPhase === 'development'
     ? candidateNextDevelopmentStep : undefined
-  const nextDevelopmentDebug = internalDebugAllowed
-    ? developmentDebugTarget(
+  const completionShortcut = internalDebugAllowed
+    ? developmentCompletionShortcut(
         nextDevelopmentStep,
         displayedPlanningPages,
         developmentPlanningApiContracts,
@@ -4587,15 +4563,24 @@ export default function AiChatPanel({
   const nextDevelopmentTasks = buildQuickTasks(displayedPlanningPages,
     developmentPlanningApiContracts, [], applicationLifecycle?.developmentArtifacts)
 
-  /** 打开完成产物的调试面板，保留当前开发会话和服务状态。 */
-  const handleOpenDevelopmentDebug = (): void => {
-    if (!nextDevelopmentDebug) return
+  /** 打开完成产物对应的面板，页面只传路由，服务就绪后由原预览导航。 */
+  const handleOpenCompletedTarget = (): void => {
+    if (!completionShortcut) return
     ensureRightPanelVisible()
+    if (completionShortcut.type === 'preview') {
+      setPreviewError('')
+      setRightPanel({
+        type: 'preview',
+        // 每次显式定位以目标页面初始化，服务重启仍只刷新现有预览。
+        pageRequest: { path: completionShortcut.path, key: crypto.randomUUID() }
+      })
+      return
+    }
     setRightPanel({
-      type: nextDevelopmentDebug.type,
+      type: 'internal-api-debug',
       selectionRequest: {
-        scope: pageDebugScope,
-        optionKey: nextDevelopmentDebug.optionKey,
+        scope: internalDebugSelectionScope,
+        optionKey: completionShortcut.optionKey,
         requestKey: crypto.randomUUID()
       }
     })
@@ -5383,7 +5368,7 @@ export default function AiChatPanel({
                     loading={!developmentPlanningReady || !applicationLifecycle?.developmentArtifacts}
                     catalogError={applicationLifecycle?.developmentArtifacts?.catalogError}
                     onStart={handleNextDevelopmentStart}
-                    onDebug={nextDevelopmentDebug ? handleOpenDevelopmentDebug : undefined}
+                    onOpenCompletedTarget={completionShortcut ? handleOpenCompletedTarget : undefined}
                   />
                 ) : undefined}
                 applicationLifecycle={applicationLifecycle}
@@ -5896,44 +5881,13 @@ export default function AiChatPanel({
           <div className={cx('workspace-content')}>
             <InternalApiDebugPanel key={internalDebugScope}
               workspaceRoot={application.workspaceRoot}
-              selectionRequest={debugSelectionRequest}
+              selectionRequest={internalDebugSelectionRequest}
               contracts={developmentPlanningApiContracts} artifacts={applicationLifecycle?.developmentArtifacts}
               catalogLoading={planningCatalogStatus?.loading}
               catalogError={planningCatalogStatus?.error}
               onCatalogRetry={onPlanningCatalogRetry}
               control={previewRuntime.control} logsOpen={internalDebugLogsOpen}
               onLogsOpenChange={(open) => setInternalDebugLogsScope(open ? internalDebugScope : undefined)} />
-          </div>
-        </div>
-      )}
-
-      {showRightPanel && keepPageDebug && application.workspaceRoot && (
-        <div className={cx('embedded-preview-pane', 'workspace-pane')} style={pageDebugVisible ? undefined : { display: 'none' }}>
-          <RightPanelTabs
-            tabs={displayedWorkspaceTabs}
-            active={displayedWorkspaceTab}
-            onChange={openDisplayedWorkspaceTab}
-            onClose={() => {
-              setRightPanel(undefined)
-              setRightPanelLayout('hidden')
-            }}
-          />
-          <div className={cx('workspace-content')}>
-            <PageDebugPanel
-              key={pageDebugScope}
-              workspaceRoot={application.workspaceRoot}
-              pages={displayedPlanningPages}
-              artifacts={applicationLifecycle?.developmentArtifacts}
-              preferredPageId={activePageId}
-              selectionRequest={rightPanel?.type === 'page-debug' ? debugSelectionRequest : undefined}
-              catalogLoading={planningCatalogStatus?.loading}
-              catalogError={planningCatalogStatus?.error}
-              onCatalogRetry={onPlanningCatalogRetry}
-              control={{ ...previewRuntime.control, error: previewRuntime.pageDebugError }}
-              active={pageDebugVisible}
-              logsOpen={pageDebugLogsOpen}
-              onLogsOpenChange={(open) => setPageDebugLogScope(open ? pageDebugScope : undefined)}
-            />
           </div>
         </div>
       )}
@@ -6143,7 +6097,7 @@ export default function AiChatPanel({
           {/* 预览及其内联抽屉仅占用剩余高度，避让会动态换行的保存提示和验收底栏。 */}
           <div className={cx('workspace-content')}>
             <BrowserPreviewPanel
-              key={previewPane.acceptanceLoadKey}
+              key={previewPane.acceptanceLoadKey ?? previewPane.pageRequest?.key}
               externalBrowser={externalBrowserPreview}
               inspectionDisabled={activeWorkbenchPhase === 'acceptance'}
               serviceControl={{ ...previewRuntime.control,
@@ -6154,7 +6108,8 @@ export default function AiChatPanel({
               requestKey={previewPane.requestKey}
               requestedUrl={previewPane.url}
               previewBaseUrl={runtimePreviewBaseUrl}
-              selectedPagePath={activeHeaderTarget.type === 'page' ? activeHeaderTarget.path : '/'}
+              selectedPagePath={previewPane.pageRequest?.path ??
+                (activeHeaderTarget.type === 'page' ? activeHeaderTarget.path : '/')}
               errorMessage={runtimePreviewLaunchError}
               onRequestedPageLoad={
                 preloadingAcceptancePreview ? revealAcceptancePreview : undefined

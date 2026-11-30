@@ -31,7 +31,7 @@ type Props = {
   loading: boolean
   catalogError?: string | null
   onStart: (task: QuickTaskItem) => Promise<void>
-  onDebug?: () => void
+  onOpenCompletedTarget?: () => void
 }
 
 /** 在当前对话末尾提供开发完成/主动结束后的下一步，并让用户显式选择后才启动新任务。 */
@@ -43,7 +43,7 @@ export default function NextDevelopmentGuide({
   loading,
   catalogError,
   onStart,
-  onDebug
+  onOpenCompletedTarget
 }: Props): ReactElement | null {
   const [expanded, setExpanded] = useState(false)
   const [startingId, setStartingId] = useState('')
@@ -64,8 +64,8 @@ export default function NextDevelopmentGuide({
       : step.reason === 'completed'
       ? `${currentTitle}初次开发已完成`
       : '本次开发已结束'
-  const debugTarget = step.reason === 'completed' ? step.target : undefined
-  const debugLabel = debugTarget?.type === 'endpoint' ? '调试接口' : '调试页面'
+  const completedTarget = step.reason === 'completed' ? step.target : undefined
+  const completionLabel = completedTarget?.type === 'endpoint' ? '调试接口' : '页面预览'
   const blocked = disabled || loading || Boolean(catalogError) || Boolean(startingId)
   /** 即时锁住双击；启动失败时保留原引导卡，成功后由新 Workflow 取代旧完成事实。 */
   const handleStart = async (task: QuickTaskItem): Promise<void> => {
@@ -125,14 +125,18 @@ export default function NextDevelopmentGuide({
           </div>
         </div>
       ) : null}
-      {debugTarget && onDebug ? (
+      {completedTarget && onOpenCompletedTarget ? (
         <div className={cx('next-development-guide-row')}>
           <div className={cx('next-development-guide-target')}>
-            <Text type="secondary">当前已完成 · {debugTarget.type === 'page' ? '页面' : 'API'}</Text>
+            <Text type="secondary">当前已完成 · {completedTarget.type === 'page' ? '页面' : 'API'}</Text>
             <Text strong>{currentTitle}</Text>
           </div>
-          <Button type="primary" aria-label={`${debugLabel}「${currentTitle}」`} onClick={onDebug}>
-            {debugLabel} <ArrowRightOutlined aria-hidden="true" />
+          <Button
+            type="primary"
+            aria-label={`${completionLabel}「${currentTitle}」`}
+            onClick={onOpenCompletedTarget}
+          >
+            {completionLabel} <ArrowRightOutlined aria-hidden="true" />
           </Button>
         </div>
       ) : null}

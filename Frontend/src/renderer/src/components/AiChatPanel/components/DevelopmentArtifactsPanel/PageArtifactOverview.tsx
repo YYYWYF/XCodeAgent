@@ -107,7 +107,7 @@ export default function PageArtifactOverview({
             disabled={!previewAvailable}
             title={
               !onPreviewPage
-                ? '前端服务尚未就绪，可在预览中启动服务。'
+                ? '前端服务尚未就绪，可在「页面预览」中启动服务。'
                 : !page.path
                   ? '页面路径尚未记录。'
                   : undefined

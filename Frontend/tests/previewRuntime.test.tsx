@@ -9,7 +9,6 @@ import { PreviewRuntimeBusinessError, leavePreviewRuntime, runPreviewRuntime } f
 import { previewRecoveryAction } from '../src/renderer/src/components/AiChatPanel/previewRuntimeRecovery'
 import DebugServiceLogs from '../src/renderer/src/components/AiChatPanel/components/DebugRuntime/DebugServiceLogs'
 import { internalDebugService } from '../src/renderer/src/components/AiChatPanel/components/InternalApiDebug/internalApiDebugModel'
-import { debugPageOptions, debugPageUrl } from '../src/renderer/src/components/AiChatPanel/components/PageDebug/pageDebugModel'
 import { usePreviewRuntime } from '../src/renderer/src/components/AiChatPanel/hooks/usePreviewRuntime'
 import { SessionRuntimeProvider } from '../src/renderer/src/components/AiChatPanel/hooks/useSessionRuntimeStore'
 import type { SessionIdentity } from '../src/renderer/src/components/AiChatPanel/hooks/sessionRuntime'
@@ -47,12 +46,13 @@ const warning = {
   nextAction: 'open_authorization_status'
 } as const
 
-/** 用同一预览界面验证权限状态不会显示启动提示，地址栏和刷新继续可用。 */
+/** 用同一预览界面验证就绪后加载所选路由，权限状态不遮挡预览。 */
 function renderPreview(advisory: NonNullable<PreviewRuntimePayload['runtime']>['authorizationAdvisory']): string {
   return renderToStaticMarkup(
     <BrowserPreviewPanel
       application={{ name: '测试应用', menus: { items: [] }, pages: ['首页'] } as unknown as ApplicationConfig}
       previewBaseUrl="http://127.0.0.1:3000"
+      selectedPagePath="/orders"
       serviceControl={{
         snapshot: {
           status: 'completed',
@@ -77,7 +77,7 @@ assert.doesNotMatch(renderPreview({
   message: '暂时无法确认权限初始化状态，权限相关功能可能无法正常使用。请在「权限数据库初始化」卡刷新状态。'
 }), /权限功能尚未就绪|暂时无法确认权限初始化状态/)
 assert.doesNotMatch(warnedPreview, /启动失败/)
-assert.match(warnedPreview, /<iframe[^>]*src="http:\/\/127\.0\.0\.1:3000/)
+assert.match(warnedPreview, /<iframe[^>]*src="http:\/\/127\.0\.0\.1:3000\/orders"/)
 assert.doesNotMatch(warnedPreview, /<(button|input)[^>]*(disabled[^>]*aria-label="(刷新|预览地址)"|aria-label="(刷新|预览地址)"[^>]*disabled)/)
 assert.doesNotMatch(renderPreview({ ...warning, status: 'ready', seedReady: true, message: '' }), /权限功能尚未就绪/)
 assert.doesNotMatch(renderPreview(null), /权限功能尚未就绪/)
@@ -216,8 +216,7 @@ async function verifyExternalBrowserRetry(): Promise<void> {
 
 await verifyExternalBrowserRetry()
 
-// 后端迟启动、换端口与前端失败都按目标服务判断，不把另一端当成本轮调试实例。
-const pageOrigin = 'http://127.0.0.1:45233'
+// 接口调试按后端启动身份、端口和日志读取当前实例。
 const splitRuntime: NonNullable<PreviewRuntimePayload['runtime']> = {
   attemptId: 'backend-restarted', status: 'starting',
   frontend: { status: 'running', attemptId: 'frontend-1' },
@@ -227,35 +226,16 @@ const splitRuntime: NonNullable<PreviewRuntimePayload['runtime']> = {
     backend: [{ name: 'backend.stdout.log', stage: 'start', stream: 'stdout', content: 'backend-output', truncated: false }]
   }
 }
-const pageSnapshot: PreviewRuntimePayload = {
-  status: 'completed', runtime: splitRuntime,
-  pageDebug: { origin: pageOrigin, frontendAttemptId: 'frontend-1' }
-}
-const lookupPage = { pageId: 'test_device_lookup', key: 'lookup', label: '查询设备', path: '/devices/lookup', purpose: '', designed: true }
-const homePage = { ...lookupPage, pageId: 'home', key: 'home', label: '首页', path: '/' }
-const [debugLookup, debugHome] = debugPageOptions([lookupPage, homePage], {
-  pages: {
-    test_device_lookup: { initialDevelopmentStatus: 'completed' },
-    home: { initialDevelopmentStatus: 'completed' }
-  },
-  entities: {},
-  endpoints: {}
-})
-assert.equal(debugPageUrl(pageSnapshot, debugLookup.path), `${pageOrigin}/page/test-device-lookup`)
-assert.equal(debugPageUrl(pageSnapshot, debugHome.path), `${pageOrigin}/page/home`)
-assert.equal(lookupPage.path, '/devices/lookup')
-assert.equal(debugPageUrl(pageSnapshot, '//different.test/articles'), '')
-assert.equal(debugPageUrl({ ...pageSnapshot, pageDebug: { origin: pageOrigin, frontendAttemptId: 'older' } }, '/articles'), '')
-assert.deepEqual(internalDebugService({ ...splitRuntime, attemptId: 'frontend-restarted', status: 'failed',
+assert.deepEqual(internalDebugService({ ...splitRuntime, attemptId: 'preview-attempt', status: 'failed',
   backend: { status: 'running', attemptId: 'backend-1', port: 8081 } }), { base: 'http://127.0.0.1:8081', attemptId: 'backend-1' })
 assert.equal(previewRecoveryAction({ status: 'completed', runtime: { ...splitRuntime, status: 'failed',
   backend: { status: 'failed', failedStage: 'launch_interrupted' } },
-  repair: { status: 'stopped', interrupted: true, layer: 'backend' } }, 'restart_frontend'), undefined)
-const frontendLogs = renderToStaticMarkup(<DebugServiceLogs id="logs" layer="frontend" runtime={splitRuntime}
+  repair: { status: 'stopped', interrupted: true, layer: 'backend' } }, 'restart_backend'), 'restart_backend')
+const backendLogs = renderToStaticMarkup(<DebugServiceLogs id="logs" runtime={splitRuntime}
   logsExpanded={false} onExpandedChange={() => {}} onClose={() => {}} />)
-assert.match(frontendLogs, /调整运行日志高度/)
-assert.match(frontendLogs, /frontend-output/)
-assert.doesNotMatch(frontendLogs, /backend-output/)
+assert.match(backendLogs, /调整运行日志高度/)
+assert.match(backendLogs, /backend-output/)
+assert.doesNotMatch(backendLogs, /frontend-output/)
 
 /** 用规范 AG-UI 生命周期验证真实 HttpAgent 的事件消费，不模拟客户端内部解析。 */
 function mockStream(failed = false): void {
@@ -335,7 +315,7 @@ try {
     action: 'leave',
     includeLogs: false
   })
-  for (const action of ['stop_frontend', 'stop_backend', 'restart_frontend', 'restart_backend'] as const) {
+  for (const action of ['stop_frontend', 'stop_backend', 'restart_backend'] as const) {
     await runPreviewRuntime({ workspace: '/workspace', action, attemptId: 'attempt-1' })
     assert.deepEqual(forwarded, { workspace: '/workspace', action, attemptId: 'attempt-1' })
   }

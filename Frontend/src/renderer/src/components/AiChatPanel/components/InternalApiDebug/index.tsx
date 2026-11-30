@@ -77,8 +77,7 @@ export default function InternalApiDebugPanel({
 
   const runtime = control.snapshot?.runtime
   const service = internalDebugService(runtime)
-  const launchingBackend = control.busyLaunchLabel && control.busyLaunchLayer !== 'frontend'
-  const canSend = Boolean(service && !launchingBackend && control.busyStopLayer !== 'backend' &&
+  const canSend = Boolean(service && !control.busyLaunchLabel && control.busyStopLayer !== 'backend' &&
     !previewServiceInMaintenance(runtime, 'backend'))
   const showExpanded = logsOpen && expanded
   const endpointsError = catalogError || artifacts?.catalogError
@@ -109,7 +108,7 @@ export default function InternalApiDebugPanel({
     }))} />
 
   const serviceControls = <>
-    <DebugServiceStatusButton control={control} layer="backend" address={service?.base} />
+    <DebugServiceStatusButton control={control} address={service?.base} />
     <Button className="debug-runtime-utility" icon={<FileTextOutlined />}
       aria-expanded={logsOpen} aria-controls={logsOpen ? logsId : undefined}
       onClick={() => toggleLogs(!logsOpen)}>运行日志</Button>
@@ -132,7 +131,7 @@ export default function InternalApiDebugPanel({
             </>}
       </div>
     </div>
-    {logsOpen && <DebugServiceLogs id={logsId} layer="backend" runtime={runtime} logsExpanded={showExpanded}
+    {logsOpen && <DebugServiceLogs id={logsId} runtime={runtime} logsExpanded={showExpanded}
       onExpandedChange={setExpanded} onClose={() => toggleLogs(false)} />}
   </section>
 }

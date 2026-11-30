@@ -9,24 +9,22 @@ import { Alert, Button } from 'antd'
 import { useId, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent, ReactElement } from 'react'
 import { previewServiceAttemptId } from '../../../../service/previewRuntime'
-import type { PreviewRuntimePayload, PreviewServiceLayer } from '../../../../service/previewRuntime'
+import type { PreviewRuntimePayload } from '../../../../service/previewRuntime'
 import ServiceLogContent from '../../../BrowserPreviewPanel/ServiceLogContent'
 import { useServiceLogClipboard } from '../../../BrowserPreviewPanel/useServiceLogClipboard'
 import './DebugRuntime.less'
 
 type Props = {
   id: string
-  layer: PreviewServiceLayer
   runtime?: PreviewRuntimePayload['runtime']
   logsExpanded: boolean
   onExpandedChange: (expanded: boolean) => void
   onClose: () => void
 }
 
-/** 复用接口调试的日志布局，按服务分端展示并支持从顶部调节高度。 */
+/** 展示接口调试的后端日志，支持从顶部调节高度。 */
 export default function DebugServiceLogs({
   id,
-  layer,
   runtime,
   logsExpanded,
   onExpandedChange,
@@ -38,8 +36,7 @@ export default function DebugServiceLogs({
   const panelRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ pointerId: number; y: number; height: number }>()
   const { copied, copyError, copyLogs } = useServiceLogClipboard()
-  const label = layer === 'backend' ? '后端' : '前端'
-  const logs = runtime?.logs?.[layer] ?? []
+  const logs = runtime?.logs?.backend ?? []
   const content = logs
     .map(
       (entry) =>
@@ -117,7 +114,7 @@ export default function DebugServiceLogs({
           </div>
           <div className="preview-log-panel__summary">
             <span className="preview-log-count">
-              {logs.length} 个{label}日志文件
+              {logs.length} 个后端日志文件
             </span>
             <Button
               type="text"
@@ -169,11 +166,11 @@ export default function DebugServiceLogs({
           />
         )}
         <ServiceLogContent
-          key={previewServiceAttemptId(runtime, layer)}
+          key={previewServiceAttemptId(runtime, 'backend')}
           content={content}
-          label={`${label}运行日志`}
-          searchLabel={`搜索${label}运行日志`}
-          emptyMessage={`暂无${label}日志`}
+          label="后端运行日志"
+          searchLabel="搜索后端运行日志"
+          emptyMessage="暂无后端日志"
           following={following}
           expanded={logsExpanded}
           viewportHeight={height}

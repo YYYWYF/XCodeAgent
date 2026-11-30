@@ -1,10 +1,12 @@
-# 开发预览服务状态与诊断修复
+# 页面预览服务状态与诊断修复
 
 ## 产品行为
 
+当前应用的「页面预览」在开发、测试、审查和验收阶段可用。页面开发完成后的「页面预览」按钮直接选中对应页面，服务尚未就绪时保留目标路由。启用一号通的应用在开发及验收阶段通过系统浏览器打开，测试与审查及未启用一号通的场景沿用内嵌 iframe。历史版本通过只读工作台的「应用预览」打开。
+
 预览工具栏最左侧的“服务状态”替代装饰性的红黄绿圆点。侧边抽屉显示前后端服务状态、实际服务端口、失败摘要，以及“前端 / 后端”日志 Tab。状态文字和主题语义色同时表达运行中、启动中、失败、未启动及无需启动。抽屉宽度为 520px，最大不超过预览区域。
 
-从欢迎页进入工作台只读取服务状态，不自动启动前端或后端。用户只能通过服务状态抽屉中的“重启服务”主动启动：该操作先停止生成项目的标准前后端服务，再按后端→前端顺序启动，不修改代码。手动重启允许与当前应用正在执行或等待确认的任务并行，不检查 lifecycle、Workflow、独立产品交互或 workspace lease 占用。任何预览维护身份都不再反向阻止普通应用任务启动或恢复；重复重启及诊断修复等预览操作之间仍保持互斥。页面刷新与服务重启是独立动作。成功后刷新当前页面路径；失败时保留日志。缺少后端工程时后端显示无需启动。进程退出或当前就绪探测失败不能继续显示历史成功。
+从欢迎页进入工作台只读取服务状态，不自动启动前端或后端。验收 Workflow 可自动启动标准预览。用户在「页面预览」的服务状态抽屉中选择「启动服务」或「重启服务」时，平台先停止当前标准前后端服务，再按后端、前端的顺序启动。手动重启允许与当前应用正在执行或等待确认的任务并行，不检查 lifecycle、Workflow、独立产品交互或 workspace lease 占用。任何预览维护身份都不再反向阻止普通应用任务启动或恢复；重复重启及诊断修复等预览操作之间仍保持互斥。页面刷新与服务重启是独立动作。成功后刷新当前页面路径；失败时保留日志。缺少后端工程时后端显示无需启动。进程退出或当前就绪探测失败不能继续显示历史成功。
 
 返回欢迎页时立即释放预览维护并在后台停止当前工作区的前后端服务；退出 Electron 前再次停止本次手动重启登记过的所有工作区，避免残留生成项目进程。
 
@@ -12,9 +14,9 @@ Builtin 权限初始化状态通过 `runtime.authorizationAdvisory` 动态投影
 
 前后端服务卡片各自提供「停止服务」。点击只停止该卡片对应的标准预览服务，并保留另一端的运行状态和本轮日志。停止期间同一工作区的预览维护保持互斥，停止失败可在卡片重试。前端停止后收起当前预览页面；后端停止时前端页面仍可浏览。已发布版本面板切换标签时尊重当前尝试中的手动停止状态。
 
-后端预览从 `.devagentstudio/runtime/launch/backend-jar/<启动ID>/` 中的 JAR 副本启动，Java 工作目录同样位于该目录。Maven 继续在用户工程的 `target` 中构建。测试阶段的干净构建可以与正在运行的开发预览并行，临时启动检查从本轮新构建的独立副本启动。升级前，对仍从 `target` 启动的预览先使用「后端服务 → 停止服务」释放文件，再升级并启动预览。
+后端预览从 `.devagentstudio/runtime/launch/backend-jar/<启动ID>/` 中的 JAR 副本启动，Java 工作目录同样位于该目录。Maven 继续在用户工程的 `target` 中构建。测试阶段的干净构建可与已运行的服务并行，临时启动检查从本轮新构建的独立副本启动。升级前，对仍从 `target` 启动的预览先使用「后端服务 → 停止服务」释放文件，再升级并启动预览。
 
-只有当前启动失败记录允许“诊断并修复”；运行中的页面业务错误不属于此入口。点击后创建开发阶段历史会话“诊断并修复”，保持右侧预览，后续计划确认、调整、停止、代码变更和结果均属于该会话。打开已有修复会话通过其 thread 读取当前修复状态，不借用原开发或测试会话。
+「诊断并修复」使用当前启动失败记录。点击后进入开发阶段的「诊断并修复」会话，后续计划确认、调整、停止、代码变更和结果均属于该会话。打开已有修复会话时，通过其 thread 读取对应修复状态。
 
 ## 用户工程的 Node 版本
 
@@ -25,15 +27,11 @@ Builtin 权限初始化状态通过 `runtime.authorizationAdvisory` 动态投影
 
 ## AG-UI 契约
 
-`/preview-runtime/run` 使用 `forwardedProps.previewRuntime`，字段包括 `workspace`、`action` 和动作所需的 `attemptId`、`planId`、`feedback`。动作包括 `get/watch/restart/stop/restart_frontend/restart_backend/stop_frontend/stop_backend/diagnose/confirm/revise/cancel/leave`。分端停止在启动锁内校验目标服务的启动身份，成功后仅在目标服务写入 `stoppedByUser`。若维护中断，恢复时只对原尝试收口原目标。所有字段在 Pydantic 边界校验。
+`/preview-runtime/run` 使用 `forwardedProps.previewRuntime`，字段包括 `workspace`、`action` 和动作所需的 `attemptId`、`planId`、`feedback`。动作包括 `get/watch/restart/stop/restart_backend/stop_frontend/stop_backend/diagnose/confirm/revise/cancel/leave`。分端停止在启动锁内校验目标服务的启动身份，成功后仅在目标服务写入 `stoppedByUser`。若维护中断，恢复时只对原尝试收口原目标。所有字段在 Pydantic 边界校验。
 
 所有响应均使用标准 AG-UI 生命周期、助手消息、`preview-runtime` CustomEvent、`previewRuntime` StateSnapshot 和 RunFinished，包括业务失败。`runtime.frontend` 与 `runtime.backend` 各自包含状态、可选 `port`、兼容保留的 URL 及失败摘要；操作失败含结构化 error。状态包含 runtime、blockedBy、当前会话 repair。`/health` 发布该能力。旧预览 REST 启停路由已移除；renderer 和 Electron 退出清理均通过 AG-UI 客户端调用。
 
-开发阶段调试入口启动与重启只作用于当前服务。分端启动刷新对应服务的 `attemptId`、状态和日志，另一端仍可使用。`diagnose` 可传 `layer`，后续 `confirm/revise` 从已保存的修复计划读取范围，沿用确认、校验和取消流程，并只重启目标服务。标准「预览」继续使用全量启动、诊断和关闭流程。
-
-「页面调试」的前端启动回执和 `get/watch` 均可带 `pageDebug=true`。前端就绪后，回执同时提供 `runtime.frontend`、`pageDebug.origin` 和 `frontendAttemptId`，页面立即加载对应路由。渲染端按 `pageDebugSample` 的取样顺序接收页面状态，文档加载期间在审查工具栏内显示进度提示。
-
-页面调试入口转发前端 HTTP 资源和开发热更新，应用相对 `/api` 请求按同工作区当前 Java 端口转发。后端未就绪时返回 `503` 和 `BACKEND_NOT_READY`。仅当后端尚未启动且实际请求受阻，快照才在 `pageDebug.backendRequestBlockedAt` 提供最近请求的毫秒时间。当前可见页面合并短时间内的多次请求，在顶部提示三秒。后端启动错误可在「接口调试」查看，前端启动或状态读取错误显示在「页面调试」。Java 就绪后保留应用原始 HTTP 状态、响应和 Cookie。运行日志保持白名单、脱敏和长度限制，调试页仅显示当前服务的日志并允许垂直拖动。
+「接口调试」通过 `restart_backend` 独立启动或重启后端，刷新后端的 `attemptId`、状态和日志，保留前端进程。其 `diagnose` 使用 `layer: "backend"`，后续 `confirm/revise` 从已保存的修复计划读取范围，确认修复后只重启后端。「页面预览」使用原有联动启动、诊断和关闭流程。
 
 `runtime.diagnostics` 保存本轮失败的结构化证据：`stage`、`category`（parse/dependency/compile/process/readiness）、原始 `message` 和错误 `code`，可选的文件 `location`（path/line/column）、真实 `command`（argv/cwd/exitCode/timedOut）、当前 `logPaths` 及有界脱敏 `excerpt`。`/health.tools.preview_runtime` 发布 `diagnosticsField` 和 `diagnosticCategories`，与服务端模型共用定义。异常按类型适配，命令按实际退出和输出适配，不按某个文件名写修复规则。成功或停止清除旧证据；原始读取错误和解析错误不会被合并成一个无法定位的摘要。
 

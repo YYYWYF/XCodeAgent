@@ -302,13 +302,11 @@ def stop_project_preview(workspace_path: str | Path) -> dict[str, Any]:
         "ui_design_frontend": ui_design_frontend,
         "backend": backend,
     }
-    from app.services.page_debug_gateway import close_page_debug_gateway
     from app.services.preview_runtime_state import finish_attempt
 
     # 外部删除后的停机仍需清理进程登记，但不能为了保存停止状态重建项目目录。
     if root.is_dir():
         finish_attempt(root, result)
-    close_page_debug_gateway(root)
     return result
 
 

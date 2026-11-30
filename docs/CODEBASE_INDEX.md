@@ -394,7 +394,9 @@ OpenAI 兼容模型 HTTP 客户端通过 `services/model_request_cancellation.py
 
 Use this file before broad code exploration. It is a routing map, not full documentation: read the matching row, then inspect only the listed entry files and nearby code.
 
-当前版本的开发和验收预览由 `AiChatPanel` 根据 `.devagentstudio/application.json` 的正式 `auth.enable` 选择模式。一号通启用时 `BrowserPreviewPanel` 从 `/preview-runtime/run` 的当前快照取得实际前端端口和同源目标路由。服务就绪后显示「跳转浏览器预览」，复用 Electron 系统浏览器 IPC，禁用内嵌导航与元素审查，保留服务管理。普通应用继续使用 iframe。验收自动预览由 `AiChatPanel/acceptancePreview.ts` 核对当前工作区、验收会话、Run、相同 `launchResult.attempt_id` / `attemptId`、地址和前后端就绪。普通应用等待目标 iframe 的 load，一号通应用在本轮服务就绪后展示入口和验收操作。故障沿既有对话与恢复入口展示。回归：`tests.test_project_launcher`、`pnpm test:acceptance-phase`、`pnpm test:preview-runtime`。
+当前版本的「页面预览」在开发、测试、审查和验收阶段共用 `BrowserPreviewPanel`。`AiChatPanel` 提供标签入口、页面头部与页面概览的打开操作及原有全屏入口。自由修改成功后沿原 Workflow 回执打开预览。历史版本的「应用预览」通过 `ReleasedVersionPanel` 独立打开。
+
+「页面预览」由 `AiChatPanel` 根据当前阶段与 `.devagentstudio/application.json` 的 `auth.enable` 选择模式。启用一号通的应用在开发与验收阶段由 `BrowserPreviewPanel` 从 `/preview-runtime/run` 的当前快照取得实际前端端口和同源目标路由。服务就绪后显示「跳转浏览器预览」，复用 Electron 系统浏览器 IPC，禁用内嵌导航与元素审查，保留服务管理。测试与审查阶段及未启用一号通的应用使用 iframe。验收自动预览由 `AiChatPanel/acceptancePreview.ts` 核对当前工作区、验收会话、Run、相同 `launchResult.attempt_id` / `attemptId`、地址和前后端就绪。普通应用等待目标 iframe 的 load，一号通应用在本轮服务就绪后展示入口和验收操作。故障沿既有对话与恢复入口展示。回归入口包括 `tests.test_project_launcher`、`pnpm test:acceptance-phase` 和 `pnpm test:preview-runtime`。
 
 审查确认进入验收时先激活验收会话并恢复对话分栏，展示 `launch_project` 的工程识别、后端启动、前端启动及就绪步骤。`hooks/useAssistantPreviewLayout.ts::phaseEntryRightPanelLayout` 清除上阶段的全宽/隐藏布局；`globalFallbackState.ts::acceptancePreviewCanFocus` 仅在当前 execution 为 `awaiting_acceptance`、预览已打开且没有故障兜底时铺满验收预览。已有预览、阶段切换或启动 ready 进度均不能提前隐藏对话；恢复运行、停止或失败继续展示步骤和原恢复入口。回归：`pnpm test:acceptance-phase`、`pnpm test:connection-recovery`。
 
@@ -415,15 +417,13 @@ API 映射门禁的“确认并检测”使用原 Run 引用。工作台准入�
 
 `OperationTabLayout.tsx` 为调试和编辑共用滚动正文及固定底栏，两个页面的子页签共用主题样式。`debugDraft.ts` 按原接口键在客户端恢复普通请求草稿、最近一次脱敏响应及其请求快照和最近 20 条调用摘要。`debugPrivacy.ts` 自动过滤识别到的敏感字段、鉴权值及其回显，页面无需手动标为临时。`operationDebugSync.ts` 从请求快照同步字段名、类型和样例；请求方式或路径不同时，先保存基本信息再导入同一次调用，只导入完整成功的 JSON 响应样例。
 
-当前迭代进入开发后，工作台 `InternalApiDebug` 在「应用产物」与「预览」之间提供「接口调试」。`/internal-api-debug/run` 通过独立 AG-UI `describe/send` 只读获取当前生命周期和已确认 TechnicalPlan。发送前核对接口完成状态、方法路径及当前后端服务的启动身份，由 `internal_api_debug_http.py` 请求当前受管后端的回环端口。默认超时为 10 秒，支持本次输入的应用凭据和 Cookie。`useInternalApiDebugSession.ts` 按工作区及正式接口保存脱敏草稿、最近响应和二十条调用摘要，不携带或比较 lifecycle iterationId。
+当前迭代进入开发后，工作台通过「接口调试」标签打开 `InternalApiDebug`。`/internal-api-debug/run` 通过独立 AG-UI `describe/send` 只读获取当前生命周期和已确认 TechnicalPlan。发送前核对接口完成状态、方法路径及当前后端服务的启动身份，由 `internal_api_debug_http.py` 请求当前受管后端的回环端口。默认超时为 10 秒，支持本次输入的应用凭据和 Cookie。`useInternalApiDebugSession.ts` 按工作区及正式接口保存脱敏草稿、最近响应和二十条调用摘要，不携带或比较 lifecycle iterationId。
 
-接口调试和页面调试共用 `DebugRuntime/DebugServiceControls.tsx` 的原接口调试服务状态弹层，以及 `DebugRuntime/DebugServiceLogs.tsx` 的底部日志。顶部拖动条调节日志高度，保留展开、还原、搜索、复制和滚动。两端各自展示目标服务的受管日志，Java 后端进程运行期间输出到 stdout/stderr 的业务日志也随订阅更新。标准预览抽屉沿用原有布局。
+接口调试使用 `DebugRuntime/DebugServiceControls.tsx` 的后端服务状态弹层，以及 `DebugRuntime/DebugServiceLogs.tsx` 的底部日志。顶部拖动条调节日志高度，支持展开、还原、搜索、复制和滚动。Java 后端进程运行期间输出到 stdout/stderr 的业务日志随订阅更新。页面预览通过原有服务状态抽屉查看前后端日志。
 
-开发阶段的「页面调试」在「接口调试」与「预览」之间。`PageDebug` 按当前正式目录和生命周期选择已完成页面，只需前端服务即可渲染，重新加载不重启服务。元素审查复用现有 iframe 协议，从当前应用 `frontend/src` 按需读取有限源码行。切到接口调试启动后端时保留当前 iframe。
+`NextDevelopmentGuide` 在开发完成提示中为页面提供「页面预览」，为接口提供「调试接口」。`developmentNextStep.ts` 按当前正式目录与生命周期校验目标，页面使用正式路由，接口继续用完整契约与 Endpoint 身份定位。服务未就绪时，`AiChatPanel` 将页面路由交给原预览面板，服务就绪后加载该页。服务启动、请求发送和进入测试仍由原入口触发。回归入口为 `pnpm test:development-artifacts`。
 
-`NextDevelopmentGuide` 在当前接口或页面的开发完成提示里提供「调试接口」或「调试页面」。`developmentNextStep.ts` 复用两个调试面板的候选列表核对完成产物，`AiChatPanel` 按本轮应用与迭代打开面板并选中对应目标。服务启动、请求发送和进入测试阶段仍由现有按钮执行。回归入口为 `pnpm test:development-artifacts`。
-
-`debug_service_launcher.py` 通过 `/preview-runtime/run` 的 `restart_frontend/restart_backend` 启停对应受管进程，保留另一端启动身份和日志。分端诊断按目标服务绑定证据、确认和修复后的重启。「预览」继续使用联动 `restart`。页面调试在前端启动回执中直接获取 `page_debug_gateway.py` 为当前轮次分配的回环入口，后续订阅按取样顺序更新。静态资源、页面路由和热更新走当前前端，`/api` 走同工作区当前 Java 实际端口。未就绪的后端返回 `503`。后端尚未启动时，`PageDebugRequestNotice` 根据网关记录的实际受阻请求显示三秒提示；后端启动失败详情在接口调试查看。回归入口为 `tests.test_page_debug_gateway`、`tests.test_preview_runtime`、`tests.test_internal_api_debug`、`pnpm test:preview-runtime` 和 `pnpm test:service-logs`。
+`debug_service_launcher.py` 通过 `/preview-runtime/run` 的 `restart_backend` 独立启动接口调试的后端，保留前端启动身份和日志。接口调试的诊断绑定后端启动失败证据，修复确认后只重启后端。「页面预览」继续使用联动 `restart`，前后端仍可通过服务状态分别停止。回归入口为 `tests.test_preview_runtime`、`tests.test_internal_api_debug`、`pnpm test:preview-runtime` 和 `pnpm test:service-logs`。
 
 ## Update Policy
 
