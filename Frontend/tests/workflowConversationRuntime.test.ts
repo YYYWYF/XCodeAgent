@@ -29,6 +29,7 @@ import { canRestorePendingWorkflowInput, type PendingWorkflowInput } from '../sr
 import { workflowClarification } from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/workflowClarification'
 import { deriveDisplayedPlanExecutionMode, resolveWorkflowForDisplay } from '../src/renderer/src/components/AiChatPanel/planExecutionMode'
 import { resolveCurrentWorkbenchWorkflow } from '../src/renderer/src/components/AiChatPanel/workbenchRunPresentation'
+import { acceptancePreviewRequestForWorkflow } from '../src/renderer/src/components/AiChatPanel/acceptancePreview'
 import { latestApplicationLifecycle } from '../src/renderer/src/service/activeApplicationPlanning'
 import type {
   ApplicationConfig,
@@ -103,6 +104,163 @@ test('底部读取的 Runtime 不借用历史确认，冷读取后采用当前 c
     assert.equal(scopedReads, 2, '冷重入轮询必须重新读取同一会话的 checkpoint 才能释放输入区')
   } finally {
     await act(async () => { root?.unmount() })
+    globalThis.fetch = savedFetch
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
+  }
+})
+
+test('验收请求收尾后仍可自动预览，重入时按原审查线程读取并提交验收', async () => {
+  const savedFetch = globalThis.fetch
+  const savedWindow = globalThis.window
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: Object.assign(new EventTarget(), {
+      devAgentStudio: { agentBaseUrl: 'http://agent.test' }
+    })
+  })
+  const identity: SessionIdentity = {
+    ...buildSessionIdentity('acceptance-session', 'acceptance-chat'),
+    workbenchPhase: 'acceptance'
+  }
+  const threadId = 'reused-review-thread'
+  const initial = buildIdleLifecycle()
+  const waiting: WorkflowRunPayload = {
+    runId: 'acceptance-run',
+    threadId,
+    events: [],
+    summary: {
+      phase: 'acceptance',
+      status: 'requires_user_input',
+      previewUrl: 'http://127.0.0.1:3000',
+      clarification: { mode: 'page_acceptance' },
+      launchResult: { attempt_id: 'launch-attempt' },
+      lifecycle: initial
+    }
+  }
+  const lifecycle: ApplicationLifecycle = {
+    ...initial,
+    revision: 2,
+    activeExecutions: {
+      [waiting.runId]: {
+        runId: waiting.runId,
+        threadId,
+        ownerSessionId: identity.sessionId,
+        phase: 'acceptance',
+        status: 'awaiting_user',
+        scope: 'application',
+        startedAt: initial.updatedAt,
+        updatedAt: initial.updatedAt,
+        pendingInteraction: {
+          id: 'acceptance',
+          type: 'page_acceptance',
+          basedOnRevision: 2,
+          createdAt: initial.updatedAt,
+          artifactRefs: [],
+          payload: {}
+        }
+      }
+    }
+  }
+  let runtime!: ReturnType<typeof useWorkflowConversation>
+  let root: ReactTestRenderer | undefined
+  let coldRead = false
+  let submitted: unknown
+  const scopedThreads: string[] = []
+  const session = {
+    threadId,
+    endpointUrl: 'http://agent.test/workflow/run',
+    /** 返回同一验收运行的待确认回执，用户提交后返回完成结果。 */
+    sendMessage: async (
+      _message: string,
+      options: Parameters<AgUiChatSession['sendMessage']>[1]
+    ) => {
+      submitted = options?.clarificationAnswers?.page_acceptance
+      const workflow = submitted
+        ? { ...waiting, summary: { phase: 'acceptance', status: 'completed' } }
+        : waiting
+      options?.onWorkflow?.(workflow)
+      return { answer: '验收结果', workflow, toolCalls: [] }
+    }
+  } as unknown as AgUiChatSession
+  const params = buildRuntimeParams({
+    activeSession: identity,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: initial,
+    agUiSessionsRef: { current: { [identity.key]: session } },
+    acquireSessionExecution: () => undefined,
+    releaseSessionExecution: () => undefined,
+    onApplicationLifecycleChange: () => undefined
+  })
+  params.getSessionMessages = () => [
+    {
+      id: 1,
+      role: 'assistant',
+      content: '',
+      workflow: {
+        ...waiting,
+        summary: { phase: 'launch_project', status: 'failed' }
+      }
+    }
+  ]
+  /** 将底部与预览使用的实际 Hook 运行快照暴露给测试。 */
+  function Probe(): ReactElement {
+    runtime = useWorkflowConversation(params)
+    return createElement('div')
+  }
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(String(init?.body))
+    const scope = request.forwardedProps.applicationLifecycle
+    if (scope.sessionId) scopedThreads.push(scope.sessionThreadId)
+    const snapshot =
+      coldRead && scope.sessionThreadId === threadId
+        ? { ...lifecycle, extensions: { ...lifecycle.extensions, sessionWorkflow: waiting } }
+        : initial
+    return sseResponse(request.threadId, request.runId, { applicationLifecycle: snapshot })
+  }
+  try {
+    await act(async () => {
+      root = create(createElement(Probe))
+    })
+    await act(async () => {
+      await runtime.handleResumePlan({ enabled: true, resumeFrom: 'launch_project' })
+    })
+    assert.equal(runtime.loading, false)
+    assert.equal(
+      deriveDisplayedPlanExecutionMode(runtime.runtimeWorkflow, runtime.loading),
+      'awaiting_acceptance'
+    )
+    assert.equal(
+      acceptancePreviewRequestForWorkflow(runtime.runtimeWorkflow, lifecycle, identity)?.attemptId,
+      'launch-attempt'
+    )
+
+    await act(async () => {
+      root?.unmount()
+    })
+    coldRead = true
+    params.applicationLifecycle = lifecycle
+    await act(async () => {
+      root = create(createElement(Probe))
+    })
+    assert.deepEqual(scopedThreads, [identity.threadId, threadId])
+    assert.equal(
+      deriveDisplayedPlanExecutionMode(runtime.runtimeWorkflow, runtime.loading),
+      'awaiting_acceptance'
+    )
+    assert.equal(
+      acceptancePreviewRequestForWorkflow(runtime.runtimeWorkflow, lifecycle, identity)?.attemptId,
+      'launch-attempt'
+    )
+    await act(async () => {
+      assert.equal(await runtime.handleAcceptPreview(), true)
+    })
+    assert.equal(submitted, 'accepted')
+    assert.equal(runtime.runtimeWorkflow, undefined)
+  } finally {
+    await act(async () => {
+      root?.unmount()
+    })
+    workspaceRecoveryAttachments.invalidate()
     globalThis.fetch = savedFetch
     Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
   }

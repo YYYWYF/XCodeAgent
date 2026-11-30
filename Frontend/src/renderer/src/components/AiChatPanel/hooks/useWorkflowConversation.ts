@@ -73,6 +73,11 @@ import {
   type ClarificationAnswers
 } from '../components/WorkflowRunCard'
 import { workflowClarification } from '../components/WorkflowRunCard/workflowClarification'
+import {
+  currentAcceptanceWorkflow,
+  ownedAcceptanceExecution,
+  workflowAwaitingAcceptance
+} from '../acceptancePreview'
 import { latestDevelopmentTarget } from '../developmentNextStep'
 import type { AgentChatMessage } from '../types'
 import { ownedWorkbenchExecution, workbenchExecutionRunning } from '../workbenchRunPresentation'
@@ -279,11 +284,7 @@ type UseWorkflowConversationParams = {
   onEnterReviewPhase: () => void
   onEnterAcceptancePhase: () => void
   onElementContextConsumed: (context: InspectedElementContext) => void
-  onPreviewReady: (
-    target: WorkflowPreviewTarget,
-    workflow: WorkflowRunPayload,
-    identity: SessionIdentity
-  ) => void
+  onPreviewReady: (target: WorkflowPreviewTarget) => void
   publishAiMessage: (mode: EditorMode, content: string) => void
   releaseSessionExecution: (sessionKey: string) => void
   sessionExecutions: SessionExecutionEntry[]
@@ -1041,13 +1042,19 @@ export function useWorkflowConversation({
     const requestGeneration = ++connectionRequestGenerationRef.current
     const sessionKey = activeInputRef.current.key
     const resultSession = activeSessionRef.current
+    const acceptanceExecution = ownedAcceptanceExecution(applicationLifecycleRef.current, resultSession)
     /** 查询只允许回写发起时的会话和当前代次，切换会话后丢弃迟到结果。 */
     const isCurrent = (): boolean => requestGeneration === connectionRequestGenerationRef.current &&
       sessionKey === activeInputRef.current.key
     setConnectionState((current) => beginConnectionRequest(current, requestGeneration))
     try {
-      const lifecycle = await getApplicationLifecycle(application, undefined,
-        resultSession ? { ...resultSession, fresh } : undefined)
+      const lifecycle = await getApplicationLifecycle(
+        application,
+        undefined,
+        resultSession
+          ? { ...resultSession, threadId: acceptanceExecution?.threadId ?? resultSession.threadId, fresh }
+          : undefined
+      )
       if (!isCurrent()) return false
       setLifecycleSyncError(undefined)
       applicationLifecycleRef.current = lifecycle
@@ -1116,12 +1123,13 @@ export function useWorkflowConversation({
     }
   }
 
-  // 冷启动或切换会话必须收口初始连接；没有 lifecycle/运行中 Run 时也不能永久停在 connecting。
+  const acceptanceCheckpointThreadId = ownedAcceptanceExecution(applicationLifecycle, activeSession)?.threadId
+  // 冷启动先收口连接；生命周期稍后给出验收执行线程时，补读该线程的当前快照。
   useEffect(() => {
     // 会话列表尚未读完时复用入口 lifecycle；选中真实会话后再按 owner/thread 恢复。
     if (!activeSessionRef.current && applicationLifecycleRef.current) return
     if (application.workspaceRoot) void refreshExecutionRecoveryLifecycle()
-  }, [application.id, application.workspaceRoot, activeSession?.key, draftKey])
+  }, [application.id, application.workspaceRoot, activeSession?.key, draftKey, acceptanceCheckpointThreadId])
 
   const resultRecoveryExecutionRef = useRef<{ key: string; runId?: string }>()
   useEffect(() => {
@@ -1510,7 +1518,7 @@ export function useWorkflowConversation({
       return latestMessages
     }
 
-    /** 在 AG-UI 实时回调中立即转交一次成功启动信号，避免被最终运行态更新批处理丢失。 */
+    /** 同步当前 AG-UI 状态，自由修改完成时立即转交一次预览信号。 */
     const updateWorkflow = (nextWorkflow: WorkflowRunPayload): void => {
       const nextPhase = workflowExecutionPhase(nextWorkflow)
       if (nextPhase) updateSessionExecutionPhase(identity.key, nextPhase)
@@ -1525,17 +1533,15 @@ export function useWorkflowConversation({
       setLiveWorkflows((current) => ({ ...current, [identity.key]: nextWorkflow }))
       updateAssistantMessage(streamedContent, nextWorkflow, streamedToolCalls)
 
-      if (editorMode !== 'frontend') return
+      if (
+        editorMode !== 'frontend' ||
+        nextWorkflow.summary.phase !== 'conversation' ||
+        !isPlanControlResponseCurrent()
+      ) return
       const previewTarget = workflowPreviewTarget(nextWorkflow, true)
       if (!previewTarget || notifiedPreviewTargetsRef.current.has(previewTarget.key)) return
-      if (
-        nextWorkflow.summary.phase !== 'conversation' &&
-        (!nextWorkflow.summary.launchResult?.attempt_id || !isPlanControlResponseCurrent())
-      ) {
-        return
-      }
       notifiedPreviewTargetsRef.current.add(previewTarget.key)
-      onPreviewReady(previewTarget, nextWorkflow, identity)
+      onPreviewReady(previewTarget)
     }
     /** 过滤迟到的 Plan Control lifecycle，避免旧请求覆盖新会话的全局快照。 */
     const onPlanControlLifecycle = (lifecycle: ApplicationLifecycle): void => {
@@ -1870,10 +1876,15 @@ export function useWorkflowConversation({
       return false
     } finally {
       finalizeSessionExecution()
-      // 开发续接的完成快照继续承接原选择卡；checkpoint 读取返回前不能让旧缓存顶替本次结果。
+      // 待验收快照为预览和验收按钮提供当前状态；开发续接的完成快照继续承接原选择卡。
       // 新请求仍在入口清空该会话 Runtime，其余结果保持原有收尾回收。
-      setLiveWorkflows((current) => options?.workflowAction === 'continue_revision_build' &&
-        current[identity.key]?.summary.status === 'completed' ? current : omitKey(current, identity.key))
+      setLiveWorkflows((current) =>
+        workflowAwaitingAcceptance(current[identity.key]) ||
+        (options?.workflowAction === 'continue_revision_build' &&
+          current[identity.key]?.summary.status === 'completed')
+          ? current
+          : omitKey(current, identity.key)
+      )
       // 断连也可能发生在已消费并完成之后；收口本地流后只读恢复同一 Run 的结果。
       if (options?.workflowAction === 'continue_revision_build' && activeInputRef.current.key === identity.key) {
         await refreshExecutionRecoveryLifecycle(true)
@@ -2602,8 +2613,17 @@ export function useWorkflowConversation({
 
   /** 通过结构化验收动作继续 acceptance 节点，禁止普通文本冒充验收通过。 */
   const handleAcceptPreview = async (): Promise<boolean> => {
-    if (!activeWorkflow || loading || workspaceBusy) return false
-    return handleSubmitClarification(activeWorkflow, { page_acceptance: 'accepted' })
+    const workflow = currentAcceptanceWorkflow(
+      activeRuntimeKey ? liveWorkflows[activeRuntimeKey] : undefined,
+      applicationLifecycle,
+      activeSession
+    )
+    if (!workflow || loading || workspaceBusy) return false
+    // 冷恢复时 checkpoint 可能仍携带启动中的 lifecycle；验收门以已核对的当前登记为准。
+    return handleSubmitClarification(
+      { ...workflow, summary: { ...workflow.summary, lifecycle: applicationLifecycle } },
+      { page_acceptance: 'accepted' }
+    )
   }
 
   /** 在原审查会话和执行范围内重新调用失败的扫描或修复模型子步骤。 */

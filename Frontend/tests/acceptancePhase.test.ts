@@ -24,10 +24,10 @@ import {
 import { DEFAULT_ASSISTANT_PANEL_RATIO } from '../src/renderer/src/components/AiChatPanel/constants'
 import { acceptancePreviewCanFocus } from '../src/renderer/src/components/AiChatPanel/globalFallbackState'
 import {
-  acceptancePreviewForOwner,
-  acceptancePreviewWhenReady,
-  type AcceptancePreviewRequest
+  acceptancePreviewRequestForWorkflow,
+  acceptancePreviewWhenReady
 } from '../src/renderer/src/components/AiChatPanel/acceptancePreview'
+import { createSessionIdentity } from '../src/renderer/src/components/AiChatPanel/hooks/sessionRuntime'
 import type { PreviewRuntimePayload } from '../src/renderer/src/service/previewRuntime'
 import { phaseEntryRightPanelLayout } from '../src/renderer/src/components/AiChatPanel/hooks/useAssistantPreviewLayout'
 import type { RightPanelLayout, RightPanelState } from '../src/renderer/src/components/AiChatPanel/types'
@@ -131,13 +131,71 @@ test('验收等待态自动生成预览目标且不展示代码审查结果', ()
 })
 
 test('验收根据预览模式在当前启动轮次就绪后等待 iframe 或直接显示浏览器入口', () => {
-  const owner = { workspace: '/app', sessionKey: 'current-session', runId: 'acceptance-run' }
-  const request: AcceptancePreviewRequest = {
-    ...owner,
-    key: 'acceptance-thread:acceptance-run',
-    attemptId: 'current-attempt',
-    url: 'http://127.0.0.1:3000'
+  const workflow = acceptanceWorkflow()
+  const owner = createSessionIdentity({
+    workspaceRoot: '/app',
+    sessionId: 'current-session',
+    threadId: 'chat-thread',
+    workbenchPhase: 'acceptance',
+    workflowId: 'app-1',
+    editorMode: 'frontend'
+  })
+  const createdAt = '2026-11-30T00:00:00Z'
+  const execution = acceptanceExecution({
+    ownerSessionId: owner.sessionId,
+    pendingInteraction: {
+      id: 'acceptance',
+      type: 'page_acceptance',
+      basedOnRevision: 1,
+      payload: {},
+      artifactRefs: [],
+      createdAt
+    }
+  })
+  const lifecycle: ApplicationLifecycle = {
+    application: { id: owner.workflowId },
+    updatedAt: createdAt,
+    revision: 1,
+    initialization: { stage: 'ready_for_workbench', status: 'completed' },
+    activeExecutions: { [execution.runId]: execution },
+    extensions: {}
   }
+  workflow.summary.clarification = { mode: 'page_acceptance' }
+  workflow.summary.launchResult = { attempt_id: 'current-attempt' }
+  const request = acceptancePreviewRequestForWorkflow(workflow, lifecycle, owner)
+  assert.ok(request)
+  assert.equal(
+    acceptancePreviewRequestForWorkflow(workflow, lifecycle, {
+      ...owner,
+      sessionId: 'other-session'
+    }),
+    undefined
+  )
+  assert.equal(
+    acceptancePreviewRequestForWorkflow(workflow, lifecycle, { ...owner, workflowId: 'other-app' }),
+    undefined
+  )
+  assert.equal(
+    acceptancePreviewRequestForWorkflow({ ...workflow, runId: 'other-run' }, lifecycle, owner),
+    undefined
+  )
+  assert.equal(
+    acceptancePreviewRequestForWorkflow(
+      { ...workflow, threadId: owner.threadId },
+      lifecycle,
+      owner
+    ),
+    undefined
+  )
+  assert.equal(
+    acceptancePreviewRequestForWorkflow(
+      { ...workflow, summary: { status: 'completed' } },
+      lifecycle,
+      owner
+    ),
+    undefined
+  )
+
   const running: NonNullable<PreviewRuntimePayload['runtime']> = {
     attemptId: request.attemptId,
     status: 'running',
@@ -158,12 +216,6 @@ test('验收根据预览模式在当前启动轮次就绪后等待 iframe 或直
     { backend: { status: 'failed' } },
     { previewUrl: 'http://127.0.0.1:3001' }
   ]
-  assert.equal(acceptancePreviewForOwner(request, { ...owner, workspace: '/other' }), undefined)
-  assert.equal(
-    acceptancePreviewForOwner(request, { ...owner, sessionKey: 'other-session' }),
-    undefined
-  )
-  assert.equal(acceptancePreviewForOwner(request, { ...owner, runId: 'other-run' }), undefined)
   for (const externalBrowser of [false, true]) {
     assert.equal(
       acceptancePreviewWhenReady(request, undefined, pagePath, externalBrowser),
@@ -175,12 +227,7 @@ test('验收根据预览模式在当前启动轮次就绪后等待 iframe 或直
         undefined
       )
     }
-    const target = acceptancePreviewWhenReady(
-      acceptancePreviewForOwner(request, owner),
-      running,
-      pagePath,
-      externalBrowser
-    )
+    const target = acceptancePreviewWhenReady(request, running, pagePath, externalBrowser)
     assert.equal(target?.url, url)
     assert.equal(target?.reveal, externalBrowser ? 'service-ready' : 'iframe-load')
     assert.equal(
@@ -235,10 +282,11 @@ test('空目标不会遮蔽确认卡绑定目标，页面目标不随右侧选�
   workflow.summary.target = {}
   workflow.state = { change_target: {} }
   assert.deepEqual(revisionStartTarget(workflow), { type: 'application' })
-  workflow.summary.revisionImpact = { interactionId: 'impact' } as NonNullable<typeof workflow.summary.revisionImpact>
-  const lifecycle = { pendingRevisionImpact: { interactionId: 'impact', target: { type: 'page', pageId: 'journey' } } } as ApplicationLifecycle
-  assert.deepEqual(revisionStartTarget(workflow, lifecycle), { type: 'page', pageId: 'journey' })
+  workflow.state.change_target = { type: 'page', pageId: 'journey' }
+  assert.deepEqual(revisionStartTarget(workflow), { type: 'page', pageId: 'journey' })
   workflow.summary.target = { type: 'endpoint', apiContractId: 'api', endpointId: 'get' }
+  assert.deepEqual(revisionStartTarget(workflow), workflow.state.change_target)
+  workflow.state.change_target = {}
   assert.deepEqual(revisionStartTarget(workflow), workflow.summary.target)
 })
 

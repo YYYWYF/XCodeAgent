@@ -396,9 +396,7 @@ OpenAI 兼容模型 HTTP 客户端通过 `services/model_request_cancellation.py
 
 Use this file before broad code exploration. It is a routing map, not full documentation: read the matching row, then inspect only the listed entry files and nearby code.
 
-当前版本的「页面预览」在开发、测试、审查和验收阶段共用 `BrowserPreviewPanel`。`AiChatPanel` 提供标签入口、页面头部与页面概览的打开操作及原有全屏入口。自由修改成功后沿原 Workflow 回执打开预览。历史版本的「应用预览」通过 `ReleasedVersionPanel` 独立打开。
-
-「页面预览」由 `AiChatPanel` 根据当前阶段与 `.devagentstudio/application.json` 的 `auth.enable` 选择模式。启用一号通的应用在开发与验收阶段由 `BrowserPreviewPanel` 从 `/preview-runtime/run` 的当前快照取得实际前端端口和同源目标路由。服务就绪后显示「跳转浏览器预览」，复用 Electron 系统浏览器 IPC，禁用内嵌导航与元素审查，保留服务管理。测试与审查阶段及未启用一号通的应用使用 iframe。验收自动预览由 `AiChatPanel/acceptancePreview.ts` 核对当前工作区、验收会话、Run、相同 `launchResult.attempt_id` / `attemptId`、地址和前后端就绪。普通应用等待目标 iframe 的 load，一号通应用在本轮服务就绪后展示入口和验收操作。故障沿既有对话与恢复入口展示。回归入口包括 `tests.test_project_launcher`、`pnpm test:acceptance-phase` 和 `pnpm test:preview-runtime`。
+当前版本的开发和验收预览由 `AiChatPanel` 根据 `.devagentstudio/application.json` 的正式 `auth.enable` 选择模式。一号通启用时 `BrowserPreviewPanel` 从 `/preview-runtime/run` 的当前快照取得实际前端端口和同源目标路由。服务就绪后显示「跳转浏览器预览」，复用 Electron 系统浏览器 IPC，禁用内嵌导航与元素审查，保留服务管理。普通应用继续使用 iframe。`useWorkflowConversation` 在请求收尾后保留待验收快照，重入时按当前验收会话持有的执行线程读取 checkpoint。`AiChatPanel/acceptancePreview.ts` 以当前工作流和未提交的验收门定位预览，核对工作区、验收会话、Run、执行线程、相同 `launchResult.attempt_id` / `attemptId`、地址和前后端就绪。普通应用等待目标 iframe 的 load，一号通应用在本轮服务就绪后展示入口和验收操作。故障沿既有对话与恢复入口展示。回归：`tests.test_project_launcher`、`pnpm test:acceptance-phase`、`pnpm test:preview-runtime`、`pnpm test:connection-recovery`。
 
 审查确认进入验收时先激活验收会话并恢复对话分栏，展示 `launch_project` 的工程识别、后端启动、前端启动及就绪步骤。`hooks/useAssistantPreviewLayout.ts::phaseEntryRightPanelLayout` 清除上阶段的全宽/隐藏布局；`globalFallbackState.ts::acceptancePreviewCanFocus` 仅在当前 execution 为 `awaiting_acceptance`、预览已打开且没有故障兜底时铺满验收预览。已有预览、阶段切换或启动 ready 进度均不能提前隐藏对话；恢复运行、停止或失败继续展示步骤和原恢复入口。回归：`pnpm test:acceptance-phase`、`pnpm test:connection-recovery`。
 

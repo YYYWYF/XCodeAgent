@@ -78,11 +78,7 @@ import PreviewRepairControls from '../BrowserPreviewPanel/PreviewRepairControls'
 import { previewRepairExecutionBlocks } from '../BrowserPreviewPanel/serviceStatusPolicy'
 import { usePreviewRuntime } from './hooks/usePreviewRuntime'
 import { usePlanningSessionPersistence } from './hooks/usePlanningSessionPersistence'
-import {
-  acceptancePreviewForOwner,
-  acceptancePreviewWhenReady,
-  type AcceptancePreviewRequest
-} from './acceptancePreview'
+import { acceptancePreviewRequestForWorkflow, acceptancePreviewWhenReady } from './acceptancePreview'
 import ChatComposer from './components/ChatComposer'
 import {
   PRODUCT_CONVERSATION_PLACEHOLDER,
@@ -1151,8 +1147,7 @@ export default function AiChatPanel({
     []
   )
   const handledPreviewTargetRef = useRef('')
-  const [acceptancePreviewRequest, setAcceptancePreviewRequest] =
-    useState<AcceptancePreviewRequest>()
+  const [handledAcceptancePreviewKey, setHandledAcceptancePreviewKey] = useState('')
   // 已处理过完成跳转的实体设计运行，避免打开历史会话时再次跳回信息面板。
   const handledEntityDesignRunRef = useRef<Set<string>>(new Set())
   // 标记当前实体会话是否在本应用会话内真实运行过（经历过 loading）。
@@ -1987,26 +1982,9 @@ export default function AiChatPanel({
     ]
   )
 
-  /** 验收地址先登记为待展示请求，自由修改完成仍沿原入口直接打开。 */
+  /** 自由修改完成后直接打开当前页面的预览。 */
   const handlePreviewReady = useCallback(
-    (
-      target: WorkflowPreviewTarget,
-      workflow: WorkflowRunPayload,
-      identity: SessionIdentity
-    ): void => {
-      if (workflow.summary.phase !== 'conversation') {
-        const attemptId = workflow.summary.launchResult?.attempt_id
-        if (attemptId) {
-          setAcceptancePreviewRequest({
-            ...target,
-            attemptId,
-            runId: workflow.runId,
-            sessionKey: identity.key,
-            workspace: identity.workspaceRoot
-          })
-        }
-        return
-      }
+    (target: WorkflowPreviewTarget): void => {
       const url = composePreviewUrl(target.url, activePreviewPath)
       if (url) openWorkflowPreview({ ...target, url })
     },
@@ -3405,14 +3383,30 @@ export default function AiChatPanel({
         workflowIdentity
       )
   const scopedExecution = targetExecutionContext.execution
+  const acceptancePreviewRequest = useMemo(
+    () =>
+      editorMode === 'frontend' &&
+      activeWorkbenchPhase === 'acceptance' &&
+      activeSession?.workspaceRoot === application.workspaceRoot
+        ? acceptancePreviewRequestForWorkflow(
+            currentWorkbenchWorkflow,
+            applicationLifecycle,
+            activeSession
+          )
+        : undefined,
+    [
+      editorMode,
+      activeWorkbenchPhase,
+      activeSession,
+      application.workspaceRoot,
+      currentWorkbenchWorkflow,
+      applicationLifecycle
+    ]
+  )
   const currentAcceptancePreview =
-    activeWorkbenchPhase === 'acceptance'
-      ? acceptancePreviewForOwner(acceptancePreviewRequest, {
-          workspace: application.workspaceRoot,
-          sessionKey: activeSession?.key,
-          runId: scopedExecution?.runId
-        })
-      : undefined
+    acceptancePreviewRequest?.key === handledAcceptancePreviewKey
+      ? undefined
+      : acceptancePreviewRequest
   const latestWorkflowForDisplay = resolveWorkflowForDisplay(activeWorkflow, displayedMessages)
   // 新建对话的空白草稿不归属于任何历史 Run；应用级 execution 不能重新锁住输入区。
   const detachedConversationDraft =
@@ -3857,13 +3851,20 @@ export default function AiChatPanel({
       } else if (key === 'internal-api-debug' && internalDebugAllowed) {
         setRightPanel({ type: 'internal-api-debug' })
       } else if (key === 'preview') {
-        setAcceptancePreviewRequest(undefined)
+        if (acceptancePreviewRequest) setHandledAcceptancePreviewKey(acceptancePreviewRequest.key)
         setRightPanel({ type: 'preview' })
       } else if (key === 'source') {
         setRightPanel({ type: 'source' })
       }
     },
-    [designDocs, generatingDesignDocKey, internalDebugAllowed, isApplicationPlanningPhase, setRightPanel]
+    [
+      acceptancePreviewRequest,
+      designDocs,
+      generatingDesignDocKey,
+      internalDebugAllowed,
+      isApplicationPlanningPhase,
+      setRightPanel
+    ]
   )
 
   // 离开开发会话后退出旧差异，避免切回分栏时重新出现其他会话的文件。
@@ -4216,9 +4217,7 @@ export default function AiChatPanel({
   const revealAcceptancePreview = useCallback((): void => {
     if (!readyAcceptancePreview || !currentAcceptancePreview) return
     openWorkflowPreview(readyAcceptancePreview, preloadingAcceptancePreview?.key)
-    setAcceptancePreviewRequest((request) =>
-      request === currentAcceptancePreview ? undefined : request
-    )
+    setHandledAcceptancePreviewKey(currentAcceptancePreview.key)
   }, [
     currentAcceptancePreview,
     openWorkflowPreview,
@@ -4312,7 +4311,9 @@ export default function AiChatPanel({
       setPreviewError(runtimePreviewLaunchError || '前端服务尚未启动完成，暂时无法预览页面')
       return
     }
-    if (!externalBrowserPreview) setAcceptancePreviewRequest(undefined)
+    if (!externalBrowserPreview && acceptancePreviewRequest) {
+      setHandledAcceptancePreviewKey(acceptancePreviewRequest.key)
+    }
     ensureRightPanelVisible()
     setPreviewError('')
     setRightPanel({
