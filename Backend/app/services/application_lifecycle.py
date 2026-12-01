@@ -306,6 +306,7 @@ def start_workbench_execution(
     test_interaction_submission: dict[str, Any] | None = None,
     task_plan_interaction_submission: dict[str, Any] | None = None,
     api_design_interaction_submission: dict[str, Any] | None = None,
+    node_debug: bool = False,
 ) -> ApplicationLifecycle:
     """原子登记计划执行及全部资源锁，并保持初始化完成状态不变。"""
 
@@ -331,6 +332,13 @@ def start_workbench_execution(
         if current is None:
             raise ApplicationLifecycleConflictError(
                 "进入计划执行模式前必须先创建生命周期状态。"
+            )
+        if node_debug:
+            from app.services.node_debug_execution import node_debug_replacement
+
+            # 只处理该 Thread 当前的占用；不要求客户端提供或证明任何旧 Run。
+            replaces_run_id = node_debug_replacement(
+                current, thread_id=thread_id, owner_session_id=owner_session_id,
             )
         if replaces_run_id and replaces_run_id not in current.active_executions:
             raise ApplicationLifecycleConflictError("要继续的工作台执行已不存在，请重新发起任务。")

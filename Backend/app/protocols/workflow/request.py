@@ -20,6 +20,7 @@ from app.services.frontend_page_tree import project_plan_page_records
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.services.project_plan import TECHNICAL_PLAN_ARTIFACT_TYPE
 from app.services.initial_requirement_request import merge_initial_requirement_request
+from app.protocols.workflow.node_debug import is_node_debug_request
 
 from app.workspace.plan_documents import load_project_plan_json
 from app.workspace.spec_documents import load_requirement_spec_json, load_ui_designs_json
@@ -72,9 +73,10 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
     才会使用 AG-UI 消息列表中的最后一条用户消息。
     """
 
+    node_debug = is_node_debug_request(payload)
     forwarded_props = _optional_dict(payload.get("forwardedProps")) or {}
     from app.protocols.workflow.resume_source import resume_reference
-    reference = resume_reference(payload)
+    reference = None if node_debug else resume_reference(payload)
     application = _optional_dict(forwarded_props.get("application")) or {}
     state: dict[str, Any] = {}  # SDK 展示状态不能作为执行输入。
     workspace = (
@@ -84,7 +86,7 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         or _optional_text(application.get("workspaceRoot"))
     )
     # 显式 source identity 只供当前仍支持的继续和修订动作使用。
-    explicit_resume_execution_run_id = (
+    explicit_resume_execution_run_id = "" if node_debug else (
         _optional_text(payload.get("resumeExecutionRunId"))
         or _optional_text(payload.get("resume_execution_run_id"))
         or _optional_text(forwarded_props.get("resumeExecutionRunId"))
@@ -713,6 +715,9 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         request = merge_initial_requirement_request(workspace, request, original_request)
     if workflow_scope in APPLICATION_PLANNING_SCOPES:
         resume_values["awaiting_initial_request"] = False
+    if node_debug and resume_from == "integration_test":
+        from app.services.integration_test_reentry import fresh_integration_test_fields
+        resume_values.update(fresh_integration_test_fields())
     return {
         "plan_control_run_id": (
             _optional_text(payload.get("planControlRunId"))
@@ -767,6 +772,7 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         "editor_mode": editor_mode,
         "workflow_scope": workflow_scope,
         "workflow_debug_enabled": bool(debug_state.get("enabled")),
+        "node_debug": node_debug,
         "thread_id": (
             _optional_text(payload.get("thread_id"))
             or _optional_text(payload.get("threadId"))

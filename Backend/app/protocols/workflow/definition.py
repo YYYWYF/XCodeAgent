@@ -125,6 +125,11 @@ def workflow_capabilities() -> dict[str, Any]:
             "workflowStateField": "state", "duplicateResult": False,
             "resumeRequestField": "forwardedProps.resumeReference",
             "resumeAuthority": "backend-checkpoint", "materialAddressing": "sha256",
+            "nodeDebug": {
+                "requestField": "forwardedProps.workflowDebug",
+                "authority": "current-thread-checkpoint",
+                "newRun": True, "requiresSourceRun": False,
+            },
             "artifactReadEndpoint": "/workflow-artifacts/run", "historicalCompatibility": False,
         },
         "unitTestRepairBudget": {

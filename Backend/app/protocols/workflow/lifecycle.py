@@ -127,7 +127,8 @@ def begin_workflow_lifecycle(
     ] if isinstance(raw_claims, list) else None
     if approved_repair_claims:
         resource_claims = [*(resource_claims or []), *approved_repair_claims]
-    explicit_resume_run_id = str(
+    node_debug = bool(workflow_inputs.get("node_debug"))
+    explicit_resume_run_id = "" if node_debug else str(
         resume_values.get("resume_execution_run_id") or ""
     ).strip()
     if explicit_resume_run_id:
@@ -193,6 +194,7 @@ def begin_workflow_lifecycle(
         test_interaction_submission=test_submission,
         task_plan_interaction_submission=task_plan_submission,
         api_design_interaction_submission=api_design_submission,
+        node_debug=node_debug,
     )
     # application_revision 仍可能停在草稿确认门，只有节点确认全部正式产物后
     # 才能把 formal revision 切成 building，避免运行登记提前改变业务事实。

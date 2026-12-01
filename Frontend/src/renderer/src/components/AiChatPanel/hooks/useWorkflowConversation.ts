@@ -8,7 +8,7 @@ import type { WorkbenchRunRefreshConnection } from './useWorkbenchRunRefresh'
 import { backendRequestErrorMessage, isBackendTransportError } from '../../../service/backendRequestFailure'
 import type { MutableRefObject, SetStateAction } from 'react'
 import { randomUUID } from '@ag-ui/client'
-import { workflowDebugEndedControl, workflowDebugResumeSource } from '../workflowDebugResume'
+import { workflowDebugResumeSource } from '../workflowDebugResume'
 import { canEnterModifiedTesting, performanceTestRestartTarget } from '../modifiedTestEntry'
 import { executionRecoveryForSession, executionRecoveryReadError } from '../executionRecoveryState'
 import { NO_RECOVERY_ENTRY_ERROR } from '../globalFallbackState'
@@ -106,7 +106,6 @@ import {
 } from './sessionRuntime'
 import {
   planExecutionForPage,
-  planExecutionContextForRun,
   withWorkflowExecutionStatus,
   workflowCodeReviewRetry,
   workflowExecutionEnded,
@@ -926,7 +925,7 @@ export function useWorkflowConversation({
   ): Promise<void> => {
     // 重入时即使本地流登记为空，Backend 仍运行也不能再次启动当前会话。
     if (workbenchExecutionRunning(ownedWorkbenchExecution(applicationLifecycleRef.current, activeSession))) return
-    // 已有上下文的调试先解析业务 Graph；结束后新建 Run，暂停后仍走原执行续接。
+    // 已有上下文的调试定位实际业务 Graph，在该 Thread 的当前状态上启动新 Run。
     if (workflowDebug?.enabled && workflowDebug.resumeFrom && activeWorkflow) {
       await handleResumePlan(workflowDebug)
       return
@@ -2645,7 +2644,7 @@ export function useWorkflowConversation({
     })
   }
 
-  /** 按指定节点恢复当前计划，保留原执行引用，并支持权限续接使用独立文案。 */
+  /** 在当前业务 Graph Thread 上重新执行指定节点，不提交旧 Run 恢复凭据。 */
   const handleResumePlan = async (
     workflowDebug?: WorkflowDebugOptions,
     authorizationAction?: string
@@ -2656,21 +2655,13 @@ export function useWorkflowConversation({
     const source =
       workflowDebugResumeSource(activeWorkflow, messages, lifecycle, workflowDebug.resumeFrom) ||
       activeWorkflow
-    const execution = planExecutionContextForRun(lifecycle, {
-      runId: source.runId,
-      threadId: source.threadId
-    }).execution
-    const ended = Boolean(workflowDebugEndedControl(activeWorkflow, messages, lifecycle))
     await sendWorkflowMessage(
       authorizationAction || `从 ${workflowDebug.resumeFrom} 节点继续执行 workflow 调试。`,
       {
         // 输入框发起的节点调试会消费草稿，权限续接按钮保留用户正在编辑的内容。
         clearDraft: !authorizationAction,
-        // 已成功 End 的执行没有续接令牌；显式调试建立新 Run，只复用原业务 Graph 线程。
-        resumeReference: ended ? undefined : { runId: source.runId, threadId: source.threadId },
+        // 只传业务 Graph Thread；节点输入由后端读取该 Thread 的当前 checkpoint。
         executionThreadId: source.threadId,
-        // 仅当前 lifecycle 登记的执行能提供续接令牌，控制/失败消息的 Run ID 不能代替。
-        resumeExecutionRunId: ended ? undefined : execution?.runId,
         selectedPageId: workflowSelectedPageId(source) || selectedPageId,
         titleFrom: authorizationAction || '从指定节点继续执行',
         workflowDebug
