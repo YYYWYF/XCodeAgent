@@ -49,6 +49,7 @@ def observe_model_operation(operation: str, *, business_stage: str | None = None
 _MAPPING_OPERATIONS = {
     "database": {
         "operation": "database_classify_operation",
+        "join": "database_generate_join_mapping",
         "query": "database_generate_query_mapping",
         "write": "database_generate_write_mapping",
         "return": "database_generate_response_mapping",

@@ -4,6 +4,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
+from app.domain.api_design_database import DatabaseJoin
 from app.domain.api_design import DatabaseBinding
 from app.domain.api_design_fields import ApiDesignModel
 
@@ -45,6 +46,7 @@ class MappingModelResult(ApiDesignModel):
 class GeneratedMapping(ApiDesignModel):
     """完整生成结果包含识别后的操作与配置，不能携带来源或契约身份。"""
 
+    database_joins: list[DatabaseJoin] = Field(default_factory=list, alias="databaseJoins", max_length=32)
     database_operation: AssistDatabaseOperation = Field(alias="databaseOperation")
     database_query: dict[str, Any] | None = Field(default=None, alias="databaseQuery")
     database_writes: list[dict[str, Any]] = Field(default_factory=list, alias="databaseWrites", max_length=300)

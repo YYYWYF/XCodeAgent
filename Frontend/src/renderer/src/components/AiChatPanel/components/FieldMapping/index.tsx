@@ -9,6 +9,7 @@ import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigMo
 import ApiDesignConfigModal from '../WorkflowRunCard/ApiDesignConfigModal'
 import { apiDesignFieldKey, createUnconfiguredFieldMapping, defaultDatabaseOperation, validateApiDesignDraft } from '../WorkflowRunCard/apiDesignSerialization'
 import ExternalMapping from './ExternalMapping'
+import { JoinPlan, JoinSourceSummary, JoinTablePicker, JoinLoadError, selectJoinTables, useJoinMetadata } from './DatabaseJoins'
 import DatabaseMapping from './DatabaseMapping'
 import StaticMapping, { StaticDataCard } from './StaticMapping'
 import { mappingCandidates, resetDraftForDatabaseOperation, selectionKey, tableIsSelected } from './model'
@@ -25,6 +26,8 @@ import type { MappingAssistRequest } from '../../../../typings/endpointDesignAss
 import { staticFields } from './staticData'
 import { useMockDataAssist } from './useMockDataAssist'
 import { resolveDatabaseGuideEntities, resolveDatabasePrerequisite, type DatabaseModeHint } from './databasePrerequisite'
+
+type SourceChoice = BindingSelection['sourceType'] | 'database_join'
 
 type Props = {
   workspaceRoot: string; target?: ApiDesignConfigTarget; contracts: DevelopmentPlanningApiContract[]
@@ -45,7 +48,8 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   const [editingRules, setEditingRules] = useState(0)
   /** 汇总尚未应用的规则编辑器，防止确认旧值。 */
   const trackRuleEditing = useCallback((delta: number) => setEditingRules((count) => count + delta), [])
-  const [kind, setKind] = useState<BindingSelection['sourceType']>()
+  const [sourceChoice, setSourceChoice] = useState<SourceChoice>()
+  const kind = sourceChoice === 'database_join' ? 'database' : sourceChoice
   const [guideEntityId, setGuideEntityId] = useState<string>()
   const [sourceChanging, setSourceChanging] = useState(false)
   const [pendingSelection, setPendingSelection] = useState<BindingSelection | null>(null)
@@ -57,20 +61,29 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   const validationErrors = entry ? validateApiDesignDraft(entry.value.draft) : {}
   // 校验仅属于本次提交的草稿；清空、切换或继续编辑后不沿用旧提示。
   const errors = !entry?.readOnly && validation?.draft === entry?.value.draft ? validation?.errors || {} : {}
-  const unavailableTable = Boolean(selection && !tableIsSelected(selection, tables))
+  const databaseSelection = selection?.sourceType === 'database' ? selection : undefined
+  const joins = entry?.value.draft.databaseJoins
+  const isMultiTable = Boolean(databaseSelection && joins !== undefined)
+  const tableLabels = new Map(tables.filter((item) => databaseSelection && item.sourceId === databaseSelection.sourceId
+    && item.schema === databaseSelection.schema).map((item) => [item.table, item.description || item.table]))
+  const activeSourceChoice = isMultiTable ? 'database_join' : selection?.sourceType
+  const related = useJoinMetadata(workspaceRoot, entry?.readOnly ? undefined : databaseSelection, entry?.readOnly ? undefined : joins, metadata)
+  const unavailableTable = Boolean(selection && !tableIsSelected(selection, tables) || databaseSelection
+    && joins?.some((join) => !tableIsSelected({ ...databaseSelection, table: join.table }, tables)))
   const missingFields = Boolean(entry && selection && metadata && fields.some((field) => {
     const mapping = entry.value.draft.fieldMappings.find((item) => apiDesignFieldKey(item.endpointField) === apiDesignFieldKey(field))
     if (mapping?.mappingType !== 'source_mapping') return false
-    return mapping.sourceFields.some((source) => source.sourceType === 'database' && !mappingCandidates(field, selection, metadata).some((candidate) =>
+    return mapping.sourceFields.some((source) => source.sourceType === 'database' && !mappingCandidates(field, selection, metadata, related.tables).some((candidate) =>
       candidate.sourceType === 'database' && candidate.sourceId === source.sourceId && candidate.schema === source.schema
       && candidate.table === source.table && candidate.column === source.column && candidate.type === source.type))
   }))
-  const missingQueryColumns = Boolean(selection?.sourceType === 'database' && metadata && 'columns' in metadata && entry?.value.draft.databaseQuery?.items.some((item) =>
+  const missingQueryColumns = Boolean(!related.loading && !related.error && selection?.sourceType === 'database' && metadata && 'columns' in metadata && entry?.value.draft.databaseQuery?.items.some((item) =>
     (item.kind === 'group' ? item.items : [item]).some((condition) => {
       // 空列表示刚添加的未完成条件行，不应当作失效的历史列提示。
       if (!condition.column) return false
-      return condition.sourceId !== selection.sourceId || condition.schema !== selection.schema || condition.table !== selection.table
-        || !(metadata.columns || []).some((column) => column.name === condition.column && column.type === condition.type)
+      const columns = condition.table === selection.table ? metadata.columns : related.tables?.[condition.table]?.columns
+      return condition.sourceId !== selection.sourceId || condition.schema !== selection.schema
+        || !(columns || []).some((column) => column.name === condition.column && column.type === condition.type)
     })))
   const missingRequiredExternal = Boolean(entry && selection?.sourceType === 'external_api' && metadata && (metadata as { fields?: Array<{ section: string; path: string; required?: boolean }> }).fields?.some((field) => {
     if (!field.required || field.section === 'response_body') return false
@@ -93,9 +106,12 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
       ? { label: '静态字段', fields: staticSources.flatMap((field) => field.sourceType === 'static' ? [field.path] : []) }
       : selection?.sourceType === 'external_api'
         ? { label: '外部字段', fields: metadata && 'fields' in metadata ? metadata.fields?.map((field) => `${field.section}.${field.path}`) ?? [] : [] }
-        : { label: '表字段', fields: metadata && 'columns' in metadata ? metadata.columns?.map((column) => column.name) ?? [] : [] }
-  }), [fields, metadata, selection?.sourceType, staticSources])
-  const assistAvailable = editable && !sourceChanging && !metadataLoading && !unavailableTable && (
+        : { label: '表字段', fields: metadata && 'columns' in metadata ? [
+          ...(metadata.columns || []).map((column) => joins?.length ? `${databaseSelection?.table}.${column.name}` : column.name),
+          ...Object.entries(related.tables || {}).flatMap(([table, meta]) => (meta.columns || []).map((column) => `${table}.${column.name}`))
+        ] : [] }
+  }), [fields, metadata, selection?.sourceType, staticSources, databaseSelection?.table, joins?.length, related.tables])
+  const assistAvailable = editable && !sourceChanging && !metadataLoading && !related.loading && !related.error && !unavailableTable && (
     selection?.sourceType === 'static' ? staticSources.length > 0 : metadata && (
       selection?.sourceType === 'database' && 'columns' in metadata && Boolean(metadata.columns?.length)
       || selection?.sourceType === 'external_api' && 'fields' in metadata))
@@ -103,10 +119,11 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
     workspaceRoot, apiContractId: entry.value.draft.apiContractId, endpointId: entry.value.draft.endpointId,
     draft: entry.value.draft, selection, baseRevision: entry.value.baseRevision, technicalPlanHash: entry.value.technicalPlanHash
   } : undefined
-  const assistRequest = assistAvailable ? baseAssistRequest : undefined
+  const tableRecommendationRequest = assistAvailable ? baseAssistRequest : undefined
+  const assistRequest = isMultiTable && !joins?.length ? undefined : tableRecommendationRequest
   /** AI 结果采纳后沿用原草稿表单，撤销时也留在手动配置中。 */
   const editFromAssist = (draft: WorkflowApiDesignDraft): void => state.edit(draft, undefined, true)
-  const assist = useMappingAssist(assistRequest, selection?.sourceType === 'static' ? staticSources : metadata, editFromAssist)
+  const assist = useMappingAssist(assistRequest, selection?.sourceType === 'static' ? staticSources : joins?.length ? [metadata, related.tables] : metadata, editFromAssist)
   const mappingReview = useRef<HTMLElement>(null)
   // 候选只覆盖原映射区域的显示，保存、校验和撤销始终使用实际草稿。
   const previewDraft = assist.open ? assist.previewDraft : undefined
@@ -121,10 +138,10 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   const mock = useMockDataAssist(selection?.sourceType === 'static' ? baseAssistRequest : undefined, mockDisabled,
     (draft) => { assist.invalidate(); state.edit(draft) })
   const busy = workspaceBusy || assist.phase === 'applying' || mock.phase === 'applying'
-  const reviewDisabled = !assistAvailable || workspaceBusy || editingRules > 0 || mock.blocking
+  const reviewDisabled = !assistRequest || workspaceBusy || editingRules > 0 || mock.blocking
   const assistDisabled = reviewDisabled || assist.phase !== 'idle'
   const ruleContext = assistRequest && (selection?.sourceType !== 'database' || entry?.value.draft.databaseOperation) ? { request: assistRequest, fields,
-    sources: selection?.sourceType === 'static' ? staticSources : metadata ? fields.filter((field) => field.side === 'response').slice(0, 1).flatMap((field) => mappingCandidates(field, assistRequest.selection, metadata)) : [] } : undefined
+    sources: selection?.sourceType === 'static' ? staticSources : metadata ? fields.filter((field) => field.side === 'response').slice(0, 1).flatMap((field) => mappingCandidates(field, assistRequest.selection, metadata, related.tables)) : [] } : undefined
   /** 用户编辑使 AI 建议与撤销权限失效，再交给原有草稿逻辑。 */
   const editMapping: typeof state.edit = (draft, nextSelection) => { assist.invalidate(); mock.invalidate(); state.edit(draft, nextSelection) }
   /** 保存前清除建议及一次撤销，复用原草稿与正式确认链路。 */
@@ -135,16 +152,15 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   const withoutSource = fields.length === 0 && !selection && entry?.value.draft.fieldMappings.length === 0 && !entry?.value.draft.externalApiBindings?.length
   const canConfirm = !assist.open && (!selection || manualActive) && !mock.blocking && (!assist.receipt || Object.keys(validationErrors).length === 0) && editable && !sourceChanging && editingRules === 0 && assist.phase === 'idle' && mock.phase === 'idle'
     && (selection?.sourceType !== 'database' || !state.sourcesRefreshing && !state.sourcesError)
-    && (withoutSource || fields.length > 0 && Boolean(selection && (selection.sourceType === 'static' || metadata)) && !metadataLoading && !unavailableTable && !missingFields && !missingQueryColumns && !missingWriteColumns && !missingRequiredExternal)
-  const databaseSelection = selection?.sourceType === 'database' ? selection : undefined
+    && (withoutSource || fields.length > 0 && Boolean(selection && (selection.sourceType === 'static' || metadata)) && !metadataLoading && !unavailableTable && !missingFields && !missingQueryColumns && !missingWriteColumns && !missingRequiredExternal && !related.loading && !related.error)
   const prerequisite = resolveDatabasePrerequisite({ kind, mode: databaseMode, catalog, tables, loading: state.sourcesLoading, error: state.sourcesError })
 
   // 返回时仅刷新候选与真实元数据；保持当前 Endpoint、来源选择及全部内存输入。
   useEffect(() => { if (sourceRefreshKey) state.refreshSourceCandidates() }, [sourceRefreshKey])
   useEffect(() => { setGuideEntityId(undefined) }, [state.key])
 
-  useEffect(() => { setKind(undefined); setSourceChanging(false); setPendingSelection(null); setAdvanced(false); setSourceCollapsed(false); setValidation(undefined) }, [state.key, entry?.readOnly])
-  useEffect(() => { if (selection) setKind(selection.sourceType) }, [state.key, selection?.sourceType])
+  useEffect(() => { setSourceChoice(undefined); setSourceChanging(false); setPendingSelection(null); setAdvanced(false); setSourceCollapsed(false); setValidation(undefined) }, [state.key, entry?.readOnly])
+  useEffect(() => { setSourceChoice(activeSourceChoice) }, [state.key, entry?.readOnly, activeSourceChoice])
 
   const candidates: Array<{ value: string; label: string; selection: BindingSelection }> = kind === 'database'
     ? tables.map((table) => ({ value: selectionKey({ ...table, sourceType: 'database' }), label: `${catalog.sources.find((source) => source.id === table.sourceId)?.name || table.sourceId} · ${table.table}${table.description ? `（${table.description}）` : ''}`, selection: { sourceType: 'database', sourceId: table.sourceId, schema: table.schema, table: table.table } }))
@@ -160,34 +176,55 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   const activeEndpointName = activeEndpoint?.name || String(entry?.preparation.payload.endpoint.name || '') || target?.label || target?.endpointId || '未命名接口'
   const activeEndpointPath = String(entry?.preparation.payload.endpoint.path || activeEndpoint?.path || target?.endpointId || '/')
 
-  /** 更换来源必须显式放弃当前映射，取消不修改草稿。 */
-  const changeSelection = (next: BindingSelection | null, nextKind = next?.sourceType): void => {
-    // 仅禁止新选静态来源；已有静态配置仍沿原读取、编辑和保存流程处理。
-    if (next?.sourceType === 'static' || nextKind === 'static') return
-    if (!entry || selectionKey(next) === selectionKey(selection) && nextKind === kind) return
+  /** 确认来源或类型变更；保留同一主表仍可用的字段配置。 */
+  const changeSelection = (next: BindingSelection, choice: SourceChoice | undefined): void => {
+    if (!entry || next.sourceType === 'static') return
+    const sameSource = selectionKey(next) === selectionKey(selection)
+    if (sameSource && choice === activeSourceChoice) return
+    const multiTable = choice === 'database_join'
+    const current = entry.value.draft
     const apply = (): void => {
       assist.close()
-      setKind(nextKind)
+      setSourceChoice(choice)
       setSourceChanging(false)
       setPendingSelection(null)
       setValidation(undefined)
-      editMapping({ ...entry.value.draft, sourceBinding: next || undefined, staticData: undefined, databaseOperation: next?.sourceType === 'database' ? defaultDatabaseOperation(String(entry.preparation.payload.endpoint.method || '')) : undefined, databaseQuery: undefined, databaseWrites: [], externalApiBindings: [], fieldMappings: fields.map(createUnconfiguredFieldMapping) }, next)
+      if (sameSource && next.sourceType === 'database') {
+        const draft = multiTable ? resetDraftForDatabaseOperation(current, 'select') : selectJoinTables(current, [])
+        editMapping({ ...draft, sourceBinding: next, databaseJoins: multiTable ? [] : undefined }, next)
+        return
+      }
+      const operation = next.sourceType === 'database'
+        ? multiTable ? 'select' : defaultDatabaseOperation(String(entry.preparation.payload.endpoint.method || ''))
+        : undefined
+      editMapping({ ...current, sourceBinding: next, staticData: undefined, databaseOperation: operation,
+        databaseQuery: undefined, databaseJoins: multiTable ? [] : undefined, databaseWrites: [],
+        externalApiBindings: [], fieldMappings: fields.map(createUnconfiguredFieldMapping) }, next)
     }
-    if (entry.value.draft.fieldMappings.some((item) => item.mappingType !== 'unconfigured') || Boolean(entry.value.draft.databaseQuery?.items.length) || Boolean(entry.value.draft.databaseWrites?.length) || Boolean(entry.value.draft.externalApiBindings?.length)) confirmWorkspaceAction({ title: '更换数据来源？', content: '当前字段映射、写入字段、外部接口取值规则和数据库查询条件将清空，已保存的正式映射在重新确认前不变。', okText: '更换并清空', cancelText: '取消', onOk: apply })
-    else apply()
+    const configured = current.fieldMappings.some((item) => item.mappingType !== 'unconfigured')
+      || current.databaseQuery?.items.length || current.databaseWrites?.length
+      || current.externalApiBindings?.length || joins?.length
+    if (sameSource && (multiTable ? current.databaseWrites?.length : joins?.length)) {
+      confirmWorkspaceAction({ title: '切换数据来源类型？',
+        content: multiTable ? '多表联查使用查询操作，切换后将清除当前写入字段。' : '切换后将移除关联表，并将引用这些表的返回字段标为未配置。',
+        okText: '确认切换', cancelText: '取消', onOk: apply })
+    } else if (!sameSource && configured) {
+      confirmWorkspaceAction({ title: '更换数据来源？', content: '当前字段映射、联查方案、写入字段、外部接口取值规则和数据库查询条件将清空。',
+        okText: '更换并清空', cancelText: '取消', onOk: apply })
+    } else apply()
   }
 
   /** 进入数据来源更换态，保留当前来源直至用户明确确认。 */
   const beginSourceChange = (): void => {
     setPendingSelection(selection || null)
-    setKind(selection?.sourceType || kind)
+    setSourceChoice(activeSourceChoice)
     setSourceChanging(true)
   }
 
   /** 取消数据来源更换并恢复当前正式选择。 */
   const cancelSourceChange = (): void => {
     setPendingSelection(null)
-    setKind(selection?.sourceType)
+    setSourceChoice(activeSourceChoice)
     setSourceChanging(false)
   }
 
@@ -201,29 +238,26 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   }
 
   /** 暂存新的来源类型，等待用户选择具体来源并确认。 */
-  const stageSourceKind = (nextKind: BindingSelection['sourceType']): void => {
-    // 与界面入口保持一致，避免事件处理仍能暂存静态来源。
-    if (nextKind === 'static') return
-    if (!selection && !sourceChanging) {
-      changeSelection(null, nextKind)
-      return
-    }
-    setKind(nextKind)
-    setPendingSelection(selection?.sourceType === nextKind ? selection : null)
+  const stageSourceKind = (choice: SourceChoice): void => {
+    setSourceChoice(choice)
+    if (!selection) return
+    const nextKind = choice === 'database_join' ? 'database' : choice
+    setPendingSelection(selection.sourceType === nextKind ? selection : null)
     setSourceChanging(true)
   }
 
   /** 暂存来源候选；已有来源时不立即清空当前映射。 */
   const stageSourceSelection = (next: BindingSelection | null): void => {
     if (!selection && !sourceChanging) {
-      changeSelection(next)
+      if (next) changeSelection(next, sourceChoice)
       return
     }
     setPendingSelection(next)
     setSourceChanging(true)
   }
 
-  const pendingSelectionChanged = Boolean(sourceChanging && pendingSelection && selectionKey(pendingSelection) !== selectionKey(selection))
+  const pendingSelectionChanged = Boolean(sourceChanging && pendingSelection
+    && (sourceChoice !== activeSourceChoice || selectionKey(pendingSelection) !== selectionKey(selection)))
   const displayedSelection = sourceChanging ? pendingSelection : selection
   /** 打开已有映射表单，保留切到 AI 前的草稿。 */
   const enterManualMapping = (): void => {
@@ -249,9 +283,10 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
         {entry.complex ? <Alert type="info" message="当前接口包含复杂映射，继续使用原有编辑能力。" action={<Button onClick={() => setAdvanced(true)}>打开完整编辑器</Button>} /> : <>
           {entry.readOnly && selection && <section className="binding-section database-source-section">
             <div className="database-section-heading"><div className="database-section-title is-card"><h4>数据来源</h4></div></div>
-            <div className="database-section-content"><div className="database-source-summary">
-              <div><Tag>{selection.sourceType === 'database' ? '数据表' : selection.sourceType === 'static' ? '静态数据' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div>
-            </div></div>
+            <div className="database-section-content">{databaseSelection && joins
+              ? <JoinSourceSummary selection={databaseSelection} tables={tables} joins={joins}
+                  databaseName={catalog.sources.find((source) => source.id === databaseSelection.sourceId)?.name || databaseSelection.sourceId} />
+              : <div className="database-source-summary"><div><Tag>{selection.sourceType === 'database' ? '数据表' : selection.sourceType === 'static' ? '静态数据' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div></div>}</div>
           </section>}
           {!entry.readOnly && <section className={`binding-section database-source-section${sourceCollapsed ? ' is-collapsed' : ''}`}>
             <div className="database-section-heading">
@@ -260,15 +295,16 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
             </div>
             {!sourceCollapsed ? <div className="database-section-content">
               {selection && !sourceChanging ? <div className="database-source-summary">
-                <div><Tag>{selection.sourceType === 'database' ? '数据表' : selection.sourceType === 'static' ? '静态数据' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div>
+                <div><Tag>{selection.sourceType === 'database' ? (isMultiTable ? '多表联查' : '数据表') : selection.sourceType === 'static' ? '静态数据' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div>
                 <Button disabled={busy || previewing || entry.conflict || editingRules > 0} onClick={beginSourceChange}>更换数据源</Button>
               </div> : <>
-                <Radio.Group disabled={busy || entry.conflict} value={kind} onChange={(event) => stageSourceKind(event.target.value)}>
+                <Radio.Group className="database-source-choices" disabled={busy || entry.conflict} aria-label="数据来源类型" value={sourceChoice} onChange={(event) => stageSourceKind(event.target.value)}>
                   <Radio.Button value="database">数据表</Radio.Button>
+                  <Radio.Button value="database_join">多表联查</Radio.Button>
                   <Radio.Button value="external_api">外部 API</Radio.Button>
                 </Radio.Group>
-                {kind && kind !== 'static' && <Select className="binding-target" showSearch optionFilterProp="label" placeholder={kind === 'database' ? '选择已添加的数据表' : '选择域名 / 目录 / 接口'} disabled={busy || entry.conflict || kind === 'database' && prerequisite !== 'ready'} value={displayedSelection?.sourceType === kind ? selectionKey(displayedSelection) : undefined} options={candidates} onDropdownVisibleChange={(open) => { if (open) state.refreshSourceCandidates() }} onChange={(value) => stageSourceSelection(candidates.find((item) => item.value === value)?.selection || null)} />}
-                {sourceChanging ? <div className="database-source-toolbar"><Space><Button disabled={busy} onClick={cancelSourceChange}>取消</Button><Button type="primary" disabled={busy || entry.conflict || !pendingSelectionChanged} onClick={() => changeSelection(pendingSelection, kind)}>确认更换</Button></Space></div> : null}
+                {kind && kind !== 'static' && <Select className="binding-target" showSearch optionFilterProp="label" placeholder={kind === 'database' ? (sourceChoice === 'database_join' ? '选择主表' : '选择已添加的数据表') : '选择域名 / 目录 / 接口'} disabled={busy || entry.conflict || kind === 'database' && prerequisite !== 'ready'} value={displayedSelection?.sourceType === kind ? selectionKey(displayedSelection) : undefined} options={candidates} onDropdownVisibleChange={(open) => { if (open) state.refreshSourceCandidates() }} onChange={(value) => stageSourceSelection(candidates.find((item) => item.value === value)?.selection || null)} />}
+                {sourceChanging ? <div className="database-source-toolbar"><Space><Button disabled={busy} onClick={cancelSourceChange}>取消</Button><Button type="primary" disabled={busy || entry.conflict || !pendingSelectionChanged} onClick={() => { if (pendingSelection) changeSelection(pendingSelection, sourceChoice) }}>确认更换</Button></Space></div> : null}
                 {kind === 'external_api' && !candidates.length ? <p>暂无可绑定来源，请先配置外部 API 接口。</p> : null}
                 {prerequisite !== 'hidden' && prerequisite !== 'ready' && <div className="binding-database-guide" role="status" aria-live="polite">
                   <strong>{prerequisite === 'loading' ? '正在读取可绑定数据表' : prerequisite === 'load_error' ? '无法读取数据源信息' : prerequisite === 'builtin_create_table' ? '尚未创建模拟数据表' : prerequisite === 'external_config_connection' ? '尚未配置数据库连接' : '尚未添加数据表'}</strong>
@@ -280,17 +316,24 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
                   </> : <Button disabled={busy || !onOpenDatabaseSources} onClick={() => onOpenDatabaseSources?.(prerequisite === 'external_config_connection' ? 'configure_connection' : 'add_tables')}>{prerequisite === 'external_config_connection' ? '去配置连接' : '去添加数据表'}</Button>}
                 </div>}
               </>}
+              {databaseSelection && !sourceChanging && isMultiTable && <JoinTablePicker selection={databaseSelection}
+                tables={tables} draft={displayedDraft} request={tableRecommendationRequest} disabled={busy || previewing || !editable || assist.phase !== 'idle' || editingRules > 0} onChange={editMapping} />}
+              {isMultiTable && !sourceChanging && !joins?.length && <p className="database-join-selection-hint" role="status">至少选择一张关联表，再生成或确认联查方案。</p>}
+              {related.error && <JoinLoadError error={related.error} retry={related.retry} />}
               {unavailableTable ? <Alert type="warning" message="所选表已不在当前应用的可用表清单中，请刷新数据源并重新选择。" /> : null}
-              {!previewing && missingFields ? <Alert type="warning" message="映射引用的数据库字段已发生变化，请重新配置并确认 API 映射。" /> : null}
-              {!previewing && missingQueryColumns ? <Alert type="warning" message="查询条件中的数据库列已失效，请重新选择当前数据表中的列。" /> : null}
+              {!previewing && !related.loading && !related.error && missingFields ? <Alert type="warning" message="映射引用的数据库字段已发生变化，请重新配置并确认 API 映射。" /> : null}
+              {!previewing && missingQueryColumns ? <Alert type="warning" message="查询条件中的字段已失效，请从参与查询的数据表重新选择。" /> : null}
               {!previewing && missingWriteColumns ? <Alert type="warning" message="写入字段已发生变化，请重新配置并确认 API 映射。" /> : null}
             </div> : null}
           </section>}
           {editable && selection && !sourceChanging && !previewing && <MappingModePicker aiActive={assist.open} manualActive={manualActive}
             aiDisabled={assistDisabled} manualDisabled={busy || editingRules > 0 || mock.blocking || assist.phase !== 'idle'}
             needsStaticData={selection.sourceType === 'static' && !staticSources.length} onAi={assist.show} onManual={enterManualMapping} />}
-          <MappingAssistPanel assist={assist} disabled={reviewDisabled} onShowReview={showMappingReview}
-            context={{ sourceName: databaseSelection?.table || sourceLabel, ...evidenceFields }} />
+          {assist.open && assist.result?.joinPreview && databaseSelection && !assist.stale && <JoinPlan
+            main={databaseSelection.table} tableLabels={tableLabels} draft={{ ...displayedDraft, databaseJoins: assist.result.joinPreview }}
+            readOnly disabled onChange={editMapping} />}
+          <MappingAssistPanel multiTable={isMultiTable} assist={assist} disabled={reviewDisabled} onShowReview={showMappingReview}
+            context={{ sourceName: joins?.length ? [databaseSelection?.table, ...joins.map((row) => row.table)].join('、') : databaseSelection?.table || sourceLabel, ...evidenceFields }} />
           {manualActive && assist.receipt && <div className="mapping-assist-receipt" aria-live="polite"><div><strong>已采纳到草稿 · 尚未保存</strong><p className="mapping-assist-secondary">请审阅并补全未配置项，再保存并确认。继续编辑、暂存、确认或切换接口后，撤销失效。</p></div>{assist.canUndo && <Button disabled={busy || assist.phase !== 'idle'} onClick={assist.undoApply}>撤销本次采纳</Button>}</div>}
           {/* 更换来源时隐藏旧表单但保持挂载，取消后恢复未应用的 JSON 和映射输入。 */}
           <div hidden={sourceChanging}>
@@ -299,13 +342,13 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
           <div hidden={!showMappingCards}>
           <MappingReviewContext.Provider value={previewing ? assist.result?.reviews || [] : []}>
           {selection?.sourceType === 'static' && <StaticMapping key={state.key} draft={displayedDraft} fields={fields} readOnly={displayedReadOnly} disabled={!editable || busy || previewing} previewDisabled={editingRules > 0 || mock.blocking || previewing} errors={displayedErrors} onChange={editMapping} applied={appliedMapping} />}
-          {selection && <Spin spinning={metadataLoading}>{selection.sourceType === 'external_api' && metadata && 'fields' in metadata ? <ExternalMapping key={`${state.key}:${selectionKey(selection)}`} busy={busy} draft={displayedDraft} editable={editable && !previewing} readOnly={displayedReadOnly} errors={displayedErrors} fields={fields} metadata={metadata} onChange={editMapping} selection={selection} applied={appliedMapping} /> : databaseSelection && (entry.readOnly || metadata && 'columns' in metadata) ? <DatabaseMapping key={`${state.key}:${selectionKey(selection)}:${entry.value.draft.databaseOperation}`} busy={busy} draft={displayedDraft} editable={editable && !previewing} readOnly={displayedReadOnly} errors={displayedErrors} fields={fields} metadata={metadata && 'columns' in metadata ? metadata : undefined} operation={displayedDraft.databaseOperation} selection={databaseSelection}
-            applied={appliedMapping}
-            onChange={editMapping} onOperationChange={(operation) => confirmWorkspaceAction({ title: '切换数据库操作？', content: '切到新增会清空查询条件；切到查询或删除会清除写入映射。', okText: '切换并更新', cancelText: '取消', onOk: () => editMapping(resetDraftForDatabaseOperation(entry.value.draft, operation)) })} /> : null}</Spin>}
+          {selection && <Spin spinning={metadataLoading}>{selection.sourceType === 'external_api' && metadata && 'fields' in metadata ? <ExternalMapping key={`${state.key}:${selectionKey(selection)}`} busy={busy} draft={displayedDraft} editable={editable && !previewing} readOnly={displayedReadOnly} errors={displayedErrors} fields={fields} metadata={metadata} onChange={editMapping} selection={selection} applied={appliedMapping} /> : databaseSelection && (entry.readOnly || metadata && 'columns' in metadata) ? <DatabaseMapping key={`${state.key}:${selectionKey(selection)}:${entry.value.draft.databaseOperation}`} busy={busy} draft={displayedDraft} editable={editable && !previewing} readOnly={displayedReadOnly} errors={displayedErrors} fields={fields} metadata={metadata && 'columns' in metadata ? metadata : undefined} operation={displayedDraft.databaseOperation} selection={databaseSelection} related={related.tables}
+            applied={appliedMapping} tableLabels={tableLabels}
+            onChange={editMapping} onOperationChange={(operation) => confirmWorkspaceAction({ title: '切换数据库操作？', content: '切换后将清除不适用的查询条件、写入字段或联查关系及其返回映射。', okText: '切换并更新', cancelText: '取消', onOk: () => editMapping(resetDraftForDatabaseOperation(entry.value.draft, operation)) })} /> : null}</Spin>}
           </MappingReviewContext.Provider>
           </div>
           </div>
-          {previewing && assist.result && <section className="mapping-assist-panel mapping-assist-decision" ref={mappingReview} tabIndex={-1} aria-label="AI 映射采纳选项">
+          {previewing && assist.result && <section className="mapping-assist-panel mapping-assist-decision" ref={mappingReview} tabIndex={-1} aria-label={joins?.length ? 'AI 联查方案采纳选项' : 'AI 映射采纳选项'}>
             <MappingAssistResult assist={assist} result={assist.result} disabled={reviewDisabled} />
           </section>}
           {entry.readOnly && <p className="binding-readonly"><NodeIndexOutlined /> 映射已确认</p>}

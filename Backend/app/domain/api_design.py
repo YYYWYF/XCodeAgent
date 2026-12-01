@@ -9,7 +9,7 @@ from pydantic import Field, model_validator
 from app.domain.api_design_fields import ApiDesignModel, EndpointField
 from app.domain.api_design_static import StaticBinding, StaticSourceField, validate_static_design
 from app.domain.api_design_values import BusinessQueryRight, EndpointQueryRight, FixedQueryRight, QueryRight
-from app.domain.api_design_database import DatabaseSourceField, DatabaseConditionOperator, DatabaseWriteMapping, DatabaseQueryCondition, DatabaseQuerySubgroup, DatabaseQuery
+from app.domain.api_design_database import DatabaseJoin, parse_database_joins, DatabaseSourceField, DatabaseConditionOperator, DatabaseWriteMapping, DatabaseQueryCondition, DatabaseQuerySubgroup, DatabaseQuery
 
 
 API_DESIGN_SCHEMA_VERSION = "endpoint-field-mapping.v7"
@@ -210,6 +210,7 @@ class EndpointFieldMappingDesign(ApiDesignModel):
     field_mappings: list[ConfirmedFieldMapping] = Field(alias="fieldMappings", max_length=3000)
     database_writes: list[DatabaseWriteMapping] = Field(default_factory=list, alias="databaseWrites", max_length=3000)
     external_api_bindings: list[ExternalApiBinding] = Field(default_factory=list, alias="externalApiBindings", max_length=3000)
+    database_joins: list[DatabaseJoin] | None = Field(default=None, alias="databaseJoins", max_length=32)
     database_query: DatabaseQuery | None = Field(default=None, alias="databaseQuery")
     source_snapshots: list[SourceSnapshot] = Field(default_factory=list, alias="sourceSnapshots", max_length=100)
     based_on: list[ArtifactLineageReference] = Field(alias="basedOn", min_length=1)
@@ -219,6 +220,7 @@ class EndpointFieldMappingDesign(ApiDesignModel):
     def validate_database_operation_shape(self) -> "EndpointFieldMappingDesign":
         """保证正式产物中的数据库来源与单一 CRUD 操作成对出现。"""
 
+        parse_database_joins(self.model_dump(by_alias=True, exclude_none=True), complete=True)
         validate_static_design(self.model_dump(by_alias=True, exclude_none=True))
         has_database_source = any(
             isinstance(source, DatabaseSourceField)

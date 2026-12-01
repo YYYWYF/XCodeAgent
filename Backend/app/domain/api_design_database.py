@@ -1,9 +1,55 @@
-"""单表查询树与写入目标的字段映射模型。"""
+"""数据库关联、查询树与写入目标的字段映射模型。"""
 
 from typing import Annotated, Any, Literal
 from pydantic import Field, model_validator
 from app.domain.api_design_fields import ApiDesignModel
 from app.domain.api_design_values import BusinessQueryRight, EndpointQueryRight, FixedQueryRight, QueryRight
+
+
+class JoinColumnRight(ApiDesignModel):
+    """关联表上的待比较字段。"""
+
+    kind: Literal["column"]
+    column: str = Field(default="", max_length=256)
+
+
+class DatabaseJoinKey(ApiDesignModel):
+    """描述主表字段与关联表字段的等值条件。"""
+    main_column: str = Field(default="", alias="mainColumn", max_length=256)
+    right: JoinColumnRight
+
+    def filled(self) -> bool:
+        """确认前检查关联条件两端是否均已填写。"""
+        return bool(self.main_column and self.right.column)
+
+
+class DatabaseJoin(ApiDesignModel):
+    """同一关联内的字段对必须同时匹配。"""
+
+    table: str = Field(min_length=1, max_length=256)
+    keys: list[DatabaseJoinKey] = Field(min_length=1)
+    kind: Literal["left", "inner"] | None = None
+
+
+def parse_database_joins(draft: dict, *, complete: bool = False) -> list[DatabaseJoin]:
+    """限制联查范围并区分可暂存的选表草稿与完整关系。"""
+    if "databaseJoins" not in draft:
+        return []
+    values = draft["databaseJoins"]
+    if not isinstance(values, list) or len(values) > 32:
+        raise ValueError("最多可选择 32 张关联表。")
+    joins = [DatabaseJoin.model_validate(value) for value in values]
+    binding = draft.get("sourceBinding") or {}
+    if binding.get("sourceType") != "database" or draft.get("databaseOperation") != "select":
+        raise ValueError("多表联查仅适用于数据库查询。")
+    tables = {join.table for join in joins}
+    if len(tables) != len(joins) or binding.get("table") in tables:
+        raise ValueError("主表和关联表不能重复。")
+    if complete and not joins:
+        raise ValueError("请至少选择一张关联表。")
+    if complete and any(not join.kind or any(not key.filled() for key in join.keys) for join in joins):
+        raise ValueError("请先补全关联字段和匹配方式再确认。")
+    return joins
 
 
 class DatabaseSourceField(ApiDesignModel):

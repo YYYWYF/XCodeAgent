@@ -25,6 +25,20 @@
 .field-detail-value { display: inline-flex; min-width: 0; align-items: center; gap: 3px; overflow: hidden; color: var(--wb-text); text-overflow: ellipsis; white-space: nowrap;
   code { flex: 0 1 auto; min-width: 0; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; }
 }
+.field-detail-qualified-name {
+  display: inline-flex;
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-width: 0;
+  code { flex-shrink: 0; max-width: 85%; }
+}
+.field-detail-table-label {
+  min-width: 0;
+  max-width: 12em;
+  overflow: hidden;
+  color: var(--wb-text-secondary);
+  text-overflow: ellipsis;
+}
 .field-detail-meaning { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--wb-text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .field-detail-location { flex: 0 0 auto; margin-left: 5px; padding: 1px 5px; border: 1px solid var(--wb-border); border-radius: 4px; background: var(--wb-surface-subtle); color: var(--wb-text-secondary); font-size: 12px; line-height: 18px; }
 .field-detail-empty { color: var(--wb-text-tertiary); }

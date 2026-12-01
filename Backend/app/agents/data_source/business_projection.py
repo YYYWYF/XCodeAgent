@@ -162,6 +162,15 @@ def business_api_design(design: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {"sources": sources}
     if design.get("databaseOperation"):
         result["databaseOperation"] = design["databaseOperation"]
+    if design.get("databaseJoins"):
+        main = design["sourceBinding"]
+        result["databaseJoins"] = [
+            {"kind": join["kind"], "table": aliases[_identity({**main, "table": join["table"]})], "keys": [
+                {"left": _source_ref({**main, "column": pair["mainColumn"]}, aliases),
+                 "right": _source_ref({**main, "table": join["table"], "column": pair["right"]["column"]}, aliases)}
+                for pair in join["keys"]]}
+            for join in design["databaseJoins"]
+        ]
     if design.get("databaseQuery"):
         result["databaseQuery"] = _query(design["databaseQuery"], aliases)
     writes: dict[str, dict[str, Any]] = {}

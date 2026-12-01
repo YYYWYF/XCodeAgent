@@ -4,11 +4,11 @@ from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
-from app.domain.api_design_database import DatabaseConditionOperator
+from app.domain.api_design_database import DatabaseConditionOperator, DatabaseJoin
 from app.domain.api_design_fields import ApiDesignModel
 from app.domain.endpoint_design_assist import AssistDatabaseOperation, MappingQuestion, RefinedRule
 
-AssistStep = Literal["operation", "query", "write", "request", "return", "description", "rule", "mock"]
+AssistStep = Literal["operation", "join", "query", "write", "request", "return", "description", "rule", "mock"]
 
 
 class StepValue(ApiDesignModel):
@@ -87,6 +87,12 @@ class QueryStepResult(StepQuestions):
     query: StepQuery | None = None
 
 
+class JoinStepResult(StepQuestions):
+    """关联步骤只产出已选表的连接方式、匹配条件及待明确问题。"""
+
+    joins: list[DatabaseJoin] = Field(max_length=32)
+
+
 class OperationStepResult(StepQuestions):
     """先识别单表 CRUD；有歧义时必须停止并提出具体问题。"""
 
@@ -125,6 +131,7 @@ class DescriptionStepResult(ApiDesignModel):
 
 ASSIST_STEP_MODELS = {
     "operation": OperationStepResult,
+    "join": JoinStepResult,
     "query": QueryStepResult, "write": WriteStepResult, "return": ReturnStepResult,
     "description": DescriptionStepResult, "rule": RefinedRule,
 }

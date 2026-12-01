@@ -1,3 +1,11 @@
+.binding-workspace .database-query-section,
+.binding-workspace .database-return-section { position: relative; }
+
+.query-column-tree {
+  .ant-select-tree-treenode { max-width: 100%; }
+  .ant-select-tree-node-content-wrapper { min-width: 0; overflow: hidden; }
+}
+
 .database-query-editor {
   --database-query-columns: minmax(120px, .87fr) 120px 120px minmax(170px, 1.16fr) 34px;
   --database-query-rail: var(--wb-accent);
@@ -68,7 +76,7 @@
   .ant-select-selector, .ant-radio-button-wrapper, .ant-input { border-color: var(--wb-border-strong); background: var(--wb-canvas); color: var(--wb-text); }
   .ant-select:not(.ant-select-disabled):hover .ant-select-selector, .ant-select-focused:not(.ant-select-disabled) .ant-select-selector, .ant-input:not(:disabled):hover, .ant-input:focus { border-color: var(--wb-accent-border); }
   &.is-readonly {
-    --database-query-columns: minmax(130px, 1fr) 90px minmax(100px, .75fr) minmax(180px, 1.4fr);
+    --database-query-columns: minmax(130px, 1.5fr) 90px minmax(100px, .75fr) minmax(150px, 1fr);
     .database-query-head, .database-query-row { min-width: 0; gap: 16px; }
     .database-query-row { border-left: 0; border-right: 0; border-radius: 0; min-height: 60px; }
     .database-static-operator { color: var(--wb-text-secondary); font-size: 13px; white-space: nowrap; }

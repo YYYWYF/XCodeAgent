@@ -236,7 +236,7 @@ def _field_planning_rules(sources: set[str]) -> tuple[str, ...]:
 
     rules = ["按已确认的数据源规划。返回字段按「返回绑定」取值；业务说明与绑定不一致时，以绑定为准。"]
     if "database" in sources:
-        rules.append("数据库读写以用户配置的「查询规则」和「写入规则」为准，包括查询条件和固定值。")
+        rules.append("数据库读写以用户配置的「查询规则」和「写入规则」为准。若有「联查方案」，按确认的连接方式合并同一关联的所有匹配条件，保留 ON 匹配和查询结果筛选的语义。")
     if "external_api" in sources:
         rules.append("调用上游时按「上游入参绑定」取值，以已配置的绑定为准。")
     rules.append("按接口字段定义处理类型、格式、必填性和可空性。仅指出影响实现的未决事项，"

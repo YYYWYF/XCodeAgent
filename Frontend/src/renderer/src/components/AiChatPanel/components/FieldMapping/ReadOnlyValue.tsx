@@ -4,23 +4,25 @@ import type { WorkflowApiBuiltinField, WorkflowApiEndpointFieldSnapshot, Workflo
 import BusinessRuleEntry, { type BusinessRuleInput } from './BusinessRuleEntry'
 import { BUILTIN_OPTIONS, valueText } from './valueRules'
 
-type Props = { title: string; right?: WorkflowApiValueRight; sourceFields?: WorkflowApiSourceField[]; businessDescription?: string; endpointFields?: WorkflowApiEndpointFieldSnapshot[]; builtinFields?: WorkflowApiBuiltinField[]; showDescriptions?: boolean; reviewReason?: string }
+type Props = { title: string; right?: WorkflowApiValueRight; sourceFields?: WorkflowApiSourceField[]; businessDescription?: string; endpointFields?: WorkflowApiEndpointFieldSnapshot[]; builtinFields?: WorkflowApiBuiltinField[]; showDescriptions?: boolean; qualifyDatabaseColumns?: boolean; tableLabels?: ReadonlyMap<string, string>; reviewReason?: string }
 const LOCATION_LABELS: Record<string, string> = { path: 'Path', query: 'Query', header: 'Header', request_body: 'Body' }
 const PARAMETER_LOCATION_LABELS: Record<string, string> = { path: '路径参数', query: '查询参数', header: '请求头', request_body: '请求体', response_body: '响应体' }
 
 /** 在详情行中并列展示值来源与取值内容，复杂规则仅保留查看入口。 */
-export default function ReadOnlyValue({ title, right, sourceFields = [], businessDescription, endpointFields, builtinFields, showDescriptions = true, reviewReason }: Props): ReactElement {
+export default function ReadOnlyValue({ title, right, sourceFields = [], businessDescription, endpointFields, builtinFields, showDescriptions = true, qualifyDatabaseColumns, tableLabels, reviewReason }: Props): ReactElement {
   const business = Boolean(businessDescription) || right?.kind === 'business'
   const fixed = right?.kind === 'fixed'
   const endpoint = right?.kind === 'endpoint' ? right.endpointField : undefined
   const externalSource = sourceFields.some((source) => source.sourceType === 'external_api')
   const sources = sourceFields.map((source) => ({
     name: source.sourceType === 'database' ? source.column : source.path,
+    tableLabel: source.sourceType === 'database' && qualifyDatabaseColumns
+      ? tableLabels?.get(source.table) || source.table : undefined,
     description: source.description,
     location: source.sourceType === 'external_api' ? source.section : undefined
   }))
   // 接口参数仅展示字段名和归属标签，释义只用于数据源字段。
-  const values = endpoint ? [{ name: endpoint.path, description: undefined, location: endpoint.location }] : sources
+  const values = endpoint ? [{ name: endpoint.path, tableLabel: undefined, description: undefined, location: endpoint.location }] : sources
   const inputEndpoints = endpointFields ?? (right?.kind === 'business' ? right.endpointFields : [])
   const inputBuiltins = builtinFields ?? (right?.kind === 'business' ? right.builtinFields : [])
   const ruleInputs: BusinessRuleInput[] = [
@@ -43,7 +45,10 @@ export default function ReadOnlyValue({ title, right, sourceFields = [], busines
         inputs={ruleInputs} reviewReason={reviewReason} />
         : fixed ? <span className="field-detail-value" title={valueText(right?.kind === 'fixed' ? right.value : undefined)}>{valueText(right?.kind === 'fixed' ? right.value : undefined) || '—'}</span>
           : values.length ? values.map((value, index) => <span className="field-detail-value" key={`${index}:${value.name}`} title={`${value.name}${showDescriptions && value.description?.trim() ? `（${value.description.trim()}）` : ''}`}>
-            <code>{value.name}</code>{showDescriptions && value.description?.trim() ? <span className="field-detail-meaning">（{value.description.trim()}）</span> : null}
+            {value.tableLabel ? <span className="field-detail-qualified-name">
+              <span className="field-detail-table-label">{value.tableLabel}</span><span aria-hidden="true">.</span><code>{value.name}</code>
+            </span> : <code>{value.name}</code>}
+            {showDescriptions && value.description?.trim() ? <span className="field-detail-meaning">（{value.description.trim()}）</span> : null}
             {value.location && LOCATION_LABELS[value.location] ? <span className="field-detail-location">{LOCATION_LABELS[value.location]}</span> : null}
           </span>) : <span className="field-detail-empty">—</span>}
       {!business && reviewReason ? <BusinessRuleEntry title={title} configured inputCount={0} disabled={false} inline reviewReason={reviewReason} reviewOnly /> : null}

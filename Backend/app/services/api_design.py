@@ -41,6 +41,7 @@ from app.domain.api_design import (
     UnconfiguredFieldMapping,
 )
 from app.services.api_schema_refs import normalize_local_schema_ref
+from app.domain.api_design_database import DatabaseJoin, parse_database_joins
 from app.domain.api_design_static import StaticBinding, StaticSourceField, validate_static_design
 from app.services.api_design_values import validate_value_references, value_rule_summary
 from app.services.api_design_mapping_rules import (
@@ -217,6 +218,7 @@ def initial_api_design_payload(
             "sourceBinding": existing.get("sourceBinding"),
             "staticData": existing.get("staticData"),
             "externalApiBindings": existing.get("externalApiBindings", []),
+            **({"databaseJoins": existing["databaseJoins"]} if "databaseJoins" in existing else {}),
             "databaseQuery": existing.get("databaseQuery"),
             "fieldMappings": existing.get("fieldMappings", []),
         }
@@ -536,6 +538,16 @@ def api_design_mapping_flows(designs: list[dict[str, Any]]) -> list[str]:
         operation = str(design.get("databaseOperation") or "")
         if operation:
             flows.append(f"数据库操作：{operation}")
+        for join in design.get("databaseJoins") or []:
+            main = design["sourceBinding"]["table"]
+            mode = "保留主表记录" if join["kind"] == "left" else "仅返回匹配记录"
+            expressions = []
+            for pair in join["keys"]:
+                right = pair["right"]
+                label = f"{join['table']}.{right['column']}"
+                expressions.append(f"{main}.{pair['mainColumn']} = {label}")
+            match = " AND ".join(expressions)
+            flows.append(f"联查：{match}（{mode}）")
         query = design.get("databaseQuery")
         if isinstance(query, dict) and query.get("items"):
             flows.append(f"查询条件：{_database_query_flow(query)}")
@@ -660,8 +672,9 @@ def _validate_design(
 ) -> dict[str, Any]:
     """校验自包含字段映射、来源真实性和必填 Endpoint 字段覆盖。"""
 
-    if set(draft) - {"apiContractId", "endpointId", "implementationDescription", "databaseOperation", "databaseWrites", "externalApiBindings", "sourceBinding", "staticData", "databaseQuery", "fieldMappings"}:
+    if set(draft) - {"apiContractId", "endpointId", "implementationDescription", "databaseOperation", "databaseWrites", "externalApiBindings", "sourceBinding", "staticData", "databaseJoins", "databaseQuery", "fieldMappings"}:
         raise ApiDesignError("API 设计草稿必须使用当前 fieldMappings 结构。")
+    joins = parse_database_joins(draft, complete=True)
     validate_static_design(draft)
     field_mappings = _parse_field_mappings(draft.get("fieldMappings"))
     database_writes = _parse_database_writes(draft.get("databaseWrites", []))
@@ -684,13 +697,15 @@ def _validate_design(
     implementation_description = _normalize_implementation_description(
         draft.get("implementationDescription")
     )
-    snapshots = _validated_source_snapshots(workspace_root, field_mappings, _query_conditions(query), database_writes, external_api_bindings, binding)
+    snapshots = _validated_source_snapshots(workspace_root, field_mappings, _query_conditions(query), database_writes, external_api_bindings, binding, joins)
     normalized = {
         "fieldMappings": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in field_mappings if not isinstance(item, UnconfiguredFieldMapping)],
         "databaseWrites": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in database_writes],
         "externalApiBindings": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in external_api_bindings],
         "sourceSnapshots": snapshots,
     }
+    if joins:
+        normalized["databaseJoins"] = [join.model_dump(by_alias=True) for join in joins]
     if binding is not None:
         normalized["sourceBinding"] = binding.model_dump(by_alias=True)
     if isinstance(binding, StaticBinding):
@@ -1162,6 +1177,7 @@ def _validated_source_snapshots(
     database_writes: list[DatabaseWriteMapping] | None = None,
     external_api_bindings: list[ExternalApiBinding] | None = None,
     binding: Any = None,
+    joins: list[DatabaseJoin] | None = None,
 ) -> list[dict[str, Any]]:
     """重新读取字段、写入、外部 API 固定值和查询引用并形成无凭据快照。"""
 
@@ -1175,6 +1191,8 @@ def _validated_source_snapshots(
     external_refs: defaultdict[tuple[str, str, str], list[ExternalSourceField]] = defaultdict(list)
     if isinstance(binding, DatabaseBinding):
         database_refs[(binding.source_id, binding.table)] = []
+        for join in joins or []:
+            database_refs[(binding.source_id, join.table)] = []
     elif binding is not None and not isinstance(binding, StaticBinding):
         external_refs[(binding.source_id, binding.directory_id, binding.operation_id)] = []
     for source_field in source_fields:
@@ -1202,12 +1220,23 @@ def _validated_source_snapshots(
             )
         )
     snapshots: list[dict[str, Any]] = []
+    join_types: dict[tuple[str, str], str] = {}
     for (source_id, table), refs in sorted(database_refs.items()):
         metadata = load_database_columns(workspace_root, source_id, table)
         actual_schema = str(metadata.get("schema") or metadata.get("database") or "")
         if isinstance(binding, DatabaseBinding) and binding.source_id == source_id and binding.table == table and binding.schema_name != actual_schema:
             raise ApiDesignError("数据库表绑定与当前来源的 Schema 不一致，请重新选择。")
         columns = {str(item.get("name") or ""): item for item in _dict_items(metadata.get("columns"))}
+        for join in joins or []:
+            if table not in (binding.table, join.table):
+                continue
+            for pair in join.keys:
+                key = pair.main_column if table == binding.table else pair.right.column
+                if actual_schema != binding.schema_name or key not in columns:
+                    raise ApiDesignError(f"关联字段已失效：{table}.{key}。")
+                join_types[(table, key)] = columns[key]["type"]
+                refs.append(DatabaseSourceField(sourceId=source_id, schema=actual_schema, table=table,
+                                                column=key, type=join_types[(table, key)]))
         for ref in refs:
             if (actual_schema or metadata.get("managedDatasourceKey")) and ref.schema_name != actual_schema:
                 raise ApiDesignError(f"数据库字段 Schema 与实时元数据不一致：{ref.schema_name}.{ref.table}。")
@@ -1224,6 +1253,11 @@ def _validated_source_snapshots(
                 "details": _project_database_snapshot(metadata, refs),
             }
         )
+    for join in joins or []:
+        for pair in join.keys:
+            left_type = join_types[(binding.table, pair.main_column)]
+            if not _types_compatible(left_type, join_types[(join.table, pair.right.column)]):
+                raise ApiDesignError(f"主表与 {join.table} 的关联字段类型不兼容。")
     for (source_id, directory_id, operation_id), refs in sorted(external_refs.items()):
         operation = load_external_operation(workspace_root, source_id, directory_id, operation_id)
         available = {

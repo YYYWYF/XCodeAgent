@@ -7,6 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from uuid import uuid4
 
+from app.domain.api_design_database import DatabaseJoin
 from app.domain.endpoint_design_assist import GenerateMappingRequest, MappingCandidate, MappingQuestion
 from app.domain.endpoint_design_assist_steps import OperationStepResult
 from app.services.endpoint_design_assist_validation import digest
@@ -26,6 +27,7 @@ class GenerationCheckpoint:
     questions: list[MappingQuestion]
     created_at: float
     operation: OperationStepResult | None
+    joins: list[DatabaseJoin] | None = None
 
 
 _checkpoints: OrderedDict[str, GenerationCheckpoint] = OrderedDict()
@@ -56,11 +58,13 @@ def _prune() -> None:
 
 
 def save_checkpoint(identity: str, index: int, candidates: list[MappingCandidate], questions: list[MappingQuestion],
-                    operation: OperationStepResult | None = None) -> str:
+                    operation: OperationStepResult | None = None, *, joins: list[DatabaseJoin] | None = None) -> str:
     """失败时缓存前序结果；不缓存失败步骤输出，也不写工作区。"""
     with _lock:
         token = uuid4().hex
-        _checkpoints[token] = GenerationCheckpoint(identity, index, copy.deepcopy(candidates), list(questions), time.monotonic(), copy.deepcopy(operation))
+        _checkpoints[token] = GenerationCheckpoint(
+            identity, index, copy.deepcopy(candidates), list(questions), time.monotonic(), copy.deepcopy(operation), copy.deepcopy(joins),
+        )
         _prune()
         return token
 

@@ -20,12 +20,18 @@ export function resetDraftForDatabaseOperation(
   return {
     ...draft,
     databaseOperation: operation,
+    databaseJoins: operation === 'select' ? draft.databaseJoins : undefined,
     databaseQuery: operation === 'insert' ? undefined : draft.databaseQuery,
     databaseWrites: operation === 'insert' || operation === 'update' ? draft.databaseWrites || [] : [],
     fieldMappings: draft.fieldMappings.map((mapping) => {
       if (mapping.mappingType !== 'source_mapping') return mapping
       const endpoint = mapping.endpointField
-      if (endpoint.side !== 'request') return mapping
+      if (endpoint.side !== 'request') {
+        if (operation !== 'select' && mapping.sourceFields.some((source) => source.sourceType === 'database' && draft.databaseJoins?.some((join) => join.table === source.table))) {
+          return { mappingType: 'unconfigured' as const, endpointField: endpoint }
+        }
+        return mapping
+      }
       const sourceFields: WorkflowApiSourceField[] = mapping.sourceFields.filter((source) => source.sourceType !== 'database')
       return {
         ...mapping,
@@ -56,6 +62,9 @@ export function inferSelection(draft: WorkflowApiDesignDraft): { selection: Bind
       const target: BindingSelection = field.sourceType === 'static' ? { sourceType: 'static' } : field.sourceType === 'database'
         ? { sourceType: 'database', sourceId: field.sourceId, schema: field.schema || '', table: field.table }
         : { sourceType: 'external_api', sourceId: field.sourceId, directoryId: field.directoryId, operationId: field.operationId }
+      if (target.sourceType === 'database' && draft.sourceBinding?.sourceType === 'database'
+        && target.sourceId === draft.sourceBinding.sourceId && target.schema === draft.sourceBinding.schema
+        && draft.databaseJoins?.some((join) => join.table === target.table)) continue
       selections.set(selectionKey(target), target)
     }
   }
@@ -90,11 +99,14 @@ export function tableIsSelected(selection: BindingSelection, tables: SelectedDat
 
 /** 根据字段方向生成单一来源的字段候选，不推测转换逻辑。 */
 export function mappingCandidates(field: WorkflowApiField, selection: BindingSelection,
-  metadata: ApiDesignDatabaseMetadata | ApiDesignExternalOperationMetadata): WorkflowApiSourceField[] {
+  metadata: ApiDesignDatabaseMetadata | ApiDesignExternalOperationMetadata, related?: Record<string, ApiDesignDatabaseMetadata>): WorkflowApiSourceField[] {
   if (selection.sourceType === 'static') return []
-  if (selection.sourceType === 'database') return ((metadata as ApiDesignDatabaseMetadata).columns || []).map((column) => ({
-    ...selection, column: column.name, type: column.type, description: column.description, usage: defaultDatabaseUsageForOperation(field)
-  }))
+  if (selection.sourceType === 'database') {
+    const tables = { [selection.table]: metadata as ApiDesignDatabaseMetadata, ...related }
+    return Object.entries(tables).flatMap(([table, meta]) => (meta.columns || []).map((column) => ({
+      ...selection, table, column: column.name, type: column.type, description: column.description, usage: defaultDatabaseUsageForOperation(field)
+    })))
+  }
   return ((metadata as ApiDesignExternalOperationMetadata).fields || [])
     .filter((item) => field.side === 'response' ? item.section === 'response_body' : item.section !== 'response_body')
     .map((item) => ({ ...selection, section: item.section as WorkflowApiField['location'], path: item.path, type: item.type, description: item.description }))
@@ -102,7 +114,7 @@ export function mappingCandidates(field: WorkflowApiField, selection: BindingSel
 
 /** 字段身份不使用类型和说明，避免元数据展示变化导致选中项丢失。 */
 export function sourceFieldKey(field: WorkflowApiSourceField): string {
-  return field.sourceType === 'database' ? field.column : field.sourceType === 'static' ? field.path : `${field.section}:${field.path}`
+  return field.sourceType === 'database' ? JSON.stringify([field.table, field.column]) : field.sourceType === 'static' ? field.path : `${field.section}:${field.path}`
 }
 
 /** 拼接字段名、注释和类型，供映射字段的悬停提示和搜索使用。 */

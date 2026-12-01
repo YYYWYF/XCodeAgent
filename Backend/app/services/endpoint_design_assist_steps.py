@@ -1,5 +1,6 @@
 """把模型的短字段引用转换为平台当前 v7 配置，不信任模型补写身份。"""
 
+import json
 from typing import Any
 
 from app.domain.endpoint_design_assist import MappingCandidate, MappingModelResult, MappingQuestion
@@ -43,6 +44,19 @@ def _column(name: str, context: dict[str, Any]) -> dict[str, Any]:
             "description": column.get("description", "")}
 
 
+def _read_column(name: str, context: dict[str, Any]) -> dict[str, Any]:
+    """联查时通过完整表列引用定位唯一字段，单表直接按列名读取。"""
+    if not context.get("selectedJoins"):
+        return _column(name, context)
+    matches = [(table, col) for table, cols in context["joinColumns"].items() for col in cols
+               if f"{table}.{col['name']}" == name]
+    if len(matches) != 1:
+        raise ValueError(f"联查字段来源不明确：{name}。")
+    table, col = matches[0]
+    return {**context["selection"], "table": table, "column": col["name"], "type": col["type"],
+            "description": col.get("description", "")}
+
+
 def _right(value: StepValue, context: dict[str, Any]) -> dict[str, Any]:
     """把请求引用或自然语言规则转换为原取值契约，保留显式固定空值。"""
     if "value" in value.model_fields_set:
@@ -58,7 +72,7 @@ def _right(value: StepValue, context: dict[str, Any]) -> dict[str, Any]:
 
 def _condition(value: StepCondition, context: dict[str, Any]) -> dict[str, Any]:
     """补齐查询目标，并维持空值判断不携带右值的领域约束。"""
-    result = {**_column(value.column, context), "kind": "condition", "operator": value.op}
+    result = {**_read_column(value.column, context), "kind": "condition", "operator": value.op}
     if value.op not in {"is_null", "is_not_null"}:
         result["right"] = _right(value, context)
     return result
@@ -74,7 +88,8 @@ def _return(value: StepReturn, context: dict[str, Any]) -> dict[str, Any]:
     sources, parameters = [], []
     for reference in value.inputs:
         if reference.startswith("column:"):
-            sources.append({**_column(reference[len("column:"):], context), "usage": "read"})
+            name = reference[len("column:"):]
+            sources.append({**_read_column(name, context), "usage": "read"})
         else:
             parameters.append(_request(reference, context))
     if not sources:
@@ -163,22 +178,27 @@ def mapping_reviews(candidates: list[MappingCandidate]) -> list[dict[str, Any]]:
     return reviews
 
 
-def _query_summary(query: dict[str, Any]) -> str:
+def _query_summary(query: dict[str, Any], *, qualified: bool = False) -> str:
     """保留查询括号和 AND/OR 关系，将已验证查询转成易读说明。"""
     parts = []
     for item in query["items"]:
         if item.get("kind") == "group":
-            parts.append(f"({_query_summary(item)})")
+            parts.append(f"({_query_summary(item, qualified=qualified)})")
         else:
             right = value_rule_summary(item["right"]) if item.get("right") else ""
-            parts.append(f"{item['column']} {item['operator']} {right}".strip())
+            column = f"{item['table']}.{item['column']}" if qualified else item["column"]
+            parts.append(f"{column} {item['operator']} {right}".strip())
     return f" {query['join'].upper()} ".join(parts)
 
 
 def generated_summary(mapping: dict[str, Any], questions: list[MappingQuestion], *, completed: list[str] | None = None) -> str:
     """向后续步骤提供本轮已完成区域的可读摘要，避免再传完整 JSON。"""
     areas = completed if completed is not None else ["query", "write", "return"]
-    lines = ["查询条件：" + (_query_summary(mapping["databaseQuery"]) if mapping.get("databaseQuery") else "未设置")] if "query" in areas else []
+    joins = mapping.get("databaseJoins")
+    lines = [f"联查关系：{json.dumps(joins, ensure_ascii=False)}"] if joins else []
+    if "query" in areas:
+        query = mapping.get("databaseQuery")
+        lines.append("查询条件：" + (_query_summary(query, qualified=bool(joins)) if query else "未设置"))
     if "write" in areas:
         lines.extend(f"写入 {item['column']} ← {value_rule_summary(item['right'])}" for item in mapping["databaseWrites"])
     if "write" in areas and not mapping["databaseWrites"]:
@@ -188,7 +208,8 @@ def generated_summary(mapping: dict[str, Any], questions: list[MappingQuestion],
             continue
         target = field_key(item["endpointField"])
         if item["mappingType"] == "source_mapping":
-            sources = [f"column:{source['column']}" for source in item["sourceFields"]]
+            sources = [f"column:{source['table']}.{source['column']}" if joins else f"column:{source['column']}"
+                       for source in item["sourceFields"]]
             sources.extend(field_key(field) for field in item.get("endpointFields", []))
             rule = item.get("businessDescription") or "直接返回"
             lines.append(f"返回 {target} ← {', '.join(sources)}；{rule}")

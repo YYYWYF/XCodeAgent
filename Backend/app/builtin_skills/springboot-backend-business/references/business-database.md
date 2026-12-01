@@ -8,7 +8,14 @@ table, and column structures.
 Database-specific fields:
 
 - `databaseOperation`: `insert`, `select`, `update`, or `delete`.
-- `databaseQuery`: query conditions, grouping, sorting, and pagination.
+- `databaseJoins`: each relationship specifies its related table alias, connection kind,
+  and a list of equality predicates in `keys`. Combine the predicates with AND in the
+  same join's ON clause. Each pair compares a main-table column with a related-table
+  column. Respect `kind: left` to preserve unmatched
+  main rows and `kind: inner` to keep matching rows only.
+- `databaseQuery`: result filters, including source-qualified columns from selected
+  related tables, with grouping, sorting, and pagination. Apply result filters after
+  matching rows, and preserve their grouping.
 - `databaseWrites`: the target source, columns, and values.
 
 For example:

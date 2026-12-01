@@ -235,7 +235,7 @@ def save_binding_draft(request: BindingDraftRequest) -> dict[str, Any]:
         if revision != request.base_revision or technical_plan_sha256(request.workspace_root) != request.technical_plan_hash:
             raise ValueError("契约或正式映射已变化，请重新加载；当前输入仍保留。")
         draft = request.draft
-        if set(draft) - {"apiContractId", "endpointId", "implementationDescription", "databaseOperation", "databaseWrites", "externalApiBindings", "sourceBinding", "staticData", "databaseQuery", "fieldMappings"}:
+        if set(draft) - {"apiContractId", "endpointId", "implementationDescription", "databaseOperation", "databaseWrites", "externalApiBindings", "sourceBinding", "staticData", "databaseJoins", "databaseQuery", "fieldMappings"}:
             raise ValueError("草稿包含未支持字段。")
         if draft.get("apiContractId") != request.api_contract_id or draft.get("endpointId") != request.endpoint_id:
             raise ValueError("草稿接口身份与请求不一致。")
@@ -245,7 +245,10 @@ def save_binding_draft(request: BindingDraftRequest) -> dict[str, Any]:
         query = _draft_database_query(draft.get("databaseQuery"))
         if len(mappings) > 3000:
             raise ValueError("草稿字段数量超出限制。")
+        from app.domain.api_design_database import parse_database_joins
+        joins = parse_database_joins(draft)
         clean = {
+            **({"databaseJoins": [join.model_dump(by_alias=True) for join in joins]} if "databaseJoins" in draft else {}),
             "apiContractId": request.api_contract_id,
             "endpointId": request.endpoint_id,
             "implementationDescription": str(draft.get("implementationDescription") or "")[:4000],
@@ -280,17 +283,23 @@ def validate_binding_selection(workspace: str | Path, selection: BindingTarget, 
         return
 
     # 正式产物通过字段映射保存来源；空映射无法表达绑定，不能返回虚假的确认成功。
-    if not draft.get("fieldMappings") and not draft.get("databaseQuery") and not draft.get("databaseWrites") and not draft.get("externalApiBindings"):
+    if not draft.get("fieldMappings") and not draft.get("databaseJoins") and not draft.get("databaseQuery") and not draft.get("databaseWrites") and not draft.get("externalApiBindings"):
         raise ValueError("当前接口没有可映射字段，无法确认数据来源绑定；草稿已保留。")
+    from app.domain.api_design_database import parse_database_joins
+    joins = parse_database_joins(draft, complete=True)
     expected = selection.model_dump(by_alias=True, exclude_none=True)
     if selection.source_type != "database" and draft.get("databaseWrites"):
         raise ValueError("数据库写入字段只能绑定数据库数据表。")
     if selection.source_type != "external_api" and draft.get("externalApiBindings"):
         raise ValueError("外部 API 取值规则只能绑定外部接口。")
     if selection.source_type == "database":
+        catalog = selected_tables(workspace)
+        available = {item["table"] for item in catalog if item["sourceId"] == selection.source_id and item["schema"] == selection.schema_name}
+        if any(join.table not in available for join in joins):
+            raise ValueError("关联表不在当前库的已添加清单中。")
         if not selection.table or selection.schema_name is None or not any(
             item["sourceId"] == selection.source_id and item["schema"] == selection.schema_name and item["table"] == selection.table
-            for item in selected_tables(workspace)
+            for item in catalog
         ):
             raise ValueError("所选表不在应用已添加清单中。")
         keys = ("sourceType", "sourceId", "schema", "table")
@@ -325,8 +334,9 @@ def validate_binding_selection(workspace: str | Path, selection: BindingTarget, 
                 raise ValueError(f"外部 API 取值规则字段类型已变化：{field_key[1]}。")
     used_source_fields: set[tuple[str, str]] = set()
     from app.services.api_design import database_query_leaves
+    allowed = [expected, *[{**expected, "table": join.table} for join in joins]]
     for condition in database_query_leaves(draft.get("databaseQuery")):
-        if selection.source_type != "database" or any(condition.get(key) != expected.get(key) for key in keys):
+        if selection.source_type != "database" or not any(all(condition.get(key) == target.get(key) for key in keys) for target in allowed):
             raise ValueError("数据库查询条件必须来自当前选定数据表。")
         if not condition.get("column"):
             raise ValueError("数据库查询条件缺少数据库列。")
@@ -338,7 +348,7 @@ def validate_binding_selection(workspace: str | Path, selection: BindingTarget, 
             continue
         if mapping.get("mappingType") != "source_mapping" or not sources:
             raise ValueError("请完成字段取值配置。")
-        if any(any(source.get(key) != expected.get(key) for key in keys) for source in sources):
+        if any(not any(all(source.get(key) == target.get(key) for key in keys) for target in allowed) for source in sources):
             raise ValueError("所有字段必须来自当前选定对象。")
         if any(source.get("sourceType") == "external_api" and source.get("section") != "response_body" for source in sources):
             raise ValueError("外部请求参数必须通过目标字段取值规则配置。")
@@ -391,6 +401,7 @@ def source_references(workspace: str | Path, source_id: str, table: str | None =
         fields.extend(design.get("databaseWrites", []))
         if isinstance(design.get("sourceBinding"), dict):
             fields.append(design["sourceBinding"])
+            fields.extend({**design["sourceBinding"], "table": join["table"]} for join in design.get("databaseJoins", []))
         from app.services.api_design import database_query_leaves
         fields.extend(database_query_leaves(design.get("databaseQuery")))
         if any(source.get("sourceId") == source_id

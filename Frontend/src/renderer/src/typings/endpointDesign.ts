@@ -56,6 +56,7 @@ export type EndpointDesignsPayload = {
   status: 'completed' | 'failed' | 'in_progress'
   action?: 'get' | 'prepare' | 'save' | 'save_draft' | 'discard_draft' | MappingAssistAction
   progress?: MappingAssistProgress
+  joinTables?: Array<{ table: string; fields: string[] }>
   assistance?: MappingAssistance
   mockData?: MockDataAssistance
   assistFailure?: MappingAssistFailure

@@ -633,6 +633,9 @@ export type WorkflowApiDesignDraft = {
   sourceBinding?: import('./endpointDesign').BindingSelection
   staticData?: Record<string, unknown> | Record<string, unknown>[]
   externalApiBindings?: WorkflowApiExternalApiBindingDraft[]
+  databaseJoins?: Array<{ table: string; keys: Array<{ mainColumn: string; right:
+    { kind: 'column'; column: string }
+  }>; kind: 'left' | 'inner' | null }>
   databaseQuery?: WorkflowApiDatabaseQuery
   fieldMappings: WorkflowApiFieldMapping[]
 }

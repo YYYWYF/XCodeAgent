@@ -3,7 +3,9 @@
 import unittest
 from unittest.mock import patch
 
+from app.agents.data_source.business_projection import business_api_design
 from app.domain.api_design import BusinessQueryRight, ExternalApiBinding, ValueFieldMapping, SourceMapping
+from app.domain.api_design_database import parse_database_joins
 from app.services.api_design import (
     _parse_database_query, _validate_query_references, _validate_external_api_bindings,
     _validate_field_mappings, api_design_mapping_flows,
@@ -31,6 +33,31 @@ def external(path="offset"):
 
 class ApiDesignValueTests(unittest.TestCase):
     """覆盖复用、字段方向、失效依赖、默认值与只读投影。"""
+
+    def test_join_predicates_and_related_filter(self):
+        """同一左连接保留全部匹配条件，关联表筛选仍保留在结果查询中。"""
+        binding = {"sourceType": "database", "sourceId": "db", "schema": "app", "table": "orders"}
+        keys = [
+            {"mainColumn": "category", "right": {"kind": "column", "column": "code"}},
+            {"mainColumn": "region", "right": {"kind": "column", "column": "region"}},
+        ]
+        related_filter = {**binding, "table": "categories", "kind": "condition", "column": "enabled",
+                          "type": "boolean", "operator": "eq", "right": {"kind": "fixed", "value": True}}
+        design = {"sourceBinding": binding, "databaseOperation": "select",
+                  "databaseJoins": [{"table": "categories", "kind": "left", "keys": keys}],
+                  "databaseQuery": {"join": "and", "items": [related_filter]}}
+        self.assertEqual(len(parse_database_joins(design, complete=True)[0].keys), 2)
+        design["sourceSnapshots"] = [{"sourceType": "database", "sourceId": "db",
+                                      "details": {"table": table, "schema": "app"}}
+                                     for table in ("orders", "categories")]
+        projected = business_api_design(design)
+        self.assertEqual(projected["databaseJoins"], [{
+            "kind": "left", "table": "database_2", "keys": [
+                {"left": "database_1.category", "right": "database_2.code"},
+                {"left": "database_1.region", "right": "database_2.region"},
+            ],
+        }])
+        self.assertEqual(projected["databaseQuery"]["items"][0]["column"], "database_2.enabled")
 
     def test_input_reuse_and_transformed_query(self):
         """同一输入可供多个外部目标和不同查询条件加工，跨类型转换不按直连拒绝。"""

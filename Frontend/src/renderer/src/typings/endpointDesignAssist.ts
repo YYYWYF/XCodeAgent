@@ -3,11 +3,12 @@ import type { WorkflowApiDatabaseOperation, WorkflowApiDesignDraft, WorkflowApiS
 
 /** 当前数据库、外部 API 和静态编辑器的受限辅助区域。 */
 export type MappingAssistArea = 'query' | 'write' | 'request' | 'return' | 'description'
-export type MappingAssistStep = 'operation' | MappingAssistArea
-export type MappingAssistAction = 'generate_mapping' | 'refine_rule' | 'replace_mapping' | 'generate_mock_data' | 'apply_mock_data'
+export type MappingAssistStep = 'operation' | 'join' | MappingAssistArea
+export type MappingAssistAction = 'recommend_join_tables' | 'generate_mapping' | 'refine_rule' | 'replace_mapping' | 'generate_mock_data' | 'apply_mock_data'
 export type MappingAssistBaseline = { draftHash: string; metadataHash: string }
 export type GeneratedMapping = Pick<WorkflowApiDesignDraft, 'fieldMappings'> & ({
   databaseOperation: WorkflowApiDatabaseOperation
+  databaseJoins?: WorkflowApiDesignDraft['databaseJoins']
   databaseQuery: WorkflowApiDesignDraft['databaseQuery'] | null
   databaseWrites: WorkflowApiDesignDraft['databaseWrites']
   externalApiBindings?: never
@@ -25,6 +26,7 @@ export type MappingQuestion = { target: string | null; text: string }
 
 export type MappingAssistance = {
   baseline: MappingAssistBaseline; mapping: GeneratedMapping | null; questions: MappingQuestion[]
+  joinPreview?: WorkflowApiDesignDraft['databaseJoins']
   operation: WorkflowApiDatabaseOperation | null; operationReason: string
   reviews: Array<{ area: MappingAssistArea; key: string; reason: string; needsReview: boolean }>
 }

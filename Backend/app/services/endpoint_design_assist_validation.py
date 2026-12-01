@@ -34,9 +34,13 @@ def field_key(field: dict[str, Any]) -> str:
 def _column(value: dict[str, Any], context: dict[str, Any], *, usage: str | None = None) -> None:
     """禁止候选伪造来源身份、列名称、方向或当前列类型。"""
     selection = context["selection"]
+    columns = context["columns"]
+    if usage == "read" and context.get("selectedJoins"):
+        selection = {**selection, "table": value.get("table")}
+        columns = context["joinColumns"].get(value.get("table"), [])
     if any(value.get(key) != selection[key] for key in ("sourceType", "sourceId", "schema", "table")):
         raise ValueError("AI 建议引用了当前选定表之外的来源。")
-    column = next((item for item in context["columns"] if item["name"] == value.get("column")), None)
+    column = next((item for item in columns if item["name"] == value.get("column")), None)
     if column is None or value.get("type") != column["type"]:
         raise ValueError("AI 建议中的数据库字段不存在或类型已变化。")
     if usage and value.get("usage", "read") != usage:
@@ -70,7 +74,7 @@ def validate_candidate(candidate: MappingCandidate, context: dict[str, Any]) -> 
         if operation in {"update", "delete"} and not _query_conditions(query):
             raise ValueError("修改或删除必须保留有效查询条件。")
         for condition in _query_conditions(query):
-            _column(condition.model_dump(by_alias=True), context)
+            _column(condition.model_dump(by_alias=True), context, usage="read")
             _validate_database_condition(condition)
             _validate_generation_policy(condition.model_dump(by_alias=True))
         _validate_query_references(query, fields)
@@ -167,7 +171,7 @@ def complete_mapping(candidates: list[MappingCandidate], context: dict[str, Any]
     clean_context = {**context, "draft": blank}
     merged = merge_candidates(blank, candidates, clean_context)
     return GeneratedMapping.model_validate({key: merged.get(key) for key in
-        ("databaseOperation", "databaseQuery", "databaseWrites", "fieldMappings", "implementationDescription")}).model_dump(by_alias=True)
+        ("databaseOperation", "databaseQuery", "databaseWrites", "fieldMappings", "implementationDescription")}).model_dump(by_alias=True, exclude={"database_joins"})
 
 
 def validate_generated_mapping(mapping: GeneratedMapping, context: dict[str, Any]) -> dict[str, Any]:

@@ -799,6 +799,7 @@ def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
             field for field in source_fields if field.get("sourceType") == "database"
         ]
         query = design.get("databaseQuery") if isinstance(design.get("databaseQuery"), dict) else None
+        joins = design.get("databaseJoins") or []
         result.append(
             {
                 "api_contract_id": _text(design.get("apiContractId")),
@@ -808,6 +809,7 @@ def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
                 "selector": {
                     "source": "endpoint_api_design",
                     "query": query,
+                    **({"joins": joins} if joins else {}),
                 },
                 "transaction_required": operation_kind in {"create", "update", "delete"}
                 and bool(database_writes),
@@ -818,7 +820,7 @@ def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
                 "success_status_code": endpoint.get("successStatusCode"),
                 "side_effect": "write" if operation_kind in {"create", "update", "delete"} else "none",
                 "processing_logic": _mapping_descriptions(design),
-                "requires_repository": bool(database_fields or database_writes or query),
+                "requires_repository": bool(database_fields or database_writes or query or joins),
             }
         )
     return result[:_MAX_ITEMS]

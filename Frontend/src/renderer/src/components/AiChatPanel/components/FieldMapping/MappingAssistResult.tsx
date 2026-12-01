@@ -30,7 +30,7 @@ export default function MappingAssistResult({ assist, result, disabled }: {
         </span>
       </div>}
       <div className="mapping-assist-toolbar">
-        <p className="mapping-assist-secondary">{result.mapping ? '当前页面正在预览 AI 结果。采纳后回填草稿，正式生效仍需保存并确认。' : '补充数据库操作说明后可重新生成。'}</p>
+        <p className="mapping-assist-secondary">{result.mapping ? '当前页面正在预览 AI 结果。采纳后回填草稿，正式生效仍需保存并确认。' : '回答上方问题后可重新生成。'}</p>
         <div className="mapping-review-footer-actions">
           <Button disabled={running} onClick={assist.close}>{result.mapping ? '不采纳' : '收起'}</Button>
           {showRegenerate && <Button disabled={!canRegenerate} onClick={() => void assist.generate()}>补充并重新生成</Button>}

@@ -168,6 +168,8 @@ def endpoint_fact_lines(design, *, route=False):
 
     if design.get("databaseWrites"):
         lines.extend(["### 写入规则", *_write_rows(design["databaseWrites"])])
+    if design.get("databaseJoins"):
+        lines.extend(["### 联查方案", _literal(design["databaseJoins"])])
     if design.get("databaseQuery"):
         lines.extend(["### 查询规则", _literal(design["databaseQuery"])])
 

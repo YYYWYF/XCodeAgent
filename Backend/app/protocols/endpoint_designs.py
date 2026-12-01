@@ -9,7 +9,9 @@ from typing import Any, AsyncIterator
 
 from app.protocols.ag_ui_action_stream import AgUiActionResult, ProgressReporter, build_ag_ui_action_stream
 from app.domain.endpoint_design_assist import ReplaceMappingRequest, RefineRuleRequest, GenerateMappingRequest
-from app.services.endpoint_design_assist import replace_mapping, refine_rule, generate_mapping
+from app.domain.endpoint_design_assist import AssistRequest
+from app.services.endpoint_design_join_assist import recommend_join_tables
+from app.services.endpoint_design_assist import load_assist_context, replace_mapping, refine_rule, generate_mapping
 from app.domain.endpoint_design_external_assist import ExternalGenerateRequest, ExternalReplaceMappingRequest, ExternalRefineRequest
 from app.services.endpoint_design_external_assist import generate_external_mapping, replace_external_mapping, refine_external_rule
 from app.domain.endpoint_design_static_assist import (
@@ -31,7 +33,7 @@ from app.services.endpoint_design_detail import (
 
 
 ENDPOINT_DESIGNS_EVENT_NAME = "endpoint-designs"
-_ASSIST_ACTIONS = {"generate_mapping", "refine_rule", "replace_mapping", "generate_mock_data", "apply_mock_data"}
+_ASSIST_ACTIONS = {"recommend_join_tables", "generate_mapping", "refine_rule", "replace_mapping", "generate_mock_data", "apply_mock_data"}
 
 
 def endpoint_designs_capabilities() -> dict[str, Any]:
@@ -41,12 +43,14 @@ def endpoint_designs_capabilities() -> dict[str, Any]:
         "name": "endpoint-designs",
         "endpoint": "/endpoint-designs/run",
         "transport": "ag-ui-sse",
-        "actions": ["get", "prepare", "save", "save_draft", "discard_draft", "generate_mapping", "refine_rule", "replace_mapping", "generate_mock_data", "apply_mock_data"],
+        "actions": ["recommend_join_tables", "get", "prepare", "save", "save_draft", "discard_draft", "generate_mapping", "refine_rule", "replace_mapping", "generate_mock_data", "apply_mock_data"],
         "customEventName": ENDPOINT_DESIGNS_EVENT_NAME,
         "stateSnapshotKey": "endpointDesigns",
         "workflowIndependent": True,
         "readOnly": False,
         "mappingGenerationSteps": ["operation", "query", "write", "return", "description"],
+        "joinMappingGenerationSteps": ["join", "query", "return", "description"],
+        "databaseJoinKinds": ["left", "inner"],
         "externalMappingGenerationSteps": ["request", "return", "description"],
         "staticMappingGenerationSteps": ["return"],
         "mockDataGenerationSteps": ["mock"],
@@ -100,6 +104,11 @@ def build_endpoint_designs_ag_ui_stream(
             thread_id = str(payload.get("threadId") or "")
             # 来源决定严格请求模型，未知来源仍由数据库模型拒绝，不能混用生成结果。
             source_type = values["selection"].get("sourceType") if isinstance(values.get("selection"), dict) else None
+            if action == "recommend_join_tables":
+                request = AssistRequest.model_validate(values)
+                context = await asyncio.to_thread(load_assist_context, request)
+                suggestions = await recommend_join_tables(context, thread_id)
+                return AgUiActionResult(data={"action": action, "joinTables": suggestions}, message="已读取关联表建议，请确认参与表。")
             if action == "generate_mock_data":
                 result = await generate_mock_data(GenerateMockRequest.model_validate(values), report, thread_id)
                 return AgUiActionResult(data={"action": action, "mockData": result}, message="Mock 样例已生成，请预览后应用到静态数据内容。")
@@ -110,7 +119,7 @@ def build_endpoint_designs_ag_ui_stream(
                 request_type, handler = {"external_api": (ExternalGenerateRequest, generate_external_mapping),
                                          "static": (StaticGenerateRequest, generate_static_mapping)}.get(source_type, (GenerateMappingRequest, generate_mapping))
                 result = await handler(request_type.model_validate(values), report, thread_id)
-                message = "请先补充数据库操作的待明确信息，再继续生成。" if result["mapping"] is None else "完整映射已生成，请预览后替换当前草稿。"
+                message = "请先回答待明确问题，再继续生成。" if result["mapping"] is None else "完整映射已生成，请预览后替换当前草稿。"
                 return AgUiActionResult(data={"action": action, "assistance": result}, message=message)
             if action == "refine_rule":
                 request_type, handler = {"external_api": (ExternalRefineRequest, refine_external_rule),

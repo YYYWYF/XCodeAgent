@@ -31,7 +31,7 @@ def load_static_assist_context(request: StaticAssistRequest, *, require_data: bo
     draft, selection = request.draft, request.selection.model_dump(by_alias=True)
     if draft.get("apiContractId") != request.api_contract_id or draft.get("endpointId") != request.endpoint_id or draft.get("sourceBinding") != selection:
         raise ValueError("草稿或静态来源不属于当前目标。")
-    if any(draft.get(key) for key in ("databaseOperation", "databaseQuery", "databaseWrites", "externalApiBindings", "implementationDescription", "sourceSnapshots")):
+    if any(draft.get(key) for key in ("databaseOperation", "databaseJoins", "databaseQuery", "databaseWrites", "externalApiBindings", "implementationDescription", "sourceSnapshots")):
         raise ValueError("静态辅助不支持混合来源、数据库操作或接口映射说明。")
     data = draft.get("staticData")
     fields = static_fields(data) if require_data else []

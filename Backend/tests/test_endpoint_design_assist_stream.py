@@ -3,7 +3,7 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from app.protocols.ag_ui_action_stream import AgUiActionProgress
 from app.protocols.endpoint_designs import build_endpoint_designs_ag_ui_stream, endpoint_designs_capabilities
@@ -111,6 +111,56 @@ class EndpointDesignAssistStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(value["assistance"]["mapping"])
         self.assertIn("STATE_SNAPSHOT", [frame["type"] for frame in frames])
 
+    async def test_join_generation_reports_each_step_and_resumes_from_failure(self):
+        """空占位不限制生成的关联，返回重试继续使用已校验的关联和筛选。"""
+        input_data = payload("generate_mapping")
+        request = input_data["forwardedProps"]["endpointDesigns"]
+        _, preparation, metadata = fixture(request["workspaceRoot"])
+        keys = [{"mainColumn": "id", "right": {"kind": "column", "column": "id"}}]
+        join = {"table": "category", "kind": "left", "keys": keys}
+        empty_key = {"mainColumn": "", "right": {"kind": "column", "column": ""}}
+        request["draft"]["databaseJoins"] = [{"table": "category", "kind": None, "keys": [empty_key, empty_key]}]
+        tables = [{"sourceId": "db", "schema": "shop", "table": table} for table in ("product", "category")]
+        model = AsyncMock(side_effect=[
+            Mock(content=json.dumps({"joins": [join]})),
+            Mock(content=json.dumps({"query": {"items": [
+                {"column": "category.id", "op": "eq", "inputs": ["request:path:id"]},
+            ]}})),
+            ValueError("返回生成失败"),
+            Mock(content=json.dumps({"returns": [
+                {"field": "response:response_body:price", "inputs": ["column:product.price"]},
+            ]})),
+            Mock(content=json.dumps({"description": "查询指定分类关联记录的商品售价。"})),
+        ])
+        service = "app.services.endpoint_design_assist"
+        with (
+            patch(f"{service}.prepare_endpoint_design", return_value=preparation),
+            patch(f"{service}.selected_tables", return_value=tables),
+            patch(f"{service}.load_database_columns", return_value=metadata),
+            patch("app.agents.endpoint_design_assist.create_chat_model", return_value=Mock(ainvoke=model)),
+            patch("app.services.preview_runtime_guard.record_product_interaction"),
+        ):
+            first = await collect(input_data)
+            failure = first[-1]["result"]["endpointDesigns"]["assistFailure"]
+            self.assertEqual(failure["failedStage"], "return")
+            self.assertEqual(failure["completedStages"], ["join", "query"])
+            request["retryToken"] = failure["retryToken"]
+            resumed = await collect({**input_data, "runId": "assist-retry"})
+        for frames, stages in ((first, ["context", "join", "query", "return"]),
+                               (resumed, ["context", "return", "description", "validating"])):
+            self.assertEqual([frame["value"]["progress"]["stage"] for frame in frames
+                              if frame["type"] == "CUSTOM" and frame["value"].get("progress")], stages)
+        self.assertEqual(model.await_count, 5)
+        join_input = model.await_args_list[0].args[0][1].content
+        self.assertIn('【已选关联表】\n- "category"', join_input)
+        self.assertNotIn("【用户已填写的关联配置】", join_input)
+        self.assertIn("category.id eq", model.await_args_list[3].args[0][1].content)
+        mapping = resumed[-1]["result"]["endpointDesigns"]["assistance"]["mapping"]
+        self.assertEqual(mapping["databaseJoins"], [join])
+        self.assertEqual(mapping["databaseQuery"]["items"][0]["table"], "category")
+        self.assertEqual(mapping["fieldMappings"][0]["sourceFields"][0]["table"], "product")
+        self.assertIsNone(request["draft"]["databaseJoins"][0]["kind"])
+
     async def test_progress_and_cancel_stop_model_task(self):
         """关闭运行流应取消正在等待的模型任务，不产生应用结果。"""
         cancelled = asyncio.Event()
@@ -138,3 +188,4 @@ class EndpointDesignAssistStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(capabilities["endpoint"], "/endpoint-designs/run")
         self.assertTrue({"generate_mapping", "refine_rule", "replace_mapping"}.issubset(capabilities["actions"]))
         self.assertEqual(capabilities["mappingGenerationSteps"][0], "operation")
+        self.assertEqual(capabilities["joinMappingGenerationSteps"], ["join", "query", "return", "description"])

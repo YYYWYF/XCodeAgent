@@ -29,7 +29,7 @@ def load_external_assist_context(request: Any) -> dict:
     draft, selection = request.draft, request.selection.model_dump(by_alias=True)
     if draft.get("apiContractId") != request.api_contract_id or draft.get("endpointId") != request.endpoint_id or draft.get("sourceBinding") != selection:
         raise ValueError("草稿或所选外部接口不属于当前目标。")
-    if draft.get("databaseOperation") is not None or draft.get("databaseQuery") is not None or draft.get("databaseWrites") or draft.get("staticData") is not None:
+    if draft.get("databaseOperation") is not None or draft.get("databaseJoins") or draft.get("databaseQuery") is not None or draft.get("databaseWrites") or draft.get("staticData") is not None:
         raise ValueError("外部 API 辅助不支持混合数据库或静态来源。")
     metadata = load_external_operation(request.workspace_root, request.selection.source_id,
         request.selection.directory_id, request.selection.operation_id)

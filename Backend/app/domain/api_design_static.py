@@ -86,7 +86,7 @@ def validate_static_design(draft: dict[str, Any]) -> None:
         if draft.get("staticData") is not None or any(source.get("sourceType") == "static" for source in sources):
             raise ValueError("静态内容和字段必须绑定静态数据来源。")
         return
-    if any(draft.get(key) for key in ("databaseOperation", "databaseQuery", "databaseWrites", "externalApiBindings", "implementationDescription", "sourceSnapshots")):
+    if any(draft.get(key) for key in ("databaseOperation", "databaseJoins", "databaseQuery", "databaseWrites", "externalApiBindings", "implementationDescription", "sourceSnapshots")):
         raise ValueError("静态数据不支持数据库操作、外部调用或接口映射说明。")
     available = {field["path"]: field for field in static_fields(draft.get("staticData"))}
     for mapping in draft.get("fieldMappings", []):

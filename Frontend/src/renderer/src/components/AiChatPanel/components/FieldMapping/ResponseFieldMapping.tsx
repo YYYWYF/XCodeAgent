@@ -3,6 +3,7 @@ import { useState, type ReactElement } from 'react'
 import type { WorkflowApiDesignDraft, WorkflowApiField, WorkflowApiSourceField } from '../../../../typings'
 import { apiDesignFieldKey, endpointFieldSnapshot, replaceFieldMapping } from '../WorkflowRunCard/apiDesignSerialization'
 import { mappingFieldOption } from './MappingFieldLabel'
+import { DatabaseColumnSelect, type databaseColumnTree } from './DatabaseColumnTree'
 import { sourceFieldKey } from './model'
 import RuleEditor, { type RuleContent } from './RuleEditor'
 import BusinessRuleEntry from './BusinessRuleEntry'
@@ -23,7 +24,9 @@ export function ResponseFieldMappingHeader({ readOnly }: { readOnly: boolean }):
 }
 
 /** 按目标返回字段展示直接来源、多字段加工或无来源业务生成。 */
-export default function ResponseFieldMapping({ field, fields, sources, draft, readOnly, disabled, error, aiChanged, onChange }: Props): ReactElement {
+export default function ResponseFieldMapping({ field, fields, sources, sourceTree, tableLabels, draft, readOnly, disabled, error, aiChanged, onChange }: Props & {
+  sourceTree?: ReturnType<typeof databaseColumnTree>; tableLabels?: ReadonlyMap<string, string>
+}): ReactElement {
   const [editing, setEditing] = useState(false)
   const reviewReason = useMappingReviewReason('return', apiDesignFieldKey(field))
   const sourceLabel = draft.sourceBinding?.sourceType === 'static' ? '静态数据字段' : '数据源字段'
@@ -40,7 +43,7 @@ export default function ResponseFieldMapping({ field, fields, sources, draft, re
   const endpointField = endpointFieldSnapshot(field)
   const selected = mapped?.sourceFields || []
   const options = sources.map((source) => mappingFieldOption({
-    name: source.sourceType === 'database' ? source.column : source.path,
+    name: source.sourceType === 'database' ? (draft.databaseJoins?.length ? `${source.table}.${source.column}` : source.column) : source.path,
     value: sourceFieldKey(source), type: source.type, description: source.description
   }))
   const issue = error || (!readOnly && selected.some((source) => !sources.some((candidate) => sourceFieldKey(candidate) === sourceFieldKey(source))) ? '来源字段已失效，请重新配置。' : '')
@@ -68,7 +71,8 @@ export default function ResponseFieldMapping({ field, fields, sources, draft, re
       <code>{field.path}</code><span className="field-response-type">{field.type}</span>
     </div>
     <ReadOnlyValue title={field.path} right={valueMapping?.right} sourceFields={selected} businessDescription={ruleDescription}
-      endpointFields={requestDependencies} builtinFields={ruleInputs?.builtinFields} reviewReason={reviewReason} />
+      endpointFields={requestDependencies} builtinFields={ruleInputs?.builtinFields}
+      qualifyDatabaseColumns={Boolean(draft.databaseJoins?.length)} tableLabels={tableLabels} reviewReason={reviewReason} />
     {issue ? <small className="field-rule-error">{issue}</small> : null}
   </div>
   return <div className="field-response-row">
@@ -85,6 +89,8 @@ export default function ResponseFieldMapping({ field, fields, sources, draft, re
         }} /> : null}
         {editing || processed ? <BusinessRuleEntry title={field.path} configured={Boolean(ruleDescription)}
             inputCount={selected.length + requestDependencies.length + (ruleInputs?.builtinFields?.length || 0)} disabled={disabled} onClick={() => setEditing(true)} />
+            : sourceTree ? <DatabaseColumnSelect allowClear tree={sourceTree} label={`${field.path}数据源字段`}
+                disabled={disabled} value={selected[0] ? sourceFieldKey(selected[0]) : undefined} onChange={direct} />
             : <Select allowClear showSearch optionLabelProp="selectedLabel" optionFilterProp="title" disabled={disabled} placeholder="选择当前数据源字段" value={selected[0] ? sourceFieldKey(selected[0]) : undefined} options={options} onChange={direct} />}
         </div>
         {editing ? <RuleEditor ruleTarget={{ area: 'return', key: apiDesignFieldKey(field) }} title={`业务处理 · ${field.path}`} initial={{ dependencies: [...selected.map((source) => `source:${sourceFieldKey(source)}`), ...requestDependencies.map((item) => `endpoint:${apiDesignFieldKey(item)}`), ...(ruleInputs?.builtinFields || []).map((key) => `builtin:${key}`)], description: ruleDescription }} options={ruleOptions} type={field.type} disabled={disabled} canDirect={selected.length === 1} onDirect={() => direct(selected[0] && sourceFieldKey(selected[0]))} onApply={apply} onClose={() => setEditing(false)} /> : null}

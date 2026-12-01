@@ -24,6 +24,7 @@ def _verified_questions(questions: list[MappingQuestion], context: dict[str, Any
         return questions
     targets = {field_key(item) for item in context.get("endpointFields", [])}
     targets.update(f"column:{item['name']}" for item in context.get("columns", []))
+    targets.update(f"column:{table}.{item['name']}" for table, columns in context.get("joinColumns", {}).items() for item in columns)
     targets.update(external_key(item) for item in context.get("externalFields", []))
     targets.update(f"static:{item['path']}" for item in context.get("staticFields", []))
     return [question if question.target is None or question.target in targets
@@ -46,7 +47,7 @@ async def invoke_mapping_assistant(
     result = result_type.model_validate(parsed)
     if isinstance(result, StepQuestions):
         result = result.model_copy(update={"questions": _verified_questions(result.questions, context)})
-    if step in {"rule", "operation", "mock"}:
+    if step in {"rule", "operation", "join", "mock"}:
         return result.model_dump(mode="json", by_alias=True)
     if context.get("selection", {}).get("sourceType") == "static":
         return expand_static_step(result, context).model_dump(mode="json", by_alias=True)

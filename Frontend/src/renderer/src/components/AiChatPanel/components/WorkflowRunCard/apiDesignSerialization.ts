@@ -288,6 +288,7 @@ export function normalizeApiDesignDraft(
     sourceBinding: payload.draft?.sourceBinding,
     staticData: payload.draft?.staticData,
     externalApiBindings: Array.isArray(payload.draft?.externalApiBindings) ? payload.draft.externalApiBindings : [],
+    databaseJoins: payload.draft?.databaseJoins,
     databaseQuery: payload.draft?.databaseQuery || undefined,
     fieldMappings: endpointFields.map((field) => {
       const mapping = existing.get(apiDesignFieldKey(field))
@@ -362,6 +363,9 @@ export function validateApiDesignDraft(draft: WorkflowApiDesignDraft): ApiDesign
   if (draft.sourceBinding?.sourceType === 'static') {
     Object.assign(errors, staticDraftErrors(draft))
   }
+  if (draft.databaseJoins?.length === 0) errors.__databaseJoins = '请至少选择一张关联表。'
+  else if (draft.databaseJoins?.some((join) => !join.kind || !join.keys.length || join.keys.some(({ mainColumn, right }) =>
+    !mainColumn || !right.column))) errors.__databaseJoins = '请补全关联条件和连接方式。'
   const implementationDescription = draft.implementationDescription
   if (implementationDescription !== undefined && typeof implementationDescription !== 'string') {
     errors.__implementationDescription = 'API 实现描述必须是文本。'
