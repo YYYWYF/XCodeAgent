@@ -337,7 +337,14 @@ export default function ApplicationConfigEditor({
               }
               label="初始管理员"
               name={['authorization', 'initialAdministratorSubjects']}
+              validateFirst
               rules={[
+                {
+                  required: true,
+                  type: 'array',
+                  min: 1,
+                  message: '启用权限后至少填写一个初始管理员'
+                },
                 {
                   validator: (_rule, value: string[] | undefined) => {
                     if (!authorizationEnabled) return Promise.resolve()

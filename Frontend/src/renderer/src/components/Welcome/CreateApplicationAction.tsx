@@ -42,7 +42,8 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
   useEffect(() => {
     // 只调整未手动修改的默认值；用户输入后只展示推荐，不再自动覆盖。
     if (modalOpen && !branchEdited.current && !creating && branchValidation.suggestion) {
-      form.setFieldsValue({ branchName: branchValidation.suggestion })
+      // 只更新分支字段，避免整体合并重建管理员数组、清除提交后刚显示的校验错误。
+      form.setFields([{ name: 'branchName', value: branchValidation.suggestion }])
     }
   }, [modalOpen, creating, branchValidation.suggestion, form])
 
@@ -78,7 +79,16 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
     creatingRef.current = true
     setCreating(true)
     try {
-      await form.validateFields()
+      try {
+        await form.validateFields()
+      } catch {
+        // 表单校验失败时就地展示错误，并定位首个无效字段，不提示创建失败。
+        const firstInvalidField = form.getFieldsError().find((field) => field.errors.length > 0)
+        if (firstInvalidField) {
+          form.scrollToField(firstInvalidField.name, { block: 'center' })
+        }
+        return
+      }
       // 关闭能力的字段未挂载，校验结果只含已注册字段；提交仍须保留完整初始化草稿。
       const values = form.getFieldsValue(true) as ApplicationDraft
       if (!window.devAgentStudio?.isElectron) {
