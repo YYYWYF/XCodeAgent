@@ -44,7 +44,6 @@ from app.protocols.workflow.projection import (
 )
 from app.protocols.workflow.request import workflow_run_inputs
 from app.protocols.workflow.resume_source import resume_reference, read_resume_source
-from app.protocols.workflow.node_debug import is_node_debug_request, read_node_debug_source
 from app.services.technical_planning_retry import (
     TechnicalPlanningMessageRevision, prepare_technical_planning_retry,
 )
@@ -472,7 +471,6 @@ def build_workflow_ag_ui_stream(
     """以 AG-UI SSE 事件流运行或取消一次主工作流请求。"""
 
     encoder = EventEncoder(accept or "text/event-stream")
-    node_debug = native_recovery_context is None and is_node_debug_request(payload)
     if ((payload.get("forwardedProps") or {}).get("workflowAction") == "continue_revision_build"
             and _server_resume_state is None and _source_error is None):
         from app.services.revision_continuation_handoff import build_revision_handoff_stream
@@ -480,17 +478,14 @@ def build_workflow_ag_ui_stream(
     reference = None
     if native_recovery_context is None and _source_error is None:
         try:
-            reference = None if node_debug else resume_reference(payload)
+            reference = resume_reference(payload)
         except ValueError as exc:
             _source_error = exc
-    if (reference is not None or node_debug) and _server_resume_state is None and _source_error is None:
+    if reference is not None and _server_resume_state is None and _source_error is None:
         async def sourced_stream() -> AsyncIterator[str]:
             """在业务解析前取得权威输入；读取失败也经原 AG-UI 完整失败生命周期返回。"""
             try:
-                source_graph, server_state = (
-                    await read_node_debug_source(graph, payload) if node_debug
-                    else await read_resume_source(graph, payload, reference)
-                )
+                source_graph, server_state = await read_resume_source(graph, payload, reference)
             except Exception as exc:
                 delegate = build_workflow_ag_ui_stream(graph=graph, payload=payload, accept=accept, _source_error=exc)
             else:
@@ -684,11 +679,7 @@ def build_workflow_ag_ui_stream(
                 [] if resume_from in {"test_phase_confirmation", "review_phase_confirmation"} else None
             )
             entity_test_entry_id = ""
-            if phase_review_files is not None and node_debug:
-                # 指定节点重跑从当前 Thread 取交接上下文，不再按旧 Run 查执行索引。
-                phase_review_files = list((_server_resume_state or {}).get("development_review_files") or [])
-                entity_test_entry_id = str((_server_resume_state or {}).get("entity_test_entry_id") or "")
-            elif phase_review_files is not None and workspace:
+            if phase_review_files is not None and workspace:
                 source_run_id = str(
                     (workflow_inputs.get("resume_values") or {}).get("resume_execution_run_id") or ""
                 )
@@ -823,10 +814,6 @@ def build_workflow_ag_ui_stream(
                     callback=lambda: assert_run_id_available(workspace, run_id),
                 )
             # Durable preflight 通过后再原子抢占进程内 owner，避免重复请求提前清理旧运行的取消状态。
-            if node_debug:
-                active_runs = workflow_run_registry.active_run_ids(workspace, thread_id=thread_id)
-                if active_runs:
-                    raise WorkflowRunAlreadyActiveError(next(iter(active_runs)))
             workflow_run_registry.register(
                 run_id,
                 task,

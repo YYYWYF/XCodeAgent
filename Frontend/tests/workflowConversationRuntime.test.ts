@@ -1153,62 +1153,6 @@ test('结束局部修复后首次调试入场拒绝，再次调试仍新建执�
   }
 })
 
-test('指定测试节点调试只传业务 Thread，待确认及失败回执均不提供旧 Run 凭据', async () => {
-  const savedFetch = globalThis.fetch
-  const savedWindow = globalThis.window
-  Object.defineProperty(globalThis, 'window', { configurable: true,
-    value: { devAgentStudio: { agentBaseUrl: 'http://agent.test' } } })
-  const identity = buildSessionIdentity()
-  const lifecycle = buildIdleLifecycle()
-  const initial: WorkflowRunPayload = { runId: 'test-run', threadId: 'actual-test-graph', events: [],
-    summary: { status: 'requires_user_input', phase: 'review_phase_confirmation' } }
-  const rejected: WorkflowRunPayload = { ...initial, runId: 'rejected-request',
-    summary: { status: 'failed', phase: 'failed' },
-    events: [{ type: 'workflow.run.failed', status: 'failed' }] }
-  const stopped: WorkflowRunPayload = { ...initial, runId: 'stop-control-request',
-    summary: { status: 'completed', phase: 'plan_control',
-      planControl: { action: 'stop', status: 'stopped', targetRunId: initial.runId } } }
-  try {
-    for (const current of [initial, rejected, stopped]) {
-      let messages: AgentChatMessage[] = [initial, current].map((workflow, id) =>
-        ({ id, role: 'assistant', content: '', workflow }))
-      const params = buildRuntimeParams({ activeSession: identity,
-        application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
-        applicationLifecycle: lifecycle, agUiSessionsRef: { current: {} },
-        acquireSessionExecution: () => undefined, releaseSessionExecution: () => undefined,
-        onApplicationLifecycleChange: () => undefined })
-      params.getSessionMessages = () => messages
-      params.setSessionMessages = (_key, update) => {
-        messages = typeof update === 'function' ? update(messages) : update
-      }
-      let runtime!: ReturnType<typeof useWorkflowConversation>
-      let sent = 0
-      /** 使用真实 Hook 与官方客户端验证节点调试请求。 */
-      function Probe(): ReactElement { runtime = useWorkflowConversation(params); return createElement('div') }
-      globalThis.fetch = async (input, init) => {
-        const request = JSON.parse(String(init?.body))
-        assert.ok(String(input).endsWith('/workflow/run'))
-        sent += 1
-        assert.equal(request.threadId, initial.threadId)
-        assert.equal(request.forwardedProps.resumeFrom, 'integration_test')
-        assert.equal(request.forwardedProps.resumeReference, undefined)
-        assert.equal(request.forwardedProps.resumeExecutionRunId, undefined)
-        assert.equal(request.forwardedProps.executionRecovery, undefined)
-        assert.notEqual(request.runId, current.runId)
-        return sseResponse(request.threadId, request.runId, { workflow: {
-          ...initial, runId: request.runId, summary: { status: 'completed', phase: 'integration_test' }
-        } })
-      }
-      renderToStaticMarkup(createElement(Probe))
-      await runtime.handleSend({ enabled: true, resumeFrom: 'integration_test' })
-      assert.equal(sent, 1)
-    }
-  } finally {
-    globalThis.fetch = savedFetch
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
-  }
-})
-
 test('重开后没有本地流，结束当前二次修改仍向后端发送精确 Run 的 End', async () => {
   const savedWindow = globalThis.window
   const savedFetch = globalThis.fetch
