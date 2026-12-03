@@ -15,7 +15,7 @@ import {
   type WorkbenchPhaseContextValue
 } from '../src/renderer/src/context/workbenchPhaseState'
 import { clearApplicationWorkbenchState } from '../src/renderer/src/workbenchPhase'
-import { ensureApplicationPlanningAction, planningWorkflowClarification } from '../src/renderer/src/service/applicationPlanningWorkflowState'
+import { ensureApplicationPlanningAction, planningWorkflowClarification, planningWorkflowStage } from '../src/renderer/src/service/applicationPlanningWorkflowState'
 import {
   getReachedWorkbenchPhase,
   reachedPhaseFromSessions
@@ -94,7 +94,8 @@ function renderNavigation(
   gate = allowed,
   locked = false,
   versionReadOnly = false,
-  planningWorkflow?: WorkflowRunPayload
+  planningWorkflow?: WorkflowRunPayload,
+  theme: 'light' | 'dark' = 'light'
 ): { html: string; context: WorkbenchPhaseContextValue } {
   const lifecycle: ApplicationLifecycle = {
     application: { id: applicationId, name: applicationId },
@@ -126,7 +127,7 @@ function renderNavigation(
         application={lifecycle.application}
         workspaceRoot="/workspace"
         onReturnWelcome={() => assert.fail('不应切换应用')}
-        theme="light"
+        theme={theme}
         onThemeChange={() => assert.fail('不应切换主题')}
         rightPanelOpen
         onToggleRightPanel={() => assert.fail('不应切换预览')}
@@ -270,6 +271,47 @@ test('首次规划的顶部按钮按真实节点点亮，不沿用误记的开�
       { ...design, summary: { phase: 'technical_planning_generate' }, state: { formal_revision: { sourceThreadId: 'development' } } })
     assertPhaseEnabled(revision.html, '开发', true)
   }))
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`新迭代等待首次需求时恢复设计输入，重开仍禁止计划和开发（${theme}）`, () =>
+    withStorage(() => {
+      const applicationId = `initial-request-${theme}`
+      const workflow = {
+        threadId: 'iteration-design', runId: 'documents:iteration-design', events: [],
+        summary: { phase: 'requirements', status: 'requires_user_input' },
+        state: { planning_node: 'initial_request', phase: 'requirements', awaiting_initial_request: true }
+      } as WorkflowRunPayload
+      renderNavigation(applicationId).context.recordReachedPhase('development')
+      const current = renderNavigation(applicationId, undefined, allowed, false, false, workflow, theme)
+      assert.equal(current.context.derivedPhase, 'product')
+      assert.equal(current.context.reachedPhase, 'product')
+      assert.equal(planningWorkflowStage(workflow), 'collecting_requirement')
+      assertPhaseActive(current.html, '设计')
+      assertPhaseEnabled(current.html, '计划', false)
+      assertPhaseEnabled(current.html, '开发', false)
+      const access = planningStageAccess({ phase: current.context.phase, workflow,
+        sessionThreadId: workflow.threadId, enteredDevelopment: false })
+      assert.equal(access.stageActive, true)
+      assert.equal(access.historyOnly, false)
+      const reopened = renderNavigation(applicationId, undefined, allowed, false, false, workflow, theme)
+      assertPhaseActive(reopened.html, '设计')
+      assertPhaseEnabled(reopened.html, '计划', false)
+      assertPhaseEnabled(reopened.html, '开发', false)
+    }))
+}
+
+test('首次需求提交后按生成和澄清事实显示状态，不继续显示收集需求', () => {
+  const submitted = {
+    threadId: 'iteration-design', runId: 'requirements-run', events: [],
+    summary: { phase: 'requirements', status: 'running' },
+    state: { planning_node: 'requirements', phase: 'requirements', awaiting_initial_request: false }
+  } as WorkflowRunPayload
+  assert.equal(planningWorkflowStage(submitted), 'analyzing_requirement')
+  assert.equal(planningStageAccess({ phase: 'product', workflow: submitted,
+    sessionThreadId: submitted.threadId, enteredDevelopment: false }).historyOnly, false)
+  const clarification = { ...submitted, summary: { ...submitted.summary, status: 'requires_user_input' } }
+  assert.equal(planningWorkflowStage(clarification), 'awaiting_requirement_clarification')
+})
 
 test('验收回到开发后，运行收口和重新打开都保留审查、验收入口', () =>
   withStorage(() => {

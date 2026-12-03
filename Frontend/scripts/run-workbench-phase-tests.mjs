@@ -32,7 +32,8 @@ try {
         external: reactModules,
         output: {
           entryFileNames: path.basename(outputFile),
-          paths: (id) => reactModules.includes(id) ? require.resolve(id) : id
+          // Windows 的盘符路径需转为 file URL，才能由 Node ESM 正常导入。
+          paths: (id) => reactModules.includes(id) ? pathToFileURL(require.resolve(id)).href : id
         }
       }
     }

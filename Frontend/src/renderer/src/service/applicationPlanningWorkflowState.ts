@@ -293,8 +293,8 @@ export function planningWorkflowPhase(workflow?: WorkflowRunPayload): string {
   const node = String((running && last?.type === 'workflow.node.started' ? last.nodeName || last.node?.id : '') ||
     workflow?.state?.planning_node || workflow?.state?.phase || workflow?.summary.phase || '')
   if (node.startsWith('technical_planning')) return 'technical_planning'
-  // 联合需求文档的原生确认门使用 requirement_document，与生成及审阅节点同属需求阶段。
-  return ({ requirements_review: 'requirements', requirement_document: 'product_planning', requirement_document_review: 'product_planning',
+  // 首次需求输入及需求文档确认门都归入需求阶段，统一供阶段和导航判断使用。
+  return ({ initial_request: 'requirements', requirements_review: 'requirements', requirement_document: 'product_planning', requirement_document_review: 'product_planning',
     ui_confirmation_review: 'ui_confirmation' } as Record<string, string>)[node] || node
 }
 // 从 Workflow 或生命周期快照读取当前需求是否已通过用户确认门禁。
@@ -335,6 +335,8 @@ export function planningRequirementsConfirmed(
 /** 将本次 Runtime/checkpoint/文档事实转换为现有界面的阶段标签，不读取 lifecycle。 */
 export function planningWorkflowStage(workflow?: WorkflowRunPayload): string {
   if (!workflow) return ''
+  // 首次需求尚未提交时显示收集需求，不能把等待首次输入误判为需求澄清。
+  if (workflow.state?.awaiting_initial_request === true) return 'collecting_requirement'
   const phase = planningWorkflowPhase(workflow)
   const waiting = workflow.summary.status === 'requires_user_input'
   const template = workflow.state?.template_bootstrap as { status?: string; error?: string } | undefined
