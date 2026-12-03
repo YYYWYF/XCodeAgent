@@ -338,10 +338,10 @@ export function resolveWorkbenchPhase(
 }
 
 /** 根据 Workflow 节点归属选择消息应显示的 Agent 阶段。 */
-export function workbenchPhaseForNode(
+export function workbenchPhaseForNode<T extends WorkbenchPhase | undefined>(
   nodeName: string | undefined,
-  fallback: WorkbenchPhase
-): WorkbenchPhase {
+  fallback: T
+): WorkbenchPhase | T {
   const node = String(nodeName || '').trim()
   if (PRODUCT_PHASE_NODES.has(node)) return 'product'
   if (PLANNING_PHASE_NODES.has(node)) return 'planning'
@@ -355,23 +355,31 @@ export function workbenchPhaseForNode(
 const TERMINAL_EXECUTION_STATUSES = new Set(['completed', 'stopped', 'failed'])
 
 /**
- * 根据后端权威 lifecycle 推导当前阶段（旅程驱动的自动值，不受手动覆盖影响）。
- * 规划期（进工作台之前）= 设计；进工作台后按活跃 execution 的节点归属开发/测试/审查/验收。
+ * 按明确的业务节点或交接事实推导阶段；普通进度和终止状态保留本轮已知阶段。
+ * 首次打开没有内存阶段时使用当前 Runtime/checkpoint/文档投影，不读取浏览记录裁决进度。
  */
-export function deriveWorkbenchPhase(lifecycle?: ApplicationLifecycle, planningWorkflow?: WorkflowRunPayload): WorkbenchPhase {
-  // 工作台里 lifecycle 尚未加载时默认研发（工作台本就是研发领地；产品阶段由手动切回触发）。
-
+export function deriveWorkbenchPhase(
+  lifecycle?: ApplicationLifecycle,
+  planningWorkflow?: WorkflowRunPayload,
+  currentPhase?: WorkbenchPhase
+): WorkbenchPhase {
   // 开发前阶段只取当前 Runtime/Thread checkpoint/文档投影，旧初始化元数据不参与判断。
   if (planningWorkflow) {
     const phase = planningWorkflowPhase(planningWorkflow)
-    // 首次规划尚无节点时留在设计，不能把传输启动误当作已经进入开发。
-    if (!phase) return hasApplicationEnteredDevelopment(planningWorkflow) ? 'development' : 'product'
-    if (['template_preparation', 'template_reconcile', 'completed'].includes(phase))
+    if (phase === 'completed') return hasApplicationEnteredDevelopment(planningWorkflow)
+      ? 'development' : currentPhase ?? 'planning'
+    if (['template_preparation', 'template_reconcile'].includes(phase))
       return hasApplicationEnteredDevelopment(planningWorkflow) ? 'development' : 'planning'
-    const resolved = workbenchPhaseForNode(phase, 'development')
+    if (phase === 'planning_stage_entry' &&
+        (planningWorkflow.state?.planning_stage_handoff as { targetPhase?: string } | undefined)?.targetPhase === 'planning') return 'planning'
+    const resolved = workbenchPhaseForNode(phase, undefined)
     if (resolved === 'product' || resolved === 'planning') return resolved
+    if (!resolved) {
+      // running 等运行标记不能充当业务节点；没有新位置时保持阶段，首次规划留在设计。
+      return currentPhase ?? (hasApplicationEnteredDevelopment(planningWorkflow) ? 'development' : 'product')
+    }
   }
-  if (!lifecycle) return 'development'
+  if (!lifecycle) return currentPhase ?? 'development'
 
   const executions = Object.values(lifecycle.activeExecutions || {})
   const activeIn = (nodes: Set<string>): boolean =>
@@ -385,8 +393,8 @@ export function deriveWorkbenchPhase(lifecycle?: ApplicationLifecycle, planningW
   if (activeIn(TEST_PHASE_NODES)) return 'test'
   if (activeIn(DEVELOPMENT_PHASE_NODES)) return 'development'
 
-  // 已进工作台但当前空闲：默认研发（准备做详细设计/构建；增量迭代也从这里切回产品）。
-  return 'development'
+  // 执行收尾不代表回到开发；冷打开已进入工作台且没有规划事实时仍沿原开发入口。
+  return currentPhase ?? 'development'
 }
 
 /** 规划 Workflow 阶段的中文节点标签。 */

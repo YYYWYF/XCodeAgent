@@ -80,19 +80,20 @@ export function recordReachedWorkbenchPhase(
 }
 
 /** 首次规划按实时／checkpoint／文档节点确定浏览范围；开发来源修订保留既有回访。 */
-export function planningNavigationLimit(workflow?: WorkflowRunPayload): WorkbenchPhase | undefined {
+export function planningNavigationLimit(workflow?: WorkflowRunPayload, currentPhase?: WorkbenchPhase): WorkbenchPhase | undefined {
   if (!workflow || workflow.state?.planning_development_entered === true) return undefined
   const revision = workflow.state?.formal_revision as { sourceThreadId?: string } | undefined
   if (revision?.sourceThreadId) return undefined
   const node = planningWorkflowPhase(workflow)
-  if (!node) return 'product'
+  if (!node) return currentPhase ?? 'product'
   if (node === 'planning_stage_entry') {
     const handoff = workflow.state?.planning_stage_handoff as { targetPhase?: string } | undefined
     return handoff?.targetPhase === 'planning' ? 'planning' : 'product'
   }
   if (['requirements', 'product_planning', 'ui_confirmation', 'design_intent_analysis', 'design_chat_response'].includes(node)) return 'product'
-  if (['technical_planning', 'template_preparation', 'template_reconcile', 'completed'].includes(node)) return 'planning'
-  return undefined
+  if (node === 'completed') return currentPhase ?? 'planning'
+  if (['technical_planning', 'template_preparation', 'template_reconcile'].includes(node)) return 'planning'
+  return currentPhase ?? 'product'
 }
 
 /** 只纠正超出真实规划进度的浏览记录，不影响任务执行或继续入口。 */

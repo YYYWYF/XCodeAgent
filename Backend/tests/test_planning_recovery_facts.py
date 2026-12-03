@@ -140,8 +140,33 @@ class PlanningRecoveryFactsTests(unittest.IsolatedAsyncioTestCase):
             facts = await read_planning_facts(self.workspace, "thread", graph)
             self.assertEqual(facts.origin, "runtime")
             self.assertFalse(planning_continue_projection(facts, "thread").can_continue)
+            payload = planning_fact_payload(facts, "thread")
+            self.assertEqual(payload["phase"], "requirements")
+            self.assertEqual(payload["status"], "running")
+            self.assertEqual(payload["planning_node"], "")
         finally:
             workflow_run_registry.unregister("live-run")
+
+    async def test_live_start_keeps_checkpoint_phase_without_old_initial_input(self):
+        """新运行首个 checkpoint 前仅更新运行状态，不能把需求或计划位置覆盖成 running。"""
+        from app.protocols.workflow.run_control import workflow_run_registry
+        graph = await self.graph()
+        for phase in ("requirements", "technical_planning_generate"):
+            thread = "live-" + phase
+            await graph.aupdate_state({"configurable": {"thread_id": thread}},
+                {"workspace": self.workspace, "phase": phase, "active_run_id": "previous-run",
+                 "awaiting_initial_request": True}, as_node="workflow_entry")
+            workflow_run_registry.register("new-" + phase, asyncio.current_task(), workspace=self.workspace, thread_id=thread)
+            try:
+                facts = await read_planning_facts(self.workspace, thread, graph)
+                payload = planning_fact_payload(facts, thread)
+                self.assertEqual(payload["phase"], phase)
+                self.assertEqual(payload["status"], "running")
+                self.assertEqual(payload["planning_node"], "")
+                self.assertNotIn("awaiting_initial_request", payload)
+                self.assertFalse(facts.waiting)
+            finally:
+                workflow_run_registry.unregister("new-" + phase)
 
     async def test_half_generated_requirement_document_continues_product_node(self):
         """已落盘需求但产品规划尚不存在时，新电脑显示生成入口而非损坏的确认卡。"""

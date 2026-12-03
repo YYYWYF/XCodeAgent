@@ -41,6 +41,8 @@ export function planningSessionOwnsThread(
 /** 只以当前业务阶段和权威线程开放规划操作，浏览记录不能重新激活历史阶段。 */
 export function planningStageAccess(input: {
   phase: WorkbenchPhase
+  /** 与顶部导航共用本轮已确定的执行阶段，不用当前浏览位置推断任务阶段。 */
+  executionPhase?: WorkbenchPhase
   lifecycle?: ApplicationLifecycle
   workflow?: WorkflowRunPayload
   awaitingInitialRequest?: boolean
@@ -68,7 +70,8 @@ export function planningStageAccess(input: {
   }
   const finished = planningWorkflowStage(input.workflow) === 'ready_for_workbench'
   const current = finished && enteredDevelopment ? 'development'
-    : input.pendingStageEntryTransferred ? 'planning' : deriveWorkbenchPhase(undefined, input.workflow)
+    : input.pendingStageEntryTransferred ? 'planning'
+      : deriveWorkbenchPhase(undefined, input.workflow, input.executionPhase)
   // 首次模板就绪后保留计划卡的“进入开发”操作；进入开发后不再开放该历史阶段。
   const initialPlanningReady = current === 'development' && phase === 'planning' && !enteredDevelopment &&
     input.workflow.summary.status === 'completed'

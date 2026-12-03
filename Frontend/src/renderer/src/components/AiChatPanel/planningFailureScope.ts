@@ -2,6 +2,7 @@ import type { ApplicationPlanningCurrentState } from '../../service/activeApplic
 import type { WorkflowRunPayload } from '../../typings'
 import type { SessionIdentity } from './hooks/sessionRuntime'
 import { workbenchPhaseForNode } from '../../workbenchPhase'
+import { planningWorkflowPhase } from '../../service/applicationPlanningWorkflowState'
 import type { ConnectionState } from '../../service/connectionState'
 
 /** 连接故障属于当前规划线程，不受旧 Recovery Run 或缺失 checkpoint 的业务过滤影响。 */
@@ -29,7 +30,7 @@ export function planningSnapshotForStage(
   workflow: WorkflowRunPayload | undefined,
   phase: 'product' | 'planning'
 ): WorkflowRunPayload | undefined {
-  const node = String(workflow?.state?.phase || workflow?.summary?.phase || '')
+  const node = planningWorkflowPhase(workflow)
   return workflow && workbenchPhaseForNode(node, 'development') === phase ? workflow : undefined
 }
 

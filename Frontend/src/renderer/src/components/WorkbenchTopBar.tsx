@@ -93,7 +93,8 @@ export default function WorkbenchTopBar({
 
   // 回看需求/计划仅改变浏览位置，不进入增量修改，也不展示允许编辑上游的确认文案。
   const [confirmPhase, setConfirmPhase] = useState<WorkbenchPhase | null>(null)
-  const handlePhaseClick = (phaseKey: WorkbenchPhase): void => {
+  /** 阶段浏览沿原入口处理，首次进入开发须等待后端保存确认成功。 */
+  const handlePhaseClick = async (phaseKey: WorkbenchPhase): Promise<void> => {
     if (locked) return
     if (!['product', 'planning'].includes(phaseKey) &&
       PHASE_ORDER.indexOf(phaseKey) < PHASE_ORDER.indexOf(derivedPhase)) {
@@ -104,8 +105,12 @@ export default function WorkbenchTopBar({
     // 避免重挂载后自动阶段推导再次回到 product。作用域为当前分支。
     if (phaseKey === 'development' && planningWorkflow &&
       planningWorkflowStage(planningWorkflow) === 'ready_for_workbench' && !hasApplicationEnteredDevelopment(planningWorkflow)) {
-      void markApplicationEnteredDevelopment({ id: application.id, workspaceRoot }, planningWorkflow.threadId)
-        .catch((reason) => message.error(reason instanceof Error ? reason.message : '保存进入开发状态失败'))
+      try {
+        await markApplicationEnteredDevelopment({ id: application.id, workspaceRoot }, planningWorkflow.threadId)
+      } catch (reason) {
+        message.error(reason instanceof Error ? reason.message : '保存进入开发状态失败')
+        return
+      }
     }
     switchPhase(phaseKey)
   }

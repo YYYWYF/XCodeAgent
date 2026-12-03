@@ -38,6 +38,9 @@ async def read_planning_facts(workspace: str, thread_id: str, graph: Any, *, sna
         values, snapshot = {}, None
     if live_runs and values.get("active_run_id") not in live_runs:
         # 新请求已开始但尚未提交 checkpoint 时，旧确认卡或旧继续入口不能覆盖实时运行。
+        # 运行标记没有新阶段含义，保留 checkpoint 的阶段；没有本机位置才按工程文档恢复。
+        if not values.get("phase"):
+            values["phase"] = read_planning_document_facts(workspace).node
         return PlanningRecoveryFacts({**values, "workspace": workspace, "active_run_id": next(iter(live_runs))},
                                      "running", None, "runtime", running=True)
     if values:
@@ -111,12 +114,16 @@ def planning_fact_payload(facts: PlanningRecoveryFacts, thread_id: str) -> dict[
     """直接投影三档事实给原界面，不创建或更新 lifecycle 阶段副本。"""
     result = {key: value for key, value in facts.values.items() if key != "lifecycle"}
     node = facts.node
+    # 本轮新运行尚无节点时仅更新运行状态，不把 running 当成业务位置覆盖已知阶段。
+    position = str(result.get("phase") or "") if node == "running" else node
     phase = {"initial_request": "requirements", "requirements_review": "requirements", "requirement_document_review": "product_planning",
-             "ui_confirmation_review": "ui_confirmation", "technical_planning_review": "technical_planning"}.get(node, node)
+             "ui_confirmation_review": "ui_confirmation", "technical_planning_review": "technical_planning"}.get(position, position)
     template = result.get("template_bootstrap") or {}
     status = ("running" if facts.running else "requires_user_input" if facts.waiting else
               "completed" if node == "completed" else "failed" if template.get("error") else "stopped")
-    result.update(planning_node=node, phase=phase, status=status, active_thread_id=thread_id)
+    result.update(planning_node="" if node == "running" else node, phase=phase, status=status, active_thread_id=thread_id)
+    if node == "running":
+        result.pop("awaiting_initial_request", None)
     if template.get("error"):
         result["error"] = template["error"]
     return result

@@ -45,8 +45,16 @@ export function WorkbenchPhaseProvider({
   children: ReactNode
 }): JSX.Element {
   const testEntryGate = lifecycle?.testEntryGate
-  const planningLimit = planningNavigationLimit(planningWorkflow)
-  const derivedPhase = gateWorkbenchPhase(planningPending ? 'product' : deriveWorkbenchPhase(lifecycle, planningWorkflow), testEntryGate)
+  const phaseScope = JSON.stringify([applicationId, versionId, planningThreadId])
+  // 只在内存保留本轮已确定的阶段，既不保存旧确认卡，也不把浏览记录当成执行进度。
+  const [position, setPosition] = useState<{ scope: string; phase?: WorkbenchPhase }>({ scope: phaseScope })
+  const currentPhase = position.scope === phaseScope ? position.phase : undefined
+  const derivedPhase = gateWorkbenchPhase(planningPending ? 'product'
+    : deriveWorkbenchPhase(lifecycle, planningWorkflow, currentPhase), testEntryGate)
+  if (position.scope !== phaseScope || position.phase !== derivedPhase) {
+    setPosition({ scope: phaseScope, phase: derivedPhase })
+  }
+  const planningLimit = planningNavigationLimit(planningWorkflow, derivedPhase)
   // 本机规划 Thread 仅隔离本机浏览偏好，不写入共享元数据，也不作为继续资格。
   const iterationToken = planningThreadId
   // 恢复本机当前轮的阶段选择；未覆盖时跟随 Runtime、checkpoint 或文档投影。

@@ -1,7 +1,7 @@
 import type { WorkflowRunPayload } from '../../typings'
 import type { ApplicationPlanningCurrentState } from '../../service/activeApplicationPlanning'
 import { planningWorkflowPhase } from '../../service/applicationPlanningWorkflowState'
-import { workbenchPhaseForNode } from '../../workbenchPhase'
+import { workbenchPhaseForNode, type WorkbenchPhase } from '../../workbenchPhase'
 
 export type PlanningTaskBlock = {
   phase: 'product' | 'planning'
@@ -10,12 +10,12 @@ export type PlanningTaskBlock = {
 }
 
 /** 实时运行优先，其次使用当前 Thread 的恢复事实；文档和未完成节点不能证明后台仍在运行。 */
-export function planningTaskBlock(state?: ApplicationPlanningCurrentState): PlanningTaskBlock | undefined {
+export function planningTaskBlock(state?: ApplicationPlanningCurrentState, currentPhase: WorkbenchPhase = 'planning'): PlanningTaskBlock | undefined {
   const runtimeRunning = state?.transportState === 'running' ||
     Boolean(state?.endRequested && state.transportState === 'reconciling')
   const checkpointRunning = !state?.checkpointMissing && state?.recovery?.classification === 'running'
   if (!runtimeRunning && !checkpointRunning) return undefined
-  const phase = workbenchPhaseForNode(planningWorkflowPhase(state?.workflow), 'planning') === 'product'
+  const phase = workbenchPhaseForNode(planningWorkflowPhase(state?.workflow), currentPhase) === 'product'
     ? 'product' : 'planning'
   const label = phase === 'product' ? '需求' : '计划'
   const task = phase === 'product' ? '需求任务' : '计划'

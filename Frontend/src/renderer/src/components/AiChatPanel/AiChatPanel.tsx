@@ -1224,13 +1224,13 @@ export default function AiChatPanel({
   // 只在规划现场首次到达 ready_for_workbench 时锁一次，避免覆盖用户手动切换。
   const planningConfirmedSeenRef = useRef(false)
   useEffect(() => {
-    if (!lifecycleReadyForWorkbench) return
+    if (!lifecycleReadyForWorkbench || derivedWorkbenchPhase !== 'planning') return
     if (planningConfirmedSeenRef.current) return
     planningConfirmedSeenRef.current = true
     if (enterDevConfirmed) return
     // 当前规划事实已完成模板生成：锁住计划阶段，等用户手动进入开发。
     switchPhase('planning', 'auto')
-  }, [lifecycleReadyForWorkbench, enterDevConfirmed, switchPhase])
+  }, [lifecycleReadyForWorkbench, derivedWorkbenchPhase, enterDevConfirmed, switchPhase])
 
   // —— 里程碑代码提交提醒 ——
   // 验收通过时展示 MilestoneCommitReminder；模板初始化场景的提交已合并进 TemplatePreparingCard。
@@ -1747,6 +1747,7 @@ export default function AiChatPanel({
   const runningDevelopmentExecution = runningDevelopmentSession(sessionExecutions, application)
   const planningAccess = planningStageAccess({
     phase: activeWorkbenchPhase,
+    executionPhase: derivedWorkbenchPhase,
     lifecycle: applicationLifecycle,
     workflow: currentPlanningWorkflow,
     awaitingInitialRequest: planningState?.awaitingInitialRequest,
@@ -1759,7 +1760,7 @@ export default function AiChatPanel({
   })
   const planningHistoryOnly = planningAccess.historyOnly
   const developmentPlanningBlock = activeWorkbenchPhase === 'development'
-    ? planningTaskBlock(planningState) : undefined
+    ? planningTaskBlock(planningState, derivedWorkbenchPhase) : undefined
 
   const previewRuntime = usePreviewRuntime({
     workspace: application.workspaceRoot || '',
@@ -5199,10 +5200,14 @@ export default function AiChatPanel({
     }
   }
 
-  /** 用户点击"进入开发阶段"：放开 planning 锁并进入带快捷任务的空白对话。 */
-  const handleEnterDevelopment = useCallback((): void => {
-    void markApplicationEnteredDevelopment(application, planningThreadId || currentPlanningWorkflow!.threadId)
-      .catch((reason) => message.error(formatError(reason, '保存进入开发状态失败')))
+  /** 用户确认进入开发后，先等后端记录成功，再切换阶段和当前对话。 */
+  const handleEnterDevelopment = useCallback(async (): Promise<void> => {
+    try {
+      await markApplicationEnteredDevelopment(application, planningThreadId || currentPlanningWorkflow!.threadId)
+    } catch (reason) {
+      message.error(formatError(reason, '保存进入开发状态失败'))
+      return
+    }
     setEnterDevConfirmed(true)
     clearActiveSession()
     setActiveDetailTarget({ type: 'none' })

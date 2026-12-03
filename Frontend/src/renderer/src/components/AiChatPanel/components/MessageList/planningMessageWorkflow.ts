@@ -1,5 +1,6 @@
 import type { WorkflowClarification, WorkflowRunPayload } from '../../../../typings'
 import { workbenchPhaseForNode, type WorkbenchPhase } from '../../../../workbenchPhase'
+import { planningWorkflowPhase } from '../../../../service/applicationPlanningWorkflowState'
 import { useRef } from 'react'
 
 /** 单页动作仍在同一 UI 审阅阶段时保留页面展示，原始运行状态及中断权限继续由当前快照决定。 */
@@ -63,14 +64,7 @@ export function planningMessageAgentPhase(
   fallback: WorkbenchPhase
 ): WorkbenchPhase {
   if (!workflow) return fallback
-  const phase =
-    String(workflow.summary?.phase || '').trim() ||
-    String(workflow.state?.phase || '').trim() ||
-    [...(workflow.events || [])]
-      .reverse()
-      .map((event) => String(event.nodeName || event.node?.id || '').trim())
-      .find(Boolean) ||
-    ''
+  const phase = planningWorkflowPhase(workflow)
   // 交接后仍挂起的入口门属于目标规划 Agent；断网恢复不能按来源节点把当前门判为历史。
   if (phase === 'planning_stage_entry' &&
       (workflow.state?.planning_stage_handoff as { targetPhase?: string } | undefined)?.targetPhase === 'planning') {
