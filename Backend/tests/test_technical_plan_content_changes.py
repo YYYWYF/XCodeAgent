@@ -1,9 +1,8 @@
 """通用 ChangeSet 与操作执行器的结构、原子性和全局引用约束回归。"""
 
 from copy import deepcopy
-from types import SimpleNamespace
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -289,15 +288,14 @@ class ChangeSetTests(unittest.TestCase):
         self.assertEqual(after["architecture"]["backend"], "后端保存姓名和岗位")
         self.assertEqual(after["architecture"]["data"], "人员记录包含姓名和岗位")
 
-    def test_native_structured_output_is_validated_not_full_candidate_fallback(self) -> None:
-        """OpenAI直连关闭思考后使用函数调用，其余通道保持各自协议参数。"""
+    def test_native_agent_tools_use_current_model_transport(self) -> None:
+        """直连和转发均走原生工具循环，不再强制模型一次生成整批结构化输出。"""
 
         from app.agents.main.technical_plan_revision import plan_technical_plan_changeset
+        from app.config import Settings
+        from langchain_core.messages import AIMessage
+        from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, tool_response
         changeset = _changeset(self.plan, "改说明", [{"op": "replace", "path": self.path, "expectedBefore": "基线说明", "value": "新说明"}])
-        batch = RevisionOperationBatch.model_validate({
-            "schemaVersion": changeset["schemaVersion"], "baseSha256": changeset["baseSha256"],
-            "operations": changeset["intents"][0]["operations"],
-        })
         expected = TechnicalPlanChangeSet.model_validate({
             "schemaVersion": changeset["schemaVersion"], "baseSha256": changeset["baseSha256"],
             "intents": [{"id": "current-request", "sourceText": "改说明", "operations": changeset["intents"][0]["operations"]}],
@@ -308,11 +306,14 @@ class ChangeSetTests(unittest.TestCase):
             ("transmit", "openai"),
         ):
             with self.subTest(transport=transport, provider=provider):
-                model = MagicMock()
-                model.with_structured_output.return_value.invoke.return_value = {
-                    "raw": MagicMock(response_metadata={}), "parsed": batch, "parsing_error": None,
-                }
-                settings = SimpleNamespace(model_transport=transport, model_provider=provider)
+                model = ScriptedEditorModel(responses=[
+                    tool_response("read_plan", path=self.path),
+                    tool_response("apply_plan_changes", operations=changeset["intents"][0]["operations"]),
+                    tool_response("validate_plan"),
+                    tool_response("finish_revision", checks=[{"requirement": "改说明", "evidence_paths": [self.path]}]),
+                    AIMessage(content="已完成。"),
+                ])
+                settings = Settings(model_transport=transport, model_provider=provider)
                 with (
                     patch(
                         "app.agents.main.technical_plan_revision.create_chat_model", return_value=model,
@@ -320,17 +321,15 @@ class ChangeSetTests(unittest.TestCase):
                     patch("app.agents.main.technical_plan_revision.Settings.from_env", return_value=settings),
                     patch("app.agents.main.technical_plan_revision.thinking_disabled_kwargs", return_value={}),
                 ):
-                    result = plan_technical_plan_changeset({}, self.document, "改说明")
+                    result = plan_technical_plan_changeset({}, self.document, "改说明", validate_candidate=lambda document, effects: [])
                 self.assertEqual(result, expected)
                 model_kwargs = (
                     {"thinking": {"type": "disabled"}}
                     if transport == "direct" and provider == "openai" else {}
                 )
                 create_model.assert_called_once_with(settings, extra_model_kwargs=model_kwargs)
-                options = {"include_raw": True}
-                if transport == "direct":
-                    options["method"] = "function_calling"
-                model.with_structured_output.assert_called_once_with(RevisionOperationBatch, **options)
+                self.assertIn("apply_plan_changes", model.seen_tools[0])
+                self.assertEqual(len(model.seen_messages), 5)
 
 
 if __name__ == "__main__":

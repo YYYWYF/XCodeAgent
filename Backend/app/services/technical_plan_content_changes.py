@@ -9,6 +9,40 @@ from app.services.technical_plan_backend_scope import validate_backend_entity_sc
 from app.services.technical_plan_logical_patch import item_identity
 
 
+def technical_plan_revision_binding_errors(before: dict, after: dict, product: dict) -> list[str]:
+    """保留接口合并后仍在产品范围内的后端业务动作，禁止隐式降为本地实现。"""
+
+    from app.services.page_implementation_contract import expected_business_action_implementations
+
+    errors = []
+    # 整体移除后端是已有的前端方案能力；这里仅保护仍有 API 的接口合并修订。
+    if not after.get("api_contracts"):
+        return errors
+    for page in product.get("pages") or []:
+        if page.get("_change_status") == "deleted":
+            continue
+        page_id = page.get("pageId")
+        expected = expected_business_action_implementations(page)
+
+        def implementations(plan: dict) -> dict:
+            """只读取当前存活页面的业务接口映射，不把展示墓碑作为有效实现。"""
+
+            source = next((item for item in plan.get("pages", []) if item.get("pageId") == page_id), {})
+            return {item.get("actionId"): item for item in (source.get("references") or {}).get("action_implementations", [])}
+
+        old, new = implementations(before), implementations(after)
+        for action_id, required_steps in expected.items():
+            previous, current = old.get(action_id, {}), new.get(action_id, {})
+            if required_steps is None and previous.get("endpointId") and not current.get("endpointId"):
+                errors.append(f"页面 {page_id} 的业务动作 {action_id} 原先调用后端接口，不能删除其实现后降为本地操作；请改绑存活接口。")
+            previous_steps = {step.get("stepId") for step in previous.get("stepBindings", []) if step.get("endpointId")}
+            current_steps = {step.get("stepId") for step in current.get("stepBindings", []) if step.get("endpointId")}
+            missing_steps = (previous_steps & (required_steps or set())) - current_steps
+            if missing_steps:
+                errors.append(f"页面 {page_id} 的业务动作 {action_id} 不能丢失已有后端业务步骤：{'、'.join(sorted(missing_steps))}。")
+    return errors
+
+
 def technical_plan_content_errors(plan: dict[str, Any], product_plan: dict[str, Any] | None = None) -> list[str]:
     """统一检查所有技术节点的身份、数组结构及引用闭合，失败不补回删除内容。"""
 

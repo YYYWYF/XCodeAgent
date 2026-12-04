@@ -60,7 +60,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
             return _handle_revision_interaction(
                 self.workspace, self.active,
                 {"artifact_key": "technical-plan", "action": "revise", "feedback": feedback},
-                source_execution_run_id="draft-revision-run",
+                state={"active_run_id": "draft-revision-run"},
             )
 
     def test_successive_revisions_edit_current_draft_until_explicit_confirmation(self) -> None:
@@ -71,7 +71,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
             with self.subTest(section=section):
                 _, previous = self._load()
 
-                def planner(requirement, document, request, *, feedback):
+                def planner(requirement, document, request, *, feedback, validate_candidate):
                     """验证模型只收到当前草稿的业务投影，并返回本轮单项操作。"""
 
                     from app.services.technical_plan_changeset import revision_document
@@ -124,7 +124,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
 
         before = {name: (self.directory / name).read_bytes() for name in ("artifact.json", "metadata.json")}
         _, previous = self._load()
-        def invalid_planner(requirement, document, request, *, feedback):
+        def invalid_planner(requirement, document, request, *, feedback, validate_candidate):
             """返回语法合法但中文规则不合法的操作，验证全局校验保留原稿。"""
 
             return _changeset(document, request, [{
@@ -139,7 +139,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
         for name, content in before.items():
             self.assertEqual((self.directory / name).read_bytes(), content)
         self.assertEqual(self.canonical.read_bytes(), self.canonical_before)
-        def retry_planner(requirement, document, request, *, feedback):
+        def retry_planner(requirement, document, request, *, feedback, validate_candidate):
             """重试始终基于保留的旧草稿，不复用失败候选。"""
 
             return _changeset(document, request, [{

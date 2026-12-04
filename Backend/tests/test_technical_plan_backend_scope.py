@@ -17,7 +17,6 @@ from app.services.project_plan import create_technical_plan
 from app.services.technical_plan_changeset import revision_document
 from app.services.technical_plan_content_changes import technical_plan_content_errors
 from tests.technical_plan_catalog_fixture import catalog_responses
-from tests.test_technical_plan_content_changes import _changeset
 from tests.test_technical_plan_modular_generation import modular_fixture
 
 
@@ -225,19 +224,25 @@ class TechnicalPlanBackendScopeTests(TestCase):
             {"op": "replace", "path": "/api_contracts", "expectedBefore": document["api_contracts"], "value": []},
             {"op": "replace", "path": "/pages", "expectedBefore": document["pages"], "value": local_pages},
         ]
-        incomplete = _changeset(baseline, request, operations)
-        complete = _changeset(baseline, request, [*operations,
-            {"op": "replace", "path": "/entities", "expectedBefore": document["entities"], "value": []}])
+        from langchain_core.messages import AIMessage, ToolMessage
+        from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, tool_response
+        model = ScriptedEditorModel(responses=[
+            tool_response("apply_plan_changes", operations=operations), tool_response("validate_plan"),
+            tool_response("apply_plan_changes", operations=[
+                {"op": "replace", "path": "/entities", "expectedBefore": document["entities"], "value": []}]),
+            tool_response("validate_plan"),
+            tool_response("finish_revision", checks=[{"requirement": request, "evidence_paths": ["/entities", "/api_contracts", "/pages"]}]),
+            AIMessage(content="已完成前端方案调整，等待确认。"),
+        ])
         original = deepcopy(baseline)
         state = {"workflow_scope": "application_planning", "requirement_spec": self.requirement,
             "product_plan": self.requirement["confirmed_product_plan"]}
-        with patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset",
-                side_effect=[incomplete, complete]) as model, patch(
+        with patch("app.agents.main.technical_plan_revision.create_chat_model", return_value=model), patch(
                 "app.graph.nodes.planning.read_application_config", return_value=self.requirement["application_config"]):
             candidate, errors = generate_technical_plan_revision(state, self.requirement, baseline, request)
         self.assertEqual(errors, [])
-        self.assertEqual(model.call_count, 2)
-        self.assertIn("没有业务 API 使用的建表实体", model.call_args.kwargs["feedback"][0])
+        self.assertIn("没有业务 API 使用的建表实体", json.dumps([
+            message.content for message in model.seen_messages[-1] if isinstance(message, ToolMessage)], ensure_ascii=False))
         live = revision_document(candidate)
         self.assertEqual((live["entities"], live["api_contracts"]), ([], []))
         self.assertEqual(candidate["confirmation_status"], "pending_user_confirmation")

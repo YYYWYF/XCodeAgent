@@ -56,13 +56,15 @@ class TechnicalPlanFragmentWorkflowTests(IsolatedAsyncioTestCase):
         }, as_node="workflow_entry")
         return baseline
 
-    async def _run(self, models, *, full_generation=None, changesets=None):
+    async def _run(self, models, *, full_generation=None, changesets=None, revision_models=None):
         """从生产 AG-UI 入口执行真实 Graph，仅替换外部聊天模型响应。"""
 
         h = self.harness
         with (
             patch("app.config.Settings.from_env", side_effect=h.current_settings),
             patch("app.agents.main.technical_plan_editor.create_chat_model", side_effect=models),
+            patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope", return_value=({}, {}, [])),
+            patch("app.agents.main.technical_plan_revision.create_chat_model", side_effect=revision_models or AssertionError("首版不得进入修订 Agent")),
             patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset", side_effect=changesets or AssertionError("首版不得进入直接修订")),
             patch("app.agents.main.planner._invoke_live_chat_model", side_effect=full_generation or AssertionError("已有候选后不能整份重生成")),
         ):
@@ -88,10 +90,21 @@ class TechnicalPlanFragmentWorkflowTests(IsolatedAsyncioTestCase):
             {"op": "replace", "path": f"/api_contracts/{baseline['api_contracts'][0]['id']}/endpoints/{endpoint['id']}/response_schema_ref",
              "expectedBefore": ref, "value": "FragmentMissingOutput"},
         ])
-        second = deepcopy(first)
-        second["intents"][0]["operations"] = first["intents"][0]["operations"][:1]
+        response_path = first["intents"][0]["operations"][1]["path"]
+        editor = ScriptedEditorModel(responses=[
+            tool_response("apply_plan_changes", operations=first["intents"][0]["operations"]),
+            tool_response("validate_plan"),
+            tool_response("read_plan", path=response_path),
+            tool_response("apply_plan_changes", operations=[{"op": "replace", "path": response_path,
+                "expectedBefore": "FragmentMissingOutput", "value": ref}]),
+            tool_response("validate_plan"),
+            tool_response("finish_revision", checks=[{"requirement": self.harness.request,
+                "evidence_paths": ["/architecture/frontend", response_path]}]),
+            AIMessage(content="局部修改及关联修复已完成，等待确认。"),
+        ])
+        from app.agents.main.technical_plan_revision import plan_technical_plan_changeset
         with patch.object(planning, "_project_plan_validation_errors", wraps=planning._project_plan_validation_errors) as validate:
-            frames = await self._run([], changesets=[first, second])
+            frames = await self._run([], changesets=plan_technical_plan_changeset, revision_models=[editor])
         state = await self.harness.graph.aget_state({"configurable": {"thread_id": self.harness.thread_id}})
         self.assertEqual(tuple(state.next), ("technical_planning_review",), "\n".join(frames))
         self.assertTrue(any(task.interrupts for task in state.tasks))
@@ -106,11 +119,10 @@ class TechnicalPlanFragmentWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual(clean["pages"], baseline["pages"])
         self.assertEqual(result["confirmation_status"], "pending_user_confirmation")
         self.assertNotIn("FragmentMissingOutput", technical_plan_draft_json_path(state.values).read_text())
-        self.assertEqual(first["baseSha256"], second["baseSha256"])
-        self.assertEqual(second["intents"][0]["sourceText"], self.harness.request)
+        self.assertTrue(all(self.harness.request in messages[0].content for messages in editor.seen_messages))
 
     async def test_failed_local_repair_does_not_overwrite_existing_plan(self):
-        """三轮候选持续不合法时，磁盘既有产物保持不变且只展示生成错误审阅门。"""
+        """Agent 没有解决工具错误时，磁盘既有产物保持不变且只展示生成错误审阅门。"""
 
         baseline = await self._prepare_revision()
         path = technical_plan_draft_json_path({"workspace": str(self.harness.workspace)})
@@ -118,7 +130,12 @@ class TechnicalPlanFragmentWorkflowTests(IsolatedAsyncioTestCase):
         invalid = _changeset(baseline, self.harness.request, [{
             "op": "remove", "path": "/api_contracts/missing", "expectedBefore": None,
         }])
-        frames = await self._run([], changesets=[deepcopy(invalid) for _ in range(3)])
+        from app.agents.main.technical_plan_revision import plan_technical_plan_changeset
+        editor = ScriptedEditorModel(responses=[
+            tool_response("apply_plan_changes", operations=invalid["intents"][0]["operations"]),
+            AIMessage(content="未能完成修改。"),
+        ])
+        frames = await self._run([], changesets=plan_technical_plan_changeset, revision_models=[editor])
         self.assertEqual(path.read_bytes(), before)
         state = await self.harness.graph.aget_state({"configurable": {"thread_id": self.harness.thread_id}})
         self.assertEqual(tuple(state.next), ("technical_planning_review",), "\n".join(frames))
