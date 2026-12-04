@@ -127,12 +127,14 @@ from app.services.database_crypto import (
 from app.agents.registry import clear_agent_bundle_cache
 from app.services.backend_instance import current_backend_instance, initialize_backend_instance
 from app.services.runtime_temporary import close_runtime_temporary_area, start_runtime_temporary_area
+from app.services.version_effort_reporter import VersionEffortReporter
 from app.services.workspace_bootstrap.service import workspace_bootstrap_service
 from app.tools import database_tools
 from app.workspace import workspace as workspace_tools
 
 settings = Settings.from_env()
 bootstrap_service = workspace_bootstrap_service(settings)
+version_effort_reporter = VersionEffortReporter(settings)
 
 
 @asynccontextmanager
@@ -151,6 +153,7 @@ async def lifespan(_app: FastAPI):
         backend_instance.pid,
         backend_instance.started_at.isoformat(),
     )
+    effort_task = asyncio.create_task(version_effort_reporter.run())
     try:
         start_builtin_authorization_tasks()
         yield
@@ -158,6 +161,8 @@ async def lifespan(_app: FastAPI):
         from app.services.builtin_authorization_orchestrator import shutdown_builtin_authorization_tasks
 
         try:
+            effort_task.cancel()
+            await asyncio.gather(effort_task, return_exceptions=True)
             await asyncio.to_thread(shutdown_builtin_authorization_tasks)
             clear_workflow_graph_cache()
             clear_application_planning_graph_cache()
@@ -492,10 +497,14 @@ async def run_version_publish(
     input_data: dict[str, Any] = Body(...),
     accept: Optional[str] = Header(default="text/event-stream"),
 ) -> StreamingResponse:
-    """通过独立 AG-UI 流执行版本发布：提交、打 Tag、推送到远程仓库。"""
+    """通过独立 AG-UI 流校验耗时、提交并推送当前版本。"""
 
     return StreamingResponse(
-        build_version_publish_ag_ui_stream(payload=input_data, accept=accept),
+        build_version_publish_ag_ui_stream(
+            payload=input_data, accept=accept,
+            effort_store=version_effort_reporter.store,
+            notify_effort=version_effort_reporter.notify,
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

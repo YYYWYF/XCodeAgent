@@ -10,9 +10,25 @@ export type VersionPublishPayload = {
   branch?: string
   workspaceRoot?: string
   repositoryRoot?: string
+  effortSyncState?: 'pending' | 'recorded' | 'conflict' | 'rejected'
+  effortErrors?: VersionEffortErrors
+  effortDraft?: VersionEffortInput
   failureReason?: 'branch_conflict'
   error?: { type?: string; message?: string }
 }
+
+export type BaselineDevelopmentMethod = 'traditional' | 'low_code'
+
+export type VersionEffortInput = {
+  studioPersonDays: string
+  baselinePersonDays: string
+  baselineMethod: BaselineDevelopmentMethod
+}
+
+export type VersionEffortDraft = Omit<VersionEffortInput, 'baselineMethod'> &
+  Partial<Pick<VersionEffortInput, 'baselineMethod'>>
+
+export type VersionEffortErrors = Partial<Record<keyof VersionEffortInput, string>>
 
 export type VersionPublishInput = {
   workspaceRoot: string
@@ -20,32 +36,34 @@ export type VersionPublishInput = {
   /** 提交推送的目标分支：应用当前正在开发的那条。 */
   branchName: string
   description: string
+  effort?: VersionEffortDraft
+}
+
+type VersionPublishOptions = {
+  threadId?: string
+  onUpdate?: (value: VersionPublishPayload) => void
 }
 
 /** 发布动作失败时保留结构化冲突标记，供弹窗提供用户确认后的远端删除入口。 */
 export class VersionPublishActionError extends Error {
   readonly branchConflict: boolean
+  readonly effortErrors?: VersionEffortErrors
+  readonly effortDraft?: VersionEffortInput
 
-  constructor(message: string, branchConflict = false) {
-    super(message)
+  /** 保留提交失败时的字段错误、冲突标记及已保存的耗时。 */
+  constructor(result: VersionPublishPayload) {
+    super(result.error?.message || '提交并推送失败。')
     this.name = 'VersionPublishActionError'
-    this.branchConflict = branchConflict
+    this.branchConflict = result.failureReason === 'branch_conflict'
+    this.effortErrors = result.effortErrors
+    this.effortDraft = result.effortDraft
   }
 }
 
-type VersionPublishAgUiPayload = {
+type VersionPublishAgUiPayload = VersionPublishPayload & {
   schemaVersion: 1
   runId: string
   threadId: string
-  status: 'in_progress' | 'completed' | 'failed'
-  progress?: { stage: string; message: string; detail?: string; percent: number }
-  action?: 'publish'
-  workspaceRoot?: string
-  repositoryRoot?: string
-  branch?: string
-  commitSha?: string
-  failureReason?: 'branch_conflict'
-  error?: { type?: string; message?: string }
 }
 
 /** 返回提交推送 AG-UI 动作地址。 */
@@ -79,20 +97,18 @@ function acceptPayload(
     branch: incoming.branch,
     workspaceRoot: incoming.workspaceRoot,
     repositoryRoot: incoming.repositoryRoot,
+    effortSyncState: incoming.effortSyncState,
+    effortErrors: incoming.effortErrors,
+    effortDraft: incoming.effortDraft,
     failureReason: incoming.failureReason,
     error: incoming.error
   }
   return merged
 }
 
-/** 通过标准 AG-UI 客户端执行提交推送，并持续发布进度与终态。 */
+/** 执行提交并推送，终态必须包含实际提交引用。 */
 export async function publishVersion(
-  input: VersionPublishInput,
-  options: {
-    threadId?: string
-    signal?: AbortSignal
-    onUpdate?: (value: VersionPublishPayload) => void
-  } = {}
+  input: VersionPublishInput, options: VersionPublishOptions = {}
 ): Promise<VersionPublishPayload> {
   const agent = createAgUiHttpAgent({
     url: getVersionPublishUrl(),
@@ -120,30 +136,14 @@ export async function publishVersion(
     }
   }
 
-  const abort = (): void => agent.abortRun()
-  options.signal?.addEventListener('abort', abort, { once: true })
-  try {
-    if (options.signal?.aborted) throw new Error('提交已取消')
-    const result = await agent.runAgent(
-      { forwardedProps: { versionPublish: { action: 'publish', ...input } } },
-      subscriber
-    )
-    latest = acceptPayload(
-      latest,
-      (result.result as { versionPublish?: unknown } | undefined)?.versionPublish
-    )
-    if (!latest) throw new Error('提交接口没有返回有效状态。')
-    if (latest.status === 'failed') {
-      throw new VersionPublishActionError(
-        latest.error?.message || '提交并推送失败。',
-        latest.failureReason === 'branch_conflict'
-      )
-    }
-    if (!latest.commitSha) {
-      throw new Error('提交接口没有返回完整的提交结果。')
-    }
-    return latest
-  } finally {
-    options.signal?.removeEventListener('abort', abort)
+  const result = await agent.runAgent(
+    { forwardedProps: { versionPublish: { ...input, action: 'publish' } } },
+    subscriber
+  )
+  latest = acceptPayload(latest, (result.result as { versionPublish?: unknown } | undefined)?.versionPublish)
+  if (latest?.status === 'failed') throw new VersionPublishActionError(latest)
+  if (latest?.status !== 'completed' || !latest.commitSha) {
+    throw new Error('提交接口没有返回完整的提交结果。')
   }
+  return latest
 }

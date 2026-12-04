@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any, AsyncIterator
 
 from app.protocols.ag_ui_action_stream import (
@@ -10,8 +11,10 @@ from app.protocols.ag_ui_action_stream import (
     AgUiActionResult,
     build_ag_ui_action_stream,
 )
+from app.services.version_effort_store import VersionEffortStore
 from app.services.version_publish import (
     VersionPublishConflictError,
+    VersionPublishEffortError,
     VersionPublishRequest,
     publish_version,
 )
@@ -28,6 +31,7 @@ def version_publish_capabilities() -> dict[str, Any]:
         "endpoint": "/version-publish/run",
         "transport": "ag-ui-sse",
         "actions": ["publish"],
+        "effortRequiredOnFirstPublish": True,
         "customEventName": VERSION_PUBLISH_EVENT_NAME,
         "stateSnapshotKey": "versionPublish",
         "workflowIndependent": True,
@@ -35,15 +39,18 @@ def version_publish_capabilities() -> dict[str, Any]:
 
 
 def build_version_publish_ag_ui_stream(
-    *, payload: dict[str, Any], accept: str | None = None
+    *, payload: dict[str, Any], accept: str | None = None,
+    effort_store: VersionEffortStore | None = None, notify_effort: Callable[[], None] | None = None,
 ) -> AsyncIterator[str]:
     """执行版本发布，并发送完整 AG-UI 生命周期与三步进度。"""
 
+    store = effort_store if effort_store is not None else VersionEffortStore()
     version_publish_input = _version_publish_input(payload)
 
     async def operation(report) -> AgUiActionResult:
         """在独立线程执行同步发布服务，通过队列转发进度。"""
 
+        request = VersionPublishRequest.model_validate(version_publish_input)
         loop = asyncio.get_running_loop()
         progress_queue: asyncio.Queue[tuple[str, str, int]] = asyncio.Queue()
 
@@ -69,10 +76,9 @@ def build_version_publish_ag_ui_stream(
 
         drain_task = asyncio.create_task(drain_progress())
 
-        request = VersionPublishRequest.model_validate(version_publish_input)
-
         def run_service() -> Any:
-            return publish_version(request, report_progress=sync_report)
+            """使用发布时的同一队列保存首次发布记录。"""
+            return publish_version(request, report_progress=sync_report, effort_store=store)
 
         try:
             result = await loop.run_in_executor(None, run_service)
@@ -83,7 +89,9 @@ def build_version_publish_ag_ui_stream(
             )
             await drain_task
 
-        data = result.model_dump(by_alias=True)
+        if result.effort_sync_state == "pending" and notify_effort is not None:
+            notify_effort()
+        data = result.model_dump(by_alias=True, exclude_none=True)
         message = f"已提交并推送到版本 {result.branch}。"
         return AgUiActionResult(data=data, message=message)
 
@@ -94,13 +102,23 @@ def build_version_publish_ag_ui_stream(
         run_id_prefix="version-publish",
         progress_operation=operation,
         error_message_prefix="版本发布失败",
-        error_data=lambda exc: {
-            "action": "publish",
-            **({"failureReason": "branch_conflict"} if isinstance(exc, VersionPublishConflictError) else {}),
-        },
+        error_data=_publish_error_data,
         accept=accept,
         workspace_root=str(version_publish_input.get("workspaceRoot") or "") or None,
     )
+
+
+def _publish_error_data(exc: Exception) -> dict[str, Any]:
+    """返回可在弹窗就地处理的版本冲突、字段错误和重试草稿。"""
+    data: dict[str, Any] = {"action": "publish"}
+    if isinstance(exc, VersionPublishConflictError):
+        data["failureReason"] = "branch_conflict"
+    if isinstance(exc, VersionPublishEffortError):
+        if exc.field_errors:
+            data["effortErrors"] = exc.field_errors
+        if exc.draft is not None:
+            data["effortDraft"] = exc.draft.model_dump(by_alias=True)
+    return data
 
 
 def _version_publish_input(payload: dict[str, Any]) -> dict[str, Any]:

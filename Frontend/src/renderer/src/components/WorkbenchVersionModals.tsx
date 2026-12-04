@@ -7,6 +7,7 @@ import {
 } from '@ant-design/icons'
 import { Input, Modal, Radio } from 'antd'
 import PublishBranchModal from './PublishBranchModal'
+import type { VersionEffortDraft } from '../service/versionPublish'
 import RichLoading from './AiChatPanel/components/DesignProgress/RichLoading'
 import type { BranchNameValidation } from '../hooks/useBranchNameValidation'
 import BranchNameFeedback from './BranchNameFeedback'
@@ -294,7 +295,7 @@ type WorkbenchVersionModalsProps = {
   onPrefixChange: (value: string) => void
   generating: VersionGenerateState
   onCancelPublish: () => void
-  onGenerate: () => void
+  onGenerate: (effort?: VersionEffortDraft) => Promise<Error | undefined>
   /** 迭代弹框：是否开启（开启时用当前分支名与已有分支名渲染选择项）。 */
   iterationModalOpen: boolean
   iterationChoice: IterationBranchChoice

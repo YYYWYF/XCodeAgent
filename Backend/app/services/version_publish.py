@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import urlparse, urlunparse
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.services.git_branch import is_non_fast_forward_rejection, validate_branch_name
 from app.services.git_commit_message import ensure_board_number
@@ -18,7 +19,19 @@ from app.services.git_credentials import (
     git_failure_detail,
     uses_local_credentials,
 )
+from app.services.version_effort_store import (
+    ApplicationVersion,
+    EffortEntry,
+    EffortSyncState,
+    VersionEffortBusyError,
+    VersionEffortInput,
+    VersionEffortPersistenceError,
+    VersionEffortStore,
+    read_application_version,
+)
 from app.services.workspace_process_registry import workspace_process_registry
+
+logger = logging.getLogger(__name__)
 
 
 class VersionPublishError(ValueError):
@@ -27,6 +40,17 @@ class VersionPublishError(ValueError):
 
 class VersionPublishConflictError(VersionPublishError):
     """表示远端同名分支已分叉，需要用户改名或处理远端历史。"""
+
+
+class VersionPublishEffortError(VersionPublishError):
+    """在发布弹窗中显示字段错误或恢复待确认推送的原始耗时。"""
+
+    def __init__(self, message: str, *, field_errors: dict[str, str] | None = None,
+                 draft: VersionEffortInput | None = None) -> None:
+        """携带前端可直接使用的字段提示和重试草稿。"""
+        super().__init__(message)
+        self.field_errors = field_errors
+        self.draft = draft
 
 
 class VersionPublishRequest(BaseModel):
@@ -40,6 +64,7 @@ class VersionPublishRequest(BaseModel):
     # 应用在远端仓库中的分支名；推送目标就是它，不再打 Tag。
     branch_name: str = Field(alias="branchName", min_length=1, max_length=255)
     description: str = Field(default="", max_length=2000)
+    effort: dict[str, Any] | None = None
 
 
 class VersionPublishResult(BaseModel):
@@ -52,6 +77,7 @@ class VersionPublishResult(BaseModel):
     repository_root: str = Field(alias="repositoryRoot")
     branch: str
     commit_sha: str = Field(alias="commitSha", min_length=7)
+    effort_sync_state: EffortSyncState | None = Field(default=None, alias="effortSyncState")
 
 
 ProgressCallback = Callable[[str, str, int], None]
@@ -61,12 +87,9 @@ def publish_version(
     request: VersionPublishRequest,
     *,
     report_progress: ProgressCallback | None = None,
+    effort_store: VersionEffortStore | None = None,
 ) -> VersionPublishResult:
-    """在工作区执行 git add -A + commit + push，并报告三步进度。
-
-    推送到 `request.branch_name` 指定的应用分支，不强制覆盖；推送失败保留本地提交。
-    report_progress 为可选的同步回调，接收 (stage, message, percent)。
-    """
+    """发布当前分支，在 Git 写入前校验并持久化首次发布的耗时。"""
 
     def report(stage: str, message: str, percent: int) -> None:
         """把实际发布阶段进度交给当前 AG-UI 动作。"""
@@ -77,6 +100,60 @@ def publish_version(
     workspace_root = _resolve_workspace_root(request.workspace_root)
     repository_root = _resolve_repository_root(workspace_root)
     branch = validate_branch_name(request.branch_name)
+    if effort_store is None:
+        effort_store = VersionEffortStore()
+
+    version = read_application_version(workspace_root, branch)
+    if version.repo_url != request.repo_url.strip():
+        raise VersionPublishError("提交仓库与应用配置不一致，请重新打开工作台。")
+    with effort_store.publication_lock(version.key):
+        entry = effort_store.read(version.key)
+        if entry and entry.state == "pushing":
+            if entry.remote_digest != version.remote_digest:
+                raise VersionPublishError("待核对的版本推送与当前仓库地址不一致。")
+            if _published_effort_is_confirmed(repository_root, version, entry):
+                effort_store.confirm_push(version.key)
+                entry = effort_store.read(version.key)
+        sync_state = entry.sync_state if entry else None
+        if sync_state or version.published_sha:
+            result = _publish_git_version(request, repository_root, branch, report)
+            result.effort_sync_state = sync_state
+            return result
+
+        effort = entry.effort if request.effort is None and entry else _validate_publication_effort(request.effort or {})
+        if entry and entry.state == "pushing" and effort != entry.effort:
+            raise VersionPublishEffortError("上次推送待核对，已恢复原耗时。请确认后重试。", draft=entry.effort)
+        effort_store.save_draft(version, workspace_root, effort)
+        return _publish_git_version(request, repository_root, branch, report, effort_store=effort_store,
+                                    effort_key=version.key)
+
+
+def _validate_publication_effort(draft: dict[str, Any]) -> VersionEffortInput:
+    """首次发布时检查原始表单，单独标记每个需要用户修正的字段。"""
+    try:
+        return VersionEffortInput.model_validate(draft)
+    except ValidationError as exc:
+        fields: dict[str, str] = {}
+        for error in exc.errors(include_input=False, include_context=False, include_url=False):
+            field = error["loc"][0]
+            if field == "baselineMethod":
+                fields[field] = "请选择开发方式"
+            elif field in ("studioPersonDays", "baselinePersonDays"):
+                fields[field] = "请输入耗时" if draft.get(field) in (None, "") else "请输入以 0.5 递增的人天"
+        raise VersionPublishEffortError("请填写有效的开发耗时、以往开发耗时及以往开发方式。",
+                                        field_errors=fields) from exc
+
+
+def _publish_git_version(
+    request: VersionPublishRequest,
+    repository_root: Path,
+    branch: str,
+    report: ProgressCallback,
+    *,
+    effort_store: VersionEffortStore | None = None,
+    effort_key: tuple[str, str] | None = None,
+) -> VersionPublishResult:
+    """提交工作区并普通推送到应用分支，必要时为首次发布记录 Git 事实。"""
 
     # 1. 打包：校验工作区是 Git 仓库、读取基线、解除 .devagentstudio 排除。
     report("package", "正在打包工作区变更…", 10)
@@ -105,7 +182,7 @@ def publish_version(
             from app.services.iteration_service import generate_agents_context
 
             generate_agents_context(
-                workspace_root,
+                repository_root,
                 branch_name=branch,
                 description=request.description,
             )
@@ -155,6 +232,8 @@ def publish_version(
     remote_url = build_authenticated_remote_url(request.repo_url)
     remote_name = PUBLISH_REMOTE_NAME
     _ensure_remote(repository_root, remote_name, remote_url)
+    if effort_store is not None and effort_key is not None:
+        effort_store.prepare_push(effort_key, commit_sha, created_commit=has_changes)
 
     pushed = False
     try:
@@ -163,13 +242,18 @@ def publish_version(
             # 必须用全限定 refspec：仓库里可能同时存在同名的分支与**标签**
             # （旧版本号体系给每个版本打过 tag，如 v1.0），`HEAD:v1.0` 会被 git
             # 判成"匹配到多个"直接拒绝（dst refspec v1.0 matches more than one）。
-            ["push", remote_name, f"HEAD:refs/heads/{branch}"],
+            ["push", remote_name, f"{commit_sha if effort_key else 'HEAD'}:refs/heads/{branch}"],
             "普通推送到远程仓库失败，本地提交已保留；若远端已更新，请先处理分叉后重试",
             timeout=120,
         )
         pushed = True
     except VersionPublishError as exc:
         if is_non_fast_forward_rejection(str(exc)):
+            if effort_store is not None and effort_key is not None:
+                try:
+                    effort_store.reject_push(effort_key)
+                except VersionEffortPersistenceError:
+                    logger.warning("版本耗时的推送拒绝状态未写入，原记录保留。")
             raise VersionPublishConflictError(
                 f"远端分支 {branch} 与本地提交历史已分叉，本地提交已保留；"
                 f"如确认不再需要远端该分支，可在发布弹窗中显式删除后重试。{exc}"
@@ -183,14 +267,69 @@ def publish_version(
     # 4. AGENTS.md 的当次摘要已在「git add -A 之前」由 generate_agents_context 追加
     #    并随本轮提交一起进 git；不再需要在 push 后处理。
 
+    effort_sync_state = None
+    if effort_store is not None and effort_key is not None:
+        effort_sync_state = "pending"
+        try:
+            effort_store.confirm_push(effort_key)
+        except VersionEffortPersistenceError:
+            # Git 已成功时保留原本机记录，后续用远端/本机发布事实恢复。
+            logger.warning("版本耗时的推送确认暂无法写入，原记录保留待恢复。")
     report("done", "提交并推送完成。", 100)
 
     return VersionPublishResult(
-        workspaceRoot=str(workspace_root),
+        workspaceRoot=str(repository_root),
         repositoryRoot=str(repository_root),
         branch=branch,
         commitSha=commit_sha,
+        effortSyncState=effort_sync_state,
     )
+
+
+def recover_version_effort_push(store: VersionEffortStore, entry: EffortEntry) -> None:
+    """重启后核实不确定的远端推送，仅在证据成立时进入上报队列。"""
+    try:
+        with store.publication_lock(entry.key):
+            current = store.read(entry.key)
+            if current != entry:
+                return
+            try:
+                version = read_application_version(entry.workspace_root, entry.key[1], require_current=False)
+                confirmed = version.key == entry.key and version.remote_digest == entry.remote_digest and (
+                    _published_effort_is_confirmed(entry.workspace_root, version, entry)
+                )
+            except (ValueError, OSError, subprocess.TimeoutExpired):
+                confirmed = False
+            if confirmed:
+                store.confirm_push(entry.key)
+            else:
+                store.defer(entry)
+    except VersionEffortBusyError:
+        return
+
+
+def _published_effort_is_confirmed(
+    repository_root: Path, version: ApplicationVersion, entry: EffortEntry
+) -> bool:
+    """核对已知发布凭据，或确认本次新提交已到达同一远端分支。"""
+    if not entry.target_sha:
+        return False
+    if version.published_sha == entry.target_sha:
+        return True
+    if not entry.recoverable:
+        return False
+    branch_ref = f"refs/heads/{version.branch}"
+    try:
+        remote_url = build_authenticated_remote_url(version.repo_url)
+        # 远端读取无须修改工作区，也不清理其他 Git 操作的索引锁。
+        result = workspace_process_registry.run(
+            ["git", "ls-remote", "--refs", "--", remote_url, branch_ref],
+            workspace=repository_root, cwd=str(repository_root), env=git_env(),
+            encoding="utf-8", errors="replace", capture_output=True, check=False, timeout=5,
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and f"{entry.target_sha}\t{branch_ref}" in result.stdout.splitlines()
 
 
 # 发布用的远端名。version_control 读取"远端已到哪"来界定本次推送范围，必须与此一致。

@@ -1,10 +1,12 @@
 import { CloudUploadOutlined, DeleteOutlined, LoadingOutlined, SettingOutlined } from '@ant-design/icons'
 import { Alert, Button, Input, Modal, Progress, Steps, message } from 'antd'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { VersionPublishActionError, type VersionEffortDraft, type VersionEffortErrors } from '../service/versionPublish'
 import { cx } from '../utils'
 import { dispatchOpenSettings } from '../utils/openSettingsEvent'
 import { deleteRepositoryBranch } from '../service/repositoryBranch'
 import DatabaseDeliveryPreview from './DatabaseDeliveryPreview'
+import PublishEffortFields from './PublishEffortFields'
 import './WorkbenchVersionModals.less'
 
 type VersionGenerateState = { stepIndex: number } | null
@@ -30,7 +32,7 @@ type PublishModalProps = {
   onBranchConflictResolved: () => void
   generating: VersionGenerateState
   onCancel: () => void
-  onGenerate: () => void
+  onGenerate: (effort?: VersionEffortDraft) => Promise<Error | undefined>
 }
 
 /** 提交推送弹框：先确认变更说明，确认后以三步进度（打包/提交/推送分支）推进。 */
@@ -51,6 +53,42 @@ export default function PublishBranchModal({
   onGenerate
 }: PublishModalProps): JSX.Element {
   const [deletingRemoteBranch, setDeletingRemoteBranch] = useState(false)
+  const [draft, setDraft] = useState<VersionEffortDraft>({ studioPersonDays: '', baselinePersonDays: '' })
+  const [fieldErrors, setFieldErrors] = useState<VersionEffortErrors>({})
+  const [submitError, setSubmitError] = useState('')
+  const effortSection = useRef<HTMLDivElement>(null)
+
+  // 等错误提示挂载后再滚动，避免小窗口里的提示藏在滚动区域下方。
+  useEffect(() => {
+    if (Object.values(fieldErrors).some(Boolean) || submitError) {
+      effortSection.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [fieldErrors, submitError])
+
+  /** 更新本地草稿，只清除正在修改的字段提示。 */
+  const handleEffortChange = (value: VersionEffortDraft, field: keyof VersionEffortDraft): void => {
+    setDraft(value)
+    if (fieldErrors[field]) setFieldErrors((errors) => ({ ...errors, [field]: undefined }))
+  }
+
+  /** 提交时由后端判断是否首次发布，失败时保留弹窗和草稿。 */
+  const handleSubmit = async (): Promise<void> => {
+    if (!canSubmit) return
+    setFieldErrors({})
+    setSubmitError('')
+    const hasEffort = draft.studioPersonDays || draft.baselinePersonDays || draft.baselineMethod
+    const error = await onGenerate(hasEffort ? draft : undefined)
+    if (!error) return
+    if (error instanceof VersionPublishActionError) {
+      if (error.branchConflict) return
+      if (error.effortDraft) setDraft(error.effortDraft)
+      if (error.effortErrors) {
+        setFieldErrors(error.effortErrors)
+        return
+      }
+    }
+    setSubmitError(error.message)
+  }
 
   /** 删除远端当前分支并保留本地提交；成功后只解除阻断，不自动重新推送。 */
   const handleDeleteRemoteBranch = async (): Promise<void> => {
@@ -106,6 +144,7 @@ export default function PublishBranchModal({
       className={cx(
         'workbench-publish-modal',
         'is-generate',
+        'has-version-effort',
         isBuiltinDatabase && 'has-database-delivery'
       )}
       closable={!blockClose}
@@ -267,6 +306,15 @@ export default function PublishBranchModal({
               </div>
             </>
           )}
+          <div ref={effortSection}>
+            <PublishEffortFields
+              draft={draft}
+              disabled={!!generating}
+              errors={fieldErrors}
+              onChange={handleEffortChange}
+            />
+            {submitError && <p className={cx('publish-effort-error')} role="alert">{submitError}</p>}
+          </div>
         </div>
         <footer className={cx('workbench-publish-modal-footer')}>
           <button
@@ -281,9 +329,7 @@ export default function PublishBranchModal({
             className={cx('workbench-publish-modal-confirm')}
             type="button"
             disabled={!canSubmit}
-            onClick={() => {
-              if (canSubmit) onGenerate()
-            }}
+            onClick={() => void handleSubmit()}
           >
             {generating ? '提交中…' : '确认提交'}
           </button>

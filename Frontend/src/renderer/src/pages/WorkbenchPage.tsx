@@ -36,7 +36,7 @@ import {
   resolveBranchChain,
   suggestNextBranchName
 } from '../service/applicationBranches'
-import { publishVersion, VersionPublishActionError } from '../service/versionPublish'
+import { publishVersion, VersionPublishActionError, type VersionEffortDraft } from '../service/versionPublish'
 import {
   discardVersionControl,
   inspectAllVersionControl,
@@ -587,8 +587,8 @@ function WorkbenchPage({
 
   // 确认提交并推送：调后端真实 git 提交并推送到当前分支，三步进度实时推进。
   // 分支不锁定；提交时冻结当前 lifecycle、资产快照与提交事实，并持久化到 application.json。
-  const handleGenerateVersion = useCallback(async (): Promise<void> => {
-    if (!viewedBranch) return
+  const handleGenerateVersion = useCallback(async (effort?: VersionEffortDraft): Promise<Error | undefined> => {
+    if (!viewedBranch) return undefined
     const branchName = viewedBranch.name
     // 前缀 + 空格 + 描述拼成完整提交说明：前缀含看板编号（如 Z000000-0000 #comment chore:），
     // 后端 ensure_board_number 检测到已带编号时幂等返回，不会重复补，所以这里直接拼好。
@@ -604,7 +604,8 @@ function WorkbenchPage({
           workspaceRoot: workspaceApplication.workspaceRoot,
           repoUrl: workspaceApplication.repoUrl,
           branchName,
-          description
+          description,
+          effort
         },
         {
           onUpdate: (value) => {
@@ -621,7 +622,7 @@ function WorkbenchPage({
       const target = findBranch(workspaceApplication, branchName)
       if (!target) {
         setVersionGenerating(null)
-        return
+        return undefined
       }
       // 冻结提交时刻的 lifecycle、资产快照与提交事实，回看该分支时停在那一刻。
       // 分支不锁定：它仍是当前分支，可以继续改、继续提交。
@@ -652,11 +653,14 @@ function WorkbenchPage({
       setVersionGenerating(null)
       setPublishModalOpen(false)
       const repoUrl = String(workspaceApplication.repoUrl || '').trim()
+      const publishMessage = repoUrl
+        ? `本次改动已提交至 ${repoUrl} 的版本 ${branchName}，可以继续在该版本上开发。`
+        : `本次改动已提交到版本 ${branchName}，可以继续在该版本上开发。`
       notification.success({
         message: '已提交并推送',
-        description: repoUrl
-          ? `本次改动已提交至 ${repoUrl} 的版本 ${branchName}，可以继续在该版本上开发。`
-          : `本次改动已提交到版本 ${branchName}，可以继续在该版本上开发。`,
+        description: result.effortSyncState === 'pending'
+          ? `${publishMessage} 耗时记录待同步，Studio 会自动上报。`
+          : publishMessage,
         placement: 'bottomRight',
         duration: 4
       })
@@ -668,12 +672,13 @@ function WorkbenchPage({
         setPendingHistoricalIterationSource('')
         handleOpenHistoricalIteration(sourceToResume)
       }
+      return undefined
     } catch (error) {
       setVersionGenerating(null)
       setPublishBranchConflict(
         error instanceof VersionPublishActionError && error.branchConflict
       )
-      message.error(error instanceof Error ? error.message : '提交并推送失败')
+      return error instanceof Error ? error : new Error('提交并推送失败')
     }
   }, [
     applicationLifecycle,

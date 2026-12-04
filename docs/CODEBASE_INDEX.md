@@ -459,6 +459,14 @@ For small local edits that do not change structure or ownership, leave the index
 
 - 提交前 SQL 预览：`Frontend/.../components/WorkbenchVersionModals.tsx` 按应用数据源判断 Builtin，独立 `PublishBranchModal.tsx` 承载提交弹窗和文件完整读取检查；`DatabaseDeliveryPreview/` 只复用 `workspaceTools.readWorkspaceFile` 读取当前分支 `backend/db/<branchName>/{create,alter}.sql`，不生成或执行 SQL。两条路径常驻；`DatabaseDeliveryFileCard.tsx` 以完整建表/增量更新两张独立卡片展示状态、说明、复制和重新获取，SQL 默认收起并可分别展开，高亮只读、空增量合法且禁用复制；单卡重读只请求对应文件；预览加载、缺失、读取失败及重试均不阻止版本提交；不再要求勾选数据库脚本确认；分页重读边界行并核对文件摘要，单行超出 20 万字符、整份超过 200 万字符或读取失败均只影响当前脚本预览和复制，保留具体错误并提示不影响版本提交。重新读取、关闭或切换工作区/分支后恢复收起并重新检查文件，非 Builtin 沿用原提交行为。样式在 `WorkbenchVersionModals.less` 和组件独立 LESS；回归 `pnpm test:database-delivery`。
 
+## Version Effort Capture
+
+`PublishBranchModal.tsx` 打开时直接显示耗时输入框，并保留当前弹窗的输入。点击确认后通过 `/version-publish/run` 的 `publish` 动作提交原始表单。后端在 Git 操作前检查首版和每个新分支首次发布必填的两项人天及以往开发方式，并用 `effortErrors` 返回字段提示。人天范围为 `0.5` 到 `999999999.5`，只接受整数或末位为 `.0`、`.5` 的一位小数。需要沿用上一笔待核对推送时，提交响应通过 `effortDraft` 恢复原值。同一版本后续补提可留空，已有记录不重复采集。模板基线推送和创建迭代分支不进入该动作。
+
+`version_publish.py` 从工作区正式生命周期和应用配置读取应用 ID、分支与基线。新建应用在分支表尚未初始化时，以已经落盘的 `branchName` 识别首版，首次发布依然必填。在 Git 写入前通过 `version_effort_store.py` 保存用户目录下的独立 SQLite 队列，按应用和分支互斥提交。在 Git 推送前记录目标提交，确认成功后以北京时间冻结 `publishedAt`。未收到推送回执时仅在现有发布引用或同名远端分支可确认时补记。恢复由 `version_effort_reporter.py` 在后端生命周期内执行，通过官方 AG-UI 事件模型读取模板服务 `/v1/studio-version-efforts/run` 的终态。临时故障退避重试，确认入库或收到确定拒绝后停止重复上报。
+
+首次正式发布的必填校验与模板服务连接状态独立。建表后两端配置同一个 `DEVAGENTSTUDIO_VERSION_EFFORT_SERVICE_KEY` 进行上报鉴权。缺少密钥或模板服务暂时不可用时，已确认推送的记录保存在本机队列。上报沿用 `DEVAGENTSTUDIO_TEMPLATE_ENGINE_BASE_URL`，远程地址使用 HTTPS。本机恢复信息、Git 仓库内容和凭据不进入上报载荷。回归为 `tests.test_version_effort` 和 `tests.test_repository_branch`。
+
 ## OpenCode Go Model Routing
 
 `Backend/app/agents/model_request_headers.py` 保持业务 Thread 的稳定会话头；`opencode_stream_fallback.py` 仅在 OpenCode 流式调用返回 HTTP 400 且含明确 `[model_coming_soon]`、尚未向调用方交付流片段时，使用同一模型、会话、请求内容和工具做一次非流式补发。通过 SDK 原生消息/流接口返回结果，不引入新传输协议；调用级浅拷贝不修改共享模型。连续失败沿原错误路径上报，普通参数、认证、权限、额度错误不补发，部分输出禁止重放。不更换模型、重建业务会话或借用其他会话 ID。回归：`tests.test_model_request_headers`、`tests.test_model_factory`。

@@ -18,6 +18,7 @@ from app.protocols.repository_branch import (
     repository_branch_capabilities,
 )
 from app.protocols.version_publish import build_version_publish_ag_ui_stream
+from app.services.application_lifecycle import ensure_application_lifecycle
 from app.services.git_branch import GitBranchError
 from app.services.repository_branch import (
     check_remote_branch,
@@ -33,6 +34,7 @@ from app.services.version_publish import (
     VersionPublishRequest,
     publish_version,
 )
+from app.services.version_effort_store import VersionEffortStore
 
 
 def _git(root: Path, *arguments: str) -> str:
@@ -64,6 +66,25 @@ def _application(root: Path) -> None:
     (metadata / "application.json").write_text(json.dumps({
         "repoUrl": "https://repository.invalid/project.git", "branchName": "v1_0",
     }), encoding="utf-8")
+
+
+def _publish_request(root: Path, description: str) -> VersionPublishRequest:
+    """为真实发布路径写入当前应用身份，并提供必填耗时。"""
+    _application(root)
+    config_path = root / ".devagentstudio" / "application.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.update({
+        "schemaVersion": 6, "configRevision": 1, "auth": {"enable": False},
+        "authorization": {"enabled": False, "initialAdministratorSubjects": []},
+        "branches": [{"name": "v1_0"}],
+    })
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    ensure_application_lifecycle(root, application_id="app-publish-test", application_name="发布测试")
+    return VersionPublishRequest(
+        action="publish", workspaceRoot=str(root), repoUrl=config["repoUrl"], branchName="v1_0",
+        description=description, effort={"studioPersonDays": "1", "baselinePersonDays": "4.5",
+                                         "baselineMethod": "traditional"},
+    )
 
 
 class RepositoryBranchTests(unittest.TestCase):
@@ -247,14 +268,14 @@ class RepositoryBranchTests(unittest.TestCase):
             _git(other, "push", str(remote), "HEAD:refs/heads/v1_0")
             remote_head = _git(remote, "rev-parse", "refs/heads/v1_0")
             (root / "code.txt").write_text("local update\n", encoding="utf-8")
-            request = VersionPublishRequest(action="publish", workspaceRoot=str(root), repoUrl="repo",
-                                            branchName="v1_0", description="本地修改")
+            request = _publish_request(root, "本地修改")
+            store = VersionEffortStore(base / "effort.sqlite3")
             with patch("app.services.version_publish.build_authenticated_remote_url", return_value=str(remote)):
                 with self.assertRaisesRegex(VersionPublishConflictError, "本地提交已保留"):
-                    publish_version(request)
+                    publish_version(request, effort_store=store)
                 local_head = _git(root, "rev-parse", "HEAD")
                 with self.assertRaises(VersionPublishError):
-                    publish_version(request)
+                    publish_version(request, effort_store=store)
                 self.assertEqual(_git(root, "rev-parse", "HEAD"), local_head)
             self.assertEqual(_git(remote, "rev-parse", "refs/heads/v1_0"), remote_head)
             self.assertNotEqual(local_head, remote_head)
@@ -268,13 +289,12 @@ class RepositoryBranchTests(unittest.TestCase):
             remote = base / "remote.git"
             _git(base, "init", "--bare", "--quiet", str(remote))
             _git(root, "push", str(remote), "HEAD:refs/heads/v1_0")
-            _application(root)
             (root / "code.txt").write_text("finished\n", encoding="utf-8")
-            request = VersionPublishRequest(action="publish", workspaceRoot=str(root), repoUrl="repo",
-                                            branchName="v1_0", description="完成迭代")
+            request = _publish_request(root, "完成迭代")
+            store = VersionEffortStore(base / "effort.sqlite3")
             with patch("app.services.version_publish.build_authenticated_remote_url", return_value=str(remote)):
-                result = publish_version(request)
-                self.assertEqual(publish_version(request).commit_sha, result.commit_sha)
+                result = publish_version(request, effort_store=store)
+                self.assertEqual(publish_version(request, effort_store=store).commit_sha, result.commit_sha)
             self.assertEqual(_git(remote, "rev-parse", "refs/heads/v1_0"), result.commit_sha)
 
 

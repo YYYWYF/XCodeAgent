@@ -79,6 +79,7 @@ class Settings:
     template_engine_base_url: str = ""
     template_engine_connect_timeout_seconds: float = 10.0
     template_engine_read_timeout_seconds: float = 120.0
+    version_effort_service_key: str = field(default="", repr=False)
     template_package_max_bytes: int = 104857600
     template_package_max_files: int = 10000
     template_package_max_extracted_bytes: int = 524288000
@@ -251,6 +252,7 @@ class Settings:
             template_engine_read_timeout_seconds=float(
                 os.getenv("DEVAGENTSTUDIO_TEMPLATE_ENGINE_READ_TIMEOUT_SECONDS", "120")
             ),
+            version_effort_service_key=os.getenv("DEVAGENTSTUDIO_VERSION_EFFORT_SERVICE_KEY", ""),
             template_package_max_bytes=int(
                 os.getenv("DEVAGENTSTUDIO_TEMPLATE_PACKAGE_MAX_BYTES", "104857600")
             ),
