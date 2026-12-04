@@ -11,7 +11,7 @@ import sys
 import threading
 from _thread import RLock
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -25,6 +25,8 @@ FRONTEND_NODE_FILE = "frontend-node.json"
 FRONTEND_DEPENDENCIES_NODE_FILE = "frontend-dependencies-node.json"
 _NODE_EXPRESSION = "JSON.stringify([process.execPath, process.version])"
 _PROBE_TIMEOUT = 20
+_REGISTRY_ENV_KEYS = ("npm_config_registry", "pnpm_config_registry", "COREPACK_NPM_REGISTRY")
+_npm_user_config_lock = threading.Lock()
 _operation_locks: WeakValueDictionary[str, RLock] = WeakValueDictionary()
 _operation_locks_guard = threading.Lock()
 
@@ -41,6 +43,52 @@ class FrontendNodeRuntime:
     version: str
     source: str
     env: Mapping[str, str]
+
+    def configure_npm_registry(self, *, workspace: Path, cwd: Path) -> FrontendNodeRuntime:
+        """写入用户级 .npmrc，并将同一个源传给本轮包管理器。"""
+        registry = self.env.get("DEVAGENTSTUDIO_NPM_REGISTRY", "").strip().rstrip("/")
+        if not registry:
+            return self
+
+        self._write_user_npm_registry(registry, workspace=workspace, cwd=cwd)
+        # Windows 环境变量名不区分大小写，先移除继承的同名配置再设置。
+        registry_keys = {key.lower() for key in _REGISTRY_ENV_KEYS}
+        env = {key: value for key, value in self.env.items() if key.lower() not in registry_keys}
+        # pnpm 8 读取 npm 的配置，pnpm 11 读取自己的配置，Corepack 独立下载包管理器。
+        env.update(dict.fromkeys(_REGISTRY_ENV_KEYS, registry))
+        return replace(self, env=env)
+
+    def _write_user_npm_registry(self, registry: str, *, workspace: Path, cwd: Path) -> None:
+        """通过 npm 修改用户配置，隔离项目 .npmrc 对目标路径的影响。"""
+        npm = Path(self.command("npm"))
+        argv = [str(npm)]
+        if sys.platform == "win32" and npm.suffix.lower() in {".cmd", ".bat"}:
+            # 直接调用 npm CLI，避免 Windows 批处理解释 registry 参数中的字符。
+            cli = npm.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+            if not cli.is_file():
+                raise FrontendNodeError("未在当前 npm 安装中找到 npm-cli.js，无法写入用户级 .npmrc。")
+            argv = [str(self.executable), str(cli)]
+
+        env = dict(self.env)
+        for key, value in self.env.items():
+            if key.lower() == "npm_config_userconfig" and value and not Path(value).is_absolute():
+                env[key] = str(cwd / value)
+        try:
+            # 同一 Backend 的不同工作区共用用户配置，避免同时读写该文件。
+            with _npm_user_config_lock, TemporaryDirectory(prefix="studio-npm-config-") as directory:
+                completed = workspace_process_registry.run(
+                    [*argv, "config", "set", f"registry={registry}", "--location=user"],
+                    workspace=workspace, cwd=directory, env=env,
+                    capture_output=True, timeout=_PROBE_TIMEOUT, check=False,
+                )
+        except subprocess.TimeoutExpired:
+            raise FrontendNodeError("写入用户级 .npmrc 超时。") from None
+        except OSError:
+            raise FrontendNodeError("无法执行 npm 写入用户级 .npmrc。") from None
+        if completed.returncode != 0:
+            raise FrontendNodeError(
+                f"无法写入用户级 .npmrc（npm 退出码 {completed.returncode}）。请检查该文件的访问权限和 npm 配置。"
+            )
 
     def evidence(self) -> dict[str, str]:
         """返回可安全记录到启动或测试证据的运行时身份。"""
@@ -112,7 +160,7 @@ def frontend_package_manager(cwd: Path, package_json: dict[str, Any]) -> str:
     return "yarn" if (cwd / "yarn.lock").is_file() else "pnpm"
 
 
-def frontend_unit_package_manager_argv(
+def frontend_package_manager_argv(
     node: FrontendNodeRuntime, name: str, declaration: Any, *, workspace: Path, cwd: Path,
 ) -> list[str]:
     """优先复用版本匹配的 pnpm，必要时用 Corepack 启动工程声明的版本。"""

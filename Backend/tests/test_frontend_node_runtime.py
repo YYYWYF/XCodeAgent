@@ -116,6 +116,70 @@ class FrontendNodeRuntimeTests(unittest.TestCase):
             self.assertEqual(probe.call_args.args[0][:3], ["yarn", "exec", "node"])
             self.assertNotIn("NODE_OPTIONS", probe.call_args.args[1])
 
+    def test_registry_overrides_inherited_case_variants_only_for_child_commands(self) -> None:
+        """给 pnpm 8、pnpm 11 和 Corepack 设置同一个源，保留原环境和其他配置。"""
+        registry = "https://registry.example.invalid/artifactory/api/npm/company"
+        original = {
+            "DEVAGENTSTUDIO_NPM_REGISTRY": f" {registry}/ ",
+            "NPM_CONFIG_REGISTRY": "https://npm.example.invalid",
+            "PNPM_CONFIG_REGISTRY": "https://pnpm.example.invalid",
+            "corepack_npm_registry": "https://corepack.example.invalid",
+            "NPM_CONFIG_USERCONFIG": "user.npmrc",
+        }
+        runtime = node_runtime.FrontendNodeRuntime(self.root / "node", "v22.12.0", "PATH", original)
+
+        with (
+            patch.object(node_runtime.sys, "platform", "darwin"),
+            patch.object(node_runtime.FrontendNodeRuntime, "command", return_value="npm"),
+            patch.object(node_runtime.workspace_process_registry, "run", return_value=SimpleNamespace(returncode=0)) as run,
+        ):
+            configured = runtime.configure_npm_registry(workspace=self.root, cwd=self.root)
+        self.assertEqual(run.call_args.args[0], ["npm", "config", "set", f"registry={registry}", "--location=user"])
+        self.assertNotEqual(Path(run.call_args.kwargs["cwd"]), self.root)
+        self.assertEqual(run.call_args.kwargs["env"]["NPM_CONFIG_USERCONFIG"], str(self.root / "user.npmrc"))
+        self.assertEqual(configured.env, {
+            "DEVAGENTSTUDIO_NPM_REGISTRY": original["DEVAGENTSTUDIO_NPM_REGISTRY"],
+            "NPM_CONFIG_USERCONFIG": "user.npmrc",
+            "npm_config_registry": registry,
+            "pnpm_config_registry": registry,
+            "COREPACK_NPM_REGISTRY": registry,
+        })
+        self.assertEqual(runtime.env["NPM_CONFIG_REGISTRY"], "https://npm.example.invalid")
+        self.assertNotIn("npm_config_registry", runtime.env)
+
+    def test_empty_registry_leaves_inherited_environment_intact(self) -> None:
+        """缺少配置或配置为空白时不覆盖用户已有的源。"""
+        for config in ({}, {"DEVAGENTSTUDIO_NPM_REGISTRY": "  "}):
+            with self.subTest(config=config):
+                runtime = node_runtime.FrontendNodeRuntime(self.root / "node", "v22.12.0", "PATH", {
+                    "NPM_CONFIG_REGISTRY": "https://npm.example.invalid", **config,
+                })
+                with patch.object(node_runtime.workspace_process_registry, "run") as run:
+                    self.assertIs(runtime.configure_npm_registry(workspace=self.root, cwd=self.root), runtime)
+                run.assert_not_called()
+
+    def test_windows_config_write_invokes_npm_cli_without_batch_shell(self) -> None:
+        """带空格的 Node 路径和 registry 参数按独立参数传给 npm CLI。"""
+        node = self._installed_node("v22.12.0", "node.exe")
+        npm = node.with_name("npm.cmd")
+        cli = node.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+        cli.parent.mkdir(parents=True)
+        cli.touch()
+        registry = "https://registry.example.invalid/team%20npm"
+        runtime = node_runtime.FrontendNodeRuntime(node, "v22.12.0", "PATH", {
+            "DEVAGENTSTUDIO_NPM_REGISTRY": registry,
+        })
+        with (
+            patch.object(node_runtime.sys, "platform", "win32"),
+            patch.object(node_runtime.FrontendNodeRuntime, "command", return_value=str(npm)),
+            patch.object(node_runtime.workspace_process_registry, "run", return_value=SimpleNamespace(returncode=1)) as run,
+        ):
+            with self.assertRaisesRegex(node_runtime.FrontendNodeError, r"用户级 \.npmrc.*退出码 1"):
+                runtime.configure_npm_registry(workspace=self.root, cwd=self.root)
+        self.assertEqual(
+            run.call_args.args[0], [str(node), str(cli), "config", "set", f"registry={registry}", "--location=user"],
+        )
+
     def test_unit_testing_uses_pinned_pnpm_when_path_has_older_version(self) -> None:
         """PATH 工具版本不符时选择 Corepack，安装前的 Node 探测不得触发安装。"""
         node = self._installed_node("v22.23.5")
@@ -126,7 +190,7 @@ class FrontendNodeRuntimeTests(unittest.TestCase):
                          return_value=SimpleNamespace(returncode=0, stdout=b"8.12.0\n")),
             patch.object(node_runtime, "_probe_node", return_value=(node, runtime.version)) as probe,
         ):
-            launcher = node_runtime.frontend_unit_package_manager_argv(
+            launcher = node_runtime.frontend_package_manager_argv(
                 runtime, "pnpm", "pnpm@11.9.0", workspace=self.root, cwd=self.root,
             )
             self.assertEqual(launcher, ["corepack", "pnpm@11.9.0"])

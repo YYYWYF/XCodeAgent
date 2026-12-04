@@ -7,10 +7,10 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import patch
 from tests.frontend_node_fixture import stub_frontend_node
-from app.services.frontend_node_runtime import record_frontend_dependencies
+from app.services.frontend_node_runtime import FrontendNodeRuntime, record_frontend_dependencies
 
 from app.services.integration_test_runner import run_integration_checks
 from app.services.test_validation import create_revision_requests, evaluate_quality_gate
@@ -20,6 +20,42 @@ class IntegrationTestRunnerTests(unittest.TestCase):
     def setUp(self) -> None:
         """用固定 Node 验证命令次序和检查结果投影。"""
         self.node_runtime = stub_frontend_node(self, "app.services.integration_test_runner")
+
+    def test_build_and_unit_commands_use_registry_before_version_probe(self) -> None:
+        """构建用 Corepack 启动声明的 pnpm 11，单测复用 pnpm 8，源在探测前生效。"""
+        registry = "https://registry.example.invalid/artifactory/api/npm/company"
+        runtime = replace(self.node_runtime, env={
+            **self.node_runtime.env, "DEVAGENTSTUDIO_NPM_REGISTRY": registry,
+        })
+        cases: tuple[tuple[Literal["build", "unit"], str, list[str], str], ...] = (
+            ("build", "11.9.0", ["corepack", "pnpm@11.9.0"], "build"),
+            ("unit", "8.12.0", ["pnpm"], "test:unit"),
+        )
+        for phase, version, launcher, script in cases:
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as workspace:
+                frontend = Path(workspace) / "frontend"
+                tests = frontend / "tests"
+                tests.mkdir(parents=True)
+                (tests / "orders.test.ts").touch()
+                (frontend / "package.json").write_text(
+                    f'{{"packageManager":"pnpm@{version}","scripts":{{"{script}":"runner"}}}}', encoding="utf-8",
+                )
+                with (
+                    patch("app.services.integration_test_runner.resolve_frontend_node", return_value=runtime),
+                    patch.object(FrontendNodeRuntime, "command", side_effect=["npm", "pnpm", "corepack"]),
+                    patch("app.services.integration_test_runner.workspace_process_registry.run",
+                          return_value=SimpleNamespace(returncode=0, stdout="8.12.0\n", stderr="")) as run,
+                ):
+                    run_integration_checks({"workspace": workspace}, phase=phase, affected_layers={"frontend"})
+
+                install_args = ["--prod=false"] if phase == "unit" else []
+                self.assertEqual([call.args[0] for call in run.call_args_list], [
+                    ["npm", "config", "set", f"registry={registry}", "--location=user"],
+                    ["pnpm", "--version"], [*launcher, "install", *install_args], [*launcher, "run", script],
+                ])
+                for call in run.call_args_list[1:]:
+                    for key in ("npm_config_registry", "pnpm_config_registry", "COREPACK_NPM_REGISTRY"):
+                        self.assertEqual(call.kwargs["env"][key], registry)
 
     def test_direct_frontend_scope_skips_install_and_backend_checks(self) -> None:
         """快速前端修复只验证前端层，不重复安装依赖或执行后端命令。"""

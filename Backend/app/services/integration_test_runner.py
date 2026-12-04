@@ -20,7 +20,7 @@ from app.services.data_source_policy import read_application_datasource_type
 from app.services.backend_process_registry import backend_launch_lock
 from app.services.frontend_node_runtime import (
     FrontendNodeError, FrontendNodeRuntime, frontend_dependencies_node, frontend_operation_lock,
-    frontend_package_manager, frontend_unit_package_manager_argv, has_matching_frontend_dependencies,
+    frontend_package_manager, frontend_package_manager_argv, has_matching_frontend_dependencies,
     record_frontend_dependencies, resolve_frontend_node,
 )
 from app.services.workspace_process_registry import workspace_process_registry
@@ -305,15 +305,18 @@ def _frontend_checks(
         return results
 
     node_runtime: FrontendNodeRuntime | None = None
-    package_manager_command: str | None = None
+    package_manager_argv: list[str] | None = None
     setup_error: str | None = None
     try:
-        node_runtime = resolve_frontend_node(root)
-        package_manager_command = node_runtime.command(frontend.package_manager)
+        node_runtime = resolve_frontend_node(root).configure_npm_registry(workspace=root, cwd=frontend.cwd)
+        package_manager_argv = frontend_package_manager_argv(
+            node_runtime, frontend.package_manager, frontend.package_json.get("packageManager"),
+            workspace=root, cwd=frontend.cwd,
+        )
     except FrontendNodeError as exc:
         setup_error = str(exc)
     reuse_install = (
-        package_manager_command is not None and node_runtime is not None
+        package_manager_argv is not None and node_runtime is not None
         and isinstance(preinstalled_result, dict)
         and preinstalled_result.get("passed") is True
         and node_runtime.matches(_check_node_evidence(preinstalled_result))
@@ -327,15 +330,16 @@ def _frontend_checks(
             name="前端依赖安装检查",
             layer="frontend",
             language="typescript",
-            argv=[package_manager_command, "install"],
+            argv=[*package_manager_argv, "install"],
             cwd=frontend.cwd,
             root=root,
             log_root=log_root,
             required=True,
             on_progress=on_progress,
             node_runtime=node_runtime,
+            package_manager_argv=package_manager_argv,
         )
-        if package_manager_command and install_dependencies
+        if package_manager_argv and install_dependencies
         else _missing_tool_result(
             check_id="frontend_install",
             name="前端依赖安装检查",
@@ -368,7 +372,7 @@ def _frontend_checks(
         required=True,
         on_progress=on_progress,
         node_runtime=node_runtime,
-        package_manager_argv=[package_manager_command] if package_manager_command else None,
+        package_manager_argv=package_manager_argv,
         setup_error=setup_error,
     )
     if not include_unit_tests:
@@ -387,7 +391,7 @@ def _frontend_checks(
         blocked_reason=blocked_reason,
         on_progress=on_progress,
         node_runtime=node_runtime,
-        package_manager_argv=[package_manager_command] if package_manager_command else None,
+        package_manager_argv=package_manager_argv,
         setup_error=setup_error,
     )
     return [install_result, build_result, *unit_results]
@@ -464,8 +468,8 @@ def _frontend_unit_test_results(
     results: list[dict[str, Any]] = []
     if prepare_dependencies and script_name and not blocked_reason:
         try:
-            node_runtime = resolve_frontend_node(root)
-            package_manager_argv = frontend_unit_package_manager_argv(
+            node_runtime = resolve_frontend_node(root).configure_npm_registry(workspace=root, cwd=frontend.cwd)
+            package_manager_argv = frontend_package_manager_argv(
                 node_runtime, frontend.package_manager, frontend.package_json.get("packageManager"),
                 workspace=root, cwd=frontend.cwd,
             )
@@ -834,8 +838,11 @@ def _run_script_result(
     try:
         if setup_error:
             raise FrontendNodeError(setup_error)
-        node_runtime = node_runtime or resolve_frontend_node(root)
-        package_manager_argv = package_manager_argv or [node_runtime.command(package.package_manager)]
+        node_runtime = node_runtime or resolve_frontend_node(root).configure_npm_registry(workspace=root, cwd=package.cwd)
+        package_manager_argv = package_manager_argv or frontend_package_manager_argv(
+            node_runtime, package.package_manager, package.package_json.get("packageManager"),
+            workspace=root, cwd=package.cwd,
+        )
     except FrontendNodeError as exc:
         return _missing_tool_result(
             check_id=check_id,

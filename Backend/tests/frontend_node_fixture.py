@@ -11,7 +11,9 @@ from app.services.frontend_node_runtime import FrontendNodeRuntime
 
 def stub_frontend_node(test: TestCase, module: str) -> FrontendNodeRuntime:
     """提供可比较的 Node 身份，避免命令编排用例依赖本机安装。"""
-    runtime = FrontendNodeRuntime(Path(sys.executable).resolve(), "v22.12.0", "PATH", dict(os.environ))
+    env = dict(os.environ)
+    env.pop("DEVAGENTSTUDIO_NPM_REGISTRY", None)
+    runtime = FrontendNodeRuntime(Path(sys.executable).resolve(), "v22.12.0", "PATH", env)
     test.enterContext(patch(f"{module}.resolve_frontend_node", return_value=runtime))
     test.enterContext(patch.object(FrontendNodeRuntime, "verify"))
     return runtime

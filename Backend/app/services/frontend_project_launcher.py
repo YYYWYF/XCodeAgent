@@ -17,7 +17,8 @@ from urllib.request import urlopen
 
 from app.services.workspace_process_registry import workspace_process_registry
 from app.services.frontend_node_runtime import (
-    FRONTEND_NODE_FILE, FrontendNodeError, FrontendNodeRuntime, frontend_operation_lock, frontend_package_manager,
+    FRONTEND_NODE_FILE, FrontendNodeError, FrontendNodeRuntime, frontend_operation_lock,
+    frontend_package_manager, frontend_package_manager_argv,
     has_matching_frontend_dependencies, read_node_record,
     record_frontend_dependencies, resolve_frontend_node, write_node_record,
 )
@@ -102,6 +103,7 @@ def launch_frontend_project(
     with frontend_operation_lock(root):
         return _launch_frontend_runtime(
             root=root, package_path=package_path, package_manager=package_manager,
+            package_manager_declaration=package_json.get("packageManager"),
             script_name=script_name, script_command=str(scripts.get(script_name, "")),
             runtime_subdir=runtime_subdir, skip_install=skip_install, force_restart=force_restart,
             linked_dependencies=linked_dependencies, node_runtime=node_runtime, preserve_running=preserve_running,
@@ -114,6 +116,7 @@ def _launch_frontend_runtime(
     root: Path,
     package_path: Path,
     package_manager: str,
+    package_manager_declaration: Any,
     script_name: str,
     script_command: str,
     runtime_subdir: str,
@@ -167,9 +170,12 @@ def _launch_frontend_runtime(
             root=root, package_json_path=package_path, category="dependency",
         )
     try:
-        package_manager_command = node_runtime.command(package_manager)
+        node_runtime = node_runtime.configure_npm_registry(workspace=root, cwd=package_path.parent)
+        package_manager_argv = frontend_package_manager_argv(
+            node_runtime, package_manager, package_manager_declaration, workspace=root, cwd=package_path.parent,
+        )
         node_runtime.verify(
-            package_manager_command, workspace=root, cwd=package_path.parent, before_install=not skip_install,
+            package_manager_argv, workspace=root, cwd=package_path.parent, before_install=not skip_install,
         )
     except FrontendNodeError as exc:
         return _failed_launch(str(exc), root=root, package_json_path=package_path, category="dependency")
@@ -194,7 +200,7 @@ def _launch_frontend_runtime(
         }
     else:
         install_result = _run_install(
-            package_manager_command=package_manager_command,
+            package_manager_argv=package_manager_argv,
             workspace=root,
             cwd=package_path.parent,
             runtime_root=runtime_root,
@@ -223,14 +229,14 @@ def _launch_frontend_runtime(
 
     if not skip_install:
         try:
-            node_runtime.verify(package_manager_command, workspace=root, cwd=package_path.parent)
+            node_runtime.verify(package_manager_argv, workspace=root, cwd=package_path.parent)
             record_frontend_dependencies(runtime_root, package_path.parent, node_runtime)
         except (FrontendNodeError, OSError) as exc:
             return _failed_launch(str(exc), root=root, package_json_path=package_path, category="dependency")
 
     launch_result, process = _start_dev_server(
         workspace=root,
-        package_manager_command=package_manager_command,
+        package_manager_argv=package_manager_argv,
         script_name=script_name,
         script_command=script_command,
         cwd=package_path.parent,
@@ -427,7 +433,7 @@ def _select_launch_script(scripts: dict[str, Any]) -> str | None:
 
 def _run_install(
     *,
-    package_manager_command: str,
+    package_manager_argv: list[str],
     workspace: Path,
     cwd: Path,
     runtime_root: Path,
@@ -435,7 +441,7 @@ def _run_install(
     timeout_seconds: int,
 ) -> dict[str, Any]:
     """执行依赖安装并记录受本轮时限约束的进程结果及日志。"""
-    argv = [package_manager_command, "install"]
+    argv = [*package_manager_argv, "install"]
     started_at = datetime.now(UTC).isoformat()
     try:
         record_frontend_dependencies(runtime_root, cwd, None)
@@ -509,7 +515,7 @@ def _dev_server_config_argv(package_manager: str, server_config: Path) -> list[s
 def _start_dev_server(
     *,
     workspace: Path,
-    package_manager_command: str,
+    package_manager_argv: list[str],
     script_name: str,
     script_command: str,
     cwd: Path,
@@ -522,7 +528,7 @@ def _start_dev_server(
 ) -> tuple[dict[str, Any], subprocess.Popen[bytes] | None]:
     """以后台进程启动开发服务器，并保留进程对象供健康检查监督。"""
     # 额外参数要排在子命令之前：pnpm 只把 `run` 之前的参数当自己的选项。
-    argv = [package_manager_command, *(extra_argv or []), "run", script_name, *(script_argv or [])]
+    argv = [*package_manager_argv, *(extra_argv or []), "run", script_name, *(script_argv or [])]
     stdout_path = runtime_root / "frontend.stdout.log"
     stderr_path = runtime_root / "frontend.stderr.log"
     stdout = stdout_path.open("ab")

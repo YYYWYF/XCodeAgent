@@ -9,6 +9,7 @@ import time
 import unittest
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, call, patch
@@ -41,6 +42,7 @@ from app.services.frontend_project_launcher import (
     _terminate_process_tree,
     _wait_until_ready,
 )
+from app.services.frontend_node_runtime import FrontendNodeError, FrontendNodeRuntime
 from app.services.project_launcher import (
     _application_has_no_backend_business,
     find_backend_project_root,
@@ -217,25 +219,29 @@ class ProjectLauncherTests(unittest.TestCase):
             self.assertFalse(_dev_server_log_is_ready(stdout_log, len(historical)))
 
     def test_launch_frontend_project_reads_frontend_package_and_starts_dev_server(self) -> None:
-        """验证 Vite 项目通过健康检查后返回可访问的预览信息。"""
+        """验证 Windows Corepack 路径和 registry 传到预览安装与启动命令。"""
 
         with tempfile.TemporaryDirectory() as workspace:
             frontend = Path(workspace) / "Frontend"
             frontend.mkdir()
             (frontend / "package.json").write_text(
-                '{"scripts":{"dev":"vite --host 127.0.0.1"}}',
+                '{"packageManager":"pnpm@11.9.0","scripts":{"dev":"vite --host 127.0.0.1"}}',
                 encoding="utf-8",
             )
             (frontend / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'", encoding="utf-8")
 
             fake_process = SimpleNamespace(pid=12345, poll=lambda: None)
-            package_manager_command = r"C:\Program Files\nodejs\pnpm.cmd"
+            registry = "https://registry.example.invalid/artifactory/api/npm/company"
+            runtime = replace(self.node_runtime, env={
+                **self.node_runtime.env, "DEVAGENTSTUDIO_NPM_REGISTRY": registry, "FORCE_COLOR": "3",
+            })
+            launcher = [r"C:\Program Files\nodejs\corepack.cmd", "pnpm@11.9.0"]
             with (
-                patch.dict("app.services.frontend_project_launcher.os.environ", {"FORCE_COLOR": "3"}),
                 patch(
-                    "app.services.frontend_node_runtime.shutil.which",
-                    return_value=package_manager_command,
+                    "app.services.frontend_node_runtime.FrontendNodeRuntime.command",
+                    side_effect=["npm", FrontendNodeError("缺少 pnpm"), launcher[0]],
                 ),
+                patch.object(FrontendNodeRuntime, "verify") as verify,
                 patch(
                     "app.services.frontend_project_launcher.workspace_process_registry.run",
                     return_value=SimpleNamespace(returncode=0, stdout="installed", stderr=""),
@@ -246,7 +252,7 @@ class ProjectLauncherTests(unittest.TestCase):
                 ) as popen,
                 patch("app.services.frontend_project_launcher._wait_until_ready", return_value=True),
             ):
-                result = launch_frontend_project(workspace)
+                result = launch_frontend_project(workspace, node_runtime=runtime)
 
         self.assertEqual(result["status"], "running")
         self.assertEqual(result["preview_url"], "http://localhost:80")
@@ -258,12 +264,19 @@ class ProjectLauncherTests(unittest.TestCase):
         self.assertEqual(result["package_manager"], "pnpm")
         self.assertEqual(result["script"], "dev")
         self.assertEqual(result["server"]["pid"], 12345)
-        self.assertEqual(run.call_args.args[0], [package_manager_command, "install"])
+        self.assertEqual(
+            run.call_args_list[0].args[0], ["npm", "config", "set", f"registry={registry}", "--location=user"],
+        )
+        self.assertEqual(run.call_args.args[0], [*launcher, "install"])
+        self.assertEqual(verify.call_args_list[0].args[0], launcher)
         self.assertNotIn("text", run.call_args.kwargs)
         self.assertEqual(
             popen.call_args.args[0],
-            [package_manager_command, "run", "dev"],
+            [*launcher, "run", "dev"],
         )
+        for key in ("npm_config_registry", "pnpm_config_registry", "COREPACK_NPM_REGISTRY"):
+            self.assertEqual(run.call_args.kwargs["env"][key], registry)
+            self.assertEqual(popen.call_args.kwargs["env"][key], registry)
         self.assertEqual(popen.call_args.kwargs["env"]["HOST"], "localhost")
         self.assertEqual(popen.call_args.kwargs["env"]["BROWSER"], "none")
         self.assertEqual(popen.call_args.kwargs["env"]["NO_COLOR"], "1")
