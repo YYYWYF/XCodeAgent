@@ -231,7 +231,8 @@ def _create_technical_plan_draft(
     plans = workspace / WORKSPACE_ARTIFACT_DIR / "plans"
     specs = workspace / WORKSPACE_ARTIFACT_DIR / "specs"
     canonical_json = plans / "technical-plan.json"
-    existing = deepcopy(existing_plan) if existing_plan is not None else _load_json_object(canonical_json)
+    formal_baseline = _load_json_object(canonical_json)
+    existing = deepcopy(existing_plan) if existing_plan is not None else deepcopy(formal_baseline)
     requirement_spec = load_requirement_spec_json(specs / "requirement-spec.json")
     product_plan = load_project_plan_json(plans / "product-plan.json")
     ui_designs = load_ui_designs_json(specs / "ui-designs.json")
@@ -254,9 +255,10 @@ def _create_technical_plan_draft(
     )
     if artifact is None:
         raise ValueError("TechnicalPlan revision 未完成：" + "；".join(errors[:12]))
-    from app.services.technical_plan_merger import preserve_deletion_records
+    from app.services.technical_plan_merger import preserve_deletion_records, prune_unbased_deletions
 
     artifact = preserve_deletion_records(existing, artifact)
+    artifact = prune_unbased_deletions(artifact, formal_baseline)
     _validate_technical_plan(artifact, requirement_spec, product_plan, ui_designs, technical_input["application_config"])
     based_on_paths = {
         "product-plan": plans / "product-plan.json",

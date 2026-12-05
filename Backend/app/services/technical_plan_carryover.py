@@ -15,6 +15,9 @@
 **只登记已确认版本**：`pending_user_confirmation` 的待确认稿描述的是"本轮没做完的事"，
 它不是任何迭代的正式产物，拿来当基线会把半成品当成"上一轮的现状"。
 
+交接只保留上一轮删除后的有效内容：标记 deleted 的条目及其子内容递归移除，
+避免下一轮规划和开发快照把旧删除记录再次当成本轮任务。
+
 `drop_generated_fields` 剥掉的是**每一轮都会变的派生字段**：确认状态、以及两个上游产物的
 sha256（`product_plan_sha256` / `ui_designs_sha256`）。它们在新一轮必然不同，留着会让
 前端 diff 把架构层之外的东西全部标成"修改"，掩盖真正的业务变更。
@@ -88,7 +91,7 @@ def write_technical_plan_carryover(
     payload = {
         "schemaVersion": _SCHEMA_VERSION,
         "sourceBranch": str(source_branch or "").strip(),
-        "plan": plan,
+        "plan": _without_deleted_records(plan),
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,6 +101,24 @@ def write_technical_plan_carryover(
         )
     except OSError:
         logger.exception("technical_plan_carryover_persist_failed")
+
+
+def _without_deleted_records(value: Any) -> Any:
+    """递归移除上一轮已删除的完整条目，只向新迭代交接有效内容。"""
+
+    if isinstance(value, dict):
+        return {
+            key: _without_deleted_records(child)
+            for key, child in value.items()
+            if not isinstance(child, dict) or child.get(CHANGE_STATUS_FIELD) != "deleted"
+        }
+    if isinstance(value, list):
+        return [
+            _without_deleted_records(child)
+            for child in value
+            if not isinstance(child, dict) or child.get(CHANGE_STATUS_FIELD) != "deleted"
+        ]
+    return value
 
 
 def drop_generated_fields(plan: dict[str, Any] | None) -> dict[str, Any]:

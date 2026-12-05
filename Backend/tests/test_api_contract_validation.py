@@ -9,6 +9,29 @@ from app.services.api_contract_validation import (
 
 
 class ApiContractValidationTests(unittest.TestCase):
+    def test_missing_response_reference_identifies_field_and_contract_schema(self) -> None:
+        """错误明确指出响应引用字段，补正后通过且 DELETE 的原豁免不变。"""
+
+        endpoint = {"id": "english.random", "method": "GET", "path": "/english/random"}
+        plan = {"entities": [], "api_contracts": [{
+            "id": "english", "entity_ids": [],
+            "schemas": {"EnglishResponse": {"type": "object"}}, "endpoints": [endpoint],
+        }]}
+        for name in ("responses", "response_schema", "responseSchema"):
+            with self.subTest(field=name):
+                endpoint[name] = {"$ref": "EnglishResponse"}
+                errors = validate_api_contract_consistency(plan)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("缺少 response_schema_ref", errors[0])
+                self.assertIn("api_contracts/english/schemas", errors[0])
+                self.assertIn("api_contracts/english/endpoints/english.random/response_schema_ref", errors[0])
+                endpoint.pop(name)
+        endpoint["response_schema_ref"] = "EnglishResponse"
+        self.assertEqual(validate_api_contract_consistency(plan), [])
+        endpoint.pop("response_schema_ref")
+        endpoint["method"] = "DELETE"
+        self.assertEqual(validate_api_contract_consistency(plan), [])
+
     def test_bodyless_post_command_is_allowed_when_semantics_use_path_and_auth(self) -> None:
         """命令型 POST 由路径参数和登录态表达完整语义时允许没有请求体。"""
 

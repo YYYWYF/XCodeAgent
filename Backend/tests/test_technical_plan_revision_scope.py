@@ -54,19 +54,27 @@ class TechnicalPlanRevisionScopeTests(unittest.TestCase):
         """有明确目标也必须先回答全部歧义，不能先改一部分。"""
 
         targets, schemas, questions = validate_revision_scope(TechnicalPlanRevisionScope.model_validate({
-            "endpoints": [{"contract_id": "logs", "method": "GET", "path": "/api/personal-logs"}],
+            "endpoints": [
+                {"contract_id": "logs", "method": "GET", "path": "/api/personal-logs"},
+                {"operation": "add"},
+            ],
             "questions": ["这个路径有 GET、POST，请明确要修改哪个接口。"],
         }), _plan())
         self.assertEqual((targets, schemas), ({}, {}))
         self.assertIn("GET、POST", questions[0])
 
     def test_new_endpoint_does_not_require_an_existing_catalog_target(self):
-        """明确新增的接口由 ChangeSet 校验，目标识别不能因旧目录不存在而阻断。"""
+        """新增接口未指定方法和路径时仍交给规划生成，已指定的接口也不匹配旧目录。"""
 
-        targets, schemas, questions = validate_revision_scope(TechnicalPlanRevisionScope.model_validate({
-            "endpoints": [{"method": "GET", "path": "/api/new-logs", "operation": "add"}],
-        }), _plan())
-        self.assertEqual((targets, schemas, questions), ({}, {}, []))
+        for endpoint in (
+            {"method": "GET", "path": "/api/new-logs", "operation": "add"},
+            {"method": None, "path": None, "operation": "add"},
+        ):
+            with self.subTest(endpoint=endpoint):
+                targets, schemas, questions = validate_revision_scope(TechnicalPlanRevisionScope.model_validate({
+                    "endpoints": [endpoint],
+                }), _plan())
+                self.assertEqual((targets, schemas, questions), ({}, {}, []))
 
     def test_missing_method_or_duplicate_name_cannot_choose_a_target(self):
         """模型只提取路径或接口名时，平台仍独立检查候选是否唯一。"""

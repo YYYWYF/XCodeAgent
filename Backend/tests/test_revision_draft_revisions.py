@@ -119,6 +119,37 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
         confirmed = json.loads(self.canonical.read_text(encoding="utf-8"))
         self.assertEqual(confirmed["architecture"], previous["architecture"])
 
+    def test_added_then_removed_endpoint_is_absent_from_draft_and_confirmed_plan(self) -> None:
+        """正式二次修改中新增后撤回接口，不保留删除记录且确认前不改正式版本。"""
+
+        _, previous = self._load()
+        contract = previous["api_contracts"][0]
+        endpoint = {
+            **deepcopy(contract["endpoints"][0]),
+            "id": contract["id"] + ".temporary",
+            "path": contract["endpoints"][0]["path"] + "/temporary",
+        }
+        path = f"/api_contracts/{contract['id']}/endpoints/{endpoint['id']}"
+        for operation, feedback in (("add", "新增临时接口"), ("remove", "撤回临时接口")):
+            with self.subTest(operation=operation):
+                _, previous = self._load()
+                request = f"{self.active.request}\n\n本轮草稿修改意见：{feedback}"
+                change = {"op": operation, "path": path}
+                change["value" if operation == "add" else "expectedBefore"] = endpoint
+                with patch(
+                    "app.agents.main.technical_plan_revision.plan_technical_plan_changeset",
+                    return_value=_changeset(previous, request, [change]),
+                ):
+                    result = self._revise(feedback)
+                _, current = self._load()
+                endpoint_ids = {item["id"] for item in current["api_contracts"][0]["endpoints"]}
+                self.assertEqual(endpoint["id"] in endpoint_ids, operation == "add")
+                self.assertEqual(result["technical_plan_baseline"], previous)
+                self.assertEqual(self.canonical.read_bytes(), self.canonical_before)
+        _confirm_current_draft(self.workspace, self.active, "technical-plan")
+        confirmed = json.loads(self.canonical.read_text(encoding="utf-8"))
+        self.assertNotIn(endpoint["id"], {item["id"] for item in confirmed["api_contracts"][0]["endpoints"]})
+
     def test_invalid_candidate_preserves_original_draft_for_retry(self) -> None:
         """真实校验拒绝新候选后保留旧稿及元数据，随后重试仍从旧稿继续修改。"""
 

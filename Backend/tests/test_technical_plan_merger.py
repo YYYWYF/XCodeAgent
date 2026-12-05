@@ -2,9 +2,15 @@
 
 from copy import deepcopy
 import json
+import tempfile
 import unittest
 
-from app.services.technical_plan_merger import preserve_deletion_records, strip_change_status, technical_plan_revision_diff
+from app.services.development_change_snapshot import build_development_change_snapshot
+from app.services.technical_plan_carryover import write_technical_plan_carryover
+from app.services.technical_plan_merger import (
+    preserve_deletion_records, prune_unbased_deletions, strip_change_status,
+    technical_plan_revision_diff,
+)
 from tests.test_technical_plan_content_changes import _base_plan, _contract, _endpoint, _OTHER_ENDPOINT_ID
 
 
@@ -60,6 +66,76 @@ class TechnicalPlanDiffTests(unittest.TestCase):
         self.assertEqual(_endpoint(display, _OTHER_ENDPOINT_ID)["summary"], "前次修改")
         self.assertEqual(_endpoint(display, _OTHER_ENDPOINT_ID)["_change_status"], "modified")
         self.assertEqual(strip_change_status(display), current)
+
+    def test_confirmed_deletion_survives_later_revision_and_development_snapshot(self) -> None:
+        """删除确认保存后再修改另一接口，原删除记录仍进入本迭代开发快照。"""
+
+        baseline = _base_plan()
+        first_revision = deepcopy(baseline)
+        _contract(first_revision)["endpoints"] = [_endpoint(first_revision)]
+        confirmed = prune_unbased_deletions(
+            preserve_deletion_records(baseline, first_revision), baseline,
+        )
+        confirmed["confirmation_status"] = "confirmed"
+        original = deepcopy(confirmed)
+
+        next_revision = deepcopy(first_revision)
+        _endpoint(next_revision)["summary"] = "后续只修改保留接口的说明"
+        candidate = preserve_deletion_records(confirmed, next_revision)
+        current = prune_unbased_deletions(candidate, confirmed)
+        endpoints = {item["id"]: item for item in _contract(current)["endpoints"]}
+        self.assertIn(_OTHER_ENDPOINT_ID, endpoints)
+        self.assertEqual(endpoints[_OTHER_ENDPOINT_ID], _endpoint(confirmed, _OTHER_ENDPOINT_ID))
+        self.assertEqual(endpoints[_OTHER_ENDPOINT_ID]["_change_status"], "deleted")
+        self.assertEqual(_endpoint(current)["summary"], "后续只修改保留接口的说明")
+        self.assertEqual(confirmed, original)
+
+        with tempfile.TemporaryDirectory() as workspace:
+            snapshot = build_development_change_snapshot(
+                workspace, technical_plan=current, product_plan={"pages": []},
+            )
+        self.assertEqual(snapshot["endpoints"][_contract(current)["id"]][_OTHER_ENDPOINT_ID], "deleted")
+
+    def test_added_then_removed_endpoint_does_not_enter_next_iteration_development(self) -> None:
+        """新迭代新增后撤回的接口退出开发快照，原正式接口的删除仍然保留。"""
+
+        baseline = _base_plan()
+        current = deepcopy(baseline)
+        added = {**deepcopy(_endpoint(current)), "id": "greeting_contract.new", "path": "/api/greetings/new"}
+        _contract(current)["endpoints"].append(added)
+        after = deepcopy(current)
+        _contract(after)["endpoints"] = [_endpoint(after)]
+        candidate = preserve_deletion_records(current, after)
+        cleaned = prune_unbased_deletions(candidate, baseline)
+        self.assertNotIn(added["id"], {item["id"] for item in _contract(cleaned)["endpoints"]})
+        self.assertEqual(_endpoint(cleaned, _OTHER_ENDPOINT_ID)["_change_status"], "deleted")
+        self.assertIn(added["id"], {item["id"] for item in _contract(candidate)["endpoints"]})
+        with tempfile.TemporaryDirectory() as workspace:
+            write_technical_plan_carryover(workspace, source_branch="v1_0", plan=baseline)
+            snapshot = build_development_change_snapshot(
+                workspace, technical_plan=cleaned, product_plan={"pages": []},
+            )
+        self.assertEqual(snapshot["endpoints"][_contract(baseline)["id"]], {
+            _endpoint(baseline)["id"]: "unchanged", _OTHER_ENDPOINT_ID: "deleted",
+        })
+
+    def test_deleted_contract_only_keeps_endpoints_from_same_formal_contract(self) -> None:
+        """整组删除也清除草稿新增接口，同名接口不能跨契约匹配正式身份。"""
+
+        baseline = _base_plan()
+        current = deepcopy(baseline)
+        added = {**deepcopy(_endpoint(current)), "id": "greeting_contract.new"}
+        _contract(current)["endpoints"].append(added)
+        current["api_contracts"].append({
+            **deepcopy(_contract(baseline)), "id": "new_contract",
+        })
+        after = {**deepcopy(current), "api_contracts": []}
+        candidate = preserve_deletion_records(current, after)
+        cleaned = prune_unbased_deletions(candidate, baseline)
+        self.assertEqual(len(cleaned["api_contracts"]), 1)
+        self.assertEqual(_contract(cleaned)["_change_status"], "deleted")
+        self.assertEqual(_contract(cleaned)["endpoints"], _contract(baseline)["endpoints"])
+        self.assertEqual(prune_unbased_deletions(candidate, None)["api_contracts"], [])
 
     def test_schema_diff_marks_only_actual_dependent_endpoints(self) -> None:
         """间接 Schema 引用变化传递到依赖接口，独立接口保持未变更。"""

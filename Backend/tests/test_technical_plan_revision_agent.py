@@ -8,10 +8,15 @@ from tempfile import TemporaryDirectory
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from app.agents.main.technical_plan_revision import generate_technical_plan_revision, plan_technical_plan_changeset
+from app.agents.main.technical_plan_revision import (
+    _API_CONTRACT_EXAMPLE, generate_technical_plan_revision, plan_technical_plan_changeset,
+)
+from app.agents.main.technical_plan_revision_tools import TechnicalPlanRevisionSession
 from app.config import Settings
 from app.services.technical_plan_changeset import apply_technical_plan_changeset, revision_document
 from app.services.technical_plan_content_changes import technical_plan_content_errors, technical_plan_revision_binding_errors
+from app.services.api_contract_validation import validate_api_contract_consistency
+from app.services.project_plan import validate_technical_plan_api_contracts
 from app.services.run_workers import bind_run_workers
 from app.services.workspace_process_registry import workspace_process_registry
 from tests.test_technical_plan_content_changes import _base_plan, _ENDPOINT_ID, _OTHER_ENDPOINT_ID
@@ -86,6 +91,116 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         self.assertEqual(result, expected)
         self.assertEqual(self.document, original)
 
+    def test_empty_api_plan_receives_valid_example_and_can_add_first_endpoint(self):
+        """无已有 API 时模型仍收到可通过当前校验的示例，并能沿原工具完成新增。"""
+
+        self.plan["entities"] = []
+        self.plan["api_contracts"] = []
+        self.plan["pages"][0]["references"] = {"endpoint_dependencies": [], "action_implementations": []}
+        self.document = revision_document(self.plan)
+        self.request = "新增一个随机返回一句英语的接口。"
+        example = deepcopy(_API_CONTRACT_EXAMPLE)
+        path = f"/api_contracts/{example['id']}"
+
+        def validate(document, effects):
+            """用现有结构、引用与正式接口校验验证示例，而不新增校验规则。"""
+
+            return [*technical_plan_content_errors(document),
+                    *validate_api_contract_consistency(document), *validate_technical_plan_api_contracts(document)]
+
+        result, model = self._run([
+            tool_response("apply_plan_changes", operations=[{"op": "add", "path": path, "value": example}]),
+            *self._finish(path),
+        ], validate=validate)
+        self.assertIn(json.dumps(example, ensure_ascii=False), model.seen_messages[0][0].content)
+        self.assertEqual(result["api_contracts"], [example])
+        self.assertEqual(validate(result, {}), [])
+
+    def test_same_batch_read_and_search_activities_merge_without_changing_calls(self):
+        """同批读取和搜索各一条、下批独立，编辑仍逐次执行且模型工具参数不变。"""
+
+        reads = [{"name": "read_plan", "args": {"path": path}, "id": f"read-{index}"}
+                 for index, path in enumerate(("/architecture", "/api_contracts", "/pages"))]
+        searches = [{"name": "search_plan", "args": {"query": query}, "id": f"search-{index}"}
+                    for index, query in enumerate(("问候", "summary"))]
+        session = TechnicalPlanRevisionSession(self.document, {}, self.request, self._validate)
+        schemas = {item.name: item.tool_call_schema.model_json_schema() for item in session.tools()}
+        self.assertEqual(set(schemas["read_plan"]["properties"]), {"path", "source"})
+        self.assertEqual(set(schemas["search_plan"]["properties"]), {"query", "source"})
+        activities = []
+        with patch("app.services.technical_planning_output.get_stream_writer", return_value=activities.append):
+            result, model = self._run([
+                AIMessage(content="", tool_calls=reads + searches),
+                AIMessage(content="", tool_calls=reads),
+                self._replace(self.path, "基线说明", "第一轮修改"),
+                self._replace(self.path, "第一轮修改", "最终修改"),
+                *self._finish(self.path),
+            ])
+        grouped = {}
+        for item in activities:
+            if item["text"].startswith(("读取技术修改相关内容", "定位技术修改相关引用")):
+                grouped.setdefault(item["id"], []).append(item)
+        self.assertEqual(len(grouped), 3)
+        endings = [items[-1]["text"] for items in grouped.values()]
+        self.assertEqual(endings.count("读取技术修改相关内容完成（3次）"), 2)
+        self.assertEqual(endings.count("定位技术修改相关引用完成（2次）"), 1)
+        self.assertTrue(all(items[-1]["status"] == "completed" for items in grouped.values()))
+        edits = {item["id"] for item in activities if item["text"].startswith("应用技术修改")}
+        self.assertEqual(len(edits), 2)
+        tools = [item for item in model.seen_messages[-1] if isinstance(item, ToolMessage)]
+        self.assertEqual(sum(item.name == "read_plan" for item in tools), 6)
+        self.assertEqual(sum(item.name == "search_plan" for item in tools), 2)
+        self.assertEqual(len(model.seen_messages), 7)
+        self.assertEqual(result["api_contracts"][0]["endpoints"][0]["summary"], "最终修改")
+        self.assertNotIn("/api_contracts", json.dumps(activities))
+
+    def test_same_batch_read_and_search_failures_remain_visible(self):
+        """工具返回未通过时保留同批失败次数，不影响其他工具结果和后续修改。"""
+
+        calls = [
+            {"name": "read_plan", "args": {"path": path}, "id": f"read-{index}"}
+            for index, path in enumerate(("/architecture", "/missing", "/pages"))
+        ] + [
+            {"name": "search_plan", "args": {"query": query}, "id": f"search-{index}"}
+            for index, query in enumerate(("summary", ""))
+        ]
+        activities = []
+        with patch("app.services.technical_planning_output.get_stream_writer", return_value=activities.append):
+            result, model = self._run([
+                AIMessage(content="", tool_calls=calls),
+                self._replace(self.path, "基线说明", "修改成功"),
+                *self._finish(self.path),
+            ])
+        endings = {}
+        for item in activities:
+            if item["text"].startswith(("读取技术修改相关内容", "定位技术修改相关引用")):
+                endings[item["id"]] = item
+        self.assertEqual(len(endings), 2)
+        self.assertEqual({item["text"] for item in endings.values()}, {
+            "读取技术修改相关内容未全部成功（3次，1次失败）",
+            "定位技术修改相关引用未全部成功（2次，1次失败）",
+        })
+        self.assertTrue(all(item["status"] == "failed" for item in endings.values()))
+        tools = [item for item in model.seen_messages[-1] if isinstance(item, ToolMessage)]
+        self.assertEqual(sum(not json.loads(item.content)["ok"] for item in tools), 2)
+        self.assertEqual(result["api_contracts"][0]["endpoints"][0]["summary"], "修改成功")
+
+    def test_read_exception_is_counted_and_propagates(self):
+        """真实读取异常仍按原流程抛出，已经执行的调用各自计入失败次数。"""
+
+        activities = []
+        with patch("app.services.technical_planning_output.get_stream_writer", return_value=activities.append), patch.object(
+            TechnicalPlanRevisionSession, "read", side_effect=RuntimeError("读取异常"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "读取异常"):
+                self._run([AIMessage(content="", tool_calls=[
+                    {"name": "read_plan", "args": {"path": "/architecture"}, "id": f"read-{index}"}
+                    for index in range(2)
+                ])])
+        self.assertEqual(len({item["id"] for item in activities}), 1)
+        self.assertEqual(activities[-1]["text"], "读取技术修改相关内容未全部成功（2次，2次失败）")
+        self.assertEqual(activities[-1]["status"], "failed")
+
     def test_reference_identity_error_can_be_observed_and_corrected(self):
         """复现首页替换接口引用报错，Agent 按工具反馈改为显式字段编辑即可继续。"""
 
@@ -128,6 +243,19 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         ])
         self.assertEqual(result["api_contracts"][0]["endpoints"][0]["summary"], "第二版")
         self.assertIn("不能跳过校验", json.dumps([message.content for message in model.seen_messages[-1] if isinstance(message, ToolMessage)], ensure_ascii=False))
+
+    def test_latest_validation_allows_finish_after_a_failed_edit(self):
+        """失败批次未改变草稿，最新完整校验通过后可结束，不要求补做一次编辑。"""
+
+        result, model = self._run([
+            self._replace(self.path, "基线说明", "最终说明"),
+            self._replace(self.path, "基线说明", "失败修改"),
+            *self._finish(self.path),
+        ])
+        self.assertEqual(result["api_contracts"][0]["endpoints"][0]["summary"], "最终说明")
+        messages = [message for message in model.seen_messages[-1] if isinstance(message, ToolMessage)]
+        self.assertIn("前置值与当前内容不一致", json.dumps([message.content for message in messages], ensure_ascii=False))
+        self.assertTrue(json.loads(next(message.content for message in messages if message.name == "finish_revision"))["ok"])
 
     def test_upstream_writes_are_rejected_and_secrets_never_enter_context(self):
         """受控工具不能修改产品和配置，模型上下文不包含应用连接秘密。"""

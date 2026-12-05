@@ -5,6 +5,7 @@ import json
 from threading import RLock
 from typing import Callable, Literal
 
+from langchain.tools import ToolRuntime
 from langchain_core.tools import tool
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,7 +13,7 @@ from app.domain.application_planning_recovery import application_planning_sha256
 from app.domain.technical_plan_changeset import LogicalOperation, RevisionOperationBatch
 from app.services.technical_plan_changeset import apply_technical_plan_changeset
 from app.services.technical_plan_logical_patch import item_identity, read_logical_value
-from app.services.technical_planning_output import emit_technical_planning_activity
+from app.agents.main.technical_plan_revision_activity import TechnicalPlanRevisionActivities
 
 
 class RevisionEditInput(BaseModel):
@@ -53,6 +54,7 @@ class TechnicalPlanRevisionSession:
         self.completed = False
         self.last_edit_error = ""
         self.lock = RLock()
+        self.activities = TechnicalPlanRevisionActivities()
 
     def changeset(self):
         """将已成功执行的有序操作重新绑定到原始基线供平台独立复验。"""
@@ -142,6 +144,9 @@ class TechnicalPlanRevisionSession:
         except (TypeError, ValueError) as exc:
             errors = [str(exc)]
         self.validated = not errors
+        # 失败批次未写入草稿；最新完整校验通过后，旧编辑错误不再阻塞结束。
+        if self.validated:
+            self.last_edit_error = ""
         return {"ok": self.validated, "errors": errors,
                 "next": "逐项核对完整原始请求后调用 finish_revision。" if self.validated else "保留成功修改，按诊断继续读取和编辑当前草稿。"}
 
@@ -160,31 +165,30 @@ class TechnicalPlanRevisionSession:
     def tools(self) -> list:
         """只暴露内存读取、搜索、原子编辑、完整校验和结束核对五项工具。"""
 
-        def perform(label: str, action: Callable) -> dict:
+        def perform(label: str, action: Callable, runtime: ToolRuntime | None = None) -> dict:
             """串行操作同一草稿并发布真实活动，不向 AG-UI 暴露参数或候选正文。"""
 
-            identity = emit_technical_planning_activity(label)
+            activity = self.activities.start(label, runtime)
             try:
                 with self.lock:
                     result = action()
             except Exception:
-                emit_technical_planning_activity(label + "失败", call_id=identity, status="failed")
+                self.activities.finish(activity, failed=True, raised=True)
                 raise
-            emit_technical_planning_activity(label + ("完成" if result["ok"] else "未通过，等待修正"),
-                                             call_id=identity, status="completed" if result["ok"] else "failed")
+            self.activities.finish(activity, failed=not result["ok"])
             return result
 
         @tool
-        def read_plan(path: str, source: Literal["draft", "product"] = "draft") -> dict:
+        def read_plan(path: str, runtime: ToolRuntime, source: Literal["draft", "product"] = "draft") -> dict:
             """读取逻辑路径的当前原值。source=draft 为可编辑草稿，product 为只读产品事实；/ 表示根。"""
 
-            return perform("读取技术修改相关内容", lambda: self.read(path, source))
+            return perform("读取技术修改相关内容", lambda: self.read(path, source), runtime)
 
         @tool
-        def search_plan(query: str, source: Literal["draft", "product"] = "draft") -> dict:
+        def search_plan(query: str, runtime: ToolRuntime, source: Literal["draft", "product"] = "draft") -> dict:
             """按字面量查找接口、字段或引用，返回当前逻辑路径；不支持正则或多个关键词。"""
 
-            return perform("定位技术修改相关引用", lambda: self.search(query, source))
+            return perform("定位技术修改相关引用", lambda: self.search(query, source), runtime)
 
         @tool(args_schema=RevisionEditInput)
         def apply_plan_changes(operations: list[LogicalOperation]) -> dict:

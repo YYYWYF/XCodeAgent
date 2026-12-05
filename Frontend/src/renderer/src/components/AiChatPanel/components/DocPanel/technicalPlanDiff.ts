@@ -244,28 +244,25 @@ function isEmptyValue(value: unknown): boolean {
 /** 按业务对象汇总差异，一个接口修改多个字段仍只计为一个对象。 */
 function changedObjects(before: Comparable[], after: Comparable[]): ChangedObject[] {
   const old = new Map(before.map((item) => [item.id, item]))
-  const next = new Map(after.map((item) => [item.id, item]))
-  return [...new Set([...next.keys(), ...old.keys()])].flatMap((id) => {
-    const previous = old.get(id),
-      current = next.get(id)
+  // 正式删除由当前规划显式保留；已退出草稿的撤回项不再补成展示删除或计数。
+  return after.flatMap((current) => {
+    const { id } = current
+    const previous = old.get(id)
     const changes = differences(previous?.value, current?.value)
+    const declared = declaredKind(current.value)
     // 首轮创建的基线是空壳（如 architecture 给 `{}`），此时两边都"存在"但基线无内容，
     // 语义上是新增而非修改。架构 / 接口权限绑定这类单对象场景全靠这条判断。
     const previousEmpty = !previous || isEmptyValue(previous.value)
-    return changes.length
+    return changes.length || declared === '删除'
       ? [
           {
             id,
-            name: (current || previous)!.name,
-            kind: previousEmpty && current
-              ? ('新增' as const)
-              : !current
-                ? ('删除' as const)
-                : ('修改' as const),
+            name: current.name,
+            kind: previousEmpty ? ('新增' as const) : ('修改' as const),
             differences: changes,
             // 内容差异之外还要带上产物自带的变更类型：架构这类"每轮都会被重写叙事"
             // 的单对象，diff 会把它标成修改，而后端才是"本轮是否真的改了架构"的权威。
-            declaredKind: declaredKind(current?.value)
+            declaredKind: declared
           }
         ]
       : []

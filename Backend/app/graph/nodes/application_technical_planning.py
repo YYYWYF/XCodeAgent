@@ -30,6 +30,7 @@ from app.agents.main.technical_plan_revision_scope import (
 from app.tools.ask_user import AskUserQuestion, build_ask_user_payload
 from app.services.technical_plan_merger import (
     preserve_deletion_records,
+    prune_unbased_deletions,
     strip_change_status,
     technical_plan_revision_diff,
 )
@@ -42,6 +43,7 @@ from app.workspace.plan_documents import (
     commit_technical_plan_document,
     current_technical_plan_json_path,
     load_project_plan_json,
+    technical_plan_json_path,
 )
 
 
@@ -361,6 +363,13 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     # 结果已经由生成/原子修订确定，基线只负责展示与现行开发删除记录。
     # 不做白名单、按页签合并、类型补回或模型候选兜底。
     candidate = preserve_deletion_records(existing_plan or baseline, plan)
+    # 所有技术规划删除记录只对正式版本负责，草稿新增后撤回的内容不带入开发。
+    formal_path = technical_plan_json_path(state)
+    deletion_baseline = (
+        load_project_plan_json(formal_path)
+        if formal_path.is_file() else read_technical_plan_carryover(workspace)
+    )
+    candidate = prune_unbased_deletions(candidate, deletion_baseline)
     merged_with_status = technical_plan_revision_diff(baseline, candidate)
     # 只校验最终候选；不使用物化/修复返回值再次修改已核验的操作结果。
     try:

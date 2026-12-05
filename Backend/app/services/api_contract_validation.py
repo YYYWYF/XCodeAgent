@@ -150,7 +150,12 @@ def _validate_endpoint(
     # 请求体由业务语义决定：命令型 POST/PUT/PATCH 可以只依赖路径参数和登录态，
     # 因此不能仅凭 HTTP Method 强制要求 request_schema_ref。
     if method != "DELETE" and not endpoint.get("response_schema_ref"):
-        errors.append(f"Endpoint {endpoint_id} does not define response schema.")
+        errors.append(
+            f"Endpoint {endpoint_id} 缺少 response_schema_ref。"
+            f"请在 api_contracts/{contract_id}/schemas 中定义响应类型，并将该类型名称"
+            f"填写到 api_contracts/{contract_id}/endpoints/{endpoint_id}/response_schema_ref"
+            "（例如 EnglishResponse）。"
+        )
     for key in ("request_schema_ref", "response_schema_ref"):
         ref = endpoint.get(key)
         resolved_ref = normalize_local_schema_ref(ref, contract_id=contract_id)

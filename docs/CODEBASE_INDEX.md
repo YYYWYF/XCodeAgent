@@ -1,5 +1,17 @@
 # DevAgent Studio Codebase Index
 
+TechnicalPlan 的前端 `DocPanel/technicalPlanDiff.ts` 只汇总当前规划实际保留的对象；后端已清除的草稿撤回项不再从上一稿补成删除，因此章节计数与确认卡摘要不残留实体／接口／页面对象。当前规划显式保留的 `deleted` 条目仍参与展示计数，存活对象内部字段继续按原内容比较，不改规划写盘、开发快照或执行逻辑。回归：`Frontend/tests/technicalPlanDiff.test.tsx`。
+
+新迭代的 TechnicalPlan 交接在 `services/technical_plan_carryover.py::write_technical_plan_carryover` 递归移除所有标记 `deleted` 的完整条目，包括实体、接口分组、接口、页面技术记录及嵌套对象／数组；规划与开发快照共同读取只含有效内容的继承基线。本迭代正式文档的删除记录、正常比较、确认和执行逻辑不变。回归：`tests.test_technical_plan_carryover`。
+
+技术修订提示词 `agents/main/technical_plan_revision.py` 始终提供当前 API Contract 格式示例，覆盖草稿无接口时的首次新增：契约与接口使用 `id`，响应定义放入 `schemas`，接口通过 `response_schema_ref` 引用类型名称。`services/api_contract_validation.py` 的原缺失响应引用报错明确指出该字段及所属契约的 Schema 路径；原校验条件、DELETE 豁免、工具和重试机制不变。回归：`tests.test_technical_plan_revision_agent`、`tests.test_api_contract_validation`。
+
+技术修订的 `read_plan` 与 `search_plan` 通过原生 `ToolRuntime` 取得当前模型回复及调用身份，`agents/main/technical_plan_revision_activity.py` 为同批读取、搜索各维护一条展示活动，按真实返回数更新进度并保留失败次数；不同批次、编辑、校验和核对仍各自展示。`technical_plan_revision_tools.py` 只调整活动上报，原工具参数、调用数量、草稿锁、返回值与异常传播保持不变，不合并实际执行。回归：`tests.test_technical_plan_revision_agent`、`tests.test_technical_planning_output`。
+
+技术规划修改范围识别只澄清已有目标歧义或真正影响业务含义的缺失信息；新增接口用途明确而未给 HTTP 方法、URL 或返回结构时，`agents/main/technical_plan_revision_scope.py` 交给 `technical_plan_revision.py` 按项目规范设计，仍遵守用户明确约束并等待原正式确认。不增加问题文本过滤、接口或确认门禁。回归：`tests.test_technical_plan_revision_scope`、`tests.test_technical_plan_revision_agent`。
+
+技术规划与正式二次修改在保存新草稿前，通过 `services/technical_plan_merger.py::prune_unbased_deletions` 统一清除整份 TechnicalPlan 中无正式基线的删除记录，包括实体、接口分组、接口、页面技术记录及嵌套条目。字典按同一路径键、数组按原稳定身份比较，参数复用 `in.name`，无身份数组按原结构位置比较；父项删除时同样清除其草稿新增子项。普通规划读取当前正式 TechnicalPlan，无正式文档的新迭代读取来源版本 carryover，首次规划按空基线比较；正式二次修改使用其正式文档。正式基线已有的删除记录及其他审阅标签比较规则保持不变，不增加校验门禁、重试或存储格式。回归：`tests.test_technical_plan_merger`、`tests.test_technical_plan_deletions`、`tests.test_technical_planning_repair_baseline`、`tests.test_revision_draft_revisions`。
+
 工作台阶段在 `WorkbenchPhaseContext.tsx` 按本轮作用域保留已确定的内存展示位置；`workbenchPhase.ts` 只用明确业务节点、阶段交接及进入开发事实更新它，普通运行／停止／失败帧及空闲收尾不再回落开发。新迭代重置到设计，冷打开仍按 Runtime → 对应 Thread checkpoint → 工程文档恢复；`planning_recovery_facts.py` 的首个 checkpoint 前运行投影保留已知阶段，`running` 仅表示状态。导航限制、规划会话权限及运行提示共用该阶段，确认卡和错误仍由新快照接管；消息归属与快照补接统一调用公共阶段解析。首次进入开发在原 AG-UI 记录成功后再切换界面，不新增持久化进度、业务门禁或历史兼容。回归：`pnpm test:workbench-phase`、`pnpm test:connection-recovery`、`tests.test_planning_recovery_facts`。
 
 开发前恢复与继续统一由 `planning_recovery_facts.py` 调用 `planning_checkpoint_position.py`：实时 Runtime 优先，其次同 Thread 原生 checkpoint 的未完成任务、已完成任务的 `branch:to:` 调度写入及编译图原有路由／固定边，最后才用当前工程文档。`next` 暂为空但仍有已完成任务等待交接时不能投影为完成，不枚举 `clear/running/stopped` 来猜节点，也不拿旧执行索引裁决位置。原生确认门保留原卡；技术候选沿原路由提交后审阅；Graph 真正结束后仍走原模板事实。`stage_artifacts.py` 保留同轮联合需求文档内尚未落盘的 RequirementSpec 候选供 ProductPlan 消费，新二次修改的首次输入仍遵循正式产物约定。不新增生命周期读写、恢复凭据、Run/hash/boundary 校验或界面交互。回归：`tests.test_planning_checkpoint_position`、`tests.test_planning_recovery_facts`、`tests.test_planning_without_lifecycle`、`tests.test_technical_planning_continue_current_plan`。

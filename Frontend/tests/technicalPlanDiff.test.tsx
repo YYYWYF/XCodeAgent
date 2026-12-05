@@ -374,6 +374,39 @@ test('首次与修订均展示当前完整规划，修订章节保留变更计�
   assert.doesNotMatch(changed, /技术规划本次变更|修改前|完整规划/)
 })
 
+test('草稿新增后撤回的对象不再进入章节计数和确认卡共用差异摘要', () => {
+  const before = plan(), after = plan()
+  after.entities = []
+  after.api_contracts = []
+  after.pages = []
+  const original = structuredClone(after)
+  const groups = technicalPlanDiff(before, after, {})
+  assert.ok(groups.every((group) => group.objects.length === 0))
+  const markup = renderToStaticMarkup(
+    createElement(TechnicalPlanReviewPanel, { plan: after, productPlan: {}, baseline: before })
+  )
+  assert.doesNotMatch(markup, /实体 · 1|页面绑定 · 1|待删除/)
+  assert.match(markup, /API 契约 · 0/)
+  assert.deepEqual(after, original)
+})
+
+test('当前规划显式保留的删除仍进入摘要计数，字段删除仍按原内容比较', () => {
+  const before = plan(), after = plan()
+  after.entities[0]._change_status = 'deleted'
+  after.api_contracts[0].endpoints[1]._change_status = 'deleted'
+  after.entities.push({ id: 'retained', name: '保留实体', fields: [{ name: 'old' }] })
+  before.entities.push({ id: 'retained', name: '保留实体', fields: [{ name: 'old' }, { name: 'removed' }] })
+  const groups = technicalPlanDiff(before, after, {})
+  assert.equal(groups[1].objects.length, 2)
+  assert.equal(groups[1].objects[0].declaredKind, '删除')
+  assert.ok(groups[1].objects[1].differences.some((change) => change.path.includes('removed')))
+  assert.equal(groups[2].objects.find((item) => item.id === 'endpoint:tasks:detail')?.declaredKind, '删除')
+  const markup = renderToStaticMarkup(
+    createElement(TechnicalPlanReviewPanel, { plan: after, productPlan: {}, baseline: before })
+  )
+  assert.match(markup, /待删除/)
+})
+
 test('无变化时展示说明，生成中保留旧版且不显示提示卡和未完成的差异', () => {
   const before = plan()
   const empty = renderToStaticMarkup(

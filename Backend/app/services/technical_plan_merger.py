@@ -64,6 +64,44 @@ def preserve_deletion_records(previous: dict[str, Any] | None, candidate: dict[s
     return result
 
 
+def prune_unbased_deletions(
+    plan: dict[str, Any], baseline: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """清除整份技术规划中无正式基线的删除记录，保留本迭代已保存的删除。"""
+
+    missing = object()
+
+    def clean(value: Any, previous: Any, deleting: bool = False) -> Any:
+        """沿同一父节点比较对象键与数组身份，父项删除时子项沿用删除语义。"""
+
+        if isinstance(value, dict):
+            deleting = deleting or value.get(CHANGE_STATUS_FIELD) == "deleted"
+            if deleting and not isinstance(previous, dict):
+                return missing
+            old = previous if isinstance(previous, dict) else {}
+            result = {}
+            for key, child in value.items():
+                cleaned = clean(child, old.get(key, missing), deleting)
+                if cleaned is not missing:
+                    result[key] = cleaned
+            return result
+        if isinstance(value, list):
+            old = previous if isinstance(previous, list) else []
+            indexed = {item_identity(item): item for item in old if item_identity(item)}
+            result = []
+            for index, child in enumerate(value):
+                identity = item_identity(child)
+                # 身份数组不按位置匹配，参数复用 in.name；无身份数组沿原结构位置比较。
+                before = indexed.get(identity, missing) if identity else old[index] if index < len(old) else missing
+                cleaned = clean(child, before, deleting)
+                if cleaned is not missing:
+                    result.append(cleaned)
+            return result
+        return deepcopy(value)
+
+    return clean(plan, baseline or {})
+
+
 def _schema_names(schemas: dict[str, Any], roots: set[str]) -> set[str]:
     """收集接口直接与间接引用的类型，循环引用使用已访问集合终止。"""
 

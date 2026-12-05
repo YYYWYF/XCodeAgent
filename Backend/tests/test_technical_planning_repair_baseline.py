@@ -326,7 +326,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(technical_plan_draft_json_path({"workspace": str(harness.workspace)}).exists())
 
     async def test_valid_card_revision_updates_draft_and_document_artifact_markers(self) -> None:
-        """待确认卡修改经真实 Graph、AG-UI 和文档引用传递新内容及修改、删除、未变更标识。"""
+        """首轮草稿删接口后不留清理记录，真实 Graph、AG-UI 仍传递修改和未变更标识。"""
 
         harness = self.harness
         from app.workspace.plan_documents import technical_plan_draft_json_path
@@ -389,7 +389,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             endpoints = {item["id"]: item for item in after.values["technical_plan"]["api_contracts"][0]["endpoints"]}
             self.assertEqual(endpoints[change["id"]]["summary"], "用户本次修改的接口说明")
             self.assertEqual(endpoints[change["id"]]["_change_status"], "modified")
-            self.assertEqual(endpoints[removed["id"]]["_change_status"], "deleted")
+            self.assertNotIn(removed["id"], endpoints)
             self.assertEqual(endpoints[kept["id"]]["_change_status"], "unchanged")
             self.assertEqual(endpoints[kept["id"]]["summary"], kept["summary"])
             path = technical_plan_draft_json_path({"workspace": str(harness.workspace)})
@@ -397,6 +397,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("用户本次修改的接口说明", path.read_text())
             self.assertNotIn("模型顺手改写", path.read_text())
             self.assertEqual(persisted["confirmation_status"], "pending_user_confirmation")
+            self.assertNotIn(removed["id"], {item["id"] for item in persisted["api_contracts"][0]["endpoints"]})
             # 右侧实际读取技术规划及审阅基线的不可变引用，而不是内部 candidate/diff 字段。
             references = []
             for frame in frames:
@@ -412,7 +413,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             doc = read_artifact(str(harness.workspace), references[-1])
             self.assertIn("用户本次修改的接口说明", str(doc))
             self.assertIn("modified", str(doc))
-            self.assertIn("deleted", str(doc))
+            self.assertNotIn(removed["id"], {item["id"] for item in doc["api_contracts"][0]["endpoints"]})
 
     async def test_url_revision_by_name_updates_draft_and_document_marker(self) -> None:
         """仅写接口名称和 URL 新值时，真实 Graph 采纳新路径并展示修改标识。"""
@@ -543,6 +544,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(operation=operation):
                 request = "GET /api/greetings/morning 接口改说明"
                 state = {
+                    "workspace": str(self.harness.workspace),
                     "request": request, "technical_plan": current,
                     "requirement_spec": self.harness.requirement_spec,
                     "application_planning_recovery_boundary": application_planning_boundary_payload(
@@ -724,6 +726,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
         properties["greetingText"] = properties.pop("morningGreetingText")
         request = "把 MorningGreetingResponse 的 morningGreetingText 改成 greetingText"
         state = {
+            "workspace": str(self.harness.workspace),
             "request": request, "technical_plan": baseline,
             "requirement_spec": self.harness.requirement_spec,
             "application_planning_recovery_boundary": application_planning_boundary_payload(
