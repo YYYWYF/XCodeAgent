@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { applyConfigChanges, withConfigSubmitting } from '../src/renderer/src/service/applicationConfigOperation'
+import { APPLICATION_CONFIG_REFRESHED_EVENT, applyConfigChanges, withConfigSubmitting } from '../src/renderer/src/service/applicationConfigOperation'
 
 /** 提供独立本地身份存储，不持久化测试提案原值。 */
 function memoryStorage(): Storage {
@@ -24,7 +24,8 @@ test('单次 apply 忽略历史 pending，附加保存和刷新仍处于互斥�
   const workspace = '/tmp/current-config'
   storage.setItem(`application-config-operation:${workspace}`, 'invalid history')
   let reads = 0
-  Object.assign(globalThis, { window: { localStorage: storage, dispatchEvent: () => true, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: {
+  const events: CustomEvent[] = []
+  Object.assign(globalThis, { window: { localStorage: storage, dispatchEvent: (event: CustomEvent) => { events.push(event); return true }, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: {
     readApplication: async () => { reads++; return { application: { configRevision: 9 } } }
   } } }, fetch: async (_url: string, init?: RequestInit) => {
     actions.push(JSON.parse(String(init?.body)).forwardedProps.applicationConfig)
@@ -35,7 +36,10 @@ test('单次 apply 忽略历史 pending，附加保存和刷新仍处于互斥�
       await assert.rejects(applyConfigChanges(workspace, { appName: '重复' }), /请勿重复提交/)
     })
     assert.deepEqual(actions, [{ action: 'apply', workspaceRoot: workspace, changes: { appName: '最新值' } }])
-    assert.equal(reads, 1)
+    assert.equal(reads, 0)
+    assert.equal(events.length, 1)
+    assert.equal(events[0].type, APPLICATION_CONFIG_REFRESHED_EVENT)
+    assert.deepEqual(events[0].detail, { workspaceRoot: workspace })
     assert.equal(storage.getItem(`application-config-operation:${workspace}`), 'invalid history')
     await applyConfigChanges(workspace, { appName: '再次提交' })
     assert.equal(actions.length, 2)
@@ -54,24 +58,27 @@ test('两个入口同工作区立即拒绝，不同工作区独立，异常后�
   await withConfigSubmitting('workspace-a', async () => {})
 })
 
-test('后端成功但刷新失败后允许新提交，网络失败不持久化身份', async () => {
+test('附加保存或网络失败不广播，保留原始错误并释放共享状态', async () => {
   const originalWindow = globalThis.window, originalFetch = globalThis.fetch
-  let failRead = true, failNetwork = false
+  let failNetwork = false
+  const events: Event[] = []
   const actions: string[] = []
-  Object.assign(globalThis, { window: { dispatchEvent: () => true, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: {
-    readApplication: async () => { if (failRead) throw new Error('read failed'); return { application: {} } }
+  Object.assign(globalThis, { window: { dispatchEvent: (event: Event) => { events.push(event); return true }, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: {
+    readApplication: async () => { throw new Error('服务层不应读盘') }
   } } }, fetch: async () => {
     actions.push('apply')
     if (failNetwork) throw new Error('网络异常，结果未确认')
     return response({ changedFiles: [] })
   } })
   try {
-    await assert.rejects(applyConfigChanges('/tmp/failure', { appName: '值' }), /配置已更新.*刷新失败/)
-    failRead = false
+    await assert.rejects(applyConfigChanges('/tmp/failure', { appName: '值' }, async () => { throw new Error('附加保存失败') }), /附加保存失败/)
+    assert.equal(events.length, 0)
     failNetwork = true
     await assert.rejects(applyConfigChanges('/tmp/failure', { appName: '新值' }), /网络异常/)
+    assert.equal(events.length, 0)
     failNetwork = false
     await applyConfigChanges('/tmp/failure', { appName: '更新值' })
     assert.equal(actions.length, 3)
+    assert.equal(events.length, 1)
   } finally { Object.assign(globalThis, { window: originalWindow, fetch: originalFetch }) }
 })

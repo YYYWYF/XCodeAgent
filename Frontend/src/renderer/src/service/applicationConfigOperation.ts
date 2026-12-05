@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { randomUUID } from '@ag-ui/client'
 import type { AgentSubscriber } from '@ag-ui/client'
-import { loadWorkspaceApplicationConfig } from './applicationStorage'
 import { createAgUiHttpAgent } from './authentication'
 
 export type ConfigChanges = Record<string, string | boolean | string[]>
@@ -106,10 +105,9 @@ export async function withConfigSubmitting<T>(workspaceRoot: string, submit: () 
   }
 }
 
-/** 在配置保存和刷新完成后发布磁盘事实，避免再次提交旧快照。 */
+/** 仅通知当前工作区的配置消费者主动读盘，不传递工作台快照。 */
 export async function refreshApplicationConfig(workspaceRoot: string): Promise<void> {
-  const application = await loadWorkspaceApplicationConfig(workspaceRoot)
-  window.dispatchEvent(new CustomEvent(APPLICATION_CONFIG_REFRESHED_EVENT, { detail: { workspaceRoot, application } }))
+  window.dispatchEvent(new CustomEvent(APPLICATION_CONFIG_REFRESHED_EVENT, { detail: { workspaceRoot } }))
 }
 
 /** 两个入口共用单次 apply；附加保存也在同一互斥边界内执行。 */
@@ -119,22 +117,9 @@ export async function applyConfigChanges(
   afterApply?: () => Promise<void>
 ): Promise<ConfigOperation> {
   return withConfigSubmitting(workspaceRoot, async () => {
-    let operation: ConfigOperation
-    try {
-      operation = await runConfigOperation(workspaceRoot, 'apply', { changes })
-    } catch (error) {
-      // 部分成功也尽力读取磁盘事实，刷新失败不能掩盖原始诊断。
-      try { await refreshApplicationConfig(workspaceRoot) } catch { /* 保留原始失败。 */ }
-      throw error
-    }
-    try {
-      await afterApply?.()
-      await refreshApplicationConfig(workspaceRoot)
-    } catch {
-      throw new ConfigOperationError('配置已更新，但附加保存或读取刷新失败，请检查后重新提交。', {
-        failureStage: 'config_snapshot_read', failureCode: 'CONFIG_SNAPSHOT_INVALID', failureTarget: '.devagentstudio/application.json'
-      })
-    }
+    const operation = await runConfigOperation(workspaceRoot, 'apply', { changes })
+    await afterApply?.()
+    await refreshApplicationConfig(workspaceRoot)
     return operation
   })
 }

@@ -888,7 +888,6 @@ export default function AiChatPanel({
   developmentPlanningApiContracts,
   developmentPlanningEntities,
   editorMode,
-  onApplicationUpdate,
   onApplicationLifecycleChange,
   onPlanningArtifactsRefresh,
   previewBaseUrl,
@@ -5810,7 +5809,6 @@ export default function AiChatPanel({
             <SettingsPage
               application={application}
               onClose={() => setActiveView('chat')}
-              onSaved={onApplicationUpdate}
             />
           )}
         </WorkbenchDrawer>
