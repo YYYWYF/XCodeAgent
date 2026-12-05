@@ -275,7 +275,8 @@ export async function loadWorkspaceApplicationConfig(
 /** 将完整配置保存到其所属工作区，applications.json 绝不参与配置写入。 */
 export async function saveWorkspaceApplicationConfig(
   workspaceRoot: string,
-  application: ApplicationSchemaConfig
+  application: ApplicationSchemaConfig,
+  options?: { settingsOnly?: boolean }
 ): Promise<ApplicationSchemaConfig> {
   const workspaceApi = window.devAgentStudio?.workspace
   if (!workspaceApi?.writeApplication) {
@@ -295,6 +296,7 @@ export async function saveWorkspaceApplicationConfig(
   })
   const result = await workspaceApi.writeApplication({
     workspaceRoot,
+    ...(options?.settingsOnly ? { settingsOnly: true } : {}),
     application: {
       ...application,
       ...(branches ? { branches } : {}),
@@ -302,6 +304,7 @@ export async function saveWorkspaceApplicationConfig(
       // 受管字段只由 AG-UI 操作提交；普通设置/规划保存以磁盘最新事实为准。
       appName: disk.appName,
       appIcon: disk.appIcon,
+      repoUrl: disk.repoUrl,
       theme: disk.theme,
       auth: disk.auth,
       authorization: disk.authorization,

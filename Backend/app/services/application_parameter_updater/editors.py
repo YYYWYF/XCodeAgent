@@ -14,11 +14,12 @@ from app.services.template_reconcile.config_surfaces import ConfigSurfaceError, 
 class ParameterUpdateError(ValueError):
     """表示目标文件与受管字段合同冲突；异常不携带配置值。"""
 
-    def __init__(self, message: str, *, target: str | None = None) -> None:
+    def __init__(self, message: str, *, target: str | None = None, fields: tuple[str, ...] = ()) -> None:
         """保存安全错误码和显式目标路径，供阶段诊断使用。"""
         super().__init__(message)
         self.code = message.split("：", 1)[0]
         self.target = target
+        self.fields = fields
 
 
 _AUTH_BEGIN = "# BEGIN DEVAGENTSTUDIO MANAGED: login-auth"
@@ -66,7 +67,7 @@ def edit_dotenv(original: bytes, values: Mapping[str, str]) -> bytes:
             updated.append(line)
     missing = set(values) - found
     if missing:
-        raise ParameterUpdateError("CONFIG_STRUCTURE_MISSING：frontend/.env 缺少受管键。", target="frontend/.env")
+        raise ParameterUpdateError("CONFIG_STRUCTURE_MISSING：frontend/.env 缺少受管键。", target="frontend/.env", fields=tuple(sorted(missing)))
     return "".join(updated).encode("utf-8")
 
 
@@ -78,7 +79,7 @@ def edit_yht_yaml(original: bytes, values: Mapping[str, str]) -> bytes:
         content = original.decode("utf-8")
         _, nodes = yaml_nodes(content, target)
     except (UnicodeError, ConfigSurfaceError) as exc:
-        raise ParameterUpdateError(f"CONFIG_TARGET_CONFLICT：{target} 无法安全定位 YAML。") from exc
+        raise ParameterUpdateError(f"CONFIG_TARGET_CONFLICT：{target} 无法安全定位 YAML。", target=target) from exc
     replacements: list[tuple[int, int, str]] = []
     for path, value in values.items():
         node = nodes.get(tuple(path.split(".")))

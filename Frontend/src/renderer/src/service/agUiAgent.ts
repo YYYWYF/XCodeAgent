@@ -97,7 +97,6 @@ export type SendWorkflowMessageOptions = {
   conversationHandoffDecision?: 'approved' | 'rejected'
   conversationImpactInteractionId?: string
   conversationConfigRequestId?: string
-  conversationConfigOperationId?: string
   conversationConfigDecision?: 'applied' | 'cancelled'
   conversationConfirmScopeBeforeExecution?: boolean
 }
@@ -182,9 +181,6 @@ export function buildWorkflowForwardedProps(
             : {}),
           ...(options.conversationConfigRequestId !== undefined
             ? { configRequestId: options.conversationConfigRequestId }
-            : {}),
-          ...(options.conversationConfigOperationId !== undefined
-            ? { configOperationId: options.conversationConfigOperationId }
             : {}),
           ...(options.conversationConfigDecision !== undefined
             ? { configDecision: options.conversationConfigDecision }

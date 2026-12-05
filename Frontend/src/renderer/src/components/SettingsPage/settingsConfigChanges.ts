@@ -7,11 +7,11 @@ import {
 import { normalizeSettingsConfiguration } from './settingsDraft'
 import { validateAdminChange } from '../../utils/initialAdministrators'
 
-/** 声明设置页提交所依赖的统一配置事务，便于保持 UI 与测试的调用边界一致。 */
+/** 声明设置页提交所依赖的统一配置提交，便于保持 UI 与测试的调用边界一致。 */
 export type ApplySettingsConfigChanges = (
   workspaceRoot: string,
-  expectedConfigRevision: number,
-  changes: ConfigChanges
+  changes: ConfigChanges,
+  afterApply?: () => Promise<void>
 ) => Promise<ConfigOperation>
 
 /** 把后端返回的已安装能力转换为用户可核对的工程代码变更说明。 */
@@ -28,6 +28,7 @@ export function configOperationEffectMessages(operation: ConfigOperation | undef
     (message): message is string => Boolean(message)
   )
   for (const file of [...new Set(operation?.changedFiles || [])]) {
+    if (file === '.devagentstudio/application.json') continue
     if (file === 'frontend/.env') {
       messages.push('已更新 frontend/.env；请重新构建或重启前端服务以加载新配置。')
     } else if (file === 'backend/src/main/resources/application-dev.yml') {
@@ -42,15 +43,6 @@ export function configOperationEffectMessages(operation: ConfigOperation | undef
 /** 在配置失败时说明哪些工程变更未能确认完成，避免将部分写入误报为成功。 */
 export function configOperationFailureMessage(error: unknown, changes: ConfigChanges): string {
   void changes
-  const detail = error as { failureStage?: string; failureCode?: string; failureTarget?: string } | undefined
-  if (detail?.failureStage) {
-    const labels: Record<string, string> = {
-      desired_save: '应用配置保存失败', template_state_read: '工程模板状态读取失败',
-      template_capability_reconcile: '模板能力安装失败', application_parameter_update: '工程参数写入失败',
-      config_snapshot_read: '应用配置读取失败'
-    }
-    return `${labels[detail.failureStage] || '应用配置操作失败'}（${detail.failureCode || 'CONFIG_APPLY_FAILED'}${detail.failureTarget ? `；${detail.failureTarget}` : ''}）。请使用原操作重试。`
-  }
   return error instanceof Error ? error.message : '应用配置提交失败，请重试。'
 
 }
@@ -61,13 +53,13 @@ export function settingsSaveNoticeMessages(operation: ConfigOperation | undefine
 }
 
 /** 从设置表单提取应用配置白名单字段，避免提交整份旧 application.json。 */
-export function settingsConfigChanges(current: ApplicationConfig, next: ApplicationConfig): ConfigChanges {
+export function settingsConfigChanges(current: ApplicationConfig, next: ApplicationConfig, includeUnchanged = false): ConfigChanges {
   // 草稿展示会为旧快照补默认地址；比较两端也必须使用同一语义基线，避免“未编辑”被提交为字段更新。
   const normalizedCurrent = normalizeSettingsConfiguration(current)
   const normalizedNext = normalizeSettingsConfiguration(next)
   const changes: ConfigChanges = {}
   // 登录关闭时，表单不会注册一号通字段；此时既不应读取缺失的 yht，也不应把它们作为配置提案提交。
-  const loginEnabled = normalizedCurrent.auth.enable || normalizedNext.auth.enable
+  const loginEnabled = normalizedNext.auth.enable
   const scalar: Array<[string, string | boolean, string | boolean]> = [
     ['appName', normalizedCurrent.appName, normalizedNext.appName],
     ['appIcon', normalizedCurrent.appIcon, normalizedNext.appIcon],
@@ -94,7 +86,7 @@ export function settingsConfigChanges(current: ApplicationConfig, next: Applicat
     )
   }
   for (const [path, before, after] of scalar) {
-    if (before !== after) changes[path] = after
+    if (after !== undefined && (includeUnchanged || before !== after)) changes[path] = after
   }
   // 权限未启用时表单不注册管理员字段（ApplicationConfigEditor 里 authorizationEnabled && 才渲染），
   // validateFields 读不到该字段，updatedApplication.authorization.initialAdministratorSubjects 为
@@ -102,22 +94,20 @@ export function settingsConfigChanges(current: ApplicationConfig, next: Applicat
   // 触发「初始管理员数量不得超过100」的误报（!Array.isArray(undefined) 走了数量上限分支）。
   const beforeSubjects = normalizedCurrent.authorization.initialAdministratorSubjects ?? []
   const afterSubjects = normalizedNext.authorization.initialAdministratorSubjects ?? []
-  if (JSON.stringify(beforeSubjects) !== JSON.stringify(afterSubjects)) {
+  if (normalizedNext.authorization.enabled && (includeUnchanged || JSON.stringify(beforeSubjects) !== JSON.stringify(afterSubjects))) {
     changes['authorization.initialAdministratorSubjects'] = validateAdminChange(
       current.authorization.enabled ? beforeSubjects : [], afterSubjects
     )
   }
   // 首次启用权限时，磁盘旧快照可以尚无 api；即使界面补出的默认值与比较基线相同，
   // 也必须随开关提交，后端才能构造满足当前合同的 authorization.api。
-  const enablingAuthorization = !current.authorization.enabled && normalizedNext.authorization.enabled
   // 权限关闭时不提交 API 值，避免把隐藏表单字段误写入 Desired。
-  if (normalizedCurrent.authorization.enabled || normalizedNext.authorization.enabled) {
-    const beforeApi = normalizedCurrent.authorization.api
+  if (normalizedNext.authorization.enabled) {
     const afterApi = normalizedNext.authorization.api
-    if (enablingAuthorization || beforeApi?.baseUrl !== afterApi?.baseUrl) {
+    if (afterApi?.baseUrl !== undefined && (includeUnchanged || (!current.authorization.enabled && normalizedNext.authorization.enabled) || normalizedCurrent.authorization.api?.baseUrl !== afterApi.baseUrl)) {
       changes['authorization.api.baseUrl'] = afterApi?.baseUrl || ''
     }
-    if (enablingAuthorization || beforeApi?.viewId !== afterApi?.viewId) {
+    if (afterApi?.viewId !== undefined && (includeUnchanged || (!current.authorization.enabled && normalizedNext.authorization.enabled) || normalizedCurrent.authorization.api?.viewId !== afterApi.viewId)) {
       changes['authorization.api.viewId'] = afterApi?.viewId || ''
     }
   }
@@ -146,13 +136,13 @@ export function settingsApplicationForPersistence(
   }
 }
 
-/** 仅在受管配置确有变化时调用 AG-UI 配置事务，避免打开或保存无关设置产生重复操作。 */
+/** 提交当前有效受管值，即使同值也核对工程实际同步情况。 */
 export async function applySettingsConfigChanges(
   current: ApplicationConfig,
   next: ApplicationConfig,
-  apply: ApplySettingsConfigChanges = applyConfigChanges
+  apply: ApplySettingsConfigChanges = applyConfigChanges,
+  afterApply?: () => Promise<void>
 ): Promise<ConfigOperation | undefined> {
-  const changes = settingsConfigChanges(current, next)
-  if (Object.keys(changes).length === 0) return undefined
-  return apply(current.workspaceRoot, current.configRevision, changes)
+  const changes = settingsConfigChanges(current, next, true)
+  return apply(current.workspaceRoot, changes, afterApply)
 }

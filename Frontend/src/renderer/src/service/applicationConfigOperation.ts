@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { randomUUID } from '@ag-ui/client'
 import type { AgentSubscriber } from '@ag-ui/client'
 import { loadWorkspaceApplicationConfig } from './applicationStorage'
@@ -6,23 +7,8 @@ import { createAgUiHttpAgent } from './authentication'
 export type ConfigChanges = Record<string, string | boolean | string[]>
 
 export type ConfigOperation = {
-  operationId?: string
-  status?: 'APPLYING' | 'APPLIED' | 'FAILED'
-  configRevision?: number
-  expectedConfigRevision?: number
-  changedKeys?: string[]
   changedFiles?: string[]
   installedCapabilities?: string[]
-  toInstall?: string[]
-  generated?: boolean
-  requiresConfirmation?: boolean
-  progressStage?: 'DESIRED_SAVED' | 'CAPABILITY_APPLIED' | 'PARAMETERS_APPLIED'
-  failureCode?: string
-  failureTarget?: string
-  changesDigest?: string
-  failureStage?: string
-  errorCode?: string
-  failureSummary?: string
 }
 
 type ConfigPayload = {
@@ -52,8 +38,8 @@ function payloadOf(value: unknown): ConfigPayload | undefined {
 /** 经 @ag-ui/client 执行配置动作，敏感字段只放请求正文，不放消息。 */
 export async function runConfigOperation(
   workspaceRoot: string,
-  action: 'preview' | 'apply' | 'get' | 'resume',
-  options: { expectedConfigRevision?: number; changes?: ConfigChanges; operationId?: string; requestId?: string }
+  action: 'apply',
+  options: { changes: ConfigChanges }
 ): Promise<ConfigOperation> {
   const agent = createAgUiHttpAgent({ url: configUrl(), threadId: `application-config:${workspaceRoot}` })
   agent.addMessage({ id: randomUUID(), role: 'user', content: '应用配置操作' })
@@ -93,130 +79,62 @@ export class ConfigOperationError extends Error {
   }
 }
 
-/** 将排序 JSON 编码为与 Python changesDigest 一致的 SHA-256。 */
-export async function configChangesDigest(changes: ConfigChanges): Promise<string> {
-  const sorted = Object.fromEntries(Object.keys(changes).sort().map((key) => [key, changes[key]]))
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(sorted)))
-  return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('')
+const submittingWorkspaces = new Set<string>()
+const listeners = new Set<() => void>()
+
+/** 订阅两个配置入口共享的瞬时提交状态。 */
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
 }
 
-type PendingOperation = {
-  version: 1
-  operationId: string
-  expectedConfigRevision: number
-  requestId?: string
-  digest: string
+/** 按工作区实时刷新保存按钮状态。 */
+export function useConfigSubmitting(workspaceRoot: string): boolean {
+  return useSyncExternalStore(subscribe, () => submittingWorkspaces.has(workspaceRoot), () => false)
 }
 
-/** 读取成功之后才允许丢弃恢复身份，并通知工作台刷新磁盘事实。 */
-async function finishOperation(workspaceRoot: string, storageKey: string, operation: ConfigOperation): Promise<ConfigOperation> {
-  if (operation.status !== 'APPLIED') return operation
+/** 同步占用提交边界，覆盖完整保存和刷新，异常时也必须释放。 */
+export async function withConfigSubmitting<T>(workspaceRoot: string, submit: () => Promise<T>): Promise<T> {
+  if (submittingWorkspaces.has(workspaceRoot)) throw new Error('应用配置正在更新，请勿重复提交。')
+  submittingWorkspaces.add(workspaceRoot)
+  listeners.forEach((listener) => listener())
   try {
-    await loadWorkspaceApplicationConfig(workspaceRoot)
-  } catch {
-    throw new ConfigOperationError('配置操作已完成，但 application.json 读取失败；请使用原操作重试读取。', {
-      failureStage: 'config_snapshot_read', failureCode: 'CONFIG_SNAPSHOT_INVALID', failureTarget: '.devagentstudio/application.json'
-    })
+    return await submit()
+  } finally {
+    submittingWorkspaces.delete(workspaceRoot)
+    listeners.forEach((listener) => listener())
   }
-  window.dispatchEvent(new CustomEvent(APPLICATION_CONFIG_REFRESHED_EVENT, { detail: { workspaceRoot } }))
-  window.localStorage.removeItem(storageKey)
-  return operation
 }
 
-/** 使用提案指纹绑定原操作；变更提案必须先恢复旧操作并刷新修订号。 */
-async function applyConfigChangesOnce(
-  workspaceRoot: string,
-  expectedConfigRevision: number,
-  changes: ConfigChanges,
-  operationId?: string,
-  requestId?: string
-): Promise<ConfigOperation> {
-  // 不把 revision 放入键：Desired 已保存后的刷新仍须找回未完成操作。
-  const storageKey = `application-config-operation:${workspaceRoot}`
-  const digest = await configChangesDigest(changes)
-  const raw = window.localStorage.getItem(storageKey)
-  let pending: PendingOperation | undefined
-  if (raw) {
-    try {
-      pending = JSON.parse(raw) as PendingOperation
-      if (pending?.version !== 1 || !pending.operationId || !pending.digest || !Number.isInteger(pending.expectedConfigRevision)) throw new Error()
-    } catch {
-      throw new Error('CONFIG_OPERATION_CONFLICT：本地操作身份无效，已保留记录，请检查原操作。')
-    }
-  }
-  if (operationId && pending && operationId !== pending.operationId) throw new Error('CONFIG_OPERATION_CONFLICT：已有未完成操作，请先恢复。')
-  const pendingId = pending?.operationId || operationId
-  if (pendingId) {
-    let previous: ConfigOperation | undefined
-    try {
-      previous = await runConfigOperation(workspaceRoot, 'get', { operationId: pendingId })
-    } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes('CONFIG_OPERATION_MISSING')) throw error
-    }
-    if ((pending && (pending.digest !== digest || pending.requestId !== requestId)) || (previous?.changesDigest && previous.changesDigest !== digest)) {
-      if (previous?.status === 'APPLIED') {
-        await finishOperation(workspaceRoot, storageKey, previous)
-        throw new Error('CONFIG_REVISION_CONFLICT：原操作已完成，请刷新配置后重新提交新提案。')
-      }
-      throw new Error(`CONFIG_OPERATION_CONFLICT：提案已变更，原操作 ${pendingId} 尚未完成；请恢复原提案并重试。原操作 ID 已保留。`)
-    }
-    if (previous?.status === 'APPLIED') return finishOperation(workspaceRoot, storageKey, previous)
-    const retried = await runConfigOperation(workspaceRoot, 'apply', {
-      expectedConfigRevision: pending?.expectedConfigRevision ?? expectedConfigRevision,
-      changes, operationId: pendingId, requestId: pending?.requestId ?? requestId
-    })
-    return finishOperation(workspaceRoot, storageKey, retried)
-  }
-  await runConfigOperation(workspaceRoot, 'preview', { expectedConfigRevision, changes })
-  const nextId = randomUUID()
-  const next: PendingOperation = { version: 1, operationId: nextId, expectedConfigRevision, requestId, digest }
-  window.localStorage.setItem(storageKey, JSON.stringify(next))
-  const applied = await runConfigOperation(workspaceRoot, 'apply', {
-    expectedConfigRevision, changes, operationId: nextId, requestId
-  })
-  return finishOperation(workspaceRoot, storageKey, applied)
+/** 在配置保存和刷新完成后发布磁盘事实，避免再次提交旧快照。 */
+export async function refreshApplicationConfig(workspaceRoot: string): Promise<void> {
+  const application = await loadWorkspaceApplicationConfig(workspaceRoot)
+  window.dispatchEvent(new CustomEvent(APPLICATION_CONFIG_REFRESHED_EVENT, { detail: { workspaceRoot, application } }))
 }
 
-
-const inFlightOperations = new Map<string, { digest: string; operationId?: string; promise: Promise<ConfigOperation> }>()
-
-/** 串行化同一表单提案，快速重复点击不会覆盖 pending 身份或生成第二个操作。 */
+/** 两个入口共用单次 apply；附加保存也在同一互斥边界内执行。 */
 export async function applyConfigChanges(
   workspaceRoot: string,
-  expectedConfigRevision: number,
   changes: ConfigChanges,
-  operationId?: string,
-  requestId?: string
+  afterApply?: () => Promise<void>
 ): Promise<ConfigOperation> {
-  const key = workspaceRoot
-  const digest = await configChangesDigest(changes)
-  const current = inFlightOperations.get(key)
-  if (current) {
-    if (current.digest !== digest || current.operationId !== operationId) throw new Error('CONFIG_OPERATION_CONFLICT：原提案正在提交，请等待完成。')
-    return current.promise
-  }
-  const promise = applyConfigChangesOnce(workspaceRoot, expectedConfigRevision, changes, operationId, requestId)
-  inFlightOperations.set(key, { digest, operationId, promise })
-  try {
-    return await promise
-  } finally {
-    inFlightOperations.delete(key)
-  }
-}
-
-
-/** 判断当前工作区是否仍持有需要显式恢复的操作身份。 */
-export function hasPendingConfigOperation(workspaceRoot: string): boolean {
-  return Boolean(window.localStorage.getItem(`application-config-operation:${workspaceRoot}`))
-}
-
-/** 仅发送原操作身份恢复磁盘 Desired，成功读盘后再释放 pending。 */
-export async function resumePendingConfigOperation(workspaceRoot: string, requestId?: string): Promise<ConfigOperation> {
-  const key = `application-config-operation:${workspaceRoot}`
-  const raw = window.localStorage.getItem(key)
-  if (!raw) throw new Error('CONFIG_OPERATION_MISSING：没有待恢复配置操作。')
-  const pending = JSON.parse(raw) as PendingOperation
-  if (pending.version !== 1 || !pending.operationId || pending.requestId !== requestId) throw new Error('CONFIG_OPERATION_CONFLICT：请回到原配置请求恢复操作。')
-  const operation = await runConfigOperation(workspaceRoot, 'resume', { operationId: pending.operationId, requestId })
-  return finishOperation(workspaceRoot, key, operation)
+  return withConfigSubmitting(workspaceRoot, async () => {
+    let operation: ConfigOperation
+    try {
+      operation = await runConfigOperation(workspaceRoot, 'apply', { changes })
+    } catch (error) {
+      // 部分成功也尽力读取磁盘事实，刷新失败不能掩盖原始诊断。
+      try { await refreshApplicationConfig(workspaceRoot) } catch { /* 保留原始失败。 */ }
+      throw error
+    }
+    try {
+      await afterApply?.()
+      await refreshApplicationConfig(workspaceRoot)
+    } catch {
+      throw new ConfigOperationError('配置已更新，但附加保存或读取刷新失败，请检查后重新提交。', {
+        failureStage: 'config_snapshot_read', failureCode: 'CONFIG_SNAPSHOT_INVALID', failureTarget: '.devagentstudio/application.json'
+      })
+    }
+    return operation
+  })
 }

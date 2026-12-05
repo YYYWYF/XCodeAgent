@@ -14,7 +14,6 @@ import {
 } from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/ApplicationConfigPrerequisiteCard'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ApplicationConfigPrerequisiteCard from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/ApplicationConfigPrerequisiteCard'
-import { applyConfigChanges, configChangesDigest } from '../src/renderer/src/service/applicationConfigOperation'
 
 /** 构造与聊天卡一致的已生成应用配置。 */
 function application(): ApplicationConfig {
@@ -143,89 +142,6 @@ test('配置卡片启用权限时同步开启登录初始值以显示凭据字�
     ),
     { 'authorization.enabled': true, 'auth.enable': true }
   )
-})
-
-/** 生成配置独立 AG-UI 流的最小成功响应。 */
-function configOperationResponse(operation: Record<string, unknown>): Response {
-  const payload = { schemaVersion: 1, status: 'completed', operation }
-  const events = [
-    { type: 'RUN_STARTED', threadId: 'config-test-thread', runId: 'config-test-run' },
-    { type: 'CUSTOM', name: 'application-config', value: payload },
-    { type: 'STATE_SNAPSHOT', snapshot: { applicationConfigOperation: payload } },
-    { type: 'RUN_FINISHED', threadId: 'config-test-thread', runId: 'config-test-run' }
-  ]
-  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
-    headers: { 'Content-Type': 'text/event-stream' }
-  })
-}
-
-/** 创建只供配置卡恢复测试使用的内存存储。 */
-function memoryStorage(): Storage {
-  const data = new Map<string, string>()
-  return {
-    get length(): number { return data.size },
-    clear: () => data.clear(),
-    getItem: (key) => data.get(key) ?? null,
-    key: (index) => [...data.keys()][index] ?? null,
-    removeItem: (key) => { data.delete(key) },
-    setItem: (key, value) => { data.set(key, value) }
-  }
-}
-
-test('刷新后的配置卡先读取原 operationId，已完成时不重复提交', async () => {
-  const originalWindow = globalThis.window
-  const originalFetch = globalThis.fetch
-  const storage = memoryStorage()
-  const workspace = '/tmp/application-config-card-test'
-  const requestId = 'request-0001'
-  const storageKey = `application-config-operation:${workspace}`
-  storage.setItem(storageKey, JSON.stringify({ version: 1, operationId: 'operation-0001', expectedConfigRevision: 7, requestId, digest: await configChangesDigest({ 'auth.enable': true }) }))
-  const actions: string[] = []
-  Object.assign(globalThis, {
-    window: { dispatchEvent: () => true, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: { readApplication: async () => ({ application: application() }) } }, localStorage: storage },
-    fetch: async (_url: string, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body))
-      const action = body.forwardedProps.applicationConfig.action
-      actions.push(action)
-      return configOperationResponse({ operationId: 'operation-0001', status: 'APPLIED' })
-    }
-  })
-  try {
-    const result = await applyConfigChanges(workspace, 7, { 'auth.enable': true }, undefined, requestId)
-    assert.equal(result.status, 'APPLIED')
-    assert.deepEqual(actions, ['get'])
-    assert.equal(storage.getItem(storageKey), null)
-  } finally {
-    Object.assign(globalThis, { window: originalWindow, fetch: originalFetch })
-  }
-})
-
-test('刷新后失败的配置卡复用 operationId 重试，不重新创建预览操作', async () => {
-  const originalWindow = globalThis.window
-  const originalFetch = globalThis.fetch
-  const storage = memoryStorage()
-  const workspace = '/tmp/application-config-card-test'
-  const requestId = 'request-0002'
-  const storageKey = `application-config-operation:${workspace}`
-  storage.setItem(storageKey, JSON.stringify({ version: 1, operationId: 'operation-0002', expectedConfigRevision: 7, requestId, digest: await configChangesDigest({ 'auth.enable': true }) }))
-  const actions: string[] = []
-  Object.assign(globalThis, {
-    window: { dispatchEvent: () => true, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: { readApplication: async () => ({ application: application() }) } }, localStorage: storage },
-    fetch: async (_url: string, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body))
-      const action = body.forwardedProps.applicationConfig.action
-      actions.push(action)
-      return configOperationResponse({ operationId: 'operation-0002', status: action === 'get' ? 'FAILED' : 'APPLIED' })
-    }
-  })
-  try {
-    const result = await applyConfigChanges(workspace, 7, { 'auth.enable': true }, undefined, requestId)
-    assert.equal(result.status, 'APPLIED')
-    assert.deepEqual(actions, ['get', 'apply'])
-    assert.equal(storage.getItem(storageKey), null)
-  } finally {
-    Object.assign(globalThis, { window: originalWindow, fetch: originalFetch })
-  }
 })
 
 for (const section of ['auth', 'authorization'] as const) {

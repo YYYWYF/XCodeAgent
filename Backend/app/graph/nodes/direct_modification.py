@@ -201,7 +201,6 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
             "requestId": request_id,
             "originalRequest": original_request,
             "sourceThreadId": str(state.get("active_thread_id") or ""),
-            "expectedConfigRevision": config_analysis.expected_config_revision,
             "configIntents": list(config_analysis.config_intents),
             "configPrerequisites": list(config_analysis.config_prerequisites),
             "suggestedChanges": config_analysis.suggested_changes,

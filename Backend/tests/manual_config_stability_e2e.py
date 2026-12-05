@@ -11,7 +11,6 @@ from pathlib import Path
 from app.config import Settings
 from app.services.application_config.repository import ApplicationConfigRepository
 from app.services.application_config.schema import normalize_application_configuration
-from app.services.application_config_orchestrator import ApplicationConfigOrchestrator
 from app.services.template_reconcile.desired import requested_config_from_application_config
 from app.services.template_reconcile.state_v3 import load_template_state_v3
 from app.services.workspace_bootstrap.materializer import WorkspaceMaterializer
@@ -20,13 +19,11 @@ from app.services.workspace_bootstrap.template_engine_client import TemplateEngi
 from app.services.workspace_bootstrap.template_package import validate_template_package
 
 
-async def apply_via_ag_ui(root: Path, operation_id: str, revision: int, changes: dict, *, resume: bool = False) -> dict:
+async def apply_via_ag_ui(root: Path, changes: dict) -> dict:
     """通过实际后端 HTTP AG-UI 端点验收事件生命周期，而非绕过协议直调服务。"""
     payload = {'threadId': f'config-e2e:{root.name}', 'runId': str(uuid4()), 'messages': [],
                'forwardedProps': {'applicationConfig': {'action': 'apply', 'workspaceRoot': str(root),
-                    'operationId': operation_id, 'expectedConfigRevision': revision, 'changes': changes}}}
-    if resume:
-        payload['forwardedProps']['applicationConfig'] = {'action': 'resume', 'workspaceRoot': str(root), 'operationId': operation_id}
+                    'changes': changes}}}
     async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
         response = await client.post('http://127.0.0.1:8000/application-config/run', json=payload, headers={'Accept': 'text/event-stream'})
         response.raise_for_status()
@@ -36,7 +33,7 @@ async def apply_via_ag_ui(root: Path, operation_id: str, revision: int, changes:
     assert {'RUN_STARTED', 'TEXT_MESSAGE_START', 'TEXT_MESSAGE_CONTENT', 'TEXT_MESSAGE_END', 'CUSTOM', 'STATE_SNAPSHOT', 'RUN_FINISHED'} <= kinds
     result = next(event['value'] for event in events if event['type'] == 'CUSTOM' and event.get('name') == 'application-config')
     if result['status'] != 'completed':
-        raise RuntimeError('AG-UI 配置操作失败；请读取对应的脱敏 operation 记录。')
+        raise RuntimeError('AG-UI 配置更新失败；请核对响应中的脱敏错误字段。')
     return result['operation']
 
 
@@ -63,41 +60,38 @@ async def main() -> None:
             WorkspaceMaterializer().materialize(workspace=root, archive_path=download.temporary_path, template_state=validated.template_state)
         finally:
             download.temporary_path.unlink(missing_ok=True)
-        service = ApplicationConfigOrchestrator(settings)
         steps = []
-        targets = ({'auth.enable': True}, {'authorization.enabled': True, 'authorization.initialAdministratorSubjects': ['synthetic-admin'], 'authorization.api.baseUrl': '', 'authorization.api.viewId': ''}) if chain == 'sequential' else ({'auth.enable': True, 'authorization.enabled': True, 'authorization.initialAdministratorSubjects': ['synthetic-admin'], 'authorization.api.baseUrl': '', 'authorization.api.viewId': ''},)
+        targets = ({'auth.enable': True}, {'authorization.enabled': True, 'authorization.initialAdministratorSubjects': ['00123456/测试管理员'], 'authorization.api.baseUrl': '', 'authorization.api.viewId': ''}) if chain == 'sequential' else ({'auth.enable': True, 'authorization.enabled': True, 'authorization.initialAdministratorSubjects': ['00123456/测试管理员'], 'authorization.api.baseUrl': '', 'authorization.api.viewId': ''},)
         for index, changes in enumerate(targets):
-            revision = repository.load()['configRevision']
             try:
-                result = await apply_via_ag_ui(root, f'real-{chain}-{index}', revision, changes)
-                replay = await apply_via_ag_ui(root, f'real-{chain}-{index}', revision, changes)
-                assert replay['configRevision'] == result['configRevision']
-                resumed = await apply_via_ag_ui(root, f'real-{chain}-{index}', revision, {}, resume=True)
-                assert resumed['configRevision'] == result['configRevision']
-                steps.append({'status': result['status'], 'stage': result.get('progressStage'), 'configRevision': result.get('configRevision'), 'stateSequence': load_template_state_v3(root).stateSequence})
-            except Exception as exc:
-                operation = service.get_operation(root, f'real-{chain}-{index}')
-                steps.append({'status': 'FAILED', 'failureStage': operation.get('failureStage'), 'failureCode': operation.get('failureCode'), 'failureTarget': operation.get('failureTarget'), 'stateSequence': load_template_state_v3(root).stateSequence})
+                result = await apply_via_ag_ui(root, changes)
+                revision = repository.load()['configRevision']
+                replay = await apply_via_ag_ui(root, changes)
+                assert repository.load()['configRevision'] == revision
+                assert not replay['changedFiles']
+                steps.append({'status': 'completed', 'configRevision': revision, 'stateSequence': load_template_state_v3(root).stateSequence})
+            except Exception:
+                steps.append({'status': 'failed'})
                 break
         parameter_result = None
-        if len(steps) == len(targets) and all(step['status'] == 'APPLIED' for step in steps):
+        if len(steps) == len(targets) and all(step['status'] == 'completed' for step in steps):
             profile = root / 'backend/src/main/resources/application-dev.yml'
             main_yaml = root / 'backend/src/main/resources/application.yml'
             unmanaged = b'\n# synthetic user block\nother:\n  client-id: keep-user-client\n  base-url: keep-user-url\n'
             profile.write_bytes(profile.read_bytes() + unmanaged)
             main_before = main_yaml.read_bytes()
             sequence = load_template_state_v3(root).stateSequence
-            result = await apply_via_ag_ui(root, f'real-parameters-{chain}', repository.load()['configRevision'], {
+            result = await apply_via_ag_ui(root, {
                 'theme.primaryColor': '#722ed1', 'auth.yht.clientId': 'synthetic-updated-client',
                 'auth.yht.centerUri': 'https://example.invalid/center', 'authorization.api.baseUrl': 'https://example.invalid/api'})
-            assert result['status'] == 'APPLIED'
+            assert result['changedFiles']
             assert profile.read_bytes().endswith(unmanaged)
             assert main_yaml.read_bytes() == main_before
             assert load_template_state_v3(root).stateSequence == sequence
-            parameter_result = {'status': result['status'], 'stateSequenceUnchanged': True, 'unmanagedPreserved': True}
+            parameter_result = {'status': 'completed', 'stateSequenceUnchanged': True, 'unmanagedPreserved': True}
         report.append({'chain': chain, 'workspace': str(root), 'templateRevision': load_template_state_v3(root).templateRevision, 'steps': steps, 'parameterUpdate': parameter_result})
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    if any(len(item['steps']) != (2 if item['chain'] == 'sequential' else 1) or any(step['status'] != 'APPLIED' for step in item['steps']) for item in report):
+    if any(len(item['steps']) != (2 if item['chain'] == 'sequential' else 1) or any(step['status'] != 'completed' for step in item['steps']) for item in report):
         raise SystemExit(1)
 
 

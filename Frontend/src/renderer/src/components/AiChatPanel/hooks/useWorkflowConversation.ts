@@ -32,7 +32,7 @@ import { mergeWorkbenchResult } from '../workbenchResultRecovery'
 import type { WorkflowRevisionContinuationHandoff } from '../../../service/applicationPagePlanning'
 import type { ProcessStepRecord, ToolCallRecord } from '../../../service/agUiAgent'
 import { isAuthenticationFailure } from '../../../service/authentication'
-import { applyConfigChanges, resumePendingConfigOperation, type ConfigChanges } from '../../../service/applicationConfigOperation'
+import { applyConfigChanges, type ConfigChanges } from '../../../service/applicationConfigOperation'
 import { configOperationEffectMessages } from '../../SettingsPage/settingsConfigChanges'
 import {
   beginConnectionRequest,
@@ -1265,7 +1265,6 @@ export function useWorkflowConversation({
       conversationImpactInteractionId?: string
       conversationConfirmScopeBeforeExecution?: boolean
       conversationConfigRequestId?: string
-      conversationConfigOperationId?: string
       conversationConfigDecision?: 'applied' | 'cancelled'
       revisionRequest?: Record<string, unknown>
       revisionContinuation?: { changeId: string; planningThreadId: string }
@@ -1623,7 +1622,6 @@ export function useWorkflowConversation({
         conversationConfirmScopeBeforeExecution:
           options?.conversationConfirmScopeBeforeExecution,
         conversationConfigRequestId: options?.conversationConfigRequestId,
-        conversationConfigOperationId: options?.conversationConfigOperationId,
         conversationConfigDecision: options?.conversationConfigDecision,
         revisionRequest: options?.revisionRequest,
         revisionContinuation: options?.revisionContinuation,
@@ -2077,18 +2075,7 @@ export function useWorkflowConversation({
           titleFrom: originalRequest || '取消应用配置'
         })
       }
-      const operation = configPrerequisite.action === 'resume'
-        ? await resumePendingConfigOperation(application.workspaceRoot, configPrerequisite.requestId)
-        : await applyConfigChanges(
-        application.workspaceRoot,
-        configPrerequisite.expectedConfigRevision,
-        configPrerequisite.changes,
-        undefined,
-        configPrerequisite.requestId
-      )
-      if (!operation.operationId || operation.status !== 'APPLIED') {
-        throw new Error('应用配置尚未完成提交，请根据提示修正后重试。')
-      }
+      const operation = await applyConfigChanges(application.workspaceRoot, configPrerequisite.changes)
       const effects = configOperationEffectMessages(operation)
       const confirmation = effects.length
         ? `应用配置已确认。${effects.join('')}继续处理原请求。`
@@ -2097,7 +2084,6 @@ export function useWorkflowConversation({
         originalRequest,
         conversation: true,
         conversationConfigRequestId: configPrerequisite.requestId,
-        conversationConfigOperationId: operation.operationId,
         conversationConfigDecision: 'applied',
         titleFrom: originalRequest || '应用配置确认'
       })
@@ -2823,7 +2809,7 @@ function latestWorkflow(messages: AgentChatMessage[]): WorkflowRunPayload | unde
 function configPrerequisiteSubmission(
   workflow: WorkflowRunPayload,
   answers: ClarificationAnswers
-): { action: 'apply'; requestId: string; expectedConfigRevision: number; changes: ConfigChanges } | { action: 'resume'; requestId: string } | { action: 'cancelled'; requestId: string } | undefined {
+): { action: 'apply'; requestId: string; changes: ConfigChanges } | { action: 'cancelled'; requestId: string } | undefined {
   const answer = answers.application_config_prerequisite
   const clarification = workflowClarification(workflow) as Record<string, unknown> | undefined
   const pending = clarification?.configPrerequisite
@@ -2832,11 +2818,9 @@ function configPrerequisiteSubmission(
   const requestId = String((pending as Record<string, unknown>).requestId || '')
   if (!requestId) return undefined
   if (action === 'cancelled') return { action: 'cancelled', requestId }
-  if (action === 'resume') return { action: 'resume', requestId }
-  const expectedConfigRevision = Number((pending as Record<string, unknown>).expectedConfigRevision)
   const changes = (answer as Record<string, unknown>).changes
-  if (action !== 'apply' || !Number.isInteger(expectedConfigRevision) || expectedConfigRevision < 1 || !changes || typeof changes !== 'object' || Array.isArray(changes)) return undefined
-  return { action: 'apply', requestId, expectedConfigRevision, changes: changes as ConfigChanges }
+  if (action !== 'apply' || !changes || typeof changes !== 'object' || Array.isArray(changes)) return undefined
+  return { action: 'apply', requestId, changes: changes as ConfigChanges }
 }
 
 function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {

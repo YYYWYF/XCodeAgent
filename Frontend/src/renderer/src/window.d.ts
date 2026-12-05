@@ -51,6 +51,7 @@ declare global {
         readUiDesigns: (payload: { workspaceRoot: string }) => Promise<{ uiDesigns: unknown }>
         writeApplication: (payload: {
           workspaceRoot: string
+          settingsOnly?: boolean
           application: ApplicationSchemaConfig
         }) => Promise<{ application?: unknown }>
         inspectPlanningArtifacts: (payload: { workspaceRoot: string }) => Promise<{

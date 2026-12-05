@@ -351,23 +351,15 @@ class ConfigurationRecoveryTests(_V4WorkspaceFixture):
         download = self.package({'login'})
         with patch('app.services.template_reconcile.service.TemplateEngineClient') as client:
             client.return_value.update_v4 = AsyncMock(return_value=download)
-            with patch.object(orchestrator._parameters, 'apply', side_effect=ParameterUpdateError('CONFIG_APPLY_FAILED：写入故障。')):
+            with patch.object(orchestrator._parameters, 'update', side_effect=ParameterUpdateError('CONFIG_APPLY_FAILED：写入故障。')):
                 with self.assertRaises(ApplicationConfigOperationError):
-                    await orchestrator.apply(self.root, operation_id='operation-recover', expected_revision=1, changes={'auth.enable': True})
+                    await orchestrator.apply(self.root, changes={'auth.enable': True})
             client.return_value.update_v4.assert_awaited_once()
-        record = orchestrator.get_operation(self.root, 'operation-recover')
-        self.assertEqual(record['status'], 'FAILED')
-        self.assertEqual(record['progressStage'], 'CAPABILITY_APPLIED')
-        self.assertEqual(record['failureStage'], 'application_parameter_update')
-        self.assertEqual(record['failureCode'], 'CONFIG_APPLY_FAILED')
-        with self.assertRaisesRegex(ApplicationConfigOperationError, 'CONFIG_OPERATION_PENDING'):
-            await orchestrator.apply(self.root, operation_id='new-proposal-during-failure', expected_revision=2, changes={'appName': 'Other'})
         with patch('app.services.template_reconcile.service.TemplateEngineClient', side_effect=AssertionError('reinstalled')):
-            result = await orchestrator.resume(self.root, operation_id='operation-recover')
-        self.assertEqual(result['status'], 'APPLIED')
-        self.assertEqual(result['progressStage'], 'PARAMETERS_APPLIED')
-        self.assertEqual(result['installedCapabilities'], ['login'])
-        self.assertNotIn('failureCode', result)
+            result = await orchestrator.apply(self.root, changes={'auth.enable': True, 'appName': 'Other'})
+        self.assertEqual(result['installedCapabilities'], [])
+        self.assertIn(ENV, result['changedFiles'])
+        self.assertFalse((self.root / '.devagentstudio/runtime/application-config').exists())
         self.assertEqual(json.loads(self.state.read_text())['stateSequence'], 1)
 
     async def test_external_deletion_after_install_stops_recovery(self):
@@ -381,21 +373,16 @@ class ConfigurationRecoveryTests(_V4WorkspaceFixture):
         await self.run_package(self.package({'login'}))
         service = ApplicationConfigOrchestrator(self.service._settings)
         changes = {'theme.primaryColor': '#654321'}
-        with patch.object(service._parameters, 'apply', side_effect=ParameterUpdateError('CONFIG_APPLY_FAILED：synthetic-secret')):
+        with patch.object(service._parameters, 'update', side_effect=ParameterUpdateError('CONFIG_APPLY_FAILED：synthetic-secret')):
             with self.assertRaises(ApplicationConfigOperationError):
-                await service.apply(self.root, operation_id='external-deletion', expected_revision=1, changes=changes)
-        record = service.get_operation(self.root, 'external-deletion')
-        self.assertNotIn('synthetic-secret', json.dumps(record))
+                await service.apply(self.root, changes=changes)
         for target in (self.root / DEV, self.state):
             before = target.read_bytes()
             target.unlink()
             try:
                 with patch('app.services.template_reconcile.service.TemplateEngineClient', side_effect=AssertionError('reinstalled')):
                     with self.assertRaisesRegex(ApplicationConfigOperationError, 'CONFIG_STRUCTURE_MISSING'):
-                        await service.apply(self.root, operation_id='external-deletion', expected_revision=1, changes=changes)
+                        await service.apply(self.root, changes=changes)
                 self.assertFalse(target.exists())
-                failed = service.get_operation(self.root, 'external-deletion')
-                self.assertEqual(failed['status'], 'FAILED')
-                self.assertEqual(failed['failureTarget'], target.relative_to(self.root).as_posix())
             finally:
                 target.write_bytes(before)

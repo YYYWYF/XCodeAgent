@@ -1,8 +1,9 @@
-"""统一配置提交的 CAS、幂等与非敏感持久状态测试。"""
+"""直接配置提交、请求互斥与工程事实核验测试。"""
 
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,12 +12,11 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 
 from app.protocols.application_config_operation import ApplicationConfigAction, _request_validation_message
-from app.services.application_config_orchestrator import ApplicationConfigOperationError, ApplicationConfigOrchestrator, _changes_digest
-from app.services.workspace_bootstrap.models import TemplateEngineError
+from app.services.application_config_orchestrator import ApplicationConfigOperationError, ApplicationConfigOrchestrator
 
 
 class ApplicationConfigOrchestratorTests(unittest.IsolatedAsyncioTestCase):
-    """覆盖首次 Generate 前只保存 Desired 的事务分支。"""
+    """覆盖最新值覆盖、失败释放及业务续跑保护。"""
 
     def setUp(self) -> None:
         """创建不含 TemplateState 的当前配置工作区。"""
@@ -56,166 +56,98 @@ class ApplicationConfigOrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("unexpected", message)
         self.assertNotIn("sensitive-secret-value", message)
 
-    async def test_preview_apply_and_replay(self) -> None:
-        """仅名称变更只修改 Desired，重复 operationId 不再增加修订号。"""
+    async def test_latest_values_noop_and_history_ignored(self) -> None:
+        """同值不递增，旧记录不阻断新值，局部提交保留无关字段。"""
+        history = self.root / ".devagentstudio/runtime/application-config/old.json"
+        history.parent.mkdir(parents=True)
+        history.write_text("invalid old record", encoding="utf-8")
+        first = await self.service.apply(self.root, changes={"appName": "新应用"})
+        self.assertEqual(first["changedFiles"], [".devagentstudio/application.json"])
+        second = await self.service.apply(self.root, changes={"appName": "新应用"})
+        self.assertEqual(second["changedFiles"], [])
+        await self.service.apply(self.root, changes={"repoUrl": "https://gitee.com/example/app.git"})
+        saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["appName"], "新应用")
+        self.assertEqual(saved["configRevision"], 3)
+        self.assertEqual(list(history.parent.iterdir()), [history])
+        for changes in ({"unknown": True}, {"repoUrl": "file:///tmp/app"}, {"auth.enable": "true"}):
+            with self.assertRaises(ApplicationConfigOperationError):
+                await self.service.apply(self.root, changes=changes)
 
-        changes = {"appName": "新应用"}
-        projection = self.service.preview(self.root, expected_revision=1, changes=changes)
-        self.assertEqual(projection["changedKeys"], ["appName"])
-        self.assertFalse(projection["generated"])
-        first = await self.service.apply(self.root, operation_id="operation-001", expected_revision=1, changes=changes)
-        second = await self.service.apply(self.root, operation_id="operation-001", expected_revision=1, changes=changes)
-        self.assertEqual(first, second)
-        self.assertEqual(first["status"], "APPLIED")
-        self.assertEqual(json.loads(self.config_path.read_text())["configRevision"], 2)
-        self.assertEqual(first["changedFiles"], [])
-
-    async def test_repository_url_save_clear_and_validation(self) -> None:
-        """仓库地址保存、清空均更新唯一配置，非法地址不得写盘。"""
-        for revision, url in enumerate(("https://gitee.com/example/app.git", "ssh://git@gitee.com/example/app.git", ""), start=1):
-            result = await self.service.apply(
-                self.root, operation_id=f"repository-url-{revision}", expected_revision=revision,
-                changes={"repoUrl": url},
-            )
-            saved = json.loads(self.config_path.read_text(encoding="utf-8"))
-            self.assertEqual(result["status"], "APPLIED")
-            self.assertEqual(saved["repoUrl"], url)
-            self.assertEqual(saved["configRevision"], revision + 1)
-            self.assertEqual(saved["appName"], "原应用")
-        before = self.config_path.read_bytes()
-        for url in ("git@gitee.com:example/app.git", "file:///tmp/app", "https://", "https://gitee.com/has space"):
-            with self.subTest(url=url), self.assertRaisesRegex(ApplicationConfigOperationError, "CONFIG_VALUE_INVALID"):
-                self.service.preview(self.root, expected_revision=4, changes={"repoUrl": url})
-        self.assertEqual(self.config_path.read_bytes(), before)
-
-    async def test_noop_operation_id_is_still_bound_to_proposal(self) -> None:
-        """无变化操作也保留摘要，不能把同一 ID 随后改绑到另一份提案。"""
-        first = await self.service.apply(self.root, operation_id='noop-operation', expected_revision=1, changes={'appName': '原应用'})
-        self.assertEqual(first['configRevision'], 1)
-        with self.assertRaisesRegex(ApplicationConfigOperationError, 'CONFIG_OPERATION_CONFLICT'):
-            await self.service.apply(self.root, operation_id='noop-operation', expected_revision=1, changes={'appName': '其他应用'})
-
-    async def test_crash_after_desired_save_still_blocks_another_proposal(self) -> None:
-        """Desired 已写盘而阶段尚未记录的崩溃窗口不能被其他提案跨过。"""
-        await self.service.apply(self.root, operation_id='crash-window', expected_revision=1, changes={'appName': 'New'})
-        record = self.service.get_operation(self.root, 'crash-window')
-        record['status'] = 'APPLYING'
-        record.pop('progressStage')
-        self.service._write_operation(self.root, record)
-        with self.assertRaisesRegex(ApplicationConfigOperationError, 'CONFIG_OPERATION_PENDING'):
-            await self.service.apply(self.root, operation_id='after-crash-proposal', expected_revision=2, changes={'appName': 'Other'})
-        recovered = await self.service.apply(self.root, operation_id='crash-window', expected_revision=1, changes={'appName': 'New'})
-        self.assertEqual(recovered['status'], 'APPLIED')
-
-    async def test_stale_revision_and_secret_not_logged(self) -> None:
-        """过期版本被拒绝，操作记录不含用户密钥值。"""
-
-        with self.assertRaisesRegex(ApplicationConfigOperationError, "CONFIG_REVISION_CONFLICT"):
-            self.service.preview(self.root, expected_revision=2, changes={"appName": "新应用"})
-        changes = {"auth.yht.privateKey": "sensitive-secret-value"}
-        await self.service.apply(self.root, operation_id="operation-002", expected_revision=1, changes=changes)
-        record = (self.root / ".devagentstudio/runtime/application-config/operation-002.json").read_text()
-        self.assertNotIn("sensitive-secret-value", record)
-        self.assertIn("auth.yht.privateKey", record)
-
-    async def test_successful_retry_clears_previous_error_code(self) -> None:
-        """原操作恢复成功后不保留上一轮模板失败码。"""
-
-        operation_path = self.root / ".devagentstudio/runtime/application-config/retry-operation.json"
-        operation_path.parent.mkdir(parents=True)
-        operation_path.write_text(json.dumps({
-            "operationId": "retry-operation",
-            "generated": False,
-            "status": "FAILED",
-            "expectedConfigRevision": 1,
-            "targetConfigRevision": 2,
-            "changedKeys": ["appName"],
-            "changedFiles": [],
-            "installedCapabilities": [],
-            "requestId": None,
-            "changesDigest": _changes_digest({"appName": "恢复后名称"}),
-            "errorCode": "TEMPLATE_PACKAGE_CONTRACT_INVALID",
-        }), encoding="utf-8")
-
-        result = await self.service.apply(
-            self.root, operation_id="retry-operation", expected_revision=1,
-            changes={"appName": "恢复后名称"},
-        )
-
-        self.assertEqual(result["status"], "APPLIED")
-        self.assertNotIn("errorCode", result)
-        self.assertNotIn("errorCode", json.loads(operation_path.read_text(encoding="utf-8")))
-
-    async def test_retry_rejects_an_operation_id_with_different_secret_value(self) -> None:
-        """重试不得因字段名相同而把新输入误绑定到旧的敏感提案。"""
-
-        original = {"auth.yht.privateKey": "first-private-key"}
-        await self.service.apply(
-            self.root, operation_id="operation-digest", expected_revision=1, changes=original,
-        )
-
-        with self.assertRaisesRegex(ApplicationConfigOperationError, "CONFIG_OPERATION_CONFLICT"):
-            await self.service.apply(
-                self.root,
-                operation_id="operation-digest",
-                expected_revision=1,
-                changes={"auth.yht.privateKey": "second-private-key"},
-            )
-
-    async def test_capability_install_failure_records_safe_stage_and_code(self) -> None:
-        """模板引擎不可用时应明确记录失败环节，不把上游详情或配置值写入状态。"""
-
-        state_path = self.root / ".devagentstudio/template-state.json"
-        state_path.write_text(json.dumps({
-            "schemaVersion": 3, "templateRevision": "2026.10.22.2",
-            "requested": {}, "effective": {}, "installedArtifacts": {},
-            "managedContributions": {}, "stateSequence": 0,
-        }), encoding="utf-8")
-        env_path = self.root / "frontend/.env"
-        env_path.parent.mkdir()
-        env_path.write_text(
-            'PUBLIC_APP_NAME="原应用"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\n',
-            encoding="utf-8",
-        )
-
-        async def unavailable(_root: Path) -> None:
-            """模拟不可达模板引擎。"""
-
-            raise TemplateEngineError("调用 V4 模板更新超时。")
-
-        self.service._reconcile.reconcile_capabilities = unavailable  # type: ignore[method-assign]
-        with self.assertRaisesRegex(ApplicationConfigOperationError, "模板能力代码安装失败.*TEMPLATE_ENGINE_UNAVAILABLE"):
-            await self.service.apply(
-                self.root, operation_id="operation-engine-down", expected_revision=1,
-                changes={
-                    "auth.enable": True,
-                    "auth.yht.clientId": "client-id",
-                    "auth.yht.privateKey": "private-key",
-                    "auth.yht.publicKey": "public-key",
-                    "auth.yht.centerPublicKey": "center-public-key",
-                },
-            )
-
-        record = json.loads((self.root / ".devagentstudio/runtime/application-config/operation-engine-down.json").read_text(encoding="utf-8"))
-        self.assertEqual(record["failureStage"], "template_capability_reconcile")
-        self.assertEqual(record["errorCode"], "TEMPLATE_ENGINE_UNAVAILABLE")
-        self.assertIn("模板引擎不可用", record["failureSummary"])
-
-    async def test_desired_write_failure_retains_original_operation(self) -> None:
-        """Desired 写盘失败保留阶段、错误码与原提案身份，重试不丢修订。"""
+    async def test_save_failure_releases_request_and_accepts_new_values(self) -> None:
+        """写盘失败保持安全诊断，下一次可直接提交不同值。"""
         from unittest.mock import patch
         from app.services.application_config.repository import ApplicationConfigRepository
-        with patch.object(ApplicationConfigRepository, 'save', side_effect=OSError('injected')):
+        with patch.object(ApplicationConfigRepository, "save", side_effect=OSError("synthetic-secret")):
             with self.assertRaises(ApplicationConfigOperationError) as captured:
-                await self.service.apply(self.root, operation_id='desired-write-fault', expected_revision=1, changes={'appName': 'New'})
-        self.assertEqual(captured.exception.failure_stage, 'desired_save')
-        record = self.service.get_operation(self.root, 'desired-write-fault')
-        self.assertEqual(record['status'], 'FAILED')
-        self.assertEqual(record['failureCode'], 'CONFIG_SAVE_FAILED')
-        self.assertNotIn('progressStage', record)
-        result = await self.service.apply(self.root, operation_id='desired-write-fault', expected_revision=1, changes={'appName': 'New'})
-        self.assertEqual(result['status'], 'APPLIED')
-        self.assertEqual(result['configRevision'], 2)
+                await self.service.apply(self.root, changes={"appName": "失败值"})
+        self.assertEqual(captured.exception.failure_stage, "desired_save")
+        self.assertNotIn("synthetic-secret", str(captured.exception))
+        await self.service.apply(self.root, changes={"appName": "新值"})
+        self.assertFalse((self.root / ".devagentstudio/runtime/application-config").exists())
+
+    async def test_concurrent_request_rejected_without_waiting(self) -> None:
+        """占用工作区时立即拒绝，释放后正常提交。"""
+        import asyncio
+        from app.services.application_config_orchestrator import _LOCKS
+        lock = _LOCKS.setdefault(os.path.normcase(str(self.root.resolve())), asyncio.Lock())
+        await lock.acquire()
+        try:
+            with self.assertRaisesRegex(ApplicationConfigOperationError, "CONFIG_WORKSPACE_BUSY"):
+                await self.service.apply(self.root, changes={"appName": "新值"})
+        finally:
+            lock.release()
+        await self.service.apply(self.root, changes={"appName": "新值"})
+
+    def test_protocol_accepts_only_current_apply_contract(self) -> None:
+        """拒绝旧动作、版本和操作身份，不提供历史兼容。"""
+        raw = {"action": "apply", "workspaceRoot": str(self.root), "changes": {"appName": "名称"}}
+        ApplicationConfigAction.model_validate(raw)
+        for extra in ({"action": "preview"}, {"action": "resume"}, {"action": "get"}, {"operationId": "old-operation"}, {"expectedConfigRevision": 1}, {"requestId": "old-request"}):
+            with self.assertRaises(ValidationError):
+                ApplicationConfigAction.model_validate({**raw, **extra})
+
+    async def test_generated_noop_still_syncs_and_missing_state_is_not_ungenerated(self) -> None:
+        """同值配置修复工程参数，已生成工程丢失 State 时不能静默成功。"""
+        state = self.root / ".devagentstudio/template-state.json"
+        state.write_text(json.dumps({"schemaVersion": 3, "templateRevision": "2026.12.05.1", "requested": {}, "effective": {}, "installedArtifacts": {}, "managedContributions": {}, "stateSequence": 0}), encoding="utf-8")
+        env = self.root / "frontend/.env"
+        env.parent.mkdir()
+        env.write_text('PUBLIC_APP_NAME="old"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\n', encoding="utf-8")
+        result = await self.service.apply(self.root, changes={"appName": "原应用"})
+        self.assertEqual(result["changedFiles"], ["frontend/.env"])
+        revision = json.loads(self.config_path.read_text(encoding="utf-8"))["configRevision"]
+        result = await self.service.apply(self.root, changes={"appName": "原应用"})
+        self.assertEqual(result["changedFiles"], [])
+        self.assertEqual(json.loads(self.config_path.read_text(encoding="utf-8"))["configRevision"], revision)
+        state.unlink()
+        with self.assertRaisesRegex(ApplicationConfigOperationError, "CONFIG_STRUCTURE_MISSING"):
+            await self.service.apply(self.root, changes={"appName": "原应用"})
+
+    async def test_conversation_continuation_checks_identity_and_engineering_facts(self) -> None:
+        """客户端 applied 不能跨过请求身份、能力和参数事实检查。"""
+        from app.protocols.direct_modification import DirectModificationInput, _application_config_continuation
+        state = self.root / ".devagentstudio/template-state.json"
+        state.write_text(json.dumps({"schemaVersion": 3, "templateRevision": "2026.12.05.1", "requested": {}, "effective": {}, "installedArtifacts": {}, "managedContributions": {}, "stateSequence": 0}), encoding="utf-8")
+        env = self.root / "frontend/.env"
+        env.parent.mkdir()
+        env.write_text('PUBLIC_APP_NAME="old"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\n', encoding="utf-8")
+        pending = {"status": "AWAITING_CONFIG", "requestId": "request-original", "sourceThreadId": "thread-original", "originalRequest": "修改应用名称", "configIntents": [{"path": "appName", "desiredValue": "AI建议"}], "configPrerequisites": []}
+        values = {"application_config_prerequisite": pending}
+        request = DirectModificationInput(workspaceRoot=str(self.root), configRequestId="request-original", configDecision="applied")
+        with self.assertRaisesRegex(ValueError, "尚未同步"):
+            _application_config_continuation(request=request, workspace_root=str(self.root), thread_id="thread-original", checkpoint_values=values)
+        await self.service.apply(self.root, changes={"appName": "用户合法编辑值"})
+        result = _application_config_continuation(request=request, workspace_root=str(self.root), thread_id="thread-original", checkpoint_values=values)
+        self.assertEqual(result["application_config_resume"], "applied")
+        with self.assertRaisesRegex(ValueError, "不匹配"):
+            _application_config_continuation(request=request, workspace_root=str(self.root), thread_id="other", checkpoint_values=values)
+        request.config_decision = "cancelled"
+        self.assertEqual(_application_config_continuation(request=request, workspace_root=str(self.root), thread_id="thread-original", checkpoint_values=values)["status"], "completed")
+        request.config_decision = "applied"
+        pending["configPrerequisites"] = [{"path": "authorization.enabled", "desiredValue": True}]
+        with self.assertRaisesRegex(ValueError, "能力前置条件"):
+            _application_config_continuation(request=request, workspace_root=str(self.root), thread_id="thread-original", checkpoint_values=values)
 
     def test_read_does_not_normalize_persistent_configuration(self) -> None:
         """读取当前合法 Base 的可选字段时不创建配置或修改文件。"""
@@ -229,37 +161,14 @@ class ApplicationConfigOrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('api', loaded['authorization'])
         self.assertEqual(before, self.config_path.read_bytes())
 
-    async def test_resume_requires_original_request_and_persisted_desired(self) -> None:
-        """恢复只接受原请求身份和未变化的 Desired，不能采用编辑后的值。"""
-        await self.service.apply(self.root, operation_id='resume-request', expected_revision=1, changes={'appName': 'New'}, request_id='request-original')
-        with self.assertRaisesRegex(ApplicationConfigOperationError, 'CONFIG_OPERATION_CONFLICT'):
-            await self.service.resume(self.root, operation_id='resume-request', request_id='request-other')
-        record = self.service.get_operation(self.root, 'resume-request')
-        record['status'] = 'FAILED'
-        self.service._write_operation(self.root, record)
-        content = json.loads(self.config_path.read_text())
-        content['appName'] = 'external-change'
-        self.config_path.write_text(json.dumps(content))
-        with self.assertRaisesRegex(ApplicationConfigOperationError, 'CONFIG_OPERATION_CONFLICT'):
-            await self.service.resume(self.root, operation_id='resume-request', request_id='request-original')
-
-    def test_resume_protocol_rejects_values_and_revision(self) -> None:
-        """显式恢复动作不得携带旧密钥提案或客户端指定的修订。"""
-        action = {'action': 'resume', 'workspaceRoot': str(self.root), 'operationId': 'operation-resume'}
-        ApplicationConfigAction.model_validate(action)
-        for extra in ({'changes': {'auth.yht.privateKey': 'synthetic-secret'}}, {'expectedConfigRevision': 1}):
-            with self.subTest(field=list(extra)), self.assertRaises(ValidationError):
-                ApplicationConfigAction.model_validate({**action, **extra})
-
     async def test_optional_login_addresses_can_be_cleared(self) -> None:
         """可选地址允许显式留空，且仍参与正常的 revision 事务。"""
 
         result = await self.service.apply(
-            self.root, operation_id="operation-empty-urls", expected_revision=1,
-            changes={"auth.yht.centerUri": "", "auth.yht.authorizeUri": ""},
+            self.root, changes={"auth.yht.centerUri": "", "auth.yht.authorizeUri": ""},
         )
         saved = json.loads(self.config_path.read_text(encoding="utf-8"))
-        self.assertEqual(result["status"], "APPLIED")
+        self.assertIn("changedFiles", result)
         self.assertEqual(saved["auth"]["yht"]["centerUri"], "")
         self.assertEqual(saved["auth"]["yht"]["authorizeUri"], "")
 
@@ -279,13 +188,11 @@ class ApplicationConfigOrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         result = await self.service.apply(
             self.root,
-            operation_id="operation-003",
-            expected_revision=1,
             changes=changes,
         )
 
         saved = json.loads(self.config_path.read_text(encoding="utf-8"))
-        self.assertEqual(result["status"], "APPLIED")
+        self.assertIn("changedFiles", result)
         self.assertTrue(saved["auth"]["enable"])
         self.assertEqual(saved["auth"]["yht"]["clientId"], "client-id")
         self.assertEqual(saved["auth"]["yht"]["authorizeUri"], "https://one-account-gateway.paasuat.cmbchina.cn/auth-server/auth")

@@ -24,7 +24,6 @@ class ConfigPrerequisiteAnalysis:
     """仅保存非敏感配置目标与主业务是否必须继续。"""
 
     original_request: str
-    expected_config_revision: int
     config_intents: tuple[dict[str, Any], ...]
     config_prerequisites: tuple[dict[str, Any], ...]
     suggested_changes: dict[str, Any]
@@ -123,7 +122,6 @@ def analyze_application_config_prerequisite(request: str, workspace: str | Path)
             })
     return ConfigPrerequisiteAnalysis(
         original_request=request,
-        expected_config_revision=application["configRevision"],
         config_intents=tuple(explicit),
         config_prerequisites=tuple(prerequisites),
         suggested_changes=suggested,
@@ -201,3 +199,28 @@ def business_request_for_routing(request: str) -> str:
     text = re.sub(_APP_NAME_COMMAND + r".*?(?=(?:，|,|。|；|;|并|同时|然后)|$)", "", request)
     text = re.sub(r"(?:把|将)?(?:应用|系统)?(?:主题色|主题颜色|主色|图标|认证中心地址|登录授权地址|权限用户服务地址|用户视图\s*ID|前端登出地址|登出同步脚本)(?:改为|修改为|设为|设置为|改成).*?(?=(?:，|,|。|；|;|并|同时|然后)|$)", "", text, flags=re.IGNORECASE)
     return re.sub(r"(?:开启|启用|关闭|禁用)(?:登录认证|登录|权限管理|权限控制)|(?:把|将)?(?:登录认证|登录|权限管理|权限控制)(?:开启|启用|关闭|禁用)", "", text).strip(" ，,；;")
+
+
+def assert_configuration_ready(workspace: str | Path, pending: dict[str, Any]) -> None:
+    """确认原卡片依赖和当前工程同步事实，不绑定建议标量值或历史版本。"""
+    from app.services.application_parameter_updater import ApplicationParameterUpdater
+    from app.services.template_reconcile.desired import compile_template_application_config, compile_template_capabilities
+    from app.services.application_config.schema import normalize_application_configuration, validate_application_configuration
+
+    root = Path(workspace).expanduser().resolve()
+    current = normalize_application_configuration(read_application_config(root))
+    validate_application_configuration(current)
+    compile_template_application_config(current)
+    for item in pending.get("configIntents", []) + pending.get("configPrerequisites", []):
+        path = item.get("path")
+        # 能力开关是明确前置条件；名称、主题等合法用户编辑值不必等于 AI 建议。
+        if path in {"auth.enable", "authorization.enabled"}:
+            section, key = path.split(".")
+            if current[section][key] != item.get("desiredValue"):
+                raise ValueError("应用配置尚未满足确认卡的能力前置条件。")
+    generated = (root / WORKSPACE_ARTIFACT_DIR / "template-state.json").exists() or any((root / name).exists() for name in ("frontend", "backend"))
+    if generated:
+        effective = {name: value.model_dump(mode="json") for name, value in load_template_state_v3(root).effective.items()}
+        if effective != compile_template_capabilities(current):
+            raise ValueError("工程能力尚未同步，请重新确认配置。")
+        ApplicationParameterUpdater().assert_synchronized(root, current, login_applied="login" in effective, authorization_applied="authorization" in effective)

@@ -13,7 +13,7 @@ from app.services.application_parameter_updater import service
 
 
 class ParameterUpdaterTests(unittest.TestCase):
-    """覆盖无变化、精确写入、冲突和同进程回滚。"""
+    """覆盖无变化、精确写入、冲突和部分失败后直接重提。"""
 
     def setUp(self) -> None:
         """构造保留用户行和 CRLF 的前后端参数文件。"""
@@ -48,8 +48,7 @@ class ParameterUpdaterTests(unittest.TestCase):
             b'"yht.authentication.client-id": unrelated # keep literal key\r\n'
         )
         self.yaml.write_bytes(self.yaml.read_bytes().replace(b'client-id: "old"', b'client-id: "old" # managed comment') + other)
-        plan = self.updater.preview(self.root, self.config, login_applied=True, authorization_applied=True)
-        self.updater.apply(self.root, plan)
+        plan = self.updater.update(self.root, self.config, login_applied=True, authorization_applied=True)
         self.assertTrue(self.yaml.read_bytes().endswith(other))
         self.assertIn(b'client-id: "new" # managed comment\r\n', self.yaml.read_bytes())
         self.assertIn('auth.yht.clientId', plan.changed_keys)
@@ -69,7 +68,7 @@ class ParameterUpdaterTests(unittest.TestCase):
                 self.yaml.write_bytes(content)
                 before = self.env.read_bytes()
                 with self.assertRaisesRegex(ParameterUpdateError, 'CONFIG_TARGET_CONFLICT'):
-                    self.updater.preview(self.root, self.config, login_applied=True)
+                    self.updater.update(self.root, self.config, login_applied=True)
                 self.assertEqual(self.env.read_bytes(), before)
                 self.assertEqual(self.yaml.read_bytes(), content)
 
@@ -78,39 +77,36 @@ class ParameterUpdaterTests(unittest.TestCase):
         self.yaml.write_bytes(b'yht:\n  authentication:\n    client-id: "old"\n')
         before = self.yaml.read_bytes()
         with self.assertRaisesRegex(ParameterUpdateError, 'CONFIG_STRUCTURE_MISSING'):
-            self.updater.preview(self.root, self.config, login_applied=True)
+            self.updater.update(self.root, self.config, login_applied=True)
         self.assertEqual(self.yaml.read_bytes(), before)
 
     def test_theme_only_keeps_backend(self) -> None:
         """未安装 Login 时只修改前端文件，并保持幂等。"""
 
         original = self.yaml.read_bytes()
-        plan = self.updater.preview(self.root, self.config, login_applied=False)
+        plan = self.updater.update(self.root, self.config, login_applied=False)
         self.assertEqual(plan.changed_files, ("frontend/.env",))
-        self.updater.apply(self.root, plan)
         self.assertEqual(self.yaml.read_bytes(), original)
         self.assertIn(b'OTHER=value\r\n', self.env.read_bytes())
-        self.assertEqual(self.updater.preview(self.root, self.config, login_applied=False).changed_files, ())
+        self.assertEqual(self.updater.update(self.root, self.config, login_applied=False).changed_files, ())
 
     def test_auth_leaves_preserve_yaml_and_secret(self) -> None:
         """多文件更新保留其他 YAML，结果不回显密钥。"""
 
-        plan = self.updater.preview(self.root, self.config, login_applied=True)
+        plan = self.updater.update(self.root, self.config, login_applied=True)
         self.assertEqual(plan.changed_files, ("frontend/.env", "backend/src/main/resources/application-dev.yml"))
         self.assertNotIn("secret-1", repr(plan))
-        self.updater.apply(self.root, plan)
         content = self.yaml.read_bytes()
         self.assertTrue(content.startswith(b'server:\r\n  port: 8080\r\n'))
         self.assertIn(b'    private-key: "secret-1"\r\n', content)
-        self.assertEqual(self.updater.preview(self.root, self.config, login_applied=True).changed_files, ())
+        self.assertEqual(self.updater.update(self.root, self.config, login_applied=True).changed_files, ())
 
-    def test_apply_without_fchmod_updates_both_files_and_clears_journal(self) -> None:
-        """模拟 Windows Python 3.12，验证恢复记录和两个参数文件均能写入。"""
+    def test_update_without_fchmod_writes_both_files_without_journal(self) -> None:
+        """模拟 Windows 无 fchmod，验证两个文件直接更新且不创建 journal。"""
 
-        plan = self.updater.preview(self.root, self.config, login_applied=True)
         with patch.object(service, "os", wraps=os) as platform_os:
             del platform_os.fchmod
-            self.updater.apply(self.root, plan)
+            self.updater.update(self.root, self.config, login_applied=True)
 
         self.assertIn(b'PUBLIC_APP_NAME="After"', self.env.read_bytes())
         self.assertIn(b'client-id: "new"', self.yaml.read_bytes())
@@ -120,8 +116,7 @@ class ParameterUpdaterTests(unittest.TestCase):
         """用户清空可选地址时同时更新现有 env/YAML 叶子。"""
 
         self.config["auth"]["yht"]["authorizeUri"] = ""
-        plan = self.updater.preview(self.root, self.config, login_applied=True)
-        self.updater.apply(self.root, plan)
+        plan = self.updater.update(self.root, self.config, login_applied=True)
         self.assertIn(b'PUBLIC_YHT_AUTHORIZE_URI=""\r\n', self.env.read_bytes())
         self.assertIn(b'    authorize-uri: ""\r\n', self.yaml.read_bytes())
 
@@ -139,16 +134,15 @@ class ParameterUpdaterTests(unittest.TestCase):
                 self.yaml.write_bytes(original_yaml)
                 target.write_bytes(content)
                 with self.assertRaises(ParameterUpdateError):
-                    self.updater.preview(self.root, self.config, login_applied=True)
+                    self.updater.update(self.root, self.config, login_applied=True)
         self.env.unlink()
         self.env.symlink_to(self.yaml)
         with self.assertRaises(ParameterUpdateError):
-            self.updater.preview(self.root, self.config, login_applied=False)
+            self.updater.update(self.root, self.config, login_applied=False)
 
-    def test_second_file_failure_rolls_back(self) -> None:
-        """第二目标故障时恢复已写入的前端原始字节。"""
+    def test_second_file_failure_keeps_first_write(self) -> None:
+        """第二目标故障时保留已写入结果，并允许再次直接同步。"""
 
-        plan = self.updater.preview(self.root, self.config, login_applied=True)
         before = self.env.read_bytes()
         original_replace = self.updater._replace
 
@@ -161,23 +155,17 @@ class ParameterUpdaterTests(unittest.TestCase):
 
         with patch.object(self.updater, "_replace", side_effect=fail_backend):
             with self.assertRaisesRegex(ParameterUpdateError, "CONFIG_APPLY_FAILED"):
-                self.updater.apply(self.root, plan)
-        self.assertEqual(self.env.read_bytes(), before)
-
-    def test_interrupted_update_recovers_from_journal(self) -> None:
-        """进程在首个文件落盘后退出时，下次预览先恢复 before-image。"""
-
-        plan = self.updater.preview(self.root, self.config, login_applied=True)
-        before = self.env.read_bytes()
-        self.updater._write_journal(self.root, plan._changes)
-        first = plan._changes[0]
-        self.updater._replace(self.root, first.path, first.after)
-
-        self.updater.recover(self.root)
-
-        self.assertEqual(self.env.read_bytes(), before)
+                self.updater.update(self.root, self.config, login_applied=True)
+        self.assertNotEqual(self.env.read_bytes(), before)
+        result = self.updater.update(self.root, self.config, login_applied=True)
+        self.assertEqual(result.changed_files, ("backend/src/main/resources/application-dev.yml",))
         self.assertFalse((self.root / ".devagentstudio/runtime/application-parameter-update-journal.json").exists())
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_history_journal_is_ignored(self) -> None:
+        """旧 journal 不读取、不删除，也不恢复旧内容。"""
+        journal = self.root / ".devagentstudio/runtime/application-parameter-update-journal.json"
+        journal.parent.mkdir(parents=True)
+        journal.write_bytes(b"invalid historical journal")
+        self.updater.update(self.root, self.config, login_applied=True)
+        self.assertEqual(journal.read_bytes(), b"invalid historical journal")
+        self.assertIn(b'PUBLIC_APP_NAME="After"', self.env.read_bytes())

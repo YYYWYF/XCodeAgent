@@ -1565,7 +1565,10 @@ function setupWorkspaceIpc(): void {
       throw new Error('application must be an object')
     }
     const currentApplication = await readManagedWorkspaceApplication(workspaceRoot)
-    const nextApplication = { ...(payload.application as Record<string, unknown>) }
+    // 设置页只负责数据源，其余字段在 IPC 写入边界重新取最新磁盘事实。
+    const nextApplication: Record<string, unknown> = payload.settingsOnly === true
+      ? { ...currentApplication, datasource: (payload.application as Record<string, unknown>).datasource }
+      : { ...(payload.application as Record<string, unknown>) }
     const generatedState = path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, 'template-state.json')
     if (await fs.stat(generatedState).then(() => true, () => false)) {
       const current = currentApplication as Record<string, unknown>
@@ -1590,6 +1593,7 @@ function setupWorkspaceIpc(): void {
     if (JSON.stringify(currentApplication) !== JSON.stringify(nextApplication)) {
       nextApplication.configRevision = Number(currentApplication.configRevision) + 1
     }
+    if (JSON.stringify(currentApplication) === JSON.stringify(nextApplication)) return { application: currentApplication }
     assertCurrentApplicationSchema(nextApplication)
     const applicationFile = getWorkspaceApplicationFile(workspaceRoot)
     await fs.writeFile(applicationFile, `${JSON.stringify(nextApplication, null, 2)}\n`, 'utf8')

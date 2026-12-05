@@ -221,7 +221,6 @@ class DirectModificationInput(BaseModel):
         max_length=256,
     )
     config_request_id: str | None = Field(default=None, alias="configRequestId", min_length=8, max_length=128)
-    config_operation_id: str | None = Field(default=None, alias="configOperationId", min_length=8, max_length=128)
     config_decision: str | None = Field(default=None, alias="configDecision")
 
 
@@ -355,11 +354,7 @@ def resolve_direct_element_context(
 def _application_config_continuation(
     *, request: DirectModificationInput, workspace_root: str, thread_id: str, checkpoint_values: Any
 ) -> dict[str, Any]:
-    """凭原会话配置卡和已应用操作恢复缓存主意图，不重新执行分类模型。"""
-
-    from app.config import Settings
-    from app.services.application_config import read_application_config
-    from app.services.application_config_orchestrator import ApplicationConfigOrchestrator
+    """核对原会话配置卡和磁盘事实后继续缓存主意图，不重新执行分类模型。"""
 
     values = checkpoint_values if isinstance(checkpoint_values, dict) else {}
     pending = values.get("application_config_prerequisite")
@@ -382,14 +377,10 @@ def _application_config_continuation(
             "clarification": {},
             "timeline": [],
         }
-    if request.config_decision != "applied" or not request.config_operation_id:
-        raise ValueError("应用配置继续动作缺少已应用的操作身份。")
-    operation = ApplicationConfigOrchestrator(Settings.from_env()).get_operation(workspace_root, request.config_operation_id)
-    if operation.get("status") != "APPLIED" or operation.get("requestId") != request.config_request_id:
-        raise ValueError("应用配置操作尚未完成或不属于当前请求。")
-    current = read_application_config(workspace_root)
-    if current["configRevision"] != operation.get("configRevision"):
-        raise ValueError("应用配置继续前已发生其他修改，请刷新卡片。")
+    if request.config_decision != "applied":
+        raise ValueError("应用配置继续动作缺少确认决策。")
+    from app.services.application_config_prerequisite import assert_configuration_ready
+    assert_configuration_ready(workspace_root, pending)
     cached = values.get("application_config_cached_decision")
     if pending.get("businessRequestRequired") and not isinstance(cached, dict):
         raise ValueError("原业务主意图缺失，不能重新分类代替。")

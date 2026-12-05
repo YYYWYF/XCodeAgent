@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { applyConfigChanges, configChangesDigest, resumePendingConfigOperation } from '../src/renderer/src/service/applicationConfigOperation'
+import { applyConfigChanges, withConfigSubmitting } from '../src/renderer/src/service/applicationConfigOperation'
 
 /** 提供独立本地身份存储，不持久化测试提案原值。 */
 function memoryStorage(): Storage {
@@ -18,65 +18,60 @@ function response(operation: Record<string, unknown>): Response {
   return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
 }
 
-test('用户变更提案后只 get 原操作，阻断 apply 且保留无密钥的 pending', async () => {
+test('单次 apply 忽略历史 pending，附加保存和刷新仍处于互斥边界', async () => {
   const originalWindow = globalThis.window, originalFetch = globalThis.fetch
-  const storage = memoryStorage(), actions: string[] = []
-  const workspace = '/tmp/changed-proposal', key = `application-config-operation:${workspace}`
-  const pending = { version: 1, operationId: 'pending-operation', expectedConfigRevision: 7, digest: await configChangesDigest({ 'auth.yht.privateKey': 'original-secret' }) }
-  storage.setItem(key, JSON.stringify(pending))
-  Object.assign(globalThis, { window: { localStorage: storage, devAgentStudio: { agentBaseUrl: 'https://config.test' } },
-    fetch: async (_url: string, init?: RequestInit) => { actions.push(JSON.parse(String(init?.body)).forwardedProps.applicationConfig.action); return response({ operationId: pending.operationId, status: 'FAILED' }) } })
-  try {
-    await assert.rejects(applyConfigChanges(workspace, 8, { 'auth.yht.privateKey': 'changed-secret' }), /CONFIG_OPERATION_CONFLICT/)
-    assert.deepEqual(actions, ['get'])
-    assert.deepEqual(JSON.parse(storage.getItem(key)!), pending)
-    assert.doesNotMatch(storage.getItem(key)!, /original-secret|changed-secret/)
-  } finally { Object.assign(globalThis, { window: originalWindow, fetch: originalFetch }) }
-})
-
-test('APPLIED 后读取失败保留 ID，刷新 revision 后仍只重读原操作', async () => {
-  const originalWindow = globalThis.window, originalFetch = globalThis.fetch
-  const storage = memoryStorage(), actions: string[] = []
-  const workspace = '/tmp/read-failed', key = `application-config-operation:${workspace}`
-  const pending = { version: 1, operationId: 'read-operation', expectedConfigRevision: 7, digest: await configChangesDigest({ appName: '更新' }) }
-  storage.setItem(key, JSON.stringify(pending))
+  const storage = memoryStorage(), actions: unknown[] = []
+  const workspace = '/tmp/current-config'
+  storage.setItem(`application-config-operation:${workspace}`, 'invalid history')
   let reads = 0
-  Object.assign(globalThis, { window: { dispatchEvent: () => true, localStorage: storage, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: {
-    readApplication: async () => { if (++reads === 1) throw new Error('read failed'); return { application: { configRevision: 8 } } }
-  } } }, fetch: async (_url: string, init?: RequestInit) => { actions.push(JSON.parse(String(init?.body)).forwardedProps.applicationConfig.action); return response({ operationId: pending.operationId, status: 'APPLIED' }) } })
+  Object.assign(globalThis, { window: { localStorage: storage, dispatchEvent: () => true, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: {
+    readApplication: async () => { reads++; return { application: { configRevision: 9 } } }
+  } } }, fetch: async (_url: string, init?: RequestInit) => {
+    actions.push(JSON.parse(String(init?.body)).forwardedProps.applicationConfig)
+    return response({ changedFiles: [] })
+  } })
   try {
-    await assert.rejects(applyConfigChanges(workspace, 7, { appName: '更新' }), /application.json 读取失败/)
-    assert.ok(storage.getItem(key))
-    await applyConfigChanges(workspace, 8, { appName: '更新' })
-    assert.deepEqual(actions, ['get', 'get'])
-    assert.equal(storage.getItem(key), null)
+    await applyConfigChanges(workspace, { appName: '最新值' }, async () => {
+      await assert.rejects(applyConfigChanges(workspace, { appName: '重复' }), /请勿重复提交/)
+    })
+    assert.deepEqual(actions, [{ action: 'apply', workspaceRoot: workspace, changes: { appName: '最新值' } }])
+    assert.equal(reads, 1)
+    assert.equal(storage.getItem(`application-config-operation:${workspace}`), 'invalid history')
+    await applyConfigChanges(workspace, { appName: '再次提交' })
+    assert.equal(actions.length, 2)
   } finally { Object.assign(globalThis, { window: originalWindow, fetch: originalFetch }) }
 })
 
-test('并发相同提案只发起一次 preview 和 apply', async () => {
-  const originalWindow = globalThis.window, originalFetch = globalThis.fetch
-  const storage = memoryStorage(), actions: string[] = []
-  Object.assign(globalThis, { window: { dispatchEvent: () => true, localStorage: storage, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: { readApplication: async () => ({ application: { configRevision: 8 } }) } } },
-    fetch: async (_url: string, init?: RequestInit) => { const input = JSON.parse(String(init?.body)).forwardedProps.applicationConfig; actions.push(input.action); return response({ operationId: input.operationId, status: input.action === 'preview' ? undefined : 'APPLIED' }) } })
-  try {
-    const [first, second] = await Promise.all([applyConfigChanges('/tmp/concurrent', 7, { appName: 'Changed' }), applyConfigChanges('/tmp/concurrent', 7, { appName: 'Changed' })])
-    assert.deepEqual(actions, ['preview', 'apply'])
-    assert.equal(first.operationId, second.operationId)
-    assert.equal(storage.length, 0)
-  } finally { Object.assign(globalThis, { window: originalWindow, fetch: originalFetch }) }
+test('两个入口同工作区立即拒绝，不同工作区独立，异常后释放', async () => {
+  let release!: () => void
+  const wait = new Promise<void>((resolve) => { release = resolve })
+  const first = withConfigSubmitting('workspace-a', async () => { await wait })
+  await assert.rejects(withConfigSubmitting('workspace-a', async () => {}), /请勿重复提交/)
+  await withConfigSubmitting('workspace-b', async () => {})
+  release()
+  await first
+  await assert.rejects(withConfigSubmitting('workspace-a', async () => { throw new Error('失败') }), /失败/)
+  await withConfigSubmitting('workspace-a', async () => {})
 })
 
-
-test('显式恢复仅发送原操作身份，不传变化提案和密钥', async () => {
+test('后端成功但刷新失败后允许新提交，网络失败不持久化身份', async () => {
   const originalWindow = globalThis.window, originalFetch = globalThis.fetch
-  const storage = memoryStorage(), workspace = '/tmp/explicit-resume', key = `application-config-operation:${workspace}`
-  storage.setItem(key, JSON.stringify({ version: 1, operationId: 'resume-operation', expectedConfigRevision: 7, digest: await configChangesDigest({ 'auth.yht.privateKey': 'synthetic-secret' }) }))
-  let input: Record<string, unknown> | undefined
-  Object.assign(globalThis, { window: { dispatchEvent: () => true, localStorage: storage, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: { readApplication: async () => ({ application: { configRevision: 8 } }) } } },
-    fetch: async (_url: string, init?: RequestInit) => { input = JSON.parse(String(init?.body)).forwardedProps.applicationConfig; return response({ operationId: 'resume-operation', status: 'APPLIED' }) } })
+  let failRead = true, failNetwork = false
+  const actions: string[] = []
+  Object.assign(globalThis, { window: { dispatchEvent: () => true, devAgentStudio: { agentBaseUrl: 'https://config.test', workspace: {
+    readApplication: async () => { if (failRead) throw new Error('read failed'); return { application: {} } }
+  } } }, fetch: async () => {
+    actions.push('apply')
+    if (failNetwork) throw new Error('网络异常，结果未确认')
+    return response({ changedFiles: [] })
+  } })
   try {
-    await resumePendingConfigOperation(workspace)
-    assert.deepEqual(input, { action: 'resume', workspaceRoot: workspace, operationId: 'resume-operation' })
-    assert.equal(storage.getItem(key), null)
+    await assert.rejects(applyConfigChanges('/tmp/failure', { appName: '值' }), /配置已更新.*刷新失败/)
+    failRead = false
+    failNetwork = true
+    await assert.rejects(applyConfigChanges('/tmp/failure', { appName: '新值' }), /网络异常/)
+    failNetwork = false
+    await applyConfigChanges('/tmp/failure', { appName: '更新值' })
+    assert.equal(actions.length, 3)
   } finally { Object.assign(globalThis, { window: originalWindow, fetch: originalFetch }) }
 })

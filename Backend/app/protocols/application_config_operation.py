@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, AsyncIterator, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import Settings
 from app.protocols.ag_ui_action_stream import AgUiActionResult, build_ag_ui_action_stream
@@ -30,28 +30,13 @@ def _request_validation_message(error: Exception) -> str:
 
 
 class ApplicationConfigAction(BaseModel):
-    """在 AG-UI 边界验证配置动作和预期修订。"""
+    """在 AG-UI 边界验证配置字段和单次提交动作。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=True)
 
-    action: Literal["preview", "apply", "get", "resume"]
+    action: Literal["apply"]
     workspace_root: str = Field(alias="workspaceRoot", min_length=1, max_length=4096)
-    expected_config_revision: int | None = Field(default=None, alias="expectedConfigRevision", ge=1)
-    operation_id: str | None = Field(default=None, alias="operationId", min_length=8, max_length=128)
-    request_id: str | None = Field(default=None, alias="requestId", min_length=8, max_length=128)
-    changes: dict[str, Any] | None = None
-
-    @model_validator(mode="after")
-    def validate_action(self) -> "ApplicationConfigAction":
-        """要求预览和提交具备 CAS 与明确字段提案。"""
-
-        if self.action in {"preview", "apply"} and (self.expected_config_revision is None or not self.changes):
-            raise ValueError("配置预览和提交需要 expectedConfigRevision 与 changes。")
-        if self.action in {"apply", "get", "resume"} and not self.operation_id:
-            raise ValueError("配置提交和读取需要 operationId。")
-        if self.action == "resume" and (self.changes is not None or self.expected_config_revision is not None):
-            raise ValueError("恢复动作仅接受 operationId 和原 requestId。")
-        return self
+    changes: dict[str, Any] = Field(min_length=1)
 
 
 def application_config_capabilities() -> dict[str, Any]:
@@ -61,7 +46,7 @@ def application_config_capabilities() -> dict[str, Any]:
         "name": "application-config",
         "endpoint": "/application-config/run",
         "transport": "ag-ui-sse",
-        "actions": ["preview", "apply", "get", "resume"],
+        "actions": ["apply"],
         "customEventName": _EVENT,
         "stateSnapshotKey": "applicationConfigOperation",
         "workflowIndependent": True,
@@ -69,7 +54,7 @@ def application_config_capabilities() -> dict[str, Any]:
 
 
 def build_application_config_ag_ui_stream(*, payload: dict[str, Any], settings: Settings, accept: str | None = None) -> AsyncIterator[str]:
-    """执行一次配置预览、提交或持久状态读取。"""
+    """执行一次直接配置提交。"""
 
     forwarded = payload.get("forwardedProps")
     raw = forwarded.get("applicationConfig") if isinstance(forwarded, dict) else None
@@ -82,14 +67,7 @@ def build_application_config_ag_ui_stream(*, payload: dict[str, Any], settings: 
             action_input = ApplicationConfigAction.model_validate(raw)
         except Exception as exc:
             raise ApplicationConfigOperationError("CONFIG_REQUEST_INVALID", _request_validation_message(exc)) from exc
-        if action_input.action == "preview":
-            data = service.preview(action_input.workspace_root, expected_revision=action_input.expected_config_revision, changes=action_input.changes)
-        elif action_input.action == "apply":
-            data = await service.apply(action_input.workspace_root, operation_id=action_input.operation_id, expected_revision=action_input.expected_config_revision, changes=action_input.changes, request_id=action_input.request_id)
-        elif action_input.action == "resume":
-            data = await service.resume(action_input.workspace_root, operation_id=action_input.operation_id, request_id=action_input.request_id)
-        else:
-            data = service.get_operation(action_input.workspace_root, action_input.operation_id)
+        data = await service.apply(action_input.workspace_root, changes=action_input.changes)
         return AgUiActionResult(data={"action": action_input.action, "operation": data}, message="应用配置操作已完成。")
 
     return build_ag_ui_action_stream(

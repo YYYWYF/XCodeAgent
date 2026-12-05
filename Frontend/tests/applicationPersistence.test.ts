@@ -5,7 +5,6 @@ import path from 'node:path'
 import { buildApplicationSchema } from '../src/renderer/src/components/Welcome/utils'
 import { initialApplicationDraft } from '../src/renderer/src/components/Welcome/constants'
 import { assertCurrentApplicationSchema } from '../src/main/managedWorkspace'
-import { configChangesDigest } from '../src/renderer/src/service/applicationConfigOperation'
 import { saveApplication } from '../src/renderer/src/components/Welcome/applicationService'
 import { saveWorkspaceApplicationConfig } from '../src/renderer/src/service/applicationStorage'
 import type { ApplicationConfig, ApplicationDraft, ApplicationLifecycle } from '../src/renderer/src/typings'
@@ -95,13 +94,4 @@ test('分支 lifecycle 保存时排除实时目录错误，内存展示不受影
   } finally {
     Object.assign(globalThis, { window: originalWindow })
   }
-})
-
-
-test('前端提案摘要与 Python 对中文、数组和转义字符的摘要一致', async () => {
-  const backend = path.resolve(process.cwd(), '../Backend')
-  const changes = { appName: '应用\n名称', 'authorization.initialAdministratorSubjects': ['成员甲', 'member-2'], 'auth.enable': true }
-  const result = spawnSync(path.join(backend, '.venv/bin/python'), ['-c', 'import json,sys; from app.services.config_operation_state import changes_digest; print(changes_digest(json.load(sys.stdin)))'], { cwd: backend, input: JSON.stringify(changes), encoding: 'utf8' })
-  assert.equal(result.status, 0)
-  assert.equal(await configChangesDigest(changes), result.stdout.trim())
 })

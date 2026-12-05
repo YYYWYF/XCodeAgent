@@ -1,8 +1,6 @@
-"""配置操作身份和脱敏诊断，不保存配置值。"""
+"""本次配置请求的脱敏诊断，不保存配置值。"""
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from typing import Any
 
@@ -14,7 +12,7 @@ _STAGE_LABELS = {
 _SAFE_CODES = frozenset({
     'CONFIG_SAVE_FAILED', 'CONFIG_SNAPSHOT_INVALID', 'CONFIG_VALUE_INVALID', 'TEMPLATE_ENGINE_UNAVAILABLE',
     'TEMPLATE_PACKAGE_CONTRACT_INVALID', 'CONFIG_STRUCTURE_MISSING', 'MANAGED_SURFACE_CONFLICT',
-    'CONFIG_TARGET_CONFLICT', 'CONFIG_APPLY_FAILED', 'CONFIG_RECOVERY_REQUIRED',
+    'CONFIG_TARGET_CONFLICT', 'CONFIG_APPLY_FAILED',
     'TEMPLATE_STATE_INVALID', 'TEMPLATE_UPDATE_RECOVERY_REQUIRED', 'TEMPLATE_RECONCILE_DISABLED',
 })
 
@@ -41,12 +39,6 @@ def value_at(config: dict[str, Any], path: str) -> Any:
     return value
 
 
-def changes_digest(changes: dict[str, Any]) -> str:
-    """以 UTF-8、排序键和紧凑 JSON 生成跨端一致的 SHA-256。"""
-    encoded = json.dumps(changes, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def safe_failure_code(error: Exception) -> str:
     """优先识别已有固定错误码；绝不输出上游响应正文。"""
     prefix = str(error).split('：', 1)[0]
@@ -70,5 +62,11 @@ def safe_failure_target(error: Exception) -> str | None:
 
 def failure_summary(stage: str, code: str) -> str:
     """按真实阶段输出诊断，不根据用户提案推测未完成的工程范围。"""
-    hint = '模板引擎不可用，请检查模板服务连接后重试' if code == 'TEMPLATE_ENGINE_UNAVAILABLE' else '请根据错误码检查该环节后使用原操作重试'
-    return f'{_STAGE_LABELS.get(stage, "工程配置同步")}失败：{hint}'
+    hint = '模板引擎不可用，请检查模板服务连接后重试' if code == 'TEMPLATE_ENGINE_UNAVAILABLE' else '请检查该环节后重新提交最新配置'
+    details = {
+        'CONFIG_STRUCTURE_MISSING': '缺少必需的受管文件或配置字段',
+        'CONFIG_TARGET_CONFLICT': '目标文件存在重复键、非法格式、类型或路径冲突',
+        'CONFIG_SAVE_FAILED': 'application.json 写入失败，请检查文件权限及占用情况',
+        'CONFIG_APPLY_FAILED': '本次更新未全部完成，请检查文件权限、占用及相关服务',
+    }
+    return f'{_STAGE_LABELS.get(stage, "工程配置同步")}失败：{details.get(code, hint)}（{code}）'

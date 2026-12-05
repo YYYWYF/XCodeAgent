@@ -26,7 +26,7 @@ import type { ApplicationConfig, ApplicationBranch } from '../../typings'
  * 工作台自己改分支状态走的是 `pages/WorkbenchPage.tsx` 的 `persistApplicationConfig`，
  * 那里用 `mergeBranches`（内存是权威、只能增不能减），两条路径口径不同是刻意的。
  */
-export async function saveApplication(application: ApplicationConfig): Promise<ApplicationConfig> {
+export async function saveApplication(application: ApplicationConfig, options?: { settingsOnly?: boolean }): Promise<ApplicationConfig> {
   const persistedApplication = await encryptApplicationForPersistence(application)
   const workspaceRoot = persistedApplication.workspaceRoot?.trim()
   if (!workspaceRoot) throw new Error('应用缺少工作区路径，不能保存配置')
@@ -34,6 +34,7 @@ export async function saveApplication(application: ApplicationConfig): Promise<A
   let chain: { branches?: ApplicationBranch[]; branchName?: string } = {}
   try {
     const disk = await loadWorkspaceApplicationConfig(workspaceRoot)
+    if (options?.settingsOnly) Object.assign(schema, disk, { datasource: schema.datasource })
     chain = resolveBranchChain({
       diskBranches: disk.branches,
       diskBranchName: disk.branchName,
@@ -47,7 +48,7 @@ export async function saveApplication(application: ApplicationConfig): Promise<A
   const savedSchema = await saveWorkspaceApplicationConfig(workspaceRoot, {
     ...schema,
     ...chain
-  })
+  }, options)
   const savedApplication: ApplicationConfig = {
     ...persistedApplication,
     ...savedSchema,

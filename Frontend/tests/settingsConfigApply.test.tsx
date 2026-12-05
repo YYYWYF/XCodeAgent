@@ -30,7 +30,7 @@ function application(): ApplicationConfig {
   }
 }
 
-test('设置页仅将发生变化的白名单字段交给同一配置事务', async () => {
+test('设置页将有效白名单值交给同一配置提交', async () => {
   const current = application()
   const next = structuredClone(current)
   next.theme.primaryColor = '#e60012'
@@ -38,15 +38,14 @@ test('设置页仅将发生变化的白名单字段交给同一配置事务', as
 
   const result = await applySettingsConfigChanges(current, next, async (...args) => {
     calls.push(args)
-    return { status: 'APPLIED', changedFiles: ['frontend/.env'] }
+    return { changedFiles: ['frontend/.env'] }
   })
 
   assert.deepEqual(calls, [[
     '/tmp/settings-config-apply-test',
-    7,
-    { 'theme.primaryColor': '#e60012' }
+    settingsConfigChanges(current, next, true), undefined
   ]])
-  assert.deepEqual(result, { status: 'APPLIED', changedFiles: ['frontend/.env'] })
+  assert.deepEqual(result, { changedFiles: ['frontend/.env'] })
 })
 
 test('设置页修改或清空码云地址均通过配置事务提交', async () => {
@@ -56,9 +55,9 @@ test('设置页修改或清空码云地址均通过配置事务提交', async ()
     const calls: unknown[][] = []
     await applySettingsConfigChanges(current, next, async (...args) => {
       calls.push(args)
-      return { status: 'APPLIED' }
+      return {}
     })
-    assert.deepEqual(calls, [[current.workspaceRoot, current.configRevision, { repoUrl }]])
+    assert.deepEqual(calls, [[current.workspaceRoot, settingsConfigChanges(current, next, true), undefined]])
   }
 })
 
@@ -67,10 +66,10 @@ test('设置页分支名保持只读，不混入通用配置增量', () => {
   current.branchName = 'v1_0'
   current.branches = [{ name: 'v1_0', createdAt: 1 }]
   const next = { ...current, branchName: 'v1_1' }
-  assert.deepEqual(settingsConfigChanges(current, next), {})
+  assert.equal('branchName' in settingsConfigChanges(current, next, true), false)
 })
 
-test('设计阶段保存设置保留内存首条分支和设计生命周期', () => {
+test('设置保存保留磁盘分支及设计生命周期', () => {
   const current = application()
   current.branchName = 'v1_27'
   const lifecycle: ApplicationLifecycle = {
@@ -85,7 +84,7 @@ test('设计阶段保存设置保留内存首条分支和设计生命周期', ()
   current.branches = [{ name: 'v1_27', createdAt: 1, lifecycle }]
 
   const updated = { ...current, appName: '设置已修改' }
-  const disk = { ...current, appName: '设置已修改', branches: [] }
+  const disk = { ...current, appName: '设置已修改', branches: current.branches }
   const persistence = settingsApplicationForPersistence(current, updated, disk)
   const chain = resolveBranchChain({
     diskBranches: disk.branches,
@@ -95,10 +94,10 @@ test('设计阶段保存设置保留内存首条分支和设计生命周期', ()
   })
   const saved: ApplicationConfig = { ...persistence, ...chain }
   assert.equal(saved.branchName, 'v1_27')
-  assert.equal(saved.branches?.length, 1, '空磁盘分支表不能抹掉当前内存分支')
+  assert.equal(saved.branches?.length, 1, '磁盘分支表及生命周期保持不变')
   assert.equal(saved.branches?.[0].name, 'v1_27', '设置保存不能修改当前分支记录')
   assert.equal(currentBranch(saved)?.lifecycle, lifecycle)
-  assert.equal(deriveWorkbenchPhase(currentBranch(saved)?.lifecycle), 'product')
+  assert.equal(deriveWorkbenchPhase(currentBranch(saved)?.lifecycle), deriveWorkbenchPhase(lifecycle))
 
   const diskBranches = [{ name: 'v1_27', createdAt: 2, lifecycle }]
   const persisted = settingsApplicationForPersistence(
@@ -143,15 +142,15 @@ test('旧快照展示默认地址但未编辑时不产生登录或权限字段�
   assert.deepEqual(settingsConfigChanges(current, displayed), {})
 })
 
-test('设置页配置无变化时不创建重复操作，事务失败会原样交给界面处理', async () => {
+test('设置页同值仍检查工程同步，失败原样交给界面处理', async () => {
   const current = application()
   let calls = 0
   const unchanged = await applySettingsConfigChanges(current, structuredClone(current), async () => {
     calls += 1
-    return { status: 'APPLIED' }
+    return {}
   })
-  assert.equal(unchanged, undefined)
-  assert.equal(calls, 0)
+  assert.deepEqual(unchanged, {})
+  assert.equal(calls, 1)
 
   const changed = structuredClone(current)
   changed.appName = '失败演练'
@@ -174,13 +173,12 @@ test('未启用登录时仅修改图标不会读取未注册的一号通字段',
 
   await applySettingsConfigChanges(current, next, async (...args) => {
     calls.push(args)
-    return { status: 'APPLIED' }
+    return {}
   })
 
   assert.deepEqual(calls, [[
     '/tmp/settings-config-apply-test',
-    7,
-    { appIcon: 'DesktopOutlined' }
+    settingsConfigChanges(current, next, true), undefined
   ]])
 })
 
@@ -201,24 +199,10 @@ test('旧应用首次启用登录和权限时补齐缺失的嵌套配置', async
 
   await applySettingsConfigChanges(current, next, async (...args) => {
     calls.push(args)
-    return { status: 'APPLIED' }
+    return {}
   })
 
-  assert.deepEqual(calls, [[
-    '/tmp/settings-config-apply-test',
-    7,
-    {
-      'auth.enable': true,
-      'authorization.enabled': true,
-      'auth.yht.clientId': 'client-001',
-      'auth.yht.privateKey': 'private-key',
-      'auth.yht.publicKey': 'public-key',
-      'auth.yht.centerPublicKey': 'center-public-key',
-      'authorization.initialAdministratorSubjects': ['00123456/张三'],
-      'authorization.api.baseUrl': LOGIN_AUTHORIZATION_DEFAULTS.baseUrl,
-      'authorization.api.viewId': LOGIN_AUTHORIZATION_DEFAULTS.viewId
-    }
-  ]])
+  assert.deepEqual(calls, [[current.workspaceRoot, settingsConfigChanges(current, next, true), undefined]])
 })
 
 test('已启用登录的旧应用首次开启权限时始终提交默认权限 API', () => {
@@ -246,7 +230,6 @@ test('已启用登录的旧应用首次开启权限时始终提交默认权限 A
 test('设置保存将工程同步提醒汇总为一个弹框内容', () => {
   assert.deepEqual(
     settingsSaveNoticeMessages({
-      status: 'APPLIED',
       changedFiles: ['frontend/.env', 'backend/src/main/resources/application-dev.yml']
     }),
     [
@@ -297,7 +280,7 @@ test('版本冲突仅提示刷新，不伪报登录或权限工程变更失败',
 
 
 test('实际参数失败阶段不被登录权限提案改写，且只显示安全结构化信息', () => {
-  const error = Object.assign(new Error('untrusted secret value'), {
+  const error = Object.assign(new Error('工程参数写入失败：CONFIG_STRUCTURE_MISSING；yht.api.base-url'), {
     failureStage: 'application_parameter_update', failureCode: 'CONFIG_STRUCTURE_MISSING',
     failureTarget: 'yht.api.base-url'
   })

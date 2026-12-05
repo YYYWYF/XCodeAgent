@@ -545,7 +545,7 @@ class DirectModificationNodeTests(unittest.TestCase):
         """同值主题配置必须直接完成，不能回落到前端 Agent 路由。"""
 
         analysis = ConfigPrerequisiteAnalysis(
-            original_request="将应用主题色修改为蓝色", expected_config_revision=3,
+            original_request="将应用主题色修改为蓝色",
             config_intents=(), config_prerequisites=(), suggested_changes={},
             business_request_required=False,
         )

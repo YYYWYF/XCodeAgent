@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import re
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -14,15 +13,12 @@ from app.config import Settings
 from app.services.application_config.repository import ApplicationConfigRepository
 from app.services.application_config.initial_administrators import validate_admin_change, validate_new_admins
 from app.services.application_config.schema import ApplicationConfigError, normalize_application_configuration, validate_application_configuration
-from app.services.application_parameter_updater import ApplicationParameterUpdater
-from app.services.application_parameter_updater import ParameterUpdateError
+from app.services.application_parameter_updater import ApplicationParameterUpdater, ParameterUpdateError
 from app.services.template_reconcile.desired import compile_template_application_config, compile_template_capabilities
 from app.services.template_reconcile.transaction_v4 import recover_v4_transaction
 from app.services.template_reconcile.config_surfaces import ConfigSurfaceError
 from app.services.template_reconcile.service import TemplateReconcileService
 from app.services.template_reconcile.state_v3 import load_template_state_v3
-from app.utils.atomic_json import atomic_write_json
-from app.workspace.run_lease import workspace_run_leases
 
 _PATHS = frozenset({
     "appName", "appIcon", "repoUrl", "theme.primaryColor", "auth.enable",
@@ -37,7 +33,7 @@ _OPTIONAL_SCALAR_PATHS = frozenset({
 })
 _LOCKS: dict[str, asyncio.Lock] = {}
 from app.services.config_operation_state import (
-    ApplicationConfigOperationError, changes_digest as _changes_digest,
+    ApplicationConfigOperationError,
     value_at as _value_at, safe_failure_code as _safe_failure_code,
     safe_failure_target, failure_summary as _failure_summary,
 )
@@ -52,186 +48,64 @@ class ApplicationConfigOrchestrator:
         self._reconcile = TemplateReconcileService(settings)
         self._parameters = ApplicationParameterUpdater()
 
-    def preview(self, workspace: str | Path, *, expected_revision: int, changes: dict[str, Any]) -> dict[str, Any]:
-        """只读预检白名单值、配置依赖和已安装能力。"""
-
+    async def apply(self, workspace: str | Path, *, changes: dict[str, Any]) -> dict[str, Any]:
+        """读取最新配置并直接同步；单进程内同工作区重复请求立即拒绝。"""
         root = Path(workspace).expanduser().resolve()
-        current = self._load_current(root)
-        if current["configRevision"] != expected_revision:
-            raise ApplicationConfigOperationError("CONFIG_REVISION_CONFLICT", "配置已变化，请刷新后重试。")
-        proposed = self._merge(current, changes)
-        state_path = root / WORKSPACE_ARTIFACT_DIR / "template-state.json"
-        installed: set[str] = set()
-        if state_path.is_file():
-            installed = set(load_template_state_v3(root).effective)
-        desired = set()
-        if proposed["auth"]["enable"]:
-            desired.add("login")
-        if proposed["authorization"]["enabled"]:
-            desired.add("authorization")
-        if installed - desired:
-            raise ApplicationConfigOperationError("CAPABILITY_REMOVAL_UNSUPPORTED", "已安装的登录或权限能力不能关闭。")
-        parameter_files: list[str] = []
-        if state_path.is_file():
-            try:
-                # 新能力尚未通过 V4 生成受管节点时，预览不能抢先把缺结构误判为冲突。
-                parameter_files = list(self._parameters.preview(root, proposed, login_applied="login" in installed, authorization_applied="authorization" in installed).changed_files)
-            except ParameterUpdateError as exc:
-                raise ApplicationConfigOperationError(_safe_failure_code(exc), "工程参数预检失败。", failure_stage="application_parameter_update", failure_code=_safe_failure_code(exc), failure_target=safe_failure_target(exc)) from exc
-        changed = tuple(path for path in changes if _value_at(current, path) != _value_at(proposed, path))
-        return {
-            "expectedConfigRevision": expected_revision,
-            "changedKeys": list(changed),
-            "toInstall": sorted(desired - installed) if state_path.is_file() else [],
-            "requiresConfirmation": bool(changed),
-            "generated": state_path.is_file(),
-            "parameterFiles": parameter_files,
-        }
-
-    async def apply(self, workspace: str | Path, *, operation_id: str, expected_revision: int, changes: dict[str, Any], request_id: str | None = None) -> dict[str, Any]:
-        """幂等提交 Desired，随后收敛能力与参数，并持久化可恢复状态。"""
-
-        root = Path(workspace).expanduser().resolve()
-        if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", operation_id):
-            raise ApplicationConfigOperationError("CONFIG_OPERATION_INVALID", "operationId 无效。")
-        lock = _LOCKS.setdefault(str(root), asyncio.Lock())
-        async with lock:
-            if workspace_run_leases.active_owner(workspace_root=str(root), project_id=None) is not None:
-                raise ApplicationConfigOperationError("CONFIG_WORKSPACE_BUSY", "工作区有正在执行的任务。")
-            record = self._read_operation(root, operation_id)
-            if record is not None:
-                if (
-                    record["expectedConfigRevision"] != expected_revision
-                    or record.get("changesDigest") != _changes_digest(changes)
-                    or record.get("requestId") != request_id
-                ):
-                    raise ApplicationConfigOperationError("CONFIG_OPERATION_CONFLICT", "operationId 已绑定另一份配置提案。")
-                if record["status"] == "APPLIED":
-                    return record
-                if record["status"] not in {"APPLYING", "FAILED"}:
-                    raise ApplicationConfigOperationError("CONFIG_OPERATION_CONFLICT", "配置操作状态无效。")
-                current = self._load_current(root)
-                if current["configRevision"] == record["targetConfigRevision"]:
-                    if any(_value_at(current, path) != value for path, value in changes.items()):
-                        raise ApplicationConfigOperationError("CONFIG_REVISION_CONFLICT", "磁盘 Desired 与原提案不一致，请检查配置。")
-                    desired = current
-                elif current["configRevision"] == expected_revision:
-                    desired = self._merge(current, changes)
-                    desired["configRevision"] = record["targetConfigRevision"]
-                    self._save_desired(root, desired, record)
-                else:
-                    raise ApplicationConfigOperationError("CONFIG_REVISION_CONFLICT", "配置已由其他操作修改。")
-            else:
-                self._assert_no_pending_desired(root)
-                projection = self.preview(root, expected_revision=expected_revision, changes=changes)
-                current = self._load_current(root)
-                desired = self._merge(current, changes)
-                target_revision = expected_revision + (1 if projection["changedKeys"] else 0)
-                desired["configRevision"] = target_revision
-                record = {
-                    "operationId": operation_id,
-                    "status": "APPLYING",
-                    "expectedConfigRevision": expected_revision,
-                    "targetConfigRevision": target_revision,
-                    "changedKeys": list(changes),
-                    "changedFiles": [],
-                    "installedCapabilities": [],
-                    "requestId": request_id,
-                    "generated": projection["generated"],
-                    # 仅持久化提案的稳定摘要，重试时既能验证字段值又不会在运行态文件写入密钥。
-                    "changesDigest": _changes_digest(changes),
-                }
-                self._write_operation(root, record)
-                if target_revision != expected_revision:
-                    self._save_desired(root, desired, record)
-            record["status"] = "APPLYING"
-            record["progressStage"] = record.get("progressStage") or "DESIRED_SAVED"
-            self._write_operation(root, record)
-            failure_stage = "template_state_read"
-            try:
-                state_path = root / WORKSPACE_ARTIFACT_DIR / "template-state.json"
-                if record["generated"] and not state_path.is_file():
-                    raise ConfigSurfaceError("CONFIG_STRUCTURE_MISSING", ".devagentstudio/template-state.json")
-                if state_path.is_file():
-                    recover_v4_transaction(root)
-                    applied = {name: value.model_dump(mode="json") for name, value in load_template_state_v3(root).effective.items()}
-                    before = set(applied)
-                    # 仅修改名称、主题或参数时不能触发模板更新包；能力差异才进入 V4 收敛。
-                    if applied != compile_template_capabilities(desired):
-                        failure_stage = "template_capability_reconcile"
-                        await self._reconcile.reconcile_capabilities(root)
-                    failure_stage = "template_state_read"
-                    after = set(load_template_state_v3(root).effective)
-                    record["installedCapabilities"] = sorted(set(record["installedCapabilities"]) | (after - before))
-                    record["progressStage"] = "CAPABILITY_APPLIED"
-                    self._write_operation(root, record)
-                    failure_stage = "application_parameter_update"
-                    plan = self._parameters.preview(root, desired, login_applied="login" in after, authorization_applied="authorization" in after)
-                    self._parameters.apply(root, plan)
-                    record["changedFiles"] = list(plan.changed_files)
-                record["progressStage"] = "PARAMETERS_APPLIED"
-                self._write_operation(root, record)
-                # 失败操作恢复成功后清除旧错误码，避免 APPLIED 状态仍显示历史失败。
-                record.pop("errorCode", None)
-                record.pop("failureStage", None)
-                record.pop("failureSummary", None)
-                record.pop("failureCode", None)
-                record.pop("failureTarget", None)
-                record["status"] = "APPLIED"
-                record["configRevision"] = desired["configRevision"]
-                self._write_operation(root, record)
-                return record
-            except Exception as exc:
-                record["status"] = "FAILED"
-                # 持久状态只记录安全错误码，不写上游异常或任何字段值。
-                failure_code = _safe_failure_code(exc)
-                record["errorCode"] = failure_code
-                record["failureCode"] = failure_code
-                record["failureTarget"] = safe_failure_target(exc)
-                record["failureStage"] = failure_stage
-                record["failureSummary"] = _failure_summary(failure_stage, failure_code)
-                self._write_operation(root, record)
-                raise ApplicationConfigOperationError(
-                    failure_code,
-                    f"{record['failureSummary']}（内部错误码：{failure_code}），可使用原 operationId 重试。",
-                    failure_stage=failure_stage,
-                    failure_code=failure_code,
-                    failure_target=record["failureTarget"],
-                ) from exc
-
-    async def resume(self, workspace: str | Path, *, operation_id: str, request_id: str | None = None) -> dict[str, Any]:
-        """显式恢复已保存的 Desired；前端只提交身份，不重传旧凭据。"""
-        root = Path(workspace).expanduser().resolve()
-        record = self.get_operation(root, operation_id)
-        if record.get("requestId") != request_id:
-            raise ApplicationConfigOperationError("CONFIG_OPERATION_CONFLICT", "请回到原配置请求恢复操作。")
-        if record["status"] == "APPLIED":
-            return record
-        current = self._load_current(root)
-        if current["configRevision"] != record["targetConfigRevision"]:
-            raise ApplicationConfigOperationError("CONFIG_REVISION_CONFLICT", "原 Desired 尚未保存或已被修改，不能按磁盘恢复。")
-        changes = {path: _value_at(current, path) for path in record["changedKeys"]}
-        if any(not isinstance(value, (str, bool, list)) for value in changes.values()) or _changes_digest(changes) != record["changesDigest"]:
-            raise ApplicationConfigOperationError("CONFIG_OPERATION_CONFLICT", "磁盘 Desired 与原提案摘要不一致。")
-        return await self.apply(root, operation_id=operation_id, expected_revision=record["expectedConfigRevision"], changes=changes, request_id=request_id)
-
-    def _assert_no_pending_desired(self, root: Path) -> None:
-        """不同会话也不能跨过仍待同步的 Desired 创建新提案。"""
-        directory = root / WORKSPACE_ARTIFACT_DIR / "runtime/application-config"
-        revision = self._load_current(root)["configRevision"]
-        for path in directory.glob("*.json"):
-            record = self._read_operation(root, path.stem)
-            if record and record["status"] in {"APPLYING", "FAILED"} and (record.get("progressStage") in {"DESIRED_SAVED", "CAPABILITY_APPLIED", "PARAMETERS_APPLIED"} or record["targetConfigRevision"] != record["expectedConfigRevision"] and record["targetConfigRevision"] == revision):
-                raise ApplicationConfigOperationError("CONFIG_OPERATION_PENDING", "原配置操作尚未完成，请先使用原 operationId 恢复并刷新配置。")
-
-    def _save_desired(self, root: Path, desired: dict[str, Any], record: dict[str, Any]) -> None:
-        """初次提交和恢复都记录 Desired 写盘失败，不把失败归入模板安装。"""
+        if not root.is_dir():
+            raise ApplicationConfigOperationError("CONFIG_WORKSPACE_INVALID", "工作区目录不存在。")
+        lock = _LOCKS.setdefault(os.path.normcase(str(root)), asyncio.Lock())
+        if lock.locked():
+            raise ApplicationConfigOperationError("CONFIG_WORKSPACE_BUSY", "应用配置正在更新，请勿重复提交。")
+        await lock.acquire()
+        stage = "config_snapshot_read"
         try:
-            ApplicationConfigRepository(root).save(desired)
+            current = self._load_current(root)
+            desired = self._merge(current, changes)
+            state_path = root / WORKSPACE_ARTIFACT_DIR / "template-state.json"
+            # 工程文件是独立事实，缺失状态不能被误判为尚未生成。
+            generated = state_path.exists() or any((root / name).exists() for name in ("frontend", "backend"))
+            stage = "template_state_read"
+            if generated:
+                recover_v4_transaction(root)
+                if not state_path.is_file():
+                    raise ConfigSurfaceError("CONFIG_STRUCTURE_MISSING", ".devagentstudio/template-state.json")
+                applied = {name: value.model_dump(mode="json") for name, value in load_template_state_v3(root).effective.items()}
+            else:
+                applied = {}
+            target = compile_template_capabilities(desired)
+            if set(applied) - set(target):
+                raise ApplicationConfigOperationError("CAPABILITY_REMOVAL_UNSUPPORTED", "已安装的登录或权限能力不能关闭。")
+            changed_files: list[str] = []
+            if any(_value_at(current, path) != _value_at(desired, path) for path in set(changes) | {"auth.enable"}):
+                stage = "desired_save"
+                desired["configRevision"] = current["configRevision"] + 1
+                ApplicationConfigRepository(root).save(desired)
+                changed_files.append(".devagentstudio/application.json")
+            installed: list[str] = []
+            if generated:
+                stage = "template_capability_reconcile"
+                if applied != target:
+                    await self._reconcile.reconcile_capabilities(root)
+                stage = "template_state_read"
+                after = set(load_template_state_v3(root).effective)
+                installed = sorted(after - set(applied))
+                stage = "application_parameter_update"
+                result = self._parameters.update(root, desired, login_applied="login" in after, authorization_applied="authorization" in after)
+                changed_files.extend(result.changed_files)
+            return {"changedFiles": changed_files, "installedCapabilities": installed}
+        except ApplicationConfigOperationError:
+            raise
         except Exception as exc:
-            record.update(status="FAILED", errorCode="CONFIG_SAVE_FAILED", failureCode="CONFIG_SAVE_FAILED", failureStage="desired_save", failureTarget=".devagentstudio/application.json")
-            self._write_operation(root, record)
-            raise ApplicationConfigOperationError("CONFIG_SAVE_FAILED", "应用配置未保存，可使用原 operationId 重试。", failure_stage="desired_save", failure_code="CONFIG_SAVE_FAILED", failure_target=".devagentstudio/application.json") from exc
+            if stage == "template_state_read" and not isinstance(exc, ConfigSurfaceError):
+                raise ApplicationConfigOperationError("TEMPLATE_STATE_INVALID", "工程模板状态缺失或格式无效，请检查 .devagentstudio/template-state.json。", failure_stage=stage, failure_code="TEMPLATE_STATE_INVALID", failure_target=".devagentstudio/template-state.json") from exc
+            code = "CONFIG_SAVE_FAILED" if stage == "desired_save" else _safe_failure_code(exc)
+            target_path = ".devagentstudio/application.json" if stage == "desired_save" else safe_failure_target(exc)
+            missing = getattr(exc, "fields", ()) if isinstance(exc, ParameterUpdateError) else ()
+            safe_fields = [field for field in missing if field in {"PUBLIC_APP_NAME", "PUBLIC_APP_ICON", "PUBLIC_THEME_PRIMARY_COLOR", "PUBLIC_YHT_CLIENT_ID", "PUBLIC_YHT_AUTHORIZE_URI", "PUBLIC_YHT_END_URL", "PUBLIC_YHT_LOGOUT_SHARE_JS"}]
+            detail = ("；缺少字段：" + "、".join(safe_fields)) if safe_fields else ""
+            raise ApplicationConfigOperationError(code, _failure_summary(stage, code) + (f"；目标：{target_path}" if target_path else "") + detail, failure_stage=stage, failure_code=code, failure_target=target_path) from exc
+        finally:
+            lock.release()
 
     def _load_current(self, root: Path) -> dict[str, Any]:
         """将 canonical 读取错误转换为稳定安全的阶段诊断。"""
@@ -239,15 +113,6 @@ class ApplicationConfigOrchestrator:
             return ApplicationConfigRepository(root).load()
         except ApplicationConfigError as exc:
             raise ApplicationConfigOperationError("CONFIG_SNAPSHOT_INVALID", str(exc), failure_stage="config_snapshot_read", failure_code="CONFIG_SNAPSHOT_INVALID", failure_target=".devagentstudio/application.json") from exc
-
-    def get_operation(self, workspace: str | Path, operation_id: str) -> dict[str, Any]:
-        """读取仅含字段名和阶段的持久操作状态。"""
-
-        root = Path(workspace).expanduser().resolve()
-        record = self._read_operation(root, operation_id)
-        if record is None:
-            raise ApplicationConfigOperationError("CONFIG_OPERATION_MISSING", "找不到配置操作。")
-        return record
 
     def _merge(self, current: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
         """按字段白名单合并服务端当前配置，并确定性展开权限登录依赖。"""
@@ -302,31 +167,3 @@ class ApplicationConfigOrchestrator:
         except (ApplicationConfigError, ValueError) as exc:
             raise ApplicationConfigOperationError("CONFIG_VALUE_INVALID", "应用配置未满足当前能力或参数约束。") from exc
         return result
-
-    def _operation_path(self, root: Path, operation_id: str) -> Path:
-        """把经过格式校验的操作身份限定到工作区运行目录。"""
-
-        if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", operation_id):
-            raise ApplicationConfigOperationError("CONFIG_OPERATION_INVALID", "operationId 无效。")
-        return root / WORKSPACE_ARTIFACT_DIR / "runtime/application-config" / f"{operation_id}.json"
-
-    def _read_operation(self, root: Path, operation_id: str) -> dict[str, Any] | None:
-        """读取非敏感操作记录并拒绝损坏状态。"""
-
-        path = self._operation_path(root, operation_id)
-        if not path.exists():
-            return None
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise ApplicationConfigOperationError("CONFIG_OPERATION_INVALID", "配置操作记录损坏。") from exc
-        if not isinstance(record, dict) or record.get("operationId") != operation_id:
-            raise ApplicationConfigOperationError("CONFIG_OPERATION_INVALID", "配置操作记录身份不符。")
-        return record
-
-    def _write_operation(self, root: Path, record: dict[str, Any]) -> None:
-        """原子写入不含敏感字段值的操作进度。"""
-
-        path = self._operation_path(root, record["operationId"])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, record)
