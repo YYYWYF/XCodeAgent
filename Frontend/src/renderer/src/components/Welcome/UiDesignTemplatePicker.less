@@ -1,0 +1,22 @@
+// 模板选择经 Portal 展示，沿用工作台同步到 body 的明暗主题令牌。
+.@{class-prefix}-ui-design-template-picker-modal {
+  .ant-modal-content, .ant-modal-header {
+    color: var(--wb-text);
+    background: var(--wb-canvas);
+    border-color: var(--wb-border);
+  }
+  .ant-modal-title, .ant-modal-close, .ant-typography { color: var(--wb-text); }
+  .ant-typography-secondary { color: var(--wb-text-secondary); }
+  .@{class-prefix}-ui-design-template-card {
+    border-color: var(--wb-border);
+    &:hover, &.@{class-prefix}-selected { border-color: var(--wb-accent); }
+    &:hover { box-shadow: 0 4px 12px var(--wb-accent-soft); }
+    &.@{class-prefix}-selected::after { background: var(--wb-accent-active); }
+  }
+  .@{class-prefix}-ui-design-template-thumb { background: var(--wb-surface-subtle); }
+  .@{class-prefix}-ui-design-template-picker-hint {
+    color: var(--wb-text-secondary);
+    border-color: var(--wb-border);
+    background: var(--wb-editor);
+  }
+}

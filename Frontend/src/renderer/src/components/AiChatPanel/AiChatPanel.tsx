@@ -272,6 +272,7 @@ import {
   type PlanExecutionMode
 } from './planExecutionMode'
 import './AiChatPanel.less'
+import './DevelopmentWorkspaceLayout.less'
 
 // 把规划确认答案转成可读的用户操作文案，用于对话区留痕。
 // 不同 mode 对应不同的操作语义：确认全部设计稿/确认保存需求文档/进入项目规划等。
@@ -1255,6 +1256,7 @@ export default function AiChatPanel({
     return undefined
   }, [application.id, application.workspaceRoot, acceptancePassed, applicationLifecycle?.revision])
 
+  const workspaceOnLeft = activeWorkbenchPhase === 'development' && !versionReadOnly
   const {
     assistantPanelRatio,
     handlePanelSplitKeyDown,
@@ -1266,7 +1268,7 @@ export default function AiChatPanel({
     setRightPanelLayout,
     setRightPanel,
     splitDragging
-  } = useAssistantPreviewLayout()
+  } = useAssistantPreviewLayout(workspaceOnLeft)
   const pendingPlanningStageEntry = planningStageEntryTransferred(currentPlanningWorkflow)
   const rightPanel = useMemo(
     () => planningDocumentPanel(activeWorkbenchPhase, selectedRightPanel, pendingPlanningStageEntry),
@@ -1293,15 +1295,18 @@ export default function AiChatPanel({
     setRightPanelLayout((current) => (current === 'hidden' ? 'split' : current))
   }, [setRightPanelLayout])
   /**
-   * 三档布局切换。隐藏只收起工作区、不清除当前 tab，恢复后回到用户上一次看的内容；
-   * 分栏/全宽在没有面板内容时先给一个稳定的文档工作区，避免切过去是空的。
+   * 三档按钮始终控制屏幕右侧面板；开发阶段将右侧对话布局反向映射到左侧工作区尺寸。
+   * 保留当前 tab，重新展示工作区时没有内容才补上默认文档。
    */
   const handleRightPanelLayoutChange = useCallback(
     (layout: RightPanelLayout): void => {
-      if (layout !== 'hidden' && !rightPanel) setRightPanel({ type: 'doc' })
-      setRightPanelLayout(layout)
+      const workspaceLayout = workspaceOnLeft && layout !== 'split'
+        ? layout === 'hidden' ? 'full' : 'hidden'
+        : layout
+      if (workspaceLayout !== 'hidden' && !rightPanel) setRightPanel({ type: 'doc' })
+      setRightPanelLayout(workspaceLayout)
     },
-    [rightPanel, setRightPanel, setRightPanelLayout]
+    [rightPanel, setRightPanel, setRightPanelLayout, workspaceOnLeft]
   )
   /** 进入审查或验收时先展示对话分栏，验收全屏由当前执行的待验收状态驱动。 */
   const previousPhaseForLayoutRef = useRef<string | undefined>(undefined)
@@ -2461,6 +2466,7 @@ export default function AiChatPanel({
     handleRetryCodeReview,
     endingPlan,
     handleContinueRevisionBuild,
+    handleDesignFeedbackTransfer,
     handleEndPlan,
     handleResumePlan,
     handleSend,
@@ -3237,6 +3243,18 @@ export default function AiChatPanel({
   const phaseExecutionLabel = applicationOwnership.owner?.workbenchPhase
     ? WORKBENCH_PHASE_AGENTS[applicationOwnership.owner.workbenchPhase].label
     : WORKBENCH_PHASE_AGENTS[activeWorkbenchPhase].label
+  // 设计稿转交和历史新建对话共用同一个归属门禁，浏览页面不能绕过当前流程。
+  const sessionCreationDisabled = phaseSessionRunActive || isApplicationPlanningPhase
+  const sessionCreationDisabledReason = !sessionCreationDisabled ? '' :
+    pendingPlanActionable || applicationOwnerStatus === 'awaiting_confirmation' || applicationOwnerStatus === 'awaiting_user'
+      ? '当前有计划或流程待确认，请先处理后再返回。'
+      : applicationOwnership.state === 'conflicted'
+        ? '当前流程归属存在冲突，请先处理当前流程后再返回。'
+      : phaseExecutionStatus === 'stopping'
+        ? '当前流程正在停止，请等待停止完成后再返回。'
+        : phaseSessionRunActive
+          ? '当前有流程正在进行，请等待流程结束后再返回。'
+          : '当前处于规划流程，请先完成当前流程后再返回。'
   // 规划真实运行期间保留原开发输入限制；停止、待继续及文档状态不形成锁。
   const workflowInputLocked = workspaceBusy || pendingPlanActionable ||
     Boolean(developmentPlanningBlock && !currentSessionExecuting)
@@ -4444,7 +4462,7 @@ export default function AiChatPanel({
 
   /** 从历史面板进入空白对话草稿，首轮发送前不创建历史记录。 */
   const handleCreateChatSession = (): void => {
-    if (phaseSessionRunActive || isApplicationPlanningPhase) return
+    if (sessionCreationDisabled) return
     setPreviewError('')
     setRightPanel(undefined)
     setActiveView('chat')
@@ -5245,7 +5263,7 @@ export default function AiChatPanel({
     }
   }
 
-  const layoutControl = versionReadOnly ? undefined : (
+  const layoutControl = versionReadOnly || workspaceOnLeft ? undefined : (
     <RightPanelLayoutControl
       layoutLocked={acceptancePreviewFocus}
       onChange={handleRightPanelLayoutChange}
@@ -5257,6 +5275,7 @@ export default function AiChatPanel({
     <section
       className={cx(
         'ai-chat-panel',
+        workspaceOnLeft && 'development-workspace-left',
         showRightPanel && 'embedded-preview-open',
         // 全宽：右侧铺满、对话区归零（样式见 .right-panel-full）。
         rightPanelLayout === 'full' && 'right-panel-full',
@@ -5310,7 +5329,7 @@ export default function AiChatPanel({
             externalApisActive={activeView === 'externalApis'}
             dataSourcesEnabled={!isApplicationPlanningPhase && Boolean(application.workspaceRoot)}
             sessionError={sessionError}
-            sessionCreationDisabled={phaseSessionRunActive || isApplicationPlanningPhase}
+            sessionCreationDisabled={sessionCreationDisabled}
             historyReadOnly={planningHistoryOnly}
             sessionRunStates={displayedSessionRunStates}
             sessions={sessions}
@@ -5852,6 +5871,17 @@ export default function AiChatPanel({
         />
       )}
 
+      {/* 三档布局统一控制屏幕右侧内容；分栏时贴分隔条，隐藏或全屏时贴最右边线。 */}
+      {workspaceOnLeft && (showRightPanel || rightPanelLayout !== 'split') ? (
+        <RightPanelLayoutControl
+          layoutLocked={acceptancePreviewFocus}
+          onChange={handleRightPanelLayoutChange}
+          value={workspaceOnLeft && rightPanelLayout !== 'split'
+            ? rightPanelLayout === 'full' ? 'hidden' : 'full'
+            : rightPanelLayout}
+        />
+      ) : null}
+
       {!isApplicationPlanningPhase && workspaceRoot ? (
         <div
           className={cx('embedded-preview-pane', 'workspace-pane')}
@@ -5921,6 +5951,13 @@ export default function AiChatPanel({
           <div className={cx('workspace-content')}>
             <DevelopmentArtifactsPanel
               layoutControl={layoutControl}
+              transferDisabledReason={sessionCreationDisabledReason}
+              onTransferToProductAgent={async (instruction) => {
+                if (sessionCreationDisabled) throw new Error(sessionCreationDisabledReason)
+                // 沿开发对话的正式修改确认再回到权威需求节点，不直接切历史阶段或伪造确认。
+                await handleDesignFeedbackTransfer(instruction)
+                setGeneratingDetailTargetKey('')
+              }}
               planningCatalogStatus={planningCatalogStatus}
               onPlanningCatalogRetry={onPlanningCatalogRetry}
               theme={theme}
@@ -5952,11 +5989,6 @@ export default function AiChatPanel({
                 const url = composePreviewUrl(runtimePreviewBaseUrl, path)
                 if (url) setRightPanel({ type: 'preview', url, requestKey: url })
               } : undefined}
-              onShowPageDesign={(pageId) => {
-                // 从页面概览跳转到同页设计稿，复用文档目录的真实预览。
-                setUiDesignActivePageId(pageId)
-                artifactOutlineProps.onDocumentSelect?.('ui-design')
-              }}
               onShowArtifactFiles={() => setRightPanel({ type: 'source' })}
               workspaceRoot={workspaceRoot}
               outlineLocked={false}

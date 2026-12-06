@@ -66,6 +66,7 @@ export class UiDesignPageSource {
   private generating = false
   private sourceKey = ''
   private disposed = false
+  private refreshWaiters = new Set<() => void>()
 
   /** 仅在源码、状态或读取结果变化时通知共享视图，稳定轮询不制造重复渲染。 */
   private publish(next: DesignSourceSnapshot): void {
@@ -101,14 +102,17 @@ export class UiDesignPageSource {
   }
 
   /** 恢复可见或收到新生成信号时立即校准；慢请求期间最多合并一次后续读取。 */
-  refresh(): void {
+  refresh(): Promise<void> {
     clearTimeout(this.timer)
-    if (this.disposed || !this.visible()) return
+    if (this.disposed || !this.visible()) return Promise.resolve()
+    // 请求中的刷新要等待下一次真实读取，不能用提交前的旧回执解除页面 loading。
+    const completion = new Promise<void>((resolve) => this.refreshWaiters.add(resolve))
     if (this.inFlight) {
       this.refreshPending = true
-      return
+      return completion
     }
     void this.poll()
+    return completion
   }
 
   /** 隐藏只停止展示轮询，不触碰任何生成任务、消息流或执行登记。 */
@@ -122,11 +126,15 @@ export class UiDesignPageSource {
     this.pause()
     this.listeners.clear()
     this.snapshot = EMPTY_DESIGN_SOURCE
+    this.refreshWaiters.forEach((resolve) => resolve())
+    this.refreshWaiters.clear()
   }
 
   /** 等当前读取完成才安排下一轮；稳定磁盘终态覆盖快照中残留的 generating。 */
   private async poll(): Promise<void> {
     this.inFlight = true
+    const waiters = [...this.refreshWaiters]
+    this.refreshWaiters.clear()
     // 稳定后台刷新保留现有预览；首次读取及失败重试才显示加载，避免进度轮询反复闪烁。
     if (this.snapshot.error || Object.keys(this.snapshot.pageErrors).length)
       this.publish({ ...this.snapshot, loading: true })
@@ -152,6 +160,7 @@ export class UiDesignPageSource {
         error: error instanceof Error ? error.message : '设计稿读取失败，请重新读取。' })
     } finally {
       this.inFlight = false
+      waiters.forEach((resolve) => resolve())
       if (!this.disposed && this.visible()) {
         if (this.refreshPending) {
           this.refreshPending = false

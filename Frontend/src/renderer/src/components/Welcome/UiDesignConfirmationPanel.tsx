@@ -7,7 +7,7 @@ import {
   LayoutOutlined,
   ReloadOutlined
 } from '@ant-design/icons'
-import { Alert, Button, Input, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
+import { Alert, Button, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type {
@@ -33,11 +33,12 @@ import {
 import IterationBadge from '../IterationBadge'
 import DesignRenderer from '../DesignRenderer/DesignRenderer'
 import { getAvailableTemplates } from '../../service/templateService'
+import UiDesignTemplatePicker from './UiDesignTemplatePicker'
+import UiDesignFeedback from './UiDesignFeedback'
 import './UiDesignConfirmationPanel.less'
 
 const { Paragraph, Text } = Typography
 
-const { TextArea } = Input
 
 // 后台 UI 设计稿生成池的并发上限（与后端 Settings.ui_design_concurrency=3 对齐）。
 // 超过该数量的页面同时生成时，模型调用拥塞易导致输出为空/截断而失败；前端据此
@@ -246,9 +247,6 @@ export default function UiDesignConfirmationPanel({
   const templates = useMemo(() => getAvailableTemplates(), [])
   // 正在为哪个页面挑选模板（pageId，null=关闭模板选择弹窗）。
   const [templatePickerFor, setTemplatePickerFor] = useState<string | null>(null)
-  // 模板选择弹窗中悬浮预览的模板图片 url（null=不显示放大浮层）。
-  // hover 模板缩略图时设置，离开时清空；仅用于视觉放大，不改变卡片点击=选模板的行为。
-  const [templatePreviewImage, setTemplatePreviewImage] = useState<string | null>(null)
   // 正在执行动作（选模板/换一换）的 pageId 集合：这些页渲染区显示加载态，run 完成后清除。
   // 受控模式（外部传入）优先，否则用内部状态；变化时通知外部联动右侧加载态。
   const [internalActingPageIds, setInternalActingPageIds] = useState<string[]>([])
@@ -1215,31 +1213,17 @@ export default function UiDesignConfirmationPanel({
 
       <div className={cx('ui-design-confirm-footer')}>
         <div className={cx('ui-design-feedback-wrap')}>
-          <TextArea
-            autoSize={{ minRows: 2, maxRows: 4 }}
-            onChange={handleFeedbackChange}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && mentionOpen) {
-                setMentionOpen(false)
-                e.preventDefault()
-              }
-              // Enter 发送，Shift+Enter 换行。
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                if (canSubmitAdjust) submitAdjustPages()
-              }
-            }}
-            placeholder="输入 / 可唤起页面列表，并描述要调整的内容。
-按Enter 发送，Shift+Enter 换行。"
-            disabled={disabled}
-            ref={feedbackRef}
-            value={feedback}
-          />
+          <UiDesignFeedback value={feedback} onChange={handleFeedbackChange}
+            onSubmit={submitAdjustPages} canSubmit={canSubmitAdjust}
+            onEscape={() => { if (!mentionOpen) return false; setMentionOpen(false); return true }}
+            inputProps={{ autoSize: { minRows: 2, maxRows: 4 }, disabled, ref: feedbackRef,
+              placeholder: '输入 / 可唤起页面列表，并描述要调整的内容。\n按Enter 发送，Shift+Enter 换行。' }}
+            renderSubmit={(send) => (
           <Button
             className={cx('ui-design-send-btn')}
             disabled={!canSubmitAdjust}
             icon={<ArrowUpOutlined />}
-            onClick={submitAdjustPages}
+            onClick={send}
             shape="circle"
             title={
               uiGenerationInProgress
@@ -1250,6 +1234,7 @@ export default function UiDesignConfirmationPanel({
             }
             type="primary"
           />
+            )} />
           {mentionOpen && mentionCandidates.length > 0 ? (
             <div className={cx('ui-design-mention-popover')}>
               {mentionCandidates.map((p) => {
@@ -1314,89 +1299,12 @@ export default function UiDesignConfirmationPanel({
         ) : null}
       </Modal>
 
-      {/* ---------- 页面模板选择弹窗（逐页"选模板"即时提交） ---------- */}
-      <Modal
-        cancelText="取消"
-        footer={null}
-        onCancel={() => {
-          setTemplatePickerFor(null)
-          setTemplatePreviewImage(null)
-        }}
+      <UiDesignTemplatePicker
         open={Boolean(templatePickerFor)}
-        title="选择页面模板"
-        width={960}
-        wrapClassName={cx('ui-design-template-picker-modal')}
-      >
-        <div className={cx('ui-design-template-cards')}>
-          {(() => {
-            // 当前选模板页面的已选模板 id（有 template_id 才回显，换一换/LLM 生成的无）。
-            const pickerPage = pages.find((p) => (p.pageId || '') === templatePickerFor)
-            const currentTemplateId = pickerPage?.template_id
-            return templates.map((tpl) => {
-              const desc = tpl.manifest.description || ''
-              const previewImg = tpl.manifest.previewImage
-              const isSelected = currentTemplateId === tpl.manifest.id
-              return (
-                <div
-                  className={cx('ui-design-template-card', isSelected && 'selected')}
-                  key={tpl.manifest.id}
-                  onClick={() => confirmTemplatePick(tpl.manifest.id)}
-                >
-                  <div
-                    className={cx('ui-design-template-thumb')}
-                    onMouseEnter={() =>
-                      previewImg ? setTemplatePreviewImage(previewImg) : undefined
-                    }
-                    onMouseLeave={() => setTemplatePreviewImage(null)}
-                  >
-                    {previewImg ? (
-                      <>
-                        <img src={previewImg} alt={tpl.manifest.name} draggable={false} />
-                        {/* 默认显示的蒙层：淡灰遮罩 + 中央眼睛图标 + 操作提示文案。
-                            鼠标移入缩略图时蒙层淡出，同时触发大图预览浮层。
-                            pointer-events:none 让 hover 事件落在缩略图容器上，蒙层自身不拦截。 */}
-                        <div className={cx('ui-design-template-thumb-mask')}>
-                          <EyeOutlined className={cx('ui-design-template-thumb-mask-icon')} />
-                        </div>
-                      </>
-                    ) : (
-                      <div className={cx('ui-design-template-thumb-empty')}>
-                        <Text type="secondary" style={{ fontSize: 12 }}>
-                          暂无预览图
-                        </Text>
-                      </div>
-                    )}
-                  </div>
-                  <div className={cx('ui-design-template-card-body')}>
-                    <Text className={cx('ui-design-template-name')} strong>
-                      {tpl.manifest.name}
-                    </Text>
-                    <Text
-                      className={cx('ui-design-template-desc')}
-                      title={desc}
-                      type="secondary"
-                    >
-                      {desc}
-                    </Text>
-                  </div>
-                </div>
-              )
-            })
-          })()}
-        </div>
-        <Text className={cx('ui-design-template-picker-hint')}>
-          模板只定版式与结构（表格/表单/页签等），点击后由Studio把本页真实信息与操作填入该版式，
-          需重新生成一次，期间该页显示「生成中」。内容与「换一换」一致，只是版式由你指定。
-        </Text>
-        {/* 悬浮缩略图时的大图预览浮层：position:fixed 脱离 Modal 容器，覆盖在弹窗之上。
-            pointer-events:none 让鼠标事件穿透到下层的缩略图，避免浮层"盖住"鼠标导致 hover 抖动。
-            点击行为不变——浮层本身不响应，鼠标按下仍落在卡片上触发选模板。 */}
-        {templatePreviewImage ? (
-          <div className={cx('ui-design-template-image-zoom')}>
-            <img src={templatePreviewImage} alt="模板预览" draggable={false} />
-          </div>
-        ) : null}
-      </Modal>
+        templateId={pages.find((page) => page.pageId === templatePickerFor)?.template_id}
+        onClose={() => setTemplatePickerFor(null)}
+        onSelect={confirmTemplatePick}
+      />
     </section>
   )
 }

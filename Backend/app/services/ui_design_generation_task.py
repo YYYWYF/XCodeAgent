@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from app.services.page_templates import load_template_source
 from app.services.ui_design_generator import (
-    UiDesignStreamCancelled, generate_adjusted_page_react_code, generate_page_react_code,
+    UiDesignStreamCancelled, generate_adjusted_page_react_code, generate_page_react_code, load_page_code,
 )
 from app.services.ui_design_manifest import build_ui_page_manifest
 from app.services.run_workers import run_worker
@@ -42,6 +42,7 @@ class UiDesignGenerationTask:
     page_key: str
     action: str
     template_id: str = ""
+    instruction: str = ""
 
 
 class UiDesignGenerationCancelled(RuntimeError):
@@ -62,6 +63,15 @@ def generate_page_entry(task: UiDesignGenerationTask, *, should_cancel: Callable
                 "Treat the supplied template only as a visual reference. Replace its business semantics "
                 "with exactly the ProductPlan information items and actions; preserve no undeclared fields or actions.",
                 should_cancel=should_cancel, business_operation="adapt_ui_design_template",
+            )
+        elif task.action == "adjust_pages":
+            # 开发页仍使用设计阶段的同一修改器；只调整当前设计稿，不改产品文档。
+            previous = load_page_code(task.project_dir, task.page_key)
+            if not previous:
+                raise ValueError("本页尚未生成设计稿，请先生成。")
+            code = generate_adjusted_page_react_code(
+                task.spec_page, task.page_key, task.project_dir, previous, task.instruction,
+                should_cancel=should_cancel,
             )
         else:
             code = generate_page_react_code(task.spec_page, task.page_key, task.project_dir, should_cancel=should_cancel)

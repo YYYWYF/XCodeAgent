@@ -1,5 +1,6 @@
 import { Button } from 'antd'
 import type { ReactElement } from 'react'
+import { useState } from 'react'
 import type { WorkflowRunPayload } from '../../../../typings'
 import { cx } from '../../../../utils'
 import ApplicationOutline from '../ApplicationOutline'
@@ -11,6 +12,7 @@ import type { EndpointRecoveryReporter } from '../../hooks/useEndpointDesignReco
 import './DevelopmentArtifactsPanel.less'
 import ArtifactDocument from './ArtifactDocument'
 import PageArtifactOverview from './PageArtifactOverview'
+import PageArtifactDesign from './PageArtifactDesign'
 
 type Props = ApplicationOutlineProps & {
   theme: 'light' | 'dark'
@@ -27,8 +29,9 @@ type Props = ApplicationOutlineProps & {
   pageArtifactWorkflow?: WorkflowRunPayload
   initialUiDesignPageId?: string
   onPreviewArtifactPage?: (path: string) => void
-  onShowPageDesign: (pageId: string) => void
   onShowArtifactFiles: () => void
+  onTransferToProductAgent?: (instruction: string) => Promise<void>
+  transferDisabledReason?: string
   onConfigureApi?: (target: { apiContractId: string; endpointId: string; label?: string }) => void
 }
 
@@ -47,12 +50,14 @@ export default function DevelopmentArtifactsPanel({
   pageArtifactWorkflow,
   initialUiDesignPageId,
   onPreviewArtifactPage,
-  onShowPageDesign,
   onShowArtifactFiles,
+  onTransferToProductAgent,
+  transferDisabledReason,
   onConfigureApi,
   onEndpointRecovery,
   ...outlineProps
 }: Props): ReactElement {
+  const [designPageId, setDesignPageId] = useState('')
   const selectedEntity = outlineProps.entities.find(
     (entity) => entity.id === outlineProps.selectedEntityId
   )
@@ -120,6 +125,12 @@ export default function DevelopmentArtifactsPanel({
           ) : (
             <EndpointDesignResult detail={detail} />
           )
+        ) : selectedPage && workspaceRoot && designPageId === selectedPage.pageId ? (
+          <PageArtifactDesign key={`${workspaceRoot}:${selectedPage.pageId}`}
+            onTransferToProductAgent={onTransferToProductAgent}
+            transferDisabledReason={transferDisabledReason}
+            workspaceRoot={workspaceRoot} page={selectedPage} pages={outlineProps.pages}
+            onBack={() => setDesignPageId('')} />
         ) : selectedPage && workspaceRoot ? (
           <PageArtifactOverview
             key={`${workspaceRoot}:${selectedPage.pageId}`}
@@ -129,7 +140,7 @@ export default function DevelopmentArtifactsPanel({
             workflow={pageArtifactWorkflow}
             catalogLoading={outlineProps.planningCatalogStatus?.loading}
             onPreviewPage={onPreviewArtifactPage}
-            onShowDesign={onShowPageDesign}
+            onShowDesign={setDesignPageId}
             onShowFiles={onShowArtifactFiles}
             onEndpointSelect={(endpoint) => outlineProps.onApiEndpointSelect({
               apiContractId: endpoint.apiContractId,

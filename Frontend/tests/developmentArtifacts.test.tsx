@@ -5,6 +5,7 @@ import './developmentNextStep.test'
 import './artifactDocumentEmptyState.test'
 import './uiDesignBrowsing.test'
 import './pageArtifactOverview.test'
+import './pageArtifactDesign.test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {

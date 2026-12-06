@@ -1,0 +1,59 @@
+"""把开发阶段的单页设计稿操作连接到现有生成池和生成器。"""
+
+from pathlib import Path
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from app.services.page_artifact_overview import _document
+from app.services.ui_design_generation_pool import get_ui_design_generation_pool
+from app.services.ui_design_generation_task import UiDesignGenerationTask, run_ui_design_thread
+from app.services.ui_design_generator import derive_page_key
+from app.services.ui_design_project_setup import setup_ui_design_project
+from app.services.ui_design_feedback import resolve_ui_design_feedback
+
+
+async def submit_page_design(
+    workspace: str, page_id: str, action: str, *, template_id: str = "", instruction: str = "",
+    on_ui_ready: Callable[[], Awaitable[None]] | None = None,
+) -> dict[str, Any]:
+    """只从当前正式产品规划取得单页输入，复用原池的排队、写盘和停止语义。"""
+    root = Path(workspace).expanduser().resolve()
+    product = _document(root, "plans/product-plan.json")
+    if product.get("confirmation_status") != "confirmed":
+        raise ValueError("请先确认产品规划，再生成页面设计稿。")
+    matches = [page for page in product.get("pages", [])
+        if isinstance(page, dict) and page.get("pageId") == page_id]
+    if len(matches) != 1 or matches[0].get("_change_status") == "deleted":
+        raise ValueError("当前产品规划中没有可操作的对应页面，请刷新目录。")
+    if action == "select_template" and not template_id:
+        raise ValueError("请选择页面模板。")
+    if action == "adjust_pages" and not instruction.strip():
+        raise ValueError("请填写设计稿修改意见。")
+    if action == "adjust_pages":
+        manifest = get_ui_design_generation_pool()._read_manifest(str(root), "")
+        feedback = await resolve_ui_design_feedback(instruction,
+                requirement_spec=_document(root, "specs/requirement-spec.json"),
+                product_plan=product, ui_designs=manifest)
+        if feedback["transferToProduct"]:
+            # 只返回交接意图，不入生成池、不写产品文档；由原正式修改流程处理确认与回退。
+            return {"pageId": page_id, **feedback, "instruction": instruction}
+        if on_ui_ready:
+            await on_ui_ready()
+    setup = await run_ui_design_thread(setup_ui_design_project, str(root))
+    if setup["status"] != "ready":
+        raise ValueError(setup["message"])
+    # 目录准备会让出事件循环，随后读取最新清单再派生名称，保留其他页刚提交的键。
+    pool = get_ui_design_generation_pool()
+    manifest = pool._read_manifest(str(root), "")
+    pages = manifest.get("pages", [])
+    current = next((page for page in pages if page.get("pageId") == page_id), {})
+    used_keys = {"DefaultPage", *(str(page.get("page_key") or "") for page in pages)}
+    page_key = str(current.get("page_key") or "") or derive_page_key(matches[0], used_keys)
+    task = UiDesignGenerationTask(
+        workspace=str(root), project_id="", project_dir=str(setup["project_dir"]),
+        page_id=page_id, spec_page=matches[0], page_key=page_key, action=action,
+        template_id=template_id, instruction=instruction,
+    )
+    accepted = await pool.submit([task])
+    return {"pageId": page_id, "accepted": page_id in accepted,
+        "pageStatus": "queued" if page_id in accepted else "generating"}

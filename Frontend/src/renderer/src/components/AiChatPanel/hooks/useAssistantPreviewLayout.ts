@@ -7,7 +7,7 @@ import type {
   SetStateAction
 } from 'react'
 import { useEffect, useRef, useState } from 'react'
-import { DEFAULT_ASSISTANT_PANEL_RATIO } from '../constants'
+import { DEFAULT_ASSISTANT_PANEL_RATIO, DEVELOPMENT_ASSISTANT_PANEL_RATIO } from '../constants'
 import type { RightPanelLayout, RightPanelState } from '../types'
 import type { WorkbenchPhase } from '../../../workbenchPhase'
 import { clampAssistantPanelRatio } from '../utils'
@@ -34,11 +34,15 @@ export function phaseEntryRightPanelLayout(
   return phase === 'review' || phase === 'acceptance' ? 'split' : currentLayout
 }
 
-/** 管理右侧工作区的三档布局与默认均分宽度，所有内容共用用户调整后的分栏比例。 */
-export function useAssistantPreviewLayout(): AssistantPreviewLayout {
+/** 管理工作区的三档布局，并按实际左右位置调整拖动与键盘方向。 */
+export function useAssistantPreviewLayout(workspaceOnLeft = false): AssistantPreviewLayout {
   const panelRef = useRef<HTMLElement | null>(null)
   const [rightPanel, setRightPanel] = useState<RightPanelState>()
-  const [assistantPanelRatio, setAssistantPanelRatio] = useState(DEFAULT_ASSISTANT_PANEL_RATIO)
+  const [defaultAssistantPanelRatio, setDefaultAssistantPanelRatio] = useState(DEFAULT_ASSISTANT_PANEL_RATIO)
+  const [developmentAssistantPanelRatio, setDevelopmentAssistantPanelRatio] = useState(DEVELOPMENT_ASSISTANT_PANEL_RATIO)
+  // 两种布局分别保留拖动比例，开发阶段默认缩窄对话，不影响设计和计划阶段。
+  const assistantPanelRatio = workspaceOnLeft ? developmentAssistantPanelRatio : defaultAssistantPanelRatio
+  const setAssistantPanelRatio = workspaceOnLeft ? setDevelopmentAssistantPanelRatio : setDefaultAssistantPanelRatio
   // 三档布局取代了原先布尔式的 rightPanelOpen：隐藏与全宽在尺寸上互斥，
   // 用单一状态源避免"开着但铺满"这类组合态。
   const [rightPanelLayout, setRightPanelLayout] = useState<RightPanelLayout>('split')
@@ -64,7 +68,7 @@ export function useAssistantPreviewLayout(): AssistantPreviewLayout {
     if (nextRatio !== assistantPanelRatio) {
       setAssistantPanelRatio(nextRatio)
     }
-  }, [assistantPanelRatio, rightPanelLayout])
+  }, [assistantPanelRatio, rightPanelLayout, setAssistantPanelRatio])
 
   useEffect(() => {
     if (rightPanelLayout !== 'split') return undefined
@@ -76,7 +80,7 @@ export function useAssistantPreviewLayout(): AssistantPreviewLayout {
 
     window.addEventListener('resize', handleWindowResize)
     return () => window.removeEventListener('resize', handleWindowResize)
-  }, [rightPanelLayout])
+  }, [rightPanelLayout, setAssistantPanelRatio])
 
   useEffect(() => {
     if (!splitDragging) return undefined
@@ -86,14 +90,19 @@ export function useAssistantPreviewLayout(): AssistantPreviewLayout {
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
 
+    /** 根据对话区所在的一侧计算宽度，使分隔线始终跟随鼠标。 */
     const handleMouseMove = (event: MouseEvent): void => {
       const panelRect = panelRef.current?.getBoundingClientRect()
       if (!panelRect || panelRect.width <= 0) return
 
       setAssistantPanelRatio(
-        clampAssistantPanelRatio((event.clientX - panelRect.left) / panelRect.width)
+        clampAssistantPanelRatio(
+          (workspaceOnLeft ? panelRect.right - event.clientX : event.clientX - panelRect.left) /
+            panelRect.width
+        )
       )
     }
+    /** 松开鼠标后结束分栏拖动。 */
     const handleMouseUp = (): void => setSplitDragging(false)
 
     window.addEventListener('mousemove', handleMouseMove)
@@ -105,8 +114,9 @@ export function useAssistantPreviewLayout(): AssistantPreviewLayout {
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('mouseup', handleMouseUp)
     }
-  }, [splitDragging])
+  }, [splitDragging, workspaceOnLeft, setAssistantPanelRatio])
 
+  /** 按下分隔条后开始调整分栏宽度。 */
   const handlePanelSplitDragStart = (event: ReactMouseEvent<HTMLDivElement>): void => {
     event.preventDefault()
     setSplitDragging(true)
@@ -116,7 +126,7 @@ export function useAssistantPreviewLayout(): AssistantPreviewLayout {
   const handlePanelSplitKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
-    const direction = event.key === 'ArrowLeft' ? -1 : 1
+    const direction = (event.key === 'ArrowLeft' ? -1 : 1) * (workspaceOnLeft ? -1 : 1)
     setAssistantPanelRatio((currentRatio) =>
       clampAssistantPanelRatio(currentRatio + direction * 0.02)
     )

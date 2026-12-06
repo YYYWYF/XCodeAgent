@@ -15,7 +15,7 @@ type Props = {
 export default function DocumentOutline({ query, selectedKey, onSelect }: Props): ReactElement {
   const [expanded, setExpanded] = useState(true)
   const documents = ARTIFACT_DOCUMENTS.filter((doc) =>
-    doc.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+    doc.key !== 'ui-design' && doc.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   )
   return (
     <section className={cx('outline-section')}>

@@ -1,0 +1,79 @@
+// 开发阶段分成快捷栏、文档、对话三列；快捷栏独立占据最左边，不随对话移动。
+.@{class-prefix}-ai-chat-panel.@{class-prefix}-development-workspace-left {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) minmax(0, var(--assistant-panel-width, 30%));
+  grid-template-rows: minmax(0, 1fr);
+
+  > .@{class-prefix}-ai-chat-assistant {
+    // 保留原组件和会话状态，让内部快捷栏与对话区分别参与三列布局。
+    display: contents;
+
+    > .@{class-prefix}-session-sidebar {
+      grid-column: 1;
+      grid-row: 1;
+    }
+
+    > .@{class-prefix}-ai-chat-main {
+      grid-column: 3;
+      grid-row: 1;
+    }
+  }
+
+  > .@{class-prefix}-embedded-preview-pane {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  > .@{class-prefix}-panel-split-handle {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: start;
+  }
+
+  &:not(.@{class-prefix}-embedded-preview-open) {
+    grid-template-columns: 68px 0 minmax(0, 1fr);
+  }
+
+  &.@{class-prefix}-right-panel-full.@{class-prefix}-embedded-preview-open {
+    grid-template-columns: 68px minmax(0, 1fr) 0;
+  }
+
+  // 复用当前布局控件的行为，只把开发阶段的控件移到左右面板的分隔边。
+  > .@{class-prefix}-right-panel-layout-control {
+    left: calc(100% - var(--assistant-panel-width, 30%));
+    right: auto;
+  }
+
+  &.@{class-prefix}-right-panel-full > .@{class-prefix}-right-panel-layout-control,
+  &:not(.@{class-prefix}-embedded-preview-open) > .@{class-prefix}-right-panel-layout-control {
+    left: auto;
+    right: 0;
+  }
+}
+
+// 窄窗口的文档与对话上下排列，快捷栏仍固定在最左边。
+@media (max-width: 900px) {
+  .@{class-prefix}-ai-chat-panel.@{class-prefix}-development-workspace-left.@{class-prefix}-embedded-preview-open {
+    grid-template-columns: 68px minmax(0, 1fr);
+    grid-template-rows: minmax(220px, 42fr) minmax(340px, 58fr);
+
+    > .@{class-prefix}-ai-chat-assistant > .@{class-prefix}-session-sidebar {
+      grid-row: 1 / -1;
+    }
+
+    > .@{class-prefix}-ai-chat-assistant > .@{class-prefix}-ai-chat-main {
+      grid-column: 2;
+      grid-row: 2;
+    }
+
+    > .@{class-prefix}-embedded-preview-pane {
+      border-top: 0;
+      border-bottom: 1px solid var(--wb-border);
+    }
+
+    &.@{class-prefix}-right-panel-full {
+      grid-template-columns: 68px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+  }
+}

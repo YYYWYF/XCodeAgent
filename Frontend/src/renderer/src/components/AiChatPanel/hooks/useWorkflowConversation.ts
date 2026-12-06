@@ -330,6 +330,7 @@ type UseWorkflowConversationResult = {
     workflowDebug?: WorkflowDebugOptions,
     confirmScopeBeforeExecution?: boolean
   ) => Promise<void>
+  handleDesignFeedbackTransfer: (request: string) => Promise<void>
   handleStartDetailConfirmation: (
     selectedPageId: string,
     pageLabel: string,
@@ -1017,6 +1018,18 @@ export function useWorkflowConversation({
     if (sent && conversation && inspectedElementContext) {
       onElementContextConsumed(inspectedElementContext)
     }
+  }
+
+  /** 设计稿识别出产品变更后只转交原文，不绑定页面；沿用原阶段和会话恢复，不覆盖输入草稿。 */
+  const handleDesignFeedbackTransfer = async (request: string): Promise<void> => {
+    if (loading || workspaceBusy || workbenchExecutionRunning(
+      ownedWorkbenchExecution(applicationLifecycleRef.current, activeSession))) {
+      throw new Error('当前会话正在处理其他任务，请稍后重试转交。')
+    }
+    const sessionIdentity = await ensureActiveSession()
+    const sent = await sendWorkflowMessage(request, { sessionIdentity, titleFrom: request,
+      clearDraft: false, conversation: true, conversationTarget: null })
+    if (!sent) throw new Error('产品修改请求尚未成功提交，请重试。')
   }
 
   /** 在开发会话消费 TechnicalPlan continuation，由后端确定目标分析或具体开发入口。 */
@@ -2784,6 +2797,7 @@ export function useWorkflowConversation({
     error,
     handleAcceptPreview,
     handleContinueRevisionBuild,
+    handleDesignFeedbackTransfer,
     handleExecuteRecoveryAction,
     handleRetryCodeReview,
     handleRetryBuildTask,

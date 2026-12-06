@@ -59,7 +59,7 @@ export function mergeUiDesignPageSources<T extends UiDesignPageLike>(
 export function useUiDesignPagesWithCode<T extends UiDesignPageLike>(
   workspaceRoot: string | undefined,
   sourcePages: T[] | undefined
-): { pages: T[]; loading: boolean; error?: string; pageErrors: Record<string, string>; retry: () => void } {
+): { pages: T[]; loading: boolean; error?: string; pageErrors: Record<string, string>; retry: () => Promise<void> } {
   const visible = useContext(UiReadVisibility)
   const sourceRef = useRef<UiDesignPageSource>()
   const [disk, setDisk] = useState<{ workspace?: string; value: DesignSourceSnapshot }>({
@@ -95,7 +95,7 @@ export function useUiDesignPagesWithCode<T extends UiDesignPageLike>(
     [sourcePages, snapshot]
   )
   /** 显式重读共享源码源，不要求清单身份或生成状态先发生变化。 */
-  const retry = useCallback((): void => sourceRef.current?.refresh(), [])
+  const retry = useCallback((): Promise<void> => sourceRef.current?.refresh() ?? Promise.resolve(), [])
   return { pages, loading: Boolean(workspaceRoot && visible && snapshot.loading), error: snapshot.error,
     pageErrors: snapshot.pageErrors, retry }
 }

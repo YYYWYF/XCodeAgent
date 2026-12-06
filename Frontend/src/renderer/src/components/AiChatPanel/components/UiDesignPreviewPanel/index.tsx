@@ -1,6 +1,6 @@
 import { CheckOutlined, InboxOutlined } from '@ant-design/icons'
 import { Alert, Button, Typography } from 'antd'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useMemo } from 'react'
 import DesignRenderer from '../../../DesignRenderer/DesignRenderer'
 import RichLoading from '../DesignProgress/RichLoading'
@@ -28,6 +28,12 @@ type Props = {
   readError?: string
   onRetryRead?: () => void
   selectionMissing?: boolean
+  /** 独立页面入口使用本地已有操作说明，设计阶段保留原提示。 */
+  emptyHint?: string
+  /** 单页详情不重复展示页面切换栏，其他入口保留原布局。 */
+  showPageList?: boolean
+  /** 仅替换未生成时的展示，读取、错误与 loading 仍走原分支。 */
+  emptyContent?: ReactNode
   /** 当前选中页 id。 */
   activePageId: string
   /** 当前选中页的 .tsx 源码（DesignRenderer 编译渲染）。 */
@@ -50,6 +56,9 @@ export default function UiDesignPreviewPanel({
   readError,
   onRetryRead,
   selectionMissing = false,
+  emptyHint,
+  showPageList = true,
+  emptyContent,
   activePageId,
   code,
   generating,
@@ -82,7 +91,7 @@ export default function UiDesignPreviewPanel({
 
   return (
     <div className={cx('ui-design-preview-panel')}>
-      <aside className={cx('ui-design-preview-anchor')}>
+      {showPageList ? <aside className={cx('ui-design-preview-anchor')}>
         <nav className={cx('ui-design-preview-list')}>
           {pages.map((page, index) => {
             const pageId = page.pageId || `page-${index + 1}`
@@ -117,7 +126,7 @@ export default function UiDesignPreviewPanel({
             )
           })}
         </nav>
-      </aside>
+      </aside> : null}
       <div className={cx('ui-design-preview-stage')}>
         {selectionMissing ? <Alert className={cx('ui-design-read-notice')} type="info" showIcon
           message="原选页面已不存在，请从页面列表选择其他设计稿。" /> : null}
@@ -138,11 +147,11 @@ export default function UiDesignPreviewPanel({
               code={code}
               title={`设计稿-${activePage?.name || activePageId}`}
             />
-          ) : (
+          ) : emptyContent ?? (
             <div className={cx('ui-design-preview-empty')}>
               <InboxOutlined className={cx('ui-design-preview-empty-icon')} />
               <Text strong>{readOnly ? '暂无设计稿' : '本页尚未生成设计稿'}</Text>
-              <Text type="secondary">{readOnly ? '当前页面暂无可预览的设计稿。' : '在中间区点击「换一换」或「选模板」生成'}</Text>
+              <Text type="secondary">{emptyHint || (readOnly ? '当前页面暂无可预览的设计稿。' : '在中间区点击「换一换」或「选模板」生成')}</Text>
             </div>
           )}
         </div>

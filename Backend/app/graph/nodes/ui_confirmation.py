@@ -613,51 +613,34 @@ async def _apply_adjust_pages(
             product_plan,
         )
 
-    # 用户未通过 @页面名 指定目标时，让大模型根据 instruction + 所有页面信息
-    # 自行判断需要调整哪些页面。
+    # 两个入口使用同一业务边界；指定页面只限定 UI 目标，不能绕过需求变更识别。
+    from app.services.ui_design_feedback import requires_product_flow
+    if await requires_product_flow(instruction,
+            requirement_spec=state.get("requirement_spec") if isinstance(state.get("requirement_spec"), dict) else None,
+            product_plan=product_plan, ui_designs={"pages": pages}):
+        _emit_progress(
+            "检测到页面级新增/删除请求，需要走产品意图识别",
+            ready=0,
+            total=0,
+            pages=list(pages),
+            adjust_total=0,
+            adjust_ready=0,
+        )
+        return (
+            {
+                "schema_version": UI_MANIFEST_SCHEMA_VERSION,
+                "confirmation_status": "pending_user_confirmation",
+                "product_plan_sha256": _product_plan_hash_for(product_plan),
+                "pages": pages,
+                # 告知前端：这条请求超出 UI 调整范围，应转交产品 Agent。
+                # 前端据此弹出「转交产品 Agent」按钮，把同一段指令作为
+                # design_change_request 提交到产品意图识别路径。
+                "structural_change": True,
+                "structural_change_instruction": instruction,
+            },
+            product_plan,
+        )
     if not page_ids:
-        # 用现成的产品意图分类模型识别"这条请求是不是页面级新增/删除"。比硬编码
-        # 关键词鲁棒得多——能处理「删掉」「把某页拿掉」「我要新增一个 XX 页」等
-        # 各种自然语言表达。判定为「不是 ui_change + ui 层级」时（例如
-        # requirement_change + product_behavior/requirement），就说明这条请求
-        # 超出 UI 调整范畴，必须走产品意图识别路径（design_intent_analysis）。
-        from app.agents.design_conversation.router import classify_design_conversation
-
-        decision = await run_ui_design_thread(
-            classify_design_conversation,
-            instruction,
-            requirement_spec=state.get("requirement_spec")
-            if isinstance(state.get("requirement_spec"), dict)
-            else None,
-            product_plan=product_plan,
-            ui_designs={"pages": pages} if isinstance(pages, list) else None,
-        )
-        is_pure_ui_adjust = (
-            decision.intent == "ui_change" and decision.change_level == "ui"
-        )
-        if not is_pure_ui_adjust:
-            _emit_progress(
-                "检测到页面级新增/删除请求，需要走产品意图识别",
-                ready=0,
-                total=0,
-                pages=list(pages),
-                adjust_total=0,
-                adjust_ready=0,
-            )
-            return (
-                {
-                    "schema_version": UI_MANIFEST_SCHEMA_VERSION,
-                    "confirmation_status": "pending_user_confirmation",
-                    "product_plan_sha256": _product_plan_hash_for(product_plan),
-                    "pages": pages,
-                    # 告知前端：这条请求超出 UI 调整范围，应转交产品 Agent。
-                    # 前端据此弹出「转交产品 Agent」按钮，把同一段指令作为
-                    # design_change_request 提交到产品意图识别路径。
-                    "structural_change": True,
-                    "structural_change_instruction": instruction,
-                },
-                product_plan,
-            )
         _emit_progress(
             "正在分析需要调整的页面…",
             ready=0,

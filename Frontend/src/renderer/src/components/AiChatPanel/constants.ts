@@ -2,6 +2,8 @@ import type { ChatCopy } from './types'
 
 // 对话与右侧工作区默认各占一半，切换内容后保留用户拖动调整的比例。
 export const DEFAULT_ASSISTANT_PANEL_RATIO = 0.5
+// 开发阶段为左侧文档留出更多空间，右侧对话默认占三成。
+export const DEVELOPMENT_ASSISTANT_PANEL_RATIO = 0.3
 export const MIN_ASSISTANT_PANEL_RATIO = 0.3
 export const MIN_RIGHT_PANEL_RATIO = 0.2
 export const SPLIT_HANDLE_WIDTH = 10
