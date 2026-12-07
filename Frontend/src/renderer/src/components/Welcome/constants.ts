@@ -50,6 +50,9 @@ export const initialApplicationDraft: ApplicationDraft = {
       useBuiltin: false
     }
   },
+  runiu: {
+    enabled: false
+  },
   envText: '',
   auth: {
     enable: false,

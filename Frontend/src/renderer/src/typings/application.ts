@@ -170,6 +170,10 @@ export interface ApplicationSchemaConfig {
     primaryColor: string
   }
   datasource: ApplicationDatasourceConfig
+  /** 新建项目时是否启用孺牛模板能力。 */
+  runiu?: {
+    enabled: boolean
+  }
   env: string[]
   menus: {
     enable: boolean
@@ -521,6 +525,8 @@ export interface ApplicationDraft {
   layout: ApplicationSchemaConfig['layout']
   theme: ApplicationSchemaConfig['theme']
   datasource: ApplicationDatasourceDraft
+  /** 新建项目时是否启用孺牛模板能力。 */
+  runiu?: NonNullable<ApplicationSchemaConfig['runiu']>
   envText: string
   menus: {
     enable: boolean

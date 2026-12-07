@@ -35,6 +35,9 @@ def normalize_application_configuration(application: Any) -> dict[str, Any]:
     if not isinstance(application, dict):
         return application
     result = deepcopy(application)
+    runiu = result.setdefault("runiu", {})
+    if isinstance(runiu, dict):
+        runiu.setdefault("enabled", False)
     auth = result.get("auth")
     if isinstance(auth, dict):
         yht = auth.setdefault("yht", {})
@@ -87,6 +90,9 @@ def validate_application_snapshot(application: Any) -> dict[str, Any]:
         if type(value) is not bool:
             raise ApplicationConfigError(f"application.json 的 {path} 必须是布尔值。")
         values[path] = value
+    runiu = application.get("runiu", {"enabled": False})
+    if not isinstance(runiu, dict) or set(runiu) != {"enabled"} or type(runiu.get("enabled")) is not bool:
+        raise ApplicationConfigError("application.json.runiu.enabled 必须是布尔值。")
     if set(application["authorization"]) not in (
         {"enabled", "initialAdministratorSubjects"},
         {"enabled", "initialAdministratorSubjects", "api"},

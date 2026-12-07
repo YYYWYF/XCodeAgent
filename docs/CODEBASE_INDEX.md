@@ -452,6 +452,8 @@ For small local edits that do not change structure or ownership, leave the index
 
 ## Top-Level Map
 
+- 新建项目阶段的孺牛接入由 `Frontend/src/renderer/src/components/Welcome/RuniuConfigFields.tsx` 展示开关和固定 `runiu_task` DDL，`Frontend/src/renderer/src/components/Welcome/utils.ts` 将 `runiu.enabled` 写入 canonical `application.json`；后端 `services/application_config/schema.py` 校验该标识，`services/template_reconcile/desired.py` 将启用状态编译为 `runiu` 模板能力，供后续 Template Engine 拉取通用孺牛代码。当前阶段不生成业务 API，也不保存牛牛接口契约。
+
 - 内置表保留数据升级：Studio 的 `/entity-tables/run` 使用 `preview_upgrade` 查询实际表的当前 CREATE，与已保存的目标 CREATE 一起交给 AI 生成 ALTER。升级弹窗可勾选实际表中目标 CREATE 未定义的字段，`removeColumns` 经实时差异核对后生成删列子句，同步字段等普通变更时追加到同一条 ALTER。用户审阅确认后，`execute_upgrade` 通过数据库服务的 `POST /managed-database/datasources/{datasourceKey}/table-alters` 以普通 JSON 提交原语句并获取操作回执。删列在执行前重新核对字段及 SQL，并明确附带 `allowColumnRemoval`。数据库服务只允许操作当前应用拥有的已建表，登记 `ALTER` 操作并异步执行，仍通过原操作记录与结构检查查看结果。无结构差异时入口禁用。见 [实体建表接入](ENTITY_TABLE_EXECUTION.md)。
 - 实体字段差异展示：`EntityFieldDifferences.tsx` 供模拟数据表和建表 DDL 共用。`EntityTableStatus.tsx` 分别展示实时数据库字段与实体字段设计的差异，以及数据库服务返回的实际表与已保存目标建表语句的结构差异。`services/entity_ddl.py` 将目标建表语句的字段名与实体设计比对，经 `/entity-tables/run` 的 `ddlPreview.fieldDifferences` 返回 `kind` 和 `name`。完整 SQL 结构核验仍负责执行判断。
 - 内置数据库整体说明：`docs/BUILTIN_DATASOURCE_OVERALL_REVIEW.md` 汇总已选共享 Schema 方案、用户主流程、SaaS 职责与当前边界。注册合同见 `docs/MANAGED_DATABASE_REGISTRATION.md`，实体建表及版本交付见 `docs/ENTITY_TABLE_EXECUTION.md`，数据源与 API 映射见 `docs/BUILTIN_DATASOURCE_METADATA.md`。数据库服务实现位于 `springboot-template` 仓库的 `template-engine/engine-service`，部署及初始化脚本入口见该仓库 README。

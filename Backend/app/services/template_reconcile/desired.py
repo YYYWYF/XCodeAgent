@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 
-_SUPPORTED_CAPABILITIES = frozenset({"login", "authorization"})
+_SUPPORTED_CAPABILITIES = frozenset({"login", "authorization", "runiu"})
 _PRIMARY_COLOR_PATTERN = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _YHT_AUTHN_SOURCE = "yst"
 _YHT_CONFIG_FIELDS = (
@@ -35,6 +35,11 @@ def compile_template_capabilities(application_config: Any) -> dict[str, dict[str
         capabilities["login"] = {"enabled": True, "config": {}}
     if authorization.get("enabled") is True:
         capabilities["authorization"] = {"enabled": True, "config": {}}
+    runiu = application_config.get("runiu", {"enabled": False})
+    if not isinstance(runiu, dict) or type(runiu.get("enabled")) is not bool:
+        raise TemplateCapabilityError("application.json.runiu.enabled 必须是布尔值。")
+    if runiu.get("enabled") is True:
+        capabilities["runiu"] = {"enabled": True, "config": {}}
     return capabilities
 
 

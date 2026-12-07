@@ -169,6 +169,9 @@ export function buildApplicationSchema(values: ApplicationDraft): ApplicationSch
     layout: values.layout,
     theme: values.theme,
     datasource,
+    runiu: {
+      enabled: values.runiu?.enabled === true
+    },
     env: parseEnv(values.envText),
     menus: { ...values.menus, homeMenuKey: '', items: [] },
     apis: [],

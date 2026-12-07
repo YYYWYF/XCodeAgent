@@ -22,6 +22,7 @@ import {
 import { TabHintInput } from './components/TabHintInput'
 import DatasourceConfigFields from './DatasourceConfigFields'
 import ApplicationConfigEditor from './ApplicationConfigEditor'
+import RuniuConfigFields from './RuniuConfigFields'
 
 const { Text } = Typography
 
@@ -290,6 +291,8 @@ export default function ApplicationForm({
           </Form.Item>
         </section>
       )}
+
+      {!isSettingsMode ? <RuniuConfigFields form={form} /> : null}
 
       <ApplicationConfigEditor
         form={form}
