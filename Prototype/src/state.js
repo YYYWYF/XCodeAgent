@@ -6,6 +6,7 @@ export const state = {
   designStep: 0, uiGenerated: false, uiVariant: 0, uiSkipped: false,
   requirementFeedback: '', planFeedback: '', revisionEditing: '',
   tab: '', section: '概览', target: '', targetKind: '', buildStep: '', completed: [],
+  phaseConversationHistory: {}, phaseMessages: {}, forceConversationBottom: false,
   selectedArtifact: 'page', selectedFilePath: 'docs/requirement-spec.md', mappingStep: '', mappingConfirmed: false, mappingSourceSelected: false, mappingDescription: '', mappingAssistantOpen: false, mappingManualFields: {}, fieldMappings: {},
   testStep: 0, performanceSkipped: false, reviewStep: 0, accepted: false, released: false,
   productivityMethod: '', previousEffort: '', studioEffort: '', productivityRecord: null,

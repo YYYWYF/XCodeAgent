@@ -1,20 +1,28 @@
-import { state, projectMemory, buildApiDebugUrl } from './state.js?v=20261122b';
-import { completedDemo, aiMappingHints } from './data/demo-case.js?v=20261124c';
-import { toast } from './components/feedback.js?v=20261118o';
-import { home } from './pages/home.js?v=20261123e';
-import { create } from './pages/create-application.js?v=20261123e';
-import { openWorkspace } from './pages/open-workspace.js?v=20261123e';
-import { workbench } from './pages/workbench.js?v=20261124j';
-import { currentRoute } from './router.js?v=20261118o';
-import { updateAnnotations } from './components/annotations.js?v=20261118o';
+import { state, projectMemory, buildApiDebugUrl } from './state.js?v=20261207f';
+import { completedDemo, aiMappingHints } from './data/demo-case.js?v=20261207f';
+import { toast } from './components/feedback.js?v=20261207f';
+import { home } from './pages/home.js?v=20261207f';
+import { create } from './pages/create-application.js?v=20261207p';
+import { openWorkspace } from './pages/open-workspace.js?v=20261207f';
+import { workbench } from './pages/workbench.js?v=20261207p';
+import { currentRoute } from './router.js?v=20261207f';
+import { updateAnnotations } from './components/annotations.js?v=20261207f';
+import { addImportedConversationNote, handleRequirementClick, handleRequirementSubmit, prepareRequirementImport, reviseImportedRequirementDocument, saveInlineRequirementEdit } from './requirement-import.js?v=20261207p';
+import { unresolvedQuestions } from './data/requirement-import.js?v=20261207p';
+import { saveClarificationDraft, submitClarification } from './components/requirement-review.js?v=20261207p';
 
 const app = document.querySelector('#app');
 // 根据地址显示欢迎页、项目弹窗或工作台。
 function render() {
+  const previousScroll = app.querySelector('.assistant-scroll');
+  const previousTop = previousScroll?.scrollTop || 0;
+  const followedLatest = Boolean(state.forceConversationBottom || (previousScroll &&
+    previousScroll.scrollHeight - previousScroll.clientHeight - previousScroll.scrollTop <= 36));
   const route = currentRoute();
   document.body.classList.toggle('workbench-page', route === 'workbench' || route === 'planning');
   document.body.classList.toggle('welcome-active', ['home','create','open'].includes(route));
   app.innerHTML = route==='create'?create():route==='open'?openWorkspace():route==='workbench'||route==='planning'?workbench():home();
+  if (app.querySelector('.req-overlay')) app.querySelector('.wb-shell').inert = true;
   const diagnoseButton=app.querySelector('[data-action="service-diagnose"]');
   if (diagnoseButton) {
     const selectedService=state.tab==='接口调试'?'service-backend':'service-frontend';
@@ -22,7 +30,41 @@ function render() {
     diagnoseButton.disabled=state.serviceRepairStep!=='plan'||!failureMatches;
     diagnoseButton.title=diagnoseButton.disabled?'仅当前服务启动失败时可用':'';
   }
+  const nextScroll = app.querySelector('.assistant-scroll');
+  if (nextScroll) {
+    if (followedLatest) nextScroll.scrollTop = nextScroll.scrollHeight;
+    else if (previousScroll) nextScroll.scrollTop = Math.min(previousTop, Math.max(0,nextScroll.scrollHeight-nextScroll.clientHeight));
+  }
+  state.forceConversationBottom = false;
   updateAnnotations(route);
+}
+
+// 在阶段或任务卡片推进前，把当前对话内容存成只读历史，保留在对应阶段。
+function archiveCurrentConversation() {
+  if (state.phase===0 && state.requirementImport && !state.isDemo) return;
+  const current = document.querySelector('.conversation-current');
+  if (!current) return;
+  const snapshot = current.cloneNode(true);
+  snapshot.querySelectorAll('button,form,input,textarea,select,[role="alert"],.flow-actions').forEach(element => element.remove());
+  const html = snapshot.innerHTML.trim();
+  if (!html) return;
+  state.phaseConversationHistory ||= {};
+  const history = state.phaseConversationHistory[state.phase] ||= [];
+  if (history.at(-1) !== html) history.push(html);
+  state.phaseMessages ||= {};
+  state.phaseMessages[state.phase] = [];
+  state.forceConversationBottom = true;
+}
+
+// UI 设计动作沿用当前设计阶段对话，并记录为该阶段的 Agent 往返。
+function recordUiDesignTurn(request, reply) {
+  const review = state.phase===0 && state.requirementImport && state.designStep>0
+    ? state.requirementImport : null;
+  if (review) {
+    review.uiDesignMessages ||= [];
+    review.uiDesignMessages.push({request,reply});
+  } else archiveCurrentConversation();
+  state.forceConversationBottom = true;
 }
 
 // 切换面板宽度后将固定画布归回左边缘，避免横向滚动让分隔线控件看起来漂移。
@@ -32,18 +74,24 @@ function resetCanvasHorizontalScroll() {
 }
 
 // 进入阶段时设置该阶段默认展示的产物。
-function enterPhase(phase) {
+function enterPhase(phase, initialMessage='') {
   if (state.acceptancePreflightStatus==='checking' && phase!==state.phase) {
     state.acceptancePreflightRun++;
     state.acceptancePreflightStatus='idle';
   }
   state.phase = phase;
+  if (initialMessage.trim()) {
+    state.phaseMessages ||= {};
+    state.phaseMessages[phase] ||= [];
+    state.phaseMessages[phase].push(initialMessage);
+  }
   state.reached = Math.max(state.reached, phase);
   state.pane = ''; state.auxDetail = ''; state.modal = ''; state.mappingAssistantOpen=false; state.previewStatus = false;
   state.section = phase===1?'架构':'概览';
   state.tab = phase===0?(state.designStep?'UI设计稿':'需求文档'):phase===1?'技术规划':phase===3&&state.testStep?'测试报告':phase===4&&state.reviewStep?'审查报告':phase===5?'应用预览':'开发产物';
   if (phase===5) state.panelLayout='full';
   else state.panelLayout='split';
+  state.forceConversationBottom = true;
   render();
   resetCanvasHorizontalScroll();
 }
@@ -53,6 +101,7 @@ function beginBuild(name, kind) {
   if (state.buildStep && !['complete'].includes(state.buildStep) && state.target !== name) {
     toast('请先完成当前开发任务。'); return;
   }
+  archiveCurrentConversation();
   state.target = name; state.targetKind = kind;
   state.selectedArtifact = kind==='api'?'api':'page'; state.pane = ''; state.tab = '开发产物';
   state.buildStep = state.mappingConfirmed ? 'task-ready' : 'mapping';
@@ -106,6 +155,8 @@ function openDebug(tab) {
 // 每次进入验收前读取当前服务状态，按后端、前端顺序补启动未运行的服务。
 function beginAcceptancePreflight() {
   if (state.acceptancePreflightStatus==='checking') return;
+  if (state.phase===5) archiveCurrentConversation();
+  state.forceConversationBottom = true;
   const originPhase=state.phase;
   const runId=++state.acceptancePreflightRun;
   const isCurrentRun=()=>runId===state.acceptancePreflightRun;
@@ -185,24 +236,40 @@ async function copyServiceLog(kind) {
 function handleAction(action) {
   switch (action) {
     case 'choose-folder': toast('请在项目目录中填写演示路径。'); return;
-    case 'requirement-edit': state.revisionEditing='requirement'; break;
-    case 'plan-edit': state.revisionEditing='plan'; break;
-    case 'revision-cancel': state.revisionEditing=''; break;
+    case 'requirement-edit': state.revisionEditing='requirement'; state.forceConversationBottom=true; break;
+    case 'plan-edit': state.revisionEditing='plan'; state.forceConversationBottom=true; break;
+    case 'revision-cancel':
+      if (state.requirementImport && state.revisionEditing==='requirement') state.requirementFeedback='';
+      state.revisionEditing=''; break;
     case 'requirement-revise':
     case 'plan-revise': {
       const value = document.querySelector('#revision-text').value.trim();
       if (!value) { toast('请填写修改意见。'); return; }
-      if (action==='requirement-revise') state.requirementFeedback=value; else state.planFeedback=value;
+      if (action==='requirement-revise') {
+        state.requirementFeedback=value;
+        if (!state.isDemo && state.requirementImport && !state.designStep) {
+          reviseImportedRequirementDocument(state.requirementImport,value);
+        } else archiveCurrentConversation();
+      } else { archiveCurrentConversation(); state.planFeedback=value; }
       state.revisionEditing=''; break;
     }
-    case 'requirement-confirm': state.designStep=1; state.tab='UI设计稿'; break;
+    case 'requirement-confirm':
+      if (!state.isDemo && state.requirementImport && unresolvedQuestions(state.requirementImport).length) return;
+      if (!state.requirementImport) archiveCurrentConversation();
+      state.forceConversationBottom=true;
+      state.designStep=1; state.tab='UI设计稿'; break;
     case 'ui-view': state.tab='UI设计稿'; break;
     case 'ui-template': state.modal='ui-template'; break;
-    case 'ui-template-use': state.modal=''; state.uiGenerated=true; state.uiSkipped=false; state.uiVariant++; state.tab='UI设计稿'; break;
-    case 'ui-generate': state.uiGenerated=true; state.uiSkipped=false; state.uiVariant++; state.tab='UI设计稿'; break;
-    case 'ui-adjust': { const value=document.querySelector('#ui-feedback')?.value.trim(); if (!value) { toast('请填写设计调整意见。'); return; } state.uiFeedback=value; state.uiGenerated=true; state.uiSkipped=false; state.uiVariant++; state.tab='UI设计稿'; break; }
-    case 'ui-skip': state.uiSkipped=true; state.uiGenerated=false; state.tab='UI设计稿'; break;
-    case 'design-next': if (state.uiGenerated || state.uiSkipped) enterPhase(1); return;
+    case 'ui-template-use': recordUiDesignTurn('使用 UI 设计模板','产品 Agent 已生成门户首页设计稿，可在右侧预览。'); state.modal=''; state.uiGenerated=true; state.uiSkipped=false; state.uiVariant++; state.tab='UI设计稿'; break;
+    case 'ui-generate': recordUiDesignTurn('生成门户首页 UI 设计稿','产品 Agent 已生成门户首页设计稿，可在右侧预览。'); state.uiGenerated=true; state.uiSkipped=false; state.uiVariant++; state.tab='UI设计稿'; break;
+    case 'ui-adjust': { const value=document.querySelector('#ui-feedback')?.value.trim(); if (!value) { toast('请填写设计调整意见。'); return; } recordUiDesignTurn(value,'产品 Agent 已根据意见更新门户首页设计稿，可在右侧预览。'); state.uiFeedback=value; state.uiGenerated=true; state.uiSkipped=false; state.uiVariant++; state.tab='UI设计稿'; break; }
+    case 'ui-skip': recordUiDesignTurn('跳过 UI 设计','已记录跳过 UI 设计，仍可在右侧关联视觉参考后重新生成。'); state.uiSkipped=true; state.uiGenerated=false; state.tab='UI设计稿'; break;
+    case 'design-next': {
+      const importedPages = state.phase===0 && !state.isDemo && state.requirementImport?.sections?.['页面'];
+      const allImportedPagesGenerated = Boolean(importedPages?.length && importedPages.every(page => state.requirementImport.generated?.[page.id]));
+      if (state.uiSkipped || (importedPages ? allImportedPagesGenerated : state.uiGenerated)) enterPhase(1);
+      return;
+    }
     case 'plan-confirm': enterPhase(2); return;
     case 'start-api': beginBuild('查询新闻列表','api'); return;
     case 'start-page': beginBuild('门户首页','page'); return;
@@ -237,12 +304,13 @@ function handleAction(action) {
     case 'mapping-save':
       if (!state.mappingSourceSelected || !(state.databaseTables[state.database]||[]).includes('portal_news') || Object.keys(state.fieldMappings).length<10 || Object.values(state.fieldMappings).some(value=>!value)) { toast('请先选择数据表并完成字段映射。'); return; }
       state.mappingConfirmed=true; state.mappingStep='confirmed'; toast('映射已保存，等待统一检测。'); break;
-    case 'mapping-check': if (!state.mappingConfirmed) { toast('请先保存并确认映射。'); return; } state.buildStep='task-ready'; state.tab='待确认任务'; break;
+    case 'mapping-check': if (!state.mappingConfirmed) { toast('请先保存并确认映射。'); return; } archiveCurrentConversation(); state.buildStep='task-ready'; state.tab='待确认任务'; break;
     case 'view-task-plan': state.tab='待确认任务'; break;
     case 'task-regenerate': toast('任务计划已重新生成，请审阅。'); return;
-    case 'task-discard': state.buildStep=''; state.target=''; state.tab='开发产物'; break;
-    case 'task-confirm': state.buildStep='running'; state.tab='开发产物'; break;
+    case 'task-discard': archiveCurrentConversation(); state.buildStep=''; state.target=''; state.tab='开发产物'; break;
+    case 'task-confirm': archiveCurrentConversation(); state.buildStep='running'; state.tab='开发产物'; break;
     case 'build-result':
+      archiveCurrentConversation();
       if (!state.completed.includes(state.target)) state.completed.push(state.target);
       state.buildStep='complete'; state.tab='开发产物'; break;
     case 'review-changes': state.tab='应用文件'; break;
@@ -292,19 +360,20 @@ function handleAction(action) {
     case 'service-open-backend': openDebug('接口调试'); state.debugServiceMenuOpen=true; state.debugLogOpen=true; break;
     case 'panel-full': state.panelLayout=state.panelLayout==='full'?'split':'full'; break;
     case 'go-test': if (state.completed.length<2) { toast('请先完成页面和接口开发。'); return; } state.testStep=0; enterPhase(3); return;
-    case 'test-perform': state.testStep=1; state.performanceSkipped=false; state.tab='测试报告'; break;
-    case 'test-skip': state.testStep=1; state.performanceSkipped=true; state.tab='测试报告'; break;
+    case 'test-perform': archiveCurrentConversation(); state.testStep=1; state.performanceSkipped=false; state.tab='测试报告'; break;
+    case 'test-skip': archiveCurrentConversation(); state.testStep=1; state.performanceSkipped=true; state.tab='测试报告'; break;
     case 'show-test-report': state.tab='测试报告'; break;
     case 'go-review': if (!state.testStep) { toast('请先完成测试。'); return; } enterPhase(4); return;
-    case 'run-review': state.reviewStep=1; state.tab='审查报告'; break;
+    case 'run-review': archiveCurrentConversation(); state.reviewStep=1; state.tab='审查报告'; break;
     case 'show-review-report': state.tab='审查报告'; break;
     case 'go-acceptance': if (!state.reviewStep) { toast('请先完成审查。'); return; } beginAcceptancePreflight(); return;
-    case 'replay-acceptance': state.accepted=false; state.released=false; state.tab='应用预览'; state.panelLayout='full'; state.acceptanceReminderDismissed=false; break;
+    case 'replay-acceptance': archiveCurrentConversation(); state.accepted=false; state.released=false; state.tab='应用预览'; state.panelLayout='full'; state.acceptanceReminderDismissed=false; break;
     case 'checkpoint-later': state.acceptanceReminderDismissed=true; break;
     case 'checkpoint-review': state.modal='checkpoint'; break;
     case 'checkpoint-confirm': if (!document.querySelector('#checkpoint-note')?.value.trim()) { toast('请填写变更说明。'); return; } state.acceptanceReminderDismissed=true; state.modal=''; toast('已完成版本保存演示。'); break;
     case 'accept':
       if (!state.frontendServiceRunning || !state.backendServiceRunning) { beginAcceptancePreflight(); return; }
+      archiveCurrentConversation();
       state.accepted=true; state.panelLayout='split'; state.tab='应用预览';
       // 验收通过后自动弹出生成版本弹框，衔接版本提交动作。
       state.releaseNote='门户首页已接入新闻资讯数据，按行情聚焦、战略推动、一线扫描、文化故事四个区块分类展示新闻列表，每条新闻直接呈现序号、标题、概要、维度、发布日期、来源与内容。'; state.modal='release'; break;
@@ -312,7 +381,7 @@ function handleAction(action) {
     case 'accept-feedback': {
       const value=document.querySelector('#accept-feedback')?.value.trim();
       if (!value) { toast('请填写验收意见。'); return; }
-      state.acceptanceFeedback=value; state.lastMessage=`验收反馈：${value}`; state.isDemo=false; state.accepted=false; state.buildStep='complete'; enterPhase(2); return;
+      state.acceptanceFeedback=value; state.isDemo=false; state.accepted=false; state.buildStep='complete'; enterPhase(2,`验收反馈：${value}`); return;
     }
     case 'release': if (state.accepted && !state.released) { state.releaseNote='门户首页已接入新闻资讯数据，按行情聚焦、战略推动、一线扫描、文化故事四个区块分类展示新闻列表，每条新闻直接呈现序号、标题、概要、维度、发布日期、来源与内容。'; state.modal='release'; } break;
     case 'release-confirm': {
@@ -343,10 +412,18 @@ document.addEventListener('click', event => {
   if (el?.dataset.pane) { state.pane=state.pane===el.dataset.pane?'':el.dataset.pane; state.auxDetail=''; state.auxModal=''; state.versionMenu=false; render(); return; }
   if (dismissedAuxiliary) { state.pane=''; state.auxDetail=''; state.auxModal=''; }
   if (!el) { if ((dismissedAuxiliary||dismissedMappingAssistant) && !target?.closest('a[href]')) render(); return; }
+  if (el.dataset.req) { handleRequirementClick(el, render); return; }
+  if (el.dataset.reqSource) {
+    state.requirementImport.sourceKind=el.dataset.reqSource;
+    state.tab='需求材料';
+    render();
+    return;
+  }
   if (el.id==='help') { toast('帮助入口'); if (dismissedAuxiliary) render(); return; }
   if (el.dataset.openDemo) {
     if (state.hasProject && !state.isDemo) projectMemory.current=structuredClone(state);
     Object.assign(state, completedDemo());
+    state.phaseConversationHistory={}; state.phaseMessages={}; state.forceConversationBottom=false;
     location.hash='workbench'; return;
   }
   if (el.dataset.openCurrent) {
@@ -422,22 +499,46 @@ function handleAuxAction(action) {
 // 表单提交只更新当前原型中的示例数据。
 document.addEventListener('submit', event => {
   event.preventDefault();
-    if (event.target.id==='create-form') {
+  if (event.target.id==='requirement-review-form') {
+    handleRequirementSubmit(event.target, render);
+    return;
+  }
+  if (event.target.id==='design-clarification-form') {
+    submitClarification(event.target, render);
+    return;
+  }
+  if (event.target.id==='inline-requirement-edit-form') {
+    saveInlineRequirementEdit(event.target, render);
+    return;
+  }
+  if (event.target.id==='create-form') {
+    const prepared = prepareRequirementImport(event.target);
+    if (!prepared) return;
     const values=new FormData(event.target);
     Object.assign(state,{name:document.querySelector('#name').value.trim(),description:document.querySelector('#description').value.trim(),projectPath:document.querySelector('#project-path').value.trim(),terminal:values.get('terminal'),layout:values.get('layout'),appIcon:values.get('app-icon'),useHeader:values.has('header'),useMenu:values.has('menu'),authEnabled:values.has('auth'),hasProject:true,isDemo:false,phase:0,reached:0,designStep:0,uiGenerated:false,uiSkipped:false,uiVariant:0,uiFeedback:'',requirementFeedback:'',planFeedback:'',revisionEditing:'',target:'',targetKind:'',selectedArtifact:'page',selectedFilePath:'docs/requirement-spec.md',buildStep:'',completed:[],mappingStep:'',mappingConfirmed:false,mappingSourceSelected:false,fieldMappings:{},mappingHints:{},mappingGenerating:false,testStep:0,reviewStep:0,accepted:false,released:false,productivityMethod:'',previousEffort:'',studioEffort:'',productivityRecord:null,previewRunning:false,frontendServiceRunning:false,backendServiceRunning:false,serviceStarting:{frontend:false,backend:false},pageDebugUrl:'http://localhost:5173',debugServiceMenuOpen:false,debugLogOpen:false,serviceLogs:{frontend:[],backend:[]},serviceLogFollowing:{frontend:true,backend:true},serviceRepairStep:'',serviceFailure:'',acceptancePreflightStatus:'idle',acceptancePreflightOriginPhase:null,acceptancePreflightServices:{frontend:'idle',backend:'idle'},acceptancePreflightError:'',acceptancePreflightRun:0,apiCalled:false,apiDebugUrl:'http://localhost:8000/api/news',apiDebugParams:{dimension:'行情聚焦',current:'1',pageSize:'10'},panelLayout:'split',previewStatus:false,tab:'需求文档',section:'概览',pane:'',modal:''});
+    state.requirementImport = prepared.review;
+    state.phaseConversationHistory={}; state.phaseMessages={}; state.forceConversationBottom=false;
+    state.description = prepared.description;
     state.mappingDescription=''; state.mappingAssistantOpen=false; state.mappingManualFields={};
     state.apiCalled=false; state.apiCallStatus='idle'; state.apiCallError=''; state.apiLastRequestUrl=''; state.apiDebugMethod='GET'; state.apiDebugUrl='http://localhost:8000/api/news'; state.apiDebugParams={dimension:'行情聚焦',current:'1',pageSize:'10'}; state.apiDebugEnabledParams={dimension:true,current:true,pageSize:true}; state.apiDebugHeaders={Accept:'application/json'}; state.apiDebugHeaderEnabled={Accept:true}; state.apiDebugAuth='No Auth'; state.apiDebugBody=''; state.apiRequestTab='Params'; state.apiResponseTab='Body';
     state.databases=[]; state.database=''; state.databaseTables={}; state.databaseConfigs={};
     state.domains=['门户平台']; state.domain='门户平台'; state.domainApis={'门户平台':[]}; projectMemory.current=null;
-    state.sessions=['设计']; state.sessionSelected=0; state.sessionTab='常规对话'; state.lastMessage=''; state.acceptanceReminderDismissed=false;
+    state.sessions=['设计']; state.sessionSelected=0; state.sessionTab='常规对话'; state.phaseMessages={}; state.acceptanceReminderDismissed=false;
     location.hash='workbench';
   } else if (event.target.id==='chat-form') {
     const input=document.querySelector('#message');
     const value=input.value.trim(); if (!value) return;
+    if (state.phase===0 && !state.isDemo && state.requirementImport) { addImportedConversationNote(value, render); return; }
+    archiveCurrentConversation();
     if (state.phase===0 && state.designStep===0) state.requirementFeedback=value;
     else if (state.phase===0 && state.designStep===1) { state.uiFeedback=value; state.uiGenerated=true; state.uiSkipped=false; state.uiVariant++; state.tab='UI设计稿'; }
     else if (state.phase===1) state.planFeedback=value;
-    else state.lastMessage=value;
+    else {
+      state.phaseMessages ||= {};
+      state.phaseMessages[state.phase] ||= [];
+      state.phaseMessages[state.phase].push(value);
+    }
+    state.forceConversationBottom=true;
     render();
   } else if (event.target.id==='settings-form') {
     const values=new FormData(event.target);
@@ -467,6 +568,7 @@ document.addEventListener('submit', event => {
 
 // 根据数据库连接方式展示对应字段。
 document.addEventListener('change', event => {
+  if (event.target.closest('#design-clarification-form')) { saveClarificationDraft(event.target); return; }
   if (event.target.id==='api-debug-auth') { state.apiDebugAuth=event.target.value; state.apiCalled=false; state.apiCallStatus='idle'; state.apiCallError=''; render(); return; }
   if (event.target.dataset.apiHeaderEnabled) { state.apiDebugHeaderEnabled[event.target.dataset.apiHeaderEnabled]=event.target.checked; state.apiCalled=false; state.apiCallStatus='idle'; state.apiCallError=''; render(); return; }
   if (event.target.dataset.apiParamEnabled) { state.apiDebugEnabledParams[event.target.dataset.apiParamEnabled]=event.target.checked; state.apiCalled=false; state.apiCallStatus='idle'; state.apiCallError=''; render(); return; }
@@ -477,6 +579,16 @@ document.addEventListener('change', event => {
 });
 // 调试地址等输入实时记录，切换标签后继续沿用。
 document.addEventListener('input', event => {
+  if (event.target.closest('#design-clarification-form')) { saveClarificationDraft(event.target); return; }
+  if (event.target.id==='revision-text') {
+    if (state.revisionEditing==='requirement') state.requirementFeedback=event.target.value;
+    else if (state.revisionEditing==='plan') state.planFeedback=event.target.value;
+    return;
+  }
+  if (event.target.id==='message' && state.phase===0 && state.requirementImport?.revisionTargetQuestion) {
+    state.requirementImport.revisionDraft=event.target.value;
+    return;
+  }
   if (event.target.id==='mapping-description') state.mappingDescription=event.target.value;
   if (event.target.id==='page-debug-url') state.pageDebugUrl=event.target.value;
   if (event.target.id==='api-debug-url') {
@@ -556,6 +668,14 @@ document.addEventListener('focusout',event=>{
 });
 document.addEventListener('scroll',hideMappingAssistanceTip,true);
 window.addEventListener('hashchange',()=>{ const canvas=document.querySelector('.prototype-canvas'); canvas.scrollLeft=0; canvas.scrollTop=0; render(); });
+// 在需求核对弹层里按 Escape 返回当前条目。
+document.addEventListener('keydown', event => {
+  const form = app.querySelector('#requirement-review-form');
+  if (event.key === 'Escape' && form) {
+    event.preventDefault();
+    handleRequirementClick(form.querySelector('[data-req="close"]'), render);
+  }
+});
 window.addEventListener('resize',()=>{ hideMappingAssistanceTip(); updateAnnotations(currentRoute()); });
 document.addEventListener('scroll',()=>updateAnnotations(currentRoute()),true);
 render();

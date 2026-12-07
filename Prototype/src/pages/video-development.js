@@ -1,6 +1,6 @@
-import { state, safe } from '../state.js?v=20261122b';
-import { action, agentHeader, message, portalContent, workflowCard } from '../components/video-common.js?v=20261122b';
-import { icon } from '../components/icons.js?v=20261123d';
+import { state, safe } from '../state.js?v=20261207f';
+import { action, agentHeader, message, portalContent, workflowCard } from '../components/video-common.js?v=20261207f';
+import { icon } from '../components/icons.js?v=20261207f';
 
 const api = '查询新闻列表';
 const page = '门户首页';

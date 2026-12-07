@@ -1,11 +1,12 @@
-import { state, safe } from '../state.js?v=20261122b';
-import { phases } from '../data/mock-data.js?v=20261118o';
-import { auxiliaryDrawer } from '../components/auxiliary.js?v=20261124b';
-import { icon } from '../components/icons.js?v=20261123d';
-import { action, message } from '../components/video-common.js?v=20261122b';
-import { designConversation, planningConversation, requirementPanel, uiPanel, technicalPanel } from './video-design.js?v=20261122b';
-import { developmentConversation, artifactsPanel, applicationFilesPanel, pageDebugPanel, apiDebugPanel, mappingPanel, taskPlanPanel, previewPanel } from './video-development.js?v=20261124j';
-import { testConversation, testReport, reviewConversation, reviewReport, acceptanceConversation, acceptanceBar } from './video-verification.js?v=20261122b';
+import { state, safe } from '../state.js?v=20261207f';
+import { phases } from '../data/mock-data.js?v=20261207f';
+import { auxiliaryDrawer } from '../components/auxiliary.js?v=20261207f';
+import { icon } from '../components/icons.js?v=20261207f';
+import { action, message } from '../components/video-common.js?v=20261207f';
+import { designConversation, planningConversation, requirementPanel, uiPanel, technicalPanel } from './video-design.js?v=20261207p';
+import { importedSourcePanel, requirementOverlay } from '../components/requirement-review.js?v=20261207p';
+import { developmentConversation, artifactsPanel, applicationFilesPanel, pageDebugPanel, apiDebugPanel, mappingPanel, taskPlanPanel, previewPanel } from './video-development.js?v=20261207f';
+import { testConversation, testReport, reviewConversation, reviewReport, acceptanceConversation, acceptanceBar } from './video-verification.js?v=20261207f';
 
 // 保留跨阶段的公共功能入口，图标按功能语义统一使用线框 SVG。
 function rail() {
@@ -22,7 +23,21 @@ function conversation() {
   }
   const content = [designConversation,planningConversation,developmentConversation,testConversation,reviewConversation,acceptanceConversation][state.phase]();
   const title = ['产品设计','技术规划','应用开发','应用测试','代码审查','版本验收'][state.phase];
-  return `<main class="assistant-area"><header class="chat-title">${title}</header><div class="assistant-scroll"><div class="conversation-content">${content}${state.phase>=2&&state.lastMessage?message(state.lastMessage):''}</div></div><form id="chat-form" class="composer"><textarea id="message" placeholder="${state.phase===0?'告诉产品 Agent 你想调整的需求、页面或 UI，也可以直接提问…':state.phase===1?'可以询问技术规划或描述修改意见…':'描述你想微调的页面或 API，例如修改文案、样式或接口逻辑…'}"></textarea><div class="row between"><span>＋　${icon('history')}</span><button aria-label="发送">➤</button></div></form></main>`;
+  const revisionQuestion = state.phase===0
+    ? state.requirementImport?.questions.find(question => question.id === state.requirementImport.revisionTargetQuestion)
+    : undefined;
+  const placeholder = revisionQuestion
+    ? `描述你希望产品 Agent 如何调整“${revisionQuestion.title}”`
+    : state.phase===0
+      ? '告诉产品 Agent 你想调整的需求、页面或 UI，也可以直接提问…'
+      : state.phase===1 ? '可以询问技术规划或描述修改意见…' : '描述你想微调的页面或 API，例如修改文案、样式或接口逻辑…';
+  const revisionContext = revisionQuestion
+    ? `<div class="req-revision-context"><span>正在调整：${safe(revisionQuestion.title)}</span><button type="button" class="req-link" data-req="cancel-revision">取消</button></div>`
+    : '';
+  const history = state.phaseConversationHistory?.[state.phase] || [];
+  const historyMarkup = history.map(snapshot => `<div class="conversation-history-entry">${snapshot}</div>`).join('');
+  const currentMessages = state.phase>=2?(state.phaseMessages?.[state.phase] || []).map(message).join(''):'';
+  return `<main class="assistant-area"><header class="chat-title">${title}</header><div class="assistant-scroll"><div class="conversation-content">${historyMarkup}<div class="conversation-current">${content}${currentMessages}</div></div></div><form id="chat-form" class="composer">${revisionContext}<textarea id="message" placeholder="${safe(placeholder)}">${safe(revisionQuestion ? state.requirementImport.revisionDraft || '' : '')}</textarea><div class="row between"><span>＋　${icon('history')}</span><button aria-label="${revisionQuestion?'发送修改意见':'发送'}">➤</button></div></form></main>`;
 }
 
 function panelAvailable(name) {
@@ -51,7 +66,7 @@ function panelTabs(names, selected) {
 // 右侧内容按阶段和所选标签切换。
 function workspacePanel() {
   let names;
-  if (state.phase===0) names = ['需求文档','UI设计稿'];
+  if (state.phase===0) names = state.requirementImport ? ['需求文档','UI设计稿','需求材料'] : ['需求文档','UI设计稿'];
   else if (state.phase===1) names = ['技术规划'];
   else {
     names = state.phase===5 ? ['开发产物','页面调试','接口调试','应用文件','字段映射','应用预览'] : ['开发产物','页面调试','接口调试','应用文件','字段映射'];
@@ -62,6 +77,7 @@ function workspacePanel() {
   const selected = names.includes(state.tab) && panelAvailable(state.tab)?state.tab:names[0];
   let body = '';
   if (selected==='需求文档') body = requirementPanel();
+  else if (selected==='需求材料') body = importedSourcePanel();
   else if (selected==='UI设计稿') body = uiPanel();
   else if (selected==='技术规划') body = technicalPanel();
   else if (selected==='开发产物') body = artifactsPanel();
@@ -105,6 +121,11 @@ function modal() {
 
 // 顶部阶段、左侧对话和右侧产物共享同一工作台。
 export function workbench() {
+  return workbenchShell() + requirementOverlay();
+}
+
+// 渲染工作台主体，需求审阅弹层独立覆盖在主体之上。
+function workbenchShell() {
   const version = state.versionMenu?'<div class="version-menu"><button data-action="version-menu">v1_0　当前版本</button></div>':'';
   const full = state.panelLayout==='full' || acceptanceFocus();
   const hidden = state.panelLayout==='hidden'&&!full;

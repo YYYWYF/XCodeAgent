@@ -1,6 +1,6 @@
-import { state, safe } from '../state.js?v=20261122b';
-import { exampleApi } from '../data/demo-case.js?v=20261124a';
-import { icon } from './icons.js?v=20261123d';
+import { state, safe } from '../state.js?v=20261207f';
+import { exampleApi } from '../data/demo-case.js?v=20261207f';
+import { icon } from './icons.js?v=20261207f';
 
 const labels = {
   history: ['对话管理', '按需拆分上下文，当前阶段仅一条对话可继续推进'],
