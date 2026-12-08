@@ -71,7 +71,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
             with self.subTest(section=section):
                 _, previous = self._load()
 
-                def planner(requirement, document, request, *, feedback, validate_candidate):
+                def planner(requirement, document, request, *, feedback):
                     """验证模型只收到当前草稿的业务投影，并返回本轮单项操作。"""
 
                     from app.services.technical_plan_changeset import revision_document
@@ -155,7 +155,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
 
         before = {name: (self.directory / name).read_bytes() for name in ("artifact.json", "metadata.json")}
         _, previous = self._load()
-        def invalid_planner(requirement, document, request, *, feedback, validate_candidate):
+        def invalid_planner(requirement, document, request, *, feedback):
             """返回语法合法但中文规则不合法的操作，验证全局校验保留原稿。"""
 
             return _changeset(document, request, [{
@@ -164,13 +164,16 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
                 "value": "An English explanation without Chinese characters.",
             }])
 
-        with patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset", side_effect=invalid_planner):
+        with patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset", side_effect=invalid_planner), patch(
+            "app.agents.main.technical_plan_revision.repair_technical_plan_changeset",
+            side_effect=ValueError("简体中文校验未通过，纠错未完成"),
+        ):
             with self.assertRaisesRegex(ValueError, "简体中文"):
                 self._revise("补充后端说明")
         for name, content in before.items():
             self.assertEqual((self.directory / name).read_bytes(), content)
         self.assertEqual(self.canonical.read_bytes(), self.canonical_before)
-        def retry_planner(requirement, document, request, *, feedback, validate_candidate):
+        def retry_planner(requirement, document, request, *, feedback):
             """重试始终基于保留的旧草稿，不复用失败候选。"""
 
             return _changeset(document, request, [{
