@@ -1,4 +1,4 @@
-import { Button, Input, Modal, Popover, Tooltip } from 'antd'
+import { Button, Input, Modal, Popover } from 'antd'
 import { FullscreenOutlined, InfoCircleOutlined } from '@ant-design/icons'
 import { useState, type ReactElement } from 'react'
 import {
@@ -7,6 +7,7 @@ import {
   PAGE_REQUIREMENTS_TEMPLATE
 } from '../../constants/applicationRequirements'
 import { cx } from '../../utils'
+import ActionTooltip from './ActionTooltip'
 import './index.less'
 
 export type RequirementDescriptionEditorProps = {
@@ -84,14 +85,12 @@ export default function RequirementDescriptionEditor({
   function actions(expanded: boolean): ReactElement {
     return (
       <div className={cx('requirement-editor-actions')}>
-        <Tooltip title="插入应用整体与页面需求模板；已有内容时可选择追加或替换。" color="var(--req-bg)"
-          getPopupContainer={popupContainer} overlayClassName={cx('requirement-editor-tooltip')}>
+        <ActionTooltip title="插入应用整体与页面需求模板；已有内容时可选择追加或替换。">
           <Button htmlType="button" onClick={() => requestTemplate(expanded)}>插入需求模板</Button>
-        </Tooltip>
-        <Tooltip title="在现有内容末尾追加一个页面描述模板，保留已填写的需求。" color="var(--req-bg)"
-          getPopupContainer={popupContainer} overlayClassName={cx('requirement-editor-tooltip')}>
+        </ActionTooltip>
+        <ActionTooltip title="在现有内容末尾追加一个页面描述模板，保留已填写的需求。">
           <Button htmlType="button" onClick={() => addPage(expanded)}>+ 添加页面</Button>
-        </Tooltip>
+        </ActionTooltip>
       </div>
     )
   }
@@ -109,7 +108,10 @@ export default function RequirementDescriptionEditor({
         <Button type="link" htmlType="button" icon={<FullscreenOutlined />} onClick={() => setExpandedDraft(value)}>放大编辑</Button>
       </div>}
       <Input.TextArea
-        id={id} aria-label="应用需求描述" value={value} rows={rows}
+        id={id}
+        aria-label="应用需求描述"
+        value={value}
+        rows={rows}
         autoSize={readOnly ? { minRows: 1, maxRows: rows } : false}
         disabled={disabled} readOnly={readOnly} placeholder={readOnly ? undefined : placeholder}
         onChange={(event) => update(event.target.value, false)}
