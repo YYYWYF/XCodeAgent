@@ -230,8 +230,16 @@ class TechnicalPlanClarificationJourneyTests(unittest.IsolatedAsyncioTestCase):
             events = await self._submit_card("answer", answers={"修改范围1": "GET"})
         self.assertFalse(any(event["type"] == "RUN_ERROR" for event in events), events[-1])
         output = [event["value"] for event in events if event.get("name") == "technical-planning.output"]
-        self.assertTrue(any(item["text"] == "技术修改操作已生成" for item in output))
-        self.assertTrue(any(item["text"] == "技术修改已应用并通过校验，正在准备待确认版本" for item in output))
+        self.assertEqual([item["text"] for item in output], [
+            "正在生成技术修改（第 1/3 次）",
+            "技术修改操作已生成",
+            "正在应用并校验技术修改",
+            "技术修改已应用并通过校验，正在准备待确认版本",
+        ])
+        self.assertEqual([item["status"] for item in output], ["running", "completed", "running", "completed"])
+        self.assertEqual(output[0]["id"], output[1]["id"])
+        self.assertEqual(output[2]["id"], output[3]["id"])
+        self.assertNotEqual(output[0]["id"], output[2]["id"])
         self.assertNotIn("expectedBefore", json.dumps(output))
         generate.assert_called_once()
         self.assertIn("GET", generate.call_args.args[0]["planning_adjustment_request"])
