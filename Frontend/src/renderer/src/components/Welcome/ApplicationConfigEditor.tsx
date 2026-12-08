@@ -195,7 +195,7 @@ export default function ApplicationConfigEditor({
                 <Form.Item
                   label="clientId"
                   name={['auth', 'yht', 'clientId']}
-                  rules={[{ required: true, message: '启用一号通登录后请填写 clientId' }]}
+                  rules={[{ required: true, whitespace: true, message: '启用一号通登录后请填写 clientId' }]}
                 >
                   <Input />
                 </Form.Item>
@@ -205,7 +205,7 @@ export default function ApplicationConfigEditor({
                   extra="请填写加密后的内容。"
                   label="privateKey"
                   name={['auth', 'yht', 'privateKey']}
-                  rules={[{ required: true, message: '启用一号通登录后请填写 privateKey' }]}
+                  rules={[{ required: true, whitespace: true, message: '启用一号通登录后请填写 privateKey' }]}
                 >
                   <TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
                 </Form.Item>
@@ -214,7 +214,7 @@ export default function ApplicationConfigEditor({
                 <Form.Item
                   label="publicKey"
                   name={['auth', 'yht', 'publicKey']}
-                  rules={[{ required: true, message: '启用一号通登录后请填写 publicKey' }]}
+                  rules={[{ required: true, whitespace: true, message: '启用一号通登录后请填写 publicKey' }]}
                 >
                   <TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
                 </Form.Item>
@@ -223,7 +223,7 @@ export default function ApplicationConfigEditor({
                 <Form.Item
                   label="centerPublicKey"
                   name={['auth', 'yht', 'centerPublicKey']}
-                  rules={[{ required: true, message: '启用一号通登录后请填写 centerPublicKey' }]}
+                  rules={[{ required: true, whitespace: true, message: '启用一号通登录后请填写 centerPublicKey' }]}
                 >
                   <TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
                 </Form.Item>
@@ -232,7 +232,10 @@ export default function ApplicationConfigEditor({
                 <Form.Item
                   label="认证中心地址"
                   name={['auth', 'yht', 'centerUri']}
-                  rules={[{ type: 'url', message: '请填写有效的认证中心 URL' }]}
+                  rules={[
+                    { required: true, whitespace: true, message: '请填写认证中心地址' },
+                    { type: 'url', message: '请填写有效的认证中心 URL' }
+                  ]}
                 >
                   <Input />
                 </Form.Item>
@@ -241,7 +244,10 @@ export default function ApplicationConfigEditor({
                 <Form.Item
                   label="登录授权地址"
                   name={['auth', 'yht', 'authorizeUri']}
-                  rules={[{ type: 'url', message: '请填写有效的登录授权 URL' }]}
+                  rules={[
+                    { required: true, whitespace: true, message: '请填写登录授权地址' },
+                    { type: 'url', message: '请填写有效的登录授权 URL' }
+                  ]}
                 >
                   <Input />
                 </Form.Item>
@@ -250,7 +256,10 @@ export default function ApplicationConfigEditor({
                 <Form.Item
                   label="后端回调地址"
                   name={['auth', 'yht', 'redirectUri']}
-                  rules={[{ type: 'url', message: '请填写有效的回调 URL' }]}
+                  rules={[
+                    { required: true, whitespace: true, message: '请填写后端回调地址' },
+                    { type: 'url', message: '请填写有效的回调 URL' }
+                  ]}
                 >
                   <Input />
                 </Form.Item>
@@ -259,7 +268,10 @@ export default function ApplicationConfigEditor({
                 <Form.Item
                   label="前端登出地址"
                   name={['auth', 'yht', 'endUrl']}
-                  rules={[{ type: 'url', message: '请填写有效的登出 URL' }]}
+                  rules={[
+                    { required: true, whitespace: true, message: '请填写前端登出地址' },
+                    { type: 'url', message: '请填写有效的登出 URL' }
+                  ]}
                 >
                   <Input />
                 </Form.Item>
@@ -268,7 +280,10 @@ export default function ApplicationConfigEditor({
                 <Form.Item
                   label="登出同步脚本"
                   name={['auth', 'yht', 'logoutShareJs']}
-                  rules={[{ type: 'url', message: '请填写有效的脚本 URL' }]}
+                  rules={[
+                    { required: true, whitespace: true, message: '请填写登出同步脚本' },
+                    { type: 'url', message: '请填写有效的脚本 URL' }
+                  ]}
                 >
                   <Input />
                 </Form.Item>
@@ -277,7 +292,8 @@ export default function ApplicationConfigEditor({
           ) : null}
         </section>
       ) : null}
-      {show('authorization.enabled') || show('authorization.initialAdministratorSubjects') ? (
+      {show('authorization.enabled') || show('authorization.initialAdministratorSubjects') ||
+      show('authorization.api.baseUrl') || show('authorization.api.viewId') ? (
         <section
           id={mode === 'settings' ? 'settings-authorization' : undefined}
           className={cx(
@@ -370,13 +386,20 @@ export default function ApplicationConfigEditor({
             <Form.Item
               label="权限用户服务地址"
               name={['authorization', 'api', 'baseUrl']}
-              rules={[{ type: 'url', message: '请填写有效的权限服务 URL' }]}
+              rules={[
+                { required: true, whitespace: true, message: '请填写权限用户服务地址' },
+                { type: 'url', message: '请填写有效的权限服务 URL' }
+              ]}
             >
               <Input />
             </Form.Item>
           ) : null}
           {authorizationEnabled && show('authorization.api.viewId') ? (
-            <Form.Item label="用户视图 ID" name={['authorization', 'api', 'viewId']}>
+            <Form.Item
+              label="用户视图 ID"
+              name={['authorization', 'api', 'viewId']}
+              rules={[{ required: true, whitespace: true, message: '请填写用户视图 ID' }]}
+            >
               <Input />
             </Form.Item>
           ) : null}
