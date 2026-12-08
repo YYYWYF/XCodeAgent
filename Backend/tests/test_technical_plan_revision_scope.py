@@ -13,6 +13,7 @@ from app.agents.main.technical_plan_revision_scope import (
 from app.domain.application_planning_interaction import ApplicationPlanningInteraction
 from app.graph.application_planning_interrupts import validate_application_planning_review_action
 from app.persistence.checkpoints import close_workflow_checkpointer_for_workspace
+from app.persistence.execution_recovery import get_execution
 from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
 from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
 from app.services.technical_planning_retry import prepare_technical_planning_retry
@@ -265,4 +266,22 @@ class TechnicalPlanClarificationJourneyTests(unittest.IsolatedAsyncioTestCase):
         })
         with self.assertRaises(ValueError):
             validate_application_planning_review_action(self.pending.values, "technical_planning", submission)
+        self.assertEqual(self.draft_path.read_bytes(), self.draft)
+
+    async def test_empty_scope_response_has_friendly_ag_ui_failure_and_durable_details(self):
+        """真实模型解析失败沿 AG-UI 和恢复记录分开保留中文说明及底层诊断。"""
+
+        self.scope.side_effect = resolve_technical_plan_revision_scope
+        with patch("app.agents.main.technical_plan_revision_scope.create_chat_model") as model:
+            model.return_value.invoke.return_value = SimpleNamespace(content="")
+            events = await self._submit_card("answer", answers={"修改范围1": "GET"})
+        updates = [event["value"] for event in events if event.get("name") == "workflow-run"]
+        summary = updates[-1]["summary"]
+        message = "本次未能正确解析 AI 返回的修改范围，请点击“继续生成”重试。"
+        self.assertEqual(summary["message"], message)
+        self.assertEqual(summary["failureDiagnostic"]["userMessage"], message)
+        self.assertIn("TechnicalPlanRevisionScope", summary["failureDiagnostic"]["message"])
+        source = await get_execution(str(self.h.workspace), "card-answer")
+        self.assertEqual(source.failure.user_message, message)
+        self.assertIn("input_type=NoneType", source.failure.diagnostic_message)
         self.assertEqual(self.draft_path.read_bytes(), self.draft)

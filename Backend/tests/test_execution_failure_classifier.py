@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import unittest
 
+from pydantic import ValidationError
+
+from app.agents.main.technical_plan_revision_scope import EndpointRevisionTarget, TechnicalPlanRevisionScope
 from app.domain.execution_recovery import (
     ExecutionFailureEvidence,
     ExecutionFailureOrigin,
@@ -30,6 +33,31 @@ class FakeModelFailure(Exception):
 
 class ExecutionFailureClassifierTests(unittest.TestCase):
     """覆盖失败摘要的脱敏、限长和 recovery identity 稳定性。"""
+
+    def test_revision_scope_validation_has_friendly_summary_and_raw_details(self) -> None:
+        """空回复及字段格式错误显示中文说明，详情保留真实 Pydantic 诊断。"""
+
+        for value in (None, {"endpoints": "invalid"}, {"questions": [123]}):
+            with self.subTest(value=value):
+                with self.assertRaises(ValidationError) as caught:
+                    TechnicalPlanRevisionScope.model_validate(value)
+                failure = classify_execution_failure(caught.exception, operation="technical_planning_generate")
+                self.assertEqual(failure.user_message, "本次未能正确解析 AI 返回的修改范围，请点击“继续生成”重试。")
+                self.assertEqual(failure.diagnostic_message, str(caught.exception))
+                self.assertEqual(failure.code, "validationerror")
+                self.assertFalse(failure.replay_compatible)
+                public = public_failure_diagnostic(failure, source_run_id="scope-failed")
+                self.assertEqual(public["userMessage"], failure.user_message)
+                self.assertIn("TechnicalPlanRevisionScope", public["message"])
+
+    def test_unrelated_validation_keeps_original_diagnostic(self) -> None:
+        """其他模型的校验错误不被误报为技术修改范围解析失败。"""
+
+        with self.assertRaises(ValidationError) as caught:
+            EndpointRevisionTarget.model_validate(None)
+        failure = classify_execution_failure(caught.exception, operation="technical_planning_generate")
+        self.assertIsNone(failure.user_message)
+        self.assertEqual(failure.diagnostic_message, str(caught.exception))
 
     def test_template_validation_failure_is_not_a_model_call(self) -> None:
         """模板运行校验失败属于模板业务失败，保留原节点与安全诊断。"""

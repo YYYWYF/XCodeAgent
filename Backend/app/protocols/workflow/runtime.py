@@ -2524,12 +2524,9 @@ def build_workflow_ag_ui_stream(
             from app.services.development_artifacts import DevelopmentArtifactsIncompleteError
 
             # 只读取同一 Workflow Run 的结构化失败；模型主失败和规划逐轮原因各自归因。
-            structured_failure = None
-            from app.services.stage_prerequisites import StagePrerequisiteError
-            from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
-            if isinstance(exc, (StagePrerequisiteError, ManagedMetadataResourceBusyError)):
-                # 主提示使用安全文案，结构化错误码及诊断随原 AG-UI 失败结果发布。
-                structured_failure = classify_execution_failure(exc, operation=current_phase)
+            failure_evidence = classify_execution_failure(exc, operation=current_phase)
+            # 已提供中文说明的失败共用原诊断合同；其他异常继续沿原处理路径。
+            structured_failure = failure_evidence if failure_evidence.user_message else None
             stale_planning_failure = (
                 isinstance(exc, DagPlanningError)
                 and exc.snapshot is not None

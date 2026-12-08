@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from pydantic import ValidationError
+
 from app.domain.execution_recovery import (
     ExecutionFailureEvidence,
     ExecutionFailureOrigin,
@@ -67,6 +69,16 @@ def classify_execution_failure(
     """根据异常类型和受控操作上下文生成带安全诊断摘要的失败证据。"""
 
     normalized_operation = str(operation or "").strip() or None
+    if isinstance(exc, ValidationError) and exc.title == "TechnicalPlanRevisionScope":
+        # 只转换技术修改范围的格式校验错误；原始诊断仍沿现有详情字段保留。
+        return ExecutionFailureEvidence(
+            origin=ExecutionFailureOrigin.BUSINESS,
+            code=_stable_code(exc, None),
+            operation=normalized_operation,
+            replay_compatible=False,
+            diagnostic_message=sanitize_failure_diagnostic(exc),
+            user_message="本次未能正确解析 AI 返回的修改范围，请点击“继续生成”重试。",
+        )
     from app.services.stage_prerequisites import StagePrerequisiteError
     from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
     if isinstance(exc, StagePrerequisiteError):
