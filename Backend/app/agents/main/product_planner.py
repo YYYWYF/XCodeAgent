@@ -16,6 +16,8 @@ from json_repair import repair_json
 
 logger = logging.getLogger(__name__)
 
+PRODUCT_PLANNING_MIN_TIMEOUT_SECONDS = 300.0
+
 
 def _model_product_plan_view(
     plan: dict[str, Any],
@@ -315,8 +317,15 @@ def _invoke_product_planner(
 ) -> str:
     """调用产品规划 ChatModel，并可选透传流式文本。"""
 
+    settings = Settings.from_env()
+    # 复杂产品规划的首个 Token 可能超过两分钟；仅延长当前节点，避免后台隐式重复长请求。
     model = create_chat_model(
-        Settings.from_env(),
+        settings,
+        timeout_seconds_override=max(
+            settings.model_timeout_seconds,
+            PRODUCT_PLANNING_MIN_TIMEOUT_SECONDS,
+        ),
+        max_retries_override=0,
         extra_model_kwargs=thinking_disabled_kwargs(),
     )
     prompt = _product_planning_prompt(

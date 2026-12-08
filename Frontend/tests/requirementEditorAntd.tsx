@@ -10,6 +10,12 @@ function TextArea({ autoSize: _autoSize, showCount: _showCount, ...props }: Reco
 }
 export const Input = Object.assign(OriginalInput, { TextArea })
 
+/** 无 DOM 环境仅保留上传素材与回调属性，不启动真实上传或浏览器测量。 */
+function UploadDragger({ children, beforeUpload, className }: { children?: ReactNode; beforeUpload?: unknown; className?: string }): ReactElement {
+  return <div className={className} data-overlay="upload" data-before-upload={beforeUpload}>{children}</div>
+}
+export const Upload = Object.assign(UploadDragger, { Dragger: UploadDragger, LIST_IGNORE: 'LIST_IGNORE' })
+
 /** 用宿主按钮驱动真实组件事件，不执行浏览器布局。 */
 export function Button({ children, htmlType, onClick, disabled }: Record<string, unknown> & { children?: ReactNode }): ReactElement {
   return <button onClick={onClick as () => void} disabled={!!disabled} type={htmlType as 'button' | undefined}>{children}</button>

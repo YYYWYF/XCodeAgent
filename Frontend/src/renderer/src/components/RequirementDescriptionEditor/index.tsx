@@ -7,6 +7,7 @@ import {
   PAGE_REQUIREMENTS_TEMPLATE
 } from '../../constants/applicationRequirements'
 import { cx } from '../../utils'
+import RequirementDescriptionGenerator from './RequirementDescriptionGenerator'
 import './index.less'
 
 export type RequirementDescriptionEditorProps = {
@@ -42,6 +43,7 @@ export default function RequirementDescriptionEditor({
 }: RequirementDescriptionEditorProps): ReactElement {
   const [expandedDraft, setExpandedDraft] = useState<string | null>(null)
   const [insertTarget, setInsertTarget] = useState<'main' | 'expanded' | null>(null)
+  const [generatorOpen, setGeneratorOpen] = useState(false)
   const editable = !disabled && !readOnly
 
   /** 主输入只通过父层受控值更新，放大弹窗内只维护待确认的临时内容。 */
@@ -99,6 +101,9 @@ export default function RequirementDescriptionEditor({
   return (
     <div className={cx('requirement-editor', readOnly && 'requirement-editor--readonly')}>
       {editable && <div className={cx('requirement-editor-heading')}>
+        <Button type="link" htmlType="button" onClick={() => setGeneratorOpen(true)}>
+          根据页面生成
+        </Button>
         <span className={cx('requirement-editor-guide-anchor')}>
           <Popover title="需求填写指引" content={<WritingGuide />} trigger={['hover', 'focus']}
             placement="bottomRight" autoAdjustOverflow={{ adjustX: 1, adjustY: 0 }}
@@ -143,6 +148,10 @@ export default function RequirementDescriptionEditor({
             <Button key="append" type="primary" htmlType="button" onClick={() => insertTemplate(false)}>追加模板</Button>
           ]}
         >已有需求内容，请选择追加模板或替换内容。替换会覆盖当前编辑内容。</Modal>
+        <RequirementDescriptionGenerator
+          open={generatorOpen} hasExistingContent={Boolean(value.trim())}
+          onClose={() => setGeneratorOpen(false)} onApply={(description) => onChange?.(description)}
+        />
       </>}
     </div>
   )

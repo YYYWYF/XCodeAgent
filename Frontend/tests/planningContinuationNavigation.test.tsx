@@ -75,6 +75,16 @@ test('需求继续的稀疏首帧保留设计阶段，纠正误记的开发到�
   }
 })
 
+test('新迭代等待首次需求时，旧完成及进入开发事实不能接管阶段', () => {
+  const pending = workflow('completed')
+  pending.state = {
+    phase: 'completed',
+    awaiting_initial_request: true,
+    planning_development_entered: true
+  }
+  assert.equal(deriveWorkbenchPhase(undefined, pending), 'product')
+})
+
 test('二次修改的启动空帧保留原计划位置和开发来源，明确新节点后正常接管', () => {
   const initial = workflow('technical_planning')
   initial.state = { ...initial.state, formal_revision: { sourceThreadId: 'development-thread' } }

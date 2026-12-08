@@ -14,7 +14,7 @@ const styleConfig = JSON.parse(await fs.readFile(path.join(frontendRoot, 'src/re
 try {
   // React 由 Node 原生加载，保留 act 对 timers 的动态 require，避免打包后的 MessageChannel 阻止退出。
   await fs.symlink(path.join(frontendRoot, 'node_modules'), path.join(outputDirectory, 'node_modules'), 'dir')
-  for (const entry of ['requirementDescriptionEditor', 'requirementDescriptionForm']) {
+  for (const entry of ['requirementDescriptionEditor', 'requirementDescriptionForm', 'requirementDescriptionService']) {
     // 分别打包两种渲染器，避免测试渲染与静态渲染共享 React 上下文。
     await build({
       configFile: false,

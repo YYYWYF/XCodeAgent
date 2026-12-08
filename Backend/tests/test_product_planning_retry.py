@@ -5,8 +5,12 @@ from copy import deepcopy
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 from pathlib import Path
+
+from app.agents.main.product_planner import _invoke_product_planner
+from app.config import Settings
 
 from app.graph.nodes.planning import (
     _project_plan_validation_errors,
@@ -30,6 +34,27 @@ def technical_model_entities(requirement_spec: dict) -> dict:
         [{"id": "unbound", "type": "database", "entities": entities}],
         {**requirement_spec, "entities": entities}, explicit_identity=True,
     )}
+
+
+class ProductPlannerModelTests(unittest.TestCase):
+    def test_product_planning_uses_extended_timeout_without_hidden_retries(self) -> None:
+        """产品规划至少等待 300 秒，同时保留用户已配置的更长读取窗口。"""
+
+        for configured, expected in ((120.0, 300.0), (600.0, 600.0)):
+            with self.subTest(configured=configured):
+                settings = Settings(model_timeout_seconds=configured)
+                model = MagicMock()
+                model.invoke.return_value = SimpleNamespace(content="{}")
+                with patch(
+                    "app.agents.main.product_planner.Settings.from_env", return_value=settings,
+                ), patch(
+                    "app.agents.main.product_planner.create_chat_model", return_value=model,
+                ) as factory:
+                    result = _invoke_product_planner({"pages": []})
+
+                self.assertEqual(result, "{}")
+                self.assertEqual(factory.call_args.kwargs["timeout_seconds_override"], expected)
+                self.assertEqual(factory.call_args.kwargs["max_retries_override"], 0)
 
 
 class ProductPlanningRetryTests(unittest.TestCase):

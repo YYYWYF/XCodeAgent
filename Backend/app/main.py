@@ -104,6 +104,10 @@ from app.protocols.temporary_chat import (
     build_temporary_chat_ag_ui_stream,
     temporary_chat_capabilities,
 )
+from app.protocols.requirement_description import (
+    build_requirement_description_ag_ui_stream,
+    requirement_description_capabilities,
+)
 from app.protocols.execution_recovery import (
     build_execution_recovery_ag_ui_stream,
     execution_recovery_capabilities,
@@ -255,6 +259,7 @@ async def health() -> dict[str, object]:
             "iteration_service": iteration_service_capabilities(),
             "conversation": conversation_capabilities(),
             "temporary_chat": temporary_chat_capabilities(),
+            "requirement_description": requirement_description_capabilities(),
             "execution_recovery": execution_recovery_capabilities(),
             "build_task_retry": build_task_retry_capabilities(),
             "build_task_repair": build_task_repair_capabilities(),
@@ -547,6 +552,20 @@ async def run_conversation(
 
     return StreamingResponse(
         build_conversation_ag_ui_stream(payload=input_data, accept=accept),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/requirement-description/run")
+async def run_requirement_description(
+    input_data: dict[str, Any] = Body(...),
+    accept: Optional[str] = Header(default="text/event-stream"),
+) -> StreamingResponse:
+    """根据新建应用提供的页面素材、需求文档与补充说明生成需求描述。"""
+
+    return StreamingResponse(
+        build_requirement_description_ag_ui_stream(payload=input_data, accept=accept),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -24,6 +24,11 @@ from app.agents.model_factory import create_chat_model
 from app.config import Settings
 from app.services.builtin_skills import read_builtin_skill_md
 from app.services.ui_design_manifest import validate_ui_design_code
+from app.services.ui_design_patch_repair import (
+    apply_ui_design_patch,
+    build_ui_design_patch_prompt,
+    is_product_contract_error,
+)
 from app.workspace.spec_documents import REPOSITORY_ROOT
 
 
@@ -488,11 +493,12 @@ def _collect_jsx_component_tags(code: str) -> set[str]:
     """收集代码中 JSX 里所有大写开头的组件标签名（如 ProTable、Button）。
 
     只取首字母大写的标签（小写是 HTML 原生标签，不需 import）。成员表达式
-    （如 `<ProForm.Text>`）取首段 `ProForm`。
+    （如 `<ProForm.Text>`）取首段 `ProForm`。标识符后的 `<HTMLDivElement>`、
+    `<CustomType>` 属于 TypeScript 泛型，不能当作 JSX 组件标签。
     """
 
     tags: set[str] = set()
-    for m in re.finditer(r"<([A-Z][\w$]*)", code):
+    for m in re.finditer(r"(?<![A-Za-z0-9_$])<([A-Z][\w$]*)", code):
         tags.add(m.group(1))
     return tags
 
@@ -1192,7 +1198,8 @@ def generate_page_react_code(
             ok, err = validate_page_code(project_dir, code, page)
     attempt = 1
     continuation_used = False
-    while not ok and attempt <= max_retries:
+    # ProductPlan 局部补丁允许额外纠正一次；补丁格式或匹配失败时也继续局部修复，不整页重写。
+    while not ok and attempt <= max_retries + (1 if is_product_contract_error(err) else 0):
         # 截断优先续写：代码有实质内容但缺 export default，说明模型在 token
         # 耗尽前一直在正常写代码，只是没写完。此时整页 repair 会丢弃已写好的
         # 大半代码并再次消耗 thinking 预算（很可能在同一处再截断），续写只补
@@ -1239,7 +1246,18 @@ def generate_page_react_code(
             attempt - 1,
             err[:200],
         )
-        repair_prompt = _build_repair_prompt(page, page_key, code, [err])
+        repair_source_error = err
+        patch_repair = is_product_contract_error(repair_source_error)
+        repair_prompt = (
+            build_ui_design_patch_prompt(
+                page_brief=_page_brief(page),
+                product_rules=_product_fact_boundary_rules(),
+                previous_code=code,
+                errors=[repair_source_error],
+            )
+            if patch_repair
+            else _build_repair_prompt(page, page_key, code, [repair_source_error])
+        )
         result = _invoke_ui_design_model(
             model,
             repair_prompt,
@@ -1250,12 +1268,28 @@ def generate_page_react_code(
         )
         raw_content = getattr(result, "content", "")
         content = _coerce_content_text(raw_content)
-        code = _extract_tsx_code(content)
+        patch_error = ""
+        if patch_repair:
+            patched_code, patch_error = apply_ui_design_patch(code, content)
+            if patch_error:
+                ok = False
+                err = f"{repair_source_error}\n- 上一次局部补丁未应用：{patch_error}"
+                logger.warning(
+                    "ui_design_patch_apply_failed page_id=%s attempt=%s err=%s",
+                    page_id,
+                    attempt,
+                    patch_error,
+                )
+            else:
+                code = patched_code
+        else:
+            code = _extract_tsx_code(content)
         logger.info(
-            "ui_design_repaired page_id=%s attempt=%s code_chars=%s",
+            "ui_design_repaired page_id=%s attempt=%s code_chars=%s patch=%s",
             page_id,
             attempt,
             len(code),
+            patch_repair,
         )
         logger.warning(
             "ui_design_debug_repair page_id=%s content_type=%s "
@@ -1266,7 +1300,8 @@ def generate_page_react_code(
             repr(code[:200]),
             repr(code[-200:]) if len(code) > 200 else "",
         )
-        ok, err = validate_page_code(project_dir, code, page)
+        if not patch_error:
+            ok, err = validate_page_code(project_dir, code, page)
         # repair 后的代码可能再次漏 import（thinking 仍占预算），程序化补一次。
         if not ok and "未 import 或未定义" in err:
             fixed_code, unresolved = _auto_fix_missing_imports(code)

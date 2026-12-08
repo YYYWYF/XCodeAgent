@@ -117,8 +117,12 @@ export async function markApplicationEnteredDevelopment(application: Pick<Applic
   const { enterApplicationPlanningDevelopment } = await import('./service/applicationPlanningRecovery')
   await enterApplicationPlanningDevelopment(application, threadId)
   window.dispatchEvent(
-    new CustomEvent(DEVELOPMENT_ENTRY_EVENT, { detail: { applicationId: application.id,
-      workspaceRoot: application.workspaceRoot, threadId } })
+    new CustomEvent(DEVELOPMENT_ENTRY_EVENT, {
+      detail: {
+        applicationId: application.id,
+        workspaceRoot: application.workspaceRoot, threadId
+      }
+    })
   )
 }
 
@@ -358,11 +362,11 @@ const TERMINAL_EXECUTION_STATUSES = new Set(['completed', 'stopped', 'failed'])
  * 按明确的业务节点或交接事实推导阶段；普通进度和终止状态保留本轮已知阶段。
  * 首次打开没有内存阶段时使用当前 Runtime/checkpoint/文档投影，不读取浏览记录裁决进度。
  */
-export function deriveWorkbenchPhase(
-  lifecycle?: ApplicationLifecycle,
-  planningWorkflow?: WorkflowRunPayload,
-  currentPhase?: WorkbenchPhase
-): WorkbenchPhase {
+export function deriveWorkbenchPhase(lifecycle?: ApplicationLifecycle, planningWorkflow?: WorkflowRunPayload): WorkbenchPhase {
+  // 工作台里 lifecycle 尚未加载时默认研发（工作台本就是研发领地；产品阶段由手动切回触发）。
+
+  // 新迭代等待首条需求是当前 Thread 的明确事实，优先于稀疏帧继承的旧完成或开发标记。
+  if (planningWorkflow?.state?.awaiting_initial_request === true) return 'product'
   // 开发前阶段只取当前 Runtime/Thread checkpoint/文档投影，旧初始化元数据不参与判断。
   if (planningWorkflow) {
     const phase = planningWorkflowPhase(planningWorkflow)
@@ -371,7 +375,7 @@ export function deriveWorkbenchPhase(
     if (['template_preparation', 'template_reconcile'].includes(phase))
       return hasApplicationEnteredDevelopment(planningWorkflow) ? 'development' : 'planning'
     if (phase === 'planning_stage_entry' &&
-        (planningWorkflow.state?.planning_stage_handoff as { targetPhase?: string } | undefined)?.targetPhase === 'planning') return 'planning'
+      (planningWorkflow.state?.planning_stage_handoff as { targetPhase?: string } | undefined)?.targetPhase === 'planning') return 'planning'
     const resolved = workbenchPhaseForNode(phase, undefined)
     if (resolved === 'product' || resolved === 'planning') return resolved
     if (!resolved) {

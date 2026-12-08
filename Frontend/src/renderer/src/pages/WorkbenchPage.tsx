@@ -763,7 +763,8 @@ function WorkbenchPage({
       const nextApp: ApplicationConfig = {
         ...workspaceApplication,
         branches: nextBranches,
-        branchName: targetBranchName
+        branchName: targetBranchName,
+        planningThreadId: newThreadId
       }
       setWorkspaceApplication(nextApp)
       // 5. 持久化 application.json（分支表更新，写回前与磁盘合并）。
@@ -899,7 +900,8 @@ function WorkbenchPage({
       const nextApp: ApplicationConfig = {
         ...workspaceApplication,
         branches: nextBranches,
-        branchName: targetBranchName
+        branchName: targetBranchName,
+        planningThreadId: newThreadId
       }
       setWorkspaceApplication(nextApp)
       await persistApplicationConfig(nextApp)
@@ -950,7 +952,9 @@ function WorkbenchPage({
           planningThreadId={planningThreadId}
           lifecycle={topBarLifecycle}
           planningWorkflow={planningState?.workflow}
-          planningPending={Boolean(planningState && !planningState.workflow)}
+          planningPending={Boolean(
+            planningState && (planningState.awaitingInitialRequest || !planningState.workflow)
+          )}
           locked={versionLocked}
         >
           <UncommittedChangesProvider

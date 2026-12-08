@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app.config import Settings
+from app.services.ui_design_patch_repair import apply_ui_design_patch
 from app.services.ui_design_generator import (
     _auto_fix_missing_imports,
     _build_ui_design_prompt,
@@ -189,6 +191,109 @@ class UiDesignGeneratorTests(unittest.TestCase):
         self.assertIn("export default MoviePage", completed_code_seen)
 
 
+    def test_product_contract_repair_uses_local_patch_and_preserves_existing_code(self) -> None:
+        """操作缺失时模型只返回局部补丁，补齐后通过真实 ProductPlan 校验。"""
+
+        initial = (
+            "import React from 'react';\n"
+            "import { Button } from 'antd';\n"
+            "const MoviePage = () => <div><Button data-action-id=\"save\">保存</Button></div>;\n"
+            "export default MoviePage;"
+        )
+        old_snippet = '<div><Button data-action-id="save">保存</Button></div>'
+        new_snippet = (
+            '<div><Button data-action-id="preview" data-control-id="preview-control">预览</Button>'
+            '<Button data-action-id="save" data-control-id="save-control">保存</Button></div>'
+        )
+        patch_payload = json.dumps({
+            "edits": [{"old_string": old_snippet, "new_string": new_snippet}]
+        }, ensure_ascii=False)
+        page = {
+            "pageId": "movie_page",
+            "name": "电影页",
+            "actions": [
+                {"actionId": "save", "behavior": {"type": "business"}},
+                {"actionId": "preview", "behavior": {"type": "business"}},
+            ],
+        }
+        model = MagicMock()
+        bound_model = model.bind.return_value
+        bound_model.stream.side_effect = [
+            [SimpleNamespace(content=initial)],
+            [SimpleNamespace(content=patch_payload)],
+        ]
+        settings = SimpleNamespace(ui_design_max_tokens=8192, ui_design_max_retries=1)
+        settings.for_ui_design_model = lambda: settings
+        with patch(
+            "app.services.ui_design_generator.Settings.from_env", return_value=settings,
+        ), patch(
+            "app.services.ui_design_generator.create_chat_model", return_value=model,
+        ):
+            code = generate_page_react_code(page, "MoviePage")
+
+        self.assertEqual(bound_model.stream.call_count, 2)
+        repair_prompt = bound_model.stream.call_args_list[1][0][0]
+        self.assertIn('"edits"', repair_prompt)
+        self.assertIn("Do NOT regenerate or redesign", repair_prompt)
+        self.assertNotIn("Return the full corrected .tsx file", repair_prompt)
+        self.assertIn(old_snippet, repair_prompt)
+        self.assertIn(new_snippet, code)
+        self.assertIn('data-control-id="save-control"', code)
+
+
+    def test_invalid_product_patch_is_corrected_with_another_local_patch(self) -> None:
+        """补丁原文不匹配时保留原校验错误，再纠正补丁而不是重新生成整页。"""
+
+        initial = (
+            "import React from 'react';\n"
+            "import { Button } from 'antd';\n"
+            "const MoviePage = () => <div><Button data-action-id=\"save\">保存</Button></div>;\n"
+            "export default MoviePage;"
+        )
+        old_snippet = '<div><Button data-action-id="save">保存</Button></div>'
+        new_snippet = (
+            '<div><Button data-action-id="preview" data-control-id="preview-control">预览</Button>'
+            '<Button data-action-id="save" data-control-id="save-control">保存</Button></div>'
+        )
+        invalid_patch = json.dumps({
+            "edits": [{"old_string": "不存在的原文", "new_string": "任意替换"}]
+        }, ensure_ascii=False)
+        valid_patch = json.dumps({
+            "edits": [{"old_string": old_snippet, "new_string": new_snippet}]
+        }, ensure_ascii=False)
+        page = {
+            "pageId": "movie_page",
+            "name": "电影页",
+            "actions": [
+                {"actionId": "save", "behavior": {"type": "business"}},
+                {"actionId": "preview", "behavior": {"type": "business"}},
+            ],
+        }
+        model = MagicMock()
+        bound_model = model.bind.return_value
+        bound_model.stream.side_effect = [
+            [SimpleNamespace(content=initial)],
+            [SimpleNamespace(content=invalid_patch)],
+            [SimpleNamespace(content=valid_patch)],
+        ]
+        settings = SimpleNamespace(ui_design_max_tokens=8192, ui_design_max_retries=1)
+        settings.for_ui_design_model = lambda: settings
+        with patch(
+            "app.services.ui_design_generator.Settings.from_env", return_value=settings,
+        ), patch(
+            "app.services.ui_design_generator.create_chat_model", return_value=model,
+        ):
+            code = generate_page_react_code(page, "MoviePage")
+
+        self.assertEqual(bound_model.stream.call_count, 3)
+        correction_prompt = bound_model.stream.call_args_list[2][0][0]
+        self.assertIn("上一次局部补丁未应用", correction_prompt)
+        self.assertIn("匹配到 0 处", correction_prompt)
+        self.assertIn('"edits"', correction_prompt)
+        self.assertNotIn("Return the full corrected .tsx file", correction_prompt)
+        self.assertIn(new_snippet, code)
+
+
 class TruncationDetectionTests(unittest.TestCase):
     def test_detects_truncation_by_missing_export_with_substantial_code(self) -> None:
         """有实质内容（import + 足够长度）但缺 export default 判截断。"""
@@ -369,6 +474,36 @@ class ExtractTsxCodeTests(unittest.TestCase):
         code = _extract_tsx_code(text)
 
         self.assertTrue(code.lstrip().startswith("import React"))
+
+
+class UiDesignPatchTests(unittest.TestCase):
+    def test_non_unique_patch_is_rejected_without_partial_changes(self) -> None:
+        """匹配多处时整份补丁失败，不能留下只应用前一项的半修改状态。"""
+
+        code = '<Button data-action-id="save" /><Button data-action-id="save" />'
+        payload = json.dumps({
+            "edits": [{"old_string": '<Button data-action-id="save" />', "new_string": "<Button />"}]
+        })
+
+        patched, error = apply_ui_design_patch(code, payload)
+
+        self.assertEqual(patched, code)
+        self.assertIn("匹配到 2 处", error)
+
+    def test_typescript_generics_are_not_reported_as_jsx_components(self) -> None:
+        """useRef 泛型和嵌套泛型不参与 JSX 组件引用检查，真实 Button 仍会被检查。"""
+
+        code = (
+            "import React, { useRef } from 'react';\n"
+            "const P = () => {\n"
+            "  const root = useRef<HTMLDivElement>(null);\n"
+            "  const children = useRef<Array<HTMLDivElement>>([]);\n"
+            "  return <div><Button>保存</Button></div>;\n"
+            "};\n"
+            "export default P;"
+        )
+
+        self.assertEqual(_find_undefined_refs(code), ["Button"])
 
 
 class AutoFixImportsTests(unittest.TestCase):

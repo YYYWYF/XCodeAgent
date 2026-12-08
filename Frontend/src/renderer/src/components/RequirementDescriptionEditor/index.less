@@ -169,6 +169,179 @@
   textarea.ant-input { flex: 1; min-height: 200px; resize: none; }
 }
 
+.@{class-prefix}-requirement-generator-modal {
+  .ant-modal-body { max-height: calc(100vh - 240px); overflow: auto; }
+  .ant-upload-wrapper { margin-top: 8px; }
+  .ant-upload-wrapper .ant-upload-drag {
+    background: var(--req-field);
+    border-color: var(--req-border);
+
+    &:hover { border-color: var(--req-accent); }
+    .ant-upload-text { color: var(--req-text); }
+    .ant-upload-hint { color: var(--req-secondary); }
+    .ant-upload-drag-icon .anticon { color: var(--req-accent); }
+  }
+}
+
+.@{class-prefix}-requirement-generator-intro {
+  margin-bottom: 16px;
+  color: var(--req-secondary);
+  line-height: 1.6;
+}
+
+.@{class-prefix}-requirement-generator-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.@{class-prefix}-requirement-generator-field { min-width: 0; }
+.@{class-prefix}-requirement-generator-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+
+  strong { color: var(--req-text); }
+  span { color: var(--req-secondary); font-size: 12px; }
+}
+
+.@{class-prefix}-requirement-generator-upload--selected {
+  &.ant-upload-drag, .ant-upload-drag { padding: 0; overflow: hidden; }
+  .ant-upload-btn { padding: 0; }
+}
+
+.@{class-prefix}-requirement-generator-uploaded { background: var(--req-field); }
+.@{class-prefix}-requirement-generator-image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  max-height: 340px;
+  padding: 12px;
+  overflow: auto;
+}
+.@{class-prefix}-requirement-generator-image-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--req-border);
+  border-radius: 6px;
+  background: var(--req-bg);
+}
+.@{class-prefix}-requirement-generator-image {
+  padding: 4px;
+  border-bottom: 1px solid var(--req-border);
+
+  img { display: block; width: 100%; height: 112px; object-fit: contain; }
+}
+.@{class-prefix}-requirement-generator-file {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 8px;
+  text-align: left;
+
+  .ant-btn { flex-shrink: 0; height: auto; padding: 0 4px; font-size: 12px; }
+}
+.@{class-prefix}-requirement-generator-filename {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--req-text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.@{class-prefix}-requirement-generator-html-list {
+  display: grid;
+  gap: 6px;
+  max-height: 320px;
+  padding: 10px;
+  overflow: auto;
+}
+.@{class-prefix}-requirement-generator-html-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+
+  &--active {
+    border-color: var(--req-accent);
+    background: color-mix(in srgb, var(--req-accent) 8%, transparent);
+  }
+}
+.@{class-prefix}-requirement-generator-file-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+
+  .ant-btn { height: auto; padding: 0 4px; font-size: 12px; }
+}
+.@{class-prefix}-requirement-generator-html-editor {
+  margin-top: 12px;
+
+  > strong {
+    display: block;
+    margin-bottom: 8px;
+    overflow: hidden;
+    color: var(--req-text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  textarea.ant-input { font-family: monospace; font-size: 12px; line-height: 1.6; }
+}
+.@{class-prefix}-requirement-generator-supplement { margin-top: 16px; }
+.@{class-prefix}-requirement-generator-document-upload { margin-top: 12px; }
+.@{class-prefix}-requirement-generator-document-list { max-height: 220px; }
+.@{class-prefix}-requirement-generator-document-size {
+  flex-shrink: 0;
+  color: var(--req-secondary);
+  font-size: 12px;
+}
+.@{class-prefix}-requirement-generator-html-item > .ant-btn {
+  flex-shrink: 0;
+  height: auto;
+  padding: 0 4px;
+  font-size: 12px;
+}
+.@{class-prefix}-requirement-generator-document-note {
+  margin: 8px 0 0;
+  color: var(--req-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.@{class-prefix}-requirement-generator-message { margin: 0 0 16px; }
+.@{class-prefix}-requirement-generator-progress {
+  margin-bottom: 16px;
+  padding: 12px;
+  color: var(--req-text);
+  border: 1px solid var(--req-accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--req-accent) 8%, transparent);
+  line-height: 1.6;
+}
+.@{class-prefix}-requirement-generator-result { margin: 0; }
+.@{class-prefix}-requirement-generator-result-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+
+  strong { color: var(--req-text); font-size: 16px; }
+  span { color: var(--req-secondary); }
+}
+.@{class-prefix}-requirement-generator-result textarea.ant-input { resize: vertical; }
+.@{class-prefix}-requirement-generator-warning { margin-bottom: 8px; color: var(--req-accent); }
+
+@media (max-width: 760px) {
+  .@{class-prefix}-requirement-generator-layout { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 760px) {
   .@{class-prefix}-requirement-editor-columns {
     grid-template-columns: 1fr;

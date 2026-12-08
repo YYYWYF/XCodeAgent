@@ -183,7 +183,7 @@ export default function ApplicationForm({
           name="senario"
           rules={isSettingsMode ? undefined : [{ required: true, whitespace: true, message: '请输入应用需求描述' }]}
         >
-          <RequirementDescriptionEditor readOnly={isSettingsMode} rows={18} />
+          <RequirementDescriptionEditor readOnly={isSettingsMode} disabled={disabled} rows={18} />
         </Form.Item>
         <Form.Item
           label="码云地址"
