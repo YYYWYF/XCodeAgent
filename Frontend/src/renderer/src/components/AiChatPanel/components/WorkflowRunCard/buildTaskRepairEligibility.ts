@@ -1,6 +1,10 @@
 import type { WorkflowBuildExecutionTask } from '../../../../typings'
 
 const modelFailureCategories = new Set([
+  'model_output_truncated',
+  'empty_agent_response',
+  'model_timeout',
+  'model_invocation_error',
   'model_error',
   'network_error',
   'timeout',

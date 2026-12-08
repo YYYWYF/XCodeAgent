@@ -1,4 +1,5 @@
 import type { WorkflowRunPayload } from '../typings'
+import { buildFailurePresentation } from '../shared/buildFailurePresentation'
 
 /** 从当前失败 Build 的任务事实归因，防止权限初始化等上游文案污染恢复提示。 */
 export function currentBuildFailureMessage(workflow?: WorkflowRunPayload): string | undefined {
@@ -27,7 +28,7 @@ export function currentBuildFailureMessage(workflow?: WorkflowRunPayload): strin
     .slice(0, 3)
     .map(
       (task) =>
-        `${typeof task.id === 'string' ? task.id : '构建任务'}：${String(task.failure_reason).trim().slice(0, 400)}`
+        `${typeof task.id === 'string' ? task.id : '构建任务'}：${(buildFailurePresentation(task)?.reason || String(task.failure_reason).trim()).slice(0, 400)}`
     )
   return reasons.length ? `代码构建失败：${reasons.join('；')}` : undefined
 }

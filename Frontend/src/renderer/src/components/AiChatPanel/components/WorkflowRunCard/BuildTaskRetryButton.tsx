@@ -64,6 +64,10 @@ export function BuildTaskRetryProvider({
 }
 
 const retryableFailures = new Set([
+  'model_output_truncated',
+  'empty_agent_response',
+  'model_timeout',
+  'model_invocation_error',
   'invalid_structured_response',
   'runner_crash',
   'timeout',

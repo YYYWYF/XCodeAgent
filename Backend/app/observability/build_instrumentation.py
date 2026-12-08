@@ -408,6 +408,12 @@ def utf8_size(text):
                for offset in range(0, len(text), 8192))
 
 
+def record_agent_invocation(fields):
+    """沿用当前 Build 身份写入安全终态统计，不重复记录模型或任务耗时。"""
+    span = _start("frontend_invocation_result", "agent_invocation", fields)
+    finish(span, "failed" if fields.get("failure_category") else "completed", timed=False)
+
+
 def record_prompt(prompt, *, task_context, project_plan=None, workspace_context=None):
     """只统计已拼接的真实文本，不二次序列化或保存内容。"""
     span = _start("initial_prompt", "node")

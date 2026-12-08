@@ -42,6 +42,7 @@ class WorkspaceFileSnapshot:
 class WorkspaceSnapshot:
     root: Path
     files: dict[str, WorkspaceFileSnapshot]
+    complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class CapturedWorkspaceChanges:
     value: Any
     code_change_set: dict[str, Any] | None
     error: Exception | None = None
+    snapshots_verified: bool = False
 
 
 def snapshot_workspace(
@@ -70,7 +72,14 @@ def snapshot_workspace(
     )
     effective_included_roots = _normalize_included_roots(included_roots)
     files: dict[str, WorkspaceFileSnapshot] = {}
-    for dirpath, dirnames, filenames in os.walk(root):
+    complete = True
+
+    def unreadable_directory(error: OSError) -> None:
+        """目录遍历失败时保留未知事实，不能把遗漏的文件当成没有变更。"""
+        nonlocal complete
+        complete = False
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable_directory):
         current = Path(dirpath)
         dirnames[:] = [
             name
@@ -103,6 +112,7 @@ def snapshot_workspace(
             try:
                 raw = path.read_bytes()
             except OSError:
+                complete = False
                 continue
 
             rel = Path(_relative_path(path, root)).as_posix()
@@ -118,7 +128,7 @@ def snapshot_workspace(
                 ),
             )
 
-    return WorkspaceSnapshot(root=root, files=files)
+    return WorkspaceSnapshot(root=root, files=files, complete=complete)
 
 
 def _normalize_snapshot_text(content: str) -> str:
@@ -240,6 +250,7 @@ def capture_workspace_changes(
         value=value,
         code_change_set=code_change_set,
         error=error,
+        snapshots_verified=bool(before is not None and after is not None and before.complete and after.complete),
     )
 
 

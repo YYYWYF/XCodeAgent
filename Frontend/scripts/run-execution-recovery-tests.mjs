@@ -20,6 +20,7 @@ const reactModules = [
 const frontendRoot = path.resolve(import.meta.dirname, '..')
 const outputRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'xcodeagent-execution-recovery-tests-'))
 const entries = [
+  'buildFailurePresentation.test.tsx',
   'executionRecoveryState.test.ts',
   'executionRecoveryCard.test.tsx',
   'errorDiagnostics.test.tsx',

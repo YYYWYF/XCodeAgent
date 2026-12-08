@@ -13,6 +13,10 @@ from app.services.unit_task_manifest import backend_module_unit_id
 TERMINAL_STATUSES = {"completed", "failed", "already_satisfied"}
 RUNNABLE_STATUS = "pending"
 RETRYABLE_FAILURES = {
+    "model_output_truncated",
+    "empty_agent_response",
+    "model_timeout",
+    "model_invocation_error",
     "backend_authorization_resource_write_failed",
     "invalid_structured_response",
     "runner_crash",
@@ -488,7 +492,10 @@ def attribute_task_file_changes(
     attributed: list[dict[str, Any]] = []
     for result in results:
         attributed_result = dict(result)
-        if result.get("status") in {"completed", "already_satisfied"}:
+        if result.get("status") in {"completed", "already_satisfied"} or (
+            isinstance(result.get("failure_detail"), dict)
+            and isinstance(result["failure_detail"].get("execution"), dict)
+        ):
             task = tasks_by_id.get(str(result.get("task_id") or ""), {})
             authorized_paths = _task_authorized_paths(task)
             attributed_result["changed_files"] = [
@@ -496,6 +503,13 @@ def attribute_task_file_changes(
                 for path in changed_paths
                 if _path_matches_any(path, authorized_paths)
             ]
+            if isinstance(result.get("failure_detail"), dict) and isinstance(result["failure_detail"].get("execution"), dict):
+                attributed_result["failure_detail"] = {**result["failure_detail"], "execution": {
+                    **result["failure_detail"]["execution"],
+                    "code_changes_verified": result["failure_detail"]["execution"].get("code_changes_verified", False),
+                    "changed_files": attributed_result["changed_files"]
+                    if result["failure_detail"]["execution"].get("code_changes_verified") else None,
+                }}
             attributed_result["acceptance_status"] = {
                 **(
                     result.get("acceptance_status")

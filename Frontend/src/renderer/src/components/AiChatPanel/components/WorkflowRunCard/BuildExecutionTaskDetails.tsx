@@ -2,6 +2,7 @@ import { CloseCircleOutlined } from '@ant-design/icons'
 import { Collapse, Tag, Typography } from 'antd'
 import type { WorkflowBuildExecutionTask } from '../../../../typings'
 import { cx } from '../../../../utils'
+import { buildFailurePresentation } from '../../../../shared/buildFailurePresentation'
 import {
   TaskDisclosureHeader as DisclosureHeader,
   taskDisclosureExpandIcon
@@ -60,6 +61,7 @@ export function BuildExecutionTaskDetails({
     'business'
   )
   const failureCategory = taskFailureCategoryText(task.failure_category)
+  const failurePresentation = buildFailurePresentation(task)
   const endpoints = task.coveredEndpoints || []
   const failureSummary =
     engineeringFailures[0] ||
@@ -204,7 +206,7 @@ export function BuildExecutionTaskDetails({
           {task.status === 'failed' && (
             <div className={cx('workflow-build-task-detail-block', 'workflow-build-task-failure')}>
               <Text strong>
-                <CloseCircleOutlined aria-hidden="true" /> 失败原因
+                <CloseCircleOutlined aria-hidden="true" /> {failurePresentation?.title || '失败原因'}
               </Text>
               {engineeringFailures.length > 0 && (
                 <FailureList items={engineeringFailures} label="工程验收" />
@@ -214,6 +216,12 @@ export function BuildExecutionTaskDetails({
               )}
               {!engineeringFailures.length && !businessFailures.length && (
                 <Text>{taskFailureReason(task) || '任务执行失败，但后端未返回具体原因。'}</Text>
+              )}
+              {failurePresentation?.information.map((information) => (
+                <Paragraph key={information} type="secondary">{information}</Paragraph>
+              ))}
+              {failurePresentation?.suggestion && (
+                <Paragraph>{failurePresentation.suggestion}</Paragraph>
               )}
               {failureCategory && (
                 <Tag className={cx('workflow-build-failure-category')}>{failureCategory}</Tag>

@@ -214,6 +214,42 @@ class FrontendBuildHarnessTests(unittest.TestCase):
         self.assertTrue(all(result["executed_by"]["agent"] == "frontend-generation-agent" for result in results))
         self.assertFalse(captured[0].current)
 
+    def test_generator_keeps_formal_receipts_after_model_truncation(self):
+        """真实工厂完成首页后模型截断，含已满足回执的页面也不能被降为失败。"""
+        for streamed in (False, True):
+            for status in ("completed", "already_satisfied"):
+                with self.subTest(streamed=streamed, status=status):
+                    tasks = [{"id": identity, "owner": "frontend", "deliverables": [{"kind": PAGE}]}
+                             for identity in ("A", "B", "C")]
+                    packets = [{**_packet(PAGE), "id": task["id"]} for task in tasks]
+                    responses = [turn(call("begin_frontend_task", "a", task_id="A"))]
+                    responses += [turn(call("advance_frontend_step", f"s{i}", task_id="A",
+                                            completion_evidence="已核对", defer_to_repair=True)) for i in range(3)]
+                    responses += [turn(call("complete_frontend_task", "done", task_id="A", status=status)),
+                                  turn(call("begin_frontend_task", "b", task_id="B")),
+                                  AIMessage(content="", response_metadata={"finish_reason": "length"})]
+
+                    def factory(scope):
+                        """保留正式步骤工具和模型终态提取入口。"""
+                        return self.agent(scope, responses)[0]
+
+                    def packet(*args, **kwargs):
+                        """仅替换任务编译输入，不伪造完成回执。"""
+                        return next(item for item in packets if item["id"] == args[2]["id"])
+
+                    _create_file(self.root, _PAGE, "export default function Orders() { return <div />; }")
+                    with patch("app.agents.frontend.generator.frontend_task_packet", side_effect=packet), patch(
+                        "app.agents.create_agent_bundle", return_value=SimpleNamespace(frontend_build_factory=factory)
+                    ):
+                        results = generate_frontend_with_deep_agent(
+                            project_plan={}, build_task_plan={}, tasks=tasks, workspace=str(self.root),
+                            on_tool_activity=Mock() if streamed else None,
+                        )
+                    self.assertEqual([result["status"] for result in results], [status, "failed", "failed"])
+                    self.assertEqual(results[1]["failure_category"], "model_output_truncated")
+                    self.assertEqual(results[1]["failure_detail"]["execution"]["current_step"], 1)
+                    self.assertIsNone(results[2]["failure_detail"]["execution"]["current_step"])
+
     def test_protected_budget_prevents_main_model_call(self):
         """无法容纳保护内容时直接标准失败，不发送超窗主模型请求。"""
         scope = FrontendTaskExecutionScope(str(self.root), [_packet(API)])

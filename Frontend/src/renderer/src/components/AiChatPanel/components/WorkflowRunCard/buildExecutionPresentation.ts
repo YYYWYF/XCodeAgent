@@ -1,6 +1,7 @@
 import type { WorkflowBuildExecutionTask, WorkflowBuildTaskPlanTask } from '../../../../typings'
 import { buildTaskDisplayStatus } from './buildTaskStatus'
 import { taskDisplayTitle } from './buildTaskPresentation'
+import { buildFailurePresentation, buildFailureTitle } from '../../../../shared/buildFailurePresentation'
 
 export function displayTaskTitle(task: WorkflowBuildExecutionTask): string {
   /** 返回任务标题的中文展示文本，避免历史英文任务原样出现在 UI 中。 */
@@ -102,6 +103,8 @@ function taskEndpointTexts(value: string): string[] {
 export function taskFailureReason(task: WorkflowBuildExecutionTask): string {
   /** 提取失败原因，兼容后端后续扩展的 failure_detail 文本字段。 */
 
+  const presentation = buildFailurePresentation(task)
+  if (presentation) return presentation.reason
   if (typeof task.failure_reason === 'string' && task.failure_reason.trim()) {
     return task.failure_reason.trim()
   }
@@ -137,7 +140,7 @@ export function taskFailureCategoryText(category: unknown): string {
     workspace_snapshot_stale: '工作区快照过期',
     implementation_failure: '实现失败'
   }
-  return labels[value] || value
+  return buildFailureTitle(category) || labels[value] || value
 }
 
 export function sortBuildTasksForDisplay(

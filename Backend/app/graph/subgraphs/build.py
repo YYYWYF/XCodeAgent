@@ -33,6 +33,7 @@ from app.graph.nodes.common import (
     workspace_from_state,
 )
 from app.graph.state import ProjectState
+from app.agents.frontend.invocation_observation import record_invocation_file_facts
 from app.observability.backend_log_redaction import LogRedactor
 from app.observability.build_instrumentation import (
     bind_build_run, bind_build_tasks, observe_build, observe_repair, observe_task, observe_validation,
@@ -659,6 +660,12 @@ def _execute_owner_tasks(
         dispatched_tasks=owner_tasks,
         raw_results=captured.value,
     )
+    for result in normalized_results:
+        detail = result.get("failure_detail")
+        execution = detail.get("execution") if isinstance(detail, dict) else None
+        if isinstance(execution, dict):
+            # 只有完整的前后快照能证明“没有修改”，不能依赖协调器的空列表默认值。
+            execution["code_changes_verified"] = captured.snapshots_verified
     # Agent 自报的验收证据不能替代平台独立验收。
     sanitized_results = [
         {
@@ -703,6 +710,7 @@ def _execute_owner_tasks(
         sanitized_results,
         workspace_root=str(workspace) if workspace else None,
     )
+    record_invocation_file_facts(sanitized_results)
     return sanitized_results, owner_change_set
 
 

@@ -4,6 +4,9 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
+from app.agents.invocation_result import AgentInvocationResult
+from app.services.build_invocation_failure import classify_invocation_failure, invocation_failure_report
+
 from app.services.build_task_planner import replace_build_task_plan_tasks
 from app.utils.model_output import (
     extract_json_object,
@@ -55,9 +58,22 @@ def create_agent_task_results(
     *,
     require_structured: bool = False,
     strict_schema: bool = False,
+    invocation_result: AgentInvocationResult | None = None,
+    completed_reports: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """解析 Agent 的逐任务报告；严格模式拒绝缺失或损坏的结构化终态。"""
 
+    invocation_failure = classify_invocation_failure(invocation_result)
+    if invocation_failure:
+        # 正式完成回执来自平台 Scope；不能用截断正文里的模型自报替代它。
+        return [
+            _task_result_from_report(
+                task, (completed_reports or {}).get(task["id"]) or invocation_failure_report(
+                    task, invocation_result, invocation_failure,
+                ), agent_note=agent_note, executed_by=executed_by,
+            )
+            for task in tasks
+        ]
     reports, is_structured, parse_error, recovered = _structured_task_reports(
         agent_note,
         expected_task_ids=[str(task.get("id") or "") for task in tasks],
@@ -79,6 +95,7 @@ def create_agent_task_results(
             and str(task.get("id") or "") not in reports,
             structured_error=structured_error,
             structured_response_recovered=recovered,
+            protocol_error=invocation_result is not None and parse_error.startswith(("Agent task", "Agent result")),
         )
         for task in tasks
     ]
@@ -234,6 +251,7 @@ def _task_result_from_report(
     missing_structured_report: bool = False,
     structured_error: str = "",
     structured_response_recovered: bool = False,
+    protocol_error: bool = False,
 ) -> dict[str, Any]:
     """把单个结构化报告规整为调度器结果，未提供报告时保持旧版兼容。"""
 
@@ -244,7 +262,7 @@ def _task_result_from_report(
             "summary": failure_reason,
             "failure_category": (
                 "invalid_structured_response"
-                if structured_error
+                if structured_error and not protocol_error
                 else "runner_protocol_error"
             ),
             "failure_reason": failure_reason,
@@ -347,6 +365,9 @@ def _failure_summary_from_result(result: dict[str, Any] | None) -> dict[str, Any
         if result.get("status") == "failed"
         else None,
         "failure_detail": {
+            **({"execution": result["failure_detail"]["execution"]}
+               if isinstance(result.get("failure_detail"), dict)
+               and isinstance(result["failure_detail"].get("execution"), dict) else {}),
             "scheduler_decision": scheduler_decision if isinstance(scheduler_decision, dict) else {},
             "changed_files": result.get("changed_files") if isinstance(result.get("changed_files"), list) else [],
         }

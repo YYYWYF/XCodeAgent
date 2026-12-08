@@ -1,5 +1,7 @@
 # DevAgent Studio Codebase Index
 
+前端 Build 通过 `agents/tool_activity_stream.py` 的可选 `return_result` 取得 `agents/invocation_result.py::AgentInvocationResult`；其它调用方默认字符串与异常传播保持原样。终态元数据仅取根图优先、浅层优先的最终 assistant，流式分片按消息身份合并，完整 state 优先，不借用工具、子图或旧模型轮次的结束原因。`services/build_invocation_failure.py` 在结果解析前按明确 `length/max_tokens`、模型 SDK/转发稳定错误码和空响应分类，不按 Token 数猜截断；`frontend/generator.py` 保留正式完成回执，JSON 输出与四步工具协议不变。新增模型失败沿 Scheduler 原任务重试。`workspace/code_changes.py` 标记前后快照是否完整，失败任务仍保留真实 diff，读取不完整时文件变更保持未知；步骤与核验事实经既有 AG-UI `failure_detail.execution` 展示。`frontend/invocation_observation.py` 复用 Build 观测和前端 Trace 记录安全终态，缺失 Provider 字段为 null。Frontend `shared/buildFailurePresentation.ts` 统一任务卡和恢复摘要的分类文案，不回显内部 JSON、模型名或 Token；原主题样式与恢复按钮沿用。回归：`tests.test_agent_invocation_result`、`tests.test_frontend_invocation_failure`、`tests.test_frontend_build_harness`、`tests.test_build_tool_activity`、`pnpm test:execution-recovery`。验证与既存失败见 [模型失败分类验收](testing/model-failure-classification.md)。
+
 TechnicalPlan 的前端 `DocPanel/technicalPlanDiff.ts` 只汇总当前规划实际保留的对象；后端已清除的草稿撤回项不再从上一稿补成删除，因此章节计数与确认卡摘要不残留实体／接口／页面对象。当前规划显式保留的 `deleted` 条目仍参与展示计数，存活对象内部字段继续按原内容比较，不改规划写盘、开发快照或执行逻辑。回归：`Frontend/tests/technicalPlanDiff.test.tsx`。
 
 新迭代的 TechnicalPlan 交接在 `services/technical_plan_carryover.py::write_technical_plan_carryover` 递归移除所有标记 `deleted` 的完整条目，包括实体、接口分组、接口、页面技术记录及嵌套对象／数组；规划与开发快照共同读取只含有效内容的继承基线。本迭代正式文档的删除记录、正常比较、确认和执行逻辑不变。回归：`tests.test_technical_plan_carryover`。

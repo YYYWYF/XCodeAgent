@@ -1,6 +1,7 @@
 """从当前节点的失败事实提取恢复展示原因，不改变业务执行结果。"""
 
 from typing import Any
+from app.services.build_invocation_failure import FAILURE_REASONS
 
 
 def workflow_failure_message(state: dict[str, Any]) -> str | None:
@@ -24,7 +25,7 @@ def workflow_failure_message(state: dict[str, Any]) -> str | None:
         for task in tasks:
             if not isinstance(task, dict) or task.get("status") != "failed":
                 continue
-            detail = task.get("failure_reason")
+            detail = FAILURE_REASONS.get(str(task.get("failure_category") or "")) or task.get("failure_reason")
             if isinstance(detail, str) and detail.strip():
                 reasons.append(f"{task.get('id') or '构建任务'}：{detail.strip()[:400]}")
         if reasons:

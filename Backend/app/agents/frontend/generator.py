@@ -12,6 +12,8 @@ from app.agents.frontend.retry_guard import FrontendTaskRetryExhausted
 from app.agents.frontend.task_packet import PAGE, STATIC, frontend_task_packet, task_kind
 from app.agents.frontend.static_prompt import _frontend_generation_prompt
 from app.agents.frontend.trace import frontend_agent_trace
+from app.agents.frontend.invocation_observation import record_frontend_invocation
+from app.agents.invocation_result import AgentInvocationResult
 from app.agents.tool_activity_stream import (
     ToolActivityCallback,
     invoke_agent_with_tool_activity,
@@ -126,7 +128,7 @@ def _invoke_live_frontend_agent(
     ui_designs: dict[str, Any] | None = None,
     on_tool_activity: ToolActivityCallback | None = None,
     scope: FrontendTaskExecutionScope | None = None,
-) -> str:
+) -> str | AgentInvocationResult:
     """使用本次工作流的技能白名单调用前端 Deep Agent。"""
 
     # 延迟创建可确保 Agent 的工作区和技能权限只属于本次运行。
@@ -152,12 +154,18 @@ def _invoke_live_frontend_agent(
     with frontend_agent_trace(workspace=workspace, tasks=tasks) as trace:
         if scope and trace:
             scope.trace = trace.frontend_event
-        return invoke_agent_with_tool_activity(
+        result = invoke_agent_with_tool_activity(
             agent, payload,
             workspace=workspace,
             on_tool_activity=on_tool_activity,
             config={"callbacks": [trace]} if trace is not None else None,
+            return_result=scope is not None,
         )
+        if isinstance(result, AgentInvocationResult):
+            result.current_step = (scope.step or None) if not scope.task_level else None
+            result.current_task_id = scope.current["id"] if scope.current else None
+            record_frontend_invocation(result, scope, trace, tasks)
+        return result
 
 
 def generate_frontend_with_deep_agent(
@@ -225,6 +233,14 @@ def generate_frontend_with_deep_agent(
             if group_scope is None or not group_scope.retry.termination:
                 raise
             agent_note = _terminated_task_reports(group, group_scope)
+        invocation_result = agent_note if isinstance(agent_note, AgentInvocationResult) else None
+        if invocation_result:
+            agent_note = invocation_result.text
+        completed_reports = {
+            identity: {"task_id": identity, "status": status, "summary": "任务已通过正式完成工具确认。"}
+            for identity, status in (group_scope.outcomes.items() if group_scope else [])
+            if status in {"completed", "already_satisfied"} and group_scope.evidence.get(identity)
+        }
         reports = create_agent_task_results(
             group, agent_note,
             executed_by={
@@ -233,13 +249,27 @@ def generate_frontend_with_deep_agent(
             },
             require_structured=True,
             strict_schema=group_scope is not None,
+            invocation_result=invocation_result,
+            completed_reports=completed_reports,
         )
         for task, report in zip(group, reports, strict=True):
+            # 报告生成失败也不能覆盖已取得正式工具回执的任务，平台仍会验收其文件。
+            if task["id"] in completed_reports and report["status"] == "failed":
+                report = create_agent_task_results(
+                    [task], json.dumps({"task_results": [completed_reports[task["id"]]]}),
+                    executed_by=report["executed_by"], require_structured=True, strict_schema=True,
+                )[0]
             if (group_scope and task_kind(task) == PAGE
                 and report["status"] in {"completed", "already_satisfied"}
                 and group_scope.outcomes.get(task["id"]) != report["status"]):
                 report = _task_failure(task, "任务未按四步协议完成或报告状态与完成工具不一致。",
                                        "runner_protocol_error")
+            if invocation_result and report["status"] == "failed":
+                report["failure_detail"] = {"execution": {
+                    "current_step": invocation_result.current_step
+                    if task["id"] == invocation_result.current_task_id else None,
+                    "code_changes_verified": False,
+                }}
             results[task["id"]] = report
     return [results[task["id"]] for task in tasks]
 

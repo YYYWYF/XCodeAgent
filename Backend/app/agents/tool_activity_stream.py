@@ -6,6 +6,10 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 
 from app.agents.messages import last_agent_text, optional_last_agent_text
+from app.agents.invocation_result import (
+    AgentInvocationResult, InvocationMessages, final_assistant,
+    invocation_from_message, model_exception_result,
+)
 from app.agents.tool_activity_projection import (
     completed_activity_message,
     failed_activity_message,
@@ -27,13 +31,37 @@ def invoke_agent_with_tool_activity(
     on_tool_activity: ToolActivityCallback | None = None,
     on_text_delta: TextActivityCallback | None = None,
     config: RunnableConfig | None = None,
-) -> str:
+    return_result: bool = False,
+) -> str | AgentInvocationResult:
+    """默认保留字符串合同，前端 Build 可显式取得终态及安全模型异常分类。"""
+    try:
+        return _invoke_agent(
+            agent, payload, workspace=workspace, on_tool_activity=on_tool_activity,
+            on_text_delta=on_text_delta, config=config, return_result=return_result,
+        )
+    except Exception as exc:
+        result = model_exception_result(exc) if return_result else None
+        if result is None:
+            raise
+        return result
+
+
+def _invoke_agent(
+    agent: Any, payload: dict[str, Any], *, workspace: str | None,
+    on_tool_activity: ToolActivityCallback | None, on_text_delta: TextActivityCallback | None,
+    config: RunnableConfig | None, return_result: bool,
+) -> str | AgentInvocationResult:
     """执行 Deep Agent，透传本次运行配置并按需回调安全化的工具活动。"""
 
     run_options = {"config": config} if config is not None else {}
     if on_tool_activity is None:
         result = agent.invoke(payload, **run_options)
-        return last_agent_text(result)
+        if not return_result:
+            return last_agent_text(result)
+        outcome = invocation_from_message(last_agent_text(result), final_assistant(result))
+        outcome.tool_calls_count = sum(len(getattr(message, "tool_calls", []) or [])
+                                       for message in result.get("messages", []))
+        return outcome
 
     streamed_states: dict[StreamNamespace, tuple[int, dict[str, Any]]] = {}
     text_chunks: dict[StreamNamespace, list[str]] = {}
@@ -41,6 +69,7 @@ def invoke_agent_with_tool_activity(
     calls: dict[str, ToolActivity] = {}
     chunk_args: dict[str, str] = {}
     chunk_ids: dict[tuple[StreamNamespace, int], str] = {}
+    invocation_messages = InvocationMessages()
     stream = agent.stream(
         payload,
         stream_mode=["messages", "values"],
@@ -58,6 +87,9 @@ def invoke_agent_with_tool_activity(
         if stream_mode != "messages":
             continue
         message = chunk[0] if isinstance(chunk, tuple) and chunk else chunk
+        if return_result:
+            metadata = chunk[1] if isinstance(chunk, tuple) and len(chunk) > 1 else {}
+            invocation_messages.add(namespace, order, message, metadata)
         agent_text = _agent_text_chunk(message)
         if agent_text:
             text_chunks.setdefault(namespace, []).append(agent_text)
@@ -73,11 +105,12 @@ def invoke_agent_with_tool_activity(
             chunk_ids=chunk_ids,
             on_tool_activity=on_tool_activity,
         )
-    return _streamed_agent_text(
+    text = _streamed_agent_text(
         streamed_states=streamed_states,
         text_chunks=text_chunks,
         text_orders=text_orders,
     ) or last_agent_text({})
+    return invocation_messages.result(text, streamed_states) if return_result else text
 
 
 def _agent_text_chunk(message: Any) -> str:
