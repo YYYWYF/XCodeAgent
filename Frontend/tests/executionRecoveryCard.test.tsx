@@ -9,6 +9,7 @@ import ApplicationPagePlanningModal from '../src/renderer/src/components/Welcome
 import AgentErrorCard from '../src/renderer/src/components/AgentErrorCard'
 import ApplicationPlanningRecoveryIncidentCard from '../src/renderer/src/components/ApplicationPlanningRecoveryIncidentCard'
 import ConnectionStatusBanner from '../src/renderer/src/components/ConnectionStatusBanner'
+import CodeChangeCard from '../src/renderer/src/components/AiChatPanel/components/CodeChangeCard'
 import MessageList from '../src/renderer/src/components/AiChatPanel/components/MessageList'
 import RecoverySurface from '../src/renderer/src/components/AiChatPanel/recoverySurface'
 import { WORKBENCH_PHASE_AGENTS } from '../src/renderer/src/workbenchPhase'
@@ -17,8 +18,52 @@ import type { ApplicationPlanningCurrentState } from '../src/renderer/src/servic
 import { initialConnectionState } from '../src/renderer/src/service/connectionState'
 import { isDirectModificationScopeDenied, workbenchRecoveryIncident } from '../src/renderer/src/service/recoveryIncident'
 import { recoveryFailureMessage } from '../src/renderer/src/service/recoveryFailureMessage'
-import type { ExecutionRecoveryCandidate, WorkflowRunPayload } from '../src/renderer/src/typings'
+import type {
+  ExecutionRecoveryCandidate,
+  WorkflowRunPayload,
+  WorkspaceCodeChangeSet
+} from '../src/renderer/src/typings'
 import { workflowClarification } from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/workflowClarification'
+
+/** 验证代码变更仍可审阅，撤销结果仅作为状态展示。 */
+test('代码变更卡不提供撤销按钮', (): void => {
+  const codeChanges: WorkspaceCodeChangeSet = {
+    id: 'changes',
+    status: 'applied',
+    workspaceRoot: '/workspace',
+    summary: { files: 1, additions: 1, deletions: 1 },
+    files: [
+      {
+        id: 'file',
+        path: 'src/example.ts',
+        tool: 'file.patch',
+        changeType: 'modified',
+        additions: 1,
+        deletions: 1,
+        diff: ''
+      }
+    ]
+  }
+  /** 渲染给定的变更状态并检查卡片可见操作。 */
+  const renderCard = (status: WorkspaceCodeChangeSet['status']): string =>
+    renderToStaticMarkup(
+      createElement(CodeChangeCard, {
+        codeChanges: { ...codeChanges, status },
+        loading: false,
+        onApproveAll: (): void => undefined,
+        onOpenFile: (): void => undefined
+      })
+    )
+
+  const applied = renderCard('applied')
+  assert.match(applied, /<button[^>]*><span>审\s*核<\/span><\/button>/)
+  assert.match(applied, /example\.ts/)
+  assert.doesNotMatch(applied, />撤\s*销</)
+
+  const reverted = renderCard('reverted')
+  assert.match(reverted, /<span class="ant-tag">已撤销<\/span>/)
+  assert.equal((reverted.match(/<button\b/g) ?? []).length, 2)
+})
 
 test('正常停止使用紧凑紫色状态卡，继续动作与原确认和禁用语义保持一致', () => {
   const incident = { kind: 'recoverable' as const, title: '执行已中断', incidentId: 'stopped-preview',
@@ -724,9 +769,7 @@ test('消息区永远不渲染当前或历史通用错误卡', () => {
         }
       }],
       onOpenCodeChangeFile: () => undefined,
-      onRevertCodeChanges: () => undefined,
-      onSubmitClarification: async () => undefined,
-      revertingCodeChangeIds: new Set()
+      onSubmitClarification: async () => undefined
     })
   ))
   assert.doesNotMatch(markup, /模型服务异常|请检查模型名称和服务地址/)
@@ -931,9 +974,7 @@ test('消息区不再显示历史恢复错误，下方保留唯一恢复入口',
             }
           ],
           onOpenCodeChangeFile: () => undefined,
-          onRevertCodeChanges: () => undefined,
-          onSubmitClarification: async () => undefined,
-          revertingCodeChangeIds: new Set()
+          onSubmitClarification: async () => undefined
         }),
         createElement(RecoverySurface, {
           activeExecutionRecovery: recovery('ready'),

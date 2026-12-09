@@ -32,8 +32,6 @@ function renderMessages(messages: AgentChatMessage[]): string {
         conversationRunning: false,
         loading: false,
         messages,
-        revertingCodeChangeIds: new Set<string>(),
-        onRevertCodeChanges: () => undefined,
         onOpenCodeChangeFile: () => undefined,
         onSubmitClarification: async () => undefined
       })

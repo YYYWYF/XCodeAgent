@@ -81,8 +81,7 @@ function renderPlanningMessage(
         workflow, recovery, transportState: executionRunning ? 'running' : 'idle', connection: { status: 'healthy', requestGeneration: 1 }
       } as ApplicationPlanningCurrentState,
       messages: history ?? (withoutHistory ? [] : [{ id: 1, role: 'assistant', content: '', createdAt: 1, workflow, revisionHandoff }]),
-      revertingCodeChangeIds: new Set<string>(),
-      onRevertCodeChanges: ignoreAction, onOpenCodeChangeFile: ignoreAction,
+      onOpenCodeChangeFile: ignoreAction,
       onSubmitClarification: ignoreConfirmation,
       onReviseConfirmedTechnicalPlan: ignoreAction
     })

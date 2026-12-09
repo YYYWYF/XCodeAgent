@@ -150,7 +150,6 @@ import {
 } from './hooks/useAssistantPreviewLayout'
 import { useChatSessions } from './hooks/useChatSessions'
 import { useDevelopmentArtifactDetail } from './hooks/useDevelopmentArtifactDetail'
-import { useCodeChangeRevert } from './hooks/useCodeChangeRevert'
 import { useCodeReviewReportPanel } from './hooks/useCodeReviewReportPanel'
 import { useTestReportPanel } from './hooks/useTestReportPanel'
 import TestReportDocument from './components/TestReportDocument'
@@ -2696,16 +2695,6 @@ export default function AiChatPanel({
         error: formatError(error, '暂时无法继续开发，请重试同步当前状态。') }))
     }
   }
-  const { requestCodeChangeRevert, revertingCodeChangeIds } = useCodeChangeRevert({
-    activeSession,
-    disabled: loading || workspaceBusy,
-    getSessionMessages,
-    persistSession,
-    rightPanel,
-    setRightPanel,
-    setSessionMessages
-  })
-
   const copy = chatCopy[editorMode]
 
   // 创建计划阶段：激活当前阶段的独立聊天/Graph 会话，并注册流式注入句柄，
@@ -5417,7 +5406,6 @@ export default function AiChatPanel({
                 onOpenApiDesignConfig={handleOpenApiDesignConfig}
                 onOpenCodeChangeFile={handleOpenCodeChangeFile}
                 onOpenRevisionSession={handleOpenRevisionSession}
-                onRevertCodeChanges={requestCodeChangeRevert}
                 onRetryTemplateGeneration={
                   templateGenerationRecoverable
                     ? onRetryTemplateGeneration
@@ -5484,7 +5472,6 @@ export default function AiChatPanel({
                   appendPlanningUserMessage({ design_change_request: request })
                   await onStartIterationPlanning(request)
                 }}
-                revertingCodeChangeIds={revertingCodeChangeIds}
                 workspaceRoot={application.workspaceRoot || undefined}
                 commitDisabled={loading || workspaceBusy}
                 uiDesignActivePageId={uiDesignActivePageId}

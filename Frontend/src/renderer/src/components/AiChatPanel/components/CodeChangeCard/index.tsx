@@ -19,9 +19,6 @@ type Props = {
   loading: boolean
   onApproveAll: () => void
   onOpenFile: (path: string) => void
-  onRevert: () => void
-  revertDisabled: boolean
-  reverting: boolean
 }
 
 /** 展示一次工作流产生的可审阅文件列表与汇总数据。 */
@@ -29,10 +26,7 @@ export default function CodeChangeCard({
   codeChanges,
   loading,
   onApproveAll,
-  onOpenFile,
-  onRevert,
-  revertDisabled,
-  reverting
+  onOpenFile
 }: Props): ReactElement {
   const groupedChanges = useMemo(
     () => groupWorkspaceCodeChanges(codeChanges.files),
@@ -66,18 +60,7 @@ export default function CodeChangeCard({
         </Space>
         {!pending && groupedChanges.length > 0 && (
           <div className={cx('code-change-header-actions')}>
-            <Button
-              className={cx(reverted && 'code-change-reverted-button')}
-              danger
-              disabled={reverted || revertDisabled}
-              icon={<UndoOutlined />}
-              loading={reverting}
-              onClick={onRevert}
-              size="small"
-              type="text"
-            >
-              {reverted ? '已撤销' : '撤销'}
-            </Button>
+            {reverted && <Tag>{formatStatus(codeChanges.status)}</Tag>}
             <Button onClick={() => onOpenFile(groupedChanges[0].path)} size="small">
               审核
             </Button>

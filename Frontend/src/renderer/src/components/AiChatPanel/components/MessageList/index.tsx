@@ -350,7 +350,6 @@ type MessageListProps = {
   onOpenApiDesignConfig?: (target: ApiDesignConfigTarget, workflow: WorkflowRunPayload) => void
   /** 从来源会话回执打开对应的独立需求设计会话。 */
   onOpenRevisionSession?: (handoff: NonNullable<AgentChatMessage['revisionHandoff']>) => void
-  onRevertCodeChanges: (messageId: number, codeChanges: WorkspaceCodeChangeSet) => void
   onSubmitClarification: (
     workflow: WorkflowRunPayload,
     answers: ClarificationAnswers,
@@ -369,7 +368,6 @@ type MessageListProps = {
   onRetryTemplateGeneration?: () => void
   /** 新迭代发起后用户提交迭代需求，启动 planning workflow。 */
   onStartIterationPlanning?: (request: string) => Promise<void>
-  revertingCodeChangeIds: ReadonlySet<string>
   application?: ApplicationConfig
   workspaceRoot?: string
   /** 模板就绪卡片提交操作是否被禁用（Agent 运行中等）。 */
@@ -412,12 +410,10 @@ export default function MessageList({
   onOpenApiDesignConfig,
   onOpenRevisionSession,
   onOpenCodeChangeFile,
-  onRevertCodeChanges,
   onRetryTemplateGeneration,
   onStartIterationPlanning,
   onReviseConfirmedTechnicalPlan,
   reviseConfirmedTechnicalPlanDisabled = false,
-  revertingCodeChangeIds,
   onSubmitClarification,
   onTransferToProductAgent,
   application,
@@ -1073,7 +1069,7 @@ export default function MessageList({
                         }) ? (
                           <div className={cx('incomplete-changes-hint')}>
                             <ExclamationCircleOutlined />
-                            <Text type="secondary">存在未完成修改，请审阅、继续修复或撤销</Text>
+                            <Text type="secondary">存在未完成修改，请审阅或继续修复</Text>
                           </div>
                         ) : null}
                         {effectiveAssistantContent && (
@@ -1114,9 +1110,6 @@ export default function MessageList({
                             loading={messageLoading}
                             onApproveAll={() => undefined}
                             onOpenFile={(path) => onOpenCodeChangeFile(visibleCodeChanges, path)}
-                            onRevert={() => onRevertCodeChanges(message.id, visibleCodeChanges)}
-                            revertDisabled={codeChangeActionsDisabled}
-                            reverting={revertingCodeChangeIds.has(visibleCodeChanges.id)}
                           />
                         )}
                         {message.workflow &&
@@ -1187,9 +1180,6 @@ export default function MessageList({
                               loading={messageLoading}
                               onApproveAll={() => undefined}
                               onOpenFile={(path) => onOpenCodeChangeFile(visibleCodeChanges, path)}
-                              onRevert={() => onRevertCodeChanges(message.id, visibleCodeChanges)}
-                              revertDisabled={codeChangeActionsDisabled}
-                              reverting={revertingCodeChangeIds.has(visibleCodeChanges.id)}
                             />
                           )}
                         {!messageLoading && message.id === latestAssistantMessageId &&
