@@ -4,7 +4,8 @@ import {
   ClockCircleOutlined,
   CloseCircleOutlined,
   LoadingOutlined,
-  PauseCircleOutlined
+  PauseCircleOutlined,
+  PlayCircleOutlined
 } from '@ant-design/icons'
 import {
   Alert,
@@ -1267,7 +1268,7 @@ function BuildExecutionSliceProgress({
           value={pending}
         />
         <BuildProgressStat
-          icon={<LoadingOutlined />}
+          icon={<PlayCircleOutlined />}
           label="执行中"
           tone="running"
           value={running}

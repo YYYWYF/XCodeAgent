@@ -1862,6 +1862,22 @@ test('执行卡片按后端归属分组，收起时只显示标题和展开按�
   assert.doesNotMatch(markup, /任务 ID/)
 })
 
+test('执行进度统计使用静态执行图标而不是持续加载图标', () => {
+  const markup = renderToStaticMarkup(
+    createElement(BuildExecutionRunCard, {
+      executionSlice: {
+        scope: { type: 'page', targetId: 'age_entry_page' },
+        summary: { total: 1, running: 1 },
+        tasks: []
+      },
+      status: 'running'
+    })
+  )
+  assert.match(markup, /aria-label="play-circle"/)
+  assert.match(markup, /执行中/)
+  assert.doesNotMatch(markup, /anticon-loading/)
+})
+
 test('构建卡片将已满足要求的任务展示为完成，并与其他状态保持一致排序', () => {
   const executionSlice: WorkflowBuildExecutionSlice = {
     scope: { type: 'page', targetId: 'age_entry_page' },
