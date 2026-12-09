@@ -318,6 +318,47 @@ test('Builtin 读取期间即可提交，无确认勾选；重开与换版本默
   }
 })
 
+test('变更说明生成期间可停止或关闭弹窗，停止后可手动提交', async () => {
+  let stopped = 0
+  let cancelled = 0
+  let root!: ReactTestRenderer
+  const props = {
+    publishBranchName: 'v1',
+    publishPrefix: 'TEST-1 #comment feat:',
+    publishRepoUrl: 'https://example.com/test.git',
+    publishDescription: '保留当前草稿',
+    descriptionGenerating: true,
+    generating: null,
+    onStopDescriptionGeneration: () => { stopped++ },
+    onCancelPublish: () => { cancelled++ },
+    application: {
+      workspaceRoot: '/app',
+      datasource: { type: 'static' }
+    }
+  } as unknown as Parameters<typeof WorkbenchVersionModals>[0]
+  try {
+    await act(async () => {
+      root = create(<WorkbenchVersionModals {...props} />)
+    })
+    assert.equal(button(root, '取消').props.disabled, false)
+    assert.equal(button(root, '确认提交').props.disabled, true)
+    act(() => button(root, '取消').props.onClick())
+    assert.equal(cancelled, 1)
+    act(() => button(root, '停止生成').props.onClick())
+    assert.equal(stopped, 1)
+
+    await act(async () => {
+      root.update(
+        <WorkbenchVersionModals {...props} descriptionGenerating={false} />
+      )
+    })
+    assert.equal(button(root, '确认提交').props.disabled, false)
+    assert.notEqual(root.root.findByType('textarea').props.disabled, true)
+  } finally {
+    if (root) act(() => root.unmount())
+  }
+})
+
 test('缺失文件与未解决截断保留具体错误但不阻止提交', async () => {
   for (const failure of ['missing', 'truncated']) {
     const mock = mockFiles(async (path) => {

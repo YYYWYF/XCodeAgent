@@ -432,6 +432,8 @@ function WorkbenchPage({
   // 生成期间用户是否已经动过输入框。生成是异步的，用户可能在模型返回前就先打字；
   // 那种情况下不能拿模型结果覆盖他写的内容。
   const descriptionEditedRef = useRef(false)
+  // 当前说明生成请求的控制器；停止、关闭弹窗和页面卸载都通过它中断模型流。
+  const descriptionAbortRef = useRef<AbortController | null>(null)
 
   // 变更说明的手写入口：标记已编辑，之后模型返回不再覆盖。
   const handleDescriptionChange = useCallback((value: string): void => {
@@ -439,24 +441,55 @@ function WorkbenchPage({
     setPublishDescription(value)
   }, [])
 
+  /** 停止当前说明生成并保留草稿，旧请求即使晚返回也不能再覆盖用户输入。 */
+  const stopDescriptionGeneration = useCallback((): void => {
+    descriptionEditedRef.current = true
+    descriptionAbortRef.current?.abort()
+    descriptionAbortRef.current = null
+    setDescriptionGenerating(false)
+  }, [])
+
+  /** 页面卸载时只中断请求，不再更新已卸载页面的状态。 */
+  useEffect(() => () => {
+    descriptionAbortRef.current?.abort()
+    descriptionAbortRef.current = null
+  }, [])
+
   /** 弹窗打开后按本次改动生成变更说明，预填进输入框。
    *
    * 不阻塞弹窗：先照旧打开，生成结果回来了再填。生成不出来（空串）或请求失败都保持
-   * 空框让用户自己写 —— 生成只是便利，不能把用户挡在提交之外。
+   * 空框让用户自己写 —— 生成只是便利，不能把用户挡在提交之外。每次新请求都会中断旧请求，
+   * 并通过控制器身份检查保证旧请求的完成回调不会误结束新请求的加载状态。
    */
   const requestDescriptionDraft = useCallback((workspaceRoot: string): void => {
-    if (!workspaceRoot) return
+    descriptionAbortRef.current?.abort()
+    descriptionAbortRef.current = null
+    if (!workspaceRoot) {
+      setDescriptionGenerating(false)
+      return
+    }
+    const abortController = new AbortController()
+    descriptionAbortRef.current = abortController
     setDescriptionGenerating(true)
-    void summarizeVersionControl(workspaceRoot)
+    void summarizeVersionControl(workspaceRoot, abortController)
       .then((generated) => {
-        if (generated && !descriptionEditedRef.current) {
+        if (
+          descriptionAbortRef.current === abortController &&
+          !abortController.signal.aborted &&
+          generated &&
+          !descriptionEditedRef.current
+        ) {
           setPublishDescription(generated)
         }
       })
       .catch(() => {
-        // 生成失败静默降级：留空框即可，不额外弹提示打扰提交流程。
+        // 生成失败或主动停止都静默降级：保留当前草稿，不额外弹提示打扰提交流程。
       })
-      .finally(() => setDescriptionGenerating(false))
+      .finally(() => {
+        if (descriptionAbortRef.current !== abortController) return
+        descriptionAbortRef.current = null
+        setDescriptionGenerating(false)
+      })
   }, [])
 
   // 打开提交并推送弹框。
@@ -1057,12 +1090,15 @@ function WorkbenchPage({
               onPublishBranchConflictResolved={() => setPublishBranchConflict(false)}
               publishDescription={publishDescription}
               descriptionGenerating={descriptionGenerating}
+              onStopDescriptionGeneration={stopDescriptionGeneration}
               onDescriptionChange={handleDescriptionChange}
               publishPrefix={publishPrefix}
               onPrefixChange={setPublishPrefix}
               generating={versionGenerating}
               onCancelPublish={() => {
                 if (versionGenerating) return
+                // 关闭弹窗同时中断说明生成，避免后台继续消耗模型 token。
+                stopDescriptionGeneration()
                 setPublishModalOpen(false)
                 setPublishBranchConflict(false)
                 // 用户主动取消提交：清掉「基于此版本迭代」的暂存起点，

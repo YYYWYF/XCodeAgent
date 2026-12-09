@@ -9,6 +9,7 @@ import type { BranchNameValidationInput } from '../src/renderer/src/hooks/useBra
 import BranchNameFeedback from '../src/renderer/src/components/BranchNameFeedback'
 import { createRepositoryBranch, deleteRepositoryBranch } from '../src/renderer/src/service/repositoryBranch'
 import { publishVersion, VersionPublishActionError } from '../src/renderer/src/service/versionPublish'
+import { summarizeVersionControl } from '../src/renderer/src/service/versionControl'
 import {
   branchIterationScope,
   isViewingHistoricalBranch,
@@ -156,6 +157,39 @@ test('发布失败保留结构化分支冲突标记', async () => {
     }
   } finally {
     HttpAgent.prototype.runAgent = originalRun
+    globalThis.window = originalWindow
+  }
+})
+
+/** 停止说明生成必须把同一个取消信号交给真实 AG-UI 网络请求。 */
+test('停止变更说明生成会中断 AG-UI fetch 请求', async () => {
+  const originalWindow = globalThis.window
+  const originalFetch = globalThis.fetch
+  const abortController = new AbortController()
+  let requestSignal: AbortSignal | null | undefined
+  let notifyFetchStarted!: () => void
+  const fetchStarted = new Promise<void>((resolve) => { notifyFetchStarted = resolve })
+  globalThis.window = {
+    devAgentStudio: { agentBaseUrl: 'http://127.0.0.1:8000' }
+  } as Window & typeof globalThis
+  globalThis.fetch = (_url, init) => {
+    requestSignal = init?.signal
+    notifyFetchStarted()
+    return new Promise<Response>((_resolve, reject) => {
+      /** 模拟网络层在连接中断时拒绝挂起请求。 */
+      const rejectAbort = (): void => reject(new DOMException('请求已停止', 'AbortError'))
+      if (requestSignal?.aborted) rejectAbort()
+      else requestSignal?.addEventListener('abort', rejectAbort, { once: true })
+    })
+  }
+  try {
+    const pending = summarizeVersionControl('/test', abortController)
+    await fetchStarted
+    abortController.abort()
+    await assert.rejects(pending)
+    assert.equal(requestSignal?.aborted, true)
+  } finally {
+    globalThis.fetch = originalFetch
     globalThis.window = originalWindow
   }
 })

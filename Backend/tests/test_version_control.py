@@ -613,6 +613,60 @@ class VersionControlTests(unittest.TestCase):
             self.assertIn('"status":"completed"', joined)
             self.assertIn("新增订单列表页。", joined)
 
+    def test_closing_summarize_stream_cancels_model_call(self) -> None:
+        """客户端断流必须取消等待中的模型调用，避免关闭弹窗后继续生成。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            root = self._init_repository(Path(workspace))
+            (root / "tracked.txt").write_text("changed\n", encoding="utf-8")
+            payload = {
+                "threadId": "summarize-cancel-thread",
+                "runId": "summarize-cancel-run",
+                "forwardedProps": {
+                    "versionControl": {
+                        "action": "summarize",
+                        "workspaceRoot": str(root),
+                    }
+                },
+            }
+
+            async def exercise_cancellation() -> None:
+                """运行到模型等待点，再模拟客户端取消 AG-UI 流。"""
+
+                model_started = asyncio.Event()
+                model_cancelled = asyncio.Event()
+
+                class BlockingModel:
+                    """一直等待的模型桩，用于观察取消是否到达 ainvoke。"""
+
+                    async def ainvoke(self, _messages: list[object]) -> object:
+                        """记录调用开始，并在协程取消时留下可断言的事实。"""
+
+                        model_started.set()
+                        try:
+                            await asyncio.Future()
+                        except asyncio.CancelledError:
+                            model_cancelled.set()
+                            raise
+                        raise AssertionError("模型桩只应在取消时退出")
+
+                with patch(
+                    "app.agents.model_factory.create_chat_model",
+                    lambda *_args, **_kwargs: BlockingModel(),
+                ):
+                    stream = build_version_control_ag_ui_stream(payload=payload)
+                    await stream.__anext__()  # RUN_STARTED
+                    await stream.__anext__()  # TEXT_MESSAGE_START
+                    pending_chunk = asyncio.create_task(stream.__anext__())
+                    await asyncio.wait_for(model_started.wait(), timeout=1)
+                    pending_chunk.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await pending_chunk
+                    self.assertTrue(model_cancelled.is_set())
+                    await stream.aclose()
+
+            asyncio.run(exercise_cancellation())
+
     def _stub_model(self, text: str):
         """把模型调用替换为固定文本，测试不依赖真实模型。"""
 

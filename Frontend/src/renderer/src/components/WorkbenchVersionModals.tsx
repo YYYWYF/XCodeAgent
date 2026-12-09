@@ -289,6 +289,8 @@ type WorkbenchVersionModalsProps = {
   publishDescription: string
   /** 是否正在按本次改动生成变更说明。 */
   descriptionGenerating?: boolean
+  /** 停止生成并保留当前说明草稿。 */
+  onStopDescriptionGeneration: () => void
   onDescriptionChange: (value: string) => void
   /** 提交推送弹框：提交前缀（看板编号 + #comment + 提交类型），由用户编辑。 */
   publishPrefix: string
@@ -333,6 +335,7 @@ export default function WorkbenchVersionModals({
   onPublishBranchConflictResolved,
   publishDescription,
   descriptionGenerating,
+  onStopDescriptionGeneration,
   onDescriptionChange,
   publishPrefix,
   onPrefixChange,
@@ -378,6 +381,7 @@ export default function WorkbenchVersionModals({
           branchName={publishBranchName}
           description={publishDescription}
           descriptionGenerating={descriptionGenerating}
+          onStopDescriptionGeneration={onStopDescriptionGeneration}
           onDescriptionChange={onDescriptionChange}
           prefix={publishPrefix}
           onPrefixChange={onPrefixChange}

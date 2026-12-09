@@ -97,22 +97,58 @@ class PlanningStageHandoffTests(unittest.IsolatedAsyncioTestCase):
             result = next(event["value"] for event in events if event.get("name") == "planning-stage-handoff")
             self.assertEqual(result["status"], status)
 
-    async def test_finished_context_can_enter_new_formal_revision_thread(self):
-        """已完成规划交给新修订线程时只保存上下文，不重跑生成或复制旧消息。"""
+    async def test_finished_or_stopped_template_returns_to_design_entry(self):
+        """模板完成或停止后，目标设计线程重建原生入口，不执行生成或改写来源。"""
 
-        from app.domain.application_lifecycle import ApplicationLifecycleStage, ApplicationLifecycleStatus
-        from app.services.application_lifecycle import write_application_lifecycle
-        current = load_application_lifecycle(self.workspace)
-        ready = current.model_copy(update={})
-        write_application_lifecycle(self.workspace, ready)
-        await self.graph.aupdate_state({"configurable": {"thread_id": self.source}},
-            {"status": "completed", "resume_from": ""}, as_node="template_reconcile")
-        with patch("app.services.application_planning_template.pending_template_node", return_value="completed"):
-            workflow = await handoff_planning_stage(self.graph, self.request.model_copy(update={"targetPhase": "product"}), self.target)
-        self.assertEqual(workflow["threadId"], self.target)
+        source_config = {"configurable": {"thread_id": self.source}}
+        request = self.request.model_copy(update={"targetPhase": "product"})
+        technical_path = self.workspace / ".devagentstudio/plans/technical-plan.json"
+        original_plan = technical_path.read_bytes()
+        for status in ("completed", "failed"):
+            with self.subTest(template_status=status):
+                await self.graph.aupdate_state(source_config, {
+                    "phase": "template_preparation", "status": status, "resume_from": "",
+                    "template_bootstrap": {"status": status, "error": "模板生成失败" if status == "failed" else ""},
+                    "template_preparation": {"status": status}, "template_reconcile_pending": True,
+                    "technical_plan_diff": {"summary": "旧技术规划"},
+                }, as_node="template_reconcile")
+                source = await self.graph.aget_state(source_config)
+                target_thread = f"design-after-template-{status}"
+                with (
+                    patch("app.services.application_planning_template.pending_template_node", return_value="completed"),
+                    patch("app.graph.nodes.planning._generate_valid_technical_plan") as generate,
+                ):
+                    workflow = await handoff_planning_stage(self.graph, request, target_thread)
+                generate.assert_not_called()
+                target = await self.graph.aget_state({"configurable": {"thread_id": target_thread}})
+                self.assertEqual(workflow["threadId"], target_thread)
+                self.assertEqual(workflow["summary"]["phase"], "planning_stage_entry")
+                self.assertEqual(workflow["summary"]["status"], "requires_user_input")
+                self.assertEqual(workflow["state"]["planning_stage_handoff"]["targetPhase"], "product")
+                self.assertEqual(target.next, ("planning_stage_entry",))
+                gate = application_planning_interrupt_from_snapshot(target)
+                self.assertEqual(gate["clarification"]["mode"], "planning_stage_entry_confirmation")
+                for key in ("technical_plan", "technical_plan_diff", "template_bootstrap", "template_preparation", "template_reconcile_pending"):
+                    self.assertFalse(target.values.get(key), key)
+                for key in ("requirement_spec", "product_plan", "ui_designs"):
+                    self.assertEqual(target.values[key], source.values[key])
+                self.assertEqual((await self.graph.aget_state(source_config)).config, source.config)
+                self.assertEqual(technical_path.read_bytes(), original_plan)
+                self.assertEqual(load_application_lifecycle(self.workspace), self.lifecycle)
+
+    async def test_development_entered_cannot_reopen_design_via_stage_handoff(self):
+        """已进入开发的历史规划不能借普通阶段交接绕过正式修订入口。"""
+
+        source_config = {"configurable": {"thread_id": self.source}}
+        await self.graph.aupdate_state(source_config, {
+            "phase": "completed", "status": "completed", "resume_from": "", "planning_development_entered": True,
+        }, as_node="template_reconcile")
+        request = self.request.model_copy(update={"targetPhase": "product"})
+        with self.assertRaisesRegex(ValueError, "开发阶段提出"):
+            await handoff_planning_stage(self.graph, request, self.target)
         target = await self.graph.aget_state({"configurable": {"thread_id": self.target}})
-        self.assertFalse(target.next)
-        self.assertIsNone(application_planning_interrupt_from_snapshot(target))
+        self.assertFalse(target.values)
+
 
     async def test_formal_revision_changes_thread_without_changing_source_or_change(self):
         """设计修订交给技术线程只更新执行归属，保留原开发来源、changeId 与目标。"""

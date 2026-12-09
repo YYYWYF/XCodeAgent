@@ -612,6 +612,25 @@
     }
   }
 
+  // 停止入口继承明暗主题下的提示文字颜色，点击后立即转为手动填写。
+  .@{class-prefix}-workbench-generate-stop {
+    margin: -3px -6px -3px 0;
+    padding: 3px 6px;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+
+    &:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 1px;
+    }
+  }
+
   @keyframes workbench-generate-hint-pulse {
     0%,
     100% {

@@ -8,6 +8,10 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.graph.application_planning_revision import (
+    cleared_design_change_context,
+    invalidated_downstream_planning_state,
+)
 from app.protocols.ag_ui_action_stream import AgUiActionResult, build_ag_ui_action_stream
 from app.protocols.application_planning_interrupt import application_planning_interrupt_from_snapshot, project_application_planning_interrupt
 from app.protocols.application_planning_run_lock import application_planning_run_lock
@@ -24,11 +28,43 @@ class PlanningStageHandoffRequest(BaseModel):
     sourceRunId: str = Field(min_length=1, max_length=512)
     targetPhase: Literal["product", "planning"]
 
+_DESIGN_REVIEW_NODES = frozenset({
+    "requirements_review", "requirement_document_review", "ui_confirmation_review", "planning_stage_entry",
+})
 
+
+def _prepare_design_handoff(state: dict[str, Any], node: str, waiting: bool) -> None:
+    """保留设计阶段已有审阅门，否则从已确认的设计恢复到原计划入口门。"""
+    if state.get("planning_development_entered"):
+        raise ValueError("应用已进入开发阶段。如需新增或调整需求，请在开发阶段提出。")
+    state.update(
+        **invalidated_downstream_planning_state(),
+        technical_plan_baseline={}, technical_plan_baseline_origin="",
+        technical_plan_candidate_diff={}, technical_plan_diff={},
+        technical_plan_failed_confirm_sha256=[], technical_plan_generation_input_sha256="",
+        template_bootstrap={}, template_preparation=None, template_reconcile_pending=False,
+        planning_development_entered=False,
+    )
+    if waiting and node in _DESIGN_REVIEW_NODES:
+        state["resume_from"] = node
+        return
+
+    # 计划和模板属于下游，不能把它们的中断、文档绑定或生成游标带回设计。
+    # 入口只保留已确认的设计内容；新的修改仍走原意图识别及逐级确认。
+    if any((state.get(key) or {}).get("confirmation_status") != "confirmed"
+           for key in ("requirement_spec", "product_plan", "ui_designs")):
+        raise ValueError("请先完成需求和 UI 确认，再交接设计会话。")
+    state.update(
+        **cleared_design_change_context(),
+        phase="planning_stage_entry", status="requires_user_input", resume_from="planning_stage_entry",
+        clarification={}, document_review={}, application_planning_review_route="",
+        design_interaction_context={}, design_revision_intent={}, product_stage_conversation=False,
+        product_conversation_result={}, conversation_response="",
+    )
 
 
 async def handoff_planning_stage(graph: Any, request: PlanningStageHandoffRequest, target_thread: str) -> dict[str, Any]:
-    """在原 Thread checkpoint 中取得事实，把原确认门交给目标阶段线程。"""
+    """从来源 checkpoint 读取业务事实，在目标线程恢复对应阶段的等待点。"""
     active_graph = graph(workspace=request.workspaceRoot, project_id=request.applicationId) if callable(graph) else graph
     if inspect.isawaitable(active_graph):
         active_graph = await active_graph
@@ -56,17 +92,15 @@ async def handoff_planning_stage(graph: Any, request: PlanningStageHandoffReques
             imported.update(active_thread_id=target_thread, active_run_id=f"stage-{uuid4().hex}",
                 planning_stage_handoff=identity, application_planning_interaction={}, resume_from="",
                 revision_continuation={}, application_planning_confirmation={}, error=None)
-            if pending or facts.waiting:
-                review = facts.node
-                imported["resume_from"] = review
+            if request.targetPhase == "product":
+                _prepare_design_handoff(imported, facts.node, bool(pending) or facts.waiting)
+                await active_graph.ainvoke(imported, target_config)
+            elif pending or facts.waiting:
+                imported["resume_from"] = facts.node
                 await active_graph.ainvoke(imported, target_config)
             else:
                 imported["clarification"] = {"status": "requires_user_input", "mode": "planning_conversation", "questions": []}
-                if facts.node != "completed" and request.targetPhase == "product":
-                    imported["resume_from"] = "technical_planning_review"
-                    await active_graph.ainvoke(imported, target_config)
-                else:
-                    await active_graph.aupdate_state(target_config, imported, as_node="template_reconcile")
+                await active_graph.aupdate_state(target_config, imported, as_node="template_reconcile")
             target = await active_graph.aget_state(target_config)
             return _handoff_workflow(target, target_thread)
 

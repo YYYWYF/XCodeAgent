@@ -93,7 +93,8 @@ function isVersionControlSnapshot(value: unknown): value is VersionControlSnapsh
 /** 发送一次标准 AG-UI 版本控制动作并统一收敛结果。 */
 async function runVersionControl(
   input: Record<string, unknown>,
-  messageContent: string
+  messageContent: string,
+  abortController?: AbortController
 ): Promise<VersionControlAgUiPayload> {
   const threadId = randomUUID()
   const agent = createAgUiHttpAgent({ url: getVersionControlUrl(), threadId })
@@ -115,7 +116,10 @@ async function runVersionControl(
       versionControl = readVersionControlFromState(event.snapshot) ?? versionControl
     }
   }
-  const result = await agent.runAgent({ forwardedProps: { versionControl: input } }, subscriber)
+  const result = await agent.runAgent(
+    { forwardedProps: { versionControl: input }, abortController },
+    subscriber
+  )
   versionControl = readVersionControlFromResult(result.result) ?? versionControl
   if (!versionControl) throw new Error('版本控制接口没有返回有效的 AG-UI 状态。')
   if (versionControl.status === 'failed') {
@@ -177,11 +181,16 @@ export async function inspectPendingCodeCount(workspaceRoot: string): Promise<nu
  *
  * 生成不出来（无改动、产物缺失、模型失败）时后端返回空串，这里原样返回空串 ——
  * 调用方保持空框让用户自己写，不要把"没生成出来"当成错误弹提示。
+ * 传入 abortController 时，停止生成或关闭弹窗会真正中断 AG-UI 请求及后端模型调用。
  */
-export async function summarizeVersionControl(workspaceRoot: string): Promise<string> {
+export async function summarizeVersionControl(
+  workspaceRoot: string,
+  abortController?: AbortController
+): Promise<string> {
   const response = await runVersionControl(
     { action: 'summarize', workspaceRoot },
-    '根据本次改动生成变更说明。'
+    '根据本次改动生成变更说明。',
+    abortController
   )
   return typeof response.changeSummary === 'string' ? response.changeSummary : ''
 }

@@ -20,6 +20,8 @@ type PublishModalProps = {
   description: string
   /** 是否正在按本次改动生成变更说明（生成期间输入框仍可编辑）。 */
   descriptionGenerating?: boolean
+  /** 停止生成变更说明，保留当前草稿供用户手动填写。 */
+  onStopDescriptionGeneration: () => void
   onDescriptionChange: (value: string) => void
   /** 提交前缀（看板编号 + #comment + 提交类型），由用户编辑。 */
   prefix: string
@@ -42,6 +44,7 @@ export default function PublishBranchModal({
   branchName,
   description,
   descriptionGenerating = false,
+  onStopDescriptionGeneration,
   onDescriptionChange,
   prefix,
   onPrefixChange,
@@ -124,9 +127,8 @@ export default function PublishBranchModal({
   // 前缀与描述必填其一：前缀通常带看板编号是必填项，描述可以稍短，但完全空就不让提。
   // 通常提交规范要求看板编号 + 描述齐全，这里用「前缀非空 AND 描述非空」做强校验。
   //
-  // `descriptionGenerating` 也要禁用提交：AI 正在生成说明时用户可以手动改 description
-  // （输入框未禁用），若此时提交，正在流式返回的 token 会继续写到已关闭弹窗的 state，
-  // 造成的"提交说明"与用户最后看到的字段不一致。让用户等到生成结束再确认更可控。
+  // `descriptionGenerating` 时禁止直接提交，避免模型晚返回后改变用户刚确认的说明。
+  // 用户可以停止生成、手动填写后再提交，不必等待模型结束。
   const canSubmit =
     !generating &&
     !deletingRemoteBranch &&
@@ -135,9 +137,8 @@ export default function PublishBranchModal({
     !branchConflict &&
     !!prefix.trim() &&
     !!description.trim()
-  // 弹窗关闭闸门：「提交推送」和「AI 生成变更说明」任一在进行都不允许关闭。
-  // 否则生成中的流式 token 会写到已卸载组件的 state，且用户看不见自己刚才在写什么。
-  const blockClose = !!generating || descriptionGenerating || deletingRemoteBranch
+  // 只有提交推送或删除远端分支不允许关闭；说明生成会随弹窗关闭一起中断。
+  const blockClose = !!generating || deletingRemoteBranch
   return (
     <Modal
       centered
@@ -292,6 +293,14 @@ export default function PublishBranchModal({
                   {descriptionGenerating ? (
                     <span className={cx('workbench-generate-field-hint')}>
                       <LoadingOutlined aria-hidden="true" /> 正在根据本次改动生成…
+                      <button
+                        aria-label="停止生成变更说明"
+                        className={cx('workbench-generate-stop')}
+                        type="button"
+                        onClick={onStopDescriptionGeneration}
+                      >
+                        停止生成
+                      </button>
                     </span>
                   ) : null}
                 </label>
