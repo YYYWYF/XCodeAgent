@@ -224,6 +224,42 @@ class VersionControlTests(unittest.TestCase):
             self.assertEqual(self._git(root, "show", "--format=", "--name-only").strip(), "tracked.txt")
             self.assertIn("other.txt", self._git(root, "status", "--short"))
 
+    def test_commit_allows_env_file_family_at_any_depth(self) -> None:
+        """任意目录的 .env 与 .env.* 都进入同一次真实提交，不再被拦截。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            root = self._init_repository(Path(workspace))
+            paths = [
+                ".env",
+                ".env.local",
+                "frontend/.env",
+                "frontend/.env.development",
+                "frontend/.env.production",
+                "frontend/.env.custom",
+            ]
+            for relative in paths:
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("PUBLIC_APP_NAME=test\n", encoding="utf-8")
+            snapshot = self._inspect(root, paths)
+
+            result = commit_version_control(
+                CommitVersionControlRequest(
+                    action="commit",
+                    confirmed=True,
+                    workspaceRoot=str(root),
+                    requestedPaths=paths,
+                    selectedPaths=paths,
+                    expectedFingerprint=snapshot.fingerprint,
+                    message="chore: 保存环境配置",
+                )
+            )
+
+            self.assertEqual(result.committed_paths, paths)
+            self.assertFalse(result.remaining_dirty)
+            committed = self._git(root, "show", "--format=", "--name-only").splitlines()
+            self.assertEqual(set(committed), set(paths))
+
     def test_commit_rejects_stale_fingerprint(self) -> None:
         """验证审阅后又发生变化时必须重新生成状态快照。"""
 

@@ -31,7 +31,7 @@ export function decideAcceptanceCommit(input: {
   unborn: boolean
   /** 已有暂存内容：替用户提交会把他精心挑选的暂存区混进来。 */
   hasStagedChanges: boolean
-  /** 变更里含敏感文件（.env/.npmrc/id_rsa 等），后端会拒绝。 */
+  /** 变更里含提交仍受保护的敏感文件（.npmrc/id_rsa 等），后端会拒绝。 */
   hasSensitivePath: boolean
   /** 全部变更文件数。 */
   eligibleCount: number
@@ -47,15 +47,12 @@ export function decideAcceptanceCommit(input: {
 }
 
 /**
- * 后端会拒绝提交的敏感文件名（与 `workspace.py::SENSITIVE_FILE_NAMES` 一致）。
+ * 后端会拒绝提交的敏感文件名。与 `workspace.py::SENSITIVE_FILE_NAMES` 的差异是：
+ * 当前提交合同明确允许任意目录的 `.env` 及所有 `.env.*`，自动保存不因它们降级。
  *
  * 前端提前判一次是为了走降级路径，而不是等后端报错 —— 后端那道校验仍然是权威的。
  */
 const SENSITIVE_FILE_NAMES = new Set([
-  '.env',
-  '.env.local',
-  '.env.development',
-  '.env.production',
   '.npmrc',
   '.pypirc',
   '.netrc',
@@ -66,6 +63,8 @@ const SENSITIVE_FILE_NAMES = new Set([
 export function hasSensitivePath(paths: readonly string[]): boolean {
   return paths.some((path) => {
     const name = path.replace(/\\/g, '/').split('/').pop() || ''
+    // 整个 dotenv 文件族都按当前提交合同放行，包括未枚举的环境后缀。
+    if (name === '.env' || name.startsWith('.env.')) return false
     return SENSITIVE_FILE_NAMES.has(name)
   })
 }

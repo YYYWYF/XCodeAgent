@@ -435,12 +435,22 @@ test('验收自动保存：只在能安全提交时自动执行，否则降级�
   assert.match(ACCEPTANCE_COMMIT_MESSAGE, /#comment.*开发完成/)
 })
 
-test('敏感文件识别：覆盖后端会拒绝的那些文件名', () => {
-  // 与 workspace.py::SENSITIVE_FILE_NAMES 一致。
-  for (const name of [
+test('提交敏感文件识别：.env 及所有 .env.* 放行，其他受保护文件继续识别', () => {
+  // 与 workspace.py 的差异是提交合同明确放行完整 dotenv 文件族。
+  for (const path of [
     '.env',
     '.env.local',
+    '.env.development',
     '.env.production',
+    '.env.st',
+    'frontend/.env',
+    'frontend/.env.test',
+    'backend/config/.env',
+    'backend\\config\\.env.production'
+  ]) {
+    assert.equal(hasSensitivePath([path]), false, `${path} 应允许提交`)
+  }
+  for (const name of [
     '.npmrc',
     '.netrc',
     'id_rsa',
@@ -448,8 +458,8 @@ test('敏感文件识别：覆盖后端会拒绝的那些文件名', () => {
   ]) {
     assert.equal(hasSensitivePath([`frontend/${name}`]), true, `${name} 应被识别为敏感文件`)
   }
-  // 嵌套路径与 Windows 分隔符同样要认出来。
-  assert.equal(hasSensitivePath(['backend\\config\\.env']), true)
+  // 其他嵌套敏感文件与 Windows 分隔符同样要认出来。
+  assert.equal(hasSensitivePath(['backend\\config\\.npmrc']), true)
   // 正常业务代码不误报。
   assert.equal(hasSensitivePath(['frontend/src/pages/PageWelcome/index.tsx']), false)
   assert.equal(hasSensitivePath(['.devagentstudio/application-lifecycle.json']), false)

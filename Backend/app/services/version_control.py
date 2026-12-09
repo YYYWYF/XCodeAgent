@@ -680,7 +680,7 @@ def _resolve_independent_repository_root(workspace_root: Path) -> Path:
 
 
 def _normalize_requested_paths(workspace_root: Path, values: list[str]) -> list[str]:
-    """规范化、去重并拒绝越界或敏感的提交候选路径。"""
+    """规范化、去重并拒绝越界或除 .env、.env.* 外仍受保护的提交候选路径。"""
 
     normalized_paths: list[str] = []
     for value in values:
@@ -705,7 +705,10 @@ def _normalize_requested_paths(workspace_root: Path, values: list[str]) -> list[
             target.relative_to(workspace_root)
         except ValueError as exc:
             raise VersionControlError(f"变更文件超出工作目录：{value}") from exc
-        if ".git" in path.parts or _is_sensitive_path(target):
+        # 当前提交合同允许任意目录的 .env 及所有 .env.* 文件。按解析后的目标名
+        # 判断，避免环境文件符号链接借这个例外提交实际指向的其他敏感文件。
+        is_env_file = target.name == ".env" or target.name.startswith(".env.")
+        if ".git" in path.parts or (_is_sensitive_path(target) and not is_env_file):
             raise VersionControlError(f"敏感或内部文件不能提交：{normalized}")
         if normalized not in normalized_paths:
             normalized_paths.append(normalized)
