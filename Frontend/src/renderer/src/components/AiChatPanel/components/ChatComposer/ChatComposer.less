@@ -52,6 +52,17 @@
   border: 1px solid var(--wb-accent-border);
   border-radius: 18px;
   box-shadow: 0 8px 26px rgba(107, 60, 240, 0.07);
+
+  &.@{class-prefix}-input-disabled {
+    background: var(--wb-surface-subtle);
+    border-color: var(--wb-border);
+    box-shadow: none;
+
+    .ant-input:disabled,
+    .ant-input:disabled::placeholder {
+      color: var(--wb-text-secondary);
+    }
+  }
 }
 
 .@{class-prefix}-ai-chat-composer.@{class-prefix}-debug-only {

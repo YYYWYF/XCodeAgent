@@ -46,6 +46,7 @@ type ChatComposerProps = {
   draft: string
   initialResumeFrom?: string
   inspectedElementContext?: InspectedElementContext
+  inputDisabled?: boolean
   loading: boolean
   onDraftChange: (value: string) => void
   onInspectedElementContextClear?: () => void
@@ -77,6 +78,7 @@ export default function ChatComposer({
   draft,
   initialResumeFrom = 'api_design_readiness_gate',
   inspectedElementContext,
+  inputDisabled = false,
   loading,
   onDraftChange,
   onInspectedElementContextClear,
@@ -130,6 +132,7 @@ export default function ChatComposer({
   const canSend = debugEnabled
     ? hasDebugNode && (!isBuildTaskDebug || hasBuildScopeTarget)
     : Boolean(draft.trim()) && !mentionNeedsRequest
+  const submitDisabled = sendDisabled || (inputDisabled && !debugEnabled)
 
   /** 根据调试开关生成 Workflow 调试参数，并在任务拆分节点附带分层 DAG 范围。 */
   const currentDebugOptions = (): WorkflowDebugOptions | undefined =>
@@ -157,7 +160,7 @@ export default function ChatComposer({
 
   /** 校验当前状态并提交对话内容。 */
   const handleSend = (): void => {
-    if (!canSend || workspaceBusy || sendDisabled || (debugOnly && loading)) return
+    if (!canSend || workspaceBusy || submitDisabled || (debugOnly && loading)) return
     // @ 指定业务执行目标，仍通过原有正式交互及确认门；未指定时才识别正文意图。
     onSend(
       currentDebugOptions(),
@@ -177,13 +180,13 @@ export default function ChatComposer({
   return (
     <div className={cx('ai-chat-composer', debugOnly && 'debug-only')}>
       <div className={cx('ai-chat-composer-column')}>
-        <div className={cx('ai-chat-composer-frame')}>
+        <div className={cx('ai-chat-composer-frame', inputDisabled && 'input-disabled')}>
           <div className={cx('composer-inline-input')}>
             {!debugOnly && selectedSkills.length > 0 && (
               <div className={cx('composer-selected-skills')}>
                 {selectedSkills.map((skill) => (
                   <Tag
-                    closable={!loading}
+                    closable={!loading && !inputDisabled}
                     key={skill.name}
                     onClose={() =>
                       onSelectedSkillsChange(
@@ -204,6 +207,7 @@ export default function ChatComposer({
                   key={debugStage}
                   stage={debugStage}
                   ariaLabel={`${copy.title}输出内容`}
+                  disabled={inputDisabled}
                   onChange={onDraftChange}
                   onKeyDown={handleInputKeyDown}
                   onPressEnter={(event) => {
@@ -220,6 +224,7 @@ export default function ChatComposer({
                   aria-label={`${copy.title}输出内容`}
                   autoSize={{ minRows: 1, maxRows: 6 }}
                   bordered={false}
+                  disabled={inputDisabled}
                   placeholder={placeholder || copy.placeholder}
                   value={draft}
                   onChange={(event) => onDraftChange(event.target.value)}
@@ -240,7 +245,7 @@ export default function ChatComposer({
                 overlayClassName={cx('composer-tool-tooltip')}
                 title={`${inspectedElementContext.sourcePath}:${inspectedElementContext.line}:${inspectedElementContext.column}`}
               >
-                <Tag closable={!loading} onClose={onInspectedElementContextClear}>
+                <Tag closable={!loading && !inputDisabled} onClose={onInspectedElementContextClear}>
                   已选择 {inspectedElementContext.tagName}
                 </Tag>
               </Tooltip>
@@ -352,7 +357,7 @@ export default function ChatComposer({
             ) : (
               <div className={cx('composer-toolbar')}>
                 <ResourceSkillMenu
-                  disabled={loading || workspaceBusy}
+                  disabled={loading || workspaceBusy || inputDisabled}
                   onSelectedSkillsChange={onSelectedSkillsChange}
                   selectedSkills={selectedSkills}
                 />
@@ -398,7 +403,7 @@ export default function ChatComposer({
                 {sendDisabledHint}
               </Text>
             )}
-            {!workspaceBusy && !sendDisabled && mentionNeedsRequest && (
+            {!workspaceBusy && !submitDisabled && mentionNeedsRequest && (
               <Text className={cx('workspace-busy-label')} type="warning">
                 请补充问题或修改意见
               </Text>
@@ -418,7 +423,7 @@ export default function ChatComposer({
                     <Switch
                       aria-label="先确认修改范围"
                       checked={confirmScopeBeforeExecution}
-                      disabled={loading || workspaceBusy || sendDisabled}
+                      disabled={loading || workspaceBusy || submitDisabled}
                       onChange={setConfirmScopeBeforeExecution}
                       size="small"
                     />
@@ -443,7 +448,7 @@ export default function ChatComposer({
                 <Button
                   aria-label={debugEnabled ? '从指定节点执行' : '发送给 Workflow'}
                   className={cx('composer-send-button')}
-                  disabled={!canSend || workspaceBusy || sendDisabled || (debugOnly && loading)}
+                  disabled={!canSend || workspaceBusy || submitDisabled || (debugOnly && loading)}
                   icon={<SendOutlined />}
                   onClick={handleSend}
                   shape="circle"

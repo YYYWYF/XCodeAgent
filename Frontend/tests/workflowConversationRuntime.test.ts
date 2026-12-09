@@ -1010,6 +1010,89 @@ test('完成引导在同一可见会话开始新页面和 API，使用新 Graph 
   }
 })
 
+/** 验证验收中的节点调试使用节点指令，且自由输入草稿不会随请求提交。 */
+test('验收调试保留草稿，首次执行和已有工作流续接均使用节点指令', async (): Promise<void> => {
+  const savedFetch = globalThis.fetch
+  const savedWindow = globalThis.window
+  const identity: SessionIdentity = {
+    ...buildSessionIdentity('acceptance-debug', 'acceptance-debug-thread'),
+    workbenchPhase: 'acceptance'
+  }
+  const lifecycle = buildIdleLifecycle()
+  const params = buildRuntimeParams({
+    activeSession: identity,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: lifecycle,
+    agUiSessionsRef: { current: {} },
+    acquireSessionExecution: (): undefined => undefined,
+    releaseSessionExecution: (): void => undefined,
+    onApplicationLifecycleChange: (): void => undefined
+  })
+  const requests: { content?: string; node?: string }[] = []
+  let messages: AgentChatMessage[] = []
+  let draftChanges = 0
+  params.conversationInputDisabled = true
+  params.draft = '之前的自由输入草稿'
+  params.getSessionMessages = (): AgentChatMessage[] => messages
+  params.setSessionMessages = (_key, update): void => {
+    messages = typeof update === 'function' ? update(messages) : update
+  }
+  params.setDraftByKey = (): void => { draftChanges++ }
+
+  let runtime!: ReturnType<typeof useWorkflowConversation>
+  /** 读取当前阶段的 Hook，使第二次提交能使用已返回的工作流。 */
+  function Probe(): ReactElement {
+    runtime = useWorkflowConversation(params)
+    return createElement('div')
+  }
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { devAgentStudio: { agentBaseUrl: 'http://agent.test' } }
+  })
+  globalThis.fetch = async (input, init): Promise<Response> => {
+    const request = JSON.parse(String(init?.body)) as {
+      threadId: string
+      runId: string
+      messages: { role: string; content?: string }[]
+      forwardedProps: { resumeFrom?: string }
+    }
+    if (String(input).endsWith('/application-lifecycle/run')) {
+      return sseResponse(request.threadId, request.runId, { applicationLifecycle: lifecycle })
+    }
+    assert.ok(String(input).endsWith('/workflow/run'))
+    requests.push({
+      content: request.messages.filter((message) => message.role === 'user').at(-1)?.content,
+      node: request.forwardedProps.resumeFrom
+    })
+    return sseResponse(request.threadId, request.runId, {
+      workflow: {
+        runId: request.runId,
+        threadId: request.threadId,
+        events: [],
+        summary: { phase: 'acceptance', status: 'completed', lifecycle }
+      }
+    })
+  }
+  try {
+    renderToStaticMarkup(createElement(Probe))
+    await runtime.handleSend()
+    assert.deepEqual(requests, [])
+    for (const resumeFrom of ['acceptance', 'launch_project']) {
+      renderToStaticMarkup(createElement(Probe))
+      await runtime.handleSend({ enabled: true, resumeFrom })
+      assert.deepEqual(requests.at(-1), {
+        content: `从 ${resumeFrom} 节点继续执行 workflow 调试。`,
+        node: resumeFrom
+      })
+    }
+    assert.equal(requests.length, 2)
+    assert.equal(draftChanges, 0)
+  } finally {
+    globalThis.fetch = savedFetch
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
+  }
+})
+
 test('结束局部修复后首次调试入场拒绝，再次调试仍新建执行并保留原 Graph 线程', async () => {
   const originalFetch = globalThis.fetch
   const originalWindow = globalThis.window

@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ChatComposer from '../src/renderer/src/components/AiChatPanel/components/ChatComposer'
+import { chatCopy } from '../src/renderer/src/components/AiChatPanel/constants'
 import { isConversationWorkflow } from '../src/renderer/src/components/AiChatPanel/conversationMode'
 import {
   generationControlOwner,
@@ -21,6 +22,47 @@ import type { ApplicationLifecycle, WorkbenchExecution, ExecutionRecoveryCandida
 import type { SessionIdentity } from '../src/renderer/src/components/AiChatPanel/hooks/sessionRuntime'
 import type { DagGenerationSnapshot } from '../src/renderer/src/service/agUiAgent'
 import type { ApplicationPlanningCurrentState } from '../src/renderer/src/service/activeApplicationPlanning'
+
+/** 验证禁用验收输入时，即使已经有草稿也无法编辑或发送。 */
+test('禁用的工作台输入框保留草稿并阻止发送，恢复后可继续编辑', (): void => {
+  /** 以相同草稿对照自由输入和节点调试的控件状态。 */
+  const renderComposer = (inputDisabled: boolean, debugOnly = false): string =>
+    renderToStaticMarkup(createElement(ChatComposer, {
+      copy: chatCopy.frontend,
+      debugOnly,
+      draft: '尚未发送的草稿',
+      initialResumeFrom: 'acceptance',
+      inputDisabled,
+      loading: false,
+      onDraftChange: (): void => undefined,
+      onSelectedSkillsChange: (): void => undefined,
+      onSend: async (): Promise<void> => undefined,
+      onStopGenerating: (): void => undefined,
+      selectedSkills: [],
+      stopping: false,
+      workspaceBusy: false,
+      workspaceRoot: '/workspace'
+    }))
+
+  for (const inputDisabled of [true, false]) {
+    const html = renderComposer(inputDisabled)
+    const textarea = html.match(/<textarea[^>]*>/)?.[0]
+    const sendButton = html.match(/<button[^>]*aria-label="发送给 Workflow"[^>]*>/)?.[0]
+    const debugButton = html.match(/<button[^>]*aria-label="Workflow 调试"[^>]*>/)?.[0]
+    assert.ok(textarea)
+    assert.ok(sendButton)
+    assert.ok(debugButton)
+    assert.match(html, /尚未发送的草稿<\/textarea>/)
+    assert.equal(textarea.includes('disabled=""'), inputDisabled)
+    assert.equal(sendButton.includes('disabled=""'), inputDisabled)
+    assert.doesNotMatch(debugButton, /disabled=""/)
+  }
+
+  const debugMarkup = renderComposer(true, true)
+  const executeButton = debugMarkup.match(/<button[^>]*aria-label="从指定节点执行"[^>]*>/)?.[0]
+  assert.ok(executeButton)
+  assert.doesNotMatch(executeButton, /disabled=""/)
+})
 
 test('规划冷重入无本地流时仍能停止，后台待确认及终态不会被旧 running 消息误判', () => {
   const state = { transportState: 'idle', workflow: {

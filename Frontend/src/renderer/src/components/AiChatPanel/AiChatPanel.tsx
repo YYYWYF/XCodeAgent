@@ -1159,6 +1159,7 @@ export default function AiChatPanel({
   } = useWorkbenchPhase()
   const isDesignPhase = activeWorkbenchPhase === 'product'
   const isTechnicalPlanningPhase = activeWorkbenchPhase === 'planning'
+  const acceptanceInputDisabled = activeWorkbenchPhase === 'acceptance'
   const isApplicationPlanningPhase = isDesignPhase || isTechnicalPlanningPhase
   const externalBrowserPreview =
     application.auth?.enable === true &&
@@ -2532,6 +2533,7 @@ export default function AiChatPanel({
     inspectedElementContext,
     // 普通输入统一进入 Coordinator 对话端点，由后端自动分类意图。
     conversationEnabled: true,
+    conversationInputDisabled: acceptanceInputDisabled,
     inputMode: 'conversation',
     setDraftByKey,
     setSelectedSkillsByKey,
@@ -5385,6 +5387,7 @@ export default function AiChatPanel({
                       apiContracts={developmentPlanningApiContracts}
                       disabled={loading || workflowInputLocked}
                       entities={developmentPlanningEntities}
+                      freeConversationAvailable={!acceptanceInputDisabled}
                       loading={loadingSessions || !developmentPlanningReady}
                       onStart={handleQuickTaskStart}
                       pages={displayedPlanningPages}
@@ -5687,17 +5690,24 @@ export default function AiChatPanel({
                           : workflowResumeNode(activeWorkflow, scopedExecution?.phase)
                     }
                     inspectedElementContext={inspectedElementContext}
+                    inputDisabled={acceptanceInputDisabled}
                     loading={currentGenerationLoading}
                     onDraftChange={(value) => setDraftByKey(draftKey, value)}
                     onInspectedElementContextClear={() => setInspectedElementContext(undefined)}
                     onSelectedSkillsChange={(value) => setSelectedSkillsByKey(draftKey, value)}
                     placeholder={
-                      isTechnicalPlanningPhase
-                        ? '可以询问方案或提出修改意见，输入 @ 指定要执行的节点…'
-                        : productConversationAvailable ? PRODUCT_CONVERSATION_PLACEHOLDER : undefined
+                      acceptanceInputDisabled
+                        ? '验收阶段不可发送消息'
+                        : isTechnicalPlanningPhase
+                          ? '可以询问方案或提出修改意见，输入 @ 指定要执行的节点…'
+                          : productConversationAvailable
+                            ? PRODUCT_CONVERSATION_PLACEHOLDER
+                            : undefined
                     }
                     showScopeConfirmationToggle={
-                      !productConversationAvailable && !isApplicationPlanningPhase
+                      !acceptanceInputDisabled &&
+                      !productConversationAvailable &&
+                      !isApplicationPlanningPhase
                     }
                     initialScopeConfirmationEnabled={
                       activeWorkflow?.summary.status === 'requires_user_input' &&

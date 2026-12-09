@@ -23,6 +23,7 @@ type MentionQuery = { start: number; query: string }
 type Props = {
   stage: WorkflowDebugStage
   ariaLabel: string
+  disabled?: boolean
   onChange: (value: string) => void
   onKeyDown?: KeyboardEventHandler<HTMLTextAreaElement>
   onPressEnter: (event: KeyboardEvent<HTMLTextAreaElement>) => void
@@ -49,6 +50,7 @@ function findStageMentionQuery(text: string, caret: number, stage: WorkflowDebug
 export default function WorkflowStageMentionInput({
   stage,
   ariaLabel,
+  disabled = false,
   onChange,
   onKeyDown,
   onPressEnter,
@@ -71,7 +73,7 @@ export default function WorkflowStageMentionInput({
         .includes(query)
     )
   }, [mentionQuery, stage])
-  const visibleCandidates = mentionOpen ? candidates : []
+  const visibleCandidates = !disabled && mentionOpen ? candidates : []
   const selectedCandidateIndex = Math.min(
     activeCandidateIndex,
     Math.max(visibleCandidates.length - 1, 0)
@@ -156,6 +158,7 @@ export default function WorkflowStageMentionInput({
         aria-haspopup="listbox"
         autoSize={{ minRows: 1, maxRows: 6 }}
         bordered={false}
+        disabled={disabled}
         onChange={handleChange}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}

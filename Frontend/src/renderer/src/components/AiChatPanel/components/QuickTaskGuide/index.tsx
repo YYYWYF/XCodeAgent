@@ -30,6 +30,7 @@ type QuickTaskGuideProps = {
   apiContracts: DevelopmentPlanningApiContract[]
   disabled: boolean
   entities: DevelopmentPlanningEntityOption[]
+  freeConversationAvailable?: boolean
   loading: boolean
   onStart: (task: QuickTaskItem) => Promise<void>
   pages: DevelopmentPlanningPageOption[]
@@ -193,6 +194,7 @@ export default function QuickTaskGuide({
   apiContracts,
   disabled,
   entities,
+  freeConversationAvailable = true,
   loading,
   onStart,
   pages
@@ -213,7 +215,9 @@ export default function QuickTaskGuide({
         <div>
           <Title level={3}>今天想从哪里开始？</Title>
           <Text type="secondary">
-            选择一个页面或接口开始正式任务，也可以直接在下方自由对话。
+            {freeConversationAvailable
+              ? '选择一个页面或接口开始正式任务，也可以直接在下方自由对话。'
+              : '选择一个页面或接口开始正式任务。'}
           </Text>
         </div>
       </header>

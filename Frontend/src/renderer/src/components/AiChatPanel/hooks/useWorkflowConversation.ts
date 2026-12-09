@@ -264,6 +264,8 @@ type UseWorkflowConversationParams = {
   selectedPageLabel?: string
   inspectedElementContext?: InspectedElementContext
   conversationEnabled: boolean
+  /** 自由输入关闭时，节点调试使用独立文案和参数并保留草稿。 */
+  conversationInputDisabled?: boolean
   inputMode: ChatInputMode
   editorMode: EditorMode
   createTestSession: (target: TestPhaseSessionTarget) => Promise<SessionIdentity>
@@ -681,6 +683,7 @@ export function useWorkflowConversation({
   selectedPageLabel,
   inspectedElementContext,
   conversationEnabled,
+  conversationInputDisabled = false,
   inputMode,
   editorMode,
   createTestSession,
@@ -924,6 +927,7 @@ export function useWorkflowConversation({
     workflowDebug?: WorkflowDebugOptions,
     confirmScopeBeforeExecution?: boolean
   ): Promise<void> => {
+    if (conversationInputDisabled && !workflowDebug?.enabled) return
     // 重入时即使本地流登记为空，Backend 仍运行也不能再次启动当前会话。
     if (workbenchExecutionRunning(ownedWorkbenchExecution(applicationLifecycleRef.current, activeSession))) return
     // 已有上下文的调试先解析业务 Graph；结束后新建 Run，暂停后仍走原执行续接。
@@ -931,7 +935,7 @@ export function useWorkflowConversation({
       await handleResumePlan(workflowDebug)
       return
     }
-    const message = draft.trim() || workflowDebugMessage(workflowDebug)
+    const message = (conversationInputDisabled ? '' : draft.trim()) || workflowDebugMessage(workflowDebug)
     if (!message || loading || workspaceBusy) return
     const pendingKey = activeSession?.key || draftKey
     const pending = pendingWorkflowInputsRef.current[pendingKey]
@@ -973,7 +977,7 @@ export function useWorkflowConversation({
       ? appendElementContextToConversationPrompt(message, inspectedElementContext)
       : message
     const sent = await sendWorkflowMessage(requestMessage, {
-      clearDraft: true,
+      clearDraft: !conversationInputDisabled,
       detailTargetType: selectedEntityId
         ? 'entity'
         : selectedApiContractId && selectedEndpointId
@@ -990,7 +994,7 @@ export function useWorkflowConversation({
               apiContractId: selectedApiContractId
             }
           : undefined,
-      selectedSkills,
+      selectedSkills: conversationInputDisabled ? undefined : selectedSkills,
       selectedPageId:
         selectedEntityId || (selectedApiContractId && selectedEndpointId) ? '' : selectedPageId,
       sessionIdentity,
@@ -2650,8 +2654,8 @@ export function useWorkflowConversation({
     await sendWorkflowMessage(
       authorizationAction || `从 ${workflowDebug.resumeFrom} 节点继续执行 workflow 调试。`,
       {
-        // 输入框发起的节点调试会消费草稿，权限续接按钮保留用户正在编辑的内容。
-        clearDraft: !authorizationAction,
+        // 自由输入关闭或从权限续接按钮触发时，保留用户草稿。
+        clearDraft: !conversationInputDisabled && !authorizationAction,
         // 已成功 End 的执行没有续接令牌；显式调试建立新 Run，只复用原业务 Graph 线程。
         resumeReference: ended ? undefined : { runId: source.runId, threadId: source.threadId },
         executionThreadId: source.threadId,
