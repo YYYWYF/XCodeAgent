@@ -1114,6 +1114,8 @@ The product and technical brand is **DevAgent Studio**. User-visible labels use 
 
 ### Preview runtime maintenance
 
+- Windows 历史预览的检出和移除仅对本次 Git 命令启用 `core.longpaths=true`。Git 已解除登记但留下文件时，仅对有预览轮次记录的目录使用 Win32 扩展绝对路径递归清理，覆盖 pnpm 深层路径和 UNC 共享。预览目录联接受与符号链接相同的边界检查，锁定 worktree 仍由 Git 拒绝移除。回归见 `tests.test_revision_preview`。
+
 - 欢迎页保留工作台的组件和标签选择。`useRevisionPreview.ts` 使用 `UiReadVisibility` 在隐藏时清空该轮历史预览地址与错误，恢复可见时从启动提示重新开始。`service/previewRuntime.ts` 记录尚未收到回执的退出请求，避免快速重新进入时，旧退出请求关闭刚发起的历史预览。
 
 - 历史预览在切到「代码」、返回当前开发分支或退出工作台时停机。`/revision-preview/run` 的 `start` 和 `stop` 用 `previewId` 匹配本轮启动；已登记的启动可取消其短期 Git、Maven 和依赖安装命令，切换时忽略旧轮次的停止和地址回执。`/preview-runtime/run` 的 `leave` 清理该应用的标准和历史预览，即使原历史预览订阅已断开。新的历史启动等待上一轮退出清理结束。

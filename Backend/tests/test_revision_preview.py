@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -25,6 +26,8 @@ from app.services.revision_preview import (
     RevisionPreviewError,
     _await_revision_preview_url,
     _can_reuse_dependencies,
+    _preview_cleanup_path,
+    _preview_worktree_arguments,
     materialize_revision,
     revision_preview_dir,
     revision_preview_runtime_subdir,
@@ -36,6 +39,35 @@ from app.services.version_control import _run_git
 from app.services.workspace_process_registry import workspace_process_registry
 from app.utils.process_liveness import pid_is_running
 from tests.frontend_node_fixture import stub_frontend_node
+
+
+class RevisionPreviewWindowsPathTests(unittest.TestCase):
+    """覆盖 Windows 文件系统与 Git 两个不同的长路径边界。"""
+
+    def test_windows_cleanup_paths_preserve_drive_and_unc_roots(self) -> None:
+        """本地磁盘、网络共享和已经带扩展前缀的路径都保留路径分段。"""
+
+        with patch("app.services.revision_preview.os", wraps=os) as platform:
+            platform.name = "nt"
+            for path, expected in (
+                (r"D:\测试项目 A\node_modules", r"\\?\D:\测试项目 A\node_modules"),
+                (r"\\server\share\测试项目 A", r"\\?\UNC\server\share\测试项目 A"),
+                (r"\\?\UNC\server\share\path", r"\\?\UNC\server\share\path"),
+            ):
+                with self.subTest(path=path):
+                    self.assertEqual(_preview_cleanup_path(PureWindowsPath(path)), expected)
+
+    def test_worktree_long_paths_are_scoped_to_windows_commands(self) -> None:
+        """仅给 Windows 的 worktree 检出和移除添加本次命令配置。"""
+
+        with patch("app.services.revision_preview.os", wraps=os) as platform:
+            for name, config in (("nt", ["-c", "core.longpaths=true"]), ("posix", [])):
+                platform.name = name
+                for action, flag in (("add", "--detach"), ("remove", "--force")):
+                    self.assertEqual(
+                        _preview_worktree_arguments(action, flag, "path with spaces"),
+                        [*config, "worktree", action, flag, "path with spaces"],
+                    )
 
 
 class RevisionPreviewTests(unittest.TestCase):
@@ -240,6 +272,80 @@ class RevisionPreviewTests(unittest.TestCase):
                     start_revision_preview(root, "two", preview_id="second")
             self.assertTrue(target.is_dir())
             self.assertFalse(revision_preview_dir(root, "two").exists())
+
+    def test_cleanup_retries_an_owned_worktree_left_without_git_registration(self) -> None:
+        """Git 已解除登记时只回收应用有轮次记录的长路径目录。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            root = self._init_repository(Path(workspace))
+            self._git(root, "branch", "next")
+            target = revision_preview_dir(root, "old")
+            dependency = self._create_long_preview_dependency(target)
+            runtime = target.parent.parent / revision_preview_runtime_subdir("old")
+            with patch("app.services.revision_preview._start_revision_preview", side_effect=self._checkout_preview):
+                with self.assertRaisesRegex(RevisionPreviewError, "无法清理历史分支 worktree"):
+                    start_revision_preview(root, "next", preview_id="next-preview")
+                self.assertTrue(dependency.is_file())
+                runtime.mkdir()
+                (runtime / "preview-owner.json").write_text('{"previewId":"old-preview"}', encoding="utf-8")
+                result = start_revision_preview(root, "next", preview_id="next-preview")
+            self.assertFalse(target.exists())
+            self.assertFalse(runtime.exists())
+            self.assertTrue(Path(result["materialized_path"]).is_dir())
+            self.assertEqual((root / "README.md").read_text(encoding="utf-8"), "base\n")
+
+    @unittest.skipUnless(sys.platform == "win32", "需要 Windows 文件系统和 Git for Windows")
+    def test_windows_switch_cleans_registered_worktree_with_long_dependency(self) -> None:
+        """在超过 MAX_PATH 的 pnpm 目录存在时切换分支并清除对应 Git 登记。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            root = self._init_repository(Path(workspace))
+            for branch in ("old", "new"):
+                self._git(root, "branch", branch)
+            with patch("app.services.revision_preview._start_revision_preview", side_effect=self._checkout_preview):
+                first = start_revision_preview(root, "old", preview_id="old-preview")
+                target = Path(first["materialized_path"])
+                self.assertTrue(self._create_long_preview_dependency(target).is_file())
+                second = start_revision_preview(root, "new", preview_id="new-preview")
+            self.assertFalse(target.exists())
+            self.assertTrue(Path(second["materialized_path"]).is_dir())
+            self.assertNotIn(target.as_posix(), self._git(root, "worktree", "list", "--porcelain"))
+
+    @unittest.skipUnless(sys.platform == "win32", "需要 Windows 目录联接")
+    def test_windows_preview_root_junction_is_rejected(self) -> None:
+        """历史预览目录联接不能把检出或清理重定向到另一目录。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            root = self._init_repository(Path(workspace))
+            outside = root / "outside"
+            outside.mkdir()
+            marker = outside / "keep.txt"
+            marker.touch()
+            preview_root = revision_preview_dir(root, "old").parent
+            preview_root.parent.mkdir(parents=True)
+            subprocess.run(
+                ["cmd.exe", "/d", "/c", "mklink", "/J", str(preview_root), str(outside)],
+                check=True, capture_output=True, timeout=30,
+            )
+            with self.assertRaisesRegex(RevisionPreviewError, "目录链接"):
+                materialize_revision(root, "HEAD")
+            with self.assertRaisesRegex(RevisionPreviewError, "目录链接"):
+                stop_workspace_revision_previews(root)
+            self.assertTrue(preview_root.is_junction())
+            self.assertTrue(marker.is_file())
+
+    def _create_long_preview_dependency(self, target: Path) -> Path:
+        """构造超过 MAX_PATH 的 pnpm 模块文件并用本机路径打开。"""
+
+        relative = (
+            Path("frontend", "node_modules", ".pnpm", "组件 " + "x" * 140)
+            / "node_modules" / "@example" / "components" / "dist" / "frontend-components.min.js"
+        )
+        self.assertGreater(len(str(target / relative)), 260)
+        dependency = Path(_preview_cleanup_path(target)) / relative
+        dependency.parent.mkdir(parents=True)
+        dependency.write_text("export {}\n", encoding="utf-8")
+        return dependency
 
     def test_stop_cancels_install_process_and_removes_checkout(self) -> None:
         """退出时终止真实的受控安装子进程，并等待 Git worktree 清理。"""

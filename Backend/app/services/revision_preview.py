@@ -11,7 +11,7 @@ import re
 import shutil
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Callable
 
 from app.services.backend_process_registry import backend_launch_lock
@@ -52,6 +52,7 @@ REVISION_PREVIEW_INSTALL_TIMEOUT_SECONDS = 600
 # 目录名只保留安全字符；分支名可以含 `/`（如 feature/login），不能直接当目录名。
 _UNSAFE_DIR_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 _REVISION_RUNTIME_SLUG = re.compile(r"[A-Za-z0-9._-]{1,60}-[0-9a-f]{8}")
+_WINDOWS_EXTENDED_PATH_PREFIX = "\\\\?\\"
 # Porcelain 每条记录先输出路径，再输出 HEAD 或 bare，路径本身可以包含空格和换行。
 _WORKTREE_PATH_FIELD = re.compile(
     r"(?:\A|\n\n)worktree (.+?)\n(?=HEAD (?:[0-9a-f]{40}|[0-9a-f]{64})\n|bare\n)",
@@ -85,6 +86,37 @@ def revision_preview_dir(workspace_root: str | Path, revision: str) -> Path:
     return root / REVISION_PREVIEW_ROOT / _revision_slug(revision)
 
 
+def _preview_worktree_arguments(*arguments: str) -> list[str]:
+    """为 Windows 检出和清理单次启用 Git 长路径支持。"""
+
+    config = ["-c", "core.longpaths=true"] if os.name == "nt" else []
+    return [*config, "worktree", *arguments]
+
+
+def _preview_cleanup_path(path: PurePath) -> str:
+    """将已规范化的绝对路径转换为 Windows 文件系统可递归访问的扩展路径。"""
+
+    value = str(path)
+    if os.name != "nt" or value.startswith(_WINDOWS_EXTENDED_PATH_PREFIX):
+        return value
+    if value.startswith("\\\\"):
+        return f"{_WINDOWS_EXTENDED_PATH_PREFIX}UNC\\{value[2:]}"
+    return f"{_WINDOWS_EXTENDED_PATH_PREFIX}{value}"
+
+
+def _is_preview_directory_link(path: Path) -> bool:
+    """识别可能把历史目录重定向到工作区之外的链接和 Windows junction。"""
+
+    return path.is_symlink() or path.is_junction()
+
+
+def _validate_worktree_directory(target: Path) -> None:
+    """拒绝在被重定向的预览根目录或分支目录中检出、停机或删除。"""
+
+    if _is_preview_directory_link(target.parent) or _is_preview_directory_link(target):
+        raise RevisionPreviewError(f"历史分支 worktree 不能经过目录链接：{target}")
+
+
 def materialize_revision(workspace_root: str | Path, revision: str) -> Path:
     """把指定分支物化到独立目录，返回该目录。
 
@@ -97,6 +129,7 @@ def materialize_revision(workspace_root: str | Path, revision: str) -> Path:
         raise RevisionPreviewError("缺少要预览的分支标识。")
 
     target = revision_preview_dir(root, revision)
+    _validate_worktree_directory(target)
     expected_commit = _resolve_revision_commit(root, revision)
 
     if target.is_dir() and _worktree_commit(target) == expected_commit:
@@ -108,7 +141,7 @@ def materialize_revision(workspace_root: str | Path, revision: str) -> Path:
 
     target.parent.mkdir(parents=True, exist_ok=True)
     completed = _run_git(
-        root, ["worktree", "add", "--detach", str(target), expected_commit], timeout=120,
+        root, _preview_worktree_arguments("add", "--detach", str(target), expected_commit), timeout=120,
     )
     if completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip() or "未知错误"
@@ -138,12 +171,17 @@ def _remove_worktree(root: Path, target: Path) -> None:
 
     if not target.is_dir() and target.name not in _registered_preview_worktrees(root):
         return
-    completed = _run_git(root, ["worktree", "remove", "--force", str(target)], timeout=60)
+    completed = _run_git(root, _preview_worktree_arguments("remove", "--force", str(target)), timeout=60)
     if completed.returncode == 0:
         return
     if target.is_dir() and target.name not in _registered_preview_worktrees(root):
         if read_node_record(_preview_owner_path(root, target)):
-            shutil.rmtree(target)
+            # Git 即使只删掉部分文件也可能已移除登记；用扩展路径回收余下的 pnpm 目录。
+            _validate_worktree_directory(target)
+            try:
+                shutil.rmtree(_preview_cleanup_path(target))
+            except OSError as exc:
+                raise RevisionPreviewError(f"无法清理历史分支 worktree：{target}。{exc}") from exc
             return
     detail = completed.stderr.strip() or completed.stdout.strip() or "未知错误"
     raise RevisionPreviewError(f"无法清理历史分支 worktree：{target}。{detail}")
@@ -240,8 +278,8 @@ def start_revision_preview(
         stop_workspace_revision_previews(root)
         try:
             owner = _preview_owner_path(root, revision_dir)
-            if owner.parent.is_symlink():
-                raise RevisionPreviewError(f"历史预览进程登记目录不能是符号链接：{owner.parent}")
+            if _is_preview_directory_link(owner.parent):
+                raise RevisionPreviewError(f"历史预览进程登记目录不能是目录链接：{owner.parent}")
             write_node_record(owner, {"previewId": preview_id})
             with bind_run_workers(process_run_id, str(root)):
                 result = _start_revision_preview(root, revision, report_progress)
@@ -471,22 +509,22 @@ def stop_workspace_revision_previews(workspace_root: str | Path) -> None:
 def _remove_preview_parent_if_empty(worktrees: Path) -> None:
     """确认没有剩余内容后删除空目录，保留外部创建的文件。"""
 
-    if worktrees.is_dir() and not worktrees.is_symlink() and not any(worktrees.iterdir()):
+    if worktrees.is_dir() and not _is_preview_directory_link(worktrees) and not any(worktrees.iterdir()):
         worktrees.rmdir()
 
 
 def _revision_directories(directory: Path, *, prefix: str = "") -> set[str]:
     """只使用启动器生成的分支目录标识，忽略其他运行时目录和符号链接。"""
 
-    if directory.is_symlink():
-        raise RevisionPreviewError(f"历史预览目录不能是符号链接：{directory}")
+    if _is_preview_directory_link(directory):
+        raise RevisionPreviewError(f"历史预览目录不能是目录链接：{directory}")
     try:
         return {
             item.name.removeprefix(prefix)
             for item in directory.iterdir()
             if item.name.startswith(prefix)
             and _REVISION_RUNTIME_SLUG.fullmatch(item.name.removeprefix(prefix))
-            and item.is_dir() and not item.is_symlink()
+            and item.is_dir() and not _is_preview_directory_link(item)
         }
     except FileNotFoundError:
         return set()
@@ -495,8 +533,7 @@ def _revision_directories(directory: Path, *, prefix: str = "") -> set[str]:
 def _stop_revision_directory(root: Path, target: Path) -> None:
     """在工作区锁内确认服务退出，再删除 worktree 和本轮日志目录。"""
 
-    if target.is_symlink() or target.parent.is_symlink():
-        raise RevisionPreviewError(f"历史分支 worktree 不能是符号链接：{target}")
+    _validate_worktree_directory(target)
     runtime = _preview_owner_path(root, target).parent
     if runtime.resolve() != runtime:
         raise RevisionPreviewError(f"历史预览运行时目录不能经过符号链接：{runtime}")
@@ -505,7 +542,7 @@ def _stop_revision_directory(root: Path, target: Path) -> None:
         _remove_worktree(root, target)
     if runtime.is_dir():
         try:
-            shutil.rmtree(runtime)
+            shutil.rmtree(_preview_cleanup_path(runtime))
         except OSError as exc:
             raise RevisionPreviewError(f"无法删除历史预览日志目录：{runtime}。{exc}") from exc
 
