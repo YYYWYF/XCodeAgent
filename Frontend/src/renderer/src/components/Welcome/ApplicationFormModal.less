@@ -186,9 +186,62 @@
   overflow-wrap: anywhere;
 }
 
-// 数据库配置保持标题、条件字段和端口输入在明暗主题下使用统一弹窗变量。
+// 数据库类型卡片的标题带和正文分别留白。
+.@{class-prefix}-application-form > .@{class-prefix}-application-form-section.@{class-prefix}-datasource-config-card {
+  padding: 0;
+  overflow: hidden;
+}
+
 .@{class-prefix}-datasource-config-title {
-  margin-bottom: 18px;
+  display: flex;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--wb-accent-border);
+  background: linear-gradient(110deg, var(--wb-canvas), var(--wb-accent-soft));
+
+  .@{class-prefix}-application-form-section-icon {
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+  }
+
+  h2 {
+    margin: 0;
+    color: var(--wb-text);
+  }
+}
+
+// 只读标签沿用原选中按钮的尺寸和明暗主题。
+.@{class-prefix}-datasource-config-readonly {
+  padding: 16px 24px 20px;
+
+  .ant-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    margin: 0;
+    padding: 0 15px;
+    color: var(--wb-accent);
+    font-size: 14px;
+    font-weight: 600;
+    border-color: var(--wb-accent);
+    border-radius: 6px;
+    background: var(--wb-accent-soft);
+  }
+}
+
+.@{class-prefix}-datasource-config-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 9px 12px;
+  color: var(--wb-text);
+  border-radius: 8px;
+  background: var(--wb-accent-soft);
+
+  .anticon,
+  strong {
+    color: var(--wb-accent);
+  }
 }
 
 // 数据源类型卡片使用弹窗主题变量，保证明暗主题下的说明文字和禁用态可读。
@@ -229,17 +282,6 @@
   color: var(--modal-text-secondary);
   font-size: 13px;
   font-weight: 400;
-}
-
-.@{class-prefix}-datasource-config-fields {
-  padding: 14px 16px 0;
-  border: 1px solid var(--modal-border);
-  border-radius: 10px;
-  background: var(--modal-field);
-}
-
-.@{class-prefix}-datasource-config-port {
-  width: 100%;
 }
 
 // 主题颜色选择器

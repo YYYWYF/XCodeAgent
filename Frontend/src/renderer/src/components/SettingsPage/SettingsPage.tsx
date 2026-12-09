@@ -21,7 +21,6 @@ import {
   settingsConfigChanges,
   settingsSaveNoticeMessages
 } from './settingsConfigChanges'
-import { buildDatasourceConfig } from '../Welcome/utils'
 import { createSettingsDraft } from './settingsDraft'
 import '../Welcome/ApplicationFormModal.less'
 import './SettingsPage.less'
@@ -45,7 +44,7 @@ export default function SettingsPage({ application, onClose }: Props): ReactElem
 
   const settingsDraft = useMemo(() => createSettingsDraft(application), [application])
 
-  // 校验设置并通过统一应用保存入口加密数据库凭据。
+  // 通过统一配置动作保存表单，并用最新磁盘值刷新设置。
   const handleSave = async (): Promise<void> => {
     let submittedChanges: ConfigChanges = {}
     try {
@@ -63,7 +62,6 @@ export default function SettingsPage({ application, onClose }: Props): ReactElem
         theme: values.theme,
         auth: values.auth,
         authorization: values.authorization,
-        datasource: buildDatasourceConfig(values.datasource),
         menus: application.menus
       }
       submittedChanges = settingsConfigChanges(application, updatedApplication)

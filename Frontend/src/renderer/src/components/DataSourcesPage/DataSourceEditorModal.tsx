@@ -27,6 +27,31 @@ type Props = {
 type DatabaseDraft = DatabaseConnectionDraft
 type ApiDraft = { name: string; baseUrl: string; baseUrlConfigKey: string; timeoutMs: number; headers: ExternalApiDataSource['headers'] }
 
+const DATABASE_TEXT_LIMITS = {
+  name: ['连接名称', 32],
+  domain: ['数据库地址', 256],
+  schema: ['Schema', 256],
+  userName: ['用户名', 256],
+  dbid: ['DBID', 256]
+} as const
+
+/** 校验当前连接模式会提交的文本字段长度。 */
+function databaseLengthErrors(draft: DatabaseDraft): DatabaseConnectionErrors {
+  const fields: Array<keyof typeof DATABASE_TEXT_LIMITS> = ['name']
+  if (draft.mode !== 'builtin') fields.push('domain', 'schema', 'userName')
+  if (draft.mode === 'dbid') fields.push('dbid')
+
+  const errors: DatabaseConnectionErrors = {}
+  for (const field of fields) {
+    const [label, limit] = DATABASE_TEXT_LIMITS[field]
+    // 按提交时去除首尾空白后的 Unicode 码点计数，与 Python 字符串长度一致。
+    if (Array.from(draft[field].trim()).length > limit) {
+      errors[field] = `${label}最多允许 ${limit} 个字符。`
+    }
+  }
+  return errors
+}
+
 /** 创建数据库编辑表单的默认值。 */
 const emptyDatabaseDraft = (): DatabaseDraft => ({ name: '', mode: 'direct', domain: '', port: '3306', schema: '', userName: '', dbid: '', password: '' })
 
@@ -56,6 +81,9 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
   const [activeAction, setActiveAction] = useState<'validate' | 'save'>()
   const requestVersion = useRef(0)
   const busy = saving || Boolean(activeAction)
+  const requiresConnectionCheck = !editing && kind === 'database' && database.mode !== 'builtin'
+  const canSave = !requiresConnectionCheck || (validation?.valid === true && validation.connection === 'ok')
+  const lengthErrors = kind === 'database' ? databaseLengthErrors(database) : {}
 
   /** 有输入变化时保护关闭，避免误丢连接配置或新密码。 */
   const cancel = (): void => {
@@ -100,10 +128,10 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
   /** 将域名共享配置转换为后端输入，并保留已编辑域名下的目录。 */
   const buildApiSource = (): ExternalApiDataSourceInput => ({ type: 'external_api', id: editing?.type === 'external_api' ? editing.id : undefined, name: api.name.trim(), baseUrl: api.baseUrl.trim(), baseUrlConfigKey: api.baseUrlConfigKey.trim() || undefined, timeoutMs: api.timeoutMs, headers: api.headers, directories: editing?.type === 'external_api' ? editing.directories : [] })
 
-  /** 校验当前表单必填字段并构造数据源输入。 */
+  /** 在检测和保存前校验当前表单的必填项与字段限制。 */
   const buildSource = async (): Promise<DatabaseDataSourceInput | ExternalApiDataSourceInput> => {
     if (kind === 'database') {
-      const errors: DatabaseConnectionErrors = {}
+      const errors: DatabaseConnectionErrors = { ...lengthErrors }
       if (!database.name.trim()) errors.name = '请输入连接名称。'
       if (database.mode !== 'builtin') {
         if (!database.domain.trim()) errors.domain = '请输入数据库地址。'
@@ -145,11 +173,15 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
   /** 保存域名或数据库配置并保留可恢复的表单错误。 */
   const handleSave = async (): Promise<void> => {
     if (busy) return
+    if (!canSave) {
+      setError('请先检测连接，检测成功后再保存。')
+      return
+    }
     const version = requestVersion.current
     setActiveAction('save')
     try {
       setError('')
-      setValidation(undefined)
+      if (!requiresConnectionCheck) setValidation(undefined)
       const source = await buildSource()
       const databaseChanged = editing?.type === 'database' && source.type === 'database' && (
         editing.mode !== source.mode ||
@@ -189,7 +221,7 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
         <div className={cx(kind === 'database' && 'database-connection-actions')}>
           <Button disabled={busy} onClick={cancel}>取消</Button>
           <Button disabled={busy && activeAction !== 'validate'} icon={kind === 'database' && database.mode !== 'builtin' ? <ApiOutlined /> : undefined} loading={activeAction === 'validate'} onClick={() => void handleValidate()}>{activeAction === 'validate' ? '检测中…' : kind === 'database' && database.mode !== 'builtin' ? '检测连接' : '校验配置'}</Button>
-          <Button disabled={busy && activeAction !== 'save'} loading={activeAction === 'save'} onClick={() => void handleSave()} type="primary">保存</Button>
+          <Button disabled={!canSave || (busy && activeAction !== 'save')} loading={activeAction === 'save'} onClick={() => void handleSave()} type="primary">保存</Button>
         </div>
       </div>}
       keyboard={!busy} maskClosable={!busy} onCancel={cancel} wrapClassName={cx('data-source-editor-modal-wrap', `theme-${theme}`)}
@@ -200,11 +232,19 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
       {!editing && !createType ? <Radio.Group buttonStyle="solid" disabled={busy} onChange={(event) => { setKind(event.target.value); setError(''); setValidation(undefined) }} options={[{ label: '数据库', value: 'database' }, { label: '外部 API 域名', value: 'external_api' }]} value={kind} /> : null}
       {kind === 'database' ? (
         <>
-          <DatabaseConnectionForm value={database} errors={fieldErrors} disabled={busy} hasPassword={editing?.type === 'database' && editing.hasPassword} onChange={updateDatabase} />
+          <DatabaseConnectionForm
+            value={database}
+            errors={{ ...fieldErrors, ...lengthErrors }}
+            disabled={busy}
+            hasPassword={editing?.type === 'database' && editing.hasPassword}
+            nameMaxLength={DATABASE_TEXT_LIMITS.name[1]}
+            onChange={updateDatabase}
+          />
           <div aria-live="polite">
             {activeAction === 'validate' ? <Alert showIcon icon={<LoadingOutlined />} message="正在检测连接…" type="info" />
               : error ? <Alert showIcon message={error} type="error" />
-                : validation ? <Alert showIcon message={validation.connection === 'ok' ? '连接成功，数据库可正常访问。' : '配置静态校验通过，尚未检测数据库连接。'} type={validation.connection === 'ok' ? 'success' : 'info'} /> : null}
+                : validation ? <Alert showIcon message={validation.connection === 'ok' ? '连接成功，数据库可正常访问。' : '配置静态校验通过，尚未检测数据库连接。'} type={validation.connection === 'ok' ? 'success' : 'info'} />
+                  : requiresConnectionCheck ? <Alert showIcon message="请先检测连接，检测成功后即可保存。" type="info" /> : null}
           </div>
         </>
       ) : (

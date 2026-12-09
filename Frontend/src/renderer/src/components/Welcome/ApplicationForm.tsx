@@ -275,13 +275,13 @@ export default function ApplicationForm({
 
       <ApplicationConfigEditor form={form} mode={mode} visiblePaths={['theme.primaryColor']} />
 
-      {isSettingsMode ? <DatasourceConfigFields form={form} /> : (
+      {isSettingsMode ? <DatasourceConfigFields datasource={persistedValues.datasource} /> : (
         <section className={cx('application-form-section', 'application-form-section--full')}>
           <SectionTitle icon={<DatabaseOutlined />}>模拟数据库</SectionTitle>
           <Form.Item
             label="是否使用模拟数据库"
             name={['datasource', 'db', 'useBuiltin']}
-            extra="不使用模拟数据库时，可在创建应用后进入数据源页面新增数据库。"
+            extra="选择不使用时，可在创建应用后通过工具栏的「数据源」添加连接。"
           >
             <Radio.Group buttonStyle="solid">
               <Radio.Button value={false}>不使用</Radio.Button>

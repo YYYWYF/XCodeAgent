@@ -8,7 +8,7 @@ import {
 } from '../../service/applicationStorage'
 import { resolveBranchChain } from '../../service/applicationBranches'
 import { encryptApplicationForPersistence } from '../../service/databaseCredentialCrypto'
-import type { ApplicationConfig, ApplicationBranch } from '../../typings'
+import type { ApplicationConfig, ApplicationSchemaConfig } from '../../typings'
 
 /**
  * 保存工作区唯一 application.json，并更新不含配置副本的首页索引。
@@ -31,24 +31,25 @@ export async function saveApplication(application: ApplicationConfig, options?: 
   const workspaceRoot = persistedApplication.workspaceRoot?.trim()
   if (!workspaceRoot) throw new Error('应用缺少工作区路径，不能保存配置')
   const schema = applicationSchemaOf(persistedApplication)
-  let chain: { branches?: ApplicationBranch[]; branchName?: string } = {}
+  let disk: ApplicationSchemaConfig
   try {
-    const disk = await loadWorkspaceApplicationConfig(workspaceRoot)
-    if (options?.settingsOnly) Object.assign(schema, disk, { datasource: schema.datasource })
-    chain = resolveBranchChain({
-      diskBranches: disk.branches,
-      diskBranchName: disk.branchName,
-      memoryBranches: schema.branches,
-      memoryBranchName: schema.branchName
-    })
+    disk = await loadWorkspaceApplicationConfig(workspaceRoot)
   } catch {
     // 新建入口已经通过 createProjectDirectory 完成首次写入；任何读盘失败都必须中止。
     throw new Error('application.json 读取失败，已中止保存；请重新打开应用后重试。')
   }
-  const savedSchema = await saveWorkspaceApplicationConfig(workspaceRoot, {
-    ...schema,
-    ...chain
-  }, options)
+  // 设置已经由 AG-UI 保存，只用磁盘回读结果更新首页索引。
+  const savedSchema = options?.settingsOnly
+    ? disk
+    : await saveWorkspaceApplicationConfig(workspaceRoot, {
+        ...schema,
+        ...resolveBranchChain({
+          diskBranches: disk.branches,
+          diskBranchName: disk.branchName,
+          memoryBranches: schema.branches,
+          memoryBranchName: schema.branchName
+        })
+      })
   const savedApplication: ApplicationConfig = {
     ...persistedApplication,
     ...savedSchema,

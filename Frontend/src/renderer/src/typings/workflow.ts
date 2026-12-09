@@ -1504,6 +1504,7 @@ export type WorkflowBuildExecutionTask = WorkflowBackendTaskScope & {
   source_refs?: Record<string, unknown>
   failure_category?: string | null
   failure_reason?: string | null
+  updated_at?: string
   failure_detail?: Record<string, unknown> | null
   implementation_document?: {
     status: 'updated' | 'unavailable'

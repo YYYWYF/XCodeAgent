@@ -12,9 +12,6 @@ export enum DatasourceEnum {
   STATIC = 'static'
 }
 
-/** 标识新建应用表单中的外部数据库连接方案，不写入 application.json。 */
-export type DatasourceConnectionMode = 'dbid' | 'plant'
-
 /** 描述数据库数据源持久化所需的连接信息。 */
 export interface DatabaseDatasourceDetails {
   useBuiltin: boolean
@@ -57,12 +54,10 @@ export type ApplicationDatasourceConfig =
   | StaticDatasourceConfig
   | ExternalApiDatasourceConfig
 
-/** 描述数据库数据源在新建表单中的临时连接配置。 */
+/** 描述新建应用表单中的模拟数据库选项。 */
 export interface DatabaseDatasourceDraft {
   type: DatasourceEnum.DB
-  db: DatabaseDatasourceDetails & {
-    connectionMode?: DatasourceConnectionMode
-  }
+  db: Pick<DatabaseDatasourceDetails, 'useBuiltin'>
 }
 
 /** 描述静态数据源在新建表单中的配置。 */

@@ -126,6 +126,7 @@ export function settingsApplicationForPersistence(
     appName: disk.appName,
     appIcon: disk.appIcon,
     repoUrl: disk.repoUrl,
+    datasource: disk.datasource,
     branchName,
     // 磁盘分支表优先；新建应用的磁盘表仍为空时，不能用空数组抹掉内存中的当前分支。
     branches: disk.branches?.length ? disk.branches : current.branches,

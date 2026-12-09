@@ -16,12 +16,15 @@ type Props = {
   errors: DatabaseConnectionErrors
   disabled: boolean
   hasPassword: boolean
+  nameMaxLength: number
   onChange: (patch: Partial<DatabaseConnectionDraft>) => void
 }
 
 /** 分组展示外部数据库连接，只允许选择直连或 DBID，保留已存在内置连接的受管身份。 */
-export default function DatabaseConnectionForm({ value, errors, disabled, hasPassword, onChange }: Props): ReactElement {
+export default function DatabaseConnectionForm({ value, errors, disabled, hasPassword, nameMaxLength, onChange }: Props): ReactElement {
   const id = useId()
+  const nameCountId = `${id}-name-count`
+  const nameLength = Array.from(value.name.trim()).length
 
   /** 为字段统一生成关联标签、必填标识及可访问的错误说明。 */
   const field = (name: keyof DatabaseConnectionDraft, label: string, control: ReactNode, required = true, help?: string): ReactElement => (
@@ -45,7 +48,21 @@ export default function DatabaseConnectionForm({ value, errors, disabled, hasPas
 
   return (
     <div className={cx('database-connection-form')}>
-      {field('name', '连接名称', <Input {...inputProps('name')} aria-required onChange={(event) => onChange({ name: event.target.value })} placeholder="例如：业务数据库" value={value.name} />)}
+      {field('name', '连接名称', (
+        <Input
+          {...inputProps('name')}
+          aria-required
+          aria-describedby={errors.name ? `${nameCountId} ${id}-name-error` : nameCountId}
+          onChange={(event) => onChange({ name: event.target.value })}
+          placeholder="例如：业务数据库"
+          value={value.name}
+          suffix={
+            <span className={cx('database-connection-name-count')} id={nameCountId}>
+              {nameLength}/{nameMaxLength}
+            </span>
+          }
+        />
+      ))}
       {value.mode === 'builtin' ? (
         <Alert showIcon type="info" message="当前连接由应用配置管理。" />
       ) : <>

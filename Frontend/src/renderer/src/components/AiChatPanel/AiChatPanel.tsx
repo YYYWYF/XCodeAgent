@@ -5919,8 +5919,10 @@ export default function AiChatPanel({
               detailLabel={artifactDetailLabel}
               apiTarget={apiTarget}
               apiDesignRefreshKey={apiDesignRefreshKey}
+              pageArtifactWorkflow={currentWorkbenchWorkflow}
               pageArtifactRefreshKey={JSON.stringify([
                 applicationLifecycle?.revision,
+                latestWorkflowForDisplay?.runId,
                 latestWorkflowForDisplay?.summary.status,
                 latestWorkflowForDisplay?.summary.phase,
                 latestWorkflowForDisplay?.state?.buildSummary,

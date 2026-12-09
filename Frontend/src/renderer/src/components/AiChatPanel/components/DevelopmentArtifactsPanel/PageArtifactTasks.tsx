@@ -2,6 +2,7 @@ import { Alert, Button, Progress } from 'antd'
 import { CheckCircleFilled, ClockCircleOutlined } from '@ant-design/icons'
 import type { ReactElement } from 'react'
 import type { PageArtifactOverview } from '../../../../service/pageArtifacts'
+import type { WorkflowBuildExecutionSlice } from '../../../../typings'
 import { cx } from '../../../../utils'
 import './PageArtifactTasks.less'
 
@@ -23,15 +24,37 @@ function taskClass(status: string): string {
   return ['running', 'failed'].includes(status) ? status : 'pending'
 }
 
+/** 只给页面及前置依赖的正式任务补充当前执行状态，保持原有任务范围和说明。 */
+function currentTasks(
+  tasks: PageArtifactOverview['tasks'],
+  liveBuild?: WorkflowBuildExecutionSlice
+): PageArtifactOverview['tasks'] {
+  if (!Array.isArray(liveBuild?.tasks)) return tasks
+  const liveById = new Map(liveBuild.tasks.map((task) => [task.id, task]))
+  return tasks.map((task) => {
+    const live = liveById.get(task.id)
+    if (!live?.status || live.unit_id !== task.unitId) return task
+    return {
+      ...task,
+      status: live.status,
+      failureReason: live.status === 'failed' ? live.failure_reason ?? '' : '',
+      updatedAt: live.updated_at ?? task.updatedAt
+    }
+  })
+}
+
 /** 展示正式任务及其原始说明，任务计数与页面开发状态独立。 */
 export default function PageArtifactTasks({
   overview,
+  liveBuild,
   onReload
 }: {
   overview: PageArtifactOverview
+  liveBuild?: WorkflowBuildExecutionSlice
   onReload: () => void
 }): ReactElement {
-  const { tasks, issues, taskPlanAvailable } = overview
+  const { issues, taskPlanAvailable } = overview
+  const tasks = currentTasks(overview.tasks, liveBuild)
   const completed = tasks.filter((task) =>
     ['completed', 'already_satisfied'].includes(task.status)
   ).length

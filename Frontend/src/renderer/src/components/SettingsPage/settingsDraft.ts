@@ -33,7 +33,6 @@ export function createSettingsDraft(application: ApplicationConfig): Application
   // Electron 直接读取磁盘文件；旧 v6 配置缺少本期地址时，与提交比较使用相同的补齐规则。
   const normalizedApplication = normalizeSettingsConfiguration(application)
   if (application.datasource.type === DatasourceEnum.DB) {
-    const database = application.datasource.db ?? { useBuiltin: false }
     return {
       ...normalizedApplication,
       projectPath: application.workspaceRoot,
@@ -41,10 +40,7 @@ export function createSettingsDraft(application: ApplicationConfig): Application
       envText: '',
       datasource: {
         type: DatasourceEnum.DB,
-        db: {
-          ...database,
-          connectionMode: database.dbidMode ? 'dbid' : 'plant'
-        }
+        db: { useBuiltin: application.datasource.db?.useBuiltin === true }
       }
     }
   }

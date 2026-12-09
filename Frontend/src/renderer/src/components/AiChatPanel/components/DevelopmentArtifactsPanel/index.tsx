@@ -1,5 +1,6 @@
 import { Button } from 'antd'
 import type { ReactElement } from 'react'
+import type { WorkflowRunPayload } from '../../../../typings'
 import { cx } from '../../../../utils'
 import ApplicationOutline from '../ApplicationOutline'
 import type { ApplicationOutlineProps } from '../ApplicationOutline'
@@ -22,6 +23,7 @@ type Props = ApplicationOutlineProps & {
   workspaceRoot?: string
   apiDesignRefreshKey?: number
   pageArtifactRefreshKey?: string
+  pageArtifactWorkflow?: WorkflowRunPayload
   initialUiDesignPageId?: string
   onPreviewArtifactPage?: (path: string) => void
   onShowPageDesign: (pageId: string) => void
@@ -40,6 +42,7 @@ export default function DevelopmentArtifactsPanel({
   workspaceRoot,
   apiDesignRefreshKey,
   pageArtifactRefreshKey,
+  pageArtifactWorkflow,
   initialUiDesignPageId,
   onPreviewArtifactPage,
   onShowPageDesign,
@@ -117,6 +120,7 @@ export default function DevelopmentArtifactsPanel({
             workspaceRoot={workspaceRoot}
             pageId={selectedPage.pageId}
             refreshKey={pageArtifactRefreshKey}
+            workflow={pageArtifactWorkflow}
             catalogLoading={outlineProps.planningCatalogStatus?.loading}
             onPreviewPage={onPreviewArtifactPage}
             onShowDesign={onShowPageDesign}

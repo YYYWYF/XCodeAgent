@@ -11,9 +11,14 @@ import {
 import type { ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import { developmentStatusText } from '../../../../developmentArtifacts'
-import type { DevelopmentArtifactProgress } from '../../../../typings'
+import type {
+  DevelopmentArtifactProgress,
+  WorkflowBuildExecutionSlice,
+  WorkflowRunPayload
+} from '../../../../typings'
 import type { PageArtifactEndpoint } from '../../../../service/pageArtifacts'
 import { usePageArtifactOverview } from '../../hooks/usePageArtifactOverview'
+import { workbenchWorkflowRunning } from '../../workbenchRunPresentation'
 import PageArtifactTasks from './PageArtifactTasks'
 import './PageArtifactOverview.less'
 
@@ -21,6 +26,7 @@ type Props = {
   workspaceRoot: string
   pageId: string
   refreshKey?: string
+  workflow?: WorkflowRunPayload
   catalogLoading?: boolean
   onPreviewPage?: (path: string) => void
   onShowDesign: (pageId: string) => void
@@ -33,11 +39,12 @@ function progressLabel(progress?: DevelopmentArtifactProgress | null): string {
   return progress ? developmentStatusText(progress) : '开发状态未登记'
 }
 
-/** 展示页面开发任务、关联文件及接口，全部事实沿现有只读 AG-UI 读取。 */
+/** 展示页面开发概览，并用当前 Build 的 AG-UI 快照同步任务状态。 */
 export default function PageArtifactOverview({
   workspaceRoot,
   pageId,
   refreshKey,
+  workflow,
   catalogLoading,
   onPreviewPage,
   onShowDesign,
@@ -50,7 +57,7 @@ export default function PageArtifactOverview({
     refreshKey,
     catalogLoading
   )
-  if (loading)
+  if (loading && !overview)
     return (
       <div className={cx('development-artifacts-placeholder')} role="status">
         <Spin />
@@ -70,6 +77,9 @@ export default function PageArtifactOverview({
       </div>
     )
   const { page, endpoints, files, issues } = overview
+  const liveBuild = workflow?.summary.phase === 'build' && workbenchWorkflowRunning(workflow)
+    ? (workflow.state?.buildExecutionSlice as WorkflowBuildExecutionSlice | undefined)
+    : undefined
   const previewAvailable = Boolean(onPreviewPage && page.path)
   return (
     <article className={cx('page-artifact-overview')} aria-label={page.name + '开发概览'}>
@@ -133,7 +143,7 @@ export default function PageArtifactOverview({
         ) : overview.progress?.changeReason ? (
           <p className={cx('page-artifact-change-reason')}>{overview.progress.changeReason}</p>
         ) : null}
-        <PageArtifactTasks overview={overview} onReload={reload} />
+        <PageArtifactTasks overview={overview} liveBuild={liveBuild} onReload={reload} />
         <section aria-label="任务关联文件">
           <div className={cx('page-artifact-section-heading')}>
             <h3>任务关联文件</h3>

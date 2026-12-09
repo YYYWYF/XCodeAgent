@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { readPageArtifactOverview, type PageArtifactOverview } from '../../../service/pageArtifacts'
 
-/** 按页面身份读取概览，刷新时清除旧正文，卸载和工作区切换后拒绝迟到回执。 */
+/** 按页面身份读取概览，自动刷新保留同一页面正文，切换或卸载时拒绝迟到回执。 */
 export function usePageArtifactOverview(
   workspaceRoot: string,
   pageId: string,
@@ -14,9 +14,10 @@ export function usePageArtifactOverview(
   reload: () => void
 } {
   const [attempt, setAttempt] = useState(0)
-  const identity = JSON.stringify([workspaceRoot, pageId, refreshKey, catalogLoading, attempt])
+  const identity = JSON.stringify([workspaceRoot, pageId, catalogLoading, attempt])
   const [state, setState] = useState<{
     identity: string
+    refreshKey?: string
     overview?: PageArtifactOverview
     error?: string
   }>()
@@ -26,17 +27,18 @@ export function usePageArtifactOverview(
     const controller = new AbortController()
     const timeout = window.setTimeout(() => {
       controller.abort()
-      if (!cancelled) setState({ identity, error: '读取页面概览超时，请重新读取。' })
+      if (!cancelled) setState({ identity, refreshKey, error: '读取页面概览超时，请重新读取。' })
     }, 15000)
     void readPageArtifactOverview(workspaceRoot, pageId, controller.signal)
       .then(
         (overview) => {
-          if (!cancelled && !controller.signal.aborted) setState({ identity, overview })
+          if (!cancelled && !controller.signal.aborted) setState({ identity, refreshKey, overview })
         },
         (error: unknown) => {
           if (!cancelled && !controller.signal.aborted)
             setState({
               identity,
+              refreshKey,
               error: error instanceof Error ? error.message : '页面概览读取失败。'
             })
         }
@@ -47,7 +49,14 @@ export function usePageArtifactOverview(
       window.clearTimeout(timeout)
       controller.abort()
     }
-  }, [workspaceRoot, pageId, identity, catalogLoading])
-  const current = state?.identity === identity ? state : undefined
-  return { ...current, loading: !current, reload: () => setAttempt((value) => value + 1) }
+  }, [workspaceRoot, pageId, identity, refreshKey, catalogLoading])
+  // 自动刷新期间保留可用正文，已失效的错误仍切回加载状态。
+  const loading = state?.identity !== identity || state.refreshKey !== refreshKey
+  const current = state?.identity === identity && (!loading || state.overview) ? state : undefined
+  return {
+    overview: current?.overview,
+    error: current?.error,
+    loading,
+    reload: () => setAttempt((value) => value + 1)
+  }
 }
