@@ -1,7 +1,6 @@
 import type { DataSourceOperationSection, ExternalApiDataSource } from '../../typings'
 import { sameOperationAddress, type OperationAddress, type OperationDraft } from './operationEditorDraft'
 import { initialDraft, type DebugResult, type Draft } from './debugDraft'
-import { isSensitiveDebugField, publicDraft } from './debugPrivacy'
 import { operationPathParameterNames, synchronizeOperationPath, validateOperationParameters } from './dataSourceOperations'
 
 export type DebugImport = { draft: Draft; requestSample?: string; responseSample?: string }
@@ -15,11 +14,10 @@ export function setupDebug(source: ExternalApiDataSource, savedAddress: Operatio
   if (text.trim()) {
     try { JSON.parse(text) } catch { throw new Error('请先修正请求体 JSON，再同步到调试页。') }
   }
-  const safe = publicDraft({ ...request, body: text })
-  return { ...safe, body: jsonSample(safe.body) ?? '' }
+  return { ...request, body: jsonSample(text) ?? '' }
 }
 
-/** 将已脱敏的 JSON 转成可保存的样例，沿用正式目录的大小限制。 */
+/** 将 JSON 正文转成可保存的样例，沿用正式目录的大小限制。 */
 function jsonSample(text: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(text)
@@ -28,7 +26,7 @@ function jsonSample(text: string): string | undefined {
   } catch { return undefined }
 }
 
-/** 使用响应所对应的脱敏请求快照，保证重新打开后仍能同步同一次调用。 */
+/** 从同一次调用的请求和响应中提取样例。 */
 export function captureDebugImport({ input, response }: DebugResult): DebugImport {
   const responseIsUsable = response.statusCode >= 200 && response.statusCode < 300 && !response.truncated
   return {
@@ -38,10 +36,10 @@ export function captureDebugImport({ input, response }: DebugResult): DebugImpor
   }
 }
 
-/** 筛选可写入接口定义的参数名与类型，跳过敏感及域共享 Header。 */
+/** 取出已启用的具名参数，域共享 Header 由域名配置提供。 */
 function importableRows(rows: Draft['query'], shared: Set<string>): Draft['query'] {
   return rows.map((row) => ({ ...row, name: row.name.trim() }))
-    .filter(({ enabled, name }) => enabled && name && !isSensitiveDebugField(name) && !shared.has(name.toLowerCase()))
+    .filter(({ enabled, name }) => enabled && name && !shared.has(name.toLowerCase()))
 }
 
 /** 检查本次调用的名称能否按目录规则导入，避免静默合并两条不同参数。 */

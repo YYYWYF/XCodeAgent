@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DebugResponse } from '../../../../service/externalApiDebug'
 import type { DebugHttpValues, DebugMethod } from '../../../../service/internalApiDebug'
 import type { DebugAuth } from '../../../DataSourcesPage/DebugRequestFields'
 import { restoreDebug, sameDebugDraft, values, type DebugResult, type DebugSession, type Draft, type Entry } from '../../../DataSourcesPage/debugDraft'
-import { debugCredentials, isSensitiveDebugField, publicDebugResponse, publicDebugText, publicDraft } from '../../../DataSourcesPage/debugPrivacy'
+import { isSensitiveDebugField } from '../../../DataSourcesPage/debugPrivacy'
 
 type InternalDraft = Draft<DebugMethod>
-type Result = { saved: DebugResult<DebugMethod>; live?: DebugResponse; credentials?: string[] }
+type Result = { saved: DebugResult<DebugMethod>; restored: boolean }
 type Options = {
   storageKey: string
   defaults: InternalDraft
@@ -25,34 +25,9 @@ export function debugRequestUrl(baseUrl: string, draft: InternalDraft): string {
   return baseUrl.replace(/\/+$/, '') + path + (query ? '?' + query : '')
 }
 
-/** 收集 Cookie 整串及可能独立出现在响应里的值。 */
-function cookieValues(cookie: string): string[] {
-  return [cookie, ...cookie.split(';').flatMap((item) => {
-    const split = item.indexOf('=')
-    return split < 0 ? [] : [item.slice(split + 1).trim()]
-  })].filter(Boolean)
-}
-
-/** 将内部调试的 Cookie 值和通用凭据一并纳入落盘过滤。 */
-function internalCredentials(draft: InternalDraft, known: readonly string[], response?: DebugResponse): string[] {
-  const credentials = [...known]
-  for (const { name, value } of [...draft.path, ...draft.query, ...draft.headers]) {
-    if (name.toLowerCase() === 'cookie') credentials.push(...cookieValues(value))
-  }
-  for (const [name, value] of Object.entries(response?.headers ?? {})) {
-    if (name.toLowerCase() === 'cookie') credentials.push(...cookieValues(value))
-    if (name.toLowerCase() === 'set-cookie') {
-      for (const cookie of value.split(/,(?=\s*[^;,=\s]+\s*=)/)) {
-        credentials.push(...cookieValues(cookie.split(';', 1)[0].trim()))
-      }
-    }
-  }
-  return debugCredentials(draft, credentials, response)
-}
-
 /** 组装本次请求的凭据，仅保留在当前调用中。 */
-function applyAuth(headers: Record<string, string>, auth: DebugAuth): string[] {
-  if (auth.mode === '无') return []
+function applyAuth(headers: Record<string, string>, auth: DebugAuth): void {
+  if (auth.mode === '无') return
   if (!auth.credential) throw new Error('请填写鉴权凭据。')
   const basic = auth.mode === 'Basic Auth'
   const name = auth.mode === 'API Key' ? auth.identity.trim() : auth.mode === 'Cookie' ? 'Cookie' : 'Authorization'
@@ -64,7 +39,6 @@ function applyAuth(headers: Record<string, string>, auth: DebugAuth): string[] {
     if (current.toLowerCase() === name.toLowerCase()) delete headers[current]
   }
   headers[name] = name === 'Authorization' && auth.mode !== 'API Key' ? (basic ? 'Basic ' : 'Bearer ') + value : value
-  return auth.mode === 'Cookie' ? cookieValues(value) : [value, auth.credential]
 }
 
 /** 管理当前内部接口的请求、临时凭据与最近响应。 */
@@ -74,19 +48,12 @@ export function useInternalApiDebugSession({ storageKey, defaults, request }: Op
   const [draft, setDraft] = useState(initial.draft)
   const [history, setHistory] = useState(initial.history)
   const [auth, setAuth] = useState<DebugAuth>({ mode: '无', identity: '', credential: '' })
-  const [result, setResult] = useState<Result | undefined>(() => initial.result && { saved: initial.result })
+  const [result, setResult] = useState<Result | undefined>(() => initial.result && { saved: initial.result, restored: true })
   const [error, setError] = useState(initial.error)
   const [saveFailed, setSaveFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const pending = useRef<AbortController>()
   const alive = useRef(true)
-
-  /** 只投影已检查的请求和最近响应，包含在 Cookie Header 中的凭据也按敏感值处理。 */
-  const savedSession = useMemo<DebugSession<DebugMethod>>(() => {
-    const current = auth.mode === 'Cookie' ? cookieValues(auth.credential) : [auth.credential]
-    const credentials = internalCredentials(draft, [...current, ...(result?.credentials ?? [])])
-    return { draft: publicDraft(draft, credentials), history, result: result?.saved, error: publicDebugText(error, credentials) }
-  }, [draft, history, result, error, auth.mode, auth.credential])
 
   useEffect(() => {
     alive.current = true
@@ -102,13 +69,14 @@ export function useInternalApiDebugSession({ storageKey, defaults, request }: Op
     }
   }, [defaults])
 
-  /** 每个调试目标单独保存请求与结果。 */
+  /** 每个调试目标单独保存原始请求与最近响应。 */
   useEffect(() => {
     try {
+      const savedSession: DebugSession<DebugMethod> = { draft, history, result: result?.saved, error }
       localStorage.setItem(storageKey, JSON.stringify(savedSession))
       setSaveFailed(false)
     } catch { setSaveFailed(true) }
-  }, [storageKey, savedSession])
+  }, [storageKey, draft, history, result, error])
 
   /** 最近二十条只记录参数摘要，正文只随最近请求和响应保存。 */
   function record(input: InternalDraft, label: string, elapsed?: number): void {
@@ -124,10 +92,9 @@ export function useInternalApiDebugSession({ storageKey, defaults, request }: Op
     setBusy(true)
     setError('')
     const input = { ...draft, requestPath: draft.requestPath.trim() }
-    let authValues = [auth.credential]
     try {
       const headers = values(input.headers)
-      authValues = applyAuth(headers, auth)
+      applyAuth(headers, auth)
       if (input.body && !Object.keys(headers).some((name) => name.toLowerCase() === 'content-type')) {
         headers['Content-Type'] = 'application/json'
       }
@@ -135,16 +102,12 @@ export function useInternalApiDebugSession({ storageKey, defaults, request }: Op
         pathValues: values(input.path), query: values(input.query), headers, body: input.body || null, timeoutMs: input.timeout
       }, controller.signal)
       if (!alive.current) return
-      const credentials = internalCredentials(input, authValues, response)
-      const safeInput = publicDraft(input, credentials)
-      const safeResponse = publicDebugResponse(response, credentials)
-      const redacted = safeResponse.body !== response.body || JSON.stringify(safeResponse.headers) !== JSON.stringify(response.headers)
-      setResult({ live: response, saved: { response: safeResponse, input: safeInput, redacted }, credentials })
-      record(safeInput, 'HTTP ' + response.statusCode, response.elapsedMs)
+      setResult({ saved: { input, response }, restored: false })
+      record(input, 'HTTP ' + response.statusCode, response.elapsedMs)
     } catch (cause) {
       if (!alive.current) return
       setError(controller.signal.aborted ? '已取消等待' : cause instanceof Error ? cause.message : '请求失败')
-      record(publicDraft(input, internalCredentials(input, authValues)), controller.signal.aborted ? '已取消' : '请求失败')
+      record(input, controller.signal.aborted ? '已取消' : '请求失败')
     } finally {
       pending.current = undefined
       if (alive.current) setBusy(false)
@@ -166,9 +129,8 @@ export function useInternalApiDebugSession({ storageKey, defaults, request }: Op
     draft, setDraft, auth, setAuth, result: result?.saved, busy, send, cancel, saveFailed,
     responseProps: {
       busy,
-      response: result?.live ?? result?.saved.response,
-      restoredRedacted: Boolean(result && !result.live && result.saved.redacted),
-      stale: Boolean(result && (!result.live || busy || error || !sameDebugDraft(savedSession.draft, result.saved.input))),
+      response: result?.saved.response,
+      stale: Boolean(result && (result.restored || busy || error || !sameDebugDraft(draft, result.saved.input))),
       error, history, onLoad: load
     }
   }

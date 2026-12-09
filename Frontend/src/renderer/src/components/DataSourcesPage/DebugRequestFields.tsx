@@ -2,13 +2,12 @@ import { CloseOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Checkbox, Input, InputNumber, Select, Tabs } from 'antd'
 import { sectionMeta } from './dataSourceOperationConfig'
 import type { Draft, Row } from './debugDraft'
-import { isSensitiveDebugField } from './debugPrivacy'
 import { FIELD_TYPE_OPTIONS, PATH_FIELD_TYPES } from './jsonFieldTypes'
 
 export type DebugAuth = { mode: string; identity: string; credential: string }
 const pathTypeOptions = FIELD_TYPE_OPTIONS.filter((option) => PATH_FIELD_TYPES.includes(option.value))
 
-/** 显示请求参数的启用、名称、类型和值，敏感名称自动隐藏输入。 */
+/** 显示请求字段的启用状态、名称、类型和值。 */
 function Rows({ rows, location, update }: {
   rows: Row[]; location: 'path' | 'query' | 'header'; update: (rows: Row[]) => void
 }) {
@@ -16,11 +15,6 @@ function Rows({ rows, location, update }: {
   /** 更新当前参数行，不改变已有快照。 */
   const change = (index: number, patch: Partial<Row>): void =>
     update(rows.map((row, i) => i === index ? { ...row, ...patch } : row))
-  /** 敏感参数改成普通名称时清空旧值，避免落入普通草稿。 */
-  const rename = (index: number, name: string): void => {
-    const row = rows[index]
-    change(index, { name, value: isSensitiveDebugField(row.name) && !isSensitiveDebugField(name) ? '' : row.value })
-  }
   return <fieldset className="debug-parameter-group">
     <legend>{sectionMeta(location).title}</legend>
     {rows.length > 0 && <div className="debug-row debug-row-labels">
@@ -29,10 +23,10 @@ function Rows({ rows, location, update }: {
     </div>}
     {rows.map((row, index) => <div className="debug-row" key={index}>
       {fixed ? <span /> : <Checkbox aria-label="启用参数" checked={row.enabled} onChange={event => change(index, {enabled: event.target.checked})} />}
-      <Input aria-label="参数名" value={row.name} disabled={fixed} onChange={event => rename(index, event.target.value)} />
+      <Input aria-label="参数名" value={row.name} disabled={fixed} onChange={event => change(index, { name: event.target.value })} />
       <Select aria-label={(row.name || '参数') + ' 字段类型'} value={row.type} options={fixed ? pathTypeOptions : FIELD_TYPE_OPTIONS}
         dropdownClassName="source-operation-type-menu" onChange={type => change(index, { type })} />
-      <Input aria-label={row.name + ' 参数值'} value={row.value} type={isSensitiveDebugField(row.name) ? 'password' : 'text'}
+      <Input aria-label={row.name + ' 参数值'} value={row.value}
         onChange={event => change(index, {value: event.target.value, enabled: true})} />
       {fixed ? <span /> : <Button type="text" icon={<CloseOutlined />} aria-label="移除参数"
         onClick={() => update(rows.filter((_row, current) => current !== index))} />}

@@ -17,8 +17,8 @@ function formatBody(body: string, raw: boolean): string {
 }
 
 /** 显示实测响应与历史，结构视图只列出本次可以同步的 JSON 字段。 */
-export default function DebugResponsePanel<M extends string>({ busy, response, responseSample, stale, restoredRedacted, error, history, onLoad, structureLabel = '可同步的 JSON 字段' }: {
-  busy: boolean; response?: DebugResponse; responseSample?: string; stale: boolean; restoredRedacted: boolean; error: string; history: Entry<M>[]
+export default function DebugResponsePanel<M extends string>({ busy, response, responseSample, stale, error, history, onLoad, structureLabel = '可同步的 JSON 字段' }: {
+  busy: boolean; response?: DebugResponse; responseSample?: string; stale: boolean; error: string; history: Entry<M>[]
   onLoad: (entry: Entry<M>) => void
   structureLabel?: string
 }) {
@@ -36,7 +36,6 @@ export default function DebugResponsePanel<M extends string>({ busy, response, r
         <span>{response.elapsedMs} ms</span>
         <span>{response.bytes < 1024 ? response.bytes + ' B' : (response.bytes / 1024).toFixed(1) + ' KB'}</span>
         {response.truncated && <span>响应体已截断</span>}
-        {restoredRedacted && <span>敏感内容已隐藏</span>}
         {busy && <span>正在等待新响应…</span>}
       </> : <strong>{busy ? '正在等待响应…' : '响应'}</strong>}
     </div>

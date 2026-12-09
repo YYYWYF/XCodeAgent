@@ -15,7 +15,7 @@ export type Draft<M extends string = ExternalMethod> = {
   timeout: number
 }
 export type Entry<M extends string = ExternalMethod> = { id: string; time: string; label: string; elapsed?: number; draft: Draft<M> }
-export type DebugResult<M extends string = ExternalMethod> = { input: Draft<M>; response: DebugResponse; redacted: boolean }
+export type DebugResult<M extends string = ExternalMethod> = { input: Draft<M>; response: DebugResponse }
 export type DebugSession<M extends string = ExternalMethod> = { draft: Draft<M>; history: Entry<M>[]; result?: DebugResult<M>; error: string }
 type StoredRow = Omit<Row, 'type'> & { type?: DataSourceFieldType }
 type StoredDraft<M extends string> = Omit<Draft<M>, 'path' | 'query' | 'headers'> & { path: StoredRow[]; query: StoredRow[]; headers: StoredRow[] }
@@ -133,7 +133,7 @@ export function restoreDebug<M extends string>(key: string, fallback: Draft<M>, 
       }) : []
     const input = readDraft(value?.result?.input, fallback, fixedAddress)
     const result = input && isDebugResponse(value.result.response)
-      ? { input, response: value.result.response, redacted: value.result.redacted === true } : undefined
+      ? { input, response: value.result.response } : undefined
     return { draft, history, result, error: typeof value?.error === 'string' ? value.error : '' }
   } catch {
     /* 缓存不可读时仍允许调试。 */

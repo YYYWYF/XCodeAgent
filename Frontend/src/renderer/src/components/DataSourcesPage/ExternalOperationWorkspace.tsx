@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from 'react'
 import type { DataSourceOperation, ExternalApiDataSource } from '../../typings'
 import { confirmWorkspaceAction } from '../workspaceDialogs'
 import { debugStorageKey, initialDraft, restoreDebug, sameDebugDraft, type Draft } from './debugDraft'
-import { publicDraft } from './debugPrivacy'
 import { applyDebugImport, debugImportAddress, setupDebug, type DebugImport } from './operationDebugSync'
 import {
   applyOperationBasic, buildOperationConfiguration, operationBasic, operationConfigurationSnapshot, operationDraftFromSource,
@@ -238,5 +237,5 @@ export default function ExternalOperationWorkspace({
 function hasStoredDebugChanges(workspace: string, source: ExternalApiDataSource, operation: DataSourceOperation): boolean {
   const initial = initialDraft(source, operation)
   const stored = restoreDebug(debugStorageKey(workspace, source, operation), initial)
-  return !sameDebugDraft(publicDraft(stored.draft), publicDraft(initial))
+  return !sameDebugDraft(stored.draft, initial)
 }

@@ -435,9 +435,9 @@ API 映射门禁的“确认并检测”使用原 Run 引用。工作台准入�
 
 开发阶段外部 API 在 `QuickExternalOperation.tsx` 要求用户填写接口名称、请求方式和路径，从占位符派生 Path 定义。`ExternalApisPane.tsx` 负责接口栏内的删除入口。`ExternalOperationWorkspace.tsx` 依次提供基本信息、编辑接口、调试接口；`OperationBasicInfo.tsx` 原位编辑四项基本信息，`OperationConfigurationPane.tsx` 按请求参数、请求头、请求体、响应体展示配置。`operationEditorDraft.ts` 划分保存字段并按已保存路径重建 Path 定义，`DataSourcesDrawer.tsx` 在最新完整接口上分别合并两处保存。`/external-api-debug/run` 根据工作区中已登记的接口域与保存版本校验请求，支持本次调试的 `requestMethod` 与相对 `requestPath`。
 
-`OperationTabLayout.tsx` 为调试和编辑共用滚动正文及固定底栏，两个页面的子页签共用主题样式。`debugDraft.ts` 按原接口键在客户端恢复普通请求草稿、最近一次脱敏响应及其请求快照和最近 20 条调用摘要。`debugPrivacy.ts` 自动过滤识别到的敏感字段、鉴权值及其回显，页面无需手动标为临时。`operationDebugSync.ts` 从请求快照同步字段名、类型和样例；请求方式或路径不同时，先保存基本信息再导入同一次调用，只导入完整成功的 JSON 响应样例。
+`OperationTabLayout.tsx` 为调试和编辑共用滚动正文及固定底栏，两个页面的子页签共用主题样式。`debugDraft.ts` 按原接口键恢复请求草稿、最近响应及对应请求快照和最近 20 条调用摘要。`DebugRequestFields.tsx` 原样显示字段值，`debugPrivacy.ts` 只为地址预览生成掩码。`operationDebugSync.ts` 同步请求快照中的字段名、类型及 JSON 样例。请求方式或路径不同时，先保存基本信息再导入同一次调用。完整成功的 JSON 响应用作响应样例。接口级 Header 可记录鉴权字段定义，域共享 Header 按带固定值的配置规则校验。
 
-当前迭代进入开发后，工作台通过「接口调试」标签打开 `InternalApiDebug`。`/internal-api-debug/run` 通过独立 AG-UI `describe/send` 只读获取当前生命周期和已确认 TechnicalPlan。发送前核对接口完成状态、方法路径及当前后端服务的启动身份，由 `internal_api_debug_http.py` 请求当前受管后端的回环端口。默认超时为 10 秒，支持本次输入的应用凭据和 Cookie。`useInternalApiDebugSession.ts` 按工作区及正式接口保存脱敏草稿、最近响应和二十条调用摘要，不携带或比较 lifecycle iterationId。
+当前迭代进入开发后，工作台通过「接口调试」标签打开 `InternalApiDebug`。`/internal-api-debug/run` 通过独立 AG-UI `describe/send` 只读获取当前生命周期和已确认 TechnicalPlan。发送前核对接口完成状态、方法路径及当前后端服务的启动身份，由 `internal_api_debug_http.py` 请求当前受管后端的回环端口。默认超时为 10 秒，支持本次输入的应用凭据和 Cookie。`useInternalApiDebugSession.ts` 按工作区及正式接口保存原始请求草稿、最近响应和二十条调用摘要，不携带或比较 lifecycle iterationId。
 
 接口调试使用 `DebugRuntime/DebugServiceControls.tsx` 的后端服务状态弹层，以及 `DebugRuntime/DebugServiceLogs.tsx` 的底部日志。顶部拖动条调节日志高度，支持展开、还原、搜索、复制和滚动。Java 后端进程运行期间输出到 stdout/stderr 的业务日志随订阅更新。页面预览通过原有服务状态抽屉查看前后端日志。
 

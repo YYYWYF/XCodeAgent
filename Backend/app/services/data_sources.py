@@ -379,7 +379,7 @@ def _write_catalog(workspace_root: str | Path, sources: list[dict[str, Any]]) ->
 
 
 def _validate_header_entries(headers: list[HeaderEntry] | list[ApiHeaderParameter]) -> None:
-    """校验共享配置和接口参数的 Header 名称及安全边界。"""
+    """校验 Header 名称，限制域共享配置中的固定鉴权值。"""
 
     sensitive = {
         "authorization",
@@ -397,7 +397,7 @@ def _validate_header_entries(headers: list[HeaderEntry] | list[ApiHeaderParamete
             header.description = header.description.strip()
         if not normalized or normalized in names:
             raise DataSourceError("Header 名称不能为空且不能重复。")
-        if normalized in sensitive:
+        if isinstance(header, HeaderEntry) and normalized in sensitive:
             raise DataSourceError("外部 API 暂不支持保存鉴权或敏感 Header。")
         names.add(normalized)
 

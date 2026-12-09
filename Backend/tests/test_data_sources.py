@@ -599,7 +599,7 @@ class DataSourcesServiceTests(unittest.TestCase):
             )
 
     def test_sensitive_header_and_invalid_placeholder_are_rejected(self) -> None:
-        """外部 API 不得保存敏感 Header，路径占位符必须有对应参数。"""
+        """域共享 Header 不接受固定鉴权值，路径占位符必须有对应参数。"""
 
         with self.assertRaisesRegex(DataSourceError, "敏感 Header"):
             validate_source(
@@ -619,6 +619,33 @@ class DataSourcesServiceTests(unittest.TestCase):
                     "directories": [{"name": "接口", "operations": [{"name": "详情", "method": "GET", "path": "/products/{id}"}]}],
                 }
             )
+
+    def test_operation_header_definitions_allow_auth_names(self) -> None:
+        """接口级 Header 定义可声明鉴权字段，实际值由接口映射提供。"""
+        result = validate_source(
+            {
+                "type": "external_api",
+                "name": "API",
+                "baseUrl": "https://example.com",
+                "directories": [
+                    {
+                        "name": "接口",
+                        "operations": [
+                            {
+                                "name": "详情",
+                                "method": "GET",
+                                "path": "/products",
+                                "headers": [
+                                    {"name": "Authorization", "required": True},
+                                    {"name": "X-API-Key"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        self.assertTrue(result["valid"])
 
     def test_database_validation_decrypts_ciphertext_before_connecting(self) -> None:
         """直连数据库检测必须先解密密文，再把明文密码交给驱动。"""

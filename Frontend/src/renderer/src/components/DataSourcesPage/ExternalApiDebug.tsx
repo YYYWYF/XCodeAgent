@@ -2,11 +2,11 @@ import { CompressOutlined, ExpandOutlined, SendOutlined } from '@ant-design/icon
 import { Alert, Button, Input, Modal, Select, Tooltip } from 'antd'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DataSourceOperation, ExternalApiDataSource } from '../../typings'
-import { sendExternalApiRequest, type DebugResponse } from '../../service/externalApiDebug'
+import { sendExternalApiRequest } from '../../service/externalApiDebug'
 import DebugRequestFields, { type DebugAuth } from './DebugRequestFields'
 import DebugResponsePanel from './DebugResponsePanel'
 import { debugStorageKey, initialDraft, restoreDebug, sameDebugDraft, values, type DebugResult, type DebugSession, type Draft, type Entry } from './debugDraft'
-import { debugCredentials, isSensitiveDebugField, publicDebugResponse, publicDebugText, publicDraft } from './debugPrivacy'
+import { isSensitiveDebugField } from './debugPrivacy'
 import { synchronizePathParameters } from './dataSourceOperations'
 import { captureDebugImport, validateDebugImport, type DebugImport } from './operationDebugSync'
 import OperationTabLayout from './OperationTabLayout'
@@ -21,7 +21,7 @@ type Props = {
   onDraftChanged: (changed: boolean) => void
   onSyncToEdit: (snapshot: DebugImport) => void
 }
-type Result = { saved: DebugResult; live?: DebugResponse; credentials?: string[] }
+type Result = { saved: DebugResult; restored: boolean }
 const methods: DataSourceOperation['method'][] = ['GET', 'POST', 'PUT', 'DELETE']
 
 /** 重建路径参数，保留同名值；输入过程允许暂时未闭合的占位符。 */
@@ -45,20 +45,19 @@ function previewUrl(baseUrl: string, draft: Draft): string {
   return baseUrl.replace(/\/+$/, '') + path + (query ? '?' + query : '')
 }
 
-/** 组装临时鉴权，返回要在导入时过滤的凭据字面值。 */
-function addAuth(headers: Record<string, string>, auth: DebugAuth): string[] {
-  if (auth.mode === '无') return []
+/** 将临时鉴权应用到本次发送的请求头。 */
+function addAuth(headers: Record<string, string>, auth: DebugAuth): void {
+  if (auth.mode === '无') return
   if (!auth.credential) throw new Error('请填写鉴权凭据。')
   if (auth.mode === 'API Key') {
     if (!auth.identity.trim()) throw new Error('请填写 API Key 的 Header 名称。')
     headers[auth.identity.trim()] = auth.credential
-    return [auth.credential]
+    return
   }
   const credential = auth.mode === 'Basic Auth'
     ? btoa(Array.from(new TextEncoder().encode(auth.identity + ':' + auth.credential), byte => String.fromCharCode(byte)).join(''))
     : auth.credential
   headers.Authorization = (auth.mode === 'Basic Auth' ? 'Basic ' : 'Bearer ') + credential
-  return [credential, auth.credential]
 }
 
 /** 管理当前接口的调试草稿、单次调用快照以及展开视图。 */
@@ -70,7 +69,7 @@ export default function ExternalApiDebug({ workspace, source, operation, active,
   const [draft, setDraft] = useState(seed ?? initial.draft)
   const [history, setHistory] = useState(initial.history)
   const [auth, setAuth] = useState<DebugAuth>({ mode: '无', identity: '', credential: '' })
-  const [result, setResult] = useState<Result | undefined>(() => initial.result && { saved: initial.result })
+  const [result, setResult] = useState<Result | undefined>(() => initial.result && { saved: initial.result, restored: true })
   const [error, setError] = useState(initial.error)
   const [syncError, setSyncError] = useState('')
   const [saveFailed, setSaveFailed] = useState(false)
@@ -79,12 +78,6 @@ export default function ExternalApiDebug({ workspace, source, operation, active,
   const pending = useRef<AbortController>()
   const alive = useRef(true)
   const snapshot = useMemo(() => result && captureDebugImport(result.saved), [result])
-
-  /** 仅将当前草稿、调用摘要和脱敏后的最近响应投影到磁盘。 */
-  const savedSession = useMemo<DebugSession>(() => {
-    const credentials = debugCredentials(draft, [auth.credential, ...(result?.credentials ?? [])])
-    return { draft: publicDraft(draft, credentials), history, result: result?.saved, error: publicDebugText(error, credentials) }
-  }, [draft, history, result, error, auth.credential])
 
   useEffect(() => {
     alive.current = true
@@ -110,14 +103,15 @@ export default function ExternalApiDebug({ workspace, source, operation, active,
     if (!active) { pending.current?.abort(); setExpanded(false) }
   }, [active])
 
-  /** 持久化已脱敏的请求及结果，实际凭据和原始响应继续留在会话中。 */
+  /** 保存原始调试草稿及其最近一次调用结果。 */
   useEffect(() => {
     onDraftChanged(!sameDebugDraft(draft, defaults))
     try {
+      const savedSession: DebugSession = { draft, history, result: result?.saved, error }
       localStorage.setItem(key, JSON.stringify(savedSession))
       setSaveFailed(false)
     } catch { setSaveFailed(true) }
-  }, [draft, savedSession, key, defaults, onDraftChanged])
+  }, [draft, history, result, error, key, defaults, onDraftChanged])
 
   /** 历史保留参数摘要，完整正文只随最近一次请求和响应保存。 */
   function record(input: Draft, label: string, elapsed?: number): void {
@@ -134,10 +128,9 @@ export default function ExternalApiDebug({ workspace, source, operation, active,
     setError('')
     setSyncError('')
     const input = { ...draft, requestPath: draft.requestPath.trim() }
-    let authValues = [auth.credential]
     try {
       const headers = values(input.headers)
-      authValues = addAuth(headers, auth)
+      addAuth(headers, auth)
       if (input.body && !Object.keys(headers).some(name => name.toLowerCase() === 'content-type')) {
         headers['Content-Type'] = 'application/json'
       }
@@ -149,16 +142,12 @@ export default function ExternalApiDebug({ workspace, source, operation, active,
         timeoutMs: input.timeout
       }, controller.signal)
       if (!alive.current) return
-      const credentials = debugCredentials(input, authValues, response)
-      const safeInput = publicDraft(input, credentials)
-      const safeResponse = publicDebugResponse(response, credentials)
-      const redacted = safeResponse.body !== response.body || JSON.stringify(safeResponse.headers) !== JSON.stringify(response.headers)
-      setResult({ live: response, saved: { response: safeResponse, input: safeInput, redacted }, credentials })
-      record(safeInput, 'HTTP ' + response.statusCode, response.elapsedMs)
+      setResult({ saved: { input, response }, restored: false })
+      record(input, 'HTTP ' + response.statusCode, response.elapsedMs)
     } catch (cause) {
       if (!alive.current) return
       setError(controller.signal.aborted ? '已取消等待' : cause instanceof Error ? cause.message : '请求失败')
-      record(publicDraft(input, debugCredentials(input, authValues)), controller.signal.aborted ? '已取消' : '请求失败')
+      record(input, controller.signal.aborted ? '已取消' : '请求失败')
     } finally {
       pending.current = undefined
       if (alive.current) setBusy(false)
@@ -202,9 +191,8 @@ export default function ExternalApiDebug({ workspace, source, operation, active,
       <code className="debug-url" title={previewUrl(source.baseUrl, draft)}>{previewUrl(source.baseUrl, draft)}</code>
       {saveFailed && <p className="debug-save-error" role="status">调试内容保存失败</p>}
       <DebugRequestFields draft={draft} auth={auth} update={setDraft} updateAuth={setAuth}/>
-      <DebugResponsePanel busy={busy} response={result?.live ?? result?.saved.response} responseSample={snapshot?.responseSample}
-        restoredRedacted={Boolean(result && !result.live && result.saved.redacted)}
-        stale={Boolean(result && (!result.live || busy || error || !sameDebugDraft(savedSession.draft, result.saved.input)))}
+      <DebugResponsePanel busy={busy} response={result?.saved.response} responseSample={snapshot?.responseSample}
+        stale={Boolean(result && (result.restored || busy || error || !sameDebugDraft(draft, result.saved.input)))}
         error={error} history={history} onLoad={load} />
     </section>
   </OperationTabLayout>
