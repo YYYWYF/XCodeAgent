@@ -10,8 +10,10 @@ from app.services.frontend_page_tree import (
 )
 from app.services.entity_definitions import contract_data_source_id, plan_data_sources
 from app.services.page_dependencies import validate_project_plan_dependencies
+from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.services.application_planning_persistence import project_plan_application_payload
 from app.services.project_plan import (
+    _technical_plan_pages,
     create_project_plan,
     normalize_project_plan,
     validate_project_plan_datasource_policy,
@@ -22,6 +24,44 @@ from app.workspace.plan_documents import render_project_plan_markdown
 
 
 class ProjectPlanTests(unittest.TestCase):
+    def test_technical_pages_exclude_deleted_product_pages(self) -> None:
+        """技术页面生成与校验共用有效页面范围，不把删除墓碑生成为存活页。"""
+
+        product = {
+            "pages": [
+                {"pageId": "home", "_change_status": "unchanged"},
+                {"pageId": "draft_only", "_change_status": "deleted"},
+            ]
+        }
+        spec = {"confirmed_product_plan": product, "pages": product["pages"]}
+
+        pages = _technical_plan_pages(spec, {}, [])
+
+        self.assertEqual([page["pageId"] for page in pages], ["home"])
+
+    def test_only_active_pages_reserve_a_route_in_technical_runtime(self) -> None:
+        """同路由旧页删除后不进入运行时；两张存活页共享路由仍须报错。"""
+
+        path = "/page/personnel-detail-list"
+        active = {"pageId": "personnel_detail_list", "path": path}
+        old = {"pageId": "personnel_detail_list_page", "path": path, "_change_status": "deleted"}
+        product = {"pages": [active, old]}
+        plan = {"artifact_type": "technical-plan", "api_contracts": [], "pages": [
+            {"pageId": active["pageId"], "references": {}},
+            {"pageId": old["pageId"], "references": {}, "_change_status": "deleted"},
+        ]}
+
+        runtime = materialize_technical_plan_runtime(plan, {}, product, {})
+
+        self.assertEqual([page["pageId"] for page in runtime["pages"]], [active["pageId"]])
+        self.assertEqual([item["pageId"] for item in runtime["page_implementation_contracts"]], [active["pageId"]])
+        self.assertEqual(validate_project_plan_dependencies(runtime), [])
+        self.assertEqual(product["pages"][1]["_change_status"], "deleted")
+        self.assertEqual(plan["pages"][1]["_change_status"], "deleted")
+        duplicate_product = {"pages": [active, {**old, "_change_status": "unchanged"}]}
+        duplicate_runtime = materialize_technical_plan_runtime(plan, {}, duplicate_product, {})
+        self.assertIn(f"Duplicate page path: {path}.", validate_project_plan_dependencies(duplicate_runtime))
+
     def test_project_plan_contains_project_level_sections(self) -> None:
         spec = create_requirement_spec("创建一个带登录权限的库存管理系统")
 

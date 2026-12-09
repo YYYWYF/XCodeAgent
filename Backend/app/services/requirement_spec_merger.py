@@ -118,6 +118,32 @@ def requirement_revision_diff(base_spec: dict[str, Any], candidate: dict[str, An
     return display
 
 
+def prune_unbased_deleted_pages(
+    document: dict[str, Any],
+    formal_baseline: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """移除正式基线中不存在的页面删除墓碑，保留真实页面清理记录。"""
+
+    pages = document.get("pages")
+    if not isinstance(pages, list):
+        return document
+    baseline_page_ids = {
+        str(page.get("pageId") or "").strip()
+        for page in _list_items((formal_baseline or {}).get("pages"))
+        if str(page.get("pageId") or "").strip()
+    }
+    return {
+        **document,
+        "pages": [
+            deepcopy(page)
+            for page in pages
+            if not isinstance(page, dict)
+            or page.get(CHANGE_STATUS_FIELD) != "deleted"
+            or str(page.get("pageId") or "").strip() in baseline_page_ids
+        ],
+    }
+
+
 def with_page_design_overview_diff(
     display: dict[str, Any],
     base_product: dict[str, Any] | None,

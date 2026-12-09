@@ -402,8 +402,16 @@ def design_node_update(
         and (_dict_value(update.get("requirement_spec")) or {}).get("confirmation_status")
         == "pending_user_confirmation"
     )
+    # UI 已按上游产物准备好新审阅卡，就消费交接游标；Graph 仍等用户显式确认，
+    # 不能在刷新时重进交接分支，也不会因此提前运行技术规划。
+    downstream_ui_review_ready = (
+        node_name == "ui_confirmation"
+        and state.get("design_change_target") in {"requirements", "product_planning"}
+        and (_dict_value(update.get("ui_designs")) or {}).get("confirmation_status")
+        == "pending_user_confirmation"
+    )
     if generation_target == node_name and (
-        update.get("status") == "completed" or requirement_draft_ready
+        update.get("status") == "completed" or requirement_draft_ready or downstream_ui_review_ready
     ):
         generation_target = DESIGN_CHANGE_NEXT_NODE.get(node_name, "")
         generation_request = _downstream_regeneration_request(node_name, generation_target)

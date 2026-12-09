@@ -34,6 +34,7 @@ from app.services.requirement_spec import (
 from app.services.requirement_spec_carryover import read_requirement_spec_carryover
 from app.services.requirement_spec_merger import (
     merge_requirement_spec,
+    prune_unbased_deleted_pages,
     strip_change_status,
 )
 from app.tools.ask_user import (
@@ -74,6 +75,22 @@ def _llm_token_callback(token: str) -> None:
     except (KeyError, RuntimeError):
         return
     writer({"type": "llm.token", "token": token, "node": "requirements"})
+
+
+def formal_requirement_baseline(state: ProjectState) -> dict[str, Any]:
+    """读取本迭代正式需求基线，不把上一次待确认草稿当作删除依据。"""
+
+    workspace = workspace_from_state(state)
+    if workspace:
+        carried = read_requirement_spec_carryover(workspace)
+        if isinstance(carried, dict):
+            return carried
+    formal_path = confirmed_requirement_spec_json_path(state)
+    if formal_path.is_file():
+        loaded = load_requirement_spec_json(formal_path)
+        if isinstance(loaded, dict):
+            return loaded
+    return {}
 
 
 def prepare_requirement_spec_confirmation(
@@ -123,6 +140,9 @@ def prepare_requirement_spec_confirmation(
         "clarification_status": "clear",
         "confirmation_status": "confirmed",
     }
+    pages_before_pruning = deepcopy(spec.get("pages"))
+    # 审阅 diff 保留“本次删除”，正式确认只清理基线中真实存在的页面。
+    spec = prune_unbased_deleted_pages(spec, formal_requirement_baseline(state))
     confirmed_markdown: str | None = None
     markdown_path = requirement_spec_markdown_path(state)
     if (
@@ -136,6 +156,9 @@ def prepare_requirement_spec_confirmation(
             spec,
         )
         confirmed_markdown = synchronized_markdown
+    if spec.get("pages") != pages_before_pruning:
+        # 页面集合发生变化时重新渲染，避免旧 Markdown 把撤回页面带回正式文档。
+        confirmed_markdown = None
     readiness_errors = validate_requirement_spec_confirmation_readiness(spec)
     if readiness_errors:
         raise ValueError("确认前需求文档完整性校验失败：" + "；".join(readiness_errors))

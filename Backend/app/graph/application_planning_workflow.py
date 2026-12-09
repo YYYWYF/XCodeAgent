@@ -171,8 +171,13 @@ def _requirements(state: ProjectState) -> dict:
 async def _ui_confirmation(state: ProjectState) -> dict:
     """沿用原 UI 生成和确认交互，由节点结果直接驱动显示。"""
     node_state = design_artifact_node_state(state, "ui_confirmation")
-    if (is_design_change(state) and state.get("design_change_generation_target") == "ui_confirmation"
-            and not node_state.get("application_planning_interaction")):
+    if (
+        is_design_change(state)
+        and state.get("design_change_generation_target") == "ui_confirmation"
+        and state.get("design_change_target") == "ui_confirmation"
+        and not node_state.get("application_planning_interaction")
+    ):
+        # 只有直接修订 UI 才构造调整动作；下游交接的游标不授权重放上游原文。
         node_state = prepare_ui_revision_state(node_state)
     return design_node_update(state, "ui_confirmation", await nodes.ui_confirmation(node_state))
 

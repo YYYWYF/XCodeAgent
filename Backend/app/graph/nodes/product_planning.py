@@ -14,7 +14,10 @@ from langgraph.config import get_stream_writer
 from app.agents.main.product_planner import plan_product_with_chat_model
 from app.agents.main.document_sync import sync_product_plan_from_markdown
 from app.graph.nodes.confirmation import user_confirmed_text
-from app.graph.nodes.requirements import prepare_requirement_spec_confirmation
+from app.graph.nodes.requirements import (
+    formal_requirement_baseline,
+    prepare_requirement_spec_confirmation,
+)
 from app.graph.state import ProjectState
 from app.services.generated_document_inclusion import write_generated_documents
 from app.services.data_source_policy import datasource_type_from_artifact
@@ -36,7 +39,10 @@ from app.services.product_plan_carryover import (
     read_product_plan_carryover,
     reconcile_product_plan_ids,
 )
-from app.services.requirement_spec_merger import CHANGE_STATUS_FIELD
+from app.services.requirement_spec_merger import (
+    CHANGE_STATUS_FIELD,
+    prune_unbased_deleted_pages,
+)
 from app.tools.ask_user import AskUserQuestion, build_ask_user_payload
 from app.workspace.product_plan_documents import (
     confirmed_product_plan_json_path,
@@ -752,6 +758,18 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
             requirement_spec,
             datasource_type=datasource_type_from_artifact(requirement_spec, fallback="database"),
         )
+        formal_baseline = formal_requirement_baseline(state)
+        formal_page_ids = {
+            str(page.get("pageId") or "").strip()
+            for page in formal_baseline.get("pages") or []
+            if isinstance(page, dict) and str(page.get("pageId") or "").strip()
+        }
+        # 只有正式基线中已有的页面才需要向下游传递删除清理记录。
+        confirmed_deleted_page_ids = deleted_page_ids & formal_page_ids
+        requirement_pages_pruned = (
+            _ordered_page_ids(requirement_spec)
+            != _ordered_page_ids(confirmed_requirement_spec)
+        )
         edited_markdown = edited_product_plan_markdown(state, existing)
         synchronized = (
             sync_product_plan_from_markdown(existing, confirmed_requirement_spec, edited_markdown)
@@ -766,20 +784,23 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
                     confirmed_requirement_spec,
                     agent_plan=existing,
                     existing_plan=existing,
-                    deleted_page_ids=deleted_page_ids,
+                    deleted_page_ids=confirmed_deleted_page_ids,
                 )
                 if _ordered_page_ids(existing)
                 != _ordered_page_ids(confirmed_requirement_spec)
                 else existing
             )
         )
+        product_pages_before_pruning = _ordered_page_ids(synchronized)
+        synchronized = prune_unbased_deleted_pages(synchronized, formal_baseline)
+        product_pages_pruned = product_pages_before_pruning != _ordered_page_ids(synchronized)
         confirmed = {
             **synchronized,
             "confirmation_status": "confirmed",
             "requirement_spec_sha256": requirement_spec_sha256(confirmed_requirement_spec),
         }
         errors = validate_product_plan(
-            confirmed, confirmed_requirement_spec, deleted_page_ids=deleted_page_ids,
+            confirmed, confirmed_requirement_spec, deleted_page_ids=confirmed_deleted_page_ids,
         )
         if errors:
             logger.warning("confirmed_product_plan_validation_errors: %s", errors)
@@ -788,7 +809,7 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
                     confirmed_requirement_spec,
                     synchronized,
                     errors,
-                    deleted_page_ids=deleted_page_ids,
+                    deleted_page_ids=confirmed_deleted_page_ids,
                 )
             except ProductPlanOperationCoverageError as exc:
                 return _operation_coverage_update(state, exc.candidate, exc.coverage)
@@ -848,7 +869,11 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
             markdown_path, json_path = write_confirmed_product_plan_documents(
                 state,
                 confirmed,
-                markdown=edited_markdown,
+                markdown=(
+                    None
+                    if requirement_pages_pruned or product_pages_pruned
+                    else edited_markdown
+                ),
             )
             # 写入后立即回读两份 JSON，确保下游只能看到同一轮联合确认的绑定产物。
             persisted_spec = json.loads(confirmed_requirement_spec_json_path(state).read_text(encoding="utf-8"))

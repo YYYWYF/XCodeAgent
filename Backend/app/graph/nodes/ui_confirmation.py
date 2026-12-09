@@ -1033,6 +1033,31 @@ def _adjust_base_pages(
     return checkpoint_pages
 
 
+def _reopen_ui_review(
+    state: ProjectState, existing: object,
+) -> dict[str, Any] | None:
+    """页面范围和删除状态未变时保留现有设计稿，按最新产品顺序重新审阅。"""
+
+    if not isinstance(existing, dict) or not existing.get("pages"):
+        return None
+    pages = {_page_id(page): page for page in _page_dicts(existing.get("pages"))}
+    deleted_ids = _deleted_page_ids(state)
+    expected = {
+        page_id: page_id in deleted_ids
+        for page in _page_list(state)
+        if (page_id := _page_id(page))
+    }
+    if expected != {page_id: page.get("status") == "deleted" for page_id, page in pages.items()}:
+        return None
+    return {
+        "schema_version": UI_MANIFEST_SCHEMA_VERSION,
+        "confirmation_status": "pending_user_confirmation",
+        # 保留原依赖摘要：未重生成的旧稿仍应提示产品规划已更新。
+        "product_plan_sha256": existing.get("product_plan_sha256"),
+        "pages": [pages[page_id] for page_id in expected],
+    }
+
+
 async def ui_confirmation(state: ProjectState) -> dict:
     """展示可选 React 设计稿，用户可直接确认继续，不校验设计稿就绪程度。"""
 
@@ -1054,6 +1079,27 @@ async def ui_confirmation(state: ProjectState) -> dict:
     request = str(state.get("request") or "")
     action = state.get("ui_design_action")
     skip_designs = isinstance(action, dict) and action.get("action") == "skip"
+    upstream_revision = (
+        application_planning_scope
+        and state.get("design_change_generation_target") == "ui_confirmation"
+        and state.get("design_change_target") in {"requirements", "product_planning"}
+        and not interaction
+    )
+    if upstream_revision:
+        # 已确认的上游事实只刷新 UI 审阅稿，不构造调整动作或调用意图模型。
+        ui_designs = _reopen_ui_review(state, existing)
+        if ui_designs is None:
+            ui_designs = await _build_pending_ui_designs(state)
+        _persist_ui_designs(state, ui_designs)
+        return {
+            "phase": "ui_confirmation",
+            "status": "requires_user_input",
+            "ui_designs": ui_designs,
+            "ui_design_action": None,
+            "design_conversation_target": None,
+            "clarification": _ui_design_confirmation_payload(state, ui_designs),
+            "timeline": ["ui_confirmation"],
+        }
 
     # 恢复路径：已有待确认设计稿且本轮无新提交，直接重放确认卡。
     # 前端用「无操作 resume」轮询生成进度：这里读工作区最新 ui-designs.json（池在

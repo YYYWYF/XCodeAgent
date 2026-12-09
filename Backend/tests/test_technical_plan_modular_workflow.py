@@ -14,7 +14,10 @@ from app.services.technical_plan_merger import strip_change_status
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
 from app.services.api_design import api_design_readiness
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
-from app.workspace.plan_documents import technical_plan_json_path, technical_plan_draft_json_path
+from app.workspace.plan_documents import (
+    commit_technical_plan_document, technical_plan_json_path, technical_plan_draft_json_path,
+)
+from app.workspace.product_plan_documents import write_confirmed_product_plan_documents
 from tests.test_technical_plan_modular_generation import fragment_outputs, catalog_bindings
 from tests.technical_plan_catalog_fixture import catalog_responses
 from tests.test_technical_planning_recovery_journey import TechnicalPlanningRecoveryJourneyHarness
@@ -103,6 +106,67 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
         self.assertTrue(any('"RUN_FINISHED"' in frame for frame in frames))
         self.assertFalse(any('"RUN_ERROR"' in frame for frame in frames))
         self.assertFalse(any("technical_plan_generation_input_sha256" in frame for frame in frames))
+
+    async def test_upstream_page_replacement_retry_ignores_old_technical_draft(self):
+        """删页重用路由后，内置重试按当前产品页生成，并等待新的技术确认。"""
+
+        state = {"workspace": str(self.h.workspace)}
+        active = self.h.product_plan["pages"][0]
+        old_id = "previous_page"
+        self.h.product_plan["pages"].append({**active, "pageId": old_id, "_change_status": "deleted"})
+        write_confirmed_product_plan_documents(state, self.h.product_plan)
+        old_plan = {**deepcopy(self.h.candidate), "pages": [{"pageId": old_id, "references": {}}]}
+        commit_technical_plan_document(state, {**old_plan, "confirmation_status": "confirmed"})
+        commit_technical_plan_document(state, old_plan)
+        draft_path = technical_plan_draft_json_path(state)
+        formal_path = technical_plan_json_path(state)
+        old_draft, old_formal = draft_path.read_bytes(), formal_path.read_bytes()
+        config = {"configurable": {"thread_id": self.h.thread_id}}
+        generation_request = "按已确认的产品和 UI 事实更新技术规划。"
+        await self.h.graph.aupdate_state(config, {
+            "design_change_generation_request": generation_request,
+            "technical_plan": old_plan,
+            "phase": "technical_planning_generate",
+            "status": "requires_user_input",
+            "clarification": {"mode": "technical_plan_generation_error", "status": "requires_user_input"},
+        }, as_node="technical_planning_generate")
+        await self.h.graph.ainvoke(None, config)
+        failed = await self.h.graph.aget_state(config)
+        pending = failed.tasks[0].interrupts[0].value
+        self.assertEqual(pending["clarification"]["mode"], "technical_plan_generation_error")
+        retry_request = "请重新生成技术规划，并修复全部结构和契约错误。"
+        with (
+            patch("app.config.Settings.from_env", side_effect=self.h.current_settings),
+            patch("app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=self.outputs) as model,
+            patch("app.graph.nodes.application_technical_planning.generate_technical_plan_revision") as revision,
+        ):
+            frames = [frame async for frame in build_workflow_ag_ui_stream(
+                graph=self.h.graph,
+                payload={"threadId": self.h.thread_id, "runId": "technical-page-replacement-retry",
+                    "message": retry_request,
+                    "forwardedProps": {"workspaceRoot": str(self.h.workspace), "workflowScope": "application_planning",
+                        "applicationPlanningInteraction": {
+                            "gateId": pending["gateId"], "artifact": pending["artifact"],
+                            "artifactRevision": pending["artifactRevision"], "action": "revise", "request": retry_request,
+                            "answers": {"planning_recovery": retry_request},
+                        }},
+                },
+            )]
+        revision.assert_not_called()
+        self.assertEqual(model.call_count, len(self.outputs), "\n".join(frames))
+        for call in model.call_args_list:
+            self.assertIn(generation_request, call.args[0])
+            self.assertNotIn(old_id, call.args[0])
+        snapshot = await self.h.graph.aget_state(config)
+        self.assertEqual(snapshot.next, ("technical_planning_review",))
+        self.assertEqual(snapshot.tasks[0].interrupts[0].value["clarification"]["mode"], "technical_plan_confirmation")
+        self.assertEqual(formal_path.read_bytes(), old_formal)
+        self.assertNotEqual(draft_path.read_bytes(), old_draft)
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["confirmation_status"], "pending_user_confirmation")
+        self.assertEqual([page for page in saved["pages"] if page.get("_change_status") != "deleted"], self.h.candidate["pages"])
+        self.assertIn((old_id, "deleted"), [(page["pageId"], page.get("_change_status")) for page in saved["pages"]])
+        self.assertFalse(any('"RUN_ERROR"' in frame for frame in frames))
 
     async def test_empty_backend_catalog_keeps_confirmation_and_page_readiness(self):
         """无后端需求时实体和 API 同时为空，真实 Graph 仍保留确认门与页面开发入口。"""

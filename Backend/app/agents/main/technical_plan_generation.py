@@ -24,6 +24,13 @@ def generate_technical_plan_sections(
 
     frozen = deepcopy(requirement)
     product = frozen["confirmed_product_plan"]
+    # 实体目录和页面片段只处理有效页面；旧删除记录不进入模型或片段缓存输入。
+    if isinstance(product.get("pages"), list):
+        product["pages"] = [
+            page for page in product["pages"]
+            if not isinstance(page, dict) or page.get("_change_status") != "deleted"
+        ]
+        frozen["pages"] = product["pages"]
     identity = {
         "product": product,
         "application_config": frozen.get("application_config"),

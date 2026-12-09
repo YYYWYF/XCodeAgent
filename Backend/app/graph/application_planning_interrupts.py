@@ -249,10 +249,11 @@ def prepare_application_planning_review_resume(
 
     # 确认按钮的控制文案不是业务提问，后续节点及失败重试继续保留真实用户要求。
     business_request = str(state.get("request") or "").strip()
-    retry_control = (effective_node_name == "technical_planning" and submission.action == "revise"
+    retry_control = (
+        effective_node_name == "technical_planning"
+        and submission.is_technical_planning_retry()
         and payload.get("clarification", {}).get("mode") == "technical_plan_generation_error"
-        and set(submission.answers) == {"planning_recovery"}
-        and submission.answers["planning_recovery"] == submission.request)
+    )
     if submission.action in {"answer", "revise"} and submission.request.strip() and not retry_control:
         business_request = submission.request.strip()
     technical_answer = (
@@ -279,12 +280,14 @@ def prepare_application_planning_review_resume(
         ),
     }
     if effective_node_name == "technical_planning" and submission.action in {"answer", "revise"}:
-        # begin 会消费 interaction；必须同步本轮输入，避免 generate 回读上一轮要求。
-        update["design_change_generation_request"] = business_request
-        update["application_planning_interaction"]["request"] = business_request
-    if retry_control:
-        # 内置失败重试只授权续修，不是新的业务修改；保留输入身份才能复用已完成片段。
-        update["application_planning_interaction"]["request"] = business_request
+        # 内置重试沿用同一生成输入，不能拿上游修改原文覆盖下游生成指令。
+        generation_request = (
+            str(state.get("design_change_generation_request") or "").strip()
+            if retry_control else ""
+        ) or business_request
+        # begin 会消费 interaction；两个入口字段必须保留同一笔本轮要求。
+        update["design_change_generation_request"] = generation_request
+        update["application_planning_interaction"]["request"] = generation_request
     if effective_node_name == "planning_stage_entry":
         update["application_planning_recovery_boundary"] = _technical_input_boundary(
             operation=ApplicationPlanningOperation.INITIAL,

@@ -759,6 +759,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
     def test_invalid_changeset_stops_without_full_candidate_generation(self) -> None:
         """稳定身份歧义或缺失目标原子失败，旧候选生成器不会被当作兜底调用。"""
 
+        from app.domain.technical_plan_changeset import TechnicalPlanChangeSet
         from tests.test_technical_plan_content_changes import _base_plan, _contract, _endpoint
         for duplicate, expected in ((True, "多个"), (False, "不存在")):
             base = _base_plan()
@@ -784,8 +785,12 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                 patch("app.graph.nodes.planning._technical_planning_requirement_spec", return_value={}),
                 patch("app.graph.nodes.planning._generate_valid_technical_plan") as old_model,
                 patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset", return_value=changeset),
+                # 纠错重放同一个无效批次，验证原子拒绝且不调用真实模型。
+                patch("app.agents.main.technical_plan_revision.repair_technical_plan_changeset",
+                      return_value=TechnicalPlanChangeSet.model_validate(changeset)) as repair,
             ):
                 result = technical_planning_generate(state)
+            repair.assert_called_once()
             old_model.assert_not_called()
             self.assertEqual(result["technical_plan_candidate"], {})
             self.assertIn(expected, " ".join(result["clarification"]["errors"]))

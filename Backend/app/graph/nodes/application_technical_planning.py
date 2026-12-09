@@ -254,6 +254,17 @@ async def technical_planning_begin(state: ProjectState) -> dict[str, Any]:
     }
 
 
+def _active_page_ids(plan: dict[str, Any]) -> set[str]:
+    """以稳定页面身份比较技术基线与上游范围，删除记录和路由都不参与比较。"""
+
+    pages = plan.get("pages")
+    return {
+        page["pageId"] for page in pages
+        if isinstance(page, dict) and isinstance(page.get("pageId"), str)
+        and page.get("_change_status") != "deleted"
+    } if isinstance(pages, list) else set()
+
+
 def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     """生成和校验候选并保存内部片段，不写正式文档或消费确认。"""
 
@@ -294,6 +305,19 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         if existing_plan is not None
         else (_technical_plan_review_baseline(state, workspace) or None)
     )
+    # 阶段重试也可能重新读取旧草稿；页面范围不一致时它只能作差异基线。
+    # 新迭代的 carryover 与页面范围稳定的专项修订，继续保留原 ChangeSet 链路。
+    product_plan = technical_requirement.get("confirmed_product_plan")
+    upstream_refresh = (
+        existing_plan is not None
+        and isinstance(product_plan, dict)
+        and product_plan.get("confirmation_status") == "confirmed"
+        and _active_page_ids(existing_plan) != _active_page_ids(product_plan)
+        and (
+            operation in {ApplicationPlanningOperation.INITIAL, ApplicationPlanningOperation.REPAIR}
+            or (state.get("formal_revision") or {}).get("formalBranch") == "design_stage_revision"
+        )
+    )
     generation_fragments = {}
     revision_base = existing_plan or baseline
     new_iteration_revision = (
@@ -302,21 +326,15 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         and bool(request)
         and bool(read_technical_plan_carryover(workspace))
     )
-    direct_revision = revision_base is not None and (
-        new_iteration_revision
-        or (
-            existing_plan is not None
-            and operation in {
-                ApplicationPlanningOperation.REVISE, ApplicationPlanningOperation.REPAIR,
-            }
-        )
+    edits_current_plan = (
+        existing_plan is not None and not upstream_refresh
+        and operation in {ApplicationPlanningOperation.REVISE, ApplicationPlanningOperation.REPAIR}
     )
-    # 只为当前草稿的直接修订识别目标；新迭代仍允许 ChangeSet 新增原基线没有的内容。
+    direct_revision = new_iteration_revision or edits_current_plan
+    # 只为当前草稿的直接修订识别目标；上游交接与新迭代允许新增原基线没有的页面。
     targets, schema_targets, questions = (
         resolve_technical_plan_revision_scope(request, existing_plan)
-        if existing_plan is not None and operation in {
-            ApplicationPlanningOperation.REVISE, ApplicationPlanningOperation.REPAIR,
-        } else ({}, {}, [])
+        if edits_current_plan else ({}, {}, [])
     )
     if questions:
         # 歧义是等待补充信息，复用原澄清卡；不生成候选、不覆盖旧草稿。
@@ -339,7 +357,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         failed_candidate = None
     else:
         plan, errors, failed_candidate = _generate_valid_technical_plan(
-            state, technical_requirement, existing_plan,
+            state, technical_requirement, None if upstream_refresh else existing_plan,
             generation_fragments=generation_fragments,
         )
     if plan is None:

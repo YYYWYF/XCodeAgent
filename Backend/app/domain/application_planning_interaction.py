@@ -73,6 +73,15 @@ class ApplicationPlanningInteraction(BaseModel):
             raise ValueError("只有 ui_action 可以携带 uiAction。")
         return self
 
+    def is_technical_planning_retry(self) -> bool:
+        """识别技术规划重试按钮的控制文案，实际动作仍由当前审阅门授权。"""
+
+        return (
+            self.artifact == "technical_plan"
+            and self.action == "revise"
+            and self.answers == {"planning_recovery": self.request}
+        )
+
 
 def application_planning_artifact_revision(value: Any) -> str:
     """为待确认产物生成稳定摘要，用于拒绝旧卡片和重复提交。"""

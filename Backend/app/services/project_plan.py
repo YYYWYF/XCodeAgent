@@ -1281,6 +1281,11 @@ def _technical_plan_pages(
         else {}
     )
     source_pages = _dict_items(product_plan.get("pages")) or _dict_items(spec.get("pages"))
+    # 技术执行范围与校验口径一致：删除墓碑只供下游清理，不生成存活页面。
+    source_pages = [
+        page for page in source_pages
+        if page.get("_change_status") != "deleted"
+    ]
     raw_agent_pages = _agent_section(agent_plan, "pages")
     agent_pages = {
         str(page.get("pageId") or ""): page

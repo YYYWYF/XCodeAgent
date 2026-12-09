@@ -343,11 +343,14 @@ def _required_endpoint_ids(page: dict[str, Any]) -> list[str]:
 
 
 def technical_plan_pages(technical_plan: dict[str, Any]) -> list[dict[str, Any]]:
-    """读取当前 TechnicalPlan 的紧凑 pages。"""
+    """读取本轮参与页面实现的技术记录，排除仅供展示和清理的删除记录。"""
 
     if technical_plan.get("artifact_type") != TECHNICAL_PLAN_ARTIFACT_TYPE:
         raise ValueError("只接受当前 TechnicalPlan。")
-    return _dict_items(technical_plan.get("pages"))
+    return [
+        page for page in _dict_items(technical_plan.get("pages"))
+        if page.get("_change_status") != "deleted"
+    ]
 
 
 def _permission_bindings(technical_plan: dict[str, Any], page_id: str, action_ids: list[str]) -> list[dict[str, str]]:
@@ -401,6 +404,8 @@ def build_page_implementation_contracts(
         if not page_id:
             continue
         product_page = product_pages.get(page_id, {})
+        if product_page.get("_change_status") == "deleted":
+            continue
         ui_page = ui_pages.get(page_id, {})
         endpoint_ids = _required_endpoint_ids(page)
         references = page.get("references") if isinstance(page.get("references"), dict) else {}
@@ -508,7 +513,7 @@ def materialize_technical_plan_runtime(
         for page in technical_plan_pages(technical_plan)
         if page.get("pageId")
     }
-    product_pages = _dict_items(product_plan.get("pages"))
+    # 删除记录仍保留在正式 ProductPlan 上供清理，不在运行时占用路由或被构建。
     pages = [
         {
             key: value
@@ -522,8 +527,8 @@ def materialize_technical_plan_runtime(
             }.items()
             if value is not None
         }
-        for page in product_pages
-        if page.get("pageId")
+        for page in _dict_items(product_plan.get("pages"))
+        if page.get("pageId") and page.get("_change_status") != "deleted"
     ]
     app_info = (
         requirement_spec.get("app_info")
@@ -586,15 +591,7 @@ def validate_page_implementation_contracts(
         for page_id, page in product_pages.items()
         if page.get("_change_status") != "deleted"
     }
-    contracts = [
-        contract
-        for contract in build_page_implementation_contracts(
-            technical_plan,
-            product_plan,
-            ui_designs or {},
-        )
-        if product_pages.get(str(contract.get("pageId") or ""), {}).get("_change_status") != "deleted"
-    ]
+    contracts = build_page_implementation_contracts(technical_plan, product_plan, ui_designs or {})
     actual_pages = [str(item.get("pageId") or "").strip() for item in contracts]
     errors: list[str] = []
     if set(actual_pages) != expected_pages or len(actual_pages) != len(set(actual_pages)):

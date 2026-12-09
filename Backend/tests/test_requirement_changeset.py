@@ -46,6 +46,54 @@ class RequirementChangeSetTests(unittest.TestCase):
         self.product["pages"][0]["information_items"].append({"itemId": "email", "label": "邮箱", "description": "人员邮箱。"})
         self.state = {"requirement_spec": self.spec, "product_plan": self.product}
 
+    def _confirm_with_formal_baseline(
+        self,
+        workspace: str,
+        baseline_spec: dict,
+        pending_spec: dict,
+        pending_product: dict,
+    ) -> dict:
+        """写入正式需求基线和联合待确认草稿，再执行真实联合确认。"""
+
+        from app.services.product_plan import requirement_spec_sha256
+        from app.workspace.product_plan_documents import write_product_plan_documents
+        from app.workspace.spec_documents import (
+            requirement_spec_draft_json_path,
+            write_confirmed_requirement_spec_document,
+        )
+
+        state = {"workspace": workspace, "workflow_scope": "application_planning"}
+        application = Path(workspace) / ".devagentstudio/application.json"
+        application.parent.mkdir(parents=True, exist_ok=True)
+        application.write_text(json.dumps({
+            "schemaVersion": 6,
+            "configRevision": 1,
+            "auth": {"enable": False},
+            "authorization": {"enabled": False, "initialAdministratorSubjects": []},
+        }), encoding="utf-8")
+        formal = deepcopy(baseline_spec)
+        formal["confirmation_status"] = "confirmed"
+        write_confirmed_requirement_spec_document(state, formal)
+
+        pending_spec["confirmation_status"] = "pending_user_confirmation"
+        pending_product["confirmation_status"] = "pending_user_confirmation"
+        pending_product["requirement_spec_sha256"] = requirement_spec_sha256(pending_spec)
+        spec_path = write_requirement_spec_draft_document(state, pending_spec)
+        product_path, product_json = write_product_plan_documents(state, pending_product)
+        return product_planning({
+            **state,
+            "request": "确认需求文档",
+            "requirement_spec": pending_spec,
+            "requirement_spec_diff": deepcopy(pending_spec),
+            "requirement_spec_path": spec_path,
+            "requirement_spec_json_path": str(requirement_spec_draft_json_path(state)),
+            "product_plan": pending_product,
+            "product_plan_path": product_path,
+            "product_plan_json_path": product_json,
+            "application_planning_interaction": {"action": "confirm"},
+            "timeline": [],
+        })
+
     def test_cross_document_remove_and_text_revision_preserve_unrelated_content(self):
         """一次修改两份文档，删除信息项与修改页面说明均不依赖业务词特判。"""
 
@@ -396,6 +444,64 @@ class RequirementChangeSetTests(unittest.TestCase):
             self.assertIn(page_id, [page["pageId"] for page in product_disk["pages"]])
             review = product_planning({**revision_state, **written})
         self.assertIn(page_id, [page["pageId"] for page in review["product_plan"]["pages"]])
+
+    def test_draft_add_then_delete_disappears_from_confirmed_documents(self):
+        """本轮新增后又在确认前撤回的页面不留下正式删除墓碑。"""
+
+        baseline = deepcopy(self.spec)
+        pending_spec = deepcopy(self.spec)
+        pending_product = deepcopy(self.product)
+        added_spec_page = deepcopy(pending_spec["pages"][-1])
+        added_product_page = deepcopy(pending_product["pages"][-1])
+        for page in (added_spec_page, added_product_page):
+            page.update({
+                "pageId": "draft_only_page",
+                "name": "本轮临时页面",
+                "path": "/page/draft-only",
+                "module_id": "draft_only_module",
+                "_change_status": "deleted",
+            })
+        pending_spec["pages"].append(added_spec_page)
+        pending_product["pages"].append(added_product_page)
+
+        with tempfile.TemporaryDirectory() as workspace:
+            result = self._confirm_with_formal_baseline(
+                workspace, baseline, pending_spec, pending_product,
+            )
+            from app.workspace.product_plan_documents import confirmed_product_plan_json_path
+            from app.workspace.spec_documents import (
+                confirmed_requirement_spec_json_path,
+                confirmed_requirement_spec_markdown_path,
+            )
+            state = {"workspace": workspace, "workflow_scope": "application_planning"}
+            persisted_spec = json.loads(confirmed_requirement_spec_json_path(state).read_text())
+            persisted_product = json.loads(confirmed_product_plan_json_path(state).read_text())
+            markdown = confirmed_requirement_spec_markdown_path(state).read_text()
+
+        self.assertEqual(result["status"], "completed")
+        for document in (result["requirement_spec"], result["product_plan"], persisted_spec, persisted_product):
+            self.assertNotIn("draft_only_page", [page["pageId"] for page in document["pages"]])
+        self.assertNotIn("本轮临时页面", markdown)
+
+    def test_formal_page_delete_keeps_confirmed_tombstone(self):
+        """正式基线中已有页面的删除记录继续供下游清理使用。"""
+
+        baseline = deepcopy(self.spec)
+        pending_spec = deepcopy(self.spec)
+        pending_product = deepcopy(self.product)
+        page_id = pending_spec["pages"][-1]["pageId"]
+        pending_spec["pages"][-1]["_change_status"] = "deleted"
+        pending_product["pages"][-1]["_change_status"] = "deleted"
+
+        with tempfile.TemporaryDirectory() as workspace:
+            result = self._confirm_with_formal_baseline(
+                workspace, baseline, pending_spec, pending_product,
+            )
+
+        self.assertEqual(result["status"], "completed")
+        for document in (result["requirement_spec"], result["product_plan"]):
+            deleted = next(page for page in document["pages"] if page["pageId"] == page_id)
+            self.assertEqual(deleted["_change_status"], "deleted")
 
     def test_diff_uses_absence_not_model_deleted_pages_declaration(self):
         """删除标记只来自真实前后内容，旧模型 deleted_pages 声明不再参与修订。"""

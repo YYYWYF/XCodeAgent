@@ -1951,12 +1951,13 @@ def _application_planning_interaction(
     )
     if value is None:
         return None
-    interaction = ApplicationPlanningInteraction.model_validate(value).model_dump(
-        by_alias=False,
-        exclude_none=True,
-    )
+    submission = ApplicationPlanningInteraction.model_validate(value)
+    interaction = submission.model_dump(by_alias=False, exclude_none=True)
     interaction_request = _optional_text(interaction.get("request"))
-    if not interaction_request or interaction_request == _optional_text(fallback_request):
+    # 重试按钮携带的控制文案不是澄清答案；原技术输入由当前审阅门恢复。
+    if not submission.is_technical_planning_retry() and (
+        not interaction_request or interaction_request == _optional_text(fallback_request)
+    ):
         # 澄清答案提交轮的 message 只是占位文本，真实需求在 originalRequest 里；
         # 即使客户端把占位文本放进 interaction.request，也不能覆盖真实原始需求。
         original_request = (
