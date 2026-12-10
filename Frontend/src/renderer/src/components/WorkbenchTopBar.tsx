@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useContext, useEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { message } from 'antd'
 import {
   LeftOutlined,
@@ -14,6 +15,7 @@ import WorkbenchSettings from './BackendLogDrawer'
 import PhaseSwitchConfirmModal from './PhaseSwitchConfirmModal'
 import VersionActions from './VersionActions'
 import { useWorkbenchPhase } from '../context'
+import { UiReadVisibility } from '../hooks/uiReadVisibility'
 import type { ApplicationConfig, ApplicationLifecycle, WorkflowRunPayload } from '../typings'
 import { cx } from '../utils'
 import { developmentArtifactTotals, testEntryGateReason } from '../developmentArtifacts'
@@ -74,22 +76,32 @@ export default function WorkbenchTopBar({
 }: Props): JSX.Element {
   const { phase, derivedPhase, reachedPhase, manualOverride, switchPhase, testEntryGate, locked } =
     useWorkbenchPhase()
-  const previousPhaseRef = useRef<WorkbenchPhase | null>(null)
+  const visible = useContext(UiReadVisibility)
+  const showPreviewHint =
+    visible && phase === 'development' && (Boolean(lifecycle) || manualOverride !== null)
   const developmentTotals =
     providedDevelopmentTotals ||
     (lifecycle?.developmentArtifacts
       ? developmentArtifactTotals(lifecycle.developmentArtifacts)
       : testEntryGate)
 
-  // 进入开发阶段时提醒用户通过页面预览的服务状态抽屉启动项目。
+  // 等待权威阶段；工作台隐藏或离开开发阶段时，只关闭这条全局提示。
   useEffect(() => {
-    // lifecycle 未同步完成时阶段默认为 development，等待权威状态避免误提示。
-    if (!lifecycle && manualOverride === null) return
-    if (phase === 'development' && previousPhaseRef.current !== 'development') {
-      message.info('可在「页面预览」的「服务状态」中启动服务。')
+    if (!showPreviewHint) return
+    let active = true
+    let closeHint: (() => void) | undefined
+    // 等本次渲染提交完毕，再同步挂载 Ant Design 的全局提示，确保取得可用的关闭句柄。
+    queueMicrotask(() => {
+      if (!active) return
+      flushSync(() => {
+        closeHint = message.info('可在「页面预览」的「服务状态」中启动服务。')
+      })
+    })
+    return () => {
+      active = false
+      closeHint?.()
     }
-    previousPhaseRef.current = phase
-  }, [lifecycle, manualOverride, phase])
+  }, [showPreviewHint])
 
   // 回看需求/计划仅改变浏览位置，不进入增量修改，也不展示允许编辑上游的确认文案。
   const [confirmPhase, setConfirmPhase] = useState<WorkbenchPhase | null>(null)

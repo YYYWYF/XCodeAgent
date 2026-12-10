@@ -7,6 +7,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import WorkbenchTopBar from '../src/renderer/src/components/WorkbenchTopBar'
 import { WorkbenchPhaseProvider } from '../src/renderer/src/context/WorkbenchPhaseContext'
 import { useReturnWelcome } from '../src/renderer/src/hooks/useReturnWelcome'
+import { UiReadVisibility } from '../src/renderer/src/hooks/uiReadVisibility'
+import type { ApplicationLifecycle } from '../src/renderer/src/typings'
+import { installRendererDom } from './rendererDomHarness'
 
 type Options = Parameters<typeof useReturnWelcome>[0]
 type State = ReturnType<typeof useReturnWelcome>
@@ -50,6 +53,86 @@ test('明暗主题的顶部 Logo 只展示品牌，应用卡保留返回按钮�
   } finally {
     if (previous) Object.defineProperty(globalThis, 'window', previous)
     else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
+
+test('工作台隐藏时撤下预览启动提示，首页删除导致的状态刷新不再弹出提示', async (t) => {
+  const restoreDom = installRendererDom()
+  const storage = new Map<string, string>()
+  Object.defineProperty(window, 'localStorage', {
+    value: {
+      /** 隔离工作台阶段的本地存储。 */
+      getItem: (key: string) => storage.get(key) ?? null,
+      /** 记录真实 Provider 保存的浏览阶段。 */
+      setItem: (key: string, value: string) => storage.set(key, value)
+    }
+  })
+  const closeHint = t.mock.fn()
+  const settled = Promise.resolve()
+  const info = t.mock.method(message, 'info', () =>
+    Object.assign(closeHint, { then: settled.then.bind(settled) })
+  )
+  const application = { id: 'preview-toast-test', name: '预览提示测试' }
+  const lifecycle: ApplicationLifecycle = {
+    application,
+    revision: 1,
+    updatedAt: '',
+    activeExecutions: {},
+    initialization: { stage: 'ready_for_workbench', status: 'completed' }
+  }
+  let root: ReactTestRenderer | undefined
+
+  /** 模拟返回首页后依然挂载的工作台及迟到的生命周期刷新。 */
+  function view(visible: boolean, current?: ApplicationLifecycle): JSX.Element {
+    return (
+      <UiReadVisibility.Provider value={visible}>
+        <WorkbenchPhaseProvider applicationId={application.id} versionId="v1" lifecycle={current}>
+          <WorkbenchTopBar
+            application={application}
+            workspaceRoot="/workspace/test"
+            lifecycle={current}
+            theme="light"
+            onThemeChange={() => {}}
+            onReturnWelcome={() => {}}
+          />
+        </WorkbenchPhaseProvider>
+      </UiReadVisibility.Provider>
+    )
+  }
+
+  try {
+    await act(async () => {
+      root = create(view(false))
+    })
+    await act(async () => {
+      root!.update(view(false, lifecycle))
+    })
+    assert.equal(info.mock.callCount(), 0)
+
+    await act(async () => {
+      root!.update(view(true, lifecycle))
+    })
+    assert.deepEqual(
+      info.mock.calls.map((call) => call.arguments),
+      [['可在「页面预览」的「服务状态」中启动服务。']]
+    )
+    await act(async () => {
+      root!.update(view(false, lifecycle))
+    })
+    assert.equal(closeHint.mock.callCount(), 1)
+
+    await act(async () => {
+      root!.update(view(false))
+    })
+    await act(async () => {
+      root!.update(view(false, { ...lifecycle, revision: 2 }))
+    })
+    assert.equal(info.mock.callCount(), 1)
+  } finally {
+    await act(async () => {
+      root?.unmount()
+    })
+    restoreDom()
   }
 })
 
