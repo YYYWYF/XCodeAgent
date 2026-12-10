@@ -108,7 +108,7 @@ export default function ExternalMapping({ fields, metadata, selection, draft, ed
             const error = errors[`__externalApiBinding:${fieldKey(target)}`]
             return <div className="external-request-grid external-request-row" key={fieldKey(target)}>
               <span className="external-request-location">{SECTION_LABELS[target.section]}</span>
-              <div className="external-request-field"><code title={target.path}>{target.path}</code><span className="field-response-type">{target.type}</span>{target.required ? <span className="external-request-required" aria-label="必填">*</span> : null}
+              <div className="external-request-field"><code title={target.path}>{target.path}</code><span className="field-response-type">{metadata.runiuRelatedKey ? '原值' : target.type}</span>{target.required ? <span className="external-request-required" aria-label="必填">*</span> : null}
                 {readOnly && <MappingAssistReview area="request" target={`external:${fieldKey(target)}`} />}</div>
               <ValueRuleEditor title={target.path} right={binding?.right} endpointOnly={Boolean(metadata.runiuRelatedKey)} fields={metadata.runiuRelatedKey ? fields.filter((f) => !usedParameters.has(apiDesignFieldKey(f)) || usedParameters.get(apiDesignFieldKey(f)) === fieldKey(target)) : fields} type={target.type} readOnly={readOnly} disabled={disabled} ruleTarget={{ area: 'request', key: `external:${fieldKey(target)}` }} onChange={(right) => update(target, right)} />
               {!readOnly ? <Button className="external-request-remove" type="text" icon={<DeleteOutlined />} disabled={disabled || target.required} aria-label={target.required ? `${target.path} 是必填参数，不可移除` : `删除可选参数 ${target.path}`} onClick={() => remove(target)} /> : null}

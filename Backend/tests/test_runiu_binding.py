@@ -2,10 +2,22 @@
 import json
 import unittest
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from app.agents.data_source.execution_config import batch_required_builtin_skill_names
+from app.agents.data_source.generator import generate_data_sources_with_deep_agent
+from app.agents.data_source.prompt_context import execution_task_packet
+from app.services.task_generation_policy import required_bootstrap_source_types
+from app.services.unit_generation_requirements import _backend_requirements
+from app.services.unit_generation_requirement_targets import endpoint_source_types
 from app.workspace.endpoint_design_documents import read_endpoint_design
 from app.services.data_sources import DataSourceError, mutate_catalog, public_catalog
-from app.services.api_design import confirm_api_design, endpoint_api_fields, load_external_operation
+from app.services.api_design import (
+    ApiDesignError, api_design_readiness, confirm_api_design, endpoint_api_fields,
+    initial_api_design_payload, load_confirmed_endpoint_designs, load_external_operation,
+)
+from app.agents.main.technical_plan_contract_batch_prompts import _context
+from app.agents.main.technical_plan_generation_prompts import contract_prompt
 from tests.test_application_config_mutation import _write_application
 from tests.test_api_design import _configured_mappings, _snapshot, _technical_plan, _write_plan
 
@@ -29,10 +41,22 @@ class RuniuBindingTests(unittest.TestCase):
             config["auth"]["enable"] = True
             config["runiu"] = {"enabled": True}
             path.write_text(json.dumps(config), encoding="utf-8")
+            op = source["directories"][0]["operations"][0]
+            with self.assertRaisesRegex(DataSourceError, "至少需要一个"):
+                mutate_catalog(workspace, action="create", source={
+                    **source, "directories": [{"id": "d", "name": "默认目录", "operations": [
+                        {**op, "requestSample": {}}
+                    ]}],
+                })
             mutate_catalog(workspace, action="create", source=source)
             self.assertEqual(public_catalog(workspace).sources[0].runiu_related_key, "change")
             metadata = load_external_operation(workspace, "r", "d", "op")
             self.assertTrue(metadata["fields"][0]["required"])
+            self.assertEqual(metadata["fields"][0]["type"], "unknown")
+            self.assertEqual(
+                {field["path"]: field["type"] for field in metadata["fields"] if field["section"] == "response_body"},
+                {"ticketId": "integer", "ticketSn": "string", "status": "integer"},
+            )
             plan = _technical_plan()
             _write_plan(workspace, plan)
             contract = plan["api_contracts"][0]
@@ -43,12 +67,94 @@ class RuniuBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "必填字段尚未映射"):
                 confirm_api_design(workspace, plan, action)
             draft["externalApiBindings"].append({
-                "externalField": {**binding, "section": "request_body", "path": "title", "type": "string"},
-                "right": {"kind": "endpoint", "endpointField": _snapshot(next(f for f in fields if f["path"] == "orderId"))},
+                "externalField": {**binding, "section": "request_body", "path": "title", "type": "unknown"},
+                "right": {"kind": "endpoint", "endpointField": _snapshot(next(f for f in fields if f["location"] == "query" and f["type"] == "boolean"))},
             })
+            response = next(field for field in fields if field["side"] == "response")
+            draft["fieldMappings"] = [
+                item if item["endpointField"]["side"] != "response" else {
+                    "endpointField": _snapshot(response), "mappingType": "source_mapping",
+                    "processingType": "direct", "sourceFields": [
+                        {**binding, "section": "response_body", "path": "ticketSn", "type": "string"}
+                    ],
+                } for item in draft["fieldMappings"]
+            ]
             result = confirm_api_design(workspace, plan, action)
             self.assertIn('"runiuRelatedKey": "change"', json.dumps(result["design"]))
             reopened = read_endpoint_design(workspace, contract["id"], "orders.create")
             self.assertIsNotNone(reopened)
             self.assertEqual(reopened["externalApiBindings"], result["design"]["externalApiBindings"])
             self.assertEqual(reopened["sourceBinding"], binding)
+
+
+            # 同一份已确认产物进入规划、挂载 Skill 和 Java 执行任务包。
+            key = (contract["id"], "orders.create")
+            sources = endpoint_source_types([reopened], {key: {}})[key]
+            self.assertEqual(sources, {"runiu"})
+            self.assertFalse(required_bootstrap_source_types({
+                "required_unit_ids": ["backend:bootstrap"], "endpoint_designs": [reopened],
+            }))
+            self.assertEqual(
+                {item.source_refs["kind"] for item in _backend_requirements(key, sources)},
+                {"backend.objects", "backend.application_service", "backend.endpoint_controller"},
+            )
+            task = {"source_refs": {"backend_stage": "business", "endpoint_designs": [reopened],
+                                    "target": {"api_contract_id": key[0]}, "endpoint_ids": [key[1]]}}
+            packet = execution_task_packet(plan, task)
+            self.assertIn("springboot-runiu-api", batch_required_builtin_skill_names([task]))
+            self.assertTrue(any(path.endswith("/springboot-runiu-api/SKILL.md") for path in packet["instruction_paths"]))
+            self.assertFalse(any(path.endswith("/business-external-api.md") for path in packet["instruction_paths"]))
+            design = packet["implementation_contract"]["api_design"]
+            self.assertEqual(design["runiu"], {"relatedKey": "change", "fields": [{"key": "title", "request": "query.verbose"}]})
+            self.assertNotIn("connection", next(iter(design["sources"].values())))
+
+            self.assertEqual(design["fieldMappings"][response["path"]]["source"], "external_api_1.response_body.ticketSn")
+
+            source["runiuRelatedKey"] = "edited"
+            mutate_catalog(workspace, action="update", source=source)
+            self.assertFalse(api_design_readiness(
+                workspace, plan, target_type="endpoint", target_id=key[1], api_contract_id=key[0]
+            )["ready"])
+            self.assertEqual(initial_api_design_payload(workspace, plan, *key)["existingStatus"]["status"], "stale")
+            with self.assertRaisesRegex(ApiDesignError, "关联 Key 已变化"):
+                load_confirmed_endpoint_designs(workspace, plan, [key[1]])
+            with patch("app.agents.data_source.generator._invoke_live_data_source_agent") as invoke:
+                with self.assertRaisesRegex(ApiDesignError, "关联 Key 已变化"):
+                    generate_data_sources_with_deep_agent(
+                        project_plan=plan, build_task_plan={}, workspace_snapshot={}, tasks=[task], workspace=workspace,
+                    )
+                invoke.assert_not_called()
+            confirm_api_design(workspace, plan, action)
+            op["requestSample"]["extra"] = ""
+            mutate_catalog(workspace, action="update", source=source)
+            with self.assertRaisesRegex(ApiDesignError, "字段已变化"):
+                load_confirmed_endpoint_designs(workspace, plan, [key[1]])
+
+            config["runiu"]["enabled"] = False
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaisesRegex(DataSourceError, "启用一号通和孺牛"):
+                load_confirmed_endpoint_designs(workspace, plan, [key[1]])
+
+    def test_technical_plan_batch_only_receives_scoped_runiu_actions(self):
+        """技术契约生成只收到当前接口关联的已确认孺牛意图。"""
+        integrations = [
+            {"system": "runiu", "required": True, "pageId": "orders", "actionId": action, "purpose": purpose}
+            for action, purpose in [("submit", "启动发布工单"), ("cancel", "启动撤销工单")]
+        ]
+        requirement = {
+            "application_config": {"runiu": {"enabled": True}},
+            "confirmed_product_plan": {
+                "pages": [{"pageId": "orders", "actions": [{"actionId": "submit"}, {"actionId": "cancel"}]}],
+                "external_integrations": integrations,
+            },
+        }
+        catalog = {"entities": [], "action_bindings": [
+            {"pageId": "orders", "actionId": "submit", "endpointId": "orders.submit"}
+        ]}
+        spec = {"id": "orders", "name": "订单", "page_ids": ["orders"], "entity_ids": [], "base_path": "/api/orders"}
+        prompt = _context(requirement, catalog, spec, {"orders.submit"})
+        self.assertIn("启动发布工单", prompt)
+        self.assertNotIn("启动撤销工单", prompt)
+        self.assertIn("启动发布工单", contract_prompt(requirement, catalog, spec))
+        requirement["application_config"]["runiu"]["enabled"] = False
+        self.assertNotIn("启动发布工单", _context(requirement, catalog, spec))

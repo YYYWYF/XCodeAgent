@@ -556,6 +556,13 @@ def _normalize_source(source: dict[str, Any]) -> dict[str, Any]:
         normalized = ExternalApiSourceInput.model_validate(candidate).model_dump(
             by_alias=True, exclude_none=True
         )
+        if normalized.get("runiuRelatedKey") is not None:
+            operations = [operation for directory in normalized["directories"] for operation in directory["operations"]]
+            if len(operations) != 1:
+                raise DataSourceError("每个孺牛配置必须包含一个流程接口。")
+            request = operations[0].get("requestSample")
+            if not isinstance(request, dict) or not request or any(not key.strip() for key in request):
+                raise DataSourceError("孺牛接口至少需要一个有效的请求字段 Key。")
         for directory in normalized.get("directories") or []:
             for operation in directory.get("operations", []):
                 operation["name"] = str(operation.get("name") or "").strip()

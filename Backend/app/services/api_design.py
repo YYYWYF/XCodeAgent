@@ -55,6 +55,7 @@ from app.services.data_sources import (
     public_catalog,
     resolve_database_config,
 )
+from app.services.runiu_endpoint import runiu_snapshot
 from app.services.frontend_page_tree import project_plan_page_records
 from app.tools.mysql_info import mysql_table_info
 from app.workspace.endpoint_design_documents import (
@@ -242,7 +243,7 @@ def initial_api_design_payload(
         "endpoint": {**endpoint, "apiContractId": api_contract_id},
         "endpointFields": endpoint_nodes,
         "draft": draft,
-        "existingStatus": endpoint_design_status(workspace_root, api_contract_id, endpoint_id),
+        "existingStatus": _runiu_design_status(workspace_root, endpoint_design_status(workspace_root, api_contract_id, endpoint_id), existing),
     }
 
 
@@ -345,14 +346,13 @@ def load_external_operation(
     if operation is None:
         raise ApiDesignError("目标外部 API Operation 不存在。")
     safe_operation = _safe_external_operation(operation)
-    fields = _external_operation_fields(safe_operation)
     related_key = source.get("runiuRelatedKey")
     if related_key:
         from app.services.data_sources import require_runiu_enabled
         require_runiu_enabled(workspace_root)
-        for field in fields:
-            if field["section"] == "request_body":
-                field["required"] = True
+        fields = _runiu_operation_fields(safe_operation)
+    else:
+        fields = _external_operation_fields(safe_operation)
     return {
         **({"runiuRelatedKey": related_key} if related_key else {}),
         "sourceId": source_id,
@@ -368,6 +368,60 @@ def load_external_operation(
         "operation": safe_operation,
         "fields": fields,
     }
+
+
+def _runiu_operation_fields(operation: dict[str, Any]) -> list[dict[str, Any]]:
+    """按模板 DTO 提供返回字段，孺牛入参则直接接收应用参数的原值。"""
+
+    request_properties = (operation.get("requestStructure") or {}).get("properties") or {}
+    if not request_properties:
+        raise ApiDesignError("孺牛接口至少需要一个请求字段，请先补齐接口配置。")
+    operation["responseStructure"] = {
+        "type": "object",
+        "properties": {
+            "ticketId": {"type": "integer", "description": "工单号"},
+            "ticketSn": {"type": "string", "description": "工单 SN"},
+            "status": {"type": "integer", "description": "工单处理状态"},
+        },
+    }
+    # 流程字段 Key 是字面值，点号等字符也属于 Key，而非 Schema 路径分隔符。
+    fields = [
+        {"section": "request_body", "path": key, "type": "unknown", "required": True,
+         "description": schema.get("description", "")}
+        for key, schema in request_properties.items()
+    ]
+    return [*fields, *_json_structure_leaf_fields(operation["responseStructure"], section="response_body")]
+
+
+def validate_runiu_design_source(workspace_root: str | Path, design: dict[str, Any]) -> None:
+    """校验正式映射是否仍对应已启用的孺牛流程及当前字段契约。"""
+
+    snapshot = runiu_snapshot(design)
+    if snapshot is None:
+        return
+    binding = design["sourceBinding"]
+    current = load_external_operation(workspace_root, binding["sourceId"], binding["directoryId"], binding["operationId"])
+    previous = snapshot["details"]
+    if current.get("runiuRelatedKey") != previous.get("runiuRelatedKey"):
+        raise ApiDesignError("孺牛接口的关联 Key 已变化，请重新确认字段映射。")
+
+    def signature(metadata: dict[str, Any]) -> set[tuple]:
+        """比较字段身份、类型和必填性，名称和描述编辑无需重新映射。"""
+        return {(field["section"], field["path"], field["type"], bool(field.get("required")))
+                for field in metadata.get("fields", [])}
+
+    if signature(previous) != signature(current):
+        raise ApiDesignError("孺牛接口的请求或返回字段已变化，请重新确认字段映射。")
+
+
+def _runiu_design_status(workspace_root: str | Path, status: dict[str, Any], design: dict[str, Any] | None) -> dict[str, Any]:
+    """在映射详情和草稿入口展示当前孺牛配置导致的失效原因。"""
+    if status["designed"] and design:
+        try:
+            validate_runiu_design_source(workspace_root, design)
+        except ValueError as exc:
+            return {"status": "stale", "designed": False, "reason": str(exc)}
+    return status
 
 
 def confirm_api_design(
@@ -450,6 +504,7 @@ def api_design_readiness(
 
                 # 只有已确认的校验错误会标为过期，资源繁忙异常继续交给业务节点。
                 validate_managed_snapshots(workspace_root, design)
+                validate_runiu_design_source(workspace_root, design)
             except (ApiDesignError, ValueError) as exc:
                 status = {
                     "status": "stale",
@@ -505,6 +560,7 @@ def load_confirmed_endpoint_designs(
             from app.services.managed_database_metadata import validate_managed_snapshots
 
             validate_managed_snapshots(workspace_root, design)
+            validate_runiu_design_source(workspace_root, design)
             result.append(design)
     found = {str(item.get("endpointId") or "") for item in result}
     missing = [endpoint_id for endpoint_id in endpoint_ids if endpoint_id not in found]

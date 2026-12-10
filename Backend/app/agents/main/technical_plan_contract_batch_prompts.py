@@ -5,6 +5,7 @@ import json
 from app.agents.main.technical_plan_feedback import technical_plan_feedback_prompt
 from app.agents.main.technical_plan_generation_prompts import (
     API_RECORD_IDENTITY_RULE, API_SCHEMA_RULES, COMMON_RULES, LIST_QUERY_RULE, WRITE_RESPONSE_RULE,
+    RUNIU_API_RULE, scoped_runiu_integrations,
 )
 from app.agents.main.technical_plan_contract_batch_validation import schema_refs
 
@@ -21,7 +22,11 @@ def _context(requirement: dict, catalog: dict, spec: dict, endpoint_ids: set | N
         pages = [{**page, "actions": [action for action in page.get("actions", [])
             if (page["pageId"], action["actionId"]) in slots]} for page in pages]
     rules = COMMON_RULES + API_SCHEMA_RULES + API_RECORD_IDENTITY_RULE + LIST_QUERY_RULE + WRITE_RESPONSE_RULE
+    integrations = scoped_runiu_integrations(requirement, pages)
+    if integrations:
+        rules += RUNIU_API_RULE
     return rules + "\n" + json.dumps({
+        "external_integrations": integrations,
         "contract": {key: spec[key] for key in ("id", "name", "entity_ids", "base_path")},
         "entities": [entity for entity in catalog["entities"] if entity["id"] in spec["entity_ids"]],
         "pages": pages, "authentication_enabled": bool((requirement.get("application_config") or {}).get("auth", {}).get("enable")),

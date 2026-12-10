@@ -293,6 +293,10 @@ def resolve_backend_unit_task_rules(
         rules.append("Start shared file descriptions with the exact methods added or reused. "
                      "Expand only nontrivial conversions and business constraints.")
         rules.extend(_service_rules(business_sources))
+        rules.append("If the selected source snapshot has details.runiuRelatedKey, plan the mapped "
+                     "ReleaseConfirmItem list and the call to the installed RuNiuApplicationService "
+                     "in Business. Reuse the template types without planning a new HTTP Client, "
+                     "upstream transport DTOs, or edits to the template.")
         if "backend.repository" in kinds:
             rules.extend(_repository_rules())
         if "backend.upstream" in kinds:

@@ -5,6 +5,7 @@ import re
 
 from app.services.backend_business_schema import schema_lines, table_row
 from app.services.backend_snapshot_table import database_snapshot_table
+from app.services.runiu_endpoint import is_runiu_snapshot
 
 
 def _literal(value):
@@ -161,7 +162,10 @@ def endpoint_fact_lines(design, *, route=False):
         if binding and (not snapshots or binding.get("sourceType") not in {"database", "external_api"}):
             lines.append(_literal(binding))
         for snapshot in snapshots:
-            if snapshot.get("sourceType") == "external_api" and snapshot.get("details", {}).get("operation"):
+            if is_runiu_snapshot(snapshot):
+                lines.append("孺牛模板服务 RuNiuApplicationService.createRuNiuTicket，关联 Key：" +
+                             _literal(snapshot["details"]["runiuRelatedKey"]))
+            elif snapshot.get("sourceType") == "external_api" and snapshot.get("details", {}).get("operation"):
                 lines.extend(_external_operation(snapshot))
             else:
                 lines.append(database_snapshot_table(snapshot) or _literal(snapshot))

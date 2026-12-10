@@ -8,6 +8,7 @@ from app.services.authorization_resource_catalog import (
     compile_frontend_resource_catalog,
     resource_catalog_fingerprint as fingerprint_catalog,
 )
+from app.services.runiu_endpoint import runiu_snapshot
 from app.services.unit_generation_contracts import GenerationRequirement
 from app.services.unit_generation_requirements_contracts import fail_requirement_input
 
@@ -213,6 +214,10 @@ def endpoint_source_types(
                     f"Endpoint {key[0]}/{key[1]} 的 databaseQuery 条件树无效。",
                 )
             source_types.add("database")
+        if runiu_snapshot(design):
+            # 孺牛模板已经提供运行依赖和 Client，业务接口仍需 Service 与 Controller。
+            source_types.discard("external_api")
+            source_types.add("runiu")
         result[key] = frozenset(source_types)
     return result
 

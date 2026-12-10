@@ -6,6 +6,7 @@ import json
 from app.agents.main.technical_plan_feedback import technical_plan_feedback_prompt
 from app.agents.main.technical_plan_generation_prompts import (
     API_RECORD_IDENTITY_RULE, COMMON_RULES, ENTITY_DESCRIPTION_RULE, LIST_QUERY_RULE, RECORD_IDENTITY_RULE,
+    RUNIU_API_RULE, scoped_runiu_integrations,
 )
 from app.agents.main.technical_plan_catalog_repair import business_slots
 
@@ -57,7 +58,8 @@ def _registry_page_facts(page: dict) -> dict:
 def _prompt(stage: str, rules: str, context: dict, requirement: dict) -> str:
     """统一注入原始要求与当前片段的校验反馈。"""
 
-    return (f"生成阶段：{stage}。\n" + COMMON_RULES + rules + "\n"
+    runiu_rule = RUNIU_API_RULE if context.get("external_integrations") else ""
+    return (f"生成阶段：{stage}。\n" + COMMON_RULES + rules + runiu_rule + "\n"
         + technical_plan_feedback_prompt(requirement)
         + json.dumps(context, ensure_ascii=False))
 
@@ -66,11 +68,13 @@ def _catalog_context(requirement: dict) -> dict:
     """提取全局实体和 Contract 分组共同使用的已确认业务事实。"""
 
     product = requirement["confirmed_product_plan"]
+    pages = [_registry_page_facts(page) for page in product.get("pages", [])]
     return {
         "app": product.get("app", {}),
         "business_flows": product.get("business_flows", []),
         "acceptance": product.get("product_acceptance_criteria", []),
-        "pages": [_registry_page_facts(page) for page in product.get("pages", [])],
+        "pages": pages,
+        "external_integrations": scoped_runiu_integrations(requirement, pages),
     }
 
 
@@ -242,6 +246,7 @@ def endpoints_prompt(requirement: dict, identity: dict, entities: list, complete
             for endpoint in contract["endpoints"]
         ],
     }
+    context["external_integrations"] = scoped_runiu_integrations(requirement, context["pages"])
     return _prompt("catalog_endpoints（单 Contract 接口目录）", rules, context, requirement)
 
 
@@ -259,6 +264,7 @@ def bindings_prompt(requirement: dict, page: dict, catalog: dict) -> str:
         "不能修改已确认 ProductPlan。"
         "只输出本页动作映射，不输出审查报告或其他章节。",
         {"page": _page_facts(page),
+            "external_integrations": scoped_runiu_integrations(requirement, [page]),
             "business_slots": [{"pageId": page_id, "actionId": action_id, "stepId": step_id}
                 for page_id, action_id, step_id in sorted(business_slots({"pages": [page]}), key=str)],
             "endpoints": [{"contractId": contract["id"], **endpoint}

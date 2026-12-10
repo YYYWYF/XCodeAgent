@@ -82,6 +82,7 @@ def contract_prompt(requirement: dict, catalog: dict, spec: dict) -> str:
     ]
     entities = [entity for entity in catalog["entities"] if entity["id"] in spec["entity_ids"]]
     auth = (requirement.get("application_config") or {}).get("auth", {})
+    integrations = scoped_runiu_integrations(requirement, pages)
     return (
         "生成阶段：contract（单个 API Contract）。\n" + COMMON_RULES + API_SCHEMA_RULES
         + "只返回 {api_contracts: [一个完整 Contract]}。Contract 必须且只能包含 "
@@ -102,6 +103,7 @@ def contract_prompt(requirement: dict, catalog: dict, spec: dict) -> str:
         + API_RECORD_IDENTITY_RULE
         + LIST_QUERY_RULE
         + WRITE_RESPONSE_RULE
+        + (f"{RUNIU_API_RULE}\nexternal_integrations：{_json(integrations)}\n" if integrations else "")
         + f"当前应用登录能力：{_json({'enabled': bool(auth.get('enable'))})}\n"
         f"固定 Contract 目录：{_json(spec)}\n"
         f"只读实体字段：{_json(entities)}\n"
@@ -149,3 +151,19 @@ def page_prompt(requirement: dict, catalog: dict, page: dict, contracts: list[di
         "返回前核对已填写的接口映射：必须引用合法业务槽位；其他 actionId 属于上游导航/界面/外部行为，不得绑定 Endpoint，"
         "即使跳转目标有读取接口也不能把导航动作写入 action_implementations。\n"
     )
+
+def scoped_runiu_integrations(requirement: dict, pages: list[dict]) -> list[dict]:
+    """投影当前批次实际覆盖的已确认孺牛动作，并以应用配置判定是否启用。"""
+    if (requirement.get("application_config") or {}).get("runiu", {}).get("enabled") is not True:
+        return []
+    actions = {(page["pageId"], action["actionId"])
+               for page in pages for action in page.get("actions", [])}
+    product = requirement["confirmed_product_plan"]
+    return [item for item in product.get("external_integrations", [])
+            if item.get("system") == "runiu" and item.get("required") is True
+            and (item["pageId"], item["actionId"]) in actions]
+
+RUNIU_API_RULE = (
+    "external_integrations 记录已确认的孺牛动作。为这些动作绑定或定义应用自身的业务 API，"
+    "保留已确认的输入值及类型和明确要求的返回数据。沿用后续字段映射，不自行推断关联 Key、孺牛字段名或直连配置。"
+)

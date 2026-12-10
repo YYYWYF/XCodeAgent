@@ -5,6 +5,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from app.services.runiu_endpoint import is_runiu_snapshot, runiu_request, runiu_snapshot
+
 
 def _identity(field: dict[str, Any]) -> tuple[str, ...]:
     """区分不同表或 Operation，并使用 Endpoint 内唯一的静态来源身份。"""
@@ -60,11 +62,13 @@ def _sources(design: dict[str, Any]) -> tuple[dict[str, Any], dict[tuple[str, ..
             key = _identity(candidate)
             if key in aliases:
                 continue
-            number = 1 + sum(item["sourceType"] == source_type for item in sources.values())
+            number = 1 + sum(alias.startswith(f"{source_type}_") for alias in sources)
             alias = f"{source_type}_{number}"
             aliases[key] = alias
             source = {**base, **({"name": snapshot["name"]} if snapshot.get("name") else {})}
-            if source_type == "external_api":
+            if is_runiu_snapshot(snapshot):
+                source.update({"sourceType": "runiu", "operationId": identity["operationId"]})
+            elif source_type == "external_api":
                 source.update({"directoryId": details.get("directoryId"),
                                "connection": deepcopy(details.get("connection") or {}),
                                "operation": deepcopy(details.get("operation") or {})})
@@ -174,12 +178,13 @@ def business_api_design(design: dict[str, Any]) -> dict[str, Any]:
     if writes:
         groups = [{"source": alias, "values": values} for alias, values in writes.items()]
         result["databaseWrites"] = groups[0] if len(groups) == 1 else groups
-    bindings = []
-    for item in design.get("externalApiBindings") or []:
-        target = item["externalField"]
-        bindings.append({"target": _source_ref(target, aliases), "value": _value(item["right"], aliases)})
-    if bindings:
-        result["externalApiBindings"] = bindings
+    if snapshot := runiu_snapshot(design):
+        result["runiu"] = runiu_request(design, snapshot)
+    elif design.get("externalApiBindings"):
+        result["externalApiBindings"] = [
+            {"target": _source_ref(item["externalField"], aliases), "value": _value(item["right"], aliases)}
+            for item in design["externalApiBindings"]
+        ]
     mappings = {}
     for item in design.get("fieldMappings") or []:
         path = item["endpointField"]["path"]

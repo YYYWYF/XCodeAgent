@@ -41,6 +41,7 @@ export default function RuniuApiManager({ workspace, theme, onClose }: { workspa
   /** 保存模板关联 Key 和一组具名请求字段，编辑时保留已有映射引用的 ID。 */
   async function save(values: Values) {
     const fields = values.fields || []
+    if (!fields.length) { setError('请至少配置一个请求字段。'); return }
     const keys = fields.map((field) => field.name.trim())
     if (new Set(keys).size !== keys.length) { setError('请求体字段 Key 不能重复。'); return }
     const name = values.name.trim()
@@ -52,8 +53,8 @@ export default function RuniuApiManager({ workspace, theme, onClose }: { workspa
       directories: [{ id: directory?.id || crypto.randomUUID(), name: '默认目录', operations: [{
         id: operation?.id || crypto.randomUUID(), name, description: '', method: 'POST', path: '/',
         pathParameters: [], queryParameters: [], headers: [], responseStructure: null,
-        requestSample: Object.fromEntries(keys.map((key) => [key, ''])),
-        requestStructure: { type: 'object', properties: Object.fromEntries(fields.map((field) => [field.name.trim(), { type: 'string', description: field.description?.trim() }])) }
+        requestSample: Object.fromEntries(keys.map((key) => [key, null])),
+        requestStructure: { type: 'object', properties: Object.fromEntries(fields.map((field) => [field.name.trim(), { type: 'null', description: field.description?.trim() }])) }
       }] }]
     }
     setBusy(true)
