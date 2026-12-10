@@ -51,6 +51,30 @@ test('普通保存以磁盘受管字段为准，不回退修订、权限和管�
   }
 })
 
+test('分支恢复写回显式保留 configRevision', async () => {
+  const originalWindow = globalThis.window
+  const current = schema(false, false)
+  let preserveConfigRevision = false
+  Object.assign(globalThis, { window: { devAgentStudio: { workspace: {
+    readApplication: async () => ({ application: current }),
+    writeApplication: async (payload: {
+      application: typeof current
+      preserveConfigRevision?: boolean
+    }) => {
+      preserveConfigRevision = payload.preserveConfigRevision === true
+      return { application: payload.application }
+    }
+  } } } })
+  try {
+    await saveWorkspaceApplicationConfig('/tmp/branch-recovery', current, {
+      preserveConfigRevision: true
+    })
+    assert.equal(preserveConfigRevision, true)
+  } finally {
+    Object.assign(globalThis, { window: originalWindow })
+  }
+})
+
 test('已有工作区读取失败必须中止 saveApplication，不能以旧内存写盘', async () => {
   const originalWindow = globalThis.window
   let writes = 0

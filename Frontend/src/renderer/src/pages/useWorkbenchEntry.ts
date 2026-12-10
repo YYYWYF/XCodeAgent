@@ -16,6 +16,8 @@ const FADE_MS = 280
 // 集中管理入口加载、业务失败提示和整体超时，后续刷新不重新触发入口门禁。
 export function useWorkbenchEntry(onEntryLoadFailure: () => void): {
   entryStage: WorkbenchEntryStage
+  /** 工作区 application.json 已完成首次读取，分支恢复可以安全启动。 */
+  configurationLoaded: boolean
   developmentPlanningPagesLoaded: boolean
   failWorkbenchEntry: (reason: WorkbenchEntryFailure) => void
   markConfigurationLoaded: () => void
@@ -129,6 +131,7 @@ export function useWorkbenchEntry(onEntryLoadFailure: () => void): {
 
   return {
     entryStage,
+    configurationLoaded,
     developmentPlanningPagesLoaded,
     failWorkbenchEntry,
     markConfigurationLoaded,

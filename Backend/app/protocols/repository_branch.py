@@ -1,4 +1,4 @@
-"""远端分支动作的独立 AG-UI 协议。"""
+"""本地版本恢复与远端分支动作的独立 AG-UI 协议。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from app.protocols.ag_ui_action_stream import (
 from app.services.git_branch import GitBranchError, validate_branch_name
 from app.services.repository_branch import (
     list_remote_branches,
+    list_local_branch_versions,
     create_local_branch,
     delete_remote_branch,
     push_workspace_branch,
@@ -28,9 +29,11 @@ class RepositoryBranchAction(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    action: Literal["list", "check", "create", "push", "delete"]
+    action: Literal["list", "list_local", "check", "create", "push", "delete"]
     # push 的分支名从工作区配置读，所以不是所有动作都需要它；按动作校验。
     branch_name: str | None = Field(default=None, alias="branchName", max_length=255)
+    # list_local 只恢复当前应用的版本，避免同仓库其他应用混入。
+    application_id: str | None = Field(default=None, alias="applicationId", max_length=256)
     # check/delete 只需要仓库地址；create/push 从工作区配置里读仓库地址，因此需要工作区。
     repo_url: str | None = Field(default=None, alias="repoUrl")
     workspace_root: str | None = Field(default=None, alias="workspaceRoot", max_length=4096)
@@ -48,8 +51,10 @@ class RepositoryBranchAction(BaseModel):
             raise ValueError(f"{self.action} 必须提供 branchName。")
         if self.action in {"list", "check", "delete"} and not str(self.repo_url or "").strip():
             raise ValueError(f"{self.action} 必须提供 repoUrl。")
-        if self.action in {"create", "push"} and not str(self.workspace_root or "").strip():
+        if self.action in {"create", "push", "list_local"} and not str(self.workspace_root or "").strip():
             raise ValueError(f"{self.action} 必须提供 workspaceRoot。")
+        if self.action == "list_local" and not str(self.application_id or "").strip():
+            raise ValueError("list_local 必须提供 applicationId。")
         # startPoint 是「基于历史版本继续开发」的语义，只在 create 上有意义。
         if self.start_point is not None and self.action != "create":
             raise ValueError("startPoint 仅在 create 动作上有效。")
@@ -63,7 +68,7 @@ def repository_branch_capabilities() -> dict[str, Any]:
         "name": "repository-branch",
         "endpoint": "/repository-branch/run",
         "transport": "ag-ui-sse",
-        "actions": ["list", "check", "create", "push", "delete"],
+        "actions": ["list", "list_local", "check", "create", "push", "delete"],
         "customEventName": REPOSITORY_BRANCH_EVENT_NAME,
         "stateSnapshotKey": "repositoryBranch",
         "workflowIndependent": True,
@@ -83,6 +88,16 @@ def build_repository_branch_ag_ui_stream(
         request = RepositoryBranchAction.model_validate(branch_input)
         # 校验器已保证 check/create/delete 的 branchName 非空；这里收窄成 str 供下游使用。
         branch = request.branch_name or ""
+        if request.action == "list_local":
+            versions = await asyncio.to_thread(
+                list_local_branch_versions,
+                request.workspace_root or "",
+                request.application_id or "",
+            )
+            return AgUiActionResult(
+                data={"action": "list_local", "versions": versions},
+                message=f"已恢复当前应用的 {len(versions)} 个本地版本。",
+            )
         if request.action in {"list", "check"}:
             if request.action == "check":
                 branch = validate_branch_name(branch)
@@ -181,7 +196,7 @@ def build_repository_branch_ag_ui_stream(
         state_key="repositoryBranch",
         run_id_prefix="repository-branch",
         operation=operation,
-        error_message_prefix="远端版本操作失败",
+        error_message_prefix="本地版本恢复失败" if action == "list_local" else "远端版本操作失败",
         error_data=lambda _exc: {"action": action},
         accept=accept,
         # 只有 create 会改动本地 Git 与工作区分支，需要参与工作区互斥和删除保护。

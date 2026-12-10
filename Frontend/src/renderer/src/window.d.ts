@@ -52,6 +52,7 @@ declare global {
         writeApplication: (payload: {
           workspaceRoot: string
           settingsOnly?: boolean
+          preserveConfigRevision?: boolean
           application: ApplicationSchemaConfig
         }) => Promise<{ application?: unknown }>
         inspectPlanningArtifacts: (payload: { workspaceRoot: string }) => Promise<{

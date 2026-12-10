@@ -1589,8 +1589,10 @@ function setupWorkspaceIpc(): void {
         throw new Error('已生成应用的配置字段必须通过后端统一配置操作提交。')
       }
     }
-    // 只有实际配置变化才递增版本，避免打开或刷新应用时制造过期规划产物。
-    if (JSON.stringify(currentApplication) !== JSON.stringify(nextApplication)) {
+    // 只有实际业务配置变化才递增版本，避免打开、刷新或修复分支元数据时制造过期规划产物。
+    if (payload.preserveConfigRevision === true) {
+      nextApplication.configRevision = currentApplication.configRevision
+    } else if (JSON.stringify(currentApplication) !== JSON.stringify(nextApplication)) {
       nextApplication.configRevision = Number(currentApplication.configRevision) + 1
     }
     if (JSON.stringify(currentApplication) === JSON.stringify(nextApplication)) return { application: currentApplication }

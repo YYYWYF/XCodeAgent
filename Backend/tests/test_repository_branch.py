@@ -24,6 +24,7 @@ from app.services.repository_branch import (
     check_remote_branch,
     create_local_branch,
     delete_remote_branch,
+    list_local_branch_versions,
     list_remote_branches,
     push_baseline_to_branch,
     read_workspace_repository_target,
@@ -103,6 +104,38 @@ class RepositoryBranchTests(unittest.TestCase):
         ):
             self.assertEqual(list_remote_branches("https://repository.invalid"), ["feature/example", "v1_0", "v1_1"])
         self.assertEqual(command.call_args.args[1], ["ls-remote", "--heads", "remote"])
+
+    def test_local_versions_restore_only_current_app_lifecycles(self) -> None:
+        """本地恢复读取真实分支生命周期，并过滤同仓库的其他应用。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = _repository(Path(directory) / "workspace")
+            ensure_application_lifecycle(
+                root, application_id="app-current", application_name="当前应用"
+            )
+            lifecycle_path = root / ".devagentstudio" / "application-lifecycle.json"
+            _git(root, "add", ".devagentstudio/application-lifecycle.json")
+            _git(root, "commit", "--quiet", "-m", "current app lifecycle")
+            _git(root, "branch", "-M", "v1_0")
+            _git(root, "branch", "v1_1")
+
+            _git(root, "checkout", "--quiet", "-b", "other-app")
+            lifecycle = json.loads(lifecycle_path.read_text(encoding="utf-8"))
+            lifecycle["application"]["id"] = "app-other"
+            lifecycle_path.write_text(json.dumps(lifecycle), encoding="utf-8")
+            _git(root, "add", ".devagentstudio/application-lifecycle.json")
+            _git(root, "commit", "--quiet", "-m", "other app lifecycle")
+            _git(root, "checkout", "--quiet", "v1_0")
+
+            versions = list_local_branch_versions(root, "app-current")
+
+            self.assertEqual([item["name"] for item in versions], ["v1_0", "v1_1"])
+            self.assertTrue(all(
+                item["lifecycle"]["application"]["id"] == "app-current"
+                for item in versions
+            ))
+            self.assertTrue(all(item["createdAt"] > 0 for item in versions))
+            self.assertTrue(all("gitRef" not in item for item in versions))
 
     def test_list_retries_one_timeout_without_retrying_explicit_rejection(self) -> None:
         """网络超时可做一次有界重试，持续超时仍失败，明确鉴权拒绝不重复请求。"""
@@ -330,6 +363,31 @@ class RepositoryBranchProtocolTests(unittest.TestCase):
                     self.assertTrue(result["exists"])
                 self.assertEqual(events[-1]["type"], "RUN_FINISHED")
         self.assertIn("list", repository_branch_capabilities()["actions"])
+
+    def test_list_local_returns_version_records_with_application_scope(self) -> None:
+        """list_local 以应用身份恢复完整版本记录并保持标准 AG-UI 生命周期。"""
+
+        versions = [{
+            "name": "v1_0", "createdAt": 1,
+            "lifecycle": {"application": {"id": "app-a", "name": "当前应用"}},
+        }]
+        with patch(
+            "app.protocols.repository_branch.list_local_branch_versions",
+            return_value=versions,
+        ) as recover:
+            events = self._events({
+                "action": "list_local", "workspaceRoot": "/tmp/branch-test",
+                "applicationId": "app-a",
+            })
+        result = next(event["value"] for event in events if event["type"] == "CUSTOM")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["action"], "list_local")
+        self.assertEqual(result["versions"], versions)
+        recover.assert_called_once_with("/tmp/branch-test", "app-a")
+        self.assertEqual(events[-1]["type"], "RUN_FINISHED")
+        self.assertIn("list_local", repository_branch_capabilities()["actions"])
+        with self.assertRaises(ValidationError):
+            RepositoryBranchAction(action="list_local", workspaceRoot="workspace")
 
     def test_create_rejection_is_failed_not_created(self) -> None:
         """服务未创建本地分支时必须编码失败，不能误报完成后继续迭代。"""

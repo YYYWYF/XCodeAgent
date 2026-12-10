@@ -2,6 +2,7 @@ import { randomUUID } from '@ag-ui/client'
 import type { AgentSubscriber } from '@ag-ui/client'
 import type { Message } from '@ag-ui/core'
 import { createAgUiHttpAgent } from './authentication'
+import type { ApplicationBranch } from '../typings'
 
 /**
  * 远端分支动作：新建应用时校验分支名，并检查远端是否已存在同名分支。
@@ -62,10 +63,12 @@ type RepositoryBranchAgUiPayload = {
   runId: string
   threadId: string
   status: 'completed' | 'failed'
-  action?: 'list' | 'check' | 'create' | 'push' | 'delete'
+  action?: 'list' | 'list_local' | 'check' | 'create' | 'push' | 'delete'
   branchName?: string
   exists?: boolean
   branches?: string[]
+  /** list_local 返回带真实历史生命周期的当前应用版本记录。 */
+  versions?: ApplicationBranch[]
   /**
    * create/delete 动作的分支结果状态（created / created_local_only / deleted / …）。
    * 刻意不叫 `status` —— 那是信封的运行态，动作数据里同名字段会把它顶掉。
@@ -159,8 +162,9 @@ export function validateRepoUrl(value: string): string | undefined {
 }
 
 type RepositoryBranchActionInput = {
-  action: 'create' | 'push' | 'delete'
+  action: 'list_local' | 'create' | 'push' | 'delete'
   workspaceRoot?: string
+  applicationId?: string
   repoUrl?: string
   branchName?: string
   startPoint?: string
@@ -175,11 +179,13 @@ async function runRepositoryBranchAction(
     url: getRepositoryBranchUrl(),
     threadId: input.threadId || randomUUID()
   })
-  const content = input.action === 'create'
-    ? `创建并推送分支 ${input.branchName}。`
-    : input.action === 'delete'
-      ? `删除远端分支 ${input.branchName}。`
-      : '重试把当前版本推送到远端仓库。'
+  const content = input.action === 'list_local'
+    ? '读取当前应用的本地版本及真实历史生命周期。'
+    : input.action === 'create'
+      ? `创建并推送分支 ${input.branchName}。`
+      : input.action === 'delete'
+        ? `删除远端分支 ${input.branchName}。`
+        : '重试把当前版本推送到远端仓库。'
   agent.addMessage({ id: randomUUID(), role: 'user', content })
 
   let payload: RepositoryBranchAgUiPayload | undefined
@@ -200,6 +206,7 @@ async function runRepositoryBranchAction(
       repositoryBranch: {
         action: input.action,
         ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
+        ...(input.applicationId ? { applicationId: input.applicationId } : {}),
         ...(input.repoUrl ? { repoUrl: input.repoUrl } : {}),
         ...(input.branchName ? { branchName: input.branchName } : {}),
         ...(input.startPoint ? { startPoint: input.startPoint } : {})
@@ -210,15 +217,52 @@ async function runRepositoryBranchAction(
     (result.result as { repositoryBranch?: unknown } | undefined)?.repositoryBranch
   ) ?? payload
   if (!payload || payload.action !== input.action) {
-    throw new Error('远端版本接口没有返回有效状态。')
+    throw new Error('版本接口没有返回有效状态。')
   }
   if (payload.status === 'failed') {
-    const fallback = input.action === 'create'
-      ? '创建版本失败。'
-      : input.action === 'delete' ? '删除远端分支失败。' : '推送失败。'
+    const fallback = input.action === 'list_local'
+      ? '读取本地版本失败。'
+      : input.action === 'create'
+        ? '创建版本失败。'
+        : input.action === 'delete' ? '删除远端分支失败。' : '推送失败。'
     throw new Error(payload.error?.message || fallback)
   }
   return payload
+}
+
+/** 校验本地恢复记录至少包含可安全展示的版本身份与真实生命周期。 */
+function isLocalBranchVersion(value: unknown): value is ApplicationBranch {
+  if (!value || typeof value !== 'object') return false
+  const version = value as Partial<ApplicationBranch>
+  const lifecycle = version.lifecycle as unknown as {
+    application?: { id?: unknown; name?: unknown }
+  } | undefined
+  return (
+    typeof version.name === 'string' &&
+    Boolean(version.name.trim()) &&
+    typeof version.createdAt === 'number' &&
+    Number.isFinite(version.createdAt) &&
+    Boolean(lifecycle && typeof lifecycle === 'object') &&
+    typeof lifecycle?.application?.id === 'string' &&
+    typeof lifecycle?.application?.name === 'string'
+  )
+}
+
+/** 从本地 Git 恢复当前应用版本；响应不属于当前应用时拒绝使用。 */
+export async function listLocalBranchVersions(input: {
+  workspaceRoot: string
+  applicationId: string
+  threadId?: string
+}): Promise<ApplicationBranch[]> {
+  const payload = await runRepositoryBranchAction({ ...input, action: 'list_local' })
+  if (
+    !Array.isArray(payload.versions) ||
+    !payload.versions.every(isLocalBranchVersion) ||
+    payload.versions.some((version) => version.lifecycle.application.id !== input.applicationId)
+  ) {
+    throw new Error('本地版本接口没有返回有效的当前应用版本记录。')
+  }
+  return payload.versions
 }
 
 /** 通过标准 AG-UI 客户端在工作区建出分支并推送到远端。 */

@@ -7,7 +7,11 @@ import { act, create } from 'react-test-renderer'
 import { useBranchNameValidation } from '../src/renderer/src/hooks/useBranchNameValidation'
 import type { BranchNameValidationInput } from '../src/renderer/src/hooks/useBranchNameValidation'
 import BranchNameFeedback from '../src/renderer/src/components/BranchNameFeedback'
-import { createRepositoryBranch, deleteRepositoryBranch } from '../src/renderer/src/service/repositoryBranch'
+import {
+  createRepositoryBranch,
+  deleteRepositoryBranch,
+  listLocalBranchVersions
+} from '../src/renderer/src/service/repositoryBranch'
 import { publishVersion, VersionPublishActionError } from '../src/renderer/src/service/versionPublish'
 import { summarizeVersionControl } from '../src/renderer/src/service/versionControl'
 import {
@@ -15,6 +19,7 @@ import {
   isViewingHistoricalBranch,
   mergeBranches,
   resolveBranchChain,
+  restoreMissingBranches,
   resolveCurrentBranchName,
   branchConflictReason,
   mergeBranchNames,
@@ -161,6 +166,43 @@ test('发布失败保留结构化分支冲突标记', async () => {
   }
 })
 
+/** 本地恢复走标准 AG-UI，并拒绝把其他应用的版本混入当前登记表。 */
+test('本地版本恢复携带应用身份并验证返回记录', async () => {
+  const originalWindow = globalThis.window
+  const originalRun = HttpAgent.prototype.runAgent
+  globalThis.window = {} as Window & typeof globalThis
+  const lifecycle = { application: { id: 'app-a', name: '当前应用' } }
+  try {
+    HttpAgent.prototype.runAgent = async function (params) {
+      const input = params?.forwardedProps?.repositoryBranch as Record<string, unknown>
+      assert.deepEqual(input, {
+        action: 'list_local', workspaceRoot: '/test', applicationId: 'app-a'
+      })
+      return { result: { repositoryBranch: {
+        schemaVersion: 1, runId: 'r', threadId: 't', status: 'completed',
+        action: 'list_local', versions: [{ name: 'v1_0', createdAt: 1, lifecycle }]
+      } } } as never
+    }
+    const versions = await listLocalBranchVersions({ workspaceRoot: '/test', applicationId: 'app-a' })
+    assert.equal(versions[0].name, 'v1_0')
+
+    HttpAgent.prototype.runAgent = async function () {
+      return { result: { repositoryBranch: {
+        schemaVersion: 1, runId: 'r', threadId: 't', status: 'completed', action: 'list_local',
+        versions: [{ name: 'other', createdAt: 1,
+          lifecycle: { application: { id: 'app-b', name: '其他应用' } } }]
+      } } } as never
+    }
+    await assert.rejects(
+      listLocalBranchVersions({ workspaceRoot: '/test', applicationId: 'app-a' }),
+      /当前应用版本记录/
+    )
+  } finally {
+    HttpAgent.prototype.runAgent = originalRun
+    globalThis.window = originalWindow
+  }
+})
+
 /** 停止说明生成必须把同一个取消信号交给真实 AG-UI 网络请求。 */
 test('停止变更说明生成会中断 AG-UI fetch 请求', async () => {
   const originalWindow = globalThis.window
@@ -272,15 +314,15 @@ test('磁盘没有分支表时才回退到内存那份', () => {
     }),
     { branches: memory, branchName: 'dev' }
   )
-  // 空表也是磁盘事实，不能让旧内存补回已移除的分支。
+  // 空表但内存已恢复出磁盘当前分支：保留恢复结果，不能被迟到的空表再次抹掉。
   assert.deepEqual(
     resolveBranchChain({
       diskBranches: [],
-      diskBranchName: '',
+      diskBranchName: 'dev',
       memoryBranches: memory as never,
       memoryBranchName: 'dev'
     }),
-    { branches: [], branchName: 'dev' }
+    { branches: memory, branchName: 'dev' }
   )
 })
 
@@ -288,6 +330,31 @@ test('首次模板完成时磁盘空分支表仍保留当前分支名，不被�
   assert.deepEqual(resolveBranchChain({ diskBranches: [], diskBranchName: 'v1_34',
     memoryBranches: [{ name: 'v1_0', createdAt: 0 }] as never, memoryBranchName: 'v1_0' }),
   { branches: [], branchName: 'v1_34' })
+})
+
+test('空分支表恢复真实 Git 版本，并用实时生命周期校准当前分支', () => {
+  const mainLifecycle = { revision: 1 }
+  const staleCurrent = { revision: 2 }
+  const liveCurrent = { revision: 3 }
+  const restored = restoreMissingBranches({
+    versions: [
+      { name: 'v1_0', createdAt: 20, lifecycle: staleCurrent },
+      { name: 'main', createdAt: 10, lifecycle: mainLifecycle }
+    ] as never,
+    currentBranchName: 'v1_0',
+    currentLifecycle: liveCurrent as never,
+    now: 30
+  })
+  assert.deepEqual(restored.branches.map((branch) => branch.name), ['main', 'v1_0'])
+  assert.equal(restored.branches[0].lifecycle, mainLifecycle as never)
+  assert.equal(restored.branches[1].lifecycle, liveCurrent as never)
+  assert.equal(restored.branchName, 'v1_0')
+
+  const fallback = restoreMissingBranches({
+    versions: [], currentBranchName: 'v1_0', currentLifecycle: liveCurrent as never, now: 30
+  })
+  assert.deepEqual(fallback.branches.map((branch) => branch.name), ['v1_0'])
+  assert.equal(fallback.branches[0].createdAt, 30)
 })
 
 test('磁盘有分支表但指针缺失时，指针退回内存那份', () => {

@@ -88,6 +88,31 @@ export function isBranchPublishable(lifecycle?: ApplicationLifecycle): boolean {
   return testExecutionPassed && reviewCompleted && acceptancePassed
 }
 
+/** 用真实 Git 版本恢复空分支表，并以当前工作区生命周期校准当前分支。 */
+export function restoreMissingBranches(input: {
+  versions: ApplicationBranch[]
+  currentBranchName: string
+  currentLifecycle: ApplicationLifecycle
+  now: number
+}): { branches: ApplicationBranch[]; branchName: string } {
+  const branchName = input.currentBranchName.trim() || 'v1_0'
+  const recovered = new Map(input.versions.map((version) => [version.name, version]))
+  const current = recovered.get(branchName)
+  recovered.set(branchName, {
+    ...current,
+    name: branchName,
+    createdAt: current?.createdAt || input.now,
+    // Git 中当前分支的提交快照可能落后于工作区，只在这里采用实时生命周期。
+    lifecycle: input.currentLifecycle
+  })
+  return {
+    branches: [...recovered.values()].sort((left, right) =>
+      left.createdAt - right.createdAt || left.name.localeCompare(right.name)
+    ),
+    branchName
+  }
+}
+
 /**
  * 迭代作用域键：标识"哪条分支的第几轮迭代"。
  *
@@ -177,6 +202,24 @@ export function resolveBranchChain(input: {
   memoryBranchName?: string
 }): { branches?: ApplicationBranch[]; branchName?: string } {
   const diskBranches = Array.isArray(input.diskBranches) ? input.diskBranches : []
+  const memoryBranches = input.memoryBranches ?? []
+  const diskBranchName = (input.diskBranchName || '').trim()
+  // 空表常见于旧入口尚未持久化分支记录。内存已经恢复出磁盘当前分支时必须保留，
+  // 不能让随后到达的磁盘空表再次把它抹掉；内存不含磁盘当前分支则可能是旧规划快照，
+  // 继续采用磁盘空表，避免把当前指针拉回旧版本。
+  if (
+    diskBranches.length === 0 &&
+    memoryBranches.length > 0 &&
+    (!diskBranchName || memoryBranches.some((branch) => branch.name === diskBranchName))
+  ) {
+    return {
+      branches: memoryBranches,
+      branchName: resolveCurrentBranchName(
+        memoryBranches,
+        diskBranchName || input.memoryBranchName
+      )
+    }
+  }
   if (Array.isArray(input.diskBranches) || input.diskBranchName) {
     return {
       branches: diskBranches,
@@ -188,7 +231,6 @@ export function resolveBranchChain(input: {
       )
     }
   }
-  const memoryBranches = input.memoryBranches ?? []
   return {
     branches: memoryBranches,
     branchName: resolveCurrentBranchName(memoryBranches, input.memoryBranchName)

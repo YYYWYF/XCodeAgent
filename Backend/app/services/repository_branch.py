@@ -1,4 +1,4 @@
-"""应用代码在远端仓库中的分支：分支名校验、远端存在性检查与基线推送。
+"""应用代码仓库中的分支：本地版本恢复、远端避重与基线推送。
 
 新建应用时用户填写分支名，应用代码按分支隔离在同一个远端仓库里。分支名随
 `.devagentstudio/application.json` 持久化；本模块只做确定性的 Git 动作，不参与规划状态。
@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
+from app.domain.application_lifecycle import ApplicationLifecycle
 from app.services.git_branch import (
     GitBranchError,
     is_non_fast_forward_rejection,
@@ -26,6 +27,7 @@ from app.services.version_publish import build_authenticated_remote_url
 from app.services.workspace_process_registry import workspace_process_registry
 
 APPLICATION_CONFIG_RELATIVE_PATH = WORKSPACE_ARTIFACT_DIR / "application.json"
+APPLICATION_LIFECYCLE_RELATIVE_PATH = WORKSPACE_ARTIFACT_DIR / "application-lifecycle.json"
 
 # 分支推送发生在 Bootstrap 请求路径上，前端在等结果，超时要比版本发布（120s）短。
 _BRANCH_PUSH_TIMEOUT_SECONDS = 30
@@ -101,6 +103,58 @@ def list_remote_branches(repo_url: str) -> list[str]:
         if len(parts := line.split()) == 2
         and (ref := parts[1]).startswith(prefix)
     })
+
+
+def list_local_branch_versions(
+    workspace_root: str | Path, application_id: str
+) -> list[dict[str, Any]]:
+    """从本地 Git 恢复当前应用的版本记录，不切换分支或补造历史生命周期。
+
+    每条记录使用分支实际提交的生命周期；文件缺失、损坏或属于其他应用的分支会被跳过。
+    创建时间取分支提交时间，不写入 gitRef，避免把“本地存在”误报成“已经发布”。
+    """
+
+    root = Path(workspace_root).expanduser().resolve()
+    completed = _run_git(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname:short)%00%(committerdate:raw)",
+            "refs/heads",
+        ],
+        timeout=15,
+    )
+    if completed.returncode != 0:
+        raise GitBranchError(f"无法读取本地版本列表：{_failure_detail(completed)}")
+
+    versions: list[dict[str, Any]] = []
+    lifecycle_path = APPLICATION_LIFECYCLE_RELATIVE_PATH.as_posix()
+    for line in completed.stdout.splitlines():
+        branch, _separator, raw_date = line.partition("\0")
+        if not branch:
+            continue
+        ref = f"refs/heads/{branch}"
+        historical = _run_git(
+            root, ["show", f"{ref}:{lifecycle_path}"], timeout=15
+        )
+        if historical.returncode != 0:
+            continue
+        try:
+            lifecycle = ApplicationLifecycle.model_validate(json.loads(historical.stdout))
+        except (TypeError, ValueError):
+            continue
+        if lifecycle.application.id != application_id:
+            continue
+        try:
+            created_at = int(raw_date.split(maxsplit=1)[0]) * 1000
+        except (IndexError, ValueError):
+            created_at = 0
+        versions.append({
+            "name": branch,
+            "createdAt": created_at,
+            "lifecycle": lifecycle.model_dump(mode="json", by_alias=True),
+        })
+    return sorted(versions, key=lambda item: (item["createdAt"], item["name"]))
 
 
 def check_remote_branch(repo_url: str, branch_name: str) -> bool:

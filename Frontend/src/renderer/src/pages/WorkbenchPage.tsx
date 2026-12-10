@@ -27,13 +27,13 @@ import {
 import {
   branchIterationScope,
   createBranchRecord,
-  createInitialBranch,
   currentBranch,
   findBranch,
   isBranchPublishable,
   isViewingHistoricalBranch,
   mergeBranches,
   resolveBranchChain,
+  restoreMissingBranches,
   suggestNextBranchName
 } from '../service/applicationBranches'
 import { publishVersion, VersionPublishActionError, type VersionEffortDraft } from '../service/versionPublish'
@@ -44,7 +44,11 @@ import {
 } from '../service/versionControl'
 import { startIteration } from '../service/iterationService'
 import { useBranchNameValidation } from '../hooks/useBranchNameValidation'
-import { asMessageClause, createRepositoryBranch } from '../service/repositoryBranch'
+import {
+  asMessageClause,
+  createRepositoryBranch,
+  listLocalBranchVersions
+} from '../service/repositoryBranch'
 import type {
   RequirementSpecDraftSaveResult,
   WorkflowRevisionContinuationHandoff
@@ -169,6 +173,9 @@ function WorkbenchPage({
 }: Props): JSX.Element {
   const editorMode: EditorMode = 'frontend'
   const [workspaceApplication, setWorkspaceApplication] = useState(application)
+  // 异步版本恢复落地前重新核对最新应用，避免旧响应覆盖切换后的工作区。
+  const workspaceApplicationRef = useRef(workspaceApplication)
+  workspaceApplicationRef.current = workspaceApplication
   const lifecycleRef = useRef(applicationLifecycle)
   lifecycleRef.current = applicationLifecycle
   useWorkbenchLifecycleRecovery(application, entryLifecycle, onApplicationLifecycleChange)
@@ -176,6 +183,7 @@ function WorkbenchPage({
 
   const {
     entryStage,
+    configurationLoaded,
     developmentPlanningPagesLoaded,
     failWorkbenchEntry,
     markConfigurationLoaded,
@@ -330,20 +338,6 @@ function WorkbenchPage({
     return () => { active = false }
   }, [catalog.inspection, lifecycleReadyForWorkbench, application, onApplicationLifecycleChange])
 
-  // 应用首次进入工作台时初始化首条分支记录，分支名取自新建表单。
-  // 已有 branches 的应用（如发起新迭代后重新进入）跳过，保留分支表。
-  useEffect(() => {
-    if (!applicationLifecycle) return
-    setWorkspaceApplication((prev) => {
-      if (prev.branches && prev.branches.length > 0) return prev
-      // 兜底分支名与新建表单默认值保持一致（公司内 Gitee 只允许字母、数字、下划线，
-      // 所以是 v1_0 而不是 v1.0）。
-      const branchName = prev.branchName || 'v1_0'
-      const initialBranch = createInitialBranch(branchName, applicationLifecycle, Date.now())
-      return { ...prev, branches: [initialBranch], branchName: initialBranch.name }
-    })
-  }, [applicationLifecycle])
-
   const handleThemeChange = (nextTheme: Theme): void => {
     onThemeChange(nextTheme)
   }
@@ -403,7 +397,10 @@ function WorkbenchPage({
    * 随后一次写回把 application.json 退回成只有旧分支，界面顶部只剩一条。
    * 见 mergeBranches 的说明。
    */
-  const persistApplicationConfig = useCallback(async (next: ApplicationConfig): Promise<void> => {
+  const persistApplicationConfig = useCallback(async (
+    next: ApplicationConfig,
+    options?: { preserveConfigRevision?: boolean }
+  ): Promise<void> => {
     let merged = next
     try {
       const disk = await loadWorkspaceApplicationConfig(next.workspaceRoot)
@@ -418,7 +415,7 @@ function WorkbenchPage({
       // 读不到磁盘配置时按原样写回：不能因为合并失败就阻断用户操作。
       console.warn('读取磁盘 application.json 失败，按内存状态写回。', error)
     }
-    await saveWorkspaceApplicationConfig(merged.workspaceRoot, merged)
+    await saveWorkspaceApplicationConfig(merged.workspaceRoot, merged, options)
     // 内存也采纳合并结果，避免界面与磁盘再次脱节。
     setWorkspaceApplication((prev) =>
       prev.id === merged.id
@@ -426,6 +423,71 @@ function WorkbenchPage({
         : prev
     )
   }, [])
+
+  const branchRecoveryKeyRef = useRef('')
+  /** 空分支表时从本地 Git 恢复真实版本，并持久化修复后的登记表。 */
+  useEffect(() => {
+    const current = workspaceApplicationRef.current
+    const workspaceRoot = current.workspaceRoot
+    if (
+      !configurationLoaded ||
+      !applicationLifecycle ||
+      !workspaceRoot ||
+      (current.branches?.length ?? 0) > 0
+    ) return
+    const currentBranchName = current.branchName || 'v1_0'
+    const recoveryKey = JSON.stringify([current.id, workspaceRoot, currentBranchName])
+    if (branchRecoveryKeyRef.current === recoveryKey) return
+    branchRecoveryKeyRef.current = recoveryKey
+
+    const recover = async (): Promise<void> => {
+      let versions: ApplicationBranch[] = []
+      try {
+        versions = await listLocalBranchVersions({
+          workspaceRoot,
+          applicationId: current.id
+        })
+      } catch (error) {
+        // 查询失败仍用真实当前生命周期恢复当前版本，不能让整个版本入口消失。
+        console.warn('从 Git 恢复历史版本失败，先保留当前版本。', error)
+      }
+      const latest = workspaceApplicationRef.current
+      const latestLifecycle = lifecycleRef.current
+      const latestKey = JSON.stringify([
+        latest.id,
+        latest.workspaceRoot,
+        latest.branchName || 'v1_0'
+      ])
+      if (
+        latestKey !== recoveryKey ||
+        !latestLifecycle ||
+        (latest.branches?.length ?? 0) > 0
+      ) return
+      const restored = restoreMissingBranches({
+        versions,
+        currentBranchName: latest.branchName || 'v1_0',
+        currentLifecycle: latestLifecycle,
+        now: Date.now()
+      })
+      const nextApplication: ApplicationConfig = { ...latest, ...restored }
+      setWorkspaceApplication(nextApplication)
+      try {
+        await persistApplicationConfig(nextApplication, { preserveConfigRevision: true })
+      } catch (error) {
+        console.warn('恢复后的版本登记表保存失败。', error)
+        message.warning('版本列表已恢复，但保存失败，下次打开时会重新尝试恢复。')
+      }
+    }
+    void recover()
+  }, [
+    applicationLifecycle,
+    configurationLoaded,
+    persistApplicationConfig,
+    workspaceApplication.id,
+    workspaceApplication.workspaceRoot,
+    workspaceApplication.branchName,
+    workspaceApplication.branches?.length
+  ])
 
   const autoPublishShownRef = useRef(false)
 

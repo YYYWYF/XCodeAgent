@@ -276,7 +276,7 @@ export async function loadWorkspaceApplicationConfig(
 export async function saveWorkspaceApplicationConfig(
   workspaceRoot: string,
   application: ApplicationSchemaConfig,
-  options?: { settingsOnly?: boolean }
+  options?: { settingsOnly?: boolean; preserveConfigRevision?: boolean }
 ): Promise<ApplicationSchemaConfig> {
   const workspaceApi = window.devAgentStudio?.workspace
   if (!workspaceApi?.writeApplication) {
@@ -297,6 +297,7 @@ export async function saveWorkspaceApplicationConfig(
   const result = await workspaceApi.writeApplication({
     workspaceRoot,
     ...(options?.settingsOnly ? { settingsOnly: true } : {}),
+    ...(options?.preserveConfigRevision ? { preserveConfigRevision: true } : {}),
     application: {
       ...application,
       ...(branches ? { branches } : {}),
