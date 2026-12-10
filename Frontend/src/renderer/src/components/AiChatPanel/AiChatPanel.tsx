@@ -78,7 +78,11 @@ import PreviewRepairControls from '../BrowserPreviewPanel/PreviewRepairControls'
 import { previewRepairExecutionBlocks } from '../BrowserPreviewPanel/serviceStatusPolicy'
 import { usePreviewRuntime } from './hooks/usePreviewRuntime'
 import { usePlanningSessionPersistence } from './hooks/usePlanningSessionPersistence'
-import { acceptancePreviewRequestForWorkflow, acceptancePreviewWhenReady } from './acceptancePreview'
+import {
+  acceptancePreviewRequestForWorkflow,
+  acceptancePreviewWhenReady,
+  ownedAcceptanceExecution
+} from './acceptancePreview'
 import ChatComposer from './components/ChatComposer'
 import {
   PRODUCT_CONVERSATION_PLACEHOLDER,
@@ -3374,6 +3378,10 @@ export default function AiChatPanel({
         workflowIdentity
       )
   const scopedExecution = targetExecutionContext.execution
+  const acceptanceExecutionRunId = ownedAcceptanceExecution(
+    applicationLifecycle,
+    activeSession
+  )?.runId
   const acceptancePreviewRequest = useMemo(
     () =>
       editorMode === 'frontend' &&
@@ -4325,8 +4333,11 @@ export default function AiChatPanel({
     acceptanceRejectingRef.current = true
     setAcceptanceRejecting(true)
     try {
+      if (!acceptanceExecutionRunId) {
+        throw new Error('当前会话的验收执行已变化，请刷新后重试。')
+      }
       // 复用现有 AG-UI End，收到后端成功回执后才切换会话，不在本地假装释放资源。
-      if (!(await handleEndPlan(scopedExecution?.runId))) {
+      if (!(await handleEndPlan(acceptanceExecutionRunId))) {
         throw new Error('尚未结束原验收执行，请重试“不通过，进入对话”。')
       }
       await createDevelopmentConversation('验收反馈：二次修改')
@@ -4342,9 +4353,9 @@ export default function AiChatPanel({
       setAcceptanceRejecting(false)
     }
   }, [
+    acceptanceExecutionRunId,
     createDevelopmentConversation,
     handleEndPlan,
-    scopedExecution?.runId,
     setRightPanelLayout,
     switchPhase
   ])

@@ -142,24 +142,27 @@ type ActivePlanControlContext = {
   targetRunId?: string
 }
 
-/** 读取当前 Workflow 的控制目标；Plan Control 自身没有 active execution 时保持未指定。 */
+/** 从 Plan Control 回执中读取原业务 Run 的身份。 */
+function planControlReceiptTarget(workflow?: WorkflowRunPayload): string | undefined {
+  if (workflow?.summary.phase !== 'plan_control') return undefined
+  const control = workflow.summary.planControl as { targetRunId?: unknown } | undefined
+  return typeof control?.targetRunId === 'string' ? control.targetRunId : undefined
+}
+
+/** 读取当前 Workflow 的控制目标；控制回执使用自己的目标身份。 */
 function planControlTargetFromWorkflow(
   workflow: WorkflowRunPayload | undefined,
   pageId: string | undefined
 ): string | undefined {
   if (!workflow) return undefined
+  // End 回执的 lifecycle 已移除原 Run，按页面回查会误选同页的其他执行。
+  if (workflow.summary.phase === 'plan_control') return planControlReceiptTarget(workflow)
+  if (workflow.summary.phase === 'build_task_plan_abandon') return undefined
   const execution = planExecutionForPage(workflow.summary.lifecycle, pageId, {
     runId: workflow.runId,
     threadId: workflow.threadId
   })
-  if (execution) return execution.runId
-  if (
-    workflow.summary.phase === 'plan_control' ||
-    workflow.summary.phase === 'build_task_plan_abandon'
-  ) {
-    return undefined
-  }
-  return workflow.runId
+  return execution?.runId ?? workflow.runId
 }
 
 /** 创建一次带会话、阶段、目标和 requestId 的 Plan Control 哨兵。 */
@@ -842,7 +845,9 @@ export function useWorkflowConversation({
   }, [activeRuntimeKey, activeWorkflow, recoveryError, applicationLifecycle, activeSession?.sessionId])
   activePlanControlContextRef.current = {
     identity: activeSession,
-    targetRunId: planControlTargetFromWorkflow(activeWorkflow, selectedPageId)
+    targetRunId:
+      ownedAcceptanceExecution(applicationLifecycle, activeSession)?.runId ??
+      planControlTargetFromWorkflow(activeWorkflow, selectedPageId)
   }
   // DAG Planning ownership 已在面板层按 lifecycle + 本地登记派生；hook 只消费该投影，
   // 不再用当前 phase 的局部 execution 反推其它阶段是否可以写入。
@@ -1523,6 +1528,7 @@ export function useWorkflowConversation({
 
     /** 同步当前 AG-UI 状态，自由修改完成时立即转交一次预览信号。 */
     const updateWorkflow = (nextWorkflow: WorkflowRunPayload): void => {
+      if (!isPlanControlResponseCurrent()) return
       const nextPhase = workflowExecutionPhase(nextWorkflow)
       if (nextPhase) updateSessionExecutionPhase(identity.key, nextPhase)
       if (
@@ -1536,11 +1542,7 @@ export function useWorkflowConversation({
       setLiveWorkflows((current) => ({ ...current, [identity.key]: nextWorkflow }))
       updateAssistantMessage(streamedContent, nextWorkflow, streamedToolCalls)
 
-      if (
-        editorMode !== 'frontend' ||
-        nextWorkflow.summary.phase !== 'conversation' ||
-        !isPlanControlResponseCurrent()
-      ) return
+      if (editorMode !== 'frontend' || nextWorkflow.summary.phase !== 'conversation') return
       const previewTarget = workflowPreviewTarget(nextWorkflow, true)
       if (!previewTarget || notifiedPreviewTargetsRef.current.has(previewTarget.key)) return
       notifiedPreviewTargetsRef.current.add(previewTarget.key)
@@ -1671,6 +1673,13 @@ export function useWorkflowConversation({
       const finalWorkflow = stopRequested
         ? withWorkflowExecutionStatus(workflow ?? streamedWorkflow, 'stopped')
         : (workflow ?? streamedWorkflow)
+      if (
+        options?.planControlAction === 'end' &&
+        (!workflowExecutionEnded(finalWorkflow) ||
+          planControlReceiptTarget(finalWorkflow) !== options.planControlRunId)
+      ) {
+        throw new Error('未收到目标任务的结束回执，请刷新后重试。')
+      }
       // 最终确认门胜出时连同正文一起保留，不能再把正常结果写成“已停止生成”。
       const stopped = stopRequested && (!finalWorkflow || finalWorkflow.summary.status === 'stopped')
       const answer = stopped ? stoppedAnswer(streamedContent || rawAnswer) : rawAnswer.trim()

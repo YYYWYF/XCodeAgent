@@ -1280,6 +1280,157 @@ test('重开后没有本地流，结束当前二次修改仍向后端发送精�
   }
 })
 
+test('验收 End 回执完成后，同页面的其他执行不能阻止返回开发', async () => {
+  const savedFetch = globalThis.fetch
+  const savedWindow = globalThis.window
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: Object.assign(new EventTarget(), {
+      devAgentStudio: { agentBaseUrl: 'http://agent.test' }
+    })
+  })
+  const identity = createSessionIdentity({
+    ...buildSessionIdentity('acceptance-session', 'acceptance-chat'),
+    workbenchPhase: 'acceptance'
+  })
+  const pageId = 'home'
+  const targetRunId = 'acceptance-run'
+  const initial = buildIdleLifecycle()
+  const otherExecution: ApplicationLifecycle['activeExecutions'][string] = {
+    runId: 'other-run',
+    threadId: 'other-thread',
+    ownerSessionId: 'other-session',
+    scope: 'page',
+    phase: 'page_build',
+    status: 'failed',
+    pageId,
+    targetId: pageId,
+    startedAt: initial.updatedAt,
+    updatedAt: initial.updatedAt
+  }
+  const ended: ApplicationLifecycle = {
+    ...initial,
+    revision: 2,
+    activeExecutions: { [otherExecution.runId]: otherExecution }
+  }
+  const lifecycle: ApplicationLifecycle = {
+    ...initial,
+    activeExecutions: {
+      ...ended.activeExecutions,
+      [targetRunId]: {
+        ...otherExecution,
+        runId: targetRunId,
+        threadId: 'review-graph',
+        ownerSessionId: identity.sessionId,
+        phase: 'page_acceptance',
+        status: 'awaiting_user',
+        pendingInteraction: {
+          id: 'acceptance',
+          type: 'page_acceptance',
+          basedOnRevision: initial.revision,
+          createdAt: initial.updatedAt,
+          artifactRefs: [],
+          payload: {}
+        }
+      }
+    }
+  }
+  const waiting: WorkflowRunPayload = {
+    runId: targetRunId,
+    threadId: 'review-graph',
+    events: [],
+    summary: { phase: 'page_acceptance', status: 'requires_user_input', lifecycle }
+  }
+  let messages: AgentChatMessage[] = [{ id: 1, role: 'assistant', content: '', workflow: waiting }]
+  let runtime!: ReturnType<typeof useWorkflowConversation>
+  let root: ReactTestRenderer | undefined
+  let acknowledgePersistence!: () => void
+  let resumePersistence!: () => void
+  const persisting = new Promise<void>((resolve) => {
+    acknowledgePersistence = resolve
+  })
+  const persisted = new Promise<void>((resolve) => {
+    resumePersistence = resolve
+  })
+  const params = buildRuntimeParams({
+    activeSession: identity,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: lifecycle,
+    agUiSessionsRef: { current: {} },
+    acquireSessionExecution: () => undefined,
+    releaseSessionExecution: () => undefined,
+    onApplicationLifecycleChange: (incoming) => {
+      params.applicationLifecycle = incoming
+    },
+    persistSession: async (input) => {
+      if (input.messages.at(-1)?.workflow?.summary.phase !== 'plan_control') return
+      acknowledgePersistence()
+      await persisted
+    }
+  })
+  params.selectedPageId = pageId
+  params.getSessionMessages = () => messages
+  params.setSessionMessages = (_key, update) => {
+    messages = typeof update === 'function' ? update(messages) : update
+  }
+  /** 以真实 React 渲染调度处理分帧回执与保存之间的状态变化。 */
+  function Probe(): ReactElement {
+    runtime = useWorkflowConversation(params)
+    return createElement('div')
+  }
+  globalThis.fetch = async (input, init) => {
+    const request = JSON.parse(String(init?.body))
+    if (String(input).endsWith('/application-lifecycle/run')) {
+      return sseResponse(request.threadId, request.runId, {
+        applicationLifecycle: params.applicationLifecycle ?? lifecycle
+      })
+    }
+    assert.ok(String(input).endsWith('/workflow/run'))
+    assert.equal(request.forwardedProps.planControlAction, 'end')
+    assert.equal(request.forwardedProps.planControlRunId, targetRunId)
+    return sseResponse(request.threadId, request.runId, {
+      workflow: {
+        runId: request.runId,
+        threadId: request.threadId,
+        events: [],
+        summary: {
+          status: 'completed',
+          phase: 'plan_control',
+          lifecycle: ended,
+          message: '任务已结束，相关后台执行已停止。',
+          planControl: { action: 'end', status: 'ended', targetRunId }
+        }
+      }
+    })
+  }
+  try {
+    await act(async () => {
+      root = create(createElement(Probe))
+    })
+    let result!: Promise<boolean>
+    await act(async () => {
+      result = runtime.handleEndPlan(targetRunId)
+    })
+    assert.equal(await Promise.race([persisting.then(() => 'persisting'), result]), 'persisting')
+    assert.equal(runtime.activeWorkflow?.summary.phase, 'plan_control')
+    await act(async () => {
+      resumePersistence()
+    })
+    assert.equal(await result, true)
+    assert.equal(runtime.planEnded, true)
+    assert.deepEqual(Object.keys(params.applicationLifecycle?.activeExecutions || {}), [
+      'other-run'
+    ])
+  } finally {
+    resumePersistence()
+    await act(async () => {
+      root?.unmount()
+    })
+    globalThis.fetch = savedFetch
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
+  }
+})
+
 test('结束正在运行的修复必须等待旧流落盘和释放登记，再发送 End', async () => {
   const savedWindow = globalThis.window
   Object.defineProperty(globalThis, 'window', {

@@ -708,7 +708,9 @@ DAG 中断候选由 `Backend/app/workspace/planning_interruption_documents.py` �
 
 ## Backend
 
-验收拒绝沿用 `/workflow/run` 的 AG-UI End：`AiChatPanel.handleAcceptanceReject` 等待 `useWorkflowConversation.handleEndPlan` 的明确成功结果后才创建开发会话；失败保留原验收入口。`handleEndPlan` 返回 boolean 供顺序交接，原结束控制仍等待真实工作退出及后端释放，不新增 Lifecycle 校验。Build 统一重试在旧工作退出后创建新 Run，读取原失败上下文及磁盘执行记录，不再创建同 Run 的 checkpoint 恢复尝试或归档降级绑定。回归：`tests.test_checkpoint_first_retry`、`pnpm test:connection-recovery`，并在 Electron 覆盖拒绝验收和 Build 执行中断后单次重试。
+验收拒绝沿用 `/workflow/run` 的 AG-UI End。`AiChatPanel.handleAcceptanceReject` 结束当前会话持有的待验收 Run，收到该 Run 的 `ended` 或 `already_ended` 回执后创建开发会话并恢复分栏。`useWorkflowConversation` 用回执的 `targetRunId` 校验归属，同页的其他执行仍由各自会话持有。回归见 `pnpm test:connection-recovery`。
+
+Build 统一重试在旧工作退出后创建新 Run，读取原失败上下文及磁盘执行记录。回归见 `tests.test_checkpoint_first_retry`。
 
 质量结果失效由 `services/workflow_quality_results.py` 提供：真实 Build/代码修改入口与正式修订确认把旧测试、审查、验收结果改为 pending，纯只读对话保留结果。`ConversationExecution.started_node` 在平台运行边界更新结果，不改 Agent 节点。前端 `utils.currentRoundAcceptancePassed` 只展示当前无活动执行/正式修改的通过结果；`hooks/revisionSession.revisionStartTarget` 使用 impact 绑定目标，空对象不再遮蔽 application 默认目标。回归：`tests.test_acceptance_decision_projection`、`pnpm test:acceptance-phase`。
 
