@@ -1,0 +1,93 @@
+.@{class-prefix}-page-artifact-files-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  color: var(--wb-text);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  .@{class-prefix}-page-artifact-files-chevron {
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+  }
+  small {
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  &:hover {
+    color: var(--wb-accent);
+  }
+}
+.@{class-prefix}-page-artifact-files {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 8px;
+  li {
+    min-width: 0;
+  }
+}
+.@{class-prefix}-page-artifact-file-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--wb-border);
+  border-radius: 7px;
+  color: var(--wb-text);
+  background: var(--wb-surface-subtle);
+  text-align: left;
+  cursor: pointer;
+  &:hover {
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    border-color: var(--wb-accent-border);
+  }
+}
+.@{class-prefix}-page-artifact-file-copy {
+  flex: 1;
+  min-width: 0;
+  strong,
+  small {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  strong {
+    font-weight: 500;
+    font-size: 12px;
+  }
+  small {
+    margin-top: 3px;
+    color: var(--wb-text-secondary);
+    font-size: 11px;
+  }
+}
+.@{class-prefix}-page-artifact-file-icon {
+  color: var(--wb-accent);
+  font-size: 20px;
+}
+.@{class-prefix}-page-artifact-file-open {
+  color: var(--wb-accent);
+  font-size: 12px;
+  transform: rotate(45deg);
+}
+@container artifact-detail (max-width: 640px) {
+  .@{class-prefix}-page-artifact-files {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container artifact-detail (max-width: 420px) {
+  .@{class-prefix}-page-artifact-files {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

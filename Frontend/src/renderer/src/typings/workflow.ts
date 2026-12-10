@@ -965,7 +965,7 @@ export type WorkflowClarification = {
   targetReview?: WorkflowBuildTargetReview
   buildExecutionScope?: WorkflowBuildExecutionScope
   draftIdentity?: {
-    ownerSessionId?: string
+    ownerSessionId?: string | null
     planningRunId?: string
     draftDigest?: string
   }
@@ -1223,7 +1223,7 @@ export type PlanningRefreshState = {
   status: 'awaiting_confirmation' | 'idle'
   planningRunId?: string
   workflowRunId?: string
-  ownerSessionId?: string
+  ownerSessionId?: string | null
   draftDigest?: string
   buildExecutionScope?: WorkflowBuildExecutionScope
   confirmation?: WorkflowClarification
@@ -1288,6 +1288,9 @@ export type DevelopmentArtifactTarget =
   | { type: 'endpoint'; apiContractId: string; endpointId: string }
 
 export type DevelopmentArtifactProgress = {
+  /** 产物节点写入的稳定结论，不用于恢复运行中的会话。 */
+  prerequisiteStatus?: 'pending' | 'passed' | 'blocked' | 'failed'
+  unitTestStatus?: 'pending' | 'completed' | 'skipped' | 'failed'
   changeStatus?: 'unchanged' | 'changed' | 'unavailable'
   changeReason?: string | null
   checkedChangeId?: string | null
@@ -1416,6 +1419,7 @@ export type WorkflowRunPayload = {
 }
 
 export type WorkflowAction =
+  | 'start_testing'
   | 'start_modified_testing'
   | 'retry_code_review'
   | 'retry_template_reconcile'

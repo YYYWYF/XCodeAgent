@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Too
 from app.agents.invocation_result import AgentInvocationResult
 from app.agents.tool_activity_stream import invoke_agent_with_tool_activity
 from app.services.model_transmit_client import ModelTransmitError
+from app.services.run_workers import RunCancelledError
 
 
 class ResultAgent:
@@ -38,6 +39,29 @@ class AgentInvocationResultTests(unittest.TestCase):
             agent, {}, workspace=None, on_tool_activity=(lambda _: None) if streamed else None,
             return_result=structured,
         )
+
+    def test_sdk_wrapped_stop_remains_cancellation(self):
+        """模型 SDK 或转发包装明确取消时仍向上传播，不能归为模型服务失败。"""
+        for error in (RunCancelledError("停止"), openai.APIConnectionError(request=httpx.Request("POST", "https://model.invalid")),
+                      ModelTransmitError("停止", code="MODEL_TRANSMIT_TRANSPORT_ERROR")):
+            if not isinstance(error, RunCancelledError):
+                error.__cause__ = RunCancelledError("停止")
+
+            class StoppedAgent:
+                """模拟 SDK 在普通与流式调用处传播同一个取消异常。"""
+
+                def invoke(self, payload):
+                    """保留异常身份供调度器识别。"""
+                    raise error
+
+                def stream(self, payload, **kwargs):
+                    """流式调用同样不把取消转成任务结果。"""
+                    raise error
+
+            for streamed in (False, True):
+                with self.assertRaises(type(error)) as caught:
+                    self.call(StoppedAgent(), streamed)
+                self.assertIs(caught.exception, error)
 
     def test_invoke_and_stream_keep_final_assistant_metadata(self):
         """最后一条工具消息不能覆盖模型终态；两种调用方式返回相同事实。"""

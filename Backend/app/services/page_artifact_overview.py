@@ -7,6 +7,7 @@ from typing import Any
 from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.page_artifact_tasks import page_tasks
+from app.services.development_prerequisite_overview import add_prerequisite_overview, development_flow_overview
 from app.workspace.content_artifacts import expand_materials
 
 
@@ -30,7 +31,7 @@ def _records(value: Any, field: str) -> list[dict[str, Any]]:
     return value
 
 
-def _endpoints(workspace: Path, page_id: str, progress: dict[str, Any]) -> list[dict[str, Any]]:
+def _endpoints(workspace: Path, page_id: str) -> list[dict[str, Any]]:
     """严格通过 TechnicalPlan 当前页面的 endpoint_dependencies 关联接口。"""
     plan = _document(workspace, "plans/technical-plan.json")
     pages = _records(plan.get("pages"), "TechnicalPlan.pages")
@@ -50,7 +51,6 @@ def _endpoints(workspace: Path, page_id: str, progress: dict[str, Any]) -> list[
                 "endpointId": key, "name": str(endpoint.get("name") or endpoint.get("summary") or key),
                 "method": str(endpoint.get("method") or ""), "path": str(endpoint.get("path") or ""),
                 "summary": str(endpoint.get("summary") or ""),
-                "progress": progress.get(str(contract.get("id") or ""), {}).get(key),
             })
     result = []
     seen: set[tuple[str, str]] = set()
@@ -63,7 +63,8 @@ def _endpoints(workspace: Path, page_id: str, progress: dict[str, Any]) -> list[
         identity = (endpoint["apiContractId"], key)
         if identity not in seen:
             seen.add(identity)
-            result.append(endpoint)
+            result.append({**endpoint, "usage": str(dependency.get("usage") or ""),
+                           "trigger": str(dependency.get("trigger") or "")})
     return result
 
 
@@ -81,17 +82,22 @@ def page_artifact_overview(workspace_root: str, page_id: str) -> dict[str, Any]:
     overview: dict[str, Any] = {
         "page": {"id": page_id, "name": str(page.get("name") or page_id),
                  "path": str(page.get("path") or ""), "description": str(page.get("description") or ""),
+                 "goal": str(page.get("goal") or ""),
+                 "informationItems": [
+                     {"id": str(item.get("itemId") or ""), "label": str(item.get("label") or ""),
+                      "description": str(item.get("description") or "")}
+                     for item in _records(page.get("information_items", []), "ProductPlan.pages.information_items")
+                 ],
                  "confirmationStatus": str(product.get("confirmation_status") or "")},
         "progress": None, "tasks": [], "files": [], "endpoints": [],
         "taskPlanAvailable": False, "issues": {},
     }
-    endpoint_progress: dict[str, Any] = {}
+    lifecycle = None
     try:
         lifecycle = load_application_lifecycle(workspace)
         if lifecycle is not None:
             artifacts = lifecycle.development_artifacts.model_dump(by_alias=True, mode="json")
             overview["progress"] = artifacts["pages"].get(page_id)
-            endpoint_progress = artifacts["endpoints"]
             if lifecycle.development_artifacts.catalog_error:
                 overview["issues"]["progress"] = lifecycle.development_artifacts.catalog_error
         else:
@@ -103,7 +109,13 @@ def page_artifact_overview(workspace_root: str, page_id: str) -> dict[str, Any]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         overview["issues"]["tasks"] = str(exc)
     try:
-        overview["endpoints"] = _endpoints(workspace, page_id, endpoint_progress)
+        overview["endpoints"] = _endpoints(workspace, page_id)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         overview["issues"]["endpoints"] = str(exc)
+    try:
+        overview["flow"] = development_flow_overview(workspace, overview, page_id, lifecycle)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        overview["issues"]["flow"] = str(exc)
+        overview["flow"] = {"stage": "planning", "status": "unavailable", "action": None}
+    add_prerequisite_overview(workspace, overview, page_id)
     return overview

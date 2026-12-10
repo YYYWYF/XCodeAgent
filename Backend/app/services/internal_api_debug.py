@@ -40,15 +40,17 @@ class SendInternalDebug(InternalDebugTarget, HttpDebugRequest):
     expectedPath: str = Field(min_length=1, max_length=2048)
 
 
-def _target(data: InternalDebugTarget) -> tuple[Path, dict[str, Any], dict[str, Any]]:
-    """只接受已完成且与当前正式契约一致的接口。"""
+def _target(data: InternalDebugTarget, *, require_completed: bool = True) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    """读取当前正式接口；仅在实际发送时要求开发完成。"""
     root = Path(data.workspaceRoot).expanduser().resolve()
-    lifecycle = read_application_lifecycle_snapshot(root)
-    if lifecycle is None:
-        raise ValueError("接口开发记录未找到，请重新选择接口。")
-    progress = lifecycle.development_artifacts.endpoints.get(data.apiContractId, {}).get(data.endpointId)
-    if progress is None or progress.initial_development_status != "completed" or progress.change_status != "unchanged":
-        raise ValueError("接口尚未按当前契约完成开发，请完成后再调试。")
+    # 查看与填写表单不执行请求，不能因未开发、变更或待删除而隐藏正式定义。
+    if require_completed:
+        lifecycle = read_application_lifecycle_snapshot(root)
+        if lifecycle is None:
+            raise ValueError("接口开发记录未找到，请重新选择接口。")
+        progress = lifecycle.development_artifacts.endpoints.get(data.apiContractId, {}).get(data.endpointId)
+        if progress is None or progress.initial_development_status != "completed" or progress.change_status != "unchanged":
+            raise ValueError("接口尚未按当前契约完成开发，请完成后再调试。")
     try:
         contract, endpoint = find_endpoint(read_confirmed_technical_plan(root), data.apiContractId, data.endpointId)
     except (ApiDesignError, FileNotFoundError):
@@ -77,7 +79,7 @@ def _sample(schema: dict[str, Any]) -> Any:
 
 def describe_internal_debug(data: DescribeInternalDebug) -> dict[str, Any]:
     """从已确认契约提取调试所需的请求参数与正文。"""
-    _, contract, endpoint = _target(data)
+    _, contract, endpoint = _target(data, require_completed=False)
     method, path = _address(endpoint)
     names = PATH_PARAMETER.findall(path)
     expand_debug_path(path, dict.fromkeys(names, "value"))

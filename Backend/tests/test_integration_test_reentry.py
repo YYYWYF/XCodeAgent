@@ -28,8 +28,10 @@ class IntegrationTestReentryTests(unittest.TestCase):
         )
         with bind_recovery_runtime(context), bind_node_recovery(state, node), patch(
             "app.graph.nodes.workspace_inspection.inspect_workspace", return_value={"workspace_revision": "current"},
-        ):
-            return prepare_integration_test_reentry(state, node)
+        ) as scan:
+            result = prepare_integration_test_reentry(state, node)
+            self.assertEqual(scan.call_args.kwargs, {"progress_node": node})
+            return result
 
     def test_checks_rerun_preserving_skip_and_budget(self):
         """当前磁盘复测不复用旧成功结果，不重开单测或清空额度。"""

@@ -5,24 +5,32 @@ import type { DebugMethod, InternalDebugDefinition, InternalDebugTarget } from '
 import type { Draft, Row } from '../../../DataSourcesPage/debugDraft'
 import { JSON_FIELD_TYPES, PATH_FIELD_TYPES } from '../../../DataSourcesPage/jsonFieldTypes'
 
-/** 用完整契约身份关联开发状态，保留当前契约下已完成的接口。 */
-export function completedInternalEndpoints(
+/** 按完整契约身份保留当前接口，开发状态只决定能否发送，不影响请求表单展示。 */
+export function internalDebugEndpoints(
   contracts: DevelopmentPlanningApiContract[],
   artifacts: DevelopmentArtifacts | undefined
 ) {
   return contracts.flatMap((contract) => contract.endpoints.flatMap((endpoint) => {
     const apiContractId = endpoint.apiContractId || contract.id
     const progress = artifacts?.endpoints[apiContractId]?.[endpoint.id]
-    if (progress?.initialDevelopmentStatus !== 'completed' || (progress.changeStatus ?? 'unchanged') !== 'unchanged') return []
     return [{
       key: JSON.stringify([apiContractId, endpoint.id]),
       apiContractId,
       endpointId: endpoint.id,
+      canSend: progress?.initialDevelopmentStatus === 'completed' && (progress.changeStatus ?? 'unchanged') === 'unchanged',
       name: endpoint.name || endpoint.summary || endpoint.path,
       method: endpoint.method,
       path: endpoint.path
     }]
   }))
+}
+
+/** 开发完成后的推荐入口只列出允许发送的接口，调试面板本身仍可查看全部正式接口。 */
+export function completedInternalEndpoints(
+  contracts: DevelopmentPlanningApiContract[],
+  artifacts: DevelopmentArtifacts | undefined
+) {
+  return internalDebugEndpoints(contracts, artifacts).filter((endpoint) => endpoint.canSend)
 }
 
 /** 从正式参数定义创建本轮默认请求，固定 Path 名称并启用必填字段。 */

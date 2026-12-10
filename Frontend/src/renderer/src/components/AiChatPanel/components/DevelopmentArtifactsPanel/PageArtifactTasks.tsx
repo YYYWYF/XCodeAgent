@@ -1,30 +1,28 @@
-import { Alert, Button, Progress } from 'antd'
-import { CheckCircleFilled, ClockCircleOutlined } from '@ant-design/icons'
-import type { ReactElement } from 'react'
-import type { PageArtifactOverview } from '../../../../service/pageArtifacts'
+import { Alert, Button } from 'antd'
+import { CheckCircleFilled, CheckCircleOutlined, CloseCircleFilled, LoadingOutlined, MinusCircleOutlined, ProfileOutlined, QuestionCircleOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons'
+import { useRef, useState, type ReactElement } from 'react'
 import type { WorkflowBuildExecutionSlice } from '../../../../typings'
+import type {
+  PageArtifactOverview,
+  PageDevelopmentRuntime
+} from '../../../../service/pageArtifacts'
 import { cx } from '../../../../utils'
 import './PageArtifactTasks.less'
+import PageTaskFailurePopover from './PageTaskFailurePopover'
 
-const TASK_LABELS: Record<string, string> = {
-  completed: '已完成',
-  already_satisfied: '已满足',
-  running: '执行中',
-  pending: '待执行',
-  failed: '失败',
-  blocked: '被阻塞',
-  skipped: '已跳过',
-  cancelled: '已取消',
-  unknown: '状态未记录'
+const TASK_STATUSES: Record<string, { label: string; tone: string; icon?: ReactElement }> = {
+  completed: { label: '已完成', tone: 'completed', icon: <CheckCircleFilled /> },
+  already_satisfied: { label: '已满足', tone: 'satisfied', icon: <CheckCircleOutlined /> },
+  running: { label: '进行中', tone: 'running', icon: <LoadingOutlined spin /> },
+  pending: { label: '待开始', tone: 'pending' },
+  failed: { label: '失败', tone: 'failed', icon: <CloseCircleFilled /> },
+  blocked: { label: '已阻塞', tone: 'failed', icon: <StopOutlined /> },
+  skipped: { label: '已跳过', tone: 'pending', icon: <MinusCircleOutlined /> },
+  cancelled: { label: '已取消', tone: 'pending', icon: <MinusCircleOutlined /> },
+  unknown: { label: '状态未记录', tone: 'pending', icon: <QuestionCircleOutlined /> }
 }
 
-/** 根据真实执行状态选择色彩，跳过、未知和取消不计作完成。 */
-function taskClass(status: string): string {
-  if (['completed', 'already_satisfied'].includes(status)) return 'done'
-  return ['running', 'failed'].includes(status) ? status : 'pending'
-}
-
-/** 只给页面及前置依赖的正式任务补充当前执行状态，保持原有任务范围和说明。 */
+/** 按任务与所属单元核对当前 Build 状态，不扩大正式任务范围。 */
 function currentTasks(
   tasks: PageArtifactOverview['tasks'],
   liveBuild?: WorkflowBuildExecutionSlice
@@ -43,37 +41,61 @@ function currentTasks(
   })
 }
 
-/** 展示正式任务及其原始说明，任务计数与页面开发状态独立。 */
+/** 在对应任务行提供原因悬停提示与重试，操作不依赖消息或会话身份。 */
 export default function PageArtifactTasks({
   overview,
+  runtime,
   liveBuild,
-  onReload
+  onReload,
+  onRetry,
+  disabled
 }: {
-  overview: PageArtifactOverview
+  overview: Pick<PageArtifactOverview, 'issues' | 'tasks' | 'flow'>
+  runtime?: PageDevelopmentRuntime
   liveBuild?: WorkflowBuildExecutionSlice
   onReload: () => void
+  onRetry?: (taskId: string) => Promise<boolean>
+  disabled?: boolean
 }): ReactElement {
-  const { issues, taskPlanAvailable } = overview
-  const tasks = currentTasks(overview.tasks, liveBuild)
+  const lock = useRef(false)
+  const [pending, setPending] = useState('')
+  const [failure, setFailure] = useState<{ taskId: string; message: string }>()
+  /** 同一列表只提交一次，拒绝或传输错误留在用户点击的任务行。 */
+  const retry = async (taskId: string): Promise<void> => {
+    if (lock.current || disabled || !onRetry) return
+    lock.current = true
+    setPending(taskId)
+    setFailure(undefined)
+    try {
+      await onRetry(taskId)
+    } catch (reason) {
+      setFailure({ taskId, message: reason instanceof Error ? reason.message : '任务重试失败。' })
+    } finally {
+      lock.current = false
+      setPending('')
+      onReload()
+    }
+  }
+  const { issues } = overview
+  const liveTasks = new Map(runtime?.tasks?.map((task) => [task.id, task.status]))
+  const tasks = currentTasks(overview.tasks, liveBuild).map((task) => ({
+    ...task,
+    status: liveTasks.get(task.id) || task.status
+  }))
   const completed = tasks.filter((task) =>
     ['completed', 'already_satisfied'].includes(task.status)
   ).length
   const satisfied = tasks.filter((task) => task.status === 'already_satisfied').length
-  const running = tasks.filter((task) => task.status === 'running').length
-  const failed = tasks.filter((task) => task.status === 'failed').length
   return (
     <section className={cx('page-artifact-task-section')} aria-label="开发任务">
       <div className={cx('page-artifact-section-heading')}>
-        <h3>开发任务</h3>
+        <h3><ProfileOutlined className={cx('page-artifact-section-icon')} aria-hidden="true" />开发任务</h3>
         {!issues.tasks && tasks.length > 0 && (
           <span className={cx('page-artifact-task-count')}>
-            {completed} / {tasks.length} {satisfied ? '已完成或满足' : '已完成'}
+            {completed} / {tasks.length} {satisfied ? '已完成或无需修改' : '已完成'}
           </span>
         )}
       </div>
-      <p className={cx('page-artifact-caption')}>
-        {taskPlanAvailable ? '来源：已确认开发计划' : '任务以正式确认后的开发计划为准'}
-      </p>
       {issues.tasks ? (
         <Alert
           type="error"
@@ -82,79 +104,48 @@ export default function PageArtifactTasks({
           description={issues.tasks}
           action={<Button onClick={onReload}>重试</Button>}
         />
-      ) : tasks.length ? (
-        <>
-          <Progress
-            percent={Math.round((completed / tasks.length) * 100)}
-            showInfo={false}
-            strokeWidth={4}
-            strokeColor="var(--wb-accent)"
-            trailColor="var(--wb-border)"
-          />
-          {(running > 0 || failed > 0) && (
-            <p className={cx('page-artifact-caption')}>
-              执行中 {running} · 失败 {failed}
-            </p>
-          )}
-          <div className={cx('page-artifact-tasks')}>
-            {tasks.map((task) => (
-              <details
-                className={cx('page-artifact-task')}
-                key={task.id}
-                open={tasks.length === 1 ? true : undefined}
-              >
-                <summary>
-                  <span className={cx('page-artifact-task-icon', taskClass(task.status))}>
-                    {['completed', 'already_satisfied'].includes(task.status) ? (
-                      <CheckCircleFilled />
-                    ) : (
-                      <ClockCircleOutlined />
-                    )}
-                  </span>
-                  <span className={cx('page-artifact-task-title')}>{task.title}</span>
-                  <span className={cx('page-artifact-task-scope')}>
-                    {task.scope === 'page' ? '本页任务' : '前置依赖任务'}
-                  </span>
-                  <span className={cx('page-artifact-task-status', taskClass(task.status))}>
-                    {TASK_LABELS[task.status] || `未识别状态：${task.status}`}
-                  </span>
-                </summary>
-                <div className={cx('page-artifact-task-detail')}>
-                  <p>{task.description || '任务未记录详细说明。'}</p>
-                  {task.failureReason && (
-                    <Alert type="error" showIcon message={task.failureReason} />
-                  )}
-                  {task.dependencies.length > 0 && (
-                    <p className={cx('page-artifact-caption')}>
-                      依赖任务：{task.dependencies.map((dependency) => dependency.title).join('、')}
-                    </p>
-                  )}
-                  {(task.owner || task.updatedAt) && (
-                    <div className={cx('page-artifact-task-meta')}>
-                      {task.owner && (
-                        <span>
-                          执行方 <b>{task.owner}</b>
-                        </span>
-                      )}
-                      {task.updatedAt && (
-                        <span>更新于 {new Date(task.updatedAt).toLocaleString()}</span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </details>
-            ))}
-          </div>
-          <p className={cx('page-artifact-caption', 'page-artifact-task-note')}>
-            包含本页及前置依赖任务；任务完成情况与页面开发状态分别记录。
-          </p>
-        </>
       ) : (
-        <p className={cx('page-artifact-empty')}>
-          {taskPlanAvailable
-            ? '当前正式开发计划尚未包含此页面的任务。'
-            : '尚未生成并确认开发任务。'}
-        </p>
+        <div className={cx('page-artifact-task-table-container')}>
+          <table className={cx('page-artifact-task-table')} aria-label="开发任务列表">
+            <thead><tr><th scope="col">任务</th><th scope="col">状态</th></tr></thead>
+            <tbody>
+              {tasks.length ? tasks.map((task) => {
+                const status = TASK_STATUSES[task.status] || TASK_STATUSES.unknown
+                // 重试请求可能丢失结束回执；已保存成功成果后，旧请求错误不再标记该任务。
+                const retryError = !['completed', 'already_satisfied'].includes(task.status) && failure?.taskId === task.id
+                  ? failure.message : undefined
+                const hasReason = task.status === 'failed' || Boolean(retryError)
+                return <tr key={task.id}>
+                  <td>{task.title}
+                    {task.status === 'failed' && task.failureReason &&
+                      <p className={cx('page-artifact-task-failure-summary')}>
+                        {task.failureReason.replace(/\s+/g, ' ').slice(0, 80)}
+                        {task.failureReason.length > 80 ? '…' : ''}
+                      </p>}
+                  </td>
+                  <td>
+                    <div className={cx('page-artifact-task-actions')}>
+                      <PageTaskFailurePopover task={task} flow={overview.flow} hasRetryAction={Boolean(onRetry)} retryError={retryError}>
+                        <span className={cx('page-artifact-task-status', `is-${status.tone}`, hasReason && 'has-reason')}
+                          tabIndex={hasReason ? 0 : undefined}
+                          aria-label={hasReason ? `${status.label}，查看原因与处理建议` : undefined}>
+                          <span aria-hidden="true">{status.icon || <i className={cx('page-artifact-task-pending')} />}</span>
+                          {status.label}
+                        </span>
+                      </PageTaskFailurePopover>
+                      {task.status === 'failed' && task.retryable && onRetry &&
+                        <Button type="link" size="small" icon={<ReloadOutlined />}
+                          className={cx('page-artifact-task-retry')}
+                          aria-label={`重试任务：${task.title}`} loading={pending === task.id}
+                          disabled={disabled || Boolean(runtime) || Boolean(pending)}
+                          onClick={() => { void retry(task.id) }}>重试</Button>}
+                    </div>
+                  </td>
+                </tr>
+              }) : <tr><td colSpan={2} className={cx('page-artifact-task-empty')}>暂未生成开发任务</td></tr>}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   )

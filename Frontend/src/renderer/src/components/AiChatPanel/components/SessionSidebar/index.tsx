@@ -12,7 +12,6 @@ import { useEffect, useState } from 'react'
 import freeChatIcon from '../../../../assets/icons/free-chat.svg'
 import type { ChatSessionSummary } from '../../../../service/chatSessions'
 import type {
-  ApplicationConfig,
   DevelopmentPlanningApiContract,
   DevelopmentPlanningEntityOption,
   DevelopmentPlanningPageTreeNode,
@@ -25,7 +24,7 @@ import ApplicationOutline from '../ApplicationOutline'
 import type { ApplicationOutlineProps } from '../ApplicationOutline'
 import FreeChatHistory from './FreeChatHistory'
 import TemporaryChatOverlay from '../TemporaryChatOverlay'
-import { useTemporaryChats } from './useTemporaryChats'
+import type { useTemporaryChats } from './useTemporaryChats'
 import './SessionSidebar.less'
 
 const COLLAPSED_SIDEBAR_WIDTH = 68
@@ -50,13 +49,14 @@ function SidebarAssetIcon({ source }: SidebarAssetIconProps): ReactElement {
 }
 
 type SessionSidebarProps = {
+  temporaryChats: ReturnType<typeof useTemporaryChats>
+  onOpenTemporaryChatInPanel?: (sessionId: string) => void
   onDocumentSelect?: ApplicationOutlineProps['onDocumentSelect']
   selectedDocumentKey?: ApplicationOutlineProps['selectedDocumentKey']
   planningCatalogStatus?: import('../../../../typings').PlanningCatalogStatus
   onPlanningCatalogRetry?: () => void
   activeSessionId?: string
   apiContracts: DevelopmentPlanningApiContract[]
-  application: ApplicationConfig
   deletingSessionId?: string
   advancingSessionId?: string
   dataSourcesActive: boolean
@@ -106,6 +106,8 @@ type SessionSidebarProps = {
 /** 组织工作台左侧快捷入口，并在非折叠模式下复用应用大纲。 */
 export default function SessionSidebar({
   onDocumentSelect,
+  temporaryChats,
+  onOpenTemporaryChatInPanel,
   selectedDocumentKey,
   planningCatalogStatus,
   onPlanningCatalogRetry,
@@ -114,7 +116,6 @@ export default function SessionSidebar({
   deletingSessionId,
   currentBranch,
   entities = [],
-  application,
   advancingSessionId,
   dataSourcesActive,
   dataSourcesEnabled,
@@ -152,7 +153,6 @@ export default function SessionSidebar({
   const [activeTemporaryChatId, setActiveTemporaryChatId] = useState<string | null>(null)
   const [resizing, setResizing] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH)
-  const temporaryChats = useTemporaryChats(workspaceRoot, application.id)
   const activeTemporaryChat = temporaryChats.sessions.find(
     (session) => session.id === activeTemporaryChatId
   )
@@ -201,14 +201,16 @@ export default function SessionSidebar({
     if (!workspaceRoot || historyReadOnly) return
     const sessionId = temporaryChats.createSession()
     setHistoryOpen(false)
-    setActiveTemporaryChatId(sessionId)
+    if (onOpenTemporaryChatInPanel) onOpenTemporaryChatInPanel(sessionId)
+    else setActiveTemporaryChatId(sessionId)
   }
 
   /** 从临时对话列表重新打开当前 Renderer 中保留的会话。 */
   const handleOpenTemporaryChat = (sessionId: string): void => {
     if (historyReadOnly || !temporaryChats.sessions.some((session) => session.id === sessionId)) return
     setHistoryOpen(false)
-    setActiveTemporaryChatId(sessionId)
+    if (onOpenTemporaryChatInPanel) onOpenTemporaryChatInPanel(sessionId)
+    else setActiveTemporaryChatId(sessionId)
   }
 
   /** 从临时对话列表关闭会话并立即清除其消息。 */

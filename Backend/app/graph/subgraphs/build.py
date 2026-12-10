@@ -71,6 +71,7 @@ from app.services.template_route_projector import (
     build_route_projector_input,
 )
 from app.services.build_dispatch import BuildDispatch
+from app.services.run_workers import is_run_cancelled_error
 from app.services.build_task_retry_queue import (
     register_build_scheduler, publish_build_retry_state, consume_build_task_retries, validate_task_retry,
 )
@@ -499,7 +500,13 @@ def _execute_deterministic_task(
                 workspace=workspace,
                 source_tool=source_tool,
                 action=lambda: executor(task, context),
+                capture_exceptions=True,
             )
+            if captured.error:
+                if is_run_cancelled_error(captured.error):
+                    return [], _filter_change_set_for_tasks(
+                        captured.code_change_set, [task], source_tool=source_tool)
+                raise captured.error
             raw_result = captured.value
             change_set = _filter_change_set_for_tasks(
                 captured.code_change_set, [task], source_tool=source_tool
@@ -508,6 +515,8 @@ def _execute_deterministic_task(
             raw_result = executor(task, context)
             change_set = None
     except Exception as exc:
+        if is_run_cancelled_error(exc):
+            return [], None
         reason = f"{type(exc).__name__}: {exc}"
         raw_result = _deterministic_dispatch_failure(
             task,
@@ -609,6 +618,7 @@ def _execute_owner_tasks(
             captured = capture_agent_file_changes(
                 workspace=workspace,
                 source_tool=source_tool,
+                capture_exceptions=True,
                 action=lambda: runner(
                     project_plan=state["project_plan"],
                     build_task_plan=state["build_task_plan"],
@@ -634,7 +644,16 @@ def _execute_owner_tasks(
                     on_tool_activity=record_tool_activity,
                 ),
             )
+            if captured.error:
+                if is_run_cancelled_error(captured.error):
+                    # 取消没有任务终态，但停止前的真实文件差异仍需保留并归属。
+                    return [], _filter_change_set_for_tasks(
+                        captured.code_change_set, owner_tasks, source_tool=source_tool,
+                        mutation_paths=mutation_paths)
+                raise captured.error
     except Exception as exc:
+        if is_run_cancelled_error(exc):
+            return [], None
         return (
             normalize_task_results(
                 dispatched_tasks=owner_tasks,
@@ -1264,17 +1283,18 @@ def _bound_build_task_plan_for_build(
             return {}, {}, ["Build Run 的任务计划副本路径与运行标识不一致。"]
         if latest_errors:
             return {}, {}, ["当前规划任务计划已失效，不能继续已绑定 Build Run。", *latest_errors]
-        if validate_current_plan and build_task_plan_sha256(latest_plan) != bound_sha256:
-            return {}, {}, ["已绑定 Build Run 的任务计划已变化；请以新的已确认计划重新启动 Build。"]
         try:
-            snapshot = load_build_task_plan_json(bound_path)
+            snapshot = load_build_task_plan_json(expected_snapshot_path)
         except (OSError, ValueError, TypeError):
             return {}, {}, ["Build Run 的只读任务计划副本无法读取。"]
         if not isinstance(snapshot, dict) or build_task_plan_sha256(snapshot) != bound_sha256:
             return {}, {}, ["Build Run 的只读任务计划副本摘要不匹配。"]
+        from app.services.build_plan_content import same_build_plan
+        if validate_current_plan and not same_build_plan(snapshot, latest_plan):
+            return {}, {}, ["已绑定 Build Run 的任务计划已变化；请以新的已确认计划重新启动 Build。"]
         return snapshot, {
             "build_run_id": bound_run_id,
-            "build_run_plan_path": bound_path,
+            "build_run_plan_path": str(expected_snapshot_path),
             "build_run_plan_sha256": bound_sha256,
         }, []
 
@@ -1308,7 +1328,14 @@ def _build_run_plan_drift_errors(state: ProjectState) -> list[str]:
     if latest_errors:
         return ["当前规划任务计划已失效，不能继续已绑定 Build Run。", *latest_errors]
     if build_task_plan_sha256(latest_plan) != bound_sha256:
-        return ["已绑定 Build Run 的任务计划已变化；请以新的已确认计划重新启动 Build。"]
+        from app.services.build_plan_content import same_build_plan
+        path = build_run_task_plan_json_path(state, str(state.get("build_run_id") or ""))
+        try:
+            bound = load_build_task_plan_json(path)
+            if build_task_plan_sha256(bound) != bound_sha256 or not same_build_plan(bound, latest_plan):
+                return ["已绑定 Build Run 的任务计划已变化；请以新的已确认计划重新启动 Build。"]
+        except (OSError, ValueError, TypeError):
+            return ["Build Run 的只读任务计划副本无法读取。"]
     return []
 
 
@@ -1615,6 +1642,8 @@ def _restore_build_runtime(
         raise RecoveryExecutionError("BUILD_RETRY_SCOPE_DRIFT", "Build 恢复范围已偏离原失败执行。")
     binding_keys = ("build_run_id", "build_run_plan_path", "build_run_plan_sha256")
     source_binding = tuple(str(source.get(key) or "") for key in binding_keys)
+    if source_binding[0]:
+        source_binding = (source_binding[0], str(build_run_task_plan_json_path(state, source_binding[0])), source_binding[2])
     entry_binding = tuple(str(state.get(key) or "") for key in binding_keys)
     if source.get("build_results") and not all(source_binding):
         raise RecoveryExecutionError("BUILD_RETRY_BINDING_DRIFT", "Build 失败结果缺少原 Run 的完整计划绑定。")
@@ -1839,8 +1868,11 @@ def _run_build_scheduler(
             if selected_retries or repaired_task:
                 raise
             state, scan_fields = restart_build_state(state)
-        # 单项和批量任务重试沿用已校验上下文；实际文件改动仍由调度器增量更新索引。
-        if not selected_retries and not repaired_task:
+        # 原任务重试沿用已有上下文；文件入口的新 Run 没有原 Graph 的目录资料，
+        # 必须先扫描当前工作区，不能只恢复任务进度就把空快照交给后端 Agent。
+        if (not selected_retries and not repaired_task) or (
+            selected_retries and not (state.get("workspace_snapshot") or state.get("workspace_snapshot_path"))
+        ):
             state, scan_fields = refresh_build_workspace(state)
     elif recovery is not None:
         if recovery.entry_state.get("build_execution_scope") != state.get("build_execution_scope"):
@@ -2238,6 +2270,13 @@ def _run_build_scheduler(
             iteration += 1
             completed_task, (results, code_change_sets) = completion
             ready_ids = [completed_task["id"]]
+            if not results and dispatch.cancelled():
+                # 主动中止未产生任务结果，恢复成待执行；真实成功或失败的回执照常提交。
+                running_tasks = [
+                    {**task, "status": "pending"}
+                    if task.get("id") == completed_task["id"] and task.get("status") == "running"
+                    else task for task in running_tasks
+                ]
             # 单任务结果完成后刷新代码图，再提交状态并释放依赖。
             refresh_code_graph_after_changes(
                 workspace_from_state(current_state),
@@ -2468,8 +2507,8 @@ def _run_build_scheduler(
     )
     route_projection_evidence: dict[str, Any] = {}
     if dispatch.cancelled():
-        workflow_status = "failed"
-        build_summary = {**build_summary, "status": "failed", "finalization_error": "当前运行已停止。"}
+        workflow_status = "requires_user_input"
+        build_summary = {**build_summary, "status": "paused"}
     if workflow_status == "completed":
         workspace = workspace_from_state(current_state)
         if workspace:
@@ -2555,6 +2594,7 @@ def _run_build_scheduler(
     )
     result["message"] = result["error"] or (
         completion_message if workflow_status == "completed"
+        else "开发已停止，可以继续开发。" if build_summary.get("status") == "paused"
         else f"Build 等待处理：{build_summary.get('failed', 0)} 个任务失败，可重试失败任务。"
         if build_summary.get("status") == "awaiting_task_retry"
         else "Build 等待确认。" if workflow_status == "requires_user_input"

@@ -28,7 +28,7 @@ class PlanningInterruptionSnapshot(FrozenPlanningModel):
     schema_version: Literal["planning-interruption.v1"] = "planning-interruption.v1"
     source_workflow_run_id: _Identifier
     source_planning_run_id: _Identifier
-    owner_session_id: _Identifier
+    owner_session_id: _Identifier | None
     thread_id: _Identifier
     source_revision: int = Field(ge=0)
     input_fingerprint: _Identifier
@@ -68,9 +68,8 @@ def planning_interruption_path(state: dict, source_workflow_run_id: str) -> Path
 def persist_planning_interruption(state: Mapping, run: PlanningRun) -> None:
     """串行提交后尽力保存当前候选；全局修复失效的旧指针不能再次复用。"""
 
-    owner = str(state.get("owner_session_id") or "").strip()
-    if not owner:
-        return
+    # 独立页面/API 请求没有聊天会话，候选仍由真实规划 Run 和完整产物范围隔离。
+    owner = str(state.get("owner_session_id") or "").strip() or None
     try:
         candidates = {
             key: run.candidates[unit.latest_candidate_id].model_dump(mode="json")
@@ -102,6 +101,7 @@ def persist_planning_interruption(state: Mapping, run: PlanningRun) -> None:
 
 def load_planning_interruption(
     state: Mapping, source_workflow_run_id: str,
+    *, workspace_resume: bool = False,
 ) -> PlanningInterruptionSnapshot | None:
     """只读取后端指定来源，并校验会话、线程及最近提交版本；异常放弃复用。"""
 
@@ -113,8 +113,9 @@ def load_planning_interruption(
         projection = load_planning_run(dict(state))
         if (
             snapshot.source_workflow_run_id != source_workflow_run_id
-            or snapshot.owner_session_id != state.get("owner_session_id")
-            or snapshot.thread_id != state.get("active_thread_id")
+            or (not workspace_resume and snapshot.owner_session_id != state.get("owner_session_id"))
+            or (not workspace_resume and snapshot.thread_id != state.get("active_thread_id"))
+            or (workspace_resume and dict(snapshot.build_execution_scope) != state.get("build_execution_scope"))
             or not projection
             or projection["workflow_run_id"] != source_workflow_run_id
             or projection["planning_run_id"] != snapshot.source_planning_run_id

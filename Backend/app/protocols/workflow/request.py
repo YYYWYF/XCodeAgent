@@ -231,7 +231,14 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
             raise ValueError(
                 "创建规划 UI 动作必须通过 applicationPlanningInteraction 提交。"
             )
-    if workflow_action == "start_modified_testing":
+    if workflow_action == "start_testing":
+        # 应用级按钮是本次明确的测试授权，使用新执行读取磁盘，不继承页面选择或旧确认。
+        if workflow_scope or explicit_resume_execution_run_id or clarification_answers or explicit_resume_from:
+            raise ValueError("start_testing 必须创建独立应用测试，不能携带恢复或阶段确认。")
+        resume_from = "integration_test"
+        resume_values_from_state = {}
+        resume_state = None
+    elif workflow_action == "start_modified_testing":
         # 二次修改已在独立 Graph 完成并释放占用；这是新测试执行，不恢复旧确认或旧质量结果。
         resume_from = "integration_test"
         resume_values_from_state = {}
@@ -528,6 +535,9 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         resume_state=resume_state,
     )
     from app.services.workflow_input_artifacts import pregraph_artifact_values
+    if workflow_action == "start_testing":
+        selectedPageId = selected_api_contract_id = selected_endpoint_id = selected_entity_id = ""
+        detail_target_type = ""
     artifact_entry_node = resume_from or "api_design_readiness_gate"
     artifact_target = {
         **{key: resume_values_from_state[key] for key in ("deleted_page_result", "deleted_endpoint_result")
@@ -536,7 +546,9 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         "selectedPageId": selectedPageId,
         "build_execution_scope": resume_values_from_state.get("build_execution_scope"),
     }
-    if not selected_endpoint_id and not selectedPageId and not revision_build_target_type:
+    if workflow_action == "start_testing":
+        artifact_target["build_execution_scope"] = {"type": "application", "targetId": "application"}
+    elif not selected_endpoint_id and not selectedPageId and not revision_build_target_type:
         artifact_target["build_execution_scope"] = (
             _optional_dict(payload.get("buildExecutionScope"))
             or _optional_dict(payload.get("build_execution_scope"))
@@ -559,7 +571,7 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
     )
     # formal revision continuation 不解析客户端构建范围；它的 scope 与
     # entry node 已由同一 lifecycle target 决定，必须保持原子一致。
-    if revision_build_target_type == "application" or api_design_gate_target_type == "application":
+    if workflow_action == "start_testing" or revision_build_target_type == "application" or api_design_gate_target_type == "application":
         build_execution_scope = {"type": "application", "targetId": "application"}
     elif revision_build_target_type == "page":
         build_execution_scope = {"type": "page", "targetId": selectedPageId}
@@ -713,7 +725,20 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         request = merge_initial_requirement_request(workspace, request, original_request)
     if workflow_scope in APPLICATION_PLANNING_SCOPES:
         resume_values["awaiting_initial_request"] = False
+    page_development = forwarded_props.get("pageDevelopment")
+    if page_development is not None:
+        if reference or server_state is not None or workflow_scope or explicit_resume_from:
+            raise ValueError("页面开发操作从当前项目文件开始，不接受会话恢复或调试入口。")
+        if isinstance(page_development, dict) and page_development.get("action") == "abandon":
+            raise ValueError("放弃任务计划请使用页面产物的独立操作。")
+        from app.services.page_development_request import page_development_inputs
+        resume_from, page_values = page_development_inputs(workspace, page_development)
+        resume_values.update(page_values)
+        selectedPageId = page_values["selectedPageId"]
+        build_execution_scope = page_values["build_execution_scope"]
+        resume_values.pop("active_run_id", None)
     return {
+        "page_development": page_development is not None,
         "plan_control_run_id": (
             _optional_text(payload.get("planControlRunId"))
             or _optional_text(payload.get("plan_control_run_id"))
@@ -1034,6 +1059,7 @@ def _supported_workflow_action(value: str) -> str:
         value
         if value
         in {
+            "start_testing",
             "start_modified_testing",
             "retry_failed_tasks",
             "retry_code_review",
@@ -1148,9 +1174,10 @@ def _supported_detail_target_type(value: str) -> str:
 
 
 def _resume_from_state(value: dict[str, Any] | None, *, workflow_scope: str = "") -> str:
-    """仅依据服务端 checkpoint 的待确认阶段确定继续节点。"""
+    """依据服务端确认现场或缺失现场时重建的中断节点确定继续入口。"""
 
-    if value and value.get("status") == "requires_user_input":
+    if value and (value.get("status") == "requires_user_input"
+                  or (not workflow_scope and value.get("status") == "interrupted")):
         return _supported_resume_node(_optional_text(value.get("phase")), workflow_scope=workflow_scope)
     return ""
 

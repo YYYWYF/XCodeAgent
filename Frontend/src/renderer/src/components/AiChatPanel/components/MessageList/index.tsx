@@ -290,6 +290,8 @@ type MessageListProps = {
   loadingHistory?: boolean
   historyError?: string
   onLoadOlderMessages?: () => Promise<void>
+  /** 当前页面概览已承接的单测确认，避免右侧重复显示同一个决定。 */
+  relocatedUnitTestRunId?: string
 
   applicationLifecycle?: ApplicationLifecycle
   /** 仅首次新建且尚未进入开发的应用允许展示模板准备卡。 */
@@ -377,6 +379,7 @@ type MessageListProps = {
 /** 渲染聊天消息、Workflow 最终状态、历史卡片结果和代码变更操作。 */
 export default function MessageList({
   history, loadingHistory = false, historyError, onLoadOlderMessages,
+  relocatedUnitTestRunId,
   applicationLifecycle,
   applicationTemplatePreparationEligible,
   codeChangeActionsDisabled,
@@ -838,6 +841,8 @@ export default function MessageList({
                   !isDuplicatePlanningReview &&
                   !(currentPlanningConfirmation && isCurrentPlanningReview) &&
                   !isDagConfirmation &&
+                  !(message.workflow?.runId === relocatedUnitTestRunId &&
+                    messageClarification?.mode === 'unit_test_confirmation') &&
                   ((requiresClarification && !isUiDesignConfirmationCard) ||
                     isLatestUiDesignConfirmationCard ||
                     isPlanningStageCard ||

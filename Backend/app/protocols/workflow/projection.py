@@ -851,7 +851,6 @@ def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, A
                     "projectPlan": update.get("project_plan"),
                     "clarification": clarification,
                     "requiresUserInput": True,
-                    "dagGeneration": update.get("dag_generation_progress"),
                 },
             }
         return {
@@ -987,7 +986,6 @@ def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, A
                     ) or clarification,
                     "clarification": clarification,
                     "requiresUserInput": True,
-                    "dagGeneration": update.get("dag_generation_progress"),
                 },
             }
         tasks = update.get("tasks") if isinstance(update.get("tasks"), list) else []
@@ -1004,7 +1002,6 @@ def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, A
                         "last_persisted_build_execution_scope"
                     ),
                     "buildTaskPlanPersisted": update.get("build_task_plan_persisted"),
-                    "dagGeneration": update.get("dag_generation_progress"),
                     "error": update.get("error"),
                 },
             }
@@ -1017,7 +1014,6 @@ def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, A
                 "buildTaskPlanConfirmation": update.get(
                     "build_task_plan_confirmation"
                 ),
-                "dagGeneration": update.get("dag_generation_progress"),
             },
         }
     if node_name == "build":
@@ -1680,7 +1676,6 @@ def _workflow_visual_payload(
         "acceptanceRequest": summary.get("acceptanceRequest"),
         "launchProgress": summary.get("launchProgress"),
         "tasks": result.get("tasks", []),
-        "dagGeneration": result.get("dag_generation_progress"),
         **(
             {"buildSummary": result["build_summary"]}
             if isinstance(result.get("build_summary"), dict)

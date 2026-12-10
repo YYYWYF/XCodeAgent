@@ -585,6 +585,13 @@ def _assert_application_mutation_admission(
         # 保留低层资源登记服务的独立能力；真实 Workflow request 会由 request adapter
         # 从 sessionId 注入 owner_session_id，再由本 guard 保护应用级 admission。
         return
+    # 页面和 API 开发共用真实执行占用；磁盘中的 running 标签本身不能形成运行锁。
+    from app.protocols.workflow.run_control import workflow_run_registry
+    live_runs = set(workflow_run_registry.workspace_active_runs(str(workspace)))
+    if any(run_id != replaces_run_id and run_id in live_runs
+           and execution.scope in {"page", "endpoint"}
+           for run_id, execution in current.active_executions.items()):
+        raise ApplicationLifecycleConflictError("当前应用已有页面或 API 正在开发，请等待停止或完成。")
     active_executions = [
         execution
         for run_id, execution in current.active_executions.items()
@@ -813,7 +820,7 @@ def record_abandoned_planning_result(
     draft_digest: str,
     base_confirmed_plan_digest: str | None,
     build_execution_scope: dict[str, Any],
-    owner_session_id: str,
+    owner_session_id: str | None,
     workflow_run_id: str = "",
 ) -> ApplicationLifecycle | None:
     """持久化 Planning result 的 Abandon tombstone，并收口对应待确认 execution。

@@ -16,6 +16,8 @@
     > .@{class-prefix}-ai-chat-main {
       grid-column: 3;
       grid-row: 1;
+      > .@{class-prefix}-stage-output-panel { flex: 1; min-height: 0; height: auto; }
+      > .@{class-prefix}-development-artifacts-placeholder { flex: 1; min-height: 0; }
     }
   }
 
@@ -49,6 +51,30 @@
     left: auto;
     right: 0;
   }
+}
+
+.@{class-prefix}-assistant-temporary-content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.@{class-prefix}-assistant-tool-content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  container-type: inline-size;
+  background: var(--wb-canvas);
+  color: var(--wb-text);
+  > .binding-workspace, > .internal-api-debug { flex: 1; min-height: 0; }
+}
+
+// 工具进入右侧窄栏后，缩小映射表单边距。
+@container (max-width: 620px) {
+  .@{class-prefix}-assistant-tool-content .binding-workspace .binding-editor { padding: 16px; }
 }
 
 // 窄窗口的文档与对话上下排列，快捷栏仍固定在最左边。

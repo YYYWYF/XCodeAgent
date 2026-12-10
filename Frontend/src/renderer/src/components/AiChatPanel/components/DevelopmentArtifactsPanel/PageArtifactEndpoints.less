@@ -1,0 +1,77 @@
+.@{class-prefix}-page-artifact-endpoints {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.@{class-prefix}-page-artifact-endpoint-card {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--wb-border);
+  border-radius: 9px;
+  // 复用开发进度卡片的浅紫渐变，明暗主题均由工作台令牌控制。
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--wb-accent) 4%, var(--wb-canvas)) 0%,
+    var(--wb-canvas) 65%
+  );
+}
+.@{class-prefix}-page-artifact-endpoint {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 12px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  > .anticon {
+    color: var(--wb-text-secondary);
+  }
+  strong {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  small {
+    display: block;
+    margin-top: 2px;
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+  }
+  &:hover strong {
+    color: var(--wb-accent);
+    text-decoration: underline;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: 3px;
+    border-radius: 3px;
+  }
+}
+.@{class-prefix}-page-artifact-endpoint-relationship {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--wb-border);
+  color: var(--wb-text);
+  font-size: 12px;
+  line-height: 1.7;
+  dt {
+    color: var(--wb-text-secondary);
+    font-weight: 400;
+  }
+  dd {
+    min-width: 0;
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}

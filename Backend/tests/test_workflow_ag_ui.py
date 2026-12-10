@@ -722,7 +722,6 @@ class FakeDagGenerationProgressGraph:
                 "phase": "prepare_build_tasks",
                 "status": "completed",
                 "tasks": [{"id": "page"}],
-                "dag_generation_progress": final_snapshot,
                 "timeline": ["prepare_build_tasks"],
             }
         }
@@ -912,12 +911,15 @@ class FakeEphemeralBuildActivityGraph:
             "ephemeral": True,
             "state": {
                 "phase": "build",
+                "build_execution_scope": {"type": "page", "targetId": "home"},
                 "build_summary": {"status": "running", "running": 1},
                 "build_execution_slice": {
                     "scope": {"type": "page", "targetId": "home"},
                     "tasks": [
                         {
                             "id": "page",
+                            "owner": "frontend",
+                            "unit_id": "page:home",
                             "status": "running",
                             "activeToolActivity": {
                                 "callId": "read-page",
@@ -927,9 +929,13 @@ class FakeEphemeralBuildActivityGraph:
                                 "message": "正在读取文件：/src/Page.tsx",
                                 "path": "/src/Page.tsx",
                             },
-                        }
+                        },
+                        {"id": "page-layout", "owner": "frontend", "unit_id": "page:home",
+                         "title": "实现页面布局", "status": "pending"},
+                        {"id": "api", "owner": "backend", "unit_id": "backend:api",
+                         "title": "实现查询接口", "status": "completed"},
                     ],
-                    "summary": {"total": 1, "running": 1},
+                    "summary": {"total": 3, "running": 1, "pending": 1, "completed": 1},
                 },
             },
         }
@@ -1756,8 +1762,8 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
         dag_index = next(
             index
             for index, event in enumerate(custom_events)
-            if event.get("name") == "agent-process"
-            and isinstance(event.get("value", {}).get("dagGeneration"), dict)
+            if event.get("name") == "development-process"
+            and event.get("value", {}).get("status") == "running"
         )
         self.assertLess(clear_index, dag_index)
 
@@ -1997,7 +2003,7 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
         self.assertIn('"status":"passed"', payload)
 
     def test_stream_emits_ordered_dag_generation_snapshots(self) -> None:
-        """DAG 子阶段应在节点完成前更新同一个稳定 ProcessStep。"""
+        """生成过程只发临时事件，节点返回后清理，不能写入消息过程或快照。"""
 
         async def collect() -> list[str]:
             """收集模拟 DAG 生成节点的全部 SSE 帧。"""
@@ -2016,12 +2022,8 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
         raw_frames = asyncio.run(collect())
         payload = "\n".join(raw_frames)
         frames = _decode_agent_process_frames(raw_frames)
-        dag_frames = [
-            frame
-            for frame in frames
-            if frame.get("id") == "workflow:prepare_build_tasks"
-            and isinstance(frame.get("dagGeneration"), dict)
-        ]
+        dag_frames = [event["value"] for event in _decode_custom_frames(raw_frames)
+                      if event.get("name") == "development-process"]
 
         self.assertNotIn("TOOL_CALL_START", payload)
         self.assertNotIn("TOOL_CALL_ARGS", payload)
@@ -2030,12 +2032,13 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
         self.assertFalse(
             any(frame.get("kind") in {"tool", "command"} for frame in frames)
         )
-        self.assertTrue(any(frame.get("kind") == "reasoning" for frame in frames))
-        self.assertEqual([frame["status"] for frame in dag_frames], ["running", "running", "completed"])
-        self.assertEqual(dag_frames[0]["dagGeneration"]["stages"][0]["status"], "running")
-        self.assertEqual(dag_frames[1]["dagGeneration"]["stages"][1]["status"], "running")
-        self.assertEqual(dag_frames[-1]["dagGeneration"]["tasks"][0]["id"], "page")
-        self.assertLess(dag_frames[-2]["sequence"], dag_frames[-1]["sequence"])
+        self.assertFalse(any(frame.get("kind") == "reasoning" for frame in frames))
+        self.assertEqual([frame["status"] for frame in dag_frames], ["running", "running", "cleared"])
+        self.assertEqual(dag_frames[0]["message"], "Unit DAG 骨架已生成。")
+        self.assertEqual(dag_frames[1]["message"], "正在调用任务规划模型。")
+        self.assertEqual(dag_frames[-1]["rows"], [])
+        self.assertNotIn("dagGeneration", json.dumps(frames))
+        self.assertNotIn("dagGeneration", json.dumps(_decode_workflow_run_frames(raw_frames)))
 
     def test_stream_forwards_planning_run_snapshot_and_terminal_status(self) -> None:
         """新 payload 经既有 event 分支完整透传，failed 不再显示为运行中。"""
@@ -2054,22 +2057,11 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
             )
             return [frame async for frame in stream]
 
-        frames = _decode_agent_process_frames(asyncio.run(collect()))
-        dag_frames = [
-            frame
-            for frame in frames
-            if frame.get("id") == "workflow:prepare_build_tasks"
-            and isinstance(frame.get("dagGeneration"), dict)
-            and frame["dagGeneration"].get("schemaVersion") == "dag-generation.v1"
-        ]
-
-        self.assertEqual([frame["status"] for frame in dag_frames], ["running", "failed"])
-        self.assertEqual(
-            [frame["dagGeneration"]["revision"] for frame in dag_frames],
-            [1, 2],
-        )
-        self.assertEqual(dag_frames[-1]["dagGeneration"]["status"], "failed")
-        self.assertEqual(dag_frames[-1]["dagGeneration"]["units"][0]["status"], "aborted")
+        frames = _decode_custom_frames(asyncio.run(collect()))
+        dag_frames = [frame["value"] for frame in frames if frame.get("name") == "development-process"]
+        self.assertEqual([frame["status"] for frame in dag_frames], ["running", "cleared"])
+        self.assertEqual(dag_frames[0]["rows"][0]["status"], "pending")
+        self.assertEqual(dag_frames[-1]["rows"], [])
 
     def test_stream_attaches_workspace_inspection_to_completed_step(self) -> None:
         """工作区完成帧应复用节点事件中的安全结构化摘要。"""
@@ -2466,7 +2458,7 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
         self.assertNotIn("buildExecutionSlice", terminal_frames[2])
 
     def test_ephemeral_build_activity_updates_step_without_entering_workflow_history(self) -> None:
-        """工具活动应实时更新构建卡，但不能写入 workflow-run 事件历史。"""
+        """工具活动只更新临时现场，不能写入消息过程、Workflow 历史或快照。"""
 
         async def collect() -> list[str]:
             stream = build_workflow_ag_ui_stream(
@@ -2483,18 +2475,19 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
         frames = asyncio.run(collect())
         process_frames = _decode_agent_process_frames(frames)
         workflow_frames = _decode_workflow_run_frames(frames)
-        activity_frame = next(
-            frame
-            for frame in process_frames
-            if frame.get("buildExecutionSlice", {}).get("tasks", [{}])[0].get(
-                "activeToolActivity"
-            )
-        )
-
+        temporary = [event["value"] for event in _decode_custom_frames(frames)
+                     if event.get("name") == "development-process"]
+        self.assertEqual(temporary[0]["rows"][0]["detail"], "正在读取文件：/src/Page.tsx")
         self.assertEqual(
-            activity_frame["buildExecutionSlice"]["tasks"][0]["activeToolActivity"]["callId"],
-            "read-page",
+            [(row["id"], row["owner"], row["unit_id"], row["status"])
+             for row in temporary[0]["rows"]],
+            [("page", "frontend", "page:home", "running"),
+             ("page-layout", "frontend", "page:home", "pending"),
+             ("api", "backend", "backend:api", "completed")],
         )
+        self.assertEqual(temporary[0]["scope"], {"type": "page", "targetId": "home"})
+        self.assertEqual(temporary[-1]["status"], "cleared")
+        self.assertNotIn("activeToolActivity", json.dumps(process_frames))
         self.assertNotIn("read-page", json.dumps(workflow_frames, ensure_ascii=False))
 
     def test_stream_emits_ag_ui_frames_for_openai_backed_workflow(self) -> None:

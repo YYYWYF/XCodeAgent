@@ -143,8 +143,38 @@ class BuildSchedulerTests(unittest.TestCase):
         self.assertEqual(results[0]["failure_category"], "runner_protocol_error")
         self.assertEqual(
             results[0]["scheduler_decision"]["action"],
-            "terminal_failure",
+            "retry",
         )
+
+    def test_protocol_failure_retry_preserves_completed_tasks_and_confirmation_gate(self) -> None:
+        """结果缺失可单项或批量重试，成功任务保持完成，确认门仍阻止执行。"""
+        from app.services.build_task_retry_queue import resolve_task_retry_ids
+
+        failed = [
+            {"id": task_id, "owner": "backend", "status": "failed", "dependencies": [],
+             "unit_id": "application:root", "failure_category": "runner_protocol_error"}
+            for task_id in ("edit", "members")
+        ]
+        completed = {"id": "done", "owner": "frontend", "status": "completed",
+                     "unit_id": "application:root", "dependencies": []}
+        tasks = [*failed, completed]
+        results = [{"task_id": task["id"], "status": "failed",
+                    "failure_category": "runner_protocol_error",
+                    "scheduler_decision": {"action": "terminal_failure"}} for task in failed]
+        state = {"tasks": tasks, "build_results": results,
+                 "build_task_plan": {"build_units": {"application:root": {
+                     "id": "application:root", "kind": "application", "task_ids": [task["id"] for task in tasks]}},
+                     "unit_graph": {"nodes": ["application:root"], "edges": []}}}
+        self.assertEqual(resolve_task_retry_ids(state, None), {"edit", "members"})
+        self.assertEqual(resolve_task_retry_ids(state, "edit"), {"edit"})
+        reset = reset_failed_tasks_for_retry(tasks, resolve_task_retry_ids(state, None))
+        self.assertEqual([task["status"] for task in reset], ["pending", "pending", "completed"])
+        self.assertEqual(reset[-1], completed)
+        summary = summarize_build_runtime(tasks, results)
+        self.assertEqual(summary["retryable_task_ids"], ["edit", "members"])
+        self.assertTrue(summary["retry_available"])
+        with self.assertRaises(ValueError):
+            resolve_task_retry_ids({**state, "clarification": {"mode": "confirmation"}}, None)
 
     def test_classifies_implementation_failure_as_repair(self) -> None:
         decision = classify_task_result(

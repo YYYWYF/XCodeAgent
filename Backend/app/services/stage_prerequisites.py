@@ -118,7 +118,9 @@ def regeneration_for_retry(workspace: str, node: str, graph=None, *, state: dict
         try:
             if key == "build_task_plan":
                 from app.workspace.task_documents import load_confirmed_build_task_plan
-                value = load_confirmed_build_task_plan(workspace)
+                from app.services.page_development_files import completed_page_build
+                completed = completed_page_build({**(state or {}), "workspace": workspace}, node)
+                value = completed[0] if completed else load_confirmed_build_task_plan(workspace)
             else:
                 from app.workspace.plan_documents import load_project_plan_json
                 value = load_project_plan_json(path, hydrate_detail_designs=True) if path.is_file() else None

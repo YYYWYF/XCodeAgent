@@ -111,11 +111,10 @@ export default function SourcePanel({
     if (initialFilePath) {
       const ancestors = ancestorDirPaths(tree, initialFilePath)
       if (ancestors.length > 0) {
-        // 展开到目标文件的祖先目录再加载。
+        // 目录已读到目标时同步展开；深层文件不要求先加载完整目录树。
         setExpanded((current) => new Set([...current, ...ancestors]))
-        void loadFile(initialFilePath)
-        return
       }
+      void loadFile(initialFilePath)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tree, initialFilePath, initialTried])

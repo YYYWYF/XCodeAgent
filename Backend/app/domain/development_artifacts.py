@@ -45,6 +45,13 @@ class DevelopmentArtifactProgress(DevelopmentArtifactModel):
     initial_development_status: Literal["pending", "in_progress", "completed"] = Field(
         default="pending", alias="initialDevelopmentStatus"
     )
+    # 只保存节点得出的稳定结论，正在检查或测试由当前内存执行提供。
+    prerequisite_status: Literal["pending", "passed", "blocked", "failed"] = Field(
+        default="pending", alias="prerequisiteStatus"
+    )
+    unit_test_status: Literal["pending", "completed", "skipped", "failed"] = Field(
+        default="pending", alias="unitTestStatus"
+    )
     completed_at: datetime | None = Field(default=None, alias="completedAt")
     completed_run_id: str | None = Field(default=None, alias="completedRunId")
     completed_thread_id: str | None = Field(default=None, alias="completedThreadId")

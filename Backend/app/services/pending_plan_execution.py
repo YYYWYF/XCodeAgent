@@ -6,7 +6,7 @@ from app.domain.application_lifecycle import ApplicationLifecycle, PendingIntera
 
 
 def pending_plan_execution_ids(
-    lifecycle: ApplicationLifecycle, *, owner_session_id: str,
+    lifecycle: ApplicationLifecycle, *, owner_session_id: str | None,
     planning_run_id: str, draft_digest: str, build_execution_scope: dict[str, Any],
 ) -> tuple[str, ...]:
     """只选择同 owner、范围及 DraftIdentity 的未提交确认门，不使用生成来源 Run 猜测。"""

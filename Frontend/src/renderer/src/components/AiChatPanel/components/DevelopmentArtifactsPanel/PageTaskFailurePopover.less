@@ -1,0 +1,95 @@
+.@{class-prefix}-page-task-failure-popover {
+  max-width: calc(100vw - 32px);
+  .ant-popover-inner {
+    border-radius: 12px;
+    border-color: var(--wb-border-strong);
+  }
+  .ant-popover-inner-content { padding: 0; }
+}
+.@{class-prefix}-page-task-failure-card {
+  width: 340px;
+  max-width: calc(100vw - 34px);
+  box-sizing: border-box;
+  padding: 16px;
+  color: var(--wb-text);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.@{class-prefix}-page-task-failure-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.@{class-prefix}-page-task-failure-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  .anticon { color: var(--wb-danger); }
+}
+.@{class-prefix}-page-task-failure-badge {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: 12px;
+  background: var(--wb-surface-subtle);
+  color: var(--wb-text-secondary);
+  font-size: 11px;
+}
+.@{class-prefix}-page-task-failure-reasons {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+  padding-left: 18px;
+  color: var(--wb-text-secondary);
+  overflow-wrap: anywhere;
+  li::marker { color: var(--wb-text-tertiary); }
+}
+.@{class-prefix}-page-task-failure-next {
+  padding: 10px 12px;
+  border: 1px solid var(--wb-accent-border);
+  border-radius: 8px;
+  background: var(--wb-accent-soft);
+  > span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--wb-accent);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  p { margin: 4px 0 0; overflow-wrap: anywhere; }
+}
+.@{class-prefix}-page-task-failure-details {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--wb-border);
+  summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--wb-text-secondary);
+    cursor: pointer;
+    list-style: none;
+    font-size: 12px;
+    &::-webkit-details-marker { display: none; }
+    &:hover { color: var(--wb-accent); }
+    &:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 3px; border-radius: 3px; }
+    .anticon { font-size: 10px; }
+  }
+  &[open] summary .anticon { transform: rotate(180deg); }
+  > div {
+    max-height: 180px;
+    overflow: auto;
+    margin-top: 8px;
+    padding: 10px;
+    border-radius: 6px;
+    background: var(--wb-surface-subtle);
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}

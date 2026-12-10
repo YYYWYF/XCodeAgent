@@ -1,5 +1,6 @@
 import { CloseOutlined } from '@ant-design/icons'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
+import { useEffect, useRef } from 'react'
 import { cx } from '../../../../utils'
 import type { WorkspaceDocKey } from '../../types'
 import { workspaceTabIsAvailable } from './tabAvailability'
@@ -19,55 +20,90 @@ export type WorkspaceTabKey =
   | 'stage-output'
   | WorkspaceDocKey
 
-export type WorkspaceTab = {
-  key: WorkspaceTabKey
+export type PanelTab<Key extends string> = {
+  key: Key
   label: string
   available: boolean
   /** 新 PendingPlan 首次就绪时短暂强调一次目标 Tab。 */
   attention?: boolean
   /** 当前仍有待确认内容时展示稳定、低干扰的状态点。 */
   pending?: boolean
+  closable?: boolean
 }
 
-type Props = {
-  tabs: WorkspaceTab[]
-  active: WorkspaceTabKey
-  onChange: (key: WorkspaceTabKey) => void
+export type WorkspaceTab = PanelTab<WorkspaceTabKey>
+
+type Props<Key extends string> = {
+  tabs: PanelTab<Key>[]
+  active?: Key
+  onChange: (key: Key) => void
+  onCloseTab?: (key: Key) => void
+  ariaLabel?: string
   /** 关闭工作区面板；不传时不渲染关闭按钮（只读回看没有"关闭"语义）。 */
   onClose?: () => void
+  /** 工作区级操作占据右上角，替代面板关闭入口。 */
+  action?: ReactNode
 }
 
 /** 工作区的 tab 条：预览始终可用，其余无内容的 tab 灰显。 */
-export default function RightPanelTabs({ tabs, active, onChange, onClose }: Props): ReactElement {
+export default function RightPanelTabs<Key extends string = WorkspaceTabKey>({
+  tabs,
+  active,
+  onChange,
+  onClose,
+  onCloseTab,
+  action,
+  ariaLabel = '工作区标签'
+}: Props<Key>): ReactElement {
+  const activeRef = useRef<HTMLButtonElement>(null)
+  /** 标签超出面板宽度时保持当前标签可见，不移动键盘焦点。 */
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [active, tabs.length])
   return (
     <header className={cx('workspace-tabs')}>
-      <div className={cx('workspace-tabs-list')}>
+      <div className={cx('workspace-tabs-list')} role="tablist" aria-label={ariaLabel}>
         {tabs.map((tab) => {
           const available = workspaceTabIsAvailable(tab.key, tab.available)
           return (
-            <button
-              key={tab.key}
-              type="button"
-              className={cx(
-                'workspace-tab',
-                active === tab.key && 'active',
-                tab.attention && 'attention',
-                tab.pending && 'pending'
-              )}
-              disabled={!available}
-              title={available ? tab.label : `${tab.label}（暂无内容）`}
-              aria-label={tab.pending ? `${tab.label}，有待确认内容` : tab.label}
-              onClick={() => onChange(tab.key)}
-            >
-              {tab.label}
-              {tab.pending ? (
-                <span className={cx('workspace-tab-pending-dot')} aria-hidden="true" />
+            <div className={cx('workspace-tab-item')} key={tab.key}>
+              <button
+                ref={active === tab.key ? activeRef : undefined}
+                type="button"
+                role="tab"
+                aria-selected={active === tab.key}
+                className={cx(
+                  'workspace-tab',
+                  active === tab.key && 'active',
+                  tab.attention && 'attention',
+                  tab.pending && 'pending'
+                )}
+                disabled={!available}
+                title={available ? tab.label : `${tab.label}（暂无内容）`}
+                aria-label={tab.pending ? `${tab.label}，有待确认内容` : tab.label}
+                onClick={() => onChange(tab.key)}
+              >
+                <span className={cx('workspace-tab-label')}>{tab.label}</span>
+                {tab.pending ? (
+                  <span className={cx('workspace-tab-pending-dot')} aria-hidden="true" />
+                ) : null}
+              </button>
+              {tab.closable && onCloseTab ? (
+                <button
+                  type="button"
+                  className={cx('workspace-tab-close')}
+                  aria-label={`关闭${tab.label}`}
+                  title={`关闭${tab.label}`}
+                  onClick={() => onCloseTab(tab.key)}
+                >
+                  <CloseOutlined />
+                </button>
               ) : null}
-            </button>
+            </div>
           )
         })}
       </div>
-      {onClose ? (
+      {action ? <div className={cx('workspace-tabs-action')}>{action}</div> : onClose ? (
         <button
           type="button"
           className={cx('workspace-tabs-close')}

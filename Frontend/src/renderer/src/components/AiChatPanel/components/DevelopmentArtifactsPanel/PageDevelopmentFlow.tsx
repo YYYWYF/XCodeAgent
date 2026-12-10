@@ -1,0 +1,343 @@
+import { Button } from 'antd'
+import {
+  ApartmentOutlined,
+  CheckOutlined,
+  InfoCircleOutlined,
+  LoadingOutlined,
+  MinusOutlined,
+  ReloadOutlined
+} from '@ant-design/icons'
+import { useRef, useState, type ReactElement } from 'react'
+import type { DevelopmentArtifactProgress } from '../../../../typings'
+import type {
+  PageDevelopmentFlow as Flow,
+  PageDevelopmentRuntime
+} from '../../../../service/pageArtifacts'
+import { cx } from '../../../../utils'
+import PageUnitTestDecision from './PageUnitTestDecision'
+import PagePrerequisiteBinding, { type PagePrerequisiteBindingProps } from './PagePrerequisiteBinding'
+import './PageDevelopmentFlow.less'
+import type { DevelopmentProcessTarget } from '../../../../service/developmentProcess'
+import { useDevelopmentProcess } from '../../hooks/useDevelopmentProcess'
+import { useTaskPlanAutoOpen } from '../../hooks/useTaskPlanAutoOpen'
+import PageDevelopmentProcess from './PageDevelopmentProcess'
+import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
+
+import { ACTIONS, STAGES, STATUS } from './pageDevelopmentFlowLabels'
+
+/** 用文件成果绘制稳定步骤，仅以真实内存运行覆盖正在执行的提示。 */
+export default function PageDevelopmentFlow({
+  flow: savedFlow,
+  subject = '页面',
+  progress,
+  issue,
+  runtime,
+  processTarget,
+  onStop,
+  stopping,
+  disabledReason,
+  submitting,
+  onUnitTestDecision,
+  onUnitTestDecisionVisibilityChange,
+  prerequisiteBinding,
+  failedTaskRetry,
+  onAction
+}: {
+  flow: Flow
+  subject?: '页面' | '接口'
+  progress?: Pick<DevelopmentArtifactProgress, 'prerequisiteStatus' | 'unitTestStatus'>
+  issue?: DevelopmentIssue
+  runtime?: PageDevelopmentRuntime
+  processTarget?: DevelopmentProcessTarget
+  onStop?: (runId?: string) => Promise<boolean>
+  stopping?: boolean
+  disabledReason?: string
+  submitting?: boolean
+  onUnitTestDecision?: (decision: 'run' | 'skip') => Promise<boolean>
+  onUnitTestDecisionVisibilityChange?: (visible: boolean) => void
+  prerequisiteBinding?: PagePrerequisiteBindingProps
+  failedTaskRetry?: { count: number; onRetry: () => void }
+  onAction: () => void
+}): ReactElement {
+  const flow = runtime ? savedFlow : developmentFlowAfterIssue(savedFlow, issue)
+  const process = useDevelopmentProcess(processTarget)
+  useTaskPlanAutoOpen(flow, processTarget,
+    Boolean(runtime || process || submitting || disabledReason), onAction)
+  const stopPendingRef = useRef(false)
+  const [stopPending, setStopPending] = useState(false)
+  const [stopError, setStopError] = useState('')
+  /** 文字按钮复用原结束动作；等待真实回执，不能提前伪装成已停止。 */
+  const stopExecution = async (): Promise<void> => {
+    if (!onStop || stopping || stopPendingRef.current) return
+    stopPendingRef.current = true
+    setStopPending(true)
+    setStopError('')
+    try {
+      if (!await onStop(process?.runId || runtime?.runId))
+        setStopError('尚未确认任务停止，请重试。')
+    } catch (reason) {
+      setStopError(reason instanceof Error ? reason.message : '停止执行失败，请重试。')
+    } finally {
+      stopPendingRef.current = false
+      setStopPending(false)
+    }
+  }
+  const stage = process?.stage || runtime?.stage || (prerequisiteBinding ? 'prerequisites' : flow.stage)
+  // 尚无完整候选时仍允许继续；沿原 generate 入口重新读取成果，不伪造可复用候选。
+  const pendingGeneration = stage === 'planning' && flow.status === 'pending' && flow.action === 'generate'
+  const operationError = currentDevelopmentIssue(flow, issue)
+  // 单测选择只由本产物已完成 Build 后的文件流程决定，与当前会话无关。
+  const showUnitTestDecision = stage === 'unit_test' && flow.action === 'unit_test' &&
+    (flow.status === 'pending' || flow.status === 'failed') && Boolean(onUnitTestDecision)
+  const failureReason = flow.failureReason || operationError
+  // 错误卡复用当前步骤的原动作，避免卡片外再出现一份继续／重试按钮。
+  const showErrorRetry = Boolean(failureReason && flow.action && !prerequisiteBinding && !showUnitTestDecision)
+  const batchRetry = flow.stage === 'build' && flow.action === 'continue_build' ? failedTaskRetry : undefined
+  const current = STAGES.findIndex((item) => item.id === stage)
+  // 运行提示可以定位正在做哪一步，完成勾选只能依据已经保存的成果位置。
+  // 本请求的 Build 开始回执也证明计划已保存，概览刷新前即可稳定显示生成任务完成。
+  const savedCurrent = Math.max(STAGES.findIndex((item) => item.id === flow.stage),
+    runtime?.planConfirmation === 'confirmed' ? STAGES.findIndex((item) => item.id === 'build') : -1)
+  // 从头开发进入较早步骤时，旧轮次的 Build 完成勾选不能冒充本轮已经完成。
+  const resultCurrent = runtime || process ? Math.min(savedCurrent, current) : savedCurrent
+  const runningText =
+    stage === 'planning'
+      ? '正在生成'
+      : stage === 'build'
+        ? '正在开发'
+        : stage === 'unit_test'
+          ? '正在测试'
+          : '正在检查'
+  const status = runtime?.planConfirmation === 'pending'
+    ? STATUS.awaiting_confirmation
+    : runtime || process
+    ? runningText
+    : pendingGeneration
+      ? '待继续生成'
+    : flow.status === 'pending' && stage === 'prerequisites'
+      ? '待检查'
+      : flow.status === 'pending' && stage === 'unit_test'
+        ? '待测试'
+        : STATUS[flow.status]
+  const heading = runtime
+    ? runningText
+    : pendingGeneration
+      ? '任务尚未生成完成，可以继续生成'
+    : stage === 'prerequisites'
+      ? prerequisiteBinding || flow.status === 'blocked'
+        ? '前置条件需要处理'
+        : flow.status === 'failed'
+          ? '前置检查未通过'
+          : `检查${subject}开发条件`
+      : flow.status === 'awaiting_confirmation'
+        ? '任务已生成，等待确认'
+        : flow.status === 'needs_regeneration'
+          ? `${subject}要求已更新，需要重新生成任务`
+          : flow.status === 'invalid_plan'
+            ? '计划已失效，需要重新开发'
+            : flow.status === 'ready'
+              ? '任务计划已确认'
+              : flow.status === 'partial'
+                ? '已有生成成果，可以继续生成'
+                : stage === 'completed'
+                  ? `${subject}开发已完成`
+                  : stage === 'unit_test'
+                    ? flow.status === 'skipped'
+                      ? '单元测试已跳过'
+                      : flow.status === 'passed'
+                        ? '单元测试已完成'
+                        : flow.status === 'failed'
+                          ? '单元测试未通过，可以继续处理'
+                          : '代码开发已完成，等待单元测试'
+                    : stage === 'build'
+                      ? flow.status === 'failed' ? '代码开发未完成，请查看原因' : '开发已暂停，可以继续开发'
+                      : flow.status === 'failed' ? '任务生成未完成，可以重新开发' : `生成${subject}开发任务`
+  const description = !runtime
+    ? flow.status === 'partial'
+      ? '已有部分任务生成结果，继续完成剩余内容。'
+      : flow.status === 'awaiting_confirmation'
+        ? '在右侧核对任务计划，确认后自动进入开发。'
+        : flow.status === 'needs_regeneration'
+          ? `原任务依据之前的${subject}要求生成，已不适用于当前${subject}。`
+          : flow.status === 'invalid_plan'
+            ? '当前任务计划与未完成开发使用的计划不一致，需要重新开发。'
+            : undefined
+    : undefined
+  const generatesPlan =
+    flow.action === 'regenerate' ||
+    flow.action === 'redevelop'
+  // 普通开发统一从标题按钮进入；步骤条下仅保留确认、绑定、继续等实际待办。
+  const showCurrent = !runtime && Boolean(
+    pendingGeneration || (flow.action && flow.action !== 'generate') || showUnitTestDecision || prerequisiteBinding || operationError
+  )
+  const stopButton = onStop && (runtime || process || stopPending || stopping) && <Button type="text"
+    className={cx('page-development-stop')} loading={stopPending || stopping}
+    disabled={stopPending || stopping || (!runtime && !process)}
+    title={!runtime && !process && !stopPending ? '当前没有正在执行的任务' : undefined}
+    onClick={() => void stopExecution()}>
+    {stopPending || stopping ? '正在停止…' : '停止执行'}
+  </Button>
+  return (
+    <section className={cx('page-development-flow')} aria-label={`${subject}开发流程`}>
+      <header className={cx('page-development-heading')}>
+        <h3>
+          <ApartmentOutlined />
+          开发进度
+        </h3>
+      </header>
+      {stopError && <p role="alert" className={cx('page-artifact-task-error')}>{stopError}</p>}
+      <div className={cx('page-development-card')}>
+        <ol className={cx('page-development-steps', !showCurrent && !process && 'compact')}>
+          {STAGES.map((item, index) => {
+            const active = index === current
+            const executing = active && Boolean(runtime || process)
+            const saved =
+              item.id === 'prerequisites'
+                ? prerequisiteBinding && !runtime ? 'blocked' : progress?.prerequisiteStatus || 'pending'
+                : item.id === 'unit_test'
+                  ? progress?.unitTestStatus || 'pending'
+                  : undefined
+            const done =
+              !executing &&
+              (saved
+                ? saved === 'passed' || saved === 'completed'
+                : index < resultCurrent || (!runtime && !process && flow.stage === 'completed'))
+            const skipped = !executing && saved === 'skipped'
+            const failed = !executing && (saved === 'blocked' || saved === 'failed')
+            const savedText =
+              saved === 'pending'
+                ? item.id === 'prerequisites'
+                  ? '待检查'
+                  : '待测试'
+                : saved === 'passed' || saved === 'completed'
+                  ? '已完成'
+                  : saved === 'skipped'
+                    ? '已跳过'
+                    : saved === 'blocked'
+                      ? '需要处理'
+                      : saved === 'failed'
+                        ? '未通过'
+                        : undefined
+            return (
+              <li
+                key={item.id}
+                aria-current={active ? 'step' : undefined}
+                className={cx(
+                  'page-development-step',
+                  done && 'done',
+                  skipped && 'skipped',
+                  failed && 'failed',
+                  active && 'active'
+                )}
+              >
+                <div className={cx('page-development-step-heading')}>
+                  <span className={cx('page-development-step-marker')} aria-hidden="true">
+                    {executing ? (
+                      <LoadingOutlined />
+                    ) : skipped ? (
+                      <MinusOutlined />
+                    ) : done ? (
+                      <CheckOutlined />
+                    ) : null}
+                  </span>
+                  <strong>{item.label}</strong>
+                </div>
+                <p className={cx('page-development-step-description')}>{item.description.replace('页面', subject)}</p>
+                <small>
+                  {savedText && !executing ? (
+                    savedText
+                  ) : active ? (
+                    <>
+                      <i
+                        className={cx(
+                          'page-development-dot',
+                          !runtime &&
+                            (flow.status === 'awaiting_confirmation' ||
+                              flow.status === 'invalid_plan' ||
+                              flow.status === 'needs_regeneration') &&
+                            'warning'
+                        )}
+                      />
+                      {status}
+                    </>
+                  ) : done ? (
+                    '已完成'
+                  ) : (
+                    '未开始'
+                  )}
+                </small>
+              </li>
+            )
+          })}
+        </ol>
+        {process && <PageDevelopmentProcess key={`${process.runId}:${process.nodeName}:${process.attempt}`}
+          process={process} actions={stopButton} workspaceRoot={processTarget?.workspaceRoot} />}
+        {showCurrent && !process && (
+          <div className={cx('page-development-current')} aria-live="polite">
+            <p className={cx('page-development-eyebrow')}>当前步骤 · {STAGES[current]?.label}</p>
+            {!showErrorRetry && <h3>{heading}</h3>}
+            <PageDevelopmentIssue message={failureReason} title={`${STAGES[current]?.label || '开发任务'}失败`}
+              onRetry={showErrorRetry ? batchRetry?.onRetry || onAction : undefined}
+              retryLabel={batchRetry ? `重试全部失败任务（${batchRetry.count}）`
+                : flow.action === 'continue_build' ? '继续开发' : undefined} retrying={submitting}
+              disabled={Boolean(disabledReason) || submitting} />
+            {stage === 'prerequisites' && prerequisiteBinding ? (
+              <PagePrerequisiteBinding key={prerequisiteBinding.scopeKey} {...prerequisiteBinding}
+                disabled={prerequisiteBinding.disabled || Boolean(disabledReason) || submitting} />
+            ) : showUnitTestDecision && onUnitTestDecision ? (
+              <PageUnitTestDecision onSubmit={onUnitTestDecision}
+                onVisibilityChange={onUnitTestDecisionVisibilityChange}
+                disabled={Boolean(disabledReason) || submitting} />
+            ) : (
+            <div className={cx('page-development-action-row')}>
+              {description && (
+                <p
+                  className={cx(
+                    'page-development-notice',
+                    (flow.status === 'invalid_plan' || flow.status === 'needs_regeneration') &&
+                      'warning'
+                  )}
+                >
+                  <InfoCircleOutlined />
+                  <span>{description}</span>
+                </p>
+              )}
+              {flow.action && !runtime && !showErrorRetry && (
+                <Button
+                  type="primary"
+                  icon={
+                    flow.action === 'regenerate' || flow.action === 'redevelop' ? (
+                      <ReloadOutlined />
+                    ) : undefined
+                  }
+                  onClick={onAction}
+                  disabled={Boolean(disabledReason) || submitting}
+                  loading={submitting}
+                >
+                    {pendingGeneration ? '继续生成' : flow.status === 'needs_regeneration'
+                    ? '重新生成任务'
+                    : flow.action === 'unit_test' &&
+                        (flow.status === 'passed' || flow.status === 'skipped')
+                      ? '完成开发'
+                      : ACTIONS[flow.action]}
+                </Button>
+              )}
+            </div>
+            )}
+            {!runtime && !prerequisiteBinding && flow.status === 'needs_regeneration' && (
+              <p className={cx('page-development-caption', 'page-development-instruction')}>
+                请重新生成任务，核对新计划并确认后，再开始代码开发。
+              </p>
+            )}
+            {!runtime && !prerequisiteBinding && generatesPlan && (
+              <p className={cx('page-development-caption')}>
+                重新生成后仍需你确认，才会开始开发。
+              </p>
+            )}
+            {disabledReason && <p className={cx('page-development-caption')}>{disabledReason}</p>}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}

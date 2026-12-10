@@ -507,7 +507,7 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(names["page:orders"], "当前订单列表页面")
             self.assertEqual(names["backend:module:orders-api"], "当前订单管理模块")
         self.assertTrue(events)
-        self.assertEqual(result["dag_generation_progress"], events[-1]["dag_generation"])
+        self.assertNotIn("dag_generation_progress", result)
 
     async def test_native_regenerate_failure_retries_consumed_operation(self) -> None:
         """无业务 failed checkpoint 的异常可经上方恢复入口重新调用操作服务。"""
@@ -646,10 +646,7 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
                 "draftDigest": identity.draft_digest,
             },
         )
-        self.assertEqual(
-            result["dag_generation_progress"]["planningRunId"],
-            identity.planning_run_id,
-        )
+        self.assertNotIn("dag_generation_progress", result)
         self.assertEqual(result["build_execution_scope"], current_scope)
         self.assertEqual(
             result["last_persisted_build_execution_scope"],
@@ -732,12 +729,12 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
             second = await adapter({**first, **self._state(scope)})
 
         self.assertEqual(first["planning_run_id"], "planning-blocked-first")
-        self.assertTrue(first["dag_generation_progress"])
+        self.assertNotIn("dag_generation_progress", first)
         self.assertEqual(second["status"], "requires_user_input")
         self.assertEqual(second["clarification"]["mode"], "build_prerequisite_error")
         self.assertEqual(second["planning_run_id"], "")
         self.assertEqual(second["draft_digest"], "")
-        self.assertEqual(second["dag_generation_progress"], {})
+        self.assertNotIn("dag_generation_progress", second)
         self.assertEqual(second["build_task_plan_confirmation"], {})
         self.assertEqual(second["pending_build_task_plan_path"], "")
         self.assertFalse(second["pending_build_task_plan_persisted"])

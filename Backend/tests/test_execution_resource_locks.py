@@ -39,6 +39,34 @@ from tests.entity_design_test_utils import confirm_entity_designs
 class ExecutionResourceLockTests(unittest.TestCase):
     """验证页面、API、数据源资源锁的解析和完整生命周期。"""
 
+    def test_application_test_entry_consumes_waiting_confirmation_without_checkpoint(self) -> None:
+        """全局测试可在刷新后从 Lifecycle 原子接管最后一个开发确认，无需原 checkpoint。"""
+        with tempfile.TemporaryDirectory() as directory:
+            _write_ready_lifecycle(directory)
+            start_workbench_execution(directory, scope="page", target_id="orders", page_id="orders",
+                thread_id="old-thread", run_id="old-run", phase="test_phase_confirmation")
+            waiting = update_workbench_execution(directory, run_id="old-run", phase="test_phase_confirmation",
+                status=WorkbenchExecutionStatus.AWAITING_USER,
+                pending_type=PendingInteractionType.TEST_PHASE_CONFIRMATION, pending_payload={})
+            with patch("app.services.development_artifacts.require_test_entry", return_value=waiting) as gate:
+                payload = begin_workflow_lifecycle({"workspace": directory, "workflow_action": "start_testing",
+                    "resume_values": {"build_execution_scope": {"type": "application", "targetId": "application"}}},
+                    thread_id="test-thread", run_id="test-run", phase="integration_test")
+            assert payload is not None
+            self.assertGreaterEqual(gate.call_count, 2)
+            self.assertNotIn("old-run", payload["activeExecutions"])
+            self.assertEqual(payload["activeExecutions"]["test-run"]["scope"], "application")
+
+    def test_application_test_entry_rejects_incomplete_catalog(self) -> None:
+        """绕过前端按钮直接提交时，后台仍阻止未完成的应用进入测试。"""
+        from app.services.development_artifacts import DevelopmentArtifactsIncompleteError
+        with tempfile.TemporaryDirectory() as directory:
+            _write_ready_lifecycle(directory)
+            with self.assertRaises(DevelopmentArtifactsIncompleteError):
+                begin_workflow_lifecycle({"workspace": directory, "workflow_action": "start_testing",
+                    "resume_values": {}}, thread_id="test-thread", run_id="test-run", phase="integration_test")
+            self.assertFalse(load_application_lifecycle(directory).active_executions)
+
     def test_confirm_commit_broadcasts_terminal_pending_refresh(self) -> None:
         """Confirm 提交点之后的 lifecycle event 必须立即广播 Pending 终态。"""
 

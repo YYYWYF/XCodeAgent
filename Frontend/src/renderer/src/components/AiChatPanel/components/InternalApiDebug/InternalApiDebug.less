@@ -48,14 +48,17 @@
     background: var(--wb-surface-subtle);
   }
 
-  &__selector.ant-select {
-    flex: 0 1 96px;
-    min-width: 72px;
+  &__name {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 160px;
+    overflow: hidden;
+    padding: 0 8px;
     border-inline-end: 1px solid var(--wb-border);
-    .ant-select-selector { background: transparent; color: var(--wb-text); border: 0; }
-    .ant-select-selection-item { color: var(--wb-text); }
-    .ant-select-selection-placeholder, .ant-select-arrow { color: var(--wb-text-secondary); }
-    &.ant-select-focused .ant-select-selector { box-shadow: inset 0 0 0 1px var(--wb-accent); }
+    color: var(--wb-text);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   &__method {
@@ -95,6 +98,16 @@
   &__send.ant-btn-primary {
     min-width: 78px;
 
+    // 禁用态沿用工作台令牌，避免 Ant Design 默认浅底在深色主题中形成白块。
+    &:disabled, &:disabled:hover, &:disabled:focus {
+      color: var(--wb-text-secondary);
+      background: var(--wb-control);
+      border-color: var(--wb-border-strong);
+      box-shadow: none;
+      text-shadow: none;
+      opacity: 1;
+    }
+
     &:not(:disabled) {
       color: var(--wb-canvas);
       background: var(--wb-accent);
@@ -110,20 +123,8 @@
   &__exchange .ant-tabs-tab-active .ant-tabs-tab-btn { color: var(--wb-accent); }
   &__exchange .ant-tabs-ink-bar { background: var(--wb-accent); }
   &__exchange .debug-history-row { justify-content: flex-start; }
+  &__exchange .debug-settings { color: var(--wb-text); }
 
-  &__options.ant-select-dropdown {
-    color: var(--wb-text);
-    background: var(--wb-surface);
-  }
-  &__options .ant-select-item { color: var(--wb-text); }
-  &__options .ant-select-item-option-active,
-  &__options .ant-select-item-option-selected { background: var(--wb-accent-soft); }
-  &__option {
-    display: grid;
-    gap: 2px;
-    strong, code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    code { color: var(--wb-text-secondary); font-size: 12px; }
-  }
 
 }
 @container (max-width: 380px) {

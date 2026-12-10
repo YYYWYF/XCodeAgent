@@ -1,0 +1,69 @@
+// 页面标题与左侧目录共用同一徽标及主题配色，组件不依赖目录容器。
+.@{class-prefix}-workbench-change-badge {
+  --req-green: #1a7f37;
+  --req-green-soft: rgba(26, 127, 55, 0.1);
+  --req-green-border: rgba(26, 127, 55, 0.3);
+  --req-orange: #b45309;
+  --req-orange-soft: rgba(180, 83, 9, 0.1);
+  --req-orange-border: rgba(180, 83, 9, 0.32);
+  align-self: center;
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  flex: 0 0 auto;
+  margin-inline-start: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  border: 1px solid transparent;
+  white-space: nowrap;
+
+  // 标题行已有 gap，避免叠加徽标外边距。
+  .@{class-prefix}-api-endpoint-title-row > &,
+  .@{class-prefix}-api-group-label > &,
+  .@{class-prefix}-outline-label-row > &,
+  .@{class-prefix}-page-artifact-title > & {
+    margin-inline-start: 0;
+  }
+  &.@{class-prefix}-is-completed {
+    color: var(--req-green);
+    background: var(--req-green-soft);
+    border-color: var(--req-green-border);
+  }
+  &.@{class-prefix}-is-modified {
+    color: var(--req-orange);
+    background: var(--req-orange-soft);
+    border-color: var(--req-orange-border);
+  }
+  &.@{class-prefix}-is-added,
+  &.@{class-prefix}-is-active {
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft, var(--wb-surface-subtle));
+    border-color: var(--wb-accent-border, var(--wb-border));
+  }
+  &.@{class-prefix}-is-unchanged {
+    color: var(--wb-text-secondary, #65666a);
+    background: var(--wb-surface-subtle, rgba(0, 0, 0, 0.04));
+    border-color: var(--wb-border, rgba(0, 0, 0, 0.08));
+  }
+  &.@{class-prefix}-is-deleted {
+    color: #cf1322;
+    background: rgba(255, 77, 79, 0.08);
+    border-color: rgba(255, 77, 79, 0.3);
+  }
+}
+.@{class-prefix}-workbench-shell[data-theme='dark'] .@{class-prefix}-workbench-change-badge {
+  --req-green: #4ac26b;
+  --req-green-soft: rgba(74, 194, 107, 0.16);
+  --req-green-border: rgba(74, 194, 107, 0.4);
+  --req-orange: #e8a13d;
+  --req-orange-soft: rgba(232, 161, 61, 0.16);
+  --req-orange-border: rgba(232, 161, 61, 0.42);
+  &.@{class-prefix}-is-deleted {
+    color: #ff7b72;
+    background: rgba(255, 123, 114, 0.14);
+    border-color: rgba(255, 123, 114, 0.36);
+  }
+}

@@ -96,7 +96,7 @@ def _new_planning_run_id() -> str:
 def _load_recovery_for_retry(
     workspace_state: Mapping[str, Any],
     source_workflow_run_id: str | None,
-    *, interrupted: bool = False,
+    *, interrupted: bool = False, workspace_resume: bool = False,
 ) -> PlanningRecoverySnapshot | PlanningInterruptionSnapshot | None:
     """按明确 source Workflow ID 尝试读取 Recovery，存储异常只降级为 fresh generation。"""
 
@@ -104,7 +104,7 @@ def _load_recovery_for_retry(
     if not source_id:
         return None
     if interrupted:
-        return load_planning_interruption(workspace_state, source_id)
+        return load_planning_interruption(workspace_state, source_id, workspace_resume=workspace_resume)
     try:
         recovery = load_planning_recovery(dict(workspace_state), source_id)
         # Graph 可在任务候选落盘后才失败；业务重试同样读取已提交候选，不能只认模型异常快照。
@@ -123,7 +123,7 @@ def persist_planning_recovery_if_applicable(
     state: Mapping[str, Any],
     error: DagPlanningError,
     *,
-    owner_session_id: str,
+    owner_session_id: str | None,
 ) -> bool:
     """尽力保存支持的 failed Run Snapshot，但绝不覆盖原始 Planning failure。
 
@@ -184,7 +184,7 @@ def _persist_validated_pending_plan(
     state: dict[str, Any],
     planned: ValidatedAssembledPlan,
     *,
-    owner_session_id: str,
+    owner_session_id: str | None,
 ) -> PendingPlanPersistenceResult:
     """通过唯一 Pending storage authority 写入，并在同一锁内回读身份。"""
 
@@ -252,6 +252,7 @@ async def run_mainline_planning(
     publish: SnapshotPublisher | None = None,
     recovery_source_workflow_run_id: str | None = None,
     recovery_interrupted: bool = False,
+    workspace_resume: bool = False,
 ) -> MainlinePlanningResult:
     """执行完整 PlanningRun，并仅在全局验证成功后原子写入 PendingPlan。
 
@@ -266,6 +267,7 @@ async def run_mainline_planning(
         workspace_state,
         recovery_source_workflow_run_id,
         interrupted=recovery_interrupted,
+        workspace_resume=workspace_resume,
     )
     try:
         planned = await plan_dag_sequential(

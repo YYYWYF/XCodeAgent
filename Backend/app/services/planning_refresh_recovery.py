@@ -28,7 +28,7 @@ class PlanningRefreshState(TypedDict, total=False):
     planningRunId: str
     # 仅记录 Pending 的来源 Workflow Run，不能作为后续 execution 接管令牌。
     workflowRunId: str
-    ownerSessionId: str
+    ownerSessionId: str | None
     draftDigest: str
     buildExecutionScope: dict[str, Any]
     confirmation: dict[str, Any]

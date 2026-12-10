@@ -12,7 +12,7 @@ from app.services.model_request_cancellation import (
     check_model_request, guard_model_response,
     check_async_model_request, guard_async_model_response,
 )
-from app.services.run_workers import bind_run_workers, run_worker, active_worker_runs
+from app.services.run_workers import RunCancelledError, bind_run_workers, run_worker, active_worker_runs
 from app.services.workspace_process_registry import workspace_process_registry
 
 
@@ -73,7 +73,7 @@ class ModelRequestCancellationTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 self.assertEqual(await cancellation, "cancelled")
                 self.assertTrue(closed.is_set())
-                self.assertIsInstance(errors[0], RuntimeError)
+                self.assertIsInstance(errors[0], RunCancelledError)
                 self.assertNotIn(run_id, active_worker_runs())
             finally:
                 release.set()

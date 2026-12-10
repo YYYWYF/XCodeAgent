@@ -176,7 +176,9 @@ function normalizeSessionProcessSteps(value: unknown): JsonRecord[] {
       ? readAuthorizationBootstrap(valueItem.authorizationBootstrap)
       : undefined
     const checks = normalizeSessionChecks(valueItem.checks)
-    const dagGeneration = normalizeSessionDagGeneration(valueItem.dagGeneration)
+    // 开发任务生成现场只存在于独立内存容器，不能随消息过程落盘。
+    const dagGeneration = valueItem.nodeName === 'prepare_build_tasks'
+      ? undefined : normalizeSessionDagGeneration(valueItem.dagGeneration)
     const workspaceInspection = normalizeSessionWorkspaceInspection(valueItem.workspaceInspection)
     const buildExecutionSlice =
       isJsonRecord(valueItem.buildExecutionSlice) &&

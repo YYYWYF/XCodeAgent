@@ -1,0 +1,196 @@
+"""只读页面与 API 开发的现有项目文件；不读取聊天、checkpoint 或恢复数据库。"""
+
+from pathlib import Path
+from typing import Any
+
+from app.branding import WORKSPACE_ARTIFACT_DIR
+from app.services.build_plan_content import same_build_plan
+from app.services.build_context_resolver import resolve_confirmation_context
+from app.services.build_scheduler import resolve_execution_slice
+from app.services.task_input_freshness import task_covers_current_input
+from app.services.stage_execution_artifacts import _result_candidates, _read_result_object, _file_digest
+from app.workspace.planning_run_documents import load_planning_run
+from app.workspace.planning_interruption_documents import PlanningInterruptionSnapshot, planning_interruption_path
+from app.workspace.task_documents import (
+    build_run_task_plan_json_path, build_task_plan_sha256,
+    load_build_task_plan_json, load_confirmed_build_task_plan,
+    load_pending_build_task_plan, validate_pending_self_digest,
+)
+
+
+def page_scope(page_id: str, api_contract_id: str | None = None) -> dict[str, str]:
+    """用页面或接口的完整稳定身份构造开发范围，不借用当前浏览会话。"""
+    return ({"type": "endpoint", "targetId": page_id, "apiContractId": api_contract_id}
+            if api_contract_id else {"type": "page", "targetId": page_id})
+
+
+def page_unit_report(workspace: Path, page_id: str, plan: dict) -> dict | None:
+    """只读取绑定该页原 Build 计划和当前源码的单测报告，不借用其他页面结果。"""
+    report = _read_result_object(workspace / WORKSPACE_ARTIFACT_DIR / "reports/unit-test-report.json")
+    context = (report or {}).get("artifact_context") or {}
+    files = context.get("files")
+    if (not report or context.get("build_execution_scope") != page_scope(page_id)
+            or context.get("plan_sha256") != build_task_plan_sha256(plan)
+            or not isinstance(files, dict)
+            or not all(value and _file_digest(workspace, path) == value for path, value in files.items())):
+        return None
+    return report
+
+
+def page_build_record(workspace: Path, page_id: str, api_contract_id: str | None = None) -> tuple[dict, dict] | None:
+    """读取完整产物目标最近已保存的 Build 结果与不可变计划，不相信旧绝对路径。"""
+    for path in _result_candidates(workspace / WORKSPACE_ARTIFACT_DIR / "plans/build-runs"):
+        record = _read_result_object(path)
+        if not record or record.get("build_execution_scope") != page_scope(page_id, api_contract_id):
+            continue
+        state = {"workspace": str(workspace)}
+        try:
+            plan = load_build_task_plan_json(build_run_task_plan_json_path(state, record.get("build_run_id")))
+            if build_task_plan_sha256(plan) != record.get("build_run_plan_sha256"):
+                raise ValueError("页面 Build 使用的计划副本校验失败。")
+        except (OSError, TypeError) as exc:
+            raise ValueError("页面 Build 使用的计划副本无法读取。") from exc
+        return record, plan
+    return None
+
+
+def page_generation_candidates(workspace: Path, page_id: str, api_contract_id: str | None = None) -> PlanningInterruptionSnapshot | None:
+    """只有当前规划真正保存的有效候选才提供继续生成，文件里的 active 不表示仍运行。"""
+    state = {"workspace": str(workspace)}
+    projection = load_planning_run(state)
+    if not projection or projection.get("build_execution_scope") != page_scope(page_id, api_contract_id):
+        return None
+    path = planning_interruption_path(state, projection["workflow_run_id"])
+    if not path.is_file():
+        return None
+    saved = PlanningInterruptionSnapshot.model_validate_json(path.read_text(encoding="utf-8"))
+    if (saved.source_planning_run_id != projection["planning_run_id"]
+            or saved.source_revision != projection["revision"]
+            or saved.build_execution_scope != page_scope(page_id, api_contract_id)
+            or not saved.candidates_by_unit
+            or projection.get("status") not in {"active", "validated"}):
+        return None
+    return saved
+
+
+def page_pending_plan(workspace: Path, page_id: str, api_contract_id: str | None = None) -> tuple[dict, Any] | None:
+    """从唯一真实草稿读取目标产物计划，不要求原会话或本机执行索引存在。"""
+    pending = load_pending_build_task_plan({"workspace": str(workspace)})
+    if pending is None:
+        return None
+    identity = validate_pending_self_digest(pending)
+    return (pending, identity) if dict(identity.build_execution_scope) == page_scope(page_id, api_contract_id) else None
+
+
+def page_plan_covers_current_input(workspace: Path, page_id: str, plan: dict, api_contract_id: str | None = None) -> bool:
+    """复用原任务覆盖规则判断本页计划是否仍适用，不用旧变更提示代替当前任务结论。"""
+    context = resolve_confirmation_context(workspace, page_scope(page_id, api_contract_id))
+    tasks = resolve_execution_slice(
+        build_task_plan=plan, tasks=list(plan["task_registry"].values()),
+        build_execution_scope=page_scope(page_id, api_contract_id),
+    )["tasks"]
+    # 只看本页实际会执行的任务，其他页面和 JSON 排版、运行进度不影响结果。
+    return bool(tasks) and all(task_covers_current_input(
+        task, context["project_plan"], context["build_context"],
+    ) for task in tasks)
+
+
+def page_development_flow(workspace: Path, page_id: str, progress: dict | None, lifecycle: Any, api_contract_id: str | None = None) -> dict:
+    """按已保存成果返回只读步骤和操作；运行中状态只能由本次内存流覆盖。"""
+    scope = page_scope(page_id, api_contract_id)
+    prerequisite = (progress or {}).get("prerequisiteStatus", "pending")
+    if prerequisite in {"blocked", "failed"}:
+        # 本轮前置受阻必须保留处理入口，旧任务和首次完成事实不能遮住当前缺项。
+        return {"stage": "prerequisites", "status": prerequisite, "action": "generate"}
+    # 首次完成事实保留；用户从头开发重置单测后，本轮不能继续冒充已经结束。
+    complete = bool(progress and progress.get("initialDevelopmentStatus") == "completed"
+                    and progress.get("unitTestStatus") in {"completed", "skipped"})
+    if complete and progress.get("changeStatus") != "changed":
+        # 完整流程已结束时只展示完成事实，不再读取或比较后来替换的计划。
+        return {"stage": "completed", "status": "completed", "action": None}
+    pending = page_pending_plan(workspace, page_id, api_contract_id)
+    if pending:
+        from app.services.planning_refresh_recovery import _pending_confirmation
+        plan, identity = pending
+        confirmation = _pending_confirmation(str(workspace), plan, identity)
+        # 页面动作只消费草稿身份，不把原会话归属作为请求字段传回。
+        confirmation["draftIdentity"] = {"planningRunId": identity.planning_run_id,
+                                         "draftDigest": identity.draft_digest}
+        if not page_plan_covers_current_input(workspace, page_id, plan, api_contract_id):
+            return {"stage": "planning", "status": "needs_regeneration", "action": "regenerate",
+                    "confirmation": confirmation}
+        return {"stage": "planning", "status": "awaiting_confirmation", "action": "confirm",
+                "confirmation": confirmation}
+    marker = lifecycle.extensions.get("planningResultLifecycle", {}) if lifecycle else {}
+    record = page_build_record(workspace, page_id, api_contract_id) if not complete else None
+    build_complete = bool(record and record[0].get("execution_stage") == "finalized"
+                          and ((record[0].get("progress") or {}).get("build_summary") or {}).get("status") == "completed")
+    try:
+        formal = load_confirmed_build_task_plan(workspace)
+    except (OSError, ValueError):
+        if not complete and not build_complete:
+            raise
+        formal = None
+    candidates = page_generation_candidates(workspace, page_id, api_contract_id)
+    confirmed_from = (formal or {}).get("confirmed_from") or {}
+    if (candidates and candidates.source_planning_run_id != confirmed_from.get("planning_run_id")
+            and candidates.source_planning_run_id != marker.get("planningRunId")):
+        return {"stage": "planning", "status": "partial", "action": "continue_generation",
+                "completedUnits": len(candidates.candidates_by_unit)}
+    abandoned = (marker.get("status") == "abandoned" and marker.get("buildExecutionScope") == scope
+                 and marker.get("baseConfirmedPlanDigest") == (build_task_plan_sha256(formal) if formal else None))
+    if abandoned:
+        return {"stage": "planning", "status": "pending", "action": "generate"}
+    # 已完成 Build 的单测继续使用原计划；完整页面结束后也不因后来覆盖的计划撤销完成事实。
+    if formal and formal.get("build_execution_scope") == scope and not build_complete:
+        if not page_plan_covers_current_input(workspace, page_id, formal, api_contract_id):
+            return {"stage": "planning", "status": "needs_regeneration", "action": "redevelop"}
+    if complete:
+        return {"stage": "completed", "status": "completed",
+                "action": "redevelop" if progress.get("changeStatus") == "changed" else None}
+    if record:
+        execution, bound = record
+        saved = execution.get("progress") or {}
+        summary = saved.get("build_summary") or {}
+        # Build 完成后不再比较当前计划，后续页面覆盖不能撤销已完成的开发。
+        if execution.get("execution_stage") == "finalized" and summary.get("status") == "completed":
+            unit_status = (progress or {}).get("unitTestStatus", "pending")
+            return {"stage": "unit_test", "status": "passed" if unit_status == "completed"
+                    else unit_status, "action": "unit_test"}
+        if not formal or not same_build_plan(bound, formal):
+            return {"stage": "build", "status": "invalid_plan", "action": "redevelop"}
+        selected = resolve_execution_slice(build_task_plan=bound, tasks=saved.get("tasks", []),
+                                           build_execution_scope=scope)["tasks"]
+        failed = [task for task in selected if task.get("status") == "failed"]
+        finalization_error = summary.get("finalization_error")
+        # 任务错误保留在各自任务行；收尾失败单独归属代码步骤，不把已完成任务改成失败。
+        reason = (f"{len(failed)} 个任务失败：" + "、".join(str(task.get("title") or task["id"]) for task in failed)
+                  + "。请在下方任务列表查看原因并处理。") if failed else (
+                      f"代码任务已完成，开发收尾失败：{finalization_error}" if finalization_error else "")
+        return {"stage": "build", "status": "failed" if failed or finalization_error else "paused",
+                "action": "continue_build", "failureReason": reason}
+    if formal and formal.get("build_execution_scope") == scope:
+        return {"stage": "build", "status": "ready", "action": "continue_build"}
+    if prerequisite == "passed":
+        return {"stage": "planning", "status": "pending", "action": "generate"}
+    return {"stage": "prerequisites", "status": prerequisite, "action": "generate"}
+
+
+def completed_page_build(state: dict, node: str) -> tuple[dict, dict] | None:
+    """单测只消费该产物已完成 Build 的文件结果，不受其他产物替换正式计划影响。"""
+    if node not in {"unit_test", "unit_test_repair", "test_phase_confirmation"}:
+        return None
+    scope = state.get("build_execution_scope") or {}
+    if scope.get("type") not in {"page", "endpoint"} or not state.get("workspace"):
+        return None
+    saved = page_build_record(Path(state["workspace"]).resolve(), scope.get("targetId"), scope.get("apiContractId"))
+    if saved:
+        record, plan = saved
+        progress = record.get("progress") or {}
+        if record.get("execution_stage") == "finalized" and (progress.get("build_summary") or {}).get("status") == "completed":
+            from app.services.build_scheduler import resolve_execution_slice
+            # 执行切片是可重算的内存投影；复用原调度器从已保存任务恢复，不增加落盘状态。
+            return plan, {**{key: value for key, value in progress.items() if key != "active_run_id"},
+                "build_execution_slice": resolve_execution_slice(build_task_plan=plan,
+                    tasks=progress.get("tasks") or [], build_execution_scope=scope)}
+    return None

@@ -4,14 +4,19 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.routes.page_artifacts import page_artifacts_router
 from app.services.application_lifecycle import create_application_lifecycle, write_application_lifecycle
+from app.services.application_lifecycle import load_application_lifecycle
 from app.domain.development_artifacts import DevelopmentArtifactProgress
 from app.services.page_artifact_overview import page_artifact_overview
+from app.services.endpoint_artifact_overview import endpoint_artifact_overview
+from app.services.page_artifact_tasks import page_tasks
+from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
 from app.workspace.task_documents import write_build_task_plan_json
 
 
@@ -26,11 +31,16 @@ class PageArtifactTests(unittest.TestCase):
         self.meta = self.root / ".devagentstudio"
         (self.meta / "plans").mkdir(parents=True)
         self.product = {"confirmation_status": "confirmed", "pages": [
-            {"pageId": "orders", "name": "订单列表", "path": "/page/orders", "description": "按状态查看订单", "goal": "核对订单"},
+            {"pageId": "orders", "name": "订单列表", "path": "/page/orders", "description": "按状态查看订单", "goal": "核对订单",
+             "information_items": [
+                 {"itemId": "orders_table", "label": "订单列表", "description": "展示订单编号和状态。"},
+                 {"itemId": "query_hint", "label": "查询提示", "description": "无订单时显示暂无订单。"},
+             ]},
             {"pageId": "other", "name": "另一页面", "path": "/page/other"},
         ]}
-        self.technical = {"confirmation_status": "confirmed", "entities": [], "pages": [{"pageId": "orders", "references": {
-            "endpoint_dependencies": [{"endpoint_id": "api.list"}]}}],
+        self.technical = {"artifact_type": "technical-plan", "confirmation_status": "confirmed", "entities": [], "pages": [{"pageId": "orders", "references": {
+            "endpoint_dependencies": [{"endpoint_id": "api.list", "usage": "展示订单列表",
+                                       "trigger": "首次加载及刷新列表时调用", "required_for_initial_load": True}]}}],
             "api_contracts": [{"id": "api", "endpoints": [{"id": "api.list", "name": "查询订单", "method": "GET", "path": "/api/orders"}]}]}
         self.write("plans/product-plan.json", self.product)
         self.write("plans/technical-plan.json", self.technical)
@@ -77,7 +87,11 @@ class PageArtifactTests(unittest.TestCase):
         result = self.overview()
         self.assertEqual(result["page"]["description"], "按状态查看订单")
         self.assertNotIn("branchName", result)
-        self.assertNotIn("goal", result["page"])
+        self.assertEqual(result["page"]["goal"], "核对订单")
+        self.assertEqual(result["page"]["informationItems"], [
+            {"id": "orders_table", "label": "订单列表", "description": "展示订单编号和状态。"},
+            {"id": "query_hint", "label": "查询提示", "description": "无订单时显示暂无订单。"},
+        ])
         self.assertEqual([task["id"] for task in result["tasks"]], ["orders.ui", "api.list"])
         self.assertEqual([task["scope"] for task in result["tasks"]], ["page", "dependency"])
         self.assertEqual(result["progress"]["initialDevelopmentStatus"], "pending")
@@ -95,6 +109,95 @@ class PageArtifactTests(unittest.TestCase):
         self.plan["task_registry"]["orders.ui"]["failure_reason"] = "真实构建失败"
         self.save_tasks()
         self.assertEqual(self.overview()["tasks"][0]["failureReason"], "真实构建失败")
+        self.assertIn("未找到该任务对应的执行记录", self.overview()["tasks"][0]["retryUnavailableReason"])
+
+    def test_retry_restrictions_use_latest_results_and_confirmation(self) -> None:
+        """失败说明跟随真实结果与确认门，允许重试时不误报缺少记录或需要修复。"""
+        task = {**self.plan["task_registry"]["orders.ui"], "status": "failed", "failure_category": "timeout"}
+        for category, summary, expected, retryable in [
+            ("timeout", {}, "", True),
+            ("contract_mismatch", {}, "任务要求与现有实现存在冲突", False),
+            ("compile_error", {}, "代码实现或验收未通过", False),
+            ("timeout", {"status": "requires_confirmation"}, "当前开发正在等待确认", False),
+            ("database_approval_required", {}, "需要先处理审批或确认", False),
+            ("unsupported_failure", {}, "当前失败类型不支持直接重试", False),
+        ]:
+            with self.subTest(category=category, summary=summary):
+                progress = {"tasks": [task], "build_summary": summary, "build_results": [
+                    {"task_id": task["id"], "status": "failed", "failure_category": "timeout"},
+                    {"task_id": task["id"], "status": "failed", "failure_category": category},
+                ]}
+                record = {"execution_run_id": "saved-run", "progress": progress}
+                with patch("app.services.page_development_files.page_build_record", return_value=(record, self.plan)):
+                    result = page_tasks(self.root, "orders")
+                failed = next(item for item in result["tasks"] if item["id"] == task["id"])
+                self.assertEqual(failed["retryable"], retryable)
+                self.assertIn(expected, failed["retryUnavailableReason"])
+                self.assertNotIn("未找到", failed["retryUnavailableReason"])
+                self.assertEqual(result["buildExecutionRunId"], "saved-run")
+
+    def test_bound_build_without_progress_keeps_planned_tasks_visible(self) -> None:
+        """页面和接口刚绑定计划但尚无进度时仍展示任务，不计算重试资格或写盘。"""
+        from app.services.build_task_retry_queue import resolve_task_retry_ids
+        from app.services.unit_task_manifest import backend_module_unit_id
+
+        module = backend_module_unit_id("api")
+        plan = {**self.plan, "unit_graph": {
+            "nodes": ["page:orders", module], "edges": []}, "task_registry": {
+                "orders.ui": {**self.plan["task_registry"]["orders.ui"],
+                              "status": "pending", "dependencies": []},
+                "api.list": {**self.plan["task_registry"]["api.list"],
+                             "status": "pending", "unit_id": module,
+                             "deliverables": [{"target_id": "api.list"}]},
+            }}
+        record = {"execution_run_id": "bound-run", "execution_stage": "bound", "progress": None}
+        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+        for read, expected in [(self.overview, "orders.ui"),
+                               (lambda: endpoint_artifact_overview(str(self.root), "api", "api.list"), "api.list")]:
+            with self.subTest(task=expected), patch(
+                "app.services.page_development_files.page_build_record", return_value=(record, plan),
+            ), patch("app.services.build_task_retry_queue.resolve_task_retry_ids", wraps=resolve_task_retry_ids) as retry:
+                result = read()
+                self.assertNotIn("tasks", result["issues"])
+                self.assertTrue(result["taskPlanAvailable"])
+                self.assertEqual([task["id"] for task in result["tasks"]], [expected])
+                self.assertEqual(result["tasks"][0]["status"], "pending")
+                self.assertFalse(result["tasks"][0]["retryable"])
+                self.assertEqual(result["buildExecutionRunId"], "bound-run")
+                retry.assert_not_called()
+        self.assertEqual(before, {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()})
+
+    def test_malformed_saved_progress_still_reports_read_failure(self) -> None:
+        """已保存的畸形进度不能当成尚无进度，避免隐藏真实数据损坏。"""
+        record = {"execution_run_id": "saved-run", "progress": {"build_results": []}}
+        with patch("app.services.page_development_files.page_build_record", return_value=(record, self.plan)):
+            self.assertEqual(self.overview()["issues"]["tasks"], "'tasks'")
+
+    def test_endpoint_relationship_ignores_progress_and_preserves_lifecycle(self) -> None:
+        """关联项只由技术规划决定，读取不修改接口状态或带入同契约的无关接口。"""
+        from app.services.application_lifecycle import load_application_lifecycle
+
+        self.technical["api_contracts"][0]["endpoints"].append(
+            {"id": "api.other", "name": "无关接口", "method": "GET", "path": "/api/other"})
+        self.write("plans/technical-plan.json", self.technical)
+        expected = [{"apiContractId": "api", "endpointId": "api.list", "name": "查询订单",
+                     "method": "GET", "path": "/api/orders", "summary": "",
+                     "usage": "展示订单列表", "trigger": "首次加载及刷新列表时调用"}]
+        for status in ("pending", "in_progress", "completed"):
+            with self.subTest(status=status):
+                lifecycle = load_application_lifecycle(self.root)
+                lifecycle.development_artifacts.endpoints["api"] = {
+                    "api.list": DevelopmentArtifactProgress(initialDevelopmentStatus=status, **(
+                        {"completedAt": "2026-12-06T00:00:00Z", "completedRunId": "endpoint-run",
+                         "completedThreadId": "endpoint-thread"} if status == "completed" else {}))}
+                write_application_lifecycle(self.root, lifecycle)
+                before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+                self.assertEqual(self.overview()["endpoints"], expected)
+                self.assertEqual(before, {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()})
+        (self.meta / "application-lifecycle.json").write_text("broken", encoding="utf-8")
+        result = self.overview()
+        self.assertIn("progress", result["issues"])
+        self.assertEqual(result["endpoints"], expected)
 
     def test_corruption_and_unconfirmed_sources_are_not_empty_success(self) -> None:
         """损坏和未确认任务单独报错，不清空或伪造其他来源。"""
@@ -132,6 +235,73 @@ class PageArtifactTests(unittest.TestCase):
             for kind in ["TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "CUSTOM", "STATE_SNAPSHOT"]:
                 self.assertIn(kind, types)
             self.assertEqual(events[-1]["result"]["pageArtifact"]["status"], expected)
+            if expected == "completed":
+                page = events[-1]["result"]["pageArtifact"]["overview"]["page"]
+                self.assertEqual(page["goal"], "核对订单")
+                self.assertEqual(page["informationItems"][0]["id"], "orders_table")
+
+    def test_prerequisites_reopen_from_current_files_without_sessions_or_writes(self) -> None:
+        """页面和接口重开均读取当前映射，完整身份隔离目标且不改写检查结论。"""
+        lifecycle = load_application_lifecycle(self.root)
+        lifecycle.development_artifacts.pages["orders"].prerequisite_status = "blocked"
+        lifecycle.development_artifacts.endpoints["api"] = {
+            "api.list": DevelopmentArtifactProgress(prerequisiteStatus="blocked")}
+        write_application_lifecycle(self.root, lifecycle)
+        self.technical["api_contracts"].append({"id": "unrelated", "endpoints": [
+            {"id": "unrelated.list", "method": "GET", "path": "/unrelated"}]})
+        self.write("plans/technical-plan.json", self.technical)
+        for read in [self.overview, lambda: endpoint_artifact_overview(str(self.root), "api", "api.list")]:
+            for path in ["/api/orders", "/api/current-orders"]:
+                self.technical["api_contracts"][0]["endpoints"][0]["path"] = path
+                self.write("plans/technical-plan.json", self.technical)
+                before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+                for _ in range(2):
+                    result = read()
+                    self.assertEqual(result["prerequisites"]["designs"], [{
+                        "api_contract_id": "api", "endpoint_id": "api.list", "method": "GET",
+                        "path": path, "status": "pending", "designed": False,
+                        "reason": "缺少当前版 API 设计产物。"}])
+                    self.assertEqual(result["progress"]["prerequisiteStatus"], "blocked")
+                self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_prerequisite_read_failure_keeps_other_regions_and_all_ready_waits_for_detection(self) -> None:
+        """读取异常明确展示；当前映射齐全也不替用户确认或写成检查通过。"""
+        lifecycle = load_application_lifecycle(self.root)
+        lifecycle.development_artifacts.pages["orders"].prerequisite_status = "blocked"
+        write_application_lifecycle(self.root, lifecycle)
+        with patch("app.services.development_prerequisite_overview.api_design_readiness",
+                   side_effect=ManagedMetadataResourceBusyError()):
+            result = self.overview()
+        self.assertIn("内置数据库正在执行操作", result["issues"]["prerequisites"])
+        self.assertEqual(result["page"]["id"], "orders")
+        self.assertNotIn("prerequisites", result)
+        ready = {"ready": True, "api_designs": [{"api_contract_id": "api", "endpoint_id": "api.list",
+                 "method": "GET", "path": "/api/orders", "designed": True, "status": "confirmed", "reason": ""}]}
+        with patch("app.services.development_prerequisite_overview.api_design_readiness", return_value=ready):
+            result = self.overview()
+        self.assertTrue(result["prerequisites"]["designs"][0]["designed"])
+        self.assertEqual(result["flow"], {"stage": "prerequisites", "status": "blocked", "action": "generate"})
+        self.assertEqual(load_application_lifecycle(self.root).development_artifacts.pages["orders"].prerequisite_status, "blocked")
+
+    def test_old_tasks_and_completion_do_not_hide_current_prerequisite_blockers(self) -> None:
+        """旧开发成果继续保留，但重新检查受阻后重开应先展示缺项并进入原门禁。"""
+        from app.services.page_development_request import page_development_inputs
+
+        self.save_tasks()
+        lifecycle = load_application_lifecycle(self.root)
+        lifecycle.development_artifacts.pages["orders"] = DevelopmentArtifactProgress(
+            initialDevelopmentStatus="completed", prerequisiteStatus="blocked", unitTestStatus="pending",
+            completedAt="2026-12-06T00:00:00Z", completedRunId="old-run", completedThreadId="old-thread")
+        write_application_lifecycle(self.root, lifecycle)
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        result = self.overview()
+        self.assertEqual(result["flow"], {"stage": "prerequisites", "status": "blocked", "action": "generate"})
+        self.assertTrue(result["tasks"])
+        self.assertTrue(result["prerequisites"]["designs"])
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        entry, fields = page_development_inputs(str(self.root), {"pageId": "orders", "action": "generate"})
+        self.assertEqual(entry, "api_design_readiness_gate")
+        self.assertEqual(fields["selectedPageId"], "orders")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,23 @@
+.@{class-prefix}-endpoint-artifact-overview {
+  .@{class-prefix}-endpoint-artifact-description {
+    margin: 18px 0 26px;
+    h3 .anticon { color: var(--wb-accent); margin-right: 8px; }
+  }
+  .@{class-prefix}-endpoint-artifact-description-card {
+    padding: 18px;
+    border: 1px solid var(--wb-border-strong);
+    border-radius: 9px;
+    background: var(--wb-canvas);
+    > p { white-space: pre-wrap; line-height: 1.8; }
+    dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 18px 0 0; }
+    dl > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 12px; }
+    dt { color: var(--wb-text-secondary); font-weight: normal; }
+    dd { margin: 0; min-width: 0; }
+  }
+  code { color: var(--wb-text); background: var(--wb-surface-subtle); border-radius: 4px; padding: 2px 5px; }
+  .@{class-prefix}-endpoint-design-result { padding: 0; }
+  .ant-collapse { border-radius: 6px; overflow: hidden; }
+}
+@container artifact-detail (max-width: 680px) {
+  .@{class-prefix}-endpoint-artifact-description-card dl { grid-template-columns: minmax(0, 1fr); }
+}

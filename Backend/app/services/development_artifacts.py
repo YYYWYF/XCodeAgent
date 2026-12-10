@@ -380,7 +380,7 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
                 and execution.status in ACTIVE_STATUSES
                 for execution in state.active_executions.values()
             )
-            progress = DevelopmentArtifactProgress(initialDevelopmentStatus="in_progress" if active else "pending")
+            progress = progress.model_copy(update={"initial_development_status": "in_progress" if active else "pending"})
         # 本轮变更类型：只有"已完成 + 本轮改过"才需要重做，未完成的产物本来就要开发。
         # 已经针对本轮变更重新开发完成的目标，变更结论已经落实，不再算作待重做。
         status = _target_change_status(target, changed_pages, changed_endpoints)

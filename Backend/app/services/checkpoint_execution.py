@@ -194,6 +194,9 @@ def interpret_checkpoint(source, snapshot, graph) -> CheckpointExecution | None:
 
 async def read_checkpoint_execution(source, graph) -> CheckpointExecution | None:
     """有界读取最新原执行现场，历史中的旧失败不能覆盖较新的成功或确认。"""
+    if getattr(graph, "checkpointer", False) is None:
+        # 缺失现场的只读动作投影使用无存储 Graph，不为展示按钮创建空数据库。
+        return None
     from app.services.retry_preparation import await_checkpoint_preparation
     reads = _checkpoint_reads.get()
     key = (source.workspace, source.thread_id, source.run_id, id(graph))
@@ -211,7 +214,10 @@ async def read_checkpoint_execution(source, graph) -> CheckpointExecution | None
             if current is not None and (current.status != DurableExecutionStatus.FAILED or current.node):
                 return current
         latest = None
-        async for snapshot in graph.aget_state_history(config):
+        history = getattr(graph, "aget_state_history", None)
+        if history is None:
+            return None
+        async for snapshot in history(config):
             result = interpret_checkpoint(source, snapshot, graph)
             if result is not None:
                 if latest is None:

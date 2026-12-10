@@ -22,7 +22,7 @@ _locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 @dataclass(frozen=True)
 class RetryHint:
-    """只保留 checkpoint 提供的节点和原始用户要求。"""
+    """保留现场中的节点和要求，现场缺失时只提供已登记开发节点的重执行提示。"""
 
     node: str
     request: str
@@ -53,6 +53,11 @@ def _execution_retry_hint(execution, graph, source) -> RetryHint | None:
             node = "integration_test"
         if node in graph.nodes and node not in {"workflow_entry", "handle_failure", "await_user_input", "__end__"}:
             return RetryHint(node=node, request=execution.request)
+    if execution is None:
+        from app.services.missing_checkpoint_restart import missing_checkpoint_node
+        node = missing_checkpoint_node(source, graph)
+        if node:
+            return RetryHint(node=node, request="继续执行当前开发目标。")
     return None
 
 
@@ -169,7 +174,7 @@ def _stopped_workbench_source(source: DurableExecutionRecord) -> bool:
 
 
 async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any, *, allow_stopped: bool = False):
-    """读取完整失败现场、刷新磁盘输入，再串行交接运行归属并重新执行一次。"""
+    """优先读取失败现场，缺失则从当前成果重建，刷新输入并串行交接一次执行。"""
     if source.execution_kind == "application_planning":
         from app.services.planning_recovery_facts import read_planning_facts, planning_continue_context
         facts = await read_planning_facts(source.workspace, source.thread_id, graph)
@@ -188,12 +193,17 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
     from app.services.retry_node_state import retry_node_state, refresh_retry_node_inputs
 
     async with _locks.setdefault((source.workspace, source.run_id), asyncio.Lock()):
-        # 节点和完整输入必须来自同一份已提交现场，不拼接其他 Run 的历史状态。
+        # 有现场沿原路径读取；确实缺失时只重建原节点输入，不把读取故障当作缺失。
         checkpoint = await read_checkpoint_execution(source, graph)
         hint = _execution_retry_hint(checkpoint, graph, source)
         if hint is None:
             await release_unretryable_execution(source)
             raise RecoveryExecutionError("RETRY_ENTRY_NOT_FOUND", NO_RETRY_ENTRY)
+        if checkpoint is None:
+            from app.persistence.execution_recovery import get_latest_execution_for_thread
+            latest = await get_latest_execution_for_thread(source.workspace, thread_id=source.thread_id)
+            if latest is not None and latest.run_id != source.run_id:
+                raise RecoveryExecutionError("RECOVERY_SOURCE_SUPERSEDED", "任务已有新的执行，请刷新后操作。")
         lifecycle = load_application_lifecycle(source.workspace)
         await require_failed_run_drained(source.run_id)
         from app.services.failed_execution_reconciliation import reconcile_failed_execution_lifecycle
@@ -201,11 +211,13 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
         lifecycle = load_application_lifecycle(source.workspace)
         execution = lifecycle.active_executions.get(source.run_id) if lifecycle else None
         node = hint.node
-        issue = _retry_artifact_issue(source, node, graph, {**checkpoint.values, "workspace": source.workspace})
+        from app.services.missing_checkpoint_restart import missing_checkpoint_values
+        values = checkpoint.values if checkpoint is not None else missing_checkpoint_values(source, node)
+        issue = _retry_artifact_issue(source, node, graph, {**values, "workspace": source.workspace})
         # 开发重试只重新检查原节点，不能把“重试”解释为修订上游文档。
         if issue and (source.execution_kind == "application_planning" or issue.key == "build_task_plan"):
             node = "api_design_readiness_gate" if issue.key == "build_task_plan" else issue.node
-        state = retry_node_state(checkpoint.values, node, planning=False)
+        state = retry_node_state(values, node, planning=False)
         if issue and node == "technical_planning_begin":
             state["application_planning_recovery_boundary"] = {}
         if _failed_test_retry(source) and node == "integration_test":

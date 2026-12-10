@@ -184,8 +184,8 @@ class BusinessNodeRetryTests(unittest.IsolatedAsyncioTestCase):
                 if context.workspace_lease:
                     context.workspace_lease.release()
 
-    async def test_missing_checkpoint_is_notice_and_releases_only_source(self):
-        """缺失入口没有重试动作，释放旧占用后其他会话仍可启动。"""
+    async def test_missing_checkpoint_offers_node_restart_and_explicit_release_is_scoped(self):
+        """现场缺失仍提供原节点入口，显式结束只释放目标执行的占用。"""
         with tempfile.TemporaryDirectory() as workspace:
             _write_ready_workbench_lifecycle(workspace)
             start_workbench_execution(workspace, scope="page", target_id="page-a", page_id="page-a",
@@ -209,8 +209,8 @@ class BusinessNodeRetryTests(unittest.IsolatedAsyncioTestCase):
 
             source = self.source(workspace)
             plan = await retry_action_plan(source, MissingGraph())
-            self.assertEqual(plan.reason_code, "RETRY_ENTRY_NOT_FOUND")
-            self.assertIsNone(plan.primary_action)
+            self.assertEqual(plan.reason_code, "BUSINESS_NODE_RETRY_READY")
+            self.assertEqual(plan.primary_action.target_node, "build")
             await release_unretryable_execution(source)
             current = load_application_lifecycle(workspace)
             self.assertNotIn("source", current.active_executions)

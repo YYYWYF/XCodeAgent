@@ -12,6 +12,7 @@ import { createAgUiHttpAgent } from './authentication'
 import { parseRecoveryFailureDiagnostic } from './recoveryActionPlan'
 import { readWorkspaceToolActivity } from './workspaceToolActivity'
 import { appendTechnicalPlanningOutput, retainTechnicalPlanningOutput } from './technicalPlanningOutput'
+import { beginDevelopmentProcess, endDevelopmentProcess, receiveDevelopmentProcess, receiveDevelopmentTestProcess } from './developmentProcess'
 import type {
   ApplicationConfig,
   ApplicationPlanningInteraction,
@@ -32,6 +33,7 @@ import type {
 } from '../typings'
 
 export type SendWorkflowMessageOptions = {
+  pageDevelopment?: import('./pageArtifacts').PageDevelopmentRequest
   applicationPlanningRecovery?: { action: 'continue'; workspaceRoot: string; applicationId: string }
   workspaceRoot?: string
   sessionId?: string
@@ -121,6 +123,7 @@ export function buildWorkflowForwardedProps(
     sessionId: options.sessionId,
     editorMode: options.editorMode,
     application: options.application,
+    pageDevelopment: options.pageDevelopment,
     clarificationAnswers: options.clarificationAnswers,
     applicationPlanningInteraction: options.applicationPlanningInteraction,
     applicationPlanningRecovery: options.applicationPlanningRecovery,
@@ -683,6 +686,12 @@ export class AgUiChatSession {
     })
 
     let workflow: WorkflowRunPayload | undefined
+    // 独立页面/API 请求首帧可能尚无 State；使用本次明确目标绑定展示，后续沿服务端范围。
+    const developmentScope = options.pageDevelopment
+      ? options.pageDevelopment.pageId !== undefined
+        ? { type: 'page', targetId: options.pageDevelopment.pageId }
+        : { type: 'endpoint', targetId: options.pageDevelopment.endpointId, apiContractId: options.pageDevelopment.apiContractId }
+      : options.buildExecutionScope
     let toolCalls: ToolCallRecord[] = []
     let processSteps: ProcessStepRecord[] = []
     let runErrorMessage = ''
@@ -696,6 +705,10 @@ export class AgUiChatSession {
     const subscriber: AgentSubscriber = {
       onCustomEvent: ({ event }) => {
         if (!acceptingEvents) return
+        if (event.name === 'development-process') {
+          receiveDevelopmentProcess(runId, event.value)
+          return
+        }
         if (event.name === 'technical-planning.output') {
           const next = appendTechnicalPlanningOutput(workflow, event.value)
           if (next && next !== workflow) {
@@ -722,6 +735,7 @@ export class AgUiChatSession {
         if (event.name === 'agent-process') {
           const step = readProcessStep(event.value)
           if (step) {
+            receiveDevelopmentTestProcess(runId, step, workflow?.state?.buildExecutionScope || developmentScope)
             processSteps = mergeProcessStep(processSteps, step)
             options.onProcessSteps?.(processSteps)
           }
@@ -782,12 +796,14 @@ export class AgUiChatSession {
       },
       onRunErrorEvent: ({ event }) => {
         if (!acceptingEvents) return
+        endDevelopmentProcess(runId)
         // RUN_ERROR 是运行失败终态；HttpAgent 不会自动 reject，需要在会话边界显式抛出。
         runErrorMessage = event.message || 'Workflow 运行失败，请重试。'
         runErrorCode = event.code
       },
       onRunFinishedEvent: () => {
         if (!acceptingEvents) return
+        endDevelopmentProcess(runId)
         // HTTP 流结束不等于节点完成；停服导致的提前 EOF 必须进入原连接错误路径。
         runFinished = true
       },
@@ -810,6 +826,7 @@ export class AgUiChatSession {
     }
 
     const runId = randomUUID()
+    beginDevelopmentProcess(runId, options.workspaceRoot || '')
     this.activeAgent = requestAgent
     this.activeRunId = runId
     this.activeWorkspaceRoot = options.workspaceRoot
@@ -831,6 +848,7 @@ export class AgUiChatSession {
     } finally {
       // 收口后丢弃旧 transport 的迟到帧，防止覆盖暂停态或下一轮执行。
       acceptingEvents = false
+      endDevelopmentProcess(runId)
       this.finishActiveRun(runId, requestAgent)
     }
     if (runErrorMessage) {
@@ -842,7 +860,7 @@ export class AgUiChatSession {
       })
     }
     // 映射检测、对话及一次性续接必须收到结束回执，提前断流不能伪装为检测成功。
-    if (!runFinished && (options.clarificationAnswers?.api_design_gate || options.buildTaskRetry || options.buildTaskRepair || options.conversation || options.workflowAction === 'continue_revision_build' ||
+    if (!runFinished && (options.pageDevelopment || options.clarificationAnswers?.api_design_gate || options.buildTaskRetry || options.buildTaskRepair || options.conversation || options.workflowAction === 'continue_revision_build' ||
       workflow?.state?.workflow_scope === 'conversation')) {
       throw new Error('未收到运行结束回执，当前任务结果尚未确认。请重新同步当前节点状态。')
     }

@@ -1,0 +1,56 @@
+.@{class-prefix}-page-development-current .@{class-prefix}-agent-error-card .ant-btn {
+  // 错误卡内统一使用当前主题的危险色，覆盖概览按钮默认的紫色交互。
+  color: var(--wb-danger);
+  background: color-mix(in srgb, var(--wb-danger) 5%, transparent);
+  border-color: transparent;
+
+  &:hover:not(:disabled),
+  &:focus:not(:disabled),
+  &:focus-visible:not(:disabled),
+  &:active:not(:disabled) {
+    color: var(--wb-danger);
+    background: color-mix(in srgb, var(--wb-danger) 10%, transparent);
+    border-color: transparent;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--wb-danger);
+    outline-offset: 3px;
+  }
+
+  &:disabled {
+    color: var(--wb-danger);
+    background: color-mix(in srgb, var(--wb-danger) 5%, transparent);
+  }
+
+  &[ant-click-animating-without-extra-node='true']::after,
+  &[ant-click-animating='true']::after,
+  .ant-click-animating-node {
+    display: none;
+  }
+}
+
+.@{class-prefix}-page-development-issue {
+  margin: 10px 0;
+  color: var(--wb-text);
+  summary {
+    cursor: pointer;
+    color: var(--wb-text-secondary);
+    overflow-wrap: anywhere;
+    &:hover { color: var(--wb-accent); }
+    &:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 3px; }
+  }
+  pre {
+    max-height: 200px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 8px 0 0;
+    padding: 10px;
+    background: var(--wb-canvas);
+    border: 1px solid var(--wb-border);
+    border-radius: 6px;
+    color: var(--wb-text);
+    font: inherit;
+  }
+}

@@ -1,0 +1,41 @@
+import type { ReactElement } from 'react'
+import { AgUiRunError } from '../../../../service/agUiAgent'
+import type { PageDevelopmentFlow } from '../../../../service/pageArtifacts'
+import AgentErrorCard from '../../../AgentErrorCard'
+import './PageDevelopmentIssue.less'
+
+export type DevelopmentIssue = { stage: PageDevelopmentFlow['stage']; message: string; restart?: boolean }
+
+/** 使用本次失败帧的实际步骤归属错误；没有失败快照时保留点击时的步骤。 */
+export function developmentIssue(reason: unknown, stage: DevelopmentIssue['stage'], restart = false): DevelopmentIssue {
+  const workflow = reason instanceof AgUiRunError ? reason.workflow : undefined
+  // 最终失败帧的 phase 可能是 failed；从本轮最后进入的节点定位实际失败步骤。
+  const phase = workflow?.summary.phase === 'failed'
+    ? [...workflow.events].reverse().find((event) => event.nodeName)?.nodeName
+    : workflow?.summary.phase
+  const failedStage = phase === 'build' ? 'build'
+    : phase?.startsWith('unit_test') || phase === 'test_phase_confirmation' ? 'unit_test'
+      : phase === 'prepare_build_tasks' || phase === 'inspect_workspace' ? 'planning' : stage
+  return { stage: failedStage, message: reason instanceof Error ? reason.message : '本步骤操作失败，请重试。', restart }
+}
+
+/** 从头开发失败时展示本轮失败步骤，不能借旧 Build 成果显示为已推进到单测。 */
+export function developmentFlowAfterIssue(flow: PageDevelopmentFlow, issue?: DevelopmentIssue): PageDevelopmentFlow {
+  if (!issue?.restart || flow.status === 'awaiting_confirmation') return flow
+  return { stage: issue.stage, status: 'failed', action: 'restart', failureReason: issue.message }
+}
+
+/** 错误放回对应步骤；已保存成果前进后，旧请求错误不能覆盖新步骤或确认成果。 */
+export function currentDevelopmentIssue(flow: PageDevelopmentFlow, issue?: DevelopmentIssue): string | undefined {
+  return issue?.stage === flow.stage && !['completed', 'awaiting_confirmation', 'passed', 'skipped'].includes(flow.status)
+    ? issue.message : undefined
+}
+
+/** 复用工作台红色错误卡，诊断、复制和重试交互均沿原组件。 */
+export default function PageDevelopmentIssue({ message, title, onRetry, retryLabel, retrying, disabled }: {
+  message?: string; title?: string; onRetry?: () => void; retryLabel?: string; retrying?: boolean; disabled?: boolean
+}): ReactElement | null {
+  if (!message) return null
+  return <AgentErrorCard title={title} error={message} details={message} hint=""
+    onRetry={onRetry} retryLabel={retryLabel} retrying={retrying} retryDisabled={disabled} />
+}

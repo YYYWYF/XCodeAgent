@@ -380,7 +380,7 @@ def build_graph(
             fields = {}
             if state.get("workspace"):
                 # 规划恢复基于当前磁盘重新冻结输入，旧缓存只由规划自身判断是否可复用。
-                scanned = nodes.inspect_workspace(state)
+                scanned = nodes.inspect_workspace(state, progress_node="prepare_build_tasks")
                 fields = {key: value for key, value in scanned.items() if key.startswith("workspace_")}
                 state = {**state, "workspace_snapshot": {}, **fields}
             result = prepare_build_tasks_node(state)

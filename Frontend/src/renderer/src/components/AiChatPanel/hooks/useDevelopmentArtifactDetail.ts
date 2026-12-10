@@ -1,9 +1,12 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { useState } from 'react'
+import type { DevelopmentPlanningApiContract, DevelopmentPlanningPageOption } from '../../../typings'
 import type { ApplicationOutlineProps } from '../components/ApplicationOutline'
+import { apiEndpointSelectionKey } from '../components/ApplicationOutline/outlineUtils'
 import { ARTIFACT_DOCUMENTS } from '../components/ApplicationOutline/artifactDocuments'
 import type { ArtifactDocumentKey } from '../components/ApplicationOutline/artifactDocuments'
 import type { RightPanelLayout, RightPanelState } from '../types'
+import { apiEndpointDisplayPath } from '../utils'
 
 type ArtifactSelection = {
   applicationId: string
@@ -18,6 +21,8 @@ type ArtifactSelection = {
 
 type Options = {
   applicationId: string
+  pages: DevelopmentPlanningPageOption[]
+  apiContracts: DevelopmentPlanningApiContract[]
   setRightPanel: (panel?: RightPanelState) => void
   /** 打开产物详情时需要确保右侧可见；隐藏态下切回分栏，已是分栏/全宽则不动。 */
   setRightPanelLayout: Dispatch<SetStateAction<RightPanelLayout>>
@@ -40,14 +45,40 @@ type DevelopmentArtifactDetail = {
   >
 }
 
+/** 按目录顺序优先浏览首个页面，无页面时浏览首个接口，空目录保持未选中。 */
+function defaultArtifactSelection(
+  applicationId: string,
+  pages: DevelopmentPlanningPageOption[],
+  apiContracts: DevelopmentPlanningApiContract[]
+): ArtifactSelection | undefined {
+  const page = pages[0]
+  if (page) return { applicationId, pageId: page.pageId, label: page.label }
+  const contract = apiContracts.find((item) => item.endpoints.length > 0)
+  const endpoint = contract?.endpoints[0]
+  if (!contract || !endpoint) return undefined
+  const apiContractId = endpoint.apiContractId || contract.id
+  const displayPath = apiEndpointDisplayPath(endpoint.path, contract.label)
+  return {
+    applicationId,
+    apiContractId,
+    endpointId: endpoint.id,
+    endpointKey: apiEndpointSelectionKey(apiContractId, endpoint.id),
+    label: `${endpoint.name || displayPath} · ${endpoint.method} ${displayPath}`.trim()
+  }
+}
+
 /** 开发产物仅维护本地浏览选择，不改变会话、开发目标或工作流。 */
 export function useDevelopmentArtifactDetail({
   applicationId,
+  pages,
+  apiContracts,
   setRightPanel,
   setRightPanelLayout
 }: Options): DevelopmentArtifactDetail {
   const [selection, setSelection] = useState<ArtifactSelection>()
-  const currentSelection = selection?.applicationId === applicationId ? selection : undefined
+  // 默认选择随异步目录到达而更新；用户主动选中后保留其选择，不被目录刷新覆盖。
+  const currentSelection = selection?.applicationId === applicationId
+    ? selection : defaultArtifactSelection(applicationId, pages, apiContracts)
 
   /** 更新产物浏览选择，保持菜单与对应详情同时展示。 */
   const openDetail = (target: Omit<ArtifactSelection, 'applicationId'>): void => {
@@ -62,7 +93,7 @@ export function useDevelopmentArtifactDetail({
     openDetail({ pageId: page.pageId, label: page.label })
   }
 
-  /** 点击 API 只打开该接口的空白详情。 */
+  /** 点击 API 只打开该接口的开发概览，不启动开发。 */
   const onApiEndpointSelect: ApplicationOutlineProps['onApiEndpointSelect'] = (endpoint) => {
     openDetail({
       apiContractId: endpoint.apiContractId,
@@ -85,7 +116,7 @@ export function useDevelopmentArtifactDetail({
   return {
     /** 无关联实体时清除上次浏览对象，仅展示现有产物目录。 */
     openArtifactOverview: (): void => {
-      setSelection(undefined)
+      setSelection({ applicationId, label: '' })
       setRightPanel({ type: 'outline' })
       setRightPanelLayout((current) => current === 'hidden' ? 'split' : current)
     },

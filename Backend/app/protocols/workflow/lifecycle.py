@@ -67,6 +67,21 @@ def begin_workflow_lifecycle(
 
         lifecycle = require_test_entry(workspace)
     submission = resume_values.get("lifecycle_interaction_submission")
+    if workflow_inputs.get("workflow_action") == "start_testing":
+        # 统一按钮接管当前开发收尾确认，凭据由服务端读取并沿原原子写入消费。
+        waiting = [execution for execution in lifecycle.active_executions.values()
+                   if execution.status == WorkbenchExecutionStatus.AWAITING_USER
+                   and execution.pending_interaction is not None
+                   and execution.pending_interaction.type == PendingInteractionType.TEST_PHASE_CONFIRMATION
+                   and execution.pending_interaction.submitted_at is None]
+        if len(waiting) > 1:
+            raise ApplicationLifecycleConflictError("存在多个待测试确认，请先结束重复的开发执行。")
+        if waiting:
+            source = waiting[0]
+            pending = source.pending_interaction
+            assert pending is not None
+            submission = {"runId": source.run_id, "id": pending.id,
+                          "basedOnRevision": pending.based_on_revision}
     test_submission: dict[str, Any] | None = None
     task_plan_submission: dict[str, Any] | None = None
     api_design_submission: dict[str, Any] | None = None
@@ -185,7 +200,7 @@ def begin_workflow_lifecycle(
         ),
         resource_claims=resource_claims,
         initial_development_entry=(
-            (phase == "api_design_readiness_gate" or use_executed_scope)
+            (phase == "api_design_readiness_gate" or use_executed_scope or workflow_inputs.get("page_development"))
             and workflow_inputs.get("workflow_action") != "continue_revision_build"
         ),
         api_contract_id=str(scope.get("apiContractId") or "").strip() or None,
@@ -360,6 +375,9 @@ def project_workflow_lifecycle_boundary(
     lifecycle = load_application_lifecycle(workspace) if workspace else None
     if lifecycle is None or run_id not in lifecycle.active_executions:
         return None
+    from app.services.development_stage_status import record_development_node_status
+    record_development_node_status(workspace, node_name, update,
+        target=lifecycle.active_executions[run_id].development_target)
     if (update.get("clarification") or {}).get("mode") == "development_target_selection":
         # 只结束配置交接，不记录开发完成或验收通过，并释放本次修订占用。
         ended = end_workbench_execution(workspace, run_id=run_id)
@@ -533,6 +551,9 @@ def fail_workflow_lifecycle(
     lifecycle = load_application_lifecycle(workspace) if workspace else None
     if lifecycle is None or run_id not in lifecycle.active_executions:
         return None
+    from app.services.development_stage_status import record_development_node_status
+    record_development_node_status(workspace, phase, {"status": "failed"},
+        target=lifecycle.active_executions[run_id].development_target)
     state = update_workbench_execution(
         workspace,
         run_id=run_id,

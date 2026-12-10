@@ -110,6 +110,17 @@ def workflow_capabilities() -> dict[str, Any]:
         "name": "workflow-run",
         "endpoint": "/workflow/run",
         "transport": "ag-ui-sse",
+        "pageDevelopment": {
+            "requestField": "forwardedProps.pageDevelopment",
+            "fields": ["pageId", "apiContractId", "endpointId", "action", "planningRunId", "draftDigest", "unitTestDecision", "taskId", "sourceRunId"],
+            "targets": ["page", "endpoint"],
+            "actions": ["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "unit_test", "confirm", "regenerate", "redevelop"],
+            "authority": "current-workspace-artifacts",
+            "confirmation": "explicit-confirm-then-build",
+            "unitTestDecisions": ["run", "skip"],
+            "runningState": "current-process-memory-only",
+            "abandonEndpoint": "/page-artifacts/run",
+        },
         "technicalPlanningOutput": {
             "customEventName": "technical-planning.output", "kinds": ["text", "activity", "retry"],
             "identityFields": ["runId", "threadId"], "reasoningIncluded": False,
@@ -125,6 +136,7 @@ def workflow_capabilities() -> dict[str, Any]:
             "workflowStateField": "state", "duplicateResult": False,
             "resumeRequestField": "forwardedProps.resumeReference",
             "resumeAuthority": "backend-checkpoint", "materialAddressing": "sha256",
+            "missingDevelopmentCheckpoint": "restart-recorded-node-from-current-artifacts",
             "artifactReadEndpoint": "/workflow-artifacts/run", "historicalCompatibility": False,
         },
         "unitTestRepairBudget": {
@@ -142,6 +154,10 @@ def workflow_capabilities() -> dict[str, Any]:
         "workflowActions": {
             "requestField": "forwardedProps.workflowAction",
             "values": {
+                "start_testing": (
+                    "用户从应用产物栏明确开始全应用测试；重新校验所有页面和接口完成状态，"
+                    "以新 Thread/Run 读取磁盘进入 integration_test，不依赖开发聊天或旧 checkpoint。"
+                ),
                 "retry_failed_tasks": (
                     "旧失败恢复入口已停用；请刷新当前 Recovery Incident，"
                     "执行服务端签发的恢复动作。"
@@ -315,6 +331,13 @@ def workflow_capabilities() -> dict[str, Any]:
                 "semantics": "emitted-immediately-after-persisted-revision",
                 "mergeKey": "revision",
             },
+            "developmentProcess": {
+                "customEventName": "development-process",
+                "nodes": ["prepare_build_tasks", "build"],
+                "statuses": ["running", "cleared"],
+                "fields": ["runId", "nodeName", "attempt", "scope", "message", "summary", "rows"],
+                "persistence": "client-memory-only-until-node-exits",
+            },
             "eventTypes": [
                 "workflow.run.started",
                 "workflow.node.started",
@@ -324,6 +347,7 @@ def workflow_capabilities() -> dict[str, Any]:
                 "code_review.repair",
                 "code_review.build_checks",
                 "agent-process",
+                "development-process",
                 "workflow.run.finished",
                 "workflow.run.failed",
                 "application-revision",

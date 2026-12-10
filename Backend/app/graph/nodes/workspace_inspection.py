@@ -15,19 +15,21 @@ from app.workspace.spec_documents import workspace_root
 from app.workspace.workspace_snapshot_documents import workspace_snapshot_cache_root
 
 
-def inspect_workspace(state: ProjectState) -> dict:
-    """扫描正式工作流的用户工作区，并把代码图进度写入 Graph custom stream。"""
+def inspect_workspace(
+    state: ProjectState, *, progress_node: str = "inspect_workspace",
+) -> dict:
+    """扫描用户工作区；内部调用由调用方明确指定进度所属的主节点。"""
 
-    return _scan_workspace(state, node_name="inspect_workspace")
+    return _scan_workspace(state, node_name="inspect_workspace", progress_node=progress_node)
 
 
 def scan_workspace_code(state: ProjectState) -> dict:
     """扫描快速修改流的用户工作区，复用正式流的索引和降级策略。"""
 
-    return _scan_workspace(state, node_name="scan_workspace_code")
+    return _scan_workspace(state, node_name="scan_workspace_code", progress_node="scan_workspace_code")
 
 
-def _scan_workspace(state: ProjectState, *, node_name: str) -> dict[str, Any]:
+def _scan_workspace(state: ProjectState, *, node_name: str, progress_node: str) -> dict[str, Any]:
     """执行一次共享工作区扫描；没有显式 workspaceRoot 时完全跳过 CRG。"""
 
     root = workspace_root(state)
@@ -37,13 +39,13 @@ def _scan_workspace(state: ProjectState, *, node_name: str) -> dict[str, Any]:
     writer = _stream_writer()
 
     def on_progress(progress: Any) -> None:
-        """把代码图服务的进度转换为稳定的 Graph custom 事件。"""
+        """把扫描详情挂到调用方的主节点，不能把内部活动伪装成 Workflow 切换。"""
 
         detail = progress.as_dict() if hasattr(progress, "as_dict") else {}
         writer(
             {
                 "type": "workspace_inspection.progress",
-                "node_name": node_name,
+                "node_name": progress_node,
                 "message": str(detail.get("message") or "正在扫描用户工作区代码…"),
                 "detail": detail,
             }

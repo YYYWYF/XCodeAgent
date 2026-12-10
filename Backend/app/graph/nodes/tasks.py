@@ -281,15 +281,14 @@ def clear_planning_projection() -> dict[str, Any]:
 
     Graph state 按 key 合并，本轮没有产生 PlanningRun 的阻断或失败结果必须显式
     覆盖这些字段，否则会出现 status=requires_user_input 却挂着上一轮
-    planning_run_id/draft_digest/dag_generation_progress 的错配。
+    planning_run_id/draft_digest 的错配。
     调用方用 ``{**clear_planning_projection(), **本轮结果}`` 合并，本轮真实写入的
-    dag_generation_progress 或 persisted 事实仍以本轮结果为准。
+    PlanningRun 身份或 persisted 事实仍以本轮结果为准。
     """
 
     return {
         "planning_run_id": "",
         "draft_digest": "",
-        "dag_generation_progress": {},
         "build_task_plan_confirmation": {},
         "pending_build_task_plan_path": "",
         "pending_build_task_plan_persisted": False,

@@ -29,6 +29,10 @@ type Props = {
   onConfirm?: (action: WorkflowApiDesignGateAction) => void
   savedMappingKeys?: ReadonlySet<string>
   scopeKey?: string
+  configureLabel?: string
+  confirmLabel?: string
+  showNotice?: boolean
+  hideReasons?: boolean
   target?: DevelopmentTarget
 }
 
@@ -41,6 +45,10 @@ export default function ApiDesignReadinessGateCard({
   onConfirm,
   savedMappingKeys,
   scopeKey = '',
+  configureLabel = '配置映射',
+  confirmLabel = '确认并检测',
+  showNotice = true,
+  hideReasons = false,
   target
 }: Props): ReactElement {
   const items = designs
@@ -50,7 +58,7 @@ export default function ApiDesignReadinessGateCard({
   const canConfirm = Boolean(target?.id && target?.type)
   return (
     <section className={cx('api-design-readiness-gate', allReady && 'api-design-readiness-gate-complete')}>
-      <Alert
+      {showNotice && <Alert
         description={
           allReady
             ? '可逐项查看或修改字段映射，确认并检测后继续开发。'
@@ -63,7 +71,7 @@ export default function ApiDesignReadinessGateCard({
         }
         showIcon
         type={allReady ? 'success' : 'warning'}
-      />
+      />}
       <div className="api-design-readiness-section-heading">
         <h3>相关接口</h3>
         <span>{items.length}个接口</span>
@@ -91,7 +99,8 @@ export default function ApiDesignReadinessGateCard({
                     ? '映射已保存，等待统一检测'
                     : item.designed
                       ? '字段映射已完成，可在右侧查看'
-                      : item.reason || '尚未完成字段映射'}
+                      : item.status === 'awaiting_check' ? '映射状态待检测，请重新检测。'
+                        : hideReasons ? '请配置映射后重新检测。' : item.reason || '尚未完成字段映射'}
                 </span>
               </div>
               <Tag
@@ -106,10 +115,10 @@ export default function ApiDesignReadinessGateCard({
                         : 'api-design-readiness-status-pending'
                 )}
               >
-                {saved ? '已配置，待检测' : item.designed ? '已完成' : item.status === 'stale' ? '需重新配置' : '待配置'}
+                {saved ? '已配置，待检测' : item.designed ? '已完成' : item.status === 'awaiting_check' ? '待检测' : item.status === 'stale' ? '需重新配置' : '待配置'}
               </Tag>
               <Button className="api-design-readiness-configure-button" disabled={disabled} onClick={() => onConfigure?.(item)}>
-                {saved || item.designed ? '查看映射' : '配置映射'}
+                {saved || item.designed || item.status === 'awaiting_check' ? '查看映射' : hideReasons && item.status === 'stale' ? '重新配置' : configureLabel}
               </Button>
             </div>
           )
@@ -131,7 +140,7 @@ export default function ApiDesignReadinessGateCard({
           }}
           type="primary"
         >
-          确认并检测
+          {confirmLabel}
         </Button>
       </div>
     </section>

@@ -291,6 +291,10 @@ export function resolveApplicationMutationOwnership(
     : undefined
   if (actionablePending) {
     const ownerSessionId = pendingPlan?.ownerSessionId
+    // 独立页面/API 计划明确没有聊天 owner，确认门仍由当前草稿身份保护。
+    if (refresh?.ownerSessionId === null) {
+      return { state: 'free', actionablePending: true, pendingPlan }
+    }
     // PendingPlan 缺少 owner 时只报告非法投影，不能把所有历史会话变成 readonly。
     if (!ownerSessionId) {
       return { state: 'invalid_pending_owner', actionablePending: true, pendingPlan }

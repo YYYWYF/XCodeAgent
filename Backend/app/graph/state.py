@@ -179,7 +179,6 @@ class ProjectState(TypedDict, total=False):
     build_task_plan_confirmation: dict[str, Any]
     planning_run_id: str
     draft_digest: str
-    dag_generation_progress: dict[str, Any]
     build_task_plan_path: str
     build_run_id: str
     build_run_plan_path: str

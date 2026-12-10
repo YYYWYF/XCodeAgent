@@ -70,6 +70,7 @@ const retryableFailures = new Set([
   'model_invocation_error',
   'invalid_structured_response',
   'runner_crash',
+  'runner_protocol_error',
   'timeout',
   'tool_error',
   'model_error',

@@ -1,16 +1,10 @@
 import {
-  CheckCircleFilled,
-  CloseCircleFilled,
-  BuildOutlined,
-  LoadingOutlined,
-  ClockCircleOutlined,
   DesktopOutlined,
-  DownOutlined,
   HddOutlined,
   UnorderedListOutlined
 } from '@ant-design/icons'
 import { Collapse, Tag, Typography } from 'antd'
-import { useId, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { WorkflowBuildExecutionTask } from '../../../../typings'
 import { cx } from '../../../../utils'
 import {
@@ -28,6 +22,7 @@ import { BuildExecutionTaskDetails } from './BuildExecutionTaskDetails'
 import BuildTaskRetryButton from './BuildTaskRetryButton'
 import BuildTaskRepairButton from './BuildTaskRepairButton'
 import WorkspaceToolActivity from './WorkspaceToolActivity'
+import BuildTaskCard from './BuildTaskCard'
 import './BuildExecutionTaskList.less'
 import './BuildExecutionTaskAppearance.less'
 
@@ -108,84 +103,43 @@ function BuildExecutionTaskCard({
   reused: boolean
   dependencyNames: string[]
 }): JSX.Element {
-  const [expanded, setExpanded] = useState(false)
-  const [visited, setVisited] = useState(false)
-  const contentId = useId()
   const status = buildTaskDisplayStatus(task.status)
   const title = displayTaskTitle(task)
-  /** 原生按钮统一处理鼠标与键盘切换，不让文件折叠或重试影响整张卡片。 */
-  function toggleDetails(): void {
-    setVisited(true)
-    setExpanded((current) => !current)
-  }
   return (
-    <article className={cx('workflow-build-execution-task', status)}>
-      <button
-        type="button"
-        className={cx('workflow-build-execution-task-heading')}
-        aria-expanded={expanded}
-        aria-controls={contentId}
-        aria-label={`${expanded ? '收起' : '展开'}任务详情：${title}，${taskStatusText(status)}`}
-        onClick={toggleDetails}
-      >
-        <span className={cx('workflow-build-execution-task-emblem')} aria-hidden="true">
-          <BuildOutlined />
-        </span>
-        <Text strong>{title}</Text>
-        <span className={cx('workflow-build-execution-task-result')}>
-          {status === 'completed' ? (
-            <CheckCircleFilled aria-hidden="true" />
-          ) : status === 'failed' ? (
-            <CloseCircleFilled aria-hidden="true" />
-          ) : status === 'running' ? (
-            <LoadingOutlined aria-hidden="true" />
-          ) : (
-            <ClockCircleOutlined aria-hidden="true" />
-          )}
-          {status === 'completed'
-            ? '执行成功'
-            : status === 'failed'
-              ? '执行失败'
-              : taskStatusText(status)}
-        </span>
-        <DownOutlined rotate={expanded ? 180 : 0} aria-hidden="true" />
-      </button>
-      {!expanded && buildToolActivityPlacement(task, false) === 'header' && (
-        <div className={cx('workflow-build-execution-task-activity')}>
+    <BuildTaskCard
+      title={title}
+      status={task.status}
+      activity={
+        buildToolActivityPlacement(task, false) === 'header' ? (
           <WorkspaceToolActivity activity={task.activeToolActivity!} />
-        </div>
+        ) : undefined
+      }
+    >
+      {(expanded) => (
+        <>
+          <BuildExecutionTaskDetails
+            task={task}
+            dependencyNames={dependencyNames}
+            expanded={expanded}
+          />
+          <div className={cx('workflow-build-task-footer')}>
+            <BuildTaskRetryButton task={task} />
+            <BuildTaskRepairButton task={task} />
+            {status !== 'completed' && (
+              <Tag
+                className={cx('workflow-build-task-status-tag', status)}
+                color={taskStatusColor(status)}
+              >
+                {taskStatusText(status)}
+              </Tag>
+            )}
+            {reused && <Tag className={cx('workflow-build-task-checkpoint-tag')}>已复用</Tag>}
+            {isCheckpointCandidate(task) && (
+              <Tag className={cx('workflow-build-task-checkpoint-tag')}>可形成检查点</Tag>
+            )}
+          </div>
+        </>
       )}
-      <div
-        id={contentId}
-        hidden={!expanded}
-        className={cx('workflow-build-execution-task-content')}
-      >
-        {visited && (
-          <>
-            <BuildExecutionTaskDetails
-              task={task}
-              dependencyNames={dependencyNames}
-              expanded={expanded}
-            />
-            <div className={cx('workflow-build-task-footer')}>
-              <BuildTaskRetryButton task={task} />
-              <BuildTaskRepairButton task={task} />
-              {status !== 'completed' && (
-                <Tag
-                  className={cx('workflow-build-task-status-tag', status)}
-                  color={taskStatusColor(status)}
-                >
-                  {taskStatusText(status)}
-                </Tag>
-              )}
-              {reused && <Tag className={cx('workflow-build-task-checkpoint-tag')}>已复用</Tag>}
-              {isCheckpointCandidate(task) && (
-                <Tag className={cx('workflow-build-task-checkpoint-tag')}>可形成检查点</Tag>
-              )}
-            </div>
-          </>
-        )}
-      </div>
-    </article>
+    </BuildTaskCard>
   )
 }

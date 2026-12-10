@@ -46,7 +46,8 @@ class InternalApiDebugTests(unittest.IsolatedAsyncioTestCase):
         self.save_lifecycle()
         plans = self.lifecycle_path.parent / "plans"
         plans.mkdir()
-        (plans / "technical-plan.json").write_text(json.dumps({
+        self.technical_plan_path = plans / "technical-plan.json"
+        self.technical_plan_path.write_text(json.dumps({
             "confirmation_status": "confirmed",
             "api_contracts": [{
                 "id": "posts",
@@ -123,8 +124,30 @@ class InternalApiDebugTests(unittest.IsolatedAsyncioTestCase):
         self.lifecycle["developmentArtifacts"]["endpoints"]["posts"]["update"]["changeStatus"] = "changed"
         self.save_lifecycle()
         with self.assertRaisesRegex(ValueError, "尚未按当前契约完成"):
-            describe_internal_debug(DescribeInternalDebug(action="describe", **self.target))
+            await send_internal_debug(self.request)
         self.assertEqual(self.server.calls, [])
+
+    def test_describe_keeps_form_for_unfinished_changed_deleted_and_missing_progress(self) -> None:
+        """当前正式接口始终可读，生命周期缺项或待删除不能把表单变成空白。"""
+        for status in ("pending", "changed", "deleted", "missing"):
+            with self.subTest(status=status):
+                endpoints = self.lifecycle["developmentArtifacts"]["endpoints"]
+                endpoints["posts"] = {} if status == "missing" else {"update": {
+                    "initialDevelopmentStatus": "pending" if status == "pending" else "completed",
+                    "changeStatus": "changed" if status in {"changed", "deleted"} else "unchanged",
+                }}
+                self.save_lifecycle()
+                plan = json.loads(self.technical_plan_path.read_text(encoding="utf-8"))
+                endpoint = plan["api_contracts"][0]["endpoints"][0]
+                if status == "deleted":
+                    endpoint["_change_status"] = "deleted"
+                else:
+                    endpoint.pop("_change_status", None)
+                self.technical_plan_path.write_text(json.dumps(plan), encoding="utf-8")
+                result = describe_internal_debug(DescribeInternalDebug(action="describe", **self.target))
+                self.assertEqual(result["path"], "/api/posts/{id}")
+                self.assertEqual(result["parameters"][0]["name"], "id")
+        self.runtime_read.assert_not_called()
 
     async def test_ag_ui_stream_exposes_success_and_validation_failure(self) -> None:
         """两种结果均通过同一调试快照和 AG-UI 生命周期返回。"""

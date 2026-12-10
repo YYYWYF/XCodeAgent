@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url)
 const reactModules = ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/server', 'react-test-renderer']
 
 const frontendRoot = path.resolve(import.meta.dirname, '..')
+const testEntry = process.argv[2] || 'developmentArtifacts.test.tsx'
 const outputDirectory = await fs.mkdtemp(
   path.join(os.tmpdir(), 'devagentstudio-development-artifacts-')
 )
@@ -30,7 +31,7 @@ try {
       emptyOutDir: true,
       minify: false,
       outDir: outputDirectory,
-      ssr: path.join(frontendRoot, 'tests/developmentArtifacts.test.tsx'),
+      ssr: path.join(frontendRoot, 'tests', testEntry),
       rollupOptions: {
         external: reactModules,
         output: {

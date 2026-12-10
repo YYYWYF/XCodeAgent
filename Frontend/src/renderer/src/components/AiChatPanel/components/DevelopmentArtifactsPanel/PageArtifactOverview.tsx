@@ -1,62 +1,110 @@
-import { Alert, Button, Spin, Tag } from 'antd'
+import { Alert, Button, Spin, Tag, message } from 'antd'
 import {
   FileTextOutlined,
   ReloadOutlined,
   ExportOutlined,
   PictureOutlined,
-  LinkOutlined,
-  CodeOutlined,
-  ArrowUpOutlined
+  ArrowUpOutlined,
+  PlayCircleOutlined
 } from '@ant-design/icons'
-import type { ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { cx } from '../../../../utils'
-import { developmentStatusText } from '../../../../developmentArtifacts'
-import type {
-  DevelopmentArtifactProgress,
-  WorkflowBuildExecutionSlice,
-  WorkflowRunPayload
-} from '../../../../typings'
+import type { WorkflowBuildExecutionSlice, WorkflowRunPayload } from '../../../../typings'
 import type { PageArtifactEndpoint } from '../../../../service/pageArtifacts'
+import type {
+  PageDevelopmentRequest,
+  PageDevelopmentFlow as DevelopmentFlow,
+  PageDevelopmentRuntime
+} from '../../../../service/pageArtifacts'
 import { usePageArtifactOverview } from '../../hooks/usePageArtifactOverview'
 import { workbenchWorkflowRunning } from '../../workbenchRunPresentation'
+import PageDevelopmentFlow from './PageDevelopmentFlow'
+import PageArtifactDescription from './PageArtifactDescription'
+import PageArtifactFiles from './PageArtifactFiles'
+import PageArtifactEndpoints from './PageArtifactEndpoints'
 import PageArtifactTasks from './PageArtifactTasks'
+import PageModificationEntry from './PageModificationEntry'
+import { developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
+import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
+import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
+import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import './PageArtifactOverview.less'
 
 type Props = {
   workspaceRoot: string
   pageId: string
+  changeStatus?: WorkbenchChangeStatus
+  onStatusChange?: (view: WorkbenchArtifactView) => void
   refreshKey?: string
   workflow?: WorkflowRunPayload
   catalogLoading?: boolean
   onPreviewPage?: (path: string) => void
   onShowDesign: (pageId: string) => void
-  onShowFiles: () => void
+  onShowFiles: (path?: string) => void
   onEndpointSelect: (endpoint: PageArtifactEndpoint) => void
-}
-
-/** 页面状态只读生命周期事实，任务计数不能替代页面完成或验收结论。 */
-function progressLabel(progress?: DevelopmentArtifactProgress | null): string {
-  return progress ? developmentStatusText(progress) : '开发状态未登记'
+  runtime?: PageDevelopmentRuntime
+  onStopDevelopment?: (runId?: string) => Promise<boolean>
+  stoppingDevelopment?: boolean
+  developmentDisabledReason?: string
+  onDevelopmentAction: (
+    request: PageDevelopmentRequest,
+    label: string,
+    stage?: PageDevelopmentRuntime['stage']
+  ) => Promise<boolean>
+  onConfirmPlan: (pageId: string) => void
+  onShowGenerationDetails: () => void
+  onModifyPage: () => Promise<void>
+  modificationDisabledReason?: string
+  generationDetailsDisabledReason?: string
+  onUnitTestDecisionVisibilityChange?: (visible: boolean) => void
+  onConfigureApi?: (target: ApiDesignConfigTarget) => void
 }
 
 /** 展示页面开发概览，并用当前 Build 的 AG-UI 快照同步任务状态。 */
 export default function PageArtifactOverview({
   workspaceRoot,
   pageId,
+  changeStatus,
+  onStatusChange,
   refreshKey,
   workflow,
   catalogLoading,
   onPreviewPage,
   onShowDesign,
   onShowFiles,
-  onEndpointSelect
+  onEndpointSelect,
+  runtime,
+  onStopDevelopment,
+  stoppingDevelopment,
+  developmentDisabledReason,
+  onDevelopmentAction,
+  onConfirmPlan,
+  onShowGenerationDetails,
+  onModifyPage,
+  modificationDisabledReason,
+  generationDetailsDisabledReason,
+  onUnitTestDecisionVisibilityChange,
+  onConfigureApi
 }: Props): ReactElement {
-  const { overview, error, loading, reload } = usePageArtifactOverview(
+  const [submitting, setSubmitting] = useState(false)
+  const [actionError, setActionError] = useState<DevelopmentIssue>()
+  const { overview, error, loading, reload, checkPrerequisites } = usePageArtifactOverview(
     workspaceRoot,
     pageId,
     refreshKey,
     catalogLoading
   )
+  const statusReporter = useRef(onStatusChange)
+  statusReporter.current = onStatusChange
+  useEffect(() => {
+    // 将本次只读概览交给同一工作区目录；不把显示状态写入 Lifecycle。
+    // 宿主状态刷新本身不重发旧概览，只有新的文件回执才能更新目录投影。
+    if (overview) statusReporter.current?.({ target: { pageId }, progress: overview.progress, flow: overview.flow })
+  }, [overview, pageId])
+  useEffect(() => {
+    // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
+    if (overview && error) message.error(error)
+  }, [overview, error])
   if (loading && !overview)
     return (
       <div className={cx('development-artifacts-placeholder')} role="status">
@@ -64,7 +112,7 @@ export default function PageArtifactOverview({
         <p>正在读取页面开发概览…</p>
       </div>
     )
-  if (error || !overview)
+  if (!overview)
     return (
       <div className={cx('page-artifact-overview')}>
         <Alert
@@ -81,6 +129,52 @@ export default function PageArtifactOverview({
     ? (workflow.state?.buildExecutionSlice as WorkflowBuildExecutionSlice | undefined)
     : undefined
   const previewAvailable = Boolean(onPreviewPage && page.path)
+  /** 点击后立即禁用重复提交，操作成功与否仍以服务端流和当前文件为准。 */
+  const act = async (restart = false, unitTestDecision?: 'run' | 'skip', retryFailedTasks = false,
+    currentFlow = overview.flow): Promise<boolean> => {
+    const action = restart ? 'restart' : retryFailedTasks ? 'retry_failed_tasks' : currentFlow?.action
+    if (!action || submitting || runtime || developmentDisabledReason) return false
+    // 顶部开发入口与修改、新建会话共用会话锁，不阻断当前流程内部的确认或继续。
+    if (restart && modificationDisabledReason) return false
+    if (action === 'confirm') {
+      onConfirmPlan(pageId)
+      return true
+    }
+    setSubmitting(true)
+    setActionError(undefined)
+    try {
+      const completed = await onDevelopmentAction(
+        {
+          pageId,
+          action,
+          ...(retryFailedTasks ? { sourceRunId: overview.buildExecutionRunId || '' } : {}),
+          ...(unitTestDecision ? { unitTestDecision } : {}),
+          ...(action === 'regenerate' ? currentFlow?.confirmation?.draftIdentity : {})
+        },
+        page.name,
+        restart ? 'prerequisites' : currentFlow?.stage
+      )
+      return completed
+    } catch (reason) {
+      // 任务生成失败留在所属步骤；前置检查等操作继续使用原有一次性提示。
+      const issue = developmentIssue(reason, restart ? 'prerequisites' : currentFlow?.stage || 'prerequisites', restart)
+      if (issue.stage === 'planning') setActionError(issue)
+      else message.error(issue.message)
+      return false
+    } finally {
+      setSubmitting(false)
+      reload()
+    }
+  }
+  /** 明确检测通过后沿最新成果继续生成；已有计划仍停在原确认门。 */
+  const checkAndGenerate = async (): Promise<boolean> => {
+    const checked = await checkPrerequisites()
+    if (!checked) return false
+    const next: DevelopmentFlow | undefined = checked.flow
+    if (checked.progress?.prerequisiteStatus !== 'passed' || next?.stage !== 'planning' ||
+      !next.action || !['generate', 'continue_generation', 'regenerate', 'redevelop'].includes(next.action)) return true
+    return act(false, undefined, false, next)
+  }
   return (
     <article className={cx('page-artifact-overview')} aria-label={page.name + '开发概览'}>
       <p className={cx('page-artifact-breadcrumb')}>
@@ -93,9 +187,8 @@ export default function PageArtifactOverview({
         <div className={cx('page-artifact-identity')}>
           <div className={cx('page-artifact-title')}>
             <h2>{page.name}</h2>
-            <Tag className={cx(issues.progress && 'page-artifact-unverified')}>
-              {issues.progress ? '开发状态待核验' : progressLabel(overview.progress)}
-            </Tag>
+            <WorkbenchChangeBadge status={changeStatus} progress={overview.progress}
+              flow={overview.flow} runtime={runtime} />
             {page.confirmationStatus !== 'confirmed' && (
               <Tag>
                 {page.confirmationStatus === 'pending_user_confirmation'
@@ -109,6 +202,22 @@ export default function PageArtifactOverview({
           <p className={cx('page-artifact-path')}>{page.path || '页面路径未记录'}</p>
         </div>
         <div className={cx('page-artifact-actions')}>
+          <Button
+            className={cx('page-artifact-start-development')}
+            icon={<PlayCircleOutlined />}
+            aria-label="从头开发当前页面"
+            title={modificationDisabledReason || developmentDisabledReason || '从前置检查开始开发当前页面'}
+            disabled={Boolean(runtime || modificationDisabledReason || developmentDisabledReason) || submitting}
+            loading={submitting}
+            onClick={() => {
+              void act(true)
+            }}
+          >
+            开发
+          </Button>
+          <PageModificationEntry onOpen={onModifyPage}
+            disabledReason={modificationDisabledReason || developmentDisabledReason ||
+              (runtime ? '当前页面正在开发，请等待停止或完成。' : undefined)} />
           <Button icon={<PictureOutlined />} onClick={() => onShowDesign(page.id)}>
             查看设计稿
           </Button>
@@ -129,9 +238,7 @@ export default function PageArtifactOverview({
           <Button icon={<ReloadOutlined />} aria-label="刷新页面开发概览" onClick={reload} />
         </div>
       </header>
-      <p className={cx('page-artifact-description')}>
-        {page.description || '产品规划尚未记录页面说明。'}
-      </p>
+      <PageArtifactDescription page={page} />
       <div className={cx('page-artifact-main')}>
         {issues.progress ? (
           <Alert
@@ -140,79 +247,66 @@ export default function PageArtifactOverview({
             showIcon
             message={issues.progress}
           />
-        ) : overview.progress?.changeReason ? (
-          <p className={cx('page-artifact-change-reason')}>{overview.progress.changeReason}</p>
         ) : null}
-        <PageArtifactTasks overview={overview} liveBuild={liveBuild} onReload={reload} />
-        <section aria-label="任务关联文件">
-          <div className={cx('page-artifact-section-heading')}>
-            <h3>任务关联文件</h3>
-            <button className={cx('page-artifact-text-link')} type="button" onClick={onShowFiles}>
-              浏览代码 <ArrowUpOutlined />
-            </button>
-          </div>
-          {issues.tasks ? (
-            <p className={cx('page-artifact-empty')}>任务来源读取失败，无法确认关联文件。</p>
-          ) : files.length ? (
-            <ul className={cx('page-artifact-files')}>
-              {files.map((file) => (
-                <li key={file.path}>
-                  <span className={cx('page-artifact-file-icon')}>
-                    <CodeOutlined />
-                  </span>
-                  <span>
-                    <strong>{file.path.split('/').pop()}</strong>
-                    <small>{file.path}</small>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className={cx('page-artifact-empty')}>暂无已登记且存在的任务关联文件。</p>
-          )}
-          {!issues.tasks && files.length > 0 && (
-            <p className={cx('page-artifact-caption')}>
-              仅展示任务已声明且工作区内实际存在的文件。
-            </p>
-          )}
-        </section>
-        <section aria-label="关联接口">
-          <div className={cx('page-artifact-section-heading')}>
-            <h3>关联接口{!issues.endpoints && endpoints.length ? ' · ' + endpoints.length : ''}</h3>
-          </div>
-          {issues.endpoints ? (
-            <Alert
-              type="warning"
-              showIcon
-              message="关联接口暂不可读取"
-              description={issues.endpoints}
-              action={<Button onClick={reload}>重试</Button>}
-            />
-          ) : endpoints.length ? (
-            endpoints.map((endpoint) => (
-              <button
-                className={cx('page-artifact-endpoint')}
-                type="button"
-                key={endpoint.apiContractId + ':' + endpoint.endpointId}
-                onClick={() => onEndpointSelect(endpoint)}
-              >
-                <LinkOutlined />
-                <span>
-                  <strong>{endpoint.name}</strong>
-                  <small>
-                    {endpoint.method} {endpoint.path}
-                  </small>
-                </span>
-                <Tag>{issues.progress ? '开发状态待核验' : progressLabel(endpoint.progress)}</Tag>
-              </button>
-            ))
-          ) : (
-            <p className={cx('page-artifact-empty')}>
-              <LinkOutlined />
-              技术规划未声明此页面的关联接口。
-            </p>
-          )}
-        </section>
+        {overview.flow && (
+          <PageDevelopmentFlow
+            issue={actionError}
+            processTarget={{ workspaceRoot, type: 'page', targetId: pageId }}
+            flow={overview.flow}
+            progress={overview.progress || undefined}
+            runtime={runtime}
+            onStop={onStopDevelopment} stopping={stoppingDevelopment}
+            disabledReason={developmentDisabledReason}
+            submitting={submitting}
+            failedTaskRetry={overview.flow.action === 'continue_build' && overview.buildExecutionRunId &&
+              overview.tasks.some((task) => task.status === 'failed' && task.retryable) ? {
+                count: overview.tasks.filter((task) => task.status === 'failed' && task.retryable).length,
+                onRetry: () => { void act(false, undefined, true) }
+              } : undefined}
+            onUnitTestDecision={(decision) => act(false, decision)}
+            onUnitTestDecisionVisibilityChange={onUnitTestDecisionVisibilityChange}
+            prerequisiteBinding={overview.prerequisites?.designs.length ? {
+              designs: overview.prerequisites.designs,
+              target: { type: 'page', id: pageId },
+              onConfigure: onConfigureApi,
+              onConfirm: checkAndGenerate
+            } : undefined}
+            onAction={() => {
+              void act(actionError?.restart)
+            }}
+          />
+        )}
+        {issues.prerequisites && <Alert showIcon type="error" message="前置检查详情读取失败"
+          description={issues.prerequisites} action={<Button onClick={reload}>重新读取</Button>} />}
+        {issues.flow && (
+          <Alert
+            type="error"
+            message="开发流程读取失败"
+            description={issues.flow}
+            action={<Button onClick={reload}>重新读取</Button>}
+          />
+        )}
+        {/* 入口只用于生成任务步骤的进度卡片，离开该步骤后立即隐藏。 */}
+        {runtime?.stage === 'planning' && <div>
+          <button
+            type="button"
+            className={cx('page-artifact-text-link')}
+            aria-label="查看生成详情"
+            title={generationDetailsDisabledReason}
+            disabled={Boolean(generationDetailsDisabledReason)}
+            onClick={onShowGenerationDetails}
+          >
+            查看生成详情 <ArrowUpOutlined />
+          </button>
+        </div>}
+        <PageArtifactTasks overview={overview} runtime={runtime} liveBuild={liveBuild} onReload={reload}
+          disabled={Boolean(developmentDisabledReason) || submitting}
+          onRetry={overview.flow?.action === 'continue_build' && overview.buildExecutionRunId
+            ? (taskId) => onDevelopmentAction({ pageId, action: 'retry_task', taskId,
+                sourceRunId: overview.buildExecutionRunId || '' }, page.name, 'build') : undefined} />
+        <PageArtifactEndpoints endpoints={endpoints} error={issues.endpoints}
+          onSelect={onEndpointSelect} onReload={reload} />
+        <PageArtifactFiles files={files} error={issues.tasks} onShowFiles={onShowFiles} />
       </div>
     </article>
   )

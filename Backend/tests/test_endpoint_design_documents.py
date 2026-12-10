@@ -13,6 +13,7 @@ from unittest.mock import patch
 from app.domain.api_design import EndpointApiDesign
 from app.workspace.endpoint_design_documents import (
     endpoint_design_path,
+    endpoint_design_stem,
     endpoint_design_status,
     read_endpoint_design,
     technical_plan_sha256,
@@ -22,6 +23,40 @@ from app.workspace.endpoint_design_documents import (
 
 class EndpointDesignDocumentsTests(unittest.TestCase):
     """验证当前版 JSON 与 TechnicalPlan 指纹必须共同有效。"""
+
+    def test_endpoint_names_preserve_full_identity_on_windows_safe_paths(self) -> None:
+        """中文、大小写、分隔符和长标识不能碰撞，且与 Electron 使用同一固定路径。"""
+
+        contract = "family_account_record_contract"
+        identities = [
+            (contract, f"{contract}.{name}")
+            for name in ("查询家庭账目记录", "记录家庭支出", "编辑账目记录", "删除账目记录")
+        ] + [("a--b", "c"), ("a", "b--c"), ("API", "list"), ("api", "list"),
+             ("a/b", "c"), ("a:b", "c"), ("长" * 256, "接口" * 128)]
+        stems = [endpoint_design_stem(*identity) for identity in identities]
+        self.assertEqual(len(set(stems)), len(identities))
+        self.assertEqual(stems[0], "endpoint--8533e0d4c4ff8643055b4cc680e9a033094a15ad817e231583b83fb9496a1c7d")
+        for stem in stems:
+            self.assertRegex(stem, r"^endpoint--[a-f0-9]{64}$")
+
+    def test_chinese_endpoints_remain_readable_after_all_are_saved(self) -> None:
+        """连续保存同契约的四个中文接口后，每份映射仍按自身身份可读。"""
+
+        with tempfile.TemporaryDirectory(prefix="家庭账目 ") as workspace:
+            _write_technical_plan(workspace, {"artifact_type": "technical-plan"})
+            contract = "family_account_record_contract"
+            ids = [f"{contract}.{name}" for name in ("查询家庭账目记录", "记录家庭支出", "编辑账目记录", "删除账目记录")]
+            for endpoint in ids:
+                design = _design(workspace).model_copy(update={
+                    "api_contract_id": contract, "endpoint_id": endpoint,
+                    "endpoint_contract": {"id": endpoint, "method": "GET", "path": "/records"},
+                })
+                write_endpoint_design(workspace, design)
+            for endpoint in ids:
+                saved = read_endpoint_design(workspace, contract, endpoint)
+                self.assertIsNotNone(saved)
+                self.assertEqual(saved["endpointId"], endpoint)
+                self.assertEqual(endpoint_design_status(workspace, contract, endpoint)["status"], "confirmed")
 
     def test_round_trip_requires_json_and_current_fingerprint(self) -> None:
         """JSON写入后可读，TechnicalPlan 改变后立即变为需重新设计。"""

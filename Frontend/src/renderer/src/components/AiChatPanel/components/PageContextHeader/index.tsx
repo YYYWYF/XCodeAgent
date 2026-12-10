@@ -2,15 +2,10 @@ import {
   ApiOutlined,
   CheckOutlined,
   ClockCircleOutlined,
-  CloseCircleOutlined,
   DatabaseOutlined,
-  EllipsisOutlined,
-  ExpandOutlined,
-  ExportOutlined,
-  FileTextOutlined,
-  CloseOutlined
+  FileTextOutlined
 } from '@ant-design/icons'
-import { Button, Dropdown, Popover, Tooltip, Typography } from 'antd'
+import { Popover, Typography } from 'antd'
 import type { ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import './PageContextHeader.less'
@@ -25,17 +20,10 @@ export type PageContextStatus = {
 
 type PageContextHeaderProps = {
   description: string
-  isPageOpen?: boolean
   keyFeatures: string[]
   lastAnalyzedAt?: number
-  onClosePage?: () => void
-  onOpenFullscreenPage: () => void
-  onOpenPage: () => void
   pagePath: string
   pageTitle: string
-  previewAvailable: boolean
-  previewLaunchError?: string
-  previewLaunchLoading: boolean
   status: PageContextStatus
   targetType?: 'page' | 'api' | 'entity'
   theme: 'light' | 'dark'
@@ -73,32 +61,17 @@ function splitStatusDetail(detail: string): { label: string; value: string } {
   return { label: '当前进度', value: detail }
 }
 
-/** 渲染当前页面或 API endpoint 的名称、路径、说明与操作。 */
+/** 渲染当前页面或 API endpoint 的名称、路径及详情入口。 */
 export default function PageContextHeader({
   description,
-  isPageOpen = false,
   keyFeatures,
   lastAnalyzedAt,
-  onClosePage,
-  onOpenFullscreenPage,
-  onOpenPage,
   pagePath,
   pageTitle,
-  previewAvailable,
-  previewLaunchError = '',
-  previewLaunchLoading,
   status,
   targetType = 'page',
   theme
 }: PageContextHeaderProps): ReactElement {
-  /** 处理打开/关闭页面按钮点击。 */
-  const handleTogglePage = (): void => {
-    if (isPageOpen && onClosePage) {
-      onClosePage()
-    } else {
-      onOpenPage()
-    }
-  }
   const detailContent = (
     <div className={cx('page-context-detail')}>
       <header className={cx('page-context-detail-hero')}>
@@ -163,18 +136,7 @@ export default function PageContextHeader({
       </footer>
     </div>
   )
-  const moreMenuItems = [
-    {
-      disabled: !previewAvailable,
-      icon: <ExpandOutlined />,
-      key: 'fullscreen',
-      label: '全屏打开页面',
-      onClick: onOpenFullscreenPage
-    }
-  ]
   const pathText = normalizeDisplayPath(pagePath)
-  const canPreviewPage = targetType === 'page' && previewAvailable
-  const previewLaunchFailed = Boolean(previewLaunchError)
 
   return (
     <section
@@ -217,61 +179,8 @@ export default function PageContextHeader({
               {pathText}
             </Text>
           </span>
-          <span className={cx('page-context-status', `is-${status.tone}`)}>
-            <i aria-hidden="true" />
-            <Text>{status.label}</Text>
-          </span>
         </button>
       </Popover>
-
-      <div className={cx('page-context-actions')}>
-        {targetType === 'page' ? (
-          <>
-            <Button
-              className={cx('page-context-open-button')}
-              disabled={!canPreviewPage || previewLaunchLoading}
-              icon={isPageOpen ? <CloseOutlined /> : <ExportOutlined />}
-              loading={previewLaunchLoading}
-              onClick={handleTogglePage}
-              type="primary"
-            >
-              {previewLaunchLoading ? '项目启动中' : isPageOpen ? '关闭预览' : '打开预览'}
-            </Button>
-            {!previewLaunchLoading && previewLaunchFailed ? (
-              <Tooltip
-                overlayClassName={cx(
-                  'page-context-preview-error-tooltip',
-                  theme === 'dark' && 'dark'
-                )}
-                placement="bottom"
-                title={previewLaunchError}
-              >
-                <span
-                  aria-label={`启动失败：${previewLaunchError}`}
-                  className={cx('page-context-preview-status', 'is-error')}
-                  tabIndex={0}
-                >
-                  <CloseCircleOutlined aria-hidden="true" />
-                  <span>启动失败</span>
-                </span>
-              </Tooltip>
-            ) : null}
-            <Dropdown
-              disabled={!canPreviewPage}
-              menu={{ items: moreMenuItems }}
-              overlayClassName={cx('page-context-dropdown', theme === 'dark' && 'dark')}
-              placement="bottomRight"
-              trigger={['click']}
-            >
-              <Button
-                aria-label="更多页面操作"
-                className={cx('page-context-more-button')}
-                icon={<EllipsisOutlined />}
-              />
-            </Dropdown>
-          </>
-        ) : null}
-      </div>
     </section>
   )
 }

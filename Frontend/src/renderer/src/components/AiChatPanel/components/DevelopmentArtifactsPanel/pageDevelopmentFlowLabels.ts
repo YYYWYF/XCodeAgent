@@ -1,0 +1,22 @@
+import type { PageDevelopmentFlow } from '../../../../service/pageArtifacts'
+
+export const STAGES = [
+  { id: 'prerequisites', label: '前置检查', description: '检查开发所需条件' },
+  { id: 'planning', label: '生成任务', description: '拆解页面开发任务' },
+  { id: 'build', label: '代码开发', description: '按任务实现页面' },
+  { id: 'unit_test', label: '单元测试', description: '验证实现是否正确' },
+  { id: 'completed', label: '开发完成', description: '汇总开发结果' }
+] as const
+
+export const STATUS: Record<PageDevelopmentFlow['status'], string> = {
+  pending: '待生成', partial: '可继续生成', awaiting_confirmation: '待确认',
+  ready: '已确认', paused: '待继续', invalid_plan: '计划已失效',
+  needs_regeneration: '需重新生成', completed: '已完成', unavailable: '读取失败',
+  passed: '已通过', failed: '未通过', skipped: '已跳过', blocked: '需要处理'
+}
+
+export const ACTIONS = {
+  restart: '开发', generate: '开发', continue_generation: '继续生成', confirm: '去确认',
+  continue_build: '继续开发', retry_task: '重试任务', retry_failed_tasks: '重试全部失败任务', unit_test: '继续单元测试',
+  redevelop: '重新开发', regenerate: '重新生成任务'
+}

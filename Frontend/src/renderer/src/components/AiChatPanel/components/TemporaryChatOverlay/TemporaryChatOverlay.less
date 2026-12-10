@@ -27,6 +27,20 @@
   border-bottom: 1px solid var(--wb-border);
 }
 
+.@{class-prefix}-temporary-chat-overlay.@{class-prefix}-temporary-chat-panel {
+  position: relative;
+  z-index: auto;
+  top: auto;
+  bottom: auto;
+  left: auto;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  flex: 1;
+  border: 0;
+  box-shadow: none;
+}
+
 .@{class-prefix}-temporary-chat-agent-icon {
   display: inline-flex;
   width: 40px;
@@ -260,6 +274,7 @@
 .@{class-prefix}-workbench-shell[data-theme='dark'] {
   .@{class-prefix}-temporary-chat-overlay {
     box-shadow: 18px 0 42px rgba(0, 0, 0, 0.42);
+    &.@{class-prefix}-temporary-chat-panel { box-shadow: none; }
   }
 }
 

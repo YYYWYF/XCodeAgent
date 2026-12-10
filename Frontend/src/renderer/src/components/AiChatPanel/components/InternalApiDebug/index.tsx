@@ -1,17 +1,15 @@
 import { FileTextOutlined } from '@ant-design/icons'
-import { Alert, Button, Empty, Select, Spin } from 'antd'
+import { Alert, Button, Empty, Spin } from 'antd'
 import { useEffect, useId, useMemo, useState } from 'react'
 import type { DevelopmentArtifacts, DevelopmentPlanningApiContract } from '../../../../typings'
 import { describeInternalApi, type InternalDebugDefinition, type InternalDebugTarget } from '../../../../service/internalApiDebug'
-import { cx } from '../../../../utils'
 import { previewServiceInMaintenance } from '../../../../service/previewRuntime'
-import { useDebugSelection } from '../../hooks/useDebugSelection'
 import type { DebugServiceControl } from '../../hooks/usePreviewRuntime'
 import type { DebugSelectionRequest } from '../../types'
 import DebugServiceLogs from '../DebugRuntime/DebugServiceLogs'
 import DebugServiceStatusButton from '../DebugRuntime/DebugServiceControls'
 import InternalApiRequest, { InternalApiRequestBar } from './InternalApiRequest'
-import { completedInternalEndpoints, internalDebugService, internalDebugStorageKey } from './internalApiDebugModel'
+import { internalDebugEndpoints, internalDebugService, internalDebugStorageKey } from './internalApiDebugModel'
 import './InternalApiDebug.less'
 
 type Props = {
@@ -28,11 +26,6 @@ type Props = {
 }
 type DefinitionState = { key: string; value?: InternalDebugDefinition; error?: string }
 
-/** 让弹层留在当前工作台主题下。 */
-function workspacePopup(trigger: HTMLElement): HTMLElement {
-  return trigger.closest<HTMLElement>(`.${cx('workbench-shell')}`) ?? trigger.parentElement ?? document.body
-}
-
 /** 展示当前迭代的正式接口、共享后端维护与底部日志。 */
 export default function InternalApiDebugPanel({
   workspaceRoot, contracts, artifacts, selectionRequest, catalogLoading, catalogError, onCatalogRetry,
@@ -40,11 +33,11 @@ export default function InternalApiDebugPanel({
 }: Props) {
   const logsId = useId()
   const [expanded, setExpanded] = useState(false)
-  const [selection, setSelection] = useDebugSelection(selectionRequest)
   const [definitionState, setDefinitionState] = useState<DefinitionState>()
   const [retry, setRetry] = useState(0)
-  const endpoints = useMemo(() => completedInternalEndpoints(contracts, artifacts), [contracts, artifacts])
-  const selected = endpoints.find((endpoint) => endpoint.key === selection) ?? endpoints[0]
+  const endpoints = useMemo(() => internalDebugEndpoints(contracts, artifacts), [contracts, artifacts])
+  // 当前接口即使未开发或已有变更也展示表单，绝不替换成其他接口。
+  const selected = endpoints.find((endpoint) => endpoint.key === selectionRequest?.optionKey)
   const contractId = selected?.apiContractId
   const endpointId = selected?.endpointId
   const target = useMemo<InternalDebugTarget | undefined>(() => contractId && endpointId
@@ -54,7 +47,7 @@ export default function InternalApiDebugPanel({
   const detail = definitionState?.key === definitionKey ? definitionState : undefined
   const definition = detail?.value
 
-  /** 仅接收当前选择的定义，切换接口或迭代时取消旧请求。 */
+  /** 仅接收入口指定接口的定义，目标或迭代变化时取消旧请求。 */
   useEffect(() => {
     if (!target) return
     const abort = new AbortController()
@@ -77,7 +70,7 @@ export default function InternalApiDebugPanel({
 
   const runtime = control.snapshot?.runtime
   const service = internalDebugService(runtime)
-  const canSend = Boolean(service && !control.busyLaunchLabel && control.busyStopLayer !== 'backend' &&
+  const canSend = Boolean(selected?.canSend && service && !control.busyLaunchLabel && control.busyStopLayer !== 'backend' &&
     !previewServiceInMaintenance(runtime, 'backend'))
   const showExpanded = logsOpen && expanded
   const endpointsError = catalogError || artifacts?.catalogError
@@ -93,19 +86,7 @@ export default function InternalApiDebugPanel({
     onLogsOpenChange(open)
   }
 
-  const selector = <Select className="internal-api-debug__selector" size="small" aria-label="选择内部接口" showSearch
-    placeholder="选择接口" value={selected?.key} disabled={!endpoints.length}
-    optionLabelProp="selectedLabel" optionFilterProp="searchText" dropdownMatchSelectWidth={350}
-    dropdownStyle={{ maxWidth: 'calc(100vw - 24px)' }} dropdownClassName="internal-api-debug__options"
-    getPopupContainer={workspacePopup} onChange={setSelection}
-    options={endpoints.map((endpoint) => ({
-      value: endpoint.key,
-      selectedLabel: <span title={endpoint.name}>{endpoint.name}</span>,
-      searchText: `${endpoint.name} ${endpoint.method} ${endpoint.path}`,
-      label: <span className="internal-api-debug__option">
-        <strong>{endpoint.name}</strong><code>{endpoint.method} {endpoint.path}</code>
-      </span>
-    }))} />
+  const endpointName = selected && <span className="internal-api-debug__name" title={selected.name}>{selected.name}</span>
 
   const serviceControls = <>
     <DebugServiceStatusButton control={control} address={service?.base} />
@@ -118,16 +99,19 @@ export default function InternalApiDebugPanel({
     <div className="internal-api-debug__workspace" hidden={showExpanded}>
       <div className="internal-api-debug__scroll">
         {target && definition
-          ? <InternalApiRequest key={internalDebugStorageKey(target, definition)} selector={selector} serviceControls={serviceControls}
-              target={target} definition={definition} service={service} canSend={canSend} />
+          ? <InternalApiRequest key={internalDebugStorageKey(target, definition)} endpointName={endpointName} serviceControls={serviceControls}
+              target={target} definition={definition} service={service} canSend={canSend}
+              unavailableReason={!selected?.canSend ? '当前接口的开发状态尚不满足发送条件，可先查看和填写请求。' : undefined} />
           : <>
-              <InternalApiRequestBar selector={selector} address={selected} serviceControls={serviceControls} />
+              <InternalApiRequestBar endpointName={endpointName} address={selected} serviceControls={serviceControls} />
               {detail?.error ? <Alert type="error" showIcon message={detail.error}
                 action={<Button size="small" onClick={() => setRetry((value) => value + 1)}>重试</Button>} />
                 : catalogLoading || target ? <div className="internal-api-debug__placeholder" role="status"><Spin /> 正在读取接口定义…</div>
                 : endpointsError ? <Alert type="error" showIcon message={endpointsError}
                   action={onCatalogRetry ? <Button size="small" onClick={onCatalogRetry}>重试</Button> : undefined} />
-                : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前迭代暂无已完成的接口。" />}
+                : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={selectionRequest
+                  ? '当前 API 不在接口目录中，请刷新应用产物后重新打开。'
+                  : '请从当前 API 的入口打开调试。'} />}
             </>}
       </div>
     </div>

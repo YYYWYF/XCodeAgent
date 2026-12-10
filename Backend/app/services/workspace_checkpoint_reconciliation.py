@@ -21,9 +21,21 @@ async def reconcile_missing_workspace_checkpoints(workspace: str) -> None:
     if before is None:
         return
     missing = set()
+    restartable = set()
+    from app.persistence.execution_recovery import execution_recovery_db_path, get_execution, get_latest_execution_for_thread
+    from app.services.missing_checkpoint_restart import missing_checkpoint_node
     for run_id, execution in before.active_executions.items():
         if not _run_is_live(workspace, run_id) and not await checkpoint_thread_exists(workspace, execution.thread_id):
             missing.add(run_id)
+            if execution_recovery_db_path(workspace).is_file():
+                source = await get_execution(workspace, run_id)
+                latest = await get_latest_execution_for_thread(workspace, thread_id=execution.thread_id)
+                if (source and latest and latest.run_id == run_id and source.thread_id == execution.thread_id
+                        and source.owner_session_id == execution.owner_session_id
+                        and source.status.value not in {"completed", "cancelled", "stopped"}
+                        and missing_checkpoint_node(source)):
+                    # 保留当前执行的目标与待办，允许用户重进节点；旧运行锁仍须释放。
+                    restartable.add(run_id)
     if not workflow_checkpoint_db_path(workspace=workspace).is_file():
         # 完全没有执行库时也处理只有锁、没有 execution 的残留，真实后台进程仍受保护。
         locks = before.resource_locks
@@ -35,10 +47,11 @@ async def reconcile_missing_workspace_checkpoints(workspace: str) -> None:
         if current is None or current.revision != before.revision:
             return
         # 所有异步读取完成后重新核对实际工作，不能清掉读取期间刚开始的新执行。
-        removed = {run_id for run_id in missing if not _run_is_live(workspace, run_id)}
+        released = {run_id for run_id in missing if not _run_is_live(workspace, run_id)}
+        removed = released - restartable
         executions = {key: value for key, value in current.active_executions.items() if key not in removed}
         locks = current.resource_locks
-        for run_id in removed:
+        for run_id in released:
             locks = lifecycle_service._resource_locks_without_run(locks, run_id)
         updates = {"active_executions": executions, "resource_locks": locks}
         if current.active_run_id in removed:
@@ -46,9 +59,12 @@ async def reconcile_missing_workspace_checkpoints(workspace: str) -> None:
             latest = max(executions.values(), key=lambda item: item.updated_at) if executions else None
             updates["active_run_id"] = latest.run_id if latest else None
         if all(getattr(current, key) == value for key, value in updates.items()):
+            # 文件锁已释放时仍清理本机租约；保留重试入口不表示旧 Run 仍在执行。
+            for run_id in released:
+                workspace_run_leases.release_run(workspace_root=workspace, run_id=run_id)
             return
         lifecycle_service.write_application_lifecycle(workspace, current.model_copy(update={
             **updates, "updated_at": lifecycle_service.utc_now(), "revision": current.revision + 1,
         }), expected_revision=current.revision)
-        for run_id in removed:
+        for run_id in released:
             workspace_run_leases.release_run(workspace_root=workspace, run_id=run_id)

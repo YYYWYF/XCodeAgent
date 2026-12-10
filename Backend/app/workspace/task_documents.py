@@ -449,7 +449,11 @@ def write_build_task_plan_execution_state(
         if not expected_sha256:
             raise ValueError("当前 Build Run 缺少任务计划摘要，不能回写执行状态。")
         if build_task_plan_sha256(persisted) != expected_sha256:
-            raise ValueError("工作区 Build Task Plan 已变化，不能覆盖新的规划内容。")
+            from app.services.build_plan_content import same_build_plan
+            snapshot_path = build_run_task_plan_json_path(state, str(state.get("build_run_id") or ""))
+            snapshot = load_build_task_plan_json(snapshot_path)
+            if build_task_plan_sha256(snapshot) != expected_sha256 or not same_build_plan(snapshot, persisted):
+                raise ValueError("工作区 Build Task Plan 已变化，不能覆盖新的规划内容。")
 
         persisted_registry = persisted.get("task_registry")
         runtime_registry = runtime_build_task_plan.get("task_registry")
@@ -529,7 +533,7 @@ def write_pending_build_task_plan_atomic(
     state: dict[str, Any],
     build_task_plan: dict[str, Any],
     *,
-    owner_session_id: str,
+    owner_session_id: str | None,
     planning_run_id: str,
     workflow_run_id: str,
     base_confirmed_plan_digest: str | None,

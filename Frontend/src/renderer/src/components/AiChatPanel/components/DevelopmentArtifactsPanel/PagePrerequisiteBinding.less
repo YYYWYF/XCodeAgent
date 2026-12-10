@@ -1,0 +1,25 @@
+.@{class-prefix}-page-prerequisite-binding {
+  .api-design-readiness-actions {
+    margin: 14px 0 0;
+    padding: 14px 0 0;
+  }
+  .api-design-readiness-copy > span {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .api-design-readiness-copy strong {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+@container artifact-detail (max-width: 640px) {
+  .@{class-prefix}-page-prerequisite-binding .@{class-prefix}-api-design-readiness-item {
+    grid-template-columns: 38px minmax(0, 1fr);
+    > .ant-tag,
+    > .ant-btn {
+      grid-column: 2;
+      justify-self: start;
+    }
+  }
+}

@@ -1,0 +1,46 @@
+.@{class-prefix}-development-request-guide {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 0 56px;
+  color: var(--wb-text);
+  text-align: center;
+
+  h2 {
+    margin: 20px 0 12px;
+    color: var(--wb-text);
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  p {
+    margin: 0;
+    color: var(--wb-text-secondary);
+    font-size: 14px;
+    line-height: 1.8;
+  }
+}
+
+.@{class-prefix}-development-request-guide-icon {
+  display: inline-flex;
+  width: 52px;
+  height: 52px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  color: var(--wb-accent);
+  background: var(--wb-accent-soft);
+  border-radius: 16px;
+  font-size: 28px;
+}
+
+@container ai-chat-main (max-width: 420px) {
+  .@{class-prefix}-development-request-guide h2 {
+    font-size: 18px;
+  }
+}

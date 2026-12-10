@@ -12,13 +12,13 @@ import '../../../DataSourcesPage/ExternalApiDebug.less'
 type Address = { method: string; path: string }
 
 /** 将接口地址与调试操作分组，便于面板变窄时整体换行。 */
-export function InternalApiRequestBar({ selector, address, serviceControls, busy, onSend, onCancel }: {
-  selector: ReactNode; address?: Address; serviceControls: ReactNode
+export function InternalApiRequestBar({ endpointName, address, serviceControls, busy, onSend, onCancel }: {
+  endpointName: ReactNode; address?: Address; serviceControls: ReactNode
   busy?: boolean; onSend?: () => void; onCancel?: () => void
 }) {
   return <div className="internal-api-debug__request-bar">
     <div className="internal-api-debug__endpoint" role="group" aria-label="接口、请求方式和路径">
-      {selector}
+      {endpointName}
       {address && <>
         <code className="internal-api-debug__method" data-method={address.method}>{address.method}</code>
         <Tooltip title={address.path}><code className="internal-api-debug__route">{address.path}</code></Tooltip>
@@ -33,13 +33,14 @@ export function InternalApiRequestBar({ selector, address, serviceControls, busy
 }
 
 /** 绑定当前内部接口的草稿与调用，不以服务端口作为草稿身份。 */
-export default function InternalApiRequest({ selector, serviceControls, target, definition, service, canSend }: {
-  selector: ReactNode
+export default function InternalApiRequest({ endpointName, serviceControls, target, definition, service, canSend, unavailableReason }: {
+  endpointName: ReactNode
   serviceControls: ReactNode
   target: InternalDebugTarget
   definition: InternalDebugDefinition
   service?: { base: string; attemptId: string }
   canSend: boolean
+  unavailableReason?: string
 }) {
   const defaults = useMemo(() => internalDebugDraft(definition), [definition])
   const session = useInternalApiDebugSession({
@@ -55,11 +56,11 @@ export default function InternalApiRequest({ selector, serviceControls, target, 
   const url = service ? debugRequestUrl(service.base, session.draft) : ''
   const sample = session.result?.response
   return <section className="external-api-debug internal-api-debug__exchange" aria-label="请求与响应">
-    <InternalApiRequestBar selector={selector} address={definition} serviceControls={serviceControls} busy={session.busy}
+    <InternalApiRequestBar endpointName={endpointName} address={definition} serviceControls={serviceControls} busy={session.busy}
       onSend={canSend ? session.send : undefined} onCancel={session.cancel} />
     {url && <code className="debug-url" title={url}>{url}</code>}
     {!canSend && <Alert className="internal-api-debug__availability" type="info" showIcon
-      message="后端服务就绪后可发送请求。" />}
+      message={unavailableReason || '后端服务就绪后可发送请求。'} />}
     {session.saveFailed && <p className="debug-save-error" role="status">调试内容保存失败</p>}
     <DebugRequestFields draft={session.draft} auth={session.auth} update={session.setDraft}
       updateAuth={session.setAuth} allowCookie />

@@ -81,7 +81,7 @@ def create_agent_task_results(
     )
     structured_contract = is_structured or require_structured
     structured_error = parse_error or (
-        "Agent did not return the required structured task_results JSON."
+        "未收到规范的任务执行结果，建议重试。"
         if require_structured and not is_structured
         else ""
     )

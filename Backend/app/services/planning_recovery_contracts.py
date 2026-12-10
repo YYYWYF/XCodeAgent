@@ -60,7 +60,7 @@ class PlanningRecoverySnapshot(FrozenPlanningModel):
     schema_version: Literal["planning-recovery.v1"]
     source_workflow_run_id: _Identifier
     source_planning_run_id: _Identifier
-    owner_session_id: _Identifier
+    owner_session_id: _Identifier | None
     thread_id: _Identifier
     input_fingerprint: _Identifier
     base_confirmed_plan_digest: _Identifier | None
@@ -100,7 +100,7 @@ class PlanningRecoverySnapshot(FrozenPlanningModel):
 
 def build_planning_recovery_snapshot(
     failed_run: PlanningRun,
-    owner_session_id: str,
+    owner_session_id: str | None,
     *,
     created_at: str | None = None,
 ) -> PlanningRecoverySnapshot | None:

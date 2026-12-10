@@ -25,6 +25,7 @@ import CatalogReadNotice from './CatalogReadNotice'
 import DocumentOutline from './DocumentOutline'
 import type { ArtifactDocumentKey } from './artifactDocuments'
 import { developmentCompletedCount } from '../../../../developmentArtifacts'
+import type { WorkbenchArtifactView } from './workbenchArtifactBadge'
 import {
   collectVisibleKeys,
   containsMenuKey,
@@ -39,6 +40,7 @@ export type ApplicationOutlineProps = {
   planningCatalogStatus?: import('../../../../typings').PlanningCatalogStatus
   onPlanningCatalogRetry?: () => void
   developmentArtifacts?: DevelopmentArtifacts
+  currentArtifactStatus?: WorkbenchArtifactView
   /** 当前迭代的分支名（= 版本号），用于标注产物归属。 */
   currentBranch?: string
   apiContracts: DevelopmentPlanningApiContract[]
@@ -66,6 +68,7 @@ export default function ApplicationOutline({
   planningCatalogStatus,
   onPlanningCatalogRetry,
   developmentArtifacts,
+  currentArtifactStatus,
   currentBranch,
   apiContracts = [],
   entities = [],
@@ -206,6 +209,7 @@ export default function ApplicationOutline({
                       <OutlineRow
                         currentBranch={currentBranch}
                         progressByPage={developmentArtifacts?.pages}
+                        currentArtifactStatus={currentArtifactStatus}
                         disabled={outlineLocked}
                         item={item}
                         key={item.key}
@@ -260,6 +264,7 @@ export default function ApplicationOutline({
                       }
                       currentBranch={currentBranch}
                       developmentArtifacts={developmentArtifacts}
+                      currentArtifactStatus={currentArtifactStatus}
                       expanded={!collapsedApiContractIds.has(contract.id)}
                       onToggle={() => handleApiContractToggle(contract.id)}
                       onSelect={onApiEndpointSelect}
@@ -313,7 +318,8 @@ export default function ApplicationOutline({
                           {/* 名称与变更徽标同一行，与接口行保持一致。 */}
                           <span className={cx('api-endpoint-title-row')}>
                             <strong>{entity.label}</strong>
-                            <WorkbenchChangeBadge status={entity.changeStatus} />
+                            <WorkbenchChangeBadge status={entity.changeStatus}
+                              progress={developmentArtifacts?.entities[entity.id]} />
                           </span>
                         </span>
                       </button>

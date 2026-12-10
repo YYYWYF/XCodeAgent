@@ -8,7 +8,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.persistence.execution_recovery import get_execution, get_latest_execution_for_thread, execution_recovery_db_path
-from app.persistence.checkpoints import workflow_checkpoint_db_path
 
 
 class WorkflowResumeReference(BaseModel):
@@ -32,7 +31,7 @@ def resume_reference(payload: dict[str, Any]) -> WorkflowResumeReference | None:
 
 
 async def read_resume_source(graph: Any, payload: dict[str, Any], reference: WorkflowResumeReference) -> tuple[Any, dict[str, Any]]:
-    """核对工作区、应用及原 Run 后读取同一 checkpoint；来源已被替换时拒绝继续。"""
+    """核对来源后读取现场，开发现场缺失时重建节点输入，过期或越权仍拒绝继续。"""
 
     props = payload.get("forwardedProps") or {}
     application = props.get("application") or {}
@@ -40,7 +39,7 @@ async def read_resume_source(graph: Any, payload: dict[str, Any], reference: Wor
     project_id = str(application.get("id") or props.get("projectId") or payload.get("projectId") or "").strip()
     if not workspace:
         raise ValueError("继续执行需要明确的工作区。")
-    if not execution_recovery_db_path(workspace).is_file() or not workflow_checkpoint_db_path(workspace=workspace, project_id=project_id or None).is_file():
+    if not execution_recovery_db_path(workspace).is_file():
         raise ValueError("原任务没有可读取的后端恢复状态。")
     source = await get_execution(workspace, reference.runId)
     if source is None or source.thread_id != reference.threadId:
@@ -48,7 +47,8 @@ async def read_resume_source(graph: Any, payload: dict[str, Any], reference: Wor
     if Path(source.workspace).resolve() != Path(workspace).expanduser().resolve() or (project_id and source.project_id != project_id):
         raise ValueError("继续执行的来源不属于当前应用工作区。")
     latest = await get_latest_execution_for_thread(workspace, thread_id=reference.threadId)
-    if latest is None or latest.run_id != reference.runId or source.status == "running":
+    from app.services.checkpoint_execution import execution_is_live
+    if latest is None or latest.run_id != reference.runId or execution_is_live(source):
         raise ValueError("原任务仍在运行或已被新运行替换，请同步后操作。")
     target = graph(workspace=workspace, project_id=project_id or None) if callable(graph) else graph
     if hasattr(target, "__await__"):
@@ -57,6 +57,14 @@ async def read_resume_source(graph: Any, payload: dict[str, Any], reference: Wor
         raise ValueError("当前执行没有可读取的服务端 checkpoint。")
     saved = await target.aget_state({"configurable": {"thread_id": reference.threadId}})
     values = dict(getattr(saved, "values", {}) or {})
+    if values and source.status == "running":
+        raise ValueError("原任务仍在运行或已被新运行替换，请同步后操作。")
+    if not values:
+        # 现场确实缺失时重进原开发节点；当前身份和一次性确认仍由服务端校验。
+        from app.services.missing_checkpoint_restart import missing_checkpoint_node, missing_checkpoint_values
+        node = missing_checkpoint_node(source, target)
+        if node and source.status.value not in {"completed", "cancelled", "stopped"}:
+            values = missing_checkpoint_values(source, node)
     if (values.get("active_run_id") != reference.runId
             or values.get("active_thread_id") not in (None, reference.threadId)
             or Path(str(values.get("workspace") or "")).resolve() != Path(workspace).expanduser().resolve()):

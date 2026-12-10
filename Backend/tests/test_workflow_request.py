@@ -29,6 +29,26 @@ from app.protocols.workflow.request import (
 
 
 class WorkflowRequestTests(unittest.TestCase):
+    def test_application_testing_starts_fresh_without_page_selection(self) -> None:
+        """全局开始测试不继承页面目标或先前测试已通过的状态。"""
+        inputs = workflow_run_inputs({"request": "开始测试整个应用。", "forwardedProps": {
+            "workflowAction": "start_testing", "selectedPageId": "orders",
+            "buildExecutionScope": {"type": "page", "targetId": "orders"},
+        }}, server_state={"phase": "acceptance", "status": "completed",
+                           "quality_gate_passed": True, "frontend_performance_decision": "skip"})
+        self.assertEqual(inputs["resume_from"], "integration_test")
+        self.assertEqual(inputs["resume_values"]["build_execution_scope"],
+                         {"type": "application", "targetId": "application"})
+        for key in ("selectedPageId", "quality_gate_passed", "frontend_performance_decision",
+                    "resume_execution_run_id"):
+            self.assertNotIn(key, inputs["resume_values"])
+
+    def test_application_testing_rejects_resume_identity(self) -> None:
+        """应用级测试不允许通过新动作混入原执行的续接身份。"""
+        with self.assertRaisesRegex(ValueError, "独立应用测试"):
+            workflow_run_inputs({"request": "开始测试", "forwardedProps": {
+                "workflowAction": "start_testing", "resumeExecutionRunId": "old-run"}})
+
     def test_modified_testing_starts_fresh_without_old_confirmation_or_quality_results(self) -> None:
         """二次修改用新测试入口和原提问，不借用旧确认、通过结果或恢复身份。"""
         request = "整理前端实现，保留原始输入标记"

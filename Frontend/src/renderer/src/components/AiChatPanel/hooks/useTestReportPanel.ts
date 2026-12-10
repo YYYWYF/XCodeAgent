@@ -9,9 +9,8 @@ type Params = {
   applicationId: string
   isApplicationPlanningPhase: boolean
   /**
-   * 当前工作台阶段是否为「测试阶段」。报告 tab 只在测试阶段出现，所以可用性必须
-   * 一并按阶段门控 —— 只隐藏 tab 不够：离开阶段后 rightPanel.type 仍可能停在
-   * test-report，渲染块按 type 判断会继续渲染报告，而 tab 条里已没有对应 tab。
+   * 当前工作台阶段是否为「测试阶段」。阶段内始终保留报告面板，
+   * 仅离开阶段时清除旧报告选择，避免报告出现在没有对应标签的阶段。
    */
   reportPhaseActive: boolean
   ensureRightPanelVisible: () => void
@@ -121,8 +120,7 @@ export function useTestReportPanel({
   const handledReportRef = useRef('')
   const reportResult = readWorkflowTestReportResult(workflow)
   const path = String(reportResult?.reportPath || '').trim()
-  // 可用性 = 报告已落盘 **且** 当前处在测试阶段；阶段不符时置为不可用，
-  // 下方重置 effect 才会把面板从 test-report 挪走。
+  // 仅在测试阶段读取已落盘报告；未生成报告时仍保留报告面板的空态。
   const available = Boolean(path) && reportPhaseActive
   const testPhaseCompleted = workflowTestReportCompleted(workflow, activeWorkflowPhase)
 
@@ -160,15 +158,15 @@ export function useTestReportPanel({
   }, [available, path, testPhaseCompleted, workflow?.runId, workspaceRoot])
 
   useEffect(() => {
-    if (!isApplicationPlanningPhase && rightPanel?.type === 'test-report' && !available) {
+    if (!isApplicationPlanningPhase && rightPanel?.type === 'test-report' && !reportPhaseActive) {
       // 开发阶段已无「文档」tab，回落到「开发产物」。
       setRightPanel({ type: 'outline' })
     }
-  }, [available, isApplicationPlanningPhase, rightPanel, setRightPanel])
+  }, [isApplicationPlanningPhase, reportPhaseActive, rightPanel, setRightPanel])
 
   // 本轮报告就绪后主动展开右侧并聚焦一次，后续更新不抢走用户选择的 tab。
   useEffect(() => {
-    // 报告失效会由上方 effect 自动退回开发产物；不能继续保留已导航标记，
+    // 报告失效时保留空态并清除已导航标记，
     // 否则同一 Run 的公开投影恢复或重新测试完成后会永久跳过报告导航。
     // 用户手动切换或关闭面板不会改变报告就绪状态，因此仍保留其选择。
     if (!available || !testPhaseCompleted) {

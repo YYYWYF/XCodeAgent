@@ -135,7 +135,10 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         if node == "prepare_build_tasks":
             prepare_generation_baseline(build_task_plan_json_path({"workspace": workspace}))
         # 删除没有生成 DAG，测试阶段不能借用其他开发目标遗留的计划。
-        fields["build_task_plan"] = {} if deletion_test else load_confirmed_build_task_plan(workspace) or {}
+        from app.services.page_development_files import completed_page_build
+        completed_build = completed_page_build(state, node)
+        fields["build_task_plan"] = ({} if deletion_test else completed_build[0] if completed_build
+                                     else load_confirmed_build_task_plan(workspace) or {})
     if node in _REVIEW_FILE_STAGES:
         from app.services.development_review_files import development_review_files
         # 下游测试/审查以当前已完成模块和 Git 文件为准，不依赖旧 Run 的内存变更集合。
@@ -144,10 +147,17 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
     deletion_test = completed_deletion_target(state) is not None
     if node in {"unit_test", "unit_test_repair", "test_phase_confirmation"} and not deletion_test:
         from app.services.stage_execution_artifacts import load_stage_execution_artifacts
-        fields.update(load_stage_execution_artifacts({**state, **fields}, fields["build_task_plan"], node))
+        from app.services.page_development_files import completed_page_build
+        completed_build = completed_page_build(state, node)
+        if completed_build:
+            fields.update(completed_build[1])
+        else:
+            fields.update(load_stage_execution_artifacts({**state, **fields}, fields["build_task_plan"], node))
     if state.get("retry_source_run_id") and node in {"classify_intent", "execute_frontend", "execute_backend", "unit_test", "integration_test"}:
         from app.graph.nodes.workspace_inspection import inspect_workspace
-        fields.update({key: value for key, value in inspect_workspace({**state, **fields}).items() if key.startswith("workspace_")})
+        # 阶段入口的内部扫描仍属于当前节点，不得把测试或执行进度改成任务规划。
+        scanned = inspect_workspace({**state, **fields}, progress_node=node)
+        fields.update({key: value for key, value in scanned.items() if key.startswith("workspace_")})
     return fields
 
 

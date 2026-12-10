@@ -9,9 +9,8 @@ type Params = {
   applicationId: string
   isApplicationPlanningPhase: boolean
   /**
-   * 当前工作台阶段是否为「审查阶段」。报告 tab 只在审查阶段出现，所以可用性必须
-   * 一并按阶段门控 —— 只隐藏 tab 不够：离开阶段后 rightPanel.type 仍可能停在
-   * review-report，渲染块按 type 判断会继续渲染报告，而 tab 条里已没有对应 tab。
+   * 当前工作台阶段是否为「审查阶段」。阶段内始终保留报告面板，
+   * 仅离开阶段时清除旧报告选择，避免报告出现在没有对应标签的阶段。
    */
   reportPhaseActive: boolean
   rightPanel?: RightPanelState
@@ -73,8 +72,7 @@ export function useCodeReviewReportPanel({
   const handledReportRef = useRef('')
   const reviewResult = readWorkflowCodeReviewResult(workflow)
   const path = String(reviewResult?.reportPath || '').trim()
-  // 可用性 = 报告已落盘 **且** 当前处在审查阶段；阶段不符时置为不可用，
-  // 下方重置 effect 才会把面板从 review-report 挪走。
+  // 仅在审查阶段读取已落盘报告；未生成报告时仍保留报告面板的空态。
   const available = Boolean(path) && reportPhaseActive
   const reviewPhaseActive = [workflow?.summary?.phase, activeWorkflowPhase].some((phase) =>
     ['code_review', 'acceptance_phase_confirmation'].includes(String(phase || ''))
@@ -118,11 +116,11 @@ export function useCodeReviewReportPanel({
   }, [rightPanelOpen])
 
   useEffect(() => {
-    if (!isApplicationPlanningPhase && rightPanel?.type === 'review-report' && !available) {
+    if (!isApplicationPlanningPhase && rightPanel?.type === 'review-report' && !reportPhaseActive) {
       // 开发阶段已无「文档」tab，回落到「开发产物」。
       setRightPanel({ type: 'outline' })
     }
-  }, [available, isApplicationPlanningPhase, rightPanel, setRightPanel])
+  }, [isApplicationPlanningPhase, reportPhaseActive, rightPanel, setRightPanel])
 
   // 扫描报告首次就绪时只在已打开的右侧面板中自动切换；关闭后重开审查阶段仍优先报告。
   useEffect(() => {

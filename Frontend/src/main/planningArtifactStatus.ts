@@ -6,12 +6,11 @@ import { WORKSPACE_ARTIFACT_DIR_NAME } from './branding'
 export const PRODUCT_PLAN_SCHEMA_VERSION = 'product-plan.v5'
 export const ENDPOINT_API_DESIGN_SCHEMA_VERSION = 'endpoint-field-mapping.v7'
 
-/** 把 endpoint 业务标识转换为与规划产物约定一致的安全文件名。 */
+/** 用完整复合身份生成与后端一致的安全文件名，避免中文、大小写与分隔符碰撞。 */
 function endpointDocumentStem(apiContractId: string, endpointId: string): string {
-  const normalized = `${apiContractId}--${endpointId}`
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^[-_]+|[-_]+$/g, '')
-  return `endpoint--${normalized || 'unknown'}`
+  // 固定长度的小写摘要可用于 Windows 路径；数组编码保留两个原始标识的边界。
+  const digest = createHash('sha256').update(JSON.stringify([apiContractId, endpointId]), 'utf8').digest('hex')
+  return `endpoint--${digest}`
 }
 
 /** 返回 endpoint 内部当前版设计 JSON 的规范路径。 */

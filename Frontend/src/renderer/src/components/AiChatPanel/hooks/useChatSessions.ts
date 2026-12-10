@@ -1,10 +1,10 @@
-import { message as antdMessage } from 'antd'
 import type { MutableRefObject, SetStateAction } from 'react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SessionHistoryPage } from '../../../../../shared/sessionHistory'
 import { useSessionHistory } from './useSessionHistory'
 import { MISSING_RESTORE_SESSION_MESSAGE } from '../../../pages/workbenchEntryMessages'
 import { enqueueSessionSave } from './sessionSaveQueue'
+import { isModificationSession, MODIFICATION_SESSION_PREFIX } from '../../../../../shared/modificationSession'
 import { useWorkbenchPhase } from '../../../context'
 import { reachedPhaseFromSessions } from '../../../workbenchPhaseNavigation'
 import { AgUiChatSession } from '../../../service/agUiAgent'
@@ -116,6 +116,7 @@ type UseChatSessionsResult = {
   discardPreparedSession: (identity: SessionIdentity) => Promise<void>
   ensureActiveSession: () => Promise<SessionIdentity>
   ensureDevelopmentSession: (target: ChatSessionDevelopmentTarget) => Promise<SessionIdentity>
+  ensureModificationSession: (target: ChatSessionDevelopmentTarget) => Promise<SessionIdentity>
   ensurePlanningSession: (
     threadId: string,
     phase?: WorkbenchPhase,
@@ -578,7 +579,19 @@ export function useChatSessions({
     return identity
   }
 
-  /** 创建或恢复同一阶段入口的可见会话；Graph checkpoint 与该会话 Thread 始终分离。 */
+  /** 修改入口只复用本产物的修改对话，不接管已有开发历史。 */
+  const ensureModificationSession = async (target: ChatSessionDevelopmentTarget): Promise<SessionIdentity> => {
+    const existing = sessionSummariesRef.current[editorMode].find((session) =>
+      isModificationSession(session) && sameDevelopmentTarget(session.developmentTarget, target))
+    if (existing) {
+      await openChatSession(editorMode, existing.id, 'development')
+      return loadChatSessionIdentity(editorMode, existing.id)
+    }
+    return createNewSession({ workbenchPhase: 'development', developmentTarget: target,
+      entryKey: `${MODIFICATION_SESSION_PREFIX}${crypto.randomUUID()}`, title: `修改：${target.label}` })
+  }
+
+  /** 创建或恢复同一阶段入口的可见会话，保留原 Thread 身份。 */
   const ensurePlanningSession = async (
     entryKey: string,
     phase: WorkbenchPhase = 'product',
@@ -767,13 +780,13 @@ export function useChatSessions({
     }))
   }
 
-  /** 删除历史会话前保护当前选择，避免绕过列表按钮停止或删除当前会话。 */
+  /** 普通当前会话保留保护；修改对话允许停止并删除自身。 */
   const handleDeleteSession = async (sessionId: string): Promise<void> => {
     if (!application.workspaceRoot || deletingSessionId) return
-    if (sessionId === activeSessionId) return
     const key = sessionRuntimeKey(application.workspaceRoot, editorMode, sessionId)
-    const target = sessions.find((session) => session.id === sessionId)
+    const target = allSessions.find((session) => session.id === sessionId)
     if (!target) return
+    if (sessionId === activeSessionId && !isModificationSession(target)) return
 
     setDeletingSessionIds((current) => ({ ...current, [editorMode]: sessionId }))
     setSessionErrors((current) => ({ ...current, [editorMode]: undefined }))
@@ -786,7 +799,10 @@ export function useChatSessions({
       )
       onApplicationLifecycleChange(lifecycle)
       await agUiSessionsRef.current[key]?.stop()
-      await deleteChatSession(application.workspaceRoot, editorMode, sessionId)
+      // 在原保存队列末尾删除，旧流的最终保存不能在删除后把消息写回来。
+      await enqueueSessionSave(key, () => deleteChatSession(application.workspaceRoot!, editorMode, sessionId))
+      sessionSummariesRef.current = { ...sessionSummariesRef.current,
+        [editorMode]: sessionSummariesRef.current[editorMode].filter((session) => session.id !== sessionId) }
       setSessionSummaries((current) => ({
         ...current,
         [editorMode]: current[editorMode].filter((session) => session.id !== sessionId)
@@ -800,13 +816,12 @@ export function useChatSessions({
       }
       // 删除会话后清空该工作区的实体设计草稿缓存，避免新会话继承旧状态。
       clearEntityDesignDraftStore(application.workspaceRoot)
-
-      antdMessage.success('已删除会话')
     } catch (caughtError) {
       setSessionErrors((current) => ({
         ...current,
         [editorMode]: caughtError instanceof Error ? caughtError.message : '删除本地会话失败。'
       }))
+      throw caughtError
     } finally {
       setDeletingSessionIds((current) => ({ ...current, [editorMode]: undefined }))
     }
@@ -918,6 +933,7 @@ export function useChatSessions({
     draftKey,
     ensureActiveSession,
     ensureDevelopmentSession,
+    ensureModificationSession,
     ensurePlanningSession,
     ensureRevisionDevelopmentSession,
     activateRevisionDevelopmentSession,

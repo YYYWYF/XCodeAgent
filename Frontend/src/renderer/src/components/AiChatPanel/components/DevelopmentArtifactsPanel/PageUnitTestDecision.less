@@ -1,0 +1,36 @@
+.@{class-prefix}-page-unit-test-decision {
+  // 单测说明与当前步骤标题共用 12px 左侧缩进。
+  padding-left: 12px;
+  .@{class-prefix}-workflow-unit-test-confirmation {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 0;
+    border: 0;
+    > .ant-typography {
+      color: var(--wb-text-secondary);
+      font-size: 13px;
+      line-height: 1.8;
+    }
+  }
+  .@{class-prefix}-workflow-unit-test-confirmation-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
+.@{class-prefix}-page-development-flow .@{class-prefix}-page-unit-test-decision .ant-btn-primary {
+  color: var(--wb-canvas);
+  background: var(--wb-accent);
+  border-color: var(--wb-accent);
+  &:hover:not(:disabled) {
+    color: var(--wb-canvas);
+    background: var(--wb-accent-hover);
+  }
+  &:disabled {
+    color: var(--wb-text-secondary);
+    background: var(--wb-surface-subtle);
+    border-color: var(--wb-border);
+  }
+}

@@ -1,0 +1,462 @@
+import './pageArtifactOverview.test'
+import './developmentRetry.test'
+import './developmentResultIssues.test'
+import './endpointDevelopment.test'
+import './assistantTabs.test'
+import './modificationConversations.test'
+import './pageGenerationDetails.test'
+import './taskPlanAutoOpen.test'
+import './bulkTaskRetry.test'
+import './pageUnitTestDecision.test'
+import './pagePrerequisiteBinding.test'
+import './pageArtifactDescription.test'
+import './pageArtifactFiles.test'
+import './developmentProcess.test'
+import './unitTestProcess.test'
+import './workbenchArtifactBadge.test'
+import './startApplicationTesting.test'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { act, create, type ReactTestRenderer, type ReactTestInstance } from 'react-test-renderer'
+import { installRendererDom } from './rendererDomHarness'
+import PageArtifactOverviewPanel from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactOverview'
+import PageDevelopmentFlow from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageDevelopmentFlow'
+import PageArtifactTasks from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactTasks'
+import {
+  pageDevelopmentEntryPhase,
+  pageDevelopmentPresentation
+} from '../src/renderer/src/components/AiChatPanel/pageDevelopmentPresentation'
+import { buildWorkflowForwardedProps } from '../src/renderer/src/service/agUiAgent'
+import type {
+  PageArtifactOverview,
+  PageDevelopmentRequest,
+  PageDevelopmentRuntime
+} from '../src/renderer/src/service/pageArtifacts'
+
+test('确认是生成任务内部状态，步骤只有五项，操作为去确认', () => {
+  const html = renderToStaticMarkup(
+    createElement(PageDevelopmentFlow, {
+      flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' },
+      onAction: () => undefined
+    })
+  )
+  assert.equal((html.match(/<li /g) || []).length, 5)
+  assert.match(html, /生成任务/)
+  assert.match(html, /待确认/)
+  assert.match(html, /去确认/)
+  assert.doesNotMatch(html, /<strong>确认任务/)
+})
+
+test('运行状态来自显式内存，不覆盖已保存的稳定状态', () => {
+  const props = {
+    flow: {
+      stage: 'planning',
+      status: 'partial',
+      action: 'continue_generation',
+      completedUnits: 2
+    } as const,
+    onAction: () => undefined
+  }
+  const saved = renderToStaticMarkup(createElement(PageDevelopmentFlow, props))
+  assert.match(saved, /继续生成/)
+  assert.doesNotMatch(saved, /正在生成/)
+  const live = renderToStaticMarkup(
+    createElement(PageDevelopmentFlow, { ...props, runtime: { stage: 'planning' } })
+  )
+  assert.match(live, /正在生成/)
+})
+
+test('确认期间生成任务转圈，后端成功后打勾并进入开发，不等待概览刷新', () => {
+  const props = {
+    flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' } as const,
+    onAction: () => undefined
+  }
+  for (const subject of ['页面', '接口'] as const) {
+    const pending = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+      ...props, subject, runtime: { stage: 'planning', planConfirmation: 'pending' }
+    }))
+    const pendingSteps = pending.match(/<li\b[\s\S]*?<\/li>/g)!
+    assert.match(pendingSteps[1], /anticon-loading[\s\S]*生成任务[\s\S]*待确认/)
+    assert.doesNotMatch(pendingSteps[2], /anticon-loading|正在开发|已完成/)
+    assert.doesNotMatch(pending, /正在确认|正在生成|正在开发/)
+    const confirmed = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+      ...props, subject, runtime: { stage: 'build', planConfirmation: 'confirmed' }
+    }))
+    const confirmedSteps = confirmed.match(/<li\b[\s\S]*?<\/li>/g)!
+    assert.match(confirmedSteps[1], /anticon-check[\s\S]*生成任务[\s\S]*已完成/)
+    assert.match(confirmedSteps[2], /anticon-loading[\s\S]*代码开发[\s\S]*正在开发/)
+    const failed = renderToStaticMarkup(createElement(PageDevelopmentFlow, { ...props, subject }))
+    assert.match(failed, /待确认|去确认/)
+    assert.doesNotMatch(failed, /anticon-loading|正在开发/)
+  }
+})
+
+test('生成在首份候选保存前停止后，页面和接口仍提供继续入口并沿原动作执行', async () => {
+  const restore = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  let calls = 0
+  const props = {
+    flow: { stage: 'planning', status: 'pending', action: 'generate' } as const,
+    onAction: () => { calls += 1 },
+    onStop: async () => true
+  }
+  try {
+    for (const subject of ['页面', '接口'] as const) {
+      await act(async () => { mounted = create(createElement(PageDevelopmentFlow, {
+        ...props, subject, runtime: { stage: 'planning', runId: 'generating' }
+      })) })
+      assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /停止执行/)
+      await act(async () => mounted!.update(createElement(PageDevelopmentFlow, { ...props, subject })))
+      assert.match(JSON.stringify(mounted!.toJSON()), /待继续生成/)
+      assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /停止执行|正在生成/)
+      const button = mounted!.root.findAllByType('button').find((item) =>
+        item.findAllByType('span').some((span) => span.children.join('') === '继续生成'))!
+      assert.equal(button.props.disabled, false)
+      await act(async () => button.props.onClick())
+      await act(async () => mounted?.unmount())
+    }
+    assert.equal(calls, 2)
+  } finally {
+    await act(async () => mounted?.unmount())
+    restore()
+  }
+})
+
+test('完成页面仍保留单测已跳过，前置检查不能按步骤位置推断完成', () => {
+  const html = renderToStaticMarkup(
+    createElement(PageDevelopmentFlow, {
+      flow: { stage: 'completed', status: 'completed', action: null },
+      progress: { prerequisiteStatus: 'pending', unitTestStatus: 'skipped' },
+      onAction: () => undefined
+    })
+  )
+  assert.match(html, /前置检查[\s\S]*?待检查/)
+  assert.match(html, /单元测试[\s\S]*?已跳过/)
+  assert.match(html, /anticon-minus/)
+  assert.doesNotMatch(html, /<li[^>]*done[^>]*>[\s\S]*?<strong>前置检查/)
+  assert.doesNotMatch(html, /当前步骤|页面开发已完成|page-development-current/)
+})
+
+test('单测已完成、已跳过和未通过分别显示，正在测试只覆盖内存展示', () => {
+  for (const [unitTestStatus, label] of [
+    ['completed', '已完成'],
+    ['skipped', '已跳过'],
+    ['failed', '未通过']
+  ] as const) {
+    const props = {
+      flow: {
+        stage: 'unit_test',
+        status: unitTestStatus === 'completed' ? 'passed' : unitTestStatus,
+        action: 'unit_test'
+      } as const,
+      progress: { prerequisiteStatus: 'passed', unitTestStatus } as const,
+      onAction: () => undefined
+    }
+    const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, props))
+    assert.match(html, new RegExp(`单元测试[\\s\\S]*?${label}`))
+    const live = renderToStaticMarkup(
+      createElement(PageDevelopmentFlow, { ...props, runtime: { stage: 'unit_test' } })
+    )
+    assert.match(live, /正在测试/)
+    assert.match(live, /anticon-loading/)
+  }
+})
+
+test('任务不再适用时在当前生成步骤提供重新生成，真实运行中不保留失效提示', () => {
+  const props = {
+    flow: { stage: 'planning', status: 'needs_regeneration', action: 'regenerate' } as const,
+    onAction: () => undefined
+  }
+  const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, props))
+  assert.match(html, /需重新生成/)
+  assert.match(html, /页面要求已更新，需要重新生成任务/)
+  assert.match(html, /原任务依据之前的页面要求生成/)
+  assert.match(html, /重新生成后仍需你确认/)
+  const running = renderToStaticMarkup(
+    createElement(PageDevelopmentFlow, { ...props, runtime: { stage: 'planning' } })
+  )
+  assert.match(running, /正在生成/)
+  assert.doesNotMatch(running, /原任务依据之前|页面要求已更新/)
+})
+
+test('没有真实执行时不读取聊天消息，不恢复旧运行提示', () => {
+  const result = pageDevelopmentPresentation([], '/workspace', 'orders', () => {
+    throw new Error('不应读取历史消息')
+  })
+  assert.deepEqual(result, {})
+})
+
+test('确认从 Build 显示，去生成保持当前生成步骤，首次开发仍检查前置', () => {
+  assert.equal(pageDevelopmentEntryPhase({ pageId: 'orders', action: 'confirm' }), 'build')
+  assert.equal(pageDevelopmentEntryPhase({ pageId: 'orders', action: 'continue_build' }), 'build')
+  assert.equal(
+    pageDevelopmentEntryPhase({ pageId: 'orders', action: 'regenerate' }),
+    'inspect_workspace'
+  )
+  assert.equal(
+    pageDevelopmentEntryPhase({ pageId: 'orders', action: 'continue_generation' }),
+    'inspect_workspace'
+  )
+  assert.equal(
+    pageDevelopmentEntryPhase({ pageId: 'orders', action: 'generate' }, 'planning'),
+    'inspect_workspace'
+  )
+  assert.equal(
+    pageDevelopmentEntryPhase({ pageId: 'orders', action: 'generate' }, 'prerequisites'),
+    'api_design_readiness_gate'
+  )
+  assert.equal(pageDevelopmentEntryPhase(undefined), undefined)
+  assert.equal(
+    pageDevelopmentEntryPhase({ pageId: 'orders', action: 'restart' }, 'completed'),
+    'api_design_readiness_gate'
+  )
+})
+
+test('生成任务准备源码时仍显示正在生成，不退回前置检查', () => {
+  const result = pageDevelopmentPresentation(
+    [
+      {
+        identity: {
+          key: 'orders',
+          sessionId: 'session',
+          threadId: 'thread',
+          workflowId: 'workflow',
+          workbenchPhase: 'development',
+          editorMode: 'frontend',
+          workspaceRoot: '/workspace',
+          developmentTarget: { type: 'page', pageId: 'orders', label: '订单' }
+        },
+        status: 'running',
+        conversation: false,
+        phase: 'inspect_workspace'
+      }
+    ],
+    '/workspace',
+    'orders',
+    () => []
+  )
+  assert.equal(result.runtime?.stage, 'planning')
+})
+
+test('开发任务只显示名称与状态两列，实时更新不改变任务内容', async () => {
+  const overview: PageArtifactOverview = {
+    page: {
+      id: 'orders',
+      name: '订单',
+      path: '/orders',
+      description: '',
+      goal: '',
+      informationItems: [],
+      confirmationStatus: 'confirmed'
+    },
+    flow: { stage: 'build', status: 'paused', action: 'continue_build' },
+    taskPlanAvailable: true,
+    tasks: [
+      {
+        id: 'one',
+        title: '页面任务',
+        description: '真实说明',
+        owner: 'frontend',
+        unitId: 'page:orders',
+        scope: 'page',
+        status: 'pending',
+        failureReason: '',
+        updatedAt: '',
+        dependencies: []
+      }
+    ],
+    files: [],
+    endpoints: [],
+    issues: {}
+  }
+  const html = renderToStaticMarkup(
+    createElement(PageArtifactTasks, {
+      overview,
+      onReload: () => undefined,
+      runtime: { stage: 'build', tasks: [{ id: 'one', status: 'running' }] }
+    })
+  )
+  assert.match(html, /进行中/)
+  assert.match(html, /<table/)
+  assert.equal((html.match(/<th scope=/g) || []).length, 2)
+  assert.match(html, /页面任务/)
+  assert.doesNotMatch(html, /真实说明/)
+  assert.doesNotMatch(html, /<details|<summary|<select|dropdown|caret-down/)
+  const restoreDom = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      mounted = create(createElement(PageArtifactTasks, {
+        overview,
+        onReload: () => undefined,
+        runtime: { stage: 'build', tasks: [{ id: 'one', status: 'running' }] }
+      }))
+    })
+    assert.equal(mounted!.root.findAllByType('button').length, 0)
+    assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /真实说明|本页任务|frontend/)
+    await act(async () => {
+      mounted!.update(createElement(PageArtifactTasks, {
+        overview,
+        onReload: () => undefined,
+        runtime: { stage: 'build', tasks: [{ id: 'one', status: 'completed' }] }
+      }))
+    })
+    assert.match(JSON.stringify(mounted!.toJSON()), /已完成/)
+    assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /进行中/)
+    assert.equal(overview.tasks[0].status, 'pending')
+  } finally {
+    await act(async () => mounted?.unmount())
+    restoreDom()
+  }
+})
+
+test('页面开发请求只传动作，不传 checkpoint 或历史会话快照', () => {
+  const props = buildWorkflowForwardedProps({
+    editorMode: 'frontend',
+    pageDevelopment: { pageId: 'orders', action: 'continue_build' }
+  })
+  assert.deepEqual(props.pageDevelopment, { pageId: 'orders', action: 'continue_build' })
+  assert.equal(props.resumeReference, undefined)
+  assert.equal(props.resumeState, undefined)
+})
+
+test('标题开发按钮常驻，点击从头启动，当前或其他产物运行时禁用', async () => {
+  const originalFetch = globalThis.fetch
+  const restoreDom = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  let flow: PageArtifactOverview['flow'] = {
+    stage: 'planning',
+    status: 'awaiting_confirmation',
+    action: 'confirm'
+  }
+  const calls: Array<{ request: PageDevelopmentRequest; stage?: PageDevelopmentRuntime['stage'] }> =
+    []
+  let modificationsOpened = 0
+  const props = {
+    workspaceRoot: '/workspace',
+    pageId: 'orders',
+    changeStatus: 'added' as const,
+    onShowDesign: () => undefined,
+    onShowFiles: () => undefined,
+    onEndpointSelect: () => undefined,
+    onConfirmPlan: () => undefined,
+    onShowGenerationDetails: () => undefined,
+    onModifyPage: async () => { modificationsOpened += 1 },
+    onDevelopmentAction: async (
+      request: PageDevelopmentRequest,
+      _label: string,
+      stage?: PageDevelopmentRuntime['stage']
+    ): Promise<boolean> => {
+      calls.push({ request, stage })
+      return true
+    }
+  }
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const request = JSON.parse(String(init?.body)) as { threadId: string; runId: string }
+      const payload = {
+        status: 'completed',
+        overview: {
+          page: {
+            id: 'orders',
+            name: '订单',
+            path: '/orders',
+            description: '',
+            goal: '',
+            informationItems: [],
+            confirmationStatus: 'confirmed'
+          },
+          tasks: [],
+          files: [],
+          endpoints: [],
+          issues: {},
+          taskPlanAvailable: true,
+          flow
+        }
+      }
+      const events = [
+        { type: 'RUN_STARTED', threadId: request.threadId, runId: request.runId },
+        { type: 'STATE_SNAPSHOT', snapshot: { pageArtifact: payload } },
+        {
+          type: 'RUN_FINISHED',
+          threadId: request.threadId,
+          runId: request.runId,
+          result: { pageArtifact: payload }
+        }
+      ]
+      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'Content-Type': 'text/event-stream' }
+      })
+    }
+    await act(async () => {
+      mounted = create(createElement(PageArtifactOverviewPanel, props))
+    })
+    /** 每次取得当前挂载的原生按钮，避免复用刷新前的组件节点。 */
+    const button = (): ReactTestInstance =>
+      mounted!.root
+        .findAllByType('button')
+        .find((item) => item.props['aria-label'] === '从头开发当前页面')!
+    assert.equal(button().props.disabled, false)
+    const modify = mounted!.root.findByProps({ 'aria-label': '修改当前页面' })
+    assert.equal(modify.props.disabled, false)
+    await act(async () => modify.props.onClick())
+    assert.equal(modificationsOpened, 1)
+    assert.deepEqual(calls, [], '点击修改只打开原对话，不能从头开发')
+    await act(async () => {
+      button().props.onClick()
+    })
+    assert.deepEqual(calls, [
+      { request: { pageId: 'orders', action: 'restart' }, stage: 'prerequisites' }
+    ])
+    flow = { stage: 'completed', status: 'completed', action: null }
+    await act(async () => {
+      mounted!.update(
+        createElement(PageArtifactOverviewPanel, { ...props, refreshKey: 'completed' })
+      )
+    })
+    assert.equal(button().props.disabled, false)
+    // 没有开发完成记录时，标题与左侧都回退到本轮迭代标记。
+    for (const [changeStatus, label] of [
+      ['added', '新增'], ['modified', '有变更'], ['unchanged', '未变更'], ['deleted', '待删除']
+    ] as const) {
+      await act(async () => {
+        mounted!.update(createElement(PageArtifactOverviewPanel, {
+          ...props, changeStatus, refreshKey: 'completed'
+        }))
+      })
+      const badge = mounted!.root.findAllByType('span').find((node) =>
+        String(node.props.className || '').includes('workbench-change-badge'))
+      assert.deepEqual(badge?.children, [label])
+      assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /已初次完成|开发状态未登记/)
+    }
+    await act(async () => {
+      mounted!.update(
+        createElement(PageArtifactOverviewPanel, {
+          ...props,
+          refreshKey: 'completed',
+          runtime: { stage: 'planning' }
+        })
+      )
+    })
+    assert.equal(button().props.disabled, true)
+    assert.equal(mounted!.root.findByProps({ 'aria-label': '修改当前页面' }).props.disabled, true)
+    await act(async () => {
+      mounted!.update(
+        createElement(PageArtifactOverviewPanel, {
+          ...props,
+          refreshKey: 'completed',
+          developmentDisabledReason: '其他页面正在开发'
+        })
+      )
+    })
+    assert.equal(button().props.disabled, true)
+  } finally {
+    await act(async () => {
+      mounted?.unmount()
+    })
+    globalThis.fetch = originalFetch
+    restoreDom()
+  }
+})

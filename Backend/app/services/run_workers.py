@@ -16,6 +16,24 @@ _condition = Condition()
 _workers: dict[str, tuple[str, int]] = {}
 
 
+class RunCancelledError(RuntimeError):
+    """表示平台已确认本次 Run 主动停止，不能作为模型或任务失败保存。"""
+
+
+def is_run_cancelled_error(error: BaseException) -> bool:
+    """沿 SDK 异常链识别明确取消类型，不按错误文字或同时发生的停止猜测。"""
+    visited: set[int] = set()
+    while id(error) not in visited:
+        visited.add(id(error))
+        if isinstance(error, RunCancelledError):
+            return True
+        cause = error.__cause__ or error.__context__
+        if cause is None:
+            break
+        error = cause
+    return False
+
+
 def _current_worker_identity() -> tuple[str, str]:
     """优先使用显式运行绑定，嵌套 Context 重建后从当前 RunnableConfig 取回同次身份。"""
     identity = _run.get()
@@ -63,7 +81,7 @@ def run_worker():
         return
     with _condition:
         if workspace_process_registry.is_run_cancelled(run_id):
-            raise RuntimeError("当前运行已停止，拒绝继续执行 Agent 或工具。")
+            raise RunCancelledError("当前运行已停止，拒绝继续执行 Agent 或工具。")
         _workers[run_id] = (workspace, _workers.get(run_id, (workspace, 0))[1] + 1)
     try:
         yield

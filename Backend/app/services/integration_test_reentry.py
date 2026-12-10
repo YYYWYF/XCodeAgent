@@ -62,7 +62,7 @@ def prepare_integration_test_reentry(
         # 只丢弃旧检查与旧任务，不能回滚磁盘代码或丢掉已经完成的变更归属。
     from app.graph.nodes.workspace_inspection import inspect_workspace
 
-    scanned = inspect_workspace(restored)
+    scanned = inspect_workspace(restored, progress_node=node_name)
     fields = {key: value for key, value in scanned.items() if key.startswith("workspace_")}
     # 重置值也必须提交主图；仅传给节点会让未被节点返回的旧任务与预算留在 checkpoint。
     updates = {key: value for key, value in restored.items() if key not in state or value != state[key]}

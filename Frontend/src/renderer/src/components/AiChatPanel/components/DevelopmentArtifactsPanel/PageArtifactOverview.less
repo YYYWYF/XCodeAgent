@@ -7,6 +7,10 @@
   overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 1.65;
+  .@{class-prefix}-page-prerequisite-binding {
+    display: grid;
+    gap: 16px;
+  }
   h2,
   h3,
   p {
@@ -109,11 +113,6 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  .@{class-prefix}-page-artifact-unverified {
-    color: var(--wb-warning);
-    border-color: var(--wb-warning);
-    background: transparent;
-  }
 }
 .@{class-prefix}-page-artifact-path {
   color: var(--wb-text-secondary);
@@ -126,10 +125,16 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
-}
-.@{class-prefix}-page-artifact-description {
-  margin: 16px 0 22px !important;
-  line-height: 1.8;
+  .ant-btn.@{class-prefix}-page-artifact-start-development {
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    border-color: var(--wb-accent-border);
+    &:disabled {
+      color: var(--wb-text-secondary);
+      background: var(--wb-surface-subtle);
+      border-color: var(--wb-border);
+    }
+  }
 }
 .@{class-prefix}-page-artifact-main {
   display: flex;
@@ -154,10 +159,19 @@
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 7px;
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
   > span {
     font-size: 12px;
     color: var(--wb-text-secondary);
   }
+}
+.@{class-prefix}-page-artifact-section-icon {
+  color: var(--wb-accent);
+  font-size: 20px;
 }
 .@{class-prefix}-page-artifact-caption {
   color: var(--wb-text-secondary);
@@ -195,71 +209,13 @@
     color: var(--wb-accent-hover);
     text-decoration: underline;
   }
+  &:disabled {
+    color: var(--wb-text-secondary);
+    cursor: default;
+    text-decoration: none;
+  }
   .anticon {
     transform: rotate(45deg);
-  }
-}
-.@{class-prefix}-page-artifact-files {
-  list-style: none;
-  padding: 0;
-  margin: 12px 0 8px;
-  li {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    border: 1px solid var(--wb-border);
-    border-radius: 7px;
-    background: var(--wb-surface-subtle);
-  }
-  li + li {
-    margin-top: 8px;
-  }
-  strong {
-    font-weight: 500;
-    font-size: 13px;
-  }
-  small {
-    display: block;
-    color: var(--wb-text-secondary);
-    font-size: 11px;
-  }
-}
-.@{class-prefix}-page-artifact-file-icon {
-  color: var(--wb-accent);
-  font-size: 24px;
-}
-.@{class-prefix}-page-artifact-endpoint {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  width: 100%;
-  text-align: left;
-  padding: 12px 0;
-  border: 0;
-  border-bottom: 1px solid var(--wb-border);
-  background: transparent;
-  color: var(--wb-text);
-  cursor: pointer;
-  > span {
-    min-width: 0;
-  }
-  > span:nth-child(2) {
-    flex: 1;
-  }
-  strong {
-    font-size: 13px;
-    font-weight: 500;
-  }
-  small {
-    display: block;
-    color: var(--wb-text-secondary);
-    font-size: 12px;
-  }
-  &:hover {
-    color: var(--wb-accent);
-    background: var(--wb-accent-soft);
   }
 }
 @container artifact-detail (max-width: 420px) {

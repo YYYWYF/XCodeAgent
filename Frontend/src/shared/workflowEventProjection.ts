@@ -83,7 +83,7 @@ export function compactBuildExecutionSlice(value: unknown): unknown {
       .map((task) =>
         Object.fromEntries(
           Object.entries(task as RecordValue).filter(
-            ([key]) => !['source_refs', 'acceptance_checks'].includes(key)
+            ([key]) => !['source_refs', 'acceptance_checks', 'activeToolActivity'].includes(key)
           )
         )
       )

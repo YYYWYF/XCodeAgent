@@ -1,0 +1,335 @@
+.@{class-prefix}-page-artifact-overview .@{class-prefix}-page-development-flow {
+  --page-development-warning-bg: #fffbe6;
+  --page-development-action-bg: var(--wb-accent);
+  --page-development-action-hover-bg: var(--wb-accent-hover);
+  --page-development-action-text: #fff;
+  margin: 0;
+  color: var(--wb-text);
+  .ant-btn-primary {
+    height: 36px;
+    padding: 0 20px;
+    font-size: 13px;
+    color: var(--page-development-action-text);
+    background: var(--page-development-action-bg);
+    border-color: var(--page-development-action-bg);
+    &:hover:not(:disabled) {
+      background: var(--page-development-action-hover-bg);
+      border-color: var(--page-development-action-hover-bg);
+      color: var(--page-development-action-text);
+    }
+    &:focus-visible { color: var(--page-development-action-text); }
+  }
+}
+.@{class-prefix}-page-artifact-overview .@{class-prefix}-page-development-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 17px;
+    .anticon {
+      color: var(--wb-accent);
+      font-size: 20px;
+    }
+  }
+}
+.@{class-prefix}-page-artifact-overview .@{class-prefix}-page-development-flow {
+  .@{class-prefix}-page-development-stop.ant-btn {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    color: var(--wb-accent);
+    // 覆盖概览通用按钮的悬停边框，仅保留轻微底色和文字反馈。
+    &:hover:not(:disabled), &:focus-visible {
+      color: var(--wb-accent-hover);
+      background: var(--wb-accent-soft);
+      border-color: transparent;
+      box-shadow: none;
+    }
+    &:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
+    &:disabled { color: var(--wb-text-tertiary); background: transparent; }
+  }
+}
+.@{class-prefix}-page-development-card {
+  padding: 20px;
+  border: 1px solid var(--wb-border);
+  border-radius: 9px;
+  // 白底为主，仅从左上角带入极浅紫色，沿画布令牌适配明暗主题。
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--wb-accent) 4%, var(--wb-canvas)) 0%,
+    var(--wb-canvas) 65%
+  );
+}
+.@{class-prefix}-page-development-steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(132px, 1fr));
+  gap: 14px;
+  list-style: none;
+  padding: 4px 4px 20px;
+  margin: 0 0 16px;
+  overflow-x: auto;
+  &.@{class-prefix}-compact {
+    margin-bottom: 0;
+    padding-bottom: 4px;
+  }
+}
+.@{class-prefix}-page-development-step-action {
+  margin: 8px 0 0 28px;
+  .ant-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 4px;
+    border-color: transparent;
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    box-shadow: none;
+    font-size: 12px;
+    .anticon {
+      margin-left: 0;
+      font-size: 11px;
+    }
+    &:hover:not(:disabled),
+    &:focus-visible:not(:disabled) {
+      border-color: var(--wb-accent);
+      color: var(--wb-accent-hover);
+      background: var(--wb-accent-soft);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--wb-accent);
+      outline-offset: 2px;
+    }
+    &:disabled {
+      border-color: var(--wb-border-strong);
+      color: var(--wb-text-tertiary);
+      background: var(--wb-surface-subtle);
+    }
+  }
+}
+.@{class-prefix}-page-development-step {
+  min-width: 0;
+  color: var(--wb-text);
+  strong {
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  small {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 7px 0 0 28px;
+    font-size: 12px;
+    color: var(--wb-text-secondary);
+  }
+  &.@{class-prefix}-done strong,
+  &.@{class-prefix}-done small {
+    color: var(--wb-development-completed);
+  }
+  &.@{class-prefix}-active:not(.@{class-prefix}-done) strong {
+    color: var(--wb-accent);
+  }
+  &.@{class-prefix}-active:not(.@{class-prefix}-done) small {
+    color: var(--wb-accent);
+    &:has(.@{class-prefix}-warning) {
+      color: var(--wb-warning);
+    }
+  }
+  &.@{class-prefix}-failed strong,
+  &.@{class-prefix}-failed small {
+    color: var(--wb-warning);
+  }
+}
+.@{class-prefix}-page-development-step-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  &::after {
+    content: '';
+    flex: 1;
+    min-width: 12px;
+    margin-left: 8px;
+    border-top: 1px solid var(--wb-border-strong);
+  }
+  .@{class-prefix}-page-development-step:last-child &::after {
+    display: none;
+  }
+}
+.@{class-prefix}-page-development-step-marker {
+  position: relative;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex: 0 0 18px;
+  height: 18px;
+  border: 1px solid var(--wb-text-tertiary);
+  border-radius: 50%;
+  font-size: 11px;
+  .@{class-prefix}-active & {
+    color: var(--wb-accent);
+    border-color: transparent;
+    &:empty {
+      box-shadow: 0 0 0 4px var(--wb-accent-soft);
+      &::after {
+        content: '';
+        position: absolute;
+        inset: 3px;
+        background: var(--wb-accent);
+        border-radius: 50%;
+      }
+    }
+  }
+  .@{class-prefix}-done & {
+    color: var(--wb-development-completed);
+    border-color: color-mix(in srgb, var(--wb-development-completed) 25%, transparent);
+    background: color-mix(in srgb, var(--wb-development-completed) 12%, var(--wb-canvas));
+  }
+  .@{class-prefix}-skipped & {
+    color: var(--wb-text-secondary);
+    border-color: var(--wb-border-strong);
+    background: var(--wb-surface-subtle);
+  }
+}
+.@{class-prefix}-page-development-step .@{class-prefix}-page-development-step-description {
+  margin: 6px 0 0 28px;
+  color: var(--wb-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.@{class-prefix}-page-development-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  &.@{class-prefix}-warning {
+    background: var(--wb-warning);
+  }
+}
+.@{class-prefix}-page-development-current {
+  padding-top: 14px;
+  border-top: 1px solid var(--wb-border-strong);
+  p {
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+  }
+  .@{class-prefix}-page-development-eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    // 当前步骤下的错误卡增加留白，避免紧贴步骤文字。
+    & + .@{class-prefix}-agent-error-card {
+      margin-top: 12px;
+    }
+    &::before {
+      content: '';
+      width: 3px;
+      height: 13px;
+      border-radius: 2px;
+      background: var(--wb-accent);
+    }
+  }
+}
+// 保留当前步骤标题的缩进与上下留白，不被概览通用的标题 margin 重置覆盖。
+.@{class-prefix}-page-development-flow .@{class-prefix}-page-development-current > h3 {
+  margin: 6px 0 12px 12px;
+  font-size: 16px;
+  line-height: 1.5;
+}
+// 错误提示与当前步骤标题保持相同的左侧缩进。
+.@{class-prefix}-page-development-current > .@{class-prefix}-page-artifact-task-error {
+  margin-left: 12px;
+}
+.@{class-prefix}-page-development-action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-top: 20px;
+  .ant-btn {
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+}
+.@{class-prefix}-page-development-notice {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 280px;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: var(--wb-surface-subtle);
+  .anticon {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    color: var(--wb-accent);
+    font-size: 15px;
+    line-height: 1;
+  }
+  &.@{class-prefix}-warning {
+    color: var(--wb-text);
+    background: var(--page-development-warning-bg);
+    .anticon {
+      color: var(--wb-warning);
+    }
+  }
+}
+.@{class-prefix}-workbench-shell[data-theme='dark'] .@{class-prefix}-page-development-flow {
+  --page-development-warning-bg: color-mix(in srgb, var(--wb-warning) 12%, var(--wb-canvas));
+  // 深色主题将紫色背景略微压暗，保证白色按钮文字清楚可读。
+  --page-development-action-bg: color-mix(in srgb, var(--wb-accent) 75%, var(--wb-canvas));
+  --page-development-action-hover-bg: color-mix(in srgb, var(--wb-accent-hover) 75%, var(--wb-canvas));
+}
+.@{class-prefix}-page-development-current .@{class-prefix}-page-development-caption {
+  margin: 8px 0 0 12px;
+  font-size: 11px;
+  &.@{class-prefix}-page-development-instruction {
+    font-size: 12px;
+  }
+}
+// 右侧计划展开时压缩步骤间距，常用分栏宽度下仍可同时看到完整五步。
+@container artifact-detail (max-width: 900px) {
+  .@{class-prefix}-page-development-steps {
+    grid-template-columns: repeat(5, minmax(100px, 1fr));
+    gap: 10px;
+  }
+  .@{class-prefix}-page-development-step-heading {
+    gap: 7px;
+    strong {
+      font-size: 13px;
+    }
+    &::after {
+      min-width: 6px;
+      margin-left: 4px;
+    }
+  }
+  .@{class-prefix}-page-development-step .@{class-prefix}-page-development-step-description {
+    margin-left: 0;
+    font-size: 11px;
+  }
+  .@{class-prefix}-page-development-step small {
+    margin-left: 0;
+  }
+  .@{class-prefix}-page-development-step-action {
+    margin-left: 0;
+  }
+}
+@container artifact-detail (max-width: 420px) {
+  .@{class-prefix}-page-development-card {
+    padding: 14px;
+  }
+  .@{class-prefix}-page-development-action-row .ant-btn {
+    width: 100%;
+  }
+}

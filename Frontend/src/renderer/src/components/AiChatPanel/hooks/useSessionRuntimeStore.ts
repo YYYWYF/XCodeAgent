@@ -3,6 +3,8 @@ import { createContext, createElement, useContext, useEffect, useRef, useState }
 import { SessionMessageCache, type SessionSaveToken } from './sessionMessageCache'
 import type { SessionHistoryPage } from '../../../../../shared/sessionHistory'
 import { AgUiChatSession } from '../../../service/agUiAgent'
+import { readSessionDraft, writeSessionDraft } from '../../../service/sessionDrafts'
+import { isModificationSession } from '../../../../../shared/modificationSession'
 import { clearEntityDesignDraftStore } from '../components/WorkflowRunCard/EntityDesignPanels'
 import type { ChatMessageSkill } from '../../../typings'
 import type { AgentChatMessage } from '../types'
@@ -126,6 +128,7 @@ function useSessionRuntimeStoreState(): SessionRuntimeStore {
 
   /** 更新指定会话的未发送输入草稿。 */
   const setDraftByKey = (sessionKey: string, value: string): void => {
+    if (isModificationSession(identitiesRef.current[sessionKey])) writeSessionDraft(sessionKey, value)
     setDrafts((current) => ({ ...current, [sessionKey]: value }))
   }
 
@@ -181,7 +184,8 @@ function useSessionRuntimeStoreState(): SessionRuntimeStore {
     const blockingExecution = Object.values(sessionExecutionsRef.current).find(
       (entry) =>
         entry.identity.key === identity.key ||
-        (isDagPlanningPhase(entry.phase) && isSameDagPlanningScope(entry.identity, identity))
+        ((isDagPlanningPhase(entry.phase) || (!entry.conversation && Boolean(entry.identity.developmentTarget)
+          && Boolean(identity.developmentTarget))) && isSameDagPlanningScope(entry.identity, identity))
     )
     if (blockingExecution) return blockingExecution
     // SessionIdentity.threadId 是可见会话线程；DAG ownership 必须记录真实 Graph 执行线程。
@@ -255,6 +259,7 @@ function useSessionRuntimeStoreState(): SessionRuntimeStore {
 
   /** 从内存运行态中清理已删除会话的全部关联状态。 */
   const removeSession = (sessionKey: string): void => {
+    writeSessionDraft(sessionKey, '')
     // 后端删除准备已确认真实退出，同时撤下本地 DAG 占用和运行登记。
     releaseSessionExecution(sessionKey)
     delete agUiSessionsRef.current[sessionKey]
@@ -282,6 +287,7 @@ function useSessionRuntimeStoreState(): SessionRuntimeStore {
 
     await Promise.allSettled(activeAgents.map((agent) => agent.stop()))
     workspaceKeys.forEach((sessionKey) => {
+      writeSessionDraft(sessionKey, '')
       delete agUiSessionsRef.current[sessionKey]
       delete identitiesRef.current[sessionKey]
       cache.remove(sessionKey)
@@ -303,7 +309,8 @@ function useSessionRuntimeStoreState(): SessionRuntimeStore {
     acquireSessionExecution,
     agUiSessionsRef,
     clearWorkspace,
-    draftForKey: (sessionKey) => drafts[sessionKey] || '',
+    draftForKey: (sessionKey) => drafts[sessionKey] ??
+      (isModificationSession(identitiesRef.current[sessionKey]) ? readSessionDraft(sessionKey) : ''),
     ensureAgent,
     getIdentity: (sessionKey) => identitiesRef.current[sessionKey],
     getSessionMessages: (sessionKey) => cache.read(sessionKey),

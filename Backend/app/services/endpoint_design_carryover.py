@@ -1,7 +1,7 @@
 """跨迭代交接已确认的 Endpoint 字段映射，避免新迭代把用户配好的映射清空。
 
 **为什么需要它**：Endpoint 的字段映射正式产物写在 `.devagentstudio/plans/endpoints/`
-下（`endpoint--<contract>--<endpoint>.json`），而 `plans/` 在
+下（`endpoint--<identitySha256>.json`），而 `plans/` 在
 `iteration_service._CLEARABLE_DIRS` 里，发起新迭代时会被整个删除。
 
 这和产品规划、技术规划的处境完全一样：那些产物同样是用户在上一轮确认过的成果，

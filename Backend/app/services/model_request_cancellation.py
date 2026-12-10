@@ -2,14 +2,14 @@
 
 import httpx
 
-from app.services.run_workers import current_run_id
+from app.services.run_workers import RunCancelledError, current_run_id
 from app.services.workspace_process_registry import workspace_process_registry
 
 
 def _check_cancelled(run_id: str) -> None:
     """只停止当前请求所属 Run，不影响复用同一模型客户端的后续运行。"""
     if run_id and workspace_process_registry.is_run_cancelled(run_id):
-        raise RuntimeError("当前运行已停止，已中止模型响应读取。")
+        raise RunCancelledError("当前运行已停止，已中止模型响应读取。")
 
 
 class _CancellableStream(httpx.SyncByteStream):

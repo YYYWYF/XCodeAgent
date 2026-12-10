@@ -2596,6 +2596,18 @@ test('多个无法归并的活动 thread 进入 fail-closed 冲突态', () => {
   )
 })
 
+test('独立产物 Pending 明确无聊天 owner，仍保留确认门且不伪造会话', () => {
+  const ownership = resolveApplicationMutationOwnership(ownershipLifecycle([], {
+    schemaVersion: 'planning-refresh.v1', source: 'pending_plan', status: 'awaiting_confirmation',
+    ownerSessionId: null, planningRunId: 'independent-plan', workflowRunId: 'independent-run',
+    message: '等待确认'
+  }), ownershipSessions())
+  assert.equal(ownership.state, 'free')
+  assert.equal(ownership.actionablePending, true)
+  assert.equal(ownership.pendingPlan?.planningRunId, 'independent-plan')
+  assert.equal(ownership.owner, undefined)
+})
+
 test('Pending owner 缺失只标记非法投影，不把其它会话误锁为 readonly', () => {
   const ownership = resolveApplicationMutationOwnership(
     ownershipLifecycle([], {

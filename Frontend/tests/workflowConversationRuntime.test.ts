@@ -838,6 +838,67 @@ test('设计稿修改转交真实提交原对话，沿原正式确认进入设�
   }
 })
 
+test('页面修改由原 Conversation 携带页面上下文识别，正式回退仍等待用户确认', async () => {
+  const savedFetch = globalThis.fetch
+  const savedWindow = globalThis.window
+  Object.defineProperty(globalThis, 'window', { configurable: true,
+    value: Object.assign(new EventTarget(), { devAgentStudio: { agentBaseUrl: 'http://agent.test' } }) })
+  const identity = { ...buildSessionIdentity(),
+    developmentTarget: { type: 'page', pageId: 'orders', label: '订单' } as const }
+  const requestText = '让这个页面支持导出订单'
+  const workflow = { runId: 'page-modification', threadId: identity.threadId, events: [],
+    summary: { phase: 'conversation', status: 'requires_user_input', intent: 'formal_revision',
+      request: requestText, target: { type: 'page', pageId: 'orders' },
+      revisionImpact: { interactionId: 'page-impact', formalBranch: 'design_stage_revision' },
+      clarification: { mode: 'revision_impact_confirmation', status: 'requires_user_input' } },
+    state: { workflow_scope: 'conversation' } } as WorkflowRunPayload
+  let requests = 0
+  let transferred: unknown
+  let root: ReactTestRenderer | undefined
+  let runtime!: ReturnType<typeof useWorkflowConversation>
+  const params = buildRuntimeParams({ activeSession: identity,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: buildIdleLifecycle(), agUiSessionsRef: { current: {} },
+    acquireSessionExecution: () => undefined, releaseSessionExecution: () => undefined,
+    onApplicationLifecycleChange: () => undefined })
+  params.draft = requestText
+  params.selectedPageId = 'orders'
+  params.conversationEnabled = true
+  params.inputMode = 'conversation'
+  params.onStartDesignStageRevision = async (input) => { transferred = input }
+  /** 实际执行原发送与确认入口，避免只检查上下文字段拼装。 */
+  function Probe(): ReactElement { runtime = useWorkflowConversation(params); return createElement('div') }
+  globalThis.fetch = async (input, init) => {
+    const body = JSON.parse(String(init?.body))
+    if (String(input).endsWith('/application-lifecycle/run')) {
+      return sseResponse(body.threadId, body.runId, { applicationLifecycle: buildIdleLifecycle() })
+    }
+    assert.match(String(input), /\/conversation\/run$/)
+    requests++
+    assert.deepEqual(body.forwardedProps.conversation.target, { type: 'page', pageId: 'orders' })
+    assert.equal(body.forwardedProps.pageDevelopment, undefined)
+    assert.equal(body.messages.at(-1).content, requestText)
+    return sseResponse(body.threadId, body.runId, { workflow })
+  }
+  try {
+    await act(async () => { root = create(createElement(Probe)) })
+    await act(async () => { await runtime.handleSend(undefined, true) })
+    assert.equal(requests, 1)
+    assert.equal(transferred, undefined, '意图识别后不能自行跳回前序阶段')
+    await act(async () => { assert.equal(await runtime.handleSubmitClarification(workflow,
+      { revision_impact_confirmation: 'approved' }), true) })
+    assert.deepEqual(transferred, { request: requestText, target: { type: 'page', pageId: 'orders' },
+      impact: workflow.summary.revisionImpact, sourceSessionId: identity.sessionId,
+      sourceConversationThreadId: identity.threadId, sourceRunId: workflow.runId })
+    assert.equal(requests, 1, '批准后复用原 Planning Runtime 交接，不另发聊天')
+  } finally {
+    await act(async () => root?.unmount())
+    globalThis.fetch = savedFetch
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
+    workspaceRecoveryAttachments.invalidate()
+  }
+})
+
 test('正式修订确认沿用卡片目标并交给应用 Planning Runtime，不另发聊天请求', async () => {
  for (const branch of ['design_stage_revision', 'workbench_plan_revision']) {
   for (const target of [{ type: 'page', pageId: 'bound-page' }, { type: 'application' }]) {
@@ -1001,6 +1062,56 @@ test('结束的性能确认可重新测试原页面，并用新 Run 提交执行
       renderToStaticMarkup(createElement(Probe))
       assert.equal(await runtime.handleSubmitClarification(fresh, { frontend_performance_confirmation: decision }), true)
     }
+  } finally {
+    globalThis.fetch = originalFetch
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow })
+  }
+})
+
+test('API 概览动作经原 Hook 发送完整接口目标，并清除其他页面选择', async () => {
+  const originalFetch = globalThis.fetch
+  const originalWindow = globalThis.window
+  Object.defineProperty(globalThis, 'window', { configurable: true,
+    value: { devAgentStudio: { agentBaseUrl: 'http://agent.test' } } })
+  const identity = buildSessionIdentity()
+  const target = { type: 'endpoint' as const, apiContractId: 'articles', endpointId: 'list', label: '查询文章' }
+  identity.developmentTarget = target
+  const params = buildRuntimeParams({ activeSession: identity,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: buildIdleLifecycle(), agUiSessionsRef: { current: {} },
+    acquireSessionExecution: () => undefined, releaseSessionExecution: () => undefined,
+    onApplicationLifecycleChange: () => undefined })
+  params.selectedPageId = 'unrelated-page'
+  let sent = false
+  params.ensureDevelopmentSession = async (selected) => {
+    assert.deepEqual(selected, target)
+    return identity
+  }
+  let runtime: ReturnType<typeof useWorkflowConversation> | undefined
+  /** 挂载生产 Hook，断言最终官方客户端发出的请求而非只验证参数构造器。 */
+  function Probe(): ReactElement { runtime = useWorkflowConversation(params); return createElement('div') }
+  globalThis.fetch = async (input, init) => {
+    const request = JSON.parse(String(init?.body)) as {
+      threadId: string; runId: string; forwardedProps: Record<string, unknown>
+    }
+    assert.ok(String(input).endsWith('/workflow/run'))
+    assert.notEqual(request.threadId, identity.threadId)
+    const props = request.forwardedProps
+    assert.deepEqual(props.pageDevelopment, { apiContractId: 'articles', endpointId: 'list', action: 'restart' })
+    assert.deepEqual(props.buildExecutionScope, { type: 'endpoint', targetId: 'list', apiContractId: 'articles' })
+    assert.equal(props.selectedPageId, '')
+    assert.equal(props.selectedApiContractId, 'articles')
+    assert.equal(props.selectedEndpointId, 'list')
+    assert.equal(props.resumeReference, undefined)
+    sent = true
+    return sseResponse(request.threadId, request.runId, { workflow: {
+      runId: request.runId, threadId: request.threadId, events: [], summary: { status: 'completed', phase: 'api_design_readiness_gate' }
+    } })
+  }
+  try {
+    renderToStaticMarkup(createElement(Probe))
+    assert.equal(await runtime!.handlePageDevelopment({ apiContractId: 'articles', endpointId: 'list', action: 'restart' }, '查询文章'), true)
+    assert.equal(sent, true)
   } finally {
     globalThis.fetch = originalFetch
     Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow })
@@ -1333,6 +1444,13 @@ test('重开后没有本地流，结束当前二次修改仍向后端发送精�
     assert.equal(requests.length, 1)
     assert.equal(requests[0].forwardedProps.planControlAction, 'end')
     assert.equal(requests[0].forwardedProps.planControlRunId, 'restored-run')
+    // 左侧指定隐藏会话时，不借用当前对话的会话身份或向当前对话追加消息。
+    const hiddenIdentity = buildSessionIdentity('hidden-development', 'hidden-thread')
+    assert.equal(await runtime!.handleEndPlan('restored-run', hiddenIdentity), true)
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].threadId, hiddenIdentity.threadId)
+    assert.equal(requests[1].forwardedProps.planControlAction, 'end')
+    assert.equal(requests[1].forwardedProps.planControlRunId, 'restored-run')
   } finally {
     globalThis.fetch = savedFetch
     Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })

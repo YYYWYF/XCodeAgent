@@ -201,7 +201,7 @@ test('真实报告 hook 对同路径的新测试读取新内容且运行中不�
   })
 })
 
-test('报告投影暂时缺失再恢复时重新导航，不能停留在开发产物', async () => {
+test('报告投影暂时缺失时保留报告面板，恢复后重新导航', async () => {
   await reportHarness(async (render, panel, actions) => {
     const completed = reportWorkflow('report-run', true)
     await render({ workflow: completed })
@@ -212,7 +212,8 @@ test('报告投影暂时缺失再恢复时重新导航，不能停留在开发�
       state: { phase: 'review_phase_confirmation' },
       result: { phase: 'review_phase_confirmation' }
     } })
-    assert.equal(panel().panel, 'outline')
+    assert.equal(panel().panel, 'test-report')
+    assert.equal(panel().content, '')
     await render({ workflow: completed })
     assert.equal(panel().panel, 'test-report')
     await act(async () => actions().select('source'))

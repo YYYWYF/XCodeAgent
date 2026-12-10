@@ -94,7 +94,7 @@
 
   // 完成与失败统一使用中性卡片，通过标题栏图标及结果文字区分。
   &.@{class-prefix}-running {
-    --execution-border: var(--workflow-task-running-border);
+    --execution-border: var(--workflow-task-running-border, var(--wb-accent-border));
   }
 }
 

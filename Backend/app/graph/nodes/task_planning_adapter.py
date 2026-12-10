@@ -51,7 +51,6 @@ from app.services.dag_planning_inputs import assemble_mainline_planning_inputs
 from app.services.dag_planning_regeneration import regenerate_pending_build_task_plan
 from app.services.planning_frozen import plain_json
 from app.services.planning_run_contracts import PlanningRun, PlanningRunProjection
-from app.services.planning_run_progress import project_planning_run_progress
 from app.services.node_recovery_context import current_node_recovery_context
 from app.services.template_state import load_template_state, template_context
 from app.services.task_plan_confirmation import require_pending_task_plan
@@ -211,6 +210,9 @@ async def _run_async_workflow_planning_adapter(
     if state.get("retry_source_run_id"):
         planning_kwargs["recovery_source_workflow_run_id"] = state["retry_source_run_id"]
     recovery_context = current_node_recovery_context()
+    if state.get("retry_source_run_id") and recovery_context is None:
+        # 页面文件入口已由服务端定位当前候选；新本机会话无需继承旧线程身份。
+        planning_kwargs.update(recovery_interrupted=True, workspace_resume=True)
     if (
         recovery_context is not None
         and recovery_context.reentry_reason
@@ -484,9 +486,8 @@ def _assemble_planning_context(
         template_state_context=current_template_context,
     )
     workflow_run_id, thread_id = _workflow_identity(state)
-    owner_session_id = str(state.get("owner_session_id") or "").strip()
-    if not owner_session_id:
-        raise ValueError("Async planning adapter 需要页面对话 owner_session_id。")
+    # 文件入口没有聊天 owner；仍以真实 Run、Thread 和产物范围绑定本轮规划。
+    owner_session_id = str(state.get("owner_session_id") or "").strip() or None
     inputs = assemble_mainline_planning_inputs(
         project_plan=project_plan,
         base_confirmed_plan=confirmed_plan,
@@ -611,7 +612,6 @@ def _project_pending_result(
         "pending_build_task_plan_persisted": True,
         "planning_run_id": planning_run_id,
         "draft_digest": draft_digest,
-        "dag_generation_progress": project_planning_run_progress(planning_run),
         "build_execution_scope": context.scope,
         "last_persisted_build_execution_scope": previous_scope,
         "build_context": context.build_context,
@@ -695,7 +695,6 @@ def _stale_confirm_result(
         "pending_build_task_plan_persisted": bool(pending),
         "planning_run_id": str(identity.get("planning_run_id") or ""),
         "draft_digest": str(identity.get("draft_digest") or ""),
-        "dag_generation_progress": {},
         "build_execution_scope": context.scope,
         "build_context": context.build_context,
         "build_units": pending.get("build_units", {}),

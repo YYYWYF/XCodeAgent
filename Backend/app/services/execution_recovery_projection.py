@@ -152,19 +152,25 @@ async def _resolve_candidate(
     record: DurableExecutionRecord, *, reconcile_ownership: bool = True,
 ) -> ExecutionRecoveryProjectionCandidate | None:
     """为单条记录选择 Graph，FAILED 与 INTERRUPTED 均走各自 authority resolver。"""
-    if not await checkpoint_thread_exists(record.workspace, record.thread_id):
-        # 仅有执行索引或生命周期不能制造恢复任务，也不能为了查询建立空 checkpoint。
-        return None
+    present = await checkpoint_thread_exists(record.workspace, record.thread_id)
+    if not present:
+        # 当前执行记录仍指明开发节点时可重新执行；查询动作不创建空 checkpoint 库。
+        from app.graph.workflow import build_graph
+        from app.services.missing_checkpoint_restart import missing_checkpoint_node
+        graph = build_graph(checkpointer=None)
+        if not missing_checkpoint_node(record, graph):
+            return None
     graph_factory = (
         application_planning_graph_for_request
         if record.execution_kind == "application_planning"
         else workflow_graph_for_request
     )
-    with recovery_read_operation("构建任务工作流"):
-        graph = await recovery_graph_for_execution(record) if record.workflow_scope == "conversation" else await graph_factory(
-            workspace=record.workspace,
-            project_id=record.project_id,
-        )
+    if present:
+        with recovery_read_operation("构建任务工作流"):
+            graph = await recovery_graph_for_execution(record) if record.workflow_scope == "conversation" else await graph_factory(
+                workspace=record.workspace,
+                project_id=record.project_id,
+            )
     from app.services.checkpoint_execution import resolve_checkpoint_source, reuse_checkpoint_reads
     from app.services.business_node_retry import retry_action_plan, release_unretryable_execution
     # 状态解释与重试节点定位消费同一份现场；生命周期写入前结束读取共享范围。

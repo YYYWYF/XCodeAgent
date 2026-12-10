@@ -1,9 +1,11 @@
 import { buildFailureMessageForDisplay } from '../../service/buildFailureMessage'
+import { useDevelopmentRetry, developmentTargetKey } from './hooks/useDevelopmentRetry'
+import WorkflowRunCard from './components/WorkflowRunCard'
 import { BuiltinAuthorizationActionsContext, AuthorizationBootstrapRecoveryContext, AuthorizationBootstrapRetryNotice, authorizationBootstrapRecoveryOwner } from './authorizationBootstrapRecovery'
 import { Alert, Button, message } from 'antd'
 import PlanningStopNotice, { planningStopInProgress } from './components/PlanningStopNotice'
 import { planningWorkflowScope } from '../../service/applicationPlanningWorkflowState'
-import type { ReactElement } from 'react'
+import type { ComponentProps, ReactElement } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWorkbench, useWorkbenchPhase } from '../../context'
 import { useUiDesignPagesWithCode } from '../../hooks/useUiDesignPagesWithCode'
@@ -32,7 +34,6 @@ import type {
   WorkflowClarificationAnswers,
   WorkflowDesignStageRevisionStart,
   WorkflowWorkbenchPlanRevisionStart,
-  WorkflowRevisionContinuation,
   WorkflowRunPayload,
   WorkflowTemplatePreparation,
   WorkspaceCodeChangeSet
@@ -56,7 +57,7 @@ import { isAuthenticationFailure } from '../../service/authentication'
 import { ApplicationPlanningSubmissionNotCommittedError } from '../../service/applicationPlanningRuntime'
 import { appendPlanningEndMessage } from './components/MessageList/planningEndMessage'
 import { workflowEndedPlanControl } from './planExecutionMode'
-import { revisionContinuationRecoveryVisible, revisionDevelopmentEntered } from '../../service/revisionContinuationGuard'
+import { revisionContinuationRecoveryVisible } from '../../service/revisionContinuationGuard'
 import { isWorkflowCompletionStatusMessage } from '../../service/processStepHistory'
 import { formatError } from '../Welcome/utils'
 import {
@@ -105,13 +106,22 @@ import DocPanel from './components/DocPanel'
 import SourcePanel from './components/SourcePanel'
 import StageOutputPanel from './components/StageOutputPanel'
 import DevelopmentArtifactsPanel from './components/DevelopmentArtifactsPanel'
+import PageTaskPlanPanel from './components/DevelopmentArtifactsPanel/PageTaskPlanPanel'
+import TemporaryChatOverlay from './components/TemporaryChatOverlay'
+import { useTemporaryChats } from './components/SessionSidebar/useTemporaryChats'
+import { assistantConversationLabel, useAssistantTabs } from './hooks/useAssistantTabs'
+import type { AssistantTab, ConversationTab } from './hooks/useAssistantTabs'
+import { readPageArtifactOverview, readEndpointArtifactOverview } from '../../service/pageArtifacts'
+import { liveBuildTasks, pageDevelopmentPresentation, pageDevelopmentSession, pageUnitTestConfirmationWorkflow } from './pageDevelopmentPresentation'
 import InternalApiDebugPanel from './components/InternalApiDebug'
 import UiDesignPreviewPanel from './components/UiDesignPreviewPanel'
 import MessageList from './components/MessageList'
+import DevelopmentRequestGuide from './components/DevelopmentRequestGuide'
 import AgentErrorCard from '../AgentErrorCard'
 import RetryEntryNotice from '../RetryEntryNotice'
 import MilestoneCommitReminder from './components/MilestoneCommitReminder'
 import FieldMappingWorkspace from './components/FieldMapping'
+import DevelopmentToolPanels from './components/DevelopmentToolPanels'
 import CommitBeforeSendModal from './components/MilestoneCommitReminder/CommitBeforeSendModal'
 import MilestoneCommitModal from './components/MilestoneCommitReminder/MilestoneCommitModal'
 import {
@@ -128,6 +138,7 @@ import {
 import PageContextHeader from './components/PageContextHeader'
 import type { PageContextStatus } from './components/PageContextHeader'
 import PlanExecutionDock from './components/PlanExecutionDock'
+import StartTestingButton from './components/StartTestingButton'
 import RightPanelTabs, {
   type WorkspaceTab,
   type WorkspaceTabKey
@@ -136,7 +147,6 @@ import RightPanelLayoutControl, { RightPanelContent } from './components/RightPa
 import WorkbenchDrawer from './components/WorkbenchDrawer'
 import ReleasedVersionPanel from './components/ReleasedVersionPanel'
 import SessionSidebar from './components/SessionSidebar'
-import QuickTaskGuide from './components/QuickTaskGuide'
 import type { QuickTaskItem } from './components/QuickTaskGuide/quickTasks'
 import { buildQuickTasks, quickTaskBlocked } from './components/QuickTaskGuide/quickTasks'
 import NextDevelopmentGuide from './components/NextDevelopmentGuide'
@@ -153,6 +163,9 @@ import {
   useAssistantPreviewLayout
 } from './hooks/useAssistantPreviewLayout'
 import { useChatSessions } from './hooks/useChatSessions'
+import { useModificationConversations } from './hooks/useModificationConversations'
+import { isModificationSession } from '../../../../shared/modificationSession'
+import { confirmWorkspaceAction } from '../workspaceDialogs'
 import { useDevelopmentArtifactDetail } from './hooks/useDevelopmentArtifactDetail'
 import { useCodeReviewReportPanel } from './hooks/useCodeReviewReportPanel'
 import { useTestReportPanel } from './hooks/useTestReportPanel'
@@ -168,10 +181,8 @@ import {
   workbenchWorkflowRunning
 } from './workbenchRunPresentation'
 import {
-  appendRevisionDevelopmentEntryMessage,
   bindRevisionSessionChangeId,
   createFormalRevisionSessionContext,
-  formalRevisionContinuationSourceSession,
   formalRevisionPlanningSourceSession,
   initialFormalRevisionPhase,
   planningStageTransitionKey,
@@ -231,7 +242,6 @@ import { initialConnectionState } from '../../service/connectionState'
 import ConnectionStatusBanner from '../ConnectionStatusBanner'
 import WorkbenchRecoveryNotice from './components/WorkbenchRecoveryNotice'
 import RecoverySurface from './recoverySurface'
-import { revisionContinuationHandoffFromWorkflow } from '../../service/applicationPagePlanning'
 import {
   applicationPlanningRecoveryIncident,
   isDirectModificationScopeDenied,
@@ -896,7 +906,6 @@ export default function AiChatPanel({
   onPlanningArtifactsRefresh,
   previewBaseUrl,
   previewLaunchError,
-  previewLaunchLoading,
   onReturnWelcome,
   onSubmitPlanningClarification,
   onStartDesignStageRevision,
@@ -1099,29 +1108,8 @@ export default function AiChatPanel({
   useEffect(() => {
     setPendingTechnicalRevisionEntry(undefined)
   }, [application.id, application.workspaceRoot])
-  // 二次修改：保存待工作台接管的 continuation。
-  const [revisionState, setRevisionState] = useState<{
-    pendingContinuation:
-      | {
-          continuation: WorkflowRevisionContinuation
-          reject: (reason?: unknown) => void
-          resolve: () => void
-          sourceIdentity?: SessionIdentity
-          targetIdentity: SessionIdentity
-        }
-      | undefined
-  }>({ pendingContinuation: undefined })
-  // 兼容别名：保持下游调用点不变。
-  const pendingRevisionContinuation = revisionState.pendingContinuation
-  const setPendingRevisionContinuation = useCallback(
-    (pendingContinuation: typeof revisionState.pendingContinuation) =>
-      setRevisionState((s) => ({ ...s, pendingContinuation })),
-    []
-  )
-  // 同一 change 的 handoff 在当前进程只执行一次；失败后删除，允许用户显式重试。
-  const revisionDevelopmentHandoffPromisesRef = useRef<Record<string, Promise<void>>>({})
-  // 同一规划 checkpoint 的交接只恢复一次显示，执行去重由开发 checkpoint 承担。
-  const restoredRevisionContinuationRef = useRef('')
+  // 同一修订完成通知只刷新界面一次，不关联原开发会话。
+  const completedRevisionsRef = useRef(new Set<string>())
   const [revisionHandoffFailure, setRevisionHandoffFailure] = useState<{
     handoff: WorkflowRevisionContinuationHandoff
     error: string
@@ -1270,10 +1258,16 @@ export default function AiChatPanel({
     splitDragging
   } = useAssistantPreviewLayout(workspaceOnLeft)
   const pendingPlanningStageEntry = planningStageEntryTransferred(currentPlanningWorkflow)
-  const rightPanel = useMemo(
-    () => planningDocumentPanel(activeWorkbenchPhase, selectedRightPanel, pendingPlanningStageEntry),
+  const rightPanel = useMemo<RightPanelState | undefined>(
+    // 测试与审查阶段只展示各自报告，未生成时也不带入其他阶段的产物或工具面板。
+    () => activeWorkbenchPhase === 'test'
+      ? { type: 'test-report' }
+      : activeWorkbenchPhase === 'review'
+        ? { type: 'review-report' }
+        : planningDocumentPanel(activeWorkbenchPhase, selectedRightPanel, pendingPlanningStageEntry),
     [activeWorkbenchPhase, selectedRightPanel, pendingPlanningStageEntry]
   )
+  const [assistantDebugVisible, setAssistantDebugVisible] = useState(false)
   const internalDebugVisible = internalDebugAllowed && rightPanel?.type === 'internal-api-debug' &&
     rightPanelLayout !== 'hidden'
   const internalDebugScope = JSON.stringify([application.workspaceRoot, iterationToken])
@@ -1322,6 +1316,8 @@ export default function AiChatPanel({
   }, [activeWorkbenchPhase, rightPanel?.type, setRightPanel, setRightPanelLayout])
   const { artifactDetailLabel, artifactOutlineProps, apiTarget, openArtifactOverview } = useDevelopmentArtifactDetail({
     applicationId: application.id,
+    pages: developmentPlanningPages,
+    apiContracts: developmentPlanningApiContracts,
     setRightPanel,
     setRightPanelLayout
   })
@@ -1352,7 +1348,8 @@ export default function AiChatPanel({
   const handleBackToFieldMapping = (): void => {
     if (!currentMappingJourney) return
     setApiDesignConfigTarget(currentMappingJourney.target)
-    setRightPanel({ type: 'field-mapping' })
+    if (workspaceOnLeft) openFieldMappingTab(currentMappingJourney.target, apiDesignConfigGateWorkflow)
+    else setRightPanel({ type: 'field-mapping' })
     setRightPanelLayout((current) => current === 'hidden' ? 'split' : current)
     setMappingSourceRefreshKey((value) => value + 1)
     setMappingJourney(undefined)
@@ -1722,8 +1719,7 @@ export default function AiChatPanel({
     ensureActiveSession,
     ensureDevelopmentSession,
     ensurePlanningSession,
-    ensureRevisionDevelopmentSession,
-    activateRevisionDevelopmentSession,
+    ensureModificationSession,
     getSessionMessages,
     handleCreateSessionFromList,
     handleDeleteSession,
@@ -1774,8 +1770,8 @@ export default function AiChatPanel({
     workspace: application.workspaceRoot || '',
     activeSession,
     watchForAcceptance: activeWorkbenchPhase === 'acceptance' && !versionReadOnly,
-    watchForInternalDebug: internalDebugVisible,
-    includeInternalDebugLogs: internalDebugVisible && internalDebugLogsOpen,
+    watchForInternalDebug: internalDebugVisible || assistantDebugVisible,
+    includeInternalDebugLogs: (internalDebugVisible || assistantDebugVisible) && internalDebugLogsOpen,
     localBlocked:
       Object.values(sessionExecutions).some(
         (entry) => entry.identity.workspaceRoot === application.workspaceRoot
@@ -2025,171 +2021,22 @@ export default function AiChatPanel({
     }))
   }, [previewBaseUrl, previewLaunchError])
 
-  /** 在规划来源会话持久化可重复打开的 DEVELOPMENT 交接回执。 */
-  const persistRevisionDevelopmentReceipt = useCallback(
-    async (
-      sourceIdentity: SessionIdentity,
-      targetIdentity: SessionIdentity,
-      continuation: WorkflowRevisionContinuation,
-      request: string
-    ): Promise<void> => {
-      const sourceMessages = getSessionMessages(sourceIdentity.key)
-      const receiptExists = sourceMessages.some(
-        (item) =>
-          item.revisionHandoff?.kind === 'revision_development' &&
-          item.revisionHandoff.changeId === continuation.changeId &&
-          item.revisionHandoff.targetSessionId === targetIdentity.sessionId &&
-          item.revisionHandoff.targetConversationThreadId === targetIdentity.threadId
-      )
-      if (receiptExists) return
-      const receiptId = Date.now() * 1000
-      const nextSourceMessages: AgentChatMessage[] = [
-        ...sourceMessages,
-        {
-          id: receiptId,
-          role: 'assistant',
-          content: '',
-          revisionHandoff: {
-            kind: 'revision_development',
-            formalBranch: continuation.formalBranch,
-            targetSessionId: targetIdentity.sessionId,
-            targetConversationThreadId: targetIdentity.threadId,
-            impactInteractionId: sourceIdentity.revisionContext?.impactInteractionId || '',
-            changeId: continuation.changeId,
-            request: request.trim() || 'TechnicalPlan 已确认，进入二次修改开发阶段。'
-          },
-          createdAt: receiptId
-        }
-      ]
-      setSessionMessages(sourceIdentity.key, nextSourceMessages)
-      try {
-        await persistSession({
-          editorMode: sourceIdentity.editorMode,
-          messages: nextSourceMessages,
-          sessionId: sourceIdentity.sessionId,
-          threadId: sourceIdentity.threadId,
-          revisionContext: sourceIdentity.revisionContext,
-          titleFrom: '二次修改需求设计'
-        })
-      } catch (error) {
-        message.warning(formatError(error, '已返回原开发会话，但规划会话回执保存失败'))
-      }
-    },
-    [getSessionMessages, persistSession, setSessionMessages]
-  )
-
-  /** 在原始 DEVELOPMENT 会话持久化前置产物更新完成卡，自动执行失败后仍保留上下文。 */
-  const persistRevisionDevelopmentEntry = useCallback(
-    async (
-      sourceIdentity: SessionIdentity | undefined,
-      targetIdentity: SessionIdentity,
-      continuation: WorkflowRevisionContinuation,
-      request: string
-    ): Promise<void> => {
-      const targetMessages = getSessionMessages(targetIdentity.key)
-      const entryExists = targetMessages.some(
-        (item) =>
-          item.revisionHandoff?.kind === 'revision_development_entry' &&
-          item.revisionHandoff.changeId === continuation.changeId
-      )
-      if (entryExists) return
-      const impactInteractionId = String(
-        sourceIdentity?.revisionContext?.impactInteractionId ||
-          (currentPlanningWorkflow?.state?.formal_revision as { impactInteractionId?: string } | undefined)?.impactInteractionId || ''
-      ).trim()
-      const entryId = Date.now() * 1000
-      const entryMessage: AgentChatMessage = {
-        id: entryId,
-        role: 'assistant',
-        content: '',
-        revisionHandoff: {
-          kind: 'revision_development_entry',
-          formalBranch: continuation.formalBranch,
-          targetSessionId: targetIdentity.sessionId,
-          targetConversationThreadId: targetIdentity.threadId,
-          impactInteractionId,
-          changeId: continuation.changeId,
-          request: request.trim() || '本次需求的前置产物已更新完成。'
-        },
-        createdAt: entryId
-      }
-      const nextTargetMessages = appendRevisionDevelopmentEntryMessage(targetMessages, entryMessage)
-      setSessionMessages(targetIdentity.key, nextTargetMessages)
-      try {
-        await persistSession({
-          editorMode: targetIdentity.editorMode,
-          messages: nextTargetMessages,
-          sessionId: targetIdentity.sessionId,
-          threadId: targetIdentity.threadId,
-          revisionContext: targetIdentity.revisionContext,
-          titleFrom: '二次修改 · 继续开发'
-        })
-      } catch (error) {
-        // 卡片落盘失败不能阻断服务端一次性 continuation；当前会话仍保留内存卡片，
-        // 自动工作区扫描和 DAG 生成继续执行。
-        message.warning(formatError(error, '开发会话交接卡保存失败'))
-      }
-    },
-    [currentPlanningWorkflow, getSessionMessages, persistSession, setSessionMessages]
-  )
-  /** 按后端签发的 TechnicalPlan continuation 准备开发输出会话，不要求本机历史存在。 */
-  const handleRevisionContinuation = useCallback(
-    (handoff: WorkflowRevisionContinuationHandoff): Promise<void> => {
-      const { continuation } = handoff
-      const inFlight = revisionDevelopmentHandoffPromisesRef.current[continuation.changeId]
-      if (inFlight) return inFlight
-      setRevisionHandoffFailure(undefined)
-      const promise = new Promise<void>((resolve, reject) => {
-        const rejectAndRelease = (reason?: unknown): void => {
-          delete revisionDevelopmentHandoffPromisesRef.current[continuation.changeId]
-          setRevisionHandoffFailure({ handoff, error: formatError(reason, '开发交接尚未完成，请重试继续开发。') })
-          reject(reason)
-        }
-        void (async () => {
-          // 来源会话定位本次规划线程，是否已交接只读取目标开发 checkpoint。
-          const sourceSession = formalRevisionContinuationSourceSession(
-            allSessions,
-            currentPlanningWorkflow,
-            application.id
-          )
-          const sourceIdentity = sourceSession
-            ? await loadSessionIdentity(sourceSession.id).catch(() => undefined)
-            : undefined
-          const revisionContext = bindRevisionSessionChangeId(
-            sourceIdentity?.revisionContext,
-            currentPlanningWorkflow
-          )
-          const boundSourceIdentity = sourceIdentity
-            ? { ...sourceIdentity, revisionContext }
-            : undefined
-          const targetIdentity = await ensureRevisionDevelopmentSession(
-            boundSourceIdentity,
-            continuation
-          )
-          if (await revisionDevelopmentEntered({ workspace: String(application.workspaceRoot || ''),
-            applicationId: application.id, developmentThreadId: targetIdentity.threadId, continuation })) {
-            // 已交接只补回原消息，不切换用户当前回看的阶段，也不发送新开发请求。
-            const request = String((currentPlanningWorkflow?.state?.formal_revision as { request?: string } | undefined)?.request || '')
-            await persistRevisionDevelopmentEntry(boundSourceIdentity, targetIdentity, continuation, request)
-            if (boundSourceIdentity) await persistRevisionDevelopmentReceipt(boundSourceIdentity, targetIdentity, continuation, request)
-            resolve()
-            return
-          }
-          setPendingRevisionContinuation({
-            continuation,
-            reject: rejectAndRelease,
-            resolve,
-            sourceIdentity: boundSourceIdentity,
-            targetIdentity
-          })
-        })().catch(rejectAndRelease)
-      })
-      revisionDevelopmentHandoffPromisesRef.current[continuation.changeId] = promise
-      return promise
-    },
-    [allSessions, application, currentPlanningWorkflow, ensureRevisionDevelopmentSession, loadSessionIdentity,
-      persistRevisionDevelopmentEntry, persistRevisionDevelopmentReceipt]
-  )
+  /** 修订确认及模板更新完成后只返回开发界面，不找回会话或启动任何开发请求。 */
+  const handleRevisionContinuation = useCallback(async (handoff: WorkflowRevisionContinuationHandoff): Promise<void> => {
+    const threadId = handoff.continuation.planningThreadId
+    const key = JSON.stringify([application.workspaceRoot, threadId, handoff.continuation.changeId])
+    if (completedRevisionsRef.current.has(key)) return
+    setRevisionHandoffFailure(undefined)
+    try {
+      await markApplicationEnteredDevelopment(application, threadId)
+      completedRevisionsRef.current.add(key)
+      onPlanningArtifactsRefresh()
+      switchPhase('development')
+    } catch (error) {
+      setRevisionHandoffFailure({ handoff, error: formatError(error, '返回开发阶段失败，请重新同步。') })
+      throw error
+    }
+  }, [application, onPlanningArtifactsRefresh, switchPhase])
 
   /** 创建独立修订会话，只绑定本次来源和新的目标 Thread，不借用旧规划现场。 */
   const prepareFormalRevisionSession = useCallback(
@@ -2465,7 +2312,6 @@ export default function AiChatPanel({
     handleExecuteRecoveryAction,
     handleRetryCodeReview,
     endingPlan,
-    handleContinueRevisionBuild,
     handleDesignFeedbackTransfer,
     handleEndPlan,
     handleResumePlan,
@@ -2473,6 +2319,7 @@ export default function AiChatPanel({
     handleStartEndpointDevelopment,
     handleStartEntityDetailConfirmation,
     handleStartDetailConfirmation,
+    handleStartApplicationTesting,
     handleSubmitClarification,
     loading: localWorkflowLoading,
     planEnded,
@@ -2509,8 +2356,20 @@ export default function AiChatPanel({
     createTestSession,
     createReviewSession,
     createAcceptanceSession,
-    ensureActiveSession,
-    ensureDevelopmentSession,
+    /** 将动作直接返回的会话显示在点击时的产物视图，不额外查找会话归属。 */
+    ensureActiveSession: async () => {
+      const identity = await ensureActiveSession()
+      if (workspaceOnLeft) assistantTabs.openTab({ type: 'conversation',
+        key: `conversation:${identity.sessionId}`, sessionId: identity.sessionId, label: '新会话' })
+      return identity
+    },
+    /** 开发动作的闭包保留原显示范围，切到其他产物后到达的会话仍留在原处。 */
+    ensureDevelopmentSession: async (target) => {
+      const identity = await ensureDevelopmentSession(target)
+      if (workspaceOnLeft) assistantTabs.openTab({ type: 'conversation',
+        key: `conversation:${identity.sessionId}`, sessionId: identity.sessionId, label: `开发：${target.label}` })
+      return identity
+    },
     getSessionMessages,
     persistSession,
     onApplicationLifecycleChange,
@@ -2626,85 +2485,21 @@ export default function AiChatPanel({
     [handleSend]
   )
 
-  // 规划 Graph 只签发 continuation；工作台负责返回并启动发起本次 revision 的原开发会话。
+  // 规划完成通知只负责返回开发界面，保持右侧已有对话和草稿。
   useEffect(() => {
-    // 后端确认可独立于历史读取完成，立即注册续接处理；无本地历史时创建输出会话。
+    // 不依赖聊天历史，也不准备开发输出会话。
     onRevisionContinuationHandlerChange(handleRevisionContinuation)
     return () => onRevisionContinuationHandlerChange(undefined)
   }, [handleRevisionContinuation, onRevisionContinuationHandlerChange])
 
-  useEffect(() => {
-    if (!pendingRevisionContinuation) return
-    const pending = pendingRevisionContinuation
-    setPendingRevisionContinuation(undefined)
-    void (async () => {
-      // TechnicalPlan 已确认即切到开发输出会话；无本地历史也能承接扫描与 DAG。
-      await activateRevisionDevelopmentSession(pending.targetIdentity)
-      switchPhase('development')
-      // 正式修订沿原流程回到开发时，同样记录本次真实进入，不借用旧本地标记。
-      if (planningThreadId) void markApplicationEnteredDevelopment(application, planningThreadId)
-        .catch((reason) => message.error(formatError(reason, '保存进入开发状态失败')))
-      onPlanningArtifactsRefresh()
-
-      // 先在目标会话落前置产物更新卡，再写来源回执并自动消费 continuation；
-      // 扫描或 DAG 失败时两边都保留可恢复的用户上下文。
-      const revisionRequest = String((currentPlanningWorkflow?.state?.formal_revision as { request?: string } | undefined)?.request || currentPlanningWorkflow?.state?.request || '')
-      await persistRevisionDevelopmentEntry(
-        pending.sourceIdentity,
-        pending.targetIdentity,
-        pending.continuation,
-        revisionRequest
-      )
-      if (pending.sourceIdentity) {
-        await persistRevisionDevelopmentReceipt(
-          pending.sourceIdentity,
-          pending.targetIdentity,
-          pending.continuation,
-          revisionRequest
-        )
-      }
-
-      const continued = await handleContinueRevisionBuild(
-        pending.continuation,
-        pending.targetIdentity
-      )
-      if (!continued) throw new Error('主 Workflow 未能接管 revision continuation。')
-
-      pending.resolve()
-    })().catch((error) => {
-      // 失败保留当前输出会话与后端恢复现场，不删除已有或新建的聊天记录。
-      pending.reject(error)
-    })
-  }, [
-    activateRevisionDevelopmentSession,
-    application,
-    applicationLifecycle,
-    planningThreadId,
-    handleContinueRevisionBuild,
-    pendingRevisionContinuation,
-    persistRevisionDevelopmentEntry,
-    persistRevisionDevelopmentReceipt,
-    onPlanningArtifactsRefresh,
-    switchPhase
-  ])
-  useEffect(() => {
-    // 重启后读取规划 checkpoint 的下一步；目标开发 checkpoint 负责重复交接去重。
-    if (loadingSessions) return
-    const handoff = revisionContinuationHandoffFromWorkflow(currentPlanningWorkflow)
-    if (!handoff) return
-    const key = `${handoff.continuation.planningThreadId}:${handoff.continuation.changeId}`
-    if (restoredRevisionContinuationRef.current === key) return
-    restoredRevisionContinuationRef.current = key
-    void handleRevisionContinuation(handoff).catch(() => { /* 原交接处理器保留错误和显式重试入口。 */ })
-  }, [currentPlanningWorkflow, handleRevisionContinuation, loadingSessions])
-  /** 重试前只读同步；已消费的交接转交统一执行恢复，不重复使用一次性凭据。 */
+  /** 显式重试界面交接，不消费开发续接或重放用户修改要求。 */
   const retryRevisionDevelopmentHandoff = async (): Promise<void> => {
     if (!revisionHandoffFailure) return
     try {
       await handleRevisionContinuation(revisionHandoffFailure.handoff)
     } catch (error) {
       setRevisionHandoffFailure((current) => current && ({ ...current,
-        error: formatError(error, '暂时无法继续开发，请重试同步当前状态。') }))
+        error: formatError(error, '暂时无法返回开发阶段，请重新同步。') }))
     }
   }
   const copy = chatCopy[editorMode]
@@ -3155,6 +2950,26 @@ export default function AiChatPanel({
     applicationLifecycle
   )
   const currentSessionId = activeSessionId || ''
+  const developmentRetry = useDevelopmentRetry(application, editorMode, onApplicationLifecycleChange)
+  /** 所有产物开发动作从当前文件发起新请求，不创建或寻找原聊天会话。 */
+  const handlePageDevelopment: typeof developmentRetry.retry = (request, label, stage, onPlanConfirmed) =>
+    developmentRetry.retry(request, label, stage, onPlanConfirmed)
+  const retryState = developmentRetry.state
+  const retrySelected = retryState && developmentTargetKey(retryState.target) === developmentTargetKey(
+    apiTarget || { pageId: artifactOutlineProps.selectedPageId })
+  const sessionDevelopment = pageDevelopmentPresentation(sessionExecutions, application.workspaceRoot || '',
+    artifactOutlineProps.selectedPageId, getSessionMessages, apiTarget)
+  const pageDevelopment = retryState?.running ? retrySelected ? {
+    runtime: { stage: retryState.stage, planConfirmation: retryState.planConfirmation,
+      runId: retryState.workflow?.runId, tasks: liveBuildTasks(retryState.workflow) },
+    disabledReason: undefined
+  } : { runtime: undefined, disabledReason: '当前应用正在重试其他页面或 API，请等待完成。' } : sessionDevelopment
+  const retryWorkflow = retrySelected ? retryState?.workflow : undefined
+  const generationDetailsDisabledReason = loadingSessions ? '正在读取开发会话…'
+    : pageDevelopmentSession(sessions, artifactOutlineProps.selectedPageId, apiTarget)
+      ? undefined : `当前${apiTarget ? '接口' : '页面'}暂无开发会话。`
+  const duplicateUnitTestWorkflow = pageUnitTestConfirmationWorkflow(
+    activeWorkflow, activeSession?.developmentTarget, artifactOutlineProps.selectedPageId, apiTarget)
   const pendingPlanOwnerSessionId = applicationOwnership.pendingPlan?.ownerSessionId
   const pendingPlanActionable = Boolean(
     applicationOwnership.actionablePending && applicationOwnership.state !== 'invalid_pending_owner'
@@ -3434,7 +3249,72 @@ export default function AiChatPanel({
       ? 'idle'
       : deriveDisplayedPlanExecutionMode(currentWorkbenchWorkflow, loading, stopping)
   const workspaceRoot = application.workspaceRoot || '未选择工作目录'
-  const showPreviewActions = editorMode === 'frontend'
+  // 直接用左侧已有选择划分显示范围，不增加归属查询或业务校验。
+  const artifactView = artifactOutlineProps.selectedPageId ? `page:${artifactOutlineProps.selectedPageId}`
+    : artifactOutlineProps.selectedApiEndpointKey ? `api:${artifactOutlineProps.selectedApiEndpointKey}`
+      : artifactOutlineProps.selectedEntityId ? `entity:${artifactOutlineProps.selectedEntityId}`
+        : artifactOutlineProps.selectedDocumentKey ? `document:${artifactOutlineProps.selectedDocumentKey}`
+          : 'application'
+  const conversationTab: ConversationTab = {
+    type: 'conversation', key: activeSessionId ? `conversation:${activeSessionId}` : 'conversation-draft',
+    sessionId: activeSessionId,
+    label: assistantConversationLabel(messages, sessions.find((session) => session.id === activeSessionId)?.title || '新会话')
+  }
+  const assistantScope = JSON.stringify([application.id, workspaceRoot, iterationToken])
+  const assistantTabs = useAssistantTabs(assistantScope,
+    workspaceOnLeft ? conversationTab : undefined, artifactView)
+  useModificationConversations(assistantScope, allSessions, loadingSessions, assistantTabs.openTab, assistantTabs.closeSessionTabs)
+  // 没有标签时复用工作区全宽布局，只收起显示区域，不改变原有分栏设置。
+  const assistantPanelEmpty = workspaceOnLeft && assistantTabs.tabs.length === 0
+  const temporaryChats = useTemporaryChats(application.workspaceRoot || '', application.id)
+  const [unitTestDecisionVisible, setUnitTestDecisionVisible] = useState(false)
+  const [pageModificationFocusRequest, setPageModificationFocusRequest] = useState(0)
+  const pagePlanView = workspaceOnLeft && assistantTabs.activeTab?.type === 'page-task-plan'
+    ? assistantTabs.activeTab : undefined
+  const workflowPlanView = workspaceOnLeft && assistantTabs.activeTab?.type === 'workflow-plan'
+    ? assistantTabs.activeTab : undefined
+  const assistantTool = workspaceOnLeft && (assistantTabs.activeTab?.type === 'field-mapping' ||
+    assistantTabs.activeTab?.type === 'internal-api-debug') ? assistantTabs.activeTab : undefined
+  // 服务运行状态的原订阅只跟随可见调试工具，隐藏页签不持续拉取日志。
+  useLayoutEffect(() => {
+    setAssistantDebugVisible(Boolean(internalDebugAllowed && assistantTool?.type === 'internal-api-debug' && rightPanelLayout !== 'full'))
+  }, [internalDebugAllowed, assistantTool?.type, rightPanelLayout])
+  /** 调试沿右侧原标签栏打开，完整接口定位仍交给原调试组件。 */
+  const openInternalDebugTab = useCallback((optionKey?: string): void => {
+    const selectionRequest = optionKey ? { scope: internalDebugSelectionScope, optionKey, requestKey: crypto.randomUUID() } : undefined
+    if (workspaceOnLeft) {
+      assistantTabs.openTab({ type: 'internal-api-debug', key: 'internal-api-debug', label: '接口调试', selectionRequest })
+      setRightPanelLayout('split')
+    } else {
+      setRightPanel({ type: 'internal-api-debug', selectionRequest })
+      ensureRightPanelVisible()
+    }
+  }, [workspaceOnLeft, assistantTabs.openTab, internalDebugSelectionScope, setRightPanelLayout, setRightPanel, ensureRightPanelVisible])
+  /** 每个产物复用一个字段映射标签，切换目标仍由常驻映射组件缓存各接口草稿。 */
+  const openFieldMappingTab = useCallback((target?: ApiDesignConfigTarget, gateWorkflow?: WorkflowRunPayload): void => {
+    setApiDesignConfigTarget(target)
+    setApiDesignConfigGateWorkflow(gateWorkflow)
+    assistantTabs.openTab({ type: 'field-mapping', key: 'field-mapping', label: '字段映射', target, gateWorkflow })
+    setRightPanelLayout('split')
+  }, [assistantTabs.openTab, setRightPanelLayout])
+  /** 页面计划使用右侧独立内存视图，打开时保留左侧概览。 */
+  const openPageTaskPlan = useCallback((pageId: string, label: string): void => {
+    assistantTabs.openTab({ type: 'page-task-plan', key: `page-task-plan:${pageId}`,
+      pageId, pageLabel: label, label: `待确认任务 · ${label}` }, `page:${pageId}`)
+    setRightPanelLayout('split')
+  }, [assistantTabs.openTab, setRightPanelLayout])
+  /** API 计划使用页面同款确认视图，并保留接口分组的完整身份。 */
+  const openEndpointTaskPlan = (target: { apiContractId: string; endpointId: string }, label: string): void => {
+    assistantTabs.openTab({ type: 'page-task-plan', key: `endpoint-task-plan:${target.apiContractId}:${target.endpointId}`,
+      pageId: target.endpointId, apiContractId: target.apiContractId, pageLabel: label, label: `待确认任务 · ${label}` },
+    `api:${target.apiContractId}:${target.endpointId}`)
+    setRightPanelLayout('split')
+  }
+  /** 临时问答使用同一右侧标签容器，不再遮盖左侧应用产物。 */
+  const openTemporaryChatTab = (sessionId: string): void => {
+    assistantTabs.openTab({ type: 'temporary', key: `temporary:${sessionId}`, sessionId, label: '临时会话' })
+    setRightPanelLayout('split')
+  }
   const activePageTitle =
     activePageOption?.label || application.defaultPage || application.pages?.[0] || '页面'
   const activePage = useMemo(
@@ -3655,6 +3535,20 @@ export default function AiChatPanel({
 
   /** 左侧按钮每次都可主动返回确认视图，且不会重置已打开确认卡的阅读位置。 */
   const handleOpenPendingDagConfirmation = useCallback((): void => {
+    if (workspaceOnLeft && pendingDagExecution?.scope === 'page') {
+      const page = displayedPlanningPages.find((item) => item.pageId === pendingDagExecution.targetId)
+      if (page) {
+        artifactOutlineProps.onPageSelect(page)
+        openPageTaskPlan(page.pageId, page.label)
+        return
+      }
+    }
+    if (workspaceOnLeft && hasOwnedPendingPlan) {
+      assistantTabs.openTab({ type: 'workflow-plan', key: `workflow-plan:${stageOutputSessionKey}`,
+        label: '待确认任务', sessionKey: stageOutputSessionKey })
+      setRightPanelLayout('split')
+      return
+    }
     const navigation = pendingDagManualNavigationDecision(
       hasOwnedPendingPlan,
       rightPanel?.type === 'stage-output' &&
@@ -3673,6 +3567,14 @@ export default function AiChatPanel({
       view: 'confirmation'
     })
   }, [
+    workspaceOnLeft,
+    pendingDagExecution?.scope,
+    pendingDagExecution?.targetId,
+    displayedPlanningPages,
+    artifactOutlineProps.onPageSelect,
+    openPageTaskPlan,
+    assistantTabs.openTab,
+    setRightPanelLayout,
     ensureRightPanelVisible,
     hasOwnedPendingPlan,
     markPendingDagPlanGuided,
@@ -3701,6 +3603,12 @@ export default function AiChatPanel({
     if (isApplicationPlanningPhase) return
     if (pendingDagExecution && hasOwnedPendingPlan) {
       if (!dagConfirmationIdentityKey || !dagGuidanceStorageKey || !scopedPendingDagGuidanceKey) {
+        return
+      }
+      if (workspaceOnLeft ||
+          (rightPanel?.type === 'outline' && artifactOutlineProps.selectedPageId)) {
+        // 页面流程只在用户点击“去确认”时打开右侧计划，生成结束不能自动抢走概览。
+        lastAutoGuidedPendingDagKeyRef.current = scopedPendingDagGuidanceKey
         return
       }
       const alreadyGuided =
@@ -3756,6 +3664,9 @@ export default function AiChatPanel({
     }
   }, [
     dagConfirmationIdentityKey,
+    workspaceOnLeft,
+    pendingDagExecution?.scope,
+    artifactOutlineProps.selectedPageId,
     dagGuidanceStorageKey,
     ensureRightPanelVisible,
     hasOwnedPendingPlan,
@@ -3818,11 +3729,12 @@ export default function AiChatPanel({
       }))
     : [
         { key: 'outline', label: '应用产物', available: true },
-        ...(internalDebugAllowed ? [{ key: 'internal-api-debug' as const, label: '接口调试', available: true }] : []),
+        // 开发阶段的调试与映射只在右侧标签打开，不重复放在左侧工作区顶部。
+        ...(internalDebugAllowed && !workspaceOnLeft ? [{ key: 'internal-api-debug' as const, label: '接口调试', available: true }] : []),
         { key: 'preview', label: '页面预览', available: Boolean(application.workspaceRoot) },
         { key: 'source', label: '代码', available: Boolean(application.workspaceRoot) },
-        { key: 'field-mapping', label: '字段映射', available: Boolean(application.workspaceRoot) },
-        ...(shouldRenderPendingDagConfirmationTab(hasOwnedPendingPlan)
+        ...(!workspaceOnLeft ? [{ key: 'field-mapping' as const, label: '字段映射', available: Boolean(application.workspaceRoot) }] : []),
+        ...(shouldRenderPendingDagConfirmationTab(hasOwnedPendingPlan) && !workspaceOnLeft
           ? [
               {
                 key: 'stage-output' as const,
@@ -3902,23 +3814,11 @@ export default function AiChatPanel({
   ])
   const displayedWorkspaceTabs: WorkspaceTab[] = isApplicationPlanningPhase
     ? workspaceTabs
-    : [
-      ...workspaceTabs,
-      // 报告 tab 只在各自阶段出现：测试报告属于测试阶段、审查报告属于审查阶段，
-      // 开发阶段不展示，避免右侧 tab 过多。
-      ...(activeWorkbenchPhase === 'test'
-        ? [{ key: 'test-report' as const, label: '测试报告', available: testReportAvailable }]
-        : []),
-      ...(activeWorkbenchPhase === 'review'
-        ? [
-          {
-            key: 'review-report' as const,
-            label: '审查报告',
-            available: reviewReportAvailable
-          }
-        ]
-        : [])
-    ]
+    : activeWorkbenchPhase === 'test'
+      ? [{ key: 'test-report', label: '测试报告', available: true }]
+      : activeWorkbenchPhase === 'review'
+        ? [{ key: 'review-report', label: '审查报告', available: true }]
+        : workspaceTabs
   const displayedWorkspaceTab: WorkspaceTabKey =
     !isApplicationPlanningPhase && rightPanel?.type === 'test-report'
       ? 'test-report'
@@ -3929,21 +3829,16 @@ export default function AiChatPanel({
   const openDisplayedWorkspaceTab = useCallback(
     (key: WorkspaceTabKey): void => {
       if (!isApplicationPlanningPhase && hasOwnedPendingPlan) markPendingDagPlanGuided()
+      if (workspaceOnLeft && key === 'internal-api-debug') {
+        openInternalDebugTab(apiTarget ? JSON.stringify([apiTarget.apiContractId, apiTarget.endpointId]) : undefined)
+        return
+      }
+      if (workspaceOnLeft && key === 'field-mapping') {
+        openFieldMappingTab(apiTarget || apiDesignConfigTarget)
+        return
+      }
       if (key === 'stage-output' && !isApplicationPlanningPhase) {
-        const navigation = pendingDagManualNavigationDecision(
-          hasOwnedPendingPlan,
-          rightPanel?.type === 'stage-output' &&
-            rightPanel.sessionKey === stageOutputSessionKey &&
-            rightPanel.view === 'confirmation'
-        )
-        if (navigation === 'unavailable') return
-        ensureRightPanelVisible()
-        if (navigation === 'already-showing') return
-        setRightPanel({
-          type: 'stage-output',
-          sessionKey: stageOutputSessionKey,
-          view: 'confirmation'
-        })
+        handleOpenPendingDagConfirmation()
         return
       }
       if (key === 'test-report' && !isApplicationPlanningPhase) {
@@ -3957,15 +3852,14 @@ export default function AiChatPanel({
       openWorkspaceTab(key)
     },
     [
-      ensureRightPanelVisible,
+      handleOpenPendingDagConfirmation,
+      workspaceOnLeft, openInternalDebugTab, openFieldMappingTab, apiTarget, apiDesignConfigTarget,
       hasOwnedPendingPlan,
       isApplicationPlanningPhase,
       markPendingDagPlanGuided,
       openWorkspaceTab,
-      rightPanel,
       reviewReportAvailable,
       setRightPanel,
-      stageOutputSessionKey,
       testReportAvailable
     ]
   )
@@ -4163,7 +4057,7 @@ export default function AiChatPanel({
   const revisionHandoffErrorVisible = Boolean(revisionHandoffFailure &&
     revisionContinuationRecoveryVisible(
       revisionHandoffFailure.handoff.continuation, activeSession?.threadId,
-      activeSession?.revisionContext?.sourceConversationThreadId))
+      undefined))
   // 所有能明确归属会话的失败恢复都留在原聊天区；共享连接和工作区读取故障才弹全局提示。
   const sessionRecoveryInline = recoveryNoticeIsInline({
     revisionHandoff: revisionHandoffErrorVisible,
@@ -4327,30 +4221,6 @@ export default function AiChatPanel({
     })
   }, [activeApiEndpoint, displayedPlanningPages])
 
-  /** 在右侧工作区打开当前页面预览。 */
-  const handleOpenPage = (): void => {
-    const targetUrl = composePreviewUrl(runtimePreviewBaseUrl, activeHeaderTarget.path)
-    if (!targetUrl) {
-      setPreviewError(runtimePreviewLaunchError || '前端服务尚未启动完成，暂时无法预览页面')
-      return
-    }
-    if (!externalBrowserPreview && acceptancePreviewRequest) {
-      setHandledAcceptancePreviewKey(acceptancePreviewRequest.key)
-    }
-    ensureRightPanelVisible()
-    setPreviewError('')
-    setRightPanel({
-      type: 'preview',
-      requestKey: `${runtimePreviewBaseUrl}:${activeHeaderTarget.path}`,
-      url: targetUrl
-    })
-  }
-
-  /** 关闭右侧工作区的页面预览。 */
-  const handleClosePage = (): void => {
-    setRightPanel(undefined)
-  }
-
   /** 验收不通过时先结束旧执行并释放占用，再建立开发对话；失败留在原验收入口。 */
   const handleAcceptanceReject = useCallback(async (): Promise<void> => {
     if (acceptanceRejectingRef.current) return
@@ -4464,7 +4334,11 @@ export default function AiChatPanel({
   const handleCreateChatSession = (): void => {
     if (sessionCreationDisabled) return
     setPreviewError('')
-    setRightPanel(undefined)
+    if (!workspaceOnLeft) setRightPanel(undefined)
+    else {
+      assistantTabs.openTab({ type: 'conversation', key: 'conversation-draft', label: '新会话' })
+      setRightPanelLayout('split')
+    }
     setActiveView('chat')
     setInteractingDetailTargetKey('')
     setGeneratingDetailTargetKey('')
@@ -4603,14 +4477,7 @@ export default function AiChatPanel({
       })
       return
     }
-    setRightPanel({
-      type: 'internal-api-debug',
-      selectionRequest: {
-        scope: internalDebugSelectionScope,
-        optionKey: completionShortcut.optionKey,
-        requestKey: crypto.randomUUID()
-      }
-    })
+    openInternalDebugTab(completionShortcut.optionKey)
   }
 
   /** 从对话管理恢复原有会话，保留工作流与目标的既有归属。 */
@@ -4620,6 +4487,94 @@ export default function AiChatPanel({
     setGeneratingDetailTargetKey('')
     setActiveDetailTarget({ type: 'none' })
     await handleOpenSession(sessionId)
+    if (workspaceOnLeft) assistantTabs.openTab({ type: 'conversation', key: `conversation:${sessionId}`,
+      sessionId, label: allSessions.find((session) => session.id === sessionId)?.title || '会话' })
+  }
+
+  /** 直接打开该页原来的开发会话，完整沿用卡片、单任务重试与修复链路。 */
+  const openPageTaskDetails = (pageId: string): void => {
+    const session = pageDevelopmentSession(sessions, pageId)
+    if (!session) return
+    setRightPanelLayout('split')
+    void handleOpenChatSession(session.id)
+  }
+
+  /** 打开可刷新恢复的页面修改对话，发送仍沿原 AG-UI 意图入口。 */
+  const openPageModification = async (pageId: string, label: string): Promise<void> => {
+    if (sessionCreationDisabled) throw new Error(sessionCreationDisabledReason)
+    const identity = await ensureModificationSession({ type: 'page', pageId, label })
+    setActiveView('chat')
+    setInteractingDetailTargetKey('')
+    setGeneratingDetailTargetKey('')
+    setActiveDetailTarget({ type: 'page', pageId })
+    assistantTabs.openTab({ type: 'conversation', key: `conversation:${identity.sessionId}`,
+      sessionId: identity.sessionId, label: `修改：${label}` }, `page:${pageId}`)
+    setRightPanelLayout('split')
+    setPageModificationFocusRequest((value) => value + 1)
+  }
+
+  /** API 生成详情打开原开发会话，完整复用既有任务与重试卡片。 */
+  const openEndpointTaskDetails = (target: { apiContractId: string; endpointId: string }): void => {
+    const session = pageDevelopmentSession(sessions, '', target)
+    if (!session) return
+    setRightPanelLayout('split')
+    void handleOpenChatSession(session.id)
+  }
+
+  /** 打开接口修改对话，不自动发送或替用户确认正式修改。 */
+  const openEndpointModification = async (target: { apiContractId: string; endpointId: string }, label: string): Promise<void> => {
+    if (sessionCreationDisabled) throw new Error(sessionCreationDisabledReason)
+    const identity = await ensureModificationSession({ type: 'endpoint', ...target, label })
+    setActiveView('chat')
+    setInteractingDetailTargetKey('')
+    setGeneratingDetailTargetKey('')
+    setActiveDetailTarget({ type: 'endpoint', ...target, endpointKey: `${target.apiContractId}:${target.endpointId}`, label })
+    assistantTabs.openTab({ type: 'conversation', key: `conversation:${identity.sessionId}`,
+      sessionId: identity.sessionId, label: `修改：${label}` }, `api:${target.apiContractId}:${target.endpointId}`)
+    setRightPanelLayout('split')
+    setPageModificationFocusRequest((value) => value + 1)
+  }
+
+  /** 标签切换仅选择现有会话，计划和临时问答不改变正式 Workflow 的归属。 */
+  const activateAssistantTab = (tab: AssistantTab | undefined): void => {
+    if (tab?.type === 'field-mapping') {
+      setApiDesignConfigTarget(tab.target)
+      setApiDesignConfigGateWorkflow(tab.gateWorkflow)
+      return
+    }
+    if (tab?.type !== 'conversation') return
+    if (tab.sessionId && tab.sessionId !== activeSessionId) {
+      void handleOpenChatSession(tab.sessionId)
+    } else if (!tab.sessionId && activeSessionId) {
+      handleCreateSessionFromList()
+    }
+  }
+
+  const activateAssistantTabRef = useRef(activateAssistantTab)
+  activateAssistantTabRef.current = activateAssistantTab
+  /** 切回产物时沿原标签切换行为显示此前选中的会话，计划和临时问答只改变显隐。 */
+  useLayoutEffect(() => {
+    if (workspaceOnLeft) activateAssistantTabRef.current(assistantTabs.activeTab)
+  }, [workspaceOnLeft, artifactView, assistantTabs.activeTab?.key, activeSessionId, loadingSessions])
+
+  /** 修改对话关闭即删除；运行时先明确提示，等待真实停止后再清理。 */
+  const closeAssistantTab = (key: string): void => {
+    const tab = assistantTabs.tabs.find((item) => item.key === key)
+    const session = tab?.type === 'conversation' ? allSessions.find((item) => item.id === tab.sessionId) : undefined
+    /** 保留未能停止或删除的标签，让用户可以重试。 */
+    const close = async (): Promise<void> => {
+      if (session && isModificationSession(session)) await handleDeleteSession(session.id)
+      if (tab?.type === 'temporary') temporaryChats.deleteSession(tab.sessionId)
+      activateAssistantTab(assistantTabs.closeTab(key))
+    }
+    const running = session && (displayedSessionRunStates[session.id] || sessionExecutions.some((entry) =>
+      entry.identity.sessionId === session.id && entry.identity.workspaceRoot === application.workspaceRoot))
+    if (isModificationSession(session) && running) {
+      confirmWorkspaceAction({ title: '关闭会停止当前执行', content: '关闭后将删除这个修改对话，已保存的修改成果会保留。',
+        okText: '停止并关闭', cancelText: '取消', okButtonProps: { danger: true }, onOk: close })
+    } else {
+      void close().catch((error) => message.error(formatError(error, '关闭对话失败')))
+    }
   }
 
   /** 打开 DAG Planning owner 会话；跨工作台阶段时先激活目标再切换视图。 */
@@ -4970,8 +4925,7 @@ export default function AiChatPanel({
           return
         } else {
           // 确认/放弃/填表保留用户消息；TechnicalPlan 确认不预置没有模型回复的 Agent 加载消息。
-          // TechnicalPlan 二次修改确认后继续停留在当前规划会话；只有服务端
-          // continuation 被开发 Workflow 成功接管后，才激活 DEVELOPMENT StageSession。
+          // 技术规划确认后等待模板更新完成，再返回开发界面；不启动开发 Workflow。
           suppressRevisionTechnicalPlanTransitionRef.current = revisionTechnicalPlanConfirmed
           planningSubmission = appendPlanningUserMessage(
             planningAnswers,
@@ -5042,12 +4996,16 @@ export default function AiChatPanel({
   /** 打开并定位右侧字段映射；确认后只更新当前门禁的本地配置状态。 */
   const handleOpenApiDesignConfig = useCallback(
     (target: ApiDesignConfigTarget, _workflow?: WorkflowRunPayload): void => {
+      if (workspaceOnLeft) {
+        openFieldMappingTab(target, _workflow)
+        return
+      }
       setApiDesignConfigTarget(target)
       setApiDesignConfigGateWorkflow(_workflow)
       setRightPanel({ type: 'field-mapping' })
       ensureRightPanelVisible()
     },
-    [setRightPanel, ensureRightPanelVisible]
+    [workspaceOnLeft, openFieldMappingTab, setRightPanel, ensureRightPanelVisible]
   )
 
   /** 保存独立映射后更新当前门禁的已配置标记，不触发检测或继续开发。 */
@@ -5271,6 +5229,25 @@ export default function AiChatPanel({
     />
   )
 
+  const fieldMappingPanelProps: ComponentProps<typeof FieldMappingWorkspace> = {
+    workspaceRoot, target: apiDesignConfigTarget, contracts: developmentPlanningApiContracts,
+    databaseMode: application.datasource.type === 'database'
+      ? application.datasource.db?.useBuiltin === true ? 'builtin' : application.datasource.db?.dbidMode
+        ? 'dbid' : application.datasource.db?.plantMode ? 'direct' : 'external' : undefined,
+    entities: developmentPlanningEntities,
+    onOpenDatabaseSources: handleMappingDatabaseSources,
+    onOpenBuiltinEntityTable: handleMappingBuiltinEntity,
+    sourceRefreshKey: mappingSourceRefreshKey,
+    onSaved: handleApiDesignConfigSaved
+  }
+  const internalDebugPanelProps: ComponentProps<typeof InternalApiDebugPanel> = {
+    workspaceRoot, contracts: developmentPlanningApiContracts, artifacts: applicationLifecycle?.developmentArtifacts,
+    selectionRequest: workspaceOnLeft && assistantTool?.type === 'internal-api-debug'
+      ? assistantTool.selectionRequest : internalDebugSelectionRequest,
+    catalogLoading: planningCatalogStatus?.loading, catalogError: planningCatalogStatus?.error,
+    onCatalogRetry: onPlanningCatalogRetry, control: previewRuntime.control, logsOpen: internalDebugLogsOpen,
+    onLogsOpenChange: (open) => setInternalDebugLogsScope(open ? internalDebugScope : undefined)
+  }
   return (
     <section
       className={cx(
@@ -5278,7 +5255,7 @@ export default function AiChatPanel({
         workspaceOnLeft && 'development-workspace-left',
         showRightPanel && 'embedded-preview-open',
         // 全宽：右侧铺满、对话区归零（样式见 .right-panel-full）。
-        rightPanelLayout === 'full' && 'right-panel-full',
+        (rightPanelLayout === 'full' || assistantPanelEmpty) && 'right-panel-full',
         acceptanceAwaiting && 'acceptance-awaiting',
         acceptancePreviewFocus && 'acceptance-preview-focus',
         elementInspectionActive && 'element-inspection-active',
@@ -5301,10 +5278,14 @@ export default function AiChatPanel({
       ) : (
         <div className={cx('ai-chat-assistant', !showRightPanel && 'ai-chat-assistant-with-layout')}>
           <SessionSidebar
+            temporaryChats={{ ...temporaryChats, deleteSession: (sessionId) => {
+              temporaryChats.deleteSession(sessionId)
+              activateAssistantTab(assistantTabs.closeTab(`temporary:${sessionId}`))
+            } }}
+            onOpenTemporaryChatInPanel={workspaceOnLeft ? openTemporaryChatTab : undefined}
             planningCatalogStatus={planningCatalogStatus}
             onPlanningCatalogRetry={onPlanningCatalogRetry}
             activeSessionId={activeSessionId}
-            application={application}
             deletingSessionId={deletingSessionId}
             forceCollapsed
             loadingSessions={loadingSessions}
@@ -5342,21 +5323,74 @@ export default function AiChatPanel({
           />
           {/* 技能/文件/设置已改为抽屉（见下方 WorkbenchDrawer），对话区不再被替换。 */}
           {
-            <div className={cx('ai-chat-main')}>
+            <div className={cx('ai-chat-main')} style={{ display: assistantPanelEmpty ? 'none' : undefined }}>
+              {workspaceOnLeft && <RightPanelTabs<string>
+                ariaLabel="会话与任务计划"
+                tabs={assistantTabs.tabs.map((tab) => {
+                  const temporary = tab.type === 'temporary'
+                    ? temporaryChats.sessions.find((session) => session.id === tab.sessionId) : undefined
+                  return { key: tab.key, available: true, closable: true,
+                    label: temporary ? temporary.messages.find((item) => item.role === 'user')?.content
+                      || `临时会话 ${temporary.number}` : tab.label,
+                    pending: tab.type === 'page-task-plan' || tab.type === 'workflow-plan' }
+                })}
+                active={assistantTabs.activeTab?.key}
+                onChange={(key) => activateAssistantTab(assistantTabs.selectTab(key))}
+                onCloseTab={closeAssistantTab}
+              />}
+              {workspaceOnLeft && <DevelopmentToolPanels key={workspaceRoot}
+                active={assistantTool?.type} debugOpened={internalDebugAllowed && assistantTabs.allTabs.some((tab) => tab.type === 'internal-api-debug')}
+                mapping={fieldMappingPanelProps} debug={internalDebugPanelProps} />}
+              {workspaceOnLeft && assistantTabs.allTabs.filter((tab) => tab.type === 'temporary').map((tab) => {
+                const session = temporaryChats.sessions.find((item) => item.id === tab.sessionId)
+                return session ? <div key={tab.key} className={cx('assistant-temporary-content')}
+                  style={{ display: assistantTabs.activeTab?.key === tab.key ? 'flex' : 'none' }}>
+                  <TemporaryChatOverlay embedded session={session}
+                    onBack={() => closeAssistantTab(tab.key)} onClose={() => closeAssistantTab(tab.key)}
+                    onSend={(request) => temporaryChats.sendMessage(session.id, request)} />
+                </div> : null
+              })}
+              {assistantTool ? null : pagePlanView ? (
+                <PageTaskPlanPanel
+                  key={`${workspaceRoot}:${pagePlanView.pageId}`}
+                  workspaceRoot={workspaceRoot}
+                  pageId={pagePlanView.pageId}
+                  apiContractId={pagePlanView.apiContractId}
+                  label={pagePlanView.pageLabel}
+                  disabledReason={pageDevelopment.runtime ? '当前页面正在执行，请等待本次任务结束。' : pageDevelopment.disabledReason}
+                  onExit={() => {
+                    assistantTabs.closeTab(pagePlanView.key)
+                  }}
+                  onAction={(request, label, onPlanConfirmed) =>
+                    handlePageDevelopment(request, label, undefined, onPlanConfirmed)}
+                  onAbandon={async (identity) => {
+                    if (pagePlanView.apiContractId) await readEndpointArtifactOverview(workspaceRoot,
+                      { apiContractId: pagePlanView.apiContractId, endpointId: pagePlanView.pageId }, undefined,
+                      identity, onApplicationLifecycleChange)
+                    else await readPageArtifactOverview(workspaceRoot, pagePlanView.pageId, undefined,
+                      identity, onApplicationLifecycleChange)
+                  }}
+                />
+              ) : workflowPlanView ? (
+                dagConfirmationPlan && workflowPlanView.sessionKey === stageOutputSessionKey ? (
+                  <StageOutputPanel confirmationPlan={dagConfirmationPlan}
+                    confirmationTargetReview={dagConfirmationTargetReview} confirmationErrors={dagConfirmationErrors}
+                    confirmationDisabled={loading || workspaceBusy || !dagConfirmationHasIdentity}
+                    onConfirmationSubmit={(action) => { void handlePinnedDagConfirmation(action) }} />
+                ) : <p role="status">当前没有待确认任务。</p>
+              ) : workspaceOnLeft && assistantTabs.activeTab?.type === 'temporary' ? null
+                : workspaceOnLeft && !assistantTabs.activeTab ? null
+                : workspaceOnLeft && loadingSessions ? (
+                  <p role="status">正在切换会话…</p>
+                ) : (
+                <>
               {activeDetailTarget.type !== 'none' ? (
                 <PageContextHeader
                   description={activeHeaderTarget.description}
-                  isPageOpen={activeHeaderTarget.type === 'page' && rightPanel?.type === 'preview'}
                   keyFeatures={activeHeaderTarget.keyFeatures}
                   lastAnalyzedAt={activeSessionUpdatedAt}
-                  onClosePage={handleClosePage}
-                  onOpenFullscreenPage={handleOpenFullscreenPreview}
-                  onOpenPage={handleOpenPage}
                   pagePath={activeHeaderTarget.path}
                   pageTitle={activeHeaderTarget.title}
-                  previewAvailable={showPreviewActions && Boolean(runtimePreviewBaseUrl)}
-                  previewLaunchError={showPreviewActions ? runtimePreviewLaunchError : ''}
-                  previewLaunchLoading={previewLaunchLoading}
                   status={activeHeaderStatus}
                   targetType={activeHeaderTarget.type}
                   theme={theme}
@@ -5372,6 +5406,7 @@ export default function AiChatPanel({
               <AuthorizationBootstrapRecoveryContext.Provider value={authorizationRecoveryNotice}>
                 <BuiltinAuthorizationActionsContext.Provider value={builtinAuthorizationActions}>
               <MessageList
+                relocatedUnitTestRunId={unitTestDecisionVisible ? duplicateUnitTestWorkflow?.runId : undefined}
                 onRetryBuildTask={handleRetryBuildTask}
                 onRepairBuildTask={handleRepairBuildTask}
                 history={history}
@@ -5390,7 +5425,7 @@ export default function AiChatPanel({
                         message: workflowClarification(latestWorkflowForDisplay)?.message
                       }}
                       tasks={nextDevelopmentTasks}
-                      disabled={loading || workflowInputLocked || otherSessionExecutionLocked}
+                      disabled={loading || workflowInputLocked || otherSessionExecutionLocked || Boolean(pageDevelopment.runtime || pageDevelopment.disabledReason)}
                       loading={loadingSessions || !developmentPlanningReady}
                       catalogError={applicationLifecycle?.developmentArtifacts?.catalogError}
                       onStart={handleNextDevelopmentStart}
@@ -5400,7 +5435,7 @@ export default function AiChatPanel({
                     key={nextDevelopmentStep.key}
                     step={nextDevelopmentStep}
                     tasks={nextDevelopmentTasks}
-                    disabled={workflowInputLocked || otherSessionExecutionLocked}
+                    disabled={workflowInputLocked || otherSessionExecutionLocked || Boolean(pageDevelopment.runtime || pageDevelopment.disabledReason)}
                     disabledHint={pendingPlanActionable
                       ? '先处理待确认计划，再开始下一项'
                       : '当前任务结束后，即可开始下一项'}
@@ -5422,21 +5457,9 @@ export default function AiChatPanel({
                 reusedExistingTemplate={reusingExistingTemplate}
                 branchName={application.branchName}
                 onOpenPendingDagConfirmation={handleOpenPendingDagConfirmation}
-                emptyContent={
-                  !isApplicationPlanningPhase ? (
-                    <QuickTaskGuide
-                      developmentArtifacts={applicationLifecycle?.developmentArtifacts}
-                      currentBranch={application.branchName}
-                      apiContracts={developmentPlanningApiContracts}
-                      disabled={loading || workflowInputLocked}
-                      entities={developmentPlanningEntities}
-                      freeConversationAvailable={!acceptanceInputDisabled}
-                      loading={loadingSessions || !developmentPlanningReady}
-                      onStart={handleQuickTaskStart}
-                      pages={displayedPlanningPages}
-                    />
-                  ) : undefined
-                }
+                // 开发空会话只展示页面/API 需求说明，不添加示例快捷入口。
+                emptyContent={activeWorkbenchPhase === 'development'
+                  ? <DevelopmentRequestGuide /> : !isApplicationPlanningPhase ? <></> : undefined}
                 error={isApplicationPlanningPhase ? planningError : error}
                 key={activeSession?.key || draftKey}
                 actionsDisabled={planningHistoryOnly || otherSessionExecutionLocked}
@@ -5561,8 +5584,8 @@ export default function AiChatPanel({
               {!planningStopPending && <WorkbenchRecoveryNotice workspace={workspaceRoot} noticeId={globalErrorNoticeId}
                 inline={sessionRecoveryInline}>
                 {revisionHandoffErrorVisible && revisionHandoffFailure ? (
-                  <AgentErrorCard title="开发交接尚未完成" error={revisionHandoffFailure.error}
-                    retryLabel="继续开发" onRetry={() => { void retryRevisionDevelopmentHandoff() }} />
+                  <AgentErrorCard title="返回开发阶段失败" error={revisionHandoffFailure.error}
+                    retryLabel="重新同步" onRetry={() => { void retryRevisionDevelopmentHandoff() }} />
                 ) : activeConnectionState.status !== 'healthy' ? (
                     <ConnectionStatusBanner
                       connection={activeConnectionState}
@@ -5725,6 +5748,7 @@ export default function AiChatPanel({
                           : 'development'
                     }
                     draft={draft}
+                    focusRequest={pageModificationFocusRequest}
                     initialResumeFrom={
                       isDesignPhase
                         ? 'design_intent_analysis'
@@ -5814,6 +5838,8 @@ export default function AiChatPanel({
                   ) : null}
                 </>
               )}
+                </>
+              )}
             </div>
           }
           {!showRightPanel && layoutControl}
@@ -5856,7 +5882,7 @@ export default function AiChatPanel({
       ) : null}
 
       {/* 分隔条只在分栏态存在：隐藏与全宽没有可拖的边界。 */}
-      {showRightPanel && rightPanelLayout === 'split' && (
+      {!assistantPanelEmpty && showRightPanel && rightPanelLayout === 'split' && (
         <div
           aria-label="拖动调整右侧面板宽度"
           aria-orientation="vertical"
@@ -5872,7 +5898,7 @@ export default function AiChatPanel({
       )}
 
       {/* 三档布局统一控制屏幕右侧内容；分栏时贴分隔条，隐藏或全屏时贴最右边线。 */}
-      {workspaceOnLeft && (showRightPanel || rightPanelLayout !== 'split') ? (
+      {workspaceOnLeft && !assistantPanelEmpty && (showRightPanel || rightPanelLayout !== 'split') ? (
         <RightPanelLayoutControl
           layoutLocked={acceptancePreviewFocus}
           onChange={handleRightPanelLayoutChange}
@@ -5882,7 +5908,7 @@ export default function AiChatPanel({
         />
       ) : null}
 
-      {!isApplicationPlanningPhase && workspaceRoot ? (
+      {!workspaceOnLeft && !isApplicationPlanningPhase && workspaceRoot ? (
         <div
           className={cx('embedded-preview-pane', 'workspace-pane')}
           style={{
@@ -5916,7 +5942,7 @@ export default function AiChatPanel({
         </div>
       ) : null}
 
-      {showRightPanel && internalDebugVisible && application.workspaceRoot && (
+      {!workspaceOnLeft && showRightPanel && internalDebugVisible && application.workspaceRoot && (
         <div className={cx('embedded-preview-pane', 'workspace-pane')}>
           <RightPanelTabs tabs={displayedWorkspaceTabs} active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab} onClose={() => {
@@ -5943,7 +5969,12 @@ export default function AiChatPanel({
             tabs={displayedWorkspaceTabs}
             active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab}
-            onClose={() => {
+            action={activeWorkbenchPhase === 'development' ? (
+              <StartTestingButton gate={applicationLifecycle?.testEntryGate}
+                disabled={versionReadOnly || loading || workspaceBusy || Boolean(retryState?.running)}
+                onStart={handleStartApplicationTesting} />
+            ) : undefined}
+            onClose={activeWorkbenchPhase === 'development' ? undefined : () => {
               setRightPanel(undefined)
               setRightPanelLayout('hidden')
             }}
@@ -5951,6 +5982,21 @@ export default function AiChatPanel({
           <div className={cx('workspace-content')}>
             <DevelopmentArtifactsPanel
               layoutControl={layoutControl}
+              onDevelopmentAction={handlePageDevelopment}
+              onConfirmPagePlan={openPageTaskPlan}
+              onShowPageTaskDetails={openPageTaskDetails}
+              onModifyPage={openPageModification}
+              onConfirmEndpointPlan={openEndpointTaskPlan}
+              onModifyEndpoint={openEndpointModification}
+              onShowEndpointDetails={openEndpointTaskDetails}
+              onDebugEndpoint={(target) => openInternalDebugTab(JSON.stringify([target.apiContractId, target.endpointId]))}
+              generationDetailsDisabledReason={generationDetailsDisabledReason}
+              onUnitTestDecisionVisibilityChange={setUnitTestDecisionVisible}
+              developmentDisabledReason={pageDevelopment.disabledReason}
+              pageDevelopmentRuntime={pageDevelopment.runtime}
+              stoppingDevelopment={endingPlan || stopping || retryState?.stopping}
+              onStopDevelopment={async (runId) => sessionDevelopment.executionIdentity && !(retrySelected && retryState?.running)
+                ? handleEndPlan(runId, sessionDevelopment.executionIdentity) : developmentRetry.stop(runId)}
               transferDisabledReason={sessionCreationDisabledReason}
               onTransferToProductAgent={async (instruction) => {
                 if (sessionCreationDisabled) throw new Error(sessionCreationDisabledReason)
@@ -5981,7 +6027,10 @@ export default function AiChatPanel({
                 Array.isArray(latestWorkflowForDisplay?.state?.smallTaskTasks)
                   ? latestWorkflowForDisplay.state.smallTaskTasks.map((task) => [
                     asWorkflowRecord(task)?.id, asWorkflowRecord(task)?.status
-                  ]) : undefined
+                  ]) : undefined,
+                apiDesignRefreshKey,
+                pageDevelopment.runtime?.stage,
+                pageDevelopment.runtime?.tasks
               ])}
               initialUiDesignPageId={uiDesignActivePageId}
               onPreviewArtifactPage={runtimePreviewBaseUrl ? (path) => {
@@ -5989,13 +6038,21 @@ export default function AiChatPanel({
                 const url = composePreviewUrl(runtimePreviewBaseUrl, path)
                 if (url) setRightPanel({ type: 'preview', url, requestKey: url })
               } : undefined}
-              onShowArtifactFiles={() => setRightPanel({ type: 'source' })}
+              onShowArtifactFiles={(filePath) => setRightPanel({ type: 'source', filePath })}
               workspaceRoot={workspaceRoot}
               outlineLocked={false}
               pages={displayedPlanningPages}
               pageTree={displayedPlanningPageTree}
               {...artifactOutlineProps}
             />
+            {retryWorkflow?.summary.status === 'requires_user_input' && workflowClarification(retryWorkflow) &&
+              !['unit_test_confirmation', 'build_task_plan_confirmation'].includes(workflowClarification(retryWorkflow)?.mode || '') && (
+              <WorkflowRunCard workflow={retryWorkflow} workspaceRoot={workspaceRoot}
+                application={application} disabled={retryState?.running}
+                interactionAvailability="active"
+                onOpenApiDesignConfig={(target) => handleOpenApiDesignConfig(target)}
+                onSubmitClarification={async (_workflow, answers) => { await developmentRetry.submit(answers) }} />
+            )}
           </div>
         </div>
       )}
@@ -6220,9 +6277,9 @@ export default function AiChatPanel({
             <SourcePanel
               workspaceRoot={application.workspaceRoot || ''}
               initialFilePath={
-                activePageOption
+                rightPanel.filePath ?? (activePageOption
                   ? `frontend/src/pages/${activePageOption.key || activePageOption.pageId}/index.tsx`
-                  : undefined
+                  : undefined)
               }
             />
           </RightPanelContent>

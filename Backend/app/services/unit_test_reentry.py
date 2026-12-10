@@ -47,6 +47,6 @@ def prepare_unit_test_reentry(
         restored.update({"unit_test_results": [], "unit_test_report": {}, "unit_test_generation": {}})
     from app.graph.nodes.workspace_inspection import inspect_workspace
 
-    scanned = inspect_workspace(restored)
+    scanned = inspect_workspace(restored, progress_node=node_name)
     fields = {key: value for key, value in scanned.items() if key.startswith("workspace_")}
     return {**restored, "workspace_snapshot": {}, **fields}, fields

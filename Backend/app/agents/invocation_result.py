@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessageChunk
 
 from app.agents.messages import optional_last_agent_text
 from app.services.model_transmit_client import ModelTransmitError
+from app.services.run_workers import is_run_cancelled_error
 
 
 @dataclass
@@ -61,6 +62,8 @@ def invocation_from_message(text: str, message: Any) -> AgentInvocationResult:
 
 def model_exception_result(exc: Exception) -> AgentInvocationResult | None:
     """仅识别模型 SDK 类型及转发稳定错误码；取消和非模型异常继续传播。"""
+    if is_run_cancelled_error(exc):
+        return None
     if isinstance(exc, (openai.APITimeoutError, anthropic.APITimeoutError)):
         return AgentInvocationResult(invocation_error="model_timeout")
     if isinstance(exc, ModelTransmitError):

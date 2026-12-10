@@ -87,6 +87,7 @@ def execution_recovery_capabilities() -> dict[str, Any]:
             "nodeInputs": "current-disk-overrides-checkpoint",
             "confirmation": "explicit-user-confirmation",
             "missingEntry": "dismissible_notice",
+            "missingDevelopmentCheckpoint": "restart-recorded-node-from-current-artifacts",
         },
         "request": {
             "forwardedProps": {

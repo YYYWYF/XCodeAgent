@@ -16,14 +16,12 @@ from app.services.artifact_invalidation import canonical_sha256
 
 
 def endpoint_design_stem(api_contract_id: str, endpoint_id: str) -> str:
-    """把契约与接口标识转换为稳定且安全的文件名。"""
+    """用完整复合身份生成固定长度的安全文件名，避免中文和大小写碰撞。"""
 
-    normalized = re.sub(
-        r"[^a-zA-Z0-9_-]+",
-        "-",
-        f"{api_contract_id}--{endpoint_id}",
-    ).strip("-_")
-    return f"endpoint--{normalized or 'unknown'}"
+    # 与 Electron 的 JSON.stringify 数组保持相同 UTF-8 字节，保留两个标识的边界。
+    identity = json.dumps([api_contract_id, endpoint_id], ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return f"endpoint--{digest}"
 
 
 def endpoint_design_path(

@@ -1,38 +1,29 @@
 import type { ReactElement } from 'react'
+import type { DevelopmentArtifactProgress } from '../../../../typings'
+import type { PageDevelopmentFlow, PageDevelopmentRuntime } from '../../../../service/pageArtifacts'
 import { cx } from '../../../../utils'
+import { workbenchArtifactBadge, type WorkbenchChangeStatus } from './workbenchArtifactBadge'
+import './WorkbenchChangeBadge.less'
 
-export type WorkbenchChangeStatus = 'added' | 'modified' | 'unchanged' | 'deleted'
-
-/** 徽标文案：与需求文档（草稿）保持同一套说法。 */
-const LABELS: Record<WorkbenchChangeStatus, string> = {
-  added: '新增',
-  modified: '有变更',
-  unchanged: '未变更',
-  // 开发阶段它还没有真正清理掉，只是本轮产物清单里的待处理状态，所以叫"待删除"。
-  deleted: '待删除'
-}
-
-/** 悬停说明，让用户知道这个标记的含义。 */
-const TITLES: Record<WorkbenchChangeStatus, string> = {
-  added: '本轮迭代新增',
-  modified: '本轮迭代有变更（与基线版本不同）',
-  unchanged: '本轮迭代未变更，继承自基线',
-  deleted: '本轮迭代删除，开发阶段可点击清理它的代码与设计稿'
-}
+export type { WorkbenchChangeStatus } from './workbenchArtifactBadge'
 
 /** 工作台产物（页面 / 接口 / 实体）的变更类型徽标。 */
 export function WorkbenchChangeBadge({
-  status
+  status, progress, flow, runtime
 }: {
   status?: WorkbenchChangeStatus
+  progress?: DevelopmentArtifactProgress | null
+  flow?: PageDevelopmentFlow
+  runtime?: PageDevelopmentRuntime
 }): ReactElement | null {
-  if (!status) return null
+  const badge = workbenchArtifactBadge({ status, progress, flow, runtime })
+  if (!badge) return null
   return (
     <span
-      className={cx('workbench-change-badge', `is-${status}`)}
-      title={TITLES[status]}
+      className={cx('workbench-change-badge', `is-${badge.tone}`)}
+      title={badge.title}
     >
-      {LABELS[status]}
+      {badge.label}
     </span>
   )
 }

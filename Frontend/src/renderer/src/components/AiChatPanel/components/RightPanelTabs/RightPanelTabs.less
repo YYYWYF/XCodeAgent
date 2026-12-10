@@ -14,6 +14,39 @@
   overflow-x: auto;
 }
 
+.@{class-prefix}-workspace-tabs-action {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 6px 12px;
+
+  .@{class-prefix}-start-testing-button.ant-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 4px;
+    border-color: var(--wb-accent);
+    background: var(--wb-accent);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+
+    &:hover:not(:disabled), &:focus-visible:not(:disabled) {
+      border-color: var(--wb-accent);
+      background: var(--wb-accent);
+      box-shadow: 0 0 0 2px var(--wb-accent-soft);
+    }
+
+    &:disabled {
+      color: var(--wb-text-tertiary);
+      border-color: transparent;
+      background: var(--wb-surface-hover);
+    }
+  }
+}
+
 .@{class-prefix}-workspace-tab {
   position: relative;
   padding: 8px 14px;
@@ -58,6 +91,59 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+}
+
+.@{class-prefix}-workspace-tab-item {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
+  > .@{class-prefix}-workspace-tab {
+    display: flex;
+    align-items: center;
+  }
+  &:has(> .@{class-prefix}-workspace-tab-close) > .@{class-prefix}-workspace-tab {
+    padding-right: 30px;
+  }
+}
+
+.@{class-prefix}-workspace-tab-label {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.@{class-prefix}-workspace-tab-close {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  color: var(--wb-text-secondary);
+  background: transparent;
+  cursor: pointer;
+  &:hover,
+  &:focus-visible {
+    color: var(--wb-text);
+    background: var(--wb-surface-hover);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: -2px;
+  }
+}
+
+.@{class-prefix}-workspace-tab:focus-visible {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: -2px;
 }
 
 .@{class-prefix}-workspace-tab-pending-dot {

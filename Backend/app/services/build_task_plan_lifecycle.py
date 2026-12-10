@@ -27,7 +27,7 @@ _Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 class DraftIdentity(FrozenPlanningModel):
     """绑定用户眼前 PendingPlan 的服务端身份与稳定内容摘要。"""
 
-    owner_session_id: _Identifier
+    owner_session_id: _Identifier | None
     planning_run_id: _Identifier
     workflow_run_id: _Identifier
     draft_digest: _Sha256
@@ -434,6 +434,7 @@ def confirm_pending_build_task_plan(
     planning_run_id: str,
     draft_digest: str,
     current_inputs: SequentialPlanningInputs,
+    page_artifact_confirmation: bool = False,
 ) -> ConfirmPromotionResult:
     """核验当前文件并原子提升 Pending；Formal 写入失败抛 OSError，成功后不回滚。
 
@@ -441,6 +442,8 @@ def confirm_pending_build_task_plan(
     和摘要算法，不接受前端指纹或 checkpoint。只在同一后端进程内串行化 Pending writer
     和 Confirm；调用方负责正式输入稳定性，不提供跨进程或外部编辑器事务。
     当前生产 Graph 通过 AG-UI adapter 调用本服务，不另设 JSON/REST 产品接口。
+    页面文件入口按本页任务的当前业务合同复核；扫描缓存和运行投影变化不触发重生成，
+    草稿身份、正式基线、模板绑定及完整 DAG 门禁仍然保留。
     """
 
     # 延迟导入避免 task_documents 的 DraftIdentity 类型依赖形成循环。
@@ -508,9 +511,24 @@ def confirm_pending_build_task_plan(
                 if inputs.base_confirmed_plan is not None
                 else None
             )
+            if page_artifact_confirmation:
+                from app.services.build_scheduler import resolve_execution_slice
+                from app.services.task_input_freshness import task_covers_current_input
+                scope = plain_json(inputs.build_execution_scope)
+                current_tasks = resolve_execution_slice(
+                    build_task_plan=pending, tasks=list(pending["task_registry"].values()),
+                    build_execution_scope=scope,
+                )["tasks"]
+                # 复用与页面概览相同的覆盖规则，不以本机扫描快照替代实际任务合同。
+                inputs_match = scope.get("type") in {"page", "endpoint"} and bool(current_tasks) and all(
+                    task_covers_current_input(task, inputs.project_plan, inputs.build_context)
+                    for task in current_tasks
+                )
+            else:
+                inputs_match = inputs.input_fingerprint() == identity.input_fingerprint
             if (
                 supplied_base != base_digest
-                or inputs.input_fingerprint() != identity.input_fingerprint
+                or not inputs_match
                 or inputs.build_execution_scope != identity.build_execution_scope
                 or (
                     "build_execution_scope" in pending

@@ -19,6 +19,7 @@ import { getBackendBaseUrl, isBackendTelemetryEnabled, startBackendService, stop
 import { installDesignRuntimeProtocol, registerDesignRuntimeScheme } from './designRuntimeProtocol'
 import { normalizePersistentSessionMessage } from './sessionMessageNormalization'
 import { readStoredSession, readStoredSessionSummary, saveStoredSession } from './sessionStorage'
+import { clearApplicationSessions, closeSessionStorage, mutateSession, reopenSessionStorage } from './applicationSessions'
 import { setupApplicationSettingsIpc } from './applicationSettings'
 import { setupClipboardIpc } from './clipboard'
 import { setupAppVersionIpc } from './appVersion'
@@ -1461,10 +1462,8 @@ async function createChatSession(
       updatedAt: now
     })
     await ensureSessionsDir(workspaceRoot, editorMode)
-    await saveStoredSession(
-      getSessionFile(workspaceRoot, editorMode, session.id),
-      session
-    )
+    const file = getSessionFile(workspaceRoot, editorMode, session.id)
+    await mutateSession(file, () => saveStoredSession(file, session))
     return { session, created: true }
   })
 }
@@ -1667,30 +1666,34 @@ function setupSessionStorageIpc(): void {
     session.messages = Array.isArray(payload.session?.messages)
       ? payload.session.messages.filter(isJsonRecord) : []
     const sessionFile = getSessionFile(workspaceRoot, session.editorMode, session.id)
-    const existing = await readValidatedSessionSummary(sessionFile)
-    const immutableIdentityChanged =
-      existing.workflowId !== session.workflowId ||
-      existing.workbenchPhase !== session.workbenchPhase ||
-      existing.stage !== session.stage ||
-      existing.sequence !== session.sequence ||
-      existing.entryKey !== session.entryKey ||
-      existing.threadId !== session.threadId ||
-      !sameDevelopmentTarget(existing.developmentTarget, session.developmentTarget)
-    if (immutableIdentityChanged) {
-      throw new Error('session phase identity is immutable')
-    }
-    const loaded = payload.loadedMessageIds
-    if (loaded !== undefined && (!Array.isArray(loaded) || loaded.some((id) => !Number.isSafeInteger(id)))) {
-      throw new Error('invalid loaded message identities')
-    }
-    const summary = await saveStoredSession(sessionFile, session, loaded)
-    return { ok: true, session: summary }
+    return mutateSession(sessionFile, async () => {
+      const existing = await readValidatedSessionSummary(sessionFile)
+      const immutableIdentityChanged =
+        existing.workflowId !== session.workflowId ||
+        existing.workbenchPhase !== session.workbenchPhase ||
+        existing.stage !== session.stage ||
+        existing.sequence !== session.sequence ||
+        existing.entryKey !== session.entryKey ||
+        existing.threadId !== session.threadId ||
+        !sameDevelopmentTarget(existing.developmentTarget, session.developmentTarget)
+      if (immutableIdentityChanged) {
+        throw new Error('session phase identity is immutable')
+      }
+      const loaded = payload.loadedMessageIds
+      if (loaded !== undefined && (!Array.isArray(loaded) || loaded.some((id) => !Number.isSafeInteger(id)))) {
+        throw new Error('invalid loaded message identities')
+      }
+      const summary = await saveStoredSession(sessionFile, session, loaded)
+      return { ok: true, session: summary }
+    })
   })
 
   ipcMain.handle('sessions:delete', async (_event, payload = {}) => {
     const sessionFile = getSessionFile(payload.workspaceRoot, payload.editorMode, payload.sessionId)
-    await fs.rm(sessionFile, { force: true })
-    await fs.rm(`${sessionFile}.index`, { force: true })
+    await mutateSession(sessionFile, async () => {
+      await fs.rm(sessionFile, { force: true })
+      await fs.rm(`${sessionFile}.index`, { force: true })
+    })
     return { ok: true }
   })
 
@@ -1947,6 +1950,8 @@ async function initializePrimaryApplication(): Promise<boolean> {
   }
 
   if (!(await clearAuthStateBeforeStartup())) return false
+  // 刷新 Renderer 不经过这里；真正新启动才清理上次异常退出留下的修改对话。
+  await clearApplicationSessions(getSessionStorageRoot(), readStoredSessionSummary)
 
   setupApplicationSettingsIpc()
   let backendStartupPromise: Promise<string> | undefined
@@ -1973,6 +1978,7 @@ async function initializePrimaryApplication(): Promise<boolean> {
   // 安装器接管前失败时允许正常启动，后续退出仍执行原有清理。
   isQuitting = false
   quitCleanupCompleted = false
+  reopenSessionStorage()
 
   // 仅非生产环境开放跨平台开发者工具快捷键。
   if (DEVAGENTSTUDIO_ENV.WORKING_DIR !== WORKSPACE_ARTIFACT_DIR_NAME) {
@@ -2060,6 +2066,7 @@ let quitCleanupStarted = false
 
 /** 在应用退出前清除认证状态并停止本地后端服务。 */
 async function cleanupBeforeQuit(): Promise<void> {
+  await closeSessionStorage()
   try {
     await clearAuthState()
   } catch (error) {
@@ -2076,6 +2083,13 @@ async function cleanupBeforeQuit(): Promise<void> {
     await stopBackendService()
   } catch (error) {
     console.error('Failed to stop backend service', error)
+  }
+
+  try {
+    await clearApplicationSessions(getSessionStorageRoot(), readStoredSessionSummary)
+  } catch (error) {
+    recordDiagnosticError('modification_session_cleanup_failed', error)
+    console.error('Failed to clear modification sessions', error)
   }
 }
 

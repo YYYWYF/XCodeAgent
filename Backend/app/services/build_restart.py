@@ -51,11 +51,11 @@ def restart_build_state(state: dict[str, Any]) -> tuple[dict[str, Any], dict[str
 
 
 def refresh_build_workspace(state: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """为整阶段重试或重启扫描当前磁盘；任务级重试不调用此入口。"""
+    """为阶段重试、重启或缺少工作区上下文的独立任务重试扫描当前磁盘。"""
 
     from app.graph.nodes.workspace_inspection import inspect_workspace
 
-    scanned = inspect_workspace(state)
+    scanned = inspect_workspace(state, progress_node="build")
     scan_fields = {key: value for key, value in scanned.items() if key.startswith("workspace_")}
     return {**state, "workspace_snapshot": {}, **scan_fields}, scan_fields
 

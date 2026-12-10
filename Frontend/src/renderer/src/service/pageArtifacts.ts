@@ -1,5 +1,7 @@
 import { randomUUID } from '@ag-ui/client'
-import type { DevelopmentArtifactProgress } from '../typings'
+import type { ApplicationLifecycle, DevelopmentArtifactProgress } from '../typings'
+import type { WorkflowBuildTaskPlan, WorkflowBuildTargetReview } from '../typings'
+import type { WorkflowApiDesignReadinessItem } from '../typings'
 import { createAgUiHttpAgent } from './authentication'
 
 export type PageArtifactTask = {
@@ -8,9 +10,11 @@ export type PageArtifactTask = {
   description: string
   owner: string
   unitId: string
-  scope: 'page' | 'dependency'
+  scope: 'page' | 'endpoint' | 'dependency'
   status: string
   failureReason: string
+  retryable?: boolean
+  retryUnavailableReason?: string
   updatedAt: string
   dependencies: Array<{ id: string; title: string; inScope: boolean }>
 }
@@ -21,7 +25,8 @@ export type PageArtifactEndpoint = {
   method: string
   path: string
   summary: string
-  progress?: DevelopmentArtifactProgress | null
+  usage: string
+  trigger: string
 }
 export type PageArtifactOverview = {
   page: {
@@ -29,23 +34,127 @@ export type PageArtifactOverview = {
     name: string
     path: string
     description: string
+    goal: string
+    informationItems: Array<{ id: string; label: string; description: string }>
     confirmationStatus: string
   }
   progress?: DevelopmentArtifactProgress | null
   taskPlanAvailable: boolean
+  buildExecutionRunId?: string | null
   taskPlanConfirmedAt?: string
   tasks: PageArtifactTask[]
   files: Array<{ path: string; taskIds: string[] }>
   endpoints: PageArtifactEndpoint[]
-  issues: { progress?: string; tasks?: string; endpoints?: string }
+  prerequisites?: { designs: WorkflowApiDesignReadinessItem[] }
+  issues: { progress?: string; tasks?: string; endpoints?: string; flow?: string; prerequisites?: string }
+  flow?: PageDevelopmentFlow
+}
+
+export type EndpointArtifactOverview = Omit<PageArtifactOverview, 'page' | 'endpoints'> & {
+  endpoint: {
+    apiContractId: string
+    endpointId: string
+    contractName: string
+    name: string
+    method: string
+    path: string
+    summary: string
+  }
+}
+export type ArtifactDevelopmentTarget =
+  | { pageId: string; apiContractId?: never; endpointId?: never }
+  | { pageId?: never; apiContractId: string; endpointId: string }
+
+export type PageDevelopmentAction =
+  | 'restart'
+  | 'generate'
+  | 'continue_generation'
+  | 'continue_build'
+  | 'retry_task'
+  | 'retry_failed_tasks'
+  | 'unit_test'
+  | 'confirm'
+  | 'regenerate'
+  | 'redevelop'
+export type PageDevelopmentRequest = ArtifactDevelopmentTarget & {
+  action: PageDevelopmentAction
+  planningRunId?: string
+  draftDigest?: string
+  taskId?: string
+  sourceRunId?: string
+  unitTestDecision?: 'run' | 'skip'
+}
+export type PageDevelopmentFlow = {
+  stage: 'prerequisites' | 'planning' | 'build' | 'unit_test' | 'completed'
+  status:
+    | 'pending'
+    | 'partial'
+    | 'awaiting_confirmation'
+    | 'ready'
+    | 'paused'
+    | 'invalid_plan'
+    | 'needs_regeneration'
+    | 'completed'
+    | 'unavailable'
+    | 'passed'
+    | 'failed'
+    | 'skipped'
+    | 'blocked'
+  action: PageDevelopmentAction | null
+  completedUnits?: number
+  failureReason?: string
+  confirmation?: {
+    taskPlan: WorkflowBuildTaskPlan
+    targetReview?: WorkflowBuildTargetReview
+    errors?: string[]
+    draftIdentity: { planningRunId: string; draftDigest: string }
+  }
+}
+export type PageDevelopmentRuntime = {
+  stage: PageDevelopmentFlow['stage']
+  planConfirmation?: 'pending' | 'confirmed'
+  runId?: string
+  tasks?: Array<{ id: string; status: string }>
 }
 
 /** 使用官方 AG-UI 客户端独立读取页面事实，不运行模型或进入开发工作流。 */
 export async function readPageArtifactOverview(
   workspaceRoot: string,
   pageId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  abandon?: { planningRunId: string; draftDigest: string },
+  onLifecycle?: (lifecycle: ApplicationLifecycle) => void,
+  checkPrerequisites = false
 ): Promise<PageArtifactOverview> {
+  const overview = await readArtifactOverview(workspaceRoot, { pageId }, signal, abandon, onLifecycle, checkPrerequisites)
+  if (!('page' in overview) || overview.page.id !== pageId || !Array.isArray(overview.endpoints))
+    throw new Error('页面概览没有返回完整的当前页面数据。')
+  return overview
+}
+
+/** 接口复用同一官方 AG-UI 读取入口，完整身份隔离同名接口的成果。 */
+export async function readEndpointArtifactOverview(
+  workspaceRoot: string,
+  target: { apiContractId: string; endpointId: string },
+  signal?: AbortSignal,
+  abandon?: { planningRunId: string; draftDigest: string },
+  onLifecycle?: (lifecycle: ApplicationLifecycle) => void,
+  checkPrerequisites = false
+): Promise<EndpointArtifactOverview> {
+  const overview = await readArtifactOverview(workspaceRoot, target, signal, abandon, onLifecycle, checkPrerequisites)
+  if (!('endpoint' in overview) || overview.endpoint.apiContractId !== target.apiContractId ||
+    overview.endpoint.endpointId !== target.endpointId)
+    throw new Error('接口概览没有返回完整的当前接口数据。')
+  return overview
+}
+
+/** 统一读取页面和接口的文件成果，错误及取消仍交给官方客户端处理。 */
+async function readArtifactOverview(
+  workspaceRoot: string, target: ArtifactDevelopmentTarget, signal?: AbortSignal,
+  abandon?: { planningRunId: string; draftDigest: string },
+  onLifecycle?: (lifecycle: ApplicationLifecycle) => void,
+  checkPrerequisites = false
+): Promise<PageArtifactOverview | EndpointArtifactOverview> {
   const base = window.devAgentStudio?.agentBaseUrl?.replace(/\/$/, '') || '/api/agent'
   const agent = createAgUiHttpAgent({ url: `${base}/page-artifacts/run`, threadId: randomUUID() })
   /** 将视图取消传递到标准客户端，停止不再需要的只读请求。 */
@@ -54,13 +163,16 @@ export async function readPageArtifactOverview(
   try {
     if (signal?.aborted) throw new DOMException('已取消读取', 'AbortError')
     const result = await agent.runAgent({
-      forwardedProps: { pageArtifact: { action: 'get', workspaceRoot, pageId } }
+      forwardedProps: {
+        pageArtifact: { action: abandon ? 'abandon' : checkPrerequisites ? 'check_prerequisites' : 'get', workspaceRoot, ...target, ...abandon }
+      }
     })
     const payload = (
       result.result as {
         pageArtifact?: {
           status?: string
-          overview?: PageArtifactOverview
+          overview?: PageArtifactOverview | EndpointArtifactOverview
+          lifecycle?: ApplicationLifecycle
           error?: { message?: string }
         }
       }
@@ -69,12 +181,11 @@ export async function readPageArtifactOverview(
     if (payload?.status !== 'completed')
       throw new Error(payload?.error?.message || '页面概览读取失败。')
     const overview = payload.overview
+    if (payload.lifecycle) onLifecycle?.(payload.lifecycle)
     if (
       !overview ||
-      overview.page?.id !== pageId ||
       !Array.isArray(overview.tasks) ||
       !Array.isArray(overview.files) ||
-      !Array.isArray(overview.endpoints) ||
       !overview.issues
     ) {
       throw new Error('页面概览没有返回完整的当前页面数据。')

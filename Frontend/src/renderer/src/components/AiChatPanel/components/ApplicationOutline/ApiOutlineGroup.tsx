@@ -6,7 +6,7 @@ import { cx } from '../../../../utils'
 import { apiEndpointDisplayPath } from '../../utils'
 import type { ApplicationOutlineProps } from './index'
 import { apiEndpointSelectionKey } from './outlineUtils'
-import DevelopmentStatusDot from './DevelopmentStatusDot'
+import type { WorkbenchArtifactView } from './workbenchArtifactBadge'
 import IterationBadge from '../../../../components/IterationBadge'
 import { WorkbenchChangeBadge, isDeletedStatus } from './WorkbenchChangeBadge'
 
@@ -16,18 +16,20 @@ type Props = {
   /** 当前迭代的分支名，用于标注接口归属。 */
   currentBranch?: string
   developmentArtifacts?: DevelopmentArtifacts
+  currentArtifactStatus?: WorkbenchArtifactView
   expanded: boolean
   onToggle: () => void
   onSelect: ApplicationOutlineProps['onApiEndpointSelect']
   selectedKey: string
 }
 
-/** 展示接口分组与三态圆点，分组计数始终包含被搜索条件隐藏的接口。 */
+/** 展示接口分组与优先状态徽标，分组计数始终包含被搜索条件隐藏的接口。 */
 export default function ApiOutlineGroup({
   contract,
   allEndpoints,
   currentBranch,
   developmentArtifacts,
+  currentArtifactStatus,
   expanded,
   onToggle,
   onSelect,
@@ -68,6 +70,8 @@ export default function ApiOutlineGroup({
             // 已删除的接口仍可点选：点进去执行的是清理该接口产物的删除动作，
             // 与页面的待删除项保持一致（整组删除时组内接口同样视为删除）。
             const deleted = isDeletedStatus(endpoint.changeStatus) || isDeletedStatus(contract.changeStatus)
+            const view = currentArtifactStatus?.target.apiContractId === apiContractId &&
+              currentArtifactStatus.target.endpointId === endpointId ? currentArtifactStatus : undefined
             return (
               <div className={cx('api-node')} key={endpointKey}>
                 <Tooltip
@@ -106,12 +110,11 @@ export default function ApiOutlineGroup({
                           <strong>{endpoint.name || displayPath}</strong>
                           <WorkbenchChangeBadge
                             status={endpoint.changeStatus || (deleted ? 'deleted' : undefined)}
+                            progress={view ? view.progress : developmentArtifacts?.endpoints[apiContractId]?.[endpointId]}
+                            flow={view?.flow} runtime={view?.runtime}
                           />
                         </span>
                       </span>
-                      <DevelopmentStatusDot
-                        progress={developmentArtifacts?.endpoints[apiContractId]?.[endpointId]}
-                      />
                       <IterationBadge
                         artifactBranch={
                           developmentArtifacts?.endpoints[apiContractId]?.[endpointId]

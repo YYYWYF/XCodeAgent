@@ -20,6 +20,8 @@ RETRYABLE_FAILURES = {
     "backend_authorization_resource_write_failed",
     "invalid_structured_response",
     "runner_crash",
+    # Agent 漏回任务结果或返回无效状态时，允许用户沿原单项／批量入口重试。
+    "runner_protocol_error",
     "timeout",
     "tool_error",
     "model_error",

@@ -5,10 +5,10 @@
   --task-row-soft: color-mix(in srgb, var(--task-row-tone) 9%, var(--wb-canvas));
 
   &.@{class-prefix}-completed {
-    --task-status-tone: var(--workflow-task-success);
+    --task-status-tone: var(--workflow-task-success, var(--wb-code-add-text));
   }
   &.@{class-prefix}-failed {
-    --task-status-tone: var(--workflow-task-danger);
+    --task-status-tone: var(--workflow-task-danger, var(--wb-danger));
   }
 
   .@{class-prefix}-workflow-build-execution-task-heading {

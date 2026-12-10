@@ -46,7 +46,7 @@ async function runInternalDebugAction<T extends object>(input: object, signal: A
   }
 }
 
-/** 读取选中接口的正式请求定义，未完成或失效的选择由后端拒绝。 */
+/** 读取当前接口的正式请求定义，开发状态只在发送时核验。 */
 export async function describeInternalApi(target: InternalDebugTarget, signal: AbortSignal): Promise<InternalDebugDefinition> {
   const { endpoint } = await runInternalDebugAction<{ endpoint?: InternalDebugDefinition }>(
     { action: 'describe', ...target }, signal

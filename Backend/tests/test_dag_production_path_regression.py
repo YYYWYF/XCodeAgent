@@ -185,7 +185,7 @@ class DagProductionPathCutoverTests(unittest.IsolatedAsyncioTestCase):
                 "draftDigest": identity.draft_digest,
             },
         )
-        self.assertTrue(result["dag_generation_progress"])
+        self.assertNotIn("dag_generation_progress", result)
 
     async def test_production_scope_generates_multiple_units(self) -> None:
         """page scope 必须调度多个 Unit 独立生成，再统一 Scope Assembly。"""

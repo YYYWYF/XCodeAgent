@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import './databaseCheckPanel.test'
 import './databaseTableTabs.test'
+import './internalApiDebug.test'
 import { createElement } from 'react'
 import type { ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'

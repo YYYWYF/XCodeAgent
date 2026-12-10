@@ -12,6 +12,22 @@ import {
 } from '../src/main/planningArtifactStatus'
 import { readWorkbenchPlanningArtifacts } from '../src/main/workbenchPlanningArtifacts'
 
+/** 验证中文接口、大小写和分隔符不冲突，且固定摘要与后端一致并可用于 Windows 文件名。 */
+test('endpoint 文件路径保留完整复合身份且长度固定', () => {
+  const contract = 'family_account_record_contract'
+  const identities: [string, string][] = [
+    ...['查询家庭账目记录', '记录家庭支出', '编辑账目记录', '删除账目记录']
+      .map((name): [string, string] => [contract, `${contract}.${name}`]),
+    ['a--b', 'c'], ['a', 'b--c'], ['API', 'list'], ['api', 'list'],
+    ['a/b', 'c'], ['a:b', 'c'], ['长'.repeat(256), '接口'.repeat(128)]
+  ]
+  const names = identities.map(([contractId, endpointId]) =>
+    path.basename(endpointDesignJsonPath('家庭账目 workspace', contractId, endpointId)))
+  assert.equal(new Set(names).size, identities.length)
+  assert.equal(names[0], 'endpoint--8533e0d4c4ff8643055b4cc680e9a033094a15ad817e231583b83fb9496a1c7d.json')
+  for (const name of names) assert.match(name, /^endpoint--[a-f0-9]{64}\.json$/)
+})
+
 /** 创建完整当前正式规划，再替换单项状态以复现修订期间的工作台读取。 */
 async function writeWorkbenchPlans(workspaceRoot: string): Promise<void> {
   const artifacts = {

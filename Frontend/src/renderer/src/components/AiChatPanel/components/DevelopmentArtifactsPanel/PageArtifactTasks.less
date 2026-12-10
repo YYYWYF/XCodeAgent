@@ -1,118 +1,120 @@
-.@{class-prefix}-page-artifact-task-section > .ant-progress {
-  display: block;
-  margin: 9px 0 16px;
-  line-height: 1;
-}
 .@{class-prefix}-page-artifact-task-count {
-  color: var(--wb-code-add-text) !important;
+  color: var(--wb-text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.@{class-prefix}-page-artifact-tasks {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.@{class-prefix}-page-artifact-task {
-  border: 1px solid var(--wb-border);
-  border-radius: 8px;
-  background: var(--wb-surface-subtle);
-  overflow: hidden;
-  > summary {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 14px 16px;
-    list-style: none;
-    cursor: pointer;
-    &::-webkit-details-marker {
-      display: none;
-    }
-    &:hover {
-      background: var(--wb-accent-soft);
-    }
-    &:focus-visible {
-      outline: 2px solid var(--wb-accent);
-      outline-offset: -2px;
-    }
-    &::after {
-      content: '›';
-      color: var(--wb-text-secondary);
-    }
-  }
-  &[open] > summary::after {
-    content: '⌄';
-  }
-}
-.@{class-prefix}-page-artifact-task-title {
-  flex: 1 1 170px;
-  min-width: 0;
-  font-weight: 600;
+.@{class-prefix}-page-artifact-task-failure-summary {
+  margin: 5px 0 0;
+  font-size: 12px;
   line-height: 1.6;
+  color: var(--wb-danger);
+  overflow-wrap: anywhere;
 }
-.@{class-prefix}-page-artifact-task-scope {
-  padding: 1px 8px;
-  border-radius: 4px;
-  background: var(--wb-accent-soft);
-  color: var(--wb-text-secondary);
-  font-size: 11px;
+.@{class-prefix}-page-artifact-task-error {
+  margin: 6px 0;
+  color: var(--wb-danger);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.@{class-prefix}-page-artifact-task-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.@{class-prefix}-page-artifact-task-actions .@{class-prefix}-page-artifact-task-retry.ant-btn {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-danger);
+  font-size: 12px;
+
+  // 失败任务的重试始终沿用当前主题红色，覆盖概览的紫色操作反馈。
+  &:hover:not(:disabled), &:focus:not(:disabled), &:active:not(:disabled), &:focus-visible:not(:disabled) {
+    border: 0;
+    background: transparent;
+    color: var(--wb-danger);
+    text-decoration: underline;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--wb-danger);
+    outline-offset: 3px;
+  }
+  &:disabled {
+    color: var(--wb-text-tertiary);
+    background: transparent;
+    text-decoration: none;
+  }
+}
+.@{class-prefix}-page-artifact-task-table-container {
+  overflow: hidden;
+  border: 1px solid var(--wb-border-strong);
+  border-radius: 8px;
+  background: var(--wb-canvas);
+}
+.@{class-prefix}-page-artifact-task-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  color: var(--wb-text);
+  font-size: 13px;
+  line-height: 1.6;
+
+  th, td {
+    height: 44px;
+    box-sizing: border-box;
+    padding: 10px 16px;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  th {
+    color: var(--wb-text-secondary);
+    background: var(--wb-surface-subtle);
+    font-weight: 500;
+  }
+  th:last-child { width: max(30%, 156px); }
+  td { border-top: 1px solid var(--wb-border); }
+  tbody tr:hover { background: var(--wb-surface-subtle); }
+  .@{class-prefix}-page-artifact-task-empty {
+    padding: 28px 16px;
+    color: var(--wb-text-secondary);
+    text-align: center;
+  }
 }
 .@{class-prefix}-page-artifact-task-status {
-  margin-left: auto;
-  font-size: 12px;
-}
-.@{class-prefix}-page-artifact-task-icon {
-  font-size: 17px;
-}
-.@{class-prefix}-page-artifact-task-status,
-.@{class-prefix}-page-artifact-task-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--wb-text-secondary);
-  &.@{class-prefix}-done {
-    color: var(--wb-code-add-text);
+  white-space: nowrap;
+
+  &.@{class-prefix}-has-reason {
+    cursor: help;
+    &:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 3px; border-radius: 3px; }
   }
-  &.@{class-prefix}-running {
-    color: var(--wb-accent);
-  }
-  &.@{class-prefix}-failed {
-    color: var(--wb-danger);
-  }
+
+  > span { display: inline-flex; align-items: center; font-size: 15px; }
+  &.@{class-prefix}-is-completed { color: var(--wb-code-add-text); }
+  &.@{class-prefix}-is-satisfied { color: var(--wb-accent); }
+  &.@{class-prefix}-is-running { color: var(--wb-accent); }
+  &.@{class-prefix}-is-failed { color: var(--wb-danger); }
 }
-.@{class-prefix}-page-artifact-task-detail {
-  margin: 0 16px 0 41px;
-  padding: 12px 0 0;
-  border-top: 1px solid var(--wb-border);
-  font-size: 13px;
-  line-height: 1.85;
-  > p {
-    white-space: pre-wrap;
-  }
+.@{class-prefix}-page-artifact-task-pending {
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 50%;
 }
-.@{class-prefix}-page-artifact-task-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 18px;
-  margin-top: 14px;
-  padding: 10px 0;
-  border-top: 1px solid var(--wb-border);
-  font-size: 11px;
-  color: var(--wb-text-secondary);
-  b {
-    margin-left: 6px;
-    color: var(--wb-text);
-    font-weight: 400;
+// 浅色主题的完成状态与上方开发步骤条使用同一个绿色。
+.@{class-prefix}-workbench-shell[data-theme='light'] {
+  .@{class-prefix}-page-artifact-task-status.@{class-prefix}-is-completed {
+    color: var(--wb-development-completed);
   }
-}
-.@{class-prefix}-page-artifact-task-note {
-  margin-top: 9px !important;
 }
 @container artifact-detail (max-width: 420px) {
-  .@{class-prefix}-page-artifact-task > summary {
-    padding: 12px;
-  }
-  .@{class-prefix}-page-artifact-task-title {
-    flex-basis: calc(100% - 34px);
-  }
-  .@{class-prefix}-page-artifact-task-detail {
-    margin: 0 12px;
+  .@{class-prefix}-page-artifact-task-table {
+    th, td { padding-inline: 10px; }
+    th:last-child { width: 156px; }
   }
 }

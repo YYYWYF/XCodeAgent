@@ -31,8 +31,10 @@ class UnitTestReentryTests(unittest.TestCase):
         with bind_recovery_runtime(context), bind_node_recovery(state, node), patch(
             "app.graph.nodes.workspace_inspection.inspect_workspace",
             return_value={"workspace_revision": "current", "workspace_snapshot_path": "current.json"},
-        ):
-            return prepare_unit_test_reentry(state, node)
+        ) as scan:
+            result = prepare_unit_test_reentry(state, node)
+            self.assertEqual(scan.call_args.kwargs, {"progress_node": node})
+            return result
 
     def test_interrupted_unit_restarts_with_current_files_and_preserves_decision(self):
         """中断回到单测入口，刷新事实且撤销旧通过标记。"""

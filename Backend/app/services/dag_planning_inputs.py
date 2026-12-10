@@ -243,7 +243,7 @@ class SequentialPlanningInputs(FrozenPlanningModel):
 class MainlinePlanningInputs(SequentialPlanningInputs):
     """汇集 Workflow 身份与正式规划输入，作为 mainline service 的只读入口。"""
 
-    owner_session_id: _Identifier
+    owner_session_id: _Identifier | None
     workflow_run_id: _Identifier
     thread_id: _Identifier
 
@@ -268,7 +268,7 @@ def assemble_mainline_planning_inputs(
     workspace_snapshot: Mapping,
     reuse_facts: ReuseFacts,
     formal_contract_inputs: PlanningFormalInputs,
-    owner_session_id: str,
+    owner_session_id: str | None,
     workflow_run_id: str,
     thread_id: str,
 ) -> MainlinePlanningInputs:

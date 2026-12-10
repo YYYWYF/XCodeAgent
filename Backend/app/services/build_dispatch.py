@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.services.build_scheduler import normalize_task_results
-from app.services.run_workers import current_run_id
+from app.services.run_workers import current_run_id, is_run_cancelled_error
 from app.services.workspace_process_registry import workspace_process_registry
 
 Task = dict[str, Any]
@@ -59,6 +59,8 @@ class BuildDispatch:
         try:
             return task, future.result()
         except Exception as exc:
+            if is_run_cancelled_error(exc):
+                return task, ([], [])
             # 校验或文档收尾异常同样归属该任务，其余在途结果仍需逐个提交。
             results = normalize_task_results(dispatched_tasks=[task], raw_results=[{
                 "task_id": task["id"], "owner": task.get("owner"),

@@ -90,7 +90,7 @@ class PlanningRunController:
             raise TypeError("Controller 必须接收完整内存 PlanningRun，不能从轻量磁盘投影恢复。")
         self._snapshot = PlanningRun.model_validate(initial_run)
         self._workspace_state = {"workspace": str(workspace_root(dict(workspace_state)).resolve())}
-        self._workspace_state["owner_session_id"] = str(workspace_state.get("owner_session_id") or "")
+        self._workspace_state["owner_session_id"] = str(workspace_state.get("owner_session_id") or "").strip() or None
         self._publish = publish
         self._lock = asyncio.Lock()
         self._transaction: asyncio.Task[PlanningRun] | None = None

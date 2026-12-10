@@ -1,4 +1,6 @@
 import { readWorkflowPayload } from '../../../service/agUiAgent'
+import { pageDevelopmentEntryPhase } from '../pageDevelopmentPresentation'
+import type { PageDevelopmentRuntime } from '../../../service/pageArtifacts'
 import { enqueueBuildTaskRetry, getBuildTaskRetryUrl, type BuildTaskRetryRequest } from '../../../service/buildTaskRetry'
 import { mergeBuildRetrySteps } from '../buildTaskRetryPresentation'
 import { runBuildTaskRepairAction, getBuildTaskRepairUrl, type BuildTaskRepairRequest, type RepairTaskAction } from '../../../service/buildTaskRepair'
@@ -97,6 +99,7 @@ import type {
 import type { ChatSessionDevelopmentTarget } from '../../../service/chatSessions'
 import { preparePhaseTransitionSession } from './phaseSessionSelection'
 import { revisionStartTarget } from './revisionSession'
+import { startApplicationTesting } from './startApplicationTesting'
 import {
   developmentTargetWorkflowFields,
   isSessionExecutionOwner,
@@ -301,6 +304,7 @@ type UseWorkflowConversationParams = {
 }
 
 type UseWorkflowConversationResult = {
+  handlePageDevelopment: (request: import('../../../service/pageArtifacts').PageDevelopmentRequest, label: string, stage?: PageDevelopmentRuntime['stage']) => Promise<boolean>
   runtimeWorkflow?: WorkflowRunPayload
   activeWorkflow?: WorkflowRunPayload
   connectionState: ConnectionState
@@ -318,7 +322,7 @@ type UseWorkflowConversationResult = {
   handleExecuteRecoveryAction: (
     recovery: ExecutionRecoveryCandidate
   ) => Promise<boolean>
-  handleEndPlan: (runId?: string) => Promise<boolean>
+  handleEndPlan: (runId?: string, identity?: SessionIdentity) => Promise<boolean>
   handleResumePlan: (
     workflowDebug?: WorkflowDebugOptions,
     authorizationAction?: string
@@ -354,6 +358,7 @@ type UseWorkflowConversationResult = {
     entityLabel: string
     hasDetailPlan?: boolean
   }) => Promise<boolean>
+  handleStartApplicationTesting: () => Promise<boolean>
   handleSubmitClarification: (
     workflow: WorkflowRunPayload,
     answers: ClarificationAnswers,
@@ -1248,6 +1253,9 @@ export function useWorkflowConversation({
     message: string,
     options?: {
       clearDraft?: boolean
+      pageDevelopment?: import('../../../service/pageArtifacts').PageDevelopmentRequest
+      /** 仅用于本轮内存提示，不进入请求或项目文件。 */
+      pageDevelopmentStage?: PageDevelopmentRuntime['stage']
       clarificationAnswers?: ClarificationAnswers
       applicationPlanningInteraction?: ApplicationPlanningInteraction
       originalRequest?: string
@@ -1306,7 +1314,7 @@ export function useWorkflowConversation({
       ? mutationReadonlyForSessionRef.current(options.sessionIdentity)
       : applicationMutationReadonly
     if (
-      requestReadonly &&
+      requestReadonly && !options?.pageDevelopment &&
       options?.planControlAction !== 'end' &&
       !(options?.executionRecovery && !recoveryMutationReadonly(applicationLifecycleRef.current))
     ) {
@@ -1331,6 +1339,7 @@ export function useWorkflowConversation({
     const executionThreadId =
       options?.executionThreadId || options?.resumeReference?.threadId || identity.threadId
     const initialExecutionPhase =
+      pageDevelopmentEntryPhase(options?.pageDevelopment, options?.pageDevelopmentStage) ||
       String(options?.workflowDebug?.resumeFrom || '').trim() ||
       (options?.resumeReference ? workflowExecutionPhase(activeWorkflow) : undefined)
     const blockingExecution = acquireSessionExecution(
@@ -1604,6 +1613,7 @@ export function useWorkflowConversation({
         sessionId: identity.sessionId,
         editorMode: identity.editorMode,
         application,
+        pageDevelopment: options?.pageDevelopment,
         clarificationAnswers: options?.clarificationAnswers,
         applicationPlanningInteraction: options?.applicationPlanningInteraction,
         originalRequest: options?.originalRequest,
@@ -2522,6 +2532,26 @@ export function useWorkflowConversation({
   }
 
   /** 以用户选择的页面实现契约作为主 Workflow 开发起点。 */
+  const handlePageDevelopment = async (
+    request: import('../../../service/pageArtifacts').PageDevelopmentRequest, label: string, stage?: PageDevelopmentRuntime['stage']
+  ): Promise<boolean> => {
+    const target = request.pageId === undefined
+      ? { type: 'endpoint' as const, apiContractId: request.apiContractId, endpointId: request.endpointId, label }
+      : { type: 'page' as const, pageId: request.pageId, label }
+    const identity = await ensureDevelopmentSession(target)
+    const title = `开发${request.endpointId ? '接口' : '页面'}：${label}`
+    return sendWorkflowMessage(title, {
+      pageDevelopment: request, pageDevelopmentStage: stage, conversation: false, executionThreadId: randomUUID(),
+      selectedPageId: request.pageId || '', selectedApiContractId: request.apiContractId || '', selectedEndpointId: request.endpointId || '',
+      detailTargetType: target.type,
+      buildExecutionScope: request.endpointId
+        ? { type: 'endpoint', targetId: request.endpointId, apiContractId: request.apiContractId }
+        : { type: 'page', targetId: request.pageId },
+      sessionIdentity: identity, titleFrom: title
+    })
+  }
+
+  /** 以用户选择的页面实现契约作为主 Workflow 开发起点。 */
   const handleStartDetailConfirmation = async (
     selectedPageId: string,
     pageLabel: string,
@@ -2691,23 +2721,24 @@ export function useWorkflowConversation({
   }
 
   /** 通过同一 AG-UI 端点结束计划并释放生命周期中的工作区锁。 */
-  const handleEndPlan = async (runId?: string): Promise<boolean> => {
+  const handleEndPlan = async (runId?: string, identity?: SessionIdentity): Promise<boolean> => {
     const execution = planExecutionForPage(activeWorkflow?.summary.lifecycle, selectedPageId, {
       runId: activeWorkflow?.runId,
       threadId: activeWorkflow?.threadId
     })
-    const targetRunId = runId || execution?.runId || activeWorkflow?.runId
-    const controlIdentity = activeRun?.identity || matchingActiveSession || activeSession
+    const targetRunId = runId || (identity ? undefined : execution?.runId || activeWorkflow?.runId)
+    const controlIdentity = identity || activeRun?.identity || matchingActiveSession || activeSession
     if (endingPlanRef.current || !targetRunId || !controlIdentity) return false
     endingPlanRef.current = true
     setEndingPlan(true)
     try {
+      const detached = Boolean(identity && (!activeSession || !samePlanControlIdentity(identity, activeSession)))
       // End 是精确 Run 的清理操作，不能被普通写入只读锁静默拦截。
       // 当前仍有本地修复流时，先确认取消并等待落盘/finally 收口，避免结束回执被旧流覆盖。
       const finalization = runFinalizationRef.current[controlIdentity.key]?.promise
       if (finalization) {
         stopRequestedRef.current[controlIdentity.key] = true
-        if (recoveringSourceRunId) {
+        if (recoveringSourceRunId && !detached) {
           const cancellation = await cancelWorkflowRun(
             activeWorkflow?.threadId || controlIdentity.threadId,
             targetRunId,
@@ -2729,7 +2760,7 @@ export function useWorkflowConversation({
       }
       const endedSessionKeys = Array.from(
         new Set(
-          [activeRuntimeKey, controlIdentity?.key, draftKey].filter((key): key is string =>
+          (identity ? [controlIdentity.key] : [activeRuntimeKey, controlIdentity.key, draftKey]).filter((key): key is string =>
             Boolean(key)
           )
         )
@@ -2737,7 +2768,16 @@ export function useWorkflowConversation({
 
       // 只有 Backend 返回成功的权威 lifecycle 后，前端才标记结束并解锁计划输入。
       const planControlRequest = createPlanControlRequestGuard(controlIdentity, targetRunId)
-      const ended = await sendWorkflowMessage('结束当前计划。', {
+      // 左侧可结束隐藏会话的当前任务；原流已完成保存，结束回执只更新对应执行与生命周期。
+      const detachedResult = detached ? await new AgUiChatSession(
+        agUiSessionsRef.current[controlIdentity.key]?.threadId || controlIdentity.threadId
+      ).sendMessage('结束当前计划。', {
+        workspaceRoot: controlIdentity.workspaceRoot, application, editorMode: controlIdentity.editorMode,
+        conversation: false, planControlAction: 'end', planControlRunId: targetRunId,
+        onApplicationLifecycle: onApplicationLifecycleChange
+      }) : undefined
+      const ended = detached ? detachedResult?.workflow?.summary.status === 'completed'
+        : await sendWorkflowMessage('结束当前计划。', {
         planControlAction: 'end',
         planControlRunId: targetRunId,
         selectedPageId,
@@ -2747,11 +2787,11 @@ export function useWorkflowConversation({
       })
       if (
         !ended ||
-        !isCurrentPlanControlRequest(
+        (!detached && !isCurrentPlanControlRequest(
           planControlRequest,
           planControlRequestRef.current,
           activePlanControlContextRef.current
-        ) ||
+        )) ||
         endedSessionKeys.length === 0
       ) {
         return false
@@ -2808,6 +2848,13 @@ export function useWorkflowConversation({
     handleStartEndpointDevelopment,
     handleStartEntityDetailConfirmation,
     handleStartDetailConfirmation,
+    handlePageDevelopment,
+    /** 全应用测试入口不依赖开发会话或临时待确认卡。 */
+    handleStartApplicationTesting: () => startApplicationTesting({
+      gate: applicationLifecycleRef.current?.testEntryGate, source: activeSession,
+      createSession: createTestSession, send: sendWorkflowMessage,
+      enter: onEnterTestPhase, rollback: onRollbackTestSession
+    }),
     handleSubmitClarification,
     loading,
     planEnded,

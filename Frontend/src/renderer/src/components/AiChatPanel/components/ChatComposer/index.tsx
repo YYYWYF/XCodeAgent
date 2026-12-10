@@ -7,7 +7,8 @@ import {
 } from '@ant-design/icons'
 import { Button, Input, Select, Switch, Tag, Tooltip, Typography } from 'antd'
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { TextAreaRef } from 'antd/es/input/TextArea'
 import type {
   ChatMessageSkill,
   EditorMode,
@@ -44,6 +45,7 @@ type ChatComposerProps = {
   debugOnly?: boolean
   debugStage?: WorkflowDebugStage
   draft: string
+  focusRequest?: number
   initialResumeFrom?: string
   inspectedElementContext?: InspectedElementContext
   inputDisabled?: boolean
@@ -76,6 +78,7 @@ export default function ChatComposer({
   debugOnly = false,
   debugStage = 'development',
   draft,
+  focusRequest,
   initialResumeFrom = 'api_design_readiness_gate',
   inspectedElementContext,
   inputDisabled = false,
@@ -95,6 +98,11 @@ export default function ChatComposer({
   workspaceBusy,
   workspaceRoot
 }: ChatComposerProps): ReactElement {
+  const inputRef = useRef<TextAreaRef>(null)
+  // 页面“修改”入口只定位已有输入框，保留原草稿、技能和范围确认选择。
+  useEffect(() => {
+    if (focusRequest) inputRef.current?.focus({ cursor: 'end' })
+  }, [focusRequest])
   const initialBuildScope = workflowDebugBuildScope(activeWorkflow)
   const resumeNodeOptions = workflowDebugNodesForStage(debugStage)
   const [debugEnabled, setDebugEnabled] = useState(debugOnly)
@@ -221,6 +229,7 @@ export default function ChatComposer({
                 />
               ) : (
                 <TextArea
+                  ref={inputRef}
                   aria-label={`${copy.title}输出内容`}
                   autoSize={{ minRows: 1, maxRows: 6 }}
                   bordered={false}

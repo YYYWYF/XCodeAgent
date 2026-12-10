@@ -69,6 +69,7 @@ from app.protocols.workflow.stream_events import (
     _tool_result_frames,
     _workflow_ag_ui_frames,
 )
+from app.protocols.workflow.development_process import PROCESS_NODES, development_process_frame
 from app.config import Settings
 from app.domain.execution_recovery import (
     DurableExecutionRunConflictError,
@@ -632,7 +633,7 @@ def build_workflow_ag_ui_stream(
             workspace = workflow_inputs["workspace"] or None
             editor_mode = workflow_inputs["editor_mode"] or None
             settings = Settings.from_env()
-            if workspace and native_recovery_context is None:
+            if workspace and native_recovery_context is None and not workflow_inputs.get("page_development"):
                 # 新 Workflow 进入持久化 Execution 前，先按已知 workspace 清理旧孤儿。
                 await reconcile_workspace_recovery(
                     workspace,
@@ -699,6 +700,7 @@ def build_workflow_ag_ui_stream(
                 checkpoint_values = dict(values) if isinstance(values, dict) else {}
             elif (
                 not workflow_scope
+                and not workflow_inputs.get("page_development")
                 and resume_from in {"unit_test", "unit_test_repair", "test_phase_confirmation"}
                 and hasattr(active_graph, "aget_state")
             ):
@@ -864,10 +866,16 @@ def build_workflow_ag_ui_stream(
                 "active_run_id": run_id,
             }
             initial_state.update(resume_values)
+            if (workflow_inputs.get("page_development")
+                    and (initial_state.get("build_task_plan_confirmation") or {}).get("action") == "confirm"):
+                from app.services.page_development_request import confirm_page_development_plan
+                initial_state.update(await asyncio.to_thread(confirm_page_development_plan,
+                                                             {**initial_state, "workspace": workspace}))
             if workflow_scope == "application_planning":
                 initial_state.pop("lifecycle", None)
                 initial_state["awaiting_initial_request"] = False
-            business_request = await control_business_request(active_graph, workspace or "", thread_id, resume_values)
+            business_request = (None if workflow_inputs.get("page_development") else
+                                await control_business_request(active_graph, workspace or "", thread_id, resume_values))
             if business_request:
                 # 任务计划/阶段确认和按钮文案不能覆盖下次失败重试使用的原提问。
                 request = business_request
@@ -939,6 +947,11 @@ def build_workflow_ag_ui_stream(
             ) or _workflow_start_node(resume_from, workflow_scope)
             current_phase = first_node_name
             if not workflow_scope and native_recovery_context is None:
+                if workflow_inputs.get("page_development"):
+                    from app.services.page_development_request import release_page_execution
+                    release_page_execution(workspace,
+                        str(initial_state.get("selectedPageId") or initial_state.get("selected_endpoint_id") or ""),
+                        initial_state.get("selected_api_contract_id") or None)
                 # 独立创建规划 Graph 只维护创建阶段生命周期，不能登记为工作台开发执行。
                 lifecycle_payload = begin_workflow_lifecycle(
                     workflow_inputs,
@@ -1638,11 +1651,6 @@ def build_workflow_ag_ui_stream(
                         )
                         continue
                     if event_type == "prepare_build_tasks.progress":
-                        dag_generation = (
-                            progress.get("dag_generation")
-                            if isinstance(progress.get("dag_generation"), dict)
-                            else {}
-                        )
                         progress_status = str(progress.get("status") or "running")
                         if not planning_refresh_generation_projection_sent:
                             # 首个 PlanningRun progress 只会在 Regenerate 已消费 A、或首轮
@@ -1665,26 +1673,13 @@ def build_workflow_ag_ui_stream(
                         task_attempt = _current_node_attempt(
                             node_attempts, "prepare_build_tasks"
                         )
-                        yield _process_frame(
+                        yield development_process_frame(
                             encoder,
-                            id=_process_step_id("prepare_build_tasks", task_attempt),
-                            kind="workflow",
-                            status=(
-                                "failed"
-                                if progress_status in {"failed", "cancelled"}
-                                else "running"
-                            ),
-                            title=f"正在执行 {_workflow_node_label('prepare_build_tasks')}",
-                            detail=str(
-                                progress.get("message") or "构建任务 DAG 进度已更新。"
-                            ),
-                            sequence=process_sequence,
+                            run_id=run_id,
                             node_name="prepare_build_tasks",
                             attempt=task_attempt,
-                            iteration_kind=_iteration_kind(
-                                "prepare_build_tasks", task_attempt
-                            ),
-                            dag_generation=dag_generation,
+                            state=stream_state,
+                            progress=progress if progress_status == "running" else None,
                         )
                         continue
                     if event_type == "template_reconcile.progress":
@@ -1760,7 +1755,11 @@ def build_workflow_ag_ui_stream(
                         progress_message = str(
                             progress.get("message") or "构建任务进度已更新。"
                         )
-                        # 工具活动只更新当前 ProcessStep，不写入 Workflow 历史或状态快照。
+                        yield development_process_frame(
+                            encoder, run_id=run_id, node_name=progress_node,
+                            attempt=progress_attempt, state=progress_state, progress=progress,
+                        )
+                        # 工具活动只进入临时现场，任务状态仍沿原 Workflow 快照保存。
                         if progress.get("ephemeral") is not True:
                             _workflow_event(
                                 events,
@@ -1793,6 +1792,9 @@ def build_workflow_ag_ui_stream(
                                 workspace=workspace,
                             ):
                                 yield frame
+                        # 工具活动已走独立临时事件，不能复制到可保存的 ProcessStep。
+                        if progress.get("ephemeral") is True:
+                            continue
                         yield _process_frame(
                             encoder,
                             id=_process_step_id(progress_node, progress_attempt),
@@ -2076,6 +2078,9 @@ def build_workflow_ag_ui_stream(
                     node_name = ""
                     if isinstance(metadata, dict):
                         node_name = str(metadata.get("langgraph_node") or "")
+                    if node_name == "prepare_build_tasks":
+                        # 生成现场统一走临时事件，模型片段及工具细节不能进入可保存的消息过程。
+                        continue
                     expose_tool_activity = node_name != "prepare_build_tasks"
                     process_frames, process_sequence = _message_process_frames(
                         encoder,
@@ -2096,6 +2101,13 @@ def build_workflow_ag_ui_stream(
                         continue
                     if not isinstance(update, dict):
                         continue
+                    if node_name in PROCESS_NODES:
+                        # 以真实节点返回为清理边界，等待确认同样不再保留生成现场。
+                        yield development_process_frame(
+                            encoder, run_id=run_id, node_name=node_name,
+                            attempt=_current_node_attempt(node_attempts, node_name),
+                            state=stream_state,
+                        )
                     if node_name == "code_review":
                         # 扫描完成、失败或进入修复后立即清除瞬态文件，防止终帧残留。
                         stream_state.pop("code_review_scan", None)
@@ -2263,11 +2275,6 @@ def build_workflow_ag_ui_stream(
                         build_execution_slice=(
                             update.get("build_execution_slice")
                             if node_name == "build"
-                            else None
-                        ),
-                        dag_generation=(
-                            update.get("dag_generation_progress")
-                            if node_name == "prepare_build_tasks"
                             else None
                         ),
                         workspace_inspection=(

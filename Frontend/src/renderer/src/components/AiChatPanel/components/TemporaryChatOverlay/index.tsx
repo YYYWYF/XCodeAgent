@@ -10,6 +10,7 @@ import type { TemporaryChatSession } from '../SessionSidebar/useTemporaryChats'
 import './TemporaryChatOverlay.less'
 
 type TemporaryChatOverlayProps = {
+  embedded?: boolean
   session: TemporaryChatSession
   onBack: () => void
   onClose: () => void
@@ -18,6 +19,7 @@ type TemporaryChatOverlayProps = {
 
 /** 渲染只读临时对话、工程回答和内存中的发送输入框。 */
 export default function TemporaryChatOverlay({
+  embedded = false,
   session,
   onBack,
   onClose,
@@ -32,6 +34,7 @@ export default function TemporaryChatOverlay({
   onBackRef.current = onBack
 
   useEffect(() => {
+    if (embedded) return
     /** 在浮层打开期间响应 Escape，按临时对话关闭语义清除当前上下文。 */
     const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key === 'Escape') onClose()
@@ -39,7 +42,7 @@ export default function TemporaryChatOverlay({
 
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [onClose, embedded])
 
   // 点击浮层外部自动收起：与其他工作台抽屉（技能/文件/设置/对话管理）行为一致。
   // 收起语义用 onBack（返回对话管理列表），不用 onClose——后者会清除临时对话内容，
@@ -49,6 +52,8 @@ export default function TemporaryChatOverlay({
   // 排除 antd 浮层（Popconfirm/Tooltip/Modal 等）：它们 portal 到 body，DOM 在
   // 浮层外但语义上属于浮层内的交互，不应触发收起。
   useEffect(() => {
+    if (embedded) return
+    /** 仅浮层模式响应外部点击；标签页内容保持在右侧。 */
     const handleMouseDown = (event: MouseEvent): void => {
       const root = rootRef.current
       if (!root) return
@@ -70,7 +75,7 @@ export default function TemporaryChatOverlay({
     return () => {
       document.removeEventListener('mousedown', handleMouseDown, true)
     }
-  }, [])
+  }, [embedded])
 
   useEffect(() => {
     /** 新消息或请求状态变化后将对话视口滚动到底部。 */
@@ -93,39 +98,45 @@ export default function TemporaryChatOverlay({
   }
 
   return (
-    <aside aria-label="临时对话" className={cx('temporary-chat-overlay')} ref={rootRef}>
-      <header className={cx('temporary-chat-header')}>
-        <span aria-hidden="true" className={cx('temporary-chat-agent-icon')}>
-          <span
-            className={cx('temporary-chat-agent-icon-glyph')}
-            style={
-              { '--temporary-chat-icon-source': `url("${freeChatIcon}")` } as React.CSSProperties
-            }
-          />
-        </span>
-        <span className={cx('temporary-chat-heading')}>
-          <strong>临时对话 {session.number}</strong>
-          <span>只读工程问答，不修改文件或发起工作流</span>
-        </span>
-        <button
-          aria-label="返回对话管理"
-          className={cx('temporary-chat-close')}
-          onClick={onBack}
-          title="返回对话管理"
-          type="button"
-        >
-          <ArrowLeftOutlined />
-        </button>
-        <button
-          aria-label="关闭临时对话"
-          className={cx('temporary-chat-close')}
-          onClick={onClose}
-          title="关闭临时对话并清除内容"
-          type="button"
-        >
-          <CloseOutlined />
-        </button>
-      </header>
+    <aside
+      aria-label="临时对话"
+      className={cx('temporary-chat-overlay', embedded && 'temporary-chat-panel')}
+      ref={rootRef}
+    >
+      {!embedded && (
+        <header className={cx('temporary-chat-header')}>
+          <span aria-hidden="true" className={cx('temporary-chat-agent-icon')}>
+            <span
+              className={cx('temporary-chat-agent-icon-glyph')}
+              style={
+                { '--temporary-chat-icon-source': `url("${freeChatIcon}")` } as React.CSSProperties
+              }
+            />
+          </span>
+          <span className={cx('temporary-chat-heading')}>
+            <strong>临时对话 {session.number}</strong>
+            <span>只读工程问答，不修改文件或发起工作流</span>
+          </span>
+          <button
+            aria-label="返回对话管理"
+            className={cx('temporary-chat-close')}
+            onClick={onBack}
+            title="返回对话管理"
+            type="button"
+          >
+            <ArrowLeftOutlined />
+          </button>
+          <button
+            aria-label="关闭临时对话"
+            className={cx('temporary-chat-close')}
+            onClick={onClose}
+            title="关闭临时对话并清除内容"
+            type="button"
+          >
+            <CloseOutlined />
+          </button>
+        </header>
+      )}
 
       <div aria-live="polite" className={cx('temporary-chat-messages')} role="log">
         {session.messages.length === 0 ? (
@@ -184,7 +195,9 @@ export default function TemporaryChatOverlay({
 function renderMessage(message: TemporaryChatMessage): ReactElement {
   return (
     <div
-      aria-label={message.role === 'user' ? '用户消息' : message.role === 'error' ? '请求失败' : '助手回答'}
+      aria-label={
+        message.role === 'user' ? '用户消息' : message.role === 'error' ? '请求失败' : '助手回答'
+      }
       className={cx('temporary-chat-message-row', message.role)}
       key={message.id}
     >

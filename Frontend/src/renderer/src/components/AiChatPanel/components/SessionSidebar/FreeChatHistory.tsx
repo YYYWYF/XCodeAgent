@@ -6,6 +6,7 @@ import {
   PlusOutlined
 } from '@ant-design/icons'
 import { Button, Empty, Popconfirm, Spin } from 'antd'
+import { isModificationSession } from '../../../../../../shared/modificationSession'
 import type { ReactElement } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import freeChatIcon from '../../../../assets/icons/free-chat.svg'
@@ -125,11 +126,12 @@ export default function FreeChatHistory({
     if (!sessionCreationDisabled && historyEnabled) onCreateSession()
   }
 
-  /** 当前查看或正在推进的会话均保留，浏览历史不会解除推进会话的保护。 */
+  /** 普通当前会话保留保护；修改对话允许在停止提示后主动删除。 */
   const isCurrentSession = (sessionId: string): boolean =>
-    sessionId === activeSessionId || sessionId === advancingSessionId
+    !isModificationSession(sessions.find((session) => session.id === sessionId)) &&
+    (sessionId === activeSessionId || sessionId === advancingSessionId)
 
-  /** 在确认时再次检查会话归属，阻止打开弹窗后成为当前会话的记录被删除。 */
+  /** 确认时复核普通会话保护，修改对话沿原删除准备动作停止执行。 */
   const handleDeleteSession = async (sessionId: string): Promise<void> => {
     if (isCurrentSession(sessionId)) return
     await onDeleteSession(sessionId)

@@ -32,6 +32,9 @@ class PlanningInterruptionTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.state = {"workspace": directory.name, "owner_session_id": "owner", "active_thread_id": "thread"}
         self.inputs = planning_inputs(required=["page:a", "page:b"])
+        # 中断候选必须来自当前生产规则；不能拿旧的业务任务复用事实构造另一套输入摘要。
+        from app.services.task_generation_policy import generation_reuse_facts
+        self.inputs = self.inputs.model_copy(update={"reuse_facts": generation_reuse_facts(self.inputs.reuse_facts)})
         self.policy = UnitGenerationPolicy(**_policy_payload())
 
     async def partial_run(self):
@@ -56,7 +59,7 @@ class PlanningInterruptionTests(unittest.IsolatedAsyncioTestCase):
         await controller.apply(CandidateReady(candidate=candidate, at=AT))
         return controller
 
-    async def retry(self, inputs=None, *, source="source", interrupted=True, workflow="child"):
+    async def retry(self, inputs=None, *, source="source", interrupted=True, workflow="child", workspace_resume=False):
         """以新 execution 调用真实主线服务，并记录实际模型 Unit 调用。"""
 
         generated = []
@@ -72,11 +75,11 @@ class PlanningInterruptionTests(unittest.IsolatedAsyncioTestCase):
 
         current = MainlinePlanningInputs.model_validate({
             **(inputs or self.inputs).model_dump(mode="python"),
-            "owner_session_id": "owner", "thread_id": "thread", "workflow_run_id": workflow,
+            "owner_session_id": self.state["owner_session_id"], "thread_id": self.state["active_thread_id"], "workflow_run_id": workflow,
         })
         result = await run_mainline_planning(current, workspace_state=self.state,
             policy=self.policy, generate_once=generate,
-            recovery_source_workflow_run_id=source, recovery_interrupted=interrupted)
+            recovery_source_workflow_run_id=source, recovery_interrupted=interrupted, workspace_resume=workspace_resume)
         return result, generated
 
     async def test_business_retry_reuses_validated_candidates_after_graph_failure(self):
@@ -113,6 +116,29 @@ class PlanningInterruptionTests(unittest.IsolatedAsyncioTestCase):
         inputs = self.inputs.model_copy(update={"workspace_snapshot": {"changed": True}})
         _, generated = await self.retry(inputs)
         self.assertEqual(set(generated), {"page:a", "page:b"})
+
+    async def test_workspace_continue_reuses_candidates_from_another_local_session(self):
+        """新线程可按项目文件继续，只复用同范围且内容指纹仍然匹配的已完成候选。"""
+        self.inputs = planning_inputs(required=["page:a", "frontend:shell"], scope={"type": "page", "targetId": "a"})
+        from app.services.task_generation_policy import generation_reuse_facts
+        self.inputs = self.inputs.model_copy(update={"reuse_facts": generation_reuse_facts(self.inputs.reuse_facts)})
+        await self.partial_run()
+        self.state.update(owner_session_id="new-owner", active_thread_id="new-thread",
+                          build_execution_scope=dict(self.inputs.build_execution_scope))
+        self.assertIsNone(load_planning_interruption(self.state, "source"))
+        self.assertIsNotNone(load_planning_interruption(self.state, "source", workspace_resume=True))
+        wrong_scope = {**self.state, "build_execution_scope": {"type": "page", "targetId": "other"}}
+        self.assertIsNone(load_planning_interruption(wrong_scope, "source", workspace_resume=True))
+        from pathlib import Path
+        from app.services.page_development_files import page_development_flow
+        flow = page_development_flow(Path(self.state["workspace"]), self.inputs.build_execution_scope["targetId"], None, None)
+        self.assertEqual(flow["action"], "continue_generation")
+        result, generated = await self.retry(workspace_resume=True)
+        # 同页业务候选已保存；Shell 由当前模板满足，不应为继续操作重新请求模型。
+        self.assertEqual(generated, [])
+        run = result.validated_assembled_plan.planning_run
+        self.assertEqual(run.candidates[run.unit_states["page:a"].latest_candidate_id].origin, "recovered")
+        self.assertEqual(result.terminal_status, "pending_confirmation")
 
     async def test_recovered_candidate_still_passes_local_validator(self):
         """来源和摘要合法也不能跳过 Local Validator，内容失效时重新生成。"""

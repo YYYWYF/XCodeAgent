@@ -1006,7 +1006,9 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(binding["build_run_plan_path"]))
             self.assertEqual(snapshot, state["build_task_plan"])
 
-            changed_plan = {**plan, "generated_at": "2026-08-28T00:00:00+00:00"}
+            changed_plan = {**plan, "task_registry": {"page:changed": {
+                "id": "page:changed", "owner": "page", "description": "实际新增的页面实现要求",
+            }}}
             _ready_build_state(workspace, {"workspace": workspace, "build_task_plan": changed_plan})
             _snapshot, _next_binding, drift_errors = _bound_build_task_plan_for_build(
                 {**state, **binding}
@@ -1592,8 +1594,8 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
         self.assertIn("scheduler:dispatch:api", result["build_events"])
         self.assertEqual([task["status"] for task in result["tasks"]], ["completed", "completed"])
 
-    def test_explicit_retry_resets_runner_failure_and_releases_downstream(self) -> None:
-        """重试动作应恢复 runner 失败任务，并在成功后继续执行其下游任务。"""
+    def test_explicit_retry_resets_protocol_failure_and_releases_downstream(self) -> None:
+        """结果缺失的协议失败可重试，并在成功后继续执行其下游任务。"""
 
         calls: list[list[str]] = []
         tasks = [
@@ -1601,7 +1603,7 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
                 "id": "api",
                 "owner": "backend",
                 "status": "failed",
-                "failure_category": "runner_crash",
+                "failure_category": "runner_protocol_error",
                 "dependencies": [],
                 "change_scope": [{"operation": "add", "path": "Backend/app/api.py"}],
             },
@@ -1618,7 +1620,7 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
                 "task_id": "api",
                 "owner": "backend",
                 "status": "failed",
-                "failure_category": "runner_crash",
+                "failure_category": "runner_protocol_error",
             }
         ]
 
@@ -1696,7 +1698,7 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
                 "id": "contract-task",
                 "owner": "backend",
                 "status": "failed",
-                "failure_category": "runner_protocol_error",
+                "failure_category": "business_acceptance_blocked",
                 "dependencies": [],
             }
         ]
@@ -1724,7 +1726,7 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
                             "task_id": "contract-task",
                             "owner": "backend",
                             "status": "failed",
-                            "failure_category": "runner_protocol_error",
+                            "failure_category": "business_acceptance_blocked",
                         }
                     ],
                     "retry_failed_tasks": True,
@@ -1937,7 +1939,7 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
             "id": "api",
             "owner": "backend",
             "status": "failed",
-            "failure_category": "runner_protocol_error",
+            "failure_category": "business_acceptance_blocked",
             "dependencies": [],
         }
         leaked_task = {"id": "repair:test:backend_build:backend", "kind": "repair", "owner": "backend", "status": "failed", "dependencies": []}
@@ -1955,7 +1957,7 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
                         [task, leaked_task],
                     ),
                     "tasks": [task, leaked_task],
-                    "build_results": [{"task_id": "api", "owner": "backend", "status": "failed", "failure_category": "runner_protocol_error"}],
+                    "build_results": [{"task_id": "api", "owner": "backend", "status": "failed", "failure_category": "business_acceptance_blocked"}],
                     "repair_task_plan": {
                         "source": "integration_test",
                         "status": "ready",
