@@ -1,6 +1,7 @@
-import type { ReactElement } from 'react'
-import type { RightPanelLayout } from '../../types'
+import { Tooltip } from 'antd'
+import type { ReactElement, ReactNode } from 'react'
 import { cx } from '../../../../utils'
+import type { RightPanelLayout } from '../../types'
 import './RightPanelLayoutControl.less'
 
 export type { RightPanelLayout } from '../../types'
@@ -8,58 +9,75 @@ export type { RightPanelLayout } from '../../types'
 type Props = {
   value: RightPanelLayout
   onChange: (value: RightPanelLayout) => void
-  docked?: boolean
-  floating?: boolean
+  layoutLocked?: boolean
 }
 
-const LAYOUT_OPTIONS: Array<{ label: string; text: string; value: RightPanelLayout }> = [
-  { value: 'hidden', label: '隐藏右侧面板', text: '隐藏' },
-  { value: 'split', label: '半屏显示右侧面板', text: '半屏' },
-  { value: 'full', label: '全屏显示右侧面板', text: '全屏' }
+const LAYOUT_OPTIONS: Array<{ label: string; value: RightPanelLayout }> = [
+  { value: 'hidden', label: '隐藏右侧面板' },
+  { value: 'split', label: '半屏显示右侧面板' },
+  { value: 'full', label: '全屏显示右侧面板' }
 ]
 
-/** 右侧布局三档控制器：展开时带用途说明与文字标签，收起时退化为贴边细条。 */
+/** 给矩形内容视口留出侧边安全间距，页签和面板外框仍横跨整个面板。 */
+export function RightPanelContent({
+  children,
+  layoutControl
+}: {
+  children: ReactNode
+  layoutControl?: ReactElement
+}): ReactElement {
+  return (
+    <div className={cx('workspace-content', layoutControl && 'workspace-content-with-layout')}>
+      {children}
+      {layoutControl}
+    </div>
+  )
+}
+
+/** 沿工作区边界常驻展示三个布局档位，按钮文字由悬停与键盘提示提供。 */
 export default function RightPanelLayoutControl({
   value,
   onChange,
-  docked = false,
-  floating = false
+  layoutLocked = false
 }: Props): ReactElement {
+  const atRight = value === 'hidden'
+
+  /** 切换使用工作台原有入口，验收专注预览按原规则保持全宽。 */
+  const selectLayout = (layout: RightPanelLayout): void => {
+    if (!layoutLocked) onChange(layout)
+  }
+
   return (
     <div
       aria-label="右侧面板布局"
-      className={cx('right-panel-layout-control', docked && 'docked', floating && 'floating')}
+      className={cx('right-panel-layout-control', atRight && 'right-panel-layout-at-right')}
       role="group"
     >
-      {/* 悬停展开时显示的控制条用途说明，帮助首次使用者理解三个档位的含义。 */}
-      <span aria-hidden="true" className={cx('right-panel-layout-caption')}>
-        右侧面板布局
-      </span>
-      {LAYOUT_OPTIONS.map((option) => (
-        <button
-          key={option.value}
-          aria-label={option.label}
-          aria-pressed={value === option.value}
-          className={cx(
-            'right-panel-layout-option',
-            `mode-${option.value}`,
-            value === option.value && 'active'
-          )}
-          onClick={(event) => {
-            onChange(option.value)
-            // 鼠标选档后不保留焦点，控制器会自然收回为边线提示。
-            event.currentTarget.blur()
-          }}
-          onMouseDown={(event) => event.stopPropagation()}
-          title={option.label}
-          type="button"
-        >
-          <span aria-hidden="true" className={cx('right-panel-layout-icon')} />
-          <span aria-hidden="true" className={cx('right-panel-layout-text')}>
-            {option.text}
-          </span>
-        </button>
-      ))}
+      <span aria-hidden="true" className={cx('right-panel-layout-shape')} />
+      <div className={cx('right-panel-layout-options')}>
+        {LAYOUT_OPTIONS.map((option) => (
+          <Tooltip
+            key={option.value}
+            overlayClassName={cx('right-panel-layout-tooltip')}
+            placement={atRight ? 'left' : 'right'}
+            title={option.label}
+            trigger={['hover', 'focus']}
+          >
+            <span className={cx('right-panel-layout-tooltip-anchor')}>
+              <button
+                aria-label={option.label}
+                aria-pressed={value === option.value}
+                className={cx('right-panel-layout-option', `mode-${option.value}`)}
+                disabled={layoutLocked && option.value !== value}
+                onClick={() => selectLayout(option.value)}
+                type="button"
+              >
+                <span aria-hidden="true" className={cx('right-panel-layout-icon')} />
+              </button>
+            </span>
+          </Tooltip>
+        ))}
+      </div>
     </div>
   )
 }

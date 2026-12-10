@@ -1,199 +1,168 @@
 .@{class-prefix}-right-panel-layout-control {
-  display: flex;
-  flex-direction: column;
-  width: 8px;
-  height: 34px;
-  align-items: center;
-  justify-content: center;
-  gap: 0;
-  padding: 0;
-  background: var(--wb-accent-soft);
-  border: 1px solid var(--wb-accent-border);
-  border-radius: 3px;
-  box-shadow: none;
-  transition:
-    width 0.16s ease,
-    height 0.16s ease,
-    padding 0.16s ease,
-    gap 0.16s ease;
+  --right-panel-layout-edge: color-mix(in srgb, var(--wb-text-secondary) 24%, var(--wb-canvas));
 
-  &:hover,
-  &:focus-within {
-    width: 88px;
-    height: 116px;
-    gap: 3px;
-    padding: 6px;
-    background: var(--wb-surface);
-    border: 1px solid var(--wb-border-strong);
-    border-radius: 7px;
-    box-shadow: 0 2px 8px rgb(24 27 36 / 8%);
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  left: 0;
+  display: grid;
+  width: var(--right-panel-layout-width, 28px);
+  height: 120px;
+  place-items: center;
+  transform: translateY(-50%);
+  pointer-events: none;
 
-    .@{class-prefix}-right-panel-layout-caption {
-      height: 18px;
-      opacity: 1;
-    }
-
-    .@{class-prefix}-right-panel-layout-option {
-      width: 100%;
-      height: 24px;
-      padding: 0 8px;
-      justify-content: flex-start;
-      gap: 6px;
-      opacity: 1;
-      pointer-events: auto;
-      transform: none;
-    }
-  }
-
-  &.@{class-prefix}-docked {
-    position: absolute;
-    top: 50%;
-    left: 0;
-    z-index: 12;
-    transform: translateY(-50%);
-    border-left: 0;
-    border-radius: 0 3px 3px 0;
-    box-shadow: none;
-
-    &:hover,
-    &:focus-within {
-      border-left: 0;
-      border-radius: 0 7px 7px 0;
-      box-shadow: none;
-    }
-  }
-
-  &.@{class-prefix}-floating {
-    position: absolute;
-    top: 50%;
-    // 全宽与隐藏态固定贴住最右边线，延续分栏态的贴边控制语义。
+  &.@{class-prefix}-right-panel-layout-at-right {
     right: 0;
-    z-index: 12;
-    transform: translateY(-50%);
-    border-right: 0;
-    border-radius: 3px 0 0 3px;
-    box-shadow: none;
+    left: auto;
 
-    &:hover,
-    &:focus-within {
-      border-right: 0;
-      border-radius: 7px 0 0 7px;
-      box-shadow: none;
+    .@{class-prefix}-right-panel-layout-shape {
+      transform: scaleX(-1);
     }
   }
+}
+
+.@{class-prefix}-right-panel-layout-shape {
+  position: absolute;
+  inset: 0;
+  filter: drop-shadow(2px 1px 4px var(--wb-border-strong));
+  pointer-events: none;
+
+  &::before,
+  &::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+  }
+
+  // 轮廓宽度与预留的 28px 一致，上下各用一条曲线接入竖直分隔线。
+  &::before {
+    background: var(--right-panel-layout-edge);
+    clip-path: path('M0 0 C0 9 28 9 28 18 V102 C28 111 0 111 0 120 Z');
+  }
+
+  &::after {
+    background: var(--right-panel-layout-fill, var(--wb-canvas));
+    clip-path: path('M1 2 C1 10.5 27 10.5 27 18.5 V101.5 C27 109.5 1 109.5 1 118 Z');
+  }
+}
+
+.@{class-prefix}-right-panel-layout-options {
+  position: relative;
+  display: grid;
+  gap: 2px;
+}
+
+.@{class-prefix}-right-panel-layout-tooltip-anchor {
+  display: grid;
+  pointer-events: auto;
+}
+
+// 浮层挂在 body，单独同步工作台主题并覆盖 Ant Design 的通用提示样式。
+body .@{class-prefix}-right-panel-layout-tooltip.ant-tooltip {
+  color-scheme: light;
+  pointer-events: none;
+
+  &[class*='ant-tooltip-placement-left'] {
+    padding-right: 3px;
+  }
+
+  &[class*='ant-tooltip-placement-right'] {
+    padding-left: 3px;
+  }
+
+  .ant-tooltip-arrow {
+    display: none;
+  }
+
+  .ant-tooltip-content .ant-tooltip-inner {
+    min-height: 0;
+    padding: 2px 8px;
+    border: 1px solid light-dark(#9b87b738, #c3abf047);
+    border-radius: 7px;
+    color: light-dark(#47345e, #eee6fc);
+    background: light-dark(#ebe4f4e8, #30263ce8);
+    box-shadow:
+      inset 0 1px 0 light-dark(#f8f2ff97, #dbcbff20),
+      0 2px 5px light-dark(#281c3b20, #0c071d55);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+}
+
+body:has(.@{class-prefix}-workbench-shell[data-theme='dark'])
+  .@{class-prefix}-right-panel-layout-tooltip.ant-tooltip {
+  color-scheme: dark;
 }
 
 .@{class-prefix}-right-panel-layout-option {
-  display: inline-flex;
-  width: 0;
-  height: 0;
-  align-items: center;
-  justify-content: center;
-  gap: 0;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
   padding: 0;
+  place-items: center;
   color: var(--wb-text-secondary);
   background: transparent;
-  border: 0;
-  border-radius: 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  overflow: hidden;
-  transform: scale(0.72);
-  transition:
-    width 0.16s ease,
-    height 0.16s ease,
-    gap 0.16s ease,
-    padding 0.16s ease,
-    opacity 0.12s ease,
-    transform 0.16s ease;
 
-  &:hover,
+  &:hover:not(:disabled) {
+    color: var(--wb-text);
+    background: var(--wb-surface-hover);
+  }
+
+  &[aria-pressed='true'] {
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    border-color: var(--wb-accent-border);
+  }
+
   &:focus-visible {
-    color: var(--wb-accent);
-    background: var(--wb-accent-soft);
-    outline: none;
+    outline: 2px solid var(--wb-accent);
+    outline-offset: -2px;
   }
 
-  &.@{class-prefix}-active {
-    color: var(--wb-accent);
-    background: var(--wb-accent-soft);
+  &:disabled {
+    opacity: 0.5;
+    pointer-events: none;
   }
-}
 
-/* 展开时显示在控制条顶部的用途说明，收起时高度归零不占位。 */
-.@{class-prefix}-right-panel-layout-caption {
-  display: block;
-  width: 100%;
-  height: 0;
-  overflow: hidden;
-  color: var(--wb-text-tertiary);
-  font-size: 12px;
-  line-height: 18px;
-  text-align: center;
-  white-space: nowrap;
-  opacity: 0;
-  transition:
-    height 0.16s ease,
-    opacity 0.12s ease;
-}
-
-/* 档位文字标签：与图标并排，补充图标无法自解释的档位语义。 */
-.@{class-prefix}-right-panel-layout-text {
-  flex-shrink: 0;
-  color: inherit;
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-/* 三个小图标复用同一个窗口轮廓，仅通过右侧区域展示对应布局。 */
-.@{class-prefix}-right-panel-layout-icon {
-  position: relative;
-  display: block;
-  flex-shrink: 0;
-  width: 14px;
-  height: 12px;
-  box-sizing: border-box;
-  border: 1px solid currentcolor;
-  border-radius: 2px;
-
-  &::after {
-    position: absolute;
-    top: -1px;
-    right: -1px;
-    width: 4px;
-    height: 12px;
+  .@{class-prefix}-right-panel-layout-icon {
+    position: relative;
+    display: block;
+    width: 18px;
+    height: 14px;
     box-sizing: border-box;
-    content: '';
-    border: 1px solid currentcolor;
-    border-radius: 0 2px 2px 0;
-    background: currentcolor;
+    overflow: hidden;
+    border: 1.4px solid currentcolor;
+    border-radius: 3px;
+
+    &::after {
+      position: absolute;
+      inset: 0 1px 0 auto;
+      width: 1px;
+      content: '';
+      background: currentcolor;
+      opacity: 0.55;
+    }
   }
-}
 
-.@{class-prefix}-right-panel-layout-option.@{class-prefix}-mode-hidden
-  .@{class-prefix}-right-panel-layout-icon::after {
-  width: 1px;
-  border: 0;
-  border-radius: 0;
-  background: var(--wb-accent);
-  opacity: 0.56;
-}
+  &.@{class-prefix}-mode-split .@{class-prefix}-right-panel-layout-icon::after {
+    inset: 0 0 0 50%;
+    width: auto;
+    background: color-mix(in srgb, currentcolor 21%, transparent);
+    border-left: 1px solid currentcolor;
+    opacity: 1;
+  }
 
-.@{class-prefix}-right-panel-layout-option.@{class-prefix}-mode-split
-  .@{class-prefix}-right-panel-layout-icon::after {
-  border-color: var(--wb-accent);
-  background: var(--wb-accent);
-  opacity: 0.56;
-}
-
-.@{class-prefix}-right-panel-layout-option.@{class-prefix}-mode-full
-  .@{class-prefix}-right-panel-layout-icon::after {
-  width: 14px;
-  color: var(--wb-accent);
-  border-color: var(--wb-accent);
-  border-radius: 2px;
-  background: var(--wb-accent);
-  opacity: 0.56;
+  &.@{class-prefix}-mode-full .@{class-prefix}-right-panel-layout-icon::after {
+    inset: 0;
+    width: auto;
+    opacity: 0.3;
+  }
 }

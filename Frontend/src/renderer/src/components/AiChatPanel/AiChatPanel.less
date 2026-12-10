@@ -1,4 +1,7 @@
 .@{class-prefix}-ai-chat-panel {
+  --right-panel-layout-width: 28px;
+  --right-panel-layout-clearance: calc(var(--right-panel-layout-width) + 8px);
+
   position: relative;
   display: flex;
   flex: 1;
@@ -22,12 +25,7 @@
 
 .@{class-prefix}-acceptance-preview-focus {
   .@{class-prefix}-ai-chat-assistant,
-  .@{class-prefix}-panel-split-handle,
-  // 三档控件也要一起收起：分栏态的它靠 left: var(--assistant-panel-width) 对齐分隔线
-  // （见下方兄弟节点那条规则），而这里助手已 display:none、预览占满 100%，分隔线不再
-  // 存在，控件却仍停在原分隔线位置 —— 表现为预览正中浮着一条孤立的窄条。此时
-  // 隐藏/分栏/全宽也没有可作用的对象（预览本就全宽），关闭预览走页签上的关闭按钮。
-  .@{class-prefix}-right-panel-layout-control {
+  .@{class-prefix}-panel-split-handle {
     display: none;
   }
 
@@ -59,6 +57,10 @@
     max-width: none;
     border-right: 0;
   }
+}
+
+.@{class-prefix}-ai-chat-assistant-with-layout > .@{class-prefix}-ai-chat-main {
+  margin-right: var(--right-panel-layout-clearance);
 }
 
 .@{class-prefix}-embedded-preview-open {
@@ -96,15 +98,6 @@
   .@{class-prefix}-ai-chat-main {
     display: none;
   }
-}
-
-/* 三档控件作为右侧面板的**兄弟节点**渲染（prototype 是渲染在右侧容器内部），
-   所以分栏态不能沿用它的 left:0 —— 那是容器左边缘，在这里会跑到整个面板最左侧。
-   这里把它对齐到分隔线：右侧容器起点正是 --assistant-panel-width。
-   隐藏/全宽态的 floating 用 right:0，兄弟节点下即为整块最右边线，无需覆盖。 */
-.@{class-prefix}-ai-chat-panel
-  > .@{class-prefix}-right-panel-layout-control.@{class-prefix}-docked {
-  left: var(--assistant-panel-width, 50%);
 }
 
 .@{class-prefix}-element-inspection-active {
@@ -223,6 +216,12 @@
   overflow: hidden;
 }
 
+.@{class-prefix}-workspace-content-with-layout {
+  position: relative;
+  box-sizing: border-box;
+  padding-left: var(--right-panel-layout-clearance);
+}
+
 .@{class-prefix}-diff-detail-pane {
   flex: 1 1 auto;
   width: auto;
@@ -265,34 +264,39 @@
 }
 
 @media (max-width: 900px) {
-  .@{class-prefix}-ai-chat-panel.@{class-prefix}-embedded-preview-open,
-  .@{class-prefix}-ai-chat-panel.@{class-prefix}-diff-panel-open {
-    flex-direction: column;
+  .@{class-prefix}-ai-chat-panel.@{class-prefix}-embedded-preview-open {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(340px, 58fr) minmax(220px, 42fr);
 
-    .@{class-prefix}-ai-chat-assistant {
+    > .@{class-prefix}-ai-chat-assistant {
+      grid-area: 1 / 1 / 2 / -1;
       width: 100%;
-      min-width: 0;
-      min-height: 340px;
-      flex: 1 1 58%;
     }
 
-    .@{class-prefix}-embedded-preview-pane {
+    > .@{class-prefix}-embedded-preview-pane:not(.@{class-prefix}-preview-pane-preloading) {
+      grid-area: 2 / 1;
       width: 100%;
-      min-width: 0;
-      min-height: 220px;
-      flex: 1 1 42%;
       border-top: 1px solid var(--wb-border);
-      border-left: 0;
+    }
+
+    &.@{class-prefix}-right-panel-full,
+    &.@{class-prefix}-acceptance-preview-focus {
+      grid-template-rows: minmax(0, 1fr);
+
+      > .@{class-prefix}-ai-chat-assistant {
+        display: none;
+      }
+
+      > .@{class-prefix}-embedded-preview-pane:not(.@{class-prefix}-preview-pane-preloading) {
+        grid-row: 1;
+        border-top: 0;
+      }
     }
   }
 
   .@{class-prefix}-panel-split-handle {
     display: none;
-  }
-
-  .@{class-prefix}-diff-detail-pane {
-    width: 100%;
-    flex-basis: auto;
   }
 }
 

@@ -104,7 +104,7 @@ export default function ApplicationForm({
           extra={
             isSettingsMode
               ? undefined
-              : '请输入一个新的项目目录，或选择一个空目录；已有 DevAgent Studio 应用目录不能复用。'
+              : '请输入一个新的项目目录，或选择一个空目录；已有 DevAgent Studio 应用目录不能复用；项目目录与客户端安装目录不能位于同一目录下。'
           }
         >
           {isSettingsMode ? (

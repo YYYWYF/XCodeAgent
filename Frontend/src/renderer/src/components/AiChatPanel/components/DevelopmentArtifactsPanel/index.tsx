@@ -14,6 +14,7 @@ import PageArtifactOverview from './PageArtifactOverview'
 
 type Props = ApplicationOutlineProps & {
   theme: 'light' | 'dark'
+  layoutControl?: ReactElement
   useBuiltinDatabase?: boolean
   initialEntityTab?: 'fields' | 'database'
   onBackToFieldMapping?: () => void
@@ -34,6 +35,7 @@ type Props = ApplicationOutlineProps & {
 /** 并排展示产物菜单与接口、实体详情，菜单选择不改变开发工作流。 */
 export default function DevelopmentArtifactsPanel({
   theme,
+  layoutControl,
   useBuiltinDatabase,
   initialEntityTab,
   onBackToFieldMapping,
@@ -63,8 +65,12 @@ export default function DevelopmentArtifactsPanel({
   )
   return (
     <div className={cx('development-artifacts-panel')}>
-      <aside aria-label="应用产物菜单" className={cx('development-artifacts-menu')}>
+      <aside
+        aria-label="应用产物菜单"
+        className={cx('development-artifacts-menu', layoutControl && 'development-artifacts-menu-with-layout')}
+      >
         <ApplicationOutline {...outlineProps} />
+        {layoutControl}
       </aside>
       <section
         aria-label={detailLabel ? `${detailLabel}详情` : '应用产物详情'}

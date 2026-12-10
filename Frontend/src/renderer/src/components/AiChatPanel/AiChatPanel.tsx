@@ -132,7 +132,7 @@ import RightPanelTabs, {
   type WorkspaceTab,
   type WorkspaceTabKey
 } from './components/RightPanelTabs'
-import RightPanelLayoutControl from './components/RightPanelLayoutControl'
+import RightPanelLayoutControl, { RightPanelContent } from './components/RightPanelLayoutControl'
 import WorkbenchDrawer from './components/WorkbenchDrawer'
 import ReleasedVersionPanel from './components/ReleasedVersionPanel'
 import SessionSidebar from './components/SessionSidebar'
@@ -4235,6 +4235,12 @@ export default function AiChatPanel({
     showGlobalFallback,
     displayedPlanExecutionMode
   )
+  // 入口反映实际占位：空面板靠右，验收专注预览只显示全宽这一档。
+  const displayedRightPanelLayout = acceptancePreviewFocus
+    ? 'full'
+    : showRightPanel
+      ? rightPanelLayout
+      : 'hidden'
   const activeSessionUpdatedAt = sessions.find(
     (session) => session.id === activeSessionId
   )?.updatedAt
@@ -5239,6 +5245,14 @@ export default function AiChatPanel({
     }
   }
 
+  const layoutControl = versionReadOnly ? undefined : (
+    <RightPanelLayoutControl
+      layoutLocked={acceptancePreviewFocus}
+      onChange={handleRightPanelLayoutChange}
+      value={displayedRightPanelLayout}
+    />
+  )
+
   return (
     <section
       className={cx(
@@ -5246,7 +5260,6 @@ export default function AiChatPanel({
         showRightPanel && 'embedded-preview-open',
         // 全宽：右侧铺满、对话区归零（样式见 .right-panel-full）。
         rightPanelLayout === 'full' && 'right-panel-full',
-        codeDiffPanel && 'diff-panel-open',
         acceptanceAwaiting && 'acceptance-awaiting',
         acceptancePreviewFocus && 'acceptance-preview-focus',
         elementInspectionActive && 'element-inspection-active',
@@ -5267,7 +5280,7 @@ export default function AiChatPanel({
           workspaceRoot={workspaceRoot}
         />
       ) : (
-        <div className={cx('ai-chat-assistant')}>
+        <div className={cx('ai-chat-assistant', !showRightPanel && 'ai-chat-assistant-with-layout')}>
           <SessionSidebar
             planningCatalogStatus={planningCatalogStatus}
             onPlanningCatalogRetry={onPlanningCatalogRetry}
@@ -5784,6 +5797,7 @@ export default function AiChatPanel({
               )}
             </div>
           }
+          {!showRightPanel && layoutControl}
         </div>
       )}
 
@@ -5838,17 +5852,6 @@ export default function AiChatPanel({
         />
       )}
 
-      {/* 三档布局控件全局只渲染一次（同一时刻只有一个右侧面板）。
-          分栏时贴在分隔条上，隐藏/全宽时退化为贴最右边线的细条。 */}
-      {showRightPanel || rightPanelLayout !== 'split' ? (
-        <RightPanelLayoutControl
-          docked={rightPanelLayout === 'split'}
-          floating={rightPanelLayout !== 'split'}
-          onChange={handleRightPanelLayoutChange}
-          value={rightPanelLayout}
-        />
-      ) : null}
-
       {!isApplicationPlanningPhase && workspaceRoot ? (
         <div
           className={cx('embedded-preview-pane', 'workspace-pane')}
@@ -5865,7 +5868,7 @@ export default function AiChatPanel({
               setRightPanelLayout('hidden')
             }}
           />
-          <div className={cx('workspace-content')}>
+          <RightPanelContent layoutControl={showRightPanel && rightPanel?.type === 'field-mapping' ? layoutControl : undefined}>
             <FieldMappingWorkspace
               key={workspaceRoot}
               workspaceRoot={workspaceRoot}
@@ -5879,7 +5882,7 @@ export default function AiChatPanel({
               onSelect={setApiDesignConfigTarget}
               onSaved={handleApiDesignConfigSaved}
             />
-          </div>
+          </RightPanelContent>
         </div>
       ) : null}
 
@@ -5890,7 +5893,7 @@ export default function AiChatPanel({
               setRightPanel(undefined)
               setRightPanelLayout('hidden')
             }} />
-          <div className={cx('workspace-content')}>
+          <RightPanelContent layoutControl={layoutControl}>
             <InternalApiDebugPanel key={internalDebugScope}
               workspaceRoot={application.workspaceRoot}
               selectionRequest={internalDebugSelectionRequest}
@@ -5900,7 +5903,7 @@ export default function AiChatPanel({
               onCatalogRetry={onPlanningCatalogRetry}
               control={previewRuntime.control} logsOpen={internalDebugLogsOpen}
               onLogsOpenChange={(open) => setInternalDebugLogsScope(open ? internalDebugScope : undefined)} />
-          </div>
+          </RightPanelContent>
         </div>
       )}
 
@@ -5917,6 +5920,7 @@ export default function AiChatPanel({
           />
           <div className={cx('workspace-content')}>
             <DevelopmentArtifactsPanel
+              layoutControl={layoutControl}
               planningCatalogStatus={planningCatalogStatus}
               onPlanningCatalogRetry={onPlanningCatalogRetry}
               theme={theme}
@@ -5975,7 +5979,7 @@ export default function AiChatPanel({
               setRightPanelLayout('hidden')
             }}
           />
-          <div className={cx('workspace-content')}>
+          <RightPanelContent layoutControl={layoutControl}>
             {isDesignPhase && activeDesignDocKey === 'ui-design' ? (
               <UiDesignPreviewPanel
                 activePageId={uiDesignActivePage?.pageId || ''}
@@ -6041,7 +6045,7 @@ export default function AiChatPanel({
                 title={designDocTitle}
               />
             )}
-          </div>
+          </RightPanelContent>
         </div>
       )}
 
@@ -6056,7 +6060,7 @@ export default function AiChatPanel({
               setRightPanelLayout('hidden')
             }}
           />
-          <div className={cx('workspace-content')}>
+          <RightPanelContent layoutControl={layoutControl}>
             <DocPanel
               content={reviewReportContent}
               docName="审查报告"
@@ -6064,7 +6068,7 @@ export default function AiChatPanel({
               generating={reviewReportLoading}
               title={reviewReportPath}
             />
-          </div>
+          </RightPanelContent>
         </div>
       )}
 
@@ -6079,7 +6083,7 @@ export default function AiChatPanel({
               setRightPanelLayout('hidden')
             }}
           />
-          <div className={cx('workspace-content')}>
+          <RightPanelContent layoutControl={layoutControl}>
             <TestReportDocument
               content={testReportContent}
               error={testReportError}
@@ -6087,7 +6091,7 @@ export default function AiChatPanel({
               title={testReportPath}
               workspaceRoot={application.workspaceRoot}
             />
-          </div>
+          </RightPanelContent>
         </div>
       )}
 
@@ -6109,7 +6113,7 @@ export default function AiChatPanel({
             }}
           />
           {/* 预览及其内联抽屉仅占用剩余高度，避让会动态换行的保存提示和验收底栏。 */}
-          <div className={cx('workspace-content')}>
+          <RightPanelContent layoutControl={preloadingAcceptancePreview ? undefined : layoutControl}>
             <BrowserPreviewPanel
               key={previewPane.acceptanceLoadKey ?? previewPane.pageRequest?.key}
               externalBrowser={externalBrowserPreview}
@@ -6131,7 +6135,7 @@ export default function AiChatPanel({
               onInspectingChange={setElementInspectionActive}
               onElementContextChange={setInspectedElementContext}
             />
-          </div>
+          </RightPanelContent>
           {acceptanceAwaiting && !currentAcceptancePreview && (
             <div className={cx('acceptance-footer')}>
               <div className={cx('acceptance-footer-notices')}>
@@ -6180,7 +6184,7 @@ export default function AiChatPanel({
               setRightPanelLayout('hidden')
             }}
           />
-          <div className={cx('workspace-content')}>
+          <RightPanelContent layoutControl={layoutControl}>
             <SourcePanel
               workspaceRoot={application.workspaceRoot || ''}
               initialFilePath={
@@ -6189,7 +6193,7 @@ export default function AiChatPanel({
                   : undefined
               }
             />
-          </div>
+          </RightPanelContent>
         </div>
       )}
 
@@ -6204,7 +6208,7 @@ export default function AiChatPanel({
               setRightPanelLayout('hidden')
             }}
           />
-          <div className={cx('workspace-content')}>
+          <RightPanelContent layoutControl={layoutControl}>
             {stageOutputMatchesSession ? (
               rightPanel.view === 'confirmation' && dagConfirmationPlan ? (
                 <StageOutputPanel
@@ -6241,19 +6245,21 @@ export default function AiChatPanel({
                 />
               ) : null
             ) : null}
-          </div>
+          </RightPanelContent>
         </div>
       )}
 
       {showRightPanel && codeDiffPanel && (
         <div className={cx('embedded-preview-pane', 'diff-detail-pane')}>
-          <CodeDiffDetailPanel
-            codeChanges={codeDiffPanel.codeChanges}
-            selectedPath={codeDiffPanel.selectedPath}
-            onClose={() => {
-              setRightPanel(undefined)
-            }}
-          />
+          <RightPanelContent layoutControl={layoutControl}>
+            <CodeDiffDetailPanel
+              codeChanges={codeDiffPanel.codeChanges}
+              selectedPath={codeDiffPanel.selectedPath}
+              onClose={() => {
+                setRightPanel(undefined)
+              }}
+            />
+          </RightPanelContent>
         </div>
       )}
     </section>
