@@ -5935,7 +5935,6 @@ export default function AiChatPanel({
               onOpenDatabaseSources={handleMappingDatabaseSources}
               onOpenBuiltinEntityTable={handleMappingBuiltinEntity}
               sourceRefreshKey={mappingSourceRefreshKey}
-              onSelect={setApiDesignConfigTarget}
               onSaved={handleApiDesignConfigSaved}
             />
           </RightPanelContent>
