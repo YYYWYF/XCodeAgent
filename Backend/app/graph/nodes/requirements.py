@@ -31,6 +31,7 @@ from app.services.requirement_spec import (
     validate_authorization_requirements,
     validate_requirement_spec_confirmation_readiness,
 )
+from app.services.requirement_materials import read_requirement_materials
 from app.services.requirement_spec_carryover import read_requirement_spec_carryover
 from app.services.requirement_spec_merger import (
     merge_requirement_spec,
@@ -382,6 +383,9 @@ def requirements(state: ProjectState) -> dict:
         interaction,
         application_planning_scope=application_planning_scope,
     )
+    # 图片只提供业务观察，不混入用户原文或权限事实提取；版本切换也不会沿用首轮材料。
+    images = read_requirement_materials(workspace or "", state.get("active_thread_id", "")) if application_planning_scope else []
+    material_context = {"screenshot_observations": tuple((image.page_name, image.observations) for image in images)} if images else {}
     analysis = analyze_requirements_with_chat_model(
         analysis_request,
         existing_spec=llm_reference_spec,
@@ -389,6 +393,7 @@ def requirements(state: ProjectState) -> dict:
         clarification_round=clarification_round,
         on_token=_llm_token_callback,
         business_operation=("revise_requirements" if revision_requested else "clarify_requirements" if clarification_round else "analyze_requirements"),
+        **material_context,
     )
     spec = apply_authoritative_datasource_type(
         analysis["requirement_spec"],

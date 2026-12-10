@@ -1,6 +1,6 @@
 import { randomUUID } from '@ag-ui/client'
 import type { AgentSubscriber } from '@ag-ui/client'
-import type { ApplicationConfig, ApplicationSchemaConfig, ApplicationLifecycle, ManagedDatabaseRegistration } from '../typings'
+import type { ApplicationConfig, ApplicationSchemaConfig, ApplicationLifecycle, ManagedDatabaseRegistration, RequirementImageEvidence } from '../typings'
 import { createAgUiHttpAgent } from './authentication'
 import type { RepositoryBranchOutcome } from './repositoryBranch'
 import { isBackendTransportError } from './backendRequestFailure'
@@ -93,14 +93,16 @@ export async function getApplicationLifecycleSummary(
 export async function initializeApplication(
   application: ApplicationConfig,
   configuration: ApplicationSchemaConfig,
-  threadId: string
+  threadId: string,
+  requirementImages: RequirementImageEvidence[] = []
 ): Promise<{ application: ApplicationConfig; lifecycle: ApplicationLifecycle }> {
   const result = await runApplicationLifecycleRequest(threadId, {
     action: 'initialize_application', workspaceRoot: application.workspaceRoot,
-    application: { id: application.id, appName: application.appName }, configuration
+    application: { id: application.id, appName: application.appName }, configuration,
+    ...(requirementImages.length ? { requirementImages } : {})
   })
   if (!result.configuration || !result.workspaceRoot) throw new Error('创建接口没有返回完整应用配置和目录。')
-  // 暂存事务续接可能来自上次窗口，由后端返回原应用和规划线程身份。
+  // 暂存事务续接可能来自上次窗口，由后端返回已登记的应用身份。
   const lifecycle = result.lifecycle
   if (!lifecycle) throw new Error('创建接口没有返回应用身份。')
   return { application: {

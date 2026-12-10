@@ -36,6 +36,8 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
   const branchEdited = useRef(false)
   const branchName = Form.useWatch('branchName', form) ?? 'v1_0'
   const repoUrl = Form.useWatch('repoUrl', form) ?? ''
+  const requirementImages = Form.useWatch('requirementImages', form)
+  const recognizingImage = requirementImages?.some((image) => image.status === 'recognizing')
   const branchValidation = useBranchNameValidation({
     enabled: modalOpen, repoUrl, branchName, localNames: [], suggestionBase: 'v1_0', includeBase: true
   })
@@ -117,7 +119,10 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
         hasDynamicRoutes: false,
         lastOpenedAt: Date.now()
       }
-      const created = await initializeApplication(application, persistedSchema, planningThreadId)
+      const imageEvidence = (values.requirementImages ?? []).flatMap((image) =>
+        image.status === 'recognized' && image.evidence ? [image.evidence] : []
+      )
+      const created = await initializeApplication(application, persistedSchema, planningThreadId, imageEvidence)
       const persistedApplication = await saveApplication({ ...created.application, planningThreadId })
       // 业务功能埋点：新建应用完成
       emitTelemetryEvent({
@@ -160,7 +165,7 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
         maskClosable={false}
         maskTransitionName=""
         okText="创建并规划页面"
-        okButtonProps={{ disabled: branchValidation.checking || Boolean(branchValidation.error) }}
+        okButtonProps={{ disabled: branchValidation.checking || Boolean(branchValidation.error) || recognizingImage }}
         cancelButtonProps={{ disabled: creating }}
         closable={!creating}
         onCancel={() => { if (!creatingRef.current) setModalOpen(false) }}

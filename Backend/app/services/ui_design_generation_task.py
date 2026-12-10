@@ -42,6 +42,7 @@ class UiDesignGenerationTask:
     page_key: str
     action: str
     template_id: str = ""
+    screenshot_visual_notes: tuple[str, ...] = ()
 
 
 class UiDesignGenerationCancelled(RuntimeError):
@@ -64,7 +65,10 @@ def generate_page_entry(task: UiDesignGenerationTask, *, should_cancel: Callable
                 should_cancel=should_cancel, business_operation="adapt_ui_design_template",
             )
         else:
-            code = generate_page_react_code(task.spec_page, task.page_key, task.project_dir, should_cancel=should_cancel)
+            code = generate_page_react_code(
+                task.spec_page, task.page_key, task.project_dir, should_cancel=should_cancel,
+                **({"screenshot_visual_notes": task.screenshot_visual_notes} if task.screenshot_visual_notes else {}),
+            )
         if should_cancel():
             raise UiDesignGenerationCancelled("页面设计生成已取消。")
         return build_ui_page_manifest(task.spec_page, page_key=task.page_key, code=code,

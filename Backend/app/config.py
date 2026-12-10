@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from app.model_connection_config import load_transmit_settings, validate_model_transport
+from app.model_connection_config import load_transmit_settings, service_url, validate_model_transport
 from app.environment import load_backend_environment
 
 load_backend_environment()
@@ -52,6 +52,13 @@ class Settings:
     ui_design_model_provider: str = ""
     ui_design_model_custom_headers: dict[str, str] = field(default_factory=dict)
     ui_design_model_trust_env: bool | None = None
+    # 材料识别独立直连，不复用普通工作流或 UI 设计的模型实例。
+    material_model_base_url: str = ""
+    material_model_api_key: str = field(default="", repr=False)
+    material_model_name: str = ""
+    material_model_provider: str = ""
+    material_model_custom_headers: dict[str, str] | None = field(default=None, repr=False)
+    material_model_trust_env: bool | None = None
     ui_design_max_tokens: int = 32768
     # UI 设计稿生成后校验失败时的自动修复重试次数（回喂错误给 LLM 让其修正）。
     # 默认 1：外层校验重试 1 次 + 内层 API 重试 1 次，最坏 4 次 LLM 调用，
@@ -149,6 +156,46 @@ class Settings:
             ),
         )
 
+    def for_material_model(self) -> "Settings":
+        """解析材料识别的直连配置；换网关或协议时不继承原网关凭据。"""
+        try:
+            base_url = service_url(self.material_model_base_url or self.model_base_url)
+        except ValueError:
+            raise ValueError("请设置有效的 MATERIAL_MODEL_BASE_URL（不含凭据的 HTTP(S) 地址）。") from None
+        provider = self.material_model_provider or self.model_provider
+        if provider == "openai-compatible":
+            provider = "openai"
+        if provider not in {"openai", "anthropic"}:
+            raise ValueError("MATERIAL_MODEL_PROVIDER 必须为 openai 或 anthropic。")
+        same_connection = (
+            self.model_transport == "direct"
+            and base_url == self.model_base_url.strip().rstrip("/")
+            and provider == self.model_provider
+        )
+        api_key = self.material_model_api_key or (self.model_api_key if same_connection else "")
+        model_name = self.material_model_name or (self.model_name if self.model_transport == "direct" else "")
+        if not api_key or not _DISPLAY_MODEL_SUFFIX.sub("", model_name).strip():
+            raise ValueError("请配置 MATERIAL_MODEL_API_KEY 和 MATERIAL_MODEL_NAME。")
+        headers = self.material_model_custom_headers
+        if headers is None:
+            headers = self.model_custom_headers if same_connection else {}
+            if self.material_model_api_key:
+                # 单独填写的 API Key 优先于全局自定义头里的 SDK 凭据。
+                headers = {key: value for key, value in headers.items() if key.lower() not in {"authorization", "x-api-key"}}
+        return dataclasses.replace(
+            self,
+            model_transport="direct",
+            model_base_url=base_url,
+            model_api_key=api_key,
+            model_name=model_name,
+            model_provider=provider,
+            model_custom_headers=dict(headers),
+            model_opencode_go_headers_enabled=same_connection and self.model_opencode_go_headers_enabled,
+            model_trust_env=self.material_model_trust_env if self.material_model_trust_env is not None else (
+                same_connection and self.model_trust_env
+            ),
+        )
+
     @classmethod
     def from_env(cls) -> "Settings":
         """从环境变量加载模型、UI/DAG 专属生成和持久化配置。"""
@@ -167,6 +214,7 @@ class Settings:
             raise RuntimeError("Only MODEL_PROVIDER=openai or anthropic is supported.")
         custom_headers_raw = os.getenv("MODEL_CUSTOM_HEADERS", "")
         custom_headers = _parse_custom_headers(custom_headers_raw)
+        material_headers = os.getenv("MATERIAL_MODEL_CUSTOM_HEADERS")
         return cls(
             model_transport=transport,
             **load_transmit_settings(transport),
@@ -213,6 +261,15 @@ class Settings:
             ),
             ui_design_max_tokens=int(
                 os.getenv("DEVAGENTSTUDIO_UI_DESIGN_MAX_TOKENS", "32768")
+            ),
+            material_model_base_url=os.getenv("MATERIAL_MODEL_BASE_URL", "").strip(),
+            material_model_api_key=os.getenv("MATERIAL_MODEL_API_KEY", "").strip(),
+            material_model_name=os.getenv("MATERIAL_MODEL_NAME", "").strip(),
+            material_model_provider=os.getenv("MATERIAL_MODEL_PROVIDER", "").strip().lower(),
+            material_model_custom_headers=_parse_custom_headers(material_headers) if material_headers is not None else None,
+            material_model_trust_env=(
+                _env_bool("MATERIAL_MODEL_TRUST_ENV", default=False)
+                if os.getenv("MATERIAL_MODEL_TRUST_ENV") is not None else None
             ),
             ui_design_max_retries=int(
                 os.getenv("DEVAGENTSTUDIO_UI_DESIGN_MAX_RETRIES", "1")

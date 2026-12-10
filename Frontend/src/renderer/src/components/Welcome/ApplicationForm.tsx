@@ -22,6 +22,7 @@ import {
 import { TabHintInput } from './components/TabHintInput'
 import DatasourceConfigFields from './DatasourceConfigFields'
 import ApplicationConfigEditor from './ApplicationConfigEditor'
+import RequirementImageInputs from '../RequirementDescriptionEditor/MaterialInputs'
 
 const { Text } = Typography
 
@@ -181,10 +182,30 @@ export default function ApplicationForm({
           className={cx('application-form-scenario')}
           label="应用需求描述"
           name="senario"
-          rules={isSettingsMode ? undefined : [{ required: true, whitespace: true, message: '请输入应用需求描述' }]}
+          rules={isSettingsMode ? undefined : [{
+            // 截图材料有独立校验；这里只要求文字与图片至少有一种输入。
+            validator: (_rule, value?: string) => value?.trim() || form.getFieldValue('requirementImages')?.length
+              ? Promise.resolve() : Promise.reject(new Error('请输入应用需求描述，或添加截图。'))
+          }]}
+          dependencies={isSettingsMode ? undefined : ['requirementImages']}
         >
           <RequirementDescriptionEditor readOnly={isSettingsMode} rows={18} />
         </Form.Item>
+        {!isSettingsMode && (
+          <Form.Item
+            className={cx('requirement-material-item')}
+            label="参考截图"
+            name="requirementImages"
+            rules={[{
+              // 不默默略过失败或未识别的文件，由用户主动重试或移除。
+              validator: (_rule, images?: ApplicationDraft['requirementImages']) =>
+                images?.some((image) => image.status !== 'recognized' || !image.evidence)
+                  ? Promise.reject(new Error('请先识别已选截图，或移除不使用的截图。')) : Promise.resolve()
+            }]}
+          >
+            <RequirementImageInputs disabled={disabled} />
+          </Form.Item>
+        )}
         <Form.Item
           label="码云地址"
           name="repoUrl"

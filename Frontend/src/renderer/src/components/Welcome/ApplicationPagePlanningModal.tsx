@@ -8,6 +8,10 @@ import {
 } from '../../service/activeApplicationPlanning'
 import { applicationPlanningRecoveryIncident } from '../../service/applicationPlanningRecoveryIncident'
 import { isAuthenticationFailure } from '../../service/authentication'
+import {
+  RequirementMaterialReferencesContext,
+  useRequirementMaterialReferences
+} from '../../service/requirementMaterials'
 import { cx } from '../../utils'
 import { formatError } from './utils'
 import ApplicationPlanningRecoveryIncidentCard from '../ApplicationPlanningRecoveryIncidentCard'
@@ -125,6 +129,9 @@ export default function ApplicationPagePlanningModal({
     workflow?.summary?.status !== 'completed'
   const streamingUiTotal = planningUiDesignPageTotal(workflow)
   const isTechnicalPlanConfirmation = technicalPlanConfirmationReady(workflow)
+  const screenshotReferences = useRequirementMaterialReferences(
+    application.workspaceRoot, workflow, visible && inUiConfirmationStage
+  )
 
   // 将保存结果转为确认卡的文档展示反馈，视图不构造或写入 Workflow。
   const handleSaveRequirementSpec = async (
@@ -204,14 +211,17 @@ export default function ApplicationPagePlanningModal({
                 </div>
               ) : null}
               {!showingProgress && workflow && hasClarification ? (
-                <ApplicationPlanningQuestionPanel
-                  disabled={running}
-                  onSaveRequirementSpec={handleSaveRequirementSpec}
-                  onReturnHome={onReturnHome}
-                  onSubmit={onSubmit}
-                  rootPath={application.menus?.rootPath || '/'}
-                  workflow={workflow}
-                />
+                <RequirementMaterialReferencesContext.Provider value={screenshotReferences}>
+                  <ApplicationPlanningQuestionPanel
+                    disabled={running}
+                    onSaveRequirementSpec={handleSaveRequirementSpec}
+                    onReturnHome={onReturnHome}
+                    onSubmit={onSubmit}
+                    rootPath={application.menus?.rootPath || '/'}
+                    workflow={workflow}
+                    workspaceRoot={application.workspaceRoot}
+                  />
+                </RequirementMaterialReferencesContext.Provider>
               ) : null}
               {!showingProgress && workflow && !hasClarification ? (
                 <div className={cx('page-planning-loading')}>

@@ -20,6 +20,7 @@ from app.services.application_config.initial_administrators import validate_new_
 from app.services.application_lifecycle import ensure_application_lifecycle, load_application_lifecycle
 from app.services.managed_database_registration import ensure_managed_database_registration
 from app.services.repository_branch import assert_remote_branch_available
+from app.services.requirement_materials import RequirementImageEvidence, write_requirement_materials
 
 _CREATION_LOCK = threading.Lock()
 _LOGGER = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ def _assert_empty_target(target: Path) -> None:
 def initialize_application(
         workspace: str, *, application_id: str, application_name: str,
         configuration: dict[str, Any], thread_id: str,
+        requirement_images: list[RequirementImageEvidence] | None = None,
 ) -> tuple[ApplicationLifecycle, dict[str, Any]]:
     """隔离应用配置、生命周期和数据库注册，全部就绪才原子提交元数据目录。"""
 
@@ -82,7 +84,8 @@ def initialize_application(
             pending = json.loads(request_file.read_text(encoding="utf-8"))
             if pending["configuration"] != configuration:
                 raise ValueError("该创建请求的数据库注册尚未收口，请保持原配置重试。")
-            application_id, thread_id = pending["applicationId"], pending["threadId"]
+            # 数据库重试沿用原应用身份，图片摘要仍绑定本次窗口要启用的规划线程。
+            application_id = pending["applicationId"]
         else:
             staging.mkdir(mode=0o700, exist_ok=True)
             request_file.write_text(json.dumps({
@@ -122,6 +125,7 @@ def initialize_application(
                 prepared.mkdir()
                 for name in ("application.json", "application-lifecycle.json"):
                     (prepared / name).write_bytes((metadata / name).read_bytes())
+                write_requirement_materials(prepared, thread_id, requirement_images or [])
                 _assert_empty_target(target)
                 created_target = not target.exists()
                 if created_target:

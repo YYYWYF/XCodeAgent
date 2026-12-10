@@ -1,0 +1,152 @@
+"""独立材料 AG-UI 操作：识图，以及 UI 审阅中的布局参考关联。"""
+
+from pathlib import Path
+from typing import Any, AsyncIterator, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from app.config import Settings
+from app.protocols.ag_ui_action_stream import (
+    AgUiActionProgress, AgUiActionResult, ProgressReporter, build_ag_ui_action_stream,
+)
+from app.protocols.application_planning_interrupt import application_planning_interrupt_from_snapshot
+from app.protocols.application_planning_run_lock import application_planning_run_lock
+from app.protocols.workflow.run_control import workflow_run_registry
+from app.services.material_recognition import (
+    IMAGE_MIME_TYPES, MAX_SOURCE_BYTES, ImageRecognitionRequest, recognize_requirement_image,
+)
+from app.services.product_plan import deleted_page_ids_from_spec
+from app.services.recovery_checkpoint import checkpoint_thread_exists
+from app.services.requirement_materials import RequirementMaterialBinding, requirement_material_references
+
+_EVENT = "requirement-material"
+_STATE = "requirementMaterial"
+_REFERENCE_EVENT = "requirement-material-references"
+_REFERENCE_STATE = "requirementMaterialReferences"
+
+
+class _MaterialReferenceRequest(BaseModel):
+    """只接受当前规划审阅门身份及一张截图的关联选择。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
+    action: Literal["get", "set_binding"]
+    workspaceRoot: str = Field(min_length=1, max_length=4096)
+    planningThreadId: str = Field(min_length=1, max_length=256)
+    gateId: str = Field(min_length=1, max_length=256)
+    artifactRevision: str = Field(min_length=1, max_length=64)
+    binding: RequirementMaterialBinding | None = None
+
+    @model_validator(mode="after")
+    def validate_binding_action(self):
+        """查询不带写入字段，显式保存必须携带目标选择。"""
+        if (self.action == "set_binding") != (self.binding is not None):
+            raise ValueError("截图关联动作与提交内容不匹配。")
+        return self
+
+
+def requirement_material_capabilities() -> dict[str, Any]:
+    """发布唯一图片识别入口，以及当前输入、事件和状态约定。"""
+    return {
+        "endpoint": "/requirement-materials/run", "transport": "ag-ui-sse",
+        "inputField": f"forwardedProps.{_STATE}", "mediaTypes": list(IMAGE_MIME_TYPES),
+        "maxImageBytes": MAX_SOURCE_BYTES, "customEventName": _EVENT, "stateSnapshotKey": _STATE,
+        "workflowIndependent": True,
+        "uiDesignReferences": {
+            "inputField": f"forwardedProps.{_REFERENCE_STATE}",
+            "actions": ["get", "set_binding"], "bindingModes": ["auto", "manual", "ignore"],
+            "customEventName": _REFERENCE_EVENT, "stateSnapshotKey": _REFERENCE_STATE,
+            "authority": "current-ui-design-review", "getIsReadOnly": True,
+            "appliedOn": "next-regenerate-only",
+        },
+    }
+
+
+async def _run_material_reference_action(request: _MaterialReferenceRequest) -> AgUiActionResult:
+    """只读取当前确认门的 ProductPlan，不执行 Graph，也不修改正式产物。"""
+    from app.graph.application_planning_workflow import application_planning_graph_for_request
+
+    workspace = Path(request.workspaceRoot).expanduser()
+    if not workspace.is_absolute():
+        raise ValueError("读取截图关联需要有效的应用工作区。")
+    workspace = str(workspace.resolve())
+    thread_id = request.planningThreadId
+    inactive = "当前 UI 设计稿不在该审阅版本，请返回最新确认卡后重试。"
+    # 串行核对审阅门及保存，不能与同线程的正式确认或重新生成跨越彼此的版本。
+    async with application_planning_run_lock(thread_id):
+        if workflow_run_registry.is_workspace_deleting(workspace) or not await checkpoint_thread_exists(workspace, thread_id):
+            raise ValueError(inactive)
+        graph = await application_planning_graph_for_request(workspace=workspace)
+        snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+        state = snapshot.values
+        gate = application_planning_interrupt_from_snapshot(snapshot) or {}
+        plan = state.get("product_plan") or {}
+        spec = state.get("requirement_spec") or {}
+        source_workspace = state.get("workspace")
+        if (
+            not source_workspace or Path(source_workspace).resolve() != Path(workspace)
+            or state.get("active_thread_id") != thread_id
+            or state.get("workflow_scope") != "application_planning"
+            or gate.get("phase") != "ui_confirmation" or gate.get("artifact") != "ui_designs"
+            or gate.get("gateId") != request.gateId or gate.get("artifactRevision") != request.artifactRevision
+            or spec.get("confirmation_status") != "confirmed" or plan.get("confirmation_status") != "confirmed"
+            or workflow_run_registry.is_workspace_deleting(workspace)
+        ):
+            raise ValueError(inactive)
+        pages = [page for page in plan.get("pages", []) if isinstance(page, dict)]
+        deleted = deleted_page_ids_from_spec(spec, state.get("requirement_spec_diff"))
+        references = requirement_material_references(workspace, thread_id, pages, deleted, binding=request.binding)
+    return AgUiActionResult(
+        data={"references": references},
+        message="截图关联已保存，下次生成时生效。" if request.binding else "已读取截图关联。",
+    )
+
+
+def _build_reference_stream(*, payload: dict[str, Any], raw: Any, accept: str | None) -> AsyncIterator[str]:
+    """用独立材料运行返回完整生命周期，业务校验失败不改动原规划运行。"""
+    async def operation() -> AgUiActionResult:
+        """拒绝无效请求且不在错误事件中回显请求数据或本机路径。"""
+        try:
+            request = _MaterialReferenceRequest.model_validate(raw)
+        except ValidationError:
+            raise ValueError("截图关联请求无效，请从当前设计稿重新操作。") from None
+        try:
+            return await _run_material_reference_action(request)
+        except (OSError, RuntimeError):
+            raise ValueError("无法访问当前设计稿的截图关联，请重试。") from None
+
+    return build_ag_ui_action_stream(
+        payload=payload, event_name=_REFERENCE_EVENT, state_key=_REFERENCE_STATE,
+        run_id_prefix=_REFERENCE_EVENT, operation=operation,
+        error_message_prefix="截图关联操作失败", accept=accept, register_workspace_run=False,
+    )
+
+
+def build_requirement_material_stream(
+    *, payload: dict[str, Any], settings: Settings, accept: str | None = None,
+) -> AsyncIterator[str]:
+    """分发两类独立材料动作；识图与 UI 绑定均不推进原规划 Graph。"""
+    forwarded = payload.get("forwardedProps")
+    props = forwarded if isinstance(forwarded, dict) else {}
+    if _REFERENCE_STATE in props:
+        return _build_reference_stream(payload=payload, raw=props[_REFERENCE_STATE], accept=accept)
+
+    async def operation(report: ProgressReporter) -> AgUiActionResult:
+        """校验单图载荷并识别；任何失败都不写入材料或新建应用。"""
+        try:
+            request = ImageRecognitionRequest.model_validate(props.get(_STATE))
+        except ValidationError:
+            raise ValueError("请提交一张不超过 8 MB 的 PNG、JPG 或 WebP 图片。") from None
+
+        async def retry() -> None:
+            """只投影提示，不把上游错误、源文件名或原图放进事件。"""
+            await report(AgUiActionProgress("retrying", "识别服务响应异常，正在缩小图片后重试…", 65))
+
+        await report(AgUiActionProgress("recognizing", "正在识别截图中的页面和布局…", 15))
+        evidence = await recognize_requirement_image(request, settings, on_retry=retry)
+        return AgUiActionResult({"evidence": evidence.model_dump(by_alias=True)}, "截图识别完成，请核对结果。")
+
+    return build_ag_ui_action_stream(
+        payload=payload, event_name=_EVENT, state_key=_STATE, run_id_prefix=_EVENT,
+        progress_operation=operation, error_message_prefix="截图识别失败", accept=accept,
+        register_workspace_run=False,
+    )

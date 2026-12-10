@@ -103,6 +103,10 @@ import StageOutputPanel from './components/StageOutputPanel'
 import DevelopmentArtifactsPanel from './components/DevelopmentArtifactsPanel'
 import InternalApiDebugPanel from './components/InternalApiDebug'
 import UiDesignPreviewPanel from './components/UiDesignPreviewPanel'
+import {
+  RequirementMaterialReferencesContext,
+  useRequirementMaterialReferences
+} from '../../service/requirementMaterials'
 import MessageList from './components/MessageList'
 import AgentErrorCard from '../AgentErrorCard'
 import RetryEntryNotice from '../RetryEntryNotice'
@@ -5228,6 +5232,13 @@ export default function AiChatPanel({
     }
   }
 
+  // 确认卡与右侧预览共用一次本地摘要读取；历史与其他会话不发关联请求。
+  const screenshotReferences = useRequirementMaterialReferences(
+    application.workspaceRoot,
+    currentPlanningWorkflow,
+    isDesignPhase && businessPlanningSessionActive && !planningHistoryOnly && !versionReadOnly
+  )
+
   return (
     <section
       className={cx(
@@ -5244,6 +5255,7 @@ export default function AiChatPanel({
       ref={panelRef}
       style={panelStyle}
     >
+      <RequirementMaterialReferencesContext.Provider value={screenshotReferences}>
       {versionReadOnly ? (
         // 历史分支：不保留历史会话，只提供应用文件与应用预览两个只读入口。
         <ReleasedVersionPanel
@@ -6245,6 +6257,7 @@ export default function AiChatPanel({
           />
         </div>
       )}
+      </RequirementMaterialReferencesContext.Provider>
     </section>
   )
 }

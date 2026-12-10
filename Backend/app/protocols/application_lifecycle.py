@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.execution_recovery import ExecutionRecoveryProjection
 from app.services.recovery_read_diagnostic import recovery_read_error
+from app.services.requirement_materials import MAX_REQUIREMENT_IMAGES, RequirementImageEvidence
 from app.protocols.ag_ui_action_stream import (
     AgUiActionResult,
     build_ag_ui_action_stream,
@@ -56,7 +57,7 @@ class ApplicationLifecycleApplication(BaseModel):
 class ApplicationLifecycleAction(BaseModel):
     """校验生命周期创建、读取、模板生成和 Session 收口动作。"""
 
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", hide_input_in_errors=True)
 
     action: Literal[
         "create",
@@ -76,6 +77,9 @@ class ApplicationLifecycleAction(BaseModel):
     workspace_root: str = Field(alias="workspaceRoot", min_length=1, max_length=4096)
     application: ApplicationLifecycleApplication | None = None
     configuration: dict[str, Any] | None = None
+    requirement_images: list[RequirementImageEvidence] = Field(
+        default_factory=list, alias="requirementImages", max_length=MAX_REQUIREMENT_IMAGES,
+    )
     session_id: str | None = Field(default=None, alias="sessionId", max_length=256)
     session_thread_id: str | None = Field(default=None, alias="sessionThreadId", max_length=256)
     planning_thread_id: str | None = Field(default=None, alias="planningThreadId", min_length=1, max_length=256)
@@ -92,6 +96,8 @@ class ApplicationLifecycleAction(BaseModel):
     def validate_release_session_id(self) -> "ApplicationLifecycleAction":
         """要求 Session Pending 收口动作携带合法的非空 sessionId。"""
 
+        if self.requirement_images and self.action != "initialize_application":
+            raise ValueError("截图摘要只支持随新建应用提交。")
         if self.action == "initialize_application":
             from app.services.application_config.schema import validate_application_configuration
             from app.services.application_config.initial_administrators import validate_new_admins
@@ -134,6 +140,7 @@ def application_lifecycle_capabilities() -> dict[str, Any]:
         "transport": "ag-ui-sse",
         "stateFile": ".devagentstudio/application-lifecycle.json",
         "actionField": "forwardedProps.applicationLifecycle",
+        "initializeApplication": {"optionalField": "requirementImages", "maxImages": MAX_REQUIREMENT_IMAGES},
         "actions": [
             "create",
             "initialize_application",
@@ -282,6 +289,7 @@ def build_application_lifecycle_ag_ui_stream(
                 application_name=request.application.app_name,
                 configuration=request.configuration,
                 thread_id=str(payload.get("threadId") or ""),
+                requirement_images=request.requirement_images,
             )
             return AgUiActionResult(data={
                 "action": request.action,

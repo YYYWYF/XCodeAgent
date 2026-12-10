@@ -499,10 +499,27 @@ export interface ApplicationBranch {
   }
 }
 
+/** 材料识别返回的业务观察与布局笔记，不包含原图或文件名。 */
+export interface RequirementImageEvidence {
+  pageName: string
+  observations: string
+  visualNotes: string
+}
+
+/** 原始文件和识别状态只存在于当前新建应用表单，不进入应用配置。 */
+export interface RequirementImageDraft {
+  id: string
+  file: File
+  status: 'pending' | 'recognizing' | 'recognized' | 'failed'
+  evidence?: RequirementImageEvidence
+  error?: string
+}
+
 export interface ApplicationDraft {
   appName: string
   appIcon: string
   senario: string
+  requirementImages?: RequirementImageDraft[]
   projectPath: string
   repoUrl: string
   /**

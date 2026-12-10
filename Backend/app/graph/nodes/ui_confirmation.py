@@ -32,6 +32,7 @@ from app.services.product_plan import (
     deleted_page_ids_from_spec,
     require_current_product_plan,
 )
+from app.services.requirement_materials import visual_notes_by_page
 from app.services.ui_design_generation_pool import (
     UI_DESIGN_STATUS_GENERATING,
     UI_DESIGN_STATUS_QUEUED,
@@ -901,6 +902,10 @@ async def _enqueue_ui_design_generation(
     workspace = str(workspace_root(state))
     project_dir = str(ui_design_project_dir(workspace))
     spec_pages = {_page_id(p): p for p in _page_list(state) if _page_id(p)}
+    # 展示和生成共用手动优先的关联规则；选模板时仍以用户选择为准。
+    notes_by_page = visual_notes_by_page(
+        workspace, state.get("active_thread_id", ""), list(spec_pages.values()), _deleted_page_ids(state),
+    )
     existing_pages = {str(p.get("pageId") or ""): p for p in pages}
 
     # 解析 action：支持单页 {pageId, action, templateId?} 或批量 {actions:[...]}。
@@ -946,6 +951,7 @@ async def _enqueue_ui_design_generation(
                 page_key=page_key,
                 action=sub_type,
                 template_id=str(item.get("templateId") or "").strip(),
+                screenshot_visual_notes=notes_by_page.get(page_id, ()) if sub_type == "regenerate" else (),
             )
         )
 

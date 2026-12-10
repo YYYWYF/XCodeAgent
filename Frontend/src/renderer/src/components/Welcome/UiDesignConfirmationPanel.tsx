@@ -8,7 +8,7 @@ import {
   ReloadOutlined
 } from '@ant-design/icons'
 import { Alert, Button, Input, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type {
   UiDesignIterationOrigin,
@@ -33,6 +33,8 @@ import {
 import IterationBadge from '../IterationBadge'
 import DesignRenderer from '../DesignRenderer/DesignRenderer'
 import { getAvailableTemplates } from '../../service/templateService'
+import { UiDesignScreenshotReferenceBadge, UiDesignScreenshotReferences } from '../RequirementDescriptionEditor/MaterialInputs'
+import { RequirementMaterialReferencesContext } from '../../service/requirementMaterials'
 import './UiDesignConfirmationPanel.less'
 
 const { Paragraph, Text } = Typography
@@ -184,6 +186,12 @@ export default function UiDesignConfirmationPanel({
     retry: refreshUiDesigns } = useUiDesignPagesWithCode(workspaceRoot, rawPages)
   // 终态只来自后台落盘事实，停止请求发出时不提前覆盖成 cancelled。
   const pages = pagesWithCode
+  const screenshotReferences = useContext(RequirementMaterialReferencesContext)
+  const savingScreenshotBinding = screenshotReferences?.savingIndex !== undefined
+  const screenshotPages = useMemo(() => pages.flatMap((page) =>
+    page.pageId && !isPageDeleted(page)
+      ? [{ pageId: page.pageId, name: page.name || page.pageId, path: page.path }]
+      : []), [pages])
   // 最终确认被后端事实校验拒绝时，直接展示确定性错误而不是只停留在当前页面。
   const validationErrors = useMemo(() => {
     const value = clarification?.validation_errors
@@ -412,7 +420,7 @@ export default function UiDesignConfirmationPanel({
 
   /** 等待在途设计任务结束后提交确认，不要求所有页面生成成功。 */
   const confirmAll = (): void => {
-    if (disabled || uiGenerationInProgress) return
+    if (disabled || uiGenerationInProgress || savingScreenshotBinding) return
     const feedbackText = feedback.trim()
     if (feedbackText) {
       // 确认按钮带有修改意见时仍按 UI 调整提交，不能把意见吞成确认。
@@ -473,7 +481,7 @@ export default function UiDesignConfirmationPanel({
   // queued/generating）的页跳过，避免重复入队。
   const submitPageAction = useCallback(
     (pageId: string, action: 'select_template' | 'regenerate', templateId?: string): void => {
-      if (actingSet.has(pageId)) return
+      if (savingScreenshotBinding || actingSet.has(pageId)) return
       const page = pages.find((p) => (p.pageId || '') === pageId)
       if (page && isPageGenerating(page)) return
       // 并发上限与后端 pool 对齐：用 ref 实时计数已入队页面，避免快速连点时
@@ -493,7 +501,7 @@ export default function UiDesignConfirmationPanel({
       // 无 run 进行中：立即提交单页动作，生成由后台 pool 异步完成。
       flushPendingActions()
     },
-    [actingSet, flushPendingActions, generatingPageIds, isPageGenerating, onActivePageChange, pages, setActingPageIds]
+    [actingSet, flushPendingActions, generatingPageIds, isPageGenerating, onActivePageChange, pages, savingScreenshotBinding, setActingPageIds]
   )
 
   // 从输入框文本解析 @页面名 提及，映射回 pageId。按已知页面名/ID 做最长匹配，
@@ -515,7 +523,7 @@ export default function UiDesignConfirmationPanel({
   const submitAdjustPages = useCallback((): void => {
     // 生成中不发新 run：同 thread 不能并发，提交会被 checkpoint 约束吞掉（点了没反应）。
     // 按钮与 Enter 已各自拦一道，这里再兜一道，覆盖任何新增的调用入口。
-    if (uiGenerationInProgress) return
+    if (uiGenerationInProgress || savingScreenshotBinding) return
     const { pageIds, instruction } = parseMentionedPageIds(feedback)
     if (!instruction) return
     // 'adjust' 是全局哨兵（禁用跳过/进入规划等动作）；同时带上真实目标页 id，
@@ -534,7 +542,7 @@ export default function UiDesignConfirmationPanel({
       __applicationPlanningAction: 'ui_action'
     })
     setFeedback('')
-  }, [feedback, onSubmit, parseMentionedPageIds, uiGenerationInProgress, workflow])
+  }, [feedback, onSubmit, parseMentionedPageIds, savingScreenshotBinding, uiGenerationInProgress, workflow])
 
   // 输入框变更：检测光标前最近的 / 触发提及浮层。
   const handleFeedbackChange = useCallback(

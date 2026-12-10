@@ -1100,6 +1100,86 @@
   }
 }
 
+// 截图布局参考与原生成状态分开；长摘要和重复页面名在窄卡片内仍可阅读。
+.@{class-prefix}-ui-design-materials {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(34vh, 280px);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--modal-border, var(--wb-border));
+  border-radius: 8px;
+  background: var(--modal-surface, var(--wb-surface));
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-size: 12px;
+  overflow-wrap: anywhere;
+
+  .@{class-prefix}-ui-design-material-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+
+    strong { color: var(--modal-text, var(--wb-text)); }
+  }
+
+  .@{class-prefix}-ui-design-material-error { color: var(--modal-danger, var(--wb-danger)); }
+
+  .@{class-prefix}-ui-design-material-list {
+    display: grid;
+    gap: 8px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+
+    li {
+      padding-top: 8px;
+      border-top: 1px solid var(--modal-border, var(--wb-border));
+      min-width: 0;
+    }
+
+    p {
+      margin: 4px 0 6px;
+      white-space: pre-wrap;
+    }
+  }
+
+  .ant-select { width: min(100%, 330px); }
+
+  .ant-btn, .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+    background: var(--modal-field, var(--wb-editor));
+    color: var(--modal-text, var(--wb-text));
+    border-color: var(--modal-border-strong, var(--wb-border-strong));
+  }
+
+  .ant-btn:not(:disabled):is(:hover, :focus-visible),
+  .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+  .ant-select-focused:not(.ant-select-disabled) .ant-select-selector {
+    color: var(--modal-accent, var(--wb-accent));
+    border-color: var(--modal-accent, var(--wb-accent));
+    box-shadow: none;
+  }
+
+  .ant-btn:disabled, .ant-select-disabled .ant-select-selection-item, .ant-select-arrow {
+    color: var(--modal-text-secondary, var(--wb-text-secondary));
+  }
+}
+
+.@{class-prefix}-ui-design-material-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--wb-accent-border, var(--modal-border-strong));
+  border-radius: 6px;
+  background: var(--wb-accent-soft, var(--modal-surface-hover));
+  color: var(--wb-accent, var(--modal-accent));
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
 @import './UiDesignConfirmationResponsive.less';
 
 // ===== 已删除页面（本轮需求中删除） =====

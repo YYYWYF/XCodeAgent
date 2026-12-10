@@ -3,6 +3,7 @@ import { Alert, Button, Typography } from 'antd'
 import type { ReactElement } from 'react'
 import { useEffect, useMemo } from 'react'
 import DesignRenderer from '../../../DesignRenderer/DesignRenderer'
+import { UiDesignScreenshotReferenceBadge } from '../../../RequirementDescriptionEditor/MaterialInputs'
 import RichLoading from '../DesignProgress/RichLoading'
 import { cx } from '../../../../utils'
 import './index.less'
@@ -119,6 +120,9 @@ export default function UiDesignPreviewPanel({
         </nav>
       </aside>
       <div className={cx('ui-design-preview-stage')}>
+        {activePage?.pageId && !selectionMissing && !readOnly ? (
+          <UiDesignScreenshotReferenceBadge pageId={activePage.pageId} />
+        ) : null}
         {selectionMissing ? <Alert className={cx('ui-design-read-notice')} type="info" showIcon
           message="原选页面已不存在，请从页面列表选择其他设计稿。" /> : null}
         {readError ? <Alert className={cx('ui-design-read-notice')} type="error" showIcon
