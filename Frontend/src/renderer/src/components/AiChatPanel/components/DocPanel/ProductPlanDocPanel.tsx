@@ -1,4 +1,4 @@
-import { CheckCircleOutlined, FileTextOutlined } from '@ant-design/icons'
+import { ApiOutlined, CheckCircleOutlined, FileTextOutlined } from '@ant-design/icons'
 import { Tag, Typography } from 'antd'
 import type { ReactElement } from 'react'
 import { cx } from '../../../../utils'
@@ -24,6 +24,7 @@ export default function ProductPlanDocPanel({
 }): ReactElement {
   const app = asRecord(productPlan.app)
   const criteria = stringItems(productPlan.product_acceptance_criteria)
+  const externalIntegrations = recordItems(productPlan.external_integrations)
   const status = productPlan.confirmation_status
   const statusLabel =
     status === 'confirmed' ? '已确认' : status === 'pending_user_confirmation' ? '待确认' : '草稿'
@@ -54,6 +55,21 @@ export default function ProductPlanDocPanel({
         spec={{}}
         specDiff={specDiff}
       />
+      <div className={cx('requirement-doc-section-title')}>
+        <ApiOutlined /> <span>孺牛联动意图</span>
+      </div>
+      {externalIntegrations.length ? (
+        <ul className={cx('requirement-doc-page-rules')}>
+          {externalIntegrations.map((item, index) => (
+            <li key={`${textValue(item.integrationId, 'runiu')}-${index}`}>
+              <strong>{textValue(item.pageId)} · {textValue(item.actionId)}</strong>
+              <span>：{textValue(item.purpose, '该操作需要联动孺牛')}，必需调用：{item.required === true ? '是' : '否'}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Typography.Text type="secondary">暂无孺牛联动意图</Typography.Text>
+      )}
       <div className={cx('requirement-doc-section-title')}>
         <CheckCircleOutlined /> <span>产品级验收标准</span>
       </div>

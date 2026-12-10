@@ -42,6 +42,8 @@ export default function ExternalMapping({ fields, metadata, selection, draft, ed
   useEffect(() => { if (applied) setCollapsed({ request: false, response: false }) }, [applied?.serial])
   const targets = (metadata.fields || []).filter((field) => field.section !== 'response_body')
   const bindings = draft.externalApiBindings || []
+  // 孺牛字段一一对应；只列出本行可用的接口参数。
+  const usedParameters = new Map(bindings.flatMap((binding) => binding.right?.kind === 'endpoint' && binding.right.endpointField ? [[apiDesignFieldKey(binding.right.endpointField), fieldKey(binding.externalField)] as const] : []))
   const responseFields = fields.filter((field) => field.side === 'response')
   // 保存校验失败时只展开包含错误的映射卡片。
   useEffect(() => {
@@ -100,7 +102,7 @@ export default function ExternalMapping({ fields, metadata, selection, draft, ed
       {!collapsed.request ? <>
       {stale.length ? <Alert type="warning" showIcon message="部分外部入参已失效，请清除后重新配置。" description={stale.map((item) => <div key={JSON.stringify(item.externalField)}>{item.externalField.path}<Button type="link" disabled={disabled} onClick={() => onChange({ ...draft, externalApiBindings: bindings.filter((candidate) => candidate !== item) })}>清除</Button></div>)} /> : null}
       {visibleTargets.length ? <div className={`external-request-editor${readOnly ? ' is-readonly' : ''}`}>
-          <div className="external-request-grid external-request-head"><span>参数归属</span><span>外部 API 入参</span>{readOnly ? <><span>值来源</span><span>取值内容</span></> : <><div className="field-value-control"><div className="field-value-inputs"><span>值来源</span><span>取值内容</span></div></div><span /></>}</div>
+          <div className="external-request-grid external-request-head"><span>参数归属</span><span>{metadata.runiuRelatedKey ? '孺牛 API 入参' : '外部 API 入参'}</span>{readOnly ? <><span>值来源</span><span>取值内容</span></> : <><div className="field-value-control"><div className="field-value-inputs"><span>值来源</span><span>取值内容</span></div></div><span /></>}</div>
           {visibleTargets.map((target) => {
             const binding = bindings.find((item) => matches(item.externalField) && fieldKey(item.externalField) === fieldKey(target))
             const error = errors[`__externalApiBinding:${fieldKey(target)}`]
@@ -108,7 +110,7 @@ export default function ExternalMapping({ fields, metadata, selection, draft, ed
               <span className="external-request-location">{SECTION_LABELS[target.section]}</span>
               <div className="external-request-field"><code title={target.path}>{target.path}</code><span className="field-response-type">{target.type}</span>{target.required ? <span className="external-request-required" aria-label="必填">*</span> : null}
                 {readOnly && <MappingAssistReview area="request" target={`external:${fieldKey(target)}`} />}</div>
-              <ValueRuleEditor title={target.path} right={binding?.right} fields={fields} type={target.type} readOnly={readOnly} disabled={disabled} ruleTarget={{ area: 'request', key: `external:${fieldKey(target)}` }} onChange={(right) => update(target, right)} />
+              <ValueRuleEditor title={target.path} right={binding?.right} endpointOnly={Boolean(metadata.runiuRelatedKey)} fields={metadata.runiuRelatedKey ? fields.filter((f) => !usedParameters.has(apiDesignFieldKey(f)) || usedParameters.get(apiDesignFieldKey(f)) === fieldKey(target)) : fields} type={target.type} readOnly={readOnly} disabled={disabled} ruleTarget={{ area: 'request', key: `external:${fieldKey(target)}` }} onChange={(right) => update(target, right)} />
               {!readOnly ? <Button className="external-request-remove" type="text" icon={<DeleteOutlined />} disabled={disabled || target.required} aria-label={target.required ? `${target.path} 是必填参数，不可移除` : `删除可选参数 ${target.path}`} onClick={() => remove(target)} /> : null}
               {error ? <small className="field-rule-error">{error}</small> : null}
             </div>

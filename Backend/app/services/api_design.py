@@ -345,7 +345,16 @@ def load_external_operation(
     if operation is None:
         raise ApiDesignError("目标外部 API Operation 不存在。")
     safe_operation = _safe_external_operation(operation)
+    fields = _external_operation_fields(safe_operation)
+    related_key = source.get("runiuRelatedKey")
+    if related_key:
+        from app.services.data_sources import require_runiu_enabled
+        require_runiu_enabled(workspace_root)
+        for field in fields:
+            if field["section"] == "request_body":
+                field["required"] = True
     return {
+        **({"runiuRelatedKey": related_key} if related_key else {}),
         "sourceId": source_id,
         "sourceName": str(source.get("name") or source_id),
         "connection": {
@@ -357,7 +366,7 @@ def load_external_operation(
         "directoryId": directory_id,
         "directoryName": str(directory.get("name") or directory_id),
         "operation": safe_operation,
-        "fields": _external_operation_fields(safe_operation),
+        "fields": fields,
     }
 
 
@@ -1231,6 +1240,17 @@ def _validated_source_snapshots(
             for item in _dict_items(operation.get("fields"))
         }
         configured = {(item.external_field.section, item.external_field.path): item for item in external_api_bindings or [] if (item.external_field.source_id, item.external_field.directory_id, item.external_field.operation_id) == (source_id, directory_id, operation_id)}
+        if operation.get("runiuRelatedKey"):
+            # 正式确认和重新校验均禁止重复使用入参或以固定值替代。
+            used = set()
+            for item in configured.values():
+                if item.right.kind != "endpoint":
+                    raise ApiDesignError("孺牛请求字段必须绑定接口请求参数。")
+                field = item.right.endpoint_field
+                identity = (field.location, field.path)
+                if identity in used:
+                    raise ApiDesignError("孺牛请求字段必须与接口请求参数一一对应。")
+                used.add(identity)
         for identity, actual in available.items():
             if actual.get("required") and identity[0] != "response_body":
                 item = configured.get(identity)

@@ -227,6 +227,8 @@ def sync_product_plan_from_markdown(
     existing_plan: dict[str, Any],
     requirement_spec: dict[str, Any],
     edited_markdown: str,
+    *,
+    runiu_enabled: bool = False,
 ) -> dict[str, Any]:
     """同步产品编辑后的 ProductPlan Markdown，并恢复稳定页面与操作结构。"""
 
@@ -239,6 +241,7 @@ def sync_product_plan_from_markdown(
         requirement_spec,
         agent_plan=synced,
         existing_plan=existing_plan,
+        runiu_enabled=runiu_enabled,
     )
     errors = validate_product_plan(normalized, requirement_spec)
     if errors:

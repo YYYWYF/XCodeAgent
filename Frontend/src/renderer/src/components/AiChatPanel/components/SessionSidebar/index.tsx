@@ -8,6 +8,7 @@ import {
   ThunderboltOutlined
 } from '@ant-design/icons'
 import type { CSSProperties, ReactElement } from 'react'
+import RuniuApiManager from '../../../DataSourcesPage/RuniuApiManager'
 import { useEffect, useState } from 'react'
 import freeChatIcon from '../../../../assets/icons/free-chat.svg'
 import type { ChatSessionSummary } from '../../../../service/chatSessions'
@@ -147,6 +148,7 @@ export default function SessionSidebar({
   theme,
   workspaceRoot
 }: SessionSidebarProps): ReactElement {
+  const [runiuOpen, setRuniuOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [activeTemporaryChatId, setActiveTemporaryChatId] = useState<string | null>(null)
@@ -370,6 +372,10 @@ export default function SessionSidebar({
                 <span>外部 API</span>
               </button>
             ) : null}
+            {dataSourcesEnabled && application.runiu?.enabled && application.auth.enable && workspaceRoot && <>
+              <button type="button" title="孺牛 API 开发" onClick={() => handleRailNavigation(() => setRuniuOpen(true))}><b>Runiu</b><span>孺牛 API</span></button>
+              {runiuOpen && <RuniuApiManager theme={theme} key={workspaceRoot} workspace={workspaceRoot} onClose={() => setRuniuOpen(false)} />}
+            </>}
             <button aria-disabled="true" disabled title="推荐任务暂不可用" type="button">
               <HourglassOutlined />
               <span>推荐任务</span>

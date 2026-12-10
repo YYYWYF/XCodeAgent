@@ -4,6 +4,10 @@
   "description": "DevAgent Studio(生成低开应用)",
   "main": "./out/main/index.js",
   "author": "80303865",
+  "engines": {
+    "node": ">=20.19.0 <25",
+    "pnpm": "9.15.9"
+  },
   "scripts": {
     "test:database-delivery": "node scripts/run-database-delivery-tests.mjs",
     "test:backend-logs": "node scripts/run-backend-log-tests.mjs",

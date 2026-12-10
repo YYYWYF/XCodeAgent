@@ -42,6 +42,8 @@ TechnicalPlan 恢复仍按实时 Runtime → 当前 Thread checkpoint → 当前
 
 开发产物目录的 `catalogError` 只作为当次读取的内存诊断，经既有 AG-UI lifecycle 响应展示，不进入 `application-lifecycle.json` 或 `application.json` 的分支 lifecycle 副本。`services/development_artifacts.py` 共用当前正式目录读取；`load_application_lifecycle` 单独调用时实时重算该错误；`refresh_development_artifacts` 持锁读取元数据后只校准一次目录，并经 `_write_reconciled_application_lifecycle` 复用该结果保存，不在读取或写入时重复校准。诊断仍随本次内存结果返回，原测试入口及开发操作沿用现有判断，不以另一台电脑保存的错误文本阻断。错误变化本身不递增 revision 或写盘。回归：`tests.test_catalog_error_projection`、`tests.test_development_artifacts`、`pnpm test:application-config`。
 
+开发阶段孺牛 API 在 `DataSourcesPage/RuniuApiManager.tsx` 定义关联 Key 和请求字段，经现有数据源 AG-UI 持久化。目录以 `runiuRelatedKey` 区分孺牛接口；字段映射页单独列出候选，并复用外部接口的参数树、暂存和确认。正式来源快照携带关联 Key，确认时校验请求字段与应用入参一一对应。
+
 Endpoint API 映射的 `databaseOperation` 采用 SQL 操作名 `insert`、`select`、`update`、`delete`。后端契约见 `Backend/app/domain/api_design.py`，前端类型见 `Frontend/src/renderer/src/typings/workflow.ts`。字段级 `usage` 表示读写方向，取值为 `read` 或 `write`。
 
 受控前端 Build 的 `retry_guard.py` 以唯一 `FRONTEND_MAX_RETRIES=3` 管理任务、错误类别及操作目标的独立失败链，首次失败计为 0，第四次失败确定性终止。`execution_middleware.py` 在串行工具结果边界统一统计，`execution_scope.py` 缓存成功完整读取的两份核心规范正文，`generator.py` 在调用边界归并终止与正式完成回执。`context_guard.py` 仅为受控页面/API 在 DeepAgents 0.6.12 官方工厂的局部命名空间组装一个保护摘要器，保留原位置和事件提交机制，不修改全局；空摘要、占位和摘要服务错误在提交前独立重试。末尾模型门禁在 Memory 注入后恢复当前契约、步骤、权限、规范正文及未解决失败，核对完整请求预算和工具配对。Static 与其他 Agent 不受影响，不新增文件 Hash、文件版本比较、配置项或业务持久化。外层失败任务仍等待显式重试。回归：`tests.test_frontend_build_harness`、`tests.test_frontend_context_guard_edges`；实施说明见 [前端 Build Harness 验收](testing/frontend-build-harness.md)。
@@ -451,6 +453,8 @@ Update this index in the same change when a code change:
 For small local edits that do not change structure or ownership, leave the index alone and mention that no index update was needed.
 
 ## Top-Level Map
+
+- 设计阶段的 ProductPlan 在保留产品边界的前提下增加 `external_integrations`，由 `agents/main/product_planner.py` 根据用户明确的页面动作意图记录 `runiu` 联动；`services/product_plan.py` 校验 `pageId`/`actionId` 引用并在 `workspace/product_plan_documents.py` 的确认 Markdown 中展示。该字段不承载 HTTP、Schema 或业务代码信息，TechnicalPlan 后续负责 API 契约生成。
 
 - 新建项目阶段的孺牛接入由 `Frontend/src/renderer/src/components/Welcome/RuniuConfigFields.tsx` 展示开关和固定 `runiu_task` DDL，`Frontend/src/renderer/src/components/Welcome/utils.ts` 将 `runiu.enabled` 写入 canonical `application.json`；后端 `services/application_config/schema.py` 校验该标识，`services/template_reconcile/desired.py` 将启用状态编译为 `runiu` 模板能力，供后续 Template Engine 拉取通用孺牛代码。当前阶段不生成业务 API，也不保存牛牛接口契约。
 

@@ -145,6 +145,7 @@ class ExternalApiSourceInput(DataSourceModel):
     id: str | None = Field(default=None, max_length=128)
     name: str = Field(min_length=1, max_length=256)
     base_url: str = Field(alias="baseUrl", min_length=1, max_length=2048)
+    runiu_related_key: str | None = Field(default=None, alias="runiuRelatedKey", min_length=1, max_length=256)
     base_url_config_key: str | None = Field(default=None, alias="baseUrlConfigKey", max_length=256)
     timeout_ms: int = Field(default=10000, alias="timeoutMs", ge=100, le=120000)
     headers: list[HeaderEntry] = Field(default_factory=list, max_length=50)
@@ -179,6 +180,7 @@ class ExternalApiSourcePublic(DataSourceModel):
     id: str
     name: str
     base_url: str = Field(alias="baseUrl")
+    runiu_related_key: str | None = Field(default=None, alias="runiuRelatedKey", min_length=1, max_length=256)
     base_url_config_key: str | None = Field(default=None, alias="baseUrlConfigKey")
     # 列表索引只保存外部 API 的展示摘要，未加载详情时使用默认超时时间。
     timeout_ms: int = Field(default=10000, alias="timeoutMs")
@@ -579,6 +581,7 @@ def _validate_stored_sources(sources: list[dict[str, Any]]) -> None:
         raise DataSourceError(f"数据源数量不能超过 {MAX_SOURCES} 个。")
     ids: set[str] = set()
     names: set[tuple[str, str]] = set()
+    runiu_keys: set[str] = set()
     database_count = 0
     for source in sources:
         source_id = str(source.get("id") or "").strip()
@@ -586,7 +589,12 @@ def _validate_stored_sources(sources: list[dict[str, Any]]) -> None:
             raise DataSourceError("数据源 ID 必须存在且唯一。")
         ids.add(source_id)
         source_type = str(source.get("type") or "")
-        name_key = (source_type, str(source.get("name") or "").strip().lower())
+        related_key = source.get("runiuRelatedKey")
+        if related_key is not None:
+            if not related_key.strip() or related_key.strip() in runiu_keys:
+                raise DataSourceError("孺牛关联 Key 必须非空且唯一。")
+            runiu_keys.add(related_key.strip())
+        name_key = ("runiu" if related_key else source_type, str(source.get("name") or "").strip().lower())
         if not name_key[1] or name_key in names:
             raise DataSourceError("同类数据源名称必须存在且唯一。")
         names.add(name_key)
@@ -652,6 +660,14 @@ def public_catalog(
     return DataSourceCatalogPublic(sources=[_public_source(source) for source in sources])
 
 
+def require_runiu_enabled(workspace_root: str | Path) -> None:
+    """在维护或绑定孺牛接口时核对已提交的应用能力。"""
+    from app.services.application_config import read_application_config
+    config = read_application_config(workspace_root)
+    if not config.get("runiu", {}).get("enabled") or not config.get("auth", {}).get("enable"):
+        raise DataSourceError("请先在应用配置中启用一号通和孺牛。")
+
+
 def mutate_catalog(
     workspace_root: str | Path,
     *,
@@ -663,6 +679,8 @@ def mutate_catalog(
 
     with DATA_SOURCE_LOCK:
         sources = _read_catalog(workspace_root)
+        if source and source.get("runiuRelatedKey") is not None:
+            require_runiu_enabled(workspace_root)
         next_sources = [dict(item) for item in sources]
         if action == "create":
             if source is None:

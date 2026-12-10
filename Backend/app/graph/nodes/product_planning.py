@@ -125,7 +125,7 @@ def _confirmation_payload(plan: dict[str, Any]) -> dict[str, Any]:
                 header="需求文档确认",
                 question=(
                     "需求内容已合并为一份完整需求文档。请确认应用信息、用户角色、功能模块、"
-                    "页面目标、业务信息、核心操作、页面跳转和产品验收标准。"
+                    "页面目标、业务信息、核心操作、页面跳转、孺牛联动意图和产品验收标准。"
                     "正确时回复“确认需求文档，继续”；需要调整时直接写出修改意见。"
                 ),
                 type="text",
@@ -159,7 +159,7 @@ def _validation_retry_feedback(user_feedback: str, errors: list[str]) -> str:
     diagnostics = "\n".join(f"- {error}" for error in errors[:8])
     repair_instruction = (
         "系统 ProductPlan 一致性校验未通过。请自行修复下列问题并返回完整 ProductPlan；"
-        "原始模型 JSON 的根对象只能包含 app、business_flows、pages、product_acceptance_criteria。"
+        "原始模型 JSON 的根对象只能包含 app、business_flows、pages、external_integrations、product_acceptance_criteria。"
         "authorizationTargets 是服务端在原始 JSON 格式校验通过后确定性生成的内部字段，"
         "即使需求包含权限规则也必须从你的 JSON 中完全删除；"
         "对于每条“缺少受限操作 action”诊断，必须补充一个 name 完全相同的唯一普通产品 action；"
@@ -206,6 +206,7 @@ def _generate_valid_product_plan(
     carried_pages: dict[str, Any] | None = None,
     business_operation: str | None = None,
     deleted_page_ids: set[str] | None = None,
+    runiu_enabled: bool = False,
 ) -> dict[str, Any]:
     """执行生成、校验、反馈修复的有界循环，只向下游返回合格计划。"""
 
@@ -232,6 +233,7 @@ def _generate_valid_product_plan(
                         on_token=_product_planning_token,
                         carried_pages=carried_pages,
                         deleted_page_ids=deleted_page_ids,
+                        runiu_enabled=runiu_enabled,
                     ),
                     operation_name="产品规划模型调用",
                 )
@@ -286,6 +288,7 @@ def _repair_existing_product_plan(
     errors: list[str],
     *,
     deleted_page_ids: set[str] | None = None,
+    runiu_enabled: bool = False,
 ) -> dict[str, Any]:
     """先确定性重建旧计划，仍不合格时再进入模型自修复循环。"""
 
@@ -294,6 +297,7 @@ def _repair_existing_product_plan(
         agent_plan=existing_plan,
         existing_plan=existing_plan,
         deleted_page_ids=deleted_page_ids,
+        runiu_enabled=runiu_enabled,
     )
     remaining_errors = validate_product_plan(
         canonical, requirement_spec, deleted_page_ids=deleted_page_ids,
@@ -306,7 +310,22 @@ def _repair_existing_product_plan(
         user_feedback=_validation_retry_feedback("", errors),
         business_operation="repair_product_plan",
         deleted_page_ids=deleted_page_ids,
+        runiu_enabled=runiu_enabled,
     )
+
+
+def _runiu_enabled_for_state(state: ProjectState) -> bool:
+    """读取当前 application.json 的孺牛能力开关，失败时按关闭处理。"""
+
+    workspace = str(state.get("workspace") or "").strip()
+    if not workspace:
+        return False
+    try:
+        application = read_application_config(workspace)
+    except Exception:
+        return False
+    runiu = application.get("runiu")
+    return isinstance(runiu, dict) and runiu.get("enabled") is True
 
 
 def _operation_coverage_clarification(
@@ -622,6 +641,7 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
     requirement_spec = state.get("requirement_spec")
     if not isinstance(requirement_spec, dict):
         raise ValueError("产品规划必须读取已校验的 RequirementSpec 草稿。")
+    runiu_enabled = _runiu_enabled_for_state(state)
     # 需求卡直接修订已经在同一 ChangeSet 原子修改并校验两份文档。
     # 此处只接回原联合确认门，不再调用整份生成器或按旧页面内容合并覆盖。
     revised_product = state.get("requirement_revision_product_candidate")
@@ -720,6 +740,7 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
                         existing,
                         existing_errors,
                         deleted_page_ids=deleted_page_ids,
+                        runiu_enabled=runiu_enabled,
                     )
                 except ProductPlanOperationCoverageError as exc:
                     return _operation_coverage_update(state, exc.candidate, exc.coverage)
@@ -754,7 +775,12 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
         )
         edited_markdown = edited_product_plan_markdown(state, existing)
         synchronized = (
-            sync_product_plan_from_markdown(existing, confirmed_requirement_spec, edited_markdown)
+            sync_product_plan_from_markdown(
+                existing,
+                confirmed_requirement_spec,
+                edited_markdown,
+                runiu_enabled=runiu_enabled,
+            )
             if edited_markdown is not None
             else (
                 # 用户在需求文档里增删页面时，ProductPlan 的 pages 必须同步增删：否则
@@ -767,6 +793,7 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
                     agent_plan=existing,
                     existing_plan=existing,
                     deleted_page_ids=deleted_page_ids,
+                    runiu_enabled=runiu_enabled,
                 )
                 if _ordered_page_ids(existing)
                 != _ordered_page_ids(confirmed_requirement_spec)
@@ -789,6 +816,7 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
                     synchronized,
                     errors,
                     deleted_page_ids=deleted_page_ids,
+                    runiu_enabled=runiu_enabled,
                 )
             except ProductPlanOperationCoverageError as exc:
                 return _operation_coverage_update(state, exc.candidate, exc.coverage)
@@ -904,6 +932,7 @@ def product_planning(state: ProjectState) -> dict[str, Any]:
             deleted_page_ids=_deleted_page_ids_from_diff(
                 requirement_spec, state.get("requirement_spec_diff")
             ),
+            runiu_enabled=runiu_enabled,
         )
     except ProductPlanOperationCoverageError as exc:
         return _operation_coverage_update(state, exc.candidate, exc.coverage)

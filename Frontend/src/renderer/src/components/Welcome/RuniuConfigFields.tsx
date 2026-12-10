@@ -2,6 +2,7 @@ import { ApiOutlined } from '@ant-design/icons'
 import { Form, Input, Switch } from 'antd'
 import type { FormInstance } from 'antd'
 import type { ReactElement } from 'react'
+import { useEffect } from 'react'
 import type { ApplicationDraft } from '../../typings'
 import { cx } from '../../utils'
 
@@ -21,6 +22,14 @@ const RUNIU_TASK_DDL = `CREATE TABLE \`runiu_task\` (
 /** 渲染新建项目阶段的孺牛能力开关和固定建表语句。 */
 export default function RuniuConfigFields({ form }: { form: FormInstance<ApplicationDraft> }): ReactElement {
   const enabled = Form.useWatch(['runiu', 'enabled'], form) === true
+  const authEnabled = Form.useWatch(['auth', 'enable'], form) === true
+
+  // 一号通关闭后立即撤销孺牛开关，避免表单保留无法提交的非法组合。
+  useEffect(() => {
+    if (!authEnabled && enabled) {
+      form.setFieldValue(['runiu', 'enabled'], false)
+    }
+  }, [authEnabled, enabled, form])
 
   return (
     <section className={cx('application-form-section', 'application-form-section--full', 'application-form-section--toggle')}>
@@ -37,11 +46,17 @@ export default function RuniuConfigFields({ form }: { form: FormInstance<Applica
           valuePropName="checked"
           noStyle
         >
-          <Switch checkedChildren="启用" unCheckedChildren="关闭" />
+          <Switch
+            checkedChildren="启用"
+            disabled={!authEnabled}
+            unCheckedChildren="关闭"
+          />
         </Form.Item>
       </div>
       <div className={cx('application-form-section-description')}>
-        启用后，后续模板生成将包含孺牛调用基础代码。请先在自己的数据库中执行下方建表语句。
+        {authEnabled
+          ? '启用后，后续模板生成将包含孺牛调用基础代码。请先在自己的数据库中执行下方建表语句。'
+          : '孺牛依赖一号通登录，请先开启一号通登录。'}
       </div>
       {enabled ? (
         <Form.Item label="孺牛工单表 DDL" className={cx('runiu-ddl-form-item')}>

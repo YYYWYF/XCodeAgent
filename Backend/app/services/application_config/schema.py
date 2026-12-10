@@ -93,6 +93,8 @@ def validate_application_snapshot(application: Any) -> dict[str, Any]:
     runiu = application.get("runiu", {"enabled": False})
     if not isinstance(runiu, dict) or set(runiu) != {"enabled"} or type(runiu.get("enabled")) is not bool:
         raise ApplicationConfigError("application.json.runiu.enabled 必须是布尔值。")
+    if runiu.get("enabled") is True and values["auth.enable"] is not True:
+        raise ApplicationConfigError("启用孺牛时必须同时启用一号通登录。")
     if set(application["authorization"]) not in (
         {"enabled", "initialAdministratorSubjects"},
         {"enabled", "initialAdministratorSubjects", "api"},

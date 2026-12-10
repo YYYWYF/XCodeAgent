@@ -217,6 +217,7 @@ def _index_entry(source: dict[str, Any]) -> dict[str, Any]:
         "type": "external_api",
         "name": source.get("name"),
         "baseUrl": source.get("baseUrl"),
+        **({"runiuRelatedKey": source["runiuRelatedKey"]} if source.get("runiuRelatedKey") else {}),
         "directories": directories,
     }
 

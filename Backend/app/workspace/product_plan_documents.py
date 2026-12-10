@@ -97,6 +97,16 @@ def render_product_plan_markdown(plan: dict[str, Any]) -> str:
                 ]
             )
         )
+    integrations = [
+        item
+        for item in plan.get("external_integrations", [])
+        if isinstance(item, dict)
+    ]
+    integration_lines = [
+        f"- `{item.get('pageId', '')}.{item.get('actionId', '')}` "
+        f"{item.get('purpose', '孺牛联动')}；必需调用：{'是' if item.get('required') else '否'}"
+        for item in integrations
+    ]
     return "\n".join(
         [
             f"# {app.get('name', '未命名应用')}产品规划",
@@ -108,6 +118,10 @@ def render_product_plan_markdown(plan: dict[str, Any]) -> str:
             "## 页面与用户操作",
             "",
             *(page_sections or ["- 暂无页面"]),
+            "",
+            "## 孺牛联动意图",
+            "",
+            *(integration_lines or ["- 无"]),
             "",
             "## 产品级验收标准",
             "",

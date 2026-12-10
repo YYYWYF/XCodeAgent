@@ -5859,6 +5859,7 @@ export default function AiChatPanel({
           />
           <div className={cx('workspace-content')}>
             <FieldMappingWorkspace
+              runiuEnabled={application.runiu?.enabled === true && application.auth.enable}
               key={workspaceRoot}
               workspaceRoot={workspaceRoot}
               target={apiDesignConfigTarget}

@@ -53,7 +53,7 @@ Workbench
 - loading、empty、error、success 等产品状态要求；
 - 页面级产品验收标准。
 
-ProductPlan 使用 `business`、`navigation`、`interface`、`external`、`sequence` 表达产品可见行为。`business` 只说明查询、提交、变更、导出等业务结果，不选择 endpoint；`interface` 只说明需要本地界面变化，具体控件效果由 UiDesign 实现；组合行为以稳定 `stepId` 和产品结果表达。ProductPlan 不包含 HTTP method、endpointId、API Schema、数据库操作或代码文件。
+ProductPlan 使用 `business`、`navigation`、`interface`、`external`、`sequence` 表达产品可见行为。`business` 只说明查询、提交、变更、导出等业务结果，不选择 endpoint；`interface` 只说明需要本地界面变化，具体控件效果由 UiDesign 实现；组合行为以稳定 `stepId` 和产品结果表达。启用孺牛时，ProductPlan 额外保存 `external_integrations` 产品意图，按 `pageId`/`actionId` 记录是否必须联动 `runiu` 及业务目的，供 TechnicalPlan 生成应用自身 API 候选；该字段不包含 HTTP method、URL、请求/响应字段、Schema、数据源或代码信息。ProductPlan 不包含 endpointId、API Schema、数据库操作或代码文件。
 
 ProductPlan 中面向产品角色展示的验收标准，只描述生成应用的目标用户能够观察或完成的产品结果。DevAgent Studio 自身的本地预览、代码生成、编译、构建、lint、typecheck、自动化/集成测试、质量门禁、工作流节点和“何时进入用户验收”等交付条件属于独立工程运行状态，不得写入应用产品验收标准；确定性归一化会剔除这类越界文案。
 

@@ -39,6 +39,8 @@ def compile_template_capabilities(application_config: Any) -> dict[str, dict[str
     if not isinstance(runiu, dict) or type(runiu.get("enabled")) is not bool:
         raise TemplateCapabilityError("application.json.runiu.enabled 必须是布尔值。")
     if runiu.get("enabled") is True:
+        if auth.get("enable") is not True:
+            raise TemplateCapabilityError("启用孺牛时必须同时启用一号通登录。")
         capabilities["runiu"] = {"enabled": True, "config": {}}
     return capabilities
 

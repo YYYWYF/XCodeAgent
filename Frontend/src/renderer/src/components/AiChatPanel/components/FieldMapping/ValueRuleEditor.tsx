@@ -8,7 +8,7 @@ import ReadOnlyValue from './ReadOnlyValue'
 import { BUILTIN_OPTIONS, VALUE_SOURCE_OPTIONS, businessValue, parseValue, valueText } from './valueRules'
 import type { RuleAssistTarget } from '../../../../typings/endpointDesignAssist'
 
-type Props = { right?: WorkflowApiValueRight; fields: WorkflowApiField[]; type: string; title: string; readOnly: boolean; disabled: boolean; collection?: boolean; allowEndpoint?: boolean; ruleTarget?: RuleAssistTarget; onSource?: () => void; onBusiness?: () => void; onCancelPending?: () => void; onChange: (right?: WorkflowApiValueRight) => void }
+type Props = { right?: WorkflowApiValueRight; fields: WorkflowApiField[]; type: string; title: string; endpointOnly?: boolean; readOnly: boolean; disabled: boolean; collection?: boolean; allowEndpoint?: boolean; ruleTarget?: RuleAssistTarget; onSource?: () => void; onBusiness?: () => void; onCancelPending?: () => void; onChange: (right?: WorkflowApiValueRight) => void }
 
 const PARAMETER_LOCATION_LABELS = { path: '路径参数', query: '查询参数', header: '请求头', request_body: '请求体', response_body: '响应体' }
 
@@ -18,7 +18,7 @@ function parameterPopupContainer(trigger: HTMLElement): HTMLElement {
 }
 
 /** 为查询、写入、外部入参和业务返回值提供统一取值与行内处理控件。 */
-export default function ValueRuleEditor({ right, fields, type, title, readOnly, disabled, collection, allowEndpoint = true, ruleTarget, onSource, onBusiness, onCancelPending, onChange }: Props): ReactElement {
+export default function ValueRuleEditor({ right, fields, type, title, readOnly, disabled, collection, allowEndpoint = true, endpointOnly, ruleTarget, onSource, onBusiness, onCancelPending, onChange }: Props): ReactElement {
   const [pending, setPending] = useState<WorkflowApiBusinessValue | undefined>(() => right?.kind === 'business' && !right.businessDescription ? businessValue(right) : undefined)
   const [fixedInput, setFixedInput] = useState<{ value: unknown; text: string }>()
   const parameterAnchor = useRef<HTMLDivElement>(null)
@@ -70,7 +70,7 @@ export default function ValueRuleEditor({ right, fields, type, title, readOnly, 
   if (readOnly) return <ReadOnlyValue title={title} right={right} />
   return <div className="field-value-control">
     <div className="field-value-inputs">
-      <Select aria-label={`${title}值来源`} disabled={disabled} value={kind} options={[...(onSource ? [{ value: 'source', label: '数据源字段' }] : []), ...VALUE_SOURCE_OPTIONS.filter((item) => allowEndpoint || item.value !== 'endpoint')]} onChange={changeKind} />
+      <Select aria-label={`${title}值来源`} disabled={disabled} value={kind} options={[...(onSource ? [{ value: 'source', label: '数据源字段' }] : []), ...VALUE_SOURCE_OPTIONS.filter((item) => endpointOnly ? item.value === 'endpoint' : allowEndpoint || item.value !== 'endpoint')]} onChange={changeKind} />
       {kind === 'fixed' ? /bool|^bit/i.test(type) && !collection ? <Select aria-label={`${title}固定值`} disabled={disabled} placeholder="选择固定值" value={right?.kind === 'fixed' ? right.value === undefined ? undefined : String(right.value) : undefined} options={[{ value: 'true', label: 'true' }, { value: 'false', label: 'false' }]} onChange={(value) => onChange({ kind: 'fixed', value: value === 'true' })} />
         : <Input aria-label={`${title}固定值`} disabled={disabled} value={right?.kind === 'fixed' ? fixedInput && Object.is(fixedInput.value, right.value) ? fixedInput.text : valueText(right.value) : ''} placeholder={collection ? 'JSON 数组，例如 [1, 10]' : '输入固定值'} onChange={(event) => { const text = event.target.value; const value = parseValue(text, type, collection); setFixedInput({ value, text }); onChange({ kind: 'fixed', value }) }} />
         : rule ? <BusinessRuleEntry title={title} configured={Boolean(right?.kind === 'business' && right.businessDescription)}
