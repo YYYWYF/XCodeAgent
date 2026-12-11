@@ -26,7 +26,6 @@ from app.services.frontend_performance_runner import (
     run_frontend_performance_check,
 )
 from app.services.integration_test_runner import run_integration_checks
-from app.services.revision_routing import build_small_task_revision_confirmation
 from app.services.run_workers import run_worker
 from app.services.backend_startup_diagnostics import startup_source_fingerprint
 from app.services.test_validation import evaluate_quality_gate
@@ -1707,15 +1706,7 @@ def repair_planning(state: ProjectState, *, integration_entry: bool = False) -> 
     next_action = _next_action_for_repair_plan(repair_task_plan)
     confirmation: dict[str, Any] = {"clarification": {}}
     if next_action == "await_user_input":
-        if integration_entry and repair_task_plan.get("escalationKind") == "formal_revision":
-            reason = str(repair_task_plan.get("reason") or "修复涉及已确认的正式语义。")
-            confirmation = build_small_task_revision_confirmation(
-                state={**state, "request": reason},
-                escalation={"reasonCode": "formal_revision", "reason": reason},
-                reason=reason,
-            )
-        else:
-            confirmation = {"clarification": _repair_scope_confirmation_payload(repair_task_plan)}
+        confirmation = {"clarification": _repair_scope_confirmation_payload(repair_task_plan)}
     return {
         **change_update,
         **confirmation,
@@ -2141,8 +2132,6 @@ def integration_test(state: ProjectState) -> dict:
     return {
         "phase": "integration_test",
         "status": terminal_status,
-        **({key: result[key] for key in ("conversation_intent", "revision_impact") if key in result}
-           if waiting_for_test_decision else {}),
         "clarification": (
             result.get("clarification", {})
             if waiting_for_test_decision

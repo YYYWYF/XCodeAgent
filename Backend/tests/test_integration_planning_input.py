@@ -7,8 +7,11 @@ from unittest.mock import Mock, patch
 
 from langchain_core.messages import AIMessage
 
-from app.graph.subgraphs.testing import integration_repair_planning
-from app.agents.repair_planner.integration import IntegrationRepairDecision
+from app.graph.subgraphs.testing import integration_repair_planning, integration_test
+from app.agents.repair_planner.integration import (
+    IntegrationRepairDecision, UnitTestRepairDecision, decide_integration_repair,
+)
+from app.config import Settings
 from app.services.run_workers import bind_run_workers
 from app.services.test_validation import evaluate_quality_gate
 from app.services.workspace_process_registry import workspace_process_registry
@@ -88,25 +91,63 @@ class IntegrationPlanningInputTests(unittest.TestCase):
             self.assertEqual(result["repair_tasks"], [])
             self.assertEqual(result["repair_task_plan"]["candidateTasks"], [])
 
-    def test_terminal_and_formal_decisions_block_code_dispatch(self):
-        """即使失败有已授权路径，终止和正式修订也不会自动派发。"""
+    def test_terminal_and_formal_decisions_stop_without_revision_confirmation(self):
+        """正式语义问题沿原失败出口收口，不创建确认卡或派发代码。"""
         with tempfile.TemporaryDirectory() as workspace:
             state = _failed_state(workspace)
             model = Mock()
             invoke = model.bind_tools.return_value.invoke
             invoke.side_effect = [_decision("terminal_failure"), _decision("requires_user_confirmation", "formal_revision")]
-            with patch("app.agents.repair_planner.integration.create_chat_model", return_value=model), patch(
-                "app.graph.subgraphs.testing.build_small_task_revision_confirmation",
-                return_value={"clarification": {"mode": "revision_impact_confirmation"}},
-            ) as formal:
+            with patch("app.agents.repair_planner.integration.create_chat_model", return_value=model):
                 terminal = integration_repair_planning(state)
-                waiting = integration_repair_planning(state)
-            formal.assert_called_once()
-            self.assertEqual(terminal["integration_next_action"], "handle_failure")
-            self.assertEqual(waiting["integration_next_action"], "await_user_input")
-            self.assertEqual(waiting["clarification"]["mode"], "revision_impact_confirmation")
-            self.assertEqual(terminal["repair_tasks"], [])
-            self.assertEqual(waiting["repair_tasks"], [])
+                formal = integration_repair_planning(state)
+            for result in (terminal, formal):
+                self.assertEqual(result["integration_next_action"], "handle_failure")
+                self.assertEqual(result["repair_tasks"], [])
+                self.assertEqual(result["repair_task_plan"]["candidateTasks"], [])
+                self.assertEqual(result["repair_task_plan"]["reason"], "编译诊断已定位")
+                self.assertEqual(result["clarification"], {})
+                self.assertNotIn("revision_impact", result)
+                self.assertNotIn("conversation_intent", result)
+            with patch("app.services.development_artifacts.require_test_entry"), patch(
+                "app.graph.subgraphs.testing._testing_subgraph",
+            ) as testing:
+                testing.invoke.return_value = formal
+                failed = integration_test(state)
+            self.assertEqual(failed["status"], "failed")
+            self.assertEqual(failed["clarification"], {})
+            self.assertNotIn("revision_impact", failed)
+            self.assertEqual(formal["repair_task_plan"]["failure_handling"], "停止自动修复，保留本轮失败报告。")
+
+    def test_code_scope_confirmation_still_has_executable_candidates(self):
+        """普通修复范围确认仍保留本轮任务，不受移除正式修改入口影响。"""
+        with tempfile.TemporaryDirectory() as workspace:
+            state = _failed_state(workspace)
+            model = Mock()
+            model.bind_tools.return_value.invoke.return_value = _decision("requires_user_confirmation", "code_scope")
+            with patch("app.agents.repair_planner.integration.create_chat_model", return_value=model):
+                result = integration_repair_planning(state)
+            self.assertEqual(result["integration_next_action"], "await_user_input")
+            self.assertEqual(result["clarification"]["mode"], "repair_scope_confirmation")
+            self.assertTrue(result["repair_task_plan"]["candidateTasks"])
+            self.assertEqual(result["repair_tasks"], [])
+
+    def test_unit_test_formal_decision_is_unchanged(self):
+        """共用模型调用的单测决策保留原行为，回退仅影响集成测试。"""
+        with tempfile.TemporaryDirectory() as workspace:
+            _failed_state(workspace)
+            message = _decision("requires_user_confirmation", "formal_revision")
+            message.tool_calls[0]["name"] = UnitTestRepairDecision.__name__
+            model = Mock()
+            model.bind_tools.return_value.invoke.return_value = message
+            with patch("app.agents.repair_planner.integration.create_chat_model", return_value=model):
+                result = decide_integration_repair(
+                    workspace=Path(workspace), runtime_root=Path(workspace) / ".devagentstudio/runtime",
+                    requests=[], scoped_tasks=[], selected_skills=None, repair_attempt=1,
+                    settings=Settings.from_env(), business_stage="unit_test",
+                )
+            self.assertEqual(result["decision"], "requires_user_confirmation")
+            self.assertEqual(result["escalationKind"], "formal_revision")
 
     def test_cancelled_model_never_retries_or_writes_plan(self):
         """首轮模型完成前收到停止时，不读取补充证据或持久化计划。"""
