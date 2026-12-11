@@ -1,7 +1,9 @@
 """把阶段必需产物问题转换为可执行的生成入口，不承担 Agent 生成或确认逻辑。"""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
@@ -69,6 +71,22 @@ def endpoint_development(state: dict | None) -> bool:
     return scope.get("type") == "endpoint" or (
         not scope and bool(state.get("selected_endpoint_id")) and not state.get("selectedPageId")
     )
+
+
+def frontend_only_scope(scope: Mapping[str, Any] | None) -> bool:
+    """仅接受页面范围中显式开启的布尔标记，其他目标不得借用纯前端语义。"""
+
+    return bool(
+        isinstance(scope, Mapping)
+        and scope.get("type") == "page"
+        and scope.get("frontendOnly") is True
+    )
+
+
+def frontend_only_development(state: Mapping[str, Any] | None) -> bool:
+    """从当前 Graph 状态识别仅前端页面开发，供门禁、测试和预览共用。"""
+
+    return frontend_only_scope((state or {}).get("build_execution_scope"))
 
 
 def required_artifacts(node: str, *, state: dict | None = None) -> set[str]:

@@ -165,8 +165,8 @@ class ProjectState(TypedDict, total=False):
     workspace_revision: str
     workspace_scan_progress: dict[str, Any]
     code_graph_index: dict[str, Any]
-    build_execution_scope: dict[str, str]
-    last_persisted_build_execution_scope: dict[str, str] | None
+    build_execution_scope: dict[str, Any]
+    last_persisted_build_execution_scope: dict[str, Any] | None
     build_task_plan_persisted: bool
     pending_build_task_plan_path: str
     pending_build_task_plan_persisted: bool

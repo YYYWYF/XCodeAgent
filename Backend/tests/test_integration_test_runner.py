@@ -109,6 +109,56 @@ class IntegrationTestRunnerTests(unittest.TestCase):
             all(item["layer"] == "frontend" for item in result["test_results"])
         )
 
+    def test_frontend_only_scope_skips_backend_environment_and_startup(self) -> None:
+        """即使计划包含数据库接口且模板有 Maven 工程，也只执行前端检查。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            backend = root / "backend"
+            backend.mkdir()
+            (backend / "pom.xml").write_text("<project />", encoding="utf-8")
+            config = root / ".devagentstudio"
+            config.mkdir()
+            (config / "application.json").write_text(
+                '{"datasource":{"type":"database"}}', encoding="utf-8",
+            )
+            with (
+                patch("app.services.integration_test_runner._frontend_checks", return_value=[]),
+                patch(
+                    "app.services.integration_test_runner._backend_checks",
+                    side_effect=AssertionError("仅前端模式不得执行后端构建"),
+                ),
+                patch(
+                    "app.services.integration_test_runner.run_backend_startup_check",
+                    side_effect=AssertionError("仅前端模式不得检测后端启动"),
+                ),
+            ):
+                result = run_integration_checks(
+                    {
+                        "workspace": workspace,
+                        "technical_plan": {
+                            "entities": [{"id": "Order"}],
+                            "api_contracts": [{"id": "orders-api"}],
+                        },
+                        "build_execution_scope": {
+                            "type": "page", "targetId": "orders", "frontendOnly": True,
+                        },
+                    },
+                    phase="build",
+                    include_backend_startup=True,
+                )
+
+        backend_results = [
+            item for item in result["test_results"] if item["layer"] == "backend"
+        ]
+        self.assertEqual(
+            {item["id"] for item in backend_results},
+            {"backend_build", "backend_static_check", "backend_startup"},
+        )
+        self.assertTrue(all(item["passed"] and item["skipped"] for item in backend_results))
+        self.assertTrue(all(not item["required"] for item in backend_results))
+        self.assertTrue(all("仅开发前端" in item["evidence"] for item in backend_results))
+
     def test_build_reuses_supplied_frontend_install_result(self) -> None:
         """审查安装证据匹配当前 Node 时才跳过 pnpm install。"""
 

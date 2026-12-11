@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from app.domain.api_design import EndpointApiDesign
 from app.services.api_contract_validation import validate_api_contract_consistency
@@ -223,6 +224,34 @@ class PageBuildContextResolverTests(unittest.TestCase):
             "orders",
         )
         self.assertEqual(context["required_endpoint_ids"], ["orders.list"])
+
+    def test_frontend_only_page_omits_backend_units_and_design_reads(self) -> None:
+        """仅前端页面保留正式 API 合同，但不读取映射或规划任何后端 Unit。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            workspace_path = Path(workspace)
+            plan, plan_path = _project_plan(workspace_path)
+            with patch(
+                "app.services.build_context_resolver.load_confirmed_endpoint_designs",
+                side_effect=AssertionError("仅前端模式不得读取接口映射"),
+            ):
+                context = resolve_target_build_context(
+                    plan,
+                    target_type="page",
+                    target_id="orders",
+                    project_plan_path=plan_path,
+                    frontend_only=True,
+                )
+
+        self.assertEqual(context["endpoint_designs"], [])
+        self.assertEqual(context["completed_backend_endpoints"], [])
+        self.assertEqual(context["required_endpoint_ids"], ["orders.list"])
+        self.assertIn("frontend:api-client", context["required_unit_ids"])
+        self.assertIn("page:orders", context["required_unit_ids"])
+        self.assertFalse(any(
+            unit.startswith(("backend:", "database:"))
+            for unit in context["required_unit_ids"]
+        ))
 
     def test_page_without_endpoints_has_no_entity_scope(self) -> None:
         """没有关联 Endpoint 的页面不得继承全部 TechnicalPlan 实体。"""

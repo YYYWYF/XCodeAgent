@@ -5,6 +5,7 @@ from typing import Any
 from app.domain.development_artifacts import DevelopmentArtifactTarget
 from app.services.backend_module_scope import scope_endpoint_keys, task_endpoint_keys
 from app.services.build_scheduler import resolve_execution_slice
+from app.services.stage_prerequisites import frontend_only_scope
 from app.workspace.task_documents import build_task_plan_sha256
 
 
@@ -14,6 +15,9 @@ def completed_page_endpoints(
     """按接口汇总共享模块任务，记录同轮执行且通过单测门的完成事实。"""
 
     scope = state.get("build_execution_scope")
+    if frontend_only_scope(scope):
+        # 前端 API 模块完成不代表后端 Endpoint 已实现，不能借页面流程误标后端完成。
+        return []
     plan = state.get("build_task_plan")
     execution_slice = state.get("build_execution_slice")
     if (state.get("active_run_id") != run_id

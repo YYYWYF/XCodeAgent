@@ -19,6 +19,7 @@ from app.services.frontend_page_tree import find_frontend_page, project_plan_pag
 from app.services.page_identity import page_id_to_page_key
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.services.project_plan import TECHNICAL_PLAN_ARTIFACT_TYPE
+from app.services.stage_prerequisites import frontend_only_scope
 from app.services.unit_task_manifest import backend_module_unit_id
 from app.workspace.endpoint_design_documents import technical_plan_path
 from app.workspace.plan_documents import load_project_plan_json
@@ -69,6 +70,7 @@ def resolve_confirmation_context(
         ).strip()
         or None,
         project_plan_path=plan_path,
+        frontend_only=frontend_only_scope(build_execution_scope),
     )
     return {
         "project_plan": project_plan,
@@ -173,11 +175,14 @@ def resolve_target_build_context(
     target_id: str,
     api_contract_id: str | None = None,
     project_plan_path: str | Path | None = None,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
     """解析目标详情、直接 endpoint/API 依赖与编译所需的 Unit 标识。"""
 
     if target_type == "page":
-        context = _page_context(project_plan, target_id, project_plan_path)
+        context = _page_context(
+            project_plan, target_id, project_plan_path, frontend_only=frontend_only,
+        )
     elif target_type == "endpoint":
         context = _endpoint_context(project_plan, target_id, api_contract_id, project_plan_path)
     else:
@@ -189,8 +194,10 @@ def _page_context(
     project_plan: dict[str, Any],
     page_id: str,
     project_plan_path: str | Path | None,
+    *,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
-    """解析页面实现契约、TechnicalPlan Endpoint 与已确认 API 设计。"""
+    """解析页面实现契约、TechnicalPlan Endpoint 与当前开发模式所需的设计。"""
 
     page = find_frontend_page(project_plan_page_records(project_plan), page_id)
     if page is None:
@@ -213,7 +220,8 @@ def _page_context(
             module_unit_ids.append(backend_module_unit_id(contract_id))
 
     endpoint_contracts = [endpoint_index[endpoint_id] for endpoint_id in endpoint_ids]
-    endpoint_designs = load_confirmed_endpoint_designs(
+    # 仅前端模式仍使用正式 HTTP 契约生成前端 API 模块，但不读取或要求后端字段映射。
+    endpoint_designs = [] if frontend_only else load_confirmed_endpoint_designs(
         workspace_root,
         project_plan,
         endpoint_ids,
@@ -227,13 +235,13 @@ def _page_context(
         required_unit_ids.append("frontend:api-client")
     if page_id in authorization_resource_consumer_page_ids(project_plan):
         required_unit_ids.append("frontend:auth-guard")
-    if endpoint_ids:
+    if endpoint_ids and not frontend_only:
         required_unit_ids.extend(
             ["backend:bootstrap", *list(dict.fromkeys(module_unit_ids))]
         )
     from app.services.task_generation_policy import completed_page_backend_endpoints
 
-    completed = completed_page_backend_endpoints(
+    completed = [] if frontend_only else completed_page_backend_endpoints(
         workspace_root, [(item["apiContractId"], item["endpointId"]) for item in endpoint_designs],
     )
     return {

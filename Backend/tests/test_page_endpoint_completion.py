@@ -86,6 +86,17 @@ class PageEndpointCompletionTests(unittest.TestCase):
                     state["build_execution_slice"]["task_ids"].remove("backend")
                 self.assertEqual(completed_page_endpoints(state, page_id="one", run_id="run"), [])
 
+    def test_frontend_only_page_does_not_complete_backend_endpoint(self) -> None:
+        """仅生成前端调用代码不构成后端 Endpoint 的实现完成证据。"""
+
+        state = page_build_state()
+        scope = {**state["build_execution_scope"], "frontendOnly": True}
+        state["build_execution_scope"] = scope
+        state["build_task_plan"]["build_execution_scope"] = scope
+        state["build_execution_slice"]["scope"] = scope
+
+        self.assertEqual(completed_page_endpoints(state, page_id="one", run_id="run"), [])
+
     def test_completed_endpoint_stays_complete_after_catalog_refresh(self) -> None:
         """本轮新增页面和接口通过后，刷新不得把接口重新记为需要开发。"""
 

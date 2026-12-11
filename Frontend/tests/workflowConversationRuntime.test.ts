@@ -1010,6 +1010,65 @@ test('完成引导在同一可见会话开始新页面和 API，使用新 Graph 
   }
 })
 
+test('仅前端页面开发通过 AG-UI 提交带标记的页面范围', async () => {
+  const originalFetch = globalThis.fetch
+  const originalWindow = globalThis.window
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { devAgentStudio: { agentBaseUrl: 'http://agent.test' } }
+  })
+  const identity = buildSessionIdentity()
+  const requests: Record<string, any>[] = []
+  const params = buildRuntimeParams({
+    activeSession: identity,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: buildIdleLifecycle(),
+    agUiSessionsRef: { current: {} },
+    acquireSessionExecution: () => undefined,
+    releaseSessionExecution: () => undefined,
+    onApplicationLifecycleChange: () => undefined
+  })
+  let runtime: ReturnType<typeof useWorkflowConversation> | undefined
+  /** 通过真实 Hook 和 AG-UI 客户端捕获最终请求，而不是只检查组件内部状态。 */
+  function Probe(): ReactElement {
+    runtime = useWorkflowConversation(params)
+    return createElement('div')
+  }
+  globalThis.fetch = async (input, init) => {
+    const request = JSON.parse(String(init?.body))
+    assert.ok(String(input).endsWith('/workflow/run'))
+    requests.push(request)
+    return sseResponse(request.threadId, request.runId, {
+      workflow: {
+        runId: request.runId,
+        threadId: request.threadId,
+        events: [],
+        summary: {
+          status: 'requires_user_input',
+          phase: 'prepare_build_tasks',
+          buildExecutionScope: request.forwardedProps.buildExecutionScope
+        }
+      }
+    })
+  }
+  try {
+    renderToStaticMarkup(createElement(Probe))
+    assert.equal(
+      await runtime!.handleStartDetailConfirmation('orders', '订单页', true, undefined, true, true),
+      true
+    )
+    assert.deepEqual(requests[0].forwardedProps.buildExecutionScope, {
+      type: 'page', targetId: 'orders', frontendOnly: true
+    })
+    assert.equal(requests[0].forwardedProps.selectedPageId, 'orders')
+    assert.equal(requests[0].forwardedProps.selectedEndpointId, '')
+    assert.match(requests[0].messages[0].content, /仅开发前端页面/)
+  } finally {
+    globalThis.fetch = originalFetch
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow })
+  }
+})
+
 test('结束局部修复后首次调试入场拒绝，再次调试仍新建执行并保留原 Graph 线程', async () => {
   const originalFetch = globalThis.fetch
   const originalWindow = globalThis.window

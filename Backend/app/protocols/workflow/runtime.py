@@ -564,7 +564,18 @@ def build_workflow_ag_ui_stream(
             else None
         )
         workflow_scope = workflow_inputs.get("workflow_scope") or None
-        current_phase = "api_design_readiness_gate"
+        # 规划流在启动前校验失败时也必须保留规划节点归属，不能回落成开发阶段入口节点。
+        current_phase = (
+            _application_planning_resume_node(
+                workflow_inputs.get("application_planning_interaction")
+            )
+            or _workflow_start_node(
+                workflow_inputs.get("resume_from"),
+                workflow_scope,
+            )
+            if workflow_scope == "application_planning"
+            else "api_design_readiness_gate"
+        )
         node_attempts: dict[str, int] = {}
         application_planning_run_lock_instance: asyncio.Lock | None = None
         application_planning_run_lock_acquired = False
@@ -952,11 +963,14 @@ def build_workflow_ag_ui_stream(
                     execution = lifecycle_payload.get("activeExecutions", {}).get(run_id, {})
                     development_target = execution.get("developmentTarget") or {}
                     if development_target.get("type") in {"page", "endpoint"}:
-                        # 生命周期与 Graph 使用同一已登记目标，避免完成计数和确认卡再次分离。
+                        # 生命周期只登记目标身份；当前协议中的仅前端标记必须随 Graph 范围保留。
+                        current_scope = initial_state.get("build_execution_scope") or {}
                         initial_state["build_execution_scope"] = {
                             "type": execution["scope"], "targetId": execution["targetId"],
                             **({"apiContractId": development_target["apiContractId"]}
                                if development_target.get("type") == "endpoint" else {}),
+                            **({"frontendOnly": True}
+                               if current_scope.get("frontendOnly") is True and execution["scope"] == "page" else {}),
                         }
                         initial_state["selectedPageId"] = execution["targetId"] if execution["scope"] == "page" else ""
                     initial_state["lifecycle"] = lifecycle_payload

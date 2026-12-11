@@ -105,6 +105,32 @@
   gap: 14px;
   flex-wrap: wrap;
 }
+.@{class-prefix}-next-development-guide-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border-soft);
+  border-radius: 10px;
+
+  > div {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .ant-typography-secondary {
+    font-size: 12px;
+  }
+
+  .ant-switch-checked {
+    background: var(--wb-accent);
+  }
+}
 .@{class-prefix}-next-development-guide-heading-icon {
   display: grid;
   place-items: center;

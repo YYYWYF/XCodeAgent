@@ -1616,6 +1616,52 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
             event_names.index("workflow-run"),
         )
 
+    def test_frontend_only_scope_survives_lifecycle_target_projection(self) -> None:
+        """首次运行按生命周期重建页面目标时不得丢掉仅前端标记。"""
+
+        graph = FakeWorkflowGraph()
+        lifecycle = {
+            "application": {"id": "app-frontend-only", "name": "仅前端"},
+            "activeExecutions": {
+                "run-frontend-only": {
+                    "scope": "page",
+                    "targetId": "orders",
+                    "developmentTarget": {"type": "page", "pageId": "orders"},
+                },
+            },
+        }
+
+        async def collect() -> list[str]:
+            """消费模拟工作流并捕获运行时实际传给 Graph 的状态。"""
+
+            stream = build_workflow_ag_ui_stream(
+                graph=graph,
+                payload={
+                    "threadId": "thread-frontend-only",
+                    "runId": "run-frontend-only",
+                    "messages": [{"role": "user", "content": "仅开发前端"}],
+                    "forwardedProps": {
+                        "workspaceRoot": "/tmp/frontend-only-runtime",
+                        "selectedPageId": "orders",
+                        "buildExecutionScope": {
+                            "type": "page", "targetId": "orders", "frontendOnly": True,
+                        },
+                    },
+                },
+            )
+            return [frame async for frame in stream]
+
+        with (
+            patch("app.protocols.workflow.runtime.begin_workflow_lifecycle", return_value=lifecycle),
+            patch("app.protocols.workflow.runtime.project_workflow_lifecycle_boundary", return_value=lifecycle),
+        ):
+            frames = asyncio.run(collect())
+
+        self.assertTrue(frames)
+        self.assertEqual(graph.initial_states[0]["build_execution_scope"], {
+            "type": "page", "targetId": "orders", "frontendOnly": True,
+        })
+
     def test_runtime_records_unique_projected_next_node_when_it_fails_immediately(self) -> None:
         """唯一下一节点已发 started 后立即异常时，生命周期必须记录该节点。"""
 

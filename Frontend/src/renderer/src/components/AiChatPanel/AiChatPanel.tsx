@@ -949,6 +949,8 @@ export default function AiChatPanel({
     else navigate()
   }
   const [activeDetailTarget, setActiveDetailTarget] = useState<ActiveDetailTarget>({ type: 'none' })
+  // 仅影响用户主动发起的下一次页面开发；切换应用时恢复默认的完整开发模式。
+  const [frontendOnlyDevelopment, setFrontendOnlyDevelopment] = useState(false)
   const [apiDesignConfigTarget, setApiDesignConfigTarget] = useState<ApiDesignConfigTarget>()
   const [apiDesignConfigGateWorkflow, setApiDesignConfigGateWorkflow] =
     useState<WorkflowRunPayload>()
@@ -968,6 +970,7 @@ export default function AiChatPanel({
     setApiDesignConfigTarget(undefined)
     setApiDesignConfigGateWorkflow(undefined)
     setApiDesignSavedMappingKeys(new Set())
+    setFrontendOnlyDevelopment(false)
   }, [application.workspaceRoot])
   // 设计阶段自由变更是主规划 Workflow 的显式中断模式，默认保持锁定。
   const [, setInteractingDetailTargetKey] = useState('')
@@ -4455,7 +4458,8 @@ export default function AiChatPanel({
       templateId?: string
       templateName?: string
       templateSourcePath?: string
-    }
+    },
+    frontendOnly = false
   ): Promise<boolean> => {
     const targetKey = pageDetailTargetKey(pageId)
     setInteractingDetailTargetKey(targetKey)
@@ -4465,7 +4469,9 @@ export default function AiChatPanel({
       pageId,
       pageLabel,
       hasDetailPlan,
-      templateParams
+      templateParams,
+      undefined,
+      frontendOnly
     )
     if (started) {
       onPlanningArtifactsRefresh()
@@ -4508,9 +4514,16 @@ export default function AiChatPanel({
     setRightPanel(undefined)
     setActiveView('chat')
     if (task.kind === 'page') {
-      await handleStartPageDesign(task.pageId, task.pageLabel, task.hasDetailPlan)
+      await handleStartPageDesign(
+        task.pageId,
+        task.pageLabel,
+        task.hasDetailPlan,
+        undefined,
+        frontendOnlyDevelopment
+      )
       return
     }
+    if (frontendOnlyDevelopment) return
     if (task.kind === 'entity') {
       await handleStartEntityDesign(task.entityId, task.entityLabel, task.hasDetailPlan)
       return
@@ -4529,6 +4542,7 @@ export default function AiChatPanel({
     // 兜底：本轮未变更的产物不得进入开发流程。按钮已禁用，
     // 这里再拦一次，防止快捷路径或键盘触发绕过禁用态。
     if (quickTaskBlocked(task)) return
+    if (frontendOnlyDevelopment && task.kind !== 'page') return
     if (activeWorkbenchPhase !== 'development') {
       switchPhase('development')
       await handleQuickTaskStart(task)
@@ -4540,7 +4554,14 @@ export default function AiChatPanel({
     setGeneratingDetailTargetKey('')
     if (task.kind === 'page') {
       setActiveDetailTarget({ type: 'page', pageId: task.pageId })
-      await handleStartDetailConfirmation(task.pageId, task.pageLabel, task.hasDetailPlan, undefined, true)
+      await handleStartDetailConfirmation(
+        task.pageId,
+        task.pageLabel,
+        task.hasDetailPlan,
+        undefined,
+        true,
+        frontendOnlyDevelopment
+      )
     } else if (task.kind === 'endpoint') {
       setActiveDetailTarget({ type: 'endpoint', apiContractId: task.apiContractId,
         endpointId: task.endpointId, endpointKey: `${task.apiContractId}:${task.endpointId}`, label: task.endpointLabel })
@@ -5356,6 +5377,8 @@ export default function AiChatPanel({
                         message: workflowClarification(latestWorkflowForDisplay)?.message
                       }}
                       tasks={nextDevelopmentTasks}
+                      frontendOnly={frontendOnlyDevelopment}
+                      onFrontendOnlyChange={setFrontendOnlyDevelopment}
                       disabled={loading || workflowInputLocked || otherSessionExecutionLocked}
                       loading={loadingSessions || !developmentPlanningReady}
                       catalogError={applicationLifecycle?.developmentArtifacts?.catalogError}
@@ -5366,6 +5389,8 @@ export default function AiChatPanel({
                     key={nextDevelopmentStep.key}
                     step={nextDevelopmentStep}
                     tasks={nextDevelopmentTasks}
+                    frontendOnly={frontendOnlyDevelopment}
+                    onFrontendOnlyChange={setFrontendOnlyDevelopment}
                     disabled={workflowInputLocked || otherSessionExecutionLocked}
                     disabledHint={pendingPlanActionable
                       ? '先处理待确认计划，再开始下一项'
@@ -5396,7 +5421,9 @@ export default function AiChatPanel({
                       apiContracts={developmentPlanningApiContracts}
                       disabled={loading || workflowInputLocked}
                       entities={developmentPlanningEntities}
+                      frontendOnly={frontendOnlyDevelopment}
                       loading={loadingSessions || !developmentPlanningReady}
+                      onFrontendOnlyChange={setFrontendOnlyDevelopment}
                       onStart={handleQuickTaskStart}
                       pages={displayedPlanningPages}
                     />

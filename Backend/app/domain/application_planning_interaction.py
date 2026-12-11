@@ -37,7 +37,8 @@ class ApplicationPlanningInteraction(BaseModel):
         max_length=64,
     )
     action: ApplicationPlanningAction
-    request: str = Field(default="", max_length=20000)
+    # 多素材（HTML/文档/截图）生成的需求描述及合并后的澄清上下文可能超过 2 万字符，上限与需求文档正文保持一致。
+    request: str = Field(default="", max_length=200000)
     conversation_target: PlanningConversationTarget | None = Field(default=None, alias="conversationTarget")
     answers: dict[str, Any] = Field(default_factory=dict)
     edited_requirement_spec: dict[str, Any] | None = Field(

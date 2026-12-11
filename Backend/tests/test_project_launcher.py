@@ -1418,6 +1418,51 @@ class ProjectLauncherTests(unittest.TestCase):
         launch_backend.assert_not_called()
         launch_frontend.assert_called_once()
 
+    def test_frontend_only_preview_never_launches_existing_backend(self) -> None:
+        """工作流显式标记和独立重启读取的正式计划都只启动前端。"""
+
+        for persisted in (False, True):
+            with self.subTest(persisted=persisted), tempfile.TemporaryDirectory() as workspace:
+                root = Path(workspace).resolve()
+                if persisted:
+                    plans = root / ".devagentstudio" / "plans"
+                    plans.mkdir(parents=True)
+                    (plans / "build-task-plan.json").write_text(json.dumps({
+                        "confirmation_status": "confirmed",
+                        "build_execution_scope": {
+                            "type": "page", "targetId": "orders", "frontendOnly": True,
+                        },
+                    }), encoding="utf-8")
+                with (
+                    patch(
+                        "app.services.project_launcher.find_backend_project_root",
+                        return_value=root / "backend",
+                    ),
+                    patch(
+                        "app.services.project_launcher.launch_backend_project",
+                        side_effect=AssertionError("仅前端预览不得探测或启动后端"),
+                    ) as launch_backend,
+                    patch(
+                        "app.services.project_launcher.launch_frontend_project",
+                        return_value={
+                            "status": "running",
+                            "preview_url": "http://127.0.0.1:80",
+                            "server": {"pid": 123},
+                        },
+                    ) as launch_frontend,
+                ):
+                    result = launch_project_preview(
+                        root, **({} if persisted else {"frontend_only": True}),
+                    )
+
+                self.assertEqual(result["status"], "running")
+                self.assertEqual(result["backend"]["status"], "skipped")
+                self.assertEqual(result["backend"]["reason"], "frontend_only_scope")
+                self.assertIn("跳过后端环境检查", result["backend"]["message"])
+                self.assertNotIn("前后端服务均已就绪", result["message"])
+                launch_backend.assert_not_called()
+                launch_frontend.assert_called_once()
+
     def test_force_restart_forwards_only_to_standard_frontend_preview(self) -> None:
         """模板验收强制重启前端，但不触及独立 UI Design Runtime。"""
 
@@ -1475,7 +1520,7 @@ class ProjectLauncherTests(unittest.TestCase):
 
         self.assertEqual("frontend_project_restart", result["test_results"][0]["id"])
         self.assertTrue(result["test_results"][0]["passed"])
-        launcher.assert_called_once_with("/workspace", force_restart=True, on_progress=ANY)
+        launcher.assert_called_once_with("/workspace", force_restart=True, on_progress=ANY, frontend_only=False)
 
     def test_database_preview_starts_backend_then_frontend(self) -> None:
         """Database 在后端工程存在时保持先后端、后前端的启动顺序。"""
@@ -1615,7 +1660,7 @@ class ProjectLauncherTests(unittest.TestCase):
         self.assertEqual(result["launch_result"]["backend"]["status"], "running")
         self.assertEqual(result["launch_result"]["frontend"], frontend_result)
         self.assertFalse(result["launch_result"]["authorization_advisory"]["seedReady"])
-        launcher.assert_called_once_with(Path("/workspace").resolve(), on_progress=ANY)
+        launcher.assert_called_once_with(Path("/workspace").resolve(), on_progress=ANY, frontend_only=False)
 
     def test_launch_project_reports_startup_failure(self) -> None:
         launch_result = {
@@ -1692,7 +1737,36 @@ class ProjectLauncherTests(unittest.TestCase):
         self.assertEqual(result["launch_result"]["frontend"], frontend_result)
         self.assertIn("前端项目已启动", result["launch_result"]["message"])
         self.assertNotIn("Java 后端与前端", result["launch_result"]["message"])
-        launcher.assert_called_once_with(root, on_progress=ANY)
+        launcher.assert_called_once_with(root, on_progress=ANY, frontend_only=False)
+
+    def test_launch_project_forwards_frontend_only_scope(self) -> None:
+        """工作流启动节点把当前页面模式交给统一预览启动器。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            launch_result = {
+                "status": "running",
+                "message": "前端已就绪。",
+                "preview_url": "http://127.0.0.1:80",
+                "package_json_path": None,
+                "server": {"pid": 123},
+                "frontend": {"status": "running"},
+                "backend": {"status": "skipped", "reason": "frontend_only_scope"},
+            }
+            with patch(
+                "app.graph.nodes.lifecycle.launch_project_preview",
+                return_value=launch_result,
+            ) as launcher:
+                result = launch_project({
+                    "workspace": workspace,
+                    "build_execution_scope": {
+                        "type": "page", "targetId": "orders", "frontendOnly": True,
+                    },
+                })
+
+        self.assertEqual(result["status"], "requires_user_input")
+        launcher.assert_called_once_with(
+            Path(workspace).resolve(), on_progress=ANY, frontend_only=True,
+        )
 
     def test_launch_project_preserves_code_review_build_state(self) -> None:
         """启动进度快照继续携带审查完成状态和三项构建检查。"""

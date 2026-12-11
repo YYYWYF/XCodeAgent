@@ -5,6 +5,7 @@ from typing import Any
 
 from app.services.build_task_reuse_contracts import ReuseFacts
 from app.services.planning_frozen import plain_json
+from app.services.stage_prerequisites import frontend_only_scope
 from app.services.unit_generation_contracts import GenerationRequirement
 from app.services.unit_generation_requirement_targets import (
     ENDPOINT_PHYSICAL_SOURCE_TYPES, endpoint_source_types, exact_id,
@@ -205,7 +206,9 @@ def resolve_generation_requirements(
     plan = plain_json(formal_target)
     pages, endpoints = scoped_formal_targets(plan, build_execution_scope)
     sources = (
-        endpoint_source_types(endpoint_designs, endpoints)
+        {key: frozenset() for key in endpoints}
+        if frontend_only_scope(build_execution_scope)
+        else endpoint_source_types(endpoint_designs, endpoints)
         if _requires_endpoint_source_types(required, endpoints)
         else {key: frozenset() for key in endpoints}
     )

@@ -376,6 +376,42 @@ def _extract_tsx_code(text: str) -> str:
     return "\n".join(lines[start:]).strip() or stripped
 
 
+def _extract_tsx_continuation(text: str) -> str:
+    """从断点续写回复中提取后续 TSX 片段，禁止把 `export default` 之前的续写正文裁掉。
+
+    完整文件提取 `_extract_tsx_code` 会跳过开头直到首个 `import/const/export` 行；
+    但续写通常从 JSX/表达式中间接续（如 `lineHeight: 1.8 }}>`），前面既没有
+    `import` 也没有代码块围栏，直接复用 `_extract_tsx_code` 会误跳到末尾的
+    `export default` 行并丢弃全部续写正文。
+    """
+
+    if not text or not text.strip():
+        return ""
+    stripped = text.strip()
+    raw_exports = list(re.finditer(r"export\s+default", text))
+    if raw_exports:
+        last_export = raw_exports[-1]
+        e_start, e_end = last_export.start(), last_export.end()
+        # 1) 最后一个 export default 落在围栏内 → 返回该围栏原始内容（保留首行缩进/空格）
+        for m in re.finditer(
+            r"```(?:tsx|ts|jsx|js)?\s*\n(.*?)\n```", text, re.DOTALL
+        ):
+            if m.start(1) <= e_start and e_end <= m.end(1):
+                return m.group(1).rstrip()
+        # 2) 模型无视续写指令、直接重写了带 import 头的完整文件 → 走完整文件提取
+        if any(_IMPORT_LINE_RE.match(line) for line in stripped.splitlines()):
+            return _extract_tsx_code(text)
+        # 3) 纯续写片段：保留开头直至最后一个 export default 所在行，剥除其后的说明文字
+        raw_lines = text.splitlines()
+        export_idx = text.count("\n", 0, e_start)
+        return "\n".join(raw_lines[: export_idx + 1]).rstrip()
+
+    fence_match = _CODE_FENCE_RE.match(stripped)
+    if fence_match:
+        return fence_match.group("code").rstrip()
+    return text.rstrip()
+
+
 def _invoke_ui_design_model(
     model: Any,
     prompt: str,
@@ -546,25 +582,41 @@ def _merge_truncated_code(partial: str, tail: str) -> str:
     并去掉两者重叠的前缀部分。
     """
 
-    partial = partial.rstrip()
-    tail = tail.strip()
-    if not tail:
-        return partial
+    if not tail or not tail.strip():
+        return partial.rstrip()
+    tail_stripped = tail.strip()
     # 情形 1：tail 自己就是一份完整代码（带 import 头 + export default），
     # 模型无视"续写"指令重写了整份——直接采用 tail。
-    if re.search(r"export\s+default", tail) and re.search(
-        r"^[\]}\'\s]*import\s", tail, re.MULTILINE
+    if re.search(r"export\s+default", tail_stripped) and re.search(
+        r"^[\]}\'\s]*import\s", tail_stripped, re.MULTILINE
     ):
-        return tail
-    # 情形 2：正常续写。去掉 tail 开头与 partial 末尾重叠的部分，避免重复。
+        return tail_stripped
+    # 情形 2：正常续写。先检查去空白后的首尾重叠，去掉重复的前缀部分。
     # 从长到短找 partial 后缀 == tail 前缀的最长重叠（上限 200 字符）。
-    max_overlap = min(200, len(partial), len(tail))
+    partial_trimmed = partial.rstrip()
+    max_overlap = min(200, len(partial_trimmed), len(tail_stripped))
     overlap = 0
     for size in range(max_overlap, 0, -1):
-        if partial.endswith(tail[:size]):
+        if partial_trimmed.endswith(tail_stripped[:size]):
             overlap = size
             break
-    return partial + tail[overlap:]
+    if overlap > 0:
+        return partial_trimmed + tail_stripped[overlap:]
+    # 无重叠时保留续写首行前导空格（如 ` /></div>;` 或 ` lineHeight: 1.8 }}>`），
+    # 仅剥除模型在思考块与正文衔接处偶发的前导空行；若剥除换行后两端均为标识符字符，
+    # 补回换行避免把两行粘连成非法标识符。
+    raw_partial = partial.rstrip("\r\n")
+    had_leading_newline = tail.startswith(("\n", "\r"))
+    raw_tail = tail.lstrip("\r\n").rstrip()
+    if (
+        had_leading_newline
+        and raw_partial
+        and raw_tail
+        and re.match(r"[A-Za-z0-9_$]", raw_partial[-1])
+        and re.match(r"[A-Za-z0-9_$]", raw_tail[0])
+    ):
+        return f"{raw_partial}\n{raw_tail}"
+    return raw_partial + raw_tail
 
 
 def _is_likely_truncated(code: str) -> bool:
@@ -1222,7 +1274,7 @@ def generate_page_react_code(
             )
             raw_content = getattr(result, "content", "")
             content = _coerce_content_text(raw_content)
-            tail = _extract_tsx_code(content)
+            tail = _extract_tsx_continuation(content)
             # 续写可能仍带 thinking 碎片/重复开头，拼接前剥掉尾部块里的 import
             # 与已存在的前缀，只保留真正的"后续代码"。
             completed = _merge_truncated_code(code, tail)

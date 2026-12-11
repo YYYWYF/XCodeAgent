@@ -194,6 +194,42 @@ class WorkflowRequestTests(unittest.TestCase):
             },
         )
 
+    def test_frontend_only_page_scope_is_explicit_and_validated(self) -> None:
+        """仅前端标记只随页面范围进入 Graph，其他目标和非布尔值均被拒绝。"""
+
+        result = workflow_run_inputs({
+            "request": "仅开发前端页面",
+            "forwardedProps": {
+                "selectedPageId": "orders",
+                "buildExecutionScope": {
+                    "type": "page", "targetId": "orders", "frontendOnly": True,
+                },
+            },
+        })
+        self.assertEqual(result["resume_values"]["build_execution_scope"], {
+            "type": "page", "targetId": "orders", "frontendOnly": True,
+        })
+        for scope in (
+            {"type": "endpoint", "targetId": "orders.list", "apiContractId": "orders-api", "frontendOnly": True},
+            {"type": "page", "targetId": "orders", "frontendOnly": "true"},
+        ):
+            with self.subTest(scope=scope), self.assertRaises(ValueError):
+                _build_execution_scope(
+                    {"buildExecutionScope": scope}, forwarded_props={}, resume_values={},
+                    selected_page_id="orders" if scope["type"] == "page" else "",
+                    selected_api_contract_id="", selected_endpoint_id="",
+                )
+        resumed = workflow_run_inputs(
+            {"request": "继续当前前端任务", "forwardedProps": {}},
+            server_state={"build_execution_scope": {
+                "type": "page", "targetId": "orders", "frontendOnly": True,
+            }},
+        )
+        self.assertEqual(
+            resumed["resume_values"]["build_execution_scope"],
+            {"type": "page", "targetId": "orders", "frontendOnly": True},
+        )
+
     def test_endpoint_scope_infers_unique_api_contract_from_project_plan(self) -> None:
         """调试 scope 遗漏 apiContractId 时，应从唯一 endpoint 归属自动补齐。"""
 

@@ -9,6 +9,7 @@ from app.services.build_scheduler import (
     hydrate_missing_failed_results,
     normalize_task_results,
     reset_failed_tasks_for_retry,
+    resolve_execution_slice,
     retryable_failed_task_ids,
     select_ready_build_batch,
     summarize_build_runtime,
@@ -17,6 +18,42 @@ from app.services.build_scheduler import (
 
 
 class BuildSchedulerTests(unittest.TestCase):
+    def test_frontend_only_execution_excludes_legacy_backend_dependencies(self) -> None:
+        """全局依赖图和旧任务依赖都不能把后端任务重新带入仅前端切片。"""
+
+        scope = {"type": "page", "targetId": "orders", "frontendOnly": True}
+        plan = {
+            "unit_graph": {
+                "nodes": [
+                    "backend:bootstrap", "backend:endpoint:orders-api:orders.list",
+                    "frontend:api-client", "page:orders",
+                ],
+                "edges": [
+                    {"from": "backend:bootstrap", "to": "page:orders", "type": "depends_on"},
+                    {"from": "frontend:api-client", "to": "page:orders", "type": "depends_on"},
+                ],
+            },
+        }
+        tasks = [
+            {"id": "backend-bootstrap", "unit_id": "backend:bootstrap", "status": "pending"},
+            {
+                "id": "frontend-api", "unit_id": "frontend:api-client", "status": "pending",
+                "dependencies": [],
+            },
+            {
+                "id": "page", "unit_id": "page:orders", "status": "pending",
+                "dependencies": ["frontend-api", "backend-bootstrap"],
+            },
+        ]
+
+        result = resolve_execution_slice(
+            build_task_plan=plan, tasks=tasks, build_execution_scope=scope,
+        )
+
+        self.assertEqual(result["scope"], scope)
+        self.assertEqual(result["task_ids"], ["frontend-api", "page"])
+        self.assertEqual(result["pending_task_ids"], ["frontend-api", "page"])
+
     def test_frontend_task_waits_for_deterministic_auth_dependency(self) -> None:
         """依赖 auth Task 的前端任务必须等它完成后才进入 ready batch。"""
 

@@ -5,7 +5,7 @@ import {
   MessageOutlined,
   RightOutlined
 } from '@ant-design/icons'
-import { Skeleton, Tooltip, Typography } from 'antd'
+import { Skeleton, Switch, Tooltip, Typography } from 'antd'
 import type { ReactElement } from 'react'
 import { useMemo } from 'react'
 import type {
@@ -30,7 +30,10 @@ type QuickTaskGuideProps = {
   apiContracts: DevelopmentPlanningApiContract[]
   disabled: boolean
   entities: DevelopmentPlanningEntityOption[]
+  /** 由工作台持有模式，确保完成后的下一项开发沿用同一选择。 */
+  frontendOnly?: boolean
   loading: boolean
+  onFrontendOnlyChange?: (checked: boolean) => void
   onStart: (task: QuickTaskItem) => Promise<void>
   pages: DevelopmentPlanningPageOption[]
 }
@@ -193,7 +196,9 @@ export default function QuickTaskGuide({
   apiContracts,
   disabled,
   entities,
+  frontendOnly = false,
   loading,
+  onFrontendOnlyChange,
   onStart,
   pages
 }: QuickTaskGuideProps): ReactElement {
@@ -205,7 +210,7 @@ export default function QuickTaskGuide({
   const endpointTasks = tasks.filter((task) => task.kind === 'endpoint')
 
   return (
-    <div className={cx('quick-task-guide')}>
+    <div className={cx('quick-task-guide', frontendOnly && 'is-frontend-only')}>
       <header className={cx('quick-task-guide-heading')}>
         <span className={cx('quick-task-guide-mark')} aria-hidden="true">
           <MessageOutlined />
@@ -217,6 +222,23 @@ export default function QuickTaskGuide({
           </Text>
         </div>
       </header>
+
+      {onFrontendOnlyChange ? (
+        <div className={cx('quick-task-mode')}>
+          <div className={cx('quick-task-mode-copy')}>
+            <Text strong>仅开发前端</Text>
+            <Text type="secondary">
+              只生成页面和前端调用代码，不开发接口/实体后端，也不检查或启动后端服务。
+            </Text>
+          </div>
+          <Switch
+            aria-label="仅开发前端"
+            checked={frontendOnly}
+            disabled={disabled || loading}
+            onChange={onFrontendOnlyChange}
+          />
+        </div>
+      ) : null}
 
       {loading ? (
         <div className={cx('quick-task-loading')}>
@@ -233,15 +255,17 @@ export default function QuickTaskGuide({
             title="页面"
             type="page"
           />
-          <QuickTaskSection
-            currentBranch={currentBranch}
-            disabled={disabled}
-            emptyText="项目计划中暂无接口。"
-            items={endpointTasks}
-            onStart={onStart}
-            title="接口"
-            type="endpoint"
-          />
+          {!frontendOnly ? (
+            <QuickTaskSection
+              currentBranch={currentBranch}
+              disabled={disabled}
+              emptyText="项目计划中暂无接口。"
+              items={endpointTasks}
+              onStart={onStart}
+              title="接口"
+              type="endpoint"
+            />
+          ) : null}
 
         </div>
       )}

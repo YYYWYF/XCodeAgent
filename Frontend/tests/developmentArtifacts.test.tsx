@@ -114,6 +114,29 @@ test('新会话卡片只显示页面和接口，不提供实体设计入口', ()
   assert.doesNotMatch(html, /实体|data-status="pending"/)
 })
 
+test('仅前端模式展示开关并隐藏接口任务，保留页面开发入口', () => {
+  const html = renderToStaticMarkup(
+    <QuickTaskGuide
+      pages={[{ pageId: 'orders', label: '订单', path: '/orders', purpose: '订单管理', hasDetailPlan: true }]}
+      apiContracts={[{
+        id: 'orders-api', label: '订单接口',
+        endpoints: [{ id: 'list', name: '读取订单', method: 'GET', path: '/orders', summary: '' }]
+      }]}
+      entities={[]}
+      developmentArtifacts={{ pages: {}, endpoints: {}, entities: {} }}
+      disabled={false}
+      frontendOnly
+      loading={false}
+      onFrontendOnlyChange={() => undefined}
+      onStart={async () => assert.fail('静态渲染不应启动开发')}
+    />
+  )
+  assert.match(html, /aria-label="仅开发前端"/)
+  assert.match(html, /aria-checked="true"/)
+  assert.match(html, /订单，\/orders/)
+  assert.doesNotMatch(html, /读取订单/)
+})
+
 test('API 检测通过后的选择卡要求具体页面或接口，支持空目标清单', () => {
   const html = renderToStaticMarkup(
     <NextDevelopmentGuide

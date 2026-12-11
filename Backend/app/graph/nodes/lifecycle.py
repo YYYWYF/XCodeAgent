@@ -2,6 +2,7 @@ from typing import Any
 
 from langgraph.config import get_stream_writer
 
+from app.domain.development_artifacts import TestEntryGate
 from app.graph.state import ProjectState
 from app.graph.subgraphs.acceptance import run_acceptance_subgraph
 from app.services.build_scheduler import summarize_build_runtime
@@ -11,6 +12,7 @@ from app.services.development_artifacts import (
 )
 from app.services.development_review_files import development_review_files
 from app.services.project_launcher import launch_project_preview
+from app.services.stage_prerequisites import frontend_only_development
 from app.workspace.spec_documents import workspace_root
 
 
@@ -41,7 +43,11 @@ def launch_project(state: ProjectState) -> dict:
             }
         )
 
-    launch = launch_project_preview(root, on_progress=on_progress)
+    launch = launch_project_preview(
+        root,
+        on_progress=on_progress,
+        frontend_only=frontend_only_development(state),
+    )
     if launch.get("status") == "failed":
         return _failed_project_launch(launch)
     preview_url = launch.get("preview_url")
@@ -409,7 +415,15 @@ def test_phase_confirmation(state: ProjectState) -> dict:
     except ValueError:
         if lifecycle is None:
             lifecycle = refresh_development_artifacts(workspace_root(state))
-    gate = test_entry_gate(lifecycle)
+    # 仅前端模式只要求当前页面完成，不让其他接口或实体阻断本轮前端预览。
+    gate = (
+        TestEntryGate(
+            allowed=True, total=1, completed=1, pending=0, inProgress=0,
+            blockers=[], reason=None,
+        )
+        if frontend_only_development(state)
+        else test_entry_gate(lifecycle)
+    )
     review_files = development_review_files(workspace_root(state))
     # 单个目标完成即结束本轮开发；应用尚未具备测试资格时不创建不可操作的确认门。
     if not gate.allowed:
@@ -454,7 +468,9 @@ def test_phase_confirmation(state: ProjectState) -> dict:
             "mode": "test_phase_confirmation",
             "status": "requires_user_input",
             "message": (
-                (
+                "前端代码生成与当前页面检查已完成，确认后仅执行前端测试并启动前端预览，不检查或启动后端。"
+                if frontend_only_development(state)
+                else (
                     "代码生成与 Build 已完成，单元测试已跳过，确认后将进入测试阶段，执行测试与失败修复。"
                     if state.get("unit_test_decision") == "skip"
                     else "代码生成、Build 与单元测试门禁已完成，确认后将进入测试阶段，执行测试与失败修复。"

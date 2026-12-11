@@ -23,6 +23,7 @@ from app.services.frontend_node_runtime import (
     frontend_package_manager, frontend_package_manager_argv, has_matching_frontend_dependencies,
     record_frontend_dependencies, resolve_frontend_node,
 )
+from app.services.stage_prerequisites import frontend_only_development
 from app.services.workspace_process_registry import workspace_process_registry
 from app.services.backend_startup_check import run_backend_startup_check
 from app.services.backend_startup_diagnostics import startup_source_fingerprint
@@ -126,14 +127,15 @@ def run_integration_checks(
     for result in frontend_results:
         results.append(result)
         events.append(result["id"])
+    explicit_frontend_only = frontend_only_development(state)
     no_backend_business = _application_has_no_backend_business(state)
-    # 纯前端应用（无实体、无 API 契约）即使数据源为 database，也不启动 Maven/Java，
-    # 避免后端骨架模板触发环境级阻塞（如 macOS 未注册 JRE）。
-    if no_backend_business:
+    # 无后端业务或用户显式选择仅前端页面时，都不启动 Maven/Java 或检查数据库环境。
+    if no_backend_business or explicit_frontend_only:
         backend_results = _backend_checks_skipped_for_frontend_only(
             phase=phase,
             include_backend_startup=include_backend_startup,
             on_progress=on_progress,
+            scope_driven=explicit_frontend_only and not no_backend_business,
         )
         for result in backend_results:
             results.append(result)
@@ -1191,9 +1193,15 @@ def _backend_checks_skipped_for_frontend_only(
     phase: IntegrationCheckPhase,
     include_backend_startup: bool,
     on_progress: CheckProgressCallback | None,
+    scope_driven: bool = False,
 ) -> list[dict[str, Any]]:
-    """纯前端应用跳过全部后端检查，不启动 Maven/Java。"""
+    """纯前端应用或显式仅前端范围跳过全部后端检查，不启动 Maven/Java。"""
 
+    evidence = (
+        "本次仅开发前端，跳过后端环境、构建与启动检查。"
+        if scope_driven
+        else "应用无后端业务实体与 API 契约，跳过后端检查。"
+    )
     checks: list[tuple[str, str, bool]] = []
     if phase in {"all", "build"}:
         checks.append(("backend_build", "后端构建检查", False))
@@ -1206,7 +1214,7 @@ def _backend_checks_skipped_for_frontend_only(
             name=name,
             layer="backend",
             language="java",
-            evidence="应用无后端业务实体与 API 契约，跳过后端检查。",
+            evidence=evidence,
             required=required,
             on_progress=on_progress,
         )
@@ -1216,7 +1224,7 @@ def _backend_checks_skipped_for_frontend_only(
         results.append(_skipped_after_blocking_failure_result(
             check_id="backend_startup", name="后端启动检查", layer="backend",
             language="java",
-            evidence="应用无后端业务实体与 API 契约，跳过后端启动检查。",
+            evidence=evidence if scope_driven else "应用无后端业务实体与 API 契约，跳过后端启动检查。",
             required=False, on_progress=on_progress,
         ))
     return results

@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 
+from app.services.stage_prerequisites import frontend_only_scope
 from app.services.unit_generation_requirement_targets import backend_foundation_requirement_id
 from app.services.unit_task_manifest import BACKEND_MODULE_PREFIX
 
@@ -57,9 +58,11 @@ def scoped_task_ids(
     """从当前职责选任务，补齐待执行任务的依赖，不重走成功任务的历史依赖。"""
     by_id = {str(task["id"]): task for task in tasks if task.get("id")}
     endpoints = scope_endpoint_keys(tasks, scope)
+    frontend_only = frontend_only_scope(scope)
     selected = {
         task_id for task_id, task in by_id.items()
         if (unit_id := str(task.get("unit_id") or "application:root")) in units
+        and (not frontend_only or not unit_id.startswith(("backend:", "database:")))
         and (scope["type"] == "application" or unit_id != "backend:bootstrap")
         and (scope["type"] == "application" or not unit_id.startswith(BACKEND_MODULE_PREFIX)
              or bool(task_endpoint_keys(task) & endpoints))
@@ -72,6 +75,9 @@ def scoped_task_ids(
         if task.get("status") in {"completed", "already_satisfied"}:
             continue
         for dependency in task.get("dependencies", ()):
+            dependency_unit = str(by_id.get(dependency, {}).get("unit_id") or "")
+            if frontend_only and dependency_unit.startswith(("backend:", "database:")):
+                continue
             if dependency in by_id and dependency not in selected:
                 selected.add(dependency)
                 pending.append(dependency)

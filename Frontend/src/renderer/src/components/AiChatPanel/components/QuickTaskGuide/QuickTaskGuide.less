@@ -68,6 +68,43 @@
   letter-spacing: 0.12em;
 }
 
+.@{class-prefix}-quick-task-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  background: var(--wb-surface-subtle);
+  border: 1px solid var(--wb-border);
+  border-radius: 12px;
+
+  .ant-switch-checked {
+    background: var(--wb-accent);
+  }
+}
+
+.@{class-prefix}-quick-task-mode-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+
+  .ant-typography {
+    margin: 0;
+    color: var(--wb-text);
+  }
+
+  .ant-typography-secondary {
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+}
+
+.@{class-prefix}-quick-task-guide.@{class-prefix}-is-frontend-only .@{class-prefix}-quick-task-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .@{class-prefix}-quick-task-grid {
   display: grid;
   min-height: 0;

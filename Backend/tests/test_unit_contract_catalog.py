@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from tempfile import TemporaryDirectory
 import unittest
 
 from app.services.dag_planning_orchestrator import DagPlanningError, plan_dag_sequential
-from app.services.dag_planning_inputs import SequentialPlanningInputs
+from app.services.dag_planning_inputs import SequentialPlanningInputs, assemble_mainline_planning_inputs
 from app.services.frozen_contract_catalog import FormalContractSourceRef
 from app.services.frozen_contract_store import FrozenContractStore
+from app.graph.nodes.task_planning_inputs import mainline_formal_contract_inputs
 from app.services.planning_frozen import plain_json
 from app.services.unit_generation_contracts import UnitGenerationAttemptResult, UnitGenerationPolicy
 from tests.dag_planning_baseline_fixtures import build_context, execution_scope, project_plan
@@ -73,6 +75,80 @@ class UnitContractCatalogT102Tests(unittest.TestCase):
         self.assertIn({"artifact": "runtime-page-contracts", "page_id": "orders"}, catalog_sources)
         self.assertNotIn({"artifact": "runtime-page-contracts", "page_id": "customers"}, catalog_sources)
         self.assertNotIn("content", unit_context.model_dump(mode="json")["contract_catalog"][0])
+
+    def test_frontend_only_catalogs_do_not_require_endpoint_designs(self) -> None:
+        """完整规划输入缺少后端映射时仍生成页面与前端 API 的合法来源清单。"""
+
+        plan = project_plan()
+        scope = {**execution_scope(name="orders"), "frontendOnly": True}
+        required = ["frontend:shell", "frontend:api-client", "page:orders"]
+        context = build_context(plan, execution_scope(name="orders"))
+        context.update(scope=scope, required_unit_ids=required)
+        original = planning_inputs(
+            plan=plan, scope=scope, context=context, required=required,
+        )
+        build_context_without_designs = {
+            **plain_json(original.build_context), "endpoint_designs": [],
+        }
+        formal_inputs = mainline_formal_contract_inputs(
+            {"product_plan": original.formal_contract_inputs.product_plan.content},
+            plain_json(original.project_plan),
+            build_context_without_designs,
+        )
+        inputs = assemble_mainline_planning_inputs(
+            project_plan=formal_inputs.technical_plan.content,
+            base_confirmed_plan=None,
+            skeleton_plan=original.skeleton_plan,
+            build_context=build_context_without_designs,
+            build_execution_scope=scope,
+            workspace_snapshot=original.workspace_snapshot,
+            reuse_facts=original.reuse_facts,
+            formal_contract_inputs=formal_inputs,
+            owner_session_id="frontend-only-owner",
+            workflow_run_id="frontend-only-workflow",
+            thread_id="frontend-only-thread",
+        )
+
+        self.assertFalse(any(
+            item.kind == "endpoint_api_design" for item in inputs.formal_source_refs
+        ))
+        for unit_id in ("frontend:api-client", "page:orders"):
+            with self.subTest(unit_id=unit_id):
+                store, unit_context = _built_context(inputs, unit_id)
+                kinds = {entry.kind for entry in unit_context.contract_catalog}
+                self.assertNotIn("endpoint_api_design", kinds)
+                self.assertIn("api_contract", kinds)
+                self.assertTrue(all(store.get(entry.ref_id) is not None for entry in unit_context.contract_catalog))
+
+        async def generate(job, **_kwargs):
+            """按真实前端职责生成候选，并拒绝任何意外后端模型派发。"""
+
+            self.assertFalse(job.identity.unit_id.startswith(("backend:", "database:")))
+            tasks = model_tasks(job)
+            return UnitGenerationAttemptResult(
+                identity=job.identity,
+                input_fingerprint=job.context.input_fingerprint,
+                raw_response=json.dumps({"tasks": tasks}),
+                tasks=tasks,
+            )
+
+        with TemporaryDirectory() as directory:
+            planned = asyncio.run(plan_dag_sequential(
+                inputs.sequential_inputs(),
+                workspace_state={"workspace": directory},
+                planning_run_id="frontend-only-planning",
+                workflow_run_id="frontend-only-workflow",
+                thread_id="frontend-only-thread",
+                policy=UnitGenerationPolicy(**_policy_payload()),
+                settings=_settings(),
+                generate_once=generate,
+                now=lambda: AT,
+            ))
+        registry = planned.assembly.assembled_plan["task_registry"]
+        self.assertEqual(
+            {task["unit_id"] for task in registry.values()},
+            {"frontend:api-client", "page:orders"},
+        )
 
     def test_endpoint_allowlist_excludes_page_and_other_endpoint_contracts(self) -> None:
         """Endpoint Unit 仅获得精确 API/设计/权限 fragment，不获得 Page 私有合同。"""

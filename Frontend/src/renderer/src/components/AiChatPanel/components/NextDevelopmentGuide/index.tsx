@@ -7,7 +7,7 @@ import {
   FileTextOutlined,
   InfoCircleOutlined
 } from '@ant-design/icons'
-import { Button, Typography } from 'antd'
+import { Button, Switch, Typography } from 'antd'
 import { useRef, useState, type ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import { developmentDisplayStatus } from '../../../../developmentArtifacts'
@@ -28,8 +28,11 @@ type Props = {
   tasks: QuickTaskItem[]
   disabled: boolean
   disabledHint?: string
+  /** 与空白会话的快捷任务共用同一仅前端选择。 */
+  frontendOnly?: boolean
   loading: boolean
   catalogError?: string | null
+  onFrontendOnlyChange?: (checked: boolean) => void
   onStart: (task: QuickTaskItem) => Promise<void>
   onOpenCompletedTarget?: () => void
 }
@@ -40,8 +43,10 @@ export default function NextDevelopmentGuide({
   tasks,
   disabled,
   disabledHint,
+  frontendOnly = false,
   loading,
   catalogError,
+  onFrontendOnlyChange,
   onStart,
   onOpenCompletedTarget
 }: Props): ReactElement | null {
@@ -51,8 +56,10 @@ export default function NextDevelopmentGuide({
   const currentId = developmentTargetTaskId(step.target)
   const currentTask = tasks.find((task) => task.id === currentId)
   const currentTitle = currentTask?.title || step.target?.label || '当前产物'
-  const nextTask = nextDevelopmentTask(tasks, step.target)
-  const targets = tasks.filter((task) => task.kind !== 'entity')
+  const targets = tasks.filter(
+    (task) => task.kind !== 'entity' && (!frontendOnly || task.kind === 'page')
+  )
+  const nextTask = nextDevelopmentTask(targets, step.target)
   const remaining = targets.filter(
     (task) => developmentDisplayStatus(task.progress) !== 'completed'
   )
@@ -64,7 +71,9 @@ export default function NextDevelopmentGuide({
       : step.reason === 'completed'
       ? `${currentTitle}初次开发已完成`
       : '本次开发已结束'
-  const completedTarget = step.reason === 'completed' ? step.target : undefined
+  const completedTarget = step.reason === 'completed' && (!frontendOnly || step.target?.type === 'page')
+    ? step.target
+    : undefined
   const completionLabel = completedTarget?.type === 'endpoint' ? '调试接口' : '页面预览'
   const blocked = disabled || loading || Boolean(catalogError) || Boolean(startingId)
   /** 即时锁住双击；启动失败时保留原引导卡，成功后由新 Workflow 取代旧完成事实。 */
@@ -81,7 +90,7 @@ export default function NextDevelopmentGuide({
     }
   }
 
-  const allCompleted = allDevelopmentTargetsCompleted(tasks, loading, catalogError)
+  const allCompleted = allDevelopmentTargetsCompleted(targets, loading, catalogError)
   return (
     <section className={cx('next-development-guide')} aria-label="继续开发引导" aria-live="polite">
       <header className={cx('next-development-guide-heading')}>
@@ -99,6 +108,20 @@ export default function NextDevelopmentGuide({
           <span>{statusLabel}</span>
         </span>
       </header>
+      {onFrontendOnlyChange ? (
+        <div className={cx('next-development-guide-mode')}>
+          <div>
+            <Text strong>仅开发前端</Text>
+            <Text type="secondary">不开发后端任务，预览时也不检查或启动后端服务。</Text>
+          </div>
+          <Switch
+            aria-label="仅开发前端"
+            checked={frontendOnly}
+            disabled={disabled || loading || Boolean(startingId)}
+            onChange={onFrontendOnlyChange}
+          />
+        </div>
+      ) : null}
       {!loading && !catalogError && targets.length ? (
         <div className={cx('next-development-guide-overview')} aria-label="应用开发进度">
           <div>
@@ -202,7 +225,7 @@ export default function NextDevelopmentGuide({
       ) : null}
       {expanded ? (
         <DevelopmentTargetPicker
-          tasks={tasks}
+          tasks={targets}
           blocked={blocked}
           startingId={startingId}
           onStart={handleStart}

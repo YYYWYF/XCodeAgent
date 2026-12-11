@@ -12,6 +12,7 @@ from app.services.ui_design_generator import (
     _auto_fix_missing_imports,
     _build_ui_design_prompt,
     _extract_tsx_code,
+    _extract_tsx_continuation,
     _find_undefined_refs,
     _is_likely_truncated,
     _merge_truncated_code,
@@ -186,8 +187,9 @@ class UiDesignGeneratorTests(unittest.TestCase):
         continuation_prompt = bound_model.stream.call_args_list[1][0][0]
         self.assertIn("CUT OFF", continuation_prompt)
         self.assertIn("MoviePage", continuation_prompt)
-        # 续写成功后 validate 第二次收到的是拼接后的完整代码。
+        # 续写成功后 validate 第二次收到的是拼接后的完整代码，不能把 export default 之前裁掉。
         completed_code_seen = validate.call_args_list[1][0][1]
+        self.assertIn("<ProTable columns={columns} /></div>;", completed_code_seen)
         self.assertIn("export default MoviePage", completed_code_seen)
 
 
@@ -340,6 +342,54 @@ class MergeTruncatedCodeTests(unittest.TestCase):
 
         partial = "import React from 'react';\nconst P = () => <div>"
         self.assertEqual(_merge_truncated_code(partial, ""), partial)
+
+    def test_continuation_extracts_mid_jsx_fragment_without_dropping_body(self) -> None:
+        """无围栏的断点续写（从 JSX 属性中间接续）不得跳到 export default 丢弃正文。"""
+
+        partial = (
+            "import React from 'react';\n"
+            "const SchedulePage: React.FC = () => {\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12,"
+        )
+        raw_continuation = (
+            "\nlineHeight: 1.8 }}>\n"
+            "        <li>统一工作日日历</li>\n"
+            "      </ul>\n"
+            "    </div>\n"
+            "  );\n"
+            "};\n"
+            "export default SchedulePage;\n"
+            "\n以上已完成剩余组件代码。"
+        )
+        tail = _extract_tsx_continuation(raw_continuation)
+        merged = _merge_truncated_code(partial, tail)
+        self.assertIn("fontSize: 12,lineHeight: 1.8 }}>", merged)
+        self.assertIn("<li>统一工作日日历</li>", merged)
+        self.assertIn("export default SchedulePage;", merged)
+        self.assertNotIn("以上已完成", merged)
+
+    def test_continuation_unwraps_fenced_fragment_and_preserves_leading_space(self) -> None:
+        """围栏包裹的断点续写应提取围栏内容并保留首行前导空格。"""
+
+        raw = "继续补完：\n```tsx\n /></div>;\nexport default MoviePage;\n```\n"
+        tail = _extract_tsx_continuation(raw)
+        merged = _merge_truncated_code("const MoviePage = () => <div><Button", tail)
+        self.assertEqual(merged, "const MoviePage = () => <div><Button /></div>;\nexport default MoviePage;")
+
+    def test_continuation_handles_full_file_rewrite_and_identifier_newline(self) -> None:
+        """续写输出完整文件时提取全量代码，跨行标识符衔接保留换行。"""
+
+        rewritten = (
+            "说明：完整重写。\n"
+            "import React from 'react';\n"
+            "const P = () => <div />;\n"
+            "export default P;\n"
+        )
+        tail = _extract_tsx_continuation(rewritten)
+        self.assertTrue(tail.startswith("import React"))
+        self.assertEqual(_merge_truncated_code("const a = 1", "\nconst b = 2;"), "const a = 1\nconst b = 2;")
 
 
 class ExtractTsxCodeTests(unittest.TestCase):

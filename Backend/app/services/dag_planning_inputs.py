@@ -26,6 +26,7 @@ from app.services.planning_frozen import (
 )
 from app.services.planning_run_contracts import PlanningRun, UnitRunState
 from app.services.planning_unit_display_names import project_plan_unit_display_names
+from app.services.stage_prerequisites import frontend_only_scope
 from app.services.unit_generation_contracts import UnitGenerationContext
 from app.services.unit_generation_requirement_targets import scoped_formal_targets
 from app.services.unit_generation_requirements import resolve_generation_requirements
@@ -204,6 +205,7 @@ class SequentialPlanningInputs(FrozenPlanningModel):
                 generation_requirements=duties,
                 scoped_endpoint_keys=tuple(endpoints),
                 frozen_contract_store=frozen_contract_store,
+                require_endpoint_api_designs=not frontend_only_scope(self.build_execution_scope),
             )
             contract_catalog = build_unit_contract_catalog(
                 unit_id=unit_id,
@@ -309,6 +311,9 @@ def assemble_mainline_planning_inputs(
             generation_requirements=unit_requirements,
             scoped_endpoint_keys=tuple(endpoints),
             frozen_contract_store=manifest_store,
+            require_endpoint_api_designs=not frontend_only_scope(
+                provisional.build_execution_scope
+            ),
         )
     )
     return MainlinePlanningInputs(

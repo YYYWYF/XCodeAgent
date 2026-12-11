@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from app.domain.api_design import EndpointApiDesign
 from app.graph.nodes.api_design import api_design_readiness_gate
@@ -33,6 +34,28 @@ class ApiDesignNodeTests(unittest.TestCase):
             )
             self.assertEqual(result["status"], "requires_user_input")
             self.assertEqual(result["clarification"]["mode"], "api_design_required")
+
+    def test_frontend_only_page_skips_design_gate(self) -> None:
+        """显式仅前端页面不读取接口映射，也不展示后端设计阻断卡。"""
+
+        with tempfile.TemporaryDirectory() as workspace:
+            plan = _plan()
+            _write_plan(workspace, plan)
+            with patch(
+                "app.graph.nodes.api_design.api_design_readiness",
+                side_effect=AssertionError("仅前端模式不得读取接口映射"),
+            ):
+                result = api_design_readiness_gate({
+                    "workspace": workspace,
+                    "project_plan": plan,
+                    "selectedPageId": "orders",
+                    "build_execution_scope": {
+                        "type": "page", "targetId": "orders", "frontendOnly": True,
+                    },
+                })
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["clarification"], {})
+            self.assertEqual(result["api_design_readiness"]["reason"], "frontend_only")
 
     def test_required_gate_projects_all_endpoint_states(self) -> None:
         """部分 Endpoint 已完成时，门禁澄清仍投影目标范围内的完整状态列表。"""

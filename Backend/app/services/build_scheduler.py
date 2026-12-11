@@ -8,6 +8,7 @@ from typing import Any
 from app.services.backend_module_scope import scoped_task_ids
 from app.services.build_execution_projection import project_execution_tasks
 from app.services.engineering_acceptance_verifier import verify_engineering_acceptance
+from app.services.stage_prerequisites import frontend_only_scope
 from app.services.unit_task_manifest import backend_module_unit_id
 
 TERMINAL_STATUSES = {"completed", "failed", "already_satisfied"}
@@ -841,8 +842,8 @@ def _protocol_failure(task: dict[str, Any], reason: str) -> dict[str, Any]:
     return result
 
 
-def _normalized_scope(scope: dict[str, Any] | None) -> dict[str, str]:
-    """规整构建范围，缺省时执行已准备的整应用任务。"""
+def _normalized_scope(scope: dict[str, Any] | None) -> dict[str, Any]:
+    """规整构建范围并保留仅前端标记，缺省时执行已准备的整应用任务。"""
 
     value = scope if isinstance(scope, dict) else {}
     target_type = str(value.get("type") or "application").strip()
@@ -862,10 +863,15 @@ def _normalized_scope(scope: dict[str, Any] | None) -> dict[str, str]:
             if target_type == "endpoint" and api_contract_id
             else {}
         ),
+        **(
+            {"frontendOnly": True}
+            if target_type == "page" and value.get("frontendOnly") is True
+            else {}
+        ),
     }
 
 
-def _target_unit_ids(scope: dict[str, str]) -> list[str]:
+def _target_unit_ids(scope: dict[str, Any]) -> list[str]:
     """将外部 scope 映射为目标 Unit ID。"""
 
     if scope["type"] == "page" and scope.get("targetId"):
@@ -880,7 +886,7 @@ def _target_unit_ids(scope: dict[str, str]) -> list[str]:
 
 def _execution_unit_ids(
     build_task_plan: dict[str, Any],
-    scope: dict[str, str],
+    scope: dict[str, Any],
 ) -> list[str]:
     """按 Unit Graph 解析目标 Unit 及其直接/传递前置 Unit。"""
 
@@ -901,6 +907,9 @@ def _execution_unit_ids(
             continue
         selected.append(unit_id)
         for dependency_unit_id in dependency_map.get(unit_id, []):
+            # 全局 Unit Graph 仍保留完整后端依赖，当前显式仅前端切片不得重新闭包回后端。
+            if frontend_only_scope(scope) and dependency_unit_id.startswith(("backend:", "database:")):
+                continue
             if dependency_unit_id in available and dependency_unit_id not in selected:
                 stack.append(dependency_unit_id)
     return selected

@@ -241,6 +241,34 @@ class WorkflowTestPhaseConfirmationTests(unittest.TestCase):
             "await_user_input",
         )
 
+    def test_frontend_only_scope_reaches_preview_without_global_completion_gate(self) -> None:
+        """当前页面完成后可继续前端测试与预览，不要求其他接口和实体先完成。"""
+
+        state = {
+            "build_summary": {"status": "completed", "completed": 2, "failed": 0},
+            "unit_test_gate_passed": True,
+            "active_run_id": "frontend-run",
+            "active_thread_id": "frontend-thread",
+            "build_execution_scope": {
+                "type": "page", "targetId": "page_age_entry", "frontendOnly": True,
+            },
+        }
+        with patch(
+            "app.graph.nodes.lifecycle.test_entry_gate",
+            side_effect=AssertionError("仅前端模式不得读取全应用完成门禁"),
+        ):
+            waiting = run_test_phase_confirmation(state)
+            confirmed = run_test_phase_confirmation({
+                **state, "test_phase_confirmation": {"action": "confirm"},
+            })
+
+        self.assertEqual(waiting["status"], "requires_user_input")
+        self.assertEqual(waiting["clarification"]["testEntryGate"]["total"], 1)
+        self.assertIn("不检查或启动后端", waiting["clarification"]["message"])
+        self.assertEqual(confirmed["status"], "completed")
+        self.assertEqual(confirmed["integration_next_action"], "integration_test")
+        self.assertEqual(route_test_phase_confirmation({**state, **confirmed}), "integration_test")
+
     def test_server_deletion_result_survives_test_handoff_without_build(self) -> None:
         """删除结果只沿服务端续接，跨测试线程无需 Build 结果或开发阶段单测报告。"""
 

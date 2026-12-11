@@ -21,6 +21,7 @@ from app.services.frontend_project_launcher import (
 from app.services.frontend_node_runtime import FrontendNodeError, FrontendNodeRuntime, resolve_frontend_node
 from app.services.backend_runtime_jar import BACKEND_PROCESS_FILENAME, read_backend_process_record
 from app.services.preview_authorization_advisory import get_preview_authorization_advisory
+from app.services.stage_prerequisites import frontend_only_development, frontend_only_scope
 from app.utils.process_liveness import pid_is_running
 
 
@@ -86,17 +87,37 @@ def _application_has_no_backend_business(root: Path) -> bool:
     return _lifecycle_declares_no_backend_business(root) is True
 
 
+def _confirmed_plan_requests_frontend_only(root: Path) -> bool:
+    """让独立预览重启沿用当前已确认页面计划的仅前端范围。"""
+
+    plan_path = root / WORKSPACE_ARTIFACT_DIR / "plans" / "build-task-plan.json"
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(plan, dict) or plan.get("confirmation_status") != "confirmed":
+        return False
+    scope = plan.get("build_execution_scope")
+    return frontend_only_scope(scope if isinstance(scope, dict) else None)
+
+
 def launch_project_preview(
     workspace_path: str | Path,
     *,
     on_progress: LaunchProgressCallback | None = None,
     force_restart: bool = False,
+    frontend_only: bool | None = None,
 ) -> dict[str, Any]:
-    """串行维护标准预览并同步所有入口的运行事实。"""
+    """串行维护标准预览；独立入口从已确认计划恢复仅前端范围。"""
     from app.services.backend_process_registry import backend_launch_lock
     from app.services.preview_runtime_state import begin_attempt, finish_attempt, record_progress
 
     root = Path(workspace_path).expanduser().resolve()
+    frontend_only = (
+        _confirmed_plan_requests_frontend_only(root)
+        if frontend_only is None
+        else frontend_only
+    )
     with backend_launch_lock(root):
         # 在清空本轮日志前停止旧进程，避免旧输出污染新的诊断证据。
         if force_restart:
@@ -119,6 +140,7 @@ def launch_project_preview(
             node_runtime = resolve_frontend_node(root) if _find_frontend_package_json(root) else None
             result = _launch_project_preview(
                 root, on_progress=report, force_restart=force_restart, node_runtime=node_runtime,
+                frontend_only=frontend_only,
             )
         except FrontendNodeError as exc:
             from app.services.preview_diagnostics import make_diagnostic
@@ -144,8 +166,9 @@ def _launch_project_preview(
     on_progress: LaunchProgressCallback | None = None,
     force_restart: bool = False,
     node_runtime: FrontendNodeRuntime | None = None,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
-    """按工作区工程结构启动应用预览；强制模式会重启 standard preview。"""
+    """按工作区工程结构启动应用预览；仅前端模式不探测后端环境。"""
 
     def report(stage: str, status: str, message: str) -> None:
         """把启动阶段进度转发给调用方，供节点流式展示真实耗时阶段。"""
@@ -159,16 +182,20 @@ def _launch_project_preview(
     no_backend_business = _application_has_no_backend_business(root)
     report("structure", "completed", "工程结构识别完成")
     backend_process = None
-    if backend_project_root is None or no_backend_business:
+    if frontend_only or backend_project_root is None or no_backend_business:
         backend = {
             "status": "skipped",
             "reason": (
-                "no_backend_business"
+                "frontend_only_scope"
+                if frontend_only
+                else "no_backend_business"
                 if no_backend_business
                 else "backend_project_missing"
             ),
             "message": (
-                "应用无后端业务实体与 API 契约，跳过后端启动。"
+                "本次仅开发前端，已跳过后端环境检查与后端启动。"
+                if frontend_only
+                else "应用无后端业务实体与 API 契约，跳过后端启动。"
                 if no_backend_business
                 else "未识别到后端 Maven 工程，已跳过后端启动。"
             ),
@@ -236,14 +263,20 @@ def _launch_project_preview(
         "completed",
         str(frontend.get("message") or "前端服务已就绪。"),
     )
-    report("ready", "completed", "前后端服务均已就绪，可以开始预览。")
-    frontend_only = backend.get("status") == "skipped"
+    backend_skipped = backend.get("status") == "skipped"
+    report(
+        "ready",
+        "completed",
+        "前端服务已就绪，可以开始预览。" if backend_skipped else "前后端服务均已就绪，可以开始预览。",
+    )
     return {
         **frontend,
         "status": "running",
         "message": (
-            "前端项目已启动并就绪，未识别到后端工程。"
+            "前端项目已启动并就绪，本次未检查或启动后端。"
             if frontend_only
+            else "前端项目已启动并就绪，未启动后端服务。"
+            if backend_skipped
             else "Java 后端与前端项目均已启动并就绪。"
         ),
         "workspace": str(root),
@@ -385,7 +418,12 @@ def run_project_restart_validation(
                 },
             })
 
-    launch = launch_project_preview(workspace, force_restart=True, on_progress=report)
+    launch = launch_project_preview(
+        workspace,
+        force_restart=True,
+        on_progress=report,
+        frontend_only=frontend_only_development(state),
+    )
     layers = _validation_layers(state)
     checks = [
         _project_restart_check(

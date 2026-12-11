@@ -24,6 +24,7 @@ from app.persistence.checkpoints import (
 )
 from app.services.workflow_reentry import workflow_entry
 from app.services.node_recovery_context import bind_node_recovery
+from app.services.stage_prerequisites import frontend_only_development
 
 
 def _route_prepare_build_tasks_resume(state: ProjectState) -> str:
@@ -300,6 +301,8 @@ def route_prepare_build_tasks(state: ProjectState) -> str:
 def select_authorization_bootstrap_node(state: ProjectState) -> str:
     """仅按权威应用模式和本地 Schema 和 Seed 成功事实互斥分流，无任何副作用。"""
 
+    if frontend_only_development(state):
+        return "build"
     workspace = str(state.get("workspace") or "").strip()
     if not _authorization_bootstrap_required(state):
         return "build"

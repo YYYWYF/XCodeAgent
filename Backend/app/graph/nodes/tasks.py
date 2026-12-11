@@ -32,7 +32,7 @@ from app.services.page_dependencies import validate_project_plan_dependencies
 from app.services.planning_issues import ValidationIssue
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.services.template_state import effective_capabilities, load_template_state
-from app.services.stage_prerequisites import endpoint_development
+from app.services.stage_prerequisites import endpoint_development, frontend_only_development
 from app.tools.ask_user import AskUserQuestion, build_ask_user_payload
 from app.workspace.plan_documents import (
     load_project_plan_json,
@@ -92,7 +92,7 @@ def _build_prerequisite_errors(
     project_plan: dict[str, Any],
     *,
     workspace: str | None,
-    build_execution_scope: dict[str, str] | None = None,
+    build_execution_scope: dict[str, Any] | None = None,
     formal_artifacts: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     """在 DAG 生成前只读校验正式产物、TemplateState 和当前运行时计划。"""
@@ -137,7 +137,11 @@ def _build_prerequisite_errors(
     scope = build_execution_scope if isinstance(build_execution_scope, dict) else {}
     target_type = str(scope.get("type") or "")
     target_id = str(scope.get("targetId") or "")
-    if target_type in {"application", "page", "endpoint"} and target_id:
+    if (
+        target_type in {"application", "page", "endpoint"}
+        and target_id
+        and not frontend_only_development(target_state)
+    ):
         try:
             readiness = api_design_readiness(
                 workspace or "",
@@ -299,7 +303,7 @@ def clear_planning_projection() -> dict[str, Any]:
 
 def _build_prerequisite_blocked_result(
     project_plan: dict[str, Any],
-    build_execution_scope: dict[str, str],
+    build_execution_scope: dict[str, Any],
     errors: list[str],
 ) -> dict[str, Any]:
     """将正式产物或模板前置失败投影为可恢复的上游提示。"""
@@ -354,7 +358,7 @@ def _build_prerequisite_blocked_result(
 
 def _confirmed_baseline_blocked_result(
     project_plan: dict[str, Any],
-    build_execution_scope: dict[str, str],
+    build_execution_scope: dict[str, Any],
     errors: list[str],
 ) -> dict[str, Any]:
     """将非法正式 DAG 单独投影为平台基线问题，等待人工修复后重新校验。"""
@@ -463,7 +467,7 @@ def _pending_build_task_plan_result(
     state: ProjectState,
     project_plan: dict[str, Any],
     build_task_plan: dict[str, Any],
-    build_execution_scope: dict[str, str],
+    build_execution_scope: dict[str, Any],
     *,
     errors: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -499,7 +503,7 @@ def _confirmed_build_task_plan_result(
     state: ProjectState,
     project_plan: dict[str, Any],
     build_task_plan: dict[str, Any],
-    build_execution_scope: dict[str, str],
+    build_execution_scope: dict[str, Any],
     *,
     path: str | None = None,
 ) -> dict[str, Any]:
@@ -534,7 +538,7 @@ def _workspace_snapshot_from_state(state: ProjectState) -> dict:
     return {}
 
 
-def _build_execution_scope_from_state(state: ProjectState) -> dict[str, str]:
+def _build_execution_scope_from_state(state: ProjectState) -> dict[str, Any]:
     """读取已在协议边界校验的范围，并为直接节点调用提供默认应用范围。"""
 
     scope = state.get("build_execution_scope")
@@ -549,6 +553,11 @@ def _build_execution_scope_from_state(state: ProjectState) -> dict[str, str]:
                     {"apiContractId": str(scope.get("apiContractId") or scope.get("api_contract_id") or "").strip()}
                     if target_type == "endpoint"
                        and str(scope.get("apiContractId") or scope.get("api_contract_id") or "").strip()
+                    else {}
+                ),
+                **(
+                    {"frontendOnly": True}
+                    if target_type == "page" and scope.get("frontendOnly") is True
                     else {}
                 ),
             }
@@ -573,7 +582,7 @@ def _existing_build_task_plan(state: ProjectState) -> dict:
 def _resolve_build_context(
         state: ProjectState,
         project_plan: dict,
-        build_execution_scope: dict[str, str],
+        build_execution_scope: dict[str, Any],
         build_task_plan: dict,
 ) -> dict:
     """按范围解析详情上下文；应用范围保留全局信息但不伪造单页详情。"""
@@ -696,7 +705,7 @@ def _scoped_pages(project_plan: dict, target_page_id: str) -> list[dict[str, Any
 
 def _scoped_contract_errors(
         project_plan: dict,
-        build_execution_scope: dict[str, str],
+        build_execution_scope: dict[str, Any],
         build_context: dict,
 ) -> list[str]:
     """按范围校验 API 契约：局部构建不受无关页面或数据源的错误阻塞。"""
@@ -761,7 +770,7 @@ def _scoped_contract_validation_plan(project_plan: dict, build_context: dict) ->
 
 def _api_contract_inconsistency_payload(
     errors: list[str],
-    build_execution_scope: dict[str, str],
+    build_execution_scope: dict[str, Any],
 ) -> dict:
     """构造契约不一致时由用户手动处理的结构化阻断说明。"""
 
@@ -795,7 +804,7 @@ def _api_contract_inconsistency_payload(
 
 def _build_context_error_payload(
     error: str,
-    build_execution_scope: dict[str, str],
+    build_execution_scope: dict[str, Any],
 ) -> dict:
     """构造目标页面或 endpoint 详情不足时的 AG-UI 阻止说明。"""
 

@@ -1459,6 +1459,8 @@ export type WorkflowBuildExecutionScope = {
   type: 'application' | 'page' | 'data_source' | 'endpoint'
   targetId?: string
   apiContractId?: string
+  /** 仅页面开发可开启：跳过后端任务、后端环境检查与后端预览进程。 */
+  frontendOnly?: boolean
 }
 
 export type WorkflowBuildToolActivity = {

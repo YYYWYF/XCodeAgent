@@ -111,8 +111,9 @@ def compile_expected_unit_formal_source_refs(
     generation_requirements: Sequence[Any],
     scoped_endpoint_keys: Sequence[tuple[str, str]],
     frozen_contract_store: FrozenContractStore,
+    require_endpoint_api_designs: bool = True,
 ) -> tuple[FormalContractSourceRef, ...]:
-    """独立编译每项职责必须具备的完整 Frozen Store binding manifest。"""
+    """独立编译职责所需的正式来源；仅前端模式不绑定后端字段映射。"""
 
     if not isinstance(frozen_contract_store, FrozenContractStore):
         raise ContractCatalogBindingError("期望清单只接受已验证的 FrozenContractStore instance。")
@@ -202,11 +203,12 @@ def compile_expected_unit_formal_source_refs(
                                 and "external_api" in source_refs.get("data_source_types", ()))
                 selectors.update(business_schema_selectors(contract, endpoint_indexes, request_only=request_only))
             grant(requirement_id, contract, selectors)
-            for key in relevant_keys:
-                if key[0] != contract.content.get("id"):
-                    continue
-                endpoint_api_design = _required_endpoint_api_design(endpoint_api_designs, key)
-                grant(requirement_id, endpoint_api_design, {"/"})
+            if require_endpoint_api_designs:
+                for key in relevant_keys:
+                    if key[0] != contract.content.get("id"):
+                        continue
+                    endpoint_api_design = _required_endpoint_api_design(endpoint_api_designs, key)
+                    grant(requirement_id, endpoint_api_design, {"/"})
 
         relevant_endpoint_ids = {key[1] for key in relevant_keys}
         for contract in authorization_matches(

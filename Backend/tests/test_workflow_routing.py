@@ -207,6 +207,21 @@ class WorkflowRoutingTests(unittest.TestCase):
         self.assertEqual(route_authorization_bootstrap({"status": "completed"}), "build")
         self.assertEqual(route_authorization_bootstrap({"status": "failed"}), "handle_failure")
 
+    def test_frontend_only_scope_skips_authorization_bootstrap(self) -> None:
+        """仅前端页面不得因应用权限配置进入后端初始化或数据库检查。"""
+
+        with patch(
+            "app.graph.workflow.read_application_config",
+            side_effect=AssertionError("仅前端路由不得读取后端权限初始化配置"),
+        ):
+            self.assertEqual(route_prepare_build_tasks({
+                "status": "completed",
+                "workspace": "/test/workspace",
+                "build_execution_scope": {
+                    "type": "page", "targetId": "orders", "frontendOnly": True,
+                },
+            }), "build")
+
     def test_integration_test_passes_to_review_confirmation(self) -> None:
         self.assertEqual(
             route_test_validation({"quality_gate_passed": True}),

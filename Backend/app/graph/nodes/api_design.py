@@ -10,6 +10,7 @@ from app.services.api_design import (
     api_design_readiness,
 )
 from app.services.frontend_page_tree import project_plan_page_records
+from app.services.stage_prerequisites import frontend_only_development
 from app.tools.ask_user import AskUserQuestion, build_ask_user_payload
 
 
@@ -65,6 +66,28 @@ def api_design_readiness_gate(state: ProjectState) -> dict[str, Any]:
         raise ApiDesignError("API 映射门禁动作与原 API Contract 不一致。")
     if action and str(action.get("action") or "") != "refresh":
         raise ApiDesignError("API 映射门禁仅支持重新检测当前字段映射。")
+    if frontend_only_development(state):
+        # 仅前端页面开发不消费后端映射产物；正式页面与 API 合同仍在任务规划阶段校验。
+        if target_type != "page":
+            raise ApiDesignError("仅前端开发目标必须与当前页面范围一致。")
+        readiness = {
+            "ready": True,
+            "target_type": target_type,
+            "target_id": target_id,
+            "api_designs": [],
+            "missing_api_designs": [],
+            "skipped": True,
+            "reason": "frontend_only",
+        }
+        return {
+            "phase": "api_design_readiness_gate",
+            "status": "completed",
+            "api_design_gate_action": {},
+            "api_design_readiness": readiness,
+            "clarification": {},
+            "message": "本次仅开发前端，已跳过 API 字段映射与后端环境检查。",
+            "timeline": ["api_design_readiness_gate"],
+        }
     readiness = api_design_readiness(
         workspace,
         project_plan,

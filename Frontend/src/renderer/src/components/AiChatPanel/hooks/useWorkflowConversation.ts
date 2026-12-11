@@ -334,7 +334,8 @@ type UseWorkflowConversationResult = {
       templateName?: string
       templateSourcePath?: string
     },
-    reuseCurrentSession?: boolean
+    reuseCurrentSession?: boolean,
+    frontendOnly?: boolean
   ) => Promise<boolean>
   handleStartEndpointDevelopment: (target: {
     apiContractId?: string
@@ -2505,7 +2506,8 @@ export function useWorkflowConversation({
       templateName?: string
       templateSourcePath?: string
     },
-    reuseCurrentSession = false
+    reuseCurrentSession = false,
+    frontendOnly = false
   ): Promise<boolean> => {
     if (!selectedPageId || loading || workspaceBusy) return false
     if (reuseCurrentSession && activeSession?.workbenchPhase !== 'development') return false
@@ -2515,13 +2517,19 @@ export function useWorkflowConversation({
       pageId: selectedPageId,
       label: pageLabel
     })
-    return sendWorkflowMessage(`开始开发页面：${pageLabel}`, {
+    return sendWorkflowMessage(
+      frontendOnly ? `仅开发前端页面：${pageLabel}` : `开始开发页面：${pageLabel}`,
+      {
       conversation: false,
       executionThreadId: randomUUID(),
       selectedPageId,
       selectedApiContractId: '',
       selectedEndpointId: '',
-      buildExecutionScope: { type: 'page', targetId: selectedPageId },
+      buildExecutionScope: {
+        type: 'page',
+        targetId: selectedPageId,
+        ...(frontendOnly ? { frontendOnly: true } : {})
+      },
       detailTargetType: 'page',
       sessionIdentity: identity,
       titleFrom: `开发页面：${pageLabel}`,

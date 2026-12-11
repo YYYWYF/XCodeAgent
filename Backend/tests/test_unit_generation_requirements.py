@@ -312,6 +312,27 @@ class UnitGenerationRequirementsTests(unittest.TestCase):
         self.assertNotIn("orders.list", result.model_dump_json())
         self.assertNotIn("frontend.page", result.model_dump_json())
 
+    def test_frontend_only_scope_does_not_require_endpoint_designs(self) -> None:
+        """仅前端页面缺少后端映射时仍规划页面和前端 API，不产生后端职责。"""
+
+        inputs = _inputs()
+        inputs["required_unit_ids"] = [
+            "frontend:shell", "frontend:api-client", "page:orders",
+        ]
+        inputs["build_execution_scope"] = {
+            "type": "page", "targetId": "orders", "frontendOnly": True,
+        }
+        inputs["endpoint_designs"] = []
+
+        result = resolve_generation_requirements(**inputs)
+
+        self.assertEqual(set(result.planning_unit_ids), {"frontend:api-client", "page:orders"})
+        self.assertFalse(any(
+            unit.startswith(("backend:", "database:"))
+            for unit in result.generation_requirements_by_unit
+        ))
+        self.assertIn("frontend.api_module:orders-api:orders.list", result.model_dump_json())
+
     def test_missing_endpoint_design_and_inconsistent_unit_are_explicit_failures(self) -> None:
         """Endpoint Design 缺失必须阻断，错配的 Unit 节点也不能参与职责计算。"""
 

@@ -787,7 +787,7 @@ def _build_execution_scope(
     selected_api_contract_id: str,
     selected_endpoint_id: str,
     project_plan: dict[str, Any] | None = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """标准化 AG-UI 构建范围，并为页面或 endpoint 详情入口推导局部 scope。"""
 
     explicit_scope = (
@@ -826,6 +826,11 @@ def _build_execution_scope(
     api_contract_id = _optional_text(
         raw_scope.get("apiContractId") or raw_scope.get("api_contract_id")
     )
+    frontend_only = raw_scope.get("frontendOnly", False)
+    if type(frontend_only) is not bool:
+        raise ValueError("buildExecutionScope.frontendOnly 必须是布尔值。")
+    if frontend_only and target_type != "page":
+        raise ValueError("buildExecutionScope.frontendOnly 仅支持页面开发范围。")
     if target_type not in {"application", "page", "data_source", "endpoint"}:
         raise ValueError("buildExecutionScope.type 必须是 application、page、data_source 或 endpoint。")
     if target_type == "application":
@@ -843,7 +848,11 @@ def _build_execution_scope(
         if not api_contract_id:
             raise ValueError("endpoint 构建必须提供 buildExecutionScope.apiContractId。")
         return {"type": "endpoint", "targetId": target_id, "apiContractId": api_contract_id}
-    return {"type": target_type, "targetId": target_id}
+    return {
+        "type": target_type,
+        "targetId": target_id,
+        **({"frontendOnly": True} if frontend_only else {}),
+    }
 
 
 def _infer_endpoint_api_contract_id(
@@ -1956,9 +1965,15 @@ def _application_planning_interaction(
         exclude_none=True,
     )
     interaction_request = _optional_text(interaction.get("request"))
-    if not interaction_request or interaction_request == _optional_text(fallback_request):
-        # 澄清答案提交轮的 message 只是占位文本，真实需求在 originalRequest 里；
-        # 即使客户端把占位文本放进 interaction.request，也不能覆盖真实原始需求。
+    if (
+        interaction.get("action") == "answer"
+        and (
+            not interaction_request
+            or interaction_request == _optional_text(fallback_request)
+        )
+    ):
+        # 只有澄清回答轮需要把 originalRequest 与答案合并为业务请求；
+        # ui_action/confirm/enter_planning 沿用 checkpoint 原始请求，不把长需求拼接进动作载荷。
         original_request = (
             _optional_text(payload.get("originalRequest"))
             or _optional_text(payload.get("original_request"))
