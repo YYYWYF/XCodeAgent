@@ -28,7 +28,7 @@ from app.utils.subprocess_output import subprocess_output_text
 from app.utils.subprocess_platform import WINDOWS_CREATE_NO_WINDOW, preview_process_creation_options
 
 
-INSTALL_TIMEOUT_SECONDS = 120
+INSTALL_TIMEOUT_SECONDS = 600
 SERVER_READY_TIMEOUT_SECONDS = 20
 SERVER_READY_INTERVAL_SECONDS = 1
 FRONTEND_STOP_TIMEOUT_SECONDS = 5

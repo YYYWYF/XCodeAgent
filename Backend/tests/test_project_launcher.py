@@ -416,7 +416,7 @@ class ProjectLauncherTests(unittest.TestCase):
         urlopen.assert_not_called()
 
     def test_install_timeout_bytes_are_logged_without_crashing(self) -> None:
-        """验证前端安装超时的 bytes 输出可以安全写入日志。"""
+        """验证服务重启时前端安装最多等待 10 分钟，超时的字节输出可安全写入日志。"""
 
         with tempfile.TemporaryDirectory() as workspace:
             frontend = Path(workspace) / "frontend"
@@ -427,7 +427,7 @@ class ProjectLauncherTests(unittest.TestCase):
             )
             timeout = subprocess.TimeoutExpired(
                 cmd=["npm", "install"],
-                timeout=120,
+                timeout=600,
                 output=b"partial output",
                 stderr=b"network timeout",
             )
@@ -441,9 +441,9 @@ class ProjectLauncherTests(unittest.TestCase):
                     side_effect=timeout,
                 ) as run_install,
             ):
-                result = launch_frontend_project(workspace)
+                result = launch_frontend_project(workspace, force_restart=True)
 
-            self.assertEqual(run_install.call_args.kwargs["timeout"], 120)
+            self.assertEqual(run_install.call_args.kwargs["timeout"], 600)
             self.assertEqual(result["status"], "failed")
             self.assertTrue(result["install"]["timed_out"])
             self.assertEqual(
