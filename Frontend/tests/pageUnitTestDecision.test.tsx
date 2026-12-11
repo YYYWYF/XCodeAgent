@@ -8,6 +8,8 @@ import UnitTestConfirmationPanel from '../src/renderer/src/components/AiChatPane
 import { pageUnitTestConfirmationWorkflow } from '../src/renderer/src/components/AiChatPanel/pageDevelopmentPresentation'
 import type { WorkflowRunPayload } from '../src/renderer/src/typings'
 import { installRendererDom } from './rendererDomHarness'
+import { Button } from 'antd'
+import AgentErrorCard from '../src/renderer/src/components/AgentErrorCard'
 import PageArtifactOverview from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactOverview'
 import EndpointArtifactOverview from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/EndpointArtifactOverview'
 import type { PageDevelopmentRequest, PageDevelopmentRuntime } from '../src/renderer/src/service/pageArtifacts'
@@ -40,7 +42,7 @@ test('没有会话也能重开页面和接口的单测选择，提交包含完�
     for (const target of [{ pageId: 'orders' }, api] as const) {
       for (const decision of ['run', 'skip'] as const) {
         const actions: Array<{ request: PageDevelopmentRequest; stage?: PageDevelopmentRuntime['stage'] }> = []
-        let status = decision === 'run' ? 'pending' : 'failed'
+        let status = 'pending'
         globalThis.fetch = async (url, init) => {
           const request = JSON.parse(String(init?.body)) as { threadId: string; runId: string }
           const mapping = String(url).includes('endpoint-designs')
@@ -121,6 +123,48 @@ test('左侧单测步骤展示原说明和执行／跳过按钮，不搬卡片�
   }))
   assert.match(live, /正在测试/)
   assert.doesNotMatch(live, /不执行单元测试/)
+})
+
+test('单测失败重开同时显示错误重试卡和跳过按钮，分别提交执行和跳过决定', async () => {
+  const restore = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  const decisions: string[] = []
+  const props = {
+    flow: { ...flow, status: 'failed' as const },
+    onAction: () => { throw new Error('单测重试必须明确提交执行决定') },
+    onUnitTestDecision: async (decision: 'run' | 'skip') => { decisions.push(decision); return true }
+  }
+  try {
+    await act(async () => { mounted = create(createElement(PageDevelopmentFlow, props)) })
+    const card = mounted!.root.findByType(AgentErrorCard)
+    assert.equal(card.props.title, '单元测试失败')
+    assert.match(card.props.error, /单元测试未通过或执行中断/)
+    assert.equal(mounted!.root.findAllByType(UnitTestConfirmationPanel).length, 0)
+    await act(async () => card.props.onRetry())
+    const skip = mounted!.root.findAllByType(Button).find((button) => button.props.children === '不执行单元测试')
+    assert.ok(skip)
+    await act(async () => skip.props.onClick())
+    assert.deepEqual(decisions, ['run', 'skip'])
+    await act(async () => mounted!.update(createElement(PageDevelopmentFlow, { ...props,
+      issue: { stage: 'unit_test', message: '修复规划失败：Connection error.' },
+      submitting: true
+    })))
+    assert.match(mounted!.root.findByType(AgentErrorCard).props.error, /Connection error/)
+    assert.equal(mounted!.root.findByType(AgentErrorCard).props.retryDisabled, true)
+    assert.equal(mounted!.root.findAllByType(Button).find((button) =>
+      button.props.children === '不执行单元测试')?.props.disabled, true)
+    assert.equal(mounted!.root.findAllByType(Button).find((button) =>
+      button.props.children === '不执行单元测试')?.props.loading, true)
+    assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /可以选择跳过/)
+    await act(async () => mounted!.update(createElement(PageDevelopmentFlow, { ...props,
+      flow: { ...flow, status: 'passed' }
+    })))
+    assert.equal(mounted!.root.findAllByType(AgentErrorCard).length, 0)
+    assert.match(JSON.stringify(mounted!.toJSON()), /完成开发/)
+  } finally {
+    await act(async () => mounted?.unmount())
+    restore()
+  }
 })
 
 test('执行和跳过沿用原决定值，提交中锁住双按钮，失败保留选择且不改稳定状态', async () => {

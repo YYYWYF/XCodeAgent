@@ -96,9 +96,9 @@ export default function EndpointArtifactOverview({
       restart ? 'prerequisites' : currentFlow?.stage)
       return completed
     } catch (reason) {
-      // 与页面一致保留任务生成失败，其他操作沿原有一次性错误提示。
+      // 与页面一致保留生成及单测失败，刷新概览不能清除本次错误原因。
       const issue = developmentIssue(reason, restart ? 'prerequisites' : currentFlow?.stage || 'prerequisites', restart)
-      if (issue.stage === 'planning') setActionError(issue)
+      if (issue.stage === 'planning' || issue.stage === 'unit_test') setActionError(issue)
       else message.error(issue.message)
       return false
     } finally { setSubmitting(false); reload() }

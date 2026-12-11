@@ -86,12 +86,20 @@ export default function PageDevelopmentFlow({
   // 尚无完整候选时仍允许继续；沿原 generate 入口重新读取成果，不伪造可复用候选。
   const pendingGeneration = stage === 'planning' && flow.status === 'pending' && flow.action === 'generate'
   const operationError = currentDevelopmentIssue(flow, issue)
-  // 单测选择只由本产物已完成 Build 后的文件流程决定，与当前会话无关。
+  // 首次待测保留执行／跳过选择；失败使用原错误卡，不能再冒充首次确认。
+  const unitTestFailed = stage === 'unit_test' && flow.action === 'unit_test' &&
+    (flow.status === 'failed' || Boolean(flow.failureReason || operationError))
   const showUnitTestDecision = stage === 'unit_test' && flow.action === 'unit_test' &&
-    (flow.status === 'pending' || flow.status === 'failed') && Boolean(onUnitTestDecision)
-  const failureReason = flow.failureReason || operationError
+    flow.status === 'pending' && !unitTestFailed && Boolean(onUnitTestDecision)
+  const failureReason = flow.failureReason || operationError ||
+    (unitTestFailed ? '单元测试未通过或执行中断，请重试。' : undefined)
   // 错误卡复用当前步骤的原动作，避免卡片外再出现一份继续／重试按钮。
   const showErrorRetry = Boolean(failureReason && flow.action && !prerequisiteBinding && !showUnitTestDecision)
+  /** 单测重试明确选择执行，沿原请求重测，不能回到首次执行／跳过确认。 */
+  const retryCurrentStep = (): void => {
+    if (unitTestFailed && onUnitTestDecision) void onUnitTestDecision('run')
+    else onAction()
+  }
   const batchRetry = flow.stage === 'build' && flow.action === 'continue_build' ? failedTaskRetry : undefined
   const current = STAGES.findIndex((item) => item.id === stage)
   // 运行提示可以定位正在做哪一步，完成勾选只能依据已经保存的成果位置。
@@ -277,7 +285,7 @@ export default function PageDevelopmentFlow({
             <p className={cx('page-development-eyebrow')}>当前步骤 · {STAGES[current]?.label}</p>
             {!showErrorRetry && <h3>{heading}</h3>}
             <PageDevelopmentIssue message={failureReason} title={`${STAGES[current]?.label || '开发任务'}失败`}
-              onRetry={showErrorRetry ? batchRetry?.onRetry || onAction : undefined}
+              onRetry={showErrorRetry ? batchRetry?.onRetry || retryCurrentStep : undefined}
               retryLabel={batchRetry ? `重试全部失败任务（${batchRetry.count}）`
                 : flow.action === 'continue_build' ? '继续开发' : undefined} retrying={submitting}
               disabled={Boolean(disabledReason) || submitting} />
@@ -290,6 +298,12 @@ export default function PageDevelopmentFlow({
                 disabled={Boolean(disabledReason) || submitting} />
             ) : (
             <div className={cx('page-development-action-row')}>
+              {unitTestFailed && onUnitTestDecision && (
+                <Button onClick={() => { void onUnitTestDecision('skip') }}
+                  disabled={Boolean(disabledReason) || submitting} loading={submitting}>
+                  不执行单元测试
+                </Button>
+              )}
               {description && (
                 <p
                   className={cx(

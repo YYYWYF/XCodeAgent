@@ -156,9 +156,9 @@ export default function PageArtifactOverview({
       )
       return completed
     } catch (reason) {
-      // 任务生成失败留在所属步骤；前置检查等操作继续使用原有一次性提示。
+      // 生成及单测失败留在所属步骤，避免一次性提示消失后只剩操作按钮。
       const issue = developmentIssue(reason, restart ? 'prerequisites' : currentFlow?.stage || 'prerequisites', restart)
-      if (issue.stage === 'planning') setActionError(issue)
+      if (issue.stage === 'planning' || issue.stage === 'unit_test') setActionError(issue)
       else message.error(issue.message)
       return false
     } finally {
