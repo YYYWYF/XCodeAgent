@@ -31,6 +31,7 @@ from app.workspace.spec_documents import workflow_artifact_root, workspace_root
 
 
 COMMAND_TIMEOUT_SECONDS = 180
+FRONTEND_INSTALL_TIMEOUT_SECONDS = 600
 COMMAND_OUTPUT_SUMMARY_LIMIT = 4_000
 CheckProgressCallback = Callable[[dict[str, Any]], None]
 IntegrationCheckPhase = Literal["all", "build", "unit"]
@@ -66,6 +67,7 @@ def run_integration_checks(
     frontend_install_result: dict[str, Any] | None = None,
     affected_layers: set[str] | None = None,
     install_frontend_dependencies: bool = True,
+    frontend_install_timeout_seconds: int = FRONTEND_INSTALL_TIMEOUT_SECONDS,
     include_backend_startup: bool = False,
 ) -> dict[str, Any]:
     """按阶段和受影响层执行检查，支持快速修改复用同一套确定性命令。"""
@@ -112,6 +114,7 @@ def run_integration_checks(
                     on_progress=on_progress,
                     preinstalled_result=frontend_install_result,
                     install_dependencies=install_frontend_dependencies,
+                    install_timeout_seconds=frontend_install_timeout_seconds,
                 )
             else:
                 frontend_results = _frontend_unit_checks(
@@ -275,6 +278,7 @@ def _frontend_checks(
     on_progress: CheckProgressCallback | None = None,
     preinstalled_result: dict[str, Any] | None = None,
     install_dependencies: bool = True,
+    install_timeout_seconds: int,
 ) -> list[dict[str, Any]]:
     """依次执行前端安装、构建和可选的单元测试。"""
 
@@ -331,6 +335,7 @@ def _frontend_checks(
             layer="frontend",
             language="typescript",
             argv=[*package_manager_argv, "install"],
+            timeout_seconds=install_timeout_seconds,
             cwd=frontend.cwd,
             root=root,
             log_root=log_root,
@@ -889,6 +894,7 @@ def _run_command_result(
     on_progress: CheckProgressCallback | None,
     node_runtime: FrontendNodeRuntime | None = None,
     package_manager_argv: list[str] | None = None,
+    timeout_seconds: int = COMMAND_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """执行实际检查，并为前端命令校验和记录同一 Node。"""
     report_check_progress(
@@ -933,7 +939,7 @@ def _run_command_result(
                 cwd=str(cwd),
                 text=True,
                 capture_output=True,
-                timeout=COMMAND_TIMEOUT_SECONDS,
+                timeout=timeout_seconds,
                 check=False,
                 **env_options,
             )
@@ -976,7 +982,7 @@ def _run_command_result(
     if node_runtime is not None:
         evidence = f"{node_heading}{evidence}"
     if timed_out:
-        evidence = f"{evidence}；超过 {COMMAND_TIMEOUT_SECONDS}s 超时。"
+        evidence = f"{evidence}；超过 {timeout_seconds}s 超时。"
     if returncode not in (0, None):
         evidence = f"{evidence}；退出码：{returncode}。"
     if not passed:

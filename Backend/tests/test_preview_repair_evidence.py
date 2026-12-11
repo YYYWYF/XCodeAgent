@@ -173,6 +173,7 @@ class PreviewRepairEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["runtime"]["diagnostics"], [])
         self.assertTrue(result["repair"]["codeChangeSets"])
         checks.assert_called_once()
+        self.assertEqual(checks.call_args.kwargs["frontend_install_timeout_seconds"], 180)
 
     async def test_repeated_identical_queries_stop_without_consuming_repair_budget(self) -> None:
         """模型反复读取同一份未变化的文件时，诊断明确失败而不是无限运行。"""

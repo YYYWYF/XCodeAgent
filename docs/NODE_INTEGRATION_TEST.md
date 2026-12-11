@@ -89,7 +89,7 @@ API 契约一致性由 ProjectPlan 确认和 `prepare_build_tasks` 前置门禁�
 
 ### 3.3 命令证据
 
-真实命令默认最多运行 180 秒。每项结果包含：
+测试阶段的前端依赖安装最多运行 600 秒（10 分钟），其他命令默认最多运行 180 秒。每项结果包含：
 
 ```text
 id / name / layer / language

@@ -544,7 +544,7 @@ flowchart TD
 - **类型**：确定性命令执行；无 LLM 提示词。
 - **输入**：工作区、`.devagentstudio/application.json` 数据源类型、前端 package 和后端 Maven 项目结构。
 - **输出**：逐项 `test_results`、stdout/stderr 日志和 command evidence。
-- **校验规则**：前端执行包管理器 `install`、可选 `tsc` script、必需 `build`；非 Static 应用执行后端检查；Maven 当前运行 `clean install`；每个命令 180 秒超时；required 缺失视为失败。
+- **校验规则**：前端执行包管理器 `install`、可选 `tsc` script、必需 `build`；非 Static 应用执行后端检查；Maven 当前运行 `clean install`；前端依赖安装超时为 600 秒，其他命令默认 180 秒；required 缺失视为失败。
 - **依赖文件**：`services/integration_test_runner.py`、项目 `package.json`/lockfile、`pom.xml`/Maven wrapper、`.devagentstudio/runtime/tests/`。
 - **依赖节点**：上游 `integration_test`；下游 `main_quality_gate`。
 
@@ -902,7 +902,7 @@ Endpoint API 设计保存确认时的无敏感来源快照，数据源目录后�
 
 ### P1：验证阶段会修改工作区并重复做高成本安装
 
-每次 Integration Test 都执行 `pnpm install`，Maven 每次执行 `clean install`；修复循环每轮重复。测试可能修改 lockfile/node_modules、依赖网络，且 180 秒统一超时容易产生假失败。
+每次 Integration Test 都执行 `pnpm install`，Maven 每次执行 `clean install`；修复循环每轮重复。测试可能修改 lockfile/node_modules，网络较慢时前端依赖安装最多等待 10 分钟。
 
 **建议**：安装属于 setup/build 阶段并按 lock hash 缓存。验证使用 frozen lockfile/offline 选项；Maven 拆分 compile/test，按改动范围选择；不同命令使用不同超时。
 

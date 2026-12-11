@@ -53,6 +53,8 @@ class IntegrationTestRunnerTests(unittest.TestCase):
                     ["npm", "config", "set", f"registry={registry}", "--location=user"],
                     ["pnpm", "--version"], [*launcher, "install", *install_args], [*launcher, "run", script],
                 ])
+                self.assertEqual(run.call_args_list[2].kwargs["timeout"], 600 if phase == "build" else 180)
+                self.assertEqual(run.call_args_list[3].kwargs["timeout"], 180)
                 for call in run.call_args_list[1:]:
                     for key in ("npm_config_registry", "pnpm_config_registry", "COREPACK_NPM_REGISTRY"):
                         self.assertEqual(call.kwargs["env"][key], registry)
@@ -885,7 +887,7 @@ class IntegrationTestRunnerTests(unittest.TestCase):
             )
             timeout = subprocess.TimeoutExpired(
                 cmd=["npm", "install"],
-                timeout=180,
+                timeout=600,
                 output="安装中".encode(),
                 stderr=b"network timeout",
             )
@@ -905,6 +907,7 @@ class IntegrationTestRunnerTests(unittest.TestCase):
             stderr_log = Path(install["execution"]["stderr_log"])
             self.assertFalse(install["passed"])
             self.assertTrue(install["execution"]["timed_out"])
+            self.assertIn("超过 600s 超时", install["evidence"])
             self.assertEqual(stdout_log.read_text(encoding="utf-8"), f"{self.node_runtime.describe()}\n安装中")
             self.assertEqual(
                 stderr_log.read_text(encoding="utf-8"),

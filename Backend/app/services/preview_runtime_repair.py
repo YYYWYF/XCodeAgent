@@ -178,7 +178,7 @@ def execute_repair(workspace: str, repair: dict[str, Any], report: Any, cancelle
     """执行已确认计划并复用受影响层检查和统一启动器。"""
     from app.services.small_task import execute_small_task_batch
     from app.services.debug_service_launcher import restart_debug_backend
-    from app.services.integration_test_runner import run_integration_checks
+    from app.services.integration_test_runner import COMMAND_TIMEOUT_SECONDS, run_integration_checks
     from app.services.project_launcher import launch_project_preview
     if source_digest(workspace, repair["paths"]) != repair["digest"]:
         raise ValueError("待确认文件已发生变化，请重新诊断。")
@@ -190,7 +190,11 @@ def execute_repair(workspace: str, repair: dict[str, Any], report: Any, cancelle
     if result.get("unauthorizedPaths") or any(item.get("status") not in {"completed", "already_satisfied"} for item in result["results"]):
         return {**updated, "status": "failed", "message": redact("；".join(str(item.get("failureReason") or item.get("summary") or "修复失败") for item in result["results"]))}
     report("validation", "正在验证受影响的构建和静态检查…")
-    checks = run_integration_checks(state, phase="build", artifact_namespace="preview-repair", affected_layers={str(task["owner"]) for task in repair["tasks"]})
+    checks = run_integration_checks(
+        state, phase="build", artifact_namespace="preview-repair",
+        affected_layers={str(task["owner"]) for task in repair["tasks"]},
+        frontend_install_timeout_seconds=COMMAND_TIMEOUT_SECONDS,
+    )
     updated["validation"] = checks
     if cancelled.is_set():
         return {**updated, "status": "stopped", "message": "修复已停止，已产生的修改保留。"}
