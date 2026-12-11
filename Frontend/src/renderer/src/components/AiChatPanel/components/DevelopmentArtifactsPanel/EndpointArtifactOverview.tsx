@@ -6,7 +6,6 @@ import { cx } from '../../../../utils'
 import { useEndpointArtifactOverview } from '../../hooks/usePageArtifactOverview'
 import { useEndpointDesignDetail } from '../../hooks/useEndpointDesignDetail'
 import type { EndpointRecoveryReporter } from '../../hooks/useEndpointDesignRecovery'
-import EndpointDesignResult from '../EndpointDesignResult'
 import { endpointDesignSummary } from '../EndpointDesignResult/endpointDesignResultModel'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
@@ -44,7 +43,7 @@ type Props = {
   onShowFiles: (path?: string) => void
 }
 
-/** 接口概览复用页面标题、真实开发步骤、任务及文件入口，映射仍使用原只读组件。 */
+/** 展示接口功能、开发步骤、任务和关联文件，并提供打开右侧映射面板的入口。 */
 export default function EndpointArtifactOverview({
   workspaceRoot, target, refreshKey, mappingRefreshKey, catalogLoading, changeStatus, onStatusChange,
   runtime, disabledReason, modificationDisabledReason, generationDetailsDisabledReason,
@@ -177,13 +176,6 @@ export default function EndpointArtifactOverview({
           onRetry={overview.flow?.action === 'continue_build' && overview.buildExecutionRunId
             ? (taskId) => onAction({ ...target, action: 'retry_task', taskId,
                 sourceRunId: overview.buildExecutionRunId || '' }, endpoint.name, 'build') : undefined} />
-        <section aria-label="字段映射">
-          <div className={cx('page-artifact-section-heading')}><h3>字段映射</h3></div>
-          {mapping.loading ? <p role="status">正在读取映射结果…</p> : mapping.error ? (
-            <Alert showIcon type="error" message="映射结果读取失败" description={mapping.error}
-              action={<Button onClick={mapping.reload}>重新读取</Button>} />
-          ) : <EndpointDesignResult detail={detail} mappingOnly />}
-        </section>
         <PageArtifactFiles files={overview.files} error={issues.tasks} onShowFiles={onShowFiles} />
       </div>
     </article>

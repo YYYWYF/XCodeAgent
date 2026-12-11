@@ -13,7 +13,6 @@ type Props = {
   detail?: EndpointDesignDetail
   compact?: boolean
   historyLayout?: boolean
-  mappingOnly?: boolean
 }
 
 const CONDITION_LABELS: Record<string, string> = {
@@ -38,7 +37,7 @@ function queryText(value: unknown): string {
 }
 
 /** 渲染 API 设计正式产物的共享只读视图。 */
-export default function EndpointDesignResult({ detail, compact = false, historyLayout = false, mappingOnly = false }: Props): ReactElement {
+export default function EndpointDesignResult({ detail, compact = false, historyLayout = false }: Props): ReactElement {
   if (!detail) return <Empty description="尚未读取接口 API 映射结果" />
   const summary = endpointDesignSummary(detail)
   const externalRows = projectExternalBindingRows(detail)
@@ -65,7 +64,7 @@ export default function EndpointDesignResult({ detail, compact = false, historyL
   ]
   const renderRows = (side: 'request' | 'response'): ReactElement => {
     const groups = groupEndpointDesignRows(projectEndpointDesignRows(detail, side))
-    if (!groups.length) return mappingOnly ? <Text type="secondary">暂无映射字段</Text> : <Empty description="暂无映射字段" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+    if (!groups.length) return <Empty description="暂无映射字段" image={Empty.PRESENTED_IMAGE_SIMPLE} />
     return (
       <Collapse className="endpoint-design-result-groups" defaultActiveKey={groups.map((group) => group.location)}>
         {groups.map((group) => (
@@ -98,24 +97,24 @@ export default function EndpointDesignResult({ detail, compact = false, historyL
 
   return (
     <div className={cx('endpoint-design-result')}>
-      {!mappingOnly && <div className="endpoint-design-result-heading">
+      <div className="endpoint-design-result-heading">
         <div>
           <Typography.Title level={5}>接口 API 映射结果</Typography.Title>
           {endpointName ? <Text strong>{endpointName}</Text> : null}
           <Text code>{String(endpoint?.method || 'API')} {String(endpoint?.path || detail.endpointId)}</Text>
         </div>
         <Tag color={statusColor}>{statusLabel}</Tag>
-      </div>}
+      </div>
       {detail.reason ? <Alert message={detail.reason} showIcon type={detail.status === 'stale' ? 'warning' : 'info'} /> : null}
       {design.staticData !== undefined && <section><strong>静态数据</strong><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(design.staticData, null, 2)}</pre></section>}
-      {!mappingOnly && <Descriptions bordered column={1} size="small">
+      <Descriptions bordered column={1} size="small">
         <Descriptions.Item label="API Contract">{detail.apiContractId}</Descriptions.Item>
         <Descriptions.Item label="接口">{endpointName || detail.endpointId}</Descriptions.Item>
         <Descriptions.Item label="接口 ID">{detail.endpointId}</Descriptions.Item>
         <Descriptions.Item label="接口映射说明">{String(design.implementationDescription || '未填写')}</Descriptions.Item>
         <Descriptions.Item label="数据库操作">{String(design.databaseOperation || '无数据库映射')}</Descriptions.Item>
         <Descriptions.Item label="映射数量">请求 {summary.requestCount} 项，返回 {summary.responseCount} 项</Descriptions.Item>
-      </Descriptions>}
+      </Descriptions>
       {design.databaseQuery ? <section className="endpoint-design-fixed-conditions"><Text strong>查询条件</Text><div>{queryText(design.databaseQuery)}</div></section> : null}
       {databaseWriteRows.length ? <section className="endpoint-design-fixed-conditions"><Text strong>数据库写入字段</Text><Table columns={databaseWriteColumns} dataSource={databaseWriteRows} pagination={false} size="small" /></section> : null}
       {externalRows.length ? <section className="endpoint-design-fixed-conditions"><Text strong>外部 API 入参取值</Text><Table columns={databaseWriteColumns} dataSource={externalRows} pagination={false} size="small" /></section> : null}
