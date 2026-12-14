@@ -73,7 +73,8 @@ def _model_entity(entity: dict[str, Any]) -> dict[str, Any]:
 def _read_entity(path: Path, entity_id: str) -> dict[str, Any]:
     """从当前已确认技术规划读取实体输入。"""
     try:
-        plan = json.loads(path.read_text(encoding="utf-8"))
+        from app.workspace.technical_plan_documents import read_technical
+        plan = read_technical(path).plan
     except (OSError, ValueError):
         raise ValueError("请先完成并确认技术规划，再查看建表 DDL。") from None
     if (not isinstance(plan, dict) or plan.get("artifact_type") != "technical-plan"

@@ -1,4 +1,4 @@
-import { readPrd } from '../../../../service/applicationPagePlanning'
+import { readPrd, readTechnicalDocument } from '../../../../service/applicationPagePlanning'
 import type { ReactElement } from 'react'
 import { useEffect, useState } from 'react'
 import { InboxOutlined } from '@ant-design/icons'
@@ -92,11 +92,11 @@ export async function readDocument(
   if (key === 'technical-plan') {
     // 技术规划额外读取跨迭代基线，否则开发阶段看不到"新增/修改/未变更"标识。
     const [technicalPlan, productPlan, technicalPlanBaseline] = await Promise.all([
-      readArtifact(workspaceRoot, 'plans/technical-plan.json'),
+      readTechnicalDocument(workspaceRoot, true),
       readPrd(workspaceRoot, true).then((value) => value.productPlan),
       readTechnicalPlanBaseline(workspaceRoot)
     ])
-    return { technicalPlan, productPlan, technicalPlanBaseline }
+    return { technicalPlan: technicalPlan.technicalPlan, content: technicalPlan.markdown, productPlan, technicalPlanBaseline }
   }
   const { requirementSpec, productPlan, artifact } = await readPrd(workspaceRoot, true)
   return { requirementSpec, productPlan, content: artifact.content }

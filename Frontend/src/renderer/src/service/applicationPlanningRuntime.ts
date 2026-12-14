@@ -408,7 +408,7 @@ export class ApplicationPlanningRuntime {
           const latest = this.requireCurrentState()
           const merged = await this.sendMessageWithinTransport(
             token,
-            designChangeRequest?.trim() || '请根据本轮确认继续创建规划。',
+            interaction.action === 'edit_technical_plan' ? '保存技术规划草稿。' : designChangeRequest?.trim() || '请根据本轮确认继续创建规划。',
             this.planningRunOptions(latest, interaction)
           )
           await this.handlePlanningResult(token, merged)
@@ -451,6 +451,15 @@ export class ApplicationPlanningRuntime {
         )
       }
       throw reason
+    }
+    if (answers.__applicationPlanningAction === 'edit_technical_plan') {
+      const latest = this.requireCurrentState().workflow
+      const reason = latest?.state?.technical_plan_edit_error
+      if (reason) throw new Error(String(reason))
+      const artifact = latest?.confirmationArtifact
+      if (artifact?.id !== 'technical_plan' || !artifact.sourceSha256 || artifact.sourceSha256 === answers.sourceSha256) {
+        throw new Error('尚未收到当前版本的保存回执，请重新读取技术规划。')
+      }
     }
   }
 

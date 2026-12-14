@@ -92,12 +92,14 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
         self.assertEqual(confirmed["status"], "completed")
         self.assertEqual(self.post.call_count, 1)
 
-    def test_technical_commit_does_not_report_removed_markdown(self):
-        """技术规划只保存结构化数据，重放不创建或上报 Markdown。"""
-        candidate = {"artifact_type": "technical-plan", "app": {"name": "文档统计"},
+    def test_technical_commit_saves_source_without_inclusion_report(self):
+        """技术规划保存原文和索引，重放不额外上报。"""
+        candidate = {"artifact_type": "technical-plan", "architecture": {"frontend": "文档统计"},
                      "pages": [], "entities": [], "api_contracts": [],
                      "confirmation_status": "pending_user_confirmation"}
+        from app.workspace.technical_plan_source import render_source
         state = {**self.state, "technical_plan_candidate": candidate,
+            "technical_plan_candidate_markdown": render_source(candidate),
             "technical_plan_candidate_sha256": application_planning_sha256(candidate),
             "application_planning_recovery_boundary": application_planning_boundary_payload(
                 operation_id="document-operation", operation=ApplicationPlanningOperation.INITIAL,
@@ -108,6 +110,7 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
         self.assertEqual(self.records(), [])
         self.post.assert_not_called()
         self.assertTrue(Path(result["technical_plan_json_path"]).is_file())
+        self.assertTrue(Path(result["technical_plan_json_path"]).with_suffix(".md").is_file())
         self.assertFalse((self.root / ".devagentstudio/plans/technical-plan.md").exists())
         self.assertEqual(result["status"], "requires_user_input")
 
@@ -124,15 +127,17 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
         self.wait_reports()
         self.assertEqual(self.post.call_count, 1)
 
-    def test_revision_draft_does_not_generate_or_report_markdown(self):
-        """技术规划修订草稿只保存内部数据，不创建 Markdown 或触发文档上报。"""
+    def test_revision_draft_does_not_report_markdown(self):
+        """技术规划修订保留原文和索引，不触发文档上报。"""
+        from app.workspace.technical_plan_source import render_source
+        artifact = {"architecture": {"frontend": "修订测试"}, "pages": [], "entities": [], "api_contracts": []}
         create_revision_draft(self.root,
             change_id="change-1", artifact_key="technical-plan", kind="technical_plan", target_id="application",
             canonical_json_path=self.root / "missing.json",
-            artifact={"app": {"name": "修订测试"}}, based_on_paths={})
+            artifact=artifact, markdown=render_source(artifact), based_on_paths={})
         directory = revision_draft_directory(self.root, change_id="change-1", artifact_key="technical-plan")
-        self.assertTrue((directory / "artifact.json").is_file())
-        self.assertFalse((directory / "artifact.md").exists())
+        self.assertEqual({p.name for p in directory.iterdir() if p.is_file()},
+                         {"artifact.json", "artifact.md", "metadata.json"})
         self.assertEqual(self.records(), [])
         self.post.assert_not_called()
 

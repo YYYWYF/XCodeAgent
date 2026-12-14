@@ -92,14 +92,14 @@ def read_planning_document_facts(workspace: str) -> PlanningRecoveryFacts:
         bundle = read_prd(root)
         values.update(bundle.fields(root))
         # 新迭代保留上一版的整对文件。相同基线不能算作本轮已确认的产品规划。
-        if not (root / "plans/technical-plan.json").is_file() and read_requirement_spec_carryover(workspace) == bundle.spec:
+        if not (root / "plans/technical-plan.md").is_file() and read_requirement_spec_carryover(workspace) == bundle.spec:
             values.update(phase="requirements", status="stopped", product_plan={},
                           product_plan_path="", product_plan_json_path="")
             return PlanningRecoveryFacts(values, "requirements", None, "documents")
     documents = (("ui_designs", "specs/ui-designs.json"), ("technical_plan", "plans/technical-plan.json"))
     for key, relative in documents:
         path = root / relative
-        if path.is_file():
+        if path.is_file() or (key == "technical_plan" and path.with_suffix(".md").is_file()):
             from app.workspace.plan_documents import load_project_plan_json
             values[key] = load_project_plan_json(path, hydrate_detail_designs=True)
             values[key + "_json_path"] = str(path)

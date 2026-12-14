@@ -7,6 +7,7 @@ import unittest
 
 from app.services.development_change_snapshot import build_development_change_snapshot
 from app.services.technical_plan_carryover import write_technical_plan_carryover
+from app.workspace.technical_plan_source import parse_source, render_source
 from app.services.technical_plan_merger import (
     preserve_deletion_records, prune_unbased_deletions, strip_change_status,
     technical_plan_revision_diff,
@@ -99,7 +100,7 @@ class TechnicalPlanDiffTests(unittest.TestCase):
     def test_added_then_removed_endpoint_does_not_enter_next_iteration_development(self) -> None:
         """新迭代新增后撤回的接口退出开发快照，原正式接口的删除仍然保留。"""
 
-        baseline = _base_plan()
+        baseline = parse_source(render_source(_base_plan()))
         current = deepcopy(baseline)
         added = {**deepcopy(_endpoint(current)), "id": "greeting_contract.new", "path": "/api/greetings/new"}
         _contract(current)["endpoints"].append(added)
@@ -111,7 +112,8 @@ class TechnicalPlanDiffTests(unittest.TestCase):
         self.assertEqual(_endpoint(cleaned, _OTHER_ENDPOINT_ID)["_change_status"], "deleted")
         self.assertIn(added["id"], {item["id"] for item in _contract(candidate)["endpoints"]})
         with tempfile.TemporaryDirectory() as workspace:
-            write_technical_plan_carryover(workspace, source_branch="v1_0", plan=baseline)
+            write_technical_plan_carryover(workspace, source_branch="v1_0", plan=baseline,
+                                           markdown=render_source(baseline))
             snapshot = build_development_change_snapshot(
                 workspace, technical_plan=cleaned, product_plan={"pages": []},
             )

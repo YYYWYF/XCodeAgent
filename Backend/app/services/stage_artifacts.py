@@ -92,8 +92,11 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
             if draft.is_file():
                 path = draft
         # 未消费的下游产物只清空 State 投影，绝不检查或解析磁盘，损坏文件也不能挡住上游。
-        exists = key in required and path.is_file()
-        if exists and _GENERATED_BASELINES.get(node) == key and key != "product_plan":
+        # 技术规划只剩原文时，仍须进入成对校验，避免用空计划掩盖索引缺失。
+        exists = key in required and (path.is_file() or (
+            key == "technical_plan" and path.with_suffix(".md").is_file()
+        ))
+        if exists and _GENERATED_BASELINES.get(node) == key and key not in {"product_plan", "technical_plan"}:
             exists = prepare_generation_baseline(path)
         # 联合需求文档的产品节点可消费同轮已生成、尚未落盘的需求候选。
         # 新二次修改尚未生成需求时仍只读正式输入，不借用上一轮草稿。

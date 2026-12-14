@@ -472,10 +472,7 @@ export function reduceApplicationPlanningCurrentState(
     }
     return {
       ...current,
-      // 停止读取只恢复节点事实；已展示的过程正文仍来自本次内存，随原会话保存。
-      workflow: current.endRequested && current.workflow?.technicalPlanningOutput
-        ? { ...event.workflow, technicalPlanningOutput: current.workflow.technicalPlanningOutput }
-        : event.workflow,
+      workflow: event.workflow,
       checkpointMissing: false,
       recovery: event.recovery,
       endRequested: false,

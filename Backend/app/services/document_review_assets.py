@@ -54,6 +54,8 @@ class ReviewFiles:
             return {}, path
         if track:
             self.track(path)
+            if path.name == "technical-plan.json":
+                self.track(path.with_suffix(".md"))
         value = load_project_plan_json(path, hydrate_detail_designs=True)
         if not isinstance(value, dict) or not value:
             raise ValueError(f"审阅文档不是有效对象：{relative}")
@@ -62,6 +64,12 @@ class ReviewFiles:
     def current(self, relative: str) -> tuple[dict, Path]:
         """当前草稿优先于正式文件，避免旧确认版本遮住新的待确认版本。"""
         draft = "drafts/" + relative
+        if relative == "plans/technical-plan.json":
+            for name in (draft, relative):
+                path = self.root / name
+                if path.is_file() or path.with_suffix(".md").exists():
+                    return self.read(name, required=True)
+            return {}, self.root / relative
         return self.read(draft if (self.root / draft).is_file() else relative)
 
     def markdown(self, path: Path) -> None:
@@ -176,6 +184,7 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
     _require_confirmed(spec, "需求文档")
     _require_confirmed(product, "产品规划")
     from app.graph.nodes.planning import _planning_confirmation_payload, _project_plan_validation_errors
+    state["technical_plan_source_sha256"] = hashlib.sha256(plan_path.with_suffix(".md").read_bytes()).hexdigest()
     state.update(technical_plan=plan, project_plan=plan, technical_plan_json_path=str(plan_path),
                  project_plan_json_path=str(plan_path), project_plan_path=str(plan_path))
     errors = _project_plan_validation_errors(plan, state)

@@ -86,7 +86,8 @@ from app.workspace.plan_documents import (
     project_plan_json_path,
     project_plan_markdown_path,
     technical_plan_json_path,
-    write_technical_plan_document,
+    commit_technical_plan_document,
+    current_technical_plan_json_path,
     write_project_plan_document,
 )
 
@@ -214,6 +215,7 @@ def _technical_planning_requirement_spec(
         **technical_input,
         "pages": product_plan.get("pages", requirement_spec.get("pages", [])),
         "confirmed_product_plan": product_plan,
+        "technical_plan_generation_mode": "whole",
         "technical_plan_generation_workspace": workspace_from_state(state),
         "application_config": application_config,
     }
@@ -289,14 +291,16 @@ def _planning_artifact_fields(
     plan: dict,
     project_plan_path: str,
 ) -> dict:
-    """写入 TechnicalPlan 结构化产物并返回当前状态字段。"""
+    """原文已提交，复用同一份结果，避免重新排版覆盖。"""
 
     if state.get("workflow_scope") != "application_planning":
         return {}
-    technical_json_path = write_technical_plan_document(state, plan)
+    from app.workspace.technical_plan_documents import read_technical
+    document = read_technical(Path(project_plan_path))
     return {
-        "technical_plan": plan,
-        "technical_plan_json_path": technical_json_path,
+        "technical_plan": document.plan,
+        "technical_plan_source_sha256": document.digest,
+        "technical_plan_json_path": project_plan_path,
         "project_plan_path": project_plan_path,
     }
 
@@ -477,6 +481,18 @@ def project_planning(state: ProjectState) -> dict:
             project_plan,
             state,
         )
+        if phase == "technical_planning":
+            # 确认只发布已审阅的原稿，校验失败时仍停在原门，不让模型代替用户改稿。
+            if validation_errors:
+                return {"phase": phase, "status": "requires_user_input",
+                        "clarification": _project_plan_dependency_error_payload(validation_errors)}
+            from app.graph.nodes.technical_plan_edit import current_technical_draft
+            original = current_technical_draft(state)
+            path = commit_technical_plan_document(state, project_plan, expected_source=original.digest,
+                                                  expected_plan=original.plan)
+            return {"phase": phase, "status": "completed", "project_plan": project_plan,
+                    "project_plan_json_path": path, **_planning_artifact_fields(state, project_plan, path),
+                    "clarification": _planning_confirmed_payload(state, project_plan), "timeline": [phase]}
         if validation_errors:
             repaired_plan, remaining_errors = _repair_project_plan_validation_errors(
                 project_plan,
@@ -484,7 +500,7 @@ def project_planning(state: ProjectState) -> dict:
                 state=state,
                 repair_attempts=_TECHNICAL_PLAN_GENERATION_ATTEMPTS,
             )
-            repaired_path = write_project_plan_document(state, repaired_plan) if phase == "technical_planning" else write_generated_documents(
+            repaired_path = write_generated_documents(
                 state, [project_plan_markdown_path(state)],
                 write_project_plan_document, state, repaired_plan,
             )
@@ -531,6 +547,11 @@ def project_planning(state: ProjectState) -> dict:
             )
     if phase == "technical_planning":
         generation_fragments = {}
+        if existing_plan and not resume_failed_candidate:
+            from app.workspace.technical_plan_documents import read_technical
+            source = read_technical(current_technical_plan_json_path(state)).text
+            generation_fragments["source"] = source
+            requirement_spec["technical_plan_repair_source"] = source
         project_plan, validation_errors, failed_candidate = (
             _generate_valid_technical_plan(
                 state,
@@ -579,7 +600,9 @@ def project_planning(state: ProjectState) -> dict:
                 state=state,
                 repair_attempts=1,
             )
-    project_plan_path = write_project_plan_document(state, project_plan) if phase == "technical_planning" else write_generated_documents(
+    project_plan_path = commit_technical_plan_document(
+        state, project_plan, text=generation_fragments["source"],
+    ) if phase == "technical_planning" else write_generated_documents(
         state, [project_plan_markdown_path(state)],
         write_project_plan_document, state, project_plan,
     )
@@ -1769,7 +1792,7 @@ def _project_plan_dependency_error_payload(errors: list[str]) -> dict:
 
 
 def _technical_plan_generation_error_payload(errors: list[str]) -> dict:
-    """在有界自动修复耗尽后返回可重试状态，避免把非法 JSON 当成正式产物。"""
+    """技术规划校验失败后保留诊断，不把未通过的原稿写入正式产物。"""
 
     return {
         "mode": "technical_plan_generation_error",
@@ -1846,38 +1869,65 @@ def _project_plan_validation_errors(
     return list(dict.fromkeys(str(error).strip() for error in errors if str(error).strip()))
 
 
-def _technical_plan_retry_feedback(errors: list[str]) -> str:
-    """把页面契约等确定性错误压缩成 TechnicalPlan 自动修复指令。"""
-
-    diagnostics = "\n".join(f"- {error}" for error in errors[:12])
-    return (
-        "系统 TechnicalPlan 一致性校验未通过。请基于已确认的 ProductPlan，"
-        "修复方式遵循当前入口约定：编辑工具可用时仅修改相关片段，保留未受影响的内容；"
-        "不得猜测或省略业务 action/step，"
-        "实体仅用于后端建表，须与实际使用它的 API 一起决定；保留仍被使用的实体，"
-        "移除不再需要的孤立实体及引用，没有后端需求时两份目录同时为空，禁止为实体补造 CRUD；"
-        "API Contract 通过 entity_ids 引用实际使用的实体，禁止 data_source_id；"
-        "每个 endpointId 必须同时存在于 api_contracts 和对应页面 endpoint_dependencies。"
-        "不要要求用户重试，也不要解释校验过程：\n"
-        f"{diagnostics}"
-    )
-
-
 def _repair_technical_plan_candidate(
+    state: ProjectState,
     requirement_spec: dict,
-    current_plan: dict,
     errors: list[str],
+    fragments: dict,
+    *,
+    attempts: int = _TECHNICAL_PLAN_GENERATION_ATTEMPTS,
 ) -> dict:
-    """首版和二次修改统一修复当前候选，不按错误类型重写 Contract 或整份规划。"""
+    """最终业务校验也由平台指定原文坐标，不向自动修复模型开放编辑工具。"""
+    from app.agents.main import planner
+    from app.agents.main.technical_plan_line_repair import repair_lines, retain
+    from app.agents.main.technical_plan_whole import validate_source
+    from app.workspace.technical_plan_documents import prepare_technical
+    from app.workspace.technical_plan_source import parse_source, preamble
 
-    return plan_project_with_chat_model(
-        {
-            **requirement_spec,
-            "technical_plan_validation_feedback": _technical_plan_retry_feedback(errors),
-        },
-        existing_plan=current_plan,
-        on_token=_planning_token_callback,
+    source = fragments.get("source") or requirement_spec.get("technical_plan_repair_source")
+    if not source:
+        raise ValueError(f"缺少可定位的技术规划原文，已停止自动修复。{errors[0]}")
+    product = requirement_spec["confirmed_product_plan"]
+    enabled = bool((requirement_spec.get("application_config") or {}).get("auth", {}).get("enable"))
+
+    def with_architecture(text: str, plan: dict) -> str:
+        """若首轮在平台填充架构前失败，补上平台表头，保留模型正文的所有原始字符。"""
+        newline = "\r\n" if "\r\n" in text else "\n"
+        placeholder = preamble({}).replace("\n", newline)
+        if text.startswith(placeholder):
+            return preamble(plan["architecture"]).replace("\n", newline) + text[len(placeholder):]
+        return text
+
+    def check(text: str) -> dict:
+        """按生成时的规则重编译整篇，再运行完整业务校验及正文一致性检查。"""
+        parsed = parse_source(text)
+        validate_source(parsed, product, enabled)
+        plan = planner._materialize_technical_plan_candidate(requirement_spec, parsed)
+        plan = apply_project_plan_feedback(plan, requirement_spec.get("planning_adjustment_request", ""))
+        plan = _attach_technical_plan_contracts(state, plan)
+        plan["confirmation_status"] = "pending_user_confirmation"
+        diagnostics = _project_plan_validation_errors(plan, state)
+        if diagnostics:
+            raise ValueError(diagnostics[0])
+        prepare_technical(plan, with_architecture(text, plan))
+        return plan
+
+    def remember(text: str) -> None:
+        """与生成片段共用输入指纹，失败续修仍读取这一版原文。"""
+        retain(fragments, requirement_spec.get("technical_plan_generation_workspace", ""), "final", text)
+        fragments["source"] = text
+
+    def invoke(prompt: str) -> str:
+        """只请求行替换，避免向用户流式展示尚未校验的补丁。"""
+        with planner.model_operation("repair_technical_plan", business_stage="technical_planning"):
+            return planner._invoke_prompt_with_chat_model(prompt, settings=planner.Settings.from_env(), on_token=None)
+
+    plan, text = repair_lines(
+        source, ValueError(errors[0]), check=check, invoke=invoke, remember=remember, product=product,
+        context={}, label="技术规划", attempts=attempts,
     )
+    remember(with_architecture(text, plan))
+    return plan
 
 
 def _generate_valid_technical_plan(
@@ -1888,92 +1938,54 @@ def _generate_valid_technical_plan(
     initial_errors: list[str] | None = None,
     generation_fragments: dict[str, Any] | None = None,
 ) -> tuple[dict | None, list[str], dict | None]:
-    """片段独立重试，依赖修复与完整候选校验各自有界，耗尽后不叠加重放。"""
-
+    """生成只执行一次。完整输出的诊断走定点修复，明确截断才允许拆分。"""
     current_plan = deepcopy(existing_plan)
     fragments = generation_fragments if generation_fragments is not None else {}
     remaining_errors = list(initial_errors or [])
-    base_feedback = str(
-        requirement_spec.get("planning_adjustment_request") or ""
-    ).strip()
-    if current_plan and remaining_errors and current_plan.get("artifact_type") == TECHNICAL_PLAN_ARTIFACT_TYPE:
-        try:
-            current_plan = _attach_technical_plan_contracts(state, current_plan)
-            current_plan["confirmation_status"] = "pending_user_confirmation"
-            remaining_errors = _project_plan_validation_errors(current_plan, state)
-            if not remaining_errors:
-                return current_plan, [], None
-        except (TypeError, ValueError) as exc:
-            # 续修候选仍可能在运行时契约编译处失败；保留候选和当前错误交回编辑器。
-            remaining_errors = [str(exc)]
-    attempt = 0
+    base_feedback = str(requirement_spec.get("planning_adjustment_request") or "").strip()
     dependency_repairs: dict[str, int] = {}
-    while attempt < _TECHNICAL_PLAN_GENERATION_ATTEMPTS:
-        if attempt:
-            emit_technical_planning_activity(
-                f"本轮技术规划未通过校验，正在进行第 {attempt + 1}/{_TECHNICAL_PLAN_GENERATION_ATTEMPTS} 次尝试。",
-                retry=True,
-            )
-        validation_feedback = (
-            _technical_plan_retry_feedback(remaining_errors)
-            if remaining_errors
-            else ""
-        )
-        # 原始修改要求在整个生成预算内保持不变，系统诊断按轮替换，不能占用用户要求字段。
-        current_requirement = {
-            **requirement_spec,
-            "technical_plan_validation_feedback": validation_feedback,
-        }
+    while True:
         try:
-            candidate = (
-                _repair_technical_plan_candidate(
-                    current_requirement,
-                    current_plan,
-                    remaining_errors,
-                )
-                if current_plan and remaining_errors
-                else plan_project_with_chat_model(
-                    current_requirement,
+            if not current_plan or (base_feedback and not remaining_errors):
+                current_plan = plan_project_with_chat_model(
+                    requirement_spec,
                     **({"existing_plan": current_plan} if current_plan else {}),
                     on_token=_planning_token_callback,
                     generation_fragments=fragments,
                 )
-            )
-            candidate = apply_project_plan_feedback(candidate, base_feedback)
-            # 拿到完整候选后，即使后续编译或校验失败，也必须基于它继续局部修复。
-            current_plan = candidate
+                current_plan = apply_project_plan_feedback(current_plan, base_feedback)
+            elif remaining_errors and current_plan.get("artifact_type") != TECHNICAL_PLAN_ARTIFACT_TYPE:
+                break
             activity_id = emit_technical_planning_activity("正在校验技术规划及字段引用")
-            candidate = _attach_technical_plan_contracts(state, candidate)
-            candidate["confirmation_status"] = "pending_user_confirmation"
-            remaining_errors = _project_plan_validation_errors(candidate, state)
+            current_plan = _attach_technical_plan_contracts(state, current_plan)
+            current_plan["confirmation_status"] = "pending_user_confirmation"
+            remaining_errors = _project_plan_validation_errors(current_plan, state)
             if not remaining_errors:
+                if fragments.get("source"):
+                    from app.workspace.technical_plan_documents import prepare_technical
+                    prepare_technical(current_plan, fragments["source"])
                 emit_technical_planning_activity("技术规划校验通过，正在准备待确认版本", call_id=activity_id, status="completed")
-                return candidate, [], None
-            current_plan = candidate
+                return current_plan, [], None
         except PlanningFragmentFailed as exc:
-            # 当前模块已用完独立预算，立即交回原失败审阅，不再乘以外层三轮。
             return None, [str(exc)], current_plan
         except (TypeError, ValueError) as exc:
+            remaining_errors = [str(exc)]
             repair_key = dependency_repair_key(exc)
             if repair_key is not None:
                 count = dependency_repairs.get(repair_key, 0) + 1
                 dependency_repairs[repair_key] = count
-                remaining_errors = [str(exc)]
-                logger.warning("technical_plan_dependency_repair: module=%s attempt=%s/%s error=%s", repair_key, count, _TECHNICAL_PLAN_GENERATION_ATTEMPTS, exc)
-                if count >= _TECHNICAL_PLAN_GENERATION_ATTEMPTS:
-                    return None, remaining_errors, current_plan
-                continue
+                if count < _TECHNICAL_PLAN_GENERATION_ATTEMPTS:
+                    continue
+                return None, remaining_errors, current_plan
             if isinstance(exc, TechnicalPlanCandidateError):
                 current_plan = exc.candidate
-            remaining_errors = [str(exc)]
-        attempt += 1
-        logger.warning(
-            "technical_plan_generation_retry: attempt=%s/%s errors=%s",
-            attempt,
-            _TECHNICAL_PLAN_GENERATION_ATTEMPTS,
-            remaining_errors,
-        )
-    return None, remaining_errors, current_plan
+            if not current_plan:
+                return None, remaining_errors, None
+        break
+    try:
+        return _repair_technical_plan_candidate(state, requirement_spec, remaining_errors, fragments), [], None
+    except (TypeError, ValueError) as exc:
+        return None, [str(exc)], current_plan
 
 
 def _repair_technical_plan_validation_errors(
@@ -2000,42 +2012,16 @@ def _repair_technical_plan_validation_errors(
         **technical_requirement,
         "planning_adjustment_request": original_request,
     }
-    current_plan = project_plan
-    remaining_errors = errors
-    for attempt in range(1, max(repair_attempts, 0) + 1):
-        feedback = _technical_plan_retry_feedback(remaining_errors)
-        logger.warning(
-            "technical_plan_validation_retry: attempt=%s/%s errors=%s",
-            attempt,
-            repair_attempts,
-            remaining_errors,
+    if not errors or repair_attempts <= 0:
+        return project_plan, errors
+    try:
+        repaired = _repair_technical_plan_candidate(
+            state, technical_requirement, errors, {"source": state.get("technical_plan_candidate_markdown")},
+            attempts=repair_attempts,
         )
-        try:
-            repaired = _repair_technical_plan_candidate(
-                {
-                    **technical_requirement,
-                    "technical_plan_validation_feedback": feedback,
-                },
-                current_plan,
-                remaining_errors,
-            )
-            repaired = apply_project_plan_feedback(
-                repaired,
-                original_request,
-            )
-            current_plan = _attach_technical_plan_contracts(state, repaired)
-            current_plan["confirmation_status"] = "pending_user_confirmation"
-            remaining_errors = _project_plan_validation_errors(
-                current_plan,
-                state,
-            )
-        except ValueError as exc:
-            if isinstance(exc, TechnicalPlanCandidateError):
-                current_plan = exc.candidate
-            remaining_errors = [str(exc)]
-        if not remaining_errors:
-            return current_plan, []
-    return current_plan, remaining_errors
+        return repaired, []
+    except (TypeError, ValueError) as exc:
+        return project_plan, [str(exc)]
 
 
 def _repair_project_plan_validation_errors(

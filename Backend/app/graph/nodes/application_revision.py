@@ -231,7 +231,7 @@ def _create_technical_plan_draft(
     plans = workspace / WORKSPACE_ARTIFACT_DIR / "plans"
     specs = workspace / WORKSPACE_ARTIFACT_DIR / "specs"
     canonical_json = plans / "technical-plan.json"
-    formal_baseline = _load_json_object(canonical_json)
+    formal_baseline = load_project_plan_json(canonical_json)
     existing = deepcopy(existing_plan) if existing_plan is not None else deepcopy(formal_baseline)
     from app.workspace.prd_documents import read_prd
     bundle = read_prd(specs.parent)
@@ -246,6 +246,12 @@ def _create_technical_plan_draft(
         "application_config": read_application_config(workspace),
         "planning_adjustment_request": revision_request or active.request,
     }
+    from app.workspace.revision_draft_documents import revision_draft_directory
+    from app.workspace.technical_plan_documents import read_technical
+    source_path = canonical_json if existing_plan is None else (
+        revision_draft_directory(workspace, change_id=active.change_id, artifact_key="technical-plan") / "artifact.json"
+    )
+    output = {}
     artifact, errors = generate_technical_plan_revision(
         {
             "workspace": str(workspace), "workflow_scope": "application_planning",
@@ -253,6 +259,7 @@ def _create_technical_plan_draft(
             "ui_designs": ui_designs,
         },
         technical_input, deepcopy(existing), technical_input["planning_adjustment_request"],
+        source=read_technical(source_path).text, output=output,
     )
     if artifact is None:
         raise ValueError("TechnicalPlan revision 未完成：" + "；".join(errors[:12]))
@@ -271,7 +278,7 @@ def _create_technical_plan_draft(
         kind="technical_plan",
         target_id="application",
         canonical_json_path=canonical_json,
-        artifact=artifact,
+        artifact=artifact, markdown=output["source"],
         based_on_paths=based_on_paths,
     )
     metadata, artifact = load_revision_draft(

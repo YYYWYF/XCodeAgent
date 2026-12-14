@@ -198,6 +198,9 @@ def _artifact_confirmation_status(path: Path, *, expected_artifact_type: str | N
         if path.name == "product.json":
             from app.workspace.prd_documents import read_prd_index
             value = read_prd_index(path).index
+        elif path.name == "technical-plan.json":
+            from app.workspace.technical_plan_documents import read_technical
+            value = read_technical(path).index
         else:
             value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

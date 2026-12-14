@@ -1,7 +1,6 @@
 """在验收完成时输出版本数据库脚本，升级基线只来自本地已交付结构。"""
 
 import hashlib
-import json
 import os
 import tempfile
 from pathlib import Path
@@ -195,7 +194,8 @@ def export_database_scripts(workspace: str | Path) -> list[str]:
         directory = _version_directory(root, branch)
         plan_path = _safe_path(root, str(technical_plan_path(root).relative_to(root)))
         original_plan = plan_path.read_bytes()
-        plan = json.loads(original_plan)
+        from app.workspace.technical_plan_documents import read_technical
+        plan = read_technical(plan_path, index_bytes=original_plan).plan
         tables = _current_tables(root, application, plan)
         authorization_schema = _current_authorization_schema(root, application, plan, tables)
         history_path = _safe_path(root, str(WORKSPACE_ARTIFACT_DIR), _HISTORY_NAME)

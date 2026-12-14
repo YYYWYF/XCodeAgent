@@ -516,53 +516,33 @@ class RevisionRoutingTests(unittest.TestCase):
 class RevisionDraftTests(unittest.TestCase):
     """验证隔离草稿、基线保护、确认覆盖和仅草稿放弃语义。"""
 
-    def test_confirm_and_discard_ignore_extra_markdown(self) -> None:
-        """有无多余 Markdown 都按结构化草稿确认，放弃不改变正式版本。"""
+    def test_confirm_and_discard_technical_document(self) -> None:
+        """修订只写隔离目录，确认同步正式原文与索引，放弃不改变任一正式文件。"""
+        from app.workspace.technical_plan_documents import persist_technical, read_technical
 
-        for extra_markdown in (False, True):
-            with self.subTest(extra_markdown=extra_markdown), tempfile.TemporaryDirectory() as directory:
-                workspace = Path(directory)
-                plans = workspace / ".devagentstudio" / "plans"
-                plans.mkdir(parents=True)
-                canonical_md = plans / "technical-plan.md"
-                canonical_json = plans / "technical-plan.json"
-                upstream = plans / "product-plan.json"
-                canonical_json.write_text('{"confirmation_status":"confirmed","title":"old"}')
-                upstream.write_text('{"confirmation_status":"confirmed"}')
-                create_revision_draft(
-                    workspace, change_id="chg_1", artifact_key="technical-plan",
-                    kind="technical_plan", target_id="application",
-                    canonical_json_path=canonical_json, artifact={"title": "generated"},
-                    based_on_paths={"product-plan": upstream},
-                )
-                draft_dir = revision_draft_directory(workspace, change_id="chg_1", artifact_key="technical-plan")
-                self.assertFalse((draft_dir / "artifact.md").exists())
-                if extra_markdown:
-                    canonical_md.write_bytes(b"\xff")
-                    (draft_dir / "artifact.md").write_bytes(b"\xff")
-                self.assertEqual(json.loads(canonical_json.read_text())["title"], "old")
-                result = confirm_revision_draft(
-                    workspace, change_id="chg_1", artifact_key="technical-plan",
-                    canonical_json_path=canonical_json, based_on_paths={"product-plan": upstream},
-                    prepare_artifact=lambda artifact: artifact,
-                    validate_artifact=lambda artifact: self.assertEqual(artifact["title"], "generated"),
-                )
-                self.assertEqual(result["confirmationStatus"], "confirmed")
-                self.assertEqual(json.loads(canonical_json.read_text())["title"], "generated")
-                self.assertFalse(draft_dir.exists())
-                if extra_markdown:
-                    self.assertEqual(canonical_md.read_bytes(), b"\xff")
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            canonical = workspace / ".devagentstudio/plans/technical-plan.json"
+            original = persist_technical(canonical, {"architecture": {"frontend": "原版"}, "confirmation_status": "confirmed", "entities": [], "api_contracts": [], "pages": []})
+            options = dict(workspace=workspace, change_id="chg_1", artifact_key="technical-plan")
+            draft = revision_draft_directory(**options)
+            for action in ("discard", "confirm"):
+                create_revision_draft(**options, kind="technical_plan", target_id="application",
+                    canonical_json_path=canonical, artifact={**original.plan, "architecture": {"frontend": "修订版"}},
+                    based_on_paths={})
+                self.assertEqual(read_technical(canonical), original)
+                self.assertIn("修订版", (draft / "artifact.md").read_text(encoding="utf-8"))
+                self.assertNotIn("修订版", (draft / "artifact.json").read_text(encoding="utf-8"))
+                if action == "discard":
+                    discard_current_revision_draft(**options)
+                    self.assertEqual(read_technical(canonical), original)
                 else:
-                    self.assertFalse(canonical_md.exists())
-                create_revision_draft(
-                    workspace, change_id="chg_2", artifact_key="technical-plan",
-                    kind="technical_plan", target_id="application",
-                    canonical_json_path=canonical_json, artifact={"title": "abandoned"},
-                    based_on_paths={"product-plan": upstream},
-                )
-                before = canonical_json.read_bytes()
-                discard_current_revision_draft(workspace, change_id="chg_2", artifact_key="technical-plan")
-                self.assertEqual(canonical_json.read_bytes(), before)
+                    result = confirm_revision_draft(**options, canonical_json_path=canonical, based_on_paths={},
+                        prepare_artifact=lambda artifact: artifact,
+                        validate_artifact=lambda artifact: self.assertEqual(artifact["architecture"]["frontend"], "修订版"))
+                    self.assertEqual(result["confirmationStatus"], "confirmed")
+                    self.assertEqual(read_technical(canonical).plan["architecture"]["frontend"], "修订版")
+                self.assertFalse(draft.exists())
 
     def test_changed_upstream_rejects_confirmation(self) -> None:
         """草稿生成后直接上游变化必须拒绝确认，不能套用旧草稿。"""
@@ -570,10 +550,10 @@ class RevisionDraftTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             canonical = root / "technical-plan.json"
-            markdown = root / "technical-plan.md"
             upstream = root / "product-plan.json"
-            canonical.write_text('{"confirmation_status":"confirmed"}', encoding="utf-8")
-            markdown.write_text("# old", encoding="utf-8")
+            from app.workspace.technical_plan_documents import persist_technical
+            persist_technical(canonical, {"confirmation_status": "confirmed", "architecture": {},
+                                          "entities": [], "api_contracts": [], "pages": []})
             upstream.write_text('{"revision":1}', encoding="utf-8")
             create_revision_draft(
                 root,
@@ -582,7 +562,7 @@ class RevisionDraftTests(unittest.TestCase):
                 kind="technical_plan",
                 target_id="application",
                 canonical_json_path=canonical,
-                artifact={},
+                artifact={"architecture": {}, "entities": [], "api_contracts": [], "pages": []},
                 based_on_paths={"product-plan": upstream},
             )
             upstream.write_text('{"revision":2}', encoding="utf-8")
@@ -1321,7 +1301,7 @@ class RevisionLifecycleTests(unittest.TestCase):
                 kind="technical_plan",
                 target_id="application",
                 canonical_json_path=canonical,
-                artifact={},
+                artifact={"architecture": {}, "entities": [], "api_contracts": [], "pages": []},
                 based_on_paths={"product-plan": upstream},
             )
             update_active_revision_progress(

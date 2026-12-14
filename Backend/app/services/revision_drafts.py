@@ -36,6 +36,7 @@ def create_revision_draft(
     target_id: str,
     canonical_json_path: str | Path,
     artifact: dict[str, Any],
+    markdown: str | None = None,
     based_on_paths: dict[str, str | Path],
 ) -> RevisionDraftMetadata:
     """基于当前 canonical 与直接上游哈希创建唯一当前草稿。"""
@@ -66,7 +67,7 @@ def create_revision_draft(
     write_revision_draft(
         workspace,
         metadata=metadata,
-        artifact=draft_artifact,
+        artifact=draft_artifact, markdown=markdown,
     )
     return metadata
 
@@ -112,13 +113,23 @@ def confirm_revision_draft(
     validate_artifact(confirmed)
     json_path = Path(canonical_json_path)
     json_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_name = _temporary_text(
-        json_path, json.dumps(confirmed, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-    )
-    try:
-        os.replace(temporary_name, json_path)
-    finally:
-        Path(temporary_name).unlink(missing_ok=True)
+    if artifact_key == "technical-plan":
+        from app.workspace.technical_plan_documents import persist_technical
+        from app.workspace.revision_draft_documents import revision_draft_directory
+        from app.workspace.technical_plan_documents import read_technical
+        source = read_technical(revision_draft_directory(
+            workspace, change_id=change_id, artifact_key=artifact_key) / "artifact.json")
+        if source.plan != artifact:
+            raise ValueError("技术规划修订原稿已更新，请重新审阅。")
+        persist_technical(json_path, confirmed, text=source.text)
+    else:
+        temporary_name = _temporary_text(
+            json_path, json.dumps(confirmed, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        )
+        try:
+            os.replace(temporary_name, json_path)
+        finally:
+            Path(temporary_name).unlink(missing_ok=True)
     discard_revision_draft(
         workspace,
         change_id=change_id,
@@ -164,4 +175,7 @@ def _canonical_or_empty_sha256(path: str | Path) -> str:
     """以空正文哈希表示尚不存在的 canonical，支持新增正式 endpoint 的首次确认。"""
 
     candidate = Path(path)
+    if candidate.name == "technical-plan.json" and candidate.with_suffix(".md").is_file():
+        from app.workspace.technical_plan_documents import read_technical
+        read_technical(candidate)
     return canonical_sha256(candidate) if candidate.is_file() else EMPTY_CANONICAL_SHA256

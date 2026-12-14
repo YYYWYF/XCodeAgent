@@ -369,6 +369,7 @@ def build_application_planning_graph(*, checkpointer):
         "technical_planning_review",
         route_technical_planning_review,
         {
+            "technical_planning_review": "technical_planning_review",
             "technical_planning_begin": "technical_planning_begin",
             "technical_planning_confirm": "technical_planning_confirm",
             "design_intent_analysis": "design_intent_analysis",

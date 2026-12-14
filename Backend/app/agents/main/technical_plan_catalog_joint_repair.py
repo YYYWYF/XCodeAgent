@@ -5,7 +5,9 @@ from copy import deepcopy
 from pydantic import Field
 
 from app.agents.main.technical_plan_catalog_conflict import CatalogContractConflict
-from app.agents.main.technical_plan_catalog_parts_prompts import CONTRACT_BASE_PATH_RULE, _page_facts, _prompt
+from app.agents.main.technical_plan_locations import line_index
+from app.agents.main.technical_plan_catalog_markdown import GROUP_FORMAT, JOINT_ENDPOINT_FORMAT, parse_joint_repair
+from app.agents.main.technical_plan_catalog_parts_prompts import CONTRACT_BASE_PATH_RULE, _prompt
 from app.agents.main.technical_plan_catalog_parts_validation import (
     ContractIdentity, validate_endpoint_directory, validate_registry,
 )
@@ -93,7 +95,7 @@ def _cached_directories(prefix: str, registry: dict, entities: list, cache: dict
         part = cache.get(endpoint_fragment_key(prefix, identity, entities, completed))
         if part is None:
             break
-        completed.append({**identity, **part})
+        completed.append({**identity, "endpoints": part["endpoints"]})
     return {item["id"]: item for item in completed}
 
 
@@ -109,13 +111,34 @@ def repair_contract_conflict(requirement: dict, registry: dict, conflict: Catalo
     page_ids = {page_id for item in affected for page_id in item["page_ids"]}
     entity_ids = {entity_id for item in affected for entity_id in item["entity_ids"]}
     proposed = {item["id"]: item for item in conflict.contracts}
+    # 分段的每张表有独立行号。只公开冲突的分组和接口，未命中的端点由程序保留。
+    positions = []
+    sources = [cache.get(registry_key, {}).get("_source", "")]
+    for index, item in enumerate(completed):
+        if item["id"] in ids:
+            identity = next(group for group in affected if group["id"] == item["id"])
+            key = endpoint_fragment_key(prefix, identity, entities, completed[:index])
+            sources.append(cache.get(key, {}).get("_source", ""))
+    sources.append(conflict.source)
+    for source in filter(None, sources):
+        for row in line_index(source):
+            if (row.cells.get("标识") in ids and row.title == "接口分组"
+                    or row.cells.get("接口") in conflict.endpoint_ids and "方法" in row.cells):
+                positions.append(f"{row.title}第 {row.number} 行 {source.splitlines()[row.number-1]}")
+    targets = []
+    untouched = {}
+    for item in affected:
+        group = deepcopy(item)
+        if with_endpoints:
+            endpoints = proposed[item["id"]]["endpoints"]
+            group["endpoints"] = [ep for ep in endpoints if ep["id"] in conflict.endpoint_ids]
+            untouched[item["id"]] = [ep for ep in endpoints if ep["id"] not in conflict.endpoint_ids]
+        targets.append(group)
     context = {
-        "conflict": str(conflict),
-        "contracts": [{**item, **({"endpoints": proposed[item["id"]].get("endpoints", [])} if with_endpoints else {})} for item in affected],
-        "entities": [item for item in entities if item["id"] in entity_ids],
-        "pages": [_page_facts(page) for page in requirement["confirmed_product_plan"].get("pages", []) if page["pageId"] in page_ids],
-        "readonly_contracts": [item for item in registry["contracts"] if item["id"] not in ids],
-        "reserved_endpoints": [item for item in completed if item["id"] not in ids],
+        "conflict": str(conflict), "positions": positions, "contracts": targets,
+        "entities": [item["id"] for item in entities if item["id"] in entity_ids],
+        "pages": [{"pageId": page["pageId"], "name": page.get("name")} for page in
+                  requirement["confirmed_product_plan"].get("pages", []) if page["pageId"] in page_ids],
     }
     rules = (
         "这是一项跨分组联合修正。contracts 是本轮全部可修改分组，必须一起审阅，不得只重写后生成的一组。\n"
@@ -123,26 +146,45 @@ def repair_contract_conflict(requirement: dict, registry: dict, conflict: Catalo
         "确属不同业务聚合时保留分组，明确各自范围。允许调整冲突组的 name、base_path、entity_ids 和 page_ids。\n"
         f"{CONTRACT_BASE_PATH_RULE}"
         "只能使用冲突分组的原 ID；合并时保留其中一个。entity_ids 和 page_ids 的并集必须完整保留，"
-        "不得为了消除冲突丢失读取、写入或页面业务。readonly_contracts 与 reserved_endpoints 不得修改。\n"
+        "不得为了消除冲突丢失读取、写入或页面业务。仅返回已定位的冲突行，其他接口由程序保留，不得新增接口。\n"
         "同一 method/path 及 Endpoint ID 在全应用只定义一次；共享接口所属分组的 page_ids 必须覆盖所有使用页面。"
         "实体字段和 ProductPlan 只读，不输出 Schema 或动作映射。\n"
-        + ("每个接口的 path 必须是所属 base_path 范围内以 /api/ 开头的完整路径，沿用已有前缀。\n"
-           "只返回 {contracts:[{id,name,entity_ids,base_path,page_ids,endpoints:[{id,name,method,path,summary}]}]}，每组提供完整接口目录。"
-           if with_endpoints else "只返回 {contracts:[{id,name,entity_ids,base_path,page_ids}]}，不生成接口。")
+        "先写接口分组表。关联实体和关联页面填写逗号分隔的 ID，空清单留空。\n"
+        + GROUP_FORMAT
+        + ("每个保留分组各写一节仅含冲突行的接口目录，标题里的分组ID替换为实际标识。接口填完整 ID，说明填 summary。"
+           "路径必须是所属 base_path 范围内以 /api/ 开头的完整路径，沿用已有前缀。\n" + JOINT_ENDPOINT_FORMAT
+           if with_endpoints else "只写接口分组表，不生成接口。")
     )
-    key = prefix + "joint:" + fragment_digest(context)
+    key = prefix + "joint:" + fragment_digest({"contracts": targets, "registry": registry, "completed": completed})
 
     def validate(value: dict) -> dict:
         """为当前冲突范围绑定同一份上游事实与只读接口。"""
 
+        if with_endpoints:
+            value = deepcopy(value)
+            returned = {item["id"]: item for item in value["contracts"]}
+            for owner, other in untouched.items():
+                if not other:
+                    continue
+                if owner not in returned:
+                    raise ValueError("不能移除还有非冲突接口的分组。")
+                group = returned[owner]
+                if len(group["endpoints"]) != 1:
+                    raise ValueError("只允许修改冲突行，不能增加或覆盖其他接口。")
+                changed = group["endpoints"][0]
+                group["endpoints"] = [changed if ep["id"] in conflict.endpoint_ids else ep
+                                      for ep in proposed[owner]["endpoints"]]
+            if sum(len(group["endpoints"]) for group in value["contracts"]) > 2 + sum(map(len, untouched.values())):
+                raise ValueError("只允许修改冲突行，不能增加接口。")
         return _validate_repair(value, registry=registry, affected=affected, entities=entities,
             completed=completed, product=requirement["confirmed_product_plan"], with_endpoints=with_endpoints)
 
     names = "、".join(f"「{item['name']}」" for item in affected)
-    repaired = fragment(key, _prompt("catalog_joint_repair（冲突分组联合修正）", rules, context, requirement), validate,
-        label=f"{names}{'接口目录' if with_endpoints else '接口分组'}冲突修正")
+    repaired = fragment(key, _prompt("catalog_joint_repair（冲突分组联合修正）", rules, context, {}), validate,
+        label=f"{names}{'接口目录' if with_endpoints else '接口分组'}冲突修正", context={"conflict_rows": True}, parse=lambda text: parse_joint_repair(text, with_endpoints))
     # 缓存响应也复验；成功保存响应与原子替换之间退出时，下次仍须按同一来源核对。
-    repaired = validate(repaired)["contracts"]
+    repaired = _validate_repair(repaired, registry=registry, affected=affected, entities=entities,
+        completed=completed, product=requirement["confirmed_product_plan"], with_endpoints=with_endpoints)["contracts"]
     candidate = _replace_groups(registry, ids, repaired)
     updated = {name: value for name, value in cache.items()
         if name != "catalog" and not name.startswith((prefix + "bindings:", prefix + "joint:"))}

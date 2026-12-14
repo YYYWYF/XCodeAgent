@@ -14,6 +14,7 @@ from app.services.run_workers import bind_run_workers
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
 from app.services.workspace_process_registry import workspace_process_registry
 from tests.technical_plan_catalog_fixture import catalog_response, catalog_responses
+from tests.technical_plan_markdown_fixture import model_text
 from tests.test_technical_plan_modular_generation import modular_fixture
 
 
@@ -37,11 +38,13 @@ class TechnicalPlanCatalogJointRepairTests(TestCase):
         self.calls.append(prompt)
         stage, context = prompt.splitlines()[0], json.loads(prompt.splitlines()[-1])
         if "catalog_joint_repair" in stage:
+            self.assertIn("不输出 JSON", prompt)
+            self.assertIn("## 接口分组", prompt)
             self.assertIsNotNone(self.joint)
-            return json.dumps(self.joint(context), ensure_ascii=False)
+            return model_text(self.joint(context))
         if self.disconnect_bindings and "catalog_bindings" in stage:
             raise ConnectionError("联合结果已保存，动作映射前断线")
-        return json.dumps(catalog_response(prompt, self.catalog), ensure_ascii=False)
+        return model_text(catalog_response(prompt, self.catalog))
 
     def save(self, key, value):
         """在每个成功片段返回前同步保存正文和引用。"""
@@ -60,10 +63,10 @@ class TechnicalPlanCatalogJointRepairTests(TestCase):
         self.cache.clear()
         self.cache.update(deepcopy(value))
 
-    def fragment(self, key, prompt, validate, *, label):
+    def fragment(self, key, prompt, validate, *, label, parse=None, context=None):
         """调用真实三次预算片段执行器，不替换任何校验器。"""
 
-        return generate_fragment(self.cache, key, prompt, self.invoke, validate, self.save, label=label)
+        return generate_fragment(self.cache, key, prompt, self.invoke, validate, self.save, label=label, parse=parse, context=context, requirement=self.requirement)
 
     def generate(self):
         """执行真实目录生成及确认前的候选发布，不进入正式产物或用户确认。"""
@@ -97,7 +100,8 @@ class TechnicalPlanCatalogJointRepairTests(TestCase):
         page = deepcopy(self.requirement["confirmed_product_plan"]["pages"][0])
         page["pageId"] = "extra"
         self.requirement["confirmed_product_plan"]["pages"].append(page)
-        self.catalog["action_bindings"].append({"pageId": "extra", "actionId": "refresh", "stepId": None, "endpointId": "extra_api.read"})
+        self.catalog["action_bindings"].append({"pageId": "extra", "actionId": "refresh", "stepId": None, "endpointId": "extra_api.read",
+            "trigger": "点击刷新", "required_for_initial_load": True})
 
     def fixed_pair(self, context):
         """保留两个不同业务分组，同时联合调整双方接口以消除路由重叠。"""
@@ -131,7 +135,7 @@ class TechnicalPlanCatalogJointRepairTests(TestCase):
             """在模型响应中合并两个同主体分组，同时汇总页面归属。"""
 
             self.assertEqual({item["id"] for item in context["contracts"]}, {"orders_api", "orders_display"})
-            self.assertEqual([item["id"] for item in context["readonly_contracts"]], ["customers_api"])
+            self.assertNotIn("customers_api", json.dumps(context))
             merged = deepcopy(context["contracts"][0])
             merged["page_ids"] = ["orders", "order_detail"]
             self.catalog["contracts"] = [{**merged, "endpoints": original["contracts"][0]["endpoints"]}, unrelated]
@@ -165,6 +169,21 @@ class TechnicalPlanCatalogJointRepairTests(TestCase):
         self.assertEqual(sum("catalog_endpoints" in call.splitlines()[0] for call in self.calls), 3)
         self.assertEqual(result["contracts"][0]["endpoints"][0]["path"], "/api/shared/orders")
         self.assertEqual(result["contracts"][2]["endpoints"][0]["path"], "/api/shared/extra")
+
+    def test_joint_repair_hides_unaffected_endpoints_and_preserves_order(self):
+        """冲突目录中其余接口既不发给模型也不能被删除或重新排序。"""
+        self.cross_routes()
+        group = self.catalog["contracts"][0]
+        untouched = {**group["endpoints"][0], "id": "orders_api.history", "path": "/api/shared/history"}
+        group["endpoints"].insert(0, untouched)
+        self.joint = self.fixed_pair
+        result = self.generate()
+        prompt = next(p for p in self.calls if "catalog_joint_repair" in p.splitlines()[0])
+        self.assertNotIn("orders_api.history", prompt)
+        self.assertNotIn("customers_api", prompt)
+        self.assertIn("接口目录第 6 行", prompt)
+        self.assertIn("接口目录第 5 行", prompt)
+        self.assertEqual(result["contracts"][0]["endpoints"][0], untouched)
 
     def test_joint_repair_can_merge_groups_and_reassign_shared_pages(self):
         """接口阶段发现边界重叠时允许模型合并，并由共享归属承接原有业务动作。"""

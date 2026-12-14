@@ -108,45 +108,35 @@ test('已保存的技术规划停止记录尚无正文时，冷打开不额外�
   assert.equal(restored.summary.request, workflow.summary.request)
 })
 
-/** 检查真实消息列表的 HTML 祖先，防止输出结束后被移到卡片外或重复展示。 */
-function assertOutputInsideCard(markup: string, cardClass: string): void {
-  const ancestors: string[] = []
-  const outputAncestors: string[][] = []
-  for (const match of markup.matchAll(/<\/?(?:div|section)\b[^>]*>/g)) {
-    const tag = match[0]
-    if (tag.startsWith('</')) {
-      ancestors.pop()
-      continue
-    }
-    const classes = /class="([^"]*)"/.exec(tag)?.[1] || ''
-    if (classes.split(' ').includes('xa-technical-planning-output')) outputAncestors.push([...ancestors])
-    ancestors.push(classes)
-  }
-  assert.equal(outputAncestors.length, 1, '每次规划只展示一个内嵌实时输出窗口')
-  assert.ok(outputAncestors[0].some((classes) => classes.split(' ').includes(cardClass)),
-    `实时输出必须在 ${cardClass} 卡片边框内，实际祖先：${outputAncestors[0].join(' > ')}`)
-}
-
-test('技术规划实时输出在生成中、待确认、停止和失败后始终嵌在对应卡片内', () => {
+/** 即使消息携带额外的过程数据，也只显示进度或待确认操作。 */
+test('技术规划在生成、待确认、停止和失败时都不再显示过程记录', () => {
   for (const status of ['running', 'requires_user_input', 'stopped', 'failed']) {
-    const workflow = planningProgress(['stopped', 'failed'].includes(status) ? 'technical_planning_generate' : 'technical_planning', status)
-    workflow.technicalPlanningOutput = { entries: [{
-      id: 'read-1', kind: 'activity', text: '读取规划片段完成', status: 'completed', timestamp: '2026-11-24T04:00:00Z'
-    }], truncated: false }
+    const phase = status === 'requires_user_input' ? 'technical_planning' : 'technical_planning_generate'
+    const workflow = planningProgress(phase, status)
     if (status === 'requires_user_input') {
       workflow.summary.clarification = { mode: 'technical_plan_confirmation', status, questions: [] }
       workflow.state = { ...workflow.state, application_planning_interrupt: {
         gateId: 'output-gate', artifact: 'technical_plan', artifactRevision: 'output-revision'
       } }
     }
-    const markup = renderPlanningMessage(workflow)
-    assertOutputInsideCard(markup, status === 'requires_user_input' ? 'xa-workflow-run-card' : 'xa-planning-workflow-activity')
-    if (status !== 'running') assert.doesNotMatch(markup, /anticon-loading/)
-    const restored = readWorkflowPayload(persistentWorkflowView({ ...workflow }))!
-    const restoredMarkup = renderPlanningMessage(restored)
-    assert.match(restoredMarkup, /technical-planning-output/)
-    assert.match(restoredMarkup, /查看过程记录/)
-    if (status === 'requires_user_input') assert.match(restoredMarkup, /确认保存/)
+    const message = { ...workflow, technicalPlanningOutput: { entries: [{
+      id: 'read-1', kind: 'activity', text: '读取规划片段完成', status: 'completed', timestamp: '2026-11-24T04:00:00Z'
+    }], truncated: false } }
+    const restored = readWorkflowPayload(persistentWorkflowView(message))!
+    for (const markup of [renderPlanningMessage(message), renderPlanningMessage(restored)]) {
+      assert.doesNotMatch(markup, /过程记录|技术规划输出已结束|technical-planning-output|读取规划片段完成/)
+      if (status === 'running') {
+        assert.match(markup, /正在生成技术规划/)
+        assert.match(markup, /anticon-loading/)
+      } else {
+        assert.doesNotMatch(markup, /planning-workflow-activity|anticon-loading/)
+      }
+      if (status === 'requires_user_input') {
+        assert.match(markup, /修\s*改/)
+        assert.match(markup, /确认保存/)
+      }
+      if (status === 'stopped' || status === 'failed') assert.doesNotMatch(markup, /ai-message-agent-avatar/)
+    }
   }
 })
 

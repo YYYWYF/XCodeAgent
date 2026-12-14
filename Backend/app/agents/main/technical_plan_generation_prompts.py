@@ -4,8 +4,6 @@ import json
 from typing import Any
 
 from app.agents.main.technical_plan_feedback import technical_plan_feedback_prompt
-from app.agents.main.technical_plan_catalog_repair import business_slots
-from app.services.api_contracts import response_field_paths
 
 
 ENTITY_DESCRIPTION_RULE = "实体 description 用一句简洁的话说明实体是什么、用于什么，避免列举或复述字段。\n"
@@ -18,7 +16,6 @@ RECORD_IDENTITY_RULE = (
 )
 
 COMMON_RULES = (
-    "只返回本阶段要求的一个完整 JSON 根对象，不返回 Markdown、说明或其他章节。"
     "所有用户可见名称、说明和 trigger 使用简体中文；ID、字段名、路径和类型保留技术标识。"
     "只实现已确认 ProductPlan 的业务事实，不新增业务需求。"
     "business 表达业务结果，由模型根据已确认需求判断是否需要接口；纯前端动作可以没有接口绑定，不为绑定补造接口。"
@@ -26,6 +23,33 @@ COMMON_RULES = (
     "实体只定义业务语义，不输出 data_source、data_sources、物理来源、字段映射或 SQL。"
     "不输出 authorization_manifest、角色、资源键、策略或权限绑定，平台稍后统一编译。"
     "页面布局、导航、本地交互和产品状态由上游决定，不在技术规划重复设计。\n"
+)
+
+MARKDOWN_RULES = "只输出本阶段的 Markdown，省略文档总标题。表格用标准分隔行，每行列数一致，不输出 JSON 或额外解释。\n" + COMMON_RULES
+
+FIELD_RULES = (
+    "类型写 string、integer、number、boolean 或本契约的类型名，数组加 []，可多层嵌套。"
+    "请求和响应的每层字段都要落实页面需求。类型和约束列优先于「说明」，能用结构化列表达的规则必须填入对应列。\n"
+    "需求明确列出允许值时，必须先将全部取值写入「枚举值」列，用逗号分隔。「说明」可省略，只补充业务含义，不能代替「枚举值」。\n"
+    "按需增加列：可空、枚举值、最小值、最大值、最小长度、最大长度、最少项、最多项、默认值、格式、说明。"
+    "数组至少一项写「最少项」1，日期时间写「格式」date-time。"
+    "布尔值用 true/false。没有约束时留空，不补造限制。\n"
+    "必填表示必须提交，可空表示允许 null，分别写是或否。可省略但传入不能为 null 时两列都写否，"
+    "必须提交但允许 null 时两列都写是。仅在明确允许 null 时写可空是，省略可空列表示否。\n"
+    "互斥分支写 oneOf(Courier, Pickup)，任一匹配写 anyOf(string, integer)，不要用竖线分隔。"
+    "当请求对象按某个字段互斥选择、各自有必填项时，必须用 oneOf 分成独立对象。"
+    "每个分支将区分字段设为必填并填单值枚举，将该分支要求的字段设为必填。\n"
+)
+
+LOGIN_RULE = "首行写「分组登录：是」或「分组登录：否」，空一行后"
+
+CONTRACT_RULES = (
+    "每个接口从「### 接口 + 目录 ID + 名称」开始，下一段原样写方法和路径。摘要、需要登录、错误码可省略，"
+    "分别默认沿用目录摘要、分组登录和无错误码。登录例外另起一行写「需要登录：是」或「需要登录：否」。错误码用逗号分隔，只写标识。"
+    "有参数时才写请求参数表，位置为 path、query 或 header，路径占位参数必须声明且必填。\n"
+    "以下示例仅展示格式，按实际目录填写。\n\n### 接口 `orders.preview` 预览订单\n\nPOST /orders/{code}/preview\n\n试算订单。\n\n"
+    "错误码：NOT_FOUND, INVALID_STATE\n\n"
+    "#### 请求参数\n\n| 参数 | 位置 | 类型 | 必填 |\n| --- | --- | --- | --- |\n| code | path | string | 是 |\n\n"
 )
 
 API_RECORD_IDENTITY_RULE = (
@@ -36,16 +60,15 @@ API_RECORD_IDENTITY_RULE = (
     "实体未声明 id 时，不得用 id 代称已有的唯一标识，不得在路径、参数或 Schema 中补造该实体的 id。\n"
 )
 
-API_SCHEMA_RULES = (
-    "Schema 只描述接口实际接收或返回的数据及约束。\n"
-    "Schema 的 properties 属性名统一使用 lowerCamelCase。\n"
-    "Schema 中，业务明确为正整数的数量必须使用 type=integer 且 minimum=1；"
-    "明确非负的数值必须包含 minimum=0，不能只把约束写在 description 中。\n"
-    "【请求必填约束】\n"
-    "required 只约束请求参数和请求体。请求体的 required 数组使用 properties 中对应的字段名。"
-    "响应 Schema 按业务要求定义 properties，并省略所有层级的 required，包括嵌套对象和数组元素。"
-    "同一对象用于请求和响应时，如果请求需要 required，以请求为准。\n"
+COMMON_SCHEMA_RULES = (
+    "接口表只描述实际接收或返回的数据及约束。字段名统一使用 lowerCamelCase。\n"
+    "明确的数值上下限写在最小值、最大值列，每格只填数字。没有范围限制时可省略这两列。"
+    "业务明确为正整数时用 integer 并写最小值 1，非负时写最小值 0，未明确的范围不补造。\n"
+    "必填只约束请求参数和请求体。"
+    "同一对象用于请求和响应时，只在请求体定义一次，以请求的必填约束为准。\n"
 )
+
+API_SCHEMA_RULES = COMMON_SCHEMA_RULES + "响应字段表省略必填列，包括嵌套对象和数组元素。\n"
 
 LIST_QUERY_RULE = (
     "【列表查询】\n"
@@ -61,8 +84,8 @@ LIST_QUERY_RULE = (
 WRITE_RESPONSE_RULE = (
     "【新增、更新与删除响应】\n"
     "新增、更新和删除未明确要求返回业务数据时，默认使用同一 Contract 内共享的 OperationResult 响应 Schema。"
-    "它只包含布尔属性 success，成功响应示例为 {\"success\":true}。\n"
-    "业务错误沿用接口的 error_codes 和错误响应。明确要求返回记录标识或其他业务数据时，按业务要求定义所需字段。\n"
+    "它只包含 success 一个字段，类型为 boolean。\n"
+    "业务错误沿用接口的错误码和错误响应。明确要求返回记录标识或其他业务数据时，按业务要求定义所需字段。\n"
 )
 
 
@@ -70,6 +93,16 @@ def _json(value: Any) -> str:
     """将当前阶段允许读取的业务上下文序列化为紧凑中文 JSON。"""
 
     return json.dumps(value, ensure_ascii=False)
+
+
+def markdown_opening(endpoint: dict | None = None, *, group_login: bool = False) -> str:
+    """根据本次任务给出确切的起始内容，避免模型从格式例子猜测整篇文档的结构。"""
+    start = LOGIN_RULE if group_login else "从第一行直接"
+    if endpoint is None:
+        return f"\n{start}写「#### 类型目录」，紧跟类型表，再写「#### 接口引用」和接口表。不要添加总标题或导语。\n"
+    header = f"### 接口 `{endpoint['id']}` {endpoint['name']}"
+    route = f"{endpoint['method']} {endpoint['path']}"
+    return f"\n{start}写「{header}」，空一行写「{route}」。不要添加总标题或导语。\n"
 
 
 def contract_prompt(requirement: dict, catalog: dict, spec: dict) -> str:
@@ -83,22 +116,22 @@ def contract_prompt(requirement: dict, catalog: dict, spec: dict) -> str:
     entities = [entity for entity in catalog["entities"] if entity["id"] in spec["entity_ids"]]
     auth = (requirement.get("application_config") or {}).get("auth", {})
     return (
-        "生成阶段：contract（单个 API Contract）。\n" + COMMON_RULES + API_SCHEMA_RULES
-        + "只返回 {api_contracts: [一个完整 Contract]}。Contract 必须且只能包含 "
-        "id,name,entity_ids,base_path,authentication,schemas,endpoints。"
-        "保留目录中的 Contract id/name/entity_ids/base_path 以及每个 Endpoint 的 id/name/method/path，"
-        "不能增加、删除、重命名 Endpoint 或修改共享实体。\n"
-        "schemas 是 JSON Schema 名称到定义的字典。所有 $ref 和 request_schema_ref/response_schema_ref "
-        "使用本契约内的裸 Schema 名称，禁止跨 Contract 引用。Schema 属性可独立命名。"
-        "读取响应必须覆盖页面 information_items，关联记录编号/名称可以作为只读展示投影；"
-        "需要展示关联记录名称时，直接提供名称。"
-        "Endpoint 每项包含 id,name,method,path,summary,parameters,request_schema_ref,response_schema_ref,"
-        "error_codes,authentication；parameters 每项包含 name,in,required,schema。"
-        "error_codes 为字符串数组，例如 [\"INVALID_STATE\",\"NOT_FOUND\"]，不能返回 code/message 对象数组。"
-        "路径占位参数必须声明。请求体由业务语义决定，无请求体时 request_schema_ref 为 null，"
-        "需要从列表选择记录时，响应应提供后续操作所需的记录标识。"
-        "不能仅因 POST/PUT/PATCH 就生成空请求对象。非 DELETE 接口必须定义响应 Schema。DELETE 的响应按下文的写操作规则生成。"
-        "authentication 只能包含 boolean required，不携带 roles 或权限规则。\n"
+        "生成阶段：contract（单个 API Contract）。\n" + MARKDOWN_RULES + API_SCHEMA_RULES
+        + FIELD_RULES + CONTRACT_RULES
+        + "#### 请求体 `OrderInput`\n\n| 所属对象 | 字段 | 类型 | 必填 | 最小值 | 最少项 | 枚举值 |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n| OrderInput | quantity | integer | 是 | 1 | | |\n"
+        "| OrderInput | codes | string[] | 是 | | 1 | |\n"
+        "| OrderInput | delivery | oneOf(Courier, Pickup) | 是 | | | |\n"
+        "| Courier | mode | string | 是 | | | COURIER |\n| Courier | recipient | string | 是 | | | |\n"
+        "| Pickup | mode | string | 是 | | | PICKUP |\n| Pickup | siteId | string | 是 | | | |\n\n"
+        "#### 响应体 `OrderOutput`\n\n| 所属对象 | 字段 | 类型 | 可空 | 枚举值 | 说明 |\n"
+        "| --- | --- | --- | --- | --- | --- |\n| OrderOutput | status | string | 否 | READY, CLOSED | 订单状态 |\n"
+        "| OrderOutput | items | Item[] | 否 | | |\n| Item | code | string | 否 | | |\n\n"
+        "每个接口按需依次写请求参数、请求体、响应体。POST/PUT/PATCH 没有请求体写「#### 请求体 无」。\n"
+        "以上仅示范写法。必须完整且仅覆盖固定目录中的所有接口。每个请求体、响应体各一张扁平表，"
+        "嵌套对象在同表换所属对象继续写。共享类型仅定义一次，复用时只写标题。数组根写「#### 响应体 `Items` = Item[]」。"
+        "非 DELETE 必须定义响应，DELETE 按下文写操作规则生成。读取响应必须覆盖页面 information_items，"
+        "提供关联记录名称等只读展示字段，列表项保留操作需要的记录标识。\n"
         + API_RECORD_IDENTITY_RULE
         + LIST_QUERY_RULE
         + WRITE_RESPONSE_RULE
@@ -107,45 +140,5 @@ def contract_prompt(requirement: dict, catalog: dict, spec: dict) -> str:
         f"只读实体字段：{_json(entities)}\n"
         f"本模块页面需求：{_json(pages)}\n"
         + technical_plan_feedback_prompt(requirement)
-    )
-
-
-def page_prompt(requirement: dict, catalog: dict, page: dict, contracts: list[dict]) -> str:
-    """为一个页面提供所有精简接口条目，保留跨模块复用且不灌入完整 Schema。"""
-
-    allowed_slots = [{"pageId": page_id, "actionId": action_id, "stepId": step_id}
-        for page_id, action_id, step_id in sorted(business_slots({"pages": [page]}), key=str)]
-    endpoints = [
-        {"contractId": contract["id"], "entity_ids": contract["entity_ids"], **endpoint,
-            **({"response_fields": response_field_paths(contracts, endpoint["id"])}
-                if endpoint["method"] == "GET" and page["pageId"] in contract["page_ids"] else {})}
-        for contract in catalog["contracts"] for endpoint in contract["endpoints"]
-    ]
-    return (
-        "生成阶段：page（单页技术引用）。\n" + COMMON_RULES
-        + "根据已生成的本页动作映射组织页面技术引用。"
-        "只返回 {pages: [{pageId,references: {endpoint_dependencies: [...],action_implementations: [...]}}]}，"
-        "且只能返回目标页面。只能选择目录中已有 Endpoint，不能生成实体、API 或 Schema。"
-        "endpoint_dependencies 每项为 {endpoint_id,usage,trigger,required_for_initial_load}，"
-        "只声明本页实际使用的接口，包括需要接口的初始读取和业务操作；纯前端页面可返回空数组。"
-        "需要接口的初始读取设 required_for_initial_load=true。"
-        "同一页面的同一 endpoint_id 在 endpoint_dependencies 中必须且只能声明一次；"
-        "初始读取、多个 action 或多个 step 复用同一接口时合并为一条依赖，"
-        "只要初始读取需要该接口就设 required_for_initial_load=true，trigger 合并说明触发场景。"
-        "仅为需要接口的直接 business action 填写一个 {actionId,endpointId}；纯前端动作省略。"
-        "这里绑定主要业务接口；页面刷新若涉及主体和关联列表，必须在 endpoint_dependencies 中完整声明所有读取接口，"
-        "并在每条 trigger 明确初始加载/刷新动作，不能漏掉关联数据或虚构 stepBindings。"
-        "不得声称主要接口返回其他接口的数据。"
-        "sequence 只为其中需要接口的 business 步骤填写 {actionId,stepBindings:[{stepId,endpointId}]}，"
-        "本地业务步骤省略；没有接口步骤时省略该 action。navigation/interface/external 不进入 action_implementations。"
-        "actionId 只在当前 pageId 内解释。所有选择的接口也必须进入 endpoint_dependencies。"
-        "任何页面的 action_implementations 都可以为空，是否需要读取接口依据已确认需求判断。\n"
-        f"目标页面：{_json(page)}\n"
-        f"可选业务槽位（仅为需要接口的动作或步骤填写 action_implementations）：{_json(allowed_slots)}\n"
-        f"本页目录动作映射：{_json([binding for binding in catalog['action_bindings'] if binding['pageId'] == page['pageId']])}\n"
-        f"只读接口目录：{_json(endpoints)}\n"
-        + technical_plan_feedback_prompt(requirement)
-        + "只输出页面技术引用，不输出审查报告或其他章节。\n"
-        "返回前核对已填写的接口映射：必须引用合法业务槽位；其他 actionId 属于上游导航/界面/外部行为，不得绑定 Endpoint，"
-        "即使跳转目标有读取接口也不能把导航动作写入 action_implementations。\n"
+        + markdown_opening(spec["endpoints"][0], group_login=bool(auth.get("enable")))
     )

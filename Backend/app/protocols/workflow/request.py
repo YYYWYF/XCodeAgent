@@ -1234,7 +1234,7 @@ def _server_resume_values(value: dict[str, Any] | None) -> dict[str, Any]:
         "revision_source_handoff_complete",
         "application_planning_recovery_boundary", "application_planning_interaction",
         "design_change_request", "design_change_generation_request",
-        "technical_plan_candidate", "technical_plan_candidate_sha256",
+        "technical_plan_candidate", "technical_plan_candidate_markdown", "technical_plan_candidate_sha256",
         "technical_plan_baseline_origin",
         "formal_revision_pending_artifacts",
         "technical_plan_repair_candidate", "technical_plan_repair_errors",

@@ -3,11 +3,13 @@
 from copy import deepcopy
 import json
 
+from app.agents.main.technical_plan_catalog_markdown import ENDPOINT_FORMAT, FIELD_FORMAT, REGISTRY_FORMAT
 from app.agents.main.technical_plan_feedback import technical_plan_feedback_prompt
 from app.agents.main.technical_plan_generation_prompts import (
-    API_RECORD_IDENTITY_RULE, COMMON_RULES, ENTITY_DESCRIPTION_RULE, LIST_QUERY_RULE, RECORD_IDENTITY_RULE,
+    API_RECORD_IDENTITY_RULE, ENTITY_DESCRIPTION_RULE, LIST_QUERY_RULE, MARKDOWN_RULES, RECORD_IDENTITY_RULE,
 )
 from app.agents.main.technical_plan_catalog_repair import business_slots
+from app.agents.main.technical_plan_page_bindings import BINDING_RULES
 
 
 CONTRACT_BASE_PATH_RULE = (
@@ -57,8 +59,9 @@ def _registry_page_facts(page: dict) -> dict:
 def _prompt(stage: str, rules: str, context: dict, requirement: dict) -> str:
     """统一注入原始要求与当前片段的校验反馈。"""
 
-    return (f"生成阶段：{stage}。\n" + COMMON_RULES + rules + "\n"
+    return (f"生成阶段：{stage}。\n" + MARKDOWN_RULES + rules + "\n"
         + technical_plan_feedback_prompt(requirement)
+        + "以下是只读上下文，输出时只写上面指定的 Markdown 章节。\n"
         + json.dumps(context, ensure_ascii=False))
 
 
@@ -91,7 +94,7 @@ def _entity_relationship_rules() -> str:
         "   需求中明确描述的实际使用方式，可以直接作为判断实体从属关系的依据。\n\n"
         "2. **判断是否仅服务于同一主体类型**\n\n"
         "   根据资源的实际使用者，判断其业务用途是否仅指向某一种实体类型：\n\n"
-        "   - 如果资源的所有已确认用途都服务于同一种实体类型，且主要用于描述、扩展、分类或筛选该主体，则将其视为该主体的从属实体，将资源 ID 写入主体的 `owned_entity_ids`。\n"
+        "   - 如果资源的所有已确认用途都服务于同一种实体类型，且主要用于描述、扩展、分类或筛选该主体，则将其视为该主体的从属实体，将资源 ID 写入主体的「从属实体」。\n"
         "   - 如果资源的已确认用途涉及不同实体类型，则视为跨主体共用，按独立实体处理，不归属于某一个主体。\n\n"
         "   注意：判断的是使用者的实体类型，而不是记录数量。同一类型的多条记录共用资源，仍然属于同一主体类型使用，不算跨主体共用。\n\n"
         "3. **区分业务归属与维护方式**\n\n"
@@ -105,13 +108,13 @@ def _entity_relationship_rules() -> str:
         "   - 所有已确认的使用场景都指向 `ticket` 这一实体类型。\n"
         "   - 标签的独立维护页面仅体现维护方式，不代表其具有独立的业务用途。\n\n"
         "   因此，`ticket_tag` 应归属于 `ticket`，输出结果为：\n\n"
-        "   - `ticket` 的 `owned_entity_ids`：`[\"ticket_tag\"]`\n"
-        "   - `ticket_tag` 的 `owned_entity_ids`：`[]`\n\n"
+        "   - `ticket` 的「从属实体」：ticket_tag\n"
+        "   - `ticket_tag` 的「从属实体」留空\n\n"
         "5. **输出**\n\n"
         "   对照实体描述、业务流程和页面操作，检查从属关系是否与实际使用场景一致。\n\n"
-        "   - 能够从已确认的实际用途判断归属关系时，应填写主体的 `owned_entity_ids`，不要因为资源具有独立维护页面而遗漏从属关系。\n"
-        "   - 每个实体的 `owned_entity_ids` 只填写本次实体目录中直接从属于它的实体 ID，不填写间接从属实体。\n"
-        "   - 没有直接从属实体时，填写 `[]`。\n\n"
+        "   - 能够从已确认的实际用途判断归属关系时，应填写主体的「从属实体」，不要因为资源具有独立维护页面而遗漏从属关系。\n"
+        "   - 每个实体的「从属实体」只填写本次实体目录中直接从属于它的实体 ID，不填写间接从属实体。\n"
+        "   - 没有直接从属实体时，该列留空。\n\n"
     )
     return rules
 
@@ -125,13 +128,13 @@ def registry_prompt(requirement: dict) -> str:
         "根据已确认的页面、数据用途、操作及验收要求，同时决定业务 API 和其使用的建表实体。"
         "固定数据展示、本地筛选及其他纯前端功能不生成实体或 API；"
         "配置允许使用数据库不等于每种页面数据都必须建表。不得仅凭业务名词推导实体。"
-        "没有后端需求时 entities 和 contracts 必须同时为 []。"
-        "每个实体必须由至少一个 Contract 的 entity_ids 引用，包括其实际使用的从属实体；"
+        "没有后端需求时「实体」和「接口分组」两节均写无。"
+        "每个实体必须由至少一个分组的「关联实体」引用，包括其实际使用的从属实体；"
         "不能先生成实体再为它补造 CRUD。API 不涉及持久化时不虚构建表实体。"
         "前端所需字段由产品页面的信息项、描述和验收要求表达，不为前端类型生成实体。\n"
         + _entity_relationship_rules()
         + "【1. 确定每个动作管理的对象】\n"
-        "entities 和 contracts 在本次共同决定，entity_ids 只引用本次确实需要建表的实体。\n"
+        "实体和接口分组在本次共同决定，「关联实体」只引用本次确实需要建表的实体。\n"
         "先确定操作所属的业务主体。引用关联实体不改变操作主体，例如订单引用商品不代表订单与商品必须合为一组。\n"
         "已确认的普通 business 动作不能改成 sequence 或新增步骤。页面刷新可复用多个现有读取能力，"
         "不要仅为刷新关联列表重复创建业务接口。\n\n"
@@ -143,12 +146,12 @@ def registry_prompt(requirement: dict) -> str:
         f"{CONTRACT_BASE_PATH_RULE}\n"
         "【4. 汇总页面并输出目录】\n"
         "Contract 可供多页共享。"
-        "page_ids 汇总该主体操作涉及的页面，page_ids 非空。"
-        "entity_ids 汇总该能力涉及的实体，若能力不涉及实体，则将 entity_ids 填为 []。"
+        "「关联页面」填写该主体涉及的页面 ID，不得为空。"
+        "「关联实体」填写涉及的实体 ID，不涉及实体时留空。"
         "根据已确认需求判断哪些能力需要接口，仅为这些能力建立 Contract 并关联使用页面。"
         "business 动作可以完全由前端实现，不要求所有业务页面都有 Contract。\n"
-        "只返回 {entities:[{id,name,description,owned_entity_ids}],"
-        "contracts:[{id,name,entity_ids,base_path,page_ids}]}，不生成实体字段或接口详情。"
+        "只写以下两节，不生成实体字段或接口详情。清单用逗号分隔。空章节保留标题，正文只写无。\n"
+        + REGISTRY_FORMAT
     )
     return _prompt("catalog_registry（后端实体与 API 联合目录）", rules, _catalog_context(requirement), requirement)
 
@@ -179,7 +182,8 @@ def entity_prompt(requirement: dict, registry: dict, identity: dict, *, owned_en
         "type 为 text/long_text/number/decimal/date/datetime/enum/boolean。\n"
         "这里是实体语义字段，不是 API JSON Schema。数量、库存等整数使用 type=number，正整数、非负等约束写入 description。"
         "不得输出 API JSON Schema 的 integer、minimum、maximum 或 properties。\n"
-        "只返回 {fields:[{name,label,description,type,required}]}，枚举字段增加非空 enum_values。"
+        "只写下面一节。字段填 name，名称填 label，说明填 description。必填写是或否。枚举值用逗号分隔，非枚举留空。\n"
+        f"{FIELD_FORMAT}"
     )
     context = {
         "entity": identity,
@@ -204,7 +208,7 @@ def endpoints_prompt(requirement: dict, identity: dict, entities: list, complete
         "检查 pages，根据已确认需求只生成当前主体确实需要接口的读取和业务操作。"
         "纯前端 business 动作及 sequence 中的本地业务步骤无需接口，不为补齐绑定生成接口。\n"
         "接口可跨页复用。普通 business 动作只使用一个主要业务接口，不能虚构步骤。\n"
-        "页面刷新涉及主体和关联列表时，复用已有读取接口，后续页面阶段通过 endpoint_dependencies 的 trigger 声明完整刷新。\n"
+        "页面刷新涉及主体和关联列表时，复用已有读取接口，后续页面映射表声明完整读取和刷新时机。\n"
         "现有接口确实缺少业务操作或所需数据时才补齐能力，不为解决映射格式错误重复创建接口。\n\n"
         f"{LIST_QUERY_RULE}"
         "在 summary 中写明列表是否分页。分页参数和响应 Schema 由契约阶段生成。\n\n"
@@ -221,7 +225,8 @@ def endpoints_prompt(requirement: dict, identity: dict, entities: list, complete
         "【4. 复核并输出接口目录】\n"
         "Endpoint ID 全局唯一，推荐使用 ContractId.能力名。禁止使用其他 Contract 的 ID 命名空间。\n"
         "对照 reserved_endpoints 检查冲突，同一 method/path 只定义一次，不能重复创建已冻结接口。\n"
-        "只返回 {endpoints:[{id,name,method,path,summary}]}，不返回 Schema、参数、Contract 身份或动作绑定。"
+        "只写下面一节，接口填完整 Endpoint ID，说明填 summary。不返回 Schema、参数、Contract 身份或动作绑定。\n"
+        f"{ENDPOINT_FORMAT}"
     )
     context = {
         "contract": identity,
@@ -246,20 +251,17 @@ def endpoints_prompt(requirement: dict, identity: dict, entities: list, complete
 
 
 def bindings_prompt(requirement: dict, page: dict, catalog: dict) -> str:
-    """根据已确认业务动作和接口目录生成单页动作映射。"""
+    """逐页提供合法操作和可用接口，由模型一次明确首屏及交互调用时机。"""
 
-    return _prompt("catalog_bindings（单页动作映射）", "只返回 {action_bindings:[{pageId,actionId,stepId,endpointId}]}。"
-        "根据已确认需求判断哪些 business action 或 sequence 的 business step 需要接口，仅为这些槽位填写映射。"
-        "纯前端实现的动作和步骤省略映射；本页不需要接口时 action_bindings=[]。直接 action 的 stepId=null。"
-        "navigation/interface/external 不生成映射。已填写的同一槽位只能映射一个现有接口，允许多个槽位复用同一接口。"
-        "business_slots 列出允许绑定的合法槽位，不要求全部填写；所选 pageId/actionId/stepId 必须逐字一致，不能虚构步骤。"
-        "一个普通 business 动作即使刷新多类数据，也仍只有一个 stepId=null 的槽位，需要接口时绑定主体的主要接口；"
-        "相关数据已有读取接口时，后续页面阶段在 endpoint_dependencies 中声明这些读取及刷新 trigger，"
-        "不能把页面重读虚构成新的业务步骤，也不能声称主要接口会返回其他接口的数据。"
-        "不能修改已确认 ProductPlan。"
-        "只输出本页动作映射，不输出审查报告或其他章节。",
-        {"page": _page_facts(page),
-            "business_slots": [{"pageId": page_id, "actionId": action_id, "stepId": step_id}
-                for page_id, action_id, step_id in sorted(business_slots({"pages": [page]}), key=str)],
-            "endpoints": [{"contractId": contract["id"], **endpoint}
-            for contract in catalog["contracts"] if page["pageId"] in contract["page_ids"] for endpoint in contract["endpoints"]]}, requirement)
+    context = {
+        "page": {**_page_facts(page), "acceptance_criteria": page.get("acceptance_criteria", [])},
+        "business_slots": [{"pageId": pid, "actionId": action, "stepId": step}
+            for pid, action, step in sorted(business_slots({"pages": [page]}), key=str)],
+        "endpoints": [{"contractId": contract["id"], **endpoint}
+            for contract in catalog["contracts"] if page["pageId"] in contract["page_ids"]
+            for endpoint in contract["endpoints"]],
+        "related_reads": [endpoint for contract in catalog["contracts"] if page["pageId"] not in contract["page_ids"]
+            for endpoint in contract["endpoints"] if endpoint["method"] == "GET"],
+    }
+    return ("生成阶段：catalog_bindings（单页接口映射）。\n" + MARKDOWN_RULES + BINDING_RULES
+        + technical_plan_feedback_prompt(requirement) + json.dumps(context, ensure_ascii=False))

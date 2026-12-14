@@ -12,7 +12,7 @@ test('正文仅有引用时按服务端当前确认事实交接，待确认或�
     application_planning_confirmation: {
       confirmedAt: '2026-11-06T05:19:58Z',
       artifacts: { technicalPlan: {
-        json: { sha256: 'c'.repeat(64) }
+        markdown: { sha256: 'd'.repeat(64) }, json: { sha256: 'c'.repeat(64) }
       } }
     }
   } } as unknown as WorkflowRunPayload

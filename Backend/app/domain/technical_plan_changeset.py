@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 
 NonEmptyText = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1)]
+CLARIFICATION_MODE = "technical_plan_revision_clarification"
 
 
 class _Operation(BaseModel):
@@ -123,3 +124,17 @@ class RevisionOperationBatch(BaseModel):
                 "operations": [operation.model_dump(by_alias=True) for operation in self.operations],
             }],
         })
+
+
+class InteractiveRevisionBatch(RevisionOperationBatch):
+    """审阅中的同一次模型回复只能提交完整修改或提出业务问题。"""
+
+    operations: list[LogicalOperation]
+    questions: list[NonEmptyText] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def require_one_outcome(self) -> "InteractiveRevisionBatch":
+        """拒绝空答复和边提问边改稿，避免只执行用户要求的一部分。"""
+        if bool(self.operations) == bool(self.questions):
+            raise ValueError("技术修订必须且只能提交修改操作或澄清问题。")
+        return self

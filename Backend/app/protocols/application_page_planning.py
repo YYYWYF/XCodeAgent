@@ -162,6 +162,15 @@ def application_page_planning_capabilities() -> dict[str, Any]:
         },
         "uiDesignActions": ["select_template", "regenerate", "adjust_pages", "skip"],
         "editableArtifacts": {
+            "technical_plan": {
+                "requestField": "forwardedProps.applicationPlanningInteraction",
+                "readField": "forwardedProps.technicalPlanDocument",
+                "readEvent": "technical-plan-document",
+                "actions": ["read", "edit_technical_plan"],
+                "saveFields": ["answers.markdown", "answers.sourceSha256"],
+                "writes": ["drafts/plans/technical-plan.md", "drafts/plans/technical-plan.json"],
+                "promotesTo": ["plans/technical-plan.md", "plans/technical-plan.json"],
+            },
             "requirement_spec": {
                 "requestField": "forwardedProps.editedRequirementSpec",
                 "saveActionField": "forwardedProps.requirementSpecDraft",
@@ -178,6 +187,10 @@ def application_page_planning_capabilities() -> dict[str, Any]:
             }
         },
         "draftArtifacts": {
+            "technical_plan": {
+                "writes": ["drafts/plans/technical-plan.md", "drafts/plans/technical-plan.json"],
+                "promotesTo": ["plans/technical-plan.md", "plans/technical-plan.json"],
+            },
             "product_plan": {
                 "writes": [
                     "drafts/specs/product.md",
@@ -239,6 +252,10 @@ def build_application_page_planning_ag_ui_stream(
         from app.protocols.requirement_authorization import build_requirement_authorization_stream
 
         return build_requirement_authorization_stream(payload=normalized_payload, raw=authorization_preview, accept=accept)
+    technical_document = (payload.get("forwardedProps") or {}).get("technicalPlanDocument")
+    if technical_document is not None:
+        from app.protocols.technical_plan_document import technical_document_stream
+        return technical_document_stream(normalized_payload, technical_document, accept)
     technical_message = (payload.get("forwardedProps") or {}).get("technicalPlanningConversation")
     if technical_message is not None:
         from app.protocols.technical_planning_conversation import build_technical_planning_conversation_stream

@@ -7,9 +7,11 @@ from pydantic import Field
 
 from app.agents.main.technical_plan_catalog_conflict import CatalogContractConflict
 from app.agents.main.technical_plan_catalog_repair import CatalogBinding, validate_catalog_coverage
+from app.agents.main.technical_plan_page_bindings import compile_page_bindings
 from app.agents.main.technical_plan_generation_validation import (
-    _StrictFragment, _Entity, _Endpoint, _check, _unique, validate_catalog,
+    _StrictFragment, _Entity, _Endpoint, _check, _unique, validate_catalog, validate_page,
 )
+from app.agents.main.technical_plan_line_errors import RowIssue
 from app.agents.main.technical_plan_language import validate_technical_plan_chinese_prose
 from app.services.technical_plan_backend_scope import validate_backend_entity_scope
 
@@ -87,7 +89,7 @@ def validate_registry(value: dict, product: dict, *, entities: list[dict]) -> di
         _unique(contract["entity_ids"], "Contract 实体引用")
         _unique(contract["page_ids"], "Contract 页面引用")
         if set(contract["entity_ids"]) - entity_ids or set(contract["page_ids"]) - pages:
-            raise ValueError("全局身份目录引用了未知实体或页面。")
+            raise RowIssue("全局身份目录引用了未知实体或页面。", {"标识": contract["id"]}, title="接口分组")
         # 同一实体集合及同一路径边界不能仅因页面或读写用途拆为多个分组。
         signature = (tuple(sorted(contract["entity_ids"])), _route(contract["base_path"]))
         groups.setdefault(signature, []).append(contract)
@@ -111,7 +113,7 @@ def validate_entity_fields(value: dict, identity: dict) -> dict:
     """只允许补充指定实体的语义字段，枚举与中文说明沿用现有校验。"""
 
     if set(value) != {"fields"}:
-        raise ValueError("实体字段阶段只能返回 {fields:[字段定义]}。")
+        raise ValueError("实体字段阶段只能返回当前实体的字段表。")
     entity = _Entity.model_validate({**identity, "fields": value["fields"]}).model_dump(exclude_unset=True)
     validate_catalog({"entities": [entity], "contracts": [], "action_bindings": []}, {"pages": []})
     return {"fields": entity["fields"]}
@@ -143,10 +145,10 @@ def _validate_endpoint_ownership(endpoints: list, identity: dict, registry: dict
         if named_owner["id"] != current_id or not _under_path(path, base) or (
                 route_owners and current_id not in route_owners):
             owners = list(dict.fromkeys([*([named_owner["id"]] if named_owner["id"] != current_id else []), *route_owners]))
-            raise ValueError(
+            raise RowIssue(
                 f"Contract {current_id} 接口目录越界：Endpoint {endpoint_id}（{endpoint['method']} {endpoint['path']}）"
                 f"不属于当前能力；匹配的 Contract 为 {owners}。本次只生成 {current_id}、路径范围 {identity['base_path']} 的接口，"
-                "其他能力的接口由对应 Contract 单独生成，不得复制或改名占用。"
+                "其他能力的接口由对应 Contract 单独生成，不得复制或改名占用。", {"接口": endpoint_id, "方法": endpoint["method"]}, duplicate=len(endpoints) > 1 and named_owner["id"] != current_id,
             )
 
 
@@ -161,18 +163,18 @@ def _validate_endpoint_conflicts(endpoints: list, identity: dict, completed: lis
             route = (endpoint["method"], _route(endpoint["path"]))
             owner = f"{contract['id']} 的 {endpoint_id}"
             if endpoint_id in ids:
-                previous, label = ids[endpoint_id]
+                previous, label, previous_id = ids[endpoint_id]
                 reason = f"技术规划 Endpoint ID 存在重复值：{endpoint_id} 同时出现在 {label} 和 {owner}；复用已有接口，不得重复声明。"
                 if previous != contract["id"]:
-                    raise CatalogContractConflict(reason, [previous, contract["id"]], contracts)
-                raise ValueError(reason)
+                    raise CatalogContractConflict(reason, [previous, contract["id"]], contracts, endpoint_ids=(previous_id, endpoint_id))
+                raise RowIssue(reason, {"接口": endpoint_id}, title="接口目录", duplicate=True)
             if route in routes:
-                previous, label = routes[route]
+                previous, label, previous_id = routes[route]
                 reason = f"技术规划 Endpoint method/path 存在重复值：{route[0]} {route[1]} 同时出现在 {label} 和 {owner}；复用已有接口，不得通过改 ID 重复创建。"
                 if previous != contract["id"]:
-                    raise CatalogContractConflict(reason, [previous, contract["id"]], contracts)
-                raise ValueError(reason)
-            ids[endpoint_id] = routes[route] = (contract["id"], owner)
+                    raise CatalogContractConflict(reason, [previous, contract["id"]], contracts, endpoint_ids=(previous_id, endpoint_id))
+                raise CatalogContractConflict(reason, [contract["id"]], contracts, endpoint_ids=(previous_id, endpoint_id))
+            ids[endpoint_id] = routes[route] = (contract["id"], owner, endpoint_id)
 
 
 def validate_endpoint_directory(value: dict, *, identity: dict, entities: list, completed: list, product: dict, registry: dict) -> dict:
@@ -191,7 +193,7 @@ def validate_page_bindings(value: dict, *, page: dict, catalog: dict) -> dict:
     """逐页校验已填写业务槽位及接口引用，允许省略本地实现的动作。"""
 
     if set(value) != {"action_bindings"} or not isinstance(value["action_bindings"], list):
-        raise ValueError("页面映射阶段只能返回 {action_bindings:[业务映射]}。")
+        raise ValueError("页面映射阶段只能返回当前页面的接口映射表。")
     bindings = [CatalogBinding.model_validate(binding).model_dump() for binding in value["action_bindings"]]
     # 普通业务动作不能在技术规划阶段扩展成产品未确认的步骤；给下一轮可执行的修复路径。
     direct = {action["actionId"]: action for action in page.get("actions", [])
@@ -199,12 +201,17 @@ def validate_page_bindings(value: dict, *, page: dict, catalog: dict) -> dict:
     for binding in bindings:
         action = direct.get(binding["actionId"]) if binding["pageId"] == page["pageId"] else None
         if action and binding["stepId"] is not None:
-            raise ValueError(
+            raise RowIssue(
                 f"目录业务覆盖包含未知或重复 action/step：{(binding['pageId'], binding['actionId'], binding['stepId'])}。"
-                f"已确认动作 {binding['actionId']} 是普通 business，合法 stepId 只能为 null，不得虚构步骤。"
+                f"已确认动作 {binding['actionId']} 是普通 business，步骤列必须留空，不得虚构步骤。"
                 f"完整业务结果为：{action['behavior'].get('expectedResult', action.get('description', ''))}。"
-                "如只是刷新多个已有读取，选择主体的主要接口，后续页面 endpoint_dependencies 的 trigger 完整声明刷新读取；"
-                "只修正当前动作映射，不能丢弃部分业务结果或修改产品动作。"
+                "如只是刷新多个已有读取，选择主体的主要接口，其余读取另起一行，操作和步骤留空，写明刷新时机。"
+                "只修正当前动作映射，不能丢弃部分业务结果或修改产品动作。",
+                {"操作": binding["actionId"], "步骤": binding["stepId"]},
             )
     validate_catalog_coverage({**catalog, "action_bindings": bindings}, {"pages": [page]})
+    # 在映射片段的重试预算内发现不合法的调用时机，避免错误进入目录缓存。
+    endpoints = {ep["id"]: ep for contract in catalog["contracts"] for ep in contract["endpoints"]}
+    compiled = compile_page_bindings(page, bindings, endpoints)
+    validate_page({"pages": [compiled]}, page, catalog["contracts"])
     return {"action_bindings": bindings}

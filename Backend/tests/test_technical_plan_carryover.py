@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import json
+from app.workspace.technical_plan_documents import persist_technical
+from app.workspace.technical_plan_source import parse_source, render_source
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from app.services.iteration_service import StartIterationRequest, start_iteratio
 from app.services.technical_plan_carryover import (
     drop_generated_fields,
     read_technical_plan_carryover,
-    write_technical_plan_carryover,
+    _without_deleted_records, carryover_source,
 )
 
 
@@ -68,9 +69,7 @@ class TechnicalPlanCarryoverTests(unittest.TestCase):
             "architecture": {"notes": ["deleted", None, False]},
         }
 
-        with tempfile.TemporaryDirectory() as raw:
-            write_technical_plan_carryover(raw, source_branch="v1_1", plan=source)
-            self.assertEqual(read_technical_plan_carryover(raw), expected)
+        self.assertEqual(_without_deleted_records(source), expected)
         self.assertEqual(source, original)
         # 本迭代正常内容比较仍保留删除事实，不受交接清理影响。
         self.assertEqual(drop_generated_fields(source), original)
@@ -78,34 +77,31 @@ class TechnicalPlanCarryoverTests(unittest.TestCase):
     def test_start_iteration_does_not_recreate_previous_deletions_in_development(self) -> None:
         """真实新迭代入口清理旧删除；本轮删除与重新新增仍使用原开发比较逻辑。"""
 
-        formal = {
-            "confirmation_status": "confirmed",
-            "entities": [{"id": "article"}, {"id": "old", "_change_status": "deleted"}],
-            "api_contracts": [
-                {"id": "articles", "endpoints": [
-                    {"id": "articles.list"}, {"id": "articles.publish", "_change_status": "deleted"},
-                ]},
-                {"id": "old", "_change_status": "deleted", "endpoints": [{"id": "old.list"}]},
-            ],
-            "pages": [{"pageId": "home"}, {"pageId": "old", "_change_status": "deleted"}],
-        }
-        current = {
-            "entities": [{"id": "article"}],
+        source = render_source({
+            "entities": [{"id": "article", "name": "文章"}],
             "api_contracts": [{"id": "articles", "endpoints": [{"id": "articles.list"}]}],
             "pages": [{"pageId": "home"}],
-        }
+        }).replace("| article |", "| article   |")
+        current = parse_source(source)
+        formal = deepcopy(current)
+        formal["confirmation_status"] = "confirmed"
+        formal["entities"].append({"id": "old", "_change_status": "deleted"})
+        formal["api_contracts"][0]["endpoints"].append({"id": "articles.publish", "_change_status": "deleted"})
+        formal["api_contracts"].append({"id": "old", "_change_status": "deleted", "endpoints": [{"id": "old.list"}]})
+        formal["pages"].append({"pageId": "old", "_change_status": "deleted"})
 
         with tempfile.TemporaryDirectory() as raw:
             workspace = Path(raw)
             plans = workspace / ".devagentstudio" / "plans"
             plans.mkdir(parents=True)
-            (plans / "technical-plan.json").write_text(json.dumps(formal), encoding="utf-8")
+            persist_technical(plans / "technical-plan.json", formal, text=source)
 
             start_iteration(StartIterationRequest(
                 action="start_iteration", workspaceRoot=raw, branchName="v1_2", sourceBranchName="v1_1",
             ))
 
             self.assertEqual(read_technical_plan_carryover(workspace), current)
+            self.assertEqual(carryover_source(workspace), source)
             self.assertFalse((plans / "technical-plan.json").exists())
             snapshot = build_development_change_snapshot(
                 workspace, technical_plan=current, product_plan={"pages": []},

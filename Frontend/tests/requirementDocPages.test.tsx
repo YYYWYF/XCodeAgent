@@ -224,7 +224,7 @@ test('删除页面及其模块和流程继续以墓碑形式展示在各需求�
 
 test('技术规划沿用计划阶段的章节导航与无接口空态', () => {
   const html = renderToStaticMarkup(<TechnicalPlanDocPanel plan={{}} productPlan={{}} />)
-  for (const text of ['架构', '实体', 'API 契约', '页面绑定', 'technical-plan-doc-panel']) {
+  for (const text of ['实体', 'API 契约', '页面绑定', '接口权限绑定', 'technical-plan-doc-panel']) {
     assert.ok(html.includes(text), `技术规划缺少章节：${text}`)
   }
 })

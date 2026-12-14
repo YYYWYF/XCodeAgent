@@ -12,7 +12,6 @@ from app.services.api_design import (
 )
 from app.services.binding_workspace import BindingTarget, validate_binding_selection, _draft_database_writes, _draft_field_mappings
 from app.services.api_design_values import value_rule_summary
-from app.workspace.endpoint_design_documents import _external_api_binding_lines, _mapping_lines
 
 
 def parameter(path="page", field_type="integer"):
@@ -67,6 +66,9 @@ class ApiDesignValueTests(unittest.TestCase):
         date = parameter("month", "string")
         query = _parse_database_query({"join": "and", "items": [{**target, "right": rule(endpointFields=[date], businessDescription="按 Asia/Shanghai 时区取月初零点。")}]})
         _validate_query_references(query, [date])
+        _validate_query_references(query, [{**date, "description": "月份说明已修改"}])
+        with self.assertRaisesRegex(ValueError, "month"):
+            _validate_query_references(query, [{**date, "required": False}])
         with self.assertRaisesRegex(ValueError, "不属于当前"):
             _validate_query_references(query, [parameter("different", "string")])
 
@@ -90,7 +92,7 @@ class ApiDesignValueTests(unittest.TestCase):
         _validate_field_mappings([mapping], [endpoint])
         write = {"sourceType": "database", "sourceId": "db", "schema": "app", "table": "orders", "column": "created_at", "type": "bigint", "right": generated}
         self.assertEqual(_draft_database_writes([write])[0]["right"], generated)
-        lines = _mapping_lines({"fieldMappings": [mapping.model_dump(by_alias=True)]}, side="response")
+        lines = api_design_mapping_flows([{"fieldMappings": [mapping.model_dump(by_alias=True)]}])
         self.assertIn("当前时间", "\n".join(lines))
 
     def test_single_operation_required_and_optional_targets(self):
@@ -102,10 +104,10 @@ class ApiDesignValueTests(unittest.TestCase):
                 validate_binding_selection("unused", selection, {"fieldMappings": [{"mappingType": "business_description", "businessDescription": "校验", "endpointField": parameter()}]})
 
     def test_rule_projection_retains_dependencies(self):
-        """Markdown、构建数据流和取值摘要保留同一规则。"""
+        """正式映射的构建数据流和取值摘要保留同一规则。"""
         configured = rule()
         design = {"externalApiBindings": [{"externalField": external(), "right": configured}], "fieldMappings": []}
-        text = "\n".join(_external_api_binding_lines(design) + api_design_mapping_flows([design]))
+        text = "\n".join(api_design_mapping_flows([design]))
         self.assertIn("page", text)
         self.assertIn("offset", text)
         self.assertIn(configured["businessDescription"], value_rule_summary(configured))
@@ -119,8 +121,7 @@ class ApiDesignValueTests(unittest.TestCase):
         _validate_field_mappings([mapping], [parameter(), endpoint], "select")
         with self.assertRaisesRegex(ValueError, "不属于当前"):
             _validate_field_mappings([mapping], [parameter("other"), endpoint], "select")
-        from app.workspace.endpoint_design_documents import _business_description_lines
-        text = "\n".join(_business_description_lines({"fieldMappings": [mapping.model_dump(by_alias=True)]}))
+        text = "\n".join(api_design_mapping_flows([{"fieldMappings": [mapping.model_dump(by_alias=True)]}]))
         self.assertIn("当前时间", text)
 
     def test_incomplete_value_draft_is_not_a_confirmed_mapping(self):

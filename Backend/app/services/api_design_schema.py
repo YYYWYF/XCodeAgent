@@ -34,6 +34,11 @@ def resolve_mapping_schema(
         }
     if isinstance(own.get("items"), dict):
         own["items"] = resolve_mapping_schema(own["items"], schemas, visited_refs)
+    # 联合分支共用当前祖先链，先展开引用再按路径投影，防止递归类型反复展开。
+    for key in ("oneOf", "anyOf"):
+        if isinstance(own.get(key), list):
+            own[key] = [resolve_mapping_schema(branch, schemas, visited_refs)
+                for branch in own[key] if isinstance(branch, dict)]
     parts.append(own)
     merged: dict[str, Any] = {}
     properties: dict[str, Any] = {}

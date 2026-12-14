@@ -106,9 +106,8 @@ def _technical_endpoints(workspace: str | Path) -> dict[str, dict[str, dict[str,
     if not path.is_file():
         return {}
     try:
-        import json
-
-        plan = json.loads(path.read_text(encoding="utf-8"))
+        from app.workspace.technical_plan_documents import read_technical
+        plan = read_technical(path).plan
     except (OSError, UnicodeError, ValueError):
         return {}
     result: dict[str, dict[str, dict[str, Any]]] = {}

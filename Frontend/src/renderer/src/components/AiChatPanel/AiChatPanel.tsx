@@ -53,7 +53,7 @@ import type {
   RequirementSpecDraftSaveResult,
   WorkflowRevisionContinuationHandoff
 } from '../../service/applicationPagePlanning'
-import { readPrd } from '../../service/applicationPagePlanning'
+import { readPrd, readTechnicalDocument } from '../../service/applicationPagePlanning'
 import { isAuthenticationFailure } from '../../service/authentication'
 import { ApplicationPlanningSubmissionNotCommittedError } from '../../service/applicationPlanningRuntime'
 import { appendPlanningEndMessage } from './components/MessageList/planningEndMessage'
@@ -515,15 +515,11 @@ type LocalDesignWorkspaceSnapshot = {
 // 同一 renderer 内每个应用只执行一次冷恢复；缓存 Promise 同时合并 React StrictMode 重放。
 const localDesignRecoveryCache = new Map<string, Promise<LocalDesignWorkspaceSnapshot>>()
 
-const TECHNICAL_PLAN_JSON_PATHS = [
-  '.devagentstudio/drafts/plans/technical-plan.json',
-  '.devagentstudio/plans/technical-plan.json'
-] as const
 const DESIGN_ARTIFACT_PATH_FIELDS: Record<DesignDocArtifactKey, readonly string[]> = {
   'requirement-spec': ['requirement_spec_path'],
   'product-plan': ['product_plan_path'],
   'ui-design': [],
-  'technical-plan': ['technical_plan_json_path']
+  'technical-plan': ['technical_plan_path']
 }
 
 /** 把 Workflow 快照中的未知值安全收窄为普通对象。 */
@@ -619,27 +615,6 @@ async function readLocalDesignMarkdown(
   throw lastError || new Error('设计文档 Markdown 不存在')
 }
 
-/** 冷进入优先读取待确认技术草稿，没有草稿的应用继续读取 plans 中的计划。 */
-async function readLocalTechnicalPlanJson(
-  workspaceRoot: string
-): Promise<Record<string, unknown> | undefined> {
-  for (const path of TECHNICAL_PLAN_JSON_PATHS) {
-    try {
-      const result = await readWorkspaceFile({
-        workspace_root: workspaceRoot,
-        path,
-        max_lines: 5000,
-        max_chars: 200000
-      })
-      const parsed: unknown = JSON.parse(result.content)
-      return asWorkflowRecord(parsed)
-    } catch {
-      // 沿用需求和产品规划的冷读取方式，所有位置都不可读时交给面板显示空态。
-    }
-  }
-  return undefined
-}
-
 /** 冷恢复也通过后端从同一份原文投影，不能把精简索引直接传给面板。 */
 async function readLocalProductPlanJson(workspaceRoot: string): Promise<Record<string, unknown> | undefined> {
   return (await readPrd(workspaceRoot).catch(() => undefined))?.productPlan
@@ -659,12 +634,17 @@ async function readLocalDesignArtifactSnapshot(
       structured: artifact.key === 'requirement-spec' ? data?.requirementSpec : data?.productPlan
     }
   }
-  const documentPromise = artifact.key === 'technical-plan' ? Promise.resolve(undefined) : readLocalDesignMarkdown(workspaceRoot, artifact)
-    .then((document) => (document.content.trim() ? document : undefined))
+  if (artifact.key === 'technical-plan') {
+    const data = await readTechnicalDocument(workspaceRoot).catch(() => undefined)
+    return {
+      key: artifact.key, structured: data?.technicalPlan,
+      document: data && { content: data.markdown, path: 'technical-plan.md' }
+    }
+  }
+  const document = await readLocalDesignMarkdown(workspaceRoot, artifact)
+    .then((value) => (value.content.trim() ? value : undefined))
     .catch(() => undefined)
-  const structuredPromise = artifact.key === 'technical-plan' ? readLocalTechnicalPlanJson(workspaceRoot) : Promise.resolve(undefined)
-  const [document, storedStructured] = await Promise.all([documentPromise, structuredPromise])
-  let structured = storedStructured
+  let structured: Record<string, unknown> | undefined
   if (artifact.key === 'ui-design' && document) {
     try {
       structured = asWorkflowRecord(JSON.parse(document.content))
@@ -783,7 +763,8 @@ function pageContextStatus(
   tasks: ApplicationDevelopmentTask[],
   mode: PlanExecutionMode,
   targetType: 'page' | 'api' | 'entity',
-  taskSummary?: DevelopmentPlanningPageOption['taskSummary']
+  taskSummary?: DevelopmentPlanningPageOption['taskSummary'],
+  mappingAwaitingCheck = false
 ): PageContextStatus {
   const targetLabel =
     targetType === 'entity' ? '实体设计' : targetType === 'api' ? 'API 设计' : '页面设计'
@@ -793,7 +774,7 @@ function pageContextStatus(
   const runningTasks =
     taskSummary?.running ?? tasks.filter((task) => task.status === 'in_progress').length
   const details = [
-    `${targetLabel}${designed ? '已完成' : '尚未完成'}`,
+    mappingAwaitingCheck ? '开发前将按当前接口检测字段映射' : `${targetLabel}${designed ? '已完成' : '尚未完成'}`,
     totalTasks > 0 ? `开发任务 ${completedTasks} / ${totalTasks}` : '开发计划暂未拆分'
   ]
 
@@ -816,6 +797,7 @@ function pageContextStatus(
   if (mode === 'failed') return { details, label: '失败', tone: 'error' }
   if (mode === 'awaiting_build_task_retry') return { details, label: '等待处理', tone: 'warning' }
   if (mode === 'stopped') return { details, label: '已停止', tone: 'neutral' }
+  if (mappingAwaitingCheck) return { details, label: '映射待检测', tone: 'neutral' }
   if (!designed) return { details, label: '待设计', tone: 'neutral' }
   if (totalTasks > 0 && completedTasks === totalTasks) {
     return { details, label: '已完成', tone: 'success' }
@@ -1441,7 +1423,7 @@ export default function AiChatPanel({
       {
         key: 'technical-plan' as WorkspaceDocKey,
         title: '技术规划',
-        path: 'plans/technical-plan.json',
+        path: 'plans/technical-plan.md',
         content: '',
         available: technicalPlanDocAvailable
       }
@@ -1472,6 +1454,11 @@ export default function AiChatPanel({
   const productPlanForDoc = technicalPlanViewActive
     ? productPlanMemory || productPlanFile
     : undefined
+  const technicalSource = planningDocumentWorkflow?.confirmationArtifact?.id === 'technical_plan'
+    ? planningDocumentWorkflow.confirmationArtifact : undefined
+  // 工作流中的原文必须来自同版引用，冷恢复才取同一次磁盘读取的正文。
+  const technicalContent = technicalSource?.content || (!technicalPlanMemory && technicalPlanFile
+    ? designDocFileContent['technical-plan'] : undefined)
   const technicalPlanViewLoading =
     technicalPlanViewActive &&
     (!technicalPlanForDoc || !productPlanForDoc) &&
@@ -1509,11 +1496,12 @@ export default function AiChatPanel({
     let cancelled = false
     setTechnicalPlanFileLoading(true)
     void Promise.all([
-      readLocalTechnicalPlanJson(workspaceRoot),
+      readTechnicalDocument(workspaceRoot).catch(() => undefined),
       readLocalProductPlanJson(workspaceRoot)
     ]).then(([plan, product]) => {
       if (cancelled) return
-      setTechnicalPlanFile(plan)
+      setTechnicalPlanFile(plan?.technicalPlan)
+      setDesignDocFileContent((prev) => ({ ...prev, 'technical-plan': plan?.markdown || '' }))
       setProductPlanFile(product)
       setTechnicalPlanFileLoading(false)
     })
@@ -1603,6 +1591,10 @@ export default function AiChatPanel({
     ((activeDesignDocKey === 'requirement-spec' &&
       (planningPhase === 'requirements' || planningPhase === 'product_planning')) ||
       (activeDesignDocKey === 'technical-plan' && planningPhase === 'technical_planning'))
+  // 提交修改后新一轮可能已经启动，文档快照仍停留在上一轮待确认状态。
+  const designDocUpdating =
+    (technicalPlanViewActive || (requirementDocViewActive && planningPhase !== 'ui_confirmation')) &&
+    (planningPhaseRunning || planningGenerationRunning(planningState))
   // UI 设计稿生成中：UI 确认阶段 workflow running（换一换/选模板/首次生成）。
   const uiDesignGenerating =
     isDesignPhase && planningPhaseRunning && planningPhase === 'ui_confirmation'
@@ -3289,6 +3281,7 @@ export default function AiChatPanel({
       }
     )
   }, [activeDetailTarget, developmentPlanningEntities])
+  const mappingAwaitingCheck = activeApiEndpointOption?.endpoint.detailPlanStatus === 'awaiting_check'
   const activeHeaderTarget =
     activeDetailTarget.type === 'entity'
       ? {
@@ -3317,7 +3310,7 @@ export default function AiChatPanel({
             keyFeatures: [
               `Method：${activeApiEndpointOption?.endpoint.method || activeApiEndpoint.label.split(' ')[0] || 'API'}`,
               `Contract：${activeApiEndpointOption?.contract.label || activeApiEndpoint.apiContractId}`,
-              activeApiEndpointOption?.endpoint.designed ||
+              mappingAwaitingCheck ? '状态：映射待检测' : activeApiEndpointOption?.endpoint.designed ||
               activeApiEndpointOption?.endpoint.hasDetailPlan
                 ? '状态：已设计'
                 : '状态：待设计'
@@ -3354,7 +3347,8 @@ export default function AiChatPanel({
       ? undefined
       : activeApiEndpoint
         ? undefined
-        : activePageOption?.taskSummary
+        : activePageOption?.taskSummary,
+    mappingAwaitingCheck
   )
   // 正式修订失败必须同时看到 lifecycle 失败态和 V2 Attempt 的 retryable 投影，才能提供安全重试。
   const templateReconcileRetryable = isTemplateReconcileRetryable(
@@ -4665,7 +4659,8 @@ export default function AiChatPanel({
         return
       }
       const planningAnswers = ensureApplicationPlanningAction(workflow, answers)
-      if (planningAnswers.__applicationPlanningAction === 'confirm' && prdDirty.current) {
+      if (prdDirty.current && (planningAnswers.__applicationPlanningAction === 'confirm' ||
+          (planningWorkflowPhase(workflow) === 'technical_planning' && planningAnswers.__applicationPlanningAction === 'revise'))) {
         message.warning('原文有未保存的修改，请先保存或取消修改。')
         return
       }
@@ -4975,6 +4970,22 @@ export default function AiChatPanel({
     },
     [apiDesignConfigGateWorkflow, onPlanningArtifactsRefresh]
   )
+
+  /** 只恢复当前技术审阅门，不发送聊天修改请求，也不把保存当成确认。 */
+  const handleSaveTechnicalSource = async (markdown: string): Promise<boolean> => {
+    if (!currentPlanningWorkflow || !technicalSource?.sourceSha256 || planningHistoryOnly || planningPhaseRunning) return false
+    try {
+      await onSubmitPlanningClarification(currentPlanningWorkflow, {
+        __applicationPlanningAction: 'edit_technical_plan',
+        markdown, sourceSha256: technicalSource.sourceSha256
+      })
+      message.success('技术规划草稿已保存，请审阅后确认')
+      return true
+    } catch (error) {
+      message.error(formatError(error, '技术规划未保存，请检查原文'))
+      return false
+    }
+  }
 
   // 委托 Runtime 保存需求草稿；这里只刷新右侧文档缓存和提示，不写入规划当前状态。
   const handleSaveRequirementSpec = useCallback(
@@ -6031,7 +6042,11 @@ export default function AiChatPanel({
               />
             ) : isApplicationPlanningPhase ? (
               <DocPanel
-                content={requirementDocViewActive ? requirementDocContent : designDocContent}
+                content={technicalPlanViewActive ? technicalContent : requirementDocViewActive ? requirementDocContent : designDocContent}
+                technicalSourceSha256={technicalSource?.sourceSha256}
+                onSaveTechnicalPlan={technicalPlanViewActive && !planningHistoryOnly && currentPlanningWorkflow &&
+                  !planningPhaseRunning && currentPlanningWorkflow.summary.status === 'requires_user_input'
+                  ? handleSaveTechnicalSource : undefined}
                 workspaceRoot={application.workspaceRoot}
                 onPrdDirty={(dirty) => { prdDirty.current = dirty }}
                 onSavePrd={!planningHistoryOnly && currentPlanningWorkflow && !planningPhaseRunning
@@ -6063,6 +6078,7 @@ export default function AiChatPanel({
                 technicalPlanBaseline={['failed', 'cancelled', 'stopped'].includes(String(currentPlanningWorkflow?.summary.status))
                   ? undefined : asWorkflowRecord(planningDocumentWorkflow?.state?.technical_plan_baseline)}
                 technicalPlanUpdating={technicalPlanViewActive && planningPhaseRunning}
+                sourceBlocked={designDocUpdating}
                 technicalPlanReviewKey={`${JSON.stringify(planningDocumentRefs?.technical_plan)}:${rightPanel?.type === 'doc' ? rightPanel.reviewKey || '' : ''}`}
                 structuredDocument={
                   technicalPlanViewActive

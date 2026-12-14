@@ -11,9 +11,10 @@ from app.agents.main.technical_plan_catalog_parts_validation import (
     catalog_registry, validate_entity_fields, validate_page_bindings,
 )
 from app.agents.main.technical_plan_contract_batch_prompts import schema_plan_prompt, schema_fields_prompt
-from app.agents.main.technical_plan_generation_prompts import API_SCHEMA_RULES, contract_prompt, page_prompt
+from app.agents.main.technical_plan_generation_prompts import API_SCHEMA_RULES, contract_prompt
 from app.agents.main.technical_plan_generation_validation import validate_page
 from app.graph.nodes.planning import _generate_valid_technical_plan
+from tests.technical_plan_markdown_fixture import formal_contracts, model_text
 from tests.technical_plan_catalog_fixture import catalog_responses
 from tests.test_technical_plan_modular_generation import modular_fixture
 
@@ -60,9 +61,9 @@ class TechnicalPlanPromptBoundaryTests(TestCase):
         """错误步骤仍严格拒绝，并指出完整结果和合法映射，不能默默变更产品动作。"""
 
         value = {"action_bindings": [{"pageId": self.page["pageId"], "actionId": "refresh",
-            "stepId": "load_related_orders", "endpointId": "orders_api.read"}]}
+            "stepId": "load_related_orders", "endpointId": "orders_api.read", "trigger": "刷新", "required_for_initial_load": False}]}
         before = deepcopy(self.catalog)
-        with self.assertRaisesRegex(ValueError, "合法 stepId 只能为 null") as caught:
+        with self.assertRaisesRegex(ValueError, "步骤列必须留空") as caught:
             validate_page_bindings(value, page=self.page, catalog=self.catalog)
         self.assertIn("显示最新订单信息和关联客户信息", str(caught.exception))
         self.assertNotIn("catalog_issue", str(caught.exception))
@@ -70,19 +71,17 @@ class TechnicalPlanPromptBoundaryTests(TestCase):
         self.assertEqual(self.requirement, self.original)
 
     def test_page_prompt_explicitly_excludes_navigation_from_business_slots(self):
-        """页面生成读取完整产品动作，但技术实现清单只允许已确认业务动作。"""
+        """页面映射只暴露业务操作，导航不会变成接口绑定。"""
 
         page = deepcopy(self.page)
         page["actions"].append({"actionId": "open_customer", "name": "查看客户", "description": "跳转客户详情。",
             "requiresConfirmation": False, "behavior": {"type": "navigation", "targetPageId": "customers", "expectedResult": "查看客户。"}})
-        prompt = page_prompt(self.requirement, self.catalog, page, self.contracts)
-        line = next(line for line in prompt.splitlines() if line.startswith("可选业务槽位"))
-        slots = json.loads(line.split("：", 1)[1])
-        self.assertEqual(slots, [{"pageId": page["pageId"], "actionId": "refresh", "stepId": None}])
-        self.assertIn("即使跳转目标有读取接口也不能把导航动作", prompt)
-        mapping_line = next(line for line in prompt.splitlines() if line.startswith("本页目录动作映射"))
-        self.assertEqual(json.loads(mapping_line.split("：", 1)[1]),
-            [binding for binding in self.catalog["action_bindings"] if binding["pageId"] == page["pageId"]])
+        prompt = bindings_prompt(self.requirement, page, self.catalog)
+        context = json.loads(prompt.splitlines()[-1])
+        self.assertEqual(context["business_slots"], [{"pageId": page["pageId"], "actionId": "refresh", "stepId": None}])
+        self.assertNotIn("open_customer", prompt)
+        self.assertIn("| 操作 | 步骤 | 接口 | 首屏加载 | 其他调用时机 |", prompt)
+        self.assertNotIn("JSON 根对象", prompt)
         self.assertNotIn("catalog_issue", prompt)
 
     def test_refresh_reuses_both_reads_without_inventing_product_steps(self):
@@ -102,20 +101,20 @@ class TechnicalPlanPromptBoundaryTests(TestCase):
 
         initial = catalog_responses(self.catalog)
         bad = deepcopy(initial[-2])
-        bad["action_bindings"].append({**bad["action_bindings"][0], "stepId": "load_related_orders"})
-        responses = [*initial[:-2], bad, *initial[-2:],
-            *[{"api_contracts": [contract]} for contract in self.contracts],
-            *[{"pages": [page]} for page in self.pages]]
-        with patch.object(planner, "_invoke_prompt_with_chat_model", side_effect=[json.dumps(value) for value in responses]) as model, patch(
+        bad["action_bindings"][0]["stepId"] = "load_related_orders"
+        responses = [*initial[:-2], bad, model_text(initial[-2]).splitlines()[-1], initial[-1],
+            *[{"api_contracts": [contract]} for contract in self.contracts]]
+        with patch.object(planner, "_invoke_prompt_with_chat_model", side_effect=[model_text(value) for value in responses]) as model, patch(
             "app.graph.nodes.planning._project_plan_validation_errors", return_value=[]), patch(
             "app.graph.nodes.planning._planning_token_callback"):
             plan, errors, _ = _generate_valid_technical_plan({}, self.requirement, None)
         self.assertIsNotNone(plan, errors)
-        self.assertEqual(plan["api_contracts"], self.contracts)
+        self.assertEqual(plan["api_contracts"], formal_contracts(self.contracts))
         self.assertEqual(self.requirement, self.original)
         self.assertEqual(model.call_count, len(responses))
         prompts = [call.args[0] for call in model.call_args_list]
-        self.assertTrue(all("catalog_bindings" in p.splitlines()[0] for p in prompts[len(initial) - 2:len(initial)]))
+        self.assertIn("catalog_bindings", prompts[len(initial) - 2])
+        self.assertIn("load_related_orders", prompts[len(initial) - 1])
         self.assertFalse(any("catalog_issue" in p for p in prompts))
         entity_calls = [json.loads(p.splitlines()[-1])["entity"]["id"]
             for p in prompts if "catalog_entity" in p.splitlines()[0]]

@@ -9,10 +9,13 @@ import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
+from app.agents.main.technical_plan_fragment_output import PlanningOutputTruncated
+from app.agents.main.technical_plan_catalog_markdown import parse_fields, parse_registry
 from app.agents.main.technical_plan_generation import generate_technical_plan_sections
 from app.agents.main.technical_plan_catalog_parts_validation import validate_backend_registry
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
 from tests.technical_plan_catalog_fixture import catalog_response, catalog_responses
+from tests.technical_plan_markdown_fixture import model_text
 from tests.test_technical_plan_modular_generation import modular_fixture, fragment_outputs
 
 
@@ -30,8 +33,15 @@ class CatalogModel:
         """目录响应按实际阶段裁剪，其他阶段按既有完整片段响应。"""
 
         self.calls.append(prompt)
+        if prompt.startswith("技术规划局部修复"):
+            if "字段重复" in prompt:
+                rows = self.catalog["entities"][1]["fields"]
+                return model_text({"fields": rows}).splitlines()[-1] if len(rows) == 1 else "无效回复"
+            return model_text({"action_bindings": self.catalog["action_bindings"][-1:]}).splitlines()[-1]
+        if "catalog_joint_repair" in prompt.splitlines()[0]:
+            return model_text({"contracts": self.catalog["contracts"]})
         if "catalog_" in prompt.splitlines()[0]:
-            return json.dumps(catalog_response(prompt, self.catalog), ensure_ascii=False)
+            return model_text(catalog_response(prompt, self.catalog))
         return next(self.remaining)
 
 
@@ -65,6 +75,36 @@ class TechnicalPlanCatalogPartsTests(TestCase):
         self.assertFalse(any(key.startswith("catalog-part:") for key in progress["completed"]))
         self.assertEqual(progress["completed"]["catalog"], self.catalog)
 
+    def test_truncation_switches_to_markdown_and_rejects_unlocatable_json(self):
+        """整篇被截断后转为分段，目录误回 JSON 时无可定位行，保留原稿并停止。"""
+        self.requirement["technical_plan_generation_mode"] = "whole"
+        calls = []
+
+        def invoke(prompt):
+            """显式截断之后只允许一次目录调用。"""
+            calls.append(prompt)
+            self.assertIn("不输出 JSON", prompt)
+            if len(calls) == 1:
+                raise PlanningOutputTruncated("length")
+            return json.dumps(catalog_response(prompt, self.catalog), ensure_ascii=False)
+
+        progress = {}
+        with self.assertRaisesRegex(ValueError, "无法准确"):
+            generate_technical_plan_sections(self.requirement, invoke=invoke, fragments=progress)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("catalog_registry", calls[1].splitlines()[0])
+        self.assertEqual(json.loads(progress["pending"]["text"]), catalog_responses(self.catalog)[0])
+
+    def test_markdown_preserves_enums_and_rejects_extra_sections(self):
+        """原文换行、中文逗号、转义符与整篇一致，目录不能吞掉额外章节。"""
+        fields = parse_fields("## 实体字段\r\n| 字段 | 名称 | 类型 | 必填 | 枚举值 | 说明 |\r\n"
+                              "| --- | --- | --- | --- | --- | --- |\r\n"
+                              "| state | 状态 | enum | 否 | open，closed | 启用&#124;关闭 |")
+        self.assertEqual(fields["fields"][0], {"name": "state", "label": "状态", "type": "enum",
+                         "required": False, "enum_values": ["open", "closed"], "description": "启用|关闭"})
+        with self.assertRaisesRegex(ValueError, "未知章节"):
+            parse_registry("## 实体\n无\n\n## 接口分组\n无\n\n## 其他\n无")
+
     def test_registry_rejects_unknown_ownership_and_old_bulk_response(self):
         """旧的整目录包络及未知实体归属不能作为当前全局身份响应。"""
 
@@ -89,7 +129,7 @@ class TechnicalPlanCatalogPartsTests(TestCase):
 
             if "catalog_joint_repair" in prompt.splitlines()[0]:
                 joint_prompts.append(prompt)
-                return json.dumps({"contracts": self.catalog["contracts"]})
+                return model_text({"contracts": self.catalog["contracts"]})
             return self.model(prompt)
 
         with self.assertRaisesRegex(ValueError, "method/path"):
@@ -107,7 +147,7 @@ class TechnicalPlanCatalogPartsTests(TestCase):
         result = generate_technical_plan_sections(self.requirement, invoke=resumed, fragments=progress)
         self.assertEqual(result["api_contracts"], self.contracts)
         self.assertEqual(sum("catalog_" in prompt.splitlines()[0] for prompt in resumed.calls), 4)
-        self.assertTrue("catalog_endpoints" in resumed.calls[0].splitlines()[0])
+        self.assertIn("catalog_joint_repair", resumed.calls[0].splitlines()[0])
 
     def test_invalid_entity_fields_preserve_other_completed_entity(self):
         """第二实体重复字段时只撤下该响应，恢复不会重生成全局身份和第一实体。"""
@@ -119,9 +159,9 @@ class TechnicalPlanCatalogPartsTests(TestCase):
         self.catalog["entities"][1]["fields"].pop()
         resumed = CatalogModel(self.catalog, self.contracts, self.pages)
         generate_technical_plan_sections(self.requirement, invoke=resumed, fragments=progress)
-        self.assertTrue("catalog_entity" in resumed.calls[0].splitlines()[0])
-        self.assertEqual(json.loads(resumed.calls[0].splitlines()[-1])["entity"]["id"], "Customer")
-        self.assertEqual(sum("catalog_entity" in prompt.splitlines()[0] for prompt in resumed.calls), 1)
+        self.assertTrue(resumed.calls[0].startswith("技术规划局部修复"))
+        self.assertIn("客户编号", resumed.calls[0])
+        self.assertFalse(any("catalog_entity" in prompt.splitlines()[0] for prompt in resumed.calls))
 
     def test_bad_binding_retries_same_page_without_replanning_apis(self):
         """动作映射引用未知接口时，不重复全局身份、实体字段或接口目录。"""
@@ -136,8 +176,8 @@ class TechnicalPlanCatalogPartsTests(TestCase):
         resumed = CatalogModel(self.catalog, self.contracts, self.pages)
         result = generate_technical_plan_sections(self.requirement, invoke=resumed, fragments=progress)
         self.assertEqual(result["pages"], self.pages)
-        self.assertEqual(sum("catalog_" in prompt.splitlines()[0] for prompt in resumed.calls), 1)
-        self.assertIn("catalog_bindings", resumed.calls[0].splitlines()[0])
+        self.assertFalse(any("catalog_" in prompt.splitlines()[0] for prompt in resumed.calls))
+        self.assertIn("missing.read", resumed.calls[0])
 
     def test_process_exit_resumes_entity_parts_before_catalog_publication(self):
         """身份与首实体持久化后直接退出，父进程从第二实体继续且此前不发布完整目录。"""
@@ -150,6 +190,7 @@ class TechnicalPlanCatalogPartsTests(TestCase):
 import json,os,sys
 from app.agents.main.technical_plan_generation import generate_technical_plan_sections
 from tests.technical_plan_catalog_fixture import catalog_response
+from tests.technical_plan_markdown_fixture import model_text
 req,catalog=json.load(open(sys.argv[1]))
 count=0
 def invoke(prompt):
@@ -157,7 +198,7 @@ def invoke(prompt):
     global count
     count+=1
     if count>2:os._exit(73)
-    return json.dumps(catalog_response(prompt,catalog))
+    return model_text(catalog_response(prompt,catalog))
 generate_technical_plan_sections(req,invoke=invoke)
 '''
             process = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True, timeout=30)

@@ -77,17 +77,12 @@ def schema_field_paths(
             visited_refs=visited_refs,
         )
     paths: list[str] = []
-    branches = schema.get("allOf")
-    for branch in branches if isinstance(branches, list) else []:
-        paths.extend(
-            schema_field_paths(
-                branch,
-                schemas,
-                prefix=prefix,
-                contract_id=contract_id,
-                visited_refs=visited_refs,
-            )
-        )
+    for key in ("allOf", "anyOf", "oneOf"):
+        branches = schema.get(key)
+        for branch in branches if isinstance(branches, list) else []:
+            paths.extend(schema_field_paths(
+                branch, schemas, prefix=prefix, contract_id=contract_id, visited_refs=visited_refs,
+            ))
     if schema.get("type") != "object":
         return list(dict.fromkeys([*paths, *([prefix] if prefix else [])]))
     properties = schema.get("properties")

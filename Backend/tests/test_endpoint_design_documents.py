@@ -59,11 +59,18 @@ class EndpointDesignDocumentsTests(unittest.TestCase):
                 self.assertEqual(endpoint_design_status(workspace, contract, endpoint)["status"], "confirmed")
 
     def test_round_trip_requires_json_and_current_fingerprint(self) -> None:
-        """JSON写入后可读，TechnicalPlan 改变后立即变为需重新设计。"""
+        """已确认的映射写入后可读，正式规划移除对应接口后变为需重新设计。"""
+        from app.workspace.technical_plan_documents import persist_technical
+        from app.workspace.technical_plan_source import parse_source, render_source
 
         with tempfile.TemporaryDirectory() as workspace:
-            _write_technical_plan(workspace, {"artifact_type": "technical-plan", "revision": 1})
-            design = _design(workspace)
+            path = Path(workspace) / ".devagentstudio/plans/technical-plan.json"
+            plan = parse_source(render_source({"api_contracts": [{"id": "orders-api", "endpoints": [
+                {"id": "orders.list", "method": "GET", "path": "/orders"},
+            ]}]}))
+            plan.update(artifact_type="technical-plan", confirmation_status="confirmed")
+            persist_technical(path, plan)
+            design = _design(workspace).model_copy(update={"endpoint_contract": plan["api_contracts"][0]["endpoints"][0]})
             paths = write_endpoint_design(workspace, design)
             self.assertTrue(Path(paths["json_path"]).is_file())
             self.assertEqual(paths["sha256"], hashlib.sha256(Path(paths["json_path"]).read_bytes()).hexdigest())
@@ -71,7 +78,7 @@ class EndpointDesignDocumentsTests(unittest.TestCase):
             self.assertIsNotNone(read_endpoint_design(workspace, "orders-api", "orders.list"))
             self.assertEqual(endpoint_design_status(workspace, "orders-api", "orders.list")["status"], "confirmed")
 
-            _write_technical_plan(workspace, {"artifact_type": "technical-plan", "revision": 2})
+            persist_technical(path, {**plan, "api_contracts": []})
             self.assertIsNone(read_endpoint_design(workspace, "orders-api", "orders.list"))
             self.assertEqual(endpoint_design_status(workspace, "orders-api", "orders.list")["status"], "stale")
 

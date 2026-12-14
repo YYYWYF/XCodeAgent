@@ -18,6 +18,7 @@ ApplicationPlanningAction = Literal[
     "confirm",
     "revise",
     "ui_action",
+    "edit_technical_plan",
     "enter_planning",
     "design_change",
 ]
@@ -55,6 +56,12 @@ class ApplicationPlanningInteraction(BaseModel):
     def validate_action_payload(self) -> "ApplicationPlanningInteraction":
         """校验动作与产物、文本及 UI 子动作之间的组合约束。"""
 
+        if self.action == "edit_technical_plan":
+            source = self.answers.get("markdown")
+            digest = self.answers.get("sourceSha256")
+            if (self.artifact != "technical_plan" or set(self.answers) != {"markdown", "sourceSha256"}
+                    or not isinstance(source, str) or not source.strip() or not isinstance(digest, str) or len(digest) != 64):
+                raise ValueError("编辑技术规划必须提供当前原文和版本摘要。")
         if self.action in {"revise", "design_change"} and not self.request.strip():
             raise ValueError("修改动作必须提供明确的修改要求。")
         if self.conversation_target is not None and self.action != "design_change":

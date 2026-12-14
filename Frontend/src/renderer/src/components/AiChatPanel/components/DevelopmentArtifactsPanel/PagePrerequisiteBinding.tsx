@@ -36,7 +36,7 @@ export default function PagePrerequisiteBinding({
     <div className={cx('page-prerequisite-binding')} aria-busy={submitting}>
       <ApiDesignReadinessGateCard {...props} configureLabel="配置映射" confirmLabel="重新检测"
         message={props.designs.some((item) => item.status === 'stale') ? '接口映射需要更新' : '接口映射需要检测'}
-        showNotice hideReasons
+        showNotice
         disabled={disabled || submitting} onConfirm={(action) => { void confirm(action) }} />
     </div>
   )

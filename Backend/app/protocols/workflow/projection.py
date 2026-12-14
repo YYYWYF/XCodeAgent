@@ -654,6 +654,7 @@ def _public_workflow_state(
             "application_planning_recovery_boundary",
             "document_review",
             "technical_plan_candidate",
+            "technical_plan_candidate_markdown",
             "technical_plan_candidate_sha256",
             # 技术规划修复候选及错误只用于检查点内的自动修复，不能成为正式工件或公开状态。
             "technical_plan_repair_candidate",
@@ -1740,6 +1741,7 @@ def _workflow_visual_payload(
         "product_plan_path": result.get("product_plan_path"),
         "technical_plan": result.get("technical_plan"),
         "technical_plan_json_path": result.get("technical_plan_json_path"),
+        "technical_plan_edit_error": result.get("technical_plan_edit_error", ""),
         "project_plan": result.get("project_plan"),
         "pending_project_plan": result.get("pending_project_plan"),
         "project_plan_path": result.get("project_plan_path"),
@@ -1792,6 +1794,22 @@ def _workflow_confirmation_artifact(
         return None
     if clarification.get("status") != "requires_user_input":
         return None
+
+    if clarification.get("mode") == "technical_plan_confirmation":
+        from app.workspace.technical_plan_documents import read_technical
+        from app.workspace.plan_documents import technical_plan_draft_json_path
+
+        if not result.get("workspace") or not result.get("technical_plan_source_sha256"):
+            return None
+        path = technical_plan_draft_json_path(result)
+        try:
+            document = read_technical(path)
+        except ValueError:
+            return None
+        if document.digest != result["technical_plan_source_sha256"]:
+            return None
+        return {"id": "technical_plan", "name": "technical-plan.md", "path": str(path.with_suffix(".md")),
+                "format": "markdown", "content": document.text, "sourceSha256": document.digest}
 
     artifact_contracts = {
         "requirement_document_confirmation": {

@@ -53,6 +53,7 @@ from app.services.requirement_spec import create_requirement_spec
 from app.services.product_plan import create_product_plan
 from app.workspace.prd_documents import PRD, persist_prd, prepare_prd
 from tests.test_merged_prd import MARKDOWN, setup_workspace
+from app.workspace.technical_plan_documents import persist_technical
 
 
 def _confirmed_state(workspace: Path) -> dict[str, object]:
@@ -66,7 +67,7 @@ def _confirmed_state(workspace: Path) -> dict[str, object]:
         "artifact_type": "technical-plan",
         "confirmation_status": "confirmed",
         "architecture": {},
-        "engineering_design": {"module_boundaries": [], "data_models": []},
+        "entities": [],
         "api_contracts": [],
         "pages": [],
     }
@@ -80,9 +81,7 @@ def _confirmed_state(workspace: Path) -> dict[str, object]:
     (workspace / ".devagentstudio" / "specs" / "ui-designs.json").write_text(
         json.dumps(state["ui_designs"], ensure_ascii=False), encoding="utf-8"
     )
-    technical_plan_path.with_suffix(".json").write_text(
-        json.dumps(state["technical_plan"], ensure_ascii=False), encoding="utf-8"
-    )
+    persist_technical(technical_plan_path, technical_plan)
     return state
 
 
@@ -579,8 +578,9 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                 confirmation["artifacts"]["technicalPlan"]["json"]["path"],
                 ".devagentstudio/plans/technical-plan.json",
             )
-            self.assertNotIn("markdown", confirmation["artifacts"]["technicalPlan"])
-            self.assertFalse((workspace / ".devagentstudio/plans/technical-plan.md").exists())
+            self.assertEqual(confirmation["artifacts"]["technicalPlan"]["markdown"]["path"],
+                             ".devagentstudio/plans/technical-plan.md")
+            self.assertTrue((workspace / ".devagentstudio/plans/technical-plan.md").exists())
             self.assertEqual(set(confirmation), {"confirmedAt", "directories", "artifacts"})
 
     def test_technical_planning_confirmation_validates_without_detail_node(self) -> None:
@@ -755,10 +755,11 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                     plan_path = Path(state["technical_plan_json_path"]).with_suffix(".json")
                     plan = state["technical_plan"]
                     plan["entities"] = [
-                        {"id": name, "fields": [{"name": "id", "type": "string"}]}
+                        {"id": name, "name": name, "description": "业务记录", "fields": [
+                            {"name": "id", "type": "string", "label": "标识", "description": "记录编号", "required": True}]}
                         for name in ("Order", "Customer")
                     ]
-                    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+                    persist_technical(plan_path, plan)
                     lifecycle = create_application_lifecycle(
                         application_id="app-no-scaffold", application_name="修订源码保护",
                     )
@@ -859,9 +860,9 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             workspace = Path(directory)
             state = _confirmed_state(workspace)
             plan_json = workspace / ".devagentstudio" / "plans" / "technical-plan.json"
-            plan_json.write_text(json.dumps({"confirmation_status": "pending_user_confirmation"}), encoding="utf-8")
+            persist_technical(plan_json, {**state["technical_plan"], "confirmation_status": "pending_user_confirmation"})
 
-            with self.assertRaisesRegex(ValueError, "必须是已确认的 JSON 对象"):
+            with self.assertRaisesRegex(ValueError, "正式技术规划与本轮确认内容不一致"):
                 confirm_application_planning_artifacts(state)
 
     def test_confirmation_receipt_preserves_existing_ui_contract(self) -> None:

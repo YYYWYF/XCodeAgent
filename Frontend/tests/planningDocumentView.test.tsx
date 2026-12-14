@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import './technicalPlanDiff.test'
+import './technicalPlanEditor.test'
 import { installRendererDom } from './rendererDomHarness'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -79,6 +80,34 @@ async function harness(
     await act(async () => root?.unmount())
   }
 }
+
+test('重新生成时隐藏原文入口及已打开的上一版正文，结束后恢复入口', (context) => {
+  const restore = installRendererDom()
+  let view!: ReactTestRenderer
+  const props = {
+    structuredDocument: 'requirement-doc' as const,
+    content: '# 上一版',
+    requirementSpec: { confirmation_status: 'pending_user_confirmation' },
+    productPlan: { pages: [] }
+  }
+  act(() => { view = create(createElement(DocPanel, props)) })
+  context.after(() => {
+    act(() => view.unmount())
+    restore()
+  })
+  /** 只检查文档工具栏，忽略正文内的其他操作。 */
+  const actions = () => view.root.findByType('header').findAllByType('button')
+  act(() => actions()[0].props.onClick())
+  assert.equal(view.root.findByType('textarea').props.value, props.content)
+  act(() => view.update(createElement(DocPanel, { ...props, sourceBlocked: true })))
+  assert.equal(actions().length, 0)
+  assert.equal(view.root.findAllByType('textarea').length, 0)
+  act(() => view.update(createElement(DocPanel, {
+    ...props, requirementSpec: { confirmation_status: 'confirmed', sourceSha256: 'new' }
+  })))
+  assert.equal(actions().length, 1)
+  assert.equal(view.root.findAllByType('textarea').length, 0)
+})
 
 test('合并需求保留五个视图，原文保存失败保留输入，成功后回到可视化', async () => {
   let renderer: ReactTestRenderer
@@ -249,21 +278,22 @@ test('技术规划只读取当前面板资料，文档关闭时不读取', async
     requirement_spec: reference('a')
   }
   source.confirmationArtifact = {
-    id: 'technical_plan', name: 'ignored.md', path: 'ignored.md', format: 'markdown', content: '',
+    id: 'technical_plan', name: 'technical-plan.md', path: 'technical-plan.md', format: 'markdown', content: '',
     contentRef: reference('d')
   }
   await harness(
     async (_workspace, ref) => {
       calls.push(ref.artifactId[0])
-      return { architecture: { frontend: 'React' } }
+      return ref.artifactId[0] === 'd' ? '# 技术规划' : { architecture: { frontend: 'React' } }
     },
     async (render, view) => {
       await render(source, '/workspace/a', 'technical-plan')
-      assert.deepEqual(calls, ['c', 'b', 'e'])
+      assert.deepEqual(calls, ['c', 'b', 'e', 'd'])
+      assert.equal(view().workflow?.confirmationArtifact?.content, '# 技术规划')
       assert.ok(view().workflow?.state?.technical_plan)
       assert.ok(view().workflow?.state?.technical_plan_baseline)
       await render(source, '/workspace/a', null)
-      assert.equal(calls.length, 3)
+      assert.equal(calls.length, 4)
     }
   )
 })

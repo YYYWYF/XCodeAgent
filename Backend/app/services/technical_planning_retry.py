@@ -38,13 +38,18 @@ def technical_planning_clarification_request(
 ) -> str:
     """补充当前技术修改的问题时保留原意，普通新修改仍仅使用本轮文字。"""
 
-    from app.agents.main.technical_plan_revision_scope import CLARIFICATION_MODE
+    from app.domain.technical_plan_changeset import CLARIFICATION_MODE
     from app.services.requirement_clarification import requirement_clarification_request
 
     clarification = state.get("clarification") or {}
     if clarification.get("mode") != CLARIFICATION_MODE:
         return request.strip()
     original = str(state.get("design_change_generation_request") or state.get("request") or "")
+    # 底部输入没有卡片答案键，须带上原问题才能理解“前者”等简短答复。
+    if not answers and request.strip():
+        questions = [item["question"] for item in clarification.get("questions", []) if item.get("question")]
+        if questions:
+            original += "\n\n本轮澄清问题：\n" + "\n".join(questions)
     # 复用已有问答转文本规则，保留问题、选项含义、其他补充和原修改要求。
     return requirement_clarification_request(original, clarification, answers or {}, request)
 
@@ -68,7 +73,8 @@ def prepare_technical_planning_retry(
         raise ValueError("技术规划重试缺少上次用户要求。")
     # 已落盘的正式/待确认计划优先；无落盘计划时保留当前事务已有计划。
     path = current_technical_plan_json_path(state)
-    baseline = load_project_plan_json(path, hydrate_detail_designs=True) if path.is_file() else state.get("technical_plan")
+    readable = path.is_file() or path.with_suffix(".md").is_file()
+    baseline = load_project_plan_json(path, hydrate_detail_designs=True) if readable else state.get("technical_plan")
     baseline = deepcopy(baseline) if isinstance(baseline, dict) and baseline else {}
     # 正式文件和展示状态可能带派生字段；生成基线只保留业务内容。
     baseline = drop_generated_fields(baseline)
@@ -108,6 +114,7 @@ def prepare_technical_planning_retry(
         ),
         "application_planning_interaction": {},
         "technical_plan_candidate": {},
+        "technical_plan_candidate_markdown": "",
         "technical_plan_candidate_sha256": "",
         "technical_plan_repair_candidate": {},
         "technical_plan_repair_errors": [],

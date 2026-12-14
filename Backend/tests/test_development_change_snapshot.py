@@ -18,6 +18,7 @@ from app.services.development_change_snapshot import (
 )
 from app.services.product_plan_carryover import write_product_plan_carryover
 from app.services.technical_plan_carryover import write_technical_plan_carryover
+from app.workspace.technical_plan_source import render_source, parse_source
 
 
 class DevelopmentChangeSnapshotTests(unittest.TestCase):
@@ -38,6 +39,7 @@ class DevelopmentChangeSnapshotTests(unittest.TestCase):
         """构造包含页面、实体和接口变更标记的最小展示计划。"""
 
         return {
+            "architecture": {},
             "pages": [{"pageId": "home", "_change_status": "modified"}],
             "entities": [{"id": "greeting", "_change_status": "unchanged"}],
             "api_contracts": [{
@@ -55,7 +57,18 @@ class DevelopmentChangeSnapshotTests(unittest.TestCase):
     def _seed_baseline(self, technical: dict, product: dict) -> None:
         """冻结上一迭代产品页面及技术规划，测试中不推进该基线。"""
 
-        write_technical_plan_carryover(self.workspace, source_branch="v1_0", plan=deepcopy(technical))
+        # 补齐测试用精简对象的正式表格列，保留原对象引用以便继续模拟用户编辑。
+        source = render_source(technical)
+        def complete(target, parsed):
+            """只填默认列，保留展示标记及后续修改引用。"""
+            if isinstance(parsed, dict):
+                for key, value in parsed.items():
+                    complete(target.setdefault(key, deepcopy(value)), value)
+            elif isinstance(parsed, list):
+                for item, value in zip(target, parsed, strict=True):
+                    complete(item, value)
+        complete(technical, parse_source(source))
+        write_technical_plan_carryover(self.workspace, source_branch="v1_0", plan=deepcopy(technical), markdown=source)
         write_product_plan_carryover(self.workspace, source_branch="v1_0", pages={
             page["pageId"]: {"requirement": page, "definition": {}, "development_page": page}
             for page in product["pages"]
@@ -106,7 +119,7 @@ class DevelopmentChangeSnapshotTests(unittest.TestCase):
         contract["schemas"] = {"Response": {"type": "object", "properties": {"state": {"type": "string"}}}, "Other": {"type": "string"}}
         contract["endpoints"][0]["response_schema_ref"] = "Response"
         contract["endpoints"].append({"id": "other", "response_schema_ref": "Other"})
-        technical["pages"][0]["references"] = {"action_implementations": [{"stepBindings": [{"endpointId": "greeting_api.get"}]}]}
+        technical["pages"][0]["references"] = {"action_implementations": [{"actionId": "view", "stepBindings": [{"stepId": "load", "endpointId": "greeting_api.get"}]}]}
         self._seed_baseline(technical, self._product())
         contract["schemas"]["Response"]["properties"]["state"]["type"] = "boolean"
         snapshot = self._snapshot(technical)

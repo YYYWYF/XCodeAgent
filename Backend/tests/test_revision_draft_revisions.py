@@ -1,6 +1,5 @@
 """验证正式技术草稿连续修改及失败后的原稿保留，不调用真实模型。"""
 
-import json
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -14,8 +13,11 @@ from app.graph.nodes.application_revision import (
 )
 from app.workspace.plan_documents import commit_technical_plan_document
 from app.workspace.revision_draft_documents import load_revision_draft, revision_draft_directory
-from tests.test_technical_plan_content_changes import _changeset
-from tests.test_technical_planning_recovery_journey import TechnicalPlanningRecoveryJourneyHarness
+from app.workspace.technical_plan_documents import read_technical
+from app.workspace.technical_plan_source import render_source
+from tests.test_technical_plan_content_changes import _markdown_changeset
+from tests.test_technical_plan_whole import TODO_PRD, DOCUMENT
+from tests.test_technical_plan_json_storage import TechnicalWorkspace
 
 
 class RevisionDraftRevisionsTests(unittest.TestCase):
@@ -24,7 +26,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
     def setUp(self) -> None:
         """准备正式版本及包含第一轮修改的独立待确认草稿。"""
 
-        self.harness = TechnicalPlanningRecoveryJourneyHarness()
+        self.harness = TechnicalWorkspace(product_source=TODO_PRD, technical_body=DOCUMENT)
         self.addCleanup(self.harness.close)
         self.workspace = self.harness.workspace
         self.active = SimpleNamespace(
@@ -35,8 +37,8 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
             {**self.harness.candidate, "confirmation_status": "confirmed"},
         ))
         self.canonical_before = self.canonical.read_bytes()
-        first = _changeset(self.harness.candidate, self.active.request, [{
-            "op": "replace", "path": "/architecture/frontend",
+        first = _markdown_changeset(self.harness.candidate, self.active.request, [{
+            "op": "replace", "path": "/架构",
             "expectedBefore": self.harness.candidate["architecture"]["frontend"],
             "value": self.harness.candidate["architecture"]["frontend"] + " 第一轮增加前端说明。",
         }])
@@ -71,16 +73,16 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
             with self.subTest(section=section):
                 _, previous = self._load()
 
-                def planner(requirement, document, request, *, feedback):
+                def planner(requirement, document, request, *, feedback, allow_clarification):
                     """验证模型只收到当前草稿的业务投影，并返回本轮单项操作。"""
 
-                    from app.services.technical_plan_changeset import revision_document
-                    self.assertEqual(document, revision_document(previous))
+                    self.assertFalse(allow_clarification)
+                    self.assertEqual(document, {"markdown": render_source(previous)})
                     self.assertIn(self.active.request, request)
                     self.assertIn(feedback_text, request)
-                    old = document["architecture"][section]
-                    return _changeset(document, request, [{
-                        "op": "replace", "path": f"/architecture/{section}",
+                    old = previous["architecture"][section]
+                    return _markdown_changeset(previous, request, [{
+                        "op": "replace", "path": "/架构",
                         "expectedBefore": old, "value": old + f" 本轮{feedback_text}。",
                     }])
 
@@ -99,7 +101,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
                 self.assertEqual(self.canonical.read_bytes(), self.canonical_before)
 
         _confirm_current_draft(self.workspace, self.active, "technical-plan")
-        confirmed = json.loads(self.canonical.read_text(encoding="utf-8"))
+        confirmed = read_technical(self.canonical).plan
         self.assertEqual(confirmed["architecture"], current["architecture"])
         self.assertEqual(confirmed["confirmation_status"], "confirmed")
         self.assertFalse(self.directory.exists())
@@ -107,7 +109,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
     def test_model_failure_preserves_original_draft_for_confirmation(self) -> None:
         """模型异常后草稿及元数据字节不变，原版本仍可通过真实确认逻辑。"""
 
-        before = {name: (self.directory / name).read_bytes() for name in ("artifact.json", "metadata.json")}
+        before = {name: (self.directory / name).read_bytes() for name in ("artifact.json", "artifact.md", "metadata.json")}
         _, previous = self._load()
         with patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset", side_effect=RuntimeError("模型暂不可用")):
             with self.assertRaisesRegex(RuntimeError, "模型暂不可用"):
@@ -116,7 +118,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
             self.assertEqual((self.directory / name).read_bytes(), content)
         self.assertEqual(self.canonical.read_bytes(), self.canonical_before)
         _confirm_current_draft(self.workspace, self.active, "technical-plan")
-        confirmed = json.loads(self.canonical.read_text(encoding="utf-8"))
+        confirmed = read_technical(self.canonical).plan
         self.assertEqual(confirmed["architecture"], previous["architecture"])
 
     def test_added_then_removed_endpoint_is_absent_from_draft_and_confirmed_plan(self) -> None:
@@ -129,16 +131,20 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
             "id": contract["id"] + ".temporary",
             "path": contract["endpoints"][0]["path"] + "/temporary",
         }
-        path = f"/api_contracts/{contract['id']}/endpoints/{endpoint['id']}"
+        path = f"/接口 {contract['id']}"
+        first = contract["endpoints"][0]
+        original_row = next(line for line in render_source(previous).splitlines() if line.startswith("| " + first["id"] + " |"))
+        added_row = original_row.replace(first["id"], endpoint["id"]).replace(first["path"], endpoint["path"])
+        pair = original_row + "\n" + added_row
         for operation, feedback in (("add", "新增临时接口"), ("remove", "撤回临时接口")):
             with self.subTest(operation=operation):
                 _, previous = self._load()
                 request = f"{self.active.request}\n\n本轮草稿修改意见：{feedback}"
-                change = {"op": operation, "path": path}
-                change["value" if operation == "add" else "expectedBefore"] = endpoint
+                change = {"op": "replace", "path": path, "expectedBefore": original_row if operation == "add" else pair,
+                          "value": pair if operation == "add" else original_row}
                 with patch(
                     "app.agents.main.technical_plan_revision.plan_technical_plan_changeset",
-                    return_value=_changeset(previous, request, [change]),
+                    return_value=_markdown_changeset(previous, request, [change]),
                 ):
                     result = self._revise(feedback)
                 _, current = self._load()
@@ -147,20 +153,20 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
                 self.assertEqual(result["technical_plan_baseline"], previous)
                 self.assertEqual(self.canonical.read_bytes(), self.canonical_before)
         _confirm_current_draft(self.workspace, self.active, "technical-plan")
-        confirmed = json.loads(self.canonical.read_text(encoding="utf-8"))
+        confirmed = read_technical(self.canonical).plan
         self.assertNotIn(endpoint["id"], {item["id"] for item in confirmed["api_contracts"][0]["endpoints"]})
 
     def test_invalid_candidate_preserves_original_draft_for_retry(self) -> None:
         """真实校验拒绝新候选后保留旧稿及元数据，随后重试仍从旧稿继续修改。"""
 
-        before = {name: (self.directory / name).read_bytes() for name in ("artifact.json", "metadata.json")}
+        before = {name: (self.directory / name).read_bytes() for name in ("artifact.json", "artifact.md", "metadata.json")}
         _, previous = self._load()
-        def invalid_planner(requirement, document, request, *, feedback):
+        def invalid_planner(requirement, document, request, *, feedback, allow_clarification):
             """返回语法合法但中文规则不合法的操作，验证全局校验保留原稿。"""
 
-            return _changeset(document, request, [{
-                "op": "replace", "path": "/architecture/frontend",
-                "expectedBefore": document["architecture"]["frontend"],
+            return _markdown_changeset(previous, request, [{
+                "op": "replace", "path": "/架构",
+                "expectedBefore": previous["architecture"]["frontend"],
                 "value": "An English explanation without Chinese characters.",
             }])
 
@@ -173,19 +179,18 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
         for name, content in before.items():
             self.assertEqual((self.directory / name).read_bytes(), content)
         self.assertEqual(self.canonical.read_bytes(), self.canonical_before)
-        def retry_planner(requirement, document, request, *, feedback):
+        def retry_planner(requirement, document, request, *, feedback, allow_clarification):
             """重试始终基于保留的旧草稿，不复用失败候选。"""
 
-            return _changeset(document, request, [{
-                "op": "replace", "path": "/architecture/backend",
-                "expectedBefore": document["architecture"]["backend"],
-                "value": document["architecture"]["backend"] + " 重试补充后端说明。",
+            return _markdown_changeset(previous, request, [{
+                "op": "replace", "path": "/架构",
+                "expectedBefore": previous["architecture"]["backend"],
+                "value": previous["architecture"]["backend"] + " 重试补充后端说明。",
             }])
 
         with patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset", side_effect=retry_planner) as planner:
             result = self._revise("补充后端说明")
-        from app.services.technical_plan_changeset import revision_document
-        self.assertEqual(planner.call_args.args[1], revision_document(previous))
+        self.assertEqual(planner.call_args.args[1], {"markdown": render_source(previous)})
         self.assertEqual(result["technical_plan_baseline"], previous)
         self.assertIn("重试补充后端说明", result["technical_plan"]["architecture"]["backend"])
         self.assertEqual(self.canonical.read_bytes(), self.canonical_before)

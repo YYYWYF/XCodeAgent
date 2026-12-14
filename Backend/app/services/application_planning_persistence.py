@@ -486,19 +486,20 @@ def _confirmed_artifacts(state: dict[str, Any], workspace: Path) -> dict[str, An
             "markdown": _document_descriptor(workspace, root / PRD, "需求文档", "markdown", ".devagentstudio/specs"),
             "json": _document_descriptor(workspace, root / PRODUCT, "产品索引", "json", ".devagentstudio/specs"),
         }
-    return {
-        "requirementSpec": documents,
-        "productPlan": documents,
-        "technicalPlan": {
-            "json": _document_descriptor(
-                workspace,
-                state.get("technical_plan_json_path") or workspace / WORKSPACE_ARTIFACT_DIR / "plans" / "technical-plan.json",
-                "技术规划内部数据",
-                "json",
-                ".devagentstudio/plans",
+    from app.workspace.technical_plan_documents import LOCK as technical_lock, read_technical
+    from app.services.technical_plan_merger import strip_change_status
+
+    path = root / "plans/technical-plan.json"
+    with technical_lock:
+        if read_technical(path).plan != strip_change_status(technical_plan):
+            raise ValueError("正式技术规划与本轮确认内容不一致，请重新审阅。")
+        technical = {
+            "markdown": _document_descriptor(
+                workspace, path.with_suffix(".md"), "技术规划原文", "markdown", ".devagentstudio/plans",
             ),
-        },
-    }
+            "json": _document_descriptor(workspace, path, "技术规划验收索引", "json", ".devagentstudio/plans"),
+        }
+    return {"requirementSpec": documents, "productPlan": documents, "technicalPlan": technical}
 
 
 def confirm_application_planning_artifacts(state: dict[str, Any]) -> dict[str, Any]:

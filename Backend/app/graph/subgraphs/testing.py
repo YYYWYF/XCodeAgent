@@ -14,6 +14,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agents.repair_planner import plan_repairs_with_repair_planner_agent
 from app.agents.tool_activity_stream import ToolActivityCallback
+from app.branding import WORKSPACE_ARTIFACT_DIR_NAME
 from app.graph.nodes.common import capture_agent_file_changes, workspace_from_state
 from app.graph.nodes.confirmation import extract_confirmation_answer, user_confirmed_text
 from app.graph.state import ProjectState
@@ -554,6 +555,8 @@ def collect_unit_test_targets(state: ProjectState) -> dict[str, Any]:
         or ".devagentstudio/plans/build-task-plan.json",
         "technical_plan_json_path": state.get("technical_plan_json_path")
         or ".devagentstudio/plans/technical-plan.json",
+        # 只提供正式原文的工具虚拟路径，按需读取时不依赖宿主机目录或分隔符。
+        "technical_plan_markdown_path": f"/{WORKSPACE_ARTIFACT_DIR_NAME}/plans/technical-plan.md",
     }
     return {
         "unit_test_generation_context": context,

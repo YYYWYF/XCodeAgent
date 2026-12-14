@@ -13,6 +13,7 @@ def find_workbench_document_review(files, state: dict, lifecycle) -> DocumentRev
         metadata, artifact = load_revision_draft(files.workspace, change_id=active.change_id, artifact_key="technical-plan")
         directory = revision_draft_directory(files.workspace, change_id=active.change_id, artifact_key="technical-plan")
         files.track(directory / "artifact.json")
+        files.track(directory / "artifact.md")
         files.track(directory / "metadata.json")
         baseline, _ = files.read("plans/technical-plan.json", required=True)
         from app.services.artifact_invalidation import canonical_sha256

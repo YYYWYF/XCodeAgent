@@ -204,7 +204,8 @@ def _target_change_status(
 def read_confirmed_technical_plan(workspace: str | Path) -> dict[str, Any]:
     """供内部接口调试只读获取当前正式技术规划。"""
     path = Path(workspace) / WORKSPACE_ARTIFACT_DIR / "plans/technical-plan.json"
-    value = json.loads(path.read_text(encoding="utf-8"))
+    from app.workspace.technical_plan_documents import read_technical
+    value = read_technical(path).plan
     if not isinstance(value, dict) or value.get("confirmation_status") != "confirmed":
         raise ValueError("technical-plan 尚未确认。")
     return value

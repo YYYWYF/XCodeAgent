@@ -63,7 +63,6 @@ class TechnicalPlanFragmentWorkflowTests(IsolatedAsyncioTestCase):
         with (
             patch("app.config.Settings.from_env", side_effect=h.current_settings),
             patch("app.agents.main.technical_plan_editor.create_chat_model", side_effect=models),
-            patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope", return_value=({}, {}, [])),
             patch("app.agents.main.technical_plan_revision.create_chat_model", side_effect=revision_models or AssertionError("首版不得进入修订 Agent")),
             patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset", side_effect=changesets or AssertionError("首版不得进入直接修订")),
             patch("app.agents.main.planner._invoke_live_chat_model", side_effect=full_generation or AssertionError("已有候选后不能整份重生成")),

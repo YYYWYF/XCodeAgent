@@ -435,10 +435,10 @@ def _register_technical_plan_carryover(
     """
 
     try:
-        plan = json.loads(
-            (devagentstudio_dir / "plans" / "technical-plan.json").read_text(encoding="utf-8")
-        )
-    except (OSError, json.JSONDecodeError):
+        from app.workspace.technical_plan_documents import read_technical
+        document = read_technical(devagentstudio_dir / "plans" / "technical-plan.json")
+        plan = document.plan
+    except (OSError, ValueError):
         write_technical_plan_carryover(workspace_root, source_branch=source_branch, plan=None)
         return
 
@@ -454,7 +454,7 @@ def _register_technical_plan_carryover(
         workspace_root,
         source_branch=source_branch,
         # 剥掉每轮必然变化的派生字段，避免下一轮 diff 把它们全标成"修改"。
-        plan=drop_generated_fields(plan),
+        plan=drop_generated_fields(plan), markdown=document.text,
     )
 
 

@@ -24,12 +24,14 @@ def _broken_movie_technical_plan() -> str:
   "api_contracts": [
     {
       "id": "movie_api",
+      "name": "电影管理",
       "entity_ids": [],
       "base_path": "/api/movies",
       "schemas": {},
       "endpoints": [
         {
           "id": "movie_api.delete",
+          "name": "删除电影",
           "method": "DELETE",
           "path": "/api/movies/{movieId}",
           "summary": "删除电影"

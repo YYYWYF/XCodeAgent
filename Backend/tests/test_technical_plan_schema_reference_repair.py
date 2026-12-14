@@ -10,10 +10,12 @@ from app.agents.main import planner
 from app.agents.main.technical_plan_contract_batch_validation import SchemaPlanRepairRequired, validate_schema_fields
 from app.agents.main.technical_plan_contract_batch_prompts import schema_fields_prompt
 from app.agents.main.technical_plan_contract_budget import contract_part_prefix
+from app.agents.main.technical_plan_fragment_retry import PlanningFragmentFailed
 from app.agents.main.technical_plan_generation import generate_technical_plan_sections
 from app.graph.nodes.planning import _generate_valid_technical_plan
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
-from tests.test_technical_plan_contract_batches import BatchModel, batch_fixture
+from tests.technical_plan_markdown_fixture import formal_contracts, model_text, plan_text
+from tests.test_technical_plan_contract_batches import BatchModel, after_truncation, batch_fixture, truncate_whole_order
 from tests.test_technical_plan_modular_generation import modular_fixture
 
 
@@ -29,29 +31,26 @@ def reference_fixture():
     requirement["confirmed_product_plan"]["pages"].append(other_requirement["confirmed_product_plan"]["pages"][2])
     order["schemas"]["Output"]["properties"]["details"] = {"type": "array", "items": {"$ref": "Detail"}, "description": "订单详情集合。"}
     order["schemas"]["Detail"] = {"type": "object", "properties": {
-        "code": {"type": "string", "description": "订单编号。", "entity_field_ref": "Order.code"}}, "required": ["code"]}
+        "code": {"type": "string", "description": "订单编号。"}}}
     bad["schemas"][0]["fields"].append("details")
-    bad["schemas"].append({"name": "Detail", "base": {"type": "object"}, "fields": ["code"], "required": ["code"], "references": []})
+    bad["schemas"].append({"name": "Detail", "base": {"type": "object"}, "fields": ["code"], "required": [], "references": []})
     good = deepcopy(bad)
     good["schemas"][0]["references"] = ["Detail"]
     return requirement, catalog, order, page, customer, other_pages[2], bad, good
 
 
-def routed_model(catalog, order, page, customer, customer_page, plan):
+def routed_model(catalog, order, page, customer, plan):
     """只替换两个模块的模型输出，目录、字段、预算和存储使用生产实现。"""
 
     model = BatchModel(catalog, order, page, plan)
 
     def invoke(prompt, **kwargs):
-        """按实际目标返回客户小契约、客户页面或订单分批响应。"""
+        """按实际目标返回客户契约或订单分批响应，页面映射复用目录生成逻辑。"""
 
         stage = prompt.splitlines()[0]
         if "单个 API Contract" in stage:
             model.prompts.append(prompt)
-            return json.dumps({"api_contracts": [customer]})
-        if "单页技术引用" in stage and '目标页面：{"pageId": "customers"' in prompt:
-            model.prompts.append(prompt)
-            return json.dumps({"pages": [customer_page]})
+            return model_text({"api_contracts": [customer]})
         return model(prompt)
 
     return model, invoke
@@ -83,66 +82,79 @@ class TechnicalPlanSchemaReferenceRepairTests(TestCase):
                 properties = {name: {"type": "integer", "description": "分页数值。"}
                     for name in ("total", "pageSize", "current")}
                 properties["list"] = {"type": "array", "items": {"type": "string"}, "description": "订单结果。"}
-                contract["schemas"] = {"Output": {"type": "object", "properties": properties, "required": list(properties)}}
-                plan["schemas"][0].update(fields=list(properties), required=list(properties))
+                contract["schemas"] = {"Output": {"type": "object", "properties": properties}}
+                plan["schemas"][0].update(fields=list(properties), required=[])
                 good_contract, good_plan = deepcopy(contract), deepcopy(plan)
                 if issue == "required":
-                    plan["schemas"][0]["required"].remove("pageSize")
+                    # 只用于响应的字段不得声明必填，错误目录会在冻结前被拒绝。
+                    plan["schemas"][0]["required"] = ["pageSize"]
                 else:
                     properties["total"]["type"] = "string"
                 model = BatchModel(catalog, contract, page, plan)
-                with self.assertRaisesRegex(SchemaPlanRepairRequired, "冻结 Schema 响应"):
-                    generate_technical_plan_sections(requirement, invoke=model)
+                expected = (PlanningFragmentFailed, "未用于请求体") if issue == "required" else (SchemaPlanRepairRequired, "冻结 Schema 响应")
+                def invalid(prompt):
+                    """模拟目录行连续修正失败，保留首次及当前版本。"""
+                    if prompt.startswith("技术规划局部修复"):
+                        self.assertIn("| Output |", prompt)
+                        return "非法行"
+                    return model(prompt)
+
+                with self.assertRaisesRegex(*expected):
+                    after_truncation(requirement, invoke=invalid)
                 store = TechnicalPlanFragmentStore(workspace)
                 digest = json.loads(store.path.read_text())["inputSha256"]
                 prefix = contract_part_prefix(contract["id"])
                 self.assertEqual(set(store.load(digest)), {"catalog", prefix + "mode"})
                 self.assertEqual(model.endpoint_groups, [], "接口阶段没有 Schema 修改权限，不能空转重试")
                 resumed = BatchModel(catalog, good_contract, page, good_plan)
-                result = generate_technical_plan_sections(requirement, invoke=resumed)
+                def repair_row(prompt):
+                    """恢复时只更正目录中的一行，不重发已生成的类型目录。"""
+                    if prompt.startswith("技术规划局部修复"):
+                        return next(line for line in plan_text(good_plan).splitlines() if line.startswith("| Output |"))
+                    return resumed(prompt)
+
+                result = generate_technical_plan_sections(requirement, invoke=repair_row)
                 self.assertEqual(result["api_contracts"], [good_contract])
-                self.assertEqual(sum("contract_schema_plan" in prompt.splitlines()[0] for prompt in resumed.prompts), 1)
+                self.assertFalse(any("contract_schema_plan" in prompt.splitlines()[0] for prompt in resumed.prompts))
                 self.assertFalse(any("catalog" in prompt.splitlines()[0] for prompt in resumed.prompts))
 
-    def test_missing_registered_reference_atomically_replans_only_own_contract_and_resumes(self):
-        """真实落盘撤下错误目录及其字段，重启式续跑保留已完成客户 Contract 和全局目录。"""
+    def test_missing_registered_reference_updates_only_its_directory_entry(self):
+        """准确补齐已注册的引用，重启后保留完整字段和其他 Contract。"""
 
         requirement, catalog, order, page, customer, customer_page, bad, good = reference_fixture()
-        model, invoke = routed_model(catalog, order, page, customer, customer_page, bad)
+        model, invoke = routed_model(catalog, order, page, customer, bad)
         prefix = contract_part_prefix(order["id"])
         with tempfile.TemporaryDirectory() as workspace:
             requirement["technical_plan_generation_workspace"] = workspace
-            with self.assertRaisesRegex(SchemaPlanRepairRequired, "Output.*漏声明引用.*Detail"):
-                generate_technical_plan_sections(requirement, invoke=invoke)
+            after_truncation(requirement, invoke=invoke)
             store = TechnicalPlanFragmentStore(workspace)
             digest = json.loads(store.path.read_text())["inputSha256"]
             retained = store.load(digest)
-            self.assertEqual(set(retained), {"catalog", "contract:customers_api", prefix + "mode"})
+            self.assertEqual(retained[prefix + "plan"], good)
             self.assertEqual(retained["contract:customers_api"], customer)
-            resumed, invoke = routed_model(catalog, order, page, customer, customer_page, good)
+            resumed, invoke = routed_model(catalog, order, page, customer, good)
             result = generate_technical_plan_sections(requirement, invoke=invoke)
             self.assertEqual(result["api_contracts"], [customer, order])
+            self.assertEqual(result["pages"], [page, customer_page])
             self.assertFalse(any("catalog" in prompt.splitlines()[0] or "单个 API Contract" in prompt.splitlines()[0]
                 for prompt in resumed.prompts))
-            self.assertEqual(sum("contract_schema_plan" in prompt.splitlines()[0] for prompt in resumed.prompts), 1)
+            self.assertEqual(resumed.prompts, [])
             self.assertEqual(store.load(digest)[prefix + "plan"], good)
 
-    def test_existing_budget_returns_to_schema_plan_instead_of_repeating_fields(self):
-        """在原三轮总预算内先重建漏引用目录，下一轮完成同一 Contract。"""
+    def test_existing_reference_needs_no_model_replay(self):
+        """已有的引用不需要模型重写目录。"""
 
         requirement, catalog, order, page, customer, customer_page, bad, good = reference_fixture()
-        model, invoke = routed_model(catalog, order, page, customer, customer_page, bad)
+        model, invoke = routed_model(catalog, order, page, customer, bad)
         plans = []
 
         def repair(prompt, **kwargs):
-            """首份目录遗漏引用，收到明确目录修复反馈后才返回正确引用图。"""
+            """首份目录遗漏引用，不应再向模型索取整个目录。"""
 
+            truncate_whole_order(prompt)
             if "contract_schema_plan" in prompt.splitlines()[0]:
                 plans.append(prompt)
-                model.plan = bad if len(plans) == 1 else good
-                if len(plans) > 1:
-                    self.assertIn("Output.references", prompt)
-                    self.assertIn("Detail", prompt)
+                self.assertEqual(len(plans), 1)
             return invoke(prompt)
 
         with patch.object(planner, "_invoke_prompt_with_chat_model", side_effect=repair), patch(
@@ -150,13 +162,15 @@ class TechnicalPlanSchemaReferenceRepairTests(TestCase):
                 "app.graph.nodes.planning._planning_token_callback"):
             result, errors, _ = _generate_valid_technical_plan({}, requirement, None)
         self.assertIsNotNone(result, errors)
-        self.assertEqual(result["api_contracts"], [customer, order])
-        self.assertEqual(len(plans), 2)
+        self.assertEqual(result["api_contracts"], formal_contracts([customer, order]))
+        self.assertEqual(len(plans), 1)
         self.assertEqual(sum("单个 API Contract" in prompt.splitlines()[0] for prompt in model.prompts), 1)
-        for prompt in model.prompts:
-            if "单页技术引用" in prompt.splitlines()[0]:
-                self.assertNotIn("Output.references", prompt)
-                self.assertIn(requirement["planning_adjustment_request"], prompt)
+        mappings = [prompt for prompt in model.prompts if "catalog_bindings" in prompt.splitlines()[0]]
+        self.assertEqual(len(mappings), 2, "修复契约不能重复生成两个页面的接口映射。")
+        self.assertEqual(result["pages"], [page, customer_page])
+        for prompt in mappings:
+            self.assertNotIn("Output.references", prompt)
+            self.assertIn(requirement["planning_adjustment_request"], prompt)
 
     def test_unregistered_reference_does_not_request_directory_rebuild(self):
         """字段捏造名称属于当前字段错误，不能借此撤下整个冻结目录。"""
@@ -168,13 +182,13 @@ class TechnicalPlanSchemaReferenceRepairTests(TestCase):
         self.assertNotIsInstance(caught.exception, SchemaPlanRepairRequired)
 
     def test_qualified_ref_is_rejected_and_prompt_supplies_exact_bare_examples(self):
-        """OpenAPI 前缀不能作为别名接受；提示给出当前注册名的完整 JSON 引用示例。"""
+        """OpenAPI 前缀不能作为别名接受；提示提供当前注册名供类型列选用。"""
 
         requirement, catalog, _, _, _, _, bad, _ = reference_fixture()
         spec, schema = catalog["contracts"][1], bad["schemas"][0]
         prompt = schema_fields_prompt(requirement, catalog, spec, bad, schema, ["code_0"])
         context = next(json.loads(line) for line in reversed(prompt.splitlines()) if line.startswith("{"))
-        self.assertEqual(context["schema_ref_examples"], [{"$ref": item["name"]} for item in bad["schemas"]])
+        self.assertEqual([item["name"] for item in context["registry"]], [item["name"] for item in bad["schemas"]])
         with self.assertRaisesRegex(ValueError, "禁止 #/components/schemas/") as caught:
             validate_schema_fields({"properties": {"code_0": {"$ref": "#/components/schemas/Detail"}}},
                 schema=schema, fields=["code_0"], catalog=catalog, spec=spec, plan=bad)

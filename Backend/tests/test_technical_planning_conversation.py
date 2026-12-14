@@ -32,9 +32,6 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
         self.h = TechnicalPlanningRecoveryJourneyHarness()
         self.settings = patch("app.config.Settings.from_env", side_effect=self.h.current_settings)
         self.settings.start()
-        self.scope = patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope",
-                           return_value=({}, {}, []))
-        self.scope.start()
         await self.h.initialize_graph()
         with patch("app.graph.nodes.planning._generate_valid_technical_plan", side_effect=RuntimeError("模型请求失败")):
             await self.h.run_initial()
@@ -44,7 +41,6 @@ class TechnicalPlanningConversationTests(unittest.IsolatedAsyncioTestCase):
         """关闭工作区连接和模型配置替身。"""
         await close_workflow_checkpointer_for_workspace(workspace=str(self.h.workspace))
         self.h.close()
-        self.scope.stop()
         self.settings.stop()
 
     async def _send(self, action="classify", request="为什么报错？", **identity):

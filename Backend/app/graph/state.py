@@ -114,6 +114,8 @@ class ProjectState(TypedDict, total=False):
     product_plan_json_path: str
     clarification: dict[str, Any]
     technical_plan: dict[str, Any]
+    technical_plan_source_sha256: str
+    technical_plan_edit_error: str
     # 仅供本轮变更审阅的修改前快照，不参与生成、确认或配置决策。
     technical_plan_baseline: dict[str, Any]
     # 基线来源标记：`resumed` 表示沿用 state 中的本轮规划，空串表示按磁盘/交接记录重算。
@@ -121,6 +123,7 @@ class ProjectState(TypedDict, total=False):
     technical_plan_json_path: str
     application_planning_recovery_boundary: dict[str, Any]
     technical_plan_candidate: dict[str, Any]
+    technical_plan_candidate_markdown: str
     technical_plan_candidate_sha256: str
     # 带本轮 `_change_status` 的展示版候选：只用于确认界面分区，绝不校验 / 落盘。
     technical_plan_candidate_diff: dict[str, Any]

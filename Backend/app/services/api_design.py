@@ -45,7 +45,9 @@ from app.domain.api_design_database import DatabaseJoin, parse_database_joins
 from app.domain.api_design_static import StaticBinding, StaticSourceField, validate_static_design
 from app.services.api_design_values import validate_value_references, value_rule_summary
 from app.services.api_design_mapping_rules import (
+    endpoint_change_reason,
     mapping_business_description,
+    mapping_field_changes,
     mapping_processing_type,
     mapping_sources,
     validate_unique_sources,
@@ -240,11 +242,18 @@ def initial_api_design_payload(
                 for field in endpoint_nodes
             ],
         }
+    status = endpoint_design_status(workspace_root, api_contract_id, endpoint_id)
+    # 引用名不变时，响应类型内部仍可能增删字段。此时编辑器必须允许直接修改已有映射。
+    if existing and status["designed"]:
+        try:
+            _validate_persisted_design(project_plan, contract, endpoint, existing)
+        except ValueError as exc:
+            status = {"status": "stale", "designed": False, "reason": str(exc)}
     return {
         "endpoint": {**endpoint, "apiContractId": api_contract_id},
         "endpointFields": endpoint_nodes,
         "draft": draft,
-        "existingStatus": endpoint_design_status(workspace_root, api_contract_id, endpoint_id),
+        "existingStatus": status,
     }
 
 
@@ -790,14 +799,11 @@ def _query_conditions(query: DatabaseQuery | None) -> list[DatabaseQueryConditio
 def _validate_query_references(query: DatabaseQuery | None, endpoint_nodes: list[dict[str, Any]]) -> None:
     """要求每个接口参数右值精确引用当前请求字段快照。"""
 
-    expected = {_endpoint_field_key(item): _endpoint_field_snapshot(item) for item in endpoint_nodes if item.get("side") == "request"}
     for condition in _query_conditions(query):
+        # 取值规则统一核对请求参数身份、类型和必填要求，说明文案不参与匹配。
         _validate_value_rule(condition.right, endpoint_nodes, condition.type, condition.operator)
         if not isinstance(condition.right, EndpointQueryRight):
             continue
-        payload = condition.right.endpoint_field.model_dump(mode="json", by_alias=True)
-        if expected.get(_endpoint_field_key(payload)) != payload:
-            raise ApiDesignError(f"查询条件引用的接口参数不属于当前 Endpoint：{payload.get('path')}。")
         if condition.operator not in _allowed_filter_operators(condition.right.endpoint_field.type, condition.type):
             raise ApiDesignError(f"查询运算符与接口参数或数据库列类型不兼容：{condition.column}。")
         source = DatabaseSourceField(sourceId=condition.source_id, schema=condition.schema_name, table=condition.table, column=condition.column, type=condition.type, usage="read")
@@ -808,11 +814,6 @@ def _validate_query_references(query: DatabaseQuery | None, endpoint_nodes: list
 def _validate_database_writes(writes: list[DatabaseWriteMapping], endpoint_nodes: list[dict[str, Any]]) -> None:
     """校验目标列唯一性、接口参数身份及写入值类型。"""
 
-    expected = {
-        _endpoint_field_key(item): _endpoint_field_snapshot(item)
-        for item in endpoint_nodes
-        if item.get("side") == "request"
-    }
     target_columns: set[tuple[str, str, str, str]] = set()
     table_identities: set[tuple[str, str, str]] = set()
     for write in writes:
@@ -825,9 +826,6 @@ def _validate_database_writes(writes: list[DatabaseWriteMapping], endpoint_nodes
         _validate_value_rule(write.right, endpoint_nodes, write.type)
         if isinstance(write.right, EndpointQueryRight):
             parameter = write.right.endpoint_field
-            payload = parameter.model_dump(mode="json", by_alias=True)
-            if expected.get(_endpoint_field_key(payload)) != payload:
-                raise ApiDesignError(f"写入字段引用的接口参数不属于当前 Endpoint：{parameter.path}。")
             target_column = DatabaseSourceField(
                 sourceId=write.source_id,
                 schema=write.schema_name,
@@ -1000,9 +998,9 @@ def _validate_persisted_design(
     """重新校验已确认产物的当前字段映射，防止手工残缺产物进入 Build。"""
 
     validate_static_design(design)
-    persisted_endpoint = design.get("endpointContract")
-    if not isinstance(persisted_endpoint, dict) or persisted_endpoint != endpoint:
-        raise ApiDesignError("已确认产物中的 Endpoint 定义已被修改。")
+    reason = endpoint_change_reason(design["endpointContract"], endpoint)
+    if reason:
+        raise ApiDesignError(reason)
     field_mappings = _parse_confirmed_field_mappings(design.get("fieldMappings"))
     database_writes = _parse_database_writes(design.get("databaseWrites"))
     external_api_bindings = _parse_external_api_bindings(design.get("externalApiBindings", []))
@@ -1034,19 +1032,18 @@ def _validate_field_mappings(
         _endpoint_field_key(item): _endpoint_field_snapshot(item)
         for item in endpoint_nodes
     }
-    actual: dict[tuple[str, str, str], Any] = {}
+    actual = {}
     for mapping in mappings:
-        endpoint = mapping.endpoint_field
-        endpoint_payload = endpoint.model_dump(mode="json", by_alias=True)
+        endpoint_payload = mapping.endpoint_field.model_dump(mode="json", by_alias=True)
         key = _endpoint_field_key(endpoint_payload)
         if key in actual:
-            raise ApiDesignError(f"Endpoint 字段映射重复：{key}。")
-        expected_endpoint = expected.get(key)
-        if expected_endpoint is None:
-            raise ApiDesignError(f"字段映射包含 TechnicalPlan 不存在的 Endpoint 字段：{key}。")
-        if endpoint_payload != expected_endpoint:
-            raise ApiDesignError(f"Endpoint 字段定义被草稿修改：{key}。")
-        actual[key] = mapping
+            raise ApiDesignError(f"字段 {key[2]} 重复配置了映射。")
+        actual[key] = endpoint_payload
+    reason = mapping_field_changes(expected, actual, allow_unmapped_requests=operation is not None or allow_unconfigured_request)
+    if reason:
+        raise ApiDesignError(reason)
+    for mapping in mappings:
+        endpoint = mapping.endpoint_field
         if isinstance(mapping, UnconfiguredFieldMapping):
             if (operation is not None or allow_unconfigured_request) and endpoint.side == "request":
                 continue
@@ -1072,13 +1069,6 @@ def _validate_field_mappings(
                 if mapping.processing_type == "direct" and not _source_types_compatible(endpoint.type, source_field):
                     raise ApiDesignError(f"Endpoint 与数据源字段类型不兼容：{endpoint.path}。")
                 _validate_source_for_endpoint(endpoint, source_field, operation)
-
-    expected_keys = set(expected)
-    required_keys = {key for key, value in expected.items() if (operation is None and not allow_unconfigured_request) or value.get("side") == "response"}
-    if not required_keys.issubset(actual) or set(actual) - expected_keys:
-        missing = sorted(required_keys - set(actual))
-        extra = sorted(set(actual) - expected_keys)
-        raise ApiDesignError(f"Endpoint 字段集合与当前契约不一致，缺少 {missing}，多出 {extra}。")
 
 
 def _parse_confirmed_field_mappings(value: Any) -> list[ConfirmedFieldMapping]:
@@ -1459,6 +1449,27 @@ def _schema_leaf_fields(
     schema = resolve_mapping_schema(schema, schemas, visited_refs)
     if not schema:
         return []
+    alternatives = schema.get("oneOf") or schema.get("anyOf")
+    if isinstance(alternatives, list) and alternatives:
+        # 同一路径只显示一次。分支独有的字段不能作为整个请求的必填项。
+        grouped: dict[str, list[EndpointFieldNode]] = {}
+        nullable = sum(branch.get("type") == "null" for branch in alternatives)
+        for branch in alternatives:
+            if branch.get("type") == "null":
+                continue
+            for field in _schema_leaf_fields(branch, schemas, side=side, location=location, prefix=prefix,
+                    required=required, visited_refs=visited_refs):
+                grouped.setdefault(field.path, []).append(field)
+        result = []
+        for path, fields in grouped.items():
+            # 必填且可空的标量仍需传键，父对象为 null 时其子字段可不出现。
+            matches = len(fields) + (nullable if path == prefix else 0)
+            result.append(fields[0].model_copy(update={
+                "type": "|".join(dict.fromkeys(item.type for item in fields)),
+                "required": matches == len(alternatives) and all(item.required for item in fields),
+                "description": fields[0].description or (str(schema.get("description") or "") if path == prefix else ""),
+            }))
+        return result
     types = schema.get("type") if isinstance(schema.get("type"), list) else [schema.get("type")]
     if "array" in types:
         return _schema_leaf_fields(
@@ -1620,6 +1631,10 @@ def _schema_type(schema: Any) -> str:
 
     if not isinstance(schema, dict):
         return "unknown"
+    alternatives = schema.get("oneOf") or schema.get("anyOf")
+    if isinstance(alternatives, list) and alternatives:
+        kinds = [_schema_type(item) for item in alternatives]
+        return "|".join(dict.fromkeys(kind for kind in kinds if kind != "null")) or "null"
     value = schema.get("type")
     if isinstance(value, list):
         return "|".join(str(item) for item in value)
