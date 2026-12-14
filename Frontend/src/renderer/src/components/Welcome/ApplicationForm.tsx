@@ -84,6 +84,7 @@ export default function ApplicationForm({
   const projectPath = Form.useWatch('projectPath', form) ?? persistedValues.projectPath
   const terminal = Form.useWatch('terminal', form) ?? persistedValues.terminal
   const branchName = Form.useWatch('branchName', form) ?? persistedValues.branchName
+  const branchNameInvalid = Boolean(validateBranchName(branchName))
   const rootPath = Form.useWatch(['menus', 'rootPath'], form) ?? persistedValues.menus.rootPath
   const requirementFiles = Form.useWatch('requirementFiles', form) ?? []
   const requirementDescription = Form.useWatch('senario', form) ?? ''
@@ -264,6 +265,8 @@ export default function ApplicationForm({
                   { required: true, whitespace: true, message: '请输入版本号' },
                   {
                     validator: (_rule, value: string) => {
+                      // 空值只由 required 提示，避免两条规则同时生成相同错误。
+                      if (!value?.trim()) return Promise.resolve()
                       const invalidReason = validateBranchName(value)
                       return invalidReason ? Promise.reject(new Error(invalidReason)) : Promise.resolve()
                     }
@@ -272,7 +275,8 @@ export default function ApplicationForm({
               >
                 <Input placeholder="v1_0" aria-label="分支名" status={branchValidation?.error ? 'error' : undefined} onChange={onBranchNameEdited} />
               </Form.Item>
-              {branchValidation ? (
+              {/* 本地格式错误由字段规则展示，反馈区只保留远端冲突与查询状态。 */}
+              {branchValidation && !branchNameInvalid ? (
                 <BranchNameFeedback validation={branchValidation} branchName={branchName} onUseSuggestion={(name) => {
                   onBranchNameEdited?.()
                   form.setFieldsValue({ branchName: name })
