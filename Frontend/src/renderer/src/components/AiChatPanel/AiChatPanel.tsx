@@ -437,7 +437,6 @@ type Props = {
   ) => Promise<RequirementSpecDraftSaveResult>
   onStopPlanning: () => Promise<void>
   onSessionHistoryReadyChange: (ready: boolean, error?: string) => void
-  onSessionStatusReadyChange: (ready: boolean, error?: string) => void
   /** 当前应用是否正在生成模板（驱动前端加载态卡片）。 */
   generatingTemplate?: boolean
   /** 从工作台错误卡片重试规划 Graph。 */
@@ -834,7 +833,6 @@ export default function AiChatPanel({
   onSavePlanningRequirementSpec,
   onStopPlanning,
   onSessionHistoryReadyChange,
-  onSessionStatusReadyChange,
   generatingTemplate,
   onRetryPlanning,
   onReconcilePlanning,
@@ -1295,11 +1293,16 @@ export default function AiChatPanel({
 
   // 已交接但未消费的入口仍展示已确认上游，避免断网或冷启动后出现空技术文档。
   const showRequirementDocuments = isDesignPhase || pendingPlanningStageEntry
+  const planningClarification = currentPlanningWorkflow
+    ? planningWorkflowClarification(currentPlanningWorkflow)
+    : undefined
+  // 当前确认卡与右侧需求文档共用一次读取。收起面板也不能绕过待确认资料的加载和错误检查。
+  const reviewingRequirements = isDesignPhase && planningClarification?.mode === 'requirement_document_confirmation'
   // ---- 技术生成实际开始前展示已确认上游，开始后展示 TechnicalPlan。 ----
   const planningDocumentView = usePlanningDocumentView(
     currentPlanningWorkflow,
     application.workspaceRoot,
-    showRightPanel && rightPanel?.type === 'doc'
+    reviewingRequirements ? 'requirement-doc' : showRightPanel && rightPanel?.type === 'doc'
       ? showRequirementDocuments && rightPanel.docKey === 'requirement-spec'
         ? 'requirement-doc'
         : isTechnicalPlanningPhase && rightPanel.docKey === 'technical-plan'
@@ -1308,12 +1311,10 @@ export default function AiChatPanel({
       : undefined
   )
   const planningDocumentWorkflow = planningDocumentView.workflow
+  const requirementReviewLocked = reviewingRequirements && Boolean(planningDocumentView.loading || planningDocumentView.error)
   // 需求文档在模型生成后即可展示；确认状态只决定它是草稿还是正式文档。
   // UI 设计稿：从规划 workflow 的 clarification（ui_design_confirmation 模式）或
   // state/result 的 ui_designs 读取页面列表。设计稿生成中或已就绪都算可用。
-  const planningClarification = currentPlanningWorkflow
-    ? planningWorkflowClarification(currentPlanningWorkflow)
-    : undefined
   const planningPhaseRunning = planningWorkflowIsActivelyRunning(currentPlanningWorkflow)
   const planningPhase = planningWorkflowPhase(currentPlanningWorkflow)
   const requirementSpecPath =
@@ -2341,13 +2342,16 @@ export default function AiChatPanel({
   })
 
   // 重入使用当前 Thread 的公开投影；历史消息只补充正文，不重新锁住底部输入区。
-  const currentWorkbenchWorkflow = localWorkflowLoading
+  // 入口允许浏览文件和历史，当前会话校准完成前不能借用其它会话的快照或旧操作。
+  const awaitingSessionState = !sessionStatusReady && !localWorkflowLoading
+  const sessionActionsLocked = awaitingSessionState && !isApplicationPlanningPhase
+  const currentWorkbenchWorkflow = awaitingSessionState ? undefined : localWorkflowLoading
     ? localActiveWorkflow
     : resolveCurrentWorkbenchWorkflow(runtimeWorkflow, applicationLifecycle)
-  const restoredRun = localWorkflowLoading
+  const restoredRun = localWorkflowLoading || awaitingSessionState
     ? { messages, workflow: undefined }
     : restoreWorkbenchPresentation(messages, applicationLifecycle, activeSession, currentWorkbenchWorkflow)
-  const activeWorkflow = currentWorkbenchWorkflow || restoredRun.workflow || localActiveWorkflow
+  const activeWorkflow = awaitingSessionState ? undefined : currentWorkbenchWorkflow || restoredRun.workflow || localActiveWorkflow
   const displayedMessages = restoredRun.messages
   const restoredRunRunning = !planEnded && workbenchWorkflowRunning(currentWorkbenchWorkflow)
   const loading = localWorkflowLoading || restoredRunRunning
@@ -3000,7 +3004,7 @@ export default function AiChatPanel({
           ? '当前有流程正在进行，请等待流程结束后再返回。'
           : '当前处于规划流程，请先完成当前流程后再返回。'
   // 规划真实运行期间保留原开发输入限制；停止、待继续及文档状态不形成锁。
-  const workflowInputLocked = workspaceBusy || pendingPlanActionable ||
+  const workflowInputLocked = sessionActionsLocked || workspaceBusy || pendingPlanActionable ||
     Boolean(developmentPlanningBlock && !currentSessionExecuting)
   const builtinPatch = useBuiltinPatchCard(application.workspaceRoot || '', !isApplicationPlanningPhase)
   const builtinPatchDisabled = workflowInputLocked || loading || currentGenerationLoading || endingPlan
@@ -3026,11 +3030,6 @@ export default function AiChatPanel({
   useEffect(() => {
     onSessionHistoryReadyChange(!loadingSessions && !sessionError, sessionError)
   }, [loadingSessions, onSessionHistoryReadyChange, sessionError])
-
-  // 历史加载完成与当前会话状态同步是独立步骤，空会话不需要额外读取。
-  useEffect(() => {
-    onSessionStatusReadyChange(!loadingSessions && sessionStatusReady, sessionStatusError)
-  }, [loadingSessions, sessionStatusReady, sessionStatusError, onSessionStatusReadyChange])
 
   useEffect(() => {
     // 浏览阶段只加载最近会话；仅当前业务阶段接收新的规划事件，不把上游事件写入历史计划。
@@ -3110,8 +3109,8 @@ export default function AiChatPanel({
     threadId: activeWorkflow?.threadId || activeSession?.threadId
   }
   const activeExecutionRecovery = useMemo(
-    () => executionRecoveryForSession(applicationLifecycle, activeSession?.sessionId),
-    [applicationLifecycle, activeSession?.sessionId]
+    () => sessionStatusReady ? executionRecoveryForSession(applicationLifecycle, activeSession?.sessionId) : undefined,
+    [applicationLifecycle, activeSession?.sessionId, sessionStatusReady]
   )
   // 实体数据源绑定以聊天样式呈现，并作为独立流程结束。
   const entityDesignChatActive = Boolean(
@@ -3897,7 +3896,7 @@ export default function AiChatPanel({
   // 规划读取失败属于工作区同步，不依赖当前历史会话的 Run，也不能伪装成连接错误。
   const planningStateReadError = isApplicationPlanningPhase ? planningState?.syncError : undefined
   const recoveryProjectionError =
-    lifecycleSyncError || planningStateReadError || (isApplicationPlanningPhase && planningState?.checkpointMissing
+    lifecycleSyncError || planningStateReadError || (activeConnectionState.status === 'healthy' && sessionStatusError) || (isApplicationPlanningPhase && planningState?.checkpointMissing
       ? undefined
       : executionRecoveryReadError(applicationLifecycle))
   // 恢复投影失败只重新读取该投影，不误派发到另一个独立节点或执行旧动作。
@@ -5422,7 +5421,7 @@ export default function AiChatPanel({
                   ? <DevelopmentRequestGuide /> : !isApplicationPlanningPhase ? <></> : undefined}
                 error={isApplicationPlanningPhase ? planningError : error}
                 key={activeSession?.key || draftKey}
-                actionsDisabled={planningHistoryOnly || otherSessionExecutionLocked}
+                actionsDisabled={sessionActionsLocked || requirementReviewLocked || planningHistoryOnly || otherSessionExecutionLocked}
                 loading={
                   isApplicationPlanningPhase
                     ? businessPlanningSessionActive &&
@@ -5450,7 +5449,7 @@ export default function AiChatPanel({
                   answers,
                   editedRequirementSpec
                 ): Promise<void> => {
-                  if (planningHistoryOnly) return
+                  if (sessionActionsLocked || requirementReviewLocked || planningHistoryOnly) return
                   const submit = (): Promise<void> =>
                     handleSubmitWorkflowClarification(workflow, answers, editedRequirementSpec)
                   if (!isStageAdvanceDecision(answers)) {

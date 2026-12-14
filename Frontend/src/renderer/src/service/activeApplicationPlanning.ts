@@ -6,17 +6,13 @@ import type {
   WorkflowRunPayload
 } from '../typings'
 import { planningWorkflowPhase, planningWorkflowScope, planningWorkflowStage, retainApplicationPlanningInterrupt } from './applicationPlanningWorkflowState'
-import { applicationPlanningRecoveryProjection, readApplicationPlanningAuthoritativeSnapshot } from './applicationPlanningRecovery'
-import { resolveApplicationPlanningThread } from './planningThreadLocator'
-import { loadStoredApplications } from './applicationStorage'
-import { getApplicationLifecycleSummary } from './applicationLifecycle'
+import { applicationPlanningRecoveryProjection } from './applicationPlanningRecovery'
 import type { ApplicationPlanningRecoveryProjection } from './applicationPlanningRecovery'
 import { mergeWorkbenchProgress } from './workbenchProgressMerge'
 import {
   beginConnectionRequest,
   completeConnectionRequest,
   failConnectionRequest,
-  initialConnectionState,
   type ConnectionState
 } from './connectionState'
 
@@ -525,41 +521,4 @@ export function mergeRecoveredApplicationPlanning(existing: ApplicationPlanningC
     applicationId: incoming.application.id, threadId: incoming.threadId, lifecycle: incoming.lifecycle })
   return reduceApplicationPlanningCurrentState(next, { type: 'application_received',
     applicationId: incoming.application.id, threadId: incoming.threadId, application: incoming.application })
-}
-
-// 从应用目录逐一读取 Thread 或文档事实，返回全部未完成规划。
-export async function loadActiveApplicationPlannings(): Promise<ApplicationPlanningCurrentState[]> {
-  const recoveredActive: ApplicationPlanningCurrentState[] = []
-  const applications = (await loadStoredApplications())
-    // 重启后首页索引会把已创建应用重新组装为 existing-workspace，不能据此丢掉未完成规划。
-    .filter((application) => application.workspaceRoot)
-    .sort((left, right) => right.lastOpenedAt - left.lastOpenedAt)
-
-  for (const application of applications) {
-    try {
-      const threadId = await resolveApplicationPlanningThread(application)
-      const snapshot = await readApplicationPlanningAuthoritativeSnapshot(application, threadId)
-      if (!snapshot || snapshot.recovery.classification === 'completed') continue
-      // 身份/开发元数据不参与筛选、节点选择和卡片恢复。
-      const lifecycle = await getApplicationLifecycleSummary(application)
-      recoveredActive.push({
-        application,
-        lifecycle,
-        restoreArtifactsFromDisk: true,
-        threadId,
-        workflow: snapshot.workflow,
-        recovery: snapshot.recovery,
-        connection: initialConnectionState(true),
-        transportState: 'idle'
-      })
-    } catch (error) {
-      // 历史/已删除工作区的 application-lifecycle.json 不存在属正常情况，
-      // 静默跳过即可，避免每次刷新都刷屏。
-      const message = error instanceof Error ? error.message : String(error)
-      if (!message.includes('application-lifecycle.json 不存在')) {
-        console.warn('读取应用生命周期失败', error)
-      }
-    }
-  }
-  return recoveredActive
 }

@@ -3,6 +3,7 @@ import './developmentRetry.test'
 import './developmentResultIssues.test'
 import './endpointDevelopment.test'
 import './assistantTabs.test'
+import './developmentEntry.test'
 import './modificationConversations.test'
 import './pageGenerationDetails.test'
 import './taskPlanAutoOpen.test'
@@ -430,7 +431,8 @@ test('标题开发按钮常驻，点击从头启动，当前或其他产物运�
       })
       const badge = mounted!.root.findAllByType('span').find((node) =>
         String(node.props.className || '').includes('workbench-change-badge'))
-      assert.deepEqual(badge?.children, [label])
+      // 忽略装饰图标，仍要求唯一可见的标签文字与目录一致。
+      assert.deepEqual(badge?.children.filter((child) => typeof child === 'string'), [label])
       assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /已初次完成|开发状态未登记/)
     }
     await act(async () => {

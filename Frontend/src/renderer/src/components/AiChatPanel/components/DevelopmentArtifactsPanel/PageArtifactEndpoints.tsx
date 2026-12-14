@@ -22,16 +22,16 @@ export default function PageArtifactEndpoints({ endpoints, error, onSelect, onRe
       <PageRelationRow icon={<ApiOutlined aria-hidden="true" />}
         title={error ? '关联接口' : '关联接口 · ' + endpoints.length}>
         {!error && endpoints.length > 0 && <>
+          <button type="button" className={cx('page-relation-toggle')} aria-controls={detailsId}
+            aria-expanded={expanded} aria-label={expanded ? '收起关联接口' : '展开关联接口'}
+            onClick={() => setExpanded(!expanded)}>
+            <RightOutlined rotate={expanded ? 90 : 0} aria-hidden="true" />
+          </button>
           {endpoints.length === 1 && !expanded && (
             <button type="button" className={cx('page-artifact-text-link')} onClick={() => onSelect(endpoints[0])}>
               {endpoints[0].name} <small>{endpoints[0].method} {endpoints[0].path}</small>
             </button>
           )}
-          <button type="button" className={cx('page-endpoints-toggle')} aria-controls={detailsId}
-            aria-expanded={expanded} aria-label={expanded ? '收起关联接口' : '展开关联接口'}
-            onClick={() => setExpanded(!expanded)}>
-            <RightOutlined rotate={expanded ? 90 : 0} aria-hidden="true" />
-          </button>
         </>}
       </PageRelationRow>
       {error ? (

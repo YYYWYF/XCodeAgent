@@ -73,6 +73,8 @@ test('页面和接口的生成及单测失败保留 HTTP 错误，重读不清�
       const card = mounted!.root.findByType(AgentErrorCard)
       assert.equal(card.props.title, stage === 'planning' ? '生成任务失败' : '单元测试失败')
       assert.match(card.props.error, /HTTP 521/)
+      // 概览重读仍为待处理时，当前步骤的失败徽标应与错误卡同步。
+      assert.match(JSON.stringify(mounted!.toJSON()), /workbench-change-badge [^"]*is-failed/)
       assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /任务尚未生成完成，可以继续生成/)
       if (stage === 'unit_test') {
         assert.match(JSON.stringify(mounted!.toJSON()), /不执行单元测试/)
@@ -82,6 +84,7 @@ test('页面和接口的生成及单测失败保留 HTTP 错误，重读不清�
         String(node.props.className).includes('agent-error-card-retry')).length, 1)
       await act(async () => card.props.onRetry())
       assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /HTTP 521/)
+      assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /workbench-change-badge [^"]*is-failed/)
       await act(async () => fail(failure))
       await act(async () => mounted?.unmount())
     }

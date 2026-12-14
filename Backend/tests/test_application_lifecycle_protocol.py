@@ -54,6 +54,29 @@ class ApplicationLifecycleProtocolTests(unittest.TestCase):
         self.assertIn('"status":"completed"', frames)
         self.assertNotIn('"executionRecovery"', frames)
 
+    def test_workspace_attach_reuses_projection_only_in_same_request(self) -> None:
+        """首次打开只查一次恢复索引，后续读取要重新查询，不能缓存失败或放行错误校准。"""
+        with tempfile.TemporaryDirectory() as directory:
+            write_application_lifecycle(directory, create_application_lifecycle(application_id="entry", application_name="入口"))
+
+            async def collect(action: str) -> str:
+                """读取打开及重试的完整 AG-UI 回执。"""
+                return "".join([frame async for frame in build_application_lifecycle_ag_ui_stream(payload={
+                    "threadId": "control", "runId": action, "forwardedProps": {"applicationLifecycle": {
+                        "action": action, "workspaceRoot": directory}}})])
+
+            with patch("app.services.execution_recovery_projection.list_recovery_projection_candidates",
+                       AsyncMock(side_effect=[OSError("index unavailable"), []])) as query:
+                first = asyncio.run(collect("workspace_attach"))
+                self.assertIn('"workspaceReconciled":false', first)
+                self.assertIn("RECOVERY_PROJECTION_READ_FAILED", first)
+                self.assertIn('"type":"RUN_FINISHED"', first)
+                query.assert_awaited_once()
+                second = asyncio.run(collect("get"))
+                self.assertNotIn("RECOVERY_PROJECTION_READ_FAILED", second)
+                self.assertIn('"executionRecovery":', second)
+                self.assertEqual(query.await_count, 2)
+
     def test_session_only_attach_keeps_identity_and_skips_workspace_scan(self) -> None:
         """已校准工作区仅执行本会话归属校准，完整投影仍随同一次回执返回。"""
         from app.protocols.application_lifecycle import ApplicationLifecycleAction
@@ -76,6 +99,44 @@ class ApplicationLifecycleProtocolTests(unittest.TestCase):
         self.assertIn('"sessionDeferred":true', frames)
         self.assertIn('"sessionWorkflow":', frames)
         self.assertIn('"type":"RUN_FINISHED"', frames)
+
+    def test_session_review_only_reads_upstream_documents_when_needed(self) -> None:
+        """普通聊天不解析需求草稿，真正的规划审阅与待确认任务仍要严格核验。"""
+        from app.domain.application_revision import ActiveFormalRevision
+        from app.services.document_review_assets import project_document_review_availability
+        from app.workspace.task_documents import build_task_plan_pending_json_path
+        with tempfile.TemporaryDirectory(prefix="工作区 entry ") as directory:
+            lifecycle = create_application_lifecycle(application_id="scoped", application_name="会话")
+            write_application_lifecycle(directory, lifecycle)
+            root = Path(directory) / ".devagentstudio"
+            (root / "application.json").write_text('{"id":"scoped"}', encoding="utf-8")
+            draft = root / "drafts" / "specs"
+            draft.mkdir(parents=True, exist_ok=True)
+            (draft / "product.md").write_bytes(b"# draft\r\n")
+            (draft / "product.json").write_text("{}", encoding="utf-8")
+            with patch("app.workspace.prd_documents.read_prd", side_effect=ValueError("需求索引不一致")) as read:
+                self.assertIsNone(asyncio.run(project_document_review_availability(
+                    directory, thread_id="chat", planning=False)))
+                read.assert_not_called()
+                blocked = {"status": "blocked", "message": "需求索引不一致"}
+                self.assertEqual(asyncio.run(project_document_review_availability(
+                    directory, thread_id="design", planning=True)), blocked)
+                revision = ActiveFormalRevision(
+                    changeId="revision", formalBranch="workbench_plan_revision", sourceThreadId="old-thread",
+                    sourceRunId="old-run", request="补充技术说明", target={"type": "application"},
+                    impactInteractionId="impact", planningThreadId="old-thread", status="awaiting_user",
+                    currentArtifact="technical-plan",
+                )
+                with patch("app.services.document_review_assets.load_application_lifecycle",
+                           return_value=lifecycle.model_copy(update={"active_formal_revision": revision})):
+                    self.assertEqual(asyncio.run(project_document_review_availability(
+                        directory, thread_id="chat", planning=False)), blocked)
+                path = build_task_plan_pending_json_path({"workspace": directory})
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}", encoding="utf-8")
+                self.assertEqual(asyncio.run(project_document_review_availability(
+                    directory, thread_id="chat", planning=False)), blocked)
+                self.assertEqual(read.call_count, 3)
 
     def test_capabilities_publish_dedicated_endpoint(self) -> None:
         """能力元数据应发布语义明确的独立 AG-UI 地址。"""

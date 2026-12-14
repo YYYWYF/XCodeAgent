@@ -7,7 +7,7 @@ import {
   ArrowUpOutlined,
   PlayCircleOutlined
 } from '@ant-design/icons'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import type { WorkflowBuildExecutionSlice, WorkflowRunPayload } from '../../../../typings'
 import type { PageArtifactEndpoint } from '../../../../service/pageArtifacts'
@@ -26,7 +26,7 @@ import PageArtifactFiles from './PageArtifactFiles'
 import PageArtifactEndpoints from './PageArtifactEndpoints'
 import PageArtifactTasks from './PageArtifactTasks'
 import PageModificationEntry from './PageModificationEntry'
-import { developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
+import { developmentBadgeFlow, developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
@@ -100,11 +100,12 @@ export default function PageArtifactOverview({
   )
   const statusReporter = useRef(onStatusChange)
   statusReporter.current = onStatusChange
+  // 只更新徽标展示，操作和重试继续使用原概览。
+  const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, actionError), [overview?.flow, actionError])
   useEffect(() => {
-    // 将本次只读概览交给同一工作区目录；不把显示状态写入 Lifecycle。
-    // 宿主状态刷新本身不重发旧概览，只有新的文件回执才能更新目录投影。
-    if (overview) statusReporter.current?.({ target: { pageId }, progress: overview.progress, flow: overview.flow })
-  }, [overview, pageId])
+    // 同步同一页面的概览与当前步骤错误，不把展示状态写入 Lifecycle。
+    if (overview) statusReporter.current?.({ target: { pageId }, progress: overview.progress, flow: badgeFlow })
+  }, [overview, pageId, badgeFlow])
   useEffect(() => {
     // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
     if (overview && error) message.error(error)
@@ -195,7 +196,7 @@ export default function PageArtifactOverview({
           <div className={cx('page-artifact-title')}>
             <h2>{page.name}</h2>
             <WorkbenchChangeBadge status={changeStatus} progress={overview.progress}
-              flow={overview.flow} runtime={runtime} />
+              flow={badgeFlow} runtime={runtime} />
             {page.confirmationStatus !== 'confirmed' && (
               <Tag>
                 {page.confirmationStatus === 'pending_user_confirmation'

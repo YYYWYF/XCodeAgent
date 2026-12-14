@@ -133,6 +133,7 @@ test('计划可关闭并从入口重新打开，多次打开不重复，其他�
     root = create(createElement(Probe))
   })
   try {
+    await act(async () => tabs.openTab(chat))
     await act(async () =>
       tabs.openTab({ type: 'temporary', key: 'temp', sessionId: 'temp', label: '临时问答' })
     )
@@ -165,23 +166,23 @@ test('关闭最后一个会话后消息更新不复活标签，新工作区不�
     root = create(createElement(Probe, { scope: 'one', label: '初始会话' }))
   })
   try {
+    assert.deepEqual(tabs!.tabs, [])
+    await act(async () => tabs.openTab(chat))
+    assert.equal(tabs!.activeTab?.label, '初始会话')
     await act(async () => tabs.closeTab(chat.key))
     await act(async () => root!.update(createElement(Probe, { scope: 'one', label: '消息已更新' })))
     assert.equal(tabs!.tabs.length, 0)
     assert.equal(tabs!.activeTab, undefined)
     await act(async () => tabs.openTab(plan))
     await act(async () => root!.update(createElement(Probe, { scope: 'two', label: '新项目会话' })))
-    assert.deepEqual(
-      tabs!.tabs.map((item) => item.key),
-      [chat.key]
-    )
-    assert.equal(tabs!.activeTab?.label, '新项目会话')
+    assert.deepEqual(tabs!.allTabs, [])
+    assert.equal(tabs!.activeTab, undefined)
   } finally {
     await act(async () => root?.unmount())
   }
 })
 
-test('空白草稿首轮发送后成为正式会话标签，后台消息不抢走计划标签', async () => {
+test('空目录不自动弹出新会话，手动打开后首轮发送替换草稿，后台消息不抢走计划标签', async () => {
   let tabs: ReturnType<typeof useAssistantTabs>
   /** 模拟已有会话管理器在首轮发送时分配真实会话身份。 */
   function Probe({ current }: { current: ConversationTab }): null {
@@ -189,13 +190,19 @@ test('空白草稿首轮发送后成为正式会话标签，后台消息不抢�
     return null
   }
   let root: ReactTestRenderer | undefined
+  const draft: ConversationTab = { type: 'conversation', key: 'draft', label: '新会话' }
   await act(async () => {
-    root = create(
-      createElement(Probe, { current: { type: 'conversation', key: 'draft', label: '新会话' } })
-    )
+    root = create(createElement(Probe, { current: draft }))
   })
   try {
-    await act(async () => root!.update(createElement(Probe, { current: chat })))
+    assert.deepEqual(tabs!.tabs, [])
+    await act(async () => tabs.openTab(draft))
+    assert.equal(tabs!.activeTab?.key, draft.key)
+    // 与开发助手的 ensureActiveSession 一致，用首轮发送返回的会话替换手动打开的草稿。
+    await act(async () => {
+      tabs.openTab(chat)
+      root!.update(createElement(Probe, { current: chat }))
+    })
     assert.deepEqual(
       tabs!.tabs.map((item) => item.key),
       [chat.key]

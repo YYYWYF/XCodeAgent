@@ -94,7 +94,7 @@
   }
 
   > span { display: inline-flex; align-items: center; font-size: 15px; }
-  &.@{class-prefix}-is-completed { color: var(--wb-code-add-text); }
+  &.@{class-prefix}-is-completed { color: var(--wb-development-completed); }
   &.@{class-prefix}-is-satisfied { color: var(--wb-accent); }
   &.@{class-prefix}-is-running { color: var(--wb-accent); }
   &.@{class-prefix}-is-failed { color: var(--wb-danger); }
@@ -105,12 +105,6 @@
   box-sizing: border-box;
   border: 1px solid currentColor;
   border-radius: 50%;
-}
-// 浅色主题的完成状态与上方开发步骤条使用同一个绿色。
-.@{class-prefix}-workbench-shell[data-theme='light'] {
-  .@{class-prefix}-page-artifact-task-status.@{class-prefix}-is-completed {
-    color: var(--wb-development-completed);
-  }
 }
 @container artifact-detail (max-width: 420px) {
   .@{class-prefix}-page-artifact-task-table {

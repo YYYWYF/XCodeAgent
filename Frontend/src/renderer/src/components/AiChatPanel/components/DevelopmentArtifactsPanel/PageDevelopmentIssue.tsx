@@ -31,6 +31,13 @@ export function currentDevelopmentIssue(flow: PageDevelopmentFlow, issue?: Devel
     ? issue.message : undefined
 }
 
+/** 目录和标题沿用步骤错误卡的判断，只标红仍属于当前步骤的请求失败。 */
+export function developmentBadgeFlow(flow?: PageDevelopmentFlow, issue?: DevelopmentIssue): PageDevelopmentFlow | undefined {
+  if (!flow || !issue) return flow
+  const current = developmentFlowAfterIssue(flow, issue)
+  return currentDevelopmentIssue(current, issue) ? { ...current, status: 'failed' } : current
+}
+
 /** 复用工作台红色错误卡，诊断、复制和重试交互均沿原组件。 */
 export default function PageDevelopmentIssue({ message, title, onRetry, retryLabel, retrying, disabled }: {
   message?: string; title?: string; onRetry?: () => void; retryLabel?: string; retrying?: boolean; disabled?: boolean

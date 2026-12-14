@@ -83,7 +83,9 @@ test('API 功能来自真实映射，两个入口是标题按钮，开发和确�
     assert.match(text, /返回全部文章的编号和标题。/)
     const badge = mounted!.root.findAllByType('span').find((node) =>
       String(node.props.className || '').includes('workbench-change-badge'))
-    assert.deepEqual(badge?.children, ['待确认任务'])
+    // 待确认只显示静态待办图标和文字。
+    assert.deepEqual(badge?.children.filter((child) => typeof child === 'string'), ['待确认任务'])
+    assert.match(String(badge?.props.className), /is-action/)
     assert.match(String(badge?.props.title), /本轮迭代新增/)
     assert.match(text, /暂未生成开发任务/)
     assert.doesNotMatch(text, /接口工具/)

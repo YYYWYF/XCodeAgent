@@ -18,6 +18,68 @@ const criteria = [
   { id: 'filter.sorted', title: '【筛选订单】最新订单排在首位' }
 ]
 
+test('页面说明按实际行高独立展开和收起，三行列表直接显示，宽度改变后重新判断', () => {
+  const restore = installRendererDom()
+  const page = {
+    ...details, goal: '在当前页查看订单、查询状态并跟踪处理进度。',
+    informationItems: ['编号', '状态', '金额'].map((label) => ({ id: label, label, description: '' })),
+    businessRules: [{ id: 'order', name: '下单', text: '第一条\n第二条\n第三条\n第四条' }]
+  }
+  const goal = { offsetHeight: 96 }
+  const observers = new Set<() => void>()
+  Object.assign(window, {
+    getComputedStyle: () => ({ lineHeight: '24px' }),
+    requestAnimationFrame: (callback: () => void) => callback(),
+    ResizeObserver: class {
+      /** 保存当前栏的测量回调。 */
+      constructor(private measure: () => void) {}
+      /** 模拟开始监听正文尺寸。 */
+      observe(): void { observers.add(this.measure) }
+      /** 取消已卸载栏目的测量。 */
+      disconnect(): void { observers.delete(this.measure) }
+    }
+  })
+  let mounted: ReactTestRenderer | undefined
+  try {
+    act(() => {
+      mounted = create(createElement(PageArtifactDescription, { page, catalog }), {
+        /** 模拟四行正文、含两个间距的三行列表和单行短文。 */
+        createNodeMock: (element) => {
+          if (element.type !== 'div' || !element.props.id) return null
+          const content = element.props.children
+          if (content === page.goal) return goal
+          if (content.type === 'ul') return { offsetHeight: content.props.children.length === 3 ? 80 : 96 }
+          return { offsetHeight: 24 }
+        }
+      })
+    })
+    /** 读取每个开关对应的栏目和当前展开状态。 */
+    const toggles = () => mounted!.root.findAllByType('button').map(({ props }) => [props['aria-label'], props['aria-expanded']])
+    const [purpose, rules] = mounted!.root.findAllByType('button')
+    assert.deepEqual(toggles(), [['展开页面用途', false], ['展开业务规则', false]])
+    // 按钮只显示方向图标，读屏仍可获取动作和栏目名。
+    assert.equal(purpose.children.length, 1)
+    assert.equal(purpose.findByType('svg').props['data-icon'], 'down')
+    act(() => purpose.props.onClick())
+    assert.deepEqual(toggles(), [['收起页面用途', true], ['展开业务规则', false]])
+    assert.equal(purpose.children.length, 1)
+    assert.equal(purpose.findByType('svg').props['data-icon'], 'up')
+    act(() => rules.props.onClick())
+    assert.deepEqual(toggles(), [['收起页面用途', true], ['收起业务规则', true]])
+    act(() => rules.props.onClick())
+    assert.deepEqual(toggles(), [['收起页面用途', true], ['展开业务规则', false]])
+    goal.offsetHeight = 72
+    act(() => observers.forEach((measure) => measure()))
+    assert.deepEqual(toggles(), [['展开业务规则', false]])
+    goal.offsetHeight = 96
+    act(() => observers.forEach((measure) => measure()))
+    assert.deepEqual(toggles(), [['展开页面用途', false], ['展开业务规则', false]])
+  } finally {
+    act(() => mounted?.unmount())
+    restore()
+  }
+})
+
 test('页面和实体链接使用目录身份，组合操作保留步骤、角色和业务原文', () => {
   const target = { pageId: 'other', label: '详情', path: '/other', key: 'other', purpose: '查看详情', designed: false }
   const entity = { id: 'order', label: '订单', purpose: '订单信息', dataSourceType: 'database' }

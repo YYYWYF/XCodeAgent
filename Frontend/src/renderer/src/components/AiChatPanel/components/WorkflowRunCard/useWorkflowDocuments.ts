@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { WorkflowRunPayload } from '../../../../typings'
 import { isArtifactReference, readWorkflowArtifact } from '../../../../service/workflowArtifacts'
 
@@ -17,10 +17,9 @@ export function useWorkflowDocuments(
   /** 仅重新读取当前卡片资料，不提交确认或重新执行业务节点。 */
   const retry = useCallback((): void => setAttempt((value) => value + 1), [])
   const [loaded, setLoaded] = useState<{
-    source: WorkflowRunPayload
-    workspace: string
-    attempt: number
-    workflow: WorkflowRunPayload
+    key: string
+    fields?: Record<string, unknown>
+    content?: string
     error?: string
   }>()
   const mode = String(
@@ -28,63 +27,57 @@ export function useWorkflowDocuments(
       source.summary.clarification?.mode ||
       ''
   )
+  // 需求卡只显示操作和提示，正文与读取状态统一取自工作台的需求文档视图。
   const required =
     enabled &&
     [
-      'requirement_document_confirmation',
       'project_plan_confirmation',
       'technical_plan_confirmation',
       'revision_draft_confirmation'
     ].includes(mode)
   const refs = source.state?.artifactRefs as Record<string, unknown> | undefined
   const keys = required
-    ? mode === 'requirement_document_confirmation'
-      ? ['requirement_spec', 'product_plan']
-      : mode === 'technical_plan_confirmation' || mode === 'revision_draft_confirmation'
-        ? ['technical_plan', 'product_plan', 'technical_plan_baseline']
-        : ['project_plan']
+    ? mode === 'project_plan_confirmation'
+      ? ['project_plan']
+      : ['technical_plan', 'product_plan', 'technical_plan_baseline']
     : []
   const needsMarkdown = required && mode !== 'technical_plan_confirmation' && mode !== 'revision_draft_confirmation'
-  const hasRefs =
-    keys.some((key) => source.state?.[key] == null && isArtifactReference(refs?.[key])) ||
-    Boolean(
-      needsMarkdown && source.confirmationArtifact?.contentRef && !source.confirmationArtifact.content
-    )
+  const missing = keys.filter((key) => source.state?.[key] == null && isArtifactReference(refs?.[key]))
+  const markdown = needsMarkdown && !source.confirmationArtifact?.content
+    ? source.confirmationArtifact?.contentRef : undefined
+  const hasRefs = missing.length > 0 || Boolean(markdown)
+  // 同一张确认卡会随会话同步多次渲染。仅按缺少的内容引用读取，不把整份快照作为依赖。
+  const documentKey = hasRefs ? JSON.stringify([
+    workspace, source.threadId, source.runId, mode, attempt, missing.map((key) => [key, refs?.[key]]), markdown
+  ]) : undefined
 
   useEffect(() => {
     let stale = false
-    if (!required || !hasRefs || !workspace) return
-    /** 只复制所选卡片的视图；切换 Run 后丢弃迟到的资料响应。 */
+    if (!documentKey || !workspace) {
+      setLoaded(undefined)
+      return
+    }
+    /** 只保留补读的字段，切换工作区、执行或引用后丢弃迟到的资料响应。 */
     const load = async (): Promise<void> => {
       try {
-        const state = { ...source.state }
+        const fields: Record<string, unknown> = {}
         // 串行读取控制瞬时内存，不预取未展示阶段或历史卡片的资料。
-        for (const key of keys) {
+        for (const key of missing) {
           const ref = refs?.[key]
-          if (state[key] == null && isArtifactReference(ref))
-            state[key] = await readWorkflowArtifact(workspace, ref)
+          if (isArtifactReference(ref)) fields[key] = await readWorkflowArtifact(workspace, ref)
           if (stale) return
         }
-        let artifact = source.confirmationArtifact
-        if (needsMarkdown && artifact?.contentRef && !artifact.content) {
-          const content = await readWorkflowArtifact(workspace, artifact.contentRef)
-          if (typeof content !== 'string') throw new Error('确认文档正文格式无效。')
-          artifact = { ...artifact, content }
+        let content: string | undefined
+        if (markdown) {
+          const value = await readWorkflowArtifact(workspace, markdown)
+          if (typeof value !== 'string') throw new Error('确认文档正文格式无效。')
+          content = value
         }
-        if (!stale)
-          setLoaded({
-            source,
-            workspace,
-            attempt,
-            workflow: { ...source, state, confirmationArtifact: artifact }
-          })
+        if (!stale) setLoaded({ key: documentKey, fields, content })
       } catch (error) {
         if (!stale)
           setLoaded({
-            source,
-            workspace,
-            attempt,
-            workflow: source,
+            key: documentKey,
             error: error instanceof Error ? error.message : '资料读取失败。'
           })
       }
@@ -93,15 +86,22 @@ export function useWorkflowDocuments(
     return () => {
       stale = true
     }
-  }, [source, workspace, required, hasRefs, needsMarkdown, attempt])
+  }, [documentKey, workspace])
 
+  // 始终保留最新的确认权限与交互，只把对应的资料合入展示副本。
+  const workflow = useMemo(() => {
+    if (!loaded?.fields || loaded.key !== documentKey) return source
+    const artifact = source.confirmationArtifact
+    return {
+      ...source,
+      state: { ...source.state, ...loaded.fields },
+      confirmationArtifact: artifact && loaded.content !== undefined ? { ...artifact, content: loaded.content } : artifact
+    }
+  }, [source, loaded, documentKey])
   if (!required || !hasRefs) return { workflow: source, loading: false, retry }
   if (!workspace)
     return { workflow: source, loading: false, error: '缺少工作区，无法读取确认资料。', retry }
-  return loaded &&
-    loaded.source === source &&
-    loaded.workspace === workspace &&
-    loaded.attempt === attempt
-    ? { workflow: loaded.workflow, loading: false, error: loaded.error, retry }
+  return loaded && loaded.key === documentKey
+    ? { workflow, loading: false, error: loaded.error, retry }
     : { workflow: source, loading: true, retry }
 }

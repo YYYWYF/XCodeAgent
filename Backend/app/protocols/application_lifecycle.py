@@ -154,6 +154,7 @@ def application_lifecycle_capabilities() -> dict[str, Any]:
         "summaryRead": {"action": "get", "field": "includeRecovery", "value": False, "readOnly": True,
             "fields": ["application", "revision", "updatedAt", "activeExecutions", "resourceLocks", "activeFormalRevision", "pendingRevisionImpact", "extensions", "error"]},
         "workspaceAttach": {"returnsRecovery": True, "sessionOnlyField": "reconcileWorkspace"},
+        "executionRecovery": {"field": "extensions.executionRecovery", "ownerFilter": "sessionId"},
         "documentReview": {"field": "extensions.documentReview", "prepareAction": "prepare_document_review",
             "callsModel": False, "requiresExplicitConfirmation": True},
         "workbenchProgress": {
@@ -272,6 +273,7 @@ def build_application_lifecycle_ag_ui_stream(
         """校验动作并返回唯一权威 lifecycle 快照。"""
 
         request = ApplicationLifecycleAction.model_validate(resolved_input)
+        attached_recovery: ExecutionRecoveryProjection | None = None
         if request.action == "initialize_application":
             from pathlib import Path
             from app.services.application_creation import initialize_application
@@ -371,8 +373,8 @@ def build_application_lifecycle_ag_ui_stream(
             if request.reconcile_workspace:
                 await reconcile_workspace_recovery(request.workspace_root)
                 try:
-                    await reconcile_recovery_ownership(request.workspace_root)
-                    workspace_reconciled = True
+                    attached_recovery = await reconcile_recovery_ownership(request.workspace_root)
+                    workspace_reconciled = attached_recovery.error is None
                 except Exception:
                     # 恢复设施错误不能阻断资产工作区；保留占用，由恢复投影呈现读取故障。
                     logger.warning("Workspace 恢复校准失败，保留原执行状态。", exc_info=True)
@@ -463,10 +465,19 @@ def build_application_lifecycle_ag_ui_stream(
             )
             # Recovery 仅在读取时投射到响应；扫描后的异常执行不写回 lifecycle 文件。
             try:
-                recovery_projection = await resolve_execution_recovery_projection(
-                    request.workspace_root,
-                    active_workbench_run_ids=set(state.active_executions),
-                )
+                if attached_recovery is not None and not request.session_id:
+                    # 初次校准已解析过现场。剔除校准期间释放的执行，下一次请求仍重新读盘。
+                    recovery_projection = attached_recovery.model_copy(update={"candidates": [
+                        item for item in attached_recovery.candidates
+                        if item.execution_kind != "workbench" or item.source_run_id in state.active_executions
+                    ]})
+                else:
+                    # 会话校准可能变更归属，只返回该会话此刻可用的恢复入口。
+                    recovery_projection = await resolve_execution_recovery_projection(
+                        request.workspace_root,
+                        active_workbench_run_ids=set(state.active_executions),
+                        owner_session_id=request.session_id,
+                    )
             except Exception as exc:
                 # 投影读取失败保留基础 GET，但必须明确标记失败，不能冒充成功空候选。
                 recovery_error = recovery_read_error(exc, operation="读取应用恢复状态")

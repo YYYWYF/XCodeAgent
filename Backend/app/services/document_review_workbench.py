@@ -3,10 +3,29 @@
 from app.services.document_review_assets import DocumentReview, _require_confirmed
 
 
+def _has_technical_revision(lifecycle) -> bool:
+    """只有工作台技术规划修订需要从修订草稿恢复审阅。"""
+    active = lifecycle.active_formal_revision
+    return bool(active and active.formal_branch.value == "workbench_plan_revision"
+                and active.current_artifact == "technical-plan")
+
+
+def has_workbench_review_source(workspace: str, lifecycle) -> bool:
+    """普通会话只在有修订或待确认任务时才需要读取上游规划正文。"""
+    if _has_technical_revision(lifecycle):
+        return True
+    from app.workspace.task_documents import build_task_plan_pending_json_path
+    try:
+        build_task_plan_pending_json_path({"workspace": workspace}).stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def find_workbench_document_review(files, state: dict, lifecycle) -> DocumentReview | None:
     """从明确的当前草稿读取审阅内容，不运行规划器、不接管其他用户的活任务。"""
     active = lifecycle.active_formal_revision
-    if active and active.formal_branch.value == "workbench_plan_revision" and active.current_artifact == "technical-plan":
+    if _has_technical_revision(lifecycle):
         from app.workspace.revision_draft_documents import load_revision_draft, revision_draft_directory
         from app.graph.nodes.application_revision import _draft_projection, _validate_technical_plan
         from app.services.application_config import read_application_config

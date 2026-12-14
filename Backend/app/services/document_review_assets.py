@@ -93,8 +93,11 @@ def _require_confirmed(value: dict, name: str) -> None:
 def find_document_review(workspace: str, *, planning: bool, document_only: bool = False) -> DocumentReview | None:
     """按当前资产顺序发现最早的待确认文档，读取只做校验，不调用模型。"""
     lifecycle = None if planning else load_application_lifecycle(workspace)
-    if not planning and lifecycle is None:
-        return None
+    if not planning:
+        from app.services.document_review_workbench import has_workbench_review_source
+        # 规划阶段的待审文档由规划线程读取，普通聊天没有审阅来源时不碰需求、UI 和技术规划。
+        if lifecycle is None or not has_workbench_review_source(workspace, lifecycle):
+            return None
     files = ReviewFiles(workspace)
     config, _ = files.read("application.json", track=False)
     # 配置只绑定影响规划契约的能力开关与数据源模式，地址、名称、分支及格式变化不撤销审阅。

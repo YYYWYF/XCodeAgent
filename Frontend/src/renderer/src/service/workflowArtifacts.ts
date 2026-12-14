@@ -6,13 +6,33 @@ import { createAgUiHttpAgent } from './authentication'
 export { isArtifactReference }
 export type { ArtifactReference }
 
-/** 通过官方 AG-UI 客户端按需读取单份资料，读取失败不能回退到会话快照。 */
+const pendingReads = new Map<string, Promise<unknown>>()
+
+/** 右侧面板和确认卡同时请求同一份资料时只发一次，结束后立即释放，重试仍会读盘。 */
 export async function readWorkflowArtifact(
   workspaceRoot: string,
   reference: ArtifactReference
 ): Promise<unknown> {
   if (!workspaceRoot || !isArtifactReference(reference)) throw new Error('资料引用或工作区无效。')
   const base = window.devAgentStudio?.agentBaseUrl?.replace(/\/$/, '') || '/api/agent'
+  const key = JSON.stringify([base, workspaceRoot, reference])
+  const pending = pendingReads.get(key)
+  if (pending) return pending
+  const read = requestWorkflowArtifact(base, workspaceRoot, reference)
+  pendingReads.set(key, read)
+  try {
+    return await read
+  } finally {
+    pendingReads.delete(key)
+  }
+}
+
+/** 通过官方 AG-UI 客户端按需读取单份资料，读取失败不能回退到会话快照。 */
+async function requestWorkflowArtifact(
+  base: string,
+  workspaceRoot: string,
+  reference: ArtifactReference
+): Promise<unknown> {
   const agent = createAgUiHttpAgent({
     url: `${base}/workflow-artifacts/run`,
     threadId: randomUUID()

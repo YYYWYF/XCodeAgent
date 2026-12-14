@@ -1,5 +1,5 @@
-import { ArrowUpOutlined, FileTextOutlined } from '@ant-design/icons'
-import { Fragment, type ReactElement, type ReactNode } from 'react'
+import { ArrowUpOutlined, DownOutlined, FileTextOutlined, UpOutlined } from '@ant-design/icons'
+import { Fragment, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type { PageArtifactOverview } from '../../../../service/pageArtifacts'
 import { cx } from '../../../../utils'
 import type { ApplicationOutlineProps } from '../ApplicationOutline'
@@ -15,13 +15,62 @@ function informationText(item: Page['informationItems'][number]): string {
   return label && description && label !== description ? `${label}：${description}` : label || description
 }
 
-/** 单项与多项共用同一列，窄栏下标签随内容换行。 */
+/** 逐栏按实际排版高度折叠，短文案直接显示全文。 */
 function DescriptionRow({ label, children }: { label: string; children: ReactNode }): ReactElement {
+  const contentId = useId()
+  const rowRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [overflowing, setOverflowing] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+
+  useEffect(() => {
+    const content = contentRef.current
+    if (!content) return
+    /** 观察未裁切的正文，面板变宽或内容变短后及时移除开关。 */
+    const measure = (): void => {
+      const lineHeight = parseFloat(window.getComputedStyle(content).lineHeight)
+      // 三行列表最多含两个 4px 间距，取整避免把间距算成第四行。
+      const overflow = Math.round(content.offsetHeight / lineHeight) > 3
+      setOverflowing(overflow)
+      if (!overflow) setExpanded(false)
+    }
+    measure()
+    const observer = new window.ResizeObserver(measure)
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [])
+
+  /** 长文滚到底再收起时，等布局更新后让当前栏的预览留在视野内。 */
+  const toggle = (): void => {
+    setExpanded(!expanded)
+    if (expanded) window.requestAnimationFrame(() => rowRef.current?.scrollIntoView({ block: 'nearest' }))
+  }
+
+  const toggleText = expanded ? '收起' : '展开'
   return (
-    <div className={cx('page-artifact-description-row')}>
+    <div ref={rowRef} className={cx('page-artifact-description-row')}>
       <strong className={cx('page-artifact-description-label')}>{label}</strong>
       <div className={cx('page-artifact-purpose', !children && 'page-artifact-description-empty')}>
-        {children || `暂未记录${label}。`}
+        <div className={cx('page-artifact-description-preview')} data-expanded={expanded}>
+          <div id={contentId} ref={contentRef} onFocus={(event) => {
+            // 键盘进入操作链接时展开正文，避免焦点落在裁切区域内。
+            if (overflowing && event.target.matches(':focus-visible')) setExpanded(true)
+          }}>
+            {children || `暂未记录${label}。`}
+          </div>
+        </div>
+        {overflowing && (
+          <button
+            type="button"
+            className={cx('page-artifact-description-toggle')}
+            aria-controls={contentId}
+            aria-expanded={expanded}
+            aria-label={toggleText + label}
+            onClick={toggle}
+          >
+            {expanded ? <UpOutlined aria-hidden="true" /> : <DownOutlined aria-hidden="true" />}
+          </button>
+        )}
       </div>
     </div>
   )

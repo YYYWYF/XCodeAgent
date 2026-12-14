@@ -1,13 +1,18 @@
 // 页面标题与左侧目录共用同一徽标及主题配色，组件不依赖目录容器。
 .@{class-prefix}-workbench-change-badge {
-  --req-green: #1a7f37;
-  --req-green-soft: rgba(26, 127, 55, 0.1);
-  --req-green-border: rgba(26, 127, 55, 0.3);
-  --req-orange: #b45309;
-  --req-orange-soft: rgba(180, 83, 9, 0.1);
-  --req-orange-border: rgba(180, 83, 9, 0.32);
+  --badge-running: #075bb5;
+  --badge-action: #984800;
+  --badge-failed: #b92230;
+  --badge-change: var(--wb-accent);
+  --badge-deleted: #a32874;
+  --badge-completed: #1a7937;
+  --badge-surface: var(--wb-canvas);
+  --badge-fill-weight: 8%;
+  --badge-border-weight: 32%;
   align-self: center;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   width: fit-content;
   max-width: 100%;
   flex: 0 0 auto;
@@ -17,8 +22,22 @@
   font-size: 11px;
   font-weight: 500;
   line-height: 1.5;
-  border: 1px solid transparent;
+  // 混入不透明主题底色，避免选中行的紫色渐变改变徽标含义。
+  background: color-mix(in srgb, currentColor var(--badge-fill-weight), var(--badge-surface));
+  border: 1px solid color-mix(in srgb, currentColor var(--badge-border-weight), var(--badge-surface));
   white-space: nowrap;
+
+  > .anticon {
+    flex: none;
+    color: inherit;
+    font-size: 12px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    > .anticon-spin {
+      animation: none;
+    }
+  }
 
   // 标题行已有 gap，避免叠加徽标外边距。
   .@{class-prefix}-api-endpoint-title-row > &,
@@ -27,43 +46,23 @@
   .@{class-prefix}-page-artifact-title > & {
     margin-inline-start: 0;
   }
-  &.@{class-prefix}-is-completed {
-    color: var(--req-green);
-    background: var(--req-green-soft);
-    border-color: var(--req-green-border);
-  }
-  &.@{class-prefix}-is-modified {
-    color: var(--req-orange);
-    background: var(--req-orange-soft);
-    border-color: var(--req-orange-border);
-  }
+  &.@{class-prefix}-is-active { color: var(--badge-running); }
+  &.@{class-prefix}-is-action { color: var(--badge-action); }
+  &.@{class-prefix}-is-failed { color: var(--badge-failed); }
   &.@{class-prefix}-is-added,
-  &.@{class-prefix}-is-active {
-    color: var(--wb-accent);
-    background: var(--wb-accent-soft, var(--wb-surface-subtle));
-    border-color: var(--wb-accent-border, var(--wb-border));
-  }
-  &.@{class-prefix}-is-unchanged {
-    color: var(--wb-text-secondary, #65666a);
-    background: var(--wb-surface-subtle, rgba(0, 0, 0, 0.04));
-    border-color: var(--wb-border, rgba(0, 0, 0, 0.08));
-  }
-  &.@{class-prefix}-is-deleted {
-    color: #cf1322;
-    background: rgba(255, 77, 79, 0.08);
-    border-color: rgba(255, 77, 79, 0.3);
-  }
+  &.@{class-prefix}-is-modified { color: var(--badge-change); }
+  &.@{class-prefix}-is-deleted { color: var(--badge-deleted); }
+  &.@{class-prefix}-is-completed { color: var(--badge-completed); }
+  &.@{class-prefix}-is-unchanged { color: var(--wb-text-secondary); }
 }
 .@{class-prefix}-workbench-shell[data-theme='dark'] .@{class-prefix}-workbench-change-badge {
-  --req-green: #4ac26b;
-  --req-green-soft: rgba(74, 194, 107, 0.16);
-  --req-green-border: rgba(74, 194, 107, 0.4);
-  --req-orange: #e8a13d;
-  --req-orange-soft: rgba(232, 161, 61, 0.16);
-  --req-orange-border: rgba(232, 161, 61, 0.42);
-  &.@{class-prefix}-is-deleted {
-    color: #ff7b72;
-    background: rgba(255, 123, 114, 0.14);
-    border-color: rgba(255, 123, 114, 0.36);
-  }
+  --badge-running: #76b9ff;
+  --badge-action: #ffb761;
+  --badge-failed: #ff8589;
+  --badge-change: #b69aff;
+  --badge-deleted: #fa98cc;
+  --badge-completed: #60d688;
+  --badge-surface: var(--wb-editor);
+  --badge-fill-weight: 12%;
+  --badge-border-weight: 38%;
 }

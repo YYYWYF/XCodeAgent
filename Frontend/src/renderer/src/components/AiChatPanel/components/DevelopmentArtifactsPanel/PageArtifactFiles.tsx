@@ -15,17 +15,17 @@ export default function PageArtifactFiles({ files, error, onShowFiles }: {
   return (
     <section aria-label="关联文件">
       <div className={cx('page-artifact-section-heading')}>
-        <h3>
-          <button type="button" className={cx('page-artifact-files-toggle')}
-            aria-label={expanded ? '收起关联文件' : '展开关联文件'}
-            aria-expanded={expanded} aria-controls={contentId}
-            onClick={() => setExpanded((current) => !current)}>
-            <FolderOpenOutlined className={cx('page-artifact-section-icon')} aria-hidden="true" />
-            关联文件
-            {!error && files.length > 0 && <small>{files.length}</small>}
-            <RightOutlined className={cx('page-artifact-files-chevron')} rotate={expanded ? 90 : 0} aria-hidden="true" />
-          </button>
+        <h3 className={cx('page-artifact-files-title')}>
+          <FolderOpenOutlined className={cx('page-artifact-section-icon')} aria-hidden="true" />
+          关联文件
+          {!error && files.length > 0 && <small>{files.length}</small>}
         </h3>
+        <button type="button" className={cx('page-relation-toggle')}
+          aria-label={expanded ? '收起关联文件' : '展开关联文件'}
+          aria-expanded={expanded} aria-controls={contentId}
+          onClick={() => setExpanded((current) => !current)}>
+          <RightOutlined rotate={expanded ? 90 : 0} aria-hidden="true" />
+        </button>
         <button className={cx('page-artifact-text-link')} type="button" onClick={() => onShowFiles()}>
           浏览代码 <ArrowUpOutlined />
         </button>
