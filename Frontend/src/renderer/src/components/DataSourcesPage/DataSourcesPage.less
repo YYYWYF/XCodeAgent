@@ -1745,8 +1745,7 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
   border-radius: 8px;
 }
 
-.@{class-prefix}-data-source-editor-section .@{class-prefix}-data-source-operation-table .@{class-prefix}-data-source-parameter-row-labels,
-.@{class-prefix}-data-source-editor-section .@{class-prefix}-data-source-operation-table .@{class-prefix}-data-source-header-row-labels {
+.@{class-prefix}-data-source-editor-section .@{class-prefix}-data-source-operation-table .@{class-prefix}-data-source-parameter-row-labels {
   border: 0;
   border-bottom: 1px solid var(--data-source-modal-grid-border, var(--data-source-modal-border));
   border-radius: 0;
@@ -1758,8 +1757,7 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
   border-radius: 0;
 }
 
-.@{class-prefix}-data-source-parameter-row-labels,
-.@{class-prefix}-data-source-header-row-labels {
+.@{class-prefix}-data-source-parameter-row-labels {
   display: grid;
   align-items: center;
   gap: 10px;
@@ -1779,13 +1777,7 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
   grid-template-columns: minmax(130px, 0.9fr) 112px 54px minmax(170px, 1.3fr) 32px;
 }
 
-.@{class-prefix}-data-source-header-row-labels,
-.@{class-prefix}-data-source-header-row {
-  grid-template-columns: minmax(170px, 0.9fr) minmax(220px, 1.4fr) 32px;
-}
-
-.@{class-prefix}-data-source-parameter-row,
-.@{class-prefix}-data-source-header-row {
+.@{class-prefix}-data-source-parameter-row {
   display: grid;
   align-items: center;
   gap: 10px;
@@ -1797,8 +1789,7 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
   border-bottom: 1px solid var(--data-source-modal-grid-border, var(--data-source-modal-border));
 }
 
-.@{class-prefix}-data-source-parameter-row:last-child,
-.@{class-prefix}-data-source-header-row:last-child {
+.@{class-prefix}-data-source-parameter-row:last-child {
   border-bottom: 0;
 }
 
@@ -1819,14 +1810,6 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
 
 .@{class-prefix}-data-source-parameter-description {
   grid-area: parameter-description;
-}
-
-.@{class-prefix}-data-source-header-name {
-  grid-area: header-name;
-}
-
-.@{class-prefix}-data-source-header-value {
-  grid-area: header-value;
 }
 
 .@{class-prefix}-data-source-operation-row-delete {
@@ -1852,10 +1835,6 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
   grid-template-areas: 'parameter-name parameter-type parameter-required parameter-description row-delete';
 }
 
-.@{class-prefix}-data-source-header-row {
-  grid-template-areas: 'header-name header-value row-delete';
-}
-
 .@{class-prefix}-data-source-operation-section-empty {
   display: flex;
   min-height: 84px;
@@ -1874,13 +1853,6 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
 .@{class-prefix}-data-source-operation-section-empty .anticon {
   color: var(--data-source-modal-text-secondary);
   font-size: 16px;
-}
-
-.@{class-prefix}-data-source-operation-section-tip {
-  display: block;
-  margin-top: 10px;
-  color: var(--data-source-modal-text-secondary);
-  font-size: 13px;
 }
 
 .@{class-prefix}-data-source-sample-stack {
@@ -2148,8 +2120,7 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
     gap: 2px;
   }
 
-  .@{class-prefix}-data-source-parameter-row-labels,
-  .@{class-prefix}-data-source-header-row-labels {
+  .@{class-prefix}-data-source-parameter-row-labels {
     display: none;
   }
 
@@ -2158,13 +2129,6 @@ div.@{class-prefix}-data-source-operation-detail-card-header:hover {
     grid-template-areas:
       'parameter-name parameter-type parameter-required row-delete'
       'parameter-description parameter-description parameter-description parameter-description';
-  }
-
-  .@{class-prefix}-data-source-header-row {
-    grid-template-columns: minmax(0, 1fr) 32px;
-    grid-template-areas:
-      'header-name row-delete'
-      'header-value header-value';
   }
 
   .@{class-prefix}-data-source-operation-section-header > div {

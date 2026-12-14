@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from 'react'
 import type { DatabaseDataSource, DatabaseDataSourceInput, DataSourceValidation, ExternalApiDataSource, ExternalApiDataSourceInput } from '../../typings'
 import { encryptPlantModePassword } from '../../service/databaseCredentialCrypto'
 import { cx } from '../../utils'
-import { HeaderEditor } from './ExternalApiFormParts'
 import DatabaseConnectionForm from './DatabaseConnectionForm'
 import type { DatabaseConnectionDraft, DatabaseConnectionErrors } from './DatabaseConnectionForm'
 import './DataSourcesPage.less'
@@ -25,7 +24,7 @@ type Props = {
 }
 
 type DatabaseDraft = DatabaseConnectionDraft
-type ApiDraft = { name: string; baseUrl: string; baseUrlConfigKey: string; timeoutMs: number; headers: ExternalApiDataSource['headers'] }
+type ApiDraft = { name: string; baseUrl: string; baseUrlConfigKey: string; timeoutMs: number }
 
 const DATABASE_TEXT_LIMITS = {
   name: ['连接名称', 32],
@@ -56,7 +55,7 @@ function databaseLengthErrors(draft: DatabaseDraft): DatabaseConnectionErrors {
 const emptyDatabaseDraft = (): DatabaseDraft => ({ name: '', mode: 'direct', domain: '', port: '3306', schema: '', userName: '', dbid: '', password: '' })
 
 /** 创建外部 API 域名编辑表单的默认值。 */
-const emptyApiDraft = (): ApiDraft => ({ name: '', baseUrl: '', baseUrlConfigKey: '', timeoutMs: 10000, headers: [] })
+const emptyApiDraft = (): ApiDraft => ({ name: '', baseUrl: '', baseUrlConfigKey: '', timeoutMs: 10000 })
 
 /** 将数据库公开资源转换为编辑草稿，不把密码密文带回输入框。 */
 function databaseDraftFromSource(source?: DatabaseDataSource): DatabaseDraft {
@@ -67,10 +66,10 @@ function databaseDraftFromSource(source?: DatabaseDataSource): DatabaseDraft {
 /** 将外部 API 域名公开资源转换为编辑草稿。 */
 function apiDraftFromSource(source?: ExternalApiDataSource): ApiDraft {
   if (!source) return emptyApiDraft()
-  return { name: source.name, baseUrl: source.baseUrl, baseUrlConfigKey: source.baseUrlConfigKey || '', timeoutMs: source.timeoutMs, headers: source.headers.map((header) => ({ ...header })) }
+  return { name: source.name, baseUrl: source.baseUrl, baseUrlConfigKey: source.baseUrlConfigKey || '', timeoutMs: source.timeoutMs }
 }
 
-/** 渲染数据库和外部 API 域名共享配置的居中弹窗。 */
+/** 渲染数据库连接和外部 API 域名的编辑弹窗。 */
 export default function DataSourceEditorModal({ createType, editing, onClose, onDelete, onSave, onValidate, open, saving, theme }: Props): ReactElement {
   const [kind, setKind] = useState<'database' | 'external_api'>(editing?.type || createType || 'database')
   const [database, setDatabase] = useState<DatabaseDraft>(emptyDatabaseDraft)
@@ -125,8 +124,20 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
     return source
   }
 
-  /** 将域名共享配置转换为后端输入，并保留已编辑域名下的目录。 */
-  const buildApiSource = (): ExternalApiDataSourceInput => ({ type: 'external_api', id: editing?.type === 'external_api' ? editing.id : undefined, name: api.name.trim(), baseUrl: api.baseUrl.trim(), baseUrlConfigKey: api.baseUrlConfigKey.trim() || undefined, timeoutMs: api.timeoutMs, headers: api.headers, directories: editing?.type === 'external_api' ? editing.directories : [] })
+  /** 保存域名基本信息，并保留已有域名的共享 Header 和目录。 */
+  const buildApiSource = (): ExternalApiDataSourceInput => {
+    const current = editing?.type === 'external_api' ? editing : undefined
+    return {
+      type: 'external_api',
+      id: current?.id,
+      name: api.name.trim(),
+      baseUrl: api.baseUrl.trim(),
+      baseUrlConfigKey: api.baseUrlConfigKey.trim() || undefined,
+      timeoutMs: api.timeoutMs,
+      headers: current?.headers ?? [],
+      directories: current?.directories ?? []
+    }
+  }
 
   /** 在检测和保存前校验当前表单的必填项与字段限制。 */
   const buildSource = async (): Promise<DatabaseDataSourceInput | ExternalApiDataSourceInput> => {
@@ -255,7 +266,6 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
             <label><span>配置键（可选）</span><Input onChange={(event) => setApi({ ...api, baseUrlConfigKey: event.target.value })} placeholder="services.product.base-url" value={api.baseUrlConfigKey} /></label>
             <label><span>超时（毫秒）</span><InputNumber className={cx('data-source-full-control')} min={100} max={120000} onChange={(value) => setApi({ ...api, timeoutMs: Number(value || 10000) })} value={api.timeoutMs} /></label>
           </div>
-          <HeaderEditor headers={api.headers} onChange={(headers) => setApi({ ...api, headers })} title="共享 Header" />
         </div>
       )}
     </Modal>

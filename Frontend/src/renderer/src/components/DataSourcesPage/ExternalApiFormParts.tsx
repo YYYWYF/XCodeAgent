@@ -1,7 +1,7 @@
-import { ApiOutlined, DeleteOutlined, FileTextOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons'
-import { Button, Input, Select, Typography } from 'antd'
+import { FileTextOutlined, SendOutlined } from '@ant-design/icons'
+import { Input, Select } from 'antd'
 import type { ReactElement } from 'react'
-import type { DataSourceHeader, DataSourceOperationSection } from '../../typings'
+import type { DataSourceOperationSection } from '../../typings'
 import { confirmWorkspaceAction } from '../workspaceDialogs'
 import { cx } from '../../utils'
 import DataSourceParameterEditor from './DataSourceParameterEditor'
@@ -10,79 +10,6 @@ import DataSourceEditorSection from './DataSourceEditorSection'
 import { clearOperationSection, sectionMeta } from './dataSourceOperationConfig'
 import OperationConfigurationBar, { OperationContentPicker } from './DataSourceOperationConfiguration'
 import type { OperationDraft } from './operationEditorDraft'
-
-const { Text } = Typography
-
-/** 编辑域名级共享 Header 的固定名称和值。 */
-export function HeaderEditor({
-  defaultExpanded = true,
-  headers,
-  nested = false,
-  onChange,
-  onRemove,
-  title = '接口 Header'
-}: {
-  defaultExpanded?: boolean
-  headers: DataSourceHeader[]
-  nested?: boolean
-  onChange: (headers: DataSourceHeader[]) => void
-  onRemove?: () => void
-  title?: string
-}): ReactElement {
-  /** 在 Header 分组末尾追加一行可编辑请求头。 */
-  const addHeader = (): void => onChange([...headers, { name: '', value: '' }])
-  const actions = <>
-    <Button className={cx('data-source-editor-add-button', 'data-source-editor-parameter-add-button')} icon={<PlusOutlined />} onClick={addHeader} size="small">添加参数</Button>
-    {onRemove ? <Button aria-label={`删除${title}`} className={cx('data-source-editor-remove-button')} icon={<DeleteOutlined />} onClick={onRemove} size="small" type="text" /> : null}
-  </>
-  return (
-    <DataSourceEditorSection actions={actions} className={nested ? 'data-source-editor-section-nested' : undefined} defaultExpanded={defaultExpanded} icon={nested ? undefined : <ApiOutlined />} title={title} tone="header">
-      <div className={cx('data-source-editor-section-content', 'data-source-header-editor')}>
-        {headers.length ? <>
-          <div className={cx('data-source-operation-table')}>
-            <div aria-hidden="true" className={cx('data-source-header-row-labels')}><span>Header 名称</span><span>Header 值</span><span>操作</span></div>
-            <div className={cx('data-source-operation-rows')}>
-              {headers.map((header, index) => (
-                <div className={cx('data-source-header-row')} key={index}>
-                  <Input
-                    aria-label={`Header ${index + 1} 名称`}
-                    className={cx('data-source-header-name')}
-                    onChange={(event) => {
-                      const next = [...headers]
-                      next[index] = { ...header, name: event.target.value }
-                      onChange(next)
-                    }}
-                    placeholder="例如：X-Client-Id"
-                    value={header.name}
-                  />
-                  <Input
-                    aria-label={`Header ${index + 1} 值`}
-                    className={cx('data-source-header-value')}
-                    onChange={(event) => {
-                      const next = [...headers]
-                      next[index] = { ...header, value: event.target.value }
-                      onChange(next)
-                    }}
-                    placeholder="Header 值"
-                    value={header.value}
-                  />
-                  <Button
-                    aria-label={`删除 Header ${index + 1}`}
-                    className={cx('data-source-operation-row-delete')}
-                    icon={<DeleteOutlined />}
-                    onClick={() => onChange(headers.filter((_item, itemIndex) => itemIndex !== index))}
-                    type="text"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        </> : <div className={cx('data-source-operation-section-empty')}><FileTextOutlined /><span>暂无{title}，点击右上角添加</span></div>}
-        <Text className={cx('data-source-operation-section-tip')} type="secondary">不支持 Authorization、Cookie、API Key 等敏感 Header。</Text>
-      </div>
-    </DataSourceEditorSection>
-  )
-}
 
 /** 渲染单个接口的基本信息和按需配置区域。 */
 export function OperationFields({
