@@ -186,6 +186,8 @@ class ProjectState(TypedDict, total=False):
     planning_run_id: str
     draft_digest: str
     build_task_plan_path: str
+    verification_decision: str
+    review_verification_id: str
     build_run_id: str
     build_run_plan_path: str
     build_run_plan_sha256: str

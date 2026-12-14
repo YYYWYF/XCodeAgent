@@ -36,6 +36,22 @@ export type PageArtifactOverview = {
     description: string
     goal: string
     informationItems: Array<{ id: string; label: string; description: string }>
+    access: string
+    actions: Array<{
+      id: string
+      name: string
+      requiresConfirmation: boolean
+      defaultRoles: string[]
+      steps: Array<{ text: string; requiresConfirmation: boolean; target: { id: string; name: string } | null }>
+    }>
+    businessRules: Array<{ id: string; name: string; text: string }>
+    acceptanceCriteria: Array<{
+      id: string
+      title: string
+      waitingFor?: string[]
+      verificationPage?: string
+      result?: 'passed' | 'failed' | 'review' | 'skipped'
+    }>
     confirmationStatus: string
   }
   progress?: DevelopmentArtifactProgress | null
@@ -45,12 +61,13 @@ export type PageArtifactOverview = {
   tasks: PageArtifactTask[]
   files: Array<{ path: string; taskIds: string[] }>
   endpoints: PageArtifactEndpoint[]
+  entities: Array<{ id: string; name: string }>
   prerequisites?: { designs: WorkflowApiDesignReadinessItem[] }
-  issues: { progress?: string; tasks?: string; endpoints?: string; flow?: string; prerequisites?: string }
+  issues: { progress?: string; tasks?: string; endpoints?: string; entities?: string; access?: string; flow?: string; prerequisites?: string }
   flow?: PageDevelopmentFlow
 }
 
-export type EndpointArtifactOverview = Omit<PageArtifactOverview, 'page' | 'endpoints'> & {
+export type EndpointArtifactOverview = Omit<PageArtifactOverview, 'page' | 'endpoints' | 'entities'> & {
   endpoint: {
     apiContractId: string
     endpointId: string
@@ -72,6 +89,7 @@ export type PageDevelopmentAction =
   | 'continue_build'
   | 'retry_task'
   | 'retry_failed_tasks'
+  | 'verify'
   | 'unit_test'
   | 'confirm'
   | 'regenerate'
@@ -82,10 +100,32 @@ export type PageDevelopmentRequest = ArtifactDevelopmentTarget & {
   draftDigest?: string
   taskId?: string
   sourceRunId?: string
+  reviewVerificationId?: string
+  verificationDecision?: 'run' | 'skip'
   unitTestDecision?: 'run' | 'skip'
 }
+export type VerificationEvidence = { path: string; start: number; end: number; sha256: string }
+export type VerificationRow = {
+  id: string
+  title: string
+  status: 'pending' | 'running' | 'repairing' | 'rechecking' | 'passed' | 'failed' | 'review'
+  detail: string
+  evidence: VerificationEvidence[]
+}
+export type VerificationReport = {
+  id: string
+  pageId: string
+  rows: VerificationRow[]
+  repairRound?: number
+  repairNote?: string
+  elapsedMs: number
+  reviewed: boolean
+  error: string
+}
 export type PageDevelopmentFlow = {
-  stage: 'prerequisites' | 'planning' | 'build' | 'unit_test' | 'completed'
+  verification?: VerificationReport
+  verificationSkipped?: boolean
+  stage: 'prerequisites' | 'planning' | 'build' | 'feature_verification' | 'unit_test' | 'completed'
   status:
     | 'pending'
     | 'partial'

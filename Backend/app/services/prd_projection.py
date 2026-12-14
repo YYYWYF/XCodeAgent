@@ -58,28 +58,36 @@ def _action(doc: ParsedPrd, page: dict, act: dict) -> dict:
             "requiresConfirmation": act.get("requiresConfirmation", False)}
 
 
-def _owners(doc: ParsedPrd) -> dict:
-    """入口不重复展示表单的验收。归属不唯一时继续在功能级保留。"""
-    owners = {}
-    for feature in doc.features:
-        related, primary = [], []
-        for pg in doc.product["pages"]:
-            for row in pg["coverage"]:
-                if row["featureId"] != feature:
-                    continue
-                related.append(pg["pageId"])
-                if row.get("itemIds") or any(a["type"] != "navigation" and a["actionId"] in row.get("actionIds", [])
-                                             for a in pg["actions"]):
-                    primary.append(pg["pageId"])
-        if len(primary or related) == 1:
-            owners[feature] = (primary or related)[0]
-    return owners
+def page_acceptance_items(pages: list[dict], features: dict) -> dict[str, list[dict[str, str]]]:
+    """规划与概览共用页面归属和原文顺序，保留与功能验收清单一致的复合标识。"""
+    related: dict[str, list[str]] = {}
+    primary: dict[str, list[str]] = {}
+    for pg in pages:
+        actions = {a["actionId"] for a in pg["actions"] if a["type"] != "navigation"}
+        for link in pg["coverage"]:
+            fid = link["featureId"]
+            related.setdefault(fid, []).append(pg["pageId"])
+            if link.get("itemIds") or actions.intersection(link.get("actionIds", [])):
+                primary.setdefault(fid, []).append(pg["pageId"])
+
+    # 入口不重复展示表单的验收。归属不唯一时继续在功能级保留。
+    result = {}
+    for pg in pages:
+        checks = []
+        for link in pg["coverage"]:
+            fid = link["featureId"]
+            if primary.get(fid, related[fid]) == [pg["pageId"]]:
+                feature = features[fid]
+                checks.extend({"id": f"{fid}.{item['id']}", "title": f"【{feature['name']}】{item['text']}"}
+                              for item in feature["acceptance"])
+        result[pg["pageId"]] = checks
+    return result
 
 
 def _pages(doc: ParsedPrd, features: dict) -> tuple[list, list]:
     """由页面索引和功能关联一次组装页面说明、操作、信息与验收原文。"""
     specs, plans = [], []
-    owners = _owners(doc)
+    acceptance = page_acceptance_items(doc.product["pages"], features)
     for meta, pg in zip(doc.requirements["pages"], doc.product["pages"], strict=True):
         pid = meta["pageId"]
         page = doc.pages[pid]
@@ -92,11 +100,7 @@ def _pages(doc: ParsedPrd, features: dict) -> tuple[list, list]:
             items.append({"itemId": key, "label": parts[0], "description": parts[-1]})
         navigation = [s["targetPageId"] for a in pg["actions"] for s in a.get("steps", [a])
                       if s["type"] == "navigation"]
-        checks = []
-        for link in pg["coverage"]:
-            fid = link["featureId"]
-            if owners.get(fid) == pid:
-                checks.extend(f"【{doc.features[fid][0]}】{x['text']}" for x in features[fid]["acceptance"])
+        checks = [item["title"] for item in acceptance[pid]]
         plans.append({**common, "goal": page["goal"], "information_items": items,
                       "actions": [_action(doc, page, act) for act in pg["actions"]],
                       "navigation_targets": list(dict.fromkeys(navigation)), "acceptance_criteria": checks})

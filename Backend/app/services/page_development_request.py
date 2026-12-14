@@ -45,11 +45,13 @@ class ArtifactDevelopmentTarget(BaseModel):
 
 class PageDevelopmentRequest(ArtifactDevelopmentTarget):
     """只接受动作和明确产物身份；确认和放弃绑定用户实际看到的草稿。"""
-    action: Literal["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "unit_test", "confirm", "regenerate", "abandon", "redevelop"]
+    action: Literal["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test", "confirm", "regenerate", "abandon", "redevelop"]
     planningRunId: str | None = None
     draftDigest: str | None = None
     taskId: str | None = Field(default=None, min_length=1)
     sourceRunId: str | None = Field(default=None, min_length=1)
+    reviewVerificationId: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    verificationDecision: Literal["run", "skip"] | None = None
     unitTestDecision: Literal["run", "skip"] | None = None
 
     @model_validator(mode="after")
@@ -66,8 +68,15 @@ class PageDevelopmentRequest(ArtifactDevelopmentTarget):
         return self
 
     @model_validator(mode="after")
-    def validate_unit_test_decision(self):
-        """单测选择只能随当前产物的单测动作提交，其他动作不得夹带决定。"""
+    def validate_decisions(self):
+        """验收选择、核对已有报告和单测选择是独立动作，不能互相代替。"""
+        if self.action == "verify":
+            if not self.pageId:
+                raise ValueError("功能验收仅适用于页面。")
+            if bool(self.reviewVerificationId) == bool(self.verificationDecision):
+                raise ValueError("请选择是否执行功能验收，或单独核对已有报告。")
+        elif self.reviewVerificationId or self.verificationDecision:
+            raise ValueError("功能验收选择和报告标识只能用于功能验收。")
         if self.unitTestDecision is not None and self.action != "unit_test":
             raise ValueError("单元测试选择只能用于单元测试操作。")
         return self
@@ -146,7 +155,7 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
             raise ValueError("没有可复用的生成成果，请刷新页面后重新生成。")
         saved = page_generation_candidates(root, target_id, contract_id)
         return "inspect_workspace", {**fields, "retry_source_run_id": saved.source_workflow_run_id}
-    if request.action in {"continue_build", "retry_task", "retry_failed_tasks", "unit_test"}:
+    if request.action in {"continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test"}:
         task_retry = request.action in {"retry_task", "retry_failed_tasks"}
         expected_action = "continue_build" if task_retry else request.action
         if flow.get("action") != expected_action:
@@ -163,22 +172,33 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
                     "build_task_plan": bound}, request.taskId)
                 return "build", {**fields, "build_task_plan": load_confirmed_build_task_plan(root),
                     "retry_source_run_id": request.sourceRunId, "build_retry_task_ids": sorted(selected)}
-            if request.action == "unit_test":
-                # 已完成 Build 使用其原计划与结果，后续计划覆盖不撤销该事实。
+            if request.action in {"verify", "unit_test"}:
+                # 重验和人工核对也会直接进入单测，必须恢复本页 Build 使用的原计划与结果。
                 restored = {key: value for key, value in (execution.get("progress") or {}).items()
                             if key != "active_run_id"}
+                completed = {**restored, **fields, "build_task_plan": bound,
+                             "retry_source_run_id": execution["execution_run_id"]}
+                if request.action == "verify":
+                    if request.verificationDecision == "skip" and flow.get("status") not in {"pending", "failed"}:
+                        raise ValueError("已有验收结论，请核对当前报告后再继续。")
+                    if request.reviewVerificationId and (flow.get("status") != "blocked"
+                            or flow["verification"]["id"] != request.reviewVerificationId):
+                        raise ValueError("验收结果已变化，请刷新后重新核对。")
+                    return "feature_verification", {**completed,
+                        "verification_decision": request.verificationDecision or "",
+                        "review_verification_id": request.reviewVerificationId or "",
+                        "unit_test_decision": "", "unit_test_gate_passed": False}
                 unit_status = progress.unit_test_status if progress else "pending"
                 passed = unit_status in {"completed", "skipped"}
                 if passed and request.unitTestDecision is not None:
                     raise ValueError("当前产物已完成单测选择，请刷新后完成开发。")
-                return "test_phase_confirmation" if passed else "unit_test", {**fields, **restored,
-                    "build_task_plan": bound, "retry_source_run_id": execution["execution_run_id"],
+                return "test_phase_confirmation" if passed else "unit_test", {**completed,
                     "unit_test_gate_passed": passed,
                     "unit_test_decision": ("skip" if unit_status == "skipped" else "run") if passed
                     else request.unitTestDecision or ""}
             return "build", {**fields, "build_task_plan": load_confirmed_build_task_plan(root),
                 "retry_source_run_id": execution["execution_run_id"]}
-        if task_retry:
+        if task_retry or request.action == "verify":
             raise ValueError("任务执行结果不存在，请刷新后操作。")
         return "build", {**fields, "build_task_plan": load_confirmed_build_task_plan(root)}
     if request.action == "generate" and flow.get("action") not in {"generate", None}:

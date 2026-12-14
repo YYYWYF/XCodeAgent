@@ -163,6 +163,7 @@ export default function DevelopmentArtifactsPanel({
             key={`${workspaceRoot}:${selectedPage.pageId}`}
             workspaceRoot={workspaceRoot}
             pageId={selectedPage.pageId}
+            catalog={outlineProps}
             onStatusChange={reportStatus}
             changeStatus={selectedPage.changeStatus}
             refreshKey={pageArtifactRefreshKey}

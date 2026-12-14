@@ -1,3 +1,4 @@
+import { emptyPageDetails } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -78,8 +79,8 @@ test('真实 AG-UI 概览同步左侧与标题，检测后的完成回执覆盖�
   const originalFetch = globalThis.fetch
   let mounted: ReactTestRenderer | undefined
   let overview: PageArtifactOverview = { page: { id: 'orders', name: '订单', path: '/orders', description: '',
-    goal: '', informationItems: [], confirmationStatus: 'confirmed' }, progress: completed,
-    tasks: [], files: [], endpoints: [], taskPlanAvailable: true, issues: {},
+    goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' }, progress: completed,
+    tasks: [], files: [], endpoints: [], entities: [], taskPlanAvailable: true, issues: {},
     flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' } }
   const props: ComponentProps<typeof DevelopmentArtifactsPanel> = {
     theme: 'light', workspaceRoot: '/workspace', pages: [{ pageId: 'orders', label: '订单', path: '/orders',

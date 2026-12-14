@@ -13,7 +13,7 @@ export function developmentIssue(reason: unknown, stage: DevelopmentIssue['stage
   const phase = workflow?.summary.phase === 'failed'
     ? [...workflow.events].reverse().find((event) => event.nodeName)?.nodeName
     : workflow?.summary.phase
-  const failedStage = phase === 'build' ? 'build'
+  const failedStage = phase === 'feature_verification' ? 'feature_verification' : phase === 'build' ? 'build'
     : phase?.startsWith('unit_test') || phase === 'test_phase_confirmation' ? 'unit_test'
       : phase === 'prepare_build_tasks' || phase === 'inspect_workspace' ? 'planning' : stage
   return { stage: failedStage, message: reason instanceof Error ? reason.message : '本步骤操作失败，请重试。', restart }
@@ -21,7 +21,7 @@ export function developmentIssue(reason: unknown, stage: DevelopmentIssue['stage
 
 /** 从头开发失败时展示本轮失败步骤，不能借旧 Build 成果显示为已推进到单测。 */
 export function developmentFlowAfterIssue(flow: PageDevelopmentFlow, issue?: DevelopmentIssue): PageDevelopmentFlow {
-  if (!issue?.restart || flow.status === 'awaiting_confirmation') return flow
+  if (!issue?.restart || flow.stage === 'feature_verification' || flow.status === 'awaiting_confirmation') return flow
   return { stage: issue.stage, status: 'failed', action: 'restart', failureReason: issue.message }
 }
 

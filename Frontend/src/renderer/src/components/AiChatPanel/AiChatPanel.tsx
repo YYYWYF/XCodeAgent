@@ -6005,7 +6005,8 @@ export default function AiChatPanel({
               {...artifactOutlineProps}
             />
             {retryWorkflow?.summary.status === 'requires_user_input' && workflowClarification(retryWorkflow) &&
-              !['unit_test_confirmation', 'build_task_plan_confirmation'].includes(workflowClarification(retryWorkflow)?.mode || '') && (
+              !['unit_test_confirmation', 'build_task_plan_confirmation', 'feature_verification_confirmation',
+                'feature_verification_review'].includes(workflowClarification(retryWorkflow)?.mode || '') && (
               <WorkflowRunCard workflow={retryWorkflow} workspaceRoot={workspaceRoot}
                 application={application} disabled={retryState?.running}
                 interactionAvailability="active"

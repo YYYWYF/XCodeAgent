@@ -1,3 +1,4 @@
+import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -43,7 +44,7 @@ test('页面和接口的生成及单测失败保留 HTTP 错误，重读不清�
           } }
         } : { status: 'completed', overview: {
           ...(subject === 'page' ? { page: { id: 'articles', name: '文章', path: '/articles',
-            description: '', goal: '', informationItems: [], confirmationStatus: 'confirmed' }, endpoints: [] }
+            description: '', goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' }, endpoints: [], entities: [] }
             : { endpoint: { ...target, name: '查询文章', contractName: '文章', method: 'GET', path: '/api/articles', summary: '' } }),
           tasks: [], files: [], issues: {}, taskPlanAvailable: false,
           flow: { stage, status: 'pending', action: stage === 'planning' ? 'generate' : 'unit_test' }
@@ -58,7 +59,7 @@ test('页面和接口的生成及单测失败保留 HTTP 错误，重读不清�
       }
       const component = subject === 'page' ? createElement(PageArtifactOverview, {
         workspaceRoot: '/workspace', pageId: 'articles', onDevelopmentAction: execute,
-        onShowDesign: () => undefined, onShowFiles: () => undefined, onEndpointSelect: () => undefined,
+        onShowDesign: () => undefined, onShowFiles: () => undefined, catalog: emptyPageCatalog, onEndpointSelect: () => undefined,
         onConfirmPlan: () => undefined, onShowGenerationDetails: () => undefined, onModifyPage: async () => undefined
       }) : createElement(EndpointArtifactOverview, {
         workspaceRoot: '/workspace', target, onAction: execute,

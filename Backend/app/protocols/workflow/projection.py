@@ -553,20 +553,14 @@ def _workflow_next_nodes(node_name: str, update: dict[str, Any]) -> list[str]:
         return [] if target == "await_user_input" else [target]
     if node_name in {"authorization_bootstrap", "builtin_authorization_bootstrap"}:
         return ["build"] if update.get("status") == "completed" else ["handle_failure"]
+    if node_name == "feature_verification":
+        from app.graph.nodes.feature_verification import route_feature_verification
+        target = route_feature_verification(update)
+        return [] if target == "await_user_input" else [target]
     if node_name == "build":
-        build_summary = update.get("build_summary")
-        summary_status = (
-            str(build_summary.get("status") or "")
-            if isinstance(build_summary, dict)
-            else ""
-        )
-        if update.get("status") == "failed":
-            return ["handle_failure"]
-        if summary_status == "completed":
-            return ["unit_test"]
-        if summary_status == "requires_confirmation" or update.get("status") == "requires_user_input":
-            return []
-        return ["handle_failure"]
+        from app.graph.workflow import route_build_result
+        target = route_build_result(update)
+        return [] if target == "await_user_input" else [target]
     if node_name == "test_phase_confirmation":
         if update.get("integration_next_action") == "end":
             return []
@@ -1618,6 +1612,7 @@ def _workflow_user_input_message(
         return "项目预览已就绪，请确认是否符合预期。"
 
     confirmation_labels = {
+        "feature_verification_confirmation": "代码开发已完成，请在页面开发进度中选择是否执行功能验收。",
         "confirmed_baseline_error": _prepare_build_tasks_input_message(clarification, 0),
         "requirement_document_confirmation": "需求文档草稿已生成，请确认后同时固化需求与页面操作规划。",
         "project_plan_confirmation": "项目计划已生成，请确认后继续。",

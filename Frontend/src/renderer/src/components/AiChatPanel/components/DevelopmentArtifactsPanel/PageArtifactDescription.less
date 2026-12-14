@@ -28,7 +28,9 @@
     }
   }
   .@{class-prefix}-page-artifact-description-label {
-    padding: 14px 10px;
+    display: grid;
+    place-items: center;
+    padding: 8px 10px;
     border-radius: 6px;
     color: var(--wb-accent);
     background: var(--wb-accent-soft);
@@ -38,50 +40,31 @@
   }
   .@{class-prefix}-page-artifact-purpose {
     align-self: center;
-    padding: 12px 14px 12px 0;
+    min-width: 0;
+    padding: 7px 14px 7px 0;
     color: var(--wb-text);
     line-height: 1.8;
     white-space: pre-wrap;
   }
-  .@{class-prefix}-page-artifact-functions {
-    min-width: 0;
-    margin: 0 14px 0 0;
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
-  .@{class-prefix}-page-artifact-function {
-    display: grid;
-    grid-template-columns: minmax(90px, 130px) minmax(0, 1fr);
-    align-items: baseline;
-    gap: 14px;
-    padding: 14px 0;
-    & + .@{class-prefix}-page-artifact-function {
-      border-top: 1px solid var(--wb-border);
-    }
-    dt {
-      color: var(--wb-text);
-      font-weight: 600;
-    }
-    dd {
-      min-width: 0;
-      margin: 0;
-      padding-left: 14px;
-      border-left: 1px solid var(--wb-border);
-      color: var(--wb-text-secondary);
-      line-height: 1.8;
-      white-space: pre-wrap;
-    }
+  li + li {
+    margin-top: 4px;
+  }
+  .@{class-prefix}-page-artifact-text-link {
+    font: inherit;
+    font-weight: 600;
+    vertical-align: baseline;
+    max-width: 100%;
+  }
+  [role="alert"] {
+    color: var(--wb-warning);
   }
   .@{class-prefix}-page-artifact-description-empty {
     color: var(--wb-text-secondary);
-  }
-}
-@container artifact-detail (max-width: 600px) {
-  .@{class-prefix}-page-artifact-description .@{class-prefix}-page-artifact-function {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 5px;
-    dd {
-      padding-left: 0;
-      border-left: 0;
-    }
   }
 }
 @container artifact-detail (max-width: 420px) {
@@ -91,11 +74,11 @@
       gap: 0;
     }
     .@{class-prefix}-page-artifact-description-label {
+      justify-items: start;
       padding: 8px 12px;
       text-align: left;
     }
-    .@{class-prefix}-page-artifact-purpose,
-    .@{class-prefix}-page-artifact-functions {
+    .@{class-prefix}-page-artifact-purpose {
       margin: 0;
       padding: 10px 12px;
     }

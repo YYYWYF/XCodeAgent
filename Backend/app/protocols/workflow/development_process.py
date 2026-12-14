@@ -8,7 +8,7 @@ from ag_ui.core import CustomEvent
 from ag_ui.encoder import EventEncoder
 
 DEVELOPMENT_PROCESS_EVENT = "development-process"
-PROCESS_NODES = frozenset({"prepare_build_tasks", "build"})
+PROCESS_NODES = frozenset({"prepare_build_tasks", "build", "feature_verification"})
 
 
 def development_process_frame(
@@ -18,7 +18,8 @@ def development_process_frame(
     """裁剪当前真实进度为临时事件；没有 progress 表示该次节点执行已退出。"""
 
     scope = state.get("build_execution_scope") or {}
-    rows: list[dict[str, str]] = []
+    rows: list[dict[str, Any]] = []
+    timing: dict[str, int] = {}
     summary = ""
     if progress is not None and node_name == "prepare_build_tasks":
         snapshot = progress.get("dag_generation") or {}
@@ -37,6 +38,15 @@ def development_process_frame(
                 "status": str(unit.get("status") or "pending"),
                 "detail": f"已生成 {unit.get('candidateTaskCount', 0)} 项候选任务",
             })
+    elif progress is not None and node_name == "feature_verification":
+        # 只取内部核验节点生成的清单投影，不透传工具消息。
+        report = progress["report"]
+        rows = report["rows"]
+        timing.update(elapsedMs=report["elapsedMs"], repairRound=report["repairRound"])
+        done = sum(r["status"] in {"passed", "failed", "review"} for r in rows)
+        summary = f"已检查 {done} / {len(rows)} 项"
+        if any(r["status"] == "repairing" for r in rows):
+            summary = f"第 {report['repairRound']} 轮自动修复"
     elif progress is not None:
         tasks = (state.get("build_execution_slice") or {}).get("tasks", [])
         completed = sum(task.get("status") == "completed" for task in tasks)
@@ -63,5 +73,5 @@ def development_process_frame(
         "status": "running" if progress is not None else "cleared",
         "scope": {key: scope[key] for key in ("type", "targetId", "apiContractId") if key in scope},
         "message": str((progress or {}).get("message") or "")[:500],
-        "summary": summary, "rows": rows,
+        "summary": summary, "rows": rows, **timing,
     }))

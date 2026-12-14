@@ -122,6 +122,8 @@ def small_task_operation(packet: dict) -> tuple[str | None, str | None]:
     owner, source = packet.get("owner"), packet.get("source")
     if source == "free_chat":
         return {"frontend": "modify_frontend_code", "backend": "modify_backend_code"}.get(owner), "conversation"
+    if source == "feature_verification.small_task":
+        return "repair_frontend_code", "build"
     if source == "unit_test.small_task":
         layers = {"frontend", "backend"} if owner == "fullstack" else {owner}
         return layer_operation(layers, purpose="unit_repair"), "unit_test"

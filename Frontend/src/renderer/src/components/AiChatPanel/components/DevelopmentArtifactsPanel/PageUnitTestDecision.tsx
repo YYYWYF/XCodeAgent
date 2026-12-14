@@ -5,15 +5,16 @@ import { cx } from '../../../../utils'
 import './PageUnitTestDecision.less'
 
 export type PageUnitTestDecisionProps = {
+  step?: 'feature_verification' | 'unit_test'
   message?: string
   disabled?: boolean
   onSubmit: (decision: 'run' | 'skip') => Promise<boolean>
   onVisibilityChange?: (visible: boolean) => void
 }
 
-/** 根据当前产物的单测步骤展示选择，不读取会话或保存单测结论。 */
+/** 根据当前产物步骤展示选择，不读取会话或本地推断结论。 */
 export default function PageUnitTestDecision({
-  message, disabled, onSubmit, onVisibilityChange
+  step, message, disabled, onSubmit, onVisibilityChange
 }: PageUnitTestDecisionProps): ReactElement {
   const [submitting, setSubmitting] = useState<'run' | 'skip'>()
   const [error, setError] = useState('')
@@ -32,7 +33,7 @@ export default function PageUnitTestDecision({
     try {
       await onSubmit(decision)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '单元测试选择提交失败。')
+      setError(reason instanceof Error ? reason.message : '选择提交失败，请重试。')
     } finally {
       lock.current = false
       setSubmitting(undefined)
@@ -41,6 +42,7 @@ export default function PageUnitTestDecision({
   return (
     <div className={cx('page-unit-test-decision')} aria-busy={Boolean(submitting)}>
       <UnitTestConfirmationPanel
+        step={step}
         message={message}
         disabled={disabled || Boolean(submitting)}
         submittingDecision={submitting}

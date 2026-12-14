@@ -15,6 +15,7 @@ from app.observability.build_instrumentation import integration_repair_trace
 from app.services.backend_startup_diagnostics import startup_failure_packet
 from app.services.integration_repair_execution import execute_integration_repair_task
 from app.services.small_task_context import repair_candidate_files, repair_strategy
+from app.services.run_workers import is_run_cancelled_error
 from app.services.engineering_acceptance_verifier import unauthorized_batch_paths
 from app.services.small_task_scope import (
     SMALL_TASK_MAX_CONCURRENCY,
@@ -38,6 +39,15 @@ def build_small_task_packet(
 ) -> dict[str, Any]:
     """构造有界任务包，把结构化工程与业务检查及失败证据交给 Agent。"""
 
+    if source == "feature_verification.small_task":
+        # 本页原文、授权及行号已由平台校验，不混入单测、集成失败或历史规划信息。
+        return {
+            "source": source, "owner": task["owner"], "taskId": task["id"],
+            "executionRunId": str(state.get("active_run_id") or ""),
+            "allowedPaths": task["allowed_paths"], "confirmedContext": task["confirmed_context"],
+            "businessAcceptanceChecks": task["business_acceptance_checks"],
+            "repairRound": task["repair_attempt"],
+        }
     if is_restricted_integration_task(source, task.get("owner")):
         return integration_repair_packet(task, state, source)
     if source == "unit_test.small_task" and (unit_packet := unit_test_code_packet(task, state, source)):
@@ -144,6 +154,8 @@ def execute_small_task_batch(
             else:
                 normalized = run_shared_task(task, packet, activity)
         except Exception as exc:
+            if source == "feature_verification.small_task" and is_run_cancelled_error(exc):
+                raise
             failure_reason = (
                 f"局部任务在 {exc.run_count} 轮模型调用后仍未完成，已停止本轮修复。"
                 if isinstance(exc, ModelCallLimitExceededError)

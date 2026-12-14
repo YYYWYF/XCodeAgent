@@ -1,3 +1,4 @@
+import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Button, message } from 'antd'
@@ -23,11 +24,11 @@ function overview(id: string): PageArtifactOverview {
       path: `/${id}`,
       description: '',
       goal: '',
-      informationItems: [],
+      ...emptyPageDetails(),
       confirmationStatus: 'confirmed'
     },
     tasks: [],
-    endpoints: [],
+    endpoints: [], entities: [],
     files: [],
     taskPlanAvailable: false,
     issues: {},
@@ -56,7 +57,9 @@ test('关联接口展示技术规划的用途与触发时机，保留跳转且�
   let mounted: ReactTestRenderer | undefined
   try {
     act(() => { mounted = create(createElement(PageArtifactEndpoints, props)) })
-    act(() => { mounted!.root.findByType('button').props.onClick() })
+    act(() => { mounted!.root.findByProps({ 'aria-label': '展开关联接口' }).props.onClick() })
+    assert.equal(mounted!.root.findByType('ul').props.hidden, false)
+    act(() => { mounted!.root.findByType('ul').findByType('button').props.onClick() })
     assert.equal(selected, endpoint)
   } finally {
     act(() => mounted?.unmount())
@@ -272,7 +275,7 @@ test('同页后台刷新不卸载正文，失败只短暂提示一次，成功�
   const props = {
     workspaceRoot: '/workspace', pageId: 'orders',
     onShowDesign: () => undefined, onShowFiles: () => undefined,
-    onEndpointSelect: () => undefined, onConfirmPlan: () => undefined,
+    catalog: emptyPageCatalog, onEndpointSelect: () => undefined, onConfirmPlan: () => undefined,
     onShowGenerationDetails: () => undefined, onModifyPage: async () => undefined,
     onDevelopmentAction: async () => true
   }
@@ -288,6 +291,9 @@ test('同页后台刷新不卸载正文，失败只短暂提示一次，成功�
     assert.match(JSON.stringify(mounted!.toJSON()), /正在读取页面开发概览/)
     await act(async () => requests[0]())
     const heading = mounted!.root.findByType('h2')
+    const labels = mounted!.root.findAllByType('section').map((section) => section.props['aria-label'])
+    assert.deepEqual(labels.slice(labels.indexOf('开发任务'), labels.indexOf('关联文件') + 1),
+      ['开发任务', '验收标准', '关联接口', '关联实体', '关联文件'])
     assert.deepEqual(heading.children, ['订单'])
     await act(async () => {
       mounted!.update(createElement(PageArtifactOverviewPanel, { ...props, refreshKey: 'status-update' }))

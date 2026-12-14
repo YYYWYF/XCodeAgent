@@ -1,3 +1,4 @@
+import type { VerificationEvidence, VerificationRow } from './pageArtifacts'
 import type { IntegrationTestCheckRecord, ProcessStepRecord } from './agUiAgent'
 
 export type DevelopmentProcessTarget = {
@@ -11,7 +12,8 @@ export type DevelopmentProcessRow = {
   owner?: string; unit_id?: string
 }
 export type DevelopmentProcessSnapshot = {
-  runId: string; nodeName: string; attempt: number; stage: 'planning' | 'build' | 'unit_test'
+  runId: string; nodeName: string; attempt: number; stage: 'planning' | 'build' | 'feature_verification' | 'unit_test'
+  verification?: { rows: VerificationRow[]; startedAt: number; repairRound: number }
   message: string; summary: string; rows: DevelopmentProcessRow[]
   checks?: IntegrationTestCheckRecord[]
   recent: Array<{ id: number; time: number; message: string }>
@@ -59,6 +61,28 @@ function text(value: unknown, limit = 500): string {
   return typeof value === 'string' ? value.slice(0, limit) : ''
 }
 
+/** 只接收完整的页面清单，字段缺失时不能靠过滤行制造虚假的 100% 进度。 */
+function verificationRows(value: unknown): VerificationRow[] | undefined {
+  if (!Array.isArray(value) || !value.length) return
+  const rows: VerificationRow[] = []
+  const ids = new Set<string>()
+  for (const raw of value) {
+    const item = record(raw)
+    const status = item.status
+    if (typeof item.id !== 'string' || !item.id || ids.has(item.id) ||
+        typeof item.title !== 'string' || !item.title || !Array.isArray(item.evidence) ||
+        (status !== 'pending' && status !== 'running' && status !== 'repairing' &&
+          status !== 'rechecking' && status !== 'passed' &&
+          status !== 'failed' && status !== 'review')) return
+    ids.add(item.id)
+    const evidence = item.evidence.filter((ref): ref is VerificationEvidence =>
+      typeof ref?.path === 'string' && typeof ref.sha256 === 'string' &&
+      Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.start > 0 && ref.end >= ref.start)
+    rows.push({ id: item.id, title: item.title, status, detail: text(item.detail), evidence })
+  }
+  return rows
+}
+
 /** 接收独立临时事件，按真实节点返回清空，并拒绝已结束节点的迟到帧。 */
 export function receiveDevelopmentProcess(runId: string, value: unknown): void {
   receiveProcessFrame(runId, value)
@@ -80,7 +104,7 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
   const frame = record(value)
   if (!run || frame.runId !== runId) return
   const nodeName = text(frame.nodeName)
-  if (!['prepare_build_tasks', 'build', 'unit_test', 'unit_test_repair'].includes(nodeName)) return
+  if (!['prepare_build_tasks', 'build', 'feature_verification', 'unit_test', 'unit_test_repair'].includes(nodeName)) return
   const attempt = frame.attempt
   if (typeof attempt !== 'number' || !Number.isInteger(attempt) || attempt < 1) return
   const nodeKey = JSON.stringify([nodeName, attempt])
@@ -99,6 +123,9 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
   const targetId = text(scope.targetId)
   const apiContractId = text(scope.apiContractId)
   if (!targetId || (scope.type === 'endpoint' && !apiContractId)) return
+  const verifying = nodeName === 'feature_verification'
+  const checklist = verifying ? verificationRows(frame.rows) : undefined
+  if (verifying && (!checklist || scope.type !== 'page')) return
   const key = targetKey({ workspaceRoot: run.workspaceRoot, type: scope.type, targetId, apiContractId })
   if (run.closed.has(`target:${key}`)) return
   // 新请求取得该产物现场后，旧 transport 即使仍在收尾也不能重新占回它。
@@ -112,7 +139,7 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
     ? current : undefined
   if (run.key && run.key !== key && snapshots.get(run.key)?.runId === runId) snapshots.delete(run.key)
   run.key = key
-  const rows = Array.isArray(frame.rows) ? frame.rows.slice(0, 200).flatMap((value) => {
+  const rows = !verifying && Array.isArray(frame.rows) ? frame.rows.slice(0, 200).flatMap((value) => {
     const item = record(value)
     const id = text(item.id)
     return id ? [{ id, title: text(item.title, 300), status: text(item.status, 80),
@@ -133,7 +160,11 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
     recent.push({ id: (recent.at(-1)?.id || 0) + 1, time: Date.now(), message })
   }
   snapshots.set(key, { runId, nodeName, attempt,
-    stage: nodeName.startsWith('unit_test') ? 'unit_test' : nodeName === 'build' ? 'build' : 'planning',
+    verification: checklist ? { rows: checklist,
+      repairRound: frame.repairRound === 1 || frame.repairRound === 2 ? frame.repairRound : 0,
+      startedAt: previous?.verification?.startedAt ??
+      Date.now() - (typeof frame.elapsedMs === 'number' ? frame.elapsedMs : 0) } : undefined,
+    stage: verifying ? 'feature_verification' : nodeName.startsWith('unit_test') ? 'unit_test' : nodeName === 'build' ? 'build' : 'planning',
     message, summary: text(frame.summary), rows, recent: recent.slice(-MAX_RECENT),
     checks: checks ? checks.slice(0, 100) : previous?.checks })
   notify()

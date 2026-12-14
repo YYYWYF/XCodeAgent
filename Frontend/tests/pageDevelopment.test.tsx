@@ -15,6 +15,7 @@ import './developmentProcess.test'
 import './unitTestProcess.test'
 import './workbenchArtifactBadge.test'
 import './startApplicationTesting.test'
+import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -35,14 +36,15 @@ import type {
   PageDevelopmentRuntime
 } from '../src/renderer/src/service/pageArtifacts'
 
-test('确认是生成任务内部状态，步骤只有五项，操作为去确认', () => {
+test('确认是生成任务内部状态，页面在单测前新增功能验收，操作为去确认', () => {
   const html = renderToStaticMarkup(
     createElement(PageDevelopmentFlow, {
       flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' },
       onAction: () => undefined
     })
   )
-  assert.equal((html.match(/<li /g) || []).length, 5)
+  assert.equal((html.match(/<li /g) || []).length, 6)
+  assert.match(html, /代码开发[\s\S]*功能验收[\s\S]*单元测试/)
   assert.match(html, /生成任务/)
   assert.match(html, /待确认/)
   assert.match(html, /去确认/)
@@ -248,7 +250,7 @@ test('开发任务只显示名称与状态两列，实时更新不改变任务�
       path: '/orders',
       description: '',
       goal: '',
-      informationItems: [],
+      ...emptyPageDetails(),
       confirmationStatus: 'confirmed'
     },
     flow: { stage: 'build', status: 'paused', action: 'continue_build' },
@@ -268,7 +270,7 @@ test('开发任务只显示名称与状态两列，实时更新不改变任务�
       }
     ],
     files: [],
-    endpoints: [],
+    endpoints: [], entities: [],
     issues: {}
   }
   const html = renderToStaticMarkup(
@@ -340,7 +342,7 @@ test('标题开发按钮常驻，点击从头启动，当前或其他产物运�
     changeStatus: 'added' as const,
     onShowDesign: () => undefined,
     onShowFiles: () => undefined,
-    onEndpointSelect: () => undefined,
+    catalog: emptyPageCatalog, onEndpointSelect: () => undefined,
     onConfirmPlan: () => undefined,
     onShowGenerationDetails: () => undefined,
     onModifyPage: async () => { modificationsOpened += 1 },
@@ -365,12 +367,12 @@ test('标题开发按钮常驻，点击从头启动，当前或其他产物运�
             path: '/orders',
             description: '',
             goal: '',
-            informationItems: [],
+            ...emptyPageDetails(),
             confirmationStatus: 'confirmed'
           },
           tasks: [],
           files: [],
-          endpoints: [],
+          endpoints: [], entities: [],
           issues: {},
           taskPlanAvailable: true,
           flow

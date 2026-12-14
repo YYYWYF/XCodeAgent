@@ -1,3 +1,4 @@
+import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -22,6 +23,13 @@ const workflow: WorkflowRunPayload = {
 }
 const flow = { stage: 'unit_test', status: 'pending', action: 'unit_test' } as const
 
+/** 只检查步骤条中的功能验收，避免把代码开发的勾或下方清单的通过文字当成步骤结果。 */
+function verificationStep(html: string): string {
+  const step = html.match(/<li\b[^>]*>[\s\S]*?<\/li>/g)?.find((item) => item.includes('<strong>功能验收</strong>'))
+  assert.ok(step)
+  return step
+}
+
 test('重复消息只按当前目标和原生门禁隐藏，不把其他会话的确认一起隐藏', () => {
   const target = { type: 'page', pageId: 'orders', label: '订单' } as const
   assert.equal(pageUnitTestConfirmationWorkflow(workflow, target, 'orders'), workflow)
@@ -33,7 +41,7 @@ test('重复消息只按当前目标和原生门禁隐藏，不把其他会话�
   }
 })
 
-test('没有会话也能重开页面和接口的单测选择，提交包含完整产物身份和明确决定', async () => {
+test('没有会话也能重开页面验收和页面或接口的单测选择，提交各自独立的决定', async () => {
   const restore = installRendererDom()
   const originalFetch = globalThis.fetch
   let mounted: ReactTestRenderer | undefined
@@ -43,6 +51,7 @@ test('没有会话也能重开页面和接口的单测选择，提交包含完�
       for (const decision of ['run', 'skip'] as const) {
         const actions: Array<{ request: PageDevelopmentRequest; stage?: PageDevelopmentRuntime['stage'] }> = []
         let status = 'pending'
+        let awaitingVerification = 'pageId' in target
         globalThis.fetch = async (url, init) => {
           const request = JSON.parse(String(init?.body)) as { threadId: string; runId: string }
           const mapping = String(url).includes('endpoint-designs')
@@ -50,10 +59,11 @@ test('没有会话也能重开页面和接口的单测选择，提交包含完�
           const payload = mapping ? { status: 'completed', detail: { ...api, status: 'pending' } }
             : { status: 'completed', overview: {
               ...('pageId' in target ? { page: { id: target.pageId, name: '订单', path: '/orders',
-                description: '', goal: '', informationItems: [], confirmationStatus: 'confirmed' }, endpoints: [] }
+                description: '', goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' }, endpoints: [], entities: [] }
                 : { endpoint: { ...api, name: '订单接口', contractName: '订单', method: 'GET', path: '/orders', summary: '' } }),
               tasks: [], files: [], taskPlanAvailable: false, issues: {},
-              flow: { ...flow, status }, progress: { prerequisiteStatus: 'passed',
+              flow: awaitingVerification ? { stage: 'feature_verification', action: 'verify', status }
+                : { ...flow, status }, progress: { prerequisiteStatus: 'passed',
                 unitTestStatus: status === 'passed' ? 'completed' : status }
             } }
           const events = [
@@ -73,13 +83,26 @@ test('没有会话也能重开页面和接口的单测选择，提交包含完�
           return 'pageId' in target ? createElement(PageArtifactOverview, {
             workspaceRoot: '/workspace', pageId: target.pageId, refreshKey,
             onDevelopmentAction: onAction, onShowDesign: () => undefined, onShowFiles: () => undefined,
-            onEndpointSelect: () => undefined, onConfirmPlan: () => undefined,
+            catalog: emptyPageCatalog, onEndpointSelect: () => undefined, onConfirmPlan: () => undefined,
             onShowGenerationDetails: () => undefined, onModifyPage: async () => undefined
           }) : createElement(EndpointArtifactOverview, {
             workspaceRoot: '/workspace', target, refreshKey, onAction, onConfigure: () => undefined,
             onConfirmPlan: () => undefined, onModify: async () => undefined, onShowDetails: () => undefined,
             onDebug: () => undefined, onShowFiles: () => undefined
           })
+        }
+        if (awaitingVerification) {
+          await act(async () => { mounted = create(view()) })
+          const panel = mounted!.root.findByType(UnitTestConfirmationPanel)
+          assert.deepEqual(panel.findAllByType(Button).map((button) => button.props.children),
+            ['执行功能验收', '跳过功能验收'])
+          assert.deepEqual(actions, [])
+          await act(async () => panel.props.onSubmit(decision))
+          assert.deepEqual(actions.splice(0), [{
+            request: { ...target, action: 'verify', verificationDecision: decision }, stage: 'feature_verification'
+          }])
+          await act(async () => mounted?.unmount())
+          awaitingVerification = false
         }
         for (let reopen = 0; reopen < 2; reopen++) {
           await act(async () => { mounted = create(view()) })
@@ -108,6 +131,77 @@ test('没有会话也能重开页面和接口的单测选择，提交包含完�
     globalThis.fetch = originalFetch
     restore()
   }
+})
+
+test('跳过功能验收保留独立状态，未通过或没有验收记录时不能显示为通过', () => {
+  const props = { onAction: () => undefined, onUnitTestDecision: async () => true,
+    onVerificationDecision: async () => true }
+  for (const stage of ['unit_test', 'completed'] as const) {
+    const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, { ...props,
+      flow: { ...flow, stage, verificationSkipped: true, action: stage === 'completed' ? null : 'unit_test' }
+    }))
+    assert.match(html, /功能验收[\s\S]*?已跳过/)
+    assert.doesNotMatch(html, /已通过|功能验收清单|执行功能验收/)
+    if (stage === 'unit_test') assert.match(html, /执行单元测试/)
+  }
+  const failed = renderToStaticMarkup(createElement(PageDevelopmentFlow, { ...props,
+    flow: { stage: 'feature_verification', action: 'verify', status: 'failed', failureReason: '验收中断' }
+  }))
+  assert.match(failed, /重试/)
+  assert.match(failed, /跳过功能验收/)
+})
+
+test('本次已验完即显示完成勾，其他页面的等待状态不覆盖本次通过、核对或跳过', () => {
+  const row = { id: 'browse.list', title: '显示列表', status: 'passed' as const, detail: '已核对', evidence: [] }
+  const report = { id: 'report', pageId: 'orders', elapsedMs: 23000, reviewed: false, error: '', rows: [row] }
+  const props = { onAction: () => undefined, onUnitTestDecision: async () => true,
+    criteria: [row, { id: 'view.detail', title: '展示订单', waitingFor: ['订单详情页'] }] }
+  for (const next of [flow, { stage: 'completed', status: 'completed', action: null } as const]) {
+    const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+      ...props, flow: { ...next, verification: report }
+    }))
+    const step = verificationStep(html)
+    assert.match(step, /anticon-check/)
+    assert.match(step, /本次已通过/)
+    assert.doesNotMatch(step, /部分暂缓/)
+    assert.doesNotMatch(html, /功能验收清单|仅看问题|显示列表/)
+    if (next.stage === 'unit_test') assert.match(html, /执行单元测试/)
+  }
+  const reviewed = { ...report, reviewed: true, rows: [{ ...row, status: 'review' as const }] }
+  const manual = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    ...props, flow: { ...flow, verification: reviewed }
+  }))
+  assert.match(verificationStep(manual), /anticon-check[\s\S]*已人工核对/)
+  assert.doesNotMatch(manual, /已通过|功能验收清单|仅看问题/)
+  const skipped = verificationStep(renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    ...props, flow: { ...flow, verificationSkipped: true }
+  })))
+  assert.match(skipped, /anticon-minus[\s\S]*已跳过/)
+  assert.doesNotMatch(skipped, /anticon-check/)
+  const blocked = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    ...props, flow: { stage: 'feature_verification', status: 'blocked', action: 'verify',
+      verification: { ...reviewed, reviewed: false } }
+  }))
+  assert.doesNotMatch(verificationStep(blocked), /anticon-check/)
+  assert.match(blocked, /功能验收清单[\s\S]*显示列表[\s\S]*重新验收/)
+  assert.doesNotMatch(blocked, /执行单元测试/)
+})
+
+test('整页功能暂缓时直接选择单测，关联页完成验收后同步步骤状态', () => {
+  const props = { flow, onAction: () => undefined, onUnitTestDecision: async () => true }
+  const row = { id: 'view.detail', title: '展示订单' }
+  const waiting = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    ...props, criteria: [{ ...row, waitingFor: ['订单详情页'] }]
+  }))
+  assert.match(waiting, /暂缓验收[\s\S]*执行单元测试/)
+  assert.match(verificationStep(waiting), /anticon-minus/)
+  assert.doesNotMatch(verificationStep(waiting), /anticon-check/)
+  assert.doesNotMatch(waiting, /已通过|已跳过|执行功能验收|无有效记录/)
+  const passed = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    ...props, criteria: [{ ...row, verificationPage: '订单详情页', result: 'passed' }]
+  }))
+  assert.match(passed, /功能验收[\s\S]*已通过/)
+  assert.match(verificationStep(passed), /anticon-check/)
 })
 
 test('左侧单测步骤展示原说明和执行／跳过按钮，不搬卡片外框或重复继续按钮', () => {

@@ -1,0 +1,211 @@
+// 仅为页面概览中相邻的两张表统一外框和列宽，不影响接口任务区。
+.@{class-prefix}-page-artifact-task-section:has(+ .@{class-prefix}-page-acceptance),
+.@{class-prefix}-page-acceptance {
+  padding: 16px;
+  border: 1px solid var(--wb-border-strong);
+  border-radius: 10px;
+  background: var(--wb-canvas);
+  .@{class-prefix}-page-artifact-section-heading { margin-bottom: 12px; }
+  // 固定表格布局下直接指定百分比，避免两列与三列表格各自平分剩余宽度。
+  .@{class-prefix}-page-artifact-task-table th:last-child { width: 30%; }
+  @container artifact-detail (max-width: 560px) {
+    padding: 10px;
+    .@{class-prefix}-page-artifact-task-table {
+      th, td { padding-inline: 8px; }
+      th:last-child { width: 98px; }
+    }
+  }
+}
+.@{class-prefix}-page-acceptance {
+  h3 button {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 9px;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    &:hover { color: var(--wb-accent); }
+    &:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 3px; }
+    > .anticon:last-child {
+      color: var(--wb-text-secondary);
+      font-size: 13px;
+    }
+  }
+  small, td:first-child span {
+    display: inline-block;
+    min-width: 30px;
+    padding: 1px 7px;
+    border-radius: 5px;
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+  }
+  small { border-radius: 12px; margin-right: auto; }
+  .@{class-prefix}-page-acceptance-summary {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    color: var(--wb-text-secondary);
+    font-size: 13px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    progress + span + span {
+      border-left: 1px solid var(--wb-border-strong);
+      padding-left: 10px;
+      color: var(--wb-code-add-text);
+    }
+    progress {
+      appearance: none;
+      width: clamp(80px, 18cqi, 190px);
+      height: 7px;
+      border: 0;
+      &::-webkit-progress-bar { background: var(--wb-control); border-radius: 6px; }
+      &::-webkit-progress-value { background: var(--wb-accent); border-radius: 6px; }
+    }
+  }
+  .@{class-prefix}-page-acceptance-filters {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px 16px;
+    margin: 14px 0 10px;
+    [role='group'] {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    button {
+      padding: 5px 10px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--wb-text-secondary);
+      font: inherit;
+      cursor: pointer;
+      white-space: nowrap;
+      span { font-variant-numeric: tabular-nums; }
+      &:hover { background: var(--wb-surface-hover); color: var(--wb-text); }
+      &[aria-pressed='true'] {
+        background: var(--wb-accent-soft);
+        color: var(--wb-accent);
+        font-weight: 600;
+      }
+    }
+    .ant-input-affix-wrapper {
+      width: 240px;
+      max-width: 100%;
+      background: var(--wb-canvas);
+      border-color: var(--wb-border-strong);
+      border-radius: 6px;
+      color: var(--wb-text-secondary);
+      &:hover, &:focus-within { border-color: var(--wb-accent); }
+      &:focus-within { box-shadow: 0 0 0 2px var(--wb-accent-soft); }
+      .ant-input {
+        color: var(--wb-text);
+        background: transparent;
+        font-size: 13px;
+        &::placeholder { color: var(--wb-text-tertiary); }
+      }
+      .ant-input-clear-icon {
+        color: var(--wb-text-secondary);
+        &:hover { color: var(--wb-accent); }
+      }
+    }
+  }
+  // 只在验收表格内部滚动，保留上方筛选和汇总，不影响相邻的开发任务表。
+  .@{class-prefix}-page-artifact-task-table-container {
+    max-height: clamp(240px, 48vh, 420px);
+    overflow-y: auto;
+    &:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
+    &::-webkit-scrollbar { width: 9px; }
+    &::-webkit-scrollbar-thumb {
+      border: 2px solid transparent;
+      border-radius: 6px;
+      background: color-mix(in srgb, var(--wb-text-tertiary) 60%, transparent) padding-box;
+      &:hover { background-color: var(--wb-text-tertiary); }
+    }
+  }
+  .@{class-prefix}-page-artifact-task-table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--wb-bg);
+    box-shadow: inset 0 -1px var(--wb-border);
+  }
+  th:first-child { width: 74px; }
+  td:nth-child(2) { white-space: pre-wrap; }
+  .@{class-prefix}-page-acceptance-note {
+    margin-top: 4px;
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .@{class-prefix}-page-acceptance-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+    color: var(--acceptance-status, var(--wb-text-secondary));
+    .anticon { font-size: 15px; }
+  }
+  tr[data-status='passed'] { --acceptance-status: var(--wb-development-completed); }
+  tr[data-status='failed'] { --acceptance-status: var(--wb-danger); }
+  tr[data-status='review'] { --acceptance-status: var(--wb-warning); }
+  tbody tr:is([data-status='running'], [data-status='repairing'], [data-status='rechecking']) {
+    --acceptance-status: var(--wb-accent);
+    background: var(--wb-accent-soft);
+  }
+  @container artifact-detail (max-width: 560px) {
+    th:first-child { width: 52px; }
+    .@{class-prefix}-page-acceptance-filters .ant-input-affix-wrapper { width: 100%; }
+    .@{class-prefix}-page-acceptance-summary {
+      order: 1;
+      width: 100%;
+      font-size: 12px;
+      progress { flex: 1; min-width: 0; }
+    }
+  }
+}
+.@{class-prefix}-page-relations {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  .@{class-prefix}-page-relation-row,
+  .@{class-prefix}-page-artifact-section-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px 18px;
+    padding: 11px 14px;
+    border: 1px solid var(--wb-border);
+    border-radius: 8px;
+    background: var(--wb-canvas);
+    margin: 0;
+    color: var(--wb-text-secondary);
+    h3 {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 128px;
+      font-size: 14px;
+      > .anticon { color: var(--wb-accent); font-size: 18px; }
+    }
+    .@{class-prefix}-page-artifact-text-link {
+      font-size: 13px;
+      max-width: 100%;
+      text-align: left;
+      .anticon { font-size: 11px; }
+    }
+  }
+}

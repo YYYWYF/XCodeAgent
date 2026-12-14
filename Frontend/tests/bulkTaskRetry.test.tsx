@@ -1,3 +1,4 @@
+import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -30,9 +31,9 @@ test('页面与接口错误卡仅提交原批量动作，计数排除成功与�
         const key = mapping ? 'endpointDesigns' : 'pageArtifact'
         const payload = mapping ? { status: 'completed', detail: null } : {
           status: 'completed', overview: {
-            page: { id: 'orders', name: '订单', path: '/orders', informationItems: [], confirmationStatus: 'confirmed' },
+            page: { id: 'orders', name: '订单', path: '/orders', ...emptyPageDetails(), confirmationStatus: 'confirmed' },
             endpoint: { ...endpoint, name: '订单接口', contractName: '订单', method: 'GET', path: '/orders' },
-            buildExecutionRunId: 'source', taskPlanAvailable: true, files: [], endpoints: [], issues: {},
+            buildExecutionRunId: 'source', taskPlanAvailable: true, files: [], endpoints: [], entities: [], issues: {},
             tasks: [
               { id: 'first', title: '第一个失败任务', status: 'failed', retryable },
               { id: 'second', title: '第二个失败任务', status: 'failed', retryable },
@@ -54,7 +55,7 @@ test('页面与接口错误卡仅提交原批量动作，计数排除成功与�
       /** 页面和接口都挂载生产概览，刷新仍读取当前文件投影。 */
       const render = (refreshKey = '') => subject === 'page' ? createElement(PageArtifactOverview, {
         workspaceRoot: '/workspace', pageId: 'orders', refreshKey, onDevelopmentAction: execute,
-        onShowDesign: () => undefined, onShowFiles: () => undefined, onEndpointSelect: () => undefined,
+        onShowDesign: () => undefined, onShowFiles: () => undefined, catalog: emptyPageCatalog, onEndpointSelect: () => undefined,
         onConfirmPlan: () => undefined, onShowGenerationDetails: () => undefined, onModifyPage: async () => undefined
       }) : createElement(EndpointArtifactOverview, {
         workspaceRoot: '/workspace', target: endpoint, refreshKey, onAction: execute,

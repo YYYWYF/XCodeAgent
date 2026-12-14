@@ -1,3 +1,4 @@
+import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -70,7 +71,7 @@ test('查看生成详情仅在页面生成任务步骤显示，进入其他步�
   const props = {
     workspaceRoot: '/workspace', pageId: 'orders',
     onShowDesign: () => undefined, onShowFiles: () => undefined,
-    onEndpointSelect: () => undefined, onConfirmPlan: () => undefined,
+    catalog: emptyPageCatalog, onEndpointSelect: () => undefined, onConfirmPlan: () => undefined,
     onShowGenerationDetails: () => { opened += 1 },
     onModifyPage: async () => undefined,
     onDevelopmentAction: async (): Promise<boolean> => { throw new Error('查看详情不能启动工作流') }
@@ -79,8 +80,8 @@ test('查看生成详情仅在页面生成任务步骤显示，进入其他步�
     globalThis.fetch = async (_url, init) => {
       const request = JSON.parse(String(init?.body)) as { threadId: string; runId: string }
       const payload = { status: 'completed', overview: {
-        page: { id: 'orders', name: '订单', path: '/orders', description: '', goal: '', informationItems: [], confirmationStatus: 'confirmed' },
-        tasks: [{ id: 'pending', title: '已生成的页面任务', status: 'pending' }], files: [], endpoints: [], issues: {},
+        page: { id: 'orders', name: '订单', path: '/orders', description: '', goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' },
+        tasks: [{ id: 'pending', title: '已生成的页面任务', status: 'pending' }], files: [], endpoints: [], entities: [], issues: {},
         taskPlanAvailable: true, flow: { stage: 'build', status: 'paused', action: 'continue_build' }
       } }
       const events = [

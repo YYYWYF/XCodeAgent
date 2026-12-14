@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import unittest
 
 from tests.test_page_artifacts import PageArtifactTests
+from app.workspace.prd_documents import compile_prd, persist_prd, read_prd
+from app.workspace.technical_plan_documents import persist_technical
 from app.services.build_plan_content import same_build_plan
 from app.services.page_development_request import page_development_inputs
 from app.services.page_task_freshness import page_task_input_digest
@@ -24,7 +26,7 @@ class PageDevelopmentTests(PageArtifactTests):
         """为当前任务计划补充明确页面范围。"""
         super().setUp()
         self.plan["build_execution_scope"] = {"type": "page", "targetId": "orders"}
-        self.current_plan = {**deepcopy(self.technical), "pages": deepcopy(self.product["pages"]),
+        self.current_plan = {**deepcopy(self.technical), "pages": read_prd(self.meta).plan["pages"],
                              "page_implementation_contracts": [{"pageId": "orders", "productAcceptance": ["查看订单"]}]}
         self.plan["task_registry"]["orders.ui"]["source_refs"] = {
             "page_input_sha256": page_task_input_digest("page:orders", self.current_plan)}
@@ -137,10 +139,10 @@ class PageDevelopmentTests(PageArtifactTests):
         self.assertEqual(self.overview()["flow"]["status"], "invalid_plan")
         self.save_build(completed=True)
         self.current_plan["page_implementation_contracts"][0]["productAcceptance"] = ["Build 完成后出现的要求"]
-        self.assertEqual(self.overview()["flow"]["stage"], "unit_test")
+        self.assertEqual(self.overview()["flow"]["stage"], "feature_verification")
         self.plan["build_execution_scope"] = {"type": "page", "targetId": "other"}
         self.save_tasks()
-        self.assertEqual(self.overview()["flow"]["stage"], "unit_test")
+        self.assertEqual(self.overview()["flow"]["stage"], "feature_verification")
         self.assertNotIn("invalid", self.overview()["flow"]["status"])
 
     def test_continue_uses_saved_results_without_original_session(self):
@@ -223,16 +225,19 @@ class PageDevelopmentTests(PageArtifactTests):
             page_development_inputs(str(self.root), request)
 
     def test_finalized_results_advance_without_reading_original_execution(self):
-        """Build 成果完整时直接提供单测入口，不查原执行是否成功或中断。"""
+        """Build 成果完整时先验收功能，不查原执行是否成功或中断。"""
         self.save_tasks()
         self.save_build(completed=True)
         with patch("app.persistence.execution_recovery.get_execution", side_effect=AssertionError("不能读取原执行")):
             overview = self.overview()
-            self.assertEqual(overview["flow"]["stage"], "unit_test")
+            self.assertEqual(overview["flow"]["stage"], "feature_verification")
+            with self.assertRaises(ValueError):
+                page_development_inputs(str(self.root), {
+                    "pageId": "orders", "action": "unit_test", "unitTestDecision": "skip"})
             node, values = page_development_inputs(str(self.root), {
-                "pageId": "orders", "action": "unit_test", "unitTestDecision": "skip"})
-        self.assertEqual(node, "unit_test")
-        self.assertEqual(values["unit_test_decision"], "skip")
+                "pageId": "orders", "action": "verify", "verificationDecision": "run"})
+        self.assertEqual(node, "feature_verification")
+        self.assertEqual(values["unit_test_decision"], "")
         self.assertNotIn("active_thread_id", values)
         self.assertFalse((self.meta / "checkpoints").exists())
 
@@ -296,7 +301,7 @@ class PageDevelopmentTests(PageArtifactTests):
         self.save_build(completed=True)
         self.write("plans/build-task-plan.json", {})
         overview = self.overview()
-        self.assertEqual(overview["flow"]["stage"], "unit_test")
+        self.assertEqual(overview["flow"]["stage"], "feature_verification")
         self.assertNotIn("tasks", overview["issues"])
         _, restored = completed_page_build({"workspace": str(self.root),
             "build_execution_scope": self.plan["build_execution_scope"]}, "unit_test")
@@ -330,7 +335,7 @@ class PageDevelopmentTests(PageArtifactTests):
 class PageDevelopmentConfirmationTests(unittest.IsolatedAsyncioTestCase):
     """从真实生成文件经过页面 AG-UI 入口验证确认，不替换规划输入组装或确认 authority。"""
 
-    async def pending_page(self, scope=None):
+    async def pending_page(self, scope=None, *, shared=False):
         """只用固定模型输出生成真实 Pending，正式文件、扫描及后续确认均走生产实现。"""
         from pathlib import Path
         from tests.dag_planning_baseline_fixtures import project_plan, formal_artifacts, workspace_snapshot, write_json, write_confirmed_endpoint_designs
@@ -353,11 +358,50 @@ class PageDevelopmentConfirmationTests(unittest.IsolatedAsyncioTestCase):
             page["references"]["endpoint_dependencies"] = [{"endpoint_id": f"{page['pageId']}.list"}]
         artifacts = formal_artifacts(plan)
         artifacts["ui_designs"]["confirmation_status"] = "confirmed"
-        artifacts["product_plan"]["pages"] = deepcopy(plan["pages"])
-        plan = materialize_technical_plan_runtime(artifacts["technical_plan"], artifacts["requirement_spec"],
-                                                artifacts["product_plan"], artifacts["ui_designs"])
-        for key, value in artifacts.items():
-            write_json(fixture.workspace, f".devagentstudio/{_ARTIFACTS[key]}", value)
+        # 使用当前正式产物写入器，避免两个内存视图互相覆盖 product.json。
+        meta = fixture.workspace / ".devagentstudio"
+        text = """# 产品概述
+查看订单和客户。
+# 业务参与者
+- `viewer` 访问者：查看信息
+# 功能需求
+## 模块 `sales` 销售
+### 功能 `browse` 浏览订单
+查看订单。
+验收项
+- `list` 显示订单列表。
+### 功能 `lookup` 查看客户
+查看客户。
+验收项
+- `list` 显示客户列表。
+# 页面规划
+## 页面 `orders` 订单
+页面目标：查看订单列表
+### 功能 `browse` 浏览订单
+- 信息 `items` 订单列表
+## 页面 `customers` 客户
+页面目标：查看客户
+### 功能 `lookup` 查看客户
+- 信息 `customers` 客户列表
+# 权限要求
+无
+# 业务流程
+1. 查看订单。
+# 跨页验收
+无"""
+        if shared:
+            text = text.replace("# 权限要求", """### 功能 `browse` 浏览订单
+- 页面跳转 `open_orders` 打开订单列表 → `orders`
+# 权限要求""")
+        product = compile_prd(text, confirmed=True)
+        persist_prd(meta, product, promote=True)
+        from app.workspace.technical_plan_source import parse_source, render_source
+        artifacts["technical_plan"] = {"artifact_type": "technical-plan", "confirmation_status": "confirmed",
+                                       **parse_source(render_source(artifacts["technical_plan"]))}
+        persist_technical(meta / _ARTIFACTS["technical_plan"], artifacts["technical_plan"])
+        write_json(meta, _ARTIFACTS["ui_designs"], artifacts["ui_designs"])
+        plan = materialize_technical_plan_runtime(artifacts["technical_plan"], product.spec,
+                                                product.plan, artifacts["ui_designs"])
         write_confirmed_endpoint_designs(fixture.workspace, plan)
         _ready_template(fixture.workspace)
         _write_ready_workbench_lifecycle(str(fixture.workspace))
@@ -434,10 +478,9 @@ class PageDevelopmentConfirmationTests(unittest.IsolatedAsyncioTestCase):
         fixture, _, payload = await self.pending_page()
         path = build_task_plan_pending_json_path({"workspace": str(fixture.workspace)})
         before = path.read_bytes()
-        product_path = fixture.workspace / ".devagentstudio/plans/product-plan.json"
-        product = json.loads(product_path.read_text())
-        product["pages"][0]["description"] = "新的页面业务要求"
-        product_path.write_text(json.dumps(product), encoding="utf-8")
+        meta = fixture.workspace / ".devagentstudio"
+        text = read_prd(meta).text.replace("查看订单列表", "新的页面业务要求")
+        persist_prd(meta, compile_prd(text, confirmed=True), promote=True)
         calls = len(fixture.generated_jobs)
         with patch("app.graph.workflow.nodes.build", side_effect=AssertionError("不可执行过期计划")):
             graph = build_graph(checkpointer=InMemorySaver(), prepare_build_tasks_node=lambda state: self.fail("确认不能授权重新生成"))

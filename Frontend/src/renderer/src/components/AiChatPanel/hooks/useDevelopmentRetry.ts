@@ -52,6 +52,7 @@ export function useDevelopmentRetry(
       const newlyConfirmed = !planConfirmed && confirmationStarted
       if (confirmationStarted) planConfirmed = true
       const currentStage = confirmingPlan && !planConfirmed ? 'planning'
+        : phase === 'feature_verification' ? 'feature_verification'
         : phase.startsWith('unit_test') || phase === 'test_phase_confirmation'
         ? 'unit_test' : phase === 'build' ? 'build'
           : confirmingPlan ? 'build'
@@ -120,7 +121,7 @@ export function useDevelopmentRetry(
     const target: ArtifactDevelopmentTarget = request.pageId === undefined
       ? { apiContractId: request.apiContractId, endpointId: request.endpointId } : { pageId: request.pageId }
     const phase = pageDevelopmentEntryPhase(request, stage)
-    const entryStage = phase === 'unit_test' ? 'unit_test' : phase === 'build' ? 'build'
+    const entryStage = phase === 'feature_verification' ? 'feature_verification' : phase === 'unit_test' ? 'unit_test' : phase === 'build' ? 'build'
       : phase === 'inspect_workspace' ? 'planning' : 'prerequisites'
     return execute(target, entryStage,
       `继续开发：${label}`, { pageDevelopment: request }, undefined, onPlanConfirmed)
