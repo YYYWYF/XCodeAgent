@@ -1,75 +1,17 @@
-import { state, safe } from '../state.js?v=20261207f';
-import { requirementSections, unresolvedQuestions } from '../data/requirement-import.js?v=20261207p';
-import { action, agentHeader, message, portalContent, workflowCard } from './video-common.js?v=20261207f';
-import { toast } from './feedback.js?v=20261207f';
+import { portalContent } from '../../showcase/portal-preview.js';
+import { state, safe } from '../state.js';
+import { requirementSections, unresolvedQuestions } from '../data/requirement-import.js';
+import { chatLog, designState, stagePages } from '../data/artifacts.js';
+import { agentHeader, message } from './video-common.js';
+import { toast } from './feedback.js';
+import { materialNames as names } from './requirement-editor.js';
 
-const names = { document:'PRD文档', html:'HTML原型', screenshot:'UI截图' };
+export const docKey = 'doc:requirement';
 
-// 把已添加材料绘制成需求输入框内的可移除附件标签。
-export function attachmentChips(materials = {}) {
-  const attachments = Object.entries(names).flatMap(([kind, name]) => {
-    const material = materials[kind];
-    if (!material) return [];
-    const files = Array.isArray(material) ? material : [material];
-    return files.map((file,index) => ({kind,name,file,index}));
-  });
-  return attachments.map(({kind,name,file,index}) => {
-    return `<span class="req-attachment-chip" title="${attribute(file.name)}">
-      <span class="req-attachment-icon" aria-hidden="true">▤</span><span class="req-attachment-name">${safe(file.name)}</span>
-      <button type="button" data-req="remove" data-kind="${kind}" data-index="${index}" aria-label="移除${name} ${safe(file.name)}">×</button></span>`;
-  }).join('');
-}
-
-// 在一个需求编辑框中同时展示附件和可编辑的需求文字。
-export function requirementEditor(materials = {}, description = '') {
-  const attachments = attachmentChips(materials);
-  return `<div class="req-composer" id="requirement-editor">
-    <div class="req-composer-topline">
-      <div class="req-composer-actions"><span class="muted">添加需求材料</span><button type="button" data-req="pick" data-kind="document">PRD文档</button><button type="button" data-req="pick" data-kind="html">HTML原型</button><button type="button" data-req="pick" data-kind="screenshot">UI截图</button></div>
-      <div class="req-attachment-list${attachments ? '' : ' is-empty'}" id="requirement-attachments" aria-label="已添加的参考材料">${attachments || '<span class="req-attachment-empty">添加的材料将显示在这里</span>'}</div>
-    </div>
-    <textarea id="description" rows="5" placeholder="描述应用目标、用户、页面和业务规则；也可以添加 PRD 文档、HTML 原型或多张老系统 UI 截图，再在这里补充说明">${safe(description)}</textarea>
-  </div>`;
-}
-
-// 转义来自文件或用户的 HTML 属性值。
-function attribute(text) {
-  return safe(text).replaceAll('"', '&quot;');
-}
-
-// 导入项目的工作流卡片显示当前确认动作与剩余差异。
-export function importConversation() {
+// 已导入材料的需求文档仍需逐项提交澄清，预填草稿不计作回答。
+export function unresolvedCount() {
   const review = state.requirementImport;
-  const pending = unresolvedQuestions(review);
-  const turns = review.clarificationTurns || [];
-  const historyCards = turns.map(turn =>
-    agentHeader(0) + answeredClarificationCard(turn) + renderRevisionMessages(turn.revisions) + message(turn.answer)
-  ).join('');
-  const documentRevisions = renderRevisionMessages(review.documentRevisionMessages || []);
-  const conversationMessages = renderRevisionMessages(review.conversationMessages || []);
-  if (state.designStep > 0) {
-    const confirmedDocument = agentHeader(0) + workflowCard(
-      '<strong>需求文档已确认</strong><p>需求澄清和文档核对已完成，继续为页面准备视觉设计稿。</p>',
-      '', '已完成'
-    );
-    const uiDesignMessages = renderRevisionMessages(review.uiDesignMessages || []);
-    return historyCards + documentRevisions + conversationMessages + confirmedDocument + uiDesignMessages + designReferenceConversation(review);
-  }
-  if (pending.length) {
-    const current = pending[0];
-    const revisions = (review.revisionMessages || []).filter(item => item.questionId === current.id);
-    return historyCards + agentHeader(0) + clarificationCard(review, current) + renderRevisionMessages(revisions) + conversationMessages;
-  }
-  const documentRevisionHistory = renderRevisionMessages(review.documentRevisionMessages || []);
-  const editing = state.revisionEditing === 'requirement';
-  const updated = documentRevisions.length > 0;
-  const body = `<strong>${updated ? '需求文档已根据修改意见更新' : '需求文档已根据材料整理完成'}</strong>
-    <p>请在右侧核对整理结果。可以直接编辑需求、添加页面或补充规则，再确认文档。</p>
-    ${editing ? `<div class="req-document-revision"><label for="revision-text">修改意见</label><textarea id="revision-text" rows="2" placeholder="告诉产品 Agent 你希望调整的内容">${safe(state.requirementFeedback)}</textarea></div>` : ''}`;
-  const buttons = editing
-    ? action('取消','revision-cancel') + action('提交修改意见','requirement-revise','class="primary"')
-    : action('修改','requirement-edit') + action('确认需求文档','requirement-confirm','class="primary"');
-  return historyCards + documentRevisionHistory + conversationMessages + agentHeader(0) + workflowCard(body,buttons,'待确认');
+  return review ? unresolvedQuestions(review).length : 0;
 }
 
 // 需求材料切换时保留当前表单中的选项和补充文字。
@@ -93,7 +35,7 @@ export function saveClarificationDraft(input) {
   }
 }
 
-// 提交当前一条澄清答案，保存到对应的需求条目后显示下一题。
+// 提交当前一条澄清答案：写回需求条目，并把问题卡和回答记入需求文档的对话。
 export function submitClarification(form, render) {
   const review = state.requirementImport;
   const question = review.questions.find(item => item.id === form.dataset.questionId);
@@ -115,27 +57,33 @@ export function submitClarification(form, render) {
     aiRevised:option?.origin === 'agent'
   });
   review.answers[question.id] = decision;
-  review.lastAnswered = question.title;
-  review.clarificationTurns ||= [];
-  review.clarificationTurns.push({
-    label:question.label,
-    questionTitle:question.title,
-    context:question.context,
-    evidence:questionEvidence(review,question),
-    answer,
-    revisions:(review.revisionMessages || []).filter(revision => revision.questionId === question.id)
+  // 回答后的问题卡排在针对它的修改往返之前，保持“问题卡 → 修改往返 → 用户回答”的阅读顺序。
+  const log = chatLog(state, docKey);
+  const firstRevision = log.findIndex(entry => entry.questionId === question.id);
+  log.splice(firstRevision < 0 ? log.length : firstRevision, 0, {
+    role:'agent', questionId:question.id,
+    question:{ label:question.label, questionTitle:question.title, context:question.context, evidence:questionEvidence(review,question) }
   });
-  review.revisionMessages = (review.revisionMessages || []).filter(revision => revision.questionId !== question.id);
+  log.push({ role:'user', text:answer });
   delete review.answerDrafts[question.id];
   state.section = question.section;
-  state.tab = '需求文档';
-  state.forceConversationBottom = true;
+  state.focusItem = item.id;
   review.focus = item.id;
   render();
-  const target = document.querySelector(`[data-req-item="${item.id}"]`);
-  target?.scrollIntoView({block:'nearest',inline:'nearest'});
-  target?.focus({preventScroll:true});
-  toast('已记录，继续核对下一项。');
+  toast(unresolvedQuestions(review).length ? '已记录，继续核对下一项。' : '澄清已完成，请核对并确认需求文档。');
+}
+
+// 把一段产物对话渲染成消息列表：用户消息靠右，Agent 回执靠左，已回答的澄清问题保留为问题卡。
+export function chatMessages(log = [], phase = state.phase) {
+  return log.map(entry => entry.role === 'user' ? message(entry.text)
+    : `${agentHeader(phase)}${entry.question ? answeredClarificationCard(entry.question) : `<p class="agent-reply">${safe(entry.text)}</p>`}`).join('');
+}
+
+// 需求文档的对话内容：已回答的问题卡与修改往返，后接当前待澄清的问题卡。
+export function requirementChat() {
+  const review = state.requirementImport;
+  const current = unresolvedQuestions(review)[0];
+  return `${chatMessages(chatLog(state, docKey), 0)}${current ? clarificationCard(review,current) : ''}`;
 }
 
 // 按回答时的原文快照保留历史问题卡，用户回复作为独立对话消息显示。
@@ -147,13 +95,6 @@ function answeredClarificationCard(turn) {
     <span class="tag">${safe(turn.label)}</span><h3>${safe(turn.questionTitle)}</h3>
     <p class="muted req-question-context">${safe(turn.context)}</p>${evidence}
   </article>`;
-}
-
-// 将用户的 Agent 修改请求和 Agent 回执作为独立对话消息追加在当前轮次后。
-function renderRevisionMessages(revisions = []) {
-  return revisions.map(revision =>
-    `${message(revision.request)}${agentHeader(0)}<div class="req-agent-revision-reply">${safe(revision.reply)}</div>`
-  ).join('');
 }
 
 // 将问题原文快照成紧凑摘录，供当前卡和历史卡共用。
@@ -175,17 +116,7 @@ function materialSourceName(review, kind, index = 0) {
   return file?.name || names[kind] || kind;
 }
 
-// 汇总当前页面关联的截图名称与数量，供 UI 设计稿和页面行复用。
-function screenshotReference(review) {
-  const screenshots = review.materials.screenshot || [];
-  return {
-    kind:'screenshot',
-    name:screenshots.length === 1 ? screenshots[0].name : `${screenshots.length} 张 UI 截图`,
-    count:screenshots.length
-  };
-}
-
-// 每轮先显示产品 Agent 的单题卡片，下一轮再追加新的 Agent 发言。
+// 每轮只显示产品 Agent 的当前一条问题卡，回答后由下一题接替。
 function clarificationCard(review, question) {
   const excerpts = questionEvidence(review, question);
   const evidence = excerpts.map(excerpt =>
@@ -208,14 +139,11 @@ function clarificationCard(review, question) {
   </article>`;
 }
 
-// 将导入的 HTML 原型呈现为首页区块线框，供需求材料和 UI 设计共用。
-function htmlPrototypeWireframe(material, showSourceLink = false) {
+// 将导入的 HTML 原型呈现为首页区块线框，供需求材料查看。
+function htmlPrototypeWireframe(material) {
   const sections = ['行情聚焦','战略推动','一线扫描','文化故事'];
-  const previewAction = showSourceLink
-    ? '<button type="button" class="req-link" data-req-source="html">查看需求材料</button>'
-    : '<span class="muted">页面预览</span>';
   return `<div class="req-html-prototype" aria-label="苏州分行门户首页原型预览">
-    <div class="req-html-prototype-head"><div><strong>门户首页</strong><span class="muted">${safe(material.name)} · HTML 原型</span></div>${previewAction}</div>
+    <div class="req-html-prototype-head"><div><strong>门户首页</strong><span class="muted">${safe(material.name)} · HTML 原型</span></div></div>
     <div class="req-html-frame">
       <header class="req-html-frame-header"><strong>苏州分行门户</strong><span>首页</span></header>
       <div class="req-html-frame-body">
@@ -232,14 +160,14 @@ function htmlPrototypeWireframe(material, showSourceLink = false) {
 function screenshotMaterialPreview(material, index, total) {
   return `<div class="req-screenshot-preview">
     <div class="req-screenshot-window"><div class="req-screenshot-window-bar"><span></span><span></span><span></span><small>${safe(material.name)} · 截图 ${index + 1} / ${total}</small></div>
-      <img class="req-screenshot-image" src="${attribute(material.imagePath || '')}" alt="${attribute(material.name)}">
+      <img class="req-screenshot-image" src="${safe(material.imagePath || '')}" alt="${safe(material.name)}">
     </div>
     <div class="req-screenshot-extraction"><div><strong>截图文字提取结果</strong><span class="muted">可见内容整理为需求草稿，业务规则仍需确认</span></div><pre class="req-excerpt">${safe(material.excerpt || '')}</pre></div>
     <p class="req-screenshot-guidance">仅添加老系统界面截图。系统无法自动识别并拦截其他图片，请勿上传非 UI 截图。</p>
   </div>`;
 }
 
-// 展示需求材料来源；PRD 显示正文，HTML 和截图显示页面及提取结果。
+// 展示需求材料来源：PRD 显示正文，HTML 和截图显示页面及提取结果，顶部标签可切换材料类型。
 export function importedSourcePanel() {
   const review = state.requirementImport;
   const kinds = Object.keys(review.materials);
@@ -253,38 +181,16 @@ export function importedSourcePanel() {
   const screenshotTabs = selected === 'screenshot' && screenshots.length > 1
     ? `<div class="req-screenshot-tabs" aria-label="选择要查看的截图">${screenshots.map((file,index) => `<button type="button" data-req="select-screenshot" data-index="${index}" class="${index === screenshotIndex ? 'selected' : ''}">${safe(file.name)}</button>`).join('')}</div>`
     : '';
-  const content = selected === 'html'
+  const content = selected === 'html' && material.showcase
     ? htmlPrototypeWireframe(material)
     : selected === 'screenshot'
       ? screenshotMaterialPreview(material,screenshotIndex,screenshots.length)
-      : `<div class="req-document-preview"><h3>原文摘录</h3><pre class="req-excerpt">${safe(material.excerpt || '当前原型未填充材料正文')}</pre></div>`;
+      : `<div class="req-document-preview"><h3>原文摘录</h3><pre class="req-excerpt">${safe(material.excerpt || '已登记材料，当前原型不解析此文件格式。')}</pre></div>`;
   const materialType = selected === 'html' ? 'HTML 原型 · 首页预览' : selected === 'screenshot' ? 'UI 截图 · 页面与文字提取' : 'PRD 文档 · 正文预览';
-  return `<div class="document-content req-source-panel">
-    <div class="artifact-heading"><div><strong>需求材料</strong><small>核对提取内容的来源</small></div><span class="tag">只读</span></div>
+  return `<div class="req-source-panel doc-body">
     <div class="subtabs">${tabs}</div>
     ${screenshotTabs}<section class="req-source-preview"><div class="req-source-preview-title"><strong>${safe(material.name)}</strong><span class="muted">${materialType}</span></div>${content}</section>
   </div>`;
-}
-
-// 确认需求后按当前页面使用导入的视觉材料。
-function designReferenceConversation(review) {
-  const pages = review.sections['页面'] || [];
-  const generatedCount = pages.filter(page => review.generated?.[page.id]).length;
-  const allPagesGenerated = pages.length > 0 && generatedCount === pages.length;
-  const pageRows = pages.map(page => {
-    const generated = Boolean(review.generated?.[page.id]);
-    const status = generated ? '已生成' : state.uiSkipped ? '已跳过' : '未生成';
-    const route = page.route || (page.id === 'home' ? '/page/home' : '页面设计');
-    const reference = review.references?.[page.id];
-    return `<div class="req-ui-page-row"><div><strong>${safe(page.title)}</strong><small>${safe(route)} · ${status}${reference?.name ? ` · 参考 ${safe(reference.name)}` : ''}</small></div><button type="button" data-req="generate-page" data-id="${page.id}">${generated ? '重新生成' : '生成 UI 设计稿'}</button></div>`;
-  }).join('');
-  const body = `<strong>UI 设计稿</strong><p>逐页生成设计稿。已导入的 HTML 原型或 UI 截图仅作视觉参考。</p><div class="req-ui-page-list">${pageRows || '<p class="muted">需求文档中还没有页面。</p>'}</div>`;
-  const buttons = state.uiSkipped
-    ? action('进入计划阶段','design-next','class="primary"')
-    : allPagesGenerated
-      ? action('进入计划阶段','design-next','class="primary"')
-      : action('跳过 UI 设计','ui-skip') + action('进入计划阶段','design-next','class="primary" disabled');
-  return agentHeader(0) + workflowCard(body,buttons,'UI 设计');
 }
 
 // 需求面板沿用四个栏目，修改动作始终定位到所属条目。
@@ -292,16 +198,28 @@ export function importedRequirementPanel() {
   const review = state.requirementImport;
   const section = requirementSections.find(group => group.id === state.section) || requirementSections[0];
   const editable = state.designStep === 0;
-  const pending = editable ? unresolvedQuestions(review) : [];
   const tabs = requirementSections.map(group => `<button data-section="${group.id}" class="${section.id === group.id ? 'selected' : ''}">${group.id}</button>`).join('');
   const items = review.sections[section.id];
-  return `<div class="document-content req-doc">
-    <div class="artifact-heading"><div><strong>需求文档</strong><small>${editable ? '根据导入材料整理' : 'requirement-spec.md'}</small></div><span class="tag">${pending.length ? '待澄清' : editable ? '草稿待确认' : '已确认'}</span></div>
+  return `<div class="req-doc doc-body">
     <div class="subtabs">${tabs}</div>
     <div class="req-section-head"><h3>${section.title}</h3>${editable && !review.inlineEdit ? `<button type="button" data-req="inline-add">${section.add}</button>` : ''}</div>
     ${review.inlineEdit?.type === 'add' && review.inlineEdit.section === section.id ? inlineRequirementEditor({type:'add',section:section.id}) : ''}
     ${items.length ? items.map(item => requirementItem(item, review, editable)).join('') : '<p class="muted">此栏目暂无条目。</p>'}
   </div>`;
+}
+
+// 纯文字创建的应用没有导入条目，按固定栏目展示需求文档。
+export function legacyRequirementPanel() {
+  const section = ['概览','页面','业务流程','页面概览','角色与权限'].includes(state.section) ? state.section : '概览';
+  const views = {
+    '概览':`<h3>应用概览</h3><div class="simple-card"><strong>${safe(state.name)}</strong><p>${safe(state.description)}</p></div><h3>功能模块</h3><div class="simple-card"><strong>新闻资讯展示</strong><p>按行情聚焦、战略推动、一线扫描、文化故事四个区块展示新闻资讯。</p></div>`,
+    '页面':'<h3>门户首页　/page/home</h3><div class="simple-card"><strong>页面目标</strong><p>面向分行员工与访客，按四个区块浏览门户新闻。</p><strong>业务信息</strong><p>序号、标题、摘要、维度、发布日期、来源与内容。</p></div>',
+    '业务流程':`<h3>业务流程　1</h3><div class="simple-card"><strong>按维度浏览门户新闻</strong><p>1. 用户打开苏州分行门户首页。</p><p>2. 首页按四个区块展示新闻列表。</p><p>3. 用户浏览新闻的标题、摘要、发布日期和来源。${state.requirementFeedback?'新闻内容在首页直接呈现。':'可查看新闻完整内容。'}</p></div>`,
+    '页面概览':'<h3>页面概览</h3><div class="simple-card"><strong>门户首页</strong><p>行情聚焦　｜　战略推动　｜　一线扫描　｜　文化故事</p><p>数据来自查询新闻列表接口。</p></div>',
+    '角色与权限':'<h3>角色与权限</h3><div class="simple-card"><p>分行员工、访客：浏览门户新闻。</p><p>本示例无需登录即可查看。</p></div>'
+  };
+  const tabs = ['概览','页面','业务流程','页面概览','角色与权限'].map(name => `<button data-section="${name}" class="${name === section ? 'selected' : ''}">${name}</button>`).join('');
+  return `<div class="doc-body"><div class="subtabs">${tabs}</div>${views[section]}</div>`;
 }
 
 // 在对应需求条目中就地编辑名称和说明。
@@ -310,7 +228,7 @@ function inlineRequirementEditor(config) {
   const operation = type === 'operation' || type === 'operation-add';
   return '<form id="inline-requirement-edit-form" class="req-inline-edit" data-type="' + type +
     '" data-section="' + section + '" data-id="' + (id || '') + '" data-index="' + (config.index ?? '') + '">' +
-    '<label>' + (operation ? '操作名称' : '名称') + '<input name="title" required value="' + attribute(title || '') + '" placeholder="' + (operation ? '填写操作名称' : '填写需求名称') + '"></label>' +
+    '<label>' + (operation ? '操作名称' : '名称') + '<input name="title" required value="' + safe(title || '') + '" placeholder="' + (operation ? '填写操作名称' : '填写需求名称') + '"></label>' +
     '<label>' + (operation ? '操作说明' : '需求说明') + '<textarea name="body" rows="3" required placeholder="' + (operation ? '填写操作结果或规则' : '填写需求内容或规则') + '">' +
     safe(body || '') + '</textarea></label>' +
     '<div class="req-inline-edit-actions"><button type="button" data-req="cancel-inline-edit">取消</button>' +
@@ -351,82 +269,38 @@ function requirementItem(item, review, editable) {
     </div></article>`;
 }
 
-// 视觉参考默认关联示例首页，也允许给其它页面手动关联。
-export function importedDesignPanel() {
+// 设计稿的视觉参考说明：导入的 HTML 原型或 UI 截图只作参考，可跳回需求材料核对。
+function designReference(page) {
   const review = state.requirementImport;
-  if (!state.designStep) return '<div class="panel-empty">确认需求文档后，可按页面关联视觉参考。</div>';
-  const page = selectedReferencePage(review);
-  if (!page) return '<div class="panel-empty">需求文档暂无页面。</div>';
+  if (!review) return '';
   const html = review.materials.html;
-  const pages = review.sections['页面'] || [];
-  const generated = Boolean(review.generated?.[page.id]);
-  const status = generated ? '已生成' : state.uiSkipped ? '已跳过' : '未生成';
-  const pageTabs = pages.length > 1
-    ? `<div class="subtabs">${pages.map(item => `<button type="button" data-req="page" data-id="${item.id}" class="${item.id === page.id ? 'selected' : ''}">${safe(item.title)}</button>`).join('')}</div>`
-    : '';
-  const reference = review.references?.[page.id];
-  const referencePanel = reference?.kind === 'html' && html
-    ? `<div class="req-design-reference"><div><strong>原型参考</strong><span class="muted">${safe(reference.name || html.name)} · 仅作视觉参考</span></div><button type="button" class="req-link" data-req-source="html">查看需求材料</button></div>`
-    : reference?.kind === 'screenshot'
-      ? `<div class="req-design-reference"><div><strong>视觉参考截图</strong><span class="muted">${safe(reference.name)} · 仅作视觉参考</span></div>${review.materials.screenshot?.length ? '<button type="button" class="req-link" data-req-source="screenshot">查看需求材料</button>' : ''}</div>`
-      : `<div class="req-design-reference"><div><strong>视觉参考</strong><span class="muted">${html ? '未关联 HTML 原型' : review.materials.screenshot?.length ? `未关联 ${review.materials.screenshot.length} 张 UI 截图` : '尚未导入视觉参考'}</span></div>${review.materials.screenshot?.length ? `<button type="button" class="req-link" data-req="bind-screenshot" data-id="${page.id}">关联 UI 截图</button>` : `<button type="button" class="req-link" data-req="screenshot" data-id="${page.id}">添加截图</button>`}</div>`;
-  const body = generated
-    ? (page.id === 'home' ? portalContent() : `<div class="simple-card"><strong>${safe(page.title)}</strong><p>${safe(page.body)}</p></div>`)
-    : `<div class="req-design-empty"><strong>当前页面暂无内容</strong><p>${state.uiSkipped ? 'UI 设计已跳过。' : '点击左侧该页面行的生成按钮后，此处会显示预览。'}</p></div>`;
-  return `<div class="document-content req-design">
-    ${pageTabs}
-    <div class="req-design-page-head"><div><strong>${safe(page.title)}</strong><small>${safe(page.route || (page.id === 'home' ? '/page/home' : '页面设计'))} · ${status}</small></div></div>
-    ${referencePanel}
-    ${typeof review.generated[page.id] === 'string' ? `<p class="muted">本次调整：${safe(review.generated[page.id])}</p>` : ''}
-    <div class="req-design-preview">${body}</div>
-  </div>`;
-}
-
-// 在同一个弹层位置查看依据、解决冲突或编辑条目。
-export function requirementOverlay() {
-  const review = state.requirementImport;
-  const modal = !state.isDemo && review?.modal;
-  if (!modal) return '';
-  let title, content, primary = '';
-  if (modal.type === 'question') {
-    const question = review.questions.find(entry => entry.id === modal.id);
-    const current = review.answers[question.id];
-    const item = review.sections[question.section].find(entry => entry.id === question.item);
-    title = question.label === '材料冲突' ? '核对材料差异' : '补充需求';
-    content = `<p class="req-conflict-question">${safe(question.title)}</p>
-      ${question.evidence ? `<div class="req-evidence"><small>${safe(materialSourceName(review,question.evidence.source,question.evidence.index || 0))} · ${safe(question.evidence.location)}</small><p>${safe(question.evidence.body)}</p></div>` : ''}
-      <div class="req-choices">
-      ${question.options.map(option => `<label class="req-choice"><input type="radio" name="decision" value="${option.value}" ${current === option.value ? 'checked' : ''} required>
-        <span><strong>${safe(option.label)}</strong>${option.source ? `<small>${safe(review.materials[option.source].name)} · ${safe(option.location)}</small><span>${safe(option.body)}</span>` : ''}</span></label>`).join('')}
-      <label class="req-choice"><input type="radio" name="decision" value="custom" ${current === 'custom' ? 'checked' : ''}><span><strong>填写其他说明</strong>
-        <textarea name="custom" rows="2" aria-label="其他说明" placeholder="填写本次要采用的需求规则">${current === 'custom' ? safe(item.body) : ''}</textarea></span></label></div>`;
-    primary = '应用到需求';
-  } else if (modal.type === 'source') {
-    const file = review.materials[modal.kind];
-    title = names[modal.kind];
-    content = `<strong>${safe(file.name)}</strong><div class="req-excerpt">${safe(file.excerpt || '此文件尚无可预览的文字。')}</div>`;
-  } else if (modal.type === 'reference') {
-    const reference = review.references[selectedReferencePage(review)?.id];
-    title = '视觉参考';
-    content = `<strong>${safe(reference.name)}</strong>${portalContent()}`;
-  } else {
-    const group = requirementSections.find(section => section.id === modal.section);
-    const operation = modal.type.endsWith('operation');
-    const item = review.sections[modal.section].find(entry => entry.id === modal.id);
-    const current = operation ? item?.operations?.[modal.index] : item;
-    title = modal.type === 'edit' ? '编辑需求' : modal.type === 'edit-operation' ? '编辑操作' : operation ? '添加操作' : group.add;
-    content = `<div class="req-edit-fields"><div><label for="req-edit-title">名称</label><input id="req-edit-title" name="title" required value="${attribute(current?.title)}"></div>
-      <div><label for="req-edit-body">${operation ? '操作及结果' : '需求说明'}</label><textarea id="req-edit-body" name="body" required rows="4">${safe(current?.body)}</textarea></div></div>`;
-    primary = '保存';
+  const reference = review.references[page.id];
+  const screenshots = review.materials.screenshot || [];
+  const link = kind => `<button type="button" class="req-link" data-node="material:${kind}:0">查看需求材料</button>`;
+  if (reference?.kind === 'html' && html) {
+    return `<div class="req-design-reference"><div><strong>原型参考</strong><span class="muted">${safe(reference.name || html.name)} · 仅作视觉参考</span></div>${link('html')}</div>`;
   }
-  return `<div class="overlay req-overlay"><form id="requirement-review-form" class="dialog req-dialog" role="dialog" aria-modal="true" aria-labelledby="req-dialog-title">
-    <div class="dialog-head"><h2 id="req-dialog-title">${title}</h2><button type="button" class="close" data-req="close" aria-label="关闭">×</button></div>
-    <div class="dialog-body">${content}<p class="req-form-error" role="alert" hidden></p></div>
-    <div class="dialog-foot"><button type="button" data-req="close">${primary ? '取消' : '关闭'}</button>${primary ? `<button class="primary">${primary}</button>` : ''}</div></form></div>`;
+  if (reference?.kind === 'screenshot') {
+    return `<div class="req-design-reference"><div><strong>视觉参考截图</strong><span class="muted">${safe(reference.name)} · 仅作视觉参考</span></div>${link('screenshot')}</div>`;
+  }
+  const text = html ? '未关联 HTML 原型' : screenshots.length ? `未关联 ${screenshots.length} 张 UI 截图` : '尚未导入视觉参考';
+  const action = screenshots.length
+    ? `<button type="button" class="req-link" data-req="bind-screenshot" data-id="${safe(page.id)}">关联 UI 截图</button>`
+    : `<button type="button" class="req-link" data-req="screenshot" data-id="${safe(page.id)}">添加截图</button>`;
+  return `<div class="req-design-reference"><div><strong>视觉参考</strong><span class="muted">${text}</span></div>${action}</div>`;
 }
 
-// 在当前页面不存在时选择需求文档中的第一项。
-export function selectedReferencePage(review) {
-  const pages = review.sections['页面'];
-  return pages.find(page => page.id === review.pageId) || pages[0];
+// UI 设计稿正文：多页时可在页面间切换，展示视觉参考与设计稿预览。
+export function pageDesignPreview(page) {
+  const review = state.requirementImport;
+  const pages = stagePages(state);
+  const design = designState(state, page);
+  const pageTabs = pages.length > 1
+    ? `<div class="subtabs">${pages.map(item => `<button type="button" data-node="page:${safe(item.id)}" class="${item.id === page.id ? 'selected' : ''}">${safe(item.name)}</button>`).join('')}</div>`
+    : '';
+  const body = ['done','adjusted'].includes(design)
+    ? (state.isDemo && page.id === 'home' ? portalContent() : `<div class="simple-card"><strong>${safe(page.name)}</strong><p>${safe(page.item?.body || state.description)}</p></div>`)
+    : `<div class="req-design-empty"><strong>当前页面暂无内容</strong><p>${design === 'skipped' ? 'UI 设计已跳过。' : '生成设计稿后，此处会显示预览。'}</p></div>`;
+  const note = typeof review?.generated[page.id] === 'string' ? `<p class="muted">本次调整：${safe(review.generated[page.id])}</p>` : '';
+  return `<div class="req-design doc-body">${pageTabs}${designReference(page)}${note}<div class="req-design-preview">${body}</div></div>`;
 }

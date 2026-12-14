@@ -1,8 +1,72 @@
 <!doctype html>
-<html lang="zh-CN" data-zcode-design><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>DevAgent Studio · 原型</title><link rel="stylesheet" href="styles/base.css"><link rel="stylesheet" href="styles/pages.css?v=20261118p"><link rel="stylesheet" href="styles/journey.css?v=20261118e"><link rel="stylesheet" href="styles/auxiliary.css"><link rel="stylesheet" href="styles/annotations.css?v=20261204h"><link rel="stylesheet" href="styles/video.css?v=20261124g"><link rel="stylesheet" href="styles/requirement-import.css?v=20261207p"></head>
-<body><div class="prototype-canvas"><div class="prototype-sheet"><main id="app" aria-label="原型页面"><div class="prototype-boot">
-  <header><span>D</span><strong>DevAgent Studio</strong></header>
-  <section><h1>从想法到可运行代码</h1><p>规划、生成、验证，在同一个本地工作区内完成。</p>
-    <nav><a href="#create">＋ 创建应用</a><a href="#open">打开工作目录</a></nav>
-    <small role="status">正在载入原型交互…</small></section>
-</div></main><svg id="annotation-lines" aria-hidden="true"></svg><aside id="annotation-notes" aria-label="原型标注"></aside></div></div><div id="toast" role="status"></div><script type="module" src="src/app.js?v=20261207p"></script></body></html>
+<html lang="zh-CN" data-zcode-design><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>DevAgent Studio · 原型</title><link rel="stylesheet" href="styles/base.css"><link rel="stylesheet" href="styles/pages.css"><link rel="stylesheet" href="styles/journey.css"><link rel="stylesheet" href="styles/auxiliary.css"><link rel="stylesheet" href="styles/annotations.css"><link rel="stylesheet" href="styles/video.css"><link rel="stylesheet" href="styles/requirement-import.css"><link rel="stylesheet" href="styles/data-journey.css"><link rel="stylesheet" href="styles/create-application-data.css"><link rel="stylesheet" href="styles/workbench.css"><link rel="stylesheet" href="styles/api-exchange.css"><link rel="stylesheet" href="showcase/entry.css"></head>
+<body class="welcome-active">
+  <div class="prototype-canvas">
+    <div class="prototype-sheet">
+      <main id="app" aria-label="原型页面">
+        <div class="welcome-screen">
+          <header class="welcome-topbar">
+            <a class="welcome-brand" href="#home"><span class="welcome-brand-mark"></span><span>DevAgent Studio</span></a>
+            <div class="welcome-utilities"><button class="ghost" id="help" aria-label="帮助">?</button></div>
+          </header>
+          <div class="welcome-content">
+            <section class="welcome-primary">
+              <div class="welcome-hero">
+                <h1>从想法到可运行代码</h1>
+                <p>规划、生成、验证，在同一个本地工作区内完成。</p>
+              </div>
+              <div class="welcome-actions has-showcase-entry">
+                <a class="button welcome-action-button primary" href="#create">＋　创建应用</a>
+                <a class="button welcome-action-button" href="#open"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>　打开工作目录</a>
+                <a class="showcase-entry" href="#create?showcase"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z"/></svg>使用案例演示旅程</a>
+              </div>
+              <section class="welcome-recents">
+                <div class="welcome-section-heading"><h2>最近项目</h2><span>继续上次的工作</span></div>
+                <div class="welcome-project-list">
+                  <button type="button" class="welcome-project-row" data-open-demo="true">
+                    <span class="project-mark">项</span>
+                    <span class="project-copy"><strong>苏州分行门户</strong><small>C:\Workspace\suzhou-portal</small></span>
+                    <span class="project-description">按行情聚焦、战略推动、一线扫描、文化故事四个区块展示新闻资讯。</span>
+                    <time class="project-open">最近打开</time>
+                  </button>
+                </div>
+              </section>
+            </section>
+            <section class="agent-preview" aria-label="Agent 执行轨道预览">
+              <div class="agent-track-title"><span></span><h2>Agent 执行轨道</h2><span></span></div>
+              <div class="agent-stages">
+                <div class="agent-stage"><div class="agent-stage-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></div><span>设计阶段</span><i>→</i></div>
+                <div class="agent-stage"><div class="agent-stage-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg></div><span>计划阶段</span><i>→</i></div>
+                <div class="agent-stage"><div class="agent-stage-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m16 6 6 6-6 6M8 6l-6 6 6 6"/></svg></div><span>开发阶段</span><i>→</i></div>
+                <div class="agent-stage"><div class="agent-stage-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14M22 4l-10 10-3-3"/></svg></div><span>测试阶段</span><i>→</i></div>
+                <div class="agent-stage"><div class="agent-stage-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></div><span>审查阶段</span><i>→</i></div>
+                <div class="agent-stage"><div class="agent-stage-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="8" r="7"/><path d="M8.21 13.89 7 23l5-3 5 3-1.21-9.12"/></svg></div><span>验收阶段</span></div>
+              </div>
+              <div class="agent-editor">
+                <aside class="agent-file-tree">
+                  <div class="agent-tree-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>　资源管理器</div>
+                  <strong data-welcome-project>⌄</strong>
+                  <span class="agent-file">▸　apps</span><span class="agent-file level-1">▸　web</span><span class="agent-file level-1">▸　api</span>
+                  <span class="agent-file">▸　packages</span>
+                  <span class="agent-file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7"/></svg>　README.md</span>
+                  <span class="agent-file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7"/></svg>　package.json</span>
+                  <span class="agent-file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7"/></svg>　tsconfig.json</span>
+                </aside>
+                <div class="agent-code-area">
+                  <div class="agent-tabs"><span class="active">TS　user.service.ts</span><span>TS　router.ts</span></div>
+                  <pre class="agent-code"><code><em>1</em> <b>import</b> { Injectable } <b>from</b> <q>@nestjs/common</q>;</code><code><em>2</em> <b>import</b> { ProjectService } <b>from</b> <q>../project.service</q>;</code><code><em>3</em> <b>import</b> { CreateProjectDto } <b>from</b> <q>./dto/create-project.dto</q>;</code><code><em>4</em> </code><code><em>5</em> @Injectable()</code><code><em>6</em> <b>export class</b> <strong>ProjectService</strong> {</code><code><em>7</em>   constructor(private project: ProjectService) {}</code><code><em>8</em> </code><code><em>9</em>   <b>async</b> create(dto: CreateProjectDto) {</code><code><em>10</em>     <b>return</b> this.project.create(dto);</code><code><em>11</em>   }</code><code><em>12</em> }</code></pre>
+                  <div class="agent-terminal"><div><span>终端</span><small>1: node　＋</small></div><code>$ pnpm dev</code><code>› concurrently "pnpm --filter api start:dev" "pnpm --filter web dev"</code><code class="success">✓ [api] Server running at http://localhost:3001</code><code class="success">✓ [web] Vite ready in 421 ms</code></div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+      <svg id="annotation-lines" aria-hidden="true"></svg>
+      <aside id="annotation-notes" aria-label="原型标注"></aside>
+    </div>
+  </div>
+  <div id="toast" role="status"></div>
+  <script type="module" src="src/entry.js"></script>
+</body>
+</html>

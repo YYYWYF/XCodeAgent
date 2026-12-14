@@ -1,0 +1,22 @@
+/* 绿色胶囊悬浮于主操作组上方，作为独立的演示辅助入口。 */
+.welcome-actions.has-showcase-entry{--showcase-gap:18px;position:relative;width:fit-content;max-width:100%;margin-top:62px}
+.welcome-actions .showcase-entry{
+  position:absolute;bottom:calc(100% + var(--showcase-gap));left:50%;transform:translateX(-50%);z-index:1;
+  display:inline-flex;align-items:center;gap:7px;padding:6px 13px;
+  font-size:12px;font-weight:600;line-height:20px;white-space:nowrap;text-decoration:none;
+  color:#fff;background:#24583f;border:1px solid #24583f;border-radius:999px;
+  box-shadow:0 4px 10px rgb(24 68 45 / 20%);
+}
+/* 从「创建应用」内部的圆点引出标注线。 */
+.showcase-entry::before,.showcase-entry::after{
+  --marker-distance:calc(var(--showcase-gap) + 11px);
+  content:"";position:absolute;left:calc(50% - 33px);pointer-events:none;background:#518066;
+}
+.showcase-entry::before{top:100%;width:1px;height:var(--marker-distance);transform:translateX(-50%)}
+.showcase-entry::after{
+  top:calc(100% + var(--marker-distance));width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%);
+}
+.welcome-actions .showcase-entry:hover{background:#306c4f;border-color:#306c4f}
+.welcome-actions .showcase-entry:focus-visible{outline:2px solid #347357;outline-offset:3px}
+.showcase-entry svg{width:14px;height:14px}
+@media(max-width:760px){.welcome-actions.has-showcase-entry{width:100%}}

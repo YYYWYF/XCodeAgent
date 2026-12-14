@@ -1,4 +1,4 @@
-.req-section-head,.req-item-heading,.req-design-actions,.req-clarification-head {
+.req-section-head,.req-item-heading {
   display:flex;
   justify-content:space-between;
   align-items:center;
@@ -80,16 +80,6 @@
 }
 .req-composer-actions .muted {font-size:11px;white-space:nowrap}
 .req-composer-actions button {padding:5px 7px;font-size:11px;white-space:nowrap}
-.req-file-text {flex:1;display:grid;min-width:0;gap:3px}
-.req-file-text span,.req-source-row>span:first-child {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.req-file-text small {color:var(--muted);font-size:12px}
-.req-sources {margin-top:10px;border-top:1px solid var(--line)}
-.req-clarification-head {margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
-.req-source-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0}
-.req-source-row+.req-source-row {border-top:1px solid var(--line)}
-.req-question {margin:12px 0}
-.req-question h3 {margin:8px 0;font-size:14px}
-.req-question>p {margin:4px 0}
 .req-agent-question-card {margin:8px 0;padding:10px 12px;border:1px solid var(--line);background:var(--surface)}
 .req-agent-question-card.is-answered {background:var(--surface)}
 .req-agent-question-card h3 {margin:6px 0;font-size:13px}
@@ -104,10 +94,6 @@
 #app .req-clarification-choice input[type=radio] {width:auto;margin:0;flex:0 0 auto}
 #app #design-clarification-form textarea {min-height:44px;margin-top:7px;resize:vertical}
 #app .req-clarification-actions {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}
-.req-document-revision {display:grid;gap:4px;margin-top:8px}
-.req-document-revision label {color:var(--muted);font-size:12px}
-.req-document-revision textarea {min-height:52px;resize:vertical}
-.req-answer-recap {padding:7px 8px;border-left:2px solid var(--line);color:var(--muted)}
 .req-source-preview {padding:12px;border:1px solid var(--line)}
 .req-source-preview-title {display:grid;gap:3px}
 .req-source-preview-title>span {font-size:12px}
@@ -136,7 +122,6 @@
 .req-html-skeleton {display:block;width:100%;height:6px;background:var(--soft)}
 .req-html-skeleton.is-title {width:72%;height:8px;background:var(--line)}
 .req-html-skeleton.is-short {width:46%}
-.req-prototype-material-link {justify-self:end}
 .req-screenshot-preview {display:grid;gap:12px;margin-top:12px}
 .req-screenshot-window {overflow:hidden;border:1px solid var(--line);background:var(--surface)}
 .req-screenshot-window-bar {display:flex;align-items:center;gap:5px;min-height:32px;padding:0 10px;border-bottom:1px solid var(--line);background:var(--soft)}
@@ -148,13 +133,7 @@
 .req-screenshot-extraction .muted {font-size:12px}
 .req-screenshot-extraction .req-excerpt {max-height:none;margin:0;padding:0;border:0;background:transparent}
 .req-screenshot-guidance {margin:0;color:var(--muted);font-size:12px}
-.req-design-page-head {display:flex;align-items:center;justify-content:space-between;gap:12px;margin:2px 0 10px}
-.req-design-page-head>div {display:grid;gap:3px}
-.req-design-page-head small,.req-design-reference .muted {font-size:12px}
-.req-ui-page-list {display:grid;margin-top:8px;border-top:1px solid var(--line)}
-.req-ui-page-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
-.req-ui-page-row>div {display:grid;min-width:0;gap:3px}
-.req-ui-page-row small {color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.req-design-reference .muted {font-size:12px}
 .req-design-reference {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding:9px 11px;border:1px solid var(--line);background:var(--soft)}
 .req-design-reference>div {display:grid;gap:3px;min-width:0}
 .req-design-preview {min-width:0}
@@ -167,18 +146,7 @@
   .req-html-section-grid {grid-template-columns:1fr}
 }
 .req-source-panel .req-excerpt {max-height:42vh;overflow:auto;margin:0;padding:10px;border:1px solid var(--line);background:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 Consolas,monospace}
-.req-check {display:grid;grid-template-columns:max-content 1fr;align-items:center;gap:8px;margin-top:12px;padding:12px;background:var(--soft);border:1px solid var(--line)}
-.req-check p,.req-check .req-actions {grid-column:1/-1}
-#app .req-check p {margin:0}
-.req-check .req-actions {justify-content:flex-end}
-.req-check-done {background:var(--surface)}
 .req-actions {display:flex;flex-wrap:wrap;align-items:center;gap:9px}
-.req-review-ready {margin-top:12px}
-.req-clarification-question {display:grid;gap:4px;margin-bottom:8px}
-.req-clarification-question small,.req-dialogue-answer small {color:var(--muted);font-size:11px}
-.req-clarification-question strong {font-size:13px}
-.req-dialogue-answer {margin-top:7px;padding:7px 9px;border-left:2px solid var(--line);background:var(--soft)}
-.req-dialogue-answer p {margin:3px 0 0;overflow-wrap:anywhere}
 .req-section-head {margin:2px 0 10px}
 .req-doc .req-item {padding:14px 0;border-bottom:1px solid var(--line);outline:none;overflow-wrap:anywhere}
 .req-doc .req-item p {margin:8px 0;white-space:pre-wrap}
@@ -196,23 +164,6 @@
 .req-inline-edit-actions {display:flex;justify-content:flex-end;gap:6px}
 .req-inline-edit-actions button {min-height:26px;padding:3px 8px}
 .req-operation-editing {list-style:none;margin-left:-18px}
-.req-overlay {z-index:12}
-#app .req-dialog {width:min(560px,calc(100% - 32px))}
-.req-dialog .dialog-body {overflow:auto}
-.req-choices,.req-edit-fields {display:grid;gap:10px}
-.req-conflict-question {margin:0 0 14px;font-weight:600}
-#app .req-choice {display:flex;align-items:flex-start;gap:9px;margin:0;padding:10px 12px;border:1px solid var(--line);font-weight:normal}
-.req-choice:has(input:checked) {background:var(--soft)}
-.req-choice input[type=radio] {margin:3px 0 0;width:auto;flex:none}
-.req-choice>span {display:grid;flex:1;min-width:0;gap:3px}
-.req-choice small {color:var(--muted)}
-.req-choice:not(:has(input:checked)) textarea {display:none}
-.req-choice textarea {margin-top:4px}
 .req-form-error {color:var(--text);font-weight:600}
 .req-excerpt {margin-top:12px;white-space:pre-wrap;overflow-wrap:anywhere}
-.req-evidence {background:var(--soft);border:1px solid var(--line);padding:8px 12px;margin-bottom:12px}
-.req-evidence small {color:var(--muted)}
-.req-evidence p {margin:4px 0 0}
-.req-design-actions {display:flex;justify-content:flex-end;gap:8px;margin:12px 0 10px}
 .req-design>.panel-empty {min-height:200px}
-.req-dialog .portal-content {max-height:55vh;overflow:auto;margin-top:12px}

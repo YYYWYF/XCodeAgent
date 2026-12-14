@@ -1,0 +1,90 @@
+openapi: 3.0.3
+info:
+  title: 行内新闻服务
+  version: 1.0.0
+servers:
+  - url: https://news.example/api
+paths:
+  /news:
+    get:
+      tags: [门户新闻]
+      summary: 查询新闻列表
+      description: 按新闻板块筛选已发布的新闻。
+      parameters:
+        - name: category
+          in: query
+          description: 新闻板块
+          schema:
+            type: string
+            example: 行情聚焦
+      responses:
+        '200':
+          description: 新闻列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NewsArticle'
+    post:
+      tags: [门户新闻]
+      summary: 新增门户新闻
+      description: 新建新闻并返回新闻编号。
+      requestBody:
+        $ref: '#/components/requestBodies/NewsDraft'
+      responses:
+        '201':
+          $ref: '#/components/responses/NewsSaved'
+  /news/{newsId}:
+    parameters:
+      - name: newsId
+        in: path
+        required: true
+        description: 新闻编号
+        schema:
+          type: integer
+          example: 1001
+    put:
+      tags: [门户新闻]
+      summary: 修改门户新闻
+      description: 按新闻编号更新标题、摘要和正文。
+      requestBody:
+        $ref: '#/components/requestBodies/NewsDraft'
+      responses:
+        '200':
+          $ref: '#/components/responses/NewsSaved'
+    delete:
+      tags: [门户新闻]
+      summary: 删除门户新闻
+      description: 按新闻编号删除指定记录。
+      responses:
+        '204':
+          description: 删除成功，响应体为空
+components:
+  requestBodies:
+    NewsDraft:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [title, content]
+            properties:
+              title: {type: string, description: 新闻标题, example: 苏州分行发布服务升级公告}
+              summary: {type: string, description: 新闻摘要, example: 新版门户已上线。}
+              category: {type: string, description: 新闻板块, example: 行情聚焦}
+              content: {type: string, description: 新闻正文, example: 新版门户支持按板块浏览新闻。}
+  responses:
+    NewsSaved:
+      description: 已保存新闻的编号和标题
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/NewsArticle'
+  schemas:
+    NewsArticle:
+      type: object
+      required: [id, title]
+      properties:
+        id: {type: integer, description: 新闻编号, example: 1001}
+        title: {type: string, description: 新闻标题, example: 苏州分行发布服务升级公告}

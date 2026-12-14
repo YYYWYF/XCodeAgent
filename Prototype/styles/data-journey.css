@@ -1,0 +1,107 @@
+.data-plan { color: var(--text); background: var(--surface); overflow-wrap: anywhere; }
+.data-plan .subtabs { margin-bottom: 8px; }
+.data-plan .subtabs button:hover { background: var(--soft); }
+.data-plan :is(button, summary):focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.data-plan .data-section { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.data-plan .data-section:last-child { border-bottom: 0; }
+.data-plan .data-section h3 { margin: 0 0 8px; }
+.data-plan .data-section h3 code { margin-left: 6px; color: var(--muted); font-weight: 400; }
+.data-plan .data-section p { margin: 6px 0 0; }
+.data-plan .data-section .video-table { margin-top: 10px; }
+.data-plan .data-resource { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.data-plan .data-resource:last-child { border-bottom: 0; }
+.data-plan .data-resource summary { padding: 4px; cursor: pointer; }
+.data-plan .data-resource summary:hover { background: var(--soft); }
+.data-plan .data-resource summary code { margin-left: 10px; color: var(--muted); }
+.data-plan .data-plan-facts { display: grid; gap: 5px; margin: 8px 0 0; }
+.data-plan-facts > div { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 8px; }
+.data-plan-facts dt, .data-plan .data-page-apis small { color: var(--muted); }
+.data-plan-facts dd { margin: 0; }
+.data-plan .data-page-apis { list-style: none; padding: 0; margin: 8px 0 0; }
+.data-plan .data-page-apis li { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; }
+.data-revision-note { margin: 12px 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--muted); }
+
+.data-sql { margin: 6px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); padding: 10px; font: 12px/1.5 Consolas, monospace; }
+/* 建表语句上方的开发环境与关联 API 并排一行，窄抽屉里自动换行。 */
+.ddl-meta { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+
+/* 行内资源使用位置：清单表下方的卡片，每项行内资源一组使用入口和用途。 */
+.integration-usage-fields { display: grid; gap: 12px; }
+.integration-usage-fields > div { display: grid; gap: 5px; padding: 10px 12px; border: 1px solid var(--line); }
+.integration-usage-fields label { margin: 0; color: var(--muted); font-size: 12px; font-weight: 400; }
+.integration-usage-fields input,
+.integration-usage-fields textarea { width: 100%; box-sizing: border-box; }
+.integration-usage-fields textarea { min-height: 50px; resize: vertical; }
+
+/* 所有数据列共用表格布局，树线与展开按钮只占左侧的窄列。 */
+.api-inventory { table-layout: fixed; overflow-wrap: anywhere; }
+.api-inventory .api-col-tree { width: 36px; }
+.api-inventory .api-col-name { width: 24%; }
+.api-inventory .api-col-actions { width: 126px; }
+.api-inventory.is-binding .api-col-name { width: 17%; }
+.api-inventory .api-col-type { width: 15%; }
+.api-inventory .api-col-resource { width: 25%; }
+.api-inventory .api-col-status { width: 92px; }
+.api-inventory :is(th, td) { vertical-align: middle; }
+.api-inventory tbody th { color: var(--text); background: transparent; }
+.api-inventory .api-page-row { background: var(--bg); }
+.api-inventory .api-branch-cell { position: relative; padding: 0; text-align: center; }
+.api-tree-toggle { position: relative; display: inline-grid; width: 24px; height: 24px; padding: 0; place-items: center; border: 0; background: transparent; }
+.api-inventory .api-branch-cell.is-child::before,
+.api-inventory .api-page-row .api-branch-cell:has([aria-expanded="true"])::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px solid var(--line); }
+.api-inventory .api-page-row .api-branch-cell:has([aria-expanded="true"])::before { top: calc(50% + 8px); }
+.api-inventory .api-branch-cell.is-child::after { content: ""; position: absolute; top: 50%; left: 50%; width: 12px; border-top: 1px solid var(--line); }
+.api-inventory tr:last-child .api-branch-cell.is-child::before { bottom: 50%; }
+.api-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
+.api-name svg { width: 15px; height: 15px; flex: 0 0 15px; color: var(--muted); }
+.api-name .tag { flex: none; font-weight: 400; }
+.api-inventory .api-route { color: var(--muted); font-size: 12px; font-weight: 400; }
+.api-inventory .api-purpose { white-space: pre-line; }
+.api-inventory .api-actions { padding-right: 14px; text-align: right; }
+.api-actions > div, .api-actions form { display: flex; justify-content: flex-end; gap: 12px; }
+.api-actions .section-link { margin: 0; white-space: nowrap; }
+.api-actions .api-save { color: var(--text); font-weight: 600; }
+.api-inventory .api-row.is-editing { background: var(--bg); }
+.api-inventory .api-row.is-editing :is(input, textarea) { display: block; padding: 5px 8px; }
+.api-inventory .api-row.is-editing textarea { min-height: 46px; }
+.api-inventory select { width: 100%; min-width: 0; height: 34px; padding-block: 0; }
+.api-state-cell { white-space: nowrap; }
+.api-state-cell .section-link { display: block; margin: 2px 0 0; }
+.api-row.is-selected { background: var(--soft); }
+/* 声明新表：在接口的资源选择位置原地录入，说明和取消排在输入框下一行。 */
+.table-declare { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.table-declare input { flex: 1 1 120px; min-width: 0; height: 34px; padding-block: 0; }
+.table-declare p { flex-basis: 100%; margin: 0; }
+.api-source-summary { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.api-source-summary strong { margin-right: 8px; color: var(--text); font-weight: 600; }
+
+/* 技术配置按前后端工程分组，后端选项使用统一的栏目与间距。 */
+.tech-config-groups { display: grid; gap: 10px; margin-top: 14px; }
+.tech-config-groups > .tech-config-group { margin: 0; padding: 12px 16px; }
+.tech-config-group h3 { margin: 0; }
+.tech-config-field { min-width: 0; }
+.tech-config-field > label,
+.tech-config-choice legend { color: var(--muted); font-size: 12px; font-weight: 400; }
+.tech-config-field > label { margin: 0 0 4px; }
+.tech-config-field input,
+.tech-config-field textarea { padding: 6px 9px; }
+.tech-config-front .tech-config-field { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; }
+.tech-config-front .tech-config-field > label,
+.tech-config-front .tech-config-field > .hint { margin: 0; }
+.tech-config-front .tech-config-field > input { flex: 0 1 250px; min-width: 0; }
+.tech-backend-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), max-content)); gap: 8px 28px; margin-top: 10px; }
+.tech-config-choice { border: 0; margin: 0; padding: 0; min-width: 0; }
+.tech-config-choice legend { padding: 0; margin-bottom: 4px; }
+.tech-config-options { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.tech-config-group .check { margin: 0; gap: 6px; white-space: nowrap; }
+.tech-config-group .check input { width: auto; margin: 0; padding: 0; }
+.tech-backend-section { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.tech-backend-section legend,
+.tech-backend-section h4 { margin: 0 0 4px; color: var(--text); font-size: 13px; font-weight: 600; }
+.tech-auth-details { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--line); }
+.tech-config-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: 6px 10px; max-width: 760px; }
+.tech-config-fields :is(input, textarea) { display: block; height: 32px; min-height: 32px; font: 12px/18px monospace; }
+.tech-config-fields #tech-privateKey { -webkit-text-security: disc; }
+.tech-permissions .hint { margin: 4px 0 0; }
+.tech-permissions .check:has(input:disabled) { color: var(--muted); }
+.tech-config-issue { margin: 8px 0 0; }

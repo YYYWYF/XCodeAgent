@@ -1,0 +1,11 @@
+/* 新建应用的工程选择卡片。 */
+.create-layer h3,
+.create-layer .check { margin: 0; }
+#create-form [hidden] { display: none; }
+
+.create-body .create-module { margin: 7px 0; padding: 10px 12px; }
+.create-body .create-module .create-layer h3,
+.create-body .create-module > h3 { margin: 0; font-size: 14px; line-height: 1.45; }
+.create-body .create-module .create-layer { min-height: 25px; }
+/* 模块下方只用一行提示说明对应的技术参数去哪里配置。 */
+.create-body .create-module .create-module-fields > .hint { margin: 6px 0 0; }

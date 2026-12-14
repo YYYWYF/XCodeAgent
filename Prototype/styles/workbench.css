@@ -1,0 +1,261 @@
+/* 产物驱动工作台：图标栏、产物树、产物详情与右侧抽屉的布局和线框样式。 */
+
+/* ---------- 外壳：顶栏之下分为图标栏、工作区，打开抽屉时右侧让出 400px ---------- */
+.wb-body{display:grid;flex:1 1 auto;min-height:0;grid-template-columns:60px minmax(0,1fr)}
+.wb-body.has-drawer{grid-template-columns:60px minmax(0,1fr) 400px}
+.work-area{display:flex;min-width:0;min-height:0;flex-direction:column}
+.work-tabs{display:flex;flex:0 0 40px;align-items:stretch;border-bottom:1px solid var(--line);background:var(--surface)}
+.work-tabs button{display:inline-flex;align-items:center;gap:6px;padding:0 18px;border:0;border-right:1px solid var(--line);background:transparent;color:var(--muted);font-size:13px}
+.work-tabs button svg{width:15px;height:15px}
+.work-tabs button.selected{color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.work-main{display:grid;flex:1 1 auto;min-height:0;grid-template-columns:260px minmax(0,1fr)}
+.work-main.is-single{grid-template-columns:minmax(0,1fr)}
+.work-center{min-width:0;min-height:0;background:var(--surface)}
+/* 详情区默认整体滚动；调试、预览等自带滚动区域的视图占满高度。 */
+.work-center.is-scroll{overflow:auto;padding:20px 28px 36px}
+.work-center.is-fill{display:flex;flex-direction:column;overflow:hidden}
+.subview-head{display:flex;flex:0 0 auto;align-items:center;gap:10px;padding:0 0 12px;border-bottom:1px solid var(--line)}
+.work-center.is-fill .subview-head{padding:12px 28px}
+.subview-head .back-link{padding:4px 0;border:0;background:transparent}
+.subview-head .back-link:hover{text-decoration:underline;background:transparent}
+.subview-head .artifact-actions{margin-left:auto;padding-top:0}
+.subview{display:flex;min-height:0;flex:1 1 auto;flex-direction:column;overflow:hidden}
+.icon-button{display:grid;width:30px;height:30px;flex:0 0 30px;place-items:center;padding:0}
+.icon-button svg{width:16px;height:16px}
+.tag-ok{color:var(--text);border-color:var(--text);font-weight:600}
+
+/* ---------- 产物树 ---------- */
+.artifact-panel{display:flex;min-height:0;flex-direction:column;border-right:1px solid var(--line);background:var(--surface)}
+.artifact-search{position:relative;display:grid;flex:0 0 auto;grid-template-columns:minmax(0,1fr) 30px;gap:6px;align-items:center;padding:12px 12px 8px}
+.artifact-search>svg{position:absolute;width:13px;height:13px;left:22px;color:var(--muted);pointer-events:none}
+.artifact-search input{padding:6px 8px 6px 26px;font-size:12px}
+.artifact-groups{flex:1 1 auto;min-height:0;overflow:auto;padding:4px 8px 16px;font-size:13px}
+.artifact-group-head{display:flex;width:100%;align-items:center;gap:6px;padding:7px 6px 7px calc(6px + var(--depth,0) * 14px);border:0;background:transparent;text-align:left;font-size:13px}
+.artifact-group-head:hover{background:var(--soft)}
+.caret{width:0;height:0;border-top:4px solid var(--muted);border-right:3px solid transparent;border-left:3px solid transparent;transition:transform .12s}
+.caret.is-collapsed{transform:rotate(-90deg)}
+.artifact-group-head svg{width:15px;height:15px;color:var(--muted)}
+.group-count{margin-left:auto;padding:1px 5px;color:var(--muted);font-size:11px}
+.artifact-node{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:start;gap:8px;width:100%;padding:6px 8px 6px calc(20px + var(--depth,0) * 14px);border:0;background:transparent;text-align:left;font-size:13px;line-height:1.4}
+.artifact-node:hover{background:var(--soft)}
+.artifact-node.is-selected{background:var(--soft);box-shadow:inset 2px 0 0 var(--accent)}
+.artifact-node svg{width:15px;height:15px;margin-top:2px;color:var(--muted)}
+.node-text{display:grid;min-width:0;gap:1px}
+.node-name{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.node-sub{overflow:hidden;color:var(--muted);font-size:11px;text-overflow:ellipsis;white-space:nowrap}
+.change-tag{padding:0 6px;border:1px solid var(--line);border-radius:9px;font-size:11px;line-height:16px;white-space:nowrap}
+.status-dot{width:7px;height:7px;margin-top:6px;border:1px solid var(--line);border-radius:50%}
+.status-dot.done{border-color:var(--text);background:var(--text)}
+.status-dot.active{border-color:var(--accent);background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+/* 搜索过滤依赖 hidden 属性，显式覆盖节点自身的 display。 */
+.artifact-node[hidden],.artifact-group[hidden]{display:none}
+
+/* ---------- 产物详情：标题区、区块、进度与当前步骤 ---------- */
+.artifact-crumbs{margin:0 0 14px;color:var(--muted);font-size:13px}
+.artifact-title-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:start;gap:14px}
+.artifact-icon{display:grid;width:44px;height:44px;place-items:center;border:1px solid var(--line);background:var(--soft)}
+.artifact-icon svg{width:22px;height:22px}
+.artifact-title{display:grid;min-width:0;gap:3px;padding-top:2px}
+.artifact-title h1{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0;font-size:20px;font-weight:600;line-height:24px}
+.artifact-title .tag{font-size:12px;font-weight:400}
+.artifact-meta{margin:0;color:var(--muted);font-size:12px}
+.artifact-meta code{color:var(--muted)}
+.artifact-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding-top:7px}
+.artifact-actions .primary{display:inline-flex;align-items:center;gap:5px}
+.artifact-actions .primary svg{width:15px;height:15px}
+/* 下一步提示条（产物开发完成后推荐下一项）：对勾表示当前产物已完成，文字在左，操作靠右成组。 */
+.next-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:18px;padding:10px 14px;border:1px solid var(--line);background:var(--soft);font-size:13px}
+.next-banner>span{display:inline-flex;align-items:center;gap:6px}
+.next-banner svg{width:15px;height:15px;color:var(--text)}
+.next-banner .actions,.next-banner>button{margin-left:auto}
+.next-banner .actions{gap:8px}
+.artifact-section{margin-top:28px}
+.section-heading{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.section-heading>svg{width:18px;height:18px;flex:0 0 18px}
+.section-heading h2{margin:0;font-size:16px}
+.section-heading .tag,.section-heading .section-count,.section-link{margin-left:auto}
+.section-heading .section-count{color:var(--muted);font-size:12px}
+.section-link{padding:0;border:0;background:transparent;color:var(--muted);font-size:12px}
+.section-link:hover{color:var(--text);text-decoration:underline;background:transparent}
+.artifact-section .simple-card{margin-top:0}
+.artifact-section .panel-empty{flex-direction:column;gap:12px;min-height:180px}
+.doc-body h3{margin:24px 0 10px}
+.doc-body p{margin:10px 0}
+.doc-body>.subtabs{margin-bottom:14px}
+.spec-table th{width:112px}
+.spec-functions{display:grid;gap:8px;margin:0;padding-left:18px}
+.spec-functions strong{font-weight:600}
+.fact-card>p{margin:0 0 6px}
+.data-plan-facts code{overflow-wrap:anywhere}
+.overview-table td:first-child{white-space:nowrap}
+.overview-link{display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;font-weight:600;text-decoration:underline;text-decoration-color:var(--line)}
+.overview-link:hover{background:transparent;text-decoration-color:currentColor}
+.overview-link svg{width:15px;height:15px;flex:0 0 15px;color:var(--muted)}
+.overview-action{white-space:nowrap}
+.development-overview-table th,.development-overview-table td{vertical-align:middle;padding:9px 12px}
+.development-overview-table td:first-child{white-space:normal}
+.development-overview-table .overview-link{display:flex;text-align:left;overflow-wrap:anywhere}
+.development-overview-table .overview-description{width:44%;overflow-wrap:anywhere}
+.development-overview-table td.overview-description{color:var(--muted)}
+.development-overview-table .overview-action{width:1%}
+.orchestration-form{display:grid;gap:10px;margin-top:8px}
+.orchestration-form>p{margin:0}
+.orchestration-form-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.orchestration-form-heading>label{margin:0}
+.orchestration-editor{position:relative}
+.orchestration-editor>textarea{display:block;width:100%}
+.orchestration-mentions{position:absolute;top:calc(100% + 4px);left:0;z-index:2;width:min(420px,100%);max-height:192px;overflow:auto;background:var(--surface);border:1px solid var(--line);box-shadow:0 3px 12px #0002}
+.orchestration-mentions.opens-up{top:auto;bottom:calc(100% + 4px)}
+.orchestration-mentions>button{display:flex;align-items:center;justify-content:space-between;gap:14px;width:100%;border:0;text-align:left;overflow-wrap:anywhere}
+.orchestration-mentions>button[aria-selected="true"]{background:var(--soft)}
+.orchestration-mentions small{color:var(--muted);white-space:nowrap}
+.orchestration-mentions>.hint{padding:8px 12px}
+.orchestration-cases{table-layout:fixed}
+.orchestration-cases th,.orchestration-cases td{padding:8px}
+.orchestration-cases th:first-child{width:20%}
+.orchestration-cases th:last-child{width:62px;white-space:nowrap}
+.orchestration-cases input,.orchestration-cases select{min-width:0;height:30px;padding-block:3px}
+.case-fields,.case-list,.case-record{display:grid;gap:6px}
+.case-field{display:grid;align-items:center;grid-template-columns:minmax(0,96px) minmax(0,1fr);gap:6px;margin:0;font-weight:400}
+.case-field code{color:var(--muted);overflow-wrap:anywhere}
+.case-list{border-top:1px solid var(--line);padding-top:6px}
+.case-record{border-left:1px solid var(--line);padding-left:8px}
+.case-record-heading{display:flex;justify-content:space-between;color:var(--muted);font-size:12px}
+.case-list>.section-link{justify-self:start;margin:0}
+.orchestration-case-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:6px}
+.orchestration-case-fields span{display:block;margin-bottom:4px;color:var(--muted)}
+.case-values{display:grid;gap:4px;margin:0;overflow-wrap:anywhere}
+.case-values>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
+.case-values dd{margin:0}
+.orchestration-case-result{border-top:1px solid var(--line);margin-top:8px;padding-top:6px}
+.orchestration-case-result summary,.orchestration-review summary{cursor:pointer}
+.orchestration-case-result summary .task-status{margin-left:10px}
+.orchestration-review{margin-top:12px}
+.orchestration-review pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:6px 8px;background:var(--surface)}
+.table-empty{color:var(--muted);text-align:center}
+.progress-card{padding:18px 22px 0;border:1px solid var(--line)}
+/* 步骤条：全原型唯一的进度样式。标记区分三种状态——圈选对勾为已完成，实心圆点为进行中，空心圆为未开始；
+   名称右侧的短线指向下一步，说明和状态排在名称下方。列数随步骤数变化，每行最多五步。 */
+.progress-steps{display:grid;grid-template-columns:repeat(var(--steps,5),minmax(0,1fr));gap:16px 0;margin:0;padding:0 0 20px;list-style:none}
+.progress-steps li{display:grid;grid-template-columns:18px auto minmax(0,1fr);column-gap:8px;align-items:start;min-width:0;padding-right:18px}
+.progress-steps li:last-child{grid-template-columns:18px auto;padding-right:0}
+/* 短线居中落在名称与下一步标记之间，与标记中线对齐；名称换行时标记和短线仍对齐第一行。已完成的步骤之后为深色线。 */
+.progress-steps li:not(.is-row-end):not(:last-child)::after{content:"";grid-column:3;grid-row:1;align-self:start;justify-self:center;width:40px;max-width:100%;height:1px;margin-top:10px;background:var(--line)}
+.progress-steps li.is-done:not(.is-row-end):not(:last-child)::after{background:var(--accent)}
+.progress-marker{grid-column:1;grid-row:1;margin-top:1px;display:grid;width:18px;height:18px;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--muted)}
+.progress-marker svg{width:11px;height:11px}
+.progress-steps li.is-done .progress-marker{border-color:var(--text);color:var(--text)}
+.progress-steps li.is-active .progress-marker{border-color:var(--accent);background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+/* 未开始的步骤名称弱化，已完成恢复正文色，当前步骤加重，与实心圆点一起指向所在位置。 */
+.progress-steps strong{grid-column:2;grid-row:1;min-width:0;font-size:13px;font-weight:400;line-height:20px;color:var(--muted);overflow-wrap:anywhere}
+.progress-steps li.is-done strong{color:var(--text)}
+.progress-steps li.is-active strong{font-weight:600;color:var(--text)}
+.progress-caption{grid-column:2;margin:2px 0 0;color:var(--muted);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.progress-state{grid-column:2;margin:6px 0 0;color:var(--muted);font-size:12px;line-height:18px}
+.progress-steps li.is-done .progress-state{color:var(--text)}
+.progress-steps li.is-active .progress-state{color:var(--text);font-weight:600}
+.progress-steps li.is-active .progress-state::before{content:"•";margin-right:5px}
+/* 不带卡片的步骤条：直接排在标题区下方，当前步骤的操作在标题区（技术规划、设计阶段的页面详情）。 */
+.progress-strip{margin-top:18px}
+.progress-strip .progress-steps{padding:14px 0 16px;border-bottom:1px solid var(--line)}
+/* 设计阶段的进度卡片同样直接排在标题区下方，与提示条的间距一致。 */
+.design-guide{margin-top:18px}
+.step-current{display:flex;align-items:center;gap:6px;margin:0;color:var(--muted);font-size:12px}
+.step-current i{width:3px;height:12px;background:var(--accent)}
+.step-block h3{margin:8px 0 0;font-size:15px}
+.step-block p{margin:8px 0 0}
+.step-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-top:14px}
+/* 进度卡片里的“当前步骤”说明与步骤条之间用分隔线隔开。 */
+.progress-card .step-block{margin:0 -22px;padding:16px 22px 18px;border-top:1px solid var(--line)}
+.task-live{margin-top:10px}
+.task-live .flow-row:first-child{border-top:0}
+.task-status{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.task-status::before{content:"";width:8px;height:8px;border:1px solid var(--line);border-radius:50%}
+.task-status.is-done{color:var(--text)}
+.task-status.is-done::before{border-color:var(--text);background:var(--text)}
+.task-status.is-active::before{border-color:var(--accent);background:var(--accent)}
+.related-list{display:grid;gap:8px}
+.related-api{display:grid;grid-template-columns:30px minmax(0,1fr) auto;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line);background:var(--surface);text-align:left}
+.related-api.is-static{grid-template-columns:30px minmax(0,1fr) auto auto}
+button.related-api:hover{background:var(--soft)}
+.related-icon{display:grid;width:30px;height:30px;place-items:center;border:1px solid var(--line);background:var(--soft);color:var(--muted)}
+.related-icon svg{width:15px;height:15px}
+.related-copy{display:grid;min-width:0;gap:2px}
+.related-copy code{font-size:13px}
+.related-copy small{color:var(--muted)}
+.design-summary{padding:16px 20px;border:1px solid var(--line)}
+.design-summary strong{font-size:17px}
+.design-summary p{margin:6px 0 0;color:var(--muted)}
+
+/* ---------- 右侧抽屉：修改对话、字段映射 ---------- */
+.artifact-drawer{display:flex;min-width:0;min-height:0;flex-direction:column;border-left:1px solid var(--line);background:var(--surface)}
+.drawer-head{display:flex;flex:0 0 40px;align-items:center;justify-content:space-between;gap:8px;padding:0 8px 0 16px;border-bottom:1px solid var(--line);font-size:13px}
+.drawer-close{display:grid;width:28px;height:28px;place-items:center;padding:0;border:0;background:transparent;color:var(--muted);font-size:18px;line-height:1}
+.drawer-body{flex:1 1 auto;min-height:0;overflow:auto;padding:16px}
+.chat-body{display:flex;flex:1 1 auto;min-height:0;flex-direction:column;overflow:hidden;padding:16px}
+.drawer-context{display:grid;flex:0 0 auto;grid-template-columns:36px minmax(0,1fr);align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);background:var(--soft)}
+.drawer-context svg{width:18px;height:18px;justify-self:center}
+.drawer-context strong{font-size:14px}
+.drawer-context small{display:block;color:var(--muted);font-size:12px}
+.drawer-messages{display:flex;min-height:0;flex:1 1 auto;flex-direction:column;gap:16px;overflow:auto;padding:16px 4px 4px 0}
+.drawer-messages>*{flex:0 0 auto;margin:0}
+.drawer-messages .agent-label{margin:0}
+.drawer-messages .user-message{align-self:flex-end;max-width:88%;margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:var(--soft);font-size:13px;text-align:left}
+.agent-reply{font-size:13px;line-height:1.6}
+.req-revision-context{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding:6px 8px;border:1px solid var(--line);background:var(--soft);font-size:12px}
+.drawer-empty{display:grid;flex:1 1 auto;align-content:center;justify-items:center;gap:8px;padding:24px;color:var(--muted);text-align:center}
+.drawer-empty svg{width:38px;height:38px;margin-bottom:8px;padding:9px;border:1px solid var(--line);border-radius:50%}
+.drawer-empty h2{margin:0;color:var(--text);font-size:17px}
+.drawer-empty p{margin:0;line-height:1.7}
+.drawer-composer{flex:0 0 auto;margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px}
+.drawer-composer textarea{min-height:58px;padding:4px 2px;border:0;resize:vertical}
+.drawer-composer textarea:focus{outline:none}
+.composer-row{display:flex;align-items:center;gap:10px;padding-top:6px}
+.composer-add{color:var(--muted);font-size:16px;line-height:1}
+.composer-row>button{margin-left:8px;padding:4px 10px}
+.composer-row .switch{margin-left:auto}
+.switch{position:relative;display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;font-weight:400;cursor:pointer}
+.switch input{position:absolute;width:1px;height:1px;opacity:0}
+.switch i{position:relative;display:inline-block;width:30px;height:16px;border-radius:8px;background:var(--line);transition:background .15s}
+.switch i::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--surface);transition:left .15s}
+.switch input:checked+i{background:var(--accent)}
+.switch input:checked+i::after{left:16px}
+.switch input:focus-visible+i{outline:1px solid var(--accent);outline-offset:2px}
+.drawer-title-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px}
+.drawer-title-row code{font-size:13px}
+.drawer-section{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.drawer-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.drawer-section-head strong{font-size:14px}
+.mapping-source-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--line)}
+.mapping-source-summary>div{display:flex;gap:10px;align-items:center;min-width:0}
+.mapping-source-summary>button{margin-left:auto;flex:none}
+.mapping-source-summary+.data-plan{margin-top:8px}
+.mapping-query-summary{display:grid;gap:4px;margin-top:8px;padding:10px 12px;border:1px solid var(--line)}
+.mapping-query-summary span{color:var(--muted);font-size:12px}
+.mapping-modes{display:grid;gap:8px}
+.mapping-mode{display:grid;grid-template-columns:30px minmax(0,1fr);align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);background:var(--surface);text-align:left}
+.mapping-mode:hover:not(:disabled){background:var(--soft)}
+.mapping-mode.is-open{border-color:var(--accent);box-shadow:inset 2px 0 0 var(--accent)}
+.mapping-mode svg{width:16px;height:16px;justify-self:center}
+.mapping-mode span{display:grid;gap:2px}
+.mapping-mode strong{font-size:13px}
+.mapping-mode small{color:var(--muted);font-size:12px;line-height:1.5}
+.mapping-ai{margin-top:12px;padding:12px;border:1px solid var(--line)}
+.mapping-ai label{margin:10px 0 4px;color:var(--muted);font-size:12px}
+.mapping-ai textarea{min-height:48px}
+.mapping-evidence{border:1px solid var(--line)}
+.mapping-evidence summary{padding:8px 10px;background:var(--soft);font-size:13px;cursor:pointer}
+.mapping-evidence .data-plan-facts{padding:10px}
+.mapping-return-fields{padding-top:12px}
+/* 字段映射表的取值单元格与“AI 辅助说明”标记：warn 级加重描边提示需要人工核对，info 级保持弱化。 */
+.mapping-value-cell{display:flex;align-items:center;gap:5px}
+.mapping-assistance-marker{display:inline-flex;min-width:21px;height:16px;align-items:center;justify-content:center;padding:0 3px;border:1px solid var(--line);border-radius:2px;background:var(--soft);color:var(--muted);font-size:9px;line-height:1;cursor:help}
+.mapping-assistance-marker.warn{border-color:var(--muted);color:var(--text);font-weight:600}
+.mapping-assistance-marker:hover,.mapping-assistance-marker:focus-visible{background:var(--surface);color:var(--text)}
+.mapping-assistance-tooltip{position:fixed;z-index:200;width:min(300px,calc(100vw - 16px));padding:9px 11px;border:1px solid var(--line);background:var(--surface);color:var(--text);box-shadow:0 5px 16px rgba(0,0,0,.16);font-size:12px;line-height:1.5}
+.mapping-assistance-tooltip strong{display:block;margin-bottom:4px}
+.mapping-assistance-tooltip p{margin:0}
+.mapping-return-fields>strong{display:block;margin-bottom:6px;color:var(--muted);font-size:12px}
+.artifact-drawer .video-table th,.artifact-drawer .video-table td{padding:6px}
+.artifact-drawer .video-table select{width:auto;min-width:100px;height:28px;padding-block:3px;padding-inline-start:6px;font-size:12px;line-height:1.4}
+.product-page code{font-size:12px}

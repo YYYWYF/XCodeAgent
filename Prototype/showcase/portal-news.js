@@ -1,0 +1,96 @@
+// 门户演示的接口清单、数据来源、登记资源和验收数据。
+// 演示从新建应用开始，各表单的样例可独立修改。
+export const portalNewsDemoForms = {
+  creation:{
+    projectPath:'D:\\ExampleDevWorkspace\\suzhou-portal',
+    description:'面向苏州分行员工和访客，按行情聚焦、战略推动、一线扫描、文化故事四个板块展示新闻。首页从新闻库分页读取资讯；内容维护流程通过行内新闻服务新增和修改新闻，删除前按编号核对记录。',
+    materials:['document','html','screenshot']
+  },
+  clarification:{ 'order-conflict':'document', 'empty-list':'show' },
+  mappingRules:{ 'news-list':'序号使用 id' },
+  release:{ productivityMethod:'传统编程', previousEffort:'3', studioEffort:'1' }
+};
+
+export const portalNewsTable = {
+  database:'新闻数据库', name:'portal_news',
+  password:'demo',
+  connection:{ mode:'本地直连', host:'127.0.0.1', port:'3306', schema:'portal', user:'demo' }
+};
+export const portalNewsColumns = [
+  { name:'id', type:'BIGINT', constraints:'NOT NULL AUTO_INCREMENT', purpose:'新闻标识' },
+  { name:'title', type:'VARCHAR(200)', constraints:'NOT NULL', purpose:'标题' },
+  { name:'summary', type:'VARCHAR(500)', constraints:'', purpose:'摘要' },
+  { name:'dimension', type:'VARCHAR(40)', constraints:'NOT NULL', purpose:'新闻板块' },
+  { name:'publish_date', type:'DATE', constraints:'NOT NULL', purpose:'发布日期' },
+  { name:'source', type:'VARCHAR(100)', constraints:'NOT NULL', purpose:'来源' },
+  { name:'content', type:'TEXT', constraints:'NOT NULL', purpose:'正文' }
+];
+
+const writeFields = 'title · summary · category · publishedAt · sourceName · content';
+export const portalNewsExternal = {
+  domain:'行内新闻服务',
+  operations:{
+    publish:{ name:'新增门户新闻', method:'POST', url:'https://example.com/portal/news', description:'新增新闻并返回新闻编号。', request:writeFields, response:'id：新闻编号' },
+    update:{ name:'修改门户新闻', method:'PUT', url:'https://example.com/portal/news/{id}', description:'按新闻编号修改内容并返回更新后的新闻。', request:`id · ${writeFields}`, response:'id；title；summary；category；publishedAt；sourceName；content' }
+  }
+};
+
+export const portalNewsOpenApiDocument = {
+  name:'portal-news-openapi.yaml',
+  // 读取演示文档，交给正常的文件解析流程生成预览。
+  async read() {
+    const response = await fetch(new URL('./' + this.name,import.meta.url));
+    if (!response.ok) throw new Error('无法读取案例文档，请重新选择文件。');
+    return new File([await response.blob()],this.name);
+  }
+};
+
+export const portalNewsApis = [
+  { id:'news-create', name:'新增新闻', purpose:'新增一条门户新闻，保存标题、摘要、板块、日期、来源和正文。',
+    contract:{ method:'POST', path:'/api/news' }, source:{ type:'external-api', operation:'publish' } },
+  { id:'news-list', name:'查询新闻列表', purpose:'按新闻板块和分页条件读取门户新闻，供页面展示。',
+    contract:{ method:'GET', path:'/api/news', input:'dimension、current、pageSize', output:'total、current、pageSize、list（sequenceNumber、title、summary、dimension、publishDate、source、content）' },
+    source:{ type:'table' } },
+  { id:'news-update', name:'修改新闻', purpose:'按新闻标识更新门户新闻内容和展示信息。',
+    contract:{ method:'PUT', path:'/api/news/{newsId}' }, source:{ type:'external-api', operation:'update' } },
+  { id:'news-delete', name:'删除新闻', purpose:'按新闻标识删除门户新闻记录。',
+    contract:{ method:'DELETE', path:'/api/news/{newsId}', input:'newsId', output:'success' }, source:{ type:'custom' } }
+];
+
+export const portalNewsExample = {
+  name:'查询门户新闻', method:'GET', url:'https://example.com/portal/news',
+  description:'支持分页、发布日期排序及总数，返回发布机构编码。',
+  request:'category · page · size · sort', response:'total · id · title · summary · category · publishedAt · sourceName · content'
+};
+
+// 调试和验收共用的列表接口响应样例。
+export function portalNewsListResponse(params) {
+  return {
+    total:2, current:Number(params.current)||1, pageSize:Number(params.pageSize)||10,
+    list:[{sequenceNumber:1,title:'新闻标题',summary:'新闻摘要',dimension:String(params.dimension||''),publishDate:'2026-12-08',source:'苏州分行',content:'新闻正文'}]
+  };
+}
+
+const existingNewsIds = [1, 2];
+export const portalNewsOrchestration = {
+  'news-delete':{
+    tableName:portalNewsTable.name,
+    rules:[
+      ['业务目标','按编号删除一条门户新闻，让该新闻从列表中移除。'],
+      ['前置条件','newsId 必须是正整数。校验失败时直接返回，不执行删除。'],
+      ['数据获取','在{资源}中按主键 id 查找指定记录，只读取该编号对应的新闻。'],
+      ['处理规则（执行顺序、条件与循环）','找到记录后按同一主键删除；仅在删除一条记录时返回成功。'],
+      ['特殊情况','查无记录或记录已被删除时，返回 success=false。'],
+      ['异常处理','数据操作失败时回滚本次操作，返回 success=false。'],
+      ['业务结果','删除成功返回 success=true；其余情况返回 success=false。'],
+      ['验收案例','验证已有新闻、查无记录和无效编号。每组案例使用独立的演示数据。']
+    ],
+    cases:[
+      { name:'删除已有新闻', input:{ newsId:String(existingNewsIds[0]) }, expected:{ success:'true' } },
+      { name:'新闻不存在', input:{ newsId:'999' }, expected:{ success:'false' } },
+      { name:'编号无效', input:{ newsId:'0' }, expected:{ success:'false' } }
+    ],
+    // 模拟器只根据请求和演示数据计算结果，验收预期仍由案例单独声明。
+    response:({ newsId }) => ({ success:existingNewsIds.includes(Number(newsId)) })
+  }
+};

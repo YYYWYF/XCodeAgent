@@ -1,85 +1,96 @@
-import { state, safe } from '../state.js?v=20261207f';
-import { action, agentHeader, message, portalContent, workflowCard } from '../components/video-common.js?v=20261207f';
-import { importConversation, importedRequirementPanel, importedDesignPanel } from '../components/requirement-review.js?v=20261207p';
+import { state, safe } from '../state.js';
+import { action, aiEditButton } from '../components/video-common.js';
+import { artifactHeader, factList, sectionHeading, specTable, subviewHead } from '../components/artifact-detail.js';
+import { designGuide, designProgressStrip } from '../components/design-guide.js';
+import { importedRequirementPanel, importedSourcePanel, legacyRequirementPanel, pageDesignPreview, unresolvedCount } from '../components/requirement-review.js';
+import { designLabels, designState, pageDescription, pagesListed, stagePages } from '../data/artifacts.js';
 
-// 设计阶段展示需求文档确认与门户首页设计稿。
-export function designConversation() {
-  if (!state.isDemo && state.requirementImport) return importConversation();
-  if (state.isDemo) return agentHeader(0) + workflowCard('<strong>需求文档与 UI 设计稿已确认</strong><p>门户首页按四个区块展示新闻内容，可在右侧查看已完成的设计产物。</p>', '<button data-tab="需求文档">查看需求文档</button><button data-tab="UI设计稿">查看设计稿</button><button data-phase="1" class="primary">查看技术规划</button>', '已完成');
-  if (state.designStep === 0) {
-    const editing = state.revisionEditing === 'requirement';
-    const body = editing
-      ? `<p>需求文档已生成，填写修改意见后提交。</p><textarea id="revision-text" placeholder="输入需求文档修改意见">${safe(state.requirementFeedback)}</textarea>`
-      : '<strong>需求文档已生成，已展示在右侧</strong><p>请在右侧查看内容，确认无误后继续规划，也可以先修改。</p><p>✓　需求草稿待确认</p>';
-    const buttons = editing
-      ? action('取消','revision-cancel') + action('提交','requirement-revise','class="primary"')
-      : action('修改','requirement-edit') + action('确认并继续规划','requirement-confirm','class="primary"');
-    return agentHeader(0) + message(state.requirementFeedback ? `需求文档修改：${state.requirementFeedback}` : '') + workflowCard(body,buttons);
-  }
-  const status = state.uiSkipped ? '已跳过' : state.uiGenerated ? '已生成' : '未生成';
-  const body = `<div class="notice"><strong>UI 设计稿</strong>　${state.uiGenerated?'1 / 1':'0 / 1'}<p>如需视觉参考可选择模板或换一换生成设计稿，也可以跳过；完成后进入计划阶段。</p></div><div class="flow-row"><span>门户首页　<small>/page/home　${status}</small></span><span>${action('查看设计稿','ui-view')} ${action('选模板','ui-template')} ${action(state.uiGenerated?'换一换':'生成','ui-generate')}</span></div><label for="ui-feedback">设计调整意见</label><textarea id="ui-feedback" placeholder="描述要调整的设计稿，例如：概览页改成卡片布局">${safe(state.uiFeedback||'')}</textarea>${action('提交调整','ui-adjust')}<p class="hint">可为页面选择模板或生成设计稿，也可以直接跳过。</p>`;
-  const buttons = action('全部生成','ui-generate') + action('跳过 UI 设计','ui-skip') + action('下一步','design-next',`class="primary" ${state.uiGenerated || state.uiSkipped?'':'disabled'}`);
-  return agentHeader(0) + message('需求文档已确认，继续规划。') + workflowCard(body,buttons);
+const requirementKey = 'doc:requirement';
+
+// 需求文档详情：草稿阶段在抽屉里澄清、在标题区确认；确认后由进度卡片引导生成或跳过设计稿。
+export function requirementDocument() {
+  const imported = Boolean(state.requirementImport);
+  const draft = state.designStep === 0;
+  const pending = draft ? unresolvedCount() : 0;
+  const tag = draft ? (pending ? `待澄清 ${pending}` : '草稿待确认') : '已确认';
+  // 澄清未答完时禁用确认按钮并提示原因：此刻工作流的主导权在右侧澄清对话，答完后再开放确认。
+  const confirmExtra = pending ? `class="primary" disabled title="还有 ${pending} 项澄清未完成，请在右侧对话确认"` : 'class="primary"';
+  const actions = state.phase !== 0 ? '<span class="tag">只读</span>'
+    : aiEditButton(requirementKey)
+      + (pending ? `<button type="button" data-drawer="chat" data-key="${requirementKey}">继续澄清（${pending}）</button>` : '')
+      + (draft ? action('确认需求文档', 'requirement-confirm', confirmExtra) : '');
+  // 设计阶段的进度紧跟标题区：确认前这里就是需求确认的工作区，澄清和确认已在标题区，只放步骤条；
+  // 确认后换成带当前步骤的卡片，生成和跳过设计稿的操作都在卡片里。
+  const guide = state.phase === 0 ? (draft ? designProgressStrip() : designGuide()) : '';
+  const hasMaterials = imported && Object.keys(state.requirementImport.materials).length > 0;
+  return `${artifactHeader({ crumbs: ['文档', '需求文档'], glyph: 'file', title: '需求文档', tag, meta: hasMaterials ? 'requirement-spec.md · 含需求材料' : 'requirement-spec.md', actions })}${guide}${imported ? importedRequirementPanel() : legacyRequirementPanel()}`;
 }
 
-// 技术规划允许提出修改意见，确认后进入开发阶段。
-export function planningConversation() {
-  if (state.isDemo) return agentHeader(1) + message(`技术规划修改：${state.planFeedback}`) + workflowCard('<strong>技术规划已确认</strong><p>新闻资讯实体、查询接口和页面绑定已保存，可在右侧查看。</p>', '<button data-phase="2" class="primary">查看开发产物</button>', '已完成');
-  const editing = state.revisionEditing === 'plan';
-  const revised = Boolean(state.planFeedback);
-  const body = editing
-    ? `<p>技术规划已生成，请输入修改意见。</p><textarea id="revision-text" placeholder="输入技术规划修改意见">${safe(state.planFeedback)}</textarea>`
-    : revised
-      ? `<div class="notice"><strong>技术规划已根据修改意见更新</strong><p>${safe(state.planFeedback)}</p><p>修改内容已标记在右侧草稿中，请核对后确认，也可以继续提出修改意见。</p></div>`
-      : '<div class="notice"><strong>技术规划已生成，已展示在右侧</strong><p>请在右侧查看内容，确认无误后保存，也可以先提出修改意见。</p><p>✓　技术规划已生成</p></div>';
-  const buttons = editing
-    ? action('取消','revision-cancel') + action('提交','plan-revise','class="primary"')
-    : action('修改','plan-edit') + action('确认保存','plan-confirm','class="primary"');
-  const revisionTurn = revised
-    ? `${message(`技术规划修改：${state.planFeedback}`)}${agentHeader(1)}<p class="hint">修改已纳入技术规划草稿，请检查右侧内容。</p>`
-    : '';
-  return agentHeader(1) + revisionTurn + workflowCard(body,buttons);
+// 产品规划由需求文档派生：应用目标、交付范围和页面清单，随需求文档一起确认。
+export function productDocument() {
+  const review = state.requirementImport;
+  const config = state.dataJourney?.config || {};
+  const imported = Boolean(review);
+  const draft = state.designStep === 0 && state.phase === 0;
+  const goal = imported
+    ? (review.sections['概览'].find(item => !item.manual)?.body || state.description)
+    : state.description;
+  const access = imported
+    ? (review.sections['角色与权限'].find(item => !item.manual)?.body || '待补充')
+    : '分行员工、访客：浏览门户新闻；本示例无需登录即可查看。';
+  const delivery = [config.frontend !== false && 'PC 端页面', config.backend !== false && '应用后端', config.applicationAgent && '智能体工程'].filter(Boolean).join('、');
+  // 页面成为独立产物后才提供入口：设计阶段进入该页面的设计稿（预览就在页面详情里），后续阶段进入页面详情。
+  const pageLink = page => !pagesListed(state) ? ''
+    : `<button type="button" class="req-link" data-node="page:${safe(page.id)}">${state.phase === 0 ? '打开设计稿' : '打开页面'}</button>`;
+  const pages = stagePages(state).map(page => {
+    const { purpose, functions } = pageDescription(state, page);
+    return `<section class="simple-card product-page"><div class="row between"><strong>${safe(page.name)}</strong><code>${safe(page.path)}</code></div><p>${safe(purpose)}</p><ul class="spec-functions">${functions.map(item => `<li>${item.label ? `<strong>${safe(item.label)}</strong>　` : ''}${safe(item.text)}</li>`).join('')}</ul>${pageLink(page)}</section>`;
+  }).join('');
+  // 设计阶段把进度卡片放在标题区下方：产品规划没有自己的操作，当前步骤的入口都在卡片里。
+  return `${artifactHeader({ crumbs: ['文档', '产品规划'], glyph: 'plan', title: '产品规划', tag: draft ? '草稿' : '已确认', tone: draft ? '' : 'tag-ok', meta: 'product-plan.md · 随需求文档更新' })}
+    ${state.phase === 0 ? designGuide() : ''}
+    <section class="artifact-section">${sectionHeading('grid', '应用概览')}<div class="simple-card product-overview">${factList([['应用名称', safe(state.name)], ['应用目标', safe(goal)], ['交付范围', safe(delivery || '未选择工程')], ['访问范围', safe(access)]])}</div></section>
+    <section class="artifact-section">${sectionHeading('page', '页面规划')}${pages || '<p class="muted">需求文档中还没有页面。</p>'}</section>`;
 }
 
-// 展示视频中的需求草稿结构和关键业务信息。
-export function requirementPanel() {
-  if (!state.isDemo && state.requirementImport) return importedRequirementPanel();
-  const section = state.section || '概览';
-  const tabs = ['概览','页面','业务流程','页面概览','角色与权限'];
-  const views = {
-    '概览':`<h3>应用概览</h3><div class="simple-card"><strong>${safe(state.name)}</strong><p>${safe(state.description)}</p></div><h3>功能模块</h3><div class="simple-card"><strong>新闻资讯展示</strong><p>按行情聚焦、战略推动、一线扫描、文化故事四个区块展示新闻资讯。</p></div>`,
-    '页面':'<h3>门户首页　/page/home</h3><div class="simple-card"><strong>页面目标</strong><p>面向分行员工与访客，按四个区块浏览门户新闻。</p><strong>业务信息</strong><p>序号、标题、摘要、维度、发布日期、来源与内容。</p></div>',
-    '业务流程':`<h3>业务流程　1</h3><div class="simple-card"><strong>按维度浏览门户新闻</strong><p>1. 用户打开苏州分行门户首页。</p><p>2. 首页按四个区块展示新闻列表。</p><p>3. 用户浏览新闻的标题、摘要、发布日期和来源。${state.requirementFeedback?'新闻内容在首页直接呈现。':'可查看新闻完整内容。'}</p></div>`,
-    '页面概览':'<h3>页面概览</h3><div class="simple-card"><strong>门户首页</strong><p>行情聚焦　｜　战略推动　｜　一线扫描　｜　文化故事</p><p>数据来自查询新闻列表接口。</p></div>',
-    '角色与权限':'<h3>角色与权限</h3><div class="simple-card"><p>分行员工、访客：浏览门户新闻。</p><p>本示例无需登录即可查看。</p></div>'
-  };
-  return `<div class="document-content"><div class="artifact-heading"><div><strong>需求文档</strong><small>requirement-spec.md · ${state.designStep===0?'草稿':'已确认'}</small></div><span class="tag">${state.designStep===0?'待确认':'已确认'}</span></div><div class="subtabs">${tabs.map(s=>`<button data-section="${s}" class="${section===s?'selected':''}">${s}</button>`).join('')}</div>${views[section]||views['概览']}</div>`;
+// 需求材料详情：只读查看导入的 PRD、HTML 原型或截图及其提取结果。
+export function materialDocument() {
+  const review = state.requirementImport;
+  if (!review) return '';
+  const labels = { document: 'PRD文档', html: 'HTML原型', screenshot: 'UI截图' };
+  const kind = labels[review.sourceKind] ? review.sourceKind : Object.keys(review.materials)[0];
+  const files = Array.isArray(review.materials[kind]) ? review.materials[kind] : [review.materials[kind]];
+  const file = files[0] || {};
+  const glyph = kind === 'screenshot' ? 'image' : kind === 'html' ? 'page' : 'file';
+  const actions = '<button type="button" data-node="doc:requirement">返回需求文档</button>';
+  return `${artifactHeader({ crumbs: ['需求材料', labels[kind]], glyph, title: safe(file.name || labels[kind]), tag: '只读', meta: '核对提取内容的来源', actions })}${importedSourcePanel()}`;
 }
 
-// 展示门户首页设计稿及其生成前空态。
-export function uiPanel() {
-  if (!state.isDemo && state.requirementImport) return importedDesignPanel();
-  return `<div class="document-content ui-panel"><div class="subtabs"><button class="selected">1　门户首页</button></div>${state.uiSkipped?'<div class="panel-empty">已跳过 UI 设计</div>':state.uiGenerated?`<div class="ui-preview-toolbar">设计稿第 ${state.uiVariant} 版　｜　成功　 /　加载中　 /　空数据　 /　加载失败</div>${portalContent()}`:'<div class="panel-empty">本页尚未生成设计稿<br>在左侧点击“生成”或“选模板”。</div>'}</div>`;
+// 页面说明表：页面用途与主要功能，数据来自需求文档中的页面条目。
+export function pageSpecTable(page) {
+  const { purpose, functions } = pageDescription(state, page);
+  return specTable([
+    ['页面用途', safe(purpose)],
+    ['主要功能', functions.length ? `<ul class="spec-functions">${functions.map(item => `<li>${item.label ? `<strong>${safe(item.label)}</strong>　` : ''}${safe(item.text)}</li>`).join('')}</ul>` : '<span class="muted">暂无功能说明</span>']
+  ]);
 }
 
-// 展示技术规划的架构、实体、接口和页面绑定。
-export function technicalPanel() {
-  const section = state.section || '架构';
-  const tabs = ['架构','实体','API 契约','页面绑定','接口权限绑定'];
-  // 只有明确要求把维度改为文本时才修改字段类型，避免无关意见改变实体草稿。
-  const dimensionType = /维度[^。\n]*(?:文本|字符串)|(?:文本|字符串)[^。\n]*维度/.test(state.planFeedback || '') ? 'text' : 'enum';
-  const rows = [['序号','sequence_number','number'],['标题','title','text'],['摘要','summary','text'],['维度','dimension',dimensionType],['发布日期','publish_date','date'],['来源','source','text'],['内容','content','long_text']];
-  const errorResponse = /错误|异常/.test(state.planFeedback || '')
-    ? '<p>错误返回：区分参数错误与业务错误，明确错误码、提示信息和响应结构。</p>' : '';
-  const views = {
-    '架构':'<h3>系统架构</h3><div class="simple-card"><p>PC 端门户页面 → 应用 API → 新闻数据库。</p><p>前端展示新闻资讯，后端提供按维度查询的接口。</p></div>',
-    '实体':`<h3>实体模型</h3><div class="simple-card"><strong>新闻资讯　News</strong><p>记录首页展示的新闻资讯，包含序号、标题、摘要、维度、发布日期、来源与内容。</p><table class="video-table"><thead><tr><th>字段说明</th><th>字段名</th><th>类型</th><th>必填</th></tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}<td>必填</td></tr>`).join('')}</tbody></table></div>`,
-    'API 契约':`<h3>应用 API</h3><div class="simple-card"><strong>查询新闻列表</strong><p>GET　/api/news</p><p>请求参数：dimension、current、pageSize</p><p>返回：total、pageSize、current、新闻列表</p><p>每条新闻包含序号、标题、摘要、维度、发布日期、来源与内容。</p>${errorResponse}</div>`,
-    '页面绑定':'<h3>页面绑定</h3><div class="simple-card"><strong>门户首页　/page/home</strong><p>调用 GET /api/news，按维度加载新闻资讯。</p></div>',
-    '接口权限绑定':'<h3>接口权限绑定</h3><div class="simple-card"><p>查询新闻列表：无需鉴权。</p></div>'
-  };
-  const revisionNote = state.planFeedback
-    ? `<div class="notice"><strong>修改草稿 · 待确认</strong><p>${safe(state.planFeedback)}</p></div>`
-    : '';
-  return `<div class="document-content"><div class="artifact-heading"><div><strong>技术规划</strong><small>technical-plan.json</small></div><span class="tag">${state.reached>=2?'已确认':'待确认'}</span></div><div class="subtabs">${tabs.map(s=>`<button data-section="${s}" class="${section===s?'selected':''}">${s}</button>`).join('')}</div>${revisionNote}${views[section]||views['架构']}</div>`;
+// 设计阶段页面详情与设计稿视图共用的操作：选模板、生成或换一换、修改设计稿。
+export function pageDesignActions(page) {
+  const design = designState(state, page);
+  const designed = ['done', 'adjusted'].includes(design);
+  const label = designed ? '换一换' : '生成设计稿';
+  const generate = state.requirementImport
+    ? `<button type="button" data-req="generate-page" data-id="${safe(page.id)}">${label}</button>`
+    : action(label, 'ui-generate');
+  return `${action('选模板', 'ui-template')}${generate}${designed ? aiEditButton(`page:${page.id}`) : ''}`;
+}
+
+// 计划及之后阶段的 UI 设计稿视图：顶部可返回页面概览，正文是页面用途、视觉参考和设计稿预览。
+// 设计阶段不经过这里，设计稿预览直接铺在页面详情里。
+export function designView(page) {
+  const design = designState(state, page);
+  const planned = Boolean(state.dataJourney?.confirmed);
+  const head = subviewHead({ back: planned ? `page:${page.id}` : 'doc:technical', backLabel: planned ? '返回页面概览' : '返回技术规划', title: safe(page.name), note: '设计稿', tag: designLabels[design], actions: pageDesignActions(page) });
+  return `${head}<div class="design-summary"><strong>${safe(page.name)}</strong><p>${safe(pageDescription(state, page).purpose)}</p></div>${pageDesignPreview(page)}`;
 }
