@@ -68,12 +68,13 @@ def _catalog_context(requirement: dict) -> dict:
     """提取全局实体和 Contract 分组共同使用的已确认业务事实。"""
 
     product = requirement["confirmed_product_plan"]
-    pages = [_registry_page_facts(page) for page in product.get("pages", [])]
+    pages = product.get("pages", [])
     return {
         "app": product.get("app", {}),
         "business_flows": product.get("business_flows", []),
         "acceptance": product.get("product_acceptance_criteria", []),
-        "pages": pages,
+        "pages": [_registry_page_facts(page) for page in pages],
+        # 目录提示词省略操作 ID，孺牛绑定用已确认的页面操作确定范围。
         "external_integrations": scoped_runiu_integrations(requirement, pages),
     }
 

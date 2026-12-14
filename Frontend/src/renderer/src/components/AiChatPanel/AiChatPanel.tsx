@@ -142,6 +142,7 @@ import BuiltinPatchCard, { useBuiltinPatchCard } from './components/WorkspaceDeb
 import { BUILTIN_AUTHORIZATION_PATCH_NODE } from '../../service/workflowDebugNodes'
 import type { ClarificationAnswers } from './components/WorkflowRunCard'
 import DataSourcesDrawer from '../DataSourcesPage/DataSourcesDrawer'
+import RuniuApiManager from '../DataSourcesPage/RuniuApiManager'
 import SettingsPage from '../SettingsPage/SettingsPage'
 import SkillsPage from '../SkillsPage/SkillsPage'
 import {
@@ -442,7 +443,7 @@ type Props = {
   viewedBranchName?: string
 }
 
-type ActiveView = 'chat' | 'skills' | 'settings' | 'dataSources' | 'externalApis'
+type ActiveView = 'chat' | 'skills' | 'settings' | 'dataSources' | 'externalApis' | 'runiuApis'
 
 type ActiveApiEndpointTarget = {
   apiContractId: string
@@ -929,11 +930,11 @@ export default function AiChatPanel({
    * 解决：activeView 与目标相同时，直接走 dirty-guard 后设为 'chat'（收起），不调 action
    * （action 的 toggle 会再打开）。不同时才先关当前抽屉再走 action。
    */
-  const handleSidebarNavigation = (action: () => void, targetView?: 'dataSources' | 'externalApis'): void => {
+  const handleSidebarNavigation = (action: () => void, targetView?: 'dataSources' | 'externalApis' | 'runiuApis'): void => {
     const isToggleCurrent =
       targetView !== undefined && activeView === targetView
     const navigate = (): void => {
-      if (activeView === 'dataSources' || activeView === 'externalApis') setActiveView('chat')
+      if (activeView === 'dataSources' || activeView === 'externalApis' || activeView === 'runiuApis') setActiveView('chat')
       action()
     }
     const toggleCurrent = (): void => {
@@ -5283,6 +5284,7 @@ export default function AiChatPanel({
             onReturnWelcome={onReturnWelcome}
             onShowDataSources={handleShowDataSources}
             onShowExternalApis={handleShowExternalApis}
+            onShowRuniuApis={() => setActiveView('runiuApis')}
             onShowSettings={handleShowSettings}
             onShowSkills={handleShowSkills}
             pages={displayedPlanningPages}
@@ -5293,6 +5295,7 @@ export default function AiChatPanel({
             currentBranch={application.branchName}
             dataSourcesActive={activeView === 'dataSources'}
             externalApisActive={activeView === 'externalApis'}
+            runiuApisActive={activeView === 'runiuApis'}
             dataSourcesEnabled={!isApplicationPlanningPhase && Boolean(application.workspaceRoot)}
             sessionError={sessionError}
             sessionCreationDisabled={phaseSessionRunActive || isApplicationPlanningPhase}
@@ -5791,6 +5794,15 @@ export default function AiChatPanel({
           onClose={() => { if (currentMappingJourney?.destination === 'sources') handleBackToFieldMapping(); else setActiveView('chat') }}
         />
       ) : null}
+
+      {activeView === 'runiuApis' && !isApplicationPlanningPhase && application.runiu?.enabled && application.auth.enable && workspaceRoot && (
+        <RuniuApiManager
+          key={workspaceRoot}
+          theme={theme}
+          workspace={workspaceRoot}
+          onClose={() => setActiveView('chat')}
+        />
+      )}
 
       {/* 技能与应用设置共用同一个抽屉，避免切换时右侧预览按钮闪现。 */}
       {activeView === 'skills' || activeView === 'settings' ? (

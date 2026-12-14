@@ -1,8 +1,11 @@
-import { Alert, Button, Drawer, Form, Input, List, Modal, Space } from 'antd'
-import { useEffect, useState } from 'react'
+import { CloseOutlined, PlusOutlined } from '@ant-design/icons'
+import { Alert, Button, Form, Input, List, Modal, Space } from 'antd'
+import { useEffect, useId, useState } from 'react'
 import { createDataSource, requestDataSourceDetails, requestDataSources, updateDataSource } from '../../service/dataSources'
 import { cx } from '../../utils'
 import type { ExternalApiDataSource } from '../../typings'
+import WorkbenchDrawer from '../AiChatPanel/components/WorkbenchDrawer'
+import './RuniuApiManager.less'
 
 type Values = { name: string; key: string; fields: { name: string; description?: string }[] }
 
@@ -12,7 +15,7 @@ export default function RuniuApiManager({ workspace, theme, onClose }: { workspa
   const [editing, setEditing] = useState<ExternalApiDataSource | null>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [form] = Form.useForm<Values>()
+  const formId = useId()
   /** 从公开目录中选取含流程标识的接口。 */
   const list = (items: Awaited<ReturnType<typeof requestDataSources>>['sources']) =>
     items.filter((item): item is ExternalApiDataSource => item.type === 'external_api' && Boolean(item.runiuRelatedKey))
@@ -31,8 +34,6 @@ export default function RuniuApiManager({ workspace, theme, onClose }: { workspa
     try {
       const current = source ? list((await requestDataSourceDetails(workspace, source.id)).sources).find((s) => s.id === source.id) : null
       if (source && !current) throw new Error('孺牛接口不存在。')
-      const properties = current?.directories[0]?.operations[0]?.requestStructure?.properties || {}
-      form.setFieldsValue({ name: current?.name || '', key: current?.runiuRelatedKey || '', fields: Object.entries(properties).map(([name, field]) => ({ name, description: field.description })) })
       setEditing(current || null)
     } catch (reason) { setError(String(reason)) }
     finally { setBusy(false) }
@@ -65,16 +66,30 @@ export default function RuniuApiManager({ workspace, theme, onClose }: { workspa
     } catch (reason) { setError(String(reason)) }
     finally { setBusy(false) }
   }
+  const properties = editing?.directories[0]?.operations[0]?.requestStructure?.properties || {}
+  const initialValues: Values = {
+    name: editing?.name || '',
+    key: editing?.runiuRelatedKey || '',
+    fields: Object.entries(properties).map(([name, field]) => ({ name, description: field.description }))
+  }
   const failure = error && <Alert type="error" showIcon message={error} />
-  return <Drawer getContainer={false} visible placement="left" title="孺牛 API 开发" onClose={busy ? undefined : onClose} width={420}>
-    {editing === undefined && failure}
-    <Button type="primary" disabled={busy} onClick={() => void open()}>新增接口</Button>
-    <List dataSource={sources} locale={{ emptyText: '暂无孺牛 API' }} renderItem={(source) =>
-      <List.Item><Button type="link" disabled={busy} onClick={() => void open(source)}>{source.name}</Button>{source.runiuRelatedKey}</List.Item>} />
-    <Modal centered className={cx('data-source-editor-modal')} wrapClassName={cx('data-source-editor-modal-wrap', `theme-${theme}`)} visible={editing !== undefined} forceRender title={editing ? '编辑孺牛 API' : '新增孺牛 API'} okText="保存配置" cancelText="取消" confirmLoading={busy}
-      onOk={() => form.submit()} onCancel={() => { if (!busy) { setEditing(undefined); setError('') } }}>
+  return <WorkbenchDrawer label="孺牛 API 开发" onClose={busy || editing !== undefined ? undefined : onClose}>
+    <div className="runiu-api-drawer">
+      <header className="runiu-api-drawer-header">
+        <Button type="text" icon={<CloseOutlined />} aria-label="关闭孺牛 API 开发" disabled={busy} onClick={onClose} />
+        <h3>孺牛 API 开发</h3>
+        <Button type="primary" icon={<PlusOutlined />} disabled={busy} onClick={() => void open()}>新增接口</Button>
+      </header>
+      <div className="runiu-api-drawer-body">
+        {editing === undefined && failure}
+        <List dataSource={sources} locale={{ emptyText: '暂无孺牛 API' }} renderItem={(source) =>
+          <List.Item><Button type="link" disabled={busy} onClick={() => void open(source)}>{source.name}</Button>{source.runiuRelatedKey}</List.Item>} />
+      </div>
+    </div>
+    {editing !== undefined && <Modal centered className={cx('data-source-editor-modal')} wrapClassName={cx('data-source-editor-modal-wrap', `theme-${theme}`)} open title={editing ? '编辑孺牛 API' : '新增孺牛 API'} okText="保存配置" cancelText="取消" confirmLoading={busy}
+      okButtonProps={{ htmlType: 'submit', form: formId }} onCancel={() => { if (!busy) { setEditing(undefined); setError('') } }}>
       {failure}
-      <Form layout="vertical" form={form} onFinish={save}>
+      <Form id={formId} layout="vertical" initialValues={initialValues} onFinish={save}>
         <Form.Item name="name" label="接口名称" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
         <Form.Item name="key" label="关联 Key" rules={[{ required: true, whitespace: true, message: '请输入流程的关联 Key' }]}><Input /></Form.Item>
         <Form.List name="fields">{(rows, { add, remove }) => <>
@@ -86,6 +101,6 @@ export default function RuniuApiManager({ workspace, theme, onClose }: { workspa
             </tr>)}</tbody></table><Space><Button onClick={() => add({})}>添加字段</Button></Space>
         </>}</Form.List>
       </Form>
-    </Modal>
-  </Drawer>
+    </Modal>}
+  </WorkbenchDrawer>
 }

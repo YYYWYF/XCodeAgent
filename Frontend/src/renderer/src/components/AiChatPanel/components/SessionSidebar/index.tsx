@@ -8,7 +8,6 @@ import {
   ThunderboltOutlined
 } from '@ant-design/icons'
 import type { CSSProperties, ReactElement } from 'react'
-import RuniuApiManager from '../../../DataSourcesPage/RuniuApiManager'
 import { useEffect, useState } from 'react'
 import freeChatIcon from '../../../../assets/icons/free-chat.svg'
 import type { ChatSessionSummary } from '../../../../service/chatSessions'
@@ -63,9 +62,10 @@ type SessionSidebarProps = {
   dataSourcesActive: boolean
   dataSourcesEnabled: boolean
   externalApisActive: boolean
+  runiuApisActive: boolean
   forceCollapsed?: boolean
   loadingSessions: boolean
-  onBeforeNavigate?: (action: () => void, railTarget?: 'dataSources' | 'externalApis') => void
+  onBeforeNavigate?: (action: () => void, railTarget?: 'dataSources' | 'externalApis' | 'runiuApis') => void
   onCreateFreeChatSession: () => void
   onDeleteSession: (sessionId: string) => Promise<void>
   onOpenSession: (sessionId: string) => Promise<void>
@@ -81,6 +81,7 @@ type SessionSidebarProps = {
   onReturnWelcome: () => void
   onShowDataSources: () => void
   onShowExternalApis: () => void
+  onShowRuniuApis: () => void
   onShowSettings: () => void
   onShowSkills: () => void
   pages: DevelopmentPlanningPageOption[]
@@ -120,6 +121,7 @@ export default function SessionSidebar({
   dataSourcesActive,
   dataSourcesEnabled,
   externalApisActive,
+  runiuApisActive,
   forceCollapsed = false,
   loadingSessions,
   onBeforeNavigate,
@@ -131,6 +133,7 @@ export default function SessionSidebar({
   onPageSelect,
   onShowDataSources,
   onShowExternalApis,
+  onShowRuniuApis,
   onShowSettings,
   outlineLocked,
   pages,
@@ -148,7 +151,6 @@ export default function SessionSidebar({
   theme,
   workspaceRoot
 }: SessionSidebarProps): ReactElement {
-  const [runiuOpen, setRuniuOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [activeTemporaryChatId, setActiveTemporaryChatId] = useState<string | null>(null)
@@ -169,7 +171,7 @@ export default function SessionSidebar({
    */
   const handleRailNavigation = (
     navigate: () => void,
-    railTarget?: 'dataSources' | 'externalApis'
+    railTarget?: 'dataSources' | 'externalApis' | 'runiuApis'
   ): void => {
     const action = (): void => {
       setHistoryOpen(false)
@@ -372,10 +374,15 @@ export default function SessionSidebar({
                 <span>外部 API</span>
               </button>
             ) : null}
-            {dataSourcesEnabled && application.runiu?.enabled && application.auth.enable && workspaceRoot && <>
-              <button type="button" title="孺牛 API 开发" onClick={() => handleRailNavigation(() => setRuniuOpen(true))}><b>Runiu</b><span>孺牛 API</span></button>
-              {runiuOpen && <RuniuApiManager theme={theme} key={workspaceRoot} workspace={workspaceRoot} onClose={() => setRuniuOpen(false)} />}
-            </>}
+            {dataSourcesEnabled && application.runiu?.enabled && application.auth.enable && workspaceRoot && (
+              <button
+                className={cx(runiuApisActive && 'active')}
+                data-sidebar-menu="true"
+                type="button"
+                title="孺牛 API 开发"
+                onClick={() => handleRailNavigation(onShowRuniuApis, 'runiuApis')}
+              ><b>Runiu</b><span>孺牛 API</span></button>
+            )}
             <button aria-disabled="true" disabled title="推荐任务暂不可用" type="button">
               <HourglassOutlined />
               <span>推荐任务</span>

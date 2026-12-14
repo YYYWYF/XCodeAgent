@@ -1,0 +1,59 @@
+.runiu-api-drawer {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+
+  .runiu-api-drawer-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 12px;
+    padding: 16px;
+    border-bottom: 1px solid var(--wb-border);
+
+    h3 {
+      flex: 1;
+      margin: 0;
+      color: var(--wb-text);
+    }
+  }
+
+  .runiu-api-drawer-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px;
+  }
+
+  .ant-list-item {
+    color: var(--wb-text);
+    border-color: var(--wb-border);
+  }
+
+  .ant-btn-text:not(:disabled),
+  .ant-list-empty-text {
+    color: var(--wb-text-secondary);
+  }
+
+  .ant-btn-text:not(:disabled):hover,
+  .ant-btn-text:not(:disabled):focus-visible,
+  .ant-btn-link:not(:disabled) {
+    color: var(--wb-accent);
+  }
+
+  .ant-btn-link:not(:disabled):hover,
+  .ant-btn-link:not(:disabled):focus-visible {
+    color: var(--wb-accent-hover);
+  }
+
+  .runiu-api-drawer-header .ant-btn-primary:not(:disabled) {
+    background: var(--wb-accent);
+    border-color: var(--wb-accent);
+
+    &:hover,
+    &:focus-visible {
+      background: var(--wb-accent-hover);
+      border-color: var(--wb-accent-hover);
+    }
+  }
+}
