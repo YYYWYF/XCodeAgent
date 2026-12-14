@@ -1357,8 +1357,10 @@ def build_workflow_ag_ui_stream(
                 if stream_mode == "custom":
                     progress = chunk if isinstance(chunk, dict) else {}
                     event_type = progress.get("type")
-                    if event_type == "entity_source_binding.progress":
-                        progress_node = str(progress.get("node_name") or "entity_source_binding")
+                    if event_type in {"entity_source_binding.progress", "requirements.repair.progress"}:
+                        # 局部修复沿用需求节点和原有进度帧，不创建第二个工作流节点或确认门。
+                        repairing_prd = event_type == "requirements.repair.progress"
+                        progress_node = "requirements" if repairing_prd else str(progress.get("node_name") or "entity_source_binding")
                         progress_attempt = _current_node_attempt(node_attempts, progress_node)
                         progress_detail = (
                             progress.get("detail")
@@ -1373,9 +1375,9 @@ def build_workflow_ag_ui_stream(
                                 else {}
                             ),
                         }
-                        progress_message = str(
-                            progress.get("message") or "细节设计进度已更新。"
-                        )
+                        progress_message = str(progress.get("message") or (
+                            "正在自动修复需求文档格式。" if repairing_prd else "细节设计进度已更新。"
+                        ))
                         _workflow_event(
                             events,
                             "workflow.node.progress",

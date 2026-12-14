@@ -21,6 +21,7 @@ from app.services.repository_branch import read_workspace_branch_name
 from app.services.backend_module_scope import scope_endpoint_keys
 from app.services.unit_task_manifest import backend_module_unit_id
 from app.workspace.detail_design_documents import hydrate_external_detail_designs
+from app.workspace.prd_documents import read_prd
 
 INITIAL_DEVELOPMENT_PHASES = frozenset({
     "api_design_readiness_gate", "inspect_workspace", "prepare_build_tasks",
@@ -151,16 +152,6 @@ class DevelopmentArtifactsIncompleteError(ValueError):
         self.gate = gate
 
 
-def _confirmed_plan(workspace: str | Path, name: str) -> dict[str, Any]:
-    """只读取正式且已确认的当前规划，不从草稿或历史文件推断。"""
-
-    path = Path(workspace) / WORKSPACE_ARTIFACT_DIR / "plans" / f"{name}.json"
-    value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict) or value.get("confirmation_status") != "confirmed":
-        raise ValueError(f"{name} 尚未确认。")
-    return value
-
-
 def _records(value: Any, label: str) -> list[dict[str, Any]]:
     """严格拒绝损坏的目录，避免过滤坏记录后误判全部完成。"""
 
@@ -212,14 +203,18 @@ def _target_change_status(
 
 def read_confirmed_technical_plan(workspace: str | Path) -> dict[str, Any]:
     """供内部接口调试只读获取当前正式技术规划。"""
-    return _confirmed_plan(workspace, "technical-plan")
+    path = Path(workspace) / WORKSPACE_ARTIFACT_DIR / "plans/technical-plan.json"
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or value.get("confirmation_status") != "confirmed":
+        raise ValueError("technical-plan 尚未确认。")
+    return value
 
 
 def catalog_targets(workspace: str | Path) -> list[DevelopmentArtifactTarget]:
     """使用 ProductPlan 页面与 TechnicalPlan 接口、实体，与工作台目录保持一致。"""
 
-    product = _confirmed_plan(workspace, "product-plan")
-    technical = _confirmed_plan(workspace, "technical-plan")
+    product = read_prd(Path(workspace) / WORKSPACE_ARTIFACT_DIR).plan
+    technical = read_confirmed_technical_plan(workspace)
     targets: list[DevelopmentArtifactTarget] = []
     # 本轮删除的页面不再属于开发产物：留在目录里会让"全部产物完成"门禁永远无法通过，
     # 也会让构建范围继续以为它还需要开发。
@@ -293,7 +288,7 @@ def _read_development_catalog(workspace: str | Path) -> tuple[list[DevelopmentAr
     targets = catalog_targets(workspace)
     technical = hydrate_external_detail_designs(
         Path(workspace) / WORKSPACE_ARTIFACT_DIR / 'plans/technical-plan.json',
-        _confirmed_plan(workspace, "technical-plan"),
+        read_confirmed_technical_plan(workspace),
     )
     return targets, technical, read_change_snapshot(workspace) or {}
 

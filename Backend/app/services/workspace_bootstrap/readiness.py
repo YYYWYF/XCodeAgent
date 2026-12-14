@@ -106,8 +106,7 @@ def _validate_formal_artifacts(workspace: Path) -> None:
     """要求 Bootstrap 所依赖的正式产物均已确认，UiDesign 可被明确跳过。"""
 
     statuses = {
-        "RequirementSpec": _artifact_confirmation_status(workspace / WORKSPACE_ARTIFACT_DIR / 'specs/requirement-spec.json'),
-        "ProductPlan": _artifact_confirmation_status(workspace / WORKSPACE_ARTIFACT_DIR / 'plans/product-plan.json'),
+        "Product": _artifact_confirmation_status(workspace / WORKSPACE_ARTIFACT_DIR / 'specs/product.json'),
         "UiDesign": _artifact_confirmation_status(workspace / WORKSPACE_ARTIFACT_DIR / 'specs/ui-designs.json'),
         "TechnicalPlan": _artifact_confirmation_status(
             workspace / WORKSPACE_ARTIFACT_DIR / 'plans/technical-plan.json',
@@ -115,8 +114,7 @@ def _validate_formal_artifacts(workspace: Path) -> None:
         ),
     }
     if not (
-        statuses["RequirementSpec"] == "confirmed"
-        and statuses["ProductPlan"] == "confirmed"
+        statuses["Product"] == "confirmed"
         and statuses["UiDesign"] in {"confirmed", "skipped"}
         and statuses["TechnicalPlan"] == "confirmed"
     ):
@@ -197,8 +195,12 @@ def _artifact_confirmation_status(path: Path, *, expected_artifact_type: str | N
     if not path.is_file() or path.is_symlink():
         return None
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        if path.name == "product.json":
+            from app.workspace.prd_documents import read_prd_index
+            value = read_prd_index(path).index
+        else:
+            value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return "invalid"
     if expected_artifact_type and (
         not isinstance(value, dict) or value.get("artifact_type") != expected_artifact_type

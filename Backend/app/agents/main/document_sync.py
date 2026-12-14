@@ -238,7 +238,6 @@ def sync_product_plan_from_markdown(
     normalized = create_product_plan(
         requirement_spec,
         agent_plan=synced,
-        existing_plan=existing_plan,
     )
     errors = validate_product_plan(normalized, requirement_spec)
     if errors:

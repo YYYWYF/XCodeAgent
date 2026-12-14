@@ -39,13 +39,11 @@ export default function ProductPlanDocPanel({
         <FileTextOutlined /> <span>产品概览</span>
       </div>
       <article className={cx('requirement-doc-app-card')}>
-        <strong>{textValue(app.name, '未命名应用')}</strong>
         {textValue(app.summary) ? (
           <Typography.Text type="secondary">{textValue(app.summary)}</Typography.Text>
         ) : null}
         <div className={cx('requirement-doc-app-meta')}>
           <Tag>{statusLabel}</Tag>
-          {textValue(productPlan.version) ? <Tag>{textValue(productPlan.version)}</Tag> : null}
         </div>
       </article>
       <RequirementPagesSection

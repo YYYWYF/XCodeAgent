@@ -17,8 +17,8 @@ from app.domain.change_impact import ContractStage
 
 
 _ARTIFACTS: tuple[tuple[str, str, ContractStage], ...] = (
-    ("requirement-spec", ".devagentstudio/specs/requirement-spec.json", ContractStage.REQUIREMENT_DESIGN),
-    ("product-plan", ".devagentstudio/plans/product-plan.json", ContractStage.REQUIREMENT_DESIGN),
+    ("requirement-spec", ".devagentstudio/specs/product.json", ContractStage.REQUIREMENT_DESIGN),
+    ("product-plan", ".devagentstudio/specs/product.json", ContractStage.REQUIREMENT_DESIGN),
     ("ui-design", ".devagentstudio/specs/ui-designs.json", ContractStage.REQUIREMENT_DESIGN),
     ("technical-plan", ".devagentstudio/plans/technical-plan.json", ContractStage.PLANNING_DESIGN),
 )
@@ -247,13 +247,14 @@ class ContractCorpus:
 
 
 def load_confirmed_contract_corpus(workspace: str | Path) -> ContractCorpus:
-    """只加载四个权威 JSON 文件中 confirmation_status=confirmed 的内容。"""
+    """只加载已确认的契约，需求和产品视图共享同一份文件和摘要。"""
 
     root = Path(workspace).expanduser().resolve()
     artifacts: dict[str, ContractArtifactRecord] = {}
     facts: list[ContractFactRecord] = []
     unavailable: list[str] = []
     skipped: list[str] = []
+    product_source = None
     for artifact_key, relative_path, stage in _ARTIFACTS:
         path = root / relative_path
         try:
@@ -266,9 +267,18 @@ def load_confirmed_contract_corpus(workspace: str | Path) -> ContractCorpus:
             unavailable.append(artifact_key)
             continue
         try:
-            raw = resolved_path.read_bytes()
-            document = json.loads(raw.decode("utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError, TypeError):
+            if artifact_key in {"requirement-spec", "product-plan"}:
+                from app.workspace.prd_documents import LOCK, read_prd_index
+                if product_source is None:
+                    # 同一确认索引提供两类事实，读取期间不能切到新版本。
+                    with LOCK:
+                        product_source = (resolved_path.read_bytes(), read_prd_index(resolved_path))
+                raw, bundle = product_source
+                document = bundle.spec if artifact_key == "requirement-spec" else bundle.plan
+            else:
+                raw = resolved_path.read_bytes()
+                document = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, TypeError):
             unavailable.append(artifact_key)
             continue
         if not isinstance(document, dict):

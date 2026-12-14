@@ -18,7 +18,8 @@ def _document(workspace: Path, relative: str) -> dict[str, Any]:
         raise ValueError("文档不在当前工作区内。")
     if path.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("页面概览来源文档过大，无法完整读取。")
-    data = expand_materials(workspace, json.loads(path.read_text(encoding="utf-8")))
+    from app.workspace.plan_documents import load_project_plan_json
+    data = expand_materials(workspace, load_project_plan_json(path))
     if not isinstance(data, dict):
         raise ValueError(f"{relative} 根节点必须是对象。")
     return data
@@ -73,7 +74,7 @@ def page_artifact_overview(workspace_root: str, page_id: str) -> dict[str, Any]:
     workspace = Path(workspace_root).expanduser().resolve()
     if not workspace.is_dir() or not (workspace / WORKSPACE_ARTIFACT_DIR).is_dir():
         raise ValueError("当前应用工作区不存在。")
-    product = _document(workspace, "plans/product-plan.json")
+    product = _document(workspace, "specs/product.json")
     pages = _records(product.get("pages"), "ProductPlan.pages")
     matches = [page for page in pages if page.get("pageId") == page_id]
     if len(matches) != 1:

@@ -18,6 +18,8 @@ export type WorkflowRevisionContinuationHandoff = {
 export type RequirementSpecDraftSaveResult = {
   artifact: WorkflowConfirmationArtifact
   requirementSpec: Record<string, unknown>
+  productPlan: Record<string, unknown>
+  requirementSpecDiff?: Record<string, unknown>
 }
 
 type RequirementSpecDraftPayload = {
@@ -25,7 +27,9 @@ type RequirementSpecDraftPayload = {
   runId: string
   threadId: string
   status: 'completed' | 'failed'
-  action?: 'save'
+  action?: 'save' | 'read'
+  productPlan?: Record<string, unknown>
+  requirementSpecDiff?: Record<string, unknown>
   requirementSpec?: Record<string, unknown>
   artifact?: WorkflowConfirmationArtifact
   error?: { message?: string }
@@ -113,11 +117,25 @@ export async function saveRequirementSpecDraft(
   spec: Record<string, unknown>,
   threadId: string
 ): Promise<RequirementSpecDraftSaveResult> {
+  return requestPrd(workspaceRoot, threadId, { action: 'save', spec })
+}
+
+/** 独立读取同版原稿和两份业务视图，不把只读请求送入生成节点。 */
+export function readPrd(workspaceRoot: string, confirmed = false): Promise<RequirementSpecDraftSaveResult> {
+  return requestPrd(workspaceRoot, randomUUID(), { action: 'read', confirmed })
+}
+
+/** 复用应用规划 AG-UI 客户端，严格消费同一次动作的状态。 */
+async function requestPrd(
+  workspaceRoot: string,
+  threadId: string,
+  input: { action: 'save'; spec: Record<string, unknown> } | { action: 'read'; confirmed: boolean }
+): Promise<RequirementSpecDraftSaveResult> {
   const agent = createAgUiHttpAgent({ url: getApplicationPlanningUrl(), threadId })
   const userMessage: Message = {
     id: randomUUID(),
     role: 'user',
-    content: '保存当前需求文档编辑草稿。'
+    content: input.action === 'save' ? '保存当前需求文档编辑草稿。' : '读取当前需求文档。'
   }
   agent.addMessage(userMessage)
 
@@ -132,20 +150,22 @@ export async function saveRequirementSpecDraft(
     }
   }
   const result = await agent.runAgent(
-    { forwardedProps: { requirementSpecDraft: { action: 'save', workspaceRoot, spec } } },
+    { forwardedProps: { requirementSpecDraft: { workspaceRoot, ...input } } },
     subscriber
   )
   draftPayload = readRequirementSpecDraftState(result.result) ?? draftPayload
-  if (!draftPayload) throw new Error('需求文档保存接口没有返回有效的 AG-UI 状态。')
+  if (!draftPayload) throw new Error('需求文档接口没有返回有效的 AG-UI 状态。')
   if (draftPayload.status === 'failed') {
     throw new Error(draftPayload.error?.message || '需求文档保存失败。')
   }
-  if (!draftPayload.artifact || !draftPayload.requirementSpec) {
-    throw new Error('需求文档保存接口没有返回更新后的文档。')
+  if (!draftPayload.artifact || !draftPayload.requirementSpec || !draftPayload.productPlan) {
+    throw new Error('需求文档接口没有返回更新后的文档。')
   }
   return {
     artifact: draftPayload.artifact,
-    requirementSpec: draftPayload.requirementSpec
+    requirementSpec: draftPayload.requirementSpec,
+    productPlan: draftPayload.productPlan,
+    requirementSpecDiff: draftPayload.requirementSpecDiff
   }
 }
 

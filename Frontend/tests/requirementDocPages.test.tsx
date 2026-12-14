@@ -36,6 +36,21 @@ function productPlan(): JsonRecord {
   }
 }
 
+/** 多页共享的功能条件即使不能分派到单一页面也应在概览中可读。 */
+test('概览按模块展示功能说明和验收原文', () => {
+  const spec = {
+    app_info: { name: '家庭账本', summary: '按月查看家庭收支。' },
+    feature_modules: [{ id: 'bill', name: '账单管理' }],
+    features: [{ id: 'add_bill', moduleId: 'bill', name: '新增账单', description: '保存后返回列表。',
+      acceptance: [{ id: 'amount', text: '金额大于 0，失败时保留输入。' }] }]
+  }
+  const html = renderToStaticMarkup(<RequirementOverviewSection sectionKey="overview" spec={spec} />)
+  assert.ok(!html.includes('家庭账本') && !html.includes('未命名应用'))
+  for (const piece of ['按月查看家庭收支。', '账单管理', '新增账单', '保存后返回列表。', '金额大于 0，失败时保留输入。']) {
+    assert.ok(html.includes(piece))
+  }
+})
+
 test('页面卡不再展示原始 module_id', () => {
   const html = renderToStaticMarkup(
     <RequirementPagesSection productPlan={productPlan()} sectionKey="pages" spec={{}} />
@@ -72,23 +87,21 @@ test('页面卡保留产品内容与序号磁贴，UI 状态不进入产品文�
   assert.ok(!html.includes('状态要求') && !html.includes('短暂显示加载态'), 'UI 状态由设计稿表达')
 })
 
-test('独立产品规划复用页面可视化，并保留摘要、状态、版本和产品级验收标准', () => {
+test('独立产品规划复用页面可视化，并保留摘要、状态和产品级验收标准', () => {
   const html = renderToStaticMarkup(
     <ProductPlanDocPanel
       productPlan={{
         ...productPlan(),
-        app: { name: '欢迎应用', summary: '单页欢迎应用摘要' },
+        app: { name: '欢迎应用', summary: '单页欢迎信息摘要' },
         confirmation_status: 'confirmed',
-        version: '0.1.0',
         product_acceptance_criteria: ['应用可正常打开']
       }}
     />
   )
+  assert.ok(!html.includes('欢迎应用'))
   for (const text of [
-    '欢迎应用',
-    '单页欢迎应用摘要',
+    '单页欢迎信息摘要',
     '已确认',
-    '0.1.0',
     '页面与用户操作',
     '向用户展示固定的欢迎信息',
     '内容刷新',
@@ -99,13 +112,15 @@ test('独立产品规划复用页面可视化，并保留摘要、状态、版�
     assert.ok(html.includes(text), `产品规划缺少内容：${text}`)
   }
   assert.ok(html.includes('requirement-doc-page-tile'), '产品规划应复用设计阶段的页面卡片')
+  assert.ok(!html.includes('0.1.0'), '产品规划不展示版本号')
 })
 
 test('空产品规划展示现有空态，待确认状态仍可见', () => {
   const html = renderToStaticMarkup(
     <ProductPlanDocPanel productPlan={{ confirmation_status: 'pending_user_confirmation' }} />
   )
-  for (const text of ['未命名应用', '待确认', '暂无页面规划', '暂无产品级验收标准']) {
+  assert.ok(!html.includes('未命名应用'))
+  for (const text of ['待确认', '暂无页面规划', '暂无产品级验收标准']) {
     assert.ok(html.includes(text), `空产品规划缺少内容：${text}`)
   }
 })

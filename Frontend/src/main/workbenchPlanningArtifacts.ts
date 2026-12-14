@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { WORKSPACE_ARTIFACT_DIR_NAME } from './branding'
@@ -11,7 +12,7 @@ function validCatalog(plan: Record<string, unknown>, source: 'productPlan' | 'te
     Array.isArray(value) && value.every((item) => item && typeof item === 'object' &&
       !Array.isArray(item) && typeof item[id] === 'string' && item[id].trim())
   if (!records(plan.pages, 'pageId')) return false
-  if (source === 'productPlan') return true
+  if (source === 'productPlan') return plan.pages.length > 0
   return records(plan.entities, 'id') && records(plan.api_contracts, 'id') &&
     plan.api_contracts.every((contract) => records(contract.endpoints, 'id') &&
       contract.endpoints.every((endpoint) => typeof endpoint.path === 'string' && endpoint.path.trim()))
@@ -55,14 +56,8 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
   } = { missing: [], invalid: [], catalogIssues: [] }
   result.changeSnapshot = await readDevelopmentChangeSnapshot(workspaceRoot)
   const artifacts = [
-    { relativePath: 'specs/requirement-spec.md', format: 'markdown' },
-    { relativePath: 'specs/requirement-spec.json', format: 'json' },
-    { relativePath: 'plans/product-plan.md', format: 'markdown' },
-    {
-      relativePath: 'plans/product-plan.json', format: 'json',
-      contractField: 'schema_version', contractValue: PRODUCT_PLAN_SCHEMA_VERSION,
-      target: 'productPlan'
-    },
+    { relativePath: 'specs/product.md', format: 'markdown' },
+    { relativePath: 'specs/product.json', format: 'json', target: 'productPlan' },
     {
       relativePath: 'plans/technical-plan.json', format: 'json',
       draftRelativePath: 'drafts/plans/technical-plan.json',
@@ -70,6 +65,7 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
     }
   ] as const
 
+  let prd = ''
   for (const artifact of artifacts) {
     let relativePath: string = artifact.relativePath
     /** 将当前目录源的真实读取失败单独返回，待确认状态不属于读取失败。 */
@@ -94,7 +90,10 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         reportIssue('invalid')
         continue
       }
-      if (artifact.format === 'markdown') continue
+      if (artifact.format === 'markdown') {
+        prd = content
+        continue
+      }
       const value: unknown = JSON.parse(content)
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         result.invalid.push(relativePath)
@@ -112,6 +111,39 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         result.invalid.push(relativePath)
         reportIssue('invalid')
         continue
+      }
+      if ('target' in artifact && artifact.target === 'productPlan') {
+        // 先核对原文指纹，再从同一条页面索引读取路由、标题和操作。
+        if (!prd || createHash('sha256').update(prd).digest('hex') !== plan.sourceSha256) {
+          throw new SyntaxError('产品索引与原文不一致')
+        }
+        const lines = prd.split(/\r?\n/)
+        const seen = new Set<string>()
+        const pages = (plan.pages as Record<string, unknown>[]).map((page) => {
+          const start = Number(/^L(\d+)-L\d+$/.exec(String(page.sourceRef))?.[1])
+          const heading = lines[start - 1] || ''
+          const [, id, name] = /^\s*###\s+页面\s+`(\w+)`\s+(.+)$/.exec(heading) || []
+          if (!name || id !== page.pageId || seen.has(id) || typeof page.path !== 'string' || !page.path) {
+            throw new SyntaxError('页面索引与原文不一致')
+          }
+          seen.add(id)
+          return { ...page, name: name.trim() }
+        })
+        // 删除页已不在原文中，仍需向开发目录提供清理依据。
+        const deleted: Record<string, unknown>[] = []
+        if (plan.deletedPages !== undefined) {
+          if (!Array.isArray(plan.deletedPages)) throw new SyntaxError('页面删除记录无效')
+          for (const page of plan.deletedPages) {
+            if (!page || typeof page.pageId !== 'string' || !page.pageId || seen.has(page.pageId) ||
+              typeof page.name !== 'string' || typeof page.path !== 'string') {
+              throw new SyntaxError('页面删除记录缺失或重复')
+            }
+            seen.add(page.pageId)
+            deleted.push({ pageId: page.pageId, name: page.name, path: page.path, _change_status: 'deleted' })
+          }
+        }
+        plan.schema_version = PRODUCT_PLAN_SCHEMA_VERSION
+        plan.pages = [...pages, ...deleted]
       }
       // 保留待确认错误使整体 ready 继续为 false；只向浏览目录提供当前契约内容，不提交或确认草稿。
       if (plan.confirmation_status !== 'confirmed') result.invalid.push(relativePath)

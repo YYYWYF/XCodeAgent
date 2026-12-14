@@ -50,7 +50,7 @@ def check_artifact_prerequisites(workspace_root: str, target_id: str, api_contra
         from app.services.endpoint_artifact_overview import current_endpoint
         current_endpoint(workspace, api_contract_id, target_id)
     elif sum(page.get("pageId") == target_id
-             for page in _records(_document(workspace, "plans/product-plan.json").get("pages"), "pages")) != 1:
+             for page in _records(_document(workspace, "specs/product.json").get("pages"), "pages")) != 1:
         raise ValueError("当前产品规划中没有唯一对应的页面。")
     readiness = _read_readiness(workspace, target_id, api_contract_id)
     target = (DevelopmentArtifactTarget(type="endpoint", apiContractId=api_contract_id, endpointId=target_id)

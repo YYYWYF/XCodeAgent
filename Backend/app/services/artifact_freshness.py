@@ -34,7 +34,9 @@ def upstream_errors(root: Path, key: str, value: dict[str, Any]) -> list[str]:
     }
     for field, upstream, digest in dependencies.get(key, []):
         if field in value:
-            current = load_project_plan_json(root / _ARTIFACTS[upstream])
+            from app.workspace.spec_documents import load_requirement_spec_json
+            reader = load_requirement_spec_json if upstream == "requirement_spec" else load_project_plan_json
+            current = reader(root / _ARTIFACTS[upstream])
             if value[field] != digest(current):
                 errors.append(f"{upstream} 已变化")
     status = value.get("confirmation_status")

@@ -1374,12 +1374,9 @@ def _project_plan_start_values(
         raise ValueError("technical-plan.json 的根结构必须是 JSON 对象。")
     if technical_plan.get("artifact_type") != TECHNICAL_PLAN_ARTIFACT_TYPE:
         raise ValueError("只接受当前 TechnicalPlan。")
-    requirement_spec = load_requirement_spec_json(
-        workspace_root / WORKSPACE_ARTIFACT_DIR / "specs" / "requirement-spec.json"
-    )
-    product_plan = load_project_plan_json(
-        workspace_root / WORKSPACE_ARTIFACT_DIR / "plans" / "product-plan.json"
-    )
+    from app.workspace.prd_documents import read_prd
+    bundle = read_prd(workspace_root / WORKSPACE_ARTIFACT_DIR)
+    requirement_spec, product_plan = bundle.spec, bundle.plan
     ui_designs = load_ui_designs_json(
         workspace_root / WORKSPACE_ARTIFACT_DIR / "specs" / "ui-designs.json"
     ) if include_ui_designs else {}
@@ -1397,10 +1394,9 @@ def _project_plan_start_values(
         for page in plan_pages
         if isinstance(page, dict)
     ]
-    selected_page = _selected_requirement_page(
-        workspace_root,
-        selected_page_id,
-    )
+    # 复用已校验的需求页面，避免再次从磁盘读到不同版本。
+    selected_page = next((dict(page) for page in requirement_spec["pages"]
+                          if page["pageId"] == selected_page_id), None)
     if selected_page and not any(
         str(page.get("pageId") or page.get("id") or "") == selected_page_id
         for page in normalized_pages
@@ -1408,7 +1404,7 @@ def _project_plan_start_values(
         normalized_pages.append(selected_page)
         project_plan = {
             **project_plan,
-            "pages": [*normalized_pages, selected_page],
+            "pages": normalized_pages,
         }
     return {
         "technical_plan": technical_plan,
@@ -1421,33 +1417,6 @@ def _project_plan_start_values(
         "requirement_spec": requirement_spec,
         "product_plan": product_plan,
     }
-
-
-def _selected_requirement_page(
-    workspace_root: Path,
-    selected_page_id: str,
-) -> dict[str, Any] | None:
-    """从 RequirementSpec 读取用户选择的页面，供现有细节设计节点消费。"""
-
-    if not selected_page_id:
-        return None
-    for relative_path in (
-        WORKSPACE_ARTIFACT_DIR / 'specs/requirement-spec.json',
-        Path("specs/requirement-spec.json"),
-    ):
-        spec_path = workspace_root / relative_path
-        if not spec_path.is_file():
-            continue
-        requirement_spec = load_requirement_spec_json(spec_path)
-        pages = requirement_spec.get("pages", [])
-        if not isinstance(pages, list):
-            continue
-        for page in pages:
-            if not isinstance(page, dict):
-                continue
-            if str(page.get("id") or "") == selected_page_id:
-                return dict(page)
-    return None
 
 
 def _debug_resume_values(
@@ -1479,9 +1448,9 @@ def _debug_resume_values(
         debug_state,
         ("requirement_spec_path", "requirementSpecPath", "requirementSpecDirectory"),
         (
-            "requirement-spec.json",
-            ".devagentstudio/specs/requirement-spec.json",
-            "specs/requirement-spec.json",
+            "product.json",
+            ".devagentstudio/specs/product.json",
+            "specs/product.json",
         ),
         workspace=workspace,
     )

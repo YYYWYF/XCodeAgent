@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import './technicalPlanDiff.test'
+import { installRendererDom } from './rendererDomHarness'
 import { test } from 'node:test'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
@@ -79,13 +80,81 @@ async function harness(
   }
 }
 
+test('合并需求保留五个视图，原文保存失败保留输入，成功后回到可视化', async () => {
+  let renderer: ReactTestRenderer
+  let dirty = false
+  const edits: Array<Record<string, unknown>> = []
+  const digest = 'a'.repeat(64)
+  const props = {
+    structuredDocument: 'requirement-doc' as const,
+    content: '# 需求',
+    requirementSpec: { sourceSha256: digest, confirmation_status: 'pending_user_confirmation' },
+    requirementSpecDiff: { prdChanges: ['修改 amount 金额必须大于 0'] },
+    productPlan: { pages: [] },
+    onPrdDirty: (value: boolean) => { dirty = value },
+    onSavePrd: async (edit: Record<string, unknown>) => {
+      edits.push(edit)
+      return edits.length === 1 ? undefined : { sourceSha256: 'b'.repeat(64) }
+    }
+  }
+  /** 按面板按钮的实际名称触发操作。 */
+  const click = async (label: string): Promise<void> => {
+    const button = renderer.root.findAllByType('button').find((node) =>
+      node.props['aria-label'] === label ||
+      node.findAllByType('span').some((span) => span.children.join('').replaceAll(' ', '') === label)
+    )
+    assert.ok(button, label)
+    await act(async () => { await button.props.onClick() })
+  }
+  const restore = installRendererDom()
+  try {
+    await act(async () => { renderer = create(createElement(DocPanel, props)) })
+    assert.equal(renderer!.root.findAllByProps({ role: 'tab' }).length, 5)
+    assert.doesNotMatch(JSON.stringify(renderer!.toJSON()), /功能与验收变更|修改 amount 金额必须大于 0/)
+    await click('编辑')
+    const actions = renderer!.root.findAllByType('button')
+    assert.deepEqual(actions.map((button) => button.props['aria-label']), ['保存', '取消修改'])
+    assert.ok(actions.every((button) => button.findAllByType('svg').length === 1 &&
+      button.findAllByType('span').every((span) => span.children.every((child) => typeof child !== 'string'))))
+    assert.equal(actions[0].props.disabled, true)
+    await act(async () => {
+      renderer.root.findByType('textarea').props.onChange({ target: { value: '# 放弃的修改' } })
+    })
+    await click('取消修改')
+    assert.equal(dirty, false)
+    assert.equal(edits.length, 0)
+    await click('编辑')
+    assert.equal(renderer!.root.findByType('textarea').props.value, props.content)
+    await act(async () => {
+      assert.equal(renderer.root.findByType('textarea').props.readOnly, false)
+      renderer.root.findByType('textarea').props.onChange({ target: { value: '# 新需求' } })
+    })
+    assert.equal(dirty, true)
+    await click('保存')
+    assert.equal(renderer!.root.findByType('textarea').props.value, '# 新需求')
+    assert.equal(dirty, true)
+    await click('保存')
+    assert.deepEqual(edits[1], { markdown: '# 新需求', sourceSha256: digest })
+    assert.equal(renderer!.root.findAllByType('textarea').length, 0)
+    assert.equal(dirty, false)
+    await act(async () => {
+      renderer.update(createElement(DocPanel, { ...props, requirementSpec: { confirmation_status: 'confirmed' } }))
+    })
+    await click('原文')
+    assert.equal(renderer!.root.findByType('textarea').props.readOnly, true)
+  } finally {
+    await act(async () => renderer?.unmount())
+    restore()
+  }
+})
+
 test('右侧在确认前读取需求、产品规划与 Markdown；同引用快照不重读且不污染源状态', async () => {
   const calls: string[] = []
   const source = workflow()
   source.confirmationArtifact = {
     id: 'product_plan',
-    name: 'product-plan.md',
-    path: '/workspace/a/drafts/product-plan.md',
+    name: 'product.md',
+    path: '/workspace/a/drafts/specs/product.md',
     format: 'markdown',
     content: '',
     contentRef: reference('c')
@@ -211,6 +280,24 @@ test('无效引用和正文格式错误显式报错，不能误报待生成', as
       assert.match(view().error || '', /文档引用无效/)
     }
   )
+})
+
+/** 首次审阅直接展示详情，数量仅统计当前模块的功能和验收项。 */
+test('需求概览默认展开功能和验收项，分模块显示数量', () => {
+  const html = renderToStaticMarkup(createElement(DocPanel, {
+    structuredDocument: 'requirement-doc',
+    requirementSpec: {
+      feature_modules: [{ id: 'browse', name: '浏览' }, { id: 'save', name: '收藏' }],
+      features: [
+        { moduleId: 'browse', id: 'list', name: '列表', acceptance: [{ id: 'a' }, { id: 'b' }] },
+        { moduleId: 'browse', id: 'read', name: '阅读', acceptance: [{ id: 'c' }] },
+        { moduleId: 'save', id: 'add', name: '收藏', acceptance: [{ id: 'd' }] }
+      ]
+    }
+  }))
+  assert.equal(html.match(/<details\b[^>]*\bopen\b/g)?.length, 2)
+  const summaries = Array.from(html.matchAll(/<summary>(.*?)<\/summary>/g), (match) => match[1].replace(/<[^>]+>/g, ''))
+  assert.deepEqual(summaries, ['2 个功能·3 条验收项', '1 个功能·1 条验收项'])
 })
 
 test('右侧加载与错误态可见，空态不要求先确认才能查看', () => {

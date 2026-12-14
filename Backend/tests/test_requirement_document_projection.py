@@ -15,11 +15,10 @@ class RequirementDocumentProjectionTests(unittest.TestCase):
         """准备待联合确认的需求草稿和产品规划草稿。"""
         self.directory = tempfile.TemporaryDirectory()
         self.workspace = Path(self.directory.name)
-        self.spec = self.workspace / '.devagentstudio/drafts/specs/requirement-spec.md'
-        self.plan = self.workspace / '.devagentstudio/drafts/plans/product-plan.md'
-        for path, content in [(self.spec, '# 需求文档\n\n记录个人工作。'), (self.plan, '# 产品规划\n\n工作记录列表与详情。')]:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding='utf-8')
+        self.spec = self.workspace / '.devagentstudio/drafts/specs/product.md'
+        self.plan = self.spec
+        self.spec.parent.mkdir(parents=True, exist_ok=True)
+        self.spec.write_text('# 需求文档\n\n记录个人工作。\n\n## 页面规划\n\n工作记录列表与详情。', encoding='utf-8')
         self.state = {
             'workspace': str(self.workspace), 'phase': 'requirement_document',
             'status': 'requires_user_input', 'requirements_confirmed': False,
@@ -33,13 +32,13 @@ class RequirementDocumentProjectionTests(unittest.TestCase):
         """回收隔离的测试文档与内容地址文件。"""
         self.directory.cleanup()
 
-    def test_joint_gate_exposes_both_markdown_drafts_before_confirmation(self) -> None:
-        """完整需求文档合并两份草稿，产品规划标题降级且不改变确认状态。"""
+    def test_joint_gate_exposes_one_markdown_draft_before_confirmation(self) -> None:
+        """联合确认展示原稿，不拼接两遍也不改变确认状态。"""
         artifact = _workflow_confirmation_artifact(self.state)
         self.assertIsNotNone(artifact)
         self.assertEqual(artifact['id'], 'product_plan')
         self.assertIn('记录个人工作。', artifact['content'])
-        self.assertIn('## 产品规划', artifact['content'])
+        self.assertEqual(artifact['content'], self.spec.read_text(encoding='utf-8'))
         self.assertIn('工作记录列表与详情。', artifact['content'])
         self.assertFalse(self.state['requirements_confirmed'])
 
@@ -62,7 +61,7 @@ class RequirementDocumentProjectionTests(unittest.TestCase):
         for update in [
             {'phase': 'requirements'}, {'phase': 'ui_confirmation'}, {'status': 'completed'},
             {'clarification': {'mode': 'requirement_document_confirmation', 'status': 'clear'}},
-            {'product_plan_path': str(self.workspace / '.devagentstudio/plans/product-plan.md')},
+            {'product_plan_path': str(self.workspace / '.devagentstudio/specs/product.md')},
         ]:
             with self.subTest(update=update):
                 self.assertIsNone(_workflow_confirmation_artifact({**self.state, **update}))

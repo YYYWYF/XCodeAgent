@@ -1,3 +1,4 @@
+import { readPrd } from '../../../../service/applicationPagePlanning'
 import type { ReactElement } from 'react'
 import { useEffect, useState } from 'react'
 import { InboxOutlined } from '@ant-design/icons'
@@ -11,6 +12,7 @@ import UiDesignPreviewPanel from '../UiDesignPreviewPanel'
 
 type UiPage = { pageId?: string; name?: string; status?: string; code?: string }
 type DocumentData = {
+  content?: string
   requirementSpec?: Record<string, unknown>
   productPlan?: Record<string, unknown>
   technicalPlan?: Record<string, unknown>
@@ -74,7 +76,7 @@ export async function readDocument(
   key: ArtifactDocumentKey
 ): Promise<DocumentData> {
   if (key === 'product-plan') {
-    return { productPlan: await readArtifact(workspaceRoot, 'plans/product-plan.json') }
+    return { productPlan: (await readPrd(workspaceRoot, true)).productPlan }
   }
   if (key === 'ui-design') {
     try {
@@ -91,16 +93,13 @@ export async function readDocument(
     // 技术规划额外读取跨迭代基线，否则开发阶段看不到"新增/修改/未变更"标识。
     const [technicalPlan, productPlan, technicalPlanBaseline] = await Promise.all([
       readArtifact(workspaceRoot, 'plans/technical-plan.json'),
-      readArtifact(workspaceRoot, 'plans/product-plan.json'),
+      readPrd(workspaceRoot, true).then((value) => value.productPlan),
       readTechnicalPlanBaseline(workspaceRoot)
     ])
     return { technicalPlan, productPlan, technicalPlanBaseline }
   }
-  const [document, productPlan] = await Promise.all([
-    readArtifact(workspaceRoot, 'specs/requirement-spec.json'),
-    readArtifact(workspaceRoot, 'plans/product-plan.json')
-  ])
-  return { requirementSpec: document, productPlan }
+  const { requirementSpec, productPlan, artifact } = await readPrd(workspaceRoot, true)
+  return { requirementSpec, productPlan, content: artifact.content }
 }
 
 /** 在应用产物内部只读展示上游正式文档；切换工作区、目录刷新和重试均重新读取当前文件。 */
@@ -181,6 +180,7 @@ export default function ArtifactDocument({
       docName={documentKey === 'ui-design' ? 'UI 设计稿' : undefined}
       title={documentKey === 'ui-design' ? 'UI 设计稿' : undefined}
       workspaceRoot={workspaceRoot}
+      content={current?.data?.content}
       requirementSpec={current?.data?.requirementSpec}
       productPlan={current?.data?.productPlan}
       technicalPlan={current?.data?.technicalPlan}

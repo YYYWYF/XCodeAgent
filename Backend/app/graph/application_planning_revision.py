@@ -210,7 +210,7 @@ def analyze_design_intent(state: ProjectState) -> dict[str, Any]:
         "design_change_target": target,
         "design_change_reason": reason,
         "design_change_affected_page_ids": decision.affected_page_ids,
-        "design_change_generation_target": target,
+        "design_change_generation_target": "requirements" if target == "product_planning" else target,
         "design_change_generation_request": request,
         "design_change_existing_artifacts": existing_artifact_presence(state),
         "conversation_response": "",
@@ -266,7 +266,7 @@ def route_design_intent(state: ProjectState) -> str:
 
     target = str(state.get("design_change_target") or "chat")
     if target in DESIGN_CHANGE_TARGET_NODES:
-        return target
+        return "requirements" if target == "product_planning" else target
     return "design_chat_response"
 
 

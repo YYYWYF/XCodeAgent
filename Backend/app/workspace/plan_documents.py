@@ -1059,6 +1059,9 @@ def load_project_plan_json(
     """读取 ProjectPlan JSON；按需把外置详情文件读回内存。"""
 
     plan_path = Path(path)
+    if plan_path.name == "product.json":
+        from app.workspace.prd_documents import read_prd_index
+        return read_prd_index(plan_path).plan
     project_plan = json.loads(plan_path.read_text(encoding="utf-8"))
     if not hydrate_detail_designs or not isinstance(project_plan, dict):
         return project_plan

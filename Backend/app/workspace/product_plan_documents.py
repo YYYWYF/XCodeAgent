@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -157,7 +156,7 @@ def product_plan_draft_markdown_path(state: dict[str, Any]) -> Path:
         and _is_product_plan_draft_path(state, candidate)
     ):
         return candidate
-    return workflow_artifact_root(state) / "drafts" / "plans" / "product-plan.md"
+    return workflow_artifact_root(state) / "drafts" / "specs" / "product.md"
 
 
 def product_plan_draft_json_path(state: dict[str, Any]) -> Path:
@@ -171,19 +170,19 @@ def product_plan_draft_json_path(state: dict[str, Any]) -> Path:
         and _is_product_plan_draft_path(state, candidate)
     ):
         return candidate
-    return workflow_artifact_root(state) / "drafts" / "plans" / "product-plan.json"
+    return workflow_artifact_root(state) / "drafts" / "specs" / "product.json"
 
 
 def confirmed_product_plan_markdown_path(state: dict[str, Any]) -> Path:
     """返回用户确认后正式 ProductPlan Markdown 的路径。"""
 
-    return workflow_artifact_root(state) / "plans" / "product-plan.md"
+    return workflow_artifact_root(state) / "specs" / "product.md"
 
 
 def confirmed_product_plan_json_path(state: dict[str, Any]) -> Path:
     """返回用户确认后正式 ProductPlan JSON 的路径。"""
 
-    return workflow_artifact_root(state) / "plans" / "product-plan.json"
+    return workflow_artifact_root(state) / "specs" / "product.json"
 
 
 def edited_product_plan_markdown(
@@ -203,47 +202,17 @@ def edited_product_plan_markdown(
     return content if content != render_product_plan_markdown(plan) else None
 
 
-def write_product_plan_draft_documents(
-    state: dict[str, Any],
-    plan: dict[str, Any],
-) -> tuple[str, str]:
-    """把待确认 ProductPlan 写入草稿目录，避免污染正式产物。"""
-
-    json_path = product_plan_draft_json_path(state)
-    markdown_path = product_plan_draft_markdown_path(state)
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
-    markdown_path.write_text(render_product_plan_markdown(plan), encoding="utf-8")
-    return str(markdown_path), str(json_path)
-
-
 def write_product_plan_documents(state: dict[str, Any], plan: dict[str, Any]) -> tuple[str, str]:
-    """保留当前 ProductPlan 待确认写入入口，并将其落到草稿目录。"""
-
-    return write_product_plan_draft_documents(state, plan)
+    """仅返回已联合保存的产品草稿路径，不能用页面视图覆盖原稿。"""
+    from app.workspace.prd_documents import require_saved_prd_view
+    fields = require_saved_prd_view(workflow_artifact_root(state) / "drafts", "product_plan", plan)
+    return fields["product_plan_path"], fields["product_plan_json_path"]
 
 
 def write_confirmed_product_plan_documents(
-    state: dict[str, Any],
-    plan: dict[str, Any],
-    markdown: str | None = None,
+    state: dict[str, Any], plan: dict[str, Any], markdown: str | None = None,
 ) -> tuple[str, str]:
-    """将已确认 ProductPlan 提升到正式目录并清理对应草稿。"""
-
-    json_path = confirmed_product_plan_json_path(state)
-    markdown_path = confirmed_product_plan_markdown_path(state)
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
-    markdown_path.write_text(
-        markdown if markdown is not None else render_product_plan_markdown(plan),
-        encoding="utf-8",
-    )
-    for draft_path in (
-        product_plan_draft_markdown_path(state),
-        product_plan_draft_json_path(state),
-    ):
-        try:
-            draft_path.unlink()
-        except FileNotFoundError:
-            pass
-    return str(markdown_path), str(json_path)
+    """仅返回已经联合确认的正式文件，禁止单独提升产品规划。"""
+    from app.workspace.prd_documents import require_saved_prd_view
+    fields = require_saved_prd_view(workflow_artifact_root(state), "product_plan", plan, markdown=markdown)
+    return fields["product_plan_path"], fields["product_plan_json_path"]

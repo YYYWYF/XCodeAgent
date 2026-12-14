@@ -15,6 +15,8 @@ from app.protocols.version_control import (
     version_control_capabilities,
 )
 from app.services.version_publish import PUBLISH_REMOTE_NAME
+from app.workspace.prd_documents import compile_prd, persist_prd
+from tests.test_merged_prd import MARKDOWN
 from app.services.version_control import (
     CommitVersionControlRequest,
     InspectAllVersionControlRequest,
@@ -58,10 +60,7 @@ class VersionControlTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as workspace:
             root = self._init_repository(Path(workspace))
-            (root / ".devagentstudio" / "plans").mkdir(parents=True)
-            (root / ".devagentstudio" / "plans" / "product-plan.json").write_text(
-                "{}\n", encoding="utf-8"
-            )
+            persist_prd(root / ".devagentstudio", compile_prd(MARKDOWN, confirmed=True), promote=True)
             (root / ".devagentstudio" / "application-lifecycle.json").write_text(
                 '{"revision": 2}\n', encoding="utf-8"
             )
@@ -73,7 +72,8 @@ class VersionControlTests(unittest.TestCase):
             )
 
             self.assertIn("src/App.tsx", snapshot.eligible_paths)
-            self.assertIn(".devagentstudio/plans/product-plan.json", snapshot.eligible_paths)
+            self.assertIn(".devagentstudio/specs/product.json", snapshot.eligible_paths)
+            self.assertIn(".devagentstudio/specs/product.md", snapshot.eligible_paths)
             self.assertIn(".devagentstudio/application-lifecycle.json", snapshot.eligible_paths)
             # 产物仍可提交（追溯能力不变），但不算业务代码。
             self.assertEqual(snapshot.code_paths, ["src/App.tsx"])
@@ -382,10 +382,8 @@ class VersionControlTests(unittest.TestCase):
             (root / "brand-new-page.tsx").write_text("export default 0\n", encoding="utf-8")
             artifact_dir = root / ".devagentstudio" / "plans"
             artifact_dir.mkdir(parents=True)
-            (artifact_dir / "product-plan.json").write_text(
-                json.dumps({"pages": [{"name": "订单列表", "description": "按状态筛选"}]}),
-                encoding="utf-8",
-            )
+            text = MARKDOWN.replace("账单列表", "订单列表").replace("查看当月账单。", "按状态筛选。")
+            persist_prd(artifact_dir.parent, compile_prd(text, confirmed=True), promote=True)
             (artifact_dir / "technical-plan.json").write_text(
                 json.dumps(
                     {

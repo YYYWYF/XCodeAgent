@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any
 
+from app.services.prd_permission_text import project_permission_labels
 from app.services.requirement_spec import validate_authorization_requirements
 from app.services.application_config.initial_administrators import parse_admins_for_initialization
 
@@ -212,9 +213,31 @@ def compile_authorization_resources(requirement_spec: dict[str, Any], product_pl
         resources[resource_key] = {"resourceKey": resource_key, "origin": "business", "type": "operation", "name": str(rule.get("name") or action_id), "description": str(rule.get("description") or ""), "sourceRuleIds": [rule_id], "targetResourceRef": f"action:{page_id}:{action_id}"}
         action_bindings[(page_id, action_id)] = {"pageId": page_id, "actionId": action_id, "resourceKey": resource_key, "mode": mode}
         for role_id in _text_items(rule.get("defaultGrantedRoleIds")): grants.setdefault(role_id, set()).add(resource_key)
-    roles = _dict_items(requirement_spec.get("user_roles"))
+    roles = []
+    for role in _dict_items(requirement_spec.get("user_roles")):
+        role_id = str(role.get("id") or "")
+        # 角色 ID 是授权引用，不能像展示文本一样缩短。
+        if len(role_id) > 64:
+            raise ValueError(f"角色 {role_id} 的 ID 超过 64 个字符，请缩短角色 ID 并同步修改授权引用。")
+        if role_id == SYSTEM_ADMIN_ROLE_SEED_KEY:
+            raise ValueError(f"角色 {role_id} 占用了系统角色 ID，请修改角色 ID 并同步修改授权引用。")
+        roles.append({"roleSeedKey": role_id, "name": str(role.get("name") or ""),
+                      "description": str(role.get("description") or "")})
+    # 预览、联合确认和技术规划共享这份投影。仅整理新建的清单行，再计算指纹。
+    resource_rows = list(resources.values())
+    project_permission_labels(resource_rows)
+    project_permission_labels(roles)
     # 系统管理员固定创建；业务角色只得到需求规则明确授予的业务资源。
-    return _with_fingerprint({"schema_version": AUTHORIZATION_MANIFEST_SCHEMA_VERSION, "resources": list(resources.values()), "bindings": {"pages": list(page_bindings.values()), "actions": list(action_bindings.values()), "endpoints": []}, "systemAuthorization": {"adminRoleSeedKey": SYSTEM_ADMIN_ROLE_SEED_KEY, "managementResourceKey": SYSTEM_RESOURCE_KEY}, "defaultRoleAuthorization": {"roles": [{"roleSeedKey": str(role.get("id") or ""), "name": str(role.get("name") or ""), "description": str(role.get("description") or "")} for role in roles], "roleResourceGrants": [{"roleSeedKey": role_id, "resourceKeys": sorted(keys)} for role_id, keys in grants.items()]}})
+    return _with_fingerprint({
+        "schema_version": AUTHORIZATION_MANIFEST_SCHEMA_VERSION,
+        "resources": resource_rows,
+        "bindings": {"pages": list(page_bindings.values()), "actions": list(action_bindings.values()), "endpoints": []},
+        "systemAuthorization": {"adminRoleSeedKey": SYSTEM_ADMIN_ROLE_SEED_KEY, "managementResourceKey": SYSTEM_RESOURCE_KEY},
+        "defaultRoleAuthorization": {
+            "roles": roles,
+            "roleResourceGrants": [{"roleSeedKey": role_id, "resourceKeys": sorted(keys)} for role_id, keys in grants.items()],
+        },
+    })
 
 
 def compile_authorization_manifest(requirement_spec: dict[str, Any], product_plan: dict[str, Any], api_contracts: list[dict[str, Any]], pages: list[dict[str, Any]], *, application_config: dict[str, Any]) -> dict[str, Any]:

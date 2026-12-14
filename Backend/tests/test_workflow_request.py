@@ -1340,96 +1340,26 @@ class WorkflowRequestTests(unittest.TestCase):
     def test_materializes_compact_technical_plan_for_main_workflow(self) -> None:
         """主 Workflow 应按需合并当前上游产物，而不改写正式 TechnicalPlan。"""
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            workspace = Path(tmpdir)
-            plans_dir = workspace / ".devagentstudio" / "plans"
-            specs_dir = workspace / ".devagentstudio" / "specs"
-            plans_dir.mkdir(parents=True)
-            specs_dir.mkdir(parents=True)
-            technical_plan = {
-                "artifact_type": "technical-plan",
-                "confirmation_status": "confirmed",
-                "architecture": {},
-                "engineering_design": {},
-                "api_contracts": [],
-                "pages": [
-                    {
-                        "pageId": "inventory_page",
-                        "references": {
-                            "endpoint_dependencies": [],
-                            "action_implementations": [],
-                        },
-                    }
-                ],
-            }
-            requirement_spec = {
-                "confirmation_status": "confirmed",
-                "app_info": {"name": "库存应用", "summary": "管理库存"},
-                "user_roles": [],
-                "feature_modules": [],
-                "business_flows": [],
-                "acceptance_criteria": [],
-                "data_sources": [],
-                "pages": [{"pageId": "inventory_page"}],
-            }
-            product_plan = {
-                "schema_version": "product-plan.v5",
-                "confirmation_status": "confirmed",
-                "app": {"name": "库存应用", "summary": "管理库存"},
-                "business_flows": [],
-                "product_acceptance_criteria": [],
-                "pages": [
-                    {
-                        "pageId": "inventory_page",
-                        "name": "库存页面",
-                        "path": "/inventory",
-                        "module_id": "inventory",
-                        "description": "管理库存",
-                        "actions": [],
-                        "allowed_roles": [],
-                        "navigation_targets": [],
-                        "acceptance_criteria": [],
-                    }
-                ],
-            }
-            ui_designs = {
-                "schema_version": "ui-manifest.v3",
-                "confirmation_status": "confirmed",
-                "pages": [
-                    {
-                        "pageId": "inventory_page",
-                        "code_path": ".devagentstudio/ui-design/pages/Inventory/index.tsx",
-                        "code_sha256": "a" * 64,
-                    }
-                ],
-            }
-            for path, value in (
-                (plans_dir / "technical-plan.json", technical_plan),
-                (plans_dir / "product-plan.json", product_plan),
-                (specs_dir / "requirement-spec.json", requirement_spec),
-                (specs_dir / "ui-designs.json", ui_designs),
-            ):
-                path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        from app.workspace.plan_documents import commit_technical_plan_document
+        from tests.test_technical_plan_json_storage import TechnicalWorkspace
 
-            inputs = workflow_run_inputs(
-                {
-                    "request": "开始开发",
-                    "forwardedProps": {"workspaceRoot": str(workspace)},
-                }
-            )
-
-        self.assertNotIn(
-            "page_implementation_contracts",
-            inputs["resume_values"]["technical_plan"],
-        )
-        self.assertEqual(
-            inputs["resume_values"]["project_plan"]["pages"][0]["name"],
-            "库存页面",
-        )
-        self.assertEqual(
-            inputs["resume_values"]["project_plan"]["page_implementation_contracts"][0]["pageId"],
-            "inventory_page",
-        )
+        harness = TechnicalWorkspace()
+        self.addCleanup(harness.close)
+        path = Path(commit_technical_plan_document(
+            harness.state, {**harness.candidate, "confirmation_status": "confirmed"},
+        ))
+        before = path.read_bytes()
+        inputs = workflow_run_inputs({
+            "request": "开始开发",
+            "forwardedProps": {"workspaceRoot": str(harness.workspace)},
+        })
+        values = inputs["resume_values"]
+        self.assertEqual(path.read_bytes(), before)
+        self.assertNotIn("page_implementation_contracts", values["technical_plan"])
+        self.assertNotIn("schema_version", values["technical_plan"])
+        self.assertNotIn("schema_version", values["product_plan"])
+        self.assertEqual(values["project_plan"]["pages"][0]["name"], "账单列表")
+        self.assertEqual(values["project_plan"]["page_implementation_contracts"][0]["pageId"], "list_page")
 
     def test_selected_requirement_page_does_not_bypass_technical_plan(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

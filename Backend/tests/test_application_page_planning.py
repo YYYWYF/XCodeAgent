@@ -51,36 +51,17 @@ from app.services.template_reconcile.finalization import (
 from app.services.template_reconcile.service import TemplateReconcileService
 from app.services.requirement_spec import create_requirement_spec
 from app.services.product_plan import create_product_plan
-from app.workspace.spec_documents import (
-    write_requirement_spec_draft_document,
-)
-
-
-def _write_application_config(workspace: Path, datasource_type: str = "database") -> None:
-    """为应用规划草稿保存测试写入最小的权威数据源配置。"""
-
-    application_dir = workspace / ".devagentstudio"
-    application_dir.mkdir(parents=True, exist_ok=True)
-    (application_dir / "application.json").write_text(
-        json.dumps({"schemaVersion": 2, "datasource": {"type": datasource_type}}),
-        encoding="utf-8",
-    )
+from app.workspace.prd_documents import PRD, persist_prd, prepare_prd
+from tests.test_merged_prd import MARKDOWN, setup_workspace
 
 
 def _confirmed_state(workspace: Path) -> dict[str, object]:
     """构造包含四阶段当前正式产物的最小状态。"""
 
-    requirement_path = workspace / ".devagentstudio" / "specs" / "requirement-spec.md"
-    product_plan_path = workspace / ".devagentstudio" / "plans" / "product-plan.md"
-    technical_plan_path = workspace / ".devagentstudio" / "plans" / "technical-plan.json"
-    requirement_path.parent.mkdir(parents=True, exist_ok=True)
-    product_plan_path.parent.mkdir(parents=True, exist_ok=True)
-    requirement_path.write_text("# RequirementSpec\n\n任务中心需求。\n", encoding="utf-8")
-    product_plan_path.write_text("# ProductPlan\n\n任务中心产品规划。\n", encoding="utf-8")
-    requirement_spec = create_requirement_spec("创建任务中心")
-    requirement_spec["confirmation_status"] = "confirmed"
-    product_plan = create_product_plan(requirement_spec)
-    product_plan["confirmation_status"] = "confirmed"
+    root = workspace / ".devagentstudio"
+    fields = persist_prd(root, prepare_prd(root, MARKDOWN, confirmed=True), promote=True)
+    technical_plan_path = root / "plans/technical-plan.json"
+    technical_plan_path.parent.mkdir(parents=True, exist_ok=True)
     technical_plan = {
         "artifact_type": "technical-plan",
         "confirmation_status": "confirmed",
@@ -91,20 +72,11 @@ def _confirmed_state(workspace: Path) -> dict[str, object]:
     }
     state = {
         "workspace": str(workspace),
-        "requirement_spec_path": str(requirement_path),
-        "product_plan_path": str(product_plan_path),
+        **fields,
         "technical_plan_json_path": str(technical_plan_path),
-        "requirement_spec": requirement_spec,
-        "product_plan": product_plan,
         "ui_designs": {"confirmation_status": "confirmed", "pages": []},
         "technical_plan": technical_plan,
     }
-    requirement_path.with_suffix(".json").write_text(
-        json.dumps(state["requirement_spec"], ensure_ascii=False), encoding="utf-8"
-    )
-    product_plan_path.with_suffix(".json").write_text(
-        json.dumps(state["product_plan"], ensure_ascii=False), encoding="utf-8"
-    )
     (workspace / ".devagentstudio" / "specs" / "ui-designs.json").write_text(
         json.dumps(state["ui_designs"], ensure_ascii=False), encoding="utf-8"
     )
@@ -169,12 +141,9 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                 raise AssertionError("恢复动作不应执行 Graph。")
 
         with tempfile.TemporaryDirectory() as directory:
-            artifact = Path(directory) / ".devagentstudio" / "drafts" / "specs" / "requirement-spec.md"
+            artifact = Path(directory) / ".devagentstudio/drafts" / PRD
             artifact.parent.mkdir(parents=True, exist_ok=True)
-            artifact.write_text("# RequirementSpec\n\n待确认需求。\n", encoding="utf-8")
-            product_artifact = Path(directory) / ".devagentstudio/drafts/plans/product-plan.md"
-            product_artifact.parent.mkdir(parents=True, exist_ok=True)
-            product_artifact.write_text("# ProductPlan\n", encoding="utf-8")
+            artifact.write_text(MARKDOWN.replace("家庭成员", "待确认需求"), encoding="utf-8")
             write_application_lifecycle(directory, create_application_lifecycle(
                 application_id="app-1", application_name="任务中心"))
             now = datetime.now(timezone.utc)
@@ -208,7 +177,7 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                 # 待确认阶段应恢复 checkpoint 指向的草稿工件。
                 "requirements_confirmed": False,
                 "requirement_spec_path": str(artifact),
-                "product_plan_path": str(product_artifact),
+                "product_plan_path": str(artifact),
                 "clarification": {
                     "mode": "requirement_document_confirmation",
                     "status": "requires_user_input",
@@ -250,16 +219,10 @@ class ApplicationPagePlanningTests(unittest.TestCase):
     def test_requirement_spec_draft_save_uses_ag_ui_without_running_graph(self) -> None:
         """草稿保存应返回完整 AG-UI 生命周期，并保持需求处于待确认状态。"""
 
-        spec = create_requirement_spec("创建任务中心")
-        spec["confirmation_status"] = "pending_user_confirmation"
-        edited = {
-            **spec,
-            "app_info": {**spec["app_info"], "name": "协作任务中心"},
-        }
-
         with tempfile.TemporaryDirectory() as directory:
-            _write_application_config(Path(directory))
-            write_requirement_spec_draft_document({"workspace": directory}, spec)
+            root = setup_workspace(directory)
+            spec = persist_prd(root, prepare_prd(root, MARKDOWN))["requirement_spec"]
+            edited = {"markdown": MARKDOWN.replace("\n账单\n", "\n协作任务中心\n"), "sourceSha256": spec["sourceSha256"]}
             stream = build_application_page_planning_ag_ui_stream(
                 graph=object(),
                 payload={
@@ -282,7 +245,7 @@ class ApplicationPagePlanningTests(unittest.TestCase):
 
             frames = asyncio.run(collect())
             saved = json.loads(
-                (Path(directory) / ".devagentstudio/drafts/specs/requirement-spec.json").read_text(
+                (Path(directory) / ".devagentstudio/drafts/specs/product.json").read_text(
                     encoding="utf-8"
                 )
             )
@@ -290,7 +253,9 @@ class ApplicationPagePlanningTests(unittest.TestCase):
         self.assertIn("requirement-spec-draft", frames)
         self.assertIn("RUN_STARTED", frames)
         self.assertIn("RUN_FINISHED", frames)
-        self.assertEqual(saved["app_info"]["name"], "协作任务中心")
+        self.assertIn("协作任务中心", frames)
+        self.assertNotIn("app_info", saved)
+        self.assertNotEqual(saved["sourceSha256"], spec["sourceSha256"])
         self.assertEqual(saved["confirmation_status"], "pending_user_confirmation")
         self.assertEqual(
             [page["pageId"] for page in saved["pages"]],
@@ -429,7 +394,15 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             "不支持恢复入口",
         ):
             _route_start({"resume_from": "project_planning"})
-        self.assertEqual(_route_start({"resume_from": "product_planning"}), "product_planning")
+        # 重试从合并文档入口生成，确认则直接审阅现有草稿，避免重复调用模型。
+        self.assertEqual(_route_start({"resume_from": "product_planning"}), "requirements")
+        self.assertEqual(
+            _route_start({
+                "resume_from": "product_planning",
+                "application_planning_interaction": {"action": "confirm"},
+            }),
+            "product_planning",
+        )
         self.assertEqual(_route_start({"resume_from": "ui_confirmation"}), "ui_confirmation")
         self.assertEqual(
             _route_start({"resume_from": "planning_stage_entry"}),
@@ -598,8 +571,10 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             self.assertTrue(saved["preserved"])
             self.assertEqual(
                 confirmation["artifacts"]["requirementSpec"]["markdown"]["path"],
-                ".devagentstudio/specs/requirement-spec.md",
+                ".devagentstudio/specs/product.md",
             )
+            for view in ("requirementSpec", "productPlan"):
+                self.assertEqual(confirmation["artifacts"][view]["json"]["path"], ".devagentstudio/specs/product.json")
             self.assertEqual(
                 confirmation["artifacts"]["technicalPlan"]["json"]["path"],
                 ".devagentstudio/plans/technical-plan.json",
@@ -868,6 +843,15 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             self.assertEqual(result["status"], "requires_user_input")
             self.assertIsNone(load_application_lifecycle(directory))
 
+    def test_artifact_gate_rejects_changed_prd(self) -> None:
+        """需求原文有改动时两个已确认状态不能单独放行。"""
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            state = _confirmed_state(workspace)
+            (workspace / ".devagentstudio" / PRD).write_text(MARKDOWN.replace("大于 0", "大于 20"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "正式需求原文"):
+                confirm_application_planning_artifacts(state)
+
     def test_artifact_gate_rejects_unconfirmed_plan_json(self) -> None:
         """plans 中未确认的 TechnicalPlan JSON 不得通过工作区入口门禁。"""
 
@@ -928,11 +912,13 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             capability["confirmationArtifacts"],
             ["requirement_spec", "product_plan", "ui_designs", "technical_plan"],
         )
+        self.assertEqual(capability["artifactSchemas"]["product_plan"], "product-plan")
+        self.assertEqual(capability["artifactSchemas"]["technical_plan"], "technical-plan")
         self.assertEqual(capability["artifactSchemas"]["ui_designs"], "ui-manifest.v3")
         self.assertIn("skip", capability["uiDesignActions"])
         self.assertEqual(
             capability["editableArtifacts"]["requirement_spec"]["actions"],
-            ["save"],
+            ["read", "save"],
         )
         self.assertEqual(
             capability["editableArtifacts"]["requirement_spec"]["saveActionField"],
@@ -941,8 +927,8 @@ class ApplicationPagePlanningTests(unittest.TestCase):
         self.assertEqual(
             capability["draftArtifacts"]["product_plan"]["writes"],
             [
-                "drafts/plans/product-plan.md",
-                "drafts/plans/product-plan.json",
+                "drafts/specs/product.md",
+                "drafts/specs/product.json",
             ],
         )
         self.assertFalse(capability["writesApplicationJsonAfterConfirmation"])
@@ -959,10 +945,10 @@ class ApplicationPagePlanningTests(unittest.TestCase):
         self.assertNotIn("lifecycle", capability)
 
     def test_joint_requirement_confirmation_projects_only_draft_markdown(self) -> None:
-        """联合需求文档待确认时只投影 drafts/plans 下的 Markdown，不暴露内部 JSON。"""
+        """联合需求文档待确认时只投影 drafts/specs 下的 Markdown，不暴露内部 JSON。"""
 
         with tempfile.TemporaryDirectory() as directory:
-            draft_path = Path(directory) / ".devagentstudio/drafts/plans/product-plan.md"
+            draft_path = Path(directory) / ".devagentstudio/drafts/specs/product.md"
             draft_path.parent.mkdir(parents=True, exist_ok=True)
             draft_path.write_text("# 产品规划草稿\n", encoding="utf-8")
             result = {
@@ -977,7 +963,7 @@ class ApplicationPagePlanningTests(unittest.TestCase):
 
             artifact = _workflow_confirmation_artifact(result)
             result["product_plan_path"] = str(
-                Path(directory) / ".devagentstudio/plans/product-plan.md"
+                Path(directory) / ".devagentstudio/specs/product.md"
             )
 
         self.assertIsNotNone(artifact)

@@ -53,6 +53,7 @@ import type {
   RequirementSpecDraftSaveResult,
   WorkflowRevisionContinuationHandoff
 } from '../../service/applicationPagePlanning'
+import { readPrd } from '../../service/applicationPagePlanning'
 import { isAuthenticationFailure } from '../../service/authentication'
 import { ApplicationPlanningSubmissionNotCommittedError } from '../../service/applicationPlanningRuntime'
 import { appendPlanningEndMessage } from './components/MessageList/planningEndMessage'
@@ -518,15 +519,6 @@ const TECHNICAL_PLAN_JSON_PATHS = [
   '.devagentstudio/drafts/plans/technical-plan.json',
   '.devagentstudio/plans/technical-plan.json'
 ] as const
-const PRODUCT_PLAN_JSON_PATHS = [
-  '.devagentstudio/drafts/plans/product-plan.json',
-  '.devagentstudio/plans/product-plan.json'
-] as const
-const REQUIREMENT_SPEC_JSON_PATHS = [
-  '.devagentstudio/drafts/specs/requirement-spec.json',
-  '.devagentstudio/specs/requirement-spec.json'
-] as const
-
 const DESIGN_ARTIFACT_PATH_FIELDS: Record<DesignDocArtifactKey, readonly string[]> = {
   'requirement-spec': ['requirement_spec_path'],
   'product-plan': ['product_plan_path'],
@@ -648,66 +640,29 @@ async function readLocalTechnicalPlanJson(
   return undefined
 }
 
-/** 从当前工作区读取 ProductPlan 的当前结构化快照，草稿优先、正式文档兜底。 */
-async function readLocalProductPlanJson(
-  workspaceRoot: string
-): Promise<Record<string, unknown> | undefined> {
-  for (const path of PRODUCT_PLAN_JSON_PATHS) {
-    try {
-      const result = await readWorkspaceFile({
-        workspace_root: workspaceRoot,
-        path,
-        max_lines: 5000,
-        max_chars: 200000
-      })
-      const parsed: unknown = JSON.parse(result.content)
-      const record = asWorkflowRecord(parsed)
-      if (record) return record
-    } catch {
-      // 候选路径不存在时尝试下一个；全部不可读时由面板显示对应的空态。
-    }
-  }
-  return undefined
-}
-
-/** 从当前工作区读取 RequirementSpec 的结构化快照，草稿优先、正式文档兜底。 */
-async function readLocalRequirementSpecJson(
-  workspaceRoot: string
-): Promise<Record<string, unknown> | undefined> {
-  for (const path of REQUIREMENT_SPEC_JSON_PATHS) {
-    try {
-      const result = await readWorkspaceFile({
-        workspace_root: workspaceRoot,
-        path,
-        max_lines: 5000,
-        max_chars: 200000
-      })
-      const parsed: unknown = JSON.parse(result.content)
-      const record = asWorkflowRecord(parsed)
-      if (record) return record
-    } catch {
-      // 候选路径不存在时尝试下一个；全部不可读时由面板显示 Markdown 兜底。
-    }
-  }
-  return undefined
+/** 冷恢复也通过后端从同一份原文投影，不能把精简索引直接传给面板。 */
+async function readLocalProductPlanJson(workspaceRoot: string): Promise<Record<string, unknown> | undefined> {
+  return (await readPrd(workspaceRoot).catch(() => undefined))?.productPlan
 }
 
 /** 读取单个规划产物及其结构化快照，仅供应用冷恢复使用。 */
 async function readLocalDesignArtifactSnapshot(
   workspaceRoot: string,
-  artifact: (typeof LOCAL_DESIGN_ARTIFACTS)[number]
+  artifact: (typeof LOCAL_DESIGN_ARTIFACTS)[number],
+  prd: Promise<RequirementSpecDraftSaveResult | undefined> | undefined
 ): Promise<LocalDesignArtifactSnapshot> {
+  if (artifact.key === 'requirement-spec' || artifact.key === 'product-plan') {
+    const data = await prd
+    return {
+      key: artifact.key,
+      document: data && artifact.key === 'requirement-spec' ? data.artifact : undefined,
+      structured: artifact.key === 'requirement-spec' ? data?.requirementSpec : data?.productPlan
+    }
+  }
   const documentPromise = artifact.key === 'technical-plan' ? Promise.resolve(undefined) : readLocalDesignMarkdown(workspaceRoot, artifact)
     .then((document) => (document.content.trim() ? document : undefined))
     .catch(() => undefined)
-  const structuredPromise =
-    artifact.key === 'requirement-spec'
-      ? readLocalRequirementSpecJson(workspaceRoot)
-      : artifact.key === 'product-plan'
-        ? readLocalProductPlanJson(workspaceRoot)
-        : artifact.key === 'technical-plan'
-          ? readLocalTechnicalPlanJson(workspaceRoot)
-          : Promise.resolve(undefined)
+  const structuredPromise = artifact.key === 'technical-plan' ? readLocalTechnicalPlanJson(workspaceRoot) : Promise.resolve(undefined)
   const [document, storedStructured] = await Promise.all([documentPromise, structuredPromise])
   let structured = storedStructured
   if (artifact.key === 'ui-design' && document) {
@@ -726,27 +681,16 @@ async function readLocalDesignWorkspaceSnapshot(
   keys: readonly PlanningArtifactRecoveryKey[]
 ): Promise<LocalDesignWorkspaceSnapshot> {
   const artifacts = LOCAL_DESIGN_ARTIFACTS.filter((artifact) => keys.includes(artifact.key))
+  const prd = keys.some((key) => key === 'requirement-spec' || key === 'product-plan')
+    ? readPrd(workspaceRoot).catch(() => undefined) : undefined
   return {
     artifacts: await Promise.all(
-      artifacts.map((artifact) => readLocalDesignArtifactSnapshot(workspaceRoot, artifact))
+      artifacts.map((artifact) => readLocalDesignArtifactSnapshot(workspaceRoot, artifact, prd))
     )
   }
 }
 
-/** 把第二份文档的首个 H1 降级为 H2 章节，供合并为一份连贯文档时接入。 */
-function demoteLeadingH1(markdown: string): string {
-  const lines = markdown.trim().split('\n')
-  if (
-    lines.length > 0 &&
-    lines[0].trimStart().startsWith('# ') &&
-    !lines[0].trimStart().startsWith('## ')
-  ) {
-    lines[0] = `## ${lines[0].trimStart().slice(2).trim()}`
-  }
-  return lines.join('\n')
-}
-
-/** 需求与产品规划合并展示：一份连贯的“需求文档”，需求在前、产品规划作为后续章节接入。 */
+/** 从本次审阅或工作区读取唯一的合并原稿。 */
 function mergedRequirementDocContentFor(
   localContents: Record<string, string>,
   workflow: WorkflowRunPayload | undefined
@@ -759,14 +703,7 @@ function mergedRequirementDocContentFor(
   ) {
     return artifact.content
   }
-  const requirementDoc = (localContents['requirement-spec'] || '').trimEnd()
-  const productPlanDoc = (localContents['product-plan'] || '').trim()
-  if (productPlanDoc) {
-    const mergedPlan = demoteLeadingH1(productPlanDoc)
-    return requirementDoc.trim() ? `${requirementDoc}\n\n${mergedPlan}` : mergedPlan
-  }
-  if (requirementDoc.trim()) return requirementDoc
-  return ''
+  return localContents['requirement-spec'] || ''
 }
 
 /** 从当前规划 Workflow 读取 ProductPlan 结构化快照，优先使用本轮最新页面名称。 */
@@ -1486,7 +1423,7 @@ export default function AiChatPanel({
         {
           key: 'requirement-spec' as WorkspaceDocKey,
           title: requirementsConfirmed ? '需求文档' : '需求文档（草稿）',
-          path: 'specs/requirement-spec.md',
+          path: 'specs/product.md',
           content: requirementDocContent,
           available: requirementDocAvailable
         }
@@ -4708,6 +4645,7 @@ export default function AiChatPanel({
   }
 
   /** 提交详细设计确认后进入 DAG/构建链路，停止使用详细设计生成进度遮罩。 */
+  const prdDirty = useRef(false)
   const handleSubmitWorkflowClarification = async (
     workflow: WorkflowRunPayload,
     answers: ClarificationAnswers,
@@ -4727,6 +4665,15 @@ export default function AiChatPanel({
         return
       }
       const planningAnswers = ensureApplicationPlanningAction(workflow, answers)
+      if (planningAnswers.__applicationPlanningAction === 'confirm' && prdDirty.current) {
+        message.warning('原文有未保存的修改，请先保存或取消修改。')
+        return
+      }
+      const shownSpec = requirementSpecFromWorkflow(currentPlanningWorkflow)
+      if (planningAnswers.__applicationPlanningAction === 'confirm' &&
+          shownSpec?.confirmation_status === 'pending_user_confirmation' && shownSpec.sourceSha256) {
+        editedRequirementSpec = { sourceSha256: shownSpec.sourceSha256 }
+      }
       const planningCardResult = planningWorkflowCardResult(planningAnswers)
       const sourceSession = activeSession
       const revisionDraftAction =
@@ -5038,7 +4985,9 @@ export default function AiChatPanel({
       if (!application.workspaceRoot || planningHistoryOnly) return undefined
       try {
         const saved = await onSavePlanningRequirementSpec(spec)
-        message.success('需求文档修改已同步到 Markdown')
+        message.success('已重新提取需求和产品规划，请审阅后确认')
+        setProductPlanFile(saved.productPlan)
+        setRequirementSpecFile(saved.requirementSpec)
         setDesignDocFileContent((current) => ({
           ...current,
           'requirement-spec': saved.artifact.content
@@ -6082,8 +6031,12 @@ export default function AiChatPanel({
               />
             ) : isApplicationPlanningPhase ? (
               <DocPanel
-                content={designDocContent}
+                content={requirementDocViewActive ? requirementDocContent : designDocContent}
                 workspaceRoot={application.workspaceRoot}
+                onPrdDirty={(dirty) => { prdDirty.current = dirty }}
+                onSavePrd={!planningHistoryOnly && currentPlanningWorkflow && !planningPhaseRunning
+                  ? (edit) => handleSaveRequirementSpec(currentPlanningWorkflow, edit)
+                  : undefined}
                 onReviseAuthorization={planningHistoryOnly ? undefined : () => {
                   // 保留尚未发送的修改意见，只补充上游目标，避免点击入口覆盖用户草稿。
                   setDraftByKey(draftKey, draft.trim()

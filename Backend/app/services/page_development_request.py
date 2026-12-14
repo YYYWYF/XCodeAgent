@@ -81,11 +81,11 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
     if workflow_run_registry.workspace_active_runs(str(root)):
         raise ValueError("当前应用正在执行任务，请等待停止或完成后再开发其他页面或 API。")
     from app.branding import WORKSPACE_ARTIFACT_DIR
-    from app.workspace.task_documents import load_build_task_plan_json
     target_id = request.pageId or request.endpointId
     contract_id = request.apiContractId
     if request.pageId:
-        product = load_build_task_plan_json(root / WORKSPACE_ARTIFACT_DIR / "plans/product-plan.json")
+        from app.workspace.plan_documents import load_project_plan_json
+        product = load_project_plan_json(root / WORKSPACE_ARTIFACT_DIR / "specs/product.json")
         if sum(page.get("pageId") == target_id for page in product.get("pages", []) if isinstance(page, dict)) != 1:
             raise ValueError("当前产品规划中没有唯一对应的页面。")
     else:

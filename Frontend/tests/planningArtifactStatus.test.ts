@@ -29,15 +29,17 @@ test('endpoint 文件路径保留完整复合身份且长度固定', () => {
 })
 
 /** 创建完整当前正式规划，再替换单项状态以复现修订期间的工作台读取。 */
-async function writeWorkbenchPlans(workspaceRoot: string): Promise<void> {
+async function writeWorkbenchPlans(workspaceRoot: string, addNotice = false): Promise<void> {
+  const prd = '# 需求\r\n### 页面 `help` 帮助页\r\n说明' +
+    (addNotice ? '\r\n### 页面 `notice` 公告页\r\n公告说明' : '')
+  const stamp = { sourceSha256: createHash('sha256').update(prd).digest('hex'), confirmation_status: 'confirmed' }
+  const pages = [{ pageId: 'help', path: '/page/help', sourceRef: 'L2-L3' }]
+  if (addNotice) {
+    pages.push({ pageId: 'notice', path: '/page/notice', sourceRef: 'L4-L5' })
+  }
   const artifacts = {
-    'specs/requirement-spec.md': '# 需求',
-    'specs/requirement-spec.json': JSON.stringify({ confirmation_status: 'confirmed' }),
-    'plans/product-plan.md': '# 产品规划',
-    'plans/product-plan.json': JSON.stringify({
-      schema_version: PRODUCT_PLAN_SCHEMA_VERSION, confirmation_status: 'confirmed',
-      pages: [{ pageId: 'help', name: '帮助页', path: '/page/help' }]
-    }),
+    'specs/product.md': prd,
+    'specs/product.json': JSON.stringify({ ...stamp, pages }),
     'plans/technical-plan.json': JSON.stringify({
       artifact_type: 'technical-plan', confirmation_status: 'confirmed',
       pages: [{ pageId: 'help' }], entities: [{ id: 'article' }],
@@ -117,7 +119,7 @@ test('技术规划异常不会遮蔽已确认的产品页面，也不会通过�
     ]) {
       await fs.writeFile(technicalPath, content)
       const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
-      assert.deepEqual(result.productPlan?.pages, [{ pageId: 'help', name: '帮助页', path: '/page/help' }])
+      assert.deepEqual(result.productPlan?.pages, [{ pageId: 'help', name: '帮助页', path: '/page/help', sourceRef: 'L2-L3' }])
       assert.equal(result.technicalPlan, undefined)
       assert.deepEqual(result.invalid, ['plans/technical-plan.json'])
       assert.deepEqual(result.catalogIssues, [{ source: 'technical', reason: 'invalid' }])
@@ -152,19 +154,59 @@ test('损坏的目录数组不能被当成真实空目录', async () => {
 test('产品规划与技术规划独立校验，确认后重新读取最新目录', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {
     await writeWorkbenchPlans(workspaceRoot)
-    const productPath = path.join(workspaceRoot, '.devagentstudio/plans/product-plan.json')
+    const productPath = path.join(workspaceRoot, '.devagentstudio/specs/product.json')
     const product = JSON.parse(await fs.readFile(productPath, 'utf8'))
     await fs.writeFile(productPath, JSON.stringify({ ...product, confirmation_status: 'pending_user_confirmation' }))
     const pending = await readWorkbenchPlanningArtifacts(workspaceRoot)
-    assert.deepEqual(pending.productPlan?.pages, product.pages)
+    assert.deepEqual(pending.productPlan?.pages, [{ ...product.pages[0], name: '帮助页', path: '/page/help' }])
     assert.equal((pending.technicalPlan?.api_contracts as unknown[]).length, 1)
-    assert.deepEqual(pending.invalid, ['plans/product-plan.json'])
-    product.pages.push({ pageId: 'notice', name: '公告页', path: '/page/notice' })
-    await fs.writeFile(productPath, JSON.stringify(product))
+    assert.deepEqual(pending.invalid, ['specs/product.json'])
+    await writeWorkbenchPlans(workspaceRoot, true)
     const confirmed = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.equal((confirmed.productPlan?.pages as unknown[]).length, 2)
     assert.deepEqual(confirmed.missing, [])
     assert.deepEqual(confirmed.invalid, [])
+  })
+})
+
+/** 下游清理依赖已删除页面的名称和路由，这些内容已从当前 Markdown 中移除。 */
+test('工作台保留本轮待删除的页面', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const requirementPath = path.join(workspaceRoot, '.devagentstudio/specs/product.json')
+    const spec = JSON.parse(await fs.readFile(requirementPath, 'utf8'))
+    const page = { pageId: 'notice', name: '公告页', path: '/page/notice' }
+    await fs.writeFile(requirementPath, JSON.stringify({ ...spec, deletedPages: [page] }))
+    const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual((result.productPlan?.pages as unknown[])[1], { ...page, _change_status: 'deleted' })
+    assert.deepEqual(result.invalid, [])
+  })
+})
+
+/** 无页面或同一页面出现多次都不能通过目录校验。 */
+test('原文指纹正确也不能接受空白或重复的产品页索引', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const productPath = path.join(workspaceRoot, '.devagentstudio/specs/product.json')
+    const product = JSON.parse(await fs.readFile(productPath, 'utf8'))
+    for (const pages of [[], [...product.pages, ...product.pages]]) {
+      await fs.writeFile(productPath, JSON.stringify({ ...product, pages }))
+      const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+      assert.equal(result.productPlan, undefined)
+      assert.deepEqual(result.invalid, ['specs/product.json'])
+    }
+  })
+})
+
+/** 外部修改原稿后不得把过期的页面索引当作当前目录。 */
+test('原文和索引版本不同会阻止产品准入', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    await fs.appendFile(path.join(workspaceRoot, '.devagentstudio/specs/product.md'), '\n已编辑')
+    const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal(result.productPlan, undefined)
+    assert.deepEqual(result.invalid, ['specs/product.json'])
+    assert.ok(result.technicalPlan)
   })
 })
 

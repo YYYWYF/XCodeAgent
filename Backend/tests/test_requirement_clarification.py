@@ -40,7 +40,7 @@ class RequirementClarificationTests(unittest.TestCase):
                 "clarification": {"mode": "ask_user_question", "status": "requires_user_input", "questions": questions},
                 "application_planning_interaction": {"action": "answer", "request": "键盘展示应用", "answers": answers}}
             before = deepcopy(state)
-            with patch("app.graph.nodes.requirements.analyze_requirements_with_chat_model",
+            with patch("app.graph.nodes.merged_prd.generate_prd",
                        side_effect=ModelInputCaptured) as model:
                 with self.assertRaises(ModelInputCaptured):
                     requirements(state)
@@ -50,8 +50,8 @@ class RequirementClarificationTests(unittest.TestCase):
                          "核心流程", "浏览键盘详情", "按价格从低到高排序"):
                 self.assertIn(text, request)
             self.assertNotIn("__other__", request)
-            self.assertEqual(model.call_args.kwargs["clarification_round"], 1)
-            self.assertEqual(model.call_args.kwargs["existing_spec"]["confirmation_status"], "pending_user_input")
+            self.assertEqual(model.call_args.args[2], 1)
+            self.assertTrue(model.call_args.kwargs["allow_questions"])
             self.assertEqual(state, before)
             self.assertEqual(list(Path(workspace).iterdir()), [], "不写 checkpoint 或业务文档")
 

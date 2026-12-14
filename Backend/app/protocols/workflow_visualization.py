@@ -1814,7 +1814,7 @@ def _workflow_confirmation_artifact(
         "requirement_document_confirmation": {
             "phase": "requirements",
             "id": "requirement_spec",
-            "name": "requirement-spec.md",
+            "name": "product.md",
             "path_field": "requirement_spec_path",
         },
         "project_plan_confirmation": {

@@ -6,13 +6,11 @@
 
 应用创建流程把产品设计、技术规划和开发执行拆成三个独立阶段，避免 UI 设计稿与页面详细设计重复定义布局、组件和交互，也避免 UI 确认后自动越过阶段入口生成 TechnicalPlan。
 
-四个正式产物均采用 LangGraph 原生人工审阅门：需求澄清期间只更新 checkpoint 中的未完成事实，不生成或写入 RequirementSpec 草稿；模型判定没有重要缺口后才写入待确认 Markdown/内部 JSON，再进入独立 review 节点调用 `interrupt()`。阶段内用户操作通过同一 thread 的 `Command(resume=...)` 恢复；DESIGN 与 PLAN 使用独立 thread，通过受校验的服务端交接承接当前产物和未消费确认门。创建规划的 SQLite checkpoint 是上下文权威，前端只提交包含 `gateId`、产物摘要和显式 action 的 `applicationPlanningInteraction`，不回传 Workflow 状态来推断恢复节点。`confirm`、`revise`、需求澄清 `answer`、UI `ui_action` 和底部 `design_change` 具有不同类型；前端按按钮/表单的明确意图产生 action，产物节点直接消费 action，用户文本只作为回答或修订内容。服务端按 thread 串行完成中断读取、版本校验和恢复，旧卡片、摘要不匹配或并发重复提交必须在节点执行前拒绝。
+需求与产品规划共用一次确认，UI 和技术规划各自保留 LangGraph 人工审阅门。需求澄清期间只更新 checkpoint 中的未完成事实，不生成或写入 RequirementSpec 草稿；模型判定没有重要缺口后才写入待确认 Markdown/内部 JSON，再进入独立 review 节点调用 `interrupt()`。阶段内用户操作通过同一 thread 的 `Command(resume=...)` 恢复；DESIGN 与 PLAN 使用独立 thread，通过受校验的服务端交接承接当前产物和未消费确认门。创建规划的 SQLite checkpoint 是上下文权威，前端只提交包含 `gateId`、产物摘要和显式 action 的 `applicationPlanningInteraction`，不回传 Workflow 状态来推断恢复节点。`confirm`、`revise`、需求澄清 `answer`、UI `ui_action` 和底部 `design_change` 具有不同类型；前端按按钮/表单的明确意图产生 action，产物节点直接消费 action，用户文本只作为回答或修订内容。服务端按 thread 串行完成中断读取、版本校验和恢复，旧卡片、摘要不匹配或并发重复提交必须在节点执行前拒绝。
 
 ```text
-RequirementSpec
-  -> 产品确认
-ProductPlan
-  -> 产品确认
+product.md + product.json（RequirementSpec 与 ProductPlan）
+  -> 产品联合确认
 UiDesign（真实 React 页面稿 + UiManifest）
   -> 产品明确确认
 等待进入计划阶段
@@ -30,21 +28,16 @@ Workbench
 
 ## 正式产物
 
-### RequirementSpec
+### 需求与产品规划
 
-草稿路径：`.devagentstudio/drafts/specs/requirement-spec.md|json`；确认后正式路径：`.devagentstudio/specs/requirement-spec.md|json`
+产品负责人审阅和编辑 `product.md`。模型一次生成 Markdown，程序提取 `product.json`。两份文件先写入 `.devagentstudio/drafts/specs/`，用户联合确认后一起写入 `.devagentstudio/specs/`。修改原稿后必须重新提取并确认。
 
-负责人：产品。
+`product.json` 记录原稿摘要、确认状态、功能和跨页验收原文、页面路由、操作、功能覆盖、权限规则与原文位置。读取时，程序核对原稿摘要和确认状态，按 `product.md` 重新生成两个内存视图。索引中的派生内容有差异时，以原稿为准，无需重新生成需求文档。
 
-包含产品目标、范围、用户角色、功能模块、业务流程、初步页面清单和业务信息需求。它不生成产品验收标准，不包含模型生成的产品假设或产品风险，也不决定数据源、存储方式、页面布局、API、数据库表和代码任务。产品事实不明确时必须在需求阶段向用户澄清；用户未要求的可选细节直接省略。内部技术配置可以随工作流保存，但不得出现在 RequirementSpec 产品确认文档、概览或编辑器中，也不得成为需求澄清问题。
+- RequirementSpec 提供产品概述、角色、功能、业务流程、权限与验收条件。需要澄清时只询问产品事实。
+- ProductPlan 提供页面及其承接的功能和操作。UI 设计稿继续使用当前页的说明、信息项、操作和对应验收条件。
 
-### ProductPlan
-
-草稿路径：`.devagentstudio/drafts/plans/product-plan.md|json`；确认后正式路径：`.devagentstudio/plans/product-plan.md|json`
-
-负责人：产品。
-
-包含：
+ProductPlan 的页面内容包括以下几项。
 
 - 拍平页面清单和稳定 `pageId`；
 - 页面目标、业务信息项和稳定 `actionId`；
@@ -57,13 +50,10 @@ ProductPlan 使用 `business`、`navigation`、`interface`、`external`、`seque
 
 ProductPlan 中面向产品角色展示的验收标准，只描述生成应用的目标用户能够观察或完成的产品结果。DevAgent Studio 自身的本地预览、代码生成、编译、构建、lint、typecheck、自动化/集成测试、质量门禁、工作流节点和“何时进入用户验收”等交付条件属于独立工程运行状态，不得写入应用产品验收标准；确定性归一化会剔除这类越界文案。
 
-正式 JSON 使用 `product-plan.v5`，页面事实只保留拍平的 `pages`，不生成、不存储也不兼容读取 `frontend_pages`。ProductPlan 不保存运行态角色、角色关系、`allowed_roles`、资源键、策略键或固定 `/roles` 页面。模型原始输出必须先通过精确 JSON 字段校验，再进入产品语义归一化和一致性校验。核心字段固定为：
-
-权限开启时，RequirementSpec 的每条 `restrictedPages` 都以已确认的 `targetPageId` 引用业务页面；服务端在模型输出校验后仅根据该稳定绑定确定性生成内部 `authorizationTargets.pageRules[{ruleId,pageId}]`，不得按页面展示名称匹配或猜测。操作规则必须为 `{ruleId,pageId,actionId}`。`actionId` 只在所属页面内唯一，不能脱离 `pageId` 作为权限目标；`stepId` 仅用于产品组合行为，绝不进入权限目标。自然语言中已经验证的受控页面或操作会自动启用需求层权限能力；若当前应用尚未启用权限，只补问真实初始管理员 `subjectId`，不要求用户重复选择开关。ProductPlan 不另存资源键或角色授权。需求文档的“角色与权限”章节通过平台共享编译器展示业务角色、页面/操作资源及默认授权；联合确认前复验角色、目标映射和全局资源键碰撞。资源目录从当前 RequirementSpec、ProductPlan 与 application.json 派生，不保存第二份可编辑授权数据。技术规划仅追加操作到 Endpoint 的权限绑定，并以“接口权限绑定”展示本阶段结果。修改角色或默认授权必须返回需求修订并重新联合确认；页面权限不会自动继承为接口权限。
+下例展示内存中的 ProductPlan 视图。页面统一使用 `pages`，用户编辑和模型输出都只使用 Markdown。
 
 ```json
 {
-  "schema_version": "product-plan.v5",
   "app": {"name": "...", "summary": "..."},
   "business_flows": [],
   "pages": [

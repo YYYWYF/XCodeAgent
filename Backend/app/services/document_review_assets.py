@@ -107,11 +107,20 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
     if active:
         # 修订身份来自当前持久化元数据；配置提案仍由原确认服务读取，绝不从正文反推。
         state["change_id"] = active.change_id
-    spec, spec_path = files.current("specs/requirement-spec.json")
-    product, product_path = files.current("plans/product-plan.json")
-    state.update(requirement_spec=spec, product_plan=product,
-        requirement_spec_json_path=str(spec_path), requirement_spec_path=str(spec_path.with_suffix(".md")),
-        product_plan_json_path=str(product_path), product_plan_path=str(product_path.with_suffix(".md")))
+    from app.workspace.prd_documents import PRD, PRODUCT, read_prd
+    draft = files.root / "drafts"
+    if (draft / PRD).is_file() != (draft / PRODUCT).is_file():
+        raise ValueError("需求草稿原文或索引不完整，不能与正式文件混用。")
+    source = draft if (draft / PRODUCT).is_file() else files.root
+    spec, product = {}, {}
+    if (source / PRODUCT).is_file():
+        files.track(source / PRODUCT)
+        files.track(source / PRD)
+        bundle = read_prd(source)
+        state.update(bundle.fields(source))
+        spec, product = bundle.spec, bundle.plan
+    else:
+        state.update(requirement_spec=spec, product_plan=product)
     if _pending(spec) or _pending(product):
         if not planning:
             return None
@@ -121,10 +130,16 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
         errors += validate_product_plan(product, spec) if product else ["缺少产品规划"]
         if errors:
             raise ValueError("现有需求文档尚不能审阅：" + "；".join(errors))
-        files.markdown(spec_path)
-        files.markdown(product_path)
         from app.graph.nodes.product_planning import _confirmation_payload
-        state.update(phase="requirement_document", status="requires_user_input", clarification=_confirmation_payload(product))
+        from app.services.prd_projection import prd_review_diff
+        baseline = {}
+        if (files.root / PRODUCT).is_file():
+            files.track(files.root / PRODUCT)
+            files.track(files.root / PRD)
+            baseline = read_prd(files.root).spec
+        diff = prd_review_diff(baseline, spec)
+        state.update(phase="requirement_document", status="requires_user_input", clarification=_confirmation_payload(product),
+                     requirement_spec_baseline=baseline, requirement_spec_diff=diff)
         return DocumentReview("requirement_document", "requirement_document_review",
             "awaiting_requirement_document_confirmation", state, files.sources)
     from app.workspace.spec_documents import load_ui_designs_json

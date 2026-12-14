@@ -10,7 +10,6 @@ from app.services.authorization_manifest import SYSTEM_RESOURCE_KEY, authorizati
 from app.services.requirement_spec import product_acceptance_criteria
 from app.services.product_plan_carryover import carried_definition_for_page
 
-PRODUCT_PLAN_SCHEMA_VERSION = "product-plan.v5"
 _FORBIDDEN_PRODUCT_KEYS = {
     "api_contracts",
     "data_sources",
@@ -38,8 +37,6 @@ _MODEL_ROOT_KEYS = {
     "product_acceptance_criteria",
 }
 _PRODUCT_PLAN_KEYS = {
-    "schema_version",
-    "version",
     "generated_at",
     "requirement_spec_sha256",
     "app",
@@ -693,7 +690,6 @@ def create_product_plan(
     requirement_spec: dict[str, Any],
     *,
     agent_plan: dict[str, Any] | None = None,
-    existing_plan: dict[str, Any] | None = None,
     carried_pages: dict[str, dict[str, Any]] | None = None,
     deleted_page_ids: set[str] | None = None,
 ) -> dict[str, Any]:
@@ -711,8 +707,6 @@ def create_product_plan(
         requirement_spec, agent_plan, carried_pages, deleted_page_ids,
     )
     plan = {
-        "schema_version": PRODUCT_PLAN_SCHEMA_VERSION,
-        "version": str((existing_plan or {}).get("version") or "0.1.0"),
         "generated_at": datetime.now(UTC).isoformat(),
         "requirement_spec_sha256": requirement_spec_sha256(requirement_spec),
         "app": {
@@ -782,7 +776,7 @@ def validate_product_plan(
     *,
     deleted_page_ids: set[str] | None = None,
 ) -> list[str]:
-    """校验 ProductPlan v4 的结构、需求边界和稳定引用均闭合。
+    """校验 ProductPlan 的结构、需求边界和稳定引用均闭合。
 
     `deleted_page_ids` 是本轮要求删除的页面：需求侧为了保留清理依据会把它们继续
     留在 `RequirementSpec.pages`（标 `_change_status="deleted"`），但它们**不应出现在**
@@ -809,8 +803,6 @@ def validate_product_plan(
     actual = [str(item.get("pageId") or "").strip() for item in _dict_items(product_plan.get("pages"))]
     errors: list[str] = []
     errors.extend(_exact_keys(product_plan, _PRODUCT_PLAN_KEYS, "ProductPlan"))
-    if product_plan.get("schema_version") != PRODUCT_PLAN_SCHEMA_VERSION:
-        errors.append(f"ProductPlan.schema_version 必须为 {PRODUCT_PLAN_SCHEMA_VERSION}。")
     if str(product_plan.get("requirement_spec_sha256") or "") != requirement_spec_sha256(requirement_spec):
         errors.append("ProductPlan.requirement_spec_sha256 必须绑定当前 RequirementSpec。")
     forbidden_keys = sorted(_FORBIDDEN_PRODUCT_KEYS.intersection(product_plan))
@@ -1037,10 +1029,6 @@ def require_current_product_plan(
 
     if not isinstance(value, dict):
         raise ValueError("缺少当前 ProductPlan。")
-    if value.get("schema_version") != PRODUCT_PLAN_SCHEMA_VERSION or "frontend_pages" in value:
-        raise ValueError(
-            f"当前流程只接受 {PRODUCT_PLAN_SCHEMA_VERSION}，不读取或迁移历史 ProductPlan。"
-        )
     deleted = deleted_page_ids
     if deleted is None:
         deleted = deleted_page_ids_from_spec(requirement_spec)

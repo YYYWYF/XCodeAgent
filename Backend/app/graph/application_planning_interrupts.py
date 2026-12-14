@@ -204,7 +204,7 @@ def prepare_application_planning_review_resume(
     runtime_update = _application_planning_runtime_update(config)
 
     if submission.action == "revise" and effective_node_name == "requirement_document":
-        # 待确认需求卡是明确修改授权，直接进入联合 ChangeSet，不再让分类器选择整份重生成。
+        # 待确认需求卡是明确修改授权，直接进入合并需求生成，不再让分类器选择整份重生成。
         revision = begin_current_artifact_revision(state, node_name="requirements", request=submission.request)
         return ApplicationPlanningReviewResumeDecision(
             update={
@@ -298,6 +298,9 @@ def prepare_application_planning_review_resume(
             update=update,
             target_node="technical_planning_begin",
         )
+    if effective_node_name == "requirement_document":
+        # 阶段入口会重读磁盘，提前冻结用户看到的文档指纹。
+        update["reviewed_prd_sha256"] = (state.get("requirement_spec") or {}).get("sourceSha256", "")
     if submission.edited_requirement_spec is not None:
         update["edited_requirement_spec"] = submission.edited_requirement_spec
     if submission.requirement_spec_feedback:
@@ -450,7 +453,7 @@ def route_requirements_review(state: ProjectState) -> str:
 def requirement_document_review(
     state: ProjectState,
     config: RunnableConfig,
-) -> Command[Literal["product_planning", "design_intent_analysis"]]:
+) -> Command[Literal["requirements", "product_planning", "design_intent_analysis"]]:
     """暂停联合需求文档审阅并恢复到产品规划或设计意图分析。"""
 
     return resume_application_planning_review(state, "requirement_document", config)

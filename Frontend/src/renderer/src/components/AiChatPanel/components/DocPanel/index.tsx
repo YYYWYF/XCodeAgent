@@ -1,6 +1,6 @@
-import { FileTextOutlined } from '@ant-design/icons'
+import { CloseOutlined, EditOutlined, FileTextOutlined, SaveOutlined } from '@ant-design/icons'
 import { Alert, Button, Tag, Typography } from 'antd'
-import type { ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import MarkdownContent from '../../../MarkdownContent/MarkdownContent'
 import RichLoading from '../DesignProgress/RichLoading'
@@ -55,6 +55,8 @@ type Props = {
   structuredDocumentLoading?: boolean
   workspaceRoot?: string
   onReviseAuthorization?: () => void
+  onSavePrd?: (edit: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>
+  onPrdDirty?: (dirty: boolean) => void
 }
 
 /** 右侧产物面板：需求、产品与技术规划使用结构化视图，其余文档只读展示 Markdown。 */
@@ -77,7 +79,9 @@ export default function DocPanel({
   structuredDocument,
   structuredDocumentLoading,
   workspaceRoot,
-  onReviseAuthorization
+  onReviseAuthorization,
+  onSavePrd,
+  onPrdDirty
 }: Props): ReactElement {
   const isTechnicalPlan = structuredDocument === 'technical-plan'
   const isRequirementDoc = structuredDocument === 'requirement-doc'
@@ -85,6 +89,31 @@ export default function DocPanel({
   const reviewDocument = isProductPlan ? productPlan : requirementSpec
   const requirementReady =
     isRequirementDoc && Boolean(requirementSpec && Object.keys(requirementSpec).length)
+  const [source, setSource] = useState<string>()
+  const [saving, setSaving] = useState(false)
+  const editing = source !== undefined && isRequirementDoc
+  const dirty = editing && source !== content
+  const editable = Boolean(onSavePrd && requirementSpec?.confirmation_status === 'pending_user_confirmation')
+  const showEditButton = editable && !editing
+  useEffect(() => {
+    setSource(undefined)
+  }, [workspaceRoot, requirementSpec?.sourceSha256, structuredDocument])
+  useEffect(() => {
+    onPrdDirty?.(dirty || saving)
+    return () => onPrdDirty?.(false)
+  }, [dirty, saving, onPrdDirty])
+
+  /** 使用原稿的指纹保存并等待服务器返回两份新视图，失败时保留输入。 */
+  const saveSource = async (): Promise<void> => {
+    if (!editable || !onSavePrd || saving) return
+    setSaving(true)
+    try {
+      const saved = await onSavePrd({ markdown: source, sourceSha256: requirementSpec?.sourceSha256 })
+      if (saved) setSource(undefined)
+    } finally {
+      setSaving(false)
+    }
+  }
   const ready = Boolean(
     content ||
       technicalPlan ||
@@ -117,7 +146,7 @@ export default function DocPanel({
               <strong>{isProductPlan ? '产品规划' : '需求文档'}</strong>
               <small>
                 {title?.split('/').pop() ||
-                  (isProductPlan ? 'product-plan.json' : 'requirement-spec.json')}
+                  'product.md'}
               </small>
             </span>
             {reviewDocument ? (
@@ -134,6 +163,41 @@ export default function DocPanel({
           </div>
         ) : (
           <div className={cx('doc-panel-path')}>{title || '文档'}</div>
+        )}
+        {requirementReady && content && !structuredDocumentLoading && !generating && (
+          <div className={cx('doc-panel-edit-actions')}>
+            {editing && editable ? (
+              <>
+                <Button
+                  className={cx('doc-panel-edit-button')}
+                  icon={<SaveOutlined aria-hidden="true" />}
+                  aria-label="保存"
+                  title="保存"
+                  disabled={!dirty}
+                  loading={saving}
+                  onClick={saveSource}
+                />
+                <Button
+                  className={cx('doc-panel-edit-button', 'doc-panel-cancel-button')}
+                  icon={<CloseOutlined aria-hidden="true" />}
+                  aria-label="取消修改"
+                  title="取消修改"
+                  disabled={saving}
+                  onClick={() => setSource(undefined)}
+                />
+              </>
+            ) : (
+              <Button
+                size="small"
+                className={showEditButton ? cx('doc-panel-edit-button') : undefined}
+                icon={showEditButton ? <EditOutlined aria-hidden="true" /> : undefined}
+                disabled={saving}
+                onClick={() => setSource(editing ? undefined : content)}
+              >
+                {editing ? '可视化' : editable ? '编辑' : '原文'}
+              </Button>
+            )}
+          </div>
         )}
       </header>
       <div className={cx('doc-panel-stage', ready && 'editor')}>
@@ -154,6 +218,15 @@ export default function DocPanel({
               action={onRetry ? <Button onClick={onRetry}>重新读取</Button> : undefined}
             />
           </div>
+        ) : editing ? (
+          <textarea
+            aria-label="需求文档 Markdown 原文"
+            className={cx('doc-panel-editor')}
+            value={source}
+            readOnly={!editable || saving}
+            spellCheck={false}
+            onChange={(event) => setSource(event.target.value)}
+          />
         ) : ready ? (
           <div
             className={cx(

@@ -22,8 +22,10 @@ from app.services.iteration_service import (
     start_iteration,
 )
 from app.services.template_state import TEMPLATE_STATE_RELATIVE_PATH
+from app.workspace.prd_documents import PRD, PRODUCT, compile_prd, persist_prd, read_prd
+from tests.test_merged_prd import MARKDOWN
 
-_PLANNING_DIRS = ("specs", "plans", "drafts", "checkpoints", "ui-design")
+_PLANNING_DIRS = ("plans", "drafts", "checkpoints", "ui-design")
 
 
 def _bootstrapped_workspace(workspace: Path) -> None:
@@ -35,6 +37,7 @@ def _bootstrapped_workspace(workspace: Path) -> None:
     (devagentstudio_dir / "application.json").write_text(
         json.dumps({"id": "app-1", "source": "new"}), encoding="utf-8"
     )
+    (devagentstudio_dir / "specs").mkdir()
     # 上一轮迭代遗留的规划产物。
     for name in _PLANNING_DIRS:
         (devagentstudio_dir / name).mkdir(parents=True, exist_ok=True)
@@ -129,31 +132,32 @@ class StartIterationCleanupTests(unittest.TestCase):
     def test_product_plan_baseline_survives_iteration_cleanup(self) -> None:
         """清理正式目录前必须登记完整 ProductPlan，供新迭代联合 ChangeSet 使用。"""
 
-        from app.services.product_plan import create_product_plan
         from app.services.product_plan_carryover import read_product_plan_iteration_baseline
-        from app.services.requirement_spec import create_requirement_spec
 
         with tempfile.TemporaryDirectory() as raw:
             workspace = Path(raw)
             _bootstrapped_workspace(workspace)
-            spec = create_requirement_spec("创建一个库存管理系统")
-            spec["confirmation_status"] = "confirmed"
-            plan = create_product_plan(spec)
-            plan["confirmation_status"] = "confirmed"
             root = workspace / ".devagentstudio"
-            (root / "specs/requirement-spec.json").write_text(json.dumps(spec), encoding="utf-8")
-            (root / "plans/product-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            bundle = compile_prd(MARKDOWN, confirmed=True)
+            persist_prd(root, bundle, promote=True)
 
             start_iteration(_request(workspace))
 
-            self.assertFalse((root / "plans/product-plan.json").exists())
-            self.assertEqual(read_product_plan_iteration_baseline(workspace), plan)
+            self.assertEqual(read_prd(root), bundle)
+            self.assertEqual(read_product_plan_iteration_baseline(workspace), bundle.plan)
+            self.assertEqual({p.name for p in (root / "specs").iterdir()}, {Path(PRD).name, Path(PRODUCT).name})
+
+            # 原文即使完全相同，也要等到本轮重新确认后才能恢复到 UI 节点。
+            from app.services.planning_recovery_facts import read_planning_document_facts
+            self.assertEqual(read_planning_document_facts(str(workspace)).node, "requirements")
+            persist_prd(root, compile_prd(MARKDOWN))
+            self.assertTrue(read_planning_document_facts(str(workspace)).waiting)
+            persist_prd(root, compile_prd(MARKDOWN, confirmed=True), promote=True)
+            self.assertEqual(read_planning_document_facts(str(workspace)).node, "ui_confirmation")
 
     def test_historical_iteration_records_explicit_source_branch_and_passes_stage_prerequisites(self) -> None:
         """基于历史版本发起迭代时，carryover 记录真实历史来源分支，且清理后进入需求节点不报错。"""
 
-        from app.services.product_plan import create_product_plan
-        from app.services.requirement_spec import create_requirement_spec
         from app.services.stage_artifacts import load_stage_artifacts
 
         with tempfile.TemporaryDirectory() as raw:
@@ -164,12 +168,9 @@ class StartIterationCleanupTests(unittest.TestCase):
             (root / "application.json").write_text(
                 json.dumps({"id": "app-1", "branchName": "v1_1"}), encoding="utf-8"
             )
-            spec = create_requirement_spec("创建一个人员明细系统")
-            spec["confirmation_status"] = "confirmed"
-            plan = create_product_plan(spec)
-            plan["confirmation_status"] = "confirmed"
-            (root / "specs/requirement-spec.json").write_text(json.dumps(spec), encoding="utf-8")
-            (root / "plans/product-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            bundle = compile_prd(MARKDOWN, confirmed=True)
+            persist_prd(root, bundle, promote=True)
+            spec = bundle.spec
             (root / "plans/technical-plan.json").write_text(
                 json.dumps({"confirmation_status": "confirmed", "entities": [{"id": "person"}]}),
                 encoding="utf-8",
@@ -221,11 +222,8 @@ class StartIterationCleanupTests(unittest.TestCase):
             # 模拟同一后端进程此前执行过联合需求卡 revise，随后进入新迭代 requirements。
             with tempfile.TemporaryDirectory() as prev_ws:
                 prev_root = Path(prev_ws) / ".devagentstudio"
-                (prev_root / "drafts/specs").mkdir(parents=True, exist_ok=True)
-                (prev_root / "drafts/plans").mkdir(parents=True, exist_ok=True)
+                persist_prd(prev_root, compile_prd(MARKDOWN))
                 (prev_root / "application.json").write_text('{"id":"prev"}', encoding="utf-8")
-                (prev_root / "drafts/specs/requirement-spec.json").write_text("{}", encoding="utf-8")
-                (prev_root / "drafts/plans/product-plan.json").write_text("{}", encoding="utf-8")
                 load_stage_artifacts(
                     {"workspace": prev_ws, "application_planning_interaction": {"action": "revise"}},
                     "requirements",
@@ -314,29 +312,13 @@ class AgentsContextGenerationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             workspace = Path(raw)
             devagentstudio = workspace / ".devagentstudio"
-            (devagentstudio / "plans").mkdir(parents=True)
-            (devagentstudio / "specs").mkdir(parents=True)
-            # 两个信息项名称都为空 —— 正是产出悬空逗号的输入。
-            (devagentstudio / "plans" / "product-plan.json").write_text(
-                json.dumps(
-                    {
-                        "pages": [
-                            {
-                                "page_id": "page_home",
-                                "name": "Hello World 欢迎页",
-                                "path": "/page/page-home",
-                                "description": "展示 hello world",
-                                "goal": "让访客看到 hello world",
-                                "information_items": [{"name": ""}, {"name": ""}],
-                            }
-                        ]
-                    },
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
-
-            generate_agents_context(workspace, branch_name="v1_0", description="首个版本")
+            bundle = compile_prd(MARKDOWN, confirmed=True)
+            devagentstudio.mkdir()
+            # 空名是投影层边界条件，原稿本身不允许无说明的信息项。
+            for page in bundle.plan["pages"]:
+                page["information_items"] = [{"label": ""}, {"label": ""}]
+            with patch("app.workspace.prd_documents.read_prd", return_value=bundle):
+                generate_agents_context(workspace, branch_name="v1_0", description="首个版本")
 
             content = (devagentstudio / "AGENTS.md").read_text(encoding="utf-8")
             offenders = [
@@ -354,22 +336,8 @@ class AgentsContextGenerationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             workspace = Path(raw)
             devagentstudio = workspace / ".devagentstudio"
-            (devagentstudio / "plans").mkdir(parents=True)
-            (devagentstudio / "plans" / "product-plan.json").write_text(
-                json.dumps(
-                    {
-                        "pages": [
-                            {
-                                "page_id": "page_home",
-                                "name": "首页",
-                                "information_items": [{"name": "标题"}, {"name": ""}, {"name": "正文"}],
-                            }
-                        ]
-                    },
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
+            text = MARKDOWN.replace("- 信息 `records` 账单明细", "- 信息 `title` 标题\n- 信息 `body` 正文")
+            persist_prd(devagentstudio, compile_prd(text, confirmed=True), promote=True)
 
             generate_agents_context(workspace, branch_name="v1_0", description="首个版本")
 
