@@ -15,6 +15,7 @@ FRONTEND_ENGINEERING_SKILL_NAME = "frontend-engineering-standards"
 SPRINGBOOT_BACKEND_BOOTSTRAP_SKILL_NAME = "springboot-backend-bootstrap"
 SPRINGBOOT_BACKEND_FOUNDATION_SKILL_NAME = "springboot-backend-foundation"
 SPRINGBOOT_BACKEND_BUSINESS_SKILL_NAME = "springboot-backend-business"
+SPRINGBOOT_RUNIU_API_SKILL_NAME = "springboot-runiu-api"
 SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME = "springboot-backend-controller"
 FRONTEND_STATIC_DATA_GENERATE_SKILL_NAME = "frontend-static-data-generate"
 UI_DESIGN_SKILL_NAME = "antd-ui-design"
@@ -59,6 +60,7 @@ REQUIRED_BUILTIN_SKILL_FILES = {
         "SKILL.md",
         "references/controller-resource-authorization.md",
     ],
+    SPRINGBOOT_RUNIU_API_SKILL_NAME: ["SKILL.md"],
     FRONTEND_STATIC_DATA_GENERATE_SKILL_NAME: ["SKILL.md"],
     UI_DESIGN_SKILL_NAME: ["SKILL.md"],
     FRONTEND_CODE_SCAN_SKILL_NAME: ["SKILL.md"],

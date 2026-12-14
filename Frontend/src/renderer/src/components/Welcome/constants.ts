@@ -21,7 +21,7 @@ export const applicationIconOptions: ReadonlyArray<{ value: string; label: strin
 export const defaultApplicationIcon = applicationIconOptions[0].value
 
 /** 默认码云地址：平台提供的应用仓库；用户可在表单里改成自己的仓库地址。 */
-export const defaultRepoUrl = 'https://github.com/ruyue1/user-application'
+export const defaultRepoUrl = 'https://github.com/VergilCheng/devagent_test_runiu'
 
 /** 与模板 1016 契约一致的登录和权限服务默认地址。 */
 export const LOGIN_AUTHORIZATION_DEFAULTS = {
@@ -49,6 +49,9 @@ export const initialApplicationDraft: ApplicationDraft = {
     db: {
       useBuiltin: false
     }
+  },
+  runiu: {
+    enabled: false
   },
   envText: '',
   auth: {

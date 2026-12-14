@@ -4,7 +4,22 @@
 
 ## 打包前准备
 
-1. 安装 Node.js 20.19.0 或 24.x，以及 `pnpm`。项目的 `Frontend/package.json` 声明 `pnpm@9.15.9`；首次安装前端依赖时请使用该版本，以匹配 `Frontend/pnpm-lock.yaml`。
+1. 安装 Node.js 20.19.0 或 24.x。前端要求 `pnpm@9.15.9`，版本约束也记录在 `Frontend/package.json` 的 `engines` 和 `packageManager` 字段中。推荐使用 Corepack 启用项目声明的版本：
+
+   ```bash
+   cd Frontend
+   corepack enable
+   corepack pnpm --version
+   ```
+
+   输出应为 `9.15.9`。如果环境没有 Corepack，也可以直接安装固定版本：
+
+   ```bash
+   npm install --global pnpm@9.15.9
+   pnpm --version
+   ```
+
+   不要使用 pnpm 10 或 11 安装当前锁文件，以免出现锁文件版本不兼容。
 2. 安装 Python 3.12 或 3.14，确保所用解释器有 `pip`。macOS 脚本优先使用 `Backend/.venv/bin/python`；Windows 脚本默认使用 `py -3.12`，也可以通过 `-Python` 指定 Python 可执行文件。
 3. 准备目标环境的后端配置文件，填写公司实际服务地址、模型及凭据。后端打包脚本只复制所选环境的文件，并保留其文件名；真实配置不要提交到 Git。
 4. 安装前端依赖。以下命令只需在首次打包或依赖变化后执行；一键打包脚本不会重装 `node_modules`。

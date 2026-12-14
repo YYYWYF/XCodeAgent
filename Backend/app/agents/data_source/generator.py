@@ -4,6 +4,7 @@ from typing import Any
 
 from app.agents.data_source.execution_config import (
     batch_required_builtin_skill_names,
+    task_endpoint_designs,
     task_required_instruction_paths,
 )
 from app.agents.data_source.prompts import data_source_generation_prompt
@@ -13,7 +14,9 @@ from app.agents.tool_activity_stream import (
     invoke_agent_with_tool_activity,
 )
 from app.config import Settings
+from app.services.api_design import validate_runiu_design_source
 from app.services.build_result_coordinator import create_agent_task_results
+from app.services.runiu_endpoint import runiu_snapshot
 
 
 def _invoke_live_data_source_agent(
@@ -66,6 +69,14 @@ def generate_data_sources_with_deep_agent(
     del build_task_plan
     if not tasks:
         return []
+
+    # 待确认的任务可能在编辑孺牛配置前已生成，执行前再核对冻结的正式映射。
+    for task in tasks:
+        for design in task_endpoint_designs(task):
+            if runiu_snapshot(design):
+                if not workspace:
+                    raise ValueError("孺牛接口开发需要应用工作区。")
+                validate_runiu_design_source(workspace, design)
 
     settings = Settings.from_env()
     agent_note = _invoke_live_data_source_agent(

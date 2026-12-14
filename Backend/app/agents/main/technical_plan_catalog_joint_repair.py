@@ -5,6 +5,7 @@ from copy import deepcopy
 from pydantic import Field
 
 from app.agents.main.technical_plan_catalog_conflict import CatalogContractConflict
+from app.agents.main.technical_plan_generation_prompts import scoped_runiu_integrations
 from app.agents.main.technical_plan_catalog_parts_prompts import CONTRACT_BASE_PATH_RULE, _page_facts, _prompt
 from app.agents.main.technical_plan_catalog_parts_validation import (
     ContractIdentity, validate_endpoint_directory, validate_registry,
@@ -130,6 +131,7 @@ def repair_contract_conflict(requirement: dict, registry: dict, conflict: Catalo
            "只返回 {contracts:[{id,name,entity_ids,base_path,page_ids,endpoints:[{id,name,method,path,summary}]}]}，每组提供完整接口目录。"
            if with_endpoints else "只返回 {contracts:[{id,name,entity_ids,base_path,page_ids}]}，不生成接口。")
     )
+    context["external_integrations"] = scoped_runiu_integrations(requirement, context["pages"])
     key = prefix + "joint:" + fragment_digest(context)
 
     def validate(value: dict) -> dict:

@@ -27,9 +27,10 @@ import { staticFields } from './staticData'
 import { useMockDataAssist } from './useMockDataAssist'
 import { resolveDatabaseGuideEntities, resolveDatabasePrerequisite, type DatabaseModeHint } from './databasePrerequisite'
 
-type SourceChoice = BindingSelection['sourceType'] | 'database_join'
+type SourceChoice = BindingSelection['sourceType'] | 'database_join' | 'runiu'
 
 type Props = {
+  runiuEnabled?: boolean
   workspaceRoot: string; target?: ApiDesignConfigTarget; contracts: DevelopmentPlanningApiContract[]
   onSaved: (target: ApiDesignConfigTarget, result: EndpointDesignSaveResult) => void | Promise<void>
   databaseMode?: DatabaseModeHint
@@ -40,7 +41,7 @@ type Props = {
 }
 
 /** 在常驻页签内编辑直接映射，复杂映射仍交给原有编辑器。 */
-export default function FieldMappingWorkspace({ workspaceRoot, target, contracts, onSaved, databaseMode, entities = [], onOpenDatabaseSources, onOpenBuiltinEntityTable, sourceRefreshKey }: Props): ReactElement {
+export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, target, contracts, onSaved, databaseMode, entities = [], onOpenDatabaseSources, onOpenBuiltinEntityTable, sourceRefreshKey }: Props): ReactElement {
   // 映射失败只归属当前工作台，不参与主工作流的错误与恢复投影。
   const recovery = useEndpointDesignRecovery(workspaceRoot, [endpointRecoveryScope(workspaceRoot), endpointRecoveryScope(workspaceRoot, target)], ['binding'])
   const state = useBindingWorkspace(workspaceRoot, target, onSaved, recovery.report)
@@ -57,6 +58,7 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   const [sourceCollapsed, setSourceCollapsed] = useState(false)
   const [validation, setValidation] = useState<{ draft: WorkflowApiDesignDraft; errors: Record<string, string> }>()
   const selection = entry?.value.selection
+  const selectedRuniu = selection?.sourceType === 'external_api' && catalog.sources.some((s) => s.id === selection.sourceId && s.type === 'external_api' && s.runiuRelatedKey)
   const fields = entry?.preparation.payload.endpointFields || []
   const validationErrors = entry ? validateApiDesignDraft(entry.value.draft) : {}
   // 校验仅属于本次提交的草稿；清空、切换或继续编辑后不沿用旧提示。
@@ -66,7 +68,7 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   const isMultiTable = Boolean(databaseSelection && joins !== undefined)
   const tableLabels = new Map(tables.filter((item) => databaseSelection && item.sourceId === databaseSelection.sourceId
     && item.schema === databaseSelection.schema).map((item) => [item.table, item.description || item.table]))
-  const activeSourceChoice = isMultiTable ? 'database_join' : selection?.sourceType
+  const activeSourceChoice = isMultiTable ? 'database_join' : selectedRuniu ? 'runiu' : selection?.sourceType
   const related = useJoinMetadata(workspaceRoot, entry?.readOnly ? undefined : databaseSelection, entry?.readOnly ? undefined : joins, metadata)
   const unavailableTable = Boolean(selection && !tableIsSelected(selection, tables) || databaseSelection
     && joins?.some((join) => !tableIsSelected({ ...databaseSelection, table: join.table }, tables)))
@@ -164,9 +166,9 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
 
   const candidates: Array<{ value: string; label: string; selection: BindingSelection }> = kind === 'database'
     ? tables.map((table) => ({ value: selectionKey({ ...table, sourceType: 'database' }), label: `${catalog.sources.find((source) => source.id === table.sourceId)?.name || table.sourceId} · ${table.table}${table.description ? `（${table.description}）` : ''}`, selection: { sourceType: 'database', sourceId: table.sourceId, schema: table.schema, table: table.table } }))
-    : catalog.sources.flatMap((source) => source.type === 'external_api' ? source.directories.flatMap((directory) => directory.operations.map((operation) => {
+    : catalog.sources.flatMap((source) => source.type === 'external_api' && Boolean(source.runiuRelatedKey) === (kind === 'runiu') ? source.directories.flatMap((directory) => directory.operations.map((operation) => {
       const next: BindingSelection = { sourceType: 'external_api', sourceId: source.id, directoryId: directory.id, operationId: operation.id }
-      return { value: selectionKey(next), label: `${source.name} / ${directory.name} / ${operation.name} · ${operation.method} ${operation.path}`, selection: next }
+      return { value: selectionKey(next), label: source.runiuRelatedKey ? operation.name : `${source.name} / ${directory.name} / ${operation.name} · ${operation.method} ${operation.path}`, selection: next }
     })) : [])
   const sourceLabel = selection?.sourceType === 'static' ? '自定义静态数据' : candidates.find((item) => item.value === selectionKey(selection))?.label || (selection?.sourceType === 'database' ? selection.table : selection?.operationId) || '尚未选择'
   const activeContract = target ? contracts.find((contract) => contract.id === target.apiContractId || contract.endpoints.some((endpoint) => endpoint.id === target.endpointId && (endpoint.apiContractId || contract.id) === target.apiContractId)) : undefined
@@ -241,8 +243,9 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
   const stageSourceKind = (choice: SourceChoice): void => {
     setSourceChoice(choice)
     if (!selection) return
-    const nextKind = choice === 'database_join' ? 'database' : choice
-    setPendingSelection(selection.sourceType === nextKind ? selection : null)
+    // 单表与联查可复用主表，普通外部 API 与孺牛 API 各自选择候选。
+    const sameDatabase = selection.sourceType === 'database' && (choice === 'database' || choice === 'database_join')
+    setPendingSelection(sameDatabase || choice === activeSourceChoice ? selection : null)
     setSourceChanging(true)
   }
 
@@ -286,7 +289,7 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
             <div className="database-section-content">{databaseSelection && joins
               ? <JoinSourceSummary selection={databaseSelection} tables={tables} joins={joins}
                   databaseName={catalog.sources.find((source) => source.id === databaseSelection.sourceId)?.name || databaseSelection.sourceId} />
-              : <div className="database-source-summary"><div><Tag>{selection.sourceType === 'database' ? '数据表' : selection.sourceType === 'static' ? '静态数据' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div></div>}</div>
+              : <div className="database-source-summary"><div><Tag>{selection.sourceType === 'database' ? '数据表' : selection.sourceType === 'static' ? '静态数据' : selectedRuniu ? '孺牛 API' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div></div>}</div>
           </section>}
           {!entry.readOnly && <section className={`binding-section database-source-section${sourceCollapsed ? ' is-collapsed' : ''}`}>
             <div className="database-section-heading">
@@ -295,16 +298,18 @@ export default function FieldMappingWorkspace({ workspaceRoot, target, contracts
             </div>
             {!sourceCollapsed ? <div className="database-section-content">
               {selection && !sourceChanging ? <div className="database-source-summary">
-                <div><Tag>{selection.sourceType === 'database' ? (isMultiTable ? '多表联查' : '数据表') : selection.sourceType === 'static' ? '静态数据' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div>
+                <div><Tag>{selection.sourceType === 'database' ? (isMultiTable ? '多表联查' : '数据表') : selection.sourceType === 'static' ? '静态数据' : selectedRuniu ? '孺牛 API' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div>
                 <Button disabled={busy || previewing || entry.conflict || editingRules > 0} onClick={beginSourceChange}>更换数据源</Button>
               </div> : <>
                 <Radio.Group className="database-source-choices" disabled={busy || entry.conflict} aria-label="数据来源类型" value={sourceChoice} onChange={(event) => stageSourceKind(event.target.value)}>
                   <Radio.Button value="database">数据表</Radio.Button>
                   <Radio.Button value="database_join">多表联查</Radio.Button>
                   <Radio.Button value="external_api">外部 API</Radio.Button>
+                  {runiuEnabled && <Radio.Button value="runiu">孺牛 API</Radio.Button>}
                 </Radio.Group>
-                {kind && kind !== 'static' && <Select className="binding-target" showSearch optionFilterProp="label" placeholder={kind === 'database' ? (sourceChoice === 'database_join' ? '选择主表' : '选择已添加的数据表') : '选择域名 / 目录 / 接口'} disabled={busy || entry.conflict || kind === 'database' && prerequisite !== 'ready'} value={displayedSelection?.sourceType === kind ? selectionKey(displayedSelection) : undefined} options={candidates} onDropdownVisibleChange={(open) => { if (open) state.refreshSourceCandidates() }} onChange={(value) => stageSourceSelection(candidates.find((item) => item.value === value)?.selection || null)} />}
+                {kind && kind !== 'static' && <Select className="binding-target" showSearch optionFilterProp="label" placeholder={kind === 'database' ? (sourceChoice === 'database_join' ? '选择主表' : '选择已添加的数据表') : kind === 'runiu' ? '搜索或选择孺牛 API' : '选择域名 / 目录 / 接口'} disabled={busy || entry.conflict || kind === 'database' && prerequisite !== 'ready'} value={candidates.find((item) => item.value === selectionKey(displayedSelection))?.value} options={candidates} onDropdownVisibleChange={(open) => { if (open) state.refreshSourceCandidates() }} onChange={(value) => stageSourceSelection(candidates.find((item) => item.value === value)?.selection || null)} />}
                 {sourceChanging ? <div className="database-source-toolbar"><Space><Button disabled={busy} onClick={cancelSourceChange}>取消</Button><Button type="primary" disabled={busy || entry.conflict || !pendingSelectionChanged} onClick={() => { if (pendingSelection) changeSelection(pendingSelection, sourceChoice) }}>确认更换</Button></Space></div> : null}
+                {kind === 'runiu' && !candidates.length && <p>暂无孺牛 API，请先在孺牛 API 开发中新增接口。</p>}
                 {kind === 'external_api' && !candidates.length ? <p>暂无可绑定来源，请先配置外部 API 接口。</p> : null}
                 {prerequisite !== 'hidden' && prerequisite !== 'ready' && <div className="binding-database-guide" role="status" aria-live="polite">
                   <strong>{prerequisite === 'loading' ? '正在读取可绑定数据表' : prerequisite === 'load_error' ? '无法读取数据源信息' : prerequisite === 'builtin_create_table' ? '尚未创建模拟数据表' : prerequisite === 'external_config_connection' ? '尚未配置数据库连接' : '尚未添加数据表'}</strong>

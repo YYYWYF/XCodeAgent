@@ -28,11 +28,12 @@ def _model_product_plan_view(
     """
 
     view = {
-        key: plan.get(key)
+        key: plan.get(key, [] if key == "external_integrations" else None)
         for key in (
             "app",
             "business_flows",
             "pages",
+            "external_integrations",
             "product_acceptance_criteria",
         )
     }
@@ -154,6 +155,7 @@ def _product_plan_json_example(
         },
         "business_flows": requirement_spec.get("business_flows", []),
         "pages": pages,
+        "external_integrations": [],
         "product_acceptance_criteria": ["<填写产品级验收标准>"],
     }
     return json.dumps(example, ensure_ascii=False, indent=2)
@@ -216,6 +218,7 @@ def _product_planning_prompt(
     existing_plan: dict[str, Any] | None = None,
     user_feedback: str = "",
     deleted_page_ids: set[str] | None = None,
+    runiu_enabled: bool = False,
 ) -> str:
     """构造只负责产品语义、不包含技术实现的产品规划提示。"""
 
@@ -253,7 +256,7 @@ def _product_planning_prompt(
         "architecture, data sources, persistence choices, code files, React components, or visual layout. "
         "Never ask the product reviewer to confirm data-source or storage decisions.\n"
         "Return one complete JSON object without markdown fences. The root object must contain exactly "
-        "app, business_flows, pages, and product_acceptance_criteria. Never return frontend_pages "
+        "app, business_flows, pages, external_integrations, and product_acceptance_criteria. Never return frontend_pages "
         "or any other root field. Do not return assumptions or product "
         "risks. Product uncertainty must be resolved during requirements clarification, while technical "
         "risk belongs to later technical planning and execution.\n"
@@ -283,6 +286,14 @@ def _product_planning_prompt(
         "purely local presentation changes. Use business for querying, submitting, mutating, exporting, or "
         "other domain outcomes whose implementation is decided later. Actions must not contain endpoint ids, HTTP "
         "details, schemas, data sources, database operations, or implementation guesses.\n"
+        "external_integrations records product-level external-system intent for later technical planning. "
+        "When the user explicitly says a page action must call the Runiu system, add one item shaped "
+        "{integrationId,system,pageId,actionId,purpose,required} with system=\"runiu\" and required=true. "
+        "If the user explicitly says the action must not call Runiu, omit the item. If the user has not "
+        "expressed a Runiu dependency, return an empty array. Do not guess this dependency. "
+        "Do not put URL, HTTP method, request fields, response fields, schema, or client details here. "
+        f"The application-level Runiu capability is {'enabled' if runiu_enabled else 'disabled'}; "
+        "when it is disabled, external_integrations must be an empty array.\n"
         "Every actionId must be lower_snake_case: it may contain only lowercase English letters, digits, and "
         "single underscores, must start with a letter, and must never use camelCase, PascalCase, hyphens, spaces, "
         "or Chinese. For new actions, prefer short IDs unique within the page, such as export on order_list.\n"
@@ -312,6 +323,7 @@ def _invoke_product_planner(
     user_feedback: str = "",
     on_token: Callable[[str], None] | None = None,
     deleted_page_ids: set[str] | None = None,
+    runiu_enabled: bool = False,
 ) -> str:
     """调用产品规划 ChatModel，并可选透传流式文本。"""
 
@@ -320,7 +332,11 @@ def _invoke_product_planner(
         extra_model_kwargs=thinking_disabled_kwargs(),
     )
     prompt = _product_planning_prompt(
-        requirement_spec, existing_plan, user_feedback, deleted_page_ids
+        requirement_spec,
+        existing_plan,
+        user_feedback,
+        deleted_page_ids,
+        runiu_enabled,
     )
     if on_token is None:
         result = model.invoke(prompt)
@@ -347,6 +363,7 @@ def plan_product_with_chat_model(
     on_token: Callable[[str], None] | None = None,
     carried_pages: dict[str, Any] | None = None,
     deleted_page_ids: set[str] | None = None,
+    runiu_enabled: bool = False,
 ) -> dict[str, Any]:
     """生成经过确定性归一化的 ProductPlan。
 
@@ -360,6 +377,7 @@ def plan_product_with_chat_model(
         user_feedback=user_feedback,
         on_token=on_token,
         deleted_page_ids=deleted_page_ids,
+        runiu_enabled=runiu_enabled,
     )
     agent_plan = extract_json_object(agent_note)
     if not isinstance(agent_plan, dict) or not agent_plan.get("pages"):
@@ -393,6 +411,7 @@ def plan_product_with_chat_model(
         agent_plan=agent_plan,
         existing_plan=existing_plan,
         carried_pages=carried_pages,
+        runiu_enabled=runiu_enabled,
         # 已删页面先排除，再由 _append_deleted_pages 统一以 deleted 标记追加，
         # 避免它们被 spec 页面集合"复活"并打断确认。
         deleted_page_ids=deleted_page_ids,

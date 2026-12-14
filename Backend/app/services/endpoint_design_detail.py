@@ -19,6 +19,7 @@ from app.services.api_design import (
     ApiDesignError,
     confirm_api_design,
     initial_api_design_payload,
+    _runiu_design_status,
 )
 
 
@@ -61,6 +62,7 @@ def read_endpoint_design_detail(request: EndpointDesignDetailRequest) -> dict[st
         request.endpoint_id,
         require_current=False,
     )
+    status = _runiu_design_status(workspace, status, design)
     return {
         "apiContractId": request.api_contract_id,
         "endpointId": request.endpoint_id,

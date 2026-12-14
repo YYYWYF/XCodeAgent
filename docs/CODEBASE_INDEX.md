@@ -122,7 +122,13 @@ TechnicalPlan 恢复仍按实时 Runtime → 当前 Thread checkpoint → 当前
 
 开发产物目录的 `catalogError` 只作为当次读取的内存诊断，经既有 AG-UI lifecycle 响应展示，不进入 `application-lifecycle.json` 或 `application.json` 的分支 lifecycle 副本。`services/development_artifacts.py` 共用当前正式目录读取；`load_application_lifecycle` 单独调用时实时重算该错误；`refresh_development_artifacts` 持锁读取元数据后只校准一次目录，并经 `_write_reconciled_application_lifecycle` 复用该结果保存，不在读取或写入时重复校准。诊断仍随本次内存结果返回，原测试入口及开发操作沿用现有判断，不以另一台电脑保存的错误文本阻断。错误变化本身不递增 revision 或写盘。回归：`tests.test_catalog_error_projection`、`tests.test_development_artifacts`、`pnpm test:application-config`。
 
-Endpoint 字段映射的数据来源提供「数据表」「多表联查」「外部 API」三个入口。多表联查草稿用空 `databaseJoins` 保存已选模式，生成与确认前至少选择一张关联表。`databaseJoins` 配置同一连接、同一 Schema 下的主表直连关系，每个 left/inner 关系在 `keys` 中保存一组按 AND 匹配的等值条件，每对连接键分别引用主表和关联表的列，固定值和接口参数可用于查询结果筛选。`FieldMapping/DatabaseJoins.tsx` 和 `JoinConditionRow.tsx` 编辑关系，`DatabaseQueryEditor.tsx` 按参与表组织结果筛选字段。`services/endpoint_design_join_assist.py` 推荐已添加的同库表并校验联查关系。`services/endpoint_design_assist.py` 通过原 `/endpoint-designs/run` 按联查关系、查询条件、返回字段、映射说明逐步生成并报告进度，能力元数据用 `joinMappingGenerationSteps` 声明顺序。关系有歧义时仅返回预览和问题，后续步骤使用已校验的关系与结果摘要，失败可复用本轮已校验结果重试。整套预览采纳后仍须显式确认。确认时冻结所有引用列并校验取值，Business 投影保留表别名、ON 条件和查询条件各自的语义。
+Endpoint 字段映射的数据来源提供「数据表」「多表联查」「外部 API」三个常规入口，启用孺牛后另提供「孺牛 API」入口。多表联查草稿用空 `databaseJoins` 保存已选模式，生成与确认前至少选择一张关联表。`databaseJoins` 配置同一连接、同一 Schema 下的主表直连关系，每个 left/inner 关系在 `keys` 中保存一组按 AND 匹配的等值条件，每对连接键分别引用主表和关联表的列，固定值和接口参数可用于查询结果筛选。`FieldMapping/DatabaseJoins.tsx` 和 `JoinConditionRow.tsx` 编辑关系，`DatabaseQueryEditor.tsx` 按参与表组织结果筛选字段。`services/endpoint_design_join_assist.py` 推荐已添加的同库表并校验联查关系。`services/endpoint_design_assist.py` 通过原 `/endpoint-designs/run` 按联查关系、查询条件、返回字段、映射说明逐步生成并报告进度，能力元数据用 `joinMappingGenerationSteps` 声明顺序。关系有歧义时仅返回预览和问题，后续步骤使用已校验的关系与结果摘要，失败可复用本轮已校验结果重试。整套预览采纳后仍须显式确认。确认时冻结所有引用列并校验取值，Business 投影保留表别名、ON 条件和查询条件各自的语义。
+
+开发阶段孺牛 API 由 `AiChatPanel.tsx` 管理抽屉开关，与数据源和外部 API 共用左栏导航。`DataSourcesPage/RuniuApiManager.tsx` 复用 `WorkbenchDrawer` 的外部点击关闭逻辑，定义关联 Key 和请求字段，经现有数据源 AG-UI 持久化。目录以 `runiuRelatedKey` 区分孺牛接口；字段映射页单独列出候选，并复用外部接口的参数树、暂存和确认。正式来源快照携带关联 Key，确认时校验至少一个请求字段、按原值一一绑定及模板工单返回字段。映射读取、就绪检查和 Build 均核对当前孺牛开关、关联 Key 和字段契约。
+
+每条孺牛接口独占一份数据源配置。列表删除先查询其正式字段映射引用，经用户确认后调用现有数据源删除动作，并按服务端返回目录刷新列表。已确认的映射保留，后续配置须重新选择数据来源。
+
+孺牛 API 的开发阶段由 `services/runiu_endpoint.py` 从正式来源快照和入参绑定投影流程 Key 与字段对应关系。任务规划将孺牛归为模板提供的能力，按既有职责生成业务对象、ApplicationService 和 Controller。DataSource Agent 的 Business 任务按接口挂载并读取 `springboot-runiu-api`，调用模板中的 `RuNiuApplicationService.createRuNiuTicket`。普通外部 API 仍按其自身来源准备 Client。回归覆盖 `tests.test_runiu_binding`。
 
 Endpoint API 映射的 `databaseOperation` 采用 SQL 操作名 `insert`、`select`、`update`、`delete`。后端契约见 `Backend/app/domain/api_design.py`，前端类型见 `Frontend/src/renderer/src/typings/workflow.ts`。字段级 `usage` 表示读写方向，取值为 `read` 或 `write`。
 
@@ -534,6 +540,10 @@ Update this index in the same change when a code change:
 For small local edits that do not change structure or ownership, leave the index alone and mention that no index update was needed.
 
 ## Top-Level Map
+
+- 设计阶段的 ProductPlan 在保留产品边界的前提下增加 `external_integrations`，由 `agents/main/product_planner.py` 根据用户明确的页面动作意图记录 `runiu` 联动；`services/product_plan.py` 校验 `pageId`/`actionId` 引用并在 `workspace/product_plan_documents.py` 的确认 Markdown 中展示。该字段不承载 HTTP、Schema 或业务代码信息，TechnicalPlan 将相关动作的孺牛意图传至接口目录、动作绑定及请求响应 Schema 批次，API 仍由应用自身暴露。
+
+- 新建项目阶段的孺牛接入由 `Frontend/src/renderer/src/components/Welcome/RuniuConfigFields.tsx` 展示开关和固定 `runiu_task` DDL，`Frontend/src/renderer/src/components/Welcome/utils.ts` 将 `runiu.enabled` 写入 canonical `application.json`；后端 `services/application_config/schema.py` 校验该标识，`services/template_reconcile/desired.py` 将启用状态编译为 `runiu` 模板能力，供后续 Template Engine 拉取通用孺牛代码。当前阶段不生成业务 API，也不保存牛牛接口契约。
 
 - 内置表保留数据升级：Studio 的 `/entity-tables/run` 使用 `preview_upgrade` 查询实际表的当前 CREATE，与已保存的目标 CREATE 一起交给 AI 生成 ALTER。升级弹窗可勾选实际表中目标 CREATE 未定义的字段，`removeColumns` 经实时差异核对后生成删列子句，同步字段等普通变更时追加到同一条 ALTER。用户审阅确认后，`execute_upgrade` 通过数据库服务的 `POST /managed-database/datasources/{datasourceKey}/table-alters` 以普通 JSON 提交原语句并获取操作回执。删列在执行前重新核对字段及 SQL，并明确附带 `allowColumnRemoval`。数据库服务只允许操作当前应用拥有的已建表，登记 `ALTER` 操作并异步执行，仍通过原操作记录与结构检查查看结果。无结构差异时入口禁用。见 [实体建表接入](ENTITY_TABLE_EXECUTION.md)。
 - 实体字段差异展示：`EntityFieldDifferences.tsx` 供模拟数据表和建表 DDL 共用。`EntityTableStatus.tsx` 分别展示实时数据库字段与实体字段设计的差异，以及数据库服务返回的实际表与已保存目标建表语句的结构差异。`services/entity_ddl.py` 将目标建表语句的字段名与实体设计比对，经 `/entity-tables/run` 的 `ddlPreview.fieldDifferences` 返回 `kind` 和 `name`。完整 SQL 结构核验仍负责执行判断。

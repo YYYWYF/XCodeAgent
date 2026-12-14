@@ -6,8 +6,8 @@ import './WorkbenchDrawer.less'
 type Props = {
   /** 无障碍名称，用于区分不同抽屉。 */
   label: string
-  /** 宽度档位：列表型内容用 medium，表单/编辑型内容用 wide。 */
-  size?: 'medium' | 'wide'
+  /** 宽度档位：接口清单用 compact，普通列表用 medium，编辑型内容用 wide。 */
+  size?: 'compact' | 'medium' | 'wide'
   /** 点击抽屉外部时触发关闭（可选）。传入后即启用"点击空白收起"行为。 */
   onClose?: () => void
   children: ReactNode

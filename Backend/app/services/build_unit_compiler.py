@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from typing import Any
 
+from app.services.runiu_endpoint import is_runiu_snapshot
 from app.services.authorization_capability_dependency import (
     AUTH_GUARD_UNIT_ID,
     AuthCapabilityDependencyResolution,
@@ -129,7 +130,7 @@ def _with_task_unit_metadata(
             {**design, "sourceSnapshots": snapshots}
             for design in source_refs["endpoint_designs"]
             if (snapshots := [item for item in _dict_items(design.get("sourceSnapshots"))
-                              if item.get("sourceType") in source_types])
+                              if item.get("sourceType") in source_types and not is_runiu_snapshot(item)])
         ]
     if unit_id.startswith(BACKEND_MODULE_PREFIX):
         # 用交付职责裁剪模块上下文，业务任务不会收到其他接口的设计或权限。
@@ -145,7 +146,7 @@ def _with_task_unit_metadata(
                                            if item.get("endpointId") in endpoint_ids]
         source_refs["source_types"] = sorted({item["sourceType"] for design in source_refs["endpoint_designs"]
                                               for item in _dict_items(design.get("sourceSnapshots"))
-                                              if item.get("sourceType")})
+                                              if item.get("sourceType") and not is_runiu_snapshot(item)})
         source_refs["business_descriptions"] = [item for item in canonical_source_refs.get("business_descriptions", [])
                                                 if item.get("endpoint_id") in endpoint_ids]
         if authorization is not None and stage == "controller":

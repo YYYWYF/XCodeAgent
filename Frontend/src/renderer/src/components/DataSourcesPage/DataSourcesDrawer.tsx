@@ -51,7 +51,7 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
   onCloseRef.current = onClose
   const guardRef = useRef<(action: () => void) => void>(() => {})
   const databases = catalog.sources.filter((source): source is DatabaseDataSource => source.type === 'database')
-  const externals = catalog.sources.filter((source): source is ExternalApiDataSource => source.type === 'external_api')
+  const externals = catalog.sources.filter((source): source is ExternalApiDataSource => source.type === 'external_api' && !source.runiuRelatedKey)
   const activeExternal = externals.find((source) => source.id === tab) || externals[0]
   const database = databases.find((source) => source.id === tab)
   const defaultDirectory = activeExternal?.directories.find((directory) => directory.name === '默认目录')
@@ -231,7 +231,7 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
     setSaving(true)
     try {
       const response = await requestDataSourceDetails(workspaceRoot, sourceId)
-      const latest = response.sources.find((source): source is ExternalApiDataSource => source.type === 'external_api' && source.id === sourceId)
+      const latest = response.sources.find((source): source is ExternalApiDataSource => source.type === 'external_api' && !source.runiuRelatedKey && source.id === sourceId)
       const directory = latest?.directories.find((item) => item.id === directoryId)
       if (!latest || !directory) throw new Error('目标目录已不存在，请重新选择。')
       let next: DataSourceOperation

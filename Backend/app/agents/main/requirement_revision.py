@@ -21,11 +21,12 @@ from app.services.requirement_spec import validate_authorization_requirements, v
 from app.services.requirement_spec_merger import (
     requirement_revision_diff, strip_change_status, with_page_design_overview_diff,
 )
+from app.services.application_config import read_application_config
 from app.services.product_plan import _authorization_targets, requirement_spec_sha256, validate_product_plan
 from app.tools.ask_user import AskUserInput, build_ask_user_payload
 
 SPEC_FIELDS = ("app_info", "summary", "user_roles", "feature_modules", "pages", "entities", "business_flows", "authorization_requirements", "authentication_requirements", "acceptance_criteria")
-PRODUCT_FIELDS = ("app", "business_flows", "pages", "product_acceptance_criteria")
+PRODUCT_FIELDS = ("app", "business_flows", "pages", "external_integrations", "product_acceptance_criteria")
 
 
 def requirement_revision_document(spec: dict, product: dict | None) -> dict:
@@ -176,7 +177,15 @@ def generate_requirement_revision(state: dict, existing_spec: dict, request: str
         if product:
             product_markdown = edited_product_plan_markdown(state, product)
             if product_markdown is not None:
-                product = sync_product_plan_from_markdown(product, spec, product_markdown)
+                workspace = str(state.get("workspace") or "").strip()
+                application = read_application_config(workspace) if workspace else {}
+                runiu = application.get("runiu") if isinstance(application, dict) else {}
+                product = sync_product_plan_from_markdown(
+                    product,
+                    spec,
+                    product_markdown,
+                    runiu_enabled=isinstance(runiu, dict) and runiu.get("enabled") is True,
+                )
     request = without_redundant_original_prefix(request)
     if continuing:
         # 重试可能带着已形成的多层信封；先折叠，再只在冻结原文缺席时补回，避免继续膨胀。

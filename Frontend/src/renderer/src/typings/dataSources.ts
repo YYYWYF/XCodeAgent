@@ -82,6 +82,7 @@ export type ExternalApiDataSource = {
   id: string
   name: string
   baseUrl: string
+  runiuRelatedKey?: string
   baseUrlConfigKey?: string
   timeoutMs: number
   headers: DataSourceHeader[]

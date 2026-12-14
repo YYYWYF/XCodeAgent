@@ -35,6 +35,7 @@ _MODEL_ROOT_KEYS = {
     "app",
     "business_flows",
     "pages",
+    "external_integrations",
     "product_acceptance_criteria",
 }
 _PRODUCT_PLAN_KEYS = {
@@ -45,6 +46,7 @@ _PRODUCT_PLAN_KEYS = {
     "app",
     "business_flows",
     "pages",
+    "external_integrations",
     "authorizationTargets",
     "product_acceptance_criteria",
     "confirmation_status",
@@ -66,6 +68,14 @@ _MODEL_PAGE_KEYS = {
 _OPTIONAL_PAGE_KEYS = {"state_requirements"}
 _MODEL_INFORMATION_ITEM_KEYS = {"itemId", "label", "description"}
 _MODEL_APP_KEYS = {"name", "summary"}
+_MODEL_EXTERNAL_INTEGRATION_KEYS = {
+    "integrationId",
+    "system",
+    "pageId",
+    "actionId",
+    "purpose",
+    "required",
+}
 _MODEL_ACTION_KEYS = {
     "actionId",
     "name",
@@ -164,11 +174,36 @@ def validate_product_plan_model_output(
     剥离 `_change_status` 的干净版，只看标记会得到空集。
     """
 
-    errors = _exact_keys(agent_plan, _MODEL_ROOT_KEYS, "ProductPlan 模型输出")
+    agent_plan_for_keys = {
+        "external_integrations": [],
+        **agent_plan,
+    }
+    errors = _exact_keys(agent_plan_for_keys, _MODEL_ROOT_KEYS, "ProductPlan 模型输出")
     errors.extend(_exact_keys(agent_plan.get("app"), _MODEL_APP_KEYS, "ProductPlan 模型输出.app"))
     for field in ("business_flows", "product_acceptance_criteria"):
         if not isinstance(agent_plan.get(field), list):
             errors.append(f"ProductPlan 模型输出.{field} 必须是 JSON 数组。")
+    external_integrations = agent_plan.get("external_integrations", [])
+    if not isinstance(external_integrations, list):
+        errors.append("ProductPlan 模型输出.external_integrations 必须是 JSON 数组。")
+    else:
+        for index, integration in enumerate(external_integrations):
+            location = f"ProductPlan 模型输出.external_integrations[{index}]"
+            errors.extend(_exact_keys(integration, _MODEL_EXTERNAL_INTEGRATION_KEYS, location))
+            if not isinstance(integration, dict):
+                continue
+            if str(integration.get("system") or "").strip() != "runiu":
+                errors.append(f"{location}.system 当前只能是 runiu。")
+            if not _is_lower_snake_case(integration.get("integrationId")):
+                errors.append(f"{location}.integrationId 必须为 lower_snake_case。")
+            if not _is_lower_snake_case(integration.get("pageId")):
+                errors.append(f"{location}.pageId 必须为 lower_snake_case。")
+            if not _is_lower_snake_case(integration.get("actionId")):
+                errors.append(f"{location}.actionId 必须为 lower_snake_case。")
+            if not isinstance(integration.get("required"), bool):
+                errors.append(f"{location}.required 必须是布尔值。")
+            if not str(integration.get("purpose") or "").strip():
+                errors.append(f"{location}.purpose 不能为空。")
     pages = agent_plan.get("pages")
     if not isinstance(pages, list):
         return [*errors, "ProductPlan 模型输出.pages 必须是 JSON 数组。"]
@@ -696,6 +731,7 @@ def create_product_plan(
     existing_plan: dict[str, Any] | None = None,
     carried_pages: dict[str, dict[str, Any]] | None = None,
     deleted_page_ids: set[str] | None = None,
+    runiu_enabled: bool = False,
 ) -> dict[str, Any]:
     """从已确认 RequirementSpec 构造产品确认用 ProductPlan。
 
@@ -721,6 +757,11 @@ def create_product_plan(
         },
         "business_flows": _dict_items(requirement_spec.get("business_flows")),
         "pages": pages,
+        "external_integrations": _normalized_external_integrations(
+            (agent_plan or {}).get("external_integrations"),
+            pages,
+            enabled=runiu_enabled,
+        ),
         # 映射只追踪已确认业务规则到产品稳定目标，不包含角色、资源键或策略键。
         "authorizationTargets": _authorization_targets(requirement_spec, pages),
         "product_acceptance_criteria": product_acceptance_criteria(
@@ -730,6 +771,43 @@ def create_product_plan(
         "confirmation_status": "pending_user_confirmation",
     }
     return plan
+
+
+def _normalized_external_integrations(
+    value: Any,
+    pages: list[dict[str, Any]],
+    *,
+    enabled: bool,
+) -> list[dict[str, Any]]:
+    """规范设计阶段的孺牛产品意图，只保留已启用能力和现有页面动作引用。"""
+
+    if not enabled or not isinstance(value, list):
+        return []
+    page_actions = {
+        (str(page.get("pageId") or ""), str(action.get("actionId") or ""))
+        for page in pages
+        if isinstance(page, dict)
+        for action in _dict_items(page.get("actions"))
+    }
+    result: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        page_id = str(item.get("pageId") or "").strip()
+        action_id = str(item.get("actionId") or "").strip()
+        if (page_id, action_id) not in page_actions or (page_id, action_id) in seen:
+            continue
+        seen.add((page_id, action_id))
+        result.append({
+            "integrationId": str(item.get("integrationId") or f"{page_id}_{action_id}_runiu").strip(),
+            "system": "runiu",
+            "pageId": page_id,
+            "actionId": action_id,
+            "purpose": str(item.get("purpose") or "该产品操作需要联动孺牛。").strip(),
+            "required": bool(item.get("required")),
+        })
+    return result
 
 
 # 生成/同步过程的**溯源元数据与生命周期状态**，不属于用户确认的业务内容，且每次
@@ -808,7 +886,11 @@ def validate_product_plan(
     ]
     actual = [str(item.get("pageId") or "").strip() for item in _dict_items(product_plan.get("pages"))]
     errors: list[str] = []
-    errors.extend(_exact_keys(product_plan, _PRODUCT_PLAN_KEYS, "ProductPlan"))
+    product_plan_for_keys = {
+        "external_integrations": [],
+        **product_plan,
+    }
+    errors.extend(_exact_keys(product_plan_for_keys, _PRODUCT_PLAN_KEYS, "ProductPlan"))
     if product_plan.get("schema_version") != PRODUCT_PLAN_SCHEMA_VERSION:
         errors.append(f"ProductPlan.schema_version 必须为 {PRODUCT_PLAN_SCHEMA_VERSION}。")
     if str(product_plan.get("requirement_spec_sha256") or "") != requirement_spec_sha256(requirement_spec):
@@ -832,6 +914,25 @@ def validate_product_plan(
         not isinstance(item, str) for item in acceptance_criteria
     ):
         errors.append("ProductPlan.product_acceptance_criteria 必须是字符串数组。")
+    integrations = product_plan.get("external_integrations", [])
+    if not isinstance(integrations, list):
+        errors.append("ProductPlan.external_integrations 必须是 JSON 数组。")
+    else:
+        for index, integration in enumerate(integrations):
+            location = f"ProductPlan.external_integrations[{index}]"
+            errors.extend(_exact_keys(integration, _MODEL_EXTERNAL_INTEGRATION_KEYS, location))
+            if not isinstance(integration, dict):
+                continue
+            page_id = str(integration.get("pageId") or "").strip()
+            action_id = str(integration.get("actionId") or "").strip()
+            if str(integration.get("system") or "").strip() != "runiu":
+                errors.append(f"{location}.system 当前只能是 runiu。")
+            if (page_id, action_id) not in {
+                (str(page.get("pageId") or ""), str(action.get("actionId") or ""))
+                for page in _dict_items(product_plan.get("pages"))
+                for action in _dict_items(page.get("actions"))
+            }:
+                errors.append(f"{location} 必须引用 ProductPlan 中已存在的 pageId/actionId。")
     if expected != actual:
         errors.append("ProductPlan.pages 必须与 RequirementSpec.pages 一一对应且保持顺序。")
     if any(not _is_lower_snake_case(page_id) for page_id in actual):

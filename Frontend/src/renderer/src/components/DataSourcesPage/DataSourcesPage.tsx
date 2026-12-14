@@ -116,7 +116,7 @@ export default function DataSourcesPage({ theme, workspaceRoot, externalOnly = f
   const catalogRequestRef = useRef(0)
   const operationRequestRef = useRef(0)
   const databaseSources = useMemo(() => (catalog?.sources || []).filter((source): source is DatabaseDataSource => source.type === 'database'), [catalog])
-  const apiSources = useMemo(() => (catalog?.sources || []).filter((source): source is ExternalApiDataSource => source.type === 'external_api' && (!sourceId || source.id === sourceId)), [catalog, sourceId])
+  const apiSources = useMemo(() => (catalog?.sources || []).filter((source): source is ExternalApiDataSource => source.type === 'external_api' && !source.runiuRelatedKey && (!sourceId || source.id === sourceId)), [catalog, sourceId])
   const managerDetails = useOperationDetails({ workspaceRoot, sourceId: managerSourceId, operationId: managerOperationId, open: managerOpen, catalog })
 
   /** 读取最新目录并在工作区切换时丢弃过期响应。 */

@@ -12,7 +12,9 @@ from app.services.builtin_skills import (
     SPRINGBOOT_BACKEND_BUSINESS_SKILL_NAME,
     SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME,
     SPRINGBOOT_BACKEND_FOUNDATION_SKILL_NAME,
+    SPRINGBOOT_RUNIU_API_SKILL_NAME,
 )
+from app.services.runiu_endpoint import is_runiu_snapshot, runiu_snapshot
 from app.services.unit_task_manifest import BACKEND_STAGE_LABELS
 
 
@@ -67,7 +69,7 @@ def task_data_source_types(tasks: list[dict[str, Any]]) -> set[str]:
         for task in tasks
         for design in task_endpoint_designs(task)
         for snapshot in _dict_items(design.get("sourceSnapshots"))
-        if str(snapshot.get("sourceType") or "").strip()
+        if str(snapshot.get("sourceType") or "").strip() and not is_runiu_snapshot(snapshot)
     }
 
 
@@ -108,6 +110,8 @@ def task_execution_config(task: dict[str, Any]) -> DataSourceExecutionConfig:
             for source in source_types
         )
         references.append(f"{skill_root}references/business-error-handling.md")
+        if any(runiu_snapshot(design) for design in task_endpoint_designs(task)):
+            references.append(f"{BUILTIN_SKILLS_VIRTUAL_ROOT}{SPRINGBOOT_RUNIU_API_SKILL_NAME}/SKILL.md")
     else:
         # Controller 仅在已确认端点声明资源点时读取权限参考。
         source_refs = task.get("source_refs") or {}
@@ -149,7 +153,8 @@ def batch_required_builtin_skill_names(
     """按任务顺序去重当前批次需要挂载的阶段 Skill 目录名。"""
 
     return tuple(
-        _dedupe(task_execution_config(task).skill_name for task in tasks)
+        _dedupe(path.removeprefix(BUILTIN_SKILLS_VIRTUAL_ROOT).split("/", 1)[0]
+                for task in tasks for path in task_execution_config(task).instruction_paths)
     )
 
 

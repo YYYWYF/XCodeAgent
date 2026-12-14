@@ -39,6 +39,7 @@ export type ApiDesignDatabaseMetadata = {
 }
 
 export type ApiDesignExternalOperationMetadata = {
+  runiuRelatedKey?: string
   sourceId?: string
   sourceName?: string
   directoryId?: string

@@ -22,6 +22,7 @@ import {
 import { TabHintInput } from './components/TabHintInput'
 import DatasourceConfigFields from './DatasourceConfigFields'
 import ApplicationConfigEditor from './ApplicationConfigEditor'
+import RuniuConfigFields from './RuniuConfigFields'
 
 const { Text } = Typography
 
@@ -294,12 +295,23 @@ export default function ApplicationForm({
       <ApplicationConfigEditor
         form={form}
         lockedCapabilities={lockedCapabilities}
-        administratorBaseline={mode !== 'create' && persistedValues.authorization.enabled ? persistedValues.authorization.initialAdministratorSubjects : []}
         mode={mode}
         visiblePaths={[
           'auth.enable', 'auth.yht.clientId', 'auth.yht.privateKey', 'auth.yht.publicKey',
           'auth.yht.centerPublicKey', 'auth.yht.centerUri', 'auth.yht.authorizeUri', 'auth.yht.redirectUri',
-          'auth.yht.endUrl', 'auth.yht.logoutShareJs', 'authorization.enabled',
+          'auth.yht.endUrl', 'auth.yht.logoutShareJs'
+        ]}
+      />
+
+      {!isSettingsMode ? <RuniuConfigFields form={form} /> : null}
+
+      <ApplicationConfigEditor
+        form={form}
+        lockedCapabilities={lockedCapabilities}
+        administratorBaseline={mode !== 'create' && persistedValues.authorization.enabled ? persistedValues.authorization.initialAdministratorSubjects : []}
+        mode={mode}
+        visiblePaths={[
+          'authorization.enabled',
           'authorization.initialAdministratorSubjects', 'authorization.api.baseUrl', 'authorization.api.viewId'
         ]}
       />
