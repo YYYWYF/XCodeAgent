@@ -51,6 +51,11 @@ type Props = {
   waitingForInput?: boolean
 }
 
+/** 审查失败时同步展开外层轨迹和内部原因，避免重新打开会话后遗漏诊断。 */
+function isFailedReview(step: ProcessStepRecord): boolean {
+  return step.nodeName === 'code_review' && step.status === 'failed'
+}
+
 /** 渲染一条可折叠的 Agent 执行轨迹，并在测试步骤中保留结构化检查结果。 */
 export default function ProcessSteps({
   workspaceRoot,
@@ -87,6 +92,7 @@ export default function ProcessSteps({
           step.nodeName || ''
         ) && (step.authorizationBootstrap?.requiresManualAction || step.authorizationBootstrap?.nextAction === 'refresh_seed')
     )
+  const hasReviewFailure = steps.some(isFailedReview)
   const hasTestChecklist = steps.some((step) => Boolean(step.checks?.length))
   const hasProjectPlanUpdate = steps.some((step) => Boolean(step.projectPlanUpdate))
   const hasWorkspaceInspection = steps.some((step) => Boolean(step.workspaceInspection))
@@ -101,6 +107,7 @@ export default function ProcessSteps({
   const [open, setOpen] = useState(
     loading ||
       waitingForInput ||
+      hasReviewFailure ||
       hasProjectPlanUpdate ||
       hasWorkspaceInspection ||
       hasPendingDagCompletion ||
@@ -111,6 +118,7 @@ export default function ProcessSteps({
     if (
       loading ||
       waitingForInput ||
+      hasReviewFailure ||
       hasTestChecklist ||
       hasProjectPlanUpdate ||
       hasWorkspaceInspection ||
@@ -120,6 +128,7 @@ export default function ProcessSteps({
       setOpen(true)
     }
   }, [
+    hasReviewFailure,
     hasPendingDagCompletion,
     hasAuthorizationWarning,
     hasProjectPlanUpdate,
@@ -304,7 +313,8 @@ export function ProcessStep({
   const hasDetail = Boolean(step.detail.trim())
   const hasResult = Boolean(step.result?.trim())
   const hasToolActivity = toolSteps.length > 0
-  const titleOnly = isCompactProcessStepNode(step.nodeName)
+  const reviewFailed = isFailedReview(step)
+  const titleOnly = isCompactProcessStepNode(step.nodeName, step.status)
   const expandable =
     (!titleOnly || hasToolActivity) &&
     (hasDetail ||
@@ -336,6 +346,7 @@ export function ProcessStep({
       !isDefaultCollapsedNode &&
       !collapseConversationDetail &&
       (step.status === 'running' ||
+        reviewFailed ||
         awaitingInput ||
         hasChecks ||
         hasBuildRun ||
@@ -353,6 +364,7 @@ export function ProcessStep({
     if (
       expandable &&
       (step.status === 'running' ||
+        reviewFailed ||
         awaitingInput ||
         hasChecks ||
         hasBuildRun ||
@@ -367,6 +379,7 @@ export function ProcessStep({
     }
   }, [
     collapseConversationDetail,
+    reviewFailed,
     awaitingInput,
     expandable,
     hasBuildRun,
@@ -468,7 +481,9 @@ export function ProcessStep({
           !hasAuthorizationBootstrap &&
           step.detail && (
             <DetailBlock
-              label={step.kind === 'reasoning' ? '思考内容' : '动作详情'}
+              label={
+                reviewFailed ? '失败原因' : step.kind === 'reasoning' ? '思考内容' : '动作详情'
+              }
               value={step.detail}
             />
           )}

@@ -740,6 +740,16 @@ def _workflow_event_state(value: dict[str, Any]) -> dict[str, Any]:
     return context
 
 
+def _failed_step_message(update: dict[str, Any]) -> str:
+    """优先展示本次失败的具体原因，缺失时保留节点摘要。"""
+
+    for key in ("error", "message"):
+        reason = _safe_public_text(update.get(key), 2_000)
+        if reason:
+            return reason
+    return "未提供具体错误原因，请查看执行记录。"
+
+
 def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, Any]:
     """把节点内部更新投射为前端可展示的摘要和结构化数据。"""
 
@@ -768,8 +778,10 @@ def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, A
             update.get("code_review_result"), update.get("code_review_report_path")
         )
         return {
-            "message": str(
-                update.get("message") or result.get("summary") or "前后端代码审查完成。"
+            "message": (
+                _failed_step_message(update)
+                if update.get("status") == "failed"
+                else str(update.get("message") or result.get("summary") or "前后端代码审查完成。")
             ),
             "data": {
                 "codeReviewResult": result,
@@ -1186,7 +1198,11 @@ def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, A
         }
     if node_name in {"finalize_project", "handle_failure"}:
         return {
-            "message": f"状态={update.get('status')}",
+            "message": (
+                _failed_step_message(update)
+                if node_name == "handle_failure"
+                else f"状态={update.get('status')}"
+            ),
             "data": {"status": update.get("status"), "phase": update.get("phase")},
         }
     return {"message": "", "data": {}}

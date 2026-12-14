@@ -37,7 +37,7 @@ const WORKFLOW_NODE_LABELS: Record<string, string> = {
   handle_failure: '失败处理'
 }
 
-// 审查与验收阶段只展示步骤标题，隐藏内部动作摘要并禁用步骤展开交互。
+// 审查失败需保留诊断，其余审查与验收步骤仅展示标题。
 const COMPACT_PROCESS_STEP_NODES = new Set([
   'review_phase_confirmation',
   'code_review',
@@ -51,7 +51,11 @@ const COMPACT_PROCESS_STEP_NODES = new Set([
 const HIDDEN_RUNNING_ACCEPTANCE_NODES = new Set(['acceptance_review', 'acceptance'])
 
 /** 判断步骤是否只应展示标题，避免审查与验收阶段泄露内部动作摘要。 */
-export function isCompactProcessStepNode(nodeName?: string): boolean {
+export function isCompactProcessStepNode(
+  nodeName: ProcessStepRecord['nodeName'],
+  status: ProcessStepRecord['status']
+): boolean {
+  if (nodeName === 'code_review' && status === 'failed') return false
   return COMPACT_PROCESS_STEP_NODES.has(String(nodeName || ''))
 }
 
@@ -239,7 +243,9 @@ export function processStepsForMessageDisplay(
       )
   )
   return stableSteps.map((step) =>
-    isCompactProcessStepNode(step.nodeName) ? { ...step, detail: '', result: '' } : step
+    isCompactProcessStepNode(step.nodeName, step.status)
+      ? { ...step, detail: '', result: '' }
+      : step
   )
 }
 
