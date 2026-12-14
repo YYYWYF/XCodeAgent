@@ -44,6 +44,8 @@ TechnicalPlan 恢复仍按实时 Runtime → 当前 Thread checkpoint → 当前
 
 开发阶段孺牛 API 由 `AiChatPanel.tsx` 管理抽屉开关，与数据源和外部 API 共用左栏导航。`DataSourcesPage/RuniuApiManager.tsx` 复用 `WorkbenchDrawer` 的外部点击关闭逻辑，定义关联 Key 和请求字段，经现有数据源 AG-UI 持久化。目录以 `runiuRelatedKey` 区分孺牛接口；字段映射页单独列出候选，并复用外部接口的参数树、暂存和确认。正式来源快照携带关联 Key，确认时校验至少一个请求字段、按原值一一绑定及模板工单返回字段。映射读取、就绪检查和 Build 均核对当前孺牛开关、关联 Key 和字段契约。
 
+每条孺牛接口独占一份数据源配置。列表删除先查询其正式字段映射引用，经用户确认后调用现有数据源删除动作，并按服务端返回目录刷新列表。已确认的映射保留，后续配置须重新选择数据来源。
+
 孺牛 API 的开发阶段由 `services/runiu_endpoint.py` 从正式来源快照和入参绑定投影流程 Key 与字段对应关系。任务规划将孺牛归为模板提供的能力，按既有职责生成业务对象、ApplicationService 和 Controller。DataSource Agent 的 Business 任务按接口挂载并读取 `springboot-runiu-api`，调用模板中的 `RuNiuApplicationService.createRuNiuTicket`。普通外部 API 仍按其自身来源准备 Client。回归覆盖 `tests.test_runiu_binding`。
 
 Endpoint API 映射的 `databaseOperation` 采用 SQL 操作名 `insert`、`select`、`update`、`delete`。后端契约见 `Backend/app/domain/api_design.py`，前端类型见 `Frontend/src/renderer/src/typings/workflow.ts`。字段级 `usage` 表示读写方向，取值为 `read` 或 `write`。

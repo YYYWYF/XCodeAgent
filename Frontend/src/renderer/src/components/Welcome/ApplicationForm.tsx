@@ -292,6 +292,17 @@ export default function ApplicationForm({
         </section>
       )}
 
+      <ApplicationConfigEditor
+        form={form}
+        lockedCapabilities={lockedCapabilities}
+        mode={mode}
+        visiblePaths={[
+          'auth.enable', 'auth.yht.clientId', 'auth.yht.privateKey', 'auth.yht.publicKey',
+          'auth.yht.centerPublicKey', 'auth.yht.centerUri', 'auth.yht.authorizeUri', 'auth.yht.redirectUri',
+          'auth.yht.endUrl', 'auth.yht.logoutShareJs'
+        ]}
+      />
+
       {!isSettingsMode ? <RuniuConfigFields form={form} /> : null}
 
       <ApplicationConfigEditor
@@ -300,9 +311,7 @@ export default function ApplicationForm({
         administratorBaseline={mode !== 'create' && persistedValues.authorization.enabled ? persistedValues.authorization.initialAdministratorSubjects : []}
         mode={mode}
         visiblePaths={[
-          'auth.enable', 'auth.yht.clientId', 'auth.yht.privateKey', 'auth.yht.publicKey',
-          'auth.yht.centerPublicKey', 'auth.yht.centerUri', 'auth.yht.authorizeUri', 'auth.yht.redirectUri',
-          'auth.yht.endUrl', 'auth.yht.logoutShareJs', 'authorization.enabled',
+          'authorization.enabled',
           'authorization.initialAdministratorSubjects', 'authorization.api.baseUrl', 'authorization.api.viewId'
         ]}
       />
