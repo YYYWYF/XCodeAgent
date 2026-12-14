@@ -178,7 +178,8 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         const pages = (plan.pages as Record<string, unknown>[]).map((page) => {
           const start = Number(/^L(\d+)-L\d+$/.exec(String(page.sourceRef))?.[1])
           const heading = lines[start - 1] || ''
-          const [, id, name] = /^\s*###\s+页面\s+`(\w+)`\s+(.+)$/.exec(heading) || []
+          // 与后端 parse_prd 一致，页面规划下的二级标题是页面，三级标题是功能。
+          const [, id, name] = /^\s*##\s+页面\s+`(\w+)`\s+(.+)$/.exec(heading) || []
           if (!name || id !== page.pageId || seen.has(id) || typeof page.path !== 'string' || !page.path) {
             throw new SyntaxError('页面索引与原文不一致')
           }

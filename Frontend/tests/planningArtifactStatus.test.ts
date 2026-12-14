@@ -29,8 +29,8 @@ test('endpoint 文件路径保留完整复合身份且长度固定', () => {
 
 /** 创建完整当前正式规划，再替换单项状态以复现修订期间的工作台读取。 */
 async function writeWorkbenchPlans(workspaceRoot: string, addNotice = false): Promise<void> {
-  const prd = '# 需求\r\n### 页面 `help` 帮助页\r\n说明' +
-    (addNotice ? '\r\n### 页面 `notice` 公告页\r\n公告说明' : '')
+  const prd = '# 页面规划\r\n## 页面 `help` 帮助页\r\n说明' +
+    (addNotice ? '\r\n## 页面 `notice` 公告页\r\n公告说明' : '')
   const stamp = { sourceSha256: createHash('sha256').update(prd).digest('hex'), confirmation_status: 'confirmed' }
   const pages = [{ pageId: 'help', path: '/page/help', sourceRef: 'L2-L3' }]
   if (addNotice) {
@@ -200,6 +200,26 @@ test('工作台保留本轮待删除的页面', async () => {
     const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.deepEqual((result.productPlan?.pages as unknown[])[1], { ...page, _change_status: 'deleted' })
     assert.deepEqual(result.invalid, [])
+  })
+})
+
+/** 页面索引必须指向同一 ID 的二级页面标题，不能误读下一级内容。 */
+test('页面目录拒绝标题层级或标识错误的索引', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const specs = path.join(workspaceRoot, '.devagentstudio', 'specs')
+    const productPath = path.join(specs, 'product.json')
+    const product = JSON.parse(await fs.readFile(productPath, 'utf8'))
+    for (const heading of ['### 页面 `help` 帮助页', '## 页面 `other` 帮助页']) {
+      const prd = `# 页面规划\n${heading}\n说明`
+      const sourceSha256 = createHash('sha256').update(prd).digest('hex')
+      await fs.writeFile(path.join(specs, 'product.md'), prd)
+      await fs.writeFile(productPath, JSON.stringify({ ...product, sourceSha256 }))
+      const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+      assert.equal(result.productPlan, undefined)
+      assert.deepEqual(result.catalogIssues, [{ source: 'product', reason: 'invalid' }])
+      assert.ok(result.technicalPlan)
+    }
   })
 })
 
