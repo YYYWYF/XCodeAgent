@@ -22,9 +22,11 @@ import {
 import { TabHintInput } from './components/TabHintInput'
 import DatasourceConfigFields from './DatasourceConfigFields'
 import ApplicationConfigEditor from './ApplicationConfigEditor'
-import RequirementImageInputs from '../RequirementDescriptionEditor/MaterialInputs'
+import RequirementMaterialInputs from '../RequirementDescriptionEditor/MaterialInputs'
 
 const { Text } = Typography
+
+type ApplicationFormPatch = Parameters<FormInstance<ApplicationDraft>['setFieldsValue']>[0]
 
 type Props = {
   form: FormInstance<ApplicationDraft>
@@ -78,10 +80,19 @@ export default function ApplicationForm({
   const persistedValues = initialValues ?? initialApplicationDraft
   const menusEnabled = Form.useWatch(['menus', 'enable'], form) ?? true
   const authEnabled = Form.useWatch(['auth', 'enable'], form) ?? persistedValues.auth.enable
+  const authorizationEnabled = Form.useWatch(['authorization', 'enabled'], form) ?? persistedValues.authorization.enabled
   const projectPath = Form.useWatch('projectPath', form) ?? persistedValues.projectPath
   const terminal = Form.useWatch('terminal', form) ?? persistedValues.terminal
   const branchName = Form.useWatch('branchName', form) ?? persistedValues.branchName
   const rootPath = Form.useWatch(['menus', 'rootPath'], form) ?? persistedValues.menus.rootPath
+  const requirementFiles = Form.useWatch('requirementFiles', form) ?? []
+  const requirementDescription = Form.useWatch('senario', form) ?? ''
+  const recognitionContext = `用户补充需求：${requirementDescription}\n权限控制：${authorizationEnabled ? '启用' : '不启用'}`
+
+  /** Ant Design 的递归补丁类型不接受外部 JSON unknown；这里仍按完整草稿字段限制调用方。 */
+  const updateDraftFields = (values: Partial<ApplicationDraft>): void => {
+    form.setFieldsValue(values as ApplicationFormPatch)
+  }
 
   return (
     <Form
@@ -178,34 +189,52 @@ export default function ApplicationForm({
           </Form.Item>
         </div>
         <ApplicationConfigEditor form={form} mode={mode} visiblePaths={['appIcon']} />
+        {!isSettingsMode && (
+          <Form.Item
+            className={cx('requirement-material-item')}
+            label="需求材料"
+            name="requirementImages"
+            dependencies={['requirementFiles', 'requirementMaterialsMerged']}
+            rules={[{
+              /** 失败、待识别和未合并的材料都必须由用户显式处理，不能静默略过。 */
+              validator: (_rule, images?: ApplicationDraft['requirementImages']) => {
+                const files = form.getFieldValue('requirementFiles') as ApplicationDraft['requirementFiles'] ?? []
+                if (images?.some((image) => image.status !== 'recognized' || !image.evidence) ||
+                    files.some((file) => file.status !== 'recognized' || !file.evidence?.entries.length)) {
+                  return Promise.reject(new Error('请等待材料识别完成，并重试或移除失败材料。'))
+                }
+                if ((images?.length || files.length) && !form.getFieldValue('requirementMaterialsMerged')) {
+                  return Promise.reject(new Error('请点击“合并到需求描述”，预览并应用合并结果后再创建。'))
+                }
+                return Promise.resolve()
+              }
+            }]}
+          >
+            <RequirementMaterialInputs
+              disabled={disabled}
+              files={requirementFiles}
+              onFilesChange={(files) => updateDraftFields({ requirementFiles: files })}
+              description={requirementDescription}
+              recognitionContext={recognitionContext}
+              onDescriptionChange={(senario) => updateDraftFields({ senario })}
+              onMergedChange={(requirementMaterialsMerged) => updateDraftFields({ requirementMaterialsMerged })}
+            />
+          </Form.Item>
+        )}
         <Form.Item
           className={cx('application-form-scenario')}
           label="应用需求描述"
           name="senario"
           rules={isSettingsMode ? undefined : [{
-            // 截图材料有独立校验；这里只要求文字与图片至少有一种输入。
-            validator: (_rule, value?: string) => value?.trim() || form.getFieldValue('requirementImages')?.length
-              ? Promise.resolve() : Promise.reject(new Error('请输入应用需求描述，或添加截图。'))
+            /** 材料最终也必须合并成文字需求，不能只凭附件绕过需求确认。 */
+            validator: (_rule, value?: string) => value?.trim() || form.getFieldValue('requirementImages')?.length ||
+              form.getFieldValue('requirementFiles')?.length
+              ? Promise.resolve() : Promise.reject(new Error('请输入应用需求描述，或添加需求材料。'))
           }]}
-          dependencies={isSettingsMode ? undefined : ['requirementImages']}
+          dependencies={isSettingsMode ? undefined : ['requirementImages', 'requirementFiles']}
         >
           <RequirementDescriptionEditor readOnly={isSettingsMode} rows={18} />
         </Form.Item>
-        {!isSettingsMode && (
-          <Form.Item
-            className={cx('requirement-material-item')}
-            label="参考截图"
-            name="requirementImages"
-            rules={[{
-              // 不默默略过失败或未识别的文件，由用户主动重试或移除。
-              validator: (_rule, images?: ApplicationDraft['requirementImages']) =>
-                images?.some((image) => image.status !== 'recognized' || !image.evidence)
-                  ? Promise.reject(new Error('请先识别已选截图，或移除不使用的截图。')) : Promise.resolve()
-            }]}
-          >
-            <RequirementImageInputs disabled={disabled} />
-          </Form.Item>
-        )}
         <Form.Item
           label="码云地址"
           name="repoUrl"

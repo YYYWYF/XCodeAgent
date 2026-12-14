@@ -43,6 +43,8 @@ class UiDesignGenerationTask:
     action: str
     template_id: str = ""
     screenshot_visual_notes: tuple[str, ...] = ()
+    screenshot_material_ids: tuple[str, ...] = ()
+    screenshot_reference_images: tuple[dict[str, Any], ...] = ()
 
 
 class UiDesignGenerationCancelled(RuntimeError):
@@ -67,13 +69,15 @@ def generate_page_entry(task: UiDesignGenerationTask, *, should_cancel: Callable
         else:
             code = generate_page_react_code(
                 task.spec_page, task.page_key, task.project_dir, should_cancel=should_cancel,
-                **({"screenshot_visual_notes": task.screenshot_visual_notes} if task.screenshot_visual_notes else {}),
+                screenshot_visual_notes=task.screenshot_visual_notes,
+                screenshot_reference_images=task.screenshot_reference_images,
             )
         if should_cancel():
             raise UiDesignGenerationCancelled("页面设计生成已取消。")
         return build_ui_page_manifest(task.spec_page, page_key=task.page_key, code=code,
             status="confirmed", template_id=task.template_id,
-            template_source_path=f"src/renderer/src/templates/{task.template_id}" if task.template_id else "")
+            template_source_path=f"src/renderer/src/templates/{task.template_id}" if task.template_id else "",
+            screenshot_material_ids=task.screenshot_material_ids if task.action == "regenerate" else ())
     except (UiDesignGenerationCancelled, UiDesignStreamCancelled) as exc:
         raise UiDesignGenerationCancelled("页面设计生成已取消。") from exc
     except Exception as exc:

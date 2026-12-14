@@ -383,9 +383,21 @@ def requirements(state: ProjectState) -> dict:
         interaction,
         application_planning_scope=application_planning_scope,
     )
-    # 图片只提供业务观察，不混入用户原文或权限事实提取；版本切换也不会沿用首轮材料。
+    # 同批图片共享的联合候选只注入一次，每张原图的名称与摘要仍分别保留来源。
     images = read_requirement_materials(workspace or "", state.get("active_thread_id", "")) if application_planning_scope else []
-    material_context = {"screenshot_observations": tuple((image.page_name, image.observations) for image in images)} if images else {}
+    screenshot_materials = []
+    joint_candidates = set()
+    for image in images:
+        recognition = image.recognition
+        key = json.dumps(recognition, ensure_ascii=False, sort_keys=True) if recognition else ""
+        duplicate = bool(key and key in joint_candidates)
+        if key:
+            joint_candidates.add(key)
+        screenshot_materials.append({
+            "name": image.name, "pageName": image.page_name, "observations": image.observations,
+            **({} if duplicate else {"recognition": recognition}),
+        })
+    material_context = {"screenshot_observations": tuple(screenshot_materials)} if screenshot_materials else {}
     analysis = analyze_requirements_with_chat_model(
         analysis_request,
         existing_spec=llm_reference_spec,

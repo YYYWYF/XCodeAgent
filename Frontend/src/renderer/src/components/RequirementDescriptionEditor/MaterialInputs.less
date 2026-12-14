@@ -1,0 +1,79 @@
+// 三类材料列表沿用新建弹窗变量，浅色和深色主题共用同一语义配色。
+.@{class-prefix}-requirement-material-thumbnail {
+  display: inline-grid;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 48px;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--modal-border);
+  border-radius: 5px;
+  background: var(--modal-field);
+  object-fit: cover;
+}
+
+.@{class-prefix}-requirement-material-status {
+  flex-shrink: 0;
+  color: var(--modal-text-secondary);
+  font-size: 12px;
+}
+
+.@{class-prefix}-requirement-material-status--recognized { color: var(--modal-success, var(--wb-success)); }
+.@{class-prefix}-requirement-material-status--failed { color: var(--modal-danger, var(--wb-danger)); }
+.@{class-prefix}-requirement-material-status--recognizing { color: var(--modal-accent); }
+
+.@{class-prefix}-requirement-material-entry {
+  padding: 10px;
+  border: 1px solid var(--modal-border);
+  border-radius: 6px;
+  background: var(--modal-field);
+
+  > strong { color: var(--modal-text); }
+  ul { margin: 6px 0 0; padding-inline-start: 20px; }
+}
+
+.@{class-prefix}-requirement-material-evidence {
+  details { margin-top: 6px; }
+  summary { color: var(--modal-accent); cursor: pointer; }
+  pre {
+    max-height: 280px;
+    overflow: auto;
+    padding: 10px;
+    border: 1px solid var(--modal-border);
+    border-radius: 6px;
+    background: var(--modal-field);
+    color: var(--modal-text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+.@{class-prefix}-requirement-material-merge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  color: var(--modal-text-secondary);
+}
+
+.@{class-prefix}-requirement-material-modal {
+  color: var(--modal-text, var(--wb-text));
+
+  .ant-modal-content, .ant-modal-header, .ant-modal-body, .ant-modal-footer {
+    color: var(--modal-text, var(--wb-text));
+    background: var(--modal-bg, var(--wb-surface));
+    border-color: var(--modal-border, var(--wb-border));
+  }
+
+  .ant-modal-title, .ant-modal-close { color: var(--modal-text, var(--wb-text)); }
+  .ant-modal-body { max-height: calc(100vh - 220px); overflow: auto; }
+  .ant-alert { margin-bottom: 12px; }
+  .ant-alert-message, .ant-alert-description { color: var(--modal-text, var(--wb-text)); }
+  textarea.ant-input {
+    color: var(--modal-text, var(--wb-text));
+    background: var(--modal-field, var(--wb-editor));
+    border-color: var(--modal-border, var(--wb-border));
+    resize: vertical;
+  }
+}

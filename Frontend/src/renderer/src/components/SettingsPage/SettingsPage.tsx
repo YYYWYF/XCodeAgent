@@ -6,6 +6,7 @@ import {
   CloseOutlined
 } from '@ant-design/icons'
 import { Alert, Anchor, Button, Form, Typography, message } from 'antd'
+import type { FormInstance } from 'antd'
 import type { ReactElement } from 'react'
 import { useMemo, useState } from 'react'
 import { type ApplicationConfig, type ApplicationDraft } from '../../typings'
@@ -34,6 +35,7 @@ type Props = {
 }
 
 type SettingsFormValues = ApplicationDraft
+type SettingsFormPatch = Parameters<FormInstance<SettingsFormValues>['setFieldsValue']>[0]
 
 /** 组织并保存应用级基础能力与环境配置；当前分支名只读。 */
 export default function SettingsPage({ application, onClose }: Props): ReactElement {
@@ -71,7 +73,7 @@ export default function SettingsPage({ application, onClose }: Props): ReactElem
         persistedApplication = await saveApplication(settingsApplicationForPersistence(application, updatedApplication, disk), { settingsOnly: true })
       })
       // 保存成功后以最新磁盘配置刷新表单，避免再次保存时复用提交前的开关或 revision。
-      form.setFieldsValue(createSettingsDraft(persistedApplication))
+      form.setFieldsValue(createSettingsDraft(persistedApplication) as SettingsFormPatch)
       // 轻量成功反馈：固定 3 秒自动消失的 message，不再用 Modal 打断操作。
       message.success({ content: '保存成功', duration: 3 })
       const notices = settingsSaveNoticeMessages(applied)

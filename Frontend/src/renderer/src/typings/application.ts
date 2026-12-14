@@ -499,14 +499,44 @@ export interface ApplicationBranch {
   }
 }
 
-/** 材料识别返回的业务观察与布局笔记，不包含原图或文件名。 */
+/** 材料识别返回的需求观察、完整候选与布局笔记，不包含图片字节。 */
 export interface RequirementImageEvidence {
   pageName: string
   observations: string
   visualNotes: string
+  recognition?: Record<string, unknown>
 }
 
-/** 原始文件和识别状态只存在于当前新建应用表单，不进入应用配置。 */
+/** 文档或 HTML 项目展开后的单份材料结果，名称保留 ZIP 内虚拟路径。 */
+export interface RequirementMaterialEntry {
+  materialId: string
+  name: string
+  kind: 'document' | 'html'
+  observations: string
+  visualNotes: string
+  issues: string[]
+  sourceLocations?: Array<Record<string, unknown>>
+}
+
+export interface RequirementFileEvidence {
+  entries: RequirementMaterialEntry[]
+}
+
+/** 创建时携带本地图片及原始文件名，后端据此保存工作区原图副本。 */
+export interface RequirementImageUpload extends RequirementImageEvidence {
+  name: string
+  image: { mediaType: 'image/png' | 'image/jpeg' | 'image/webp'; data: string }
+}
+
+/** 创建时携带文档或 HTML 原文件，后端会重新安全解析并落盘。 */
+export interface RequirementFileUpload {
+  kind: 'document' | 'html'
+  name: string
+  mediaType: string
+  data: string
+}
+
+/** 原始文件和识别状态只存在于当前新建表单，不进入应用配置。 */
 export interface RequirementImageDraft {
   id: string
   file: File
@@ -515,11 +545,24 @@ export interface RequirementImageDraft {
   error?: string
 }
 
+/** 文档、HTML 或 ZIP 在新建表单中的临时识别状态。 */
+export interface RequirementFileDraft {
+  id: string
+  file: File
+  kind: 'document' | 'html'
+  status: 'pending' | 'recognizing' | 'recognized' | 'failed'
+  evidence?: RequirementFileEvidence
+  error?: string
+}
+
 export interface ApplicationDraft {
   appName: string
   appIcon: string
   senario: string
   requirementImages?: RequirementImageDraft[]
+  requirementFiles?: RequirementFileDraft[]
+  /** 有材料时只有显式预览并应用合并结果后才允许创建。 */
+  requirementMaterialsMerged?: boolean
   projectPath: string
   repoUrl: string
   /**

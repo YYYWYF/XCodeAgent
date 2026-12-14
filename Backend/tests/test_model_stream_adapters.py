@@ -21,6 +21,7 @@ from app.agents.transmit_chat_model import TransmitChatModel
 from app.config import Settings
 from app.observability.model_stream_timing import has_effective_model_delta
 from app.protocols.requirement_materials import build_requirement_material_stream
+from tests.test_requirement_image_recognition import recognition_payload
 
 
 class DeltaProbe(BaseCallbackHandler):
@@ -196,7 +197,7 @@ class ModelStreamAdapterTests(unittest.TestCase):
 class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
     """用合成截图和本地响应验证真实 SDK 及识图的 AG-UI 终态。"""
 
-    evidence = {"pageName": "测试页面", "observations": "示例字段", "visualNotes": "上下布局"}
+    evidence = json.loads(recognition_payload())
 
     def _model_stream(self, http):
         """模拟两种协议的分片文本响应，不替换 SDK 解析器。"""
@@ -256,7 +257,10 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(events[0]["type"], "RUN_STARTED")
                 self.assertEqual(events[-1]["type"], "RUN_FINISHED")
                 result = events[-1]["result"]["requirementMaterial"]
-                self.assertEqual(result.get("evidence"), self.evidence, result)
+                actual = result.get("evidence")
+                self.assertEqual(actual["pageName"], self.evidence["pageName"], result)
+                self.assertEqual(actual["observations"], self.evidence["observations"], result)
+                self.assertEqual(actual["recognition"]["pages"], self.evidence["recognition"]["pages"], result)
                 self.assertEqual(result["status"], "completed")
                 self.assertEqual(len(requests), 1)
                 request = requests[0]
@@ -286,7 +290,9 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
             events = await self._recognize("anthropic")
-        self.assertEqual(events[-1]["result"]["requirementMaterial"].get("evidence"), self.evidence)
+        actual = events[-1]["result"]["requirementMaterial"].get("evidence")
+        self.assertEqual(actual["observations"], self.evidence["observations"])
+        self.assertEqual(actual["recognition"]["pages"], self.evidence["recognition"]["pages"])
         self.assertEqual(widths, [1536, 1024])
         self.assertTrue(any(event["type"] == "CUSTOM" and event["value"].get("progress", {}).get("stage") == "retrying"
                             for event in events))

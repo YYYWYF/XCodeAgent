@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any
 from copy import deepcopy
+from dataclasses import replace
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.domain.application_lifecycle import ApplicationLifecycle
@@ -20,7 +21,12 @@ from app.services.application_config.initial_administrators import validate_new_
 from app.services.application_lifecycle import ensure_application_lifecycle, load_application_lifecycle
 from app.services.managed_database_registration import ensure_managed_database_registration
 from app.services.repository_branch import assert_remote_branch_available
-from app.services.requirement_materials import RequirementImageEvidence, write_requirement_materials
+from app.services.requirement_document_parser import MaterialFileRequest
+from app.services.requirement_material_files import prepare_requirement_files, write_requirement_files
+from app.services.requirement_materials import RequirementImageRecord, write_requirement_materials
+from app.services.requirement_material_images import (
+    PreparedRequirementImage, RequirementImageUpload, prepare_requirement_images, write_requirement_image,
+)
 
 _CREATION_LOCK = threading.Lock()
 _LOGGER = logging.getLogger(__name__)
@@ -40,10 +46,30 @@ def _assert_empty_target(target: Path) -> None:
         raise ValueError("项目创建位置的上级目录不存在。")
 
 
+def _images_with_configuration(
+    images: list[PreparedRequirementImage], configuration: dict[str, Any],
+) -> list[PreparedRequirementImage]:
+    """创建配置是权限开关的唯一事实，截图候选不能自行开启或填写限制规则。"""
+    enabled = configuration.get("authorization", {}).get("enabled") is True
+    material_ids = [image.material_id for image in images]
+    if len(set(material_ids)) != len(material_ids):
+        raise ValueError("相同内容的截图不能重复添加，请移除重复项。")
+    result = []
+    for image in images:
+        recognition = deepcopy(image.evidence.recognition)
+        authorization = recognition.get("authorization_requirements")
+        if isinstance(authorization, dict):
+            authorization.update(enabled=enabled, restrictedPages=[], restrictedOperations=[])
+        configured = replace(image, evidence=image.evidence.model_copy(update={"recognition": recognition}))
+        result.append(configured)
+    return result
+
+
 def initialize_application(
         workspace: str, *, application_id: str, application_name: str,
         configuration: dict[str, Any], thread_id: str,
-        requirement_images: list[RequirementImageEvidence] | None = None,
+        requirement_images: list[RequirementImageUpload] | None = None,
+        requirement_files: list[MaterialFileRequest] | None = None,
 ) -> tuple[ApplicationLifecycle, dict[str, Any]]:
     """隔离应用配置、生命周期和数据库注册，全部就绪才原子提交元数据目录。"""
 
@@ -64,6 +90,11 @@ def initialize_application(
         if existing is not None and existing.application.id == application_id:
             return existing, ApplicationConfigRepository(target).load()
         _assert_empty_target(target)
+        # 提前验证全部材料，失败不能留下注册事务；原始字节不会写入 application.json。
+        prepared_images = _images_with_configuration(
+            prepare_requirement_images(requirement_images or []), configuration,
+        )
+        prepared_files = prepare_requirement_files(requirement_files or [])
         # 在注册数据库、创建暂存目录或占用目标前复检，客户端校验不能授权覆盖。
         repo_url = str(configuration.get("repoUrl") or "").strip()
         if repo_url:
@@ -125,7 +156,19 @@ def initialize_application(
                 prepared.mkdir()
                 for name in ("application.json", "application-lifecycle.json"):
                     (prepared / name).write_bytes((metadata / name).read_bytes())
-                write_requirement_materials(prepared, thread_id, requirement_images or [])
+                image_records = [
+                    RequirementImageRecord(
+                        **image.evidence.model_dump(by_alias=True),
+                        materialId=image.material_id, name=image.source_name,
+                        relativePath=image.relative_path, mediaType=image.media_type,
+                        sha256=image.sha256, size=len(image.raw),
+                    )
+                    for image in prepared_images
+                ]
+                document_records = write_requirement_files(prepared, prepared_files)
+                for image in prepared_images:
+                    write_requirement_image(prepared, image)
+                write_requirement_materials(prepared, thread_id, image_records, document_records)
                 _assert_empty_target(target)
                 created_target = not target.exists()
                 if created_target:

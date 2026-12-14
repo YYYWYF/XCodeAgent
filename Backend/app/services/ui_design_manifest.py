@@ -599,6 +599,7 @@ def build_ui_page_manifest(
     status: str = "pending",
     template_id: str = "",
     template_source_path: str = "",
+    screenshot_material_ids: tuple[str, ...] = (),
     error: str = "",
 ) -> dict[str, Any]:
     """从 ProductPlan 页面和真实 TSX 构造无重复产品事实的页面清单。"""
@@ -690,6 +691,8 @@ def build_ui_page_manifest(
         result["template_id"] = template_id
     if template_source_path:
         result["template_source_path"] = template_source_path
+    if screenshot_material_ids:
+        result["screenshot_material_ids"] = list(screenshot_material_ids)
     if error:
         result["error"] = error[:500]
     return result

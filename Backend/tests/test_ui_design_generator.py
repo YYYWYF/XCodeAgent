@@ -104,6 +104,34 @@ class UiDesignGeneratorTests(unittest.TestCase):
         self.assertIn("export default MoviePage", code)
         self.assertIn("使用紫色边框 E2E-UI-INSTRUCTION", str(model.bind.return_value.stream.call_args))
 
+    def test_generation_sends_selected_original_images_with_visual_prompt(self) -> None:
+        """明确绑定的原图以多模态内容发送，摘要不能替代图片。"""
+        model = MagicMock()
+        bound_model = model.bind.return_value
+        bound_model.stream.return_value = [SimpleNamespace(
+            content="const MoviePage = () => <div>电影</div>; export default MoviePage;"
+        )]
+        settings = SimpleNamespace(ui_design_max_tokens=12288, ui_design_max_retries=0)
+        settings.for_ui_design_model = lambda: settings
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        with patch(
+            "app.services.ui_design_generator.Settings.from_env", return_value=settings,
+        ), patch(
+            "app.services.ui_design_generator.create_chat_model", return_value=model,
+        ), patch(
+            "app.services.ui_design_generator.validate_page_code", return_value=(True, ""),
+        ):
+            generate_page_react_code(
+                {"pageId": "movie_page", "name": "电影页"}, "MoviePage",
+                screenshot_visual_notes=("顶部标题，底部内容",), screenshot_reference_images=(image,),
+            )
+        model_input = bound_model.stream.call_args.args[0]
+        self.assertEqual(len(model_input), 1)
+        content = model_input[0].content
+        self.assertEqual(content[1], image)
+        self.assertIn("顶部标题，底部内容", content[0]["text"])
+        self.assertIn("ProductPlan", content[0]["text"])
+
     def test_generation_retries_transient_model_invocation_failure(self) -> None:
         """模型连接瞬断后应在同一页面生成调用内自动恢复。"""
 

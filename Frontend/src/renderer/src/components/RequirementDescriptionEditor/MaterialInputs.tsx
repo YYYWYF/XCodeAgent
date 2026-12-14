@@ -1,258 +1,223 @@
-import { PictureOutlined } from '@ant-design/icons'
+import { FileTextOutlined, Html5Outlined, PictureOutlined } from '@ant-design/icons'
 import { randomUUID } from '@ag-ui/client'
-import { Button, Input, Select } from 'antd'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { Alert, Button, Input, Modal } from 'antd'
+import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ReactElement } from 'react'
 import {
   MAX_REQUIREMENT_IMAGES,
   MAX_REQUIREMENT_IMAGE_BYTES,
   REQUIREMENT_IMAGE_ACCEPT,
-  recognizeRequirementImage,
-  requirementImageMediaType,
-  RequirementMaterialReferencesContext
+  requirementImageMediaType
 } from '../../service/requirementMaterials'
-import type { RequirementMaterialBinding, RequirementMaterialReference } from '../../service/requirementMaterials'
-import type { RequirementImageDraft } from '../../typings'
+import {
+  MAX_REQUIREMENT_FILE_BYTES,
+  REQUIREMENT_DOCUMENT_ACCEPT,
+  REQUIREMENT_HTML_ACCEPT,
+  mergeRequirementMaterials,
+  requirementFileMediaType
+} from '../../service/requirementMaterialFiles'
+import type { RequirementMaterialMergeResult } from '../../service/requirementMaterialFiles'
+import { useMaterialDraftRecognition } from '../../service/useMaterialDraftRecognition'
+import type { RequirementFileDraft, RequirementImageDraft } from '../../typings'
 import { cx } from '../../utils'
+import { MaterialFileRow, MaterialImageRow } from './MaterialEvidence'
+import { UiDesignScreenshotReferences, UiDesignScreenshotReferenceBadge } from './ScreenshotReferences'
+import './MaterialInputs.less'
+
+export { UiDesignScreenshotReferences, UiDesignScreenshotReferenceBadge }
 
 type Props = {
   id?: string
   value?: RequirementImageDraft[]
   onChange?: (value: RequirementImageDraft[]) => void
+  files?: RequirementFileDraft[]
+  onFilesChange?: (value: RequirementFileDraft[]) => void
+  description?: string
+  recognitionContext?: string
+  onDescriptionChange?: (value: string) => void
+  onMergedChange?: (merged: boolean) => void
   disabled?: boolean
 }
 
-/** 管理新建表单中的临时文件和识图回执，不把原图写入应用配置。 */
-export default function RequirementImageInputs({ id, value = [], onChange, disabled }: Props): ReactElement {
-  const picker = useRef<HTMLInputElement>(null)
-  const active = useRef<AbortController | null>(null)
+/** 新建表单的三类材料入口、自动识别队列和显式需求合并预览。 */
+export default function RequirementMaterialInputs({
+  id, value = [], onChange, files = [], onFilesChange, description = '', recognitionContext = '',
+  onDescriptionChange, onMergedChange, disabled
+}: Props): ReactElement {
+  const imagePicker = useRef<HTMLInputElement>(null)
+  const documentPicker = useRef<HTMLInputElement>(null)
+  const htmlPicker = useRef<HTMLInputElement>(null)
+  const mergeAbort = useRef<AbortController>()
+  const lastMerge = useRef<{ base: string; applied: string }>()
   const [selectionError, setSelectionError] = useState('')
-  const [progress, setProgress] = useState('')
-  const recognizing = value.some((image) => image.status === 'recognizing')
-  const blocked = disabled || recognizing
+  const [mergeOpen, setMergeOpen] = useState(false)
+  const [merging, setMerging] = useState(false)
+  const [mergeProgress, setMergeProgress] = useState('')
+  const [mergeError, setMergeError] = useState('')
+  const [mergeResult, setMergeResult] = useState<RequirementMaterialMergeResult>()
+  const [mergeDraft, setMergeDraft] = useState('')
+  const [mergeBase, setMergeBase] = useState('')
 
-  useEffect(() => {
-    // 关闭弹窗或换出组件时停止请求；迟到回包不会写进下一次新建表单。
-    return () => { active.current?.abort() }
-  }, [])
+  /** 任一材料或状态变化都作废旧合并回执，创建前必须重新显式核对。 */
+  const invalidateMerge = (): void => { onMergedChange?.(false) }
+  const recognition = useMaterialDraftRecognition({
+    images: value, files, context: recognitionContext || description, disabled: disabled || merging,
+    onImagesChange: (next) => onChange?.(next), onFilesChange: (next) => onFilesChange?.(next),
+    onMaterialsChanged: invalidateMerge
+  })
+  const busy = disabled || merging
 
-  /** 追加显式选中的文件，跳过重复和超限项，不自动发送图片。 */
-  function selectImages(event: ChangeEvent<HTMLInputElement>): void {
-    const files = Array.from(event.target.files ?? [])
+  useEffect(() => () => mergeAbort.current?.abort(), [])
+
+  /** 追加截图并交由自动队列识别，重复文件不重复上传。 */
+  const selectImages = (event: ChangeEvent<HTMLInputElement>): void => {
+    const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
-    if (blocked || active.current || !files.length) return
+    if (busy || !picked.length) return
     const next = [...value]
     const notices = new Set<string>()
-    for (const file of files) {
+    for (const file of picked) {
       if (!requirementImageMediaType(file) || !file.size || file.size > MAX_REQUIREMENT_IMAGE_BYTES) {
-        notices.add('仅支持不超过 8 MB 的 PNG、JPG 或 WebP 截图。')
+        notices.add('截图仅支持不超过 8 MB 的 PNG、JPG 或 JPEG。')
         continue
       }
-      if (next.some(({ file: picked }) => picked.name === file.name && picked.size === file.size && picked.lastModified === file.lastModified)) continue
-      if (next.length >= MAX_REQUIREMENT_IMAGES) {
-        notices.add(`最多添加 ${MAX_REQUIREMENT_IMAGES} 张截图。`)
-        break
-      }
+      if (next.some(({ file: current }) => current.name === file.name && current.size === file.size && current.lastModified === file.lastModified)) continue
+      if (next.length >= MAX_REQUIREMENT_IMAGES) { notices.add(`最多添加 ${MAX_REQUIREMENT_IMAGES} 张截图。`); break }
       next.push({ id: randomUUID(), file, status: 'pending' })
     }
     setSelectionError([...notices].join(' '))
     onChange?.(next)
+    invalidateMerge()
   }
 
-  /** 仅替换当前图片条目；其余文件的选择和成功结果原样保留。 */
-  function updateImage(next: RequirementImageDraft): void {
-    onChange?.(value.map((image) => image.id === next.id ? next : image))
+  /** 按所选入口追加分文档或原型，ZIP 的内部类型由后端安全解析确认。 */
+  const selectFiles = (event: ChangeEvent<HTMLInputElement>, kind: 'document' | 'html'): void => {
+    const picked = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    if (busy || !picked.length) return
+    const next = [...files]
+    const notices = new Set<string>()
+    for (const file of picked) {
+      if (!requirementFileMediaType(file, kind) || !file.size || file.size > MAX_REQUIREMENT_FILE_BYTES) {
+        notices.add(kind === 'document' ? 'PRD 仅支持不超过 16 MB 的 DOCX、MD 或 ZIP。' : 'HTML 原型仅支持不超过 16 MB 的 HTML 或 ZIP。')
+        continue
+      }
+      if (next.some((draft) => draft.kind === kind && draft.file.name === file.name &&
+          draft.file.size === file.size && draft.file.lastModified === file.lastModified)) continue
+      next.push({ id: randomUUID(), file, kind, status: 'pending' })
+    }
+    setSelectionError([...notices].join(' '))
+    onFilesChange?.(next)
+    invalidateMerge()
   }
 
-  /** 同一表单串行执行图片请求，失败只标记当前文件，允许单独重试。 */
-  async function recognize(image: RequirementImageDraft): Promise<void> {
-    if (blocked || active.current) return
+  /** 汇总所有成功条目；联合候选只发送一次，但每张原图名称和摘要仍保留来源。 */
+  const recognizedMaterials = (): Parameters<typeof mergeRequirementMaterials>[1] => {
+    const jointCandidates = new Set<string>()
+    return [
+      ...files.flatMap((draft) => draft.status === 'recognized' ? draft.evidence?.entries.map((entry) => ({
+        name: entry.name, kind: entry.kind, observations: entry.observations,
+        visualNotes: entry.visualNotes, issues: entry.issues
+      })) ?? [] : []),
+      ...value.flatMap((image) => {
+        if (image.status !== 'recognized' || !image.evidence) return []
+        const recognition = image.evidence.recognition
+        const key = recognition && Object.keys(recognition).length ? JSON.stringify(recognition) : ''
+        const duplicate = Boolean(key && jointCandidates.has(key))
+        if (key) jointCandidates.add(key)
+        return [{
+          name: image.file.name, kind: 'image' as const, observations: image.evidence.observations,
+          visualNotes: image.evidence.visualNotes,
+          ...(recognition && !duplicate ? { recognition } : {})
+        }]
+      })
+    ]
+  }
+
+  /** 打开合并预览并请求模型；重复合并未编辑结果时以最初手写需求为基底。 */
+  const startMerge = async (): Promise<void> => {
+    const materials = recognizedMaterials()
+    if (busy || !materials.length || value.some((image) => image.status !== 'recognized') ||
+        files.some((file) => file.status !== 'recognized')) return
+    const base = lastMerge.current?.applied === description ? lastMerge.current.base : description
     const controller = new AbortController()
-    active.current = controller
-    setProgress('正在读取截图…')
-    updateImage({ ...image, status: 'recognizing', error: undefined })
+    mergeAbort.current = controller
+    setMergeBase(base)
+    setMergeOpen(true)
+    setMerging(true)
+    setMergeError('')
+    setMergeResult(undefined)
+    setMergeDraft('')
+    setMergeProgress('正在合并材料与需求描述…')
+    onMergedChange?.(false)
     try {
-      const evidence = await recognizeRequirementImage(image.file, controller.signal, setProgress)
-      if (!controller.signal.aborted) updateImage({ ...image, status: 'recognized', evidence, error: undefined })
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        updateImage({
-          ...image, status: 'failed',
-          error: error instanceof Error ? error.message : '截图识别失败，请重试。'
-        })
-      }
+      const result = await mergeRequirementMaterials(base, materials, controller.signal, setMergeProgress)
+      if (!controller.signal.aborted) { setMergeResult(result); setMergeDraft(result.description) }
+    } catch (reason) {
+      if (!controller.signal.aborted) setMergeError(reason instanceof Error ? reason.message : '合并需求失败，请重试。')
     } finally {
-      if (active.current === controller) {
-        active.current = null
-        if (!controller.signal.aborted) setProgress('')
-      }
+      if (mergeAbort.current === controller) { mergeAbort.current = undefined; setMerging(false) }
     }
   }
 
-  /** 手动停止只撤销在途读取，保留文件供用户再次识别。 */
-  function stop(image: RequirementImageDraft): void {
-    active.current?.abort()
-    active.current = null
-    setProgress('')
-    updateImage({ ...image, status: 'pending' })
+  /** 只有用户确认预览后才替换需求描述，并记录本次基线避免下次重复堆叠。 */
+  const applyMerge = (): void => {
+    if (merging || !mergeDraft.trim()) return
+    onDescriptionChange?.(mergeDraft)
+    onMergedChange?.(true)
+    lastMerge.current = { base: mergeBase, applied: mergeDraft }
+    setMergeOpen(false)
   }
 
-  /** 移除不用的截图和对应结果，不影响已填写的文字需求。 */
-  function remove(imageId: string): void {
-    if (blocked) return
-    setSelectionError('')
-    onChange?.(value.filter((image) => image.id !== imageId))
+  /** 取消合并不改变需求文字，也不停止其他独立材料操作。 */
+  const cancelMerge = (): void => {
+    mergeAbort.current?.abort()
+    mergeAbort.current = undefined
+    setMerging(false)
+    setMergeOpen(false)
   }
 
-  return (
-    <div className={cx('requirement-materials')}>
-      <input id={id} ref={picker} type="file" accept={REQUIREMENT_IMAGE_ACCEPT} multiple hidden disabled={blocked} onChange={selectImages} />
-      <div className={cx('requirement-material-toolbar')}>
-        <Button htmlType="button" icon={<PictureOutlined />} disabled={blocked || value.length >= MAX_REQUIREMENT_IMAGES}
-          onClick={() => picker.current?.click()}>
-          添加截图
-        </Button>
-        <span>{value.length}/{MAX_REQUIREMENT_IMAGES} · PNG、JPG、WebP · 每张最多 8 MB</span>
-      </div>
-      <p className={cx('requirement-material-hint')}>
-        可只用截图，也可补充文字。点击识别会将截图发送给已配置的材料模型，请先遮盖敏感信息。
-      </p>
-      {selectionError && <p className={cx('requirement-material-error')} role="alert">{selectionError}</p>}
-      {value.length > 0 && (
-        <ul className={cx('requirement-material-list')}>
-          {value.map((image) => (
-            <li key={image.id} className={cx('requirement-material-row')}>
-              <div className={cx('requirement-material-toolbar')}>
-                <strong className={cx('requirement-material-name')} title={image.file.name}>{image.file.name}</strong>
-                {image.status === 'recognizing' ? (
-                  <Button htmlType="button" size="small" onClick={() => stop(image)}>停止识别</Button>
-                ) : image.status !== 'recognized' && (
-                  <Button htmlType="button" size="small" disabled={blocked} onClick={() => void recognize(image)}>
-                    {image.status === 'failed' ? '重试识别' : '识别'}
-                  </Button>
-                )}
-                <Button htmlType="button" size="small" disabled={blocked} onClick={() => remove(image.id)}>移除</Button>
-              </div>
-              {image.status === 'recognizing' && <p className={cx('requirement-material-hint')} role="status">{progress}</p>}
-              {image.error && <p className={cx('requirement-material-error')} role="alert">{image.error}</p>}
-              {image.status === 'recognized' && image.evidence && (
-                <div className={cx('requirement-material-evidence')}>
-                  <label>
-                    <span>参考页面名（可修改）</span>
-                    <Input value={image.evidence.pageName} maxLength={100} disabled={blocked}
-                      placeholder="与规划中的页面同名时，用作布局参考"
-                      onChange={(event) => {
-                        if (!blocked && image.evidence) updateImage({ ...image, evidence: { ...image.evidence, pageName: event.target.value } })
-                      }} />
-                  </label>
-                  <p><strong>识别到的内容：</strong>{image.evidence.observations}</p>
-                  {image.evidence.visualNotes && <p><strong>视觉参考：</strong>{image.evidence.visualNotes}</p>}
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+  const hasMaterials = value.length > 0 || files.length > 0
+  const allRecognized = hasMaterials && value.every((image) => image.status === 'recognized') &&
+    files.every((file) => file.status === 'recognized')
+  return <div className={cx('requirement-materials')}>
+    <input id={id} ref={imagePicker} type="file" accept={REQUIREMENT_IMAGE_ACCEPT} multiple hidden disabled={busy} onChange={selectImages} />
+    <input ref={documentPicker} type="file" accept={REQUIREMENT_DOCUMENT_ACCEPT} multiple hidden disabled={busy}
+      onChange={(event) => selectFiles(event, 'document')} />
+    <input ref={htmlPicker} type="file" accept={REQUIREMENT_HTML_ACCEPT} multiple hidden disabled={busy}
+      onChange={(event) => selectFiles(event, 'html')} />
+    <div className={cx('requirement-material-toolbar')}>
+      <Button icon={<FileTextOutlined />} disabled={busy} onClick={() => documentPicker.current?.click()}>PRD 文档</Button>
+      <Button icon={<Html5Outlined />} disabled={busy} onClick={() => htmlPicker.current?.click()}>HTML 原型</Button>
+      <Button icon={<PictureOutlined />} disabled={busy || value.length >= MAX_REQUIREMENT_IMAGES}
+        onClick={() => imagePicker.current?.click()}>UI 截图</Button>
     </div>
-  )
-}
-
-type ReferencePage = { pageId: string; name: string; path?: string }
-
-/** 将后端选项对应到选择器值，失效的手动目标保留待处理状态。 */
-function bindingSelection(reference: RequirementMaterialReference): string {
-  return reference.mode === 'manual'
-    ? (reference.pageId ? `page:${reference.pageId}` : 'missing')
-    : reference.mode
-}
-
-/** 将选择器值转回明确的业务操作，不提交显示名称或图片内容。 */
-function referenceBinding(imageIndex: number, value: string): RequirementMaterialBinding | undefined {
-  if (value === 'auto' || value === 'ignore') return { imageIndex, mode: value }
-  if (value.startsWith('page:')) return { imageIndex, mode: 'manual', pageId: value.slice(5) }
-  return undefined
-}
-
-/** 在当前 UI 审阅卡展示布局摘要、自动匹配结果及手动绑定入口。 */
-export function UiDesignScreenshotReferences({ pages, disabled }: { pages: ReferencePage[]; disabled?: boolean }): ReactElement | null {
-  const controller = useContext(RequirementMaterialReferencesContext)
-  const [expanded, setExpanded] = useState(false)
-  if (!controller) return null
-  const { current, references, loading, savingIndex, error, retry, setBinding } = controller
-  if (!current || (!references?.length && !loading && !error)) return null
-  const byId = new Map(pages.map((page) => [page.pageId, page]))
-  const options = [
-    { value: 'auto', label: '自动匹配' },
-    { value: 'ignore', label: '不作为布局参考' },
-    ...pages.map((page) => ({ value: `page:${page.pageId}`, label: page.path ? `${page.name} · ${page.path}` : page.name }))
-  ]
-  const referenceCount = references?.filter(({ pageId }) => pageId && byId.has(pageId)).length ?? 0
-  const awaiting = loading || savingIndex !== undefined
-  const editable = !disabled && !awaiting
-  return (
-    <section className={cx('ui-design-materials')} aria-label="截图布局参考">
-      <div className={cx('ui-design-material-toolbar')}>
-        <Button type="default" size="small" icon={<PictureOutlined />} aria-expanded={expanded}
-          onClick={() => setExpanded((open) => !open)}>
-          截图布局参考{references?.length ? ` · ${referenceCount}/${references.length} 已关联` : ''}
-        </Button>
-        {loading && <span role="status">正在读取…</span>}
-        {savingIndex !== undefined && <span role="status">正在保存关联…</span>}
-        {!awaiting && references?.length ? <span>保存后仅在下次生成或换一换时使用</span> : null}
-      </div>
-      {error && (
-        <div className={cx('ui-design-material-toolbar')}>
-          <span className={cx('ui-design-material-error')} role="alert">{error}</span>
-          <Button size="small" disabled={awaiting} onClick={retry}>重新读取</Button>
-        </div>
-      )}
-      {expanded && Boolean(references?.length) && (
-        <ul className={cx('ui-design-material-list')}>
-          {references?.map((reference) => {
-            const { imageIndex, pageName, visualNotes, mode, pageId } = reference
-            const target = pageId ? byId.get(pageId) : undefined
-            const status = !visualNotes ? '未识别到布局摘要' : target ? `下次生成参考：${target.name}`
-              : mode === 'ignore' ? '已停用' : mode === 'manual' ? '原指定页面已不可用' : '未匹配到唯一同名页面'
-            return (
-              <li key={imageIndex}>
-                <div className={cx('ui-design-material-toolbar')}>
-                  <strong>截图 {imageIndex + 1}{pageName ? ` · ${pageName}` : ''}</strong>
-                  <span>{status}</span>
-                </div>
-                {visualNotes && (
-                  <>
-                    <p>{visualNotes}</p>
-                    <Select
-                      size="small" aria-label={`截图 ${imageIndex + 1} 的关联页面`}
-                      disabled={!editable} loading={savingIndex === imageIndex}
-                      value={bindingSelection(reference)}
-                      options={mode === 'manual' && !pageId
-                        ? [...options, { value: 'missing', label: '原指定页面已不可用', disabled: true }]
-                        : options}
-                      onChange={(value: string) => {
-                        const binding = referenceBinding(imageIndex, value)
-                        if (editable && binding) setBinding(binding)
-                      }}
-                    />
-                  </>
-                )}
-              </li>
-            )
-          })}
-        </ul>
-      )}
-    </section>
-  )
-}
-
-/** 预览与确认行只标记下次生成会读取的依据，不表示当前稿已使用截图。 */
-export function UiDesignScreenshotReferenceBadge({ pageId }: { pageId: string }): ReactElement | null {
-  const controller = useContext(RequirementMaterialReferencesContext)
-  const count = controller?.current && controller.references?.filter((reference) => reference.pageId === pageId).length
-  if (!count) return null
-  return (
-    <span className={cx('ui-design-material-badge')} title={`下次生成或换一换将参考 ${count} 张截图的布局摘要；选模板不使用截图。`}>
-      <PictureOutlined /> 截图参考{count > 1 ? ` ${count}` : ''}
-    </span>
-  )
+    <p className={cx('requirement-material-hint')}>选择后自动识别，材料会发送给已配置的材料模型。创建成功后，原文件副本保存在本地应用工作区。</p>
+    {selectionError ? <p className={cx('requirement-material-error')} role="alert">{selectionError}</p> : null}
+    {hasMaterials ? <ul className={cx('requirement-material-list')}>
+      {files.map((draft) => <MaterialFileRow key={draft.id} draft={draft} disabled={busy}
+        progress={recognition.progress[draft.id]} onUpdate={recognition.updateFile}
+        onStop={() => recognition.stop(draft.id)} onRemove={() => recognition.removeFile(draft.id)} />)}
+      {value.map((image) => <MaterialImageRow key={image.id} image={image} disabled={busy}
+        progress={recognition.progress[image.id]} onUpdate={recognition.updateImage}
+        onStop={() => recognition.stop(image.id)} onRemove={() => recognition.removeImage(image.id)} />)}
+    </ul> : null}
+    {hasMaterials ? <div className={cx('requirement-material-merge')}>
+      <Button type="primary" disabled={!allRecognized || busy} onClick={() => void startMerge()}>合并到需求描述</Button>
+      <span>先预览冲突和待核对问题，确认后再创建；不会自动截断需求。</span>
+    </div> : null}
+    <Modal title="合并到应用需求描述" open={mergeOpen} onCancel={cancelMerge} onOk={applyMerge}
+      okText="应用合并结果" cancelText="取消" okButtonProps={{ disabled: merging || !mergeDraft.trim() }}
+      width="min(760px, calc(100vw - 32px))" getContainer={false} maskClosable={false}
+      wrapClassName={cx('requirement-material-modal')}>
+      {merging ? <p role="status">{mergeProgress}</p> : null}
+      {mergeError ? <Alert type="error" showIcon message={mergeError} action={<Button size="small" onClick={() => void startMerge()}>重试</Button>} /> : null}
+      {mergeResult ? <>
+        {mergeResult.conflicts.length ? <Alert type="warning" showIcon message="发现需要核对的冲突" description={<ul>{mergeResult.conflicts.map((item, index) => <li key={index}>{item}</li>)}</ul>} /> : null}
+        {mergeResult.questions.length ? <Alert type="info" showIcon message="待核对问题" description={<ul>{mergeResult.questions.map((item, index) => <li key={index}>{item}</li>)}</ul>} /> : null}
+        <Input.TextArea aria-label="合并后的应用需求描述" value={mergeDraft} rows={12}
+          onChange={(event) => setMergeDraft(event.target.value)} />
+      </> : null}
+    </Modal>
+  </div>
 }

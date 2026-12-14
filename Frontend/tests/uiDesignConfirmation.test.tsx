@@ -6,6 +6,8 @@ import { Button, Input } from 'antd'
 import UiDesignConfirmationPanel from '../src/renderer/src/components/Welcome/UiDesignConfirmationPanel'
 import type { WorkflowClarificationAnswers, WorkflowRunPayload } from '../src/renderer/src/typings'
 import { installRendererDom } from './rendererDomHarness'
+import { RequirementMaterialReferencesContext } from '../src/renderer/src/service/requirementMaterials'
+import type { RequirementMaterialReference } from '../src/renderer/src/service/requirementMaterials'
 import { useUiDesignReviewWorkflow } from '../src/renderer/src/components/AiChatPanel/components/MessageList/planningMessageWorkflow'
 
 type Page = { pageId: string; name: string; status: string }
@@ -31,6 +33,8 @@ async function withPanel(run: (context: {
       runId?: string
       structuralInstruction?: string
       preserveProductReply?: boolean
+      materials?: RequirementMaterialReference[]
+      savingIndex?: number
     }
   ) => Promise<void>
 }) => Promise<void>): Promise<void> {
@@ -56,6 +60,8 @@ async function withPanel(run: (context: {
       runId?: string
       structuralInstruction?: string
       preserveProductReply?: boolean
+      materials?: RequirementMaterialReference[]
+      savingIndex?: number
     } = {}): Promise<void> => {
     const runId = options.runId || 'design-run'
     const structuralInstruction = options.structuralInstruction || ''
@@ -77,9 +83,13 @@ async function withPanel(run: (context: {
       }
     } as unknown as WorkflowRunPayload
     await act(async () => {
-      const element = createElement(ReviewHost, { key: runId, workflow, disabled, showPreview: false,
+      const panel = createElement(ReviewHost, { key: runId, workflow, disabled, showPreview: false,
         onSubmit: (_workflow, answers) => { submissions.push(answers) },
         onTransferToProductAgent: (instruction) => { transfers.push(instruction) } })
+      const element = options.materials ? createElement(RequirementMaterialReferencesContext.Provider, { value: {
+        current: true, references: options.materials, savingIndex: options.savingIndex,
+        retry: () => {}, setBinding: () => {}
+      } }, panel) : panel
       if (root) root.update(element)
       else root = create(element, {
         /** 为真实 TextArea 的 ref 提供测量和选区所需的最小宿主。 */
@@ -100,6 +110,24 @@ async function withPanel(run: (context: {
 function buttons(root: ReactTestRenderer, role: string) {
   return root.root.findAllByType(Button).filter((button) => String(button.props.className).includes(role))
 }
+
+test('真实确认卡挂载材料入口和页面参考，关联保存期间不能生成或确认', async () => {
+  await withPanel(async ({ root, render, submissions }) => {
+    const pages = [{ pageId: 'a', name: '页面甲', status: 'pending' }]
+    const materials: RequirementMaterialReference[] = [{ imageIndex: 0, pageName: '页面甲',
+      observations: '查询与列表', visualNotes: '上方筛选下方表格', mode: 'auto', pageId: 'a' }]
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { materials })
+    assert.match(JSON.stringify(root().toJSON()), /截图布局参考/)
+    assert.match(JSON.stringify(root().toJSON()), /截图参考/)
+    assert.match(JSON.stringify(root().toJSON()), /查看截图/)
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { materials, savingIndex: 0 })
+    const next = buttons(root(), 'ui-design-confirm-all-btn')[0]
+    assert.equal(next.props.disabled, true)
+    assert.equal(buttons(root(), 'ui-design-action-btn-regenerate')[0].props.disabled, true)
+    await act(async () => next.props.onClick())
+    assert.equal(submissions.length, 0)
+  })
+})
 
 test('部分已生成和未生成、失败、取消页面均允许下一步并提交显式确认', async () => {
   await withPanel(async ({ root, render, submissions }) => {

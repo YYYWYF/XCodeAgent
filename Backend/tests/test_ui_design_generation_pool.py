@@ -78,6 +78,22 @@ class GeneratePageEntryTests(unittest.TestCase):
         self.assertEqual(entry["status"], "confirmed")
         self.assertEqual(entry["code"], FAKE_CODE)
 
+    def test_regenerate_records_actual_screenshot_material_ids(self) -> None:
+        """成功稿记录实际图片身份，并把同一组图片交给 UI 模型。"""
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        task = _task(
+            self.workspace, self.project_dir,
+            screenshot_visual_notes=("布局",), screenshot_material_ids=("a" * 64,),
+            screenshot_reference_images=(image,),
+        )
+        with patch(
+            "app.services.ui_design_generation_task.generate_page_react_code", return_value=FAKE_CODE,
+        ) as generate:
+            entry = generate_page_entry(task)
+        self.assertEqual(entry["screenshot_material_ids"], ["a" * 64])
+        self.assertEqual(generate.call_args.kwargs["screenshot_reference_images"], (image,))
+        self.assertEqual(generate.call_args.kwargs["screenshot_visual_notes"], ("布局",))
+
     def test_regenerate_failure_returns_generation_failed(self) -> None:
         """regenerate 抛异常应汇总为 generation_failed 并带 error。"""
 

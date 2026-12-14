@@ -1,5 +1,6 @@
 """独立材料 AG-UI 操作：识图，以及 UI 审阅中的布局参考关联。"""
 
+import asyncio
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
@@ -14,10 +15,17 @@ from app.protocols.application_planning_run_lock import application_planning_run
 from app.protocols.workflow.run_control import workflow_run_registry
 from app.services.material_recognition import (
     IMAGE_MIME_TYPES, MAX_SOURCE_BYTES, ImageRecognitionRequest, recognize_requirement_image,
+    recognize_requirement_images,
 )
 from app.services.product_plan import deleted_page_ids_from_spec
 from app.services.recovery_checkpoint import checkpoint_thread_exists
-from app.services.requirement_materials import RequirementMaterialBinding, requirement_material_references
+from app.services.requirement_document_parser import MaterialFileRequest
+from app.services.requirement_document_recognition import recognize_requirement_file
+from app.services.requirement_material_merge import (
+    RequirementMaterialMergeRequest, merge_requirement_materials,
+)
+from app.services.requirement_materials import MAX_REQUIREMENT_IMAGES, RequirementMaterialBinding, requirement_material_references
+from app.services.requirement_material_images import read_requirement_image
 
 _EVENT = "requirement-material"
 _STATE = "requirementMaterial"
@@ -25,22 +33,34 @@ _REFERENCE_EVENT = "requirement-material-references"
 _REFERENCE_STATE = "requirementMaterialReferences"
 
 
+class _ImagesRecognitionRequest(BaseModel):
+    """同一批上传的截图共享用户背景，并由一次视觉请求联合理解。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    images: list[ImageRecognitionRequest] = Field(min_length=1, max_length=MAX_REQUIREMENT_IMAGES)
+    context: str = Field(default="", max_length=100_000)
+
+
 class _MaterialReferenceRequest(BaseModel):
     """只接受当前规划审阅门身份及一张截图的关联选择。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
-    action: Literal["get", "set_binding"]
+    action: Literal["get", "set_binding", "get_image"]
     workspaceRoot: str = Field(min_length=1, max_length=4096)
     planningThreadId: str = Field(min_length=1, max_length=256)
     gateId: str = Field(min_length=1, max_length=256)
     artifactRevision: str = Field(min_length=1, max_length=64)
     binding: RequirementMaterialBinding | None = None
+    imageIndex: int | None = Field(default=None, ge=0, lt=MAX_REQUIREMENT_IMAGES)
 
     @model_validator(mode="after")
     def validate_binding_action(self):
         """查询不带写入字段，显式保存必须携带目标选择。"""
         if (self.action == "set_binding") != (self.binding is not None):
             raise ValueError("截图关联动作与提交内容不匹配。")
+        if (self.action == "get_image") != (self.imageIndex is not None):
+            raise ValueError("查看截图需要明确的图片索引。")
         return self
 
 
@@ -49,11 +69,14 @@ def requirement_material_capabilities() -> dict[str, Any]:
     return {
         "endpoint": "/requirement-materials/run", "transport": "ag-ui-sse",
         "inputField": f"forwardedProps.{_STATE}", "mediaTypes": list(IMAGE_MIME_TYPES),
+        "multiImageInputField": "forwardedProps.requirementImages",
+        "fileInputField": "forwardedProps.requirementFile",
+        "mergeInputField": "forwardedProps.requirementMaterialMerge",
         "maxImageBytes": MAX_SOURCE_BYTES, "customEventName": _EVENT, "stateSnapshotKey": _STATE,
         "workflowIndependent": True,
         "uiDesignReferences": {
             "inputField": f"forwardedProps.{_REFERENCE_STATE}",
-            "actions": ["get", "set_binding"], "bindingModes": ["auto", "manual", "ignore"],
+            "actions": ["get", "set_binding", "get_image"], "bindingModes": ["images", "none"],
             "customEventName": _REFERENCE_EVENT, "stateSnapshotKey": _REFERENCE_STATE,
             "authority": "current-ui-design-review", "getIsReadOnly": True,
             "appliedOn": "next-regenerate-only",
@@ -94,9 +117,20 @@ async def _run_material_reference_action(request: _MaterialReferenceRequest) -> 
             raise ValueError(inactive)
         pages = [page for page in plan.get("pages", []) if isinstance(page, dict)]
         deleted = deleted_page_ids_from_spec(spec, state.get("requirement_spec_diff"))
-        references = requirement_material_references(workspace, thread_id, pages, deleted, binding=request.binding)
+        projection = requirement_material_references(
+            workspace, thread_id, pages, deleted, binding=request.binding,
+        )
+        if request.action == "get_image":
+            # 图片索引先由当前线程清单确认，不接受任意路径，也不返回其它图片。
+            reference = next(
+                (item for item in projection["references"] if item["imageIndex"] == request.imageIndex), None,
+            )
+            if reference is None:
+                raise ValueError("当前规划中不存在这张截图。")
+            image = await asyncio.to_thread(read_requirement_image, Path(workspace), request.imageIndex)
+            return AgUiActionResult(data={"image": image}, message="已读取本地原图。")
     return AgUiActionResult(
-        data={"references": references},
+        data=projection,
         message="截图关联已保存，下次生成时生效。" if request.binding else "已读取截图关联。",
     )
 
@@ -131,7 +165,53 @@ def build_requirement_material_stream(
         return _build_reference_stream(payload=payload, raw=props[_REFERENCE_STATE], accept=accept)
 
     async def operation(report: ProgressReporter) -> AgUiActionResult:
-        """校验单图载荷并识别；任何失败都不写入材料或新建应用。"""
+        """按唯一输入字段分发识图、文件识别或合并，失败不写入新材料。"""
+        selected_actions = {"requirementImages", "requirementFile", "requirementMaterialMerge", _STATE} & props.keys()
+        if len(selected_actions) > 1:
+            raise ValueError("每次只能提交一种材料操作。")
+        if "requirementImages" in props:
+            try:
+                request = _ImagesRecognitionRequest.model_validate(props["requirementImages"])
+            except ValidationError:
+                raise ValueError("请提交一至四张有效的截图及必要的用户背景。") from None
+
+            async def retry_images() -> None:
+                """联合识图瞬态重试只投影状态，不重复展示文件名或图片。"""
+                await report(AgUiActionProgress("retrying", "识图服务响应异常，正在缩小派生图后重试…", 65))
+
+            await report(AgUiActionProgress("recognizing", "正在联合识别本批截图…", 15))
+            evidence = await recognize_requirement_images(
+                request.images, settings, request.context, on_retry=retry_images,
+            )
+            return AgUiActionResult({"evidence": evidence}, "本批截图联合识别完成，请核对结果。")
+        if "requirementFile" in props:
+            try:
+                request = MaterialFileRequest.model_validate(props["requirementFile"])
+            except ValidationError:
+                raise ValueError("请提交受支持的 Word、Markdown、HTML 或 ZIP 文件。") from None
+            await report(AgUiActionProgress("recognizing", "正在安全解析并识别文档或原型…", 15))
+
+            async def file_progress(progress: dict[str, Any]) -> None:
+                """仅投影条目计数，不把 ZIP 路径或材料正文写入进度事件。"""
+                total = max(1, int(progress.get("total") or 1))
+                completed = max(0, min(total, int(progress.get("completed") or 0)))
+                phase = str(progress.get("phase") or "recognizing")
+                percent = 15 + round(completed / total * 75)
+                await report(AgUiActionProgress(
+                    "completed" if phase == "completed" else "recognizing",
+                    f"已处理 {completed}/{total} 份材料。", percent,
+                ))
+
+            result = await recognize_requirement_file(request, settings, on_progress=file_progress)
+            return AgUiActionResult(result, "文档或原型识别完成，请核对展开结果。")
+        if "requirementMaterialMerge" in props:
+            try:
+                request = RequirementMaterialMergeRequest.model_validate(props["requirementMaterialMerge"])
+            except ValidationError:
+                raise ValueError("材料合并请求无效，请检查识别结果后重试。") from None
+            await report(AgUiActionProgress("merging", "正在合并需求描述和材料识别结果…", 15))
+            result = await merge_requirement_materials(request, settings)
+            return AgUiActionResult(result.model_dump(), "材料已合并为需求描述草稿，请核对并编辑。")
         try:
             request = ImageRecognitionRequest.model_validate(props.get(_STATE))
         except ValidationError:
@@ -147,6 +227,6 @@ def build_requirement_material_stream(
 
     return build_ag_ui_action_stream(
         payload=payload, event_name=_EVENT, state_key=_STATE, run_id_prefix=_EVENT,
-        progress_operation=operation, error_message_prefix="截图识别失败", accept=accept,
+        progress_operation=operation, error_message_prefix="材料操作失败", accept=accept,
         register_workspace_run=False,
     )
