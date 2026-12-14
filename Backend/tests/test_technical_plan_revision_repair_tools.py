@@ -5,9 +5,9 @@ from pydantic import TypeAdapter
 
 from app.agents.main.technical_plan_revision_tools import TechnicalPlanRevisionSession, RevisionCheck
 from app.domain.technical_plan_changeset import LogicalOperation, TechnicalPlanChangeSet
-from app.services.technical_plan_changeset import revision_document
+from app.workspace.technical_plan_source import parse_source, render_source
 from app.services.technical_plan_content_changes import technical_plan_content_errors
-from tests.test_technical_plan_content_changes import _base_plan, _changeset, _ENDPOINT_ID
+from tests.test_technical_plan_content_changes import _base_plan, _markdown_changeset, _ENDPOINT_ID
 
 
 class TechnicalPlanRevisionRepairToolsTests(TestCase):
@@ -15,18 +15,18 @@ class TechnicalPlanRevisionRepairToolsTests(TestCase):
 
     def setUp(self):
         """准备前置值错误的方案及真实规划校验器。"""
-        self.plan = _base_plan()
-        self.document = revision_document(self.plan)
+        self.plan = parse_source(render_source(_base_plan()))
+        self.document = {"markdown": render_source(self.plan)}
         self.request = "修改说明。"
-        self.path = f"/api_contracts/greeting_contract/endpoints/{_ENDPOINT_ID}/summary"
+        self.path = "/接口 greeting_contract"
         self.valid = {"op": "replace", "path": self.path, "expectedBefore": "基线说明", "value": "正确说明"}
         self.invalid = {**self.valid, "expectedBefore": "错误旧值"}
-        self.failed = TechnicalPlanChangeSet.model_validate(_changeset(self.plan, self.request, [self.invalid]))
+        self.failed = TechnicalPlanChangeSet.model_validate(_markdown_changeset(self.plan, self.request, [self.invalid]))
 
     def _session(self, changeset=None):
         """创建有真实失败输入的内存纠错会话。"""
         return TechnicalPlanRevisionSession(self.document, {}, self.request,
-            lambda document, effects: technical_plan_content_errors(document), failed_changeset=changeset or self.failed)
+            lambda document: technical_plan_content_errors(parse_source(document["markdown"])), failed_changeset=changeset or self.failed)
 
     def _operations(self, *operations):
         """按当前公共协议解析操作，保持测试与模型输入边界一致。"""
@@ -35,8 +35,8 @@ class TechnicalPlanRevisionRepairToolsTests(TestCase):
     def test_missing_or_valid_proposal_is_rejected(self):
         """没有失败输入不能启动纠错，已通过校验也不能继续扩展修改。"""
         with self.assertRaises(TypeError):
-            TechnicalPlanRevisionSession(self.document, {}, self.request, lambda document, effects: [])
-        valid = TechnicalPlanChangeSet.model_validate(_changeset(self.plan, self.request, [self.valid]))
+            TechnicalPlanRevisionSession(self.document, {}, self.request, lambda document: [])
+        valid = TechnicalPlanChangeSet.model_validate(_markdown_changeset(self.plan, self.request, [self.valid]))
         with self.assertRaisesRegex(ValueError, "无需启动"):
             self._session(valid)
 
@@ -60,17 +60,17 @@ class TechnicalPlanRevisionRepairToolsTests(TestCase):
 
     def test_other_slots_are_preserved(self):
         """纠正一个槽时，其他槽的用户修改及原始规划保持不变。"""
-        other = {"op": "replace", "path": "/architecture/backend", "expectedBefore": self.document["architecture"]["backend"],
+        other = {"op": "replace", "path": "/架构", "expectedBefore": self.plan["architecture"]["backend"],
                  "value": "保留的后端说明"}
-        session = self._session(TechnicalPlanChangeSet.model_validate(_changeset(self.plan, self.request, [self.invalid, other])))
+        session = self._session(TechnicalPlanChangeSet.model_validate(_markdown_changeset(self.plan, self.request, [self.invalid, other])))
         self.assertTrue(session.repair(0, 0, self._operations(self.valid))["ok"])
         self.assertEqual(session.operation_slots()[1], [other])
-        self.assertEqual(self.document, revision_document(self.plan))
+        self.assertEqual(self.document, {"markdown": render_source(self.plan)})
 
     def test_repeated_read_omits_body_without_new_read_cap(self):
         """重复补读省略未变正文，但不新增八次读取限制。"""
         session = self._session()
-        self.assertEqual(session.read(self.path)["value"], "基线说明")
+        self.assertIn("基线说明", session.read(self.path)["value"])
         for _ in range(12):
             repeated = session.read(self.path)
             self.assertTrue(repeated["unchanged"])
@@ -95,6 +95,6 @@ class TechnicalPlanRevisionRepairToolsTests(TestCase):
 
     def test_atomic_failure_exposes_baseline_not_partial_candidate(self):
         """序列执行失败时，补读不能把部分结果误当成完整候选。"""
-        second = {**self.invalid, "path": "/architecture/backend"}
-        session = self._session(TechnicalPlanChangeSet.model_validate(_changeset(self.plan, self.request, [self.valid, second])))
-        self.assertEqual(session.read(self.path)["value"], "基线说明")
+        second = {**self.invalid, "path": "/架构"}
+        session = self._session(TechnicalPlanChangeSet.model_validate(_markdown_changeset(self.plan, self.request, [self.valid, second])))
+        self.assertIn("基线说明", session.read(self.path)["value"])

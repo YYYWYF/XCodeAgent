@@ -26,11 +26,13 @@ type AssistantPreviewLayout = {
   splitDragging: boolean
 }
 
-/** 进入审查或验收时恢复对话分栏，其余阶段保留用户选择的布局。 */
+/** 开发入口必须能看到应用产物；审查或验收时恢复对话分栏。 */
 export function phaseEntryRightPanelLayout(
   phase: WorkbenchPhase,
   currentLayout: RightPanelLayout
 ): RightPanelLayout {
+  // 上一阶段隐藏的是文档区，进入开发后它变成产物区。没有会话标签时产物自动占满宽度。
+  if (phase === 'development' && currentLayout === 'hidden') return 'split'
   return phase === 'review' || phase === 'acceptance' ? 'split' : currentLayout
 }
 

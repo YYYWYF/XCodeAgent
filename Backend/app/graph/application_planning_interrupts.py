@@ -7,7 +7,7 @@ from uuid import uuid4
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, interrupt
 
-from app.agents.main.technical_plan_revision_scope import CLARIFICATION_MODE
+from app.domain.technical_plan_changeset import CLARIFICATION_MODE
 from app.services.technical_planning_retry import technical_planning_clarification_request
 
 from app.domain.application_planning_interaction import (
@@ -58,6 +58,7 @@ class ApplicationPlanningReviewResumeDecision:
         "planning_stage_entry",
         "technical_planning_begin",
         "technical_planning_confirm",
+        "technical_planning_review",
         "design_intent_analysis",
     ]
 
@@ -88,6 +89,8 @@ def application_planning_review_payload(
         "artifact": artifact_value,
         "clarification": clarification,
     }
+    if artifact == "technical_plan" and state.get("technical_plan_source_sha256"):
+        revision_source["sourceSha256"] = state["technical_plan_source_sha256"]
     revision = application_planning_artifact_revision(revision_source)
     return {
         "type": "application_planning_review",
@@ -162,6 +165,17 @@ def validate_application_planning_review_action(
         raise ValueError(
             f"当前 {artifact} clarification.mode={mode or 'unknown'} 不允许 action={submission.action}。"
         )
+    if submission.action == "edit_technical_plan":
+        if (artifact != "technical_plan" or not state.get("technical_plan_source_sha256")
+                or submission.answers["sourceSha256"] != state["technical_plan_source_sha256"]
+                or (state.get("technical_plan") or {}).get("confirmation_status") != "pending_user_confirmation"):
+            raise ValueError("请重新打开当前待确认的技术规划后再编辑。")
+        return
+    if artifact == "technical_plan" and state.get("technical_plan_source_sha256"):
+        from app.graph.nodes.technical_plan_edit import current_technical_draft
+
+        # 在消费中断前核对磁盘版本，避免确认卡覆盖另一个窗口刚刚保存的内容。
+        current_technical_draft(state)
     if submission.action == "ui_action" and artifact != "ui_designs":
         raise ValueError("只有 ui_designs 审阅门允许 action=ui_action。")
     if submission.action not in {"confirm", "revise", "ui_action"}:
@@ -202,9 +216,20 @@ def prepare_application_planning_review_resume(
     effective_node_name = _effective_application_planning_review_node(state, node_name)
     validate_application_planning_review_action(state, effective_node_name, submission)
     runtime_update = _application_planning_runtime_update(config)
+    if submission.action == "edit_technical_plan":
+        from app.graph.nodes.technical_plan_edit import save_technical_edit
+
+        # 校验失败也回到当前审阅门，避免下一次提交重放失败输入。
+        try:
+            edit = save_technical_edit(state, submission.answers["markdown"], submission.answers["sourceSha256"])
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            edit = {"technical_plan_edit_error": str(exc)[:700], "status": "requires_user_input",
+                    "phase": "technical_planning", "application_planning_interaction": {}}
+        return ApplicationPlanningReviewResumeDecision(update={**runtime_update, **edit},
+                                                       target_node="technical_planning_review")
 
     if submission.action == "revise" and effective_node_name == "requirement_document":
-        # 待确认需求卡是明确修改授权，直接进入联合 ChangeSet，不再让分类器选择整份重生成。
+        # 待确认需求卡是明确修改授权，直接进入合并需求生成，不再让分类器选择整份重生成。
         revision = begin_current_artifact_revision(state, node_name="requirements", request=submission.request)
         return ApplicationPlanningReviewResumeDecision(
             update={
@@ -298,6 +323,9 @@ def prepare_application_planning_review_resume(
             update=update,
             target_node="technical_planning_begin",
         )
+    if effective_node_name == "requirement_document":
+        # 阶段入口会重读磁盘，提前冻结用户看到的文档指纹。
+        update["reviewed_prd_sha256"] = (state.get("requirement_spec") or {}).get("sourceSha256", "")
     if submission.edited_requirement_spec is not None:
         update["edited_requirement_spec"] = submission.edited_requirement_spec
     if submission.requirement_spec_feedback:
@@ -450,7 +478,7 @@ def route_requirements_review(state: ProjectState) -> str:
 def requirement_document_review(
     state: ProjectState,
     config: RunnableConfig,
-) -> Command[Literal["product_planning", "design_intent_analysis"]]:
+) -> Command[Literal["requirements", "product_planning", "design_intent_analysis"]]:
     """暂停联合需求文档审阅并恢复到产品规划或设计意图分析。"""
 
     return resume_application_planning_review(state, "requirement_document", config)
@@ -507,6 +535,7 @@ def route_technical_planning_review(state: ProjectState) -> str:
     if target not in {
         "technical_planning_begin",
         "technical_planning_confirm",
+        "technical_planning_review",
         "design_intent_analysis",
     }:
         raise ApplicationPlanningRoutingError(

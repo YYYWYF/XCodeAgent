@@ -3,7 +3,6 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { WORKSPACE_ARTIFACT_DIR_NAME } from './branding'
 
-export const PRODUCT_PLAN_SCHEMA_VERSION = 'product-plan.v5'
 export const ENDPOINT_API_DESIGN_SCHEMA_VERSION = 'endpoint-field-mapping.v7'
 
 /** 用完整复合身份生成与后端一致的安全文件名，避免中文、大小写与分隔符碰撞。 */
@@ -30,7 +29,7 @@ export function endpointDesignJsonPath(
 
 export type EndpointDesignDocumentStatus = {
   designed: boolean
-  status: 'pending' | 'confirmed' | 'stale'
+  status: 'pending' | 'confirmed' | 'stale' | 'awaiting_check'
   reason: string
 }
 
@@ -282,14 +281,13 @@ export async function endpointDesignDocumentStatus(
       Array.isArray(design.fieldMappings) &&
       implementationDescriptionValid &&
       mappingsValid &&
-      technicalReference?.sha256 === technicalSha256
-    return valid
-      ? { designed: true, status: 'confirmed', reason: '' }
-      : {
-          designed: false,
-          status: 'stale',
-          reason: 'API 设计格式无效或 TechnicalPlan 已变化。'
-        }
+      typeof technicalReference?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(technicalReference.sha256)
+    if (!valid) return { designed: false, status: 'stale', reason: '字段映射格式无效，请重新配置。' }
+    if (technicalReference.sha256 === technicalSha256) {
+      return { designed: true, status: 'confirmed', reason: '' }
+    }
+    // 整份文件变化也可能只是排版或其他接口变化，交给后端前置检查判断具体字段。
+    return { designed: false, status: 'awaiting_check', reason: '开发前将按当前接口检测字段映射。' }
   } catch {
     return {
       designed: false,

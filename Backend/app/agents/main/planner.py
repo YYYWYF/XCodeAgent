@@ -12,6 +12,7 @@ from app.agents.model_operations import model_operation, observe_model_operation
 from app.agents.main.technical_plan_language import repair_technical_plan_chinese_prose
 from app.agents.main.technical_plan_feedback import technical_plan_feedback_prompt
 from app.agents.main.technical_plan_generation import generate_technical_plan_sections
+from app.agents.main.technical_plan_line_repair import REPAIR_PREFIX
 from app.agents.main.technical_plan_fragment_output import check_output_finish
 from app.agents.main.technical_plan_editor import (
     TechnicalPlanCandidateError,
@@ -291,9 +292,9 @@ def _invoke_live_chat_model(
     on_token: Callable[[str], None] | None = None,
     generation_fragments: dict[str, Any] | None = None,
 ) -> str:
-    """技术规划分段生成后返回完整候选，其他规划仍透传数据源实现边界。
+    """首版技术规划优先整份生成，明确截断后再分段，其他规划仍透传数据源实现边界。
 
-    后端联合目录阶段开启思考。其余片段关闭思考，把输出预算留给完整 JSON。
+    只有分段流程的后端联合目录开启思考，整份生成将输出预算留给 Markdown 正文。
     """
 
     active_settings = settings or Settings.from_env()
@@ -304,7 +305,7 @@ def _invoke_live_chat_model(
             return _invoke_prompt_with_chat_model(
                 prompt,
                 settings=active_settings,
-                on_token=on_token,
+                on_token=None if prompt.startswith((REPAIR_PREFIX, "生成阶段：catalog_joint_repair")) else on_token,
                 thinking_enabled=prompt.startswith("生成阶段：catalog_registry（"),
             )
 
@@ -687,13 +688,11 @@ def plan_project_with_chat_model(
         isinstance(requirement_spec.get("confirmed_product_plan"), dict)
         and has_editable_technical_plan_candidate(existing_plan)
     ):
-        # 首版修复和二次修改共用同一编辑器；已有完整候选后不再让模型重写整份计划。
+        # 当前候选只在 Markdown 原稿上修复，原文和解析结果一同交回调用方。
         with model_operation(business_operation, business_stage="technical_planning"):
-            agent_plan = _parse_technical_plan_model_output(json.dumps(
-                edit_technical_plan_with_agent(
-                    requirement_spec, existing_plan, settings=settings, on_token=on_token,
-                ), ensure_ascii=False,
-            ))
+            agent_plan = edit_technical_plan_with_agent(
+                requirement_spec, existing_plan, settings=settings, on_token=on_token, output=generation_fragments,
+            )
         return _materialize_technical_plan_candidate(
             requirement_spec, agent_plan, datasource_type=datasource_type,
         )
@@ -710,11 +709,30 @@ def plan_project_with_chat_model(
 
     if isinstance(requirement_spec.get("confirmed_product_plan"), dict):
         agent_plan = _parse_technical_plan_model_output(agent_note)
-        return _materialize_technical_plan_candidate(
-            requirement_spec,
-            agent_plan,
-            datasource_type=datasource_type,
+        from app.workspace.technical_plan_source import parse_source, preamble, render_source
+        from app.workspace.technical_plan_projection import business
+
+        fragments = generation_fragments if generation_fragments is not None else {}
+        pending = fragments.get("pending", {})
+        body = fragments.pop("body", None)
+        if pending.get("key") == "final":
+            # 全部生成片段已通过，恢复最终业务校验的工作副本，不重放模型。
+            fragments["source"] = pending["text"]
+            agent_plan = parse_source(pending["text"])
+        elif body is not None:
+            newline = "\r\n" if "\r\n" in body else "\n"
+            fragments["source"] = preamble(agent_plan["architecture"]).replace("\n", newline) + body
+        else:
+            fragments["source"] = render_source(business(agent_plan))
+        candidate = _materialize_technical_plan_candidate(
+            requirement_spec, agent_plan, datasource_type=datasource_type,
         )
+        if pending.get("key") != "final":
+            if body is None:
+                fragments["source"] = render_source(business(candidate))
+            else:
+                fragments["source"] = preamble(candidate["architecture"]).replace("\n", newline) + body
+        return candidate
     agent_plan = extract_json_object(agent_note)
     plan = create_project_plan(
         requirement_spec,

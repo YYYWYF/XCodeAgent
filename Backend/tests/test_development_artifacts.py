@@ -29,6 +29,7 @@ from app.services.development_artifacts import (
     refresh_development_artifacts, require_test_entry, test_entry_gate as read_test_entry_gate,
 )
 from app.services.entity_development_skip import skip_entity_development
+from app.workspace.prd_documents import PRODUCT, compile_prd
 
 
 class DevelopmentArtifactsTests(unittest.TestCase):
@@ -61,8 +62,32 @@ class DevelopmentArtifactsTests(unittest.TestCase):
     def write_plans(self) -> None:
         """写入已确认的正式目录，用于模拟目录变化。"""
 
-        for name, value in (("product-plan", self.product), ("technical-plan", self.technical)):
-            (self.plans / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
+        pages = self.product["pages"]
+        if pages:
+            markdown = """# 产品概述
+查看目录内容。
+# 业务参与者
+- `visitor` 访客
+# 功能需求
+## 模块 `catalog` 目录
+### 功能 `view` 浏览
+查看摘要。
+验收项
+- `visible` 显示摘要。
+# 页面规划
+"""
+            for page in pages:
+                markdown += f"""## 页面 `{page['pageId']}` {page.get('name') or page['pageId']}
+查看摘要。
+### 功能 `view` 浏览
+- 信息 `summary` 摘要
+"""
+            markdown += "# 权限要求\n无\n# 业务流程\n1. 查看摘要。\n# 跨页验收\n无"
+            bundle = compile_prd(markdown, confirmed=self.product["confirmation_status"] == "confirmed")
+            for path, data in bundle.files(self.plans.parent).items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        (self.plans / "technical-plan.json").write_text(json.dumps(self.technical), encoding="utf-8")
 
     def write_change_snapshot(self, *, pages=None, endpoints=None, entities=None) -> None:
         """写入本轮变更快照；默认全部未变更，用例按需覆盖。"""
@@ -187,8 +212,6 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         self.write_change_snapshot(pages={"one": "unchanged", "two": "deleted"})
         root = self.workspace / ".devagentstudio"
         (root / "application.json").write_text('{}')
-        (root / "specs").mkdir(exist_ok=True)
-        (root / "specs/requirement-spec.json").write_text(json.dumps({"confirmation_status": "confirmed"}))
         observed = []
 
         def test_probe(state: ProjectState) -> dict:
@@ -593,13 +616,20 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         self.assertIn("one", state.development_artifacts.pages)
         self.assertNotIn("new", state.development_artifacts.pages)
         self.assertFalse(read_test_entry_gate(state).allowed)
-        (self.plans / "product-plan.json").write_text("broken", encoding="utf-8")
+        (self.plans.parent / PRODUCT).write_text("broken", encoding="utf-8")
         with self.assertRaises(DevelopmentArtifactsIncompleteError):
             require_test_entry(self.workspace)
-        self.product = {"confirmation_status": "confirmed", "pages": []}
+        self.product = {"confirmation_status": "confirmed", "pages": [{"pageId": "one"}]}
         self.technical["api_contracts"] = []
         self.write_plans()
-        gate = read_test_entry_gate(refresh_development_artifacts(self.workspace))
+        # 合法原稿至少包含一页。空索引必须被拒绝，另测上游返回空目录时的最终门禁。
+        index = self.plans.parent / PRODUCT
+        data = json.loads(index.read_bytes())
+        index.write_text(json.dumps({**data, "pages": []}), encoding="utf-8")
+        with self.assertRaises(DevelopmentArtifactsIncompleteError):
+            require_test_entry(self.workspace)
+        with patch("app.services.development_artifacts.catalog_targets", return_value=[]):
+            gate = read_test_entry_gate(refresh_development_artifacts(self.workspace))
         self.assertEqual(gate.total, 0)
         self.assertFalse(gate.allowed)
 

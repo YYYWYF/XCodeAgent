@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.application_planning_recovery import application_planning_sha256
 from app.domain.technical_plan_changeset import LogicalOperation, RevisionOperationBatch, TechnicalPlanChangeSet
-from app.services.technical_plan_changeset import apply_technical_plan_changeset
+from app.agents.main.technical_plan_markdown_edits import apply_markdown_edits, read_section
 from app.services.technical_plan_logical_patch import read_logical_value
 from app.agents.main.technical_plan_revision_activity import TechnicalPlanRevisionActivities
 
@@ -30,7 +30,7 @@ class RevisionCheck(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     requirement: str = Field(min_length=1, description="原始请求中的一项要求，全部要求都必须分别核对。")
-    evidence_paths: list[str] = Field(min_length=1, description="最终草稿中证明该项已落实的逻辑路径；删除项引用其存活父节点。")
+    evidence_paths: list[str] = Field(min_length=1, description="最终 Markdown 中证明修改的 /章节标题，删除项引用存活章节。")
 
 
 class RevisionFinishInput(BaseModel):
@@ -83,7 +83,10 @@ class TechnicalPlanRevisionSession:
         """仅补充读取规划或产品事实，相同内容不重复回灌，不增加读取次数上限。"""
 
         document = self.document if source == "draft" else self.product
-        exists, value = (True, document) if path == "/" else read_logical_value(document, path)
+        if source == "draft":
+            exists, value = read_section(document, path)
+        else:
+            exists, value = (True, document) if path == "/" else read_logical_value(document, path)
         if not exists:
             return {"ok": False, "error": f"路径不存在：{path}；请核对上下文中的当前身份。"}
         if len(json.dumps(value, ensure_ascii=False)) > 20000:
@@ -111,9 +114,9 @@ class TechnicalPlanRevisionSession:
 
         self.validated = self.completed = False
         try:
-            document, effects = apply_technical_plan_changeset(self.baseline, self.changeset(), request=self.request)
+            document = apply_markdown_edits(self.baseline, self.changeset(), request=self.request)
             self.document = document
-            errors = self.validate_candidate(document, effects)
+            errors = self.validate_candidate(document)
         except (TypeError, ValueError) as exc:
             # 原子回放失败时没有可用候选，读取明确回到原始规划，不暴露半成品。
             self.document = deepcopy(self.baseline)
@@ -131,7 +134,7 @@ class TechnicalPlanRevisionSession:
         for check in checks:
             for path in check.evidence_paths:
                 # 平台直接核对证据是否存在，不触发模型补读，也不向模型返回正文。
-                if path != "/" and not read_logical_value(self.document, path)[0]:
+                if path != "/" and not read_section(self.document, path)[0]:
                     return {"ok": False, "error": f"核对依据无法读取：{path}；删除项请引用其存活父节点。"}
         self.completed = True
         return {"ok": True, "status": "pending_user_confirmation", "message": "已核对并准备待确认版本，请结束工具调用。"}

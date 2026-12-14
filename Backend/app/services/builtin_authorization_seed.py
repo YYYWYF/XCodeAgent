@@ -232,7 +232,8 @@ def read_confirmed_seed_plan(root: Path) -> dict:
     path = technical_plan_path(root)
     if path.resolve() != path or not path.is_file():
         raise ValueError("当前技术规划路径无效。")
-    plan = json.loads(path.read_text(encoding="utf-8"))
+    from app.workspace.technical_plan_documents import read_technical
+    plan = read_technical(path).plan
     if not isinstance(plan, dict):
         raise ValueError("当前技术规划无效。")
     return plan

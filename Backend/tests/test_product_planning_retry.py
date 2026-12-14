@@ -15,6 +15,9 @@ from app.graph.nodes.planning import (
     project_planning,
 )
 from app.graph.nodes.product_planning import product_planning
+from app.graph.nodes.requirements import requirements
+from app.workspace.prd_documents import PRD, PRODUCT, persist_prd, prepare_prd, read_prd
+from tests.test_merged_prd import MARKDOWN, TABLE, setup_workspace
 from app.graph.nodes.ui_confirmation import ui_confirmation
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.services.product_plan import create_product_plan, validate_product_plan
@@ -34,6 +37,14 @@ def technical_model_entities(requirement_spec: dict) -> dict:
 
 class ProductPlanningRetryTests(unittest.TestCase):
     """验证 ProductPlan 校验失败由工作流内部修复，而不是交给用户重试。"""
+
+    def _prd_state(self):
+        """使用隔离目录中的真实联合草稿，测试审阅和修订。"""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = setup_workspace(folder.name)
+        draft = persist_prd(root, prepare_prd(root, MARKDOWN))
+        return root, {**draft, "workspace": str(root.parent), "workflow_scope": "application_planning"}
 
     def _technical_planning_state(self) -> dict:
         """构造已确认上游产物的最小 TechnicalPlan 测试状态。"""
@@ -98,114 +109,41 @@ class ProductPlanningRetryTests(unittest.TestCase):
 
         contract_errors.assert_called_once_with(state, runtime_plan)
 
-    @patch("app.graph.nodes.product_planning.write_product_plan_documents")
-    @patch("app.graph.nodes.product_planning.plan_product_with_chat_model")
-    def test_generation_retries_with_validation_errors(
-        self,
-        planner_mock,
-        writer_mock,
-    ) -> None:
-        """首次生成不一致时应把错误回灌模型并自动再次生成。"""
+    def test_invalid_product_reference_preserves_original(self):
+        """跳转目标无效时保留原文和上一版草稿，不触发第二次产品生成。"""
+        root, state = self._prd_state()
+        invalid = MARKDOWN.replace("进入表单 → `form_page`", "进入表单 → `missing`")
+        state["application_planning_interaction"] = {"action": "revise", "request": "调整跳转"}
+        with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(invalid, {})) as model:
+            with self.assertRaisesRegex(ValueError, "跳转目标不存在"):
+                requirements(state)
+        model.assert_called_once()
+        self.assertEqual((root / "drafts/specs/product.rejected.md").read_text(), invalid)
+        self.assertEqual(read_prd(root / "drafts").text, MARKDOWN)
 
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        first_page, second_page = requirement_spec["pages"][:2]
-        valid_plan = create_product_plan(
-            requirement_spec,
-            agent_plan={
-                "pages": [
-                    {
-                        "pageId": first_page["pageId"],
-                        "actions": [
-                            {
-                                "actionId": "open_detail",
-                                "name": "查看详情",
-                                "description": "进入详情页面。",
-                                "requiresConfirmation": False,
-                                "targetPageId": second_page["pageId"],
-                            }
-                        ],
-                    }
-                ]
-            },
-        )
-        invalid_plan = {
-            **valid_plan,
-            "pages": [
-                {
-                    **valid_plan["pages"][0],
-                    "navigation_targets": [],
-                },
-                *valid_plan["pages"][1:],
-            ],
-        }
-        planner_mock.side_effect = [invalid_plan, valid_plan]
-        writer_mock.return_value = ("product-plan.md", "product-plan.json")
+    def test_revision_content_and_badge_reach_product_plan(self):
+        """编辑页面目标后，页面规划同步更新且带修改标记。"""
+        root, state = self._prd_state()
+        state["application_planning_interaction"] = {"action": "revise", "request": "显示上月"}
+        with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(MARKDOWN.replace("查看当月", "查看上月"), {})):
+            revised = requirements(state)
+        review = product_planning({**state, **revised})
+        page = review["product_plan"]["pages"][0]
+        self.assertIn("查看上月", page["goal"])
+        self.assertEqual(page["_change_status"], "modified")
+        self.assertNotIn("_change_status", read_prd(root / "drafts").plan["pages"][0])
 
-        update = product_planning({"requirement_spec": requirement_spec, "request": ""})
-
-        self.assertEqual(planner_mock.call_count, 2)
-        self.assertEqual(update["status"], "requires_user_input")
-        self.assertEqual(update["product_plan"], valid_plan)
-        retry_feedback = planner_mock.call_args_list[1].kwargs["user_feedback"]
-        self.assertIn("跳转操作未同步到 navigation_targets", retry_feedback)
-
-    @patch("app.graph.nodes.product_planning.write_product_plan_documents")
-    @patch("app.graph.nodes.product_planning.plan_product_with_chat_model")
-    def test_revision_content_and_badge_reach_product_plan(
-        self,
-        planner_mock,
-        writer_mock,
-    ) -> None:
-        """需求修订的新字段与修改标识必须同步到 ProductPlan 文档视图。"""
-
-        requirement_spec = create_requirement_spec("创建人员明细列表，展示姓名、性别、出生日期")
-        requirement_spec["pages"][0]["description"] += "，每条记录增加政治面貌"
-        requirement_spec["business_flows"][0]["steps"][0] += "，并展示政治面貌"
-        requirement_diff = deepcopy(requirement_spec)
-        requirement_diff["pages"][0]["_change_status"] = "modified"
-        valid_plan = create_product_plan(requirement_spec)
-        valid_plan["pages"][0]["information_items"].append({
-            "itemId": "political_status", "label": "政治面貌",
-            "description": "每条人员记录的政治面貌。",
-        })
-        planner_mock.return_value = valid_plan
-        writer_mock.return_value = ("product-plan.md", "product-plan.json")
-
-        update = product_planning({
-            "requirement_spec": requirement_spec,
-            "requirement_spec_diff": requirement_diff,
-            "request": "人员明细记录中加上政治面貌",
-        })
-
-        self.assertIn("政治面貌", update["product_plan"]["business_flows"][0]["steps"][0])
-        self.assertIn(
-            "political_status",
-            {item["itemId"] for item in update["product_plan"]["pages"][0]["information_items"]},
-        )
-        self.assertEqual(update["product_plan"]["pages"][0]["_change_status"], "modified")
-
-    def test_revision_regenerates_pending_product_with_existing_baseline(self) -> None:
-        """正式修订及恢复重入不能复用旧待确认稿，普通恢复展示仍直接复用。"""
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        existing = create_product_plan(requirement_spec)
-        existing["confirmation_status"] = "pending_user_confirmation"
-        state = {
-            "workflow_scope": "application_planning", "requirement_spec": requirement_spec,
-            "product_plan": existing, "request": "依据新需求更新产品规划",
-        }
-        with (
-            patch("app.graph.nodes.product_planning.plan_product_with_chat_model", return_value=existing) as planner,
-            patch("app.graph.nodes.product_planning.write_product_plan_documents", return_value=("draft.md", "draft.json")),
-        ):
-            product_planning(state)
-            planner.assert_not_called()
-            result = product_planning({**state, "design_change_submission": True,
-                "design_change_generation_target": "product_planning",
-                "design_change_generation_request": state["request"]})
-            planner.assert_called_once()
-            self.assertEqual(planner.call_args.kwargs["existing_plan"], existing)
-            self.assertEqual(planner.call_args.kwargs["user_feedback"], state["request"])
-            self.assertEqual(result["status"], "requires_user_input")
+    def test_revision_uses_pending_prd_as_baseline(self):
+        """修订只对整份原稿生成一次，规划审阅阶段无需再次调用模型。"""
+        root, state = self._prd_state()
+        state["application_planning_interaction"] = {"action": "revise", "request": "改成大于 5"}
+        updated = MARKDOWN.replace("大于 0", "大于 5")
+        with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(updated, {})) as model:
+            review = product_planning({**state, **requirements(state)})
+        model.assert_called_once()
+        self.assertEqual(model.call_args.args[:2], ("改成大于 5", MARKDOWN))
+        self.assertIn("大于 5", review["product_plan"]["pages"][1]["acceptance_criteria"][0])
+        self.assertFalse((root / PRODUCT).exists())
 
     def test_same_page_navigation_is_closed_deterministically(self) -> None:
         """同页导航必须同步进 navigation_targets，避免归一化与校验规则冲突。"""
@@ -243,108 +181,25 @@ class ProductPlanningRetryTests(unittest.TestCase):
         )
         self.assertEqual(validate_product_plan(product_plan, requirement_spec), [])
 
-    @patch("app.graph.nodes.product_planning.plan_product_with_chat_model")
-    def test_generation_retry_count_is_bounded(self, planner_mock) -> None:
-        """连续返回无效计划时必须在固定次数后停止，禁止形成无限模型循环。"""
+    def test_incomplete_coverage_blocks_product_generation(self):
+        """无任何页面承接的功能会阻断生成，不消耗模型修复轮数。"""
+        root, state = self._prd_state()
+        state["application_planning_interaction"] = {"action": "revise", "request": "添加导出"}
+        invalid = MARKDOWN.replace("# 页面规划", "### 功能 `export` 导出\n导出账单。\n验收项\n- `csv` 导出 CSV\n# 页面规划")
+        with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(invalid, {})) as model:
+            with self.assertRaisesRegex(ValueError, "未承接功能.*export"):
+                requirements(state)
+        model.assert_called_once()
+        self.assertEqual(read_prd(root / "drafts").text, MARKDOWN)
 
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        first_page, second_page = requirement_spec["pages"][:2]
-        invalid_plan = create_product_plan(
-            requirement_spec,
-            agent_plan={
-                "pages": [
-                    {
-                        "pageId": first_page["pageId"],
-                        "actions": [
-                            {
-                                "actionId": "open_detail",
-                                "name": "查看详情",
-                                "description": "进入详情页面。",
-                                "requiresConfirmation": False,
-                                "targetPageId": second_page["pageId"],
-                            }
-                        ],
-                    }
-                ]
-            },
-        )
-        invalid_plan["pages"][0]["navigation_targets"] = []
-        planner_mock.return_value = invalid_plan
-
-        with self.assertRaisesRegex(ValueError, "自动修复达到上限"):
-            product_planning({"requirement_spec": requirement_spec, "request": ""})
-
-        self.assertEqual(planner_mock.call_count, 3)
-
-    @patch("app.graph.nodes.product_planning.write_product_plan_documents")
-    @patch("app.graph.nodes.product_planning.plan_product_with_chat_model")
-    def test_missing_restricted_operation_requests_page_then_creates_action(
-        self,
-        planner_mock,
-        writer_mock,
-    ) -> None:
-        """模型始终遗漏受限操作时，应转为页面归属澄清并确定性补齐 action。"""
-
-        requirement_spec = create_requirement_spec(
-            "人员管理",
-            agent_spec={
-                "pages": [
-                    {
-                        "pageId": "people",
-                        "name": "人员列表",
-                        "path": "/people",
-                        "module_id": "people",
-                        "description": "管理人员信息。",
-                    }
-                ],
-                "authorization_requirements": {
-                    "enabled": True,
-                    "restrictedPages": [],
-                    "restrictedOperations": [
-                        {
-                            "name": "停用人员",
-                            "description": "停用选定人员。",
-                            "rationale": "停用会影响人员使用状态。",
-                            "sourceRefs": ["业务描述"],
-                        }
-                    ],
-                    "dataRules": [],
-                },
-            },
-        )
-        missing_operation_plan = create_product_plan(requirement_spec)
-        planner_mock.return_value = missing_operation_plan
-        writer_mock.return_value = ("product-plan.md", "product-plan.json")
-
-        clarification_update = product_planning(
-            {"requirement_spec": requirement_spec, "request": ""}
-        )
-
-        self.assertEqual(planner_mock.call_count, 3)
-        self.assertEqual(
-            clarification_update["clarification"]["mode"],
-            "authorization_operation_action_resolution",
-        )
-        question = clarification_update["clarification"]["questions"][0]
-        self.assertEqual(question["options"][0]["value"], "page:people")
-
-        resolved_update = product_planning(
-            {
-                "workflow_scope": "application_planning",
-                "requirement_spec": requirement_spec,
-                "product_plan": clarification_update["product_plan"],
-                "clarification": clarification_update["clarification"],
-                "application_planning_interaction": {
-                    "action": "answer",
-                    "answers": {question["id"]: {"selected": ["page:people"]}},
-                },
-            }
-        )
-
-        resolved_plan = resolved_update["product_plan"]
-        self.assertEqual(resolved_update["clarification"]["mode"], "requirement_document_confirmation")
-        self.assertEqual(resolved_plan["pages"][0]["actions"][0]["name"], "停用人员")
-        self.assertEqual(validate_product_plan(resolved_plan, requirement_spec), [])
+    def test_missing_restricted_operation_cannot_create_action(self):
+        """未找到受限操作时拒绝整稿，不猜测页面或自动创造按钮。"""
+        root, state = self._prd_state()
+        invalid = MARKDOWN.replace("无", TABLE.replace("`save`", "`other`"))
+        before = (root / "drafts" / PRODUCT).read_bytes()
+        with self.assertRaises(ValueError):
+            prepare_prd(root, invalid)
+        self.assertEqual((root / "drafts" / PRODUCT).read_bytes(), before)
 
     def test_technical_plan_accepts_unbound_business_action_without_retry(self) -> None:
         """业务动作未绑定接口时直接进入技术规划确认，不强制自动补齐绑定。"""
@@ -859,98 +714,34 @@ class ProductPlanningRetryTests(unittest.TestCase):
 
             self.assertFalse((Path(directory) / ".devagentstudio/specs/ui-designs.json").exists())
 
-    def test_product_plan_confirm_action_wins_over_revision_words_in_request(self) -> None:
-        """ProductPlan 的显式 confirm 即使请求含“只保留首页”也必须直接确认。"""
+    def test_product_plan_confirm_action_wins_over_revision_words_in_request(self):
+        """明确的确认才允许联合落盘，不基于文本猜动作。"""
+        root, state = self._prd_state()
+        state["application_planning_interaction"] = {"action": "confirm", "request": "修改页面"}
+        with patch("app.graph.nodes.merged_prd.generate_prd") as model:
+            result = product_planning(state)
+        model.assert_not_called()
+        self.assertTrue(result["requirements_confirmed"])
+        self.assertEqual(read_prd(root).text, MARKDOWN)
 
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        product_plan = create_product_plan(requirement_spec)
-        product_plan["confirmation_status"] = "pending_user_confirmation"
-        with tempfile.TemporaryDirectory() as workspace:
-            with patch(
-                "app.graph.nodes.product_planning.plan_product_with_chat_model",
-                side_effect=AssertionError("显式确认不应重新调用产品规划模型。"),
-            ) as planner_mock:
-                result = product_planning(
-                    {
-                        "workspace": workspace,
-                        "workflow_scope": "application_planning",
-                        "application_planning_interaction": {
-                            "action": "confirm",
-                            "request": "确认产品规划，只保留首页",
-                        },
-                        "request": "确认产品规划，只保留首页",
-                        "requirement_spec": requirement_spec,
-                        "product_plan": product_plan,
-                    }
-                )
+    def test_revise_action_wins_over_confirmation_words_in_request(self):
+        """修订请求即使带确认字样也必须重新审阅。"""
+        root, state = self._prd_state()
+        state["application_planning_interaction"] = {"action": "revise", "request": "确认修改金额下限"}
+        with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(MARKDOWN, {})) as model:
+            review = product_planning({**state, **requirements(state)})
+        self.assertEqual(model.call_args.args[0], "确认修改金额下限")
+        self.assertFalse(review["requirements_confirmed"])
+        self.assertFalse((root / PRD).exists())
 
-        planner_mock.assert_not_called()
-        self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["product_plan"]["confirmation_status"], "confirmed")
-
-    def test_product_plan_revise_action_wins_over_confirmation_words_in_request(self) -> None:
-        """ProductPlan 的显式 revise 即使请求含确认词也必须重新生成待确认版本。"""
-
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        product_plan = create_product_plan(requirement_spec)
-        product_plan["confirmation_status"] = "pending_user_confirmation"
-        with tempfile.TemporaryDirectory() as workspace:
-            with patch(
-                "app.graph.nodes.product_planning.plan_product_with_chat_model",
-                return_value=product_plan,
-            ) as planner_mock:
-                result = product_planning(
-                    {
-                        "workspace": workspace,
-                        "workflow_scope": "application_planning",
-                        "application_planning_interaction": {
-                            "action": "revise",
-                            "request": "确认后只保留首页",
-                        },
-                        "request": "确认后只保留首页",
-                        "requirement_spec": requirement_spec,
-                        "product_plan": product_plan,
-                    }
-                )
-
-        planner_mock.assert_called_once()
-        self.assertEqual(result["status"], "requires_user_input")
-        self.assertEqual(
-            result["product_plan"]["confirmation_status"],
-            "pending_user_confirmation",
-        )
-
-    def test_product_plan_design_revision_without_interaction_keeps_server_request(self) -> None:
-        """设计意图路由生成 ProductPlan 时必须消费服务端游标请求。"""
-
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        product_plan = create_product_plan(requirement_spec)
-        product_plan["confirmation_status"] = "confirmed"
-        with (
-            tempfile.TemporaryDirectory() as workspace,
-            patch(
-                "app.graph.nodes.product_planning.plan_product_with_chat_model",
-                return_value=product_plan,
-            ) as planner_mock,
-        ):
-            result = product_planning(
-                {
-                    "workspace": workspace,
-                    "workflow_scope": "application_planning",
-                    "application_planning_interaction": {},
-                    "design_change_generation_target": "product_planning",
-                    "design_change_generation_request": "只保留首页",
-                    "request": "只保留首页",
-                    "requirement_spec": requirement_spec,
-                    "product_plan": product_plan,
-                }
-            )
-
-        self.assertEqual(
-            planner_mock.call_args.kwargs["user_feedback"],
-            "只保留首页",
-        )
-        self.assertEqual(result["status"], "requires_user_input")
+    def test_product_plan_design_revision_without_interaction_keeps_server_request(self):
+        """工作台只修改产品规划时也使用服务端指定的原稿与请求。"""
+        root, state = self._prd_state()
+        state.update(design_change_generation_target="product_planning", request="更新产品页面")
+        with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(MARKDOWN, {})) as model:
+            change = requirements(state)
+        self.assertEqual(model.call_args.args[:2], ("更新产品页面", MARKDOWN))
+        self.assertEqual(change["product_plan_path"], str(root / "drafts" / PRD))
 
     def test_technical_plan_confirm_action_wins_over_revision_words_in_request(self) -> None:
         """TechnicalPlan 的显式 confirm 不因请求中的页面调整词而重新生成。"""
@@ -995,32 +786,23 @@ class ProductPlanningRetryTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["technical_plan"]["confirmation_status"], "confirmed")
 
-    @patch("app.graph.nodes.product_planning.plan_product_with_chat_model")
-    def test_legacy_product_plan_is_not_migrated(self, planner_mock) -> None:
-        """历史 ProductPlan 必须直接拒绝，禁止自动转换为当前结构。"""
-
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        legacy_plan = create_product_plan(requirement_spec)
-        legacy_plan["schema_version"] = "product-plan.v3"
-        legacy_plan["frontend_pages"] = []
-
-        with self.assertRaisesRegex(ValueError, "不读取或迁移历史 ProductPlan"):
-            product_planning(
-                {
-                    "requirement_spec": requirement_spec,
-                    "product_plan": legacy_plan,
-                    "request": "确认产品规划，继续",
-                }
-            )
-
-        planner_mock.assert_not_called()
+    def test_legacy_product_plan_is_not_migrated(self):
+        """单独写入展开的产品视图不能替代绑定了原文的规划索引。"""
+        root, state = self._prd_state()
+        path = root / "drafts" / PRODUCT
+        view = json.dumps(state["product_plan"]).encode()
+        path.write_bytes(view)
+        with self.assertRaisesRegex(ValueError, "产品索引"):
+            product_planning(state)
+        self.assertEqual(path.read_bytes(), view)
 
     def test_legacy_product_plan_cannot_bypass_downstream_resume(self) -> None:
         """直接恢复 UI 或技术规划节点时也必须拒绝历史 ProductPlan。"""
 
         requirement_spec = create_requirement_spec("创建一个库存管理系统")
         legacy_plan = create_product_plan(requirement_spec)
-        legacy_plan["schema_version"] = "product-plan.v3"
+        self.assertNotIn("schema_version", legacy_plan)
+        self.assertNotIn("version", legacy_plan)
         legacy_plan["frontend_pages"] = []
         base_state = {
             "requirement_spec": requirement_spec,
@@ -1028,110 +810,33 @@ class ProductPlanningRetryTests(unittest.TestCase):
             "workflow_scope": "application_planning",
         }
 
-        with self.assertRaisesRegex(ValueError, "不读取或迁移历史 ProductPlan"):
+        with self.assertRaisesRegex(ValueError, "frontend_pages"):
             asyncio.run(ui_confirmation(base_state))
-        with self.assertRaisesRegex(ValueError, "不读取或迁移历史 ProductPlan"):
+        with self.assertRaisesRegex(ValueError, "frontend_pages"):
             project_planning(base_state)
 
-    @patch("app.graph.nodes.product_planning.write_product_plan_documents")
-    @patch("app.graph.nodes.product_planning.plan_product_with_chat_model")
-    def test_invalid_checkpoint_is_repaired_deterministically(
-        self,
-        planner_mock,
-        writer_mock,
-    ) -> None:
-        """恢复旧 checkpoint 时应先闭合派生跳转，不要求用户重新发起运行。"""
+    def test_invalid_checkpoint_is_rebuilt_from_verified_prd(self):
+        """确认卡从已核对的原文和索引恢复，忽略检查点中的损坏页面。"""
+        root, state = self._prd_state()
+        state["product_plan"]["pages"] = []
+        with patch("app.graph.nodes.merged_prd.generate_prd") as model:
+            review = product_planning(state)
+        model.assert_not_called()
+        self.assertEqual([p["pageId"] for p in review["product_plan"]["pages"]], ["list_page", "form_page"])
+        self.assertFalse(review["requirements_confirmed"])
 
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        first_page, second_page = requirement_spec["pages"][:2]
-        existing = create_product_plan(
-            requirement_spec,
-            agent_plan={
-                "pages": [
-                    {
-                        "pageId": first_page["pageId"],
-                        "actions": [
-                            {
-                                "actionId": "open_detail",
-                                "name": "查看详情",
-                                "description": "进入详情页面。",
-                                "requiresConfirmation": False,
-                                "targetPageId": second_page["pageId"],
-                            }
-                        ],
-                    }
-                ]
-            },
-        )
-        existing["pages"][0]["navigation_targets"] = []
-        writer_mock.return_value = ("product-plan.md", "product-plan.json")
-
-        update = product_planning(
-            {
-                "requirement_spec": requirement_spec,
-                "product_plan": existing,
-                "request": "确认产品规划，继续",
-                "application_planning_interaction": {"action": "confirm"},
-            }
-        )
-
-        planner_mock.assert_not_called()
-        self.assertEqual(update["status"], "requires_user_input")
-        self.assertEqual(
-            update["product_plan"]["pages"][0]["navigation_targets"],
-            [second_page["pageId"]],
-        )
-        self.assertEqual(
-            validate_product_plan(update["product_plan"], requirement_spec),
-            [],
-        )
-
-    def test_product_plan_stays_in_draft_until_confirmation(self) -> None:
-        """ProductPlan 待确认期间只写草稿，确认后才提升为正式产物。"""
-
-        requirement_spec = create_requirement_spec("创建一个库存管理系统")
-        with tempfile.TemporaryDirectory() as workspace:
-            with patch(
-                "app.graph.nodes.product_planning.plan_product_with_chat_model",
-                return_value=create_product_plan(requirement_spec),
-            ):
-                pending = product_planning(
-                    {
-                        "workspace": workspace,
-                        "requirement_spec": requirement_spec,
-                        "product_plan": {},
-                    }
-                )
-            draft_markdown = Path(pending["product_plan_path"])
-            draft_json = Path(pending["product_plan_json_path"])
-            formal_markdown = Path(workspace) / ".devagentstudio/plans/product-plan.md"
-            formal_json = Path(workspace) / ".devagentstudio/plans/product-plan.json"
-
-            self.assertEqual(pending["status"], "requires_user_input")
-            self.assertTrue(draft_markdown.as_posix().endswith("drafts/plans/product-plan.md"))
-            self.assertTrue(draft_markdown.is_file())
-            self.assertTrue(draft_json.is_file())
-            self.assertFalse(formal_markdown.exists())
-            self.assertFalse(formal_json.exists())
-
-            confirmed = product_planning(
-                {
-                    "workspace": workspace,
-                    "workflow_scope": "application_planning",
-                    "application_planning_interaction": {"action": "confirm"},
-                    "requirement_spec": requirement_spec,
-                    "product_plan": pending["product_plan"],
-                    "product_plan_path": pending["product_plan_path"],
-                    "product_plan_json_path": pending["product_plan_json_path"],
-                }
-            )
-
-            self.assertEqual(confirmed["status"], "completed")
-            self.assertEqual(confirmed["product_plan"]["confirmation_status"], "confirmed")
-            self.assertTrue(formal_markdown.is_file())
-            self.assertTrue(formal_json.is_file())
-            self.assertFalse(draft_markdown.exists())
-            self.assertFalse(draft_json.exists())
+    def test_product_plan_stays_in_draft_until_confirmation(self):
+        """三份文件在同一次确认时进入正式目录，联合草稿随即清理。"""
+        root, state = self._prd_state()
+        review = product_planning(state)
+        for name in (PRD, PRODUCT):
+            self.assertTrue((root / "drafts" / name).is_file())
+            self.assertFalse((root / name).exists())
+        confirmed = product_planning({**state, **review, "application_planning_interaction": {"action": "confirm"}})
+        self.assertTrue(confirmed["requirements_confirmed"])
+        for name in (PRD, PRODUCT):
+            self.assertFalse((root / "drafts" / name).exists())
+            self.assertTrue((root / name).is_file())
 
 
 if __name__ == "__main__":

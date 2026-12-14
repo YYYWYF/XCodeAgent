@@ -33,8 +33,8 @@ _RUNTIME_STAGES = {
     "acceptance", "test_phase_confirmation", "review_phase_confirmation", "acceptance_phase_confirmation", "finalize_project",
 }
 _ARTIFACTS = {
-    "requirement_spec": "specs/requirement-spec.json",
-    "product_plan": "plans/product-plan.json",
+    "requirement_spec": "specs/product.json",
+    "product_plan": "specs/product.json",
     "ui_designs": "specs/ui-designs.json",
     "technical_plan": "plans/technical-plan.json",
 }
@@ -80,19 +80,23 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
     if node in _RUNTIME_STAGES and endpoint_development(state):
         required.discard("ui_designs")
     fields: dict[str, Any] = {}
+    product_bundles = {}
     for key, relative in _ARTIFACTS.items():
         path = root / relative
         # 技术规划阶段消费当前草稿；模板及开发阶段继续只读正式计划。
         if key == "technical_plan" and node in _TECHNICAL_STAGES - {"template_reconcile"}:
             path = current_technical_plan_json_path(state)
         if (node in _REQUIREMENT_STAGES and key in required
-                and key not in (state.get("formal_revision_pending_artifacts") or [])):
+                and (node == "product_planning" or key not in (state.get("formal_revision_pending_artifacts") or []))):
             draft = root / "drafts" / relative
             if draft.is_file():
                 path = draft
         # 未消费的下游产物只清空 State 投影，绝不检查或解析磁盘，损坏文件也不能挡住上游。
-        exists = key in required and path.is_file()
-        if exists and _GENERATED_BASELINES.get(node) == key:
+        # 技术规划只剩原文时，仍须进入成对校验，避免用空计划掩盖索引缺失。
+        exists = key in required and (path.is_file() or (
+            key == "technical_plan" and path.with_suffix(".md").is_file()
+        ))
+        if exists and _GENERATED_BASELINES.get(node) == key and key not in {"product_plan", "technical_plan"}:
             exists = prepare_generation_baseline(path)
         # 联合需求文档的产品节点可消费同轮已生成、尚未落盘的需求候选。
         # 新二次修改尚未生成需求时仍只读正式输入，不借用上一轮草稿。
@@ -101,6 +105,13 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
                 and candidate.get("confirmation_status") != "confirmed"
                 and key not in (state.get("formal_revision_pending_artifacts") or [])):
             value, exists = candidate, False
+        elif exists and key in {"requirement_spec", "product_plan"}:
+            # 同一个文件只读取一次，两份运行时视图必须来自同版原文。
+            from app.workspace.prd_documents import read_prd_index
+            if path not in product_bundles:
+                product_bundles[path] = read_prd_index(path)
+            bundle = product_bundles[path]
+            value = bundle.spec if key == "requirement_spec" else bundle.plan
         else:
             # 其它输入继续读取当前磁盘，UI 仍只作为可选设计参考。
             value = (load_ui_designs_json(path) if key == "ui_designs" else
@@ -112,7 +123,13 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         # 识别"上一轮 confirmed 旧产物"，避免误走"已确认直接复用"分支跳过 LLM。
         fields[f"{key}_loaded_from_disk"] = exists
         fields[f"{key}_json_path"] = str(path) if key in required else ""
-        fields[f"{key}_path"] = str(path.with_suffix(".md")) if key in required else ""
+        markdown = (path.parent.parent / "specs/product.md" if key in {"requirement_spec", "product_plan"}
+                    else path.with_suffix(".md"))
+        fields[f"{key}_path"] = str(markdown) if key in required else ""
+    if node == "requirements" and (state.get("application_planning_interaction") or {}).get("action") == "answer":
+        # 保留连续澄清的原始请求，尚未形成文档时不能被空磁盘值覆盖。
+        if (state.get("requirement_spec") or {}).get("confirmation_status") == "pending_user_input":
+            fields["requirement_spec"] = state["requirement_spec"]
     # ProjectPlan 是当前正式 TechnicalPlan 的运行时投影，不是另一份历史资产。
     from app.services.page_implementation_contract import (
         current_ui_design_reference, materialize_technical_plan_runtime,
@@ -166,7 +183,10 @@ def _stage_result(fields: dict[str, Any], result: Any, state: dict[str, Any], no
     generated = "technical_plan" if node == "technical_planning_commit" else _GENERATED_BASELINES.get(node)
     pending = state.get("formal_revision_pending_artifacts") or []
     update = (result.update or {}) if isinstance(result, Command) else result
-    if generated in pending and isinstance(update, dict) and update.get(generated):
+    if node == "requirements" and isinstance(update, dict) and update.get("product_plan_json_path"):
+        fields = {**fields, "formal_revision_pending_artifacts": [
+            key for key in pending if key not in {"requirement_spec", "product_plan"}]}
+    elif generated in pending and isinstance(update, dict) and update.get(generated):
         fields = {**fields, "formal_revision_pending_artifacts": [key for key in pending if key != generated]}
     if isinstance(result, Command):
         return replace(result, update={**fields, **(result.update or {})})

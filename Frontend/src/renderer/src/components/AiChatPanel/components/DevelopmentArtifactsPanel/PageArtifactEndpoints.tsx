@@ -1,6 +1,7 @@
 import { Alert, Button } from 'antd'
 import { ApiOutlined, LinkOutlined, RightOutlined } from '@ant-design/icons'
-import type { ReactElement } from 'react'
+import { useId, useState, type ReactElement } from 'react'
+import { PageRelationRow } from './PageArtifactSections'
 import type { PageArtifactEndpoint } from '../../../../service/pageArtifacts'
 import { cx } from '../../../../utils'
 import './PageArtifactEndpoints.less'
@@ -14,19 +15,30 @@ type Props = {
 
 /** 只展示技术规划声明的页面接口关系，接口开发状态仍由原开发概览管理。 */
 export default function PageArtifactEndpoints({ endpoints, error, onSelect, onReload }: Props): ReactElement {
+  const [expanded, setExpanded] = useState(false)
+  const detailsId = useId()
   return (
     <section aria-label="关联接口">
-      <div className={cx('page-artifact-section-heading')}>
-        <h3>
-          <ApiOutlined className={cx('page-artifact-section-icon')} aria-hidden="true" />
-          关联接口{!error && endpoints.length ? ' · ' + endpoints.length : ''}
-        </h3>
-      </div>
+      <PageRelationRow icon={<ApiOutlined aria-hidden="true" />}
+        title={error ? '关联接口' : '关联接口 · ' + endpoints.length}>
+        {!error && endpoints.length > 0 && <>
+          <button type="button" className={cx('page-relation-toggle')} aria-controls={detailsId}
+            aria-expanded={expanded} aria-label={expanded ? '收起关联接口' : '展开关联接口'}
+            onClick={() => setExpanded(!expanded)}>
+            <RightOutlined rotate={expanded ? 90 : 0} aria-hidden="true" />
+          </button>
+          {endpoints.length === 1 && !expanded && (
+            <button type="button" className={cx('page-artifact-text-link')} onClick={() => onSelect(endpoints[0])}>
+              {endpoints[0].name} <small>{endpoints[0].method} {endpoints[0].path}</small>
+            </button>
+          )}
+        </>}
+      </PageRelationRow>
       {error ? (
         <Alert type="warning" showIcon message="关联接口暂不可读取" description={error}
           action={<Button onClick={onReload}>重试</Button>} />
       ) : endpoints.length ? (
-        <ul className={cx('page-artifact-endpoints')}>
+        <ul id={detailsId} hidden={!expanded} className={cx('page-artifact-endpoints')}>
           {endpoints.map((endpoint) => (
             <li className={cx('page-artifact-endpoint-card')}
               key={endpoint.apiContractId + ':' + endpoint.endpointId}>

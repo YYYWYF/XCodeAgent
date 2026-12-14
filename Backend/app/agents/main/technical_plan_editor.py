@@ -26,9 +26,12 @@ from app.agents.main.technical_plan_generation_prompts import (
 from app.agents.main.technical_plan_review import TechnicalPlanReview
 from app.agents.model_factory import create_chat_model, thinking_disabled_kwargs
 from app.config import Settings
+from app.workspace.technical_plan_source import parse_source, render_source
+from app.workspace.technical_plan_projection import business
+from app.agents.main.technical_plan_whole_prompt import FORMAT
 
 
-TECHNICAL_PLAN_CANDIDATE_PATH = "/technical-plan.json"
+TECHNICAL_PLAN_CANDIDATE_PATH = "/technical-plan.md"
 PRODUCT_CONTEXT_PATH = "/context/product-plan.json"
 CONSTRAINTS_CONTEXT_PATH = "/context/constraints.json"
 TECHNICAL_PLAN_EDIT_SECTIONS = ("architecture", "entities", "api_contracts", "pages")
@@ -98,15 +101,10 @@ class TechnicalPlanCandidateBackend(StateBackend):
         if self._latest_candidate is None:
             return ""
         try:
-            candidate = json.loads(self.candidate_text())
-        except json.JSONDecodeError as exc:
-            return f"候选 JSON 语法尚未通过：第{exc.lineno}行，第{exc.colno}列，{exc.msg}。请继续局部修复。"
-        if not has_editable_technical_plan_candidate(candidate) or set(candidate) != set(TECHNICAL_PLAN_EDIT_SECTIONS):
-            return "候选根结构尚未通过：必须且只能包含 architecture、entities、api_contracts、pages 四段。请继续修复。"
-        return (
-            "完整候选 JSON 语法和四段根结构检查通过，尚未执行正式合同校验或用户确认。"
-            "只需读回受影响窗口核对用户要求；已核对的修改无需再次搜索，完成全部修改后直接最终回答。"
-        )
+            parse_source(self.candidate_text())
+        except ValueError as exc:
+            return f"候选 Markdown 尚未通过：{exc}。请继续局部修复。"
+        return "完整候选 Markdown 语法检查通过，尚未执行正式合同校验或用户确认。"
 
     def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
         """按有界窗口读取候选或只读上下文，避免一次回灌完整大规划。"""
@@ -141,7 +139,7 @@ class TechnicalPlanCandidateBackend(StateBackend):
 
         error = None
         if file_path != TECHNICAL_PLAN_CANDIDATE_PATH:
-            error = "只能编辑 /technical-plan.json；上游上下文只读。"
+            error = "只能编辑 /technical-plan.md；上游上下文只读。"
         elif replace_all:
             error = "请提供能唯一匹配的上下文，不能使用 replace_all。"
         elif not old_string:
@@ -160,7 +158,7 @@ class TechnicalPlanCandidateBackend(StateBackend):
                                     + json.dumps(compact, ensure_ascii=False))
             else:
                 result = EditResult(error=result.error + "\n请复制 read_file 代码块内的原始文本和缩进；"
-                                    "优先使用唯一的短键值片段，仍有多处匹配时再加入原文上下文。")
+                                    "优先使用唯一的表格行，仍有多处匹配时再加入原文上下文。")
         self.last_edit_error = result.error
         if result.error is None and old_string != new_string:
             self.successful_edits += 1
@@ -192,7 +190,7 @@ class _PlanningTokenCallback(BaseCallbackHandler):
 def _candidate_files(requirement_spec: dict[str, Any], existing_plan: dict[str, Any]) -> dict:
     """生成四段技术候选和只读上下文，不把应用连接配置或凭据交给模型。"""
 
-    candidate = {key: deepcopy(existing_plan.get(key)) for key in TECHNICAL_PLAN_EDIT_SECTIONS}
+    candidate = requirement_spec.get("technical_plan_repair_source") or render_source(business(existing_plan))
     config = requirement_spec.get("application_config") or {}
     constraints = {
         "backend_stack": "Java8 + Springboot; MySQL8 + Redis",
@@ -200,13 +198,13 @@ def _candidate_files(requirement_spec: dict[str, Any], existing_plan: dict[str, 
         "authorization_enabled": bool((config.get("authorization") or {}).get("enabled")),
     }
     documents = {
-        TECHNICAL_PLAN_CANDIDATE_PATH: candidate,
         PRODUCT_CONTEXT_PATH: requirement_spec["confirmed_product_plan"],
         CONSTRAINTS_CONTEXT_PATH: constraints,
     }
     return {
-        path: create_file_data(json.dumps(value, ensure_ascii=False, indent=2))
-        for path, value in documents.items()
+        TECHNICAL_PLAN_CANDIDATE_PATH: create_file_data(candidate),
+        **{path: create_file_data(json.dumps(value, ensure_ascii=False, indent=2))
+           for path, value in documents.items()},
     }
 
 
@@ -214,48 +212,20 @@ def _editor_system_prompt(requirement_spec: dict[str, Any]) -> str:
     """提供局部编辑规则和持续有效的原始修改要求，不注入完整规划正文。"""
 
     return (
-        "你负责修订当前 TechnicalPlan。只使用 grep、read_file、edit_file 工具在内存候选上"
-        "修改相关片段，保留其他全部内容。不要在最终回答中输出整份规划、Contract 或 JSON。\n"
-        f"可编辑文件：{TECHNICAL_PLAN_CANDIDATE_PATH}。"
-        f"只读的已确认产品事实：{PRODUCT_CONTEXT_PATH}；应用约束：{CONSTRAINTS_CONTEXT_PATH}。\n"
-        "若首条用户消息已提供已定位的候选原文，视为已完成首次读取，可直接 edit_file；"
-        "只在原文不足、需核对其他引用或编辑后复核时继续搜索读取。未提供原文时，"
-        "先 grep 定位名称、ID、路径或字段，再 read_file 读取相关窗口（offset 从0开始，每次最多120行）。"
-        "grep 按字面量搜索，不支持正则或 | 多词搜索；多个关键词要分别调用。"
-        "grep 的 content 模式返回定位行号；read_file 的代码块返回原始文本，不含行号或额外展示缩进。"
-        "edit_file 的 old_string 必须精确且唯一匹配；若匹配不到或存在多处，补读上下文后再修改。"
-        "已预载且未截断的目标窗口，首次 edit_file 必须复制该完整窗口作为 old_string，"
-        "new_string 复制同一窗口只改变目标字段；不要缩短为可能在其他接口重复的参数或键值。"
-        "没有完整预载窗口且确认只改唯一的键值或文字时，可用不带前导缩进的最短唯一片段；例如将"
-        "old_string 设为 '\"name\": \"旧名称\"'，new_string 设为 '\"name\": \"新名称\"'。"
-        "多行片段必须逐字复制 read_file 代码块中的原文缩进。不要重复提交已经失败的匹配片段。"
-        "允许在同一轮使用多次 edit_file 完成关联修改，也允许中间文件暂时不是有效 JSON；"
-        "编辑和读取回执会检查完整候选的 JSON 语法及四段根结构；不要靠反复搜索或遍历全文证明 JSON 有效。"
-        "完成所有要求后读回受影响窗口一次，核对通过就立即最终回答并结束工具调用。"
-        "如果用户仅要求复核、保持内容不变，或候选已满足原始要求，不要为了满足工具要求伪造修改。"
-        "此时按需核对候选后调用 finish_review，明确无需修改的核对结论并结束。"
-        "finish_review 不能代替尚未落实的字段、接口、Schema 或页面修改，不能仅在回复中声称已复核。"
-        "不要为解决匹配失败重写整个文件。\n"
-        "候选根对象必须且只能包含 architecture、entities、api_contracts、pages。"
-        "架构仅有 frontend/backend/data；所有用户可见说明使用简体中文。"
-        "保持未涉及的稳定ID、接口、Schema、参数、页面绑定和字段原样。"
-        "新增或调整实体时遵循以下描述与标识规则。\n"
-        + ENTITY_DESCRIPTION_RULE + RECORD_IDENTITY_RULE
-        + "修改字段或接口后，搜索相关 $ref、endpointId、endpoint_id 并补齐必要引用；"
-        "Schema 引用必须在所属 Contract 内闭合。分页参数使用 current/pageSize，分页响应同级字段"
-        "只能为 total/pageSize/current/list。Contract 和 Endpoint 必须有非空中文 name。"
-        "不要生成 authorization_manifest、资源键、角色授权或应用配置；这些由平台编译。"
-        "已确认 ProductPlan 和应用配置不能在此修改。遇到角色、权限业务规则或产品范围变更，"
-        "说明需要上游修订，不能伪造技术字段绕过。"
-        "最终仅简短说明已修改内容或未完成原因；文件才是候选来源。外层平台会执行全量校验，"
-        "系统校验错误只用于继续局部修复，不能撤销原始意见。生成后仍须正式确认。\n"
-        + technical_plan_feedback_prompt(requirement_spec)
+        "你负责修复本轮技术规划原稿。只用 grep、read_file、edit_file 操作 /technical-plan.md。"
+        "产品事实 /context/product-plan.json 和应用能力 /context/constraints.json 只读。"
+        "先按 ID 定位，再复制读到的唯一旧表格行作为 old_string，新行作为 new_string。"
+        "精确修改有关原文，禁止 replace_all、整份替换或修改无关章节。可多次编辑，最后读回相关窗口。"
+        "每个接口的参数、类型与页面引用须一致。保留架构、未涉及的稳定标识、全部约束和用户排版。"
+        "不要写入派生权限或配置。若原文已满足要求可调用 finish_review。"
+        "以下为原文章节格式，仅用于定位和修复。\n"
+        + FORMAT + ENTITY_DESCRIPTION_RULE + RECORD_IDENTITY_RULE + technical_plan_feedback_prompt(requirement_spec)
     )
 
 
 def edit_technical_plan_with_agent(
     requirement_spec: dict[str, Any], existing_plan: dict[str, Any], *,
-    settings: Settings, on_token: Callable[[str], None] | None = None,
+    settings: Settings, on_token: Callable[[str], None] | None = None, output: dict | None = None,
 ) -> dict[str, Any]:
     """运行受控的原生工具循环，读取内存候选，始终不写工作区正式文件。"""
 
@@ -272,7 +242,7 @@ def edit_technical_plan_with_agent(
             "代码块不含行号或额外展示缩进，可直接复制给 edit_file。",
             "edit_file": "精确替换内存候选中的唯一片段。先读取相关原文；优先提交最短唯一键值或文字，"
             "多行片段保留 read_file 代码块中的原始缩进。old_string 不匹配时按错误反馈修正后再试，"
-            "多处匹配时扩大原文上下文。只允许 /technical-plan.json，replace_all 必须为 false。",
+            "多处匹配时扩大原文上下文。只允许 /technical-plan.md，replace_all 必须为 false。",
         },
         tool_token_limit_before_evict=None,
         human_message_token_limit_before_evict=None,
@@ -307,10 +277,10 @@ def edit_technical_plan_with_agent(
     if backend.last_edit_error:
         raise ValueError("技术规划局部修改尚有未解决的工具错误：" + backend.last_edit_error)
     if not backend.successful_edits:
-        if review.completed:
-            return {key: deepcopy(existing_plan[key]) for key in TECHNICAL_PLAN_EDIT_SECTIONS}
-        raise ValueError("技术规划模型没有应用任何局部修改；不能用回复文字冒充已修改候选。")
-    candidate = json.loads(backend.candidate_text())
-    if not isinstance(candidate, dict) or set(candidate) != set(TECHNICAL_PLAN_EDIT_SECTIONS):
-        raise ValueError("局部修订候选必须且只能包含 architecture、entities、api_contracts、pages。")
+        if not review.completed:
+            raise ValueError("技术规划模型没有应用任何局部修改；不能用回复文字冒充已修改候选。")
+    source = backend.candidate_text() if backend.successful_edits else file_data_to_string(files[TECHNICAL_PLAN_CANDIDATE_PATH])
+    candidate = parse_source(source)
+    if output is not None:
+        output["source"] = source
     return candidate

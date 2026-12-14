@@ -1,3 +1,12 @@
+import {
+  CheckOutlined,
+  ClockCircleOutlined,
+  EditOutlined,
+  ExclamationCircleOutlined,
+  LoadingOutlined,
+  MinusOutlined,
+  PlusOutlined
+} from '@ant-design/icons'
 import type { ReactElement } from 'react'
 import type { DevelopmentArtifactProgress } from '../../../../typings'
 import type { PageDevelopmentFlow, PageDevelopmentRuntime } from '../../../../service/pageArtifacts'
@@ -7,7 +16,19 @@ import './WorkbenchChangeBadge.less'
 
 export type { WorkbenchChangeStatus } from './workbenchArtifactBadge'
 
-/** 工作台产物（页面 / 接口 / 实体）的变更类型徽标。 */
+// 图标辅助辨认颜色，只有当前执行态使用旋转图标。
+const BADGE_ICONS = {
+  active: LoadingOutlined,
+  action: ClockCircleOutlined,
+  failed: ExclamationCircleOutlined,
+  added: PlusOutlined,
+  modified: EditOutlined,
+  deleted: MinusOutlined,
+  completed: CheckOutlined,
+  unchanged: null
+}
+
+/** 工作台目录和概览标题共用的单个产物状态徽标。 */
 export function WorkbenchChangeBadge({
   status, progress, flow, runtime
 }: {
@@ -18,11 +39,13 @@ export function WorkbenchChangeBadge({
 }): ReactElement | null {
   const badge = workbenchArtifactBadge({ status, progress, flow, runtime })
   if (!badge) return null
+  const Icon = BADGE_ICONS[badge.tone]
   return (
     <span
       className={cx('workbench-change-badge', `is-${badge.tone}`)}
       title={badge.title}
     >
+      {Icon && <Icon aria-hidden="true" />}
       {badge.label}
     </span>
   )

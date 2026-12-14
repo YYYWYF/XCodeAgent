@@ -10,6 +10,7 @@ import {
 import { useRef, useState, type ReactElement } from 'react'
 import type { DevelopmentArtifactProgress } from '../../../../typings'
 import type {
+  PageArtifactOverview,
   PageDevelopmentFlow as Flow,
   PageDevelopmentRuntime
 } from '../../../../service/pageArtifacts'
@@ -20,14 +21,17 @@ import './PageDevelopmentFlow.less'
 import type { DevelopmentProcessTarget } from '../../../../service/developmentProcess'
 import { useDevelopmentProcess } from '../../hooks/useDevelopmentProcess'
 import { useTaskPlanAutoOpen } from '../../hooks/useTaskPlanAutoOpen'
+import FeatureVerification from './FeatureVerification'
 import PageDevelopmentProcess from './PageDevelopmentProcess'
 import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 
 import { ACTIONS, STAGES, STATUS } from './pageDevelopmentFlowLabels'
+import { verificationStepResult } from './verificationStatus'
 
 /** 用文件成果绘制稳定步骤，仅以真实内存运行覆盖正在执行的提示。 */
 export default function PageDevelopmentFlow({
   flow: savedFlow,
+  criteria = [],
   subject = '页面',
   progress,
   issue,
@@ -37,6 +41,8 @@ export default function PageDevelopmentFlow({
   stopping,
   disabledReason,
   submitting,
+  onReviewVerification,
+  onVerificationDecision,
   onUnitTestDecision,
   onUnitTestDecisionVisibilityChange,
   prerequisiteBinding,
@@ -44,6 +50,7 @@ export default function PageDevelopmentFlow({
   onAction
 }: {
   flow: Flow
+  criteria?: PageArtifactOverview['page']['acceptanceCriteria']
   subject?: '页面' | '接口'
   progress?: Pick<DevelopmentArtifactProgress, 'prerequisiteStatus' | 'unitTestStatus'>
   issue?: DevelopmentIssue
@@ -53,6 +60,8 @@ export default function PageDevelopmentFlow({
   stopping?: boolean
   disabledReason?: string
   submitting?: boolean
+  onReviewVerification?: (id: string) => void
+  onVerificationDecision?: (decision: 'run' | 'skip') => Promise<boolean>
   onUnitTestDecision?: (decision: 'run' | 'skip') => Promise<boolean>
   onUnitTestDecisionVisibilityChange?: (visible: boolean) => void
   prerequisiteBinding?: PagePrerequisiteBindingProps
@@ -95,24 +104,34 @@ export default function PageDevelopmentFlow({
     (unitTestFailed ? '单元测试未通过或执行中断，请重试。' : undefined)
   // 错误卡复用当前步骤的原动作，避免卡片外再出现一份继续／重试按钮。
   const showErrorRetry = Boolean(failureReason && flow.action && !prerequisiteBinding && !showUnitTestDecision)
+  const verificationChoice = stage === 'feature_verification' && flow.action === 'verify' &&
+    (flow.status === 'pending' || flow.status === 'failed') ? onVerificationDecision : undefined
   /** 单测重试明确选择执行，沿原请求重测，不能回到首次执行／跳过确认。 */
   const retryCurrentStep = (): void => {
     if (unitTestFailed && onUnitTestDecision) void onUnitTestDecision('run')
+    else if (verificationChoice) void verificationChoice('run')
     else onAction()
   }
   const batchRetry = flow.stage === 'build' && flow.action === 'continue_build' ? failedTaskRetry : undefined
-  const current = STAGES.findIndex((item) => item.id === stage)
+  // 接口沿用原五步，单页验收直接读取产品索引，不以接口开发任务替代页面需求。
+  const stages = subject === '页面' ? STAGES : STAGES.filter((item) => item.id !== 'feature_verification')
+  const report = flow.verification
+  const deferred = criteria.filter((item) => item.waitingFor?.length).length
+  const eligible = criteria.filter((item) => !item.waitingFor?.length && !item.verificationPage).length
+  const current = stages.findIndex((item) => item.id === stage)
   // 运行提示可以定位正在做哪一步，完成勾选只能依据已经保存的成果位置。
   // 本请求的 Build 开始回执也证明计划已保存，概览刷新前即可稳定显示生成任务完成。
-  const savedCurrent = Math.max(STAGES.findIndex((item) => item.id === flow.stage),
-    runtime?.planConfirmation === 'confirmed' ? STAGES.findIndex((item) => item.id === 'build') : -1)
+  const savedCurrent = Math.max(stages.findIndex((item) => item.id === flow.stage),
+    runtime?.planConfirmation === 'confirmed' ? stages.findIndex((item) => item.id === 'build') : -1)
   // 从头开发进入较早步骤时，旧轮次的 Build 完成勾选不能冒充本轮已经完成。
-  const resultCurrent = runtime || process ? Math.min(savedCurrent, current) : savedCurrent
+  const resultCurrent = process?.verification ? current :
+    runtime || process ? Math.min(savedCurrent, current) : savedCurrent
   const runningText =
     stage === 'planning'
       ? '正在生成'
       : stage === 'build'
         ? '正在开发'
+        : stage === 'feature_verification' ? '正在验收'
         : stage === 'unit_test'
           ? '正在测试'
           : '正在检查'
@@ -122,6 +141,7 @@ export default function PageDevelopmentFlow({
     ? runningText
     : pendingGeneration
       ? '待继续生成'
+    : stage === 'feature_verification' && flow.status === 'pending' ? '待验收'
     : flow.status === 'pending' && stage === 'prerequisites'
       ? '待检查'
       : flow.status === 'pending' && stage === 'unit_test'
@@ -129,6 +149,8 @@ export default function PageDevelopmentFlow({
         : STATUS[flow.status]
   const heading = runtime
     ? runningText
+    : stage === 'feature_verification'
+      ? deferred ? `本次验收 ${eligible} 项，另有 ${deferred} 项等待关联页面完成开发` : '代码开发已完成，等待功能验收'
     : pendingGeneration
       ? '任务尚未生成完成，可以继续生成'
     : stage === 'prerequisites'
@@ -156,7 +178,8 @@ export default function PageDevelopmentFlow({
                         ? '单元测试已完成'
                         : flow.status === 'failed'
                           ? '单元测试未通过，可以继续处理'
-                          : '代码开发已完成，等待单元测试'
+                          : flow.verificationSkipped ? '功能验收已跳过，等待单元测试'
+                          : report ? '功能验收已结束，等待单元测试' : '代码开发已完成，等待单元测试'
                     : stage === 'build'
                       ? flow.status === 'failed' ? '代码开发未完成，请查看原因' : '开发已暂停，可以继续开发'
                       : flow.status === 'failed' ? '任务生成未完成，可以重新开发' : `生成${subject}开发任务`
@@ -178,6 +201,14 @@ export default function PageDevelopmentFlow({
   const showCurrent = !runtime && Boolean(
     pendingGeneration || (flow.action && flow.action !== 'generate') || showUnitTestDecision || prerequisiteBinding || operationError
   )
+  // 待核对的操作紧跟验收清单，失败时仍交由当前步骤的错误卡提供重试。
+  const review = showCurrent && !process && !showErrorRetry && stage === 'feature_verification' &&
+    flow.status === 'blocked' && flow.action === 'verify' && report ? {
+      onRerun: onAction,
+      onConfirm: onReviewVerification ? () => onReviewVerification(report.id) : undefined,
+      disabledReason,
+      submitting
+    } : undefined
   const stopButton = onStop && (runtime || process || stopPending || stopping) && <Button type="text"
     className={cx('page-development-stop')} loading={stopPending || stopping}
     disabled={stopPending || stopping || (!runtime && !process)}
@@ -192,13 +223,16 @@ export default function PageDevelopmentFlow({
           <ApartmentOutlined />
           开发进度
         </h3>
+        {stage === 'feature_verification' && stopButton}
       </header>
       {stopError && <p role="alert" className={cx('page-artifact-task-error')}>{stopError}</p>}
       <div className={cx('page-development-card')}>
-        <ol className={cx('page-development-steps', !showCurrent && !process && 'compact')}>
-          {STAGES.map((item, index) => {
+        <ol data-steps={stages.length} className={cx('page-development-steps', !showCurrent && !process && 'compact')}>
+          {stages.map((item, index) => {
             const active = index === current
             const executing = active && Boolean(runtime || process)
+            const verification = item.id === 'feature_verification' && !executing && index < resultCurrent
+              ? verificationStepResult(flow, criteria) : undefined
             const saved =
               item.id === 'prerequisites'
                 ? prerequisiteBinding && !runtime ? 'blocked' : progress?.prerequisiteStatus || 'pending'
@@ -206,11 +240,12 @@ export default function PageDevelopmentFlow({
                   ? progress?.unitTestStatus || 'pending'
                   : undefined
             const done =
-              !executing &&
-              (saved
-                ? saved === 'passed' || saved === 'completed'
-                : index < resultCurrent || (!runtime && !process && flow.stage === 'completed'))
-            const skipped = !executing && saved === 'skipped'
+              !executing && (verification
+                ? verification.marker === 'check'
+                : saved
+                  ? saved === 'passed' || saved === 'completed'
+                  : index < resultCurrent || (!runtime && !process && flow.stage === 'completed'))
+            const skipped = !executing && (saved === 'skipped' || verification?.marker === 'minus')
             const failed = !executing && (saved === 'blocked' || saved === 'failed')
             const savedText =
               saved === 'pending'
@@ -268,6 +303,8 @@ export default function PageDevelopmentFlow({
                       />
                       {status}
                     </>
+                  ) : verification ? (
+                    verification.label
                   ) : done ? (
                     '已完成'
                   ) : (
@@ -278,13 +315,18 @@ export default function PageDevelopmentFlow({
             )
           })}
         </ol>
-        {process && <PageDevelopmentProcess key={`${process.runId}:${process.nodeName}:${process.attempt}`}
+        {process?.verification ? (
+          <FeatureVerification key={process.runId} workspace={processTarget?.workspaceRoot} {...process.verification} />
+        ) : stage === 'feature_verification' && !process && !runtime && report && !flow.verificationSkipped ? (
+          <FeatureVerification key={report.id} workspace={processTarget?.workspaceRoot} {...report} review={review} />
+        ) : null}
+        {process && !process.verification && <PageDevelopmentProcess key={`${process.runId}:${process.nodeName}:${process.attempt}`}
           process={process} actions={stopButton} workspaceRoot={processTarget?.workspaceRoot} />}
-        {showCurrent && !process && (
+        {showCurrent && !process && !review && (
           <div className={cx('page-development-current')} aria-live="polite">
-            <p className={cx('page-development-eyebrow')}>当前步骤 · {STAGES[current]?.label}</p>
+            <p className={cx('page-development-eyebrow')}>当前步骤 · {stages[current]?.label}</p>
             {!showErrorRetry && <h3>{heading}</h3>}
-            <PageDevelopmentIssue message={failureReason} title={`${STAGES[current]?.label || '开发任务'}失败`}
+            <PageDevelopmentIssue message={failureReason} title={`${stages[current]?.label || '开发任务'}失败`}
               onRetry={showErrorRetry ? batchRetry?.onRetry || retryCurrentStep : undefined}
               retryLabel={batchRetry ? `重试全部失败任务（${batchRetry.count}）`
                 : flow.action === 'continue_build' ? '继续开发' : undefined} retrying={submitting}
@@ -292,12 +334,21 @@ export default function PageDevelopmentFlow({
             {stage === 'prerequisites' && prerequisiteBinding ? (
               <PagePrerequisiteBinding key={prerequisiteBinding.scopeKey} {...prerequisiteBinding}
                 disabled={prerequisiteBinding.disabled || Boolean(disabledReason) || submitting} />
+            ) : verificationChoice && !showErrorRetry ? (
+              <PageUnitTestDecision step="feature_verification" onSubmit={verificationChoice}
+                disabled={Boolean(disabledReason) || submitting} />
             ) : showUnitTestDecision && onUnitTestDecision ? (
               <PageUnitTestDecision onSubmit={onUnitTestDecision}
                 onVisibilityChange={onUnitTestDecisionVisibilityChange}
                 disabled={Boolean(disabledReason) || submitting} />
             ) : (
             <div className={cx('page-development-action-row')}>
+              {verificationChoice && showErrorRetry && (
+                <Button onClick={() => { void verificationChoice('skip') }}
+                  disabled={Boolean(disabledReason) || submitting} loading={submitting}>
+                  跳过功能验收
+                </Button>
+              )}
               {unitTestFailed && onUnitTestDecision && (
                 <Button onClick={() => { void onUnitTestDecision('skip') }}
                   disabled={Boolean(disabledReason) || submitting} loading={submitting}>
@@ -328,7 +379,7 @@ export default function PageDevelopmentFlow({
                   disabled={Boolean(disabledReason) || submitting}
                   loading={submitting}
                 >
-                    {pendingGeneration ? '继续生成' : flow.status === 'needs_regeneration'
+                    {flow.action === 'verify' && !report ? '开始验收' : pendingGeneration ? '继续生成' : flow.status === 'needs_regeneration'
                     ? '重新生成任务'
                     : flow.action === 'unit_test' &&
                         (flow.status === 'passed' || flow.status === 'skipped')

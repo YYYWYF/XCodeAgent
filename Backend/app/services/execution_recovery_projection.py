@@ -67,6 +67,7 @@ async def resolve_execution_recovery_projection(
     workspace: str,
     *,
     active_workbench_run_ids: set[str] | None = None,
+    owner_session_id: str | None = None,
 ) -> ExecutionRecoveryProjection:
     """解析当前工作区可展示的异常终止执行，不创建恢复 child 或执行 Graph。"""
 
@@ -74,9 +75,12 @@ async def resolve_execution_recovery_projection(
     try:
         from app.services.checkpoint_execution import index_missing_checkpoint_executions
         with recovery_read_operation("补建任务恢复索引"):
-            await index_missing_checkpoint_executions(workspace)
+            await index_missing_checkpoint_executions(workspace, owner_session_id=owner_session_id)
         with recovery_read_operation("查询任务恢复记录"):
-            records = await list_recovery_projection_candidates(workspace, limit=16)
+            records = await list_recovery_projection_candidates(
+                workspace, limit=16, current_only=True, owner_session_id=owner_session_id,
+                active_workbench_run_ids=active_workbench_run_ids,
+            )
     except Exception as exc:
         error = recovery_read_error(exc, operation="查询任务恢复状态")
         logger.warning(
@@ -126,26 +130,14 @@ async def resolve_execution_recovery_projection(
     )
 
 
-async def _record_has_current_owner(workspace: str, record: DurableExecutionRecord) -> bool:
-    """只解释当前 owner，历史等待记录不能触发历史解码或覆盖已结束、已交接的线程。"""
-    if record.execution_kind == "workbench":
-        lifecycle = load_application_lifecycle(workspace)
-        return lifecycle is None or record.run_id in lifecycle.active_executions
-    # 当前线程最新执行负责定位 Run，生命周期中的镜像字段不再否决 checkpoint。
-    from app.persistence.execution_recovery import get_latest_execution_for_thread
-    latest = await get_latest_execution_for_thread(workspace, thread_id=record.thread_id)
-    return latest is not None and latest.run_id == record.run_id
-
-
-async def reconcile_recovery_ownership(workspace: str) -> None:
-    """仅由显式 Workspace Attach 补建索引并收口失效 owner；只读投影不调用这里。"""
+async def reconcile_recovery_ownership(workspace: str) -> ExecutionRecoveryProjection:
+    """显式打开先收口缺失现场，再用同一次候选解析校准占用并生成本次响应。"""
     from app.services.workspace_checkpoint_reconciliation import reconcile_missing_workspace_checkpoints
     await reconcile_missing_workspace_checkpoints(workspace)
-    from app.services.checkpoint_execution import index_missing_checkpoint_executions
-    await index_missing_checkpoint_executions(workspace)
-    for record in await list_recovery_projection_candidates(workspace, limit=16):
-        if await _record_has_current_owner(workspace, record):
-            await _resolve_candidate(record, reconcile_ownership=True)
+    lifecycle = load_application_lifecycle(workspace)
+    return await resolve_execution_recovery_projection(
+        workspace, active_workbench_run_ids=set(lifecycle.active_executions) if lifecycle else None,
+    )
 
 
 async def _resolve_candidate(

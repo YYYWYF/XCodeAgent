@@ -183,8 +183,8 @@ def _formal_artifact_hash_errors(
         return []
     root = Path(workspace)
     paths = {
-        "requirement-spec": root / WORKSPACE_ARTIFACT_DIR / 'specs/requirement-spec.json',
-        "product-plan": root / WORKSPACE_ARTIFACT_DIR / 'plans/product-plan.json',
+        "requirement-spec": root / WORKSPACE_ARTIFACT_DIR / 'specs/product.json',
+        "product-plan": root / WORKSPACE_ARTIFACT_DIR / 'specs/product.json',
         "technical-plan": root / WORKSPACE_ARTIFACT_DIR / 'plans/technical-plan.json',
     }
     try:
@@ -216,15 +216,14 @@ def _load_formal_artifacts(
 ) -> dict[str, dict[str, Any]]:
     """从当前工作区读取 DAG 门禁需要的正式 JSON，不使用 checkpoint 兜底。"""
 
+    from app.workspace.prd_documents import read_prd
+    try:
+        bundle = read_prd(Path(workspace).expanduser() / WORKSPACE_ARTIFACT_DIR) if workspace else None
+    except (OSError, ValueError, TypeError):
+        bundle = None
     return {
-        "requirement_spec": _load_formal_artifact(
-            workspace,
-            ".devagentstudio/specs/requirement-spec.json",
-        ),
-        "product_plan": _load_formal_artifact(
-            workspace,
-            ".devagentstudio/plans/product-plan.json",
-        ),
+        "requirement_spec": bundle.spec if bundle else {},
+        "product_plan": bundle.plan if bundle else {},
         "ui_designs": _load_formal_artifact(
             workspace,
             ".devagentstudio/specs/ui-designs.json",

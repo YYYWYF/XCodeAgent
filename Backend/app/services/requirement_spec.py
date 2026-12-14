@@ -102,13 +102,22 @@ def _authentication_enabled_from_request(text: str) -> bool | None:
 
 
 class SaveRequirementSpecDraftRequest(BaseModel):
-    """校验需求概览编辑器提交的独立保存动作。"""
+    """校验合并需求文档的只读与保存动作。"""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    action: Literal["save"]
+    action: Literal["save", "read"]
     workspace_root: str = Field(alias="workspaceRoot", min_length=1)
-    spec: dict[str, Any]
+    spec: dict[str, Any] = Field(default_factory=dict)
+    confirmed: bool = False
+
+
+class PrdEdit(BaseModel):
+    """原文编辑必须携带用户实际读取的版本。"""
+
+    model_config = ConfigDict(extra="forbid")
+    markdown: str = Field(min_length=1)
+    sourceSha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 def _contains_any(text: str, keywords: tuple[str, ...]) -> bool:
@@ -1341,47 +1350,26 @@ def apply_requirement_spec_editor_changes(
 def save_requirement_spec_draft(
     request: SaveRequirementSpecDraftRequest,
 ) -> dict[str, Any]:
-    """合并编辑器草稿并重写待确认的 RequirementSpec Markdown 与内部 JSON。"""
+    """同一 AG-UI 动作在读取和保存后都返回同版原文与两份视图。"""
+    from app.workspace.prd_documents import LOCK, PRD, PRODUCT, persist_prd, prepare_prd, read_prd
+    from app.workspace.spec_documents import workflow_artifact_root
+    from app.services.prd_projection import prd_review_diff
 
-    workspace = Path(request.workspace_root).expanduser().resolve()
-    if not workspace.is_dir():
-        raise ValueError("需求文档工作区不存在或不是目录。")
-    # 应用级不再有数据源类型；数据源由实体设计阶段选择，需求草稿保存不再读取 application.json。
-    datasource_type = datasource_type_from_artifact({}, fallback="database")
-
-    state: dict[str, Any] = {"workspace": str(workspace)}
-    json_path = requirement_spec_draft_json_path(state)
-    if not json_path.is_file():
-        raise ValueError("尚未生成可编辑的需求文档。")
-
-    existing_spec = load_requirement_spec_json(json_path)
-    if not isinstance(existing_spec, dict):
-        raise ValueError("需求文档内部数据必须是对象。")
-    if existing_spec.get("confirmation_status") != "pending_user_confirmation":
-        raise ValueError("只有待确认的需求文档才能保存编辑草稿。")
-
-    synchronized_spec = apply_requirement_spec_editor_changes(
-        existing_spec,
-        request.spec,
-        datasource_type=datasource_type,
-    )
-    synchronized_spec.update(
-        {
-            "confirmation_status": "pending_user_confirmation",
-            "clarification_status": existing_spec.get("clarification_status", "clear"),
-            "clarification_questions": existing_spec.get("clarification_questions", []),
-        }
-    )
-    markdown_path = Path(
-        write_requirement_spec_draft_document(state, synchronized_spec)
-    )
-    return {
-        "requirementSpec": synchronized_spec,
-        "artifact": {
-            "id": "requirement_spec",
-            "name": markdown_path.name,
-            "path": str(requirement_spec_draft_markdown_path(state)),
-            "format": "markdown",
-            "content": render_requirement_spec_markdown(synchronized_spec),
-        },
-    }
+    root = workflow_artifact_root({"workspace": str(Path(request.workspace_root).expanduser().resolve())})
+    draft = root / "drafts"
+    with LOCK:
+        source = root if request.confirmed or not (draft / PRODUCT).is_file() else draft
+        current = read_prd(source)
+        diff = {}
+        if request.action == "save":
+            if source != draft:
+                raise ValueError("只有待确认的需求文档才能编辑。")
+            change = PrdEdit.model_validate(request.spec)
+            updated = prepare_prd(root, change.markdown)
+            persist_prd(root, updated, expected_source=change.sourceSha256)
+            previous = read_prd(root).spec if (root / PRODUCT).is_file() else current.spec
+            diff = prd_review_diff(previous, updated.spec)
+            current = updated
+        return {"requirementSpec": current.spec, "productPlan": current.plan, "requirementSpecDiff": diff,
+                "artifact": {"id": "requirement_spec", "name": "product.md", "path": str(source / PRD),
+                             "format": "markdown", "content": current.text}}

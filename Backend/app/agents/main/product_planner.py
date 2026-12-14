@@ -409,7 +409,6 @@ def plan_product_with_chat_model(
     plan = create_product_plan(
         requirement_spec,
         agent_plan=agent_plan,
-        existing_plan=existing_plan,
         carried_pages=carried_pages,
         runiu_enabled=runiu_enabled,
         # 已删页面先排除，再由 _append_deleted_pages 统一以 deleted 标记追加，

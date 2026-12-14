@@ -553,20 +553,14 @@ def _workflow_next_nodes(node_name: str, update: dict[str, Any]) -> list[str]:
         return [] if target == "await_user_input" else [target]
     if node_name in {"authorization_bootstrap", "builtin_authorization_bootstrap"}:
         return ["build"] if update.get("status") == "completed" else ["handle_failure"]
+    if node_name == "feature_verification":
+        from app.graph.nodes.feature_verification import route_feature_verification
+        target = route_feature_verification(update)
+        return [] if target == "await_user_input" else [target]
     if node_name == "build":
-        build_summary = update.get("build_summary")
-        summary_status = (
-            str(build_summary.get("status") or "")
-            if isinstance(build_summary, dict)
-            else ""
-        )
-        if update.get("status") == "failed":
-            return ["handle_failure"]
-        if summary_status == "completed":
-            return ["unit_test"]
-        if summary_status == "requires_confirmation" or update.get("status") == "requires_user_input":
-            return []
-        return ["handle_failure"]
+        from app.graph.workflow import route_build_result
+        target = route_build_result(update)
+        return [] if target == "await_user_input" else [target]
     if node_name == "test_phase_confirmation":
         if update.get("integration_next_action") == "end":
             return []
@@ -654,6 +648,7 @@ def _public_workflow_state(
             "application_planning_recovery_boundary",
             "document_review",
             "technical_plan_candidate",
+            "technical_plan_candidate_markdown",
             "technical_plan_candidate_sha256",
             # 技术规划修复候选及错误只用于检查点内的自动修复，不能成为正式工件或公开状态。
             "technical_plan_repair_candidate",
@@ -1617,6 +1612,7 @@ def _workflow_user_input_message(
         return "项目预览已就绪，请确认是否符合预期。"
 
     confirmation_labels = {
+        "feature_verification_confirmation": "代码开发已完成，请在页面开发进度中选择是否执行功能验收。",
         "confirmed_baseline_error": _prepare_build_tasks_input_message(clarification, 0),
         "requirement_document_confirmation": "需求文档草稿已生成，请确认后同时固化需求与页面操作规划。",
         "project_plan_confirmation": "项目计划已生成，请确认后继续。",
@@ -1740,6 +1736,7 @@ def _workflow_visual_payload(
         "product_plan_path": result.get("product_plan_path"),
         "technical_plan": result.get("technical_plan"),
         "technical_plan_json_path": result.get("technical_plan_json_path"),
+        "technical_plan_edit_error": result.get("technical_plan_edit_error", ""),
         "project_plan": result.get("project_plan"),
         "pending_project_plan": result.get("pending_project_plan"),
         "project_plan_path": result.get("project_plan_path"),
@@ -1793,11 +1790,27 @@ def _workflow_confirmation_artifact(
     if clarification.get("status") != "requires_user_input":
         return None
 
+    if clarification.get("mode") == "technical_plan_confirmation":
+        from app.workspace.technical_plan_documents import read_technical
+        from app.workspace.plan_documents import technical_plan_draft_json_path
+
+        if not result.get("workspace") or not result.get("technical_plan_source_sha256"):
+            return None
+        path = technical_plan_draft_json_path(result)
+        try:
+            document = read_technical(path)
+        except ValueError:
+            return None
+        if document.digest != result["technical_plan_source_sha256"]:
+            return None
+        return {"id": "technical_plan", "name": "technical-plan.md", "path": str(path.with_suffix(".md")),
+                "format": "markdown", "content": document.text, "sourceSha256": document.digest}
+
     artifact_contracts = {
         "requirement_document_confirmation": {
             "phase": "requirement_document",
             "id": "product_plan",
-            "name": "product-plan.md",
+            "name": "product.md",
             "path_field": "product_plan_path",
         },
         "project_plan_confirmation": {
@@ -1820,28 +1833,9 @@ def _workflow_confirmation_artifact(
         return None
 
     try:
-        content = path.read_text(encoding="utf-8")
+        content = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeError):
         return None
-
-    if contract["id"] == "product_plan":
-        # 需求与产品规划合并确认：确认卡与右侧文档展示同一份连贯的“需求文档”，
-        # 需求草稿在前、产品规划内容作为后续章节接入（其 H1 降级为章节标题）。
-        requirement_path_value = result.get("requirement_spec_path")
-        requirement_content = ""
-        if isinstance(requirement_path_value, str) and requirement_path_value.strip():
-            requirement_path = Path(requirement_path_value)
-            if (
-                "drafts" in requirement_path.parts
-                and requirement_path.name == "requirement-spec.md"
-                and requirement_path.is_file()
-            ):
-                try:
-                    requirement_content = requirement_path.read_text(encoding="utf-8")
-                except (OSError, UnicodeError):
-                    requirement_content = ""
-        if requirement_content.strip():
-            content = _merge_requirement_and_product_plan(requirement_content, content)
 
     return {
         "id": contract["id"],
@@ -1850,17 +1844,6 @@ def _workflow_confirmation_artifact(
         "format": "markdown",
         "content": content,
     }
-
-
-def _merge_requirement_and_product_plan(requirement_content: str, product_plan_content: str) -> str:
-    """把产品规划草稿接在需求草稿之后，呈现为一份连贯的需求文档。"""
-
-    merged_requirement = requirement_content.rstrip()
-    plan = product_plan_content.strip()
-    lines = plan.splitlines()
-    if lines and lines[0].lstrip().startswith("# ") and not lines[0].lstrip().startswith("## "):
-        lines[0] = f"## {lines[0].lstrip()[2:].strip()}"
-    return f"{merged_requirement}\n\n{'\n'.join(lines).strip()}\n"
 
 
 def _repair_terminal_reason(result: dict[str, Any]) -> str:

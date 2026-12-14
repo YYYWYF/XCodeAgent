@@ -75,12 +75,11 @@ test('请求参数不截断，请求体和响应体同时展示完整字段及�
     />
   )
   for (const text of [
-    '请求参数',
+    '路径参数',
+    '查询参数',
+    '请求头参数',
     '请求体',
     '响应体',
-    'path',
-    'query',
-    'header',
     'X-Request-Id',
     'fourthParameter',
     'keyword',
@@ -93,8 +92,7 @@ test('请求参数不截断，请求体和响应体同时展示完整字段及�
     'quantity',
     'integer',
     '最短长度',
-    '格式',
-    'uuid',
+    '· uuid',
     'allOf',
     'state',
     'enum',
@@ -113,7 +111,7 @@ test('请求参数不截断，请求体和响应体同时展示完整字段及�
   assert.ok(!html.includes('数组元素'), '纯引用数组直接展示命名元素类型，不重复套元素卡片')
   assert.ok(!html.includes('枚举值'), '枚举取值紧跟 enum，不另起一行')
   assert.ok(!html.includes('最小值'), '类型审阅不展示最小值约束')
-  assert.ok(html.includes('请求参数如何发送') && html.includes('请求体如何发送'))
+  assert.ok(['路径参数', '查询参数', '请求头参数'].every((label) => html.includes(label + '如何发送')) && html.includes('请求体如何发送'))
 })
 
 test('根数组和多层数组保留元素定义，缺少请求体的接口正常显示响应', () => {

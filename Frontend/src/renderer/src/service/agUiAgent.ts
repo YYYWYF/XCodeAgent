@@ -11,7 +11,6 @@ import type { Message } from '@ag-ui/core'
 import { createAgUiHttpAgent } from './authentication'
 import { parseRecoveryFailureDiagnostic } from './recoveryActionPlan'
 import { readWorkspaceToolActivity } from './workspaceToolActivity'
-import { appendTechnicalPlanningOutput, retainTechnicalPlanningOutput } from './technicalPlanningOutput'
 import { beginDevelopmentProcess, endDevelopmentProcess, receiveDevelopmentProcess, receiveDevelopmentTestProcess } from './developmentProcess'
 import type {
   ApplicationConfig,
@@ -707,14 +706,6 @@ export class AgUiChatSession {
         if (!acceptingEvents) return
         if (event.name === 'development-process') {
           receiveDevelopmentProcess(runId, event.value)
-          return
-        }
-        if (event.name === 'technical-planning.output') {
-          const next = appendTechnicalPlanningOutput(workflow, event.value)
-          if (next && next !== workflow) {
-            workflow = next
-            options.onWorkflow?.(workflow)
-          }
           return
         }
         if (event.name === 'build-task-retry' && event.value?.status === 'failed') {
@@ -1498,7 +1489,6 @@ export function reconcileWorkflowFailurePayload(
   incoming?: WorkflowRunPayload
 ): WorkflowRunPayload | undefined {
   if (!incoming) return previous
-  incoming = retainTechnicalPlanningOutput(previous, incoming)
   if (
     !previous || previous.runId !== incoming.runId ||
     previous.threadId !== incoming.threadId ||
@@ -1542,7 +1532,6 @@ export function readWorkflowPayload(value: unknown): WorkflowRunPayload | undefi
     events: compactWorkflowEvents(payload.events).map(readWorkflowEvent),
     confirmationArtifact: readConfirmationArtifact(payload.confirmationArtifact),
     codeChanges,
-    technicalPlanningOutput: payload.technicalPlanningOutput,
     state:
       payload.state && typeof payload.state === 'object'
         ? (payload.state as Record<string, unknown>)

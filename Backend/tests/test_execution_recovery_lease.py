@@ -682,9 +682,12 @@ class ExecutionRecoveryLeaseTests(unittest.IsolatedAsyncioTestCase):
             expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
         )
 
-        async def project_after_scan(_workspace: str) -> SimpleNamespace:
+        async def project_after_scan(_workspace: str, *, active_workbench_run_ids: set[str],
+                                     owner_session_id: str | None) -> SimpleNamespace:
             """模拟 Backend 投影器，并验证候选解析前旧执行已经中断。"""
 
+            self.assertEqual(active_workbench_run_ids, set())
+            self.assertIsNone(owner_session_id)
             record = await get_execution(self.workspace, "run-lifecycle-candidate")
             self.assertIsNotNone(record)
             assert record is not None

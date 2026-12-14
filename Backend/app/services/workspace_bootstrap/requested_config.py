@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
 
-import json
 from pathlib import Path
 from typing import Any
 
 from app.services.workspace_bootstrap.models import TemplateConfigError
+from app.workspace.technical_plan_documents import read_technical
 from app.services.application_config import read_application_config
 from app.services.template_reconcile.desired import TemplateCapabilityError, requested_config_from_application_config
 
@@ -21,9 +21,10 @@ def compile_template_requested_config(
     """验证 confirmed TechnicalPlan 后生成当前 Engine 请求，仅首次 Generate 携带基础应用配置。"""
 
     root = Path(workspace_root).expanduser().resolve()
-    technical_plan = _load_object(
-        root / WORKSPACE_ARTIFACT_DIR / 'plans/technical-plan.json', "technical-plan.json"
-    )
+    try:
+        technical_plan = read_technical(root / WORKSPACE_ARTIFACT_DIR / "plans/technical-plan.json").plan
+    except ValueError as exc:
+        raise TemplateConfigError(str(exc)) from exc
     _validate_technical_plan(technical_plan)
     try:
         application_config = read_application_config(root)
@@ -40,18 +41,6 @@ def compile_template_requested_config(
         return requested
     except TemplateCapabilityError as exc:
         raise TemplateConfigError(str(exc)) from exc
-
-
-def _load_object(path: Path, label: str) -> dict[str, Any]:
-    """读取一个正式 JSON 对象，避免把损坏文件传给 Engine。"""
-
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise TemplateConfigError(f"缺少或无法读取 {label}。") from exc
-    if not isinstance(value, dict):
-        raise TemplateConfigError(f"{label} 必须是 JSON 对象。")
-    return value
 
 
 def _validate_technical_plan(plan: dict[str, Any]) -> None:

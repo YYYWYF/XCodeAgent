@@ -1357,8 +1357,10 @@ def build_workflow_ag_ui_stream(
                 if stream_mode == "custom":
                     progress = chunk if isinstance(chunk, dict) else {}
                     event_type = progress.get("type")
-                    if event_type == "entity_source_binding.progress":
-                        progress_node = str(progress.get("node_name") or "entity_source_binding")
+                    if event_type in {"entity_source_binding.progress", "requirements.repair.progress"}:
+                        # 局部修复沿用需求节点和原有进度帧，不创建第二个工作流节点或确认门。
+                        repairing_prd = event_type == "requirements.repair.progress"
+                        progress_node = "requirements" if repairing_prd else str(progress.get("node_name") or "entity_source_binding")
                         progress_attempt = _current_node_attempt(node_attempts, progress_node)
                         progress_detail = (
                             progress.get("detail")
@@ -1373,9 +1375,9 @@ def build_workflow_ag_ui_stream(
                                 else {}
                             ),
                         }
-                        progress_message = str(
-                            progress.get("message") or "细节设计进度已更新。"
-                        )
+                        progress_message = str(progress.get("message") or (
+                            "正在自动修复需求文档格式。" if repairing_prd else "细节设计进度已更新。"
+                        ))
                         _workflow_event(
                             events,
                             "workflow.node.progress",
@@ -1739,6 +1741,13 @@ def build_workflow_ag_ui_stream(
                             node_name=progress_node,
                             attempt=progress_attempt,
                             iteration_kind=_iteration_kind(progress_node, progress_attempt),
+                        )
+                        continue
+                    if event_type == "feature-verification.progress":
+                        yield development_process_frame(
+                            encoder, run_id=run_id, node_name="feature_verification",
+                            attempt=_current_node_attempt(node_attempts, "feature_verification"),
+                            state={"build_execution_scope": progress["scope"]}, progress=progress,
                         )
                         continue
                     if event_type == "workflow.build.progress":
@@ -2291,11 +2300,11 @@ def build_workflow_ag_ui_stream(
                     ):
                         yield frame
 
-                    # DAG 仅返回增量时，分流仍需完整工作区、确认规划与最新状态。
+                    # DAG 分流需要已确认的规划，Build 分流需要页面范围与重规划信号。
                     # 其他节点保留既有增量投影，避免继承无关的上游控制字段。
                     next_nodes = _workflow_next_nodes(
                         node_name,
-                        stream_state if node_name == "prepare_build_tasks" else update,
+                        stream_state if node_name in {"prepare_build_tasks", "build"} else update,
                     )
                     if (
                         node_name == "integration_test"

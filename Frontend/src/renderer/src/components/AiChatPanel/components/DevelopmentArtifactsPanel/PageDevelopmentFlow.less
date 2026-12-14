@@ -68,7 +68,9 @@
 }
 .@{class-prefix}-page-development-steps {
   display: grid;
-  grid-template-columns: repeat(5, minmax(132px, 1fr));
+  --step-count: 5;
+  &[data-steps='6'] { --step-count: 6; }
+  grid-template-columns: repeat(var(--step-count), minmax(116px, 1fr));
   gap: 14px;
   list-style: none;
   padding: 4px 4px 20px;
@@ -298,10 +300,10 @@
     font-size: 12px;
   }
 }
-// 右侧计划展开时压缩步骤间距，常用分栏宽度下仍可同时看到完整五步。
+// 右侧计划展开时压缩步骤间距，常用分栏宽度下仍可同时看到完整步骤。
 @container artifact-detail (max-width: 900px) {
   .@{class-prefix}-page-development-steps {
-    grid-template-columns: repeat(5, minmax(100px, 1fr));
+    grid-template-columns: repeat(var(--step-count), minmax(100px, 1fr));
     gap: 10px;
   }
   .@{class-prefix}-page-development-step-heading {

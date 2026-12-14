@@ -1,6 +1,6 @@
 import { Alert, Button, Spin, Tag, message } from 'antd'
 import { ApiOutlined, ArrowUpOutlined, FileTextOutlined, PlayCircleOutlined } from '@ant-design/icons'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { PageDevelopmentRequest, PageDevelopmentRuntime } from '../../../../service/pageArtifacts'
 import { cx } from '../../../../utils'
 import { useEndpointArtifactOverview } from '../../hooks/usePageArtifactOverview'
@@ -11,7 +11,7 @@ import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../Application
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import PageDevelopmentFlow from './PageDevelopmentFlow'
 import PageModificationEntry from './PageModificationEntry'
-import { developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
+import { developmentBadgeFlow, developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 import PageArtifactTasks from './PageArtifactTasks'
 import PageArtifactFiles from './PageArtifactFiles'
 import './PageArtifactOverview.less'
@@ -57,11 +57,13 @@ export default function EndpointArtifactOverview({
   const [actionError, setActionError] = useState<DevelopmentIssue>()
   const statusReporter = useRef(onStatusChange)
   statusReporter.current = onStatusChange
+  // 同一份徽标状态同时用于接口标题和目录，不改变实际操作。
+  const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, actionError), [overview?.flow, actionError])
   useEffect(() => {
-    // 完整接口身份隔离同名 Endpoint，目录与标题共用当前文件结论。
+    // 完整接口身份隔离同名 Endpoint。
     if (overview) statusReporter.current?.({ target: { apiContractId: target.apiContractId, endpointId: target.endpointId },
-      progress: overview.progress, flow: overview.flow })
-  }, [overview, target.apiContractId, target.endpointId])
+      progress: overview.progress, flow: badgeFlow })
+  }, [overview, target.apiContractId, target.endpointId, badgeFlow])
   useEffect(() => {
     // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
     if (overview && error) message.error(error)
@@ -118,7 +120,7 @@ export default function EndpointArtifactOverview({
         <span className={cx('page-artifact-page-icon')}><ApiOutlined /></span>
         <div className={cx('page-artifact-identity')}>
           <div className={cx('page-artifact-title')}><h2>{endpoint.name}</h2>
-            <WorkbenchChangeBadge status={changeStatus} progress={progress} flow={flow} runtime={runtime} /></div>
+            <WorkbenchChangeBadge status={changeStatus} progress={progress} flow={badgeFlow} runtime={runtime} /></div>
           <p className={cx('page-artifact-path')}><code>{endpoint.method} {endpoint.path}</code></p>
         </div>
         <div className={cx('page-artifact-actions')}>

@@ -40,8 +40,9 @@ def write_revision_draft(
     *,
     metadata: RevisionDraftMetadata,
     artifact: dict[str, Any],
+    markdown: str | None = None,
 ) -> Path:
-    """写入当前草稿结构化数据和 metadata，忽略目录内的额外文件。"""
+    """写入当前草稿和 metadata，技术规划同时保存原文与验收索引。"""
 
     directory = revision_draft_directory(
         workspace,
@@ -49,7 +50,11 @@ def write_revision_draft(
         artifact_key=metadata.artifact_key,
     )
     directory.mkdir(parents=True, exist_ok=True)
-    _write_json_atomically(directory / "artifact.json", artifact)
+    if metadata.artifact_key == "technical-plan":
+        from app.workspace.technical_plan_documents import persist_technical
+        persist_technical(directory / "artifact.json", artifact, text=markdown)
+    else:
+        _write_json_atomically(directory / "artifact.json", artifact)
     _write_json_atomically(
         directory / "metadata.json",
         metadata.model_dump(mode="json", by_alias=True),
@@ -63,7 +68,7 @@ def load_revision_draft(
     change_id: str,
     artifact_key: str,
 ) -> tuple[RevisionDraftMetadata, dict[str, Any]]:
-    """读取当前草稿 metadata 和结构化数据，不读取 Markdown。"""
+    """读取当前草稿 metadata，技术规划从同版原稿和索引还原。"""
 
     directory = revision_draft_directory(
         workspace,
@@ -74,7 +79,11 @@ def load_revision_draft(
         metadata = RevisionDraftMetadata.model_validate_json(
             (directory / "metadata.json").read_text(encoding="utf-8")
         )
-        artifact = json.loads((directory / "artifact.json").read_text(encoding="utf-8"))
+        if artifact_key == "technical-plan":
+            from app.workspace.technical_plan_documents import read_technical
+            artifact = read_technical(directory / "artifact.json").plan
+        else:
+            artifact = json.loads((directory / "artifact.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
         raise ValueError("revision 草稿缺失或未通过当前合同校验。") from exc
     if not isinstance(artifact, dict):

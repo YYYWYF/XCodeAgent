@@ -4,6 +4,7 @@ export const STAGES = [
   { id: 'prerequisites', label: '前置检查', description: '检查开发所需条件' },
   { id: 'planning', label: '生成任务', description: '拆解页面开发任务' },
   { id: 'build', label: '代码开发', description: '按任务实现页面' },
+  { id: 'feature_verification', label: '功能验收', description: '核对页面验收项' },
   { id: 'unit_test', label: '单元测试', description: '验证实现是否正确' },
   { id: 'completed', label: '开发完成', description: '汇总开发结果' }
 ] as const
@@ -17,6 +18,6 @@ export const STATUS: Record<PageDevelopmentFlow['status'], string> = {
 
 export const ACTIONS = {
   restart: '开发', generate: '开发', continue_generation: '继续生成', confirm: '去确认',
-  continue_build: '继续开发', retry_task: '重试任务', retry_failed_tasks: '重试全部失败任务', unit_test: '继续单元测试',
+  continue_build: '继续开发', retry_task: '重试任务', retry_failed_tasks: '重试全部失败任务', verify: '重新验收', unit_test: '继续单元测试',
   redevelop: '重新开发', regenerate: '重新生成任务'
 }

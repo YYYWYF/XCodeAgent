@@ -1,3 +1,4 @@
+import { emptyPageDetails } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -13,6 +14,59 @@ import type { PageArtifactOverview } from '../src/renderer/src/service/pageArtif
 
 const completed = { initialDevelopmentStatus: 'completed', changeStatus: 'unchanged',
   prerequisiteStatus: 'passed', unitTestStatus: 'skipped' } as const
+
+// 同一页面从新增到运行、等待、失败和完成始终只有一个主标签。
+test('只有本次执行中的状态转圈，待处理、失败和迭代变化分别使用静态图标', () => {
+  const cases: [ComponentProps<typeof WorkbenchChangeBadge>, string, string, string?][] = [
+    [{ status: 'added' }, '新增', 'added', 'plus'],
+    [{ status: 'modified' }, '有变更', 'modified', 'edit'],
+    [{ status: 'deleted', runtime: { stage: 'build' } }, '待删除', 'deleted', 'minus'],
+    [{ status: 'unchanged' }, '未变更', 'unchanged'],
+    [{ progress: { initialDevelopmentStatus: 'skipped' } }, '已跳过', 'unchanged'],
+    [{ runtime: { stage: 'prerequisites' } }, '正在检查', 'active', 'loading'],
+    [{ runtime: { stage: 'planning' } }, '正在生成', 'active', 'loading'],
+    [{ runtime: { stage: 'planning', planConfirmation: 'pending' } }, '正在提交', 'active', 'loading'],
+    [{ runtime: { stage: 'build' } }, '正在开发', 'active', 'loading'],
+    [{ runtime: { stage: 'feature_verification' } }, '正在验收', 'active', 'loading'],
+    [{ runtime: { stage: 'unit_test' } }, '正在测试', 'active', 'loading'],
+    [{ progress: completed, runtime: { stage: 'completed' } }, '已完成', 'completed', 'check'],
+    [{ flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' } }, '待确认任务', 'action', 'clock-circle'],
+    [{ flow: { stage: 'unit_test', status: 'failed', action: 'unit_test' } }, '单测未通过', 'failed', 'exclamation-circle']
+  ]
+  for (const [props, label, tone, icon] of cases) {
+    const html = renderToStaticMarkup(createElement(WorkbenchChangeBadge, props))
+    assert.equal(html.match(/workbench-change-badge/g)?.length, 1)
+    assert.ok(html.includes('is-' + tone) && html.includes('>' + label + '<'), label)
+    assert.equal(html.includes('anticon-spin'), tone === 'active', label)
+    if (icon) {
+      assert.ok(html.includes('anticon-' + icon), label)
+      assert.match(html, /aria-hidden="true"/)
+    } else assert.doesNotMatch(html, /anticon/)
+  }
+})
+
+// 当前步骤和实际操作共同决定是否等待用户，不能把排队、已完成或旧记录当作运行。
+test('等待操作和执行错误分色，旧变更不会覆盖当前步骤失败', () => {
+  const cases: [ComponentProps<typeof WorkbenchChangeBadge>, string][] = [
+    [{ progress: { ...completed, prerequisiteStatus: 'blocked' } }, 'action'],
+    [{ progress: { ...completed, prerequisiteStatus: 'failed' } }, 'failed'],
+    [{ progress: { ...completed, unitTestStatus: 'failed' } }, 'failed'],
+    [{ progress: { ...completed, changeStatus: 'unavailable' } }, 'action'],
+    [{ progress: { ...completed, changeStatus: 'changed' } }, 'action'],
+    [{ flow: { stage: 'planning', status: 'needs_regeneration', action: 'regenerate' } }, 'action'],
+    [{ flow: { stage: 'build', status: 'invalid_plan', action: 'redevelop' } }, 'action'],
+    [{ flow: { stage: 'build', status: 'paused', action: 'continue_build' } }, 'action'],
+    [{ flow: { stage: 'build', status: 'failed', action: 'continue_build' } }, 'failed'],
+    [{ flow: { stage: 'feature_verification', status: 'blocked', action: 'verify' } }, 'action'],
+    [{ flow: { stage: 'feature_verification', status: 'failed', action: 'verify' } }, 'failed'],
+    [{ flow: { stage: 'unit_test', status: 'pending', action: 'unit_test' } }, 'action'],
+    [{ flow: { stage: 'unit_test', status: 'pending', action: null } }, 'added'],
+    [{ progress: { ...completed, changeStatus: 'changed' },
+      flow: { stage: 'planning', status: 'failed', action: 'generate' } }, 'failed']
+  ]
+  for (const [input, tone] of cases)
+    assert.equal(workbenchArtifactBadge({ status: 'added', ...input })?.tone, tone, JSON.stringify(input))
+})
 
 test('当前要求完成后，新增和修改均显示已完成；没有开发事实才回退迭代标签', () => {
   for (const status of ['added', 'modified', 'unchanged'] as const) {
@@ -78,8 +132,8 @@ test('真实 AG-UI 概览同步左侧与标题，检测后的完成回执覆盖�
   const originalFetch = globalThis.fetch
   let mounted: ReactTestRenderer | undefined
   let overview: PageArtifactOverview = { page: { id: 'orders', name: '订单', path: '/orders', description: '',
-    goal: '', informationItems: [], confirmationStatus: 'confirmed' }, progress: completed,
-    tasks: [], files: [], endpoints: [], taskPlanAvailable: true, issues: {},
+    goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' }, progress: completed,
+    tasks: [], files: [], endpoints: [], entities: [], taskPlanAvailable: true, issues: {},
     flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' } }
   const props: ComponentProps<typeof DevelopmentArtifactsPanel> = {
     theme: 'light', workspaceRoot: '/workspace', pages: [{ pageId: 'orders', label: '订单', path: '/orders',
@@ -95,7 +149,7 @@ test('真实 AG-UI 概览同步左侧与标题，检测后的完成回执覆盖�
   /** 直接读取可见主标签文本，避免悬停里的迭代说明让断言误通过。 */
   const labels = (): string[] => mounted!.root.findAllByType('span')
     .filter((node) => String(node.props.className || '').includes('workbench-change-badge'))
-    .map((node) => node.children.join(''))
+    .map((node) => node.children.filter((child) => typeof child === 'string').join(''))
   try {
     globalThis.fetch = async (_url, init) => {
       const request = JSON.parse(String(init?.body)) as { threadId: string; runId: string }

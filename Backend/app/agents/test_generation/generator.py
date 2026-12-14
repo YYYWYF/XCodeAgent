@@ -270,6 +270,7 @@ def _build_prompt(context: dict[str, Any]) -> str:
         "existing_test_files": context.get("existing_test_files", [])[:5],
         "build_task_plan_path": context.get("build_task_plan_path"),
         "technical_plan_json_path": context.get("technical_plan_json_path"),
+        "technical_plan_markdown_path": context.get("technical_plan_markdown_path"),
         "build_execution_scope": context.get("build_execution_scope", {}),
         "build_execution_slice": {
             "target_unit_ids": _string_list(execution_slice.get("target_unit_ids"), limit=20),
@@ -287,8 +288,9 @@ def _build_prompt(context: dict[str, Any]) -> str:
         "the source behaviors and the related tests. Read changed source or a direct dependency "
         "only when a specific behavior, signature or test fixture remains unclear. A complete source "
         "diff is enough for a new file. Use the exact paths already supplied before searching. "
-        "Read only the "
-        "relevant window of the confirmed Build task plan or TechnicalPlan for unresolved contract details. "
+        "Only if a detail remains unclear, read the relevant lines of the confirmed Build task plan "
+        "for task scope, technical-plan.json for contract rules, or technical-plan.md for business "
+        "intent, endpoint usage and triggers. Treat planning documents as read-only references. "
         "When the change is clear, write the required tests in the next tool turn. "
         "After successful writes, return the result; the platform reads and validates the files. "
         "Only re-read a changed range to resolve a tool error or a known mismatch. "

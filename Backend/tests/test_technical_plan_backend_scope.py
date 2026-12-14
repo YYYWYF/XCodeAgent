@@ -17,6 +17,7 @@ from app.services.project_plan import create_technical_plan
 from app.services.technical_plan_changeset import revision_document
 from app.services.technical_plan_content_changes import technical_plan_content_errors
 from tests.technical_plan_catalog_fixture import catalog_responses
+from tests.technical_plan_markdown_fixture import model_text
 from tests.test_technical_plan_modular_generation import modular_fixture
 
 
@@ -48,14 +49,14 @@ class TechnicalPlanBackendScopeTests(TestCase):
 
         self.requirement["application_config"]["datasource"] = {"type": "database"}
         self.requirement["confirmed_product_plan"]["pages"] = [self.coffee]
-        outputs = iter([{"entities": [], "contracts": []}, {"action_bindings": []}, {"pages": [self.local_page]}])
+        outputs = iter([{"entities": [], "contracts": []}])
         prompts = []
 
         def invoke(prompt):
             """沿真实生成路径返回同一次联合决定及本地页面引用。"""
 
             prompts.append(prompt)
-            return json.dumps(next(outputs), ensure_ascii=False)
+            return model_text(next(outputs))
 
         sections = generate_technical_plan_sections(self.requirement, invoke=invoke)
         plan = create_technical_plan(self.requirement, agent_plan=sections, datasource_type="database")
@@ -65,7 +66,8 @@ class TechnicalPlanBackendScopeTests(TestCase):
                 "workflow_scope": "application_planning", "requirement_spec": self.requirement,
                 "product_plan": self.requirement["confirmed_product_plan"],
             }), [])
-        self.assertEqual(len(prompts), 3)
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(sections["pages"], [self.local_page])
         self.assertIn("catalog_registry", prompts[0].splitlines()[0])
         context = json.loads(prompts[0].splitlines()[-1])
         self.assertEqual(context["pages"][0]["information_items"], self.coffee["information_items"])
@@ -83,13 +85,13 @@ class TechnicalPlanBackendScopeTests(TestCase):
         """生成前提供后端范围规则及完整业务用途，不注入应用敏感配置。"""
 
         prompt = registry_prompt(self.requirement)
-        for rule in ("同时决定业务 API", "没有后端需求时 entities 和 contracts 必须同时为 []",
+        for rule in ("同时决定业务 API", "没有后端需求时「实体」和「接口分组」两节均写无",
                 "不得仅凭业务名词推导实体", "不为前端类型生成实体", "不能先生成实体再为它补造 CRUD"):
             self.assertIn(rule, prompt)
         self.assertNotIn("SECRET-DO-NOT-PROMPT", prompt)
 
-    def test_additional_page_details_are_only_sent_to_joint_registry(self):
-        """联合目录保留完整用途，实体字段、接口目录及动作映射不扩大原页面输入。"""
+    def test_page_acceptance_reaches_registry_and_merged_page_mapping_only(self):
+        """映射表接收原页面绑定阶段的验收要求，实体字段和接口目录仍不注入验收原文。"""
 
         from tests.test_technical_plan_catalog_parts import CatalogModel
 
@@ -108,6 +110,9 @@ class TechnicalPlanBackendScopeTests(TestCase):
                 if "catalog_registry" in stage:
                     self.assertEqual(page["description"], "页面数据用途说明。")
                     self.assertEqual(page["acceptance_criteria"], ["页面验收要求。"])
+                elif "catalog_bindings" in stage:
+                    self.assertNotIn("description", page)
+                    self.assertEqual(page["acceptance_criteria"], ["页面验收要求。"])
                 else:
                     self.assertNotIn("description", page)
                     self.assertNotIn("acceptance_criteria", page)
@@ -125,28 +130,20 @@ class TechnicalPlanBackendScopeTests(TestCase):
                 validated = validate_backend_registry(registry, self.requirement["confirmed_product_plan"])
                 self.assertEqual(validated["entities"][0]["owned_entity_ids"], owned)
 
-    def test_orphan_response_retries_joint_decision_before_any_entity_fields(self):
-        """实体与接口脱节时只重试联合目录，成功后才展开字段。"""
-
-        calls = []
-
-        from tests.test_technical_plan_catalog_parts import CatalogModel
-
-        model = CatalogModel(self.catalog, self.contracts, self.pages)
+    def test_orphan_response_without_api_rows_is_preserved(self):
+        """目录没有任何接口行，不能猜测缺失的分组，更不能重写整段。"""
+        original = model_text({**catalog_responses(self.catalog)[0], "contracts": []})
+        calls, progress = [], {}
 
         def controlled(prompt):
-            """隔离第一次错误，其余响应复用正式片段夹具。"""
-
+            """返回实体与 API 脱节的目录。"""
             calls.append(prompt)
-            if len(calls) == 1:
-                return json.dumps({**catalog_responses(self.catalog)[0], "contracts": []})
-            return model(prompt)
+            return original
 
-        result = generate_technical_plan_sections(self.requirement, invoke=controlled)
-        self.assertEqual(result["api_contracts"], self.contracts)
-        self.assertTrue(all("catalog_registry" in prompt.splitlines()[0] for prompt in calls[:2]))
-        self.assertIn("没有业务 API 使用的建表实体", calls[1])
-        self.assertEqual(sum("catalog_entity" in prompt.splitlines()[0] for prompt in calls), 2)
+        with self.assertRaisesRegex(PlanningFragmentFailed, "没有业务 API 使用的建表实体"):
+            generate_technical_plan_sections(self.requirement, invoke=controlled, fragments=progress)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(progress["pending"]["original"], original)
 
     def test_joint_decision_rejects_unreferenced_entity_even_when_other_apis_exist(self):
         """混合应用不能因其他能力有 API 而保留纯前端页面的建表实体。"""
@@ -169,7 +166,7 @@ class TechnicalPlanBackendScopeTests(TestCase):
             """仅替换联合目录的从属关系，其余保持真实分段上下文和受控模型。"""
 
             if "catalog_registry" in prompt.splitlines()[0]:
-                return json.dumps(registry)
+                return model_text(registry)
             return model(prompt)
 
         result = generate_technical_plan_sections(self.requirement, invoke=invoke)
@@ -189,11 +186,11 @@ class TechnicalPlanBackendScopeTests(TestCase):
             """始终返回同一个无接口实体候选。"""
 
             calls.append(prompt)
-            return json.dumps(invalid)
+            return model_text(invalid)
 
-        with self.assertRaisesRegex(PlanningFragmentFailed, "已尝试 3 次.*没有业务 API 使用的建表实体"):
+        with self.assertRaisesRegex(PlanningFragmentFailed, "已尝试 1 次.*没有业务 API 使用的建表实体"):
             generate_technical_plan_sections(self.requirement, invoke=invoke, fragments=progress)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 1)
         self.assertEqual(progress["completed"], {})
 
     def test_mixed_application_keeps_backend_entities_and_local_frontend_page(self):
@@ -215,24 +212,30 @@ class TechnicalPlanBackendScopeTests(TestCase):
         baseline = create_technical_plan(self.requirement, agent_plan={
             "entities": self.catalog["entities"], "api_contracts": self.contracts, "pages": self.pages,
         })
-        document = revision_document(baseline)
-        local_pages = [{"pageId": page["pageId"], "references": {
-            "endpoint_dependencies": [], "action_implementations": [],
-        }} for page in self.pages]
+        from app.workspace.technical_plan_source import render_source
+        from app.workspace.technical_plan_tables import section_ranges
+        source = render_source(baseline)
+        document = {"markdown": source}
         request = "改为前端固定数据和本地筛选，不再需要后端。"
-        operations = [
-            {"op": "replace", "path": "/api_contracts", "expectedBefore": document["api_contracts"], "value": []},
-            {"op": "replace", "path": "/pages", "expectedBefore": document["pages"], "value": local_pages},
-        ]
+        operations, entity_edits = [], []
+        for title, (start, end) in section_ranges(source).items():
+            if title == "架构":
+                continue
+            original = source[start:end].strip()
+            if title in {"实体", "接口分组"} or title.startswith("页面依赖 "):
+                operation = {"op": "replace", "path": "/" + title,
+                             "expectedBefore": original.split("\n", 1)[1].strip(), "value": "无"}
+            else:
+                operation = {"op": "remove", "path": "/" + title, "expectedBefore": original}
+            (entity_edits if title.startswith("实体") else operations).append(operation)
         from app.domain.application_planning_recovery import application_planning_sha256
         from app.domain.technical_plan_changeset import RevisionOperationBatch
         from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, tool_response
         failed = RevisionOperationBatch(schemaVersion=1, baseSha256=application_planning_sha256(document),
                                         operations=operations).bind_request(request)
         model = ScriptedEditorModel(responses=[
-            tool_response("repair_operation", operation_index=0, error_index=0, operations=[operations[0],
-                {"op": "replace", "path": "/entities", "expectedBefore": document["entities"], "value": []}]),
-            tool_response("finish_revision", checks=[{"requirement": request, "evidence_paths": ["/entities", "/api_contracts", "/pages"]}]),
+            tool_response("repair_operation", operation_index=0, error_index=0, operations=[operations[0], *entity_edits]),
+            tool_response("finish_revision", checks=[{"requirement": request, "evidence_paths": ["/实体", "/接口分组"]}]),
         ])
         original = deepcopy(baseline)
         state = {"workflow_scope": "application_planning", "requirement_spec": self.requirement,
@@ -240,7 +243,8 @@ class TechnicalPlanBackendScopeTests(TestCase):
         with patch("app.agents.main.technical_plan_revision.create_chat_model", return_value=model), patch(
                 "app.graph.nodes.planning.read_application_config", return_value=self.requirement["application_config"]), patch(
                 "app.agents.main.technical_plan_revision.plan_technical_plan_changeset", return_value=failed) as chat:
-            candidate, errors = generate_technical_plan_revision(state, self.requirement, baseline, request)
+            candidate, errors = generate_technical_plan_revision(state, self.requirement, baseline, request,
+                                                                  source=source, output={})
         self.assertEqual(errors, [])
         self.assertEqual(chat.call_count, 3)
         self.assertIn("没有业务 API 使用的建表实体", model.seen_messages[0][0].content)

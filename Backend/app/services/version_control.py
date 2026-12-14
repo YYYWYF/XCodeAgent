@@ -594,7 +594,7 @@ def _read_business_digest(workspace_root: Path) -> str:
     artifact_dir = workspace_root / ".devagentstudio"
     lines: list[str] = []
 
-    product_plan = _load_artifact_json(artifact_dir / "plans" / "product-plan.json")
+    product_plan = _load_artifact_json(artifact_dir / "specs" / "product.json")
     pages = product_plan.get("pages") if isinstance(product_plan, dict) else None
     if isinstance(pages, list) and pages:
         names: list[str] = []
@@ -647,8 +647,9 @@ def _load_artifact_json(path: Path) -> dict[str, object] | None:
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        from app.workspace.plan_documents import load_project_plan_json
+        data = load_project_plan_json(path)
+    except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 

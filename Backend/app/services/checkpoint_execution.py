@@ -281,7 +281,7 @@ async def index_checkpoint_execution(workspace: str, thread_id: str, snapshot):
     ))
 
 
-async def index_missing_checkpoint_executions(workspace: str):
+async def index_missing_checkpoint_executions(workspace: str, *, owner_session_id: str | None = None):
     """只为当前应用指向的执行补建索引，避免扫描或复活已结束的历史会话。"""
     from app.persistence.execution_recovery import get_execution
     from app.services.application_lifecycle import load_application_lifecycle
@@ -291,7 +291,10 @@ async def index_missing_checkpoint_executions(workspace: str):
     lifecycle = load_application_lifecycle(workspace)
     if lifecycle is None:
         return
-    for thread_id in dict.fromkeys(item.thread_id for item in lifecycle.active_executions.values()):
+    # 工作区首次校准负责全部活动执行，之后切换聊天只核对该会话持有的线程。
+    threads = (item.thread_id for item in lifecycle.active_executions.values()
+               if owner_session_id is None or item.owner_session_id == owner_session_id)
+    for thread_id in dict.fromkeys(threads):
         if not await checkpoint_thread_exists(workspace, thread_id):
             continue
         # 生命周期仅定位当前线程，当前 Run 取自 checkpoint，不能要求两份 Run 镜像一致。

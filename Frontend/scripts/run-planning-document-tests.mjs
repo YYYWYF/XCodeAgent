@@ -36,7 +36,8 @@ try {
         external: reactModules,
         output: {
           entryFileNames: path.basename(output),
-          paths: (id) => (reactModules.includes(id) ? require.resolve(id) : id)
+          // Windows 盘符路径须转换成 file URL，供 Node ESM 加载测试外部依赖。
+          paths: (id) => (reactModules.includes(id) ? pathToFileURL(require.resolve(id)).href : id)
         }
       }
     }

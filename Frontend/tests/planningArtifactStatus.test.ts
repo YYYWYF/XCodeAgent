@@ -7,8 +7,7 @@ import { test } from 'node:test'
 import {
   endpointDesignDocumentExists,
   endpointDesignJsonPath,
-  endpointDesignDocumentStatus,
-  PRODUCT_PLAN_SCHEMA_VERSION
+  endpointDesignDocumentStatus
 } from '../src/main/planningArtifactStatus'
 import { readWorkbenchPlanningArtifacts } from '../src/main/workbenchPlanningArtifacts'
 
@@ -29,17 +28,26 @@ test('endpoint 文件路径保留完整复合身份且长度固定', () => {
 })
 
 /** 创建完整当前正式规划，再替换单项状态以复现修订期间的工作台读取。 */
-async function writeWorkbenchPlans(workspaceRoot: string): Promise<void> {
+async function writeWorkbenchPlans(workspaceRoot: string, addNotice = false): Promise<void> {
+  const prd = '# 页面规划\r\n## 页面 `help` 帮助页\r\n说明' +
+    (addNotice ? '\r\n## 页面 `notice` 公告页\r\n公告说明' : '')
+  const stamp = { sourceSha256: createHash('sha256').update(prd).digest('hex'), confirmation_status: 'confirmed' }
+  const pages = [{ pageId: 'help', path: '/page/help', sourceRef: 'L2-L3' }]
+  if (addNotice) {
+    pages.push({ pageId: 'notice', path: '/page/notice', sourceRef: 'L4-L5' })
+  }
+  const source = [
+    '# 技术规划', '', '## 实体', '', '| 标识 | 名称 | 说明 |', '| --- | --- | --- |', '| article | 文章 | 帮助说明 |',
+    '', '## 接口分组', '', '| 标识 | 名称 |', '| --- | --- |', '| articles | 帮助 |',
+    '', '## 接口 articles', '', '| 接口 | 名称 | 说明 |', '| --- | --- | --- |', '| list | 列表 | 获取文章 |'
+  ].join('\r\n')
   const artifacts = {
-    'specs/requirement-spec.md': '# 需求',
-    'specs/requirement-spec.json': JSON.stringify({ confirmation_status: 'confirmed' }),
-    'plans/product-plan.md': '# 产品规划',
-    'plans/product-plan.json': JSON.stringify({
-      schema_version: PRODUCT_PLAN_SCHEMA_VERSION, confirmation_status: 'confirmed',
-      pages: [{ pageId: 'help', name: '帮助页', path: '/page/help' }]
-    }),
+    'plans/technical-plan.md': source,
+    'specs/product.md': prd,
+    'specs/product.json': JSON.stringify({ ...stamp, pages }),
     'plans/technical-plan.json': JSON.stringify({
       artifact_type: 'technical-plan', confirmation_status: 'confirmed',
+      sourceSha256: createHash('sha256').update(source).digest('hex'),
       pages: [{ pageId: 'help' }], entities: [{ id: 'article' }],
       api_contracts: [{ id: 'articles', endpoints: [{ id: 'list', path: '/articles' }] }]
     })
@@ -58,26 +66,37 @@ test('技术草稿优先用于目录浏览，确认后读取正式计划', async
     const formalPath = path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.json')
     const draftPath = path.join(workspaceRoot, '.devagentstudio/drafts/plans/technical-plan.json')
     const original = await fs.readFile(formalPath, 'utf8')
+    const formalMd = formalPath.replace('.json', '.md')
+    const draftMd = draftPath.replace('.json', '.md')
+    const source = (await fs.readFile(formalMd, 'utf8')).replace('| article |', '| revised_article |')
     const draft = {
-      ...JSON.parse(original), confirmation_status: 'pending_user_confirmation',
+      ...JSON.parse(original), sourceSha256: createHash('sha256').update(source).digest('hex'), confirmation_status: 'pending_user_confirmation',
       entities: [{ id: 'revised_article' }]
     }
     await fs.mkdir(path.dirname(draftPath), { recursive: true })
+    await fs.writeFile(draftMd, source)
+    const orphan = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal(orphan.technicalPlan, undefined)
     await fs.writeFile(draftPath, JSON.stringify(draft))
+    const expected = [{ id: 'revised_article', name: '文章', description: '帮助说明' }]
     const pending = await readWorkbenchPlanningArtifacts(workspaceRoot)
-    assert.deepEqual(pending.technicalPlan?.entities, draft.entities)
+    assert.deepEqual(pending.technicalPlan?.entities, expected)
     assert.deepEqual(pending.invalid, ['drafts/plans/technical-plan.json'])
     assert.deepEqual(pending.catalogIssues, [])
     assert.equal(await fs.readFile(formalPath, 'utf8'), original)
     // 首次生成只有草稿时也可正常浏览，不能报告正式计划缺失。
     await fs.rename(formalPath, `${formalPath}.test-backup`)
     const initial = await readWorkbenchPlanningArtifacts(workspaceRoot)
-    assert.deepEqual(initial.technicalPlan?.entities, draft.entities)
+    assert.deepEqual(initial.technicalPlan?.entities, expected)
     assert.deepEqual(initial.missing, [])
     await fs.writeFile(draftPath, JSON.stringify({ ...draft, confirmation_status: 'confirmed' }))
+    const invalidDraft = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal(invalidDraft.technicalPlan, undefined)
+    assert.deepEqual(invalidDraft.catalogIssues, [{ source: 'technical', reason: 'invalid' }])
+    await fs.rename(draftMd, formalMd)
     await fs.rename(draftPath, formalPath)
     const confirmed = await readWorkbenchPlanningArtifacts(workspaceRoot)
-    assert.deepEqual(confirmed.technicalPlan?.entities, draft.entities)
+    assert.deepEqual(confirmed.technicalPlan?.entities, expected)
     assert.deepEqual(confirmed.invalid, [])
     assert.deepEqual(confirmed.catalogIssues, [])
   })
@@ -89,18 +108,21 @@ test('待确认技术规划保留完整接口和实体供目录浏览', async ()
     await writeWorkbenchPlans(workspaceRoot)
     const technicalPath = path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.json')
     const technical = JSON.parse(await fs.readFile(technicalPath, 'utf8'))
+    const contracts = [{ id: 'articles', name: '帮助', endpoints: [
+      { id: 'list', path: '/articles', name: '列表', summary: '获取文章' }
+    ] }]
     technical.confirmation_status = 'pending_user_confirmation'
     await fs.writeFile(technicalPath, JSON.stringify(technical))
     const pending = await readWorkbenchPlanningArtifacts(workspaceRoot)
-    assert.deepEqual(pending.technicalPlan?.api_contracts, technical.api_contracts)
-    assert.deepEqual(pending.technicalPlan?.entities, technical.entities)
+    assert.deepEqual(pending.technicalPlan?.api_contracts, contracts)
+    assert.deepEqual(pending.technicalPlan?.entities, [{ id: 'article', name: '文章', description: '帮助说明' }])
     assert.equal((pending.productPlan?.pages as unknown[]).length, 1)
     assert.deepEqual(pending.invalid, ['plans/technical-plan.json'])
     assert.deepEqual(pending.catalogIssues, [])
     technical.confirmation_status = 'confirmed'
     await fs.writeFile(technicalPath, JSON.stringify(technical))
     const confirmed = await readWorkbenchPlanningArtifacts(workspaceRoot)
-    assert.deepEqual(confirmed.technicalPlan?.api_contracts, technical.api_contracts)
+    assert.deepEqual(confirmed.technicalPlan?.api_contracts, contracts)
     assert.deepEqual(confirmed.invalid, [])
   })
 })
@@ -117,7 +139,7 @@ test('技术规划异常不会遮蔽已确认的产品页面，也不会通过�
     ]) {
       await fs.writeFile(technicalPath, content)
       const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
-      assert.deepEqual(result.productPlan?.pages, [{ pageId: 'help', name: '帮助页', path: '/page/help' }])
+      assert.deepEqual(result.productPlan?.pages, [{ pageId: 'help', name: '帮助页', path: '/page/help', sourceRef: 'L2-L3' }])
       assert.equal(result.technicalPlan, undefined)
       assert.deepEqual(result.invalid, ['plans/technical-plan.json'])
       assert.deepEqual(result.catalogIssues, [{ source: 'technical', reason: 'invalid' }])
@@ -152,15 +174,14 @@ test('损坏的目录数组不能被当成真实空目录', async () => {
 test('产品规划与技术规划独立校验，确认后重新读取最新目录', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {
     await writeWorkbenchPlans(workspaceRoot)
-    const productPath = path.join(workspaceRoot, '.devagentstudio/plans/product-plan.json')
+    const productPath = path.join(workspaceRoot, '.devagentstudio/specs/product.json')
     const product = JSON.parse(await fs.readFile(productPath, 'utf8'))
     await fs.writeFile(productPath, JSON.stringify({ ...product, confirmation_status: 'pending_user_confirmation' }))
     const pending = await readWorkbenchPlanningArtifacts(workspaceRoot)
-    assert.deepEqual(pending.productPlan?.pages, product.pages)
+    assert.deepEqual(pending.productPlan?.pages, [{ ...product.pages[0], name: '帮助页', path: '/page/help' }])
     assert.equal((pending.technicalPlan?.api_contracts as unknown[]).length, 1)
-    assert.deepEqual(pending.invalid, ['plans/product-plan.json'])
-    product.pages.push({ pageId: 'notice', name: '公告页', path: '/page/notice' })
-    await fs.writeFile(productPath, JSON.stringify(product))
+    assert.deepEqual(pending.invalid, ['specs/product.json'])
+    await writeWorkbenchPlans(workspaceRoot, true)
     const confirmed = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.equal((confirmed.productPlan?.pages as unknown[]).length, 2)
     assert.deepEqual(confirmed.missing, [])
@@ -168,9 +189,83 @@ test('产品规划与技术规划独立校验，确认后重新读取最新目�
   })
 })
 
-/** 验证 Electron 工作台只读取后端当前的 ProductPlan v5 契约。 */
-test('ProductPlan 工作台校验使用 v5', () => {
-  assert.equal(PRODUCT_PLAN_SCHEMA_VERSION, 'product-plan.v5')
+/** 下游清理依赖已删除页面的名称和路由，这些内容已从当前 Markdown 中移除。 */
+test('工作台保留本轮待删除的页面', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const requirementPath = path.join(workspaceRoot, '.devagentstudio/specs/product.json')
+    const spec = JSON.parse(await fs.readFile(requirementPath, 'utf8'))
+    const page = { pageId: 'notice', name: '公告页', path: '/page/notice' }
+    await fs.writeFile(requirementPath, JSON.stringify({ ...spec, deletedPages: [page] }))
+    const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual((result.productPlan?.pages as unknown[])[1], { ...page, _change_status: 'deleted' })
+    assert.deepEqual(result.invalid, [])
+  })
+})
+
+/** 页面索引必须指向同一 ID 的二级页面标题，不能误读下一级内容。 */
+test('页面目录拒绝标题层级或标识错误的索引', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const specs = path.join(workspaceRoot, '.devagentstudio', 'specs')
+    const productPath = path.join(specs, 'product.json')
+    const product = JSON.parse(await fs.readFile(productPath, 'utf8'))
+    for (const heading of ['### 页面 `help` 帮助页', '## 页面 `other` 帮助页']) {
+      const prd = `# 页面规划\n${heading}\n说明`
+      const sourceSha256 = createHash('sha256').update(prd).digest('hex')
+      await fs.writeFile(path.join(specs, 'product.md'), prd)
+      await fs.writeFile(productPath, JSON.stringify({ ...product, sourceSha256 }))
+      const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+      assert.equal(result.productPlan, undefined)
+      assert.deepEqual(result.catalogIssues, [{ source: 'product', reason: 'invalid' }])
+      assert.ok(result.technicalPlan)
+    }
+  })
+})
+
+/** 无页面或同一页面出现多次都不能通过目录校验。 */
+test('原文指纹正确也不能接受空白或重复的产品页索引', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const productPath = path.join(workspaceRoot, '.devagentstudio/specs/product.json')
+    const product = JSON.parse(await fs.readFile(productPath, 'utf8'))
+    for (const pages of [[], [...product.pages, ...product.pages]]) {
+      await fs.writeFile(productPath, JSON.stringify({ ...product, pages }))
+      const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+      assert.equal(result.productPlan, undefined)
+      assert.deepEqual(result.invalid, ['specs/product.json'])
+    }
+  })
+})
+
+/** 外部修改原稿后不得把过期的页面索引当作当前目录。 */
+test('原文和索引不一致会阻止产品准入', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    await fs.appendFile(path.join(workspaceRoot, '.devagentstudio/specs/product.md'), '\n已编辑')
+    const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal(result.productPlan, undefined)
+    assert.deepEqual(result.invalid, ['specs/product.json'])
+    assert.ok(result.technicalPlan)
+  })
+})
+
+/** 目录读取不补造版本字段，技术原文被修改后仍须拒绝已失效的索引。 */
+test('产品和技术规划按原文与索引读入，保留原文一致性校验', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual(result.invalid, [])
+    for (const plan of [result.productPlan, result.technicalPlan]) {
+      assert.ok(plan)
+      assert.ok(!('schema_version' in plan) && !('version' in plan))
+    }
+    await fs.appendFile(path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.md'), '\n已编辑')
+    const changed = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal(changed.technicalPlan, undefined)
+    assert.deepEqual(changed.catalogIssues, [{ source: 'technical', reason: 'invalid' }])
+    assert.ok(changed.productPlan)
+  })
 })
 
 /** 创建隔离工作区并在用例结束后清理。 */
@@ -236,8 +331,8 @@ test('v4 endpoint 产物需重新配置', async () => {
 })
 
 
-/** 验证 TechnicalPlan 修改后 Endpoint 进入需重新设计状态。 */
-test('TechnicalPlan 指纹改变后接口需重新设计', async () => {
+/** 只有整份规划指纹变化时不判定映射失效，也不直接授予通过状态。 */
+test('技术规划排版或内容变化时等待接口前置检查', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {
     await writeCurrentEndpointDesign(workspaceRoot)
     const technicalPlanPath = path.join(
@@ -246,14 +341,13 @@ test('TechnicalPlan 指纹改变后接口需重新设计', async () => {
       'plans',
       'technical-plan.json'
     )
-    await fs.writeFile(technicalPlanPath, '{"artifact_type":"technical-plan","revision":2}\n')
-    const status = await endpointDesignDocumentStatus(
-      workspaceRoot,
-      'employee-api',
-      'employee.list'
-    )
-    assert.equal(status.status, 'stale')
-    assert.equal(status.designed, false)
+    for (const revision of [1, 2]) {
+      await fs.writeFile(technicalPlanPath, JSON.stringify({ revision, artifact_type: 'technical-plan' }, null, 2))
+      const status = await endpointDesignDocumentStatus(workspaceRoot, 'employee-api', 'employee.list')
+      assert.equal(status.status, 'awaiting_check')
+      assert.equal(status.designed, false)
+      assert.doesNotMatch(status.reason, /失效|重新配置/)
+    }
   })
 })
 
@@ -378,3 +472,21 @@ async function writeCurrentEndpointDesign(
     'utf8'
   )
 }
+
+/** 原文只含存活接口，索引中的删除记录不抢占表格行。 */
+test('技术规划删除记录不占原文行，缺少索引时不沿用旧确认', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const target = path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.json')
+    const plan = JSON.parse(await fs.readFile(target, 'utf8'))
+    plan.api_contracts[0].endpoints.push({ id: 'old', path: '/old', _change_status: 'deleted' })
+    await fs.writeFile(target, JSON.stringify(plan))
+    const catalog = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual(catalog.catalogIssues, [])
+    assert.ok(catalog.technicalPlan)
+    await fs.rename(target, target.replace('.json', '.moved'))
+    const missing = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal(missing.technicalPlan, undefined)
+    assert.deepEqual(missing.catalogIssues, [{ source: 'technical', reason: 'missing' }])
+  })
+})

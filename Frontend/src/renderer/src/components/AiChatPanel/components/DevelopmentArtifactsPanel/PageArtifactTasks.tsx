@@ -1,5 +1,5 @@
 import { Alert, Button } from 'antd'
-import { CheckCircleFilled, CheckCircleOutlined, CloseCircleFilled, LoadingOutlined, MinusCircleOutlined, ProfileOutlined, QuestionCircleOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons'
+import { CheckCircleOutlined, CloseCircleFilled, LoadingOutlined, MinusCircleOutlined, ProfileOutlined, QuestionCircleOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons'
 import { useRef, useState, type ReactElement } from 'react'
 import type { WorkflowBuildExecutionSlice } from '../../../../typings'
 import type {
@@ -11,7 +11,7 @@ import './PageArtifactTasks.less'
 import PageTaskFailurePopover from './PageTaskFailurePopover'
 
 const TASK_STATUSES: Record<string, { label: string; tone: string; icon?: ReactElement }> = {
-  completed: { label: '已完成', tone: 'completed', icon: <CheckCircleFilled /> },
+  completed: { label: '已完成', tone: 'completed', icon: <CheckCircleOutlined /> },
   already_satisfied: { label: '已满足', tone: 'satisfied', icon: <CheckCircleOutlined /> },
   running: { label: '进行中', tone: 'running', icon: <LoadingOutlined spin /> },
   pending: { label: '待开始', tone: 'pending' },

@@ -28,14 +28,14 @@ export const LOCAL_DESIGN_ARTIFACTS: readonly DesignArtifactEntry[] = [
     key: 'requirement-spec',
     label: '需求文档',
     markdownPaths: [
-      `${ARTIFACT_ROOT}/drafts/specs/requirement-spec.md`,
-      `${ARTIFACT_ROOT}/specs/requirement-spec.md`
+      `${ARTIFACT_ROOT}/drafts/specs/product.md`,
+      `${ARTIFACT_ROOT}/specs/product.md`
     ]
   },
   {
     key: 'product-plan',
     label: '产品规划',
-    markdownPaths: [`${ARTIFACT_ROOT}/drafts/plans/product-plan.md`, `${ARTIFACT_ROOT}/plans/product-plan.md`]
+    markdownPaths: []
   },
   {
     key: 'ui-design',
@@ -47,8 +47,8 @@ export const LOCAL_DESIGN_ARTIFACTS: readonly DesignArtifactEntry[] = [
   {
     key: 'technical-plan',
     label: '技术规划',
-    markdownPaths: [],
-    contentPaths: [`${ARTIFACT_ROOT}/plans/technical-plan.json`]
+    markdownPaths: [`${ARTIFACT_ROOT}/plans/technical-plan.md`],
+    contentPaths: [`${ARTIFACT_ROOT}/plans/technical-plan.md`, `${ARTIFACT_ROOT}/plans/technical-plan.json`]
   }
 ]
 
@@ -58,5 +58,5 @@ export const LOCAL_DESIGN_ARTIFACTS: readonly DesignArtifactEntry[] = [
  * 结构化产物（UI 设计稿）按 Markdown 渲染会显示成一坨 JSON，因此不进「应用文件」的文档分组。
  */
 export const BROWSABLE_DESIGN_DOCS: readonly DesignArtifactEntry[] = LOCAL_DESIGN_ARTIFACTS.filter(
-  (entry) => entry.markdownPaths.length > 0 || entry.key === 'technical-plan'
+  (entry) => entry.key !== 'ui-design'
 )

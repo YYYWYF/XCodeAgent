@@ -839,6 +839,7 @@ export type ApplicationPlanningAction =
   | 'confirm'
   | 'revise'
   | 'ui_action'
+  | 'edit_technical_plan'
   | 'enter_planning'
   | 'design_change'
 
@@ -1111,6 +1112,7 @@ export type WorkflowSmallTaskHandoff = {
 
 export type WorkflowConfirmationArtifact = {
   id: 'requirement_spec' | 'product_plan' | 'technical_plan' | 'project_plan'
+  sourceSha256?: string
   name: string
   path: string
   format: 'markdown'
@@ -1415,7 +1417,6 @@ export type WorkflowRunPayload = {
   threadId: string
   summary: WorkflowSummary
   events: WorkflowEvent[]
-  technicalPlanningOutput?: import('./technicalPlanningOutput').TechnicalPlanningOutput
   confirmationArtifact?: WorkflowConfirmationArtifact
   codeChanges?: WorkspaceCodeChangeSet
   state?: Record<string, unknown>

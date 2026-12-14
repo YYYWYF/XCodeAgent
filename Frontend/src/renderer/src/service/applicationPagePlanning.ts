@@ -18,6 +18,8 @@ export type WorkflowRevisionContinuationHandoff = {
 export type RequirementSpecDraftSaveResult = {
   artifact: WorkflowConfirmationArtifact
   requirementSpec: Record<string, unknown>
+  productPlan: Record<string, unknown>
+  requirementSpecDiff?: Record<string, unknown>
 }
 
 type RequirementSpecDraftPayload = {
@@ -25,7 +27,9 @@ type RequirementSpecDraftPayload = {
   runId: string
   threadId: string
   status: 'completed' | 'failed'
-  action?: 'save'
+  action?: 'save' | 'read'
+  productPlan?: Record<string, unknown>
+  requirementSpecDiff?: Record<string, unknown>
   requirementSpec?: Record<string, unknown>
   artifact?: WorkflowConfirmationArtifact
   error?: { message?: string }
@@ -113,11 +117,25 @@ export async function saveRequirementSpecDraft(
   spec: Record<string, unknown>,
   threadId: string
 ): Promise<RequirementSpecDraftSaveResult> {
+  return requestPrd(workspaceRoot, threadId, { action: 'save', spec })
+}
+
+/** 独立读取同版原稿和两份业务视图，不把只读请求送入生成节点。 */
+export function readPrd(workspaceRoot: string, confirmed = false): Promise<RequirementSpecDraftSaveResult> {
+  return requestPrd(workspaceRoot, randomUUID(), { action: 'read', confirmed })
+}
+
+/** 复用应用规划 AG-UI 客户端，严格消费同一次动作的状态。 */
+async function requestPrd(
+  workspaceRoot: string,
+  threadId: string,
+  input: { action: 'save'; spec: Record<string, unknown> } | { action: 'read'; confirmed: boolean }
+): Promise<RequirementSpecDraftSaveResult> {
   const agent = createAgUiHttpAgent({ url: getApplicationPlanningUrl(), threadId })
   const userMessage: Message = {
     id: randomUUID(),
     role: 'user',
-    content: '保存当前需求文档编辑草稿。'
+    content: input.action === 'save' ? '保存当前需求文档编辑草稿。' : '读取当前需求文档。'
   }
   agent.addMessage(userMessage)
 
@@ -132,21 +150,49 @@ export async function saveRequirementSpecDraft(
     }
   }
   const result = await agent.runAgent(
-    { forwardedProps: { requirementSpecDraft: { action: 'save', workspaceRoot, spec } } },
+    { forwardedProps: { requirementSpecDraft: { workspaceRoot, ...input } } },
     subscriber
   )
   draftPayload = readRequirementSpecDraftState(result.result) ?? draftPayload
-  if (!draftPayload) throw new Error('需求文档保存接口没有返回有效的 AG-UI 状态。')
+  if (!draftPayload) throw new Error('需求文档接口没有返回有效的 AG-UI 状态。')
   if (draftPayload.status === 'failed') {
     throw new Error(draftPayload.error?.message || '需求文档保存失败。')
   }
-  if (!draftPayload.artifact || !draftPayload.requirementSpec) {
-    throw new Error('需求文档保存接口没有返回更新后的文档。')
+  if (!draftPayload.artifact || !draftPayload.requirementSpec || !draftPayload.productPlan) {
+    throw new Error('需求文档接口没有返回更新后的文档。')
   }
   return {
     artifact: draftPayload.artifact,
-    requirementSpec: draftPayload.requirementSpec
+    requirementSpec: draftPayload.requirementSpec,
+    productPlan: draftPayload.productPlan,
+    requirementSpecDiff: draftPayload.requirementSpecDiff
   }
+}
+
+/** 在冷启动和开发阶段通过 AG-UI 读取同一版本的原文和结构化技术规划。 */
+export async function readTechnicalDocument(
+  workspaceRoot: string, confirmed = false
+): Promise<{ technicalPlan: Record<string, unknown>; markdown: string; sourceSha256: string }> {
+  const agent = createAgUiHttpAgent({ url: getApplicationPlanningUrl(), threadId: randomUUID() })
+  agent.addMessage({ id: randomUUID(), role: 'user', content: '读取技术规划。' })
+  type Payload = { status?: string; error?: { message?: string }; technicalPlan?: Record<string, unknown>
+    markdown?: string; sourceSha256?: string }
+  let latest: Payload | undefined
+  /** 校验独立读取动作返回的快照，不使用其他运行的结构化数据。 */
+  const receive = (value: unknown): void => {
+    if (value && typeof value === 'object' && 'status' in value) latest = value as Payload
+  }
+  const result = await agent.runAgent({
+    forwardedProps: { technicalPlanDocument: { action: 'read', workspaceRoot, confirmed } }
+  }, {
+    onCustomEvent: ({ event }) => { if (event.name === 'technical-plan-document') receive(event.value) },
+    onStateSnapshotEvent: ({ event }) => receive((event.snapshot as { technicalPlanDocument?: unknown })?.technicalPlanDocument)
+  })
+  receive((result.result as { technicalPlanDocument?: unknown })?.technicalPlanDocument)
+  if (latest?.status !== 'completed' || !latest.technicalPlan || !latest.markdown || !latest.sourceSha256) {
+    throw new Error(latest?.error?.message || '未能读取完整的技术规划。')
+  }
+  return { technicalPlan: latest.technicalPlan, markdown: latest.markdown, sourceSha256: latest.sourceSha256 }
 }
 
 // 把创建表单配置转换为 requirements 节点可直接分析的原始需求。

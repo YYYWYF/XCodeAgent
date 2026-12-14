@@ -1,4 +1,5 @@
 """设计稿的生成状态、页面内容和上游摘要均不阻断显式确认。"""
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -9,10 +10,9 @@ from app.agents.design_conversation import DesignConversationDecision
 from app.graph.application_planning_workflow import build_application_planning_graph
 from app.graph.nodes.ui_confirmation import ui_confirmation
 from app.protocols.application_planning_interrupt import application_planning_interrupt_from_snapshot
-from app.services.product_plan import create_product_plan
-from app.services.requirement_spec import create_requirement_spec
-from app.workspace.product_plan_documents import write_product_plan_documents
-from app.workspace.spec_documents import write_requirement_spec_draft_document, write_ui_designs_json
+from app.workspace.prd_documents import persist_prd, prepare_prd
+from app.workspace.spec_documents import write_ui_designs_json
+from tests.test_merged_prd import MARKDOWN
 from tests.test_requirement_document_special_interactions import submission
 
 
@@ -22,9 +22,9 @@ class UiDesignConfirmationGateTests(unittest.IsolatedAsyncioTestCase):
     async def test_joint_confirmation_does_not_replay_consumed_page_removal(self):
         """联合确认已撤回草稿页；进入 UI 时不重放旧删除，仍可转交新的结构变更。"""
         with tempfile.TemporaryDirectory() as workspace:
-            spec = create_requirement_spec("展示欢迎语")
-            spec["confirmation_status"] = "pending_user_confirmation"
-            plan = create_product_plan(spec)
+            root = Path(workspace) / ".devagentstudio"
+            bundle = prepare_prd(root, MARKDOWN)
+            plan = bundle.plan
             instruction = "删除人员明细列表页"
             state = {
                 "workspace": workspace,
@@ -38,8 +38,7 @@ class UiDesignConfirmationGateTests(unittest.IsolatedAsyncioTestCase):
                 "design_change_generation_target": "product_planning",
                 "design_change_existing_artifacts": {"ui_confirmation": True},
             }
-            write_requirement_spec_draft_document(state, spec)
-            write_product_plan_documents(state, plan)
+            persist_prd(root, bundle)
             # 已撤回的页面只存在于上游旧草稿；磁盘上的 UI 清单恰好和新 ProductPlan 页集合相同。
             page_ids = [page["pageId"] for page in plan["pages"]]
             write_ui_designs_json(state, {
@@ -49,7 +48,8 @@ class UiDesignConfirmationGateTests(unittest.IsolatedAsyncioTestCase):
             })
             graph = build_application_planning_graph(checkpointer=InMemorySaver())
             config = {"configurable": {"thread_id": "no-repeat-ui-transfer"}}
-            await graph.ainvoke(state, config)
+            with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(MARKDOWN, {})):
+                await graph.ainvoke(state, config)
             pending = await graph.aget_state(config)
             self.assertEqual(pending.next, ("requirement_document_review",))
 

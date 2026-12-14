@@ -23,21 +23,18 @@ export function useWorkbenchEntry(onEntryLoadFailure: () => void): {
   markConfigurationLoaded: () => void
   markPlanningArtifactsLoaded: () => void
   handleSessionHistoryReadyChange: (ready: boolean, error?: string) => void
-  handleSessionStatusReadyChange: (ready: boolean, error?: string) => void
 } {
   const [entryStage, setEntryStage] = useState<WorkbenchEntryStage>('loading')
   const [configurationLoaded, setConfigurationLoaded] = useState(false)
   const [developmentPlanningPagesLoaded, setPlanningLoaded] = useState(false)
   const [chatSessionHistoryReady, setHistoryReady] = useState(false)
-  const [sessionStatusReady, setSessionStatusReady] = useState(false)
   const startedAtRef = useRef(Date.now())
   const stageRef = useRef<WorkbenchEntryStage>('loading')
   const failedRef = useRef(false)
   const progressRef = useRef<WorkbenchEntryProgress>({
     configuration: false,
     planning: false,
-    sessionHistory: false,
-    sessionState: false
+    sessionHistory: false
   })
 
   // 首个入口错误只处理一次；具体技术原因由调用方记录在日志中。
@@ -75,19 +72,6 @@ export function useWorkbenchEntry(onEntryLoadFailure: () => void): {
     }
   }, [failWorkbenchEntry])
 
-  // 当前会话的服务端状态读取成功后才放行，读取失败不能把旧历史当作当前事实。
-  const handleSessionStatusReadyChange = useCallback(
-    (ready: boolean, error?: string): void => {
-      progressRef.current.sessionState = ready
-      setSessionStatusReady(ready)
-      if (error) {
-        console.warn('工作台入口读取当前会话状态失败。', error)
-        failWorkbenchEntry('session_state')
-      }
-    },
-    [failWorkbenchEntry]
-  )
-
   useEffect(() => {
     if (entryStage !== 'loading') return
     const timer = window.setTimeout(() => {
@@ -101,7 +85,6 @@ export function useWorkbenchEntry(onEntryLoadFailure: () => void): {
       !configurationLoaded ||
       !developmentPlanningPagesLoaded ||
       !chatSessionHistoryReady ||
-      !sessionStatusReady ||
       entryStage !== 'loading'
     )
       return
@@ -116,7 +99,6 @@ export function useWorkbenchEntry(onEntryLoadFailure: () => void): {
     configurationLoaded,
     developmentPlanningPagesLoaded,
     chatSessionHistoryReady,
-    sessionStatusReady,
     entryStage
   ])
 
@@ -136,7 +118,6 @@ export function useWorkbenchEntry(onEntryLoadFailure: () => void): {
     failWorkbenchEntry,
     markConfigurationLoaded,
     markPlanningArtifactsLoaded,
-    handleSessionHistoryReadyChange,
-    handleSessionStatusReadyChange
+    handleSessionHistoryReadyChange
   }
 }

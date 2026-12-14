@@ -11,6 +11,98 @@ import { normalizePersistentSessionMessage } from '../src/main/sessionMessageNor
 
 const target: DevelopmentProcessTarget = { workspaceRoot: '/workspace', type: 'page', targetId: 'orders' }
 
+test('功能验收按真实事件更新，筛选不改变总数，问题可展开且结束后按报告核对', async () => {
+  const restore = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  const runId = 'verify-page'
+  const node = 'feature_verification'
+  const rows = [
+    { id: 'sort.order', title: '倒序显示订单', status: 'passed' as const, detail: '已按时间倒序', evidence: [] },
+    { id: 'home.return', title: '返回列表', status: 'failed' as const, detail: '按钮未绑定事件',
+      evidence: [
+        { path: 'frontend/src/Home.tsx', start: 1, end: 2, sha256: 'a'.repeat(64) },
+        { path: 'frontend/src/Home.tsx', start: 9, end: 9, sha256: 'a'.repeat(64) }
+      ] },
+    { id: 'items.price', title: '价格区间', status: 'review' as const, detail: '需要验证组件默认值', evidence: [] }
+  ]
+  const report = { id: 'report-id', pageId: 'orders', rows, elapsedMs: 18000, reviewed: false, error: '' }
+  let confirmed = ''
+  let reruns = 0
+  const element = createElement(PageDevelopmentFlow, {
+    processTarget: target, flow: { stage: node, status: 'blocked', action: 'verify', verification: report },
+    onAction: () => { reruns++ }, onReviewVerification: (id) => { confirmed = id }
+  })
+  beginDevelopmentProcess(runId, target.workspaceRoot)
+  try {
+    await act(async () => { mounted = create(element) })
+    await act(async () => receiveDevelopmentProcess(runId, frame(runId, node, {
+      rows: [...rows, { id: 'reset.input', title: '重置输入', status: 'running', detail: '正在核对输入框', evidence: [] },
+        { id: 'search.find', title: '查询订单', status: 'pending', detail: '', evidence: [] }]
+    })))
+    const list = mounted!.root.findByProps({ 'aria-label': '功能验收清单' })
+    assert.equal(list.findByType('progress').props.value, 3)
+    assert.equal(list.findByType('progress').props.max, 5)
+    assert.match(JSON.stringify(mounted!.toJSON()), /正在核对输入框/)
+    assert.match(JSON.stringify(mounted!.toJSON()), /按钮未绑定事件/)
+    // 同一文件显示一次，每段代码保留独立入口。运行时不能提前出现核对按钮。
+    assert.equal(list.findAllByType('span').filter((span) => span.children.includes('frontend/src/Home.tsx')).length, 1)
+    assert.ok(list.findByProps({ 'aria-label': '查看代码 frontend/src/Home.tsx L1–2' }))
+    assert.ok(list.findByProps({ 'aria-label': '查看代码 frontend/src/Home.tsx L9' }))
+    assert.equal(list.findAllByType('footer').length, 0)
+    await act(async () => list.findByType('input').props.onChange({ target: { checked: true } }))
+    assert.equal(list.findAllByType('li').length, 2)
+    assert.equal(list.findByType('progress').props.max, 5)
+    await act(async () => receiveDevelopmentProcess(runId, frame(runId, node, {
+      repairRound: 1, rows: [rows[0], { ...rows[1], status: 'repairing' }, rows[2]]
+    })))
+    assert.equal(list.findAllByType('li').length, 2)
+    assert.match(JSON.stringify(mounted!.toJSON()), /第 1 轮自动修复/)
+    assert.match(JSON.stringify(mounted!.toJSON()), /修复中/)
+    assert.equal(list.findAllByType('footer').length, 0)
+    await act(async () => list.findByType('input').props.onChange({ target: { checked: false } }))
+    await act(async () => receiveDevelopmentProcess(runId, frame(runId, node, {
+      repairRound: 2, rows: rows.map((row) => ({ ...row, status: 'rechecking' }))
+    })))
+    assert.match(JSON.stringify(mounted!.toJSON()), /第 2 轮整页复验/)
+    assert.match(JSON.stringify(mounted!.toJSON()), /复验中/)
+    assert.equal(list.findByType('progress').props.value, 0)
+    assert.equal(list.findAllByType('li').length, 3)
+    await act(async () => receiveDevelopmentProcess(runId, frame(runId, node, { status: 'cleared' })))
+    assert.equal(developmentProcessSnapshot(target), undefined)
+    assert.match(JSON.stringify(mounted!.toJSON()), /00:18/)
+    const actions = mounted!.root.findByType('footer').findAllByType('button')
+    const rerun = actions.find((button) =>
+      button.findAllByType('span').some((span) => span.children.includes('重新验收')))
+    assert.ok(rerun)
+    await act(async () => rerun.props.onClick({}))
+    assert.equal(reruns, 1)
+    assert.equal(confirmed, '')
+    const review = actions.find((button) =>
+      button.findAllByType('span').some((span) => span.children.includes('已核对，继续单元测试')))
+    assert.ok(review)
+    await act(async () => review.props.onClick({}))
+    assert.equal(confirmed, report.id)
+    assert.equal(reruns, 1)
+  } finally {
+    await act(async () => { endDevelopmentProcess(runId); mounted?.unmount() })
+    restore()
+  }
+})
+
+test('验收清单超过 200 条仍完整保留，重复序号不能覆盖清单', () => {
+  const id = 'large-verification'
+  beginDevelopmentProcess(id, target.workspaceRoot)
+  try {
+    const rows = Array.from({ length: 205 }, (_, n) =>
+      ({ id: String(n), title: '验收原文', status: 'pending', evidence: [] }))
+    receiveDevelopmentProcess(id, frame(id, 'feature_verification', { rows }))
+    receiveDevelopmentProcess(id, frame(id, 'feature_verification', { rows: [rows[0], rows[0]] }))
+    assert.equal(developmentProcessSnapshot(target)?.verification?.rows.length, 205)
+  } finally {
+    endDevelopmentProcess(id)
+  }
+})
+
 /** 构造当前协议现场，便于验证节点边界、身份和迟到帧的真实处理。 */
 function frame(runId: string, nodeName = 'prepare_build_tasks', overrides: Record<string, unknown> = {}) {
   return { runId, nodeName, attempt: 1, status: 'running',
@@ -66,7 +158,7 @@ test('工程和完整接口身份隔离，节点切换丢弃旧记录，旧运�
   }
 })
 
-test('过程在五步条下实时显示，节点返回后卸载，确认操作仍保留', async () => {
+test('过程在页面六步条下实时显示，节点返回后卸载，确认操作仍保留', async () => {
   const restore = installRendererDom()
   let mounted: ReactTestRenderer | undefined
   const runId = 'render-process'
@@ -79,7 +171,7 @@ test('过程在五步条下实时显示，节点返回后卸载，确认操作�
     await act(async () => receiveDevelopmentProcess(runId, frame(runId)))
     assert.match(JSON.stringify(mounted!.toJSON()), /正在生成订单任务/)
     assert.equal(mounted!.root.findByProps({ 'aria-label': '当前开发过程' }).type, 'section')
-    assert.equal(mounted!.root.findAllByType('ol')[0].findAllByType('li').length, 5)
+    assert.equal(mounted!.root.findAllByType('ol')[0].findAllByType('li').length, 6)
     await act(async () => receiveDevelopmentProcess(runId, frame(runId, 'prepare_build_tasks', { status: 'cleared' })))
     assert.equal(mounted!.root.findAllByProps({ 'aria-label': '当前开发过程' }).length, 0)
     assert.match(JSON.stringify(mounted!.toJSON()), /任务已生成，等待确认/)

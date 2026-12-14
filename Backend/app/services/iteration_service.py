@@ -66,9 +66,7 @@ class StartIterationResult(BaseModel):
 # 发起新迭代时清空的 .devagentstudio 子目录（如果存在）。
 # 只登记**平台自己产生**的规划/运行态目录；未列名的一律保留。
 #
-# `specs/` 刻意不在清单里：`requirement-spec.json` 是上一轮已确认的需求基线。
-# 新一轮与 product-plan-carryover.json 中的完整 ProductPlan 组成联合 ChangeSet 输入，
-# 只执行用户明确要求的操作；删掉它会让上一轮未涉及的页面和业务事实无法可靠继承。
+# 保留 specs/product.md 和 product.json，作为下一轮联合修订的同版基线。
 _CLEARABLE_DIRS = {
     "plans",
     "drafts",
@@ -107,7 +105,7 @@ def start_iteration(request: StartIterationRequest) -> StartIterationResult:
     下一次 Bootstrap 会识别"已物化"直接进入就绪态，不会重新拉取（见
     `workspace_bootstrap/readiness.py::classify_workspace_template`）。
 
-    保留 AGENTS.md / application.json / template-state.json；清空 specs/plans/drafts/
+    保留 AGENTS.md / application.json / template-state.json；保留 specs 产品基线，清空 plans/drafts/
     checkpoints/ui-design 与 lifecycle 快照。
 
     调用方负责在前端重置 lifecycle 为 collecting_requirement 并更新分支记录。
@@ -227,15 +225,14 @@ def _clear_iteration_artifacts(
 
     `ui-design` 是唯一的例外：清空它之前先登记上一轮**已确认**的设计稿，
     这些页面的代码目录按登记的 PageKey 保留下来供新迭代继承（见 `ui_design_carryover`）。
-    必须在删除 `specs/` 之前读 manifest，否则登记不到任何东西。
+    清理页面代码前，先从 `specs/` 读取已确认的设计稿清单。
     """
 
     resolved_source_branch = (
         source_branch_name.strip() or read_workspace_branch_name(workspace_root)
     )
 
-    # 先登记继承来源与新一轮的开始，再清空 —— 顺序不能反：manifest 与上一轮
-    # ProductPlan 都在即将被清掉的目录里。
+    # 清理本轮目录前，先登记上轮已确认的文档与设计稿。
     _register_ui_design_carryover(
         workspace_root, devagentstudio_dir, source_branch=resolved_source_branch
     )
@@ -347,13 +344,10 @@ def _register_product_plan_carryover(
     """
 
     try:
-        plan = json.loads(
-            (devagentstudio_dir / "plans" / "product-plan.json").read_text(encoding="utf-8")
-        )
-        spec = json.loads(
-            (devagentstudio_dir / "specs" / "requirement-spec.json").read_text(encoding="utf-8")
-        )
-    except (OSError, json.JSONDecodeError):
+        from app.workspace.prd_documents import read_prd
+        bundle = read_prd(devagentstudio_dir)
+        spec, plan = bundle.spec, bundle.plan
+    except (OSError, ValueError):
         write_product_plan_carryover(workspace_root, source_branch="", pages={})
         return
 
@@ -391,7 +385,7 @@ def _register_requirement_spec_carryover(
 ) -> None:
     """登记上一轮 RequirementSpec，标记显式新迭代并提供差异展示基线。
 
-    正式 requirement-spec.json 本身保留在 specs 目录，本交接记录用于区分首次创建与
+    正式 product.md 和 product.json 保留在 specs 目录，本交接记录用于区分首次创建与
     新迭代首次输入。新一轮把它与 ProductPlan 快照交给同一个联合 ChangeSet，未涉及内容
     不再依赖整份重生成后的页面补回。
 
@@ -402,10 +396,9 @@ def _register_requirement_spec_carryover(
     """
 
     try:
-        spec = json.loads(
-            (devagentstudio_dir / "specs" / "requirement-spec.json").read_text(encoding="utf-8")
-        )
-    except (OSError, json.JSONDecodeError):
+        from app.workspace.prd_documents import read_prd
+        spec = read_prd(devagentstudio_dir).spec
+    except (OSError, ValueError):
         write_requirement_spec_carryover(workspace_root, source_branch="", spec=None)
         return
 
@@ -442,10 +435,10 @@ def _register_technical_plan_carryover(
     """
 
     try:
-        plan = json.loads(
-            (devagentstudio_dir / "plans" / "technical-plan.json").read_text(encoding="utf-8")
-        )
-    except (OSError, json.JSONDecodeError):
+        from app.workspace.technical_plan_documents import read_technical
+        document = read_technical(devagentstudio_dir / "plans" / "technical-plan.json")
+        plan = document.plan
+    except (OSError, ValueError):
         write_technical_plan_carryover(workspace_root, source_branch=source_branch, plan=None)
         return
 
@@ -461,7 +454,7 @@ def _register_technical_plan_carryover(
         workspace_root,
         source_branch=source_branch,
         # 剥掉每轮必然变化的派生字段，避免下一轮 diff 把它们全标成"修改"。
-        plan=drop_generated_fields(plan),
+        plan=drop_generated_fields(plan), markdown=document.text,
     )
 
 
@@ -583,7 +576,12 @@ def _build_iteration_section(
         lines.append("")
 
     # —— 需求规格 ——
-    spec = _load_json(devagentstudio / "specs" / "requirement-spec.json")
+    from app.workspace.prd_documents import read_prd
+    try:
+        bundle = read_prd(devagentstudio)
+    except (OSError, ValueError):
+        bundle = None
+    spec = bundle.spec if bundle else None
     if spec:
         lines.append("### 需求规格")
         lines.append("")
@@ -611,7 +609,7 @@ def _build_iteration_section(
             lines.append("")
 
     # —— 产品计划（页面详情）——
-    product_plan = _load_json(devagentstudio / "plans" / "product-plan.json")
+    product_plan = bundle.plan if bundle else None
     if product_plan:
         lines.append("### 产品计划")
         lines.append("")
@@ -633,7 +631,7 @@ def _build_iteration_section(
                         lines.append(f"  - 目标：{page_goal}")
                     if isinstance(info_items, list) and info_items:
                         item_names = [
-                            str(item.get("name", "")).strip()
+                            str(item.get("label", "")).strip()
                             for item in info_items
                             if isinstance(item, dict)
                         ]
@@ -789,10 +787,10 @@ def _load_json(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        text = path.read_text(encoding="utf-8")
-        data = json.loads(text)
+        from app.workspace.plan_documents import load_project_plan_json
+        data = load_project_plan_json(path)
         return data if isinstance(data, dict) else None
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError):
         return None
 
 

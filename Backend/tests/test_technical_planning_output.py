@@ -41,8 +41,8 @@ class TechnicalPlanningOutputTests(TestCase):
         from langchain_core.messages import AIMessage
 
         model = ScriptedEditorModel(responses=[
-            tool_response("edit_file", file_path="/technical-plan.json", old_string="missing", new_string="x"),
-            tool_response("edit_file", file_path="/technical-plan.json", old_string='"default": 20', new_string='"default": 8'),
+            tool_response("edit_file", file_path="/technical-plan.md", old_string="missing", new_string="x"),
+            tool_response("edit_file", file_path="/technical-plan.md", old_string='| 20 |', new_string='| 8 |'),
             AIMessage(content="修改完成"),
         ])
         activity = []
@@ -62,12 +62,12 @@ class TechnicalPlanningOutputTests(TestCase):
 
         searches = [{"name": "grep", "args": {"pattern": pattern, "output_mode": "content"}, "id": f"grep-{index}"}
             for index, pattern in enumerate(("orders", "pageSize", "订单"))]
-        reads = [{"name": "read_file", "args": {"file_path": "/technical-plan.json", "offset": offset, "limit": 5}, "id": f"read-{index}"}
+        reads = [{"name": "read_file", "args": {"file_path": "/technical-plan.md", "offset": offset, "limit": 5}, "id": f"read-{index}"}
             for index, offset in enumerate((0, 10, 20))]
         model = ScriptedEditorModel(responses=[
             AIMessage(content="", tool_calls=searches + reads),
             AIMessage(content="", tool_calls=reads),
-            tool_response("edit_file", file_path="/technical-plan.json", old_string='"default": 20', new_string='"default": 8'),
+            tool_response("edit_file", file_path="/technical-plan.md", old_string='| 20 |', new_string='| 8 |'),
             AIMessage(content="修改完成"),
         ])
         activity = []
@@ -99,7 +99,7 @@ class TechnicalPlanningOutputTests(TestCase):
         """批内部分读取失败仍保留失败计数，其他真实工具继续返回原始结果。"""
 
         calls = [{"name": "read_file", "args": {"file_path": path, "offset": 0, "limit": 1}, "id": f"read-{index}"}
-            for index, path in enumerate(("/technical-plan.json", "/missing.json", "/context/product-plan.json"))]
+            for index, path in enumerate(("/technical-plan.md", "/missing.json", "/context/product-plan.json"))]
         model = ScriptedEditorModel(responses=[
             AIMessage(content="", tool_calls=calls),
             tool_response("finish_review", summary="读取现有规划与产品事实后确认无需修改。"),

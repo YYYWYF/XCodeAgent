@@ -2,7 +2,9 @@ import {
   ApartmentOutlined,
   ArrowRightOutlined,
   BranchesOutlined,
-  FileTextOutlined
+  DownOutlined,
+  FileTextOutlined,
+  UnorderedListOutlined
 } from '@ant-design/icons'
 import { Tag, Typography } from 'antd'
 import { useMemo, type ReactElement } from 'react'
@@ -29,6 +31,35 @@ type SectionProps = {
   sectionKey: RequirementSectionKey
 }
 
+/** 按模块展示验收原文，跨页功能无需模型为每条验收另填一个页面。 */
+function ModuleFeatures({ spec, moduleId }: { spec: JsonRecord; moduleId: string }): ReactElement | null {
+  const features = recordItems(spec.features).filter((feature) => feature.moduleId === moduleId)
+  if (!features.length) return null
+  const acceptanceCount = features.reduce((total, feature) => total + recordItems(feature.acceptance).length, 0)
+  return (
+    <details className={cx('requirement-doc-features')} open>
+      <summary>
+        <UnorderedListOutlined aria-hidden="true" />
+        <span>{features.length} 个功能</span>
+        <span aria-hidden="true">·</span>
+        <span>{acceptanceCount} 条验收项</span>
+        <DownOutlined aria-hidden="true" />
+      </summary>
+      {features.map((feature) => (
+        <div key={textValue(feature.id)}>
+          <strong>{textValue(feature.name)}</strong>
+          <p>{textValue(feature.description)}</p>
+          <ul className={cx('requirement-doc-page-rules', 'requirement-doc-acceptance')}>
+            {recordItems(feature.acceptance).map((item) => (
+              <li key={textValue(item.id)}>{textValue(item.text)}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </details>
+  )
+}
+
 /** 渲染应用摘要和功能模块；角色及默认授权统一放在角色与权限章节。 */
 export function RequirementOverviewSection({
   spec,
@@ -40,6 +71,9 @@ export function RequirementOverviewSection({
   specDiff?: JsonRecord
 } & SectionProps): ReactElement {
   const appInfo = asRecord(spec.app_info)
+  const summary = textValue(appInfo.summary)
+  const platform = textValue(appInfo.target_platform)
+  const layout = textValue(appInfo.navigation_layout)
   const modules = mergeDeletedRecords(spec.feature_modules, specDiff?.feature_modules, 'id')
   const moduleStatusMap = useMemo(
     () => buildChangeStatusMap(specDiff, 'feature_modules', 'id'),
@@ -55,20 +89,17 @@ export function RequirementOverviewSection({
       <div className={cx('requirement-doc-section-title')}>
         <FileTextOutlined /> <span>应用概览</span>
       </div>
-      <article className={cx('requirement-doc-app-card')}>
-        <strong>{textValue(appInfo.name, '未命名应用')}</strong>
-        {textValue(appInfo.summary) ? (
-          <Text type="secondary">{textValue(appInfo.summary)}</Text>
-        ) : null}
-        <div className={cx('requirement-doc-app-meta')}>
-          {textValue(appInfo.target_platform) ? (
-            <Tag>{textValue(appInfo.target_platform)}</Tag>
+      {summary || platform || layout ? (
+        <article className={cx('requirement-doc-app-card')}>
+          {summary ? <Text type="secondary">{summary}</Text> : null}
+          {platform || layout ? (
+            <div className={cx('requirement-doc-app-meta')}>
+              {platform ? <Tag>{platform}</Tag> : null}
+              {layout ? <Tag>{layout}</Tag> : null}
+            </div>
           ) : null}
-          {textValue(appInfo.navigation_layout) ? (
-            <Tag>{textValue(appInfo.navigation_layout)}</Tag>
-          ) : null}
-        </div>
-      </article>
+        </article>
+      ) : null}
       <div className={cx('requirement-doc-section-title')}>
         <ApartmentOutlined /> <span>功能模块</span>
       </div>
@@ -88,19 +119,17 @@ export function RequirementOverviewSection({
           <article className={cx('requirement-doc-card')} key={m.moduleId}>
             <div className={cx('requirement-doc-card-heading')}>
               <strong>{textValue(m.module.name, `模块 ${index + 1}`)}</strong>
-              <em
-                className={cx(
-                  'requirement-doc-priority',
-                  `is-${textValue(m.module.priority).toLowerCase() || 'must'}`
-                )}
-              >
-                {modulePriorityLabel(m.module.priority)}
-              </em>
+              {textValue(m.module.priority) && (
+                <em className={cx('requirement-doc-priority', `is-${textValue(m.module.priority).toLowerCase()}`)}>
+                  {modulePriorityLabel(m.module.priority)}
+                </em>
+              )}
               <ChangeBadge changeStatus={m.changeStatus} />
             </div>
             {textValue(m.module.description) ? (
               <Text type="secondary">{textValue(m.module.description)}</Text>
             ) : null}
+            <ModuleFeatures spec={spec} moduleId={m.moduleId} />
           </article>
         )
         if (!modules.length) return <Text type="secondary">暂无功能模块</Text>

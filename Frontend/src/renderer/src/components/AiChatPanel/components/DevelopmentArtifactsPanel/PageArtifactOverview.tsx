@@ -7,7 +7,7 @@ import {
   ArrowUpOutlined,
   PlayCircleOutlined
 } from '@ant-design/icons'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import type { WorkflowBuildExecutionSlice, WorkflowRunPayload } from '../../../../typings'
 import type { PageArtifactEndpoint } from '../../../../service/pageArtifacts'
@@ -20,17 +20,20 @@ import { usePageArtifactOverview } from '../../hooks/usePageArtifactOverview'
 import { workbenchWorkflowRunning } from '../../workbenchRunPresentation'
 import PageDevelopmentFlow from './PageDevelopmentFlow'
 import PageArtifactDescription from './PageArtifactDescription'
+import { PageAcceptanceCriteria, PageRelatedEntities } from './PageArtifactSections'
+import type { ApplicationOutlineProps } from '../ApplicationOutline'
 import PageArtifactFiles from './PageArtifactFiles'
 import PageArtifactEndpoints from './PageArtifactEndpoints'
 import PageArtifactTasks from './PageArtifactTasks'
 import PageModificationEntry from './PageModificationEntry'
-import { developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
+import { developmentBadgeFlow, developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import './PageArtifactOverview.less'
 
 type Props = {
+  catalog: Pick<ApplicationOutlineProps, 'pages' | 'entities' | 'outlineLocked' | 'onPageSelect' | 'onEntitySelect'>
   workspaceRoot: string
   pageId: string
   changeStatus?: WorkbenchChangeStatus
@@ -62,6 +65,7 @@ type Props = {
 
 /** 展示页面开发概览，并用当前 Build 的 AG-UI 快照同步任务状态。 */
 export default function PageArtifactOverview({
+  catalog,
   workspaceRoot,
   pageId,
   changeStatus,
@@ -96,11 +100,12 @@ export default function PageArtifactOverview({
   )
   const statusReporter = useRef(onStatusChange)
   statusReporter.current = onStatusChange
+  // 只更新徽标展示，操作和重试继续使用原概览。
+  const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, actionError), [overview?.flow, actionError])
   useEffect(() => {
-    // 将本次只读概览交给同一工作区目录；不把显示状态写入 Lifecycle。
-    // 宿主状态刷新本身不重发旧概览，只有新的文件回执才能更新目录投影。
-    if (overview) statusReporter.current?.({ target: { pageId }, progress: overview.progress, flow: overview.flow })
-  }, [overview, pageId])
+    // 同步同一页面的概览与当前步骤错误，不把展示状态写入 Lifecycle。
+    if (overview) statusReporter.current?.({ target: { pageId }, progress: overview.progress, flow: badgeFlow })
+  }, [overview, pageId, badgeFlow])
   useEffect(() => {
     // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
     if (overview && error) message.error(error)
@@ -125,13 +130,14 @@ export default function PageArtifactOverview({
       </div>
     )
   const { page, endpoints, files, issues } = overview
+  const processTarget = { workspaceRoot, type: 'page' as const, targetId: pageId }
   const liveBuild = workflow?.summary.phase === 'build' && workbenchWorkflowRunning(workflow)
     ? (workflow.state?.buildExecutionSlice as WorkflowBuildExecutionSlice | undefined)
     : undefined
   const previewAvailable = Boolean(onPreviewPage && page.path)
   /** 点击后立即禁用重复提交，操作成功与否仍以服务端流和当前文件为准。 */
-  const act = async (restart = false, unitTestDecision?: 'run' | 'skip', retryFailedTasks = false,
-    currentFlow = overview.flow): Promise<boolean> => {
+  const act = async (restart = false, decision?: 'run' | 'skip', retryFailedTasks = false,
+    currentFlow = overview.flow, reviewVerificationId?: string): Promise<boolean> => {
     const action = restart ? 'restart' : retryFailedTasks ? 'retry_failed_tasks' : currentFlow?.action
     if (!action || submitting || runtime || developmentDisabledReason) return false
     // 顶部开发入口与修改、新建会话共用会话锁，不阻断当前流程内部的确认或继续。
@@ -148,7 +154,9 @@ export default function PageArtifactOverview({
           pageId,
           action,
           ...(retryFailedTasks ? { sourceRunId: overview.buildExecutionRunId || '' } : {}),
-          ...(unitTestDecision ? { unitTestDecision } : {}),
+          ...(action === 'verify' && (reviewVerificationId
+            ? { reviewVerificationId } : { verificationDecision: decision ?? 'run' })),
+          ...(action === 'unit_test' && decision ? { unitTestDecision: decision } : {}),
           ...(action === 'regenerate' ? currentFlow?.confirmation?.draftIdentity : {})
         },
         page.name,
@@ -158,7 +166,7 @@ export default function PageArtifactOverview({
     } catch (reason) {
       // 生成及单测失败留在所属步骤，避免一次性提示消失后只剩操作按钮。
       const issue = developmentIssue(reason, restart ? 'prerequisites' : currentFlow?.stage || 'prerequisites', restart)
-      if (issue.stage === 'planning' || issue.stage === 'unit_test') setActionError(issue)
+      if (issue.stage === 'planning' || issue.stage === 'feature_verification' || issue.stage === 'unit_test') setActionError(issue)
       else message.error(issue.message)
       return false
     } finally {
@@ -188,7 +196,7 @@ export default function PageArtifactOverview({
           <div className={cx('page-artifact-title')}>
             <h2>{page.name}</h2>
             <WorkbenchChangeBadge status={changeStatus} progress={overview.progress}
-              flow={overview.flow} runtime={runtime} />
+              flow={badgeFlow} runtime={runtime} />
             {page.confirmationStatus !== 'confirmed' && (
               <Tag>
                 {page.confirmationStatus === 'pending_user_confirmation'
@@ -238,7 +246,7 @@ export default function PageArtifactOverview({
           <Button icon={<ReloadOutlined />} aria-label="刷新页面开发概览" onClick={reload} />
         </div>
       </header>
-      <PageArtifactDescription page={page} />
+      <PageArtifactDescription page={page} catalog={catalog} accessError={issues.access} />
       <div className={cx('page-artifact-main')}>
         {issues.progress ? (
           <Alert
@@ -251,8 +259,9 @@ export default function PageArtifactOverview({
         {overview.flow && (
           <PageDevelopmentFlow
             issue={actionError}
-            processTarget={{ workspaceRoot, type: 'page', targetId: pageId }}
+            processTarget={processTarget}
             flow={overview.flow}
+            criteria={page.acceptanceCriteria}
             progress={overview.progress || undefined}
             runtime={runtime}
             onStop={onStopDevelopment} stopping={stoppingDevelopment}
@@ -263,6 +272,8 @@ export default function PageArtifactOverview({
                 count: overview.tasks.filter((task) => task.status === 'failed' && task.retryable).length,
                 onRetry: () => { void act(false, undefined, true) }
               } : undefined}
+            onReviewVerification={(id) => { void act(false, undefined, false, overview.flow, id) }}
+            onVerificationDecision={(decision) => act(false, decision)}
             onUnitTestDecision={(decision) => act(false, decision)}
             onUnitTestDecisionVisibilityChange={onUnitTestDecisionVisibilityChange}
             prerequisiteBinding={overview.prerequisites?.designs.length ? {
@@ -272,7 +283,7 @@ export default function PageArtifactOverview({
               onConfirm: checkAndGenerate
             } : undefined}
             onAction={() => {
-              void act(actionError?.restart)
+              void act(overview.flow?.stage !== 'feature_verification' && actionError?.restart)
             }}
           />
         )}
@@ -304,9 +315,14 @@ export default function PageArtifactOverview({
           onRetry={overview.flow?.action === 'continue_build' && overview.buildExecutionRunId
             ? (taskId) => onDevelopmentAction({ pageId, action: 'retry_task', taskId,
                 sourceRunId: overview.buildExecutionRunId || '' }, page.name, 'build') : undefined} />
-        <PageArtifactEndpoints endpoints={endpoints} error={issues.endpoints}
-          onSelect={onEndpointSelect} onReload={reload} />
-        <PageArtifactFiles files={files} error={issues.tasks} onShowFiles={onShowFiles} />
+        <PageAcceptanceCriteria criteria={page.acceptanceCriteria} processTarget={processTarget}
+          flow={overview.flow} runtime={runtime} />
+        <div className={cx('page-relations')}>
+          <PageArtifactEndpoints endpoints={endpoints} error={issues.endpoints}
+            onSelect={onEndpointSelect} onReload={reload} />
+          <PageRelatedEntities entities={overview.entities} catalog={catalog} error={issues.entities} onReload={reload} />
+          <PageArtifactFiles files={files} error={issues.tasks} onShowFiles={onShowFiles} />
+        </div>
       </div>
     </article>
   )

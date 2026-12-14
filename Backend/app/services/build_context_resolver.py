@@ -22,7 +22,7 @@ from app.services.project_plan import TECHNICAL_PLAN_ARTIFACT_TYPE
 from app.services.unit_task_manifest import backend_module_unit_id
 from app.workspace.endpoint_design_documents import technical_plan_path
 from app.workspace.plan_documents import load_project_plan_json
-from app.workspace.spec_documents import load_requirement_spec_json, load_ui_designs_json
+from app.workspace.spec_documents import load_ui_designs_json
 
 
 def resolve_confirmation_context(
@@ -108,15 +108,12 @@ def _materialize_page_confirmation_plan(
 ) -> dict[str, Any]:
     """按当前正式上游物化 PageImplementationContract，不读取 Pending 副本。"""
 
-    requirement_path = workspace_root / WORKSPACE_ARTIFACT_DIR / 'specs/requirement-spec.json'
-    product_path = workspace_root / WORKSPACE_ARTIFACT_DIR / 'plans/product-plan.json'
-    ui_path = workspace_root / WORKSPACE_ARTIFACT_DIR / 'specs/ui-designs.json'
+    from app.workspace.prd_documents import read_prd
+    root = workspace_root / WORKSPACE_ARTIFACT_DIR
+    ui_path = root / 'specs/ui-designs.json'
     try:
-        requirement_spec = load_requirement_spec_json(requirement_path)
-        product_plan = load_project_plan_json(
-            product_path,
-            hydrate_detail_designs=True,
-        )
+        bundle = read_prd(root)
+        requirement_spec, product_plan = bundle.spec, bundle.plan
     except (OSError, TypeError, ValueError) as exc:
         raise ValueError("当前正式 RequirementSpec 或 ProductPlan 无法读取。") from exc
     if not all(

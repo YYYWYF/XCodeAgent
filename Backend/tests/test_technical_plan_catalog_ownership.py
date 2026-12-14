@@ -15,7 +15,9 @@ from app.config import Settings
 from app.graph.nodes import planning
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
 from tests.technical_plan_catalog_fixture import catalog_response
+from tests.technical_plan_markdown_fixture import model_text
 from tests.test_technical_plan_catalog_parts import CatalogModel
+from tests.technical_plan_markdown_fixture import formal_contracts
 from tests.test_technical_plan_modular_generation import modular_fixture
 
 
@@ -86,10 +88,13 @@ class TechnicalPlanCatalogOwnershipTests(TestCase):
             """第一次接口响应混入另一个能力，后续响应由正常受控模型提供。"""
 
             nonlocal mixed_once
+            if prompt.startswith("技术规划局部修复"):
+                model.calls.append(prompt)
+                return "<!-- 删除重复行 -->"
             if "catalog_endpoints" in prompt.splitlines()[0] and not mixed_once:
                 mixed_once = True
                 model.calls.append(prompt)
-                return json.dumps({"endpoints": [endpoint for contract in self.catalog["contracts"]
+                return model_text({"endpoints": [endpoint for contract in self.catalog["contracts"]
                     for endpoint in contract["endpoints"]]})
             return model(prompt)
 
@@ -101,11 +106,11 @@ class TechnicalPlanCatalogOwnershipTests(TestCase):
         self.assertIsNotNone(result, errors)
         self.assertEqual(errors, [])
         self.assertIsNone(failed)
-        self.assertEqual(result["api_contracts"], self.contracts)
+        self.assertEqual(result["api_contracts"], formal_contracts(self.contracts))
         contexts = [json.loads(prompt.splitlines()[-1]) for prompt in model.calls if "catalog_endpoints" in prompt.splitlines()[0]]
-        self.assertEqual([context["contract"]["id"] for context in contexts], ["orders_api", "orders_api", "customers_api"])
+        self.assertEqual([context["contract"]["id"] for context in contexts], ["orders_api", "customers_api"])
         self.assertEqual(contexts[0]["other_contracts"], [{"id": "customers_api", "name": "客户管理", "base_path": "/api/customers"}])
-        retry_prompt = [prompt for prompt in model.calls if "catalog_endpoints" in prompt.splitlines()[0]][1]
+        retry_prompt = [prompt for prompt in model.calls if prompt.startswith("技术规划局部修复")][0]
         self.assertIn("接口目录越界", retry_prompt)
         self.assertIn("customers_api.read", retry_prompt)
         self.assertEqual(sum("catalog_registry" in prompt.splitlines()[0] for prompt in model.calls), 1)
@@ -121,7 +126,7 @@ class TechnicalPlanCatalogOwnershipTests(TestCase):
 
                 if "catalog_endpoints" in prompt.splitlines()[0]:
                     raise ConnectionError("尚未生成接口")
-                return json.dumps(catalog_response(prompt, self.catalog))
+                return model_text(catalog_response(prompt, self.catalog))
 
             with self.assertRaisesRegex(ConnectionError, "尚未生成接口"):
                 generate_technical_plan_sections(requirement, invoke=before_endpoints)
@@ -134,24 +139,24 @@ class TechnicalPlanCatalogOwnershipTests(TestCase):
                 "entities": self.catalog["entities"], "completed": []})
             mixed = {"endpoints": [endpoint for contract in self.catalog["contracts"] for endpoint in contract["endpoints"]]}
             # 当前候选形状与现场一致；不引入格式迁移或手工修改正式产物。
-            store.save(fingerprint, key, mixed)
+            store.save(fingerprint, key, {**mixed, "_source": model_text(mixed)})
             calls = []
 
             def repair_then_disconnect(prompt):
                 """确认错误引用已撤下，再写回正确订单目录，并在客户模型调用前模拟断线。"""
 
-                context = json.loads(prompt.splitlines()[-1])
-                calls.append(context["contract"]["id"])
-                if context["contract"]["id"] == "orders_api":
-                    self.assertNotIn(key, store.load(fingerprint))
+                if prompt.startswith("技术规划局部修复"):
+                    calls.append("orders_api")
                     self.assertIn("接口目录越界", prompt)
-                    return json.dumps(catalog_response(prompt, self.catalog))
+                    self.assertNotIn("| orders_api.read |", prompt)
+                    return "<!-- 删除重复行 -->"
+                calls.append(json.loads(prompt.splitlines()[-1])["contract"]["id"])
                 raise ConnectionError("修复订单后连接中断")
 
             with self.assertRaisesRegex(ConnectionError, "修复订单后连接中断"):
                 generate_technical_plan_sections(requirement, invoke=repair_then_disconnect)
             self.assertEqual(calls, ["orders_api", "customers_api"])
-            self.assertEqual(store.load(fingerprint)[key], {"endpoints": self.catalog["contracts"][0]["endpoints"]})
+            self.assertEqual(store.load(fingerprint)[key]["endpoints"], self.catalog["contracts"][0]["endpoints"])
             after = json.loads(store.path.read_text())["completed"]
             self.assertTrue(all(after[name] == reference for name, reference in untouched.items()))
             resumed = CatalogModel(self.catalog, self.contracts, self.pages)

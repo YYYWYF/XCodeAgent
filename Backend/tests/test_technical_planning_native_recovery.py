@@ -91,7 +91,7 @@ def _candidate() -> dict[str, Any]:
     return {
         "artifact_type": "technical-plan",
         "confirmation_status": "pending_user_confirmation",
-        "app": {"name": "Native Recovery candidate"},
+        "architecture": {"frontend": "前端应用"}, "entities": [], "api_contracts": [], "pages": [],
     }
 
 
@@ -162,7 +162,9 @@ def _model_stub(
     ) -> tuple[dict[str, Any] | None, list[str], dict[str, Any] | None]:
         """记录一次模型调用并返回成功 candidate 或可审阅的失败候选。"""
 
-        del initial_errors, generation_fragments
+        from app.workspace.technical_plan_source import render_source
+        if generation_fragments is not None:
+            generation_fragments["source"] = render_source(candidate)
         counters["model"] += 1
         if not succeeds:
             return None, ["stub TechnicalPlan generation failure"], {}
@@ -581,15 +583,15 @@ class TechnicalPlanningNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scenario.counters["model"], 1)
 
     async def test_partial_commit_converges_without_model_replay(self) -> None:
-        """结构化文件提交失败后重试原子提交，不重放模型或创建 Markdown。"""
+        """索引写入失败后重试原子提交，保留原文且不重放模型。"""
 
         scenario = await self._scenario(pause_before="technical_planning_commit")
         _plan, first_context = await self._prepare(scenario)
-        from app.workspace import plan_documents
+        from app.workspace import technical_plan_documents
 
-        original_writer = plan_documents._write_text_atomically
+        original_writer = technical_plan_documents._replace
 
-        def fail_json(path: Path, content: str) -> None:
+        def fail_json(path: Path, content: bytes) -> None:
             """模拟 TechnicalPlan 原子写入失败。"""
 
             if path.suffix == ".json":
@@ -599,7 +601,7 @@ class TechnicalPlanningNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "app.graph.nodes.planning._generate_valid_technical_plan",
             side_effect=_model_stub(scenario.counters, scenario.candidate, succeeds=True),
-        ), patch("app.workspace.plan_documents._write_text_atomically", side_effect=fail_json):
+        ), patch("app.workspace.technical_plan_documents._replace", side_effect=fail_json):
             with self.assertRaises(OSError):
                 await scenario.runtime_graph.ainvoke(None, config=first_context.fork_config)
         await stop_execution_heartbeat(first_context.heartbeat_task)
@@ -631,9 +633,10 @@ class TechnicalPlanningNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         markdown_path = json_path.with_suffix(".md")
         self.assertTrue(json_path.is_file())
         self.assertFalse((scenario.workspace / WORKSPACE_ARTIFACT_DIR / "plans" / "technical-plan.json").exists())
-        self.assertFalse(markdown_path.exists())
+        from app.workspace.technical_plan_documents import read_technical
+        self.assertTrue(markdown_path.exists())
         self.assertEqual(
-            application_planning_sha256(json.loads(json_path.read_text(encoding="utf-8"))),
+            application_planning_sha256(read_technical(json_path).plan),
             application_planning_sha256(scenario.candidate),
         )
         self.assertEqual(scenario.counters["model"], 1)

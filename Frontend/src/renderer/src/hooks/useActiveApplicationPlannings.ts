@@ -1,13 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { message } from 'antd'
 import {
-  loadActiveApplicationPlannings,
-  mergeRecoveredApplicationPlanning,
   reduceApplicationPlanningCurrentState,
   type ApplicationPlanningCurrentEvent,
   type ApplicationPlanningCurrentState
 } from '../service/activeApplicationPlanning'
-import { APPLICATIONS_CHANGED_EVENT, loadStoredApplications } from '../service/applicationStorage'
+import { loadStoredApplications } from '../service/applicationStorage'
 import { getApplicationLifecycle } from '../service/applicationLifecycle'
 import { resolveApplicationPlanningThread } from '../service/planningThreadLocator'
 import type { ApplicationConfig, ApplicationLifecycle } from '../typings'
@@ -55,7 +53,6 @@ export function useActiveApplicationPlannings({
   const [visiblePlanningId, setVisiblePlanningId] = useState<string>()
   const activePlanningsRef = useRef<ApplicationPlanningCurrentState[]>([])
   const visiblePlanningIdRef = useRef<string>()
-  const refreshIdRef = useRef(0)
 
   // 同步更新 React 状态和异步回调读取的最新规划引用。
   const commitPlannings = useCallback(
@@ -82,43 +79,7 @@ export function useActiveApplicationPlannings({
     setVisiblePlanningId(applicationId)
   }, [])
 
-  // 启动及应用索引变化时补入未完成规划，既有实时状态只接受同线程的单调 lifecycle 更新。
-  useEffect(() => {
-    let disposed = false
-
-    const refreshActivePlannings = async (): Promise<void> => {
-      const currentRefreshId = ++refreshIdRef.current
-      const recovered = await loadActiveApplicationPlannings()
-      if (disposed || currentRefreshId !== refreshIdRef.current) return
-      commitPlannings((current) => {
-        const recoveredByApplication = new Map(
-          recovered.map((planning) => [planning.application.id, planning])
-        )
-        const currentApplicationIds = new Set(current.map((planning) => planning.application.id))
-        const retainedCurrent = current.map((existing) => {
-          const incoming = recoveredByApplication.get(existing.application.id)
-          // 冷恢复只能补充同线程的应用信息与更新 lifecycle，不能替换已存在的实时线程或 workflow。
-          return incoming ? mergeRecoveredApplicationPlanning(existing, incoming) : existing
-        })
-        return [
-          ...retainedCurrent,
-          ...recovered.filter((planning) => !currentApplicationIds.has(planning.application.id))
-        ]
-      })
-    }
-
-    const handleApplicationsChanged = (): void => {
-      void refreshActivePlannings()
-    }
-
-    void refreshActivePlannings()
-    window.addEventListener(APPLICATIONS_CHANGED_EVENT, handleApplicationsChanged)
-    return () => {
-      disposed = true
-      window.removeEventListener(APPLICATIONS_CHANGED_EVENT, handleApplicationsChanged)
-    }
-  }, [commitPlannings])
-
+  // 首页只维护项目列表。打开指定应用后才登记规划，保留本窗口已启动的后台任务。
   // 启动新的独立规划会话，并保留其他未完成会话。
   const startPlanning = useCallback(
     (
@@ -129,7 +90,6 @@ export function useActiveApplicationPlannings({
       restoreArtifactsFromDisk = false,
       awaitingInitialRequest = false
     ): ApplicationPlanningCurrentState => {
-      refreshIdRef.current += 1
       const planning: ApplicationPlanningCurrentState = {
         application,
         lifecycle,
@@ -235,8 +195,7 @@ export function useActiveApplicationPlannings({
   /**
    * 模板失败重试：工作区内的恢复入口不能依赖"必须先有活动规划状态"。
    *
-   * 冷启动恢复会跳过已完成/已失败终态的规划（`loadActiveApplicationPlannings` 只收未完成项），
-   * 于是重开工作区后 `activePlannings` 为空，而工作台仍能从 lifecycle 文件读出失败态并渲染
+   * 未登记当前规划时，工作台仍能从 lifecycle 文件读出失败态并渲染
    * 「重新生成模板」。此时直接返回 false 会变成"点了没反应"的静默失败——用户只能靠重建工作区脱困。
    * 模板重试本来就不重启规划 Graph，只需工作区与线程标识，因此这里用当前应用现场补建状态。
    */

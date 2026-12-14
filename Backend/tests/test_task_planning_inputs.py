@@ -66,7 +66,7 @@ class MainlineFormalContractInputsTests(unittest.TestCase):
 
         design = _endpoint_design()
         inputs = mainline_formal_contract_inputs(
-            {"product_plan": {"artifact_type": "product-plan", "version": "v1"}},
+            {"product_plan": {"artifact_type": "product-plan"}},
             {
                 "page_implementation_contracts": [],
                 "api_contracts": [],
@@ -74,6 +74,8 @@ class MainlineFormalContractInputsTests(unittest.TestCase):
             {"endpoint_designs": [design]},
         )
 
+        self.assertEqual(plain_json(inputs.product_plan.source), {"artifact": ".devagentstudio/specs/product.json"})
+        self.assertEqual(plain_json(inputs.technical_plan.source), {"artifact": ".devagentstudio/plans/technical-plan.json"})
         self.assertEqual(len(inputs.endpoint_api_designs), 1)
         self.assertEqual(
             plain_json(inputs.endpoint_api_designs[0].content),

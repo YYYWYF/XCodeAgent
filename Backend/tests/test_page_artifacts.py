@@ -15,8 +15,13 @@ from app.services.application_lifecycle import load_application_lifecycle
 from app.domain.development_artifacts import DevelopmentArtifactProgress
 from app.services.page_artifact_overview import page_artifact_overview
 from app.services.endpoint_artifact_overview import endpoint_artifact_overview
+from app.services.feature_verification import checklist
+from app.services.feature_verification_scope import verification_scope
 from app.services.page_artifact_tasks import page_tasks
 from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
+from app.workspace.prd_documents import compile_prd, persist_prd
+from app.workspace.technical_plan_documents import persist_technical
+from app.workspace.technical_plan_source import parse_source, render_source
 from app.workspace.task_documents import write_build_task_plan_json
 
 
@@ -30,25 +35,55 @@ class PageArtifactTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.meta = self.root / ".devagentstudio"
         (self.meta / "plans").mkdir(parents=True)
-        self.product = {"confirmation_status": "confirmed", "pages": [
-            {"pageId": "orders", "name": "订单列表", "path": "/page/orders", "description": "按状态查看订单", "goal": "核对订单",
-             "information_items": [
-                 {"itemId": "orders_table", "label": "订单列表", "description": "展示订单编号和状态。"},
-                 {"itemId": "query_hint", "label": "查询提示", "description": "无订单时显示暂无订单。"},
-             ]},
-            {"pageId": "other", "name": "另一页面", "path": "/page/other"},
-        ]}
-        self.technical = {"artifact_type": "technical-plan", "confirmation_status": "confirmed", "entities": [], "pages": [{"pageId": "orders", "references": {
-            "endpoint_dependencies": [{"endpoint_id": "api.list", "usage": "展示订单列表",
-                                       "trigger": "首次加载及刷新列表时调用", "required_for_initial_load": True}]}}],
-            "api_contracts": [{"id": "api", "endpoints": [{"id": "api.list", "name": "查询订单", "method": "GET", "path": "/api/orders"}]}]}
-        self.write("plans/product-plan.json", self.product)
-        self.write("plans/technical-plan.json", self.technical)
+        self.product = """# 产品概述
+按状态查看订单。
+# 业务参与者
+- `viewer` 查看者：查看订单。
+# 功能需求
+## 模块 `sales` 销售
+### 功能 `browse` 浏览订单
+订单按创建时间倒序排列。
+验收项
+- `sorted` 最新订单排在首位。
+### 功能 `view` 查看详情
+显示订单状态。
+验收项
+- `detail` 展示选中订单。
+# 页面规划
+## 页面 `orders` 订单列表
+核对订单
+### 功能 `browse` 浏览订单
+- 信息 `orders_table` 订单列表：展示订单编号和状态。
+- 信息 `query_hint` 查询提示：无订单时显示暂无订单。
+- 页面跳转 `open` 点击订单 → `other`
+## 页面 `other` 另一页面
+查看详情
+### 功能 `view` 查看详情
+- 信息 `detail` 订单状态
+# 权限要求
+无
+# 业务流程
+1. 选择订单并查看详情。
+# 跨页验收
+- `cross` 从列表进入详情。
+"""
+        persist_prd(self.meta, compile_prd(self.product, confirmed=True), promote=True)
+        self.technical = {
+            "architecture": {}, "artifact_type": "technical-plan", "confirmation_status": "confirmed",
+            "entities": [{"id": "order", "name": "订单"}],
+            "pages": [{"pageId": "orders", "references": {
+                "endpoint_dependencies": [{"endpoint_id": "api.list", "usage": "展示订单列表",
+                                           "trigger": "首次加载及刷新列表时调用", "required_for_initial_load": True}]}}],
+            "api_contracts": [{"id": "api", "entity_ids": ["order"], "endpoints": [
+                {"id": "api.list", "name": "查询订单", "method": "GET", "path": "/api/orders"}]}],
+        }
+        self.save_technical()
         self.write("development-change-snapshot.json", {
             "schemaVersion": 1, "pages": {"orders": "unchanged", "other": "unchanged"},
             "endpoints": {"api": {"api.list": "unchanged"}},
         })
-        self.write("application.json", {"branchName": "v2_0"})
+        self.write("application.json", {"branchName": "v2_0", "schemaVersion": 6, "configRevision": 1,
+            "auth": {"enable": False}, "authorization": {"enabled": False, "initialAdministratorSubjects": []}})
         lifecycle = create_application_lifecycle(application_id="app", application_name="测试应用")
         lifecycle.development_artifacts.catalog_error = None
         lifecycle.development_artifacts.pages["orders"] = DevelopmentArtifactProgress(initialDevelopmentStatus="pending")
@@ -68,6 +103,11 @@ class PageArtifactTests(unittest.TestCase):
         (self.root / "frontend").mkdir()
         (self.root / "frontend/orders.tsx").write_text("export default () => null")
 
+    def save_technical(self) -> None:
+        """从示例中生成与真实原文一致的字段及空清单。"""
+        self.technical.update(parse_source(render_source(self.technical)))
+        persist_technical(self.meta / "plans/technical-plan.json", self.technical)
+
     def write(self, path: str, value: object) -> None:
         """把指定当前来源写入临时工作区。"""
         (self.meta / path).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
@@ -85,12 +125,18 @@ class PageArtifactTests(unittest.TestCase):
         self.save_tasks()
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         result = self.overview()
-        self.assertEqual(result["page"]["description"], "按状态查看订单")
+        self.assertEqual(result["page"]["description"], "核对订单")
         self.assertNotIn("branchName", result)
         self.assertEqual(result["page"]["goal"], "核对订单")
+        self.assertEqual(result["page"]["access"], "所有访问者，无需登录")
+        self.assertEqual(result["page"]["acceptanceCriteria"], [{"id": "browse.sorted", "title": "最新订单排在首位。"}])
+        self.assertEqual(result["page"]["businessRules"], [
+            {"id": "browse", "name": "浏览订单", "text": "订单按创建时间倒序排列。"}])
+        self.assertEqual(result["page"]["actions"][0]["steps"][0]["target"], {"id": "other", "name": "另一页面"})
+        self.assertEqual(result["entities"], [{"id": "order", "name": "订单"}])
         self.assertEqual(result["page"]["informationItems"], [
-            {"id": "orders_table", "label": "订单列表", "description": "展示订单编号和状态。"},
-            {"id": "query_hint", "label": "查询提示", "description": "无订单时显示暂无订单。"},
+            {"id": "orders_table", "label": "订单列表", "description": "展示订单编号和状态"},
+            {"id": "query_hint", "label": "查询提示", "description": "无订单时显示暂无订单"},
         ])
         self.assertEqual([task["id"] for task in result["tasks"]], ["orders.ui", "api.list"])
         self.assertEqual([task["scope"] for task in result["tasks"]], ["page", "dependency"])
@@ -99,6 +145,72 @@ class PageArtifactTests(unittest.TestCase):
         self.assertEqual(result["endpoints"][0]["endpointId"], "api.list")
         self.assertEqual(result["issues"], {})
         self.assertEqual(before, {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()})
+
+    def test_acceptance_ids_include_shared_feature_without_early_verification(self) -> None:
+        """同名验收项按功能区分，概览标明跨页等待，正式规划仍保留原页面职责。"""
+        text = self.product.replace("# 页面规划", """### 功能 `filter` 筛选订单
+筛选结果仍按创建时间倒序排列。
+验收项
+- `sorted` 最新订单排在首位。
+# 页面规划""").replace("- 页面跳转 `open`", """### 功能 `view` 查看详情
+- 页面跳转 `open`""").replace("## 页面 `other`", """### 功能 `filter` 筛选订单
+- 信息 `filters` 筛选条件
+## 页面 `other`""")
+        bundle = compile_prd(text, confirmed=True)
+        persist_prd(self.meta, bundle, promote=True)
+        rows, _ = checklist(verification_scope(self.root, "orders"))
+        self.assertEqual(rows, [])
+        criteria = self.overview()["page"]["acceptanceCriteria"]
+        self.assertEqual(criteria, [
+            {"id": "browse.sorted", "title": "【浏览订单】最新订单排在首位。"},
+            {"id": "view.detail", "title": "【查看详情】展示选中订单。", "waitingFor": ["另一页面"]},
+            {"id": "filter.sorted", "title": "【筛选订单】最新订单排在首位。"},
+        ])
+        self.assertEqual([item["title"] for item in criteria if "waitingFor" not in item],
+                         bundle.plan["pages"][0]["acceptance_criteria"])
+
+    def test_access_and_sequence_use_current_config_and_bound_rules(self) -> None:
+        """权限开关取自应用配置，角色按页面和顶层操作分别绑定，步骤保留跳转。"""
+        text = self.product.replace("无\n# 业务流程", """| 受控类型 | 功能或页面 ID | 默认授权角色 ID |
+| --- | --- | --- |
+| 页面访问 | `orders` | `viewer` |
+| 功能操作 | `browse` | `viewer` |
+# 业务流程""").replace("- 页面跳转 `open` 点击订单 → `other`", """- 组合操作 `open` 保存并查看
+  1. 业务操作 `save` 需确认 保存订单
+  2. 页面跳转 `show` 查看详情 → `other`""")
+        persist_prd(self.meta, compile_prd(text, confirmed=True), promote=True)
+        self.assertEqual(self.overview()["page"]["actions"][0]["defaultRoles"], [])
+        self.write("application.json", {"schemaVersion": 6, "configRevision": 2, "auth": {"enable": True,
+            "yht": dict.fromkeys(["clientId", "privateKey", "publicKey", "centerPublicKey"], "fixture")},
+            "authorization": {"enabled": True, "initialAdministratorSubjects": ["admin"],
+                              "api": {"baseUrl": "", "viewId": ""}}})
+        page = self.overview()["page"]
+        self.assertEqual(page["access"], "需登录，默认授权给查看者")
+        self.assertEqual(page["actions"][0]["defaultRoles"], ["查看者"])
+        first, second = page["actions"][0]["steps"]
+        self.assertTrue(first["requiresConfirmation"])
+        self.assertEqual(second["target"]["id"], "other")
+        self.write("application.json", {})
+        result = self.overview()
+        self.assertIn("access", result["issues"])
+        self.assertEqual(result["page"]["access"], "")
+        self.assertEqual(result["page"]["actions"][0]["defaultRoles"], [])
+
+    def test_entities_only_follow_linked_groups(self) -> None:
+        """实体按本页接口分组去重，引用错误不能影响原有接口展示。"""
+        self.technical["entities"].append({"id": "other", "name": "无关实体"})
+        self.technical["api_contracts"].extend([
+            {"id": "unused", "entity_ids": ["other"], "endpoints": []},
+            {"id": "shared", "entity_ids": ["order"], "endpoints": [{"id": "shared.get"}]},
+        ])
+        self.technical["pages"][0]["references"]["endpoint_dependencies"].append({"endpoint_id": "shared.get"})
+        self.save_technical()
+        self.assertEqual(self.overview()["entities"], [{"id": "order", "name": "订单"}])
+        self.technical["api_contracts"][-1]["entity_ids"] = ["missing"]
+        self.save_technical()
+        result = self.overview()
+        self.assertIn("entities", result["issues"])
+        self.assertEqual(len(result["endpoints"]), 2)
 
     def test_missing_plan_is_empty_and_refresh_reads_current_status(self) -> None:
         """没有正式任务时不补造任务，后续状态修改由再次读取真实获取。"""
@@ -179,7 +291,7 @@ class PageArtifactTests(unittest.TestCase):
 
         self.technical["api_contracts"][0]["endpoints"].append(
             {"id": "api.other", "name": "无关接口", "method": "GET", "path": "/api/other"})
-        self.write("plans/technical-plan.json", self.technical)
+        self.save_technical()
         expected = [{"apiContractId": "api", "endpointId": "api.list", "name": "查询订单",
                      "method": "GET", "path": "/api/orders", "summary": "",
                      "usage": "展示订单列表", "trigger": "首次加载及刷新列表时调用"}]
@@ -207,7 +319,7 @@ class PageArtifactTests(unittest.TestCase):
         self.assertEqual(result["page"]["name"], "订单列表")
         (self.meta / "plans/technical-plan.json").write_text("broken")
         self.assertIn("endpoints", self.overview()["issues"])
-        self.write("plans/product-plan.json", {"pages": []})
+        persist_prd(self.meta, compile_prd(self.product.replace("`orders`", "`renamed`"), confirmed=True), promote=True)
         with self.assertRaisesRegex(ValueError, "没有唯一对应"):
             self.overview()
 
@@ -217,7 +329,7 @@ class PageArtifactTests(unittest.TestCase):
         self.save_tasks()
         self.assertEqual(self.overview()["tasks"][0]["description"], "真实任务说明" * 1000)
         self.technical["api_contracts"] = []
-        self.write("plans/technical-plan.json", self.technical)
+        self.save_technical()
         self.assertIn("不存在或身份不唯一", self.overview()["issues"]["endpoints"])
 
     def test_ag_ui_success_and_handled_failure_emit_complete_lifecycle(self) -> None:
@@ -239,6 +351,8 @@ class PageArtifactTests(unittest.TestCase):
                 page = events[-1]["result"]["pageArtifact"]["overview"]["page"]
                 self.assertEqual(page["goal"], "核对订单")
                 self.assertEqual(page["informationItems"][0]["id"], "orders_table")
+                self.assertEqual(page["acceptanceCriteria"], [{"id": "browse.sorted", "title": "最新订单排在首位。"}])
+                self.assertEqual(events[-1]["result"]["pageArtifact"]["overview"]["entities"][0]["id"], "order")
 
     def test_prerequisites_reopen_from_current_files_without_sessions_or_writes(self) -> None:
         """页面和接口重开均读取当前映射，完整身份隔离目标且不改写检查结论。"""
@@ -249,11 +363,11 @@ class PageArtifactTests(unittest.TestCase):
         write_application_lifecycle(self.root, lifecycle)
         self.technical["api_contracts"].append({"id": "unrelated", "endpoints": [
             {"id": "unrelated.list", "method": "GET", "path": "/unrelated"}]})
-        self.write("plans/technical-plan.json", self.technical)
+        self.save_technical()
         for read in [self.overview, lambda: endpoint_artifact_overview(str(self.root), "api", "api.list")]:
             for path in ["/api/orders", "/api/current-orders"]:
                 self.technical["api_contracts"][0]["endpoints"][0]["path"] = path
-                self.write("plans/technical-plan.json", self.technical)
+                self.save_technical()
                 before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
                 for _ in range(2):
                     result = read()

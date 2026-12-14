@@ -1750,14 +1750,22 @@ async def list_recovery_projection_candidates(
     workspace: str | Path,
     *,
     limit: int = 16,
+    current_only: bool = False,
+    owner_session_id: str | None = None,
+    active_workbench_run_ids: set[str] | None = None,
 ) -> list[DurableExecutionRecord]:
-    """读取未主动结束的执行索引，业务状态统一由 checkpoint 解释。"""
+    """入口先按会话和线程最新执行选取索引，再限制条数；显式恢复仍按原凭据定位。"""
 
     await initialize_execution_recovery_store(workspace)
     bounded_limit = max(1, min(int(limit), 128))
+    # 已结束的其他工作台线程也不能挤占名额。仅拼接占位符，运行标识全部参数化。
+    active_ids = tuple(active_workbench_run_ids or ())
+    placeholders = ", ".join("?" for _ in active_ids) or "NULL"
     async with _connection(workspace) as connection:
+        # 最新执行的排序和 get_latest_execution_for_thread 一致，完成或取消的新执行也能排除旧等待。
+        # 无归属的独立规划由规划线程自己恢复，页面/API 工作台执行仍保留应用级占用校准。
         cursor = await connection.execute(
-            """
+            f"""
             SELECT e.run_id, e.thread_id, e.workspace, e.project_id,
                    e.execution_kind, e.workflow_scope, e.first_node,
                    e.current_node, e.status, NULL AS last_recovery_point_id,
@@ -1765,6 +1773,21 @@ async def list_recovery_projection_candidates(
                    e.failure_json
             FROM execution_records AS e
             WHERE e.status IN (?, ?, ?, ?)
+              AND (? IS NULL OR e.owner_session_id = ?)
+              AND (? OR e.execution_kind != 'workbench' OR e.run_id IN ({placeholders}))
+              AND (? = 0 OR (
+                  (e.execution_kind = 'workbench' OR COALESCE(e.owner_session_id, '') != '')
+                  AND e.run_id = (
+                      SELECT latest.run_id FROM execution_records AS latest
+                      WHERE latest.thread_id = e.thread_id
+                        AND NOT EXISTS (
+                            SELECT 1 FROM recovery_attempts AS child
+                            WHERE child.new_run_id = latest.run_id AND child.status = ?
+                        )
+                      ORDER BY latest.started_at DESC, latest.updated_at DESC, latest.run_id DESC
+                      LIMIT 1
+                  )
+              ))
               AND NOT EXISTS (
                   SELECT 1
                   FROM recovery_attempts AS a
@@ -1779,6 +1802,12 @@ async def list_recovery_projection_candidates(
                 DurableExecutionStatus.FAILED.value,
                 DurableExecutionStatus.RUNNING.value,
                 DurableExecutionStatus.AWAITING_USER.value,
+                owner_session_id,
+                owner_session_id,
+                active_workbench_run_ids is None,
+                *active_ids,
+                current_only,
+                RecoveryAttemptStatus.FAILED_PRESTART.value,
                 RecoveryAttemptStatus.FAILED_PRESTART.value,
                 bounded_limit,
             ),

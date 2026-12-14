@@ -796,7 +796,7 @@ export default function ApplicationPlanningQuestionPanel({
               </div>
             ) : (
               <Tag>
-                {artifactIsDraft ? '草稿' : artifact.id === 'technical_plan' ? 'JSON' : 'Markdown'}
+                {artifactIsDraft ? '草稿' : 'Markdown'}
               </Tag>
             )}
           </header>

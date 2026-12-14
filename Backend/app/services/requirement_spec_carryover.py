@@ -1,6 +1,6 @@
 """跨迭代交接 RequirementSpec 基线，供新一轮联合 ChangeSet 与变更标记使用。
 
-`iteration_service.start_iteration` 保留正式 `specs/requirement-spec.json`，并在本文件登记
+`iteration_service.start_iteration` 保留正式 `specs/product.json`，并在本文件登记
 显式的新迭代边界。新一轮把该 RequirementSpec 与 ProductPlan 交接快照组成同一份业务文档，
 模型只提交稳定身份路径操作；未涉及子树保持原样，不再整份生成后按页面补回。
 

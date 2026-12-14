@@ -14,12 +14,14 @@ from app.services.technical_plan_merger import strip_change_status
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
 from app.services.api_design import api_design_readiness
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
+from app.workspace.technical_plan_documents import read_technical
 from app.workspace.plan_documents import (
     commit_technical_plan_document, technical_plan_json_path, technical_plan_draft_json_path,
 )
 from app.workspace.product_plan_documents import write_confirmed_product_plan_documents
 from tests.test_technical_plan_modular_generation import fragment_outputs, catalog_bindings
 from tests.technical_plan_catalog_fixture import catalog_responses
+from tests.technical_plan_markdown_fixture import model_text
 from tests.test_technical_planning_recovery_journey import TechnicalPlanningRecoveryJourneyHarness
 
 
@@ -101,7 +103,7 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
         self.assertFalse(TechnicalPlanFragmentStore(self.h.workspace).path.exists())
         self.assertTrue(technical_plan_draft_json_path(snapshot.values).is_file())
         self.assertFalse(technical_plan_json_path(snapshot.values).exists())
-        self.assertFalse(technical_plan_draft_json_path(snapshot.values).with_suffix(".md").exists())
+        self.assertEqual(read_technical(technical_plan_draft_json_path(snapshot.values)).plan, plan)
         self.assertEqual(config_path.read_bytes(), config_before)
         self.assertTrue(any('"RUN_FINISHED"' in frame for frame in frames))
         self.assertFalse(any('"RUN_ERROR"' in frame for frame in frames))
@@ -162,7 +164,7 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.tasks[0].interrupts[0].value["clarification"]["mode"], "technical_plan_confirmation")
         self.assertEqual(formal_path.read_bytes(), old_formal)
         self.assertNotEqual(draft_path.read_bytes(), old_draft)
-        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        saved = read_technical(draft_path).plan
         self.assertEqual(saved["confirmation_status"], "pending_user_confirmation")
         self.assertEqual([page for page in saved["pages"] if page.get("_change_status") != "deleted"], self.h.candidate["pages"])
         self.assertIn((old_id, "deleted"), [(page["pageId"], page.get("_change_status")) for page in saved["pages"]])
@@ -203,7 +205,8 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
         target_page = next(page for page in pages if page["references"]["endpoint_dependencies"])
         issue = {"catalog_issue": {"pageId": target_page["pageId"], "kind": "initial_load",
             "actionId": None, "stepId": None, "reason": "模型认为当前目录需要另行审查。"}}
-        index = self.catalog_count + len(self.catalog["contracts"]) + pages.index(target_page)
+        index = next(i for i, part in enumerate(catalog_responses(self.catalog))
+            if part.get("action_bindings") and part["action_bindings"][0]["pageId"] == target_page["pageId"])
         outputs = [*self.outputs[:index], json.dumps(issue), *self.outputs[index:]]
         snapshot, frames, count = await self._run(outputs)
         self.assertEqual(count, len(outputs))
@@ -223,7 +226,7 @@ class TechnicalPlanModularWorkflowTests(IsolatedAsyncioTestCase):
         registry = catalog_responses(self.catalog)[0]
         original = deepcopy(registry["contracts"][0])
         registry["contracts"].insert(1, {**deepcopy(original), "id": original["id"] + "_display", "name": original["name"] + "展示"})
-        outputs = [json.dumps(registry), json.dumps({"contracts": [original]}), *self.outputs[1:]]
+        outputs = [model_text(registry), model_text({"contracts": [original]}), *self.outputs[1:]]
         snapshot, frames, count = await self._run(outputs)
         self.assertEqual(count, len(outputs), "\n".join(frames))
         self.assertEqual(snapshot.next, ("technical_planning_review",))

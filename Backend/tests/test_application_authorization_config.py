@@ -11,7 +11,7 @@ from app.services.application_authorization_config import (
     ApplicationAuthorizationConfigError,
     persist_authorization_configuration,
 )
-from app.services.requirement_spec import create_requirement_spec
+from tests.test_merged_prd import MARKDOWN, TABLE
 
 
 def _write_current_config(workspace: str, datasource_type: str = "database") -> Path:
@@ -106,49 +106,12 @@ class ApplicationAuthorizationConfigTests(unittest.TestCase):
     def test_natural_language_permission_request_keeps_business_spec_without_config_question(self) -> None:
         """明确受控页面保留业务规则，不再收集管理员配置文本题。"""
 
-        spec = create_requirement_spec(
-            "涉及权限控制：是",
-            agent_spec={
-                "app_info": {"name": "权限测试应用", "summary": "测试。"},
-                "feature_modules": [{"id": "core", "name": "核心", "description": "核心模块。"}],
-                "pages": [{"pageId": "home", "name": "首页", "path": "/home", "module_id": "core", "description": "首页。"}],
-                "entities": [{"id": "User", "name": "用户", "description": "用户。"}],
-                "business_flows": [{"id": "browse", "name": "浏览", "steps": ["查看首页"]}],
-                "user_roles": [
-                    {
-                        "id": "administrator",
-                        "name": "管理员",
-                        "description": "管理系统权限。",
-                        "isSystemRole": True,
-                        "isInitialAdminRole": True,
-                    }
-                ],
-                "authorization_requirements": {
-                    "enabled": True,
-                    "initialAdminRoleId": "administrator",
-                    "restrictedPages": [
-                        {
-                            "name": "首页",
-                            "targetPageId": "home",
-                            "description": "仅管理员可以查看首页。",
-                            "rationale": "用户明确要求管理员可见。",
-                            "sourceRefs": ["需要管理员才能看到列表页"],
-                            "defaultGrantedRoleIds": ["administrator"],
-                        }
-                    ],
-                    "restrictedOperations": [],
-                },
-            },
+        document = MARKDOWN.replace("list_page", "home").replace(
+            "无", TABLE.replace("功能操作", "页面访问").replace("`add_bill` → `save`", "`home`")
         )
         with tempfile.TemporaryDirectory() as workspace:
             target = _write_current_config(workspace)
-            with patch(
-                "app.graph.nodes.requirements.analyze_requirements_with_chat_model",
-                return_value={
-                    "requirement_spec": spec,
-                    "clarification": {"status": "clear", "questions": []},
-                },
-            ):
+            with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(document, {})):
                 first = requirements({"workflow_scope": "application_planning", "workspace": workspace, "request": "设计变更：我想添加权限功能，需要管理员才能看到列表页", "timeline": []})
             self.assertNotIn(
                 "authorization_initial_admin",
@@ -164,13 +127,7 @@ class ApplicationAuthorizationConfigTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as workspace:
             target = _write_current_config(workspace)
-            with patch(
-                "app.graph.nodes.requirements.analyze_requirements_with_chat_model",
-                return_value={
-                    "requirement_spec": create_requirement_spec("空权限业务需求"),
-                    "clarification": {"status": "clear", "questions": []},
-                },
-            ):
+            with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(MARKDOWN, {})):
                 result = requirements(
                     {
                         "workflow_scope": "application_planning",
@@ -189,29 +146,9 @@ class ApplicationAuthorizationConfigTests(unittest.TestCase):
     ) -> None:
         """revisionId 不匹配的旧权限初始化问题不能劫持新增登录需求。"""
 
-        login_spec = create_requirement_spec(
-            "我想添加登录功能",
-            agent_spec={
-                "authentication_requirements": {
-                    "enabled": True,
-                    "sourceRefs": ["我想添加登录功能"],
-                },
-                "authorization_requirements": {
-                    "enabled": False,
-                    "restrictedPages": [],
-                    "restrictedOperations": [],
-                },
-            },
-        )
         with tempfile.TemporaryDirectory() as workspace:
             _write_current_config(workspace)
-            with patch(
-                "app.graph.nodes.requirements.analyze_requirements_with_chat_model",
-                return_value={
-                    "requirement_spec": login_spec,
-                    "clarification": {"status": "clear", "questions": []},
-                },
-            ):
+            with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(MARKDOWN, {})):
                 result = requirements(
                     {
                         "workflow_scope": "application_planning",

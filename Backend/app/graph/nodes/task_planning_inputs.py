@@ -26,15 +26,13 @@ def mainline_formal_contract_inputs(
         product_plan={
             "content": product_plan,
             "source": {
-                "artifact": ".devagentstudio/plans/product-plan.json",
-                "revision": product_plan.get("version") or "confirmed",
+                "artifact": ".devagentstudio/specs/product.json",
             },
         },
         technical_plan={
             "content": project_plan,
             "source": {
                 "artifact": ".devagentstudio/plans/technical-plan.json",
-                "revision": project_plan.get("version") or "confirmed",
             },
         },
         page_contracts=[

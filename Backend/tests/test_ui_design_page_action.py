@@ -11,7 +11,9 @@ from app.protocols.ui_design_generation import build_ui_design_generation_stream
 from app.services.ui_design_generation_pool import UiDesignGenerationPool
 from app.services.ui_design_generator import load_page_code
 from app.workspace.spec_documents import load_ui_designs_json, ui_designs_json_path
-from tests.test_ui_design_generation_pool import FAKE_CODE, _spec_page
+from app.workspace.prd_documents import PRODUCT, compile_prd, persist_prd
+from tests.test_merged_prd import MARKDOWN
+from tests.test_ui_design_generation_pool import FAKE_CODE
 
 
 class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
@@ -21,15 +23,13 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
         """创建包含空格和中文的隔离工作区，验证宿主路径不依赖 POSIX 拼接。"""
         self.temporary = tempfile.TemporaryDirectory()
         self.workspace = Path(self.temporary.name) / "工作区 with spaces"
-        plan_dir = self.workspace / ".devagentstudio" / "plans"
-        plan_dir.mkdir(parents=True)
-        self.product_path = plan_dir / "product-plan.json"
-        self.product = {"confirmation_status": "confirmed", "pages": [_spec_page("orders"), _spec_page("other")]}
-        self.product_path.write_text(json.dumps(self.product, ensure_ascii=False), encoding="utf-8")
+        self.root = self.workspace / ".devagentstudio"
+        self.product_path = self.root / PRODUCT
+        self.markdown = MARKDOWN.replace("list_page", "orders").replace("form_page", "other")
+        bundle = compile_prd(self.markdown, confirmed=True)
+        persist_prd(self.root, bundle, promote=True)
+        self.product = bundle.plan
         self.original_product = self.product_path.read_bytes()
-        specs = self.workspace / ".devagentstudio" / "specs"
-        specs.mkdir()
-        (specs / "requirement-spec.json").write_text('{}', encoding="utf-8")
         self.routing_patch = patch("app.services.ui_design_page_action.resolve_ui_design_feedback",
             return_value={"transferToProduct": False, "transferTargetLabel": ""})
         self.routing = self.routing_patch.start()
@@ -67,6 +67,8 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "completed")
             await self.pool._queue.join()
             self.assertEqual(generate.call_count, 1)
+            self.assertEqual(generate.call_args.args[0], self.product["pages"][0])
+            self.assertEqual(generate.call_args.args[0]["acceptance_criteria"], ["【查看账单】仅显示当月账单。"])
         manifest = load_ui_designs_json(ui_designs_json_path({"workspace": str(self.workspace)}))
         page = manifest["pages"][0]
         old_code = load_page_code(self.project_dir, page["page_key"])
@@ -77,6 +79,7 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(frame.get("value", {}).get("progress", {}).get("stage") == "generating"
                 for frame in self.frames))
             await self.pool._queue.join()
+            self.assertEqual(modify.call_args.args[0], self.product["pages"][0])
             self.assertEqual(modify.call_args.args[3:], (old_code, "把布局改得紧凑一些"))
         self.assertEqual(load_page_code(self.project_dir, page["page_key"]), adjusted)
         self.assertEqual(self.product_path.read_bytes(), self.original_product)
@@ -91,16 +94,16 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(action=action):
                 self.assertEqual((await self.request(action, **fields))["status"], "failed")
-        self.product["pages"][0]["_change_status"] = "deleted"
-        self.product_path.write_text(json.dumps(self.product), encoding="utf-8")
+        deleted = [compile_prd(self.markdown, confirmed=True).spec["pages"][0]]
+        updated = compile_prd(self.markdown.replace("orders", "new_list"), confirmed=True, deleted=deleted)
+        persist_prd(self.root, updated, promote=True)
         self.assertEqual((await self.request("regenerate"))["status"], "failed")
         self.assertFalse(self.pool.pending_page_ids(str(self.workspace)))
         self.assertFalse(ui_designs_json_path({"workspace": str(self.workspace)}).exists())
 
     async def test_unchanged_page_allows_generation_template_adjustment_and_product_transfer(self):
         """未变更标记不限制设计稿操作或需求识别，生成仍交给原池处理。"""
-        self.product["pages"][0]["_change_status"] = "unchanged"
-        self.product_path.write_text(json.dumps(self.product), encoding="utf-8")
+        # 未变更的正式页从同一份索引还原，不向索引写入临时页面状态。
         baseline = self.product_path.read_bytes()
         with patch("app.services.ui_design_page_action.run_ui_design_thread",
                 return_value={"status": "ready", "project_dir": self.project_dir}), \
@@ -121,8 +124,9 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unconfirmed_product_plan_cannot_generate(self):
         """独立入口仍尊重产品规划确认门，不得消费未确认正式产物。"""
-        self.product["confirmation_status"] = "pending_user_confirmation"
-        self.product_path.write_text(json.dumps(self.product), encoding="utf-8")
+        index = json.loads(self.original_product)
+        index["confirmation_status"] = "pending_user_confirmation"
+        self.product_path.write_text(json.dumps(index), encoding="utf-8")
         self.assertEqual((await self.request("regenerate"))["status"], "failed")
         self.assertFalse(self.pool.pending_page_ids(str(self.workspace)))
         self.assertFalse(ui_designs_json_path({"workspace": str(self.workspace)}).exists())

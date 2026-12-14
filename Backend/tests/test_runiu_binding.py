@@ -151,7 +151,8 @@ class RuniuBindingTests(unittest.TestCase):
         catalog = {"entities": [], "action_bindings": [
             {"pageId": "orders", "actionId": "submit", "endpointId": "orders.submit"}
         ]}
-        spec = {"id": "orders", "name": "订单", "page_ids": ["orders"], "entity_ids": [], "base_path": "/api/orders"}
+        spec = {"id": "orders", "name": "订单", "page_ids": ["orders"], "entity_ids": [], "base_path": "/api/orders",
+                "endpoints": [{"id": "orders.submit", "name": "提交订单", "method": "POST", "path": "/api/orders"}]}
         prompt = _context(requirement, catalog, spec, {"orders.submit"})
         self.assertIn("启动发布工单", prompt)
         self.assertNotIn("启动撤销工单", prompt)

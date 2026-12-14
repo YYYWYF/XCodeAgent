@@ -65,7 +65,22 @@ def read_technical_plan_carryover(workspace: str | Path) -> dict[str, Any] | Non
     if not isinstance(payload, dict):
         return None
     plan = payload.get("plan")
-    return plan if isinstance(plan, dict) and plan else None
+    if not isinstance(plan, dict) or not plan or not isinstance(payload.get("markdown"), str):
+        return None
+    from app.workspace.technical_plan_projection import business
+    from app.workspace.technical_plan_source import parse_source
+    try:
+        return plan if parse_source(payload["markdown"]) == business(plan) else None
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def carryover_source(workspace: str | Path) -> str:
+    """新迭代修订只使用上一轮确认的原始 Markdown。"""
+    payload = json.loads(technical_plan_carryover_path(workspace).read_bytes())
+    if not isinstance(payload.get("markdown"), str) or not payload["markdown"].strip():
+        raise ValueError("迭代交接缺少技术规划原稿。")
+    return payload["markdown"]
 
 
 def write_technical_plan_carryover(
@@ -73,6 +88,7 @@ def write_technical_plan_carryover(
     *,
     source_branch: str,
     plan: dict[str, Any] | None,
+    markdown: str | None = None,
 ) -> None:
     """登记本轮的技术规划作为下一轮的基线；写失败只记日志。
 
@@ -88,10 +104,16 @@ def write_technical_plan_carryover(
             logger.exception("technical_plan_carryover_clear_failed")
         return
 
+    from app.workspace.technical_plan_projection import business
+    from app.workspace.technical_plan_source import parse_source
+    clean = _without_deleted_records(plan)
+    if not markdown or parse_source(markdown) != business(clean):
+        raise ValueError("技术规划交接原稿与已确认版本不一致。")
     payload = {
+        "markdown": markdown,
         "schemaVersion": _SCHEMA_VERSION,
         "sourceBranch": str(source_branch or "").strip(),
-        "plan": _without_deleted_records(plan),
+        "plan": clean,
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

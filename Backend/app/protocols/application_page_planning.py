@@ -156,35 +156,49 @@ def application_page_planning_capabilities() -> dict[str, Any]:
             "identityFields": ["runId", "threadId"], "reasoningIncluded": False,
         },
         "artifactSchemas": {
-            "product_plan": "product-plan.v5",
+            "product_plan": "product-plan",
             "ui_designs": "ui-manifest.v3",
             "technical_plan": "technical-plan",
         },
         "uiDesignActions": ["select_template", "regenerate", "adjust_pages", "skip"],
         "editableArtifacts": {
+            "technical_plan": {
+                "requestField": "forwardedProps.applicationPlanningInteraction",
+                "readField": "forwardedProps.technicalPlanDocument",
+                "readEvent": "technical-plan-document",
+                "actions": ["read", "edit_technical_plan"],
+                "saveFields": ["answers.markdown", "answers.sourceSha256"],
+                "writes": ["drafts/plans/technical-plan.md", "drafts/plans/technical-plan.json"],
+                "promotesTo": ["plans/technical-plan.md", "plans/technical-plan.json"],
+            },
             "requirement_spec": {
                 "requestField": "forwardedProps.editedRequirementSpec",
                 "saveActionField": "forwardedProps.requirementSpecDraft",
-                "actions": ["save"],
+                "actions": ["read", "save"],
+                "saveFields": ["spec.markdown", "spec.sourceSha256"],
                 "writes": [
-                    "drafts/specs/requirement-spec.md",
-                    "drafts/specs/requirement-spec.json",
+                    "drafts/specs/product.md",
+                    "drafts/specs/product.json",
                 ],
                 "promotesTo": [
-                    "specs/requirement-spec.md",
-                    "specs/requirement-spec.json",
+                    "specs/product.md",
+                    "specs/product.json",
                 ],
             }
         },
         "draftArtifacts": {
+            "technical_plan": {
+                "writes": ["drafts/plans/technical-plan.md", "drafts/plans/technical-plan.json"],
+                "promotesTo": ["plans/technical-plan.md", "plans/technical-plan.json"],
+            },
             "product_plan": {
                 "writes": [
-                    "drafts/plans/product-plan.md",
-                    "drafts/plans/product-plan.json",
+                    "drafts/specs/product.md",
+                    "drafts/specs/product.json",
                 ],
                 "promotesTo": [
-                    "plans/product-plan.md",
-                    "plans/product-plan.json",
+                    "specs/product.md",
+                    "specs/product.json",
                 ],
             }
         },
@@ -238,6 +252,10 @@ def build_application_page_planning_ag_ui_stream(
         from app.protocols.requirement_authorization import build_requirement_authorization_stream
 
         return build_requirement_authorization_stream(payload=normalized_payload, raw=authorization_preview, accept=accept)
+    technical_document = (payload.get("forwardedProps") or {}).get("technicalPlanDocument")
+    if technical_document is not None:
+        from app.protocols.technical_plan_document import technical_document_stream
+        return technical_document_stream(normalized_payload, technical_document, accept)
     technical_message = (payload.get("forwardedProps") or {}).get("technicalPlanningConversation")
     if technical_message is not None:
         from app.protocols.technical_planning_conversation import build_technical_planning_conversation_stream
@@ -369,8 +387,8 @@ def _build_requirement_spec_draft_ag_ui_stream(
         request = SaveRequirementSpecDraftRequest.model_validate(draft_input)
         result = save_requirement_spec_draft(request)
         return AgUiActionResult(
-            data={"action": "save", **result},
-            message="需求文档修改已保存。",
+            data={"action": request.action, **result},
+            message="需求文档修改已保存。" if request.action == "save" else "已读取需求文档。",
         )
 
     return build_ag_ui_action_stream(
@@ -379,8 +397,8 @@ def _build_requirement_spec_draft_ag_ui_stream(
         state_key="requirementSpecDraft",
         run_id_prefix="requirement-spec-draft",
         operation=operation,
-        error_message_prefix="需求文档保存失败",
-        error_data=lambda _exc: {"action": "save"},
+        error_message_prefix="需求文档处理失败",
+        error_data=lambda _exc: {"action": draft_input.get("action")},
         accept=accept,
     )
 

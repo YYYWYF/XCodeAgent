@@ -17,6 +17,7 @@ from app.agents.main.technical_plan_editor import (
     edit_technical_plan_with_agent,
 )
 from app.config import Settings
+from app.workspace.technical_plan_source import parse_source, render_source
 from app.services.run_workers import bind_run_workers
 from app.services.workspace_process_registry import workspace_process_registry
 
@@ -56,7 +57,7 @@ def tool_response(name: str, **arguments) -> AIMessage:
 def candidate_plan() -> dict:
     """构造含多个接口和稳定引用的完整技术规划。"""
 
-    return {
+    plan = {
         "artifact_type": "technical-plan",
         "confirmation_status": "confirmed",
         "product_plan_sha256": "baseline-only-metadata",
@@ -74,6 +75,7 @@ def candidate_plan() -> dict:
         }],
         "pages": [],
     }
+    return {**plan, **parse_source(render_source(plan))}
 
 
 class TechnicalPlanFragmentEditorTests(TestCase):
@@ -111,7 +113,7 @@ class TechnicalPlanFragmentEditorTests(TestCase):
             tool_response("grep", pattern="orders.list", output_mode="content"),
             tool_response("read_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH, offset=0, limit=100),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": 20', new_string='"default": 8'),
+                          old_string='| 20 |', new_string='| 8 |'),
             tool_response("read_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH, offset=0, limit=100),
             AIMessage(content="已修改分页默认值。"),
         ])
@@ -132,9 +134,9 @@ class TechnicalPlanFragmentEditorTests(TestCase):
         result, model = self._run_editor([
             tool_response("read_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"type": "integer"', new_string='"type": "number"'),
+                          old_string='| integer |', new_string='| number |'),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": 20', new_string='"default": 8'),
+                          old_string='| 20 |', new_string='| 8 |'),
             AIMessage(content="已使用唯一片段修改。"),
         ])
         errors = [m for messages in model.seen_messages for m in messages if isinstance(m, ToolMessage) and m.status == "error"]
@@ -147,7 +149,7 @@ class TechnicalPlanFragmentEditorTests(TestCase):
         result, model = self._run_editor([
             tool_response("edit_file", file_path="/context/product-plan.json", old_string="[]", new_string="[1]"),
             tool_response("edit_file", file_path="/.devagentstudio/plans/technical-plan.json", old_string="20", new_string="8"),
-            tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH, old_string='"default": 20', new_string='"default": 8'),
+            tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH, old_string='| 20 |', new_string='| 8 |'),
             AIMessage(content="已修改候选。"),
         ])
         errors = [m for messages in model.seen_messages for m in messages if isinstance(m, ToolMessage) and m.status == "error"]
@@ -161,26 +163,26 @@ class TechnicalPlanFragmentEditorTests(TestCase):
         with self.assertRaisesRegex(ValueError, "没有应用任何局部修改"):
             self._run_editor([AIMessage(content='{"architecture":{},"entities":[],"api_contracts":[],"pages":[]}')])
 
-    def test_invalid_json_is_rejected_without_changing_baseline(self):
-        """候选最终 JSON 不合法时拒绝返回，工作区基线不受失败编辑影响。"""
+    def test_invalid_markdown_is_rejected_without_changing_baseline(self):
+        """候选最终 Markdown 不合法时拒绝返回，工作区基线不受失败编辑影响。"""
 
         original = deepcopy(self.baseline)
-        with self.assertRaises(json.JSONDecodeError):
+        with self.assertRaises(ValueError):
             self._run_editor([
                 tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                              old_string='"default": 20', new_string='"default": invalid'),
+                              old_string='| 20 |', new_string='| invalid |'),
                 AIMessage(content="完成。"),
             ])
         self.assertEqual(self.baseline, original)
 
-    def test_intermediate_invalid_json_can_be_completed_by_later_edits(self):
-        """允许同一轮关联编辑的中间 JSON 暂时不合法，但最终必须恢复合法。"""
+    def test_intermediate_invalid_markdown_can_be_completed_by_later_edits(self):
+        """允许同一轮关联编辑的中间 Markdown 暂时不合法，但最终必须恢复合法。"""
 
         result, _ = self._run_editor([
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": 20', new_string='"default": PENDING'),
+                          old_string='| 20 |', new_string='| PENDING |'),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": PENDING', new_string='"default": 8'),
+                          old_string='| PENDING |', new_string='| 8 |'),
             AIMessage(content="已完成两步修改。"),
         ])
         self.assertEqual(result["api_contracts"][0]["endpoints"][0]["parameters"][0]["schema"]["default"], 8)
@@ -194,10 +196,10 @@ class TechnicalPlanFragmentEditorTests(TestCase):
         def reverse_completion(backend, file_path, old_string, new_string, replace_all=False):
             """让第二个调用先完成，稳定复现 Graph 合并顺序与实际写入顺序不同。"""
 
-            if old_string == '"default": 20':
+            if old_string == '| 20 |':
                 self.assertTrue(second_completed.wait(timeout=3))
             result = native_edit(backend, file_path, old_string, new_string, replace_all)
-            if old_string == '"default": 30':
+            if old_string == '| 30 |':
                 second_completed.set()
             return result
 
@@ -206,7 +208,7 @@ class TechnicalPlanFragmentEditorTests(TestCase):
                 AIMessage(content="", tool_calls=[
                     {"name": "edit_file", "id": f"edit-{old}", "args": {
                         "file_path": TECHNICAL_PLAN_CANDIDATE_PATH,
-                        "old_string": f'"default": {old}', "new_string": f'"default": {new}',
+                        "old_string": f'| {old} |', "new_string": f'| {new} |',
                     }} for old, new in ((20, 8), (30, 9))
                 ]),
                 tool_response("read_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH),
@@ -215,16 +217,16 @@ class TechnicalPlanFragmentEditorTests(TestCase):
         endpoints = result["api_contracts"][0]["endpoints"]
         self.assertEqual([item["parameters"][0]["schema"]["default"] for item in endpoints], [8, 9])
         read_back = model.seen_messages[-1][-1].content
-        self.assertIn('"default": 8', read_back)
-        self.assertIn('"default": 9', read_back)
+        self.assertIn('| 8 |', read_back)
+        self.assertIn('| 9 |', read_back)
 
     def test_unknown_root_fields_are_rejected(self):
         """模型不能向四段候选注入应用配置或其他根字段。"""
 
-        with self.assertRaisesRegex(ValueError, "必须且只能包含"):
+        with self.assertRaisesRegex(ValueError, "未知章节"):
             self._run_editor([
                 tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                              old_string='"pages": []', new_string='"pages": [], "auth": {"enable": true}'),
+                              old_string='# 技术规划', new_string='# 技术规划\n\n## 未知\n无'),
                 AIMessage(content="完成。"),
             ])
 
@@ -248,7 +250,7 @@ class TechnicalPlanFragmentEditorTests(TestCase):
         result, model = self._run_editor([
             *[tool_response("grep", pattern="orders.list", output_mode="content") for _ in range(40)],
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": 20', new_string='"default": 8'),
+                          old_string='| 20 |', new_string='| 8 |'),
             tool_response("read_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH),
             AIMessage(content="完成局部修复，等待确认。"),
         ])
@@ -275,11 +277,11 @@ class TechnicalPlanFragmentEditorTests(TestCase):
         """即使模型读到整份候选，也不能借 edit_file 绕过禁止整文件写入的约束。"""
 
         sections = {key: self.baseline[key] for key in ("architecture", "entities", "api_contracts", "pages")}
-        whole = json.dumps(sections, ensure_ascii=False, indent=2)
+        whole = render_source(sections)
         with self.assertRaisesRegex(ValueError, "不能替换整份候选"):
             self._run_editor([
                 tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                              old_string=whole, new_string=whole.replace('"default": 20', '"default": 8')),
+                              old_string=whole, new_string=whole.replace('| 20 |', '| 8 |')),
                 AIMessage(content="完成。"),
             ])
 
@@ -289,7 +291,7 @@ class TechnicalPlanFragmentEditorTests(TestCase):
         with self.assertRaisesRegex(ValueError, "未解决的工具错误"):
             self._run_editor([
                 tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                              old_string='"default": 20', new_string='"default": 8'),
+                              old_string='| 20 |', new_string='| 8 |'),
                 tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
                               old_string="does-not-exist", new_string="ignored"),
                 AIMessage(content="完成。"),
@@ -312,9 +314,9 @@ class TechnicalPlanFragmentEditorTests(TestCase):
 
         result, model = self._run_editor([
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string=' ' * 40 + '"default": 20', new_string=' ' * 40 + '"default": 8'),
+                          old_string=' ' * 40 + '| 20 |', new_string=' ' * 40 + '| 8 |'),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": 20', new_string='"default": 8'),
+                          old_string='| 20 |', new_string='| 8 |'),
             AIMessage(content="已按原文片段修改。"),
         ])
         errors = [m for messages in model.seen_messages for m in messages if isinstance(m, ToolMessage) and m.status == "error"]

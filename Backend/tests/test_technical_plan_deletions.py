@@ -16,6 +16,7 @@ from app.graph.nodes.application_revision import _confirm_current_draft, _create
 from app.services.development_change_snapshot import build_development_change_snapshot
 from app.services.product_plan_carryover import write_product_plan_carryover
 from app.services.technical_plan_carryover import write_technical_plan_carryover
+from app.workspace.technical_plan_source import parse_source, render_source
 from app.services.technical_plan_merger import preserve_deletion_records, prune_unbased_deletions
 from app.workspace.plan_documents import commit_technical_plan_document
 from tests.test_technical_plan_content_changes import _base_plan, _changeset, _contract, _endpoint
@@ -101,7 +102,7 @@ class TechnicalPlanDeletionTests(unittest.TestCase):
     def test_iteration_draft_additions_do_not_reach_development_snapshot(self):
         """新迭代撤回的实体、契约和页面不进入开发快照，正式条目保持未变更。"""
 
-        baseline = _base_plan()
+        baseline = parse_source(render_source(_base_plan()))
         current = deepcopy(baseline)
         current["entities"].append({**deepcopy(baseline["entities"][0]), "id": "temporary_entity"})
         current["pages"].append({"pageId": "temporary_page", "references": {}})
@@ -115,7 +116,8 @@ class TechnicalPlanDeletionTests(unittest.TestCase):
         self.assertEqual(cleaned, baseline)
         product = {"pageId": "home", "name": "首页", "actions": []}
         with tempfile.TemporaryDirectory() as workspace:
-            write_technical_plan_carryover(workspace, source_branch="v1_0", plan=baseline)
+            write_technical_plan_carryover(workspace, source_branch="v1_0", plan=baseline,
+                                           markdown=render_source(baseline))
             write_product_plan_carryover(workspace, source_branch="v1_0", pages={
                 "home": {"requirement": product, "definition": {}, "development_page": product},
             })
@@ -134,7 +136,8 @@ class TechnicalPlanDeletionTests(unittest.TestCase):
                 try:
                     formal = deepcopy(harness.candidate)
                     if source == "carryover":
-                        write_technical_plan_carryover(harness.workspace, source_branch="v1_0", plan=formal)
+                        write_technical_plan_carryover(harness.workspace, source_branch="v1_0", plan=formal,
+                                                       markdown=render_source(formal))
                     elif source == "formal":
                         commit_technical_plan_document({"workspace": str(harness.workspace)}, {**formal, "confirmation_status": "confirmed"})
                     current = deepcopy(formal)
@@ -155,7 +158,7 @@ class TechnicalPlanDeletionTests(unittest.TestCase):
                             boundary=ApplicationPlanningRecoveryBoundary.GENERATION_READY,
                         ),
                     }
-                    with patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope", return_value=({}, {}, [])), patch(
+                    with patch(
                         "app.agents.main.technical_plan_revision.plan_technical_plan_changeset", return_value=changeset,
                     ):
                         generated = technical_planning_generate(state)

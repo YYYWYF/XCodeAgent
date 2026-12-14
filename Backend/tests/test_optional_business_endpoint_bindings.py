@@ -12,6 +12,7 @@ from app.services.page_implementation_contract import (
 )
 from app.services.project_plan import create_technical_plan, validate_technical_plan_api_contracts
 from app.graph.nodes.planning import _project_plan_validation_errors
+from tests.technical_plan_markdown_fixture import formal_contracts
 from tests.test_technical_plan_modular_generation import modular_fixture
 
 
@@ -33,7 +34,7 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
         page = {"pageId": product_page["pageId"], "references": {
             "endpoint_dependencies": [], "action_implementations": [],
         }}
-        responses = iter([{"entities": [], "contracts": []}, {"action_bindings": []}, {"pages": [page]}])
+        responses = iter([{"entities": [], "contracts": []}])
         prompts = []
 
         def invoke(prompt):
@@ -44,7 +45,8 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
 
         sections = generate_technical_plan_sections(self.requirement, invoke=invoke)
         plan = create_technical_plan(self.requirement, agent_plan=sections)
-        self.assertEqual(len(prompts), 3)
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(sections["pages"], [page])
         self.assertEqual(plan["entities"], [])
         self.assertEqual(plan["api_contracts"], [])
         self.assertEqual(validate_page_implementation_contracts(plan, self.product), [])
@@ -99,7 +101,7 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
         result = plan["api_contracts"][0]
         self.assertEqual(result["id"], contract["id"])
         self.assertEqual(result["authentication"], {"required": False})
-        self.assertEqual(result["schemas"], contract["schemas"])
+        self.assertEqual(result["schemas"], formal_contracts([contract])[0]["schemas"])
         self.assertEqual([item["id"] for item in result["endpoints"]], [contract["endpoints"][0]["id"]])
 
     def test_model_required_authentication_and_shared_contracts_are_preserved(self):
@@ -111,7 +113,7 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
         plan = create_technical_plan(self.requirement, agent_plan={
             "entities": self.catalog["entities"], "api_contracts": contracts, "pages": self.pages,
         })
-        self.assertEqual(plan["api_contracts"], contracts)
+        self.assertEqual(plan["api_contracts"], formal_contracts(contracts))
         self.assertEqual(validate_technical_plan_api_contracts(plan), [])
         self.assertEqual(validate_page_implementation_contracts(plan, self.product), [])
 

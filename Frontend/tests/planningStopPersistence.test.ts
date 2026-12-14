@@ -18,7 +18,7 @@ import type { AgentChatMessage } from '../src/renderer/src/components/AiChatPane
 import type { ApplicationPlanningAuthoritativeSnapshot } from '../src/renderer/src/service/applicationPlanningRecovery'
 import type { WorkflowRunPayload } from '../src/renderer/src/typings'
 
-test('停止二次修改等待后台退出并立即保存，冷读原会话保留过程内容和继续卡', async () => {
+test('停止二次修改等待后台退出并立即保存，冷读原会话保留修改要求和继续卡', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'planning-stop-history-'))
   const file = path.join(directory, 'session.json')
   const previousWindow = globalThis.window
@@ -29,13 +29,12 @@ test('停止二次修改等待后台退出并立即保存，冷读原会话保�
   } as SessionIdentity
   const live: WorkflowRunPayload = { runId: 'revision-run', threadId: identity.threadId, events: [],
     summary: { phase: 'technical_planning_generate', status: 'running' },
-    state: { phase: 'technical_planning_generate', request: '将列表接口改为 /api/cakes', change_id: 'change' },
-    technicalPlanningOutput: { entries: [{ id: 'text', kind: 'text', text: '正在修改列表接口', timestamp: '2026-11-29T02:00:00Z' }], truncated: false } }
+    state: { phase: 'technical_planning_generate', request: '将列表接口改为 /api/cakes', change_id: 'change' } }
   let messages: AgentChatMessage[] = [{ id: 1, role: 'assistant', content: '', createdAt: 1, workflow: live }]
   let current = { application: { id: 'app', workspaceRoot: directory }, threadId: identity.threadId,
     workflow: live, transportState: 'running', connection: { status: 'healthy', requestGeneration: 0 }
   } as ApplicationPlanningCurrentState
-  const stopped = { ...live, technicalPlanningOutput: undefined, summary: { ...live.summary, status: 'stopped' } }
+  const stopped = { ...live, summary: { ...live.summary, status: 'stopped' } }
   const recovery = { schemaVersion: 'application-planning-recovery.v1', classification: 'ready_to_continue',
     sourceRunId: live.runId, threadId: identity.threadId, canContinue: true, userActionRequired: false,
     inputCommitted: true, reasonCode: 'PLANNING_CHECKPOINT', message: '生成已停止，可以继续生成，也可以输入新的要求。',
@@ -80,23 +79,21 @@ test('停止二次修改等待后台退出并立即保存，冷读原会话保�
     assert.equal(saves, 0, '后台停止未完成时不提前结束和保存')
     await act(async () => { releaseBackend(); await stopping })
     assert.equal(saves, 1, '停止返回前已经写盘，不等待 800ms')
-    assert.deepEqual(current.workflow?.technicalPlanningOutput, live.technicalPlanningOutput)
+    assert.equal(current.workflow?.summary.status, 'stopped')
     assert.equal(current.recovery?.canContinue, true)
     await act(async () => { root!.unmount(); root = undefined })
     const page = await readSessionPage(file)
     assert.equal(page.session.id, identity.sessionId)
     assert.equal(page.session.threadId, identity.threadId)
     const restored = readWorkflowPayload(page.session.messages[0].workflow)!
-    assert.deepEqual(restored.technicalPlanningOutput, live.technicalPlanningOutput)
+    assert.equal(restored.state?.request, '将列表接口改为 /api/cakes')
     assert.equal(restored.summary.status, 'stopped')
-    // 冷打开仍按 checkpoint 恢复继续入口，历史只提供原消息和过程正文。
-    const reopened = { ...current, workflow: stopped, recovery }
+    // 冷打开仍按 checkpoint 恢复继续入口，历史只提供原消息。
+    const reopened = { ...current, workflow: retainApplicationPlanningInterrupt(restored, stopped), recovery }
     const markup = renderToStaticMarkup(createElement(RecoverySurface, { isApplicationPlanningPhase: true,
       planningState: reopened, recoveryRunning: false, onRetryPlanning: () => {}, onExecuteRecoveryAction: () => {} }))
     assert.match(markup, /继续生成/)
     assert.match(markup, /已停止任务/)
-    const rebound = retainApplicationPlanningInterrupt(restored, stopped)
-    assert.deepEqual(rebound.technicalPlanningOutput, live.technicalPlanningOutput, '冷读节点快照不能擦掉原会话正文')
   } finally {
     releaseBackend()
     await act(async () => { root?.unmount() })

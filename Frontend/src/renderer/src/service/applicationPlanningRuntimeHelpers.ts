@@ -31,7 +31,15 @@ export function withSavedRequirementSpec(
   return {
     ...workflow,
     confirmationArtifact: saved.artifact,
-    state: { ...workflow.state, requirement_spec: saved.requirementSpec }
+    // 移除旧版文档引用，避免异步读取覆盖刚保存的同版视图。
+    state: {
+      ...workflow.state,
+      artifactRefs: Object.fromEntries(Object.entries(workflow.state?.artifactRefs || {})
+        .filter(([key]) => !['requirement_spec', 'requirement_spec_diff', 'product_plan'].includes(key))),
+      requirement_spec: saved.requirementSpec,
+      product_plan: saved.productPlan,
+      requirement_spec_diff: saved.requirementSpecDiff
+    }
   }
 }
 

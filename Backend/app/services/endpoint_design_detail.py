@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -157,8 +156,9 @@ def _read_current_technical_plan(workspace: Path) -> dict[str, Any]:
     if not path.is_file():
         raise ApiDesignError("缺少已确认的 technical-plan.json，无法配置 API 映射。")
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        from app.workspace.technical_plan_documents import read_technical
+        value = read_technical(path).plan
+    except (OSError, ValueError) as exc:
         raise ApiDesignError("当前 technical-plan.json 无法读取。") from exc
     if not isinstance(value, dict):
         raise ApiDesignError("当前 technical-plan.json 格式无效。")

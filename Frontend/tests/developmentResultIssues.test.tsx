@@ -1,3 +1,4 @@
+import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
@@ -43,7 +44,7 @@ test('页面和接口的生成及单测失败保留 HTTP 错误，重读不清�
           } }
         } : { status: 'completed', overview: {
           ...(subject === 'page' ? { page: { id: 'articles', name: '文章', path: '/articles',
-            description: '', goal: '', informationItems: [], confirmationStatus: 'confirmed' }, endpoints: [] }
+            description: '', goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' }, endpoints: [], entities: [] }
             : { endpoint: { ...target, name: '查询文章', contractName: '文章', method: 'GET', path: '/api/articles', summary: '' } }),
           tasks: [], files: [], issues: {}, taskPlanAvailable: false,
           flow: { stage, status: 'pending', action: stage === 'planning' ? 'generate' : 'unit_test' }
@@ -58,7 +59,7 @@ test('页面和接口的生成及单测失败保留 HTTP 错误，重读不清�
       }
       const component = subject === 'page' ? createElement(PageArtifactOverview, {
         workspaceRoot: '/workspace', pageId: 'articles', onDevelopmentAction: execute,
-        onShowDesign: () => undefined, onShowFiles: () => undefined, onEndpointSelect: () => undefined,
+        onShowDesign: () => undefined, onShowFiles: () => undefined, catalog: emptyPageCatalog, onEndpointSelect: () => undefined,
         onConfirmPlan: () => undefined, onShowGenerationDetails: () => undefined, onModifyPage: async () => undefined
       }) : createElement(EndpointArtifactOverview, {
         workspaceRoot: '/workspace', target, onAction: execute,
@@ -72,6 +73,8 @@ test('页面和接口的生成及单测失败保留 HTTP 错误，重读不清�
       const card = mounted!.root.findByType(AgentErrorCard)
       assert.equal(card.props.title, stage === 'planning' ? '生成任务失败' : '单元测试失败')
       assert.match(card.props.error, /HTTP 521/)
+      // 概览重读仍为待处理时，当前步骤的失败徽标应与错误卡同步。
+      assert.match(JSON.stringify(mounted!.toJSON()), /workbench-change-badge [^"]*is-failed/)
       assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /任务尚未生成完成，可以继续生成/)
       if (stage === 'unit_test') {
         assert.match(JSON.stringify(mounted!.toJSON()), /不执行单元测试/)
@@ -81,6 +84,7 @@ test('页面和接口的生成及单测失败保留 HTTP 错误，重读不清�
         String(node.props.className).includes('agent-error-card-retry')).length, 1)
       await act(async () => card.props.onRetry())
       assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /HTTP 521/)
+      assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /workbench-change-badge [^"]*is-failed/)
       await act(async () => fail(failure))
       await act(async () => mounted?.unmount())
     }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -68,6 +68,41 @@ class ExecutionRecoveryProjectionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(projection.candidates, [])
         self.assertIsNone(projection.error)
+
+    async def test_session_entry_reads_only_latest_owned_execution_before_limit(self) -> None:
+        """旧等待、已完成线程、独立规划和其它聊天都不能挤掉当前会话或触发历史解码。"""
+        from app.persistence.execution_recovery import insert_execution, list_recovery_projection_candidates
+        workspace = str(self.workspace)
+        current = self._record("current")
+        await insert_execution(current)
+        for i in range(18):
+            at = current.started_at + timedelta(seconds=i + 1)
+            await insert_execution(self._record(f"old-{i}", "finished").model_copy(update={
+                "started_at": at, "updated_at": at, "status": DurableExecutionStatus.AWAITING_USER,
+            }))
+        await insert_execution(self._record("completed", "finished").model_copy(update={
+            "started_at": at + timedelta(seconds=1), "status": DurableExecutionStatus.COMPLETED,
+        }))
+        await insert_execution(self._record("another", "other").model_copy(update={"owner_session_id": "session-B"}))
+        await insert_execution(self._record("planning", "design").model_copy(update={
+            "execution_kind": "application_planning", "workflow_scope": "application_planning",
+            "owner_session_id": None,
+        }))
+        with patch("app.services.execution_recovery_projection._resolve_candidate", AsyncMock(return_value=None)) as read:
+            result = await resolve_execution_recovery_projection(workspace, owner_session_id="session-A")
+            self.assertIsNone(result.error)
+            read.assert_awaited_once_with(current)
+        records = await list_recovery_projection_candidates(workspace, current_only=True)
+        self.assertEqual({record.run_id for record in records}, {"current", "another"})
+        # 即使同会话还有更晚的历史线程，已结束的工作台执行也不能挤掉唯一活动执行。
+        await insert_execution(self._record("ended", "old-thread"))
+        records = await list_recovery_projection_candidates(
+            workspace, limit=1, current_only=True, active_workbench_run_ids={"current"},
+        )
+        self.assertEqual(records, [current])
+        self.assertEqual(await list_recovery_projection_candidates(
+            workspace, current_only=True, active_workbench_run_ids=set(),
+        ), [])
 
     async def test_candidate_reuses_checkpoint_only_within_one_projection(self) -> None:
         """状态判断与重试定位共享现场；下一次查询必须读取新的 checkpoint。"""

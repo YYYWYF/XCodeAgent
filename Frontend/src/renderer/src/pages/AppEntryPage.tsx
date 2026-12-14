@@ -19,7 +19,6 @@ import {
   type ApplicationPlanningCurrentEvent
 } from '../service/activeApplicationPlanning'
 import { getApplicationLifecycle, openApplicationWorkspace } from '../service/applicationLifecycle'
-import { readApplicationPlanningAuthoritativeSnapshot } from '../service/applicationPlanningRecovery'
 import { applicationWorkspaceKey, sameApplicationWorkspace } from '../service/applicationWorkspace'
 import { isTemplateGenerationOrphaned, isTemplateReconcileRetryable } from '../service/templateApi'
 import { resolveApplicationPlanningThread } from '../service/planningThreadLocator'
@@ -232,21 +231,16 @@ function AppEntryContent(): JSX.Element {
       if (existingPlanning) planningController.dismissPlanning(application.id)
 
       try {
-        const attachedLifecycle = await openApplicationWorkspace(application)
-        const threadId = await resolveApplicationPlanningThread(application)
-        // 冷进入先读真实 Thread/文档事实；旧 lifecycle 的 ready 不能遮掉已停止的规划。
-        const restored = threadId
-          ? await readApplicationPlanningAuthoritativeSnapshot(application, threadId)
-          : undefined
+        const [lifecycle, threadId] = await Promise.all([
+          openApplicationWorkspace(application),
+          resolveApplicationPlanningThread(application)
+        ])
         if (requestId !== openRequestRef.current) return
-        const lifecycle = attachedLifecycle
         if (threadId) {
+          // 仅由当前应用的 Runtime 读取一次真实规划状态。挂载时再次 ensureStarted 不会重复读取。
           const planning = planningController.startPlanning(application, threadId, lifecycle, false, true)
-          // 阶段及进入开发事实一起恢复，旧的本地浏览/进入标记不能覆盖 checkpoint。
-          if (restored) planningController.dispatchPlanningEvent({ type: 'reconcile_received',
-            applicationId: application.id, workspaceRoot: application.workspaceRoot, threadId,
-            workflow: restored.workflow, recovery: restored.recovery,
-            requestGeneration: planning.connection.requestGeneration })
+          await planningRuntimeController.ensureRuntime(planning).ensureStarted()
+          if (requestId !== openRequestRef.current) return
         }
         await openWorkbench(application, lifecycle)
       } catch (error) {
@@ -256,7 +250,7 @@ function AppEntryContent(): JSX.Element {
         await openWorkbench(application)
       }
     },
-    [openWorkbench, planningController]
+    [openWorkbench, planningController, planningRuntimeController]
   )
 
   const welcomeVisible = activeSurface === 'welcome' && !visiblePlanning

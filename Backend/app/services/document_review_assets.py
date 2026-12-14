@@ -54,6 +54,8 @@ class ReviewFiles:
             return {}, path
         if track:
             self.track(path)
+            if path.name == "technical-plan.json":
+                self.track(path.with_suffix(".md"))
         value = load_project_plan_json(path, hydrate_detail_designs=True)
         if not isinstance(value, dict) or not value:
             raise ValueError(f"审阅文档不是有效对象：{relative}")
@@ -62,6 +64,12 @@ class ReviewFiles:
     def current(self, relative: str) -> tuple[dict, Path]:
         """当前草稿优先于正式文件，避免旧确认版本遮住新的待确认版本。"""
         draft = "drafts/" + relative
+        if relative == "plans/technical-plan.json":
+            for name in (draft, relative):
+                path = self.root / name
+                if path.is_file() or path.with_suffix(".md").exists():
+                    return self.read(name, required=True)
+            return {}, self.root / relative
         return self.read(draft if (self.root / draft).is_file() else relative)
 
     def markdown(self, path: Path) -> None:
@@ -85,8 +93,11 @@ def _require_confirmed(value: dict, name: str) -> None:
 def find_document_review(workspace: str, *, planning: bool, document_only: bool = False) -> DocumentReview | None:
     """按当前资产顺序发现最早的待确认文档，读取只做校验，不调用模型。"""
     lifecycle = None if planning else load_application_lifecycle(workspace)
-    if not planning and lifecycle is None:
-        return None
+    if not planning:
+        from app.services.document_review_workbench import has_workbench_review_source
+        # 规划阶段的待审文档由规划线程读取，普通聊天没有审阅来源时不碰需求、UI 和技术规划。
+        if lifecycle is None or not has_workbench_review_source(workspace, lifecycle):
+            return None
     files = ReviewFiles(workspace)
     config, _ = files.read("application.json", track=False)
     # 配置只绑定影响规划契约的能力开关与数据源模式，地址、名称、分支及格式变化不撤销审阅。
@@ -107,11 +118,20 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
     if active:
         # 修订身份来自当前持久化元数据；配置提案仍由原确认服务读取，绝不从正文反推。
         state["change_id"] = active.change_id
-    spec, spec_path = files.current("specs/requirement-spec.json")
-    product, product_path = files.current("plans/product-plan.json")
-    state.update(requirement_spec=spec, product_plan=product,
-        requirement_spec_json_path=str(spec_path), requirement_spec_path=str(spec_path.with_suffix(".md")),
-        product_plan_json_path=str(product_path), product_plan_path=str(product_path.with_suffix(".md")))
+    from app.workspace.prd_documents import PRD, PRODUCT, read_prd
+    draft = files.root / "drafts"
+    if (draft / PRD).is_file() != (draft / PRODUCT).is_file():
+        raise ValueError("需求草稿原文或索引不完整，不能与正式文件混用。")
+    source = draft if (draft / PRODUCT).is_file() else files.root
+    spec, product = {}, {}
+    if (source / PRODUCT).is_file():
+        files.track(source / PRODUCT)
+        files.track(source / PRD)
+        bundle = read_prd(source)
+        state.update(bundle.fields(source))
+        spec, product = bundle.spec, bundle.plan
+    else:
+        state.update(requirement_spec=spec, product_plan=product)
     if _pending(spec) or _pending(product):
         if not planning:
             return None
@@ -121,10 +141,16 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
         errors += validate_product_plan(product, spec) if product else ["缺少产品规划"]
         if errors:
             raise ValueError("现有需求文档尚不能审阅：" + "；".join(errors))
-        files.markdown(spec_path)
-        files.markdown(product_path)
         from app.graph.nodes.product_planning import _confirmation_payload
-        state.update(phase="requirement_document", status="requires_user_input", clarification=_confirmation_payload(product))
+        from app.services.prd_projection import prd_review_diff
+        baseline = {}
+        if (files.root / PRODUCT).is_file():
+            files.track(files.root / PRODUCT)
+            files.track(files.root / PRD)
+            baseline = read_prd(files.root).spec
+        diff = prd_review_diff(baseline, spec)
+        state.update(phase="requirement_document", status="requires_user_input", clarification=_confirmation_payload(product),
+                     requirement_spec_baseline=baseline, requirement_spec_diff=diff)
         return DocumentReview("requirement_document", "requirement_document_review",
             "awaiting_requirement_document_confirmation", state, files.sources)
     from app.workspace.spec_documents import load_ui_designs_json
@@ -161,6 +187,7 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
     _require_confirmed(spec, "需求文档")
     _require_confirmed(product, "产品规划")
     from app.graph.nodes.planning import _planning_confirmation_payload, _project_plan_validation_errors
+    state["technical_plan_source_sha256"] = hashlib.sha256(plan_path.with_suffix(".md").read_bytes()).hexdigest()
     state.update(technical_plan=plan, project_plan=plan, technical_plan_json_path=str(plan_path),
                  project_plan_json_path=str(plan_path), project_plan_path=str(plan_path))
     errors = _project_plan_validation_errors(plan, state)

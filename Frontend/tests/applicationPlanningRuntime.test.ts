@@ -47,7 +47,7 @@ for (const node of ['template_preparation', 'template_reconcile']) {
   const initial = planningState()
   const ready = authoritativeLifecycle(initial, { stage: 'ready_for_workbench', status: 'completed' })
   const receipt = { confirmedAt: '2026-11-26T00:00:00Z', directories: {},
-    artifacts: { technicalPlan: { json: { sha256: 'a'.repeat(64) } } } }
+    artifacts: { technicalPlan: { markdown: { sha256: 'b'.repeat(64) }, json: { sha256: 'a'.repeat(64) } } } }
   const completed: WorkflowRunPayload = { runId: 'template-done', threadId: initial.threadId, events: [],
     summary: { phase: 'template_reconcile', status: 'completed' }, state: {
       lifecycle: ready, technicalPlanConfirmed: true, application_planning_confirmation: receipt
@@ -471,6 +471,7 @@ for (const confirmed of [true, false]) {
     confirmedAt: '2026-11-06T05:19:58Z',
     directories: { specs: '.devagentstudio/specs', plans: '.devagentstudio/plans' },
     artifacts: { technicalPlan: {
+      markdown: { format: 'markdown', path: '.devagentstudio/plans/technical-plan.md', sha256: 'd'.repeat(64) },
       json: { format: 'json', path: '.devagentstudio/plans/technical-plan.json', sha256: 'b'.repeat(64) }
     } }
   }
@@ -1346,6 +1347,33 @@ for (const confirmed of [true, false]) {
   })
   await h.runtime.ensureStarted()
   assert.equal(h.current()?.error, '503 Service Unavailable')
+}
+
+// 编辑仅使用当前确认卡和原稿摘要，失败时原门可再次提交，成功也不能启动模板。
+{
+  const current = planningState()
+  current.workflow = confirmationWorkflow()
+  const h = harness(current, {
+    onTechnicalPlanConfirmed: async () => assert.fail('保存不能启动模板')
+  })
+  const answers = { __applicationPlanningAction: 'edit_technical_plan' as const,
+    sourceSha256: 'a'.repeat(64), markdown: '# 技术规划\n## 架构' }
+  const invalid = confirmationWorkflow()
+  invalid.state = { ...invalid.state, technical_plan_edit_error: '缺少架构表格' }
+  h.onSend(async () => result(invalid))
+  await assert.rejects(h.runtime.submitClarification(current.workflow, answers), /缺少架构表格/)
+  const saved = confirmationWorkflow('thread-A', 'edited-gate')
+  saved.confirmationArtifact = {
+    id: 'technical_plan', name: 'technical-plan.md', path: 'technical-plan.md',
+    format: 'markdown', content: '', sourceSha256: 'b'.repeat(64)
+  }
+  h.onSend(async () => result(saved))
+  await h.runtime.submitClarification(current.workflow, answers)
+  const action = h.calls[1].options.applicationPlanningInteraction
+  assert.equal(action?.action, 'edit_technical_plan')
+  assert.deepEqual(action?.answers, { markdown: answers.markdown, sourceSha256: answers.sourceSha256 })
+  assert.equal(h.current()?.workflow?.confirmationArtifact?.sourceSha256, saved.confirmationArtifact.sourceSha256)
+  assert.equal(h.current()?.workflow?.summary.status, 'requires_user_input')
 }
 
 // 补充：同线程历史卡片不能决定交互门，跨线程卡片明确拒绝。

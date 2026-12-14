@@ -1,6 +1,7 @@
 """通用 ChangeSet 与操作执行器的结构、原子性和全局引用约束回归。"""
 
 from copy import deepcopy
+from app.workspace.technical_plan_source import render_source
 import unittest
 from unittest.mock import patch
 
@@ -55,6 +56,12 @@ def _changeset(plan: dict, source: str, operations: list[dict]) -> dict:
     """为同一草稿构造严格协议输入，不使用整份候选替代操作。"""
 
     return {"schemaVersion": 1, "baseSha256": application_planning_sha256(revision_document(plan)),
+            "intents": [{"id": "intent-1", "sourceText": source, "operations": operations}]}
+
+
+def _markdown_changeset(plan: dict, source: str, operations: list[dict]) -> dict:
+    """绑定实际 Markdown 输入，操作值为原文片段。"""
+    return {"schemaVersion": 1, "baseSha256": application_planning_sha256({"markdown": render_source(plan)}),
             "intents": [{"id": "intent-1", "sourceText": source, "operations": operations}]}
 
 
@@ -203,10 +210,10 @@ class ChangeSetTests(unittest.TestCase):
         """提示词必须给出正确路径示例，并防止只删响应字段时连带删除实体。"""
         from app.agents.main.technical_plan_revision import _changeset_prompt
 
-        prompt = _changeset_prompt({}, self.document, "删除响应体 list 中的 phone 字段", [])
-        self.assertIn("只写身份值本身，禁止写成 id=", prompt)
-        self.assertIn("/api_contracts/personnel_detail_contract/schemas/PersonnelDetailListItem/properties/phone", prompt)
-        self.assertIn("/parameters/query.current/required", prompt)
+        prompt = _changeset_prompt({}, {"markdown": render_source(self.plan)}, "删除响应体 list 中的 phone 字段", [])
+        self.assertIn("/数据类型 orders", prompt)
+        self.assertIn("唯一的旧原文", prompt)
+        self.assertIn("## 接口 greeting_contract", prompt)
         self.assertIn("只删除接口响应体字段时，不要删除实体字段", prompt)
 
     def test_parameter_bare_name_error_identifies_composite_identity(self):
@@ -294,9 +301,10 @@ class ChangeSetTests(unittest.TestCase):
         from app.agents.main.technical_plan_revision import plan_technical_plan_changeset
         from app.config import Settings
         from langchain_core.messages import AIMessage
+        document = {"markdown": render_source(self.plan)}
         batch = RevisionOperationBatch(
-            schemaVersion=1, baseSha256=application_planning_sha256(self.document),
-            operations=[{"op": "replace", "path": self.path, "expectedBefore": "基线说明", "value": "新说明"}],
+            schemaVersion=1, baseSha256=application_planning_sha256(document),
+            operations=[{"op": "replace", "path": "/接口 greeting_contract", "expectedBefore": "基线说明", "value": "新说明"}],
         )
         for transport, provider in (("direct", "openai"), ("direct", "anthropic"), ("transmit", "openai")):
             with self.subTest(transport=transport, provider=provider):
@@ -310,7 +318,7 @@ class ChangeSetTests(unittest.TestCase):
                     patch("app.agents.main.technical_plan_revision.Settings.from_env", return_value=settings),
                     patch("app.agents.main.technical_plan_revision.thinking_disabled_kwargs", return_value={}),
                 ):
-                    result = plan_technical_plan_changeset({}, self.document, "改说明")
+                    result = plan_technical_plan_changeset({}, document, "改说明")
                 self.assertEqual(result, batch.bind_request("改说明"))
                 kwargs = {"thinking": {"type": "disabled"}} if transport == "direct" and provider == "openai" else {}
                 create.assert_called_once_with(settings, extra_model_kwargs=kwargs)

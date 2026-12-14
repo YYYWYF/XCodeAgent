@@ -9,6 +9,7 @@ from langgraph.graph import END, START
 from app.services.stage_artifacts import ArtifactStateGraph as StateGraph
 
 from app.graph import nodes
+from app.graph.nodes.feature_verification import feature_verification, route_feature_verification
 from app.graph.nodes.task_planning_adapter import (
     create_async_workflow_planning_adapter,
 )
@@ -72,6 +73,8 @@ def route_workflow_start(state: ProjectState) -> str:
         return select_authorization_bootstrap_node(state) if uses_builtin_database(application) else "authorization_bootstrap"
     if state.get("resume_from") == "builtin_authorization_bootstrap":
         return select_authorization_bootstrap_node(state)
+    if state.get("resume_from") == "feature_verification":
+        return "feature_verification"
     if state.get("resume_from") == "unit_test":
         return "unit_test"
     if state.get("resume_from") == "unit_test_repair":
@@ -165,7 +168,7 @@ def route_small_task_result(state: ProjectState) -> str:
 
 
 def route_build_result(state: ProjectState) -> str:
-    """仅允许完整成功的构建进入开发阶段单元测试门禁，失败走失败处理。"""
+    """仅完整构建可以继续。页面先验收功能，其他范围沿用单测入口。"""
 
     from app.services.artifact_regeneration_handoff import needs_task_regeneration
     if needs_task_regeneration(state):
@@ -179,6 +182,8 @@ def route_build_result(state: ProjectState) -> str:
     if state.get("status") == "failed":
         return "handle_failure"
     if summary_status == "completed":
+        if (state.get("build_execution_scope") or {}).get("type") == "page":
+            return "feature_verification"
         return "unit_test"
     if summary_status == "requires_confirmation" or state.get("status") == "requires_user_input":
         return "await_user_input"
@@ -397,6 +402,8 @@ def build_graph(
     builder.add_node("authorization_bootstrap", observe_model_node("authorization_bootstrap", nodes.authorization_bootstrap))
     builder.add_node("builtin_authorization_bootstrap", observe_model_node("builtin_authorization_bootstrap", nodes.builtin_authorization_bootstrap))
     builder.add_node("build", observe_model_node("build", build_with_recovery))
+    builder.add_node("feature_verification", observe_model_node("feature_verification", feature_verification))
+
     def unit_test_with_recovery(state: ProjectState) -> dict[str, Any]:
         """从单测入口重进，交给测试映射缓存和复测机制处理当前文件。"""
 
@@ -541,6 +548,7 @@ def build_graph(
             "authorization_bootstrap": "authorization_bootstrap",
             "builtin_authorization_bootstrap": "builtin_authorization_bootstrap",
             "build": "build",
+            "feature_verification": "feature_verification",
             "unit_test": "unit_test",
             "unit_test_repair": "unit_test_repair",
             "test_phase_confirmation": "test_phase_confirmation",
@@ -626,10 +634,15 @@ def build_graph(
         route_build_result,
         {
             "api_design_readiness_gate": "api_design_readiness_gate",
+            "feature_verification": "feature_verification",
             "unit_test": "unit_test",
             "await_user_input": END,
             "handle_failure": "handle_failure",
         },
+    )
+    builder.add_conditional_edges(
+        "feature_verification", route_feature_verification,
+        {"unit_test": "unit_test", "await_user_input": END, "handle_failure": "handle_failure"},
     )
     builder.add_conditional_edges(
         "unit_test",

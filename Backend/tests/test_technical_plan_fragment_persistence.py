@@ -57,6 +57,7 @@ class TechnicalPlanFragmentPersistenceTests(TestCase):
 import json,os,sys
 from app.agents.main.technical_plan_generation import generate_technical_plan_sections
 from tests.technical_plan_catalog_fixture import catalog_response
+from tests.technical_plan_markdown_fixture import model_text
 value=json.load(open(sys.argv[1]))
 count=0
 def invoke(prompt):
@@ -64,7 +65,7 @@ def invoke(prompt):
     global count
     count+=1
     if count>1: os._exit(73)
-    return json.dumps(catalog_response(prompt,value["catalog"]))
+    return model_text(catalog_response(prompt,value["catalog"]))
 generate_technical_plan_sections(value["requirement"],invoke=invoke)
 '''
         process = subprocess.run([sys.executable, "-c", script, str(fixture)], cwd=Path(__file__).parents[1], capture_output=True, timeout=30)

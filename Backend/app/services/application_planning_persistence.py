@@ -474,43 +474,32 @@ def _confirmed_artifacts(state: dict[str, Any], workspace: Path) -> dict[str, An
     )
     if not isinstance(product_plan, dict) or product_plan.get("confirmation_status") != "confirmed":
         raise ValueError("产品规划必须经产品角色确认后才能进入工作区。")
-    requirement_markdown = Path(str(state.get("requirement_spec_path") or ""))
-    product_plan_markdown = Path(str(state.get("product_plan_path") or ""))
-    return {
-        "requirementSpec": {
+    from app.workspace.prd_documents import LOCK, PRD, PRODUCT, read_prd
+
+    # 同一次校验产生同版文件描述，供两个逻辑视图引用。
+    root = workspace / WORKSPACE_ARTIFACT_DIR
+    with LOCK:
+        current = read_prd(root)
+        if current.spec != requirement_spec or current.plan != product_plan:
+            raise ValueError("正式需求文档与本轮确认内容不一致，请重新审阅。")
+        documents = {
+            "markdown": _document_descriptor(workspace, root / PRD, "需求文档", "markdown", ".devagentstudio/specs"),
+            "json": _document_descriptor(workspace, root / PRODUCT, "产品索引", "json", ".devagentstudio/specs"),
+        }
+    from app.workspace.technical_plan_documents import LOCK as technical_lock, read_technical
+    from app.services.technical_plan_merger import strip_change_status
+
+    path = root / "plans/technical-plan.json"
+    with technical_lock:
+        if read_technical(path).plan != strip_change_status(technical_plan):
+            raise ValueError("正式技术规划与本轮确认内容不一致，请重新审阅。")
+        technical = {
             "markdown": _document_descriptor(
-                workspace, requirement_markdown, "需求文档", "markdown", ".devagentstudio/specs"
+                workspace, path.with_suffix(".md"), "技术规划原文", "markdown", ".devagentstudio/plans",
             ),
-            "json": _document_descriptor(
-                workspace,
-                state.get("requirement_spec_json_path") or requirement_markdown.with_suffix(".json"),
-                "需求文档内部数据",
-                "json",
-                ".devagentstudio/specs",
-            ),
-        },
-        "productPlan": {
-            "markdown": _document_descriptor(
-                workspace, product_plan_markdown, "产品规划", "markdown", ".devagentstudio/plans"
-            ),
-            "json": _document_descriptor(
-                workspace,
-                state.get("product_plan_json_path") or product_plan_markdown.with_suffix(".json"),
-                "产品规划内部数据",
-                "json",
-                ".devagentstudio/plans",
-            ),
-        },
-        "technicalPlan": {
-            "json": _document_descriptor(
-                workspace,
-                state.get("technical_plan_json_path") or workspace / WORKSPACE_ARTIFACT_DIR / "plans" / "technical-plan.json",
-                "技术规划内部数据",
-                "json",
-                ".devagentstudio/plans",
-            ),
-        },
-    }
+            "json": _document_descriptor(workspace, path, "技术规划验收索引", "json", ".devagentstudio/plans"),
+        }
+    return {"requirementSpec": documents, "productPlan": documents, "technicalPlan": technical}
 
 
 def confirm_application_planning_artifacts(state: dict[str, Any]) -> dict[str, Any]:

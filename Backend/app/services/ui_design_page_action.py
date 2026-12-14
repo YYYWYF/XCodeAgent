@@ -4,7 +4,7 @@ from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.services.page_artifact_overview import _document
+from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.ui_design_generation_pool import get_ui_design_generation_pool
 from app.services.ui_design_generation_task import UiDesignGenerationTask, run_ui_design_thread
 from app.services.ui_design_generator import derive_page_key
@@ -18,7 +18,9 @@ async def submit_page_design(
 ) -> dict[str, Any]:
     """只从当前正式产品规划取得单页输入，复用原池的排队、写盘和停止语义。"""
     root = Path(workspace).expanduser().resolve()
-    product = _document(root, "plans/product-plan.json")
+    from app.workspace.prd_documents import read_prd
+    bundle = read_prd(root / WORKSPACE_ARTIFACT_DIR, max_file_bytes=16 * 1024 * 1024)
+    product = bundle.plan
     if product.get("confirmation_status") != "confirmed":
         raise ValueError("请先确认产品规划，再生成页面设计稿。")
     matches = [page for page in product.get("pages", [])
@@ -32,7 +34,7 @@ async def submit_page_design(
     if action == "adjust_pages":
         manifest = get_ui_design_generation_pool()._read_manifest(str(root), "")
         feedback = await resolve_ui_design_feedback(instruction,
-                requirement_spec=_document(root, "specs/requirement-spec.json"),
+                requirement_spec=bundle.spec,
                 product_plan=product, ui_designs=manifest)
         if feedback["transferToProduct"]:
             # 只返回交接意图，不入生成池、不写产品文档；由原正式修改流程处理确认与回退。

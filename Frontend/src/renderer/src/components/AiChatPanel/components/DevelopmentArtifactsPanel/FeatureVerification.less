@@ -1,0 +1,269 @@
+.@{class-prefix}-verification {
+  container: verification / inline-size;
+  --verification-padding: 18px;
+  border: 1px solid var(--wb-border-strong);
+  border-radius: 9px;
+  color: var(--wb-text);
+  background: var(--wb-canvas);
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.6;
+  &:not(:last-child) { margin-bottom: 14px; }
+  > header {
+    display: flex;
+    align-items: center;
+    gap: 10px 20px;
+    padding: 13px var(--verification-padding);
+    flex-wrap: wrap;
+    background: var(--wb-surface-subtle);
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    strong, label, .@{class-prefix}-verification-time, .@{class-prefix}-verification-tools,
+    .@{class-prefix}-verification-progress {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      white-space: nowrap;
+    }
+    strong {
+      color: var(--wb-text);
+      font-size: 15px;
+      font-weight: 600;
+      .anticon { color: var(--wb-accent); font-size: 17px; }
+    }
+    .@{class-prefix}-verification-progress { gap: 10px; flex-wrap: wrap; }
+    .@{class-prefix}-verification-tools { gap: 16px; margin-left: auto; color: var(--wb-accent); }
+    .@{class-prefix}-verification-time .anticon { font-size: 14px; }
+    label {
+      position: relative;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--wb-border-strong);
+      background: var(--wb-canvas);
+      cursor: pointer;
+      > span:last-child { min-width: 1em; text-align: center; font-weight: 600; }
+      .anticon { font-size: 14px; }
+      input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+      &:hover, &:has(input:checked) { border-color: var(--wb-accent-border); }
+      &:has(input:checked) { background: var(--wb-accent-soft); }
+      &:has(input:focus-visible) { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
+    }
+    progress {
+      appearance: none;
+      width: clamp(68px, 12cqi, 128px);
+      height: 5px;
+      border: 0;
+      &::-webkit-progress-bar { background: var(--wb-control); border-radius: 4px; }
+      &::-webkit-progress-value { background: var(--wb-accent); border-radius: 4px; }
+    }
+  }
+  > ul { list-style: none; margin: 0; padding: 0; }
+  > p {
+    margin: 0;
+    padding: 28px var(--verification-padding);
+    border-top: 1px solid var(--wb-border);
+    text-align: center;
+    color: var(--wb-text-secondary);
+    font-size: 13px;
+  }
+  > footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 15px var(--verification-padding);
+    border-top: 1px solid var(--wb-border);
+    background: var(--wb-surface-subtle);
+    strong { font-weight: 600; }
+    p { margin: 2px 0 0; color: var(--wb-text-secondary); font-size: 12px; }
+  }
+}
+
+.@{class-prefix}-page-development-flow .@{class-prefix}-verification-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  .ant-btn {
+    height: 36px;
+    font-size: 13px;
+    padding: 0 15px;
+    &:not(.ant-btn-primary):not(:hover):not(:disabled) {
+      color: var(--wb-accent);
+      border-color: var(--wb-accent-border);
+      background: var(--wb-canvas);
+    }
+    &:disabled {
+      border-color: var(--wb-border-strong);
+      background: var(--wb-control);
+      color: var(--wb-text-secondary);
+    }
+  }
+}
+
+.@{class-prefix}-verification-item {
+  --verification-color: var(--wb-text-secondary);
+  --status-width: 70px;
+  --status-gap: 12px;
+  border-top: 1px solid var(--wb-border);
+  &[data-status='passed'] { --verification-color: var(--wb-code-add-text); }
+  &[data-status='failed'] { --verification-color: var(--wb-danger); }
+  &[data-status='review'] { --verification-color: var(--wb-warning); }
+  &[data-status='running'], &[data-status='rechecking'], &[data-status='repairing'] {
+    --verification-color: var(--wb-accent);
+    background: var(--wb-surface-subtle);
+  }
+  &[data-status='repairing'] { background: var(--wb-accent-soft); }
+  &[data-status='pending'] { color: var(--wb-text-secondary); }
+  button {
+    background: transparent;
+    border: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    &:disabled { cursor: default; opacity: 1; }
+    &:focus-visible { outline: 2px solid var(--wb-text-secondary); outline-offset: -2px; }
+  }
+  .@{class-prefix}-verification-title {
+    display: grid;
+    width: 100%;
+    grid-template-columns: var(--status-width) minmax(0, 1fr) 14px;
+    align-items: start;
+    padding: 12px var(--verification-padding);
+    gap: var(--status-gap);
+    font-weight: 500;
+    line-height: 23px;
+    &[aria-expanded='true'] { font-weight: 600; }
+    &:not(:disabled):hover > .anticon { color: var(--wb-text); }
+    > .anticon {
+      display: inline-flex;
+      align-items: center;
+      height: 23px;
+      color: var(--wb-text-secondary);
+      font-size: 12px;
+    }
+    small { display: block; color: var(--wb-text-secondary); font-size: 12px; font-weight: 400; margin-top: 3px; }
+  }
+  .@{class-prefix}-verification-status {
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    gap: 5px;
+    color: var(--verification-color);
+    background: color-mix(in srgb, var(--verification-color) 9%, var(--wb-canvas));
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    .anticon { font-size: 13px; }
+  }
+  .@{class-prefix}-verification-detail {
+    margin: -5px var(--verification-padding) 15px;
+    margin-left: calc(var(--verification-padding) + var(--status-width) + var(--status-gap));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    color: var(--wb-text-secondary);
+    line-height: 1.7;
+  }
+}
+
+.@{class-prefix}-verification-item .@{class-prefix}-verification-source {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font: 12px/1.6 var(--ui-font-mono);
+  .@{class-prefix}-verification-path {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-right: 4px;
+    min-width: 0;
+    .anticon { font-size: 14px; }
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 7px;
+    border: 1px solid var(--wb-border-strong);
+    border-radius: 5px;
+    background: var(--wb-surface-subtle);
+    color: var(--wb-text-secondary);
+    white-space: nowrap;
+    .anticon { font-size: 10px; }
+    &:hover, &[aria-expanded='true'] {
+      color: var(--wb-text);
+      border-color: color-mix(in srgb, var(--wb-text-secondary) 45%, transparent);
+      background: var(--wb-control);
+    }
+  }
+  // 行号按钮集中在文件名旁边，展开的片段按原顺序独占其下方一行。
+  [role='alert'], pre { order: 1; flex: 0 0 100%; min-width: 0; }
+  [role='alert'] { color: var(--wb-danger); font-family: var(--ui-font-sans); }
+  pre {
+    max-height: 260px;
+    overflow: auto;
+    white-space: pre;
+    margin: 0;
+    padding: 8px 0;
+    border: 1px solid var(--wb-border);
+    border-radius: 6px;
+    background: var(--wb-surface-subtle);
+    color: var(--wb-text);
+    font: inherit;
+    line-height: 21px;
+    tab-size: 4;
+    user-select: text;
+    span {
+      display: block;
+      width: max-content;
+      padding-right: 14px;
+      &::before {
+        content: attr(data-line);
+        display: inline-block;
+        box-sizing: content-box;
+        min-width: 4ch;
+        padding: 0 8px;
+        margin-right: 12px;
+        text-align: right;
+        color: var(--wb-text-secondary);
+        border-right: 1px solid var(--wb-border-strong);
+        user-select: none;
+      }
+    }
+  }
+}
+
+@container verification (max-width: 640px) {
+  .@{class-prefix}-verification > header {
+    gap: 10px;
+    .@{class-prefix}-verification-progress { order: 1; flex-basis: 100%; }
+    progress { flex: 1; }
+  }
+}
+@container verification (max-width: 480px) {
+  .@{class-prefix}-verification > header, .@{class-prefix}-verification > footer,
+  .@{class-prefix}-verification-item {
+    --verification-padding: 12px;
+    --status-gap: 8px;
+  }
+  .@{class-prefix}-verification-item .@{class-prefix}-verification-detail {
+    margin: -2px var(--verification-padding) 12px;
+  }
+  .@{class-prefix}-verification > header .@{class-prefix}-verification-tools { gap: 8px; }
+}
+@container verification (max-width: 340px) {
+  .@{class-prefix}-page-development-flow .@{class-prefix}-verification-actions {
+    width: 100%;
+    .ant-btn { width: 100%; }
+  }
+}

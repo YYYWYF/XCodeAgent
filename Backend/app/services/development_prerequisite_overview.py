@@ -6,7 +6,7 @@ from typing import Any
 from app.services.api_design import ApiDesignError, api_design_readiness
 from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
 from app.workspace.endpoint_design_documents import technical_plan_path
-from app.workspace.task_documents import load_build_task_plan_json
+from app.workspace.plan_documents import load_project_plan_json
 
 
 def development_flow_overview(
@@ -29,7 +29,7 @@ def development_flow_overview(
 
 def _read_readiness(workspace: Path, target_id: str, api_contract_id: str | None) -> dict[str, Any]:
     """按完整产物身份读取当前正式映射，不从错误文案推测业务状态。"""
-    plan = load_build_task_plan_json(technical_plan_path(workspace))
+    plan = load_project_plan_json(technical_plan_path(workspace))
     if not isinstance(plan, dict):
         raise ValueError("technical-plan.json 必须是对象。")
     return api_design_readiness(workspace, plan, target_type="endpoint" if api_contract_id else "page",
@@ -50,7 +50,7 @@ def check_artifact_prerequisites(workspace_root: str, target_id: str, api_contra
         from app.services.endpoint_artifact_overview import current_endpoint
         current_endpoint(workspace, api_contract_id, target_id)
     elif sum(page.get("pageId") == target_id
-             for page in _records(_document(workspace, "plans/product-plan.json").get("pages"), "pages")) != 1:
+             for page in _records(_document(workspace, "specs/product.json").get("pages"), "pages")) != 1:
         raise ValueError("当前产品规划中没有唯一对应的页面。")
     readiness = _read_readiness(workspace, target_id, api_contract_id)
     target = (DevelopmentArtifactTarget(type="endpoint", apiContractId=api_contract_id, endpointId=target_id)

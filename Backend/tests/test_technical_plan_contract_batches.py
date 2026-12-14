@@ -9,13 +9,16 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage, AIMessageChunk
 
 from app.agents.main import planner
-from app.agents.main.technical_plan_contract_budget import needs_batches, output_targets, contract_part_prefix
+from app.agents.main.technical_plan_contract_budget import batch_output_target
 from app.agents.main.technical_plan_contract_batch_validation import validate_schema_plan
-from app.agents.main.technical_plan_fragment_output import PlanningOutputTruncated, parse_batch_json
+from app.agents.main.technical_plan_fragment_output import PlanningOutputTruncated
+from app.agents.main.technical_plan_contract_markdown import parse_plan
+from app.agents.main.technical_plan_fragment_retry import PlanningFragmentFailed
 from app.agents.main.technical_plan_generation import generate_technical_plan_sections
 from app.agents.main.technical_plan_generation_validation import validate_contract
 from app.config import Settings
 from app.graph.nodes.planning import _generate_valid_technical_plan
+from tests.technical_plan_markdown_fixture import endpoints_text, fields_text, model_text, plan_text
 from tests.test_technical_plan_modular_generation import modular_fixture
 from tests.technical_plan_catalog_fixture import catalog_response
 
@@ -35,16 +38,17 @@ def batch_fixture(count=13, fields=1):
     contract["endpoints"] = [{**deepcopy(contract["endpoints"][0]), **endpoint} for endpoint in spec["endpoints"]]
     properties = {f"code_{index}": {"type": "string", "description": "订单展示编号。"}
         for index in range(fields)}
-    contract["schemas"] = {"Output": {"type": "object", "properties": properties, "required": list(properties)}}
+    contract["schemas"] = {"Output": {"type": "object", "properties": properties}}
     plan = {"authentication": {"required": False}, "schemas": [{"name": "Output", "base": {"type": "object"},
-        "fields": list(properties), "required": list(properties), "references": []}],
+        "fields": list(properties), "required": [], "references": []}],
         "endpoint_refs": [{"endpointId": endpoint["id"], "request_schema_ref": None,
             "response_schema_ref": "Output"} for endpoint in spec["endpoints"]]}
     product_page["actions"] = [{**deepcopy(product_page["actions"][0]), "actionId": f"read_{index}"} for index in range(count)]
     catalog["action_bindings"] = [{"pageId": product_page["pageId"], "actionId": f"read_{index}",
-        "stepId": None, "endpointId": endpoint["id"]} for index, endpoint in enumerate(spec["endpoints"])]
+        "stepId": None, "endpointId": endpoint["id"], "trigger": "", "required_for_initial_load": True}
+        for index, endpoint in enumerate(spec["endpoints"])]
     page = {"pageId": product_page["pageId"], "references": {"endpoint_dependencies": [
-        {"endpoint_id": endpoint["id"], "usage": "page_load", "trigger": "读取订单信息。", "required_for_initial_load": True}
+        {"endpoint_id": endpoint["id"], "usage": endpoint["name"], "trigger": "进入页面时", "required_for_initial_load": True}
         for endpoint in spec["endpoints"]], "action_implementations": [
             {"actionId": f"read_{index}", "endpointId": endpoint["id"]} for index, endpoint in enumerate(spec["endpoints"])]}}
     return requirement, catalog, contract, page, plan
@@ -71,58 +75,100 @@ class BatchModel:
         self.prompts.append(prompt)
         stage = prompt.splitlines()[0]
         if "contract_schema_plan" in stage:
-            value = self.plan
+            return plan_text(self.plan)
         elif "contract_schema_fields" in stage:
             context = batch_context(prompt)
             fields = context["fields"]
             self.field_groups.append(fields)
-            value = {"properties": {field: self.contract["schemas"][context["schema"]["name"]]["properties"][field] for field in fields}}
+            owner = context["schema"]["name"]
+            return fields_text(owner, {field: self.contract["schemas"][owner]["properties"][field] for field in fields})
         elif "contract_endpoints" in stage:
             context = batch_context(prompt)
             ids = [endpoint["id"] for endpoint in context["endpoints"]]
             self.endpoint_groups.append(ids)
-            value = {"endpoints": [deepcopy(endpoint) for endpoint in self.contract["endpoints"] if endpoint["id"] in ids]}
+            return endpoints_text([endpoint for endpoint in self.contract["endpoints"] if endpoint["id"] in ids])
         elif "单个 API Contract" in stage:
             value = {"api_contracts": [self.contract]}
         elif "catalog" in stage:
             value = catalog_response(prompt, self.catalog)
         else:
-            value = {"pages": [self.page]}
-        return json.dumps(value, ensure_ascii=False)
+            raise AssertionError(f"出现未预期的额外模型调用：{stage}")
+        return model_text(value)
+
+
+def truncate_whole_order(prompt):
+    """仅模拟订单整组输出达到上限，不干扰同一目录下的其他契约。"""
+
+    if "单个 API Contract" in prompt.splitlines()[0] and '"id": "orders_api"' in prompt:
+        raise PlanningOutputTruncated("length")
+
+
+def after_truncation(requirement, *, invoke, fragments=None):
+    """在单轮生成入口模拟整组截断后续跑，让分批测试走真实的模式切换和缓存。"""
+
+    progress = fragments if fragments is not None else {}
+
+    def truncate(prompt):
+        """在目标契约之前正常生成并缓存目录及其他契约。"""
+
+        truncate_whole_order(prompt)
+        return invoke(prompt)
+
+    try:
+        generate_technical_plan_sections(requirement, invoke=truncate, fragments=progress)
+    except PlanningOutputTruncated as exc:
+        if exc.fragment_key != "contract:orders_api":
+            raise
+    else:
+        raise AssertionError("未触发订单契约整组截断")
+    return generate_technical_plan_sections(requirement, invoke=invoke, fragments=progress)
 
 
 class TechnicalPlanContractBatchTests(TestCase):
-    """验证阈值、完整拼接、严格批次边界及同一三轮预算。"""
+    """验证整组优先、截断恢复、严格批次边界及同一三轮预算。"""
 
     def setUp(self):
-        """使用十三个接口触发数量阈值，不依赖供应商 tokenizer。"""
+        """准备包含十三个接口、共用一种响应类型的契约。"""
 
         self.requirement, self.catalog, self.contract, self.page, self.plan = batch_fixture()
         self.model = BatchModel(self.catalog, self.contract, self.page, self.plan)
 
-    def test_threshold_and_small_contract_path(self):
-        """十二个轻量接口一次生成，数量、复杂度或低输出预算均可触发分批。"""
+    def test_whole_contract_first_regardless_of_size_or_output_budget(self):
+        """跨过原接口数量和预算阈值仍整组提交，未截断时没有目录、字段或接口子批次。"""
 
-        self.assertEqual(output_targets(16384), (6000, 3500))
-        self.assertEqual(output_targets(4000), (1600, 1000))
-        for count, expected in ((12, False), (13, True)):
-            requirement, catalog, contract, page, plan = batch_fixture(count)
-            self.assertEqual(needs_batches(catalog, catalog["contracts"][0], 16384), expected)
-            model = BatchModel(catalog, contract, page, plan)
-            result = generate_technical_plan_sections(requirement, invoke=model)
-            self.assertEqual(result["api_contracts"], [contract])
-            if count == 12:
-                self.assertEqual(len(model.prompts), 6)
-        complex_catalog = deepcopy(self.catalog)
-        complex_catalog["contracts"][0]["endpoints"] = complex_catalog["contracts"][0]["endpoints"][:1]
-        complex_catalog["entities"][0]["fields"] *= 100
-        self.assertTrue(needs_batches(complex_catalog, complex_catalog["contracts"][0], 16384))
-        self.assertTrue(needs_batches(self.catalog, {**self.catalog["contracts"][0], "endpoints": self.catalog["contracts"][0]["endpoints"][:4]}, 4000))
+        self.assertEqual(batch_output_target(16384), 3500)
+        self.assertEqual(batch_output_target(4000), 1000)
+        for count, fields, budget in ((12, 1, 16384), (13, 1, 16384), (18, 70, 4000)):
+            with self.subTest(count=count, fields=fields, budget=budget):
+                requirement, catalog, contract, page, plan = batch_fixture(count, fields)
+                model = BatchModel(catalog, contract, page, plan)
+                result = generate_technical_plan_sections(requirement, invoke=model, max_output_tokens=budget)
+                self.assertEqual(result["api_contracts"], [contract])
+                stages = [p.splitlines()[0] for p in model.prompts if "阶段：contract" in p.splitlines()[0]]
+                self.assertEqual(stages, ["生成阶段：contract（单个 API Contract）。"])
+
+    def test_invalid_whole_markdown_does_not_switch_to_batches(self):
+        """整组只有残缺标题时保留原稿，不能整组重写或隐式分批。"""
+
+        progress, calls = {}, []
+
+        def invalid(prompt):
+            """每次整组尝试都只返回一个不完整标题。"""
+
+            if "单个 API Contract" in prompt.splitlines()[0]:
+                calls.append(prompt)
+                return "### 接口"
+            return self.model(prompt)
+
+        with self.assertRaises(PlanningFragmentFailed):
+            generate_technical_plan_sections(self.requirement, invoke=invalid, fragments=progress)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(set(progress["completed"]), {"catalog"})
 
     def test_large_contract_assembles_once_and_reuses_shared_schema(self):
         """共享响应仅生成一份，接口每批最多六个，最终仍是相同的完整业务契约。"""
 
-        result = generate_technical_plan_sections(self.requirement, invoke=self.model)
+        result = after_truncation(self.requirement, invoke=self.model)
         self.assertEqual(result["api_contracts"], [self.contract])
         self.assertEqual(len(self.model.field_groups), 1)
         self.assertEqual(sum(map(len, self.model.endpoint_groups)), 13)
@@ -138,7 +184,7 @@ class TechnicalPlanContractBatchTests(TestCase):
 
         requirement, catalog, contract, page, plan = batch_fixture(fields=70)
         model = BatchModel(catalog, contract, page, plan)
-        result = generate_technical_plan_sections(requirement, invoke=model)
+        result = after_truncation(requirement, invoke=model)
         self.assertEqual(result["api_contracts"], [contract])
         self.assertGreater(len(model.field_groups), 2)
         self.assertEqual(sum(map(len, model.field_groups)), 70)
@@ -156,7 +202,7 @@ class TechnicalPlanContractBatchTests(TestCase):
                 return self.model(prompt)
 
             with self.assertRaises(ConnectionError):
-                generate_technical_plan_sections(requirement, invoke=disconnect)
+                after_truncation(requirement, invoke=disconnect)
             resumed = BatchModel(self.catalog, self.contract, self.page, self.plan)
             result = generate_technical_plan_sections(requirement, invoke=resumed)
             self.assertEqual(result["api_contracts"], [self.contract])
@@ -175,7 +221,7 @@ class TechnicalPlanContractBatchTests(TestCase):
             return self.model(prompt)
 
         with self.assertRaises(PlanningOutputTruncated):
-            generate_technical_plan_sections(self.requirement, invoke=truncate_second, fragments=progress)
+            after_truncation(self.requirement, invoke=truncate_second, fragments=progress)
         self.assertTrue(any(key.endswith(":split") for key in progress["completed"]))
         resumed = BatchModel(self.catalog, self.contract, self.page, self.plan)
         result = generate_technical_plan_sections(self.requirement, invoke=resumed, fragments=progress)
@@ -183,25 +229,26 @@ class TechnicalPlanContractBatchTests(TestCase):
         self.assertEqual(resumed.field_groups, [])
         self.assertEqual(list(map(len, resumed.endpoint_groups)), [3, 3, 1])
 
-    def test_invalid_json_keeps_same_batch_and_three_attempt_budget(self):
-        """普通 JSON 错误不二分、不增加内部重试，连续三次失败即交回原恢复流程。"""
+    def test_invalid_markdown_does_not_split_or_regenerate_batch(self):
+        """只有残缺标题时不能二分或重写批次。"""
 
         progress = {}
         def invalid(prompt, **kwargs):
-            """只有接口批次返回普通无效 JSON，前置已完成片段照常保存。"""
+            """只有接口批次返回无效 Markdown，前置已完成片段照常保存。"""
 
-            return '{"endpoints":[' if "contract_endpoints" in prompt.splitlines()[0] else self.model(prompt)
+            truncate_whole_order(prompt)
+            return "### 接口" if "contract_endpoints" in prompt.splitlines()[0] else self.model(prompt)
 
         with patch.object(planner, "_invoke_prompt_with_chat_model", side_effect=invalid) as model, patch(
             "app.graph.nodes.planning._planning_token_callback"):
             result, errors, _ = _generate_valid_technical_plan({}, self.requirement, None, generation_fragments=progress)
         self.assertIsNone(result)
         self.assertTrue(errors)
-        self.assertEqual(sum("contract_endpoints" in call.args[0].splitlines()[0] for call in model.call_args_list), 3)
+        self.assertEqual(sum("contract_endpoints" in call.args[0].splitlines()[0] for call in model.call_args_list), 1)
         self.assertFalse(any(key.endswith(":split") for key in progress["completed"]))
 
     def test_small_contract_truncation_switches_to_batches(self):
-        """估算偏小时由明确截断触发模式标记，下一次复用目录进入分批。"""
+        """小契约也由明确截断触发模式标记，下一次复用目录进入分批。"""
 
         requirement, catalog, contract, page, plan = batch_fixture(4)
         model, progress = BatchModel(catalog, contract, page, plan), {}
@@ -234,8 +281,8 @@ class TechnicalPlanContractBatchTests(TestCase):
                     plan["schemas"][0]["required"] = ["other"]
                 with self.assertRaises(ValueError):
                     validate_schema_plan(plan, self.catalog["contracts"][0], self.catalog)
-        with self.assertRaisesRegex(ValueError, "重复键"):
-            parse_batch_json('{"properties":{"name":{},"name":{}}}')
+        with self.assertRaisesRegex(ValueError, "重复列"):
+            parse_plan(plan_text(self.plan).replace("| 类型名 | 类型 |", "| 类型名 | 类型名 |"), False)
 
     def test_sdk_finish_metadata_is_not_discarded(self):
         """非流式和流式都保留 length/max_tokens 信号，普通 stop 不误触发。"""

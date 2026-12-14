@@ -32,7 +32,6 @@ type Props = {
   configureLabel?: string
   confirmLabel?: string
   showNotice?: boolean
-  hideReasons?: boolean
   target?: DevelopmentTarget
 }
 
@@ -48,7 +47,6 @@ export default function ApiDesignReadinessGateCard({
   configureLabel = '配置映射',
   confirmLabel = '确认并检测',
   showNotice = true,
-  hideReasons = false,
   target
 }: Props): ReactElement {
   const items = designs
@@ -100,7 +98,7 @@ export default function ApiDesignReadinessGateCard({
                     : item.designed
                       ? '字段映射已完成，可在右侧查看'
                       : item.status === 'awaiting_check' ? '映射状态待检测，请重新检测。'
-                        : hideReasons ? '请配置映射后重新检测。' : item.reason || '尚未完成字段映射'}
+                        : item.reason || '尚未完成字段映射'}
                 </span>
               </div>
               <Tag
@@ -118,7 +116,7 @@ export default function ApiDesignReadinessGateCard({
                 {saved ? '已配置，待检测' : item.designed ? '已完成' : item.status === 'awaiting_check' ? '待检测' : item.status === 'stale' ? '需重新配置' : '待配置'}
               </Tag>
               <Button className="api-design-readiness-configure-button" disabled={disabled} onClick={() => onConfigure?.(item)}>
-                {saved || item.designed || item.status === 'awaiting_check' ? '查看映射' : hideReasons && item.status === 'stale' ? '重新配置' : configureLabel}
+                {saved || item.designed || item.status === 'awaiting_check' ? '查看映射' : item.status === 'stale' ? '重新配置' : configureLabel}
               </Button>
             </div>
           )

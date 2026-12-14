@@ -28,7 +28,6 @@ from app.services.authorization_manifest import (
 )
 from app.services.model_transport_retry import run_with_transport_retry
 from app.services.product_plan import (
-    PRODUCT_PLAN_SCHEMA_VERSION,
     authorization_operation_action_coverage,
     authorization_operation_action_coverage_errors,
     create_product_plan,
@@ -301,7 +300,6 @@ def _repair_existing_product_plan(
     canonical = create_product_plan(
         requirement_spec,
         agent_plan=existing_plan,
-        existing_plan=existing_plan,
         deleted_page_ids=deleted_page_ids,
         runiu_enabled=runiu_enabled,
     )
@@ -318,20 +316,6 @@ def _repair_existing_product_plan(
         deleted_page_ids=deleted_page_ids,
         runiu_enabled=runiu_enabled,
     )
-
-
-def _runiu_enabled_for_state(state: ProjectState) -> bool:
-    """读取当前 application.json 的孺牛能力开关，失败时按关闭处理。"""
-
-    workspace = str(state.get("workspace") or "").strip()
-    if not workspace:
-        return False
-    try:
-        application = read_application_config(workspace)
-    except Exception:
-        return False
-    runiu = application.get("runiu")
-    return isinstance(runiu, dict) and runiu.get("enabled") is True
 
 
 def _operation_coverage_clarification(
@@ -416,7 +400,6 @@ def _resolve_operation_coverage(
     plan = create_product_plan(
         requirement_spec,
         agent_plan=candidate,
-        existing_plan=candidate,
         deleted_page_ids=deleted_page_ids,
     )
     for item in coverage:
@@ -457,7 +440,7 @@ def _resolve_operation_coverage(
 
     # 新增 action 后重建服务端派生映射；重复项再以用户选中的 action 覆盖唯一目标。
     plan = create_product_plan(
-        requirement_spec, agent_plan=plan, existing_plan=plan,
+        requirement_spec, agent_plan=plan,
         deleted_page_ids=deleted_page_ids,
     )
     operation_rules = plan["authorizationTargets"]["operationRules"]
@@ -642,346 +625,7 @@ def _configuration_alignment_update(
 
 
 def product_planning(state: ProjectState) -> dict[str, Any]:
-    """生成、修订并联合确认 RequirementSpec 与 ProductPlan。"""
+    """复用联合确认节点，不在产品规划再次调用模型或单独写入文档。"""
+    from app.graph.nodes.merged_prd import review_document
 
-    requirement_spec = state.get("requirement_spec")
-    if not isinstance(requirement_spec, dict):
-        raise ValueError("产品规划必须读取已校验的 RequirementSpec 草稿。")
-    runiu_enabled = _runiu_enabled_for_state(state)
-    # 需求卡直接修订已经在同一 ChangeSet 原子修改并校验两份文档。
-    # 此处只接回原联合确认门，不再调用整份生成器或按旧页面内容合并覆盖。
-    revised_product = state.get("requirement_revision_product_candidate")
-    if isinstance(revised_product, dict) and revised_product:
-        # 删除墓碑只用于展示与开发清理，校验页面一一对应时必须沿需求 diff 排除它们。
-        deleted_page_ids = _deleted_page_ids_from_diff(
-            requirement_spec, state.get("requirement_spec_diff"),
-        )
-        errors = validate_product_plan(
-            revised_product, requirement_spec, deleted_page_ids=deleted_page_ids,
-        )
-        if errors:
-            raise ValueError("联合需求修订产品候选未通过校验：" + "；".join(errors[:12]))
-        plan_view = _inherit_page_change_status(
-            revised_product, requirement_spec, state.get("requirement_spec_diff"),
-        )
-        markdown_path = str(state.get("product_plan_path") or "")
-        json_path = str(state.get("product_plan_json_path") or "")
-        if not markdown_path or not json_path:
-            raise ValueError("联合需求修订缺少已提交的两份草稿路径。")
-        return {
-            "phase": "product_planning", "status": "requires_user_input", "product_plan": plan_view,
-            "product_plan_path": markdown_path, "product_plan_json_path": json_path,
-            "requirement_revision_product_candidate": {}, "clarification": _confirmation_payload(plan_view),
-            "timeline": ["product_planning"],
-        }
-    # 本轮删除的页面：需求侧把它们保留在 spec 里（供后续清理），但产品计划不应包含。
-    # 后续所有校验 / 修复都必须带上这份集合，否则"模型正确删页"会被判成"页面缺失"。
-    deleted_page_ids = _deleted_page_ids_from_diff(
-        requirement_spec, state.get("requirement_spec_diff")
-    )
-    interaction = _application_planning_interaction(state)
-    application_planning_scope = state.get("workflow_scope") == "application_planning"
-    request = _product_planning_request(state, interaction)
-    action = str(interaction.get("action") or "")
-    # 阶段磁盘加载用空对象表示尚无产物；首次生成不能把它当作历史版本校验。
-    existing = state.get("product_plan") or None
-    # 修订游标由上游提交到 checkpoint；旧产品稿只作为本次生成基线，
-    # 不可先修补或直接恢复旧确认卡而跳过最新需求的完整产品规划。
-    revision_generation = (
-        state.get("design_change_submission") is True
-        and state.get("design_change_generation_target") == "product_planning"
-        and bool(str(state.get("design_change_generation_request") or "").strip())
-        and not interaction
-    )
-    clarification = state.get("clarification")
-    if (
-        isinstance(existing, dict)
-        and action == "answer"
-        and isinstance(clarification, dict)
-        and clarification.get("mode") == "authorization_operation_action_resolution"
-    ):
-        coverage = authorization_operation_action_coverage(requirement_spec, existing)
-        answers = interaction.get("answers") if isinstance(interaction.get("answers"), dict) else {}
-        resolved = _resolve_operation_coverage(
-            requirement_spec,
-            existing,
-            coverage,
-            answers,
-            deleted_page_ids=deleted_page_ids,
-        )
-        errors = validate_product_plan(
-            resolved, requirement_spec, deleted_page_ids=deleted_page_ids,
-        )
-        if errors:
-            raise ValueError("受限操作归属处理后 ProductPlan 仍未通过校验：" + "；".join(errors))
-        return _pending_product_plan_update(state, resolved, requirement_spec)
-    if isinstance(existing, dict):
-        if (
-            existing.get("schema_version") != PRODUCT_PLAN_SCHEMA_VERSION
-            or "frontend_pages" in existing
-        ):
-            raise ValueError(
-                f"当前流程只接受 {PRODUCT_PLAN_SCHEMA_VERSION}，不读取或迁移历史 ProductPlan。"
-            )
-        # 用户明确确认、且 plan 的页面集合已与 spec 对不上时，不要在这里提前返回。
-        # 同一次 run 里 requirements 节点可能刚按用户编辑更新过 spec（增删页面），此时
-        # plan 必然暂时对不上 —— 那是正常的中间态，不是需要用户再确认的问题。下面的
-        # 确认分支会按新 spec 重建 pages 并一次走完；若在这里以"plan 需修复"为由提前返回，
-        # 用户会白点一次确认、看到同一张卡片弹两次。
-        # 只在**页面集合不一致**时才让路：plan 与 spec 页面一致、仅其他字段待修（如
-        # navigation_targets 未同步）时仍走这里的确定性修复，不改变既有的修复语义。
-        confirming = (
-            action == "confirm" if application_planning_scope else _user_confirmed(request)
-        )
-        pages_drifted = _ordered_page_ids(existing) != _ordered_page_ids(requirement_spec)
-        if not revision_generation and not (confirming and pages_drifted):
-            existing_errors = validate_product_plan(
-                existing, requirement_spec, deleted_page_ids=deleted_page_ids,
-            )
-            if existing_errors:
-                logger.warning("existing_product_plan_validation_errors: %s", existing_errors)
-                try:
-                    repaired = _repair_existing_product_plan(
-                        requirement_spec,
-                        existing,
-                        existing_errors,
-                        deleted_page_ids=deleted_page_ids,
-                        runiu_enabled=runiu_enabled,
-                    )
-                except ProductPlanOperationCoverageError as exc:
-                    return _operation_coverage_update(state, exc.candidate, exc.coverage)
-                return _pending_product_plan_update(state, repaired, requirement_spec, generated=True)
-    if (
-        isinstance(existing, dict)
-        and existing.get("confirmation_status") == "pending_user_confirmation"
-        and not _has_explicit_submission(state)
-        and not revision_generation
-    ):
-        markdown_path, json_path = write_product_plan_documents(state, existing)
-        return {
-            "phase": "product_planning",
-            "status": "requires_user_input",
-            "product_plan": existing,
-            "product_plan_path": markdown_path,
-            "product_plan_json_path": json_path,
-            "clarification": _confirmation_payload(existing),
-            "timeline": ["product_planning"],
-        }
-
-    if isinstance(existing, dict) and (
-        action == "confirm"
-        if application_planning_scope
-        else _user_confirmed(request)
-    ):
-        # 联合确认先在内存中准备两份最终候选；任何校验失败都不能写入单独正式产物。
-        confirmed_requirement_spec, requirement_markdown = prepare_requirement_spec_confirmation(
-            state,
-            requirement_spec,
-            datasource_type=datasource_type_from_artifact(requirement_spec, fallback="database"),
-        )
-        formal_baseline = formal_requirement_baseline(state)
-        formal_page_ids = {
-            str(page.get("pageId") or "").strip()
-            for page in formal_baseline.get("pages") or []
-            if isinstance(page, dict) and str(page.get("pageId") or "").strip()
-        }
-        # 只有正式基线中已有的页面才需要向下游传递删除清理记录。
-        confirmed_deleted_page_ids = deleted_page_ids & formal_page_ids
-        requirement_pages_pruned = (
-            _ordered_page_ids(requirement_spec)
-            != _ordered_page_ids(confirmed_requirement_spec)
-        )
-        edited_markdown = edited_product_plan_markdown(state, existing)
-        synchronized = (
-            sync_product_plan_from_markdown(
-                existing,
-                confirmed_requirement_spec,
-                edited_markdown,
-                runiu_enabled=runiu_enabled,
-            )
-            if edited_markdown is not None
-            else (
-                # 用户在需求文档里增删页面时，ProductPlan 的 pages 必须同步增删：否则
-                # 联合确认会以"pages 与 RequirementSpec 不一致"为由反复打回，用户每点
-                # 一次确认就多消耗一轮修复。create_product_plan 按 spec 重建 pages，并用
-                # agent_plan 保留模型已写下的页面内容。只在页面集合真的不同时才重建，
-                # 未变更时不重算，避免无谓改写已确认的计划内容。
-                create_product_plan(
-                    confirmed_requirement_spec,
-                    agent_plan=existing,
-                    existing_plan=existing,
-                    deleted_page_ids=confirmed_deleted_page_ids,
-                    runiu_enabled=runiu_enabled,
-                )
-                if _ordered_page_ids(existing)
-                != _ordered_page_ids(confirmed_requirement_spec)
-                else existing
-            )
-        )
-        product_pages_before_pruning = _ordered_page_ids(synchronized)
-        synchronized = prune_unbased_deleted_pages(synchronized, formal_baseline)
-        product_pages_pruned = product_pages_before_pruning != _ordered_page_ids(synchronized)
-        confirmed = {
-            **synchronized,
-            "confirmation_status": "confirmed",
-            "requirement_spec_sha256": requirement_spec_sha256(confirmed_requirement_spec),
-        }
-        errors = validate_product_plan(
-            confirmed, confirmed_requirement_spec, deleted_page_ids=confirmed_deleted_page_ids,
-        )
-        if errors:
-            logger.warning("confirmed_product_plan_validation_errors: %s", errors)
-            try:
-                repaired = _repair_existing_product_plan(
-                    confirmed_requirement_spec,
-                    synchronized,
-                    errors,
-                    deleted_page_ids=confirmed_deleted_page_ids,
-                    runiu_enabled=runiu_enabled,
-                )
-            except ProductPlanOperationCoverageError as exc:
-                return _operation_coverage_update(state, exc.candidate, exc.coverage)
-            return _pending_product_plan_update(state, repaired, confirmed_requirement_spec, generated=True)
-        application_file = Path(str(state.get("workspace") or "")) / WORKSPACE_ARTIFACT_DIR / "application.json"
-        if application_planning_scope and application_file.is_file():
-            # 正式修订进入规划前已提交配置，所有规划预检只读取唯一事实源。
-            try:
-                effective_application_config = read_application_config(
-                    str(state.get("workspace") or ""),
-                )
-            except ValueError as exc:
-                # 配置损坏也属于联合确认前的阻断，保留原草稿和修改入口，不能抛出门外。
-                return _configuration_alignment_update(
-                    state, confirmed_requirement_spec, confirmed,
-                    [f"应用配置校验未通过，请核对权限开关和初始管理员 subjectId：{exc}"],
-                )
-            projection_errors = validate_authorization_configuration_projection(
-                effective_application_config,
-                confirmed_requirement_spec,
-                confirmed,
-            )
-            if not projection_errors:
-                try:
-                    # 联合确认时重新编译与阅读视图相同的资源，禁止界面预览绕过正式校验。
-                    compile_authorization_resources(
-                        confirmed_requirement_spec, confirmed, application_config=effective_application_config,
-                    )
-                except ValueError as exc:
-                    projection_errors = [str(exc)]
-            if projection_errors:
-                return _configuration_alignment_update(
-                    state,
-                    confirmed_requirement_spec,
-                    confirmed,
-                    projection_errors,
-                )
-        # 两份正式文件与草稿在全部校验后才连续提交；写入中断时必须恢复完整状态。
-        # 否则“需求已确认、产品未确认”会绕过联合确认门禁。
-        artifact_paths = (
-            confirmed_requirement_spec_markdown_path(state),
-            confirmed_requirement_spec_json_path(state),
-            confirmed_product_plan_markdown_path(state),
-            confirmed_product_plan_json_path(state),
-            requirement_spec_draft_markdown_path(state),
-            requirement_spec_draft_json_path(state),
-            product_plan_draft_markdown_path(state),
-            product_plan_draft_json_path(state),
-        )
-        artifact_backup = tuple(path.read_bytes() if path.is_file() else None for path in artifact_paths)
-        try:
-            requirement_path = write_confirmed_requirement_spec_document(
-                state,
-                confirmed_requirement_spec,
-                markdown=requirement_markdown,
-            )
-            markdown_path, json_path = write_confirmed_product_plan_documents(
-                state,
-                confirmed,
-                markdown=(
-                    None
-                    if requirement_pages_pruned or product_pages_pruned
-                    else edited_markdown
-                ),
-            )
-            # 写入后立即回读两份 JSON，确保下游只能看到同一轮联合确认的绑定产物。
-            persisted_spec = json.loads(confirmed_requirement_spec_json_path(state).read_text(encoding="utf-8"))
-            persisted_plan = json.loads(confirmed_product_plan_json_path(state).read_text(encoding="utf-8"))
-            if (
-                persisted_spec.get("confirmation_status") != "confirmed"
-                or persisted_plan.get("confirmation_status") != "confirmed"
-                or persisted_plan.get("requirement_spec_sha256")
-                != requirement_spec_sha256(persisted_spec)
-            ):
-                raise ValueError("联合确认产物回读校验失败。")
-        except Exception:
-            for path, original in zip(artifact_paths, artifact_backup, strict=True):
-                if original is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(original)
-            raise
-        return {
-            "phase": "product_planning",
-            "status": "completed",
-            "requirement_spec": confirmed_requirement_spec,
-            "requirements_confirmed": True,
-            "requirement_spec_path": requirement_path,
-            "requirement_spec_json_path": str(confirmed_requirement_spec_json_path(state)),
-            "edited_requirement_spec": {},
-            "requirement_spec_feedback": "",
-            "product_plan": confirmed,
-            "product_plan_path": markdown_path,
-            "product_plan_json_path": json_path,
-            "clarification": _confirmed_payload(confirmed),
-            "timeline": ["product_planning"],
-        }
-
-    feedback = (
-        request
-        if isinstance(existing, dict)
-        and (
-            action == "revise" or not interaction
-            if application_planning_scope
-            else bool(request)
-        )
-        else ""
-    )
-    try:
-        plan = _generate_valid_product_plan(
-            requirement_spec,
-            existing_plan=existing if isinstance(existing, dict) else None,
-            user_feedback=feedback,
-            carried_pages=read_product_plan_carryover(str(state.get("workspace") or "")),
-            # 删除标记只存在于 diff 版里：干净版 spec 已剥离 `_change_status`。
-            deleted_page_ids=_deleted_page_ids_from_diff(
-                requirement_spec, state.get("requirement_spec_diff")
-            ),
-            runiu_enabled=runiu_enabled,
-        )
-    except ProductPlanOperationCoverageError as exc:
-        return _operation_coverage_update(state, exc.candidate, exc.coverage)
-    # 还原上一轮的稳定 ID：模型重新生成整份计划时可能把 itemId 一起改名，
-    # 那会让上一轮按旧 ID 产出的设计稿对不上、继承被拒（见 product_plan_carryover）。
-    # 未变的页面已在 _normalized_pages 里整份沿用，这里只兜"需求确实变了"的残余情况。
-    reconcile_product_plan_ids(plan, read_product_plan_carryover(str(state.get("workspace") or "")))
-    # 页面变更状态沿用需求侧结论（新增/修改/删除/未变更），供产品规划文档分区展示。
-    plan_view = _inherit_page_change_status(
-        plan,
-        requirement_spec,
-        state.get("requirement_spec_diff"),
-    )
-    markdown_path, json_path = write_generated_documents(
-        state, [product_plan_draft_markdown_path(state)],
-        # 落盘的是干净版：`_change_status` 只是本轮展示视图，不是产物业务事实。
-        write_product_plan_documents, state, _without_page_change_status(plan_view),
-    )
-    return {
-        "phase": "product_planning",
-        "status": "requires_user_input",
-        "product_plan": plan_view,
-        "product_plan_path": markdown_path,
-        "product_plan_json_path": json_path,
-        "clarification": _confirmation_payload(plan_view),
-        "timeline": ["product_planning"],
-    }
+    return review_document(state)

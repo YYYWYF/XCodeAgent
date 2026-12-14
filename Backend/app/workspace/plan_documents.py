@@ -936,7 +936,7 @@ def current_technical_plan_json_path(state: dict[str, Any]) -> Path:
     if "technical_plan" in (state.get("formal_revision_pending_artifacts") or []):
         return technical_plan_json_path(state)
     draft = technical_plan_draft_json_path(state)
-    return draft if draft.is_file() else technical_plan_json_path(state)
+    return draft if draft.exists() or draft.with_suffix(".md").exists() else technical_plan_json_path(state)
 
 
 def write_technical_plan_document(
@@ -953,8 +953,11 @@ def commit_technical_plan_document(
     plan: dict[str, Any],
     *,
     expected_sha256: str | None = None,
+    text: str | None = None,
+    expected_source: str = "",
+    expected_plan: dict | None = None,
 ) -> str:
-    """待确认版本原子写入草稿，确认后写入正式计划并清理当前 JSON 草稿。"""
+    """把同版技术规划的原文和校验索引成对写入草稿或正式目录。"""
 
     from app.domain.application_planning_recovery import application_planning_sha256
     from app.workspace.detail_design_documents import externalize_detail_designs
@@ -966,10 +969,9 @@ def commit_technical_plan_document(
     if expected_sha256 is not None and actual_sha256 != expected_sha256:
         raise ValueError("TechnicalPlan candidate SHA-256 与提交内容不一致。")
     compact_plan = externalize_detail_designs(state, plan)
-    json_content = f"{json.dumps(compact_plan, ensure_ascii=False, indent=2)}\n"
-    _write_text_atomically(json_path, json_content)
-    if confirmed:
-        technical_plan_draft_json_path(state).unlink(missing_ok=True)
+    from app.workspace.technical_plan_documents import persist_technical
+    persist_technical(json_path, compact_plan, text=text, expected_source=expected_source,
+                      expected_plan=expected_plan, draft=technical_plan_draft_json_path(state) if confirmed else None)
     return str(json_path)
 
 
@@ -1059,7 +1061,14 @@ def load_project_plan_json(
     """读取 ProjectPlan JSON；按需把外置详情文件读回内存。"""
 
     plan_path = Path(path)
-    project_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    if plan_path.name == "product.json":
+        from app.workspace.prd_documents import read_prd_index
+        return read_prd_index(plan_path).plan
+    if plan_path.name == "technical-plan.json":
+        from app.workspace.technical_plan_documents import read_technical
+        project_plan = read_technical(plan_path).plan
+    else:
+        project_plan = json.loads(plan_path.read_text(encoding="utf-8"))
     if not hydrate_detail_designs or not isinstance(project_plan, dict):
         return project_plan
 

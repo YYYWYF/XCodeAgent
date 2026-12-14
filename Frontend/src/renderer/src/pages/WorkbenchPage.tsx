@@ -188,8 +188,7 @@ function WorkbenchPage({
     failWorkbenchEntry,
     markConfigurationLoaded,
     markPlanningArtifactsLoaded,
-    handleSessionHistoryReadyChange,
-    handleSessionStatusReadyChange
+    handleSessionHistoryReadyChange
   } = useWorkbenchEntry(onEntryLoadFailure)
   const [planningRefreshRevision, setPlanningRefreshRevision] = useState(0)
   // —— 应用分支（提交并推送/发起新迭代/切换分支）状态 ——
@@ -1123,7 +1122,6 @@ function WorkbenchPage({
                   onSavePlanningRequirementSpec={onSavePlanningRequirementSpec}
                   onStopPlanning={onStopPlanning}
                   onSessionHistoryReadyChange={handleSessionHistoryReadyChange}
-                  onSessionStatusReadyChange={handleSessionStatusReadyChange}
                   generatingTemplate={generatingTemplate}
                   onRetryPlanning={onRetryPlanning}
                   onReconcilePlanning={onReconcilePlanning}

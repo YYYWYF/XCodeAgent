@@ -68,7 +68,6 @@ class ContinueCurrentTechnicalPlanTests(unittest.IsolatedAsyncioTestCase):
     async def test_continue_uses_current_disk_and_original_request_then_waits_for_confirmation(self):
         """旧内容不匹配也进入模型，当前磁盘是修改基础，新结果仍停在原技术规划确认卡。"""
         with patch("app.config.Settings.from_env", side_effect=self.h.current_settings), \
-             patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope", return_value=({}, {}, [])), \
              patch("app.graph.nodes.application_technical_planning.generate_technical_plan_revision",
                    return_value=(deepcopy(self.h.candidate), [])) as model:
             events = await self.continue_stream("continue-current-plan")
@@ -96,7 +95,6 @@ class ContinueCurrentTechnicalPlanTests(unittest.IsolatedAsyncioTestCase):
     async def test_generation_failure_keeps_actual_planning_phase(self):
         """真实模型调用失败时沿用技术生成节点，不能投影成通用 failed 导致切到开发。"""
         with patch("app.config.Settings.from_env", side_effect=self.h.current_settings), \
-             patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope", return_value=({}, {}, [])), \
              patch("app.graph.nodes.application_technical_planning.generate_technical_plan_revision",
                    side_effect=ValueError("本次生成失败")) as model:
             events = await self.continue_stream("continue-failed-plan")
@@ -154,9 +152,7 @@ class ContinueCurrentTechnicalPlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("planning_stage_handoff", state)
             self.assertEqual(state["technical_plan"]["architecture"]["frontend"], formal["architecture"]["frontend"])
             self.assertEqual(draft_path.read_bytes(), old_draft)
-            with patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope",
-                       return_value=({}, {}, [])), \
-                 patch("app.graph.nodes.application_technical_planning.generate_technical_plan_revision",
+            with patch("app.graph.nodes.application_technical_planning.generate_technical_plan_revision",
                        side_effect=generate) as model:
                 frames = [frame async for frame in build_workflow_ag_ui_stream(graph=self.h.graph,
                     payload=prepared, accept="text/event-stream", _server_resume_state=state)]
@@ -220,9 +216,7 @@ class ContinueCurrentTechnicalPlanTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.config.Settings.from_env", side_effect=self.h.current_settings):
             self.h.graph = await application_planning_graph_for_request(
                 workspace=str(self.h.workspace), project_id=self.h.project_id)
-            with patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope",
-                       return_value=({}, {}, [])), \
-                 patch("app.graph.nodes.application_technical_planning.generate_technical_plan_revision",
+            with patch("app.graph.nodes.application_technical_planning.generate_technical_plan_revision",
                        return_value=(deepcopy(self.h.candidate), [])) as model:
                 await self.continue_stream("continue-new-formal-revision")
         model.assert_called_once()
@@ -260,7 +254,6 @@ class ContinueCurrentTechnicalPlanTests(unittest.IsolatedAsyncioTestCase):
                 boundary=ApplicationPlanningRecoveryBoundary.ARTIFACT_COMMITTED)}
         await self.h.graph.aupdate_state(self.config, state, as_node="technical_planning_begin")
         with patch("app.config.Settings.from_env", side_effect=self.h.current_settings), \
-             patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope", return_value=({}, {}, [])), \
              patch("app.graph.nodes.application_technical_planning.generate_technical_plan_revision",
                    return_value=(deepcopy(self.h.candidate), [])) as model:
             events = await self.continue_stream("continue-with-current-facts")

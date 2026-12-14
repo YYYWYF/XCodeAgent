@@ -1,7 +1,7 @@
 """验证已定位原文足够直接编辑，且不泄露无关分组或扩大修改范围。"""
 
 from copy import deepcopy
-import json
+from app.workspace.technical_plan_source import render_source
 import re
 from unittest import TestCase
 from unittest.mock import patch
@@ -13,7 +13,7 @@ from app.agents.main.technical_plan_edit_context import (
     MAX_CONTEXT_CHARACTERS, MAX_WINDOW_LINES, technical_plan_edit_context,
 )
 from app.agents.main.technical_plan_editor import (
-    TECHNICAL_PLAN_CANDIDATE_PATH, TECHNICAL_PLAN_EDIT_SECTIONS, edit_technical_plan_with_agent,
+    TECHNICAL_PLAN_CANDIDATE_PATH, edit_technical_plan_with_agent,
 )
 from app.config import Settings
 from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, candidate_plan, tool_response
@@ -21,7 +21,7 @@ from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, candi
 
 def source_text(plan: dict) -> str:
     """使用与内存候选一致的格式生成测试源文件。"""
-    return json.dumps({key: plan[key] for key in TECHNICAL_PLAN_EDIT_SECTIONS}, ensure_ascii=False, indent=2)
+    return render_source(plan)
 
 
 def scope() -> dict:
@@ -39,7 +39,7 @@ class PreloadedEditorModel(ScriptedEditorModel):
             initial = messages[-1].content
             snippet = initial.split("\n```\n", 1)[1].split("\n```", 1)[0]
             message = tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                                    old_string=snippet, new_string=snippet.replace('"default": 20', '"default": 8'))
+                                    old_string=snippet, new_string=snippet.replace('| 20 |', '| 8 |'))
         elif len(self.seen_messages) == 2:
             message = tool_response("read_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH, offset=0, limit=120)
         else:
@@ -58,7 +58,7 @@ class TechnicalPlanEditContextTests(TestCase):
         contract["endpoints"].append({"id": "orders.create", "method": "POST", "path": "/api/orders",
                                       "request_schema_ref": "Order", "summary": "UNSELECTED_ENDPOINT_BODY"})
         contract["schemas"] = {
-            "OrderListOutput": {"type": "array", "items": {"$ref": "#/components/schemas/Order"}},
+            "OrderListOutput": {"type": "array", "items": {"$ref": "Order"}},
             "Order": {"type": "object", "properties": {"address": {"$ref": "Address"}}},
             "Address": {"type": "object", "properties": {"order": {"$ref": "Order"}}},
             "Unused": {"description": "UNRELATED_SCHEMA"},
@@ -79,7 +79,7 @@ class TechnicalPlanEditContextTests(TestCase):
             position = sum(len(line) + 1 for line in source.splitlines()[:int(offset)])
             self.assertTrue(source.startswith(snippet, position))
             self.assertEqual(len(snippet.splitlines()), int(count))
-        self.assertEqual(len(re.findall(r"returned_lines=", context)), 4)
+        self.assertEqual(len(re.findall(r"returned_lines=", context)), 5)
 
     def test_explicit_schema_without_endpoint_and_updated_candidate(self):
         """直接点名类型时也预载当前修复候选，不回灌旧值。"""

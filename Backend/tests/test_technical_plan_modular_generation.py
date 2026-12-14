@@ -1,7 +1,6 @@
 """受控模型驱动真实分段生成、局部校验、拼接与全量修复入口。"""
 
 from copy import deepcopy
-import json
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -16,6 +15,7 @@ from app.services.page_implementation_contract import validate_page_implementati
 from app.services.project_plan import validate_technical_plan_api_contracts
 from app.services.run_workers import bind_run_workers
 from app.services.workspace_process_registry import workspace_process_registry
+from tests.technical_plan_markdown_fixture import formal_contracts, model_text
 from tests.technical_plan_catalog_fixture import catalog_responses
 
 
@@ -34,7 +34,7 @@ def modular_fixture() -> tuple[dict, dict, list, list]:
         contracts.append({key: deepcopy(spec[key]) for key in ("id", "name", "entity_ids", "base_path")})
         contracts[-1].update(authentication={"required": False}, schemas={"Output": {"type": "object", "properties": {
             "code": {"type": "string", "description": f"{name}编号。"},
-        }, "required": ["code"]}}, endpoints=[{
+        }}}, endpoints=[{
             **endpoint, "parameters": [], "request_schema_ref": None, "response_schema_ref": "Output",
             "error_codes": [], "authentication": {"required": False},
         }])
@@ -54,12 +54,13 @@ def modular_fixture() -> tuple[dict, dict, list, list]:
             "actions": [{"actionId": "refresh", "name": "刷新", "description": "读取最新信息。", "requiresConfirmation": False, "behavior": behavior}],
             "navigation_targets": []})
         pages.append({"pageId": page_id, "references": {"endpoint_dependencies": [
-            {"endpoint_id": endpoint_id, "usage": "page_load", "trigger": "进入页面时读取信息。", "required_for_initial_load": True},
+            {"endpoint_id": endpoint_id, "usage": spec["endpoints"][0]["name"], "trigger": "进入页面时；点击刷新", "required_for_initial_load": True},
         ], "action_implementations": [binding]}})
     requirement = {"confirmed_product_plan": {"app": {"name": "订单客户应用", "summary": "管理订单和客户。"},
         "pages": product_pages, "business_flows": [], "authorizationTargets": {"pageRules": [], "operationRules": []}},
         "application_config": {"configRevision": 1, "auth": {"enable": False, "privateKey": "SECRET-DO-NOT-PROMPT"},
             "authorization": {"enabled": False, "initialAdministratorSubjects": []}},
+        "technical_plan_generation_mode": "segmented",
         "confirmed_ui_design_sha256": "ui-current", "planning_adjustment_request": "保留全部页面和业务操作。"}
     return requirement, {"entities": entities, "contracts": specs, "action_bindings": catalog_bindings(pages)}, contracts, pages
 
@@ -71,20 +72,20 @@ def catalog_bindings(pages: list[dict]) -> list[dict]:
     for page in pages:
         for action in page["references"]["action_implementations"]:
             if action.get("endpointId"):
-                bindings.append({"pageId": page["pageId"], "actionId": action["actionId"], "stepId": None,
+                bindings.append({"pageId": page["pageId"], "actionId": action["actionId"], "required_for_initial_load": True, "trigger": "点击刷新", "stepId": None,
                     "endpointId": action["endpointId"]})
             for step in action.get("stepBindings", []):
                 if step.get("endpointId"):
-                    bindings.append({"pageId": page["pageId"], "actionId": action["actionId"],
+                    bindings.append({"pageId": page["pageId"], "actionId": action["actionId"], "required_for_initial_load": True, "trigger": "点击刷新",
                         "stepId": step["stepId"], "endpointId": step["endpointId"]})
     return bindings
 
 
 def fragment_outputs(catalog: dict, contracts: list, pages: list) -> list[str]:
-    """按实际调用顺序编码共享目录、单 Contract 和单页面的受控模型响应。"""
+    """按调用顺序编码目录及契约，页面由映射编译，不另行请求。"""
 
-    return [json.dumps(value, ensure_ascii=False) for value in [*catalog_responses(catalog),
-        *[{"api_contracts": [contract]} for contract in contracts], *[{"pages": [page]} for page in pages]]]
+    return [model_text(value) for value in [*catalog_responses(catalog),
+        *[{"api_contracts": [contract]} for contract in contracts]]]
 
 
 class TechnicalPlanModularGenerationTests(TestCase):
@@ -134,8 +135,8 @@ class TechnicalPlanModularGenerationTests(TestCase):
 
         original = deepcopy(self.requirement)
         plan, prompts = self._generate(fragment_outputs(self.catalog, self.contracts, self.pages))
-        self.assertEqual(len(prompts), self.catalog_count + 5)
-        self.assertEqual(plan["api_contracts"], self.contracts)
+        self.assertEqual(len(prompts), self.catalog_count + 2)
+        self.assertEqual(plan["api_contracts"], formal_contracts(self.contracts))
         self.assertEqual(plan["pages"], self.pages)
         self.assertEqual(plan["entities"][0]["id"], "Order")
         self.assertIn("Java8", plan["architecture"]["backend"])
@@ -149,9 +150,9 @@ class TechnicalPlanModularGenerationTests(TestCase):
         self.assertEqual(validate_page_implementation_contracts(plan, self.requirement["confirmed_product_plan"], ui), [])
         self.assertNotIn('"Customer"', prompts[self.catalog_count])
         self.assertNotIn('"order_detail"', prompts[self.catalog_count + 1])
-        self.assertNotIn('"response_schema_ref"', prompts[self.catalog_count + 2])
-        self.assertNotIn('"schemas"', prompts[self.catalog_count + 2])
-        self.assertNotIn('"pageId": "customers"', prompts[self.catalog_count + 2])
+        self.assertNotIn('"response_schema_ref"', prompts[self.catalog_count - 3])
+        self.assertNotIn('"schemas"', prompts[self.catalog_count - 3])
+        self.assertNotIn('"pageId": "customers"', prompts[self.catalog_count - 3])
         for prompt in prompts:
             self.assertIn(self.requirement["planning_adjustment_request"], prompt)
             self.assertNotIn("SECRET-DO-NOT-PROMPT", prompt)
@@ -161,9 +162,10 @@ class TechnicalPlanModularGenerationTests(TestCase):
         """第二模块 Schema 错误只重试该模块，不重复实体或第一个成功契约。"""
 
         outputs = fragment_outputs(self.catalog, self.contracts, self.pages)
-        broken = deepcopy(self.contracts[1])
-        broken["endpoints"][0]["response_schema_ref"] = "MissingOutput"
-        outputs.insert(self.catalog_count + 1, json.dumps({"api_contracts": [broken]}))
+        valid = outputs[self.catalog_count + 1]
+        # 保留类型定义，唯独引用标题拼错；局部回复只能替换一行。
+        outputs[self.catalog_count + 1:] = [valid.replace("响应体 `Output`", "响应体 `MissingOutput`"),
+                                           "#### 响应体 `Output`"]
         with patch.object(planner.Settings, "from_env", return_value=self.settings), patch.object(
             planner, "_invoke_prompt_with_chat_model", side_effect=outputs,
         ) as model, patch.object(planning, "_planning_token_callback"), patch.object(
@@ -173,7 +175,7 @@ class TechnicalPlanModularGenerationTests(TestCase):
         self.assertIsNotNone(plan, errors)
         self.assertEqual(errors, [])
         self.assertIsNone(failed)
-        self.assertEqual(model.call_count, self.catalog_count + 6)
+        self.assertEqual(model.call_count, self.catalog_count + 3)
         self.assertIn("MissingOutput", model.call_args_list[self.catalog_count + 2].args[0])
         editor.assert_not_called()
 
@@ -181,9 +183,9 @@ class TechnicalPlanModularGenerationTests(TestCase):
         """引用未知业务步骤时只重生成失败页面，并保留其他页面和接口。"""
 
         outputs = fragment_outputs(self.catalog, self.contracts, self.pages)
-        broken = deepcopy(self.pages[-1])
-        broken["references"]["action_implementations"][0]["stepBindings"][0]["stepId"] = "unknown_step"
-        outputs.insert(self.catalog_count + 4, json.dumps({"pages": [broken]}))
+        mapping = self.catalog_count - 1
+        outputs.insert(mapping, outputs[mapping].replace("| load |", "| unknown_step |"))
+        outputs[mapping + 1] = outputs[mapping + 1].splitlines()[-1]
         with patch.object(planner.Settings, "from_env", return_value=self.settings), patch.object(
             planner, "_invoke_prompt_with_chat_model", side_effect=outputs,
         ) as model, patch.object(planning, "_planning_token_callback"), patch.object(
@@ -191,14 +193,20 @@ class TechnicalPlanModularGenerationTests(TestCase):
         ), patch.object(planner, "edit_technical_plan_with_agent", side_effect=AssertionError("片段校验不应进入完整候选编辑器")):
             plan, errors, _ = planning._generate_valid_technical_plan({}, self.requirement, None)
         self.assertIsNotNone(plan, errors)
-        self.assertEqual(model.call_count, self.catalog_count + 6)
-        self.assertIn("已声明的业务 stepId", model.call_args_list[-1].args[0])
+        self.assertEqual(model.call_count, self.catalog_count + 3)
+        retry = model.call_args_list[mapping + 1].args[0]
+        self.assertIn("unknown_step", retry)
+        self.assertTrue(retry.startswith("技术规划局部修复"))
+        self.assertEqual(plan["pages"], self.pages)
 
     def test_exhausted_fragment_budget_preserves_completed_fragments_for_retry(self):
         """持续失败仅消耗本模块三次机会，已完成片段能在同输入的后续调用复用。"""
 
         progress = {}
-        outputs = fragment_outputs(self.catalog, self.contracts, [])[:self.catalog_count + 1] + ['{"api_contracts": ['] * 3
+        outputs = fragment_outputs(self.catalog, self.contracts, [])
+        correct = outputs[-1].splitlines()[-1]
+        outputs[-1] = outputs[-1].replace("| string |", "| 非法类型! |")
+        outputs.extend(["整篇内容"] * 3)
         with patch.object(planner.Settings, "from_env", return_value=self.settings), patch.object(
             planner, "_invoke_prompt_with_chat_model", side_effect=outputs,
         ) as model, patch.object(planning, "_planning_token_callback"):
@@ -208,29 +216,29 @@ class TechnicalPlanModularGenerationTests(TestCase):
         self.assertIsNone(plan)
         self.assertIsNone(failed)
         self.assertIn("contract:customers_api", errors[0])
-        self.assertEqual(model.call_count, self.catalog_count + 4)
+        self.assertEqual(model.call_count, self.catalog_count + 5)
         self.assertEqual(set(progress["completed"]), {"catalog", "contract:orders_api"})
-        plan, prompts = self._generate(fragment_outputs(self.catalog, self.contracts, self.pages)[self.catalog_count + 1:], fragments=progress)
-        self.assertEqual(len(prompts), 4)
+        plan, prompts = self._generate([correct], fragments=progress)
+        self.assertEqual(len(prompts), 1)
         self.assertEqual(plan["pages"], self.pages)
 
-    def test_global_failure_uses_existing_editor_without_restarting_fragments(self):
-        """片段全部完成后出现全局错误，仍沿完整候选局部修复而不重新分段。"""
-
-        sections = {"architecture": {}, "entities": self.catalog["entities"], "api_contracts": self.contracts, "pages": self.pages}
+    def test_global_failure_without_location_does_not_restart_or_invoke_editor(self):
+        """无法定位的全局诊断保留稿件，不把全文交给自主编辑代理。"""
+        outputs = fragment_outputs(self.catalog, self.contracts, self.pages)
+        progress = {}
         with patch.object(planner.Settings, "from_env", return_value=self.settings), patch.object(
-            planner, "_invoke_prompt_with_chat_model", side_effect=[
-                value for output in fragment_outputs(self.catalog, self.contracts, self.pages)
-                for value in ('{"broken":', '{}', output)
-            ],
+            planner, "_invoke_prompt_with_chat_model", side_effect=outputs,
         ) as model, patch.object(planning, "_planning_token_callback"), patch.object(
-            planning, "_project_plan_validation_errors", side_effect=[["跨页面权限需要修复"], []],
-        ), patch.object(planner, "edit_technical_plan_with_agent", return_value=deepcopy(sections)) as editor:
-            plan, errors, _ = planning._generate_valid_technical_plan({}, self.requirement, None)
-        self.assertIsNotNone(plan, errors)
-        self.assertEqual(model.call_count, (self.catalog_count + 5) * 3)
-        editor.assert_called_once()
-        self.assertIn("跨页面权限", editor.call_args.args[0]["technical_plan_validation_feedback"])
+            planning, "_project_plan_validation_errors", return_value=["跨页面权限需要修复"],
+        ), patch.object(planner, "edit_technical_plan_with_agent") as editor:
+            plan, errors, candidate = planning._generate_valid_technical_plan(
+                {}, self.requirement, None, generation_fragments=progress)
+        self.assertIsNone(plan)
+        self.assertIsNotNone(candidate)
+        self.assertIn("无法准确", errors[0])
+        self.assertEqual(progress["pending"]["key"], "final")
+        self.assertEqual(model.call_count, len(outputs))
+        editor.assert_not_called()
 
     def test_changed_input_invalidates_all_cached_fragments(self):
         """产品、UI、配置或原始要求变化均不得混入上一轮片段，诊断变化可复用。"""
@@ -281,17 +289,18 @@ class TechnicalPlanModularGenerationTests(TestCase):
 
         for kind in ("path", "id", "schema", "extra", "type"):
             with self.subTest(kind=kind):
-                contract = deepcopy(self.contracts[0])
+                output = model_text({"api_contracts": [self.contracts[0]]})
                 if kind in {"path", "id"}:
-                    contract["endpoints"][0][kind] += "changed"
+                    field = self.contracts[0]["endpoints"][0][kind]
+                    output = output.replace(field, field + "changed")
                 elif kind == "schema":
-                    contract["schemas"]["Output"]["properties"]["code"] = {"$ref": "customers_api.Output"}
+                    output = output.replace("| string |", "| customers_api.Output |")
                 elif kind == "extra":
-                    contract["data_source_id"] = "forbidden"
+                    output += "\n\n#### data_source_id forbidden"
                 else:
-                    contract["schemas"] = []
+                    output = output.replace("| string |", "| array |")
                 with self.assertRaises(ValueError):
-                    self._generate(fragment_outputs(self.catalog, [], []) + [json.dumps({"api_contracts": [contract]})] * 3)
+                    self._generate(fragment_outputs(self.catalog, [], []) + [output] * 4)
 
     def test_truncated_catalog_does_not_cache_nested_object(self):
         """截断目录不形成可复用候选，不将内部实体误认为完整根对象。"""
@@ -302,12 +311,13 @@ class TechnicalPlanModularGenerationTests(TestCase):
         self.assertEqual(progress["completed"], {})
 
     def test_static_page_generates_no_business_contract(self):
-        """纯静态展示仍有页面片段，但无需虚构实体或接口。"""
+        """纯静态展示只有目录调用，无需虚构实体、接口或页面模型请求。"""
 
         self.requirement["confirmed_product_plan"]["pages"] = [{"pageId": "about", "name": "关于应用", "actions": [], "information_items": []}]
         page = {"pageId": "about", "references": {"endpoint_dependencies": [], "action_implementations": []}}
         plan, prompts = self._generate(fragment_outputs({"entities": [], "contracts": [], "action_bindings": []}, [], [page]))
-        self.assertEqual(len(prompts), 2)
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(plan["pages"], [page])
         self.assertEqual(plan["api_contracts"], [])
         self.assertEqual(plan["entities"], [])
 
@@ -322,7 +332,7 @@ class TechnicalPlanModularGenerationTests(TestCase):
 
             calls.append(prompt)
             workspace_process_registry.cancel_run(run_id)
-            return json.dumps(catalog_responses(self.catalog)[0])
+            return model_text(catalog_responses(self.catalog)[0])
 
         try:
             with bind_run_workers(run_id, ""), self.assertRaisesRegex(RuntimeError, "当前运行已停止"):

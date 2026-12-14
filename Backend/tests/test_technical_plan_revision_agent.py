@@ -1,7 +1,6 @@
 """验证 Chat 首次生成及两次重试、错误交接和纠错确认边界。"""
 
 from copy import deepcopy
-import json
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -12,11 +11,12 @@ from app.agents.main.technical_plan_revision import (
 )
 from app.config import Settings
 from app.domain.technical_plan_changeset import RevisionOperationBatch, TechnicalPlanChangeSet
-from app.services.technical_plan_changeset import apply_technical_plan_changeset, revision_document
+from app.agents.main.technical_plan_markdown_edits import apply_markdown_edits
+from app.workspace.technical_plan_source import parse_source, render_source
 from app.services.technical_plan_content_changes import technical_plan_content_errors
 from app.services.run_workers import bind_run_workers
 from app.services.workspace_process_registry import workspace_process_registry
-from tests.test_technical_plan_content_changes import _base_plan, _changeset, _ENDPOINT_ID, _OTHER_ENDPOINT_ID
+from tests.test_technical_plan_content_changes import _base_plan, _markdown_changeset, _ENDPOINT_ID, _OTHER_ENDPOINT_ID
 from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, tool_response
 
 
@@ -25,21 +25,21 @@ class TechnicalPlanRevisionAgentTests(TestCase):
 
     def setUp(self):
         """准备固定基线与可修复的前置值错误，不建立业务文件。"""
-        self.plan = _base_plan()
-        self.document = revision_document(self.plan)
-        self.path = f"/api_contracts/greeting_contract/endpoints/{_ENDPOINT_ID}/summary"
-        self.reference = f"/pages/home/references/endpoint_dependencies/{_ENDPOINT_ID}/endpoint_id"
+        self.plan = parse_source(render_source(_base_plan()))
+        self.document = {"markdown": render_source(self.plan)}
+        self.path = "/接口 greeting_contract"
+        self.reference = "/页面依赖 home"
         self.request = "修改接口说明并保留其余内容。"
         self.valid = {"op": "replace", "path": self.path, "expectedBefore": "基线说明", "value": "最终说明"}
         self.invalid = {**self.valid, "expectedBefore": "错误旧值"}
 
     def _batch(self, operations):
         """构造平台已绑定的 Chat 方案，纠错不能从空方案开始。"""
-        return TechnicalPlanChangeSet.model_validate(_changeset(self.plan, self.request, operations))
+        return TechnicalPlanChangeSet.model_validate(_markdown_changeset(self.plan, self.request, operations))
 
-    def _validate(self, document, effects):
+    def _validate(self, document):
         """保留真实结构及跨对象引用校验。"""
-        return technical_plan_content_errors(document)
+        return technical_plan_content_errors(parse_source(document["markdown"]))
 
     def _run(self, responses, *, operations=None, requirement=None):
         """用真实 Agent 修复已有失败方案，最终从原始基线独立回放。"""
@@ -52,7 +52,7 @@ class TechnicalPlanRevisionAgentTests(TestCase):
                 failed_changeset=self._batch(operations or [self.invalid]),
                 failures=[{"errors": ["错误旧值"], "operations": [self.invalid]}], validate_candidate=self._validate,
             )
-        patched, _ = apply_technical_plan_changeset(self.document, result, request=self.request)
+        patched = parse_source(apply_markdown_edits(self.document, result, request=self.request)["markdown"])
         self.assertTrue(all(set(names) == {"read_plan", "repair_operation", "validate_plan", "finish_revision"}
                             for names in model.seen_tools))
         return patched, model
@@ -65,8 +65,8 @@ class TechnicalPlanRevisionAgentTests(TestCase):
 
     def test_failed_slot_is_repaired_and_other_slots_survive(self):
         """仅纠正一个错误槽，保留其他槽，并在核对成功后直接结束。"""
-        second = {"op": "replace", "path": "/architecture/data",
-                  "expectedBefore": self.document["architecture"]["data"], "value": "本轮保留的数据说明"}
+        second = {"op": "replace", "path": "/架构",
+                  "expectedBefore": self.plan["architecture"]["data"], "value": "本轮保留的数据说明"}
         original = deepcopy(self.document)
         result, model = self._run([
             tool_response("repair_operation", operation_index=0, error_index=0, operations=[self.valid]),
@@ -83,7 +83,7 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         result, model = self._run([
             tool_response("repair_operation", operation_index=0, error_index=0,
                           operations=[{**invalid, "value": _OTHER_ENDPOINT_ID}]),
-            self._finish("/pages/home"),
+            self._finish("/页面依赖 home"),
         ], operations=[invalid])
         self.assertEqual(result["pages"][0]["references"]["endpoint_dependencies"][0]["endpoint_id"], _OTHER_ENDPOINT_ID)
         self.assertIn("不存在的 Endpoint", model.seen_messages[0][0].content)
@@ -95,7 +95,7 @@ class TechnicalPlanRevisionAgentTests(TestCase):
             self._finish(),
         ], requirement={"application_config": {"secret": "SECRET_SENTINEL"}, "confirmed_product_plan": {"pages": []}})
         prompt = model.seen_messages[0][0].content
-        for content in (json.dumps(self.document, ensure_ascii=False), "只读产品事实", "当前操作槽", "当前诊断", "只负责修复"):
+        for content in (self.document["markdown"], "只读产品事实", "当前操作槽", "当前诊断", "只负责修复"):
             self.assertIn(content, prompt)
         self.assertNotIn("SECRET_SENTINEL", prompt)
 
@@ -152,8 +152,8 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         ) as repair, patch("app.agents.main.technical_plan_revision._materialize_revision",
             side_effect=lambda state, spec, baseline, document: {**document, "confirmation_status": "pending_user_confirmation"},
         ), patch("app.graph.nodes.planning._project_plan_validation_errors",
-                 side_effect=lambda candidate, state: self._validate(candidate, {})):
-            result = generate_technical_plan_revision({}, {}, self.plan, self.request)
+                 side_effect=lambda candidate, state: technical_plan_content_errors(candidate)):
+            result = generate_technical_plan_revision({}, {}, self.plan, self.request, source=self.document["markdown"], output={})
         return result, chat, repair
 
     def test_first_chat_success_never_starts_loop(self):
@@ -170,7 +170,7 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(chat.call_count, 2)
         feedback = chat.call_args.kwargs["feedback"][0]
-        self.assertIn("前置值与当前内容不一致", feedback)
+        self.assertIn("旧原文不匹配", feedback)
         self.assertIn("错误旧值", feedback)
         repair.assert_not_called()
 
@@ -220,7 +220,7 @@ class TechnicalPlanRevisionAgentTests(TestCase):
             "app.agents.main.technical_plan_revision.repair_technical_plan_changeset",
         ) as repair:
             with self.assertRaisesRegex(RuntimeError, "模型断开"):
-                generate_technical_plan_revision({}, {}, self.plan, self.request)
+                generate_technical_plan_revision({}, {}, self.plan, self.request, source=self.document["markdown"], output={})
         chat.assert_called_once()
         repair.assert_not_called()
 
@@ -238,5 +238,5 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         self.assertEqual(result.intents[0].operations, batch.operations)
         model.with_structured_output.assert_called_once_with(RevisionOperationBatch, include_raw=True, method="function_calling")
         prompt = model.with_structured_output.return_value.invoke.call_args.args[0]
-        self.assertIn(json.dumps(self.document, ensure_ascii=False), prompt)
+        self.assertIn(self.document["markdown"], prompt)
         agent.assert_not_called()

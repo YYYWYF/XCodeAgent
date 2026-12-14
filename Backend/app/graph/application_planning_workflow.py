@@ -76,6 +76,9 @@ def _route_start(state: ProjectState) -> str:
         "technical_planning", "technical_planning_begin", "technical_planning_generate",
         "technical_planning_commit", "technical_planning_confirm", "technical_planning_review",
     }
+    if resume_from == "product_planning" and not (state.get("application_planning_interaction") or {}).get("action"):
+        # 产品索引由同一份正文派生，缺失或重试都从合并入口开始。
+        return "requirements"
     if resume_from in resume_nodes:
         # 明确的业务节点直接重执行，不以 Lifecycle 阶段判断是否允许重试。
         return "technical_planning_begin" if resume_from == "technical_planning" else resume_from
@@ -366,6 +369,7 @@ def build_application_planning_graph(*, checkpointer):
         "technical_planning_review",
         route_technical_planning_review,
         {
+            "technical_planning_review": "technical_planning_review",
             "technical_planning_begin": "technical_planning_begin",
             "technical_planning_confirm": "technical_planning_confirm",
             "design_intent_analysis": "design_intent_analysis",

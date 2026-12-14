@@ -123,7 +123,12 @@ def regeneration_for_retry(workspace: str, node: str, graph=None, *, state: dict
                 value = completed[0] if completed else load_confirmed_build_task_plan(workspace)
             else:
                 from app.workspace.plan_documents import load_project_plan_json
-                value = load_project_plan_json(path, hydrate_detail_designs=True) if path.is_file() else None
+                if key == "requirement_spec":
+                    from app.workspace.spec_documents import load_requirement_spec_json
+                    value = load_requirement_spec_json(path) if path.is_file() else None
+                else:
+                    readable = path.is_file() or (key == "technical_plan" and path.with_suffix(".md").is_file())
+                    value = load_project_plan_json(path, hydrate_detail_designs=True) if readable else None
             valid = isinstance(value, dict) and bool(value)
             if valid and key != "build_task_plan" and path == root / paths[key]:
                 from app.services.artifact_freshness import upstream_errors

@@ -91,6 +91,8 @@ class ProjectState(TypedDict, total=False):
     backend_handoff: dict[str, Any]
     integration_repair_enabled: bool
     requirement_spec: dict[str, Any]
+    # 只在明确继续失败的需求节点时绑定本轮和来源运行，不在状态里保存原文。
+    prd_repair_retry: dict[str, str]
     # 跨迭代增量合并产物：带 _change_status 标记的"展示版"RequirementSpec。
     # 仅供前端做"本次变更 vs 未变更内容"分区展示，不参与生成/确认/配置决策。
     requirement_spec_diff: dict[str, Any]
@@ -100,6 +102,7 @@ class ProjectState(TypedDict, total=False):
     requirement_changeset_context: dict[str, Any]
     # 同一 ChangeSet 已完成并校验的产品候选，交给原联合确认节点提交草稿。
     requirement_revision_product_candidate: dict[str, Any]
+    reviewed_prd_sha256: str
     requirements_confirmed: bool
     requirements_clarification_round: int
     edited_requirement_spec: dict[str, Any]
@@ -111,6 +114,8 @@ class ProjectState(TypedDict, total=False):
     product_plan_json_path: str
     clarification: dict[str, Any]
     technical_plan: dict[str, Any]
+    technical_plan_source_sha256: str
+    technical_plan_edit_error: str
     # 仅供本轮变更审阅的修改前快照，不参与生成、确认或配置决策。
     technical_plan_baseline: dict[str, Any]
     # 基线来源标记：`resumed` 表示沿用 state 中的本轮规划，空串表示按磁盘/交接记录重算。
@@ -118,6 +123,7 @@ class ProjectState(TypedDict, total=False):
     technical_plan_json_path: str
     application_planning_recovery_boundary: dict[str, Any]
     technical_plan_candidate: dict[str, Any]
+    technical_plan_candidate_markdown: str
     technical_plan_candidate_sha256: str
     # 带本轮 `_change_status` 的展示版候选：只用于确认界面分区，绝不校验 / 落盘。
     technical_plan_candidate_diff: dict[str, Any]
@@ -180,6 +186,8 @@ class ProjectState(TypedDict, total=False):
     planning_run_id: str
     draft_digest: str
     build_task_plan_path: str
+    verification_decision: str
+    review_verification_id: str
     build_run_id: str
     build_run_plan_path: str
     build_run_plan_sha256: str

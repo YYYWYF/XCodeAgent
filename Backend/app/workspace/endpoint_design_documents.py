@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from app.domain.api_design import API_DESIGN_SCHEMA_VERSION, EndpointApiDesign
 from app.services.artifact_invalidation import canonical_sha256
+from app.services.api_design_mapping_rules import endpoint_change_reason
 
 
 def endpoint_design_stem(api_contract_id: str, endpoint_id: str) -> str:
@@ -182,46 +183,26 @@ def read_endpoint_design(
         or design.schema_version != API_DESIGN_SCHEMA_VERSION
     ):
         return None
-    if require_current:
-        expected = next(
-            (
-                item.sha256
-                for item in design.based_on
-                if item.artifact_key == "technical-plan"
-            ),
-            "",
-        )
-        try:
-            if not expected:
-                return None
-            if expected == technical_plan_sha256(workspace_root):
-                return design.model_dump(mode="json", by_alias=True, exclude_none=True)
-        except ValueError:
-            return None
-        # 整份计划哈希不同不代表映射失效：计划阶段每轮都会整份重生成，措辞与字段顺序
-        # 的变化也会改变文件哈希。只有该 Endpoint 真正依赖的契约语义变了，映射才需要重配。
-        current = endpoint_upstream_content(workspace_root, api_contract_id, endpoint_id)
-        if not current:
-            return None
-        design_payload = design.model_dump(mode="json", by_alias=True, exclude_none=True)
-        if not _endpoint_content_matches(design_payload, current):
-            return None
-    return design.model_dump(mode="json", by_alias=True, exclude_none=True)
+    payload = design.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if require_current and _upstream_change_reason(workspace_root, payload):
+        return None
+    return payload
 
 
-def _endpoint_content_matches(design: dict[str, Any], current: dict[str, Any]) -> bool:
-    """判断已确认设计所依据的接口定义是否仍与当前技术规划一致。
-
-    设计里存了确认当时的 `endpointContract`，因此可以逐字段比对：接口自身定义变了
-    （方法、路径、参数、schema 引用、错误码），或者它引用的类型 / 绑定实体变了，
-    映射就必须重新配置；只是技术规划整体被重写（措辞、顺序）则继续沿用。
-    """
-
-    previous = design.get("endpointContract")
-    if not isinstance(previous, dict) or not previous:
-        return False
-    if previous != current.get("endpoint"):
-        return False
+def _upstream_change_reason(workspace_root: str | Path, design: dict[str, Any]) -> str:
+    """整体指纹仅用于快速匹配，变化后只复核当前接口和它引用的列。"""
+    expected = design["basedOn"][0]["sha256"]
+    try:
+        if expected == technical_plan_sha256(workspace_root):
+            return ""
+    except ValueError:
+        return "无法读取当前技术规划，请先检查技术规划。"
+    current = endpoint_upstream_content(workspace_root, design["apiContractId"], design["endpointId"])
+    if not current:
+        return "技术规划中已找不到该接口，请检查接口绑定。"
+    reason = endpoint_change_reason(design["endpointContract"], current["endpoint"])
+    if reason:
+        return reason
     # 绑定的数据源快照也要能对上当前实体字段，否则映射指向的列可能已经不存在。
     entities = {str(item.get("id") or ""): item for item in current.get("entities") or []}
     for snapshot in design.get("sourceSnapshots") or []:
@@ -248,9 +229,10 @@ def _endpoint_content_matches(design: dict[str, Any], current: dict[str, Any]) -
             for column in details.get("columns") or []
             if isinstance(column, dict)
         }
-        if used_fields and not used_fields <= expected_fields:
-            return False
-    return True
+        missing = sorted(used_fields - expected_fields)
+        if missing:
+            return f"表 {table} 中找不到引用字段 {'、'.join(missing)}，请重新配置映射。"
+    return ""
 
 
 def endpoint_design_status(
@@ -273,18 +255,14 @@ def endpoint_design_status(
             return {"status": "stale", "designed": False, "reason": "API 设计需重新配置。"}
     except (OSError, UnicodeError, json.JSONDecodeError, AttributeError):
         return {"status": "stale", "designed": False, "reason": "API 设计产物无法读取。"}
-    current = read_endpoint_design(
-        workspace_root,
-        api_contract_id,
-        endpoint_id,
-        require_current=True,
-    )
-    if current is not None:
+    design = read_endpoint_design(workspace_root, api_contract_id, endpoint_id, require_current=False)
+    reason = _upstream_change_reason(workspace_root, design) if design else "字段映射格式无效，请重新配置。"
+    if not reason:
         return {"status": "confirmed", "designed": True, "reason": ""}
     return {
         "status": "stale",
         "designed": False,
-        "reason": "API 设计格式无效或 TechnicalPlan 已变化。",
+        "reason": reason,
     }
 
 

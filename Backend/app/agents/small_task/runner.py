@@ -28,6 +28,8 @@ _VALID_STATUSES = {
 def build_small_task_prompt(packet: dict[str, Any]) -> str:
     """把受限任务包编码为小任务 Agent 的唯一执行输入。"""
 
+    if packet.get("source") == "feature_verification.small_task":
+        return "请根据原文补齐本页缺漏，先读取证据指向的实现。\n" + compact_json(packet)
     if packet.get("verificationMode") == "platform_unit_test":
         return (
             "Inspect the diagnosed location first and make the smallest authorized edit. "
@@ -122,6 +124,8 @@ def invoke_small_task_agent(
             agent = bundle.integration_repair if restricted_repair else bundle.small_task
             if packet.get("verificationMode") == "platform_unit_test":
                 agent = bundle.unit_test_code_repair
+            elif packet.get("source") == "feature_verification.small_task":
+                agent = bundle.feature_repair
             return invoke_agent_with_tool_activity(
                 agent,
                 {"messages": [{"role": "user", "content": prompt}]},

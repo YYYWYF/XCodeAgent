@@ -43,7 +43,7 @@ from app.workspace.plan_documents import (
     load_project_plan_json,
 )
 from app.workspace.revision_draft_documents import load_revision_draft
-from app.workspace.spec_documents import load_requirement_spec_json, load_ui_designs_json
+from app.workspace.spec_documents import load_ui_designs_json
 
 
 def start_application_revision(state: ProjectState) -> dict[str, Any]:
@@ -231,10 +231,11 @@ def _create_technical_plan_draft(
     plans = workspace / WORKSPACE_ARTIFACT_DIR / "plans"
     specs = workspace / WORKSPACE_ARTIFACT_DIR / "specs"
     canonical_json = plans / "technical-plan.json"
-    formal_baseline = _load_json_object(canonical_json)
+    formal_baseline = load_project_plan_json(canonical_json)
     existing = deepcopy(existing_plan) if existing_plan is not None else deepcopy(formal_baseline)
-    requirement_spec = load_requirement_spec_json(specs / "requirement-spec.json")
-    product_plan = load_project_plan_json(plans / "product-plan.json")
+    from app.workspace.prd_documents import read_prd
+    bundle = read_prd(specs.parent)
+    requirement_spec, product_plan = bundle.spec, bundle.plan
     ui_designs = load_ui_designs_json(specs / "ui-designs.json")
     if not requirement_spec or not product_plan:
         raise ValueError("TechnicalPlan revision 缺少已确认 RequirementSpec/ProductPlan。")
@@ -245,6 +246,12 @@ def _create_technical_plan_draft(
         "application_config": read_application_config(workspace),
         "planning_adjustment_request": revision_request or active.request,
     }
+    from app.workspace.revision_draft_documents import revision_draft_directory
+    from app.workspace.technical_plan_documents import read_technical
+    source_path = canonical_json if existing_plan is None else (
+        revision_draft_directory(workspace, change_id=active.change_id, artifact_key="technical-plan") / "artifact.json"
+    )
+    output = {}
     artifact, errors = generate_technical_plan_revision(
         {
             "workspace": str(workspace), "workflow_scope": "application_planning",
@@ -252,6 +259,7 @@ def _create_technical_plan_draft(
             "ui_designs": ui_designs,
         },
         technical_input, deepcopy(existing), technical_input["planning_adjustment_request"],
+        source=read_technical(source_path).text, output=output,
     )
     if artifact is None:
         raise ValueError("TechnicalPlan revision 未完成：" + "；".join(errors[:12]))
@@ -261,7 +269,7 @@ def _create_technical_plan_draft(
     artifact = prune_unbased_deletions(artifact, formal_baseline)
     _validate_technical_plan(artifact, requirement_spec, product_plan, ui_designs, technical_input["application_config"])
     based_on_paths = {
-        "product-plan": plans / "product-plan.json",
+        "product-plan": specs / "product.json",
     }
     create_revision_draft(
         workspace,
@@ -270,7 +278,7 @@ def _create_technical_plan_draft(
         kind="technical_plan",
         target_id="application",
         canonical_json_path=canonical_json,
-        artifact=artifact,
+        artifact=artifact, markdown=output["source"],
         based_on_paths=based_on_paths,
     )
     metadata, artifact = load_revision_draft(
@@ -286,8 +294,9 @@ def _confirm_current_draft(workspace: Path, active: Any, artifact_key: str) -> N
     specs = workspace / WORKSPACE_ARTIFACT_DIR / "specs"
     if artifact_key != "technical-plan":
         raise ValueError("当前合同只允许确认 TechnicalPlan 草稿。")
-    requirement_spec = load_requirement_spec_json(specs / "requirement-spec.json")
-    product_plan = load_project_plan_json(plans / "product-plan.json")
+    from app.workspace.prd_documents import read_prd
+    bundle = read_prd(specs.parent)
+    requirement_spec, product_plan = bundle.spec, bundle.plan
     ui_designs = load_ui_designs_json(specs / "ui-designs.json")
     if not requirement_spec or not product_plan:
         raise ValueError("TechnicalPlan 确认缺少已确认上游。")
@@ -309,7 +318,7 @@ def _confirm_current_draft(workspace: Path, active: Any, artifact_key: str) -> N
         artifact_key=artifact_key,
         canonical_json_path=plans / "technical-plan.json",
         based_on_paths={
-            "product-plan": plans / "product-plan.json",
+            "product-plan": specs / "product.json",
         },
         prepare_artifact=prepare,
         validate_artifact=lambda artifact: _validate_technical_plan(
@@ -364,8 +373,9 @@ def _current_plan_state(workspace: Path) -> dict[str, Any]:
     specs = workspace / WORKSPACE_ARTIFACT_DIR / "specs"
     technical_path = plans / "technical-plan.json"
     technical_plan = load_project_plan_json(technical_path)
-    requirement_spec = load_requirement_spec_json(specs / "requirement-spec.json")
-    product_plan = load_project_plan_json(plans / "product-plan.json")
+    from app.workspace.prd_documents import read_prd
+    bundle = read_prd(specs.parent)
+    requirement_spec, product_plan = bundle.spec, bundle.plan
     ui_designs = load_ui_designs_json(specs / "ui-designs.json")
     if not isinstance(technical_plan, dict) or not product_plan:
         raise ValueError("正式产物收口后无法重新投影 TechnicalPlan。")

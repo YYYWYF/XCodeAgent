@@ -27,7 +27,8 @@ def page_artifacts_capabilities() -> dict[str, Any]:
     """公布页面/API 概览、明确检测与放弃动作的当前合同。"""
     return {"endpoint": "/page-artifacts/run", "transport": "ag-ui-sse", "actions": ["get", "abandon", "check_prerequisites"],
             "customEventName": "page-artifact", "stateSnapshotKey": "pageArtifact",
-            "targets": ["page", "endpoint"]}
+            "targets": ["page", "endpoint"], "pageAcceptanceCriteriaFields": ["id", "title"],
+            "pageAcceptanceCriteriaOptionalFields": ["waitingFor", "verificationPage", "result"]}
 
 
 @page_artifacts_router.post("/run")

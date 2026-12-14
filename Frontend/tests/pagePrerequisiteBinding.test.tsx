@@ -1,3 +1,4 @@
+import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Button, message } from 'antd'
@@ -19,6 +20,23 @@ const binding: PagePrerequisiteBindingProps = {
   onConfirm: async () => true
 }
 const flow = { stage: 'prerequisites', status: 'blocked', action: 'generate' } as const
+
+/** 失效接口显示后端定位到的字段，只有当前接口保存后才收起旧原因。 */
+test('前置检查展示失效字段和重新配置入口', () => {
+  const reason = '返回字段 currency 缺少映射，请补充配置。返回字段 amount 类型从 string 变为 number，请重新配置。'
+  const prerequisiteBinding = { ...binding, designs: [{ ...binding.designs[0], status: 'stale', reason }] }
+  const props = { flow, prerequisiteBinding, onAction: () => undefined }
+  const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, props))
+  for (const label of ['/api/orders', '接口映射需要更新', reason, '重新配置', '重新检测']) {
+    assert.ok(html.includes(label), label)
+  }
+  const saved = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    ...props, prerequisiteBinding: { ...prerequisiteBinding,
+      savedMappingKeys: new Set(['binding-thread:binding-run:orders-api:list']) }
+  }))
+  assert.doesNotMatch(saved, /currency|amount/)
+  assert.match(saved, /等待统一检测/)
+})
 
 test('步骤条下集中显示映射提示与配置入口，保存后待检测，检查运行中隐藏操作', () => {
   const props = { flow, prerequisiteBinding: binding, onAction: () => undefined }
@@ -115,7 +133,7 @@ test('页面和接口无会话重开仍显示当前缺项，操作失败仅提�
           ? { status: 'completed', detail: { ...api, status: 'pending' } }
           : { status: 'completed', overview: {
             ...('pageId' in target ? { page: { id: 'orders', name: '订单', path: '/orders',
-              description: '', goal: '', informationItems: [], confirmationStatus: 'confirmed' }, endpoints: [] }
+              description: '', goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' }, endpoints: [], entities: [] }
               : { endpoint: { ...api, name: '订单接口', contractName: '订单', method: 'GET', path: '/orders', summary: '' } }),
             tasks: [], files: [], taskPlanAvailable: false,
             flow: releaseAfterCheck ? (awaitingConfirmation
@@ -145,7 +163,7 @@ test('页面和接口无会话重开仍显示当前缺项，操作失败仅提�
         return 'pageId' in target ? createElement(PageArtifactOverview, {
           workspaceRoot: '/workspace', pageId: target.pageId, refreshKey,
           onDevelopmentAction: onAction, onConfigureApi: onConfigure,
-          onShowDesign: () => undefined, onShowFiles: () => undefined, onEndpointSelect: () => undefined,
+          onShowDesign: () => undefined, onShowFiles: () => undefined, catalog: emptyPageCatalog, onEndpointSelect: () => undefined,
           onConfirmPlan: () => undefined, onShowGenerationDetails: () => undefined, onModifyPage: async () => undefined
         }) : createElement(EndpointArtifactOverview, {
           workspaceRoot: '/workspace', target, refreshKey,

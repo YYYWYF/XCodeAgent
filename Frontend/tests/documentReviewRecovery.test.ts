@@ -1,23 +1,43 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { test } from 'node:test'
+import { createElement } from 'react'
+import { act, create, type ReactTestRenderer } from 'react-test-renderer'
+import { useActiveApplicationPlannings } from '../src/renderer/src/hooks/useActiveApplicationPlannings'
+import { useApplicationPlanningRuntimes } from '../src/renderer/src/hooks/useApplicationPlanningRuntimes'
+import { APPLICATIONS_CHANGED_EVENT } from '../src/renderer/src/service/applicationStorage'
+import { resolveApplicationPlanningThread } from '../src/renderer/src/service/planningThreadLocator'
 import { getApplicationLifecycle, getApplicationLifecycleSummary, openApplicationWorkspace } from '../src/renderer/src/service/applicationLifecycle'
-import type { ApplicationLifecycle } from '../src/renderer/src/typings'
+import type { ApplicationConfig, ApplicationLifecycle } from '../src/renderer/src/typings'
 import { ApplicationPlanningRuntime } from '../src/renderer/src/service/applicationPlanningRuntime'
-import { loadActiveApplicationPlannings, reduceApplicationPlanningCurrentState, type ApplicationPlanningCurrentState } from '../src/renderer/src/service/activeApplicationPlanning'
+import { reduceApplicationPlanningCurrentState, type ApplicationPlanningCurrentState } from '../src/renderer/src/service/activeApplicationPlanning'
 import { initialConnectionState } from '../src/renderer/src/service/connectionState'
 
-test('首页只按 Thread 事实判断完成，不按 lifecycle 阶段登记规划 Runtime', async () => {
+test('首页和索引通知不预读规划，打开选中项目只定位和读取一次真实规划线程', async () => {
   const previousWindow = globalThis.window
   const previousFetch = globalThis.fetch
-  const application = { id: 'attach-completed', workspaceRoot: '/attach-completed', name: '校准完成', lastOpenedAt: 1 }
+  const application = { id: 'attach-completed', workspaceRoot: '/attach-completed', appName: '校准完成', lastOpenedAt: 1 } as ApplicationConfig
+  let controller!: ReturnType<typeof useActiveApplicationPlannings>
+  let runtimes!: ReturnType<typeof useApplicationPlanningRuntimes>
+  let root: ReactTestRenderer | undefined
+  let indexReads = 0
+  /** 同时挂载常驻规划和执行器，覆盖入口与挂载 effect 争用同一次读取的时序。 */
+  function Harness(): null {
+    controller = useActiveApplicationPlannings({ onOpenWorkbench: () => undefined })
+    runtimes = useApplicationPlanningRuntimes({
+      activePlannings: controller.activePlannings, getPlanningState: controller.getPlanningState,
+      dispatchPlanningEvent: controller.dispatchPlanningEvent,
+      publishContent: () => {}, publishReply: () => {}, publishWorkflow: () => {},
+      onTechnicalPlanConfirmed: async () => false, onRevisionContinuation: async () => {}
+    })
+    return null
+  }
   const inputs: Array<{ action: string; includeRecovery?: boolean; threadId?: string }> = []
-  Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: {
+  Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), {
     localStorage: { setItem: () => undefined, getItem: () => null },
     devAgentStudio: { agentBaseUrl: 'http://attachment-completed.test',
-      applications: { load: async () => ({ applications: [application] }) },
-      workspace: { readApplication: async () => ({ application: { appName: application.name } }) } }
-  } })
+      applications: { load: async () => { indexReads++; return { applications: [application] } } } }
+  }) })
   /** 使用官方 AG-UI 客户端模拟摘要与正式校准之间发生的阶段变化。 */
   globalThis.fetch = async (_url, init) => {
     const request = JSON.parse(String(init?.body))
@@ -54,10 +74,21 @@ test('首页只按 Thread 事实判断完成，不按 lifecycle 阶段登记规�
       { headers: { 'Content-Type': 'text/event-stream' } })
   }
   try {
-    assert.deepEqual(await loadActiveApplicationPlannings(), [])
-    assert.deepEqual(inputs.map((input) => input.action), ['resolveThread', 'getFacts'])
-    assert.equal(inputs[1].threadId, 'current-checkpoint-thread')
+    await act(async () => { root = create(createElement(Harness)) })
+    await act(async () => { window.dispatchEvent(new Event(APPLICATIONS_CHANGED_EVENT)) })
+    assert.equal(indexReads, 0)
+    assert.equal(inputs.length, 0)
+    const lifecycle = await openApplicationWorkspace(application)
+    const threadId = await resolveApplicationPlanningThread(application)
+    await act(async () => {
+      const planning = controller.startPlanning(application, threadId, lifecycle, false, true)
+      await runtimes.ensureRuntime(planning).ensureStarted()
+    })
+    assert.deepEqual(inputs.map((input) => input.action), ['workspace_attach', 'resolveThread', 'getFacts'])
+    assert.equal(inputs[2].threadId, 'current-checkpoint-thread')
+    assert.equal(controller.getPlanningState(application.id)?.recovery?.classification, 'completed')
   } finally {
+    await act(async () => { root?.unmount() })
     globalThis.fetch = previousFetch
     Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: previousWindow })
   }

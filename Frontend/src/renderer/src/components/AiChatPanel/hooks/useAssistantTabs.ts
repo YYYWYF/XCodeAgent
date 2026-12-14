@@ -72,18 +72,9 @@ export function useAssistantTabs(
   closeTab: (key: string, targetView?: string) => AssistantTab | undefined
   closeSessionTabs: (sessionId: string) => void
 } {
-  const [state, setState] = useState<TabState>(() => ({
-    scope,
-    views: {
-      [view]: {
-        tabs: view === 'application' && conversation ? [conversation] : [],
-        activeKey: view === 'application' ? conversation?.key : undefined
-      }
-    }
-  }))
+  // 目录加载中或没有可选产物时也保持空栏。当前会话仅更新已打开的标签，不主动打开对话。
+  const [state, setState] = useState<TabState>(() => ({ scope, views: {} }))
   const stateRef = useRef(state)
-  const conversationRef = useRef(conversation)
-  conversationRef.current = conversation
 
   /** 只更新点击时所属产物的内存视图，其他产物的标签和选中项原样保留。 */
   const commit = useCallback(
@@ -163,15 +154,12 @@ export function useAssistantTabs(
     }
   }, [closeTab])
 
-  /** 通用会话区沿用自动打开；产物区只由原有入口打开，浏览切换不会带入别处会话。 */
+  /** 切换应用或迭代时丢弃旧标签，同一范围内切换产物仍保留各自的标签。 */
   useEffect(() => {
-    const currentConversation = conversationRef.current
-    if (view !== 'application' || !currentConversation) {
-      commit((current) => current)
-      return
-    }
-    openTab(currentConversation)
-  }, [scope, view, conversation?.key, commit, openTab])
+    if (stateRef.current.scope === scope) return
+    stateRef.current = { scope, views: {} }
+    setState(stateRef.current)
+  }, [scope])
 
   const views = state.scope === scope ? state.views : {}
   const visible = views[view] || { tabs: [] }

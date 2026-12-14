@@ -34,6 +34,8 @@ from app.services.stage_artifacts import ArtifactStateGraph, load_stage_artifact
 from app.services.stage_prerequisites import StagePrerequisiteError, regeneration_for_retry
 from app.services.workflow_input_artifacts import pregraph_artifact_values
 from app.workspace.endpoint_design_documents import endpoint_design_path, technical_plan_sha256
+from app.workspace.technical_plan_documents import persist_technical
+from app.workspace.technical_plan_source import parse_source, render_source
 from app.workspace.task_documents import build_task_plan_sha256, write_build_task_plan_json
 from tests.managed_database_http_fixture import saas_success
 from tests.test_confirmed_build_task_plan_loader import _confirmed_plan
@@ -63,7 +65,9 @@ class ManagedDatabaseMetadataTests(unittest.TestCase):
         self.application_path.write_text(json.dumps(self.application))
         self.plan = {"api_contracts": [{"id": "orders", "endpoints": [{"id": "list", "method": "GET", "path": "/orders",
             "parameters": [{"name": "id", "in": "query", "schema": {"type": "integer"}}]}]}]}
-        (folder / "plans" / "technical-plan.json").write_text(json.dumps(self.plan))
+        self.plan = parse_source(render_source(self.plan))
+        self.plan.update(artifact_type="technical-plan", confirmation_status="confirmed")
+        persist_technical(folder / "plans" / "technical-plan.json", self.plan)
         self.columns = [
             {"name": "id", "type": "bigint", "nullable": False, "primaryKey": True, "autoIncrement": True, "defaultValue": None, "description": "主键"},
             {"name": "is_deleted", "type": "tinyint(1)", "nullable": False, "primaryKey": False, "autoIncrement": False, "defaultValue": "0", "description": "是否删除"},
@@ -206,11 +210,9 @@ class ManagedDatabaseMetadataTests(unittest.TestCase):
             workspace = str(self.root)
             _write_ready_workbench_lifecycle(workspace)
             base = self.application_path.parent
-            self.plan.update(artifact_type="technical-plan", confirmation_status="confirmed")
-            (base / "plans/technical-plan.json").write_text(json.dumps(self.plan))
-            (base / "specs").mkdir()
-            for relative in ("specs/requirement-spec.json", "plans/product-plan.json"):
-                (base / relative).write_text(json.dumps({"confirmation_status": "confirmed", "pages": []}))
+            from app.workspace.prd_documents import persist_prd, prepare_prd
+            from tests.test_merged_prd import MARKDOWN
+            persist_prd(base, prepare_prd(base, MARKDOWN, confirmed=True), promote=True)
             design = self.confirm_query_mapping()["design"]
             formal = _confirmed_plan()
             unit = "backend:module:orders"

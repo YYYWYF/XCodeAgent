@@ -1,8 +1,51 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { WORKSPACE_ARTIFACT_DIR_NAME } from './branding'
-import { PRODUCT_PLAN_SCHEMA_VERSION } from './planningArtifactStatus'
 import type { PlanningCatalogIssue } from '../shared/planningCatalog'
+
+/** 从已核对指纹的技术原稿恢复开发大纲需要的名称和说明。复杂规则由后端校验。 */
+function technicalCatalogText(plan: Record<string, unknown>, text: string): void {
+  if (createHash('sha256').update(text).digest('hex') !== plan.sourceSha256) {
+    throw new SyntaxError('技术规划索引与原文不一致')
+  }
+  const tables = new Map<string, string[][]>()
+  let current: string[][] | undefined
+  /** 解开原文表格中为防止断行、断列而保留的转义。 */
+  const decode = (value: string): string => value.trim().replace(/^`([^`]+)`$/, '$1')
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  for (const line of text.split(/\r?\n/)) {
+    const heading = /^#{1,6}\s+(.+?)\s*$/.exec(line.trim())
+    if (heading) {
+      current = []
+      tables.set(heading[1], current)
+    } else if (current && line.includes('|')) {
+      current.push(line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((s) => decode(s.replace(/\\\|/g, '|'))))
+    }
+  }
+  type Item = Record<string, unknown>
+  /** 只按表头和稳定身份关联，防止编辑后把相邻接口名称贴错。 */
+  function join(section: string, items: Item[], id: string, columns: Record<string, string>): void {
+    if (!items.length) return
+    const [headers, , ...rows] = tables.get(section) || []
+    if (!headers || rows.length !== items.length) throw new SyntaxError('缺少技术规划目录 ' + section)
+    items.forEach((item, i) => {
+      if (rows[i][headers.indexOf(id)] !== item[id === '字段' ? 'name' : 'id']) throw new SyntaxError('技术规划身份不匹配')
+      for (const [name, key] of Object.entries(columns)) item[key] = rows[i][headers.indexOf(name)]
+    })
+  }
+  // 删除记录只供清理和差异展示，当前原文中没有这些行。
+  const entities = (plan.entities as Item[]).filter((item) => item._change_status !== 'deleted')
+  const contracts = (plan.api_contracts as Item[]).filter((item) => item._change_status !== 'deleted')
+  join('实体', entities, '标识', { 名称: 'name', 说明: 'description' })
+  for (const entity of entities) join('实体字段 ' + entity.id, (entity.fields || []) as Item[], '字段', { 名称: 'label' })
+  join('接口分组', contracts, '标识', { 名称: 'name' })
+  for (const contract of contracts) {
+    const endpoints = (contract.endpoints as Item[]).filter((item) => item._change_status !== 'deleted')
+    join('接口 ' + contract.id, endpoints, '接口', { 名称: 'name', 说明: 'summary' })
+  }
+}
 
 /** 校验目录所需的当前数组和稳定标识，避免格式损坏被投影器悄悄转换为空目录。 */
 function validCatalog(plan: Record<string, unknown>, source: 'productPlan' | 'technicalPlan'): boolean {
@@ -11,7 +54,7 @@ function validCatalog(plan: Record<string, unknown>, source: 'productPlan' | 'te
     Array.isArray(value) && value.every((item) => item && typeof item === 'object' &&
       !Array.isArray(item) && typeof item[id] === 'string' && item[id].trim())
   if (!records(plan.pages, 'pageId')) return false
-  if (source === 'productPlan') return true
+  if (source === 'productPlan') return plan.pages.length > 0
   return records(plan.entities, 'id') && records(plan.api_contracts, 'id') &&
     plan.api_contracts.every((contract) => records(contract.endpoints, 'id') &&
       contract.endpoints.every((endpoint) => typeof endpoint.path === 'string' && endpoint.path.trim()))
@@ -55,14 +98,8 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
   } = { missing: [], invalid: [], catalogIssues: [] }
   result.changeSnapshot = await readDevelopmentChangeSnapshot(workspaceRoot)
   const artifacts = [
-    { relativePath: 'specs/requirement-spec.md', format: 'markdown' },
-    { relativePath: 'specs/requirement-spec.json', format: 'json' },
-    { relativePath: 'plans/product-plan.md', format: 'markdown' },
-    {
-      relativePath: 'plans/product-plan.json', format: 'json',
-      contractField: 'schema_version', contractValue: PRODUCT_PLAN_SCHEMA_VERSION,
-      target: 'productPlan'
-    },
+    { relativePath: 'specs/product.md', format: 'markdown' },
+    { relativePath: 'specs/product.json', format: 'json', target: 'productPlan' },
     {
       relativePath: 'plans/technical-plan.json', format: 'json',
       draftRelativePath: 'drafts/plans/technical-plan.json',
@@ -70,6 +107,7 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
     }
   ] as const
 
+  let prd = ''
   for (const artifact of artifacts) {
     let relativePath: string = artifact.relativePath
     /** 将当前目录源的真实读取失败单独返回，待确认状态不属于读取失败。 */
@@ -84,8 +122,14 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         if ('draftRelativePath' in artifact) relativePath = artifact.draftRelativePath
         content = await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath), 'utf8')
       } catch (error) {
-        // 草稿尚不存在时仍读取已有正式计划，不要求旧应用创建草稿目录。
+        // 草稿整对都不存在时才使用正式计划，孤立原文不能被旧正式版本遮住。
         if (!('draftRelativePath' in artifact) || (error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
+        const source = path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath.replace(/\.json$/, '.md'))
+        const hasSource = await fs.stat(source).then(() => true, (reason: NodeJS.ErrnoException) => {
+          if (reason.code !== 'ENOENT') throw reason
+          return false
+        })
+        if (hasSource) throw error
         relativePath = artifact.relativePath
         content = await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath), 'utf8')
       }
@@ -94,7 +138,10 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         reportIssue('invalid')
         continue
       }
-      if (artifact.format === 'markdown') continue
+      if (artifact.format === 'markdown') {
+        prd = content
+        continue
+      }
       const value: unknown = JSON.parse(content)
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         result.invalid.push(relativePath)
@@ -112,6 +159,47 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         result.invalid.push(relativePath)
         reportIssue('invalid')
         continue
+      }
+      if ('target' in artifact && artifact.target === 'technicalPlan') {
+        if (relativePath === artifact.draftRelativePath && plan.confirmation_status === 'confirmed') {
+          throw new SyntaxError('技术规划草稿不能标记为已确认')
+        }
+        relativePath = relativePath.replace(/\.json$/, '.md')
+        technicalCatalogText(plan, await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath), 'utf8'))
+        relativePath = relativePath.replace(/\.md$/, '.json')
+      }
+      if ('target' in artifact && artifact.target === 'productPlan') {
+        // 先核对原文指纹，再从同一条页面索引读取路由、标题和操作。
+        if (!prd || createHash('sha256').update(prd).digest('hex') !== plan.sourceSha256) {
+          throw new SyntaxError('产品索引与原文不一致')
+        }
+        const lines = prd.split(/\r?\n/)
+        const seen = new Set<string>()
+        const pages = (plan.pages as Record<string, unknown>[]).map((page) => {
+          const start = Number(/^L(\d+)-L\d+$/.exec(String(page.sourceRef))?.[1])
+          const heading = lines[start - 1] || ''
+          // 与后端 parse_prd 一致，页面规划下的二级标题是页面，三级标题是功能。
+          const [, id, name] = /^\s*##\s+页面\s+`(\w+)`\s+(.+)$/.exec(heading) || []
+          if (!name || id !== page.pageId || seen.has(id) || typeof page.path !== 'string' || !page.path) {
+            throw new SyntaxError('页面索引与原文不一致')
+          }
+          seen.add(id)
+          return { ...page, name: name.trim() }
+        })
+        // 删除页已不在原文中，仍需向开发目录提供清理依据。
+        const deleted: Record<string, unknown>[] = []
+        if (plan.deletedPages !== undefined) {
+          if (!Array.isArray(plan.deletedPages)) throw new SyntaxError('页面删除记录无效')
+          for (const page of plan.deletedPages) {
+            if (!page || typeof page.pageId !== 'string' || !page.pageId || seen.has(page.pageId) ||
+              typeof page.name !== 'string' || typeof page.path !== 'string') {
+              throw new SyntaxError('页面删除记录缺失或重复')
+            }
+            seen.add(page.pageId)
+            deleted.push({ pageId: page.pageId, name: page.name, path: page.path, _change_status: 'deleted' })
+          }
+        }
+        plan.pages = [...pages, ...deleted]
       }
       // 保留待确认错误使整体 ready 继续为 false；只向浏览目录提供当前契约内容，不提交或确认草稿。
       if (plan.confirmation_status !== 'confirmed') result.invalid.push(relativePath)

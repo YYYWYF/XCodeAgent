@@ -291,19 +291,6 @@ def synchronize_requirement_spec_markdown_confirmation_status(
     return re.sub(r"^- 状态：.*$", status_line, markdown, count=1, flags=re.MULTILINE)
 
 
-def write_requirement_spec_document(
-    state: dict[str, Any],
-    spec: dict[str, Any],
-) -> str:
-    """把已确认的 RequirementSpec 写入当前状态指定的 Markdown 与 JSON。"""
-
-    path = requirement_spec_markdown_path(state)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_requirement_spec_markdown(spec), encoding="utf-8")
-    write_requirement_spec_json(state, spec)
-    return str(path)
-
-
 def requirement_spec_markdown_path(state: dict[str, Any]) -> Path:
     """返回当前状态关联的需求 Markdown 路径。"""
 
@@ -311,7 +298,7 @@ def requirement_spec_markdown_path(state: dict[str, Any]) -> Path:
     return (
         Path(existing_path)
         if existing_path and str(existing_path).endswith(".md")
-        else workflow_artifact_root(state) / "specs" / "requirement-spec.md"
+        else workflow_artifact_root(state) / "specs" / "product.md"
     )
 
 
@@ -340,61 +327,34 @@ def requirement_spec_draft_markdown_path(state: dict[str, Any]) -> Path:
         and _is_requirement_spec_draft_path(state, candidate)
     ):
         return candidate
-    return workflow_artifact_root(state) / "drafts" / "specs" / "requirement-spec.md"
+    return workflow_artifact_root(state) / "drafts" / "specs" / "product.md"
 
 
 def confirmed_requirement_spec_markdown_path(state: dict[str, Any]) -> Path:
     """返回用户确认后正式 RequirementSpec Markdown 的路径。"""
 
-    return workflow_artifact_root(state) / "specs" / "requirement-spec.md"
+    return workflow_artifact_root(state) / "specs" / "product.md"
 
 
 def confirmed_requirement_spec_json_path(state: dict[str, Any]) -> Path:
     """返回用户确认后正式 RequirementSpec JSON 的路径。"""
 
-    return workflow_artifact_root(state) / "specs" / "requirement-spec.json"
+    return workflow_artifact_root(state) / "specs" / "product.json"
 
 
-def write_requirement_spec_draft_document(
-    state: dict[str, Any],
-    spec: dict[str, Any],
-) -> str:
-    """把模型生成的 RequirementSpec 写入待确认草稿目录。"""
-
-    path = requirement_spec_draft_markdown_path(state)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_requirement_spec_markdown(spec), encoding="utf-8")
-    write_requirement_spec_draft_json(state, spec)
-    return str(path)
+def write_requirement_spec_draft_document(state: dict[str, Any], spec: dict[str, Any]) -> str:
+    """仅返回已联合保存的需求草稿路径，不能用需求视图覆盖原稿。"""
+    from app.workspace.prd_documents import require_saved_prd_view
+    return require_saved_prd_view(workflow_artifact_root(state) / "drafts", "requirement_spec", spec)["requirement_spec_path"]
 
 
 def write_confirmed_requirement_spec_document(
-    state: dict[str, Any],
-    spec: dict[str, Any],
-    markdown: str | None = None,
+    state: dict[str, Any], spec: dict[str, Any], markdown: str | None = None,
 ) -> str:
-    """将已确认需求从草稿提升为正式 Markdown/JSON，并清理生成的草稿副本。"""
-
-    markdown_path = confirmed_requirement_spec_markdown_path(state)
-    json_path = confirmed_requirement_spec_json_path(state)
-    markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    confirmed_markdown = synchronize_requirement_spec_markdown_confirmation_status(
-        markdown if markdown is not None else render_requirement_spec_markdown(spec),
-        spec,
-    )
-    markdown_path.write_text(confirmed_markdown, encoding="utf-8")
-    json_path.write_text(
-        json.dumps(spec, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    draft_markdown_path = requirement_spec_draft_markdown_path(state)
-    draft_json_path = requirement_spec_draft_json_path(state)
-    for draft_path in (draft_markdown_path, draft_json_path):
-        try:
-            draft_path.unlink()
-        except FileNotFoundError:
-            pass
-    return str(markdown_path)
+    """仅返回已经联合确认的正式文件，禁止单独提升需求。"""
+    from app.workspace.prd_documents import require_saved_prd_view
+    fields = require_saved_prd_view(workflow_artifact_root(state), "requirement_spec", spec, markdown=markdown)
+    return fields["requirement_spec_path"]
 
 
 def edited_requirement_spec_markdown(
@@ -415,7 +375,7 @@ def requirement_spec_json_path(state: dict[str, Any]) -> Path:
     return (
         Path(existing_path)
         if existing_path
-        else workflow_artifact_root(state) / "specs" / "requirement-spec.json"
+        else workflow_artifact_root(state) / "specs" / "product.json"
     )
 
 
@@ -430,40 +390,17 @@ def requirement_spec_draft_json_path(state: dict[str, Any]) -> Path:
         and _is_requirement_spec_draft_path(state, candidate)
     ):
         return candidate
-    return workflow_artifact_root(state) / "drafts" / "specs" / "requirement-spec.json"
-
-
-def write_requirement_spec_draft_json(
-    state: dict[str, Any],
-    spec: dict[str, Any],
-) -> str:
-    """把待确认 RequirementSpec 的内部结构化状态写入草稿 JSON。"""
-
-    path = requirement_spec_draft_json_path(state)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(spec, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    return str(path)
-
-
-def write_requirement_spec_json(state: dict[str, Any], spec: dict[str, Any]) -> str:
-    path = requirement_spec_json_path(state)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(spec, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    return str(path)
+    return workflow_artifact_root(state) / "drafts" / "specs" / "product.json"
 
 
 def load_requirement_spec_json(path: str | Path) -> dict[str, Any]:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    """从当前需求索引及原稿重建业务视图。"""
+    from app.workspace.prd_documents import read_prd_index
+    return read_prd_index(Path(path)).spec
 
 
 def ui_designs_json_path(state: dict[str, Any]) -> Path:
-    """返回工作区下 UI设计稿索引 JSON 的路径，与 requirement-spec.json 同目录。"""
+    """返回工作区下 UI设计稿索引 JSON 的路径，与 product.json 同目录。"""
 
     return workflow_artifact_root(state) / "specs" / "ui-designs.json"
 

@@ -173,6 +173,29 @@
   color: var(--wb-accent);
   font-size: 20px;
 }
+// 展开按钮覆盖整个标题行，接口快捷入口和“浏览代码”单独接收点击。
+.@{class-prefix}-page-artifact-overview :is(.@{class-prefix}-page-relation-row, .@{class-prefix}-page-artifact-section-heading):has(> .@{class-prefix}-page-relation-toggle) {
+  position: relative;
+  padding-inline-end: 44px;
+  > .@{class-prefix}-page-relation-toggle {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 0 14px;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: var(--wb-text-secondary);
+    font-size: 13px;
+    cursor: pointer;
+    &:hover { color: var(--wb-accent); }
+  }
+  > .@{class-prefix}-page-artifact-text-link {
+    position: relative;
+  }
+}
 .@{class-prefix}-page-artifact-caption {
   color: var(--wb-text-secondary);
   font-size: 11px;

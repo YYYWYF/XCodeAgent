@@ -26,6 +26,7 @@ from app.persistence.checkpoints import close_workflow_checkpointer_for_workspac
 from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.execution_recovery_executor import _apply_application_planning_transaction_authority
+from app.workspace.technical_plan_source import render_source
 from app.services.technical_plan_carryover import (
     drop_generated_fields,
     write_technical_plan_carryover,
@@ -43,10 +44,6 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
 
         self.harness = TechnicalPlanningRecoveryJourneyHarness()
         self.addAsyncCleanup(self._cleanup_harness)
-        self.scope = patch("app.graph.nodes.application_technical_planning.resolve_technical_plan_revision_scope",
-                           return_value=({}, {}, []))
-        self.resolve_scope = self.scope.start()
-        self.addCleanup(self.scope.stop)
 
     async def _cleanup_harness(self) -> None:
         """先关闭 checkpoint 连接，再清理测试工作区。"""
@@ -143,7 +140,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             "pages": [{"pageId": "home", "references": {}}],
         }
         write_technical_plan_carryover(
-            self.harness.workspace, source_branch="v1_5", plan=carried,
+            self.harness.workspace, source_branch="v1_5", plan=carried, markdown=render_source(carried),
         )
         state = self._state(
             ApplicationPlanningOperation.REVISE, current, current,
@@ -356,10 +353,6 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             proposed["endpoints"][0]["summary"] = "用户本次修改的接口说明"
             proposed["endpoints"] = [item for item in proposed["endpoints"] if item["id"] != removed["id"]]
             proposed["endpoints"][1]["summary"] = "模型顺手改写但必须丢弃"
-            self.resolve_scope.return_value = ({item["id"]: {
-                "contract_id": contract["id"], "method": item["method"], "path": item["path"],
-                "deleted": item["id"] == removed["id"],
-            } for item in (change, removed)}, {}, [])
             pending = before.tasks[0].interrupts[0].value
             changeset = _changeset(baseline, request, [
                 {"op": "replace", "path": f"/api_contracts/{contract['id']}/endpoints/{change['id']}/summary",
@@ -438,10 +431,6 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             candidate = deepcopy(baseline)
             candidate["api_contracts"][0]["endpoints"][0]["path"] = new_path
             pending = before.tasks[0].interrupts[0].value
-            self.resolve_scope.return_value = ({endpoint["id"]: {
-                "contract_id": contract["id"], "method": endpoint["method"], "path": old_path,
-                "new_path": new_path, "deleted": False,
-            }}, {}, [])
 
             changeset = _changeset(baseline, request, [{
                 "op": "replace", "path": f"/api_contracts/{contract['id']}/endpoints/{endpoint['id']}/path",
@@ -498,8 +487,11 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             path = technical_plan_draft_json_path({"workspace": str(harness.workspace)})
             prior_bytes = path.read_bytes()
             request = "删除 /api/canteen-evaluations/canteens 接口"
-            self.resolve_scope.return_value = ({}, {}, ["未匹配到该路径，请补充要删除的接口。"])
-            with patch("app.graph.nodes.planning._generate_valid_technical_plan") as model:
+            with (
+                patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset",
+                      return_value=["未匹配到该路径，请补充要删除的接口。"]),
+                patch("app.graph.nodes.planning._generate_valid_technical_plan") as model,
+            ):
                 frames = [frame async for frame in build_workflow_ag_ui_stream(
                     graph=harness.graph,
                     payload={
@@ -567,9 +559,6 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                     patch("app.graph.nodes.planning._attach_technical_plan_contracts", side_effect=lambda _state, plan: plan),
                     patch("app.graph.nodes.planning._project_plan_validation_errors", return_value=[]),
                 ):
-                    self.resolve_scope.return_value = ({_endpoint(current)["id"]: {
-                        "contract_id": "greeting_contract", "method": "GET", "path": _endpoint(current)["path"], "deleted": False,
-                    }}, {}, [])
                     result = technical_planning_generate(state)
                 model.assert_called_once()
                 self.assertEqual(_endpoint(result["technical_plan_candidate"])["summary"], "本次修订")
@@ -750,7 +739,6 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             patch("app.graph.nodes.planning._attach_technical_plan_contracts", side_effect=lambda _state, plan: plan),
             patch("app.graph.nodes.planning._project_plan_validation_errors", return_value=[]),
         ):
-            self.resolve_scope.return_value = ({}, {"greeting_contract": {"MorningGreetingResponse"}}, [])
             result = technical_planning_generate(state)
         self.assertIn("greetingText", _contract(result["technical_plan_candidate"])["schemas"]["MorningGreetingResponse"]["properties"])
         self.assertEqual(_endpoint(result["technical_plan_diff"])["_change_status"], "modified")
@@ -797,7 +785,7 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["application_planning_recovery_boundary"]["boundary"], "review_ready")
 
     def test_ambiguous_and_unmatched_paths_stop_before_changeset(self) -> None:
-        """目标歧义先进入澄清，不能调用 ChangeSet 或旧候选生成器。"""
+        """修订模型提出业务问题时不执行修改或回退整稿生成。"""
 
         from tests.test_technical_plan_content_changes import _base_plan, _contract, _endpoint
         base = _base_plan()
@@ -816,9 +804,10 @@ class TechnicalPlanningRepairBaselineTests(unittest.IsolatedAsyncioTestCase):
                 with (
                     patch("app.graph.nodes.application_technical_planning._technical_plan_review_baseline", return_value=base),
                     patch("app.graph.nodes.planning._technical_planning_requirement_spec", return_value={}),
+                    patch("app.agents.main.technical_plan_revision.plan_technical_plan_changeset",
+                          return_value=[f"请补充目标：{expected}"]),
                     patch("app.graph.nodes.planning._generate_valid_technical_plan") as model,
                 ):
-                    self.resolve_scope.return_value = ({}, {}, [f"请补充目标：{expected}"])
                     result = technical_planning_generate(state)
                 model.assert_not_called()
                 self.assertEqual(result["technical_plan_candidate"], {})

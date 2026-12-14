@@ -64,10 +64,6 @@ from app.services.ui_design_project_setup import (
     ui_design_project_dir,
 )
 from app.tools.ask_user import AskUserQuestion, build_ask_user_payload
-from app.workspace.product_plan_documents import (
-    render_product_plan_markdown,
-    write_confirmed_product_plan_documents,
-)
 from app.workspace.spec_documents import (
     load_ui_designs_json,
     ui_designs_json_path,
@@ -144,9 +140,7 @@ def _ui_design_confirmation_payload(
 ) -> dict[str, Any]:
     """构造 UI确认待确认交互载荷，附带页面设计稿摘要供前端渲染。
 
-    `product_plan_override` 用于 adjust 路径：本函数被调用时新 ProductPlan 还没
-    写回 state（state 的写入发生在返回值里），但渲染 clarification.pages 必须用
-    新 plan，否则产品事实（页面 actions/items）与 ui_designs 引用的哈希不一致。
+    调整时传入本次引用的已确认产品视图，确保页面摘要与设计稿使用同一份规划。
     """
 
     product_plan = (
@@ -491,15 +485,7 @@ def _diff_adjusted_page_product_facts(
     spec_page: dict[str, Any],
     new_code: str,
 ) -> tuple[list[str], list[str]]:
-    """从调整后的 TSX 静态标记里反推"哪些 ProductPlan 声明的 action/item 已不在代码里"。
-
-    用户在调整指令里主动删除某个按钮/板块时，代码里对应的 data-action-id /
-    data-information-item-id 会消失；但 ProductPlan 仍声明它们，下一次调整会被
-    「Render every declared action」规则带回去（用户已报告的 bug）。这里把这些
-    "ProductPlan 声明了但代码里没了"的 id 提取出来，调用方据此同步 ProductPlan。
-
-    返回 (removed_action_ids, removed_information_item_ids)。
-    """
+    """找出调整稿缺失的已确认操作和信息，不能据此反向删减产品规划。"""
 
     inspection = inspect_ui_code_bindings(new_code)
     actual_actions = set(inspection.get("actions") or {})
@@ -518,49 +504,6 @@ def _diff_adjusted_page_product_facts(
     removed_actions = sorted(declared_actions - actual_actions)
     removed_items = sorted(declared_items - actual_items)
     return removed_actions, removed_items
-
-
-def _remove_page_product_facts(
-    product_plan: dict[str, Any],
-    page_id: str,
-    removed_action_ids: list[str],
-    removed_item_ids: list[str],
-) -> dict[str, Any]:
-    """返回从指定页面里删掉一组 action / information_item 后的新 ProductPlan。
-
-    只动目标 pageId 的 actions / information_items 两个字段，其它字段（含
-    confirmation_status / version / app 等）原样保留 —— ProductPlan 仍是
-    已确认产物，只是页面粒度的子集被收缩。调用方负责落盘与哈希刷新。
-    """
-
-    if not removed_action_ids and not removed_item_ids:
-        return product_plan
-    removed_actions_set = set(removed_action_ids)
-    removed_items_set = set(removed_item_ids)
-    pages = product_plan.get("pages") if isinstance(product_plan.get("pages"), list) else []
-    new_pages: list[dict[str, Any]] = []
-    for page in pages:
-        if not isinstance(page, dict):
-            new_pages.append(page)
-            continue
-        pid = str(page.get("pageId") or page.get("id") or "").strip()
-        if pid != page_id:
-            new_pages.append(page)
-            continue
-        actions = [
-            item
-            for item in page.get("actions") or []
-            if isinstance(item, dict)
-            and str(item.get("actionId") or "").strip() not in removed_actions_set
-        ]
-        items = [
-            item
-            for item in page.get("information_items") or []
-            if isinstance(item, dict)
-            and str(item.get("itemId") or "").strip() not in removed_items_set
-        ]
-        new_pages.append({**page, "actions": actions, "information_items": items})
-    return {**product_plan, "pages": new_pages}
 
 
 def _product_plan_hash_for(plan: dict[str, Any]) -> str:
@@ -584,14 +527,7 @@ async def _apply_adjust_pages(
     一个 run 内顺序处理（不并发，避免 LLM 限流/写冲突），每页完成推送流式进度，
     前端显示"正在调整第 X/N 页"。失败的页标记 generation_failed，继续处理其他页。
 
-    返回 `(ui_designs, product_plan)`：
-    - `ui_designs` 是调整后的页面清单（含每页最新 status / code_path / code）。
-    - `product_plan` 是同步后的 ProductPlan：把"调整后的 TSX 已不再渲染"的 action /
-      information_item 从对应页面里删掉。这是必须的 —— ProductPlan 是 UI 生成 prompt
-      的产品事实来源，如果不同步，下一轮调整会被「Render every declared action」
-      规则把用户上一轮删掉的按钮又带回去。删除采用最小收缩：只动目标 pageId 的
-      actions / information_items，其它字段（含 confirmation_status / version / app）
-      原样保留。
+    返回调整后的设计稿和原有产品视图。业务范围变化必须回到需求文档联合确认。
     """
 
     raw_ids = action.get("pageIds")
@@ -747,6 +683,11 @@ async def _apply_adjust_pages(
                     generate_page_react_code,
                     spec_page, page_key, project_dir, instruction=instruction,
                 )
+            # 先验证再替换文件。设计稿漏画不能改变已确认的原稿、覆盖关系或验收基线。
+            removed_actions, removed_items = _diff_adjusted_page_product_facts(spec_page, code)
+            if removed_actions or removed_items:
+                missing = "、".join([*removed_actions, *removed_items])
+                raise ValueError(f"调整稿缺少已确认的操作或信息项 {missing}。若需删除，请先修订需求文档。")
             code_path = persist_page_code(project_dir, page_key, code)
             pages[idx] = build_ui_page_manifest(
                 spec_page,
@@ -755,25 +696,6 @@ async def _apply_adjust_pages(
                 code=code,
                 status="confirmed",
             )
-            # 同步 ProductPlan：删掉"调整后的 TSX 已不再渲染"的 action/item。
-            # 否则下一轮调整的 prompt 仍把它们列为「必须渲染的产品事实」，
-            # 模型会把用户上一轮删掉的按钮/板块又加回来。
-            removed_action_ids, removed_item_ids = _diff_adjusted_page_product_facts(
-                spec_page, code
-            )
-            if removed_action_ids or removed_item_ids:
-                product_plan = _remove_page_product_facts(
-                    product_plan, page_id, removed_action_ids, removed_item_ids
-                )
-                _emit_progress(
-                    f"已同步产品规划：{name} 移除 {len(removed_action_ids)} 个操作、"
-                    f"{len(removed_item_ids)} 个信息项",
-                    ready=seq + 1,
-                    total=total,
-                    pages=list(pages),
-                    adjust_total=total,
-                    adjust_ready=seq + 1,
-                )
             _emit_progress(
                 f"设计稿已调整：{name}（第 {seq + 1}/{total} 页完成）",
                 ready=seq + 1,
@@ -965,11 +887,7 @@ async def _apply_ui_design_action(
     阻塞在 Graph run 内同步调 LLM。adjust_pages 保持一个 run 内顺序处理（基于现有
     设计稿 + 指令逐页改写），因为它是显式的多页调整请求而非并发生成。
 
-    返回 `(ui_designs, product_plan_or_none)`：
-    - adjust_pages 路径会同步 ProductPlan（删掉用户在新代码里删除的 action /
-      information_item），并把新 plan 一并返回 —— 调用方负责把它写回 state 并
-      落盘。
-    - 其它路径返回 None，调用方保留原 state.product_plan。
+    调整返回设计稿和本次引用的原规划，其他动作保留当前规划。设计稿不改写产品事实。
     """
 
     workspace = str(workspace_root(state))
@@ -1136,18 +1054,6 @@ async def ui_confirmation(state: ProjectState) -> dict:
             ),
             "timeline": ["ui_confirmation"],
         }
-        # adjust_pages 可能收缩了 ProductPlan：把新 plan 写回 state 并落盘正式目录，
-        # 让后续 adjust 的 prompt 看到的 product facts 与当前代码一致；同时刷新
-        # markdown 让用户能看到产品规划里那些按钮/板块已被删除。
-        if updated_product_plan is not None and updated_product_plan != state.get(
-            "product_plan"
-        ):
-            write_confirmed_product_plan_documents(
-                state,
-                updated_product_plan,
-                markdown=render_product_plan_markdown(updated_product_plan),
-            )
-            result["product_plan"] = updated_product_plan
         return result
 
     # 用户显式确认即可继续；设计稿缺失或还在生成都不构成前置要求。
@@ -1181,8 +1087,6 @@ async def ui_confirmation(state: ProjectState) -> dict:
             and action.get("action") == "adjust_pages"):
         # 首次骨架落盘后执行 @ 携带的正文，返回仍是 UI 审阅门，不能直接放行计划阶段。
         ui_designs, updated_product_plan = await _apply_ui_design_action(state, ui_designs, action)
-        if updated_product_plan is not None and updated_product_plan != product_plan:
-            write_confirmed_product_plan_documents(state, updated_product_plan)
     return {
         "phase": "ui_confirmation",
         "status": "requires_user_input",

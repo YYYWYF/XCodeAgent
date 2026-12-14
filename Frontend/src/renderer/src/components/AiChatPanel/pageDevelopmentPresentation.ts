@@ -38,6 +38,7 @@ export function pageDevelopmentEntryPhase(
   if (!request) return undefined
   if (request.action === 'restart') return 'api_design_readiness_gate'
   if (['confirm', 'continue_build', 'retry_failed_tasks'].includes(request.action)) return 'build'
+  if (request.action === 'verify') return 'feature_verification'
   if (request.action === 'unit_test') return 'unit_test'
   if (request.action === 'generate' && stage === 'prerequisites') return 'api_design_readiness_gate'
   if (['generate', 'continue_generation', 'regenerate', 'redevelop'].includes(request.action))
@@ -78,6 +79,7 @@ export function pageDevelopmentPresentation(
   const stage =
     phase === 'build' || phase.includes('authorization_bootstrap')
       ? 'build'
+      : phase === 'feature_verification' ? 'feature_verification'
       : phase.startsWith('unit_test') || phase === 'test_phase_confirmation'
         ? 'unit_test'
         : phase === 'prepare_build_tasks' || phase === 'inspect_workspace'

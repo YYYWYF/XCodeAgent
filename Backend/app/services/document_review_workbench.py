@@ -3,20 +3,40 @@
 from app.services.document_review_assets import DocumentReview, _require_confirmed
 
 
+def _has_technical_revision(lifecycle) -> bool:
+    """只有工作台技术规划修订需要从修订草稿恢复审阅。"""
+    active = lifecycle.active_formal_revision
+    return bool(active and active.formal_branch.value == "workbench_plan_revision"
+                and active.current_artifact == "technical-plan")
+
+
+def has_workbench_review_source(workspace: str, lifecycle) -> bool:
+    """普通会话只在有修订或待确认任务时才需要读取上游规划正文。"""
+    if _has_technical_revision(lifecycle):
+        return True
+    from app.workspace.task_documents import build_task_plan_pending_json_path
+    try:
+        build_task_plan_pending_json_path({"workspace": workspace}).stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def find_workbench_document_review(files, state: dict, lifecycle) -> DocumentReview | None:
     """从明确的当前草稿读取审阅内容，不运行规划器、不接管其他用户的活任务。"""
     active = lifecycle.active_formal_revision
-    if active and active.formal_branch.value == "workbench_plan_revision" and active.current_artifact == "technical-plan":
+    if _has_technical_revision(lifecycle):
         from app.workspace.revision_draft_documents import load_revision_draft, revision_draft_directory
         from app.graph.nodes.application_revision import _draft_projection, _validate_technical_plan
         from app.services.application_config import read_application_config
         metadata, artifact = load_revision_draft(files.workspace, change_id=active.change_id, artifact_key="technical-plan")
         directory = revision_draft_directory(files.workspace, change_id=active.change_id, artifact_key="technical-plan")
         files.track(directory / "artifact.json")
+        files.track(directory / "artifact.md")
         files.track(directory / "metadata.json")
         baseline, _ = files.read("plans/technical-plan.json", required=True)
         from app.services.artifact_invalidation import canonical_sha256
-        upstream_paths = {"product-plan": files.root / "plans/product-plan.json"}
+        upstream_paths = {"product-plan": files.root / "specs/product.json"}
         if canonical_sha256(files.root / "plans/technical-plan.json") != metadata.base_canonical_sha256:
             raise ValueError("当前正式技术规划已变化，请先核对现有修订草稿。")
         if {item.artifact_key: item.sha256 for item in metadata.based_on_canonical} != {

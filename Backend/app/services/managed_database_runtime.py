@@ -68,7 +68,8 @@ def _current_documents(root: Path) -> tuple[dict, dict, str]:
         if not plan_path.is_relative_to(root):
             raise ValueError("技术规划路径超出当前工作区。")
         plan_bytes = plan_path.read_bytes()
-        plan = json.loads(plan_bytes.decode("utf-8"))
+        from app.workspace.technical_plan_documents import read_technical
+        plan = read_technical(plan_path, index_bytes=plan_bytes).plan
     except (OSError, ValueError, DatabaseCredentialError):
         raise ManagedDatabaseStartupError("请先完成应用配置并确认技术规划，再启动内置数据库应用。") from None
     if not isinstance(plan, dict) or plan.get("artifact_type") != "technical-plan" or plan.get("confirmation_status") != "confirmed":

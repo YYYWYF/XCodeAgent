@@ -1,7 +1,6 @@
 """验证平台保存的模型文档上报，以及人工保存、确认和失败的边界。"""
 
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
@@ -21,15 +20,11 @@ from app.graph.nodes.application_technical_planning import technical_planning_co
 from app.graph.nodes.product_planning import product_planning
 from app.graph.nodes.requirements import requirements
 from app.services.generated_document_inclusion import write_generated_documents
-from app.services.product_plan import create_product_plan
-from app.services.requirement_spec import create_requirement_spec
 from app.services.revision_drafts import create_revision_draft
-from app.tools.ask_user import clear_clarification
-from app.workspace.product_plan_documents import write_product_plan_documents
 from app.workspace.revision_draft_documents import revision_draft_directory
-from app.workspace.spec_documents import (
-    requirement_spec_draft_markdown_path, write_requirement_spec_draft_document,
-)
+from app.workspace.spec_documents import requirement_spec_draft_markdown_path
+from app.workspace.prd_documents import persist_prd, prepare_prd
+from tests.test_merged_prd import MARKDOWN, setup_workspace
 
 
 class GeneratedDocumentInclusionTests(unittest.TestCase):
@@ -41,12 +36,8 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
         self.state = {"workspace": str(self.root), "active_thread_id": "document-thread"}
-        config = self.root / ".devagentstudio/application.json"
-        config.parent.mkdir()
-        config.write_text(json.dumps({"schemaVersion": 6, "configRevision": 1,
-            "datasource": {"type": "static"}, "auth": {"enable": False},
-            "authorization": {"enabled": False, "initialAdministratorSubjects": []}}))
-        self.spec = create_requirement_spec("一个静态公告页面，不需要登录或权限。")
+        self.artifacts = setup_workspace(self.root)
+        self.spec = prepare_prd(self.artifacts, MARKDOWN)
         settings = patch("app.services.generated_document_inclusion.Settings.from_env",
                          return_value=SimpleNamespace(model_api_name="document-model"))
         settings.start()
@@ -76,12 +67,11 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
 
     def test_requirement_generation_reports_only_written_markdown(self):
         """需求模型生成后真实落盘再上报，保存的内部 JSON 不重复计数。"""
-        with patch("app.graph.nodes.requirements.analyze_requirements_with_chat_model",
-                   return_value={"requirement_spec": self.spec, "clarification": clear_clarification(self.spec)}):
-            result = requirements({**self.state, "request": "生成静态公告页需求"})
+        with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(MARKDOWN, {})):
+            result = requirements({**self.state, "request": "生成家庭记账需求"})
         records = self.records()
         self.assertTrue(records)
-        self.assertTrue(all(record["fileName"].endswith("requirement-spec.md") for record in records))
+        self.assertTrue(all(record["fileName"].endswith("product.md") for record in records))
         self.assertTrue(Path(result["requirement_spec_path"]).is_file())
         self.assertTrue(Path(result["requirement_spec_json_path"]).is_file())
         self.assertTrue(all(record["snippet"] == "" for record in records))
@@ -90,24 +80,26 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
 
     def test_product_generation_and_confirmation_do_not_double_report(self):
         """产品计划生成计一次，联合确认提升正式文件不再计数。"""
-        with patch("app.graph.nodes.product_planning.plan_product_with_chat_model",
-                   return_value=create_product_plan(self.spec)):
-            pending = product_planning({**self.state, "requirement_spec": self.spec, "product_plan": {}})
+        with patch("app.graph.nodes.merged_prd.generate_prd", return_value=(MARKDOWN, {})):
+            generated = requirements({**self.state, "request": "家庭记账"})
+            pending = product_planning({**self.state, **generated})
         records = self.records()
         self.assertEqual(self.post.call_count, 1)
-        self.assertTrue(all(record["fileName"].endswith("drafts/plans/product-plan.md") for record in records))
-        confirmed = product_planning({**self.state, **pending, "requirement_spec": self.spec,
+        self.assertTrue(all(record["fileName"].endswith("drafts/specs/product.md") for record in records))
+        confirmed = product_planning({**self.state, **pending,
             "workflow_scope": "application_planning", "application_planning_interaction": {"action": "confirm"}})
         self.wait_reports()
         self.assertEqual(confirmed["status"], "completed")
         self.assertEqual(self.post.call_count, 1)
 
-    def test_technical_commit_does_not_report_removed_markdown(self):
-        """技术规划只保存结构化数据，重放不创建或上报 Markdown。"""
-        candidate = {"artifact_type": "technical-plan", "app": {"name": "文档统计"},
+    def test_technical_commit_saves_source_without_inclusion_report(self):
+        """技术规划保存原文和索引，重放不额外上报。"""
+        candidate = {"artifact_type": "technical-plan", "architecture": {"frontend": "文档统计"},
                      "pages": [], "entities": [], "api_contracts": [],
                      "confirmation_status": "pending_user_confirmation"}
+        from app.workspace.technical_plan_source import render_source
         state = {**self.state, "technical_plan_candidate": candidate,
+            "technical_plan_candidate_markdown": render_source(candidate),
             "technical_plan_candidate_sha256": application_planning_sha256(candidate),
             "application_planning_recovery_boundary": application_planning_boundary_payload(
                 operation_id="document-operation", operation=ApplicationPlanningOperation.INITIAL,
@@ -118,32 +110,34 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
         self.assertEqual(self.records(), [])
         self.post.assert_not_called()
         self.assertTrue(Path(result["technical_plan_json_path"]).is_file())
+        self.assertTrue(Path(result["technical_plan_json_path"]).with_suffix(".md").is_file())
         self.assertFalse((self.root / ".devagentstudio/plans/technical-plan.md").exists())
         self.assertEqual(result["status"], "requires_user_input")
 
     def test_regeneration_reports_diff_but_manual_save_does_not(self):
         """重新生成上报真实差异，普通编辑保存不进入 AI 上报。"""
         path = requirement_spec_draft_markdown_path(self.state)
-        write_requirement_spec_draft_document(self.state, self.spec)
-        updated = deepcopy(self.spec)
-        updated["app_info"]["name"] = "修改后的公告"
-        write_generated_documents(self.state, [path], write_requirement_spec_draft_document, self.state, updated)
+        persist_prd(self.artifacts, self.spec)
+        updated = prepare_prd(self.artifacts, MARKDOWN.replace("大于 0", "大于 10"))
+        write_generated_documents(self.state, [path], persist_prd, self.artifacts, updated)
         records = self.records()
         self.assertTrue(records)
         self.assertTrue(any(record["snippet"] for record in records))
-        write_requirement_spec_draft_document(self.state, self.spec)
+        persist_prd(self.artifacts, self.spec)
         self.wait_reports()
         self.assertEqual(self.post.call_count, 1)
 
-    def test_revision_draft_does_not_generate_or_report_markdown(self):
-        """技术规划修订草稿只保存内部数据，不创建 Markdown 或触发文档上报。"""
+    def test_revision_draft_does_not_report_markdown(self):
+        """技术规划修订保留原文和索引，不触发文档上报。"""
+        from app.workspace.technical_plan_source import render_source
+        artifact = {"architecture": {"frontend": "修订测试"}, "pages": [], "entities": [], "api_contracts": []}
         create_revision_draft(self.root,
             change_id="change-1", artifact_key="technical-plan", kind="technical_plan", target_id="application",
             canonical_json_path=self.root / "missing.json",
-            artifact={"app": {"name": "修订测试"}}, based_on_paths={})
+            artifact=artifact, markdown=render_source(artifact), based_on_paths={})
         directory = revision_draft_directory(self.root, change_id="change-1", artifact_key="technical-plan")
-        self.assertTrue((directory / "artifact.json").is_file())
-        self.assertFalse((directory / "artifact.md").exists())
+        self.assertEqual({p.name for p in directory.iterdir() if p.is_file()},
+                         {"artifact.json", "artifact.md", "metadata.json"})
         self.assertEqual(self.records(), [])
         self.post.assert_not_called()
 
@@ -160,17 +154,17 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
         with patch("app.services.generated_document_inclusion.ensure_config",
                    return_value={"configurable": {"thread_id": "current-thread"}}):
             write_generated_documents(self.state, [requirement_spec_draft_markdown_path(self.state)],
-                write_requirement_spec_draft_document, self.state, self.spec)
+                persist_prd, self.artifacts, self.spec)
         self.assertTrue(all(record["sessionId"] == "current-thread" for record in self.records()))
 
     def test_reporting_setup_failure_preserves_document_write(self):
         """统计身份准备失败时仍执行原保存函数一次，不引入文档生成失败。"""
-        writer = Mock(wraps=write_requirement_spec_draft_document)
+        writer = Mock(wraps=persist_prd)
         with patch("app.services.generated_document_inclusion.Settings.from_env", side_effect=ValueError("无统计配置")):
             result = write_generated_documents(self.state, [requirement_spec_draft_markdown_path(self.state)],
-                                               writer, self.state, self.spec)
-        writer.assert_called_once_with(self.state, self.spec)
-        self.assertTrue(Path(result).exists())
+                                               writer, self.artifacts, self.spec)
+        writer.assert_called_once_with(self.artifacts, self.spec)
+        self.assertTrue(Path(result["requirement_spec_path"]).exists())
         self.wait_reports()
         self.post.assert_not_called()
 
@@ -192,7 +186,7 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
             try:
                 results.append(write_generated_documents(
                     self.state, [requirement_spec_draft_markdown_path(self.state)],
-                    write_requirement_spec_draft_document, self.state, self.spec))
+                    persist_prd, self.artifacts, self.spec))
             except Exception as error:
                 errors.append(error)
             finally:
@@ -205,7 +199,7 @@ class GeneratedDocumentInclusionTests(unittest.TestCase):
                 self.assertTrue(started.wait(2))
                 self.assertTrue(finished.wait(1), "文档保存不能等待统计服务")
                 self.assertFalse(errors)
-                self.assertTrue(Path(results[0]).exists())
+                self.assertTrue(Path(results[0]["requirement_spec_path"]).exists())
                 self.assertFalse(release.is_set())
                 release.set()
                 self.wait_reports()

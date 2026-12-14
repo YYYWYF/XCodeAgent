@@ -21,12 +21,10 @@ logger = logging.getLogger("uvicorn.error")
 from app.graph.state import ProjectState
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
 from app.services.technical_plan_carryover import (
-    drop_generated_fields,
+    carryover_source, drop_generated_fields,
     read_technical_plan_carryover,
 )
-from app.agents.main.technical_plan_revision_scope import (
-    CLARIFICATION_MODE, resolve_technical_plan_revision_scope,
-)
+from app.domain.technical_plan_changeset import CLARIFICATION_MODE
 from app.tools.ask_user import AskUserQuestion, build_ask_user_payload
 from app.services.technical_plan_merger import (
     preserve_deletion_records,
@@ -95,7 +93,7 @@ def _technical_plan_transaction_baseline(state: ProjectState, workspace: str) ->
     if isinstance(current, dict) and current:
         return drop_generated_fields(deepcopy(current))
     path = current_technical_plan_json_path(state)
-    if path.is_file():
+    if path.is_file() or path.with_suffix(".md").is_file():
         plan = load_project_plan_json(path, hydrate_detail_designs=True)
         if isinstance(plan, dict) and plan:
             return drop_generated_fields(plan)
@@ -248,6 +246,7 @@ async def technical_planning_begin(state: ProjectState) -> dict[str, Any]:
         ),
         "application_planning_interaction": {},
         "technical_plan_candidate": {},
+        "technical_plan_candidate_markdown": "",
         "technical_plan_candidate_sha256": "",
         "technical_plan_repair_source_run_id": "",
         "timeline": ["technical_planning_begin"],
@@ -328,34 +327,29 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     )
     edits_current_plan = (
         existing_plan is not None and not upstream_refresh
-        and operation in {ApplicationPlanningOperation.REVISE, ApplicationPlanningOperation.REPAIR}
+        and (bool(request) or operation in {ApplicationPlanningOperation.REVISE, ApplicationPlanningOperation.REPAIR})
     )
     direct_revision = new_iteration_revision or edits_current_plan
-    # 只为当前草稿的直接修订识别目标；上游交接与新迭代允许新增原基线没有的页面。
-    targets, schema_targets, questions = (
-        resolve_technical_plan_revision_scope(request, existing_plan)
-        if edits_current_plan else ({}, {}, [])
-    )
-    if questions:
-        # 歧义是等待补充信息，复用原澄清卡；不生成候选、不覆盖旧草稿。
-        return _technical_generation_failure(state, questions, generation_fragments, clarify=True)
-    if targets or schema_targets:
-        technical_requirement = {
-            **technical_requirement,
-            "technical_plan_revision_scope": {
-                "endpoints": list(targets.values()),
-                "schemas": {key: sorted(names) for key, names in schema_targets.items()},
-            },
-        }
     if direct_revision:
-        # carryover 不只是事后 diff 的参照，也是本轮唯一事务基线；未显式操作的旧子树不经过模型重写。
+        from app.workspace.technical_plan_documents import read_technical
+        # 交接与本轮修订均绑定原始字符，禁止把上一轮索引反排成新原文。
+        source = (carryover_source(workspace) if new_iteration_revision
+                  else read_technical(current_technical_plan_json_path(state)).text)
         plan, errors = generate_technical_plan_revision(
-            state, technical_requirement, revision_base, request,
+            state, technical_requirement, revision_base, request, source=source, output=generation_fragments,
+            allow_clarification=edits_current_plan,
         )
+        if questions := generation_fragments.get("questions"):
+            return _technical_generation_failure(state, questions, generation_fragments, clarify=True)
         if plan is None:
             return _technical_generation_failure(state, errors, generation_fragments)
         failed_candidate = None
     else:
+        if existing_plan and not upstream_refresh:
+            # 无明确修改要求的复核也必须用原文，避免因旧操作标记重新排版。
+            from app.workspace.technical_plan_documents import read_technical
+            generation_fragments["source"] = read_technical(current_technical_plan_json_path(state)).text
+            technical_requirement["technical_plan_repair_source"] = generation_fragments["source"]
         plan, errors, failed_candidate = _generate_valid_technical_plan(
             state, technical_requirement, None if upstream_refresh else existing_plan,
             generation_fragments=generation_fragments,
@@ -374,6 +368,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
                 boundary=ApplicationPlanningRecoveryBoundary.REVIEW_READY,
             ),
             "technical_plan_candidate": {},
+            "technical_plan_candidate_markdown": "",
             "technical_plan_candidate_sha256": "",
             "clarification": _technical_generation_error_payload(errors),
             "timeline": ["technical_planning_generate"],
@@ -385,7 +380,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     formal_path = technical_plan_json_path(state)
     deletion_baseline = (
         load_project_plan_json(formal_path)
-        if formal_path.is_file() else read_technical_plan_carryover(workspace)
+        if formal_path.is_file() or formal_path.with_suffix(".md").is_file() else read_technical_plan_carryover(workspace)
     )
     candidate = prune_unbased_deletions(candidate, deletion_baseline)
     merged_with_status = technical_plan_revision_diff(baseline, candidate)
@@ -406,6 +401,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
                 state, boundary=ApplicationPlanningRecoveryBoundary.REVIEW_READY,
             ),
             "technical_plan_candidate": {},
+            "technical_plan_candidate_markdown": "",
             "technical_plan_candidate_sha256": "",
             "technical_plan_candidate_diff": {},
             "clarification": _technical_generation_error_payload(errors),
@@ -422,6 +418,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         "technical_plan": {},
         "project_plan": {},
         "technical_plan_candidate": candidate,
+        "technical_plan_candidate_markdown": generation_fragments.get("source", ""),
         "technical_plan_candidate_sha256": candidate_sha256,
         "technical_plan_candidate_diff": merged_with_status,
         "technical_plan_diff": merged_with_status,
@@ -462,6 +459,7 @@ def _technical_generation_failure(
             state, boundary=ApplicationPlanningRecoveryBoundary.REVIEW_READY,
         ),
         "technical_plan_candidate": {},
+        "technical_plan_candidate_markdown": "",
         "technical_plan_candidate_sha256": "",
         "technical_plan_candidate_diff": {},
         "clarification": clarification,
@@ -485,6 +483,9 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
     """按当前候选原子保存 TechnicalPlan 草稿，保留原用户确认门。"""
 
     candidate = state.get("technical_plan_candidate")
+    manuscript = state.get("technical_plan_candidate_markdown")
+    if not isinstance(manuscript, str) or not manuscript.strip():
+        raise ValueError("技术规划候选缺少原文，请重新生成。")
     if not isinstance(candidate, dict) or not candidate:
         raise ValueError("TechnicalPlan candidate 缺失，拒绝执行 commit。")
     # checkpoint 中已有当前候选，按该候选继续提交，不以旧摘要判断能否继续。
@@ -502,8 +503,11 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
     workspace = _technical_workspace(state)
     json_path = commit_technical_plan_document(
         state, candidate,
-        expected_sha256=candidate_sha256,
+        expected_sha256=candidate_sha256, text=manuscript,
     )
+    from app.workspace.technical_plan_documents import read_technical
+    from pathlib import Path
+    source = read_technical(Path(json_path))
     TechnicalPlanFragmentStore(workspace).clear(str(state.get("technical_plan_generation_input_sha256") or ""))
     from app.graph.nodes.planning import _planning_confirmation_payload
 
@@ -514,6 +518,8 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
         "status": "requires_user_input",
         # 确认界面读取的正式计划带本轮变更标记；校验 / 入库始终用剥离标记的候选。
         "technical_plan": committed_plan,
+        "technical_plan_source_sha256": source.digest,
+        "technical_plan_edit_error": "",
         "technical_plan_diff": display_plan,
         "technical_plan_candidate_diff": {},
         "technical_plan_generation_input_sha256": "",
@@ -528,6 +534,7 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
             candidate=candidate,
         ),
         "technical_plan_candidate": {},
+        "technical_plan_candidate_markdown": "",
         "technical_plan_candidate_sha256": "",
         "timeline": ["technical_planning_commit"],
     }
@@ -579,6 +586,8 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
     technical_plan_json = commit_technical_plan_document(
         state,
         confirmed_plan,
+        expected_source=state.get("technical_plan_source_sha256") or "",
+        expected_plan=plan,
     )
     confirmation = confirm_application_planning_artifacts(
         {

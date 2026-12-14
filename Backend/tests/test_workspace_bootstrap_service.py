@@ -56,8 +56,6 @@ def _prepare_generating_workspace(workspace: Path) -> None:
                 "authorization": {"enabled": False, "initialAdministratorSubjects": []},
             },
         ),
-        (specs / "requirement-spec.json", {"confirmation_status": "confirmed"}),
-        (plans / "product-plan.json", {"confirmation_status": "confirmed"}),
         (specs / "ui-designs.json", {"confirmation_status": "confirmed"}),
         (
             plans / "technical-plan.json",
@@ -66,11 +64,18 @@ def _prepare_generating_workspace(workspace: Path) -> None:
                 "artifact_type": "technical-plan",
                 "sourceConfigRevision": 1,
                 "authorization_manifest": {"enabled": False},
-                "template_capabilities": {},
+                "entities": [], "api_contracts": [], "pages": [],
             },
         ),
     ):
-        path.write_text(json.dumps(payload), encoding="utf-8")
+        if path.name == "technical-plan.json":
+            from app.workspace.technical_plan_documents import persist_technical
+            persist_technical(path, {**payload, "architecture": {}})
+        else:
+            path.write_text(json.dumps(payload), encoding="utf-8")
+    from app.workspace.prd_documents import prepare_prd, persist_prd
+    from tests.test_merged_prd import MARKDOWN
+    persist_prd(specs.parent, prepare_prd(specs.parent, MARKDOWN, confirmed=True), promote=True)
     state = create_application_lifecycle(application_id="app-1", application_name="任务中心")
     write_application_lifecycle(workspace, state)
 

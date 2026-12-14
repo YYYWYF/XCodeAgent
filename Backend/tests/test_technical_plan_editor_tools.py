@@ -1,7 +1,7 @@
 """验证技术规划编辑器在 DeepAgents 共有接口下的搜索、调度和字段修订边界。"""
 
 from copy import deepcopy
-import json
+from app.workspace.technical_plan_source import render_source
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -37,7 +37,7 @@ class ReadWindowEditorModel(ScriptedEditorModel):
             read = next(item for item in reversed(messages) if isinstance(item, ToolMessage))
             source = read.content.split("\n```\n", 1)[1].rsplit("\n```", 1)[0]
             message = tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                                    old_string=source, new_string=source.replace('"title": {', '"imageTitle": {'))
+                                    old_string=source, new_string=source.replace('| title |', '| imageTitle |'))
         else:
             message = AIMessage(content="已修改列表字段，详情字段保持不变。")
         return ChatResult(generations=[ChatGeneration(message=message)])
@@ -80,7 +80,7 @@ class TechnicalPlanEditorToolsTests(TestCase):
             tool_response("delete", file_path=TECHNICAL_PLAN_CANDIDATE_PATH),
             tool_response("execute", command="must-not-execute"),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": 20', new_string='"default": 8'),
+                          old_string='| 20 |', new_string='| 8 |'),
             AIMessage(content="已完成局部修改。"),
         ])
         rejected = [m for m in model.seen_messages[-1] if isinstance(m, ToolMessage) and m.status == "error"]
@@ -105,9 +105,7 @@ class TechnicalPlanEditorToolsTests(TestCase):
             tool_response("grep", pattern="diaryDate", output_mode="content"),
             tool_response("read_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH, offset=0, limit=120),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"diaryDate": {', new_string='"date": {'),
-            tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"diaryDate"', new_string='"date"'),
+                          old_string='| diaryDate |', new_string='| date |'),
             AIMessage(content="已修改返回字段及必填引用，等待确认。"),
         ])
         expected = {key: deepcopy(original[key]) for key in ("architecture", "entities", "api_contracts", "pages")}
@@ -121,16 +119,16 @@ class TechnicalPlanEditorToolsTests(TestCase):
         """读取窗口没有行号污染或长行换行，复制原文可只改同名字段中的列表项。"""
 
         baseline = candidate_plan()
-        field = {"type": "string", "description": "猫图片标题。" * 600, "entity_field_ref": "CatImage.title"}
+        field = {"type": "string", "description": "猫图片标题。" * 600}
         baseline["api_contracts"][0]["schemas"] = {
-            "CatImageListItem": {"type": "object", "properties": {"title": deepcopy(field)}},
-            "CatImageDetailOutput": {"type": "object", "properties": {"title": deepcopy(field)}},
+            "CatImageListItem": {"type": "object", "properties": {"title": deepcopy(field)}, "required": []},
+            "CatImageDetailOutput": {"type": "object", "properties": {"title": deepcopy(field)}, "required": []},
         }
         original = deepcopy(baseline)
         sections = {key: deepcopy(baseline[key]) for key in TECHNICAL_PLAN_EDIT_SECTIONS}
-        lines = json.dumps(sections, ensure_ascii=False, indent=2).splitlines()
-        offset = next(i for i, line in enumerate(lines) if '"CatImageListItem": {' in line)
-        end = next(i for i, line in enumerate(lines) if '"CatImageDetailOutput": {' in line)
+        lines = render_source(sections).splitlines()
+        offset = next(i for i, line in enumerate(lines) if '| CatImageListItem |' in line)
+        end = next(i for i, line in enumerate(lines) if '| CatImageDetailOutput |' in line)
         model = ReadWindowEditorModel(responses=[], offset=offset, limit=end-offset)
         with patch("app.agents.main.technical_plan_editor.create_chat_model", return_value=model):
             result = edit_technical_plan_with_agent(
@@ -151,28 +149,28 @@ class TechnicalPlanEditorToolsTests(TestCase):
         _, model = self._edit(candidate_plan(), "分页默认值改为8。", [
             tool_response("read_file", file_path="/missing.json"),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": 20', new_string='"default": 8'),
+                          old_string='| 20 |', new_string='| 8 |'),
             AIMessage(content="已修改。"),
         ])
         read = next(item for item in model.seen_messages[1] if isinstance(item, ToolMessage))
         self.assertEqual(read.status, "error")
         self.assertNotIn("原始文本", read.content)
 
-    def test_edit_feedback_checks_json_without_confirming_artifact(self):
+    def test_edit_feedback_checks_markdown_without_confirming_artifact(self):
         """中间候选可暂时无效，修复后的回执只证明语法和根结构，不冒充正式确认。"""
 
         _, model = self._edit(candidate_plan(), "分页默认值改为8。", [
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": 20', new_string='"default": PENDING'),
+                          old_string='| 20 |', new_string='| PENDING |'),
             tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                          old_string='"default": PENDING', new_string='"default": 8'),
+                          old_string='| PENDING |', new_string='| 8 |'),
             AIMessage(content="已修改，等待正式确认。"),
         ])
         first = next(item for item in model.seen_messages[1] if isinstance(item, ToolMessage))
         last = next(item for item in reversed(model.seen_messages[-1]) if isinstance(item, ToolMessage))
         self.assertEqual(first.status, "success")
-        self.assertIn("JSON 语法尚未通过", first.content)
-        self.assertIn("JSON 语法和四段根结构检查通过", last.content)
+        self.assertIn("Markdown 尚未通过", first.content)
+        self.assertIn("Markdown 语法检查通过", last.content)
         self.assertIn("尚未执行正式合同校验或用户确认", last.content)
 
     def test_explicit_review_completes_without_fabricating_edits(self):
@@ -204,7 +202,7 @@ class TechnicalPlanEditorToolsTests(TestCase):
         with self.assertRaisesRegex(ValueError, "已有编辑"):
             self._edit(candidate_plan(), "分页默认值改为8。", [
                 tool_response("edit_file", file_path=TECHNICAL_PLAN_CANDIDATE_PATH,
-                              old_string='"default": 20', new_string='"default": 8'),
+                              old_string='| 20 |', new_string='| 8 |'),
                 tool_response("finish_review", summary="无需修改。"),
             ])
 

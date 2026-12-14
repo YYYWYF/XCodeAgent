@@ -5,16 +5,14 @@ import logging
 from typing import Callable
 
 from app.agents.main.technical_plan_catalog_conflict import CatalogContractConflict
-from app.agents.main.technical_plan_contract_batch_validation import SchemaPlanRepairRequired
 from app.agents.main.technical_plan_contract_budget import contract_part_prefix
-from app.agents.main.technical_plan_fragment_output import PlanningOutputTruncated, parse_batch_json
+from app.agents.main.technical_plan_fragment_output import PlanningOutputTruncated
+from app.agents.main.technical_plan_line_repair import RepairStopped, repair_lines, retain
 from app.services.run_workers import run_worker
 from app.services.technical_planning_output import emit_technical_planning_activity
-from app.utils.model_output import extract_json_root_object_with_repair
 
 
 logger = logging.getLogger("uvicorn.error")
-FRAGMENT_ATTEMPTS = 3
 
 
 class PlanningFragmentFailed(ValueError):
@@ -33,64 +31,94 @@ def dependency_repair_key(error: ValueError) -> str | None:
     """依赖修复按稳定归属计数，目录内容或批次哈希变化不能重置同一修复链。"""
 
     key = getattr(error, "fragment_key", "")
-    if isinstance(error, SchemaPlanRepairRequired):
-        return ":".join(key.split(":")[:2]) if key else "schema-plan"
     if isinstance(error, PlanningOutputTruncated):
         # 整个 Contract 转分批和组内二分都保持确定的有限任务树，不重放成功邻居。
         return contract_part_prefix(key[9:]) if key.startswith("contract:") else key or "output"
     return None
 
 
-def generate_fragment(cache: dict, key: str, prompt: str, invoke: Callable[[str], str], validate: Callable[[dict], dict], save: Callable[[str, dict], None], *, label: str) -> dict:
-    """每个未完成片段独享三次解析校验机会，只有成功持久化后才发布缓存。"""
-
-    if key in cache:
+def generate_fragment(
+    cache: dict, key: str, prompt: str, invoke: Callable[[str], str], validate: Callable[[dict], dict],
+    save: Callable[[str, dict], None], *, label: str, parse: Callable[[str], dict],
+    progress: dict | None = None, requirement: dict | None = None, context: dict | None = None,
+) -> dict:
+    """整篇和分段都只生成一次。失败时针对当前原文定位修复，续修不再次发送生成提示。"""
+    original = (context or {}).get("original")
+    if key in cache and not original:
         logger.info("technical_plan_fragment_reused: fragment=%s", key)
-        return deepcopy(cache[key])
-    feedback = ""
-    for attempt in range(1, FRAGMENT_ATTEMPTS + 1):
-        activity_id = emit_technical_planning_activity(
-            f"正在生成{label}（第 {attempt}/{FRAGMENT_ATTEMPTS} 次尝试）",
-            retry=attempt > 1,
-        )
-        # 保留阶段首行和原只读上下文位置，仅在本片段提示中插入最新反馈。
-        first, separator, rest = prompt.partition("\n")
-        current_prompt = first + separator + (feedback + "\n" if feedback else "") + rest
-        logger.info("technical_plan_fragment_attempt: fragment=%s attempt=%s/%s", key, attempt, FRAGMENT_ATTEMPTS)
-        # 调用与保存各自检查取消；解析失败也不能绕过下一轮调用前的停止检查。
-        with run_worker():
-            try:
-                output = invoke(current_prompt)
-            except PlanningOutputTruncated as exc:
-                exc.fragment_key = key
-                exc.fragment_attempt = attempt
-                raise
-            except (TypeError, ValueError) as exc:
-                # 模型调用边界错误不是片段格式错误，交给既有基础设施失败路径，不叠加重放。
-                raise PlanningFragmentFailed(key, attempt, str(exc)) from exc
+        return deepcopy({k: v for k, v in cache[key].items() if k != "_source"})
+    state = progress if progress is not None else {}
+    requirement = requirement or {}
+    pending = state.get("pending") or {}
+    resume = pending.get("key") == key
+
+    def check(text: str) -> dict:
+        """每次替换后重新解析整个片段，只有完整通过的结果才能发布。"""
+        return deepcopy(validate(parse(text)))
+
+    def remember(text: str) -> None:
+        """保存尚未校验通过的原文，保留已成功的兄弟片段。"""
+        retain(state, requirement.get("technical_plan_generation_workspace", ""), key, text)
+
+    if (context or {}).get("conflict_rows"):
+        # 此处入参已经限定为跨片段冲突行，失败只重提这几行，原目录与接口均保留。
+        diagnostics = ""
+        for attempt in range(1, 4):
+            activity = emit_technical_planning_activity(f"正在修复{label}（{attempt}/3）", retry=True)
+            with run_worker():
+                message = prompt.replace("\n", "\n" + diagnostics, 1)
+                try:
+                    validated = check(invoke(message))
+                except ValueError as exc:
+                    emit_technical_planning_activity(f"{label}未通过校验", call_id=activity, status="failed")
+                    diagnostics = f"本次替换未通过：{str(exc)[:500]}\n"
+                    if attempt == 3:
+                        raise PlanningFragmentFailed(key, attempt, str(exc)) from exc
+                    continue
+            with run_worker():
+                save(key, validated)
+            cache[key] = validated
+            emit_technical_planning_activity(f"{label}已通过校验", call_id=activity, status="completed")
+            return deepcopy(validated)
+
+    activity_id = emit_technical_planning_activity(("正在复验" if resume else "正在生成") + label)
+    logger.info("technical_plan_fragment_%s: fragment=%s", "resume" if resume else "attempt", key)
+    with run_worker():
         try:
-            value = parse_batch_json(output) if key.startswith(("contract-part:", "catalog-part:")) else extract_json_root_object_with_repair(output)
-            if not isinstance(value, dict):
-                raise ValueError("输出必须是唯一完整的 JSON 根对象，不能包含多个对象、说明文字或未闭合结构")
-            validated = deepcopy(validate(value))
-        except (SchemaPlanRepairRequired, CatalogContractConflict) as exc:
-            # 不能在无权修改上游的片段内重复生成，保持原依赖失效与修复路径。
+            output = pending["text"] if resume else original or invoke(prompt)
+        except PlanningOutputTruncated as exc:
             exc.fragment_key = key
+            exc.fragment_attempt = 1
             raise
         except (TypeError, ValueError) as exc:
-            logger.warning("technical_plan_fragment_retry: fragment=%s attempt=%s/%s error=%s", key, attempt, FRAGMENT_ATTEMPTS, exc)
-            emit_technical_planning_activity(f"{label}未通过校验", call_id=activity_id, status="failed")
-            if attempt == FRAGMENT_ATTEMPTS:
-                raise PlanningFragmentFailed(key, attempt, str(exc)) from exc
-            # 每轮只追加最新诊断；基础提示和原始要求不变，其他片段不接收这份反馈。
-            feedback = f"\n当前片段第 {attempt} 次输出校验失败：{exc}\n只修正当前片段，严格返回本阶段要求的唯一完整 JSON 根对象，不附加说明文字。"
-            continue
-        # 存储失败不消耗模型重试机会，也不能把未落盘候选发布成成功缓存。
+            raise PlanningFragmentFailed(key, 1, str(exc)) from exc
+    try:
+        try:
+            validated = check(output)
+        except ValueError as exc:
+            if isinstance(exc, CatalogContractConflict) and key != "whole" and len(exc.contract_ids) > 1:
+                # 第二侧尚未通过，保留原文以便中断后继续同一对冲突。
+                with run_worker():
+                    remember(output)
+                exc.source = output
+                raise
+            logger.warning("technical_plan_fragment_repair: fragment=%s error=%s", key, exc)
+            validated, output = repair_lines(
+                output, exc, check=check, invoke=invoke, remember=remember, label=label,
+                product=requirement.get("confirmed_product_plan", {}), context=context or {},
+            )
         with run_worker():
-            try:
-                save(key, validated)
-            except (TypeError, ValueError) as exc:
-                raise PlanningFragmentFailed(key, attempt, f"片段保存失败：{exc}") from exc
-        cache[key] = validated
-        emit_technical_planning_activity(f"{label}已生成并通过校验", call_id=activity_id, status="completed")
-        return deepcopy(validated)
+            stored = {**validated, "_source": output} if (context or {}).get("directory") else validated
+            save(key, stored)
+    except CatalogContractConflict as exc:
+        exc.fragment_key = key
+        raise
+    except (TypeError, ValueError) as exc:
+        emit_technical_planning_activity(f"{label}未通过校验", call_id=activity_id, status="failed")
+        count = exc.attempts if isinstance(exc, RepairStopped) else 0
+        raise PlanningFragmentFailed(key, max(1, count + int(not resume)), str(exc)) from exc
+    if (state.get("pending") or {}).get("key") == key:
+        state.pop("pending", None)
+    cache[key] = stored
+    emit_technical_planning_activity(f"{label}已生成并通过校验", call_id=activity_id, status="completed")
+    return deepcopy(validated)

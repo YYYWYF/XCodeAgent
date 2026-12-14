@@ -81,26 +81,35 @@ def read_planning_document_facts(workspace: str) -> PlanningRecoveryFacts:
     config = json.loads((root / "application.json").read_text(encoding="utf-8")) if (root / "application.json").is_file() else {}
     values: dict[str, Any] = {"workspace": workspace, "workflow_scope": "application_planning",
                               "request": str(config.get("senario") or "继续当前应用规划。"), "editor_mode": "plan"}
-    documents = (("requirement_spec", "specs/requirement-spec.json"),
-                 ("product_plan", "plans/product-plan.json"), ("ui_designs", "specs/ui-designs.json"),
-                 ("technical_plan", "plans/technical-plan.json"))
+    # 首次生成等待确认时还没有正式文件，优先从联合草稿恢复原确认门。
+    from app.workspace.prd_documents import PRD, PRODUCT, read_prd
+    if (root / "drafts" / PRD).is_file() or (root / "drafts" / PRODUCT).is_file():
+        review = find_document_review(workspace, planning=True, document_only=True)
+        if review:
+            return PlanningRecoveryFacts(review.state, review.node, None, "documents", waiting=True)
+    if (root / PRODUCT).is_file():
+        from app.services.requirement_spec_carryover import read_requirement_spec_carryover
+        bundle = read_prd(root)
+        values.update(bundle.fields(root))
+        # 新迭代保留上一版的整对文件。相同基线不能算作本轮已确认的产品规划。
+        if not (root / "plans/technical-plan.md").is_file() and read_requirement_spec_carryover(workspace) == bundle.spec:
+            values.update(phase="requirements", status="stopped", product_plan={},
+                          product_plan_path="", product_plan_json_path="")
+            return PlanningRecoveryFacts(values, "requirements", None, "documents")
+    documents = (("ui_designs", "specs/ui-designs.json"), ("technical_plan", "plans/technical-plan.json"))
     for key, relative in documents:
         path = root / relative
-        if path.is_file():
+        if path.is_file() or (key == "technical_plan" and path.with_suffix(".md").is_file()):
             from app.workspace.plan_documents import load_project_plan_json
             values[key] = load_project_plan_json(path, hydrate_detail_designs=True)
             values[key + "_json_path"] = str(path)
-            if key in {"requirement_spec", "product_plan"}:
-                values[key + "_path"] = str(path.with_suffix(".md"))
-    # 联合需求文档只生成了一半时继续缺失的节点，不把不完整结果伪装成确认卡。
+    # 从正式原稿和索引恢复审阅，不再单独查找产品规划文件。
     if values.get("requirement_spec") and values.get("product_plan"):
         review = find_document_review(workspace, planning=True, document_only=True)
         if review:
             return PlanningRecoveryFacts(review.state, review.node, None, "documents", waiting=True)
-    if not values.get("requirement_spec"):
+    if not values.get("requirement_spec") or not values.get("product_plan"):
         node = "requirements"
-    elif not values.get("product_plan"):
-        node = "product_planning"
     elif not values.get("technical_plan"):
         node = "planning_stage_entry" if values.get("ui_designs") else "ui_confirmation"
     else:
@@ -177,6 +186,13 @@ async def planning_continue_context(*, workspace: str, thread_id: str, applicati
     if node == "template_reconcile":
         state["workflow_action"] = "retry_template_reconcile"
     refresh_retry_node_inputs(state, node)
+    if node == "requirements" and source_run:
+        from app.services.prd_repair_draft import prepare_repair_retry
+        from app.workspace.spec_documents import workflow_artifact_root
+
+        baseline = (state.get("requirement_spec") or {}).get("sourceSha256", "")
+        if prepare_repair_retry(workflow_artifact_root(state), thread_id, source_run, facts.source, baseline):
+            state["prd_repair_retry"] = {"source": source_run, "run": run_id}
     state.pop("lifecycle", None)
     record = await observe_execution_started(workspace=workspace, project_id=application_id,
         thread_id=thread_id, run_id=run_id, workflow_scope="application_planning", first_node=node)

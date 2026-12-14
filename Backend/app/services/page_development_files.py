@@ -1,5 +1,6 @@
 """只读页面与 API 开发的现有项目文件；不读取聊天、checkpoint 或恢复数据库。"""
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -37,21 +38,58 @@ def page_unit_report(workspace: Path, page_id: str, plan: dict) -> dict | None:
     return report
 
 
-def page_build_record(workspace: Path, page_id: str, api_contract_id: str | None = None) -> tuple[dict, dict] | None:
-    """读取完整产物目标最近已保存的 Build 结果与不可变计划，不相信旧绝对路径。"""
+def _latest_build_records(
+    workspace: Path, targets: set[str], api_contract_id: str | None = None,
+) -> Iterator[tuple[str, dict]]:
+    """一次扫描各目标的最新执行，遇到未完成记录也不能继续借用更早的成功结果。"""
+    pending = set(targets)
     for path in _result_candidates(workspace / WORKSPACE_ARTIFACT_DIR / "plans/build-runs"):
         record = _read_result_object(path)
-        if not record or record.get("build_execution_scope") != page_scope(page_id, api_contract_id):
+        if not record:
             continue
-        state = {"workspace": str(workspace)}
-        try:
-            plan = load_build_task_plan_json(build_run_task_plan_json_path(state, record.get("build_run_id")))
-            if build_task_plan_sha256(plan) != record.get("build_run_plan_sha256"):
-                raise ValueError("页面 Build 使用的计划副本校验失败。")
-        except (OSError, TypeError) as exc:
-            raise ValueError("页面 Build 使用的计划副本无法读取。") from exc
-        return record, plan
+        scope = record.get("build_execution_scope")
+        page_id = scope.get("targetId") if isinstance(scope, dict) else None
+        if not isinstance(page_id, str) or page_id not in pending or scope != page_scope(page_id, api_contract_id):
+            continue
+        pending.remove(page_id)
+        yield page_id, record
+        if not pending:
+            break
+
+
+def _bound_build_plan(workspace: Path, record: dict) -> dict:
+    """读取与本次执行绑定的不可变计划，不相信旧绝对路径。"""
+    try:
+        path = build_run_task_plan_json_path({"workspace": str(workspace)}, record.get("build_run_id"))
+        plan = load_build_task_plan_json(path)
+        if build_task_plan_sha256(plan) != record.get("build_run_plan_sha256"):
+            raise ValueError("计划摘要不匹配。")
+    except (OSError, TypeError, ValueError) as exc:
+        raise ValueError("页面 Build 使用的计划副本无法读取。") from exc
+    return plan
+
+
+def page_build_record(workspace: Path, page_id: str, api_contract_id: str | None = None) -> tuple[dict, dict] | None:
+    """读取完整产物目标最近已保存的 Build 结果与不可变计划。"""
+    for _, record in _latest_build_records(workspace, {page_id}, api_contract_id):
+        return record, _bound_build_plan(workspace, record)
     return None
+
+
+def completed_page_builds(workspace: Path, page_ids: set[str]) -> dict[str, str]:
+    """按执行记录从新到旧返回有效的页面 Build ID，单测与整页完成状态不参与判断。"""
+    completed = {}
+    for page_id, record in _latest_build_records(workspace, page_ids):
+        if (record.get("execution_stage") != "finalized" or not record.get("build_run_id")
+                or ((record.get("progress") or {}).get("build_summary") or {}).get("status") != "completed"):
+            continue
+        try:
+            _bound_build_plan(workspace, record)
+        except ValueError:
+            # 其他页面缺少可验证的开发成果时，仅暂缓依赖它的功能。
+            continue
+        completed[page_id] = record["build_run_id"]
+    return completed
 
 
 def page_generation_candidates(workspace: Path, page_id: str, api_contract_id: str | None = None) -> PlanningInterruptionSnapshot | None:
@@ -107,7 +145,15 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
                     and progress.get("unitTestStatus") in {"completed", "skipped"})
     if complete and progress.get("changeStatus") != "changed":
         # 完整流程已结束时只展示完成事实，不再读取或比较后来替换的计划。
-        return {"stage": "completed", "status": "completed", "action": None}
+        result = {"stage": "completed", "status": "completed", "action": None}
+        if not api_contract_id:
+            from app.services.feature_verification import SkippedVerification, current_verification
+            report = current_verification(workspace, page_id)
+            if isinstance(report, SkippedVerification):
+                result["verificationSkipped"] = True
+            elif report and report.ready():
+                result["verification"] = report.public()
+        return result
     pending = page_pending_plan(workspace, page_id, api_contract_id)
     if pending:
         from app.services.planning_refresh_recovery import _pending_confirmation
@@ -155,6 +201,9 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
         # Build 完成后不再比较当前计划，后续页面覆盖不能撤销已完成的开发。
         if execution.get("execution_stage") == "finalized" and summary.get("status") == "completed":
             unit_status = (progress or {}).get("unitTestStatus", "pending")
+            if not api_contract_id:
+                from app.services.feature_verification import verification_flow
+                return verification_flow(workspace, page_id, execution["build_run_id"], unit_status)
             return {"stage": "unit_test", "status": "passed" if unit_status == "completed"
                     else unit_status, "action": "unit_test"}
         if not formal or not same_build_plan(bound, formal):

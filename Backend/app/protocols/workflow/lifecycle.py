@@ -607,7 +607,10 @@ def _pending_interaction(
     from app.services.build_task_waiting import awaiting_build_task_retry
 
     # 任务重试等待没有待审批产物，不制造计划调整或正式确认凭据。
-    if awaiting_build_task_retry(update):
+    # 验收待核对由页面报告和显式动作驱动，不伪造任务调整审批。
+    if awaiting_build_task_retry(update) or clarification_mode(update) in {
+        "feature_verification_confirmation", "feature_verification_review",
+    }:
         return None, {}
 
     clarification = update.get("clarification")

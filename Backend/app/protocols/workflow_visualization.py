@@ -1343,6 +1343,7 @@ def _public_workflow_state(value: dict[str, Any]) -> dict[str, Any]:
             "application_planning_review_route",
             "application_planning_recovery_boundary",
             "technical_plan_candidate",
+            "technical_plan_candidate_markdown",
             "technical_plan_candidate_sha256",
             "technical_plan_repair_source_run_id",
         }
@@ -1814,7 +1815,7 @@ def _workflow_confirmation_artifact(
         "requirement_document_confirmation": {
             "phase": "requirements",
             "id": "requirement_spec",
-            "name": "requirement-spec.md",
+            "name": "product.md",
             "path_field": "requirement_spec_path",
         },
         "project_plan_confirmation": {

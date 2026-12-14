@@ -47,7 +47,7 @@ class InitialRequirementRequestTests(unittest.TestCase):
         """停止后的补充实际进入模型时仍带蛋糕场景和静态约束，且不写业务文件。"""
         inputs = self.parse(self.latest)
         before = (self.root / "application.json").read_bytes()
-        with patch("app.graph.nodes.requirements.analyze_requirements_with_chat_model",
+        with patch("app.graph.nodes.merged_prd.generate_prd",
                    side_effect=ModelInputCaptured) as model:
             with self.assertRaises(ModelInputCaptured):
                 requirements({"workspace": str(self.workspace), "workflow_scope": "application_planning",
@@ -69,18 +69,19 @@ class InitialRequirementRequestTests(unittest.TestCase):
 
     def assert_document_replaces_form_baseline(self, relative):
         """分别建立独立文档现场，避免正式文件遮住草稿分支的验证。"""
-        document = self.root / relative
-        document.parent.mkdir(parents=True, exist_ok=True)
-        document.write_text(json.dumps({"confirmation_status": "pending_user_confirmation", "pages": []}))
+        from app.workspace.prd_documents import persist_prd, prepare_prd
+        from tests.test_merged_prd import MARKDOWN
+        formal = not relative.startswith("drafts/")
+        persist_prd(self.root, prepare_prd(self.root, MARKDOWN, confirmed=formal), promote=formal)
         self.assertEqual(self.parse(self.latest)["request"], self.latest)
 
     def test_existing_formal_document_does_not_append_form(self):
         """正式需求出现后，新输入不再追加初始表单描述。"""
-        self.assert_document_replaces_form_baseline("specs/requirement-spec.json")
+        self.assert_document_replaces_form_baseline("specs/product.json")
 
     def test_existing_draft_document_does_not_append_form(self):
         """尚未确认的修订草稿也是文档基线，不重新追加初始表单。"""
-        self.assert_document_replaces_form_baseline("drafts/specs/requirement-spec.json")
+        self.assert_document_replaces_form_baseline("drafts/specs/product.json")
 
     def test_first_full_form_request_is_not_duplicated(self):
         """首次生成已经携带完整表单请求时保持原文，不重复添加相同基线。"""

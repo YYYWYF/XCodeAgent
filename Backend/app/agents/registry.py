@@ -48,7 +48,7 @@ class AgentBundle:
     user_skills_revision: str = ""
     data_source_builtin_skill_names: tuple[str, ...] = ()
     test_generation: Any = None
-    _file_repair_factory: Callable[[bool], Any] | None = None
+    _file_repair_factory: Callable[..., Any] | None = None
     frontend_build_factory: Callable[[Any], Any] | None = None
 
     @cached_property
@@ -64,6 +64,13 @@ class AgentBundle:
         if self._file_repair_factory is None:
             raise RuntimeError("单测代码修复 Agent 未配置。")
         return self._file_repair_factory(True)
+
+    @cached_property
+    def feature_repair(self) -> Any:
+        """仅在功能验收明确发现缺漏时创建受限的页面修复 Agent。"""
+        if self._file_repair_factory is None:
+            raise RuntimeError("页面功能修复 Agent 未配置。")
+        return self._file_repair_factory(False, feature_repair=True)
 
 
 def create_agent_bundle(
@@ -205,7 +212,7 @@ def _create_agent_bundle_for_workspace(
         required_user_skills_prompt=required_user_skills_prompt,
     )
 
-    def file_repair_factory(unit_test: bool) -> Any:
+    def file_repair_factory(unit_test: bool, *, feature_repair: bool = False) -> Any:
         """复用本 Bundle 已验证的技能与记忆，不引入其他场景的模型客户端。"""
         return create_integration_repair_agent(
             create_chat_model(settings, max_retries_override=0),
@@ -214,6 +221,7 @@ def _create_agent_bundle_for_workspace(
             agent_memory_backend=agent_memory.backend,
             required_user_skills_prompt=required_user_skills_prompt,
             unit_test=unit_test,
+            feature_repair=feature_repair,
         )
 
     try:
