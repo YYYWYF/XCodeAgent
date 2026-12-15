@@ -783,10 +783,17 @@ export default function MessageList({
                 planningActivity && !technicalGenerationFailed && !messageError && planningCardWorkflow?.summary.status !== 'failed' &&
                 (planningActivity.status !== 'running' || (loading && isCurrentPlanningMessage))
               )
-              // 当前技术规划失败仅保留必要的交接回执，移除原中断卡对应的 Agent 头像和名称。
+              // 仅保留原消息内收到的步骤，确认卡和历史快照都不另建过程入口。
+              const outputEnded = Boolean(
+                !planningActivityVisible && !isDuplicatePlanningReview &&
+                planningCardWorkflow?.technicalPlanningOutput?.length &&
+                planningWorkflowPhase(planningCardWorkflow) === 'technical_planning'
+              )
+              // 中断时只保留过程记录和必要的交接回执，不重新显示 Agent 头像和名称。
               const hideInterruptedPlanningAgent = Boolean(
                 isCurrentPlanningMessage &&
-                  (planningCardWorkflow?.summary.status === 'failed' || technicalGenerationFailed) &&
+                  (planningCardWorkflow?.summary.status === 'failed' || technicalGenerationFailed ||
+                    (outputEnded && planningCardWorkflow?.summary.status === 'stopped')) &&
                   planningWorkflowPhase(planningCardWorkflow) === 'technical_planning'
               )
               // 只有真正携带实体设计载荷的确认才渲染聊天卡片；
@@ -927,7 +934,7 @@ export default function MessageList({
               // 占位消息不是执行凭据；仅当前 Agent 确实运行时显示普通 loading。
               const showPlanningLoading = Boolean(
                 messageLoading && !technicalGenerationFailed && !messageError && !message.revisionHandoff &&
-                !isUiDesignConfirmationCard && !showWorkflowCard && !planningActivityVisible &&
+                !isUiDesignConfirmationCard && !showWorkflowCard && !planningActivityVisible && !outputEnded &&
                 !visibleAssistantContent.trim() && !(conversation && visibleProcessSteps?.length)
               )
               // 待确认卡片（requiresClarification）已由 WorkflowRunCard 展示表单/选项，
@@ -957,7 +964,7 @@ export default function MessageList({
               const hasVisibleAssistantBody = Boolean(
                 message.revisionHandoff ||
                   showPlanningLoading ||
-                  (planningActivityVisible && planningCardWorkflow) ||
+                  ((planningActivityVisible || outputEnded) && planningCardWorkflow) ||
                   (!hideEntityWorkflowChrome &&
                     !designPhasePlanning &&
                     visibleProcessSteps?.length) ||
@@ -1001,9 +1008,9 @@ export default function MessageList({
                           <div role="status"><LoadingOutlined spin /> <Text>正在处理…</Text></div>
                         )}
                         {!showPlanningLoading &&
-                        planningActivityVisible &&
+                        (planningActivityVisible || outputEnded) &&
                         planningCardWorkflow ? (
-                          <PlanningWorkflowActivity workflow={planningCardWorkflow} />
+                          <PlanningWorkflowActivity workflow={planningCardWorkflow} outputEnded={outputEnded} />
                         ) : null}
                         {!hideEntityWorkflowChrome &&
                           visibleProcessSteps &&

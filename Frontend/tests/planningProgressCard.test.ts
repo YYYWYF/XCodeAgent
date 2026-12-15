@@ -108,8 +108,22 @@ test('已保存的技术规划停止记录尚无正文时，冷打开不额外�
   assert.equal(restored.summary.request, workflow.summary.request)
 })
 
-/** 即使消息携带额外的过程数据，也只显示进度或待确认操作。 */
-test('技术规划在生成、待确认、停止和失败时都不再显示过程记录', () => {
+/** 收到首段和后续正文时，生成步骤都默认折叠，不在聊天中铺开 Markdown。 */
+test('技术规划生成中的 Markdown 默认收起，正文不进入初始渲染', () => {
+  const workflow = planningProgress('technical_planning_generate', 'running')
+  for (const markdown of ['## 实体', '## 实体\n' + '书籍字段'.repeat(1000)]) {
+    workflow.technicalPlanningOutput = [{
+      id: 'generate', timestamp: '2026-11-24T04:00:01Z', step: 'generate',
+      text: '正在生成完整技术规划', status: 'running', markdown
+    }]
+    const markup = renderPlanningMessage(workflow)
+    assert.match(markup, /<details><summary[^>]*>.*正在生成完整技术规划.*<\/summary><\/details>/s)
+    assert.doesNotMatch(markup, /## 实体|书籍字段/)
+  }
+})
+
+/** 错误归属于各自的校验项，后续成功、确认和停止不会抹去本轮诊断。 */
+test('技术规划实时展示生成、校验、修复和复验，结束后收起，冷打开不回填', () => {
   for (const status of ['running', 'requires_user_input', 'stopped', 'failed']) {
     const phase = status === 'requires_user_input' ? 'technical_planning' : 'technical_planning_generate'
     const workflow = planningProgress(phase, status)
@@ -119,19 +133,31 @@ test('技术规划在生成、待确认、停止和失败时都不再显示过�
         gateId: 'output-gate', artifact: 'technical_plan', artifactRevision: 'output-revision'
       } }
     }
-    const message = { ...workflow, technicalPlanningOutput: { entries: [{
-      id: 'read-1', kind: 'activity', text: '读取规划片段完成', status: 'completed', timestamp: '2026-11-24T04:00:00Z'
-    }], truncated: false } }
+    const message: WorkflowRunPayload = { ...workflow, technicalPlanningOutput: [
+      { id: '1', timestamp: '2026-11-24T04:00:01Z', step: 'generate', text: '生成完成', status: 'completed' },
+      { id: '2', timestamp: '2026-11-24T04:00:02Z', step: 'validate', text: '校验未通过', status: 'failed', detail: '第 47 行：根类型重复' },
+      { id: '3', timestamp: '2026-11-24T04:00:03Z', step: 'repair', text: '修复操作已生成', status: 'completed' },
+      { id: '4', timestamp: '2026-11-24T04:00:04Z', step: 'validate', text: '复验通过', status: 'completed' }
+    ] }
     const restored = readWorkflowPayload(persistentWorkflowView(message))!
-    for (const markup of [renderPlanningMessage(message), renderPlanningMessage(restored)]) {
-      assert.doesNotMatch(markup, /过程记录|技术规划输出已结束|technical-planning-output|读取规划片段完成/)
+    const live = renderPlanningMessage(message)
+    assert.equal(live.match(/查看过程记录/g)?.length, 1)
+    assert.match(live, /<article[^>]*>.*planning-workflow-activity.*查看过程记录.*<\/article>/s)
+    assert.doesNotMatch(live, /技术规划过程记录<|technical-planning-record|current-planning-confirmation.*查看过程记录/s)
+    assert.equal(live.match(/<time [^>]+>\d{2}:\d{2}:\d{2}<\/time>/g)?.length, 4)
+    assert.match(live, /生成完成.*<details><summary[^>]*>.*<time [^>]+>\d{2}:\d{2}:02<\/time>.*校验未通过.*<\/summary>.*第 47 行：根类型重复.*<\/details>.*修复操作已生成.*复验通过/s)
+    assert.match(live, /复制过程记录.*放大过程记录/s)
+    assert.match(live, status === 'running' ? /接收中.*收起过程记录/s : /输出已结束.*展开过程记录/s)
+    assert.doesNotMatch(renderPlanningMessage(restored), /过程记录|技术规划步骤|第 47 行/)
+    for (const markup of [live, renderPlanningMessage(restored)]) {
       if (status === 'running') {
         assert.match(markup, /正在生成技术规划/)
         assert.match(markup, /anticon-loading/)
       } else {
-        assert.doesNotMatch(markup, /planning-workflow-activity|anticon-loading/)
+        assert.doesNotMatch(markup, /anticon-loading/)
       }
       if (status === 'requires_user_input') {
+        assert.doesNotMatch(renderPlanningMessage(message, undefined, undefined, false, true), /查看过程记录/)
         assert.match(markup, /修\s*改/)
         assert.match(markup, /确认保存/)
       }

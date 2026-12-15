@@ -19,17 +19,18 @@ test('技术规划会话不保存过程记录，重新打开时仍保留正文�
       } }
     }
     const text = 'TRANSIENT_PROCESS_BODY_ONLY'
-    const live = { ...workflow, technicalPlanningOutput: {
-      entries: [{ id: 'text', kind: 'text', text, timestamp: '2026-11-25T04:00:00Z' }], truncated: false
-    } }
+    const live = { ...workflow, technicalPlanningOutput: [
+      { id: 'check', step: 'validate', timestamp: '2026-11-24T04:00:01Z', status: 'failed', text: '校验未通过', detail: text },
+      { id: 'generate', step: 'generate', timestamp: '2026-11-24T04:00:02Z', status: 'completed', text: '生成完成', markdown: '## TRANSIENT_MARKDOWN' }
+    ] } satisfies WorkflowRunPayload
     assert.equal('technicalPlanningOutput' in readWorkflowPayload(live)!, false)
     await saveSession(file, {
       workspaceRoot: workspace,
       messages: [{ id: 1, role: 'assistant', content: '等待确认技术规划', workflow: live }]
     })
     const stored = await fs.readFile(file, 'utf8')
-    assert.doesNotMatch(stored, /technicalPlanningOutput|TRANSIENT_PROCESS_BODY_ONLY/)
-    assert.equal(live.technicalPlanningOutput.entries[0].text, text)
+    assert.doesNotMatch(stored, /technicalPlanningOutput|TRANSIENT_PROCESS_BODY_ONLY|TRANSIENT_MARKDOWN/)
+    assert.equal(live.technicalPlanningOutput[0].detail, text)
 
     const page = await readSessionPage(file)
     const restored = readWorkflowPayload(page.session.messages[0].workflow)!

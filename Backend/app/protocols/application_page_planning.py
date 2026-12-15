@@ -153,6 +153,7 @@ def application_page_planning_capabilities() -> dict[str, Any]:
         },
         "technicalPlanningOutput": {
             "customEventName": "technical-planning.output", "kinds": ["text", "activity", "retry"],
+            "steps": ["generate", "validate", "repair"], "validationDetailField": "detail",
             "identityFields": ["runId", "threadId"], "reasoningIncluded": False,
         },
         "artifactSchemas": {

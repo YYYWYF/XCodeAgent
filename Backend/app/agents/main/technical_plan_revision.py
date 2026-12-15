@@ -24,7 +24,7 @@ from app.workspace.technical_plan_projection import business
 from app.services.authorization_manifest import compile_authorization_manifest
 from app.services.technical_plan_content_changes import technical_plan_revision_binding_errors
 from app.services.technical_plan_merger import preserve_deletion_records
-from app.services.technical_planning_output import emit_technical_planning_activity
+from app.services.technical_planning_output import PlanningStep, emit_technical_planning_activity, validation_detail
 from app.services.run_workers import run_worker
 
 
@@ -230,9 +230,10 @@ def revise_markdown(
     for attempt in range(attempts + 1):
         if attempt == attempts and not allow_replan and failed_changeset is None:
             break
+        step: PlanningStep = "repair" if diagnostics or attempt == attempts else "generate"
         activity_id = emit_technical_planning_activity(
             f"正在{label}（第 {attempt + 1}/{attempts} 次）" if attempt < attempts else correction,
-            retry=bool(diagnostics) or attempt > 0,
+            retry=bool(diagnostics) or attempt > 0, step=step,
         )
         changeset = None
         try:
@@ -249,7 +250,7 @@ def revise_markdown(
                         raise ValueError("技术规划修复必须返回修改操作。")
                     # 澄清不参与校验重试，也不把之前未通过的操作交给纠错 Agent。
                     output["questions"] = response
-                    emit_technical_planning_activity("技术修改需要补充业务信息", call_id=activity_id, status="completed")
+                    emit_technical_planning_activity("技术修改需要补充业务信息", call_id=activity_id, status="completed", step=step)
                     return None, []
                 changeset = TechnicalPlanChangeSet.model_validate(response)
                 # 版本或请求不匹配的操作只记录诊断，不让它阻断 Agent 接管或覆盖可用方案。
@@ -262,24 +263,34 @@ def revise_markdown(
                     requirement_spec, document, request, failed_changeset=failed_changeset,
                     failures=history + failures, validate_candidate=validate, allow_replan=allow_replan,
                 )
-            emit_technical_planning_activity("技术修改操作已生成", call_id=activity_id, status="completed")
-            activity_id = emit_technical_planning_activity("正在应用并校验技术修改")
+            message = "技术修改操作已生成"
+            if step == "repair":
+                message = f"已生成第 {attempt + 1} 次修复方案" if attempt < attempts else "已修正技术修改操作"
+            emit_technical_planning_activity(message, call_id=activity_id, status="completed", step=step)
+            step = "validate"
+            activity_id = emit_technical_planning_activity("正在校验修复结果" if diagnostics else "正在应用并校验技术修改", step=step)
             patched = apply_markdown_edits(document, changeset, request=request)
             candidate, errors = evaluate(patched)
             if not errors and candidate is not None:
                 output["source"] = patched["markdown"]
-                message = "技术修改已应用并通过校验" if diagnostics else "技术修改已应用并通过校验，正在准备待确认版本"
-                emit_technical_planning_activity(message, call_id=activity_id, status="completed")
+                message = "修复结果校验通过" if diagnostics else "技术修改已应用并通过校验，正在准备待确认版本"
+                emit_technical_planning_activity(message, call_id=activity_id, status="completed", step=step)
                 return candidate, []
+            detail = "\n".join(errors)
         except (TypeError, ValueError) as exc:
             errors = [str(exc)]
+            detail = validation_detail(exc)
         except Exception:
-            emit_technical_planning_activity("技术修改未完成", call_id=activity_id, status="failed")
+            emit_technical_planning_activity("技术修改未完成", call_id=activity_id, status="failed", step=step)
             raise
         failures.append({"attempt": attempt + 1, "errors": errors,
                          "operations": [operation.model_dump(by_alias=True) for operation in changeset.intents[0].operations]
                          if changeset is not None else None})
-        emit_technical_planning_activity("本轮技术修改未通过校验", call_id=activity_id, status="failed")
+        message = "修复结果校验未通过" if diagnostics else "本轮技术修改未通过校验"
+        if step != "validate":
+            message = "技术规划修复失败" if step == "repair" else "生成技术修改失败"
+        emit_technical_planning_activity(message, call_id=activity_id, status="failed", step=step,
+                                         detail=detail if step == "validate" else None)
     if diagnostics:
         output["attempts"] = len(failures)
     return None, errors

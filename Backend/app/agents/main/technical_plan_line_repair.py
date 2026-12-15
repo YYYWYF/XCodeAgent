@@ -12,7 +12,7 @@ from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
 from app.agents.main.technical_plan_locations import Line, line_index, locate
 from app.services.run_workers import run_worker
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
-from app.services.technical_planning_output import emit_technical_planning_activity
+from app.services.technical_planning_output import planning_step, validation_detail
 
 
 REPAIR_PREFIX = "技术规划局部修复"
@@ -183,24 +183,25 @@ def repair_lines(text: str, issue: ValueError, *, check: Callable[[str], dict], 
         else:
             reason = str(detail).split("；")[0]
         prompt = _prompt(text, targets, duplicate, reason, _facts(text, targets, product, context), feedback)
-        activity = emit_technical_planning_activity(
-            f"正在修复{label}第 {numbers} 行（{attempt+1}/{attempts}）", retry=True)
         with run_worker():
             try:
-                replacement = invoke(prompt)
+                with planning_step("repair", f"{label}第 {numbers} 行（{attempt+1}/{attempts}）"):
+                    replacement = invoke(prompt)
             except PlanningOutputTruncated:
                 # 修复响应截断不能把已完整的原稿误判成整篇截断。
                 feedback = "局部修复输出被截断，请只返回指定行。"
-                emit_technical_planning_activity(feedback, call_id=activity, status="failed")
                 continue
-        try:
-            proposed = apply_lines(text, targets, duplicate, replacement)
-        except ValueError as exc:
-            feedback = str(exc)
-        else:
+        with planning_step("validate", label) as errors:
+            try:
+                proposed = apply_lines(text, targets, duplicate, replacement)
+            except ValueError as exc:
+                feedback = str(exc)
+                errors.append(feedback)
+                continue
             try:
                 result = check(proposed)
             except ValueError as exc:
+                errors.append(validation_detail(exc))
                 # 只有仍可精确定位时才推进工作副本，避免一次坏替换破坏后续续修。
                 try:
                     positions, _ = locate(proposed, exc)
@@ -209,10 +210,7 @@ def repair_lines(text: str, issue: ValueError, *, check: Callable[[str], dict], 
                 if positions:
                     text, issue, feedback = proposed, exc, ""
                 else:
-                    emit_technical_planning_activity(f"{label}无法定位后续错误", call_id=activity, status="failed")
                     raise RepairLocationError(f"{label}修复后出现无法准确定位的错误，已保留原稿。{exc}", attempt + 1) from exc
             else:
-                emit_technical_planning_activity(f"{label}已修复并通过校验", call_id=activity, status="completed")
                 return result, proposed
-        emit_technical_planning_activity(f"{label}仍需修正", call_id=activity, status="failed")
     raise AssertionError("局部修复预算异常")

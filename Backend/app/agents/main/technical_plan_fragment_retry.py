@@ -10,7 +10,7 @@ from app.agents.main.technical_plan_fragment_output import PlanningOutputTruncat
 from app.agents.main.technical_plan_generation_repair import generation_diagnostic, repair_generated_plan
 from app.agents.main.technical_plan_line_repair import RepairLocationError, RepairStopped, repair_lines, retain
 from app.services.run_workers import run_worker
-from app.services.technical_planning_output import emit_technical_planning_activity
+from app.services.technical_planning_output import planning_step
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -69,13 +69,14 @@ def generate_fragment(
         # 此处入参已经限定为跨片段冲突行，失败只重提这几行，原目录与接口均保留。
         diagnostics = ""
         for attempt in range(1, 4):
-            activity = emit_technical_planning_activity(f"正在修复{label}（{attempt}/3）", retry=True)
             with run_worker():
                 message = prompt.replace("\n", "\n" + diagnostics, 1)
                 try:
-                    validated = check(invoke(message))
+                    with planning_step("repair", f"{label}（{attempt}/3）"):
+                        replacement = invoke(message)
+                    with planning_step("validate", label):
+                        validated = check(replacement)
                 except ValueError as exc:
-                    emit_technical_planning_activity(f"{label}未通过校验", call_id=activity, status="failed")
                     diagnostics = f"本次替换未通过：{str(exc)[:500]}\n"
                     if attempt == 3:
                         raise PlanningFragmentFailed(key, attempt, str(exc)) from exc
@@ -83,15 +84,17 @@ def generate_fragment(
             with run_worker():
                 save(key, validated)
             cache[key] = validated
-            emit_technical_planning_activity(f"{label}已通过校验", call_id=activity, status="completed")
             return deepcopy(validated)
 
-    activity_id = emit_technical_planning_activity(("正在复验" if resume else "正在生成") + label)
     logger.info("technical_plan_fragment_%s: fragment=%s", "resume" if resume else "attempt", key)
     with run_worker():
         try:
             # 整份规划从最初保留的原稿重验，未通过的修改不作为下次修复的基线。
-            output = pending["original" if key == "whole" else "text"] if resume else original or invoke(prompt)
+            if resume or original:
+                output = pending["original" if key == "whole" else "text"] if resume else original
+            else:
+                with planning_step("generate", label):
+                    output = invoke(prompt)
         except PlanningOutputTruncated as exc:
             exc.fragment_key = key
             exc.fragment_attempt = 1
@@ -100,7 +103,8 @@ def generate_fragment(
             raise PlanningFragmentFailed(key, 1, str(exc)) from exc
     try:
         try:
-            validated = check(output)
+            with planning_step("validate", label):
+                validated = check(output)
         except ValueError as exc:
             if isinstance(exc, CatalogContractConflict) and key != "whole" and len(exc.contract_ids) > 1:
                 # 第二侧尚未通过，保留原文以便中断后继续同一对冲突。
@@ -126,11 +130,9 @@ def generate_fragment(
         exc.fragment_key = key
         raise
     except (TypeError, ValueError) as exc:
-        emit_technical_planning_activity(f"{label}未通过校验", call_id=activity_id, status="failed")
         count = exc.attempts if isinstance(exc, RepairStopped) else 0
         raise PlanningFragmentFailed(key, max(1, count + int(not resume)), exc) from exc
     if (state.get("pending") or {}).get("key") == key:
         state.pop("pending", None)
     cache[key] = stored
-    emit_technical_planning_activity(f"{label}已生成并通过校验", call_id=activity_id, status="completed")
     return deepcopy(validated)

@@ -157,7 +157,16 @@ class TechnicalPlanFragmentRetryTests(TestCase):
             return {} if "通过" in text else {"error": text.splitlines()[-1]}
 
         save = Mock()
-        generate_fragment(cache, "page:first", "阶段\n原始业务要求", invoke, validate, save, label="首页接口绑定", parse=parse)
+        events = []
+        with patch("app.services.technical_planning_output.get_stream_writer", return_value=events.append):
+            generate_fragment(cache, "page:first", "阶段\n原始业务要求", invoke, validate, save, label="首页接口绑定", parse=parse)
+        results = events[1::2]
+        self.assertEqual([event["step"] for event in results],
+                         ["generate", "validate", "repair", "validate", "repair", "validate"])
+        self.assertEqual([event["status"] for event in results],
+                         ["completed", "failed", "completed", "failed", "completed", "completed"])
+        self.assertEqual([event["detail"] for event in results if "detail" in event],
+                         ["第 3 行：| 第一次专属诊断 |", "第 3 行：| 第二次专属诊断 |"])
         self.assertIn("第一次专属诊断", prompts[1])
         self.assertNotIn("第一次专属诊断", prompts[2])
         self.assertIn("第二次专属诊断", prompts[2])

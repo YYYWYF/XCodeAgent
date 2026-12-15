@@ -1412,11 +1412,23 @@ export type ApplicationLifecycle = {
   }
 }
 
+/** 只供本次技术规划展示，不写入会话或确认产物。 */
+export type TechnicalPlanningStep = {
+  id: string
+  timestamp: string
+  step: 'generate' | 'validate' | 'repair'
+  status: 'running' | 'completed' | 'failed'
+  text: string
+  markdown?: string
+  detail?: string
+}
+
 export type WorkflowRunPayload = {
   runId: string
   threadId: string
   summary: WorkflowSummary
   events: WorkflowEvent[]
+  technicalPlanningOutput?: TechnicalPlanningStep[]
   confirmationArtifact?: WorkflowConfirmationArtifact
   codeChanges?: WorkspaceCodeChangeSet
   state?: Record<string, unknown>

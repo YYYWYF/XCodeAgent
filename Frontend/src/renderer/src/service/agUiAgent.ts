@@ -11,6 +11,7 @@ import type { Message } from '@ag-ui/core'
 import { createAgUiHttpAgent } from './authentication'
 import { parseRecoveryFailureDiagnostic } from './recoveryActionPlan'
 import { readWorkspaceToolActivity } from './workspaceToolActivity'
+import { appendTechnicalPlanningStep, retainTechnicalPlanningOutput } from './technicalPlanningOutput'
 import { beginDevelopmentProcess, endDevelopmentProcess, receiveDevelopmentProcess, receiveDevelopmentTestProcess } from './developmentProcess'
 import type {
   ApplicationConfig,
@@ -697,6 +698,7 @@ export class AgUiChatSession {
     let runErrorCode: string | undefined
     let runFinished = false
     let acceptingEvents = true
+    let markdownUpdate: ReturnType<typeof setTimeout> | undefined
     const emitToolCalls = (nextToolCalls: ToolCallRecord[]): void => {
       toolCalls = nextToolCalls
       options.onToolCalls?.(toolCalls)
@@ -704,6 +706,24 @@ export class AgUiChatSession {
     const subscriber: AgentSubscriber = {
       onCustomEvent: ({ event }) => {
         if (!acceptingEvents) return
+        if (event.name === 'technical-planning.output') {
+          const next = appendTechnicalPlanningStep(workflow, event.value)
+          if (next && next !== workflow) {
+            workflow = next
+            // 正文只供手动展开查看，合并高频分片刷新；步骤变更仍立即交付完整内容。
+            if (event.value?.kind === 'text') {
+              markdownUpdate ??= setTimeout(() => {
+                markdownUpdate = undefined
+                if (acceptingEvents && workflow) options.onWorkflow?.(workflow)
+              }, 100)
+              return
+            }
+            clearTimeout(markdownUpdate)
+            markdownUpdate = undefined
+            options.onWorkflow?.(workflow)
+          }
+          return
+        }
         if (event.name === 'development-process') {
           receiveDevelopmentProcess(runId, event.value)
           return
@@ -839,6 +859,7 @@ export class AgUiChatSession {
     } finally {
       // 收口后丢弃旧 transport 的迟到帧，防止覆盖暂停态或下一轮执行。
       acceptingEvents = false
+      clearTimeout(markdownUpdate)
       endDevelopmentProcess(runId)
       this.finishActiveRun(runId, requestAgent)
     }
@@ -1489,6 +1510,7 @@ export function reconcileWorkflowFailurePayload(
   incoming?: WorkflowRunPayload
 ): WorkflowRunPayload | undefined {
   if (!incoming) return previous
+  incoming = retainTechnicalPlanningOutput(previous, incoming)
   if (
     !previous || previous.runId !== incoming.runId ||
     previous.threadId !== incoming.threadId ||

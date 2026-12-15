@@ -16,7 +16,7 @@ from app.config import Settings
 from app.graph.nodes.planning import _planning_token_callback
 from app.persistence.checkpoints import close_workflow_checkpointer
 from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
-from app.services.technical_planning_output import OUTPUT_EVENT, emit_technical_planning_activity
+from app.services.technical_planning_output import OUTPUT_EVENT, emit_technical_planning_activity, planning_step
 from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, candidate_plan, tool_response
 
 
@@ -178,6 +178,8 @@ class TechnicalPlanningOutputStreamTests(IsolatedAsyncioTestCase):
             emit_technical_planning_activity("读取规划片段", call_id="read-1")
             await asyncio.wait_for(released.wait(), timeout=5)
             _planning_token_callback("实时第二段")
+            with planning_step("validate", "完整技术规划") as errors:
+                errors.append("第 47 行：根类型 CreateRecordRequest 重复或被标记为必填。")
             return {**state, "phase": "technical_planning", "status": "completed"}
 
         builder.add_node("technical_planning_begin", begin)
@@ -206,7 +208,13 @@ class TechnicalPlanningOutputStreamTests(IsolatedAsyncioTestCase):
             released.set()
             await close_workflow_checkpointer()
         output = [frame["value"] for frame in frames if frame.get("name") == OUTPUT_EVENT]
-        self.assertEqual([item["text"] for item in output], ["实时第一段", "读取规划片段", "实时第二段"])
+        self.assertEqual([item["text"] for item in output[:3]], ["实时第一段", "读取规划片段", "实时第二段"])
+        self.assertEqual([item["step"] for item in output[3:]], ["validate", "validate"])
+        self.assertEqual(output[3]["id"], output[4]["id"])
+        self.assertEqual(output[4]["status"], "failed")
+        self.assertEqual(output[4]["detail"], "第 47 行：根类型 CreateRecordRequest 重复或被标记为必填。")
         self.assertTrue(all(item["runId"] == "stream-output-run" and item["threadId"] == "stream-output-thread" for item in output))
         self.assertEqual(frames[-1]["type"], "RUN_FINISHED")
-        self.assertNotIn("实时第一段", json.dumps([item for item in frames if item.get("name") == "workflow-run"], ensure_ascii=False))
+        snapshots = json.dumps([item for item in frames if item.get("name") != OUTPUT_EVENT], ensure_ascii=False)
+        self.assertNotIn("实时第一段", snapshots)
+        self.assertNotIn("CreateRecordRequest", snapshots)

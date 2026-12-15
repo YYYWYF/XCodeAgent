@@ -11,7 +11,7 @@ from langgraph.config import get_stream_writer
 
 from app.agents.main.document_sync import sync_project_plan_from_markdown
 from app.agents.main.technical_plan_editor import TechnicalPlanCandidateError
-from app.services.technical_planning_output import emit_technical_planning_activity
+from app.services.technical_planning_output import emit_technical_planning_activity, planning_step, validation_detail
 from app.agents.main.technical_plan_fragment_retry import PlanningFragmentFailed, dependency_repair_key
 from app.agents.main.technical_plan_line_repair import RepairLocationError
 from app.agents.main.technical_plan_language import validate_technical_plan_chinese_prose
@@ -1953,16 +1953,16 @@ def _generate_valid_technical_plan(
                 current_plan = apply_project_plan_feedback(current_plan, base_feedback)
             elif remaining_errors and current_plan.get("artifact_type") != TECHNICAL_PLAN_ARTIFACT_TYPE:
                 break
-            activity_id = emit_technical_planning_activity("正在校验技术规划及字段引用")
-            current_plan = _attach_technical_plan_contracts(state, current_plan)
-            current_plan["confirmation_status"] = "pending_user_confirmation"
-            remaining_errors = _project_plan_validation_errors(current_plan, state)
-            if not remaining_errors:
-                if fragments.get("source"):
-                    from app.workspace.technical_plan_documents import prepare_technical
-                    prepare_technical(current_plan, fragments["source"])
-                emit_technical_planning_activity("技术规划校验通过，正在准备待确认版本", call_id=activity_id, status="completed")
-                return current_plan, [], None
+            with planning_step("validate", "业务规则及字段引用") as errors:
+                current_plan = _attach_technical_plan_contracts(state, current_plan)
+                current_plan["confirmation_status"] = "pending_user_confirmation"
+                remaining_errors = _project_plan_validation_errors(current_plan, state)
+                errors.extend(remaining_errors)
+                if not remaining_errors:
+                    if fragments.get("source"):
+                        from app.workspace.technical_plan_documents import prepare_technical
+                        prepare_technical(current_plan, fragments["source"])
+                    return current_plan, [], None
         except PlanningFragmentFailed as exc:
             fragments["unlocated"] = exc.unlocated
             return None, [str(exc)], current_plan
@@ -1976,6 +1976,11 @@ def _generate_valid_technical_plan(
                     continue
                 return None, remaining_errors, current_plan
             if isinstance(exc, TechnicalPlanCandidateError):
+                # 候选在进入业务校验前就可能被平台拒绝，也要在修复前给出本次诊断。
+                emit_technical_planning_activity(
+                    "技术规划候选校验未通过", step="validate", status="failed",
+                    detail=validation_detail(exc.__cause__ or exc),
+                )
                 current_plan = exc.candidate
             if not current_plan:
                 return None, remaining_errors, None

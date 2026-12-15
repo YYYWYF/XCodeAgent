@@ -253,8 +253,17 @@ class WholeTechnicalPlanTests(TestCase):
         self.requirement["application_config"]["privateKey"] = "DO-NOT-EXPOSE"
         model = Mock(return_value=original)
         fragments = {}
-        with repair_model([replace("接口 todo", "todo.wrong", "todo.finish")]) as prompts:
+        events = []
+        with repair_model([replace("接口 todo", "todo.wrong", "todo.finish")]) as prompts, \
+             patch("app.services.technical_planning_output.get_stream_writer", return_value=events.append):
             plan = generate_technical_plan_sections(self.requirement, invoke=model, fragments=fragments)
+        self.assertEqual([event["step"] for event in events[::2]], ["generate", "validate", "repair", "validate"])
+        self.assertEqual([event["id"] for event in events[::2]], [event["id"] for event in events[1::2]])
+        self.assertEqual(len({event["id"] for event in events}), 4)
+        self.assertEqual([event["status"] for event in events[1::2]], ["completed", "failed", "completed", "completed"])
+        self.assertIn("请求参数身份无效", events[3]["detail"])
+        self.assertEqual([event for event in events if "detail" in event], [events[3]])
+        self.assertNotIn("expectedBefore", str(events))
         model.assert_called_once()
         self.assertEqual(len(prompts), 1)
         for content in (original, "请求参数身份无效", "todo.finish / path / id", "标题必填且最多 40 个字符"):
@@ -311,13 +320,18 @@ class WholeTechnicalPlanTests(TestCase):
             return validate(plan, state)
 
         fragments = {}
+        events = []
         with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=DOCUMENT) as model, \
              repair_model([replace("接口 todo", target, corrected)]) as prompts, \
+             patch("app.services.technical_planning_output.get_stream_writer", return_value=events.append), \
              patch("app.agents.main.planner.edit_technical_plan_with_agent") as editor, \
              patch.object(planning, "_project_plan_validation_errors", side_effect=check) as checks:
             plan, errors, _ = _generate_valid_technical_plan(self.state, self.requirement, None, generation_fragments=fragments)
         self.assertEqual(errors, [])
         self.assertEqual(checks.call_count, 2)
+        self.assertEqual([event["step"] for event in events[-6::2]], ["validate", "repair", "validate"])
+        self.assertEqual(events[-5]["detail"], "Endpoint todo.add 说明不完整。\n缺少关联业务规则。")
+        self.assertEqual(events[-1]["status"], "completed")
         editor.assert_not_called()
         model.assert_called_once()
         for text in (DOCUMENT, "## 架构", "Endpoint todo.add 说明不完整。", "缺少关联业务规则。"):

@@ -126,6 +126,7 @@ def workflow_capabilities() -> dict[str, Any]:
         },
         "technicalPlanningOutput": {
             "customEventName": "technical-planning.output", "kinds": ["text", "activity", "retry"],
+            "steps": ["generate", "validate", "repair"], "validationDetailField": "detail",
             "identityFields": ["runId", "threadId"], "reasoningIncluded": False,
             "storage": "current-client-run-only",
         },
