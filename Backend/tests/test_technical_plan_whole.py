@@ -203,6 +203,10 @@ class WholeTechnicalPlanTests(TestCase):
         model.assert_called_once()
         prompt = model.call_args.args[0]
         self.assertIn("标题必填且最多 40 个字符", prompt)
+        self.assertIn("不调用接口也不写行", prompt)
+        self.assertIn("即使只剩一步也必须填原 stepId", prompt)
+        self.assertEqual([line for line in prompt.splitlines() if line.startswith("| save_flow |")],
+                         ["| save_flow | persist | records.create |"])
         self.assertNotIn("DO-NOT-EXPOSE", prompt)
         self.assertNotIn(str(self.root), prompt)
         self.assertEqual(plan["confirmation_status"], "pending_user_confirmation")
