@@ -5,9 +5,11 @@ from __future__ import annotations
 import html
 import re
 
+from markdown_it.tree import SyntaxTreeNode
+
 from app.agents.main.technical_plan_line_errors import PlanRow, at_row, unique_rows
 from app.agents.main.technical_plan_markdown_fields import (
-    field_schema, flag, markdown_blocks, section_title, table_rows,
+    field_schema, flag, section_title, source_blocks, structure_label, table_note, table_rows,
 )
 
 CONSTRAINTS = {
@@ -45,59 +47,86 @@ def table(title: str, rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def section_ranges(text: str) -> dict[str, tuple[int, int]]:
-    """按原始字符偏移定位标题，局部编辑不改变其余空白、行尾和章节顺序。"""
-    found = list(re.finditer(r"(?m)^##[ \t]+([^\r\n]+)", text))
-    result = {}
-    for i, match in enumerate(found):
-        title = section_title(match[1])
+def _sections(nodes: list[SyntaxTreeNode]) -> dict[str, int]:
+    """解析、章节读取与局部编辑共用同一组顶层二级标题，排除代码围栏内的伪标题。"""
+    result: dict[str, int] = {}
+    for i, node in enumerate(nodes):
+        if node.type != "heading" or node.tag != "h2":
+            continue
+        if node.markup != "##":
+            raise ValueError("请使用独立的二级标题 ## 章节名。")
+        title = section_title(node.children[0].content)
         if not title or title in result:
             raise ValueError(f"重复或空白章节「{title}」。")
-        result[title] = (match.start(), found[i+1].start() if i+1 < len(found) else len(text))
+        result[title] = i
     return result
+
+
+def section_ranges(text: str) -> dict[str, tuple[int, int]]:
+    """用 AST 行号回到原文字符偏移，保留 CRLF 及原有标题样式。"""
+    nodes = source_blocks(text)
+    indexes = _sections(nodes)
+    offsets = [0]
+    for line in text.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line))
+    starts = [offsets[nodes[i].map[0]] for i in indexes.values()] + [len(text)]
+    return {title: (starts[i], starts[i+1]) for i, title in enumerate(indexes)}
+
+
+def _empty(block: SyntaxTreeNode) -> bool:
+    """空清单只接受单独的无或只有这一项的无序列表。"""
+    if block.type == "bullet_list" and len(block.children) == 1 and len(block.children[0].children) == 1:
+        block = block.children[0].children[0]
+    return block.type == "paragraph" and structure_label(block.children[0].content.strip().rstrip("。.")).strip() == "无"
+
+
+def _section_table(title: str, body: list[SyntaxTreeNode], offset: int, entity_name: str) -> SyntaxTreeNode | None:
+    """每节只消费一张表或显式空清单。未能证明是排版说明的正文仍须进入表格。"""
+    if len(body) == 1 and _empty(body[0]):
+        return None
+    table_node = None
+    for block in body:
+        if block.type == "table" and table_node is None:
+            table_node = block
+        elif block.type != "paragraph" or not table_note(block.children[0].content, entity_name):
+            raise ValueError(f"第 {block.map[0]+1-offset} 行「{title}」只允许一张表格或无，请将业务规则写入表内。")
+    if table_node is None:
+        raise ValueError(f"「{title}」应填写一张表格或无。")
+    return table_node
 
 
 class Tables:
     """以章节标题为键消费所有表格，拒绝漏读、重复或未识别的内容。"""
 
     def __init__(self, text: str, *, prefix: str = ""):
-        """只允许明确标题、表格及空清单，避免静默丢弃段落。"""
+        """按标题切分完整章节，说明段落不改变后续表格的原始行号。"""
         self.offset = prefix.count("\n")
         text = prefix + text
         self.pending = {}
         self.current = ""
-        if not re.match(r"^#[ \t]+技术规划", text):
+        nodes, self.lines = source_blocks(text), text.splitlines()
+        if (not nodes or nodes[0].type != "heading" or nodes[0].markup != "#"
+                or section_title(nodes[0].children[0].content) != "技术规划"
+                or any(line.strip() for line in self.lines[:nodes[0].map[0]])):
             raise ValueError("技术规划原文必须以「# 技术规划」开头。")
-        nodes, lines = markdown_blocks(text)
-        if nodes[0].type != "heading" or nodes[0].children[0].content.strip() != "技术规划":
-            raise ValueError("技术规划原文必须以「# 技术规划」开头。")
-        for i in range(1, len(nodes), 2):
-            title = nodes[i]
-            if title.type != "heading" or title.tag != "h2" or i + 1 >= len(nodes):
-                raise ValueError(f"第 {title.map[0]+1-self.offset} 行应为章节标题和一张表格。")
-            name = section_title(title.children[0].content)
-            block = nodes[i+1]
-            if name in self.pending:
-                raise ValueError(f"重复章节「{name}」。")
-            if block.type == "paragraph" and block.children[0].content.strip() == "无":
-                block = None
-            elif block.type != "table":
-                raise ValueError(f"「{name}」应填写一张表格或无。")
-            self.pending[name] = (block, lines)
-        if list(self.pending) != list(section_ranges(text)):
-            raise ValueError("请使用独立的二级标题 ## 章节名。")
+        indexes = _sections(nodes)
+        if len(nodes) > 1 and next(iter(indexes.values()), None) != 1:
+            raise ValueError(f"第 {nodes[1].map[0]+1-self.offset} 行应为二级章节标题。")
+        ends = [*indexes.values(), len(nodes)][1:]
+        for (name, start), end in zip(indexes.items(), ends, strict=True):
+            self.pending[name] = nodes[start+1:end]
 
-    def rows(self, title: str, columns: str, *, optional=(), required=False) -> list[dict]:
+    def rows(self, title: str, columns: str, *, optional=(), required=False, entity_name: str = "") -> list[dict]:
         """校验各列并拆解转义，业务解析器根据表头读值。"""
         self.current = title
         if title not in self.pending:
             if required:
                 raise ValueError(f"缺少「{title}」表格。")
             return []
-        node, lines = self.pending.pop(title)
+        node = _section_table(title, self.pending.pop(title), self.offset, entity_name)
         if node is None:
             return []
-        rows = table_rows(node, lines, set(columns.split()), set(optional), offset=self.offset)
+        rows = table_rows(node, self.lines, set(columns.split()), set(optional), offset=self.offset)
         return [PlanRow({k: html.unescape(v) for k, v in row.items()}, row.number) for row in rows]
 
     def finish(self) -> None:

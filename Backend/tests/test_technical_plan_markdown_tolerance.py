@@ -1,17 +1,21 @@
 """技术规划的等价写法、原文编辑和局部修复回归。"""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
 
 from app.agents.main.technical_plan_catalog_markdown import parse_fields
 from app.agents.main.technical_plan_contract_markdown import parse_contract
 from app.agents.main.technical_plan_generation import generate_technical_plan_sections
+from app.agents.main.technical_plan_edit_context import technical_plan_edit_context
+from app.agents.main.technical_plan_locations import line_index
 from app.agents.main.technical_plan_markdown_edits import apply_markdown_edits, read_section
 from app.agents.main.technical_plan_markdown_fields import field_schema
 from app.agents.main.technical_plan_whole import WholePlanDraft
 from app.domain.application_planning_recovery import application_planning_sha256
 from app.domain.technical_plan_changeset import TechnicalPlanChangeSet
-from app.workspace.technical_plan_documents import prepare_technical
+from app.workspace.technical_plan_documents import persist_technical, prepare_technical, read_technical
 from app.workspace.technical_plan_source import parse_source, preamble
 from tests.test_technical_plan_contract_markdown import NESTED, SPEC
 from tests.test_technical_plan_whole import DOCUMENT
@@ -63,7 +67,7 @@ class TechnicalPlanMarkdownToleranceTests(TestCase):
 
     def test_equivalent_heading_is_editable_and_duplicates_are_rejected(self):
         """编辑按同一标题定位，原文逐字匹配，归一化后的同名章节仍冲突。"""
-        source = preamble({}) + DOCUMENT.replace("## 数据类型 todo", "##\t数据类型  `todo`")
+        source = preamble({}) + DOCUMENT.replace("## 数据类型 todo", "##\t**数据类型**：  `todo` ##")
         document = {"markdown": source}
         self.assertTrue(read_section(document, "/数据类型 todo")[0])
         request = "标题长度上限改为 50"
@@ -77,6 +81,74 @@ class TechnicalPlanMarkdownToleranceTests(TestCase):
         self.assertEqual(edited["markdown"], source.replace("是 | 40 |", "是 | 50 |"))
         with self.assertRaisesRegex(ValueError, "重复"):
             parse_source(source + "\n\n## 数据类型 todo\n无")
+
+    def test_section_notes_order_and_original_offsets(self):
+        """整稿调整章节、表头与占位后只生成一次，落盘、回读和定位均沿用原始 CRLF。"""
+        entities, rest = DOCUMENT.split("## 接口分组")
+        group, rest = rest.split("## 接口 todo")
+        body = ("## **接口分组**：" + group + entities + "## **接口：** `todo`\n\n接口列表如下：\n" + rest)
+        body = (body.replace("## 实体字段 Todo", "## **实体字段**：`Todo`\n\n以下是待办的字段定义。\n")
+                .replace("## **接口：**", "备注：以上字段属于待办实体。\n\n## **接口：**")
+                .replace("| 接口 | 名称", "| **接口** | **名称**")
+                .replace("| 字段 | 名称", "| **字段** | 名称").replace("| GET | /api/todos | |", "| GET | /api/todos | — |")
+                .replace("| add | |", "| add | 无 |").replace("| finish | |", "| finish | — |")
+                .replace("\n", "\r\n"))
+        model = Mock(return_value=body)
+        actual = generate_technical_plan_sections(self.requirement, invoke=model, fragments={})
+        model.assert_called_once()
+        self.assertEqual(actual, self.expected)
+        source = "\r\n" + preamble({}).replace("\n", "\r\n") + body
+        with TemporaryDirectory(prefix="规划 回读 ") as folder:
+            path = Path(folder) / "technical-plan.json"
+            saved = persist_technical(path, actual, text=source)
+            self.assertEqual(read_technical(path), saved)
+            self.assertEqual(path.with_suffix(".md").read_bytes(), source.encode())
+        row = next(line for line in line_index(source) if line.title == "接口 todo" and line.cells.get("接口") == "todo.list")
+        self.assertIn("| todo.list |", source.splitlines()[row.number-1])
+        scope = {"endpoints": [{"contract_id": "todo", "method": "GET", "path": "/api/todos"}]}
+        self.assertIn("Endpoint=todo.list", technical_plan_edit_context(scope, source))
+
+    def test_empty_sections_and_list_separators_are_scoped(self):
+        """仅可空引用和标识清单支持占位符与顿号，枚举与真实说明必须原样保留。"""
+        for marker in ("无。", "**无**", "- 无", "- **无**。"):
+            text = preamble({}) + f"## 实体\n{marker}\n\n## 接口分组\n{marker}"
+            self.assertEqual(parse_source(text)["entities"], [])
+        source = (preamble({}) + DOCUMENT.replace("| Todo | 否 |", "| Todo、Other | 否 |")
+                  .replace("text | 是 | | 待办标题。", "enum | 是 | 甲、乙,丙 | **待办标题**。"))
+        data = parse_source(source)
+        self.assertEqual(data["api_contracts"][0]["entity_ids"], ["Todo", "Other"])
+        self.assertEqual(data["entities"][0]["fields"][1]["enum_values"], ["甲、乙", "丙"])
+        self.assertEqual(data["entities"][0]["fields"][1]["description"], "**待办标题**。")
+        for bad in ("Todo、Todo", "Todo、、Other"):
+            with self.assertRaises(ValueError):
+                parse_source(source.replace("Todo、Other", bad))
+
+    def test_section_notes_cannot_hide_business_data(self):
+        """表外业务约束、额外表格、重复列和缺失章节即使加上装饰也不能通过。"""
+        for extra in ("备注：title 最大长度为 100。", "说明：需要登录。", "以下是必须登录的字段定义。", "无。", "- 无",
+                      "| lost | field |", "| 字段 |\n| --- |\n| lost |", "### 其他", "未归属说明"):
+            body = DOCUMENT.replace("## 实体字段 Todo", "## 实体字段：Todo\n\n" + extra + "\n")
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                WholePlanDraft(self.product, False).parse(body)
+        for body in (DOCUMENT.replace("| 字段 | 名称", "| **名称** | 名称"),
+                     DOCUMENT.replace("| 字段 | 名称", "| **字段** | 未知列"),
+                     DOCUMENT.replace("text | 是", "text | —"),
+                     DOCUMENT[DOCUMENT.index("## 实体字段"):],
+                     DOCUMENT.replace("## 实体字段 Todo", "## 实体字段 Todo\n无\n\n## 实体字段：Todo")):
+            with self.assertRaises(ValueError):
+                WholePlanDraft(self.product, False).parse(body)
+
+    def test_segmented_contract_uses_the_same_structural_labels(self):
+        """分段接口的表格说明与格式装饰不改变契约，也不能隐藏登录元数据。"""
+        text = (NESTED.replace("### 接口 ", "### **接口**：")
+                .replace("#### 请求体 `PreviewRequest`", "#### **请求体**：`PreviewRequest`\n\n以下是字段定义。")
+                .replace("| 所属对象 |", "| **所属对象** |"))
+        self.assertEqual(parse_contract(text, SPEC, False), parse_contract(NESTED, SPEC, False))
+        with self.assertRaises(ValueError):
+            parse_contract(text.replace("以下是字段定义。", "备注：需要登录。"), SPEC, False)
+        for heading in ("**分组登录**：是", "**需要登录：**是", "**错误码：401**"):
+            with self.subTest(heading=heading), self.assertRaisesRegex(ValueError, "登录声明或错误码"):
+                parse_contract("## " + heading + "\n\n" + text, SPEC, False)
 
     def test_segmented_tables_and_optional_enums(self):
         """没有枚举字段才允许省列，接口中的字符串枚举不受实体占位符影响。"""

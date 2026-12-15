@@ -2,7 +2,7 @@
 
 import html
 from markdown_it.rules_block.table import escapedSplit
-from app.agents.main.technical_plan_markdown_fields import plain
+from app.agents.main.technical_plan_markdown_fields import header_name, plain
 from app.workspace.technical_plan_source import parse_source
 from app.workspace.technical_plan_tables import section_ranges
 from collections import deque
@@ -52,7 +52,7 @@ def _windows(source: str, bounds: tuple[int, int], key: str, identity: str, labe
         if "|" in clean:
             cells = [html.unescape(plain(value)) for value in escapedSplit(clean.removeprefix("|").removesuffix("|"))]
             if not header:
-                header = cells
+                header = [header_name(value) for value in cells]
             elif key in header and len(cells) == len(header) and cells[header.index(key)] == identity:
                 if windows and windows[-1][-1] == start:
                     windows[-1][-1] += len(line)

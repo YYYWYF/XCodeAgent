@@ -222,10 +222,10 @@ class MergedPrdTest(unittest.TestCase):
         self.stream.assert_called_once()
 
     def test_invalid_edit_keeps_draft_and_formal_files(self):
-        """缺失标记、跨页悬空引用和重复 ID 都不能替换已校验的原稿。"""
+        """缺失验收、跨页悬空引用和重复 ID 都不能替换已校验的原稿。"""
         self.run_node("requirements")
         current = read_prd(self.draft)
-        for text in [MARKDOWN.replace("验收项", ""), MARKDOWN.replace("→ `list_page`","→ `unknown`"),
+        for text in [MARKDOWN.replace("验收项\n- `show` 仅显示当月账单。", ""), MARKDOWN.replace("→ `list_page`","→ `unknown`"),
                      MARKDOWN.replace("### 功能 `view_bills`", "### 功能 `add_bill`"),
                      MARKDOWN.split("# 跨页验收")[0], MARKDOWN.replace("`positive`", "")]:
             with self.subTest(text=text[-15:]), self.assertRaises(ValueError):

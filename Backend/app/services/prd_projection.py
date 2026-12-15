@@ -181,7 +181,7 @@ def project_prd(doc: ParsedPrd, metadata: dict, *, app_name: str, runiu_enabled:
     modules = []
     for key, name in doc.modules.items():
         names = [f["name"] for f in features.values() if f["moduleId"] == key]
-        modules.append({"id": key, "name": name, "description": "　·　".join(names)})
+        modules.append({"id": key, "name": name, "description": doc.module_notes.get(key) or "　·　".join(names)})
     cross = [e["text"] for e in product["productAcceptance"]]
     flows = [{"id": "main", "name": "业务流程", "steps": doc.flows}]
     if cross:

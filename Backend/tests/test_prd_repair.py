@@ -25,7 +25,7 @@ from tests.test_merged_prd import MARKDOWN, TABLE, revision_message, setup_works
 from tests.test_workflow_ag_ui import _decode_agent_process_frames
 
 JUMP = "- 页面跳转 `open_form` 进入表单 → `form_page`"
-INVALID = MARKDOWN.replace(JUMP, JUMP.replace("`form_page`", "form_page"))
+INVALID = MARKDOWN.replace(JUMP, JUMP.replace("→ `form_page`", "`form_page`"))
 CRITERION = "- `positive` 金额必须大于 0，失败保留输入。"
 
 
@@ -81,7 +81,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         workspace = self.state["workspace"]
         self.addAsyncCleanup(close_workflow_checkpointer_for_workspace, workspace=workspace)
         graph = build_application_planning_graph(checkpointer=await workflow_checkpointer(workspace=workspace))
-        text = INVALID.replace("`positive`", "positive")
+        text = INVALID.replace("`positive`", "**`positive`**")
         self.stream.return_value = [AIMessageChunk(content=text)]
         self.repair.side_effect = [AIMessage(content=CRITERION), AIMessage(content=MARKDOWN),
                                    AIMessage(content=MARKDOWN), AIMessage(content=JUMP)]
@@ -151,7 +151,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
     def test_revision_retry_is_scoped_to_the_unchanged_draft(self):
         """失败修订的内存稿不跨会话复用，也不能覆盖用户之后的手动修改。"""
         pending = persist_prd(self.root, prepare_prd(self.root, MARKDOWN))
-        self.editor.return_value = revision_message(("→ `form_page`", "→ form_page"))
+        self.editor.return_value = revision_message(("→ `form_page`", "`form_page`"))
         self.repair.return_value = AIMessage(content=MARKDOWN)
         with self.assertRaisesRegex(ValueError, "自动修复"):
             generate_document({**self.state, **pending, "active_thread_id": "edit", "active_run_id": "first",
@@ -167,12 +167,12 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read_prd(self.draft).text, changed)
 
     def test_revision_rechecks_after_each_edit_preserving_crlf(self):
-        """修订中先插入缺失标记，再根据新行号修复跳转，旧稿仅在全部通过后替换。"""
+        """修订中依次修复验收标识与缺失的跳转箭头，旧稿仅在全部通过后替换。"""
         pending = persist_prd(self.root, prepare_prd(self.root, MARKDOWN.replace("\n", "\r\n")))
         expected = MARKDOWN.replace("按月查看。", "按自然月查看。").replace("\n", "\r\n")
         self.editor.return_value = revision_message(("按月查看。", "按自然月查看。"),
-            ("验收项\n" + CRITERION, CRITERION), ("→ `form_page`", "→ form_page"))
-        self.repair.side_effect = [AIMessage(content="验收项\n" + CRITERION), AIMessage(content=JUMP)]
+            ("`positive`", "**`positive`**"), ("→ `form_page`", "`form_page`"))
+        self.repair.side_effect = [AIMessage(content=CRITERION), AIMessage(content=JUMP)]
         result = generate_document({**self.state, **pending,
                                     "application_planning_interaction": {"action": "revise", "request": "按自然月"}})
         self.assertEqual(self.repair.call_count, 2)
@@ -211,6 +211,26 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.repair.assert_not_called()
         self.assertEqual(self.rejected.read_bytes(), text.encode())
 
+    def test_model_fence_and_equivalent_formats_need_no_repair(self):
+        """只剥离完整模型外围栏，保留原稿排版和待确认状态，拒绝截断与围栏外正文。"""
+        body = MARKDOWN.replace("验收项\n", "").replace("`", "").replace("\n", "\r\n") + "\r\n"
+        self.stream.return_value = [AIMessageChunk(content="```markdown\r\n" + body + "```")]
+        result = generate_document(self.state)
+        self.assertFalse(result["requirements_confirmed"])
+        self.assertEqual((self.draft / PRD).read_bytes(), body.encode())
+        self.assertEqual(read_prd(self.draft).text, body)
+        self.repair.assert_not_called()
+        for suffix in ("", "```\n额外正文", "```\n[隐藏]: /extra"):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as workspace:
+                root = setup_workspace(workspace)
+                text = "```md\n" + body + suffix
+                self.stream.return_value = [AIMessageChunk(content=text)]
+                with self.assertRaises(ValueError):
+                    generate_document({**self.state, "workspace": workspace})
+                self.assertEqual((root / "drafts/specs/product.rejected.md").read_bytes(), text.encode())
+                self.assertFalse((root / "drafts" / PRD).exists())
+        self.repair.assert_not_called()
+
     def test_list_heading_and_ordered_steps(self):
         """不同局部范围只修标识和列表格式，子步骤不得丢失或换序。"""
         steps = MARKDOWN.split("- 组合操作 `save`\n")[1].split("\n# 权限要求")[0]
@@ -218,10 +238,10 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         text = (MARKDOWN.replace("模块 `bills`", "模块 bills").replace("`records`", "records")
                 .replace(steps, unordered))
         self.stream.return_value = [AIMessageChunk(content=text)]
-        self.repair.side_effect = [AIMessage(content="## 模块 `bills` 账单管理"),
-                                   AIMessage(content="- 信息 `records` 账单明细"), AIMessage(content=steps.lstrip())]
+        self.repair.side_effect = [AIMessage(content=steps.lstrip())]
         generate_document(self.state)
-        self.assertEqual(read_prd(self.draft).text, MARKDOWN)
+        self.repair.assert_called_once()
+        self.assertEqual(read_prd(self.draft).text, text.replace(unordered, steps))
 
     def test_unique_named_page_and_rejected_target_change(self):
         """唯一页面名可补目标，擅自换成另一个存在的页面也必须拒绝并重试。"""
@@ -236,8 +256,8 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         """整篇替换、内容漂移和无效返回均不写盘，耗尽预算保留最初原稿及上版草稿。"""
         pending = persist_prd(self.root, prepare_prd(self.root, MARKDOWN))
         original = (self.draft / PRODUCT).read_bytes()
-        text = INVALID.replace("`positive`", "positive")
-        self.editor.return_value = revision_message(("`positive`", "positive"), ("→ `form_page`", "→ form_page"))
+        text = INVALID.replace("`positive`", "**`positive`**")
+        self.editor.return_value = revision_message(("`positive`", "**`positive`**"), ("→ `form_page`", "`form_page`"))
         self.repair.side_effect = [AIMessage(content=CRITERION), AIMessage(content=MARKDOWN),
                                    AIMessage(content=JUMP.replace("进入表单", "删除记录"))]
         with self.assertRaisesRegex(ValueError, "自动修复.*业务内容"):
@@ -266,7 +286,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
 
     def test_invalid_repair_cannot_change_a_criterion(self):
         """原文中的金额限制不可被修复模型改动，反复返回错误片段达到上限后退出。"""
-        text = MARKDOWN.replace("`positive`", "positive")
+        text = MARKDOWN.replace("`positive`", "**`positive`**")
         self.stream.return_value = [AIMessageChunk(content=text)]
         self.repair.return_value = AIMessage(content=CRITERION.replace("大于 0", "大于 100"))
         with self.assertRaisesRegex(ValueError, "自动修复.*业务内容"):

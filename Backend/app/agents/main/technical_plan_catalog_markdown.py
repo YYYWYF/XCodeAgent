@@ -1,6 +1,6 @@
 """分段技术规划的目录表格。常规生成和跨分组修正共用同一套列名与解析规则。"""
 
-from app.agents.main.technical_plan_markdown_fields import names, unwrap_markdown
+from app.agents.main.technical_plan_markdown_fields import names, optional_id, unwrap_markdown
 from app.workspace.technical_plan_source import read_entity_fields
 from app.workspace.technical_plan_tables import Tables
 
@@ -32,7 +32,7 @@ def _tables(text: str) -> Tables:
 def _groups(doc: Tables) -> list[dict]:
     """保留分组的实体与页面归属，交给原有全局目录校验。"""
     return [{"id": row["标识"], "name": row["名称"], "base_path": row["路径前缀"],
-             "entity_ids": names(row["关联实体"]), "page_ids": names(row["关联页面"])}
+             "entity_ids": names(optional_id(row["关联实体"])), "page_ids": names(row["关联页面"])}
             for row in doc.rows("接口分组", GROUP_COLUMNS, required=True)]
 
 

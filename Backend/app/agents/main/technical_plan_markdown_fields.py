@@ -9,6 +9,7 @@ from markdown_it.rules_block.table import escapedSplit
 from markdown_it.tree import SyntaxTreeNode
 
 from app.agents.main.technical_plan_line_errors import PlanLineError, PlanRow, at_row, unique_rows
+from app.services.markdown_fence import unwrap_markdown
 
 NAME = r"[A-Za-z][A-Za-z0-9_]*"
 SCALARS = {"string", "number", "integer", "boolean"}
@@ -21,40 +22,57 @@ def plain(value: str) -> str:
     return text[1:-1] if re.fullmatch(r"`[^`]+`", text) else text
 
 
+def structure_label(value: str) -> str:
+    """只去除结构标记外层的成对加粗，不处理数据单元格中的符号。"""
+    text = value.strip()
+    match = re.fullmatch(r"\*\*([^*]+)\*\*", text)
+    return match[1].strip() if match else text
+
+
+def header_name(value: str) -> str:
+    """表头按规范列名映射，归一化后仍须判重。"""
+    return "".join(plain(structure_label(value)).split())
+
+
 def section_title(value: str) -> str:
-    """统一二级标题与标识之间的空白及标识外层反引号，原文位置和标识大小写不变。"""
-    parts = value.split(maxsplit=1)
-    if len(parts) < 2:
-        return value.strip()
-    return parts[0] + " " + plain(parts[1])
+    """统一章节名、分隔冒号与技术标识的写法，保留标识大小写和内部字符。"""
+    text = structure_label(value)
+    text = re.sub(r"^\*\*([^*：:]+)[：:]\*\*", r"\1：", text)
+    parts = re.split(r"\s*[:：]\s*|\s+", text, maxsplit=1)
+    title = structure_label(parts[0])
+    if len(parts) == 1 or not parts[1]:
+        return title
+    return title + " " + plain(parts[1])
 
 
-def unwrap_markdown(output: str) -> tuple[str, int]:
-    """仅剥离唯一且闭合的 Markdown 外围栏，保留正文行尾并返回首行偏移。"""
-    if not output.lstrip().startswith(("```", "~~~")):
-        return output, 0
-    tokens = MarkdownIt("commonmark").parse(output)
-    if len(tokens) != 1 or tokens[0].type != "fence" or tokens[0].info.strip().lower() not in {"", "md", "markdown"}:
-        return output, 0
-    token = tokens[0]
-    start, end = token.map
-    lines = output.splitlines(keepends=True)
-    # Markdown 解析器可能忽略围栏外的链接定义，不能把额外正文当作排版丢掉。
-    if any(line.strip() for line in lines[:start] + lines[end:]):
-        raise ValueError("Markdown 围栏外不能附加其他内容。")
-    closing = lines[end - 1].strip(" \t\r\n")
-    if end <= start + 1 or len(closing) < len(token.markup) or set(closing) != {token.markup[0]}:
-        raise ValueError("Markdown 围栏没有闭合。")
-    # 逐行修复以模型返回的文本为准，正式原稿则不保留围栏占用的空行。
-    return "".join(lines[start + 1:end - 1]), start + 1
+def table_note(value: str, entity_name: str = "") -> bool:
+    """只接受完整的表格引导语，不按“备注”前缀跳过任意规则、数据行或附加约束。"""
+    text = re.sub(r"^(?:说明|备注)\s*[:：]\s*", "", value.strip())
+    # 带业务名称的介绍必须与实体目录一致，不能把任意一句限制解释为实体名。
+    if entity_name and text.rstrip("。：:.") in {
+        f"以下是{entity_name}的字段定义", f"以下为{entity_name}的字段定义",
+        f"以下字段用于保存{entity_name}", f"以下字段用于保存用户的{entity_name}",
+        f"以上字段属于{entity_name}实体",
+    }:
+        return True
+    subject = r"(?:实体字段|字段|实体|接口分组|接口|请求参数|参数|数据类型|页面依赖|页面操作|操作|依赖|架构)"
+    return bool(re.fullmatch(
+        rf"(?:(?:以下|下表)(?:为|是|列出|展示)?(?:该实体的|本组的|该页面的)?{subject}(?:定义|列表|清单|说明|信息|详情)?"
+        rf"|{subject}(?:定义|列表|清单|信息|详情)?如下(?:表所示)?"
+        rf"|以上(?:为|是)?{subject}(?:定义|列表|清单|说明|信息|详情)?"
+        r"|以上字段属于(?:该|本)实体)[。：:.]?", text))
+
+
+def source_blocks(text: str) -> list[SyntaxTreeNode]:
+    """正式原文、编辑片段和模型正文共用同一套 Markdown 表格与标题解析规则。"""
+    return SyntaxTreeNode(MarkdownIt("commonmark").enable("table").parse(text)).children
 
 
 def markdown_blocks(output: str) -> tuple[list, list[str]]:
     """解析整篇原稿，保留源行用于表格校验和报错。"""
     body, offset = unwrap_markdown(output)
     text = "\n" * offset + body
-    parser = MarkdownIt("commonmark").enable("table")
-    nodes = SyntaxTreeNode(parser.parse(text)).children
+    nodes = source_blocks(text)
     if not nodes:
         raise ValueError("接口 Markdown 不能为空。")
     return nodes, text.splitlines()
@@ -71,7 +89,7 @@ def table_rows(node, lines: list[str], columns: set[str], optional: set[str] = f
         line = row.map[0]
         cells = [plain(cell.children[0].content) for cell in row.children]
         if not header:
-            header = cells
+            header = [header_name(name) for name in cells]
             invalid = set(header) - columns - optional
             missing = columns - set(header)
             if invalid or missing or len(header) != len(set(header)):
@@ -108,11 +126,16 @@ def flag(value: str, label: str) -> bool:
     raise ValueError(f"{label} 必须填写是或否。")
 
 
-def names(value: str) -> list[str]:
-    """读取逗号分隔的清单，保留顺序并拒绝空项与重复值。"""
+def optional_id(value: str) -> str:
+    """仅在允许缺省的引用列解释占位符，不能用于枚举值、必填列或根字段名。"""
+    return "" if value in {"无", "—"} else value
+
+
+def names(value: str, *, identifiers: bool = True) -> list[str]:
+    """仅标识清单支持顿号，枚举中的同名字符仍是原值。"""
     if not value or value == "无":
         return []
-    values = [plain(item) for item in re.split("[,，]", value)]
+    values = [plain(item) for item in re.split("[,，、]" if identifiers else "[,，]", value)]
     if not all(values) or len(set(values)) != len(values):
         raise ValueError(f"清单包含空项或重复项：{value}")
     return values

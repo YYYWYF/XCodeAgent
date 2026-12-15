@@ -6,7 +6,8 @@ import re
 from app.agents.main.technical_plan_contract_batch_validation import contract_body, schema_refs
 from app.agents.main.technical_plan_line_errors import PlanLineError, at_row, unique_rows
 from app.agents.main.technical_plan_markdown_fields import (
-    NAME, OPTIONS, field_schema, field_type, flag, markdown_blocks, names, object_table, plain, table_rows,
+    NAME, OPTIONS, field_schema, field_type, flag, markdown_blocks, names, object_table, optional_id, plain, section_title,
+    table_note, table_rows,
 )
 
 
@@ -18,7 +19,7 @@ def _heading(node) -> str:
     """标题文字决定章节含义，正文和代码块不能充当标题。"""
     if node.type != "heading":
         raise ValueError(f"第 {node.map[0]+1} 行正文或表格缺少所属章节，请先写接口或对应的表格标题。")
-    return node.children[0].content.strip()
+    return section_title(node.children[0].content)
 
 
 def _section_name(node) -> str:
@@ -32,8 +33,14 @@ def _document(output: str, *, fields_only: bool = False) -> tuple[list, list[str
     nodes, lines = markdown_blocks(output)
     content = []
     for i, node in enumerate(nodes):
-        if node.type == "heading" and _section_name(node) not in _SECTIONS:
-            if re.match(r"(分组登录|需要登录|错误码)[：:]", _heading(node)):
+        if node.type == "paragraph" and table_note(node.children[0].content) and (
+            (i and nodes[i-1].type == "table") or (i+1 < len(nodes) and nodes[i+1].type == "table")
+        ):
+            continue
+        name = _section_name(node)
+        if node.type == "heading" and name not in _SECTIONS:
+            # 加粗或冒号等价写法也不能把元数据伪装成可跳过的分组标题。
+            if name in {"分组登录", "需要登录", "错误码"}:
                 raise ValueError(f"第 {node.map[0]+1} 行登录声明或错误码请单独写成正文。")
             # 分组可包裹其他标题、分组登录声明或单独生成的字段表。
             # 未识别的章节若有自己的正文或表格，必须报错，避免内容被归给相邻接口。
@@ -97,8 +104,8 @@ def parse_plan(output: str, enabled: bool) -> dict:
     for row in table_rows(nodes[3], lines, {"接口", "请求体", "响应体"}):
         with at_row(row):
             refs.append({"endpointId": row["接口"],
-                "request_schema_ref": None if row["请求体"] in {"", "无"} else _schema_name(row["请求体"]),
-                "response_schema_ref": None if row["响应体"] in {"", "无"} else _schema_name(row["响应体"])})
+                "request_schema_ref": _schema_name(row["请求体"]) if optional_id(row["请求体"]) else None,
+                "response_schema_ref": _schema_name(row["响应体"]) if optional_id(row["响应体"]) else None})
     return {"authentication": auth, "schemas": schemas, "endpoint_refs": refs}
 
 

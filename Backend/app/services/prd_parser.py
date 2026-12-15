@@ -8,7 +8,7 @@ from uuid import NAMESPACE_URL, uuid5
 from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
 
-from app.services.prd_inline import ARROW, CODE, empty_marker, identified_text, marker_label, navigation
+from app.services.prd_inline import ARROW, CODE, empty_marker, identified_text, implicit_acceptance, marker_label, navigation
 from app.services.prd_repair import PrdFormatError
 
 KINDS = {"业务操作": "business", "页面跳转": "navigation", "组合操作": "sequence"}
@@ -22,6 +22,7 @@ class ParsedPrd:
     flows: list[str] = field(default_factory=list)
     roles: dict = field(default_factory=dict)
     modules: dict = field(default_factory=dict)
+    module_notes: dict[str, str] = field(default_factory=dict)
     features: dict = field(default_factory=dict)
     pages: dict = field(default_factory=dict)
     rule_lines: dict = field(default_factory=dict)
@@ -81,24 +82,23 @@ def source_ref(heading, body, lines):
     return f"L{start}-L{end}"
 
 
-def items(nodes, line, *, allow_ordered=False):
+def items(nodes, line):
     """要求结构化区域里的每一项都能归属，避免静默跳过异常列表。"""
     check(nodes, line, "缺少列表")
     for node in nodes:
-        check(node.type == "bullet_list" or (allow_ordered and node.type == "ordered_list"),
-              node.map[0] + 1, "应为列表" if allow_ordered else "应为无序列表",
-              format_hint="用减号和空格作为列表前缀，标识加反引号。" if node.type in {"paragraph", "ordered_list"} else "")
+        check(node.type in {"bullet_list", "ordered_list"}, node.map[0] + 1, "应为列表",
+              format_hint="用减号和空格作为列表前缀，标识加反引号。" if node.type == "paragraph" else "")
         for item in node.children:
             check(item.children and item.children[0].type == "paragraph", item.map[0]+1, "空列表项")
             yield item, inline(item.children[0]), item.map[0] + 1
 
 
-def entries(nodes, line):
+def entries(nodes, line, *, multiline=True):
     """按列表项原样保存验收原文，ID 在各自的所属清单中唯一。"""
     result = []
-    for item, text, n in items(nodes, line, allow_ordered=True):
-        fields = identified_text(text)
-        check(fields and fields[2] and len(item.children) == 1, n, "需要单行 ID 和原文",
+    for item, text, n in items(nodes, line):
+        fields = identified_text(text, multiline=multiline)
+        check(fields and fields[2] and len(item.children) == 1, n, "需要明确的 ID 和原文",
               format_hint="列表项写成 - `原有标识` 原文。" if not fields else "")
         _, key, detail = fields
         check(all(e["id"] != key for e in result), n, "同一清单内 ID 重复")
@@ -135,7 +135,7 @@ def action(item, labels, page_names, step=False):
     if kind == "页面跳转":
         result["targetPageId"], description = navigation(description, line, page_names)
         check(step or "成功后" not in description, line, "有先后依赖的跳转请写成组合操作")
-    confirmation = re.match(r"需确认(?:\s*[:：]|\s+|$)", description)
+    confirmation = re.match(r"(?:需确认|\*\*需确认\*\*)(?:\s*[:：]|\s+|$)|\*\*需确认\s*[:：]\*\*", description)
     if confirmation:
         result["requiresConfirmation"] = True
         description = description[confirmation.end():].strip()
@@ -207,15 +207,16 @@ def permissions(nodes, roles, features, pages, rule_lines, lines):
         cells = lines[n].strip().removeprefix("|").removesuffix("|").split("|")
         check(len(cells) == 3 and all(cell.strip() for cell in cells), n + 1, "权限表应有三个非空列")
     headers = ["".join(marker_label(inline(c)).split()) for c in table.children[0].children[0].children]
-    check(headers == ["受控类型", "功能或页面ID", "默认授权角色ID"], table.map[0] + 1, "权限表列不匹配")
+    columns = ("受控类型", "功能或页面ID", "默认授权角色ID")
+    check(set(headers) == set(columns) and len(headers) == len(columns), table.map[0] + 1, "权限表列不匹配")
     check(len(table.children) == 2, table.map[0] + 1, "权限表没有规则")
     rules, targets = [], {}
     for row in table.children[1].children:
         line = row.map[0] + 1
-        kind, subject, role_cell = (inline(cell) for cell in row.children)
-        ref = re.fullmatch(CODE + r"(?:\s*" + ARROW + r"\s*" + CODE + r")?", subject)
+        kind, subject, role_cell = (inline(row.children[headers.index(key)]) for key in columns)
+        ref = re.fullmatch(rf"({CODE})(?:\s*{ARROW}\s*({CODE}))?", subject)
         check(ref and kind in {"页面访问", "功能操作", "功能"}, line, "受控类型或对象无效")
-        key, binding = ref.groups()
+        key, binding = ref[1].strip("`"), (ref[2] or "").strip("`")
         page = kind == "页面访问"
         check(key in (pages if page else features) and not (page and binding), line, "权限对象无法定位")
         # 功能只用于查找候选操作。先确定受控目标，显式和省略操作 ID 的写法才能统一判重。
@@ -233,7 +234,7 @@ def permissions(nodes, roles, features, pages, rule_lines, lines):
         scope = "page" if page else "operation"
         rid = str(uuid5(NAMESPACE_URL, f"xcodeagent/prd/{scope}/{target_id}"))
         check(rid not in rule_lines, line, "权限规则重复")
-        allowed = re.findall(CODE, role_cell)
+        allowed = [item.strip("`") for item in re.findall(CODE, role_cell)]
         if not re.fullmatch(CODE + r"(?:\s*[,，、]\s*" + CODE + r")*", role_cell):
             check(False, line, "授权列只能填写获授权的角色 ID")
         check(set(allowed) <= roles and len(set(allowed)) == len(allowed), line, "引用未知角色或重复角色")
@@ -262,7 +263,8 @@ def parse_prd(text: str) -> ParsedPrd:
                   heading.map[0] + 1, "首个模块或页面必须使用二级标题")
             for child in body:
                 if child.type == "heading":
-                    check(child.tag in {"h2", "h3"}, child.map[0] + 1, "标题层级不正确")
+                    marker = title == "功能需求" and child.tag == "h4" and marker_label(inline(child)) == "验收项"
+                    check(child.tag in {"h2", "h3"} or marker, child.map[0] + 1, "标题层级不正确")
         groups[title] = body
     check(set(groups) == expected, 1, f"缺少一级标题 {sorted(expected - set(groups))}")
     for name, body in groups.items():
@@ -275,14 +277,16 @@ def parse_prd(text: str) -> ParsedPrd:
         for child in parts:
             value = "\n".join(lines[child.map[0]:child.map[1]]).strip()
             doc.flows.append(re.sub(r"^(?:\d+[.)]|[-+*])\s+", "", value))
-    people = entries(groups["业务参与者"], 1)
+    people = entries(groups["业务参与者"], 1, multiline=False)
     doc.roles = {r["id"]: r["text"] for r in people}
     req = {"roles": [{"id": r["id"]} for r in people], "modules": [], "features": [], "pages": []}
     feature_modules, pages = {}, {}
     for module, body in sections(groups["功能需求"], "h2"):
         mid, module_name = identity(module, "模块")
         check({"id": mid} not in req["modules"], module.map[0] + 1, "模块重复")
-        check(body and body[0].tag == "h3", module.map[0]+1, "模块下应直接列出功能")
+        first = next((i for i, node in enumerate(body) if node.tag == "h3"), len(body))
+        if first:
+            doc.module_notes[mid] = prose(body[:first], lines, module.map[0]+1)
         doc.modules[mid] = module_name
         req["modules"].append({"id": mid})
         for heading, nodes in sections(body, "h3"):
@@ -293,25 +297,24 @@ def parse_prd(text: str) -> ParsedPrd:
             # 没有空行时，Markdown 会把单独一行的“验收项”并入前一段，只认段尾的完整标记行。
             markers = []
             for i, node in enumerate(nodes):
-                if node.type != "paragraph":
+                if node.type != "paragraph" and node.tag != "h4":
                     continue
                 paragraph = [marker_label(part) for part in inline(node).split("\n")]
                 if "验收项" in paragraph:
                     check(paragraph.index("验收项") == len(paragraph) - 1, node.map[0] + 1, "验收项标记重复或位置错误")
                     markers.append(i)
-            if (not markers and len(nodes) == 2 and nodes[0].type == "paragraph"
-                    and nodes[1].type in {"ordered_list", "bullet_list"}):
-                first = nodes[1].children[0].children
-                if first and first[0].type == "paragraph" and identified_text(inline(first[0])):
-                    raise PrdFormatError(nodes[1].map[0] + 1, "需要唯一的验收项列表",
-                                         "在此列表项前单独插入一行“验收项”，原列表项不变。", insert="验收项")
-            check(len(markers) == 1, line, "需要唯一的验收项列表")
-            marker = nodes[markers[0]]
-            description = "\n".join(lines[heading.map[1]:marker.map[1]-1]).strip()
+            if markers:
+                check(len(markers) == 1, line, "需要唯一的验收项列表")
+                end, start = nodes[markers[0]].map[1] - 1, markers[0] + 1
+            else:
+                # 只有纯段落说明和唯一尾列表时才允许缺省标记，不能将其他清单或损坏的标记吞入说明。
+                check(implicit_acceptance(nodes), line, "需要唯一的验收项列表")
+                end, start = nodes[-1].map[0], len(nodes) - 1
+            description = "\n".join(lines[heading.map[1]:end]).strip()
             check(description, line, "功能说明不能为空")
             doc.features[fid] = (feature_name, description)
             req["features"].append({"id": fid, "moduleId": mid, "sourceRef": source_ref(heading, nodes, lines),
-                                    "acceptance": entries(nodes[markers[0] + 1:], line)})
+                                    "acceptance": entries(nodes[start:], line)})
         check(mid in feature_modules.values(), module.map[0] + 1, "空模块")
     # 先收集所有页面，支持向后引用，同时把目标错误定位到具体操作或组合步骤。
     page_sections = [(identity(h, "页面"), h, body) for h, body in sections(groups["页面规划"], "h2")]
@@ -320,7 +323,8 @@ def parse_prd(text: str) -> ParsedPrd:
         line = heading.map[0] + 1
         check(pid not in pages and body, line, "页面重复或为空")
         first = next((i for i, n in enumerate(body) if n.tag == "h3"), len(body))
-        goal = re.sub(r"^页面目标\s*[:：]", "", prose(body[:first], lines, line)).strip()
+        goal = re.sub(r"^(?:(?:页面目标|\*\*页面目标\*\*)\s*[:：]|\*\*页面目标\s*[:：]\*\*)",
+                      "", prose(body[:first], lines, line)).strip()
         check(goal, line, "页面目标不能为空")
         doc.pages[pid] = {"name": page_name, "goal": goal, "items": {}, "actions": {}}
         coverage, actions = page_content(body, feature_modules, doc.pages[pid], page_names)

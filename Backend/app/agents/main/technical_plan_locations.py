@@ -9,7 +9,9 @@ from pydantic import ValidationError
 from app.agents.main.technical_plan_catalog_conflict import CatalogContractConflict
 from app.agents.main.technical_plan_contract_batch_validation import schema_refs
 from app.agents.main.technical_plan_line_errors import PlanLineError, RowIssue
-from app.agents.main.technical_plan_markdown_fields import field_type, markdown_blocks, plain, section_title
+from app.agents.main.technical_plan_markdown_fields import (
+    field_type, header_name, markdown_blocks, plain, section_title, table_note,
+)
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,8 @@ def line_index(text: str) -> list[Line]:
             title = section_title(node.children[0].content)
             result.append(Line(node.map[0]+1, title, {}))
         if node.type == "paragraph" and title.startswith("接口 "):
+            if table_note(node.children[0].content):
+                continue
             for number in range(*node.map):
                 meta = re.match(r"(需要登录|错误码)[：:]", plain(lines[number]))
                 if meta:
@@ -49,7 +53,7 @@ def line_index(text: str) -> list[Line]:
             values = [html.unescape(plain(cell.children[0].content)) for cell in row.children]
             number = row.map[0]+1
             if not headers:
-                headers, start = values, number
+                headers, start = [header_name(value) for value in values], number
                 result.append(Line(number, title, {}, number))
             else:
                 result.append(Line(number, title, dict(zip(headers, values, strict=True)), start))

@@ -169,7 +169,7 @@ class PrdRevisionTest(unittest.TestCase):
     def test_repair_cannot_turn_an_undo_into_a_new_revision(self):
         """格式修复撤销了唯一编辑时不更新索引和审阅版本。"""
         original = (self.draft / PRODUCT).read_bytes()
-        self.editor.return_value = revision_message(("→ `form_page`", "→ form_page"))
+        self.editor.return_value = revision_message(("→ `form_page`", "`form_page`"))
         self.model.invoke.return_value = AIMessage(content="- 页面跳转 `open_form` 进入表单 → `form_page`")
         with self.assertRaisesRegex(ValueError, "没有实际变化"):
             generate_document(self.state)

@@ -58,7 +58,8 @@ class PrdFormattingTest(unittest.TestCase):
         for replacement, error in (
             ("进入表单", "缺少跳转目标"),
             ("进入表单 → ", "缺少跳转目标"),
-            ("进入表单 → form_page。", "跳转目标格式无效"),
+            ("进入表单 → form_page 或 → `list_page`", "跳转目标不唯一"),
+            ("进入表单 → `form_page`、list_page", "跳转目标不唯一"),
             ("进入表单 → `FormPage`", "跳转目标格式无效"),
             ("进入表单 → `form_page` 或 → `list_page`", "跳转目标不唯一"),
             ("进入表单 → `form_page`、`list_page`", "跳转目标不唯一"),
@@ -112,6 +113,57 @@ class PrdFormattingTest(unittest.TestCase):
                 self.assertFalse(bundle.index["productAcceptance"])
                 step = bundle.index["pages"][1]["actions"][0]["steps"][0]
                 self.assertTrue(step["requiresConfirmation"])
+
+    def test_equivalent_plain_ids_and_headings(self):
+        """裸标识、编号列表、加粗标记和重排权限表不改变业务视图或授权对象。"""
+        original = MARKDOWN.replace("无", TABLE).replace("`submit` 保存", "`submit` 需确认 保存")
+        permission = ("| 默认授权角色 ID | 受控类型 | 功能或页面 ID |\n"
+                      "| --- | --- | --- |\n| member | 功能操作 | add_bill -> save |")
+        text = (original.replace(TABLE, permission).replace("`", "")
+                .replace("页面目标：", "**页面目标**：").replace("需确认 ", "**需确认：** ")
+                .replace("验收项\n", "#### 验收项：\n").replace("- 信息", "1. 信息")
+                .replace("- 页面跳转", "1. 页面跳转").replace("- 组合操作", "2. 组合操作")
+                .replace("\n  1.", "\n   1.").replace("\n  2.", "\n   2.").replace("\n", "\r\n"))
+        expected, actual = compile_prd(original), compile_prd(text)
+        self.assertEqual(actual.text, text)
+        for key in ("roles", "pages", "features", "permissionRules", "authorizationTargets", "productAcceptance"):
+            self.assertEqual(actual.index[key], expected.index[key])
+        self.assertEqual(actual.plan["pages"], expected.plan["pages"])
+        self.assertEqual(actual.spec["authorization_requirements"], expected.spec["authorization_requirements"])
+
+    def test_module_intro_and_unique_acceptance_list(self):
+        """模块介绍进入下游，唯一验收列表和跨页验收的连续正文保留换行及真实行号。"""
+        text = (MARKDOWN.replace("账单管理\n", "账单管理\n负责家庭收支记录。\n")
+                .replace("验收项\n", "").replace("0，失败", "0，\n  失败")
+                .replace("能看到新增", "能看到\n  新增").replace("\n", "\r\n"))
+        result = compile_prd(text)
+        self.assertEqual(result.spec["feature_modules"][0]["description"], "负责家庭收支记录。")
+        self.assertEqual(result.index["features"][0]["acceptance"][0]["text"], "金额必须大于 0，\n失败保留输入。")
+        self.assertEqual(result.index["productAcceptance"][0]["text"], "成功后列表能看到\n新增账单。")
+        self.assertEqual(result.index["features"][0]["sourceRef"], "L8-L11")
+
+    def test_plain_id_and_implicit_list_guards(self):
+        """未标记的多清单、非法裸 ID、重复列、悬空权限和伪装成说明的步骤均须失败。"""
+        for old, new in (
+            ("验收项", "- `other` 另一项\n\n说明如下"),
+            ("验收项", "业务规则如下："),
+            ("验收项", "#### 其他"),
+            ("验收项", "#### 验收项\n验收项"),
+            ("验收项\n- `positive`", "- 金额说明\n- `positive`"),
+            ("`positive`", "positive-bad"),
+            ("`positive`", "positive__bad"),
+            ("`positive`", "positive 同名校验\n- positive"),
+            ("`member`", "Member"),
+            ("`form_page`", "form_page-extra"),
+            ("无", TABLE.replace("受控类型", "功能或页面 ID")),
+            ("无", TABLE.replace("`member`", "member、member")),
+            ("无", TABLE.replace("`member`", "other")),
+            ("无", TABLE.replace("`save`", "submit")),
+            ("无", TABLE + "\n\nadd_bill -> save"),
+            ("无", TABLE + "\n| 功能操作 | add_bill -> save | member |"),
+        ):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                compile_prd(MARKDOWN.replace(old, new, 1))
 
     def test_structural_ambiguity_is_rejected(self):
         """空名称、重复标记、非法授权或多义结构不能因格式容错而被忽略。"""

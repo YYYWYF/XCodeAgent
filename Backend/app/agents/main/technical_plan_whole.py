@@ -11,7 +11,6 @@ from app.agents.main.technical_plan_line_errors import RowIssue, ScopedIssue
 from app.agents.main.technical_plan_catalog_repair import business_slots
 from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
 from app.workspace.technical_plan_source import parse_source, preamble
-from app.workspace.technical_plan_tables import section_ranges
 
 
 class WholePlanDraft:
@@ -36,8 +35,6 @@ class WholePlanDraft:
     def parse(self, text: str) -> dict:
         """架构为平台合成的开头，不占用模型原稿中的行号。"""
         self.text, offset = unwrap_markdown(text)
-        if next(iter(section_ranges(self.text)), None) != "实体":
-            raise ValueError("请从二级标题 ## 实体 开始。")
         plan = parse_source("\n" * offset + self.text, prefix=preamble({}))
         validate_source(plan, self.product, self.enabled, self)
         return plan

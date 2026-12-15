@@ -11,6 +11,7 @@ from app.services.authorization_manifest import (
     compile_authorization_resources, validate_authorization_configuration_projection,
 )
 from app.services.generated_document_inclusion import write_generated_documents
+from app.services.markdown_fence import unwrap_markdown
 from app.services.prd_parser import parse_prd
 from app.services.prd_projection import prd_review_diff
 from app.services.prd_repair import PrdFormatError, PrdFragment
@@ -129,6 +130,9 @@ def generate_document(state: dict) -> dict:
                 "requirements_clarification_round": rounds + 1, "requirement_changeset_context": {"request": request}}
     draft = repair or RepairDraft(text, text, baseline_sha)
     try:
+        # 仅首版模型整稿允许一层外围栏，失败时仍保留原始返回，手动编辑不重排。
+        if not baseline_sha and draft.candidate == draft.original:
+            draft.candidate, _ = unwrap_markdown(draft.original)
         try:
             bundle = prepare_prd(root, draft.candidate)
         except PrdFormatError:
