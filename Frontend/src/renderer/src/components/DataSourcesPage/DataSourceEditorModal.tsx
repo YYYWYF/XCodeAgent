@@ -80,7 +80,7 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
   const [activeAction, setActiveAction] = useState<'validate' | 'save'>()
   const requestVersion = useRef(0)
   const busy = saving || Boolean(activeAction)
-  const requiresConnectionCheck = !editing && kind === 'database' && database.mode !== 'builtin'
+  const requiresConnectionCheck = kind === 'database' && database.mode !== 'builtin'
   const canSave = !requiresConnectionCheck || (validation?.valid === true && validation.connection === 'ok')
   const lengthErrors = kind === 'database' ? databaseLengthErrors(database) : {}
 
