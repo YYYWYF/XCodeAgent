@@ -338,11 +338,32 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     # 整份重试仍保留原规划用于比较差异，但不把旧稿交给模型做增量修改。
     regenerate = operation is ApplicationPlanningOperation.REGENERATE
     direct_revision = not regenerate and (new_iteration_revision or edits_current_plan)
-    if direct_revision:
-        from app.workspace.technical_plan_documents import read_technical
+    from app.workspace.technical_plan_documents import read_technical
+    # 上游页面有增删时也要携带旧 JSON，不能按空白应用重新生成。
+    legacy_base = None
+    legacy_digest = ""
+    if revision_base and not direct_revision:
+        path = current_technical_plan_json_path(state)
+        if path.is_file():
+            if not path.with_suffix(".md").exists():
+                document = read_technical(path)
+                if document.legacy_digest:
+                    legacy_base, legacy_digest = document.plan, document.legacy_digest
+        elif read_technical_plan_carryover(workspace) and not carryover_source(workspace):
+            legacy_base = revision_base
+    if legacy_base:
+        from app.agents.main.legacy_planning import revise_technical_json
+        plan, errors = revise_technical_json(state, technical_requirement, legacy_base, request, generation_fragments)
+        failed_candidate = None
+    elif direct_revision:
         # 交接与本轮修订均绑定原始字符，禁止把上一轮索引反排成新原文。
-        source = (carryover_source(workspace) if new_iteration_revision
-                  else read_technical(current_technical_plan_json_path(state)).text)
+        if new_iteration_revision:
+            source = carryover_source(workspace)
+        else:
+            document = read_technical(current_technical_plan_json_path(state))
+            source, legacy_digest = document.text, document.legacy_digest
+            if legacy_digest and document.plan != revision_base:
+                raise ValueError("旧版技术规划已变化，请重新发起修改。")
         plan, errors = generate_technical_plan_revision(
             state, technical_requirement, revision_base, request, source=source, output=generation_fragments,
             allow_clarification=edits_current_plan,
@@ -355,7 +376,6 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     else:
         if existing_plan and not upstream_refresh and not regenerate:
             # 无明确修改要求的复核也必须用原文，避免因旧操作标记重新排版。
-            from app.workspace.technical_plan_documents import read_technical
             generation_fragments["source"] = read_technical(current_technical_plan_json_path(state)).text
             technical_requirement["technical_plan_repair_source"] = generation_fragments["source"]
         plan, errors, failed_candidate = _generate_valid_technical_plan(
@@ -382,6 +402,9 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
             "clarification": _technical_generation_error_payload(errors),
             "timeline": ["technical_planning_generate"],
         }
+    # 模型生成可能耗时较长，旧文件发生变化时不能将新内容绑定到未经审阅的版本。
+    if legacy_digest and read_technical(current_technical_plan_json_path(state)).legacy_digest != legacy_digest:
+        raise ValueError("旧版技术规划已变化，请重新发起修改。")
     # 结果已经由生成/原子修订确定，基线只负责展示与现行开发删除记录。
     # 不做白名单、按页签合并、类型补回或模型候选兜底。
     candidate = preserve_deletion_records(existing_plan or baseline, plan)

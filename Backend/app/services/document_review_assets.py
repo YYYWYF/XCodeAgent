@@ -46,7 +46,7 @@ class ReviewFiles:
         self.sources[key] = hashlib.sha256(path.read_bytes()).hexdigest()
 
     def read(self, relative: str, *, required: bool = False, track: bool = True) -> tuple[dict, Path]:
-        """只读取当前约定路径，缺少必需输入时明确报告，绝不尝试历史格式。"""
+        """只读取约定路径，缺少必需输入时明确报告。"""
         path = self.root / relative
         if not path.is_file():
             if required:
@@ -54,7 +54,7 @@ class ReviewFiles:
             return {}, path
         if track:
             self.track(path)
-            if path.name == "technical-plan.json":
+            if path.name == "technical-plan.json" and path.with_suffix(".md").is_file():
                 self.track(path.with_suffix(".md"))
         value = load_project_plan_json(path, hydrate_detail_designs=True)
         if not isinstance(value, dict) or not value:
@@ -124,9 +124,10 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
         raise ValueError("需求草稿原文或索引不完整，不能与正式文件混用。")
     source = draft if (draft / PRODUCT).is_file() else files.root
     spec, product = {}, {}
-    if (source / PRODUCT).is_file():
-        files.track(source / PRODUCT)
-        files.track(source / PRD)
+    from app.workspace.legacy_planning import legacy_product, product_sources
+    if (source / PRODUCT).is_file() or legacy_product(source):
+        for product_file in product_sources(source):
+            files.track(product_file)
         bundle = read_prd(source)
         state.update(bundle.fields(source))
         spec, product = bundle.spec, bundle.plan
@@ -144,9 +145,9 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
         from app.graph.nodes.product_planning import _confirmation_payload
         from app.services.prd_projection import prd_review_diff
         baseline = {}
-        if (files.root / PRODUCT).is_file():
-            files.track(files.root / PRODUCT)
-            files.track(files.root / PRD)
+        if (files.root / PRODUCT).is_file() or legacy_product(files.root):
+            for product_file in product_sources(files.root):
+                files.track(product_file)
             baseline = read_prd(files.root).spec
         diff = prd_review_diff(baseline, spec)
         state.update(phase="requirement_document", status="requires_user_input", clarification=_confirmation_payload(product),
@@ -187,7 +188,8 @@ def find_document_review(workspace: str, *, planning: bool, document_only: bool 
     _require_confirmed(spec, "需求文档")
     _require_confirmed(product, "产品规划")
     from app.graph.nodes.planning import _planning_confirmation_payload, _project_plan_validation_errors
-    state["technical_plan_source_sha256"] = hashlib.sha256(plan_path.with_suffix(".md").read_bytes()).hexdigest()
+    from app.workspace.technical_plan_documents import read_technical
+    state["technical_plan_source_sha256"] = read_technical(plan_path).digest
     state.update(technical_plan=plan, project_plan=plan, technical_plan_json_path=str(plan_path),
                  project_plan_json_path=str(plan_path), project_plan_path=str(plan_path))
     errors = _project_plan_validation_errors(plan, state)

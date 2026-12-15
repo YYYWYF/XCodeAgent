@@ -234,6 +234,7 @@ def _create_technical_plan_draft(
     formal_baseline = load_project_plan_json(canonical_json)
     existing = deepcopy(existing_plan) if existing_plan is not None else deepcopy(formal_baseline)
     from app.workspace.prd_documents import read_prd
+    from app.workspace.legacy_planning import product_path
     bundle = read_prd(specs.parent)
     requirement_spec, product_plan = bundle.spec, bundle.plan
     ui_designs = load_ui_designs_json(specs / "ui-designs.json")
@@ -251,6 +252,7 @@ def _create_technical_plan_draft(
     source_path = canonical_json if existing_plan is None else (
         revision_draft_directory(workspace, change_id=active.change_id, artifact_key="technical-plan") / "artifact.json"
     )
+    source = read_technical(source_path)
     output = {}
     artifact, errors = generate_technical_plan_revision(
         {
@@ -259,7 +261,7 @@ def _create_technical_plan_draft(
             "ui_designs": ui_designs,
         },
         technical_input, deepcopy(existing), technical_input["planning_adjustment_request"],
-        source=read_technical(source_path).text, output=output,
+        source=source.text, output=output,
     )
     if artifact is None:
         raise ValueError("TechnicalPlan revision 未完成：" + "；".join(errors[:12]))
@@ -268,8 +270,12 @@ def _create_technical_plan_draft(
     artifact = preserve_deletion_records(existing, artifact)
     artifact = prune_unbased_deletions(artifact, formal_baseline)
     _validate_technical_plan(artifact, requirement_spec, product_plan, ui_designs, technical_input["application_config"])
+    if source.legacy_digest and read_technical(source_path).legacy_digest != source.legacy_digest:
+        raise ValueError("旧版技术规划已变化，请重新发起修改。")
+    if bundle.legacy and read_prd(specs.parent).index["sourceSha256"] != bundle.index["sourceSha256"]:
+        raise ValueError("旧版产品规划已变化，请重新发起修改。")
     based_on_paths = {
-        "product-plan": specs / "product.json",
+        "product-plan": product_path(specs.parent),
     }
     create_revision_draft(
         workspace,
@@ -295,6 +301,7 @@ def _confirm_current_draft(workspace: Path, active: Any, artifact_key: str) -> N
     if artifact_key != "technical-plan":
         raise ValueError("当前合同只允许确认 TechnicalPlan 草稿。")
     from app.workspace.prd_documents import read_prd
+    from app.workspace.legacy_planning import product_path
     bundle = read_prd(specs.parent)
     requirement_spec, product_plan = bundle.spec, bundle.plan
     ui_designs = load_ui_designs_json(specs / "ui-designs.json")
@@ -318,7 +325,7 @@ def _confirm_current_draft(workspace: Path, active: Any, artifact_key: str) -> N
         artifact_key=artifact_key,
         canonical_json_path=plans / "technical-plan.json",
         based_on_paths={
-            "product-plan": specs / "product.json",
+            "product-plan": product_path(specs.parent),
         },
         prepare_artifact=prepare,
         validate_artifact=lambda artifact: _validate_technical_plan(

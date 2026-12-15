@@ -41,8 +41,12 @@ def verification_scope(root: Path, page_id: str, product: PrdBundle | None = Non
     page = next((p for p in product.index["pages"] if p["pageId"] == page_id), None)
     if not page:
         raise ValueError("当前页面不在已确认的产品规划中。")
-    by_id = {feature["id"]: feature for feature in product.spec["features"]}
-    features = [by_id[row["featureId"]] for row in page["coverage"]]
+    if product.legacy:
+        from app.workspace.legacy_planning import page_features
+        features = page_features(page)
+    else:
+        by_id = {feature["id"]: feature for feature in product.spec["features"]}
+        features = [by_id[row["featureId"]] for row in page["coverage"]]
     related = {feature["id"]: [link["pageId"] for link in feature["links"]] for feature in features}
     builds = completed_page_builds(root, {pid for pages in related.values() for pid in pages})
     owners, waiting = {}, {}

@@ -196,7 +196,8 @@ def confirmed_product_plan_markdown_path(state: dict[str, Any]) -> Path:
 def confirmed_product_plan_json_path(state: dict[str, Any]) -> Path:
     """返回用户确认后正式 ProductPlan JSON 的路径。"""
 
-    return workflow_artifact_root(state) / "specs" / "product.json"
+    from app.workspace.legacy_planning import product_path
+    return product_path(workflow_artifact_root(state))
 
 
 def edited_product_plan_markdown(

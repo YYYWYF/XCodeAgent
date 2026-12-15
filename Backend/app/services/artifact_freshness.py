@@ -18,6 +18,9 @@ def upstream_errors(root: Path, key: str, value: dict[str, Any]) -> list[str]:
         return []
 
     paths = {name.replace("_", "-"): root / relative for name, relative in _ARTIFACTS.items()}
+    from app.workspace.legacy_planning import product_path
+    for name in ("requirement_spec", "product_plan"):
+        paths[name.replace("_", "-")] = product_path(root, name)
     references = value.get("basedOn") or []
     errors = []
     for reference in references:
@@ -36,7 +39,7 @@ def upstream_errors(root: Path, key: str, value: dict[str, Any]) -> list[str]:
         if field in value:
             from app.workspace.spec_documents import load_requirement_spec_json
             reader = load_requirement_spec_json if upstream == "requirement_spec" else load_project_plan_json
-            current = reader(root / _ARTIFACTS[upstream])
+            current = reader(paths[upstream.replace("_", "-")])
             if value[field] != digest(current):
                 errors.append(f"{upstream} 已变化")
     status = value.get("confirmation_status")

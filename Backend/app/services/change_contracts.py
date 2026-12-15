@@ -257,6 +257,10 @@ def load_confirmed_contract_corpus(workspace: str | Path) -> ContractCorpus:
     product_source = None
     for artifact_key, relative_path, stage in _ARTIFACTS:
         path = root / relative_path
+        if artifact_key in {"requirement-spec", "product-plan"}:
+            from app.workspace.legacy_planning import product_path
+            path = product_path(path.parent.parent, artifact_key.replace("-", "_"))
+            relative_path = path.relative_to(root).as_posix()
         try:
             resolved_path = path.resolve()
             resolved_path.relative_to(root)
@@ -269,7 +273,7 @@ def load_confirmed_contract_corpus(workspace: str | Path) -> ContractCorpus:
         try:
             if artifact_key in {"requirement-spec", "product-plan"}:
                 from app.workspace.prd_documents import LOCK, read_prd_index
-                if product_source is None:
+                if product_source is None or resolved_path.name != "product.json":
                     # 同一确认索引提供两类事实，读取期间不能切到新版本。
                     with LOCK:
                         product_source = (resolved_path.read_bytes(), read_prd_index(resolved_path))

@@ -482,10 +482,15 @@ def _confirmed_artifacts(state: dict[str, Any], workspace: Path) -> dict[str, An
         current = read_prd(root)
         if current.spec != requirement_spec or current.plan != product_plan:
             raise ValueError("正式需求文档与本轮确认内容不一致，请重新审阅。")
-        documents = {
-            "markdown": _document_descriptor(workspace, root / PRD, "需求文档", "markdown", ".devagentstudio/specs"),
-            "json": _document_descriptor(workspace, root / PRODUCT, "产品索引", "json", ".devagentstudio/specs"),
-        }
+        if current.legacy:
+            from app.workspace.legacy_planning import SPEC, PLAN
+            requirements = {"json": _document_descriptor(workspace, root / SPEC, "需求", "json", ".devagentstudio/specs")}
+            documents = {"json": _document_descriptor(workspace, root / PLAN, "产品规划", "json", ".devagentstudio/plans")}
+        else:
+            requirements = documents = {
+                "markdown": _document_descriptor(workspace, root / PRD, "需求文档", "markdown", ".devagentstudio/specs"),
+                "json": _document_descriptor(workspace, root / PRODUCT, "产品索引", "json", ".devagentstudio/specs"),
+            }
     from app.workspace.technical_plan_documents import LOCK as technical_lock, read_technical
     from app.services.technical_plan_merger import strip_change_status
 
@@ -499,7 +504,7 @@ def _confirmed_artifacts(state: dict[str, Any], workspace: Path) -> dict[str, An
             ),
             "json": _document_descriptor(workspace, path, "技术规划验收索引", "json", ".devagentstudio/plans"),
         }
-    return {"requirementSpec": documents, "productPlan": documents, "technicalPlan": technical}
+    return {"requirementSpec": requirements, "productPlan": documents, "technicalPlan": technical}
 
 
 def confirm_application_planning_artifacts(state: dict[str, Any]) -> dict[str, Any]:

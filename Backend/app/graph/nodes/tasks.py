@@ -182,9 +182,10 @@ def _formal_artifact_hash_errors(
     if not workspace or not any(artifact.get("basedOn") for artifact in artifacts.values()):
         return []
     root = Path(workspace)
+    from app.workspace.legacy_planning import product_path
     paths = {
-        "requirement-spec": root / WORKSPACE_ARTIFACT_DIR / 'specs/product.json',
-        "product-plan": root / WORKSPACE_ARTIFACT_DIR / 'specs/product.json',
+        "requirement-spec": product_path(root / WORKSPACE_ARTIFACT_DIR, "requirement_spec"),
+        "product-plan": product_path(root / WORKSPACE_ARTIFACT_DIR),
         "technical-plan": root / WORKSPACE_ARTIFACT_DIR / 'plans/technical-plan.json',
     }
     try:

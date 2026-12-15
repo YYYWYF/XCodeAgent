@@ -490,3 +490,40 @@ test('技术规划删除记录不占原文行，缺少索引时不沿用旧确�
     assert.deepEqual(missing.catalogIssues, [{ source: 'technical', reason: 'missing' }])
   })
 })
+
+/** 旧应用只读完整 JSON，首次修订只切换对应产物，残缺新版不借用旧数据。 */
+test('旧 JSON、单项升级、草稿与新版缺件分开判断', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    const root = path.join(workspaceRoot, '.devagentstudio')
+    const specs = path.join(root, 'specs')
+    const plans = path.join(root, 'plans')
+    await fs.mkdir(specs, { recursive: true })
+    await fs.mkdir(plans, { recursive: true })
+    const pages = [{ pageId: 'legacy', name: '旧页面', path: '/original' }]
+    const product = { pages, confirmation_status: 'confirmed' }
+    const technical = { ...product, artifact_type: 'technical-plan', architecture: {},
+      entities: [{ id: 'record', name: '记录' }], api_contracts: [] }
+    await fs.writeFile(path.join(specs, 'requirement-spec.json'), JSON.stringify(product))
+    await fs.writeFile(path.join(plans, 'product-plan.json'), JSON.stringify(product))
+    const techPath = path.join(plans, 'technical-plan.json')
+    await fs.writeFile(techPath, JSON.stringify(technical))
+    const initial = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual(initial.productPlan?.pages, pages)
+    assert.deepEqual(initial.technicalPlan, technical)
+    assert.deepEqual([...initial.invalid, ...initial.missing], [])
+    assert.deepEqual(await fs.readdir(specs), ['requirement-spec.json'])
+    await writeWorkbenchPlans(workspaceRoot)
+    const index = await fs.readFile(techPath)
+    await fs.writeFile(techPath, JSON.stringify(technical))
+    const mixed = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual(mixed.technicalPlan, technical)
+    assert.notDeepEqual(mixed.productPlan?.pages, pages)
+    await fs.writeFile(techPath, index)
+    await fs.rename(path.join(specs, 'product.md'), path.join(specs, 'moved.md'))
+    await fs.rename(path.join(plans, 'technical-plan.md'), path.join(plans, 'moved.md'))
+    const broken = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal(broken.productPlan, undefined)
+    assert.equal(broken.technicalPlan, undefined)
+    assert.ok(broken.missing.includes('specs/product.md'))
+  })
+})

@@ -1061,7 +1061,7 @@ def load_project_plan_json(
     """读取 ProjectPlan JSON；按需把外置详情文件读回内存。"""
 
     plan_path = Path(path)
-    if plan_path.name == "product.json":
+    if plan_path.name in {"product.json", "product-plan.json"}:
         from app.workspace.prd_documents import read_prd_index
         return read_prd_index(plan_path).plan
     if plan_path.name == "technical-plan.json":

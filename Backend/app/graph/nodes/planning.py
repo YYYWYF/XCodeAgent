@@ -551,8 +551,13 @@ def project_planning(state: ProjectState) -> dict:
         if existing_plan and not resume_failed_candidate:
             from app.workspace.technical_plan_documents import read_technical
             source = read_technical(current_technical_plan_json_path(state)).text
-            generation_fragments["source"] = source
-            requirement_spec["technical_plan_repair_source"] = source
+            if source:
+                generation_fragments["source"] = source
+                requirement_spec["technical_plan_repair_source"] = source
+            else:
+                from app.agents.main.legacy_planning import technical_context
+                requirement_spec["legacy_technical_context"] = technical_context(existing_plan)
+                existing_plan = None
         project_plan, validation_errors, failed_candidate = (
             _generate_valid_technical_plan(
                 state,

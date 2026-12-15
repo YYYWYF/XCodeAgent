@@ -80,9 +80,10 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
     if node in _RUNTIME_STAGES and endpoint_development(state):
         required.discard("ui_designs")
     fields: dict[str, Any] = {}
+    from app.workspace.legacy_planning import product_path
     product_bundles = {}
     for key, relative in _ARTIFACTS.items():
-        path = root / relative
+        path = product_path(root, key) if key in {"requirement_spec", "product_plan"} else root / relative
         # 技术规划阶段消费当前草稿；模板及开发阶段继续只读正式计划。
         if key == "technical_plan" and node in _TECHNICAL_STAGES - {"template_reconcile"}:
             path = current_technical_plan_json_path(state)
@@ -96,7 +97,8 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         exists = key in required and (path.is_file() or (
             key == "technical_plan" and path.with_suffix(".md").is_file()
         ))
-        if exists and _GENERATED_BASELINES.get(node) == key and key not in {"product_plan", "technical_plan"}:
+        if (exists and _GENERATED_BASELINES.get(node) == key and key not in {"product_plan", "technical_plan"}
+                and path.name != "requirement-spec.json"):
             exists = prepare_generation_baseline(path)
         # 联合需求文档的产品节点可消费同轮已生成、尚未落盘的需求候选。
         # 新二次修改尚未生成需求时仍只读正式输入，不借用上一轮草稿。
@@ -108,9 +110,10 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         elif exists and key in {"requirement_spec", "product_plan"}:
             # 同一个文件只读取一次，两份运行时视图必须来自同版原文。
             from app.workspace.prd_documents import read_prd_index
-            if path not in product_bundles:
-                product_bundles[path] = read_prd_index(path)
-            bundle = product_bundles[path]
+            source_root = path.parent.parent
+            if source_root not in product_bundles:
+                product_bundles[source_root] = read_prd_index(path)
+            bundle = product_bundles[source_root]
             value = bundle.spec if key == "requirement_spec" else bundle.plan
         else:
             # 其它输入继续读取当前磁盘，UI 仍只作为可选设计参考。
@@ -125,7 +128,8 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         fields[f"{key}_json_path"] = str(path) if key in required else ""
         markdown = (path.parent.parent / "specs/product.md" if key in {"requirement_spec", "product_plan"}
                     else path.with_suffix(".md"))
-        fields[f"{key}_path"] = str(markdown) if key in required else ""
+        has_source = path.name not in {"requirement-spec.json", "product-plan.json"}
+        fields[f"{key}_path"] = str(markdown) if key in required and has_source else ""
     if node == "requirements" and (state.get("application_planning_interaction") or {}).get("action") == "answer":
         # 保留连续澄清的原始请求，尚未形成文档时不能被空磁盘值覆盖。
         if (state.get("requirement_spec") or {}).get("confirmation_status") == "pending_user_input":

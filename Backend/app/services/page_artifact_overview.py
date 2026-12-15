@@ -16,7 +16,9 @@ from app.workspace.prd_documents import PrdBundle, read_prd
 
 def _document(workspace: Path, relative: str) -> dict[str, Any]:
     """读取唯一当前文档并展开当前内容引用，缺失与损坏均交由调用方明确处理。"""
-    path = workspace / WORKSPACE_ARTIFACT_DIR / relative
+    from app.workspace.legacy_planning import product_path
+    root = workspace / WORKSPACE_ARTIFACT_DIR
+    path = product_path(root) if relative == "specs/product.json" else root / relative
     if not path.resolve().is_relative_to(workspace):
         raise ValueError("文档不在当前工作区内。")
     if path.stat().st_size > 16 * 1024 * 1024:
@@ -147,7 +149,7 @@ def _page_details(workspace: Path, bundle: PrdBundle, page: dict, issues: dict) 
             access, grants = _access(workspace, bundle, pid)
         except (OSError, ValueError, KeyError, TypeError):
             issues["access"] = "无法读取访问权限，请检查应用配置和授权规则。"
-    features = {feature["id"]: feature for feature in bundle.spec["features"]}
+    features = {feature["id"]: feature for feature in bundle.spec.get("features", [])}
     rules = [{"id": feature["id"], "name": feature["name"], "text": feature["description"]}
              for feature in features.values() if any(link["pageId"] == pid for link in feature["links"])]
     titles = {p["pageId"]: p["name"] for p in bundle.plan["pages"]}

@@ -192,7 +192,8 @@ def _validate_staging_absent(workspace: Path) -> None:
 def _artifact_confirmation_status(path: Path, *, expected_artifact_type: str | None = None) -> str | None:
     """严格读取当前正式 JSON 的确认状态和可选产物类型。"""
 
-    if not path.is_file() or path.is_symlink():
+    from app.workspace.legacy_planning import legacy_product
+    if path.is_symlink() or not (path.is_file() or (path.name == "product.json" and legacy_product(path.parent.parent))):
         return None
     try:
         if path.name == "product.json":

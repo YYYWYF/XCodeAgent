@@ -594,7 +594,8 @@ def _read_business_digest(workspace_root: Path) -> str:
     artifact_dir = workspace_root / ".devagentstudio"
     lines: list[str] = []
 
-    product_plan = _load_artifact_json(artifact_dir / "specs" / "product.json")
+    from app.workspace.legacy_planning import product_path
+    product_plan = _load_artifact_json(product_path(artifact_dir))
     pages = product_plan.get("pages") if isinstance(product_plan, dict) else None
     if isinstance(pages, list) and pages:
         names: list[str] = []

@@ -87,12 +87,15 @@ def read_planning_document_facts(workspace: str) -> PlanningRecoveryFacts:
         review = find_document_review(workspace, planning=True, document_only=True)
         if review:
             return PlanningRecoveryFacts(review.state, review.node, None, "documents", waiting=True)
-    if (root / PRODUCT).is_file():
+    from app.workspace.legacy_planning import legacy_product
+    if (root / PRODUCT).is_file() or legacy_product(root):
         from app.services.requirement_spec_carryover import read_requirement_spec_carryover
         bundle = read_prd(root)
         values.update(bundle.fields(root))
         # 新迭代保留上一版的整对文件。相同基线不能算作本轮已确认的产品规划。
-        if not (root / "plans/technical-plan.md").is_file() and read_requirement_spec_carryover(workspace) == bundle.spec:
+        baseline = {k: v for k, v in bundle.spec.items() if k != "agent_note"} if bundle.legacy else bundle.spec
+        technical = "plans/technical-plan.json" if bundle.legacy else "plans/technical-plan.md"
+        if not (root / technical).is_file() and read_requirement_spec_carryover(workspace) == baseline:
             values.update(phase="requirements", status="stopped", product_plan={},
                           product_plan_path="", product_plan_json_path="")
             return PlanningRecoveryFacts(values, "requirements", None, "documents")

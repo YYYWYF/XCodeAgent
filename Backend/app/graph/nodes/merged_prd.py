@@ -21,6 +21,7 @@ from app.workspace.prd_documents import (
     LOCK, PENDING, PRD, PRODUCT, persist_prd, prepare_prd, read_prd, retain_rejected_prd, validate_prd_paths,
 )
 from app.workspace.spec_documents import workflow_artifact_root
+from app.workspace.legacy_planning import legacy_product
 
 MAX_PRD_REPAIRS = 3
 
@@ -86,14 +87,18 @@ def generate_document(state: dict) -> dict:
     baseline = ""
     draft_path = root / "drafts" / PRD
     prior_draft = None
+    legacy = None
     with LOCK:
         validate_prd_paths(source_root)
         if (source_root / PRODUCT).is_file():
             baseline = (source_root / PRD).read_bytes().decode("utf-8")
-        if (action == "revise" or baseline_sha) and not baseline.strip():
+        elif not use_draft and legacy_product(root):
+            legacy = read_prd(root)
+            old = legacy.spec
+        if (action == "revise" or baseline_sha) and not baseline.strip() and not legacy:
             raise ValueError("缺少当前需求原稿，不能执行局部修改。")
         # 从正式版开始修订时，也要保护模型工作期间新增或被用户改动的草稿。
-        from_formal = bool(baseline) and not use_draft
+        from_formal = bool(baseline or legacy) and not use_draft
         if from_formal:
             validate_prd_paths(root / "drafts")
             prior_draft = draft_path.read_bytes() if draft_path.is_file() else None
@@ -108,6 +113,10 @@ def generate_document(state: dict) -> dict:
                              "保留用户明确提出的表单字段、类型及预期结果，不猜测关联 Key、接口路径或字段映射。")
         else:
             capabilities += "\n应用未启用孺牛，不添加【孺牛联动】标记。"
+    if legacy:
+        # 旧版只有两份结构化事实。单独传入，澄清时不把旧 JSON 追加到累计用户请求中。
+        from app.agents.main.legacy_planning import product_context
+        capabilities += product_context(legacy.spec, legacy.plan)
     if repair:
         text, clarification = repair.candidate, {}
     else:
@@ -154,7 +163,9 @@ def generate_document(state: dict) -> dict:
             validate_prd_paths(root)
             validate_prd_paths(root / "drafts")
             latest = draft_path.read_bytes() if draft_path.is_file() else None
-            if latest != prior_draft or (root / PRD).read_bytes() != baseline.encode("utf-8"):
+            changed = (read_prd(root).index["sourceSha256"] != legacy.index["sourceSha256"]
+                       if legacy else (root / PRD).read_bytes() != baseline.encode("utf-8"))
+            if latest != prior_draft or changed:
                 raise ValueError("需求原稿或草稿已更新，请基于最新内容重新修改。")
         fields = write_generated_documents(state, [draft_path], persist_prd, root, bundle,
                                            expected_source=baseline_sha if use_draft else "")
@@ -172,7 +183,7 @@ def review_document(state: dict) -> dict:
     with LOCK:
         current = read_prd(draft)
         # 有正式基线时始终对照它，连续修订不能让首次删掉的功能从变更提示中消失。
-        previous = (read_prd(root).spec if (root / PRODUCT).is_file()
+        previous = (read_prd(root).spec if (root / PRODUCT).is_file() or legacy_product(root)
                     else state.get("requirement_spec_baseline") or {})
         diff = prd_review_diff(previous, current.spec)
         changes = diff["prdChanges"]

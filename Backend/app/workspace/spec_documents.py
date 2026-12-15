@@ -339,7 +339,8 @@ def confirmed_requirement_spec_markdown_path(state: dict[str, Any]) -> Path:
 def confirmed_requirement_spec_json_path(state: dict[str, Any]) -> Path:
     """返回用户确认后正式 RequirementSpec JSON 的路径。"""
 
-    return workflow_artifact_root(state) / "specs" / "product.json"
+    from app.workspace.legacy_planning import product_path
+    return product_path(workflow_artifact_root(state), "requirement_spec")
 
 
 def write_requirement_spec_draft_document(state: dict[str, Any], spec: dict[str, Any]) -> str:
@@ -375,7 +376,7 @@ def requirement_spec_json_path(state: dict[str, Any]) -> Path:
     return (
         Path(existing_path)
         if existing_path
-        else workflow_artifact_root(state) / "specs" / "product.json"
+        else confirmed_requirement_spec_json_path(state)
     )
 
 

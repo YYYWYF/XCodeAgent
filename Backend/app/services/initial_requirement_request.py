@@ -14,7 +14,7 @@ def merge_initial_requirement_request(workspace: str, request: str, original_req
     root = Path(workspace) / WORKSPACE_ARTIFACT_DIR
     # 正式需求和修订草稿都属于文档基线，后续修改不能再混入初始表单描述。
     if any((root / relative).is_file() for relative in (
-        "specs/product.json", "drafts/specs/product.json",
+        "specs/product.json", "drafts/specs/product.json", "specs/requirement-spec.json",
     )) or not (root / "application.json").is_file():
         return request
     application = read_application_config(workspace)

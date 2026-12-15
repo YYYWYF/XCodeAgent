@@ -26,11 +26,12 @@ class TechnicalDocument:
     text: str
     index: dict
     plan: dict
+    legacy_digest: str = ""
 
     @property
     def digest(self) -> str:
         """原文字节摘要同时用于编辑和确认时的并发校验。"""
-        return self.index["sourceSha256"]
+        return self.legacy_digest or self.index["sourceSha256"]
 
 
 def _validate_paths(path: Path) -> None:
@@ -76,11 +77,18 @@ def read_technical(path: Path, *, index_bytes: bytes | None = None) -> Technical
     with LOCK:
         _validate_paths(path)
         try:
-            source = path.with_suffix(".md").read_bytes()
             raw = path.read_bytes() if index_bytes is None else index_bytes
             index = json.loads(raw, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
+            from app.workspace.legacy_planning import legacy_technical
+            if legacy_technical(path, index):
+                return TechnicalDocument("", index, index, sha256(raw).hexdigest())
+            source = path.with_suffix(".md").read_bytes()
             if not isinstance(index, dict) or not isinstance(index.get("sourceSha256"), str):
                 raise ValueError("技术规划验收索引格式无效。")
+            if path.parent.parent.name == "drafts" and "legacyBaseSha256" in index:
+                formal = path.parents[2] / "plans" / path.name
+                if read_technical(formal).legacy_digest != index["legacyBaseSha256"]:
+                    raise ValueError("旧版技术规划已变化，请重新生成草稿。")
             digest = sha256(source).hexdigest()
             if digest != index["sourceSha256"]:
                 raise ValueError("技术规划原文与索引不一致，请重新审阅。")
@@ -118,9 +126,17 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
             if previous.digest != expected_source or (expected_plan is not None and previous.plan != expected_plan):
                 raise ValueError("技术规划草稿已更新，请重新打开当前版本。")
             if draft is not None:
-                text = previous.text
+                text = previous.text or None
         document = prepare_technical(plan, text)
-        files = {path.with_suffix(".md"): document.text.encode("utf-8"), path: serialize_index(document.index)}
+        index = document.index
+        if path.parent.parent.name == "drafts" and path.name == "technical-plan.json":
+            # 旧版原稿只在 JSON 中。将原始字节摘要留在草稿，确认后正式索引无需再依赖它。
+            formal = path.parents[2] / "plans" / path.name
+            if formal.is_file() and not formal.with_suffix(".md").exists():
+                legacy_base = read_technical(formal).legacy_digest
+                if legacy_base:
+                    index = {**index, "legacyBaseSha256": legacy_base}
+        files = {path.with_suffix(".md"): document.text.encode("utf-8"), path: serialize_index(index)}
         cleanup = [draft, draft.with_suffix(".md")] if draft and draft != path else []
         if cleanup:
             _validate_paths(draft)

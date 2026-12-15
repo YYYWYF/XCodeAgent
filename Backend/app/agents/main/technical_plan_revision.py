@@ -183,6 +183,10 @@ def generate_technical_plan_revision(state: dict, requirement_spec: dict, existi
 
     from app.graph.nodes.planning import _project_plan_validation_errors
 
+    if source == "":
+        # 仅由已验证的旧 JSON 读取器或其迭代交接返回空原稿。
+        from app.agents.main.legacy_planning import revise_technical_json
+        return revise_technical_json(state, requirement_spec, existing_plan, request, output)
     before = parse_source(source)
     if before != business(existing_plan):
         raise ValueError("技术规划原文已变化，请重新打开当前版本。")

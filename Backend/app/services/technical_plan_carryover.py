@@ -67,6 +67,8 @@ def read_technical_plan_carryover(workspace: str | Path) -> dict[str, Any] | Non
     plan = payload.get("plan")
     if not isinstance(plan, dict) or not plan or not isinstance(payload.get("markdown"), str):
         return None
+    if payload.get("legacyJson") is True and payload["markdown"] == "":
+        return plan
     from app.workspace.technical_plan_projection import business
     from app.workspace.technical_plan_source import parse_source
     try:
@@ -76,8 +78,10 @@ def read_technical_plan_carryover(workspace: str | Path) -> dict[str, Any] | Non
 
 
 def carryover_source(workspace: str | Path) -> str:
-    """新迭代修订只使用上一轮确认的原始 Markdown。"""
+    """返回已确认原稿，明确登记的旧 JSON 基线没有 Markdown 原稿。"""
     payload = json.loads(technical_plan_carryover_path(workspace).read_bytes())
+    if payload.get("legacyJson") is True and payload.get("markdown") == "":
+        return ""
     if not isinstance(payload.get("markdown"), str) or not payload["markdown"].strip():
         raise ValueError("迭代交接缺少技术规划原稿。")
     return payload["markdown"]
@@ -89,6 +93,7 @@ def write_technical_plan_carryover(
     source_branch: str,
     plan: dict[str, Any] | None,
     markdown: str | None = None,
+    legacy_json: bool = False,
 ) -> None:
     """登记本轮的技术规划作为下一轮的基线；写失败只记日志。
 
@@ -107,9 +112,10 @@ def write_technical_plan_carryover(
     from app.workspace.technical_plan_projection import business
     from app.workspace.technical_plan_source import parse_source
     clean = _without_deleted_records(plan)
-    if not markdown or parse_source(markdown) != business(clean):
+    if not legacy_json and (not markdown or parse_source(markdown) != business(clean)):
         raise ValueError("技术规划交接原稿与已确认版本不一致。")
     payload = {
+        **({"legacyJson": True} if legacy_json else {}),
         "markdown": markdown,
         "schemaVersion": _SCHEMA_VERSION,
         "sourceBranch": str(source_branch or "").strip(),
@@ -122,6 +128,9 @@ def write_technical_plan_carryover(
             encoding="utf-8",
         )
     except OSError:
+        if legacy_json:
+            # 交接失败时不能继续清空仅有的旧版正式规划。
+            raise
         logger.exception("technical_plan_carryover_persist_failed")
 
 

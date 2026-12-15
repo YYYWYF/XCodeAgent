@@ -60,6 +60,38 @@ function validCatalog(plan: Record<string, unknown>, source: 'productPlan' | 'te
       contract.endpoints.every((endpoint) => typeof endpoint.path === 'string' && endpoint.path.trim()))
 }
 
+/** 两份新版文件均缺失时才检查旧需求和产品规划，保持原有确认门。 */
+async function legacyProductCatalog(root: string): Promise<Record<string, unknown> | undefined> {
+  /** 从固定目录读取旧文件，拒绝目录联接和文件链接。 */
+  async function read(name: string): Promise<Record<string, unknown>> {
+    const file = path.join(root, name)
+    if ((await fs.lstat(path.dirname(file))).isSymbolicLink() || !(await fs.lstat(file)).isFile()) {
+      throw new SyntaxError('旧规划路径无效')
+    }
+    const data: unknown = JSON.parse(await fs.readFile(file, 'utf8'))
+    if (!data || typeof data !== 'object' || Array.isArray(data) || 'sourceSha256' in data ||
+        !('confirmation_status' in data) || data.confirmation_status !== 'confirmed' ||
+        !validCatalog(data as Record<string, unknown>, 'productPlan')) throw new SyntaxError('旧规划无效或未确认')
+    return data as Record<string, unknown>
+  }
+  for (const file of ['specs/product.md', 'specs/product.json']) {
+    try {
+      await fs.lstat(path.join(root, file))
+      return undefined
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  const spec = await read('specs/requirement-spec.json')
+  const product = await read('plans/product-plan.json')
+  const ids = new Set((spec.pages as Record<string, unknown>[]).map((page) => page.pageId))
+  const pages = product.pages as Record<string, unknown>[]
+  if (ids.size !== pages.length || ids.size !== (spec.pages as unknown[]).length ||
+      pages.some((page) => !ids.delete(page.pageId) || typeof page.name !== 'string' || !page.name ||
+        typeof page.path !== 'string' || !page.path)) throw new SyntaxError('旧规划页面不一致')
+  return product
+}
+
 /** 读取本轮变更快照：技术规划确认时冻结的"新增/修改/未变更/删除"结论。 */
 async function readDevelopmentChangeSnapshot(
   workspaceRoot: string
@@ -164,6 +196,13 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         if (relativePath === artifact.draftRelativePath && plan.confirmation_status === 'confirmed') {
           throw new SyntaxError('技术规划草稿不能标记为已确认')
         }
+        if (!('sourceSha256' in plan) && plan.architecture && typeof plan.architecture === 'object' &&
+            !Array.isArray(plan.architecture)) {
+          // 历史完整 JSON 自带名称与说明。草稿仍需确认，不能用作正式准入。
+          if (plan.confirmation_status !== 'confirmed') result.invalid.push(relativePath)
+          result.technicalPlan = plan
+          continue
+        }
         relativePath = relativePath.replace(/\.json$/, '.md')
         technicalCatalogText(plan, await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath), 'utf8'))
         relativePath = relativePath.replace(/\.md$/, '.json')
@@ -209,6 +248,22 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
       )) result[artifact.target] = plan
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        if (relativePath === 'specs/product.json' && result.missing.includes('specs/product.md')) {
+          try {
+            const legacy = await legacyProductCatalog(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME))
+            if (legacy) {
+              result.missing = result.missing.filter((item) => item !== 'specs/product.md')
+              result.productPlan = legacy
+              continue
+            }
+          } catch (legacyError) {
+            if ((legacyError as NodeJS.ErrnoException).code !== 'ENOENT') {
+              result.invalid.push('plans/product-plan.json')
+              reportIssue(legacyError instanceof SyntaxError ? 'invalid' : 'unreadable')
+              continue
+            }
+          }
+        }
         result.missing.push(relativePath)
         reportIssue('missing')
       } else {

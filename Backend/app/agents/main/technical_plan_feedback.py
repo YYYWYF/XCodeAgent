@@ -9,7 +9,8 @@ def technical_plan_feedback_prompt(requirement_spec: dict[str, Any]) -> str:
     request = str(requirement_spec.get("planning_adjustment_request") or "").strip()
     feedback = str(requirement_spec.get("technical_plan_validation_feedback") or "").strip()
     return (
-        "修订约束：用户原始修改要求在每轮生成和自动修复中持续有效。"
+        str(requirement_spec.get("legacy_technical_context") or "")
+        + "修订约束：用户原始修改要求在每轮生成和自动修复中持续有效。"
         "系统校验反馈只补充需要修复的问题，不能替代、撤销或覆盖用户要求。"
         "在本轮允许修改的范围内落实并保留原始要求，同时遵守已确认上游、"
         "application.json 和当前修复范围；不得为消除校验错误回退已落实的用户修改。\n"

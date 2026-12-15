@@ -880,7 +880,13 @@ def validate_product_plan(
     ]
     actual = [str(item.get("pageId") or "").strip() for item in _dict_items(product_plan.get("pages"))]
     errors: list[str] = []
-    errors.extend(_exact_keys({"external_integrations": [], **product_plan}, _PRODUCT_PLAN_KEYS, "ProductPlan"))
+    # 历史 v5 的两个版本字段仅供识别。保留原对象计算上游哈希，其余字段沿用现行校验。
+    fields = {"external_integrations": [], **product_plan}
+    if ("sourceSha256" not in requirement_spec and fields.get("schema_version") == "product-plan.v5"
+            and fields.get("confirmation_status") == requirement_spec.get("confirmation_status") == "confirmed"):
+        fields.pop("schema_version")
+        fields.pop("version", None)
+    errors.extend(_exact_keys(fields, _PRODUCT_PLAN_KEYS, "ProductPlan"))
     if str(product_plan.get("requirement_spec_sha256") or "") != requirement_spec_sha256(requirement_spec):
         errors.append("ProductPlan.requirement_spec_sha256 必须绑定当前 RequirementSpec。")
     forbidden_keys = sorted(_FORBIDDEN_PRODUCT_KEYS.intersection(product_plan))

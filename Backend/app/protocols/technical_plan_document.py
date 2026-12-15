@@ -34,8 +34,9 @@ def technical_document_stream(payload, raw, accept):
         document = await asyncio.to_thread(read_technical, path)
         if request.confirmed and document.plan.get("confirmation_status") != "confirmed":
             raise ValueError("技术规划尚未确认。")
+        from app.workspace.plan_documents import render_project_plan_markdown
         return AgUiActionResult(data={"action": "read", "technicalPlan": document.plan,
-            "markdown": document.text, "sourceSha256": document.digest}, message="已读取技术规划。")
+            "markdown": document.text or render_project_plan_markdown(document.plan), "sourceSha256": document.digest}, message="已读取技术规划。")
 
     return build_ag_ui_action_stream(
         payload=payload, event_name="technical-plan-document", state_key="technicalPlanDocument",

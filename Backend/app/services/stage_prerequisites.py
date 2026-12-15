@@ -108,7 +108,9 @@ def regeneration_for_retry(workspace: str, node: str, graph=None, *, state: dict
     for key in _PRODUCERS:
         if key not in required:
             continue
-        path = root / paths[key]
+        from app.workspace.legacy_planning import product_path
+        formal = product_path(root, key) if key in {"requirement_spec", "product_plan"} else root / paths[key]
+        path = formal
         # 与节点实际输入保持相同来源；新修订不读取上一轮未确认草稿。
         if (node in _REQUIREMENT_STAGES
                 and key not in ((state or {}).get("formal_revision_pending_artifacts") or [])
@@ -130,7 +132,7 @@ def regeneration_for_retry(workspace: str, node: str, graph=None, *, state: dict
                     readable = path.is_file() or (key == "technical_plan" and path.with_suffix(".md").is_file())
                     value = load_project_plan_json(path, hydrate_detail_designs=True) if readable else None
             valid = isinstance(value, dict) and bool(value)
-            if valid and key != "build_task_plan" and path == root / paths[key]:
+            if valid and key != "build_task_plan" and path == formal:
                 from app.services.artifact_freshness import upstream_errors
                 errors = upstream_errors(root, key, value)
                 valid = not errors

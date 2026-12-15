@@ -83,7 +83,8 @@ def deleted_page_targets(workspace: str | Path) -> dict[str, str]:
     labels: dict[str, str] = {}
     from app.workspace.plan_documents import load_project_plan_json
 
-    product_path = Path(workspace).expanduser().resolve() / WORKSPACE_ARTIFACT_DIR / "specs/product.json"
+    from app.workspace.legacy_planning import product_path as resolve_product
+    product_path = resolve_product(Path(workspace).expanduser().resolve() / WORKSPACE_ARTIFACT_DIR)
     if product_path.is_file():
         try:
             product = load_project_plan_json(product_path)

@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
+from app.workspace.legacy_planning import SPEC, PLAN, legacy_product, read_product_pair
 from app.services.prd_parser import parse_prd
 from app.services.prd_projection import project_prd
 
@@ -27,9 +28,14 @@ class PrdBundle:
     index: dict
     spec: dict
     plan: dict
+    legacy: bool = False
 
     def fields(self, root: Path) -> dict:
         """两个节点引用同一份用户可编辑的正文。"""
+        if self.legacy:
+            return {"requirement_spec": self.spec, "product_plan": self.plan,
+                    "requirement_spec_path": "", "product_plan_path": "",
+                    "requirement_spec_json_path": str(root / SPEC), "product_plan_json_path": str(root / PLAN)}
         return {"requirement_spec": self.spec, "product_plan": self.plan,
                 "requirement_spec_path": str(root / PRD), "product_plan_path": str(root / PRD),
                 "requirement_spec_json_path": str(root / PRODUCT),
@@ -44,7 +50,8 @@ class PrdBundle:
 
 
 def compile_prd(text: str, *, app_name: str = "未命名应用", confirmed: bool = False, menus: dict | None = None,
-                generated_at: str = "", deleted: list | None = None, runiu_enabled: bool = False) -> PrdBundle:
+                generated_at: str = "", deleted: list | None = None, runiu_enabled: bool = False,
+                routes: dict | None = None) -> PrdBundle:
     """从源文档生成同版索引和视图，绝不从旧 JSON 补写缺失条件。"""
     doc = parse_prd(text)
     meta = {"confirmation_status": "confirmed" if confirmed else PENDING,
@@ -56,6 +63,18 @@ def compile_prd(text: str, *, app_name: str = "未命名应用", confirmed: bool
         for page in doc.requirements["pages"]:
             if prefix and not page["path"].startswith(prefix + "/") and page["path"] != prefix:
                 page["path"] = prefix + page["path"]
+    if routes is not None:
+        if not isinstance(routes, dict) or any(not isinstance(path, str) or not path.startswith("/")
+                or path.startswith("//") for path in routes.values()):
+            raise ValueError("原有页面路由无效。")
+        # 旧应用路由未必由页面 ID 派生。只保留仍存在且不同于默认值的原路由。
+        retained = {}
+        for page in doc.requirements["pages"]:
+            pid = page["pageId"]
+            if pid in routes and routes[pid] != page["path"]:
+                page["path"] = retained[pid] = routes[pid]
+        if retained:
+            meta["retainedRoutes"] = retained
     if deleted:
         meta["deletedPages"] = deleted
     spec, plan = project_prd(doc, meta, app_name=app_name, runiu_enabled=runiu_enabled)
@@ -103,15 +122,25 @@ def prepare_prd(root: Path, text: str, *, confirmed: bool = False, generated_at:
     prefix = str(menu.get("rootPath") or "/").strip().rstrip("/")
     if prefix:
         menus["route_root_path"] = prefix
+    previous = read_prd(root) if (root / PRODUCT).is_file() or legacy_product(root) else None
+    routes = previous.index.get("retainedRoutes") if previous else None
+    if previous and previous.legacy:
+        routes = {p["pageId"]: p["path"] for p in previous.plan["pages"] if p.get("_change_status") != "deleted"}
     candidate = compile_prd(text, app_name=app_name, confirmed=confirmed, menus=menus,
-                            generated_at=generated_at, runiu_enabled=runiu_enabled)
-    if (root / PRODUCT).is_file():
-        baseline = read_prd(root).spec
+                            generated_at=generated_at, runiu_enabled=runiu_enabled, routes=routes)
+    if previous:
+        baseline = previous.spec
         ids = {p["pageId"] for p in candidate.spec["pages"]}
         deleted = [p for p in baseline["pages"] if p["pageId"] not in ids and p.get("_change_status") != "deleted"]
+        if deleted and previous.legacy:
+            # 同名页面被模型换了标识时，继续确认会误删旧页面并丢失原路由和设计绑定。
+            added_names = {p["name"] for p in candidate.plan["pages"] if p["pageId"] not in routes}
+            for page in deleted:
+                if page.get("name") in added_names:
+                    raise ValueError(f"旧页面「{page['name']}」需要沿用原有 ID {page['pageId']}，请重新生成。")
         if deleted:
             candidate = compile_prd(text, app_name=app_name, confirmed=confirmed, menus=menus,
-                                    deleted=deleted, generated_at=generated_at, runiu_enabled=runiu_enabled)
+                                    deleted=deleted, generated_at=generated_at, runiu_enabled=runiu_enabled, routes=routes)
     return candidate
 
 
@@ -119,6 +148,8 @@ def read_prd(root: Path, *, max_file_bytes: int | None = None) -> PrdBundle:
     """核对原文摘要和确认信息，按原文重新生成索引和视图。"""
     with LOCK:
         validate_prd_paths(root)
+        if legacy_product(root):
+            return read_product_pair(root, max_file_bytes)
         if max_file_bytes is not None and any((root / name).stat().st_size > max_file_bytes for name in (PRD, PRODUCT)):
             raise ValueError("产品文档过大，无法完整读取。")
         text = (root / PRD).read_bytes().decode("utf-8")
@@ -130,6 +161,9 @@ def read_prd(root: Path, *, max_file_bytes: int | None = None) -> PrdBundle:
         draft = root.name == "drafts"
         if req.get("confirmation_status") != (PENDING if draft else "confirmed"):
             raise ValueError("需求文档状态与文件位置不一致。")
+        if draft and "legacyBaseSha256" in req:
+            if not legacy_product(root.parent) or read_prd(root.parent).index["sourceSha256"] != req["legacyBaseSha256"]:
+                raise ValueError("旧版需求或产品规划已变化，请重新生成草稿。")
         actual = sha256(text.encode("utf-8")).hexdigest()
         if actual != req.get("sourceSha256"):
             if draft:
@@ -149,7 +183,8 @@ def read_prd(root: Path, *, max_file_bytes: int | None = None) -> PrdBundle:
             raise ValueError("需求索引的删除记录无效。")
         app_name, _, runiu_enabled = _prd_config(root)
         bundle = compile_prd(text, app_name=app_name, confirmed=not draft, generated_at=req["generated_at"],
-                             menus=req.get("menus"), deleted=req.get("deletedPages"), runiu_enabled=runiu_enabled)
+                             menus=req.get("menus"), deleted=req.get("deletedPages"), runiu_enabled=runiu_enabled,
+                             routes=req.get("retainedRoutes"))
         ids = [page["pageId"] for page in bundle.spec["pages"]]
         if len(set(ids)) != len(ids):
             raise ValueError("页面或删除记录重复。")
@@ -158,7 +193,9 @@ def read_prd(root: Path, *, max_file_bytes: int | None = None) -> PrdBundle:
 
 def read_prd_index(path: Path) -> PrdBundle:
     """只从指定的产品索引和同目录原文恢复两份内存视图。"""
-    if path != path.parent.parent / PRODUCT:
+    if path != path.parent.parent / PRODUCT and not (
+        path in {path.parent.parent / SPEC, path.parent.parent / PLAN} and legacy_product(path.parent.parent)
+    ):
         raise ValueError("请指定 specs/product.json。")
     return read_prd(path.parent.parent)
 
@@ -238,6 +275,9 @@ def persist_prd(root: Path, bundle: PrdBundle, *, promote: bool = False,
             raise ValueError("需求文档确认状态不匹配。")
         if expected_source and sha256((draft / PRD).read_bytes()).hexdigest() != expected_source:
             raise ValueError("需求草稿已更新，请重新审阅后再操作。")
+        if not promote and legacy_product(root):
+            index = {**bundle.index, "legacyBaseSha256": read_prd(root).index["sourceSha256"]}
+            files[target / PRODUCT] = (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         cleanup = list(bundle.files(draft)) if promote else []
         originals = {p: p.read_bytes() if p.is_file() else None for p in [*files, *cleanup]}
         changed = []

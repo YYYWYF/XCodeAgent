@@ -1360,6 +1360,11 @@ def save_requirement_spec_draft(
     with LOCK:
         source = root if request.confirmed or not (draft / PRODUCT).is_file() else draft
         current = read_prd(source)
+        if current.legacy and request.action == "read":
+            # 仅为旧文档的只读预览排版，不将展示文本作为后续修改的原稿。
+            from app.workspace.spec_documents import render_requirement_spec_markdown
+            from app.workspace.product_plan_documents import render_product_plan_markdown
+            current.text = render_requirement_spec_markdown(current.spec) + "\n\n" + render_product_plan_markdown(current.plan)
         diff = {}
         if request.action == "save":
             if source != draft:
@@ -1367,7 +1372,8 @@ def save_requirement_spec_draft(
             change = PrdEdit.model_validate(request.spec)
             updated = prepare_prd(root, change.markdown)
             persist_prd(root, updated, expected_source=change.sourceSha256)
-            previous = read_prd(root).spec if (root / PRODUCT).is_file() else current.spec
+            from app.workspace.legacy_planning import legacy_product
+            previous = read_prd(root).spec if (root / PRODUCT).is_file() or legacy_product(root) else current.spec
             diff = prd_review_diff(previous, updated.spec)
             current = updated
         return {"requirementSpec": current.spec, "productPlan": current.plan, "requirementSpecDiff": diff,

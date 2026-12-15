@@ -251,6 +251,8 @@ def _clear_iteration_artifacts(
     begin_iteration_round(workspace_root, branch_name)
     carried_keys = carried_page_keys(workspace_root)
 
+    from app.workspace.legacy_planning import legacy_product
+    keep_product = legacy_product(devagentstudio_dir)
     cleared_any = False
     for entry in devagentstudio_dir.iterdir():
         name = entry.name
@@ -259,10 +261,10 @@ def _clear_iteration_artifacts(
                 # 只清掉没被继承的设计稿，保留登记过的页面代码目录。
                 _clear_ui_design_except(entry, carried_keys)
             elif (name == "plans" and not entry.is_symlink() and not entry.is_junction()
-                  and (entry / "entity-ddl").is_dir()):
+                  and ((entry / "entity-ddl").is_dir() or keep_product)):
                 # 保留已确认实体 DDL，供新迭代查看和生成变更。
                 for artifact in entry.iterdir():
-                    if artifact.name == "entity-ddl":
+                    if artifact.name == "entity-ddl" or (keep_product and artifact.name == "product-plan.json"):
                         continue
                     if artifact.is_dir():
                         shutil.rmtree(artifact, ignore_errors=True)
@@ -454,7 +456,7 @@ def _register_technical_plan_carryover(
         workspace_root,
         source_branch=source_branch,
         # 剥掉每轮必然变化的派生字段，避免下一轮 diff 把它们全标成"修改"。
-        plan=drop_generated_fields(plan), markdown=document.text,
+        plan=drop_generated_fields(plan), markdown=document.text, legacy_json=bool(document.legacy_digest),
     )
 
 
