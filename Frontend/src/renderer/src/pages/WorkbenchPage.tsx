@@ -1,5 +1,6 @@
 import { useApplicationConfigRefresh } from './useApplicationConfigRefresh'
 import { sameApplicationWorkspace } from '../service/applicationWorkspace'
+import { notifyTask } from '../service/desktopNotification'
 import { useWorkbenchEntry } from './useWorkbenchEntry'
 import { useWorkbenchPlanningCatalog } from './useWorkbenchPlanningCatalog'
 import { useWorkbenchLifecycleRecovery } from './useWorkbenchLifecycleRecovery'
@@ -692,6 +693,7 @@ function WorkbenchPage({
       .join(' ')
     setVersionGenerating({ stepIndex: 0 })
     setPublishBranchConflict(false)
+    const publishTask = { application: workspaceApplication, phase: 'release' as const, runId: randomUUID() }
     try {
       const result = await publishVersion(
         {
@@ -711,6 +713,7 @@ function WorkbenchPage({
           }
         }
       )
+      notifyTask(publishTask, 'published', '版本提交成功', branchName + ' 已提交并推送。')
       const now = Date.now()
       const frozenLifecycle = applicationLifecycle
       const target = findBranch(workspaceApplication, branchName)
@@ -772,6 +775,9 @@ function WorkbenchPage({
       setPublishBranchConflict(
         error instanceof VersionPublishActionError && error.branchConflict
       )
+      if (error instanceof VersionPublishActionError) {
+        notifyTask(publishTask, 'publish-failed', '版本提交失败', branchName + ' 未完成推送，点击查看。')
+      }
       return error instanceof Error ? error : new Error('提交并推送失败')
     }
   }, [

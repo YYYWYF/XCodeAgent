@@ -13,7 +13,7 @@ const sources = new Map<string, UiDesignPageSource>()
 const readsInFlight = new Map<string, Promise<DesignPageSource[] | undefined>>()
 
 /** 视图隐藏后马上重新显示时也复用尚未完成的 IPC，避免旧读取与新订阅重叠。 */
-function readDesignPages(workspace: string): Promise<DesignPageSource[] | undefined> {
+export function readDesignPages(workspace: string): Promise<DesignPageSource[] | undefined> {
   const existing = readsInFlight.get(workspace)
   if (existing) return existing
   let deadline: ReturnType<typeof setTimeout> | undefined

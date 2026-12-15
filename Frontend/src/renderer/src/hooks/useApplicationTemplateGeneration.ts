@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 import { message } from 'antd'
+import { notifyTask } from '../service/desktopNotification'
 import { saveApplication } from '../components/Welcome/applicationService'
 import type {
   ApplicationPlanningCurrentEvent,
@@ -148,6 +149,8 @@ export function useApplicationTemplateGeneration({
             type: 'template_generation_failed', applicationId, workspaceRoot: planning.application.workspaceRoot, threadId: planning.threadId,
             error: reason instanceof Error ? reason.message : String(reason), connectionError, syncError
           })
+          if (isCurrentTask() && !connectionError) notifyTask({ application: planning.application, phase: 'planning',
+            threadId: planning.threadId, runId: crypto.randomUUID() }, 'template-failed', '应用模板初始化失败', '点击查看并重试。')
           message.error(reason instanceof Error ? reason.message : String(reason))
           return false
         }

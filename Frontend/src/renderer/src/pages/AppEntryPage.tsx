@@ -25,6 +25,8 @@ import { resolveApplicationPlanningThread } from '../service/planningThreadLocat
 import { stopProjectPreview } from '../service/projectLaunch'
 import { leavePreviewRuntime } from '../service/previewRuntime'
 import { useReturnWelcome } from '../hooks/useReturnWelcome'
+import { NotificationNavigation, useNotificationNavigation, useNotificationView } from '../hooks/useNotificationNavigation'
+import { deriveWorkbenchPhase } from '../workbenchPhase'
 import type {
   ApplicationConfig,
   ApplicationLifecycle,
@@ -204,7 +206,7 @@ function AppEntryContent(): JSX.Element {
     setActiveSurface('welcome')
   }, [activeApplication, releasePreviewMaintenanceExecutions])
 
-  const { returningWelcome, handleReturnWelcome } = useReturnWelcome({
+  const { returningWelcome, handleReturnWelcome, beforeLeave } = useReturnWelcome({
     applicationKey: activeApplication ? applicationWorkspaceKey(activeApplication) : '',
     workspace: activeApplication ? applicationPreviewWorkspace(activeApplication) : '',
     enabled: activeSurface === 'workbench',
@@ -254,6 +256,15 @@ function AppEntryContent(): JSX.Element {
   )
 
   const welcomeVisible = activeSurface === 'welcome' && !visiblePlanning
+  // 独立规划窗口覆盖工作台时，以可见规划的实际阶段为准。
+  useNotificationView(
+    visiblePlanning?.application,
+    visiblePlanning?.workflow ? deriveWorkbenchPhase(visiblePlanning.lifecycle, visiblePlanning.workflow) : 'product'
+  )
+  const notificationNavigation = useNotificationNavigation(
+    activeApplication, activeSurface === 'workbench', planningController.returnHome,
+    handleOpenApplication, beforeLeave
+  )
 
   return (
     <>
@@ -309,58 +320,60 @@ function AppEntryContent(): JSX.Element {
           hidden={activeSurface !== 'workbench'}
           key={applicationWorkspaceKey(activeApplication)}
         >
-          <UiReadVisibility.Provider value={activeSurface === 'workbench'}>
-            <WorkbenchPage
-              application={activeApplication}
-              applicationLifecycle={applicationLifecycle || entryLifecycle}
-              entryLifecycle={entryLifecycle}
-              onApplicationLifecycleChange={mergeApplicationLifecycle}
-              onApplicationLifecycleReset={resetApplicationLifecycle}
-              onEntryLoadFailure={handleWorkbenchEntryFailure}
-              onReturnWelcome={handleReturnWelcome}
-              returningWelcome={returningWelcome}
-              onSubmitPlanningClarification={(...args) =>
-                planningRuntimeController.submitClarification(activeApplication.id, ...args)
-              }
-              onStartDesignStageRevision={(input, target) =>
-                handleStartDesignStageRevision(activeApplication, input, target)
-              }
-              onIterationStarted={(application, threadId, lifecycle) => {
-                planningController.startPlanning(application, threadId, lifecycle, false, false, true)
-              }}
-              onStartIterationPlanning={(applicationId, request, workflowDebug, debugStage) =>
-                planningRuntimeController.startIterationPlanning(
-                  applicationId,
-                  request,
-                  workflowDebug,
-                  debugStage
-                )
-              }
-              onRevisionContinuationHandlerChange={(handler) =>
-                registerRevisionContinuation(activeApplication.id, handler)
-              }
-              onThemeChange={setTheme}
-              onPlanningStreamReady={handlePlanningStreamReady}
-              onSavePlanningRequirementSpec={(spec) =>
-                planningRuntimeController.saveRequirementSpec(activeApplication.id, spec)
-              }
-              onStopPlanning={() => planningRuntimeController.stop(activeApplication.id)}
-              onRetryPlanning={() =>
-                planningRuntimeController.retryCurrentFailure(activeApplication.id)}
-              onReconcilePlanning={() => {
-                void planningRuntimeController.reconcileCurrentState(activeApplication.id).catch(console.error)
-              }}
-              onRetryTemplateReconcile={() =>
-                void planningRuntimeController.retryTemplateReconcile(activeApplication.id)
-              }
-              onRetryTemplateGeneration={() => {
-                void planningController.retryTemplateGeneration(activeApplication.id)
-              }}
-              generatingTemplate={planningController.generatingWorkspaceKeys.has(applicationWorkspaceKey(activeApplication))}
-              planningState={activePlanning}
-              theme={theme}
-            />
-          </UiReadVisibility.Provider>
+          <NotificationNavigation.Provider value={notificationNavigation}>
+            <UiReadVisibility.Provider value={activeSurface === 'workbench' && !visiblePlanning}>
+              <WorkbenchPage
+                application={activeApplication}
+                applicationLifecycle={applicationLifecycle || entryLifecycle}
+                entryLifecycle={entryLifecycle}
+                onApplicationLifecycleChange={mergeApplicationLifecycle}
+                onApplicationLifecycleReset={resetApplicationLifecycle}
+                onEntryLoadFailure={handleWorkbenchEntryFailure}
+                onReturnWelcome={handleReturnWelcome}
+                returningWelcome={returningWelcome}
+                onSubmitPlanningClarification={(...args) =>
+                  planningRuntimeController.submitClarification(activeApplication.id, ...args)
+                }
+                onStartDesignStageRevision={(input, target) =>
+                  handleStartDesignStageRevision(activeApplication, input, target)
+                }
+                onIterationStarted={(application, threadId, lifecycle) => {
+                  planningController.startPlanning(application, threadId, lifecycle, false, false, true)
+                }}
+                onStartIterationPlanning={(applicationId, request, workflowDebug, debugStage) =>
+                  planningRuntimeController.startIterationPlanning(
+                    applicationId,
+                    request,
+                    workflowDebug,
+                    debugStage
+                  )
+                }
+                onRevisionContinuationHandlerChange={(handler) =>
+                  registerRevisionContinuation(activeApplication.id, handler)
+                }
+                onThemeChange={setTheme}
+                onPlanningStreamReady={handlePlanningStreamReady}
+                onSavePlanningRequirementSpec={(spec) =>
+                  planningRuntimeController.saveRequirementSpec(activeApplication.id, spec)
+                }
+                onStopPlanning={() => planningRuntimeController.stop(activeApplication.id)}
+                onRetryPlanning={() =>
+                  planningRuntimeController.retryCurrentFailure(activeApplication.id)}
+                onReconcilePlanning={() => {
+                  void planningRuntimeController.reconcileCurrentState(activeApplication.id).catch(console.error)
+                }}
+                onRetryTemplateReconcile={() =>
+                  void planningRuntimeController.retryTemplateReconcile(activeApplication.id)
+                }
+                onRetryTemplateGeneration={() => {
+                  void planningController.retryTemplateGeneration(activeApplication.id)
+                }}
+                generatingTemplate={planningController.generatingWorkspaceKeys.has(applicationWorkspaceKey(activeApplication))}
+                planningState={activePlanning}
+                theme={theme}
+              />
+            </UiReadVisibility.Provider>
+          </NotificationNavigation.Provider>
         </div>
       ) : null}
     </>

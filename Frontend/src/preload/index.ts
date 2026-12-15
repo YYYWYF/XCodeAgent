@@ -1,5 +1,11 @@
 import { contextBridge,ipcRenderer} from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
+import {
+  supportsDesktopNotifications,
+  TASK_NOTIFICATION,
+  type DesktopNotificationApi,
+  type NotificationDestination
+} from '../shared/desktopNotification'
 import type { AppUpdateApi, AppUpdateState } from '../shared/appUpdate'
 import {
   WINDOW_CONTROLS_ARGUMENT,
@@ -55,7 +61,20 @@ type ProjectPreviewWorkspacePayload = {
 // Custom APIs for renderer
 const api = {}
 
+const desktopNotification: DesktopNotificationApi = {
+  /** 异步提交本机任务通知，不阻塞工作流的完成回执。 */
+  show: (task, viewingDestination) => ipcRenderer.send(TASK_NOTIFICATION.show, task, viewingDestination),
+  /** 点击横幅时只向工作台交付项目、阶段和目标身份。 */
+  onOpen: (listener) => {
+    /** 隔离原始 IPC 事件。 */
+    const handler = (_event: Electron.IpcRendererEvent, target: NotificationDestination): void => listener(target)
+    ipcRenderer.on(TASK_NOTIFICATION.open, handler)
+    return () => ipcRenderer.removeListener(TASK_NOTIFICATION.open, handler)
+  }
+}
+
 const devAgentStudioApi = {
+  ...(supportsDesktopNotifications(process.platform) ? { desktopNotification } : {}),
   appUpdate,
   ...(process.argv.includes(WINDOW_CONTROLS_ARGUMENT) ? { windowControls } : {}),
   /** 读取当前运行客户端的版本，不依赖启动更新窗口。 */

@@ -18,7 +18,11 @@ export function useReturnWelcome({
   enabled: boolean
   hasActiveExecution: boolean
   onLeave: () => void
-}): { returningWelcome: boolean; handleReturnWelcome: () => Promise<void> } {
+}): {
+  returningWelcome: boolean
+  handleReturnWelcome: () => Promise<void>
+  beforeLeave: (proceed: () => void) => Promise<void>
+} {
   // 每次进入都有独立身份，A → B → A 也不能采纳第一次进入时的迟到响应。
   const scope = useMemo(
     () => ({ applicationKey, workspace, enabled }),
@@ -39,7 +43,7 @@ export function useReturnWelcome({
   }, [scope])
 
   /** 同一导航只读一次 Git；确认框关闭前同步锁持续生效。 */
-  const handleReturnWelcome = useCallback(async (): Promise<void> => {
+  const beforeLeave = useCallback(async (proceed: () => void): Promise<void> => {
     if (!enabled || requestRef.current?.scope === scope) return
     const request: ReturnRequest = { scope }
     requestRef.current = request
@@ -56,7 +60,7 @@ export function useReturnWelcome({
     const leave = (): void => {
       if (!isCurrent()) return
       release()
-      onLeave()
+      proceed()
     }
     if (!workspace || hasActiveExecution) {
       if (hasActiveExecution) message.info('当前有任务正在执行，返回首页后会在后台继续。')
@@ -83,7 +87,10 @@ export function useReturnWelcome({
       // Git 提醒读取失败时沿用原有返回行为，避免辅助检查阻断导航。
       leave()
     }
-  }, [enabled, scope, workspace, hasActiveExecution, onLeave])
+  }, [enabled, scope, workspace, hasActiveExecution])
 
-  return { returningWelcome: pendingScope === scope, handleReturnWelcome }
+  /** 首页按钮与跨应用通知共同经过离开检查，按钮点击事件不作为导航回调。 */
+  const handleReturnWelcome = useCallback(() => beforeLeave(onLeave), [beforeLeave, onLeave])
+
+  return { returningWelcome: pendingScope === scope, handleReturnWelcome, beforeLeave }
 }

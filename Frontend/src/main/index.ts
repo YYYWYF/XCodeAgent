@@ -1,6 +1,6 @@
 import { stopProjectPreviewViaAgUi } from './projectPreviewControl'
 import { cancelStartupUpdate, focusStartupUpdate, runStartupUpdate } from './appUpdate/window'
-import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, Notification } from 'electron'
 import { join } from 'path'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
@@ -22,6 +22,7 @@ import { readStoredSession, readStoredSessionSummary, saveStoredSession } from '
 import { clearApplicationSessions, closeSessionStorage, mutateSession, reopenSessionStorage } from './applicationSessions'
 import { setupApplicationSettingsIpc } from './applicationSettings'
 import { setupClipboardIpc } from './clipboard'
+import { setupDesktopNotificationIpc } from './desktopNotification'
 import { setupAppVersionIpc } from './appVersion'
 import { attachWindowControls, setupWindowControlsIpc } from './windowControls'
 import { WINDOW_CONTROLS_ARGUMENT } from '../shared/windowControls'
@@ -1752,6 +1753,7 @@ function loadRendererPage(targetWindow: BrowserWindow, pageName: RendererPage): 
 /** 创建或聚焦主窗口，Windows 和 macOS 共用自绘标题栏。 */
 function createMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
     mainWindow.focus()
     return
@@ -1946,7 +1948,8 @@ async function initializePrimaryApplication(): Promise<boolean> {
 
   // Set app user model id for windows
   if (process.platform === 'win32') {
-    app.setAppUserModelId(process.execPath)
+    // 安装包需与 NSIS 开始菜单快捷方式的 appId 一致，开发模式沿用 Electron 路径。
+    app.setAppUserModelId(app.isPackaged ? 'com.devagentstudio.app' : process.execPath)
   }
 
   if (!(await clearAuthStateBeforeStartup())) return false
@@ -1999,6 +2002,11 @@ async function initializePrimaryApplication(): Promise<boolean> {
   const backendBaseUrl = await ensureBackendReady()
   console.log(`DevAgent Studio backend URL: ${backendBaseUrl}`)
   setupApplicationStorageIpc()
+  setupDesktopNotificationIpc(ipcMain, Notification, () => mainWindow, openAuthenticatedWindow, {
+    platform: process.platform,
+    app,
+    icon
+  })
   setupAuthIpc()
   setupBrowserIpc()
   setupClipboardIpc()

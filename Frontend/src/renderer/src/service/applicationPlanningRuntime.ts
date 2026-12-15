@@ -1,5 +1,7 @@
 import { isBackendTransportError } from './backendRequestFailure'
 import { normalizeWorkspaceRoot } from './applicationWorkspace'
+import { notifyWorkflow } from './desktopNotification'
+import { trackDesignGeneration } from './designGenerationNotification'
 import type {
   ApplicationPlanningDebugStage,
   ApplicationPlanningConfirmation,
@@ -29,7 +31,7 @@ import {
 } from './applicationPagePlanning'
 import { isAuthenticationFailure } from './authentication'
 import { endApplicationPlanningExecution } from './applicationLifecycle'
-import { planningWorkflowCanPublishDuringRun } from './applicationPlanningWorkflowState'
+import { planningWorkflowCanPublishDuringRun, planningWorkflowPhase } from './applicationPlanningWorkflowState'
 import {
   readApplicationPlanningAuthoritativeSnapshot,
   type ApplicationPlanningAuthoritativeSnapshot,
@@ -950,6 +952,11 @@ export class ApplicationPlanningRuntime {
     session: Pick<AgUiChatSession, 'sendMessage'> = this.session
   ): Promise<WorkflowRunPayload | undefined> {
     if (!this.isCurrentRun(token)) throw new Error('当前 Planning Runtime 已失效。')
+    const { application, workflow: previous } = this.requireCurrentState()
+    const interaction = options.applicationPlanningInteraction
+    const previousGate = planningInterruptIdentity(previous)
+    const inPlanning = interaction?.action === 'enter_planning' || interaction?.artifact === 'technical_plan' ||
+      ['technical_planning', 'template_reconcile', 'template_preparation'].includes(planningWorkflowPhase(previous))
     const result = await session.sendMessage(messageText, {
       ...options,
       onContent: (content) => {
@@ -964,10 +971,28 @@ export class ApplicationPlanningRuntime {
         if (merged && planningWorkflowCanPublishDuringRun(workflow))
           this.dependencies.publishWorkflow(merged)
       }
+    }).catch((error: unknown) => {
+      // 仅正式 RUN_ERROR 是服务端失败，断流、用户停止与已被替换的请求不报错。
+      if (this.isCurrentRun(token) && error instanceof AgUiRunError && error.workflow?.threadId === this.threadId) {
+        notifyWorkflow({ application, phase: inPlanning ? 'planning' : 'product', failed: true }, error.workflow)
+      }
+      throw error
     })
     if (!this.isCurrentRun(token)) return undefined
     const merged = result.workflow ? this.applyWorkflow(result.workflow) : undefined
     if (merged) this.dependencies.publishWorkflow(merged)
+    // 仅对本次实际交互的最终结果发通知。草稿保存、同门重放、历史恢复都不重复报完成。
+    if (merged && merged.runId === result.workflow?.runId) {
+      const node = planningWorkflowPhase(merged)
+      const phase = inPlanning || node === 'technical_planning' || node === 'template_reconcile' ? 'planning' : 'product'
+      if (merged.summary.status === 'failed' || (interaction?.action !== 'edit_technical_plan' &&
+          (!previousGate || previousGate !== planningInterruptIdentity(merged)))) {
+        notifyWorkflow({ application, phase }, merged)
+      }
+      if (node === 'ui_confirmation' && merged.summary.status === 'requires_user_input') {
+        trackDesignGeneration(application, merged, interaction?.uiAction)
+      }
+    }
     return merged
   }
 

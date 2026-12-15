@@ -9,6 +9,8 @@ import type { ComponentProps, ReactElement } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWorkbench, useWorkbenchPhase } from '../../context'
 import { useUiDesignPagesWithCode } from '../../hooks/useUiDesignPagesWithCode'
+import { useNotificationDestination, useNotificationView } from '../../hooks/useNotificationNavigation'
+import { apiEndpointSelectionKey } from './components/ApplicationOutline/outlineUtils'
 import {
   hasApplicationEnteredDevelopment,
   isApplicationTemplatePreparationEligible,
@@ -1068,6 +1070,7 @@ export default function AiChatPanel({
     derivedPhase: derivedWorkbenchPhase,
     switchPhase
   } = useWorkbenchPhase()
+  useNotificationView(application, activeWorkbenchPhase)
   const isDesignPhase = activeWorkbenchPhase === 'product'
   const isTechnicalPlanningPhase = activeWorkbenchPhase === 'planning'
   const acceptanceInputDisabled = activeWorkbenchPhase === 'acceptance'
@@ -4522,6 +4525,40 @@ export default function AiChatPanel({
     await handleOpenSessionById(sessionId)
     switchPhase(targetSession.workbenchPhase)
   }
+
+  // 点击系统通知只切换浏览位置。产物开发可以没有会话，直接复用目录的只读选择操作。
+  useNotificationDestination(!loadingSessions && !planningCatalogStatus?.loading, (target) => {
+    if (versionReadOnly) {
+      message.info('当前正在查看历史版本，请切回开发版本查看任务。')
+      return
+    }
+    handleSidebarNavigation(() => {
+      const { artifact, phase, sessionId, threadId } = target
+      setRightPanelLayout('split')
+      const session = allSessions.find((item) => item.workbenchPhase === phase &&
+        (sessionId ? item.id === sessionId : !artifact && planningSessionOwnsThread(item, threadId)))
+      if (session) void handleOpenApplicationSession(session.id)
+      else switchPhase(phase)
+      if (artifact?.type === 'page') {
+        const page = developmentPlanningPages.find((item) => item.pageId === artifact.pageId)
+        if (page) artifactOutlineProps.onPageSelect(page)
+        else message.info('当前项目中未找到通知对应的页面。')
+      } else if (artifact?.type === 'endpoint') {
+        const { apiContractId, endpointId } = artifact
+        const contract = developmentPlanningApiContracts.find((item) => item.endpoints.some(
+          (endpoint) => (endpoint.apiContractId || item.id) === apiContractId && endpoint.id === endpointId))
+        const endpoint = contract?.endpoints.find((item) => item.id === endpointId &&
+          (item.apiContractId || contract.id) === apiContractId)
+        if (endpoint) artifactOutlineProps.onApiEndpointSelect({
+          apiContractId, endpointId, endpointKey: apiEndpointSelectionKey(apiContractId, endpointId),
+          label: endpoint.name || endpoint.path || endpointId
+        })
+        else message.info('当前项目中未找到通知对应的接口。')
+      } else if (sessionId && !session) {
+        message.info('未找到通知对应的会话。')
+      }
+    })
+  })
 
   /** 返回当前运行 Thread 的需求或计划会话，仅切换浏览位置，不发起后台任务。 */
   const handleReturnToCurrentPlanning = (): void => {

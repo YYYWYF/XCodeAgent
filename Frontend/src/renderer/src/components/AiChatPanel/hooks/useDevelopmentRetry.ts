@@ -4,6 +4,7 @@ import type { ApplicationConfig, ApplicationLifecycle, EditorMode, WorkflowClari
 import type { ArtifactDevelopmentTarget, PageDevelopmentRequest, PageDevelopmentRuntime } from '../../../service/pageArtifacts'
 import { buildClarificationContinuationMessage } from '../components/WorkflowRunCard'
 import { pageDevelopmentEntryPhase } from '../pageDevelopmentPresentation'
+import { notifyWorkflow } from '../../../service/desktopNotification'
 
 /** 用完整产物身份隔离重试进度，切换会话不参与匹配。 */
 export function developmentTargetKey(target: ArtifactDevelopmentTarget): string {
@@ -29,7 +30,7 @@ export function useDevelopmentRetry(
   const execute = async (
     target: ArtifactDevelopmentTarget, stage: PageDevelopmentRuntime['stage'],
     message: string, options: Partial<SendWorkflowMessageOptions>, threadId?: string,
-    onPlanConfirmed?: () => void
+    onPlanConfirmed?: () => void, targetLabel?: string
   ): Promise<boolean> => {
     if (lock.current) throw new Error('当前应用正在执行，请等待本次任务结束。')
     lock.current = true
@@ -42,6 +43,18 @@ export function useDevelopmentRetry(
     setState({ workspaceRoot, target, running: true, stage: confirmingPlan ? 'planning' : stage,
       planConfirmation: confirmingPlan ? 'pending' : undefined })
     let planConfirmed = false
+    /** 产物入口没有聊天会话，保留实际页面或接口身份供点击时打开概览。 */
+    const notifyResult = (workflow: WorkflowRunPayload, failed = false): void => {
+      if (stoppingRef.current) return
+      notifyWorkflow({
+        application, phase: 'development', failed,
+        developmentStage: options.pageDevelopment?.action === 'retry_task' ? 'build' : stage,
+        unitTestDecision: options.pageDevelopment?.unitTestDecision || options.clarificationAnswers?.unit_test_confirmation,
+        label: targetLabel,
+        artifact: target.pageId !== undefined ? { type: 'page', pageId: target.pageId }
+          : { type: 'endpoint', apiContractId: target.apiContractId, endpointId: target.endpointId }
+      }, workflow)
+    }
     /** 流中更新只保存在当前工作台内存，失败快照同样保留供定位。 */
     const receive = (workflow: WorkflowRunPayload): void => {
       workflowRef.current = workflow
@@ -70,9 +83,13 @@ export function useDevelopmentRetry(
       if (result.workflow) receive(result.workflow)
       if (result.workflow?.summary.status === 'failed')
         throw new AgUiRunError(result.workflow.summary.message || '执行失败，请查看当前任务。', { workflow: result.workflow })
+      if (result.workflow) notifyResult(result.workflow)
       return true
     } catch (reason) {
-      if (reason instanceof AgUiRunError && reason.workflow) receive(reason.workflow)
+      if (reason instanceof AgUiRunError && reason.workflow) {
+        receive(reason.workflow)
+        notifyResult(reason.workflow, true)
+      }
       if (!stoppingRef.current) {
         const error = reason instanceof Error ? reason : new Error('开发操作失败。')
         setState((current) => current && ({ ...current, error: error.message }))
@@ -124,7 +141,7 @@ export function useDevelopmentRetry(
     const entryStage = phase === 'feature_verification' ? 'feature_verification' : phase === 'unit_test' ? 'unit_test' : phase === 'build' ? 'build'
       : phase === 'inspect_workspace' ? 'planning' : 'prerequisites'
     return execute(target, entryStage,
-      `继续开发：${label}`, { pageDevelopment: request }, undefined, onPlanConfirmed)
+      `继续开发：${label}`, { pageDevelopment: request }, undefined, onPlanConfirmed, label)
   }
   /** 重试遇到新的确认仍等待用户，回答沿该执行上下文提交，不保存聊天。 */
   const submit = (answers: WorkflowClarificationAnswers): Promise<boolean> => {

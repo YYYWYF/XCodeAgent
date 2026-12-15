@@ -29,6 +29,7 @@ import {
   revisionContinuationHandoffFromWorkflow
 } from '../../../service/applicationPagePlanning'
 import { getApplicationLifecycle } from '../../../service/applicationLifecycle'
+import { notifyWorkflow } from '../../../service/desktopNotification'
 import { continueRevisionOnce } from '../../../service/revisionContinuationGuard'
 import { mergeWorkbenchResult } from '../workbenchResultRecovery'
 import type { WorkflowRevisionContinuationHandoff } from '../../../service/applicationPagePlanning'
@@ -1576,6 +1577,17 @@ export function useWorkflowConversation({
       onApplicationLifecycleChange(lifecycle)
     }
 
+    /** 通知绑定本次请求的业务会话，不能用完成时用户正在浏览的应用阶段。 */
+    const notifyResult = (workflow?: WorkflowRunPayload, failed = false): void => {
+      if (!workflow || options?.planControlAction || options?.conversation || isConversationWorkflow(workflow)) return
+      notifyWorkflow({
+        application, phase: identity.workbenchPhase, sessionId: identity.sessionId,
+        threadId: identity.threadId, failed,
+        developmentStage: options?.pageDevelopment?.action === 'retry_task' ? 'build' : initialExecutionPhase,
+        unitTestDecision: options?.pageDevelopment?.unitTestDecision || options?.clarificationAnswers?.unit_test_confirmation
+      }, workflow)
+    }
+
     // 结束操作必须等待完整的本地收口，而不只是等待 AG-UI transport 返回。
     let resolveFinalization!: () => void
     const finalization = new Promise<void>((resolve) => {
@@ -1705,6 +1717,7 @@ export function useWorkflowConversation({
       }
       // 最终确认门胜出时连同正文一起保留，不能再把正常结果写成“已停止生成”。
       const stopped = stopRequested && (!finalWorkflow || finalWorkflow.summary.status === 'stopped')
+      if (!stopRequested) notifyResult(workflow)
       const answer = stopped ? stoppedAnswer(streamedContent || rawAnswer) : rawAnswer.trim()
       const completedMessages = updateAssistantMessage(
         answer || 'Workflow 已返回，但内容为空。',
@@ -1821,6 +1834,7 @@ export function useWorkflowConversation({
       }
       const runError = caughtError instanceof AgUiRunError ? caughtError : undefined
       const failedWorkflow = runError?.workflow ?? streamedWorkflow
+      if (runError && runError.code !== 'STALE_RECOVERY_ACTION') notifyResult(runError.workflow, true)
       const failedToolCalls = runError?.toolCalls?.length ? runError.toolCalls : streamedToolCalls
       const failedProcessSteps = runError?.processSteps?.length
         ? mergeBuildRetrySteps(reusedBuildMessage?.processSteps, runError.processSteps)
