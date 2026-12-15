@@ -5,7 +5,7 @@ import json
 from app.agents.main.technical_plan_feedback import technical_plan_feedback_prompt
 from app.agents.main.technical_plan_generation_prompts import (
     API_RECORD_IDENTITY_RULE, COMMON_SCHEMA_RULES, FIELD_RULES, LIST_QUERY_RULE, MARKDOWN_RULES,
-    RECORD_IDENTITY_RULE, WRITE_RESPONSE_RULE,
+    RECORD_IDENTITY_RULE, RUNIU_API_RULE, WRITE_RESPONSE_RULE, scoped_runiu_integrations,
 )
 
 
@@ -14,6 +14,7 @@ FORMAT = """一次规划完整应用。先统筹后端实体、接口及调用�
 二级标题严格使用下方名称，标识用英文字母开头的技术 ID，清单用逗号分隔，空值留空。
 结合功能说明、验收条件、页面操作和跨页流程，不得遗漏仅见于验收的限制。每条业务规则在对应实体、接口说明或字段约束中落实。
 只为实际持久化的数据建实体，纯前端固定数据、本地操作不建表，不补造 CRUD。没有实体或分组时相应章节只写无。
+表单入参和提交结果只定义请求和响应类型。由孺牛模板维护的工单不设计应用实体，只有已确认需求明确要求应用独立持久化的业务数据才建表。
 
 ## 实体
 | 标识 | 名称 | 说明 |
@@ -68,6 +69,7 @@ def whole_prompt(requirement: dict) -> str:
     """从同版需求提取功能原文和验收，省略重复页面、原始配置与工作区路径。"""
     product = requirement["confirmed_product_plan"]
     config = requirement.get("application_config") or {}
+    integrations = scoped_runiu_integrations(requirement, product["pages"])
     context = {
         "app": product.get("app"),
         "roles": requirement.get("user_roles", []),
@@ -81,8 +83,11 @@ def whole_prompt(requirement: dict) -> str:
         "authorization_enabled": bool((config.get("authorization") or {}).get("enabled")),
         "authorizationTargets": product.get("authorizationTargets", {}),
     }
+    if integrations:
+        context["external_integrations"] = integrations
     return ("生成阶段：whole_plan（完整技术规划）。\n" + MARKDOWN_RULES + FORMAT
             + RECORD_IDENTITY_RULE + API_RECORD_IDENTITY_RULE + COMMON_SCHEMA_RULES + FIELD_RULES
+            + (RUNIU_API_RULE if integrations else "")
             + LIST_QUERY_RULE + WRITE_RESPONSE_RULE + technical_plan_feedback_prompt(requirement)
             + "已确认产品事实与能力：\n" + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
             + "\n输出前逐项检查每个列表。除非产品明确写了不分页，否则每个列表接口必须有 current、pageSize 两个查询参数，"

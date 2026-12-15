@@ -18,6 +18,7 @@ from app.services.api_design import (
 )
 from app.agents.main.technical_plan_contract_batch_prompts import _context
 from app.agents.main.technical_plan_generation_prompts import contract_prompt
+from app.agents.main.technical_plan_whole_prompt import whole_prompt
 from tests.test_application_config_mutation import _write_application
 from tests.test_api_design import _configured_mappings, _snapshot, _technical_plan, _write_plan
 
@@ -157,5 +158,11 @@ class RuniuBindingTests(unittest.TestCase):
         self.assertIn("启动发布工单", prompt)
         self.assertNotIn("启动撤销工单", prompt)
         self.assertIn("启动发布工单", contract_prompt(requirement, catalog, spec))
+        # 首版整稿也必须看到孺牛联动，并明确模板工单不需要业务实体。
+        whole = whole_prompt(requirement)
+        self.assertIn('"external_integrations":', whole)
+        self.assertIn("runiu_task 是模板自带的表", whole)
+        self.assertIn("接口分组的关联实体留空", whole)
         requirement["application_config"]["runiu"]["enabled"] = False
         self.assertNotIn("启动发布工单", _context(requirement, catalog, spec))
+        self.assertNotIn('"external_integrations":', whole_prompt(requirement))
