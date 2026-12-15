@@ -11,7 +11,7 @@ from tests.test_technical_plan_content_changes import _base_plan, _markdown_chan
 
 
 class TechnicalPlanRevisionRepairToolsTests(TestCase):
-    """工具只能纠错已有槽，禁止空方案和无诊断编辑，保留原有调用上限。"""
+    """验证首版纠错与已有规划修订的工具边界。"""
 
     def setUp(self):
         """准备前置值错误的方案及真实规划校验器。"""
@@ -33,12 +33,31 @@ class TechnicalPlanRevisionRepairToolsTests(TestCase):
         return TypeAdapter(list[LogicalOperation]).validate_python(list(operations))
 
     def test_missing_or_valid_proposal_is_rejected(self):
-        """没有失败输入不能启动纠错，已通过校验也不能继续扩展修改。"""
-        with self.assertRaises(TypeError):
-            TechnicalPlanRevisionSession(self.document, {}, self.request, lambda document: [])
+        """首版纠错不能从空方案开始，已通过校验也不能继续扩展修改。"""
+        with self.assertRaisesRegex(ValueError, "首版纠错需要已有操作"):
+            TechnicalPlanRevisionSession(self.document, {}, self.request, lambda document: [], failed_changeset=None)
+        self.assertNotIn("submit_operations", {tool.name for tool in self._session().tools()})
         valid = TechnicalPlanChangeSet.model_validate(_markdown_changeset(self.plan, self.request, [self.valid]))
         with self.assertRaisesRegex(ValueError, "无需启动"):
             self._session(valid)
+
+    def test_empty_revision_requires_valid_edits_and_locks_after_validation(self):
+        """空方案不能结束，替换失败不影响原稿，校验通过后不再接受覆盖。"""
+        session = TechnicalPlanRevisionSession(
+            self.document, {}, self.request, lambda document: technical_plan_content_errors(parse_source(document["markdown"])),
+            failed_changeset=None, allow_replan=True,
+        )
+        checks = [RevisionCheck(requirement=self.request, evidence_paths=[self.path])]
+        self.assertFalse(session.validate()["ok"])
+        self.assertFalse(session.finish(checks)["ok"])
+        self.assertFalse(session.submit(self._operations(self.invalid))["ok"])
+        self.assertEqual(session.document, self.document)
+        self.assertFalse(session.finish(checks)["ok"])
+        self.assertTrue(session.submit(self._operations(self.valid))["ok"])
+        self.assertFalse(session.submit(self._operations(self.invalid))["ok"])
+        self.assertTrue(session.finish(checks)["ok"])
+        self.assertEqual(session.changeset().intents[0].source_text, self.request)
+        self.assertEqual(session.changeset().base_sha256, self.failed.base_sha256)
 
     def test_stale_or_other_request_proposal_is_rejected(self):
         """纠错不能修改服务端基线或换成另一个原始请求。"""

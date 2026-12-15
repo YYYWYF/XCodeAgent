@@ -2,7 +2,7 @@
 
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
@@ -20,6 +20,7 @@ from app.workspace.plan_documents import technical_plan_draft_json_path
 from app.workspace.prd_documents import persist_prd, prepare_prd
 from app.workspace.spec_documents import write_ui_designs_json
 from app.workspace.technical_plan_documents import read_technical
+from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, tool_response
 from tests.test_technical_planning_recovery_journey import TechnicalPlanningRecoveryJourneyHarness
 from tests.test_technical_plan_whole import DOCUMENT, TODO_PRD
 
@@ -172,6 +173,49 @@ class TechnicalPlanClarificationJourneyTests(unittest.IsolatedAsyncioTestCase):
             events = await self._submit_card("revise", self.original)
         self.assertFalse(any(event["type"] == "RUN_ERROR" for event in events))
         await self._assert_new_confirmation(model, answered=False)
+
+    async def test_three_format_failures_then_agent_edits_and_waits_for_confirmation(self):
+        """三次都没有操作时，真实工具循环从原稿提交修改，流程停回新确认卡。"""
+        request = "把新增待办的标题长度限制改成 50"
+        chat = Mock()
+        invoke = chat.with_structured_output.return_value.invoke
+        invoke.side_effect = [
+            {"raw": AIMessage(content=""), "parsed": None, "parsing_error": ValueError(reason)}
+            for reason in ("第一次格式错误", "第二次无操作", "第三次解析失败")
+        ]
+        agent = ScriptedEditorModel(responses=[
+            tool_response("submit_operations", operations=self._edit()["parsed"].model_dump(by_alias=True)["operations"]),
+            tool_response("finish_revision", checks=[{"requirement": request, "evidence_paths": ["/数据类型 todo"]}]),
+        ])
+        with patch("app.agents.main.technical_plan_revision.create_chat_model", side_effect=[chat, chat, chat, agent]):
+            events = await self._submit_card("revise", request)
+        self.assertFalse(any(event["type"] == "RUN_ERROR" for event in events))
+        self.assertEqual(invoke.call_count, 3)
+        self.assertEqual(len(agent.seen_messages), 2)
+        for text in (request, self.source, "第一次格式错误", "第二次无操作", "第三次解析失败"):
+            self.assertIn(text, agent.seen_messages[0][0].content)
+        snapshot = await self.h.graph.aget_state(self.config)
+        self.assertEqual(snapshot.tasks[0].interrupts[0].value["clarification"]["mode"], "technical_plan_confirmation")
+        self.assertEqual(snapshot.values["technical_plan"]["confirmation_status"], "pending_user_confirmation")
+        self.assertEqual(read_technical(self.draft_path).text, self.source.replace(
+            "| TodoInput | title | string | 是 | 40 |", "| TodoInput | title | string | 是 | 50 |"))
+
+    async def test_failed_takeover_keeps_markdown_and_index(self):
+        """三次格式失败后，Agent 提交无效操作并口头结束，磁盘原稿与索引均不变。"""
+        chat = Mock()
+        chat.with_structured_output.return_value.invoke.return_value = {"raw": AIMessage(content=""), "parsed": None}
+        agent = ScriptedEditorModel(responses=[
+            tool_response("submit_operations", operations=[{
+                "op": "replace", "path": "/数据类型 todo", "expectedBefore": "不存在的字段", "value": "标题",
+            }]),
+            AIMessage(content="已完成"),
+        ])
+        with patch("app.agents.main.technical_plan_revision.create_chat_model", side_effect=[chat, chat, chat, agent]):
+            await self._submit_card("revise", self.original)
+        self.assertEqual(len(agent.seen_messages), 2)
+        self.assertIn("旧原文不匹配", agent.seen_messages[1][-1].content)
+        self.assertEqual(self.draft_path.read_bytes(), self.draft)
+        self.assertEqual(read_technical(self.draft_path).text, self.source)
 
     async def test_existing_card_answer_reanalyzes_and_requires_new_confirmation(self):
         """卡片回答直接交给修订模型，生成新待确认版本。"""

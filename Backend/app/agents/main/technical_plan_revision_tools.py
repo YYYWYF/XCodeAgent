@@ -1,4 +1,4 @@
-"""只对 Chat 已生成的失败操作提供有界纠错，不提供从空草稿生成修改的工具。"""
+"""在内存中重放技术修改，支持修正单项操作或从原稿重新拟定修改。"""
 
 from copy import deepcopy
 import json
@@ -16,13 +16,18 @@ from app.services.technical_plan_logical_patch import read_logical_value
 from app.agents.main.technical_plan_revision_activity import TechnicalPlanRevisionActivities
 
 
-class RevisionEditInput(BaseModel):
-    """纠错必须关联当前诊断及一个既有操作槽，不允许另起业务修改批次。"""
+class RevisionBatchInput(BaseModel):
+    """基于原稿提交全部局部操作，版本和用户请求始终由平台绑定。"""
 
     model_config = ConfigDict(extra="forbid")
+    operations: list[LogicalOperation] = Field(min_length=1)
+
+
+class RevisionEditInput(RevisionBatchInput):
+    """纠错必须关联当前诊断及一个既有操作槽，不允许另起业务修改批次。"""
+
     operation_index: int = Field(ge=0, description="要纠正的已有操作槽编号，从 0 开始。")
     error_index: int = Field(ge=0, description="本次纠正所依据的当前诊断编号，从 0 开始。")
-    operations: list[LogicalOperation] = Field(min_length=1)
 
 
 class RevisionCheck(BaseModel):
@@ -41,21 +46,26 @@ class RevisionFinishInput(BaseModel):
 
 
 class TechnicalPlanRevisionSession:
-    """冻结 Chat 的操作槽，只替换已有错误槽；始终从原基线回放，不写磁盘。"""
+    """始终从原基线回放，不写磁盘。首版生成纠错仍限定为修复已有操作。"""
 
     def __init__(self, document: dict, product: dict, request: str, validate: Callable, *,
-                 failed_changeset: TechnicalPlanChangeSet) -> None:
-        """必须接收真实失败方案，不能建立空操作会话供 Agent 自由生成。"""
+                 failed_changeset: TechnicalPlanChangeSet | None, allow_replan: bool = False) -> None:
+        """已有规划修订可从原稿起步；可用的 Chat 操作必须与原稿及请求一致。"""
 
         self.baseline = deepcopy(document)
         self.document = deepcopy(document)
         self.product = deepcopy(product)
         self.request = request
         self.validate_candidate = validate
-        changeset = TechnicalPlanChangeSet.model_validate(failed_changeset)
-        if changeset.base_sha256 != application_planning_sha256(document) or changeset.intents[0].source_text != request:
-            raise ValueError("纠错方案必须绑定当前原始规划和完整请求，不能另起生成任务。")
-        self.slots = [[operation.model_copy(deep=True)] for operation in changeset.intents[0].operations]
+        self.allow_replan = allow_replan
+        self.slots: list[list[LogicalOperation]] = []
+        if failed_changeset is not None:
+            changeset = TechnicalPlanChangeSet.model_validate(failed_changeset)
+            if changeset.base_sha256 != application_planning_sha256(document) or changeset.intents[0].source_text != request:
+                raise ValueError("纠错方案必须绑定当前原始规划和完整请求，不能另起生成任务。")
+            self.slots = [[operation.model_copy(deep=True)] for operation in changeset.intents[0].operations]
+        elif not allow_replan:
+            raise ValueError("首版纠错需要已有操作。")
         self.validated = False
         self.completed = False
         self.errors: list[str] = []
@@ -67,12 +77,12 @@ class TechnicalPlanRevisionSession:
             raise ValueError("已有操作已通过校验，无需启动纠错循环。")
 
     def operation_slots(self) -> list[list[dict]]:
-        """以固定槽位展示当前操作，其他槽的已生成业务修改不会被替换。"""
+        """按当前批次的槽位展示操作。"""
 
         return [[operation.model_dump(by_alias=True) for operation in slot] for slot in self.slots]
 
     def changeset(self):
-        """按 Chat 原有槽位顺序展开纠正后的操作，交平台独立复验。"""
+        """按当前槽位顺序展开操作，交平台独立复验。"""
 
         return RevisionOperationBatch(
             schemaVersion=1, baseSha256=application_planning_sha256(self.baseline),
@@ -97,13 +107,20 @@ class TechnicalPlanRevisionSession:
         self.seen_reads.add(identity)
         return {"ok": True, "path": path, "value": deepcopy(value)}
 
+    def submit(self, operations: list[LogicalOperation]) -> dict:
+        """用完整的新操作批次替代失败方案，逐项编号以便后续单独修正。"""
+        if not self.allow_replan or self.validated:
+            return {"ok": False, "error": "当前不能重新提交修改方案。"}
+        self.slots = [[operation.model_copy(deep=True)] for operation in operations]
+        return self.validate()
+
     def repair(self, operation_index: int, error_index: int, operations: list[LogicalOperation]) -> dict:
         """只替换现有槽的错误操作并立刻复验；不能增加独立操作槽或在无错误时继续生成。"""
 
         if self.validated or not 0 <= error_index < len(self.errors):
             return {"ok": False, "error": "没有对应的当前诊断；已通过校验时只能核对结束，不能继续修改。"}
         if not 0 <= operation_index < len(self.slots):
-            return {"ok": False, "error": "只能纠正 Chat 已生成的操作槽，不能新增业务修改槽。"}
+            return {"ok": False, "error": "只能纠正当前已有的操作槽，请检查操作编号。"}
         if operations == self.slots[operation_index]:
             return {"ok": False, "error": "纠错操作没有变化，请处理当前诊断，不要重复提交。"}
         self.slots[operation_index] = [operation.model_copy(deep=True) for operation in operations]
@@ -113,6 +130,9 @@ class TechnicalPlanRevisionSession:
         """从原规划回放当前操作槽，保留完整业务诊断；原始数据始终不变。"""
 
         self.validated = self.completed = False
+        if not self.slots:
+            self.errors = ["暂无可执行操作，请用 submit_operations 基于原稿提交完整修改。"]
+            return {"ok": False, "errors": self.errors}
         try:
             document = apply_markdown_edits(self.baseline, self.changeset(), request=self.request)
             self.document = document
@@ -123,8 +143,9 @@ class TechnicalPlanRevisionSession:
             errors = [str(exc)]
         self.errors = list(errors)
         self.validated = not errors
+        retry = "修正已有操作，或用 submit_operations 重新提交完整修改。" if self.allow_replan else "仅纠正上述错误涉及的已有操作槽。"
         return {"ok": self.validated, "errors": errors,
-                "next": "核对原始要求后调用 finish_revision。" if self.validated else "仅纠正上述错误涉及的已有操作槽。"}
+                "next": "核对原始要求后调用 finish_revision。" if self.validated else retry}
 
     def finish(self, checks: list[RevisionCheck]) -> dict:
         """校验最新草稿和核对位置，结束只表示准备审阅，绝不代表用户确认。"""
@@ -140,7 +161,7 @@ class TechnicalPlanRevisionSession:
         return {"ok": True, "status": "pending_user_confirmation", "message": "已核对并准备待确认版本，请结束工具调用。"}
 
     def tools(self) -> list:
-        """只暴露补读、现有操作纠错、完整校验和直接结束，不提供业务生成或搜索工具。"""
+        """已有规划修订可重新提交操作，其余流程仅开放原有纠错工具。"""
 
         def perform(label: str, action: Callable, runtime: ToolRuntime | None = None) -> dict:
             """串行操作同一草稿并发布真实活动，不向 AG-UI 暴露参数或候选正文。"""
@@ -161,6 +182,12 @@ class TechnicalPlanRevisionSession:
 
             return perform("读取技术修改相关内容", lambda: self.read(path, source), runtime)
 
+        @tool(args_schema=RevisionBatchInput)
+        def submit_operations(operations: list[LogicalOperation]) -> dict:
+            """基于原稿提交全部局部修改，替换之前的失败批次并立即校验。每个操作从 0 起依次编号。"""
+
+            return perform("应用并校验技术修改方案", lambda: self.submit(operations))
+
         @tool(args_schema=RevisionEditInput)
         def repair_operation(operation_index: int, error_index: int, operations: list[LogicalOperation]) -> dict:
             """根据当前诊断纠正一个已有操作槽，可附带必要引用纠错；不得生成新的业务修改要求。"""
@@ -179,4 +206,7 @@ class TechnicalPlanRevisionSession:
 
             return perform("核对本次全部技术修改要求", lambda: self.finish(checks))
 
-        return [read_plan, repair_operation, validate_plan, finish_revision]
+        tools = [read_plan, repair_operation, validate_plan, finish_revision]
+        if self.allow_replan:
+            tools.append(submit_operations)
+        return tools

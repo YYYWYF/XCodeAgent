@@ -34,7 +34,7 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         self.invalid = {**self.valid, "expectedBefore": "错误旧值"}
 
     def _batch(self, operations):
-        """构造平台已绑定的 Chat 方案，纠错不能从空方案开始。"""
+        """构造绑定原稿与请求的 Chat 方案。"""
         return TechnicalPlanChangeSet.model_validate(_markdown_changeset(self.plan, self.request, operations))
 
     def _validate(self, document):
@@ -53,7 +53,7 @@ class TechnicalPlanRevisionAgentTests(TestCase):
                 failures=[{"errors": ["错误旧值"], "operations": [self.invalid]}], validate_candidate=self._validate,
             )
         patched = parse_source(apply_markdown_edits(self.document, result, request=self.request)["markdown"])
-        self.assertTrue(all(set(names) == {"read_plan", "repair_operation", "validate_plan", "finish_revision"}
+        self.assertTrue(all(set(names) == {"read_plan", "submit_operations", "repair_operation", "validate_plan", "finish_revision"}
                             for names in model.seen_tools))
         return patched, model
 
@@ -95,7 +95,7 @@ class TechnicalPlanRevisionAgentTests(TestCase):
             self._finish(),
         ], requirement={"application_config": {"secret": "SECRET_SENTINEL"}, "confirmed_product_plan": {"pages": []}})
         prompt = model.seen_messages[0][0].content
-        for content in (self.document["markdown"], "只读产品事实", "当前操作槽", "当前诊断", "只负责修复"):
+        for content in (self.document["markdown"], "只读产品事实", "当前操作槽", "当前诊断", "submit_operations"):
             self.assertIn(content, prompt)
         self.assertNotIn("SECRET_SENTINEL", prompt)
 
@@ -195,13 +195,27 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         self.assertEqual(repair.call_args.kwargs["failed_changeset"], latest)
         self.assertEqual(len(repair.call_args.kwargs["failures"]), 3)
 
-    def test_no_generated_proposal_cannot_enter_loop(self):
-        """首次及两次重试均无合法操作方案就失败，纠错不能接管生成。"""
-        (candidate, errors), chat, repair = self._generate([ValueError("格式错误"), ValueError("无操作"), ValueError("仍无操作")])
-        self.assertIsNone(candidate)
-        self.assertEqual(errors, ["仍无操作"])
+    def test_bad_version_and_format_errors_enter_loop_without_stale_operations(self):
+        """版本错误不能作为操作基线，混合格式错误仍交给 Agent 重新生成。"""
+        stale = self._batch([self.valid]).model_copy(update={"base_sha256": "0" * 64})
+        (candidate, errors), chat, repair = self._generate(
+            [ValueError("格式错误"), stale, ValueError("无操作")], [self._batch([self.valid])])
         self.assertEqual(chat.call_count, 3)
-        repair.assert_not_called()
+        repair.assert_called_once()
+        self.assertIsNone(repair.call_args.kwargs["failed_changeset"])
+        self.assertEqual(len(repair.call_args.kwargs["failures"]), 3)
+        self.assertEqual(errors, [])
+        self.assertEqual(candidate["confirmation_status"], "pending_user_confirmation")
+
+    def test_agent_can_replace_failed_batch_and_repair_new_operation(self):
+        """原方案不适用时重拟整批操作，后续只修复新批次中的错误项。"""
+        result, model = self._run([
+            tool_response("submit_operations", operations=[{**self.invalid, "expectedBefore": "另一个错误"}]),
+            tool_response("repair_operation", operation_index=0, error_index=0, operations=[self.valid]),
+            self._finish(),
+        ], operations=[self.invalid, self.invalid])
+        self.assertIn("旧原文不匹配", model.seen_messages[1][-1].content)
+        self.assertEqual(result["api_contracts"][0]["endpoints"][0]["summary"], "最终说明")
 
     def test_repair_failure_preserves_original_input(self):
         """纠错耗尽不交付半成品，也不修改原始规划。"""

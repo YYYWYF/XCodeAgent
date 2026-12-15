@@ -1,4 +1,4 @@
-"""先由 Chat 生成技术修改，首次及两次重试失败后仅用 Agent 修复已有操作。"""
+"""先由 Chat 生成技术修改，首次及两次重试失败后交给 Agent 完成修改。"""
 
 from __future__ import annotations
 
@@ -96,35 +96,45 @@ def plan_technical_plan_changeset(
 
 @observe_model_operation("repair_technical_plan", business_stage="technical_planning")
 def repair_technical_plan_changeset(
-    requirement_spec: dict, document: dict, request: str, *, failed_changeset: TechnicalPlanChangeSet,
-    failures: list[dict], validate_candidate: Callable,
+    requirement_spec: dict, document: dict, request: str, *, failed_changeset: TechnicalPlanChangeSet | None,
+    failures: list[dict], validate_candidate: Callable, allow_replan: bool = True,
 ) -> TechnicalPlanChangeSet:
-    """只修复已有失败操作，不允许 Agent 从空方案开始生成业务修改。"""
+    """修订时可基于原稿重新拟定操作，首版纠错只修复已有操作。"""
 
     session = TechnicalPlanRevisionSession(
         document, requirement_spec.get("confirmed_product_plan") or {}, request, validate_candidate,
-        failed_changeset=failed_changeset,
+        failed_changeset=failed_changeset, allow_replan=allow_replan,
     )
     settings = Settings.from_env()
     model_kwargs = thinking_disabled_kwargs()
     if settings.model_transport == "direct" and settings.model_provider == "openai":
         model_kwargs["thinking"] = {"type": "disabled"}
     model = create_chat_model(settings, extra_model_kwargs=model_kwargs)
+    instruction = (
+        "你负责根据用户原始请求完成本次技术规划修改。Chat 失败记录仅供参考。"
+        "没有可用操作或已有方案不完整时，用 submit_operations 自主提交覆盖全部要求的局部操作。"
+        "该工具只传 operations，每次替换整批操作并从原稿回放，每项操作按顺序从 0 重新编号。"
+        "已有方案可局部修复时优先用 repair_operation。只改请求涉及的内容和必要关联引用。"
+        "禁止整篇重写、修改确认状态或配置。增删单行用 replace 连同相邻行定位，remove 只删除整节。"
+        "只删除响应字段时保留实体字段。以下格式只用于查阅相关表格，不要生成整篇规划。\n" + FORMAT
+        if allow_replan else
+        "你只负责修复 Chat 已生成操作的执行或校验错误，不负责生成技术修改方案。"
+        "原始请求仅用于检查纠错不偏离目的，不能重新拆解执行原始请求、补做新的业务要求或重写整批操作。"
+        "无法仅通过纠错完成时明确失败，不接管业务设计。"
+    )
     agent = create_agent(
         name="technical-plan-revision-repair", model=model, tools=session.tools(),
         system_prompt=(
-            "你只负责修复 Chat 已生成操作的执行或校验错误，不负责生成技术修改方案。"
-            "原始请求仅用于检查纠错不偏离目的，不能重新拆解执行原始请求、补做新的业务要求或重写整批操作。"
+            f"{instruction}\n"
             "规划、产品事实、失败操作和诊断已完整提供，不要从头搜索或逐项重复读取。"
-            "用 repair_operation 选择现有操作槽及当前诊断编号，只替换该槽的错误操作；"
+            "使用 repair_operation 时选择现有操作槽及当前诊断编号，只替换该槽的错误操作；"
             "确有引用或结构闭包错误时可在该槽内附带必要纠错操作，其他槽保持原样。"
             "每次纠正后工具返回最新全量校验结果；通过后调用 finish_revision，逐项核对原要求的证据。"
             "操作只针对 Markdown，path 与证据路径均为 / 加二级标题。replace 精确替换唯一原文片段，add 增加整节表格，remove 核对并删除整节。"
             "expectedBefore 必须使用原始规划按操作顺序执行时的真实旧值，而不是失败候选的新值。"
-            "无关内容、已生成业务意图和产品绑定必须保留；不能通过撤销用户修改来消除错误。"
-            "无法仅通过纠错完成时明确失败，不接管业务设计。"
+            "无关内容、用户要求和产品绑定必须保留；不能通过撤销用户修改来消除错误。"
             "结束只表示准备审阅，绝不代表用户确认。\n"
-            f"原始请求（只用于核对）：\n{request}\n"
+            f"原始请求：\n{request}\n"
             f"原始规划：\n{document['markdown']}\n"
             f"当前失败候选（执行失败时同原始规划）：\n{session.document['markdown'] if session.document != document else '同上方原始规划'}\n"
             f"只读产品事实：\n{json.dumps(session.product, ensure_ascii=False)}\n"
@@ -135,7 +145,8 @@ def repair_technical_plan_changeset(
         middleware=[RunCancellationMiddleware(model)],
     )
     try:
-        agent.invoke({"messages": [{"role": "user", "content": "只修复已有操作的当前错误，通过后核对并结束。"}]},
+        task = "完成原始请求中的全部技术修改" if allow_replan else "只修复已有操作的当前错误"
+        agent.invoke({"messages": [{"role": "user", "content": f"{task}，通过后核对并结束。"}]},
                      config={"recursion_limit": 80})
     except GraphRecursionError as exc:
         raise ValueError("技术修改纠错达到循环上限，当前磁盘草稿保持原样。") from exc
@@ -168,7 +179,7 @@ def _materialize_revision(state: dict, requirement_spec: dict, existing_plan: di
 
 def generate_technical_plan_revision(state: dict, requirement_spec: dict, existing_plan: dict, request: str, *,
                                      source: str, output: dict, allow_clarification: bool = False) -> tuple[dict | None, list[str]]:
-    """Chat 首次生成及两次重试后，仅将已有失败方案交给纠错循环。"""
+    """Chat 首次生成及两次重试失败后，由 Agent 根据原稿、请求和诊断接管修改。"""
 
     from app.graph.nodes.planning import _project_plan_validation_errors
 
@@ -213,9 +224,11 @@ def revise_markdown(
     failures: list[dict] = []
     failed_changeset = None
     label = "修复技术规划" if diagnostics else "生成技术修改"
-    correction = "技术修改未通过，正在修复已有操作错误" if diagnostics else "首次生成及两次重试未通过，正在修复已有操作错误"
+    # 只有首版生成修复携带初始诊断，沿用其原有的操作限制和重试预算。
+    allow_replan = not diagnostics
+    correction = "技术修改未通过，正在修复已有操作错误" if diagnostics else "三次技术修改未通过，正在由 Agent 接管修改"
     for attempt in range(attempts + 1):
-        if attempt == attempts and failed_changeset is None:
+        if attempt == attempts and not allow_replan and failed_changeset is None:
             break
         activity_id = emit_technical_planning_activity(
             f"正在{label}（第 {attempt + 1}/{attempts} 次）" if attempt < attempts else correction,
@@ -239,12 +252,15 @@ def revise_markdown(
                     emit_technical_planning_activity("技术修改需要补充业务信息", call_id=activity_id, status="completed")
                     return None, []
                 changeset = TechnicalPlanChangeSet.model_validate(response)
-                failed_changeset = changeset
+                # 版本或请求不匹配的操作只记录诊断，不让它阻断 Agent 接管或覆盖可用方案。
+                if not allow_replan or (changeset.base_sha256 == application_planning_sha256(document)
+                                        and changeset.intents[0].source_text == request):
+                    failed_changeset = changeset
             else:
                 history = [{"attempt": 0, "errors": list(diagnostics)}] if diagnostics else []
                 changeset = repair_technical_plan_changeset(
                     requirement_spec, document, request, failed_changeset=failed_changeset,
-                    failures=history + failures, validate_candidate=validate,
+                    failures=history + failures, validate_candidate=validate, allow_replan=allow_replan,
                 )
             emit_technical_planning_activity("技术修改操作已生成", call_id=activity_id, status="completed")
             activity_id = emit_technical_planning_activity("正在应用并校验技术修改")
