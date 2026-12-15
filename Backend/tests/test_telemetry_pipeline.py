@@ -33,25 +33,57 @@ class TelemetryPipelineTests(unittest.TestCase):
             "os.environ", {"DEVAGENTSTUDIO_OBSERVABILITY_EXPERIMENT": "baseline"},
         ):
             root = Path(tmp)
-            with patch("app.observability.telemetry_sinks.local_root", return_value=root):
-                pipeline = TelemetryPipeline(LocalSink())
-                record = {"identity": {"project_id": "a"}, "data": {"duration_ms": None}}
-                pipeline.submit(record, "execution_trace")
-                record["identity"]["project_id"] = "changed"
-                pipeline.submit({"data": {"unexpected": "invalid"}}, "execution_trace")
-                pipeline.submit({"data": {"run_name": "\ud800"}}, "execution_trace")
-                pipeline.close(2)
-            saved = json.loads(next((root / "baseline").glob("*.jsonl")).read_text())
-            self.assertEqual(saved["identity"]["project_id"], "a")
-            self.assertEqual(saved["data"], {"duration_ms": None})
-            self.assertEqual(pipeline.diagnostics()["written"], 1)
-            self.assertEqual(pipeline.diagnostics()["validation_failed"], 2)
+            project_a = root / "项目 A"
+            project_b = root / "项目 B"
+            blocked = root / "blocked"
+            for project in (project_a, project_b, blocked):
+                (project / ".devagentstudio").mkdir(parents=True)
+            (blocked / ".devagentstudio" / "observability").touch()
+            (project_b / ".devagentstudio" / "application-lifecycle.json").write_text(
+                '{"application":{"id":"b"}}', encoding="utf-8",
+            )
 
-            (root / "file").touch()
-            with patch("app.observability.telemetry_sinks.local_root", return_value=root / "file"):
-                pipeline = TelemetryPipeline(LocalSink())
-                pipeline.submit({}, "telemetry_event")
-                pipeline.close(2)
+            pipeline = TelemetryPipeline(LocalSink())
+            record = {"identity": {"project_id": "a"}, "data": {"duration_ms": None}}
+            pipeline.submit(record, "execution_trace", workspace=str(project_a))
+            record["identity"]["project_id"] = "changed"
+            pipeline.submit({"data": {"unexpected": "invalid"}}, "execution_trace", workspace=str(project_a))
+            pipeline.submit({"data": {"run_name": "\ud800"}}, "execution_trace", workspace=str(project_a))
+            pipeline.submit({}, "telemetry_event", workspace=str(blocked))
+            pipeline.submit({}, "telemetry_event")
+            pipeline.submit({}, "telemetry_event", workspace=str(project_b), expected_project_id="wrong")
+            pipeline.submit({"identity": {"project_id": "b"}}, "telemetry_event",
+                            workspace=str(project_b), expected_project_id="b")
+            pipeline.close(2)
+
+            for project, expected in ((project_a, "a"), (project_b, "b")):
+                directory = project / ".devagentstudio" / "observability" / "baseline"
+                saved = json.loads(next(directory.glob("events-*.jsonl")).read_text(encoding="utf-8"))
+                self.assertEqual(saved["identity"]["project_id"], expected)
+                self.assertNotIn("workspaceRoot", saved)
+            self.assertEqual(len(list(root.rglob("*.jsonl"))), 2)
+            counts = pipeline.diagnostics()
+            self.assertEqual(counts["written"], 2)
+            self.assertEqual(counts["validation_failed"], 2)
+            self.assertEqual(counts["project_resolution_failed"], 2)
+            self.assertEqual(counts["local_write_failed"], 1)
+
+    def test_redirected_log_directory_is_rejected(self):
+        """日志目录指向别的项目时拒绝写入，保护正常项目的批次。"""
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            metadata = root / "project" / ".devagentstudio"
+            metadata.mkdir(parents=True)
+            other = root / "other"
+            other.mkdir()
+            try:
+                (metadata / "observability").symlink_to(other, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("当前环境不支持创建目录符号链接")
+            pipeline = TelemetryPipeline(LocalSink())
+            pipeline.submit({}, "telemetry_event", workspace=str(metadata.parent))
+            pipeline.close(2)
+            self.assertFalse(list(other.iterdir()))
             self.assertEqual(pipeline.diagnostics()["local_write_failed"], 1)
 
     def test_http_mock(self):
@@ -124,7 +156,7 @@ class TelemetryProtocolTests(unittest.TestCase):
             for record in ({}, {"unsupported": "private-content"}):
                 response = client.post("/telemetry/run", headers={"accept": "text/event-stream"}, json={
                     "runId": "run", "threadId": "thread",
-                    "forwardedProps": {"telemetry": {"action": "emit_trace", "record": record}},
+                    "forwardedProps": {"telemetry": {"action": "emit_trace", "record": record, "workspaceRoot": "/example/project"}},
                 })
                 self.assertEqual(response.status_code, 200)
                 events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
@@ -136,6 +168,46 @@ class TelemetryProtocolTests(unittest.TestCase):
                 self.assertEqual(custom["value"]["status"], "failed" if record else "completed")
                 self.assertNotIn("private-content", response.text)
             publish.assert_called_once()
+            self.assertEqual(publish.call_args.kwargs,
+                             {"workspace": "/example/project", "expected_project_id": ""})
+
+    def test_ag_ui_routes_to_project_lifecycle(self):
+        """从独立 AG-UI 入口到真实项目文件，校验合法归属和错误归属。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.routes.telemetry import telemetry_router
+
+        app = FastAPI()
+        app.include_router(telemetry_router)
+        with TemporaryDirectory() as tmp, patch.dict(
+            "os.environ", {"DEVAGENTSTUDIO_OBSERVABILITY_MODE": "local"},
+        ), TestClient(app) as client:
+            root = Path(tmp)
+            metadata = root / ".devagentstudio"
+            metadata.mkdir()
+            (metadata / "application-lifecycle.json").write_text(
+                '{"application":{"id":"project"}}', encoding="utf-8",
+            )
+            pipeline = TelemetryPipeline(LocalSink())
+            with patch.object(telemetry, "_pipeline", pipeline):
+                try:
+                    for project_id in ("other", "project"):
+                        response = client.post("/telemetry/run", json={
+                            "runId": "run", "threadId": "thread",
+                            "forwardedProps": {"telemetry": {
+                                "action": "emit_event", "workspaceRoot": tmp,
+                                "record": {"identity": {"project_id": project_id}},
+                            }},
+                        })
+                        self.assertEqual(response.status_code, 200)
+                finally:
+                    pipeline.close(2)
+            output = next((metadata / "observability").glob("*/*.jsonl"))
+            row = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(row["identity"]["project_id"], "project")
+            self.assertNotIn(tmp, json.dumps(row))
+            self.assertEqual(pipeline.diagnostics()["project_resolution_failed"], 1)
 
 
 class ModelTimingPipelineTests(unittest.TestCase):
@@ -145,11 +217,13 @@ class ModelTimingPipelineTests(unittest.TestCase):
         """本地保留 snake_case，HTTP 保留 camelCase，旧记录不补虚假零。"""
         from app.observability.telemetry_models import ExecutionTraceRecord
         model = {"ttft_ms": 2, "output_duration_ms": 8}
-        with TemporaryDirectory() as tmp, patch("app.observability.telemetry_sinks.local_root", return_value=Path(tmp)):
+        with TemporaryDirectory() as tmp:
+            (Path(tmp) / ".devagentstudio").mkdir()
             pipeline = TelemetryPipeline(LocalSink())
-            pipeline.submit({"data": {"span_kind": "model", "duration_ms": 10, "model": model}}, "execution_trace")
+            pipeline.submit({"data": {"span_kind": "model", "duration_ms": 10, "model": model}},
+                            "execution_trace", workspace=tmp)
             pipeline.close(2)
-            saved = json.loads(next(Path(tmp).glob("*/*.jsonl")).read_text())
+            saved = json.loads(next(Path(tmp).glob(".devagentstudio/observability/*/*.jsonl")).read_text(encoding="utf-8"))
             self.assertEqual(saved["data"]["model"], model)
             ExecutionTraceRecord.model_validate(saved)
             self.assertEqual(pipeline.diagnostics()["written"], 1)

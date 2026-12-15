@@ -778,10 +778,10 @@ function reportCreatedPlanningSession(input: CreateChatSessionInput, session: Ch
   if (!input.entryKey?.trim()) return
   if (session.workbenchPhase === 'product') {
     // 业务功能埋点：新建需求设计对话
-    emitPlanningConversationCreated(session.workflowId, session.id, session.threadId, 'requirements')
+    emitPlanningConversationCreated(session.workspaceRoot, session.workflowId, session.id, session.threadId, 'requirements')
   } else if (session.workbenchPhase === 'planning') {
     // 业务功能埋点：新建技术规划对话
-    emitPlanningConversationCreated(session.workflowId, session.id, session.threadId, 'technical_planning')
+    emitPlanningConversationCreated(session.workspaceRoot, session.workflowId, session.id, session.threadId, 'technical_planning')
   }
 }
 

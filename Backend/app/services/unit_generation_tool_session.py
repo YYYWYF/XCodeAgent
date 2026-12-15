@@ -15,6 +15,7 @@ from app.agents.main.unit_task_output import (
     UNIT_TASK_FINAL_OUTPUT_RULE,
     UNIT_TASK_OUTPUT_REMINDER,
 )
+from app.observability.dag_instrumentation import observe_contract_read
 from app.services.frozen_contract_reader import (
     FROZEN_CONTRACT_READER_TOOL_NAME,
     FrozenContractReader,
@@ -165,11 +166,12 @@ class ContractToolSession:
         ]
         self._seen_call_ids: set[str] = set()
         try:
-            fragments = prefetch_unit_contracts(
-                self.reader,
-                catalog,
-                FrozenContractReadPolicy.model_validate(dict(job.policy.frozen_contract_read_limits)),
-            )
+            with observe_contract_read(self.reader):
+                fragments = prefetch_unit_contracts(
+                    self.reader,
+                    catalog,
+                    FrozenContractReadPolicy.model_validate(dict(job.policy.frozen_contract_read_limits)),
+                )
         except (TypeError, ValueError) as exc:
             # 预读参数由平台清单提供，损坏来源不能伪装为模型格式错误反复重试。
             raise UnitGenerationPlatformError(
@@ -307,7 +309,8 @@ class ContractToolSession:
         self.messages.append(self._assistant_message(response, calls))
         for call_id, arguments in calls:
             try:
-                message = self._tool_message(call_id=call_id, arguments=arguments)
+                with observe_contract_read(self.reader, tool_name=FROZEN_CONTRACT_READER_TOOL_NAME):
+                    message = self._tool_message(call_id=call_id, arguments=arguments)
             except FrozenContractReadError as exc:
                 return ContractToolTurn(
                     requested=True,

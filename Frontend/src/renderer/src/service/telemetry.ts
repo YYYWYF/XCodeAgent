@@ -24,7 +24,7 @@ type TelemetryEventRecord = {
 }
 
 /** 通过独立 AG-UI 请求提交埋点，失败和超时只写日志，不触发业务或登录状态变化。 */
-async function postTelemetryEvent(record: TelemetryEventRecord): Promise<void> {
+async function postTelemetryEvent(record: TelemetryEventRecord, workspaceRoot: string): Promise<void> {
   let timeoutId: ReturnType<typeof globalThis.setTimeout> | undefined
   try {
     const baseUrl = window.devAgentStudio?.agentBaseUrl
@@ -37,7 +37,7 @@ async function postTelemetryEvent(record: TelemetryEventRecord): Promise<void> {
       agent.runAgent({
         runId: randomUUID(),
         forwardedProps: {
-          telemetry: { action: 'emit_event', record: { ...record, producer: { source: 'frontend' } } }
+          telemetry: { action: 'emit_event', workspaceRoot, record: { ...record, producer: { source: 'frontend' } } }
         }
       }, {
         onCustomEvent: ({ event }) => {
@@ -61,12 +61,13 @@ async function postTelemetryEvent(record: TelemetryEventRecord): Promise<void> {
 }
 
 /** 非阻塞提交业务埋点，不返回发送结果，调用方无需 await。 */
-export function emitTelemetryEvent(record: TelemetryEventRecord): void {
-  if (window.devAgentStudio?.telemetryEnabled === true) void postTelemetryEvent(record)
+export function emitTelemetryEvent(record: TelemetryEventRecord, workspaceRoot: string): void {
+  if (window.devAgentStudio?.telemetryEnabled === true) void postTelemetryEvent(record, workspaceRoot)
 }
 
 /** 构建阶段会话创建事件，以已持久化会话 ID 标识创建事实。 */
 export function emitPlanningConversationCreated(
+  workspaceRoot: string,
   projectId: string,
   conversationId: string,
   threadId: string,
@@ -80,11 +81,12 @@ export function emitPlanningConversationCreated(
       node_name: stage === 'requirements' ? 'requirements' : 'technical_planning_begin'
     },
     data: { event_name: 'conversation_created', payload: { creation_source: 'automatic' } }
-  })
+  }, workspaceRoot)
 }
 
 /** 构建用户新建对话事件，使用创建时绑定的目标区分页面、API 和直接需求。 */
 export function emitConversationCreated(input: {
+  workspaceRoot: string
   projectId: string
   conversationId: string
   threadId: string
@@ -112,5 +114,5 @@ export function emitConversationCreated(input: {
       event_name: 'conversation_created',
       payload: { creation_source: 'user', conversation_type: input.conversationType }
     }
-  })
+  }, input.workspaceRoot)
 }

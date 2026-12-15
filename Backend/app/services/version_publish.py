@@ -337,6 +337,7 @@ PUBLISH_REMOTE_NAME = "devagentstudio-publish"
 
 _RUNTIME_ARTIFACT_PATHS = (
     ".devagentstudio/runtime",
+    ".devagentstudio/observability",
     ".devagentstudio/cache",
     ".devagentstudio/checkpoints",
     # LangGraph checkpoint SQLite 数据库；旧工作区的 .gitignore 没排它，
@@ -409,6 +410,7 @@ _REQUIRED_GITIGNORE_PATTERNS = (
     # 磁盘上不能删，但也不该进 git。这条 pattern 让旧工作区在下次发布时把
     # artifacts/ 加进 .gitignore，配套 _unstage_runtime_artifacts 把暂存条目兜底移除。
     ".devagentstudio/artifacts/",
+    ".devagentstudio/observability/",
     # 平台落盘的会话上下文调试文件（超长 prompt 的转录），写在**工作区根目录**。
     # 它不是用户维护的业务代码；正文里含 Markdown 硬换行的行尾空格，一旦被
     # `git add -A` 暂存，提交前的 `git diff --check` 会因 trailing whitespace 失败，

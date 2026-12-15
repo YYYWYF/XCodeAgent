@@ -71,6 +71,7 @@ class TelemetryPipeline:
     def __init__(self, sink, *, capacity=128):
         """为启用的唯一 Sink 分配内存和后台线程。"""
         self.sink = sink
+        self.destination = getattr(sink, "destination", None)
         self.queue = Queue(maxsize=capacity)
         self.counts = Counter()
         self.count_lock = Lock()
@@ -78,7 +79,7 @@ class TelemetryPipeline:
         self.worker = Thread(target=self._run, name="telemetry-pipeline", daemon=True)
         self.worker.start()
 
-    def submit(self, record, record_type):
+    def submit(self, record, record_type, *, workspace=None, expected_project_id=None):
         """冻结小型事件后立即入队，满载时丢弃最新记录。"""
         if self.stop.is_set():
             self._increment("dropped")
@@ -86,7 +87,8 @@ class TelemetryPipeline:
         try:
             if self.queue.full():
                 raise Full
-            self.queue.put_nowait((freeze(record, [2048, 16384]), record_type, now()))
+            route = (workspace, expected_project_id) if self.destination else None
+            self.queue.put_nowait((freeze(record, [2048, 16384]), record_type, now(), route))
         except Full:
             self._increment("dropped")
         except Exception:
@@ -97,7 +99,7 @@ class TelemetryPipeline:
     def diagnostics(self):
         """提供进程内近实时诊断，pending 包括当前处理中的记录。"""
         names = ("accepted", "written", "sent", "dropped", "validation_failed",
-                 "local_write_failed", "http_failed")
+                 "project_resolution_failed", "local_write_failed", "http_failed")
         with self.count_lock:
             counts = {name: self.counts[name] for name in names}
             counts["pending"] = max(0, counts["accepted"] - self.counts["processed"])
@@ -126,20 +128,41 @@ class TelemetryPipeline:
                     items.append(self.queue.get_nowait())
                 except Empty:
                     break
-            batch = []
-            for item in items:
+            destinations = {}
+            project_routes = {}
+            for record, record_type, occurred_at, route in items:
                 try:
-                    batch.append(self._prepare(*item, defaults))
+                    prepared = self._prepare(record, record_type, occurred_at, defaults)
                 except Exception:
                     self._increment("validation_failed")
-            if batch:
-                try:
-                    self.sink.write(batch)
-                except Exception:
-                    self._increment(self.sink.failure, len(batch))
+                    continue
+                directory = None
+                if self.destination:
+                    if route not in project_routes:
+                        try:
+                            project_routes[route] = self.destination(*route)
+                        except Exception:
+                            project_routes[route] = None
+                    directory = project_routes[route]
+                    if directory is None:
+                        self._increment("project_resolution_failed")
+                        continue
+                destinations.setdefault(directory, []).append(prepared)
+            for directory, batch in destinations.items():
+                if directory is None:
+                    self._write(batch)
                 else:
-                    self._increment(self.sink.success, len(batch))
+                    self._write(batch, directory)
             self._increment("processed", len(items))
+
+    def _write(self, batch, *args):
+        """一处目录写入失败时继续处理同批其他项目。"""
+        try:
+            self.sink.write(batch, *args)
+        except Exception:
+            self._increment(self.sink.failure, len(batch))
+        else:
+            self._increment(self.sink.success, len(batch))
 
     @staticmethod
     def _prepare(record, record_type, occurred_at, defaults):

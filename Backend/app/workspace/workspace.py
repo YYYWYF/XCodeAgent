@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from app.branding import PROJECT_OBSERVABILITY_DIR
 from app.middleware.approvals import ApprovalGrant, approval_store, operation_fingerprint
 from app.services.workspace_process_registry import workspace_process_registry
 
@@ -1091,6 +1092,9 @@ def _sort_key(path: Path) -> tuple[int, str]:
 
 
 def _should_ignore(path: Path, root: Path, *, include_hidden: bool) -> bool:
+    """过滤工程遍历中的运行时目录，即使调用方允许隐藏文件。"""
+    if path.is_relative_to(root / PROJECT_OBSERVABILITY_DIR):
+        return True
     try:
         parts = path.relative_to(root).parts
     except ValueError:

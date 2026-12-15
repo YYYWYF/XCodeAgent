@@ -186,7 +186,7 @@ def create_workspace_permissions(
     permissions = [
         FilesystemPermission(
             operations=["read", "write"],
-            paths=_sensitive_virtual_paths(),
+            paths=[*_sensitive_virtual_paths(), "/.devagentstudio/observability", "/.devagentstudio/observability/**"],
             mode="deny",
         )
     ]

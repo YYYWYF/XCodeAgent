@@ -48,6 +48,11 @@ Count = Annotated[int, Field(ge=0)]
 class TelemetryContextExtra(OptionalTelemetryModel):
     """关联 Build 实例、真实任务及仅用于统计的执行尝试。"""
 
+    planning_run_id: str | None = None
+    planning_action: Literal["generate", "regenerate", "confirm", "blocked", "reuse"] | None = None
+    unit_id: str | None = None
+    generation_round: Count | None = None
+    attempt_in_round: Count | None = None
     build_run_id: str | None = None
     task_plan_sha256: str | None = None
     task_id: str | None = None
@@ -77,6 +82,8 @@ class TelemetryMetrics(OptionalTelemetryModel):
     task_context_bytes: Count | None = None
     initial_prompt_chars: Count | None = None
     initial_prompt_bytes: Count | None = None
+    contract_reads: Count | None = None
+    contract_bytes: Count | None = None
     tool_result_bytes: Count | None = None
     planned_tasks: Count | None = None
     completed_tasks: Count | None = None

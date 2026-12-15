@@ -47,6 +47,7 @@ from app.services.node_recovery_context import (
 )
 from app.graph.workflow import build_graph
 from app.services.planning_frozen import plain_json
+from app.services.product_plan import requirement_spec_sha256
 from app.services.unit_generation_contracts import (
     UnitGenerationAttemptResult,
     UnitGenerationPolicy,
@@ -83,7 +84,7 @@ ARTIFACT_PATHS = {
 }
 
 
-class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
+class PlanningAdapterFixture(unittest.IsolatedAsyncioTestCase):
     """验证真实 Graph await 链、Pending 投影和取消传播。"""
 
     def setUp(self) -> None:
@@ -103,6 +104,9 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
         # 页面用例沿当前正式确认合同，不使用旧 skipped 状态充当确认事实。
         artifacts["ui_designs"]["confirmation_status"] = "confirmed"
         artifacts["product_plan"]["pages"] = deepcopy(self.plan["pages"])
+        artifacts["requirement_spec"]["pages"] = deepcopy(self.plan["pages"])
+        self.spec_digest = requirement_spec_sha256(artifacts["requirement_spec"])
+        artifacts["product_plan"]["requirement_spec_sha256"] = self.spec_digest
         from app.services.page_implementation_contract import materialize_technical_plan_runtime
         self.plan = materialize_technical_plan_runtime(artifacts["technical_plan"], artifacts["requirement_spec"],
             artifacts["product_plan"], artifacts["ui_designs"])
@@ -114,6 +118,24 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
             ".devagentstudio/cache/workspace-snapshot.json",
             workspace_snapshot(),
         )
+
+    def _state(self, scope: dict[str, str]) -> dict:
+        """构造与 Workflow runtime 一致的 generation 分支输入。"""
+
+        return {
+            "resume_from": "prepare_build_tasks",
+            "workspace": str(self.workspace),
+            "project_plan": self.plan,
+            "workspace_snapshot_path": str(self.snapshot_path),
+            "build_execution_scope": scope,
+            "owner_session_id": "session-async-adapter",
+            "active_run_id": "workflow-async-adapter",
+            "active_thread_id": "thread-async-adapter",
+        }
+
+
+class AsyncWorkflowPlanningAdapterTests(PlanningAdapterFixture):
+    """核对工作流分支、恢复现场与正式产物。"""
 
     def test_production_unit_generation_policy_enables_only_sdk_retry(self) -> None:
         """production policy 开启 SDK max_retries=2，同时保持 Local、timeout、token 和 reader 预算。"""
@@ -163,20 +185,6 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
             create_async_workflow_planning_adapter(settings=settings)
 
         policy_factory.assert_called_once_with(settings=settings)
-
-    def _state(self, scope: dict[str, str]) -> dict:
-        """构造与 Workflow runtime 一致的 generation 分支输入。"""
-
-        return {
-            "resume_from": "prepare_build_tasks",
-            "workspace": str(self.workspace),
-            "project_plan": self.plan,
-            "workspace_snapshot_path": str(self.snapshot_path),
-            "build_execution_scope": scope,
-            "owner_session_id": "session-async-adapter",
-            "active_run_id": "workflow-async-adapter",
-            "active_thread_id": "thread-async-adapter",
-        }
 
     async def test_prepare_wrapper_sync_async_and_exception_context(self) -> None:
         """真实 Graph 对四种注入返回路径均只调用一次并在退出后撤销上下文。"""
@@ -452,7 +460,8 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
             page["references"]["endpoint_dependencies"] = [{"endpoint_id": f"{page['pageId']}.list"}]
         write_json(self.workspace, ARTIFACT_PATHS["technical_plan"], formal_artifacts(self.plan)["technical_plan"])
         write_json(self.workspace, ARTIFACT_PATHS["product_plan"], {
-            "artifact_type": "product-plan", "confirmation_status": "confirmed", "pages": deepcopy(self.plan["pages"]),
+            "artifact_type": "product-plan", "requirement_spec_sha256": self.spec_digest,
+            "confirmation_status": "confirmed", "pages": deepcopy(self.plan["pages"]),
         })
         write_confirmed_endpoint_designs(self.workspace, self.plan)
         state = self._state(execution_scope(name="orders"))
@@ -482,7 +491,8 @@ class AsyncWorkflowPlanningAdapterTests(unittest.IsolatedAsyncioTestCase):
             fresh_plan["api_contracts"][0]["name"] = "当前订单管理"
             write_json(self.workspace, ARTIFACT_PATHS["technical_plan"], formal_artifacts(fresh_plan)["technical_plan"])
             write_json(self.workspace, ARTIFACT_PATHS["product_plan"], {
-                "artifact_type": "product-plan", "confirmation_status": "confirmed", "pages": deepcopy(fresh_plan["pages"]),
+                "artifact_type": "product-plan", "requirement_spec_sha256": self.spec_digest,
+                "confirmation_status": "confirmed", "pages": deepcopy(fresh_plan["pages"]),
             })
             write_confirmed_endpoint_designs(self.workspace, fresh_plan)
             context = original_assemble(current_state)

@@ -72,7 +72,44 @@ class WorkspaceMaterializerTests(unittest.TestCase):
             self.assertFalse((workspace / ".devagentstudio/bootstrap-staging").exists())
             gitignore = (workspace / ".gitignore").read_text(encoding="utf-8")
             self.assertIn(".devagentstudio/runtime/", gitignore)
+            self.assertIn(".devagentstudio/observability/", gitignore)
+            from app.services.workspace_inspector import workspace_inventory
+
+            before = workspace_inventory(workspace)
+            logs = workspace / ".devagentstudio" / "observability" / "baseline"
+            logs.mkdir(parents=True)
+            (logs / "events-fixture.jsonl").write_text("{}\n", encoding="utf-8")
+            self.assertEqual(workspace_inventory(workspace), before)
             self.assertTrue(BootstrapGitManager().verify_baseline(workspace))
+
+    def test_materialize_with_existing_observability_log(self) -> None:
+        """基线前已有日志时，默认或已有 .gitignore 均须排除日志并提交模板。"""
+
+        for existing_ignore in (None, b"custom-cache/"):
+            with self.subTest(existing_ignore=existing_ignore), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace = root / "项目 A"
+                log = workspace / ".devagentstudio" / "observability" / "baseline" / "events.jsonl"
+                log.parent.mkdir(parents=True)
+                log.write_text("{}\n", encoding="utf-8")
+                gitignore = workspace / ".gitignore"
+                if existing_ignore is not None:
+                    gitignore.write_bytes(existing_ignore)
+                archive = root / "template.zip"
+                _write_package(archive)
+
+                WorkspaceMaterializer().materialize(
+                    workspace=workspace, archive_path=archive, template_state=_template_state(),
+                )
+
+                manager = BootstrapGitManager()
+                baseline = manager.verify_baseline(workspace)
+                files = manager._run(workspace, ["git", "ls-tree", "-r", "--name-only", baseline]).splitlines()
+                self.assertIn("frontend/package.json", files)
+                self.assertFalse(any(name.startswith(".devagentstudio/observability/") for name in files))
+                self.assertTrue(log.is_file())
+                if existing_ignore is not None:
+                    self.assertTrue(gitignore.read_bytes().startswith(existing_ignore))
 
     def test_materialize_commits_all_safe_zip_files_including_template_contracts(self) -> None:
         """模板新增任意安全文件时，Bootstrap 必须按原路径完整提交而非依赖 allow-list。"""

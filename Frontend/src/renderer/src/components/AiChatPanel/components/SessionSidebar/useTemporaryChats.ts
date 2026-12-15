@@ -60,13 +60,14 @@ export function useTemporaryChats(workspaceRoot: string, projectId: string): {
     commitSessions((current) => [session, ...current])
     // 业务功能埋点：新建临时对话
     emitConversationCreated({
+      workspaceRoot,
       projectId,
       conversationId: id,
       threadId: id,
       conversationType: 'temporary'
     })
     return id
-  }, [commitSessions, projectId])
+  }, [commitSessions, projectId, workspaceRoot])
 
   /** 关闭临时对话时取消其在途请求并清除全部内存消息。 */
   const deleteSession = useCallback(

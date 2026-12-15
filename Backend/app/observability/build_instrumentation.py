@@ -36,6 +36,7 @@ class BuildTrace:
     first_completed: set[str] = field(default_factory=set)
     lock: Lock = field(default_factory=Lock)
     business_stage: str = "build"
+    workspace: str | None = None
 
 
 @dataclass
@@ -92,7 +93,7 @@ def finish(span, status, *, metrics=None, model=None, timed=True, ended_ns=None)
                 "status": status, "metrics": metrics, "model": model,
                 **({"started_at": span.started_at, "ended_at": _check_span_time()} if span.started_at else {}),
             },
-        })
+        }, workspace=trace.workspace)
     except Exception:
         pass
 
@@ -170,6 +171,7 @@ def observe_build(action):
                  "operation_id": state.get("operation_id") or metadata.get("operation_id")},
                 {"experiment_tag": os.getenv("DEVAGENTSTUDIO_OBSERVABILITY_EXPERIMENT", "default"),
                  "scenario_id": os.getenv("DEVAGENTSTUDIO_OBSERVABILITY_SCENARIO", "default")},
+                workspace=state.get("workspace") or state.get("workspace_path"),
             )
             for key in ("build_run_id", "build_run_plan_sha256"):
                 if state.get(key):
@@ -197,13 +199,16 @@ def observe_build(action):
     return observe
 
 
-def bind_build_run(binding):
+def bind_build_run(binding, plan=None):
     """采用调度器已创建或恢复的真绑定，供此调用的所有子片段继承。"""
     span = _scope.get()
     if span is not None:
         try:
             span.trace.extra.update(build_run_id=binding["build_run_id"],
                                     task_plan_sha256=binding["build_run_plan_sha256"])
+            confirmed = plan.get("confirmed_from") if isinstance(plan, dict) else None
+            if isinstance(confirmed, dict) and isinstance(run_id := confirmed.get("planning_run_id"), str) and run_id:
+                span.trace.extra["planning_run_id"] = run_id
         except Exception:
             pass
 
@@ -336,7 +341,8 @@ def integration_repair_trace(
             "operation_id": state.get("operation_id") or metadata.get("operation_id"),
         }.items() if isinstance(value, str) and value}
         span = Span(
-            BuildTrace(identity, {}, business_stage=business_stage), node_name, "node",
+            BuildTrace(identity, {}, business_stage=business_stage,
+                       workspace=state.get("workspace") or state.get("workspace_path")), node_name, "node",
             extra=extra, operation=context.get("business_operation"),
             node_name=node_name, started_at=_check_span_time(),
         )
@@ -437,7 +443,7 @@ def start_model():
     if span is not None:
         with span.trace.lock:
             span.trace.spans["model_started"] += 1
-            if span.trace.business_stage in {"integration_test", "unit_test"} and (attempt := span.extra.get("attempt_id")):
+            if span.trace.business_stage in {"integration_test", "unit_test", "planning"} and (attempt := span.extra.get("attempt_id")):
                 span.trace.spans[attempt] += 1
                 span.extra["model_round"] = span.trace.spans[attempt]
     return span

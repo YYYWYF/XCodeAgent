@@ -124,7 +124,7 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
         record_id: `application_created:${persistedApplication.id}`,
         identity: { project_id: persistedApplication.id },
         data: { event_name: 'application_created', payload: { creation_source: 'new_app' } }
-      })
+      }, persistedApplication.workspaceRoot || projectPath)
 
       setModalOpen(false)
       onStartPlanning(persistedApplication, planningThreadId, created.lifecycle)

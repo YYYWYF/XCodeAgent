@@ -1909,7 +1909,7 @@ def _run_build_scheduler(
     build_task_plan, build_run_binding, gate_errors = _bound_build_task_plan_for_build(state)
     if gate_errors:
         return _build_gate_result(state, build_task_plan, gate_errors)
-    bind_build_run(build_run_binding)
+    bind_build_run(build_run_binding, build_task_plan)
     # 绑定先于任何任务派发落盘；恢复时沿用原 Run，避免入口旧 pending 覆盖完成事实。
     if state.get("active_run_id") and state.get("active_thread_id"):
         existing = load_build_execution_record(state, str(state["active_run_id"]))

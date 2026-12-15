@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.config import Settings
+from app.observability.dag_instrumentation import observe_unit_attempt
 from app.services.build_task_reuse_contracts import ReuseFacts
 from app.services.global_planning_validation import (
     CandidateCompletenessResult,
@@ -281,6 +282,25 @@ async def run_unit_generation_attempt(
 
     active_generate_once = generate_once or generate_unit_candidate_once
     active_validate_candidate = validate_candidate or validate_unit_candidate
+    identity = frozen_job.identity
+    with observe_unit_attempt(identity) as observation:
+        result = await _execute_attempt(
+            controller, frozen_job, unit, frozen_global_feedback, frozen_local_feedback,
+            reuse_facts, unit_kind_rules, settings, active_generate_once, active_validate_candidate, now,
+        )
+        if observation is not None and result.generation_status == "candidate_ready":
+            observation.status = "completed"
+        return result
+
+
+async def _execute_attempt(
+    controller: PlanningRunController, frozen_job: UnitAttemptJob, unit: UnitRunState,
+    frozen_global_feedback: Sequence[ValidationIssue], frozen_local_feedback: Sequence[ValidationIssue],
+    reuse_facts: ReuseFacts | Mapping[str, Any] | None, unit_kind_rules: Sequence[str],
+    settings: Settings | None, active_generate_once: _GenerateOnce,
+    active_validate_candidate: _ValidateCandidate, now: _Clock,
+) -> UnitRunState:
+    """提交已验证的尝试，保留原有异常、候选校验和重试决策。"""
     identity = frozen_job.identity
     await controller.apply(UnitAttemptStarted(identity=identity, at=now()))
 

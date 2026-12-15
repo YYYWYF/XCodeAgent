@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.branding import WORKSPACE_ARTIFACT_DIR_NAME
+from app.branding import PROJECT_OBSERVABILITY_DIR, WORKSPACE_ARTIFACT_DIR_NAME
 from app.services.git_commit_message import template_baseline_commit_message
 from app.services.git_identity import apply_commit_identity
 from app.services.workspace_bootstrap.models import WorkspaceBootstrapError
@@ -25,7 +25,7 @@ class BootstrapGitError(WorkspaceBootstrapError):
 # 累积数轮迭代后总量爆炸，曾触发码云推送限制；这些文件被 checkpoint 通过
 # $artifact 占位符引用，磁盘上不能删，但也**不该进 git** —— 它们是工作区
 # 本地的执行缓存，不是用户应追溯的产物。
-_RUNTIME_ARTIFACT_DIRS = ("runtime", "cache", "checkpoints", "recovery", "artifacts")
+_RUNTIME_ARTIFACT_DIRS = ("runtime", "cache", "checkpoints", "recovery", "artifacts", "observability")
 
 # .devagentstudio 下的"平台运行时文件"：application.json 是应用配置 + 分支表，
 # 跨所有分支共享（分支表应始终反映"当前最新"，切到历史分支时不该被切回旧版本）。
@@ -86,6 +86,14 @@ class BootstrapGitManager:
         gitignore = root / ".gitignore"
         if not gitignore.exists():
             gitignore.write_text(_GITIGNORE_CONTENT, encoding="utf-8")
+        else:
+            # 重试或模板已有 .gitignore 时，仅补齐性能日志规则，保留原有配置。
+            pattern = f"{PROJECT_OBSERVABILITY_DIR.as_posix()}/"
+            existing = gitignore.read_text(encoding="utf-8")
+            if pattern not in existing.splitlines():
+                separator = "" if not existing or existing.endswith("\n") else "\n"
+                with gitignore.open("a", encoding="utf-8") as handle:
+                    handle.write(f"{separator}{pattern}\n")
         # 提交 frontend/backend 和 .devagentstudio 规划产物（运行时目录已被 gitignore 排除）。
         add_paths = ["frontend", "backend", ".gitignore"]
         if (root / WORKSPACE_ARTIFACT_DIR_NAME).is_dir():

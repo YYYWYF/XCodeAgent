@@ -14,6 +14,7 @@ from app.agents.main.unit_task_output import backend_batch_system_prompt
 from app.agents.messages import extract_candidate_text
 from app.agents.model_factory import create_chat_model
 from app.config import Settings
+from app.observability.dag_instrumentation import record_session_prompt
 from app.services.backend_module_batches import BatchPrefixes, generate_backend_batches
 from app.services.frozen_contract_catalog import FormalContractSourceRef
 from app.services.frozen_contract_reader import FrozenContractReader
@@ -219,6 +220,8 @@ async def _generate_session(
                 model_input = tool_session.messages if tool_session is not None else prompt
                 if tool_session is None and frozen_job.context.unit_id.startswith(BACKEND_MODULE_PREFIX):
                     model_input = [SystemMessage(content=backend_batch_system_prompt(frozen_job.context)), HumanMessage(content=prompt)]
+                if model_turns == 0:
+                    record_session_prompt(model_input)
                 try:
                     with model_operation(business_operation, business_stage="planning"):
                         response = await runnable.ainvoke(model_input)

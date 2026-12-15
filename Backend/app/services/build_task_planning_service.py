@@ -11,6 +11,7 @@ from uuid import uuid4
 from pydantic import model_validator
 
 from app.config import Settings
+from app.observability.dag_instrumentation import bind_planning_run
 from app.services.build_task_plan_lifecycle import DraftIdentity
 from app.services.dag_planning_inputs import MainlinePlanningInputs
 from app.services.dag_planning_orchestrator import (
@@ -263,6 +264,7 @@ async def run_mainline_planning(
 
     frozen = MainlinePlanningInputs.model_validate(inputs)
     planning_run_id = _new_planning_run_id()
+    bind_planning_run(planning_run_id)
     recovery_snapshot = _load_recovery_for_retry(
         workspace_state,
         recovery_source_workflow_run_id,

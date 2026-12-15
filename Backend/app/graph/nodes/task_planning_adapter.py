@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.config import Settings
+from app.observability.dag_instrumentation import observe_dag_planning, planning_action
 from app.domain.execution_recovery import WorkflowReentryReason
 from app.graph.nodes.common import workspace_from_state
 from app.graph.nodes.task_planning_inputs import mainline_formal_contract_inputs
@@ -156,6 +157,7 @@ class _PlanningContext:
     formal_plan_path: str
 
 
+@observe_dag_planning
 async def _run_async_workflow_planning_adapter(
     state: ProjectState,
     *,
@@ -197,6 +199,7 @@ async def _run_async_workflow_planning_adapter(
                 context=context,
             )
         if action == "confirm":
+            planning_action("confirm")
             return await _run_confirm_branch(
                 state,
                 action_payload,
@@ -216,6 +219,7 @@ async def _run_async_workflow_planning_adapter(
         # Abandon 仍由 plan-control 收口；其它异常值一律 fail closed。
         return _reject_unsupported_planning_action(state, action_payload)
 
+    planning_action("generate")
     context = _assemble_planning_context(state)
     if isinstance(context, dict):
         return context
@@ -330,6 +334,7 @@ async def _run_regenerate_branch(
         refreshed_context.append(context)
         return context.inputs.sequential_inputs()
 
+    planning_action("regenerate")
     result = await regenerate_service(
         state,
         planning_run_id=str(action_payload.get("planning_run_id") or ""),

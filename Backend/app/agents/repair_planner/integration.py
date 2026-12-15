@@ -72,7 +72,8 @@ def decide_integration_repair(
     unit_test = business_stage == "unit_test"
     operation = "plan_unit_test_repairs" if unit_test else _OPERATION
     with model_operation(operation, business_stage=business_stage), integration_repair_trace(
-        "repair_planning", repair_round=repair_attempt, business_stage=business_stage,
+        "repair_planning", state={"workspace": str(workspace)},
+        repair_round=repair_attempt, business_stage=business_stage,
     ) as trace, run_worker():
         evidence = integration_repair_evidence(workspace, runtime_root, requests, scoped_tasks)
         if unit_test and (dependency := unit_test_dependency_evidence(workspace, evidence)):

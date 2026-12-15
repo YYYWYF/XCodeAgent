@@ -25,7 +25,7 @@ def enabled() -> bool:
     return mode() != "off"
 
 
-def publish(record, record_type="execution_trace") -> None:
+def publish(record, record_type="execution_trace", *, workspace=None, expected_project_id=None) -> None:
     """尽力提交；OFF 立即返回，输出及校验均在同一后台管道执行。"""
     global _pipeline
     try:
@@ -38,7 +38,7 @@ def publish(record, record_type="execution_trace") -> None:
                     sink = LocalSink() if selected == "local" else HttpSink()
                     _pipeline = TelemetryPipeline(sink)
                     atexit.register(_pipeline.close)
-        _pipeline.submit(record, record_type)
+        _pipeline.submit(record, record_type, workspace=workspace, expected_project_id=expected_project_id)
     except Exception:
         # 启动失败和提交异常都不向业务侧传播，也不产生递归埋点。
         return
@@ -48,15 +48,15 @@ def diagnostics():
     """读取当前管道的内存诊断。"""
     if _pipeline is None:
         return dict.fromkeys(("accepted", "written", "sent", "dropped", "validation_failed",
-                              "local_write_failed", "http_failed", "pending"), 0)
+                              "project_resolution_failed", "local_write_failed", "http_failed", "pending"), 0)
     return _pipeline.diagnostics()
 
 
-def emit_telemetry_event(record) -> None:
+def emit_telemetry_event(record, **route) -> None:
     """兼容既有业务事件提交入口。"""
-    publish(record, "telemetry_event")
+    publish(record, "telemetry_event", **route)
 
 
-def emit_telemetry_trace(record) -> None:
+def emit_telemetry_trace(record, **route) -> None:
     """兼容既有执行 Trace 提交入口。"""
-    publish(record)
+    publish(record, **route)

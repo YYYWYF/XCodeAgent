@@ -12,6 +12,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.observability.dag_instrumentation import bind_planning_run, planning_action
 from app.services.build_task_plan_lifecycle import (
     ConfirmedFrom,
     DraftIdentity,
@@ -174,6 +175,7 @@ async def regenerate_pending_build_task_plan(
                 raise ValueError("Regenerate 已提交 Pending 缺少对应 PlanningRun。")
             fact["phase"] = "committed"
             _write_regeneration_fact(state, fact)
+            planning_action("reuse")
             return RegeneratePendingResult(
                 status="regenerated", planning_run=PlanningRunProjection.model_validate(run_payload),
                 draft_identity=pending_identity,
@@ -193,6 +195,7 @@ async def regenerate_pending_build_task_plan(
         raise ValueError("Regenerate 未能生成有效的 PlanningRun ID。") from exc
     if validated_id == planning_run_id:
         raise ValueError("Regenerate 必须创建不同于旧草稿的 PlanningRun ID。")
+    bind_planning_run(validated_id)
     fact["generated_planning_run_id"] = validated_id
     _write_regeneration_fact(state, fact)
 

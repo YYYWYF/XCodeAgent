@@ -17,6 +17,7 @@ class TelemetryInput(BaseModel):
 
     action: Literal["emit_event", "emit_trace"]
     record: dict[str, Any]
+    workspaceRoot: str | None = None
 
 
 def telemetry_capabilities() -> dict[str, Any]:
@@ -27,6 +28,7 @@ def telemetry_capabilities() -> dict[str, Any]:
         "endpoint": "/telemetry/run",
         "transport": "ag-ui-sse",
         "actionField": "forwardedProps.telemetry",
+        "localWorkspaceField": "forwardedProps.telemetry.workspaceRoot",
         "actions": ["emit_event", "emit_trace"],
         "customEventName": "telemetry",
         "stateSnapshotKey": "telemetry",
@@ -57,10 +59,14 @@ def build_telemetry_ag_ui_stream(
             # 不把 Pydantic 错误中的原始埋点内容回显到响应或日志。
             raise ValueError("telemetry.action 或 record 不符合埋点字段定义。") from None
 
+        route = {
+            "workspace": request.workspaceRoot,
+            "expected_project_id": (record.identity.project_id if record.identity else None) or "",
+        }
         if request.action == "emit_event":
-            emit_telemetry_event(record)
+            emit_telemetry_event(record, **route)
         else:
-            emit_telemetry_trace(record)
+            emit_telemetry_trace(record, **route)
         # 原发送入口无返回值，满载或关闭时可能丢弃，不能声称已入队或送达。
         return AgUiActionResult(
             data={},

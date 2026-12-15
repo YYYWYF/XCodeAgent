@@ -123,6 +123,9 @@ class VersionEffortTests(unittest.TestCase):
             notify = Mock()
             original_head = _git(workspace, "rev-parse", "HEAD")
             (workspace / "code.txt").write_text("first version\n", encoding="utf-8")
+            log = workspace / ".devagentstudio" / "observability" / "baseline" / "events.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_text("{}\n", encoding="utf-8")
             with (
                 patch("app.services.version_publish.VersionEffortStore", return_value=store),
                 self.assertRaisesRegex(VersionPublishError, "请填写"),
@@ -152,6 +155,10 @@ class VersionEffortTests(unittest.TestCase):
                 result = self._run(self._request(workspace, "v1_0"), store, notify)
                 self.assertEqual(result["effortSyncState"], "pending")
                 self.assertEqual(_git(remote, "rev-parse", "refs/heads/v1_0"), result["commitSha"])
+                published = _git(remote, "ls-tree", "-r", "--name-only", result["commitSha"]).splitlines()
+                self.assertIn("code.txt", published)
+                self.assertFalse(any(name.startswith(".devagentstudio/observability/") for name in published))
+                self.assertTrue(log.is_file())
                 notify.assert_called_once_with()
                 first = store.read(first_key)
                 self.assertTrue(first.published_at.endswith("+08:00"))

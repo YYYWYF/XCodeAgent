@@ -545,6 +545,7 @@ export function useChatSessions({
     const identity = await createNewSession()
     // 业务功能埋点：新建常规对话（直接描述需求，未绑定页面/API 目标）
     emitConversationCreated({
+      workspaceRoot: identity.workspaceRoot,
       projectId: identity.workflowId,
       conversationId: identity.sessionId,
       threadId: identity.threadId,
@@ -569,6 +570,7 @@ export function useChatSessions({
     const identity = await createNewSession({ developmentTarget: target, title })
     // 业务功能埋点：新建常规对话（绑定页面/API 开发目标）
     emitConversationCreated({
+      workspaceRoot: identity.workspaceRoot,
       projectId: identity.workflowId,
       conversationId: identity.sessionId,
       threadId: identity.threadId,

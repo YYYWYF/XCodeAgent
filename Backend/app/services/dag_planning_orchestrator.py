@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import model_validator
 
 from app.config import Settings
+from app.observability.dag_instrumentation import observe_orchestration
 from app.services.authorization_resource_catalog import compile_frontend_resource_catalog, resource_catalog_fingerprint
 from app.services.build_task_progress import create_planning_run_progress_publisher
 from app.services.dag_planning_inputs import SequentialPlanningInputs
@@ -147,6 +148,7 @@ def _attribute(
     )
 
 
+@observe_orchestration
 async def plan_dag_sequential(
     inputs: SequentialPlanningInputs,
     *,
