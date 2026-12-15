@@ -51,9 +51,10 @@ export function completedDemo(project) {
   const demo = {
     ...project, ...showcaseProjectData(journey), dataJourney:journey, hasProject:true,
     layout: '左侧导航', useHeader: true,
-    phase: 5, reached: 5, designStep: 1, uiGenerated: true, uiVariant: 1, uiSkipped: false,
+    phase: 5, reached: 5, designStep: 1,
+    designResults: { home:{ mode:'template', key:'tabsTable', name:'多标签页表格' } },
     requirementFeedback: '不需要点击某条新闻查看完整内容', planFeedback: '维度字段改为文本类型',
-    uiFeedback: '', section: '概览', selectedFilePath: 'docs/requirement-spec.md',
+    section: '概览', selectedFilePath: 'docs/requirement-spec.md',
     mappingConfirmed: false, mappingGenerating: false,
     mappingStep: '', mappingDescription: '', mappingPanel: '', mappingManualFields: {}, fieldMappings: {}, mappingHints: {},
     testStep: 1, performanceSkipped: true, reviewStep: 1, accepted: true, released: false, releaseNote: '',

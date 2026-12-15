@@ -143,7 +143,6 @@ export function applicationFilesPanel() {
   const signatures = endpoints.map(endpoint => `${endpoint.method} ${endpoint.path}`).join('、');
   const files = [
     ['docs/requirement-spec.md','需求规格说明书',state.description],
-    ['docs/product-plan.md','产品计划','记录应用目标、交付范围与页面清单。'],
     ['docs/ui-designs.json','UI 设计稿','记录本轮确认的页面设计。'],
     ['docs/technical-plan.json','技术规划',signatures ? `应用 API 契约：${signatures}。${plan ? '各接口按规划绑定的数据来源实现。' : ''}` : '页面与工程配置。'],
     ['docs/project-plan.md','项目计划','完成本轮规划中的页面、接口和构建检查。'],

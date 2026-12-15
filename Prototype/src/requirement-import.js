@@ -1,8 +1,6 @@
 import { state } from './state.js';
-import { screenshotReference } from './data/requirement-import.js';
-import { chooseMaterial } from './creation-materials.js';
 import { docKey } from './components/requirement-review.js';
-import { addChat, generatePageDesign } from './data/artifacts.js';
+import { addChat } from './data/artifacts.js';
 import { toast } from './components/feedback.js';
 
 // 分派需求文档里的条目编辑、来源跳转、澄清和视觉参考操作。
@@ -46,28 +44,6 @@ export function handleRequirementClick(button, render) {
       review.revisionDraft = '';
       break;
     case 'page': state.artifact = `page:${id}`; state.paneView = ''; state.drawer = null; break;
-    case 'bind-screenshot': {
-      const targetPage = review.sections['页面'].find(item => item.id === id);
-      if (targetPage) review.references[targetPage.id] = screenshotReference(review.materials.screenshot || []);
-      break;
-    }
-    case 'screenshot': {
-      chooseMaterial('screenshot', files => {
-        if (state.requirementImport !== review) return;
-        review.materials.screenshot = [...(review.materials.screenshot || []),...files];
-        review.references[id] = screenshotReference(review.materials.screenshot);
-        render();
-      });
-      return;
-    }
-    case 'generate-page': {
-      // 设计阶段为导入需求的页面生成设计稿，生成记录与跳过状态的规则和其他入口共用。
-      const targetPage = review.sections['页面'].find(item => item.id === id);
-      if (!targetPage) return;
-      generatePageDesign(state, { id: targetPage.id, name: targetPage.title });
-      state.artifact = `page:${id}`; state.paneView = ''; state.drawer = null;
-      break;
-    }
     default: return;
   }
   render();

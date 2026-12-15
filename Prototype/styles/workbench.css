@@ -258,4 +258,3 @@ button.related-api:hover{background:var(--soft)}
 .mapping-return-fields>strong{display:block;margin-bottom:6px;color:var(--muted);font-size:12px}
 .artifact-drawer .video-table th,.artifact-drawer .video-table td{padding:6px}
 .artifact-drawer .video-table select{width:auto;min-width:100px;height:28px;padding-block:3px;padding-inline-start:6px;font-size:12px;line-height:1.4}
-.product-page code{font-size:12px}

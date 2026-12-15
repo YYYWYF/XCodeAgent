@@ -1,0 +1,73 @@
+/* 沿用技术规划的表格密度，约束长文件名和右侧操作列。 */
+.design-table{table-layout:fixed}
+.design-table :is(th,td){vertical-align:middle;overflow-wrap:anywhere}
+.design-table th:nth-child(1){width:19%}
+.design-table th:nth-child(2){width:20%}
+.design-table th:nth-child(4){width:10%}
+.design-table th:last-child{width:174px}
+.design-table .is-current{background:var(--bg)}
+.design-table .is-current td:first-child{box-shadow:inset 2px 0 var(--accent)}
+.design-table :is(.design-pick,select){min-width:0;width:100%;height:34px;padding-block:4px;font:inherit;text-overflow:ellipsis}
+.design-table .design-pick{display:flex;align-items:center;justify-content:space-between;padding-inline:10px}
+.design-pick::after{content:'…';color:var(--muted)}
+#app .design-table td:first-child .req-link{font-weight:600;text-align:left;color:var(--text);white-space:normal;overflow-wrap:anywhere}
+.design-tools{display:flex;gap:12px;align-items:center;margin-left:auto}
+.design-preview-section{scroll-margin-top:18px}
+.design-ops{display:flex;align-items:center;gap:12px;min-height:34px}
+.design-ops button{white-space:nowrap;font-size:13px}
+.design-ops .primary{padding:5px 11px}
+.has-drawer .design-table :is(th,td){padding-inline:6px}
+.has-drawer .design-table th:nth-child(2){width:138px}
+.has-drawer .design-table th:last-child{width:148px}
+.has-drawer .design-ops{gap:6px}
+
+/* 模板以整张卡片作为点击范围，单选框不继承普通文本框的宽度。 */
+.dialog.design-picker{width:min(680px,100%)}
+.design-picker .dialog-body{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:20px}
+.design-picker .layout-choice{display:grid;gap:5px;margin:0;padding:12px;border:1px solid var(--line);cursor:pointer;font-size:14px}
+.layout-choice:hover{background:var(--bg)}
+.layout-choice:has(:checked){border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--bg)}
+.layout-choice:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.layout-choice>span:not(.layout-sketch){display:flex;align-items:center;gap:8px;margin-top:5px;font-weight:600}
+.design-picker input[type=radio]{flex:none;width:14px;height:14px;padding:0;margin:0}
+.layout-choice small{margin-left:22px;font-weight:400;color:var(--muted)}
+.layout-sketch{display:flex;flex-direction:column;gap:6px;padding:10px 14px;height:118px;background:var(--soft)}
+.layout-sketch>span{display:flex;align-items:center;gap:10px}
+.layout-sketch i,.layout-sketch b{display:block}
+.sketch-filter{padding:6px 10px;background:var(--surface)}
+.sketch-filter i,.sketch-group i{height:10px;flex:1;border:1px solid var(--line)}
+.sketch-filter b{width:15%;height:10px;background:var(--accent)}
+.sketch-tabs i{width:16%;height:5px;background:var(--line)}
+.sketch-tabs i:first-child,.sketch-group b{background:var(--accent)}
+.sketch-table{flex:1;border:1px solid var(--line);border-top-width:10px;background:repeating-linear-gradient(90deg,transparent 0 calc(25% - 1px),var(--soft) calc(25% - 1px) 25%),repeating-linear-gradient(var(--surface) 0 12px,var(--soft) 12px 13px)}
+.layout-sketch .sketch-group{display:grid;flex:1;grid-template-columns:1fr 1fr;gap:3px 12px;padding:4px 10px;background:var(--surface)}
+.sketch-group b{grid-column:1/-1;width:22%;height:4px}
+.sketch-group i{margin-left:28%;position:relative}
+.sketch-group i::before{content:'';position:absolute;top:2px;left:-39%;height:4px;width:30%;background:var(--line)}
+.layout-singleForm .sketch-group{grid-template-columns:1fr;padding:6px 20%}
+.layout-singleForm .sketch-group i{margin:6px 0 0}
+.layout-singleForm .sketch-group i::before{top:-6px;left:0;width:18%;height:3px}
+
+/* 布局仅约束设计稿，不影响运行中的应用预览。 */
+.design-preview .portal-content,.layout-form,.layout-query{display:grid;gap:14px;padding:16px;background:var(--bg);overflow-wrap:anywhere}
+.design-preview .portal-section{min-width:0;background:var(--surface);margin:0;overflow-wrap:anywhere}
+.design-preview.layout-screenshot .portal-content{grid-template-columns:repeat(2,minmax(0,1fr))}
+.design-preview.layout-html .portal-section{padding-block:10px}
+.design-preview.layout-html article p+p{display:none}
+.design-preview .portal-section:only-child{grid-column:1/-1}
+.layout-form section{display:grid;gap:14px;padding:20px;border:1px solid var(--line);background:var(--surface)}
+.layout-form h3{grid-column:1/-1;margin:0;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.layout-singleForm .layout-form section{padding-inline:16%}
+.layout-form section>div>div,.layout-search span{margin-top:5px;padding:7px 10px;border:1px solid var(--line);background:var(--surface)}
+.layout-multiForm .layout-form section{grid-template-columns:repeat(2,minmax(0,1fr))}
+.layout-multiForm .layout-form section>div{display:grid;grid-template-columns:66px 1fr;align-items:baseline}
+.layout-multiForm .layout-form section>div:only-of-type{grid-column:1/-1}
+.layout-query{background:var(--surface);border:1px solid var(--line)}
+.layout-query .video-table td:first-child{white-space:nowrap}
+.layout-tabs,.layout-search{display:flex;align-items:center;gap:18px}
+.layout-tabs{border-bottom:1px solid var(--line);color:var(--muted)}
+.layout-tabs span{padding:0 4px 8px}
+.layout-tabs span:first-child{color:var(--text);border-bottom:2px solid var(--accent);font-weight:600}
+.layout-search span{margin:0;width:32%;color:var(--muted)}
+.layout-search b{background:var(--soft);padding:7px 16px;font-weight:400;border:1px solid var(--line)}
+.layout-query small{justify-self:end;color:var(--muted)}

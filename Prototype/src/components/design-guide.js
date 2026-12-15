@@ -1,4 +1,4 @@
-import { state } from '../state.js';
+import { state, safe } from '../state.js';
 import { action, aiEditButton, chatButton } from './video-common.js';
 import { progressCard, progressStrip, stepBlock } from './artifact-detail.js';
 import { designReady, designState, stagePages } from '../data/artifacts.js';
@@ -49,12 +49,9 @@ export function designStepBlock() {
     return stepBlock('需求文档待确认', `<p>${frontend ? '确认后继续为页面准备设计稿' : '确认后进入计划阶段'}；也可以先提出修改意见。</p>`, aiEditButton('doc:requirement') + action('确认需求文档', 'requirement-confirm', 'class="primary"'), '需求确认');
   }
   if (frontend && !designReady(state)) {
-    // 文案按是否已有页面生成设计稿区分：还没有时说明要做什么，已有部分时说明还剩几页。
-    const body = designed
-      ? `<p>还有 ${total - designed} 个页面的设计稿未生成；也可以跳过剩余页面的 UI 设计，直接进入计划阶段。</p>`
-      : `<p>依据已确认的需求为${total > 1 ? '每个' : ''}页面生成设计稿；也可以跳过 UI 设计，直接进入计划阶段。</p>`;
-    // “生成设计稿”直接为还没有设计稿的页面生成并打开预览，不再先跳到页面详情点第二次。
-    return stepBlock(`UI 设计稿 ${designed} / ${total}`, body, action('跳过 UI 设计', 'ui-skip') + action('生成设计稿 →', 'design-generate', 'class="primary"'), 'UI 设计稿');
+    const pendingPage = stagePages(state).find(page => designState(state,page) === 'none');
+    const open = `<button type="button" class="primary" data-node="page:${safe(pendingPage.id)}">配置设计稿 →</button>`;
+    return stepBlock(`UI 设计稿 ${designed} / ${total}`, '<p>逐页选择模板或参考材料，再生成设计稿。</p>', action(designed || skipped ? '跳过剩余页面' : '跳过 UI 设计', 'ui-skip') + open, 'UI 设计稿');
   }
   const title = !frontend ? '需求文档已确认' : skipped && !designed ? '已跳过 UI 设计' : '设计阶段产物已就绪';
   const body = !frontend
@@ -65,24 +62,20 @@ export function designStepBlock() {
   return stepBlock(title, body, action('进入计划阶段 →', 'design-next', 'class="primary"'), '进入计划阶段');
 }
 
-// 卡片形态的设计进度：步骤条加当前步骤，直接排在标题区下方，用于阶段概览、确认后的需求文档和产品规划。
+// 阶段概览与已确认的需求文档共用步骤条和当前步骤卡片。
 export function designGuide() {
   return progressCard(designSteps(), designStepBlock(), 'design-guide');
 }
 
-// 只带步骤条的设计进度：页面详情是设计稿的工作区，生成和换一换已在标题区，这里给设计稿预览留出高度。
+// 设计稿清单与需求文档复用相同的进度条。
 export function designProgressStrip() {
   return progressStrip(designSteps());
 }
 
-// 页面详情标题区里的步骤操作：UI 设计稿未就绪时提供跳过，本页已有设计稿而其他页面还没有时可以直接生成
-// 其余页面；就绪后提供进入计划阶段。需求文档尚未确认时，确认操作在需求文档的标题区，这里不重复。
+// 清单只提供跳过未处理页面和进入计划的全局操作，生成操作属于各自的页面。
 export function designStepActions() {
-  if (!state.designStep) return '';
-  if (state.dataJourney?.config.frontend === false || designReady(state)) return action('进入计划阶段 →', 'design-next', 'class="primary"');
-  const current = stagePages(state).find(page => `page:${page.id}` === state.artifact);
-  const { total, designed } = designCounts();
-  const rest = current && ['done', 'adjusted'].includes(designState(state, current)) && designed < total
-    ? action('生成其余设计稿 →', 'design-generate') : '';
-  return rest + action('跳过 UI 设计', 'ui-skip');
+  if (!state.designStep) return '<button type="button" data-node="doc:requirement">返回需求文档</button>';
+  if (designReady(state)) return action('进入计划阶段 →', 'design-next', 'class="primary"');
+  const { designed, skipped } = designCounts();
+  return action(designed || skipped ? '跳过剩余页面' : '跳过 UI 设计', 'ui-skip');
 }

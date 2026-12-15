@@ -76,7 +76,7 @@ function pageBindingsPanel(pages, plan) {
       return `<li><strong>${safe(binding.name)}</strong><code>${safe(binding.method)} ${safe(binding.path)}</code><small>${trigger}</small></li>`;
     }).join('');
     return `<section class="data-section"><h3>${safe(page.name)} <code>${safe(page.path)}</code></h3>
-      <p>${safe(plan.design.visual)}。</p>
+      <p>${safe(plan.design.visuals[page.id])}。</p>
       ${interfaces ? `<ul class="data-page-apis">${interfaces}</ul>` : '<p>本页未绑定应用 API。</p>'}</section>`;
   }).join('');
 }

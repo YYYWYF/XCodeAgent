@@ -3,7 +3,8 @@ import { toast } from './components/feedback.js';
 import { confirmDataPlan, handleDataAction } from './data-journey-actions.js';
 import { applyApiInventoryFeedback, handleInventoryAction } from './api-inventory-actions.js';
 import { inventoryPageFor } from './data/data-journey.js';
-import { addChat, artifactByKey, artifactName, designReady, designState, generatePageDesign, settleDesignSkip, stagePages } from './data/artifacts.js';
+import { addChat, artifactByKey, artifactName, designReady, designState, stagePages } from './data/artifacts.js';
+import { handleDesignAction } from './design-actions.js';
 import { unresolvedCount } from './components/requirement-review.js';
 import { reviseImportedRequirementDocument, reviseRequirementWithAgent } from './requirement-import.js';
 import { applyMappingDraft, completedWorkSummary, deliveryServicesReady, developmentEndpoints, developmentTargets, mappingComplete, mappingDraftOf, mappingEndpoint, mappingResourceReady, pendingDevelopmentTargets, prepareInitialMapping, primaryPageName, selectMappingEndpoint } from './data/development-data.js';
@@ -208,13 +209,13 @@ export function submitChat(render) {
       text = '已根据修改意见更新技术规划草稿，请核对后确认。';
     } else text = '如需调整，请在计划阶段点击「回到第一步」，按顺序重新确认。';
     reply(text);
-  } else if (kind === 'page' && state.phase === 0 && state.designStep) {
+  } else if (kind === 'page' && state.designStep && (state.phase === 0 || state.paneView === 'design')) {
     const page = artifactByKey(state, key);
-    if (review) review.generated[page.id] = value;
-    else state.uiFeedback = value;
-    state.uiGenerated = true;
-    settleDesignSkip(state);
-    state.uiVariant++;
+    if (!page || !['done','adjusted'].includes(designState(state,page))) {
+      toast('请先为该页面生成设计稿。');
+      return;
+    }
+    state.designResults[page.id].feedback = value;
     reply(`产品 Agent 已根据意见更新${page.name}设计稿，预览已更新。`);
   } else if (state.phase >= 2) {
     const name = artifactName(state, key);
@@ -226,6 +227,7 @@ export function submitChat(render) {
 
 // 处理工作台内的确认、切换和模拟结果；button 提供触发元素上的附加数据。
 export function handleAction(name, render, button) {
+  if (handleDesignAction(name, button, render)) return;
   if (handleInventoryAction(name, render, button)) return;
   if (handleDataAction(name, render)) return;
   if (handleOrchestrationAction(name, button, render)) return;
@@ -240,33 +242,19 @@ export function handleAction(name, render, button) {
       state.designStep = 1;
       // 澄清对话随需求确认完成使命，自动收起右侧抽屉，把空间让给后续的设计稿工作区。
       if (state.drawer?.key === 'doc:requirement') state.drawer = null;
-      if (state.dataJourney?.config.frontend === false) { state.uiSkipped = true; enterPhase(1); }
+      if (state.dataJourney?.config.frontend === false) { enterPhase(1); break; }
+      // 确认需求后进入清单，优先定位仍待设计的页面，不自动生成。
+      {
+        const pages = stagePages(state);
+        const first = pages.find(page => designState(state,page) === 'none') || pages[0];
+        if (first) selectArtifact(`page:${first.id}`);
+      }
       break;
-    case 'ui-template': state.modal = 'ui-template'; break;
-    case 'ui-template-use':
-    case 'ui-generate': {
-      // 设计阶段的页面详情与后续阶段的设计稿视图共用：为当前页面生成设计稿，模板弹窗确认后同样走这里。
-      const pageId = state.artifact.startsWith('page:') ? state.artifact.slice(5) : 'home';
-      const page = artifactByKey(state, `page:${pageId}`) || stagePages(state)[0];
-      state.modal = '';
-      if (page) generatePageDesign(state, page, { template: name === 'ui-template-use' });
-      if (state.phase === 0) { state.artifact = `page:${pageId}`; state.paneView = ''; state.drawer = null; }
-      break;
-    }
-    case 'design-generate': {
-      // 从进度卡片或页面详情一次生成：为还没有设计稿的页面全部生成，完成后打开其中第一个页面核对预览。
-      const pages = stagePages(state).filter(page => !['done', 'adjusted'].includes(designState(state, page)));
-      if (!pages.length) return;
-      pages.forEach(page => generatePageDesign(state, page));
-      state.artifact = `page:${pages[0].id}`; state.paneView = ''; state.drawer = null;
-      toast(pages.length > 1 ? `已生成 ${pages.length} 个页面的设计稿。` : '已生成设计稿，预览见页面下方。');
-      break;
-    }
-    // 跳过 UI 设计：未生成设计稿的页面记为已跳过，设计阶段可以进入计划阶段；之后仍可在页面详情中生成。
-    // 全部页面已有设计稿时没有可跳过的内容，不改动已生成的状态。
     case 'ui-skip':
-      if (designReady(state)) return;
-      state.uiSkipped = true; state.uiGenerated = false; toast('已跳过 UI 设计，可以进入计划阶段。'); break;
+      for (const page of stagePages(state)) {
+        if (designState(state,page) === 'none') state.designResults[page.id] = { skipped:true };
+      }
+      break;
     case 'design-next':
       if (!designReady(state)) { toast('请先生成 UI 设计稿，或跳过 UI 设计。'); return; }
       if (state.dataJourney && !state.dataJourney.apiInventoryGenerated) {

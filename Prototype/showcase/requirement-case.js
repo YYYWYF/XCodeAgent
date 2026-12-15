@@ -122,7 +122,7 @@ export function buildPortalRequirement(materials, intro) {
       review:{
         materials:{...materials}, sections, questions, answers:{}, answerDrafts:{}, sourceKind:'screenshot', sourceScreenshotIndex:0,
         references:{home:screenshotReference(screenshot)},
-        generated:{}, focus:'', nextId:1
+        focus:'', nextId:1
       }
     };
   }
@@ -163,7 +163,7 @@ export function buildPortalRequirement(materials, intro) {
     review:{
       materials:{...materials}, sections, questions, answers:{}, answerDrafts:{}, sourceKind:documentSource ? 'document' : hasScreenshots ? 'screenshot' : 'html', sourceScreenshotIndex:0,
       references:hasScreenshots ? {home:screenshotReference(screenshot)} : html ? {home:{kind:'html',name:html.name}} : {},
-      generated:{}, focus:'', nextId:1
+      focus:'', nextId:1
     }
   };
 }

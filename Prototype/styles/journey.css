@@ -15,4 +15,11 @@
 
 .accept-bar{padding:12px;border-top:1px solid var(--line)}.accept-bar span{float:right}.small-dialog{max-width:560px}.small-dialog .dialog-body{padding-top:20px}.small-dialog textarea{min-height:70px}
 .productivity-effort-row select{flex:1.5;min-width:0}.productivity-effort-row input{flex:1;min-width:0}
+/* scrollbar-gutter 只稳定纵向滚动槽。横向页签固定保留一条透明轨道，避免增减标签挤动正文。 */
+.subtabs,.api-exchange-tabs{overflow-x:scroll;overflow-y:hidden;flex-shrink:0}
+.subtabs button,.api-exchange-tabs button{flex-shrink:0}
+@media (forced-colors:none){
+  :is(.subtabs,.api-exchange-tabs)::-webkit-scrollbar{height:6px}
+  :is(.subtabs,.api-exchange-tabs)::-webkit-scrollbar-thumb{border-width:1px}
+}
 @media(max-width:900px){.artifact-layout{grid-template-columns:155px minmax(200px,1fr)}.wb-top>strong:first-of-type{display:none}}

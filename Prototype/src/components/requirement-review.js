@@ -1,12 +1,16 @@
-import { portalContent } from '../../showcase/portal-preview.js';
 import { state, safe } from '../state.js';
 import { requirementSections, unresolvedQuestions } from '../data/requirement-import.js';
-import { chatLog, designState, stagePages } from '../data/artifacts.js';
-import { agentHeader, message } from './video-common.js';
-import { toast } from './feedback.js';
+import { chatLog } from '../data/artifacts.js';
+import { action, agentHeader, message } from './video-common.js';
 import { materialNames as names } from './requirement-editor.js';
 
 export const docKey = 'doc:requirement';
+
+// 有澄清任务时，打开的需求对话接管草稿操作，收起后交还文档标题区。
+export function inClarificationDrawer() {
+  return state.phase === 0 && state.designStep === 0 && Boolean(state.requirementImport?.questions.length)
+    && state.drawer?.type === 'chat' && state.drawer.key === docKey;
+}
 
 // 已导入材料的需求文档仍需逐项提交澄清，预填草稿不计作回答。
 export function unresolvedCount() {
@@ -66,11 +70,17 @@ export function submitClarification(form, render) {
   });
   log.push({ role:'user', text:answer });
   delete review.answerDrafts[question.id];
+  review.revisionTargetQuestion = '';
+  review.revisionDraft = '';
   state.section = question.section;
   state.focusItem = item.id;
   review.focus = item.id;
   render();
-  toast(unresolvedQuestions(review).length ? '已记录，继续核对下一项。' : '澄清已完成，请核对并确认需求文档。');
+  // 文档仍定位到本次改动，键盘焦点留在对话内。最终确认需单独操作，避免连续回车直接提交文档。
+  const nextForm = document.querySelector('#design-clarification-form');
+  const focusTarget = nextForm?.querySelector('input:checked') || nextForm?.querySelector('input')
+    || document.querySelector('.req-document-confirmation');
+  focusTarget?.focus({ preventScroll:true });
 }
 
 // 把一段产物对话渲染成消息列表：用户消息靠右，Agent 回执靠左，已回答的澄清问题保留为问题卡。
@@ -79,11 +89,19 @@ export function chatMessages(log = [], phase = state.phase) {
     : `${agentHeader(phase)}${entry.question ? answeredClarificationCard(entry.question) : `<p class="agent-reply">${safe(entry.text)}</p>`}`).join('');
 }
 
-// 需求文档的对话内容：已回答的问题卡与修改往返，后接当前待澄清的问题卡。
+// 对话末尾只放当前可操作的卡片，历史消息中不保留可重复提交的确认按钮。
 export function requirementChat() {
   const review = state.requirementImport;
   const current = unresolvedQuestions(review)[0];
-  return `${chatMessages(chatLog(state, docKey), 0)}${current ? clarificationCard(review,current) : ''}`;
+  const history = chatMessages(chatLog(state, docKey), 0);
+  if (current) return history + clarificationCard(review, current);
+  if (!inClarificationDrawer()) return history;
+  const next = state.dataJourney?.config.frontend === false ? '计划阶段' : 'UI 设计稿';
+  return `${history}${agentHeader(0)}
+    <article class="req-agent-question-card req-document-confirmation" tabindex="-1" aria-label="需求文档待确认">
+      <h3>${review.questions.length} 项澄清已完成，需求文档已更新。</h3>
+      <div class="req-clarification-actions"><span class="muted">下一步 · ${next}</span>${action('确认需求文档', 'requirement-confirm', 'class="primary"')}</div>
+    </article>`;
 }
 
 // 按回答时的原文快照保留历史问题卡，用户回复作为独立对话消息显示。
@@ -267,40 +285,4 @@ function requirementItem(item, review, editable) {
       ${source ? `<button class="req-link" data-req="source" data-kind="${item.source}">${names[item.source]}来源</button>` : ''}
       ${editable && item.operations && !(review.inlineEdit?.id === item.id && review.inlineEdit?.type === 'operation-add') ? `<button type="button" class="req-link" data-req="add-operation" data-id="${item.id}">添加操作</button>` : ''}
     </div></article>`;
-}
-
-// 设计稿的视觉参考说明：导入的 HTML 原型或 UI 截图只作参考，可跳回需求材料核对。
-function designReference(page) {
-  const review = state.requirementImport;
-  if (!review) return '';
-  const html = review.materials.html;
-  const reference = review.references[page.id];
-  const screenshots = review.materials.screenshot || [];
-  const link = kind => `<button type="button" class="req-link" data-node="material:${kind}:0">查看需求材料</button>`;
-  if (reference?.kind === 'html' && html) {
-    return `<div class="req-design-reference"><div><strong>原型参考</strong><span class="muted">${safe(reference.name || html.name)} · 仅作视觉参考</span></div>${link('html')}</div>`;
-  }
-  if (reference?.kind === 'screenshot') {
-    return `<div class="req-design-reference"><div><strong>视觉参考截图</strong><span class="muted">${safe(reference.name)} · 仅作视觉参考</span></div>${link('screenshot')}</div>`;
-  }
-  const text = html ? '未关联 HTML 原型' : screenshots.length ? `未关联 ${screenshots.length} 张 UI 截图` : '尚未导入视觉参考';
-  const action = screenshots.length
-    ? `<button type="button" class="req-link" data-req="bind-screenshot" data-id="${safe(page.id)}">关联 UI 截图</button>`
-    : `<button type="button" class="req-link" data-req="screenshot" data-id="${safe(page.id)}">添加截图</button>`;
-  return `<div class="req-design-reference"><div><strong>视觉参考</strong><span class="muted">${text}</span></div>${action}</div>`;
-}
-
-// UI 设计稿正文：多页时可在页面间切换，展示视觉参考与设计稿预览。
-export function pageDesignPreview(page) {
-  const review = state.requirementImport;
-  const pages = stagePages(state);
-  const design = designState(state, page);
-  const pageTabs = pages.length > 1
-    ? `<div class="subtabs">${pages.map(item => `<button type="button" data-node="page:${safe(item.id)}" class="${item.id === page.id ? 'selected' : ''}">${safe(item.name)}</button>`).join('')}</div>`
-    : '';
-  const body = ['done','adjusted'].includes(design)
-    ? (state.isDemo && page.id === 'home' ? portalContent() : `<div class="simple-card"><strong>${safe(page.name)}</strong><p>${safe(page.item?.body || state.description)}</p></div>`)
-    : `<div class="req-design-empty"><strong>当前页面暂无内容</strong><p>${design === 'skipped' ? 'UI 设计已跳过。' : '生成设计稿后，此处会显示预览。'}</p></div>`;
-  const note = typeof review?.generated[page.id] === 'string' ? `<p class="muted">本次调整：${safe(review.generated[page.id])}</p>` : '';
-  return `<div class="req-design doc-body">${pageTabs}${designReference(page)}${note}<div class="req-design-preview">${body}</div></div>`;
 }

@@ -12,4 +12,39 @@ select:not([multiple], [size]:not([size="1"])) { appearance: none; }
   select:not([multiple], [size]:not([size="1"])) { appearance: auto; background-image: none; }
 }
 input[type=checkbox]{width:auto;margin-right:7px}
+
+/* 固定滚动槽宽度，纵向内容增减时保持正文、标题和操作区的排版稳定。 */
+:where(.welcome-screen,.dialog-body,.artifact-groups,.work-center.is-scroll,
+  .assistant-scroll,.drawer-body,.drawer-messages,.aux-body,.external-operation-body,
+  .document-content,.artifact-tree,.artifact-detail,.orchestration-mentions,
+  .page-debug-content,.api-debug-content,.preview-page-content,.portal-content,
+  .service-log-content,.req-composer-topline,.req-excerpt,pre.api-json,textarea) {
+  scrollbar-gutter: stable;
+}
+
+/* 只改变滑块的可见度，鼠标命中范围和滚动槽尺寸始终不变。高对比模式交给系统绘制。 */
+@media (forced-colors: none) {
+  :root {
+    --scroll-thumb: color-mix(in srgb, var(--text) 15%, transparent);
+    --scroll-hover: color-mix(in srgb, var(--text) 35%, transparent);
+    --scroll-active: color-mix(in srgb, var(--text) 52%, transparent);
+  }
+  @supports selector(::-webkit-scrollbar) {
+    ::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-button { display: none; }
+    ::-webkit-scrollbar-thumb {
+      border: 2px solid transparent;
+      border-radius: 8px;
+      background: var(--scroll-thumb) padding-box;
+    }
+    ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); }
+    ::-webkit-scrollbar-thumb:active { background-color: var(--scroll-active); }
+    ::-webkit-scrollbar-thumb:disabled { background-color: transparent; }
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
+    :focus-visible { scrollbar-color: var(--scroll-hover) transparent; }
+  }
+}
 input[type=checkbox],input[type=radio]{accent-color:var(--accent)}.check{font-weight:400;display:flex;align-items:center}.list-row{padding:12px 0;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:14px}.list-row:last-child{border-bottom:0}.overlay{position:fixed;inset:0;background:#0005;z-index:5;display:grid;place-items:center;padding:16px}.dialog{background:var(--surface);border:1px solid var(--line);width:min(820px,100%);max-height:90vh;display:flex;flex-direction:column}.dialog-head,.dialog-foot{padding:14px 20px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line)}.dialog-head h2,.dialog-head p{margin:0}.dialog-foot{justify-content:flex-end;gap:8px;border-top:1px solid var(--line);border-bottom:0}.dialog-body{padding:8px 20px 20px;overflow:auto}.close{font-size:22px;text-decoration:none;color:var(--muted)}.notice{padding:10px 12px;background:var(--soft);border:1px solid var(--line);margin:14px 0}#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#333;color:#fff;padding:8px 16px;display:none;z-index:5}@media(max-width:760px){.grid{grid-template-columns:1fr}}

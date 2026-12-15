@@ -8,7 +8,8 @@ import { artifactByKey } from '../data/artifacts.js';
 import { completedWorkSummary, developmentTargets } from '../data/development-data.js';
 import { artifactDrawer } from './artifact-drawer.js';
 import { stageOverview } from './stage-overview.js';
-import { designView, materialDocument, productDocument, requirementDocument } from './video-design.js';
+import { materialDocument, requirementDocument } from './video-design.js';
+import { designWorkspace, designView, templatePicker } from './design-workspace.js';
 import { technicalDocument } from './data-journey.js';
 import { apiDetail, pageDetail } from './artifact-development.js';
 import { acceptanceBar, reviewReportDocument, testReportDocument } from './video-verification.js';
@@ -16,7 +17,7 @@ import { apiDebugCenter, applicationFilesPanel, pageDebugPanel, previewPanel } f
 
 // 文档类产物的详情渲染，键与产物树节点编号一致。
 const documents = {
-  'doc:requirement': requirementDocument, 'doc:product': productDocument, 'doc:technical': technicalDocument,
+  'doc:requirement': requirementDocument, 'doc:technical': technicalDocument,
   'doc:test-report': testReportDocument, 'doc:review-report': reviewReportDocument
 };
 
@@ -37,8 +38,9 @@ function artifactCenter() {
   if (documents[key]) return documents[key]();
   const artifact = artifactByKey(state, key);
   if (!artifact) return stageOverview();
-  // 设计阶段的设计稿预览直接铺在页面详情里；计划及之后阶段从“查看设计稿”进入独立视图。
-  if (state.paneView === 'design' && state.phase !== 0) return designView(artifact);
+  // 设计阶段使用全页清单，后续阶段只查看当前页面。
+  if (kind === 'page' && state.phase === 0) return designWorkspace(artifact);
+  if (state.paneView === 'design') return designView(artifact);
   if (state.paneView === 'debug') return apiDebugCenter();
   return kind === 'page' ? pageDetail(artifact) : apiDetail(artifact);
 }
@@ -71,10 +73,8 @@ function workTabs() {
 function modal() {
   if (!state.modal) return '';
   let title='', titleDescription='', body='', buttons='';
-  const pageName = artifactByKey(state, state.artifact)?.name || '门户首页';
-  if (state.modal==='ui-template') {
-    title='选择页面模板'; body=`<p>为${safe(pageName)}选择版式模板。</p><label class="check"><input type="radio" name="template" value="资讯列表" checked>资讯列表</label><label class="check"><input type="radio" name="template" value="分区门户">分区门户</label><label class="check"><input type="radio" name="template" value="卡片列表">卡片列表</label>`; buttons=action('取消','close-modal')+action('使用此模板并生成','ui-template-use','class="primary"');
-  } else if (state.modal==='switch-phase') {
+  if (state.modal === 'ui-template') return templatePicker();
+  if (state.modal==='switch-phase') {
     title=`切换到${phases[state.pendingPhase]}阶段？`; body=`<p>这将返回上游继续调整。确认后进入${phases[state.pendingPhase]}阶段。</p>`; buttons=action('取消','close-modal')+action('确认切换','confirm-phase','class="primary"');
   } else if (state.modal==='accept-reject') {
     title='验收未通过'; body='<p>请输入需要修改的问题，提交后回到开发阶段，在页面的修改对话中继续处理。</p><textarea id="accept-feedback" placeholder="描述需要修改的问题"></textarea>'; buttons=action('取消','close-modal')+action('提交意见','accept-feedback','class="primary"');

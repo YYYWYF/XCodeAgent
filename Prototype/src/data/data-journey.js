@@ -222,7 +222,11 @@ export function draftDataPlan(state) {
       page:journey.pages[0]?.name || '',
       pageGoal:spec?.['页面']?.[0]?.body || state.description,
       rules:(spec?.['业务流程与规则'] || []).filter(row => !state.isDemo || ['ordering','empty'].includes(row.id)).map(({ title,body }) => ({ title,body })),
-      visual:state.uiGenerated && !state.uiSkipped ? '采用已确认的 UI 设计稿' : '依据已确认的页面需求'
+      // 逐页记录正式使用的依据，不把待选模板或跳过页面当成已生成稿。
+      visuals:Object.fromEntries(journey.pages.map(page => {
+        const result = state.designResults[page.id];
+        return [page.id, result?.name ? `采用 UI 设计稿（${result.mode === 'template' ? '页面模板' : '参考材料'} · ${result.name}）` : '依据已确认的页面需求'];
+      }))
     }
   };
 }

@@ -208,7 +208,8 @@ export function developmentTasks(state, name, kind) {
 // 页面任务：生成后端时逐个实现接口的前端访问模块，再实现页面本身。
 function pageTasks(state, name) {
   if (!state.dataJourney.config.backend) return ['整理页面展示数据', `实现${name}页面和构建检查`];
-  return [...developmentEndpoints(state).map(endpoint => `实现${endpoint.name} API 客户端模块`), `实现${name}页面`];
+  const endpoints = developmentEndpoints(state).filter(endpoint => endpoint.page === name);
+  return [...endpoints.map(endpoint => `实现${endpoint.name} API 客户端模块`), `实现${name}页面`];
 }
 
 // 接口任务：定义契约、按来源实现数据操作、实现端点控制器。
@@ -225,7 +226,12 @@ function apiTasks(state, endpoint) {
 
 // 开发完成后列出的文件改动，页面与接口分别对应前端或后端文件。
 export function developmentFiles(state, name, kind) {
-  if (kind === 'page') return ['frontend/pages/home.tsx',state.isDemo ? 'frontend/services/newsApi.ts' : 'frontend/services/api.ts'];
+  if (kind === 'page') {
+    const page = state.dataJourney.pages.find(item => item.name === name);
+    const files = [`frontend/pages/${page.id}.tsx`];
+    if (developmentEndpoints(state).some(endpoint => endpoint.page === name)) files.push(state.isDemo ? 'frontend/services/newsApi.ts' : 'frontend/services/api.ts');
+    return files;
+  }
   const source = developmentEndpoints(state).find(endpoint => endpoint.name === name)?.sources[0];
   if (!state.isDemo) return ['backend/ApplicationController.java','backend/ApplicationService.java',
     source?.kind === 'feed' ? 'backend/ExternalApiClient.java' : ['table','new-table'].includes(source?.kind) ? 'backend/ApplicationMapper.xml' : ''].filter(Boolean);

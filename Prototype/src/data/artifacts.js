@@ -5,7 +5,7 @@ import { unresolvedQuestions } from './requirement-import.js';
 // 数据表不作为独立产物出现：新建表的字段与 DDL 在技术规划里，开发前的建表确认在引用它的接口详情里完成。
 
 const materialKinds = [['document', 'PRD文档'], ['html', 'HTML原型'], ['screenshot', 'UI截图']];
-const documentNames = { 'doc:requirement': '需求文档', 'doc:product': '产品规划', 'doc:technical': '技术规划', 'doc:test-report': '测试报告', 'doc:review-report': '审查报告' };
+const documentNames = { 'doc:requirement': '需求文档', 'doc:technical': '技术规划', 'doc:test-report': '测试报告', 'doc:review-report': '审查报告' };
 const designed = state => page => ['done', 'adjusted'].includes(designState(state, page));
 
 // 设计阶段以需求文档的页面清单为准，后续阶段沿用技术规划确认的页面；需求条目保留在 item 上供页面说明取用。
@@ -13,51 +13,31 @@ export function stagePages(state) {
   const items = state.requirementImport?.sections?.['页面'] || [];
   const planned = state.dataJourney?.pages || [];
   if (state.phase === 0 && state.dataJourney?.config.frontend !== false && items.length) {
-    return items.map(item => ({ id: item.id, name: item.title, path: item.route || (item.id === 'home' ? state.dataJourney?.config.homePath || '' : ''), item }));
+    const root = state.dataJourney?.config.rootPath?.replace(/\/$/, '') || '';
+    return items.map(item => ({ id: item.id, name: item.title, path: item.route || `${root}/${item.id}`, item }));
   }
   return planned.map(page => ({ ...page, item: items.find(item => item.id === page.id) || null }));
 }
 
-// 读取页面的设计稿状态：导入需求按页记录，纯文字创建只记录首页是否已生成。
+// 每个页面独立保留已生成的设计稿，修改中的生成依据不改变现有预览。
 export function designState(state, page) {
-  if (state.requirementImport) {
-    const value = state.requirementImport.generated[page.id];
-    return typeof value === 'string' ? 'adjusted' : value ? 'done' : state.uiSkipped ? 'skipped' : 'none';
-  }
-  return state.uiGenerated ? 'done' : state.uiSkipped ? 'skipped' : 'none';
+  const result = state.designResults[page.id];
+  if (!result) return 'none';
+  if (result.skipped) return 'skipped';
+  return result.feedback ? 'adjusted' : 'done';
 }
 
 export const designLabels = { done: '已生成', adjusted: '已调整', skipped: '已跳过', none: '未生成' };
 
-// 判断设计稿环节是否完成：全部页面已生成，或用户选择跳过 UI 设计。
+// 进入计划前每个页面都应有明确的生成或跳过选择。
 export function designReady(state) {
-  if (state.uiSkipped) return true;
-  const pages = stagePages(state);
-  return pages.length > 0 && pages.every(designed(state));
+  return Boolean(state.designStep) && stagePages(state).every(page => designState(state, page) !== 'none');
 }
 
 // 页面是否作为独立产物列出：需求文档确认前页面只是需求文档里的内容，确认后才进入产物树和阶段概览。
 // 确认后再次修改需求文档会回到草稿，此时已经生成的设计稿不被隐藏。
 export function pagesListed(state) {
   return state.phase !== 0 || Boolean(state.designStep) || stagePages(state).some(designed(state));
-}
-
-// 重新判断设计稿环节是否“已跳过”：其余页面沿用之前的跳过选择，全部页面都有设计稿后才不再算跳过。
-export function settleDesignSkip(state) {
-  state.uiSkipped = state.uiSkipped && !stagePages(state).every(designed(state));
-}
-
-// 为一个页面生成设计稿：导入需求的应用按页记录，纯文字创建的应用只记录整体已生成，并把这一轮生成
-// 写进页面的修改对话。template 表示经由“选模板”生成；已有设计稿的页面再次生成时记为“重新生成”。
-export function generatePageDesign(state, page, { template = false } = {}) {
-  const regenerated = !template && designed(state)(page);
-  if (state.requirementImport) state.requirementImport.generated[page.id] = true;
-  state.uiGenerated = true;
-  state.uiVariant++;
-  settleDesignSkip(state);
-  addChat(state, `page:${page.id}`,
-    { role:'user', text: template ? '使用 UI 设计模板' : `${regenerated ? '重新生成' : '生成'}${page.name} UI 设计稿` },
-    { role:'agent', text:`产品 Agent 已生成${page.name}设计稿，预览见页面下方。` });
 }
 
 // 把需求条目拆成页面用途与主要功能：第一句是用途，其余句子和补充操作是功能点。
@@ -142,7 +122,7 @@ export function artifactTree(state) {
       id: 'designs', name: 'UI设计稿', icon: 'image', total: designs.length, done: designs.filter(designed(state)).length,
       nodes: designs.map(page => ({
         key: `page:${page.id}`, paneView: phase === 0 ? '' : 'design', name: page.name, icon: 'image',
-        meta: designLabels[designState(state, page)], dot: designed(state)(page) ? 'done' : 'pending'
+        status: designLabels[designState(state, page)], dot: designed(state)(page) ? 'done' : 'pending'
       }))
     });
   }

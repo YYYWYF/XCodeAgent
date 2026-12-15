@@ -11,7 +11,7 @@ import { preflightRows } from './video-verification.js';
 import { sourceKindLabels } from '../data/data-journey.js';
 
 // 各阶段交付的产物；开发阶段的范围随应用配置变化，由函数按当前应用生成。
-const deliverables = ['需求文档、产品规划与 UI 设计稿', '技术规划（页面/API 清单与数据来源）', developmentScope, '测试报告', '审查报告', '验收通过的应用版本'];
+const deliverables = ['需求文档与 UI 设计稿', '技术规划（页面/API 清单与数据来源）', developmentScope, '测试报告', '审查报告', '验收通过的应用版本'];
 const stageGlyphs = ['design', 'plan', 'dev', 'test', 'review', 'accept'];
 const artifactGlyphs = { 文档:'file', UI设计稿:'image', 页面:'page', 接口:'api' };
 const openButton = (key, label = '打开') => `<button type="button" data-node="${safe(key)}">${label}</button>`;
@@ -57,7 +57,6 @@ function overviewRows() {
     return [
       row('文档', '需求文档', 'doc:requirement', state.designStep === 0 ? (pending ? `待澄清 ${pending}` : '草稿待确认') : '已确认',
         pending ? `<button type="button" data-drawer="chat" data-key="doc:requirement">去澄清</button>` : openButton('doc:requirement')),
-      row('文档', '产品规划', 'doc:product', state.designStep === 0 ? '草稿' : '已确认', openButton('doc:product')),
       ...designs
     ].join('');
   }

@@ -52,7 +52,9 @@ export function applyTechConfig(journey, field, value) {
   if (field === 'target') journey.newTables.forEach(table => { table.target = config.target === 'managed' ? 'simulated' : 'self'; });
   if (field !== 'rootPath') return;
   config.homePath = homePathOf(config.rootPath);
-  journey.pages.forEach(page => { if (page.id === 'home') page.path = config.homePath; });
+  // 逐页保留路由末段，避免切换根路由后只有首页更新。
+  const root = config.homePath.slice(0, -'/home'.length);
+  journey.pages.forEach(page => { page.path = `${root}/${page.id}`; });
 }
 
 // 确认时规范化路由，并为已选资源准备使用说明，保留仍启用的资源原有说明。

@@ -65,7 +65,7 @@ export function prepareRequirementImport(form, showcase) {
       questions:[], answers:{}, answerDrafts:{},
       references:frontend && hasScreenshots ? {home:screenshotReference(screenshot)}
         : frontend && html ? {home:{kind:'html',name:html.name}} : {},
-      generated:{}, focus:'', nextId:1
+      focus:'', nextId:1
     }
   };
 }

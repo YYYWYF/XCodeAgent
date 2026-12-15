@@ -2,14 +2,12 @@ import { state, safe } from '../state.js';
 import { icon } from '../components/icons.js';
 import { action, aiEditButton } from '../components/video-common.js';
 import { artifactHeader, factList, nextBanner, progressSection, sectionHeading, stepBlock } from '../components/artifact-detail.js';
-import { designProgressStrip, designStepActions } from '../components/design-guide.js';
-import { designLabels, designState } from '../data/artifacts.js';
-import { pageDesignPreview } from '../components/requirement-review.js';
+import { designState } from '../data/artifacts.js';
 import { developmentEndpoints, developmentFiles, developmentOrderHint, developmentProgress, developmentStep, developmentStepName, developmentTasks, endpointMappingFields, endpointSourceReady, mappingDraftOf, pendingDevelopmentTargets } from '../data/development-data.js';
 import { sourceKindLabels, sourceLabel } from '../data/data-journey.js';
 import { orchestrationOf } from '../data/orchestration.js';
 import { orchestrationCases, orchestrationForm, orchestrationReview } from './business-orchestration.js';
-import { pageDesignActions, pageSpecTable } from './video-design.js';
+import { pageSpecTable } from './video-design.js';
 import { ddlPanel } from './data-plan-document.js';
 
 const methodVerbs = { GET: '查询', POST: '新增', PUT: '修改', DELETE: '删除' };
@@ -109,31 +107,19 @@ function developmentHandoff() {
     `<button type="button" class="primary" data-action="dev-start" data-name="${safe(next.name)}" data-kind="${next.kind}">开发${safe(next.name)} →</button>`);
 }
 
-// 设计阶段的设计稿区块：视觉参考与设计稿预览直接铺在页面说明下方，不再另设预览层。
-function designDraftSection(page) {
-  const design = designState(state, page);
-  const designed = ['done', 'adjusted'].includes(design);
-  return `<section class="artifact-section">${sectionHeading('image', '设计稿', `<span class="tag ${designed ? 'tag-ok' : ''}">${designLabels[design]}</span>`)}${pageDesignPreview(page)}</section>`;
-}
-
-// 页面产物详情：设计阶段在标题区下方给出设计阶段的步骤条，跳过和进入计划阶段的操作并入标题区，
-// 给设计稿预览留出高度；开发阶段把开发进度和当前步骤放在最前面，保证待处理操作在首屏，
-// 开发任务、页面说明和关联接口依次排在后面。
+// 计划与开发阶段的页面详情，设计稿通过独立视图查看。
 export function pageDetail(page) {
   const key = `page:${page.id}`;
   const design = designState(state, page);
   const designed = ['done', 'adjusted'].includes(design);
   const step = developmentStep(state, page.name);
   const done = state.completed.includes(page.name);
-  const endpoints = developmentEndpoints(state);
+  const endpoints = developmentEndpoints(state).filter(endpoint => endpoint.pagePath === page.path);
   const related = `<section class="artifact-section">${sectionHeading('api', `关联接口 · ${endpoints.length}`)}<div class="related-list">${relatedApis(endpoints) || '<p class="muted">本页未绑定应用 API。</p>'}</div></section>`;
   const spec = `<section class="artifact-section">${sectionHeading('page', '页面说明')}${pageSpecTable(page)}</section>`;
   let actions = '';
   let body = '';
-  if (state.phase === 0) {
-    actions = pageDesignActions(page) + designStepActions();
-    body = `${designProgressStrip()}${spec}${designDraftSection(page)}`;
-  } else if (state.phase === 1) {
+  if (state.phase === 1) {
     actions = designed ? '<button type="button" data-pane-view="design">查看设计稿</button>' : '';
     body = spec + related;
   } else {
@@ -143,7 +129,7 @@ export function pageDetail(page) {
       + progressSection('开发进度', developmentProgress(state, page.name, 'page'), { link: stopLink(page.name, step), block: developmentBlock(page.name, 'page', key, step) })
       + tasksSection(page.name, 'page') + spec + related;
   }
-  return artifactHeader({ crumbs: [state.phase === 0 ? 'UI设计稿' : '页面', page.name], glyph: 'page', title: safe(page.name), tag: state.phase >= 1 ? '新增' : `设计稿 ${designLabels[design]}`, meta: safe(page.path), actions }) + body;
+  return artifactHeader({ crumbs: ['页面', page.name], glyph: 'page', title: safe(page.name), tag: '新增', meta: safe(page.path), actions }) + body;
 }
 
 // 接口产物详情：开发阶段先展示开发进度、当前步骤和开发任务，API 功能作为参考信息排在后面。

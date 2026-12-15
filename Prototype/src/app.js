@@ -10,6 +10,7 @@ import { updateAnnotations } from './components/annotations.js';
 import { installMappingTips } from './components/mapping-tips.js';
 import { filterArtifactTree } from './components/artifact-tree.js';
 import { handleRequirementClick, saveInlineRequirementEdit } from './requirement-import.js';
+import { changeDesignInput } from './design-actions.js';
 import { handleCreationMaterial, prepareRequirementImport } from './creation-materials.js';
 import { saveClarificationDraft, submitClarification } from './components/requirement-review.js';
 import { handleCreationConfigChange } from './pages/data-journey-create.js';
@@ -305,6 +306,7 @@ document.addEventListener('keydown', handleExternalCreateKeydown);
 
 // 联动新建应用模块配置以及计划阶段的数据来源关系。
 document.addEventListener('change', event => {
+  if (changeDesignInput(event.target, render)) return;
   if (handleOpenApiChange(event.target)) return;
   if (changeOrchestrationList(event.target, render)) return;
   if (handleCreationConfigChange(event.target)) return;

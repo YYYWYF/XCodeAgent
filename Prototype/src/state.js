@@ -7,7 +7,7 @@ export function blankProjectState() {
     phase: 0, reached: 0, pendingPhase: 0, requirementImport: null, dataJourney: null,
     // 工作台的选中项：view 是工作区页签，artifact 是产物树节点（空串表示阶段概览），paneView 是产物内的设计稿或调试视图，drawer 是右侧抽屉。
     view: 'artifacts', artifact: '', paneView: '', drawer: null, section: '概览', treeCollapsed: { materials:true }, treeQuery: '', focusItem: '',
-    designStep: 0, uiGenerated: false, uiVariant: 0, uiSkipped: false, uiFeedback: '',
+    designStep: 0, designInputs: {}, designResults: {}, designPickerId: '',
     requirementFeedback: '', planFeedback: '',
     // dev 记录每个进行中产物的开发步骤，completed 是已完成产物，unitTests 记录单元测试选择，chats 按产物保存修改对话。
     dev: {}, completed: [], unitTests: {}, chats: {}, clarifyFirst: true,
