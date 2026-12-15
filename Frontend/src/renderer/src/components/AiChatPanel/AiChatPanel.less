@@ -1,7 +1,4 @@
 .@{class-prefix}-ai-chat-panel {
-  --right-panel-layout-width: 28px;
-  --right-panel-layout-clearance: calc(var(--right-panel-layout-width) + 8px);
-
   position: relative;
   display: flex;
   flex: 1;
@@ -57,10 +54,6 @@
     max-width: none;
     border-right: 0;
   }
-}
-
-.@{class-prefix}-ai-chat-assistant-with-layout > .@{class-prefix}-ai-chat-main {
-  margin-right: var(--right-panel-layout-clearance);
 }
 
 .@{class-prefix}-embedded-preview-open {
@@ -218,8 +211,6 @@
 
 .@{class-prefix}-workspace-content-with-layout {
   position: relative;
-  box-sizing: border-box;
-  padding-left: var(--right-panel-layout-clearance);
 }
 
 .@{class-prefix}-diff-detail-pane {

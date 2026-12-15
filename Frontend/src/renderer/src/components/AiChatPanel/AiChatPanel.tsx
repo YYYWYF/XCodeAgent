@@ -5237,7 +5237,7 @@ export default function AiChatPanel({
           workspaceRoot={workspaceRoot}
         />
       ) : (
-        <div className={cx('ai-chat-assistant', !showRightPanel && 'ai-chat-assistant-with-layout')}>
+        <div className={cx('ai-chat-assistant')}>
           <SessionSidebar
             temporaryChats={{ ...temporaryChats, deleteSession: (sessionId) => {
               temporaryChats.deleteSession(sessionId)

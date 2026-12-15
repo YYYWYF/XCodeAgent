@@ -6,7 +6,7 @@
   top: 50%;
   left: 0;
   display: grid;
-  width: var(--right-panel-layout-width, 28px);
+  width: 28px;
   height: 120px;
   place-items: center;
   transform: translateY(-50%);
@@ -35,7 +35,7 @@
     content: '';
   }
 
-  // 轮廓宽度与预留的 28px 一致，上下各用一条曲线接入竖直分隔线。
+  // 上下各用一条曲线接入竖直分隔线。
   &::before {
     background: var(--right-panel-layout-edge);
     clip-path: path('M0 0 C0 9 28 9 28 18 V102 C28 111 0 111 0 120 Z');

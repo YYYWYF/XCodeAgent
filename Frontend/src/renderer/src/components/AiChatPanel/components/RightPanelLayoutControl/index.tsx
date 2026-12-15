@@ -18,7 +18,7 @@ const LAYOUT_OPTIONS: Array<{ label: string; value: RightPanelLayout }> = [
   { value: 'full', label: '全屏显示右侧面板' }
 ]
 
-/** 给矩形内容视口留出侧边安全间距，页签和面板外框仍横跨整个面板。 */
+/** 让内容铺满视口，布局控件悬浮在视口边缘。 */
 export function RightPanelContent({
   children,
   layoutControl
