@@ -42,6 +42,9 @@ def build_entity_tables_stream(*, payload: dict[str, Any], accept: str | None = 
 
         request = EntityTableRequest.model_validate(arguments if arguments is not None else {})
         result = await asyncio.to_thread(run_entity_table_action, request)
+        # 实际表查询可成功，同时明确报告目标语句阻止操作的原因。
+        if ddl_issue := result.get("preview", {}).get("ddlIssue"):
+            return AgUiActionResult(data=result, message=ddl_issue)
         return AgUiActionResult(data=result, message={
             "read_ddl": "已读取实体当前 DDL 和可用的已保存版本。",
             "generate_ddl": "已生成当前实体的 DDL 草稿，请审阅并确认保存。",
@@ -49,8 +52,7 @@ def build_entity_tables_stream(*, payload: dict[str, Any], accept: str | None = 
             "import_ddl_from_database": "已从模拟数据表导入建表语句，请审阅并确认保存。",
             "revise_ddl": "已按修改意见重新生成 DDL 草稿，请审阅并确认保存。",
             "confirm_ddl": "已确认并保存本版目标建表语句。",
-            "prepare": ("已读取目标表名，当前版本 DDL 待确认。" if result.get("preview", {}).get("ddlIssue")
-                        else "已加载正式建表 DDL，请确认后执行。"),
+            "prepare": "已加载正式建表 DDL，请确认后执行。",
             "execute": "SaaS 已受理，请刷新查看执行结果。",
             "rebuild": "SaaS 已受理重建请求，请等待原操作完成；期间请勿启动应用。",
             "refresh": "已读取当前数据表状态和最近操作。",

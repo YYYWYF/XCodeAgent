@@ -233,9 +233,10 @@ class EntityTableTests(unittest.TestCase):
                     "`id` VARCHAR(64) NOT NULL COMMENT '申请编号'",
                     "`amount` DECIMAL(16,2) NOT NULL COMMENT '金额'",
                 ])
-                preview = prepare_entity_table(self.request())
-                self.assertEqual(preview["sql"], sql)
-                self.assertNotIn("PRIMARY KEY", preview["sql"])
+                self.assertNotIn("PRIMARY KEY", sql)
+                preview = run_entity_table_action(self.request())["preview"]
+                self.assertIn("缺少主键", preview["ddlIssue"])
+                self.assertNotIn("previewHash", preview)
                 self.assertEqual(self.plan_path.read_text(), before)
 
     def test_real_duplicate_id_and_business_field_remain_rejected(self) -> None:
@@ -268,6 +269,47 @@ class EntityTableTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不一致"):
             prepare_entity_table(self.request())
 
+    def table_listing(self, exists: bool = True) -> httpx.Response:
+        """返回当前应用的已建表目录，不从目标 SQL 推断实际结构。"""
+        return saas_success(200, {"datasourceKey": "12ab34cd56ef", "tables": [
+            {"tableName": "12ab34cd56ef_order", "description": "订单", "columnCount": 2}
+        ] if exists else []})
+
+    def test_invalid_target_keeps_actual_table_and_blocks_changes(self) -> None:
+        """真实表有主键，目标无主键时仍读实际结构，所有变更均在本地拒绝。"""
+        entity = self.plan["entities"][0]
+        entity["fields"][0]["label"] = "订单编码"
+        self.write_inputs()
+        save_fixture_ddl(self.workspace, entity, [
+            "`code` VARCHAR(64) NOT NULL COMMENT '订单编码'",
+            "`amount` DECIMAL(16,2) NOT NULL COMMENT '金额'",
+        ])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            """只允许查询历史、目录和实际建表语句。"""
+            self.assertEqual(request.method, "GET")
+            self.calls.append(request)
+            if request.url.path.endswith("/table-operations"):
+                return saas_success(200, [])
+            if request.url.path.endswith("/tables"):
+                return self.table_listing()
+            self.assertTrue(request.url.path.endswith("/ddl"))
+            return saas_success(200, {"datasourceKey": "12ab34cd56ef", "tableName": entity["table_name"],
+                                      "sql": self.sql})
+
+        client = self.client(handler)
+        result = run_entity_table_action(self.request("refresh"), client=client)
+        self.assertEqual(result["tablePresence"], "PRESENT")
+        self.assertIn("PRIMARY KEY", result["actualCreateSql"])
+        self.assertIn("缺少主键", result["preview"]["ddlIssue"])
+        self.assertNotIn("previewHash", result["preview"])
+        self.assertNotIn("readiness", result)
+        for action, extra in [("execute", {}), ("rebuild", {"allowDataLoss": True}),
+                              ("preview_upgrade", {}), ("execute_upgrade", {"upgradeSql": "ALTER TABLE t ADD x INT"})]:
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "缺少主键"):
+                run_entity_table_action(self.request(action, confirmed=True, **extra), client=client)
+        self.assertEqual(len(self.calls), 3)
+
     def test_refresh_only_queries_history_and_current_structure(self) -> None:
         """刷新读取 SaaS 历史和当前 SQL 结构，不提交表操作。"""
 
@@ -276,6 +318,8 @@ class EntityTableTests(unittest.TestCase):
         def handler(request: httpx.Request) -> httpx.Response:
             """仅接受只读查询和单实体检查，其他调用立即失败。"""
             self.calls.append(request)
+            if request.url.path.endswith("/tables"):
+                return self.table_listing()
             if request.method == "GET" and request.url.path.endswith("/tables/12ab34cd56ef_order/ddl"):
                 return saas_success(200, {"datasourceKey": "12ab34cd56ef", "tableName": "12ab34cd56ef_order", "sql": actual_sql})
             if request.method == "GET":
@@ -292,7 +336,8 @@ class EntityTableTests(unittest.TestCase):
         self.assertEqual(result["operation"]["status"], "SUCCEEDED")
         self.assertFalse(result["readiness"]["ready"])
         self.assertEqual(result["actualCreateSql"], f"{actual_sql};")
-        self.assertEqual(len(self.calls), 3)
+        self.assertEqual([call.url.path.split("/")[-1] for call in self.calls],
+                         ["table-operations", "tables", "ddl", "check"])
 
     def test_refresh_accepts_cleanup_history_and_matches_exact_target(self) -> None:
         """删除及资源回收记录不会阻断实体刷新，也不能匹配相似表名前缀。"""
@@ -322,6 +367,8 @@ class EntityTableTests(unittest.TestCase):
                     """只返回历史与当前结构，不受理任何删除或回收请求。"""
 
                     self.calls.append(request)
+                    if request.url.path.endswith("/tables"):
+                        return self.table_listing(mode in {"CREATE", "REBUILD"})
                     if request.method == "GET" and request.url.path.endswith(f"/tables/{table}/ddl"):
                         return saas_success(200, {"datasourceKey": "12ab34cd56ef", "tableName": table, "sql": self.sql})
                     if request.method == "GET":
@@ -339,7 +386,7 @@ class EntityTableTests(unittest.TestCase):
                 else:
                     self.assertEqual(result["operation"]["operationId"], expected)
                     self.assertEqual(result["operation"]["mode"], mode)
-                self.assertEqual(len(self.calls), 3 if mode in {"CREATE", "REBUILD"} else 2)
+                self.assertEqual(len(self.calls), 4 if mode in {"CREATE", "REBUILD"} else 3)
                 self.assertNotIn("private-sql", json.dumps(result))
 
     def test_cleanup_modes_cannot_be_submitted_as_entity_actions(self) -> None:
@@ -372,6 +419,8 @@ class EntityTableTests(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             """为历史与结构检查分别提供可控响应。"""
+            if request.url.path.endswith("/tables"):
+                return self.table_listing(False)
             return saas_success(200, [] if request.method == "GET" else response)
 
         with self.assertRaisesRegex(ValueError, "完整确认"):
@@ -403,7 +452,8 @@ class EntityTableTests(unittest.TestCase):
             "action": "prepare", "workspaceRoot": str(self.workspace), "entityId": "Order"}}}
         with patch("app.services.preview_runtime_guard.record_product_interaction"):
             success = asyncio.run(collect(payload))
-            self.plan["entities"][0]["name"] = "新订单"
+            # 移除唯一标识依据，使已保存的主键与当前字段设计不再一致。
+            self.plan["entities"][0]["fields"][0]["label"] = "订单编码"
             self.write_inputs()
             pending = asyncio.run(collect(payload))
             payload["forwardedProps"]["entityTables"]["action"] = "execute"

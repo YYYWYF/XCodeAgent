@@ -200,10 +200,13 @@ def format_actual_entity_ddl(sql: str, table_name: str) -> str:
     return "".join(parts)
 
 
-def validate_entity_ddl(sql: str, entity: dict[str, Any]) -> None:
+def validate_entity_ddl(sql: str, entity: dict[str, Any], *, require_primary: bool = False) -> None:
     """核对正式实体字段和键，允许存在额外列。"""
 
     structure = parse_entity_ddl(sql, entity["table_name"])
+    # 模拟数据库要求显式主键，普通业务字段即使名为 id 也不能替代主键声明。
+    if require_primary and structure.primary is None:
+        raise ValueError("目标建表语句缺少主键（PRIMARY KEY）。请在字段设计中标明非空唯一标识，再更新建表语句。")
     fields = entity["fields"]
     by_name = {field["name"]: field for field in fields}
     if missing := "、".join(name for name in by_name if name not in structure.columns):

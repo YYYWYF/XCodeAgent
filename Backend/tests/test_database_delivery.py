@@ -77,6 +77,9 @@ class DatabaseDeliveryTests(unittest.TestCase):
     def test_first_delivery_uses_same_sql_as_entity_creation(self) -> None:
         """首版完整 SQL 与建表入口一致，增量为空，文件只在 backend/db 对外展示。"""
 
+        self.plan["entities"][0]["fields"].append(
+            {"name": "code", "label": "订单编码（唯一标识）", "type": "text", "required": True})
+        self.write_inputs()
         paths = export_database_scripts(self.root)
         expected = prepare_entity_table(EntityTableRequest(
             action="prepare", workspaceRoot=str(self.root), entityId="Order"))

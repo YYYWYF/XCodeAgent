@@ -15,7 +15,7 @@ export default function useEntityTable(
   const [data, setData] = useState<EntityTablePayload>()
   const [columns, setColumns] = useState<EntityTableColumn[]>([])
   const [columnsError, setColumnsError] = useState('')
-  const [busyAction, setBusyAction] = useState<EntityTableAction | undefined>('prepare')
+  const [busyAction, setBusyAction] = useState<EntityTableAction | undefined>('refresh')
   const [error, setError] = useState('')
   const [upgradePreviewError, setUpgradePreviewError] = useState('')
   const [issue, setIssue] = useState<EntityTableIssue>()
@@ -39,8 +39,8 @@ export default function useEntityTable(
 
   useEffect(() => {
     active.current = true
-    // 页签首次打开只读取正式 DDL 和实际状态，不提交任何建表动作。
-    void runAction('prepare')
+    // 首次打开直接刷新，先读取真实表，再由后端校验目标语句。
+    void runAction('refresh')
     return () => {
       active.current = false
       generation.current += 1
@@ -54,7 +54,7 @@ export default function useEntityTable(
     if (!visible || busyAction || (checkedDraftId.current === confirmedDraftId && checkedDesign.current === entityDesign)) return
     checkedDraftId.current = confirmedDraftId
     checkedDesign.current = entityDesign
-    void runAction('prepare')
+    void runAction('refresh')
   }, [visible, busyAction, confirmedDraftId, entityDesign])
 
   /** 清理单次查询定时器，切换页签保留组件，切换实体或卸载后停止更新。 */
@@ -70,6 +70,7 @@ export default function useEntityTable(
   async function runAction(action: EntityTableAction): Promise<void> {
     const submitting = action === 'execute' || action === 'rebuild' || action === 'execute_upgrade'
     if (pending.current || (submitting && (mustRefresh || confirming !== action))
+      || ((submitting || action === 'preview_upgrade') && (!data?.preview?.previewHash || data.preview.ddlIssue))
       || (action === 'rebuild' && !allowDataLoss)
       || (action === 'execute_upgrade' && !data?.upgradePreview?.sql.trim())) return
     cancelAutoRefresh()
@@ -90,12 +91,14 @@ export default function useEntityTable(
     // 每次查询或提交都撤销旧结构证据，失败后不把上次字段当成本次真实结构。
     setData((current) => current ? {
       ...current, upgradePreview: undefined,
+      actualCreateSql: previewingUpgrade ? current.actualCreateSql : undefined,
+      actualCreateSqlWarning: previewingUpgrade ? current.actualCreateSqlWarning : undefined,
       readiness: previewingUpgrade ? current.readiness : undefined,
       tablePresence: previewingUpgrade ? current.tablePresence : undefined
     } : current)
     if (submitting) setMustRefresh(true)
     try {
-      let result = await requestEntityTable(
+      const result = await requestEntityTable(
         workspaceRoot, entityId, action, data?.preview?.previewHash, allowDataLoss, data?.upgradePreview?.sql,
         previewingUpgrade ? (removeColumns.length ? removeColumns : undefined) : data?.upgradePreview?.removeColumns
       )
@@ -109,12 +112,6 @@ export default function useEntityTable(
         setData((current) => current?.preview?.previewHash === result.preview?.previewHash
           ? { ...current, ...result } : result)
         return
-      }
-      if (action === 'prepare') {
-        // 先保留当前表名；即使远端检查失败，也能显示设计和明确的刷新入口。
-        setData(result)
-        result = await requestEntityTable(workspaceRoot, entityId, 'refresh')
-        if (!active.current || requestId !== generation.current) return
       }
       setData(result)
       if (submitting && result.receipt?.status === 'RUNNING') {
