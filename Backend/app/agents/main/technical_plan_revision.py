@@ -177,14 +177,14 @@ def generate_technical_plan_revision(state: dict, requirement_spec: dict, existi
         raise ValueError("技术规划原文已变化，请重新打开当前版本。")
     document = {"markdown": source}
 
-    def validate(patched: dict) -> list[str]:
+    def evaluate(patched: dict) -> tuple[dict | None, list[str]]:
         """原文修改后先独立编译，再核对完整候选及产品绑定。"""
         parsed = parse_source(patched["markdown"])
         if parsed == before:
-            return ["本次修改未产生技术内容变化。"]
+            return None, ["本次修改未产生技术内容变化。"]
         candidate = _materialize_revision(state, requirement_spec, existing_plan, parsed)
         if business(candidate) != parsed:
-            return ["修改后的页面依赖与操作不一致，请在原稿中补全引用。"]
+            return None, ["修改后的页面依赖与操作不一致，请在原稿中补全引用。"]
         product = requirement_spec.get("confirmed_product_plan") or {}
         errors = [*_project_plan_validation_errors(candidate, state),
                   *technical_plan_revision_binding_errors(before, parsed, product)]
@@ -192,27 +192,48 @@ def generate_technical_plan_revision(state: dict, requirement_spec: dict, existi
             # 与用户保存使用同一套检查，接口方法、登录和页面覆盖也不能因局部修改而绕过。
             from app.agents.main.technical_plan_whole import validate_source
             validate_source(parsed, product, requirement_spec["application_config"]["auth"]["enable"])
-        return errors
+        return candidate, errors
+
+    return revise_markdown(requirement_spec, document, request, evaluate=evaluate, output=output,
+                           allow_clarification=allow_clarification)
+
+
+def revise_markdown(
+    requirement_spec: dict, document: dict, request: str, *,
+    evaluate: Callable[[dict], tuple[dict | None, list[str]]], output: dict,
+    allow_clarification: bool = False, diagnostics: tuple[str, ...] = (), attempts: int = _CHAT_ATTEMPTS,
+) -> tuple[dict | None, list[str]]:
+    """首版纠错与正式修订共用全文编辑循环。每批从同一原稿回放，调用方负责对应阶段的校验。"""
+
+    def validate(patched: dict) -> list[str]:
+        """纠错工具复用提交前检查，工具内的临时候选不进入输出。"""
+        return evaluate(patched)[1]
 
     errors: list[str] = []
     failures: list[dict] = []
     failed_changeset = None
-    for attempt in range(_CHAT_ATTEMPTS + 1):
-        if attempt == _CHAT_ATTEMPTS and failed_changeset is None:
+    label = "修复技术规划" if diagnostics else "生成技术修改"
+    correction = "技术修改未通过，正在修复已有操作错误" if diagnostics else "首次生成及两次重试未通过，正在修复已有操作错误"
+    for attempt in range(attempts + 1):
+        if attempt == attempts and failed_changeset is None:
             break
         activity_id = emit_technical_planning_activity(
-            f"正在生成技术修改（第 {attempt + 1}/{_CHAT_ATTEMPTS} 次）"
-            if attempt < _CHAT_ATTEMPTS else "首次生成及两次重试未通过，正在修复已有操作错误",
-            retry=attempt > 0,
+            f"正在{label}（第 {attempt + 1}/{attempts} 次）" if attempt < attempts else correction,
+            retry=bool(diagnostics) or attempt > 0,
         )
         changeset = None
         try:
-            if attempt < _CHAT_ATTEMPTS:
+            if attempt < attempts:
+                feedback = list(diagnostics)
+                if failures:
+                    feedback.append(json.dumps(failures[-1], ensure_ascii=False))
                 response = plan_technical_plan_changeset(
                     requirement_spec, document, request, allow_clarification=allow_clarification,
-                    feedback=[] if not failures else [json.dumps(failures[-1], ensure_ascii=False)],
+                    feedback=feedback,
                 )
                 if isinstance(response, list):
+                    if not allow_clarification:
+                        raise ValueError("技术规划修复必须返回修改操作。")
                     # 澄清不参与校验重试，也不把之前未通过的操作交给纠错 Agent。
                     output["questions"] = response
                     emit_technical_planning_activity("技术修改需要补充业务信息", call_id=activity_id, status="completed")
@@ -220,18 +241,19 @@ def generate_technical_plan_revision(state: dict, requirement_spec: dict, existi
                 changeset = TechnicalPlanChangeSet.model_validate(response)
                 failed_changeset = changeset
             else:
+                history = [{"attempt": 0, "errors": list(diagnostics)}] if diagnostics else []
                 changeset = repair_technical_plan_changeset(
                     requirement_spec, document, request, failed_changeset=failed_changeset,
-                    failures=failures, validate_candidate=validate,
+                    failures=history + failures, validate_candidate=validate,
                 )
             emit_technical_planning_activity("技术修改操作已生成", call_id=activity_id, status="completed")
             activity_id = emit_technical_planning_activity("正在应用并校验技术修改")
             patched = apply_markdown_edits(document, changeset, request=request)
-            errors = validate(patched)
-            if not errors:
-                candidate = _materialize_revision(state, requirement_spec, existing_plan, parse_source(patched["markdown"]))
+            candidate, errors = evaluate(patched)
+            if not errors and candidate is not None:
                 output["source"] = patched["markdown"]
-                emit_technical_planning_activity("技术修改已应用并通过校验，正在准备待确认版本", call_id=activity_id, status="completed")
+                message = "技术修改已应用并通过校验" if diagnostics else "技术修改已应用并通过校验，正在准备待确认版本"
+                emit_technical_planning_activity(message, call_id=activity_id, status="completed")
                 return candidate, []
         except (TypeError, ValueError) as exc:
             errors = [str(exc)]
@@ -242,4 +264,6 @@ def generate_technical_plan_revision(state: dict, requirement_spec: dict, existi
                          "operations": [operation.model_dump(by_alias=True) for operation in changeset.intents[0].operations]
                          if changeset is not None else None})
         emit_technical_planning_activity("本轮技术修改未通过校验", call_id=activity_id, status="failed")
+    if diagnostics:
+        output["attempts"] = len(failures)
     return None, errors

@@ -1,7 +1,6 @@
 import {
   CheckOutlined,
   ClockCircleOutlined,
-  CodeOutlined,
   DownOutlined,
   ExclamationCircleOutlined,
   LoadingOutlined,
@@ -21,7 +20,7 @@ import type { EntityTableColumn } from './useEntityTable'
 
 type State = ReturnType<typeof useEntityTable>
 type EntityFields = NonNullable<DevelopmentPlanningEntityOption['fields']>
-type Props = { state: State; entityFields: EntityFields; onReviewDdl: () => void }
+type Props = { state: State; entityFields: EntityFields }
 const TITLES = {
   SYNCED: '结构一致', NOT_CREATED: '尚未建表',
   STRUCTURE_MISMATCH: '结构差异', TABLE_CONFLICT: '表名冲突'
@@ -70,15 +69,15 @@ function visibleStructureDifferences<T extends { category: string; target: strin
 }
 
 /** 将已确认结构、运行中及未知结果投影到同一状态栏，明确区分受理与成功。 */
-export default function EntityTableStatus({ state, entityFields, onReviewDdl }: Props): ReactElement {
+export default function EntityTableStatus({ state, entityFields }: Props): ReactElement {
   const [targetExpanded, setTargetExpanded] = useState(false)
   const { data, columns, busyAction, tableLoading, error, issue, mustRefresh, autoRefreshScheduled } = state
   const preview = data?.preview
   const table = data?.readiness?.tables.find((item) => item.tableName === preview?.tableName)
   const running = [data?.operation?.status, data?.receipt?.status, data?.readiness?.operationStatus].includes('RUNNING')
   const knownTable = table && ['SYNCED', 'STRUCTURE_MISMATCH'].includes(table.status)
-  const canRebuild = Boolean(knownTable)
-  const requiresDdl = Boolean(preview?.ddlIssue || issue?.action === 'review_ddl')
+  const ddlIssue = preview?.ddlIssue || (issue?.action === 'review_ddl' ? issue.message : undefined)
+  const requiresDdl = Boolean(ddlIssue)
   const hasMismatch = table?.status === 'STRUCTURE_MISMATCH'
   const targetDifferences = visibleStructureDifferences(table?.differences || [])
   const targetFields: EntityFieldDifference[] = targetDifferences.filter((item) => item.category === 'COLUMN').map((item) => ({
@@ -105,36 +104,25 @@ export default function EntityTableStatus({ state, entityFields, onReviewDdl }: 
     title = running ? '数据表操作执行中' : '执行结果待确认'
     description = autoRefreshScheduled ? '已受理，将于 10 秒后自动刷新一次' : '请刷新原操作结果，确认完成后再进行操作'
     tone = 'warning'
-  } else if (requiresDdl) {
-    if (data?.tablePresence === 'PRESENT') {
-      if (differences.length) {
-        description = '请先确认当前版本 DDL，再选择变更方式。'
-      } else {
-        title = '数据表已存在'
-        description = '当前版本 DDL 待确认。确认后可比对实际结构并选择变更方式。'
-      }
-    } else if (data?.tablePresence === 'NOT_LISTED') {
-      title = '当前应用未查到该表'
-      description = '请先确认当前版本 DDL，再查看可用的建表操作。'
-    } else {
-      title = '数据表状态待核对'
-      description = '可以刷新表状态。创建或变更数据表前，请先确认当前版本 DDL。'
-    }
+  } else if (ddlIssue) {
+    title = data?.tablePresence === 'PRESENT' ? '数据表已存在，暂不能变更表结构'
+      : data?.tablePresence === 'NOT_LISTED' ? '当前应用未查到该表，暂不能创建' : '目标建表语句需要确认'
+    description = ddlIssue
+    tone = 'danger'
   } else if (error && !table) {
     title = '操作未完成'
     description = '请查看错误提示并刷新结果'
     tone = 'danger'
   }
-  const actions = (
+  const actions = !requiresDdl && !knownTable && table?.status !== 'TABLE_CONFLICT' ? (
     <div className={cx('entity-table-actions')}>
-      {requiresDdl ? <Button type="primary" icon={<CodeOutlined />} onClick={onReviewDdl}>去确认 DDL</Button> : null}
-      {!requiresDdl && !knownTable && !canRebuild && table?.status !== 'TABLE_CONFLICT' ? <Button
+      <Button
         type="primary" icon={<PlayCircleOutlined />}
         disabled={state.loading || mustRefresh || !preview || table?.status !== 'NOT_CREATED'}
         onClick={() => state.beginConfirmation('execute')}
-      >创建表</Button> : null}
+      >创建表</Button>
     </div>
-  )
+  ) : null
   return (
     <>
       {differences.length ? (
@@ -172,7 +160,7 @@ export default function EntityTableStatus({ state, entityFields, onReviewDdl }: 
           </> : <p>未返回差异明细，请刷新结果。</p> : null}
         </section>
       ) : null}
-      {!differences.length && (!hasMismatch || tableLoading || running || mustRefresh || requiresDdl) ? (
+      {requiresDdl || (!differences.length && (!hasMismatch || tableLoading || running || mustRefresh)) ? (
         <section className={cx('entity-table-status')} data-tone={tone} aria-label="建表状态与结构检查">
           <div className={cx('entity-table-status-row')}>
             <div className={cx('entity-table-status-copy')} role="status" aria-live="polite">

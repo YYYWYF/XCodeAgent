@@ -27,13 +27,12 @@ type Props = {
   entityFields: NonNullable<DevelopmentPlanningEntityOption['fields']>
   active: boolean
   confirmedDraftId?: string
-  onReviewDdl: () => void
 }
 const { Text } = Typography
 
 /** 在模拟数据表页签内展示真实结构、受控建表与结果，未建表时不展示字段。 */
 export default function EntityTablePanel({
-  workspaceRoot, entityId, entityDesign, entityFields, active, confirmedDraftId, onReviewDdl
+  workspaceRoot, entityId, entityDesign, entityFields, active, confirmedDraftId
 }: Props): ReactElement {
   const state = useEntityTable(workspaceRoot, entityId, active, entityDesign, confirmedDraftId)
   const { data, columns, columnsError, loading, tableLoading, error, issue } = state
@@ -97,7 +96,7 @@ export default function EntityTablePanel({
       {error && issue?.action !== 'review_ddl' ? <Alert showIcon type={issue ? 'warning' : 'error'}
         message={issue?.title || '操作未完成'} description={error} /> : null}
       {copyError ? <Alert showIcon type="error" message={copyError} /> : null}
-      <EntityTableStatus state={state} entityFields={entityFields} onReviewDdl={onReviewDdl} />
+      <EntityTableStatus state={state} entityFields={entityFields} />
       {tableLoading ? <div className={cx('entity-table-loading')} role="status"><Spin size="small" /><Text type="secondary">正在同步模拟数据表…</Text></div> : null}
       {!tableLoading && columnsError ? <Alert showIcon type="error" message="数据表字段读取失败" description={columnsError} /> : null}
       {!tableLoading && columns.length > 0 ? <EntityTableFields columns={columns} /> : null}

@@ -162,7 +162,7 @@ def _view(record: EntityDdlRecord, entity: dict[str, Any], *, confirmed: bool) -
 
 
 def require_confirmed_entity_ddl(
-    workspace: Path, entity: dict[str, Any],
+    workspace: Path, entity: dict[str, Any], *, require_primary: bool = False,
 ) -> EntityDdlRecord:
     """按调用方读取的当前实体校验已保存的正式 SQL。"""
     model_entity = _model_entity(entity)
@@ -171,17 +171,19 @@ def require_confirmed_entity_ddl(
     if record is None:
         raise EntityDdlRequiredError(review_message)
     try:
-        _validate_confirmed_record(record, model_entity)
-    except ValueError:
+        _validate_confirmed_record(record, model_entity, require_primary=require_primary)
+    except ValueError as exc:
+        if require_primary:
+            raise EntityDdlRequiredError(f"{exc} {review_message}") from None
         raise EntityDdlRequiredError(review_message) from None
     return record
 
 
-def _validate_confirmed_record(record: EntityDdlRecord, entity: dict[str, Any]) -> None:
+def _validate_confirmed_record(record: EntityDdlRecord, entity: dict[str, Any], *, require_primary: bool = False) -> None:
     """按正式规划校验建表 SQL 的表名、字段和约束。"""
     if record.table_name != entity["table_name"]:
         raise ValueError("已保存的建表 DDL 与当前表名不一致。")
-    validate_entity_ddl(record.sql, entity)
+    validate_entity_ddl(record.sql, entity, require_primary=require_primary)
 
 
 def run_entity_ddl_action(

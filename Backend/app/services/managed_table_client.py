@@ -63,6 +63,12 @@ def decode_table_response(response: httpx.Response, path: str, *, body: dict | N
             raise ManagedTableQueryTransientError("SaaS 原操作查询暂时不可用。")
         wrapped = isinstance(payload, dict) and set(payload) == {"returnCode", "errorMsg", "body"}
         code = payload["returnCode"] if wrapped and isinstance(payload["errorMsg"], str) else None
+        if path == "tables/check" and response.status_code == 400 and code in (
+            "PRIMARY_KEY_REQUIRED", "SQL_UNSUPPORTED", "INVALID_ARGUMENT",
+        ):
+            message = ("目标建表语句缺少主键（PRIMARY KEY）。" if code == "PRIMARY_KEY_REQUIRED"
+                       else "数据库服务不支持当前目标建表语句，请检查字段定义和约束后重新确认。")
+            raise ManagedTableError(code, "目标建表语句校验失败", message, uncertain=False)
         if path == "table-alters":
             if response.status_code in {405, 501} or (response.status_code == 404 and code != "RESOURCE_NOT_FOUND"):
                 raise ManagedTableError(

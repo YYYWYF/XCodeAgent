@@ -29,6 +29,14 @@ class RepairStopped(ValueError):
         super().__init__(message)
 
 
+class RepairLocationError(RepairStopped):
+    """无法确定可修复行，仅在用户明确重试时允许整份重生成。"""
+
+    def __init__(self, message: str, attempts: int):
+        """说明下次点击的行为，当前调用仍立即停止。"""
+        super().__init__(f"{message} 点击重试将重新生成整份技术规划。", attempts)
+
+
 def retain(progress: dict, workspace: str, key: str, text: str) -> None:
     """同步保留第一版和当前副本，同输入恢复只解析待修稿。"""
     previous = progress.get("pending") or {}
@@ -161,7 +169,7 @@ def repair_lines(text: str, issue: ValueError, *, check: Callable[[str], dict], 
         lines = text.splitlines()
         numbers = "、".join(str(r.number) for r in targets)
         if not targets or len(targets) >= len(lines):
-            raise RepairStopped(f"{label}无法准确限定局部修复范围，已保留原稿。{issue}", attempt)
+            raise RepairLocationError(f"{label}无法准确限定局部修复范围，已保留原稿。{issue}", attempt)
         if attempt == attempts:
             raise RepairStopped(f"{label}第 {numbers} 行局部修复未通过，已保留修复稿。{issue} {feedback}", attempt)
         detail = getattr(issue, "issue", issue)
@@ -202,7 +210,7 @@ def repair_lines(text: str, issue: ValueError, *, check: Callable[[str], dict], 
                     text, issue, feedback = proposed, exc, ""
                 else:
                     emit_technical_planning_activity(f"{label}无法定位后续错误", call_id=activity, status="failed")
-                    raise RepairStopped(f"{label}修复后出现无法准确定位的错误，已保留原稿。{exc}", attempt + 1) from exc
+                    raise RepairLocationError(f"{label}修复后出现无法准确定位的错误，已保留原稿。{exc}", attempt + 1) from exc
             else:
                 emit_technical_planning_activity(f"{label}已修复并通过校验", call_id=activity, status="completed")
                 return result, proposed

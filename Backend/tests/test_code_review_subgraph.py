@@ -16,6 +16,9 @@ from app.graph.subgraphs.code_review import (
     code_review_repair,
     review_build_checks,
 )
+from app.graph.nodes.lifecycle import handle_failure
+from app.protocols.workflow.projection import _workflow_node_detail
+from app.protocols.workflow_visualization import _workflow_node_detail as visual_detail
 from app.workspace.code_changes import CapturedWorkspaceChanges
 
 
@@ -220,6 +223,10 @@ class CodeReviewSubgraphTests(unittest.TestCase):
             )
 
         self.assertEqual(result["status"], "failed")
+        for project in (_workflow_node_detail, visual_detail):
+            reason = "ConnectionError: model endpoint unavailable"
+            self.assertEqual(project("code_review", result)["message"], reason)
+            self.assertEqual(project("handle_failure", handle_failure(result))["message"], reason)
         self.assertEqual(
             result["code_review_retry"],
             {"available": True, "target": "scan"},

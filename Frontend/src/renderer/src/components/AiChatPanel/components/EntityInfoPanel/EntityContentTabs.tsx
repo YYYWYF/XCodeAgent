@@ -83,7 +83,6 @@ export default function EntityContentTabs({
               entityFields={entityFields}
               active={activeKey === 'database'}
               confirmedDraftId={savedDdl?.scope === scope ? savedDdl.draftId : undefined}
-              onReviewDdl={() => setActiveKey('ddl')}
             />
           ) : (
             <Typography.Text type="secondary">

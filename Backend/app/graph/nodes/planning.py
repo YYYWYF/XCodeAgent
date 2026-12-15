@@ -13,6 +13,7 @@ from app.agents.main.document_sync import sync_project_plan_from_markdown
 from app.agents.main.technical_plan_editor import TechnicalPlanCandidateError
 from app.services.technical_planning_output import emit_technical_planning_activity
 from app.agents.main.technical_plan_fragment_retry import PlanningFragmentFailed, dependency_repair_key
+from app.agents.main.technical_plan_line_repair import RepairLocationError
 from app.agents.main.technical_plan_language import validate_technical_plan_chinese_prose
 from app.agents.database.generator import (
     entity_design_bindings_with_agent,
@@ -1877,9 +1878,10 @@ def _repair_technical_plan_candidate(
     *,
     attempts: int = _TECHNICAL_PLAN_GENERATION_ATTEMPTS,
 ) -> dict:
-    """最终业务校验也由平台指定原文坐标，不向自动修复模型开放编辑工具。"""
+    """最终业务校验返回全部诊断，复用完整原稿上的二次修改和纠错流程。"""
     from app.agents.main import planner
-    from app.agents.main.technical_plan_line_repair import repair_lines, retain
+    from app.agents.main.technical_plan_generation_repair import repair_generated_plan
+    from app.agents.main.technical_plan_line_repair import retain
     from app.agents.main.technical_plan_whole import validate_source
     from app.workspace.technical_plan_documents import prepare_technical
     from app.workspace.technical_plan_source import parse_source, preamble
@@ -1908,7 +1910,7 @@ def _repair_technical_plan_candidate(
         plan["confirmation_status"] = "pending_user_confirmation"
         diagnostics = _project_plan_validation_errors(plan, state)
         if diagnostics:
-            raise ValueError(diagnostics[0])
+            raise ValueError("；".join(diagnostics))
         prepare_technical(plan, with_architecture(text, plan))
         return plan
 
@@ -1917,14 +1919,9 @@ def _repair_technical_plan_candidate(
         retain(fragments, requirement_spec.get("technical_plan_generation_workspace", ""), "final", text)
         fragments["source"] = text
 
-    def invoke(prompt: str) -> str:
-        """只请求行替换，避免向用户流式展示尚未校验的补丁。"""
-        with planner.model_operation("repair_technical_plan", business_stage="technical_planning"):
-            return planner._invoke_prompt_with_chat_model(prompt, settings=planner.Settings.from_env(), on_token=None)
-
-    plan, text = repair_lines(
-        source, ValueError(errors[0]), check=check, invoke=invoke, remember=remember, product=product,
-        context={}, label="技术规划", attempts=attempts,
+    plan, text = repair_generated_plan(
+        source, errors, requirement=requirement_spec, check=check, remember=remember,
+        body_only=False, attempts=attempts,
     )
     remember(with_architecture(text, plan))
     return plan
@@ -1967,6 +1964,7 @@ def _generate_valid_technical_plan(
                 emit_technical_planning_activity("技术规划校验通过，正在准备待确认版本", call_id=activity_id, status="completed")
                 return current_plan, [], None
         except PlanningFragmentFailed as exc:
+            fragments["unlocated"] = exc.unlocated
             return None, [str(exc)], current_plan
         except (TypeError, ValueError) as exc:
             remaining_errors = [str(exc)]
@@ -1985,6 +1983,7 @@ def _generate_valid_technical_plan(
     try:
         return _repair_technical_plan_candidate(state, requirement_spec, remaining_errors, fragments), [], None
     except (TypeError, ValueError) as exc:
+        fragments["unlocated"] = isinstance(exc, RepairLocationError)
         return None, [str(exc)], current_plan
 
 

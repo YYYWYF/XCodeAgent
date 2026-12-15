@@ -24,7 +24,7 @@ from fastapi.encoders import jsonable_encoder
 from app.protocols.workflow.request import workflow_run_inputs
 from app.protocols.workflow.projection import (
     _workflow_code_review_repair,
-    _workflow_code_review_result,
+    _workflow_node_detail as _project_node_detail,
     _workflow_code_review_result_for_phase,
     _workflow_event_state,
 )
@@ -1389,22 +1389,8 @@ def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, A
                 "requiresUserInput": update.get("status") == "requires_user_input",
             },
         }
-    if node_name == "code_review":
-        result = _workflow_code_review_result(
-            update.get("code_review_result"), update.get("code_review_report_path")
-        )
-        return {
-            "message": str(
-                update.get("message") or result.get("summary") or "前后端代码审查完成。"
-            ),
-            "data": {
-                "codeReviewResult": result,
-                "codeReviewRepair": _workflow_code_review_repair(
-                    update.get("code_review_repair_result"), "code_review"
-                ),
-                "requiresUserInput": update.get("status") == "requires_user_input",
-            },
-        }
+    if node_name in {"code_review", "handle_failure"}:
+        return _project_node_detail(node_name, update)
     if node_name == "classify_request_complexity":
         return {
             "message": f"复杂度={update.get('request_complexity')}，原因={update.get('complexity_reason')}",
@@ -1660,7 +1646,7 @@ def _workflow_node_detail(node_name: str, update: dict[str, Any]) -> dict[str, A
                 "acceptanceRequest": update.get("acceptance_request"),
             },
         }
-    if node_name in {"finalize_project", "handle_failure"}:
+    if node_name == "finalize_project":
         return {
             "message": f"状态={update.get('status')}",
             "data": {"status": update.get("status"), "phase": update.get("phase")},

@@ -17,6 +17,7 @@ from app.services.run_workers import bind_run_workers
 from app.services.workspace_process_registry import workspace_process_registry
 from tests.technical_plan_markdown_fixture import formal_contracts, model_text
 from tests.technical_plan_catalog_fixture import catalog_responses
+from tests.technical_plan_repair_model import repair_model
 
 
 def modular_fixture() -> tuple[dict, dict, list, list]:
@@ -222,20 +223,24 @@ class TechnicalPlanModularGenerationTests(TestCase):
         self.assertEqual(len(prompts), 1)
         self.assertEqual(plan["pages"], self.pages)
 
-    def test_global_failure_without_location_does_not_restart_or_invoke_editor(self):
-        """无法定位的全局诊断保留稿件，不把全文交给自主编辑代理。"""
+    def test_global_failure_after_assembly_revises_complete_source(self):
+        """分段拼完后的全局错误也提交完整原稿，失败不重启分段生成。"""
         outputs = fragment_outputs(self.catalog, self.contracts, self.pages)
         progress = {}
         with patch.object(planner.Settings, "from_env", return_value=self.settings), patch.object(
             planner, "_invoke_prompt_with_chat_model", side_effect=outputs,
         ) as model, patch.object(planning, "_planning_token_callback"), patch.object(
             planning, "_project_plan_validation_errors", return_value=["跨页面权限需要修复"],
-        ), patch.object(planner, "edit_technical_plan_with_agent") as editor:
+        ), patch.object(planner, "edit_technical_plan_with_agent") as editor, repair_model([], [], []) as prompts:
             plan, errors, candidate = planning._generate_valid_technical_plan(
                 {}, self.requirement, None, generation_fragments=progress)
         self.assertIsNone(plan)
         self.assertIsNotNone(candidate)
-        self.assertIn("无法准确", errors[0])
+        self.assertIn("跨页面权限需要修复", errors[0])
+        self.assertEqual(len(prompts), 3)
+        for prompt in prompts:
+            self.assertIn(progress["pending"]["original"], prompt)
+            self.assertIn("跨页面权限需要修复", prompt)
         self.assertEqual(progress["pending"]["key"], "final")
         self.assertEqual(model.call_count, len(outputs))
         editor.assert_not_called()

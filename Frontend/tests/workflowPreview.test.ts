@@ -447,7 +447,32 @@ test('审查和验收阶段所有节点均隐藏代码差异', () => {
   assert.equal(workflowShouldShowCodeChanges(workflow('completed')), false)
 })
 
-test('审查与验收流程节点仅展示标题且其他步骤保持不变', () => {
+test('审查失败时保留具体原因，允许展开步骤', () => {
+  const reason = 'ConnectionError: model endpoint unavailable'
+  const steps = processStepsForMessageDisplay(
+    [
+      {
+        id: 'workflow:code_review',
+        kind: 'workflow',
+        status: 'failed',
+        title: '执行失败 前后端代码审查',
+        detail: reason,
+        nodeName: 'code_review',
+        sequence: 1
+      }
+    ],
+    previewWorkflow({ phase: 'failed', status: 'failed' })
+  )
+  assert.equal(steps?.[0].detail, reason)
+  const markup = renderToStaticMarkup(
+    createElement(ProcessSteps, { loading: false, steps: steps ?? [] })
+  )
+  assert.match(markup, /失败原因/)
+  assert.match(markup, /ConnectionError: model endpoint unavailable/)
+  assert.equal(markup.match(/<details[^>]* open=""/g)?.length, 2)
+})
+
+test('非失败审查与验收流程节点仅展示标题且其他步骤保持不变', () => {
   const workflow = previewWorkflow({ phase: 'code_review', status: 'completed' })
   const steps = processStepsForMessageDisplay(
     [

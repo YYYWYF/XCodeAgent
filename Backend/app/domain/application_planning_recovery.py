@@ -17,11 +17,12 @@ class ApplicationPlanningArtifact(StrEnum):
 
 
 class ApplicationPlanningOperation(StrEnum):
-    """区分首次生成、正式修订以及失败候选或已有计划修复三类事务来源。"""
+    """区分首次生成、正式修订、局部修复和用户重试触发的整份生成。"""
 
     INITIAL = "initial"
     REVISE = "revise"
     REPAIR = "repair"
+    REGENERATE = "regenerate"
 
 
 class ApplicationPlanningRecoveryBoundary(StrEnum):
@@ -46,6 +47,8 @@ class ApplicationPlanningBoundary(BaseModel):
     artifact: ApplicationPlanningArtifact
     operation: ApplicationPlanningOperation
     boundary: ApplicationPlanningRecoveryBoundary
+    # 仅当前失败审阅携带定位结果，下一次生成会创建新的操作记录。
+    repair_unlocated: bool = Field(default=False, alias="repairUnlocated")
     gate_id: str | None = Field(default=None, alias="gateId", max_length=256)
     artifact_revision: str | None = Field(
         default=None,
@@ -88,6 +91,7 @@ def application_planning_boundary_payload(
     gate_id: str | None = None,
     artifact_revision: str | None = None,
     candidate: Any | None = None,
+    repair_unlocated: bool = False,
 ) -> dict[str, Any]:
     """由服务端事实构造可写入 Graph State 的 camelCase boundary payload。"""
 
@@ -98,13 +102,14 @@ def application_planning_boundary_payload(
         artifact=ApplicationPlanningArtifact.TECHNICAL_PLAN,
         operation=operation,
         boundary=boundary,
+        repairUnlocated=repair_unlocated,
         gateId=gate_id,
         artifactRevision=artifact_revision,
         candidateSha256=(
             application_planning_sha256(candidate) if candidate is not None else None
         ),
     )
-    return model.model_dump(mode="json", by_alias=True, exclude_none=True)
+    return model.model_dump(mode="json", by_alias=True, exclude_defaults=True)
 
 
 def parse_application_planning_boundary(

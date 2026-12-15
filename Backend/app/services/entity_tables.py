@@ -16,18 +16,21 @@ from app.domain.managed_database_operations import parse_database_operations
 from app.domain.managed_database import ManagedDatabaseRegistration
 from app.services.application_config.repository import ApplicationConfigRepository
 from app.services.authorization_table_projection import sql_tokens
-from app.services.entity_ddl import EntityDdlRequiredError, require_confirmed_entity_ddl, run_entity_ddl_action
+from app.services.entity_ddl import require_confirmed_entity_ddl, run_entity_ddl_action
 from app.services.entity_ddl_validation import format_actual_entity_ddl
 from app.services.entity_table_binding import bind_plan_entity_tables
 from app.services.entity_definitions import entity_database_table_name
 from app.services.managed_database_client import ManagedDatabaseClient
+from app.services.managed_table_client import ManagedTableError
 from app.services.managed_database_metadata import read_managed_tables
 from app.services.backend_process_registry import backend_launch_lock
 from app.services.project_launcher import inspect_project_preview
 from app.workspace.endpoint_design_documents import technical_plan_path
 
 
-def prepare_entity_table(request: EntityTableRequest, *, allow_pending_ddl: bool = False) -> dict[str, Any]:
+def prepare_entity_table(
+    request: EntityTableRequest, *, allow_pending_ddl: bool = False, identity_only: bool = False,
+) -> dict[str, Any]:
     """导入时读取实际表身份，执行时还需要已确认的 DDL 和指纹。"""
 
     application = ApplicationConfigRepository(request.workspace_root).load()
@@ -61,11 +64,11 @@ def prepare_entity_table(request: EntityTableRequest, *, allow_pending_ddl: bool
         "datasourceKey": binding.datasource_key, "datasourceId": binding.datasource_id,
         "tableName": entity_database_table_name(entity),
     }
-    if request.action == "import_ddl_from_database":
+    if identity_only or request.action == "import_ddl_from_database":
         return identity
     try:
-        ddl = require_confirmed_entity_ddl(workspace, entity)
-    except EntityDdlRequiredError as exc:
+        ddl = require_confirmed_entity_ddl(workspace, entity, require_primary=True)
+    except ValueError as exc:
         if not allow_pending_ddl:
             raise
         return {**identity, "ddlIssue": str(exc)}
@@ -197,7 +200,8 @@ def run_entity_table_action(request: EntityTableRequest, *, client: ManagedDatab
         sql = _read_actual_create_sql(remote, preview)
         ddl = run_entity_ddl_action(request, imported_ddl=(table_name, sql))
         return {"action": request.action, "ddlPreview": ddl}
-    preview = prepare_entity_table(request, allow_pending_ddl=request.action in {"prepare", "refresh"})
+    preview = prepare_entity_table(request, allow_pending_ddl=request.action == "prepare",
+                                   identity_only=request.action == "refresh")
     result: dict[str, Any] = {"action": request.action, "preview": preview}
     if request.action == "prepare":
         return result
@@ -241,25 +245,48 @@ def run_entity_table_action(request: EntityTableRequest, *, client: ManagedDatab
             raise ValueError("SaaS 已响应，但受理结果无效；请先刷新原操作记录，不要重复提交。") from None
         result["receipt"] = receipt.model_dump()
         return result
+    return _refresh_entity_table(request, remote, preview)
+
+
+def _refresh_entity_table(
+    request: EntityTableRequest, remote: ManagedDatabaseClient, identity: dict[str, Any],
+) -> dict[str, Any]:
+    """只读刷新按操作状态、实际表、目标语句的顺序核对，失败时不签发执行指纹。"""
+
+    datasource_key = identity["datasourceKey"]
+    result: dict[str, Any] = {"action": "refresh", "preview": identity}
     operations = remote.list_table_operations(datasource_key)
     history = parse_database_operations(operations)
-    selected = next((item for item in history if item.targets_table(preview["tableName"])), None)
+    selected = next((item for item in history if item.targets_table(identity["tableName"])), None)
     result["operation"] = selected.model_dump() if selected else None
     operation_pending = selected is not None and selected.status in {"RUNNING", "UNKNOWN"}
-    if "ddlIssue" in preview:
-        # 新版 DDL 待确认时独立查询已建表目录，不借旧 SQL 判断新版结构。
-        if not operation_pending:
-            listing = read_managed_tables(request.workspace_root, "application-database", client=remote)
-            if listing["managedDatasourceKey"] != datasource_key:
-                raise ValueError("查询期间内置数据库绑定已变化，请刷新结果。")
-            exists = any(item["name"] == preview["tableName"] for item in listing["tables"])
-            result["tablePresence"] = "PRESENT" if exists else "NOT_LISTED"
-            if exists:
-                _include_actual_create_sql(result, remote, preview)
-        if prepare_entity_table(request, allow_pending_ddl=True) != preview:
-            raise ValueError("读取期间实体设计或应用绑定已变化，请重新加载后检查。")
+    if operation_pending:
         return result
-    raw_readiness = remote.check_tables(datasource_key, [preview["sql"]])
+    # 先按正式绑定读取实际结构。目标语句无效时也能独立展示当前表和真实字段。
+    listing = read_managed_tables(request.workspace_root, "application-database", client=remote)
+    if listing["managedDatasourceKey"] != datasource_key:
+        raise ValueError("查询期间内置数据库绑定已变化，请刷新结果。")
+    exists = any(item["name"] == identity["tableName"] for item in listing["tables"])
+    if exists:
+        _include_actual_create_sql(result, remote, identity)
+    preview = prepare_entity_table(request, allow_pending_ddl=True)
+    if any(preview[key] != value for key, value in identity.items()):
+        raise ValueError("读取期间实体设计或应用绑定已变化，请重新加载后检查。")
+    result["preview"] = preview
+    if "ddlIssue" in preview:
+        result["tablePresence"] = "PRESENT" if exists else "NOT_LISTED"
+        return result
+    try:
+        raw_readiness = remote.check_tables(datasource_key, [preview["sql"]])
+    except ManagedTableError as exc:
+        # 只读校验失败不代表写入结果未知。仅明确拒绝目标 SQL 时保留已核验的表目录。
+        if exc.issue["code"] in {"PRIMARY_KEY_REQUIRED", "SQL_UNSUPPORTED", "INVALID_ARGUMENT"}:
+            if prepare_entity_table(request) != preview:
+                raise ValueError("结构检查期间实体设计或应用绑定已变化，请重新加载后检查。")
+            result["preview"] = {**identity, "ddlIssue": str(exc)}
+            result["tablePresence"] = "PRESENT" if exists else "NOT_LISTED"
+            return result
+        raise
     try:
         readiness = TableReadiness.model_validate(raw_readiness)
     except ValidationError:
@@ -270,10 +297,15 @@ def run_entity_table_action(request: EntityTableRequest, *, client: ManagedDatab
         raise ValueError("SaaS 检查结果包含非目标表。")
     if readiness.ready and (len(readiness.tables) != 1 or readiness.tables[0].status != "SYNCED"):
         raise ValueError("SaaS 检查结果未完整确认当前实体表。")
-    if not operation_pending and readiness.operationStatus not in {"RUNNING", "UNKNOWN"} and any(
+    if readiness.operationStatus not in {"RUNNING", "UNKNOWN"} and any(
         item.status in {"SYNCED", "STRUCTURE_MISMATCH"} for item in readiness.tables
     ):
-        _include_actual_create_sql(result, remote, preview)
+        if not exists:
+            _include_actual_create_sql(result, remote, preview)
+    else:
+        # 比对期间若发生删除、归属冲突或新的在途操作，不展示先前快照。
+        result.pop("actualCreateSql", None)
+        result.pop("actualCreateSqlWarning", None)
     if prepare_entity_table(request)["previewHash"] != preview["previewHash"]:
         raise ValueError("结构检查期间实体设计或应用绑定已变化，请重新加载后检查。")
     result["readiness"] = readiness.model_dump()
