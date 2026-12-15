@@ -20,6 +20,7 @@ from app.domain.application_planning_recovery import (
     ApplicationPlanningOperation,
     ApplicationPlanningRecoveryBoundary,
     application_planning_boundary_payload,
+    parse_application_planning_boundary,
 )
 from app.graph.application_planning_revision import (
     begin_current_artifact_revision,
@@ -335,11 +336,12 @@ def prepare_application_planning_review_resume(
     if submission.action == "revise" or technical_answer:
         clarification = payload.get("clarification")
         clarification = clarification if isinstance(clarification, dict) else {}
-        if clarification.get("mode") not in {
+        repair = clarification.get("mode") in {
             "technical_plan_generation_error",
             "project_plan_dependency_validation_error",
             CLARIFICATION_MODE,
-        }:
+        }
+        if not repair:
             # generation error 的 revise 属于失败候选续修，必须保留 repair candidate/errors；
             # 只有用户直接修订正式产物时才开启新的 baseline revision transaction。
             update.update(
@@ -349,17 +351,14 @@ def prepare_application_planning_review_resume(
                     request=submission.request,
                 )
             )
+        operation = ApplicationPlanningOperation.REPAIR if repair else ApplicationPlanningOperation.REVISE
+        # 只有本次失败卡的内置重试能丢弃无法定位的工作副本，普通修改仍走原修订流程。
+        if retry_control:
+            previous = parse_application_planning_boundary(state.get("application_planning_recovery_boundary"))
+            if previous and previous.repair_unlocated:
+                operation = ApplicationPlanningOperation.REGENERATE
         update["application_planning_recovery_boundary"] = _technical_input_boundary(
-            operation=(
-                ApplicationPlanningOperation.REPAIR
-                if clarification.get("mode")
-                in {
-                    "technical_plan_generation_error",
-                    "project_plan_dependency_validation_error",
-                    CLARIFICATION_MODE,
-                }
-                else ApplicationPlanningOperation.REVISE
-            ),
+            operation=operation,
             gate_id=payload["gateId"],
             artifact_revision=payload["artifactRevision"],
         )

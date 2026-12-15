@@ -15,6 +15,7 @@ from app.workspace.technical_plan_documents import prepare_technical
 from app.workspace.technical_plan_source import parse_source, preamble
 from tests.test_technical_plan_contract_markdown import NESTED, SPEC
 from tests.test_technical_plan_whole import DOCUMENT
+from tests.technical_plan_repair_model import repair_model, replace
 
 
 def _without_enum_column(body: str) -> str:
@@ -106,25 +107,22 @@ class TechnicalPlanMarkdownToleranceTests(TestCase):
             with self.subTest(bad=bad[:20]), self.assertRaises(ValueError):
                 WholePlanDraft(self.product, False).parse(bad)
 
-    def test_fenced_repairs_target_only_the_bad_row_and_recheck_everything(self):
-        """带围栏的错误行按原始行号修复，逐次发现后续的依赖和类型错误。"""
+    def test_fenced_repairs_can_span_sections_and_preserve_line_endings(self):
+        """带围栏原稿一次修改三个章节，保留行尾、等价标题和原有排版。"""
         original = DOCUMENT.replace("页面依赖 todos", "页面依赖  `todos`").replace("\n", "\r\n") + "\r\n"
         bad = original.replace("text | 是", "text | 未知").replace("TodoItem[]", "BadItem[]").replace(
             "todo.list | 是 | 查询待办", "todo.wrong | 是 | 查询待办")
-        rows = [next(line for line in original.splitlines() if line.startswith(prefix))
-                for prefix in ("| title |", "| todo.list | 是", "| TodoList |")]
-        model = Mock(side_effect=["\r\n```md\r\n" + bad + "```", *["```md\n" + row + "\n```" for row in rows]])
+        model = Mock(return_value="\r\n```md\r\n" + bad + "```")
+        edits = [replace("实体字段 Todo", "text | 未知", "text | 是"),
+                 replace("页面依赖 todos", "todo.wrong", "todo.list"),
+                 replace("数据类型 todo", "BadItem[]", "TodoItem[]")]
         progress = {}
-        result = generate_technical_plan_sections(self.requirement, invoke=model, fragments=progress)
+        with repair_model(edits) as prompts:
+            result = generate_technical_plan_sections(self.requirement, invoke=model, fragments=progress)
         self.assertEqual(result, self.expected)
         self.assertEqual(progress["body"], original)
-        prompts = [call.args[0] for call in model.call_args_list[1:]]
-        self.assertEqual(len(prompts), 3)
-        for title, prompt in zip(("实体字段 Todo", "页面依赖 todos", "数据类型 todo"), prompts, strict=True):
-            self.assertIn("「" + title + "」", prompt)
-            self.assertNotIn("## 页面操作", prompt)
-        self.assertIn("todo.list", prompts[1])
-        self.assertNotIn("| finish |", prompts[1])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn(bad, prompts[0])
 
     def test_second_page_repairs_its_own_dependency(self):
         """同一接口被多页引用时，只修复第二页的调用时机，并保留该页的业务操作。"""
@@ -132,19 +130,32 @@ class TechnicalPlanMarkdownToleranceTests(TestCase):
         second = "## 页面依赖 archive" + DOCUMENT.split("## 页面依赖 todos")[1].replace(
             "## 页面操作 todos", "## 页面操作 archive")
         source = DOCUMENT + "\n\n" + second.replace("新增时", "after submitting")
-        model = Mock(side_effect=[source, "| todo.add | 否 | 保存待办 | 新增时 |"])
         progress = {}
-        generate_technical_plan_sections(self.requirement, invoke=model, fragments=progress)
-        self.assertIn("「页面依赖 archive」", model.call_args.args[0])
+        with repair_model([replace("页面依赖 archive", "after submitting", "新增时")]) as prompts:
+            generate_technical_plan_sections(self.requirement, invoke=Mock(return_value=source), fragments=progress)
+        self.assertIn(source, prompts[0])
         self.assertEqual(progress["body"], DOCUMENT + "\n\n" + second)
 
+    def test_repair_cannot_drop_a_business_binding_to_hide_the_error(self):
+        """删除错误绑定虽能消除引用错误，仍须按原业务操作重新绑定。"""
+        bad = DOCUMENT.replace("| finish | | todo.finish |", "| finish | | wrong |")
+        drop = [replace("页面操作 todos", "| finish | | wrong |", ""),
+                replace("页面依赖 todos", "| todo.finish | 否 | 标记完成 | 点击完成时 |", "")]
+        fix = replace("页面操作 todos", "wrong", "todo.finish")
+        with repair_model(drop, [fix]) as prompts:
+            plan = generate_technical_plan_sections(self.requirement, invoke=Mock(return_value=bad))
+        self.assertIn("不能删除其实现", prompts[1])
+        self.assertEqual(plan, self.expected)
+
     def test_only_dependency_typo_does_not_target_the_group(self):
-        """分组只有一条页面依赖时，错误引用也只能修正该依赖行。"""
+        """分组只有一条页面依赖时，能根据完整的接口定义修正错误引用。"""
         row = "| todo.list | 是 | 查询待办 | 打开页面时 |"
         source = DOCUMENT.split("## 页面依赖 todos")[0] + "## 页面依赖 todos\n" + (
             "| 接口 | 首屏加载 | 用途 | 调用时机 |\n| --- | --- | --- | --- |\n" + row)
-        model = Mock(side_effect=[source.replace("| todo.list | 是", "| typo | 是"), row])
+        model = Mock(return_value=source.replace("| todo.list | 是", "| typo | 是"))
         progress = {}
-        generate_technical_plan_sections(self.requirement, invoke=model, fragments=progress)
-        self.assertIn("「页面依赖 todos」", model.call_args.args[0])
+        with repair_model([replace("页面依赖 todos", "typo", "todo.list")]) as prompts:
+            generate_technical_plan_sections(self.requirement, invoke=model, fragments=progress)
+        self.assertIn("## 接口 todo", prompts[0])
+        self.assertIn("页面依赖 todos 接口=typo", prompts[0])
         self.assertEqual(progress["body"], source)

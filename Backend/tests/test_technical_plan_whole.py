@@ -24,6 +24,7 @@ from app.workspace.technical_plan_source import parse_source
 from tests.test_merged_prd import setup_workspace
 from tests.test_technical_plan_catalog_parts import CatalogModel
 from tests.test_technical_plan_modular_generation import modular_fixture
+from tests.technical_plan_repair_model import repair_model, replace
 
 
 TODO_PRD = """# 产品概述
@@ -242,58 +243,58 @@ class WholeTechnicalPlanTests(TestCase):
             with self.assertRaises(ValueError):
                 WholePlanDraft(self.product, False).parse(bad)
 
-    def test_repair_rejects_the_whole_document_and_preserves_other_lines(self):
-        """拒绝整篇回复和截断的局部回复，第三次仅修复动作行。"""
-        original = DOCUMENT.replace("| finish |", "| missing |")
-        model = Mock(side_effect=[original, DOCUMENT, PlanningOutputTruncated("length"), "| finish | | todo.finish |"])
+    def test_unparseable_parameter_can_be_repaired_in_endpoint_section(self):
+        """参数行报错时可修正接口声明，完整业务需求可见，敏感配置不进入模型。"""
+        original = DOCUMENT.replace("todo.finish | 标记完成", "todo.wrong | 标记完成")
+        self.requirement["application_config"]["privateKey"] = "DO-NOT-EXPOSE"
+        model = Mock(return_value=original)
         fragments = {}
-        plan = generate_technical_plan_sections(self.requirement, invoke=model, fragments=fragments)
-        self.assertEqual(model.call_count, 4)
-        for call in model.call_args_list[1:]:
-            prompt = call.args[0]
-            self.assertTrue(prompt.startswith("技术规划局部修复"))
-            self.assertIn(f"章节「页面操作 todos」，第 {len(original.splitlines())} 行", prompt)
-            self.assertIn("| missing | | todo.finish |", prompt)
-            self.assertNotIn("| add | | todo.add |", prompt)
-            self.assertNotIn("## 实体", prompt)
+        with repair_model([replace("接口 todo", "todo.wrong", "todo.finish")]) as prompts:
+            plan = generate_technical_plan_sections(self.requirement, invoke=model, fragments=fragments)
+        model.assert_called_once()
+        self.assertEqual(len(prompts), 1)
+        for content in (original, "请求参数身份无效", "todo.finish / path / id", "标题必填且最多 40 个字符"):
+            self.assertIn(content, prompts[0])
+        self.assertNotIn("DO-NOT-EXPOSE", prompts[0])
         self.assertEqual(fragments["body"], DOCUMENT)
         self.assertEqual(plan, WholePlanDraft(self.product, False).parse(DOCUMENT))
 
-    def test_non_adjacent_duplicate_uses_both_coordinates(self):
-        """外围栏和空行计入原行号，非连续冲突中间的行及 CRLF 保持原样。"""
-        document = DOCUMENT.replace("\n", "\r\n") + "\r\n"
-        original = "\n```markdown\n" + document + "| add | | todo.finish |\r\n```"
-        model = Mock(side_effect=[original, "| add | | todo.add |"])
-        fragments = {}
-        generate_technical_plan_sections(self.requirement, invoke=model, fragments=fragments)
-        prompt = model.call_args.args[0]
-        self.assertEqual(prompt.count("章节「页面操作 todos」"), 2)
-        for number, row in enumerate(original.splitlines(), 1):
-            if row.startswith("| add |"):
-                self.assertIn(f"第 {number} 行", prompt)
-        self.assertNotIn("| finish | | todo.finish |", prompt)
-        self.assertEqual(fragments["body"], document)
+    def test_repair_rejects_document_and_truncation_without_switching_to_segments(self):
+        """修复回复必须是结构化操作，截断不得触发首版分段生成。"""
+        original = DOCUMENT.replace("| finish |", "| missing |")
+        model = Mock(return_value=original)
+        with repair_model(DOCUMENT, PlanningOutputTruncated("length"),
+                          [replace("页面操作 todos", "| missing |", "| finish |")]) as prompts:
+            result = generate_technical_plan_sections(self.requirement, invoke=model)
+        model.assert_called_once()
+        self.assertEqual(len(prompts), 3)
+        self.assertTrue(all(original in prompt for prompt in prompts))
+        self.assertIn("length", prompts[-1])
+        self.assertEqual(result, WholePlanDraft(self.product, False).parse(DOCUMENT))
 
-    def test_resume_repairs_latest_copy_and_keeps_original(self):
-        """耗尽本轮预算后，从落盘副本重新定位，不重新索取整篇。"""
+    def test_resume_reuses_original_after_failed_batch_and_agent(self):
+        """每轮复用原稿，错误操作交接给纠错工具，续修不会基于被改坏的版本。"""
         original = DOCUMENT.replace("text | 是", "text | 非法").replace("| finish |", "| 错误 |")
-        field = next(line for line in DOCUMENT.splitlines() if line.startswith("| title |"))
-        model = Mock(side_effect=[original, field, DOCUMENT, DOCUMENT])
+        field = replace("实体字段 Todo", "text | 非法", "text | 是")
+        action = replace("页面操作 todos", "| 错误 |", "| finish |")
         progress = {}
-        with self.assertRaisesRegex(PlanningFragmentFailed, "局部修复未通过"):
-            generate_technical_plan_sections(self.requirement, invoke=model, fragments=progress)
-        self.assertEqual(progress["pending"]["original"], original)
-        self.assertIn(field, progress["pending"]["text"])
+        with repair_model([field], [field], [field]) as prompts, patch(
+            "app.agents.main.technical_plan_revision.repair_technical_plan_changeset",
+            side_effect=ValueError("纠错未完成"),
+        ) as agent, self.assertRaisesRegex(PlanningFragmentFailed, "纠错未完成"):
+            generate_technical_plan_sections(self.requirement, invoke=Mock(return_value=original), fragments=progress)
+        agent.assert_called_once()
+        self.assertIn("操作或步骤", prompts[1])
+        self.assertEqual(progress["pending"], {"key": "whole", "original": original, "text": original})
         self.assertNotIn("whole", progress["completed"])
-        resumed = Mock(return_value="| finish | | todo.finish |")
         fragments = {}
-        generate_technical_plan_sections(self.requirement, invoke=resumed, fragments=fragments)
-        resumed.assert_called_once()
-        self.assertIn("| 错误 |", resumed.call_args.args[0])
+        with repair_model([field, action]) as retry:
+            generate_technical_plan_sections(self.requirement, invoke=Mock(side_effect=AssertionError), fragments=fragments)
+        self.assertIn(original, retry[0])
         self.assertEqual(fragments["body"], DOCUMENT)
 
-    def test_final_validation_uses_only_target_row_and_rechecks(self):
-        """模拟编译后的业务诊断，确保不进入自主查找工具，重验后仍等确认。"""
+    def test_final_validation_provides_all_errors_and_rechecks(self):
+        """最终校验提供所有诊断与全文，重验后仍等确认。"""
         from app.graph.nodes import planning
         validate = planning._project_plan_validation_errors
         target = next(line for line in DOCUMENT.splitlines() if line.startswith("| todo.add | 新增"))
@@ -302,24 +303,26 @@ class WholeTechnicalPlanTests(TestCase):
         def check(plan, state):
             """只有原说明触发最终业务诊断。"""
             if plan["api_contracts"][0]["endpoints"][1]["summary"] == "保存新待办。":
-                return ["Endpoint todo.add 说明不完整。"]
+                return ["Endpoint todo.add 说明不完整。", "缺少关联业务规则。"]
             return validate(plan, state)
 
         fragments = {}
-        with patch("app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[DOCUMENT, corrected]) as model, \
+        with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=DOCUMENT) as model, \
+             repair_model([replace("接口 todo", target, corrected)]) as prompts, \
              patch("app.agents.main.planner.edit_technical_plan_with_agent") as editor, \
              patch.object(planning, "_project_plan_validation_errors", side_effect=check) as checks:
             plan, errors, _ = _generate_valid_technical_plan(self.state, self.requirement, None, generation_fragments=fragments)
         self.assertEqual(errors, [])
         self.assertEqual(checks.call_count, 2)
         editor.assert_not_called()
-        self.assertIn(target, model.call_args.args[0])
-        self.assertNotIn("todo.finish", model.call_args.args[0])
+        model.assert_called_once()
+        for text in (DOCUMENT, "## 架构", "Endpoint todo.add 说明不完整。", "缺少关联业务规则。"):
+            self.assertIn(text, prompts[0])
         self.assertTrue(fragments["source"].endswith(DOCUMENT.replace(target, corrected)))
         self.assertEqual(plan["confirmation_status"], "pending_user_confirmation")
 
-    def test_final_failure_resumes_without_regenerating_or_using_tools(self):
-        """最终编译报错时也要留下原文，下次继续只允许一条定点回复。"""
+    def test_final_failure_resumes_without_regenerating(self):
+        """最终编译报错时也保留原稿，下次继续读完整原文修复。"""
         from app.agents.main import planner
 
         target = next(row for row in DOCUMENT.splitlines() if row.startswith("| todo.add | 新增"))
@@ -334,18 +337,20 @@ class WholeTechnicalPlanTests(TestCase):
 
         with patch.object(planner, "create_technical_plan", side_effect=compile_candidate), \
              patch.object(planner, "edit_technical_plan_with_agent") as editor:
-            with patch.object(planner, "_invoke_prompt_with_chat_model", side_effect=[DOCUMENT, DOCUMENT, DOCUMENT, DOCUMENT]):
+            with patch.object(planner, "_invoke_prompt_with_chat_model", return_value=DOCUMENT), \
+                 repair_model(DOCUMENT, DOCUMENT, DOCUMENT):
                 plan, errors, _ = _generate_valid_technical_plan(self.state, self.requirement, None)
             self.assertIsNone(plan)
-            self.assertIn("局部修复未通过", errors[0])
+            self.assertIn("技术规划修复未通过", errors[0])
             fragments = {}
-            with patch.object(planner, "_invoke_prompt_with_chat_model", return_value=replacement) as model:
+            with patch.object(planner, "_invoke_prompt_with_chat_model", side_effect=AssertionError) as model, \
+                 repair_model([replace("接口 todo", target, replacement)]) as prompts:
                 plan, errors, _ = _generate_valid_technical_plan(
                     self.state, self.requirement, None, generation_fragments=fragments)
         self.assertEqual(errors, [])
         editor.assert_not_called()
-        model.assert_called_once()
-        self.assertIn(target, model.call_args.args[0])
+        model.assert_not_called()
+        self.assertIn(DOCUMENT, prompts[0])
         self.assertTrue(fragments["source"].endswith(DOCUMENT.replace(target, replacement)))
         self.assertEqual(prepare_technical(plan, fragments["source"]).plan, plan)
 
@@ -364,8 +369,8 @@ class WholeTechnicalPlanTests(TestCase):
         self.assertEqual(plan["api_contracts"], contracts)
         self.assertFalse(any("whole_plan" in prompt for prompt in resumed.calls))
 
-    def test_conflicting_groups_repair_only_affected_rows(self):
-        """跨分组冲突只允许修正两条分组行，保留所有接口。"""
+    def test_conflicting_groups_repair_with_full_context(self):
+        """跨分组冲突提供所有接口，允许只修改分组。"""
         group = "| todo | 待办 | /api/todos | Todo | 否 |"
         conflict = DOCUMENT.replace(group, group + "\n| other | 其他待办 | /api/todos | Todo | 否 |")
         conflict = conflict.replace("## 页面依赖 todos", """## 接口 other
@@ -380,13 +385,11 @@ class WholeTechnicalPlanTests(TestCase):
 
 ## 页面依赖 todos""").replace("| todo.list | 是", "| other.get | 是 | 其他 | 进入时 |\n| todo.list | 是")
         fixed = group + "\n| other | 其他待办 | /api/todos/get | Todo | 否 |"
-        model = Mock(side_effect=[conflict, fixed])
-        plan = generate_technical_plan_sections(self.requirement, invoke=model)
-        self.assertEqual(model.call_count, 2)
-        prompt = model.call_args.args[0]
-        self.assertIn(group, prompt)
-        self.assertIn("| other |", prompt)
-        self.assertNotIn("## 接口 todo", prompt)
+        model = Mock(return_value=conflict)
+        with repair_model([replace("接口分组", fixed.replace("/todos/get", "/todos"), fixed)]) as prompts:
+            plan = generate_technical_plan_sections(self.requirement, invoke=model)
+        model.assert_called_once()
+        self.assertIn(conflict, prompts[0])
         self.assertEqual(plan["api_contracts"][1]["base_path"], "/api/todos/get")
 
     def test_invalid_output_stops_without_switching(self):

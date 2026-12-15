@@ -158,6 +158,7 @@ def _boundary_payload_for_state(
     *,
     boundary: ApplicationPlanningRecoveryBoundary,
     candidate: Any | None = None,
+    repair_unlocated: bool = False,
 ) -> dict[str, Any]:
     """沿用当前操作身份记录节点进度，不保存或比较请求与输入基线的内容指纹。"""
 
@@ -169,6 +170,7 @@ def _boundary_payload_for_state(
         gate_id=current.gate_id if current else None,
         artifact_revision=current.artifact_revision if current else None,
         candidate=candidate,
+        repair_unlocated=repair_unlocated,
     )
 
 
@@ -229,6 +231,10 @@ async def technical_planning_begin(state: ProjectState) -> dict[str, Any]:
         and isinstance(state.get("technical_plan"), dict)
         and bool(state.get("technical_plan"))
     )
+    if operation is ApplicationPlanningOperation.REGENERATE:
+        # 仅在本次重试入口清除同一输入的待修稿、成功片段和截断标记。
+        # 后续若生成中断，继续 generate 时仍可复用新一轮已经完成的内容。
+        TechnicalPlanFragmentStore(workspace).clear(state.get("technical_plan_generation_input_sha256", ""))
     return {
         "phase": "technical_planning_begin",
         "status": "running",
@@ -329,7 +335,9 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         existing_plan is not None and not upstream_refresh
         and (bool(request) or operation in {ApplicationPlanningOperation.REVISE, ApplicationPlanningOperation.REPAIR})
     )
-    direct_revision = new_iteration_revision or edits_current_plan
+    # 整份重试仍保留原规划用于比较差异，但不把旧稿交给模型做增量修改。
+    regenerate = operation is ApplicationPlanningOperation.REGENERATE
+    direct_revision = not regenerate and (new_iteration_revision or edits_current_plan)
     if direct_revision:
         from app.workspace.technical_plan_documents import read_technical
         # 交接与本轮修订均绑定原始字符，禁止把上一轮索引反排成新原文。
@@ -345,13 +353,13 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
             return _technical_generation_failure(state, errors, generation_fragments)
         failed_candidate = None
     else:
-        if existing_plan and not upstream_refresh:
+        if existing_plan and not upstream_refresh and not regenerate:
             # 无明确修改要求的复核也必须用原文，避免因旧操作标记重新排版。
             from app.workspace.technical_plan_documents import read_technical
             generation_fragments["source"] = read_technical(current_technical_plan_json_path(state)).text
             technical_requirement["technical_plan_repair_source"] = generation_fragments["source"]
         plan, errors, failed_candidate = _generate_valid_technical_plan(
-            state, technical_requirement, None if upstream_refresh else existing_plan,
+            state, technical_requirement, None if upstream_refresh or regenerate else existing_plan,
             generation_fragments=generation_fragments,
         )
     if plan is None:
@@ -366,6 +374,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
             "application_planning_recovery_boundary": _boundary_payload_for_state(
                 state,
                 boundary=ApplicationPlanningRecoveryBoundary.REVIEW_READY,
+                repair_unlocated=generation_fragments.get("unlocated", False),
             ),
             "technical_plan_candidate": {},
             "technical_plan_candidate_markdown": "",
