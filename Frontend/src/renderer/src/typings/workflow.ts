@@ -1316,11 +1316,18 @@ export type DevelopmentArtifactProgress = {
    * 最近一次"开发完成"的运行与线程（每轮开发成功都会刷新）。
    *
    * 与上面的 `completedRunId` / `completedThreadId` 不同：那两个是**首次**完成事实，
-   * 用于归属标签，不会被覆盖。重新开发一个已完成目标时只有这两个会变，
+   * 用于归属标签，不会被覆盖。重新开发一个已完成目标时刷新最近完成记录，
    * 前端据此判断"本轮运行是否完成了该目标"。
    */
   lastCompletedRunId?: string | null
   lastCompletedThreadId?: string | null
+  /** 最后一次完成所用的构建。接口跟随页面开发时引用该页面的执行记录。 */
+  lastCompletedBuild?: {
+    buildRunId: string
+    executionRunId: string
+    planSha256: string
+    sourcePageId?: string | null
+  } | null
 }
 
 export type DevelopmentArtifacts = {

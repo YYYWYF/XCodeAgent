@@ -30,6 +30,18 @@ def update_development_stage_status(
         values = {key: value for key, value in (
             ("prerequisite_status", prerequisite_status), ("unit_test_status", unit_test_status),
         ) if value is not None and getattr(progress, key) != value}
+        # 旧接口首次独立重做时固定原完成来源。即使两项旧状态本来就是 pending，
+        # 也不能在下一次打开详情时再次推断它仍随页面处于已完成状态。
+        if (target.type == "endpoint" and unit_test_status == "pending"
+                and progress.initial_development_status == "completed" and not progress.last_completed_build):
+            from app.services.endpoint_completion import shared_endpoint_build
+            try:
+                previous = shared_endpoint_build(Path(workspace).resolve(), lifecycle.development_artifacts,
+                                                 target.api_contract_id, target.endpoint_id)
+            except (OSError, ValueError, KeyError, TypeError):
+                previous = None
+            if previous:
+                values["last_completed_build"] = previous.progress.last_completed_build
         if not values:
             return
         for key, value in values.items():

@@ -6,6 +6,7 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.page_artifact_overview import _document, _records
 from app.services.page_artifact_tasks import page_tasks
+from app.services.endpoint_completion import shared_endpoint_build
 from app.services.development_prerequisite_overview import add_prerequisite_overview, development_flow_overview
 
 
@@ -47,7 +48,10 @@ def endpoint_artifact_overview(workspace_root: str, contract_id: str, endpoint_i
     except (OSError, ValueError) as exc:
         overview["issues"]["progress"] = str(exc)
     try:
-        overview.update(page_tasks(workspace, endpoint_id, contract_id))
+        shared = shared_endpoint_build(workspace, lifecycle.development_artifacts, contract_id, endpoint_id) if lifecycle else None
+        if shared:
+            overview["progress"] = shared.progress.model_dump(by_alias=True, mode="json")
+        overview.update(page_tasks(workspace, endpoint_id, contract_id, shared=shared))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         overview["issues"]["tasks"] = str(exc)
     try:

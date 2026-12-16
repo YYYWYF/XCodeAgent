@@ -22,7 +22,32 @@ from app.services.development_artifacts import (
 from app.workspace.task_documents import build_task_plan_sha256
 
 
-class PageApiCompletionTests(unittest.TestCase):
+def write_page_api_catalog(workspace: Path, endpoints: tuple[str, ...]) -> None:
+    """为接口登记和重试测试准备可正常读取的正式目录和变更快照。"""
+    plans = workspace / ".devagentstudio/plans"
+    plans.mkdir(parents=True)
+    from app.workspace.prd_documents import compile_prd, persist_prd
+    from app.workspace.technical_plan_documents import persist_technical
+    from app.workspace.technical_plan_source import parse_source, render_source
+    from tests.test_technical_plan_whole import TODO_PRD
+
+    persist_prd(plans.parent, compile_prd(TODO_PRD.replace("`todos`", "`one`"), confirmed=True), promote=True)
+    technical = {
+        "artifact_type": "technical-plan", "confirmation_status": "confirmed", "architecture": {},
+        "entities": [], "pages": [{"pageId": "one", "references": {}}],
+        "api_contracts": [{"id": "api", "entity_ids": [], "endpoints": [
+            {"id": key, "name": key, "path": f"/api/{key}", "method": "GET"} for key in endpoints
+        ]}],
+    }
+    technical.update(parse_source(render_source(technical)))
+    persist_technical(plans / "technical-plan.json", technical)
+    (plans.parent / "development-change-snapshot.json").write_text(json.dumps({
+        "schemaVersion": 1, "pages": {"one": "added"},
+        "endpoints": {"api": {key: "added" for key in endpoints}},
+    }), encoding="utf-8")
+
+
+class PageApiWorkspace(unittest.TestCase):
     """通过真实完成节点检查切片、任务终态和单测门的共同约束。"""
 
     def setUp(self) -> None:
@@ -31,19 +56,14 @@ class PageApiCompletionTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name)
-        plans = self.workspace / ".devagentstudio/plans"
-        plans.mkdir(parents=True)
-        for name, plan in {
-            "product-plan": {"pages": [{"pageId": "one"}]},
-            "technical-plan": {"api_contracts": [{"id": "api", "endpoints": [
-                {"id": endpoint} for endpoint in ("get", "save", "other")
-            ]}]},
-        }.items():
-            (plans / f"{name}.json").write_text(json.dumps({
-                **plan, "confirmation_status": "confirmed",
-            }), encoding="utf-8")
+        write_page_api_catalog(self.workspace, ("get", "save", "other"))
         lifecycle = create_application_lifecycle(application_id="test", application_name="测试")
         write_application_lifecycle(self.workspace, lifecycle)
+
+    def tearDown(self) -> None:
+        """关掉真实协议创建的工作区连接，防止测试退出时后台线程继续占用文件。"""
+        from app.persistence.checkpoints import close_workflow_checkpointer_for_workspace
+        asyncio.run(close_workflow_checkpointer_for_workspace(workspace=str(self.workspace)))
 
     def start_page(self, run_id: str = "run") -> None:
         """登记服务端页面执行，确保完成事实归属同一 Run 和 Thread。"""
@@ -58,17 +78,20 @@ class PageApiCompletionTests(unittest.TestCase):
         """构造已绑定计划与实际任务切片，包含累计 DAG 中的范围外任务。"""
 
         scope = {"type": "page", "targetId": "one"}
-        units = ["page:one", "backend:endpoint:api:get", "backend:endpoint:api:save",
-                 "backend:endpoint:api:other"]
-        tasks = [{"id": f"task-{index}", "unit_id": unit, "status": "completed"}
-                 for index, unit in enumerate([*units, units[1]])]
+        units = ["page:one", "backend:module:api"]
+        tasks = [{"id": f"task-{index}", "title": f"任务 {index}", "unit_id": units[1] if key else units[0],
+                  "status": "completed", "deliverables": [{"target_id": key}] if key else []}
+                 for index, key in enumerate(["", "get", "save", "other", "get"])]
+        tasks[0]["source_refs"] = {"endpoint_designs": [
+            {"apiContractId": "api", "endpointId": key} for key in ("get", "save")
+        ]}
         plan = {
             "schema_version": "build-dag.v4", "confirmation_status": "confirmed",
             "build_execution_scope": scope,
             "task_registry": {task["id"]: deepcopy(task) for task in tasks},
             "unit_graph": {"nodes": units, "edges": [
                 {"from": unit, "to": "page:one", "type": "depends_on"}
-                for unit in units[1:3]
+                for unit in units[1:]
             ]},
         }
         return {
@@ -79,6 +102,10 @@ class PageApiCompletionTests(unittest.TestCase):
             "build_execution_slice": {"scope": scope, "task_ids": ["task-0", "task-1", "task-2", "task-4"]},
             "build_summary": {"status": "completed"}, "unit_test_gate_passed": True,
         }
+
+
+class PageApiCompletionTests(PageApiWorkspace):
+    """覆盖页面与同轮接口完成的门禁和原子写入。"""
 
     def test_page_completes_only_successful_in_scope_apis_atomically(self) -> None:
         """本轮接口与页面共用完成证据；累计 DAG 中其他接口仍未完成。"""
@@ -120,7 +147,7 @@ class PageApiCompletionTests(unittest.TestCase):
         self.start_page()
         original = self.build_state()
         for field, value in (
-            ("build_task_plan", {}), ("build_run_id", ""),
+            ("build_task_plan", {}), ("build_run_id", ""), ("build_summary", {"status": "failed"}),
             ("build_run_plan_sha256", "stale"), ("active_run_id", "old-run"),
             ("build_execution_slice", {}),
             ("build_execution_scope", {"type": "page", "targetId": "other"}),
@@ -148,8 +175,10 @@ class PageApiCompletionTests(unittest.TestCase):
 
         self.start_page()
         update_workbench_execution(self.workspace, run_id="run", phase="build", status=WorkbenchExecutionStatus.FAILED)
+        # 直接写入拒绝失败执行，流程层会捕获该异常，仍不得补记未完成的接口。
         with self.assertRaises(ValueError):
-            test_phase_confirmation(self.build_state())
+            complete_initial_development(self.workspace, run_id="run", build_state=self.build_state())
+        test_phase_confirmation(self.build_state())
         self.assertEqual(test_entry_gate(refresh_development_artifacts(self.workspace)).completed, 0)
 
     def test_existing_api_completion_identity_survives_page_build(self) -> None:
@@ -164,7 +193,10 @@ class PageApiCompletionTests(unittest.TestCase):
         self.start_page()
         test_phase_confirmation(self.build_state())
         after = refresh_development_artifacts(self.workspace).development_artifacts.endpoints["api"]["get"]
-        self.assertEqual(before, after)
+        self.assertEqual(before.completed_run_id, after.completed_run_id)
+        self.assertEqual(before.completed_thread_id, after.completed_thread_id)
+        self.assertEqual(before.completed_at, after.completed_at)
+        self.assertEqual(after.last_completed_run_id, "run")
 
     def test_lifecycle_stream_publishes_page_and_api_completion(self) -> None:
         """真实 AG-UI 在同一 lifecycle 帧投影页面/API 完成与测试门禁。"""
@@ -199,6 +231,8 @@ class PageApiCompletionTests(unittest.TestCase):
         other = lifecycle.development_artifacts.endpoints["api"]["save"]
         other.change_status = "changed"
         other.change_reason = "尚未完成重开发"
+        # 模拟新一轮变更，原轮次的已重做标识不再覆盖本轮变更快照。
+        lifecycle.extensions.pop("redevelopedChangedTargets", None)
         write_application_lifecycle(self.workspace, lifecycle)
         state["tasks"][2]["status"] = "pending"
         test_phase_confirmation(state)

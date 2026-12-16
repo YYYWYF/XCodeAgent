@@ -115,9 +115,11 @@ def load_stage_execution_artifacts(state: dict[str, Any], plan: dict[str, Any], 
         if any(key in progress and not isinstance(progress[key], kind) for key, kind in (
                 ("build_summary", dict), ("tasks", list), ("build_results", list))):
             break
-        fields.update({key: progress[key] for key in (
-            "build_run_id", "build_run_plan_path", "build_run_plan_sha256", "tasks", "build_results", "build_summary",
-        ) if key in progress})
+        # 执行身份和计划版本统一取已验证的记录头，不能混用进度内嵌的另一轮标识。
+        fields.update(completed_build_execution_id=record.get("execution_run_id"),
+                      build_run_id=record["build_run_id"], build_run_plan_path=str(expected),
+                      build_run_plan_sha256=digest)
+        fields.update({key: progress[key] for key in ("tasks", "build_results", "build_summary") if key in progress})
         break
     if node in {"unit_test_repair", "test_phase_confirmation"}:
         report_path = artifact / "reports/unit-test-report.json"

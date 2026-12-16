@@ -1,7 +1,10 @@
 """只读投影正式页面开发任务与真实存在的任务关联文件。"""
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.services.endpoint_completion import SharedEndpointBuild
 
 from app.services.build_scheduler import classify_task_result, resolve_execution_slice
 from app.services.unit_task_manifest import backend_module_unit_id
@@ -31,10 +34,11 @@ def _retry_unavailable_reason(task: dict, progress: dict | None, retryable: bool
     return "当前失败类型不支持直接重试。请根据失败原因处理问题，再点击上方“开发”重新发起。"
 
 
-def page_tasks(workspace: Path, page_id: str, api_contract_id: str | None = None) -> dict[str, Any]:
+def page_tasks(workspace: Path, page_id: str, api_contract_id: str | None = None, *,
+               shared: "SharedEndpointBuild | None" = None) -> dict[str, Any]:
     """复用调度器范围裁剪，拒绝把其他页面任务计入所选页面进度。"""
     from app.services.page_development_files import page_build_record, page_scope
-    saved = page_build_record(workspace, page_id, api_contract_id)
+    saved = (shared.record, shared.plan) if shared else page_build_record(workspace, page_id, api_contract_id)
     progress = saved[0].get("progress") if saved else None
     if saved:
         _, plan = saved
@@ -55,13 +59,14 @@ def page_tasks(workspace: Path, page_id: str, api_contract_id: str | None = None
     tasks = list(registry.values())
     if any(not isinstance(task, dict) or not task.get("id") for task in tasks):
         raise ValueError("正式开发任务记录不完整。")
-    selected = resolve_execution_slice(
+    # 共享页面中的其他接口、页面任务和前端任务都不能进入本接口的任务列表或重试入口。
+    selected = [task for task in tasks if task["id"] in shared.task_ids] if shared else resolve_execution_slice(
         build_task_plan=plan, tasks=tasks,
         build_execution_scope=page_scope(page_id, api_contract_id),
     )["tasks"]
     retryable: set[str] = set()
     # 刚绑定 Build 时只有计划，尚无执行进度；此时展示计划任务，不计算重试资格。
-    if progress is not None:
+    if progress is not None and not shared:
         from app.services.build_task_retry_queue import resolve_task_retry_ids
         try:
             retryable = resolve_task_retry_ids({**progress,

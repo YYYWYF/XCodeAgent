@@ -1,7 +1,6 @@
 """验证页面关联接口在重试、修复及目录刷新后仍保留真实完成事实。"""
 
 from copy import deepcopy
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -90,20 +89,8 @@ class PageEndpointCompletionTests(unittest.TestCase):
         """本轮新增页面和接口通过后，刷新不得把接口重新记为需要开发。"""
 
         with tempfile.TemporaryDirectory() as workspace:
-            root = Path(workspace) / ".devagentstudio"
-            plans = root / "plans"
-            plans.mkdir(parents=True)
-            (plans / "product-plan.json").write_text(json.dumps({
-                "confirmation_status": "confirmed", "pages": [{"pageId": "one"}],
-            }))
-            (plans / "technical-plan.json").write_text(json.dumps({
-                "confirmation_status": "confirmed", "entities": [],
-                "api_contracts": [{"id": "api", "endpoints": [{"id": "get"}, {"id": "other"}]}],
-            }))
-            (root / "development-change-snapshot.json").write_text(json.dumps({
-                "schemaVersion": 1, "pages": {"one": "added"},
-                "endpoints": {"api": {"get": "added", "other": "added"}}, "entities": {},
-            }))
+            from tests.test_page_api_completion import write_page_api_catalog
+            write_page_api_catalog(Path(workspace), ("get", "other"))
             lifecycle = create_application_lifecycle(application_id="test", application_name="测试")
             write_application_lifecycle(workspace, lifecycle)
             start_workbench_execution(

@@ -240,6 +240,9 @@ def completed_page_build(state: dict, node: str) -> tuple[dict, dict] | None:
             from app.services.build_scheduler import resolve_execution_slice
             # 执行切片是可重算的内存投影；复用原调度器从已保存任务恢复，不增加落盘状态。
             return plan, {**{key: value for key, value in progress.items() if key != "active_run_id"},
+                # 完成确认和实际 Build 可以属于不同的运行，登记时必须使用落盘的执行身份。
+                "completed_build_execution_id": record.get("execution_run_id"),
+                "build_run_id": record["build_run_id"], "build_run_plan_sha256": record["build_run_plan_sha256"],
                 "build_execution_slice": resolve_execution_slice(build_task_plan=plan,
                     tasks=progress.get("tasks") or [], build_execution_scope=scope)}
     return None

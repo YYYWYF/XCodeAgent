@@ -39,6 +39,15 @@ class DevelopmentArtifactTarget(DevelopmentArtifactModel):
         return self
 
 
+class CompletedBuildReference(DevelopmentArtifactModel):
+    """引用已完成的实际构建，页面内完成的接口共用同一条执行记录。"""
+
+    build_run_id: str = Field(alias="buildRunId", pattern=r"^build-[a-f0-9]{32}$")
+    execution_run_id: str = Field(alias="executionRunId", min_length=1)
+    plan_sha256: str = Field(alias="planSha256", pattern=r"^[a-f0-9]{64}$")
+    source_page_id: str | None = Field(default=None, alias="sourcePageId", min_length=1)
+
+
 class DevelopmentArtifactProgress(DevelopmentArtifactModel):
     """保存不可被二次修改覆盖的初次完成事实。"""
 
@@ -67,6 +76,7 @@ class DevelopmentArtifactProgress(DevelopmentArtifactModel):
     # 从而不展示"继续开发其他目标"的引导。
     last_completed_run_id: str | None = Field(default=None, alias="lastCompletedRunId")
     last_completed_thread_id: str | None = Field(default=None, alias="lastCompletedThreadId")
+    last_completed_build: CompletedBuildReference | None = Field(default=None, alias="lastCompletedBuild")
     # 当前正式合同的增量分析结果独立于首次完成事实，重新开发成功后才清除。
     change_status: Literal["unchanged", "changed", "unavailable"] = Field(default="unchanged", alias="changeStatus")
     change_reason: str | None = Field(default=None, alias="changeReason")
@@ -80,7 +90,7 @@ class DevelopmentArtifactProgress(DevelopmentArtifactModel):
         if self.initial_development_status == "completed":
             if not all(evidence):
                 raise ValueError("初次开发完成必须提供时间、runId 和 threadId。")
-        elif any(item is not None for item in evidence):
+        elif self.last_completed_build is not None or any(item is not None for item in evidence):
             raise ValueError("未完成产物不能携带完成证据。")
         return self
 

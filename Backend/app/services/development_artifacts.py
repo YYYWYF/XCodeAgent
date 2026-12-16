@@ -497,6 +497,8 @@ def complete_initial_development(
             raise ValueError("已停止或失败的 execution 不能提交初次开发完成。")
         if state.development_artifacts.catalog_error:
             raise ValueError(state.development_artifacts.catalog_error)
+        from app.services.development_completion_evidence import completion_reference, register_completion_details
+        reference = completion_reference(build_state or {}, execution.development_target, run_id)
         targets = [execution.development_target]
         if execution.development_target.type == "page" and build_state is not None:
             from app.services.development_completion_evidence import completed_page_endpoints
@@ -518,6 +520,10 @@ def complete_initial_development(
                 current.completed_thread_id = execution.thread_id
                 current.completed_branch_name = branch
                 changed = True
+            changed |= register_completion_details(
+                current, progress, reference, shared=target.type == "endpoint" and execution.development_target.type == "page",
+                state=build_state or {},
+            )
             # 每轮开发成功都要刷新"最近一次完成"：重新开发一个已完成的目标时，
             # 首次完成证据保持不变（归属标签仍指向原来那一版），但本轮运行必须留痕，
             # 前端才能识别"这次运行完成了该目标"并给出继续开发引导。
@@ -546,6 +552,7 @@ def complete_scope_target_development(
     scope: dict[str, Any] | None,
     run_id: str,
     thread_id: str,
+    build_state: dict[str, Any] | None = None,
 ) -> ApplicationLifecycle:
     """按本轮 Build 执行范围补记目标完成，供既有完成证据缺失时兜底。
 
@@ -590,6 +597,8 @@ def complete_scope_target_development(
             changed = True
         # 与正常提交路径一致：本轮运行也要记入"最近一次完成"，供前端识别本轮已完成。
         if current.last_completed_run_id != run_id:
+            from app.services.development_completion_evidence import completion_reference
+            current.last_completed_build = completion_reference(build_state or {}, target, run_id)
             current.last_completed_run_id = run_id
             changed = True
         if current.last_completed_thread_id != thread_id:

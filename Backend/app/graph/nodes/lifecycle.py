@@ -403,6 +403,7 @@ def test_phase_confirmation(state: ProjectState) -> dict:
         lifecycle = complete_scope_target_development(
             workspace_root(state),
             scope=state.get("build_execution_scope"),
+            build_state=state,
             run_id=str(state.get("active_run_id") or ""),
             thread_id=str(state.get("active_thread_id") or ""),
         )
