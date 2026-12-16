@@ -72,6 +72,12 @@ test('计划确认成功即通知关闭，开发继续运行；拒绝确认或�
       '订单', undefined, () => { closed += 1 }) })
     await act(async () => { receive(workflow); finish(); await result })
     assert.equal(closed, 2, '重新生成不会触发确认成功回调')
+    await act(async () => { result = controller.retry({ pageId: 'orders', action: 'revise',
+      revisionInstruction: '补充异常状态', planningRunId: 'plan', draftDigest: 'digest' },
+      '订单', undefined, () => { closed += 1 }) })
+    assert.equal(controller.state?.stage, 'planning')
+    await act(async () => { finish(); await result })
+    assert.equal(closed, 2, '调整完成后继续等待用户确认')
   } finally {
     finish?.()
     await act(async () => mounted?.unmount())

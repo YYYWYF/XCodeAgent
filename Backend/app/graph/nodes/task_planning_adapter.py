@@ -50,7 +50,7 @@ from app.services.build_unit_skeleton import ensure_build_unit_skeleton
 from app.services.dag_planning_inputs import assemble_mainline_planning_inputs
 from app.services.dag_planning_regeneration import regenerate_pending_build_task_plan
 from app.services.planning_frozen import plain_json
-from app.services.planning_run_contracts import PlanningRun, PlanningRunProjection
+from app.services.planning_run_contracts import PlanningRun
 from app.services.node_recovery_context import current_node_recovery_context
 from app.services.template_state import load_template_state, template_context
 from app.services.task_plan_confirmation import require_pending_task_plan
@@ -183,6 +183,19 @@ async def _run_async_workflow_planning_adapter(
     action_payload = state.get("build_task_plan_confirmation")
     if isinstance(action_payload, dict) and action_payload.get("action"):
         action = action_payload.get("action")
+        if action == "revise":
+            from app.services.dag_planning_revision import revise_pending_plan
+
+            context = _assemble_planning_context(state)
+            if isinstance(context, dict):
+                raise ValueError("任务规划上下文已变化，请刷新后重新生成任务。")
+            pending = await revise_pending_plan(state, context, action_payload, settings, policy)
+            identity = pending["draft_identity"]
+            return _project_pending_result(
+                pending_plan=pending, pending_plan_path=str(build_task_plan_pending_json_path(state)),
+                planning_run_id=identity["planning_run_id"], draft_digest=identity["draft_digest"],
+                context=context,
+            )
         if action == "confirm":
             return await _run_confirm_branch(
                 state,
@@ -365,7 +378,6 @@ async def _run_regenerate_branch(
         pending_plan_path=str(build_task_plan_pending_json_path(state)),
         planning_run_id=result.planning_run.planning_run_id,
         draft_digest=result.draft_identity.draft_digest,
-        planning_run=result.planning_run,
         context=refreshed_context[-1],
     )
 
@@ -562,7 +574,6 @@ def _project_planning_result(
         pending_plan_path=result.pending_plan_path,
         planning_run_id=result.planning_run_id,
         draft_digest=result.draft_identity.draft_digest,
-        planning_run=result.validated_assembled_plan.planning_run,
         context=context,
     )
 
@@ -573,7 +584,6 @@ def _project_pending_result(
     pending_plan_path: str,
     planning_run_id: str,
     draft_digest: str,
-    planning_run: PlanningRunProjection,
     context: _PlanningContext,
 ) -> dict[str, Any]:
     """统一投影首次生成或 Regenerate 产生的新 PendingPlan。

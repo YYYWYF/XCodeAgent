@@ -56,6 +56,9 @@ def project_build_task(
         "deliverables": task.get("deliverables") or [],
         # 展示文本使用独立字段，避免完整检查被 AG-UI 打包为资料引用。
         "businessAcceptanceTexts": _business_acceptance_texts(task.get("business_acceptance_checks")),
+        **({"revisionSteps": task["approved_revision"]["steps"],
+            "revisionAcceptance": task["approved_revision"]["acceptance"]}
+           if task.get("approved_revision") else {}),
         "status": task.get("status") or "pending",
         **backend_task_scope_projection(task),
     }

@@ -277,6 +277,8 @@ def frontend_task_packet(
             },
             "frontend_standards": _standard_rules(kind),
         }
+        if task.get("approved_revision"):
+            implementation["approved_revision"] = task["approved_revision"]
         if task.get("kind") == "repair":
             implementation["repair_instructions"] = str(task.get("description") or "")[:2000]
         if kind == PAGE:

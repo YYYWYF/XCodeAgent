@@ -159,6 +159,8 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
         from app.services.planning_refresh_recovery import _pending_confirmation
         plan, identity = pending
         confirmation = _pending_confirmation(str(workspace), plan, identity)
+        if plan.get("revision"):
+            confirmation["taskPlan"]["revision"] = plan["revision"]["summary"]
         # 页面动作只消费草稿身份，不把原会话归属作为请求字段传回。
         confirmation["draftIdentity"] = {"planningRunId": identity.planning_run_id,
                                          "draftDigest": identity.draft_digest}

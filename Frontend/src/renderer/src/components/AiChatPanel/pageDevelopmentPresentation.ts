@@ -41,7 +41,7 @@ export function pageDevelopmentEntryPhase(
   if (request.action === 'verify') return 'feature_verification'
   if (request.action === 'unit_test') return 'unit_test'
   if (request.action === 'generate' && stage === 'prerequisites') return 'api_design_readiness_gate'
-  if (['generate', 'continue_generation', 'regenerate', 'redevelop'].includes(request.action))
+  if (['generate', 'continue_generation', 'regenerate', 'revise', 'redevelop'].includes(request.action))
     return 'inspect_workspace'
   return 'api_design_readiness_gate'
 }

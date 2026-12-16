@@ -9,6 +9,7 @@ import BuildTaskPlanConfirmation from '../WorkflowRunCard/BuildTaskPlanConfirmat
 import './StageOutputPanel.less'
 
 type Props = {
+  onRevise?: () => void
   confirmationDisabled?: boolean
   confirmationErrors?: string[]
   confirmationPlan: WorkflowBuildTaskPlan
@@ -18,6 +19,7 @@ type Props = {
 
 /** 在右侧工作区承载完整 DAG 审阅与唯一的确认操作入口。 */
 export default function StageOutputPanel({
+  onRevise,
   confirmationDisabled,
   confirmationErrors,
   confirmationPlan,
@@ -27,6 +29,7 @@ export default function StageOutputPanel({
   return (
     <section className={cx('stage-output-panel', 'stage-output-panel-confirmation')}>
       <BuildTaskPlanConfirmation
+        onRevise={onRevise}
         disabled={confirmationDisabled || !onConfirmationSubmit}
         dockedActions
         errors={confirmationErrors}

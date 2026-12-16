@@ -31,7 +31,7 @@ export function useDevelopmentArtifactOverview(
       : readPageArtifactOverview(workspaceRoot, target.pageId, signal, undefined, undefined, check))
 }
 
-type OverviewState<T> = { overview?: T; error?: string; loading: boolean; reload: () => void; checkPrerequisites: () => Promise<T | undefined> }
+type OverviewState<T> = { overview?: T; error?: string; loading: boolean; refreshing: boolean; reload: () => void; checkPrerequisites: () => Promise<T | undefined> }
 
 /** 同一资源刷新保留内容，资源切换隔离旧结果，取消后拒绝迟到回执。 */
 function useArtifactOverview<T extends PageArtifactOverview | EndpointArtifactOverview>(
@@ -119,6 +119,7 @@ function useArtifactOverview<T extends PageArtifactOverview | EndpointArtifactOv
     overview: current?.overview,
     error: current?.error,
     loading: !current?.overview && current?.identity !== identity,
+    refreshing: current?.identity !== identity,
     reload: () => setAttempt((value) => value + 1),
     checkPrerequisites
   }

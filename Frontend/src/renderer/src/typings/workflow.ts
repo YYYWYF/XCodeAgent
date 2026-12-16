@@ -993,6 +993,12 @@ export type WorkflowTestTarget = {
 }
 
 export type WorkflowBuildTaskPlan = {
+  revision?: {
+    message: string
+    changed: string[]
+    addedSteps: Array<{ taskId: string; text: string }>
+    removedSteps: string[]
+  }
   version?: string
   schemaVersion?: string
   status?: 'ready' | 'blocked' | string
@@ -1065,6 +1071,8 @@ export type WorkflowBuildTaskPlanTask = WorkflowBackendTaskScope & {
   change_scope?: Array<Record<string, unknown>>
   deliverables?: Array<Record<string, unknown>>
   businessAcceptanceTexts?: string[]
+  revisionSteps?: string[]
+  revisionAcceptance?: string[]
   business_acceptance_evidence?: Array<Record<string, unknown>>
   business_acceptance_summary?: Record<string, unknown>
   status?: string

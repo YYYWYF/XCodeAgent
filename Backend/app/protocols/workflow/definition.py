@@ -114,9 +114,9 @@ def workflow_capabilities() -> dict[str, Any]:
         "transport": "ag-ui-sse",
         "pageDevelopment": {
             "requestField": "forwardedProps.pageDevelopment",
-            "fields": ["pageId", "apiContractId", "endpointId", "action", "planningRunId", "draftDigest", "unitTestDecision", "verificationDecision", "reviewVerificationId", "taskId", "sourceRunId"],
+            "fields": ["pageId", "apiContractId", "endpointId", "action", "planningRunId", "draftDigest", "revisionInstruction", "unitTestDecision", "verificationDecision", "reviewVerificationId", "taskId", "sourceRunId"],
             "targets": ["page", "endpoint"],
-            "actions": ["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test", "confirm", "regenerate", "redevelop"],
+            "actions": ["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test", "confirm", "regenerate", "revise", "redevelop"],
             "authority": "current-workspace-artifacts",
             "confirmation": "explicit-confirm-then-build",
             "unitTestDecisions": ["run", "skip"],

@@ -38,7 +38,10 @@ def execution_task_packet(
             if isinstance(item, dict)
         ],
         "instruction_paths": task_required_instruction_paths(task),
-        "implementation_contract": task_implementation_contract(project_plan, task),
+        "implementation_contract": {
+            **task_implementation_contract(project_plan, task),
+            **({"approved_revision": task["approved_revision"]} if task.get("approved_revision") else {}),
+        },
     }
 
 
@@ -196,6 +199,8 @@ def _endpoint_authorization_contract(
 def _task_execution_steps(task: dict[str, Any]) -> list[str]:
     """从任务中文编号描述提取有界执行步骤，不把整段自由文本注入执行契约。"""
 
+    if task.get("approved_revision", {}).get("steps"):
+        return list(task["approved_revision"]["steps"])
     description = str(task.get("description") or "")[:12_000]
     steps: list[str] = []
     for line in description.splitlines():

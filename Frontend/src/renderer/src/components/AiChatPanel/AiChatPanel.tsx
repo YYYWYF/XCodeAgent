@@ -5353,7 +5353,7 @@ export default function AiChatPanel({
               })}
               {assistantTool ? null : pagePlanView ? (
                 <PageTaskPlanPanel
-                  key={`${workspaceRoot}:${pagePlanView.pageId}`}
+                  key={JSON.stringify([workspaceRoot, pagePlanView.apiContractId, pagePlanView.pageId])}
                   workspaceRoot={workspaceRoot}
                   pageId={pagePlanView.pageId}
                   apiContractId={pagePlanView.apiContractId}

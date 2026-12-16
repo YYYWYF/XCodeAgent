@@ -20,7 +20,7 @@ const overview = {
 }
 
 /** 通过真实官方客户端读取标准 AG-UI 回执，同时记录请求的完整产物身份。 */
-function mockStream(calls: unknown[]): typeof fetch {
+function mockStream(calls: unknown[], result: unknown = overview): typeof fetch {
   return async (url, init) => {
     const request = JSON.parse(String(init?.body)) as {
       threadId: string; runId: string; forwardedProps: Record<string, unknown>
@@ -33,7 +33,7 @@ function mockStream(calls: unknown[]): typeof fetch {
       detail: { ...target, status: 'confirmed', design: {
         implementationDescription: '返回全部文章的编号和标题。', databaseOperation: 'select', requestMappings: [], responseMappings: []
       } }
-    } : { status: 'completed', overview }
+    } : { status: 'completed', overview: result }
     const events = [
       { type: 'RUN_STARTED', threadId: request.threadId, runId: request.runId },
       { type: 'STATE_SNAPSHOT', snapshot: { [key]: payload } },
@@ -136,6 +136,36 @@ test('API 请求与右侧计划读取完整接口身份，不使用 pageId 或 c
     await act(async () => mounted?.unmount())
     globalThis.fetch = originalFetch
     restoreDom()
+  }
+})
+
+test('修改后的接口计划显示调整摘要和修改入口，提交继续携带当前版本', async () => {
+  const restore = installRendererDom()
+  const original = globalThis.fetch
+  let mounted: ReactTestRenderer | undefined
+  const draftIdentity = { planningRunId: 'new-plan', draftDigest: 'new-digest' }
+  const taskPlan = {
+    reviewTasks: [{ id: 'query', title: '查询文章', status: 'pending', description: '分页查询' }],
+    revision: { message: '补充空结果提示', changed: ['query'], addedSteps: [{ taskId: 'query', text: '空状态' }], removedSteps: [] }
+  }
+  try {
+    globalThis.fetch = mockStream([], { ...overview, flow: { ...overview.flow, confirmation: { draftIdentity, taskPlan } } })
+    await act(async () => { mounted = create(createElement(PageTaskPlanPanel, {
+      workspaceRoot: '/workspace', pageId: target.endpointId, apiContractId: target.apiContractId, label: '查询文章',
+      onExit: () => assert.fail('不得退出计划'), onAction: async () => assert.fail('不得自动确认'),
+      onAbandon: async () => assert.fail('不得放弃草稿')
+    })) })
+    const text = JSON.stringify(mounted!.toJSON())
+    assert.match(text, /补充空结果提示/)
+    assert.match(text, /已修改/)
+    assert.ok(mounted!.root.findAllByType('button').some(node =>
+      !node.props.disabled && node.children.some(child => typeof child === 'object' && child.children.includes('修改'))))
+    const request = { ...target, ...draftIdentity, action: 'revise' as const, revisionInstruction: '添加分页' }
+    assert.deepEqual(buildWorkflowForwardedProps({ pageDevelopment: request }).pageDevelopment, request)
+  } finally {
+    await act(async () => mounted?.unmount())
+    globalThis.fetch = original
+    restore()
   }
 })
 

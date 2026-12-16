@@ -284,22 +284,7 @@ def _dag_gate_errors(plan: dict, inputs: SequentialPlanningInputs) -> list[str]:
     retained_ids = {task["id"] for task in retained}
     if not retained_ids <= set(registry):
         return ["Pending DAG 缺少正式基线中的 retained Task。"]
-    context = {
-        **plain_json(inputs.build_context),
-        "project_plan": plain_json(inputs.project_plan),
-        "executable_details": plain_json(
-            inputs.project_plan.get("executable_details")
-            or inputs.build_context.get("executable_details")
-            or {}
-        ),
-        "_validate_task_scope": False,
-        "_allow_missing_business_deliverable_task_ids": sorted(retained_ids),
-        "_compile_auth_capability_dependencies": True,
-        "external_capabilities": [
-            item.model_dump(mode="json")
-            for item in inputs.reuse_facts.external_capabilities
-        ],
-    }
+    context = pending_compilation_context(inputs, retained_ids)
     # 保留全部 Task 合同，不调用候选修复/补齐；只消费重新计算的语义和拓扑结论。
     try:
         checked = replace_build_task_plan_tasks(
@@ -335,6 +320,26 @@ def _dag_gate_errors(plan: dict, inputs: SequentialPlanningInputs) -> list[str]:
         if any(positions[edge["from"]] >= positions[edge["to"]] for edge in edges):
             errors.append("Pending DAG 的 topological_order 违反依赖顺序。")
     return errors
+
+
+def pending_compilation_context(inputs: SequentialPlanningInputs, retained_ids: set[str]) -> dict:
+    """调整和确认共用编译上下文，保留已有任务与平台能力的校验规则。"""
+    return {
+        **plain_json(inputs.build_context),
+        "project_plan": plain_json(inputs.project_plan),
+        "executable_details": plain_json(
+            inputs.project_plan.get("executable_details")
+            or inputs.build_context.get("executable_details")
+            or {}
+        ),
+        "_validate_task_scope": False,
+        "_allow_missing_business_deliverable_task_ids": sorted(retained_ids),
+        "_compile_auth_capability_dependencies": True,
+        "external_capabilities": [
+            item.model_dump(mode="json")
+            for item in inputs.reuse_facts.external_capabilities
+        ],
+    }
 
 
 def _cleanup_matching_pending(state: dict, request: ConfirmedFrom) -> str | None:
@@ -546,6 +551,7 @@ def confirm_pending_build_task_plan(
         confirmed = deepcopy(pending)
         confirmed.pop("draft_identity")
         confirmed.pop("planning_provenance", None)
+        confirmed.pop("revision", None)
         confirmed.update(
             confirmation_status="confirmed",
             confirmed_at=datetime.now(UTC).isoformat(),

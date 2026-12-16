@@ -1,6 +1,7 @@
 import {
   CodeOutlined,
   DeleteOutlined,
+  EditOutlined,
   FileTextOutlined,
   PlayCircleOutlined,
   ReloadOutlined
@@ -24,6 +25,7 @@ import './BuildTaskPlanConfirmation.less'
 import './BuildTaskPlanConfirmationTasks.less'
 
 type BuildTaskPlanConfirmationProps = {
+  onRevise?: () => void
   disabled?: boolean
   dockedActions?: boolean
   plan?: WorkflowBuildTaskPlan
@@ -34,6 +36,7 @@ type BuildTaskPlanConfirmationProps = {
 
 /** 展示当前开发目标和本轮待确认任务的只读确认信息。 */
 export default function BuildTaskPlanConfirmation({
+  onRevise,
   disabled,
   dockedActions,
   plan,
@@ -44,6 +47,7 @@ export default function BuildTaskPlanConfirmation({
   const tasks = Array.isArray(plan?.reviewTasks) ? plan.reviewTasks : []
   const tasksById = new Map(tasks.map((task) => [task.id, task]))
   const retainedSummary = plan?.retainedTaskSummary
+  const revision = plan?.revision
   const confirmDisabled =
     disabled || (tasks.length === 0 && plan?.status !== 'ready')
 
@@ -75,6 +79,16 @@ export default function BuildTaskPlanConfirmation({
 
         {targetReview ? <TargetScopeReview review={targetReview} /> : null}
 
+        {revision && (
+          <Alert showIcon type="success" message="任务计划已调整，请重新确认" description={
+            <>
+              <div>{revision.message}</div>
+              <div>已修改 {revision.changed.length} 个任务，新增 {revision.addedSteps.length} 个子任务，移除 {revision.removedSteps.length} 个子任务</div>
+              {revision.removedSteps.length > 0 && <div>已移除子任务：{revision.removedSteps.join('、')}</div>}
+            </>
+          } />
+        )}
+
         <RetainedTaskSummary retainedSummary={retainedSummary} />
 
         <section className={cx('workflow-dag-confirmation-task-section')}>
@@ -92,10 +106,11 @@ export default function BuildTaskPlanConfirmation({
             >
               {tasks.map((task, index) => (
                 <Collapse.Panel
-                  header={<TaskHeader index={index} task={task} />}
+                  header={<TaskHeader index={index} task={task} changed={revision?.changed.includes(task.id)} />}
                   key={task.id}
                 >
-                  <TaskDetails task={task} dependencyNames={taskDependencyNames(task, tasksById)} />
+                  <TaskDetails task={task} dependencyNames={taskDependencyNames(task, tasksById)}
+                    addedSteps={revision?.addedSteps.filter(step => step.taskId === task.id).map(step => step.text)} />
                 </Collapse.Panel>
               ))}
             </Collapse>
@@ -136,6 +151,12 @@ export default function BuildTaskPlanConfirmation({
               重新生成
             </Button>
           </Popconfirm>
+          {onRevise && (
+            <Button disabled={disabled || Boolean(errors?.length) || !tasks.some(task => task.status === 'pending')}
+              icon={<EditOutlined />} onClick={onRevise} size="small">
+              修改
+            </Button>
+          )}
           <Button
             disabled={confirmDisabled}
             icon={<PlayCircleOutlined />}

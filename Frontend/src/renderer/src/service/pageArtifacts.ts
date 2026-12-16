@@ -93,9 +93,11 @@ export type PageDevelopmentAction =
   | 'unit_test'
   | 'confirm'
   | 'regenerate'
+  | 'revise'
   | 'redevelop'
 export type PageDevelopmentRequest = ArtifactDevelopmentTarget & {
   action: PageDevelopmentAction
+  revisionInstruction?: string
   planningRunId?: string
   draftDigest?: string
   taskId?: string

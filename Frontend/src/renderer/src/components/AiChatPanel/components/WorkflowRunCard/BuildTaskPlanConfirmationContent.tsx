@@ -126,9 +126,11 @@ export function RetainedTaskSummary({
 
 /** 折叠态仅展示任务序号与业务名称，将细节集中到任务正文。 */
 export function TaskHeader({
+  changed,
   index,
   task
 }: {
+  changed?: boolean
   index: number
   task: WorkflowBuildTaskPlanTask
 }): JSX.Element {
@@ -140,6 +142,7 @@ export function TaskHeader({
           <Typography.Text strong>
             {taskDisplayTitle(task) || `开发任务 ${index + 1}`}
           </Typography.Text>
+          {changed && <Typography.Text type="success">已修改</Typography.Text>}
         </span>
       </span>
     </div>
@@ -148,9 +151,11 @@ export function TaskHeader({
 
 /** 将涉及接口、依赖、文件和待验收内容独立折叠并保留内部展开状态。 */
 export function TaskDetails({
+  addedSteps,
   task,
   dependencyNames = []
 }: {
+  addedSteps?: string[]
   task: WorkflowBuildTaskPlanTask
   dependencyNames?: string[]
 }): JSX.Element {
@@ -159,6 +164,20 @@ export function TaskDetails({
   const coveredEndpoints = task.coveredEndpoints || []
   return (
     <div className={cx('workflow-dag-confirmation-task-details')}>
+      {!!task.revisionSteps?.length && (
+        <div>
+          <Typography.Text strong>实施子任务</Typography.Text>
+          <ol>{task.revisionSteps.map((step, index) => (
+            <li key={index}>{step} {addedSteps?.includes(step) && <Typography.Text type="success">新增</Typography.Text>}</li>
+          ))}</ol>
+        </div>
+      )}
+      {!!task.revisionAcceptance?.length && (
+        <div>
+          <Typography.Text strong>补充验收要求</Typography.Text>
+          <ul>{task.revisionAcceptance.map((item, index) => <li key={index}>{item}</li>)}</ul>
+        </div>
+      )}
       {supplementaryDescription ? (
         <div className={cx('workflow-dag-confirmation-task-detail-block')}>
           <Typography.Text className={cx('workflow-dag-confirmation-subsection-title')} strong>

@@ -19,5 +19,5 @@ export const STATUS: Record<PageDevelopmentFlow['status'], string> = {
 export const ACTIONS = {
   restart: '开发', generate: '开发', continue_generation: '继续生成', confirm: '去确认',
   continue_build: '继续开发', retry_task: '重试任务', retry_failed_tasks: '重试全部失败任务', verify: '重新验收', unit_test: '继续单元测试',
-  redevelop: '重新开发', regenerate: '重新生成任务'
+  redevelop: '重新开发', regenerate: '重新生成任务', revise: '修改任务计划'
 }

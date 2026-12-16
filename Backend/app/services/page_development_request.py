@@ -45,7 +45,8 @@ class ArtifactDevelopmentTarget(BaseModel):
 
 class PageDevelopmentRequest(ArtifactDevelopmentTarget):
     """只接受动作和明确产物身份；确认和放弃绑定用户实际看到的草稿。"""
-    action: Literal["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test", "confirm", "regenerate", "abandon", "redevelop"]
+    action: Literal["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test", "confirm", "regenerate", "revise", "abandon", "redevelop"]
+    revisionInstruction: str | None = Field(default=None, max_length=3000)
     planningRunId: str | None = None
     draftDigest: str | None = None
     taskId: str | None = Field(default=None, min_length=1)
@@ -53,6 +54,16 @@ class PageDevelopmentRequest(ArtifactDevelopmentTarget):
     reviewVerificationId: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     verificationDecision: Literal["run", "skip"] | None = None
     unitTestDecision: Literal["run", "skip"] | None = None
+
+    @model_validator(mode="after")
+    def validate_revision(self):
+        """修改必须绑定用户眼前的版本，其他操作不接收修改要求。"""
+        if self.action == "revise":
+            if not self.planningRunId or not self.draftDigest or not (self.revisionInstruction or "").strip():
+                raise ValueError("请提供当前任务计划身份及修改要求。")
+        elif self.revisionInstruction is not None:
+            raise ValueError("只有修改任务计划时可提交修改要求。")
+        return self
 
     @model_validator(mode="after")
     def validate_retry(self):
@@ -131,13 +142,20 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
     # 只按节点已保存的真实检查结论选择生成入口，不用其他步骤的位置代替通过事实。
     generation_entry = "inspect_workspace" if progress and progress.prerequisite_status == "passed" else "api_design_readiness_gate"
     from app.services.development_stage_status import reset_development_unit_test
-    if request.action in {"confirm", "regenerate", "abandon"}:
+    if request.action in {"confirm", "regenerate", "abandon", "revise"}:
         pending = page_pending_plan(root, target_id, contract_id)
         if not pending:
             raise ValueError("该产物已无待确认计划，请刷新页面。")
         _, identity = pending
         if request.planningRunId != identity.planning_run_id or request.draftDigest != identity.draft_digest:
             raise ValueError("待确认计划已变化，请重新查看后操作。")
+        if request.action == "revise":
+            if flow.get("status") != "awaiting_confirmation" or flow["confirmation"].get("errors"):
+                raise ValueError("当前计划已不适用，请刷新后重新生成任务。")
+            return "inspect_workspace", {**fields, "build_task_plan_confirmation": {
+                "mode": "build_task_plan_confirmation", "action": "revise",
+                "planning_run_id": identity.planning_run_id, "draft_digest": identity.draft_digest,
+                "instruction": request.revisionInstruction.strip()}}
         if request.action in {"regenerate", "abandon"}:
             from app.services.build_task_plan_lifecycle import abandon_pending_build_task_plan
             result = abandon_pending_build_task_plan(state,
