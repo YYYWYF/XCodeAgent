@@ -1,4 +1,31 @@
 /* 两处接口调试共享请求区、响应区和列样式。 */
+.api-debugger>.debug-address-row,.debug-check-actions{display:flex;flex:none;align-items:center;gap:10px;padding:10px 16px;background:var(--surface)}
+.api-debugger>.debug-address-row{border-bottom:1px solid var(--line)}
+.api-debugger .debug-address-services{margin-left:auto}
+#app .api-debugger .debug-target-picker{width:clamp(420px,45%,600px);z-index:5}
+#app .api-debugger .debug-target-picker>summary{white-space:normal;overflow-wrap:anywhere;padding-inline:12px}
+#app .api-debugger .debug-target-tree{width:100%;max-height:320px;overflow:auto}
+#app .api-debugger .debug-target-item{display:grid;grid-template-columns:minmax(0,1fr) 62px minmax(0,1.65fr);align-items:center;gap:10px;overflow-wrap:anywhere}
+.exchange-heading,.preset-controls,.preset-controls label{display:flex;align-items:center;gap:10px}
+.exchange-heading{min-height:34px;margin-bottom:8px}
+.exchange-heading>strong{font-size:15px}
+.preset-controls{margin-left:auto;font-size:13px}
+.preset-controls label{margin:0;color:var(--muted);font-weight:400;white-space:nowrap}
+.preset-controls select{width:186px;height:32px;padding-block:4px}
+.preset-controls .hint:empty{display:none}
+.preset-controls .section-link{margin:0}
+.preset-editor{display:grid;gap:8px;padding:12px;background:var(--bg);margin-bottom:10px}
+.preset-editor input{flex:1;min-width:120px}
+.api-exchange .api-exchange-status{margin-bottom:0}
+.api-exchange .body-fields :is(th,td){padding-block:4px}
+.api-exchange .body-fields :is(input,select){height:30px}
+.debug-check-actions{border-top:1px solid var(--line)}
+.debug-check-actions [role=status]{margin-right:auto;color:var(--muted);font-size:13px}
+/* 请求工具和字段一起滚动，避免长响应把表单切换和添加字段压在地址栏下面。 */
+.request-toolbar{background:var(--surface)}
+.api-debugger .api-exchange-request{padding-bottom:4px}
+.api-debugger .api-exchange-request+.api-exchange-tabs{margin-top:0}
+.api-debugger .api-exchange-response{scroll-margin-top:12px}
 .api-exchange-request{display:grid;gap:6px}
 .api-exchange-address{display:grid;grid-template-columns:108px minmax(0,1fr) 80px;align-items:center;gap:8px}
 .api-exchange-address>:is(select,input,button){width:100%;height:38px}

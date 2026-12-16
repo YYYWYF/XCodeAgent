@@ -1,7 +1,7 @@
 import { state } from './state.js';
-import { debugDraft, pathRows } from './data/api-debug.js';
+import { endpointDebugDraft } from './data/development-debug.js';
 import { toast } from './components/feedback.js';
-import { debugEndpoint, developmentEndpoints, pageDataReady, primaryPageName } from './data/development-data.js';
+import { debugEndpoint, debugEndpoints, pageDataReady, primaryPageName } from './data/development-data.js';
 
 // 把某一层服务更新为就绪；source 区分日志语境：dev 为调试/手动启动，preflight 为验收前检查。
 export function markServiceReady(kind, source='preflight') {
@@ -31,27 +31,15 @@ export function autoStartService(kind, render) {
   setTimeout(()=>{ state.serviceStarting[kind]=false; markServiceReady(kind,'dev'); render(); },700);
 }
 
-// 调试方法、路径和字段来自契约，只有案例提供参数值。
-function configureEndpointDebug(endpoint) {
-  const fields = (endpoint.input || '').split('、').filter(field => field && !endpoint.path.includes(`{${field}}`));
-  const hasBody = ['POST','PUT'].includes(endpoint.method);
-  const requestBody = hasBody
-    ? JSON.stringify(Object.fromEntries(fields.map(field => [field,''])),null,2) : '';
-  const params = state.isDemo && endpoint.id === 'news-list' ? { dimension:'行情聚焦',current:'1',pageSize:'10' }
-    : hasBody ? {} : Object.fromEntries(fields.map(field => [field,'']));
-  const address = `http://localhost:8000${endpoint.path}`;
-  const path = pathRows(address).map(row => ({...row,value:state.isDemo && row.name === 'newsId' ? '1' : ''}));
-  const query = Object.entries(params).map(([name,value]) => ({name,value,enabled:state.isDemo}));
-  state.debugEndpointId = endpoint.id;
-  state.apiDebug = debugDraft({method:endpoint.method,address,path,query,headers:[{name:'Accept',value:'application/json',enabled:true}],body:requestBody});
-}
-
-// 打开页面预览或接口调试视图；对应产物完成后进入时自动拉起所需服务，未完成时不自动启动。
-// 接口调试位于“应用产物”视图内：进入时切回该视图并选中接口，保证服务状态与日志入口始终可达。
+// 接口验收与完成后的调试共用同一视图，优先打开当前产物。
 export function openDebug(kind, render) {
   const isPage = kind === 'page';
-  const endpoint = !isPage && (developmentEndpoints(state).find(item => item.id === state.artifact.slice(4) && state.completed.includes(item.name)) || debugEndpoint(state));
-  if (endpoint && (!state.apiDebug || endpoint.id !== state.debugEndpointId)) configureEndpointDebug(endpoint);
+  const endpoint = !isPage && (debugEndpoints(state).find(item => `api:${item.id}` === state.artifact) || debugEndpoint(state));
+  if (endpoint) {
+    state.debugEndpointId = endpoint.id;
+    state.debugDrafts[endpoint.id] ??= endpointDebugDraft(state, endpoint);
+    state.apiDebug = state.debugDrafts[endpoint.id];
+  }
   if (isPage) {
     state.view = 'preview';
   } else {

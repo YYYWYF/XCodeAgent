@@ -34,7 +34,7 @@ function planFacts(rows) {
 // 应用接口使用自己的请求与响应契约，来源只标明实现需要引用的对象。
 function apiContractPanel(binding, index) {
   const sources = binding.sources.map(source => source.kind === 'custom'
-    ? `${sourceKindLabels.custom} · 开发时补充规则和验收案例`
+    ? `${sourceKindLabels.custom} · 开发时补充编排规则`
     : `${sourceKinds[source.kind]} · ${safe(source.label)}`).join('<br>');
   return `<details class="data-resource" ${index === 0 ? 'open' : ''}>
     <summary><strong>${safe(binding.name)}</strong><code>${safe(binding.method)} ${safe(binding.path)}</code></summary>

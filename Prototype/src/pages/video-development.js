@@ -3,7 +3,8 @@ import { state, safe } from '../state.js';
 import { action } from '../components/video-common.js';
 import { icon } from '../components/icons.js';
 import { factList, subviewHead } from '../components/artifact-detail.js';
-import { debugEndpoint, developmentEndpoints, mappingComplete, mappingEndpoint, mappingFields, mappingResourceReady, mappingValues, pageDataReady, primaryPageName } from '../data/development-data.js';
+import { debugEndpoint, debugEndpoints, developmentEndpoints, mappingComplete, mappingEndpoint, mappingFields, mappingResourceReady, mappingValues, pageDataReady, primaryPageName } from '../data/development-data.js';
+import { canConfirmDebug } from '../data/development-debug.js';
 import { sourceKindLabels, sourceLabel } from '../data/data-journey.js';
 import { apiExchange } from '../components/api-exchange.js';
 import { mappingTableCheck } from './data-plan-document.js';
@@ -36,15 +37,15 @@ function serviceLogPanel(kind) {
   return `<section class="debug-log-dock"><div class="debug-log-dock-head"><strong>${info.title}日志</strong><div class="service-log-toolbar-actions"><button data-action="service-copy-all-${kind}" ${info.logs.length?'':'disabled'}>复制日志</button><button data-action="service-follow-${kind}">${info.following?'暂停跟随':'恢复跟随'}</button><button data-action="close-debug-log" aria-label="关闭日志面板">×</button></div></div><pre class="service-log-content" data-service-log-panel="${kind}" aria-label="${info.title}日志">${logRows || '本次服务暂无日志'}</pre></section>`;
 }
 
-// 在地址栏内提供已完成页面或接口产物的树形快捷选择；未完成的产物不出现在下拉中。
+// 地址栏列出可调试的产物，包括尚待验收的接口。
 function debugArtifactPicker(kind) {
   const pageTarget=kind==='page';
   const pageName = primaryPageName(state);
   const current = debugEndpoint(state);
-  const label = pageTarget ? (state.completed.includes(pageName) ? pageName : '') : current?.name;
-  const endpoints = developmentEndpoints(state).filter(endpoint => state.completed.includes(endpoint.name));
+  const label = pageTarget ? (state.completed.includes(pageName) ? pageName : '') : current && `${current.name} · ${current.method} ${current.path}`;
+  const endpoints = debugEndpoints(state);
   const items = pageTarget ? `<button class="debug-target-item selected" data-select-debug-artifact="page" role="treeitem">${safe(pageName)}</button>`
-    : endpoints.map(endpoint => `<button class="debug-target-item ${endpoint.id===current?.id?'selected':''}" data-select-debug-artifact="api" data-endpoint="${safe(endpoint.id)}" role="treeitem">${safe(endpoint.name)} · ${safe(endpoint.method)}</button>`).join('');
+    : endpoints.map(endpoint => `<button class="debug-target-item ${endpoint.id===current?.id?'selected':''}" data-select-debug-artifact="api" data-endpoint="${safe(endpoint.id)}" role="treeitem"><span>${safe(endpoint.name)}</span><code>${safe(endpoint.method)}</code><code>${safe(endpoint.path)}</code></button>`).join('');
   const empty = `暂无可调试${pageTarget?'页面':'接口'}`;
   return `<details class="debug-target-picker"><summary>${safe(label || empty)}<span class="dd-chevron" aria-hidden="true"></span></summary><div class="debug-target-tree" role="tree">${label ? items : `<button type="button" class="debug-target-item" disabled>${empty}</button>`}</div></details>`;
 }
@@ -54,7 +55,7 @@ function debugShell(kind, content) {
   if (kind === 'api') {
     return `<div class="api-debugger">
       <div class="debug-address-row">${debugArtifactPicker('api')}${debugServiceToolbar('backend')}</div>
-      <div class="api-debug-content">${content}</div>${state.debugLogOpen ? serviceLogPanel('backend') : ''}</div>`;
+      <div class="api-debug-content" data-keep-scroll="debug:${safe(state.debugEndpointId)}">${content}</div>${state.debugLogOpen ? serviceLogPanel('backend') : ''}</div>`;
   }
   const address = state.frontendServiceRunning ? state.pageDebugUrl || 'http://localhost:5173' : 'about:blank';
   return `<div class="page-debugger"><div class="debug-header-stack"><div class="api-request-row debug-address-row">
@@ -70,14 +71,26 @@ function debugEmptyPanel(kind) {
   return debugShell(kind, `<div class="panel-empty">完成${isPage ? '「' + safe(primaryPageName(state)) + '」' : '接口'}开发后即可在此${isPage ? '选择页面并预览调试' : '选择接口并发送调试请求'}。</div>`);
 }
 
-// 开发接口复用外部接口的请求与响应区域，保留已完成接口切换和服务日志。
+// 开发接口复用外部接口的请求与响应区域，保留接口切换和服务日志。
 function apiDebugPanel() {
-  return debugEndpoint(state) && state.apiDebug ? debugShell('api',apiExchange(state.apiDebug)) : debugEmptyPanel('api');
+  return debugEndpoint(state) && state.apiDebug ? debugShell('api',apiExchange(state.apiDebug,{ starting:state.serviceStarting.backend })) : debugEmptyPanel('api');
 }
 
-// 接口调试视图：在接口产物内打开调试面板，顶部可返回接口概览。
+// 固定操作区独立于响应和日志的滚动，返回概览不会自动完成任务。
 export function apiDebugCenter() {
-  return `${subviewHead({ back: state.artifact, backLabel: '返回接口概览', title: safe(debugEndpoint(state)?.name || '接口调试'), note: '调试', actions: `<button type="button" data-action="toggle-debug-log" aria-pressed="${state.debugLogOpen}">服务日志</button>` })}<div class="subview">${apiDebugPanel()}</div>`;
+  const endpoint = debugEndpoint(state);
+  const pending = endpoint && state.dev[endpoint.name] === 'debugging';
+  const header = subviewHead({ back:state.artifact, backLabel:'返回接口概览', title:pending ? '调试验收' : '接口调试' });
+  const draft = state.apiDebug;
+  const ready = canConfirmDebug(draft);
+  const hint = ready ? '请核对响应内容，符合预期后确认验收。'
+    : draft?.changed ? '请求已修改，请重新发送。'
+    : draft?.error || draft?.result ? '请求未成功，请检查后重新发送。' : '发送请求后，核对接口响应。';
+  const footer = pending ? `<footer class="debug-check-actions">
+    <span role="status">${hint}</span>${action('跳过调试验收','debug-skip')}
+    ${action('确认验收通过','debug-confirm',`class="primary" ${ready ? '' : 'disabled'}`)}
+  </footer>` : '';
+  return `${header}<div class="subview">${apiDebugPanel()}</div>${footer}`;
 }
 
 // 在地址栏服务状态下拉区展示对应服务的启停、维护和修复操作。

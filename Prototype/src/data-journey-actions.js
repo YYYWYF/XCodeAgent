@@ -20,7 +20,7 @@ export function confirmDataPlan() {
   if (planChanged) {
     journey.development = { tables:{}, mappings:{}, mappingId:'', orchestrations:{} };
     Object.assign(state, { mappingConfirmed:false, mappingStep:'', mappingDescription:'', mappingGenerating:false, mappingPanel:'',
-      fieldMappings:{}, mappingHints:{}, mappingManualFields:{}, dev:{}, unitTests:{}, debugEndpointId:'' });
+      fieldMappings:{}, mappingHints:{}, mappingManualFields:{}, dev:{}, unitTests:{}, debugChecks:{}, apiDebug:null, debugDrafts:{}, debugEndpointId:'' });
     state.completed = [];
   }
   if (previous && planChanged) {

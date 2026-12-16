@@ -175,7 +175,7 @@ export function draftDataPlan(state) {
     return { ...api, page:page?.name || '', pagePath:page?.path || '',
       ...contract, scope:[page?.name, api.purpose].filter(Boolean).join(' · '), sources:[source],
       logic:binding.sourceType === 'custom'
-        ? '技术规划确定出入参，开发时由用户补充编排规则和验收案例。'
+        ? '技术规划确定出入参，开发时由用户补充编排规则。'
         : api.purpose };
   });
   const references = bindings.flatMap(binding => binding.sources);

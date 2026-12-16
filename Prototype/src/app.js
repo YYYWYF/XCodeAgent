@@ -20,7 +20,7 @@ import { editInventoryField, saveInventoryEditor } from './api-inventory-actions
 import { applyMappingDraft, deliveryServicesReady, developmentEndpoints, mappingComplete, selectMappingEndpoint } from './data/development-data.js';
 import { beginAcceptancePreflight, enterPhase, goOverview, handleAction, openDrawer, selectArtifact, submitChat } from './workbench-actions.js';
 import { openDebug } from './service-runtime.js';
-import { changeOrchestrationList, editOrchestrationField, submitOrchestration } from './orchestration-actions.js';
+import { editOrchestrationField, submitOrchestration } from './orchestration-actions.js';
 import { bindOrchestrationMentions } from './components/orchestration-mentions.js';
 
 import { handleDebugChange, handleDebugClick, handleDebugInput } from './api-debug-actions.js';
@@ -308,7 +308,6 @@ document.addEventListener('keydown', handleExternalCreateKeydown);
 document.addEventListener('change', event => {
   if (changeDesignInput(event.target, render)) return;
   if (handleOpenApiChange(event.target)) return;
-  if (changeOrchestrationList(event.target, render)) return;
   if (handleCreationConfigChange(event.target)) return;
   if (changePlanInput(event.target)) {
     render();

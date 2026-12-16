@@ -72,6 +72,26 @@ export function portalNewsListResponse(params) {
 }
 
 const existingNewsIds = [1, 2];
+// 调试参数按接口配置，与编排规则分开。演示时可以切换参数或直接修改请求。
+const newsFields = {
+  title:'光伏行业市场观察', summary:'本周行业动态与市场分析', dimension:'行情聚焦',
+  publish_date:'2026-12-08', source:'苏州分行', content:'本周光伏行业市场需求稳步增长。'
+};
+export const portalNewsDebugInputs = {
+  'news-create':[{ name:'新增行业资讯', input:newsFields }],
+  'news-list':[
+    { name:'行情聚焦', input:{ dimension:'行情聚焦', current:'1', pageSize:'10' } },
+    { name:'一线扫描', input:{ dimension:'一线扫描', current:'1', pageSize:'10' } }
+  ],
+  'news-update':[{ name:'修改新闻标题', input:{ ...newsFields, newsId:'1', title:'光伏行业市场观察（更新）',
+    category:newsFields.dimension, publishedAt:newsFields.publish_date, sourceName:newsFields.source } }],
+  'news-delete':[
+    { name:'删除已有新闻', input:{ newsId:String(existingNewsIds[0]) } },
+    { name:'新闻不存在', input:{ newsId:'999' } },
+    { name:'编号无效', input:{ newsId:'0' } }
+  ]
+};
+
 export const portalNewsOrchestration = {
   'news-delete':{
     tableName:portalNewsTable.name,
@@ -82,15 +102,9 @@ export const portalNewsOrchestration = {
       ['处理规则（执行顺序、条件与循环）','找到记录后按同一主键删除；仅在删除一条记录时返回成功。'],
       ['特殊情况','查无记录或记录已被删除时，返回 success=false。'],
       ['异常处理','数据操作失败时回滚本次操作，返回 success=false。'],
-      ['业务结果','删除成功返回 success=true；其余情况返回 success=false。'],
-      ['验收案例','验证已有新闻、查无记录和无效编号。每组案例使用独立的演示数据。']
+      ['业务结果','删除成功返回 success=true；其余情况返回 success=false。']
     ],
-    cases:[
-      { name:'删除已有新闻', input:{ newsId:String(existingNewsIds[0]) }, expected:{ success:'true' } },
-      { name:'新闻不存在', input:{ newsId:'999' }, expected:{ success:'false' } },
-      { name:'编号无效', input:{ newsId:'0' }, expected:{ success:'false' } }
-    ],
-    // 模拟器只根据请求和演示数据计算结果，验收预期仍由案例单独声明。
+    // 各次调试独立，便于重复演示。
     response:({ newsId }) => ({ success:existingNewsIds.includes(Number(newsId)) })
   }
 };

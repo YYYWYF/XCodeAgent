@@ -47,6 +47,7 @@ export function addressPreview(draft, base) {
 export function debugDraft({ method = 'GET', address = '', path = [], query = [], headers = [], body = '' } = {}) {
   return {
     method,address,path:pathRows(address,structuredClone(path)),query:structuredClone(query),headers:structuredClone(headers),body,
+    presets:[], preset:'', initialFields:{method,address,path:pathRows(address),query:query.map(row=>({...row,value:'',enabled:false})),body:'',requestTab:'params'},
     auth:'none', token:'', username:'', password:'', timeout:'30000', redirects:true,
     requestTab:body ? 'body' : 'params', responseTab:'body', responseView:'formatted',
     result:null, history:[], error:''

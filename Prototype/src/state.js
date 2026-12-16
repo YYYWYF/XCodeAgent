@@ -9,8 +9,8 @@ export function blankProjectState() {
     view: 'artifacts', artifact: '', paneView: '', drawer: null, section: '概览', treeCollapsed: { materials:true }, treeQuery: '', focusItem: '',
     designStep: 0, designInputs: {}, designResults: {}, designPickerId: '',
     requirementFeedback: '', planFeedback: '',
-    // dev 记录每个进行中产物的开发步骤，completed 是已完成产物，unitTests 记录单元测试选择，chats 按产物保存修改对话。
-    dev: {}, completed: [], unitTests: {}, chats: {}, clarifyFirst: true,
+    // dev 记录每个进行中产物的开发步骤，completed 是已完成产物，unitTests 和 debugChecks 分别记录单测与调试验收结果，chats 按产物保存修改对话。
+    dev: {}, completed: [], unitTests: {}, debugChecks: {}, chats: {}, clarifyFirst: true,
     mappingStep: '', mappingConfirmed: false, mappingDescription: '', mappingPanel: '', mappingGenerating: false,
     mappingManualFields: {}, fieldMappings: {}, mappingHints: {},
     testStep: 0, performanceSkipped: false, reviewStep: 0, accepted: false, released: false, releaseNote: '', acceptanceReminderDismissed: false,
@@ -21,7 +21,7 @@ export function blankProjectState() {
     frontendServiceRunning: false, backendServiceRunning: false, serviceStarting: { frontend:false, backend:false },
     pageDebugUrl: 'http://localhost:5173', debugServiceMenuOpen: false, debugLogOpen: false,
     serviceLogs: {frontend:[],backend:[]}, serviceLogFollowing: {frontend:true,backend:true}, serviceRepairStep: '', serviceFailure: '',
-    apiDebug: null,
+    apiDebug: null, debugDrafts: {},
     selectedFilePath: 'docs/requirement-spec.md', debugEndpointId: '',
     acceptancePreflightStatus: 'idle', acceptancePreflightOriginPhase: null, acceptancePreflightServices: {frontend:'idle',backend:'idle'},
     acceptancePreflightError: '', acceptancePreflightRun: 0,

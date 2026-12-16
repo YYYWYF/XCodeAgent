@@ -12,7 +12,7 @@ export function sectionHeading(glyph, title, extra = '') {
 }
 
 // 步骤条每行最多显示的步骤数，超出后换行。
-const STEP_ROW = 5;
+const STEP_ROW = 6;
 
 // 横向步骤条：设计、规划、开发、测试、审查的进度共用这一种样式，与产物驱动设计稿一致。
 // 已完成显示圈选对勾，进行中显示实心圆点，未开始显示空心圆；名称右侧的短线指向下一步的标记，
@@ -21,11 +21,12 @@ function progressSteps(steps) {
   return steps.map((step, index) => {
     // 换行后行末一步的短线没有指向，不再绘制。
     const rowEnd = (index + 1) % STEP_ROW === 0 && index < steps.length - 1;
-    return `<li class="is-${step.state}${rowEnd ? ' is-row-end' : ''}" aria-current="${step.state === 'active' ? 'step' : 'false'}"><span class="progress-marker" aria-hidden="true">${step.state === 'done' ? icon('check') : ''}</span><strong>${safe(step.name)}</strong>${step.caption ? `<p class="progress-caption">${safe(step.caption)}</p>` : ''}${step.label ? `<p class="progress-state">${safe(step.label)}</p>` : ''}</li>`;
+    const marker = step.label === '已跳过' ? '–' : step.state === 'done' ? icon('check') : '';
+    return `<li class="is-${step.state}${rowEnd ? ' is-row-end' : ''}" aria-current="${step.state === 'active' ? 'step' : 'false'}"><span class="progress-marker" aria-hidden="true">${marker}</span><strong>${safe(step.name)}</strong>${step.caption ? `<p class="progress-caption">${safe(step.caption)}</p>` : ''}${step.label ? `<p class="progress-state">${safe(step.label)}</p>` : ''}</li>`;
   }).join('');
 }
 
-// 步骤条列表：列数随步骤数变化，每行最多五步。
+// 步骤条列表：接口开发的六步在同一行展示。
 function progressList(steps) {
   return `<ol class="progress-steps" style="--steps:${Math.min(steps.length, STEP_ROW)}">${progressSteps(steps)}</ol>`;
 }

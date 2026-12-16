@@ -6,20 +6,15 @@ import { designState } from '../data/artifacts.js';
 import { developmentEndpoints, developmentFiles, developmentOrderHint, developmentProgress, developmentStep, developmentStepName, developmentTasks, endpointMappingFields, endpointSourceReady, mappingDraftOf, pendingDevelopmentTargets } from '../data/development-data.js';
 import { sourceKindLabels, sourceLabel } from '../data/data-journey.js';
 import { orchestrationOf } from '../data/orchestration.js';
-import { orchestrationCases, orchestrationForm, orchestrationReview } from './business-orchestration.js';
+import { orchestrationForm, orchestrationReview } from './business-orchestration.js';
 import { pageSpecTable } from './video-design.js';
 import { ddlPanel } from './data-plan-document.js';
 
 const methodVerbs = { GET: '查询', POST: '新增', PUT: '修改', DELETE: '删除' };
 
-// “开发”主操作：未完成的产物从标题区启动，进行中的显示为继续。
-function startButton(name, kind, step) {
-  return `<button type="button" class="primary" data-action="dev-start" data-name="${safe(name)}" data-kind="${kind}">${icon('play')}${step ? '继续开发' : '开发'}</button>`;
-}
-
-// 执行过程中提供“停止执行”，停止后回到任务确认。
-function stopLink(name, step) {
-  return ['running', 'tested'].includes(step) ? `<button type="button" class="section-link" data-action="dev-stop" data-name="${safe(name)}">停止执行</button>` : '';
+// 任务详情把主操作放在当前步骤内，标题区只留辅助工具。
+function startButton(name, kind) {
+  return `<button type="button" class="primary" data-action="dev-start" data-name="${safe(name)}" data-kind="${kind}">开始开发</button>`;
 }
 
 // 标题区右侧的刷新入口。
@@ -35,14 +30,15 @@ function relatedApis(endpoints) {
   }).join('');
 }
 
-// “当前步骤”说明：按产物所处的开发步骤给出待处理事项和对应操作；尚未开始时入口只在标题区，这里不重复放按钮。
+// 所有接口共用开发步骤，仅在前置检查时按数据来源收集规则或核对字段。
 function developmentBlock(name, kind, key, step) {
   const endpoint = kind === 'api' ? developmentEndpoints(state).find(item => item.name === name) : null;
   const source = endpoint?.sources?.[0];
   const orchestration = source?.kind === 'custom' ? orchestrationOf(state, endpoint) : null;
   const current = step ? developmentStepName(state, name) : '';
-  if (step === 'orchestration') return stepBlock('定义业务编排', orchestrationForm(orchestration, endpoint), '', current);
-  if (!step && !state.completed.includes(name)) return stepBlock('尚未开始开发', '<p>点击右上角的「开发」开始，系统会依次完成前置检查、任务拆解、编码和单元测试。</p>');
+  if (step === 'orchestration') return stepBlock('定义业务编排', orchestrationForm(orchestration), '', current);
+  if (!step && !state.completed.includes(name)) return stepBlock('尚未开始开发',
+    `<p>${source?.kind === 'custom' ? '先填写业务编排规则，再生成开发任务。' : endpoint ? '先核对字段映射，再生成开发任务。' : '根据页面需求和关联接口生成开发任务。'}</p>`, startButton(name, kind));
   // 自备数据库的新表要先建表：DDL、复制和确认入口直接放在当前步骤里，不用跳到别的产物。
   if (step === 'mapping' && !endpointSourceReady(state, endpoint)) {
     const table = state.dataJourney.confirmed.newTables.find(item => item.id === source.id);
@@ -55,33 +51,25 @@ function developmentBlock(name, kind, key, step) {
     // 首稿已覆盖全部字段但尚未保存确认时，提示改为“待确认”，与抽屉里的状态保持一致。
     const fields = endpointMappingFields(endpoint);
     const complete = fields.length > 0 && fields.every(field => draft?.fieldMappings?.[field.key]);
-    const stage = confirmed ? '待检测' : complete ? '待确认' : '待配置';
-    const related = `<div class="related-list"><div class="related-api is-static"><span class="related-icon">${icon('api')}</span><span class="related-copy"><code>${safe(endpoint.method)} ${safe(endpoint.path)}</code></span><span class="tag">${stage}</span><button type="button" data-drawer="mapping" data-key="${key}">${confirmed ? '查看映射' : complete ? '去确认' : '去绑定'}</button></div></div>`;
-    return stepBlock(confirmed ? '字段映射已保存' : complete ? '字段映射待确认' : '前置条件需要处理',
-      `<div class="notice">${confirmed ? '字段映射已保存并确认，检测通过后将生成开发任务。' : complete ? '字段映射已生成，请核对后保存并确认；检测通过后生成开发任务。' : '存在未完成或已失效的 API 字段映射。<br>可逐项保存字段映射，全部配置完后点击确认统一检测。'}</div>${related}`,
-      action('确认并检测', 'mapping-check', `class="primary" ${confirmed ? '' : 'disabled'}`), current);
+    const edit = `<button type="button" data-drawer="mapping" data-key="${safe(key)}" class="${confirmed ? '' : 'primary'}">${confirmed ? '查看映射' : complete ? '核对字段映射' : '配置字段映射'}</button>`;
+    return stepBlock(confirmed ? '字段映射已保存' : complete ? '字段映射待确认' : '字段映射待配置',
+      `<p>${confirmed ? '检测通过后将生成开发任务。' : complete ? '已根据接口契约和数据来源生成映射，请核对并保存。' : '请补全请求和返回字段的映射。'}</p>`,
+      edit + (confirmed ? action('确认并检测', 'mapping-check', 'class="primary"') : ''), current);
   }
-  const rows = `<div class="task-live">${developmentTasks(state, name, kind).map(task => `<div class="flow-row"><span>${safe(task.title)}</span><small>${task.status}</small></div>`).join('')}</div>`;
-  if (step === 'task-ready') {
-    return stepBlock('开发任务已生成', `<p>${orchestration ? '请核对任务是否覆盖提交的业务规则与验收案例。' : '请核对本次开发目标、修改范围和验收标准，确认后执行任务。'}</p>${rows}${orchestration ? orchestrationReview(orchestration, endpoint) : ''}`,
-      (orchestration ? action('修改编排', 'orchestration-edit') : action('放弃当前规划', 'task-discard') + action('重新生成', 'task-regenerate')) + action('确认并执行任务', 'task-confirm', 'class="primary"'), current);
+  if (step === 'task-ready' || step === 'running') {
+    const rows = `<div class="task-live">${developmentTasks(state, name, kind).map(task => `<div class="flow-row"><span>${safe(task.title)}</span><small>${task.status}</small></div>`).join('')}</div>`;
+    if (step === 'running') return stepBlock('正在执行开发任务', rows, action('停止执行', 'dev-stop'), current);
+    return stepBlock('开发任务已生成', `${rows}${orchestration ? orchestrationReview(orchestration) : ''}`,
+      (orchestration ? action('修改编排规则', 'orchestration-edit') : '') + action('放弃当前规划', 'task-discard') + action('重新生成', 'task-regenerate') + action('确认并执行任务', 'task-confirm', 'class="primary"'), current);
   }
-  if (step === 'running') return stepBlock('正在执行开发任务', rows, '', current);
-  if (step === 'testing') {
-    if (orchestration) return stepBlock('运行验收案例', '<p>按案例输入调用接口，逐项对照实际响应与预期结果。</p>',
-      action('修改编排', 'orchestration-edit') + action('运行验收案例', 'orchestration-run', 'class="primary"'), current);
-    return stepBlock('代码开发已完成', '<p>是否执行单元测试，验证实现是否正确？</p>',
-      action('不执行单元测试', 'unit-test-skip') + action('执行单元测试', 'unit-test-run', 'class="primary"'), current);
-  }
-  if (step === 'orchestration-results') {
-    const passed = orchestration.results.every(result => result.passed);
-    return stepBlock('验收结果', `<p>${passed ? '演示响应与预期一致。' : '部分演示响应与预期不一致，请核对差异。'}</p>${orchestrationCases(orchestration, endpoint)}`,
-      action('修改编排', 'orchestration-edit') + action('确认开发完成', 'orchestration-finish', `class="primary" ${passed ? '' : 'disabled'}`), current);
-  }
-  if (step === 'tested') return stepBlock('单元测试执行中', '<p>正在验证实现是否正确，完成后汇总开发结果。</p>', '', current);
+  if (step === 'testing') return stepBlock('代码开发已完成', '<p>运行单元测试，检查代码逻辑是否符合预期。</p>',
+    action('跳过单元测试', 'unit-test-skip') + action('执行单元测试', 'unit-test-run', 'class="primary"'), current);
+  if (step === 'tested') return stepBlock('单元测试执行中', '<p>正在验证代码逻辑。</p>', action('停止执行', 'dev-stop'), current);
+  if (step === 'debugging') return stepBlock('核对接口响应', '<p>在接口调试中发送请求，核对返回结果后确认验收。</p>',
+    action('跳过调试验收', 'debug-skip') + action('进入接口调试', 'open-debug', 'class="primary"'), current);
   // 开发完成：列出文件改动，并指向代码与预览或调试入口。
   const files = developmentFiles(state, name, kind);
-  return stepBlock('开发完成', `<div class="development-files"><p><strong>文件改动　${files.length} 个文件已变更</strong></p><ul class="development-changes">${files.map(file => `<li><code>${file}</code></li>`).join('')}</ul></div>${orchestration ? orchestrationReview(orchestration, endpoint) : ''}`,
+  return stepBlock('开发完成', `<div class="development-files"><p><strong>文件改动　${files.length} 个文件已变更</strong></p><ul class="development-changes">${files.map(file => `<li><code>${file}</code></li>`).join('')}</ul></div>${orchestration ? orchestrationReview(orchestration) : ''}`,
     action('查看代码', 'review-changes') + (kind === 'page' ? action('打开预览', 'open-preview') : action('打开调试', 'open-debug')));
 }
 
@@ -123,11 +111,11 @@ export function pageDetail(page) {
     actions = designed ? '<button type="button" data-pane-view="design">查看设计稿</button>' : '';
     body = spec + related;
   } else {
-    actions = `${done ? '<span class="tag tag-ok">已完成</span>' : startButton(page.name, 'page', step)}${aiEditButton(key)}${designed ? '<button type="button" data-pane-view="design">查看设计稿</button>' : ''}${action('打开预览', 'open-preview', done ? '' : 'disabled title="完成页面开发后可预览"')}${refreshButton()}`;
+    actions = `${done ? '<span class="tag tag-ok">已完成</span>' : ''}${aiEditButton(key)}${designed ? '<button type="button" data-pane-view="design">查看设计稿</button>' : ''}${refreshButton()}`;
     // 开发完成后的下一步提示只在开发阶段出现；测试及之后的阶段不再引导开发或返回测试。
     body = `${done && state.phase === 2 ? developmentHandoff() : ''}`
-      + progressSection('开发进度', developmentProgress(state, page.name, 'page'), { link: stopLink(page.name, step), block: developmentBlock(page.name, 'page', key, step) })
-      + tasksSection(page.name, 'page') + spec + related;
+      + progressSection('开发进度', developmentProgress(state, page.name, 'page'), { block: developmentBlock(page.name, 'page', key, step) })
+      + (done || ['testing','tested'].includes(step) ? tasksSection(page.name, 'page') : '') + spec + related;
   }
   return artifactHeader({ crumbs: ['页面', page.name], glyph: 'page', title: safe(page.name), tag: '新增', meta: safe(page.path), actions }) + body;
 }
@@ -147,7 +135,7 @@ export function apiDetail(api) {
   const developing = state.phase >= 2 && planned;
   const operation = source?.kind === 'feed' ? '调用外部 API' : `${methodVerbs[api.method] || '数据操作'} · ${sourceKindLabels[source?.kind] || '待确定'}`;
   const actions = developing
-    ? `${done ? '<span class="tag tag-ok">已完成</span>' : startButton(api.name, 'api', step)}${custom ? '' : aiEditButton(key)}${action('打开调试', 'open-debug', done ? '' : 'disabled title="完成接口开发后可调试"')}${custom ? '' : action('打开字段映射', 'open-mapping')}${refreshButton()}`
+    ? `${done ? '<span class="tag tag-ok">已完成</span>' : ''}${aiEditButton(key)}${custom || !step && !done || step === 'mapping' ? '' : action('打开字段映射', 'open-mapping')}${refreshButton()}`
     : '<button type="button" data-node="doc:technical">查看技术规划</button>';
   let body = `<section class="artifact-section">${sectionHeading('api', 'API 功能')}<div class="simple-card fact-card"><p>${safe(api.purpose || '暂无功能描述')}</p>${factList([
     ['所属页面', safe(api.page || '—')],
@@ -158,8 +146,8 @@ export function apiDetail(api) {
   if (developing) {
     // 开发完成后的下一步提示只在开发阶段出现；测试及之后的阶段不再引导开发或返回测试。
     body = `${done && state.phase === 2 ? developmentHandoff() : ''}`
-      + progressSection('开发进度', developmentProgress(state, api.name, 'api'), { link: stopLink(api.name, step), block: developmentBlock(api.name, 'api', key, step) })
-      + (custom && (!step && !done || step === 'orchestration') ? '' : tasksSection(api.name, 'api')) + body;
+      + progressSection('开发进度', developmentProgress(state, api.name, 'api'), { block: developmentBlock(api.name, 'api', key, step) })
+      + (done || ['testing','tested','debugging'].includes(step) ? tasksSection(api.name, 'api') : '') + body;
   }
   return artifactHeader({ crumbs: ['接口', ...([api.page].filter(Boolean)), api.name], glyph: 'api', title: safe(api.name), tag: '新增', meta: planned ? `<code>${safe(api.method)} ${safe(api.path)}</code>` : '', actions }) + body;
 }

@@ -1,6 +1,6 @@
 import { createDataJourney, draftDataPlan } from '../src/data/data-journey.js';
 import { portalNewsApis, portalNewsColumns, portalNewsDemoForms, portalNewsExternal, portalNewsTable } from './portal-news.js';
-import { orchestrationSample, resolveOrchestrationResources, simulateAcceptanceCases } from '../src/data/orchestration.js';
+import { orchestrationSample, resolveOrchestrationResources } from '../src/data/orchestration.js';
 
 // AI 辅助说明按字段展示，只在需要核对的映射旁展开。
 // warn = 未找到映射、留待人工填写；info = AI 已填但置信度不高，建议核对。
@@ -75,9 +75,11 @@ export function completedDemo(project) {
     const sample = orchestrationSample(demo, endpoint);
     if (!sample) continue;
     const { resources } = resolveOrchestrationResources(demo, sample.prompt);
-    journey.development.orchestrations[endpoint.id] = { ...sample, resources, results:simulateAcceptanceCases(endpoint, sample.cases, true) };
+    journey.development.orchestrations[endpoint.id] = { ...sample, resources };
   }
   demo.completed = [...journey.pages, ...journey.confirmed.bindings].map(item => item.name);
+  demo.unitTests = Object.fromEntries(demo.completed.map(name => [name,'passed']));
+  demo.debugChecks = Object.fromEntries(journey.confirmed.bindings.map(api => [api.name,'passed']));
   demo.selectedEndpointId = demo.debugEndpointId = '';
   return demo;
 }

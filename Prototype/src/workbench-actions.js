@@ -1,4 +1,5 @@
 import { state } from './state.js';
+import { canConfirmDebug } from './data/development-debug.js';
 import { toast } from './components/feedback.js';
 import { confirmDataPlan, handleDataAction } from './data-journey-actions.js';
 import { applyApiInventoryFeedback, handleInventoryAction } from './api-inventory-actions.js';
@@ -90,16 +91,26 @@ function startDevelopment(name, kind) {
   if (state.dev[name] === 'mapping') prepareInitialMapping(state);
 }
 
-// 模拟任务执行：代码开发完成后等待确认单元测试，测试结束后标记产物开发完成。
+// 只有完成或明确跳过最后一项验证，才计入已完成产物。
+function finishDevelopment(name) {
+  delete state.dev[name];
+  if (!state.completed.includes(name)) state.completed.push(name);
+}
+
+// 单测执行和跳过走相同分支，接口多一步调试验收，页面直接结束。
+function finishUnitTest(name, result) {
+  state.unitTests[name] = result;
+  if (developmentEndpoints(state).some(endpoint => endpoint.name === name)) state.dev[name] = 'debugging';
+  else finishDevelopment(name);
+}
+
+// 异步完成只更新原项目的原任务，不受用户在等待期间切换产物的影响。
 function runDevelopment(name, stage, render) {
+  const tasks = state.dev;
   setTimeout(() => {
-    // 期间产物被停止或步骤已变化时，这次执行不再生效。
-    if (state.dev[name] !== stage) return;
-    if (stage === 'running') state.dev[name] = 'testing';
-    else {
-      delete state.dev[name];
-      state.completed.push(name);
-    }
+    if (state.dev !== tasks || tasks[name] !== stage) return;
+    if (stage === 'running') tasks[name] = 'testing';
+    else finishUnitTest(name, 'passed');
     render();
   }, stage === 'running' ? 1100 : 900);
 }
@@ -230,7 +241,7 @@ export function handleAction(name, render, button) {
   if (handleDesignAction(name, button, render)) return;
   if (handleInventoryAction(name, render, button)) return;
   if (handleDataAction(name, render)) return;
-  if (handleOrchestrationAction(name, button, render)) return;
+  if (handleOrchestrationAction(name, render)) return;
   const target = activeName();
   const step = target ? state.dev[target] : '';
   switch (name) {
@@ -308,17 +319,27 @@ export function handleAction(name, render, button) {
       state.dev[target] = 'running'; runDevelopment(target, 'running', render); break;
     case 'unit-test-run':
     case 'unit-test-skip':
-      if (step !== 'testing' || developmentEndpoints(state).some(endpoint => `api:${endpoint.id}` === state.artifact && endpoint.sources[0]?.kind === 'custom')) return;
+      if (step !== 'testing') return;
       if (name === 'unit-test-run') {
-        state.dev[target] = 'tested'; state.unitTests[target] = 'passed'; runDevelopment(target, 'tested', render);
-      } else {
-        state.unitTests[target] = 'skipped'; delete state.dev[target]; state.completed.push(target);
-      }
+        state.dev[target] = 'tested';
+        runDevelopment(target, 'tested', render);
+      } else finishUnitTest(target, 'skipped');
       break;
+    case 'debug-skip':
+    case 'debug-confirm': {
+      if (step !== 'debugging' || !state.artifact.startsWith('api:')) return;
+      const confirm = name === 'debug-confirm';
+      if (confirm && (state.paneView !== 'debug' || state.artifact !== `api:${state.debugEndpointId}` || !canConfirmDebug(state.apiDebug))) return;
+      state.debugChecks[target] = confirm ? 'passed' : 'skipped';
+      finishDevelopment(target);
+      selectArtifact(state.artifact);
+      state.debugLogOpen = false;
+      break;
+    }
     case 'dev-stop':
       if (!['running','tested'].includes(step)) return;
-      state.dev[target] = 'task-ready';
-      toast('已停止执行，可重新确认任务。');
+      state.dev[target] = step === 'tested' ? 'testing' : 'task-ready';
+      toast(step === 'tested' ? '已停止单元测试。' : '已停止执行，可重新确认任务。');
       break;
     case 'dev-start': startDevelopment(button?.dataset.name, button?.dataset.kind); break;
     case 'review-changes':

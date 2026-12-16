@@ -221,7 +221,7 @@ function applyExternalConfig(action, workspace, operation, render, confirmed = f
         return true;
       }
       workspace.debug = {...debugDraft({method:operation.method,address:operationPath(operation),path:config.path,query:config.query,headers:config.headers,body:config.requestBody}),
-        history:debug.history,auth:debug.auth,token:debug.token,username:debug.username,password:debug.password,timeout:debug.timeout,redirects:debug.redirects};
+        presets:debug.presets,history:debug.history,auth:debug.auth,token:debug.token,username:debug.username,password:debug.password,timeout:debug.timeout,redirects:debug.redirects};
       workspace.tab = 'debug';
     } else {
       const {result} = workspace.debug;

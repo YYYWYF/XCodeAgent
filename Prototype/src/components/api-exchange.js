@@ -1,4 +1,6 @@
 import { safe } from '../state.js';
+import { debugBody } from './debug-body.js';
+import { presetControls, presetEditor } from './debug-presets.js';
 import { addressPreview, httpMethods, jsonTree, jsonTypes, parseBody } from '../data/api-debug.js';
 
 export const requestTabs = [['params','请求参数'],['headers','请求头'],['body','请求体'],['auth','鉴权'],['settings','设置']];
@@ -55,7 +57,7 @@ export function exchangeStructure(raw, descriptions = null) {
 function requestContent(draft) {
   if (draft.requestTab === 'params') return exchangeRows('path','路径参数',draft.path) + exchangeRows('query','查询参数',draft.query);
   if (draft.requestTab === 'headers') return exchangeRows('headers','请求头',draft.headers);
-  if (draft.requestTab === 'body') return `<textarea data-debug-field="body" class="api-json" aria-label="请求体" rows="8" placeholder="输入 JSON 请求体">${safe(draft.body)}</textarea>`;
+  if (draft.requestTab === 'body') return debugBody(draft,exchangeTabs);
   if (draft.requestTab === 'auth') return `<div class="api-exchange-options">
     <label>鉴权类型<select data-debug-field="auth"><option value="none" ${draft.auth === 'none' ? 'selected' : ''}>无鉴权</option><option value="bearer" ${draft.auth === 'bearer' ? 'selected' : ''}>Bearer Token</option><option value="basic" ${draft.auth === 'basic' ? 'selected' : ''}>Basic Auth</option></select></label>
     ${draft.auth === 'bearer' ? `<label>Token<input type="password" autocomplete="off" data-debug-field="token" value="${safe(draft.token)}"></label>`
@@ -70,7 +72,7 @@ function responseContent(draft) {
   if (draft.responseTab === 'history') return draft.history.length ? `<ul class="api-call-history">${draft.history.map((entry,index) => `<li><code>${safe(entry.method)} ${safe(entry.address)}</code><span>${entry.status ? 'HTTP ' + entry.status : '请求失败'}</span><span>${entry.elapsed} ms</span><button type="button" data-api-load-call="${index}">载入参数</button></li>`).join('')}</ul>` : '<p class="muted">暂无调用记录。</p>';
   if (draft.responseTab === 'headers') return result && Object.keys(result.headers).length
     ? `<dl class="api-response-headers">${Object.entries(result.headers).map(([name,value]) => `<dt>${safe(name)}</dt><dd>${safe(value)}</dd>`).join('')}</dl>` : '<p class="muted">暂无响应头。</p>';
-  if (!result) return '<p class="muted">发送请求后在此查看响应体。</p>';
+  if (!result) return draft.error ? '' : '<p class="muted">发送请求后在此查看响应体。</p>';
   if (!result.raw) return '<p class="muted">响应体为空。</p>';
   const {responseView} = draft;
   const body = responseView === 'raw' ? result.raw : JSON.stringify(JSON.parse(result.raw),null,2);
@@ -80,17 +82,22 @@ function responseContent(draft) {
 }
 
 // 外部与开发接口共用请求和响应区，统一地址栏、次级页签和内容间距。
-export function apiExchange(draft, { base = '', addressLabel = '请求地址' } = {}) {
+export function apiExchange(draft, { base = '', addressLabel = '请求地址', starting = false } = {}) {
   const {result} = draft;
   return `<section class="api-exchange" data-api-debug>
+    <section class="request-panel" aria-label="请求">
+    <div class="request-toolbar">
+    <div class="exchange-heading"><strong>请求</strong>${presetControls(draft)}</div>
+    ${presetEditor(draft)}
     <div class="api-exchange-request"><div class="api-exchange-address"><select data-debug-field="method" aria-label="请求方式">${methodOptions(draft.method)}</select>
       <input data-debug-field="address" aria-label="${addressLabel}" value="${safe(draft.address)}" placeholder="${base ? '输入接口路径' : '输入请求地址'}">
-      <button type="button" class="primary" data-api-send>发送</button></div>
+      <button type="button" class="primary" data-api-send ${starting ? 'disabled' : ''}>发送</button></div>
     ${base ? `<code class="api-exchange-url" data-api-url-preview>${safe(addressPreview(draft,base))}</code>` : ''}</div>
     ${exchangeTabs(requestTabs,draft.requestTab,'api-request-tab','请求栏目','api-exchange-tabs')}
-    <div class="api-exchange-content">${requestContent(draft)}</div>
+    </div>
+    <div class="api-exchange-content">${requestContent(draft)}${draft.bodyIssue ? `<p role="alert">${safe(draft.bodyIssue)}</p>` : ''}</div></section>
     <section class="api-exchange-response" aria-label="响应">
-      <div class="api-exchange-status" role="status"><strong>${result ? '上一次响应' : '响应'}</strong>
+      <div class="api-exchange-status exchange-heading" role="status"><strong>响应</strong>
         ${result ? `<span class="tag">${result.status ? 'HTTP ' + result.status : '请求失败'}</span><span>${result.elapsed} ms</span><span>${result.bytes} B</span>` : ''}<span class="muted">模拟调试</span></div>
       ${draft.error || result?.error ? `<p class="notice" role="alert">${safe(draft.error || result.error)}</p>` : ''}
       ${exchangeTabs(responseTabs,draft.responseTab,'api-response-tab','响应栏目','api-exchange-tabs')}

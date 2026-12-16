@@ -1,13 +1,12 @@
 import { aiMappingHints, aiMappingHintsFeed } from '../../showcase/demo-case.js';
 import { portalNewsDemoForms } from '../../showcase/portal-news.js';
-import { orchestrationOf } from './orchestration.js';
 
 const newsListFields = ['total','pageSize','current','list[].sequenceNumber','list[].title','list[].summary','list[].dimension','list[].publishDate','list[].source','list[].content'];
 const draftDefaults = { mappingStep:'', mappingConfirmed:false, mappingDescription:'', fieldMappings:{}, mappingHints:{}, mappingManualFields:{} };
 const backendFiles = { feed:'backend/NewsApiClient.java', table:'backend/NewsMapper.xml', 'new-table':'backend/NewsMapper.xml' };
-const progressNames = ['前置检查','生成任务','代码开发','单元测试','开发完成'];
+const progressNames = ['前置检查','生成任务','代码开发','单元测试','调试验收','开发完成'];
 // 各开发步骤对应的进行中步骤下标与状态文案；空步骤且未完成表示尚未开始。
-const activeSteps = { mapping:[0,'需要处理'], orchestration:[0,'待编排'], 'task-ready':[1,'待确认'], running:[2,'执行中'], testing:[3,'待确认'], tested:[3,'执行中'], 'orchestration-results':[3,'待核对'] };
+const activeSteps = { mapping:[0,'需要处理'], orchestration:[0,'待编排'], 'task-ready':[1,'待确认'], running:[2,'执行中'], testing:[3,'待确认'], tested:[3,'执行中'], debugging:[4,'待验收'] };
 
 // 已确认的技术规划即开发阶段承接的接口清单。
 export function developmentEndpoints(state) {
@@ -24,9 +23,14 @@ export function pageDataReady(state) {
   return developmentEndpoints(state).some(endpoint => state.completed.includes(endpoint.name));
 }
 
-// 调试只选择已完成的接口，当前选择不可用时切换到第一个已完成接口。
+// 单测结束后即可调试，验收前仍计为进行中。入口和调试器的切换列表共用此范围。
+export function debugEndpoints(state) {
+  return developmentEndpoints(state).filter(endpoint => state.completed.includes(endpoint.name) || state.dev[endpoint.name] === 'debugging');
+}
+
+// 只取当前选中的可调试接口，服务入口未指定接口时默认选择第一项。
 export function debugEndpoint(state) {
-  const endpoints = developmentEndpoints(state).filter(endpoint => state.completed.includes(endpoint.name));
+  const endpoints = debugEndpoints(state);
   return endpoints.find(endpoint => endpoint.id === state.debugEndpointId) || endpoints[0];
 }
 
@@ -167,30 +171,28 @@ export function developmentStep(state, name) {
   return state.completed.includes(name) ? '' : state.dev[name] || '';
 }
 
-// 把产物的开发步骤换算成五步进度：done 已完成、active 进行中（带状态文案）、pending 未开始。
+// 接口共用六个步骤，页面保留原有五步。跳过项单独显示，避免误认为已验证。
 export function developmentProgress(state, name, kind) {
-  const noun = kind === 'page' ? '页面' : '接口';
-  const orchestration = kind === 'api' && developmentEndpoints(state).some(endpoint => endpoint.name === name && endpoint.sources[0]?.kind === 'custom');
-  const captions = [orchestration ? '补充规则和案例' : '检查开发条件', `拆解${noun}任务`, `编写${noun}代码`, orchestration ? '对照预期结果' : '验证实现正确', '汇总开发结果'];
+  const api = kind === 'api';
+  const noun = api ? '接口' : '页面';
+  const captions = ['检查开发条件', `拆解${noun}任务`, `编写${noun}代码`, '验证代码逻辑', '核对接口响应', '汇总开发结果'];
   const step = developmentStep(state, name);
-  // 已完成的产物五步全部记为完成，active 取步骤总数即可让每一步都落在 done。
-  const active = state.completed.includes(name) ? captions.length : step ? activeSteps[step][0] : -1;
-  return captions.map((caption, index) => {
+  const active = state.completed.includes(name) ? progressNames.length : step ? activeSteps[step][0] : -1;
+  return progressNames.flatMap((title, index) => {
+    if (!api && title === '调试验收') return [];
+    const check = index === 3 ? state.unitTests[name] : index === 4 ? state.debugChecks[name] : '';
     const phase = index < active ? 'done' : index === active ? 'active' : 'pending';
     const label = phase === 'done'
-      ? (index === 3 && state.unitTests[name] === 'skipped' ? '已跳过' : '已完成')
-      : phase === 'active' ? activeSteps[step][1] : index === 3 ? '待测试' : '未开始';
-    const title = orchestration && index === 3 ? '案例验收' : progressNames[index];
-    return { name:title, caption, state:phase, label };
+      ? (check === 'skipped' ? '已跳过' : check === 'passed' ? '已通过' : '已完成')
+      : phase === 'active' ? activeSteps[step][1] : '未开始';
+    return [{ name:title, caption:captions[index], state:phase, label }];
   });
 }
 
-// 当前开发步骤的中文名称，用于“当前步骤”提示。
+// 概览和详情使用同一套步骤名称。
 export function developmentStepName(state, name) {
   const step = developmentStep(state, name);
-  const index = step && activeSteps[step][0];
-  if (index === 3 && developmentEndpoints(state).some(endpoint => endpoint.name === name && endpoint.sources[0]?.kind === 'custom')) return '案例验收';
-  return step ? progressNames[index] : '';
+  return step ? progressNames[activeSteps[step][0]] : '';
 }
 
 // 生成某个页面或接口的示例开发任务：页面按绑定的接口拆分，接口按契约和数据来源拆分。
@@ -201,7 +203,7 @@ export function developmentTasks(state, name, kind) {
   const titles = kind === 'page'
     ? pageTasks(state, name)
     : apiTasks(state, developmentEndpoints(state).find(endpoint => endpoint.name === name));
-  const status = finished || ['testing','tested','orchestration-results'].includes(step) ? '已完成' : step === 'running' ? '执行中' : '待执行';
+  const status = finished || ['testing','tested','debugging'].includes(step) ? '已完成' : step === 'running' ? '执行中' : '待执行';
   return titles.map(title => ({ title, status }));
 }
 
@@ -216,12 +218,10 @@ function pageTasks(state, name) {
 function apiTasks(state, endpoint) {
   if (!endpoint) return [];
   const source = endpoint.sources[0];
-  const orchestration = source.kind === 'custom' && orchestrationOf(state, endpoint);
   const sourceTask = source.kind === 'custom' ? '按用户提交的规则实现资源调用、处理流程与异常处理'
     : source.kind === 'feed' ? `调用 ${source.operation} 并适配字段`
     : `按已确认的映射实现「${source.label}」的数据操作`;
-  return [`定义${endpoint.name}的请求和响应`, sourceTask, `实现 ${endpoint.method} ${endpoint.path} 端点控制器`,
-    ...(orchestration ? [`为 ${orchestration.cases.length} 条用户案例准备测试`] : [])];
+  return [`定义${endpoint.name}的请求和响应`, sourceTask, `实现 ${endpoint.method} ${endpoint.path} 端点控制器`];
 }
 
 // 开发完成后列出的文件改动，页面与接口分别对应前端或后端文件。
