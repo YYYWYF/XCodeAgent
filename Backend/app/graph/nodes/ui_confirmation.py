@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from langgraph.config import get_stream_writer
@@ -32,6 +33,8 @@ from app.services.product_plan import (
     deleted_page_ids_from_spec,
     require_current_product_plan,
 )
+from app.services.requirement_material_images import read_ui_reference_images
+from app.services.requirement_materials import visual_references_by_page
 from app.services.ui_design_generation_pool import (
     UI_DESIGN_STATUS_GENERATING,
     UI_DESIGN_STATUS_QUEUED,
@@ -695,6 +698,7 @@ async def _apply_adjust_pages(
                 code_path=code_path,
                 code=code,
                 status="confirmed",
+                screenshot_material_ids=tuple(target.get("screenshot_material_ids") or ()) if prev_code else (),
             )
             _emit_progress(
                 f"设计稿已调整：{name}（第 {seq + 1}/{total} 页完成）",
@@ -712,6 +716,7 @@ async def _apply_adjust_pages(
                 code_path=str(target.get("code_path") or ""),
                 code=str(target.get("code") or ""),
                 status="generation_failed",
+                screenshot_material_ids=tuple(target.get("screenshot_material_ids") or ()) if prev_code else (),
                 error=str(exc),
             )
             _emit_progress(
@@ -806,6 +811,12 @@ async def _enqueue_ui_design_generation(
     workspace = str(workspace_root(state))
     project_dir = str(ui_design_project_dir(workspace))
     spec_pages = {_page_id(p): p for p in _page_list(state) if _page_id(p)}
+    # 只为本次显式重生成读取绑定；选模板不能因为无关材料损坏而失败。
+    raw_actions = action.get("actions") if isinstance(action.get("actions"), list) else [action]
+    references_by_page = visual_references_by_page(
+        workspace, state.get("active_thread_id", ""), list(spec_pages.values()), _deleted_page_ids(state),
+    ) if any(isinstance(item, dict) and item.get("action") == "regenerate" for item in raw_actions) else {}
+    reference_image_cache: dict[tuple[str, ...], tuple[dict[str, Any], ...]] = {}
     existing_pages = {str(p.get("pageId") or ""): p for p in pages}
 
     # 解析 action：支持单页 {pageId, action, templateId?} 或批量 {actions:[...]}。
@@ -841,6 +852,14 @@ async def _enqueue_ui_design_generation(
         if not page_key:
             page_key = derive_page_key(spec_page, used_keys)
             used_keys.add(page_key)
+        selection = references_by_page.get(page_id) if sub_type == "regenerate" else None
+        material_ids = selection["materialIds"] if selection else ()
+        if material_ids and material_ids not in reference_image_cache:
+            try:
+                images = await asyncio.to_thread(read_ui_reference_images, Path(workspace), list(material_ids))
+            except (OSError, ValueError):
+                raise ValueError("页面引用的截图无法读取，请重新选择后再生成。") from None
+            reference_image_cache[material_ids] = tuple(images)
         tasks.append(
             UiDesignGenerationTask(
                 workspace=workspace,
@@ -851,6 +870,9 @@ async def _enqueue_ui_design_generation(
                 page_key=page_key,
                 action=sub_type,
                 template_id=str(item.get("templateId") or "").strip(),
+                screenshot_visual_notes=selection["visualNotes"] if selection else (),
+                screenshot_material_ids=material_ids,
+                screenshot_reference_images=reference_image_cache.get(material_ids, ()),
             )
         )
 

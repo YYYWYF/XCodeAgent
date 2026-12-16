@@ -5,6 +5,8 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { Button, Input } from 'antd'
 import UiDesignConfirmationPanel from '../src/renderer/src/components/Welcome/UiDesignConfirmationPanel'
 import type { WorkflowClarificationAnswers, WorkflowRunPayload } from '../src/renderer/src/typings'
+import { RequirementMaterialReferencesContext } from '../src/renderer/src/service/requirementMaterials'
+import type { RequirementMaterialReference, RequirementMaterialBinding } from '../src/renderer/src/service/requirementMaterials'
 import { installRendererDom } from './rendererDomHarness'
 import { useUiDesignReviewWorkflow } from '../src/renderer/src/components/AiChatPanel/components/MessageList/planningMessageWorkflow'
 
@@ -31,6 +33,9 @@ async function withPanel(run: (context: {
       runId?: string
       structuralInstruction?: string
       preserveProductReply?: boolean
+      materials?: RequirementMaterialReference[]
+      pageBindings?: RequirementMaterialBinding[]
+      savingPageId?: string
     }
   ) => Promise<void>
 }) => Promise<void>): Promise<void> {
@@ -56,6 +61,9 @@ async function withPanel(run: (context: {
       runId?: string
       structuralInstruction?: string
       preserveProductReply?: boolean
+      materials?: RequirementMaterialReference[]
+      pageBindings?: RequirementMaterialBinding[]
+      savingPageId?: string
     } = {}): Promise<void> => {
     const runId = options.runId || 'design-run'
     const structuralInstruction = options.structuralInstruction || ''
@@ -77,9 +85,13 @@ async function withPanel(run: (context: {
       }
     } as unknown as WorkflowRunPayload
     await act(async () => {
-      const element = createElement(ReviewHost, { key: runId, workflow, disabled, showPreview: false,
+      const panel = createElement(ReviewHost, { key: runId, workflow, disabled, showPreview: false,
         onSubmit: (_workflow, answers) => { submissions.push(answers) },
         onTransferToProductAgent: (instruction) => { transfers.push(instruction) } })
+      const element = options.materials ? createElement(RequirementMaterialReferencesContext.Provider, { value: {
+        current: true, references: options.materials, pageBindings: options.pageBindings ?? [], savingPageId: options.savingPageId,
+        retry: () => {}, setBinding: () => {}, readImage: async () => 'data:image/png;base64,aW1hZ2U='
+      } }, panel) : panel
       if (root) root.update(element)
       else root = create(element, {
         /** 为真实 TextArea 的 ref 提供测量和选区所需的最小宿主。 */
@@ -100,6 +112,28 @@ async function withPanel(run: (context: {
 function buttons(root: ReactTestRenderer, role: string) {
   return root.root.findAllByType(Button).filter((button) => String(button.props.className).includes(role))
 }
+
+test('真实确认卡使用当前多图合同，保存参考期间不生成或确认', async () => {
+  await withPanel(async ({ root, render, submissions }) => {
+    const pages = [{ pageId: 'a', name: '页面甲', status: 'pending' }]
+    const materials: RequirementMaterialReference[] = [{ imageIndex: 0, materialId: 'image-a', name: '页面甲.png',
+      pageName: '页面甲', observations: '查询与列表', visualNotes: '上方筛选下方表格' }]
+    const pageBindings: RequirementMaterialBinding[] = [{ pageId: 'a', mode: 'images', materialIds: ['image-a'], primaryMaterialId: 'image-a' }]
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { materials, pageBindings })
+    assert.match(JSON.stringify(root().toJSON()), /设计参考/)
+    assert.match(JSON.stringify(root().toJSON()), /截图参考 1/)
+    assert.match(JSON.stringify(root().toJSON()), /查看原图/)
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { materials, pageBindings, savingPageId: 'a' })
+    const next = buttons(root(), 'ui-design-confirm-all-btn')[0]
+    assert.equal(next.props.disabled, true)
+    assert.equal(buttons(root(), 'ui-design-action-btn-regenerate')[0].props.disabled, true)
+    await act(async () => { next.props.onClick(); buttons(root(), 'ui-design-action-btn-regenerate')[0].props.onClick() })
+    assert.equal(submissions.length, 0)
+    await render(pages, 'requires_user_input', true, true, 'ui_confirmation', { materials, pageBindings })
+    assert.doesNotMatch(JSON.stringify(root().toJSON()), /设计参考|截图参考|查看原图/,
+      '同会话历史卡不展示当前门的引用')
+  })
+})
 
 test('部分已生成和未生成、失败、取消页面均允许下一步并提交显式确认', async () => {
   await withPanel(async ({ root, render, submissions }) => {

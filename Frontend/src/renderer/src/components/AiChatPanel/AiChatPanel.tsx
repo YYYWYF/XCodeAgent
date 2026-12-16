@@ -118,6 +118,10 @@ import { readPageArtifactOverview, readEndpointArtifactOverview } from '../../se
 import { liveBuildTasks, pageDevelopmentPresentation, pageDevelopmentSession, pageUnitTestConfirmationWorkflow } from './pageDevelopmentPresentation'
 import InternalApiDebugPanel from './components/InternalApiDebug'
 import UiDesignPreviewPanel from './components/UiDesignPreviewPanel'
+import {
+  RequirementMaterialReferencesContext,
+  useRequirementMaterialReferences
+} from '../../service/requirementMaterials'
 import MessageList from './components/MessageList'
 import DevelopmentRequestGuide from './components/DevelopmentRequestGuide'
 import AgentErrorCard from '../AgentErrorCard'
@@ -5218,6 +5222,13 @@ export default function AiChatPanel({
     }
   }
 
+  // 当前设计确认卡和右侧预览共享材料摘要；历史分支或历史会话不能读取和改绑。
+  const screenshotReferences = useRequirementMaterialReferences(
+    application.workspaceRoot,
+    currentPlanningWorkflow,
+    isDesignPhase && businessPlanningSessionActive && !planningHistoryOnly && !versionReadOnly
+  )
+
   const layoutControl = versionReadOnly || workspaceOnLeft ? undefined : (
     <RightPanelLayoutControl
       layoutLocked={acceptancePreviewFocus}
@@ -5262,6 +5273,7 @@ export default function AiChatPanel({
       ref={panelRef}
       style={panelStyle}
     >
+      <RequirementMaterialReferencesContext.Provider value={screenshotReferences}>
       {versionReadOnly ? (
         // 历史分支：不保留历史会话，只提供应用文件与应用预览两个只读入口。
         <ReleasedVersionPanel
@@ -6359,6 +6371,7 @@ export default function AiChatPanel({
           </RightPanelContent>
         </div>
       )}
+      </RequirementMaterialReferencesContext.Provider>
     </section>
   )
 }

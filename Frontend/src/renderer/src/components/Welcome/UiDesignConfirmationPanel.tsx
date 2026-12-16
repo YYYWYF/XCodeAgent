@@ -8,7 +8,7 @@ import {
   ReloadOutlined
 } from '@ant-design/icons'
 import { Alert, Button, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type {
   UiDesignIterationOrigin,
@@ -35,6 +35,8 @@ import DesignRenderer from '../DesignRenderer/DesignRenderer'
 import { getAvailableTemplates } from '../../service/templateService'
 import UiDesignTemplatePicker from './UiDesignTemplatePicker'
 import UiDesignFeedback from './UiDesignFeedback'
+import { UiDesignScreenshotReferenceBadge, UiDesignScreenshotReferences } from '../RequirementDescriptionEditor/ScreenshotReferences'
+import { RequirementMaterialReferencesContext } from '../../service/requirementMaterials'
 import './UiDesignConfirmationPanel.less'
 
 const { Paragraph, Text } = Typography
@@ -65,6 +67,8 @@ type PageDesign = {
   error?: string
   /** 用户为本页选中的页面模板 id（后端 ui_confirmation 节点回传），用于回显"已选模板"。 */
   template_id?: string
+  /** 当前生成稿实际读取的图片材料标识，与下次生成设置分开。 */
+  screenshot_material_ids?: string[]
   /** 本轮需求变更状态（后端从 requirement_spec_diff 注入）：added/modified/unchanged/deleted。
    *  旧页面（unchanged）禁用生成/换一换与 / 命令选中。字段缺失（旧数据降级）时不禁用。 */
   change_status?: 'added' | 'modified' | 'unchanged' | 'deleted'
@@ -185,6 +189,15 @@ export default function UiDesignConfirmationPanel({
     retry: refreshUiDesigns } = useUiDesignPagesWithCode(workspaceRoot, rawPages)
   // 终态只来自后台落盘事实，停止请求发出时不提前覆盖成 cancelled。
   const pages = pagesWithCode
+  const materialReferences = useContext(RequirementMaterialReferencesContext)
+  // 同一会话的历史卡也在共享 Provider 内，禁用卡不能展示当前审阅门的引用。
+  const screenshotReferences = disabled ? undefined : materialReferences
+  const savingScreenshotBinding = screenshotReferences?.savingPageId !== undefined
+  const screenshotPages = useMemo(() => pages.flatMap((page) =>
+    page.pageId && !isPageDeleted(page)
+      ? [{ pageId: page.pageId, name: page.name || page.pageId, path: page.path,
+        currentMaterialIds: page.screenshot_material_ids ?? [] }]
+      : []), [pages])
   // 最终确认被后端事实校验拒绝时，直接展示确定性错误而不是只停留在当前页面。
   const validationErrors = useMemo(() => {
     const value = clarification?.validation_errors
@@ -410,7 +423,7 @@ export default function UiDesignConfirmationPanel({
 
   /** 等待在途设计任务结束后提交确认，不要求所有页面生成成功。 */
   const confirmAll = (): void => {
-    if (disabled || uiGenerationInProgress) return
+    if (disabled || uiGenerationInProgress || savingScreenshotBinding) return
     const feedbackText = feedback.trim()
     if (feedbackText) {
       // 确认按钮带有修改意见时仍按 UI 调整提交，不能把意见吞成确认。
@@ -471,7 +484,7 @@ export default function UiDesignConfirmationPanel({
   // queued/generating）的页跳过，避免重复入队。
   const submitPageAction = useCallback(
     (pageId: string, action: 'select_template' | 'regenerate', templateId?: string): void => {
-      if (actingSet.has(pageId)) return
+      if (savingScreenshotBinding || actingSet.has(pageId)) return
       const page = pages.find((p) => (p.pageId || '') === pageId)
       if (page && isPageGenerating(page)) return
       // 并发上限与后端 pool 对齐：用 ref 实时计数已入队页面，避免快速连点时
@@ -491,7 +504,7 @@ export default function UiDesignConfirmationPanel({
       // 无 run 进行中：立即提交单页动作，生成由后台 pool 异步完成。
       flushPendingActions()
     },
-    [actingSet, flushPendingActions, generatingPageIds, isPageGenerating, onActivePageChange, pages, setActingPageIds]
+    [actingSet, flushPendingActions, generatingPageIds, isPageGenerating, onActivePageChange, pages, savingScreenshotBinding, setActingPageIds]
   )
 
   // 从输入框文本解析 @页面名 提及，映射回 pageId。按已知页面名/ID 做最长匹配，
@@ -513,7 +526,7 @@ export default function UiDesignConfirmationPanel({
   const submitAdjustPages = useCallback((): void => {
     // 生成中不发新 run：同 thread 不能并发，提交会被 checkpoint 约束吞掉（点了没反应）。
     // 按钮与 Enter 已各自拦一道，这里再兜一道，覆盖任何新增的调用入口。
-    if (uiGenerationInProgress) return
+    if (uiGenerationInProgress || savingScreenshotBinding) return
     const { pageIds, instruction } = parseMentionedPageIds(feedback)
     if (!instruction) return
     // 'adjust' 是全局哨兵（禁用跳过/进入规划等动作）；同时带上真实目标页 id，
@@ -532,7 +545,7 @@ export default function UiDesignConfirmationPanel({
       __applicationPlanningAction: 'ui_action'
     })
     setFeedback('')
-  }, [feedback, onSubmit, parseMentionedPageIds, uiGenerationInProgress, workflow])
+  }, [feedback, onSubmit, parseMentionedPageIds, savingScreenshotBinding, uiGenerationInProgress, workflow])
 
   // 输入框变更：检测光标前最近的 / 触发提及浮层。
   const handleFeedbackChange = useCallback(
@@ -611,7 +624,7 @@ export default function UiDesignConfirmationPanel({
   const canAdjust = !disabled && feedback.trim().length > 0
   // 生成中禁止**发送**调整指令：同 thread 不能并发 run，此时提交会被 checkpoint 约束吞掉，
   // 表现为"点了没反应"。输入框本身仍可编辑（用户可以先写完再等），只是发不出去。
-  const canSubmitAdjust = canAdjust && !uiGenerationInProgress
+  const canSubmitAdjust = canAdjust && !uiGenerationInProgress && !savingScreenshotBinding
 
   // 在模板选择弹窗中确认选中某个模板。
   const confirmTemplatePick = useCallback(
@@ -767,6 +780,8 @@ export default function UiDesignConfirmationPanel({
         ) : null}
       </header>
 
+      {!disabled ? <UiDesignScreenshotReferences pages={screenshotPages} disabled={uiGenerationInProgress} /> : null}
+
       {productPlanStale ? (
         <Alert
           type="warning"
@@ -870,6 +885,7 @@ export default function UiDesignConfirmationPanel({
                         </span>
                         <div className={cx('ui-design-card-title')}>
                           <Text strong>{page.name || pageId}</Text>
+                          {!disabled ? <UiDesignScreenshotReferenceBadge pageId={pageId} /> : null}
                           {deleted ? (
                             // 不使用 antd 的 color="red" 预设：它注入的 .ant-tag-red / .ant-tag
                             // 规则会压过本组件的配色，导致和开发阶段的"待删除"徽标不一致。
@@ -913,7 +929,7 @@ export default function UiDesignConfirmationPanel({
                         ) : (
                           <Button
                             className={cx('ui-design-action-btn')}
-                            disabled={disabled || generating || templates.length === 0 || !isPageActionable(page)}
+                            disabled={disabled || savingScreenshotBinding || generating || templates.length === 0 || !isPageActionable(page)}
                             icon={<LayoutOutlined />}
                             onClick={() => setTemplatePickerFor(pageId)}
                             title={!isPageActionable(page) ? '旧页面（需求未变更），无需重新生成' : templates.length === 0 ? '暂无可用页面模板' : '选择模板定版式，由 AI 填入本页内容并重新生成（需等待）'}
@@ -944,7 +960,7 @@ export default function UiDesignConfirmationPanel({
                         ) : (
                           <Button
                             className={cx('ui-design-action-btn')}
-                            disabled={disabled || generating || !isPageActionable(page)}
+                            disabled={disabled || savingScreenshotBinding || generating || !isPageActionable(page)}
                             icon={<ReloadOutlined />}
                             onClick={() => submitPageAction(pageId, 'regenerate')}
                             title={!isPageActionable(page) ? '旧页面（需求未变更），无需重新生成' : page.code ? '重新生成本页设计稿' : '生成本页设计稿'}
@@ -1088,6 +1104,7 @@ export default function UiDesignConfirmationPanel({
                           待删除
                         </Tag>
                       ) : null}
+                      {!disabled ? <UiDesignScreenshotReferenceBadge pageId={pageId} /> : null}
                       {/* 迭代归属：这个页面上次是哪个版本设计的 / 哪个版本该设计却没设计。
                           数据来自后端按迭代记录的页面计划与产出事实。 */}
                       <IterationBadge
@@ -1156,7 +1173,7 @@ export default function UiDesignConfirmationPanel({
                   ) : (
                     <Button
                       className={cx('ui-design-action-btn')}
-                      disabled={disabled || generating || templates.length === 0 || !isPageActionable(page)}
+                      disabled={disabled || savingScreenshotBinding || generating || templates.length === 0 || !isPageActionable(page)}
                       icon={<LayoutOutlined />}
                       onClick={() => setTemplatePickerFor(pageId)}
                       title={!isPageActionable(page) ? '旧页面（需求未变更），无需重新生成' : templates.length === 0 ? '暂无可用页面模板' : '选择模板定版式，由 AI 填入本页内容并重新生成（需等待）'}
@@ -1187,7 +1204,7 @@ export default function UiDesignConfirmationPanel({
                   ) : (
                     <Button
                       className={cx('ui-design-action-btn', 'ui-design-action-btn-regenerate')}
-                      disabled={disabled || generating || !isPageActionable(page)}
+                      disabled={disabled || savingScreenshotBinding || generating || !isPageActionable(page)}
                       icon={<ReloadOutlined />}
                       onClick={() => submitPageAction(pageId, 'regenerate')}
                       title={
@@ -1269,7 +1286,7 @@ export default function UiDesignConfirmationPanel({
           <div className={cx('ui-design-confirm-actions')}>
             <Button
               className={cx('ui-design-confirm-all-btn')}
-              disabled={disabled || uiGenerationInProgress}
+              disabled={disabled || uiGenerationInProgress || savingScreenshotBinding}
               onClick={confirmAll}
               size="large"
               type="primary"

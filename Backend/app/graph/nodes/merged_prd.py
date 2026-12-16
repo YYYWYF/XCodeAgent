@@ -17,6 +17,7 @@ from app.services.prd_projection import prd_review_diff
 from app.services.prd_repair import PrdFormatError, PrdFragment
 from app.services.prd_repair_draft import REJECTED_MESSAGE, RepairDraft, remember_failed_draft, take_repair_draft
 from app.services.run_workers import is_run_cancelled_error
+from app.services.requirement_materials import read_requirement_materials
 from app.workspace.prd_documents import (
     LOCK, PENDING, PRD, PRODUCT, persist_prd, prepare_prd, read_prd, retain_rejected_prd, validate_prd_paths,
 )
@@ -120,10 +121,26 @@ def generate_document(state: dict) -> dict:
     if repair:
         text, clarification = repair.candidate, {}
     else:
+        # 只读本次规划线程的候选，同批联合识别内容去重，用户原文与修订基线保持不变。
+        images = read_requirement_materials(
+            state.get("workspace", ""), state.get("active_thread_id", ""),
+        ) if state.get("workflow_scope") == "application_planning" else []
+        observations, seen = [], set()
+        for image in images:
+            key = json.dumps(image.recognition, ensure_ascii=False, sort_keys=True) if image.recognition else ""
+            duplicate = bool(key and key in seen)
+            if key:
+                seen.add(key)
+            observations.append({
+                "name": image.name, "pageName": image.page_name, "observations": image.observations,
+                **({} if duplicate else {"recognition": image.recognition}),
+            })
+        material_context = {"screenshot_observations": tuple(observations)} if observations else {}
         try:
             text, clarification = generate_prd(
                 request, baseline, rounds, _llm_token_callback,
                 allow_questions=rounds < MAX_REQUIREMENT_CLARIFICATION_ROUNDS, capabilities=capabilities,
+                **material_context,
             )
         except TruncatedPrd as exc:
             retained = retain_rejected_prd(root, exc.text)

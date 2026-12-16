@@ -45,7 +45,7 @@ def _apply_reply(reply: AIMessage, baseline: str, allow_questions: bool) -> tupl
 
 
 def revise_prd(model: BaseChatModel, request: str, baseline: str, *, allow_questions: bool,
-               capabilities: str, document_format: str) -> tuple[str, dict]:
+               capabilities: str, document_format: str, material_context: str = "") -> tuple[str, dict]:
     """每次尝试只发一次结构化请求，失败时保留诊断，丢弃整批临时修改。"""
     instructions = [REVISION, document_format, capabilities]
     if allow_questions:
@@ -54,6 +54,9 @@ def revise_prd(model: BaseChatModel, request: str, baseline: str, *, allow_quest
     editor = model.bind_tools([MarkdownEditBatch, ask_user] if allow_questions else [MarkdownEditBatch])
     system = SystemMessage(content="\n".join(instructions))
     original = f"当前原稿：\n{baseline}\n\n用户修改要求与已给出的澄清回答：\n{request}"
+    if material_context:
+        # 材料只进入当前用户数据消息，不能替换原稿或改变批次授权和确认门。
+        original += f"\n\n{material_context}"
     detail = ""
 
     def call_editor() -> AIMessage:

@@ -13,6 +13,7 @@ type UiDesignPageLike = {
   pageId?: string
   status?: string
   code?: string
+  screenshot_material_ids?: string[]
 }
 
 /**
@@ -25,18 +26,22 @@ type UiDesignPageLike = {
 export function mergeUiDesignPageSources<T extends UiDesignPageLike>(
   sourcePages: T[],
   diskCode: Record<string, string>,
-  diskStatus: Record<string, string>
+  diskStatus: Record<string, string>,
+  diskMaterialIds: Record<string, string[]> = {}
 ): T[] {
   const merged = sourcePages.map((page) => {
     const pageId = String(page.pageId || '')
     if (!pageId) return page
     const code = page.code ? undefined : diskCode[pageId]
     const status = diskStatus[pageId]
-    if (!code && (!status || status === page.status)) return page
+    const ids = diskMaterialIds[pageId]
+    const sourcesChanged = ids !== undefined && JSON.stringify(ids) !== JSON.stringify(page.screenshot_material_ids)
+    if (!code && (!status || status === page.status) && !sourcesChanged) return page
     return {
       ...page,
       ...(code ? { code } : {}),
-      ...(status ? { status } : {})
+      ...(status ? { status } : {}),
+      ...(sourcesChanged ? { screenshot_material_ids: ids } : {})
     }
   })
   return merged.every((page, index) => page === sourcePages[index]) ? sourcePages : merged
@@ -91,7 +96,7 @@ export function useUiDesignPagesWithCode<T extends UiDesignPageLike>(
 
   const snapshot = disk.workspace === workspaceRoot ? disk.value : EMPTY_DESIGN_SOURCE
   const pages = useMemo(
-    () => mergeUiDesignPageSources(sourcePages ?? [], snapshot.codes, snapshot.statuses),
+    () => mergeUiDesignPageSources(sourcePages ?? [], snapshot.codes, snapshot.statuses, snapshot.materialIds),
     [sourcePages, snapshot]
   )
   /** 显式重读共享源码源，不要求清单身份或生成状态先发生变化。 */

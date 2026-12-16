@@ -36,6 +36,33 @@
   }
 }
 
+.@{class-prefix}-requirement-editor-input-wrap { position: relative; }
+.@{class-prefix}-requirement-editor-input-wrap--editable textarea.ant-input { padding-right: 40px; }
+.@{class-prefix}-requirement-editor .@{class-prefix}-requirement-editor-expand-button.ant-btn {
+  position: absolute;
+  z-index: 1;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--req-secondary);
+  background: color-mix(in srgb, var(--req-field) 88%, transparent);
+  box-shadow: none;
+
+  &:hover, &:focus-visible {
+    color: var(--req-accent);
+    border-color: transparent;
+    background: color-mix(in srgb, var(--req-accent) 12%, var(--req-field));
+  }
+}
+
 // 独立复用时也可从宿主明亮主题类获得成对配色，不依赖新建应用表单。
 .@{class-prefix}-theme-light .@{class-prefix}-requirement-editor {
   --req-bg: var(--modal-bg, var(--wb-canvas, #fff));
@@ -67,7 +94,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 12px;
   margin-bottom: 8px;
   // 对称内边距配合居中布局，保证文字与图标在按钮边框内水平、垂直对齐。
@@ -77,6 +104,12 @@
     justify-content: center;
     padding: 4px 12px;
   }
+}
+
+.@{class-prefix}-requirement-editor-heading--with-leading {
+  justify-content: flex-start;
+
+  > .@{class-prefix}-requirement-material-actions { margin-inline-start: auto; }
 }
 
 .@{class-prefix}-requirement-editor-actions {

@@ -35,6 +35,28 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve }
 }
 
+test('共享设计稿源发布实际稿来源，来源单独变化也更新且相同数组不重复发布', async () => {
+  let ids = ['image-a']
+  let publications = 0
+  const source = new UiDesignPageSource(async () => [{ pageId: 'home', status: 'confirmed',
+    code: 'tsx', screenshot_material_ids: [...ids] }], () => true)
+  source.subscribe(() => { publications++ })
+  try {
+    await source.refresh()
+    assert.deepEqual(source.snapshot.materialIds.home, ['image-a'])
+    const first = publications
+    await source.refresh()
+    assert.equal(publications, first)
+    ids = ['image-b']
+    await source.refresh()
+    assert.deepEqual(source.snapshot.materialIds.home, ['image-b'])
+    assert.equal(publications, first + 1)
+    ids = []
+    await source.refresh()
+    assert.deepEqual(source.snapshot.materialIds.home, [])
+  } finally { source.dispose() }
+})
+
 test('生成期间串行轮询，终态后停止，无变化不发布新快照', async () => {
   let reads = 0,
     publications = 0

@@ -10,7 +10,7 @@ from unittest.mock import patch
 from app.protocols.ui_design_generation import build_ui_design_generation_stream
 from app.services.ui_design_generation_pool import UiDesignGenerationPool
 from app.services.ui_design_generator import load_page_code
-from app.workspace.spec_documents import load_ui_designs_json, ui_designs_json_path
+from app.workspace.spec_documents import load_ui_designs_json, ui_designs_json_path, write_ui_designs_json
 from app.workspace.prd_documents import PRODUCT, compile_prd, persist_prd
 from tests.test_merged_prd import MARKDOWN
 from tests.test_ui_design_generation_pool import FAKE_CODE
@@ -72,6 +72,8 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
         manifest = load_ui_designs_json(ui_designs_json_path({"workspace": str(self.workspace)}))
         page = manifest["pages"][0]
         old_code = load_page_code(self.project_dir, page["page_key"])
+        page["screenshot_material_ids"] = ["a" * 64]
+        write_ui_designs_json({"workspace": str(self.workspace)}, manifest)
         adjusted = FAKE_CODE.replace("页面设计稿", "调整后设计稿")
         with patch("app.services.ui_design_generation_task.generate_adjusted_page_react_code", return_value=adjusted) as modify:
             result = await self.request("adjust_pages", instruction="把布局改得紧凑一些")
@@ -82,6 +84,8 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(modify.call_args.args[0], self.product["pages"][0])
             self.assertEqual(modify.call_args.args[3:], (old_code, "把布局改得紧凑一些"))
         self.assertEqual(load_page_code(self.project_dir, page["page_key"]), adjusted)
+        latest = load_ui_designs_json(ui_designs_json_path({"workspace": str(self.workspace)}))
+        self.assertEqual(latest["pages"][0]["screenshot_material_ids"], ["a" * 64])
         self.assertEqual(self.product_path.read_bytes(), self.original_product)
         self.assertEqual([page["pageId"] for page in manifest["pages"]], ["orders"])
 

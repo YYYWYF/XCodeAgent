@@ -1,0 +1,365 @@
+// 三类材料列表沿用新建弹窗变量，浅色和深色主题共用同一语义配色。
+.@{class-prefix}-requirement-materials {
+  padding: 12px;
+  border: 1px solid var(--modal-border-strong);
+  border-radius: 8px;
+  background: var(--modal-field);
+  color: var(--modal-text);
+  .ant-btn:focus-visible { outline: 2px solid var(--modal-accent); outline-offset: 2px; }
+}
+.@{class-prefix}-requirement-materials--embedded { margin-top: 8px; }
+.@{class-prefix}-requirement-material-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 0;
+  --material-action-border: color-mix(in srgb, var(--modal-accent) 16%, var(--modal-border));
+
+  > .@{class-prefix}-requirement-material-upload-label {
+    align-self: center;
+    margin-inline-end: 8px;
+    padding-inline: 2px;
+    color: var(--modal-text-secondary);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .@{class-prefix}-requirement-material-start.ant-btn {
+    flex: 0 0 auto;
+    align-self: stretch;
+    min-width: 0;
+    min-height: 0;
+    height: auto;
+    margin-inline-start: -1px;
+    padding-inline: 4px;
+    border-color: var(--material-action-border);
+    border-radius: 0 8px 8px 0;
+    font-weight: 600;
+    white-space: nowrap;
+
+    // 禁用态（未添加材料时）不能用 antd 默认的低对比灰字，否则文字发虚看不清。
+    // 用弹窗语义色把文字提到清晰可读的对比度，同时保持"不可点"的视觉暗示。
+    &:disabled {
+      color: var(--modal-text-secondary);
+      background: color-mix(in srgb, var(--modal-accent) 14%, var(--modal-surface));
+      border-color: var(--material-action-border);
+      opacity: 1;
+    }
+  }
+}
+.@{class-prefix}-requirement-material-upload-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.@{class-prefix}-requirement-material-upload-icon--prd.anticon { color: var(--modal-info); }
+.@{class-prefix}-requirement-material-upload-icon--html.anticon { color: var(--modal-warning, var(--wb-warning)); }
+.@{class-prefix}-requirement-material-upload-icon--image.anticon { color: var(--modal-success, var(--wb-development-completed)); }
+.@{class-prefix}-requirement-material-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--modal-text-secondary);
+  scroll-margin-block-start: 12px;
+}
+.@{class-prefix}-requirement-material-toolbar--embedded {
+  align-self: flex-start;
+  padding: 6px;
+  border: 1px solid var(--material-action-border);
+  border-radius: 8px 0 0 8px;
+  background: transparent;
+}
+.@{class-prefix}-requirement-material-action.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  font-weight: 500;
+  transition: color 0.2s, background-color 0.2s;
+}
+.@{class-prefix}-requirement-material-action--stop.ant-btn {
+  color: var(--modal-text-secondary);
+
+  &:not(:disabled):hover,
+  &:not(:disabled):focus-visible {
+    color: var(--modal-accent);
+    background: color-mix(in srgb, var(--modal-accent) 10%, transparent);
+  }
+}
+.@{class-prefix}-requirement-material-action--remove.ant-btn {
+  color: var(--modal-danger, var(--wb-danger), #ff4d4f);
+  border-color: var(--modal-danger, var(--wb-danger), #ff4d4f);
+
+  &:not(:disabled):hover,
+  &:not(:disabled):focus-visible {
+    color: var(--modal-danger, var(--wb-danger), #ff4d4f);
+    border-color: var(--modal-danger, var(--wb-danger), #ff4d4f);
+    background: color-mix(in srgb, var(--modal-danger, var(--wb-danger), #ff4d4f) 12%, transparent);
+  }
+
+  &:disabled {
+    color: var(--modal-text-secondary);
+    background: transparent;
+    opacity: 0.45;
+  }
+}
+.@{class-prefix}-requirement-material-hint,
+.@{class-prefix}-requirement-material-error {
+  margin: 8px 0 0;
+  color: var(--modal-text-secondary);
+  overflow-wrap: anywhere;
+}
+.@{class-prefix}-requirement-material-error { color: var(--modal-danger); }
+.@{class-prefix}-requirement-material-rules {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.7;
+
+  > .anticon { flex: 0 0 auto; margin-top: 4px; }
+  .@{class-prefix}-requirement-material-rules-text {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    color: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    overflow-wrap: anywhere;
+    .ant-typography-expand { color: var(--modal-accent, var(--wb-accent)); }
+    .ant-typography-expand:focus-visible { outline: 2px solid var(--modal-accent, var(--wb-accent)); outline-offset: 2px; }
+  }
+  .@{class-prefix}-requirement-material-rules-collapse {
+    height: auto;
+    padding: 0 0 0 4px;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--modal-accent, var(--wb-accent));
+    font: inherit;
+    cursor: pointer;
+    &:hover { text-decoration: none; }
+    &:focus-visible { outline: 2px solid var(--modal-accent, var(--wb-accent)); outline-offset: 2px; }
+  }
+}
+.@{class-prefix}-requirement-material-queue-hint {
+  margin: 8px 0 0;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.7;
+}
+// 动画只附着于识别进行中的字符，失败提示和识别结果保持静态。
+.@{class-prefix}-requirement-material-recognition-progress {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  color: var(--modal-accent, var(--wb-accent));
+  background: color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 7%, var(--modal-surface, var(--wb-surface)));
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.9;
+}
+.@{class-prefix}-requirement-material-progress-message {
+  flex: 1;
+  min-width: 0;
+}
+.@{class-prefix}-requirement-material-recognition-time {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.@{class-prefix}-requirement-material-progress-readable {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.@{class-prefix}-requirement-material-progress-wave { white-space: pre-wrap; }
+.@{class-prefix}-requirement-material-progress-character {
+  display: inline-block;
+  white-space: pre;
+  animation: ~"@{class-prefix}-material-recognition-wave" 3.2s ease-in-out infinite;
+}
+@keyframes ~"@{class-prefix}-material-recognition-wave" {
+  0%, 50%, 100% { transform: translateY(0); }
+  25% { transform: translateY(-1.5px); }
+  75% { transform: translateY(1.5px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .@{class-prefix}-requirement-material-progress-character { animation: none; transform: none; }
+}
+.@{class-prefix}-requirement-material-list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.@{class-prefix}-requirement-material-row {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--modal-border);
+  border-radius: 6px;
+  background: var(--modal-surface);
+}
+.@{class-prefix}-requirement-material-name {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--modal-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.@{class-prefix}-requirement-material-evidence {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  color: var(--modal-text);
+  overflow-wrap: anywhere;
+  label > span { display: block; margin-bottom: 4px; color: var(--modal-text-secondary); }
+  p { margin: 0; white-space: pre-wrap; }
+}
+.@{class-prefix}-requirement-material-result-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+.@{class-prefix}-requirement-material-back-to-top.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--modal-border, var(--wb-border));
+  border-radius: 6px;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  background: var(--modal-field, var(--wb-editor));
+
+  &:hover,
+  &:focus-visible {
+    color: var(--modal-accent, var(--wb-accent));
+    border-color: var(--modal-accent, var(--wb-accent));
+    background: color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 10%, var(--modal-surface, var(--wb-surface)));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--modal-accent, var(--wb-accent));
+    outline-offset: 2px;
+  }
+}
+.@{class-prefix}-requirement-material-thumbnail {
+  display: inline-grid;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 48px;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--modal-border);
+  border-radius: 5px;
+  background: var(--modal-field);
+  object-fit: cover;
+}
+
+.@{class-prefix}-requirement-material-status {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-height: 22px;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: var(--modal-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.@{class-prefix}-requirement-material-status--pending {
+  color: var(--modal-warning, var(--wb-warning));
+  border-color: color-mix(in srgb, var(--modal-warning, var(--wb-warning)) 24%, transparent);
+  background: color-mix(in srgb, var(--modal-warning, var(--wb-warning)) 12%, transparent);
+}
+.@{class-prefix}-requirement-material-status--queued {
+  color: var(--modal-accent, var(--wb-accent));
+  border-color: color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 20%, transparent);
+  background: color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 7%, transparent);
+}
+.@{class-prefix}-requirement-material-status--recognized {
+  color: var(--modal-success, var(--wb-development-completed));
+  border-color: color-mix(in srgb, var(--modal-success, var(--wb-development-completed)) 24%, transparent);
+  background: color-mix(in srgb, var(--modal-success, var(--wb-development-completed)) 12%, transparent);
+}
+.@{class-prefix}-requirement-material-status--failed {
+  color: var(--modal-danger, var(--wb-danger));
+  border-color: color-mix(in srgb, var(--modal-danger, var(--wb-danger)) 24%, transparent);
+  background: color-mix(in srgb, var(--modal-danger, var(--wb-danger)) 12%, transparent);
+}
+.@{class-prefix}-requirement-material-status--recognizing {
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--modal-accent) 24%, transparent);
+  border-radius: 999px;
+  color: var(--modal-accent);
+  background: color-mix(in srgb, var(--modal-accent) 12%, transparent);
+  font-weight: 500;
+}
+
+.@{class-prefix}-requirement-material-entry {
+  padding: 10px;
+  border: 1px solid var(--modal-border);
+  border-radius: 6px;
+  background: var(--modal-field);
+
+  > strong { color: var(--modal-text); }
+  ul { margin: 6px 0 0; padding-inline-start: 20px; }
+}
+
+.@{class-prefix}-requirement-material-evidence {
+  details { margin-top: 6px; }
+  summary { color: var(--modal-accent); cursor: pointer; }
+  pre {
+    max-height: 280px;
+    overflow: auto;
+    padding: 10px;
+    border: 1px solid var(--modal-border);
+    border-radius: 6px;
+    background: var(--modal-field);
+    color: var(--modal-text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+.@{class-prefix}-requirement-material-merge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  color: var(--modal-text-secondary);
+}
+
+.@{class-prefix}-requirement-material-merge-progress {
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.@{class-prefix}-requirement-material-merge-error {
+  margin-top: 8px;
+}

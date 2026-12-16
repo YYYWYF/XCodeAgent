@@ -1,0 +1,154 @@
+// 材料查看浮层留在宿主内继承工作台或规划弹窗的明暗主题。
+.@{class-prefix}-screenshot-material-modal {
+  color: var(--modal-text, var(--wb-text));
+
+  .ant-modal-content, .ant-modal-header, .ant-modal-body {
+    color: var(--modal-text, var(--wb-text));
+    background: var(--modal-bg, var(--wb-surface));
+    border-color: var(--modal-border, var(--wb-border));
+  }
+
+  .ant-modal-title, .ant-modal-close { color: var(--modal-text, var(--wb-text)); }
+  .ant-modal-body { max-height: calc(100vh - 180px); overflow: auto; }
+  .ant-modal-mask { background: color-mix(in srgb, var(--modal-text, var(--wb-text)) 24%, transparent); }
+
+  .ant-alert-error {
+    color: var(--modal-text, var(--wb-text));
+    border-color: var(--modal-danger, var(--wb-danger));
+    background: color-mix(in srgb, var(--modal-danger, var(--wb-danger)) 8%, var(--modal-bg, var(--wb-surface)));
+  }
+  .ant-alert-message { color: inherit; }
+}
+
+.@{class-prefix}-screenshot-material-preview {
+  display: grid;
+  min-height: 140px;
+  padding: 12px;
+  border: 1px solid var(--modal-border, var(--wb-border));
+  border-radius: 8px;
+  background: var(--modal-field, var(--wb-editor));
+
+  img { display: block; width: 100%; height: auto; object-fit: contain; }
+  [role='status'] { align-self: center; text-align: center; color: var(--modal-text-secondary, var(--wb-text-secondary)); }
+}
+
+.@{class-prefix}-screenshot-material-summary {
+  margin-top: 16px;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  overflow-wrap: anywhere;
+  strong { color: var(--modal-text, var(--wb-text)); }
+  p { margin: 6px 0; white-space: pre-wrap; }
+}
+
+.@{class-prefix}-ui-design-material-page-reference {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.@{class-prefix}-ui-design-material-view-link {
+  padding: 2px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--modal-accent, var(--wb-accent));
+  font-size: 11px;
+  cursor: pointer;
+
+  &:hover { text-decoration: underline; }
+  &:focus-visible { outline: 2px solid var(--modal-accent, var(--wb-accent)); outline-offset: 2px; }
+}
+
+.@{class-prefix}-ui-design-material-editor {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--modal-border, var(--wb-border));
+}
+
+.@{class-prefix}-ui-design-material-current {
+  margin: 0;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  strong { color: var(--modal-text, var(--wb-text)); }
+}
+
+.@{class-prefix}-ui-design-material-choice {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+
+  .ant-checkbox-wrapper, .ant-radio-wrapper { color: var(--modal-text, var(--wb-text)); }
+}
+
+.@{class-prefix}-ui-design-material-thumbnail {
+  display: grid;
+  width: 112px;
+  min-height: 82px;
+  padding: 4px;
+  gap: 4px;
+  place-items: center;
+  border: 1px solid var(--modal-border, var(--wb-border));
+  border-radius: 6px;
+  background: var(--modal-field, var(--wb-editor));
+  color: var(--modal-accent, var(--wb-accent));
+  cursor: pointer;
+
+  img { display: block; width: 100%; height: 72px; object-fit: contain; }
+  span { font-size: 11px; }
+  &:hover, &:focus-visible { border-color: var(--modal-accent, var(--wb-accent)); }
+  &:focus-visible { outline: 2px solid var(--modal-accent, var(--wb-accent)); outline-offset: 2px; }
+}
+
+.@{class-prefix}-ui-design-materials {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(34vh, 280px);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--modal-border, var(--wb-border));
+  border-radius: 8px;
+  background: var(--modal-surface, var(--wb-surface));
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  .@{class-prefix}-ui-design-material-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+  .@{class-prefix}-ui-design-material-error { color: var(--modal-danger, var(--wb-danger)); }
+  .@{class-prefix}-ui-design-material-list {
+    display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none;
+    li { padding-top: 8px; border-top: 1px solid var(--modal-border, var(--wb-border)); min-width: 0; }
+    p { margin: 4px 0 6px; white-space: pre-wrap; }
+  }
+  .ant-select { width: min(100%, 330px); }
+  .ant-btn, .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+    background: var(--modal-field, var(--wb-editor));
+    color: var(--modal-text, var(--wb-text));
+    border-color: var(--modal-border-strong, var(--wb-border-strong));
+  }
+  .ant-btn:not(:disabled):is(:hover, :focus-visible),
+  .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+  .ant-select-focused:not(.ant-select-disabled) .ant-select-selector {
+    color: var(--modal-accent, var(--wb-accent)); border-color: var(--modal-accent, var(--wb-accent)); box-shadow: none;
+  }
+  .ant-btn:disabled, .ant-select-disabled .ant-select-selection-item, .ant-select-arrow {
+    color: var(--modal-text-secondary, var(--wb-text-secondary));
+  }
+  .ant-btn-primary:not(:disabled) { color: var(--wb-on-accent, #fff); background: var(--modal-accent, var(--wb-accent)); }
+  .ant-radio-wrapper, .ant-checkbox-wrapper { color: var(--modal-text, var(--wb-text)); }
+}
+.@{class-prefix}-ui-design-material-badge {
+  display: inline-flex; align-items: center; flex-shrink: 0; gap: 4px; padding: 0 6px;
+  border: 1px solid var(--wb-accent-border, var(--modal-border-strong)); border-radius: 6px;
+  background: var(--wb-accent-soft, var(--modal-surface-hover)); color: var(--wb-accent, var(--modal-accent));
+  font-size: 11px; line-height: 17px; white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .@{class-prefix}-screenshot-material-modal {
+    .ant-modal { top: 16px; padding-bottom: 16px; }
+    .ant-modal-body { padding: 12px; max-height: calc(100vh - 110px); }
+  }
+}

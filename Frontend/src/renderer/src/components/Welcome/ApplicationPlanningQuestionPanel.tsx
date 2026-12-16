@@ -54,6 +54,7 @@ type Props = {
   ) => void
   rootPath?: string
   workflow: WorkflowRunPayload
+  workspaceRoot?: string
 }
 
 // 为规划问题生成稳定表单字段，确保提交答案能与后端问题一一对应。
@@ -400,7 +401,8 @@ export default function ApplicationPlanningQuestionPanel({
   onReturnHome,
   onSubmit,
   rootPath,
-  workflow
+  workflow,
+  workspaceRoot
 }: Props): ReactElement | null {
   const [form] = Form.useForm<{ answers: WorkflowClarificationAnswers }>()
   const requirementFeedback = Form.useWatch(['answers', 'requirement_spec_feedback'], form) as
@@ -497,6 +499,7 @@ export default function ApplicationPlanningQuestionPanel({
         iterationOrigins={uiDesignIterationOrigins}
         onSubmit={(currentWorkflow, answers) => onSubmit(currentWorkflow, answers)}
         workflow={effectiveWorkflow}
+        workspaceRoot={workspaceRoot}
       />
     )
   }
@@ -679,6 +682,7 @@ export default function ApplicationPlanningQuestionPanel({
         iterationOrigins={uiDesignIterationOrigins}
         onSubmit={(currentWorkflow, answers) => onSubmit(currentWorkflow, answers)}
         workflow={workflow}
+        workspaceRoot={workspaceRoot}
       />
     )
   }

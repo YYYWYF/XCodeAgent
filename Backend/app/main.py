@@ -48,6 +48,10 @@ from app.protocols.application_lifecycle import (
     application_lifecycle_capabilities,
     build_application_lifecycle_ag_ui_stream,
 )
+from app.protocols.requirement_materials import (
+    build_requirement_material_stream,
+    requirement_material_capabilities,
+)
 from app.protocols.application_config_operation import (
     application_config_capabilities,
     build_application_config_ag_ui_stream,
@@ -231,6 +235,7 @@ async def health() -> dict[str, object]:
             "workflow_artifacts": artifact_capabilities(),
             "application_page_planning": application_page_planning_capabilities(),
             "application_lifecycle": application_lifecycle_capabilities(),
+            "requirement_materials": requirement_material_capabilities(),
             "application_config": application_config_capabilities(),
             "application_development_planning": application_development_planning_capabilities(),
             "application_deletion": application_deletion_capabilities(),
@@ -290,6 +295,19 @@ async def run_application_page_planning(
             payload=input_data,
             accept=accept,
         ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/requirement-materials/run")
+async def run_requirement_materials(
+    input_data: dict[str, Any] = Body(...),
+    accept: Optional[str] = Header(default="text/event-stream"),
+) -> StreamingResponse:
+    """通过独立 AG-UI 识别材料或保存视觉引用，不推进原规划。"""
+    return StreamingResponse(
+        build_requirement_material_stream(payload=input_data, settings=settings, accept=accept),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

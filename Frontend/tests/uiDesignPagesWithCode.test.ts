@@ -2,6 +2,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mergeUiDesignPageSources } from '../src/renderer/src/hooks/useUiDesignPagesWithCode'
 
+test('当前稿参考随磁盘生成结果更新，空列表清除旧来源且稳定结果不重渲染', () => {
+  const page = { pageId: 'home', status: 'confirmed', code: 'current', screenshot_material_ids: ['old-image'] }
+  const updated = mergeUiDesignPageSources([page], {}, {}, { home: ['new-image'] })
+  assert.deepEqual(updated[0].screenshot_material_ids, ['new-image'])
+  assert.equal(updated[0].code, 'current')
+  const cleared = mergeUiDesignPageSources(updated, {}, {}, { home: [] })
+  assert.deepEqual(cleared[0].screenshot_material_ids, [])
+  assert.equal(mergeUiDesignPageSources(cleared, {}, {}, { home: [] }), cleared)
+})
+
 /** 重新打开工作区时快照里的页面没有 code，必须从磁盘补回来，否则预览区一片空白。 */
 test('缺 code 的页面从磁盘补回来', () => {
   const merged = mergeUiDesignPageSources(

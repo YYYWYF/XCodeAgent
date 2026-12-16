@@ -1,6 +1,6 @@
 import { Button, Input, Modal, Popover } from 'antd'
 import { FullscreenOutlined, InfoCircleOutlined } from '@ant-design/icons'
-import { useState, type ReactElement } from 'react'
+import { useState, type ReactElement, type ReactNode } from 'react'
 import {
   APPLICATION_REQUIREMENTS_PLACEHOLDER,
   FULL_REQUIREMENTS_TEMPLATE,
@@ -18,6 +18,8 @@ export type RequirementDescriptionEditorProps = {
   placeholder?: string
   rows?: number
   id?: string
+  leadingActions?: ReactNode
+  beforeInput?: ReactNode
 }
 
 /** 追加文本时保留已有内容和换行，仅补足段落之间的空行。 */
@@ -39,7 +41,7 @@ function popupContainer(trigger: HTMLElement): HTMLElement {
 /** 提供独立受控的需求编辑、模板插入、页面追加及可取消的放大编辑。 */
 export default function RequirementDescriptionEditor({
   value = '', onChange, disabled = false, readOnly = false,
-  placeholder = APPLICATION_REQUIREMENTS_PLACEHOLDER, rows = 18, id
+  placeholder = APPLICATION_REQUIREMENTS_PLACEHOLDER, rows = 18, id, leadingActions, beforeInput
 }: RequirementDescriptionEditorProps): ReactElement {
   const [expandedDraft, setExpandedDraft] = useState<string | null>(null)
   const [insertTarget, setInsertTarget] = useState<'main' | 'expanded' | null>(null)
@@ -97,7 +99,7 @@ export default function RequirementDescriptionEditor({
 
   return (
     <div className={cx('requirement-editor', readOnly && 'requirement-editor--readonly')}>
-      {editable && <div className={cx('requirement-editor-heading')}>
+      {editable && <div className={cx('requirement-editor-heading', Boolean(leadingActions) && 'requirement-editor-heading--with-leading')}>
         <span className={cx('requirement-editor-guide-anchor')}>
           <Popover title="需求填写指引" content={<WritingGuide />} trigger={['hover', 'focus']}
             placement="bottomRight" autoAdjustOverflow={{ adjustX: 1, adjustY: 0 }}
@@ -105,17 +107,29 @@ export default function RequirementDescriptionEditor({
             <Button type="link" htmlType="button" icon={<InfoCircleOutlined />}>填写指引</Button>
           </Popover>
         </span>
-        <Button type="link" htmlType="button" icon={<FullscreenOutlined />} onClick={() => setExpandedDraft(value)}>放大编辑</Button>
+        {leadingActions}
       </div>}
-      <Input.TextArea
-        id={id}
-        aria-label="应用需求描述"
-        value={value}
-        rows={rows}
-        autoSize={readOnly ? { minRows: 1, maxRows: rows } : false}
-        disabled={disabled} readOnly={readOnly} placeholder={readOnly ? undefined : placeholder}
-        onChange={(event) => update(event.target.value, false)}
-      />
+      {beforeInput}
+      <div className={cx('requirement-editor-input-wrap', editable && 'requirement-editor-input-wrap--editable')}>
+        {editable && <Button
+          className={cx('requirement-editor-expand-button')}
+          type="text"
+          htmlType="button"
+          icon={<FullscreenOutlined />}
+          title="放大编辑"
+          aria-label="放大编辑"
+          onClick={() => setExpandedDraft(value)}
+        />}
+        <Input.TextArea
+          id={id}
+          aria-label="应用需求描述"
+          value={value}
+          rows={rows}
+          autoSize={readOnly ? { minRows: 1, maxRows: rows } : false}
+          disabled={disabled} readOnly={readOnly} placeholder={readOnly ? undefined : placeholder}
+          onChange={(event) => update(event.target.value, false)}
+        />
+      </div>
       {editable && actions(false)}
       {editable && <>
         <Modal

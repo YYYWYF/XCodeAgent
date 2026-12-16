@@ -44,6 +44,7 @@ export default function ActionTooltip({
       title={title}
       color="var(--req-bg)"
       placement="top"
+      trigger={['hover', 'focus']}
       autoAdjustOverflow={{ adjustX: 0, adjustY: 1 }} zIndex={1150}
       getPopupContainer={getPopupContainer}
       overlayClassName={cx('requirement-editor-tooltip')}

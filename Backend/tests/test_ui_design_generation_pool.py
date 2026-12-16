@@ -78,6 +78,28 @@ class GeneratePageEntryTests(unittest.TestCase):
         self.assertEqual(entry["status"], "confirmed")
         self.assertEqual(entry["code"], FAKE_CODE)
 
+    def test_regenerate_records_actual_screenshot_material_ids(self) -> None:
+        """重生成传递视觉材料并记录本稿实际来源，不提前写设计稿。"""
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,fixture"}}
+        task = _task(self.workspace, self.project_dir, screenshot_visual_notes=("布局",),
+            screenshot_material_ids=("a" * 64,), screenshot_reference_images=(image,))
+        with patch("app.services.ui_design_generation_task.generate_page_react_code", return_value=FAKE_CODE) as model:
+            entry = generate_page_entry(task)
+        self.assertEqual(entry["screenshot_material_ids"], ["a" * 64])
+        self.assertEqual(model.call_args.kwargs["screenshot_reference_images"], (image,))
+
+    def test_adjustment_keeps_original_ids_and_does_not_regenerate(self) -> None:
+        """调整只使用原稿和意见，不读取新绑定或进入初次生成器。"""
+        task = _task(self.workspace, self.project_dir, action="adjust_pages", instruction="缩小标题",
+            screenshot_material_ids=("a" * 64,))
+        with patch("app.services.ui_design_generation_task.load_page_code", return_value=FAKE_CODE), \
+             patch("app.services.ui_design_generation_task.generate_adjusted_page_react_code", return_value=FAKE_CODE) as modify, \
+             patch("app.services.ui_design_generation_task.generate_page_react_code") as generate:
+            entry = generate_page_entry(task)
+        generate.assert_not_called()
+        self.assertEqual(modify.call_args.args[3:], (FAKE_CODE, "缩小标题"))
+        self.assertEqual(entry["screenshot_material_ids"], ["a" * 64])
+
     def test_regenerate_failure_returns_generation_failed(self) -> None:
         """regenerate 抛异常应汇总为 generation_failed 并带 error。"""
 

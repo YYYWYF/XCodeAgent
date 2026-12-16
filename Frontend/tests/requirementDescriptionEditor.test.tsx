@@ -9,9 +9,10 @@ import { initialApplicationDraft } from '../src/renderer/src/components/Welcome/
 import { buildApplicationSchema } from '../src/renderer/src/components/Welcome/utils'
 import type { ApplicationDraft } from '../src/renderer/src/typings'
 
-/** 按实际可见按钮文本定位并触发操作。 */
+/** 按可见文本或无文字按钮的无障碍名称定位并触发操作。 */
 function click(root: ReactTestRenderer, label: string): void {
-  const buttons = root.root.findAllByType('button').filter((node) => node.children.join('') === label)
+  const buttons = root.root.findAllByType('button').filter((node) =>
+    node.children.join('') === label || node.props['aria-label'] === label)
   assert.equal(buttons.length, 1, `应存在唯一可见按钮：${label}`)
   act(() => buttons[0].props.onClick())
 }
@@ -63,6 +64,9 @@ test('受控编辑器支持安全插入、连续页面、常驻指引及可取�
     assert.match(operationHints[0].props.title, /追加或替换/)
     assert.match(operationHints[1].props.title, /保留已填写/)
     assert.equal(input(root).props.value, pages)
+    const expandButton = root.root.findAllByType('button').find((node) => node.props['aria-label'] === '放大编辑')!
+    assert.equal(expandButton.children.length, 0, '放大编辑使用纯图标，不占用按钮文案空间')
+    assert.equal(expandButton.props.title, '放大编辑')
     click(root, '放大编辑')
     act(() => input(root, true).props.onChange({ target: { value: '未确认内容' } }))
     assert.equal(input(root).props.value, pages)

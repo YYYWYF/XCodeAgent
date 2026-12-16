@@ -23,6 +23,7 @@ import { TabHintInput } from './components/TabHintInput'
 import DatasourceConfigFields from './DatasourceConfigFields'
 import ApplicationConfigEditor from './ApplicationConfigEditor'
 import RuniuConfigFields from './RuniuConfigFields'
+import ApplicationRequirementMaterialsFields from './ApplicationRequirementMaterialsFields'
 
 const { Text } = Typography
 
@@ -183,9 +184,17 @@ export default function ApplicationForm({
           className={cx('application-form-scenario')}
           label="应用需求描述"
           name="senario"
-          rules={isSettingsMode ? undefined : [{ required: true, whitespace: true, message: '请输入应用需求描述' }]}
+          rules={isSettingsMode ? undefined : [{
+            /** 允许先补材料，但最终创建仍须通过材料合并和非空文字校验。 */
+            validator: (_rule, value?: string) => value?.trim() ||
+              (!form.getFieldValue('requirementMaterialsMerged') &&
+                (form.getFieldValue('requirementImages')?.length || form.getFieldValue('requirementFiles')?.length))
+              ? Promise.resolve() : Promise.reject(new Error('请输入应用需求描述，或添加并合并需求材料。'))
+          }]}
+          dependencies={isSettingsMode ? undefined : ['requirementImages', 'requirementFiles']}
         >
-          <RequirementDescriptionEditor readOnly={isSettingsMode} rows={18} />
+          {isSettingsMode ? <RequirementDescriptionEditor readOnly rows={18} /> :
+            <ApplicationRequirementMaterialsFields form={form} disabled={disabled} />}
         </Form.Item>
         <Form.Item
           label="码云地址"

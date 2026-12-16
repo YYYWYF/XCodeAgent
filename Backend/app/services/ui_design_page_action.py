@@ -55,6 +55,8 @@ async def submit_page_design(
         workspace=str(root), project_id="", project_dir=str(setup["project_dir"]),
         page_id=page_id, spec_page=matches[0], page_key=page_key, action=action,
         template_id=template_id, instruction=instruction,
+        # 修改保留实际原稿的来源标识；不为开发阶段重生成新增截图绑定能力。
+        screenshot_material_ids=tuple(current.get("screenshot_material_ids") or ()) if action == "adjust_pages" else (),
     )
     accepted = await pool.submit([task])
     return {"pageId": page_id, "accepted": page_id in accepted,

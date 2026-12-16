@@ -1,14 +1,15 @@
 import { getUiDesignGeneration } from '../service/uiDesignCancellation'
 
-export type DesignPageSource = { pageId?: string; status?: string; code?: string; codeReadError?: string }
+export type DesignPageSource = { pageId?: string; status?: string; code?: string; codeReadError?: string; screenshot_material_ids?: string[] }
 export type DesignSourceSnapshot = {
   codes: Record<string, string>
   statuses: Record<string, string>
   pageErrors: Record<string, string>
+  materialIds: Record<string, string[]>
   loading: boolean
   error?: string
 }
-export const EMPTY_DESIGN_SOURCE: DesignSourceSnapshot = { codes: {}, statuses: {}, pageErrors: {}, loading: true }
+export const EMPTY_DESIGN_SOURCE: DesignSourceSnapshot = { codes: {}, statuses: {}, pageErrors: {}, materialIds: {}, loading: true }
 const sources = new Map<string, UiDesignPageSource>()
 const readsInFlight = new Map<string, Promise<DesignPageSource[] | undefined>>()
 
@@ -46,9 +47,11 @@ export function readDesignPages(workspace: string): Promise<DesignPageSource[] |
 }
 
 /** 比较磁盘投影，未变化时保持对象身份，避免重复渲染和源码复制。 */
-function sameRecord(left: Record<string, string>, right: Record<string, string>): boolean {
+function sameRecord<T>(left: Record<string, T>, right: Record<string, T>): boolean {
   const keys = Object.keys(left)
-  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key])
+  return keys.length === Object.keys(right).length && keys.every((key) =>
+    left[key] === right[key] || (Array.isArray(left[key]) && Array.isArray(right[key]) &&
+      JSON.stringify(left[key]) === JSON.stringify(right[key])))
 }
 
 /** 判断后台生成池是否仍有待领取或运行中的页面。 */
@@ -72,7 +75,7 @@ export class UiDesignPageSource {
   private publish(next: DesignSourceSnapshot): void {
     if (next.loading === this.snapshot.loading && next.error === this.snapshot.error &&
       sameRecord(next.codes, this.snapshot.codes) && sameRecord(next.statuses, this.snapshot.statuses) &&
-      sameRecord(next.pageErrors, this.snapshot.pageErrors)) return
+      sameRecord(next.pageErrors, this.snapshot.pageErrors) && sameRecord(next.materialIds, this.snapshot.materialIds)) return
     this.snapshot = next
     this.listeners.forEach((listener) => listener(next))
   }
@@ -144,12 +147,16 @@ export class UiDesignPageSource {
       if (pages) {
         // 请求期间若来了新一轮生成信号，旧磁盘结果不能终止新一轮跟进。
         if (!this.refreshPending) this.generating = designPagesGenerating(pages)
-        const next: DesignSourceSnapshot = { codes: {}, statuses: {}, pageErrors: {}, loading: false }
+        const next: DesignSourceSnapshot = { codes: {}, statuses: {}, pageErrors: {}, materialIds: {}, loading: false }
         for (const page of pages) {
           if (!page.pageId) continue
           if (page.code) next.codes[page.pageId] = page.code
           if (page.status) next.statuses[page.pageId] = page.status
           if (page.codeReadError) next.pageErrors[page.pageId] = page.codeReadError
+          // 当前稿来源取实际落盘清单，不使用下次生成的页面绑定冒充。
+          if (Array.isArray(page.screenshot_material_ids)) {
+            next.materialIds[page.pageId] = page.screenshot_material_ids.filter((id) => typeof id === 'string')
+          }
         }
         this.publish(next)
       } else {
