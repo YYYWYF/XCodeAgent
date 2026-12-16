@@ -32,11 +32,9 @@ class TechnicalPlanRevisionRepairToolsTests(TestCase):
         """按当前公共协议解析操作，保持测试与模型输入边界一致。"""
         return TypeAdapter(list[LogicalOperation]).validate_python(list(operations))
 
-    def test_missing_or_valid_proposal_is_rejected(self):
-        """首版纠错不能从空方案开始，已通过校验也不能继续扩展修改。"""
-        with self.assertRaisesRegex(ValueError, "首版纠错需要已有操作"):
-            TechnicalPlanRevisionSession(self.document, {}, self.request, lambda document: [], failed_changeset=None)
-        self.assertNotIn("submit_operations", {tool.name for tool in self._session().tools()})
+    def test_replan_available_until_validation(self):
+        """首版和已有规划均允许重新提交操作，已通过校验则不能继续扩展修改。"""
+        self.assertIn("submit_operations", {tool.name for tool in self._session().tools()})
         valid = TechnicalPlanChangeSet.model_validate(_markdown_changeset(self.plan, self.request, [self.valid]))
         with self.assertRaisesRegex(ValueError, "无需启动"):
             self._session(valid)
@@ -45,7 +43,7 @@ class TechnicalPlanRevisionRepairToolsTests(TestCase):
         """空方案不能结束，替换失败不影响原稿，校验通过后不再接受覆盖。"""
         session = TechnicalPlanRevisionSession(
             self.document, {}, self.request, lambda document: technical_plan_content_errors(parse_source(document["markdown"])),
-            failed_changeset=None, allow_replan=True,
+            failed_changeset=None,
         )
         checks = [RevisionCheck(requirement=self.request, evidence_paths=[self.path])]
         self.assertFalse(session.validate()["ok"])

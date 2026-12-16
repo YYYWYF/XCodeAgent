@@ -3,23 +3,13 @@
 import json
 from typing import Callable
 
-from app.agents.main.technical_plan_line_errors import RowIssue, ScopedIssue
+from app.agents.main.technical_plan_diagnostics import RepairInspection, WholePlanIssues
 from app.agents.main.technical_plan_line_repair import RepairLocationError, RepairStopped
 from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
 from app.agents.main.technical_plan_revision import revise_markdown
 from app.services.run_workers import run_worker
 from app.services.technical_plan_content_changes import technical_plan_revision_binding_errors
-from app.workspace.technical_plan_source import parse_source, preamble
 from app.workspace.technical_plan_tables import section_ranges
-
-
-def generation_diagnostic(error: ValueError) -> str:
-    """保留校验器给出的章节和对象身份，帮助模型判断关联关系，不据此限定修改范围。"""
-    issue = error.issue if isinstance(error, ScopedIssue) else error
-    if isinstance(issue, RowIssue):
-        identity = "、".join(f"{key}={value}" for key, value in issue.identity.items() if value)
-        return f"{error}（{issue.title} {identity}）"
-    return str(error)
 
 
 def _repair_request(requirement: dict) -> str:
@@ -43,6 +33,7 @@ def _repair_request(requirement: dict) -> str:
 def repair_generated_plan(
     text: str, errors: list[str], *, requirement: dict, check: Callable[[str], dict],
     remember: Callable[[str], None], body_only: bool, attempts: int = 3,
+    inspection: RepairInspection | None = None,
 ) -> tuple[dict, str]:
     """仅保留进入修复前的原稿，失败操作留在本次纠错上下文，成功后才交回生成流程。"""
     with run_worker():
@@ -55,25 +46,26 @@ def repair_generated_plan(
     if not sections or (len(sections) == 1 and source.strip().partition("\n")[2].strip() in {"", "无"}):
         raise RepairLocationError(f"技术规划缺少可编辑的正文，已保留原稿。{errors[0]}", 0)
 
-    # 请求参数引用失效等错误会使原稿无法编译。仍可按章节编辑，修改后必须重新完整编译。
-    prefix = preamble({}) if body_only else ""
-    try:
-        before = parse_source(source, prefix=prefix)
-    except ValueError:
-        before = None
+    product = requirement["confirmed_product_plan"]
+    original = inspection or RepairInspection(text, product)
+    if inspection is None:
+        errors = original.diagnostics(errors)
+
+    def binding_errors(pages: list[dict]) -> list[str]:
+        """即使无关章节损坏，也不允许修复时把原有后端调用改成本地动作。"""
+        return technical_plan_revision_binding_errors(
+            {"pages": original.pages}, {"pages": pages}, product, generation_repair=True,
+        )
 
     def evaluate(patched: dict) -> tuple[dict | None, list[str]]:
-        """检查整批操作的最终结果，原稿能解析时沿用二次修改的业务动作保护。"""
+        """只允许完整校验通过的候选出站；失败时补充独立诊断并核对可读绑定。"""
         try:
             candidate = check(patched["markdown"])
         except ValueError as exc:
-            return None, [generation_diagnostic(exc)]
-        if before is None:
-            return candidate, []
+            issues = exc if isinstance(exc, WholePlanIssues) else WholePlanIssues(patched["markdown"], product, exc)
+            return None, [*issues.errors, *binding_errors(issues.inspection.pages)]
         after = candidate["plan"] if body_only else candidate
-        return candidate, technical_plan_revision_binding_errors(
-            before, after, requirement["confirmed_product_plan"],
-        )
+        return candidate, binding_errors(after["pages"])
 
     output = {}
     candidate, failures = revise_markdown(

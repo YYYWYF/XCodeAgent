@@ -7,7 +7,8 @@ from typing import Callable
 from app.agents.main.technical_plan_catalog_conflict import CatalogContractConflict
 from app.agents.main.technical_plan_contract_budget import contract_part_prefix
 from app.agents.main.technical_plan_fragment_output import PlanningOutputTruncated
-from app.agents.main.technical_plan_generation_repair import generation_diagnostic, repair_generated_plan
+from app.agents.main.technical_plan_diagnostics import WholePlanIssues
+from app.agents.main.technical_plan_generation_repair import repair_generated_plan
 from app.agents.main.technical_plan_line_repair import RepairLocationError, RepairStopped, repair_lines, retain
 from app.services.run_workers import run_worker
 from app.services.technical_planning_output import planning_step
@@ -59,7 +60,12 @@ def generate_fragment(
 
     def check(text: str) -> dict:
         """每次替换后重新解析整个片段，只有完整通过的结果才能发布。"""
-        return deepcopy(validate(parse(text)))
+        try:
+            return deepcopy(validate(parse(text)))
+        except ValueError as error:
+            if key != "whole":
+                raise
+            raise WholePlanIssues(text, requirement["confirmed_product_plan"], error) from error
 
     def remember(text: str) -> None:
         """保存尚未校验通过的原文，保留已成功的兄弟片段。"""
@@ -113,9 +119,9 @@ def generate_fragment(
                 exc.source = output
                 raise
             logger.warning("technical_plan_fragment_repair: fragment=%s error=%s", key, exc)
-            if key == "whole":
+            if isinstance(exc, WholePlanIssues):
                 validated, output = repair_generated_plan(
-                    output, [generation_diagnostic(exc)], requirement=requirement,
+                    output, exc.errors, requirement=requirement, inspection=exc.inspection,
                     check=check, remember=remember, body_only=True,
                 )
             else:

@@ -78,7 +78,8 @@ def markdown_blocks(output: str) -> tuple[list, list[str]]:
     return nodes, text.splitlines()
 
 
-def table_rows(node, lines: list[str], columns: set[str], optional: set[str] = frozenset(), *, offset: int = 0) -> list[PlanRow]:
+def table_rows(node, lines: list[str], columns: set[str], optional: set[str] = frozenset(), *, offset: int = 0,
+               row_errors: list[PlanLineError] | None = None) -> list[PlanRow]:
     """表格解析器会自动补列和截列，先按源行核对宽度，禁止静默丢失约束。"""
     if node.type != "table":
         raise ValueError(f"第 {node.map[0]+1} 行应是包含 {'、'.join(sorted(columns))} 的 Markdown 表格。")
@@ -110,9 +111,14 @@ def table_rows(node, lines: list[str], columns: set[str], optional: set[str] = f
         if raw and not raw[-1]:
             raw.pop()
         if len(raw) != len(header):
-            raise PlanLineError("列数与表头不符，联合类型请用 oneOf 或 anyOf。", line + 1 - offset)
+            error = PlanLineError("列数与表头不符，联合类型请用 oneOf 或 anyOf。", line + 1 - offset)
+            if row_errors is None:
+                raise error
+            # 只有失败诊断会收集坏行，不能让坏行中的补列或截列结果成为业务证据。
+            row_errors.append(error)
+            continue
         rows.append(PlanRow(dict(zip(header, cells, strict=True)), line + 1 - offset))
-    if not rows:
+    if not rows and not row_errors:
         raise ValueError(f"第 {node.map[0]+1} 行的表格缺少数据行。")
     return rows
 

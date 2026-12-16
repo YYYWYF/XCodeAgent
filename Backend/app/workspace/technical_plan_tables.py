@@ -7,7 +7,7 @@ import re
 
 from markdown_it.tree import SyntaxTreeNode
 
-from app.agents.main.technical_plan_line_errors import PlanRow, at_row, unique_rows
+from app.agents.main.technical_plan_line_errors import PlanLineError, PlanRow, at_row, unique_rows
 from app.agents.main.technical_plan_markdown_fields import (
     field_schema, flag, section_title, source_blocks, structure_label, table_note, table_rows,
 )
@@ -116,7 +116,8 @@ class Tables:
         for (name, start), end in zip(indexes.items(), ends, strict=True):
             self.pending[name] = nodes[start+1:end]
 
-    def rows(self, title: str, columns: str, *, optional=(), required=False, entity_name: str = "") -> list[dict]:
+    def rows(self, title: str, columns: str, *, optional=(), required=False, entity_name: str = "",
+             row_errors: list[PlanLineError] | None = None) -> list[dict]:
         """校验各列并拆解转义，业务解析器根据表头读值。"""
         self.current = title
         if title not in self.pending:
@@ -126,7 +127,7 @@ class Tables:
         node = _section_table(title, self.pending.pop(title), self.offset, entity_name)
         if node is None:
             return []
-        rows = table_rows(node, self.lines, set(columns.split()), set(optional), offset=self.offset)
+        rows = table_rows(node, self.lines, set(columns.split()), set(optional), offset=self.offset, row_errors=row_errors)
         return [PlanRow({k: html.unescape(v) for k, v in row.items()}, row.number) for row in rows]
 
     def finish(self) -> None:

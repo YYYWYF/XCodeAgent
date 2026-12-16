@@ -356,7 +356,10 @@ class WholeTechnicalPlanTests(TestCase):
         with patch.object(planner, "create_technical_plan", side_effect=compile_candidate), \
              patch.object(planner, "edit_technical_plan_with_agent") as editor:
             with patch.object(planner, "_invoke_prompt_with_chat_model", return_value=DOCUMENT), \
-                 repair_model(DOCUMENT, DOCUMENT, DOCUMENT):
+                 repair_model(DOCUMENT, DOCUMENT), patch(
+                     "app.agents.main.technical_plan_revision.repair_technical_plan_changeset",
+                     side_effect=ValueError("纠错未完成"),
+                 ):
                 plan, errors, _ = _generate_valid_technical_plan(self.state, self.requirement, None)
             self.assertIsNone(plan)
             self.assertIn("技术规划修复未通过", errors[0])

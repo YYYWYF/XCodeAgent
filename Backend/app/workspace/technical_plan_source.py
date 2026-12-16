@@ -16,25 +16,26 @@ def _unique(rows: list[dict], key: str) -> list[dict]:
     return rows
 
 
+def entity_field(item: dict) -> dict:
+    """按原行检查字段，供正式编译和失败后的逐行诊断共用。"""
+    with at_row(item):
+        field = {"name": item["字段"], "label": item["名称"], "type": item["类型"],
+                 "required": flag(item["必填"], "必填"), "description": item["说明"]}
+        raw = item.get("枚举值", "")
+        if field["type"] == "enum":
+            values = names(raw, identifiers=False)
+            if not values:
+                raise ValueError(f"枚举字段 {item['字段']} 缺少枚举值。")
+            field["enum_values"] = values
+        elif raw not in {"", "无", MISSING}:
+            raise ValueError("只有枚举字段才能填写枚举值。")
+        return field
+
+
 def read_entity_fields(doc: Tables, title: str, entity_name: str = "") -> list[dict]:
     """整篇和分段生成共用字段表的必填、枚举及重复字段检查。"""
-    result = []
     fields = doc.rows(title, "字段 名称 类型 必填 说明", optional={"枚举值"}, required=True, entity_name=entity_name)
-    for item in unique_rows(fields, "字段"):
-        with at_row(item):
-            field = {"name": item["字段"], "label": item["名称"], "type": item["类型"],
-                     "required": flag(item["必填"], "必填"), "description": item["说明"]}
-            # 仅非枚举字段可用破折号占位，避免吞掉真实的枚举内容。
-            raw = item.get("枚举值", "")
-            if field["type"] == "enum":
-                values = names(raw, identifiers=False)
-                if not values:
-                    raise ValueError(f"枚举字段 {item['字段']} 缺少枚举值。")
-                field["enum_values"] = values
-            elif raw not in {"", "无", MISSING}:
-                raise ValueError("只有枚举字段才能填写枚举值。")
-            result.append(field)
-    return result
+    return [entity_field(item) for item in unique_rows(fields, "字段")]
 
 
 def _entities(doc: Tables) -> list[dict]:
@@ -50,28 +51,32 @@ def _entities(doc: Tables) -> list[dict]:
     return entities
 
 
+def read_contract(doc: Tables, row: dict, endpoint_rows: list) -> dict:
+    """编译一个独立接口分组，全局身份仍由调用者统一核验。"""
+    with at_row(row):
+        group = {"id": row["标识"], "name": row["名称"], "base_path": row["路径前缀"],
+                 "entity_ids": names(optional_id(row["关联实体"])), "endpoints": [],
+                 "authentication": {"required": flag(row["需要登录"], "需要登录")}}
+    rows = doc.rows("接口 " + group["id"], "接口 名称 方法 路径 请求体 响应体 需要登录 错误码 说明", required=True)
+    endpoint_rows.extend(rows)
+    for item in unique_rows(rows, "接口"):
+        with at_row(item):
+            group["endpoints"].append({
+                "id": item["接口"], "name": item["名称"], "method": item["方法"], "path": item["路径"],
+                "summary": item["说明"], "parameters": [], "error_codes": names(item["错误码"]),
+                "request_schema_ref": optional_id(item["请求体"]) or None,
+                "response_schema_ref": optional_id(item["响应体"]) or None,
+                "authentication": {"required": flag(item["需要登录"], "需要登录")},
+            })
+    read_schemas(doc, group)
+    return group
+
+
 def _contracts(doc: Tables) -> list[dict]:
     """先建接口目录，再按同组引用挂接参数与数据类型。"""
-    contracts, endpoint_rows = [], []
+    endpoint_rows = []
     groups = doc.rows("接口分组", "标识 名称 路径前缀 关联实体 需要登录", required=True)
-    for row in unique_rows(groups, "标识"):
-        with at_row(row):
-            group = {"id": row["标识"], "name": row["名称"], "base_path": row["路径前缀"],
-                     "entity_ids": names(optional_id(row["关联实体"])), "endpoints": [],
-                     "authentication": {"required": flag(row["需要登录"], "需要登录")}}
-        rows = doc.rows("接口 " + group["id"], "接口 名称 方法 路径 请求体 响应体 需要登录 错误码 说明", required=True)
-        endpoint_rows.extend(rows)
-        for item in unique_rows(rows, "接口"):
-            with at_row(item):
-                group["endpoints"].append({
-                    "id": item["接口"], "name": item["名称"], "method": item["方法"], "path": item["路径"],
-                    "summary": item["说明"], "parameters": [], "error_codes": names(item["错误码"]),
-                    "request_schema_ref": optional_id(item["请求体"]) or None,
-                    "response_schema_ref": optional_id(item["响应体"]) or None,
-                    "authentication": {"required": flag(item["需要登录"], "需要登录")},
-                })
-        read_schemas(doc, group)
-        contracts.append(group)
+    contracts = [read_contract(doc, row, endpoint_rows) for row in unique_rows(groups, "标识")]
     unique_rows(endpoint_rows, "接口")
     return contracts
 

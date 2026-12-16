@@ -9,14 +9,15 @@ from app.services.technical_plan_backend_scope import validate_backend_entity_sc
 from app.services.technical_plan_logical_patch import item_identity
 
 
-def technical_plan_revision_binding_errors(before: dict, after: dict, product: dict) -> list[str]:
+def technical_plan_revision_binding_errors(before: dict, after: dict, product: dict, *,
+                                           generation_repair: bool = False) -> list[str]:
     """保留接口合并后仍在产品范围内的后端业务动作，禁止隐式降为本地实现。"""
 
     from app.services.page_implementation_contract import expected_business_action_implementations
 
     errors = []
-    # 整体移除后端是已有的前端方案能力；这里仅保护仍有 API 的接口合并修订。
-    if not after.get("api_contracts"):
+    # 用户主动修订可以整体移除后端。自动纠错没有删除所有已有业务调用的授权。
+    if not generation_repair and not after.get("api_contracts"):
         return errors
     for page in product.get("pages") or []:
         if page.get("_change_status") == "deleted":

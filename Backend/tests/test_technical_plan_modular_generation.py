@@ -231,13 +231,17 @@ class TechnicalPlanModularGenerationTests(TestCase):
             planner, "_invoke_prompt_with_chat_model", side_effect=outputs,
         ) as model, patch.object(planning, "_planning_token_callback"), patch.object(
             planning, "_project_plan_validation_errors", return_value=["跨页面权限需要修复"],
-        ), patch.object(planner, "edit_technical_plan_with_agent") as editor, repair_model([], [], []) as prompts:
+        ), patch.object(planner, "edit_technical_plan_with_agent") as editor, repair_model([], []) as prompts, patch(
+            "app.agents.main.technical_plan_revision.repair_technical_plan_changeset", side_effect=ValueError("纠错未完成"),
+        ) as agent:
             plan, errors, candidate = planning._generate_valid_technical_plan(
                 {}, self.requirement, None, generation_fragments=progress)
         self.assertIsNone(plan)
         self.assertIsNotNone(candidate)
         self.assertIn("跨页面权限需要修复", errors[0])
-        self.assertEqual(len(prompts), 3)
+        self.assertEqual(len(prompts), 2)
+        agent.assert_called_once()
+        self.assertIsNone(agent.call_args.kwargs["failed_changeset"])
         for prompt in prompts:
             self.assertIn(progress["pending"]["original"], prompt)
             self.assertIn("跨页面权限需要修复", prompt)

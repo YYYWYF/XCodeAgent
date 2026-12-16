@@ -46,26 +46,23 @@ class RevisionFinishInput(BaseModel):
 
 
 class TechnicalPlanRevisionSession:
-    """始终从原基线回放，不写磁盘。首版生成纠错仍限定为修复已有操作。"""
+    """首版纠错和已有规划修订均可重提整批局部操作，始终从原基线回放。"""
 
     def __init__(self, document: dict, product: dict, request: str, validate: Callable, *,
-                 failed_changeset: TechnicalPlanChangeSet | None, allow_replan: bool = False) -> None:
-        """已有规划修订可从原稿起步；可用的 Chat 操作必须与原稿及请求一致。"""
+                 failed_changeset: TechnicalPlanChangeSet | None) -> None:
+        """没有有效操作时可从原稿起步，已有操作必须与原稿及请求一致。"""
 
         self.baseline = deepcopy(document)
         self.document = deepcopy(document)
         self.product = deepcopy(product)
         self.request = request
         self.validate_candidate = validate
-        self.allow_replan = allow_replan
         self.slots: list[list[LogicalOperation]] = []
         if failed_changeset is not None:
             changeset = TechnicalPlanChangeSet.model_validate(failed_changeset)
             if changeset.base_sha256 != application_planning_sha256(document) or changeset.intents[0].source_text != request:
                 raise ValueError("纠错方案必须绑定当前原始规划和完整请求，不能另起生成任务。")
             self.slots = [[operation.model_copy(deep=True)] for operation in changeset.intents[0].operations]
-        elif not allow_replan:
-            raise ValueError("首版纠错需要已有操作。")
         self.validated = False
         self.completed = False
         self.errors: list[str] = []
@@ -109,7 +106,7 @@ class TechnicalPlanRevisionSession:
 
     def submit(self, operations: list[LogicalOperation]) -> dict:
         """用完整的新操作批次替代失败方案，逐项编号以便后续单独修正。"""
-        if not self.allow_replan or self.validated:
+        if self.validated:
             return {"ok": False, "error": "当前不能重新提交修改方案。"}
         self.slots = [[operation.model_copy(deep=True)] for operation in operations]
         return self.validate()
@@ -143,7 +140,7 @@ class TechnicalPlanRevisionSession:
             errors = [str(exc)]
         self.errors = list(errors)
         self.validated = not errors
-        retry = "修正已有操作，或用 submit_operations 重新提交完整修改。" if self.allow_replan else "仅纠正上述错误涉及的已有操作槽。"
+        retry = "修正已有操作，或用 submit_operations 重新提交完整修改。"
         return {"ok": self.validated, "errors": errors,
                 "next": "核对原始要求后调用 finish_revision。" if self.validated else retry}
 
@@ -161,7 +158,7 @@ class TechnicalPlanRevisionSession:
         return {"ok": True, "status": "pending_user_confirmation", "message": "已核对并准备待确认版本，请结束工具调用。"}
 
     def tools(self) -> list:
-        """已有规划修订可重新提交操作，其余流程仅开放原有纠错工具。"""
+        """为两种流程提供同一组重提、局部修正和核对工具。"""
 
         def perform(label: str, action: Callable, runtime: ToolRuntime | None = None) -> dict:
             """串行操作同一草稿并发布真实活动，不向 AG-UI 暴露参数或候选正文。"""
@@ -206,7 +203,4 @@ class TechnicalPlanRevisionSession:
 
             return perform("核对本次全部技术修改要求", lambda: self.finish(checks))
 
-        tools = [read_plan, repair_operation, validate_plan, finish_revision]
-        if self.allow_replan:
-            tools.append(submit_operations)
-        return tools
+        return [read_plan, repair_operation, validate_plan, finish_revision, submit_operations]

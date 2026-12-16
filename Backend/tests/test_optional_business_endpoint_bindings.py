@@ -1,7 +1,6 @@
 """验证业务动作可由前端实现，并保持已填写接口引用的严格校验。"""
 
 from copy import deepcopy
-import json
 from unittest import TestCase
 
 from app.agents.main.technical_plan_catalog_parts_validation import validate_registry
@@ -34,14 +33,13 @@ class OptionalBusinessEndpointBindingsTests(TestCase):
         page = {"pageId": product_page["pageId"], "references": {
             "endpoint_dependencies": [], "action_implementations": [],
         }}
-        responses = iter([{"entities": [], "contracts": []}])
         prompts = []
 
         def invoke(prompt):
             """记录真实生成阶段，返回无实体、无接口和无接口绑定的模型结果。"""
 
             prompts.append(prompt)
-            return json.dumps(next(responses), ensure_ascii=False)
+            return "## 实体\n无\n\n## 接口分组\n无"
 
         sections = generate_technical_plan_sections(self.requirement, invoke=invoke)
         plan = create_technical_plan(self.requirement, agent_plan=sections)

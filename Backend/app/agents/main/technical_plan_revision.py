@@ -1,4 +1,4 @@
-"""先由 Chat 生成技术修改，首次及两次重试失败后交给 Agent 完成修改。"""
+"""先由 Chat 生成技术修改，重试耗尽或首版修复方案重复时交给 Agent 接管。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from langgraph.errors import GraphRecursionError
 
 from app.agents.execution_control import RunCancellationMiddleware
 from app.agents.main.technical_plan_fragment_output import check_output_finish
+from app.agents.main.technical_plan_repair_progress import GenerationRepairGuard, GenerationRepairProgress, repeated_proposal
 from app.agents.main.technical_plan_revision_tools import TechnicalPlanRevisionSession
 from app.agents.model_factory import create_chat_model, thinking_disabled_kwargs
 from app.agents.model_operations import observe_model_operation
@@ -97,13 +98,13 @@ def plan_technical_plan_changeset(
 @observe_model_operation("repair_technical_plan", business_stage="technical_planning")
 def repair_technical_plan_changeset(
     requirement_spec: dict, document: dict, request: str, *, failed_changeset: TechnicalPlanChangeSet | None,
-    failures: list[dict], validate_candidate: Callable, allow_replan: bool = True,
+    failures: list[dict], validate_candidate: Callable, generation_repair: bool = False,
 ) -> TechnicalPlanChangeSet:
-    """修订时可基于原稿重新拟定操作，首版纠错只修复已有操作。"""
+    """首版和修订都可从原稿重拟局部操作，只有首版启用无进展检测。"""
 
     session = TechnicalPlanRevisionSession(
         document, requirement_spec.get("confirmed_product_plan") or {}, request, validate_candidate,
-        failed_changeset=failed_changeset, allow_replan=allow_replan,
+        failed_changeset=failed_changeset,
     )
     settings = Settings.from_env()
     model_kwargs = thinking_disabled_kwargs()
@@ -117,11 +118,14 @@ def repair_technical_plan_changeset(
         "已有方案可局部修复时优先用 repair_operation。只改请求涉及的内容和必要关联引用。"
         "禁止整篇重写、修改确认状态或配置。增删单行用 replace 连同相邻行定位，remove 只删除整节。"
         "只删除响应字段时保留实体字段。以下格式只用于查阅相关表格，不要生成整篇规划。\n" + FORMAT
-        if allow_replan else
-        "你只负责修复 Chat 已生成操作的执行或校验错误，不负责生成技术修改方案。"
-        "原始请求仅用于检查纠错不偏离目的，不能重新拆解执行原始请求、补做新的业务要求或重写整批操作。"
-        "无法仅通过纠错完成时明确失败，不接管业务设计。"
     )
+    middleware = [RunCancellationMiddleware(model)]
+    if generation_repair:
+        middleware.append(GenerationRepairGuard(session))
+        instruction += (
+            "\n本次仅修复首版技术规划。旧操作无效、反复失败或缺失时，主动换方案。"
+            "整批重提时包含仍然正确的修正。保留产品功能和已有业务绑定，不得删除功能消错。\n"
+        )
     agent = create_agent(
         name="technical-plan-revision-repair", model=model, tools=session.tools(),
         system_prompt=(
@@ -142,10 +146,10 @@ def repair_technical_plan_changeset(
             f"当前操作槽（从 0 编号）：\n{json.dumps(session.operation_slots(), ensure_ascii=False)}\n"
             f"当前诊断（从 0 编号）：\n{json.dumps(session.errors, ensure_ascii=False)}"
         ),
-        middleware=[RunCancellationMiddleware(model)],
+        middleware=middleware,
     )
     try:
-        task = "完成原始请求中的全部技术修改" if allow_replan else "只修复已有操作的当前错误"
+        task = "修复首版技术规划的全部校验错误" if generation_repair else "完成原始请求中的全部技术修改"
         agent.invoke({"messages": [{"role": "user", "content": f"{task}，通过后核对并结束。"}]},
                      config={"recursion_limit": 80})
     except GraphRecursionError as exc:
@@ -228,25 +232,27 @@ def revise_markdown(
     failures: list[dict] = []
     failed_changeset = None
     label = "修复技术规划" if diagnostics else "生成技术修改"
-    # 只有首版生成修复携带初始诊断，沿用其原有的操作限制和重试预算。
-    allow_replan = not diagnostics
-    correction = "技术修改未通过，正在修复已有操作错误" if diagnostics else "三次技术修改未通过，正在由 Agent 接管修改"
+    # 首版相同错误和相同操作连续出现时提前交接，正式修改仍保持原有三轮预算。
+    progress = GenerationRepairProgress(document, diagnostics) if diagnostics else None
+    correction = "技术规划修复未通过，正在由 Agent 重新制定修复方案" if diagnostics else "三次技术修改未通过，正在由 Agent 接管修改"
     for attempt in range(attempts + 1):
-        if attempt == attempts and not allow_replan and failed_changeset is None:
-            break
-        step: PlanningStep = "repair" if diagnostics or attempt == attempts else "generate"
+        takeover = attempt == attempts or (progress is not None and repeated_proposal(failures))
+        step: PlanningStep = "repair" if diagnostics or takeover else "generate"
         activity_id = emit_technical_planning_activity(
-            f"正在{label}（第 {attempt + 1}/{attempts} 次）" if attempt < attempts else correction,
+            correction if takeover else f"正在{label}（第 {attempt + 1}/{attempts} 次）",
             retry=bool(diagnostics) or attempt > 0, step=step,
         )
         changeset = None
         try:
-            if attempt < attempts:
-                feedback = list(diagnostics)
-                if failures:
+            if not takeover:
+                feedback = list(progress.remaining) if progress else []
+                if progress and progress.accepted:
+                    feedback.append("当前原稿已包含本轮保留的修正，只提交剩余修改，勿重复执行已生效操作。")
+                if failures and (not progress or not progress.accepted or failures[-1]["errors"] != progress.remaining):
                     feedback.append(json.dumps(failures[-1], ensure_ascii=False))
                 response = plan_technical_plan_changeset(
-                    requirement_spec, document, request, allow_clarification=allow_clarification,
+                    requirement_spec, progress.document if progress else document, request,
+                    allow_clarification=allow_clarification,
                     feedback=feedback,
                 )
                 if isinstance(response, list):
@@ -256,30 +262,37 @@ def revise_markdown(
                     output["questions"] = response
                     emit_technical_planning_activity("技术修改需要补充业务信息", call_id=activity_id, status="completed", step=step)
                     return None, []
-                changeset = TechnicalPlanChangeSet.model_validate(response)
-                # 版本或请求不匹配的操作只记录诊断，不让它阻断 Agent 接管或覆盖可用方案。
-                if not allow_replan or (changeset.base_sha256 == application_planning_sha256(document)
-                                        and changeset.intents[0].source_text == request):
+                proposal = TechnicalPlanChangeSet.model_validate(response)
+                changeset = progress.combine(proposal, request) if progress else proposal
+                # 已经累计修正时，不能用无法回放的新操作覆盖交给纠错工具的有效前缀。
+                if progress and progress.accepted:
+                    failed_changeset = progress.accepted
+                elif (changeset.base_sha256 == application_planning_sha256(document)
+                      and changeset.intents[0].source_text == request):
                     failed_changeset = changeset
             else:
                 history = [{"attempt": 0, "errors": list(diagnostics)}] if diagnostics else []
                 changeset = repair_technical_plan_changeset(
                     requirement_spec, document, request, failed_changeset=failed_changeset,
-                    failures=history + failures, validate_candidate=validate, allow_replan=allow_replan,
+                    failures=history + failures, validate_candidate=validate, generation_repair=bool(progress),
                 )
             message = "技术修改操作已生成"
             if step == "repair":
-                message = f"已生成第 {attempt + 1} 次修复方案" if attempt < attempts else "已修正技术修改操作"
+                message = "已修正技术修改操作" if takeover else f"已生成第 {attempt + 1} 次修复方案"
             emit_technical_planning_activity(message, call_id=activity_id, status="completed", step=step)
             step = "validate"
             activity_id = emit_technical_planning_activity("正在校验修复结果" if diagnostics else "正在应用并校验技术修改", step=step)
             patched = apply_markdown_edits(document, changeset, request=request)
+            if progress and not takeover:
+                failed_changeset = changeset
             candidate, errors = evaluate(patched)
             if not errors and candidate is not None:
                 output["source"] = patched["markdown"]
                 message = "修复结果校验通过" if diagnostics else "技术修改已应用并通过校验，正在准备待确认版本"
                 emit_technical_planning_activity(message, call_id=activity_id, status="completed", step=step)
                 return candidate, []
+            if progress and not takeover:
+                progress.retain(changeset, patched, errors)
             detail = "\n".join(errors)
         except (TypeError, ValueError) as exc:
             errors = [str(exc)]
@@ -295,6 +308,8 @@ def revise_markdown(
             message = "技术规划修复失败" if step == "repair" else "生成技术修改失败"
         emit_technical_planning_activity(message, call_id=activity_id, status="failed", step=step,
                                          detail=detail if step == "validate" else None)
+        if takeover:
+            break
     if diagnostics:
         output["attempts"] = len(failures)
     return None, errors

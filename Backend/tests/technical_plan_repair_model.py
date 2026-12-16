@@ -13,7 +13,7 @@ def replace(path: str, old: str, new: str) -> dict:
 
 
 @contextmanager
-def repair_model(*responses):
+def repair_model(*responses, agent=None):
     """只隔离外部调用，保留原提示、操作校验、基线比对和整批回放。"""
     replies = iter(responses)
     prompts = []
@@ -31,5 +31,7 @@ def repair_model(*responses):
 
     model = Mock()
     model.with_structured_output.return_value.invoke.side_effect = respond
-    with patch("app.agents.main.technical_plan_revision.create_chat_model", return_value=model):
+    # 使用真实 Agent 循环时，结构化调用之后切换到脚本工具模型。
+    models = [model] * len(responses) + ([agent] if agent is not None else [])
+    with patch("app.agents.main.technical_plan_revision.create_chat_model", side_effect=models):
         yield prompts

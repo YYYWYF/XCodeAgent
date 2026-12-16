@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import logging
 import os
 import re
 import tempfile
@@ -13,6 +14,7 @@ from app.workspace.content_artifacts import put_artifact, read_artifact
 
 
 _LOCK = RLock()
+_LOG = logging.getLogger("uvicorn.error")
 
 
 class TechnicalPlanFragmentStore:
@@ -55,6 +57,23 @@ class TechnicalPlanFragmentStore:
             finally:
                 os.close(descriptor)
 
+    def _rejected_copy(self, draft: dict | None = None) -> None:
+        """整稿和最终校验的待修原文提供只读用途的副本，恢复只读取原有内容引用。"""
+        from app.workspace.prd_documents import _replace
+        from app.workspace.technical_plan_documents import _validate_paths
+
+        path = self.directory.parent / "drafts" / "plans" / "technical-plan.rejected.md"
+        try:
+            # 复用正式技术文档的逐级路径检查及关闭句柄后原子替换，保留原始行尾。
+            _validate_paths(path)
+            if draft is not None and draft["key"] in {"whole", "final"}:
+                _replace(path, draft["original"].encode("utf-8"))
+            else:
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError) as exc:
+            # Windows 文件被占用等副本故障不能破坏已成功持久化的续修依据。
+            _LOG.warning("技术规划失败原稿副本同步失败：%s", exc)
+
     def _write(self, value: dict) -> None:
         """完整写入临时文件、同步字节并原子替换当前片段目录。"""
 
@@ -81,6 +100,8 @@ class TechnicalPlanFragmentStore:
                 pending.clear()
             if value is None or value["inputSha256"] != input_sha256:
                 self._write({"inputSha256": input_sha256, "completed": {}, "pending": {}})
+                if value and value["pending"]:
+                    self._rejected_copy()
                 return {}
             if pending is not None and value["pending"]:
                 draft = read_artifact(self.workspace, value["pending"])
@@ -94,13 +115,14 @@ class TechnicalPlanFragmentStore:
             return result
 
     def retain(self, input_sha256: str, draft: dict) -> None:
-        """只存工作副本的引用，不将校验失败的原文混入成功片段或正式草稿。"""
+        """先保存可靠的待修引用，再同步可查看的失败原文。"""
         with _LOCK:
             current = self._read()
             if current is None or current["inputSha256"] != input_sha256:
                 raise ValueError("技术规划生成输入已改变，拒绝写入迟到修复稿。")
             current["pending"] = put_artifact(self.workspace, draft)
             self._write(current)
+            self._rejected_copy(draft)
 
     def save(self, input_sha256: str, key: str, fragment: dict) -> None:
         """先发布已验证正文，再持久化引用；下一次模型调用必须等待本次保存完成。"""
@@ -111,9 +133,12 @@ class TechnicalPlanFragmentStore:
                 raise ValueError("技术规划生成输入已改变，拒绝写入迟到片段。")
             reference = put_artifact(self.workspace, fragment)
             current["completed"][key] = reference
-            if current["pending"] and read_artifact(self.workspace, current["pending"])["key"] == key:
+            consumed = bool(current["pending"]) and read_artifact(self.workspace, current["pending"])["key"] == key
+            if consumed:
                 current["pending"] = {}
             self._write(current)
+            if consumed and key in {"whole", "final"}:
+                self._rejected_copy()
 
     def clear(self, input_sha256: str) -> None:
         """正式提交成功后只清理对应输入的当前目录，不删除已引用的不可变正文。"""
@@ -125,6 +150,7 @@ class TechnicalPlanFragmentStore:
             if current is not None and current["inputSha256"] == input_sha256:
                 self.path.unlink()
                 self._sync_directory()
+                self._rejected_copy()
 
     def replace(self, input_sha256: str, fragments: dict[str, dict]) -> None:
         """原子发布目录修复及依赖失效，进程退出后不能读到混合版本。"""

@@ -72,6 +72,23 @@ class TechnicalPlanLocationRetryTests(IsolatedAsyncioTestCase):
         failed, _ = await self.advance(["## 实体\n无"])
         await self.assert_whole_retry(failed)
 
+    async def test_multiple_repairs_keep_bindings_and_stop_at_confirmation(self):
+        """在真实工作流中拒绝删绑定，随后累积两处修正，只落盘最终待确认稿。"""
+        bad = DOCUMENT.replace("text | 是", "text | 错").replace("TodoList | 否", "Missing | 否")
+        field = replace("实体字段 Todo", "text | 错", "text | 是")
+        drop = [replace("页面操作 todos", "| add | | todo.add |\n", ""),
+                replace("页面依赖 todos", "| todo.add | 否 | 保存待办 | 新增时 |\n", "")]
+        schema = replace("接口 todo", "Missing | 否", "TodoList | 否")
+        with repair_model([field, *drop], [field], [schema]) as prompts:
+            state, _ = await self.advance([bad])
+        self.assertIn("不能删除其实现", prompts[1])
+        self.assertIn(bad, prompts[1])
+        self.assertNotIn("text | 错", prompts[2])
+        self.assertEqual(state["__interrupt__"][0].value["clarification"]["mode"], "technical_plan_confirmation")
+        self.assertEqual(state["technical_plan"]["confirmation_status"], "pending_user_confirmation")
+        self.assertTrue((self.root / "drafts/plans/technical-plan.md").read_text(encoding="utf-8").endswith(DOCUMENT))
+        self.assertFalse((self.root / "plans/technical-plan.json").exists())
+
     async def test_segment_failure_restarts_whole(self):
         """分段无法定位时，整份重试不受上一轮截断记录约束。"""
         failed, prompts = await self.advance([PlanningOutputTruncated("length"), "缺少目录"])
@@ -96,17 +113,26 @@ class TechnicalPlanLocationRetryTests(IsolatedAsyncioTestCase):
         """上一轮整份重试不会让新原稿修复耗尽后的手动重试再次整份生成。"""
         failed, _ = await self.advance(["## 实体\n无"])
         invalid = DOCUMENT.replace("| finish |", "| 错误 |")
-        with repair_model(DOCUMENT, DOCUMENT, DOCUMENT):
+        with repair_model(DOCUMENT, DOCUMENT), patch(
+            "app.agents.main.technical_plan_revision.repair_technical_plan_changeset", side_effect=ValueError("纠错未完成"),
+        ):
             failed, _ = await self.advance([invalid], failed)
         self.assertIn("修复未通过", failed["clarification"]["errors"][0])
+        rejected = self.root / "drafts/plans/technical-plan.rejected.md"
+        self.assertEqual(rejected.read_bytes(), invalid.encode("utf-8"))
+        self.assertFalse((self.root / "drafts/plans/technical-plan.md").exists())
         # 模拟已有修复稿误改了接口标识。重试应从同一输入的原稿重新诊断。
         self.store.retain(failed["technical_plan_generation_input_sha256"], {
             "key": "whole", "original": invalid,
             "text": invalid.replace("todo.finish | 标记完成", "wrong | 签到"),
         })
+        self.assertEqual(rejected.read_bytes(), invalid.encode("utf-8"))
+        rejected.write_bytes("排查用副本发生变化".encode("utf-8"))
         with repair_model([replace("页面操作 todos", "| 错误 |", "| finish |")]) as prompts:
             state, _ = await self.advance([], failed)
         self.assertIn(invalid, prompts[0])
+        self.assertNotIn("排查用副本发生变化", prompts[0])
+        self.assertFalse(rejected.exists())
         self.assertNotIn("wrong | 签到", prompts[0])
         self.assertIn(self.start["request"], prompts[0])
         self.assertNotIn("修复全部结构和契约错误", prompts[0])

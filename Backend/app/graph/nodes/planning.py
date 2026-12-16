@@ -1885,6 +1885,7 @@ def _repair_technical_plan_candidate(
 ) -> dict:
     """最终业务校验返回全部诊断，复用完整原稿上的二次修改和纠错流程。"""
     from app.agents.main import planner
+    from app.agents.main.technical_plan_diagnostics import WholePlanIssues
     from app.agents.main.technical_plan_generation_repair import repair_generated_plan
     from app.agents.main.technical_plan_line_repair import retain
     from app.agents.main.technical_plan_whole import validate_source
@@ -1915,7 +1916,8 @@ def _repair_technical_plan_candidate(
         plan["confirmation_status"] = "pending_user_confirmation"
         diagnostics = _project_plan_validation_errors(plan, state)
         if diagnostics:
-            raise ValueError("；".join(diagnostics))
+            # 独立错误保持分项，便于下一轮识别已解决的问题。
+            raise WholePlanIssues(text, product, diagnostics)
         prepare_technical(plan, with_architecture(text, plan))
         return plan
 
