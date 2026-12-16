@@ -1,4 +1,4 @@
-"""首版直接生成正式 Markdown 正文。原文、定向修正和最终落盘使用同一套语法。"""
+"""首版组装数据类型表，使用正式 Markdown 规则解析、修正和复验。"""
 
 from contextlib import contextmanager
 
@@ -6,6 +6,9 @@ from app.agents.main.technical_plan_catalog_conflict import CatalogContractConfl
 from app.agents.main.technical_plan_catalog_parts_validation import (
     validate_backend_registry, validate_endpoint_directory, validate_entity_fields, validate_page_bindings,
 )
+from app.agents.main.technical_plan_diagnostics import WholePlanIssues
+from app.agents.main.technical_plan_draft_responses import expand_standard_responses
+from app.agents.main.technical_plan_draft_types import assemble_draft_types
 from app.agents.main.technical_plan_generation_validation import validate_catalog, validate_contract, validate_page
 from app.agents.main.technical_plan_line_errors import RowIssue, ScopedIssue
 from app.agents.main.technical_plan_catalog_repair import business_slots
@@ -33,11 +36,19 @@ class WholePlanDraft:
             raise ScopedIssue(title, exc) from exc
 
     def parse(self, text: str) -> dict:
-        """架构为平台合成的开头，不占用模型原稿中的行号。"""
-        self.text, offset = unwrap_markdown(text)
-        plan = parse_source("\n" * offset + self.text, prefix=preamble({}))
-        validate_source(plan, self.product, self.enabled, self)
-        return plan
+        """诊断和纠错共用同一版组装正文，平台架构不占正文行号。"""
+        self.text = text
+        try:
+            body, offset = unwrap_markdown(text)
+            self.text, errors = assemble_draft_types(body)
+            if not errors:
+                self.text = expand_standard_responses(self.text)
+                plan = parse_source("\n" * offset + self.text, prefix=preamble({}))
+                validate_source(plan, self.product, self.enabled, self)
+                return plan
+        except ValueError as exc:
+            raise WholePlanIssues(self.text, self.product, exc) from exc
+        raise WholePlanIssues(self.text, self.product, list(errors.values()), invalid_lists=set(errors))
 
 
 def validate_source(plan: dict, product: dict, enabled: bool, draft: WholePlanDraft | None = None) -> None:

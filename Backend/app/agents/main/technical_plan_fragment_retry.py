@@ -60,12 +60,7 @@ def generate_fragment(
 
     def check(text: str) -> dict:
         """每次替换后重新解析整个片段，只有完整通过的结果才能发布。"""
-        try:
-            return deepcopy(validate(parse(text)))
-        except ValueError as error:
-            if key != "whole":
-                raise
-            raise WholePlanIssues(text, requirement["confirmed_product_plan"], error) from error
+        return deepcopy(validate(parse(text)))
 
     def remember(text: str) -> None:
         """保存尚未校验通过的原文，保留已成功的兄弟片段。"""
@@ -120,8 +115,9 @@ def generate_fragment(
                 raise
             logger.warning("technical_plan_fragment_repair: fragment=%s error=%s", key, exc)
             if isinstance(exc, WholePlanIssues):
+                # 纠错以诊断对应的正文为准，失败副本及重试仍使用模型首次返回的原始 Markdown。
                 validated, output = repair_generated_plan(
-                    output, exc.errors, requirement=requirement, inspection=exc.inspection,
+                    exc.source, exc.errors, requirement=requirement, inspection=exc.inspection, model_output=output,
                     check=check, remember=remember, body_only=True,
                 )
             else:

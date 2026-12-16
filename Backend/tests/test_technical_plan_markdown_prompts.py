@@ -11,7 +11,7 @@ from app.agents.main.technical_plan_markdown_edits import read_section
 from app.agents.main.technical_plan_revision import _changeset_prompt
 from app.agents.main.technical_plan_revision_tools import TechnicalPlanRevisionSession
 from app.agents.main.technical_plan_whole import WholePlanDraft
-from app.agents.main.technical_plan_whole_prompt import plan_markdown_rules, whole_prompt
+from app.agents.main.technical_plan_whole_prompt import local_draft, plan_markdown_rules, whole_prompt
 from app.domain.technical_plan_changeset import InteractiveRevisionBatch, MarkdownRevisionBatch, RevisionOperationBatch
 from tests.technical_plan_repair_model import repair_model
 from tests.test_technical_plan_fragment_editor import ScriptedEditorModel, tool_response
@@ -32,8 +32,8 @@ class MarkdownPromptTests(TestCase):
         """模板不再展示可被逐字抄入原稿的占位标题，空节、缺省节和空单元格各有写法。"""
         prompt = whole_prompt(self.requirement)
         self.assertNotRegex(prompt, r"## \S+ (分组ID|实体ID|页面ID)")
-        for text in ("二级标题在全文只能出现一次", "## 实体字段 Note", "## 接口 notes", "## 请求参数 notes",
-                     "## 数据类型 notes", "同一行的标识", "即使总会返回也一律填否",
+        for text in ("二级标题在全文只能出现一次", "## 实体字段 Note", "## 接口 notes", "分页(NoteItem)",
+                     "## 数据类型 notes", "同一行的标识", "省略必填，程序补否",
                      "标题下一行单独写无", "没有关联实体时留空", "分别省略对应整节", "首行直接写 ## 实体"):
             self.assertIn(text, prompt)
         self.assertNotIn("【编辑操作】", prompt)
@@ -66,8 +66,10 @@ class MarkdownPromptTests(TestCase):
 
         rules = plan_markdown_rules(self.requirement)
         first = whole_prompt(self.requirement)
-        for text in ("唯一标识", "最大长度", "date-time", "PageResult", "current", "pageSize",
-                     "在该表的「默认值」列分别填 1 和 20", "OperationResult"):
+        self.assertIn("在该表的「默认值」列分别填 1 和 20", rules)
+        self.assertNotIn("分页(NoteItem)", rules)
+        self.assertIn("默认 1、20", first)
+        for text in ("唯一标识", "最大长度", "date-time", "PageResult", "current", "pageSize", "OperationResult"):
             self.assertIn(text, rules)
             self.assertIn(text, first)
         for prompt in (chat[0], agent.seen_messages[0][0].content):
@@ -103,13 +105,22 @@ class MarkdownPromptTests(TestCase):
                                "app": {"summary": "分页查看" if paged else "列表不分页"}}
                     prompt = whole_prompt({"confirmed_product_plan": product})
                     sample = prompt.split("【独立格式示例】")[1].split("\n", 1)[1].split("\n【示例结束】")[0]
-                    plan = WholePlanDraft(product, False).parse(sample)
+                    draft = WholePlanDraft(product, False)
+                    plan = draft.parse(sample)
                     group = plan["api_contracts"][0]
                     query, create = group["endpoints"]
                     self.assertFalse(create["parameters"])
                     self.assertIn("content", group["schemas"][create["request_schema_ref"]]["properties"])
                     self.assertEqual([p["name"] for p in query["parameters"]], ["current", "pageSize"] if paged else [])
-                    self.assertEqual("## 请求参数 notes" in sample, paged)
+                    self.assertNotIn("## 请求参数 notes", sample)
+                    self.assertEqual("## 请求参数 notes" in draft.text, paged)
+                    self.assertEqual("分页(NoteItem)" in sample, paged)
+                    self.assertEqual(sample.count("所属对象=NoteItem"), 1)
+                    self.assertNotIn("必填=否", sample)
+                    self.assertIn("| 标准回执 |", sample)
+                    self.assertNotIn("OperationResult", sample)
+                    self.assertEqual(create["response_schema_ref"], "OperationResult")
+                    self.assertEqual(group["schemas"]["OperationResult"]["properties"], {"success": {"type": "boolean"}})
                     self.assertEqual(query["response_schema_ref"], "PageResult" if paged else "NoteList")
                     refs = plan["pages"][0]["references"]
                     self.assertEqual(len(refs["endpoint_dependencies"]), 2)
@@ -135,24 +146,30 @@ class MarkdownPromptTests(TestCase):
         self.assertIn("空数组表示省略该页操作整节", prompt)
         self.assertIn("只收 path、query、header", prompt)
         self.assertIn("整组只有请求体时省略请求参数整节", prompt)
+        self.assertIn("不能添加名为「约束」的列", prompt)
+        self.assertIn("金额和小数用 number", prompt)
+        self.assertIn("数据类型列表结束后继续写每页的页面依赖表", prompt)
+        self.assertNotIn("每个字段都另起一项", plan_markdown_rules(self.requirement))
         self.assertIn("持久化实体 → 接口 → 参数和类型 → 各页依赖 → 操作绑定", prompt)
 
     def test_length_example_keeps_array_and_text_constraints_separate(self):
-        """长度需求应激活最小示范表头，数组、布尔和整数行不能继承示例文本的长度限制。"""
+        """示范只给有长度限制的字符串写属性，组装后数组、布尔和整数不继承该约束。"""
         for mode in ("不分页", "分页"):
             with self.subTest(mode=mode):
                 product = {"app": {"summary": mode}, "pages": [
                     {"pageId": "board", "actions": [{"actionId": "save", "behavior": {"type": "business"}}]},
                 ]}
                 req = {"confirmed_product_plan": product}
-                self.assertNotIn("删除全空列", whole_prompt(req))
+                self.assertNotIn("最大长度=80", whole_prompt(req))
                 product["pages"][0]["goal"] = "名称最多 32 个字符"
                 prompt = whole_prompt(req)
-                self.assertIn("删除全空列", prompt)
                 self.assertIn("名称最多 32 个字符", prompt)
                 sample = prompt.split("【独立格式示例】")[1].split("\n", 1)[1].split("\n【示例结束】")[0]
-                self.assertIn("| 所属对象 | 字段 | 类型 | 必填 | 最大长度 |", sample)
-                schemas = WholePlanDraft(product, False).parse(sample)["api_contracts"][0]["schemas"]
+                self.assertIn("- 所属对象=NoteInput\n  - 字段=content\n    - 类型=string\n    - 必填=是\n    - 最大长度=80", sample)
+                self.assertNotIn("| 所属对象 |", sample)
+                draft = WholePlanDraft(product, False)
+                schemas = draft.parse(sample)["api_contracts"][0]["schemas"]
+                self.assertIn("| 所属对象 | 字段 | 类型 | 必填 | 最大长度 |", draft.text)
                 self.assertEqual(schemas["NoteInput"]["properties"]["content"]["maxLength"], 80)
                 items = schemas["NoteList"] if mode == "不分页" else schemas["PageResult"]["properties"]["list"]
                 self.assertEqual(items, {"type": "array", "items": {"$ref": "NoteItem"}})
@@ -162,13 +179,16 @@ class MarkdownPromptTests(TestCase):
         self.product["app"] = {"summary": "浏览内置内容，无需接口和数据库。"}
         self.product["pages"].append({"pageId": "other", "actions": []})
         self.requirement["planning_adjustment_request"] = "按已确认的需求生成技术规划。"
-        prompt = whole_prompt(self.requirement)
-        self.assertNotIn("PageResult", prompt)
-        self.assertNotIn("## 页面操作", prompt)
-        original = prompt.split("最后一个无之后立即停止。\n")[1]
+        progress = {}
+        model = Mock(side_effect=AssertionError("明确纯前端不得调用模型"))
+        plan = generate_technical_plan_sections(self.requirement, invoke=model, fragments=progress)
+        self.assertEqual(generate_technical_plan_sections(self.requirement, invoke=model, fragments=progress), plan)
+        model.assert_not_called()
+        original = progress["body"]
+        self.assertEqual(original, local_draft(self.requirement))
+        self.assertNotIn("## 页面操作", original)
         self.assertTrue(original.endswith("## 页面依赖 other\n无\n"))
-        self.assertNotIn("按实体、接口分组、页面的顺序编排", prompt)
-        plan = WholePlanDraft(self.product, False).parse(original)
+        self.assertEqual(WholePlanDraft(self.product, False).parse(original), plan)
         self.assertEqual([p["pageId"] for p in plan["pages"]], ["todos", "other"])
         for delta in ({"planning_adjustment_request": "新增服务端持久化"},
                       {"application_config": {"auth": {"enable": True}}},
@@ -176,14 +196,14 @@ class MarkdownPromptTests(TestCase):
                       {"technical_plan_validation_feedback": "缺少接口表"},
                       {"legacy_technical_context": "已有业务数据"}):
             with self.subTest(delta=delta):
-                self.assertIn("PageResult", whole_prompt({**self.requirement, **delta}))
+                self.assertFalse(local_draft({**self.requirement, **delta}))
         self.product["app"]["summary"] = "纯前端应用。"
-        self.assertIn("【本地功能】", whole_prompt(self.requirement))
+        self.assertTrue(local_draft(self.requirement))
         self.product["pages"][1]["goal"] = "下载云端数据"
-        self.assertIn("PageResult", whole_prompt(self.requirement))
+        self.assertFalse(local_draft(self.requirement))
         self.product["pages"][1]["goal"] = "仅本页展示静态数据"
         self.product["app"]["summary"] = "部分操作无需接口和数据库。"
-        self.assertNotIn("【本地功能】", whole_prompt(self.requirement))
+        self.assertFalse(local_draft(self.requirement))
 
     def test_service_example_omits_entities_and_body_parameters(self):
         """服务端计算仍可调用接口，示例原文不含请求参数表或实体占位行。"""
@@ -202,7 +222,7 @@ class MarkdownPromptTests(TestCase):
         self.assertNotIn("均包含端点", whole_prompt(self.requirement))
         self.product["pages"][0]["goal"] = "提交金额必须严格大于 0，小于 100。"
         prompt = whole_prompt(self.requirement)
-        self.assertIn("最小值、最大值列只填数字", prompt)
+        self.assertIn("最小值、最大值只填数字", prompt)
         self.assertIn("不得臆造精度", prompt)
         self.assertIn("在字段说明和接口说明中写明严格条件", prompt)
 

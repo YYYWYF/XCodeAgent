@@ -1,4 +1,4 @@
-"""首稿专用的示范和当前页面可绑定的操作。只组织提示词，不替模型决定接口。"""
+"""首稿专用的示范、页面可绑定操作和明确纯前端时的空清单。"""
 
 import json
 import re
@@ -7,7 +7,7 @@ from app.agents.main.technical_plan_catalog_repair import business_slots
 
 
 def explicitly_local(context: dict, requirement: dict) -> bool:
-    """只在项目整体明确无需后端且没有相反信息时，省略后端示范与表格规则。"""
+    """仅在项目整体明确无需后端且没有相反信息时允许跳过模型。"""
     if (context["authentication_enabled"] or context["authorization_enabled"] or context.get("external_integrations")
             or requirement.get("legacy_technical_context")
             or requirement.get("technical_plan_validation_feedback")):
@@ -20,7 +20,7 @@ def explicitly_local(context: dict, requirement: dict) -> bool:
     )
     if not local.search(summary):
         return False
-    # 仅用整体声明缩短提示。局部否定、单页本地操作、无业务按钮都不足以判定纯前端。
+    # 局部否定、单页本地操作、无业务按钮都不足以判定整个应用无需后端。
     # 进入生成节点的通用请求也会写入 planning_adjustment_request，和产品事实一起查找冲突。
     request = requirement.get("planning_adjustment_request") or ""
     facts = local.sub("", json.dumps([context, request], ensure_ascii=False).replace('"', " "))
@@ -30,16 +30,10 @@ def explicitly_local(context: dict, requirement: dict) -> bool:
     )
 
 
-def local_rules(pages: list[dict]) -> str:
-    """按已确认页面直接示范空清单，无需模型猜测要保留的标题。"""
+def local_body(pages: list[dict]) -> str:
+    """为明确的纯前端应用生成完整空清单，保留每个页面的确认身份。"""
     titles = ["实体", "接口分组", *("页面依赖 " + page["pageId"] for page in pages)]
-    return (
-        "【本地功能】核对各页读写来源。本地内存操作不创建实体或接口。"
-        "本次只有实体、接口分组、各页的页面依赖这三类二级标题。没有调用时省略全部页面操作节。"
-        "禁止另写页面、页面目标、页面数据等章节，不加表格或小标题。\n"
-        "以下是本应用完整的 Markdown 正文，首行直接写 ## 实体。原样输出以下各行，最后一个无之后立即停止。\n"
-        + "\n\n".join(f"## {title}\n无" for title in titles) + "\n"
-    )
+    return "\n\n".join(f"## {title}\n无" for title in titles) + "\n"
 
 
 def page_rules(pages: list[dict]) -> str:
@@ -81,35 +75,23 @@ def mentions_text_length(facts: str) -> bool:
 
 
 def _example_fields(paged: bool, show_length: bool) -> str:
-    """让示范的列宽只取决于实际展示的约束，数组与字符串共表时保留空单元格。"""
-    rows = [
-        ("所属对象", "字段", "类型", "必填", "最大长度"),
-        ("---", "---", "---", "---", "---"),
-        ("NoteInput", "content", "string", "是", "80"),
-        ("OperationResult", "success", "boolean", "否", ""),
-    ]
-    if paged:
-        rows.extend(("PageResult", name, "integer", "否", "") for name in ("total", "current", "pageSize"))
-    rows.append(("PageResult", "list", "NoteItem[]", "否", "") if paged else
-                ("NoteList", "—", "NoteItem[]", "否", ""))
-    rows.extend([("NoteItem", "id", "integer", "否", ""), ("NoteItem", "content", "string", "否", "80")])
-    return "\n".join("| " + " | ".join(row if show_length else row[:-1]) + " |" for row in rows)
+    """只示范业务字段，响应字段省略必填，非分页时明确声明数组根。"""
+    length = "\n    - 最大长度=80" if show_length else ""
+    array = "" if paged else "- 所属对象=NoteList\n  - 字段=—\n    - 类型=NoteItem[]\n"
+    return f"""- 所属对象=NoteInput
+  - 字段=content
+    - 类型=string
+    - 必填=是{length}
+{array}- 所属对象=NoteItem
+  - 字段=id
+    - 类型=integer
+  - 字段=content
+    - 类型=string{length}"""
 
 
 def reference_example(*, paged: bool, sequence: bool, show_length: bool = False) -> str:
     """用一份可编译的短稿展示跨表引用，区分普通刷新和有独立步骤的操作。"""
-    if paged:
-        result = "PageResult"
-        params = """## 请求参数 notes
-| 接口 | 位置 | 参数 | 类型 | 必填 | 默认值 |
-| --- | --- | --- | --- | --- | --- |
-| notes.list | query | current | integer | 否 | 1 |
-| notes.list | query | pageSize | integer | 否 | 20 |
-
-"""
-    else:
-        result = "NoteList"
-        params = ""
+    result = "分页(NoteItem)" if paged else "NoteList"
     action = "| save_flow | persist | notes.create |" if sequence else "| save | | notes.create |"
     return f"""## 实体
 | 标识 | 名称 | 说明 |
@@ -131,9 +113,9 @@ def reference_example(*, paged: bool, sequence: bool, show_length: bool = False)
 | 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 需要登录 | 错误码 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | notes.list | 查询 | GET | /notes | | {result} | 否 | | 查询已保存便签，失败返回错误。 |
-| notes.create | 保存 | POST | /notes | NoteInput | OperationResult | 否 | | 保存正文，缺失时拒绝。 |
+| notes.create | 保存 | POST | /notes | NoteInput | 标准回执 | 否 | | 保存正文，缺失时拒绝。 |
 
-{params}## 数据类型 notes
+## 数据类型 notes
 {_example_fields(paged, show_length)}
 
 ## 页面依赖 board
@@ -162,10 +144,13 @@ SERVICE_EXAMPLE = """## 实体
 | measure.convert | 换算 | POST | /measure | MeasureInput | MeasureOutput | 否 | | 将米换算为厘米，缺少输入时拒绝。 |
 
 ## 数据类型 measure
-| 所属对象 | 字段 | 类型 | 必填 |
-| --- | --- | --- | --- |
-| MeasureInput | meters | number | 是 |
-| MeasureOutput | centimeters | number | 否 |
+- 所属对象=MeasureInput
+  - 字段=meters
+    - 类型=number
+    - 必填=是
+- 所属对象=MeasureOutput
+  - 字段=centimeters
+    - 类型=number
 
 ## 页面依赖 converter
 | 接口 | 首屏加载 | 用途 | 调用时机 |

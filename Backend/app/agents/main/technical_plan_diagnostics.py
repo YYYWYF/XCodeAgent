@@ -24,9 +24,10 @@ def generation_diagnostic(error: ValueError) -> str:
 class RepairInspection:
     """按目录、分组和页面隔离错误，不用损坏的上游目录断言下游引用不存在。"""
 
-    def __init__(self, source: str, product: dict):
+    def __init__(self, source: str, product: dict, *, invalid_lists: set[str] | None = None):
         """从首个可寻址章节检查正文，保留原始行号和产品确认过的动作身份。"""
         self.errors: list[str] = []
+        self.invalid_lists = invalid_lists or set()
         self.placeholders: set[str] = set()
         self.pages: list[dict] = []
         self.slots = business_slots(product)
@@ -126,6 +127,9 @@ class RepairInspection:
                 group = read_contract(self.doc, row, endpoints)
             except ValueError as exc:
                 self.complete_endpoints = False
+                # 列表尚未组装时已有精确属性诊断，不能再要求模型把同一节改成表格。
+                if self.doc.current == "数据类型 " + row["标识"] and self.doc.current in self.invalid_lists:
+                    continue
                 hint = ""
                 if title not in self.titles:
                     possible = sorted(t for t in self.titles if t.startswith("接口") and t != "接口分组")
@@ -192,9 +196,11 @@ class RepairInspection:
 class WholePlanIssues(ValueError):
     """同一组诊断同时交给首轮校验活动和自动修复，避免再次扫描原稿。"""
 
-    def __init__(self, text: str, product: dict, error: ValueError | list[str]):
+    def __init__(self, text: str, product: dict, error: ValueError | list[str], *,
+                 invalid_lists: set[str] | None = None):
         """保留严格校验的独有信息，补充未执行到的独立检查。"""
-        self.inspection = RepairInspection(text, product)
+        self.source = text
+        self.inspection = RepairInspection(text, product, invalid_lists=invalid_lists)
         primary = error if isinstance(error, list) else [generation_diagnostic(error)]
         self.errors = self.inspection.diagnostics(primary)
         super().__init__("\n".join(self.errors))

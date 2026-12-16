@@ -18,7 +18,7 @@ from app.agents.main.technical_plan_contract_batches import generate_contract
 from app.agents.main.technical_plan_fragment_retry import generate_fragment as _fragment
 from app.agents.main.technical_plan_fragment_output import PlanningOutputTruncated
 from app.agents.main.technical_plan_whole import WholePlanDraft
-from app.agents.main.technical_plan_whole_prompt import whole_prompt
+from app.agents.main.technical_plan_whole_prompt import local_draft, whole_prompt
 from app.services.run_workers import run_worker
 from app.services.technical_plan_fragments import TechnicalPlanFragmentStore
 from app.services.technical_planning_output import emit_technical_planning_activity
@@ -54,9 +54,10 @@ def generate_technical_plan_sections(
     }
     # 首版入口统一默认整份生成。仅分段回归测试显式指定 segmented。
     whole = frozen.get("technical_plan_generation_mode") != "segmented"
+    local = local_draft(frozen) if whole else ""
     if whole:
         # 整份生成还使用功能正文，分段缓存不能覆盖整份输入；本轮诊断不参与身份计算。
-        identity["whole_prompt"] = whole_prompt({**frozen, "technical_plan_validation_feedback": ""})
+        identity["whole_prompt"] = local or whole_prompt({**frozen, "technical_plan_validation_feedback": ""})
     fingerprint = sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     progress = fragments if fragments is not None else {}
     if progress.get("input_sha256") != fingerprint:
@@ -92,7 +93,7 @@ def generate_technical_plan_sections(
         """各片段独立重试并持久化，记录未命中请求以隔离修复反馈。"""
 
         nonlocal model_requests
-        if key not in cache:
+        if key not in cache and not (key == "whole" and local):
             model_requests += 1
         return _fragment(cache, key, prompt, invoke, validate, save_fragment, label=label, parse=parse,
                          progress=progress, requirement=frozen, context=context)
@@ -108,7 +109,9 @@ def generate_technical_plan_sections(
                 """缓存同版的原始 Markdown，断点续跑也不从结构化数据反排。"""
                 return {"plan": draft.parse(text), "source": draft.text}
 
-            result = read_fragment("whole", prompt, dict, label="完整技术规划", parse=parse_whole)
+            # 复用原稿校验入口，纯前端也必须经过完整编译、缓存和上层确认。
+            context = {"original": local} if local and "whole" not in cache else None
+            result = read_fragment("whole", prompt, dict, label="完整技术规划", parse=parse_whole, context=context)
             progress["body"] = result["source"]
             return result["plan"]
         except PlanningOutputTruncated:

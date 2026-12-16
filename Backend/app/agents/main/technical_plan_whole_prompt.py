@@ -3,7 +3,7 @@
 import json
 
 from app.agents.main.technical_plan_first_draft import (
-    SERVICE_EXAMPLE, explicitly_local, local_rules, mentions_text_length, page_rules, reference_example,
+    SERVICE_EXAMPLE, explicitly_local, local_body, mentions_text_length, page_rules, reference_example,
 )
 from app.agents.main.technical_plan_generation_prompts import (
     COMMON_RULES, FIELD_RULES, RUNIU_API_RULE, WRITE_RESPONSE_RULE, scoped_runiu_integrations,
@@ -11,7 +11,7 @@ from app.agents.main.technical_plan_generation_prompts import (
 
 
 _TITLES = """【技术规划正文规则】
-每个完整的二级标题在全文只能出现一次。每节只放一张表，表头下一行是分隔行，每行列数相同。空清单按下列规则处理。
+每个完整的二级标题在全文只能出现一次。{layout}表头下一行是分隔行，每行列数相同。空清单按下列规则处理。
 业务清单的固定标题为「## 实体」「## 接口分组」。下列明细标题由 ##、固定前缀和实际标识用空格连接，区分大小写。
 「实体字段」取「实体」表的标识。「接口」「请求参数」「数据类型」都取「接口分组」表同一行的标识。「页面依赖」「页面操作」取产品页面的 pageId。
 """
@@ -29,7 +29,7 @@ _EMPTY = """不要照抄示例值或把实体ID、分组ID、页面ID、中文�
 表中可选单元格没有值就留空。无和 — 都不能作为标识。单元格内的多个标识用逗号分隔。
 """
 
-_SECTIONS = _TITLES + _TITLE_EXAMPLES + _EMPTY + """
+_SECTIONS = _TITLES.format(layout="每节只放一张表，") + _TITLE_EXAMPLES + _EMPTY + """
 【实体与实体字段】
 只为实际持久化的数据建实体，纯前端固定数据、本地操作不建表，不补造 CRUD。表单入参和提交结果用请求和响应类型表示。
 实体表
@@ -76,12 +76,12 @@ _SECTIONS = _TITLES + _TITLE_EXAMPLES + _EMPTY + """
 字符串长度上限写最大长度，正则写正则表达式。数值上下限只填数字，正整数最小值为 1，非负数为 0。
 """
 
-_API_RULES = FIELD_RULES + """必填列只表示请求是否必须提交。仅用于响应的字段，包含嵌套字段和列表项，即使总会返回也一律填否。
+_API_RULES = """{required}只表示请求是否必须提交。仅用于响应的字段，包含嵌套字段和列表项，即使总会返回也一律填否。
 
 【列表查询】
 除非产品明确要求不分页，列表接口默认分页，复用为选项的列表也遵循同一规则。
 请求参数表中 current 和 pageSize 的位置为 query，在该表的「默认值」列分别填 1 和 20。请求默认值不能只写在说明里，也不能移到响应字段上。
-分页响应体名为 PageResult，数据类型表中该对象只有 total、current、pageSize、list 四个字段，前三个类型为 integer。
+分页响应体名为 PageResult，{location}该对象只有 total、current、pageSize、list 四个字段，前三个类型为 integer。
 list 的类型为列表项类型名加 []，例如 OrderListItem[]。优先复用本组已有类型，否则新建以 ListItem 结尾的类型。
 列表项包含展示字段和后续操作所需的记录标识。明确不分页时按产品要求定义响应。
 """
@@ -109,25 +109,36 @@ def plan_markdown_rules(requirement: dict) -> str:
     """整稿纠错和用户修订沿用完整表格规则，不注入首稿示例或候选操作。"""
     pages = (requirement.get("confirmed_product_plan") or {}).get("pages", [])
     integrations = scoped_runiu_integrations(requirement, pages)
-    return (COMMON_RULES + _SECTIONS + _API_RULES + WRITE_RESPONSE_RULE
+    return (COMMON_RULES + _SECTIONS + FIELD_RULES + _API_RULES.format(required="必填列", location="数据类型表中")
+            + WRITE_RESPONSE_RULE
             + (RUNIU_API_RULE if integrations else "") + _PAGES)
 
 
 _FIRST_PASS = """【生成顺序】核对验收条件和数据来源 → 持久化实体 → 接口 → 参数和类型 → 各页依赖 → 操作绑定。只输出最终正文。
-只为实际持久化数据建实体，每个实体至少关联一个接口分组。实体字段用 snake_case，每行有中文名称、说明，必填用是或否。
+只为实际持久化数据建实体，每个实体至少关联一个接口分组。实体字段表只写字段、名称、类型、必填、枚举值、说明。字段用 snake_case，名称和说明用中文，必填用是或否。
 实体类型限 text、long_text、number、decimal、date、datetime、enum、boolean，仅枚举填枚举值。整数用 number 并注明整数。
 主体和明细各有唯一标识并明确关联。优先用已有稳定唯一业务字段，必填，名称末尾加「（唯一标识）」。没有才用整数 id。
 按业务主体分组，没有关联实体时留空。接口标识为分组标识加英文句点和操作名，路径含分组前缀，标识、方法路径组合全局唯一。
 登录按应用能力填是或否。错误码用逗号分隔。接口说明含来源、处理、限制和失败结果。每组都要有页面调用。
 【请求与响应写在哪里】
-接口表的请求体、响应体只引用本组数据类型表的「所属对象」，无则留空。逐个核对名称，不得直接引用未定义的数组表达式。
+请求体、响应体填本组类型名，无则留空。只有响应体列可用以下两种简写：
+列表默认填「分页(列表项类型名)」，在数据类型节只定义列表项及其嵌套类型，保留展示字段和操作需要的标识。不同结构用不同列表项类型。
+程序生成 PageResult 和 query 参数 current、pageSize（默认 1、20），不要重复写。其他筛选条件照常写入请求参数表。明确不分页或有自定义结构时填实际响应类型名并完整定义。
+新增、更新、删除只需返回成功与否时填「标准回执」，程序生成 OperationResult。需要返回编号、金额等业务数据时填实际类型名并定义字段。
 请求参数表只收 path、query、header，位置不能为空。路径占位符逐个声明为必填。接口列用完整接口标识。
-请求体字段只写入数据类型表，绝不重复写入请求参数表，不填 body 也不用空位置代替。整组只有请求体时省略请求参数整节。
-请求参数表的列为「接口 | 位置 | 参数 | 类型 | 必填」，数据类型表的列为「所属对象 | 字段 | 类型 | 必填」。
-本组所有类型共用一张表。对象只列字段，不加 object 声明行。嵌套对象独立命名。请求和响应共用类型只定义一次，按请求填必填列。
-标量、数组、oneOf 或 anyOf 根类型只用一行，字段写 —，必填写否。分支对象各自逐行写字段。
-接口字段名用 lowerCamelCase，单条记录的路径、参数、请求和响应沿用同一唯一标识和类型，文本 string，整数 integer。
-以下类型和约束仅用于请求参数和数据类型。按验收要求同步加列，正整数最小值为 1，非负数为 0，字符串长度上限写最大长度，正则写正则表达式。
+请求体字段只写入数据类型列表，绝不重复写入请求参数表，不填 body 也不用空位置代替。整组只有请求体时省略请求参数整节。
+请求参数表从「接口 | 位置 | 参数 | 类型 | 必填」开始。每个限制单独用属性名作表头，「最小值」列只填需求规定的数字。不能添加名为「约束」的列或在表格中写「属性=值」。
+【数据类型】本组所有类型共用一节 Markdown 列表。每个类型只写一次「- 所属对象=类型名」，下面并列写多个「  - 字段=字段名」。
+每个字段下缩进四格逐行写「- 类型=类型表达式」及有值的属性。同一属性只写一次，不加 object 声明。嵌套对象独立命名。
+请求字段必须写「- 必填=是」或「- 必填=否」，请求与响应共用的类型按请求填写。仅用于响应的字段（含列表项、嵌套对象）省略必填，程序补否。
+标量、数组、oneOf 或 anyOf 根类型只写一项，字段=—，请求根必填=否。分支对象与根类型分别命名。
+【接口字段】请求参数和数据类型用 lowerCamelCase，单条记录的路径、参数、请求和响应沿用同一唯一标识和类型。
+基础类型只有 string、integer、number、boolean。整数用 integer，金额和小数用 number，不能照搬实体的 decimal。引用本组类型写类型名，数组加 []，可多层嵌套。
+可选属性为可空、枚举值、最小值、最大值、最小长度、最大长度、最少项、最多项、默认值、格式、正则表达式、说明。
+按验收条件填写约束，说明不能代替约束。正整数最小值为 1，非负数为 0。数组至少一项写最少项=1，日期时间写格式=date-time。
+布尔值用 true/false。必填与可空独立，只有明确允许 null 时写可空=是，省略表示否。枚举值用逗号分隔，列全允许值。
+互斥分支写 oneOf(Courier, Pickup)，任一匹配写 anyOf(string, integer)。请求按字段互斥且必填项不同时，用 oneOf 分成独立对象。
+每个分支将区分字段设为必填并填单值枚举，将该分支要求的字段设为必填。
 """
 
 
@@ -140,7 +151,7 @@ def _first_draft_rules(context: dict) -> str:
     bounds = ""
     if any(op in facts for op in ("大于", "小于", "高于", "低于", "不含", ">", "<")):
         bounds = (
-            "最小值、最大值列只填数字，均包含端点。整数严格界限换算为等价的含端点范围。"
+            "最小值、最大值只填数字，均包含端点。整数严格界限换算为等价的含端点范围。"
             "小数严格大于或小于某值且精度未指定时，该侧界限留空，在字段说明和接口说明中写明严格条件及不满足时拒绝。"
             "不得臆造精度或把严格条件写成含端点的数值约束。\n"
         )
@@ -149,7 +160,6 @@ def _first_draft_rules(context: dict) -> str:
     field_hint = ""
     if length:
         field_hint = (
-            "数据类型表从所属对象、字段、类型、必填四列开始。仅追加本组有值的约束列，删除全空列，勿照搬所有可用列。"
             "只有 string 用最小长度、最大长度。数组只在明确限制条数时填最少项、最多项，分页列表可为空。"
             "长度上限仅按本次验收条件填写，不能照抄示例中的数值。\n"
         )
@@ -164,15 +174,16 @@ def _first_draft_rules(context: dict) -> str:
         action = "组合操作 save_flow 中只有 persist 请求保存" if sequence else "普通操作 save 提交后刷新"
         legend = f"{mode}的便签列表，{action}"
     return (
-        COMMON_RULES + _TITLES + _EMPTY + _FIRST_PASS + _API_RULES + bounds + WRITE_RESPONSE_RULE
+        COMMON_RULES + _TITLES.format(layout="仅数据类型节用列表，其他非空章节各写一张表。")
+        + _EMPTY + _FIRST_PASS + bounds
         + field_hint + (RUNIU_API_RULE if context.get("external_integrations") else "")
         + f"【独立格式示例】{legend}。只参考表间引用，不复制示例业务、名称或登录设置。\n"
         + example + "\n【示例结束】\n" + page_rules(pages)
-        + "输出前逐页核对，操作引用的每个接口都在同页依赖中。禁止空数据行，没内容的可选章节连标题一起省略。\n"
+        + "数据类型列表结束后继续写每页的页面依赖表和必要的页面操作表。逐页核对，操作引用的每个接口都在同页依赖中。禁止空数据行，没内容的可选章节连标题一起省略。\n"
     )
 
 
-def whole_prompt(requirement: dict) -> str:
+def _context(requirement: dict) -> dict:
     """从同版需求提取功能原文和验收，省略重复页面、原始配置与工作区路径。"""
     product = requirement["confirmed_product_plan"]
     config = requirement.get("application_config") or {}
@@ -192,6 +203,18 @@ def whole_prompt(requirement: dict) -> str:
     }
     if integrations:
         context["external_integrations"] = integrations
+    return context
+
+
+def local_draft(requirement: dict) -> str:
+    """仅在整应用明确本地且不存在相反事实时直接组装，不由页面操作数量推断。"""
+    context = _context(requirement)
+    return local_body(context["pages"]) if explicitly_local(context, requirement) else ""
+
+
+def whole_prompt(requirement: dict) -> str:
+    """为需要技术设计的整稿生成模型指令。"""
+    context = _context(requirement)
     request = requirement.get("planning_adjustment_request")
     feedback = requirement.get("technical_plan_validation_feedback")
     task = (
@@ -202,11 +225,8 @@ def whole_prompt(requirement: dict) -> str:
         + (f"本轮校验反馈仅补充待修问题，不覆盖用户原始要求：{feedback}\n" if feedback else "")
         + "已确认产品事实与能力：\n" + json.dumps(context, ensure_ascii=False, separators=(",", ":")) + "\n"
     )
-    # 本地空清单已有当前页面的全部标题，不再追加通用表格和页面编排指令。
-    if explicitly_local(context, requirement):
-        return task + local_rules(context["pages"])
     return (
         task + _first_draft_rules(context)
-        + "只输出 Markdown 正文，首行直接写 ## 实体。按实体、接口分组、页面的顺序编排，每个标题和对应表格只写一次。"
+        + "只输出 Markdown 正文，首行直接写 ## 实体。按实体、接口分组、页面的顺序编排，每个标题和对应内容只写一次。"
           "省略文档总标题和平台架构，不输出示例、额外解释、JSON 或代码围栏。"
     )

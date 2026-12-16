@@ -40,11 +40,11 @@ def _repair_request(requirement: dict, errors: list[str]) -> str:
 def repair_generated_plan(
     text: str, errors: list[str], *, requirement: dict, check: Callable[[str], dict],
     remember: Callable[[str], None], body_only: bool, attempts: int = 3,
-    inspection: RepairInspection | None = None,
+    inspection: RepairInspection | None = None, model_output: str | None = None,
 ) -> tuple[dict, str]:
     """仅保留进入修复前的原稿，失败操作留在本次纠错上下文，成功后才交回生成流程。"""
     with run_worker():
-        remember(text)
+        remember(model_output if model_output is not None else text)
     try:
         source, _ = unwrap_markdown(text)
         sections = section_ranges(source)
@@ -80,9 +80,22 @@ def repair_generated_plan(
         result, issues = evaluate({"markdown": text})
         return None if issues else result
 
+    request = _repair_request(requirement, errors)
+    if body_only and ("分页(" in source or "标准回执" in source):
+        request += (
+            "\n首稿中响应体列的分页(列表项类型名)和标准回执由程序展开。"
+            "保留未报错的简写，不要重复生成分页参数、分页容器或回执字段。"
+        )
+    if original.invalid_lists:
+        request += (
+            "\n以下数据类型节仍是尚未组装的字段列表：" + "、".join(sorted(original.invalid_lists))
+            + "。按诊断修正列表，保留全部字段及约束。每个类型以 - 所属对象=类型名 起始，"
+            "缩进两格逐项写 - 字段=字段名，字段下缩进四格写 - 类型=类型名 等属性。"
+            "请求和共享字段必须写必填，纯响应字段可省略。程序会组装成标准表格。"
+        )
     output = {}
     candidate, failures = revise_markdown(
-        requirement, {"markdown": source}, _repair_request(requirement, errors), evaluate=evaluate,
+        requirement, {"markdown": source}, request, evaluate=evaluate,
         output=output, diagnostics=tuple(errors), attempts=attempts,
     )
     if candidate is None:
