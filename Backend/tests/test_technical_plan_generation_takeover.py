@@ -116,6 +116,30 @@ class GenerationTakeoverTests(TestCase):
             self.generate()
         self.assertEqual(len(agent.seen_messages), 4)
 
+    def test_changing_error_names_and_reading_new_sections_cannot_renew_the_loop(self):
+        """来回换错、每轮读新章节都不能不断重置进度。"""
+        responses = []
+        for n, title in enumerate(("实体", "接口分组", "数据类型 todo", "接口 todo", "页面依赖 todos")):
+            edit = replace("页面操作 todos", "| 错误 | |", f"| 错误{n} | |")
+            responses.extend([tool_response("submit_operations", operations=[edit]),
+                              tool_response("read_plan", path="/" + title)])
+        agent = ScriptedEditorModel(responses=responses)
+        with repair_model([self.invalid], [self.invalid], agent=agent), self.assertRaisesRegex(
+            PlanningFragmentFailed, "连续 3 轮没有进展",
+        ):
+            self.generate()
+        self.assertLessEqual(len(agent.seen_messages), 7)
+        self.assertEqual(self.rejected.read_bytes(), self.original.encode("utf-8"))
+
+    def test_unbounded_distinct_reads_do_not_keep_the_agent_alive(self):
+        """单独补读整个文档不能无限挤占修复轮次，同时保留原有有效补读空间。"""
+        paths = ("实体", "接口分组", "实体字段 Todo", "接口 todo", "数据类型 todo", "页面操作 todos", "页面依赖 todos")
+        agent = ScriptedEditorModel(responses=[tool_response("read_plan", path="/" + title) for title in paths])
+        with repair_model([], [], agent=agent), self.assertRaisesRegex(PlanningFragmentFailed, "提前停止"):
+            self.generate()
+        self.assertEqual(len(agent.seen_messages), 6)
+        self.assertEqual(self.rejected.read_bytes(), self.original.encode("utf-8"))
+
     def test_valid_candidate_still_needs_finish(self):
         """通过校验后若始终不核对证据，不能发布临时候选。"""
         agent = ScriptedEditorModel(responses=[

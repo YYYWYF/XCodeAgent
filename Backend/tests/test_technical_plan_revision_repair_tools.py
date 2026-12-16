@@ -4,7 +4,7 @@ from unittest import TestCase
 from pydantic import TypeAdapter
 
 from app.agents.main.technical_plan_revision_tools import TechnicalPlanRevisionSession, RevisionCheck
-from app.domain.technical_plan_changeset import LogicalOperation, TechnicalPlanChangeSet
+from app.domain.technical_plan_changeset import MarkdownOperation, TechnicalPlanChangeSet
 from app.workspace.technical_plan_source import parse_source, render_source
 from app.services.technical_plan_content_changes import technical_plan_content_errors
 from tests.test_technical_plan_content_changes import _base_plan, _markdown_changeset, _ENDPOINT_ID
@@ -30,7 +30,7 @@ class TechnicalPlanRevisionRepairToolsTests(TestCase):
 
     def _operations(self, *operations):
         """按当前公共协议解析操作，保持测试与模型输入边界一致。"""
-        return TypeAdapter(list[LogicalOperation]).validate_python(list(operations))
+        return TypeAdapter(list[MarkdownOperation]).validate_python(list(operations))
 
     def test_replan_available_until_validation(self):
         """首版和已有规划均允许重新提交操作，已通过校验则不能继续扩展修改。"""

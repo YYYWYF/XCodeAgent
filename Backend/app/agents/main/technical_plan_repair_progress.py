@@ -33,20 +33,35 @@ class GenerationRepairGuard(AgentMiddleware):
     def __init__(self, session: "TechnicalPlanRevisionSession"):
         """保留本轮会话的诊断历史，用户重试时重新计数。"""
         self.session = session
-        self.reads = 0
-        self.seen = set()
+        self.reads: set[tuple[str, str]] = set()
+        self.best: Counter[str] | None = None
+        self.explored = False
         self.stalled = 0
 
-    def wrap_model_call(self, request, handler):
-        """新诊断或有效补读允许继续，重复失败时先提示换方案，再提前结束。"""
-        session = self.session
-        state = tuple(sorted(_issues(session.errors).items()))
-        if len(session.seen_reads) != self.reads or state not in self.seen:
+    def _observe(self) -> None:
+        """只用已消除且未引入新问题的诊断重置进度，避免换个错法或换路径一直续期。"""
+        state = _issues(self.session.errors)
+        paths = {(source, path) for source, path, _ in self.session.seen_reads}
+        if self.best is None or state < self.best:
+            self.best = state
             self.stalled = 0
-        else:
+            self.explored = False
+            self.reads.update(paths)
+            return
+
+        # 新方案可能暴露下一层错误，每个进度阶段允许探索一次，但不清零之前的失败。
+        # 原文已完整提供，最多给三个不同位置的首次补读留出空间，同路径换内容不再豁免。
+        useful_read = state == self.best and len(self.reads) < 3 and paths - self.reads
+        if state != self.best and not self.explored:
+            self.explored = True
+        elif not useful_read:
             self.stalled += 1
-        self.reads = len(session.seen_reads)
-        self.seen.add(state)
+        self.reads.update(paths)
+
+    def wrap_model_call(self, request, handler):
+        """按完整工具轮核对进展，提示换方案后仍无进展就停止。"""
+        session = self.session
+        self._observe()
         if self.stalled >= 3:
             reason = "；".join(session.errors) or "已校验通过但未完成证据核对"
             raise ValueError(f"技术规划纠错连续 3 轮没有进展，已提前停止。当前诊断：{reason}")

@@ -15,6 +15,20 @@ def read_section(document: dict, path: str) -> tuple[bool, str | None]:
     return (True, source[slice(*bounds)]) if bounds else (False, None)
 
 
+def _replace_body(section: str, before: str, value: str) -> str:
+    """唯一匹配整条表格行并清空时删除物理行，局部单元格和多行编辑仍按原片段执行。"""
+    if not value and "\n" not in before and before.strip().startswith("|") and before.strip().endswith("|"):
+        start = section.index(before)
+        end = start + len(before)
+        # 只处理完整的一行，片段两侧若有其他单元格，不能吃掉其换行或内容。
+        left = section.rfind("\n", 0, start) + 1
+        right = section.find("\n", end)
+        right = len(section) if right == -1 else right + 1
+        if not section[left:start].strip() and not section[end:right].strip():
+            return section[:left] + section[right:]
+    return section.replace(before, value, 1)
+
+
 def apply_markdown_edits(document: dict, changeset: TechnicalPlanChangeSet, *, request: str) -> dict:
     """按顺序核验唯一旧片段，保留其他字符。任何失败都不发布中间状态。"""
     intent = changeset.intents[0]
@@ -55,7 +69,7 @@ def apply_markdown_edits(document: dict, changeset: TechnicalPlanChangeSet, *, r
                 raise ValueError("删除章节需核对整节原文，删除单行请用 replace。")
             source = source[:a] + source[b:]
         else:
-            updated = section.replace(before, fragment(operation.value), 1)
+            updated = _replace_body(section, before, fragment(operation.value))
             if section_ranges(updated).get(title) != (0, len(updated)):
                 raise ValueError("替换不得更改或添加二级标题。")
             source = source[:a] + updated + source[b:]

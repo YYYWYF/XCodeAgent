@@ -126,10 +126,48 @@ class RevisionOperationBatch(BaseModel):
         })
 
 
-class InteractiveRevisionBatch(RevisionOperationBatch):
+class _MarkdownOperation(BaseModel):
+    """技术规划编辑只按二级标题寻址，保留原文片段的空格与换行。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    path: NonEmptyText = Field(pattern=r"^/[^\r\n]+$", description="斜杠加二级标题正文，不含 ##。")
+
+
+class MarkdownAdd(_MarkdownOperation):
+    """新建章节。path 是新标题，value 只放表格或单独的无，不含标题。"""
+
+    op: Literal["add"]
+    value: str = Field(pattern=r"\S")
+
+
+class MarkdownRemove(_MarkdownOperation):
+    """删除整节。expectedBefore 必须包含标题及完整正文。"""
+
+    op: Literal["remove"]
+    expected_before: str = Field(alias="expectedBefore", pattern=r"\S")
+
+
+class MarkdownReplace(_MarkdownOperation):
+    """仅替换本节正文中唯一的片段。标题改名必须提交 remove 和 add 两项操作。"""
+
+    op: Literal["replace"]
+    expected_before: str = Field(alias="expectedBefore", pattern=r"\S")
+    value: str
+
+
+MarkdownOperation = Annotated[MarkdownAdd | MarkdownRemove | MarkdownReplace, Field(discriminator="op")]
+
+
+class MarkdownRevisionBatch(RevisionOperationBatch):
+    """技术规划只接收 Markdown 操作，绑定请求后再交给通用变更集回放。"""
+
+    operations: list[MarkdownOperation] = Field(min_length=1)
+
+
+class InteractiveRevisionBatch(MarkdownRevisionBatch):
     """审阅中的同一次模型回复只能提交完整修改或提出业务问题。"""
 
-    operations: list[LogicalOperation]
+    operations: list[MarkdownOperation]
     questions: list[NonEmptyText] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")

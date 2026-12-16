@@ -10,7 +10,7 @@ from app.agents.main.technical_plan_revision import (
     generate_technical_plan_revision, plan_technical_plan_changeset, repair_technical_plan_changeset,
 )
 from app.config import Settings
-from app.domain.technical_plan_changeset import RevisionOperationBatch, TechnicalPlanChangeSet
+from app.domain.technical_plan_changeset import MarkdownRevisionBatch, TechnicalPlanChangeSet
 from app.agents.main.technical_plan_markdown_edits import apply_markdown_edits
 from app.workspace.technical_plan_source import parse_source, render_source
 from app.services.technical_plan_content_changes import technical_plan_content_errors
@@ -240,8 +240,8 @@ class TechnicalPlanRevisionAgentTests(TestCase):
 
     def test_chat_is_one_structured_call_with_full_context(self):
         """直连沿用函数调用，只调用一次模型，不需要 Agent 补读规划。"""
-        batch = RevisionOperationBatch(schemaVersion=1, baseSha256=self._batch([self.valid]).base_sha256,
-                                       operations=[self.valid])
+        batch = MarkdownRevisionBatch(schemaVersion=1, baseSha256=self._batch([self.valid]).base_sha256,
+                                      operations=[self.valid])
         model = Mock()
         model.with_structured_output.return_value.invoke.return_value = {"raw": AIMessage(content=""), "parsed": batch}
         settings = Settings(model_transport="direct", model_provider="openai")
@@ -249,8 +249,8 @@ class TechnicalPlanRevisionAgentTests(TestCase):
             "app.agents.main.technical_plan_revision.Settings.from_env", return_value=settings,
         ), patch("app.agents.main.technical_plan_revision.create_agent") as agent:
             result = plan_technical_plan_changeset({}, self.document, self.request)
-        self.assertEqual(result.intents[0].operations, batch.operations)
-        model.with_structured_output.assert_called_once_with(RevisionOperationBatch, include_raw=True, method="function_calling")
+        self.assertEqual(result, batch.bind_request(self.request))
+        model.with_structured_output.assert_called_once_with(MarkdownRevisionBatch, include_raw=True, method="function_calling")
         prompt = model.with_structured_output.return_value.invoke.call_args.args[0]
         self.assertIn(self.document["markdown"], prompt)
         agent.assert_not_called()

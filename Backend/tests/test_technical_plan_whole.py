@@ -204,9 +204,12 @@ class WholeTechnicalPlanTests(TestCase):
         prompt = model.call_args.args[0]
         self.assertIn("标题必填且最多 40 个字符", prompt)
         self.assertIn("不调用接口也不写行", prompt)
-        self.assertIn("即使只剩一步也必须填原 stepId", prompt)
-        self.assertEqual([line for line in prompt.splitlines() if line.startswith("| save_flow |")],
-                         ["| save_flow | persist | records.create |"])
+        self.assertIn("请求体字段只写入数据类型表", prompt)
+        self.assertIn("保存后刷新只在查询依赖的调用时机注明", prompt)
+        self.assertIn('{"todos":[["add"],["finish"]]}', prompt)
+        self.assertNotIn("save_flow", prompt)
+        self.assertEqual([line for line in prompt.splitlines() if line.startswith("| save |")],
+                         ["| save | | notes.create |"])
         self.assertNotIn("DO-NOT-EXPOSE", prompt)
         self.assertNotIn(str(self.root), prompt)
         self.assertEqual(plan["confirmation_status"], "pending_user_confirmation")

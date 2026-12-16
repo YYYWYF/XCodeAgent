@@ -73,10 +73,11 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
             with self.subTest(section=section):
                 _, previous = self._load()
 
-                def planner(requirement, document, request, *, feedback, allow_clarification):
+                def planner(requirement, document, request, *, feedback, allow_clarification, generation_repair):
                     """验证模型只收到当前草稿的业务投影，并返回本轮单项操作。"""
 
                     self.assertFalse(allow_clarification)
+                    self.assertFalse(generation_repair)
                     self.assertEqual(document, {"markdown": render_source(previous)})
                     self.assertIn(self.active.request, request)
                     self.assertIn(feedback_text, request)
@@ -161,7 +162,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
 
         before = {name: (self.directory / name).read_bytes() for name in ("artifact.json", "artifact.md", "metadata.json")}
         _, previous = self._load()
-        def invalid_planner(requirement, document, request, *, feedback, allow_clarification):
+        def invalid_planner(requirement, document, request, *, feedback, allow_clarification, generation_repair):
             """返回语法合法但中文规则不合法的操作，验证全局校验保留原稿。"""
 
             return _markdown_changeset(previous, request, [{
@@ -179,7 +180,7 @@ class RevisionDraftRevisionsTests(unittest.TestCase):
         for name, content in before.items():
             self.assertEqual((self.directory / name).read_bytes(), content)
         self.assertEqual(self.canonical.read_bytes(), self.canonical_before)
-        def retry_planner(requirement, document, request, *, feedback, allow_clarification):
+        def retry_planner(requirement, document, request, *, feedback, allow_clarification, generation_repair):
             """重试始终基于保留的旧草稿，不复用失败候选。"""
 
             return _markdown_changeset(previous, request, [{

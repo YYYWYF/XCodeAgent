@@ -8,7 +8,9 @@ from unittest.mock import patch
 from pydantic import TypeAdapter, ValidationError
 
 from app.domain.application_planning_recovery import application_planning_sha256
-from app.domain.technical_plan_changeset import LogicalOperation, RevisionOperationBatch, TechnicalPlanChangeSet
+from app.domain.technical_plan_changeset import (
+    LogicalOperation, MarkdownRevisionBatch, RevisionOperationBatch, TechnicalPlanChangeSet,
+)
 from app.services.technical_plan_changeset import apply_technical_plan_changeset, revision_document, verify_revision_effects
 from app.services.technical_plan_content_changes import technical_plan_content_errors
 from app.services.technical_plan_logical_patch import apply_logical_operation
@@ -302,7 +304,7 @@ class ChangeSetTests(unittest.TestCase):
         from app.config import Settings
         from langchain_core.messages import AIMessage
         document = {"markdown": render_source(self.plan)}
-        batch = RevisionOperationBatch(
+        batch = MarkdownRevisionBatch(
             schemaVersion=1, baseSha256=application_planning_sha256(document),
             operations=[{"op": "replace", "path": "/接口 greeting_contract", "expectedBefore": "基线说明", "value": "新说明"}],
         )
@@ -323,7 +325,7 @@ class ChangeSetTests(unittest.TestCase):
                 kwargs = {"thinking": {"type": "disabled"}} if transport == "direct" and provider == "openai" else {}
                 create.assert_called_once_with(settings, extra_model_kwargs=kwargs)
                 options = {"method": "function_calling"} if transport == "direct" else {}
-                model.with_structured_output.assert_called_once_with(RevisionOperationBatch, include_raw=True, **options)
+                model.with_structured_output.assert_called_once_with(MarkdownRevisionBatch, include_raw=True, **options)
                 model.with_structured_output.return_value.invoke.assert_called_once()
 
 

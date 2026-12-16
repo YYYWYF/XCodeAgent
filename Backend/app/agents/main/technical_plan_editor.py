@@ -19,16 +19,12 @@ from app.agents.messages import _coerce_content_text
 from app.agents.main.technical_plan_feedback import technical_plan_feedback_prompt
 from app.agents.main.technical_plan_edit_context import technical_plan_edit_context
 from app.agents.main.technical_plan_file_tools import TechnicalPlanFileMiddleware
-from app.agents.main.technical_plan_generation_prompts import (
-    ENTITY_DESCRIPTION_RULE,
-    RECORD_IDENTITY_RULE,
-)
 from app.agents.main.technical_plan_review import TechnicalPlanReview
 from app.agents.model_factory import create_chat_model, thinking_disabled_kwargs
 from app.config import Settings
 from app.workspace.technical_plan_source import parse_source, render_source
 from app.workspace.technical_plan_projection import business
-from app.agents.main.technical_plan_whole_prompt import FORMAT
+from app.agents.main.technical_plan_whole_prompt import plan_markdown_rules
 
 
 TECHNICAL_PLAN_CANDIDATE_PATH = "/technical-plan.md"
@@ -219,7 +215,7 @@ def _editor_system_prompt(requirement_spec: dict[str, Any]) -> str:
         "每个接口的参数、类型与页面引用须一致。保留架构、未涉及的稳定标识、全部约束和用户排版。"
         "不要写入派生权限或配置。若原文已满足要求可调用 finish_review。"
         "以下为原文章节格式，仅用于定位和修复。\n"
-        + FORMAT + ENTITY_DESCRIPTION_RULE + RECORD_IDENTITY_RULE + technical_plan_feedback_prompt(requirement_spec)
+        + plan_markdown_rules(requirement_spec) + technical_plan_feedback_prompt(requirement_spec)
     )
 
 

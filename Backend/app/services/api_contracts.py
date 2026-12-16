@@ -436,6 +436,9 @@ def _normalize_schema(
     """规范化单个 Schema，同时递归统一嵌套的 ``$ref``。"""
 
     normalized_value = normalize_schema_references(value, contract_id=contract_id)
+    # 联合类型由分支决定值域，补 object 会排除标量分支，也使原文无法无损回读。
+    if "type" not in normalized_value and ("oneOf" in normalized_value or "anyOf" in normalized_value):
+        return normalized_value
     schema = {
         **normalized_value,
         "type": str(normalized_value.get("type") or "object"),

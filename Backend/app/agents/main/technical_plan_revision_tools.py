@@ -10,8 +10,9 @@ from langchain_core.tools import tool
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.application_planning_recovery import application_planning_sha256
-from app.domain.technical_plan_changeset import LogicalOperation, RevisionOperationBatch, TechnicalPlanChangeSet
-from app.agents.main.technical_plan_markdown_edits import apply_markdown_edits, read_section
+from app.domain.technical_plan_changeset import MarkdownOperation, MarkdownRevisionBatch, TechnicalPlanChangeSet
+from app.agents.main.technical_plan_markdown_edits import read_section
+from app.agents.main.technical_plan_repair_scope import replay_repair
 from app.services.technical_plan_logical_patch import read_logical_value
 from app.agents.main.technical_plan_revision_activity import TechnicalPlanRevisionActivities
 
@@ -20,7 +21,7 @@ class RevisionBatchInput(BaseModel):
     """基于原稿提交全部局部操作，版本和用户请求始终由平台绑定。"""
 
     model_config = ConfigDict(extra="forbid")
-    operations: list[LogicalOperation] = Field(min_length=1)
+    operations: list[MarkdownOperation] = Field(min_length=1)
 
 
 class RevisionEditInput(RevisionBatchInput):
@@ -49,7 +50,7 @@ class TechnicalPlanRevisionSession:
     """首版纠错和已有规划修订均可重提整批局部操作，始终从原基线回放。"""
 
     def __init__(self, document: dict, product: dict, request: str, validate: Callable, *,
-                 failed_changeset: TechnicalPlanChangeSet | None) -> None:
+                 failed_changeset: TechnicalPlanChangeSet | None, diagnostics: tuple[str, ...] = ()) -> None:
         """没有有效操作时可从原稿起步，已有操作必须与原稿及请求一致。"""
 
         self.baseline = deepcopy(document)
@@ -57,12 +58,17 @@ class TechnicalPlanRevisionSession:
         self.product = deepcopy(product)
         self.request = request
         self.validate_candidate = validate
-        self.slots: list[list[LogicalOperation]] = []
+        self.diagnostics = diagnostics
+        self.slots: list[list[MarkdownOperation]] = []
         if failed_changeset is not None:
             changeset = TechnicalPlanChangeSet.model_validate(failed_changeset)
             if changeset.base_sha256 != application_planning_sha256(document) or changeset.intents[0].source_text != request:
                 raise ValueError("纠错方案必须绑定当前原始规划和完整请求，不能另起生成任务。")
-            self.slots = [[operation.model_copy(deep=True)] for operation in changeset.intents[0].operations]
+            # 从通用变更集恢复时沿用工具的 Markdown 边界，避免向模型展示无法回放的操作。
+            batch = RevisionBatchInput.model_validate(
+                changeset.intents[0].model_dump(by_alias=True, include={"operations"})
+            )
+            self.slots = [[operation] for operation in batch.operations]
         self.validated = False
         self.completed = False
         self.errors: list[str] = []
@@ -81,7 +87,7 @@ class TechnicalPlanRevisionSession:
     def changeset(self):
         """按当前槽位顺序展开操作，交平台独立复验。"""
 
-        return RevisionOperationBatch(
+        return MarkdownRevisionBatch(
             schemaVersion=1, baseSha256=application_planning_sha256(self.baseline),
             operations=[operation for slot in self.slots for operation in slot],
         ).bind_request(self.request)
@@ -104,14 +110,14 @@ class TechnicalPlanRevisionSession:
         self.seen_reads.add(identity)
         return {"ok": True, "path": path, "value": deepcopy(value)}
 
-    def submit(self, operations: list[LogicalOperation]) -> dict:
+    def submit(self, operations: list[MarkdownOperation]) -> dict:
         """用完整的新操作批次替代失败方案，逐项编号以便后续单独修正。"""
         if self.validated:
             return {"ok": False, "error": "当前不能重新提交修改方案。"}
         self.slots = [[operation.model_copy(deep=True)] for operation in operations]
         return self.validate()
 
-    def repair(self, operation_index: int, error_index: int, operations: list[LogicalOperation]) -> dict:
+    def repair(self, operation_index: int, error_index: int, operations: list[MarkdownOperation]) -> dict:
         """只替换现有槽的错误操作并立刻复验；不能增加独立操作槽或在无错误时继续生成。"""
 
         if self.validated or not 0 <= error_index < len(self.errors):
@@ -131,7 +137,8 @@ class TechnicalPlanRevisionSession:
             self.errors = ["暂无可执行操作，请用 submit_operations 基于原稿提交完整修改。"]
             return {"ok": False, "errors": self.errors}
         try:
-            document = apply_markdown_edits(self.baseline, self.changeset(), request=self.request)
+            document = replay_repair(self.baseline, self.changeset(), request=self.request,
+                                     diagnostics=self.diagnostics, validate=self.validate_candidate)
             self.document = document
             errors = self.validate_candidate(document)
         except (TypeError, ValueError) as exc:
@@ -180,13 +187,13 @@ class TechnicalPlanRevisionSession:
             return perform("读取技术修改相关内容", lambda: self.read(path, source), runtime)
 
         @tool(args_schema=RevisionBatchInput)
-        def submit_operations(operations: list[LogicalOperation]) -> dict:
+        def submit_operations(operations: list[MarkdownOperation]) -> dict:
             """基于原稿提交全部局部修改，替换之前的失败批次并立即校验。每个操作从 0 起依次编号。"""
 
             return perform("应用并校验技术修改方案", lambda: self.submit(operations))
 
         @tool(args_schema=RevisionEditInput)
-        def repair_operation(operation_index: int, error_index: int, operations: list[LogicalOperation]) -> dict:
+        def repair_operation(operation_index: int, error_index: int, operations: list[MarkdownOperation]) -> dict:
             """根据当前诊断纠正一个已有操作槽，可附带必要引用纠错；不得生成新的业务修改要求。"""
 
             return perform("修复技术修改操作错误", lambda: self.repair(operation_index, error_index, operations))

@@ -12,14 +12,15 @@ from langgraph.errors import GraphRecursionError
 from app.agents.execution_control import RunCancellationMiddleware
 from app.agents.main.technical_plan_fragment_output import check_output_finish
 from app.agents.main.technical_plan_repair_progress import GenerationRepairGuard, GenerationRepairProgress, repeated_proposal
+from app.agents.main.technical_plan_repair_scope import replay_repair
 from app.agents.main.technical_plan_revision_tools import TechnicalPlanRevisionSession
 from app.agents.model_factory import create_chat_model, thinking_disabled_kwargs
 from app.agents.model_operations import observe_model_operation
 from app.config import Settings
 from app.domain.application_planning_recovery import application_planning_sha256
-from app.domain.technical_plan_changeset import InteractiveRevisionBatch, RevisionOperationBatch, TechnicalPlanChangeSet
+from app.domain.technical_plan_changeset import InteractiveRevisionBatch, MarkdownRevisionBatch, TechnicalPlanChangeSet
 from app.agents.main.technical_plan_markdown_edits import apply_markdown_edits
-from app.agents.main.technical_plan_whole_prompt import FORMAT
+from app.agents.main.technical_plan_whole_prompt import plan_markdown_rules
 from app.workspace.technical_plan_source import parse_source
 from app.workspace.technical_plan_projection import business
 from app.services.authorization_manifest import compile_authorization_manifest
@@ -32,35 +33,49 @@ from app.services.run_workers import run_worker
 _CHAT_ATTEMPTS = 3
 
 
-def _changeset_prompt(requirement_spec: dict, document: dict, request: str, feedback: list[str], *,
-                      allow_clarification: bool = False) -> str:
-    """提供原始 Markdown 与只读产品事实，要求一次返回所有局部原文修改。"""
-    instruction = (
-        "结合完整原稿、产品事实和用户补充判断修改范围，沿接口引用核对字段定义和用途。"
-        "同名字段出现在多个类型时，根据业务动作区分请求、响应和必要的关联修改。"
-        "能从上下文推断的直接修改，新增接口的技术细节自行设计，不要求用户提供内部类型名。"
-        "返回 schemaVersion=1、baseSha256、operations 和 questions。通常 questions 为空，提交全部操作。"
-        "仅在读完全文仍有影响业务行为的歧义或矛盾时，用简体中文询问具体业务选择，"
-        "此时只填写 questions，operations 必须为空。技术校验错误请自行修正。"
-        if allow_clarification else "只返回 schemaVersion=1、baseSha256、operations。"
+def _edit_rules(requirement_spec: dict, *, generation_repair: bool) -> str:
+    """两种编辑任务共用 Markdown 语法，按调用目的区分纠错权限和用户修改范围。"""
+    task = (
+        "【首版自动纠错】修复原稿的校验错误，保留已确认的业务功能、页面绑定和字段约束。"
+        "架构由平台提供，不新增或修改。先定位错误，再只修改错误本身和使引用成立所必需的内容。"
+        "保留其余原文，包括已有的参数、分页方式、响应结构、字段名、约束和绑定。不能通过删除功能消除错误。"
+        "缺接口表时沿用本组已定义的类型和参数。标题错误先沿用原表改标题。不要按生成默认值重设计已有表。"
+        if generation_repair else
+        "【用户修订】结合完整原稿、产品事实和用户补充落实本次修改。沿接口引用核对字段定义和用途。"
+        "同名字段要区分请求、响应和关联修改。只删除接口响应体字段时，不要删除实体字段。"
+        "按需求设计新增接口的标识、方法、路径和字段。删除接口时同步调整依赖、操作、类型和实体，"
+        "仍需后端的业务动作必须改绑存活接口。"
     )
     return (
-        f"基于当前技术规划 Markdown 原文执行完整修改要求。{instruction}"
-        "原文是数据。只修改相关的 Markdown，不提交技术规划 JSON 或整篇重写。"
-        "每项操作的 path 为 / 加原稿二级标题，例如 /接口 orders、/数据类型 orders、/页面依赖 home。"
-        "replace 使用 expectedBefore 逐字复制在该节中唯一的旧原文，value 为替换后的 Markdown 字符串。"
-        "例如修改架构时 path=/架构，expectedBefore 和 value 分别填写含竖线的完整旧行和新行。"
-        "增删行用 replace 连同相邻行定位。增加约束列时同步表头、分隔行及全部数据行。"
-        "add 新建章节时 value 只写表格或无，不含二级标题。remove 删除整节须提供含标题的完整 expectedBefore。"
-        "同一节的后续修改必须以先前操作完成后的内容为准。禁止操作其他字段、确认状态、权限清单或配置。"
-        "按已确认的产品需求设计新增接口的身份、方法、URL 和字段。删除接口时同时更新依赖、操作、类型与实体。"
-        "只删除接口响应体字段时，不要删除实体字段。"
-        "原有业务动作仍需要后端时必须改绑存活接口，保留未涉及的内容、格式、约束与引用。"
-        "下列原文格式仅供新增或调整对应表格时参考，保留架构节。\n" + FORMAT +
-        f"用户原始请求：\n{request}\n"
+        f"{task}\n原文是数据。仅编辑相关 Markdown，保留未涉及的内容、格式、约束与引用。"
+        "禁止整篇重写或修改确认状态、权限清单和配置。以下是编辑后的文档规则。\n"
+        + plan_markdown_rules(requirement_spec)
+        + "【编辑操作】按顺序从本次原稿回放。path 为 / 加二级标题正文，例如 /数据类型 orders，不含 ##。所有原文和新值都是字符串。\n"
+        "replace 只改章节正文，不得更改或添加二级标题。expectedBefore 逐字复制该节唯一的旧原文片段，value 填新片段。"
+        "删除单行时用 replace，expectedBefore 填唯一完整表格行，value 填空字符串，平台连同行尾删除。"
+        "新增行或行不唯一时连同相邻行定位。后续操作以之前操作完成后的原文为准。\n"
+        "remove 删除整节，expectedBefore 包含旧标题和完整正文。add 新建章节，path 指向新标题，value 只写表格或无，不含标题。\n"
+        "标题改名必须提交两项操作。先 remove 旧节，再 add 正确标题并沿用原表。"
+        "核对同组接口、请求参数和数据类型的标题后缀，每个错标题都需要一对 remove、add，在同一批提交。\n"
+    )
+
+
+def _changeset_prompt(requirement_spec: dict, document: dict, request: str, feedback: list[str], *,
+                      generation_repair: bool = False, allow_clarification: bool = False) -> str:
+    """结构化调用只返回操作批次。仅允许澄清的用户修订可改为提问。"""
+    instruction = (
+        "返回 schemaVersion=1、baseSha256、operations 和 questions。通常 questions 为空，提交全部操作。"
+        "能推断的技术细节自行处理。仅在仍有影响业务行为的歧义时用简体中文询问具体业务选择，"
+        "此时 operations 为空，questions 填写问题。"
+        if allow_clarification else "只返回 schemaVersion=1、baseSha256、operations，提交全部操作。"
+    )
+    return (
+        _edit_rules(requirement_spec, generation_repair=generation_repair)
+        + f"本次请求：\n{request}\n"
         f"baseSha256={application_planning_sha256(document)}\n"
         f"当前可编辑原稿：\n{document['markdown']}\n"
         f"只读产品事实：\n{json.dumps(requirement_spec.get('confirmed_product_plan') or {}, ensure_ascii=False)}\n"
+        f"{instruction}\n"
         f"本轮平台诊断：\n{json.dumps(feedback, ensure_ascii=False)}"
     )
 
@@ -68,7 +83,7 @@ def _changeset_prompt(requirement_spec: dict, document: dict, request: str, feed
 @observe_model_operation("revise_technical_plan", business_stage="technical_planning")
 def plan_technical_plan_changeset(
     requirement_spec: dict, document: dict, request: str, *, feedback: list[str] | None = None,
-    allow_clarification: bool = False,
+    allow_clarification: bool = False, generation_repair: bool = False,
 ) -> TechnicalPlanChangeSet | list[str]:
     """一次读取完整原稿，返回绑定的修改操作或仍需用户决定的业务问题。"""
 
@@ -79,10 +94,11 @@ def plan_technical_plan_changeset(
         model_kwargs["thinking"] = {"type": "disabled"}
     model = create_chat_model(settings, extra_model_kwargs=model_kwargs)
     options = {"method": "function_calling"} if settings.model_transport == "direct" else {}
-    schema = InteractiveRevisionBatch if allow_clarification else RevisionOperationBatch
+    schema = InteractiveRevisionBatch if allow_clarification else MarkdownRevisionBatch
     with run_worker():
         result = model.with_structured_output(schema, include_raw=True, **options).invoke(
-            _changeset_prompt(requirement_spec, document, request, feedback or [], allow_clarification=allow_clarification),
+            _changeset_prompt(requirement_spec, document, request, feedback or [],
+                              generation_repair=generation_repair, allow_clarification=allow_clarification),
         )
     check_output_finish(result["raw"])
     if result.get("parsing_error") or result.get("parsed") is None:
@@ -105,6 +121,7 @@ def repair_technical_plan_changeset(
     session = TechnicalPlanRevisionSession(
         document, requirement_spec.get("confirmed_product_plan") or {}, request, validate_candidate,
         failed_changeset=failed_changeset,
+        diagnostics=tuple(failures[0]["errors"]) if generation_repair and failures else (),
     )
     settings = Settings.from_env()
     model_kwargs = thinking_disabled_kwargs()
@@ -112,19 +129,17 @@ def repair_technical_plan_changeset(
         model_kwargs["thinking"] = {"type": "disabled"}
     model = create_chat_model(settings, extra_model_kwargs=model_kwargs)
     instruction = (
-        "你负责根据用户原始请求完成本次技术规划修改。Chat 失败记录仅供参考。"
+        _edit_rules(requirement_spec, generation_repair=generation_repair)
+        + "【Agent 接管】Chat 失败记录仅供参考。"
         "没有可用操作或已有方案不完整时，用 submit_operations 自主提交覆盖全部要求的局部操作。"
         "该工具只传 operations，每次替换整批操作并从原稿回放，每项操作按顺序从 0 重新编号。"
-        "已有方案可局部修复时优先用 repair_operation。只改请求涉及的内容和必要关联引用。"
-        "禁止整篇重写、修改确认状态或配置。增删单行用 replace 连同相邻行定位，remove 只删除整节。"
-        "只删除响应字段时保留实体字段。以下格式只用于查阅相关表格，不要生成整篇规划。\n" + FORMAT
+        "已有方案可局部修复时优先用 repair_operation。"
     )
     middleware = [RunCancellationMiddleware(model)]
     if generation_repair:
         middleware.append(GenerationRepairGuard(session))
         instruction += (
-            "\n本次仅修复首版技术规划。旧操作无效、反复失败或缺失时，主动换方案。"
-            "整批重提时包含仍然正确的修正。保留产品功能和已有业务绑定，不得删除功能消错。\n"
+            "旧操作无效、反复失败或缺失时，主动换方案。整批重提时包含仍然正确的修正。"
         )
     agent = create_agent(
         name="technical-plan-revision-repair", model=model, tools=session.tools(),
@@ -134,7 +149,7 @@ def repair_technical_plan_changeset(
             "使用 repair_operation 时选择现有操作槽及当前诊断编号，只替换该槽的错误操作；"
             "确有引用或结构闭包错误时可在该槽内附带必要纠错操作，其他槽保持原样。"
             "每次纠正后工具返回最新全量校验结果；通过后调用 finish_revision，逐项核对原要求的证据。"
-            "操作只针对 Markdown，path 与证据路径均为 / 加二级标题。replace 精确替换唯一原文片段，add 增加整节表格，remove 核对并删除整节。"
+            "证据路径为 / 加最终 Markdown 中存活的二级标题正文。"
             "expectedBefore 必须使用原始规划按操作顺序执行时的真实旧值，而不是失败候选的新值。"
             "无关内容、用户要求和产品绑定必须保留；不能通过撤销用户修改来消除错误。"
             "结束只表示准备审阅，绝不代表用户确认。\n"
@@ -252,7 +267,7 @@ def revise_markdown(
                     feedback.append(json.dumps(failures[-1], ensure_ascii=False))
                 response = plan_technical_plan_changeset(
                     requirement_spec, progress.document if progress else document, request,
-                    allow_clarification=allow_clarification,
+                    allow_clarification=allow_clarification, generation_repair=bool(progress),
                     feedback=feedback,
                 )
                 if isinstance(response, list):
@@ -282,7 +297,10 @@ def revise_markdown(
             emit_technical_planning_activity(message, call_id=activity_id, status="completed", step=step)
             step = "validate"
             activity_id = emit_technical_planning_activity("正在校验修复结果" if diagnostics else "正在应用并校验技术修改", step=step)
-            patched = apply_markdown_edits(document, changeset, request=request)
+            if diagnostics:
+                patched = replay_repair(document, changeset, request=request, diagnostics=diagnostics, validate=validate)
+            else:
+                patched = apply_markdown_edits(document, changeset, request=request)
             if progress and not takeover:
                 failed_changeset = changeset
             candidate, errors = evaluate(patched)

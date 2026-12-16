@@ -6,13 +6,14 @@ from typing import Callable
 from app.agents.main.technical_plan_diagnostics import RepairInspection, WholePlanIssues
 from app.agents.main.technical_plan_line_repair import RepairLocationError, RepairStopped
 from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
+from app.agents.main.technical_plan_repair_scope import narrow_repair, repair_scope_errors
 from app.agents.main.technical_plan_revision import revise_markdown
 from app.services.run_workers import run_worker
 from app.services.technical_plan_content_changes import technical_plan_revision_binding_errors
 from app.workspace.technical_plan_tables import section_ranges
 
 
-def _repair_request(requirement: dict) -> str:
+def _repair_request(requirement: dict, errors: list[str]) -> str:
     """补充产品视图之外的验收条件和公开能力，应用配置本身不发送给模型。"""
     config = requirement.get("application_config") or {}
     facts = {
@@ -21,12 +22,18 @@ def _repair_request(requirement: dict) -> str:
         "登录": bool((config.get("auth") or {}).get("enable")),
         "权限": bool((config.get("authorization") or {}).get("enabled")),
     }
+    restore = ""
+    if any("缺少「接口 " in error for error in errors):
+        restore = (
+            "\n恢复接口表时，原有列表结构优先于新建列表的默认分页规则。先从原稿的参数和数据类型表选已有定义。"
+            "原稿已有列表类型、未声明分页参数，且需求未要求改成分页时，直接引用该列表类型，"
+            "不要改成 PageResult 或增加分页参数。错标题原表中无法解析的类型名应改为已有的正确名称。"
+        )
     return (
-        "阅读完整技术规划和所有校验错误，自行判断根因及修改范围。行号仅用于诊断，"
-        "可以跨章节一次修改分组、接口、参数、类型及页面引用等关联内容。"
-        "保留已确认的业务语义，不得通过删除功能消除错误。架构由平台提供，无需新增或修改。"
-        f"\n原始要求：{requirement.get('planning_adjustment_request') or '按已确认需求生成技术规划'}"
+        "请一次修正原稿的全部校验错误，行号仅用于诊断。"
+        f"\n原始要求：{requirement.get('planning_adjustment_request') or '遵循已确认需求'}"
         f"\n只读需求与能力：{json.dumps(facts, ensure_ascii=False)}"
+        f"{restore}"
     )
 
 
@@ -47,6 +54,7 @@ def repair_generated_plan(
         raise RepairLocationError(f"技术规划缺少可编辑的正文，已保留原稿。{errors[0]}", 0)
 
     product = requirement["confirmed_product_plan"]
+    baseline = {title: source[a:b] for title, (a, b) in sections.items()}
     original = inspection or RepairInspection(text, product)
     if inspection is None:
         errors = original.diagnostics(errors)
@@ -65,14 +73,19 @@ def repair_generated_plan(
             issues = exc if isinstance(exc, WholePlanIssues) else WholePlanIssues(patched["markdown"], product, exc)
             return None, [*issues.errors, *binding_errors(issues.inspection.pages)]
         after = candidate["plan"] if body_only else candidate
-        return candidate, binding_errors(after["pages"])
+        return candidate, [*binding_errors(after["pages"]), *repair_scope_errors(baseline, after)]
+
+    def recheck(text: str) -> dict | None:
+        """在内存试验保留原文的方案，仍需通过全部校验与业务绑定保护。"""
+        result, issues = evaluate({"markdown": text})
+        return None if issues else result
 
     output = {}
     candidate, failures = revise_markdown(
-        requirement, {"markdown": source}, _repair_request(requirement), evaluate=evaluate,
+        requirement, {"markdown": source}, _repair_request(requirement, errors), evaluate=evaluate,
         output=output, diagnostics=tuple(errors), attempts=attempts,
     )
     if candidate is None:
         detail = "；".join(dict.fromkeys([*errors, *failures]))
         raise RepairStopped(f"技术规划修复未通过，已保留原稿。{detail}", output["attempts"])
-    return candidate, output["source"]
+    return narrow_repair(baseline, output["source"], candidate, recheck)
