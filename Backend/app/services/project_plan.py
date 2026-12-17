@@ -1218,7 +1218,7 @@ def _engineering_design(
     *,
     architecture: dict[str, Any],
 ) -> dict[str, Any]:
-    """规范主工作流 ProjectPlan 的工程设计，不混入产品或视觉决策。"""
+    """规范主工作流 ProjectPlan 的详细设计，不混入产品或视觉决策。"""
 
     value = _agent_section(agent_plan, "engineering_design")
     design = dict(value) if isinstance(value, dict) else {}

@@ -21,28 +21,30 @@ PAGE = "employee_list_page"
 ENTRY = "frontend/src/pages/EmployeeListPage/index.tsx"
 DEPENDENCY = "api:employee:employee.list"
 API = "frontend/src/apis/employeeApi.ts"
+API_KEY = ("employee", "employee.list")
 
 
 class FrontendDesignReferenceTests(unittest.TestCase):
     """对正确路径、越权边及依赖缺项分别验证，不通过改写输入绕过权限。"""
 
-    def _compile(self, directory, fields):
+    def _compile(self, directory, fields, *, formal=(API_KEY,)):
         """使用正式页面及 Endpoint 身份调用生产编译器。"""
         return compile_design(directory, {("Page", PAGE): fields}, page_ids=[PAGE],
-                              known_pages=[PAGE], api_keys=[("employee", "employee.list")])
+                              api_keys=[API_KEY], page_api_keys={PAGE: formal})
 
     def test_planned_api_file_is_allowed_without_existing_source(self):
         """正式 API 由后续任务生成时，只需路径与已声明依赖一致。"""
         self.assertEqual(api_dependency_paths([("employee", "employee.list")]), {DEPENDENCY: API})
         with TemporaryDirectory() as directory:
             self.assertFalse((Path(directory) / API).exists())
-            fields = page_design_fields(ENTRY, dependency=DEPENDENCY, dependency_path=API)
+            fields = page_design_fields(ENTRY)
+            fields["Imports"] = f"| {ENTRY} | {API} |"
             result = self._compile(directory, fields)
             self.assertEqual(result["page:" + PAGE]["api_dependencies"], [{"identity": DEPENDENCY, "path": API}])
 
     def test_invalid_edges_report_exact_reason_and_allowed_paths(self):
         """错误 API、第三方包、错误来源、自引用和未声明依赖继续拒绝。"""
-        baseline = page_design_fields(ENTRY, dependency=DEPENDENCY, dependency_path=API)
+        baseline = page_design_fields(ENTRY)
         cases = [
             (ENTRY, "frontend/src/apis/employee.ts", DEPENDENCY, "目标不属于"),
             (ENTRY, "ahooks", DEPENDENCY, "目标不属于"),
@@ -55,10 +57,9 @@ class FrontendDesignReferenceTests(unittest.TestCase):
             for source, target, dependency, reason in cases:
                 fields = deepcopy(baseline)
                 fields["Imports"] = f"| {source} | {target} |"
-                fields["Dependencies"] = f"| {dependency} |" if dependency else "none"
                 with self.subTest(target=target, source=source):
                     with self.assertRaises(ValueError) as raised:
-                        self._compile(directory, fields)
+                        self._compile(directory, fields, formal=(API_KEY,) if dependency else ())
                     message = str(raised.exception)
                     for detail in (source, target, reason, "允许来源", "允许目标"):
                         self.assertIn(detail, message)
@@ -69,7 +70,7 @@ class FrontendDesignReferenceTests(unittest.TestCase):
     def test_missing_and_unknown_dependencies_name_the_evidence(self):
         """缺失引用明确给出 API 身份及路径，未知依赖不进入允许集合。"""
         with TemporaryDirectory() as directory:
-            fields = page_design_fields(ENTRY, dependency=DEPENDENCY)
+            fields = page_design_fields(ENTRY)
             with self.assertRaises(ValueError) as raised:
                 self._compile(directory, fields)
             for detail in ("未连通 API", DEPENDENCY, API):
@@ -78,7 +79,48 @@ class FrontendDesignReferenceTests(unittest.TestCase):
             with self.assertRaises(ValueError) as raised:
                 self._compile(directory, fields)
             self.assertIn("api:employee:employee.delete", str(raised.exception))
-            self.assertIn(DEPENDENCY, str(raised.exception))
+            self.assertIn("正式契约", str(raised.exception))
+
+    def test_direct_api_excludes_transitive_hooks_and_respects_empty_mapping(self):
+        """多层模块承担的 API 不再分配给页面，空关联也不会引入同轮其他接口。"""
+        details = ("employee", "employee.detail")
+        api_keys = [API_KEY, details]
+        page = page_design_fields(ENTRY, dependency="employee-view")
+        del page["Imports"]
+        sections = {
+            ("Page", PAGE): page,
+            ("Page", "empty"): {
+                key: value for key, value in page_design_fields("frontend/src/pages/Empty/index.tsx").items()
+                if key not in {"Imports", "Dependencies"}
+            },
+            ("Shared Module", "employee-view"): {
+                "Files": "| frontend/src/components/EmployeeView.tsx | add | 人员视图 |",
+                "Dependencies": "| employee-query |",
+                "Contract": "- 公开接口：`frontend/src/components/EmployeeView.tsx` → `EmployeeView`",
+            },
+            ("Shared Module", "employee-query"): {
+                "Files": "| frontend/src/hooks/useEmployees.ts | add | 人员查询 |",
+                "Dependencies": f"| {DEPENDENCY} |",
+                "Contract": "- 公开接口：`frontend/src/hooks/useEmployees.ts` → `useEmployees`",
+            },
+        }
+        kwargs = dict(page_ids=[PAGE, "empty"], api_keys=api_keys, page_api_keys={PAGE: api_keys, "empty": []})
+        with TemporaryDirectory() as directory:
+            slices = compile_design(directory, sections, **kwargs)
+            self.assertEqual(slices, compile_design(directory, parse_design(render_design(sections)), **kwargs))
+            self.assertEqual(slices[f"page:{PAGE}"]["api_dependencies"], [{"identity": "api:employee:employee.detail", "path": API}])
+            self.assertEqual(slices["frontend:shared:employee-query"]["api_dependencies"], [{"identity": DEPENDENCY, "path": API}])
+            self.assertEqual(slices["page:empty"]["api_dependencies"], [])
+            with self.assertRaisesRegex(ValueError, "正式页面 API 映射缺失"):
+                compile_design(directory, sections, **(kwargs | {"page_api_keys": {PAGE: api_keys}}))
+            with self.assertRaisesRegex(ValueError, "正式 API 契约冲突"):
+                compile_design(directory, sections, **(kwargs | {"api_keys": [API_KEY]}))
+            sections["Page", "empty"]["Dependencies"] = "| employee-view |"
+            with self.assertRaisesRegex(ValueError, "empty.*正式页面契约以外的 API"):
+                compile_design(directory, sections, **(kwargs | {"page_ids": [PAGE]}))
+            sections["Shared Module", "employee-query"]["Dependencies"] = "| api:employee:deleted |"
+            with self.assertRaisesRegex(ValueError, "正式范围以外的 API"):
+                compile_design(directory, sections, **kwargs)
 
 
 class FrontendDesignReferenceServiceTests(PlanningAdapterFixture):
@@ -102,7 +144,7 @@ class FrontendDesignReferenceServiceTests(PlanningAdapterFixture):
             self.assertEqual(data["apiDependencyPaths"][dependency], expected)
             self.assertIn("不生成 Imports、Exports", messages[0].content)
             if len(calls) == 2:
-                self.assertIn("页面契约以外的 API", data["validationFeedback"])
+                self.assertIn("Dependencies 仅可声明公共模块", data["validationFeedback"])
             fields = page_design_fields(page["entry"], dependency="api:unknown:missing" if len(calls) == 1 else None)
             fields.pop("Imports")
             fields["Input Fingerprint"] = "fake-model-fingerprint"
@@ -117,6 +159,6 @@ class FrontendDesignReferenceServiceTests(PlanningAdapterFixture):
         design = result.slices["page:orders"]
         self.assertTrue(design["api_dependencies"])
         self.assertEqual(design["required_imports"], [])
-        self.assertTrue(all(item["identity"] in parse_design(result.markdown)[("Page", "orders")]["Dependencies"]
-                            for item in design["api_dependencies"]))
+        self.assertEqual(parse_design(result.markdown)[("Page", "orders")]["Dependencies"], "none")
+        self.assertNotIn("### 依赖", result.markdown)
         self.assertNotIn("fake-model-fingerprint", result.markdown)

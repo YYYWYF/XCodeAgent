@@ -338,16 +338,16 @@ test('失败回执或提前断流都会清空 SDK 请求内的过程，不能依
   } finally { globalThis.fetch = original; restore() }
 })
 
-test('工程设计和 DAG 共用现场，阶段切换拒绝迟到设计帧，取消清理现场', () => {
+test('详细设计和 DAG 共用现场，阶段切换拒绝迟到设计帧，取消清理现场', () => {
   const id = 'design-to-dag'
   beginDevelopmentProcess(id, target.workspaceRoot)
   const design = frame(id, 'prepare_build_tasks', { planningPhase: 'frontend_design',
     message: '等待模型响应', summary: '累计耗时 1 秒 · 已接收正文 0 字符 · DAG 尚未开始',
-    rows: [{ id: 'design', title: '工程设计生成', status: 'running', detail: '等待模型响应' }] })
+    rows: [{ id: 'design', title: '详细设计生成', status: 'running', detail: '等待模型响应' }] })
   receiveDevelopmentProcess(id, design)
   assert.equal(developmentProcessSnapshot(target)?.planningPhase, 'frontend_design')
   receiveDevelopmentProcess(id, { ...design, message: '正在生成', rows: [
-    { id: 'design', title: '工程设计生成', status: 'running', detail: '正文 50 字符' }] })
+    { id: 'design', title: '详细设计生成', status: 'running', detail: '正文 50 字符' }] })
   assert.match(developmentProcessSnapshot(target)!.rows[0].detail, /50/)
   receiveDevelopmentProcess(id, frame(id, 'prepare_build_tasks', { planningPhase: 'dag',
     rows: [{ id: 'page:orders', title: '订单', status: 'generating' }] }))
@@ -359,7 +359,7 @@ test('工程设计和 DAG 共用现场，阶段切换拒绝迟到设计帧，取
   assert.equal(developmentProcessSnapshot(target), undefined)
 })
 
-test('工程设计四步和失败原因在原进度组件渲染，成功切换沿用同一面板', async () => {
+test('详细设计四步和失败原因在原进度组件渲染，成功切换沿用同一面板', async () => {
   const restore = installRendererDom()
   let mounted: ReactTestRenderer | undefined
   const id = 'render-design-progress'
@@ -371,13 +371,13 @@ test('工程设计四步和失败原因在原进度组件渲染，成功切换�
     await act(async () => receiveDevelopmentProcess(id, frame(id, 'prepare_build_tasks', {
       planningPhase: 'frontend_design', message: '执行失败',
       summary: '累计耗时 12 秒 · 已接收正文 320 字符 · 设计重试 3 次 · DAG 尚未开始',
-      rows: ['上下文准备', '工程设计生成', '工程设计校验', '设计草稿保存'].map((title, index) => ({
+      rows: ['上下文准备', '详细设计生成', '详细设计校验', '设计草稿保存'].map((title, index) => ({
         id: `design-${index}`, title, status: index === 2 ? 'failed' : index < 2 ? 'completed' : 'pending',
         detail: index === 2 ? '缺少 Files 章节' : ''
       }))
     })))
     const rendered = JSON.stringify(mounted!.toJSON())
-    for (const title of ['上下文准备', '工程设计生成', '工程设计校验', '设计草稿保存', '缺少 Files 章节', 'DAG 尚未开始'])
+    for (const title of ['上下文准备', '详细设计生成', '详细设计校验', '设计草稿保存', '缺少 Files 章节', 'DAG 尚未开始'])
       assert.ok(rendered.includes(title))
     assert.equal(mounted!.root.findAllByProps({ 'aria-label': '当前开发过程' }).length, 1)
     await act(async () => receiveDevelopmentProcess(id, frame(id, 'prepare_build_tasks', {

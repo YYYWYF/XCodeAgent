@@ -16,8 +16,6 @@ none
 ## Page: employee_list_page
 ### Files
 | frontend/src/pages/EmployeeListPage/index.tsx | add | 组合只读列表、提交筛选和受控分页 |
-### Dependencies
-| api:employee:employee.list |
 ### Technical Decisions
 #### 列表查询与分页
 - 使用模板已有 ProTable，稳定 rowKey=id，以 dataSource/loading 和受控 pagination 消费 useRequest 结果；筛选通过 onSubmit/onReset 更新 query，避免另一路组件请求导致双重触发。
@@ -41,9 +39,6 @@ COMPLEX_INTERACTION_DESIGN = """# Frontend Implementation Design
 | frontend/src/constants/employeeStatus.ts | reuse | 已有员工状态展示字典 |
 ### Dependencies
 none
-### Consumers
-| employee_management_page |
-| employee_detail_page |
 ### Contract
 已有源码与完成记录支持直接复用 EMPLOYEE_STATUS，只提供状态到展示配置的只读映射，不保存查询或编辑状态、不请求数据。管理页与详情页读取同一具名导出；不修改值域或导出，保持详情页消费者兼容。页面摘要本身不足以授权扩展此字典。
 - 公开接口：`frontend/src/constants/employeeStatus.ts` → `EMPLOYEE_STATUS` — 状态到展示配置的只读映射。
@@ -57,10 +52,6 @@ none
 | frontend/src/pages/EmployeeManagementPage/utils/departmentTree.ts | add | 扁平部门结果转树及非法父链检测 |
 ### Dependencies
 | employee-status |
-| api:employee:employee.list |
-| api:employee:employee.detail |
-| api:employee:employee.update |
-| api:employee:employee.departments |
 ### Technical Decisions
 #### 公共复用与页面私有边界
 - 公共复用：沿用已核验的 employee-status，不新增通用 CRUD/弹窗框架。页面私有拆分：修改现有入口只组合 Tabs 和编辑会话；新增 EmployeeTab 隔离各标签查询实例，EmployeeEditor 内聚表单，级联异步选项和树变换分别有独立生命周期与纯计算边界，故拆为私有 Hook 和工具；列配置留在 EmployeeTab，不额外拆文件。
@@ -101,14 +92,13 @@ none
 class FrontendDesignGuidanceTests(unittest.TestCase):
     """检查不同设计深度下的文件边界、公共复用和正文交付。"""
 
-    def _compile_sample(self, markdown, page_id, endpoints, known_pages):
+    def _compile_sample(self, markdown, page_id, endpoints):
         """用生产解析和编译器回检人工样例，不模拟真实模型质量。"""
         sections = parse_design(markdown)
         self.assertEqual(parse_design(render_design(sections)), sections)
         with TemporaryDirectory() as directory:
             keys = [("employee", endpoint) for endpoint in endpoints]
-            slices = compile_design(directory, sections, page_ids=[page_id], known_pages=known_pages,
-                                    api_keys=keys, page_api_keys={page_id: keys})
+            slices = compile_design(directory, sections, page_ids=[page_id], api_keys=keys, page_api_keys={page_id: keys})
         page = slices[f"page:{page_id}"]
         fields = sections[("Page", page_id)]
         for source, target in (("Technical Decisions", "technical_decisions"),
@@ -121,7 +111,6 @@ class FrontendDesignGuidanceTests(unittest.TestCase):
         """简单列表无需公共增量或私有拆分，设计正文仍完整进入执行切片。"""
         slices, page = self._compile_sample(
             SIMPLE_LIST_DESIGN, "employee_list_page", ["employee.list"],
-            ["employee_list_page"],
         )
         self.assertEqual(set(slices), {"page:employee_list_page"})
         self.assertEqual(len(page["files"]), 1)
@@ -137,11 +126,10 @@ class FrontendDesignGuidanceTests(unittest.TestCase):
         self.assertTrue(any("employeeApi.ts" in issue for issue in verify_frontend_design(page, sources.__getitem__)))
 
     def test_complex_page_keeps_private_boundaries_and_shared_reuse(self):
-        """复杂页面的全部私有文件可达，共享模块保持独立切片及消费者。"""
+        """复杂页面的全部私有文件可达，共享模块保持独立切片。"""
         slices, page = self._compile_sample(
             COMPLEX_INTERACTION_DESIGN, "employee_management_page",
             ["employee.list", "employee.detail", "employee.update", "employee.departments"],
-            ["employee_management_page", "employee_detail_page"],
         )
         self.assertEqual(set(slices), {
             "page:employee_management_page", "frontend:shared:employee-status",
@@ -149,7 +137,7 @@ class FrontendDesignGuidanceTests(unittest.TestCase):
         self.assertEqual(len(page["files"]), 5)
         shared = slices["frontend:shared:employee-status"]
         self.assertEqual(shared["files"][0]["operation"], "reuse")
-        self.assertEqual(shared["consumers"], ["employee_management_page", "employee_detail_page"])
+        self.assertEqual(len(page["api_dependencies"]), 4)
         self.assertEqual(page["shared_dependencies"][0]["exports"], shared["exports"])
         self.assertEqual(page["required_imports"], [])
         self.assertEqual(page["exports"], [{"path": page["entry"], "symbol": "default"}])

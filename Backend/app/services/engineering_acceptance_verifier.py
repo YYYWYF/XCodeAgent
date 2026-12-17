@@ -165,7 +165,7 @@ def _verify_check(
         from app.services.frontend_design_verification import read_design_source, verify_frontend_design
 
         if root is None:
-            return "缺少前端实施设计验收工作区。", ""
+            return "缺少前端详细设计验收工作区。", ""
         api_paths = _completed_design_api_paths(task, frontend_build_task_plan)
         errors = verify_frontend_design(task["frontend_design"], lambda path: read_design_source(root, path), api_paths)
         return ("；".join(errors), "设计一致性验收未通过。") if errors else (None, "设计文件、导出及直接引用已核对。")
@@ -184,16 +184,11 @@ def _completed_design_api_paths(task: dict, plan: dict | None) -> tuple[str, ...
     """沿当前任务已完成的直接 API 依赖核对既有页面 API 导入边界。"""
     if plan is None:
         return ()
-    from app.agents.frontend.task_packet import API, STATIC, task_kind
+    from app.agents.frontend.task_packet import frontend_dependencies
+    from app.services.frontend_design_contracts import design_api_keys
 
-    registry = plan.get("task_registry", {})
-    parent = registry.get(task.get("repairs", {}).get("task_id"), {})
-    dependencies = {*task.get("dependencies", []), *parent.get("dependencies", [])}
-    return tuple(sorted({
-        path for identity in dependencies if (candidate := registry.get(identity))
-        and candidate.get("status") in {"completed", "already_satisfied"}
-        and task_kind(candidate) in {API, STATIC} for path in candidate.get("target_files", ())
-    }))
+    return tuple(sorted(item["path"].removeprefix("/") for item in
+                        frontend_dependencies(task, plan, design_api_keys(task["frontend_design"]))))
 
 
 def _verify_file_operation(
@@ -514,6 +509,11 @@ def _verify_frontend_api_boundary(
         if endpoint.get("method") == "GET" and endpoint.get("path")
         and endpoint.get("api_contract_id") and endpoint.get("endpoint_id")
     ]
+    if design := task.get("frontend_design"):
+        from app.services.frontend_design_contracts import design_api_keys
+
+        direct = design_api_keys(design)
+        queries = [item for item in queries if (item["api_contract_id"], item["endpoint_id"]) in direct]
     dependencies = frontend_dependencies(task, build_task_plan or {}, {
         (item["api_contract_id"], item["endpoint_id"]) for item in queries
     })

@@ -55,7 +55,7 @@ export function projectPlanReadingSections(
   if (plan.artifact_type === 'technical-plan') {
     return [
       { id: PROJECT_PLAN_READING_SECTION_IDS.architecture, label: '技术架构' },
-      { id: PROJECT_PLAN_READING_SECTION_IDS.overview, label: '工程设计' },
+      { id: PROJECT_PLAN_READING_SECTION_IDS.overview, label: '详细设计' },
       { id: PROJECT_PLAN_READING_SECTION_IDS.data, label: 'API 契约' },
       { id: PROJECT_PLAN_READING_SECTION_IDS.experience, label: '页面技术引用' }
     ]

@@ -27,7 +27,7 @@ from app.services.business_acceptance_verifiers.frontend_page import verify_page
 from app.services.business_acceptance_verifiers.frontend_static_data import (
     verify_static_data_contract_source,
 )
-from app.services.business_acceptance_verifiers.common import read_target_files, verification_result
+from app.services.business_acceptance_verifiers.common import MAX_FILES, read_target_files, verification_result
 
 
 Verifier = Callable[..., dict[str, Any]]
@@ -61,6 +61,7 @@ class BusinessAcceptanceVerifier:
         formal_artifacts: dict[str, Any] | None = None,
         dependency_evidence: list[dict[str, Any]] | None = None,
         frontend_api_service_path: str | None = None,
+        frontend_build_task_plan: dict | None = None,
     ) -> dict[str, Any]:
         """验证单个任务的全部业务检查，Agent 自报结果不参与裁决。"""
 
@@ -91,6 +92,7 @@ class BusinessAcceptanceVerifier:
                         dependency_evidence=dependency_evidence or [],
                         prior_results=evidence,
                         frontend_api_service_path=frontend_api_service_path,
+                        frontend_build_task_plan=frontend_build_task_plan,
                     ),
                     "duration_ms": round(max(monotonic() - started_at, 0.0) * 1000, 3),
                 }
@@ -119,6 +121,7 @@ class BusinessAcceptanceVerifier:
         dependency_evidence: list[dict[str, Any]],
         prior_results: list[dict[str, Any]],
         frontend_api_service_path: str | None,
+        frontend_build_task_plan: dict | None,
     ) -> dict[str, Any]:
         """执行单项检查并将异常收敛为 blocked，不允许异常吞掉后通过。"""
 
@@ -194,10 +197,24 @@ class BusinessAcceptanceVerifier:
             if kind == "frontend.api_contract" and frontend_api_service_path is not None:
                 result = verifier(files, check["expected"], service_path=frontend_api_service_path)
             elif kind == "frontend.page_endpoint_usage":
+                from app.services.frontend_design_contracts import design_api_keys
+                from app.services.frontend_design_verification import read_page_dependency_sources
+
+                expected = check["expected"]
+                design = task.get("frontend_design")
+                entry = None
+                if design:
+                    direct = {endpoint for _, endpoint in design_api_keys(design)}
+                    if set(expected["required_endpoint_ids"]) - direct:
+                        # 正式业务验收仍验证全量 API，委托给共享模块的调用从冻结闭包取证。
+                        files = read_page_dependency_sources(workspace_root, task, frontend_build_task_plan, files,
+                                                             max_files=MAX_FILES)
+                        entry = design["entry"]
                 result = verifier(
                     files,
-                    check.get("expected") if isinstance(check.get("expected"), dict) else {},
+                    expected,
                     dependency_evidence=[*dependency_evidence, *prior_results],
+                    **({"entry": entry} if entry else {}),
                 )
             else:
                 result = verifier(
@@ -226,6 +243,7 @@ def verify_business_acceptance(
     dependency_evidence: list[dict[str, Any]] | None = None,
     *,
     frontend_api_service_path: str | None = None,
+    frontend_build_task_plan: dict | None = None,
 ) -> dict[str, Any]:
     """提供函数式入口，供 Build Scheduler 和单元测试直接调用。"""
 
@@ -235,6 +253,7 @@ def verify_business_acceptance(
         formal_artifacts=formal_artifacts,
         dependency_evidence=dependency_evidence,
         frontend_api_service_path=frontend_api_service_path,
+        frontend_build_task_plan=frontend_build_task_plan,
     )
 
 

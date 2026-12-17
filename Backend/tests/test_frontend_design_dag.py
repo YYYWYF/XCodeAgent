@@ -40,7 +40,7 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
         )
         sections[("Shared Module", "order-status")] = {
             "Files": f"| {SHARED} | add | 业务字典 |", "Dependencies": "none", "Imports": "none",
-            "Exports": f"| {SHARED} | ORDER_STATUS |", "Consumers": "| orders |\n| customers |",
+            "Exports": f"| {SHARED} | ORDER_STATUS |",
             "Contract": "提供一致的订单状态字典。",
         }
 
@@ -172,20 +172,21 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
         original = self.model.custom
 
         def reuse(sections, data):
-            """第二页面使用原字典，模型只修改相关页面及复用操作。"""
+            """第二页面只声明依赖，公共模块改用平台核验证据。"""
             original(sections, data)
-            module = sections[("Shared Module", "order-status")]
-            module["Files"] = module["Files"].replace("| add |", "| reuse |")
+            sections.pop(("Shared Module", "order-status"))
 
         self.model.custom = reuse
         self.state = {**self._state(execution_scope(name="customers")), "active_run_id": "second-page"}
         second = await self._pending()
         registry = second["task_registry"]
         self.assertEqual(registry[MODULE_TASK]["status"], "completed")
+        self.assertEqual(registry[MODULE_TASK]["frontend_design"]["slice_digest"],
+                         confirmed["task_registry"][MODULE_TASK]["frontend_design"]["slice_digest"])
         self.assertNotIn(MODULE_TASK, second["planning_provenance"]["new_task_ids"])
         self.assertIn(MODULE_TASK, registry["page:customers::page"]["dependencies"])
         self.assertEqual(len(self.model.calls), 2)
-        self.assertIn("## Page: orders", read_design(self.workspace, pending=True))
+        self.assertIn("## 页面：orders", read_design(self.workspace, pending=True))
         self.assertEqual(registry["page:orders::page"]["frontend_design"],
                          confirmed["task_registry"]["page:orders::page"]["frontend_design"])
         self.assertNotIn("page:orders::page", second["planning_provenance"]["new_task_ids"])
@@ -293,7 +294,10 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
 
     async def test_hook_depends_on_exact_business_api_before_page(self):
         """当前 API 的确定性边指向公共 Hook，页面等待 Hook 且不写共享文件。"""
+        from app.agents.frontend.task_packet import frontend_task_packet
+        from app.graph.nodes.task_planning_adapter import _assemble_planning_context
         from app.services.business_acceptance import canonical_frontend_api_module_path
+        from tests.test_frontend_design_execution import _write
 
         def hook(sections, data):
             """返回有明确 API 前置依赖的公共 Hook。"""
@@ -309,7 +313,6 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
                 "Dependencies": f"| api:{contract}:{endpoint} |",
                 "Imports": f"| {path} | {api_path} |",
                 "Exports": f"| {path} | useScopedOrders |",
-                "Consumers": f"| {key} |",
                 "Contract": "使用业务 API，管理本轮列表查询状态。",
             }
 
@@ -320,9 +323,18 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
         api, = shared["dependencies"]
         self.assertTrue(api.startswith("frontend:api-client::"))
         page_id = pending["build_execution_scope"]["targetId"]
-        self.assertIn(shared["id"], registry[f"page:{page_id}::page"]["dependencies"])
+        page = registry[f"page:{page_id}::page"]
+        self.assertIn(shared["id"], page["dependencies"])
+        self.assertEqual(page["frontend_design"]["api_dependencies"], [])
         topology = pending["task_graph"]["topological_order"]
         self.assertLess(topology.index(api), topology.index(shared["id"]))
+        self.assertLess(topology.index(shared["id"]), topology.index(page["id"]))
+        shared["status"] = registry[api]["status"] = "completed"
+        _write(self.workspace, "frontend/src/hooks/useScopedOrders.ts", "export function useScopedOrders() {}")
+        context = _assemble_planning_context(self.state)
+        packet = frontend_task_packet(context.project_plan, pending, page, workspace=str(self.workspace))
+        self.assertEqual(packet["implementation_contract"]["api_dependencies"], [])
+        self.assertIn("/frontend/src/hooks/useScopedOrders.ts", packet["implementation_contract"]["design_read_paths"])
 
     async def test_missing_design_files_are_local_candidate_failures(self):
         """四套文件范围同时漏报设计文件也不能通过候选门禁。"""
@@ -347,10 +359,10 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
         self.assertIsNone(read_design(self.workspace, pending=True))
 
     async def test_revise_rejects_structural_changes_without_replacing_pending(self):
-        """改变目标文件的自然语言请求保留原稿且无需调用任何模型。"""
+        """用详细设计名称发起结构性修改时，保留原稿且不调用模型。"""
         pending = await self._pending()
         state = self._action(pending, "revise")
-        state["build_task_plan_confirmation"]["instruction"] = "修改目标文件，把列配置移到另一页面。"
+        state["build_task_plan_confirmation"]["instruction"] = "修改前端详细设计，把列配置移到另一页面。"
         with patch("app.services.dag_planning_revision.create_chat_model") as model:
             with self.assertRaisesRegex(ValueError, "重新生成任务"):
                 await self.adapter(state)
@@ -414,7 +426,7 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
                 )
             sections[("Shared Module", "joint-dictionary")] = {
                 "Files": f"| {module} | add | 条目状态 |", "Dependencies": "none", "Imports": "none",
-                "Exports": f"| {module} | STATES |", "Consumers": "| a |\n| b |", "Contract": "共用状态映射。",
+                "Exports": f"| {module} | STATES |", "Contract": "共用状态映射。",
             }
 
         model = SimpleFrontendDesignModel(self.workspace, joint)

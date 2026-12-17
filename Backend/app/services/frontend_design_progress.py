@@ -1,4 +1,4 @@
-"""前端工程设计的临时进度，沿原 LangGraph custom stream 发送。"""
+"""前端详细设计的临时进度，沿原 LangGraph custom stream 发送。"""
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
@@ -12,7 +12,7 @@ from langgraph.config import get_stream_writer
 from app.services.run_workers import is_run_cancelled_error
 
 DESIGN_PROGRESS_EVENT = "frontend_implementation_design.progress"
-_STEPS = ("上下文准备", "工程设计生成", "工程设计校验", "设计草稿保存")
+_STEPS = ("上下文准备", "详细设计生成", "详细设计校验", "设计草稿保存")
 _current = ContextVar("frontend_design_progress", default=None)
 
 
@@ -70,9 +70,10 @@ class FrontendDesignProgress(BaseCallbackHandler):
         lines = (self.line + content).split("\n")
         self.line = lines.pop()[-512:]
         for line in lines:
-            match = re.fullmatch(r"## (Page|Shared Module): ([A-Za-z0-9_ -]{1,100})\s*", line.strip())
+            match = re.fullmatch(r"## (Page|页面|Shared Module|公共模块|共享模块)\s*[:：]\s*([A-Za-z0-9_ -]{1,100})",
+                                 line.strip())
             if match and len(self.sections) < 20:
-                label = ("页面 " if match[1] == "Page" else "公共模块 ") + match[2].strip()
+                label = ("页面 " if match[1] in {"Page", "页面"} else "公共模块 ") + match[2].strip()
                 if label not in self.sections:
                     self.sections.append(label)
         self.emit(force=first_body)
@@ -97,7 +98,7 @@ class FrontendDesignProgress(BaseCallbackHandler):
     def finish(self):
         """全部实际步骤完成后等待既有 DAG 进度接管面板。"""
         self.rows[self.step]["status"] = "completed"
-        self.activity = "工程设计已就绪，准备生成 DAG 任务"
+        self.activity = "详细设计已就绪，准备生成 DAG 任务"
         self.emit(force=True)
 
     def emit(self, *, force=False):
@@ -149,14 +150,14 @@ async def frontend_design_progress(enabled):
     heartbeat = None
     try:
         if progress:
-            progress.stage(0, "正在准备工程设计上下文")
+            progress.stage(0, "正在准备详细设计上下文")
             heartbeat = asyncio.create_task(progress.heartbeat())
         yield progress
     except BaseException as error:
         if progress:
             if isinstance(error, asyncio.CancelledError) or is_run_cancelled_error(error):
                 progress.rows[progress.step].update(status="aborted", detail="已取消执行，DAG 尚未开始")
-                progress.activity = "工程设计已取消"
+                progress.activity = "详细设计已取消"
                 progress.emit(force=True)
             else:
                 progress.failed(error)

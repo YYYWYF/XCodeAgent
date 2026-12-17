@@ -33,6 +33,53 @@ def read_design_source(root: Path, path: str) -> str:
     return source.decode("utf-8")
 
 
+def read_page_dependency_sources(workspace, task, plan, files, *, max_files):
+    """为业务验收读取页面及冻结闭包中已完成的共享源码，继承原读取上限。"""
+    from app.services.frontend_design_compilation import SHARED_UNIT_PREFIX
+
+    root = Path(workspace).resolve(strict=True)
+    registry = (plan or {}).get("task_registry", {})
+    paths = {item["path"] for item in task["frontend_design"]["files"]}
+    visited = set()
+    pending = [task]
+    while pending:
+        current = pending.pop()
+        parent = registry.get(current.get("repairs", {}).get("task_id"), {})
+        dependencies = {*current.get("dependencies", ()), *parent.get("dependencies", ())}
+        for shared in current["frontend_design"]["shared_dependencies"]:
+            identity = f"{SHARED_UNIT_PREFIX}{shared['module_id']}::implementation"
+            provider = registry.get(identity, {})
+            frozen = provider.get("frontend_design", {})
+            provider_paths = {item["path"] for item in frozen.get("files", ())}
+            if (identity not in dependencies or provider.get("status") not in {"completed", "already_satisfied"}
+                    or frozen.get("exports") != shared["exports"] or provider_paths != set(shared["paths"])):
+                raise ValueError(f"页面 API 验收缺少已完成的冻结公共模块：{shared['module_id']}。")
+            if identity not in visited:
+                visited.add(identity)
+                pending.append(provider)
+                paths.update(provider_paths)
+    files = {path: source for path, source in files.items() if path.endswith((".ts", ".tsx"))}
+    paths = {path for path in paths if path.endswith((".ts", ".tsx"))}
+    if len(paths | files.keys()) > max_files:
+        raise ValueError(f"页面及公共模块源码超过业务验收文件上限：{max_files}。")
+    return {**files, **{path: read_design_source(root, path) for path in sorted(paths - files.keys())}}
+
+
+def reachable_design_sources(files, entry):
+    """从准确页面入口沿实际使用的导入及重导出遍历已授权源码。"""
+    allowed = set(files)
+    reachable = set()
+    pending = [entry]
+    while pending:
+        path = pending.pop()
+        if path in reachable or path not in allowed:
+            continue
+        reachable.add(path)
+        if path.endswith((".ts", ".tsx")):
+            pending.extend(_facts(path, files[path], allowed, runtime_only=True)[0] - reachable)
+    return reachable
+
+
 def _resolved_import(source: str, module: str, allowed: set[str]) -> str | None:
     """按模板别名与相对路径解析已声明文件，不搜索授权之外的路径。"""
     if not module.startswith(("./", "../", "@/")):
@@ -44,7 +91,7 @@ def _resolved_import(source: str, module: str, allowed: set[str]) -> str | None:
     return None
 
 
-def _facts(path: str, source: str, allowed: set[str]):
+def _facts(path: str, source: str, allowed: set[str], *, runtime_only: bool = False):
     """提取静态 import、type import、export from 及导出声明对应的真实符号。"""
     item = _parse_source(path, source)
     imports, exports, forwarded, unbound, imported_symbols = set(), set(), [], set(), []
@@ -56,6 +103,8 @@ def _facts(path: str, source: str, allowed: set[str]):
     for statement in item.root.named_children:
         if statement.type not in {"import_statement", "export_statement"}:
             continue
+        if runtime_only and any(child.type == "type" for child in statement.children):
+            continue
         module = statement.child_by_field_name("source")
         reference = _node_text(module, item.source)[1:-1] if module else ""
         target = _resolved_import(path, reference, allowed)
@@ -64,12 +113,14 @@ def _facts(path: str, source: str, allowed: set[str]):
         if statement.type == "import_statement":
             if target:
                 clause = next((child for child in statement.named_children if child.type == "import_clause"), None)
-                bindings = _import_bindings(clause, item.source) if clause is not None else []
+                bindings = _import_bindings(clause, item.source, runtime_only=runtime_only) if clause is not None else []
                 if clause is None or any(local in referenced for _, local in bindings):
                     imports.add(target)
                 imported_symbols.extend((target, symbol) for symbol, _ in bindings if symbol != "*")
             continue
-        if target:
+        specifiers = [node for node in _walk(statement) if node.type == "export_specifier"]
+        if target and (not runtime_only or not specifiers
+                       or any(not any(child.type == "type" for child in node.children) for node in specifiers)):
             imports.add(target)
         if any(child.type == "default" for child in statement.children):
             exports.add("default")
@@ -82,7 +133,7 @@ def _facts(path: str, source: str, allowed: set[str]):
                 name = node.child_by_field_name("name")
                 if name is not None:
                     exports.add(_node_text(name, item.source))
-        for specifier in (node for node in _walk(statement) if node.type == "export_specifier"):
+        for specifier in specifiers:
             name = specifier.child_by_field_name("name")
             alias = specifier.child_by_field_name("alias") or name
             if name is None:
@@ -97,12 +148,14 @@ def _facts(path: str, source: str, allowed: set[str]):
     return imports, exports, forwarded, unbound, imported_symbols
 
 
-def _import_bindings(clause, source: bytes) -> list[tuple[str, str]]:
+def _import_bindings(clause, source: bytes, *, runtime_only: bool = False) -> list[tuple[str, str]]:
     """提取具名、默认、命名空间及类型导入的原始符号与本地绑定。"""
     bindings = [("default", _node_text(child, source)) for child in clause.named_children
                 if child.type == "identifier"]
     for node in _walk(clause):
         if node.type == "import_specifier":
+            if runtime_only and any(child.type == "type" for child in node.children):
+                continue
             name = node.child_by_field_name("name")
             alias = node.child_by_field_name("alias") or name
             if name is not None:

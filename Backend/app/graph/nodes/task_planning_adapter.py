@@ -542,7 +542,7 @@ async def _prepare_planning_context(state, settings, policy, *, recovery_source_
         if isinstance(context, dict):
             if progress:
                 clarification = context.get("clarification") or {}
-                progress.failed(ValueError(clarification.get("message") or "工程设计上下文未通过前置检查"))
+                progress.failed(ValueError(clarification.get("message") or "详细设计上下文未通过前置检查"))
             return context
         recovered = _recover_design_context(
             state, context, recovery_source_workflow_run_id, recovery_interrupted, workspace_resume,

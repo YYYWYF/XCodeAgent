@@ -2,25 +2,27 @@
 
 import re
 
-HEADER = "# Frontend Implementation Design"
+HEADER = "# 前端详细设计"
 FIELDS = {
     "Page": ("Files", "Dependencies", "Technical Decisions", "State and Data Flow", "Verification"),
-    "Shared Module": ("Files", "Dependencies", "Consumers", "Contract"),
+    "Shared Module": ("Files", "Dependencies", "Contract"),
 }
 INTERNAL_FIELDS = ("Imports", "Exports", "Input Fingerprint")
 TABLES = {
     "Files": ("Path", "Action", "Responsibility"),
     "Dependencies": ("Dependency",), "Imports": ("From", "To"),
-    "Exports": ("Path", "Symbol"), "Consumers": ("Page",),
+    "Exports": ("Path", "Symbol"),
 }
 _ALIASES = {
     "Files": ("文件", "文件清单"), "Dependencies": ("依赖", "依赖关系"),
     "Imports": ("引用", "导入", "直接引用"), "Exports": ("导出", "公共导出"),
-    "Consumers": ("消费者", "消费页面"), "Contract": ("契约", "模块契约"),
+    "Contract": ("契约", "模块契约"),
     "Technical Decisions": ("技术决策", "技术方案"),
     "State and Data Flow": ("状态与数据流", "状态和数据流"),
     "Verification": ("验证", "验证要求", "验收要求"), "Input Fingerprint": ("输入指纹",),
 }
+_SECTION_LABELS = {"Page": "页面", "Shared Module": "公共模块"}
+_DISPLAY_COLUMNS = {"Files": ("文件路径", "操作", "文件职责"), "Dependencies": ("依赖标识",)}
 _COLUMNS = {
     "Path": ("path", "file", "文件", "路径", "文件路径"),
     "Action": ("action", "operation", "操作", "动作"),
@@ -29,7 +31,6 @@ _COLUMNS = {
     "From": ("from", "source", "源文件", "来源", "引用方"),
     "To": ("to", "target", "目标", "目标文件", "被引用文件"),
     "Symbol": ("symbol", "export", "导出", "导出符号", "符号"),
-    "Page": ("page", "pageid", "消费者", "页面", "页面id"),
 }
 _DEPENDENCY_NOTES = {"用途", "说明", "purpose", "description", "notes"}
 
@@ -77,7 +78,7 @@ def _empty(value):
 
 
 def normalize_table(value, name):
-    """移除表头、分隔行和单元格装饰，保留数据列数与重复行供强校验。"""
+    """规范表格布局，仅去重同一依赖身份，其他重复行交给契约层校验。"""
     if _empty(value):
         return "none"
     columns = TABLES[name]
@@ -99,22 +100,22 @@ def normalize_table(value, name):
                                 and _label(cells[found.index(None)]) in _DEPENDENCY_NOTES)
         if dependency_with_note or (len(found) == len(columns) and set(found) == set(columns)):
             if rows or order is not None:
-                raise ValueError(f"前端实施设计表格包含重复或中途表头：{name}。")
+                raise ValueError(f"前端详细设计表格包含重复或中途表头：{name}。")
             order = [found.index(column) for column in columns]
             width = len(cells)
             continue
         if len(cells) != width:
-            raise ValueError(f"前端实施设计表格列无效：{name}。")
+            raise ValueError(f"前端详细设计表格列无效：{name}。")
         if order is not None:
             cells = [cells[index] for index in order]
         if not all(cells):
-            raise ValueError(f"前端实施设计表格列无效：{name}。")
+            raise ValueError(f"前端详细设计表格列无效：{name}。")
         rows.append("| " + " | ".join(cells) + " |")
-    return "\n".join(rows) or "none"
+    return "\n".join(dict.fromkeys(rows) if name == "Dependencies" else rows) or "none"
 
 
 def normalize_sections(content):
-    """解析可变排版并补齐字段空值；必需业务内容留给契约层判断。"""
+    """解析可变排版，将省略的依赖视为空，其余缺失字段留给契约层判断。"""
     content = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
     lines = content.splitlines()
     if lines and re.fullmatch(r"(`{3,}|~{3,})(?:markdown|md)?\s*", lines[0], re.I):
@@ -153,7 +154,7 @@ def normalize_sections(content):
         if internal and current:
             field = internal[1]
             if field in sections[current]:
-                raise ValueError(f"前端实施设计字段重复：{current[1]} / {field}。")
+                raise ValueError(f"前端详细设计字段重复：{current[1]} / {field}。")
             sections[current][field] = []
             metadata = True
             continue
@@ -167,7 +168,7 @@ def normalize_sections(content):
         identity = _section(title) if title else None
         if identity:
             if identity in sections:
-                raise ValueError(f"前端实施设计章节重复：{identity[1]}。")
+                raise ValueError(f"前端详细设计章节重复：{identity[1]}。")
             current, field = identity, None
             in_global = False
             sections[current] = {}
@@ -179,29 +180,32 @@ def normalize_sections(content):
         if in_global:
             # 分组导语不参与冻结契约，分组下的结构化模块仍由正常章节入口解析。
             if internal or (title and _field(title)):
-                raise ValueError("前端实施设计字段必须归属页面或公共模块。")
+                raise ValueError("前端详细设计字段必须归属页面或公共模块。")
             continue
         if title and _field(title) and current:
             field = _field(title)
             field_depth = depth
             if field in sections[current]:
-                raise ValueError(f"前端实施设计字段重复：{current[1]} / {field}。")
+                raise ValueError(f"前端详细设计字段重复：{current[1]} / {field}。")
             if field not in (*FIELDS[current[0]], *INTERNAL_FIELDS):
-                raise ValueError(f"前端实施设计字段不适用：{current[1]} / {field}。")
+                raise ValueError(f"前端详细设计字段不适用：{current[1]} / {field}。")
             sections[current][field] = []
+        elif current and depth and depth <= min(field_depth if field else 3, 3):
+            raise ValueError(f"前端详细设计存在无法归属的标题：{current[1]} / {title}。")
         elif current and field:
             sections[current][field].append(line)
         elif current and line.strip():
-            raise ValueError(f"前端实施设计存在无法归属的内容：{current[1]}。")
+            raise ValueError(f"前端详细设计存在无法归属的内容：{current[1]}。")
         elif line.strip() and not title and not _empty(line):
-            raise ValueError("前端实施设计存在无法归属的内容。")
-    if metadata:
-        raise ValueError("前端实施设计内部元数据未闭合。")
+            raise ValueError("前端详细设计存在无法归属的内容。")
+    if metadata or fence:
+        raise ValueError("前端详细设计围栏或内部元数据未闭合。")
     if not sections:
-        raise ValueError("前端实施设计缺少可识别的页面或公共模块身份。")
+        raise ValueError("前端详细设计缺少可识别的页面或公共模块身份。")
     result = {}
     for identity, values in sections.items():
-        fields = {name: "\n".join(values.get(name, [])).strip() for name in FIELDS[identity[0]]}
+        fields = {name: "\n".join(values[name]).strip() for name in FIELDS[identity[0]] if name in values}
+        fields.setdefault("Dependencies", "none")
         fields.update({name: "\n".join(values[name]).strip() for name in INTERNAL_FIELDS if name in values})
         result[identity] = {name: normalize_table(value, name) if name in TABLES else value
                             for name, value in fields.items()}
@@ -209,25 +213,31 @@ def normalize_sections(content):
 
 
 def render_sections(sections):
-    """用固定模板补齐标题、字段及表头；空表固定写 none。"""
-    blocks = [HEADER, "## Global Design"]
+    """用中文标题和表头呈现详细设计，保留平台字段及原文内容。"""
+    blocks = [HEADER, "## 全局设计"]
     if not any(kind == "Shared Module" for kind, _ in sections):
-        blocks.append("none")
+        blocks.append("无")
     for (kind, identity), fields in sorted(sections.items(), key=lambda item: (item[0][0] != "Shared Module", item[0][1])):
-        blocks.append(f"## {kind}: {identity}")
+        blocks.append(f"## {_SECTION_LABELS[kind]}：{identity}")
         for name in FIELDS[kind]:
-            value = fields.get(name, "")
+            if name not in fields:
+                continue
+            value = fields[name]
             if name in TABLES:
                 value = normalize_table(value, name)
+                if name == "Dependencies" and value == "none":
+                    continue
                 if value != "none":
-                    columns = TABLES[name]
+                    columns = _DISPLAY_COLUMNS[name]
                     value = "| " + " | ".join(columns) + " |\n| " + " | ".join("---" for _ in columns) + " |\n" + value
-            blocks.append(f"### {name}\n{value or 'none'}")
+                else:
+                    value = "无"
+            blocks.append(f"### {_ALIASES[name][0]}\n{value}")
         # 兼容旧设计的精确约束及平台指纹，不在 Markdown 展示中形成章节。
         for name in INTERNAL_FIELDS:
             if name in fields:
                 value = normalize_table(fields[name], name) if name in TABLES else fields[name]
                 if "<!--" in value or "-->" in value:
-                    raise ValueError(f"前端实施设计内部元数据无效：{name}。")
+                    raise ValueError(f"前端详细设计内部元数据无效：{name}。")
                 blocks.append(f"<!-- frontend-design: {name}\n{value}\n-->")
     return "\n\n".join(blocks) + "\n"

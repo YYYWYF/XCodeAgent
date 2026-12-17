@@ -1,4 +1,4 @@
-"""前端实施设计 Markdown 的限定格式、候选文件和正式发布。"""
+"""前端详细设计 Markdown 的限定格式、候选文件和正式发布。"""
 
 from __future__ import annotations
 
@@ -24,11 +24,11 @@ def design_digest(content: str) -> str:
 def parse_design(content: str) -> dict[tuple[str, str], dict[str, str]]:
     """有界归一化模型 Markdown；工程内容在编译契约层独立校验。"""
     if len(content.encode("utf-8")) > MAX_DESIGN_BYTES:
-        raise ValueError("前端实施设计超过文档上限。")
+        raise ValueError("前端详细设计超过文档上限。")
     sections = normalize_sections(content)
     for (_, identity), fields in sections.items():
         if sum(len(value) for value in fields.values()) > MAX_SECTION_CHARS:
-            raise ValueError(f"前端实施设计章节超过上限：{identity}。")
+            raise ValueError(f"前端详细设计章节超过上限：{identity}。")
     return sections
 
 
@@ -45,7 +45,7 @@ def _design_path(workspace: str | Path, *, pending: bool = False, recovery_run: 
         relative = WORKSPACE_ARTIFACT_DIR / "runtime/planning-recovery" / f"frontend-design-{design_digest(recovery_run)}.md"
     target = root / relative
     if target.resolve() != target or any(path.is_symlink() for path in (target, *target.parents) if path.is_relative_to(root)):
-        raise ValueError("前端实施设计路径包含链接或目录重定向。")
+        raise ValueError("前端详细设计路径包含链接或目录重定向。")
     return target
 
 
@@ -59,19 +59,19 @@ def read_design(workspace: str | Path, *, pending: bool = False, recovery_run: s
     except FileNotFoundError:
         return None
     if not S_ISREG(before.st_mode) or before.st_nlink != 1:
-        raise ValueError("前端实施设计必须是工作区内的普通文件。")
+        raise ValueError("前端详细设计必须是工作区内的普通文件。")
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as handle:
         opened = os.fstat(handle.fileno())
         if not file_views_match(before, opened):
-            raise ValueError("前端实施设计在打开时发生变化。")
+            raise ValueError("前端详细设计在打开时发生变化。")
         raw = handle.read(MAX_DESIGN_BYTES + 1)
         if file_revision(opened) != file_revision(os.fstat(handle.fileno())):
-            raise ValueError("前端实施设计在读取时发生变化。")
+            raise ValueError("前端详细设计在读取时发生变化。")
     if file_revision(before) != file_revision(path.lstat()) or path.resolve() != path:
-        raise ValueError("前端实施设计在读取时发生变化。")
+        raise ValueError("前端详细设计在读取时发生变化。")
     if len(raw) > MAX_DESIGN_BYTES:
-        raise ValueError("前端实施设计超过文档上限。")
+        raise ValueError("前端详细设计超过文档上限。")
     return raw.decode("utf-8")
 
 
@@ -81,7 +81,7 @@ def checked_pending_design(workspace: str | Path, binding: dict) -> str:
     formal = read_design(workspace)
     if (content is None or design_digest(content) != binding.get("digest")
             or (design_digest(formal) if formal is not None else None) not in {binding.get("base_digest"), binding.get("digest")}):
-        raise ValueError("前端实施设计候选或正式基线已变化，请重新生成任务。")
+        raise ValueError("前端详细设计候选或正式基线已变化，请重新生成任务。")
     return content
 
 

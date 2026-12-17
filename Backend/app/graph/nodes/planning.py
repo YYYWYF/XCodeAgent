@@ -322,7 +322,7 @@ def _technical_plan_confirmation_payload(technical_plan: dict) -> dict:
             AskUserQuestion(
                 header="技术规划确认",
                 question=(
-                    "请由开发角色确认技术架构、业务实体、API、Schema、工程设计和页面 endpoint 引用。"
+                    "请由开发角色确认技术架构、业务实体、API、Schema、详细设计和页面 endpoint 引用。"
                     "正确时回复“确认技术规划，继续”；需要调整时直接写出技术修改意见。"
                 ),
                 type="text",

@@ -57,6 +57,9 @@ class FrontendStepChecks:
                 sources[path] = self._read(path)
             return sources[path]
 
+        dependencies = contract["api_dependencies"]
+        direct = {(item["api_contract_id"], item["endpoint_id"])
+                  for module in dependencies for item in module["endpoints"]}
         common = {
             "task_id": task["id"], "step_id": steps, "entry": entry,
             "targets": [item["path"] for item in task["change_scope"]
@@ -64,8 +67,9 @@ class FrontendStepChecks:
             "queries": [{"api_contract_id": api["id"], "endpoint_id": endpoint["id"],
                          "path": endpoint["path"]}
                         for api in contract.get("api_contracts", []) for endpoint in api["endpoints"]
-                        if endpoint.get("method") == "GET" and endpoint.get("path")],
-            "dependencies": contract["api_dependencies"], "read": read,
+                        if endpoint.get("method") == "GET" and endpoint.get("path")
+                        and (not contract.get("frontend_design") or (api["id"], endpoint["id"]) in direct)],
+            "dependencies": dependencies, "read": read,
         }
         findings = evaluate_frontend_page(**common, structure_only=True)
         if not structure_only:

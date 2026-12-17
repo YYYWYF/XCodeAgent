@@ -162,4 +162,4 @@ export default function OrderManagement() {
 
 ## 多标签页和复杂编辑
 
-例如订单详情页的 `index.tsx` 持有当前标签和选中订单，`components/OrderForm/index.tsx` 管理本表单的草稿和校验，`hooks/useOrderDetails.ts` 在订单身份变化时通过业务 API 更新查询状态。页面把结果和事件回调向下传递，子组件用事件通知页面保存或切换标签。共享订单状态从已确认的公共字典具名导入；页面私有 Hook 和表单仅在工程设计批准的精确文件内实现。
+例如订单详情页的 `index.tsx` 持有当前标签和选中订单，`components/OrderForm/index.tsx` 管理本表单的草稿和校验，`hooks/useOrderDetails.ts` 在订单身份变化时通过业务 API 更新查询状态。页面把结果和事件回调向下传递，子组件用事件通知页面保存或切换标签。共享订单状态从已确认的公共字典具名导入；页面私有 Hook 和表单仅在详细设计批准的精确文件内实现。

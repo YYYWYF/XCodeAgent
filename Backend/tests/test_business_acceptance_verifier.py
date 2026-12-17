@@ -496,6 +496,62 @@ class BusinessAcceptanceVerifierTests(unittest.TestCase):
         self.assertEqual(page_result["status"], "passed", page_result)
         self.assertEqual(page_result["business_acceptance_evidence"][0]["verification_source"], "typescript_ast")
 
+    def test_page_endpoint_usage_reaches_delegated_shared_hook(self) -> None:
+        """页面经已完成模块间接调用正式 API，未接入的源码不能充当证据。"""
+        api_path = "frontend/src/apis/orders.ts"
+        page_path = "frontend/src/pages/Orders/index.tsx"
+        view_path = "frontend/src/components/OrdersView.tsx"
+        hook_path = "frontend/src/hooks/useOrders.ts"
+        api_task, formal = _compiled_task("frontend.api_module", api_path)
+        task, _ = _compiled_task("frontend.page", page_path, unit_id="page:orders")
+        view_id = "frontend:shared:orders-view::implementation"
+        hook_id = "frontend:shared:orders-hook::implementation"
+        view = {"module_id": "orders-view", "paths": [view_path], "exports": [{"path": view_path, "symbol": "default"}]}
+        hook = {"module_id": "orders-hook", "paths": [hook_path], "exports": [{"path": hook_path, "symbol": "useOrders"}]}
+        task["frontend_design"] = {"entry": page_path, "files": [{"path": page_path}], "shared_dependencies": [view],
+                                   "api_dependencies": []}
+        task["dependencies"] = [view_id]
+        registry = {
+            view_id: {"status": "completed", "dependencies": [hook_id], "frontend_design": {
+                "files": [{"path": view_path}], "exports": view["exports"], "shared_dependencies": [hook],
+            }},
+            hook_id: {"status": "completed", "frontend_design": {
+                "files": [{"path": hook_path}], "exports": hook["exports"], "shared_dependencies": [],
+            }},
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            sources = {
+                api_path: "type OrderRequest = { status: string }; type OrderResponse = { id: string };"
+                          "export function listOrders(params: OrderRequest): Promise<OrderResponse> {"
+                          " return service.get('/orders', { params }); }",
+                page_path: "import OrdersView from '@/components/OrdersView'; export default OrdersView;",
+                view_path: "import { useOrders } from '@/hooks/useOrders';"
+                           "export default function OrdersView() { useOrders(); return null; }",
+                hook_path: "import { listOrders } from '@/apis/orders';"
+                           "export function useOrders() { return listOrders({status: 'ready'}); }",
+            }
+            for path, source in sources.items():
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(source, encoding="utf-8")
+            api = verify_business_acceptance(api_task, root, formal_artifacts=formal)
+            options = dict(formal_artifacts=formal, dependency_evidence=api["business_acceptance_evidence"],
+                           frontend_build_task_plan={"task_registry": registry})
+            self.assertEqual(api["status"], "passed", api)
+            accepted = verify_business_acceptance(task, root, **options)
+            self.assertEqual(accepted["status"], "passed", accepted)
+            registry[hook_id]["status"] = "pending"
+            self.assertEqual(verify_business_acceptance(task, root, **options)["status"], "blocked")
+            registry[hook_id]["status"] = "completed"
+            (root / view_path).write_text(
+                "import { type useOrders } from '@/hooks/useOrders';"
+                "type OrdersState = ReturnType<typeof useOrders>;"
+                "export default function OrdersView(): OrdersState | null { return null; }",
+                encoding="utf-8",
+            )
+            self.assertEqual(verify_business_acceptance(task, root, **options)["status"], "failed")
+
     def test_page_endpoint_usage_tracks_import_alias_and_rejects_unbound_same_name(self) -> None:
         """页面 AST 应接受 import 别名，并拒绝没有 API import 的本地同名调用。"""
 

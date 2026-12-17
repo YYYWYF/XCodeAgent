@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.graph.nodes.task_planning_adapter import _assemble_planning_context
 from app.services.frontend_design_contracts import compile_design, design_source_path
-from app.services.frontend_implementation_design import prepare_frontend_design
+from app.services.frontend_implementation_design import _merge, prepare_frontend_design
 from app.workspace.frontend_design_documents import parse_design, read_design, render_design, replace_design_on_commit
 from tests.dag_planning_baseline_fixtures import execution_scope
 from tests.frontend_design_fixtures import SimpleFrontendDesignModel, page_design_fields
@@ -37,11 +37,11 @@ class FrontendDesignDocumentsTests(unittest.TestCase):
         path = "frontend/src/hooks/useOrders.ts"
         module = {"Files": f"| {path} | add | 请求状态 |", "Dependencies": "none",
                   "Imports": "none", "Exports": f"| {path} | useOrders |",
-                  "Consumers": "| orders |", "Contract": "订单状态"}
+                  "Contract": "订单状态"}
         sections = {("Page", "orders"): page_design_fields(entry, dependency="first", dependency_path=path),
                     ("Shared Module", "first"): module}
         with TemporaryDirectory() as directory:
-            kwargs = dict(page_ids=["orders"], known_pages=["orders"], api_keys=[])
+            kwargs = dict(page_ids=["orders"], page_api_keys={"orders": []}, api_keys=[])
             self.assertEqual(len(compile_design(directory, sections, **kwargs)), 2)
             cases = [
                 {**sections, ("Shared Module", "second"): module},
@@ -51,6 +51,44 @@ class FrontendDesignDocumentsTests(unittest.TestCase):
             for candidate in cases:
                 with self.assertRaises(ValueError):
                     compile_design(directory, candidate, **kwargs)
+
+    def test_transitive_dependency_protects_outside_page_and_keeps_unused_modules(self):
+        """范围外页面间接依赖底层模块，取消当前页引用不影响其他页面或模块。"""
+        catalog = ("Shared Module", "task-catalog")
+        adapter = ("Shared Module", "catalog-adapter")
+        gantt = ("Page", "gantt")
+        listing = ("Page", "listing")
+        path = "frontend/src/constants/taskCatalog.ts"
+        hook = "frontend/src/hooks/useCatalog.ts"
+        base = {
+            catalog: {"Files": f"| {path} | add | 任务目录 |",
+                      "Contract": f"- 公开接口：`{path}` → `TASKS` — 只读任务列表。"},
+            adapter: {"Files": f"| {hook} | add | 任务加载 |", "Dependencies": "| task-catalog |",
+                      "Contract": f"- 公开接口：`{hook}` → `useCatalog`"},
+            listing: page_design_fields("frontend/src/pages/Listing/index.tsx", dependency="catalog-adapter"),
+            gantt: page_design_fields("frontend/src/pages/Gantt/index.tsx", dependency="catalog-adapter"),
+        }
+        replacement = {key: value for key, value in base[gantt].items() if key not in {"Dependencies", "Imports"}}
+        fingerprints = {"gantt": "current-input"}
+        with self.assertRaisesRegex(ValueError, "范围之外"):
+            _merge(base, {gantt: base[gantt], catalog: {**base[catalog], "Contract": base[catalog]["Contract"] + "已变更。"}},
+                   fingerprints)
+        with self.assertRaisesRegex(ValueError, "范围之外"):
+            _merge(base, {gantt: base[gantt], catalog: {**base[catalog], "Contract": base[catalog]["Contract"].replace("TASKS", "NEXT")}},
+                   fingerprints)
+        with self.assertRaisesRegex(ValueError, "范围外页面 listing 失去依赖"):
+            _merge(base, {gantt: base[gantt], adapter: {**base[adapter], "Dependencies": "none"}}, fingerprints)
+        merged = _merge(base, {gantt: replacement}, fingerprints)
+        self.assertEqual(merged[listing], base[listing])
+        self.assertEqual(merged[catalog], base[catalog])
+        self.assertNotIn("### 依赖", render_design({gantt: merged[gantt]}))
+        # 两个页面均解除引用后仍保留模块内容，编译只选择本轮页面真正依赖的模块。
+        empty = _merge(merged, {listing: replacement | {"Files": base[listing]["Files"]}}, {"listing": "next-input"})
+        with TemporaryDirectory() as directory:
+            slices = compile_design(directory, empty, page_ids=["gantt", "listing"], api_keys=[],
+                                    page_api_keys={"gantt": [], "listing": []})
+        self.assertEqual(set(slices), {"page:gantt", "page:listing"})
+        self.assertEqual(empty[catalog], base[catalog])
 
     def test_failed_plan_replace_rolls_back_design(self):
         """真实 Markdown 原子替换后若计划发布失败，恢复字节及原换行。"""
@@ -98,7 +136,7 @@ class FrontendDesignServiceTests(PlanningAdapterFixture):
                     page = sections[("Page", "orders")]
                     page["Dependencies"] = "| order-status |"
                     module = {"Files": f"| {path} | {action} | 订单状态 |", "Dependencies": "none",
-                              "Consumers": "| orders |", "Contract": f"- 公开接口：`{path}` → `ORDER_STATUS`"}
+                              "Contract": f"- 公开接口：`{path}` → `ORDER_STATUS`"}
                     sections[("Shared Module", "order-status")] = module
                     if duplicate:
                         page["Dependencies"] += "\n| other-status |"
@@ -120,6 +158,40 @@ class FrontendDesignServiceTests(PlanningAdapterFixture):
             with self.assertRaises(ValueError):
                 await prepare_frontend_design(context, None, self.policy)
         self.assertEqual(model.ainvoke.await_count, 4)
+        self.assertIsNone(read_design(self.workspace, pending=True))
+
+    async def test_upstream_api_errors_do_not_run_model(self):
+        """页面映射缺失、字段缺失或正式 Endpoint 已删除时在模型前终止。"""
+        _ready_template(self.workspace)
+        for defect, error in (
+            ("missing_page", "正式页面 API 映射缺失"),
+            ("missing_field", "API 映射缺失或无效"),
+            ("deleted_api", "正式 API 契约冲突"),
+        ):
+            context = _assemble_planning_context(self._state(execution_scope()))
+            pages = context.project_plan["page_implementation_contracts"]
+            page = next(page for page in pages if page["pageId"] == "orders")
+            if defect == "missing_page":
+                pages.remove(page)
+            elif defect == "missing_field":
+                del page["requiredEndpointIds"]
+            else:
+                page["requiredEndpointIds"] = ["orders.deleted"]
+            with self.subTest(defect=defect), patch("app.services.frontend_implementation_design.create_chat_model") as model:
+                with self.assertRaisesRegex(ValueError, error):
+                    await prepare_frontend_design(context, None, self.policy)
+                model.assert_not_called()
+
+    async def test_model_reported_contract_conflict_uses_planning_error(self):
+        """明确报告的契约冲突阻断设计，也不消耗格式重试。"""
+        _ready_template(self.workspace)
+        context = _assemble_planning_context(self._state(execution_scope()))
+        model = AsyncMock()
+        model.ainvoke.return_value.content = "正式 API 契约冲突：orders 缺少正式的取消订单接口"
+        with patch("app.services.frontend_implementation_design.create_chat_model", return_value=model):
+            with self.assertRaisesRegex(ValueError, "请先修订并确认正式技术规划"):
+                await prepare_frontend_design(context, None, self.policy)
+        self.assertEqual(model.ainvoke.await_count, 1)
         self.assertIsNone(read_design(self.workspace, pending=True))
 
     async def test_cancellation_propagates_without_candidate(self):

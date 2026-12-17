@@ -160,10 +160,10 @@ def _reject_structural_design_revision(text: str) -> None:
     """阻止明显要求改动冻结设计或精确授权的结构性任务编辑。"""
     if re.search(
         r"(?:新增|删除|替换|移动|移除|扩大|修改|调整|变更|重写)\s*"
-        r"(?:工程设计|实施设计|文件权限|文件授权|目标文件|公共模块归属|组件拆分|强制验收|必需依赖|必要依赖)",
+        r"(?:(?:前端)?(?:详细设计|工程设计|实施设计)|文件权限|文件授权|目标文件|公共模块归属|组件拆分|强制验收|必需依赖|必要依赖)",
         text,
     ):
-        raise ValueError("修改前端实施设计、文件授权或必需依赖需要通过现有需求或技术规划表达变更，再重新生成任务。")
+        raise ValueError("修改前端详细设计、文件授权或必需依赖需要通过现有需求或技术规划表达变更，再重新生成任务。")
 
 
 async def revise_pending_plan(state, context, action, settings, policy):

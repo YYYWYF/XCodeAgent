@@ -64,7 +64,7 @@ def design_task_errors(task: Mapping, design: Mapping, *, require_bound: bool = 
             or deliverable.get("kind") != (SHARED_KIND if shared else "frontend.page")
             or deliverable.get("target_id") != design["id"]
             or task.get("execution_strategy", "agent") != "agent" or task.get("platform_executor")):
-        errors.append("任务身份、交付职责或执行者与工程设计不一致")
+        errors.append("任务身份、交付职责或执行者与详细设计不一致")
     if operations != expected or len(changes) != len(expected):
         errors.append(f"change_scope 必须精确使用设计操作 {expected}")
     for field, paths in (("target_files", task.get("target_files", ())),
@@ -99,7 +99,7 @@ def confirmed_design_errors(tasks, slices, retained_ids=(), *, require_dependenc
                     if other["id"] != task["id"]:
                         issues.append(f"{file} 存在重复写入归属：{other['id']} / {task['id']}")
             elif any(other.get("frontend_design") for other in owners.get(path, ())):
-                issues.append(f"{file} 已由前端实施设计任务拥有")
+                issues.append(f"{file} 已由前端详细设计任务拥有")
             owners.setdefault(path, []).append(task)
     for unit_id, design in slices.items():
         if writable_design_files(design) and unit_id not in covered:

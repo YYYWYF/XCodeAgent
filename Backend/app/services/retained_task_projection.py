@@ -11,7 +11,7 @@ def project_retained_tasks(
     tasks: Sequence[dict], *, project_plan: Mapping, build_context: Mapping,
     reuse_facts: ReuseFacts, planning_unit_ids: set[str],
 ) -> list[dict]:
-    """保留本轮配置检查及未重编译的已完成前端实施设计任务。"""
+    """保留本轮配置检查及未重编译的已完成前端详细设计任务。"""
     include_bootstrap = bool(required_bootstrap_source_types(build_context))
     design_tasks = {
         task["id"] for task in tasks if task.get("frontend_design") and task.get("status") in {"completed", "already_satisfied"}

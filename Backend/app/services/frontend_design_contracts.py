@@ -25,6 +25,11 @@ def api_dependency_paths(api_keys):
             for contract, endpoint in sorted(api_keys)}
 
 
+def design_api_keys(design):
+    """读取冻结切片中由当前任务直接消费的正式 API 身份。"""
+    return {tuple(item["identity"].split(":", 2)[1:]) for item in design["api_dependencies"]}
+
+
 def table_rows(value: str, width: int) -> list[tuple[str, ...]]:
     """读取固定列数的 Markdown 数据行，不推断自由文本中的工程事实。"""
     if value == "none":
@@ -32,13 +37,13 @@ def table_rows(value: str, width: int) -> list[tuple[str, ...]]:
     rows = []
     for line in value.splitlines():
         if not line.startswith("|") or not line.endswith("|"):
-            raise ValueError("前端实施设计列表必须使用约定的 Markdown 表格行。")
+            raise ValueError("前端详细设计列表必须使用约定的 Markdown 表格行。")
         row = tuple(item.strip() for item in line[1:-1].split("|"))
         if len(row) != width or not all(row) or row in rows:
-            raise ValueError("前端实施设计表格包含无效或重复行。")
+            raise ValueError("前端详细设计表格包含无效或重复行。")
         rows.append(row)
     if len(rows) > 32:
-        raise ValueError("前端实施设计单项列表超过上限。")
+        raise ValueError("前端详细设计单项列表超过上限。")
     return rows
 
 
@@ -88,12 +93,12 @@ def _record(root, kind, identity, fields, managed):
     required = ("Technical Decisions", "State and Data Flow", "Verification") if is_page else ("Contract",)
     for name in required:
         if fields.get(name, "").strip().casefold() in {"", "none", "无", "暂无", "无变更", "无变化", "不适用", "n/a", "-", "—"}:
-            raise ValueError(f"前端实施设计缺少必需设计内容：{identity} / {name}。")
+            raise ValueError(f"前端详细设计缺少必需设计内容：{identity} / {name}。")
     if not is_page and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", identity):
         raise ValueError(f"无效的前端公共模块 ID：{identity}。")
     entry = canonical_page_entry_path(identity) if is_page else None
     files = []
-    for path, action, responsibility in table_rows(fields["Files"], 3):
+    for path, action, responsibility in table_rows(fields.get("Files", "none"), 3):
         parts = path.split("/")
         if (action not in {"add", "modify", "reuse"} or path.casefold() in managed
                 or not path.startswith("frontend/src/") or PurePosixPath(path).suffix not in _SOURCE_SUFFIXES
@@ -113,8 +118,7 @@ def _record(root, kind, identity, fields, managed):
         raise ValueError(f"{identity} 缺少与 Files 匹配的公开接口：在 Contract 写明“公开接口：`文件路径` → `导出符号`”。")
     return {
         "id": identity, "entry": entry, "files": files,
-        "exports": exports, "dependencies": [row[0] for row in table_rows(fields["Dependencies"], 1)],
-        "consumers": [row[0] for row in table_rows(fields.get("Consumers", "none"), 1)],
+        "exports": exports, "dependencies": [row[0] for row in table_rows(fields.get("Dependencies", "none"), 1)],
         "required_imports": [{"from": source, "to": target}
                              for source, target in table_rows(fields.get("Imports", "none"), 2)],
         "design_version": 1 if legacy else 2,
@@ -124,8 +128,8 @@ def _record(root, kind, identity, fields, managed):
     }
 
 
-def compile_design(workspace, sections, *, page_ids, known_pages, api_keys, managed_paths=(), page_api_keys=None):
-    """校验归属、跨模块依赖、消费者、引用可达性并裁剪当前范围。"""
+def compile_design(workspace, sections, *, page_ids, api_keys, page_api_keys, managed_paths=()):
+    """校验完整设计和正式 API 归属，冻结当前页面及其共享闭包的切片。"""
     root = Path(workspace).resolve(strict=True)
     managed = {str(item).casefold() for item in managed_paths}
     records = {key: _record(root, *key, value, managed) for key, value in sections.items()}
@@ -147,7 +151,7 @@ def compile_design(workspace, sections, *, page_ids, known_pages, api_keys, mana
                     raise ValueError(f"前端设计路径大小写不一致：{spelling}。")
     missing = set(page_ids) - pages.keys()
     if missing:
-        raise ValueError(f"缺少当前页面实施设计：{', '.join(sorted(missing))}。")
+        raise ValueError(f"缺少当前页面的详细设计：{', '.join(sorted(missing))}。")
     graph = {identity: [item for item in record["dependencies"] if not item.startswith("api:")]
              for identity, record in modules.items()}
     if any(set(deps) - modules.keys() for deps in graph.values()):
@@ -156,43 +160,60 @@ def compile_design(workspace, sections, *, page_ids, known_pages, api_keys, mana
         order = list(TopologicalSorter(graph).static_order())
     except CycleError as exc:
         raise ValueError("前端公共模块存在循环依赖。") from exc
-    selected = {}
-    for page_id in page_ids:
-        page_modules = {}
-        page = pages[page_id]
-        _include_dependencies(page, modules, page_modules)
-        if page["design_version"] == 2 and page_api_keys is not None:
-            formal = {f"api:{contract}:{endpoint}" for contract, endpoint in page_api_keys[page_id]}
-            # 公共模块可以实际承接查询；其余正式接口由页面自身实现，不能因漏写而消失。
-            delegated = {dep for module in page_modules.values() for dep in module["dependencies"]}
-            direct = {dep for dep in page["dependencies"] if dep.startswith("api:")}
-            if (direct | {dep for dep in delegated if dep.startswith("api:")}) - formal:
-                raise ValueError(f"{page_id} 使用了当前正式页面契约以外的 API。")
-            page["dependencies"].extend(sorted(formal - direct - delegated))
-        for identifier, record in page_modules.items():
-            if page_id not in record["consumers"]:
-                raise ValueError(f"公共模块 {identifier} 未声明实际消费者 {page_id}。")
-        selected.update(page_modules)
     api_paths = api_dependency_paths(api_keys)
-    for record in selected.values():
-        if not record["consumers"] or set(record["consumers"]) - set(known_pages):
-            raise ValueError(f"公共模块 {record['id']} 的消费者必须是正式页面。")
-    slices = {}
-    for record in [*(selected[key] for key in order if key in selected), *(pages[key] for key in page_ids)]:
-        slices[("page:" if record["entry"] else "frontend:shared:") + record["id"]] = _slice(record, selected, api_paths)
-    return slices
+    module_slices = {key: _slice(modules[key], modules, api_paths) for key in order}
+    selected = set()
+    page_slices = {}
+    for page_id, page in pages.items():
+        page_modules = _include_dependencies(page["dependencies"], graph)
+        _compile_page_apis(page, page_modules, module_slices, page_api_keys, api_paths)
+        page_slices[page_id] = _slice(page, modules, api_paths)
+        if page_id in page_ids:
+            selected.update(page_modules)
+    return {
+        **{f"frontend:shared:{key}": module_slices[key] for key in order if key in selected},
+        **{f"page:{key}": page_slices[key] for key in page_ids},
+    }
 
 
-def _include_dependencies(record, modules, selected):
-    """沿已验证的拓扑依赖纳入当前范围真实使用的公共模块。"""
-    for identity in record["dependencies"]:
-        if identity.startswith("api:"):
+def _include_dependencies(dependencies, graph):
+    """遍历公共模块闭包；独立的拓扑校验负责拒绝环。"""
+    selected = set()
+    pending = list(dependencies)
+    while pending:
+        identity = pending.pop()
+        if identity.startswith("api:") or identity in selected:
             continue
-        if identity not in modules:
+        if identity not in graph:
             raise ValueError(f"未知前端公共模块：{identity}。")
-        if identity not in selected:
-            selected[identity] = modules[identity]
-            _include_dependencies(modules[identity], modules, selected)
+        selected.add(identity)
+        pending.extend(graph[identity])
+    return selected
+
+
+def design_dependency_closures(sections):
+    """从完整 Markdown 设计计算每个页面经直接依赖或公共模块可达的模块。"""
+    dependencies = {key: [row[0] for row in table_rows(fields.get("Dependencies", "none"), 1)]
+                    for key, fields in sections.items()}
+    graph = {key: values for (kind, key), values in dependencies.items() if kind == "Shared Module"}
+    return {key: _include_dependencies(values, graph)
+            for (kind, key), values in dependencies.items() if kind == "Page"}
+
+
+def _compile_page_apis(page, page_modules, module_slices, page_api_keys, api_paths):
+    """页面直接 API 只从正式集合扣除公共模块闭包已承接的部分。"""
+    page_id = page["id"]
+    if page_id not in page_api_keys:
+        raise ValueError(f"正式页面 API 映射缺失：{page_id}。")
+    formal = {f"api:{contract}:{endpoint}" for contract, endpoint in page_api_keys[page_id]}
+    if missing := formal - api_paths.keys():
+        raise ValueError(f"{page_id} 的正式 API 契约冲突，引用的 API 不存在：{', '.join(sorted(missing))}。")
+    if direct := [key for key in page["dependencies"] if key.startswith("api:")]:
+        raise ValueError(f"{page_id} 的 Dependencies 仅可声明公共模块；页面 API 由正式契约确定：{', '.join(direct)}。")
+    delegated = {api["identity"] for key in page_modules for api in module_slices[key]["api_dependencies"]}
+    if outside := delegated - formal:
+        raise ValueError(f"{page_id} 的公共模块使用了当前正式页面契约以外的 API：{', '.join(sorted(outside))}。")
+    page["dependencies"].extend(sorted(formal - delegated))
 
 
 def _slice(record, modules, api_paths):
@@ -212,7 +233,7 @@ def _slice(record, modules, api_paths):
         "api_dependencies": [{"identity": key, "path": api_paths[key]} for key in apis],
     }
     # 执行操作会随文件状态变化，切片语义以真实职责及技术决策为准。
-    semantic = {key: value for key, value in result.items() if key not in {"files", "consumers"}}
+    semantic = {key: value for key, value in result.items() if key != "files"}
     semantic["files"] = [{"path": item["path"], "responsibility": item["responsibility"]} for item in result["files"]]
     result["slice_digest"] = design_digest(json.dumps(semantic, ensure_ascii=False, sort_keys=True))
     return result

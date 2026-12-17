@@ -54,9 +54,9 @@ class FrontendDesignExecutionTests(unittest.TestCase):
         fields = page_design_fields(ENTRY, private=COMPONENT, dependency="order-status", dependency_path=DICTIONARY)
         fields.pop("Imports")
         shared = {"Files": f"| {DICTIONARY} | add | 状态常量 |", "Dependencies": "none",
-                  "Consumers": "| orders |", "Contract": f"- 公开接口：`{DICTIONARY}` → `ORDER_STATUS` — 订单公共状态"}
+                  "Contract": f"- 公开接口：`{DICTIONARY}` → `ORDER_STATUS` — 订单公共状态"}
         records = compile_design(self.root, {("Page", "orders"): fields, ("Shared Module", "order-status"): shared},
-                                 page_ids=["orders"], known_pages=["orders"], api_keys=[])
+                                 page_ids=["orders"], page_api_keys={"orders": []}, api_keys=[])
         self.shared = _task(records[MODULE], MODULE, SHARED, "implementation")
         self.page = _task(records[PAGE_UNIT], PAGE_UNIT, PAGE, "page")
         self.page["dependencies"] = [self.shared["id"]]

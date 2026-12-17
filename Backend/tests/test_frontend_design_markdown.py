@@ -17,6 +17,7 @@ from tests.test_build_task_reuse_workspace import _ready_template
 PAGE = "employee_list_page"
 ENTRY = "frontend/src/pages/EmployeeListPage/index.tsx"
 API = "frontend/src/apis/employeeApi.ts"
+API_KEY = ("employee", "employee.list")
 
 
 def legacy_output(number):
@@ -26,8 +27,6 @@ def legacy_output(number):
 ## Page: {PAGE}
 ### Files
 | {ENTRY} | modify | 人员管理列表页入口，加载并展示只读人员明细表格 |
-### Dependencies
-| api:employee:employee.list |
 ### Imports
 {imports}
 ### Exports
@@ -50,22 +49,28 @@ class FrontendDesignMarkdownTests(unittest.TestCase):
         """兼容分组导语和具名说明列，保留结构化章节并严格校验依赖身份。"""
         fields = page_design_fields(ENTRY)
         fields.pop("Imports")
-        fields["Dependencies"] = "| api:employee:employee.list |"
-        sections = {("Page", PAGE): fields}
+        fields["Dependencies"] = "| employee-status |"
+        path = "frontend/src/constants/status.ts"
+        sections = {("Page", PAGE): fields, ("Shared Module", "employee-status"): {
+            "Files": f"| {path} | add | 状态字典 |", "Dependencies": "none",
+            "Contract": f"- 公开接口：`{path}` → `STATUS`",
+        }}
         canonical = render_design(sections)
+        self.assertIn("## 公共模块：employee-status\n\n### 文件", canonical)
+        self.assertIn("### 契约", canonical)
         for header, row in (
-            ("| 依赖 | 用途 |", "| api:employee:employee.list | 通过正式模块查询 |"),
-            ("| 说明 | 依赖 |", "| | api:employee:employee.list |"),
+            ("| 依赖 | 用途 |", "| employee-status | 通过正式模块查询 |"),
+            ("| 说明 | 依赖 |", "| | employee-status |"),
         ):
-            response = canonical.replace("## Global Design\n\nnone", "## Global Design\n\n本轮不新增公共模块。")
-            response = response.replace("| Dependency |\n| --- |\n| api:employee:employee.list |",
-                                        f"{header}\n| --- | --- |\n{row}")
+            response = canonical.replace("## 全局设计", "## 全局设计\n\n规范状态显示。")
+            response = response.replace("| 依赖标识 |\n| --- |\n| employee-status |",
+                                        f"{header}\n| --- | --- |\n{row}\n{row}")
             with self.subTest(header=header), TemporaryDirectory() as directory:
                 self.assertEqual(parse_design(response), sections)
-                options = dict(page_ids=[PAGE], known_pages=[PAGE], api_keys=[("employee", "employee.list")])
+                options = dict(page_ids=[PAGE], page_api_keys={PAGE: [API_KEY]}, api_keys=[API_KEY])
                 compile_design(directory, parse_design(response), **options)
-                with self.assertRaisesRegex(ValueError, "正式范围以外"):
-                    compile_design(directory, parse_design(response.replace("employee.list", "employee.unknown")),
+                with self.assertRaisesRegex(ValueError, "未知前端公共模块"):
+                    compile_design(directory, parse_design(response.replace(row, row.replace("employee-status", "unknown"))),
                                    **options)
                 with self.assertRaisesRegex(ValueError, "表格列无效"):
                     parse_design(response.replace(header, "| 依赖 | 未知列 |"))
@@ -79,21 +84,23 @@ class FrontendDesignMarkdownTests(unittest.TestCase):
                     fields = sections[("Page", PAGE)]
                     self.assertIn("ProTable", fields["Technical Decisions"])
                     rendered = render_design(sections)
-                    self.assertTrue(rendered.startswith("# Frontend Implementation Design\n"))
-                    self.assertIn("| Path | Action | Responsibility |", rendered)
-                    self.assertIn("## Global Design\n\nnone", rendered)
+                    self.assertTrue(rendered.startswith("# 前端详细设计\n"))
+                    self.assertIn("| 文件路径 | 操作 | 文件职责 |", rendered)
+                    self.assertIn(f"## 全局设计\n\n无\n\n## 页面：{PAGE}", rendered)
+                    for field in ("技术决策", "状态与数据流", "验证"):
+                        self.assertIn(f"### {field}\n", rendered)
                     for field in ("Imports", "Exports", "Input Fingerprint"):
                         self.assertNotIn(f"### {field}", rendered)
                     self.assertEqual(parse_design(rendered), sections)
                     error = "跨越工程权限" if number == 2 else "无法从入口/导出到达"
                     with self.assertRaisesRegex(ValueError, error):
-                        compile_design(directory, sections, page_ids=[PAGE], known_pages=[PAGE],
-                                       api_keys=[("employee", "employee.list")])
+                        compile_design(directory, sections, page_ids=[PAGE], page_api_keys={PAGE: [API_KEY]},
+                                       api_keys=[API_KEY])
                     # 单独修正真实内容问题，验证标题及可选章节缺失不阻断编译。
                     corrected = deepcopy(sections)
                     corrected[("Page", PAGE)]["Imports"] = f"| {ENTRY} | {API} |"
-                    result = compile_design(directory, corrected, page_ids=[PAGE], known_pages=[PAGE],
-                                            api_keys=[("employee", "employee.list")])
+                    result = compile_design(directory, corrected, page_ids=[PAGE], page_api_keys={PAGE: [API_KEY]},
+                                            api_keys=[API_KEY])
                     self.assertIn("page:" + PAGE, result)
 
     def test_bilingual_levels_fences_tables_and_order(self):
@@ -119,13 +126,14 @@ class FrontendDesignMarkdownTests(unittest.TestCase):
         """空列表可补齐，必需设计内容、错误路径和重复行不能自动修复。"""
         baseline = parse_design(legacy_output(3))
         with TemporaryDirectory() as directory:
-            kwargs = dict(page_ids=[PAGE], known_pages=[PAGE], api_keys=[])
+            kwargs = dict(page_ids=[PAGE], page_api_keys={PAGE: []}, api_keys=[])
             valid = deepcopy(baseline)
             valid[("Page", PAGE)]["Dependencies"] = "none"
             for field in ("Technical Decisions", "State and Data Flow", "Verification"):
                 candidate = deepcopy(valid)
                 del candidate[("Page", PAGE)][field]
                 normalized = parse_design(render_design(candidate))
+                self.assertNotIn(field, normalized[("Page", PAGE)])
                 with self.subTest(field=field), self.assertRaisesRegex(ValueError, "必需设计内容"):
                     compile_design(directory, normalized, **kwargs)
             for files, error in (
@@ -145,7 +153,7 @@ class FrontendDesignMarkdownTests(unittest.TestCase):
         existing = {("Shared Module", "employee-status"): {
             "Files": "| frontend/src/constants/status.ts | add | 状态字典 |",
             "Dependencies": "none", "Imports": "none", "Exports": "| frontend/src/constants/status.ts | STATUS |",
-            "Consumers": "| employee_detail_page |", "Contract": "员工状态字典。",
+            "Contract": "员工状态字典。",
         }, ("Page", "employee_detail_page"): page_design_fields("frontend/src/pages/EmployeeDetailPage/index.tsx")}
         changed = parse_design(legacy_output(3))
         merged = _merge(existing, changed, {PAGE: "current-input"})

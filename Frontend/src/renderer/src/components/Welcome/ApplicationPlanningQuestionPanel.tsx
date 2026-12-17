@@ -349,7 +349,7 @@ function ProjectPlanConfirmationLayout({
                 autoSize={{ minRows: 1, maxRows: 2 }}
                 disabled={disabled}
                 onKeyDown={onFeedbackTab}
-                placeholder="意见（可选）：如需调整，请填写架构、API、工程设计或页面引用 (按 Tab 采用)"
+                placeholder="意见（可选）：如需调整，请填写架构、API、详细设计或页面引用 (按 Tab 采用)"
               />
             </Form.Item>
             <div className={cx('project-plan-confirmation-actions')}>

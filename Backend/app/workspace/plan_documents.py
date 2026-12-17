@@ -856,9 +856,9 @@ def render_project_plan_markdown(plan: dict[str, Any]) -> str:
 - 数据：{architecture.get('data', '待补充数据架构')}
 - 测试：{architecture.get('testing', '待补充测试策略')}
 
-## 工程设计
+## 详细设计
 
-{engineering_sections or "- 暂无工程设计"}
+{engineering_sections or "- 暂无详细设计"}
 
 ## {contract_title}
 

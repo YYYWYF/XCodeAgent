@@ -2013,7 +2013,7 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
                 """复用真实 Runtime 的 custom 接收入口。"""
                 yield "custom", {
                     "type": "frontend_implementation_design.progress", "message": "等待模型响应",
-                    "summary": "DAG 尚未开始", "rows": [{"id": "design", "title": "工程设计生成",
+                    "summary": "DAG 尚未开始", "rows": [{"id": "design", "title": "详细设计生成",
                     "status": "running", "detail": "等待模型响应"}],
                 }
 
@@ -2029,7 +2029,7 @@ class WorkflowAgUiStreamTests(unittest.TestCase):
         refresh.assert_not_awaited()
         process = [item["value"] for item in _decode_custom_frames(frames) if item.get("name") == "development-process"]
         self.assertEqual(process[0]["planningPhase"], "frontend_design")
-        self.assertEqual(process[0]["rows"][0]["title"], "工程设计生成")
+        self.assertEqual(process[0]["rows"][0]["title"], "详细设计生成")
 
     def test_stream_emits_ordered_dag_generation_snapshots(self) -> None:
         """生成过程只发临时事件，节点返回后清理，不能写入消息过程或快照。"""

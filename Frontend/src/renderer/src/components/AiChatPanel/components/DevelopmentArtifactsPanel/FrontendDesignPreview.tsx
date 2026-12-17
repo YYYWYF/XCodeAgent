@@ -8,7 +8,7 @@ import MarkdownContent from '../../../MarkdownContent/MarkdownContent'
 import { frontendDesignPreview } from './frontendDesignPreviewContent'
 import './FrontendDesignPreview.less'
 
-/** 按需预览当前阶段的工程设计文档，不影响任务计划的确认或执行。 */
+/** 按需预览当前阶段的详细设计文档，不影响任务计划的确认或执行。 */
 export default function FrontendDesignPreview({ workspaceRoot, pending }: {
   workspaceRoot: string
   pending: boolean
@@ -32,7 +32,7 @@ export default function FrontendDesignPreview({ workspaceRoot, pending }: {
         else setContent(frontendDesignPreview(result.content))
       })
       .catch(() => {
-        if (!cancelled) setError('未能读取工程设计。文档可能尚未生成，请刷新后重试。')
+        if (!cancelled) setError('未能读取详细设计。文档可能尚未生成，请刷新后重试。')
       })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
@@ -47,11 +47,11 @@ export default function FrontendDesignPreview({ workspaceRoot, pending }: {
   }
 
   return <>
-    <Button icon={<FileTextOutlined />} onClick={show}>查看工程设计</Button>
-    <Modal open={open} title={pending ? '前端工程设计 · 待确认' : '前端工程设计'} footer={null}
+    <Button icon={<FileTextOutlined />} onClick={show}>查看详细设计</Button>
+    <Modal open={open} title={pending ? '前端详细设计 · 待确认' : '前端详细设计'} footer={null}
       width={880} onCancel={() => setOpen(false)} wrapClassName={cx('frontend-design-preview')}>
-      {loading ? <Spin tip="正在读取工程设计…" /> : error ? <Alert type="warning" showIcon message={error} /> :
-        content ? <MarkdownContent content={content} /> : <p>当前没有可预览的工程设计内容。</p>}
+      {loading ? <Spin tip="正在读取详细设计…" /> : error ? <Alert type="warning" showIcon message={error} /> :
+        content ? <MarkdownContent content={content} /> : <p>当前没有可预览的详细设计内容。</p>}
     </Modal>
   </>
 }

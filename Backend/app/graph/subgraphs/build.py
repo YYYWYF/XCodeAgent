@@ -809,6 +809,7 @@ def _verify_business_results(
             if isinstance(state.get("project_plan"), dict)
             else None,
             dependency_evidence=dependency_evidence.get(str(task.get("id") or ""), []),
+            **({"frontend_build_task_plan": state.get("build_task_plan")} if task.get("frontend_design") else {}),
             **({"frontend_api_service_path": FRONTEND_TEMPLATE_SERVICE.lstrip("/")} if api_module else {}),
         )
         # 原始证据和计数不变，仅由非 AST 失败决定任务阻断与 Repair。

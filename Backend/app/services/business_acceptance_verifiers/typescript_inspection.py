@@ -129,13 +129,20 @@ def verify_page_endpoint_usage_source(
     files: dict[str, str],
     expected: dict[str, Any],
     dependency_evidence: list[dict[str, Any]] | None = None,
+    *,
+    entry: str | None = None,
 ) -> dict[str, Any]:
     """通过 AST 验证页面可达代码对依赖 API 导出的真实调用。"""
 
-    model = _inspect_or_block(files)
+    model = _inspect_or_block(files, include_default_imports=entry is not None)
     if isinstance(model, dict):
         return model
-    reachable_paths = _reachable_source_paths(files, model)
+    if entry:
+        from app.services.frontend_design_verification import reachable_design_sources
+
+        reachable_paths = reachable_design_sources(files, entry)
+    else:
+        reachable_paths = _reachable_source_paths(files, model)
     direct_calls = _direct_http_calls(model, reachable_paths)
     if direct_calls:
         return verification_result(

@@ -150,7 +150,7 @@ def build_shared_module_candidate(unit_id: str, design: Mapping, requirements: U
 
     duties = requirements.generation_requirements_by_unit[unit_id]
     if len(duties) != 1 or unit_id != SHARED_UNIT_PREFIX + design["id"]:
-        _invalid_input("公共模块 Candidate 缺少唯一正式工程设计职责。")
+        _invalid_input("公共模块 Candidate 缺少唯一正式详细设计职责。")
     identifier = f"{unit_id}::implementation"
     operations = writable_design_files(design)
     paths = sorted(operations)

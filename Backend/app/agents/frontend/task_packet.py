@@ -104,7 +104,7 @@ def _target_operations(task: dict, kind: str) -> dict[str, str]:
         if (targets != declared.keys() or set(patterns) != {path[1:] for path in declared}
                 or (not repair and declared != operations)
                 or (repair and any(operation == "delete" for operation in operations.values()))):
-            raise ValueError("任务文件或操作与前端实施设计不一致")
+            raise ValueError("任务文件或操作与前端详细设计不一致")
     if kind == PAGE:
         page_prefix = "/frontend/src/pages/"
         entries = {virtual_file(path) for item in task["deliverables"]
@@ -323,7 +323,7 @@ def frontend_task_packet(
             implementation["frontend_design"] = frontend_design
             implementation["design_read_paths"] = _design_read_paths(frontend_design, task, build_task_plan, workspace)
         elif kind == SHARED:
-            raise ValueError("公共模块任务缺少前端实施设计")
+            raise ValueError("公共模块任务缺少前端详细设计")
         if task.get("approved_revision"):
             implementation["approved_revision"] = task["approved_revision"]
         if task.get("kind") == "repair":
@@ -350,6 +350,13 @@ def frontend_task_packet(
                 )
             required = {(contract["id"], endpoint["id"])
                         for contract in plan_view["api_contracts"] for endpoint in contract["endpoints"]}
+            if frontend_design:
+                from app.services.frontend_design_contracts import design_api_keys
+
+                direct = design_api_keys(frontend_design)
+                if direct - required:
+                    raise FrontendTaskProjectionError(task.get("id"), "task_packet", "formal_api_dependency")
+                required = direct
             implementation["api_dependencies"] = frontend_dependencies(task, build_task_plan, required)
             bound = [(item["api_contract_id"], item["endpoint_id"])
                      for module in implementation["api_dependencies"] for item in module["endpoints"]]
