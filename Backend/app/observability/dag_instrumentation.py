@@ -123,6 +123,20 @@ def observe_orchestration(action):
 
 
 @contextmanager
+def observe_frontend_design():
+    """在原规划根下为设计生成、复用或跳过统一记录真实终态。"""
+    span = _start("frontend_implementation_design", "node") if _planning_span() else None
+    if span is None:
+        yield {}
+        return
+    span.node_name = "frontend_implementation_design"
+    with activate(span):
+        span.extra["frontend_design_action"] = "skip"
+        yield span.extra
+        finish(span, "cancelled" if _is_cancelled(span) else "completed")
+
+
+@contextmanager
 def observe_unit_attempt(identity):
     """仅在当前 Worker 内继承尝试身份，默认失败，提交有效候选后才成功。"""
     if not _planning_span():

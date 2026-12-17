@@ -28,6 +28,7 @@ export default function PageDevelopmentProcess({ process, actions, workspaceRoot
   process: DevelopmentProcessSnapshot; actions?: ReactNode; workspaceRoot?: string
 }): ReactElement {
   const planning = process.stage === 'planning'
+  const failed = process.rows.some((row) => row.status === 'failed') && !process.rows.some((row) => ACTIVE.has(row.status))
   const testing = process.stage === 'unit_test'
   // 与右侧使用相同的正式归属规则，待执行和已结束任务也保留在本轮列表中。
   const groups = planning ? [{ key: 'planning', title: '', rows: process.rows }] : [
@@ -41,9 +42,9 @@ export default function PageDevelopmentProcess({ process, actions, workspaceRoot
     {!testing && <p className={cx('page-development-eyebrow')}>当前步骤 · {planning ? '生成任务' : '代码开发'}</p>}
     <header>
       {testing ? <p className={cx('page-development-eyebrow')}>当前步骤 · 单元测试</p>
-        : <h3><LoadingOutlined />{process.message || (planning ? '正在生成开发任务' : '正在执行开发任务')}</h3>}
+        : <h3>{failed ? <CloseCircleOutlined /> : <LoadingOutlined />}{process.message || (planning ? '正在生成开发任务' : '正在执行开发任务')}</h3>}
       <div className={cx('page-development-process-actions')}>
-        <span className={cx('page-development-process-badge')}>{testing ? '测试中' : planning ? '生成中' : '开发中'}</span>
+        <span className={cx('page-development-process-badge')}>{failed ? '失败' : testing ? '测试中' : planning ? '生成中' : '开发中'}</span>
         {actions}
       </div>
     </header>

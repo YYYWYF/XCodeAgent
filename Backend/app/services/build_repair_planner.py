@@ -631,6 +631,8 @@ def _repair_task(
     repair_task = {
         "id": repair_id,
         "kind": "repair",
+        **({"frontend_design": parent_task["frontend_design"]} if parent_task.get("frontend_design") else {}),
+        **({"approved_revision": parent_task["approved_revision"]} if parent_task.get("approved_revision") else {}),
         "owner": parent_task.get("owner"),
         "task_type": parent_task.get("task_type"),
         "unit_id": parent_task.get("unit_id", "application:root"),

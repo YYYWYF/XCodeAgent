@@ -13,6 +13,7 @@ export type DevelopmentProcessRow = {
 }
 export type DevelopmentProcessSnapshot = {
   runId: string; nodeName: string; attempt: number; stage: 'planning' | 'build' | 'feature_verification' | 'unit_test'
+  planningPhase?: 'frontend_design' | 'dag'
   verification?: { rows: VerificationRow[]; startedAt: number; repairRound: number }
   message: string; summary: string; rows: DevelopmentProcessRow[]
   checks?: IntegrationTestCheckRecord[]
@@ -134,6 +135,9 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
   }
   const current = snapshots.get(key)
   if (current?.runId === runId && current.attempt > attempt && current.nodeName === nodeName) return
+  const planningPhase = frame.planningPhase === 'frontend_design' ? 'frontend_design' : 'dag'
+  if (current?.runId === runId && current.nodeName === nodeName && current.attempt === attempt &&
+      current.planningPhase === 'dag' && planningPhase === 'frontend_design') return
   // 节点切换时直接丢弃前一个节点的记录，所有权从不附加到聊天消息上。
   const previous = current?.runId === runId && current.nodeName === nodeName && current.attempt === attempt
     ? current : undefined
@@ -152,7 +156,7 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
   if (message && message !== previous?.message) messages.push(message)
   for (const row of rows) {
     const old = previous?.rows.find((item) => item.id === row.id)
-    if (row.detail && (row.detail !== old?.detail || row.status !== old?.status || row.path !== old?.path))
+    if (planningPhase !== 'frontend_design' && row.detail && (row.detail !== old?.detail || row.status !== old?.status || row.path !== old?.path))
       messages.push(`${row.title}：${row.detail}${row.path && !row.detail.includes(row.path) ? ` · ${row.path}` : ''}`)
   }
   for (const message of messages) {
@@ -160,6 +164,7 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
     recent.push({ id: (recent.at(-1)?.id || 0) + 1, time: Date.now(), message })
   }
   snapshots.set(key, { runId, nodeName, attempt,
+    planningPhase: nodeName === 'prepare_build_tasks' ? planningPhase : undefined,
     verification: checklist ? { rows: checklist,
       repairRound: frame.repairRound === 1 || frame.repairRound === 2 ? frame.repairRound : 0,
       startedAt: previous?.verification?.startedAt ??

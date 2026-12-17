@@ -15,6 +15,7 @@ from pydantic import (
     ValidationError,
 )
 
+from app.services.frontend_design_compilation import confirmed_design_errors
 from app.services.build_task_planner import (
     compile_build_task_plan_scope,
     tasks_from_build_task_plan,
@@ -521,7 +522,14 @@ def assemble_scope_build_task_plan(
 
     # Route Projection 已移至成功 DAG 的固定收尾阶段，当前 DAG 只保留业务 Task。
     retained_for_assembly = retained
+    slices = build_context.get("frontend_design_slices", {})
+    for task in candidates:
+        if record := slices.get(task["unit_id"]):
+            task["frontend_design"] = plain_json(record)
     all_tasks = [*retained_for_assembly, *candidates]
+    design_errors = confirmed_design_errors(all_tasks, slices, {task["id"] for task in retained_for_assembly}, require_dependencies=False)
+    if design_errors:
+        raise ScopeAssemblyError([_issue("GLOBAL_FRONTEND_DESIGN_MISMATCH", detail) for detail in design_errors])
     skeleton = _validate_task_units(skeleton_plan, all_tasks)
     retained_task_ids = tuple(str(task["id"]) for task in retained_for_assembly)
     # 旧业务任务不进入本轮计划，不能继续作为 owner 或 capability provider 参与编译。
@@ -566,6 +574,9 @@ def assemble_scope_build_task_plan(
         )
     except BuildUnitCompilationError as exc:
         raise ScopeAssemblyError(exc.issues) from exc
+    design_errors = confirmed_design_errors(assembled["task_registry"].values(), slices, retained_id_set)
+    if design_errors:
+        raise ScopeAssemblyError([_issue("GLOBAL_FRONTEND_DESIGN_DEPENDENCY_MISMATCH", detail) for detail in design_errors])
     graph_valid = (
         assembled.get("task_graph", {}).get("validation", {}).get("is_valid") is True
     )
@@ -578,6 +589,7 @@ def assemble_scope_build_task_plan(
     # 由后续 Controller / persistence 在 Global success 后赋予，且不能继承 confirmed 基线。
     for field in (
         "confirmation_status",
+        "frontend_design_binding",
         "confirmed_at",
         "confirmed_from",
         "draft_identity",

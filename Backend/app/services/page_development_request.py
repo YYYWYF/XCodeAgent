@@ -238,7 +238,7 @@ def confirm_page_development_plan(state: dict) -> dict:
     # 只复用确定性资料读取，不把源码资料准备作为 Graph 前置步骤，也不调用规划模型。
     current = {**state, **load_stage_artifacts(state, "prepare_build_tasks")}
     current, _ = refresh_build_workspace(current)
-    context = _assemble_planning_context(current)
+    context = _assemble_planning_context(current, use_pending_design=True)
     if isinstance(context, dict):
         clarification = context.get("clarification") or {}
         raise ValueError(clarification.get("message") or context.get("message") or "当前任务计划无法确认，请刷新页面。")

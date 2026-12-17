@@ -84,6 +84,27 @@ class FrontendStepChecks:
             return self.run()
         return self.results
 
+    def design_findings(self) -> list[dict]:
+        """在最终只读步骤以真实源码核对设计文件、导出及引用。"""
+        from app.services.frontend_design_verification import verify_frontend_design
+
+        task = self.scope.current
+        design = task["implementation_contract"].get("frontend_design")
+        if not design:
+            return []
+
+        def read(path):
+            """复用执行权限和文件版本校验，避免扩大验收读取范围。"""
+            data = self._read("/" + path)
+            if len(data) > 512_000:
+                raise ValueError(f"设计文件超过验收大小上限：{path}。")
+            return data.decode("utf-8")
+
+        api_paths = tuple(item["path"].removeprefix("/")
+                          for item in task["implementation_contract"]["api_dependencies"])
+        return [{"rule_id": "FE-DESIGN-CONSISTENCY", "status": "failed", "message": error}
+                for error in verify_frontend_design(design, read, api_paths)]
+
     def clear(self) -> None:
         """释放上一个任务的全部检查证据。"""
         self.versions.clear()

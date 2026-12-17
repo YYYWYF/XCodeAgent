@@ -1,5 +1,16 @@
 # DevAgent Studio Codebase Index
 
+前端实施设计的当前 Markdown 只展示文件、依赖、技术决策、状态流和工程验收，公共模块对外接口列在 `Contract`。`frontend_design_contracts.py` 从正式页面契约补齐直接 API，由已声明公共模块承接的 API 不重复要求页面直接调用；API 路径与 `apiDependencyPaths` 同源。冻结切片保留精确文件、依赖与公开符号，`frontend_design_verification.py` 以真实 TypeScript 引用核对入口/公开导出的可达性、未声明依赖及导出。旧设计的明确引用与导出仍按原规则校验；同一套 DAG、Task Packet、文件授权和 Agent 继续消费冻结切片。
+
+`workspace/frontend_design_markdown.py` 兼容旧章节、中英文、外层围栏、空列表及表格列序。新的 Markdown 将平台指纹和需保留的历史精确约束放在注释中，模型的内部字段回显不改变冻结规则。正文小标题、表格和流程图不成为解析字段。`FrontendDesignPreview.tsx` 通过既有只读文件能力，在页面开发概览中按当前阶段预览草稿或正式工程设计；过滤新旧内部信息，使用现有主题及 Markdown 组件。`frontend_design_documents.py` 的有界读取、摘要绑定、原子发布不变。回归入口与内联样例见 [工程设计回检](testing/frontend-design-guidance.md)。
+
+前端工程设计现场由 `services/frontend_design_progress.py` 在原 `prepare_build_tasks` 内经 LangGraph custom stream 发出独立 `frontend_implementation_design.progress`。`protocols/workflow/runtime.py` 仅映射到既有 `development-process`，不触发 DAG Pending 生命周期刷新。设计准备、模型生成、校验与恢复草稿保存共四步，回调仅统计正文字符及实际章节，等待期间更新耗时，事件只驻留内存且不依赖性能开关。原 `PageDevelopmentProcess` 消费四行现场，收到 DAG 后拒绝同轮迟到设计帧。回归见 `tests.test_frontend_design_progress`、`test_frontend_design_dag`、`test_workflow_ag_ui` 和 `Frontend/tests/developmentProcess.test.tsx`。
+
+
+页面开发的 `prepare_build_tasks` 在既有正式输入与模板门禁后调用 `services/frontend_implementation_design.py`。设计模型联合分析当前页面和必要公共模块，`workspace/frontend_design_documents.py` 解析并按身份增量合并 Markdown。待确认计划绑定 `.devagentstudio/drafts/plans/frontend-design.pending.md` 的摘要，确认后沿原生命周期锁发布 `.devagentstudio/plans/frontend-design.md` 和正式 DAG。文件入口确认和普通 revise 只复验同一候选，继续规划可按原恢复 Run 和冻结指纹复用设计。
+
+`frontend_design_compilation.py` 将页面文件、共享模块和精确依赖编译到原 Unit 图。公共模块 Unit `frontend:shared:<moduleId>` 通过确定性候选产生 `frontend.shared_module` 交付任务，由受控 Frontend Agent 轻量执行。页面保留四步和单任务身份。确认后的任务携带自身 `frontend_design`，由 `agents/frontend/task_packet.py` 和 `execution_scope.py` 校验精确读写权限，`frontend_design_verification.py` 核对文件、导出、引用及公共模块 HTTP 边界，Repair 继承任务切片。设计逻辑子节点和公共模块任务复用既有项目级 JSONL。回归见 `tests.test_frontend_implementation_design`、`tests.test_frontend_design_dag`、`tests.test_frontend_design_execution` 和 `tests.test_dag_planning_revision`。
+
 页面和 API 的待确认任务计划由 `PageTaskPlanPanel.tsx` 打开修改对话框。通过 `/workflow/run` 发送 `pageDevelopment.action=revise`、`revisionInstruction`（1–3000 字）、完整目标与草稿身份。`page_development_request.py` 校验后进入扫描和规划节点，`dag_planning_revision.py` 在固定交付任务内调整标题、说明、子任务、补充验收和额外依赖，重算任务图并在生命周期锁下复验原稿后替换。草稿的 `revision` 仅用于审阅，确认后任务的 `approved_revision` 进入前端及 Java Agent 实施契约。回归见 `tests.test_dag_planning_revision`、`pnpm test:page-development`。
 
 旧应用按产物独立升级。仅当 `specs/product.md` 和 `specs/product.json` 都不存在时，`workspace/legacy_planning.py` 联合读取已确认的 `specs/requirement-spec.json` 和 `plans/product-plan.json`。技术规划通过 `workspace/technical_plan_documents.py` 识别包含架构的完整旧 JSON，有原文摘要的索引必须与原文匹配。Electron 目录见 `main/workbenchPlanningArtifacts.ts`。预览不落盘，历史页面沿用页面级验收。首次修改在 `graph/nodes/merged_prd.py` 和 `agents/main/legacy_planning.py` 将旧业务内容与新要求交给整稿生成器，仍按原流程审阅和确认。需求索引的可选 `retainedRoutes` 只保留与默认路由不同的既有地址，迁移草稿的 `legacyBaseSha256` 用于核对旧文件。新迭代保留旧产品文件，技术规划交接通过 `legacyJson` 标记无原稿的旧基线。回归见 `tests.test_legacy_planning` 和 `pnpm test:planning-artifact-status`。

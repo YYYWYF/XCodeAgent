@@ -64,11 +64,14 @@ class SequentialPlanningInputs(FrozenPlanningModel):
     reuse_facts: ReuseFacts
     formal_contract_inputs: PlanningFormalInputs
     formal_source_refs: _FormalSourceRefs
+    frontend_design_markdown: str | None = None
 
     def input_fingerprint(self) -> str:
         """核对完整业务输入，扫描耗时及缓存命中等观测信息不代表代码发生变化。"""
 
         value = self.model_dump(mode="json")
+        # 原文由 build_context 中的绑定摘要代表，不重复编码或改变无设计任务指纹。
+        value.pop("frontend_design_markdown", None)
         snapshot = value["workspace_snapshot"]
         snapshot.pop("generated_at", None)
         graph = snapshot.get("code_graph")
@@ -122,6 +125,7 @@ class SequentialPlanningInputs(FrozenPlanningModel):
             reuse_facts=generation_reuse_facts(self.reuse_facts), formal_target=self.project_plan,
             completed_backend_endpoints=sorted(completed_backend_keys(self.build_context)),
             backend_auth_resources=self.build_context.get("backend_auth_resources"),
+            frontend_design_slices=self.build_context.get("frontend_design_slices"),
             endpoint_designs=plain_json(tuple(
                 contract.content
                 for contract in self.formal_contract_inputs.endpoint_api_designs
@@ -227,6 +231,7 @@ class SequentialPlanningInputs(FrozenPlanningModel):
             build_execution_scope=run.build_execution_scope, input_fingerprint=run.input_fingerprint,
             base_confirmed_plan_digest=run.base_confirmed_plan_digest, generation_requirements=duties,
             contract_catalog=contract_catalog,
+            frontend_design=self.build_context.get("frontend_design_slices", {}).get(unit_id),
             workspace_context=self.workspace_snapshot,
             dependency_context={
                 "dependency_unit_ids": sorted({edge["from"] for edge in self.skeleton_plan["unit_graph"].get("edges", ())
@@ -271,6 +276,7 @@ def assemble_mainline_planning_inputs(
     owner_session_id: str | None,
     workflow_run_id: str,
     thread_id: str,
+    frontend_design_markdown: str | None = None,
 ) -> MainlinePlanningInputs:
     """从 Workflow 正式输入编译 mainline DTO，不向 adapter 暴露 Unit Catalog 内部状态。
 
@@ -289,6 +295,7 @@ def assemble_mainline_planning_inputs(
         reuse_facts=generation_reuse_facts(reuse_facts),
         formal_contract_inputs=formal_contract_inputs,
         formal_source_refs=(),
+        frontend_design_markdown=frontend_design_markdown,
     )
     requirements = provisional.requirements()
     manifest_store = FrozenContractStore.create(

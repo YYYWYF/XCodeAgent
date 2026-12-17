@@ -42,6 +42,7 @@ class DagPlanningObservationTests(PlanningAdapterFixture):
     def setUp(self):
         """隔离进程级队列和模型配置，避免触碰真实日志及模型。"""
         super().setUp()
+        self.enterContext(patch("app.graph.nodes.task_planning_adapter.prepare_frontend_design", return_value=None))
         self.enterContext(tracing_context(enabled=False))
         self.enterContext(patch.dict("os.environ", {
             "DEVAGENTSTUDIO_OBSERVABILITY_MODE": "local",

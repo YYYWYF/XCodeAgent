@@ -9,7 +9,7 @@ from app.agents.frontend.execution_scope import (
 )
 from app.agents.frontend.project_plan_context import FrontendTaskProjectionError
 from app.agents.frontend.retry_guard import FrontendTaskRetryExhausted
-from app.agents.frontend.task_packet import PAGE, STATIC, frontend_task_packet, task_kind
+from app.agents.frontend.task_packet import PAGE, SHARED, STATIC, frontend_task_packet, task_kind
 from app.agents.frontend.static_prompt import _frontend_generation_prompt
 from app.agents.frontend.trace import frontend_agent_trace
 from app.agents.frontend.invocation_observation import record_frontend_invocation
@@ -54,6 +54,13 @@ def _scoped_generation_prompt(packets: list[dict]) -> str:
         "若存在真实契约冲突或必要信息缺失，只能在既有授权范围内定向核对，"
         "无法完成时如实返回 failed，不得虚报完成或请求扩大权限。"
     )
+    if packets[0]["kind"] == SHARED:
+        execution = (
+            "按已冻结 frontend_design 实现当前公共模块。先核对已授权依赖及真实导出，"
+            "按文件职责和公开契约集中修改。调用已授权的业务 API 导出，禁止直接 HTTP。"
+            "已有文件用 edit_file 增量修改，满足契约时提交 already_satisfied。"
+            "完成后核对必需导出和引用并提交结构化结果。"
+        )
     skill_loading = (
         "先单独调用 begin_frontend_task，等待成功返回 Step 1。"
         "此调用不得与任何其他工具并发或同批发送。仅在进入 Step 1 后，读取：\n"
@@ -81,7 +88,7 @@ def _scoped_generation_prompt(packets: list[dict]) -> str:
         "已声明的权限模板、API、类型和常量的实际导出和用法优先在 Step 1 按需核对；Step 3 复用可靠结果，"
         "仅当文件版本变化、核对未完成或出现明确契约冲突时，定向补读已授权精确文件；"
         "读取失败不得猜测接口或扩大搜索范围。"
-        "导航使用契约提供的目标与参数。" if page else ""
+        "导航使用契约提供的目标与参数。若任务提供 frontend_design，按其技术决策、文件职责、共享依赖和状态归属执行，第四步核对真实引用。" if page else ""
     )
     prompt = (
         "仅实施以下已批准的任务。implementation_contract 是唯一实施事实入口，"

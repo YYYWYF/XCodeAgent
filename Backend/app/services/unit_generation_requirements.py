@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from app.services.frontend_design_compilation import SHARED_KIND, SHARED_UNIT_PREFIX, writable_design_files
 from app.services.build_task_reuse_contracts import ReuseFacts
 from app.services.planning_frozen import plain_json
 from app.services.unit_generation_contracts import GenerationRequirement
@@ -177,6 +178,7 @@ def resolve_generation_requirements(
     endpoint_designs: Sequence[Mapping[str, Any]] = (),
     completed_backend_endpoints: Sequence[tuple[str, str]] = (),
     backend_auth_resources: Mapping[str, Any] | None = None,
+    frontend_design_slices: Mapping[str, Any] | None = None,
 ) -> UnitGenerationRequirements:
     """计算当前 Scope 的新增职责、策略和 planning 集合；source type 只来自 Endpoint Design。
 
@@ -212,6 +214,18 @@ def resolve_generation_requirements(
     requirements_by_unit = {}
     strategies = {}
     for unit_id in required:
+        if unit_id.startswith(SHARED_UNIT_PREFIX):
+            record = (frontend_design_slices or {}).get(unit_id)
+            if record is None or unit_id != SHARED_UNIT_PREFIX + record["id"]:
+                fail_requirement_input("FRONTEND_SHARED_DESIGN_MISSING", f"{unit_id} 缺少冻结公共模块设计。")
+            paths = writable_design_files(record)
+            identifier = record["id"]
+            requirements_by_unit[unit_id] = [GenerationRequirement(
+                requirement_id=f"{SHARED_KIND}:{identifier}", description=record["technical_decisions"],
+                source_refs={"kind": SHARED_KIND, "target_id": identifier, "paths": sorted(paths)},
+            )] if paths else []
+            strategies[unit_id] = "deterministic" if paths else "reuse_only"
+            continue
         if unit_id == BACKEND_AUTH_UNIT:
             # 完成事实只认最近成功应用的清单，不复用旧任务声明或计算内容摘要。
             resource_state = backend_auth_resources or {}

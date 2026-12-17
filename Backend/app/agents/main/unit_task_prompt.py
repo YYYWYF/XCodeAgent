@@ -64,6 +64,8 @@ def _prompt_context(context: UnitGenerationContext) -> dict[str, Any]:
     """按模型 Unit 投影工程事实，完整冻结快照和其他业务字段保持原样。"""
 
     projected = context.model_dump(mode="json")
+    if context.frontend_design is None:
+        projected.pop("frontend_design", None)
     if context.unit_kind == "backend":
         backend = projected["workspace_context"].get("backend")
         # 保留后端目录树原文，不筛选子目录；缺失时显式留空，不补其他工作区信息。

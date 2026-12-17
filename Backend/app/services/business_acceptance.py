@@ -46,6 +46,7 @@ DELIVERABLE_TARGET_IDENTITY_FIELD_BY_KIND = {
     "frontend.api_module": "endpoint_id",
     "frontend.static_data_module": "endpoint_id",
     "frontend.shared_capability": "target_id",
+    "frontend.shared_module": "target_id",
     "backend.foundation": "endpoint_id",
     "backend.objects": "endpoint_id",
     "backend.repository": "endpoint_id",
@@ -62,6 +63,7 @@ _FRONTEND_DELIVERABLE_KINDS = {
     "frontend.api_module",
     "frontend.static_data_module",
     "frontend.shared_capability",
+    "frontend.shared_module",
 }
 _BACKEND_DELIVERABLE_KINDS = set(DELIVERABLE_KINDS) - _FRONTEND_DELIVERABLE_KINDS
 _CHECK_ORDER = {kind: index for index, kind in enumerate(BUSINESS_ACCEPTANCE_KINDS)}

@@ -59,6 +59,7 @@ class UnitGenerationContext(_GenerationModel):
     workspace_context: _FrozenJsonObject
     dependency_context: _FrozenJsonObject
     constraints: _FrozenJsonObject
+    frontend_design: _FrozenJsonObject | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_contract_catalog(self) -> "UnitGenerationContext":

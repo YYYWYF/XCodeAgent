@@ -49,6 +49,8 @@ def verify_engineering_acceptance(
             item.get("kind") == "frontend.page" for item in _dict_items(task.get("deliverables"))
         ):
             kinds.add("frontend_api_boundary")
+        if task.get("frontend_design"):
+            kinds.update({"frontend_design_consistency", "file_operation", "repair_change", "scope_boundary"})
         checks = [check for check in checks if check.get("kind") in kinds]
         # 保留既有权限检查证据的顺序，将新增阻断检查追加到后面。
         checks.sort(key=lambda check: check.get("kind") not in _AUTHORIZATION_CHECK_KINDS)
@@ -78,6 +80,7 @@ def verify_engineering_acceptance(
                 changes=changes,
                 root=root,
                 batch_unauthorized_paths=batch_unauthorized_paths or [],
+                frontend_build_task_plan=frontend_build_task_plan,
             )
             mismatch = False
         # AST 推断仅告警；权限读取、解析和定位失败仍沿用原硬门禁。
@@ -141,6 +144,7 @@ def _verify_check(
     changes: dict[str, dict[str, Any]],
     root: Path | None,
     batch_unauthorized_paths: list[str],
+    frontend_build_task_plan: dict | None = None,
 ) -> tuple[str | None, str]:
     """按检查类型分派单项工程验收验证。"""
 
@@ -157,6 +161,14 @@ def _verify_check(
         return _verify_repair_change(check, status=status, changes=changes, root=root)
     if kind == "scope_boundary":
         return _verify_scope_boundary(task, batch_unauthorized_paths)
+    if kind == "frontend_design_consistency":
+        from app.services.frontend_design_verification import read_design_source, verify_frontend_design
+
+        if root is None:
+            return "缺少前端实施设计验收工作区。", ""
+        api_paths = _completed_design_api_paths(task, frontend_build_task_plan)
+        errors = verify_frontend_design(task["frontend_design"], lambda path: read_design_source(root, path), api_paths)
+        return ("；".join(errors), "设计一致性验收未通过。") if errors else (None, "设计文件、导出及直接引用已核对。")
     if kind == "page_entry":
         return _verify_page_entry(check, root=root)
     if kind == "page_default_export":
@@ -166,6 +178,22 @@ def _verify_check(
     if kind == "page_component_reachability":
         return _verify_page_component_reachability(check, root=root)
     return f"不支持的工程验收检查类型：{kind or '<empty>'}", "检查类型无法执行。"
+
+
+def _completed_design_api_paths(task: dict, plan: dict | None) -> tuple[str, ...]:
+    """沿当前任务已完成的直接 API 依赖核对既有页面 API 导入边界。"""
+    if plan is None:
+        return ()
+    from app.agents.frontend.task_packet import API, STATIC, task_kind
+
+    registry = plan.get("task_registry", {})
+    parent = registry.get(task.get("repairs", {}).get("task_id"), {})
+    dependencies = {*task.get("dependencies", []), *parent.get("dependencies", [])}
+    return tuple(sorted({
+        path for identity in dependencies if (candidate := registry.get(identity))
+        and candidate.get("status") in {"completed", "already_satisfied"}
+        and task_kind(candidate) in {API, STATIC} for path in candidate.get("target_files", ())
+    }))
 
 
 def _verify_file_operation(
@@ -201,6 +229,10 @@ def _verify_file_operation(
             # 原始 add 任务重试时面对的是已经被失败尝试部分创建的工作区；
             # 本轮按 attempt 基线允许 modified，但不改写规划 operation。
             accepted_change_types.add("modified")
+        if (not actual_type and root is not None and task and task.get("frontend_design")
+                and _task_has_retry_attempt(task) and _workspace_target(root, path).is_file()):
+            # 多文件任务可保留上一轮已满足的文件，随后由完整设计验收核对引用和导出。
+            return None, f"{path} 保留已有文件，由本轮设计一致性检查复核。"
         if actual_type not in accepted_change_types:
             accepted_text = " 或 ".join(sorted(accepted_change_types))
             return (

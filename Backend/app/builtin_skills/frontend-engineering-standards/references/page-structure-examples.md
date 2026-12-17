@@ -159,3 +159,7 @@ export default function OrderManagement() {
 只有正式 API 已声明且文件、依赖均可用时才实现，不假设安装 xlsx/mockjs。服务端导入可由业务 API 接收 File/FormData，上传组件通过 beforeUpload 返回 false 保留文件，由确认事件调用业务 API；文件状态留在独立弹窗，关闭/成功后清理，失败保留重试。文件类型、大小、字段映射和返回格式以契约为准，不自行解析 Excel 或生成临时 HTTP 接口。
 
 导出按已确认“全部筛选结果”或“当前选择 ID”传参，不能导出旧 selectedRows。业务 API 封装传输及二进制响应，页面事件仅处理已返回文件的下载；若使用 object URL，下载完成后 revokeObjectURL 释放资源。缺少 API/依赖时报告缺口，不造接口或修改受管配置。多弹窗可沿用上面的可区分状态，复杂上传状态仅在该弹窗中维护。
+
+## 多标签页和复杂编辑
+
+例如订单详情页的 `index.tsx` 持有当前标签和选中订单，`components/OrderForm/index.tsx` 管理本表单的草稿和校验，`hooks/useOrderDetails.ts` 在订单身份变化时通过业务 API 更新查询状态。页面把结果和事件回调向下传递，子组件用事件通知页面保存或切换标签。共享订单状态从已确认的公共字典具名导入；页面私有 Hook 和表单仅在工程设计批准的精确文件内实现。

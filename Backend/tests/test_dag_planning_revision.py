@@ -52,6 +52,11 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
             identity = validate_pending_self_digest(new)
             self.assertNotEqual(identity.draft_digest, old["draft_identity"]["draft_digest"], frames[-2000:])
             self.assertEqual(new["confirmation_status"], "pending")
+            if not endpoint:
+                self.assertEqual(new["frontend_design_binding"], old["frontend_design_binding"])
+                for field in ("frontend_design", "allowed_paths", "acceptance_checks"):
+                    self.assertEqual(new["task_registry"][task_id][field], old["task_registry"][task_id][field])
+                self.assertEqual(len(fixture.design_model.calls), 1)
             from app.services.page_development_files import page_development_flow
             scope = new["build_execution_scope"]
             flow = page_development_flow(fixture.workspace, scope["targetId"], None, None, scope.get("apiContractId"))

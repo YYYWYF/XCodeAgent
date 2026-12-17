@@ -14,7 +14,7 @@ from langchain_core.tools import tool
 from app.agents.frontend.read_ledger import FrontendReadLedger
 from app.agents.frontend.retry_guard import FrontendRetryGuard
 from app.agents.frontend.step_checks import FrontendStepChecks
-from app.agents.frontend.task_packet import API, PAGE, SERVICE, virtual_file
+from app.agents.frontend.task_packet import API, PAGE, SERVICE, SHARED, virtual_file
 from app.services.agent_memory_runtime import AGENT_MEMORY_VIRTUAL_PATH
 from app.services.builtin_skills import BUILTIN_SKILLS_VIRTUAL_ROOT, FRONTEND_ENGINEERING_SKILL_NAME
 from app.services.user_skill_runtime import USER_SKILLS_VIRTUAL_ROOT
@@ -38,15 +38,15 @@ class FrontendTaskExecutionScope:
                  trace: Callable[..., None] | None = None):
         """绑定工作区、已编译任务与可选追踪。"""
         self.root = Path(workspace).resolve(strict=True)
-        if any(packet["kind"] == API for packet in packets) and len(packets) != 1:
-            raise ValueError("API 模块必须使用独立任务作用域")
+        if any(packet["kind"] in {API, SHARED} for packet in packets) and len(packets) != 1:
+            raise ValueError("轻量模块必须使用独立任务作用域")
         self.packets = packets
         self.trace = trace
         self.index = 0
         self.step = 0
         self.outcomes: dict[str, str] = {}
         self.evidence: dict[str, list[str | dict]] = {}
-        self.task_level = len(packets) == 1 and packets[0]["kind"] == API
+        self.task_level = len(packets) == 1 and packets[0]["kind"] in {API, SHARED}
         self.active = False
         self.run_id = current_run_id() or None
         self.reads = FrontendReadLedger()
@@ -153,9 +153,9 @@ class FrontendTaskExecutionScope:
                 if status not in _STATUSES:
                     raise ValueError("任务状态无效")
                 if self.current["kind"] == PAGE:
-                    findings = self.checks.final()
+                    findings = [*self.checks.final(), *self.checks.design_findings()]
                     failed = [item for item in findings if item["status"] == "failed"
-                              and item["rule_id"] == "FE-PAGE-STRUCTURE"]
+                              and item["rule_id"] in {"FE-PAGE-STRUCTURE", "FE-DESIGN-CONSISTENCY"}]
                     if failed and status != "failed":
                         return {"step": "step_4", "acceptance_failures": failed[:10],
                                 "next_action": "以 failed 完成本任务，由现有 Repair 处理。"}
@@ -191,6 +191,9 @@ class FrontendTaskExecutionScope:
             return set()
         readable = set(task["target_files"])
         contract = task["implementation_contract"]
+        readable.update(contract.get("design_read_paths", ()))
+        if task["kind"] == SHARED and self.task_level:
+            readable.update(module["path"] for module in contract["api_dependencies"])
         if task["kind"] == API and self.task_level:
             readable.add(SERVICE)
         if task["kind"] == PAGE:
@@ -273,8 +276,8 @@ class FrontendTaskExecutionScope:
                 operation not in {"add", "modify", "write"}):
                 raise ValueError(f"文件操作未获当前{scope_label}授权")
         physical = self.physical_path(path)
-        if name == "write_file" and physical.exists() and self.current["kind"] == API:
-            raise ValueError("已有 API 模块必须使用 edit_file 增量修改")
+        if name == "write_file" and physical.exists() and self.current["kind"] in {API, SHARED}:
+            raise ValueError("已有模块必须使用 edit_file 增量修改")
         return path, physical
 
     def control_tools(self) -> list:

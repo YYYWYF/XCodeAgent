@@ -14,6 +14,7 @@ from app.services.business_acceptance import (
     frontend_api_task_id,
     normalize_repo_path,
 )
+from app.services.frontend_design_compilation import design_task_errors
 from app.services.page_identity import canonical_page_entry_path
 from app.services.planning_issues import ValidationIssue
 from app.services.unit_generation_contracts import UnitGenerationContext
@@ -36,7 +37,7 @@ _PLATFORM_FIELDS = {
 _IMPACT_LIST_FIELDS = ("affected_modules", "public_contracts", "risks")
 _FRONTEND_KINDS = {
     "frontend.page", "frontend.api_module", "frontend.static_data_module",
-    "frontend.shared_capability",
+    "frontend.shared_capability", "frontend.shared_module",
 }
 _BACKEND_KINDS = set(DELIVERABLE_KINDS) - _FRONTEND_KINDS
 _OWNER_TASK_TYPES = {
@@ -761,6 +762,9 @@ def validate_candidate_task_rules(
         issues.extend(deliverable_issues)
         issues.extend(_impact_issues(task, context))
         issues.extend(_page_entry_issues(task, context))
+        if context.frontend_design:
+            issues.extend(_issue("CANDIDATE_FRONTEND_DESIGN_MISMATCH", error, context=context, task_ids=(task_id,))
+                          for error in design_task_errors(task, context.frontend_design))
     duplicate_ids = sorted({task_id for task_id in task_ids if task_ids.count(task_id) > 1})
     for task_id in duplicate_ids:
         issues.append(_issue(

@@ -116,6 +116,7 @@ def _build_units(
         f"page:{page_id}"
         for page_id in _active_page_id_list(project_plan)
     )
+    unit_ids.extend(unit_id for unit_id in existing if unit_id.startswith("frontend:shared:"))
     return {
         unit_id: _unit_definition(
             unit_id,

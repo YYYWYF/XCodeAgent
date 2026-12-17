@@ -264,6 +264,8 @@ def observe_task(action):
             span = _start("task_attempt", "node", {
                 "task_id": task.get("id"), "task_owner": task.get("owner"),
                 "attempt_id": uuid4().hex, "retry": bool(task.get("retry_count")),
+                "task_kind": next((item.get("kind") for item in task.get("deliverables", ())
+                                   if item.get("kind") == "frontend.shared_module"), None),
                 "repair": task.get("kind") == "repair",
             })
         except Exception:

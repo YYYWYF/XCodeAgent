@@ -353,6 +353,12 @@ class PageDevelopmentConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temporary.cleanup)
         self.addAsyncCleanup(close_workflow_checkpointer)
         fixture = SimpleNamespace(workspace=Path(temporary.name), generated_jobs=[])
+        from tests.frontend_design_fixtures import SimpleFrontendDesignModel
+
+        fixture.design_model = SimpleFrontendDesignModel(fixture.workspace)
+        design_patch = patch("app.services.frontend_implementation_design.create_chat_model", return_value=fixture.design_model)
+        design_patch.start()
+        self.addCleanup(design_patch.stop)
         plan = project_plan()
         for page in plan["pages"]:
             page["references"]["endpoint_dependencies"] = [{"endpoint_id": f"{page['pageId']}.list"}]

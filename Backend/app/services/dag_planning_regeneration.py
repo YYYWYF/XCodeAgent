@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -90,7 +91,7 @@ async def regenerate_pending_build_task_plan(
     draft_digest: str,
     workflow_run_id: str,
     thread_id: str,
-    current_inputs_factory: Callable[[dict[str, Any] | None], SequentialPlanningInputs],
+    current_inputs_factory: Callable[[dict[str, Any] | None], SequentialPlanningInputs | Awaitable[SequentialPlanningInputs]],
     policy: UnitGenerationPolicy,
     settings: Settings | None = None,
     generate_once: Callable[..., Awaitable[UnitGenerationAttemptResult]] | None = None,
@@ -203,9 +204,8 @@ async def regenerate_pending_build_task_plan(
     fresh_formal = load_confirmed_build_task_plan(workspace_root(state))
     if fresh_formal is None and (formal_path.exists() or formal_path.is_symlink()):
         raise ValueError("当前 Formal build-task-plan.json 不是有效 ConfirmedPlan。")
-    inputs = SequentialPlanningInputs.model_validate(
-        current_inputs_factory(deepcopy(fresh_formal) if fresh_formal is not None else None)
-    )
+    prepared = current_inputs_factory(deepcopy(fresh_formal) if fresh_formal is not None else None)
+    inputs = SequentialPlanningInputs.model_validate(await prepared if inspect.isawaitable(prepared) else prepared)
     if plain_json(inputs.base_confirmed_plan) != fresh_formal:
         raise ValueError("Regenerate 正式输入没有使用刚重载的当前 ConfirmedPlan。")
 
@@ -253,6 +253,8 @@ async def regenerate_pending_build_task_plan(
         build_execution_scope=plain_json(run.build_execution_scope),
         created_at=run.updated_at,
         planning_provenance=planning_provenance,
+        frontend_design_markdown=inputs.frontend_design_markdown,
+        frontend_design_binding=plain_json(inputs.build_context.get("frontend_design_binding")),
     )
     pending = load_pending_build_task_plan(state)
     if pending is None:

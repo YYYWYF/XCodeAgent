@@ -320,6 +320,12 @@ def _project(project_plan: dict, tasks: list[dict]) -> dict:
             page_endpoints = _page_endpoints(task, page, contract, catalog)
             endpoint_keys.update(page_endpoints)
             navigation.update(_navigation_targets(page, contract, {endpoint_id for _, endpoint_id in page_endpoints}))
+        elif unit.startswith("frontend:shared:") and kinds == {"frontend.shared_module"}:
+            for dependency in task["frontend_design"]["api_dependencies"]:
+                prefix, contract_id, endpoint_id = dependency["identity"].split(":", 2)
+                if prefix != "api" or contract_id not in catalog.get(endpoint_id, set()):
+                    raise _UncertainScope
+                endpoint_keys.add((contract_id, endpoint_id))
         elif unit == "frontend:api-client" and kinds == {"frontend.api_module"}:
             endpoint_keys.update(_api_task_endpoints(task, targets, catalog))
         else:

@@ -186,6 +186,7 @@ def _persist_validated_pending_plan(
     planned: ValidatedAssembledPlan,
     *,
     owner_session_id: str | None,
+    inputs: MainlinePlanningInputs,
 ) -> PendingPlanPersistenceResult:
     """通过唯一 Pending storage authority 写入，并在同一锁内回读身份。"""
 
@@ -227,6 +228,8 @@ def _persist_validated_pending_plan(
             build_execution_scope=plain_json(run.build_execution_scope),
             created_at=run.updated_at,
             planning_provenance=planning_provenance,
+            frontend_design_markdown=inputs.frontend_design_markdown,
+            frontend_design_binding=plain_json(inputs.build_context.get("frontend_design_binding")),
         )
         pending = load_pending_build_task_plan(state)
         if pending is None:
@@ -301,6 +304,7 @@ async def run_mainline_planning(
         dict(workspace_state),
         planned,
         owner_session_id=frozen.owner_session_id,
+        inputs=frozen,
     )
     result = MainlinePlanningResult(
         planning_run_id=planning_run_id,

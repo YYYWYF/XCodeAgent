@@ -8,6 +8,7 @@ from app.agents.frontend.project_plan_context import (
     FrontendTaskProjectionError,
     project_frontend_task_project_plan,
 )
+from app.services.frontend_design_compilation import SHARED_KIND as SHARED, writable_design_files
 from app.services.builtin_skills import FRONTEND_ENGINEERING_SKILL_NAME
 from app.services.build_task_planner import tasks_from_build_task_plan
 from app.services.template_state import (
@@ -74,6 +75,7 @@ def _business_path(path: str, kind: str) -> bool:
         and location not in PROTECTED and "/".join(parts[:2]).casefold() not in PROTECTED_DIRS
         and PurePosixPath(path).suffix in {".ts", ".tsx", ".css", ".less", ".scss"}
         and ((parts[0] == "apis") == (kind in {API, STATIC}))
+        and (kind != SHARED or parts[0] != "pages")
     )
 
 
@@ -95,6 +97,14 @@ def _target_operations(task: dict, kind: str) -> dict[str, str]:
                for path in targets)
         or (kind == API and len(targets) != 1)):
         raise ValueError("任务的精确目标文件未获授权")
+    design = task.get("frontend_design")
+    if design:
+        declared = {virtual_file(path): operation for path, operation in writable_design_files(design).items()}
+        repair = task.get("kind") == "repair" or bool(task.get("retry_count"))
+        if (targets != declared.keys() or set(patterns) != {path[1:] for path in declared}
+                or (not repair and declared != operations)
+                or (repair and any(operation == "delete" for operation in operations.values()))):
+            raise ValueError("任务文件或操作与前端实施设计不一致")
     if kind == PAGE:
         page_prefix = "/frontend/src/pages/"
         entries = {virtual_file(path) for item in task["deliverables"]
@@ -174,6 +184,37 @@ def frontend_dependencies(
     return list(modules.values())
 
 
+def _design_read_paths(design: dict, task: dict, plan: dict, workspace: str) -> list[str]:
+    """从完成的直连共享任务验证导出，权限只包含冻结契约中精确文件。"""
+    from app.services.frontend_design_verification import module_exports, read_design_source
+
+    root = Path(workspace).resolve(strict=True)
+    registry = plan.get("task_registry", {})
+    parent = registry.get(task.get("repairs", {}).get("task_id"), {})
+    dependency_ids = set(task.get("dependencies", [])) | set(parent.get("dependencies", []))
+    readable = set()
+    for item in design["shared_dependencies"]:
+        task_id = f"frontend:shared:{item['module_id']}::implementation"
+        provider = registry.get(task_id, {})
+        provider_design = provider.get("frontend_design", {})
+        exports = item["exports"]
+        if (task_id not in dependency_ids or provider.get("status") not in {"completed", "already_satisfied"}
+                or task_kind(provider) != SHARED or provider_design.get("exports") != exports):
+            raise ValueError(f"当前任务缺少已完成的公共模块依赖：{item['module_id']}。")
+        paths = {file["path"] for file in provider_design["files"]}
+        if paths != set(item["paths"]):
+            raise ValueError(f"公共模块 {item['module_id']} 的精确文件范围已变化。")
+        for export in exports:
+            if export["symbol"] not in module_exports(root, export["path"], paths):
+                raise ValueError(f"公共依赖 {export['path']} 缺少导出 {export['symbol']}。")
+        readable.update(virtual_file(path) for path in paths)
+    for item in design["files"]:
+        if item["operation"] == "reuse":
+            read_design_source(root, item["path"])
+            readable.add(virtual_file(item["path"]))
+    return sorted(readable)
+
+
 def _standard_rules(kind: str) -> dict:
     """为两种职责分派固定规范、可验证规则和按需示例。"""
     page = kind == PAGE
@@ -187,7 +228,7 @@ def _standard_rules(kind: str) -> dict:
              "FE-REACT-STATE", "FE-RENDER-SECURITY", "FE-LIST-KEY", "FE-JSX",
              "FE-FORM", "FE-SELECTION"] if page else []
         )],
-        "example_refs": ["api-request-patterns", *(
+        "example_refs": ["component-patterns"] if kind == SHARED else ["api-request-patterns", *(
             ["component-patterns", "page-structure-examples"] if page else []
         )],
         "acceptance_rule_ids": ["FE-NO-DIRECT-HTTP", "FE-NO-UI-REQUEST-PROP",
@@ -261,7 +302,7 @@ def frontend_task_packet(
     """构造单任务实施契约，任何范围歧义在调用模型前失败。"""
     kind = task_kind(task)
     try:
-        if kind not in {API, PAGE}:
+        if kind not in {API, PAGE, SHARED}:
             raise ValueError("任务不属于受控前端职责")
         plan_view = project_frontend_task_project_plan(project_plan, [task])
         operations = _target_operations(task, kind)
@@ -277,6 +318,12 @@ def frontend_task_packet(
             },
             "frontend_standards": _standard_rules(kind),
         }
+        frontend_design = task.get("frontend_design")
+        if frontend_design:
+            implementation["frontend_design"] = frontend_design
+            implementation["design_read_paths"] = _design_read_paths(frontend_design, task, build_task_plan, workspace)
+        elif kind == SHARED:
+            raise ValueError("公共模块任务缺少前端实施设计")
         if task.get("approved_revision"):
             implementation["approved_revision"] = task["approved_revision"]
         if task.get("kind") == "repair":
@@ -284,7 +331,7 @@ def frontend_task_packet(
         if kind == PAGE:
             entries = {virtual_file(path) for deliverable in task["deliverables"]
                        for path in deliverable.get("paths", [])}
-            implementation["page_entry"] = min(
+            implementation["page_entry"] = virtual_file(frontend_design["entry"]) if frontend_design else min(
                 (path for path in entries & operations.keys()
                  if path.startswith("/frontend/src/pages/") and path.endswith("/index.tsx")),
                 key=lambda path: (len(path), path),
@@ -324,6 +371,14 @@ def frontend_task_packet(
                 implementation["page_template"] = {
                     "id": template_id, "source": load_template_source(template_id),
                 }
+        if kind == SHARED:
+            required = {(contract["id"], endpoint["id"]) for contract in plan_view["api_contracts"]
+                        for endpoint in contract["endpoints"]}
+            implementation["api_dependencies"] = frontend_dependencies(task, build_task_plan, required)
+            bound = {(item["api_contract_id"], item["endpoint_id"])
+                     for module in implementation["api_dependencies"] for item in module["endpoints"]}
+            if bound != required:
+                raise ValueError("公共模块缺少已完成的精确 API 依赖")
         step_ids = [f"step_{index}" for index in range(1, 5)] if kind == PAGE else None
         return {
             "id": task["id"], "unit_id": task["unit_id"], "kind": kind, "owner": task["owner"],
@@ -342,4 +397,4 @@ def frontend_task_packet(
     except FrontendTaskProjectionError:
         raise
     except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
-        raise FrontendTaskProjectionError(task.get("id"), "task_packet", type(exc).__name__) from exc
+        raise FrontendTaskProjectionError(task.get("id"), "task_packet", str(exc) if task.get("frontend_design") else type(exc).__name__) from exc

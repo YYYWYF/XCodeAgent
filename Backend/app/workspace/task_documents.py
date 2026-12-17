@@ -541,6 +541,8 @@ def write_pending_build_task_plan_atomic(
     build_execution_scope: Mapping[str, Any],
     created_at: str,
     planning_provenance: Mapping[str, Any],
+    frontend_design_markdown: str | None = None,
+    frontend_design_binding: dict | None = None,
 ) -> str:
     """由后端元数据构造 DraftIdentity，并原子写入已验证的 PendingPlan。
 
@@ -581,6 +583,8 @@ def write_pending_build_task_plan_atomic(
             )
 
     pending_plan = deepcopy(build_task_plan)
+    if frontend_design_binding is not None:
+        pending_plan["frontend_design_binding"] = frontend_design_binding
     # 新 Pending 不携带旧 Formal lifecycle 或 Build runtime 的 root metadata。
     pending_plan.pop("confirmed_from", None)
     pending_plan.pop("last_update", None)
@@ -607,8 +611,24 @@ def write_pending_build_task_plan_atomic(
     validate_pending_self_digest(pending_plan)
 
     path = build_task_plan_pending_json_path(state)
-    with build_task_plan_lifecycle_lock(workspace_root(state)):
-        write_json_atomic(path, pending_plan)
+    from app.workspace.frontend_design_documents import (
+        checked_pending_design, design_digest, read_design, replace_design_on_commit,
+    )
+
+    root = workspace_root(state)
+    with build_task_plan_lifecycle_lock(root):
+        binding = pending_plan.get("frontend_design_binding")
+        if frontend_design_markdown is not None:
+            formal = read_design(root)
+            if (not binding or binding.get("digest") != design_digest(frontend_design_markdown)
+                    or binding.get("base_digest") != (design_digest(formal) if formal is not None else None)):
+                raise ValueError("前端设计候选与待确认任务不匹配。")
+            with replace_design_on_commit(root, frontend_design_markdown, pending=True):
+                write_json_atomic(path, pending_plan)
+        else:
+            if binding:
+                checked_pending_design(root, binding)
+            write_json_atomic(path, pending_plan)
     return str(path)
 
 

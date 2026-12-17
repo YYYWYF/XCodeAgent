@@ -137,6 +137,11 @@ class PlanningAdapterFixture(unittest.IsolatedAsyncioTestCase):
 class AsyncWorkflowPlanningAdapterTests(PlanningAdapterFixture):
     """核对工作流分支、恢复现场与正式产物。"""
 
+    def setUp(self):
+        """既有 Adapter 恢复矩阵继续覆盖无设计的旧任务合同。"""
+        super().setUp()
+        self.enterContext(patch("app.graph.nodes.task_planning_adapter.prepare_frontend_design", return_value=None))
+
     def test_production_unit_generation_policy_enables_only_sdk_retry(self) -> None:
         """production policy 开启 SDK max_retries=2，同时保持 Local、timeout、token 和 reader 预算。"""
 
@@ -478,7 +483,7 @@ class AsyncWorkflowPlanningAdapterTests(PlanningAdapterFixture):
             "action": "regenerate", "planning_run_id": identity.planning_run_id,
             "draft_digest": identity.draft_digest,
         }
-        original_assemble = adapter_module._assemble_planning_context
+        original_assemble = adapter_module._collect_planning_context
         refreshed = []
 
         def assemble_after_consume(current_state):
@@ -502,12 +507,12 @@ class AsyncWorkflowPlanningAdapterTests(PlanningAdapterFixture):
         events = []
         with (
             patch("app.graph.nodes.task_planning_adapter.load_template_state", return_value=readiness),
-            patch("app.graph.nodes.task_planning_adapter._assemble_planning_context", side_effect=assemble_after_consume),
+            patch("app.graph.nodes.task_planning_adapter._collect_planning_context", side_effect=assemble_after_consume),
             patch("app.graph.nodes.task_planning_adapter.create_planning_run_progress_publisher", return_value=PlanningRunProgressPublisher(events.append)),
         ):
             result = await adapter(state)
         self.assertEqual(len(refreshed), 1)
-        self.assertEqual(refreshed[0].inputs.project_plan["pages"][0]["name"], "当前订单列表")
+        self.assertEqual(refreshed[0].project_plan["pages"][0]["name"], "当前订单列表")
         self.assertNotEqual(result["planning_run_id"], initial["planning_run_id"])
         saved = load_planning_run(state)
         self.assertEqual(saved["unit_display_names"]["page:orders"], "当前订单列表页面")

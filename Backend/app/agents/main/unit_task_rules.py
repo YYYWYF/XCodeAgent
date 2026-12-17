@@ -180,7 +180,11 @@ def _page_rules(context: UnitGenerationContext) -> tuple[str, ...]:
         "uiDesignRef content, or workspace guesses. The exact page entry must appear "
         "identically in target_files, change_scope, allowed_paths, and "
         "the frontend.page deliverable paths. Reuse the existing entry when present and "
-        "add only page-owned components or styles required by the current contract.",
+        + ("Use only the exact writable paths and operations in frontend_design.files. "
+           "Cover every add/modify file in all four path fields; reuse files are read only. "
+           "Frontend design is attached by the platform, do not emit it."
+           if context.frontend_design else
+           "add only page-owned components or styles required by the current contract."),
         "Implement only the current PageImplementationContract. Do not emit API-client, "
         "backend, database, route/menu registration, shared scaffold, page placeholder, "
         "test, build, lint, verification, or acceptance responsibilities.",

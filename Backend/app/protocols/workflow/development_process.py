@@ -21,11 +21,15 @@ def development_process_frame(
     rows: list[dict[str, Any]] = []
     timing: dict[str, int] = {}
     summary = ""
-    if progress is not None and node_name == "prepare_build_tasks":
+    design = progress is not None and progress.get("type") == "frontend_implementation_design.progress"
+    if design:
+        rows = progress["rows"]
+        summary = progress["summary"]
+    elif progress is not None and node_name == "prepare_build_tasks":
         snapshot = progress.get("dag_generation") or {}
         counts = snapshot.get("summary") or {}
         summary = (
-            f"生成进度：{counts.get('readyUnitCount', 0)} / {counts.get('unitCount', 0)} 组已就绪"
+            f"DAG 已开始 · 生成进度：{counts.get('readyUnitCount', 0)} / {counts.get('unitCount', 0)} 组已就绪"
             f" · 已生成 {counts.get('candidateTaskCount', 0)} 项候选任务"
         )
         for unit in snapshot.get("units", [])[:200]:
@@ -74,4 +78,5 @@ def development_process_frame(
         "scope": {key: scope[key] for key in ("type", "targetId", "apiContractId") if key in scope},
         "message": str((progress or {}).get("message") or "")[:500],
         "summary": summary, "rows": rows, **timing,
+        **({"planningPhase": "frontend_design" if design else "dag"} if progress is not None and node_name == "prepare_build_tasks" else {}),
     }))

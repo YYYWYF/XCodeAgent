@@ -58,7 +58,7 @@ def _endpoint_keys_for_requirement(
     """按职责类别选择 Page 或精确/Scope Endpoint，不扩大到其他 Scope。"""
 
     requirement_kind = exact_manifest_id(source_refs.get("kind"), "generation requirement kind")
-    if requirement_kind == "backend.auth.resources":
+    if requirement_kind in {"backend.auth.resources", "frontend.shared_module"}:
         return None, set()
     if requirement_kind == "frontend.page":
         page_id = exact_manifest_id(source_refs.get("page_id"), "frontend.page.page_id")

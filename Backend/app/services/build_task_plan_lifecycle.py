@@ -156,6 +156,7 @@ def abandon_pending_build_task_plan(
                 workflow_run_id=identity.workflow_run_id,
             )
         build_task_plan_pending_json_path(state).unlink()
+        _remove_design_candidate(state, pending)
         _end_matching_planning_run(state, identity.planning_run_id)
         return AbandonPendingResult(status="abandoned", draft_identity=identity)
 
@@ -284,6 +285,11 @@ def _dag_gate_errors(plan: dict, inputs: SequentialPlanningInputs) -> list[str]:
     retained_ids = {task["id"] for task in retained}
     if not retained_ids <= set(registry):
         return ["Pending DAG 缺少正式基线中的 retained Task。"]
+    from app.services.frontend_design_compilation import confirmed_design_errors
+
+    design_errors = confirmed_design_errors(registry.values(), inputs.build_context.get("frontend_design_slices", {}), retained_ids)
+    if design_errors:
+        return design_errors
     context = pending_compilation_context(inputs, retained_ids)
     # 保留全部 Task 合同，不调用候选修复/补齐；只消费重新计算的语义和拓扑结论。
     try:
@@ -359,9 +365,17 @@ def _cleanup_matching_pending(state: dict, request: ConfirmedFrom) -> str | None
             return None
         validate_pending_self_digest(pending)
         build_task_plan_pending_json_path(state).unlink(missing_ok=True)
+        _remove_design_candidate(state, pending)
     except (OSError, ValueError, TypeError) as exc:
         return str(exc)
     return None
+
+
+def _remove_design_candidate(state: dict, pending: dict) -> None:
+    """清理与已消费 Pending 绑定的 Markdown 候选。"""
+    from app.workspace.frontend_design_documents import remove_pending_design
+
+    remove_pending_design(workspace_root(state), pending.get("frontend_design_binding"))
 
 
 def _matches_request(value: Any, request: ConfirmedFrom) -> bool:
@@ -452,6 +466,7 @@ def confirm_pending_build_task_plan(
     """
 
     # 延迟导入避免 task_documents 的 DraftIdentity 类型依赖形成循环。
+    from app.workspace.frontend_design_documents import checked_pending_design, read_design, design_digest, replace_design_on_commit
     from app.workspace.json_documents import write_json_atomic
     from app.workspace.task_documents import (
         build_task_plan_json_path,
@@ -483,6 +498,11 @@ def confirm_pending_build_task_plan(
         if formal is not None and _matches_request(
             formal.get("confirmed_from"), request
         ):
+            binding = formal.get("frontend_design_binding")
+            if binding:
+                markdown = read_design(workspace_root(state))
+                if markdown is None or design_digest(markdown) != binding.get("digest"):
+                    return ConfirmPromotionResult(status="stale_inputs", errors=("正式前端设计与确认计划不一致。",))
             return ConfirmPromotionResult(
                 status="already_confirmed",
                 confirmed_plan=formal,
@@ -510,6 +530,10 @@ def confirm_pending_build_task_plan(
             return ConfirmPromotionResult(status="stale_base")
         try:
             inputs = SequentialPlanningInputs.model_validate(current_inputs)
+            binding = pending.get("frontend_design_binding")
+            design = checked_pending_design(workspace_root(state), binding) if binding else None
+            if binding != plain_json(inputs.build_context.get("frontend_design_binding")):
+                return ConfirmPromotionResult(status="stale_inputs", errors=("前端设计冻结身份不匹配。",))
             # 与 PlanningRun.create_run/正式 Formal 使用同一个 canonical planning digest，仍保持严格相等校验。
             supplied_base = (
                 build_task_plan_sha256(plain_json(inputs.base_confirmed_plan))
@@ -558,7 +582,13 @@ def confirm_pending_build_task_plan(
             confirmed_from=request.model_dump(mode="json"),
             build_execution_scope=plain_json(identity.build_execution_scope),
         )
-        write_json_atomic(path, confirmed)
+        if design is not None:
+            with replace_design_on_commit(workspace_root(state), design):
+                write_json_atomic(path, confirmed)
+        else:
+            if formal and formal.get("frontend_design_binding"):
+                confirmed["frontend_design_binding"] = formal["frontend_design_binding"]
+            write_json_atomic(path, confirmed)
         return ConfirmPromotionResult(
             status="confirmed",
             confirmed_plan=confirmed,

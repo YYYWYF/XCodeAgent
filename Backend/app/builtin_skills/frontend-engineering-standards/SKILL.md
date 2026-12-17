@@ -63,3 +63,7 @@ Step 4 不修改文件、不执行 Shell、不扩大授权。若核对发现问�
 - [业务 API 与 useRequest](references/api-request-patterns.md)
 - [表格、表单和选项](references/component-patterns.md)
 - [复杂请求与页面分层](references/page-structure-examples.md)
+
+## 已确认的前端实施设计
+
+任务包包含 `frontend_design` 时，按冻结的文件职责、状态所有者、依赖和引用关系实施。保留已满足契约的代码，用已授权的公共导出完成复用。简单页面可以保持单文件和局部状态，必要的列配置、私有组件及 Hook 按设计拆分。页面和公共模块各自只写任务声明的文件。页面第四步核对实际引用，公共模块核对导出与精确依赖后完成。

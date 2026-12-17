@@ -142,3 +142,28 @@ def build_auth_guard_candidate(
             "provides": [capability],
         }],
     }]}
+
+
+def build_shared_module_candidate(unit_id: str, design: Mapping, requirements: UnitGenerationRequirements) -> dict:
+    """将冻结公共模块编译为 Agent 执行任务，不赋予任何平台执行权限。"""
+    from app.services.frontend_design_compilation import SHARED_KIND, SHARED_UNIT_PREFIX, writable_design_files
+
+    duties = requirements.generation_requirements_by_unit[unit_id]
+    if len(duties) != 1 or unit_id != SHARED_UNIT_PREFIX + design["id"]:
+        _invalid_input("公共模块 Candidate 缺少唯一正式工程设计职责。")
+    identifier = f"{unit_id}::implementation"
+    operations = writable_design_files(design)
+    paths = sorted(operations)
+    return {"tasks": [{
+        "id": identifier, "unit_id": unit_id, "owner": "frontend", "task_type": "frontend.code",
+        "title": f"实现前端公共模块 {design['id']}", "description": design["technical_decisions"],
+        "dependencies": [], "target_files": paths, "allowed_paths": paths,
+        "change_scope": [{"path": item["path"], "operation": operations[item["path"]],
+                          "description": item["responsibility"]}
+                         for item in design["files"] if item["path"] in operations],
+        "provides_capabilities": [duties[0].requirement_id], "status": "pending",
+        "deliverables": [{"id": f"{identifier}::deliverable", "kind": SHARED_KIND,
+                          "target_id": design["id"], "paths": paths, "provides": [duties[0].requirement_id]}],
+        "impact_scope": {"summary": design["technical_decisions"], "affected_modules": [], "public_contracts": [], "risks": []},
+        "can_run_in_parallel": True, "parallel_reason": "使用独占设计文件，按 DAG 等待已声明依赖。",
+    }]}

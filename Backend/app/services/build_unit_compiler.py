@@ -244,6 +244,18 @@ def _apply_unit_task_dependencies(
             ):
                 continue
             dependency_task_ids = tasks_by_unit.get(dependency_unit_id, [])
+            if unit_id.startswith("frontend:shared:") and dependency_unit_id == "frontend:api-client":
+                from urllib.parse import quote
+
+                api_capabilities = {
+                    "frontend.api_module:" + ":".join(quote(part, safe="") for part in item["identity"].split(":")[1:])
+                    for item in (task.get("frontend_design") or {}).get("api_dependencies", [])
+                }
+                dependency_task_ids = [
+                    provider["id"] for provider in tasks if provider["id"] in dependency_task_ids
+                    and any(api_capabilities.intersection(item.get("provides", ()))
+                            for item in provider.get("deliverables", ()))
+                ]
             if unit_id.startswith(BACKEND_MODULE_PREFIX) and dependency_unit_id == "backend:bootstrap":
                 source_types = set(_string_list((task.get("source_refs") or {}).get("source_types")))
                 dependency_task_ids = [
@@ -474,10 +486,15 @@ def _unit_fingerprint_payload(
 ) -> dict[str, Any]:
     """按 Unit 类型选择定向失效所需的最小输入集合。"""
 
+    design = build_context.get("frontend_design_slices", {}).get(unit_id)
+    design_identity = {"frontend_design_digest": design["slice_digest"]} if design else {}
+    if unit_id.startswith("frontend:shared:"):
+        return {"unit_id": unit_id, "source_refs": source_refs, **design_identity}
     if unit_id.startswith("page:"):
         return {
             "unit_id": unit_id,
             "source_refs": source_refs,
+            **design_identity,
             "endpoint_ids": _string_list(build_context.get("endpoint_ids")),
             "entity_ids": _string_list(build_context.get("entity_ids")),
             "endpoint_designs": _endpoint_design_items(build_context.get("endpoint_designs")),

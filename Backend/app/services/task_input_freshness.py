@@ -40,6 +40,9 @@ def _page_endpoint_inputs(task, project_plan, build_context):
 
 def task_covers_current_input(task: Mapping, project_plan: Mapping, build_context: Mapping, *, check_page=True) -> bool:
     """重编译同一交付物的直接输入并比较原冻结合同；不因无关上游变更递归失效。"""
+    design = build_context.get("frontend_design_slices", {}).get(task.get("unit_id"))
+    if design is not None and (task.get("frontend_design") or {}).get("slice_digest") != design.get("slice_digest"):
+        return False
     if check_page and not page_task_covers_current_input(task, project_plan):
         return False
     if str(task.get("unit_id") or "").startswith("backend:module:"):

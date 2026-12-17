@@ -48,6 +48,7 @@ Count = Annotated[int, Field(ge=0)]
 class TelemetryContextExtra(OptionalTelemetryModel):
     """关联 Build 实例、真实任务及仅用于统计的执行尝试。"""
 
+    frontend_design_action: Literal["generate", "reuse", "skip"] | None = None
     planning_run_id: str | None = None
     planning_action: Literal["generate", "regenerate", "confirm", "blocked", "reuse"] | None = None
     unit_id: str | None = None
@@ -59,6 +60,7 @@ class TelemetryContextExtra(OptionalTelemetryModel):
     task_ids: list[str] | None = None
     attempt_id: str | None = None
     task_owner: str | None = None
+    task_kind: str | None = None
     experiment_tag: str | None = None
     scenario_id: str | None = None
     retry: bool | None = None

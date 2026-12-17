@@ -56,6 +56,8 @@ class DagConfirmAuthorityCutoverTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         """隔离工作区并写入门禁正式产物。"""
 
+        # 保留原确认权威矩阵的无设计基线，设计绑定由独立端到端用例覆盖。
+        self.enterContext(patch("app.graph.nodes.task_planning_adapter.prepare_frontend_design", return_value=None))
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Path(directory.name)

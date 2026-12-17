@@ -115,6 +115,11 @@ def _compile_task(
         checks.extend(_page_structure_checks(task))
         checks.extend(_frontend_api_boundary_checks(task))
         checks.extend(_frontend_authorization_checks(task))
+        if task.get("frontend_design"):
+            checks.append(_check(
+                task, kind="frontend_design_consistency", description="核对冻结设计的文件、导出和实际模块引用。",
+                target_paths=_string_list(task.get("target_files")), expected={},
+            ))
     compiled["acceptance_checks"] = checks
     if (
         compiled.get("status") == "already_satisfied"
@@ -185,7 +190,7 @@ def _page_structure_checks(task: dict[str, Any]) -> list[dict[str, Any]]:
     for deliverable in page_deliverables:
         paths = [_normalize_path(path) for path in _string_list(deliverable.get("paths"))]
         paths = [path for path in paths if path]
-        entry_path = next(
+        entry_path = (task.get("frontend_design") or {}).get("entry") or next(
             (path for path in paths if path.casefold().endswith("/index.tsx")),
             "",
         )

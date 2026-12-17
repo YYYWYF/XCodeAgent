@@ -13,7 +13,7 @@ from app.observability.dag_instrumentation import observe_orchestration
 from app.services.authorization_resource_catalog import compile_frontend_resource_catalog, resource_catalog_fingerprint
 from app.services.build_task_progress import create_planning_run_progress_publisher
 from app.services.dag_planning_inputs import SequentialPlanningInputs
-from app.services.deterministic_unit_candidates import build_auth_guard_candidate
+from app.services.deterministic_unit_candidates import build_auth_guard_candidate, build_shared_module_candidate
 from app.services.backend_auth_resource_candidate import build_backend_auth_resource_candidate
 from app.services.backend_module_batches import BatchPrefixes
 from app.services.backend_authorization_resources import BACKEND_AUTH_UNIT
@@ -249,6 +249,10 @@ async def plan_dag_sequential(
         await controller.apply(UnitAttemptStarted(identity=identity, at=now()))
         if current.unit_id == BACKEND_AUTH_UNIT:
             payload = build_backend_auth_resource_candidate(requirements)
+        elif current.unit_id.startswith("frontend:shared:"):
+            payload = build_shared_module_candidate(
+                current.unit_id, frozen.build_context["frontend_design_slices"][current.unit_id], requirements,
+            )
         else:
             catalog = compile_frontend_resource_catalog(plain_json(frozen.project_plan.get("authorization_manifest", {})))
             payload = build_auth_guard_candidate(

@@ -26,6 +26,7 @@ import PageArtifactFiles from './PageArtifactFiles'
 import PageArtifactEndpoints from './PageArtifactEndpoints'
 import PageArtifactTasks from './PageArtifactTasks'
 import PageModificationEntry from './PageModificationEntry'
+import FrontendDesignPreview from './FrontendDesignPreview'
 import { developmentBadgeFlow, developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
@@ -229,6 +230,8 @@ export default function PageArtifactOverview({
           <Button icon={<PictureOutlined />} onClick={() => onShowDesign(page.id)}>
             查看设计稿
           </Button>
+          <FrontendDesignPreview key={`${workspaceRoot}:${pageId}:${overview.flow?.action === 'confirm'}`}
+            workspaceRoot={workspaceRoot} pending={overview.flow?.action === 'confirm'} />
           <Button
             icon={<ExportOutlined />}
             disabled={!previewAvailable}

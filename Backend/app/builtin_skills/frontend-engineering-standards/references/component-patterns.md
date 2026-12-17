@@ -362,3 +362,7 @@ export default function OrderOverview({ orders, total }: { orders: OrderListType
 ```
 
 表单内按业务分区用 ProCard 包裹字段。上传等长标签使用足够宽的 Col 或垂直布局，日期/上传值按当前组件类型和 API 契约转换，不搬运旧 Moment 类型或假定已安装 Excel/Mock 库。
+
+## 多文件列表
+
+设计要求独立列配置时，由 `index.tsx` 持有分页、查询和加载状态，通过 `useRequest` 调用业务 API。由 `columns.ts` 导出具名列配置；需要回调时，由页面将操作回调传给列工厂。入口显式导入列配置，将 `columns`、`dataSource`、`loading` 和受控分页传给 ProTable。列表逻辑保持在页面，公共字典使用冻结设计批准的模块。

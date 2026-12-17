@@ -402,4 +402,14 @@ def model_tasks(job):
         value["change_scope"][0]["description"] = "按正式职责修改"
         value["deliverables"][0]["provides"] = [requirement.requirement_id]
         tasks.append(value)
+    if design := job.context.frontend_design:
+        # 只模拟模型正常回报设计中已确定的文件和操作。
+        for item in tasks:
+            scope = [{"path": file["path"], "operation": file["operation"],
+                      "description": file["responsibility"]}
+                     for file in design["files"] if file["operation"] != "reuse"]
+            paths = [change["path"] for change in scope]
+            item.update(id=f"{job.context.unit_id}::page", target_files=paths, allowed_paths=paths, change_scope=scope)
+            for deliverable in item["deliverables"]:
+                deliverable["paths"] = paths
     return tasks

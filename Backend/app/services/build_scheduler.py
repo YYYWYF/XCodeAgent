@@ -425,7 +425,7 @@ def verify_task_file_changes(
         warnings = [check["error"] for check in acceptance_evidence if check["status"] == "warning"]
         if warnings:
             verified_result["authorization_warnings"] = warnings
-        standard_checked = any(check["kind"] == "frontend_api_boundary" and check["status"] == "passed"
+        standard_checked = any(check["kind"] in {"frontend_api_boundary", "frontend_design_consistency"} and check["status"] == "passed"
                                for check in acceptance_evidence)
         uncertain = any(check["status"] == "not_evaluable" for check in acceptance_evidence)
         engineering_status = "skipped" if uncertain or (

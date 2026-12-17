@@ -21,6 +21,8 @@ def digest(value) -> str:
 def repair_file(workspace: str, task: dict, name: str) -> Path:
     """仅允许真实工作区内的当前 owner 源码，拒绝通配、别名和模板公共文件。"""
     owner = task.get("owner")
+    if task.get("frontend_design") and name not in task.get("target_files", ()):
+        raise ValueError(f"文件不在前端实施设计的修复授权内：{name}")
     parts = name.split("/")
     if (owner not in {"frontend", "backend"} or name != name.strip()
             or any(part in {"", ".", ".."} or part.startswith(".") for part in parts)
@@ -70,6 +72,8 @@ def task_view(task: dict) -> dict:
 
 def related_inventory(workspace: str, task: dict, paths: list[str]) -> list[str]:
     """只枚举任务所在模块的源码名，帮助定向发现未进入原计划的 PO 等文件。"""
+    if task.get("frontend_design"):
+        return sorted(set(paths) & set(task.get("target_files", ())))
     roots = set()
     for name in paths:
         target = repair_file(workspace, task, name)
@@ -122,6 +126,10 @@ def compile_repaired_plan(state: dict, task_id: str, proposal: TaskRepairProposa
     deliverables = deepcopy(original["deliverables"])
     coverage = {item["id"]: list(item.get("paths", [])) for item in deliverables}
     for item in files:
+        if original.get("frontend_design") and (item.path not in scope or any(
+            item.path not in coverage.get(identity, ()) for identity in item.deliverableIds
+        )):
+            raise ValueError("修复不能改变前端实施设计的文件、归属或交付物，请重新规划。")
         target = repair_file(workspace, original, item.path)
         if item.operation != ("modify" if target.is_file() else "add"):
             raise ValueError(f"文件操作与当前磁盘不一致：{item.path}")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.config import Settings
@@ -49,6 +49,7 @@ from app.services.build_task_progress import create_planning_run_progress_publis
 from app.services.build_task_reuse import resolve_reuse_facts
 from app.services.build_unit_skeleton import ensure_build_unit_skeleton
 from app.services.dag_planning_inputs import assemble_mainline_planning_inputs
+from app.services.frontend_implementation_design import prepare_frontend_design, read_pending_frontend_design
 from app.services.dag_planning_regeneration import regenerate_pending_build_task_plan
 from app.services.planning_frozen import plain_json
 from app.services.planning_run_contracts import PlanningRun
@@ -188,7 +189,7 @@ async def _run_async_workflow_planning_adapter(
         if action == "revise":
             from app.services.dag_planning_revision import revise_pending_plan
 
-            context = _assemble_planning_context(state)
+            context = _assemble_planning_context(state, use_pending_design=True)
             if isinstance(context, dict):
                 raise ValueError("任务规划上下文已变化，请刷新后重新生成任务。")
             pending = await revise_pending_plan(state, context, action_payload, settings, policy)
@@ -220,9 +221,6 @@ async def _run_async_workflow_planning_adapter(
         return _reject_unsupported_planning_action(state, action_payload)
 
     planning_action("generate")
-    context = _assemble_planning_context(state)
-    if isinstance(context, dict):
-        return context
     planning_kwargs: dict[str, Any] = {}
     if state.get("retry_source_run_id"):
         planning_kwargs["recovery_source_workflow_run_id"] = state["retry_source_run_id"]
@@ -242,6 +240,9 @@ async def _run_async_workflow_planning_adapter(
         )
         if recovery_context.reentry_reason is WorkflowReentryReason.INTERRUPTED_CONTINUE:
             planning_kwargs["recovery_interrupted"] = True
+    context = await _prepare_planning_context(state, settings, policy, **planning_kwargs)
+    if isinstance(context, dict):
+        return context
     result = await planning_service(
         context.inputs,
         workspace_state=state,
@@ -251,6 +252,7 @@ async def _run_async_workflow_planning_adapter(
         publish=create_planning_run_progress_publisher(),
         **planning_kwargs,
     )
+    _clear_design_recovery(context, planning_kwargs.get("recovery_source_workflow_run_id"))
     return _project_planning_result(result, context=context)
 
 
@@ -266,7 +268,7 @@ async def _run_confirm_branch(
 ) -> dict[str, Any]:
     """只接受精确 DraftIdentity，并交给 lifecycle Confirm authority 提升 Formal。"""
 
-    context = _assemble_planning_context(state)
+    context = _assemble_planning_context(state, use_pending_design=True)
     if isinstance(context, dict):
         return context
     result = confirm_service(
@@ -275,7 +277,7 @@ async def _run_confirm_branch(
         draft_digest=str(action_payload.get("draft_digest") or ""),
         current_inputs=context.inputs.sequential_inputs(),
     )
-    if result.status in {"stale_inputs", "stale_base"}:
+    if result.status in {"stale_inputs", "stale_base"} and not context.build_context.get("frontend_design_binding"):
         # 输入在审阅期间变化时，旧确认只授权重生成；新 Pending 仍必须再次确认。
         return await _run_regenerate_branch(state, {**action_payload, "action": "regenerate"},
             policy=policy, settings=settings, generate_once=generate_once,
@@ -315,12 +317,15 @@ async def _run_regenerate_branch(
             WorkflowReentryReason.INTERRUPTED_CONTINUE,
         }
 
-    def current_inputs_factory(
+    async def current_inputs_factory(
         fresh_formal: dict[str, Any] | None,
     ) -> Any:
         """在旧 Pending 删除后重新读取全部正式输入，拒绝复用旧 checkpoint 上下文。"""
 
-        context = _assemble_planning_context(state)
+        context = await _prepare_planning_context(
+            state, settings, policy, recovery_source_workflow_run_id=recovery_source if reuse_recovery_candidate else None,
+            recovery_interrupted=(recovery is not None and recovery.reentry_reason is WorkflowReentryReason.INTERRUPTED_CONTINUE),
+        )
         if isinstance(context, dict):
             clarification = context.get("clarification")
             message = (
@@ -369,15 +374,16 @@ async def _run_regenerate_branch(
             context=context,
         )
     if not refreshed_context:
-        from app.workspace.task_documents import load_confirmed_build_task_plan
-        from app.workspace.spec_documents import workspace_root
-
-        current_inputs_factory(load_confirmed_build_task_plan(workspace_root(state)))
+        context = _assemble_planning_context(state, use_pending_design=True)
+        if isinstance(context, dict):
+            return context
+        refreshed_context.append(context)
     if result.planning_run is None or result.draft_identity is None:
         raise RuntimeError("Regenerate 成功结果缺少新 PlanningRun 或 DraftIdentity。")
     pending = load_pending_build_task_plan(state)
     if pending is None:
         raise RuntimeError("Regenerate 成功后没有可投影的 PendingPlan。")
+    _clear_design_recovery(refreshed_context[-1], recovery_source)
     return _project_pending_result(
         pending_plan=pending,
         pending_plan_path=str(build_task_plan_pending_json_path(state)),
@@ -412,14 +418,8 @@ def _reject_unsupported_planning_action(
     )
 
 
-def _assemble_planning_context(
-    state: ProjectState,
-) -> _PlanningContext | dict[str, Any]:
-    """按正式产物重建 planning 上下文；返回 dict 表示本轮被门禁阻断。
-
-    生成与 Confirm 都必须使用服务端重新构造的正式输入，不接受前端指纹或
-    checkpoint；两分支复用同一构造，保证 input_fingerprint 可精确复验。
-    """
+def _collect_planning_context(state: ProjectState) -> _PlanningContext | dict[str, Any]:
+    """从正式产物及工作区收集门禁事实，暂不创建冻结职责或 Unit Catalog。"""
 
     workspace = workspace_from_state(state)
     from app.services.stage_prerequisites import endpoint_development
@@ -494,32 +494,6 @@ def _assemble_planning_context(
         "scope": scope,
         "template_context": current_template_context,
     }
-    reuse_facts = resolve_reuse_facts(
-        confirmed_plan=confirmed_plan,
-        unit_skeleton=skeleton,
-        build_context=build_context,
-        workspace_snapshot=workspace_snapshot,
-        formal_plan=project_plan,
-        template_state_context=current_template_context,
-    )
-    workflow_run_id, thread_id = _workflow_identity(state)
-    # 文件入口没有聊天 owner；仍以真实 Run、Thread 和产物范围绑定本轮规划。
-    owner_session_id = str(state.get("owner_session_id") or "").strip() or None
-    inputs = assemble_mainline_planning_inputs(
-        project_plan=project_plan,
-        base_confirmed_plan=confirmed_plan,
-        skeleton_plan=skeleton,
-        build_context=build_context,
-        build_execution_scope=scope,
-        workspace_snapshot=workspace_snapshot,
-        reuse_facts=reuse_facts,
-        formal_contract_inputs=mainline_formal_contract_inputs(
-            formal_artifacts, project_plan, build_context
-        ),
-        owner_session_id=owner_session_id,
-        workflow_run_id=workflow_run_id,
-        thread_id=thread_id,
-    )
     return _PlanningContext(
         workspace=workspace,
         formal_state=formal_state,
@@ -529,9 +503,149 @@ def _assemble_planning_context(
         skeleton=skeleton,
         build_context=build_context,
         workspace_snapshot=workspace_snapshot,
-        inputs=inputs,
+        inputs=None,
         formal_plan_path=str(build_task_plan_json_path(state)),
     )
+
+
+def _assemble_planning_context(
+    state: ProjectState, *, use_pending_design: bool = False,
+) -> _PlanningContext | dict[str, Any]:
+    """只读取正式事实与可选草稿，用于现有确认、修订和旧合同入口。"""
+    context = _collect_planning_context(state)
+    if isinstance(context, dict):
+        return context
+    if use_pending_design:
+        pending = load_pending_build_task_plan(state)
+        binding = (pending or {}).get("frontend_design_binding")
+        if binding:
+            try:
+                if pending.get("template_context") != context.build_context["template_context"]:
+                    raise ValueError("Pending DAG 的 template_context 与当前 Planning Inputs 不一致。")
+                return _freeze_planning_context(state, context, read_pending_frontend_design(context, binding))
+            except (OSError, ValueError) as error:
+                return _context_blocked_result(
+                    project_plan=context.project_plan, skeleton=context.skeleton, scope=context.scope,
+                    formal_state=context.formal_state,
+                    clarification={**_build_context_error_payload(str(error), context.scope), "message": str(error)},
+                )
+    return _freeze_planning_context(state, context)
+
+
+async def _prepare_planning_context(state, settings, policy, *, recovery_source_workflow_run_id=None,
+                                    recovery_interrupted=False, workspace_resume=False):
+    """完成前置门禁后生成本轮设计，再冻结最终规划输入。"""
+    from app.services.frontend_design_progress import frontend_design_progress
+
+    async with frontend_design_progress(_build_execution_scope_from_state(state).get("type") == "page") as progress:
+        context = _collect_planning_context(state)
+        if isinstance(context, dict):
+            if progress:
+                clarification = context.get("clarification") or {}
+                progress.failed(ValueError(clarification.get("message") or "工程设计上下文未通过前置检查"))
+            return context
+        recovered = _recover_design_context(
+            state, context, recovery_source_workflow_run_id, recovery_interrupted, workspace_resume,
+        )
+        if recovered is None:
+            try:
+                design = await prepare_frontend_design(context, settings, policy)
+            except (OSError, ValueError) as error:
+                if progress:
+                    progress.failed(error)
+                return _context_blocked_result(
+                    project_plan=context.project_plan, skeleton=context.skeleton, scope=context.scope,
+                    formal_state=context.formal_state,
+                    clarification={**_build_context_error_payload(str(error), context.scope), "message": str(error)},
+                )
+            context = _freeze_planning_context(state, context, design)
+            if design is None:
+                return context
+        else:
+            context = recovered
+        from app.workspace.frontend_design_documents import write_recovery_design
+
+        if progress:
+            if recovered is not None:
+                progress.stage(1, "复用已核验的恢复设计")
+                progress.stage(2, "恢复身份与输入指纹已核验")
+            progress.stage(3, "正在保存设计草稿")
+        try:
+            write_recovery_design(context.workspace, context.inputs.workflow_run_id, context.inputs.frontend_design_markdown)
+        except (OSError, ValueError) as error:
+            if progress:
+                progress.failed(error)
+        else:
+            if progress:
+                progress.finish()
+        return context
+
+
+def _recover_design_context(state, context, source, interrupted, workspace_resume):
+    """仅从既有规划恢复身份读取原设计，冻结指纹不一致则继续正常准备。"""
+    if not source or not any(unit.startswith("page:") for unit in context.build_context["required_unit_ids"]):
+        return None
+    from app.observability.dag_instrumentation import observe_frontend_design
+    from app.services.build_task_planning_service import _load_recovery_for_retry
+    from app.services.frontend_implementation_design import read_recovery_frontend_design
+
+    snapshot = _load_recovery_for_retry(state, source, interrupted=interrupted, workspace_resume=workspace_resume)
+    if snapshot is None:
+        return None
+    try:
+        design = read_recovery_frontend_design(context, source)
+        if design is not None:
+            frozen = _freeze_planning_context(state, context, design)
+            if snapshot.input_fingerprint == frozen.inputs.sequential_inputs().input_fingerprint():
+                with observe_frontend_design() as observation:
+                    observation["frontend_design_action"] = "reuse"
+                return frozen
+    except (OSError, ValueError):
+        pass  # 与现有规划候选恢复一致，损坏或过期现场可以重新生成。
+    return None
+
+
+def _clear_design_recovery(context, source):
+    """成功发布后清理本轮和已消费来源的临时 Markdown。"""
+    if not context.inputs.frontend_design_markdown:
+        return
+    from app.workspace.frontend_design_documents import write_recovery_design
+
+    for run_id in {context.inputs.workflow_run_id, source} - {None}:
+        try:
+            write_recovery_design(context.workspace, run_id, None)
+        except (OSError, ValueError):
+            pass  # 正式 Pending 已落盘，临时文件清理不改变已发布结果。
+
+
+def _freeze_planning_context(state, context, design=None):
+    """仅在业务事实与设计确定后编译最终骨架、复用证据和冻结合同。"""
+    from app.services.frontend_design_compilation import SHARED_UNIT_PREFIX, add_design_units
+
+    skeleton = context.skeleton
+    build_context = context.build_context
+    if design is not None:
+        skeleton = add_design_units(skeleton, design.slices)
+        required = [*build_context["required_unit_ids"], *(key for key in design.slices if key.startswith(SHARED_UNIT_PREFIX))]
+        build_context = {**build_context, "frontend_design_binding": design.binding,
+                         "frontend_design_slices": design.slices, "required_unit_ids": required}
+    reuse_facts = resolve_reuse_facts(
+        confirmed_plan=context.confirmed_plan, unit_skeleton=skeleton, build_context=build_context,
+        workspace_snapshot=context.workspace_snapshot, formal_plan=context.project_plan,
+        template_state_context=build_context["template_context"],
+    )
+    workflow_run_id, thread_id = _workflow_identity(state)
+    # 文件入口保留真实 Run、Thread 和 Scope，允许没有聊天 owner。
+    owner_session_id = str(state.get("owner_session_id") or "").strip() or None
+    inputs = assemble_mainline_planning_inputs(
+        project_plan=context.project_plan, base_confirmed_plan=context.confirmed_plan,
+        skeleton_plan=skeleton, build_context=build_context, build_execution_scope=context.scope,
+        workspace_snapshot=context.workspace_snapshot, reuse_facts=reuse_facts,
+        formal_contract_inputs=mainline_formal_contract_inputs(context.formal_state, context.project_plan, build_context),
+        owner_session_id=owner_session_id, workflow_run_id=workflow_run_id, thread_id=thread_id,
+        frontend_design_markdown=design.markdown if design else None,
+    )
+    return replace(context, skeleton=skeleton, build_context=build_context, inputs=inputs)
 
 
 def _context_blocked_result(

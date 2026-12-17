@@ -1652,6 +1652,13 @@ def build_workflow_ag_ui_stream(
                             iteration_kind=_iteration_kind(progress_node, progress_attempt),
                         )
                         continue
+                    if event_type == "frontend_implementation_design.progress":
+                        yield development_process_frame(
+                            encoder, run_id=run_id, node_name="prepare_build_tasks",
+                            attempt=_current_node_attempt(node_attempts, "prepare_build_tasks"),
+                            state=stream_state, progress=progress,
+                        )
+                        continue
                     if event_type == "prepare_build_tasks.progress":
                         progress_status = str(progress.get("status") or "running")
                         if not planning_refresh_generation_projection_sent:

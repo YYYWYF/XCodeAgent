@@ -135,6 +135,8 @@ def unit_task_identity_manifest(context: UnitGenerationContext) -> dict[str, tup
         return {item["task_id"]: tuple(item["requirement_ids"]) for item in frontend_api_task_manifest(context)}
     if context.unit_kind == "page" and context.unit_id.startswith("page:"):
         task_id, expected_kind = f"{context.unit_id}::page", "frontend.page"
+    elif context.unit_kind == "frontend" and context.unit_id.startswith("frontend:shared:"):
+        task_id, expected_kind = f"{context.unit_id}::implementation", "frontend.shared_module"
     elif context.unit_kind == "frontend" and context.unit_id == "frontend:data:static":
         task_id, expected_kind = f"{context.unit_id}::data-module", "frontend.static_data_module"
     elif context.unit_kind == "backend" and context.unit_id == "backend:bootstrap":
