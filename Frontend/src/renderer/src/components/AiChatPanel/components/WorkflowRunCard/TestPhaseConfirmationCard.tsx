@@ -12,6 +12,8 @@ const { Text } = Typography
 
 type Props = {
   disabled?: boolean
+  /** 纯前端工程模式：隐藏后端单元测试相关默认描述。 */
+  frontendOnly?: boolean
   message?: string
   target?: WorkflowTestTarget
   onSubmit: () => void
@@ -22,9 +24,13 @@ type Props = {
 const TEST_PHASE_CONFIRMATION_DESCRIPTION =
   '代码生成、Build 与单元测试门禁已完成，确认后将进入测试阶段，执行测试与失败修复'
 
+const FRONTEND_ONLY_TEST_PHASE_CONFIRMATION_DESCRIPTION =
+  '前端代码生成与构建已完成，确认后将进入测试阶段，执行前端测试与失败修复'
+
 /** 渲染 Build 完成后的测试阶段进入确认卡。 */
 export default function TestPhaseConfirmationCard({
   disabled,
+  frontendOnly = false,
   message,
   target,
   onSubmit,
@@ -44,7 +50,10 @@ export default function TestPhaseConfirmationCard({
             {gate?.allowed
               ? entityTarget
                 ? '实体设计已确认，确认后将进入测试阶段，执行测试与失败修复'
-                : message || TEST_PHASE_CONFIRMATION_DESCRIPTION
+                : message ||
+                  (frontendOnly
+                    ? FRONTEND_ONLY_TEST_PHASE_CONFIRMATION_DESCRIPTION
+                    : TEST_PHASE_CONFIRMATION_DESCRIPTION)
               : testEntryGateReason(gate)}
           </Text>
         </div>

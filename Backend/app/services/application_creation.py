@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import hashlib
-import logging
-import shutil
 import tempfile
 import threading
 from pathlib import Path
@@ -17,9 +13,7 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.domain.application_lifecycle import ApplicationLifecycle
 from app.services.application_config.repository import ApplicationConfigRepository
 from app.services.application_config.schema import validate_application_configuration
-from app.services.application_config.initial_administrators import validate_new_admins
 from app.services.application_lifecycle import ensure_application_lifecycle, load_application_lifecycle
-from app.services.managed_database_registration import ensure_managed_database_registration
 from app.services.repository_branch import assert_remote_branch_available
 from app.services.requirement_document_parser import MaterialFileRequest
 from app.services.requirement_material_files import prepare_requirement_files, write_requirement_files
@@ -29,10 +23,6 @@ from app.services.requirement_material_images import (
 )
 
 _CREATION_LOCK = threading.Lock()
-_LOGGER = logging.getLogger(__name__)
-
-
-# 注册已返回成功但本地提交失败时保留暂存区，重试复用原身份和绑定。
 
 
 def _assert_empty_target(target: Path) -> None:
@@ -71,14 +61,16 @@ def initialize_application(
         requirement_images: list[RequirementImageUpload] | None = None,
         requirement_files: list[MaterialFileRequest] | None = None,
 ) -> tuple[ApplicationLifecycle, dict[str, Any]]:
-    """隔离应用配置、生命周期和数据库注册，全部就绪才原子提交元数据目录。"""
+    """先准备应用配置和生命周期，再在目标同级原子提交元数据目录。"""
 
     validate_application_configuration(configuration)
-    configuration = deepcopy(configuration)
-    configuration["authorization"]["initialAdministratorSubjects"] = validate_new_admins(
-        configuration["authorization"]["initialAdministratorSubjects"])
-    if "managedDatabase" in configuration:
-        raise ValueError("创建请求不能提供模拟数据库注册结果。")
+    capabilities = (
+        configuration["auth"]["enable"], configuration["authorization"]["enabled"],
+        (configuration.get("runiu") or {}).get("enabled"),
+        ((configuration.get("datasource") or {}).get("db") or {}).get("useBuiltin"),
+    )
+    if "managedDatabase" in configuration or any(capabilities):
+        raise ValueError("模拟数据库、登录、孺牛和权限控制请在技术配置中提交。")
     if configuration.get("appName") != application_name:
         raise ValueError("应用名称与创建配置不一致。")
     raw_target = Path(workspace).expanduser().absolute()
@@ -90,101 +82,46 @@ def initialize_application(
         if existing is not None and existing.application.id == application_id:
             return existing, ApplicationConfigRepository(target).load()
         _assert_empty_target(target)
-        # 材料必须在注册外部资源或占用目标前全部通过校验。
+        # 材料必须在占用目标前全部通过校验。
         prepared_images = _images_with_configuration(
             prepare_requirement_images(requirement_images or []), configuration,
         )
         prepared_files = prepare_requirement_files(requirement_files or [])
         if (prepared_images or prepared_files) and not thread_id.strip():
             raise ValueError("保存需求材料必须提供当前规划线程。")
-        # 在注册数据库、创建暂存目录或占用目标前复检，客户端校验不能授权覆盖。
+        # 在创建暂存目录或占用目标前复检，客户端校验不能授权覆盖。
         repo_url = str(configuration.get("repoUrl") or "").strip()
         if repo_url:
             assert_remote_branch_available(repo_url, str(configuration.get("branchName") or ""))
-        database = configuration.get("datasource", {}).get("db") or {}
-        uses_managed_database = (
-                configuration.get("datasource", {}).get("type") == "database"
-                and database.get("useBuiltin") is True
-        )
-        # 固定事务目录让进程重启后仍能识别未知的远端注册，避免重新申请。
-        key = hashlib.sha256(str(target).encode()).hexdigest()
-        # 无模拟库创建不依赖远端注册，独立暂存以免被旧注册锁住，同时保留原注册证据。
-        if not uses_managed_database:
-            key += "-local"
-        staging = Path(tempfile.gettempdir()) / f"devagentstudio-create-{key}"
-        request_file = staging / "request.json"
-        if request_file.exists():
-            pending = json.loads(request_file.read_text(encoding="utf-8"))
-            if pending["configuration"] != configuration:
-                raise ValueError("该创建请求的数据库注册尚未收口，请保持原配置重试。")
-            # 复用远端注册的应用身份，材料始终归属本次窗口的规划线程。
-            application_id = pending["applicationId"]
-        else:
-            staging.mkdir(mode=0o700, exist_ok=True)
-            request_file.write_text(json.dumps({
-                "configuration": configuration, "applicationId": application_id,
-                "threadId": thread_id,
-            }), encoding="utf-8")
-        committed = False
-        try:
+        with tempfile.TemporaryDirectory(prefix=".devagentstudio-create-", dir=target.parent) as local:
+            staging = Path(local)
             metadata = staging / WORKSPACE_ARTIFACT_DIR
-            metadata.mkdir(exist_ok=True)
+            metadata.mkdir()
             repository = ApplicationConfigRepository(staging)
-            if not (metadata / "application.json").exists():
-                repository.save(configuration)
-            state = ensure_application_lifecycle(
-                staging, application_id=application_id,
-                application_name=application_name,
-            )
-            if uses_managed_database:
-                saved = ensure_managed_database_registration(staging)
-            else:
-                saved = repository.load()
-                # 暂存区可能位于另一磁盘；在目标同级准备完整副本后只提交一次 rename。
-            with tempfile.TemporaryDirectory(prefix=".devagentstudio-create-", dir=target.parent) as local:
-                prepared = Path(local) / WORKSPACE_ARTIFACT_DIR
-                prepared.mkdir()
-                for name in ("application.json", "application-lifecycle.json"):
-                    (prepared / name).write_bytes((metadata / name).read_bytes())
-                image_records = [
-                    RequirementImageRecord(
-                        **image.evidence.model_dump(by_alias=True),
-                        materialId=image.material_id, name=image.source_name,
-                        relativePath=image.relative_path, mediaType=image.media_type,
-                        sha256=image.sha256, size=len(image.raw),
-                    )
-                    for image in prepared_images
-                ]
-                document_records = write_requirement_files(prepared, prepared_files)
-                for image in prepared_images:
-                    write_requirement_image(prepared, image)
-                write_requirement_materials(prepared, thread_id, image_records, document_records)
-                _assert_empty_target(target)
-                created_target = not target.exists()
+            repository.save(configuration)
+            saved = repository.load()
+            state = ensure_application_lifecycle(staging, application_id=application_id, application_name=application_name)
+            image_records = [
+                RequirementImageRecord(
+                    **image.evidence.model_dump(by_alias=True),
+                    materialId=image.material_id, name=image.source_name,
+                    relativePath=image.relative_path, mediaType=image.media_type,
+                    sha256=image.sha256, size=len(image.raw),
+                )
+                for image in prepared_images
+            ]
+            document_records = write_requirement_files(metadata, prepared_files)
+            for image in prepared_images:
+                write_requirement_image(metadata, image)
+            write_requirement_materials(metadata, thread_id, image_records, document_records)
+            _assert_empty_target(target)
+            created_target = not target.exists()
+            if created_target:
+                target.mkdir()
+            try:
+                metadata.rename(target / WORKSPACE_ARTIFACT_DIR)
+            except BaseException:
                 if created_target:
-                    target.mkdir()
-                try:
-                    prepared.rename(target / WORKSPACE_ARTIFACT_DIR)
-                except BaseException:
-                    if created_target:
-                        target.rmdir()
-                    raise
-            committed = True
-            # 首次回执与幂等重试都投影最终目标目录，不能把暂存目录诊断当成应用事实。
-            created = load_application_lifecycle(target)
-            if created is None:
-                raise RuntimeError("创建成功后无法读取应用生命周期。")
-            return created, saved
-        finally:
-            current_file = staging / WORKSPACE_ARTIFACT_DIR / "application.json"
-            retain = False
-            if not committed and current_file.exists():
-                try:
-                    registration = json.loads(current_file.read_bytes()).get("managedDatabase", {})
-                    retain = registration.get("status") in {"REGISTERING", "UNKNOWN", "REGISTERED"}
-                except (OSError, ValueError, AttributeError):
-                    # 损坏或未知的远端证据不能删除；保留原异常而不是用清理异常覆盖它。
-                    retain = True
-                    _LOGGER.warning("创建注册状态无法读取，保留本次隔离事务。")
-            if not retain:
-                shutil.rmtree(staging, ignore_errors=True)
+                    target.rmdir()
+                raise
+        return load_application_lifecycle(target) or state, saved

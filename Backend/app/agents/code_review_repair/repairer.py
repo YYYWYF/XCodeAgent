@@ -23,8 +23,9 @@ def build_code_review_repair_prompt(
     build_failures: list[dict[str, Any]],
     attempt: int,
     max_attempts: int,
+    frontend_only: bool = False,
 ) -> str:
-    """构造一轮受限代码修复任务包。"""
+    """构造一轮受限代码修复任务包；纯前端模式只授权 frontend 目录。"""
 
     authorized_actions = _repair_actions(issues)
     package_install_instruction = (
@@ -41,7 +42,7 @@ def build_code_review_repair_prompt(
         "max_attempts": max_attempts,
         "issues": issues[:100],
         "build_failures": build_failures[:10],
-        "allowed_roots": ["frontend", "backend/src/main/java"],
+        "allowed_roots": ["frontend"] if frontend_only else ["frontend", "backend/src/main/java"],
         "denied_paths": ["frontend/node_modules", "frontend/pnpm-lock.yaml:file_write"],
     }
     lockfile_clause = (
@@ -79,14 +80,29 @@ def invoke_code_review_repair_agent(
     """调用当前工作区的 CodeReviewRepairAgent。"""
 
     from app.agents import create_agent_bundle
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
 
+    frontend_only = is_frontend_only_workspace(workspace)
     authorized_actions = _repair_actions(issues)
-    agent_bundle = create_agent_bundle(workspace)
-    repair_agent = (
-        agent_bundle.code_review_repair_with_pnpm
-        if PNPM_INSTALL_REPAIR_ACTION in authorized_actions
-        else agent_bundle.code_review_repair
-    )
+    allow_pnpm = PNPM_INSTALL_REPAIR_ACTION in authorized_actions
+    if frontend_only:
+        from app.agents.code_review_repair.agent import create_code_review_repair_agent
+        from app.agents.model_factory import create_chat_model
+        from app.config import Settings
+
+        repair_agent = create_code_review_repair_agent(
+            create_chat_model(Settings.from_env()),
+            workspace_root=workspace,
+            allow_pnpm_install=allow_pnpm,
+            frontend_only=True,
+        )
+    else:
+        agent_bundle = create_agent_bundle(workspace)
+        repair_agent = (
+            agent_bundle.code_review_repair_with_pnpm
+            if allow_pnpm
+            else agent_bundle.code_review_repair
+        )
     before_evidence = read_pnpm_install_evidence(workspace) if workspace else None
     before_execution_id = str((before_evidence or {}).get("execution_id") or "")
     observed_call_ids: set[str] = set()
@@ -119,6 +135,7 @@ def invoke_code_review_repair_agent(
                         build_failures=build_failures,
                         attempt=attempt,
                         max_attempts=max_attempts,
+                        frontend_only=frontend_only,
                     ),
                 }
             ]

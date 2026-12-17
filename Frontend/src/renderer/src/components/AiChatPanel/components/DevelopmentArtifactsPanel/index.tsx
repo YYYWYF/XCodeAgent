@@ -1,5 +1,5 @@
 import { Button } from 'antd'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { useCallback, useState } from 'react'
 import type { WorkflowRunPayload } from '../../../../typings'
 import { cx } from '../../../../utils'
@@ -32,6 +32,7 @@ type Props = ApplicationOutlineProps & {
   pageArtifactRefreshKey?: string
   pageArtifactWorkflow?: WorkflowRunPayload
   initialUiDesignPageId?: string
+  technicalPlanning?: ReactNode
   onPreviewArtifactPage?: (path: string) => void
   onShowArtifactFiles: (path?: string) => void
   onTransferToProductAgent?: (instruction: string) => Promise<void>
@@ -71,6 +72,7 @@ export default function DevelopmentArtifactsPanel({
   pageArtifactRefreshKey,
   pageArtifactWorkflow,
   initialUiDesignPageId,
+  technicalPlanning,
   onPreviewArtifactPage,
   onShowArtifactFiles,
   onTransferToProductAgent,
@@ -96,6 +98,7 @@ export default function DevelopmentArtifactsPanel({
     view: WorkbenchArtifactView
   }>()
   const artifacts = outlineProps.developmentArtifacts
+  const frontendOnly = Boolean(outlineProps.frontendOnly)
   /** 只保存当前浏览产物的展示投影，工作区或正式状态刷新后不沿用旧回执。 */
   const reportStatus = useCallback((view: WorkbenchArtifactView): void => {
     setStatusSnapshot({ workspaceRoot, refreshKey: pageArtifactRefreshKey, artifacts, view })
@@ -131,15 +134,16 @@ export default function DevelopmentArtifactsPanel({
         className={cx('development-artifacts-detail')}
       >
         {onBackToFieldMapping && <Button className={cx('development-artifacts-return')} onClick={onBackToFieldMapping}>返回字段映射</Button>}
-        {outlineProps.selectedDocumentKey && workspaceRoot ? (
+        {outlineProps.selectedDocumentKey === 'technical-plan' && technicalPlanning ? technicalPlanning : outlineProps.selectedDocumentKey && workspaceRoot ? (
           <ArtifactDocument
             key={`${workspaceRoot}:${outlineProps.selectedDocumentKey}`}
             workspaceRoot={workspaceRoot}
             documentKey={outlineProps.selectedDocumentKey}
-            catalogLoading={outlineProps.planningCatalogStatus?.loading}
+            catalogLoading={!outlineProps.documentsOnly && outlineProps.planningCatalogStatus?.loading}
+            frontendOnly={frontendOnly}
             initialUiDesignPageId={initialUiDesignPageId}
           />
-        ) : apiTarget && workspaceRoot && onConfigureApi ? (
+        ) : !frontendOnly && apiTarget && workspaceRoot && onConfigureApi ? (
           <EndpointArtifactOverview key={`${workspaceRoot}:${apiTarget.apiContractId}:${apiTarget.endpointId}`}
             workspaceRoot={workspaceRoot} target={apiTarget} refreshKey={pageArtifactRefreshKey}
             onStatusChange={reportStatus}
@@ -163,6 +167,7 @@ export default function DevelopmentArtifactsPanel({
             key={`${workspaceRoot}:${selectedPage.pageId}`}
             workspaceRoot={workspaceRoot}
             pageId={selectedPage.pageId}
+            frontendOnly={frontendOnly}
             catalog={outlineProps}
             onStatusChange={reportStatus}
             changeStatus={selectedPage.changeStatus}
@@ -190,7 +195,7 @@ export default function DevelopmentArtifactsPanel({
               label: endpoint.name
             })}
           />
-        ) : selectedEntity ? (
+        ) : !frontendOnly && selectedEntity ? (
           <EntityInfoPanel
             entity={selectedEntity}
             theme={theme}
@@ -200,8 +205,12 @@ export default function DevelopmentArtifactsPanel({
           />
         ) : (
           <div aria-atomic="true" className={cx('development-artifacts-placeholder')} role="status">
-            <h3>{detailLabel || '请选择应用产物'}</h3>
-            <p>{detailLabel ? '详情内容待设计' : '点击左侧菜单查看详情'}</p>
+            <h3>{frontendOnly ? '请选择左侧页面' : detailLabel || '请选择应用产物'}</h3>
+            <p>
+              {frontendOnly
+                ? '纯前端模式仅支持页面开发，请在左侧选择文档或页面查看详情。'
+                : detailLabel ? '详情内容待设计' : '点击左侧菜单查看详情'}
+            </p>
           </div>
         )}
       </section>

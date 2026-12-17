@@ -71,7 +71,10 @@ def apply_markdown_edits(document: dict, changeset: TechnicalPlanChangeSet, *, r
         else:
             updated = _replace_body(section, before, fragment(operation.value))
             if section_ranges(updated).get(title) != (0, len(updated)):
-                raise ValueError("替换不得更改或添加二级标题。")
+                raise ValueError(
+                    "替换不得更改或添加二级标题；如需删除多余章节请改用 op=remove（expectedBefore 填含标题的整节原文），"
+                    "如需更改标题请先 remove 再 add。"
+                )
             source = source[:a] + updated + source[b:]
     if source == document["markdown"]:
         raise ValueError("本次修改未产生实际变化。")

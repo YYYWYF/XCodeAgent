@@ -7,6 +7,7 @@ import type { DataSourceCatalog, DataSourceOperation, DatabaseDataSource, Databa
 import { createDataSource, deleteDataSource, requestDataSources, requestDataSourceDetails, requestSelectedTables, requestSourceReferences, updateDataSource, validateDataSource } from '../../service/dataSources'
 import type { SelectedDataTable } from '../../service/dataSources'
 import { subscribeDataSourcesChanged } from '../../service/dataSourceEvents'
+import { APPLICATION_CONFIG_REFRESHED_EVENT } from '../../service/applicationConfigOperation'
 import DataSourceEditorModal from './DataSourceEditorModal'
 import ExternalOperationWorkspace, { type OperationDetailTab } from './ExternalOperationWorkspace'
 import type { OperationUpdater } from './operationEditorDraft'
@@ -23,10 +24,22 @@ type Detail =
   | { kind: 'empty-operation' }
 type DrawerMode = 'database' | 'external_api'
 type OperationWrite = { create: DataSourceOperation } | { id: string; update: OperationUpdater }
-type Props = { allowDebug?: boolean; workspaceRoot: string; theme: 'light' | 'dark'; mode: DrawerMode; onClose: () => void; onNavigationGuard: (guard?: (action: () => void) => void) => void; onBackToFieldMapping?: () => void }
+type Props = {
+  allowDebug?: boolean
+  workspaceRoot: string
+  theme: 'light' | 'dark'
+  mode: DrawerMode
+  /** 当前纯前端工程正在引用的外部 API 接口域 ID；被引用时禁止删除。 */
+  referencedExternalApiId?: string
+  onClose: () => void
+  onNavigationGuard: (guard?: (action: () => void) => void) => void
+  onBackToFieldMapping?: () => void
+}
+
+const REFERENCED_DOMAIN_DELETE_MESSAGE = '当前纯前端工程正在引用该接口域，只要仍被引用就不能删除。'
 
 /** 用列表与右侧详情双层抽屉维护数据来源，正式目录结构保持不变。 */
-export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mode, onClose, onNavigationGuard, onBackToFieldMapping }: Props): ReactElement {
+export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mode, referencedExternalApiId, onClose, onNavigationGuard, onBackToFieldMapping }: Props): ReactElement {
   const [catalog, setCatalog] = useState<DataSourceCatalog>({ sources: [] })
   const [tables, setTables] = useState<SelectedDataTable[]>([])
   const [tab, setTab] = useState('')
@@ -195,6 +208,10 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
       // 数据库定位信息可能改变表清单，保存后统一从服务端刷新最新投影。
       closeDetail(); setCatalog(next); setEditor({ open: false }); setTab(selected?.id || '')
       message.success(source.type === 'external_api' ? '接口域已保存' : '连接配置已保存')
+      // 若更新了纯前端工程当前引用的接口域，通知工作台刷新 application.json 中的最新 backendUrl。
+      if (source.type === 'external_api' && editor.editing && source.id && source.id === referencedExternalApiId) {
+        window.dispatchEvent(new CustomEvent(APPLICATION_CONFIG_REFRESHED_EVENT, { detail: { workspaceRoot } }))
+      }
       await load()
     } finally { setSaving(false) }
   }
@@ -212,15 +229,28 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
         onOk: async () => { setCatalog(await deleteDataSource(workspaceRoot, database.id)); setEditor({ open: false }); setTab(''); closeDetail(); await load() } })
     } catch (reason) { setError(reason instanceof Error ? reason.message : '读取引用失败。') }
   }
-  /** 删除接口域前展示正式映射引用，删除不联动修改已确认映射。 */
+  /** 删除接口域前校验纯前端工程引用并展示正式映射引用，删除不联动修改已确认映射。 */
   const deleteDomain = async (source: ExternalApiDataSource): Promise<void> => {
+    if (referencedExternalApiId && source.id === referencedExternalApiId) {
+      message.warning(REFERENCED_DOMAIN_DELETE_MESSAGE)
+      return
+    }
     try {
       const refs = await requestSourceReferences(workspaceRoot, source.id)
       confirmWorkspaceAction({
         title: `删除接口域 ${source.name}？`,
         content: `将同时删除该域下的接口配置，不会自动删除正式映射。${refs.length ? `关联接口：${refs.join('、')}` : '暂无正式映射引用。'}`,
         okText: '删除域', cancelText: '取消', okButtonProps: { danger: true },
-        onOk: async () => { setCatalog(await deleteDataSource(workspaceRoot, source.id)); setEditor({ open: false }); closeDetail(); await load() },
+        onOk: async () => {
+          try {
+            setCatalog(await deleteDataSource(workspaceRoot, source.id))
+            setEditor({ open: false })
+            closeDetail()
+            await load()
+          } catch (reason) {
+            message.error(reason instanceof Error ? reason.message : '删除接口域失败。')
+          }
+        },
       })
     } catch (reason) { setError(reason instanceof Error ? reason.message : '读取引用失败。') }
   }
@@ -386,6 +416,21 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
         </>}
     </section>}
     {addingTables && database && <AddDatabaseTables theme={theme} workspaceRoot={workspaceRoot} source={database} selected={tables} onClose={() => setAddingTables(false)} onSaved={syncManagedTables} />}
-    <DataSourceEditorModal createType={editor.createType} editing={editor.editing} open={editor.open} onClose={() => setEditor({ open: false })} onDelete={editor.editing ? editor.editing.type === 'external_api' ? () => void deleteDomain(editor.editing as ExternalApiDataSource) : () => void deleteConnection() : undefined} saving={saving} theme={theme} onSave={saveSource} onValidate={validate} />
+    <DataSourceEditorModal
+      createType={editor.createType}
+      deleteDisabledReason={
+        editor.editing?.type === 'external_api' && referencedExternalApiId && editor.editing.id === referencedExternalApiId
+          ? REFERENCED_DOMAIN_DELETE_MESSAGE
+          : undefined
+      }
+      editing={editor.editing}
+      open={editor.open}
+      onClose={() => setEditor({ open: false })}
+      onDelete={editor.editing ? editor.editing.type === 'external_api' ? () => void deleteDomain(editor.editing as ExternalApiDataSource) : () => void deleteConnection() : undefined}
+      saving={saving}
+      theme={theme}
+      onSave={saveSource}
+      onValidate={validate}
+    />
   </div>
 }

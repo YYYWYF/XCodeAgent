@@ -189,8 +189,11 @@ export function SchemaTree({
   }
 
   const Row = compactItem ? 'button' : 'div'
+  // 根数组直接显示元素类型和维度，内部名称仍用于解析引用与检测循环。
+  const rootArray = depth === 0 && !isField && schema.type === 'array'
+  const displayName = rootArray ? schemaType(schema) : name
   const disclosureProps = {
-    'aria-label': `${expanded ? '收起' : '展开'} ${name}`,
+    'aria-label': `${expanded ? '收起' : '展开'} ${displayName}`,
     'aria-expanded': expanded,
     onClick: toggleExpanded
   }
@@ -222,10 +225,10 @@ export function SchemaTree({
           ) : (
             <span className={cx('technical-plan-schema-caret-space')} aria-hidden="true" />
           )}
-          <code>{name}</code>
+          <code>{displayName}</code>
         </span>
         <span className={cx('technical-plan-type')}>
-          {schemaType(schema)}
+          {rootArray ? null : schemaType(schema)}
           {format ? ` · ${format}` : null}
         </span>
         {isField || fieldRequired || fieldOptional ? (

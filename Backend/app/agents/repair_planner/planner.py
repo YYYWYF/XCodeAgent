@@ -17,9 +17,42 @@ def _test_repair_planning_prompt(
     test_report: dict[str, Any],
     revision_requests: list[dict[str, Any]],
     build_task_plan: dict[str, Any] | None,
+    frontend_only: bool = False,
 ) -> str:
     """构造单测 RepairPlanner 提示并约束修复决策边界。"""
 
+    unit_test_guidance = (
+        "For frontend Jest/Vitest failures, explicitly classify the "
+        "failure as test-code (mock, fixture, async wait, expectation, discovery), "
+        "production-code behavior, or toolchain before choosing repair. The scoped task "
+        "may include only the exact generated test files and their mapped production "
+        "sources. Never delete a valid test, weaken an assertion, or add skip/disabled "
+        "markers.\n\n"
+        "This is a pure-frontend workspace (only frontend/, no local backend/ directory). "
+        "Every repair task MUST use owner=\"frontend\" and stay inside frontend/.\n\n"
+        "For frontend_install, frontend_build, frontend_typecheck, and "
+        "other toolchain failures, choose repair when the fix stays inside the already "
+        "authorized frontend directory, including package.json, lockfiles, tsconfig, and rsbuild/vite config. "
+        "Do not request scope expansion for files inside frontend/.\n\n"
+        if frontend_only
+        else (
+            "For frontend Jest or backend JUnit/Surefire failures, explicitly classify the "
+            "failure as test-code (mock, fixture, async wait, expectation, discovery), "
+            "production-code behavior, or toolchain before choosing repair. The scoped task "
+            "may include only the exact generated test files and their mapped production "
+            "sources. Never delete a valid test, weaken an assertion, or add skip/disabled "
+            "markers.\n\n"
+            "For frontend_install, frontend_build, backend_build, backend_startup, backend_static_check, and "
+            "other toolchain failures, choose repair when the fix stays inside the already "
+            "authorized project directories (frontend and backend), including package.json, "
+            "lockfiles, tsconfig, vite config, pom.xml, and application configuration. Do not "
+            "request scope expansion for files inside these directories.\n\n"
+            "For backend_startup, inspect the root_cause, exception chain and virtual stdout/stderr "
+            "logs. Repair dependency compatibility, startup configuration or production code as "
+            "supported by evidence. Never disable the startup check, suppress initialization, or "
+            "fake readiness to pass the gate. The backend must be rebuilt and started again.\n\n"
+        )
+    )
     return (
         "You are the RepairPlanner Agent for an app-generation workflow.\n"
         "Review the test report and revision requests. Decide whether bounded "
@@ -34,21 +67,7 @@ def _test_repair_planning_prompt(
         "description, and change_scope description. Keep file paths, code identifiers, commands, "
         "library names, and verbatim error snippets in their original form when necessary. Do not "
         "return English explanations. 语言要求：所有用户可见的自然语言字段必须使用简体中文；路径、代码标识符、命令和必要的原始错误片段可保留原样。\n\n"
-        "For frontend Jest or backend JUnit/Surefire failures, explicitly classify the "
-        "failure as test-code (mock, fixture, async wait, expectation, discovery), "
-        "production-code behavior, or toolchain before choosing repair. The scoped task "
-        "may include only the exact generated test files and their mapped production "
-        "sources. Never delete a valid test, weaken an assertion, or add skip/disabled "
-        "markers.\n\n"
-        "For frontend_install, frontend_build, backend_build, backend_startup, backend_static_check, and "
-        "other toolchain failures, choose repair when the fix stays inside the already "
-        "authorized project directories (frontend and backend), including package.json, "
-        "lockfiles, tsconfig, vite config, pom.xml, and application configuration. Do not "
-        "request scope expansion for files inside these directories.\n\n"
-        "For backend_startup, inspect the root_cause, exception chain and virtual stdout/stderr "
-        "logs. Repair dependency compatibility, startup configuration or production code as "
-        "supported by evidence. Never disable the startup check, suppress initialization, or "
-        "fake readiness to pass the gate. The backend must be rebuilt and started again.\n\n"
+        f"{unit_test_guidance}"
         "Return only one JSON object using this contract:\n"
         "{\n"
         '  "decision": "repair" | "requires_user_confirmation" | "terminal_failure",\n'
@@ -214,6 +233,7 @@ def plan_repairs_with_repair_planner_agent(
     business_stage: str = "integration_test",
     integration_entry: bool = False,
     runtime_root: Path | None = None,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
     """在相同技能集合下为集成测试失败生成修复任务。"""
 
@@ -243,6 +263,7 @@ def plan_repairs_with_repair_planner_agent(
                     test_report=test_report,
                     revision_requests=revision_requests,
                     build_task_plan=build_task_plan,
+                    frontend_only=frontend_only,
                 ),
                 workspace=workspace,
                 selected_skill_names=selected_skill_names,

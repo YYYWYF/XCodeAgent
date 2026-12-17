@@ -50,6 +50,8 @@ function SidebarAssetIcon({ source }: SidebarAssetIconProps): ReactElement {
 }
 
 type SessionSidebarProps = {
+  documentsOnly?: ApplicationOutlineProps['documentsOnly']
+  frontendOnly?: ApplicationOutlineProps['frontendOnly']
   temporaryChats: ReturnType<typeof useTemporaryChats>
   workbenchPhase: WorkbenchPhase
   onDocumentSelect?: ApplicationOutlineProps['onDocumentSelect']
@@ -107,6 +109,8 @@ type SessionSidebarProps = {
 
 /** 组织工作台左侧快捷入口，并在非折叠模式下复用应用大纲。 */
 export default function SessionSidebar({
+  documentsOnly,
+  frontendOnly,
   onDocumentSelect,
   temporaryChats,
   workbenchPhase,
@@ -357,7 +361,7 @@ export default function SessionSidebar({
                 <span>对话管理</span>
               </button>
             </div>}
-            {dataSourcesEnabled ? (
+            {dataSourcesEnabled && !frontendOnly ? (
               <button
                 className={cx(dataSourcesActive && 'active')}
                 data-sidebar-menu="true"
@@ -425,6 +429,8 @@ export default function SessionSidebar({
 
         {!effectiveCollapsed ? (
           <ApplicationOutline
+            documentsOnly={documentsOnly}
+            frontendOnly={frontendOnly}
             onDocumentSelect={onDocumentSelect}
             selectedDocumentKey={selectedDocumentKey}
             planningCatalogStatus={planningCatalogStatus}

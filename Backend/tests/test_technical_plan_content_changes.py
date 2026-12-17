@@ -328,6 +328,49 @@ class ChangeSetTests(unittest.TestCase):
                 model.with_structured_output.assert_called_once_with(MarkdownRevisionBatch, include_raw=True, **options)
                 model.with_structured_output.return_value.invoke.assert_called_once()
 
+    def test_frontend_only_technical_plan_architecture_omits_backend_and_database(self) -> None:
+        """纯前端模式的技术规划架构仅包含前端层，不含后端和数据库，且前后端双向编译校验一致。"""
+        from app.services.project_plan import (
+            apply_project_plan_datasource_policy,
+            create_technical_plan,
+            validate_project_plan_datasource_policy,
+        )
+        from app.workspace.technical_plan_source import parse_source
+
+        spec = {
+            "app_info": {"name": "纯前端门户", "summary": "纯前端应用", "route_root_path": "/page"},
+            "user_roles": [{"id": "user", "name": "用户"}],
+            "confirmed_product_plan": {"pages": [], "authorizationTargets": {"pageRules": [], "operationRules": []}},
+            "application_config": {
+                "configRevision": 1,
+                "engineering": {"type": "frontend", "backendSourceId": "ext-1", "backendUrl": "http://127.0.0.1:9000"},
+                "auth": {"enable": False},
+                "authorization": {"enabled": False, "initialAdministratorSubjects": []},
+            },
+        }
+        plan = create_technical_plan(spec, agent_plan={"architecture": {}, "entities": [], "api_contracts": [], "pages": []})
+        self.assertEqual(set(plan["architecture"]), {"frontend"})
+        self.assertNotIn("backend", plan["architecture"])
+        self.assertNotIn("data", plan["architecture"])
+        self.assertEqual(technical_plan_content_errors(plan, frontend_only=True), [])
+        self.assertEqual(validate_project_plan_datasource_policy(plan, frontend_only=True), [])
+
+        # Markdown 原稿与解析回环也不包含后端与数据行。
+        markdown = render_source(plan)
+        self.assertIn("| 前端 |", markdown)
+        self.assertNotIn("| 后端 |", markdown)
+        self.assertNotIn("| 数据 |", markdown)
+        reparsed = parse_source(markdown)
+        self.assertEqual(reparsed["architecture"], plan["architecture"])
+
+        # 即便旧规划残留 backend/data，按纯前端策略投影后也会剔除。
+        legacy_like = {
+            **plan,
+            "architecture": {"frontend": "前端", "backend": "Java8 + Springboot", "data": "MySQL8 + Redis"},
+        }
+        projected = apply_project_plan_datasource_policy(legacy_like, frontend_only=True)
+        self.assertEqual(projected["architecture"], {"frontend": "前端"})
+
 
 if __name__ == "__main__":
     unittest.main()

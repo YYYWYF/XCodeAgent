@@ -751,6 +751,9 @@ export function useWorkflowConversation({
   )
   const [lifecycleSyncError, setLifecycleSyncError] = useState<string>()
   const sessionStatus = useSessionStatusReadiness(activeSession?.key)
+  const sessionStatusRef = useRef(sessionStatus)
+  sessionStatusRef.current = sessionStatus
+  const lifecycleReadInFlightRef = useRef<{ generation: number; sessionKey: string }>()
   const connectionRequestGenerationRef = useRef(0)
   const applicationLifecycleRef = useRef(applicationLifecycle)
   const connectionStateRef = useRef(connectionState)
@@ -1070,6 +1073,7 @@ export function useWorkflowConversation({
     const requestGeneration = ++connectionRequestGenerationRef.current
     const sessionKey = activeInputRef.current.key
     const resultSession = activeSessionRef.current
+    lifecycleReadInFlightRef.current = { generation: requestGeneration, sessionKey }
     const acceptanceExecution = ownedAcceptanceExecution(applicationLifecycleRef.current, resultSession)
     /** 查询只允许回写发起时的会话和当前代次，切换会话后丢弃迟到结果。 */
     const isCurrent = (): boolean => requestGeneration === connectionRequestGenerationRef.current &&
@@ -1148,6 +1152,10 @@ export function useWorkflowConversation({
         )
       )
       return false
+    } finally {
+      if (lifecycleReadInFlightRef.current?.generation === requestGeneration) {
+        lifecycleReadInFlightRef.current = undefined
+      }
     }
   }
 
@@ -1505,8 +1513,10 @@ export function useWorkflowConversation({
     let latestMessages = nextMessages
     let executionStartedNotified = false
     let connectionRequestGeneration = 0
+    let supersededLifecycleRead = false
     let backendRequestStarted = false
     let backendRunSettled = false
+    let sessionStatusSettledByRun = false
     let executionFinalized = false
     /** 收口本地运行态；不修改 Backend Pending，避免以 UI 状态猜测生命周期。 */
     const finalizeSessionExecution = (): void => {
@@ -1614,6 +1624,7 @@ export function useWorkflowConversation({
           conversation: Boolean(options?.conversation)
         }
       }))
+      supersededLifecycleRead = lifecycleReadInFlightRef.current?.sessionKey === identity.key
       connectionRequestGeneration = ++connectionRequestGenerationRef.current
       backendRequestStarted = true
       const {
@@ -1741,6 +1752,13 @@ export function useWorkflowConversation({
       })
       // 先清理本地运行态，再读取 Backend 的最终 Pending 投影，避免 refresh 回调观察到旧锁。
       finalizeSessionExecution()
+      // 阶段切换（如测试→审查、审查→验收）新建会话后立即发起请求时，前面的 connectionRequestGeneration 递增
+      // 会使切会话触发的初始 lifecycle 读取提前退出；本轮 AG-UI 流已返回权威结果时，按精确会话键收口就绪状态。
+      const runProjectionError = applicationLifecycleRef.current
+        ? executionRecoveryReadError(applicationLifecycleRef.current)
+        : undefined
+      sessionStatusRef.current.settle(runProjectionError, identity.key)
+      sessionStatusSettledByRun = true
       await maybeRefreshPendingPlanLifecycleAfterGeneration(
         finalWorkflow,
         {
@@ -1936,6 +1954,14 @@ export function useWorkflowConversation({
       // 断连也可能发生在已消费并完成之后；收口本地流后只读恢复同一 Run 的结果。
       if (options?.workflowAction === 'continue_revision_build' && activeInputRef.current.key === identity.key) {
         await refreshExecutionRecoveryLifecycle(true)
+      } else if (
+        supersededLifecycleRead &&
+        !sessionStatusSettledByRun &&
+        activeInputRef.current.key === identity.key &&
+        !sessionStatusRef.current.ready
+      ) {
+        // 仅当本轮请求确实覆盖了同会话在途状态读取且异常/停止未收口时，补读一次权威状态，避免操作按钮永久锁定。
+        void refreshExecutionRecoveryLifecycle()
       }
     }
   }

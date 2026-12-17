@@ -9,6 +9,7 @@ from app.services.integration_repair_evidence import bounded_diagnostic_text
 from app.services.preview_diagnostics import diagnostic_locations, sanitize_diagnostic_text
 from app.services.small_task_context import repair_strategy
 from app.services.small_task_scope import _path_matches_task, _task_paths
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 
 
 _CODE_FAILURE = re.compile(
@@ -47,6 +48,9 @@ def unit_test_code_packet(
     workspace = state.get("workspace") or state.get("workspace_path")
     if (source != "unit_test.small_task" or owner not in {"frontend", "backend"}
             or check_id != f"{owner}_unit_tests" or not workspace):
+        return None
+    if is_frontend_only_workspace(workspace) and (owner != "frontend" or check_id != "frontend_unit_tests"):
+        # 纯前端模式只允许修复前端单元测试，拒绝任何后端单测修复包。
         return None
     failure = task.get("failure_evidence") or {}
     attempt = failure.get("failed_attempt") or {}

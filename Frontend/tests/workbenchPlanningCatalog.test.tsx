@@ -25,7 +25,7 @@ function inspection(id = 'one'): Inspection {
 async function withCatalog(run: (harness: {
   current: () => ReturnType<typeof useWorkbenchPlanningCatalog>
   requests: ReadRequest[]
-  render: (visible: boolean, workspace?: string, key?: string) => Promise<void>
+  render: (visible: boolean, workspace?: string, key?: string, enabled?: boolean) => Promise<void>
   focus: () => Promise<void>
   advance: (ms: number) => Promise<void>
 }) => Promise<void>): Promise<void> {
@@ -41,12 +41,14 @@ async function withCatalog(run: (harness: {
   })
   let value!: ReturnType<typeof useWorkbenchPlanningCatalog>
   /** 用上下文模拟首页隐藏及同一工作台重新显示，不重新挂载 Hook。 */
-  function Harness({ visible, workspace, refreshKey }: { visible: boolean; workspace: string; refreshKey: string }) {
-    return <UiReadVisibility.Provider value={visible}><Probe workspace={workspace} refreshKey={refreshKey} /></UiReadVisibility.Provider>
+  function Harness({ visible, workspace, refreshKey, enabled = true }: {
+    visible: boolean; workspace: string; refreshKey: string; enabled?: boolean
+  }): JSX.Element {
+    return <UiReadVisibility.Provider value={visible}><Probe workspace={workspace} refreshKey={refreshKey} enabled={enabled} /></UiReadVisibility.Provider>
   }
   /** 暴露生产 Hook 的最新返回值。 */
-  function Probe({ workspace, refreshKey }: { workspace: string; refreshKey: string }): null {
-    value = useWorkbenchPlanningCatalog(workspace, refreshKey, read)
+  function Probe({ workspace, refreshKey, enabled }: { workspace: string; refreshKey: string; enabled: boolean }): null {
+    value = useWorkbenchPlanningCatalog(workspace, refreshKey, { read, enabled })
     return null
   }
   Object.defineProperty(globalThis, 'window', { configurable: true, value: {
@@ -62,8 +64,8 @@ async function withCatalog(run: (harness: {
     await act(async () => { renderer = create(<Harness visible workspace="a" refreshKey="1" />) })
     await run({
       current: () => value, requests,
-      render: async (visible, workspace = 'a', key = '1'): Promise<void> => {
-        await act(async () => { renderer.update(<Harness visible={visible} workspace={workspace} refreshKey={key} />) })
+      render: async (visible, workspace = 'a', key = '1', enabled = true): Promise<void> => {
+        await act(async () => { renderer.update(<Harness visible={visible} workspace={workspace} refreshKey={key} enabled={enabled} />) })
       },
       focus: async (): Promise<void> => { await act(async () => { events.dispatchEvent(new Event('focus')) }) },
       advance: async (ms): Promise<void> => {
@@ -192,4 +194,35 @@ test('目录没有成功读取时显示加载或失败，不显示虚假的暂�
   assert.match(html, /重新读取/)
   assert.match(html, /aria-label="刷新应用产物"/)
   assert.doesNotMatch(html, /暂无接口|暂无实体|暂无页面/)
+})
+
+test('技术规划目录只展示文档并忽略开发目录读取提示', () => {
+  const { pages, pageTree, apiContracts, entities } = inspection('仅开发可见')
+  const html = renderToStaticMarkup(<ApplicationOutline documentsOnly pages={pages} pageTree={pageTree} apiContracts={apiContracts} entities={entities}
+    outlineLocked={false} selectedPageId="" selectedEntityId="" selectedApiEndpointKey=""
+    selectedDocumentKey="technical-plan" onDocumentSelect={() => undefined}
+    onPageSelect={() => undefined} onEntitySelect={() => undefined} onApiEndpointSelect={() => undefined}
+    planningCatalogStatus={{ loading: false, productAvailable: true, technicalAvailable: false,
+      issues: [{ source: 'technical', reason: 'missing' }] }} onPlanningCatalogRetry={() => undefined} />)
+  assert.match(html, /aria-label="搜索文档"/)
+  assert.match(html, /需求文档.*产品规划.*技术规划/)
+  assert.doesNotMatch(html, /仅开发可见|部分规划目录未读取成功|重新读取|刷新应用产物/)
+  assert.doesNotMatch(html, />页面<|>接口<|>实体</)
+})
+
+test('技术规划暂停目录读取并忽略迟到回执，进入开发后恢复读取', async () => {
+  await withCatalog(async ({ current, requests, render, advance }) => {
+    await render(true, 'a', 'planning', false)
+    assert.equal(current().settled, true)
+    assert.equal(current().status.loading, false)
+    await act(async () => { requests[0].resolve(inspection('已过期')) })
+    await render(true, 'a', 'next-step', false)
+    await advance(1_000)
+    assert.equal(requests.length, 1)
+    assert.equal(current().inspection, undefined)
+    await render(true, 'a', 'development')
+    assert.equal(requests.length, 2)
+    await act(async () => { requests[1].resolve(inspection('进入开发后读取')) })
+    assert.equal(current().inspection?.pages[0].pageId, '进入开发后读取')
+  })
 })

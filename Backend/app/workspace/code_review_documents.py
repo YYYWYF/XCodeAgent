@@ -139,7 +139,11 @@ def render_code_review_markdown(
             )
             + " |"
         )
-    lines.extend(["", f"**前后端扫描文件总数：{total_files}**", ""])
+    frontend_only_targets = bool(targets) and all(
+        isinstance(target, dict) and target.get("side") == "frontend" for target in targets
+    )
+    total_label = "前端扫描文件总数" if frontend_only_targets else "前后端扫描文件总数"
+    lines.extend(["", f"**{total_label}：{total_files}**", ""])
 
     warnings = [
         _safe_text(target.get("warning"), workspace=workspace)

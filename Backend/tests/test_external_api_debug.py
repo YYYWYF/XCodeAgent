@@ -5,6 +5,9 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+
+import httpx
 
 from app.services.data_sources import mutate_catalog
 from app.services.external_api_debug import DebugInput, send_debug_request
@@ -56,6 +59,30 @@ class ExternalApiDebugTests(unittest.IsolatedAsyncioTestCase):
         result = await send_debug_request(self.request)
         self.assertEqual(result["statusCode"], 422)
         self.assertEqual(json.loads(result["body"]), ["/v1/orders/a%2Fb?term=A+B", "Bearer test", "{}"])
+
+    async def test_proxy_policy_uses_exact_hostname(self):
+        """三个回环主机使用直连，其他主机（含相似域名）仍继承代理配置。"""
+        def respond(_request: httpx.Request) -> httpx.Response:
+            """提供测试响应，无须依赖 DNS 或 IPv6 监听。"""
+            return httpx.Response(200, json={"ok": True})
+
+        for host, trust_env in (
+            ("localhost", False),
+            ("127.0.0.1", False),
+            ("[::1]", False),
+            ("localhost.example.test", True),
+            ("api.example.test", True),
+            ("192.168.1.10", True),
+        ):
+            with self.subTest(host=host):
+                prepared = ("GET", f"http://{host}:3501/api/test", {})
+                client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+                with patch("app.services.external_api_debug._prepare", return_value=prepared), patch(
+                    "app.services.external_api_debug.httpx.AsyncClient", return_value=client,
+                ) as client_factory:
+                    result = await send_debug_request(self.request)
+                self.assertEqual(result["statusCode"], 200)
+                client_factory.assert_called_once_with(follow_redirects=False, trust_env=trust_env)
 
     async def test_unsaved_request_overrides_stay_scoped_to_saved_domain(self):
         """调试未保存的方法和路径，且拒绝跨域或跳出基础路径。"""

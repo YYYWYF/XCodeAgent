@@ -10,6 +10,8 @@ type Props = {
   disabled?: boolean
   /** 开发阶段可审查的变动文件数；为 0 时不允许选 Diff 审查。 */
   diffFileCount?: number
+  /** 纯前端工程模式：仅展示前端构建与集成质量门禁文案。 */
+  frontendOnly?: boolean
   onSubmit: (mode: 'full' | 'diff') => void
   /** 工作区根目录：驱动卡内的提交提醒。 */
   workspaceRoot?: string
@@ -19,6 +21,7 @@ type Props = {
 export default function ReviewPhaseConfirmationCard({
   disabled,
   diffFileCount = 0,
+  frontendOnly = false,
   onSubmit,
   workspaceRoot
 }: Props): ReactElement {
@@ -30,7 +33,11 @@ export default function ReviewPhaseConfirmationCard({
         </span>
         <div>
           <Text strong>测试已通过</Text>
-          <Text type="secondary">前后端构建与集成质量门禁已通过，请选择审查范围。</Text>
+          <Text type="secondary">
+            {frontendOnly
+              ? '前端构建与集成质量门禁已通过，请选择审查范围。'
+              : '前后端构建与集成质量门禁已通过，请选择审查范围。'}
+          </Text>
         </div>
       </div>
       {/* 转换前的最后一步：提醒用户先把测试阶段的修复提交掉。 */}

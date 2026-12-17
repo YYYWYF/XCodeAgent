@@ -114,6 +114,8 @@ import DocPanel from './components/DocPanel'
 import SourcePanel from './components/SourcePanel'
 import StageOutputPanel from './components/StageOutputPanel'
 import DevelopmentArtifactsPanel from './components/DevelopmentArtifactsPanel'
+import TechnicalPlanningWorkspace from './components/TechnicalPlanningWorkspace'
+import { technicalPlanningGate } from '../../service/technicalPlanningConfiguration'
 import PageTaskPlanPanel from './components/DevelopmentArtifactsPanel/PageTaskPlanPanel'
 import { useTemporaryChats } from './components/SessionSidebar/useTemporaryChats'
 import { assistantConversationLabel, useAssistantTabs } from './hooks/useAssistantTabs'
@@ -647,8 +649,7 @@ async function readLocalDesignArtifactSnapshot(
   if (artifact.key === 'technical-plan') {
     const data = await readTechnicalDocument(workspaceRoot).catch(() => undefined)
     return {
-      key: artifact.key, structured: data?.technicalPlan,
-      document: data && { content: data.markdown, path: 'technical-plan.md' }
+      key: artifact.key, structured: data?.technicalPlan
     }
   }
   const document = await readLocalDesignMarkdown(workspaceRoot, artifact)
@@ -1118,8 +1119,10 @@ export default function AiChatPanel({
   const iterationScopeId = application.branchName || application.id
   // 本机 Runtime 或历史定位的 Thread 隔离界面偏好，协作者只从自己的现场或文档恢复。
   const iterationToken = planningWorkflowScope(currentPlanningWorkflow, planningThreadId || application.planningThreadId)
-  const internalDebugAllowed = Boolean(application.workspaceRoot && !versionReadOnly &&
+  const isFrontendOnly = application.engineering?.type === 'frontend'
+  const developmentWorkbenchReady = Boolean(application.workspaceRoot && !versionReadOnly &&
     !isApplicationPlanningPhase && lifecycleReadyForWorkbench)
+  const internalDebugAllowed = developmentWorkbenchReady && !isFrontendOnly
   const [enterDevConfirmed, setEnterDevConfirmed] = useState(() =>
     hasApplicationEnteredDevelopment(currentPlanningWorkflow)
   )
@@ -1200,8 +1203,8 @@ export default function AiChatPanel({
       ? { type: 'test-report' }
       : activeWorkbenchPhase === 'review'
         ? { type: 'review-report' }
-        : planningDocumentPanel(activeWorkbenchPhase, selectedRightPanel, pendingPlanningStageEntry),
-    [activeWorkbenchPhase, selectedRightPanel, pendingPlanningStageEntry]
+        : planningDocumentPanel(activeWorkbenchPhase, selectedRightPanel),
+    [activeWorkbenchPhase, selectedRightPanel]
   )
   const [assistantDebugVisible, setAssistantDebugVisible] = useState(false)
   const internalDebugVisible = internalDebugAllowed && rightPanel?.type === 'internal-api-debug' &&
@@ -1238,13 +1241,13 @@ export default function AiChatPanel({
     },
     [rightPanel, setRightPanel, setRightPanelLayout, workspaceOnLeft]
   )
-  /** 进入审查或验收时先展示对话分栏，验收全屏由当前执行的待验收状态驱动。 */
+  /** 切换阶段时按目标阶段恢复对应布局（计划阶段全屏产物；设计/测试/审查/验收恢复对话分栏）。 */
   const previousPhaseForLayoutRef = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     const previous = previousPhaseForLayoutRef.current
     previousPhaseForLayoutRef.current = activeWorkbenchPhase
     if (previous === activeWorkbenchPhase) return
-    // 在绘制前解除上阶段全宽，避免新验收会话的首帧仍被旧布局隐藏。
+    // 在绘制前解除上阶段全宽，避免切回设计阶段或进入新会话时首帧仍被旧布局隐藏。
     setRightPanelLayout((current) => phaseEntryRightPanelLayout(activeWorkbenchPhase, current))
     if (activeWorkbenchPhase === 'acceptance' && rightPanel?.type === 'preview') {
       setRightPanel(undefined)
@@ -1252,11 +1255,22 @@ export default function AiChatPanel({
   }, [activeWorkbenchPhase, rightPanel?.type, setRightPanel, setRightPanelLayout])
   const { artifactDetailLabel, artifactOutlineProps, apiTarget, openArtifactOverview } = useDevelopmentArtifactDetail({
     applicationId: application.id,
+    defaultDocumentKey: isTechnicalPlanningPhase ? 'technical-plan' : undefined,
     pages: developmentPlanningPages,
     apiContracts: developmentPlanningApiContracts,
     setRightPanel,
     setRightPanelLayout
   })
+  const planningArtifactScope = isTechnicalPlanningPhase ? application.workspaceRoot : undefined
+  const initializedPlanningArtifact = useRef<string>()
+  useLayoutEffect(() => {
+    if (initializedPlanningArtifact.current === planningArtifactScope) return
+    initializedPlanningArtifact.current = planningArtifactScope
+    if (planningArtifactScope) {
+      artifactOutlineProps.onDocumentSelect?.('technical-plan')
+      setRightPanelLayout('full')
+    }
+  }, [planningArtifactScope, artifactOutlineProps.onDocumentSelect, setRightPanelLayout])
   /** 从启动检查定位当前应用的实体详情，不修改会话目标或自动发起实体开发。 */
   const handleOpenDatabaseEntity = (entityId: string): void => {
     const entity = developmentPlanningEntities.find((item) => item.id === entityId)
@@ -1315,23 +1329,30 @@ export default function AiChatPanel({
   })
 
   // 已交接但未消费的入口仍展示已确认上游，避免断网或冷启动后出现空技术文档。
-  const showRequirementDocuments = isDesignPhase || pendingPlanningStageEntry
+  const showRequirementDocuments = isDesignPhase
   const planningClarification = currentPlanningWorkflow
     ? planningWorkflowClarification(currentPlanningWorkflow)
     : undefined
   // 当前确认卡与右侧需求文档共用一次读取。收起面板也不能绕过待确认资料的加载和错误检查。
   const reviewingRequirements = isDesignPhase && planningClarification?.mode === 'requirement_document_confirmation'
+  // 设计阶段右侧展示需求文档时按引用读取（例如从计划阶段切回回看已确认需求）。
+  const viewingRequirementDoc =
+    showRightPanel && showRequirementDocuments &&
+    rightPanel?.type === 'doc' && rightPanel.docKey === 'requirement-spec'
   // ---- 技术生成实际开始前展示已确认上游，开始后展示 TechnicalPlan。 ----
+  const viewingTechnicalArtifact = isTechnicalPlanningPhase && rightPanel?.type === 'outline' &&
+    artifactOutlineProps.selectedDocumentKey === 'technical-plan'
+  const inPlanningStageEntry = planningWorkflowPhase(currentPlanningWorkflow) === 'planning_stage_entry'
+  const technicalPlanDocumentRequested =
+    viewingTechnicalArtifact && !technicalPlanningGate(currentPlanningWorkflow) && !inPlanningStageEntry
   const planningDocumentView = usePlanningDocumentView(
     currentPlanningWorkflow,
     application.workspaceRoot,
-    reviewingRequirements || (isDesignPhase && designArtifactView.selection.type === 'document') ? 'requirement-doc' : showRightPanel && rightPanel?.type === 'doc'
-      ? showRequirementDocuments && rightPanel.docKey === 'requirement-spec'
-        ? 'requirement-doc'
-        : isTechnicalPlanningPhase && rightPanel.docKey === 'technical-plan'
-          ? 'technical-plan'
-          : undefined
-      : undefined
+    reviewingRequirements || viewingRequirementDoc || (isDesignPhase && designArtifactView.selection.type === 'document')
+      ? 'requirement-doc'
+      : technicalPlanDocumentRequested
+        ? 'technical-plan'
+        : undefined
   )
   const planningDocumentWorkflow = planningDocumentView.workflow
   const requirementReviewLocked = reviewingRequirements && Boolean(planningDocumentView.loading || planningDocumentView.error)
@@ -1447,7 +1468,7 @@ export default function AiChatPanel({
       {
         key: 'technical-plan' as WorkspaceDocKey,
         title: '技术规划',
-        path: 'plans/technical-plan.md',
+        path: 'plans/technical-plan.json',
         content: '',
         available: technicalPlanDocAvailable
       }
@@ -1469,8 +1490,7 @@ export default function AiChatPanel({
       ? rightPanel.docKey
       : undefined
   const activeDesignDoc = designDocs?.find((doc) => doc.key === activeDesignDocKey)
-  const technicalPlanViewActive =
-    isTechnicalPlanningPhase && activeDesignDocKey === 'technical-plan'
+  const technicalPlanViewActive = technicalPlanDocumentRequested
   const requirementDocViewActive = showRequirementDocuments && activeDesignDocKey === 'requirement-spec'
   // 右侧技术规划优先使用完整 Workflow；空快照不能遮住正式文件。
   const technicalPlanForDoc = technicalPlanViewActive
@@ -1479,11 +1499,6 @@ export default function AiChatPanel({
   const productPlanForDoc = technicalPlanViewActive
     ? productPlanMemory || productPlanFile
     : undefined
-  const technicalSource = planningDocumentWorkflow?.confirmationArtifact?.id === 'technical_plan'
-    ? planningDocumentWorkflow.confirmationArtifact : undefined
-  // 工作流中的原文必须来自同版引用，冷恢复才取同一次磁盘读取的正文。
-  const technicalContent = technicalSource?.content || (!technicalPlanMemory && technicalPlanFile
-    ? designDocFileContent['technical-plan'] : undefined)
   const technicalPlanViewLoading =
     technicalPlanViewActive &&
     (!technicalPlanForDoc || !productPlanForDoc) &&
@@ -1526,7 +1541,6 @@ export default function AiChatPanel({
     ]).then(([plan, product]) => {
       if (cancelled) return
       setTechnicalPlanFile(plan?.technicalPlan)
-      setDesignDocFileContent((prev) => ({ ...prev, 'technical-plan': plan?.markdown || '' }))
       setProductPlanFile(product)
       setTechnicalPlanFileLoading(false)
     })
@@ -1534,6 +1548,27 @@ export default function AiChatPanel({
       cancelled = true
     }
   }, [technicalPlanViewActive, application.workspaceRoot, technicalPlanMemory, currentPlanningWorkflow?.state?.artifactRefs])
+
+  // 从计划或后续阶段切回设计阶段时，若当前 Workflow 未携带需求引用，则读取已确认需求原文。
+  useEffect(() => {
+    const workspaceRoot = application.workspaceRoot
+    if (
+      !viewingRequirementDoc || !workspaceRoot || requirementSpecMemory || requirementSpecFile ||
+      planningDocumentRefs?.requirement_spec || derivedWorkbenchPhase === 'product'
+    ) return
+    let cancelled = false
+    void readPrd(workspaceRoot, true).then((data) => {
+      if (cancelled) return
+      setRequirementSpecFile(data.requirementSpec)
+      setProductPlanFile(data.productPlan)
+      setDesignDocFileContent((current) => ({ ...current, 'requirement-spec': data.artifact.content }))
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [
+    viewingRequirementDoc, application.workspaceRoot, requirementSpecMemory, requirementSpecFile,
+    planningDocumentRefs?.requirement_spec, derivedWorkbenchPhase,
+    setRequirementSpecFile, setProductPlanFile, setDesignDocFileContent
+  ])
 
   // 只有明确的冷恢复入口才读本地产物；同一 renderer 内缓存 Promise，阶段、事件和 tab 均不会重读。
   useEffect(() => {
@@ -1548,7 +1583,8 @@ export default function AiChatPanel({
     }
 
     let cancelled = false
-    const recoveryKey = `${application.id}:${workspaceRoot}`
+    // 缓存键纳入当前阶段请求的产物列表，避免从计划阶段切回设计阶段时复用缺少需求文档的缓存。
+    const recoveryKey = `${application.id}:${workspaceRoot}:${recoveryKeys.join(',')}`
     let recovery = localDesignRecoveryCache.get(recoveryKey)
     if (!recovery) {
       recovery = readLocalDesignWorkspaceSnapshot(workspaceRoot, recoveryKeys)
@@ -1812,74 +1848,9 @@ export default function AiChatPanel({
       setRightPanel({ type: 'outline' })
     }
   }, [isApplicationPlanningPhase, rightPanelLayout, rightPanel, setRightPanel])
-  // 设计阶段右侧文档面板管理：合并原 3 个 effect（文档就绪自动打开 + 需求确认切 tab + 阶段切换自动同步）。
-  // 三者都管理设计阶段的 rightPanel 文档切换，依赖高度重叠，合并减少 effect 数量。
-  // 顺序：1. 阶段切换自动切 tab（用 ref 防止同阶段内覆盖用户手动选择）
-  //       2. 需求文档确认阶段自动切到需求文档 tab
-  //       3. 文档就绪时自动打开或替换失效文档
-  const lastAutoSyncedPhaseRef = useRef<string | undefined>(undefined)
+  // 切换应用时清理本地文档缓存；计划阶段的应用产物由阶段入口选中。
   useEffect(() => {
-    // 隐藏时仍同步当前文档，恢复显示不依赖后续 Workflow 事件；不改变用户布局。
-    if (!isApplicationPlanningPhase || isDesignPhase) return
-
-    // --- 阶段切换自动切 tab ---
-    const phase = planningPhase
-    const docKey = phase ? PHASE_DOC_KEY[phase] : undefined
-    if (docKey && !(phase === 'ui_confirmation' && !uiDesignAvailable)) {
-      if (lastAutoSyncedPhaseRef.current !== phase) {
-        lastAutoSyncedPhaseRef.current = phase
-        if (!(rightPanel?.type === 'doc' && rightPanel.docKey === docKey)) {
-          setRightPanel({ type: 'doc', docKey })
-          return
-        }
-      }
-    }
-
-    // --- 需求文档确认阶段自动切到需求文档 tab ---
     if (isDesignPhase) {
-      const mode = planningClarification?.mode
-      if (
-        mode === 'requirement_document_confirmation' &&
-        requirementDocAvailable &&
-        !(rightPanel?.type === 'doc' && rightPanel.docKey === 'requirement-spec')
-      ) {
-        setRightPanel({ type: 'doc', docKey: 'requirement-spec' })
-        return
-      }
-    }
-
-    // --- 文档就绪时自动打开或替换失效文档 ---
-    const currentDocKey = rightPanel?.type === 'doc' ? rightPanel.docKey : undefined
-    if (currentDocKey && designDocs?.some((doc) => doc.key === currentDocKey)) return
-    const phaseDocKey = phase ? PHASE_DOC_KEY[phase] : undefined
-    const phaseDoc = phaseDocKey ? designDocs?.find((doc) => doc.key === phaseDocKey) : undefined
-    const firstAvailable = designDocs?.find((doc) => doc.available)
-    const target = phaseDoc || firstAvailable || designDocs?.[0]
-    if (target) {
-      setRightPanel({ type: 'doc', docKey: target.key })
-    } else if (phaseDocKey) {
-      // designDocs 尚未就绪（新建工作区首帧文档未生成）：按当前阶段占住默认 tab，
-      // 内容区 DocPanel 显示 loading。避免与 Effect B 同帧清空竞争导致面板不显示。
-      setRightPanel({ type: 'doc', docKey: phaseDocKey })
-    }
-  }, [
-    isApplicationPlanningPhase,
-    isDesignPhase,
-    rightPanel,
-    designDocs,
-    planningPhase,
-    planningClarification,
-    requirementDocAvailable,
-    uiDesignAvailable,
-    setRightPanel
-  ])
-
-  // 切换应用时重置自动同步标记、清空右侧面板和本地文档缓存。
-  // 合并原 2 个 effect：rightPanel reset（依赖 application.id, isApplicationPlanningPhase）
-  // + designDoc 清空（依赖 application.id, application.workspaceRoot），都在 application.id 变化时 reset。
-  useEffect(() => {
-    lastAutoSyncedPhaseRef.current = undefined
-    if (isApplicationPlanningPhase) {
       setRightPanel(undefined)
     }
     setDesignDocState({
@@ -1891,7 +1862,7 @@ export default function AiChatPanel({
       uiDesign: undefined,
       loading: false
     })
-  }, [application.id, isApplicationPlanningPhase, application.workspaceRoot, setRightPanel])
+  }, [application.id, isDesignPhase, application.workspaceRoot, setRightPanel])
 
   const activeApiEndpoint = activeDetailTarget.type === 'endpoint' ? activeDetailTarget : undefined
   const activeTargetKey = detailTargetKey(activeDetailTarget)
@@ -3686,7 +3657,7 @@ export default function AiChatPanel({
     workspaceRoot: application.workspaceRoot
   })
   const codeDiffPanel = codeDiffPanelForSession(rightPanel, activeWorkbenchPhase, draftKey)
-  const workspaceTabs: WorkspaceTab[] = isApplicationPlanningPhase
+  const workspaceTabs: WorkspaceTab[] = isDesignPhase
     ? (designDocs || []).map((doc) => ({
         key: doc.key,
         label: doc.title,
@@ -3699,7 +3670,7 @@ export default function AiChatPanel({
         ...(internalDebugAllowed && !workspaceOnLeft ? [{ key: 'internal-api-debug' as const, label: '接口调试', available: true }] : []),
         { key: 'preview', label: '页面预览', available: Boolean(application.workspaceRoot) },
         { key: 'source', label: '代码', available: Boolean(application.workspaceRoot) },
-        ...(!workspaceOnLeft ? [{ key: 'field-mapping' as const, label: '字段映射', available: Boolean(application.workspaceRoot) }] : []),
+        ...(!isFrontendOnly && !workspaceOnLeft && !isTechnicalPlanningPhase ? [{ key: 'field-mapping' as const, label: '字段映射', available: Boolean(application.workspaceRoot) }] : []),
         ...(shouldRenderPendingDagConfirmationTab(hasOwnedPendingPlan) && !workspaceOnLeft
           ? [
               {
@@ -3716,7 +3687,7 @@ export default function AiChatPanel({
           : [])
       ]
   // 开发阶段（非计划阶段）的兜底落在「开发产物」上，避免失效 Tab 留下空白内容区。
-  const activeWorkspaceTab: WorkspaceTabKey = isApplicationPlanningPhase
+  const activeWorkspaceTab: WorkspaceTabKey = isDesignPhase
     ? activeDesignDocKey ||
       designDocs?.find((doc) => doc.available)?.key ||
       designDocs?.[0]?.key ||
@@ -3734,7 +3705,7 @@ export default function AiChatPanel({
               : 'outline'
   const openWorkspaceTab = useCallback(
     (key: WorkspaceTabKey) => {
-      if (isApplicationPlanningPhase) {
+      if (isDesignPhase) {
         // 已生成文档与当前生成中的文档均可切回；其他未开始的文档保持禁用。
         const target = designDocs?.find((doc) => doc.key === key)
         if (!target || (!target.available && target.key !== generatingDesignDocKey)) return
@@ -3757,7 +3728,7 @@ export default function AiChatPanel({
       designDocs,
       generatingDesignDocKey,
       internalDebugAllowed,
-      isApplicationPlanningPhase,
+      isDesignPhase,
       setRightPanel
     ]
   )
@@ -4415,16 +4386,16 @@ export default function AiChatPanel({
     ? developmentNextStep(displayedMessages, applicationLifecycle) : undefined
   const nextDevelopmentStep = activeWorkbenchPhase === 'development'
     ? candidateNextDevelopmentStep : undefined
-  const completionShortcut = internalDebugAllowed
+  const completionShortcut = developmentWorkbenchReady
     ? developmentCompletionShortcut(
         nextDevelopmentStep,
         displayedPlanningPages,
-        developmentPlanningApiContracts,
+        isFrontendOnly ? [] : developmentPlanningApiContracts,
         applicationLifecycle?.developmentArtifacts
       )
     : undefined
   const nextDevelopmentTasks = buildQuickTasks(displayedPlanningPages,
-    developmentPlanningApiContracts, [], applicationLifecycle?.developmentArtifacts)
+    isFrontendOnly ? [] : developmentPlanningApiContracts, [], applicationLifecycle?.developmentArtifacts)
 
   /** 打开完成产物对应的面板，页面只传路由，服务就绪后由原预览导航。 */
   const handleOpenCompletedTarget = (): void => {
@@ -4707,7 +4678,8 @@ export default function AiChatPanel({
   const handleSubmitWorkflowClarification = async (
     workflow: WorkflowRunPayload,
     answers: ClarificationAnswers,
-    editedRequirementSpec?: Record<string, unknown>
+    editedRequirementSpec?: Record<string, unknown>,
+    fromArtifact = false
   ): Promise<void> => {
     setGeneratingDetailTargetKey('')
     // 设计阶段：规划确认直接交给应用根部的 Planning Runtime。
@@ -4939,7 +4911,7 @@ export default function AiChatPanel({
           )
         }
       }
-      void onSubmitPlanningClarification(workflow, planningAnswers, editedRequirementSpec)
+      await onSubmitPlanningClarification(workflow, planningAnswers, editedRequirementSpec)
         .then(async () => {
           if (planningCardResult && !isUiDesignPageAction) {
             await persistWorkflowCardResult(sourceSession, workflow, planningCardResult)
@@ -4949,6 +4921,7 @@ export default function AiChatPanel({
           if (reason instanceof ApplicationPlanningSubmissionNotCommittedError) {
             planningNewRoundRef.current = false
             rollbackPlanningSubmission(planningSubmission)
+            if (fromArtifact) throw reason
             message.error(reason.message)
             return
           }
@@ -4956,6 +4929,7 @@ export default function AiChatPanel({
             suppressRevisionTechnicalPlanTransitionRef.current = false
             planningNewRoundRef.current = false
             rollbackPlanningSubmission(planningSubmission)
+            if (fromArtifact) throw reason
             message.error(
               formatError(reason, '技术规划确认未提交成功，上一轮规划连接未能正常结束，请重试')
             )
@@ -4970,6 +4944,7 @@ export default function AiChatPanel({
             planningNewRoundRef.current = false
             persistPlanningSession(transaction.sessionKey)
           }
+          if (fromArtifact) throw reason
           message.error(formatError(reason, '后端服务暂时不可用，请重新同步后重试。'))
         })
       return
@@ -5034,22 +5009,6 @@ export default function AiChatPanel({
     },
     [apiDesignConfigGateWorkflow, onPlanningArtifactsRefresh]
   )
-
-  /** 只恢复当前技术审阅门，不发送聊天修改请求，也不把保存当成确认。 */
-  const handleSaveTechnicalSource = async (markdown: string): Promise<boolean> => {
-    if (!currentPlanningWorkflow || !technicalSource?.sourceSha256 || planningHistoryOnly || planningPhaseRunning) return false
-    try {
-      await onSubmitPlanningClarification(currentPlanningWorkflow, {
-        __applicationPlanningAction: 'edit_technical_plan',
-        markdown, sourceSha256: technicalSource.sourceSha256
-      })
-      message.success('技术规划草稿已保存，请审阅后确认')
-      return true
-    } catch (error) {
-      message.error(formatError(error, '技术规划未保存，请检查原文'))
-      return false
-    }
-  }
 
   // 委托 Runtime 保存需求草稿；这里只刷新右侧文档缓存和提示，不写入规划当前状态。
   const handleSaveRequirementSpec = useCallback(
@@ -5453,6 +5412,7 @@ export default function AiChatPanel({
         <div className={cx('ai-chat-assistant', isDesignPhase && (designArtifactView.conversationOpen
           ? 'design-conversation-visible' : 'design-conversation-hidden'))}>
           <SessionSidebar
+            documentsOnly={isTechnicalPlanningPhase}
             temporaryChats={temporaryChats}
             planningCatalogStatus={planningCatalogStatus}
             onPlanningCatalogRetry={onPlanningCatalogRetry}
@@ -5462,6 +5422,7 @@ export default function AiChatPanel({
             loadingSessions={loadingSessions}
             advancingSessionId={advancingSessionId}
             outlineLocked={false}
+            frontendOnly={application.engineering?.type === 'frontend'}
             onBeforeNavigate={handleSidebarNavigation}
             onCreateFreeChatSession={activeWorkbenchPhase === 'development' ? undefined : handleCreateChatSession}
             onDeleteSession={handleDeleteSession}
@@ -5591,6 +5552,7 @@ export default function AiChatPanel({
                         message: workflowClarification(latestWorkflowForDisplay)?.message
                       }}
                       tasks={nextDevelopmentTasks}
+                      frontendOnly={isFrontendOnly}
                       disabled={loading || workflowInputLocked || otherSessionExecutionLocked || Boolean(pageDevelopment.runtime || pageDevelopment.disabledReason)}
                       loading={loadingSessions || !developmentPlanningReady}
                       catalogError={applicationLifecycle?.developmentArtifacts?.catalogError}
@@ -5601,6 +5563,7 @@ export default function AiChatPanel({
                     key={nextDevelopmentStep.key}
                     step={nextDevelopmentStep}
                     tasks={nextDevelopmentTasks}
+                    frontendOnly={isFrontendOnly}
                     disabled={workflowInputLocked || otherSessionExecutionLocked || Boolean(pageDevelopment.runtime || pageDevelopment.disabledReason)}
                     disabledHint={pendingPlanActionable
                       ? '先处理待确认计划，再开始下一项'
@@ -5625,7 +5588,7 @@ export default function AiChatPanel({
                 onOpenPendingDagConfirmation={handleOpenPendingDagConfirmation}
                 // 开发空会话只展示页面/API 需求说明，不添加示例快捷入口。
                 emptyContent={activeWorkbenchPhase === 'development'
-                  ? <DevelopmentRequestGuide /> : !isApplicationPlanningPhase ? <></> : undefined}
+                  ? <DevelopmentRequestGuide frontendOnly={isFrontendOnly} /> : !isApplicationPlanningPhase ? <></> : undefined}
                 error={isApplicationPlanningPhase ? planningError : error}
                 key={isDesignPhase ? JSON.stringify([activeSession?.key || draftKey, designArtifactKey(designArtifactView.selection)])
                   : activeSession?.key || draftKey}
@@ -5942,11 +5905,14 @@ export default function AiChatPanel({
         </div>
       )}
 
-      {activeView === 'dataSources' || activeView === 'externalApis' ? (
+      {(activeView === 'dataSources' && !isFrontendOnly) || activeView === 'externalApis' ? (
         <DataSourcesDrawer
-          allowDebug={activeWorkbenchPhase === 'development' && !versionReadOnly}
+          allowDebug={(activeWorkbenchPhase === 'development' || isTechnicalPlanningPhase) && !versionReadOnly}
           key={`${workspaceRoot}:${activeView}`}
           mode={activeView === 'externalApis' ? 'external_api' : 'database'}
+          referencedExternalApiId={
+            application.engineering?.type === 'frontend' ? application.engineering.backendSourceId : undefined
+          }
           theme={theme}
           workspaceRoot={workspaceRoot || ''}
           onNavigationGuard={registerSourceNavigationGuard}
@@ -5981,6 +5947,8 @@ export default function AiChatPanel({
             <SettingsPage
               application={application}
               onClose={() => setActiveView('chat')}
+              onOpenExternalApis={() => setActiveView('externalApis')}
+              phase={activeWorkbenchPhase}
             />
           )}
         </WorkbenchDrawer>
@@ -6013,7 +5981,7 @@ export default function AiChatPanel({
         />
       ) : null}
 
-      {!workspaceOnLeft && !isApplicationPlanningPhase && workspaceRoot ? (
+      {!isFrontendOnly && !workspaceOnLeft && !isApplicationPlanningPhase && workspaceRoot ? (
         <div
           className={cx('embedded-preview-pane', 'workspace-pane')}
           style={{
@@ -6074,6 +6042,43 @@ export default function AiChatPanel({
           />
           <div className={cx('workspace-content')}>
             <DevelopmentArtifactsPanel
+              documentsOnly={isTechnicalPlanningPhase}
+              frontendOnly={application.engineering?.type === 'frontend'}
+              technicalPlanning={isTechnicalPlanningPhase && workspaceRoot ? <TechnicalPlanningWorkspace
+                onOpenSources={(type) => setActiveView(type === 'table' ? 'dataSources' : 'externalApis')}
+                sourcesOpen={activeView === 'dataSources' || activeView === 'externalApis'}
+                key={workspaceRoot}
+                workspaceRoot={workspaceRoot}
+                applicationId={application.id}
+                frontendOnly={application.engineering?.type === 'frontend'}
+                workflow={currentPlanningWorkflow}
+                plan={technicalPlanForDoc}
+                product={productPlanForDoc}
+                baseline={asWorkflowRecord(planningDocumentWorkflow?.state?.technical_plan_baseline)}
+                documentsLoading={technicalPlanViewLoading}
+                documentsError={planningDocumentView.error}
+                readOnly={planningHistoryOnly || !currentPlanningWorkflow}
+                generating={planningPhaseRunning}
+                preparingTemplate={Boolean(generatingTemplate)}
+                templateError={templateGenerationRecoverable || templateReconcileRetryable
+                  ? planningState?.error || '应用模板准备尚未完成，请重试。' : undefined}
+                onRetryTemplate={templateGenerationRecoverable ? onRetryTemplateGeneration
+                  : templateReconcileRetryable ? onRetryTemplateReconcile : undefined}
+                onRetryPlanning={!planningPhaseRunning && planningState?.recovery?.canContinue
+                  ? async () => { await onRetryPlanning?.() } : undefined}
+                onSubmit={async (answers) => {
+                  if (!currentPlanningWorkflow) throw new Error('当前技术规划正在同步。')
+                  if (answers.__applicationPlanningAction === 'confirm_planning_step' ||
+                    answers.__applicationPlanningAction === 'edit_planning_step' ||
+                    answers.__applicationPlanningAction === 'prepare_application_template' ||
+                    answers.__applicationPlanningAction === 'back_to_technical_configuration') {
+                    await onSubmitPlanningClarification(currentPlanningWorkflow, answers)
+                    return
+                  }
+                  await handleSubmitWorkflowClarification(currentPlanningWorkflow, answers, undefined, true)
+                }}
+                onEnterDevelopment={handleEnterDevelopment}
+              /> : undefined}
               layoutControl={layoutControl}
               onDevelopmentAction={handlePageDevelopment}
               onConfirmPagePlan={openPageTaskPlan}
@@ -6177,11 +6182,7 @@ export default function AiChatPanel({
               />
             ) : isApplicationPlanningPhase ? (
               <DocPanel
-                content={technicalPlanViewActive ? technicalContent : requirementDocViewActive ? requirementDocContent : designDocContent}
-                technicalSourceSha256={technicalSource?.sourceSha256}
-                onSaveTechnicalPlan={technicalPlanViewActive && !planningHistoryOnly && currentPlanningWorkflow &&
-                  !planningPhaseRunning && currentPlanningWorkflow.summary.status === 'requires_user_input'
-                  ? handleSaveTechnicalSource : undefined}
+                content={requirementDocViewActive ? requirementDocContent : designDocContent}
                 workspaceRoot={application.workspaceRoot}
                 onPrdDirty={(dirty) => { prdDirty.current = dirty }}
                 onSavePrd={!planningHistoryOnly && currentPlanningWorkflow && !planningPhaseRunning
@@ -6213,6 +6214,7 @@ export default function AiChatPanel({
                 technicalPlanBaseline={['failed', 'cancelled', 'stopped'].includes(String(currentPlanningWorkflow?.summary.status))
                   ? undefined : asWorkflowRecord(planningDocumentWorkflow?.state?.technical_plan_baseline)}
                 technicalPlanUpdating={technicalPlanViewActive && planningPhaseRunning}
+                frontendOnly={application.engineering?.type === 'frontend'}
                 sourceBlocked={designDocUpdating}
                 technicalPlanReviewKey={`${JSON.stringify(planningDocumentRefs?.technical_plan)}:${rightPanel?.type === 'doc' ? rightPanel.reviewKey || '' : ''}`}
                 structuredDocument={
@@ -6311,7 +6313,11 @@ export default function AiChatPanel({
               externalBrowser={externalBrowserPreview}
               inspectionDisabled={activeWorkbenchPhase === 'acceptance'}
               serviceControl={{ ...previewRuntime.control,
-                showDatabaseCheck: application.datasource.type === 'database' && application.datasource.db?.useBuiltin === true,
+                frontendOnly: application.engineering?.type === 'frontend',
+                showDatabaseCheck:
+                  application.engineering?.type !== 'frontend' &&
+                  application.datasource.type === 'database' &&
+                  application.datasource.db?.useBuiltin === true,
                 onOpenEntity: handleOpenDatabaseEntity }}
               application={application}
               pages={displayedPlanningPages}

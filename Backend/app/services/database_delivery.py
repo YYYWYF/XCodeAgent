@@ -180,6 +180,10 @@ def export_database_scripts(workspace: str | Path) -> list[str]:
     with _lock:
         original_application = application_path.read_bytes()
         application = ApplicationConfigRepository(root).load()
+        from app.services.template_reconcile.desired import is_frontend_only_application
+
+        if is_frontend_only_application(application):
+            return []
         datasource = application.get("datasource") or {}
         if datasource.get("type") != "database" or (datasource.get("db") or {}).get("useBuiltin") is not True:
             return []

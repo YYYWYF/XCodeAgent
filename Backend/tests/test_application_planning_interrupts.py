@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 import unittest
 from tempfile import TemporaryDirectory
+from contextlib import asynccontextmanager
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -20,6 +22,18 @@ from app.protocols.application_planning_interrupt import (
     project_application_planning_interrupt,
 )
 from app.protocols.workflow import build_workflow_ag_ui_stream
+
+
+@asynccontextmanager
+async def _planning_workspace():
+    """临时目录释放前关闭 AG-UI 工作区持有的 Windows SQLite 句柄。"""
+    from app.persistence.checkpoints import close_workflow_checkpointer_for_workspace
+
+    with TemporaryDirectory() as workspace:
+        try:
+            yield workspace
+        finally:
+            await close_workflow_checkpointer_for_workspace(workspace=workspace)
 
 
 def _requirement_document_fixture(state: ProjectState) -> dict:
@@ -88,6 +102,7 @@ def _interrupt_test_graph():
     builder.add_node("product_planning", _requirement_document_fixture)
     builder.add_node("requirement_document_review", requirement_document_review)
     builder.add_node("design_intent_analysis", _design_intent_fixture)
+    builder.add_node("requirements", _design_intent_fixture)
     builder.add_edge(START, "product_planning")
     builder.add_conditional_edges(
         "product_planning",
@@ -95,6 +110,7 @@ def _interrupt_test_graph():
         {"review": "requirement_document_review", "completed": END},
     )
     builder.add_edge("design_intent_analysis", "requirement_document_review")
+    builder.add_edge("requirements", "requirement_document_review")
     return builder.compile(checkpointer=InMemorySaver())
 
 
@@ -126,6 +142,7 @@ def _counting_interrupt_test_graph(
     builder.add_node("product_planning", counting_product_planning)
     builder.add_node("requirement_document_review", requirement_document_review)
     builder.add_node("design_intent_analysis", _design_intent_fixture)
+    builder.add_node("requirements", _design_intent_fixture)
     builder.add_edge(START, "product_planning")
     builder.add_conditional_edges(
         "product_planning",
@@ -133,6 +150,7 @@ def _counting_interrupt_test_graph(
         {"review": "requirement_document_review", "completed": END},
     )
     builder.add_edge("design_intent_analysis", "requirement_document_review")
+    builder.add_edge("requirements", "requirement_document_review")
     return builder.compile(checkpointer=InMemorySaver())
 
 
@@ -157,6 +175,7 @@ def _planning_stage_entry_test_graph():
         "planning_stage_entry",
         route_planning_stage_entry,
         {
+            "planning_stage_entry": "planning_stage_entry",
             "technical_planning_begin": "technical_planning_begin",
             "design_intent_analysis": "design_intent_analysis",
         },
@@ -471,7 +490,7 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await graph.aget_state(config)
         pending = snapshot.tasks[0].interrupts[0].value
 
-        with TemporaryDirectory() as workspace:
+        async with _planning_workspace() as workspace:
             stream = build_workflow_ag_ui_stream(
                 graph=graph,
                 payload={
@@ -534,7 +553,7 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                     yield item
 
         counting_graph = CountingGraph()
-        with TemporaryDirectory() as workspace:
+        async with _planning_workspace() as workspace:
             frames = [
                 frame
                 async for frame in build_workflow_ag_ui_stream(
@@ -558,71 +577,549 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any('"type":"RUN_FINISHED"' in frame for frame in frames))
         self.assertFalse(any('"type":"RUN_ERROR"' in frame for frame in frames))
 
+    async def test_template_failure_allows_reopening_a_completed_planning_step(self) -> None:
+        """模板准备失败后，按选中步骤重签确认门，保留原清单并撤下确认回执。"""
+        from app.graph.application_planning_workflow import build_application_planning_graph
+        from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
+        from app.protocols.application_planning_interrupt import application_planning_interrupt_from_snapshot
+        from app.services.application_config.repository import ApplicationConfigRepository
+        from tests.test_merged_prd import setup_workspace
+
+        graph = build_application_planning_graph(checkpointer=InMemorySaver())
+        thread_id = "edit-planning-after-template-failure"
+        config = {"configurable": {"thread_id": thread_id}}
+        async with _planning_workspace() as directory:
+            workspace = str(Path(directory).resolve())
+            setup_workspace(workspace)
+            revision = ApplicationConfigRepository(workspace).load()["configRevision"]
+            inputs = {"revision": revision, "items": [{"pageId": "products", "name": "查询商品", "purpose": "查询商品"}]}
+            await graph.aupdate_state(config, {
+                "workspace": workspace, "project_id": "app", "active_run_id": "confirmed-plan",
+                "active_thread_id": thread_id, "technical_planning_step": 4, "technical_planning_inputs": inputs,
+                "template_bootstrap": {"status": "failed", "error": "生成失败"},
+                "application_planning_confirmation": {"confirmedAt": "2026-12-16T00:00:00Z"},
+            }, as_node="template_reconcile")
+            payload = {"threadId": thread_id, "runId": "edit-step", "forwardedProps": {
+                "applicationPlanningRecovery": {"action": "edit_step", "workspaceRoot": workspace,
+                    "applicationId": "app", "step": 2, "sourceRunId": "confirmed-plan"},
+            }}
+            frames = "".join([frame async for frame in build_application_page_planning_ag_ui_stream(
+                graph=graph, payload=payload,
+            )])
+            snapshot = await graph.aget_state(config)
+            gate = application_planning_interrupt_from_snapshot(snapshot)
+            self.assertIsNotNone(gate, frames)
+            self.assertEqual(gate["clarification"]["technicalPlanningStep"], 2)
+            self.assertEqual(gate["clarification"]["technicalPlanningReachedStep"], 5)
+            self.assertEqual(gate["clarification"]["planningInputs"], inputs)
+            self.assertFalse(snapshot.values["template_bootstrap"])
+            self.assertFalse(snapshot.values["application_planning_confirmation"])
+            payload["runId"] = "return-to-review"
+            payload["forwardedProps"]["applicationPlanningRecovery"].update(
+                step=5, sourceRunId=snapshot.values["active_run_id"], gateId=gate["gateId"],
+            )
+            frames = "".join([frame async for frame in build_application_page_planning_ag_ui_stream(
+                graph=graph, payload=payload,
+            )])
+            restored = await graph.aget_state(config)
+            self.assertIsNone(application_planning_interrupt_from_snapshot(restored), frames)
+            self.assertEqual(restored.values["technical_planning_inputs"], inputs)
+            self.assertEqual(restored.values["template_bootstrap"]["error"], "生成失败")
+            self.assertTrue(restored.values["application_planning_confirmation"])
+
     async def test_planning_entry_can_retry_after_valid_gate_action_is_rejected(self) -> None:
-        """入口动作校验失败不得留下重复运行元数据，下一次显式进入应正常续跑。"""
+        """已签发的步骤门可跨展示投影变更恢复，真正过期的门仍不可重放。"""
+        from unittest.mock import patch
+
+        from app.graph.application_planning_interrupts import application_planning_review_payload
+        from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
+        from app.services.application_config.repository import ApplicationConfigRepository
+        from tests.test_merged_prd import setup_workspace
 
         graph = _planning_stage_entry_test_graph()
         thread_id = "planning-entry-retry"
         config = {"configurable": {"thread_id": thread_id}}
-        _ = [
-            chunk
-            async for chunk in graph.astream(
-                {
-                    "active_thread_id": thread_id,
-                    "active_run_id": "initial-run",
-                    "ui_designs": {"confirmation_status": "skipped"},
-                    "clarification": {
-                        "status": "completed",
-                        "mode": "ui_design_confirmation",
-                    },
-                },
-                config=config,
-                stream_mode="updates",
+
+        def payload_before_projection_change(state, node_name):
+            """模拟当前步骤的确认卡在展示字段更新前已经签发。"""
+            payload = application_planning_review_payload(state, node_name)
+            if node_name == "planning_stage_entry" and state.get("technical_planning_step") == 1:
+                payload["gateId"] += "-issued"
+                payload["artifactRevision"] = "issued-revision"
+            return payload
+
+        async def submit(workspace, pending, action, run, answers=None):
+            """沿现有 Workflow AG-UI 动作恢复中断。"""
+            payload = _resume_payload(thread_id=thread_id, run_id=run, workspace=workspace,
+                                      pending=pending, action=action)
+            payload["forwardedProps"]["applicationPlanningInteraction"]["answers"] = answers or {}
+            return "".join([frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)])
+
+        async def configure(workspace, pending, action, **values):
+            """沿产品 AG-UI 路由操作当前技术配置，只传步骤门身份。"""
+            return "".join([frame async for frame in build_application_page_planning_ag_ui_stream(
+                graph=graph, payload={"threadId": thread_id, "runId": f"config-{action}", "forwardedProps": {
+                    "technicalPlanningConfiguration": {"workspaceRoot": workspace, "applicationId": "app",
+                        "gateId": pending["gateId"], "action": action, **values},
+                }},
+            )])
+
+        async with _planning_workspace() as directory:
+            workspace = str(Path(directory).resolve())
+            setup_workspace(workspace)
+            repository = ApplicationConfigRepository(workspace)
+            current = repository.load()
+            current.update(theme={"primaryColor": "#6b3cf0"}, appIcon="appstore", datasource={"type": "database"})
+            from app.services.application_config.schema import normalize_application_configuration
+            repository.save(normalize_application_configuration(current))
+            await graph.ainvoke({"workspace": workspace, "project_id": "app", "active_run_id": "initial",
+                                 "ui_designs": {"confirmation_status": "skipped"}}, config)
+            original = (await graph.aget_state(config)).tasks[0].interrupts[0].value
+            rejected = await submit(workspace, original, "confirm", "invalid-enter")
+            self.assertIn("只允许 action=enter_planning", rejected)
+            with patch("app.graph.application_planning_interrupts.application_planning_review_payload",
+                       side_effect=payload_before_projection_change):
+                accepted = await submit(workspace, original, "enter_planning", "enter")
+            self.assertNotIn('"type":"RUN_ERROR"', accepted)
+
+            from app.services.data_sources import mutate_catalog
+
+            mutate_catalog(
+                workspace,
+                action="create",
+                source={"type": "external_api", "id": "ext-step1", "name": "示例域", "baseUrl": "http://localhost:8000"},
             )
-        ]
-        snapshot = await graph.aget_state(config)
-        pending = snapshot.tasks[0].interrupts[0].value
+            for step in range(1, 5):
+                snapshot = await graph.aget_state(config)
+                gate = snapshot.tasks[0].interrupts[0].value
+                self.assertEqual(gate["clarification"]["technicalPlanningStep"], step)
+                self.assertNotEqual(snapshot.values["phase"], "technical_planning")
+                confirmation = {"step": step, **({"configurationChanged": True} if step == 1 else {})}
+                if step == 1:
+                    response = await configure(workspace, gate, "save", configRevision=1,
+                                               values={"projectType": "frontend", "backendSourceId": "ext-step1", "menuRootPath": "/portal"})
+                    self.assertIn('"completed"', response)
+                    self.assertNotIn('"privateKey"', response)
+                    self.assertEqual(repository.load()["engineering"], {
+                        "type": "frontend", "backendSourceId": "ext-step1", "backendUrl": "http://localhost:8000",
+                    })
+                    self.assertEqual(repository.load()["menus"]["rootPath"], "/portal")
+                    # 切回默认前后端（不传 projectType）时从 application.json 移除 engineering，且确认步骤仍正常通过。
+                    revision_after_frontend = repository.load()["configRevision"]
+                    default_resp = await configure(workspace, gate, "save", configRevision=revision_after_frontend,
+                                                   values={"backendSourceId": "", "menuRootPath": "/page"})
+                    self.assertIn('"completed"', default_resp)
+                    self.assertNotIn("engineering", repository.load())
+                    self.assertEqual(repository.load()["menus"]["rootPath"], "/page")
+                if step == 2:
+                    confirmation["items"] = [{"pageId": "independent", "name": "查询", "purpose": "查询列表"}]
+                    stale = await submit(workspace, original, "enter_planning", "stale")
+                    self.assertIn("已经过期", stale)
+                if step == 3:
+                    self.assertEqual(gate["clarification"]["planningInputs"]["items"][0]["name"], "查询")
+                    rules = "按关键词查询列表，无匹配时返回空列表。"
+                    confirmation.update(sources=[{"kind": "compose", "rules": rules}], usage="")
+                    from app.services.planning_contracts import parse_contract_markdown, scope
+                    from app.services.technical_planning_inputs import Resource
+                    from app.workspace.technical_plan_source import render_source
 
-        with TemporaryDirectory() as workspace:
-            rejected_frames = [
-                frame
-                async for frame in build_workflow_ag_ui_stream(
-                    graph=graph,
-                    payload=_resume_payload(
-                        thread_id=thread_id,
-                        run_id="planning-entry-rejected",
-                        workspace=workspace,
-                        pending=pending,
-                        action="confirm",
-                        request="普通确认不能进入计划阶段",
-                    ),
-                )
-            ]
-            resumed_frames = [
-                frame
-                async for frame in build_workflow_ag_ui_stream(
-                    graph=graph,
-                    payload=_resume_payload(
-                        thread_id=thread_id,
-                        run_id="planning-entry-success",
-                        workspace=workspace,
-                        pending=pending,
-                        action="enter_planning",
-                        request="进入计划阶段",
-                    ),
-                )
-            ]
+                    source = Resource(kind="compose", rules=rules).model_dump()
+                    _, _, stamp = scope(gate["clarification"]["planningInputs"], "查询", source, str(workspace))
+                    auth = {"required": False}
+                    endpoint = {"id": "todo.query", "name": "查询", "method": "GET", "path": "/api/todos",
+                                "summary": "查询列表", "authentication": auth, "parameters": [], "error_codes": [],
+                                "request_schema_ref": None, "response_schema_ref": "Result"}
+                    group = {"id": "todo", "name": "待办", "base_path": "/api/todos", "entity_ids": [],
+                             "authentication": auth, "endpoints": [endpoint], "schemas": {
+                                 "Result": {"type": "object", "properties": {"title": {"type": "string"}}, "required": []}}}
+                    markdown = render_source({"api_contracts": [group]})
+                    markdown = markdown[markdown.index("## 接口分组"):]
+                    record = {**parse_contract_markdown(markdown, "查询", False), "fingerprint": stamp}
+                    await submit(workspace, gate, "confirm_planning_step", "confirm-api",
+                                 {"technicalPlanningStep": {**confirmation, "target": "查询", "contract": record}})
+                    gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
+                    self.assertEqual(gate["clarification"]["technicalPlanningStep"], 3)
+                    self.assertIn("查询", gate["clarification"]["planningInputs"]["contracts"])
+                if step == 4:
+                    self.assertEqual(gate["clarification"]["planningInputs"]["sources"][0]["kind"], "compose")
+                    self.assertEqual(gate["clarification"]["planningInputs"]["sources"][0]["rules"], rules)
+                    response = await configure(workspace, gate, "prepare")
+                    self.assertIn('"completed"', response)
+                result = await submit(workspace, gate, "confirm_planning_step", f"step-{step}",
+                                      {"technicalPlanningStep": confirmation})
+                self.assertNotIn('"type":"RUN_ERROR"', result)
+            completed = await graph.aget_state(config)
+            self.assertEqual(completed.values["status"], "completed")
+            self.assertEqual(completed.values["active_run_id"], "step-4")
+            self.assertNotIn("note", completed.values["technical_planning_inputs"])
+            self.assertFalse(completed.tasks)
 
-        self.assertTrue(any('"type":"RUN_ERROR"' in frame for frame in rejected_frames))
-        self.assertTrue(any("只允许 action=enter_planning" in frame for frame in rejected_frames))
-        self.assertFalse(
-            any('"type":"RUN_ERROR"' in frame for frame in resumed_frames),
-            resumed_frames,
+    async def test_frontend_only_keeps_full_planning_steps(self) -> None:
+        """纯前端工程在第 1 步保存后仍完整经过步骤 2、3、4，与前后端模式保持一致。"""
+        from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
+        from app.services.application_config.repository import ApplicationConfigRepository
+        from app.services.application_config.schema import normalize_application_configuration
+        from app.services.planning_contracts import parse_contract_markdown, scope
+        from app.workspace.technical_plan_source import render_source
+        from app.services.technical_planning_inputs import Resource
+        from tests.test_merged_prd import setup_workspace
+
+        graph = _planning_stage_entry_test_graph()
+        thread_id = "planning-entry-frontend-only"
+        config = {"configurable": {"thread_id": thread_id}}
+
+        async def submit(workspace, pending, action, run, answers=None):
+            """沿现有 Workflow AG-UI 动作恢复中断。"""
+            payload = _resume_payload(thread_id=thread_id, run_id=run, workspace=workspace,
+                                      pending=pending, action=action)
+            payload["forwardedProps"]["applicationPlanningInteraction"]["answers"] = answers or {}
+            return "".join([frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)])
+
+        async def configure(workspace, pending, action, **values):
+            """沿产品 AG-UI 路由操作当前技术配置，只传步骤门身份。"""
+            return "".join([frame async for frame in build_application_page_planning_ag_ui_stream(
+                graph=graph, payload={"threadId": thread_id, "runId": f"fe-config-{action}", "forwardedProps": {
+                    "technicalPlanningConfiguration": {"workspaceRoot": workspace, "applicationId": "app",
+                        "gateId": pending["gateId"], "action": action, **values},
+                }},
+            )])
+
+        async with _planning_workspace() as directory:
+            workspace = str(Path(directory).resolve())
+            setup_workspace(workspace)
+            repository = ApplicationConfigRepository(workspace)
+            current = repository.load()
+            current.update(theme={"primaryColor": "#6b3cf0"}, appIcon="appstore", datasource={"type": "database"})
+            repository.save(normalize_application_configuration(current))
+            await graph.ainvoke({"workspace": workspace, "project_id": "app", "active_run_id": "initial",
+                                 "ui_designs": {"confirmation_status": "skipped"}}, config)
+            original = (await graph.aget_state(config)).tasks[0].interrupts[0].value
+            self.assertNotIn('"type":"RUN_ERROR"', await submit(workspace, original, "enter_planning", "enter"))
+
+            from unittest.mock import patch
+
+            external_source = {
+                "kind": "external",
+                "sourceId": "ext-mall",
+                "directoryId": "dir-default",
+                "operationId": "op-products",
+            }
+            external_op = {
+                "sourceName": "商品服务",
+                "operation": {"name": "商品列表", "method": "GET", "path": "/products"},
+                "fields": [
+                    {"section": "response_body", "path": "product_name", "type": "string", "required": True, "description": "商品名称"},
+                ],
+            }
+            from app.services.data_sources import mutate_catalog
+
+            mutate_catalog(
+                workspace,
+                action="create",
+                source={"type": "external_api", "id": "ext-mall", "name": "商品服务", "baseUrl": "http://api.example.com"},
+            )
+            with patch("app.services.api_design.load_external_operation", return_value=external_op):
+                for step in range(1, 5):
+                    snapshot = await graph.aget_state(config)
+                    gate = snapshot.tasks[0].interrupts[0].value
+                    self.assertEqual(gate["clarification"]["technicalPlanningStep"], step)
+                    confirmation = {"step": step, **({"configurationChanged": True} if step == 1 else {})}
+                    if step == 1:
+                        response = await configure(workspace, gate, "save", configRevision=1,
+                                                   values={"projectType": "frontend", "backendSourceId": "ext-mall", "menuRootPath": "/page"})
+                        self.assertIn('"completed"', response)
+                        self.assertEqual(repository.load()["engineering"], {
+                            "type": "frontend", "backendSourceId": "ext-mall", "backendUrl": "http://api.example.com",
+                        })
+                    elif step == 2:
+                        self.assertTrue(gate["clarification"]["planningInputs"]["frontendOnly"])
+                        self.assertNotIn("frontend", gate["clarification"]["planningInputs"])
+                        confirmation["items"] = [{"pageId": "independent", "name": "查询商品", "purpose": "分页查询商品"}]
+                    elif step == 3:
+                        self.assertTrue(gate["clarification"]["planningInputs"]["frontendOnly"])
+                        self.assertEqual(gate["clarification"]["planningInputs"]["items"][0]["name"], "查询商品")
+                        confirmation.update(sources=[external_source], usage="")
+                        source = Resource.model_validate(external_source).model_dump()
+                        _, _, stamp = scope(
+                            gate["clarification"]["planningInputs"], "查询商品", source, str(workspace),
+                            frontend_only=True,
+                        )
+                        auth = {"required": False}
+                        endpoint = {"id": "products.get", "name": "查询商品", "method": "GET", "path": "/products",
+                                    "summary": "分页查询商品", "authentication": auth, "parameters": [], "error_codes": [],
+                                    "request_schema_ref": None, "response_schema_ref": "Result"}
+                        group = {"id": "products", "name": "商品", "base_path": "/products", "entity_ids": [],
+                                 "authentication": auth, "endpoints": [endpoint], "schemas": {
+                                     "Result": {"type": "object", "properties": {"product_name": {"type": "string"}}, "required": []}}}
+                        markdown = render_source({"api_contracts": [group]})
+                        markdown = markdown[markdown.index("## 接口分组"):]
+                        record = {**parse_contract_markdown(markdown, "查询商品", False), "fingerprint": stamp}
+                        # 纯前端模式拒绝非外部 API 来源。
+                        bad_result = await submit(workspace, gate, "confirm_planning_step", "fe-reject-compose",
+                                                  {"technicalPlanningStep": {"step": 3, "sources": [{"kind": "compose"}],
+                                                                             "usage": "", "target": "查询商品", "contract": record}})
+                        self.assertIn("纯前端模式仅支持选择外部 API", bad_result)
+                        await submit(workspace, gate, "confirm_planning_step", "fe-confirm-api",
+                                     {"technicalPlanningStep": {**confirmation, "target": "查询商品", "contract": record}})
+                        gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
+                        self.assertEqual(gate["clarification"]["technicalPlanningStep"], 3)
+                        self.assertIn("查询商品", gate["clarification"]["planningInputs"]["contracts"])
+                    elif step == 4:
+                        self.assertEqual(gate["clarification"]["planningInputs"]["sources"][0]["kind"], "external")
+                        self.assertIn('"completed"', await configure(workspace, gate, "prepare"))
+                    result = await submit(workspace, gate, "confirm_planning_step", f"fe-step-{step}",
+                                          {"technicalPlanningStep": confirmation})
+                    self.assertNotIn('"type":"RUN_ERROR"', result)
+
+            completed = await graph.aget_state(config)
+            self.assertEqual(completed.values["status"], "completed")
+            self.assertNotIn("note", completed.values["technical_planning_inputs"])
+            self.assertNotIn("frontend", completed.values["technical_planning_inputs"])
+            self.assertFalse(completed.tasks)
+
+    async def test_confirm_database_before_inventory(self) -> None:
+        """确认时注册，明确失败可重试，成功后重用绑定并锁定数据库类型。"""
+        from unittest.mock import patch
+        from app.services.application_config.repository import ApplicationConfigRepository
+        from app.services.managed_database_client import ManagedDatabaseRegistrationError
+        from app.services.technical_planning_configuration import (
+            TechnicalConfiguration, save_technical_configuration, technical_configuration_view, validate_step_confirmation,
         )
-        completed = await graph.aget_state(config)
-        self.assertEqual(completed.values["status"], "completed")
-        self.assertEqual(completed.values["active_run_id"], "planning-entry-success")
-        self.assertFalse(completed.tasks)
+        from tests.test_merged_prd import setup_workspace
+
+        async with _planning_workspace() as directory:
+            root = Path(directory).resolve()
+            setup_workspace(str(root))
+            repo = ApplicationConfigRepository(root)
+            config = repo.load()
+            config.update(theme={"primaryColor": "#6b3cf0"}, appIcon="appstore", datasource={"type": "database"})
+            repo.save(config)
+            state = {"workspace": str(root)}
+            builtin = TechnicalConfiguration(useBuiltin=True)
+            with self.assertRaisesRegex(ValueError, "数据库类型"):
+                save_technical_configuration(root, config, builtin, {**state, "technical_planning_visited_step": 2})
+            answers = {"technicalPlanningStep": {"step": 1, "configurationChanged": True}}
+            with patch("app.services.managed_database_registration.ManagedDatabaseClient") as client:
+                client.return_value.register.side_effect = [
+                    ManagedDatabaseRegistrationError("失败"),
+                    {"status": "REGISTERED", "datasourceKey": "abcdef123456", "datasourceId": 1},
+                ]
+                with self.assertRaisesRegex(ValueError, "注册失败"):
+                    save_technical_configuration(root, config, builtin, state)
+                with self.assertRaisesRegex(ValueError, "模拟数据库注册"):
+                    validate_step_confirmation(state, 1, answers)
+                saved = save_technical_configuration(root, repo.load(), builtin, state)
+                validate_step_confirmation(state, 1, answers)
+                self.assertTrue(technical_configuration_view(root, saved, state)["lockedCapabilities"]["database"])
+                save_technical_configuration(root, saved, builtin, state)
+                self.assertEqual(client.return_value.register.call_count, 2)
+                with self.assertRaisesRegex(ValueError, "数据库类型"):
+                    save_technical_configuration(root, saved, TechnicalConfiguration(), state)
+
+    async def test_engineering_type_locks_after_plan_generation_and_iteration(self) -> None:
+        """第四步生成规划后及发布/新迭代后，工程类型锁定不可切换，纯前端后端域仍可修改。"""
+        from app.branding import WORKSPACE_ARTIFACT_DIR
+        from app.services.application_config.repository import ApplicationConfigRepository
+        from app.services.application_config.schema import normalize_application_configuration
+        from app.services.technical_plan_carryover import write_technical_plan_carryover
+        from app.services.technical_planning_configuration import (
+            TechnicalConfiguration,
+            is_engineering_type_locked,
+            save_technical_configuration,
+            technical_configuration_view,
+        )
+        from app.services.template_state import template_state_path
+        from tests.test_merged_prd import setup_workspace
+
+        async with _planning_workspace() as directory:
+            root = Path(directory).resolve()
+            setup_workspace(str(root))
+            repository = ApplicationConfigRepository(root)
+            current = repository.load()
+            current.update(theme={"primaryColor": "#6b3cf0"}, appIcon="appstore", datasource={"type": "database"})
+            repository.save(normalize_application_configuration(current))
+
+            from app.services.data_sources import mutate_catalog
+
+            mutate_catalog(
+                root,
+                action="create",
+                source={"type": "external_api", "id": "ext-a", "name": "域A", "baseUrl": "http://api.example.com"},
+            )
+            mutate_catalog(
+                root,
+                action="create",
+                source={"type": "external_api", "id": "ext-b", "name": "域B", "baseUrl": "http://api2.example.com"},
+            )
+
+            # 1. 首轮生成规划前未锁定，可自由在默认前后端与纯前端间切换，并可调整页面根路由。
+            config = repository.load()
+            self.assertFalse(is_engineering_type_locked(root, {}))
+            self.assertFalse(technical_configuration_view(root, config, {})["lockedCapabilities"]["engineering"])
+            config = save_technical_configuration(
+                root,
+                config,
+                TechnicalConfiguration(projectType="frontend", backendSourceId="ext-a", menuRootPath="/portal"),
+                {},
+            )
+            self.assertEqual(config["engineering"], {
+                "type": "frontend", "backendSourceId": "ext-a", "backendUrl": "http://api.example.com",
+            })
+            self.assertEqual(config["menus"]["rootPath"], "/portal")
+            config = save_technical_configuration(root, config, TechnicalConfiguration(menuRootPath="/page"), {})
+            self.assertNotIn("engineering", config)
+            self.assertEqual(config["menus"]["rootPath"], "/page")
+            config = save_technical_configuration(
+                root,
+                config,
+                TechnicalConfiguration(projectType="frontend", backendSourceId="ext-a", menuRootPath="/page"),
+                {},
+            )
+
+            # 2. 仅 checkpoint 存在已生成技术规划时立即锁定工程类型与页面根路由。
+            state_with_plan = {"technical_plan": {"architecture": {"frontend": "React"}}}
+            self.assertTrue(technical_configuration_view(root, config, state_with_plan)["lockedCapabilities"]["engineering"])
+            with self.assertRaisesRegex(ValueError, "不允许修改工程类型"):
+                save_technical_configuration(root, config, TechnicalConfiguration(), state_with_plan)
+            with self.assertRaisesRegex(ValueError, "不允许修改页面根路由"):
+                save_technical_configuration(
+                    root,
+                    config,
+                    TechnicalConfiguration(projectType="frontend", backendSourceId="ext-a", menuRootPath="/locked"),
+                    state_with_plan,
+                )
+
+            # 3. 第四步落盘草稿后回到第一步：禁止切换工程类型，但允许切换纯前端后端接口域。
+            draft_path = root / WORKSPACE_ARTIFACT_DIR / "drafts" / "plans" / "technical-plan.json"
+            draft_path.parent.mkdir(parents=True, exist_ok=True)
+            draft_path.write_text('{"confirmation_status":"pending_user_confirmation"}\n', encoding="utf-8")
+            self.assertTrue(technical_configuration_view(root, config, {})["lockedCapabilities"]["engineering"])
+            with self.assertRaisesRegex(ValueError, "不允许修改工程类型"):
+                save_technical_configuration(root, config, TechnicalConfiguration(), {})
+            config = save_technical_configuration(
+                root,
+                config,
+                TechnicalConfiguration(projectType="frontend", backendSourceId="ext-b", menuRootPath="/page"),
+                {},
+            )
+            self.assertEqual(config["engineering"], {
+                "type": "frontend", "backendSourceId": "ext-b", "backendUrl": "http://api2.example.com",
+            })
+            draft_path.unlink()
+
+            # 4. 发起新迭代清空 drafts/plans 后，只要保留 carryover、template-state 或 AGENTS.md 仍锁定。
+            from app.workspace.technical_plan_source import render_source
+
+            carried_plan = {
+                "architecture": {"frontend": "React", "backend": "Spring Boot", "data": "MySQL"},
+                "entities": [], "api_contracts": [], "pages": [],
+            }
+            write_technical_plan_carryover(
+                root, source_branch="v1_0", plan=carried_plan, markdown=render_source(carried_plan)
+            )
+            self.assertTrue(is_engineering_type_locked(root, {}))
+            with self.assertRaisesRegex(ValueError, "不允许修改工程类型"):
+                save_technical_configuration(root, config, TechnicalConfiguration(), {})
+            write_technical_plan_carryover(root, source_branch="v1_0", plan=None)
+            self.assertFalse(is_engineering_type_locked(root, {}))
+
+            agents_path = root / WORKSPACE_ARTIFACT_DIR / "AGENTS.md"
+            agents_path.write_text("# 迭代上下文\n", encoding="utf-8")
+            self.assertTrue(is_engineering_type_locked(root, {}))
+            agents_path.unlink()
+
+            # 5. 物化模板（即便无后端扩展）后，前后端也不允许再切回纯前端。
+            config = save_technical_configuration(root, config, TechnicalConfiguration(), {})
+            tpl_state = template_state_path(root)
+            tpl_state.parent.mkdir(parents=True, exist_ok=True)
+            tpl_state.write_text(
+                '{"schemaVersion":3,"templateRevision":"2026.12.15.2","requested":{},"effective":{},"installedArtifacts":{},"managedContributions":{}}\n',
+                encoding="utf-8",
+            )
+            self.assertTrue(technical_configuration_view(root, config, {})["lockedCapabilities"]["engineering"])
+            with self.assertRaisesRegex(ValueError, "不允许修改工程类型"):
+                save_technical_configuration(
+                    root,
+                    config,
+                    TechnicalConfiguration(projectType="frontend", backendSourceId="ext-a", menuRootPath="/page"),
+                    {},
+                )
+
+    async def test_menu_root_path_syncs_product_and_ui_and_step3_enforces_bound_domain(self) -> None:
+        """技术配置修改页面根路由后同步更新 product.json 与 ui-designs.json 摘要，纯前端步骤 3 拒绝跨接口域外部 API。"""
+        import json
+        from app.branding import WORKSPACE_ARTIFACT_DIR
+        from app.services.application_config.repository import ApplicationConfigRepository
+        from app.services.application_config.schema import normalize_application_configuration
+        from app.services.data_sources import mutate_catalog
+        from app.services.page_implementation_contract import _artifact_hash
+        from app.services.technical_planning_configuration import (
+            TechnicalConfiguration,
+            save_technical_configuration,
+        )
+        from app.services.technical_planning_inputs import check_sources
+        from app.workspace.prd_documents import persist_prd, prepare_prd, read_prd
+        from tests.test_merged_prd import MARKDOWN, setup_workspace
+
+        async with _planning_workspace() as directory:
+            root = Path(directory).resolve()
+            setup_workspace(str(root))
+            repository = ApplicationConfigRepository(root)
+            current = repository.load()
+            current.update(theme={"primaryColor": "#6b3cf0"}, appIcon="appstore", datasource={"type": "database"})
+            repository.save(normalize_application_configuration(current))
+            mutate_catalog(
+                root,
+                action="create",
+                source={"type": "external_api", "id": "ext-bound", "name": "绑定域", "baseUrl": "https://bound.example.com"},
+            )
+            mutate_catalog(
+                root,
+                action="create",
+                source={"type": "external_api", "id": "ext-other", "name": "其他域", "baseUrl": "https://other.example.com"},
+            )
+            artifact_dir = root / WORKSPACE_ARTIFACT_DIR
+            persist_prd(artifact_dir, prepare_prd(artifact_dir, MARKDOWN, confirmed=True), promote=True)
+            before_prd = read_prd(artifact_dir)
+            ui_path = artifact_dir / "specs" / "ui-designs.json"
+            ui_path.parent.mkdir(parents=True, exist_ok=True)
+            ui_path.write_text(
+                json.dumps({
+                    "schema_version": "ui-manifest.v3",
+                    "confirmation_status": "confirmed",
+                    "product_plan_sha256": _artifact_hash(before_prd.plan),
+                    "pages": [],
+                }),
+                encoding="utf-8",
+            )
+
+            save_technical_configuration(
+                root,
+                repository.load(),
+                TechnicalConfiguration(projectType="frontend", backendSourceId="ext-bound", menuRootPath="/portal"),
+                {},
+            )
+            after_prd = read_prd(artifact_dir)
+            self.assertEqual(after_prd.index["menus"]["route_root_path"], "/portal")
+            self.assertTrue(all(page["path"].startswith("/portal/") for page in after_prd.plan["pages"]))
+            updated_ui = json.loads(ui_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_ui["product_plan_sha256"], _artifact_hash(after_prd.plan))
+
+            # 纯前端步骤 3 仅允许引用已绑定的后端接口域下的外部 API。
+            items = [{"pageId": "orders", "name": "查询新闻", "purpose": "获取列表"}]
+            with self.assertRaisesRegex(ValueError, "已绑定后端接口域"):
+                check_sources(
+                    items,
+                    [{"kind": "external", "sourceId": "ext-other", "directoryId": "d1", "operationId": "op1"}],
+                    frontend_only=True,
+                    backend_source_id="ext-bound",
+                )
+            check_sources(
+                items,
+                [{"kind": "external", "sourceId": "ext-bound", "directoryId": "d1", "operationId": "op1"}],
+                frontend_only=True,
+                backend_source_id="ext-bound",
+            )
 
     async def test_stale_gate_fails_before_revision_started_projection(self) -> None:
         """旧修订 gate 必须在首个 workflow 投影前失败，不能伪造修订开始状态。"""
@@ -637,7 +1134,7 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await graph.aget_state(config)
         pending = snapshot.tasks[0].interrupts[0].value
 
-        with TemporaryDirectory() as workspace:
+        async with _planning_workspace() as workspace:
             frames = [
                 frame
                 async for frame in build_workflow_ag_ui_stream(
@@ -699,7 +1196,7 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
 
-        with TemporaryDirectory() as workspace:
+        async with _planning_workspace() as workspace:
             first_task = asyncio.create_task(collect("planning-concurrent-1", workspace))
             await asyncio.wait_for(downstream_entered.wait(), timeout=5)
             second_task = asyncio.create_task(

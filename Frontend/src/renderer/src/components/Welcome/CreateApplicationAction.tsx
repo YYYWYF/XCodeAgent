@@ -150,7 +150,7 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
       <WelcomeActionCard
         buttonIcon={<PlusOutlined />}
         buttonLabel="新建应用"
-        description="配置应用骨架、页面、主题和内置模块，并指定项目创建位置。"
+        description="配置应用名称、主题和项目位置，开始规划页面。"
         icon={<PlusOutlined />}
         onClick={openModal}
         primary

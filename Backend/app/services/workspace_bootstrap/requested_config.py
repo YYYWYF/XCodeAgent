@@ -36,8 +36,9 @@ def compile_template_requested_config(
         requested = requested_config_from_application_config(application_config)
         if not include_application_config:
             # 设置页变更只提示用户手工更新工程环境变量；后续 Reconcile 不能借由
-            # applicationConfig 覆写用户已维护的 frontend/.env。
+            # applicationConfig 或 frontendOnly 改写首次生成形态或用户已维护的 frontend/.env。
             requested.pop("applicationConfig", None)
+            requested.pop("frontendOnly", None)
         return requested
     except TemplateCapabilityError as exc:
         raise TemplateConfigError(str(exc)) from exc

@@ -75,10 +75,13 @@ def code_review(
 
     result = run_code_review_subgraph(state, config)
     workspace = workspace_from_state(state)
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    default_message = "前端代码审查完成。" if is_frontend_only_workspace(workspace) else "前后端代码审查完成。"
     update: dict[str, Any] = {
         "phase": "code_review",
         "status": result.get("status", "failed"),
-        "message": result.get("message") or "前后端代码审查完成。",
+        "message": result.get("message") or default_message,
         "clarification": result.get("clarification", {}),
         "code_review_result": result.get("code_review_result", state.get("code_review_result", {})),
         "code_review_retry": result.get("code_review_retry", {}),

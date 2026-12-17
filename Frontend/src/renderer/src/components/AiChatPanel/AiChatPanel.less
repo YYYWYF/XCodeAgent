@@ -77,15 +77,17 @@
   }
 }
 
-/* 全宽：中间对话容器不参与横向分配，释放出的空间由右侧工作区完整接管。
+/* 全宽：隐藏中间对话区，但保留最左侧 68px 快捷栏（SessionSidebar），
+   释放出的空间由右侧工作区完整接管；将 .ai-chat-assistant 设为 static 使
+   对话管理与临时对话抽屉仍以整个工作区（.ai-chat-panel）为定位基准。
    注意仍需 .embedded-preview-open 同时成立（右侧有内容），否则会出现对话区归零、
    右侧空白。 */
 .@{class-prefix}-ai-chat-panel.@{class-prefix}-right-panel-full.@{class-prefix}-embedded-preview-open {
   .@{class-prefix}-ai-chat-assistant {
-    flex: 0 0 0;
-    width: 0;
-    min-width: 0;
-    overflow: hidden;
+    position: static;
+    flex: 0 0 68px;
+    width: 68px;
+    min-width: 68px;
   }
 
   .@{class-prefix}-ai-chat-main {
@@ -271,8 +273,23 @@
       border-top: 1px solid var(--wb-border);
     }
 
-    &.@{class-prefix}-right-panel-full,
+    &.@{class-prefix}-right-panel-full {
+      grid-template-columns: 68px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+
+      > .@{class-prefix}-ai-chat-assistant {
+        grid-area: 1 / 1 / 2 / 2;
+        width: 68px;
+      }
+
+      > .@{class-prefix}-embedded-preview-pane:not(.@{class-prefix}-preview-pane-preloading) {
+        grid-area: 1 / 2 / 2 / 3;
+        border-top: 0;
+      }
+    }
+
     &.@{class-prefix}-acceptance-preview-focus {
+      grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
 
       > .@{class-prefix}-ai-chat-assistant {
@@ -280,7 +297,7 @@
       }
 
       > .@{class-prefix}-embedded-preview-pane:not(.@{class-prefix}-preview-pane-preloading) {
-        grid-row: 1;
+        grid-area: 1 / 1 / 2 / 2;
         border-top: 0;
       }
     }

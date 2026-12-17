@@ -28,6 +28,7 @@ const statuses = [
 type Props = {
   tasks: QuickTaskItem[]
   blocked: boolean
+  frontendOnly?: boolean
   startingId: string
   onStart: (task: QuickTaskItem) => Promise<void>
 }
@@ -36,22 +37,25 @@ type Props = {
 export default function DevelopmentTargetPicker({
   tasks,
   blocked,
+  frontendOnly,
   startingId,
   onStart
 }: Props): ReactElement {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<TargetStatusFilter>('all')
   const [kind, setKind] = useState<TargetKindFilter>('all')
-  const targets = tasks.filter((task) => task.kind !== 'entity')
+  const targets = tasks.filter((task) => task.kind !== 'entity' && (!frontendOnly || task.kind === 'page'))
+  const effectiveKind: TargetKindFilter = frontendOnly ? 'page' : kind
   const completed = targets.filter(
     (task) => developmentDisplayStatus(task.progress) === 'completed'
   ).length
-  const filtered = filterDevelopmentTargets(targets, status, kind, search)
+  const filtered = filterDevelopmentTargets(targets, status, effectiveKind, search)
+  const visibleKinds = frontendOnly ? (['page'] as const) : (['page', 'endpoint'] as const)
   return (
     <div className={cx('next-development-guide-picker')}>
       <div className={cx('next-development-guide-picker-toolbar')}>
         <div className={cx('next-development-guide-picker-title')}>
-          <Text strong>全部页面与 API</Text>
+          <Text strong>{frontendOnly ? '全部页面' : '全部页面与 API'}</Text>
           <Text type="secondary">
             共 {targets.length} 项 · 已完成 {completed} 项
           </Text>
@@ -84,21 +88,23 @@ export default function DevelopmentTargetPicker({
             </Button>
           ))}
         </div>
-        <Select<TargetKindFilter>
-          aria-label="开发目标类型"
-          value={kind}
-          onChange={setKind}
-          options={[
-            { value: 'all', label: '全部类型' },
-            { value: 'page', label: '页面' },
-            { value: 'endpoint', label: 'API' }
-          ]}
-        />
+        {!frontendOnly ? (
+          <Select<TargetKindFilter>
+            aria-label="开发目标类型"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { value: 'all', label: '全部类型' },
+              { value: 'page', label: '页面' },
+              { value: 'endpoint', label: 'API' }
+            ]}
+          />
+        ) : null}
       </div>
       <Text type="secondary" className={cx('next-development-guide-picker-caption')}>
         展示全部开发目标，只有未开发项可以开始开发
       </Text>
-      {(['page', 'endpoint'] as const).map((targetKind) => {
+      {visibleKinds.map((targetKind) => {
         const items = filtered.filter((task) => task.kind === targetKind)
         return items.length ? (
           <section key={targetKind} aria-label={targetKind === 'page' ? '应用页面' : '应用 API'}>

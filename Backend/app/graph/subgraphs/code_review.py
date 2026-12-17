@@ -86,14 +86,14 @@ def _max_repair_attempts(state: ProjectState) -> int:
     return max(1, min(value, MAX_CODE_REVIEW_REPAIR_ITERATIONS))
 
 
-def _repair_path(value: Any) -> str:
+def _repair_path(value: Any, *, frontend_only: bool = False) -> str:
     """规范化并校验修复 Agent 返回的授权相对路径。"""
 
     normalized = str(value or "").strip().replace("\\", "/").lstrip("/")
     path = PurePosixPath(normalized)
     if not normalized or path.is_absolute() or ".." in path.parts:
         return ""
-    return normalized if is_code_review_change_path(normalized) else ""
+    return normalized if is_code_review_change_path(normalized, frontend_only=frontend_only) else ""
 
 
 def _required_repair_actions(issues: list[dict[str, Any]]) -> set[str]:
@@ -270,10 +270,13 @@ def code_scan(state: ProjectState) -> dict[str, Any]:
                             f"已完成模块中有 {side_skipped} 个文件已删除、缺失或不可读取，已跳过。"
                         )
     except Exception as exc:  # noqa: BLE001 - 子图边界统一转换为失败状态
+        from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+        scope_label = "前端" if is_frontend_only_workspace(workspace) else "前后端"
         return {
             "phase": "code_review",
             "status": "failed",
-            "message": "前后端代码审查失败。",
+            "message": f"{scope_label}代码审查失败。",
             "error": _safe_review_text(f"{type(exc).__name__}: {exc}", workspace),
             "code_review_result": {},
             "code_review_retry": _model_retry_payload(CODE_REVIEW_RETRY_SCAN),
@@ -330,10 +333,13 @@ def code_scan(state: ProjectState) -> dict[str, Any]:
             "code_review_events": ["code_scan"],
             "timeline": ["code_review", "code_scan"],
         }
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    scope_label = "前端" if is_frontend_only_workspace(workspace) else "前后端"
     return {
         "phase": "code_review",
         "status": "completed",
-        "message": result.get("summary") or "前后端代码审查完成，未发现需要处理的问题。",
+        "message": result.get("summary") or f"{scope_label}代码审查完成，未发现需要处理的问题。",
         "clarification": {},
         "code_review_result": result,
         "code_review_retry": {},
@@ -383,6 +389,10 @@ def code_review_repair(state: ProjectState) -> dict[str, Any]:
         }
     )
     workspace = workspace_from_state(state)
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    frontend_only = is_frontend_only_workspace(workspace)
+    capture_roots = ("frontend",) if frontend_only else _CODE_REVIEW_CAPTURE_ROOTS
     try:
         captured = capture_agent_file_changes(
             workspace=workspace,
@@ -395,7 +405,7 @@ def code_review_repair(state: ProjectState) -> dict[str, Any]:
                 workspace=workspace,
             ),
             ignored_dirs=_CODE_REVIEW_CAPTURE_IGNORED_DIRS,
-            included_roots=_CODE_REVIEW_CAPTURE_ROOTS,
+            included_roots=capture_roots,
         )
         repair_result = normalize_code_review_repair_result(captured.value)
     except Exception as exc:  # noqa: BLE001 - 修复 Agent 错误统一阻断项目启动
@@ -467,21 +477,21 @@ def code_review_repair(state: ProjectState) -> dict[str, Any]:
             attempt,
             retry_model_request=True,
         )
-    changed_paths = {path for path in captured_paths if _repair_path(path)}
+    changed_paths = {path for path in captured_paths if _repair_path(path, frontend_only=frontend_only)}
     reported_raw_paths = {
         str(item or "").strip().replace("\\", "/").lstrip("/")
         for item in repair_result.get("changed_files", [])
         if str(item or "").strip()
     }
-    reported_paths = {path for path in reported_raw_paths if _repair_path(path)}
-    if any(not _repair_path(path) for path in captured_paths):
+    reported_paths = {path for path in reported_raw_paths if _repair_path(path, frontend_only=frontend_only)}
+    if any(not _repair_path(path, frontend_only=frontend_only) for path in captured_paths):
         return _repair_failure(
             state,
             "CodeReviewRepairAgent 产生了越界项目变更。",
             attempt,
             retry_model_request=True,
         )
-    if any(not _repair_path(path) for path in reported_raw_paths):
+    if any(not _repair_path(path, frontend_only=frontend_only) for path in reported_raw_paths):
         return _repair_failure(
             state,
             "CodeReviewRepairAgent 返回了越界项目路径。",
@@ -593,6 +603,9 @@ def review_build_checks(state: ProjectState) -> dict[str, Any]:
         item.get("passed") is False and bool(item.get("required", item.get("blocking", True)))
         for item in results
     )
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    scope_label = "前端" if is_frontend_only_workspace(workspace) else "前后端"
     attempt = int(state.get("code_review_repair_iteration", 0) or 0)
     max_attempts = _max_repair_attempts(state)
     if passed:
@@ -601,7 +614,7 @@ def review_build_checks(state: ProjectState) -> dict[str, Any]:
         return {
             "phase": "code_review",
             "status": "completed",
-            "message": "代码修复完成，前后端构建检查通过。",
+            "message": f"代码修复完成，{scope_label}构建检查通过。",
             "clarification": {},
             "code_review_retry": {},
             "code_review_repair_status": "completed",
@@ -611,7 +624,7 @@ def review_build_checks(state: ProjectState) -> dict[str, Any]:
                 "iteration": attempt,
                 "max_iterations": max_attempts,
                 "requested_issue_count": len(_issues(state)),
-                "summary": "修复已执行，前后端构建检查通过。",
+                "summary": f"修复已执行，{scope_label}构建检查通过。",
                 "build_checks": _public_build_checks(results, workspace=workspace),
                 "failure": None,
             },
@@ -626,7 +639,7 @@ def review_build_checks(state: ProjectState) -> dict[str, Any]:
         return {
             "phase": "code_review",
             "status": "in_progress",
-            "message": f"前后端构建未通过，将进入第 {attempt + 1}/{max_attempts} 轮修复。",
+            "message": f"{scope_label}构建未通过，将进入第 {attempt + 1}/{max_attempts} 轮修复。",
             "clarification": {},
             "code_review_retry": {},
             "code_review_repair_status": "repairing",
@@ -647,7 +660,7 @@ def review_build_checks(state: ProjectState) -> dict[str, Any]:
     return {
         "phase": "code_review",
         "status": "failed",
-        "message": "代码修复后前后端构建仍未通过。",
+        "message": f"代码修复后{scope_label}构建仍未通过。",
         "error": _build_failure_summary(results, workspace=workspace),
         "clarification": {},
         "code_review_retry": {},
@@ -660,7 +673,7 @@ def review_build_checks(state: ProjectState) -> dict[str, Any]:
             "attempted_issue_ids": sorted(
                 str(item.get("id") or "") for item in _issues(state) if str(item.get("id") or "")
             ),
-            "summary": "代码修复后前后端构建仍未通过。",
+            "summary": f"代码修复后{scope_label}构建仍未通过。",
             "build_checks": _public_build_checks(results, workspace=workspace),
             "failure": _build_failure_summary(results, workspace=workspace),
         },
@@ -694,12 +707,15 @@ def _repair_failure(
 ) -> dict[str, Any]:
     """构造修复失败结果，确保外层主图进入统一失败处理。"""
 
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
     workspace = workspace_from_state(state)
+    scope_label = "前端" if is_frontend_only_workspace(workspace) else "前后端"
     safe_message = _safe_review_text(message, workspace)[:2_000]
     return {
         "phase": "code_review",
         "status": "failed",
-        "message": "前后端代码修复失败。",
+        "message": f"{scope_label}代码修复失败。",
         "error": safe_message,
         "clarification": {},
         "code_review_retry": (
@@ -757,13 +773,21 @@ def _public_build_checks(
 ) -> list[dict[str, Any]]:
     """裁剪构建结果为 CodeReviewCard 可展示的检查状态。"""
 
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    frontend_only = is_frontend_only_workspace(workspace)
     by_id = {
         str(item.get("id") or "").strip(): item
         for item in results
         if isinstance(item, dict) and str(item.get("id") or "").strip()
     }
     checks: list[dict[str, Any]] = []
-    for check_id, check_name, layer in _REVIEW_BUILD_CHECKS:
+    expected_checks = (
+        tuple(row for row in _REVIEW_BUILD_CHECKS if row[2] != "backend")
+        if frontend_only
+        else _REVIEW_BUILD_CHECKS
+    )
+    for check_id, check_name, layer in expected_checks:
         item = by_id.get(check_id)
         if item is None:
             # 前置检查失败或项目类型不适用时，仍保留固定行，避免 UI 缺少第三个步骤。

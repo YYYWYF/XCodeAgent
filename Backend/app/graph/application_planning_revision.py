@@ -45,6 +45,14 @@ def invalidated_downstream_planning_state() -> dict[str, Any]:
     """清空已被上游设计变更淘汰的当前 TechnicalPlan 及其确认投影。"""
 
     return {
+        "technical_planning_step": 0,
+        "technical_planning_inputs": {},
+        "technical_planning_setup_id": "",
+        "technical_planning_reached_step": 0,
+        "technical_planning_visited_step": 0,
+        "technical_planning_review_return": {},
+        "template_start_pending": False,
+        "template_reconcile_pending": False,
         "technical_plan": {},
         "technical_plan_json_path": "",
         "application_planning_recovery_boundary": {},
@@ -456,6 +464,8 @@ def begin_current_artifact_revision(
         **invalidation,
         "application_planning_confirmation": {},
         "template_bootstrap": {},
+        "template_start_pending": False,
+        "template_reconcile_pending": False,
         "design_change_submission": True,
         "design_change_request": instruction,
         "design_change_target": node_name,

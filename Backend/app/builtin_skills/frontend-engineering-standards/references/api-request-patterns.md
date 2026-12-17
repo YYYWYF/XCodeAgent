@@ -1,6 +1,6 @@
 # API 请求与页面消费
 
-真实传输复用模板 `src/apis/service.ts`。GET 查询参数通过 `config.params` 传递，POST 请求体作为第二参数，DELETE 的配置可携带 `params` 或契约要求的 `data`。模板 service 校验后端响应并直接返回业务 `body`。
+真实传输复用模板 `src/apis/service.ts`。GET 查询参数通过 `config.params` 传递，POST 请求体作为第二参数，DELETE 的配置可携带 `params` 或契约要求的 `data`。响应解包与错误协议以当前工程 `/frontend/AGENTS.md` 与 `src/apis/service.ts` 为准（默认双端模板校验响应并直接返回业务 `body`；纯前端模板直接透传外部接口原始 `response.data`，由各 API 模块按外部契约解析）。
 
 ```ts
 // src/apis/orderApi.ts

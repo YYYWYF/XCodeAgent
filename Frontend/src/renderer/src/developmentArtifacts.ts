@@ -50,30 +50,38 @@ export function developmentDisplayStatus(progress?: DevelopmentArtifactProgress)
     && progress.changeStatus !== 'unchanged' ? progress.changeStatus : progress?.initialDevelopmentStatus || 'pending'
 }
 
-/** 只统计页面与 Endpoint；规划实体不参与开发完成比例或阶段门禁。 */
-export function developmentArtifactTotals(artifacts: DevelopmentArtifacts): {
+/** 只统计页面与 Endpoint；纯前端模式仅统计页面，规划实体不参与开发完成比例或阶段门禁。 */
+export function developmentArtifactTotals(
+  artifacts: DevelopmentArtifacts,
+  options?: { frontendOnly?: boolean }
+): {
   completed: number
   total: number
 } {
-  const records = [
-    ...Object.values(artifacts.pages),
-    ...Object.values(artifacts.endpoints).flatMap((endpoints) => Object.values(endpoints))
-  ]
+  const records = options?.frontendOnly
+    ? Object.values(artifacts.pages)
+    : [
+        ...Object.values(artifacts.pages),
+        ...Object.values(artifacts.endpoints).flatMap((endpoints) => Object.values(endpoints))
+      ]
   const required = records.filter((record) => record.initialDevelopmentStatus !== 'skipped')
   return { completed: developmentCompletedCount(required), total: required.length }
 }
 
-/** 按当前正式目录统计页面和 Endpoint，清空迭代目录时不沿用旧完成事实，也不计入规划实体。 */
+/** 按当前正式目录统计页面和 Endpoint（纯前端模式仅统计页面），清空迭代目录时不沿用旧完成事实，也不计入规划实体。 */
 export function developmentPlanningTotals(
   pages: DevelopmentPlanningPageOption[],
   contracts: DevelopmentPlanningApiContract[],
-  artifacts?: DevelopmentArtifacts
+  artifacts?: DevelopmentArtifacts,
+  options?: { frontendOnly?: boolean }
 ): { completed: number; total: number } {
-  const records = [
-    ...pages.map((page) => artifacts?.pages[page.pageId]),
-    ...contracts.flatMap((contract) => contract.endpoints.map(
-      (endpoint) => artifacts?.endpoints[endpoint.apiContractId || contract.id]?.[endpoint.id]
-    ))
-  ]
+  const records = options?.frontendOnly
+    ? pages.map((page) => artifacts?.pages[page.pageId])
+    : [
+        ...pages.map((page) => artifacts?.pages[page.pageId]),
+        ...contracts.flatMap((contract) => contract.endpoints.map(
+          (endpoint) => artifacts?.endpoints[endpoint.apiContractId || contract.id]?.[endpoint.id]
+        ))
+      ]
   return { completed: developmentCompletedCount(records), total: records.length }
 }

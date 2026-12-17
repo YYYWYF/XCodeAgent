@@ -36,6 +36,12 @@ class WorkspaceTemplateStatus(StrEnum):
     """已有工程痕迹但与当前请求不一致或不完整：不得覆盖，由调用方报明确错误。"""
 
 
+def _is_frontend_only(requested_config: dict[str, Any]) -> bool:
+    """仅当模板请求显式标记 frontendOnly=True 时判定为纯前端模式。"""
+
+    return isinstance(requested_config, dict) and requested_config.get("frontendOnly") is True
+
+
 def classify_workspace_template(
     workspace: str | Path,
     *,
@@ -51,11 +57,15 @@ def classify_workspace_template(
     """
 
     root = Path(workspace).expanduser().resolve()
+    frontend_only = _is_frontend_only(requested_config)
+    expected_roots = ("frontend", ".git") if frontend_only else _MANAGED_ROOT_NAMES
     state = _load_template_state_or_none(root)
     present_roots = [
         name for name in _MANAGED_ROOT_NAMES if (root / name).exists() or (root / name).is_symlink()
     ]
-    if state is None or len(present_roots) < len(_MANAGED_ROOT_NAMES):
+    if frontend_only and "backend" in present_roots:
+        return WorkspaceTemplateStatus.STALE
+    if state is None or not all(name in present_roots for name in expected_roots):
         # 完全没有工程痕迹才需要真正拉取；只留下一半痕迹属于状态不一致，
         # 交给调用方报明确错误，绝不静默覆盖。
         return (
@@ -63,9 +73,9 @@ def classify_workspace_template(
         )
     try:
         _validate_formal_artifacts(root)
-        _validate_template_roots(root)
+        _validate_template_roots(root, frontend_only=frontend_only)
         _validate_requested_capabilities(state, requested_config)
-        _validate_entrypoints(root)
+        _validate_entrypoints(root, frontend_only=frontend_only)
         _validate_staging_absent(root)
     except ValueError:
         # 正式产物未确认、入口缺失、能力不匹配、staging 残留等一律视为不可沿用。
@@ -93,11 +103,12 @@ def validate_workspace_bootstrap_readiness(
     root = Path(workspace).expanduser().resolve()
     if not root.is_dir() or root.is_symlink():
         raise WorkspaceBootstrapReadinessError("Workspace 必须是非符号链接目录。")
+    frontend_only = _is_frontend_only(requested_config)
     _validate_formal_artifacts(root)
-    _validate_template_roots(root)
+    _validate_template_roots(root, frontend_only=frontend_only)
     state = load_template_state(root)
     _validate_requested_capabilities(state, requested_config)
-    _validate_entrypoints(root)
+    _validate_entrypoints(root, frontend_only=frontend_only)
     _validate_staging_absent(root)
     (git_manager or BootstrapGitManager()).verify_baseline(root)
 
@@ -121,13 +132,16 @@ def _validate_formal_artifacts(workspace: Path) -> None:
         raise WorkspaceBootstrapReadinessError("正式产物未确认，不能完成 Workspace Bootstrap。")
 
 
-def _validate_template_roots(workspace: Path) -> None:
-    """确认两个模板根与 Git 元数据是受管的真实目录。"""
+def _validate_template_roots(workspace: Path, *, frontend_only: bool = False) -> None:
+    """确认当前模式要求的模板根与 Git 元数据是受管的真实目录。"""
 
-    for name in ("frontend", "backend", ".git"):
+    expected_roots = ("frontend", ".git") if frontend_only else ("frontend", "backend", ".git")
+    for name in expected_roots:
         path = workspace / name
         if not path.is_dir() or path.is_symlink():
             raise WorkspaceBootstrapReadinessError(f"Bootstrap 缺少有效 {name}。")
+    if frontend_only and ((workspace / "backend").exists() or (workspace / "backend").is_symlink()):
+        raise WorkspaceBootstrapReadinessError("纯前端工作区不应包含 backend 目录。")
 
 
 def _validate_requested_capabilities(state: dict[str, Any], requested_config: dict[str, Any]) -> None:
@@ -165,14 +179,16 @@ def _enabled_requested_capabilities(requested_config: dict[str, Any]) -> dict[st
     return {capability_id: enabled[capability_id] for capability_id in sorted(enabled)}
 
 
-def _validate_entrypoints(workspace: Path) -> None:
-    """验证前后端最小真实入口，避免空目录或仅占位文件成为 READY。"""
+def _validate_entrypoints(workspace: Path, *, frontend_only: bool = False) -> None:
+    """验证当前模式的最小真实入口；纯前端模式仅验证前端入口，不要求后端目录。"""
 
     package_json = workspace / "frontend/package.json"
-    pom = workspace / "backend/pom.xml"
-    java_root = workspace / "backend/src/main/java"
     if not package_json.is_file() or package_json.is_symlink():
         raise WorkspaceBootstrapReadinessError("Bootstrap 缺少 frontend/package.json。")
+    if frontend_only:
+        return
+    pom = workspace / "backend/pom.xml"
+    java_root = workspace / "backend/src/main/java"
     if not pom.is_file() or pom.is_symlink():
         raise WorkspaceBootstrapReadinessError("Bootstrap 缺少 backend/pom.xml。")
     if not java_root.is_dir() or java_root.is_symlink() or not any(
@@ -201,7 +217,7 @@ def _artifact_confirmation_status(path: Path, *, expected_artifact_type: str | N
             value = read_prd_index(path).index
         elif path.name == "technical-plan.json":
             from app.workspace.technical_plan_documents import read_technical
-            value = read_technical(path).index
+            value = read_technical(path).plan
         else:
             value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

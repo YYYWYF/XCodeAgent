@@ -1585,7 +1585,9 @@ function setupWorkspaceIpc(): void {
         currentAuth?.enable !== nextAuth?.enable ||
         JSON.stringify(currentAuth?.yht) !== JSON.stringify(nextAuth?.yht) ||
         currentAuthorization?.enabled !== nextAuthorization?.enabled ||
-        JSON.stringify(currentAuthorization?.initialAdministratorSubjects) !== JSON.stringify(nextAuthorization?.initialAdministratorSubjects)
+        JSON.stringify(currentAuthorization?.initialAdministratorSubjects) !== JSON.stringify(nextAuthorization?.initialAdministratorSubjects) ||
+        JSON.stringify(current.engineering) !== JSON.stringify(nextApplication.engineering) ||
+        JSON.stringify(current.runiu) !== JSON.stringify(nextApplication.runiu)
       if (managedChanged) {
         throw new Error('已生成应用的配置字段必须通过后端统一配置操作提交。')
       }

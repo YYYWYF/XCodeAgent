@@ -157,6 +157,15 @@ def verify_features(
             raise
         raise VerificationExecutionError("验收模型初始化失败，请检查模型配置后重试。") from error
 
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    system_prompt = SYSTEM
+    if is_frontend_only_workspace(root):
+        system_prompt += (
+            "\n当前应用为纯前端工程（仅包含 frontend/，无本地 backend/ 源码，业务接口由外部后端提供）。"
+            "仅核验前端请求参数组装、外部 API 调用、响应渲染与客户端交互状态；"
+            "不得因缺少本地服务端实现、服务端持久化或服务端过滤代码而判定前端功能缺失。"
+        )
     limited = len(paths) > MAX_SOURCE_FILES
     paths = paths[:MAX_SOURCE_FILES]
     catalog = "\n".join(f"{n} {name}" for n, name in enumerate(paths, 1))
@@ -167,7 +176,7 @@ def verify_features(
         checks = {key: [row.id, row.title] for key, row in pending.items()}
         refs: dict[str, Evidence] = {}
         problems: dict[int, str] = {}
-        messages = [SystemMessage(content=SYSTEM), HumanMessage(content=(
+        messages = [SystemMessage(content=system_prompt), HumanMessage(content=(
             f"页面与职责\n{context}\n验收序号、标识与原文\n{json.dumps(checks, ensure_ascii=False)}"
             f"\n源码编号\n{catalog}"))]
         for turn in range(INSPECTION_ROUNDS + SUBMISSION_ROUNDS):

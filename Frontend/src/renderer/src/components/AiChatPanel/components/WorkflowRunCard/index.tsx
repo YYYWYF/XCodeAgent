@@ -211,6 +211,7 @@ export default function WorkflowRunCard({
 }: WorkflowRunCardProps): ReactElement | null {
   const documents = useWorkflowDocuments(sourceWorkflow, workspaceRoot, !disabled)
   const workflow = documents.workflow
+  const isFrontendOnly = application?.engineering?.type === 'frontend'
   const { phase: currentWorkbenchPhase } = useWorkbenchPhase()
   const status = String(workflow.summary.status || 'unknown')
   const clarification = workflowClarification(workflow)
@@ -501,6 +502,7 @@ export default function WorkflowRunCard({
           repair={codeReviewRepair}
           scan={codeReviewScan}
           running={workflow.summary.phase === 'code_review' && status === 'running'}
+          frontendOnly={isFrontendOnly}
           canRepair={
             codeReviewRepairConfirmation &&
             !disabled &&
@@ -514,7 +516,7 @@ export default function WorkflowRunCard({
           }
         />
       )}
-      {projectLaunch && <ProjectLaunchCard workflow={workflow} />}
+      {projectLaunch && <ProjectLaunchCard workflow={workflow} frontendOnly={isFrontendOnly} />}
       {applicationConfigPrerequisite && application ? (
         <ApplicationConfigPrerequisiteCard
           application={application}
@@ -594,6 +596,7 @@ export default function WorkflowRunCard({
           ) : revisionDraftBinding && requiresConfirmation ? (
             <RevisionDraftReview
               disabled={disabled || interactionAvailability !== 'active'}
+              frontendOnly={isFrontendOnly}
               technicalPlan={technicalPlanObject || {}}
               baseline={technicalPlanBaseline}
               productPlan={productPlanObject || {}}
@@ -605,6 +608,8 @@ export default function WorkflowRunCard({
                 })
               }
             />
+          ) : planningStageEntry && clarification.technicalPlanningStep ? (
+            <Alert type="info" showIcon message="请在应用产物的「技术规划」中确认当前步骤。" />
           ) : planningStageEntry && !planningStageDesignView ? (
             <PlanningStageEntryCard
               disabled={
@@ -620,6 +625,7 @@ export default function WorkflowRunCard({
           ) : testPhaseConfirmation && requiresConfirmation ? (
             <TestPhaseConfirmationCard
               disabled={disabled || interactionAvailability !== 'active'}
+              frontendOnly={isFrontendOnly}
               message={clarification?.message}
               onSubmit={() =>
                 onSubmitClarification?.(workflow, {
@@ -635,6 +641,7 @@ export default function WorkflowRunCard({
             <ReviewPhaseConfirmationCard
               disabled={disabled || interactionAvailability !== 'active'}
               diffFileCount={Number(clarification?.diffReviewFileCount || 0)}
+              frontendOnly={isFrontendOnly}
               onSubmit={(reviewMode) =>
                 onSubmitClarification?.(workflow, {
                   review_phase_confirmation: {
@@ -673,6 +680,7 @@ export default function WorkflowRunCard({
             />
           ) : unitTestConfirmation && requiresConfirmation ? (
             <UnitTestConfirmationPanel
+              frontendOnly={isFrontendOnly}
               disabled={disabled || interactionAvailability !== 'active'}
               message={clarification?.message}
               onSubmit={(decision) =>
@@ -734,6 +742,8 @@ export default function WorkflowRunCard({
               }
               statements={databaseApproval.statements}
             />
+          ) : clarification?.mode === 'technical_plan_confirmation' && currentWorkbenchPhase === 'planning' ? (
+            <Alert type="info" showIcon message="请在应用产物的「技术规划」中审阅并确认当前草稿。" />
           ) : !uiDesignArtifactView && artifactConfirmation && (requiresConfirmation || clarification?.mode === 'technical_plan_confirmation') ? (
             clarification?.mode === 'requirement_document_confirmation' ? (
               <RequirementSpecConfirmationCard

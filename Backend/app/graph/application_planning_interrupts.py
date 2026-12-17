@@ -78,18 +78,29 @@ def application_planning_review_payload(
     )
     clarification = state.get("clarification")
     if node_name == "planning_stage_entry":
+        step = int(state.get("technical_planning_step") or 0)
         clarification = {
             "mode": "planning_stage_entry_confirmation",
             "status": "requires_user_input",
             "question_schema": "devagentstudio.planning-stage-entry.v1",
             "questions": [],
             "assumptions": [],
-            "message": "UI 设计已确认。请确认是否进入计划阶段并开始生成技术规划。",
+            "message": "请在应用产物中完成当前技术规划步骤。" if step else "UI 设计已确认。请进入计划阶段配置技术规划。",
+            "technicalPlanningStep": step,
+            "technicalPlanningReachedStep": max(step, state.get("technical_planning_reached_step") or 0),
+            "technicalPlanningVisitedStep": max(step, state.get("technical_planning_visited_step") or 0),
+            "planningInputs": state.get("technical_planning_inputs", {}) if step else {},
         }
     revision_source = {
         "artifact": artifact_value,
         "clarification": clarification,
     }
+    if node_name == "planning_stage_entry":
+        # 导航进度仅用于步骤条展示，不参与当前步骤的确认身份。
+        revision_source["clarification"] = {key: value for key, value in clarification.items()
+                                            if key not in {"technicalPlanningReachedStep", "technicalPlanningVisitedStep"}}
+    if node_name == "planning_stage_entry" and state.get("technical_planning_setup_id"):
+        revision_source["setupId"] = state["technical_planning_setup_id"]
     if artifact == "technical_plan" and state.get("technical_plan_source_sha256"):
         revision_source["sourceSha256"] = state["technical_plan_source_sha256"]
     revision = application_planning_artifact_revision(revision_source)
@@ -132,11 +143,8 @@ def validate_application_planning_review_action(
         return
 
     if effective_node_name == "planning_stage_entry":
-        if mode != "planning_stage_entry_confirmation" or submission.action not in {"enter_planning", "ui_action"}:
-            raise ValueError(
-                "等待进入计划阶段门禁只允许 action=enter_planning、恢复已跳过设计稿或设计变更。"
-            )
-        if submission.action == "ui_action":
+        step = int(clarification.get("technicalPlanningStep") or 0)
+        if not step and submission.action == "ui_action":
             ui_action = submission.ui_action or {}
             page_id = str(ui_action.get("pageId") or "").strip()
             designs = state.get("ui_designs")
@@ -150,6 +158,16 @@ def validate_application_planning_review_action(
                 or not target or target.get("status") != "skipped"
             ):
                 raise ValueError("只能恢复当前设计清单中已跳过的页面。")
+            return
+        expected = "confirm_planning_step" if step else "enter_planning"
+        if step > 1 and submission.action == "back_to_technical_configuration" and not submission.answers:
+            return
+        if submission.action != expected:
+            raise ValueError("请在技术规划产物页确认当前步骤。" if step else "计划阶段入口只允许 action=enter_planning、恢复已跳过设计稿或设计变更。")
+        if step:
+            from app.services.technical_planning_configuration import validate_step_confirmation
+
+            validate_step_confirmation(state, step, submission.answers)
         return
 
     if submission.action == "answer":
@@ -169,6 +187,14 @@ def validate_application_planning_review_action(
         return
 
     expected_mode = CONFIRMATION_MODE_BY_ARTIFACT.get(artifact)
+    if artifact == "technical_plan" and submission.action == "back_to_technical_configuration" and not submission.answers:
+        if mode in {
+            "technical_plan_confirmation",
+            "technical_plan_generation_error",
+            "project_plan_dependency_validation_error",
+            "project_plan_revision_required",
+        }:
+            return
     if submission.action == "revise" and mode in {
         "technical_plan_generation_error",
         "project_plan_dependency_validation_error",
@@ -180,12 +206,6 @@ def validate_application_planning_review_action(
         raise ValueError(
             f"当前 {artifact} clarification.mode={mode or 'unknown'} 不允许 action={submission.action}。"
         )
-    if submission.action == "edit_technical_plan":
-        if (artifact != "technical_plan" or not state.get("technical_plan_source_sha256")
-                or submission.answers["sourceSha256"] != state["technical_plan_source_sha256"]
-                or (state.get("technical_plan") or {}).get("confirmation_status") != "pending_user_confirmation"):
-            raise ValueError("请重新打开当前待确认的技术规划后再编辑。")
-        return
     if artifact == "technical_plan" and state.get("technical_plan_source_sha256"):
         from app.graph.nodes.technical_plan_edit import current_technical_draft
 
@@ -219,6 +239,11 @@ def prepare_application_planning_review_resume(
 
     payload = application_planning_review_payload(state, node_name)
     submission = ApplicationPlanningInteraction.model_validate(interrupt(payload))
+    if node_name == "planning_stage_entry":
+        # AG-UI 已将动作与 checkpoint 挂起的原门逐项核对；节点重跑沿用同一份门身份。
+        resume_gate = ((config or {}).get("metadata") or {}).get("planning_resume_gate")
+        if isinstance(resume_gate, dict) and resume_gate.get("phase") == node_name:
+            payload = {**payload, **resume_gate}
     from app.services.document_review_assets import require_current_document_review
     require_current_document_review(state)
     if submission.gate_id != payload["gateId"]:
@@ -229,20 +254,20 @@ def prepare_application_planning_review_resume(
         raise ValueError("待确认产物已经更新，请基于最新版本重新提交。")
 
     effective_node_name = _effective_application_planning_review_node(state, node_name)
-    validate_application_planning_review_action(state, effective_node_name, submission)
+    saved_step = None
+    if effective_node_name == "planning_stage_entry" and submission.action == "confirm_planning_step":
+        from app.workspace.planning_input_documents import read_planning_inputs
+
+        receipt = submission.answers.get("technicalPlanningStep")
+        step = state.get("technical_planning_step")
+        if (not isinstance(receipt, dict) or set(receipt) != {"step", "singleContract", "affectedStep"}
+                or receipt["step"] != step or type(receipt["singleContract"]) is not bool
+                or (receipt["singleContract"] and step != 3) or receipt["affectedStep"] not in {None, 2, 3, 4}):
+            raise ValueError("技术规划确认已更新，请刷新后重新确认。")
+        saved_step = read_planning_inputs(state["workspace"]), receipt
+    else:
+        validate_application_planning_review_action(state, effective_node_name, submission)
     runtime_update = _application_planning_runtime_update(config)
-    if submission.action == "edit_technical_plan":
-        from app.graph.nodes.technical_plan_edit import save_technical_edit
-
-        # 校验失败也回到当前审阅门，避免下一次提交重放失败输入。
-        try:
-            edit = save_technical_edit(state, submission.answers["markdown"], submission.answers["sourceSha256"])
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            edit = {"technical_plan_edit_error": str(exc)[:700], "status": "requires_user_input",
-                    "phase": "technical_planning", "application_planning_interaction": {}}
-        return ApplicationPlanningReviewResumeDecision(update={**runtime_update, **edit},
-                                                       target_node="technical_planning_review")
-
     if submission.action == "revise" and effective_node_name == "requirement_document":
         # 待确认需求卡是明确修改授权，直接进入合并需求生成，不再让分类器选择整份重生成。
         revision = begin_current_artifact_revision(state, node_name="requirements", request=submission.request)
@@ -294,6 +319,9 @@ def prepare_application_planning_review_resume(
         and submission.is_technical_planning_retry()
         and payload.get("clarification", {}).get("mode") == "technical_plan_generation_error"
     )
+    if (effective_node_name == "technical_planning" and state.get("technical_planning_inputs")
+            and submission.action == "revise" and not retry_control):
+        raise ValueError("请返回技术配置，修改并确认对应的清单或契约后重新汇总。")
     if submission.action in {"answer", "revise"} and submission.request.strip() and not retry_control:
         business_request = submission.request.strip()
     technical_answer = (
@@ -336,14 +364,86 @@ def prepare_application_planning_review_resume(
                 update=update,
                 target_node="ui_confirmation",
             )
+        step = int(state.get("technical_planning_step") or 0)
+        if submission.action == "back_to_technical_configuration":
+            step = 0
+        next_step = step + 1
+        if saved_step is not None:
+            inputs, confirmation = saved_step
+            update["technical_planning_inputs"] = inputs
+            if step == 1 and state.get("workspace"):
+                # 技术配置步骤 1 可能更新了页面根路由并重编 product.json / ui-designs.json，
+                # 同步刷新 checkpoint 中的上游产物，使后续步骤与规划生成使用最新页面路径。
+                from pathlib import Path
+                from app.branding import WORKSPACE_ARTIFACT_DIR
+                from app.workspace.prd_documents import PRD, PRODUCT, read_prd
+
+                artifact_dir = Path(state["workspace"]).expanduser().resolve() / WORKSPACE_ARTIFACT_DIR
+                if (artifact_dir / PRD).is_file() and (artifact_dir / PRODUCT).is_file():
+                    refreshed_prd = read_prd(artifact_dir)
+                    update["requirement_spec"] = refreshed_prd.spec
+                    update["product_plan"] = refreshed_prd.plan
+                ui_path = artifact_dir / "specs" / "ui-designs.json"
+                if ui_path.is_file():
+                    import json
+
+                    try:
+                        update["ui_designs"] = json.loads(ui_path.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        pass
+            # 单接口确认只更新当前门，全部契约确认后由用户主动进入下一步。
+            if confirmation["singleContract"]:
+                next_step = 3
+            reached = max(step, state.get("technical_planning_reached_step") or 0)
+            affected = confirmation["affectedStep"]
+            if affected is not None:
+                reached = min(reached, affected)
+                update.update(technical_planning_review_return={}, technical_plan={}, technical_plan_diff={},
+                              technical_plan_json_path="", technical_plan_source_sha256="",
+                              technical_plan_candidate={}, technical_plan_candidate_markdown="",
+                              technical_plan_resource_review=None,
+                              technical_plan_candidate_diff={}, technical_plan_candidate_sha256="",
+                              technical_plan_repair_candidate={}, technical_plan_repair_errors=[],
+                              project_plan={}, project_plan_path="", project_plan_json_path="",
+                              template_start_pending=False, template_reconcile_pending=False,
+                              application_planning_confirmation={}, application_planning_recovery_boundary={})
+            update["technical_planning_reached_step"] = max(next_step, reached)
+            update["technical_planning_visited_step"] = max(
+                step, reached, state.get("technical_planning_visited_step") or 0,
+            )
+        if step < 4:
+            return ApplicationPlanningReviewResumeDecision(
+                update={**update, "technical_planning_step": next_step,
+                        "technical_planning_setup_id": uuid4().hex,
+                        "phase": "planning_stage_entry", "status": "requires_user_input"},
+                target_node="planning_stage_entry",
+            )
         update["application_planning_recovery_boundary"] = _technical_input_boundary(
-            operation=ApplicationPlanningOperation.INITIAL,
+            operation=(
+                ApplicationPlanningOperation.REGENERATE
+                if isinstance(state.get("technical_plan"), dict) and state.get("technical_plan")
+                else ApplicationPlanningOperation.INITIAL
+            ),
             gate_id=payload["gateId"],
             artifact_revision=payload["artifactRevision"],
         )
+        update["technical_planning_review_return"] = {}
+        update["technical_planning_reached_step"] = 4
         return ApplicationPlanningReviewResumeDecision(
             update=update,
             target_node="technical_planning_begin",
+        )
+    if effective_node_name == "technical_planning" and submission.action == "back_to_technical_configuration":
+        return ApplicationPlanningReviewResumeDecision(
+            update={
+                **update,
+                "technical_planning_step": 1,
+                "technical_planning_setup_id": uuid4().hex,
+                "phase": "planning_stage_entry",
+                "status": "requires_user_input",
+                "clarification": {},
+            },
+            target_node="planning_stage_entry",
         )
     if effective_node_name == "requirement_document":
         # 阶段入口会重读磁盘，提前冻结用户看到的文档指纹。
@@ -548,7 +648,7 @@ def route_planning_stage_entry(state: ProjectState) -> str:
     """从入口 checkpoint 读取服务端决定的 TechnicalPlan begin 后继。"""
 
     target = str(state.get("application_planning_review_route") or "").strip()
-    if target not in {"technical_planning_begin", "ui_confirmation", "design_intent_analysis"}:
+    if target not in {"planning_stage_entry", "ui_confirmation", "technical_planning_begin", "design_intent_analysis"}:
         raise ApplicationPlanningRoutingError("计划阶段入口缺少合法的服务端路由事实。")
     return target
 
@@ -561,6 +661,7 @@ def route_technical_planning_review(state: ProjectState) -> str:
         "technical_planning_begin",
         "technical_planning_confirm",
         "technical_planning_review",
+        "planning_stage_entry",
         "design_intent_analysis",
     }:
         raise ApplicationPlanningRoutingError(

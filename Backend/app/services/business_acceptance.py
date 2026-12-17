@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from app.services.api_schema_refs import resolve_body_schema
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -1492,7 +1493,7 @@ def _schema_descriptor(schemas: dict[str, Any], schema_ref: Any) -> dict[str, An
             result["items"] = visit(value.get("items"), depth + 1) or {}
         return result
 
-    return visit(schemas.get(name), 0)
+    return visit(resolve_body_schema(schemas, name), 0)
 
 
 def _project_parameters(value: Any) -> list[dict[str, Any]]:

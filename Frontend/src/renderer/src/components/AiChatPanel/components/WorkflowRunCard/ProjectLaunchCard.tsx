@@ -22,6 +22,8 @@ const { Text } = Typography
 
 type Props = {
   workflow: WorkflowRunPayload
+  /** 纯前端工程模式：启动步骤清单隐藏后端服务步骤。 */
+  frontendOnly?: boolean
 }
 
 type StepState = 'pending' | 'running' | 'completed' | 'failed'
@@ -58,7 +60,7 @@ const FAILED_STAGE_LABELS: Record<string, string> = {
 }
 
 /** 展示项目启动节点的运行、完成与失败状态，包含预览入口和错误详情。 */
-export default function ProjectLaunchCard({ workflow }: Props): ReactElement {
+export default function ProjectLaunchCard({ workflow, frontendOnly = false }: Props): ReactElement {
   const status = String(workflow.summary.status || '')
   const launch = workflow.summary.launchResult
   const previewUrl = normalizePreviewUrl(String(workflow.summary.previewUrl || ''))
@@ -126,17 +128,19 @@ export default function ProjectLaunchCard({ workflow }: Props): ReactElement {
       </header>
 
       <ol className={cx('project-launch-steps')}>
-        {LAUNCH_STEPS.map((step, index) => (
-          <li className={cx('project-launch-step', stepStates[index])} key={step.key}>
-            <span className={cx('project-launch-step-icon')} aria-hidden="true">
-              {stepStateIcon(stepStates[index])}
-            </span>
-            <Text className={cx('project-launch-step-label')}>{step.label}</Text>
-            <Text className={cx('project-launch-step-state')} type="secondary">
-              {stepStateText(stepStates[index])}
-            </Text>
-          </li>
-        ))}
+        {LAUNCH_STEPS.map((step, index) => ({ step, state: stepStates[index] }))
+          .filter(({ step }) => !(frontendOnly && step.key === 'backend'))
+          .map(({ step, state }) => (
+            <li className={cx('project-launch-step', state)} key={step.key}>
+              <span className={cx('project-launch-step-icon')} aria-hidden="true">
+                {stepStateIcon(state)}
+              </span>
+              <Text className={cx('project-launch-step-label')}>{step.label}</Text>
+              <Text className={cx('project-launch-step-state')} type="secondary">
+                {stepStateText(state)}
+              </Text>
+            </li>
+          ))}
       </ol>
 
       {completed && previewUrl && (

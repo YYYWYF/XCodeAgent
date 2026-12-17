@@ -94,21 +94,28 @@ def render_test_report_markdown(
     state: dict[str, Any], test_report: dict[str, Any]
 ) -> str:
     """把最新集成质量门结果渲染为精简、安全的 Markdown 测试报告。"""
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
 
     workspace = workspace_root(state)
+    frontend_only = is_frontend_only_workspace(workspace)
+    rows = (
+        (("frontend_build", "前端构建检查"),)
+        if frontend_only
+        else (
+            ("frontend_build", "前端构建检查"),
+            ("backend_build", "后端构建检查"),
+            ("backend_startup", "后端启动检查"),
+        )
+    )
     lines = [
         "# 测试报告",
         "",
-        "## 1. 前后端构建与后端启动检查",
+        "## 1. 前端构建检查" if frontend_only else "## 1. 前后端构建与后端启动检查",
         "",
         "| 检查 | 状态 | 结果摘要 |",
         "| --- | --- | --- |",
     ]
-    for check_id, name in (
-        ("frontend_build", "前端构建检查"),
-        ("backend_build", "后端构建检查"),
-        ("backend_startup", "后端启动检查"),
-    ):
+    for check_id, name in rows:
         check = _check_by_id(test_report, check_id)
         evidence = (
             _safe_report_text(check.get("evidence"), workspace=workspace)

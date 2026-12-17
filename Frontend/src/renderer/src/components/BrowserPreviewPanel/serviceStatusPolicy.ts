@@ -163,6 +163,8 @@ export function previewServiceBadge(input: {
   runtimeStatus: PreviewServiceState
   /** 外部托管预览的已知状态；不传表示该预览归工作台预览运行时管。 */
   externalStatus?: PreviewServiceState
+  /** 纯前端工程模式：工具提示仅描述前端服务。 */
+  frontendOnly?: boolean
 }): PreviewServiceBadge {
   const externallyManaged = input.externalStatus !== undefined
   const status = input.externalStatus ?? input.runtimeStatus
@@ -172,6 +174,8 @@ export function previewServiceBadge(input: {
     interactive: !externallyManaged && input.hasServiceControl,
     tooltip: externallyManaged
       ? '该版本的预览由独立服务提供，不归工作台预览运行时管理'
-      : '查看前后端服务状态、重启与诊断日志'
+      : input.frontendOnly
+        ? '查看前端服务状态、重启与诊断日志'
+        : '查看前后端服务状态、重启与诊断日志'
   }
 }

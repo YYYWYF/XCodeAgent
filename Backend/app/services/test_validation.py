@@ -70,6 +70,7 @@ def create_revision_requests(
     test_results: list[dict[str, Any]],
     *,
     source: str = "integration_test",
+    frontend_only: bool = False,
 ) -> list[dict[str, Any]]:
     """把阻塞检查失败转换为带阶段来源的修复请求。"""
 
@@ -93,13 +94,20 @@ def create_revision_requests(
             "status": "pending",
         }
         for result in failed_results
-        for owners in [_check_repair_owners(result, source)]
+        for owners in [_check_repair_owners(result, source, frontend_only=frontend_only)]
     ]
 
 
-def _check_repair_owners(result: dict[str, Any], source: str) -> list[str]:
-    """二次修改的重启展示层可与实际故障责任方不同。"""
+def _check_repair_owners(
+    result: dict[str, Any],
+    source: str,
+    *,
+    frontend_only: bool = False,
+) -> list[str]:
+    """二次修改的重启展示层可与实际故障责任方不同；纯前端模式只归属前端。"""
 
+    if frontend_only:
+        return ["frontend"]
     owner = result.get("repair_owner")
     if source == "direct_fix_validation" and owner in ("frontend", "backend"):
         return [owner]
@@ -120,10 +128,15 @@ def evaluate_quality_gate(
     *,
     test_results: list[dict[str, Any]],
     source: str = "integration_test",
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
     """按指定阶段评估质量门禁，并在修复请求中保留阶段归属。"""
 
-    revision_requests = create_revision_requests(test_results, source=source)
+    revision_requests = create_revision_requests(
+        test_results,
+        source=source,
+        frontend_only=frontend_only,
+    )
     passed = all(
         bool(result["passed"]) or not _result_is_blocking(result)
         for result in test_results

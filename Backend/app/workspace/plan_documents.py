@@ -827,6 +827,16 @@ def render_project_plan_markdown(plan: dict[str, Any]) -> str:
         if plan.get("artifact_type") == TECHNICAL_PLAN_ARTIFACT_TYPE
         else "总体计划书"
     )
+    architecture_lines = [f"- 前端：{architecture.get('frontend', '待补充前端架构')}"]
+    if architecture.get("backend"):
+        architecture_lines.append(f"- 后端：{architecture['backend']}")
+        architecture_lines.append(f"- 后端技术栈：{backend_stack_text}")
+    if architecture.get("data"):
+        architecture_lines.append(f"- 数据：{architecture['data']}")
+    if architecture.get("testing"):
+        architecture_lines.append(f"- 测试：{architecture['testing']}")
+    architecture_section = "\n".join(architecture_lines)
+
     return f"""# {app.get('name', '未命名应用')}{document_title}
 
 ## 项目概述
@@ -850,11 +860,7 @@ def render_project_plan_markdown(plan: dict[str, Any]) -> str:
 
 ## 技术架构
 
-- 前端：{architecture.get('frontend', '待补充前端架构')}
-- 后端：{architecture.get('backend', '待补充后端架构')}
-- 后端技术栈：{backend_stack_text}
-- 数据：{architecture.get('data', '待补充数据架构')}
-- 测试：{architecture.get('testing', '待补充测试策略')}
+{architecture_section}
 
 ## 详细设计
 
@@ -957,7 +963,7 @@ def commit_technical_plan_document(
     expected_source: str = "",
     expected_plan: dict | None = None,
 ) -> str:
-    """把同版技术规划的原文和校验索引成对写入草稿或正式目录。"""
+    """把技术规划正文和 JSON 索引成对写入草稿或正式目录。"""
 
     from app.domain.application_planning_recovery import application_planning_sha256
     from app.workspace.detail_design_documents import externalize_detail_designs

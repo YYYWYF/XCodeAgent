@@ -80,12 +80,12 @@ def _prepare_generating_workspace(workspace: Path) -> None:
     write_application_lifecycle(workspace, state)
 
 
-def _write_package(path: Path, *, include_application: bool) -> None:
-    """构造最小 Engine ZIP；可故意省略 Spring Boot 入口触发 Readiness。"""
+def _write_package(path: Path, *, include_application: bool, frontend_only: bool = False) -> None:
+    """构造最小 Engine ZIP；可构造纯前端包或故意省略 Spring Boot 入口触发 Readiness。"""
 
     state = {
         "schemaVersion": 3,
-        "templateRevision": "2026.10.17.1",
+        "templateRevision": "2026.12.15.2",
         "requested": {},
         "effective": {},
         "installedArtifacts": {},
@@ -96,15 +96,21 @@ def _write_package(path: Path, *, include_application: bool) -> None:
             "primaryColor": "#6b3cf0",
         },
     }
+    backend_url = "http://localhost:9000" if frontend_only else "http://127.0.0.1:8080"
     with zipfile.ZipFile(path, "w") as package:
         package.writestr("frontend/package.json", "{}\n")
         package.writestr(
             "frontend/.env",
-            'PUBLIC_APP_NAME="任务中心"\nPUBLIC_APP_ICON="AppstoreOutlined"\nPUBLIC_THEME_PRIMARY_COLOR="#6b3cf0"\n',
+            f'PUBLIC_APP_NAME="任务中心"\nPUBLIC_APP_ICON="AppstoreOutlined"\nPUBLIC_THEME_PRIMARY_COLOR="#6b3cf0"\nBACKEND_URL="{backend_url}"\n',
         )
-        package.writestr("backend/pom.xml", "<project />\n")
-        if include_application:
-            package.writestr("backend/src/main/java/demo/DemoApplication.java", "class DemoApplication {}\n")
+        package.writestr(
+            "frontend/src/apis/service.ts",
+            "export default { get: (u: string) => u };\n" if frontend_only else "export const CODE = 'SUC0000';\n",
+        )
+        if not frontend_only:
+            package.writestr("backend/pom.xml", "<project />\n")
+            if include_application:
+                package.writestr("backend/src/main/java/demo/DemoApplication.java", "class DemoApplication {}\n")
         package.writestr(".devagentstudio/template-state.json", json.dumps(state))
 
 
@@ -206,6 +212,7 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
             self.assertIn('PUBLIC_APP_NAME="任务中心"', generated)
             self.assertIn('PUBLIC_APP_ICON="AppstoreOutlined"', generated)
             self.assertIn('PUBLIC_THEME_PRIMARY_COLOR="#6b3cf0"', generated)
+            self.assertIn('BACKEND_URL="http://127.0.0.1:8080"', generated)
             self.assertEqual(result["templateReady"], True)
             state = json.loads(
                 (workspace / ".devagentstudio/template-state.json").read_text(encoding="utf-8")
@@ -223,6 +230,58 @@ class WorkspaceBootstrapServiceTests(unittest.TestCase):
                 text=True,
             ).stdout
             self.assertEqual(committed, generated)
+
+    def test_frontend_only_bootstrap_materializes_only_frontend_and_rejects_backend_zip(self) -> None:
+        """纯前端模式仅物化 frontend/、通过 Git/Readiness 校验并可复用，且拒绝夹带 backend/ 的模板包。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "workspace"
+            workspace.mkdir()
+            _prepare_generating_workspace(workspace)
+            config_path = workspace / ".devagentstudio/application.json"
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config["engineering"] = {
+                "type": "frontend",
+                "backendSourceId": "ext-main",
+                "backendUrl": "http://localhost:9000",
+            }
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+
+            bad_package = Path(directory) / "fullstack.zip"
+            _write_package(bad_package, include_application=True, frontend_only=False)
+            bad_download = TemplatePackageDownload(bad_package, "ignored", bad_package.stat().st_size, "application/zip")
+            with (
+                patch("app.services.workspace_bootstrap.service.TemplateEngineClient.generate", new=AsyncMock(return_value=bad_download)),
+                patch("app.services.workspace_bootstrap.service.push_workspace_branch", return_value={"status": "skipped"}),
+            ):
+                with self.assertRaisesRegex(WorkspaceBootstrapError, "不应包含 backend 目录"):
+                    asyncio.run(WorkspaceBootstrapService(_settings())._run(workspace, "template-thread"))
+            self.assertFalse((workspace / "frontend").exists())
+            self.assertFalse((workspace / "backend").exists())
+
+            package = Path(directory) / "frontend-only.zip"
+            _write_package(package, include_application=False, frontend_only=True)
+            download = TemplatePackageDownload(package, "ignored", package.stat().st_size, "application/zip")
+            with (
+                patch("app.services.workspace_bootstrap.service.TemplateEngineClient.generate", new=AsyncMock(return_value=download)) as generate,
+                patch("app.services.workspace_bootstrap.service.push_workspace_branch", return_value={"status": "skipped"}),
+            ):
+                result = asyncio.run(WorkspaceBootstrapService(_settings())._run(workspace, "template-thread"))
+            self.assertIs(generate.await_args.args[0]["frontendOnly"], True)
+            self.assertEqual(result["templateReady"], True)
+            self.assertTrue((workspace / "frontend/package.json").is_file())
+            self.assertFalse((workspace / "backend").exists())
+            self.assertIn('BACKEND_URL="http://localhost:9000"', (workspace / "frontend/.env").read_text(encoding="utf-8"))
+            self.assertNotIn("SUC0000", (workspace / "frontend/src/apis/service.ts").read_text(encoding="utf-8"))
+
+            # 第二次迭代沿用已有纯前端工作区，不再重新下载模板。
+            with (
+                patch("app.services.workspace_bootstrap.service.TemplateEngineClient.generate", new=AsyncMock()) as generate_again,
+                patch("app.services.workspace_bootstrap.service.push_workspace_branch", return_value={"status": "skipped"}),
+            ):
+                reused = asyncio.run(WorkspaceBootstrapService(_settings())._run(workspace, "template-thread"))
+            generate_again.assert_not_awaited()
+            self.assertTrue(reused["reusedExistingTemplate"])
 
     def test_readiness_failure_rolls_back_roots(self) -> None:
         """缺少后端入口时不得留下模板半成品，错误由对应 Thread 的执行层保存。"""

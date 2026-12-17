@@ -161,6 +161,7 @@ class WorkspaceBootstrapService:
                     capabilityKeys=sorted((requested_config.get("capabilities") or {}).keys()),
                 )
             source_revision = application_config.get("configRevision")
+            frontend_only = requested_config.get("frontendOnly") is True
             with run_log.stage("preparation_guard", "确认模板准备任务未被取消"):
                 template_mutation_coordinator.raise_if_preparation_cancelled(workspace)
             # 新迭代沿用已有工程：模板请求只由 application.json 派生，各迭代完全一致，
@@ -237,6 +238,7 @@ class WorkspaceBootstrapService:
                         max_files=self._settings.template_package_max_files,
                         max_extracted_bytes=self._settings.template_package_max_extracted_bytes,
                     ),
+                    frontend_only=frontend_only,
                 )
                 run_log.event(
                     stage="template_package_validation",
@@ -274,6 +276,7 @@ class WorkspaceBootstrapService:
                     workspace=workspace,
                     archive_path=package.archive_path,
                     template_state=package.template_state,
+                    frontend_only=frontend_only,
                     before_baseline=assert_application_revision,
                     readiness=commit_readiness,
                     run_log=run_log,

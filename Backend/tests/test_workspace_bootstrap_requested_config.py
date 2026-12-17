@@ -29,6 +29,7 @@ class RequestedConfigTests(unittest.TestCase):
                     "appName": "订单中心",
                     "appIcon": "AppstoreOutlined",
                     "theme": {"primaryColor": "#6b3cf0"},
+                    "backendUrl": "http://127.0.0.1:8080",
                     "auth": {
                         "enable": True,
                         "authnSource": "yst",
@@ -69,13 +70,34 @@ class RequestedConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(TemplateConfigError, "过期 application.json"):
                 compile_template_requested_config(root)
 
-    def test_rejects_mismatched_technical_source(self) -> None:
-        """索引已确认但原文被改动时也不能启动模板。"""
+    def test_frontend_choice_projects_backend_url_while_keeping_capabilities(self) -> None:
+        """纯前端工程保持同一套能力请求，并把后端域写入 applicationConfig.backendUrl。"""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self._write(root, login=False, authorization=False)
-            (root / ".devagentstudio/plans/technical-plan.md").write_bytes(b"wrong version")
-            with self.assertRaisesRegex(TemplateConfigError, "原文与索引不一致"):
+            expected = compile_template_requested_config(root, include_application_config=True)
+            self.assertEqual(expected["applicationConfig"]["backendUrl"], "http://127.0.0.1:8080")
+            artifact_root = root / ".devagentstudio"
+            config_file = artifact_root / "application.json"
+            config = json.loads(config_file.read_bytes())
+            config["engineering"] = {
+                "type": "frontend",
+                "backendSourceId": "ext-main",
+                "backendUrl": "http://localhost:8000",
+            }
+            config_file.write_text(json.dumps(config), encoding="utf-8")
+            frontend_requested = compile_template_requested_config(root, include_application_config=True)
+            self.assertEqual(frontend_requested["capabilities"], expected["capabilities"])
+            self.assertIs(frontend_requested["frontendOnly"], True)
+            self.assertEqual(
+                frontend_requested["applicationConfig"],
+                {**expected["applicationConfig"], "backendUrl": "http://localhost:8000"},
+            )
+            reconcile_requested = compile_template_requested_config(root)
+            self.assertNotIn("applicationConfig", reconcile_requested)
+            self.assertNotIn("frontendOnly", reconcile_requested)
+            (artifact_root / "plans/technical-plan.json").write_bytes(b"wrong version")
+            with self.assertRaisesRegex(TemplateConfigError, "缺失或损坏"):
                 compile_template_requested_config(root)
 
     def _write(self, root: Path, *, login: bool, authorization: bool) -> None:

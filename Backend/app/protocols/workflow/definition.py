@@ -62,7 +62,7 @@ WORKFLOW_STATIC_NEXT_NODES = {
     "requirements": ["product_planning"],
     "product_planning": ["ui_confirmation"],
     "ui_confirmation": ["planning_stage_entry"],
-    "planning_stage_entry": ["technical_planning_begin"],
+    "planning_stage_entry": ["planning_stage_entry", "technical_planning_begin"],
     "technical_planning_begin": ["technical_planning_generate"],
     "technical_planning_commit": ["technical_planning_review"],
     "technical_planning": ["template_reconcile"],

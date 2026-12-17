@@ -1,0 +1,40 @@
+.@{class-prefix}-frontend-backend-domain-dropdown {
+  padding: 0;
+}
+
+.@{class-prefix}-frontend-backend-domain-add-action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-accent);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 22px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+
+  &:hover:not(:disabled),
+  &:focus-visible:not(:disabled) {
+    background: var(--wb-accent-soft);
+    outline: none;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  &.@{class-prefix}-with-divider {
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--wb-border);
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+}

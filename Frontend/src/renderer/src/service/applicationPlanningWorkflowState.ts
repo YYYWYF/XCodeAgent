@@ -340,6 +340,7 @@ export function planningWorkflowStage(workflow?: WorkflowRunPayload): string {
   const phase = planningWorkflowPhase(workflow)
   const waiting = workflow.summary.status === 'requires_user_input'
   const template = workflow.state?.template_bootstrap as { status?: string; error?: string } | undefined
+  if (planningTemplateAwaitingStart(workflow)) return 'awaiting_application_template_generation'
   if (phase === 'completed' || (phase === 'template_preparation' && template?.status === 'completed')) return 'ready_for_workbench'
   if (phase === 'template_preparation') return template?.error ? 'application_template_generation_failed' : 'generating_application_template_files'
   if (phase === 'template_reconcile') return workflow.summary.status === 'completed' ? 'ready_for_workbench' : 'generating_technical_plan'
@@ -351,6 +352,14 @@ export function planningWorkflowStage(workflow?: WorkflowRunPayload): string {
   if (phase === 'ui_confirmation') return waiting ? 'awaiting_ui_design_confirmation' : 'generating_ui_designs'
   if (phase === 'product_planning') return waiting ? 'awaiting_requirement_document_confirmation' : 'generating_requirement_document'
   return waiting ? 'awaiting_requirement_clarification' : 'analyzing_requirement'
+}
+
+/** 技术规划已确认，模板服务等待用户主动启动。 */
+export function planningTemplateAwaitingStart(workflow?: WorkflowRunPayload): boolean {
+  const phase = planningWorkflowPhase(workflow)
+  return workflow?.state?.template_start_pending === true &&
+    ['technical_planning', 'template_preparation', 'template_reconcile', 'completed'].includes(phase) &&
+    !['running', 'requires_user_input'].includes(String(workflow.summary.status))
 }
 
 // 只在本轮 TechnicalPlan 已确认并进入模板阶段时允许触发模板初始化，拒绝上游修订快照携带的旧终态确认。
@@ -370,7 +379,6 @@ export function planningTechnicalPlanConfirmed(workflow?: WorkflowRunPayload): b
   return Boolean(
     workflow?.state?.technicalPlanConfirmed === true &&
     readText(confirmation.confirmedAt) &&
-    readText(readRecord(technicalPlan.markdown).sha256) &&
     readText(readRecord(technicalPlan.json).sha256)
   )
 }

@@ -17,14 +17,19 @@ _TEMPLATE_CONTRACTS_PREFIX = _TEMPLATE_CONTRACTS_DIR + "/"
 _REQUIRED_ROOTS = frozenset({"frontend", "backend"})
 
 
-def validate_template_package(archive_path: str | Path, limits: ArchiveLimits) -> ValidatedTemplatePackage:
-    """校验 ZIP 只含 frontend/backend、路由契约和唯一 V3 TemplateState。"""
+def validate_template_package(
+    archive_path: str | Path,
+    limits: ArchiveLimits,
+    *,
+    frontend_only: bool = False,
+) -> ValidatedTemplatePackage:
+    """校验 ZIP 仅含当前模式允许的受管目录、路由契约和唯一 V3 TemplateState。"""
 
     path = Path(archive_path)
     try:
         with zipfile.ZipFile(path) as package:
             entries = validate_archive_entries(package, limits)
-            _validate_required_roots(entries)
+            _validate_required_roots(entries, frontend_only=frontend_only)
 
             try:
                 state = json.loads(package.read(_STATE_PATH).decode("utf-8"))
@@ -39,28 +44,38 @@ def validate_template_package(archive_path: str | Path, limits: ArchiveLimits) -
         raise TemplatePackageError("模板 ZIP 已损坏或格式无效。") from exc
 
 
-def _validate_required_roots(entries: list[zipfile.ZipInfo]) -> None:
-    """允许双端源码、整个模板契约目录和唯一 State，拒绝其他路径。"""
+def _validate_required_roots(entries: list[zipfile.ZipInfo], *, frontend_only: bool = False) -> None:
+    """允许当前模式对应的源码根、整个模板契约目录和唯一 State，拒绝其他路径。"""
 
     roots = {
         PurePosixPath(entry.filename).parts[0]
         for entry in entries
         if PurePosixPath(entry.filename).parts
     }
-    missing = _REQUIRED_ROOTS - roots
+    required_roots = frozenset({"frontend"}) if frontend_only else _REQUIRED_ROOTS
+    missing = required_roots - roots
     if missing:
+        if frontend_only:
+            raise TemplatePackageError("纯前端模板 ZIP 顶层必须包含 frontend 目录。")
         raise TemplatePackageError(
             "模板 ZIP 顶层必须包含 frontend 和 backend 目录，缺少："
             + "、".join(sorted(missing))
         )
+    if frontend_only and "backend" in roots:
+        raise TemplatePackageError("纯前端模板 ZIP 不应包含 backend 目录。")
+    allowed_dir_names = (
+        {"frontend", WORKSPACE_ARTIFACT_DIR.as_posix(), _TEMPLATE_CONTRACTS_DIR}
+        if frontend_only
+        else {"frontend", "backend", WORKSPACE_ARTIFACT_DIR.as_posix(), _TEMPLATE_CONTRACTS_DIR}
+    )
     for entry in entries:
         name = entry.filename.rstrip("/")
-        if name in {"frontend", "backend", WORKSPACE_ARTIFACT_DIR.as_posix(), _TEMPLATE_CONTRACTS_DIR} and entry.is_dir():
+        if name in allowed_dir_names and entry.is_dir():
             continue
         # 按带斜杠的目录前缀开放契约文件和子目录，避免放行同名前缀的相邻目录。
         if (
             name.startswith("frontend/")
-            or name.startswith("backend/")
+            or (not frontend_only and name.startswith("backend/"))
             or name == _STATE_PATH
             or name.startswith(_TEMPLATE_CONTRACTS_PREFIX)
         ):

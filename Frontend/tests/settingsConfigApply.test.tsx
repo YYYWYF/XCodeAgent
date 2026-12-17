@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import type { ApplicationConfig, ApplicationDraft, ApplicationLifecycle } from '../src/renderer/src/typings'
+import SettingsPage from '../src/renderer/src/components/SettingsPage/SettingsPage'
+import { formatExternalApiDomainLabel } from '../src/renderer/src/components/Welcome/FrontendBackendDomainSelect'
 import { initialApplicationDraft } from '../src/renderer/src/components/Welcome/constants'
 import { buildApplicationSchema } from '../src/renderer/src/components/Welcome/utils'
 import { LOGIN_AUTHORIZATION_DEFAULTS } from '../src/renderer/src/components/Welcome/constants'
@@ -287,4 +291,100 @@ test('实际参数失败阶段不被登录权限提案改写，且只显示安�
   const text = configOperationFailureMessage(error, { 'authorization.enabled': true })
   assert.match(text, /工程参数写入失败.*CONFIG_STRUCTURE_MISSING.*yht.api.base-url/)
   assert.doesNotMatch(text, /能力安装|能力代码|secret/)
+})
+
+test('设计与计划阶段设置仅提交基础信息，纯前端开发阶段仅提交基础信息与后端接口域', () => {
+  const base = application()
+  const nextBasic = { ...base, appName: '设计阶段改名' }
+  const designChanges = settingsConfigChanges(base, nextBasic, true, {
+    includeBackendCapabilities: false,
+    includeFrontendProxy: false
+  })
+  assert.deepEqual(Object.keys(designChanges).sort(), ['appIcon', 'appName', 'repoUrl', 'theme.primaryColor'])
+
+  const frontendApp: ApplicationConfig = {
+    ...base,
+    engineering: { type: 'frontend', backendSourceId: 'ext-news-a', backendUrl: 'https://news-a.example.com' }
+  }
+  const nextFrontend: ApplicationConfig = {
+    ...frontendApp,
+    engineering: { type: 'frontend', backendSourceId: ' ext-news-b ', backendUrl: 'https://news-a.example.com' }
+  }
+  const frontendChanges = settingsConfigChanges(frontendApp, nextFrontend, true, {
+    includeBackendCapabilities: false,
+    includeFrontendProxy: true
+  })
+  assert.equal(frontendChanges['engineering.backendSourceId'], 'ext-news-b')
+  assert.equal('engineering.backendUrl' in frontendChanges, false)
+  assert.equal('auth.enable' in frontendChanges, false)
+  assert.equal('authorization.enabled' in frontendChanges, false)
+
+  const persisted = settingsApplicationForPersistence(frontendApp, nextFrontend, {
+    ...frontendApp,
+    engineering: { type: 'frontend', backendSourceId: 'ext-news-b', backendUrl: 'https://news-b.example.com' }
+  })
+  assert.deepEqual(persisted.engineering, {
+    type: 'frontend',
+    backendSourceId: 'ext-news-b',
+    backendUrl: 'https://news-b.example.com'
+  })
+})
+
+test('SettingsPage 按阶段与工程类型展示技术配置、页面根路由、后端接口域下拉与后端能力', () => {
+  const fullstack = application()
+  const frontendOnly: ApplicationConfig = {
+    ...fullstack,
+    engineering: { type: 'frontend', backendSourceId: 'ext-news', backendUrl: 'https://news-sz.example.com' }
+  }
+
+  // 1. 设计阶段与计划阶段：隐藏技术配置与认证锚点，展示引导提示。
+  for (const phase of ['product', 'planning'] as const) {
+    const html = renderToStaticMarkup(createElement(SettingsPage, { application: fullstack, phase }))
+    assert.match(html, /工程类型与技术配置将在计划阶段完成/)
+    assert.doesNotMatch(html, /datasource-config-card|id="settings-auth"|href="#settings-auth"|id="settings-technical"|ant-switch/)
+  }
+
+  // 2. 开发阶段 · 纯前端：展示技术配置（工程类型、前端配置含页面根路由/后端接口域下拉/域名地址），隐藏后端能力。
+  const frontendHtml = renderToStaticMarkup(
+    createElement(SettingsPage, { application: frontendOnly, phase: 'development' })
+  )
+  assert.match(frontendHtml, /技术配置/)
+  assert.match(frontendHtml, /纯前端工程/)
+  assert.match(frontendHtml, /前端配置/)
+  assert.match(frontendHtml, /页面根路由/)
+  assert.match(frontendHtml, /\/page/)
+  assert.match(frontendHtml, /后端接口域/)
+  assert.match(frontendHtml, /域名地址/)
+  assert.match(frontendHtml, /https:\/\/news-sz\.example\.com/)
+  assert.match(frontendHtml, /保存后，前端会访问新域/)
+  assert.doesNotMatch(frontendHtml, /数据库类型|一号通登录|权限控制|href="#settings-auth"|id="settings-menu"/)
+
+  // 3. 开发阶段 · 默认前后端：展示技术配置（前后端工程 + 页面根路由）以及完整数据库、一号通登录与权限控制。
+  const fullstackHtml = renderToStaticMarkup(
+    createElement(SettingsPage, { application: fullstack, phase: 'development' })
+  )
+  assert.match(fullstackHtml, /技术配置/)
+  assert.match(fullstackHtml, /前后端工程/)
+  assert.match(fullstackHtml, /页面根路由/)
+  assert.match(fullstackHtml, /数据库类型/)
+  assert.match(fullstackHtml, /一号通登录/)
+  assert.match(fullstackHtml, /权限控制/)
+  assert.match(fullstackHtml, /href="#settings-technical"/)
+  assert.match(fullstackHtml, /href="#settings-auth"/)
+  assert.doesNotMatch(fullstackHtml, /后端接口域|工程类型与技术配置将在计划阶段完成|id="settings-menu"/)
+})
+
+test('后端接口域下拉文案优先展示外部 API 名称，不拼接 URL 主机名', () => {
+  assert.equal(
+    formatExternalApiDomainLabel({ name: '后端1', baseUrl: 'http://127.0.0.1:9000' }),
+    '后端1'
+  )
+  assert.equal(
+    formatExternalApiDomainLabel({ name: '  行内新闻服务  ', baseUrl: 'https://news-sz.example.com/api' }),
+    '行内新闻服务'
+  )
+  assert.equal(
+    formatExternalApiDomainLabel({ name: '   ', baseUrl: 'http://127.0.0.1:9000' }),
+    '127.0.0.1:9000'
+  )
 })

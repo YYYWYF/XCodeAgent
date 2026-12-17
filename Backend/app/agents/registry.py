@@ -225,12 +225,15 @@ def _create_agent_bundle_for_workspace(
         )
 
     try:
+        from app.services.template_reconcile.desired import is_frontend_only_workspace
+
         test_generation = create_test_generation_agent(
             chat_model,
             workspace_root=workspace_root,
             user_skills_backend=user_skills.backend,
             agent_memory_backend=agent_memory.backend,
             required_user_skills_prompt=required_user_skills_prompt,
+            frontend_only=is_frontend_only_workspace(workspace_root),
         )
     except Exception as exc:
         # 测试生成是尽力而为；模型或 Agent 初始化失败不应阻断主工程检查。

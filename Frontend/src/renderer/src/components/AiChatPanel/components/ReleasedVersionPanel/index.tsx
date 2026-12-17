@@ -92,7 +92,11 @@ export default function ReleasedVersionPanel({
     serviceRuntime?.frontend.stoppedByUser || serviceRuntime?.backend.stoppedByUser
   // 每个"进入预览 tab"的周期只自动启动一次，避免反复拉起。
   const autoStartRequestedRef = useRef(false)
-  const activeDrawerLabel = RAIL_DRAWERS.find((item) => item.key === activeDrawer)?.label
+  const isFrontendOnly = application.engineering?.type === 'frontend'
+  const visibleRailDrawers = isFrontendOnly
+    ? RAIL_DRAWERS.filter((item) => item.key !== 'datasource')
+    : RAIL_DRAWERS
+  const activeDrawerLabel = visibleRailDrawers.find((item) => item.key === activeDrawer)?.label
 
   // 历史版本在独立 worktree 启动该分支的预览服务；
   // 只在预览 tab 激活时才启动，在应用文件上翻文件不会白白拉起进程。
@@ -145,7 +149,7 @@ export default function ReleasedVersionPanel({
           抽屉入口（顶部）与工作台入口（底部）都不常驻文案，避免占据窄栏宽度。 */}
       <nav className={cx('released-version-rail')} aria-label="工作台入口">
         <div className={cx('session-rail-primary')}>
-          {RAIL_DRAWERS.map((item) => (
+          {visibleRailDrawers.map((item) => (
             <button
               key={item.key}
               aria-expanded={activeDrawer === item.key}

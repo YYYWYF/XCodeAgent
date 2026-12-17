@@ -169,14 +169,14 @@ async function requestPrd(
   }
 }
 
-/** 在冷启动和开发阶段通过 AG-UI 读取同一版本的原文和结构化技术规划。 */
+/** 在冷启动和开发阶段通过 AG-UI 读取结构化技术规划和版本摘要。 */
 export async function readTechnicalDocument(
   workspaceRoot: string, confirmed = false
-): Promise<{ technicalPlan: Record<string, unknown>; markdown: string; sourceSha256: string }> {
+): Promise<{ technicalPlan: Record<string, unknown>; sourceSha256: string }> {
   const agent = createAgUiHttpAgent({ url: getApplicationPlanningUrl(), threadId: randomUUID() })
   agent.addMessage({ id: randomUUID(), role: 'user', content: '读取技术规划。' })
   type Payload = { status?: string; error?: { message?: string }; technicalPlan?: Record<string, unknown>
-    markdown?: string; sourceSha256?: string }
+    sourceSha256?: string }
   let latest: Payload | undefined
   /** 校验独立读取动作返回的快照，不使用其他运行的结构化数据。 */
   const receive = (value: unknown): void => {
@@ -189,10 +189,10 @@ export async function readTechnicalDocument(
     onStateSnapshotEvent: ({ event }) => receive((event.snapshot as { technicalPlanDocument?: unknown })?.technicalPlanDocument)
   })
   receive((result.result as { technicalPlanDocument?: unknown })?.technicalPlanDocument)
-  if (latest?.status !== 'completed' || !latest.technicalPlan || !latest.markdown || !latest.sourceSha256) {
+  if (latest?.status !== 'completed' || !latest.technicalPlan || !latest.sourceSha256) {
     throw new Error(latest?.error?.message || '未能读取完整的技术规划。')
   }
-  return { technicalPlan: latest.technicalPlan, markdown: latest.markdown, sourceSha256: latest.sourceSha256 }
+  return { technicalPlan: latest.technicalPlan, sourceSha256: latest.sourceSha256 }
 }
 
 // 把创建表单配置转换为 requirements 节点可直接分析的原始需求。

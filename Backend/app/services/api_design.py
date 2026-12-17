@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.services.api_schema_refs import resolve_body_schema
 import hashlib
 import json
 import math
@@ -170,7 +171,7 @@ def endpoint_api_fields(
     if request_ref:
         fields.extend(
             _schema_leaf_fields(
-                schemas.get(normalize_local_schema_ref(request_ref, contract_id=contract_id)),
+                resolve_body_schema(schemas, normalize_local_schema_ref(request_ref, contract_id=contract_id)),
                 schemas,
                 side="request",
                 location="request_body",
@@ -180,7 +181,7 @@ def endpoint_api_fields(
     if response_ref:
         fields.extend(
             _schema_leaf_fields(
-                schemas.get(normalize_local_schema_ref(response_ref, contract_id=contract_id)),
+                resolve_body_schema(schemas, normalize_local_schema_ref(response_ref, contract_id=contract_id)),
                 schemas,
                 side="response",
                 location="response_body",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.services.api_schema_refs import resolve_body_schema
 from copy import deepcopy
 from typing import Any
 
@@ -328,7 +329,7 @@ def response_field_paths(
         endpoint.get("response_schema_ref"),
         contract_id=contract_id,
     )
-    schema = schemas.get(schema_ref)
+    schema = resolve_body_schema(schemas, schema_ref)
     return schema_field_paths(schema, schemas, contract_id=contract_id)
 
 

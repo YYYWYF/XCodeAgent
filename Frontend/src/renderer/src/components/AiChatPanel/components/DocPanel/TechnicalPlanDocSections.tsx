@@ -91,6 +91,8 @@ function resolveStatus(
 }
 
 export type SectionKey =
+  | 'resources'
+  | 'ddl'
   | 'architecture'
   | 'entities'
   | 'api-contracts'
@@ -108,14 +110,22 @@ type SectionProps = {
 export function ArchitectureSection({
   architecture,
   changeKinds,
+  frontendOnly,
   hasBaseline,
   sectionKey
-}: { architecture: JsonRecord } & SectionProps): ReactElement {
-  const layers = [
-    ['前端', textValue(architecture.frontend, '待补充')],
-    ['后端', textValue(architecture.backend, '待补充')],
-    ['数据库', textValue(architecture.data, '待补充')]
-  ]
+}: { architecture: JsonRecord; frontendOnly?: boolean } & SectionProps): ReactElement {
+  const onlyFrontendLayers =
+    Boolean(frontendOnly) ||
+    (architecture.backend === undefined &&
+      architecture.data === undefined &&
+      Boolean(textValue(architecture.frontend)))
+  const layers = onlyFrontendLayers
+    ? [['前端', textValue(architecture.frontend, '待补充')]]
+    : [
+        ['前端', textValue(architecture.frontend, '待补充')],
+        ['后端', textValue(architecture.backend, '待补充')],
+        ['数据库', textValue(architecture.data, '待补充')]
+      ]
   // 架构是单对象：优先用 diff 给出的变更类型，没有变更但存在基线时标"继承自基线"。
   // `changeKinds` 里已优先放入产物自带的 `_change_status`（见 `TechnicalPlanDocPanel`），
   // 因此本轮需求没动架构、只是模型重写了叙述时，这里会如实显示"继承自基线"。
@@ -237,17 +247,17 @@ export function EntitiesSection({
 
   return (
     <section
-      aria-label="实体"
+      aria-label="新建表"
       className={cx('technical-plan-section')}
       id={`technical-plan-panel-${sectionKey}`}
       role="tabpanel"
     >
       <div className={cx('technical-plan-section-title')}>
-        <DatabaseOutlined /> <span>实体模型</span>
+        <DatabaseOutlined /> <span>新建表</span>
       </div>
       <div className={cx('technical-plan-entity-list')}>
         {!entities.length ? (
-          <Text type="secondary">暂无实体定义</Text>
+          <Text type="secondary">本次无需建表</Text>
         ) : showGroups ? (
           <>
             <div className={cx('requirement-doc-page-group-title')}>

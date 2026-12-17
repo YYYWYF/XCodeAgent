@@ -72,7 +72,10 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
     config_resume = state.get("application_config_resume")
     cached_decision = state.get("application_config_cached_decision")
     config_analysis = None
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
     workspace = workspace_from_state(state)
+    frontend_only = is_frontend_only_workspace(workspace)
     if config_resume != "applied" and workspace:
         try:
             config_analysis = analyze_application_config_prerequisite(original_request, workspace)
@@ -106,6 +109,50 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
             conversation_summary=str(state.get("direct_modification_summary") or ""),
             workspace_snapshot=_workspace_snapshot_for_classification(state),
             on_response_delta=_conversation_text_delta_writer(),
+            frontend_only=frontend_only,
+        )
+    # 纯前端工程无本地 backend/ 目录：确定性兜底禁止路由至后端修改执行节点或后端/数据库正式修订。
+    if frontend_only and decision.intent == "implementation_fix" and decision.owner in {"backend", "fullstack"}:
+        if decision.owner == "fullstack":
+            from dataclasses import replace
+
+            decision = replace(
+                decision,
+                owner="frontend",
+                scope="direct",
+                target_paths=tuple(
+                    path for path in decision.target_paths if not path.lower().startswith("backend/")
+                ),
+            )
+        else:
+            decision = DirectModificationDecision(
+                intent="clarification",
+                owner="unknown",
+                scope="clarification",
+                confidence=decision.confidence,
+                reason="当前应用为纯前端模式，工作区不包含本地后端代码。",
+                clarification_question=(
+                    "当前应用为纯前端工程（仅包含 frontend/，接口代理至外部后端），不支持直接修改本地后端代码。"
+                    "如需调整外部接口，请在外部后端服务修改或在「应用设置 → 技术配置」切换后端接口域；"
+                    "如只需在前端页面或接口调用侧适配，请补充说明前端调整要求。"
+                ),
+            )
+    elif (
+        frontend_only
+        and decision.intent == "formal_revision"
+        and decision.revision_type in {"data_source_change", "endpoint_implementation_change"}
+    ):
+        decision = DirectModificationDecision(
+            intent="clarification",
+            owner="unknown",
+            scope="clarification",
+            confidence=decision.confidence,
+            reason="当前应用为纯前端模式，不包含本地后端与数据库实现。",
+            clarification_question=(
+                "当前应用为纯前端工程，不包含本地后端服务与数据库，无法执行数据源切换或后端接口实现修订。"
+                "如需切换外部后端接口域，请在「应用设置 → 技术配置」或外部 API 面板中调整；"
+                "如需调整前端页面或外部 API 契约，请说明具体的前端变更要求。"
+            ),
         )
     # 二次修改只消费分类模型返回的路由 JSON；不再额外调用模型生成 Contract Evidence。
     # 正式分支仍由后续一次性 interaction 和用户确认控制，不能因省略证据而绕过确认门。
@@ -957,13 +1004,16 @@ def execute_frontend_direct_modification(state: ProjectState) -> dict[str, Any]:
     """使用共用 Frontend Agent 和独立 Prompt 执行局部前端修改。"""
 
     workspace = workspace_from_state(state)
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    frontend_only = is_frontend_only_workspace(workspace)
     captured = capture_agent_file_changes(
         workspace=workspace,
         source_tool="direct_modification.frontend",
         action=lambda: invoke_frontend_direct_modification(
             user_request=str(state.get("request") or ""),
             conversation_summary=str(state.get("direct_modification_summary") or ""),
-            backend_handoff=state.get("backend_handoff"),
+            backend_handoff=None if frontend_only else state.get("backend_handoff"),
             element_context=state.get("element_context"),
             target_context=state.get("change_target"),
             candidate_files=_direct_source_candidates(state, owner="frontend"),
@@ -971,6 +1021,7 @@ def execute_frontend_direct_modification(state: ProjectState) -> dict[str, Any]:
             workspace=workspace,
             selected_skill_names=state.get("selected_skill_names"),
             on_tool_activity=_tool_activity_writer("execute_frontend"),
+            frontend_only=frontend_only,
         ),
         capture_exceptions=True,
     )
@@ -1105,9 +1156,12 @@ def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
         for check in test_results:
             if check.get("passed") is False and "errorLogReferences" not in check:
                 record_test_error_log(root, runtime_root, check)
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
     report = evaluate_quality_gate(
         test_results=test_results,
         source="direct_fix_validation",
+        frontend_only=is_frontend_only_workspace(workspace_from_state(validation_state)),
     )
     passed = scope_valid and report["passed"] is True
     revision_requests = (

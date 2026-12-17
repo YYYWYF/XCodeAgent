@@ -35,6 +35,10 @@ import {
 const { Text } = Typography
 
 export type ApplicationOutlineProps = {
+  /** 计划阶段的目录仅供浏览文档。 */
+  documentsOnly?: boolean
+  /** 纯前端模式仅展示文档与页面，隐藏后端接口和实体开发入口。 */
+  frontendOnly?: boolean
   onDocumentSelect?: (key: ArtifactDocumentKey) => void
   selectedDocumentKey?: ArtifactDocumentKey
   planningCatalogStatus?: import('../../../../typings').PlanningCatalogStatus
@@ -63,6 +67,8 @@ export type ApplicationOutlineProps = {
 
 /** 渲染开发产物列表，提供搜索、分组展开与产物浏览入口。 */
 export default function ApplicationOutline({
+  documentsOnly = false,
+  frontendOnly = false,
   onDocumentSelect,
   selectedDocumentKey,
   planningCatalogStatus,
@@ -89,12 +95,17 @@ export default function ApplicationOutline({
   const [collapsedApiContractIds, setCollapsedApiContractIds] = useState<Set<string>>(
     () => new Set()
   )
+  const searchLabel = documentsOnly
+    ? '搜索文档'
+    : frontendOnly
+      ? '搜索文档或页面'
+      : '搜索文档、页面、接口或实体'
   const productAvailable = planningCatalogStatus?.productAvailable !== false
   const technicalAvailable = planningCatalogStatus?.technicalAvailable !== false
-  const pagesById = useMemo(() => new Map(pages.map((page) => [page.pageId, page])), [pages])
+  const pagesById = useMemo(() => new Map(documentsOnly ? [] : pages.map((page) => [page.pageId, page])), [documentsOnly, pages])
   const pageItems = useMemo<ApplicationMenuItem[]>(
     () =>
-      pageTree.length > 0
+      documentsOnly ? [] : pageTree.length > 0
         ? pageTreeItems(pageTree)
         : pages.map((page) => ({
             key: page.pageId,
@@ -108,7 +119,7 @@ export default function ApplicationOutline({
             detailPlanStatus: page.detailPlanStatus,
             hasDetailPlan: page.hasDetailPlan
           })),
-    [pageTree, pages]
+    [documentsOnly, pageTree, pages]
   )
   const selectedKey = selectedDocumentKey || selectedApiEndpointKey || selectedEntityId
     ? ''
@@ -120,6 +131,7 @@ export default function ApplicationOutline({
     [outlineQuery, pageItems]
   )
   const visibleApiContracts = useMemo(() => {
+    if (documentsOnly || frontendOnly) return []
     const query = outlineQuery.trim().toLocaleLowerCase()
     if (!query) return apiContracts
     return apiContracts.flatMap((contract) => {
@@ -134,9 +146,9 @@ export default function ApplicationOutline({
           )
       return endpoints.length > 0 ? [{ ...contract, endpoints }] : []
     })
-  }, [apiContracts, outlineQuery])
+  }, [apiContracts, documentsOnly, frontendOnly, outlineQuery])
   const query = outlineQuery.trim().toLocaleLowerCase()
-  const visibleEntities = entities.filter((entity) =>
+  const visibleEntities = documentsOnly || frontendOnly ? [] : entities.filter((entity) =>
     [entity.id, entity.label, entity.purpose].some((value) =>
       value.toLocaleLowerCase().includes(query)
     )
@@ -162,14 +174,14 @@ export default function ApplicationOutline({
           <div className={cx('catalog-search-row')}>
             <Input
               allowClear
-              aria-label="搜索文档、页面、接口或实体"
+              aria-label={searchLabel}
               className={cx('session-search')}
               onChange={(event) => setOutlineQuery(event.target.value)}
-              placeholder="搜索文档、页面、接口或实体"
+              placeholder={searchLabel}
               prefix={<SearchOutlined />}
               value={outlineQuery}
             />
-            <Button
+            {!documentsOnly && <Button
               aria-label="刷新应用产物"
               className={cx('catalog-refresh')}
               disabled={planningCatalogStatus?.loading || !onPlanningCatalogRetry}
@@ -178,14 +190,14 @@ export default function ApplicationOutline({
               onClick={onPlanningCatalogRetry}
               title="刷新应用产物"
               type="text"
-            />
+            />}
           </div>
           <div className={cx('session-outline-scroll')}>
-            <CatalogReadNotice status={planningCatalogStatus} onRetry={onPlanningCatalogRetry} />
+            {!documentsOnly && <CatalogReadNotice status={planningCatalogStatus} onRetry={onPlanningCatalogRetry} />}
             {onDocumentSelect ? (
               <DocumentOutline query={outlineQuery} selectedKey={selectedDocumentKey} onSelect={onDocumentSelect} />
             ) : null}
-            <section className={cx('outline-section')}>
+            {!documentsOnly && <><section className={cx('outline-section')}>
               <button
                 aria-expanded={pagesExpanded}
                 className={cx('outline-section-heading')}
@@ -230,7 +242,7 @@ export default function ApplicationOutline({
               ) : null}
             </section>
 
-            <section className={cx('outline-section', 'api-section')}>
+            {!frontendOnly && <><section className={cx('outline-section', 'api-section')}>
               <button
                 aria-expanded={apiExpanded}
                 className={cx('outline-section-heading')}
@@ -332,7 +344,8 @@ export default function ApplicationOutline({
                   ) : null}
                 </div>
               ) : null}
-            </section>
+            </section></>}
+            </>}
           </div>
         </div>
         {outlineLocked ? (

@@ -19,6 +19,7 @@ from app.services.frontend_page_tree import find_frontend_page, project_plan_pag
 from app.services.page_identity import page_id_to_page_key
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
 from app.services.project_plan import TECHNICAL_PLAN_ARTIFACT_TYPE
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.services.unit_task_manifest import backend_module_unit_id
 from app.workspace.endpoint_design_documents import technical_plan_path
 from app.workspace.plan_documents import load_project_plan_json
@@ -210,30 +211,41 @@ def _page_context(
             module_unit_ids.append(backend_module_unit_id(contract_id))
 
     endpoint_contracts = [endpoint_index[endpoint_id] for endpoint_id in endpoint_ids]
-    endpoint_designs = load_confirmed_endpoint_designs(
-        workspace_root,
-        project_plan,
-        endpoint_ids,
-    )
-    entity_ids = _technical_plan_entity_ids(project_plan, endpoint_ids)
-    source_types = api_design_source_types(endpoint_designs)
-    mapping_flows = api_design_mapping_flows(endpoint_designs)
-    business_descriptions = api_design_business_descriptions(endpoint_designs)
+    frontend_only = is_frontend_only_workspace(workspace_root)
     required_unit_ids = ["frontend:shell"]
     if endpoint_ids:
         required_unit_ids.append("frontend:api-client")
     if page_id in authorization_resource_consumer_page_ids(project_plan):
         required_unit_ids.append("frontend:auth-guard")
-    if endpoint_ids:
-        required_unit_ids.extend(
-            ["backend:bootstrap", *list(dict.fromkeys(module_unit_ids))]
+    if frontend_only:
+        # 纯前端模式直接消费 TechnicalPlan 的外部 API 契约，不加载后端字段映射与后端 Unit。
+        endpoint_designs: list[dict[str, Any]] = []
+        entity_ids: list[str] = []
+        source_types: list[str] = []
+        mapping_flows: list[dict[str, Any]] = []
+        business_descriptions: list[dict[str, Any]] = []
+        completed: list[tuple[str, str]] = []
+    else:
+        endpoint_designs = load_confirmed_endpoint_designs(
+            workspace_root,
+            project_plan,
+            endpoint_ids,
         )
-    from app.services.task_generation_policy import completed_page_backend_endpoints
+        entity_ids = _technical_plan_entity_ids(project_plan, endpoint_ids)
+        source_types = api_design_source_types(endpoint_designs)
+        mapping_flows = api_design_mapping_flows(endpoint_designs)
+        business_descriptions = api_design_business_descriptions(endpoint_designs)
+        if endpoint_ids:
+            required_unit_ids.extend(
+                ["backend:bootstrap", *list(dict.fromkeys(module_unit_ids))]
+            )
+        from app.services.task_generation_policy import completed_page_backend_endpoints
 
-    completed = completed_page_backend_endpoints(
-        workspace_root, [(item["apiContractId"], item["endpointId"]) for item in endpoint_designs],
-    )
+        completed = completed_page_backend_endpoints(
+            workspace_root, [(item["apiContractId"], item["endpointId"]) for item in endpoint_designs],
+        )
     return {
+        **({"frontend_only": True} if frontend_only else {}),
         "completed_backend_endpoints": completed,
         "target": {
             "type": "page",
@@ -287,6 +299,9 @@ def _endpoint_context(
 ) -> dict[str, Any]:
     """解析单个 TechnicalPlan Endpoint，只暴露其局部 API 设计与必要 Unit。"""
 
+    workspace_root = _workspace_root(project_plan_path)
+    if is_frontend_only_workspace(workspace_root):
+        raise ValueError("纯前端模式不支持开发后端接口，请直接开发关联页面。")
     endpoint_index = _endpoint_index(project_plan.get("api_contracts"))
     contract_id = str(api_contract_id or "").strip()
     endpoint = (
@@ -301,7 +316,7 @@ def _endpoint_context(
     if not contract_id:
         raise ValueError(f"Endpoint {endpoint_id} does not declare an API contract.")
     endpoint_designs = load_confirmed_endpoint_designs(
-        _workspace_root(project_plan_path),
+        workspace_root,
         project_plan,
         [endpoint_id],
         api_contract_id=contract_id,

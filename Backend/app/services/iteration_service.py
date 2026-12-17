@@ -456,7 +456,7 @@ def _register_technical_plan_carryover(
         workspace_root,
         source_branch=source_branch,
         # 剥掉每轮必然变化的派生字段，避免下一轮 diff 把它们全标成"修改"。
-        plan=drop_generated_fields(plan), markdown=document.text, legacy_json=bool(document.legacy_digest),
+        plan=drop_generated_fields(plan), markdown=document.text,
     )
 
 
@@ -674,7 +674,12 @@ def _build_iteration_section(
             lines.append("")
 
     # —— 技术计划（架构 + 实体字段）——
-    tech_plan = _load_json(devagentstudio / "plans" / "technical-plan.json")
+    from app.workspace.technical_plan_documents import read_technical
+
+    try:
+        tech_plan = read_technical(devagentstudio / "plans" / "technical-plan.json").plan
+    except (OSError, ValueError):
+        tech_plan = None
     if tech_plan:
         lines.append("### 技术计划")
         lines.append("")

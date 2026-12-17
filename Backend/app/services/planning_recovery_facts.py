@@ -63,7 +63,8 @@ async def read_planning_facts(workspace: str, thread_id: str, graph: Any, *, sna
         node = await planning_checkpoint_node(graph, snapshot, running=running)
         if node == "completed" and values.get("technical_plan"):
             from app.services.application_planning_template import pending_template_node
-            node = pending_template_node(workspace)
+            # 已确认的迭代也停在显式模板入口，沿用原 reconcile 节点完成交付。
+            node = "template_reconcile" if values.get("template_reconcile_pending") else pending_template_node(workspace)
             if node == "template_preparation":
                 from app.services.workspace_bootstrap.coordinator import template_mutation_coordinator
                 running = template_mutation_coordinator.has_active_mutation(workspace)
@@ -94,15 +95,14 @@ def read_planning_document_facts(workspace: str) -> PlanningRecoveryFacts:
         values.update(bundle.fields(root))
         # 新迭代保留上一版的整对文件。相同基线不能算作本轮已确认的产品规划。
         baseline = {k: v for k, v in bundle.spec.items() if k != "agent_note"} if bundle.legacy else bundle.spec
-        technical = "plans/technical-plan.json" if bundle.legacy else "plans/technical-plan.md"
-        if not (root / technical).is_file() and read_requirement_spec_carryover(workspace) == baseline:
+        if not (root / "plans/technical-plan.json").is_file() and read_requirement_spec_carryover(workspace) == baseline:
             values.update(phase="requirements", status="stopped", product_plan={},
                           product_plan_path="", product_plan_json_path="")
             return PlanningRecoveryFacts(values, "requirements", None, "documents")
     documents = (("ui_designs", "specs/ui-designs.json"), ("technical_plan", "plans/technical-plan.json"))
     for key, relative in documents:
         path = root / relative
-        if path.is_file() or (key == "technical_plan" and path.with_suffix(".md").is_file()):
+        if path.is_file():
             from app.workspace.plan_documents import load_project_plan_json
             values[key] = load_project_plan_json(path, hydrate_detail_designs=True)
             values[key + "_json_path"] = str(path)
@@ -188,6 +188,7 @@ async def planning_continue_context(*, workspace: str, thread_id: str, applicati
                  active_thread_id=thread_id, active_run_id=run_id, awaiting_initial_request=False)
     if node == "template_reconcile":
         state["workflow_action"] = "retry_template_reconcile"
+        state["template_start_pending"] = False
     refresh_retry_node_inputs(state, node)
     if node == "requirements" and source_run:
         from app.graph.nodes.requirements import _request_for_requirement_node

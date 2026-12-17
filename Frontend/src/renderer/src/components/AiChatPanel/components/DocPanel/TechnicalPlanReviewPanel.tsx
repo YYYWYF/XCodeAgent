@@ -10,7 +10,10 @@ type Props = {
   plan: JsonRecord
   productPlan: JsonRecord
   baseline?: JsonRecord
+  resourceReview?: JsonRecord
   updating?: boolean
+  /** 当前应用是否处于纯前端模式，透传给架构展示区隐藏后端和数据库。 */
+  frontendOnly?: boolean
   onReviseAuthorization?: () => void
 }
 
@@ -33,7 +36,9 @@ export default function TechnicalPlanReviewPanel({
   plan,
   productPlan,
   baseline,
+  resourceReview,
   updating,
+  frontendOnly,
   onReviseAuthorization
 }: Props): ReactElement {
   // 首轮创建没有基线：按"全部新增"展示，与需求文档侧 `_tag_all_items(..., 'added')` 一致。
@@ -49,9 +54,11 @@ export default function TechnicalPlanReviewPanel({
       <TechnicalPlanDocPanel
         plan={plan}
         productPlan={productPlan}
+        resourceReview={resourceReview}
         changes={groups}
         hasBaseline={hasBaseline}
         updating={updating}
+        frontendOnly={frontendOnly}
         onReviseAuthorization={onReviseAuthorization}
       />
     </div>

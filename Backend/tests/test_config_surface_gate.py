@@ -346,7 +346,7 @@ class ConfigurationRecoveryTests(_V4WorkspaceFixture):
         self.config.update(appName='Name', appIcon='app', theme={'primaryColor': '#123456'})
         self.config['auth']['enable'] = False
         self.application.write_text(json.dumps(self.config))
-        (self.root / ENV).write_text('PUBLIC_APP_NAME="Name"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\n')
+        (self.root / ENV).write_text('PUBLIC_APP_NAME="Name"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\nBACKEND_URL="http://127.0.0.1:8080"\n')
         orchestrator = ApplicationConfigOrchestrator(self.service._settings)
         download = self.package({'login'})
         with patch('app.services.template_reconcile.service.TemplateEngineClient') as client:
@@ -369,7 +369,7 @@ class ConfigurationRecoveryTests(_V4WorkspaceFixture):
         self.config.update(appName='Name', appIcon='app', theme={'primaryColor': '#123456'})
         self.application.write_text(json.dumps(self.config))
         with (self.root / ENV).open('a') as handle:
-            handle.write('PUBLIC_APP_NAME="Name"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\n')
+            handle.write('PUBLIC_APP_NAME="Name"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\nBACKEND_URL="http://127.0.0.1:8080"\n')
         await self.run_package(self.package({'login'}))
         service = ApplicationConfigOrchestrator(self.service._settings)
         changes = {'theme.primaryColor': '#654321'}

@@ -1589,6 +1589,7 @@ function emitWorkflowLifecycle(
   if (lifecycle) listener?.(lifecycle)
 }
 
+/** 解码确认产物元数据，技术规划只接收结构化文档的版本凭据。 */
 function readConfirmationArtifact(value: unknown): WorkflowConfirmationArtifact | undefined {
   if (!value || typeof value !== 'object') return undefined
   const artifact = value as Partial<WorkflowConfirmationArtifact>
@@ -1598,11 +1599,13 @@ function readConfirmationArtifact(value: unknown): WorkflowConfirmationArtifact 
     )
   )
     return undefined
-  if (artifact.format !== 'markdown') return undefined
+  const technical = artifact.id === 'technical_plan'
+  if (artifact.format !== (technical ? 'json' : 'markdown')) return undefined
   if (
     typeof artifact.name !== 'string' ||
     typeof artifact.path !== 'string' ||
-    (typeof artifact.content !== 'string' && !artifact.contentRef)
+    (technical ? typeof artifact.sourceSha256 !== 'string'
+      : typeof artifact.content !== 'string' && !artifact.contentRef)
   ) {
     return undefined
   }

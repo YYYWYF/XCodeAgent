@@ -5,31 +5,36 @@ import { cx } from '../../../../utils'
 /** 页面功能验收和单测共用执行与跳过的双按钮布局。 */
 export default function UnitTestConfirmationPanel({
   step = 'unit_test',
+  frontendOnly = false,
   disabled,
   message,
   submittingDecision,
   onSubmit
 }: {
   step?: 'feature_verification' | 'unit_test'
+  frontendOnly?: boolean
   disabled?: boolean
   message?: string
   submittingDecision?: 'run' | 'skip'
   onSubmit: (decision: 'skip' | 'run') => void
 }): ReactElement {
   const verifying = step === 'feature_verification'
+  const defaultUnitTestMessage = frontendOnly
+    ? '构建检查已完成，前端单元测试不是必须步骤，可以选择跳过。跳过前端单元测试不会对代码质量产生较大影响。'
+    : '构建检查已完成，单元测试不是必须步骤，可以选择跳过。跳过单元测试不会对代码质量产生较大影响。'
   return (
     <div className={cx('workflow-unit-test-confirmation')}>
       <Typography.Text>
         {message || (verifying
           ? '按产品验收项检查页面功能。发现明确缺漏时会自动修复，最多两轮。跳过后直接进入单元测试选择。'
-          : '构建检查已完成，单元测试不是必须步骤，可以选择跳过。跳过单元测试不会对代码质量产生较大影响。')}
+          : defaultUnitTestMessage)}
       </Typography.Text>
       <div className={cx('workflow-unit-test-confirmation-actions')}>
         <Button disabled={disabled} loading={submittingDecision === 'run'} onClick={() => onSubmit('run')} type="default">
-          {verifying ? '执行功能验收' : '执行单元测试'}
+          {verifying ? '执行功能验收' : frontendOnly ? '执行前端单元测试' : '执行单元测试'}
         </Button>
         <Button disabled={disabled} loading={submittingDecision === 'skip'} onClick={() => onSubmit('skip')} type="primary">
-          {verifying ? '跳过功能验收' : '不执行单元测试'}
+          {verifying ? '跳过功能验收' : frontendOnly ? '不执行前端单元测试' : '不执行单元测试'}
         </Button>
       </div>
     </div>

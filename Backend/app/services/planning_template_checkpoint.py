@@ -13,6 +13,7 @@ async def save_template_task_state(workspace: str | Path, thread_id: str, *, sta
     config = {"configurable": {"thread_id": thread_id}}
     task = {"status": status, "error": error}
     update = {"template_bootstrap": task, "phase": "template_preparation", "status": status,
+              "template_start_pending": False,
               "application_planning_interaction": {}, "clarification": {}, "error": error or None}
     # 模板是技术确认后的独立任务，不推进任何生成或审阅节点。
     await graph.aupdate_state(config, update, as_node="template_reconcile")
