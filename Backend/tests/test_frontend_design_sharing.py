@@ -146,7 +146,8 @@ class FrontendDesignPromptTests(unittest.TestCase):
         """检查三个决策层及增量的授权措辞，示例继续能被现有解析器读取。"""
         for requirement in ("唯一公共数据来源", "共享静态数据", "相同规则评估公共纯函数", "独立纯函数",
                             "简单页面可用单文件", "禁止机械创建", "保护范围外页面的直接和间接依赖",
-                            "每行只声明一个公开导出（包括类型）"):
+                            "每行只声明一个公开导出（包括类型）", "正式共享要求", "有明确页面和业务场景",
+                            "页面目录中的独立文件", "仅有未来复用的设想", "消费者数量不决定模块归属"):
             self.assertIn(requirement, FRONTEND_DESIGN_PROMPT)
         example = FRONTEND_DESIGN_PROMPT[FRONTEND_DESIGN_PROMPT.index("## 公共模块：stable-module-id"):]
         sections = parse_design(example)

@@ -3,11 +3,16 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from langchain_core.messages import ToolMessage
+
+from app.agents.frontend.execution_middleware import FrontendExecutionMiddleware
 from app.agents.frontend.execution_scope import FrontendTaskExecutionScope
-from app.agents.frontend.generator import generate_frontend_with_deep_agent
+from app.agents.frontend.file_backend import FILE_ACCESS, FrontendScopedFilesystemBackend
+from app.agents.frontend.generator import _scoped_generation_prompt, generate_frontend_with_deep_agent
 from app.agents.frontend.task_packet import PAGE, SHARED, frontend_task_packet
 from app.services.build_repair_planner import _repair_task
 from app.services.engineering_acceptance import ensure_engineering_acceptance
@@ -110,6 +115,40 @@ class FrontendDesignExecutionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ORDER_STATUS"):
             frontend_task_packet(self.formal, self.plan, self.page, workspace=str(self.root))
 
+    def test_page_checks_shared_export_then_reuses_read_coverage(self):
+        """共享导出按冻结路径核对，同版本覆盖与变化后补读沿原账本记录。"""
+        self._sources()
+        self.shared["status"] = "completed"
+        packet = frontend_task_packet(self.formal, self.plan, self.page, workspace=str(self.root))
+        path = "/" + DICTIONARY
+        self.assertEqual(packet["implementation_contract"]["design_read_paths"], [path])
+        self.assertIn("Props/事件", packet["step_contracts"]["step_1"])
+        self.assertIn("Hook 入参与返回", packet["step_contracts"]["step_1"])
+        self.assertIn("复用已核对的公共接口", packet["step_contracts"]["step_3"])
+        self.assertIn("公共模块的真实引用", packet["step_contracts"]["step_4"])
+
+        trace = Mock()
+        scope = FrontendTaskExecutionScope(str(self.root), [packet], trace)
+        scope.transition("begin_frontend_task", {"task_id": self.page["id"]})
+        middleware = FrontendExecutionMiddleware(scope)
+        request = SimpleNamespace(tool_call={"id": "read-shared", "name": "read_file", "args": {"file_path": path}})
+
+        def read(current_request):
+            """保留文件当前正文并模拟现有工具的行号格式。"""
+            content = (self.root / DICTIONARY).read_text(encoding="utf-8")
+            return ToolMessage(content="     1\t" + content, tool_call_id=current_request.tool_call["id"])
+
+        self.assertEqual(middleware.wrap_tool_call(request, read).status, "success")
+        self.assertTrue(trace.call_args.kwargs["full_read"])
+        for _ in range(2):
+            scope.transition("advance_frontend_step", {"task_id": self.page["id"], "completion_evidence": "已核对"})
+        self.assertEqual(scope.step, 3)
+        self.assertEqual(middleware.wrap_tool_call(request, read).status, "success")
+        self.assertEqual(trace.call_args.kwargs["duplicate_read_kind"], "exact")
+        _write(self.root, DICTIONARY, "export const ORDER_STATUS = 'ready for review';")
+        self.assertIn("ready for review", middleware.wrap_tool_call(request, read).content)
+        self.assertEqual(trace.call_args.kwargs["duplicate_read_kind"], "new_revision")
+
     def test_shared_module_uses_lightweight_frontend_agent(self):
         """公共模块走受控 Agent，独占作用域且没有页面步骤控制和底层 service 权限。"""
         def invoke(*, scope, **kwargs):
@@ -130,6 +169,52 @@ class FrontendDesignExecutionTests(unittest.TestCase):
         live.assert_called_once()
         self.assertEqual(results[0]["status"], "completed")
 
+    def test_satisfied_shared_module_keeps_source_and_contract(self):
+        """沿轻量入口接受无改动结果，之后仍验证真实公共导出。"""
+        self._sources()
+        path = self.root / DICTIONARY
+        original = path.read_bytes()
+
+        def invoke(*, scope, **kwargs):
+            """核对已激活的真实作用域及其模型执行指引。"""
+            prompt = _scoped_generation_prompt(scope.packets)
+            self.assertIn("平台已激活当前公共模块的任务级授权", prompt)
+            self.assertIn("直接提交 already_satisfied", prompt)
+            self.assertIn("change_request", prompt)
+            self.assertIn("无需先读待创建文件", prompt)
+            self.assertIn("真实缺失的必要依赖不得猜测接口", prompt)
+            self.assertNotIn("begin_frontend_task", prompt)
+            return json.dumps({"task_results": [{"task_id": self.shared["id"],
+                "status": "already_satisfied", "summary": "现有导出符合公开契约"}]})
+
+        with patch("app.agents.frontend.generator._invoke_live_frontend_agent", side_effect=invoke) as live:
+            results = generate_frontend_with_deep_agent(
+                project_plan=self.formal, build_task_plan=self.plan, tasks=[self.shared], workspace=str(self.root),
+            )
+        live.assert_called_once()
+        self.assertEqual(results[0]["status"], "already_satisfied")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self._verify(self.shared)[1], [])
+
+    def test_shared_create_and_incremental_edit_keep_existing_authorization(self):
+        """真实文件工具允许正式创建及编辑，拒绝覆盖已有公共模块。"""
+        packet = frontend_task_packet(self.formal, self.plan, self.shared, workspace=str(self.root))
+        scope = FrontendTaskExecutionScope(str(self.root), [packet])
+        backend = FrontendScopedFilesystemBackend(scope)
+        path = "/" + DICTIONARY
+        with scope.task_context():
+            scope.authorize("write_file", path)
+            token = FILE_ACCESS.set((scope, path))
+            try:
+                self.assertIsNone(backend.write(path, "export const ORDER_STATUS = 'ready';").error)
+                with self.assertRaisesRegex(ValueError, "必须使用 edit_file"):
+                    scope.authorize("write_file", path)
+                scope.authorize("edit_file", path)
+                self.assertIsNone(backend.edit(path, "'ready'", "'done'").error)
+            finally:
+                FILE_ACCESS.reset(token)
+        self.assertEqual((self.root / DICTIONARY).read_text(encoding="utf-8"), "export const ORDER_STATUS = 'done';")
+        self.assertEqual(self._verify(self.shared)[1], [])
 
     def test_undeclared_business_dependency_fails(self):
         """即使未声明的业务模块真实存在，也不允许引用或读取它。"""

@@ -28,11 +28,11 @@ def _scoped_generation_prompt(packets: list[dict]) -> str:
     task_text = json.dumps(packets, ensure_ascii=False, separators=(",", ":"))
     page = any(packet["kind"] == PAGE for packet in packets)
     execution = (
-        "每个任务先单独调用 begin_frontend_task。顺序完成四步，每步后单独调用 "
+        "每个任务先单独调用 begin_frontend_task。顺序完成四步，Step 1 至 3 完成后各单独调用 "
         "advance_frontend_step 并简述完成情况。Step 1 只读，可按精确文件调用 grep 或 "
-        "code_graph_context。在 Step 1 完整理解需求并按需核对任务已声明的 API、设计稿、模板组件、"
-        "类型和常量依赖，确定实施方案，"
-        "不要求读完全部文件。Step 2/3 复用核对结果，仅可写已声明的业务目标，不开始无关文件探索。"
+        "code_graph_context。按 step_contracts 实施，Step 1 按需核对已声明的 API、设计稿、模板、"
+        "类型、常量及当前页直接使用的公共导出，不要求读完全部文件。"
+        "Step 2/3 复用核对结果，仅修改当前任务目标；公共模块由其所属任务修改。"
         "Step 4 只读核对，单独调用 "
         "complete_frontend_task 后立即停止本任务的工具探索。各控制工具单独发送一轮。"
         "Step 2/3 验收失败时依据返回的具体问题在当前步骤修复；无法修复时用 defer_to_repair 前进，"
@@ -56,10 +56,15 @@ def _scoped_generation_prompt(packets: list[dict]) -> str:
     )
     if packets[0]["kind"] == SHARED:
         execution = (
-            "按已冻结 frontend_design 实现当前公共模块。先核对已授权依赖及真实导出，"
-            "按文件职责和公开契约集中修改。调用已授权的业务 API 导出，禁止直接 HTTP。"
-            "已有文件用 edit_file 增量修改，满足契约时提交 already_satisfied。"
-            "完成后核对必需导出和引用并提交结构化结果。"
+            "平台已激活当前公共模块的任务级授权。直接执行 implementation_contract.frontend_design "
+            "冻结的文件职责、公开接口、技术决策和状态归属。读完核心规范后，仅核对必要的现有目标和直接依赖。"
+            "已有实现满足适用规范和全部验收时，直接提交 already_satisfied，无需写入。"
+            "按 change_scope 集中实现：正常 add 直接创建，无需先读待创建文件；若创建反馈文件已存在，定向核对现状。"
+            "已有文件用 edit_file，仅修改必要差异，匹配失败时定向核对当前文本；缺失的 modify 不改成 add。"
+            "调用授权的业务 API 导出，禁止直接 HTTP。无需重新选型、等价改写或搜索相邻模块取样。"
+            "读取路径有误时按任务包的精确授权路径纠正；权限拒绝后不得改用目录遍历或无关搜索。"
+            "真实缺失的必要依赖不得猜测接口，仍无法完成则如实报告失败。"
+            "核对必要导出、实际引用及业务与工程验收后立即提交结构化结果。契约冲突用现有 change_request。"
         )
     skill_loading = (
         "先单独调用 begin_frontend_task，等待成功返回 Step 1。"
@@ -85,10 +90,9 @@ def _scoped_generation_prompt(packets: list[dict]) -> str:
         "确认设计稿和所选模板只参考布局与组件，按规范重新绑定数据，省略示例数据和预览控件。"
         "设计稿缺失或不可读时按页面契约实现。页面按 authorization_actions 的 resourceConstant "
         "精确使用模板 Permission 与 import { RESOURCES } from '@/constants/resources'，保持契约指定的权限方案。"
-        "已声明的权限模板、API、类型和常量的实际导出和用法优先在 Step 1 按需核对；Step 3 复用可靠结果，"
-        "仅当文件版本变化、核对未完成或出现明确契约冲突时，定向补读已授权精确文件；"
-        "读取失败不得猜测接口或扩大搜索范围。"
-        "导航使用契约提供的目标与参数。若任务提供 frontend_design，按其技术决策、文件职责、共享依赖和状态归属执行，第四步核对真实引用。" if page else ""
+        "版本变化、核对未完成、契约冲突或验收反馈指出具体问题时，定向补读已授权精确文件；"
+        "读取失败不得猜测接口或扩大搜索范围。导航使用契约提供的目标与参数。"
+        "若有冻结 frontend_design，按其技术决策和文件职责实施。" if page else ""
     )
     prompt = (
         "仅实施以下已批准的任务。implementation_contract 是唯一实施事实入口，"
@@ -215,10 +219,10 @@ def generate_frontend_with_deep_agent(
         packets.append(packet)
 
     # 静态模块与受控任务分开调用，避免静态工作区授权进入受控 Agent。
-    # API 独占一次调用，确保步骤工具不可见且授权不会混入后续任务。
+    # 轻量模块独占一次调用，确保步骤工具不可见且授权不会混入后续任务。
     groups = []
     for task, packet in zip(scoped_tasks, packets, strict=True):
-        # 连续页面保持原有批量调用，只有 API 为隔离工具集合而独占调用。
+        # 连续页面沿用原批次，公共模块和 API 各自隔离工具集合。
         if packet["kind"] == PAGE and groups and task_kind(groups[-1][0][-1]) == PAGE:
             groups[-1][0].append(task)
             groups[-1][1].packets.append(packet)
