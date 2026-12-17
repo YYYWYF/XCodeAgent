@@ -320,8 +320,13 @@ async def prepare_frontend_design(context, settings, policy):
         # 先收录既有设计和本页源码，再按剩余预算纳入索引候选；不做全量源码扫描。
         relevant = list(dict.fromkeys([*sorted(paths), *data["existingModuleIndex"]]))
         data["existingSource"] = {path: _bounded_text(root, path, 4000) for path in relevant[:32]}
-        model = create_chat_model(settings or Settings.from_env(), max_tokens_override=policy.model_max_tokens,
-                                  max_retries_override=policy.model_max_retries, timeout_seconds_override=policy.request_timeout)
+        model = create_chat_model(
+            settings or Settings.from_env(),
+            max_tokens_override=policy.model_max_tokens,
+            max_retries_override=policy.model_max_retries,
+            timeout_seconds_override=policy.request_timeout,
+            extra_model_kwargs={"thinking": {"type": "disabled"}},
+        )
         feedback = ""
         with model_operation("frontend_implementation_design", business_stage="planning"):
             async with asyncio.timeout(policy.unit_session_timeout):
