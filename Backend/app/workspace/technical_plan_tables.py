@@ -133,7 +133,11 @@ class Tables:
     def finish(self) -> None:
         """拒绝没有所属实体、分组或页面的章节。"""
         if self.pending:
-            raise ValueError(f"未知章节「{next(iter(self.pending))}」，请检查章节名称。")
+            title = next(iter(self.pending))
+            raise ValueError(
+                f"未知章节「{title}」，没有对应的实体、接口分组或页面；"
+                "若为多余或空占位章节请用 remove 删除整节，若标题有误请检查章节名称。"
+            )
 
 
 def _type(schema: dict) -> str:

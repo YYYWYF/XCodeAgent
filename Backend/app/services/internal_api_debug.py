@@ -1,5 +1,6 @@
 """从当前正式接口和受管预览实例解析内部 API 调试目标。"""
 
+from app.services.api_schema_refs import resolve_body_schema
 import asyncio
 import json
 from pathlib import Path
@@ -90,7 +91,7 @@ def describe_internal_debug(data: DescribeInternalDebug) -> dict[str, Any]:
     ]
     schemas = contract.get("schemas") or {}
     reference = normalize_local_schema_ref(endpoint.get("request_schema_ref") or "", contract_id=data.apiContractId)
-    schema = schemas.get(reference)
+    schema = resolve_body_schema(schemas, reference)
     body = ""
     if isinstance(schema, dict):
         sample = json.dumps(_sample(resolve_mapping_schema(schema, schemas, frozenset())), ensure_ascii=False, indent=2)

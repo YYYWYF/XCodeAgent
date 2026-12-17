@@ -98,30 +98,30 @@ class ApplicationCreationMaterialTests(unittest.TestCase):
         manifest = json.loads((self.target / ".devagentstudio/runtime/requirement-materials.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["documents"][0]["name"], "规则.md")
 
-    def test_registered_retry_materials_use_current_planning_thread(self) -> None:
-        """远端注册成功后重开窗口重试，应用身份复用但材料归属本次规划线程。"""
+    def test_retry_after_commit_failure_materials_use_current_planning_thread(self) -> None:
+        """提交失败后重开窗口重试，目录回滚干净且材料归属本次规划线程。"""
         request = _file("规则.md", b"# rules\n")
-        self.configuration["datasource"] = {"type": "database", "db": {"useBuiltin": True}}
-        with patch("app.services.managed_database_registration.ManagedDatabaseClient") as client:
-            client.return_value.register.return_value = {
-                "status": "REGISTERED", "datasourceKey": "12ab34cd56ef", "datasourceId": 2,
-            }
-            with patch.object(Path, "rename", side_effect=OSError("提交失败")), self.assertRaises(OSError):
-                self.create([request])
-            state, _ = initialize_application(str(self.target), application_id="new-window", application_name="材料创建测试",
-                configuration=self.configuration, thread_id="current-thread", requirement_files=[request])
-            self.assertEqual(client.return_value.register.call_count, 1)
-            self.assertEqual(state.application.id, "application-materials")
+        with patch.object(Path, "rename", side_effect=OSError("提交失败")), self.assertRaises(OSError):
+            self.create([request])
+        self.assertFalse(self.target.exists())
+        state, _ = initialize_application(
+            str(self.target), application_id="new-window", application_name="材料创建测试",
+            configuration=self.configuration, thread_id="current-thread", requirement_files=[request],
+        )
+        self.assertEqual(state.application.id, "new-window")
         manifest = json.loads((self.target / ".devagentstudio/runtime/requirement-materials.json").read_bytes())
         self.assertEqual(manifest["thread_id"], "current-thread")
 
     def test_empty_material_thread_fails_before_transaction(self) -> None:
-        """材料没有明确线程时必须在创建任何事务或外部注册前拒绝。"""
-        with patch("app.services.application_creation.ensure_managed_database_registration") as register, \
+        """材料没有明确线程时必须在创建任何事务或远端检查前拒绝。"""
+        self.configuration.update(repoUrl="https://repository.invalid/project.git", branchName="v1_0")
+        with patch("app.services.application_creation.assert_remote_branch_available") as remote_check, \
              self.assertRaisesRegex(ValueError, "规划线程"):
-            initialize_application(str(self.target), application_id="empty-thread", application_name="材料创建测试",
-                configuration=self.configuration, thread_id="", requirement_files=[_file("规则.md", b"# rules\n")])
-        register.assert_not_called()
+            initialize_application(
+                str(self.target), application_id="empty-thread", application_name="材料创建测试",
+                configuration=self.configuration, thread_id="", requirement_files=[_file("规则.md", b"# rules\n")],
+            )
+        remote_check.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_duplicate_upload_does_not_occupy_target(self) -> None:

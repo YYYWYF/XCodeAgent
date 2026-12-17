@@ -419,7 +419,12 @@ def project_planning(state: ProjectState) -> dict:
         # 外部“重新生成”继续修复服务端 checkpoint 中的失败候选，不从零重复生成。
         existing_plan = repair_seed
     if isinstance(existing_plan, dict):
-        existing_plan = apply_project_plan_datasource_policy(existing_plan)
+        from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+        existing_plan = apply_project_plan_datasource_policy(
+            existing_plan,
+            frontend_only=is_frontend_only_workspace(workspace_from_state(state)),
+        )
     if (
         isinstance(existing_plan, dict)
         and existing_plan.get("confirmation_status") == "pending_user_confirmation"
@@ -1824,13 +1829,18 @@ def _project_plan_validation_errors(
 ) -> list[str]:
     """汇总 ProjectPlan 通用错误及创建流程的 TechnicalPlan 页面契约错误。"""
 
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    frontend_only = bool(state and is_frontend_only_workspace(workspace_from_state(state)))
     content_errors = []
     if project_plan.get("artifact_type") == TECHNICAL_PLAN_ARTIFACT_TYPE:
         from app.services.technical_plan_changeset import revision_document
         from app.services.technical_plan_content_changes import technical_plan_content_errors
 
         content_errors = technical_plan_content_errors(
-            project_plan, state.get("product_plan") if state else None,
+            project_plan,
+            state.get("product_plan") if state else None,
+            frontend_only=frontend_only,
         )
         if content_errors:
             return content_errors
@@ -1853,7 +1863,7 @@ def _project_plan_validation_errors(
     errors = [
         *validate_project_plan_dependencies(validation_plan),
         *validate_api_contract_consistency(validation_plan),
-        *validate_project_plan_datasource_policy(validation_plan),
+        *validate_project_plan_datasource_policy(validation_plan, frontend_only=frontend_only),
         *validate_entity_display_language(project_plan, builtin=bool(
             state and workspace_from_state(state)
             and workspace_uses_builtin_database(workspace_from_state(state))

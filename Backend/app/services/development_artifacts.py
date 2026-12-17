@@ -232,6 +232,15 @@ def catalog_targets(workspace: str | Path) -> list[DevelopmentArtifactTarget]:
     listed_pages = {target.page_id for target in targets}
     targets.extend(DevelopmentArtifactTarget(type="page", pageId=page_id)
                    for page_id in sorted(deleted_pages - listed_pages))
+    # 纯前端模式只下载与开发 frontend/，技术规划中的 API 契约仅供前端调用引用，
+    # 不计入后端开发产物与测试准入阻塞项。
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    if is_frontend_only_workspace(workspace):
+        keys = [target.model_dump_json() for target in targets]
+        if len(set(keys)) != len(keys):
+            raise ValueError("开发产物标识重复。")
+        return targets
     contracts: set[str] = set()
     # 接口级的删除结论以快照为准：分组整体消失时，它的每个接口都必须是 deleted。
     deleted_endpoints = {

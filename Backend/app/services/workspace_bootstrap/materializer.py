@@ -104,6 +104,7 @@ class WorkspaceMaterializer:
         workspace: str | Path,
         archive_path: str | Path,
         template_state: TemplateStateV3,
+        frontend_only: bool = False,
         before_baseline: Callable[[Path], None] | None = None,
         readiness: Callable[[Path], None] | None = None,
         run_log: TemplateRunLog | None = None,
@@ -116,7 +117,7 @@ class WorkspaceMaterializer:
         journal = BootstrapJournal(workspace=root)
         try:
             with _logged_stage(run_log, "zip_extraction", "解压模板 ZIP 到隔离 staging", archivePath=str(archive_path)):
-                journal.staging = self._extract_to_staging(root, Path(archive_path))
+                journal.staging = self._extract_to_staging(root, Path(archive_path), frontend_only=frontend_only)
                 if run_log is not None:
                     # 计数只为日志服务，目录遍历故障不能触发物化回滚。
                     extracted_count = None
@@ -169,7 +170,11 @@ class WorkspaceMaterializer:
                 _write_template_state(root / TEMPLATE_STATE_RELATIVE_PATH, template_state)
             with _logged_stage(run_log, "git_baseline", "初始化 Git 并提交模板基线"):
                 journal.git_initialized = True
-                baseline_commit = self._git_manager.initialize_baseline(root)
+                baseline_commit = (
+                    self._git_manager.initialize_baseline(root, frontend_only=True)
+                    if frontend_only
+                    else self._git_manager.initialize_baseline(root)
+                )
                 if run_log is not None:
                     run_log.event(
                         stage="git_baseline",
@@ -229,7 +234,7 @@ class WorkspaceMaterializer:
         if collisions:
             raise WorkspaceBootstrapError("Workspace 已存在 Bootstrap 受管产物：" + "、".join(collisions))
 
-    def _extract_to_staging(self, workspace: Path, archive_path: Path) -> Path:
+    def _extract_to_staging(self, workspace: Path, archive_path: Path, *, frontend_only: bool = False) -> Path:
         """逐条写入已验证 ZIP，绝不使用 `extractall()`。"""
 
         staging = workspace / BOOTSTRAP_STAGING_RELATIVE_PATH / uuid.uuid4().hex
@@ -243,8 +248,11 @@ class WorkspaceMaterializer:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with package.open(entry, "r") as source, target.open("xb") as destination:
                         shutil.copyfileobj(source, destination)
-            if not all((staging / name).is_dir() for name in _ROOTS):
+            required_roots = ("frontend",) if frontend_only else _ROOTS
+            if not all((staging / name).is_dir() for name in required_roots):
                 raise TemplatePackageError("模板 ZIP 解压后缺少受管根目录。")
+            if frontend_only and ((staging / "backend").exists() or (staging / "backend").is_symlink()):
+                raise TemplatePackageError("纯前端模板 ZIP 解压后不应包含 backend 目录。")
             return staging
         except Exception:
             _remove_managed_path(staging)

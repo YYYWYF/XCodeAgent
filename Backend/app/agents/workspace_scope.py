@@ -164,6 +164,7 @@ def create_workspace_permissions(
     include_user_skills: bool = False,
     include_agent_memory: bool = False,
     frontend_design_paths: Sequence[str] = (),
+    frontend_only: bool = False,
 ) -> list[FilesystemPermission]:
     root = resolve_workspace_root(workspace_root)
     skill_permissions: list[FilesystemPermission] = []
@@ -279,11 +280,15 @@ def create_workspace_permissions(
         return permissions
 
     if mode in {"code_analyze", "code_analyze_diff"}:
-        # Diff 模式还需读取 Build 计划明确列出的后端配置与资源文件。
+        # Diff 模式还需读取 Build 计划明确列出的后端配置与资源文件；纯前端模式禁止开放后端目录。
         backend_read_paths = (
-            ["/backend", "/backend/**"]
-            if mode == "code_analyze_diff"
-            else ["/backend/src/main/java", "/backend/src/main/java/**"]
+            []
+            if frontend_only
+            else (
+                ["/backend", "/backend/**"]
+                if mode == "code_analyze_diff"
+                else ["/backend/src/main/java", "/backend/src/main/java/**"]
+            )
         )
         permissions.extend(
             [
@@ -314,7 +319,15 @@ def create_workspace_permissions(
         return permissions
 
     if mode == "code_review_repair":
-        # 审查修复可处理前端项目文件；依赖目录和 lockfile 仍由专用 pnpm 工具独占。
+        # 审查修复可处理前端项目文件；纯前端模式不开放后端目录写权限，依赖目录与 lockfile 仍受限。
+        backend_repair_paths = (
+            []
+            if frontend_only
+            else [
+                "/backend/src/main/java",
+                "/backend/src/main/java/**",
+            ]
+        )
         permissions.extend(
             [
                 FilesystemPermission(
@@ -335,8 +348,7 @@ def create_workspace_permissions(
                     paths=[
                         "/frontend",
                         "/frontend/**",
-                        "/backend/src/main/java",
-                        "/backend/src/main/java/**",
+                        *backend_repair_paths,
                     ],
                     mode="allow",
                 ),

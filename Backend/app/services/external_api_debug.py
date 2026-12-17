@@ -90,10 +90,14 @@ def _prepare(data: DebugInput) -> tuple[str, str, dict[str, str]]:
 async def send_debug_request(data: DebugInput) -> dict:
     """执行有总时限的一次请求，限制响应读取量，支持流取消。"""
     method, url, headers = await asyncio.to_thread(_prepare, data)
+    # 本机回环请求直接连接目标，避免系统代理拦截。
+    trust_env = urlsplit(url).hostname not in {"localhost", "127.0.0.1", "::1"}
     started = monotonic()
     marker = _debugging.set(True)
     try:
-        async with asyncio.timeout(data.timeoutMs / 1000), httpx.AsyncClient(follow_redirects=False) as client:
+        async with asyncio.timeout(data.timeoutMs / 1000), httpx.AsyncClient(
+            follow_redirects=False, trust_env=trust_env,
+        ) as client:
             async with client.stream(method, url, params=data.query, headers=headers,
                                      content=data.body.encode() if data.body is not None else None,
                                      timeout=data.timeoutMs / 1000) as response:

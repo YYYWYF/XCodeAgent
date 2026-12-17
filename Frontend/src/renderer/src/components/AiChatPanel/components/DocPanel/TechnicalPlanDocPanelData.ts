@@ -40,7 +40,17 @@ export function authenticationLabel(value: unknown): string {
 
 /** 从 Contract 的 Schema 字典中读取指定 Schema。 */
 export function schemaFor(contract: JsonRecord, schemaRef: string): JsonRecord {
-  return asRecord(asRecord(contract.schemas)[schemaRef])
+  const name = schemaRef.replace(/(?:\[\])+$/, '')
+  const depth = (schemaRef.length - name.length) / 2
+  const definition = asRecord(asRecord(contract.schemas)[name])
+  if (!depth) return definition
+  if (!name || depth > 24) return {}
+  const scalar = ['string', 'integer', 'number', 'boolean'].includes(name)
+  if (!scalar && !Object.keys(definition).length) return {}
+  // 仅为树形预览构造遍历节点，不改变原始引用和契约类型目录。
+  let node: JsonRecord = scalar ? { type: name } : { $ref: name }
+  for (let i = 0; i < depth; i++) node = { type: 'array', items: node }
+  return node
 }
 
 /** 数组的联合元素类型加括号，避免把 nullable 元素误读成 nullable 数组。 */

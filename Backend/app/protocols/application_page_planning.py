@@ -39,10 +39,13 @@ class ApplicationPlanningRecoveryRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["resolve_thread", "get", "continue", "enter_development", "development_entry"]
+    action: Literal["resolve_thread", "get", "continue", "enter_development", "development_entry", "edit_step"]
     workspaceRoot: str = Field(min_length=1)
     applicationId: str | None = None
     candidateThreadIds: list[str] = Field(default_factory=list)
+    step: int | None = Field(default=None, strict=True, ge=1, le=5)
+    sourceRunId: str | None = Field(default=None, min_length=1, max_length=256)
+    gateId: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class StartPlanningRevisionRequest(StartRevisionRequest):
@@ -81,7 +84,7 @@ def application_page_planning_capabilities() -> dict[str, Any]:
         },
         "customEventName": "workflow-run",
         "recoveryActionField": "forwardedProps.applicationPlanningRecovery",
-        "recoveryActions": ["resolve_thread", "get", "continue", "enter_development", "development_entry"],
+        "recoveryActions": ["resolve_thread", "get", "continue", "enter_development", "development_entry", "edit_step"],
         "threadResolution": {"customEventName": "planning-thread-resolved", "stateSnapshotKey": "planningThread", "readOnly": True},
         "recoveryAuthority": ["runtime", "thread-checkpoint", "documents"],
         "stageHandoff": {
@@ -94,6 +97,18 @@ def application_page_planning_capabilities() -> dict[str, Any]:
             "requestField": "forwardedProps.requirementAuthorization",
             "action": "preview", "customEventName": "requirement-authorization",
             "stateSnapshotKey": "requirementAuthorization", "readOnly": True,
+        },
+        "technicalPlanningConfiguration": {
+            "requestField": "forwardedProps.technicalPlanningConfiguration",
+            "actions": ["read", "save", "prepare", "inventory", "contract", "composeRules", "designTables", "inspectTables", "executeTable", "verifyTables"],
+            "inputProjection": "clarification.planningInputs",
+            "stepFields": {"1": ["configurationChanged"], "2": ["items"], "3": ["sources", "usage"], "4": []},
+            "composeSource": {"kind": "compose", "rulesRequiredForContract": True, "rulesMaxLength": 4000,
+                              "optionalResources": ["tables", "operations"]},
+            "singleContractFields": ["sources", "usage", "target", "contract"],
+            "stepConfirmationAction": "confirm_planning_step",
+            "customEventName": "technical-planning-configuration",
+            "stateSnapshotKey": "technicalPlanningConfiguration",
         },
         "workflowActions": ["retry_template_reconcile"],
         "phases": [
@@ -163,15 +178,6 @@ def application_page_planning_capabilities() -> dict[str, Any]:
         },
         "uiDesignActions": ["select_template", "regenerate", "adjust_pages", "skip"],
         "editableArtifacts": {
-            "technical_plan": {
-                "requestField": "forwardedProps.applicationPlanningInteraction",
-                "readField": "forwardedProps.technicalPlanDocument",
-                "readEvent": "technical-plan-document",
-                "actions": ["read", "edit_technical_plan"],
-                "saveFields": ["answers.markdown", "answers.sourceSha256"],
-                "writes": ["drafts/plans/technical-plan.md", "drafts/plans/technical-plan.json"],
-                "promotesTo": ["plans/technical-plan.md", "plans/technical-plan.json"],
-            },
             "requirement_spec": {
                 "requestField": "forwardedProps.editedRequirementSpec",
                 "saveActionField": "forwardedProps.requirementSpecDraft",
@@ -189,6 +195,8 @@ def application_page_planning_capabilities() -> dict[str, Any]:
         },
         "draftArtifacts": {
             "technical_plan": {
+                "readField": "forwardedProps.technicalPlanDocument",
+                "readEvent": "technical-plan-document",
                 "writes": ["drafts/plans/technical-plan.md", "drafts/plans/technical-plan.json"],
                 "promotesTo": ["plans/technical-plan.md", "plans/technical-plan.json"],
             },
@@ -254,6 +262,11 @@ def build_application_page_planning_ag_ui_stream(
 
         return build_requirement_authorization_stream(payload=normalized_payload, raw=authorization_preview, accept=accept)
     technical_document = (payload.get("forwardedProps") or {}).get("technicalPlanDocument")
+    configuration = (payload.get("forwardedProps") or {}).get("technicalPlanningConfiguration")
+    if configuration is not None:
+        from app.protocols.technical_planning_configuration import technical_planning_configuration_stream
+
+        return technical_planning_configuration_stream(graph=graph, payload=normalized_payload, raw=configuration, accept=accept)
     if technical_document is not None:
         from app.protocols.technical_plan_document import technical_document_stream
         return technical_document_stream(normalized_payload, technical_document, accept)

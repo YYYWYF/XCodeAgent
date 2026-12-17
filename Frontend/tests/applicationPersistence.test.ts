@@ -31,10 +31,16 @@ for (const [login, authorization] of [[false, false], [true, false], [true, true
   })
 }
 
-test('普通保存以磁盘受管字段为准，不回退修订、权限和管理员', async () => {
+test('普通保存以磁盘受管字段和技术配置为准，不回退修订、权限、工程类型与数据源', async () => {
   const originalWindow = globalThis.window
   const stale = schema(false, false)
-  const disk = { ...schema(true, true), configRevision: 5 }
+  const disk = {
+    ...schema(true, true),
+    engineering: { type: 'frontend' as const, backendSourceId: 'ext-main', backendUrl: 'http://localhost:9000' },
+    runiu: { enabled: true },
+    datasource: { ...schema(true, true).datasource, db: { useBuiltin: true } },
+    configRevision: 5
+  }
   let written: unknown
   Object.assign(globalThis, { window: { devAgentStudio: { workspace: {
     readApplication: async () => ({ application: disk }),
@@ -45,7 +51,27 @@ test('普通保存以磁盘受管字段为准，不回退修订、权限和管�
     assert.equal(saved.configRevision, 5)
     assert.deepEqual(saved.auth, disk.auth)
     assert.deepEqual(saved.authorization, disk.authorization)
+    assert.deepEqual(saved.engineering, disk.engineering)
+    assert.deepEqual(saved.runiu, disk.runiu)
+    assert.deepEqual(saved.datasource, disk.datasource)
     assert.ok(written)
+
+    // 磁盘为默认前后端（无 engineering 字段）时，旧内存里残留的 engineering 不得被写回。
+    const { engineering: _removed, ...fullstackDisk } = disk
+    let fullstackWritten: Record<string, unknown> | undefined
+    Object.assign(globalThis, { window: { devAgentStudio: { workspace: {
+      readApplication: async () => ({ application: fullstackDisk }),
+      writeApplication: async (payload: { application: Record<string, unknown> }) => {
+        fullstackWritten = payload.application
+        return { application: payload.application }
+      }
+    } } } })
+    const savedFullstack = await saveWorkspaceApplicationConfig('/tmp/new-config', {
+      ...stale,
+      engineering: { type: 'frontend', backendSourceId: 'ext-main', backendUrl: 'http://localhost:9000' }
+    })
+    assert.equal('engineering' in (fullstackWritten ?? {}), false)
+    assert.equal(savedFullstack.engineering, undefined)
   } finally {
     Object.assign(globalThis, { window: originalWindow })
   }

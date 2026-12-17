@@ -4,7 +4,7 @@ from copy import deepcopy
 from typing import Any
 
 from app.services.api_contract_validation import validate_api_contract_consistency
-from app.services.api_schema_refs import normalize_local_schema_ref
+from app.services.api_schema_refs import body_type_name, normalize_local_schema_ref
 
 
 def repair_cross_contract_schema_refs(project_plan: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -48,7 +48,7 @@ def repair_cross_contract_schema_refs(project_plan: dict[str, Any]) -> tuple[dic
                 ref = endpoint.get(key)
                 if not ref:
                     continue
-                resolved = normalize_local_schema_ref(ref, contract_id=contract_id)
+                resolved = body_type_name(normalize_local_schema_ref(ref, contract_id=contract_id))
                 if resolved in schemas:
                     continue
                 owner = schema_owner.get(resolved)

@@ -221,7 +221,7 @@ class ApplicationPagePlanningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = setup_workspace(directory)
             spec = persist_prd(root, prepare_prd(root, MARKDOWN))["requirement_spec"]
-            edited = {"markdown": MARKDOWN.replace("\n账单\n", "\n协作任务中心\n"), "sourceSha256": spec["sourceSha256"]}
+            edited = {"markdown": MARKDOWN.replace("家庭成员记账并查看账单。", "协作任务中心。", 1), "sourceSha256": spec["sourceSha256"]}
             stream = build_application_page_planning_ag_ui_stream(
                 graph=object(),
                 payload={
@@ -578,9 +578,8 @@ class ApplicationPagePlanningTests(unittest.TestCase):
                 confirmation["artifacts"]["technicalPlan"]["json"]["path"],
                 ".devagentstudio/plans/technical-plan.json",
             )
-            self.assertEqual(confirmation["artifacts"]["technicalPlan"]["markdown"]["path"],
-                             ".devagentstudio/plans/technical-plan.md")
-            self.assertTrue((workspace / ".devagentstudio/plans/technical-plan.md").exists())
+            self.assertEqual(set(confirmation["artifacts"]["technicalPlan"]), {"json"})
+            self.assertFalse((workspace / ".devagentstudio/plans/technical-plan.md").exists())
             self.assertEqual(set(confirmation), {"confirmedAt", "directories", "artifacts"})
 
     def test_technical_planning_confirmation_validates_without_detail_node(self) -> None:
@@ -668,9 +667,10 @@ class ApplicationPagePlanningTests(unittest.TestCase):
         from app.services.template_reconcile.state_v3 import write_template_state_v3
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
+            (workspace / ".devagentstudio").mkdir()
+            (workspace / ".devagentstudio/application.json").write_text(json.dumps(_application(False, False)), encoding="utf-8")
             state = _confirmed_state(workspace)
             _write_planning_stage_entry_lifecycle(workspace)
-            (workspace / ".devagentstudio/application.json").write_text(json.dumps(_application(False, False)))
             write_template_state_v3(workspace, _state({}))
             state["application_planning_interaction"] = {"action": "enter_planning", "artifact": "ui_designs"}
             with patch("app.graph.application_planning_workflow.nodes.project_planning", return_value={
@@ -678,9 +678,13 @@ class ApplicationPagePlanningTests(unittest.TestCase):
             }):
                 confirmed = _technical_planning(state)
             self.assertTrue(confirmed["template_reconcile_pending"])
+            self.assertTrue(confirmed["template_start_pending"])
+            from app.graph.application_planning_workflow import _route_technical_planning
+            self.assertEqual(_route_technical_planning(confirmed), "completed")
             with patch("app.services.template_reconcile.service.TemplateEngineClient", side_effect=AssertionError("能力一致不得下载")):
                 completed = _reconcile_confirmed_revision({**state, **confirmed})
             self.assertEqual(completed["status"], "completed")
+            self.assertFalse(completed["template_start_pending"])
             self.assertEqual(completed["revision_continuation"], {})
             self.assertNotIn('initialization', load_application_lifecycle(workspace).model_dump(by_alias=True))
 

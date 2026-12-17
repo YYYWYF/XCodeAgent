@@ -387,6 +387,156 @@ test('冷重入先等 scoped 状态返回，迟到旧会话回执不能标记新
   }
 })
 
+test('阶段切换新建会话并立即执行工作流时，即使初始状态读取被代次覆盖，执行完成后会话仍应就绪', async () => {
+  const savedFetch = globalThis.fetch
+  const savedWindow = globalThis.window
+  Object.defineProperty(globalThis, 'window', { configurable: true,
+    value: Object.assign(new EventTarget(), { devAgentStudio: { agentBaseUrl: 'http://agent.test' } }) })
+  workspaceRecoveryAttachments.invalidate()
+  const testSession = buildSessionIdentity('test-session', 'test-thread')
+  const reviewSession = buildSessionIdentity('review-session', 'review-thread')
+  let resolveInitialReviewRead: (() => void) | undefined
+  let resolveReviewRun!: () => void
+  let reviewRunStarted!: () => void
+  const reviewRunReady = new Promise<void>((resolve) => { reviewRunStarted = resolve })
+  const testWorkflow: WorkflowRunPayload = {
+    runId: 'run-test-1',
+    threadId: 'test-thread',
+    events: [],
+    summary: {
+      phase: 'review_phase_confirmation',
+      status: 'requires_user_input',
+      message: '测试已完成，是否进入审查阶段？'
+    },
+    state: {
+      clarification: {
+        mode: 'review_phase_confirmation',
+        status: 'requires_user_input',
+        message: '测试已完成，是否进入审查阶段？',
+        questions: []
+      }
+    }
+  }
+  const reviewWorkflow: WorkflowRunPayload = {
+    runId: 'run-review-1',
+    threadId: 'test-thread',
+    events: [],
+    summary: {
+      phase: 'acceptance_phase_confirmation',
+      status: 'requires_user_input',
+      message: '代码审查已完成，是否进入验收阶段？'
+    },
+    state: {
+      clarification: {
+        mode: 'acceptance_phase_confirmation',
+        status: 'requires_user_input',
+        message: '代码审查已完成，是否进入验收阶段？',
+        questions: []
+      }
+    }
+  }
+  const reviewAgUiSession = {
+    threadId: testWorkflow.threadId,
+    endpointUrl: 'http://agent.test/workflow/run',
+    /** 模拟审查阶段工作流在切会话后立即运行并返回待确认进入验收阶段。 */
+    sendMessage: async (_message: string, options: {
+      onWorkflow?: (workflow: WorkflowRunPayload) => void
+      onApplicationLifecycle?: (lifecycle: ApplicationLifecycle) => void
+    }) => {
+      options.onWorkflow?.({ ...reviewWorkflow, summary: { phase: 'code_review', status: 'running' }, state: {} })
+      reviewRunStarted()
+      await new Promise<void>((resolve) => { resolveReviewRun = resolve })
+      options.onApplicationLifecycle?.(buildIdleLifecycle())
+      options.onWorkflow?.(reviewWorkflow)
+      return { answer: reviewWorkflow.summary.message || '', toolCalls: [], workflow: reviewWorkflow }
+    }
+  } as unknown as AgUiChatSession
+  let runtime!: ReturnType<typeof useWorkflowConversation>
+  let root: ReactTestRenderer | undefined
+  const reviewPhaseLifecycle: ApplicationLifecycle = {
+    ...buildIdleLifecycle(),
+    activeRunId: testWorkflow.runId,
+    activeExecutions: {
+      [testWorkflow.runId]: {
+        scope: 'application',
+        targetId: 'application',
+        pageId: null,
+        threadId: testWorkflow.threadId,
+        ownerSessionId: testSession.sessionId,
+        runId: testWorkflow.runId,
+        phase: 'review_phase_confirmation',
+        status: 'awaiting_user',
+        resourceKeys: ['application:application'],
+        pendingInteraction: {
+          id: 'interaction-review-1',
+          type: 'review_phase_confirmation',
+          basedOnRevision: 1,
+          payload: { mode: 'review_phase_confirmation', status: 'requires_user_input', questions: [] },
+          artifactRefs: [],
+          createdAt: '2026-09-11T00:00:00.000Z',
+          submittedAt: null
+        },
+        startedAt: '2026-09-11T00:00:00.000Z',
+        updatedAt: '2026-09-11T00:00:00.000Z'
+      }
+    }
+  }
+  testWorkflow.summary.lifecycle = reviewPhaseLifecycle
+  const params = buildRuntimeParams({
+    activeSession: testSession,
+    application: { id: APPLICATION_ID, workspaceRoot: WORKSPACE_ROOT } as ApplicationConfig,
+    applicationLifecycle: reviewPhaseLifecycle,
+    agUiSessionsRef: { current: { [reviewSession.key]: reviewAgUiSession } },
+    acquireSessionExecution: () => undefined,
+    releaseSessionExecution: () => undefined,
+    onApplicationLifecycleChange: () => undefined
+  })
+  params.createReviewSession = async () => {
+    // 模拟真实进入审查阶段：创建审查会话后 React 切换到新会话并触发初始 lifecycle 读取。
+    params.activeSession = reviewSession
+    params.draftKey = reviewSession.key
+    root!.update(createElement(Probe))
+    return reviewSession
+  }
+  /** 渲染真实 Hook 验证从测试会话切到新审查会话后的就绪状态。 */
+  function Probe(): ReactElement { runtime = useWorkflowConversation(params); return createElement('div') }
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(String(init?.body))
+    const sessionId = request.forwardedProps.applicationLifecycle.sessionId
+    if (sessionId === reviewSession.sessionId) {
+      await new Promise<void>((resolve) => { resolveInitialReviewRead = resolve })
+    }
+    return sseResponse(request.threadId, request.runId, { applicationLifecycle: reviewPhaseLifecycle })
+  }
+  try {
+    await act(async () => { root = create(createElement(Probe)) })
+    assert.equal(runtime.sessionStatusReady, true)
+    let transitionPromise!: Promise<boolean>
+    await act(async () => {
+      transitionPromise = runtime.handleSubmitClarification(testWorkflow, {
+        review_phase_confirmation: { action: 'confirm', reviewMode: 'diff' }
+      })
+      await reviewRunReady
+    })
+    assert.equal(runtime.sessionStatusReady, false, '审查运行期间初始状态读取尚未收口')
+    assert.ok(resolveInitialReviewRead, '切换审查会话应已发起初始 lifecycle 读取')
+    // 被代次覆盖的初始 lifecycle 读取此时才返回，按原逻辑会直接早退。
+    await act(async () => { resolveInitialReviewRead?.() })
+    // 审查工作流完成并返回 acceptance_phase_confirmation，会话就绪标记必须恢复为 true，不锁死进入验收按钮。
+    await act(async () => {
+      resolveReviewRun()
+      assert.equal(await transitionPromise, true)
+    })
+    assert.equal(runtime.sessionStatusReady, true)
+    assert.equal(runtime.sessionStatusError, undefined)
+  } finally {
+    await act(async () => { root?.unmount() })
+    globalThis.fetch = savedFetch
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
+    workspaceRecoveryAttachments.invalidate()
+  }
+})
+
 test('恢复投影读取成功即清除旧读取错误，不要求聊天输出变化', async () => {
   const savedFetch = globalThis.fetch
   const savedWindow = globalThis.window

@@ -46,12 +46,19 @@ def safe_file(workspace: str, path: str) -> str:
     # 它承载工作区 npm registry / 镜像源配置，不写凭据（SKILL 禁止 _authToken /
     # password / 内部 host 凭据进入），所以在预览修复场景下放行。其他 SENSITIVE_FILE_NAMES
     # （.env / .pem / id_rsa 等）仍按原规则拒绝。
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    allowed_top_dirs = (
+        {"frontend", "Frontend"}
+        if is_frontend_only_workspace(workspace)
+        else {"frontend", "Frontend", "backend", "Backend"}
+    )
     is_allowed_npmrc = parts == ("frontend", ".npmrc") or parts == ("Frontend", ".npmrc")
     invalid_path = (
         not parts
         or any(marker in virtual_path for marker in "*?[]{}")
         or (not is_allowed_npmrc and any(part.casefold() in sensitive_names for part in parts))
-        or parts[0] not in {"frontend", "Frontend", "backend", "Backend"}
+        or parts[0] not in allowed_top_dirs
         or ".." in parts
         or _is_forbidden_path(normalized)
     )
@@ -204,7 +211,12 @@ def execute_repair(workspace: str, repair: dict[str, Any], report: Any, cancelle
         report("restart", "正在重新启动后端服务…")
         launch = restart_debug_backend(workspace, on_progress=lambda stage, status, message: report(stage, message))
     else:
-        report("restart", "正在重新启动前后端服务…")
+        from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+        report(
+            "restart",
+            "正在重新启动前端服务…" if is_frontend_only_workspace(workspace) else "正在重新启动前后端服务…",
+        )
         launch = launch_project_preview(workspace, force_restart=True, on_progress=lambda stage, status, message: report(stage, message))
     if cancelled.is_set():
         return {**updated, "status": "stopped", "message": "修复已停止。"}

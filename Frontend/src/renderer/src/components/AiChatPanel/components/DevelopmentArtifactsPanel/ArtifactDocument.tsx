@@ -24,6 +24,7 @@ type Props = {
   workspaceRoot: string
   documentKey: ArtifactDocumentKey
   catalogLoading?: boolean
+  frontendOnly?: boolean
   initialUiDesignPageId?: string
 }
 
@@ -96,7 +97,7 @@ export async function readDocument(
       readPrd(workspaceRoot, true).then((value) => value.productPlan),
       readTechnicalPlanBaseline(workspaceRoot)
     ])
-    return { technicalPlan: technicalPlan.technicalPlan, content: technicalPlan.markdown, productPlan, technicalPlanBaseline }
+    return { technicalPlan: technicalPlan.technicalPlan, productPlan, technicalPlanBaseline }
   }
   const { requirementSpec, productPlan, artifact } = await readPrd(workspaceRoot, true)
   return { requirementSpec, productPlan, content: artifact.content }
@@ -107,6 +108,7 @@ export default function ArtifactDocument({
   workspaceRoot,
   documentKey,
   catalogLoading,
+  frontendOnly,
   initialUiDesignPageId
 }: Props): ReactElement {
   const [attempt, setAttempt] = useState(0)
@@ -185,6 +187,7 @@ export default function ArtifactDocument({
       productPlan={current?.data?.productPlan}
       technicalPlan={current?.data?.technicalPlan}
       technicalPlanBaseline={current?.data?.technicalPlanBaseline}
+      frontendOnly={frontendOnly}
       structuredDocument={
         documentKey === 'requirement-spec'
           ? 'requirement-doc'

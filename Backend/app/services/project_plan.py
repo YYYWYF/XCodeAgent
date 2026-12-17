@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.services.api_schema_refs import resolve_body_schema
 from copy import deepcopy
 from datetime import UTC, datetime
 import re
@@ -39,6 +40,7 @@ from app.services.frontend_page_tree import (
 from app.services.page_dependencies import normalize_page_dependencies
 from app.services.requirement_spec import product_acceptance_criteria
 from app.services.authorization_manifest import compile_authorization_manifest
+from app.services.template_reconcile.desired import is_frontend_only_application
 
 
 BACKEND_TECH_STACK = {
@@ -54,6 +56,14 @@ STATIC_BACKEND_TECH_STACK = {
 }
 
 TECHNICAL_PLAN_ARTIFACT_TYPE = "technical-plan"
+
+
+def _frontend_only_architecture() -> dict[str, str]:
+    """返回纯前端应用的单层技术架构边界，不包含后端和数据库说明。"""
+
+    return {
+        "frontend": "基于单页应用生成页面、路由和外部 API 客户端。",
+    }
 
 
 def _architecture_for_datasource_type(
@@ -119,11 +129,13 @@ def _architecture_for_sources(
 def apply_project_plan_datasource_policy(
     project_plan: dict[str, Any],
     datasource_type: DatasourceType | None = None,
+    *,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
     """按已确认实体设计的数据源集合聚合架构边界。
 
     应用级不再有数据源类型；实体设计确认前数据源清单为空时，
-    架构使用通用 Java8 + Springboot 默认边界。
+    架构使用通用 Java8 + Springboot 默认边界；纯前端应用只保留前端架构边界。
     """
 
     projected = deepcopy(project_plan)
@@ -133,6 +145,15 @@ def apply_project_plan_datasource_policy(
         else {}
     )
     if projected.get("artifact_type") == TECHNICAL_PLAN_ARTIFACT_TYPE:
+        if frontend_only:
+            frontend_default = _frontend_only_architecture()["frontend"]
+            frontend_text = (
+                architecture.get("frontend").strip()
+                if isinstance(architecture.get("frontend"), str) and architecture.get("frontend").strip()
+                else frontend_default
+            )
+            projected["architecture"] = {"frontend": frontend_text}
+            return projected
         effective_type = (
             ensure_enabled_datasource_type(datasource_type)
             if datasource_type is not None
@@ -1104,6 +1125,8 @@ def apply_project_plan_feedback(
 def validate_project_plan_datasource_policy(
     project_plan: dict[str, Any],
     datasource_type: DatasourceType | None = None,
+    *,
+    frontend_only: bool = False,
 ) -> list[str]:
     """按源校验 ProjectPlan 数据源类型、契约引用和架构实现边界。
 
@@ -1153,6 +1176,19 @@ def validate_project_plan_datasource_policy(
     )
     architecture_text = _business_text(architecture).lower()
     if project_plan.get("artifact_type") == TECHNICAL_PLAN_ARTIFACT_TYPE:
+        if frontend_only:
+            if set(architecture) != {"frontend"}:
+                errors.append("纯前端模式 TechnicalPlan architecture 必须且只能包含 frontend。")
+            elif not isinstance(architecture.get("frontend"), str) or not architecture["frontend"].strip():
+                errors.append("TechnicalPlan architecture 的 frontend 必须是非空字符串。")
+            if _dict_items(project_plan.get("entities")):
+                errors.append("纯前端模式 TechnicalPlan 不得包含实体定义（entities 必须为空）。")
+            for contract in _dict_items(project_plan.get("api_contracts")):
+                if _string_items(contract.get("entity_ids")):
+                    errors.append(
+                        f"纯前端模式接口分组「{contract.get('id') or 'unknown'}」不得关联实体（entity_ids 必须为空）。"
+                    )
+            return errors
         if set(architecture) != {"frontend", "backend", "data"}:
             errors.append("TechnicalPlan architecture 必须且只能包含 frontend、backend、data。")
         if not all(isinstance(architecture.get(key), str) and architecture[key].strip() for key in ("frontend", "backend", "data")):
@@ -1505,7 +1541,7 @@ def _schema_for_contract_ref(contract: dict[str, Any], reference: Any) -> dict[s
 
     if not isinstance(reference, str) or not isinstance(contract.get("schemas"), dict):
         return None
-    return contract["schemas"].get(reference) if isinstance(contract["schemas"].get(reference), dict) else None
+    return resolve_body_schema(contract["schemas"], reference)
 
 
 def validate_technical_plan_api_contracts(
@@ -1627,20 +1663,30 @@ def create_technical_plan(
     api_contracts = _technical_api_contracts(
         _dict_items(_agent_section(agent_plan, "api_contracts"))
     )
-    policy = _architecture_for_datasource_type(effective_datasource_type)
-    architecture = {
-        key: deepcopy(policy[key])
-        for key in ("frontend", "backend", "data")
-    }
+    frontend_only = is_frontend_only_application(spec.get("application_config"))
     agent_architecture = _agent_section(agent_plan, "architecture")
-    if isinstance(agent_architecture, dict):
-        for key in architecture:
-            if key in agent_architecture:
-                architecture[key] = deepcopy(agent_architecture[key])
-    for key in ("backend", "data"):
-        architecture[key] = deepcopy(policy[key])
-    if effective_datasource_type == "static":
-        architecture["frontend"] = deepcopy(policy["frontend"])
+    if frontend_only:
+        architecture = _frontend_only_architecture()
+        if (
+            isinstance(agent_architecture, dict)
+            and isinstance(agent_architecture.get("frontend"), str)
+            and agent_architecture["frontend"].strip()
+        ):
+            architecture["frontend"] = agent_architecture["frontend"].strip()
+    else:
+        policy = _architecture_for_datasource_type(effective_datasource_type)
+        architecture = {
+            key: deepcopy(policy[key])
+            for key in ("frontend", "backend", "data")
+        }
+        if isinstance(agent_architecture, dict):
+            for key in architecture:
+                if key in agent_architecture:
+                    architecture[key] = deepcopy(agent_architecture[key])
+        for key in ("backend", "data"):
+            architecture[key] = deepcopy(policy[key])
+        if effective_datasource_type == "static":
+            architecture["frontend"] = deepcopy(policy["frontend"])
     pages = _technical_plan_pages(spec, agent_plan, api_contracts)
     product_plan = (
         spec.get("confirmed_product_plan")

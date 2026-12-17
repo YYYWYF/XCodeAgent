@@ -318,8 +318,8 @@ function reducePlanningWorkflow(
     workflow = { ...workflow, summary: { ...workflow.summary, phase: previousPhase },
       state: { ...workflow.state, phase: previousPhase } }
   }
-  // 进入开发及正式修订来源是导航事实；稀疏帧省略它们不代表撤销，显式新值仍直接接管。
-  for (const key of ['planning_development_entered', 'formal_revision']) {
+  // 进入开发、计划阶段交接及正式修订来源是导航事实；稀疏帧省略它们不代表撤销，显式新值仍直接接管。
+  for (const key of ['planning_development_entered', 'planning_stage_handoff', 'formal_revision']) {
     if (workflow.state?.[key] === undefined && current.workflow?.state?.[key] !== undefined) {
       workflow = { ...workflow, state: { ...workflow.state, [key]: current.workflow.state[key] } }
     }

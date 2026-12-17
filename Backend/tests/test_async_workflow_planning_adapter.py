@@ -107,11 +107,16 @@ class PlanningAdapterFixture(unittest.IsolatedAsyncioTestCase):
         artifacts["requirement_spec"]["pages"] = deepcopy(self.plan["pages"])
         self.spec_digest = requirement_spec_sha256(artifacts["requirement_spec"])
         artifacts["product_plan"]["requirement_spec_sha256"] = self.spec_digest
-        from app.services.page_implementation_contract import materialize_technical_plan_runtime
-        self.plan = materialize_technical_plan_runtime(artifacts["technical_plan"], artifacts["requirement_spec"],
-            artifacts["product_plan"], artifacts["ui_designs"])
         for key, payload in artifacts.items():
             write_json(self.workspace, ARTIFACT_PATHS[key], payload)
+        from app.workspace.technical_plan_documents import read_technical
+        from app.services.page_implementation_contract import materialize_technical_plan_runtime
+        # 统一以落盘后的规范 TechnicalPlan 作为内存基线，与磁盘重载和 API 设计快照保持一致。
+        artifacts["technical_plan"] = read_technical(self.workspace / ARTIFACT_PATHS["technical_plan"]).plan
+        self.plan = materialize_technical_plan_runtime(
+            artifacts["technical_plan"], artifacts["requirement_spec"],
+            artifacts["product_plan"], artifacts["ui_designs"],
+        )
         write_confirmed_endpoint_designs(self.workspace, self.plan)
         self.snapshot_path = write_json(
             self.workspace,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.services.api_schema_refs import body_type_name
 from copy import deepcopy
 from typing import Any
 
@@ -132,7 +133,7 @@ def _schema_names(schemas: dict[str, Any], roots: set[str]) -> set[str]:
 def _schema_changed(old_contract: dict, contract: dict, old_endpoint: dict, endpoint: dict) -> bool:
     """按接口前后引用集合检查真实类型变化，不相信模型声明的修改结论。"""
 
-    roots = {str(item.get(key) or "").split("/")[-1]
+    roots = {body_type_name(str(item.get(key) or "").split("/")[-1])
              for item in (old_endpoint, endpoint) for key in ("request_schema_ref", "response_schema_ref")}
     old_schemas, schemas = old_contract.get("schemas") or {}, contract.get("schemas") or {}
     names = _schema_names(old_schemas, roots) | _schema_names(schemas, roots)

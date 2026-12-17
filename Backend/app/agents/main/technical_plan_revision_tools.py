@@ -72,6 +72,9 @@ class TechnicalPlanRevisionSession:
         self.validated = False
         self.completed = False
         self.errors: list[str] = []
+        self.stalled_error: str | None = None
+        self._last_duplicate_repair: tuple[int, int, str] | None = None
+        self._duplicate_repair_streak = 0
         self.seen_reads: set[tuple[str, str, str]] = set()
         self.lock = RLock()
         self.activities = TechnicalPlanRevisionActivities()
@@ -125,7 +128,25 @@ class TechnicalPlanRevisionSession:
         if not 0 <= operation_index < len(self.slots):
             return {"ok": False, "error": "只能纠正当前已有的操作槽，请检查操作编号。"}
         if operations == self.slots[operation_index]:
-            return {"ok": False, "error": "纠错操作没有变化，请处理当前诊断，不要重复提交。"}
+            signature = (
+                operation_index,
+                error_index,
+                json.dumps([op.model_dump(by_alias=True) for op in operations], sort_keys=True, ensure_ascii=False),
+            )
+            if signature == self._last_duplicate_repair:
+                self._duplicate_repair_streak += 1
+            else:
+                self._last_duplicate_repair = signature
+                self._duplicate_repair_streak = 1
+            if self._duplicate_repair_streak >= 3:
+                self.stalled_error = "纠错多次重复提交相同无效操作，已中止本次纠错：" + "；".join(self.errors)
+            return {
+                "ok": False,
+                "error": "纠错操作与当前失败槽完全相同，请根据当前诊断修改操作类型或内容，不要重复提交。",
+                "errors": list(self.errors),
+            }
+        self._last_duplicate_repair = None
+        self._duplicate_repair_streak = 0
         self.slots[operation_index] = [operation.model_copy(deep=True) for operation in operations]
         return self.validate()
 

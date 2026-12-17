@@ -71,6 +71,12 @@ class ProjectState(TypedDict, total=False):
     application_planning_interaction: dict[str, Any]
     planning_stage_handoff: dict[str, Any]
     planning_scope_id: str
+    technical_planning_step: int
+    technical_planning_inputs: dict[str, Any]
+    technical_planning_setup_id: str
+    technical_planning_reached_step: int
+    technical_planning_visited_step: int
+    technical_planning_review_return: dict[str, Any]
     planning_development_entered: bool
     application_planning_review_route: str
     requirement_revision_id: str
@@ -116,7 +122,6 @@ class ProjectState(TypedDict, total=False):
     clarification: dict[str, Any]
     technical_plan: dict[str, Any]
     technical_plan_source_sha256: str
-    technical_plan_edit_error: str
     # 仅供本轮变更审阅的修改前快照，不参与生成、确认或配置决策。
     technical_plan_baseline: dict[str, Any]
     # 基线来源标记：`resumed` 表示沿用 state 中的本轮规划，空串表示按磁盘/交接记录重算。
@@ -125,6 +130,7 @@ class ProjectState(TypedDict, total=False):
     application_planning_recovery_boundary: dict[str, Any]
     technical_plan_candidate: dict[str, Any]
     technical_plan_candidate_markdown: str
+    technical_plan_resource_review: dict[str, Any] | None
     technical_plan_candidate_sha256: str
     # 带本轮 `_change_status` 的展示版候选：只用于确认界面分区，绝不校验 / 落盘。
     technical_plan_candidate_diff: dict[str, Any]
@@ -164,6 +170,7 @@ class ProjectState(TypedDict, total=False):
     api_design_readiness: dict[str, Any]
     application_planning_confirmation: dict[str, Any]
     template_reconcile_pending: bool
+    template_start_pending: bool
     template_preparation: dict[str, Any] | None
     template_bootstrap: dict[str, Any]
     ui_designs: dict[str, Any]

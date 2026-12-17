@@ -37,6 +37,8 @@ type Props = {
   catalog: Pick<ApplicationOutlineProps, 'pages' | 'entities' | 'outlineLocked' | 'onPageSelect' | 'onEntitySelect'>
   workspaceRoot: string
   pageId: string
+  /** 纯前端模式下隐藏关联实体，并将关联接口改为只读展示。 */
+  frontendOnly?: boolean
   changeStatus?: WorkbenchChangeStatus
   onStatusChange?: (view: WorkbenchArtifactView) => void
   refreshKey?: string
@@ -69,6 +71,7 @@ export default function PageArtifactOverview({
   catalog,
   workspaceRoot,
   pageId,
+  frontendOnly = false,
   changeStatus,
   onStatusChange,
   refreshKey,
@@ -161,12 +164,13 @@ export default function PageArtifactOverview({
           ...(action === 'regenerate' ? currentFlow?.confirmation?.draftIdentity : {})
         },
         page.name,
-        restart ? 'prerequisites' : currentFlow?.stage
+        restart ? (frontendOnly ? 'planning' : 'prerequisites') : currentFlow?.stage
       )
       return completed
     } catch (reason) {
       // 生成及单测失败留在所属步骤，避免一次性提示消失后只剩操作按钮。
-      const issue = developmentIssue(reason, restart ? 'prerequisites' : currentFlow?.stage || 'prerequisites', restart)
+      const fallbackStage = frontendOnly ? 'planning' : 'prerequisites'
+      const issue = developmentIssue(reason, restart ? fallbackStage : currentFlow?.stage || fallbackStage, restart)
       if (issue.stage === 'planning' || issue.stage === 'feature_verification' || issue.stage === 'unit_test') setActionError(issue)
       else message.error(issue.message)
       return false
@@ -215,7 +219,7 @@ export default function PageArtifactOverview({
             className={cx('page-artifact-start-development')}
             icon={<PlayCircleOutlined />}
             aria-label="从头开发当前页面"
-            title={modificationDisabledReason || developmentDisabledReason || '从前置检查开始开发当前页面'}
+            title={modificationDisabledReason || developmentDisabledReason || (frontendOnly ? '从头开发当前页面' : '从前置检查开始开发当前页面')}
             disabled={Boolean(runtime || modificationDisabledReason || developmentDisabledReason) || submitting}
             loading={submitting}
             onClick={() => {
@@ -261,6 +265,7 @@ export default function PageArtifactOverview({
         ) : null}
         {overview.flow && (
           <PageDevelopmentFlow
+            frontendOnly={frontendOnly}
             issue={actionError}
             processTarget={processTarget}
             flow={overview.flow}
@@ -322,8 +327,10 @@ export default function PageArtifactOverview({
           flow={overview.flow} runtime={runtime} />
         <div className={cx('page-relations')}>
           <PageArtifactEndpoints endpoints={endpoints} error={issues.endpoints}
-            onSelect={onEndpointSelect} onReload={reload} />
-          <PageRelatedEntities entities={overview.entities} catalog={catalog} error={issues.entities} onReload={reload} />
+            readOnly={frontendOnly} onSelect={onEndpointSelect} onReload={reload} />
+          {!frontendOnly && (
+            <PageRelatedEntities entities={overview.entities} catalog={catalog} error={issues.entities} onReload={reload} />
+          )}
           <PageArtifactFiles files={files} error={issues.tasks} onShowFiles={onShowFiles} />
         </div>
       </div>

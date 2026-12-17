@@ -294,21 +294,26 @@ export async function saveWorkspaceApplicationConfig(
       lifecycle: { ...branch.lifecycle, developmentArtifacts: persistedArtifacts }
     }
   })
+  // 移除旧内存中的 engineering，默认前后端工程在磁盘不含该字段时不得回写。
+  const { engineering: _staleEngineering, ...applicationWithoutEngineering } = application
   const result = await workspaceApi.writeApplication({
     workspaceRoot,
     ...(options?.settingsOnly ? { settingsOnly: true } : {}),
     ...(options?.preserveConfigRevision ? { preserveConfigRevision: true } : {}),
     application: {
-      ...application,
+      ...applicationWithoutEngineering,
       ...(branches ? { branches } : {}),
       managedDatabase: disk.managedDatabase,
-      // 受管字段只由 AG-UI 操作提交；普通设置/规划保存以磁盘最新事实为准。
+      // 受管字段与技术配置只由 AG-UI 操作提交；普通设置/规划保存以磁盘最新事实为准。
       appName: disk.appName,
       appIcon: disk.appIcon,
       repoUrl: disk.repoUrl,
       theme: disk.theme,
       auth: disk.auth,
       authorization: disk.authorization,
+      ...(disk.engineering !== undefined ? { engineering: disk.engineering } : {}),
+      ...(disk.runiu !== undefined ? { runiu: disk.runiu } : {}),
+      ...(options?.settingsOnly ? {} : { datasource: disk.datasource }),
       configRevision: disk.configRevision
     }
   })

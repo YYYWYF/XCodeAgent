@@ -1,6 +1,6 @@
 import { confirmWorkspaceAction } from '../workspaceDialogs'
 import { ApiOutlined, DatabaseOutlined, DeleteOutlined, LoadingOutlined } from '@ant-design/icons'
-import { Alert, Button, Input, InputNumber, Modal, Radio, message } from 'antd'
+import { Alert, Button, Input, InputNumber, Modal, Radio, Tooltip, message } from 'antd'
 import type { ReactElement } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { DatabaseDataSource, DatabaseDataSourceInput, DataSourceValidation, ExternalApiDataSource, ExternalApiDataSourceInput } from '../../typings'
@@ -13,6 +13,8 @@ import './DatabaseConnectionForm.less'
 
 type Props = {
   createType?: 'database' | 'external_api'
+  /** 当接口域被纯前端工程引用时禁用删除并展示原因提示。 */
+  deleteDisabledReason?: string
   editing?: DatabaseDataSource | ExternalApiDataSource
   onClose: () => void
   onDelete?: () => void
@@ -70,7 +72,7 @@ function apiDraftFromSource(source?: ExternalApiDataSource): ApiDraft {
 }
 
 /** 渲染数据库连接和外部 API 域名的编辑弹窗。 */
-export default function DataSourceEditorModal({ createType, editing, onClose, onDelete, onSave, onValidate, open, saving, theme }: Props): ReactElement {
+export default function DataSourceEditorModal({ createType, deleteDisabledReason, editing, onClose, onDelete, onSave, onValidate, open, saving, theme }: Props): ReactElement {
   const [kind, setKind] = useState<'database' | 'external_api'>(editing?.type || createType || 'database')
   const [database, setDatabase] = useState<DatabaseDraft>(emptyDatabaseDraft)
   const [api, setApi] = useState<ApiDraft>(emptyApiDraft)
@@ -228,7 +230,19 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
     <Modal
       bodyStyle={{ maxHeight: kind === 'database' ? 'calc(100vh - 240px)' : 'calc(100vh - 220px)', overflowY: 'auto', ...(kind === 'external_api' ? { padding: '0 24px 24px' } : {}) }} centered className={cx('data-source-editor-modal', kind === 'database' && 'database-connection-modal')} destroyOnClose
       footer={<div className={cx('data-source-modal-footer')}>
-        {onDelete && editing ? <Button className={cx('data-source-modal-delete')} danger disabled={busy} icon={kind === 'database' ? <DeleteOutlined /> : undefined} onClick={onDelete} type={kind === 'database' ? 'text' : 'default'}>{editing.type === 'external_api' ? '删除域' : '删除连接'}</Button> : null}
+        {onDelete && editing ? (deleteDisabledReason ? (
+          <Tooltip title={deleteDisabledReason}>
+            <span style={{ display: 'inline-block', cursor: 'not-allowed' }}>
+              <Button className={cx('data-source-modal-delete')} danger disabled icon={kind === 'database' ? <DeleteOutlined /> : undefined} type={kind === 'database' ? 'text' : 'default'}>
+                {editing.type === 'external_api' ? '删除域' : '删除连接'}
+              </Button>
+            </span>
+          </Tooltip>
+        ) : (
+          <Button className={cx('data-source-modal-delete')} danger disabled={busy} icon={kind === 'database' ? <DeleteOutlined /> : undefined} onClick={onDelete} type={kind === 'database' ? 'text' : 'default'}>
+            {editing.type === 'external_api' ? '删除域' : '删除连接'}
+          </Button>
+        )) : null}
         <div className={cx(kind === 'database' && 'database-connection-actions')}>
           <Button disabled={busy} onClick={cancel}>取消</Button>
           <Button disabled={busy && activeAction !== 'validate'} icon={kind === 'database' && database.mode !== 'builtin' ? <ApiOutlined /> : undefined} loading={activeAction === 'validate'} onClick={() => void handleValidate()}>{activeAction === 'validate' ? '检测中…' : kind === 'database' && database.mode !== 'builtin' ? '检测连接' : '校验配置'}</Button>
@@ -266,6 +280,7 @@ export default function DataSourceEditorModal({ createType, editing, onClose, on
             <label><span>配置键（可选）</span><Input onChange={(event) => setApi({ ...api, baseUrlConfigKey: event.target.value })} placeholder="services.product.base-url" value={api.baseUrlConfigKey} /></label>
             <label><span>超时（毫秒）</span><InputNumber className={cx('data-source-full-control')} min={100} max={120000} onChange={(value) => setApi({ ...api, timeoutMs: Number(value || 10000) })} value={api.timeoutMs} /></label>
           </div>
+          {deleteDisabledReason ? <Alert message={deleteDisabledReason} showIcon type="info" /> : null}
         </div>
       )}
     </Modal>

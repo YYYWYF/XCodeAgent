@@ -2,13 +2,15 @@ import { useState } from 'react'
 import type { ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import {
+  ArchitectureSection,
   ContractSection,
   EntitiesSection,
   PageBindingsSection,
   type SectionKey
 } from './TechnicalPlanDocSections'
 import { AuthorizationSection } from './TechnicalPlanAuthorizationSection'
-import { recordItems, textValue, type JsonRecord } from './TechnicalPlanDocPanelData'
+import PlanningResources from './PlanningResources'
+import { asRecord, recordItems, textValue, type JsonRecord } from './TechnicalPlanDocPanelData'
 import type { ChangeGroup } from './technicalPlanDiff'
 import './TechnicalPlanDocPanel.less'
 import './TechnicalPlanContractResponsive.less'
@@ -16,27 +18,26 @@ import './TechnicalPlanContractResponsive.less'
 type Props = {
   plan: JsonRecord
   productPlan: JsonRecord
+  resourceReview?: JsonRecord
   changes?: ChangeGroup[]
   /** 是否存在上一迭代基线。首轮创建时为 false：仍展示"新增"标识，但不分区。 */
   hasBaseline?: boolean
   /** 规划正在重新生成：此时对比结果不可信，不展示变更标识。 */
   updating?: boolean
+  /** 当前应用是否处于纯前端模式，技术架构仅展示前端层。 */
+  frontendOnly?: boolean
   onReviseAuthorization?: () => void
 }
-
-const technicalPlanSections: Array<{ key: SectionKey; label: string }> = [
-  { key: 'entities', label: '实体' },
-  { key: 'api-contracts', label: 'API 契约' },
-  { key: 'page-bindings', label: '页面绑定' }
-]
 
 /** 渲染右侧技术规划产物视图，所有交互仅改变本面板内的阅读位置。 */
 export default function TechnicalPlanDocPanel({
   plan,
   productPlan,
+  resourceReview,
   changes,
   hasBaseline: hasBaselineProp,
   updating,
+  frontendOnly,
   onReviseAuthorization
 }: Props): ReactElement {
   const entities = recordItems(plan.entities)
@@ -46,7 +47,14 @@ export default function TechnicalPlanDocPanel({
     0
   )
   const pages = recordItems(plan.pages)
-  const sections = [...technicalPlanSections, { key: 'authorization' as const, label: '接口权限绑定' }]
+  const review = resourceReview || {}
+  const sections: { key: SectionKey; label: string }[] = [{ key: 'architecture', label: '架构' }]
+  if (entities.length) sections.push({ key: 'entities', label: '新建表' })
+  sections.push({ key: 'api-contracts', label: 'API 契约' })
+  if (pages.length) sections.push({ key: 'page-bindings', label: '页面绑定' })
+  if (recordItems(review.resources).length || review.usage) sections.push({ key: 'resources', label: '资源引用' })
+  if (!frontendOnly) sections.push({ key: 'authorization', label: '接口权限绑定' })
+  if (resourceReview && !frontendOnly) sections.push({ key: 'ddl', label: '建表 DDL' })
   // 正在重新生成时对比结果不可信：不展示任何变更标识，避免用户误判。
   const changeKinds = updating
     ? {}
@@ -61,7 +69,7 @@ export default function TechnicalPlanDocPanel({
   const [activeSection, setActiveSection] = useState<SectionKey>('api-contracts')
   const resolvedActiveSection = sections.some((section) => section.key === activeSection)
     ? activeSection
-    : 'api-contracts'
+    : 'architecture'
   const [selectedContractId, setSelectedContractId] = useState('')
   const [selectedEndpointId, setSelectedEndpointId] = useState('')
   const resolvedContract =
@@ -113,6 +121,17 @@ export default function TechnicalPlanDocPanel({
           )
         })}
       </div>
+      {resolvedActiveSection === 'architecture' && (
+        <ArchitectureSection
+          architecture={asRecord(plan.architecture)}
+          changeKinds={changeKinds}
+          frontendOnly={frontendOnly}
+          hasBaseline={hasBaseline}
+          sectionKey="architecture"
+        />
+      )}
+      {(resolvedActiveSection === 'resources' || resolvedActiveSection === 'ddl') &&
+        <PlanningResources review={review} section={resolvedActiveSection} />}
       {resolvedActiveSection === 'entities' ? (
         <EntitiesSection entities={entities} sectionKey="entities" changeKinds={changeKinds} hasBaseline={hasBaseline} />
       ) : null}

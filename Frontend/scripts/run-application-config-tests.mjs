@@ -17,6 +17,7 @@ try {
       esbuild: { jsx: 'automatic' },
       logLevel: 'error',
       root: frontendRoot,
+      css: { preprocessorOptions: { less: { additionalData: '@class-prefix: test;' } } },
       ssr: { noExternal: true },
       build: {
         emptyOutDir: false,

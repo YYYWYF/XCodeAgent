@@ -10,6 +10,13 @@ type CatalogState = {
   settled: boolean
   status: PlanningCatalogStatus
 }
+type PlanningCatalog = {
+  inspection?: Inspection
+  settled: boolean
+  status: PlanningCatalogStatus
+  reload: () => void
+  reset: () => void
+}
 const RETRY_DELAYS = [300, 900]
 const READ_TIMEOUT_MS = 15_000
 
@@ -34,12 +41,15 @@ function acceptInspection(previous: CatalogState | undefined, incoming: Inspecti
   }
 }
 
-/** 进入、重新显示、正式规划更新或手动刷新时真实读盘，窗口聚焦不触发读取。 */
+/** 在使用开发目录的阶段读盘，离开时忽略在途回执。 */
 export function useWorkbenchPlanningCatalog(
   workspaceRoot: string | undefined,
   refreshKey: string,
-  read = inspectWorkspacePlanningArtifacts
-) {
+  { enabled = true, read = inspectWorkspacePlanningArtifacts }: {
+    enabled?: boolean
+    read?: typeof inspectWorkspacePlanningArtifacts
+  } = {}
+): PlanningCatalog {
   const visible = useContext(UiReadVisibility)
   const workspace = workspaceRoot || ''
   const [state, setState] = useState<CatalogState>()
@@ -56,7 +66,7 @@ export function useWorkbenchPlanningCatalog(
   }, [])
 
   useEffect(() => {
-    if (!visible || !workspace) return
+    if (!enabled || !visible || !workspace) return
     let active = true
     const timers = new Set<number>()
     /** 每轮重新读取拥有独立身份，手动刷新也使旧响应失效。 */
@@ -113,14 +123,15 @@ export function useWorkbenchPlanningCatalog(
       generation.current += 1
       timers.forEach((timer) => window.clearTimeout(timer))
     }
-  }, [workspace, visible, refreshKey, revision, read])
+  }, [enabled, workspace, visible, refreshKey, revision, read])
 
   const current = state?.workspace === workspace ? state : undefined
   return {
     inspection: current?.inspection,
-    settled: current?.settled === true,
-    status: current?.status || {
-      loading: true, issues: [], productAvailable: false, technicalAvailable: false
+    settled: !enabled || current?.settled === true,
+    status: (enabled ? current?.status : undefined) ?? {
+      loading: enabled, issues: [], productAvailable: current?.status.productAvailable === true,
+      technicalAvailable: current?.status.technicalAvailable === true
     },
     reload, reset
   }

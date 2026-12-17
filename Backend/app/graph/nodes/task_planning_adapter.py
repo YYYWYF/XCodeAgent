@@ -54,6 +54,7 @@ from app.services.dag_planning_regeneration import regenerate_pending_build_task
 from app.services.planning_frozen import plain_json
 from app.services.planning_run_contracts import PlanningRun
 from app.services.node_recovery_context import current_node_recovery_context
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.services.template_state import load_template_state, template_context
 from app.services.task_plan_confirmation import require_pending_task_plan
 from app.services.unit_generation_contracts import (
@@ -454,8 +455,9 @@ def _collect_planning_context(state: ProjectState) -> _PlanningContext | dict[st
         }
 
     workspace_snapshot = _workspace_snapshot_from_state(state)
+    frontend_only = is_frontend_only_workspace(workspace)
     skeleton = ensure_build_unit_skeleton(
-        project_plan, workspace_snapshot, confirmed_plan
+        project_plan, workspace_snapshot, confirmed_plan, frontend_only=frontend_only
     )
     try:
         application_config = read_application_config(workspace)
@@ -491,6 +493,7 @@ def _collect_planning_context(state: ProjectState) -> _PlanningContext | dict[st
     current_template_context = template_context(load_template_state(workspace))
     build_context = {
         **build_context,
+        **({"frontend_only": True} if frontend_only else {}),
         "scope": scope,
         "template_context": current_template_context,
     }

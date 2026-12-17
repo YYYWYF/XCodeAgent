@@ -1,0 +1,169 @@
+.planning-contract-drawer {
+  .ant-drawer-content, .ant-drawer-header, .ant-drawer-footer {
+    background: var(--wb-surface);
+    color: var(--wb-text);
+    border-color: var(--wb-border);
+  }
+  .ant-drawer-title, .ant-drawer-close { color: var(--wb-text); }
+  .ant-drawer-footer { text-align: right; }
+  .pi-compose {
+    color: var(--wb-text);
+    .ant-typography-secondary, .ant-input-textarea-show-count::after { color: var(--wb-text-secondary); }
+    .ant-btn-link:not(:disabled) { color: var(--wb-accent); }
+    .ant-input::placeholder, .ant-select-selection-placeholder { color: var(--wb-text-secondary); }
+    .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+      color: var(--wb-text);
+      background: var(--wb-canvas);
+      border-color: var(--wb-border-strong);
+      &:hover, &:focus-within { border-color: var(--wb-accent); }
+    }
+    .ant-select-selection-item { background: var(--wb-accent-soft); border-color: var(--wb-accent-border); }
+    .ant-select-selection-item-remove { color: var(--wb-text-secondary); }
+  }
+  .ant-input { background: var(--wb-canvas); color: var(--wb-text); border-color: var(--wb-border-strong); }
+  .ant-input:hover, .ant-input:focus { border-color: var(--wb-accent); }
+}
+
+.@{class-prefix}-technical-planning-workspace .planning-inventory,
+.@{class-prefix}-technical-plan-doc-panel .planning-inventory {
+  color: var(--wb-text);
+  padding: 20px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  border-radius: 12px;
+  h3, strong, summary { color: var(--wb-text); font-weight: 600; }
+  h3 { margin: 20px 0 10px; font-size: 15px; }
+  small, p { color: var(--wb-text-secondary); overflow-wrap: anywhere; }
+  p { margin: 8px 0; }
+  .pi-tools { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 14px; }
+  .pi-tools strong { font-size: 17px; }
+  .pi-tools button:first-of-type { margin-left: auto; }
+  details { margin: 12px 0; border: 1px solid var(--wb-border); border-radius: 8px; }
+  summary, pre { background: var(--wb-surface-subtle); padding: 12px 16px; border-radius: 8px; }
+  summary { cursor: pointer; }
+  summary:hover, summary:focus-visible, [role=status], .ant-btn-link { color: var(--wb-accent); }
+  .pi-row { display: grid; align-items: center; gap: 12px; padding: 12px 16px;
+    grid-template-columns: minmax(0, 28fr) 148px minmax(0, 40fr) 124px 112px;
+    border-top: 1px solid var(--wb-border); overflow-wrap: anywhere; }
+  .pi-row > .ant-btn-link { padding-inline: 2px; }
+  .pi-row > .ant-btn-link:disabled { color: var(--wb-text-secondary); opacity: .55; }
+  .pi-row > * { min-width: 0; }
+  .pi-source-api {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .pi-row > textarea { grid-column: span 2; }
+  .ant-input, .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+    color: var(--wb-text); background: var(--wb-canvas); border-color: var(--wb-border-strong);
+    &:hover, &:focus-visible { border-color: var(--wb-accent); }
+  }
+  .ant-input::placeholder, .ant-select-selection-placeholder { color: var(--wb-text-secondary); }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  &.pi-editor {
+    container-type: inline-size;
+    .pi-tools {
+      gap: 10px;
+      margin-bottom: 6px;
+      > span { color: var(--wb-text-secondary); font-size: 13px; }
+      button:not(.ant-btn-primary):not(:disabled) {
+        color: var(--wb-accent);
+        border-color: var(--wb-accent-border);
+        background: var(--wb-accent-soft);
+        &:hover, &:focus-visible { border-color: var(--wb-accent); }
+      }
+      &.pi-generate {
+        margin: 12px 0 18px;
+        button { margin-left: 0; }
+      }
+    }
+    > p { font-size: 13px; margin: 6px 0 16px; }
+    details {
+      margin: 14px 0 0;
+      > .ant-btn-link { margin: 3px 0; font-size: 13px; }
+      > .ant-btn-link:disabled { color: var(--wb-text-secondary); opacity: .6; }
+    }
+    summary {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 10px 16px;
+      list-style: none;
+      strong { overflow-wrap: anywhere; }
+      small {
+        font: 12px/1.5 ui-monospace, Consolas, monospace;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      &:hover, &:focus-visible { background: var(--wb-accent-soft); }
+    }
+    .pi-chevron { font-size: 11px; transition: transform .15s; }
+    .pi-page-icon { color: var(--wb-accent); font-size: 16px; }
+    details[open] > summary {
+      border-radius: 8px 8px 0 0;
+      .pi-chevron { transform: rotate(90deg); }
+    }
+    .pi-count {
+      margin-left: auto;
+      white-space: nowrap;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+      border-radius: 12px;
+      padding: 1px 9px;
+    }
+    .pi-columns, .pi-row {
+      display: grid;
+      grid-template-columns: minmax(175px, 24%) minmax(0, 1fr) 36px;
+      gap: 6px 16px;
+      align-items: start;
+      padding: 9px 14px;
+      border: 0;
+      border-bottom: 1px solid var(--wb-border);
+    }
+    .pi-columns {
+      color: var(--wb-text-secondary);
+      font-size: 12px;
+      span { padding-left: 9px; }
+      span:last-child { padding: 0; text-align: center; }
+    }
+    .pi-row {
+      &:focus-within { background: var(--wb-surface-subtle); }
+      [role=status] { grid-column: 1 / -1; padding-left: 9px; font-size: 12px; }
+      .ant-input {
+        grid-column: auto;
+        padding: 5px 8px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        line-height: 1.6;
+        &:hover { border-color: var(--wb-border-strong); }
+        &:focus { background: var(--wb-surface); border-color: var(--wb-accent); box-shadow: 0 0 0 2px var(--wb-accent-soft); }
+      }
+      input.ant-input { font-weight: 600; }
+      textarea.ant-input:not(:focus) { color: var(--wb-text-secondary); }
+    }
+    .pi-purpose .ant-btn-link { font-size: 12px; padding: 0 8px; }
+    .pi-remove {
+      justify-self: center;
+      color: var(--wb-text-secondary);
+      &:hover, &:focus-visible { background: var(--wb-accent-soft); color: var(--wb-accent); }
+    }
+    @container (max-width: 680px) {
+      .pi-columns, summary small { display: none; }
+      .pi-row {
+        grid-template-columns: minmax(0, 1fr) 32px;
+        gap: 4px;
+        padding: 8px;
+        .pi-remove { grid-area: 1 / 2; }
+        .pi-purpose { grid-column: 1 / -1; }
+      }
+    }
+  }
+  @container (max-width: 760px) {
+    .pi-row { grid-template-columns: 1fr; }
+    .pi-row > textarea { grid-column: auto; }
+  }
+}

@@ -50,7 +50,7 @@ class PrdBundle:
 
 
 def compile_prd(text: str, *, app_name: str = "未命名应用", confirmed: bool = False, menus: dict | None = None,
-                generated_at: str = "", deleted: list | None = None, runiu_enabled: bool = False,
+                generated_at: str = "", deleted: list | None = None,
                 routes: dict | None = None) -> PrdBundle:
     """从源文档生成同版索引和视图，绝不从旧 JSON 补写缺失条件。"""
     doc = parse_prd(text)
@@ -77,7 +77,7 @@ def compile_prd(text: str, *, app_name: str = "未命名应用", confirmed: bool
             meta["retainedRoutes"] = retained
     if deleted:
         meta["deletedPages"] = deleted
-    spec, plan = project_prd(doc, meta, app_name=app_name, runiu_enabled=runiu_enabled)
+    spec, plan = project_prd(doc, meta, app_name=app_name)
     # 每页只保存一次，路由、原文位置、操作和覆盖关系不能串页。
     pages = []
     for route, page in zip(doc.requirements["pages"], doc.product["pages"], strict=True):
@@ -98,8 +98,8 @@ def validate_prd_paths(root: Path) -> None:
             raise ValueError(f"需求文档路径不属于当前工作区的固定位置：{name}")
 
 
-def _prd_config(root: Path) -> tuple[str, dict, bool]:
-    """生成与回读统一取应用名、菜单和孺牛开关。"""
+def _prd_config(root: Path) -> tuple[str, dict]:
+    """生成与回读统一采用应用名和菜单，孺牛业务意图来自原文。"""
     path = (root.parent if root.name == "drafts" else root) / "application.json"
     config = json.loads(path.read_bytes()) if path.is_file() else {}
     if not isinstance(config, dict) or not isinstance(config.get("menus") or {}, dict):
@@ -107,17 +107,13 @@ def _prd_config(root: Path) -> tuple[str, dict, bool]:
     name = config.get("appName") or "未命名应用"
     if not isinstance(name, str):
         raise ValueError("应用名称配置格式错误。")
-    runiu = config.get("runiu")
-    auth = config.get("auth")
-    runiu_enabled = (isinstance(runiu, dict) and runiu.get("enabled") is True
-                     and isinstance(auth, dict) and auth.get("enable") is True)
-    return name.strip() or "未命名应用", config.get("menus") or {}, runiu_enabled
+    return name.strip() or "未命名应用", config.get("menus") or {}
 
 
 def prepare_prd(root: Path, text: str, *, confirmed: bool = False, generated_at: str = "") -> PrdBundle:
     """名称和菜单来自应用配置，删除记录仅以已确认页面为基线。"""
     validate_prd_paths(root)
-    app_name, menu, runiu_enabled = _prd_config(root)
+    app_name, menu = _prd_config(root)
     menus = {"menu_enabled": bool(menu.get("enable"))}
     prefix = str(menu.get("rootPath") or "/").strip().rstrip("/")
     if prefix:
@@ -127,7 +123,7 @@ def prepare_prd(root: Path, text: str, *, confirmed: bool = False, generated_at:
     if previous and previous.legacy:
         routes = {p["pageId"]: p["path"] for p in previous.plan["pages"] if p.get("_change_status") != "deleted"}
     candidate = compile_prd(text, app_name=app_name, confirmed=confirmed, menus=menus,
-                            generated_at=generated_at, runiu_enabled=runiu_enabled, routes=routes)
+                            generated_at=generated_at, routes=routes)
     if previous:
         baseline = previous.spec
         ids = {p["pageId"] for p in candidate.spec["pages"]}
@@ -140,7 +136,7 @@ def prepare_prd(root: Path, text: str, *, confirmed: bool = False, generated_at:
                     raise ValueError(f"旧页面「{page['name']}」需要沿用原有 ID {page['pageId']}，请重新生成。")
         if deleted:
             candidate = compile_prd(text, app_name=app_name, confirmed=confirmed, menus=menus,
-                                    deleted=deleted, generated_at=generated_at, runiu_enabled=runiu_enabled, routes=routes)
+                                    deleted=deleted, generated_at=generated_at, routes=routes)
     return candidate
 
 
@@ -181,9 +177,9 @@ def read_prd(root: Path, *, max_file_bytes: int | None = None) -> PrdBundle:
             for page in deleted
         ):
             raise ValueError("需求索引的删除记录无效。")
-        app_name, _, runiu_enabled = _prd_config(root)
+        app_name, _ = _prd_config(root)
         bundle = compile_prd(text, app_name=app_name, confirmed=not draft, generated_at=req["generated_at"],
-                             menus=req.get("menus"), deleted=req.get("deletedPages"), runiu_enabled=runiu_enabled,
+                             menus=req.get("menus"), deleted=req.get("deletedPages"),
                              routes=req.get("retainedRoutes"))
         ids = [page["pageId"] for page in bundle.spec["pages"]]
         if len(set(ids)) != len(ids):

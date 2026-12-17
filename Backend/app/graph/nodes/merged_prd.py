@@ -10,9 +10,6 @@ from app.agents.main.prd_retry import choose, resume, retain
 from app.agents.main.prd_segments import SegmentProgress
 from app.agents.main.requirements_analyzer import MAX_REQUIREMENT_CLARIFICATION_ROUNDS
 from app.services.application_config import read_application_config
-from app.services.authorization_manifest import (
-    compile_authorization_resources, validate_authorization_configuration_projection,
-)
 from app.services.generated_document_inclusion import write_generated_documents
 from app.services.markdown_fence import unwrap_markdown
 from app.services.prd_progress import progress
@@ -66,18 +63,11 @@ def generate_document(state: dict) -> dict:
         if from_formal:
             validate_prd_paths(root / "drafts")
             prior_draft = draft_path.read_bytes() if draft_path.is_file() else None
-    capabilities = ""
-    config = {}
-    if (root / "application.json").is_file():
-        config = read_application_config(root.parent)
-        enabled = (config.get("authorization") or {}).get("enabled") is True
-        capabilities = ("应用已启用页面与操作授权，只记录用户明确要求的限制。" if enabled else
-                        "应用未启用资源授权。用户明确要求限制时先澄清冲突，仍需限制时保留权限规则，不能自行取消。")
-        if (config.get("runiu") or {}).get("enabled") is True:
-            capabilities += ("\n应用已启用孺牛。仅在用户明确要求联动的顶层业务操作或组合操作末尾添加【孺牛联动】。"
-                             "保留用户明确提出的表单字段、类型及预期结果，不猜测关联 Key、接口路径或字段映射。")
-        else:
-            capabilities += "\n应用未启用孺牛，不添加【孺牛联动】标记。"
+    capabilities = (
+        "保留用户明确提出的角色、页面和操作限制，平台授权开关在技术规划阶段配置。"
+        "仅在用户明确要求孺牛联动的顶层业务操作或组合操作末尾添加【孺牛联动】。"
+        "保留用户提供的表单字段和结果，不猜测接口、Key 或映射。"
+    )
     if legacy:
         # 旧版只有两份结构化事实。单独传入，澄清时不把旧 JSON 追加到累计用户请求中。
         from app.agents.main.legacy_planning import product_context
@@ -98,7 +88,8 @@ def generate_document(state: dict) -> dict:
         })
     material_context = {"screenshot_observations": tuple(observations)} if observations else {}
     context = "\n".join((request, capabilities, json.dumps(observations, ensure_ascii=False, sort_keys=True)))
-    # 版本指纹覆盖菜单、能力开关等应用事实，不把配置正文送给模型或写入修复记录。
+    # 应用配置只参与重试指纹，需求阶段继续保留用户语义，能力开关由技术规划核验。
+    config = read_application_config(root.parent) if (root / "application.json").is_file() else {}
     inputs = sha256(json.dumps([context, config], sort_keys=True).encode("utf-8")).hexdigest()
     if repair and repair.inputs and repair.inputs != inputs:
         raise ValueError("需求、应用能力或参考材料已变化，请基于当前输入重新提交。")
@@ -245,30 +236,12 @@ def review_document(state: dict) -> dict:
         if reviewed != source:
             payload["message"] = "草稿与审阅版本不同，请核对最新内容并重新确认。"
             return pending
-        try:
-            config = read_application_config(root.parent) if (root / "application.json").is_file() else None
-        except ValueError as exc:
-            payload.update(message=f"应用配置校验失败。{exc}", errors=[str(exc)])
-            return pending
         final = prepare_prd(root, current.text, confirmed=True, generated_at=saved["generated_at"])
         if final.index != {**current.index, "confirmation_status": "confirmed"}:
             updated = prepare_prd(root, current.text)
             persist_prd(root, updated, expected_source=source)
             payload["message"] = "页面或配置已变化，请重新审阅需求文档。"
             return {**pending, **updated.fields(draft)}
-        try:
-            if config is not None:
-                errors = validate_authorization_configuration_projection(config, final.spec, final.plan)
-                if final.index["permissionRules"] and not (config.get("authorization") or {}).get("enabled"):
-                    errors.append("需求中存在授权限制，应用尚未启用资源授权。")
-                if errors:
-                    raise ValueError("；".join(errors))
-                compile_authorization_resources(final.spec, final.plan, application_config=config)
-            elif final.index["permissionRules"]:
-                raise ValueError("缺少应用配置，无法核对权限。")
-        except ValueError as exc:
-            payload.update(message=f"需求文档无法确认。{exc}", errors=[str(exc)])
-            return pending
         fields = persist_prd(root, final, promote=True, expected_source=source)
         return {**fields, "phase": "product_planning", "status": "completed",
                 "requirements_confirmed": True, "clarification": _confirmed_payload(final.plan),

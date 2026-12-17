@@ -74,8 +74,17 @@ def direct_modification_repair(state: ProjectState) -> dict[str, Any]:
             direct_changes=previous_direct_changes,
         )
 
-    revision_requests = normalize_direct_revision_requests(state.get("revision_requests"))
+    workspace = workspace_from_state(state)
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    frontend_only = is_frontend_only_workspace(workspace)
+    revision_requests = normalize_direct_revision_requests(
+        state.get("revision_requests"),
+        frontend_only=frontend_only,
+    )
     authorized_paths = authorized_direct_repair_paths(state)
+    if frontend_only:
+        authorized_paths = {"frontend": authorized_paths.get("frontend", [])}
     if not revision_requests:
         return _repair_failure(
             state,
@@ -104,7 +113,6 @@ def direct_modification_repair(state: ProjectState) -> dict[str, Any]:
         )
 
     scoped_tasks = scoped_direct_repair_tasks(authorized_paths)
-    workspace = workspace_from_state(state)
     captured = capture_agent_file_changes(
         workspace=workspace,
         source_tool="conversation.direct_modification_repair_planner",
@@ -117,6 +125,7 @@ def direct_modification_repair(state: ProjectState) -> dict[str, Any]:
             repair_attempt=iteration + 1,
             workspace=workspace,
             selected_skill_names=state.get("selected_skill_names"),
+            frontend_only=frontend_only,
         ),
         capture_exceptions=True,
     )
@@ -226,6 +235,7 @@ def direct_modification_repair(state: ProjectState) -> dict[str, Any]:
     tasks, scope_error = normalize_direct_repair_tasks(
         plan.get("tasks"),
         authorized_paths=authorized_paths,
+        frontend_only=frontend_only,
     )
     if scope_error:
         return _repair_failure(

@@ -11,6 +11,7 @@ const { TextArea } = Input
 
 type RevisionDraftReviewProps = {
   disabled?: boolean
+  frontendOnly?: boolean
   technicalPlan: Record<string, unknown>
   baseline?: Record<string, unknown>
   productPlan: Record<string, unknown>
@@ -21,6 +22,7 @@ type RevisionDraftReviewProps = {
 /** 审阅当前唯一正式草稿，并只提交绑定 lifecycle interaction 的结构化动作。 */
 export default function RevisionDraftReview({
   disabled,
+  frontendOnly,
   technicalPlan,
   baseline,
   productPlan,
@@ -47,7 +49,12 @@ export default function RevisionDraftReview({
         </div>
       </div>
       <div className={cx('application-revision-draft-preview')}>
-        <TechnicalPlanReviewPanel plan={technicalPlan} productPlan={productPlan} baseline={baseline} />
+        <TechnicalPlanReviewPanel
+          plan={technicalPlan}
+          productPlan={productPlan}
+          baseline={baseline}
+          frontendOnly={frontendOnly}
+        />
       </div>
       <div className={cx('application-revision-draft-revise')}>
         <TextArea

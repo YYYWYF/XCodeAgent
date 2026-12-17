@@ -138,8 +138,16 @@ def write_confirmed_endpoint_designs(
     """为当前 TechnicalPlan 的全部 Endpoint 写入自包含 confirmed Design。"""
 
     technical_digest = technical_plan_sha256(workspace)
+    plan_path = workspace / ".devagentstudio/plans/technical-plan.json"
+    if plan_path.with_suffix(".md").is_file():
+        from app.workspace.technical_plan_documents import read_technical
+
+        # 使用落盘后的规范 TechnicalPlan，确保 endpointContract 快照与原文索引一致。
+        effective_plan = read_technical(plan_path).plan
+    else:
+        effective_plan = plan
     confirmed_at = datetime(2026, 9, 10, tzinfo=UTC)
-    for contract in plan.get("api_contracts", []):
+    for contract in effective_plan.get("api_contracts", []):
         contract_id = str(contract.get("id") or "")
         for endpoint in contract.get("endpoints", []):
             endpoint_id = str(endpoint.get("id") or "")
@@ -272,6 +280,19 @@ def write_json(root: Path, relative: str, payload: dict) -> Path:
 
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.name == "technical-plan.json" and payload.get("artifact_type") == "technical-plan":
+        from app.workspace.technical_plan_documents import persist_technical
+        from app.workspace.technical_plan_projection import assemble, business, workflow_state
+        from app.workspace.technical_plan_source import parse_source, render_source
+
+        # 技术规划当前合同要求 Markdown 原文与 JSON 索引成对落盘。
+        normalized = assemble(
+            parse_source(render_source(business(payload))),
+            workflow_state(payload),
+            payload.get("authorization_manifest"),
+        )
+        persist_technical(path, normalized)
+        return path
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return path
 

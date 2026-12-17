@@ -42,7 +42,7 @@ def write_revision_draft(
     artifact: dict[str, Any],
     markdown: str | None = None,
 ) -> Path:
-    """写入当前草稿和 metadata，技术规划同时保存原文与验收索引。"""
+    """写入当前修订草稿与元数据，技术规划正文和索引成对保存。"""
 
     directory = revision_draft_directory(
         workspace,
@@ -68,7 +68,7 @@ def load_revision_draft(
     change_id: str,
     artifact_key: str,
 ) -> tuple[RevisionDraftMetadata, dict[str, Any]]:
-    """读取当前草稿 metadata，技术规划从同版原稿和索引还原。"""
+    """从当前 JSON 草稿和 metadata 读取待确认版本。"""
 
     directory = revision_draft_directory(
         workspace,

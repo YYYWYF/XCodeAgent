@@ -33,6 +33,7 @@ export default function PageDevelopmentFlow({
   flow: savedFlow,
   criteria = [],
   subject = '页面',
+  frontendOnly = false,
   progress,
   issue,
   runtime,
@@ -52,7 +53,10 @@ export default function PageDevelopmentFlow({
   flow: Flow
   criteria?: PageArtifactOverview['page']['acceptanceCriteria']
   subject?: '页面' | '接口'
-  progress?: Pick<DevelopmentArtifactProgress, 'prerequisiteStatus' | 'unitTestStatus'>
+  /** 纯前端模式下单元测试步骤文案收口为前端单元测试口径。 */
+  frontendOnly?: boolean
+  progress?: Pick<DevelopmentArtifactProgress, 'prerequisiteStatus' | 'unitTestStatus'> &
+    Partial<Pick<DevelopmentArtifactProgress, 'initialDevelopmentStatus'>>
   issue?: DevelopmentIssue
   runtime?: PageDevelopmentRuntime
   processTarget?: DevelopmentProcessTarget
@@ -92,16 +96,26 @@ export default function PageDevelopmentFlow({
     }
   }
   const stage = process?.stage || runtime?.stage || (prerequisiteBinding ? 'prerequisites' : flow.stage)
+  // 纯前端新建未开发页面没有前置检查步骤，直接停留在 planning/pending，不应误判为“中断后待继续生成”。
+  const untouchedFrontendPage = Boolean(
+    frontendOnly &&
+    stage === 'planning' &&
+    flow.status === 'pending' &&
+    flow.action === 'generate' &&
+    (!progress?.initialDevelopmentStatus || progress.initialDevelopmentStatus === 'pending')
+  )
   // 尚无完整候选时仍允许继续；沿原 generate 入口重新读取成果，不伪造可复用候选。
-  const pendingGeneration = stage === 'planning' && flow.status === 'pending' && flow.action === 'generate'
+  const pendingGeneration =
+    stage === 'planning' && flow.status === 'pending' && flow.action === 'generate' && !untouchedFrontendPage
   const operationError = currentDevelopmentIssue(flow, issue)
   // 首次待测保留执行／跳过选择；失败使用原错误卡，不能再冒充首次确认。
   const unitTestFailed = stage === 'unit_test' && flow.action === 'unit_test' &&
     (flow.status === 'failed' || Boolean(flow.failureReason || operationError))
   const showUnitTestDecision = stage === 'unit_test' && flow.action === 'unit_test' &&
     flow.status === 'pending' && !unitTestFailed && Boolean(onUnitTestDecision)
+  const unitTestLabel = frontendOnly ? '前端单元测试' : '单元测试'
   const failureReason = flow.failureReason || operationError ||
-    (unitTestFailed ? '单元测试未通过或执行中断，请重试。' : undefined)
+    (unitTestFailed ? `${unitTestLabel}未通过或执行中断，请重试。` : undefined)
   // 错误卡复用当前步骤的原动作，避免卡片外再出现一份继续／重试按钮。
   const showErrorRetry = Boolean(failureReason && flow.action && !prerequisiteBinding && !showUnitTestDecision)
   const verificationChoice = stage === 'feature_verification' && flow.action === 'verify' &&
@@ -113,8 +127,9 @@ export default function PageDevelopmentFlow({
     else onAction()
   }
   const batchRetry = flow.stage === 'build' && flow.action === 'continue_build' ? failedTaskRetry : undefined
-  // 接口沿用原五步，单页验收直接读取产品索引，不以接口开发任务替代页面需求。
-  const stages = subject === '页面' ? STAGES : STAGES.filter((item) => item.id !== 'feature_verification')
+  // 接口沿用原五步，单页验收直接读取产品索引；纯前端页面无后端映射前置检查，步骤条直接从生成任务开始。
+  const stages = (subject === '页面' ? STAGES : STAGES.filter((item) => item.id !== 'feature_verification'))
+    .filter((item) => !frontendOnly || item.id !== 'prerequisites')
   const report = flow.verification
   const deferred = criteria.filter((item) => item.waitingFor?.length).length
   const eligible = criteria.filter((item) => !item.waitingFor?.length && !item.verificationPage).length
@@ -173,13 +188,13 @@ export default function PageDevelopmentFlow({
                   ? `${subject}开发已完成`
                   : stage === 'unit_test'
                     ? flow.status === 'skipped'
-                      ? '单元测试已跳过'
+                      ? `${unitTestLabel}已跳过`
                       : flow.status === 'passed'
-                        ? '单元测试已完成'
+                        ? `${unitTestLabel}已完成`
                         : flow.status === 'failed'
-                          ? '单元测试未通过，可以继续处理'
-                          : flow.verificationSkipped ? '功能验收已跳过，等待单元测试'
-                          : report ? '功能验收已结束，等待单元测试' : '代码开发已完成，等待单元测试'
+                          ? `${unitTestLabel}未通过，可以继续处理`
+                          : flow.verificationSkipped ? `功能验收已跳过，等待${unitTestLabel}`
+                          : report ? `功能验收已结束，等待${unitTestLabel}` : `代码开发已完成，等待${unitTestLabel}`
                     : stage === 'build'
                       ? flow.status === 'failed' ? '代码开发未完成，请查看原因' : '开发已暂停，可以继续开发'
                       : flow.status === 'failed' ? '任务生成未完成，可以重新开发' : `生成${subject}开发任务`
@@ -338,7 +353,7 @@ export default function PageDevelopmentFlow({
               <PageUnitTestDecision step="feature_verification" onSubmit={verificationChoice}
                 disabled={Boolean(disabledReason) || submitting} />
             ) : showUnitTestDecision && onUnitTestDecision ? (
-              <PageUnitTestDecision onSubmit={onUnitTestDecision}
+              <PageUnitTestDecision frontendOnly={frontendOnly} onSubmit={onUnitTestDecision}
                 onVisibilityChange={onUnitTestDecisionVisibilityChange}
                 disabled={Boolean(disabledReason) || submitting} />
             ) : (
@@ -352,7 +367,7 @@ export default function PageDevelopmentFlow({
               {unitTestFailed && onUnitTestDecision && (
                 <Button onClick={() => { void onUnitTestDecision('skip') }}
                   disabled={Boolean(disabledReason) || submitting} loading={submitting}>
-                  不执行单元测试
+                  {frontendOnly ? '不执行前端单元测试' : '不执行单元测试'}
                 </Button>
               )}
               {description && (

@@ -52,6 +52,9 @@ def analyze_application_config_prerequisite(request: str, workspace: str | Path)
 
     root = Path(workspace).expanduser().resolve()
     application = read_application_config(root)
+    from app.services.template_reconcile.desired import is_frontend_only_application
+
+    frontend_only = is_frontend_only_application(application)
     state_path = root / WORKSPACE_ARTIFACT_DIR / "template-state.json"
     installed = set(load_template_state_v3(root).effective) if state_path.is_file() else set()
     raw_intents = resolve_capability_intents(request)
@@ -120,6 +123,20 @@ def analyze_application_config_prerequisite(request: str, workspace: str | Path)
                 "path": "authorization.enabled", "desiredValue": True, "source": "inferred",
                 "reason": "配置已启用但工程尚未安装权限能力", "requiresConfirmation": True,
             })
+    if frontend_only:
+        # 纯前端工程不支持后端登录认证与权限管理，拦截对应配置意图避免弹出不可提交的前置卡片。
+        unsupported_auth_request = any(
+            item["path"].startswith(("auth.", "authorization."))
+            for item in (*explicit, *prerequisites)
+        )
+        if unsupported_auth_request:
+            explicit = [item for item in explicit if not item["path"].startswith(("auth.", "authorization."))]
+            prerequisites = [item for item in prerequisites if not item["path"].startswith(("auth.", "authorization."))]
+            suggested = {
+                key: value for key, value in suggested.items()
+                if not key.startswith(("auth.", "authorization."))
+            }
+            conflict = "FRONTEND_ONLY_CAPABILITY_UNSUPPORTED：纯前端工程不支持启用或配置登录认证、权限管理等后端能力。"
     return ConfigPrerequisiteAnalysis(
         original_request=request,
         config_intents=tuple(explicit),

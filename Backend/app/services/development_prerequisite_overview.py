@@ -5,6 +5,7 @@ from typing import Any
 
 from app.services.api_design import ApiDesignError, api_design_readiness
 from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.workspace.endpoint_design_documents import technical_plan_path
 from app.workspace.plan_documents import load_project_plan_json
 
@@ -29,6 +30,11 @@ def development_flow_overview(
 
 def _read_readiness(workspace: Path, target_id: str, api_contract_id: str | None) -> dict[str, Any]:
     """按完整产物身份读取当前正式映射，不从错误文案推测业务状态。"""
+    if is_frontend_only_workspace(workspace):
+        # 纯前端模式不存在后端字段映射；禁止接口目标检查，页面目标直接视为就绪。
+        if api_contract_id:
+            raise ValueError("纯前端模式不支持后端接口前置检查。")
+        return {"ready": True, "api_designs": [], "missing_api_designs": []}
     plan = load_project_plan_json(technical_plan_path(workspace))
     if not isinstance(plan, dict):
         raise ValueError("technical-plan.json 必须是对象。")

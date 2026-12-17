@@ -288,9 +288,14 @@ function AppEntryContent(): JSX.Element {
           generatingTemplate={planningController.generatingWorkspaceKeys.has(
             applicationWorkspaceKey(visiblePlanning.application)
           )}
-          onSubmit={(...args) =>
-            planningRuntimeController.submitClarification(visiblePlanning.application.id, ...args)
-          }
+          onSubmit={async (...args) => {
+            if (args[1].__applicationPlanningAction === 'enter_planning') {
+              planningController.returnHome()
+              await openWorkbench(visiblePlanning.application, visiblePlanning.lifecycle)
+              return
+            }
+            await planningRuntimeController.submitClarification(visiblePlanning.application.id, ...args)
+          }}
           onSaveRequirementSpec={(spec) =>
             planningRuntimeController.saveRequirementSpec(visiblePlanning.application.id, spec)
           }

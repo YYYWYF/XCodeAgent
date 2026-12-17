@@ -51,11 +51,11 @@ def _entities(doc: Tables) -> list[dict]:
     return entities
 
 
-def read_contract(doc: Tables, row: dict, endpoint_rows: list) -> dict:
+def read_contract(doc: Tables, row: dict, endpoint_rows: list, *, standalone: bool = False) -> dict:
     """编译一个独立接口分组，全局身份仍由调用者统一核验。"""
     with at_row(row):
         group = {"id": row["标识"], "name": row["名称"], "base_path": row["路径前缀"],
-                 "entity_ids": names(optional_id(row["关联实体"])), "endpoints": [],
+                 "entity_ids": [] if standalone else names(optional_id(row["关联实体"])), "endpoints": [],
                  "authentication": {"required": flag(row["需要登录"], "需要登录")}}
     rows = doc.rows("接口 " + group["id"], "接口 名称 方法 路径 请求体 响应体 需要登录 错误码 说明", required=True)
     endpoint_rows.extend(rows)
@@ -72,11 +72,14 @@ def read_contract(doc: Tables, row: dict, endpoint_rows: list) -> dict:
     return group
 
 
-def _contracts(doc: Tables) -> list[dict]:
+def _contracts(doc: Tables, *, standalone: bool = False) -> list[dict]:
     """先建接口目录，再按同组引用挂接参数与数据类型。"""
     endpoint_rows = []
-    groups = doc.rows("接口分组", "标识 名称 路径前缀 关联实体 需要登录", required=True)
-    contracts = [read_contract(doc, row, endpoint_rows) for row in unique_rows(groups, "标识")]
+    # 单接口预览只解析业务契约，正式规划原文仍按完整章节校验。
+    columns = "标识 名称 路径前缀 需要登录" if standalone else "标识 名称 路径前缀 关联实体 需要登录"
+    # 单接口模型偶尔会自行补写关联实体列，只允许该列出现，不读取它的值。
+    groups = doc.rows("接口分组", columns, optional={"关联实体"} if standalone else (), required=True)
+    contracts = [read_contract(doc, row, endpoint_rows, standalone=standalone) for row in unique_rows(groups, "标识")]
     unique_rows(endpoint_rows, "接口")
     return contracts
 

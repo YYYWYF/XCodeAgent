@@ -132,7 +132,7 @@ def _route_technical_planning(state: ProjectState) -> str:
     clarification = state.get("clarification")
     if isinstance(clarification, dict) and clarification.get("status") == "requires_user_input":
         return "technical_planning_review"
-    return "template_reconcile" if state.get("template_reconcile_pending") else "completed"
+    return "completed"
 
 
 def _route_technical_planning_generate(state: ProjectState) -> str:
@@ -152,7 +152,7 @@ def _route_technical_planning_confirm(state: ProjectState) -> str:
         and clarification.get("status") == "requires_user_input"
     ):
         return "technical_planning_review"
-    return "template_reconcile" if state.get("template_reconcile_pending") else "completed"
+    return "completed"
 
 
 def _route_technical_planning_commit(state: ProjectState) -> str:
@@ -204,6 +204,7 @@ def _technical_planning(state: ProjectState) -> dict:
     return {**design_node_update(state, "technical_planning", {
         **update, "application_planning_confirmation": confirmation,
         "template_reconcile_pending": template_state_path(_workspace(state)).is_file(),
+        "template_start_pending": True,
         "application_planning_interaction": {}, "revision_continuation": {},
     }), **cleared_design_change_context()}
 
@@ -220,6 +221,7 @@ def _reconcile_confirmed_revision(state: ProjectState) -> dict:
         continuation = revision_continuation(state)
     return {**design_node_update(state, "template_reconcile", {
         "phase": "template_reconcile", "status": "completed", "template_reconcile_pending": False,
+        "template_start_pending": False,
         "template_preparation": template_preparation_projection_v2(workspace),
         "application_planning_interaction": {},
         "revision_continuation": continuation,
@@ -349,6 +351,7 @@ def build_application_planning_graph(*, checkpointer):
         "ui_confirmation_review": "ui_confirmation_review",
     })
     builder.add_conditional_edges("planning_stage_entry", route_planning_stage_entry, {
+        "planning_stage_entry": "planning_stage_entry",
         "technical_planning_begin": "technical_planning_begin",
         "design_intent_analysis": "design_intent_analysis",
     })
@@ -372,6 +375,7 @@ def build_application_planning_graph(*, checkpointer):
             "technical_planning_review": "technical_planning_review",
             "technical_planning_begin": "technical_planning_begin",
             "technical_planning_confirm": "technical_planning_confirm",
+            "planning_stage_entry": "planning_stage_entry",
             "design_intent_analysis": "design_intent_analysis",
         },
     )

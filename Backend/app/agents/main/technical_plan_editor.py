@@ -186,13 +186,24 @@ class _PlanningTokenCallback(BaseCallbackHandler):
 def _candidate_files(requirement_spec: dict[str, Any], existing_plan: dict[str, Any]) -> dict:
     """生成四段技术候选和只读上下文，不把应用连接配置或凭据交给模型。"""
 
+    from app.services.template_reconcile.desired import is_frontend_only_application
+
     candidate = requirement_spec.get("technical_plan_repair_source") or render_source(business(existing_plan))
     config = requirement_spec.get("application_config") or {}
-    constraints = {
-        "backend_stack": "Java8 + Springboot; MySQL8 + Redis",
-        "auth_enabled": bool((config.get("auth") or {}).get("enable")),
-        "authorization_enabled": bool((config.get("authorization") or {}).get("enabled")),
-    }
+    frontend_only = is_frontend_only_application(config)
+    constraints = (
+        {
+            "engineering_mode": "frontend_only",
+            "auth_enabled": False,
+            "authorization_enabled": False,
+        }
+        if frontend_only
+        else {
+            "backend_stack": "Java8 + Springboot; MySQL8 + Redis",
+            "auth_enabled": bool((config.get("auth") or {}).get("enable")),
+            "authorization_enabled": bool((config.get("authorization") or {}).get("enabled")),
+        }
+    )
     documents = {
         PRODUCT_CONTEXT_PATH: requirement_spec["confirmed_product_plan"],
         CONSTRAINTS_CONTEXT_PATH: constraints,

@@ -500,9 +500,9 @@ def _confirmed_artifacts(state: dict[str, Any], workspace: Path) -> dict[str, An
             raise ValueError("正式技术规划与本轮确认内容不一致，请重新审阅。")
         technical = {
             "markdown": _document_descriptor(
-                workspace, path.with_suffix(".md"), "技术规划原文", "markdown", ".devagentstudio/plans",
+                workspace, path.with_suffix(".md"), "技术规划正文", "markdown", ".devagentstudio/plans",
             ),
-            "json": _document_descriptor(workspace, path, "技术规划验收索引", "json", ".devagentstudio/plans"),
+            "json": _document_descriptor(workspace, path, "技术规划索引", "json", ".devagentstudio/plans"),
         }
     return {"requirementSpec": requirements, "productPlan": documents, "technicalPlan": technical}
 

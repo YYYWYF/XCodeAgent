@@ -175,7 +175,7 @@ def _canonical_or_empty_sha256(path: str | Path) -> str:
     """以空正文哈希表示尚不存在的 canonical，支持新增正式 endpoint 的首次确认。"""
 
     candidate = Path(path)
-    if candidate.name == "technical-plan.json" and candidate.with_suffix(".md").is_file():
+    if candidate.name == "technical-plan.json" and candidate.is_file():
         from app.workspace.technical_plan_documents import read_technical
         read_technical(candidate)
     return canonical_sha256(candidate) if candidate.is_file() else EMPTY_CANONICAL_SHA256

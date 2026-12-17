@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.services.api_schema_refs import resolve_body_schema
 from typing import Any
 
 from app.services.api_contracts import (
@@ -159,7 +160,7 @@ def _validate_endpoint(
     for key in ("request_schema_ref", "response_schema_ref"):
         ref = endpoint.get(key)
         resolved_ref = normalize_local_schema_ref(ref, contract_id=contract_id)
-        if ref and resolved_ref not in schemas:
+        if ref and resolve_body_schema(schemas, resolved_ref) is None:
             errors.append(f"Endpoint {endpoint_id} references unknown schema {ref}.")
 
 

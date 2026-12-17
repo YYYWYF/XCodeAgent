@@ -10,6 +10,7 @@ from app.services.api_design import (
     api_design_readiness,
 )
 from app.services.frontend_page_tree import project_plan_page_records
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.tools.ask_user import AskUserQuestion, build_ask_user_payload
 
 
@@ -21,13 +22,16 @@ def api_design_readiness_gate(state: ProjectState) -> dict[str, Any]:
         # 正式修订续接只分析已完成目标，不进入映射门禁或任何任务生成/Build。
         from app.services.completed_development_analysis import analyze_completed_development
 
+        frontend_only = is_frontend_only_workspace(workspace)
         summary = analyze_completed_development(workspace, change_id=str(state.get("change_id") or ""))
+        target_label = "页面" if frontend_only else "页面/API"
+        prompt_target = "页面" if frontend_only else "页面或 API"
         message = (
-            f"已检查 {summary['checked']} 个已完成页面/API，{summary['changed']} 个有变更"
-            f"，{summary['unavailable']} 个暂无法判断。你想开发哪个页面或 API？"
+            f"已检查 {summary['checked']} 个已完成{target_label}，{summary['changed']} 个有变更"
+            f"，{summary['unavailable']} 个暂无法判断。你想开发哪个{prompt_target}？"
         )
         return {
-            **development_target_selection({}),
+            **development_target_selection({}, frontend_only=frontend_only),
             "completed_development_analysis": False,
             "clarification": {"mode": "development_target_selection", "message": message},
             "message": message,
@@ -65,6 +69,22 @@ def api_design_readiness_gate(state: ProjectState) -> dict[str, Any]:
         raise ApiDesignError("API 映射门禁动作与原 API Contract 不一致。")
     if action and str(action.get("action") or "") != "refresh":
         raise ApiDesignError("API 映射门禁仅支持重新检测当前字段映射。")
+    # 纯前端模式不存在后端接口开发与字段映射：拦截 endpoint 目标，页面目标直接放行。
+    if is_frontend_only_workspace(workspace):
+        if target_type == "endpoint":
+            raise ApiDesignError("纯前端模式仅支持开发页面，不支持开发后端接口。")
+        readiness = {"ready": True, "api_designs": [], "missing_api_designs": []}
+        if target_type == "application":
+            return development_target_selection(readiness, frontend_only=True)
+        return {
+            "phase": "api_design_readiness_gate",
+            "status": "completed",
+            "api_design_gate_action": {},
+            "api_design_readiness": readiness,
+            "clarification": {},
+            "message": "纯前端模式无需后端接口字段映射，正在继续页面开发流程。",
+            "timeline": ["api_design_readiness_gate"],
+        }
     readiness = api_design_readiness(
         workspace,
         project_plan,
@@ -126,9 +146,19 @@ def api_design_readiness_gate(state: ProjectState) -> dict[str, Any]:
     }
 
 
-def development_target_selection(readiness: dict[str, Any]) -> dict[str, Any]:
+def development_target_selection(
+    readiness: dict[str, Any],
+    *,
+    frontend_only: bool = False,
+) -> dict[str, Any]:
     """结束无具体目标的配置交接，交给已有页面/API入口逐个启动开发。"""
 
+    if frontend_only:
+        question = "当前为纯前端模式，无需后端接口字段映射，你想开发哪个页面？"
+        message = "当前为纯前端模式，请选择一个页面开始开发。"
+    else:
+        question = "API 字段映射检测已通过，你想开发哪个页面或 API？"
+        message = "API 字段映射检测已通过，请选择一个页面或 API 开始开发。"
     return {
         "phase": "api_design_readiness_gate",
         "status": "completed",
@@ -136,9 +166,9 @@ def development_target_selection(readiness: dict[str, Any]) -> dict[str, Any]:
         "api_design_readiness": readiness,
         "clarification": {
             "mode": "development_target_selection",
-            "message": "API 字段映射检测已通过，你想开发哪个页面或 API？",
+            "message": question,
         },
-        "message": "API 字段映射检测已通过，请选择一个页面或 API 开始开发。",
+        "message": message,
         "timeline": ["api_design_readiness_gate"],
     }
 

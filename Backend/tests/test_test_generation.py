@@ -76,7 +76,6 @@ class TestGenerationTests(unittest.TestCase):
                 "existing_test_files": ["frontend/tests/page-orders.test.tsx"],
                 "build_task_plan_path": ".devagentstudio/plans/build-task-plan.json",
                 "technical_plan_json_path": ".devagentstudio/plans/technical-plan.json",
-                "technical_plan_markdown_path": "/.devagentstudio/plans/technical-plan.md",
                 "technical_plan_markdown": "不应直接注入的技术规划正文",
                 "build_execution_scope": {"type": "page", "targetId": "orders"},
                 "build_execution_slice": {"task_ids": ["task:orders"]},
@@ -90,7 +89,6 @@ class TestGenerationTests(unittest.TestCase):
         self.assertIn("frozen Build code diff", prompt)
         self.assertIn(".devagentstudio/plans/build-task-plan.json", prompt)
         self.assertIn(".devagentstudio/plans/technical-plan.json", prompt)
-        self.assertIn("/.devagentstudio/plans/technical-plan.md", prompt)
         self.assertNotIn("不应直接注入的技术规划正文", prompt)
         self.assertIn("+export const Orders", prompt)
         for removed_key in (
@@ -105,27 +103,27 @@ class TestGenerationTests(unittest.TestCase):
         ):
             self.assertNotIn(removed_key, prompt)
 
-    def test_technical_plan_markdown_is_a_read_only_window(self) -> None:
-        """沿实际单测上下文取得原文路径，只读指定行，保持正式技术规划不可写。"""
+    def test_technical_plan_json_is_a_read_only_window(self) -> None:
+        """沿实际单测上下文取得结构化文档路径，只读指定行，保持正式技术规划不可写。"""
 
         with tempfile.TemporaryDirectory() as workspace:
-            plan = Path(workspace) / ".devagentstudio/plans/technical-plan.md"
+            plan = Path(workspace) / ".devagentstudio/plans/technical-plan.json"
             plan.parent.mkdir(parents=True)
-            plan.write_bytes("# 技术规划\r\n初始化时加载攻略。\r\n切换游戏时重新查询。\r\n".encode("utf-8"))
+            plan.write_bytes('{\r\n"architecture": {"frontend": "初始化时加载攻略。"}\r\n}\r\n'.encode("utf-8"))
             collected = collect_unit_test_targets({
                 "workspace": workspace,
-                "technical_plan_json_path": str(plan.with_suffix(".json")),
+                "technical_plan_json_path": str(plan),
                 "code_changes": {"files": [{"path": "frontend/src/pages/Guides/index.tsx"}]},
             })
             prompt = _build_prompt(collected["unit_test_generation_context"])
             references = json.loads(prompt.split("TestGenerationContext:\n", 1)[1])
-            path = references["technical_plan_markdown_path"]
-            self.assertEqual(path, "/.devagentstudio/plans/technical-plan.md")
+            path = references["technical_plan_json_path"]
+            self.assertEqual(path, "/.devagentstudio/plans/technical-plan.json")
             self.assertNotIn("初始化时加载攻略", prompt)
             backend = ScopedTestGenerationBackend(create_workspace_backend(workspace))
             result = backend.read(path, offset=1, limit=1)
             self.assertIsNone(result.error)
-            self.assertEqual(result.file_data["content"].strip(), "初始化时加载攻略。")
+            self.assertEqual(result.file_data["content"].strip(), '"architecture": {"frontend": "初始化时加载攻略。"}')
             self.assertIn("test_generation_path_denied", backend.edit(path, "攻略", "列表").error)
 
     def test_no_target_does_not_create_agent(self) -> None:

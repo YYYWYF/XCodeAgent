@@ -9,12 +9,14 @@ import './PageArtifactEndpoints.less'
 type Props = {
   endpoints: PageArtifactEndpoint[]
   error?: string
+  /** 纯前端模式下仅只读展示外部 API 契约，不跳转后端接口开发页。 */
+  readOnly?: boolean
   onSelect: (endpoint: PageArtifactEndpoint) => void
   onReload: () => void
 }
 
 /** 只展示技术规划声明的页面接口关系，接口开发状态仍由原开发概览管理。 */
-export default function PageArtifactEndpoints({ endpoints, error, onSelect, onReload }: Props): ReactElement {
+export default function PageArtifactEndpoints({ endpoints, error, readOnly = false, onSelect, onReload }: Props): ReactElement {
   const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
   return (
@@ -28,9 +30,15 @@ export default function PageArtifactEndpoints({ endpoints, error, onSelect, onRe
             <RightOutlined rotate={expanded ? 90 : 0} aria-hidden="true" />
           </button>
           {endpoints.length === 1 && !expanded && (
-            <button type="button" className={cx('page-artifact-text-link')} onClick={() => onSelect(endpoints[0])}>
-              {endpoints[0].name} <small>{endpoints[0].method} {endpoints[0].path}</small>
-            </button>
+            readOnly ? (
+              <span className={cx('page-artifact-endpoint-inline-readonly')}>
+                {endpoints[0].name} <small>{endpoints[0].method} {endpoints[0].path}</small>
+              </span>
+            ) : (
+              <button type="button" className={cx('page-artifact-text-link')} onClick={() => onSelect(endpoints[0])}>
+                {endpoints[0].name} <small>{endpoints[0].method} {endpoints[0].path}</small>
+              </button>
+            )
           )}
         </>}
       </PageRelationRow>
@@ -42,15 +50,25 @@ export default function PageArtifactEndpoints({ endpoints, error, onSelect, onRe
           {endpoints.map((endpoint) => (
             <li className={cx('page-artifact-endpoint-card')}
               key={endpoint.apiContractId + ':' + endpoint.endpointId}>
-              <button className={cx('page-artifact-endpoint')} type="button"
-                onClick={() => onSelect(endpoint)}>
-                <LinkOutlined aria-hidden="true" />
-                <span>
-                  <strong>{endpoint.name}</strong>
-                  <small>{endpoint.method} {endpoint.path}</small>
-                </span>
-                <RightOutlined aria-hidden="true" />
-              </button>
+              {readOnly ? (
+                <div className={cx('page-artifact-endpoint', 'readonly')}>
+                  <LinkOutlined aria-hidden="true" />
+                  <span>
+                    <strong>{endpoint.name}</strong>
+                    <small>{endpoint.method} {endpoint.path}</small>
+                  </span>
+                </div>
+              ) : (
+                <button className={cx('page-artifact-endpoint')} type="button"
+                  onClick={() => onSelect(endpoint)}>
+                  <LinkOutlined aria-hidden="true" />
+                  <span>
+                    <strong>{endpoint.name}</strong>
+                    <small>{endpoint.method} {endpoint.path}</small>
+                  </span>
+                  <RightOutlined aria-hidden="true" />
+                </button>
+              )}
               <dl className={cx('page-artifact-endpoint-relationship')}>
                 <dt>关联用途</dt>
                 <dd>{endpoint.usage || '技术规划未记录关联用途。'}</dd>

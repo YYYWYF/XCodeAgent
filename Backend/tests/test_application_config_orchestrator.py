@@ -113,7 +113,7 @@ class ApplicationConfigOrchestratorTests(unittest.IsolatedAsyncioTestCase):
         state.write_text(json.dumps({"schemaVersion": 3, "templateRevision": "2026.12.05.1", "requested": {}, "effective": {}, "installedArtifacts": {}, "managedContributions": {}, "stateSequence": 0}), encoding="utf-8")
         env = self.root / "frontend/.env"
         env.parent.mkdir()
-        env.write_text('PUBLIC_APP_NAME="old"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\n', encoding="utf-8")
+        env.write_text('PUBLIC_APP_NAME="old"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\nBACKEND_URL="http://127.0.0.1:8080"\n', encoding="utf-8")
         result = await self.service.apply(self.root, changes={"appName": "原应用"})
         self.assertEqual(result["changedFiles"], ["frontend/.env"])
         revision = json.loads(self.config_path.read_text(encoding="utf-8"))["configRevision"]
@@ -131,7 +131,7 @@ class ApplicationConfigOrchestratorTests(unittest.IsolatedAsyncioTestCase):
         state.write_text(json.dumps({"schemaVersion": 3, "templateRevision": "2026.12.05.1", "requested": {}, "effective": {}, "installedArtifacts": {}, "managedContributions": {}, "stateSequence": 0}), encoding="utf-8")
         env = self.root / "frontend/.env"
         env.parent.mkdir()
-        env.write_text('PUBLIC_APP_NAME="old"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\n', encoding="utf-8")
+        env.write_text('PUBLIC_APP_NAME="old"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\nBACKEND_URL="http://127.0.0.1:8080"\n', encoding="utf-8")
         pending = {"status": "AWAITING_CONFIG", "requestId": "request-original", "sourceThreadId": "thread-original", "originalRequest": "修改应用名称", "configIntents": [{"path": "appName", "desiredValue": "AI建议"}], "configPrerequisites": []}
         values = {"application_config_prerequisite": pending}
         request = DirectModificationInput(workspaceRoot=str(self.root), configRequestId="request-original", configDecision="applied")
@@ -196,6 +196,71 @@ class ApplicationConfigOrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(saved["auth"]["enable"])
         self.assertEqual(saved["auth"]["yht"]["clientId"], "client-id")
         self.assertEqual(saved["auth"]["yht"]["authorizeUri"], "https://one-account-gateway.paasuat.cmbchina.cn/auth-server/auth")
+
+    async def test_frontend_only_workspace_syncs_env_and_rejects_backend_capabilities(self) -> None:
+        """纯前端工作区允许通过外部 API 接口域 ID 切换代理目标并同步 .env，同时禁止启用后端能力。"""
+
+        from app.services.data_sources import mutate_catalog
+
+        created_a = mutate_catalog(
+            self.root,
+            action="create",
+            source={"type": "external_api", "id": "ext-a", "name": "新闻服务A", "baseUrl": "http://localhost:9000"},
+        )
+        self.assertTrue(any(item.id == "ext-a" for item in created_a.sources))
+        mutate_catalog(
+            self.root,
+            action="create",
+            source={"type": "external_api", "id": "ext-b", "name": "新闻服务B", "baseUrl": "http://localhost:9100"},
+        )
+        mutate_catalog(
+            self.root,
+            action="create",
+            source={"type": "external_api", "id": "ext-invalid", "name": "非法地址域", "baseUrl": "ftp://invalid.example"},
+        )
+
+        current = json.loads(self.config_path.read_text(encoding="utf-8"))
+        current["engineering"] = {
+            "type": "frontend",
+            "backendSourceId": "ext-a",
+            "backendUrl": "http://localhost:9000",
+        }
+        self.config_path.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+        state = self.root / ".devagentstudio/template-state.json"
+        state.write_text(json.dumps({"schemaVersion": 3, "templateRevision": "2026.12.15.2", "requested": {}, "effective": {}, "installedArtifacts": {}, "managedContributions": {}, "stateSequence": 0}), encoding="utf-8")
+        env = self.root / "frontend/.env"
+        env.parent.mkdir()
+        env.write_text('PUBLIC_APP_NAME="old"\nPUBLIC_APP_ICON="app"\nPUBLIC_THEME_PRIMARY_COLOR="#123456"\nBACKEND_URL="http://localhost:9000"\n', encoding="utf-8")
+
+        result = await self.service.apply(self.root, changes={"appName": "纯前端新名"})
+        self.assertIn("frontend/.env", result["changedFiles"])
+        self.assertIn('PUBLIC_APP_NAME="纯前端新名"', env.read_text(encoding="utf-8"))
+        self.assertIn('BACKEND_URL="http://localhost:9000"', env.read_text(encoding="utf-8"))
+
+        updated = await self.service.apply(self.root, changes={"engineering.backendSourceId": "ext-b"})
+        self.assertIn(".devagentstudio/application.json", updated["changedFiles"])
+        self.assertIn("frontend/.env", updated["changedFiles"])
+        self.assertIn('BACKEND_URL="http://localhost:9100"', env.read_text(encoding="utf-8"))
+        saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            saved["engineering"],
+            {"type": "frontend", "backendSourceId": "ext-b", "backendUrl": "http://localhost:9100"},
+        )
+
+        with self.assertRaises(ApplicationConfigOperationError):
+            await self.service.apply(self.root, changes={"engineering.backendSourceId": "ext-invalid"})
+
+        with self.assertRaises(ApplicationConfigOperationError):
+            await self.service.apply(self.root, changes={"engineering.backendSourceId": "non-existent"})
+
+        with self.assertRaisesRegex(ApplicationConfigOperationError, "纯前端工程不支持启用"):
+            await self.service.apply(self.root, changes={"auth.enable": True})
+
+    async def test_default_fullstack_workspace_rejects_engineering_backend_domain_change(self) -> None:
+        """默认前后端工作区（无 engineering 字段）拒绝通过设置提交纯前端后端接口域。"""
+
+        with self.assertRaisesRegex(ApplicationConfigOperationError, "仅纯前端工程支持修改后端接口域"):
+            await self.service.apply(self.root, changes={"engineering.backendSourceId": "ext-b"})
 
 
 if __name__ == "__main__":

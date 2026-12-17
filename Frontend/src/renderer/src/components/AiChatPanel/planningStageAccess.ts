@@ -2,6 +2,7 @@ import type { ApplicationConfig, ApplicationLifecycle, WorkflowRunPayload } from
 import { deriveWorkbenchPhase, hasApplicationEnteredDevelopment, type WorkbenchPhase } from '../../workbenchPhase'
 import { planningWorkflowPhase, planningWorkflowStage } from '../../service/applicationPlanningWorkflowState'
 import { sameApplicationWorkspace } from '../../service/applicationWorkspace'
+import { technicalPlanningGate } from '../../service/technicalPlanningConfiguration'
 import type { SessionExecutionEntry } from './hooks/sessionRuntime'
 
 export type PlanningStageAccess = {
@@ -26,8 +27,8 @@ export function runningDevelopmentSession(
 export function planningStageEntryTransferred(
   workflow: WorkflowRunPayload | undefined
 ): boolean {
-  return planningWorkflowPhase(workflow) === 'planning_stage_entry' &&
-    (workflow?.state?.planning_stage_handoff as { targetPhase?: string } | undefined)?.targetPhase === 'planning'
+  return Boolean(technicalPlanningGate(workflow)) || (planningWorkflowPhase(workflow) === 'planning_stage_entry' &&
+    (workflow?.state?.planning_stage_handoff as { targetPhase?: string } | undefined)?.targetPhase === 'planning')
 }
 
 /** 初始会话通过明确 entryKey 绑定后台规划，交接后的会话则直接使用其 Graph thread。 */

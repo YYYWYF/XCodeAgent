@@ -30,9 +30,13 @@ def current_endpoint(workspace: Path, contract_id: str, endpoint_id: str) -> dic
 
 def endpoint_artifact_overview(workspace_root: str, contract_id: str, endpoint_id: str) -> dict:
     """独立读取接口定义、生命周期与文件成果，区域失败明确报告且保留其他内容。"""
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
     workspace = Path(workspace_root).expanduser().resolve()
     if not workspace.is_dir() or not (workspace / WORKSPACE_ARTIFACT_DIR).is_dir():
         raise ValueError("当前应用工作区不存在。")
+    if is_frontend_only_workspace(workspace):
+        raise ValueError("纯前端模式不支持独立后端接口开发概览，请在页面概览中查看关联外部 API 契约。")
     overview = {"endpoint": current_endpoint(workspace, contract_id, endpoint_id),
                 "progress": None, "tasks": [], "files": [], "taskPlanAvailable": False, "issues": {}}
     lifecycle = None

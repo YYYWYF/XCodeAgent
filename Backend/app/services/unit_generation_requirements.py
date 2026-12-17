@@ -160,10 +160,15 @@ def _is_satisfied(unit_id: str, requirement: GenerationRequirement, facts: Reuse
     return False
 
 
-def _requires_endpoint_source_types(required_unit_ids: Sequence[str], endpoints: Mapping) -> bool:
+def _requires_endpoint_source_types(
+    required_unit_ids: Sequence[str],
+    endpoints: Mapping,
+    *,
+    frontend_only: bool = False,
+) -> bool:
     """判断当前职责集合是否真的需要读取 Endpoint Design 的来源映射。"""
 
-    if not endpoints:
+    if frontend_only or not endpoints:
         return False
     return any(
         unit_id in {"frontend:api-client", "frontend:data:static", "backend:bootstrap"}
@@ -179,6 +184,7 @@ def resolve_generation_requirements(
     completed_backend_endpoints: Sequence[tuple[str, str]] = (),
     backend_auth_resources: Mapping[str, Any] | None = None,
     frontend_design_slices: Mapping[str, Any] | None = None,
+    frontend_only: bool = False,
 ) -> UnitGenerationRequirements:
     """计算当前 Scope 的新增职责、策略和 planning 集合；source type 只来自 Endpoint Design。
 
@@ -193,6 +199,14 @@ def resolve_generation_requirements(
     if not isinstance(required_unit_ids, (list, tuple)):
         fail_requirement_input("REQUIRED_UNITS_INVALID", "required_unit_ids 必须为明确的 ID 数组。")
     required = sorted({exact_id(unit_id, "required_unit_ids") for unit_id in required_unit_ids})
+    if frontend_only:
+        forbidden_backend = [unit_id for unit_id in required if unit_id.startswith("backend:")]
+        if forbidden_backend:
+            fail_requirement_input(
+                "FRONTEND_ONLY_BACKEND_UNIT_FORBIDDEN",
+                "纯前端模式不允许规划后端任务。",
+                unit_ids=forbidden_backend,
+            )
     units = unit_skeleton.get("build_units")
     if not isinstance(units, Mapping):
         fail_requirement_input("REQUIRED_UNIT_MISSING", "当前 Unit Skeleton 缺少有效的 build_units。", unit_ids=required)
@@ -208,7 +222,7 @@ def resolve_generation_requirements(
     pages, endpoints = scoped_formal_targets(plan, build_execution_scope)
     sources = (
         endpoint_source_types(endpoint_designs, endpoints)
-        if _requires_endpoint_source_types(required, endpoints)
+        if _requires_endpoint_source_types(required, endpoints, frontend_only=frontend_only)
         else {key: frozenset() for key in endpoints}
     )
     requirements_by_unit = {}

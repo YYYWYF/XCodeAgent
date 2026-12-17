@@ -121,10 +121,22 @@ def _direct_modification_classifier_prompt(
     user_request: str,
     conversation_summary: str,
     workspace_snapshot: dict[str, Any] | None = None,
+    frontend_only: bool = False,
 ) -> str:
     """构造自由对话、只读问答和工作区变更的统一分类 Prompt。"""
 
+    frontend_only_notice = (
+        "Engineering Mode Constraint: This application is FRONTEND-ONLY (only frontend/ exists; "
+        "there is NO local backend/ directory; APIs proxy to an external backend configured via "
+        "frontend/.env BACKEND_URL). Never choose owner=backend or owner=fullstack. Route frontend "
+        "UI, page, or API-client adapter fixes to owner=frontend. If the user asks solely to change "
+        "external backend service implementation or database logic, choose intent=clarification and "
+        "explain that this workspace has no local backend directory.\n\n"
+        if frontend_only
+        else ""
+    )
     return (
+        f"{frontend_only_notice}"
         "Route one message in an application-development workbench. Return exactly one JSON object "
         "and no Markdown. Classify by the user's requested outcome, not isolated keywords. "
         "You are conservative about write authorization, not about collecting implementation details: when "
@@ -165,9 +177,13 @@ def _direct_modification_classifier_prompt(
         "- design_stage_revision only for requirement_scope_change or product_behavior_change; "
         "earliestArtifact is requirement-spec or product-plan. Existing-page UI-only changes are never "
         "design_stage_revision and never use ui-design as earliestArtifact.\n"
-        "- workbench_plan_revision for technical_contract_change, endpoint_implementation_change, or "
-        "data_source_change; earliestArtifact is technical-plan.\n"
-        "Formal examples (choose the earliest semantic layer; do not ask for source paths):\n"
+        "- workbench_plan_revision for technical_contract_change"
+        + (
+            "; earliestArtifact is technical-plan.\n"
+            if frontend_only
+            else ", endpoint_implementation_change, or data_source_change; earliestArtifact is technical-plan.\n"
+        )
+        + "Formal examples (choose the earliest semantic layer; do not ask for source paths):\n"
         "- requirement_scope_change -> design_stage_revision / requirement-spec: '新增一个客户管理页面', "
         "'增加供应商管理模块', '支持管理员角色'. Even without a route, component, or recommendation, "
         "route here and let the requirements workflow fill them in.\n"
@@ -178,11 +194,17 @@ def _direct_modification_classifier_prompt(
         "revision. A new page, new behavior, or new data field is not UI-only.\n"
         "- technical_contract_change -> workbench_plan_revision / technical-plan: '列表接口增加状态和"
         "时间筛选参数', '响应里增加 total 字段'.\n"
-        "- endpoint_implementation_change -> workbench_plan_revision / technical-plan: '删除改成软删除', "
-        "'给订单接口增加审计记录'.\n"
-        "- data_source_change -> workbench_plan_revision / technical-plan: '把 mock 数据换成 MySQL', "
-        "'订单列表改从真实数据库读取'.\n\n"
-        "Owners:\n"
+        + (
+            "\n"
+            if frontend_only
+            else (
+                "- endpoint_implementation_change -> workbench_plan_revision / technical-plan: '删除改成软删除', "
+                "'给订单接口增加审计记录'.\n"
+                "- data_source_change -> workbench_plan_revision / technical-plan: '把 mock 数据换成 MySQL', "
+                "'订单列表改从真实数据库读取'.\n\n"
+            )
+        )
+        + "Owners:\n"
         "- frontend: requested files inside frontend/, including source, tests, scripts, documentation, and "
         "configuration. Never write outside frontend/.\n"
         "- backend: requested files inside backend/, including source, tests, scripts, documentation, and "
@@ -265,6 +287,7 @@ def classify_direct_modification_intent(
     conversation_summary: str = "",
     workspace_snapshot: dict[str, Any] | None = None,
     on_response_delta: Callable[[str], None] | None = None,
+    frontend_only: bool = False,
 ) -> DirectModificationDecision:
     """调用配置模型判断消息应直接回答、只读检查、局部修改或转正式流程。"""
 
@@ -287,6 +310,7 @@ def classify_direct_modification_intent(
                     -_MAX_CONVERSATION_SUMMARY_CHARS:
                 ],
                 workspace_snapshot=workspace_snapshot,
+                frontend_only=frontend_only,
             )
         ),
     ]
@@ -679,19 +703,33 @@ def _frontend_direct_modification_prompt(
     backend_handoff: dict[str, Any] | None = None,
     element_context: dict[str, Any] | None = None,
     target_context: dict[str, Any] | None = None,
+    frontend_only: bool = False,
 ) -> str:
     """构造不依赖正式计划产物的前端快速修改 Prompt。"""
 
     handoff = json.dumps(backend_handoff or {}, ensure_ascii=False, indent=2)[:8_000]
+    boundary_instruction = (
+        "Write only files inside the frontend/ directory, including its source, tests, documentation, "
+        "scripts, and configuration. This is a pure-frontend workspace with no local backend/ directory; "
+        "frontend/src/apis/service.ts proxies requests through /__api_proxy__ to BACKEND_URL in frontend/.env "
+        "and returns raw response.data directly (do not add /api prefixes or assume returnCode/SUC0000/body envelopes). "
+        "Follow exact external API paths and field names in frontend/src/apis/ and .devagentstudio/plans/technical-plan.json. "
+        "Never create temporary scripts for verification.\n"
+        if frontend_only
+        else (
+            "Write only files inside the frontend/ directory, including its source, tests, documentation, "
+            "scripts, and configuration. You may read backend files and the backend handoff, "
+            "but must not modify backend files. Never create temporary scripts for verification.\n"
+        )
+    )
+    handoff_section = "" if frontend_only else f"Backend handoff for this run:\n{handoff}\n\n"
     return (
         f"{DIRECT_MODIFICATION_MODE_MARKER}\n"
         "You are handling a localized frontend modification in an existing application.\n"
         "Do not create, read as an execution contract, or depend on RequirementSpec, ProjectPlan, "
         "BuildTaskPlan, approved tasks, or a task DAG. Inspect the existing implementation, make "
         "the smallest safe change, and verify it with the repository's existing frontend commands.\n"
-        "Write only files inside the frontend/ directory, including its source, tests, documentation, "
-        "scripts, and configuration. You may read backend files and the backend handoff, "
-        "but must not modify backend files. Never create temporary scripts for verification.\n"
+        f"{boundary_instruction}"
         "This is a direct-edit run: task and write_todos are unavailable. Do not delegate discovery "
         "or verification. Inspect relevant code progressively and avoid unrelated repository-wide "
         "scans. After editing, call execute yourself for the focused existing typechecks, tests, or "
@@ -716,7 +754,7 @@ def _frontend_direct_modification_prompt(
         "the JSON object.\n\n"
         f"{_DIRECT_RESULT_SUMMARY_INSTRUCTIONS}\n"
         f"Bounded quick-chat summary:\n{conversation_summary or '(empty)'}\n\n"
-        f"Backend handoff for this run:\n{handoff}\n\n"
+        f"{handoff_section}"
         "Selected DOM source context:\n"
         f"{json.dumps(element_context or {}, ensure_ascii=False)}\n\n"
         "Current selected application target:\n"
@@ -778,6 +816,7 @@ def invoke_frontend_direct_modification(
     workspace: str | None,
     selected_skill_names: list[str] | None,
     on_tool_activity: ToolActivityCallback | None = None,
+    frontend_only: bool = False,
 ) -> str:
     """复用 Frontend Agent 执行快速修改专用 Prompt。"""
 
@@ -796,15 +835,16 @@ def invoke_frontend_direct_modification(
             "acceptanceCriteria": ["按用户要求完成局部前端修改并通过相关检查。"],
             "request": user_request,
             "conversationSummary": conversation_summary[-4_000:],
-            "backendHandoff": backend_handoff or {},
+            "backendHandoff": {} if frontend_only else (backend_handoff or {}),
             "elementContext": element_context or {},
             "currentTarget": target_context or {},
             "legacyInstructions": _frontend_direct_modification_prompt(
                 user_request=user_request,
                 conversation_summary=conversation_summary,
-                backend_handoff=backend_handoff,
+                backend_handoff=None if frontend_only else backend_handoff,
                 element_context=element_context,
                 target_context=target_context,
+                frontend_only=frontend_only,
             ),
         },
         workspace=workspace,

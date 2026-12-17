@@ -16,6 +16,7 @@ from app.services.development_artifacts import (
     artifact_progress, catalog_targets, reconcile_development_artifacts,
 )
 from app.services.page_task_freshness import page_task_covers_current_input
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.services.unit_generation_requirements import resolve_generation_requirements
 from app.workspace.task_documents import load_confirmed_build_task_plan
 from app.branding import WORKSPACE_ARTIFACT_DIR
@@ -35,7 +36,8 @@ def analyze_completed_target(
     required = [unit for unit in context["required_unit_ids"] if unit != "frontend:shell"
                 and (target.type != "page" or not unit.startswith("backend:"))]
     build_context = {**context, "scope": scope, "required_unit_ids": required, "project_plan": project_plan}
-    skeleton = ensure_build_unit_skeleton(project_plan, {}, baseline)
+    frontend_only = bool(context.get("frontend_only"))
+    skeleton = ensure_build_unit_skeleton(project_plan, {}, baseline, frontend_only=frontend_only)
     facts = resolve_reuse_facts(
         confirmed_plan=baseline, unit_skeleton=skeleton, build_context=build_context,
         workspace_snapshot={}, formal_plan=project_plan,
@@ -48,6 +50,7 @@ def analyze_completed_target(
         required_unit_ids=required, build_execution_scope=scope,
         unit_skeleton=skeleton, reuse_facts=facts, formal_target=project_plan,
         endpoint_designs=context.get("endpoint_designs", []),
+        frontend_only=frontend_only,
     )
     missing = [item.description for duties in requirements.generation_requirements_by_unit.values() for item in duties]
     if missing:
@@ -85,7 +88,8 @@ def analyze_completed_development(workspace: str, *, change_id: str) -> dict[str
         state = reconcile_development_artifacts(root, current).model_copy(deep=True)
         if state.development_artifacts.catalog_error:
             raise ValueError(state.development_artifacts.catalog_error)
-        targets = [target for target in catalog_targets(root) if target.type in {"page", "endpoint"}
+        allowed_types = {"page"} if is_frontend_only_workspace(root) else {"page", "endpoint"}
+        targets = [target for target in catalog_targets(root) if target.type in allowed_types
                    and artifact_progress(state.development_artifacts, target).initial_development_status == "completed"]
         summary = {"checked": len(targets), "changed": 0, "unavailable": 0}
         # 整轮只加载一次正式基线与运行时页面合同；空目标集合也正常显示选择卡片。

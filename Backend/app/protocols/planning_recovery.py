@@ -46,12 +46,26 @@ def build_planning_recovery_stream(*, graph: Any, payload: dict, request: Any, a
         # 直接传入的 Graph 也可以使用内存保存器，不能把没有 SQLite 文件当成没有现场。
         snapshot = await active_graph.aget_state({"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}) if active_graph else None
         facts = await read_planning_facts(request.workspaceRoot, thread_id, active_graph, snapshot=snapshot)
-        if request.action == "enter_development":
-            # 只记录用户明确进入开发的事实，不执行 Graph，也不比较旧 Run、hash 或 lifecycle。
-            active_graph = active_graph or await read_graph()
-            await active_graph.aupdate_state({"configurable": {"thread_id": thread_id}},
-                {**facts.values, "planning_development_entered": True}, as_node="template_reconcile")
-            facts = await read_planning_facts(request.workspaceRoot, thread_id, active_graph)
+        if request.action in {"enter_development", "edit_step"}:
+            from app.protocols.application_planning_run_lock import application_planning_run_lock
+            from app.protocols.planning_step_navigation import reopen_planning_step
+
+            async with application_planning_run_lock(thread_id):
+                if request.action == "edit_step" and not active_graph:
+                    raise ValueError("当前线程没有可编辑的技术规划。")
+                active_graph = active_graph or await read_graph()
+                config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+                snapshot = await active_graph.aget_state(config)
+                facts = await read_planning_facts(request.workspaceRoot, thread_id, active_graph, snapshot=snapshot)
+                if request.action == "edit_step":
+                    await reopen_planning_step(active_graph, request, facts, thread_id)
+                else:
+                    if facts.running or facts.waiting or facts.node != "completed":
+                        raise ValueError("请先确认最新技术规划并完成模板准备。")
+                    await active_graph.aupdate_state(config,
+                        {**facts.values, "planning_development_entered": True}, as_node="template_reconcile")
+                snapshot = await active_graph.aget_state(config)
+                facts = await read_planning_facts(request.workspaceRoot, thread_id, active_graph, snapshot=snapshot)
         if facts.origin == "documents" and facts.waiting:
             from app.services.document_review_rebuild import prepare_document_review
             await prepare_document_review(request.workspaceRoot, application_id=request.applicationId, thread_id=thread_id)

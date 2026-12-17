@@ -118,6 +118,8 @@ export interface ApplicationSchemaConfig {
   schemaVersion: 6
   /** 标识 application.json 的当前配置事实版本，供规划和模板链路检测过期产物。 */
   configRevision: number
+  /** 仅纯前端工程持久化此字段；未设置时即默认前后端工程。 */
+  engineering?: { type: 'frontend'; backendSourceId: string; backendUrl: string }
   /** 只保存注册状态与固定绑定，不包含服务密钥和数据库凭据。 */
   managedDatabase?: ManagedDatabaseRegistration
   appName: string
@@ -560,6 +562,8 @@ export interface RequirementFileDraft {
 }
 
 export interface ApplicationDraft {
+  /** 仅当 type === 'frontend' 时表示纯前端模式；为空即默认前后端模式。 */
+  engineering?: { type?: 'frontend' | ''; backendSourceId?: string; backendUrl?: string }
   appName: string
   appIcon: string
   senario: string

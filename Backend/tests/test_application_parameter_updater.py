@@ -24,7 +24,7 @@ class ParameterUpdaterTests(unittest.TestCase):
         self.yaml = self.root / "backend/src/main/resources/application-dev.yml"
         self.env.parent.mkdir(parents=True)
         self.yaml.parent.mkdir(parents=True)
-        self.env.write_bytes(b'OTHER=value\r\nPUBLIC_APP_NAME="Before"\r\nPUBLIC_APP_ICON="old"\r\nPUBLIC_THEME_PRIMARY_COLOR="#000000"\r\nPUBLIC_YHT_CLIENT_ID="old"\r\nPUBLIC_YHT_AUTHORIZE_URI="old"\r\nPUBLIC_YHT_END_URL="old"\r\nPUBLIC_YHT_LOGOUT_SHARE_JS="old"\r\n')
+        self.env.write_bytes(b'OTHER=value\r\nPUBLIC_APP_NAME="Before"\r\nPUBLIC_APP_ICON="old"\r\nPUBLIC_THEME_PRIMARY_COLOR="#000000"\r\nBACKEND_URL="http://127.0.0.1:8080"\r\nPUBLIC_YHT_CLIENT_ID="old"\r\nPUBLIC_YHT_AUTHORIZE_URI="old"\r\nPUBLIC_YHT_END_URL="old"\r\nPUBLIC_YHT_LOGOUT_SHARE_JS="old"\r\n')
         self.yaml.write_bytes(
             b'server:\r\n  port: 8080\r\nyht:\r\n  authentication:\r\n'
             b'    client-id: "old"\r\n    private-key: "old"\r\n    public-key: "old"\r\n    center-public-key: "old"\r\n    center-uri: "old"\r\n    authorize-uri: "old"\r\n    redirect-uri: "old"\r\n  api:\r\n    base-url: "old"\r\n    view-id: "old"\r\n'
@@ -169,3 +169,18 @@ class ParameterUpdaterTests(unittest.TestCase):
         self.updater.update(self.root, self.config, login_applied=True)
         self.assertEqual(journal.read_bytes(), b"invalid historical journal")
         self.assertIn(b'PUBLIC_APP_NAME="After"', self.env.read_bytes())
+
+    def test_updates_backend_url_by_engineering_type(self) -> None:
+        """纯前端工程将 BACKEND_URL 更新为配置后端域，默认前后端（无 engineering 字段）回写默认 8080 地址。"""
+
+        frontend_config = {
+            **self.config,
+            "engineering": {"type": "frontend", "backendSourceId": "ext-main", "backendUrl": "https://api.example.test:9443"},
+        }
+        plan = self.updater.update(self.root, frontend_config, login_applied=False)
+        self.assertIn("engineering.backendUrl", plan.changed_keys)
+        self.assertIn(b'BACKEND_URL="https://api.example.test:9443"\r\n', self.env.read_bytes())
+
+        plan = self.updater.update(self.root, self.config, login_applied=False)
+        self.assertEqual(plan.changed_keys, ("engineering.backendUrl",))
+        self.assertIn(b'BACKEND_URL="http://127.0.0.1:8080"\r\n', self.env.read_bytes())

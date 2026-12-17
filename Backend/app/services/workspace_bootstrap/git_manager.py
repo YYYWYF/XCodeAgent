@@ -74,8 +74,8 @@ _GITIGNORE_CONTENT = "\n".join(
 class BootstrapGitManager:
     """为新工作区创建模板 baseline（含 .devagentstudio 规划产物）。"""
 
-    def initialize_baseline(self, workspace: str | Path) -> str:
-        """初始化独立仓库、固定本地身份并提交 frontend/backend/.devagentstudio 规划产物。"""
+    def initialize_baseline(self, workspace: str | Path, *, frontend_only: bool = False) -> str:
+        """初始化独立仓库、固定本地身份并提交当前模式的模板根目录及 .devagentstudio 规划产物。"""
 
         root = Path(workspace).expanduser().resolve()
         self._run(root, ["git", "init"])
@@ -94,8 +94,8 @@ class BootstrapGitManager:
                 separator = "" if not existing or existing.endswith("\n") else "\n"
                 with gitignore.open("a", encoding="utf-8") as handle:
                     handle.write(f"{separator}{pattern}\n")
-        # 提交 frontend/backend 和 .devagentstudio 规划产物（运行时目录已被 gitignore 排除）。
-        add_paths = ["frontend", "backend", ".gitignore"]
+        # 纯前端模式仅提交 frontend，默认前后端提交 frontend 与 backend。
+        add_paths = ["frontend", ".gitignore"] if frontend_only else ["frontend", "backend", ".gitignore"]
         if (root / WORKSPACE_ARTIFACT_DIR_NAME).is_dir():
             add_paths.append(WORKSPACE_ARTIFACT_DIR_NAME)
         self._run(root, ["git", "add", "--", *add_paths])

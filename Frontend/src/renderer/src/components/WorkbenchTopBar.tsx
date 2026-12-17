@@ -30,7 +30,7 @@ import {
 import './WorkbenchTopBar.less'
 
 type Props = {
-  application: Pick<ApplicationConfig, 'id' | 'name' | 'branches' | 'branchName'>
+  application: Pick<ApplicationConfig, 'id' | 'name' | 'branches' | 'branchName' | 'engineering'>
   workspaceRoot: string
   onReturnWelcome: () => void
   /** 轻量检查及确认期间禁用应用卡的返回按钮。 */
@@ -82,7 +82,9 @@ export default function WorkbenchTopBar({
   const developmentTotals =
     providedDevelopmentTotals ||
     (lifecycle?.developmentArtifacts
-      ? developmentArtifactTotals(lifecycle.developmentArtifacts)
+      ? developmentArtifactTotals(lifecycle.developmentArtifacts, {
+          frontendOnly: application.engineering?.type === 'frontend'
+        })
       : testEntryGate)
 
   // 等待权威阶段；工作台隐藏或离开开发阶段时，只关闭这条全局提示。

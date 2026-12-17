@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from app.services.api_schema_refs import body_type_name
 import json
 import logging
 import os
@@ -169,7 +170,7 @@ def _endpoint_content(contract: dict[str, Any], endpoint: dict[str, Any]) -> Any
 
     for key in ("request_schema_ref", "response_schema_ref"):
         if endpoint.get(key):
-            add(normalize_local_schema_ref(endpoint[key], contract_id=contract_id))
+            add(body_type_name(normalize_local_schema_ref(endpoint[key], contract_id=contract_id)))
     shell = {key: value for key, value in contract.items() if key not in {"endpoints", "schemas"}}
     return _content({"contract": shell, "endpoint": endpoint, "schemas": referenced})
 
