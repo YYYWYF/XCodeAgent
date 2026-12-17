@@ -1,7 +1,6 @@
 import { toast } from './components/feedback.js';
 import { updateAnnotations } from './components/annotations.js';
 import { handleCreationMaterial } from './creation-materials.js';
-import { handleCreationConfigChange } from './pages/data-journey-create.js';
 import { renderWelcome } from './pages/welcome.js';
 import { currentRoute } from './router.js';
 
@@ -59,7 +58,6 @@ function alignWelcome() {
 
 document.addEventListener('click',handleEntryClick,listenerOptions);
 document.addEventListener('submit',handleEntrySubmit,listenerOptions);
-document.addEventListener('change',event => handleCreationConfigChange(event.target),listenerOptions);
 window.addEventListener('hashchange',showWelcomeRoute,listenerOptions);
 window.addEventListener('resize',alignWelcome,listenerOptions);
 document.addEventListener('scroll',alignWelcome,{...listenerOptions,capture:true});

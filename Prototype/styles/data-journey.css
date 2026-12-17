@@ -37,7 +37,7 @@
 .api-inventory { table-layout: fixed; overflow-wrap: anywhere; }
 .api-inventory .api-col-tree { width: 36px; }
 .api-inventory .api-col-name { width: 24%; }
-.api-inventory .api-col-actions { width: 126px; }
+.api-inventory .api-col-actions { width: 190px; }
 .api-inventory.is-binding .api-col-name { width: 17%; }
 .api-inventory .api-col-type { width: 15%; }
 .api-inventory .api-col-resource { width: 25%; }
@@ -69,26 +69,45 @@
 .api-state-cell .section-link { display: block; margin: 2px 0 0; }
 .api-row.is-selected { background: var(--soft); }
 /* 声明新表：在接口的资源选择位置原地录入，说明和取消排在输入框下一行。 */
-.table-declare { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.table-declare input { flex: 1 1 120px; min-width: 0; height: 34px; padding-block: 0; }
-.table-declare p { flex-basis: 100%; margin: 0; }
+.table-declare { display: flex; align-items: center; gap: 6px; }
+.table-declare input { flex: 1 1 0; min-width: 0; height: 34px; padding-block: 0; }
+.table-declare .section-link { flex: none; margin: 0; white-space: nowrap; }
+.table-declare-help { position: relative; display: inline-grid; flex: 0 0 16px; height: 16px; place-items: center; border: 1px solid var(--line); border-radius: 50%; color: var(--muted); font-size: 11px; line-height: 1; cursor: help; }
+.table-declare-help [role="tooltip"] { visibility: hidden; position: absolute; z-index: 2; right: 0; bottom: 100%; padding: 4px 8px; white-space: nowrap; color: var(--surface); background: var(--text); font-size: 12px; line-height: 1.5; }
+.table-declare-help:hover [role="tooltip"], .table-declare-help:focus-visible [role="tooltip"] { visibility: visible; }
 .api-source-summary { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
 .api-source-summary strong { margin-right: 8px; color: var(--text); font-weight: 600; }
 
 /* 技术配置按前后端工程分组，后端选项使用统一的栏目与间距。 */
 .tech-config-groups { display: grid; gap: 10px; margin-top: 14px; }
-.tech-config-groups > .tech-config-group { margin: 0; padding: 12px 16px; }
-.tech-config-group h3 { margin: 0; }
+.tech-config-groups > h3 { margin: 0; }
+.tech-config-groups > .tech-config-group { border: 1px solid var(--line); }
+.tech-project { padding: 12px 16px; }
+.tech-project + .tech-project { border-top: 1px solid var(--line); }
+.tech-project-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.tech-project-title h3 { margin: 0; }
+.tech-types { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.tech-types .tech-type { display: flex; align-items: flex-start; gap: 9px; margin: 0; padding: 12px 14px; border: 1px solid var(--line); cursor: pointer; }
+.tech-types .tech-type:has(:checked) { border-color: var(--text); background: var(--soft); }
+.tech-types .tech-type:hover { background: var(--soft); }
+.tech-types .tech-type input { width: auto; margin: 3px 0 0; }
+.tech-type small { display: block; font-weight: 400; color: var(--muted); margin-top: 4px; }
+.tech-project-title > .check { margin: 0; font-weight: 600; cursor: pointer; }
+.tech-project-title > .check:has(:disabled) { cursor: default; }
 .tech-config-field { min-width: 0; }
 .tech-config-field > label,
 .tech-config-choice legend { color: var(--muted); font-size: 12px; font-weight: 400; }
 .tech-config-field > label { margin: 0 0 4px; }
 .tech-config-field input,
 .tech-config-field textarea { padding: 6px 9px; }
-.tech-config-front .tech-config-field { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; }
+.tech-config-front .tech-config-field { display: grid; grid-template-columns: 90px min(330px, 43%) minmax(0, 1fr); gap: 6px 12px; align-items: center; margin-top: 8px; }
 .tech-config-front .tech-config-field > label,
 .tech-config-front .tech-config-field > .hint { margin: 0; }
-.tech-config-front .tech-config-field > input { flex: 0 1 250px; min-width: 0; }
+.tech-config-front .tech-config-field > :is(input, select) { min-width: 0; height: 36px; padding: 6px 9px; }
+.tech-config-front .tech-config-field > select { text-overflow: ellipsis; }
+.tech-config-help { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-width: 0; }
+.tech-config-help .hint { margin: 0; }
+.tech-config-help .ghost { padding: 0; font-size: 12px; }
 .tech-backend-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), max-content)); gap: 8px 28px; margin-top: 10px; }
 .tech-config-choice { border: 0; margin: 0; padding: 0; min-width: 0; }
 .tech-config-choice legend { padding: 0; margin-bottom: 4px; }

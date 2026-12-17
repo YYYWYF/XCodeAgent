@@ -37,16 +37,23 @@
 .artifact-group-head svg{width:15px;height:15px;color:var(--muted)}
 .group-count{margin-left:auto;padding:1px 5px;color:var(--muted);font-size:11px}
 .artifact-node{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:start;gap:8px;width:100%;padding:6px 8px 6px calc(20px + var(--depth,0) * 14px);border:0;background:transparent;text-align:left;font-size:13px;line-height:1.4}
-.artifact-node:hover{background:var(--soft)}
+.artifact-node:hover{background:color-mix(in srgb,var(--soft) 50%,transparent)}
 .artifact-node.is-selected{background:var(--soft);box-shadow:inset 2px 0 0 var(--accent)}
 .artifact-node svg{width:15px;height:15px;margin-top:2px;color:var(--muted)}
 .node-text{display:grid;min-width:0;gap:1px}
 .node-name{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
 .node-sub{overflow:hidden;color:var(--muted);font-size:11px;text-overflow:ellipsis;white-space:nowrap}
 .change-tag{padding:0 6px;border:1px solid var(--line);border-radius:9px;font-size:11px;line-height:16px;white-space:nowrap}
-.status-dot{width:7px;height:7px;margin-top:6px;border:1px solid var(--line);border-radius:50%}
+.status-dot::before{content:"";position:absolute;inset:-6px}
+.status-dot:hover::after,.artifact-node:focus-visible .status-dot::after{content:attr(data-tip);position:absolute;right:15px;top:50%;transform:translateY(-50%);z-index:2;white-space:nowrap;padding:3px 8px;font:normal 12px/1.5 sans-serif;color:var(--surface);background:var(--text);pointer-events:none}
+.status-dot{position:relative;width:7px;height:7px;margin-top:6px;border:1px solid var(--line);border-radius:50%}
 .status-dot.done{border-color:var(--text);background:var(--text)}
-.status-dot.active{border-color:var(--accent);background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+.status-dot.pending{border-color:var(--muted);background:transparent}
+.status-dot.active{border-color:var(--text);background:var(--text);outline:1px solid var(--muted);outline-offset:2px;box-shadow:0 0 0 3px color-mix(in srgb,var(--text) 14%,transparent)}
+@media (prefers-reduced-motion:no-preference){
+  .status-dot.active{animation:artifact-pulse 1.8s ease-in-out infinite alternate}
+}
+@keyframes artifact-pulse{to{box-shadow:0 0 5px 4px color-mix(in srgb,var(--text) 24%,transparent);outline-color:var(--text)}}
 /* 搜索过滤依赖 hidden 属性，显式覆盖节点自身的 display。 */
 .artifact-node[hidden],.artifact-group[hidden]{display:none}
 

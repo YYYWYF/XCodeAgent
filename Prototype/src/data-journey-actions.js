@@ -1,6 +1,8 @@
+import { prepareShowcaseDomain, prepareShowcaseSources } from '../showcase/demo-case.js';
+import { serviceOrigin } from './data/frontend-domain.js';
 import { state } from './state.js';
 import { toast } from './components/feedback.js';
-import { apiBindingReady, apiInventoryReady, draftDataPlan, missingPlanContext, planningCatalog, resourceAtDetail } from './data/data-journey.js';
+import { apiBindingReady, apiInventoryReady, draftDataPlan, missingPlanContext, planningCatalog, resourceAtDetail, sourceInConfiguredDomain } from './data/data-journey.js';
 import { applyTechConfig, settleTechConfig, techConfigIssue } from './data/tech-config.js';
 import { prepareInitialMapping } from './data/development-data.js';
 
@@ -98,13 +100,21 @@ export function submitTableDeclaration(form) {
 }
 
 // 技术配置表单输入即写入状态，不重绘以保持输入焦点；只把派生值、确认按钮和问题提示同步到页面上。
-export function editTechConfig(input) {
+export function editTechConfig(input, render) {
   const journey = state.dataJourney;
   const field = input.dataset.configField;
-  if (state.phase !== 1 || !journey || journey.draft || journey.stage !== 'config' || !field) return false;
+  if (state.phase !== 1 || !journey || journey.typeLocked || journey.draft || journey.stage !== 'config' || !field) return false;
+  if (field === 'backendDomain' && input.selectedOptions[0]?.hasAttribute('data-add-domain')) return true;
   // 单选按钮只在选中时写入，复选框保存选中状态。
   if (input.type !== 'radio' || input.checked) applyTechConfig(journey, field, input.type === 'checkbox' ? input.checked : input.value);
   const config = journey.config;
+  // 工程范围决定步骤和表单分组，切换后保持键盘焦点。
+  if (['frontend','backend','applicationAgent'].includes(field)) {
+    if (field === 'backend') prepareShowcaseDomain(state);
+    render();
+    document.getElementById(input.id)?.focus({ preventScroll:true });
+    return true;
+  }
   // 输入框保留原文，首页路由预览随根路由即时更新。
   const home = document.querySelector('[data-config-derived="homePath"]');
   if (home) home.textContent = config.homePath;
@@ -117,11 +127,14 @@ export function editTechConfig(input) {
     permissions.disabled = disabled;
     document.getElementById('tech-permissions-hint').hidden = !disabled;
   }
-  const issue = techConfigIssue(journey);
+  const issue = techConfigIssue(state);
   const confirm = document.querySelector('[data-action="data-confirm-tech-config"]');
   if (confirm) { confirm.disabled = Boolean(issue); confirm.title = issue; }
   const status = document.querySelector('.tech-config-issue');
-  if (status) status.textContent = issue || (config.backend ? '确认后核对页面/API 清单。' : '确认后可生成技术规划。');
+  if (status) {
+    status.textContent = config.backend || config.backendDomain ? issue : '';
+    status.hidden = !status.textContent;
+  }
   return true;
 }
 
@@ -182,7 +195,7 @@ function returnToPlanStart(render) {
   const confirm = document.querySelector('[data-action="data-confirm-tech-config"]');
   confirm?.closest('.work-center')?.scrollTo(0, 0);
   confirm?.focus({ preventScroll:true });
-  toast('已回到技术配置，请按顺序重新确认。');
+  toast('已回到技术配置，可继续核对 API契约清单。');
 }
 
 // 维护来源绑定与技术规划状态，并响应技术规划详情里的交互。
@@ -199,18 +212,31 @@ export function handleDataAction(command, render) {
     returnToPlanStart(render);
     return true;
   } else if (command === 'data-confirm-tech-config' && !journey.draft && journey.stage === 'config') {
-    if (techConfigIssue(journey)) return true;
-    settleTechConfig(journey);
-    // 技术配置是规划的起点：确认后页面/API 清单才出现；回到这里再确认时，清单需要重新确认一遍。
+    if (techConfigIssue(state)) return true;
+    if (!journey.config.backend) {
+      journey.config.backendUrl = serviceOrigin(state.domainConfigs[journey.config.backendDomain].url);
+      journey.appliedBackendDomain = journey.config.backendDomain;
+      state.pane = state.auxDetail = state.auxModal = '';
+    }
+    if (!journey.typeLocked) settleTechConfig(journey);
     journey.apiInventoryGenerated = true;
-    journey.stage = journey.config.backend ? 'inventory-review' : 'generate';
+    journey.stage = 'inventory-review';
     journey.selectedApiId = '';
-    toast(journey.config.backend ? '技术配置已确认，请核对页面/API 清单。' : '技术配置已确认，可以生成技术规划。');
+    toast('请核对 API契约清单。');
   } else if (command === 'data-confirm-api-inventory' && !journey.draft && journey.stage === 'inventory-review') {
     if (!apiInventoryReady(journey)) return true;
+    prepareShowcaseSources(state);
+    if (!journey.config.backend) {
+      const resources = new Set(planningCatalog(state).filter(resource => sourceInConfiguredDomain(journey.config,resource)).map(resource => resource.id));
+      for (const row of journey.bindings) {
+        row.sourceType ||= 'external-api';
+        if (!resources.has(row.resourceId)) row.resourceId = '';
+        row.configured = apiBindingReady(state,row);
+      }
+    }
     journey.stage = 'bindings';
     journey.selectedApiId = '';
-    toast('清单已确认，请为清单中的应用 API 配置数据来源。');
+    toast(journey.apiInventory.length ? '清单已确认，请核对数据来源。' : '无 API 契约，可直接生成技术规划。');
   } else if (command === 'data-cancel-table-declaration' && !journey.draft && journey.stage === 'bindings') {
     // 取消后回到这一行的资源下拉；还没有已声明的表时不提供取消。
     const apiId = journey.declaringTableFor;
@@ -227,8 +253,7 @@ export function handleDataAction(command, render) {
     if (reference?.domain) state.domain = reference.domain;
     state.auxModal = '';
   } else if (command === 'data-generate') {
-    const generationStep = journey.config.backend ? 'bindings' : 'generate';
-    if (state.phase !== 1 || journey.draft || journey.stage !== generationStep) return true;
+    if (state.phase !== 1 || journey.draft || journey.stage !== 'bindings') return true;
     if (missingPlanContext(state)) return true;
     journey.draft = draftDataPlan(state);
     if (!journey.draft) return true;

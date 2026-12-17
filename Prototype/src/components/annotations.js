@@ -1,6 +1,6 @@
-// 仅在确有必要时添加标注，当前没有标注。
+// 在技术配置的接口域选择处说明前端工程的依赖规则。
 function annotationsFor() {
-  return [];
+  return [['#tech-backendDomain', '前端工程依赖此处选定的接口域。只要仍被引用，该接口域就不能删除。']];
 }
 
 // 用页面实际位置连接控件和页面边界外的编号说明。
@@ -26,14 +26,17 @@ export function updateAnnotations(route) {
     const element = frame.querySelector(selector);
     if (!element) return null;
     const rect = element.getBoundingClientRect();
-    const clip = element.closest('.assistant-scroll, .document-content')?.getBoundingClientRect() || frameRect;
-    if (!rect.width || !rect.height || rect.bottom <= clip.top || rect.top >= clip.bottom) return null;
-    return { rect, text };
+    const clip = element.closest('.assistant-scroll, .document-content, .work-center.is-scroll')?.getBoundingClientRect() || frameRect;
+    if (!rect.width || !rect.height || rect.bottom <= clip.top || rect.bottom >= clip.bottom) return null;
+    const section = element.closest('.tech-project')?.getBoundingClientRect() || rect;
+    return { rect, section, text };
   }).filter(Boolean).sort((a, b) => a.rect.top - b.rect.top);
-  targets.forEach(({rect, text}, index) => {
-    const x = rect.right - sheetRect.left;
-    const y = Math.max(12, Math.min(frameHeight - 12, rect.top - sheetRect.top + rect.height / 2));
-    const top = y - 11.5;
+  targets.forEach(({rect, section, text}, index) => {
+    // 从控件底边向下引线，在配置框下方转弯，避开同一行的说明与按钮。
+    const x = rect.right - sheetRect.left - 12;
+    const y = rect.bottom - sheetRect.top;
+    const destination = Math.max(y, Math.min(frameHeight - 12, section.bottom - sheetRect.top + 10));
+    const top = destination - 11.5;
     const note = document.createElement('div');
     note.className = 'annotation-note'; note.style.top = `${top}px`;
     const number = document.createElement('span'); number.className = 'annotation-number'; number.textContent = index + 1;
@@ -41,8 +44,7 @@ export function updateAnnotations(route) {
     note.append(number, description); notes.append(note);
     const svg = 'http://www.w3.org/2000/svg';
     const path = document.createElementNS(svg, 'path');
-    const destination = top + 11.5;
-    path.setAttribute('d', `M ${x} ${y} L ${noteLeft} ${destination}`);
+    path.setAttribute('d', `M ${x} ${y} V ${destination} H ${noteLeft}`);
     const dot = document.createElementNS(svg, 'circle');
     dot.setAttribute('cx', x); dot.setAttribute('cy', y); dot.setAttribute('r', '3');
     lines.append(path, dot);

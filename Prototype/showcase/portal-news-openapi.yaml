@@ -3,7 +3,7 @@ info:
   title: 行内新闻服务
   version: 1.0.0
 servers:
-  - url: https://news.example/api
+  - url: https://news-sz.example.com/api
 paths:
   /news:
     get:

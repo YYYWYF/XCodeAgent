@@ -1,9 +1,11 @@
+import { changeFrontendDomain, domainInUse, serviceOrigin, syncServiceDomain } from './data/frontend-domain.js';
 import { blankProjectState, projectMemory, state } from './state.js';
 import { completedDemo, prefillShowcaseAnswers, showcaseProjectData } from '../showcase/demo-case.js';
 import { portalNewsDemoForms } from '../showcase/portal-news.js';
 import { toast } from './components/feedback.js';
 import { showcaseProject } from './pages/home.js';
 import { renderWelcome } from './pages/welcome.js';
+import { bindThemePicker } from './pages/data-journey-create.js';
 import { workbench } from './pages/workbench.js';
 import { currentRoute, isShowcaseCreation } from './router.js';
 import { updateAnnotations } from './components/annotations.js';
@@ -13,7 +15,6 @@ import { handleRequirementClick, saveInlineRequirementEdit } from './requirement
 import { changeDesignInput } from './design-actions.js';
 import { handleCreationMaterial, prepareRequirementImport } from './creation-materials.js';
 import { saveClarificationDraft, submitClarification } from './components/requirement-review.js';
-import { handleCreationConfigChange } from './pages/data-journey-create.js';
 import { createDataJourney, renameCatalogSource } from './data/data-journey.js';
 import { changePlanInput, editPlanContext, editTechConfig, submitTableDeclaration } from './data-journey-actions.js';
 import { editInventoryField, saveInventoryEditor } from './api-inventory-actions.js';
@@ -66,6 +67,8 @@ function render() {
     document.body.classList.remove('welcome-active');
     delete app.dataset.welcomeView;
     app.innerHTML = workbench();
+    const settings = app.querySelector('#settings-form');
+    if (settings) bindThemePicker(settings);
   } else {
     renderWelcome(app,route);
   }
@@ -90,10 +93,12 @@ function render() {
 }
 
 // 公共抽屉使用独立的演示状态，不参与主旅程的异步执行选择。
-function handleAuxAction(action, button) {
+function handleAuxAction(action) {
   if (action==='close') { state.pane=''; state.auxDetail=''; state.auxModal=''; }
   else if (action==='detail-close') { state.auxDetail=''; state.externalCreate=null; }
-  else if (action==='modal-close') state.auxModal='';
+  else if (action==='modal-close') {
+    state.auxModal='';
+  }
   else if (['database-new','database-settings','domain-new','domain-settings','tables-add'].includes(action)) state.auxModal=action;
   else if (action==='connection-test') { if (!document.querySelector('#aux-form').reportValidity()) return; toast('示例连接检查通过。'); return; }
   else if (action==='api-new') { openExternalCreate(render); return; }
@@ -104,9 +109,6 @@ function handleAuxAction(action, button) {
   else if (action==='skills-user') state.skillTab='用户';
   else if (action==='skills-built-in') state.skillTab='内置';
   else if (action==='save-file') { state.agentFile=document.querySelector('#agent-file').value; toast('文件已保存。'); }
-  // 环境变量保存在应用状态里，重绘或保存设置后仍然保留。
-  else if (action==='environment-add') state.environmentVariables.push({name:'',value:''});
-  else if (action==='environment-remove') state.environmentVariables.splice(Number(button.dataset.index),1);
   render();
 }
 
@@ -117,7 +119,11 @@ document.addEventListener('click', event => {
   const clickedAuxiliary=Boolean(target?.closest('.aux-drawer,.aux-detail,.aux-overlay'));
   const dismissedAuxiliary=Boolean(state.pane&&!clickedAuxiliary);
   // 保留侧栏入口的互斥切换与再次点击关闭行为。
-  if (el?.dataset.pane) { state.pane=state.pane===el.dataset.pane?'':el.dataset.pane; state.auxDetail=''; state.auxModal=''; state.versionMenu=false; render(); return; }
+  if (el?.dataset.pane) {
+    const domain = el.dataset.openDomain;
+    if (domain && state.domains.includes(domain)) state.domain = domain;
+    state.pane=state.pane===el.dataset.pane?'':el.dataset.pane; state.auxDetail=''; state.auxModal=''; state.versionMenu=false; render(); return;
+  }
   if (dismissedAuxiliary) { state.pane=''; state.auxDetail=''; state.auxModal=''; }
   if (!el) { if (dismissedAuxiliary && !target?.closest('a[href]')) render(); return; }
   if (el.dataset.req) { if (!handleCreationMaterial(el)) handleRequirementClick(el, render); return; }
@@ -140,6 +146,7 @@ document.addEventListener('click', event => {
     enterWorkbench(); return;
   }
   if (el.dataset.go) { location.hash=el.dataset.go; return; }
+  if (el.dataset.view === 'preview') { state.pane=''; openDebug('page',render); render(); return; }
   if (el.dataset.view) { state.view=el.dataset.view; state.paneView=''; state.pane=''; render(); return; }
   if (el.dataset.phase!==undefined) {
     const phase=Number(el.dataset.phase);
@@ -165,15 +172,15 @@ document.addEventListener('click', event => {
   if (handleOpenApiClick(el, render) || handleExternalClick(el, render) || handleDebugClick(el, render)) return;
   if (el.dataset.selectDebugArtifact) {
     if (el.dataset.endpoint) selectArtifact(`api:${el.dataset.endpoint}`);
-    openDebug(el.dataset.selectDebugArtifact === 'page' ? 'page' : 'api', render);
+    openDebug(el.dataset.selectDebugArtifact === 'page' ? 'page' : 'api', render, el.dataset.previewPage);
     render(); return;
   }
   if (el.dataset.chat) { state.pane=''; selectArtifact(el.dataset.chat); state.drawer = { type:'chat', key:el.dataset.chat }; render(); return; }
-  if (el.dataset.aux) { handleAuxAction(el.dataset.aux, el); return; }
+  if (el.dataset.aux) { handleAuxAction(el.dataset.aux); return; }
   if (el.dataset.section) { state.section=el.dataset.section; render(); return; }
   if (el.dataset.file) { state.selectedFilePath=el.dataset.file; render(); return; }
   // 产物树节点与抽屉入口：选中即跳到对应产物，按需直接进入设计稿视图或打开抽屉。
-  if (el.dataset.node) { selectArtifact(el.dataset.node); if (el.dataset.paneView) state.paneView=el.dataset.paneView; state.pane=''; render(); return; }
+  if (el.dataset.node) { selectArtifact(el.dataset.node, el.classList.contains('artifact-node')); if (el.dataset.paneView) state.paneView=el.dataset.paneView; state.pane=''; render(); return; }
   if (el.dataset.paneView) { state.paneView=el.dataset.paneView; render(); return; }
   if (el.dataset.drawer) { openDrawer(el.dataset.drawer, el.dataset.key); render(); document.querySelector('#message')?.focus(); return; }
   if (el.dataset.closeDrawer!==undefined) { state.drawer=null; render(); return; }
@@ -222,7 +229,7 @@ document.addEventListener('submit', event => {
     const prepared = prepareRequirementImport(event.target, showcase);
     if (!prepared) return;
     const values=new FormData(event.target);
-    const dataJourney = createDataJourney(values);
+    const dataJourney = createDataJourney(values.get('primaryColor'));
     if (showcase) {
       if (state.hasProject && !state.isDemo) projectMemory.current = structuredClone(state);
       prefillShowcaseAnswers(prepared.review);
@@ -233,7 +240,7 @@ document.addEventListener('submit', event => {
       dataJourney, requirementImport:prepared.review,
       name:document.querySelector('#name').value.trim(), description:prepared.description,
       projectPath:document.querySelector('#project-path').value.trim(),
-      useHeader:values.has('generate-frontend'),
+      repoUrl:values.get('repoUrl').trim(), appIcon:values.get('app-icon'),
       hasProject:true
     });
     state.artifact='doc:requirement';
@@ -243,10 +250,12 @@ document.addEventListener('submit', event => {
     submitChat(render);
   } else if (event.target.id==='settings-form') {
     const values=new FormData(event.target);
-    state.name=document.querySelector('#settings-name').value.trim();
-    state.description=document.querySelector('#settings-desc').value.trim();
-    state.layout=values.get('layout'); state.useHeader=values.has('header'); state.useFooter=values.has('footer');
-    state.pageTracking=values.has('pageTracking'); state.apiTracking=values.has('apiTracking');
+    if (values.has('backendDomain') && !changeFrontendDomain(state, values.get('backendDomain'))) {
+      toast('请选择已配置有效域名地址的接口域。');
+      return;
+    }
+    state.appIcon=values.get('app-icon');
+    state.dataJourney.config.primaryColor=values.get('primaryColor').toLowerCase();
     render(); toast('设置已保存。');
   } else if (event.target.id==='external-basic-form') {
     submitExternalBasic(event.target,render);
@@ -271,6 +280,14 @@ document.addEventListener('submit', event => {
       state.databases[state.databases.indexOf(state.database)]=name; state.database=name;
     }
     if (['database-new','database-settings'].includes(state.auxModal)) state.databaseConfigs={...state.databaseConfigs,[state.database]:{mode:fields.get('mode'),dbid:fields.get('dbid'),host:fields.get('host'),port:fields.get('port'),schema:fields.get('schema'),user:fields.get('user')}};
+    const editingDomain = state.auxModal === 'domain-settings';
+    const domainUrl = String(fields.get('url') || '').trim();
+    const previousOrigin = editingDomain ? serviceOrigin(state.domainConfigs[state.domain]?.url || '') : '';
+    const nextOrigin = serviceOrigin(domainUrl);
+    if (editingDomain && domainInUse(state,state.domain) && !nextOrigin) {
+      toast('该接口域已被应用引用，请保留有效的 HTTP(S) 域名地址。');
+      return;
+    }
     if (state.auxModal==='domain-new' && name) {
       if (Object.hasOwn(state.domainApis,name)) { toast('域名称已存在。'); return; }
       state.domains.push(name);
@@ -280,13 +297,23 @@ document.addEventListener('submit', event => {
     if (state.auxModal==='domain-settings' && name && name!==state.domain) {
       if (Object.hasOwn(state.domainApis,name)) { toast('域名称已存在。'); return; }
       renameCatalogSource(state,'api',state.domain,name);
+      const journey = state.dataJourney;
+      if (journey?.config.backendDomain === state.domain) journey.config.backendDomain = name;
+      if (journey?.appliedBackendDomain === state.domain) journey.appliedBackendDomain = name;
+      if (journey?.showcaseDomain === state.domain) journey.showcaseDomain = name;
       state.domainApis={...state.domainApis,[name]:state.domainApis[state.domain]};
       delete state.domainApis[state.domain];
       delete state.domainConfigs[state.domain];
       if (state.externalCreate?.document.domain===state.domain) state.externalCreate.document.domain=name;
       state.domains[state.domains.indexOf(state.domain)]=name; state.domain=name;
     }
-    if (['domain-new','domain-settings'].includes(state.auxModal)) state.domainConfigs={...state.domainConfigs,[state.domain]:{url:fields.get('url'),description:fields.get('description')}};
+    if (state.auxModal.startsWith('domain-')) {
+      state.domainConfigs[state.domain] = {url:domainUrl,description:fields.get('description')};
+      const journey = state.dataJourney;
+      if (editingDomain && nextOrigin && previousOrigin !== nextOrigin && journey?.appliedBackendDomain === state.domain) {
+        syncServiceDomain(state,state.domain,domainUrl,previousOrigin);
+      }
+    }
     if (state.auxModal==='tables-add') {
       const table = String(fields.get('tableName')).trim();
       const columns = [...new Set(String(fields.get('fields')).split(/[\s,，、;；]+/).filter(Boolean))];
@@ -298,17 +325,28 @@ document.addEventListener('submit', event => {
       if (!state.databaseTables[state.database].includes(table)) state.databaseTables[state.database].push(table);
       state.databaseTableFields[state.database] = {...state.databaseTableFields[state.database],[table]:columns.map(name => ({ name, type:'未指定', purpose:'' }))};
     }
-    state.auxModal=''; render(); toast('已保存。');
+    state.auxModal=''; render();
+    toast('已保存。');
   }
 });
 
 document.addEventListener('keydown', handleExternalCreateKeydown);
 
-// 联动新建应用模块配置以及计划阶段的数据来源关系。
+// 联动接口域地址预览和计划阶段的数据来源关系。
 document.addEventListener('change', event => {
+  if (event.target.id === 'settings-backend-domain') {
+    const address = document.getElementById('settings-backend-address');
+    address.textContent = serviceOrigin(state.domainConfigs[event.target.value]?.url || '');
+    return;
+  }
+  if (event.target.id === 'tech-backendDomain' && event.target.selectedOptions[0]?.hasAttribute('data-add-domain')) {
+    Object.assign(state, { pane:'external', auxDetail:'', auxModal:'' });
+    render();
+    app.querySelector('.aux-drawer [data-aux="domain-new"]')?.focus();
+    return;
+  }
   if (changeDesignInput(event.target, render)) return;
   if (handleOpenApiChange(event.target)) return;
-  if (handleCreationConfigChange(event.target)) return;
   if (changePlanInput(event.target)) {
     render();
     // 清单表重绘后焦点回到同一行的控件（展开声明时是表名输入框），键盘可以接着配置下一项。
@@ -328,7 +366,7 @@ document.addEventListener('change', event => {
 document.addEventListener('input', event => {
   if (editOrchestrationField(event.target)) return;
   if (event.target.dataset.inventoryField) { editInventoryField(event.target); return; }
-  if (editTechConfig(event.target)) return;
+  if (editTechConfig(event.target, render)) return;
   if (editPlanContext(event.target)) return;
   if (event.target.id==='artifact-search') {
     const value = event.target.value;
@@ -347,7 +385,6 @@ document.addEventListener('input', event => {
   }
   if (event.target.closest('#design-clarification-form')) { saveClarificationDraft(event.target); return; }
   // 环境变量行按序号回写名称或取值，不在输入过程中重绘。
-  if (event.target.dataset.envField) { state.environmentVariables[Number(event.target.dataset.envIndex)][event.target.dataset.envField]=event.target.value; return; }
   if (event.target.id==='message' && state.requirementImport?.revisionTargetQuestion) {
     state.requirementImport.revisionDraft=event.target.value;
     return;

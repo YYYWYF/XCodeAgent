@@ -51,7 +51,6 @@ export function prepareRequirementImport(form, showcase) {
     return buildPortalRequirement(materials, intro);
   }
   const description = intro || '请根据已添加的需求材料补充应用目标和业务规则。';
-  const frontend = form.elements['generate-frontend'].checked;
   const sourceKind = Object.keys(materials)[0] || '';
   return {
     description,
@@ -59,12 +58,12 @@ export function prepareRequirementImport(form, showcase) {
       materials:{...materials}, sourceKind, sourceScreenshotIndex:0,
       sections:{
         '概览':[{id:'scope',title:'应用目标',body:description}],
-        '页面':frontend ? [{id:'home',title:'首页',body:intro,operations:[]}] : [],
+        '页面':[{id:'home',title:'首页',body:intro,operations:[]}],
         '业务流程与规则':[], '角色与权限':[]
       },
       questions:[], answers:{}, answerDrafts:{},
-      references:frontend && hasScreenshots ? {home:screenshotReference(screenshot)}
-        : frontend && html ? {home:{kind:'html',name:html.name}} : {},
+      references:hasScreenshots ? {home:screenshotReference(screenshot)}
+        : html ? {home:{kind:'html',name:html.name}} : {},
       focus:'', nextId:1
     }
   };

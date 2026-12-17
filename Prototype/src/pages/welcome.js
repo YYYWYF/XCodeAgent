@@ -3,7 +3,7 @@ import { sampleMaterials } from '../../showcase/requirement-case.js';
 import { prefillRequirementMaterials } from '../creation-materials.js';
 import { isShowcaseCreation } from '../router.js';
 import { create } from './create-application.js';
-import { syncCreationDataConfig } from './data-journey-create.js';
+import { bindThemePicker } from './data-journey-create.js';
 import { home, refreshHome, showcaseProject } from './home.js';
 import { openWorkspace } from './open-workspace.js';
 
@@ -27,6 +27,6 @@ export function renderWelcome(app, route) {
     const form = app.querySelector('#create-form');
     const materials = showcase ? Object.fromEntries(portalNewsDemoForms.creation.materials.map(kind => [kind,sampleMaterials[kind]])) : {};
     prefillRequirementMaterials(form,materials);
-    syncCreationDataConfig(form);
+    bindThemePicker(form);
   }
 }

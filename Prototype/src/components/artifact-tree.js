@@ -10,8 +10,9 @@ function nodeRow(node, selected, depth) {
   const pane = selected === state.artifact && state.paneView === 'design' ? 'design' : '';
   const current = selected === node.key && (node.paneView || '') === pane;
   const text = `<span class="node-text"><span class="node-name">${safe(node.name)}${node.tag ? `<span class="change-tag">${node.tag}</span>` : ''}</span>${node.meta ? `<small class="node-sub">${safe(node.meta)}</small>` : ''}</span>`;
-  const status = node.status || dotLabels[node.dot];
-  const dot = node.dot ? `<i class="status-dot ${node.dot}" role="img" aria-label="${status}" title="${status}"></i>` : '';
+  const label = dotLabels[node.dot];
+  const status = node.status && node.status !== label ? `${label} · ${node.status}` : label;
+  const dot = node.dot ? `<i class="status-dot ${node.dot}" role="img" aria-label="${status}" data-tip="${status}"></i>` : '';
   return `<button type="button" class="artifact-node${current ? ' is-selected' : ''}" data-node="${safe(node.key)}"${node.paneView ? ` data-pane-view="${node.paneView}"` : ''} data-search="${safe(node.name)}" style="--depth:${depth}" aria-current="${current}">${icon(node.icon || 'file')}${text}${dot}</button>`;
 }
 
@@ -27,7 +28,9 @@ function groupSection(group, selected, depth) {
 
 // 左侧产物树面板：搜索框和按阶段生成的产物分组；抽屉打开时高亮抽屉对应的产物。
 export function artifactTreePanel() {
-  const selected = state.drawer?.key || state.artifact;
+  // 需求文档可展示当前设计稿，目录仍选中用户点击的入口。
+  const selected = state.phase === 0 && state.designStep && state.paneView === 'requirement-progress'
+    ? 'doc:requirement' : state.drawer?.key || state.artifact;
   return `<aside class="artifact-panel" aria-label="应用产物"><div class="artifact-search">${icon('search')}<input id="artifact-search" aria-label="搜索产物" placeholder="搜索产物" value="${safe(state.treeQuery)}" autocomplete="off"><button type="button" class="icon-button" data-action="refresh-artifacts" title="刷新产物" aria-label="刷新产物">${icon('refresh')}</button></div><div class="artifact-groups">${artifactTree(state).map(group => groupSection(group, selected, 0)).join('')}</div></aside>`;
 }
 

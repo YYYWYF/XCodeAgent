@@ -2,11 +2,12 @@
 // 演示从新建应用开始，各表单的样例可独立修改。
 export const portalNewsDemoForms = {
   creation:{
+    repoUrl:'https://gitee.example.com/suzhou/portal.git', primaryColor:'#e60012',
     projectPath:'D:\\ExampleDevWorkspace\\suzhou-portal',
-    description:'面向苏州分行员工和访客，按行情聚焦、战略推动、一线扫描、文化故事四个板块展示新闻。首页从新闻库分页读取资讯；内容维护流程通过行内新闻服务新增和修改新闻，删除前按编号核对记录。',
+    description:'为苏州分行用户建设两页门户。「分行简介」展示分行概况、发展历程、企业文化和联系方式，可展开查看各阶段详情。「新闻资讯」按行情聚焦、战略推动、一线扫描、文化故事分页展示新闻，支持新增、查询、修改和删除。',
     materials:['document','html','screenshot']
   },
-  clarification:{ 'order-conflict':'document', 'empty-list':'show' },
+  clarification:{ 'order-conflict':'document', 'profile-update':'fixed' },
   mappingRules:{ 'news-list':'序号使用 id' },
   release:{ productivityMethod:'传统编程', previousEffort:'3', studioEffort:'1' }
 };
@@ -27,11 +28,29 @@ export const portalNewsColumns = [
 ];
 
 const writeFields = 'title · summary · category · publishedAt · sourceName · content';
+const portalNewsOrigin = 'https://news-sz.example.com';
+const directNews = {
+  title:'光伏行业市场观察', summary:'本周行业动态与市场分析', category:'行情聚焦',
+  publishedAt:'2026-12-08', sourceName:'苏州分行', content:'本周光伏行业市场需求稳步增长。'
+};
 export const portalNewsExternal = {
+  samples:{
+    POST:{body:directNews,response:{id:1}},
+    GET:{params:{category:'行情聚焦',current:1,pageSize:10},response:{total:1,current:1,pageSize:10,list:[{id:1,...directNews}]}},
+    PUT:{params:{id:1},body:directNews,response:{id:1,...directNews}},
+    DELETE:{params:{id:1},response:{success:true}}
+  },
   domain:'行内新闻服务',
+  backendUrl:portalNewsOrigin,
+  direct:[
+    {contractId:'news-create',name:'新增新闻',method:'POST',url:'/news',description:'新增新闻并返回新闻编号。'},
+    {contractId:'news-list',name:'查询新闻列表',method:'GET',url:'/news',description:'按板块分页查询新闻。',request:'category · current · pageSize'},
+    {contractId:'news-update',name:'修改新闻',method:'PUT',url:'/news/{id}',description:'更新指定编号的新闻。'},
+    {contractId:'news-delete',name:'删除新闻',method:'DELETE',url:'/news/{id}',description:'按编号删除新闻并返回操作结果。'}
+  ],
   operations:{
-    publish:{ name:'新增门户新闻', method:'POST', url:'https://example.com/portal/news', description:'新增新闻并返回新闻编号。', request:writeFields, response:'id：新闻编号' },
-    update:{ name:'修改门户新闻', method:'PUT', url:'https://example.com/portal/news/{id}', description:'按新闻编号修改内容并返回更新后的新闻。', request:`id · ${writeFields}`, response:'id；title；summary；category；publishedAt；sourceName；content' }
+    publish:{ name:'新增门户新闻', method:'POST', url:`${portalNewsOrigin}/portal/news`, description:'新增新闻并返回新闻编号。', request:writeFields, response:'id：新闻编号' },
+    update:{ name:'修改门户新闻', method:'PUT', url:`${portalNewsOrigin}/portal/news/{id}`, description:'按新闻编号修改内容并返回更新后的新闻。', request:`id · ${writeFields}`, response:'id；title；summary；category；publishedAt；sourceName；content' }
   }
 };
 
@@ -58,7 +77,7 @@ export const portalNewsApis = [
 ];
 
 export const portalNewsExample = {
-  name:'查询门户新闻', method:'GET', url:'https://example.com/portal/news',
+  name:'查询门户新闻', method:'GET', url:`${portalNewsOrigin}/portal/news`,
   description:'支持分页、发布日期排序及总数，返回发布机构编码。',
   request:'category · page · size · sort', response:'total · id · title · summary · category · publishedAt · sourceName · content'
 };

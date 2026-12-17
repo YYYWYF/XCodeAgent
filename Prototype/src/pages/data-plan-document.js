@@ -35,6 +35,8 @@ function planFacts(rows) {
 function apiContractPanel(binding, index) {
   const sources = binding.sources.map(source => source.kind === 'custom'
     ? `${sourceKindLabels.custom} · 开发时补充编排规则`
+    : source.kind === 'planned'
+      ? `${sourceKindLabels.planned} · 实现后登记到「${safe(source.domain)}」并联调`
     : `${sourceKinds[source.kind]} · ${safe(source.label)}`).join('<br>');
   return `<details class="data-resource" ${index === 0 ? 'open' : ''}>
     <summary><strong>${safe(binding.name)}</strong><code>${safe(binding.method)} ${safe(binding.path)}</code></summary>
@@ -53,10 +55,10 @@ function resourceReferencesPanel(sources, bindings, integrations) {
       const schema = source.schema ? [['Schema',`<code>${safe(source.schema)}</code>`]] : [];
       const rows = kind === 'table' ? [...schema,['表字段',`<code>${fields}</code>`]]
         : kind === 'feed' ? [['外部接口',`<code>${safe(source.operation)}</code>`],
-          ['请求参数',safe(source.requestDefinition || '未登记')],['响应字段',safe(source.responseDefinition || '未登记')]]
+          ['请求参数',safe(source.requestFields?.join('、') || source.requestDefinition || '无')],['响应字段',safe(source.responseDefinition || '未登记')]]
         : [['开发环境',source.target === 'simulated' ? '模拟数据库' : '自备数据库']];
       return `<details class="data-resource" open><summary><strong>${safe(source.label)}</strong></summary>
-        ${planFacts([...rows,['引用 API',usage]])}</details>`;
+        ${planFacts([...rows,['关联契约',usage]])}</details>`;
     }).join('');
     return entries ? `<section class="data-section"><h3>${sourceKinds[kind]}</h3>${entries}</section>` : '';
   }).join('');
@@ -75,9 +77,9 @@ function pageBindingsPanel(pages, plan) {
       const trigger = binding.id === 'news-list' ? '页面加载及切换板块、翻页时读取' : '对应业务操作时调用';
       return `<li><strong>${safe(binding.name)}</strong><code>${safe(binding.method)} ${safe(binding.path)}</code><small>${trigger}</small></li>`;
     }).join('');
-    return `<section class="data-section"><h3>${safe(page.name)} <code>${safe(page.path)}</code></h3>
+    return `<section class="data-section"><h3>${safe(page.name)} <code>${safe(page.path)}</code> <span class="tag">${page.dynamic ? '动态页面' : '静态页面'}</span></h3>
       <p>${safe(plan.design.visuals[page.id])}。</p>
-      ${interfaces ? `<ul class="data-page-apis">${interfaces}</ul>` : '<p>本页未绑定应用 API。</p>'}</section>`;
+      ${interfaces ? `<ul class="data-page-apis">${interfaces}</ul>` : '<p>静态页面，无需调用接口。</p>'}</section>`;
   }).join('');
 }
 
@@ -89,21 +91,22 @@ export function plannedDataDocument() {
   const { frontend, backend, bankLogin, permissions, applicationAgent, rootPath, homePath, clientId } = plan.configuration;
   const { bindings, sources } = plan;
   const resourceReferences = resourceReferencesPanel(sources, bindings, plan.integrations);
-  const tabs = ['架构', ...(plan.hasDDL ? ['新建表'] : []), ...(backend ? ['API 契约'] : []),
-    ...(frontend ? ['页面绑定'] : []), ...(resourceReferences ? ['资源引用'] : []), '建表 DDL'];
+  const tabs = ['架构', ...(plan.hasDDL ? [sourceKindLabels['new-table']] : []), 'API 契约',
+    ...(frontend ? ['页面绑定'] : []), ...(resourceReferences ? ['资源引用'] : []), ...(backend ? ['建表 DDL'] : [])];
   const section = tabs.includes(state.section) ? state.section : tabs[0];
   const delivery = [frontend && 'PC 端页面',backend && '应用后端',applicationAgent && '智能体工程'].filter(Boolean).join('、');
   const database = plan.target === 'managed' ? '模拟数据库' : '自备数据库';
   // 技术配置里确认的路由、环境和认证参数进入架构页；应用密钥不写入规划。
-  const architecture = [['交付范围',delivery || '未选择工程'],
-    ...(frontend ? [['页面路由',`根路由 <code>${safe(rootPath)}</code>，首页 <code>${safe(homePath)}</code>`]] : []),
+  const architecture = [['工程类型',backend ? '前后端工程' : '纯前端工程'],
+    ...(!backend && plan.configuration.backendDomain ? [['后端接口域',`${safe(plan.configuration.backendDomain)} · ${safe(plan.configuration.backendUrl)}`]] : []),['交付范围',delivery || '未选择工程'],
+    ...(frontend ? [['应用主题色',safe(plan.configuration.primaryColor)],['页面路由',`根路由 <code>${safe(rootPath)}</code>，首页 <code>${safe(homePath)}</code>`]] : []),
     ...(backend ? [['数据库环境',database],['登录认证',bankLogin ? '一事通认证' : '未启用'],['权限管理',permissions ? '启用' : '未启用']] : [])];
   if (plan.authTemplate) architecture.push(['工程模板','一事通认证'], ['clientId',`<code>${safe(clientId)}</code>`]);
   const views = {
     '架构': `<section class="data-section"><h3>应用范围</h3>${planFacts(architecture)}</section>
       <section class="data-section"><h3>设计依据</h3><p>${safe(plan.design.pageGoal)}</p>${plan.design.rules.map(rule => `<p><strong>${safe(rule.title)}　</strong>${safe(rule.body)}</p>`).join('')}</section>`,
-    '新建表': plan.newTables.map(tablePanel).join(''),
-    'API 契约': bindings.map(apiContractPanel).join('') || '<p>本次规划未定义应用 API。</p>',
+    [sourceKindLabels['new-table']]: plan.newTables.map(tablePanel).join(''),
+    'API 契约': bindings.map(apiContractPanel).join('') || '<p>本次规划无需调用接口。</p>',
     '页面绑定': pageBindingsPanel(plan.pages, plan),
     '资源引用': resourceReferences,
     '建表 DDL': plan.newTables.map(ddlPanel).join('') || '<div class="panel-empty">本次规划无需新建数据表。</div>'

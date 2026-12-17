@@ -32,7 +32,7 @@ export function autoStartService(kind, render) {
 }
 
 // 接口验收与完成后的调试共用同一视图，优先打开当前产物。
-export function openDebug(kind, render) {
+export function openDebug(kind, render, pageId) {
   const isPage = kind === 'page';
   const endpoint = !isPage && (debugEndpoints(state).find(item => `api:${item.id}` === state.artifact) || debugEndpoint(state));
   if (endpoint) {
@@ -41,6 +41,8 @@ export function openDebug(kind, render) {
     state.apiDebug = state.debugDrafts[endpoint.id];
   }
   if (isPage) {
+    state.previewPageId = pageId || (state.artifact.startsWith('page:') ? state.artifact.slice(5) : state.previewPageId);
+    state.pageDebugUrl = '';
     state.view = 'preview';
   } else {
     state.view = 'artifacts';

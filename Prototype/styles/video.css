@@ -106,3 +106,9 @@
 #app .artifact-tree button svg{width:13px;height:13px;vertical-align:-2px}
 #app .aux-row svg{width:14px;height:14px;vertical-align:-2.5px}
 #app .icon-choices svg{width:24px;height:24px;vertical-align:middle}
+
+.portal-shell>aside button {display:block;width:100%;text-align:left;margin-bottom:6px;background:var(--surface);color:var(--text);border-color:var(--line)}
+.portal-shell>aside button[aria-pressed="true"],.portal-shell>aside button:hover {background:var(--soft);border-color:var(--text)}
+.portal-shell>aside,.portal-section {background:var(--surface);color:var(--text)}
+.portal-section details {padding:8px 0;border-bottom:1px solid var(--line)}
+.portal-section summary {cursor:pointer}

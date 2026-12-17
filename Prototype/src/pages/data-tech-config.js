@@ -1,3 +1,5 @@
+import { serviceOrigin } from '../data/frontend-domain.js';
+import { engineeringSummary } from '../components/application-settings.js';
 import { state, safe } from '../state.js';
 import { integrationOptions, techConfigIssue, yitongFields } from '../data/tech-config.js';
 
@@ -27,9 +29,8 @@ function backendConfig(config) {
   const authDetails = `<div id="tech-auth-details" class="tech-auth-details" ${config.bankLogin ? '' : 'hidden'}>
     <div class="tech-config-fields">${yitongFields.map(field => configField(field, field, config[field], { required:true, multiline:field !== 'clientId' })).join('')}</div>
   </div>`;
-  return `<section class="simple-card tech-config-group"><h3>后端工程</h3>
-    <div class="tech-backend-options">
-      ${configRadios('target', '新建表数据库环境', config.target, [['test','自备数据库'],['managed','模拟数据库']])}
+  return `<div class="tech-backend-options">
+      ${configRadios('target', '待新建数据表的数据库环境', config.target, [['test','自备数据库'],['managed','模拟数据库']])}
       <fieldset class="tech-config-choice"><legend>行内第三方资源</legend><div class="tech-config-options">${integrationOptions.map(({ field, label }) => configCheckbox(field, label, config[field])).join('')}</div></fieldset>
     </div>
     <div class="tech-backend-section">
@@ -39,19 +40,46 @@ function backendConfig(config) {
       <h4 id="tech-permissions-title">权限管理</h4>
       ${configCheckbox('permissions', '启用权限管理', config.permissions, !config.bankLogin)}
       <p id="tech-permissions-hint" class="hint" ${config.bankLogin ? 'hidden' : ''}>启用一事通认证后可配置。</p>
-    </section>
-  </section>`;
+    </section>`;
 }
 
-// 技术配置表单：只列出新建应用选定的方向对应的配置分组，行内直接修改；写入与校验见 src/data/tech-config.js。
+// 工程类型只在模板初始化前可选。
+function projectTypes(config) {
+  const types = [
+    ['true','前后端工程','生成前端与后端，页面通过应用后端访问数据。'],
+    ['false','纯前端工程','只生成前端，页面直接调用所选接口域的外部 API。']
+  ];
+  const choices = types.map(([value,title,hint]) => {
+    const checked = String(config.backend) === value;
+    return `<label class="tech-type"><input type="radio" name="tech-type" data-config-field="backend" id="tech-backend-${value}" value="${value}" ${checked ? 'checked' : ''}><span><strong>${title}</strong><small>${hint}</small></span></label>`;
+  }).join('');
+  const agent = config.backend ? `<div class="tech-project-title">${configCheckbox('applicationAgent','智能体工程',config.applicationAgent)}
+      <span class="hint">生成智能体的前端交互和后端逻辑。</span></div>` : '';
+  return `<div class="tech-project-title"><h3>工程类型</h3><span class="hint">确认后将初始化工程模板，工程类型${config.backend ? '和智能体工程均' : ''}不可更改。</span></div>
+    <div class="tech-types" role="radiogroup" aria-label="工程类型">${choices}</div>
+    ${agent}`;
+}
+
+// 只展示当前工程需要配置的参数。
 export function techConfigForm() {
+  if (state.dataJourney.typeLocked) return `<div class="tech-config-groups">${engineeringSummary(state)}</div>`;
   const config = state.dataJourney.config;
-  const groups = [
-    // 前端工程：页面根路由决定首页和其余页面的挂载位置。
-    config.frontend ? `<section class="simple-card tech-config-group tech-config-front"><h3>前端工程</h3>${configField('rootPath', '页面根路由', config.rootPath, { note: `首页路由 <code data-config-derived="homePath">${safe(config.homePath)}</code>` })}</section>` : '',
-    config.backend ? backendConfig(config) : ''
-  ].join('');
-  const issue = techConfigIssue(state.dataJourney);
-  const status = issue || (config.backend ? '确认后核对页面/API 清单。' : '确认后可生成技术规划。');
-  return `<div class="tech-config-groups">${groups}</div><p class="hint tech-config-issue" role="status">${safe(status)}</p>`;
+  const route = configField('rootPath', '页面根路由', config.rootPath, {
+    note: `所有页面路径的公共前缀。首页路径为 <code data-config-derived="homePath">${safe(config.homePath)}</code>`
+  });
+  const domains = state.domains.map(name => {
+    const origin = serviceOrigin(state.domainConfigs[name]?.url || '');
+    return `<option value="${safe(name)}" ${config.backendDomain === name ? 'selected' : ''} ${origin ? '' : 'disabled'}>${safe(name)} · ${safe(origin ? new URL(origin).host : '未配置有效域名')}</option>`;
+  }).join('');
+  const address = `<div class="tech-config-field"><label for="tech-backendDomain">后端接口域 <span aria-hidden="true">*</span></label>
+    <select id="tech-backendDomain" data-config-field="backendDomain" required><option value="">${domains ? '请选择接口域' : '尚未添加接口域'}</option>${domains}<option value="" data-add-domain>＋ 添加接口域</option></select>
+    <div class="tech-config-help"><p class="hint">页面通过所选域的地址直接调用外部 API。</p><button type="button" class="ghost" data-pane="external">维护接口域</button></div></div>`;
+  const groups = `${projectTypes(config)}
+    <div class="tech-config-group">
+      <section class="tech-project"><strong>前端配置</strong><div class="tech-config-front">${route}${config.backend ? '' : address}</div>
+      </section>
+      ${config.backend ? `<section class="tech-project"><strong>后端配置</strong>${backendConfig(config)}</section>` : ''}
+    </div>`;
+  const status = config.backend || config.backendDomain ? techConfigIssue(state) : '';
+  return `<div class="tech-config-groups">${groups}</div><p class="hint tech-config-issue" role="status" ${status ? '' : 'hidden'}>${safe(status)}</p>`;
 }

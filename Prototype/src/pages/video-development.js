@@ -1,3 +1,5 @@
+import { branchProfile } from '../../showcase/branch-profile.js';
+import { previewPage } from '../data/development-data.js';
 import { portalContent } from '../../showcase/portal-preview.js';
 import { state, safe } from '../state.js';
 import { action } from '../components/video-common.js';
@@ -44,7 +46,8 @@ function debugArtifactPicker(kind) {
   const current = debugEndpoint(state);
   const label = pageTarget ? (state.completed.includes(pageName) ? pageName : '') : current && `${current.name} · ${current.method} ${current.path}`;
   const endpoints = debugEndpoints(state);
-  const items = pageTarget ? `<button class="debug-target-item selected" data-select-debug-artifact="page" role="treeitem">${safe(pageName)}</button>`
+  const items = pageTarget ? state.dataJourney.pages.filter(page => state.completed.includes(page.name)).map(page =>
+    `<button class="debug-target-item ${page.name === pageName ? 'selected' : ''}" data-select-debug-artifact="page" data-preview-page="${safe(page.id)}" role="treeitem">${safe(page.name)}</button>`).join('')
     : endpoints.map(endpoint => `<button class="debug-target-item ${endpoint.id===current?.id?'selected':''}" data-select-debug-artifact="api" data-endpoint="${safe(endpoint.id)}" role="treeitem"><span>${safe(endpoint.name)}</span><code>${safe(endpoint.method)}</code><code>${safe(endpoint.path)}</code></button>`).join('');
   const empty = `暂无可调试${pageTarget?'页面':'接口'}`;
   return `<details class="debug-target-picker"><summary>${safe(label || empty)}<span class="dd-chevron" aria-hidden="true"></span></summary><div class="debug-target-tree" role="tree">${label ? items : `<button type="button" class="debug-target-item" disabled>${empty}</button>`}</div></details>`;
@@ -57,7 +60,7 @@ function debugShell(kind, content) {
       <div class="debug-address-row">${debugArtifactPicker('api')}${debugServiceToolbar('backend')}</div>
       <div class="api-debug-content" data-keep-scroll="debug:${safe(state.debugEndpointId)}">${content}</div>${state.debugLogOpen ? serviceLogPanel('backend') : ''}</div>`;
   }
-  const address = state.frontendServiceRunning ? state.pageDebugUrl || 'http://localhost:5173' : 'about:blank';
+  const address = state.frontendServiceRunning ? state.pageDebugUrl || 'http://localhost:5173' + (previewPage(state)?.path || '') : 'about:blank';
   return `<div class="page-debugger"><div class="debug-header-stack"><div class="api-request-row debug-address-row">
     <span class="debug-preview-nav">‹　›　↻</span><div class="debug-address-field-group">${debugArtifactPicker('page')}
     <input id="page-debug-url" aria-label="预览地址" value="${safe(address)}"></div><button data-action="preview-visit">访问</button>
@@ -153,16 +156,21 @@ export function mappingDrawerContent() {
 export function applicationFilesPanel() {
   const plan = state.dataJourney?.confirmed;
   const endpoints = developmentEndpoints(state);
-  const signatures = endpoints.map(endpoint => `${endpoint.method} ${endpoint.path}`).join('、');
+  const signatures = (plan?.bindings || []).map(endpoint => `${endpoint.method} ${endpoint.path}`).join('、');
   const files = [
     ['docs/requirement-spec.md','需求规格说明书',state.description],
     ['docs/ui-designs.json','UI 设计稿','记录本轮确认的页面设计。'],
-    ['docs/technical-plan.json','技术规划',signatures ? `应用 API 契约：${signatures}。${plan ? '各接口按规划绑定的数据来源实现。' : ''}` : '页面与工程配置。'],
-    ['docs/project-plan.md','项目计划','完成本轮规划中的页面、接口和构建检查。'],
+    ['docs/technical-plan.json','技术规划',signatures ? `API 契约：${signatures}。${plan ? '各接口按规划绑定的数据来源实现。' : ''}` : '页面与工程配置。'],
+    ['docs/project-plan.md','项目计划','完成本轮规划中的开发任务和构建检查。'],
     ['README.md','项目说明',`${state.name}的应用说明与本地开发入口。`]
   ];
   // 源码文件跟随产物完成情况进入文件树：对应产物未开发时不展示，避免“文件已存在”与旅程状态矛盾。
-  if (state.completed.includes(primaryPageName(state))) files.push(['frontend/pages/home.tsx',`${primaryPageName(state)}源码`,'当前应用的前端页面。']);
+  const finished = (plan?.pages || []).filter(page => state.completed.includes(page.name));
+  for (const page of finished) files.push([`frontend/pages/${page.id}.tsx`,`${page.name}源码`,page.dynamic ? '按 API 契约加载页面数据。' : '页面内容随工程发布，无需调用接口。']);
+  const modules = plan?.bindings.filter(api => finished.some(page => page.id === api.pageId)) || [];
+  if (modules.length) {
+    files.push([state.isDemo ? 'frontend/services/newsApi.ts' : 'frontend/services/api.ts','API 请求模块',`${plan.configuration.backend ? '调用应用后端' : '直连 ' + state.dataJourney.config.backendUrl}，按契约调用 ${modules.map(api => api.method + ' ' + api.path).join('、')}。`]);
+  }
   const developed = endpoints.filter(endpoint => state.completed.includes(endpoint.name));
   if (developed.length) files.push([state.isDemo ? 'backend/NewsController.java' : 'backend/ApplicationController.java','接口源码',`已实现：${developed.map(endpoint => `${endpoint.method} ${endpoint.path}`).join('、')}。`]);
   const selectedPath = state.selectedFilePath || files[0][0];
@@ -179,12 +187,13 @@ export function applicationFilesPanel() {
 function pagePreviewContent(showServiceLinks) {
   const frontReady = state.frontendServiceRunning;
   const frontStarting = Boolean(state.serviceStarting?.frontend);
-  const backReady = state.backendServiceRunning || state.dataJourney?.config.backend === false;
+  const page = previewPage(state);
+  const backReady = !page?.dynamic || state.backendServiceRunning || state.dataJourney?.config.backend === false;
   const backStarting = Boolean(state.serviceStarting?.backend);
   const dataReady = pageDataReady(state);
   if (!frontReady) return `<div class="panel-empty">${frontStarting?'前端服务启动中，页面预览即将就绪。':'页面预览需要前端服务。'}${!frontStarting&&showServiceLinks?action('前往前端服务','service-open-frontend'):''}</div>`;
-  const backendNotice = backReady ? (state.isDemo ? portalContent() : `<div class="simple-card"><strong>${safe(primaryPageName(state))}</strong><p>${safe(state.description)}</p></div>`) : `<div class="notice">${backStarting?'后端服务启动中，数据接口即将可用。':'前端页面可预览；后端服务未启动，数据接口不可用。'}${dataReady?action('前往后端服务','service-open-backend'):'<p class="hint">完成接口开发后即可联调数据。</p>'}</div>`;
-  return `<div class="portal-shell"><aside><strong>${safe(state.name)}</strong><p>首页</p></aside><div class="preview-page-content">${backendNotice}</div></div>`;
+  const backendNotice = backReady ? (state.isDemo && page?.id === 'about' ? branchProfile() : state.isDemo && page?.id === 'home' ? portalContent() : `<div class="simple-card"><strong>${safe(primaryPageName(state))}</strong><p>${safe(state.description)}</p></div>`) : `<div class="notice">${backStarting?'后端服务启动中，数据接口即将可用。':'前端页面可预览；后端服务未启动，数据接口不可用。'}${dataReady?action('前往后端服务','service-open-backend'):'<p class="hint">完成接口开发后即可联调数据。</p>'}</div>`;
+  return `<div class="portal-shell"><aside><strong>${safe(state.name)}</strong>${state.dataJourney.pages.filter(item => state.completed.includes(item.name)).map(item => `<button type="button" data-select-debug-artifact="page" data-preview-page="${safe(item.id)}" aria-pressed="${item.id === page?.id}">${safe(item.name)}</button>`).join('')}</aside><div class="preview-page-content">${backendNotice}</div></div>`;
 }
 
 // 验收阶段的页面预览：与页面调试共用同一套地址栏和服务工具，验收失败时可在本视图恢复服务。

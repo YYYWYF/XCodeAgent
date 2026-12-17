@@ -10,17 +10,25 @@ const activeSteps = { mapping:[0,'需要处理'], orchestration:[0,'待编排'],
 
 // 已确认的技术规划即开发阶段承接的接口清单。
 export function developmentEndpoints(state) {
-  return state.dataJourney?.confirmed?.bindings || [];
+  const plan = state.dataJourney?.confirmed;
+  return plan?.configuration.backend ? plan.bindings : [];
 }
 
-// 预览与调试引用的主页面名称：跟随清单中的第一个页面，避免页面在清单阶段改名后被硬编码名称卡住。
+// 预览只在已完成的页面之间切换，首个完成的页面即可独立预览。
+export function previewPage(state) {
+  const pages = state.dataJourney?.pages || [];
+  const done = pages.filter(page => state.completed.includes(page.name));
+  return done.find(page => page.id === state.previewPageId) || done[0] || pages[0];
+}
+
+// 地址栏和验收反馈都跟随当前预览页面。
 export function primaryPageName(state) {
-  return state.dataJourney?.pages[0]?.name || '首页';
+  return previewPage(state)?.name || '首页';
 }
 
 // 页面预览的数据可用性：任一接口完成开发后即可联调数据，不依赖某个固定接口名。
 export function pageDataReady(state) {
-  return developmentEndpoints(state).some(endpoint => state.completed.includes(endpoint.name));
+  return developmentEndpoints(state).some(endpoint => endpoint.pageId === previewPage(state)?.id && state.completed.includes(endpoint.name));
 }
 
 // 单测结束后即可调试，验收前仍计为进行中。入口和调试器的切换列表共用此范围。
@@ -207,10 +215,19 @@ export function developmentTasks(state, name, kind) {
   return titles.map(title => ({ title, status }));
 }
 
-// 页面任务：生成后端时逐个实现接口的前端访问模块，再实现页面本身。
+// 前端消费两种工程的已确认契约，只有应用后端生成独立的接口任务。
+export function pageContracts(state, name) {
+  return (state.dataJourney?.confirmed?.bindings || []).filter(endpoint => endpoint.page === name);
+}
+
+// 静态页面只构建页面，有契约时同时生成访问模块。
+
 function pageTasks(state, name) {
-  if (!state.dataJourney.config.backend) return ['整理页面展示数据', `实现${name}页面和构建检查`];
-  const endpoints = developmentEndpoints(state).filter(endpoint => endpoint.page === name);
+  const endpoints = pageContracts(state,name);
+  if (!endpoints.length) return [`整理${name}静态内容与布局`, '实现页面内交互', '检查页面构建与展示'];
+  if (!state.dataJourney.config.backend) {
+    return [...endpoints.map(api => `封装${api.name}请求 · ${api.method} ${api.path}`), `实现${name}组件、响应绑定与异常处理`];
+  }
   return [...endpoints.map(endpoint => `实现${endpoint.name} API 客户端模块`), `实现${name}页面`];
 }
 
@@ -229,7 +246,7 @@ export function developmentFiles(state, name, kind) {
   if (kind === 'page') {
     const page = state.dataJourney.pages.find(item => item.name === name);
     const files = [`frontend/pages/${page.id}.tsx`];
-    if (developmentEndpoints(state).some(endpoint => endpoint.page === name)) files.push(state.isDemo ? 'frontend/services/newsApi.ts' : 'frontend/services/api.ts');
+    if (pageContracts(state,name).length) files.push(state.isDemo ? 'frontend/services/newsApi.ts' : 'frontend/services/api.ts');
     return files;
   }
   const source = developmentEndpoints(state).find(endpoint => endpoint.name === name)?.sources[0];
@@ -250,7 +267,7 @@ export function developmentOrderHint(state) {
   const config = state.dataJourney?.config;
   return config?.frontend !== false && config?.backend !== false
     ? '接口先行只是推荐顺序，页面和其他产物都可以直接开始。'
-    : '推荐顺序只是建议，可以从任意产物直接开始。';
+    : state.dataJourney?.confirmed?.bindings.length ? '页面开发将按已确认的 API 契约生成外部请求与组件。' : '按已确认的页面需求生成静态页面。';
 }
 
 // 根据交付范围决定需要构建和启动的服务。

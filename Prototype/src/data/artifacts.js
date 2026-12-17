@@ -29,6 +29,16 @@ export function designState(state, page) {
 
 export const designLabels = { done: '已生成', adjusted: '已调整', skipped: '已跳过', none: '未生成' };
 
+// 优先继续正在配置的设计稿，其次定位下一张待生成稿。全部处理后仍可回到交接步骤。
+export function currentDesignPage(state) {
+  const pages = stagePages(state);
+  const selected = pages.find(page => state.artifact === 'page:' + page.id);
+  const pending = pages.filter(page => designState(state,page) === 'none');
+  return (selected && (pending.includes(selected) || state.designInputs[selected.id]) ? selected : null)
+    || pages.find(page => state.designInputs[page.id] && !state.designResults[page.id]?.skipped)
+    || pending[0] || selected || pages.find(designed(state)) || pages[0];
+}
+
 // 进入计划前每个页面都应有明确的生成或跳过选择。
 export function designReady(state) {
   return Boolean(state.designStep) && stagePages(state).every(page => designState(state, page) !== 'none');
@@ -117,12 +127,13 @@ export function artifactTree(state) {
   const pages = stagePages(state);
   // 部分跳过时保留已生成的设计稿；进入计划后用独立视图打开，与页面开发详情分别高亮。
   const designs = pagesListed(state) ? pages.filter(page => designState(state, page) !== 'skipped') : [];
+  // 只根据真实配置草稿与生成结果判断进度，浏览页面不启动任务。
   if (designs.length) {
     groups.push({
       id: 'designs', name: 'UI设计稿', icon: 'image', total: designs.length, done: designs.filter(designed(state)).length,
       nodes: designs.map(page => ({
         key: `page:${page.id}`, paneView: phase === 0 ? '' : 'design', name: page.name, icon: 'image',
-        status: designLabels[designState(state, page)], dot: designed(state)(page) ? 'done' : 'pending'
+        dot: state.designInputs[page.id] ? 'active' : designed(state)(page) ? 'done' : 'pending'
       }))
     });
   }
@@ -136,19 +147,19 @@ export function artifactTree(state) {
       }))
     });
   }
-  const apis = plannedArtifacts ? journey.confirmed.bindings : [];
+  const apis = plannedArtifacts && journey.confirmed.configuration.backend ? journey.confirmed.bindings : [];
   if (apis.length) {
     const done = phase >= 2 ? apis.filter(api => state.completed.includes(api.name)).length : undefined;
     const nodes = apis.map(api => ({
       key: `api:${api.id}`, name: api.name, icon: 'api', tag: '新增',
-      dot: phase >= 2 ? devDot(state, api.name) : ''
+      dot: phase >= 2 ? devDot(state, api.name) : 'pending'
     }));
-    const group = journey.pages[0]?.name;
-    // 接口按所属页面分组；不生成前端的应用没有页面，接口直接平铺在接口分组下。
-    groups.push({
-      id: 'apis', name: '接口', icon: 'api', total: apis.length, done,
-      nodes: group ? [] : nodes, children: group ? [{ id: 'apis-page', name: group, total: apis.length, done, nodes }] : []
-    });
+    const children = journey.pages.map(page => {
+      const items = nodes.filter((node,index) => apis[index].pageId === page.id);
+      return {id:'apis-' + page.id,name:page.name,total:items.length,nodes:items,
+        done:phase >= 2 ? items.filter(item => item.dot === 'done').length : undefined};
+    }).filter(group => group.total);
+    groups.push({id:'apis',name:'接口',icon:'api',total:apis.length,done,nodes:[],children});
   }
   return groups;
 }

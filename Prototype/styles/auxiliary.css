@@ -31,9 +31,21 @@
 .aux-file-layout{display:grid;grid-template-columns:120px minmax(0,1fr);gap:15px}
 .aux-file-layout aside{border-right:1px solid var(--line)}
 .aux-file-layout textarea{min-height:300px}
-.aux-settings-nav{padding:10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
-.environment-variable-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 30px;align-items:center;gap:8px;margin:8px 0}
-.environment-variable-row button{padding:6px 0;border:0;background:transparent;font-size:18px;line-height:1}
+.aux-drawer-wide>.aux-body{padding:18px 20px;scrollbar-gutter:stable}
+.settings-group{display:grid;gap:12px}
+.settings-group+.settings-group{margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+.settings-group h3,.settings-group p,.settings-group label,.settings-summary{margin:0}
+.settings-facts{display:grid;gap:12px;margin:0}
+.settings-facts>div{display:grid;grid-template-columns:112px minmax(0,1fr);gap:12px}
+.settings-facts dt{color:var(--muted)}
+.settings-facts dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.settings-group .creation-appearance{row-gap:10px}
+.settings-summary{display:grid;grid-template-columns:max-content 1fr;gap:8px 18px;align-items:baseline}
+.settings-summary dt{color:var(--muted)}
+.settings-summary dd{min-width:0;margin:0;display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}
+.settings-tech-group{display:grid;gap:8px;padding:12px;border:1px solid var(--line)}
+.settings-tech-group h4{margin:0;font-size:13px}
+.settings-footer{display:flex;justify-content:flex-end;padding:12px 20px;border-top:1px solid var(--line)}
 .aux-detail select{width:100px;flex:0 0 100px}
 .aux-overlay{z-index:8}
 .aux-overlay .dialog-body{padding:12px 20px 20px}

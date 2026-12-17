@@ -16,5 +16,5 @@ export function portalDesignData() {
 
 // 用简洁线框表达视频中的新闻门户。
 export function portalContent() {
-  return `<div class="portal-content">${categories.map(([name,items])=>`<section class="portal-section"><h3>${name}</h3>${items.map(([title,summary],i)=>`<article><strong><span class="tag">${i+1}</span> ${title}</strong><p>${summary}</p><p>${summary} 相关团队将持续关注进展，并结合实际情况推进后续工作。</p><small>${name}　发布日期：2024-03-01　来源：数据中心</small></article>`).join('')}</section>`).join('')}</div>`;
+  return `<div class="portal-content">${categories.map(([name,items])=>`<section class="portal-section"><h3>${name}</h3>${items.map(([title,summary],i)=>`<article><details><summary><strong><span class="tag">${i+1}</span> ${title}</strong></summary><p>${summary} 相关团队将持续关注进展，并结合实际情况推进后续工作。</p></details><p>${summary}</p><small>${name}　发布日期：2024-03-01　来源：数据中心</small></article>`).join('')}</section>`).join('')}</div>`;
 }

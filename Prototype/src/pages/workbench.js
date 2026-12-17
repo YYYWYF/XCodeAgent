@@ -23,7 +23,7 @@ const documents = {
 
 // 保留跨阶段的公共功能入口，图标按功能语义统一使用线框 SVG。
 function rail() {
-  const main = [['history','对话管理'],['data','数据源'],['external','外部 API'],['async','异步任务'],['tide','潮汐任务']];
+  const main = [['history','对话管理'],...(state.dataJourney?.typeLocked && !state.dataJourney.config.backend ? [] : [['data','数据源']]),['external','外部 API'],['async','异步任务'],['tide','潮汐任务']];
   const bottom = [['files','文件'],['skills','技能'],['settings','设置']];
   const buttons = items => items.map(([id,title])=>`<button data-pane="${id}" class="${state.pane===id?'active':''}" title="${title}" aria-label="${title}">${icon(id)}</button>`).join('');
   return `<aside class="session-rail" aria-label="工作台功能导航"><div class="rail-primary">${buttons(main)}</div><span class="rail-spacer"></span><div class="rail-secondary">${buttons(bottom)}<span class="rail-user">S</span></div></aside>`;

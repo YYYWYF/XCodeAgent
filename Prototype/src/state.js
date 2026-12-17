@@ -3,7 +3,7 @@
 // 新建应用、进入演示案例和首次加载共用的项目内状态；工作区里随项目变化的字段集中在这里，各处不再手写重置清单。
 export function blankProjectState() {
   return {
-    name: '', description: '', projectPath: '', hasProject: false, isDemo: false,
+    name: '', description: '', projectPath: '', repoUrl: '', appIcon: '应用', hasProject: false, isDemo: false,
     phase: 0, reached: 0, pendingPhase: 0, requirementImport: null, dataJourney: null,
     // 工作台的选中项：view 是工作区页签，artifact 是产物树节点（空串表示阶段概览），paneView 是产物内的设计稿或调试视图，drawer 是右侧抽屉。
     view: 'artifacts', artifact: '', paneView: '', drawer: null, section: '概览', treeCollapsed: { materials:true }, treeQuery: '', focusItem: '',
@@ -15,19 +15,17 @@ export function blankProjectState() {
     mappingManualFields: {}, fieldMappings: {}, mappingHints: {},
     testStep: 0, performanceSkipped: false, reviewStep: 0, accepted: false, released: false, releaseNote: '', acceptanceReminderDismissed: false,
     productivityMethod: '', previousEffort: '', studioEffort: '',
-    layout: '左侧导航', useHeader: true, useFooter: false, pageTracking: false, apiTracking: false,
     databases: [], database: '', databaseTables: {}, databaseConfigs: {}, databaseTableFields: {},
     domains: [], domain: '', domainApis: {}, domainConfigs: {}, externalCreate: null,
     frontendServiceRunning: false, backendServiceRunning: false, serviceStarting: { frontend:false, backend:false },
-    pageDebugUrl: 'http://localhost:5173', debugServiceMenuOpen: false, debugLogOpen: false,
+    previewPageId:'', pageDebugUrl: '', debugServiceMenuOpen: false, debugLogOpen: false,
     serviceLogs: {frontend:[],backend:[]}, serviceLogFollowing: {frontend:true,backend:true}, serviceRepairStep: '', serviceFailure: '',
     apiDebug: null, debugDrafts: {},
     selectedFilePath: 'docs/requirement-spec.md', debugEndpointId: '',
     acceptancePreflightStatus: 'idle', acceptancePreflightOriginPhase: null, acceptancePreflightServices: {frontend:'idle',backend:'idle'},
     acceptancePreflightError: '', acceptancePreflightRun: 0,
     pane: '', auxModal: '', auxDetail: '', modal: '', versionMenu: false,
-    sessionTab: '常规对话', queueTab: '进行中',
-    environmentVariables: []
+    sessionTab: '常规对话', queueTab: '进行中'
   };
 }
 

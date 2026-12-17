@@ -1,11 +1,15 @@
-/* 新建应用的工程选择卡片。 */
-.create-layer h3,
-.create-layer .check { margin: 0; }
-#create-form [hidden] { display: none; }
-
-.create-body .create-module { margin: 7px 0; padding: 10px 12px; }
-.create-body .create-module .create-layer h3,
-.create-body .create-module > h3 { margin: 0; font-size: 14px; line-height: 1.45; }
-.create-body .create-module .create-layer { min-height: 25px; }
-/* 模块下方只用一行提示说明对应的技术参数去哪里配置。 */
-.create-body .create-module .create-module-fields > .hint { margin: 6px 0 0; }
+/* 应用外观并排展示，窄窗口自动换行。 */
+.creation-appearance { display:flex; flex-wrap:wrap; align-items:flex-start; gap:10px 32px; margin-top:14px; }
+.creation-appearance > div { display:grid; gap:5px; }
+.creation-appearance #app-icon-label,
+.creation-appearance label[for="primary-color"] { margin:0; font-weight:600; }
+.creation-appearance .icon-choices { padding:0; border:none; min-height:42px; }
+.theme-picker { display:flex; gap:12px; align-items:center; min-height:42px; }
+.theme-picker button { display:flex; align-items:center; gap:6px; padding:0; border:0; background:transparent; }
+.theme-picker button span { display:grid; place-items:center; width:26px; height:26px; background:var(--accent); color:var(--surface); }
+.theme-picker button:nth-child(2) span { background:var(--muted); }
+.theme-picker button:nth-child(3) span { background:var(--soft); color:var(--text); border:1px solid var(--line); }
+.theme-picker button:hover span { outline:1px solid var(--line); outline-offset:2px; }
+.theme-picker button[aria-pressed=true] span { outline:2px solid var(--text); outline-offset:2px; }
+.theme-picker button[aria-pressed=true] span::after { content:"✓"; font-weight:bold; }
+.theme-picker #primary-color { width:104px; font:14px monospace; }

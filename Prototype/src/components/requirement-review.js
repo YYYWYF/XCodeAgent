@@ -161,12 +161,12 @@ function clarificationCard(review, question) {
 function htmlPrototypeWireframe(material) {
   const sections = ['行情聚焦','战略推动','一线扫描','文化故事'];
   return `<div class="req-html-prototype" aria-label="苏州分行门户首页原型预览">
-    <div class="req-html-prototype-head"><div><strong>门户首页</strong><span class="muted">${safe(material.name)} · HTML 原型</span></div></div>
+    <div class="req-html-prototype-head"><div><strong>苏州分行门户</strong><span class="muted">${safe(material.name)} · HTML 原型</span></div></div>
     <div class="req-html-frame">
       <header class="req-html-frame-header"><strong>苏州分行门户</strong><span>首页</span></header>
       <div class="req-html-frame-body">
         <aside class="req-html-menu"><strong>应用菜单</strong><span>首页</span></aside>
-        <main class="req-html-main"><div class="req-html-page-title"><h3>门户首页</h3><span class="muted">新闻资讯</span></div>
+        <main class="req-html-main"><h3>分行简介</h3><p>分行概况　发展历程　企业文化　联系方式</p><div class="req-html-page-title"><h3>新闻资讯</h3></div>
           <div class="req-html-section-grid">${sections.map((title,index)=>`<section class="req-html-section"><div class="req-html-section-title"><strong>${title}</strong><span>查看全部　›</span></div>${[0,1].map(row=>`<div class="req-html-news-row"><b>0${row+1}</b><div><i class="req-html-skeleton is-title"></i><i class="req-html-skeleton"></i><i class="req-html-skeleton is-short"></i></div></div>`).join('')}</section>`).join('')}</div>
         </main>
       </div>

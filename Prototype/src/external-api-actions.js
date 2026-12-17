@@ -1,3 +1,4 @@
+import { domainInUse, serviceOrigin } from './data/frontend-domain.js';
 import { state } from './state.js';
 import { toast } from './components/feedback.js';
 import { operationInUse } from './components/external-api-workspace.js';
@@ -41,6 +42,10 @@ export function submitExternalBasic(form, render) {
   let url;
   try { url = operationAddress(address,workspace?.base || state.domainConfigs[state.domain]?.url); }
   catch (error) { toast(error.message); return; }
+  if (domainInUse(state,state.domain) && new URL(url).origin !== serviceOrigin(state.domainConfigs[state.domain]?.url || '')) {
+    toast('接口须使用当前接口域的地址，请填写相对路径。');
+    return;
+  }
   const list = state.domainApis[state.domain];
   if (list.some(item => item !== current?.operation && item.method === method && item.url === url)) { toast('该请求方式和接口路径已存在。'); return; }
   if (!editing) {

@@ -15,11 +15,11 @@ body,body.workbench-page{height:auto;min-height:100vh;overflow:auto;background:#
 #app .dialog-head,#app .dialog-foot{flex:0 0 auto}
 #app .dialog-body{flex:1 1 auto;min-height:0;overflow:auto}
 #annotation-lines{position:absolute;inset:0;width:1760px;height:900px;overflow:visible;pointer-events:none;z-index:6}
-#annotation-lines path{fill:none;stroke:#d94e35;stroke-width:1.5}
-#annotation-lines circle{fill:#d94e35}
+#annotation-lines path{fill:none;stroke:#c91818;stroke-width:1;stroke-linejoin:round}
+#annotation-lines circle{fill:#c91818}
 #annotation-notes{position:absolute;left:1464px;top:0;width:280px;height:900px;pointer-events:none}
-.annotation-note{position:absolute;left:0;display:flex;align-items:flex-start;gap:8px;width:270px;color:#a43b29;font-size:13px;line-height:1.5}
-.annotation-number{display:grid;flex:0 0 23px;height:23px;place-items:center;border-radius:50%;background:#d94e35;color:#fff;font-weight:600}
+.annotation-note{position:absolute;left:0;display:flex;align-items:flex-start;gap:8px;width:270px;color:#b51414;font-size:13px;line-height:1.5}
+.annotation-number{display:grid;flex:0 0 23px;height:23px;place-items:center;border-radius:50%;background:#c91818;color:#fff;font-weight:600}
 .annotation-text{padding:2px 0}
 /* 画布尺寸固定，浏览器窄时使用滚动条，不触发页面布局切换。 */
 @media(max-width:1120px){

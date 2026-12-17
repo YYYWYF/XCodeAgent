@@ -1,7 +1,7 @@
 import { state, safe } from '../state.js';
 import { action, aiEditButton } from '../components/video-common.js';
 import { artifactHeader, specTable } from '../components/artifact-detail.js';
-import { designGuide, designProgressStrip } from '../components/design-guide.js';
+import { designHeaderActions, designProgressStrip } from '../components/design-guide.js';
 import { importedRequirementPanel, importedSourcePanel, inClarificationDrawer, legacyRequirementPanel, unresolvedCount } from '../components/requirement-review.js';
 import { pageDescription } from '../data/artifacts.js';
 
@@ -15,11 +15,12 @@ export function requirementDocument() {
   const tag = draft ? (pending ? `待澄清 ${pending}` : '草稿待确认') : '已确认';
   // 对话收起时只突出当前能执行的动作，重新打开后在最后一条回答下继续。
   const actions = state.phase !== 0 ? '<span class="tag">只读</span>'
+    : !draft ? designHeaderActions()
     : inClarificationDrawer() ? ''
     : pending ? `<button type="button" class="primary" data-drawer="chat" data-key="${requirementKey}">继续澄清（${pending}）</button>`
     : aiEditButton(requirementKey) + (draft ? action('确认需求文档', 'requirement-confirm', 'class="primary"') : '');
-  // 确认前只放步骤条，确认后换成带当前步骤的卡片。
-  const guide = state.phase === 0 ? (draft ? designProgressStrip() : designGuide()) : '';
+  // 步骤条只展示进度，所有阶段按钮集中在标题区。
+  const guide = state.phase === 0 ? designProgressStrip() : '';
   const hasMaterials = imported && Object.keys(state.requirementImport.materials).length > 0;
   return `${artifactHeader({ crumbs: ['文档', '需求文档'], glyph: 'file', title: '需求文档', tag, meta: hasMaterials ? 'requirement-spec.md · 含需求材料' : 'requirement-spec.md', actions })}${guide}${imported ? importedRequirementPanel() : legacyRequirementPanel()}`;
 }

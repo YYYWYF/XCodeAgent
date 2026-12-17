@@ -5,6 +5,7 @@ import { designProgressStrip, designStepActions } from '../components/design-gui
 import { designLabels, designState, stagePages, pageDescription } from '../data/artifacts.js';
 import { designInput, referenceFiles, selectedBasis, templates } from '../design-actions.js';
 import { pageSpecTable } from './video-design.js';
+import { branchProfile } from '../../showcase/branch-profile.js';
 import { portalContent, portalDesignData } from '../../showcase/portal-preview.js';
 
 // 版式缩略图只表达布局，不加载外部资源。
@@ -116,10 +117,11 @@ function designPreview(page) {
   const info = pageDescription(state,page);
   const sections = info.functions.map(item => item.text);
   const body = result.mode === 'template' ? layoutPreview(page,layout,info)
+    : state.isDemo && page.id === 'about' ? branchProfile()
     : state.isDemo && page.id === 'home' ? portalContent()
     : `<div class="portal-content">${[info.purpose,...sections].map((text,index) =>
       `<section class="portal-section"><h3>${safe(info.functions[index-1]?.label || page.name)}</h3><article>${safe(text)}</article></section>`).join('')}</div>`;
-  const edit = state.designStep ? aiEditButton('page:' + page.id) : '';
+  const edit = state.phase !== 0 && state.designStep ? aiEditButton('page:' + page.id) : '';
   const source = result.mode === 'reference' ? `<button type="button" data-node="material:${result.key}" class="req-link">查看参考材料</button>` : '';
   return `<section class="artifact-section design-preview-section">${sectionHeading('image',safe(page.name) + ' · 设计稿',`<div class="design-tools">${source}${edit}</div>`)}
     ${result.feedback ? `<p class="muted">本次调整 · ${safe(result.feedback)}</p>` : ''}
@@ -130,7 +132,7 @@ function designPreview(page) {
 export function designWorkspace(page) {
   const pages = stagePages(state);
   const header = artifactHeader({ crumbs:['设计阶段','UI 设计稿'], glyph:'image', title:'UI 设计稿',
-    actions:designStepActions() });
+    actions:(state.designStep ? '<button type="button" data-node="doc:requirement">查看需求文档</button>' : '') + designStepActions(['done','adjusted'].includes(designState(state,page)) ? aiEditButton('page:' + page.id) : '') });
   const description = `<section class="artifact-section">${sectionHeading('page',safe(page.name) + ' · 页面说明')}${pageSpecTable(page)}</section>`;
   return `${header}${designProgressStrip()}<section class="artifact-section">
     ${sectionHeading('files','设计稿清单',`<span class="section-count">共 ${pages.length} 个页面</span>`)}

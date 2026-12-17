@@ -5,6 +5,7 @@ import { icon } from './icons.js';
 import { databaseTableColumns } from '../data/data-journey.js';
 
 import { externalOperationDetail, externalResources } from './external-api-workspace.js';
+import { applicationSettings } from './application-settings.js';
 
 const labels = {
   history: ['对话管理', '每个产物的修改对话单独保存，可随时回到对应产物继续'],
@@ -14,14 +15,9 @@ const labels = {
   external: ['外部 API', '已登记的接口域与外部接口，按出入参粒度绑定'],
   files: ['文件', '管理 Agent 的角色与工作方式'],
   skills: ['技能', '查看用户和内置技能'],
-  settings: ['应用设置', '应用基础能力与环境配置']
+  settings: ['应用设置', '查看应用信息和技术配置，调整应用外观。']
 };
 const taskNames = [];
-
-// 环境变量行按保存顺序渲染；输入即时回写状态，删除按钮按行序号移除。
-function environmentVariableRows() {
-  return state.environmentVariables.map((variable, index) => `<div class="environment-variable-row"><input aria-label="变量名" placeholder="变量名，如 API_BASE_URL" data-env-index="${index}" data-env-field="name" value="${safe(variable.name)}"><input aria-label="变量值" placeholder="取值" data-env-index="${index}" data-env-field="value" value="${safe(variable.value)}"><button type="button" data-aux="environment-remove" data-index="${index}" aria-label="删除环境变量">×</button></div>`).join('');
-}
 
 // 渲染跨阶段使用的侧边抽屉内容。
 function drawerContent() {
@@ -36,12 +32,7 @@ function drawerContent() {
   if (state.pane === 'external') return externalResources();
   if (state.pane === 'files') return `<div class="aux-file-layout"><aside><strong>核心文件</strong><button class="aux-row">AGENTS.md</button></aside><div><div class="aux-actions"><strong>AGENTS.md</strong><button data-aux="save-file">保存</button></div><p class="hint">环境文件</p><label for="agent-file">内容</label><textarea id="agent-file" rows="16">${safe(state.agentFile)}</textarea></div></div>`;
   if (state.pane === 'skills') return `<div class="aux-tabs"><button data-aux="skills-user" class="${state.skillTab==='用户'?'active':''}">用户</button><button data-aux="skills-built-in" class="${state.skillTab==='内置'?'active':''}">内置</button></div><label for="skill-search">搜索技能</label><input id="skill-search" placeholder="搜索技能"><p class="aux-empty">${state.skillTab==='用户'?'暂无用户技能':'内置技能将在此展示'}</p>`;
-  if (state.pane === 'settings') {
-    const config = state.dataJourney?.confirmed?.configuration;
-    const auth = config?.bankLogin ? '一事通认证' : '未启用';
-    const authSummary = state.dataJourney?.config.backend ? `<h3>登录与权限</h3><p>登录认证 · ${auth}　权限管理 · ${config?.permissions ? '启用' : '未启用'}</p><p class="hint">在计划阶段的技术配置中调整。</p>` : '';
-    return `<form id="settings-form"><div class="aux-settings-nav">基础信息　 /　导航模式　 /　认证　 /　页面埋点　 /　接口埋点　 /　环境变量</div><h3>基础信息</h3><label for="settings-name">应用名称</label><input id="settings-name" required value="${safe(state.name)}"><label for="settings-desc">应用场景</label><textarea id="settings-desc">${safe(state.description)}</textarea><h3>导航模式</h3><div class="inline-options"><label><input type="radio" name="layout" value="左侧导航" ${state.layout==='左侧导航'?'checked':''}>左侧导航</label><label><input type="radio" name="layout" value="顶部导航" ${state.layout==='顶部导航'?'checked':''}>顶部导航</label><label><input type="radio" name="layout" value="混合导航" ${state.layout==='混合导航'?'checked':''}>混合导航</label></div><label class="check"><input type="checkbox" name="header" ${state.useHeader?'checked':''}>开启头部</label><label class="check"><input type="checkbox" name="footer" ${state.useFooter?'checked':''}>开启底部</label>${authSummary}<h3>埋点</h3><label class="check"><input type="checkbox" name="pageTracking" ${state.pageTracking?'checked':''}>页面埋点</label><label class="check"><input type="checkbox" name="apiTracking" ${state.apiTracking?'checked':''}>接口埋点</label><h3>环境变量</h3><button type="button" data-aux="environment-add">＋ 新增环境变量</button>${environmentVariableRows()}<div class="aux-actions"><button class="primary">保存设置</button></div></form>`;
-  }
+  if (state.pane === 'settings') return applicationSettings(state);
   return '';
 }
 
@@ -59,8 +50,8 @@ function detail() {
 function auxModal() {
   if (!state.auxModal) return '';
   const database = state.auxModal === 'database-new' || state.auxModal === 'database-settings';
-  const domain = state.auxModal === 'domain-new' || state.auxModal === 'domain-settings';
-  const title = database ? (state.auxModal==='database-new'?'新建数据库连接':'连接设置') : domain ? (state.auxModal==='domain-new'?'新增域':'域设置') : '添加数据表';
+  const domain = state.auxModal.startsWith('domain-');
+  const title = database ? (state.auxModal==='database-new'?'新建数据库连接':'连接设置') : domain ? (state.auxModal==='domain-settings'?'域设置':'新增域') : '添加数据表';
   const content = database ? databaseConnectionForm()
     : domain ? externalDomainForm()
     : `<p>为「${safe(state.database)}」登记要引用的存量数据表。</p><label for="existing-table">表名 *</label><input id="existing-table" name="tableName" required maxlength="64"><label for="existing-fields">字段名 *</label><input id="existing-fields" name="fields" placeholder="多个字段请用逗号分隔" required>`;
@@ -96,5 +87,6 @@ function databaseConnectionForm() {
 export function auxiliaryDrawer() {
   if (!state.pane || !labels[state.pane]) return '';
   const [title, subtitle] = labels[state.pane];
-  return `<section class="aux-drawer ${state.pane==='settings'?'aux-drawer-wide':''}" aria-label="${title}"><header><div><strong>${title}</strong><small>${subtitle}</small></div><button data-aux="close" aria-label="关闭辅助抽屉">×</button></header><div class="aux-body">${drawerContent()}</div></section>${detail()}${auxModal()}`;
+  const settings = state.pane === 'settings';
+  return `<section class="aux-drawer ${settings?'aux-drawer-wide':''}" aria-label="${title}"><header><div><strong>${title}</strong><small>${subtitle}</small></div><button data-aux="close" aria-label="关闭辅助抽屉">×</button></header><div class="aux-body" ${settings?'data-keep-scroll="settings"':''}>${drawerContent()}</div>${settings?'<footer class="settings-footer"><button class="primary" type="submit" form="settings-form">保存设置</button></footer>':''}</section>${detail()}${auxModal()}`;
 }

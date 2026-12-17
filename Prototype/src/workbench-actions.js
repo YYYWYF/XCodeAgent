@@ -4,7 +4,7 @@ import { toast } from './components/feedback.js';
 import { confirmDataPlan, handleDataAction } from './data-journey-actions.js';
 import { applyApiInventoryFeedback, handleInventoryAction } from './api-inventory-actions.js';
 import { inventoryPageFor } from './data/data-journey.js';
-import { addChat, artifactByKey, artifactName, designReady, designState, stagePages } from './data/artifacts.js';
+import { addChat, artifactByKey, artifactName, currentDesignPage, designReady, designState, stagePages } from './data/artifacts.js';
 import { handleDesignAction } from './design-actions.js';
 import { unresolvedCount } from './components/requirement-review.js';
 import { reviseImportedRequirementDocument, reviseRequirementWithAgent } from './requirement-import.js';
@@ -33,11 +33,17 @@ export function goOverview() {
 }
 
 // 选中产物树节点：跳到对应产物详情，并按阶段自动打开需要处理的抽屉。
-export function selectArtifact(key) {
+export function selectArtifact(key, resume = false) {
+  // 从目录继续当前设计步骤，显式查看原文和回退仍打开需求文档。
+  const resumeDesign = resume && key === 'doc:requirement' && state.phase === 0 && state.designStep;
+  if (resumeDesign) {
+    const page = currentDesignPage(state);
+    if (page) key = 'page:' + page.id;
+  }
   const kind = key.slice(0, key.indexOf(':'));
   const id = key.slice(kind.length + 1);
   if (state.artifact !== key || state.paneView || state.view !== 'artifacts') state.section = '';
-  state.view = 'artifacts'; state.paneView = ''; state.drawer = null;
+  state.view = 'artifacts'; state.paneView = resumeDesign ? 'requirement-progress' : ''; state.drawer = null;
   if (kind === 'material' && state.requirementImport) {
     state.requirementImport.sourceKind = id.slice(0, id.indexOf(':'));
     state.requirementImport.sourceScreenshotIndex = Number(id.slice(id.lastIndexOf(':') + 1)) || 0;
@@ -211,7 +217,7 @@ export function submitChat(render) {
     const journey = state.dataJourney;
     let text;
     // 技术配置是表单，直接修改即可；清单确认阶段把常见意见落成清单调整；其余阶段按草稿或确认稿回复。
-    if (journey.stage === 'config') text = '请直接在技术配置表单中修改，确认后生成页面/API 清单。';
+    if (journey.stage === 'config') text = '请直接在技术配置表单中修改，确认后生成API契约清单。';
     else if (journey.stage === 'inventory-review' && !journey.draft) text = applyApiInventoryFeedback(value);
     else if (journey.draft && journey.draft !== journey.confirmed) {
       journey.revisionFeedback = value;
@@ -247,6 +253,15 @@ export function handleAction(name, render, button) {
   switch (name) {
     case 'choose-folder': toast('请在项目目录中填写本地路径。'); return;
     case 'refresh-artifacts': toast('产物已刷新。'); return;
+    case 'design-return-to-start':
+      if (state.phase !== 0 || !state.designStep) return;
+      // 只撤回需求确认，保留澄清记录、逐页设计稿和待选材料。
+      state.designStep = 0;
+      selectArtifact('doc:requirement');
+      render();
+      document.querySelector('.work-center')?.scrollTo(0,0);
+      document.querySelector('[data-action="requirement-confirm"]')?.focus({preventScroll:true});
+      return;
     case 'requirement-confirm':
       // 兜底提示：正常情况下按钮在待澄清时已禁用，这里防止其他入口触发静默失败。
       if (unresolvedCount()) { toast(`还有 ${unresolvedCount()} 项澄清未完成，请在右侧对话确认。`); return; }
@@ -270,7 +285,13 @@ export function handleAction(name, render, button) {
       if (!designReady(state)) { toast('请先生成 UI 设计稿，或跳过 UI 设计。'); return; }
       if (state.dataJourney && !state.dataJourney.apiInventoryGenerated) {
         // 将设计阶段已确认的页面交给技术规划，保留用户填写的名称和路由。
-        state.dataJourney.pages = stagePages(state).map(({id,name,path}) => ({id,name,path}));
+        const journey = state.dataJourney;
+        journey.pages = stagePages(state).map(({id,name,path}) => ({
+          id,name,path,dynamic:journey.apiInventory.some(api => api.pageId === id)
+        }));
+        // 设计阶段移除页面时，同步撤下该页的预置契约。
+        journey.apiInventory = journey.apiInventory.filter(api => journey.pages.some(page => page.id === api.pageId));
+        journey.bindings = journey.bindings.filter(row => journey.apiInventory.some(api => api.id === row.apiId));
       }
       enterPhase(1);
       break;
@@ -344,7 +365,7 @@ export function handleAction(name, render, button) {
     case 'dev-start': startDevelopment(button?.dataset.name, button?.dataset.kind); break;
     case 'review-changes':
       state.view = 'code';
-      state.selectedFilePath = state.artifact.startsWith('page:') ? 'frontend/pages/home.tsx' : 'backend/NewsController.java';
+      state.selectedFilePath = state.artifact.startsWith('page:') ? `frontend/pages/${state.artifact.slice(5)}.tsx` : 'backend/NewsController.java';
       break;
     case 'open-preview': if (state.phase===5) { state.view = 'preview'; state.pane = ''; } else openDebug('page', render); break;
     case 'open-debug': openDebug('api', render); break;
@@ -407,7 +428,7 @@ export function handleAction(name, render, button) {
       const value=document.querySelector('#accept-feedback')?.value.trim();
       if (!value) { toast('请填写验收意见。'); return; }
       // 验收意见回到开发阶段，作为页面产物的修改对话继续处理。
-      const page = developmentTargets(state).find(item => item.kind === 'page');
+      const page = developmentTargets(state).find(item => item.kind === 'page' && item.name === primaryPageName(state));
       state.accepted=false;
       enterPhase(2);
       if (page) {

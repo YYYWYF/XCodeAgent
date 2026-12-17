@@ -1,6 +1,10 @@
+import { sampleRequirements } from './requirement-case.js';
+import { externalResourceId, operationConfig } from '../src/data/external-api.js';
 import { createDataJourney, draftDataPlan } from '../src/data/data-journey.js';
+import { settleTechConfig } from '../src/data/tech-config.js';
 import { portalNewsApis, portalNewsColumns, portalNewsDemoForms, portalNewsExternal, portalNewsTable } from './portal-news.js';
 import { orchestrationSample, resolveOrchestrationResources } from '../src/data/orchestration.js';
+import { blankProjectState } from '../src/state.js';
 
 // AI 辅助说明按字段展示，只在需要核对的映射旁展开。
 // warn = 未找到映射、留待人工填写；info = AI 已填但置信度不高，建议核对。
@@ -22,43 +26,124 @@ export function prefillShowcaseAnswers(review) {
   }
 }
 
-// 装载可编辑的资源与绑定值，保留创建表单产生的工程配置和各阶段确认状态。
+// 初始化演示页面和待核对的契约，资源及绑定留到数据来源步骤填充。
 export function showcaseProjectData(journey) {
+  journey.pages = [
+    {id:'about',name:'分行简介',path:'/page/about',dynamic:false},
+    {id:'home',name:'新闻资讯',path:'/page/home',dynamic:true}
+  ];
+  journey.apiInventory = portalNewsApis.map(({ source, ...api }) => ({...structuredClone(api),pageId:'home'}));
+  journey.bindings = portalNewsApis.map(({ id }) => ({apiId:id, sourceType:'', resourceId:'', configured:false}));
+  return {...portalNewsDemoForms.release, isDemo:true};
+}
+
+// 在纯前端技术配置中提供可选的演示域，接口等到来源绑定再登记。
+export function prepareShowcaseDomain(state) {
+  const journey = state.dataJourney;
+  if (!state.isDemo || journey.config.backend || journey.typeLocked || journey.showcaseDomain) return;
+  const { domain, backendUrl } = portalNewsExternal;
+  journey.showcaseDomain = domain;
+  if (!state.domains.includes(domain)) {
+    state.domains.push(domain);
+    state.domainApis[domain] = [];
+    state.domainConfigs[domain] = {url:backendUrl};
+  }
+  state.domain ||= domain;
+  journey.config.backendDomain ||= domain;
+}
+
+// 首次进入来源绑定时按已确认的工程类型预填案例，回退不覆盖用户调整。
+export function prepareShowcaseSources(state) {
+  const journey = state.dataJourney;
+  if (!state.isDemo || !journey.typeLocked || journey.showcaseSourcesPrepared) return;
+  if (!journey.config.backend && journey.config.backendDomain !== journey.showcaseDomain) return;
+  journey.showcaseSourcesPrepared = true;
+  if (journey.config.backend) prepareBackendDemo(state);
+  else prepareFrontendDemo(state);
+}
+
+// 登记前后端案例使用的数据库和外部接口，保留用户提前登记的同名资源。
+function prepareBackendDemo(state) {
+  const journey = state.dataJourney;
   const { database, name:table, connection } = portalNewsTable;
   const { domain, operations } = portalNewsExternal;
-  const resourceIds = Object.fromEntries(Object.entries(operations).map(([key, api]) => [key, `api:${domain}/${api.method} ${api.url}`]));
-  journey.verification = Object.fromEntries(Object.values(resourceIds).map(id => [id, 'passed']));
-  if (journey.pages[0]) journey.pages[0].name = '门户首页';
-  if (journey.config.backend) {
-    journey.apiInventory = portalNewsApis.map(({ source, ...api }) => structuredClone(api));
-    journey.bindings = portalNewsApis.map(({ id, source }) => ({
-      apiId:id, sourceType:source.type, configured:true,
-      resourceId:source.operation ? resourceIds[source.operation] : source.type === 'table' ? `table:${database}/${table}` : ''
-    }));
+  const rows = portalNewsApis.filter(api => journey.bindings.some(row => row.apiId === api.id));
+  if (rows.some(api => ['table','custom'].includes(api.source.type))) {
+    if (!state.databases.includes(database)) state.databases.push(database);
+    state.database ||= database;
+    state.databaseConfigs[database] ??= {...connection};
+    const tables = state.databaseTables[database] ??= [];
+    if (!tables.includes(table)) tables.push(table);
+    const fields = state.databaseTableFields[database] ??= {};
+    fields[table] ??= structuredClone(portalNewsColumns);
   }
-  return {
-    ...portalNewsDemoForms.release, isDemo:true,
-    databases:[database], database, databaseTables:{ [database]:[table] },
-    databaseTableFields:{ [database]:{ [table]:structuredClone(portalNewsColumns) } },
-    databaseConfigs:{ [database]:{ ...connection } },
-    domains:[domain], domain, domainApis:{ [domain]:structuredClone(Object.values(operations)) }
-  };
+  for (const {id, source} of rows) {
+    const binding = journey.bindings.find(row => row.apiId === id);
+    let resourceId = source.type === 'table' ? `table:${database}/${table}` : '';
+    if (source.operation) {
+      const api = operations[source.operation];
+      if (!state.domains.includes(domain)) {
+        state.domains.push(domain);
+        state.domainConfigs[domain] = {url:portalNewsExternal.backendUrl};
+      }
+      state.domain ||= domain;
+      resourceId = registerShowcaseApi(state,domain,api);
+    }
+    Object.assign(binding,{sourceType:source.type,resourceId,configured:true});
+  }
+}
+
+// 按请求方式和完整地址复用已登记接口，并记录新加演示接口的验证结果。
+function registerShowcaseApi(state, domain, api) {
+  const operations = state.domainApis[domain] ??= [];
+  const existing = operations.find(item => item.method === api.method && item.url === api.url);
+  if (existing) return externalResourceId(domain,existing);
+  operations.push(structuredClone(api));
+  const id = externalResourceId(domain,api);
+  state.dataJourney.verification[id] = 'passed';
+  return id;
+}
+
+// 纯前端案例预留删除接口，其他接口按已有服务的定义和调试样例登记。
+function prepareFrontendDemo(state) {
+  const journey = state.dataJourney;
+  const apis = structuredClone(portalNewsExternal.direct.filter(api => journey.bindings.some(row => row.apiId === api.contractId)));
+  for (const api of apis) {
+    const row = journey.bindings.find(item => item.apiId === api.contractId);
+    if (api.contractId === 'news-delete') {
+      const inventoryApi = journey.apiInventory.find(item => item.id === api.contractId);
+      inventoryApi.contract = { method:api.method, path:api.url, input:'id', output:'success' };
+      row.sourceType = 'planned';
+      continue;
+    }
+    // 直接调用的调试样例按路径、查询、请求体分别预填。
+    const config = operationConfig(api);
+    const sample = portalNewsExternal.samples[api.method];
+    for (const row of [...config.path,...config.query]) row.value = String(sample.params[row.name]);
+    config.requestBody = sample.body ? JSON.stringify(sample.body,null,2) : '';
+    config.responseBody = JSON.stringify(sample.response,null,2);
+    api.config = config;
+    api.url = journey.config.backendUrl + api.url;
+    row.resourceId = registerShowcaseApi(state,journey.config.backendDomain,api);
+  }
 }
 
 // 已完成版本的各阶段产物与状态保持一致。
 export function completedDemo(project) {
-  const journey = createDataJourney(new URLSearchParams('generate-frontend=on&generate-backend=on'));
+  const { primaryColor, repoUrl } = portalNewsDemoForms.creation;
+  const journey = createDataJourney(primaryColor);
   const demo = {
-    ...project, ...showcaseProjectData(journey), dataJourney:journey, hasProject:true,
-    layout: '左侧导航', useHeader: true,
+    ...blankProjectState(), ...project, ...showcaseProjectData(journey), dataJourney:journey, hasProject:true,
+    requirementImport:{sections:structuredClone(sampleRequirements), materials:{},questions:[],answers:{},references:{},answerDrafts:{}},
+    repoUrl,
     phase: 5, reached: 5, designStep: 1,
-    designResults: { home:{ mode:'template', key:'tabsTable', name:'多标签页表格' } },
+    designResults: { about:{mode:'reference',key:'html:0',name:'苏州分行门户原型.zip'}, home:{ mode:'template', key:'tabsTable', name:'多标签页表格' } },
     requirementFeedback: '不需要点击某条新闻查看完整内容', planFeedback: '维度字段改为文本类型',
     section: '概览', selectedFilePath: 'docs/requirement-spec.md',
     mappingConfirmed: false, mappingGenerating: false,
     mappingStep: '', mappingDescription: '', mappingPanel: '', mappingManualFields: {}, fieldMappings: {}, mappingHints: {},
     testStep: 1, performanceSkipped: true, reviewStep: 1, accepted: true, released: false, releaseNote: '',
-    frontendServiceRunning: true, backendServiceRunning: true, serviceStarting: { frontend:false, backend:false }, pageDebugUrl: 'http://localhost:5173', debugServiceMenuOpen: false, debugLogOpen: false, serviceLogs: {frontend:['[安装 · stdout] frontend-install.stdout.log\n依赖安装完成','[启动 · stdout] frontend.stdout.log\nVite 服务已就绪'],backend:['[构建 · stdout] backend-build.stdout.log\n后端构建完成','[启动 · stdout] backend.stdout.log\nAPI 服务已就绪']}, serviceLogFollowing: {frontend:true,backend:true}, serviceRepairStep: '', serviceFailure: '',
+    frontendServiceRunning: true, backendServiceRunning: true, serviceStarting: { frontend:false, backend:false }, pageDebugUrl: '', debugServiceMenuOpen: false, debugLogOpen: false, serviceLogs: {frontend:['[安装 · stdout] frontend-install.stdout.log\n依赖安装完成','[启动 · stdout] frontend.stdout.log\nVite 服务已就绪'],backend:['[构建 · stdout] backend-build.stdout.log\n后端构建完成','[启动 · stdout] backend.stdout.log\nAPI 服务已就绪']}, serviceLogFollowing: {frontend:true,backend:true}, serviceRepairStep: '', serviceFailure: '',
     acceptancePreflightStatus: 'ready', acceptancePreflightOriginPhase: 5, acceptancePreflightServices: {frontend:'ready',backend:'ready'}, acceptancePreflightError: '', acceptancePreflightRun: 0,
     pane: '', auxModal: '', auxDetail: '', modal: '', versionMenu: false,
     sessionTab: '常规对话',
@@ -68,7 +153,9 @@ export function completedDemo(project) {
       'doc:technical': [{ role:'user', text:'维度字段改为文本类型' }, { role:'agent', text:'已按修改意见更新技术规划草稿，并重新确认。' }]
     }
   };
+  settleTechConfig(journey);
   Object.assign(journey, { stage:'bindings', apiInventoryGenerated:true });
+  prepareShowcaseSources(demo);
   journey.confirmed = journey.draft = draftDataPlan(demo);
   journey.stage = 'confirmed';
   for (const endpoint of journey.confirmed.bindings.filter(item => item.sources[0].kind === 'custom')) {

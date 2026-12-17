@@ -19,6 +19,7 @@ export function operationInUse(operation) {
 
 // 域与接口列表保留左侧导航，选中的接口在邻近抽屉中展开。
 export function externalResources() {
+  const origin = state.domainConfigs[state.domain]?.url;
   if (!state.domains.length) return '<div class="aux-empty"><p>暂无接口域</p><p>添加接口域后，即可新增外部 API。</p><button data-aux="domain-new">＋ 新增域</button></div>';
   const tabs = state.domains.map(name => `<button type="button" data-domain="${safe(name)}" class="${state.domain === name ? 'active' : ''}">${safe(name)}</button>`).join('');
   const rows = state.domainApis[state.domain].map((operation,index) => {
@@ -30,7 +31,7 @@ export function externalResources() {
     </div>`;
   }).join('');
   return `<div class="aux-tabs">${tabs}<button data-aux="domain-new">＋ 新增域</button></div>
-    <div class="aux-api-list-head"><p class="hint">接口按出入参粒度参与应用 API 适配。</p><div class="aux-actions"><button type="button" data-aux="domain-settings">域设置</button><button type="button" class="primary" data-aux="api-new">新增接口</button></div></div>
+    <div class="aux-api-list-head"><p class="hint">${origin ? safe(origin) : '接口按出入参粒度参与应用 API 适配。'}</p><div class="aux-actions"><button type="button" data-aux="domain-settings">域设置</button><button type="button" class="primary" data-aux="api-new">新增接口</button></div></div>
     ${rows || '<p class="aux-empty">尚未添加接口。</p>'}`;
 }
 
