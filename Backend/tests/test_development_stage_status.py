@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from app.domain.development_artifacts import DevelopmentArtifactProgress, DevelopmentArtifactTarget
 from app.services.application_lifecycle import load_application_lifecycle, application_lifecycle_path
 from app.services.development_stage_status import record_development_node_status, update_development_stage_status
+from app.services.feature_verification import SkippedVerification, save_report
 from tests import test_page_artifacts, test_page_development
 
 
@@ -65,13 +66,17 @@ class DevelopmentStageStatusTests(test_page_artifacts.PageArtifactTests):
         self.result("unit_test", status="completed", unit_test_decision="run", unit_test_gate_passed=True)
         self.assertEqual(self.overview()["progress"]["unitTestStatus"], "completed")
 
-    def test_shared_report_cannot_replace_lifecycle_status(self):
-        """共享报告被别页覆盖时，步骤状态继续读取本页 Lifecycle。"""
+    def prepare_unit_test(self):
+        """保存本页 Build 和独立的功能验收选择，让概览真实进入单测步骤。"""
         self.plan["build_execution_scope"] = {"type": "page", "targetId": "orders"}
         self.save_tasks()
         test_page_development.PageDevelopmentTests.save_build(self, completed=True)
+        save_report(self.root, SkippedVerification(pageId="orders", buildId=self.record["build_run_id"], skipped=True))
+
+    def test_shared_report_cannot_replace_lifecycle_status(self):
+        """共享报告被别页覆盖时，步骤状态继续读取本页 Lifecycle。"""
+        self.prepare_unit_test()
         self.result("unit_test", status="completed", unit_test_decision="skip", unit_test_gate_passed=True)
-        (self.meta / "reports").mkdir()
         self.write("reports/unit-test-report.json", {"passed": False, "artifact_context": {
             "build_execution_scope": {"type": "page", "targetId": "other"},
         }})
@@ -84,15 +89,13 @@ class DevelopmentStageStatusTests(test_page_artifacts.PageArtifactTests):
         self.assertEqual(values["unit_test_decision"], "skip")
 
     def test_project_copy_retains_status_without_report_or_checkpoint(self):
-        """只带项目成果到新目录也能读取结论，不需要原机会话、报告或 checkpoint。"""
-        self.plan["build_execution_scope"] = {"type": "page", "targetId": "orders"}
-        self.save_tasks()
-        test_page_development.PageDevelopmentTests.save_build(self, completed=True)
+        """保留功能验收选择，单测结论不需要原机会话、单测报告或 checkpoint。"""
+        self.prepare_unit_test()
         self.result("api_design_readiness_gate", status="completed", api_design_readiness={"ready": True})
         self.result("unit_test", status="completed", unit_test_decision="skip", unit_test_gate_passed=True)
         with tempfile.TemporaryDirectory() as directory:
             copied = Path(directory) / "含空格 project"
-            shutil.copytree(self.root, copied, ignore=shutil.ignore_patterns("runtime", "checkpoints", "reports"))
+            shutil.copytree(self.root, copied, ignore=shutil.ignore_patterns("runtime", "checkpoints", "unit-test-report.json"))
             from app.services.page_artifact_overview import page_artifact_overview
             overview = page_artifact_overview(str(copied), "orders")
             self.assertEqual(overview["flow"]["status"], "skipped")
@@ -136,7 +139,10 @@ class DevelopmentStageAgUiTests(unittest.IsolatedAsyncioTestCase):
         from langgraph.checkpoint.memory import InMemorySaver
         for decision, passed, expected in (("run", True, "completed"), ("skip", True, "skipped"), ("skip", False, "failed"), ("raise", False, "failed")):
             with self.subTest(expected=expected):
-                fixture, _, payload = await test_page_development.PageDevelopmentConfirmationTests.pending_page(self)
+                # 跨页功能尚待另一页开发，本页可直接选择单测，不绕过待验收的功能。
+                fixture, _, payload = await test_page_development.PageDevelopmentConfirmationTests.pending_page(self, shared=True)
+                (fixture.workspace / ".devagentstudio/development-change-snapshot.json").write_text(
+                    '{"pages":{"orders":"added"},"endpoints":{}}', encoding="utf-8")
                 request = payload["forwardedProps"]["pageDevelopment"]
                 state = confirm_page_development_plan({"workspace": str(fixture.workspace),
                     "build_execution_scope": {"type": "page", "targetId": "orders"},
@@ -156,6 +162,7 @@ class DevelopmentStageAgUiTests(unittest.IsolatedAsyncioTestCase):
                         raise RuntimeError("单测命令异常")
                     return {"phase": "unit_test", "status": "completed" if passed else "failed",
                             "unit_test_decision": decision, "unit_test_gate_passed": passed,
+                            "unit_test_next_action": "test_phase_confirmation" if passed else "handle_failure",
                             "unit_test_report": {"passed": passed}}
                 def stop_at_completion(_state):
                     """在完成门禁前停止隔离测试，避免依赖应用其他页面的完成情况。"""
@@ -166,4 +173,7 @@ class DevelopmentStageAgUiTests(unittest.IsolatedAsyncioTestCase):
                     frames = "".join([frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)])
                 saved = load_application_lifecycle(fixture.workspace).development_artifacts.pages["orders"]
                 self.assertEqual(saved.unit_test_status, expected, frames[-2500:])
+                # 即便下一节点没有登记完成，成功与用户跳过也已保存，失败和异常不增加进度。
+                self.assertEqual(saved.initial_development_status == "completed", passed)
+                self.assertEqual(saved.last_completed_build is not None, passed)
                 self.assertIn(f'"unitTestStatus":"{expected}"', frames)

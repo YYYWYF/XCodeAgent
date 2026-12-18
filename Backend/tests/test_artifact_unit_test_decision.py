@@ -12,11 +12,13 @@ from app.protocols.workflow.definition import workflow_capabilities
 from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.code_graph.models import CodeGraphProgress
+from app.services.feature_verification import SkippedVerification, save_report
+from app.services.page_development_files import page_development_flow
 from app.services.page_development_request import PageDevelopmentRequest, confirm_page_development_plan, page_development_inputs
 from app.services.workspace_inspector import inspect_workspace as inspect_workspace_service
 from app.workspace.task_documents import write_build_execution_record, write_build_run_task_plan_json, build_task_plan_sha256
 from tests import test_page_development
-from tests.test_workflow_ag_ui import _decode_agent_process_frames, _decode_workflow_run_frames
+from tests.test_workflow_ag_ui import _decode_agent_process_frames, _decode_custom_frames, _decode_workflow_run_frames
 
 
 class ArtifactUnitTestDecisionTests(unittest.IsolatedAsyncioTestCase):
@@ -39,11 +41,17 @@ class ArtifactUnitTestDecisionTests(unittest.IsolatedAsyncioTestCase):
                         "build_task_plan_confirmation": {"action": "confirm", "planning_run_id": identity["planning_run_id"],
                                                          "draft_digest": identity["draft_digest"]}})
                     build_id = "build-" + "b" * 32
+                    (fixture.workspace / ".devagentstudio/development-change-snapshot.json").write_text(
+                        '{"pages":{"orders":"added"},"endpoints":{"orders-api":{"orders.list":"added"}}}',
+                        encoding="utf-8")
+                    tasks = [{**task, "status": "completed"} for task in state["build_task_plan"]["task_registry"].values()]
                     write_build_run_task_plan_json(state, build_run_id=build_id, build_task_plan=state["build_task_plan"])
                     write_build_execution_record(state, {"execution_run_id": "finished-build", "thread_id": "removed-thread",
                         "build_execution_scope": scope, "build_run_id": build_id,
                         "build_run_plan_sha256": build_task_plan_sha256(state["build_task_plan"]),
-                        "execution_stage": "finalized", "progress": {"build_summary": {"status": "completed"}}})
+                        "execution_stage": "finalized", "progress": {"tasks": tasks, "build_summary": {"status": "completed"}}})
+                    if "pageId" in target:
+                        save_report(fixture.workspace, SkippedVerification(pageId="orders", buildId=build_id, skipped=True))
                     request = {**target, "action": "unit_test", "unitTestDecision": decision}
                     node, values = page_development_inputs(str(fixture.workspace), request)
                     self.assertEqual(node, "unit_test")
@@ -51,23 +59,24 @@ class ArtifactUnitTestDecisionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(values["unit_test_gate_passed"])
                     visited = []
 
+                    from app.graph.subgraphs.unit_testing import unit_test as run_unit_test
+
                     def unit_test(current):
                         """核对正式资料重读后的决定，调用真实确认分支，仅省略模型及测试命令。"""
                         visited.append("unit_test")
                         self.assertEqual(current["build_execution_scope"], scope)
                         self.assertEqual(current["unit_test_decision"], decision)
+                        if decision == "skip":
+                            # 跳过路径无需模型和测试命令，直接跑真实子图及其后续路由。
+                            return run_unit_test(current)
                         gate = unit_test_confirmation(current)
                         self.assertNotEqual(gate["status"], "requires_user_input")
-                        self.assertEqual(_route_unit_test_confirmation({**current, **gate}),
-                                         "skip_unit_tests" if decision == "skip" else "generate_unit_tests")
+                        self.assertEqual(_route_unit_test_confirmation({**current, **gate}), "generate_unit_tests")
                         return {"phase": "unit_test", "status": "completed", "unit_test_decision": decision,
+                                "unit_test_next_action": "test_phase_confirmation",
                                 "unit_test_gate_passed": True, "unit_test_report": {"passed": True}}
 
-                    def stop_at_completion(_state):
-                        """在应用完成门禁前停止，避免本测试推进无关目标。"""
-                        return {"phase": "test_phase_confirmation", "status": "requires_user_input",
-                                "clarification": {"message": "测试结束"}}
-
+                    payload["forwardedProps"].pop("sessionId")
                     payload["forwardedProps"]["pageDevelopment"] = request
                     def scan_with_progress(*args, **kwargs):
                         """确保真实扫描一定产生内部活动，避免缓存或缺少 Provider 掩盖阶段退回。"""
@@ -76,7 +85,6 @@ class ArtifactUnitTestDecisionTests(unittest.IsolatedAsyncioTestCase):
                         return inspect_workspace_service(*args, **kwargs)
 
                     with patch("app.graph.workflow.nodes.unit_test", new=unit_test), \
-                            patch("app.graph.workflow.nodes.test_phase_confirmation", new=stop_at_completion), \
                             patch("app.graph.nodes.workspace_inspection.inspect_workspace_service", side_effect=scan_with_progress), \
                             patch("app.graph.workflow.nodes.build", side_effect=AssertionError("不能重新 Build")):
                         graph = build_graph(checkpointer=InMemorySaver())
@@ -99,7 +107,24 @@ class ArtifactUnitTestDecisionTests(unittest.IsolatedAsyncioTestCase):
                                 lifecycle.development_artifacts.endpoints["orders-api"]["orders.list"])
                     expected = "skipped" if decision == "skip" else "completed"
                     self.assertEqual(progress.unit_test_status, expected, frames[-2500:])
-                    self.assertIn(f'"unitTestStatus":"{expected}"', frames)
+                    self.assertNotIn("RUN_ERROR", frames, frames[-1200:])
+                    self.assertEqual(progress.last_completed_build.execution_run_id, "finished-build")
+                    flow = page_development_flow(fixture.workspace, scope["targetId"], progress.model_dump(by_alias=True),
+                                                 lifecycle, scope.get("apiContractId"))
+                    self.assertEqual((flow["stage"], flow["action"]), ("completed", None))
+                    # 首次发布单测结论时，开发进度就必须同步，不能等下一节点再补记。
+                    snapshots = [event["value"] for event in _decode_custom_frames(raw_frames)
+                                 if event["name"] == "application-lifecycle"]
+                    expected_count = 2 if "pageId" in target else 1
+                    results = []
+                    for snapshot in snapshots:
+                        artifacts = snapshot["developmentArtifacts"]
+                        item = (artifacts["pages"]["orders"] if "pageId" in target else
+                                artifacts["endpoints"]["orders-api"]["orders.list"])
+                        if item["unitTestStatus"] == expected:
+                            results.append((item["initialDevelopmentStatus"], snapshot["testEntryGate"]["completed"]))
+                    self.assertEqual(set(results), {("completed", expected_count)})
+                    self.assertFalse(snapshots[-1]["activeExecutions"])
 
     def test_decision_contract_rejects_invalid_or_unrelated_actions(self):
         """拒绝未知值和跨动作夹带，当前能力元数据同步公布选择字段。"""

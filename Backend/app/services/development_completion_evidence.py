@@ -89,21 +89,23 @@ def completion_reference(state: dict, target: DevelopmentArtifactTarget, run_id:
 
 def register_completion_details(current: DevelopmentArtifactProgress, source: DevelopmentArtifactProgress,
                                 reference: CompletedBuildReference | None, *, shared: bool, state: dict) -> bool:
-    """与完成标记同事务保存最近一次构建和适用于本轮接口的步骤结论。"""
+    """与完成标记同事务保存最近一次构建、当前目标及随页面完成的接口单测结论。"""
     changed = current.last_completed_build != reference
     current.last_completed_build = reference
-    if not shared:
+    if not shared and reference is None:
         return changed
 
-    # 只投射本轮页面实际取得的前置结论。单测整轮跳过应保留跳过语义。
-    prerequisite = "passed" if source.prerequisite_status == "passed" else "pending"
+    # 独立目标保留自己的前置结论，随页面完成的接口只继承已通过的前置检查。
+    prerequisite = current.prerequisite_status
+    if shared:
+        prerequisite = "passed" if source.prerequisite_status == "passed" else "pending"
     decision = state.get("unit_test_decision")
     unit = source.unit_test_status
     if decision == "skip":
         unit = "skipped"
     elif decision == "run" and state.get("unit_test_gate_passed") is True:
         unit = "completed"
-    if unit not in {"completed", "skipped"}:
+    if shared and unit not in {"completed", "skipped"}:
         unit = "pending"
     if current.prerequisite_status != prerequisite or current.unit_test_status != unit:
         current.prerequisite_status, current.unit_test_status = prerequisite, unit

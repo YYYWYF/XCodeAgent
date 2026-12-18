@@ -376,8 +376,17 @@ def project_workflow_lifecycle_boundary(
     if lifecycle is None or run_id not in lifecycle.active_executions:
         return None
     from app.services.development_stage_status import record_development_node_status
-    record_development_node_status(workspace, node_name, update,
-        target=lifecycle.active_executions[run_id].development_target)
+    target = lifecycle.active_executions[run_id].development_target
+    if (node_name == "unit_test" and update.get("status") == "completed"
+            and update.get("unit_test_next_action") == "test_phase_confirmation"
+            and target is not None and target.type in {"page", "endpoint"}):
+        from app.services.development_completion_evidence import completion_reference
+        from app.services.development_artifacts import complete_initial_development
+
+        # 首次广播单测结论前就提交同一目标的开发完成事实。仅凭跳过选择不能放行。
+        if not lifecycle.development_artifacts.catalog_error and completion_reference(update, target, run_id):
+            complete_initial_development(workspace, run_id=run_id, build_state=update)
+    record_development_node_status(workspace, node_name, update, target=target)
     if (update.get("clarification") or {}).get("mode") == "development_target_selection":
         # 只结束配置交接，不记录开发完成或验收通过，并释放本次修订占用。
         ended = end_workbench_execution(workspace, run_id=run_id)

@@ -189,6 +189,8 @@ class ProjectState(TypedDict, total=False):
     verification_decision: str
     review_verification_id: str
     build_run_id: str
+    # 单测可以另起一次运行，完成登记必须引用阶段入口核验过的原构建执行。
+    completed_build_execution_id: str
     build_run_plan_path: str
     build_run_plan_sha256: str
     retry_failed_tasks: bool
