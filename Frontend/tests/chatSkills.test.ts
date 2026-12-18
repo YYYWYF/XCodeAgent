@@ -100,7 +100,7 @@ import type {
   WorkflowRunPayload
 } from '../src/renderer/src/typings'
 
-test('会话列表保护当前查看和当前推进的会话，历史会话仍可删除', () => {
+test('开发阶段常规对话隐藏新建入口，仍保护当前会话并允许删除历史会话', () => {
   for (const theme of ['light', 'dark'] as const) {
     for (const activeSessionId of ['viewed', 'history']) {
       const sessions: ComponentProps<typeof FreeChatHistory>['sessions'] = [
@@ -123,7 +123,6 @@ test('会话列表保护当前查看和当前推进的会话，历史会话仍�
         advancingSessionId: 'advancing',
         loadingSessions: false,
         onClose: () => undefined,
-        onCreateSession: () => undefined,
         onCreateTemporaryChat: () => undefined,
         onDeleteTemporaryChat: () => undefined,
         onOpenTemporaryChat: () => undefined,
@@ -133,9 +132,11 @@ test('会话列表保护当前查看和当前推进的会话，历史会话仍�
         sessionRunStates: { advancing: 'running' },
         sessions,
         temporaryChats: [],
-        temporaryChatEnabled: false,
+        temporaryChatEnabled: true,
         theme
       }))
+      assert.doesNotMatch(markup, /新建对话/)
+      assert.match(markup, /临时对话/)
       for (const session of sessions) {
         const button = markup.match(new RegExp(`<button[^>]*aria-label="删除会话 ${session.id}"[^>]*>`))?.[0]
         assert.ok(button, `应保留 ${session.id} 的删除按钮`)

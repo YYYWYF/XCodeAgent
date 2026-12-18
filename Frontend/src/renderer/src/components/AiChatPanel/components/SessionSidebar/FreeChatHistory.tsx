@@ -26,7 +26,7 @@ type FreeChatHistoryProps = {
   deletingSessionId?: string
   loadingSessions: boolean
   onClose: () => void
-  onCreateSession: () => void
+  onCreateSession?: () => void
   onCreateTemporaryChat: () => void
   onDeleteTemporaryChat: (sessionId: string) => void
   onDeleteSession: (sessionId: string) => Promise<void>
@@ -123,7 +123,7 @@ export default function FreeChatHistory({
       if (temporaryChatEnabled) onCreateTemporaryChat()
       return
     }
-    if (!sessionCreationDisabled && historyEnabled) onCreateSession()
+    if (!sessionCreationDisabled && historyEnabled) onCreateSession?.()
   }
 
   /** 普通当前会话保留保护；修改对话允许在停止提示后主动删除。 */
@@ -186,18 +186,16 @@ export default function FreeChatHistory({
             临时对话 <span>{temporaryChats.length}</span>
           </button>
         </div>
-        <Button
-          className={cx('free-chat-history-create')}
-          disabled={
-            tab === 'temporary'
-              ? !temporaryChatEnabled
-              : sessionCreationDisabled || !historyEnabled
-          }
-          icon={<PlusOutlined />}
-          onClick={handleCreateSession}
-        >
-          新建对话
-        </Button>
+        {tab === 'temporary' || onCreateSession ? (
+          <Button
+            className={cx('free-chat-history-create')}
+            disabled={tab === 'temporary' ? !temporaryChatEnabled : sessionCreationDisabled || !historyEnabled}
+            icon={<PlusOutlined />}
+            onClick={handleCreateSession}
+          >
+            新建对话
+          </Button>
+        ) : null}
       </div>
       <div
         className={cx('free-chat-history-body')}

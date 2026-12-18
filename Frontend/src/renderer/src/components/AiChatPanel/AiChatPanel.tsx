@@ -4306,11 +4306,7 @@ export default function AiChatPanel({
   const handleCreateChatSession = (): void => {
     if (sessionCreationDisabled) return
     setPreviewError('')
-    if (!workspaceOnLeft) setRightPanel(undefined)
-    else {
-      assistantTabs.openTab({ type: 'conversation', key: 'conversation-draft', label: '新会话' })
-      setRightPanelLayout('split')
-    }
+    setRightPanel(undefined)
     setActiveView('chat')
     setInteractingDetailTargetKey('')
     setGeneratingDetailTargetKey('')
@@ -5482,7 +5478,7 @@ export default function AiChatPanel({
             advancingSessionId={advancingSessionId}
             outlineLocked={false}
             onBeforeNavigate={handleSidebarNavigation}
-            onCreateFreeChatSession={handleCreateChatSession}
+            onCreateFreeChatSession={activeWorkbenchPhase === 'development' ? undefined : handleCreateChatSession}
             onDeleteSession={handleDeleteSession}
             onOpenSession={handleOpenChatSession}
             onReturnWelcome={onReturnWelcome}
@@ -5507,7 +5503,7 @@ export default function AiChatPanel({
             historyReadOnly={planningHistoryOnly}
             sessionRunStates={displayedSessionRunStates}
             sessions={sessions}
-            // 需求/计划开放历史列表，阶段会话只能由业务流程创建；开发保留自由会话入口。
+            // 需求、计划和开发阶段都可查看历史，开发会话由具体业务入口创建。
             historyEnabled={isApplicationPlanningPhase || activeWorkbenchPhase === 'development'}
             settingsActive={activeView === 'settings'}
             skillsActive={activeView === 'skills'}

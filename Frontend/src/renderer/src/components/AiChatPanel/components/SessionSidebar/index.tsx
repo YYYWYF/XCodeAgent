@@ -67,7 +67,7 @@ type SessionSidebarProps = {
   forceCollapsed?: boolean
   loadingSessions: boolean
   onBeforeNavigate?: (action: () => void, railTarget?: 'dataSources' | 'externalApis' | 'runiuApis') => void
-  onCreateFreeChatSession: () => void
+  onCreateFreeChatSession?: () => void
   onDeleteSession: (sessionId: string) => Promise<void>
   onOpenSession: (sessionId: string) => Promise<void>
   outlineLocked: boolean
@@ -100,7 +100,7 @@ type SessionSidebarProps = {
   sessions: ChatSessionSummary[]
   settingsActive: boolean
   skillsActive: boolean
-  /** 是否展示当前阶段历史；新建权限由 sessionCreationDisabled 独立控制。 */
+  /** 是否展示当前阶段历史，与新建入口独立控制。 */
   historyEnabled: boolean
   theme: 'light' | 'dark'
   workspaceRoot: string
@@ -186,7 +186,7 @@ export default function SessionSidebar({
 
   /** 从历史侧栏新建自由对话，并保留原有持久会话能力。 */
   const handleCreateHistorySession = (): void => {
-    if (sessionCreationDisabled) return
+    if (!onCreateFreeChatSession || sessionCreationDisabled) return
     if (onBeforeNavigate) onBeforeNavigate(onCreateFreeChatSession)
     else onCreateFreeChatSession()
   }
@@ -451,7 +451,7 @@ export default function SessionSidebar({
         deletingSessionId={deletingSessionId}
         loadingSessions={loadingSessions}
         onClose={() => setHistoryOpen(false)}
-        onCreateSession={handleCreateHistorySession}
+        onCreateSession={onCreateFreeChatSession ? handleCreateHistorySession : undefined}
         onCreateTemporaryChat={handleCreateTemporaryChat}
         onDeleteTemporaryChat={handleDeleteTemporaryChat}
         onDeleteSession={onDeleteSession}
