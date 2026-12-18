@@ -144,12 +144,16 @@ class ModelStreamAdapterTests(unittest.TestCase):
     def test_anthropic_sync_async_stream_and_nonstream(self):
         """真实 Anthropic thinking/tool 事件通过官方入口，完整消息无流式观测。"""
         from langchain_anthropic import ChatAnthropic
-        from anthropic.types import Message, RawContentBlockDeltaEvent
+        from anthropic.types import Message, RawContentBlockDeltaEvent, RawMessageDeltaEvent
         events = [RawContentBlockDeltaEvent(type="content_block_delta", index=0, delta=delta) for delta in (
             {"type": "signature_delta", "signature": "signed"},
             {"type": "thinking_delta", "thinking": "thought"},
             {"type": "input_json_delta", "partial_json": "{"},
         )]
+        # SDK 校验流式终态，fixture 需要提供真实 message_delta 停止信号。
+        events.append(RawMessageDeltaEvent(type="message_delta",
+                                          delta={"stop_reason": "end_turn", "stop_sequence": None},
+                                          usage={"output_tokens": 1}))
         complete = Message(id="m", type="message", role="assistant", model="claude-test",
                            content=[{"type": "text", "text": "ok"}], stop_reason="end_turn",
                            usage={"input_tokens": 2, "output_tokens": 1})

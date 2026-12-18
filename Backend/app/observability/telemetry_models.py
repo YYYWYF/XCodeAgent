@@ -137,6 +137,29 @@ class TelemetryModelUsage(OptionalTelemetryModel):
     usage_status: Literal["complete", "partial", "unavailable"] | None = None
     ttft_ms: int | None = None
     output_duration_ms: int | None = None
+    model_transport: Literal["direct", "transmit"] | None = None
+    stream_observation_source: Literal["transmit_sse", "direct_sdk", "unavailable"] | None = None
+    stream_observation_status: Literal["multiple_client_attempts"] | None = None
+    streaming: bool | None = None
+    transport_attempt_count: Count | None = None
+    raw_first_chunk_ms: Count | None = None
+    raw_first_effective_delta_ms: Count | None = None
+    raw_first_content_delta_ms: Count | None = None
+    raw_first_reasoning_delta_ms: Count | None = None
+    raw_first_tool_call_delta_ms: Count | None = None
+    raw_first_tool_arguments_delta_ms: Count | None = None
+    raw_last_effective_delta_ms: Count | None = None
+    raw_chunk_count: Count | None = None
+    raw_effective_chunk_count: Count | None = None
+    raw_tool_arguments_chunk_count: Count | None = None
+    raw_max_tool_arguments_delta_bytes: Count | None = None
+    first_delta_type: Literal["content", "reasoning", "tool_call", "mixed", "unknown"] | None = None
+    callback_chunk_count: Count | None = None
+    callback_effective_chunk_count: Count | None = None
+    callback_last_effective_delta_ms: Count | None = None
+    finish_reason: str | None = None
+    reasoning_tokens: Count | None = None
+    cached_input_tokens: Count | None = None
 
 
 class ExecutionTraceData(OptionalTelemetryModel):

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 
 from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 import math
 from typing import Any
 from uuid import uuid4
 
+from langchain_core.callbacks import BaseCallbackManager
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
@@ -199,12 +201,32 @@ class TransmitChatModel(BaseChatModel):
         # SSE 包含上游重试和收尾；HTTP 读取窗口应覆盖服务端允许的各次尝试。
         return payload, max(1, timeout) * (max(0, retries) + 1) + 30
 
+    def _stream_observation(self, run_manager, kwargs):
+        """从本次 Run 或已有请求身份取得 Callback 持有的观测状态。"""
+        handlers = run_manager.handlers if run_manager is not None else self.callbacks
+        if isinstance(handlers, BaseCallbackManager):
+            handlers = handlers.handlers
+        if handlers:
+            from app.observability.model_usage_callback import BuildModelUsageCallback
+
+            for handler in handlers:
+                if isinstance(handler, BuildModelUsageCallback):
+                    observation = handler.transport_observation(
+                        run_manager=run_manager, context=kwargs.get("_transmit_context"),
+                    )
+                    if observation is not None:
+                        return observation
+        return None
+
     def _generate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
         """同步等待完整 AG-UI 生命周期后交付正式模型消息。"""
         self._client().model_info(timeout=self.timeout_seconds)
         payload, timeout = self._request(messages, stop, False, kwargs)
         result = None
-        for kind, value in self._client().iterate("/model-inference/run", payload, timeout=timeout):
+        observation = self._stream_observation(run_manager, kwargs)
+        for kind, value in self._client().iterate(
+            "/model-inference/run", payload, timeout=timeout, observation=observation,
+        ):
             if kind == "result":
                 result = value
         if result is None:
@@ -216,7 +238,10 @@ class TransmitChatModel(BaseChatModel):
         await self._client().amodel_info(timeout=self.timeout_seconds)
         payload, timeout = self._request(messages, stop, False, kwargs)
         result = None
-        async for kind, value in self._client().aiterate("/model-inference/run", payload, timeout=timeout):
+        observation = self._stream_observation(run_manager, kwargs)
+        async for kind, value in self._client().aiterate(
+            "/model-inference/run", payload, timeout=timeout, observation=observation,
+        ):
             if kind == "result":
                 result = value
         if result is None:
@@ -229,7 +254,8 @@ class TransmitChatModel(BaseChatModel):
         payload, timeout = self._request(messages, stop, True, kwargs)
         had_chunks = had_usage = had_finish = False
         result = None
-        iterator = self._client().iterate("/model-inference/run", payload, timeout=timeout)
+        observation = self._stream_observation(run_manager, kwargs)
+        iterator = self._client().iterate("/model-inference/run", payload, timeout=timeout, observation=observation)
         if _OPEN_STREAMS.get() is not None:
             _OPEN_STREAMS.get().append(iterator)
         try:
@@ -248,7 +274,8 @@ class TransmitChatModel(BaseChatModel):
             if result is not None:
                 chunk = final_stream_chunk(result, had_chunks=had_chunks, had_usage=had_usage, had_finish=had_finish)
                 if chunk is not None:
-                    yield chunk
+                    with observation.supplement() if observation is not None else nullcontext():
+                        yield chunk
         finally:
             iterator.close()
 
@@ -258,7 +285,8 @@ class TransmitChatModel(BaseChatModel):
         payload, timeout = self._request(messages, stop, True, kwargs)
         had_chunks = had_usage = had_finish = False
         result = None
-        iterator = self._client().aiterate("/model-inference/run", payload, timeout=timeout)
+        observation = self._stream_observation(run_manager, kwargs)
+        iterator = self._client().aiterate("/model-inference/run", payload, timeout=timeout, observation=observation)
         if _OPEN_STREAMS.get() is not None:
             _OPEN_STREAMS.get().append(iterator)
         try:
@@ -277,6 +305,7 @@ class TransmitChatModel(BaseChatModel):
             if result is not None:
                 chunk = final_stream_chunk(result, had_chunks=had_chunks, had_usage=had_usage, had_finish=had_finish)
                 if chunk is not None:
-                    yield chunk
+                    with observation.supplement() if observation is not None else nullcontext():
+                        yield chunk
         finally:
             await iterator.aclose()

@@ -5,9 +5,13 @@ from threading import Lock
 from dataclasses import dataclass
 from time import monotonic_ns
 
+from app.observability.model_stream_diagnostics import (
+    UNAVAILABLE_RAW_FIELDS, CallbackStreamObservation, RawStreamObservation,
+)
 from app.observability.model_stream_timing import ModelStreamTiming
 
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import BaseMessageChunk
 
 from app.observability.build_instrumentation import Span, finish, record_prompt, start_model, _exception_status, _is_cancelled
 
@@ -39,13 +43,66 @@ def _usage(response, provider, name, stream_usage=None):
             "usage_status": "complete" if present == 3 else "partial" if present else "unavailable"}
 
 
+def _detail_counts(usage):
+    """只提取供应商明确给出的思考和缓存命中 Token 数。"""
+    result = {}
+    if not isinstance(usage, dict):
+        return result
+    for field, normalized, key, raw_sections in (
+        ("reasoning_tokens", "output_token_details", "reasoning", ("completion_tokens_details", "output_tokens_details")),
+        ("cached_input_tokens", "input_token_details", "cache_read", ("prompt_tokens_details", "input_tokens_details")),
+    ):
+        raw_key = "reasoning_tokens" if field == "reasoning_tokens" else "cached_tokens"
+        candidates = [usage.get(field), usage.get("cache_read_input_tokens") if field == "cached_input_tokens" else None]
+        for section in raw_sections:
+            details = usage.get(section)
+            if isinstance(details, dict):
+                candidates.append(details.get(raw_key))
+        details = usage.get(normalized)
+        if isinstance(details, dict):
+            candidates.extend(details.get(prefix + key) for prefix in ("", "priority_", "flex_"))
+        value = next((count for count in candidates if type(count) is int and count >= 0), None)
+        if value is not None:
+            result[field] = value
+    return result
+
+
+def _terminal_details(response):
+    """只读取首候选的终态元数据及已合并的供应商用量。"""
+    output = getattr(response, "llm_output", None) or {}
+    details = _detail_counts(output.get("token_usage"))
+    groups = getattr(response, "generations", None) or []
+    generation = next((group[0] for group in groups if group), None)
+    message = getattr(generation, "message", None)
+    metadata = getattr(message, "response_metadata", None) or {}
+    info = getattr(generation, "generation_info", None) or {}
+    details.update(_detail_counts(getattr(message, "usage_metadata", None)))
+    details.update(_detail_counts(metadata.get("token_usage")))
+    reason = (info.get("finish_reason") or metadata.get("finish_reason")
+              or info.get("stop_reason") or metadata.get("stop_reason"))
+    return details, reason if isinstance(reason, str) and reason else None, message
+
+
+def transmit_request_id(context):
+    """从既有调用上下文提取每次请求身份，用于关联标准流式入口。"""
+    if isinstance(context, tuple) and len(context) == 2 and isinstance(context[1], dict):
+        request_id = context[1].get("requestId")
+        if isinstance(request_id, str) and request_id:
+            return request_id
+    return None
+
+
 @dataclass
 class ModelCallState:
     """隔离每次模型调用的 Span、最新用量快照和首增量时钟。"""
 
     span: Span
     timing: ModelStreamTiming
+    callback: CallbackStreamObservation
+    raw: RawStreamObservation | None
+    request_id: str | None = None
     stream_usage: dict | None = None
+    stream_details: dict | None = None
 
 
 class BuildModelUsageCallback(BaseCallbackHandler):
@@ -53,12 +110,33 @@ class BuildModelUsageCallback(BaseCallbackHandler):
 
     run_inline = True
 
-    def __init__(self, provider, name):
+    def __init__(self, provider, name, *, transport="direct"):
         """保存直连模型标识，并为可能中断的调用保留有限的在途表。"""
         self.provider = provider
         self.name = name
+        self.transport = transport
         self.inflight = OrderedDict()
+        self.transmit_runs = {}
         self.lock = Lock()
+
+    def transport_observation(self, *, run_manager, context):
+        """优先使用子 Run 身份，标准流入口缺少 manager 时使用已有请求身份。"""
+        with self.lock:
+            if run_manager is not None:
+                run_id = run_manager.run_id
+            else:
+                runs = self.transmit_runs.get(transmit_request_id(context))
+                run_id = next(iter(runs)) if runs and len(runs) == 1 else None
+            current = self.inflight.get(run_id)
+            return current.raw if current is not None else None
+
+    def _forget_request(self, current, run_id):
+        """在已有锁中清理请求索引，包括异常、取消和上限淘汰。"""
+        if current.request_id is not None:
+            runs = self.transmit_runs[current.request_id]
+            runs.discard(run_id)
+            if not runs:
+                del self.transmit_runs[current.request_id]
 
     def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs):
         """入栈时捕获并发上下文，只统计单测首轮的实际消息长度。"""
@@ -66,9 +144,23 @@ class BuildModelUsageCallback(BaseCallbackHandler):
             span = start_model()
             if span is None:
                 return
+            raw = RawStreamObservation() if self.transport == "transmit" else None
+            request_id = None
+            if raw is not None and kwargs.get("batch_size", 1) == 1:
+                request_id = transmit_request_id((kwargs.get("invocation_params") or {}).get("_transmit_context"))
             with self.lock:
-                self.inflight[run_id] = ModelCallState(span, ModelStreamTiming(span.started))
-                evicted = self.inflight.popitem(last=False)[1] if len(self.inflight) > 1024 else None
+                previous = self.inflight.get(run_id)
+                if previous is not None:
+                    self._forget_request(previous, run_id)
+                self.inflight[run_id] = ModelCallState(
+                    span, ModelStreamTiming(span.started), CallbackStreamObservation(), raw, request_id,
+                )
+                if request_id is not None:
+                    self.transmit_runs.setdefault(request_id, set()).add(run_id)
+                evicted = None
+                if len(self.inflight) > 1024:
+                    evicted_id, evicted = self.inflight.popitem(last=False)
+                    self._forget_request(evicted, evicted_id)
             if evicted is not None:
                 self._publish(evicted, None, "interrupted", monotonic_ns())
             if span.trace.business_stage == "unit_test" and span.extra.get("model_round") == 1 and messages:
@@ -88,6 +180,8 @@ class BuildModelUsageCallback(BaseCallbackHandler):
                 current = self.inflight.get(run_id)
                 if current is not None:
                     current.timing.observe(token, chunk, observed_ns=observed_ns)
+                    current.callback.observe(token, chunk, observed_ns,
+                                             supplemental=current.raw is not None and current.raw.supplemental)
         except Exception:
             pass
         if self.provider == "anthropic" or chunk is None:
@@ -106,6 +200,10 @@ class BuildModelUsageCallback(BaseCallbackHandler):
                     snapshot = {key: usage[key] for key in keys if type(usage.get(key)) is int}
                     if snapshot:
                         current.stream_usage = snapshot
+                    details = _detail_counts(getattr(message, "usage_metadata", None))
+                    details.update(_detail_counts(usage))
+                    if details:
+                        current.stream_details = details
         except Exception:
             pass
 
@@ -122,6 +220,8 @@ class BuildModelUsageCallback(BaseCallbackHandler):
         try:
             with self.lock:
                 current = self.inflight.pop(run_id, None)
+                if current is not None:
+                    self._forget_request(current, run_id)
             if current is None:
                 return
             self._publish(current, response, status, monotonic_ns())
@@ -137,5 +237,24 @@ class BuildModelUsageCallback(BaseCallbackHandler):
             usage = _usage(None, self.provider, self.name)
         duration = (ended_ns - span.started) // 1_000_000
         usage.update(current.timing.finish(ended_ns, duration_ms=duration))
+        try:
+            details, reason, message = _terminal_details(response)
+        except Exception:
+            details, reason, message = {}, None, None
+        raw_fields = current.raw.fields(span.started) if current.raw is not None else UNAVAILABLE_RAW_FIELDS
+        streaming = raw_fields["streaming"]
+        if streaming is None:
+            streaming = current.callback.streaming
+        if (streaming is None and status == "completed" and message is not None
+                and not isinstance(message, BaseMessageChunk)):
+            streaming = False
+        source = "direct_sdk" if self.transport == "direct" else "unavailable"
+        if current.raw is not None and raw_fields["streaming"]:
+            source = "transmit_sse"
+        usage.update(raw_fields, model_transport=self.transport, stream_observation_source=source,
+                     streaming=streaming, finish_reason=reason, reasoning_tokens=None, cached_input_tokens=None)
+        usage.update(current.callback.fields(span.started, streaming))
+        usage.update(details)
+        usage.update(current.stream_details or {})
         finish(span, "cancelled" if status != "completed" and _is_cancelled(span) else status,
                model=usage, ended_ns=ended_ns)

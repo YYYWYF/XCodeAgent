@@ -114,6 +114,16 @@ DEVAGENTSTUDIO_OBSERVABILITY_SCENARIO=frontend-module-design
 
 报告固定分为 Prompt、整体 Token、交付效率与质量三部分。数值按 BuildRun 展示样本数、均值和中位数，逐片段展示 Task/Attempt 与 Span 父链。After 缺失时显示 `N/A`。数据损坏、Span 数目不符、模型用量缺失或条件不同会限制比较结论。质量通过需要最终完成、验收通过及覆盖率至少保持 Baseline 水平，并达到预设阈值；耗时和修复成本也须在预设容差内，才可根据 Token 下降判定该场景有效。
 
+## 模型流式观测
+
+现有 `model_inference` 终态在 `data.model` 写入流式诊断字段。用 `identity.run_id`、`context.extra.task_id`（若有）和 `data.span_id` 定位具体调用。所有相对时钟沿用模型 Span 起点。保留 `ttft_ms` 和 `output_duration_ms` 的既有口径。历史事件可缺少新增字段，本地 JSONL 显式保留本次采集的 `null`。
+
+- `transmit_sse` 的 `raw_*` 来自客户端解码后的 `model-inference.chunk`。角色、空增量、usage 和其他候选独立到达的帧计入帧数，有效增量只取首候选。参数大小是每个非空原始参数字符串的 UTF-8 字节数，按帧计数并记录单个分片最大值。原始时钟表示客户端观察时间。
+- `direct_sdk` 记录 SDK 转换后的 Callback，`raw_*` 保留 `null`。当调用达到已观测的流式入口但没有真实增量时，计数为 `0`。`first_delta_type` 与 `callback_last_effective_delta_ms` 只统计真实有效回调。结束原因及思考、缓存命中 Token 取上游元数据。
+- `transport_attempt_count` 只计本客户端发起的推理请求，模型目录查询、网关及 SDK 内部重试不在可见范围内。外层重试在新模型 Run 中各记一条。单个 Run 有多次可见尝试时，`stream_observation_status=multiple_client_attempts`，聚合时间不能用于计算同次尝试的转换延迟。
+
+比较 `ttft_ms - raw_first_effective_delta_ms` 前先确认同一尝试与相同有效增量口径。Transmit 的 OpenAI 消息转换当前不会投影 `reasoning_content`，因此原始思考帧与首个 Callback 工具增量之间的差值不能归因于转换耗时。少量大帧表示客户端观察到集中交付。区分服务端排队、Prefill、生成和网关缓冲需要对应的服务端与网关时钟。
+
 ## 开发单测对照回放
 
 开发单测采用同一观测开关。按 `context.business_stage=unit_test` 和 `identity.run_id` 聚合 `unit_test`、`unit_test_repair` 根片段，并沿父链关联 `generate_unit_tests`、`unit_test.mapping_cache_hit`、`repair_planning`、`unit_test_repair_task` 及平台命令。模型片段的 `attempt_id` 和 `model_round` 关联本次 Agent 调用。首轮记录实际文字消息的长度及字节数，模型用量取供应商回包。命令片段记录实际子进程耗时，未跨入命令的环境错误仍由检查报告提供。

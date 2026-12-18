@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
@@ -17,6 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from app.services.model_request_cancellation import (
     check_model_request, guard_model_response, check_async_model_request, guard_async_model_response,
 )
+
+if TYPE_CHECKING:
+    from app.observability.model_stream_diagnostics import RawStreamObservation
 
 _EVENT_ADAPTER = TypeAdapter(Event)
 
@@ -176,13 +179,17 @@ class ModelTransmitClient:
         raise ModelTransmitError.from_payload(event.value, status_code=response.status_code)
 
     def iterate(self, path: str, payload: dict[str, Any], *, timeout: float = 120,
-                result_name: str = "model-inference.result") -> Iterator[tuple[str, dict[str, Any]]]:
+                result_name: str = "model-inference.result",
+                observation: RawStreamObservation | None = None) -> Iterator[tuple[str, dict[str, Any]]]:
         """以标准同步 SSE 消费事件并确保连接、解析器随完成或取消关闭。"""
         state = _RunEvents(payload, result_name)
         try:
             with httpx.Client(**self._options(timeout), event_hooks={
                 "request": [check_model_request], "response": [guard_model_response],
             }) as client:
+                streaming = observation is not None and payload["forwardedProps"]["modelInference"]["request"]["stream"]
+                if observation is not None:
+                    observation.start_attempt(streaming)
                 with connect_sse(client, "POST", path, json=payload) as source:
                     if source.response.is_error:
                         source.response.read()
@@ -190,6 +197,8 @@ class ModelTransmitClient:
                     for event in source.iter_sse():
                         item = state.consume(event.data)
                         if item is not None:
+                            if observation is not None and streaming and item[0] == "chunk":
+                                observation.observe_chunk(item[1])
                             yield item
             state.validate_end()
         except (httpx.HTTPError, ValueError) as exc:
@@ -197,13 +206,17 @@ class ModelTransmitClient:
                                      retryable=True) from exc
 
     async def aiterate(self, path: str, payload: dict[str, Any], *, timeout: float = 120,
-                       result_name: str = "model-inference.result") -> AsyncIterator[tuple[str, dict[str, Any]]]:
+                       result_name: str = "model-inference.result",
+                       observation: RawStreamObservation | None = None) -> AsyncIterator[tuple[str, dict[str, Any]]]:
         """以标准异步 SSE 消费事件，取消会退出上下文并关闭 HTTP 响应。"""
         state = _RunEvents(payload, result_name)
         try:
             async with httpx.AsyncClient(**self._options(timeout), event_hooks={
                 "request": [check_async_model_request], "response": [guard_async_model_response],
             }) as client:
+                streaming = observation is not None and payload["forwardedProps"]["modelInference"]["request"]["stream"]
+                if observation is not None:
+                    observation.start_attempt(streaming)
                 async with aconnect_sse(client, "POST", path, json=payload) as source:
                     if source.response.is_error:
                         await source.response.aread()
@@ -211,6 +224,8 @@ class ModelTransmitClient:
                     async for event in source.aiter_sse():
                         item = state.consume(event.data)
                         if item is not None:
+                            if observation is not None and streaming and item[0] == "chunk":
+                                observation.observe_chunk(item[1])
                             yield item
             state.validate_end()
         except (httpx.HTTPError, ValueError) as exc:

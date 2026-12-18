@@ -30,6 +30,7 @@ def _model_callbacks(settings: Settings):
             callbacks.append(BuildModelUsageCallback(
                 settings.model_provider if direct else None,
                 settings.model_api_name if direct else None,
+                transport=settings.model_transport,
             ))
         except Exception:
             pass
