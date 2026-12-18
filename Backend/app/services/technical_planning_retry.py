@@ -118,6 +118,9 @@ def prepare_technical_planning_retry(
         "technical_plan_candidate_sha256": "",
         "technical_plan_repair_candidate": {},
         "technical_plan_repair_errors": [],
+        # 手动发起的新修改不继承失败卡的章节限制。网络失败原地继续时保留当前步骤。
+        "technical_retry_active": "" if new_request is not None else state.get("technical_retry_active", ""),
+        "technical_retry_next": "",
         # 只保留内部存储身份；片段正文由生成入口按当前输入摘要读取。
         "technical_plan_generation_input_sha256": str(state.get("technical_plan_generation_input_sha256") or ""),
         "technical_plan_repair_source_run_id": source_run_id,

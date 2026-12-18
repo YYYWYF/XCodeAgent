@@ -1,0 +1,238 @@
+"""通过原有编译与确认节点检查修复边界、显式升级和重启恢复。"""
+
+import json
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from langchain_core.messages import AIMessage
+
+from app.agents.main.prd_completeness import review_business
+from app.agents.main.prd_generation_repair import RepairSession, inspect_candidate
+from app.agents.main.prd_retry import choose
+from app.graph.nodes.merged_prd import generate_document, review_document
+from app.services.planning_retry_strategy import next_retry
+from app.services.prd_repair_draft import RepairDraft, _failed, prepare_repair_retry
+from app.services.prd_repair_issues import diagnose
+from app.workspace.prd_documents import PRD, REJECTED_PRD, prepare_prd, read_prd
+from tests.test_merged_prd import MARKDOWN, revision_message, setup_workspace
+from tests.test_prd_generation import chunk, segments
+from tests.test_prd_repair import BROKEN, FIX
+
+MISSING = MARKDOWN.replace("- 信息 `amount` 金额\n", "")
+PAGE = "# 页面规划" + MARKDOWN.split("# 页面规划")[1].split("# 权限要求")[0]
+
+
+def tool(name, **args):
+    """构造单个结构化工具调用，保留生产校验。"""
+    return AIMessage(content="", tool_calls=[{"name": name, "id": "one", "args": args}])
+
+
+class PrdRetryStrategyTest(TestCase):
+    """用独立工作区和同一会话模拟底部继续操作。"""
+
+    def setUp(self):
+        """创建含中文和空格的应用，隔离真实模型与遥测。"""
+        home = self.enterContext(TemporaryDirectory(prefix="修复 进度 "))
+        self.root = setup_workspace(home)
+        self.state = {"workspace": home, "workflow_scope": "application_planning", "request": "记账",
+                      "active_thread_id": "test", "active_run_id": "first"}
+        self.model = self.enterContext(patch("app.agents.main.merged_prd.create_chat_model")).return_value
+        self.enterContext(patch("app.services.generated_document_inclusion.report_inclusion_rate"))
+        self.editor = self.model.bind_tools.return_value
+        self.record = self.root / "runtime/prd-repair.json"
+
+    def retry(self, source="first", run="second"):
+        """仅从当前运行重新取稿，不沿用旧交互。"""
+        self.assertTrue(prepare_repair_retry(self.root, "test", source, None, ""))
+        return generate_document({**self.state, "active_run_id": run,
+                                  "prd_repair_retry": {"source": source, "run": run}})
+
+    def test_ticket_and_adjacent_actions_require_matching_titles_and_ids(self):
+        """同名同标识才补相邻功能，保留数字、确认、失败结果和换行。"""
+        header = "### 功能 `submit_ticket` 提交购票"
+        titles = header + "\n购票。\n验收项\n- `buy` 提交。\n### 功能 `refund` 退票\n退票。\n验收项\n- `stop` 退票。\n"
+        actions = ("- 操作 `submit_ticket` 确认提交购票：单笔最多5人\n  - 失败后：保留乘客\n"
+                   "- 操作 `refund` 退票：刷新\n  - 需二次确认\n")
+        src = MARKDOWN.replace("# 页面规划", titles + "# 页面规划")
+        src = src.replace("# 权限要求", actions + "# 权限要求").replace("\n", "\r\n")
+        probe = RepairDraft(src, src, "")
+        bundle, errors = inspect_candidate(self.root, probe)
+        self.assertEqual(errors, [])
+        self.assertEqual(bundle.text.count(header), 2)
+        self.assertIn("最多5人", bundle.text)
+        self.assertIn("保留乘客", bundle.text)
+        self.assertIn("`refund` 需确认", bundle.text)
+        self.assertNotIn("\n", bundle.text.replace("\r\n", ""))
+        wrong = src.replace("`submit_ticket` 确认", "`another` 确认")
+        self.assertIsNone(inspect_candidate(self.root, RepairDraft(wrong, wrong, ""))[0])
+
+    def test_agent_queries_latest_problem_and_selects_guarded_candidate(self):
+        """先拒绝不存在的编号，工具再核对原位置和真实诊断，不重复输出修改正文。"""
+        title = "### 功能 `send` 提交预订"
+        raw = MARKDOWN.replace("# 页面规划", title + "\n提交预订。\n验收项\n- `sent` 已提交。\n# 页面规划")
+        action = "- 业务操作 `book` 用户点击提交预订完成登记"
+        raw = raw.replace("账单明细", "账单明细\n" + action)
+        self.editor.stream.return_value = chunk(raw)
+        bad = tool("ApplyPrdFix", choice=99)
+        self.editor.invoke.side_effect = [bad, bad, tool("ReadPrdIssues"), tool("ValidatePrd"),
+                                          tool("ReadPrdLines", start=15), tool("ApplyPrdFix", choice=1)]
+        result = generate_document(self.state)
+        self.assertFalse(result["requirements_confirmed"])
+        self.assertEqual(read_prd(self.root / "drafts").text, raw.replace(action, title + "\n" + action))
+        self.assertIn("候选编号无效", self.editor.invoke.call_args.args[0][1].content)
+
+    def test_exposed_preexisting_missing_info_is_progress(self):
+        """前层格式修正后才能发现的原文缺项不撤销已验证修改。"""
+        raw = BROKEN.replace("- 信息 `amount` 金额\n", "")
+        draft = RepairDraft(raw, raw, "")
+        _, errors = inspect_candidate(self.root, draft)
+        session = RepairSession(self.root, draft, "记账", errors)
+        session.apply(FIX.tool_calls[0]["args"])
+        self.assertTrue(draft.progressed)
+        self.assertEqual(draft.candidate, MISSING)
+        issue, = diagnose(draft.candidate, session.issues, first=True)
+        self.assertEqual((issue.section, issue.page, issue.kind), ("页面规划", "form_page", "页面信息"))
+        choose(draft, session.issues)
+        self.assertEqual(draft.strategy, "repair")
+        self.assertEqual(next_retry("repair", progressed=True, isolated=True), "section")
+        self.assertEqual(next_retry("section", progressed=True, isolated=True), "regenerate")
+
+    def fail_page(self):
+        """耗尽无进展修复，原稿和可确认文档分开保管。"""
+        self.editor.stream.return_value = chunk(MISSING)
+        self.editor.invoke.return_value = revision_message()
+        with self.assertRaisesRegex(ValueError, "重建页面规划"):
+            generate_document(self.state)
+        self.assertEqual(self.editor.invoke.call_count, 5)
+        self.assertFalse((self.root / "drafts" / PRD).exists())
+        self.model.invoke.assert_not_called()
+
+    def test_resume_after_restart_replaces_only_the_selected_section(self):
+        """模拟进程丢失内存，局部重做后校验全文且停在联合审阅门。"""
+        self.fail_page()
+        _failed.pop((self.root, "test", "first"))
+        self.assertFalse(prepare_repair_retry(self.root, "other", "first", None, ""))
+        self.model.invoke.return_value = AIMessage(content=PAGE)
+        result = self.retry()
+        self.assertFalse(result["requirements_confirmed"])
+        self.assertFalse(self.record.exists())
+        self.assertFalse((self.root / PRD).is_file())
+        self.assertEqual(read_prd(self.root / "drafts").text.split("# 权限要求")[1], MARKDOWN.split("# 权限要求")[1])
+        self.editor.stream.assert_called_once()
+
+    def test_invalid_section_cannot_change_target_and_next_click_regenerates(self):
+        """拒绝改动跳转目的地，本次不做额外生成，下一次点击才按诊断重新生成。"""
+        self.fail_page()
+        self.model.invoke.return_value = AIMessage(content=PAGE.replace("→ `list_page`", "→ `form_page`"))
+        with self.assertRaisesRegex(ValueError, "重试将重新生成需求文档.*跳转目标"):
+            self.retry()
+        self.editor.stream.assert_called_once()
+        self.editor.stream.return_value = chunk(MARKDOWN)
+        self.assertFalse(self.retry("second", "third")["requirements_confirmed"])
+        self.assertEqual(self.editor.stream.call_count, 2)
+        self.model.invoke.assert_called_once()
+
+    def test_stale_or_modified_record_is_rejected(self):
+        """原稿被改和工作副本被改都不能静默重新生成。"""
+        self.fail_page()
+        _failed.pop((self.root, "test", "first"))
+        path = self.root / "drafts" / REJECTED_PRD
+        path.write_bytes(MISSING.replace("\n", "\r\n").encode())
+        with self.assertRaisesRegex(ValueError, "变化"):
+            self.retry()
+        path.write_bytes(MISSING.encode())
+        saved = json.loads(self.record.read_bytes())
+        saved["draft"]["candidate"] = MARKDOWN
+        self.record.write_bytes(json.dumps(saved).encode())
+        with self.assertRaisesRegex(ValueError, "变化"):
+            self.retry()
+        self.editor.stream.assert_called_once()
+
+    def test_configuration_change_prevents_reusing_partial_document(self):
+        """相同文字但菜单路径变化时也不能过期续修。"""
+        self.fail_page()
+        config = self.root / "application.json"
+        config.write_bytes(config.read_bytes().replace(b"/page", b"/other"))
+        with self.assertRaisesRegex(ValueError, "应用能力"):
+            self.retry()
+        self.model.invoke.assert_not_called()
+
+    def test_segments_survive_restart_and_verify_catalog(self):
+        """前两段已完成时重启，重新校验目录但只向模型请求剩余两段。"""
+        parts = segments()
+        self.editor.stream.return_value = chunk("半篇", "length")
+        self.model.stream.side_effect = [*parts[:2], chunk("坏章节"), *parts[2:]]
+        with self.assertRaisesRegex(ValueError, "从第 3 段"):
+            generate_document(self.state)
+        _failed.pop((self.root, "test", "first"))
+        self.assertFalse(self.retry()["requirements_confirmed"])
+        self.assertEqual(self.model.stream.call_count, 5)
+        self.assertNotIn("功能目录", read_prd(self.root / "drafts").text)
+
+    def test_first_segment_transport_failure_keeps_truncated_evidence(self):
+        """首段传输异常时不丢失整稿的截断证据，不消耗内容错误的升级次数。"""
+        self.editor.stream.return_value = chunk("半篇原文", "length")
+        self.model.stream.side_effect = [RuntimeError("中断"), *segments()]
+        with self.assertRaisesRegex(RuntimeError, "中断"):
+            generate_document(self.state)
+        self.assertEqual((self.root / "drafts" / REJECTED_PRD).read_bytes(), "半篇原文".encode())
+        self.assertFalse(self.retry()["requirements_confirmed"])
+        self.editor.stream.assert_called_once()
+        self.assertEqual(self.model.stream.call_count, 5)
+
+    def test_list_item_candidate_can_only_use_existing_name(self):
+        """缺失列表展示时从页面名称构造候选，模型不能借机添加业务字段。"""
+        src = MARKDOWN.replace("- 信息 `amount` 金额\n", "").replace("账单表单", "账单详情页")
+        self.editor.stream.return_value = chunk(src)
+        self.editor.invoke.side_effect = [tool("ApplyPrdFix", choice=1, value="手机号"), tool("ApplyPrdFix", choice=1)]
+        self.assertFalse(generate_document(self.state)["requirements_confirmed"])
+        text = read_prd(self.root / "drafts").text
+        self.assertIn("- 信息 `display_form_page` 账单详情", text)
+        self.assertNotIn("手机号", text)
+        self.assertEqual(self.editor.invoke.call_count, 2)
+
+    def test_inline_acceptance_requires_explicit_following_items(self):
+        """描述尾部的验收标签与正文分离，保留限制文字，普通提及或缺少条目时不推断。"""
+        raw = MARKDOWN.replace("按月查看。\n验收项\n- `show`", "按月查看；验收项：\n- 验收 1.")
+        raw = raw.replace("\n", "\r\n")
+        bundle, errors = inspect_candidate(self.root, RepairDraft(raw, raw, ""))
+        self.assertFalse(errors)
+        self.assertIn("按月查看；\r\n验收项\r\n- `", bundle.text)
+        self.assertIn("1. 仅显示当月账单。", bundle.text)
+        note = raw.replace("- 验收 1.", "- `show`")
+        self.assertIsNone(inspect_candidate(self.root, RepairDraft(note, note, ""))[0])
+
+    def test_standalone_required_rule_keeps_parent_and_text(self):
+        """必填子项原样附在所属操作，不能吞掉步骤或确认条件。"""
+        src = MARKDOWN.replace("- 组合操作", "- 操作 `refuse` 驳回：退回\n  - 拒绝理由必填\n- 组合操作")
+        valid, errors = inspect_candidate(self.root, RepairDraft(src, src, ""))
+        self.assertFalse(errors)
+        self.assertIn("- 业务操作 `refuse` 驳回：退回；拒绝理由必填", valid.text)
+        mixed = src.replace("拒绝理由必填", "拒绝理由必填\n  - 其他操作")
+        self.assertIsNone(inspect_candidate(self.root, RepairDraft(mixed, mixed, ""))[0])
+
+    def test_review_requires_action_evidence_not_duplicated_confirmation(self):
+        """“保存前需确认”和“保存需确认”核对同一操作，只有业务说明不足以证明动作效果。"""
+        raw = MARKDOWN.replace("- 组合操作 `save`", "- 组合操作 `save` 需确认 保存")
+        bundle = prepare_prd(self.root, raw)
+        self.assertFalse(review_business("保存前需二次确认", bundle))
+        result = review_business("售罄保留乘客信息。扣10积分并显示余额。列表点查看跳详情。", bundle)
+        self.assertIn("售罄", result["message"])
+        self.assertIn("余额", result["message"])
+        self.assertIn("详情", result["message"])
+        self.editor.invoke.assert_not_called()
+
+    def test_review_evidence_is_read_only_and_scoped_to_source(self):
+        """模型不能捏造命中证据，提醒仅跟随对应的待审阅版本。"""
+        self.editor.stream.return_value = chunk(MARKDOWN)
+        self.editor.invoke.return_value = tool("CheckPrdEvidence", evidence={"1": "按地区筛选"})
+        state = {**self.state, "request": "按地区筛选，金额最多100元"}
+        state.update(generate_document(state))
+        message = review_document(state)["clarification"]["message"]
+        self.assertIn("筛选操作", message)
+        self.assertIn("最多100", message)
+        self.assertEqual(read_prd(self.root / "drafts").text, MARKDOWN)
+        state["prd_review_notes"]["source"] = "changed"
+        self.assertNotIn("筛选操作", review_document(state)["clarification"]["message"])
+        self.assertFalse(review_business("金额大于0", prepare_prd(self.root, MARKDOWN)))

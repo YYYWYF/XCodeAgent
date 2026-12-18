@@ -13,7 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.domain.execution_recovery import DurableExecutionRecord
 from app.graph.application_planning_workflow import build_application_planning_graph
-from app.graph.nodes.merged_prd import MAX_PRD_REPAIRS, generate_document
+from app.graph.nodes.merged_prd import generate_document
 from app.persistence.checkpoints import close_workflow_checkpointer_for_workspace, workflow_checkpointer
 from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
 from app.protocols.workflow import build_workflow_ag_ui_stream
@@ -27,6 +27,12 @@ from tests.test_workflow_ag_ui import _decode_agent_process_frames
 JUMP = "- 页面跳转 `open_form` 进入表单 → `form_page`"
 INVALID = MARKDOWN.replace(JUMP, JUMP.replace("→ `form_page`", "`form_page`"))
 CRITERION = "- `positive` 金额必须大于 0，失败保留输入。"
+
+
+BROKEN_CRITERION = CRITERION.replace("`positive`", "`positive")
+BROKEN_JUMP = JUMP.replace("`open_form`", "`open_form")
+BROKEN = MARKDOWN.replace(CRITERION, BROKEN_CRITERION)
+FIX = revision_message((BROKEN_CRITERION, CRITERION))
 
 
 class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
@@ -46,13 +52,14 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.stream = self.model.bind_tools.return_value.stream
         self.editor = self.model.bind_tools.return_value.invoke
         self.stream.return_value = [AIMessageChunk(content=INVALID)]
-        self.repair = self.model.invoke
-        self.repair.return_value = AIMessage(content=JUMP)
+        self.repair = self.editor
+        self.repair.return_value = FIX
 
     async def test_automatic_repair_reaches_native_review_in_same_run(self):
         """同一次 AG-UI 运行完成局部修复并进入审阅，进度不夹带片段。"""
         self.addAsyncCleanup(close_workflow_checkpointer_for_workspace, workspace=self.state["workspace"])
         graph = build_application_planning_graph(checkpointer=InMemorySaver())
+        self.stream.return_value = [AIMessageChunk(content=BROKEN)]
         payload = {"threadId": "prd-repair", "runId": "prd-repair-run", "message": "记账需求",
                    "forwardedProps": {"workspaceRoot": self.state["workspace"], "workflowScope": "application_planning"}}
         frames = [frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)]
@@ -66,12 +73,12 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.values["requirement_spec"]["sourceSha256"], sha256(MARKDOWN.encode()).hexdigest())
         self.stream.assert_called_once()
         self.repair.assert_called_once()
-        prompt = self.repair.call_args.args[0]
+        prompt = self.repair.call_args.args[0][1].content
         self.assertIn("open_form", prompt)
         self.assertIn("form_page", prompt)
-        self.assertNotIn("记账需求", prompt)
-        self.assertNotIn("# 产品概述", prompt)
-        self.assertNotIn("金额必须", prompt)
+        self.assertIn("记账需求", prompt)
+        self.assertIn("# 产品概述", prompt)
+        self.assertIn("金额必须", prompt)
         progress = [row for row in _decode_agent_process_frames(frames) if "自动修复" in row["detail"]]
         self.assertEqual([row["nodeName"] for row in progress], ["requirements"])
         self.assertNotIn("open_form", progress[0]["detail"])
@@ -81,10 +88,9 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         workspace = self.state["workspace"]
         self.addAsyncCleanup(close_workflow_checkpointer_for_workspace, workspace=workspace)
         graph = build_application_planning_graph(checkpointer=await workflow_checkpointer(workspace=workspace))
-        text = INVALID.replace("`positive`", "**`positive`**")
+        text = BROKEN.replace(JUMP, BROKEN_JUMP)
         self.stream.return_value = [AIMessageChunk(content=text)]
-        self.repair.side_effect = [AIMessage(content=CRITERION), AIMessage(content=MARKDOWN),
-                                   AIMessage(content=MARKDOWN), AIMessage(content=JUMP)]
+        self.repair.side_effect = [FIX, *([revision_message()] * 5), revision_message((BROKEN_JUMP, JUMP))]
         payload = {"threadId": "prd-continue", "runId": "prd-first", "message": "记账需求",
                    "forwardedProps": {"workspaceRoot": workspace, "workflowScope": "application_planning"}}
         frames = [frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)]
@@ -96,9 +102,11 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         frames = [frame async for frame in build_application_page_planning_ag_ui_stream(graph=graph, payload=retry)]
         self.assertFalse([frame for frame in frames if '"RUN_ERROR"' in frame or "llm.token" in frame])
         self.stream.assert_called_once()
-        self.assertEqual(self.repair.call_count, MAX_PRD_REPAIRS + 1)
-        self.assertIn("open_form", self.repair.call_args.args[0])
-        self.assertNotIn("positive", self.repair.call_args.args[0])
+        self.assertEqual(self.repair.call_count, 7)
+        current = self.repair.call_args.args[0][1].content
+        self.assertIn(BROKEN_JUMP, current)
+        self.assertIn(CRITERION, current)
+        self.assertNotIn(BROKEN_CRITERION, current)
         snapshot = await graph.aget_state({"configurable": {"thread_id": "prd-continue"}})
         self.assertEqual(snapshot.next, ("requirement_document_review",))
         self.assertFalse(snapshot.values["requirements_confirmed"])
@@ -126,8 +134,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
             result = generate_document({**self.state, "active_thread_id": "title", "active_run_id": "retry",
                                         "prd_repair_retry": {"source": "failed", "run": "retry"}})
         self.stream.assert_not_called()
-        self.repair.assert_called_once()
-        self.assertIn("open_form", self.repair.call_args.args[0])
+        self.repair.assert_not_called()
         self.assertFalse(result["requirements_confirmed"])
         self.assertEqual(read_prd(self.draft).text, MARKDOWN)
 
@@ -151,8 +158,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
     def test_revision_retry_is_scoped_to_the_unchanged_draft(self):
         """失败修订的内存稿不跨会话复用，也不能覆盖用户之后的手动修改。"""
         pending = persist_prd(self.root, prepare_prd(self.root, MARKDOWN))
-        self.editor.return_value = revision_message(("→ `form_page`", "`form_page`"))
-        self.repair.return_value = AIMessage(content=MARKDOWN)
+        self.editor.side_effect = [revision_message((CRITERION, BROKEN_CRITERION)), *([revision_message()] * 5)]
         with self.assertRaisesRegex(ValueError, "自动修复"):
             generate_document({**self.state, **pending, "active_thread_id": "edit", "active_run_id": "first",
                                "application_planning_interaction": {"action": "revise"}})
@@ -162,7 +168,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(prepare_repair_retry(self.root, "another", "first", None, baseline))
         with self.assertRaisesRegex(ValueError, "需求文档已更新"):
             prepare_repair_retry(self.root, "edit", "first", None, baseline)
-        self.editor.assert_called_once()
+        self.assertEqual(self.editor.call_count, 6)
         self.stream.assert_not_called()
         self.assertEqual(read_prd(self.draft).text, changed)
 
@@ -172,10 +178,9 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         expected = MARKDOWN.replace("按月查看。", "按自然月查看。").replace("\n", "\r\n")
         self.editor.return_value = revision_message(("按月查看。", "按自然月查看。"),
             ("`positive`", "**`positive`**"), ("→ `form_page`", "`form_page`"))
-        self.repair.side_effect = [AIMessage(content=CRITERION), AIMessage(content=JUMP)]
         result = generate_document({**self.state, **pending,
                                     "application_planning_interaction": {"action": "revise", "request": "按自然月"}})
-        self.assertEqual(self.repair.call_count, 2)
+        self.assertEqual(self.repair.call_count, 1)
         self.assertEqual((self.draft / PRD).read_bytes(), expected.encode())
         self.assertFalse(result["requirements_confirmed"])
         self.assertEqual(result["product_plan"]["pages"][0]["navigation_targets"], ["form_page"])
@@ -238,31 +243,28 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         text = (MARKDOWN.replace("模块 `bills`", "模块 bills").replace("`records`", "records")
                 .replace(steps, unordered))
         self.stream.return_value = [AIMessageChunk(content=text)]
-        self.repair.side_effect = [AIMessage(content=steps.lstrip())]
         generate_document(self.state)
-        self.repair.assert_called_once()
+        self.repair.assert_not_called()
         self.assertEqual(read_prd(self.draft).text, text.replace(unordered, steps))
 
     def test_unique_named_page_and_rejected_target_change(self):
-        """唯一页面名可补目标，擅自换成另一个存在的页面也必须拒绝并重试。"""
+        """目的地唯一时直接保留页面名补齐跳转，不再让模型重新选择。"""
         named = "- 页面跳转 `open_form` 进入账单表单"
         self.stream.return_value = [AIMessageChunk(content=MARKDOWN.replace(JUMP, named))]
-        self.repair.side_effect = [AIMessage(content=named + " → `list_page`"), AIMessage(content=named + " → `form_page`")]
         generate_document(self.state)
-        self.assertIn("跳转目标与原文不一致", self.repair.call_args.args[0])
+        self.repair.assert_not_called()
         self.assertEqual(read_prd(self.draft).text, MARKDOWN.replace(JUMP, named + " → `form_page`"))
 
     def test_bad_repairs_never_replace_previous_version(self):
         """整篇替换、内容漂移和无效返回均不写盘，耗尽预算保留最初原稿及上版草稿。"""
         pending = persist_prd(self.root, prepare_prd(self.root, MARKDOWN))
         original = (self.draft / PRODUCT).read_bytes()
-        text = INVALID.replace("`positive`", "**`positive`**")
-        self.editor.return_value = revision_message(("`positive`", "**`positive`**"), ("→ `form_page`", "`form_page`"))
-        self.repair.side_effect = [AIMessage(content=CRITERION), AIMessage(content=MARKDOWN),
-                                   AIMessage(content=JUMP.replace("进入表单", "删除记录"))]
+        text = BROKEN
+        bad = revision_message((BROKEN_CRITERION, CRITERION.replace("金额", "数量")))
+        self.editor.side_effect = [revision_message((CRITERION, BROKEN_CRITERION)), *([bad] * 5)]
         with self.assertRaisesRegex(ValueError, "自动修复.*业务内容"):
             generate_document({**self.state, **pending, "application_planning_interaction": {"action": "revise"}})
-        self.assertEqual(self.repair.call_count, MAX_PRD_REPAIRS)
+        self.assertEqual(self.repair.call_count, 6)
         self.assertEqual(self.rejected.read_bytes(), text.encode())
         self.assertEqual((self.draft / PRODUCT).read_bytes(), original)
         self.assertEqual(read_prd(self.draft).text, MARKDOWN)
@@ -271,27 +273,31 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
     def test_ambiguous_business_and_permissions_do_not_repair(self):
         """拒绝猜测目标、虚构功能和更改授权。"""
         for text in (MARKDOWN.replace("→ `form_page`", "→ `unknown`"),
-                     MARKDOWN.replace("→ `form_page`", "→ `list_page` 或 → `form_page`"),
                      MARKDOWN.replace("进入表单 → `form_page`", "点击账单列表上的入口"),
                      MARKDOWN.replace("进入表单 → `form_page`", "不能进入账单表单"),
                      MARKDOWN.replace("进入表单 → `form_page`", "从 `list_page` 出发"),
                      MARKDOWN.replace("→ `form_page`", ""),
-                     MARKDOWN.replace("无", TABLE.replace("`member`", "`other`")),
                      MARKDOWN.replace("功能 `view_bills` 查看账单\n- 信息", "功能 `missing` 缺失\n- 信息")):
             self.stream.return_value = [AIMessageChunk(content=text)]
             with self.subTest(text=text[-80:]), self.assertRaises(ValueError):
                 generate_document(self.state)
             self.assertEqual(self.rejected.read_bytes(), text.encode())
+        for text in (MARKDOWN.replace("→ `form_page`", "→ `list_page` 或 → `form_page`"),
+                     MARKDOWN.replace("无", TABLE.replace("`member`", "`other`"))):
+            self.stream.return_value = [AIMessageChunk(content=text)]
+            result = generate_document(self.state)
+            self.assertEqual(result["requirement_spec"]["confirmation_status"], "pending_user_input")
+            self.assertFalse((self.draft / PRODUCT).exists())
         self.repair.assert_not_called()
 
     def test_invalid_repair_cannot_change_a_criterion(self):
         """原文中的金额限制不可被修复模型改动，反复返回错误片段达到上限后退出。"""
-        text = MARKDOWN.replace("`positive`", "**`positive`**")
+        text = BROKEN
         self.stream.return_value = [AIMessageChunk(content=text)]
-        self.repair.return_value = AIMessage(content=CRITERION.replace("大于 0", "大于 100"))
+        self.repair.return_value = revision_message((BROKEN_CRITERION, CRITERION.replace("大于 0", "大于 100")))
         with self.assertRaisesRegex(ValueError, "自动修复.*业务内容"):
             generate_document(self.state)
-        self.assertEqual(self.repair.call_count, MAX_PRD_REPAIRS)
+        self.assertEqual(self.repair.call_count, 5)
         self.assertEqual(self.rejected.read_bytes(), text.encode())
         self.assertFalse((self.draft / PRD).exists())
 
@@ -307,13 +313,14 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
 
     def test_truncated_repair_and_cancel(self):
         """停止运行直接传播，截断的局部结果即使格式正确也不能采用。"""
+        self.stream.return_value = [AIMessageChunk(content=BROKEN)]
         self.repair.side_effect = RunCancelledError("已停止")
         with self.assertRaises(RunCancelledError):
             generate_document(self.state)
         self.assertFalse(self.rejected.exists())
         self.repair.side_effect = None
         self.repair.return_value = AIMessage(content=JUMP, response_metadata={"finish_reason": "length"})
-        with self.assertRaisesRegex(ValueError, "局部修复输出已截断"):
+        with self.assertRaisesRegex(ValueError, "需求纠错已截断"):
             generate_document(self.state)
-        self.assertEqual(self.rejected.read_bytes(), INVALID.encode())
+        self.assertEqual(self.rejected.read_bytes(), BROKEN.encode())
         self.assertFalse((self.draft / PRODUCT).exists())

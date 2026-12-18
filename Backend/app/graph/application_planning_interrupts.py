@@ -353,10 +353,15 @@ def prepare_application_planning_review_resume(
             )
         operation = ApplicationPlanningOperation.REPAIR if repair else ApplicationPlanningOperation.REVISE
         # 只有本次失败卡的内置重试能丢弃无法定位的工作副本，普通修改仍走原修订流程。
+        update["technical_retry_active"] = ""
+        update["technical_retry_next"] = ""
         if retry_control:
             previous = parse_application_planning_boundary(state.get("application_planning_recovery_boundary"))
-            if previous and previous.repair_unlocated:
+            strategy = state.get("technical_retry_next", "")
+            if (previous and previous.repair_unlocated) or strategy == "regenerate":
                 operation = ApplicationPlanningOperation.REGENERATE
+            elif strategy in {"repair", "section"}:
+                update["technical_retry_active"] = strategy
         update["application_planning_recovery_boundary"] = _technical_input_boundary(
             operation=operation,
             gate_id=payload["gateId"],

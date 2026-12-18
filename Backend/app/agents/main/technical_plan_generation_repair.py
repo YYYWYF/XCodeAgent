@@ -9,6 +9,7 @@ from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
 from app.agents.main.technical_plan_repair_scope import narrow_repair, repair_scope_errors
 from app.agents.main.technical_plan_revision import revise_markdown
 from app.services.run_workers import run_worker
+from app.services.technical_planning_output import emit_technical_planning_activity
 from app.services.technical_plan_content_changes import technical_plan_revision_binding_errors
 from app.workspace.technical_plan_tables import section_ranges
 
@@ -59,6 +60,13 @@ def repair_generated_plan(
     if inspection is None:
         errors = original.diagnostics(errors)
 
+    # 用户主动重试时允许重做完整出错章节，未定位的章节保持逐字不变。
+    targeted = requirement.get("technical_retry_section", False)
+    identified = {name for name in baseline if any(
+        f"「{name}」" in message or f"（{name} " in message for message in errors
+    )}
+    writable = identified if targeted else set()
+
     def binding_errors(pages: list[dict]) -> list[str]:
         """即使无关章节损坏，也不允许修复时把原有后端调用改成本地动作。"""
         return technical_plan_revision_binding_errors(
@@ -68,6 +76,13 @@ def repair_generated_plan(
     def evaluate(patched: dict) -> tuple[dict | None, list[str]]:
         """只允许完整校验通过的候选出站；失败时补充独立诊断并核对可读绑定。"""
         try:
+            if writable:
+                updated = patched["markdown"]
+                ranges = section_ranges(updated)
+                if (list(ranges) != list(baseline) or any(
+                    updated[a:b] != baseline[name] for name, (a, b) in ranges.items() if name not in writable
+                )):
+                    return None, ["本次只允许修改指定章节，不能删除章节或改动其余原文。"]
             candidate = check(patched["markdown"])
         except ValueError as exc:
             issues = exc if isinstance(exc, WholePlanIssues) else WholePlanIssues(patched["markdown"], product, exc)
@@ -93,6 +108,11 @@ def repair_generated_plan(
             "缩进两格逐项写 - 字段=字段名，字段下缩进四格写 - 类型=类型名 等属性。"
             "请求和共享字段必须写必填，纯响应字段可省略。程序会组装成标准表格。"
         )
+    if writable:
+        titles = "、".join(sorted(writable))
+        emit_technical_planning_activity(f"正在重新生成出错章节：{titles}", retry=True)
+        request += (f"\n上轮修复未通过。重新检查并重建以下章节的错误内容：{titles}。"
+                    "其他章节只读。用 replace 提交本次完整更正，保持标题、有效字段、业务操作和约束。")
     output = {}
     candidate, failures = revise_markdown(
         requirement, {"markdown": source}, request, evaluate=evaluate,
@@ -100,5 +120,8 @@ def repair_generated_plan(
     )
     if candidate is None:
         detail = "；".join(dict.fromkeys([*errors, *failures]))
-        raise RepairStopped(f"技术规划修复未通过，已保留原稿。{detail}", output["attempts"])
+        stopped = RepairStopped(f"技术规划修复未通过，已保留原稿。{detail}", output["attempts"])
+        stopped.isolated = bool(identified)
+        stopped.advanced = bool(output.get("advanced"))
+        raise stopped
     return narrow_repair(baseline, output["source"], candidate, recheck)

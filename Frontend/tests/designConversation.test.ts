@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { requirementGenerationProgress } from '../src/renderer/src/service/requirementGenerationProgress'
 import { AgUiRunError, buildWorkflowForwardedProps } from '../src/renderer/src/service/agUiAgent'
 import {
   appendPlanningLoadingPlaceholder,
@@ -1769,6 +1770,21 @@ assert.deepEqual(planningWorkflowActivity(initialRequirementWorkflow), {
   detail: '正在识别产品目标、用户角色、页面与业务流程中的信息缺口。',
   intentLabel: undefined
 })
+
+// 重试、跨线程及跨运行事件不污染当前进度，重复推送同一步只显示一次。
+const requirementProgress = { type: 'workflow.node.progress', nodeName: 'requirements' }
+assert.deepEqual(requirementGenerationProgress({
+  ...initialRequirementWorkflow, runId: 'current', threadId: 'design',
+  events: [
+    { ...requirementProgress, message: '上次尝试' },
+    { type: 'workflow.node.started', nodeName: 'requirements' },
+    { ...requirementProgress, runId: 'old', message: '旧运行' },
+    { ...requirementProgress, threadId: 'other', message: '其他会话' },
+    { ...requirementProgress, message: '整理文档' },
+    { ...requirementProgress, message: '整理文档' },
+    { ...requirementProgress, message: '剩余 2 个问题' }
+  ]
+}), ['整理文档', '剩余 2 个问题'])
 
 const generatingRequirementDocumentWorkflow = {
   ...initialRequirementWorkflow,

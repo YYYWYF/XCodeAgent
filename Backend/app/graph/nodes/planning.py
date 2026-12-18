@@ -1972,6 +1972,9 @@ def _generate_valid_technical_plan(
                     return current_plan, [], None
         except PlanningFragmentFailed as exc:
             fragments["unlocated"] = exc.unlocated
+            if exc.exhausted:
+                fragments["repair_progress"] = exc.advanced
+                fragments["repair_isolated"] = exc.isolated
             return None, [str(exc)], current_plan
         except (TypeError, ValueError) as exc:
             remaining_errors = [str(exc)]
@@ -1996,6 +1999,9 @@ def _generate_valid_technical_plan(
         return _repair_technical_plan_candidate(state, requirement_spec, remaining_errors, fragments), [], None
     except (TypeError, ValueError) as exc:
         fragments["unlocated"] = isinstance(exc, RepairLocationError)
+        if hasattr(exc, "advanced"):
+            fragments["repair_progress"] = exc.advanced
+            fragments["repair_isolated"] = exc.isolated and not fragments["unlocated"]
         return None, [str(exc)], current_plan
 
 

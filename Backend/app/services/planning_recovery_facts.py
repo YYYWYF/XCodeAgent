@@ -190,12 +190,24 @@ async def planning_continue_context(*, workspace: str, thread_id: str, applicati
         state["workflow_action"] = "retry_template_reconcile"
     refresh_retry_node_inputs(state, node)
     if node == "requirements" and source_run:
+        from app.graph.nodes.requirements import _request_for_requirement_node
         from app.services.prd_repair_draft import prepare_repair_retry
         from app.workspace.spec_documents import workflow_artifact_root
 
+        # 重试会清掉一次性交互。先从失败现场恢复已合并问答的真实请求，不将回答充当确认。
+        submitted = facts.values.get("application_planning_interaction") or {}
+        if submitted.get("action") in {"answer", "revise"}:
+            state["request"] = _request_for_requirement_node(facts.values, submitted)
         baseline = (state.get("requirement_spec") or {}).get("sourceSha256", "")
         if prepare_repair_retry(workflow_artifact_root(state), thread_id, source_run, facts.source, baseline):
             state["prd_repair_retry"] = {"source": source_run, "run": run_id}
+        elif submitted.get("action") in {"answer", "revise"}:
+            # 传输或工具参数失败时还没有可修复的原稿。重放原修改或回答，避免把未修改的草稿当作成功。
+            state["application_planning_interaction"] = dict(submitted)
+            if baseline:
+                state["prd_repair_retry"] = {"run": run_id, "revision": "1"}
+            state["clarification"] = facts.values.get("clarification") or {}
+            state["request"] = facts.values.get("request", "")
     state.pop("lifecycle", None)
     record = await observe_execution_started(workspace=workspace, project_id=application_id,
         thread_id=thread_id, run_id=run_id, workflow_scope="application_planning", first_node=node)

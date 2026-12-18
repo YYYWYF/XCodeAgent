@@ -294,12 +294,16 @@ class RequirementsConfirmationTests(unittest.TestCase):
 
     def test_operation_binding_must_be_unique(self):
         """多个动作候选必须指向明确操作。"""
-        self.invalid(MARKDOWN.replace("无", TABLE.replace(" → `save`", "")))
+        result = self.generate(MARKDOWN.replace("无", TABLE.replace(" → `save`", "")))
+        self.assertEqual(result["requirement_spec"]["confirmation_status"], "pending_user_input")
+        self.assertFalse((self.root / "drafts" / PRODUCT).exists())
 
     def test_incomplete_authorization_candidates_block_draft(self):
         """拒绝错误默认角色及缺列的权限表。"""
-        for row in [TABLE.replace("`member`", "`unknown`"), TABLE.replace("| `member` |", "|")]:
-            self.invalid(MARKDOWN.replace("无", row))
+        result = self.generate(MARKDOWN.replace("无", TABLE.replace("`member`", "`unknown`")))
+        self.assertEqual(result["requirement_spec"]["confirmation_status"], "pending_user_input")
+        self.assertFalse((self.root / "drafts" / PRODUCT).exists())
+        self.invalid(MARKDOWN.replace("无", TABLE.replace("| `member` |", "|")))
 
     def test_model_identified_authorization_ambiguity_stays_in_clarification(self):
         """角色不明确时保留业务问题，不能直接进入联合确认。"""

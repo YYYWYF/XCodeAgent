@@ -311,6 +311,8 @@ def revise_markdown(
                 return candidate, []
             if progress and not takeover:
                 progress.retain(changeset, patched, errors)
+                if progress.accepted is not None:
+                    output["advanced"] = True
             detail = "\n".join(errors)
         except (TypeError, ValueError) as exc:
             errors = [str(exc)]

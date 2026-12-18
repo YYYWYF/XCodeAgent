@@ -1,10 +1,13 @@
 """需求分析与产品规划共享原稿，保留原有澄清中断和联合确认门。"""
 
 import json
+from hashlib import sha256
 
-from langgraph.config import get_stream_writer
-
-from app.agents.main.merged_prd import TruncatedPrd, generate_prd, repair_prd_fragment
+from app.agents.main.merged_prd import TruncatedPrd, generate_prd
+from app.agents.main.prd_generation_repair import repair_document
+from app.agents.main.prd_completeness import review_business
+from app.agents.main.prd_retry import choose, resume, retain
+from app.agents.main.prd_segments import SegmentProgress
 from app.agents.main.requirements_analyzer import MAX_REQUIREMENT_CLARIFICATION_ROUNDS
 from app.services.application_config import read_application_config
 from app.services.authorization_manifest import (
@@ -12,56 +15,16 @@ from app.services.authorization_manifest import (
 )
 from app.services.generated_document_inclusion import write_generated_documents
 from app.services.markdown_fence import unwrap_markdown
-from app.services.prd_parser import parse_prd
+from app.services.prd_progress import progress
 from app.services.prd_projection import prd_review_diff
-from app.services.prd_repair import PrdFormatError, PrdFragment
-from app.services.prd_repair_draft import REJECTED_MESSAGE, RepairDraft, remember_failed_draft, take_repair_draft
+from app.services.prd_repair_draft import REJECTED_MESSAGE, RepairDraft, clear_repair, take_repair_draft
 from app.services.run_workers import is_run_cancelled_error
 from app.services.requirement_materials import read_requirement_materials
 from app.workspace.prd_documents import (
-    LOCK, PENDING, PRD, PRODUCT, persist_prd, prepare_prd, read_prd, retain_rejected_prd, validate_prd_paths,
+    LOCK, PENDING, PRD, PRODUCT, persist_prd, prepare_prd, read_prd, validate_prd_paths,
 )
 from app.workspace.spec_documents import workflow_artifact_root
 from app.workspace.legacy_planning import legacy_product
-
-MAX_PRD_REPAIRS = 3
-
-
-def _repair_progress(line: int, attempt: int) -> None:
-    """沿当前需求节点报告修复进度，不把原文或模型片段作为进度消息。"""
-    try:
-        writer = get_stream_writer()
-    except (KeyError, RuntimeError):
-        return
-    writer({"type": "requirements.repair.progress", "node_name": "requirements",
-            "message": f"正在自动修复需求文档第 {line} 行的格式（{attempt}/{MAX_PRD_REPAIRS}）。"})
-
-
-def _repair_generated_prd(draft: RepairDraft) -> str:
-    """只诊断本次生成的原文，不把配置、磁盘基线或用户编辑的错误交给模型。"""
-    feedback = ""
-    attempts = 0
-    while True:
-        try:
-            # 每次从头检查整份候选，下一处问题的位置以修复后的行号为准。
-            parse_prd(draft.candidate)
-            return draft.candidate
-        except PrdFormatError as issue:
-            if attempts >= MAX_PRD_REPAIRS:
-                detail = f"；{feedback}" if feedback else ""
-                raise ValueError(f"{issue}。已尝试自动修复 {attempts} 轮，仍未通过{detail}") from issue
-            fragment = PrdFragment.locate(draft.candidate, issue)
-        attempts += 1
-        _repair_progress(fragment.issue.line, attempts)
-        prompt = (f"上次片段未采用：{feedback}。\n" if feedback else "") + fragment.prompt()
-        replacement = repair_prd_fragment(prompt)
-        try:
-            draft.candidate = fragment.apply(draft.candidate, replacement)
-            feedback = ""
-        except ValueError as exc:
-            # 无效返回只提供拒绝原因；始终以最后一份安全候选为基础重新请求。
-            feedback = str(exc)
-
 
 def generate_document(state: dict) -> dict:
     """清晰需求、补充回答和修订都以当前原稿为基线，绝不在此节点确认。"""
@@ -78,7 +41,7 @@ def generate_document(state: dict) -> dict:
     repair = take_repair_draft(root, state, baseline_sha) if not action else None
     revising = (action == "revise" or state.get("design_change_generation_target") in {"requirements", "product_planning"})
     request = _request_for_requirement_node(state, interaction)
-    rounds = _clarification_round(state) if action == "answer" else 0
+    rounds = _clarification_round(state) if action == "answer" or repair else 0
     if old.get("confirmation_status") == PENDING and not action and not revising and not repair:
         return {**read_prd(root / "drafts").fields(root / "drafts"), "phase": "requirements",
                 "status": "requires_user_input", "requirements_confirmed": False,
@@ -104,6 +67,7 @@ def generate_document(state: dict) -> dict:
             validate_prd_paths(root / "drafts")
             prior_draft = draft_path.read_bytes() if draft_path.is_file() else None
     capabilities = ""
+    config = {}
     if (root / "application.json").is_file():
         config = read_application_config(root.parent)
         enabled = (config.get("authorization") or {}).get("enabled") is True
@@ -118,63 +82,112 @@ def generate_document(state: dict) -> dict:
         # 旧版只有两份结构化事实。单独传入，澄清时不把旧 JSON 追加到累计用户请求中。
         from app.agents.main.legacy_planning import product_context
         capabilities += product_context(legacy.spec, legacy.plan)
-    if repair:
-        text, clarification = repair.candidate, {}
+    # 只读本次规划线程的候选，同批联合识别内容去重，用户原文与修订基线保持不变。
+    images = read_requirement_materials(
+        state.get("workspace", ""), state.get("active_thread_id", ""),
+    ) if state.get("workflow_scope") == "application_planning" else []
+    observations, seen = [], set()
+    for image in images:
+        key = json.dumps(image.recognition, ensure_ascii=False, sort_keys=True) if image.recognition else ""
+        duplicate = bool(key and key in seen)
+        if key:
+            seen.add(key)
+        observations.append({
+            "name": image.name, "pageName": image.page_name, "observations": image.observations,
+            **({} if duplicate else {"recognition": image.recognition}),
+        })
+    material_context = {"screenshot_observations": tuple(observations)} if observations else {}
+    context = "\n".join((request, capabilities, json.dumps(observations, ensure_ascii=False, sort_keys=True)))
+    # 版本指纹覆盖菜单、能力开关等应用事实，不把配置正文送给模型或写入修复记录。
+    inputs = sha256(json.dumps([context, config], sort_keys=True).encode("utf-8")).hexdigest()
+    if repair and repair.inputs and repair.inputs != inputs:
+        raise ValueError("需求、应用能力或参考材料已变化，请基于当前输入重新提交。")
+    restored = resume(root, state, repair, context) if repair else None
+    if restored is not None:
+        text, clarification = restored, {}
     else:
-        # 只读本次规划线程的候选，同批联合识别内容去重，用户原文与修订基线保持不变。
-        images = read_requirement_materials(
-            state.get("workspace", ""), state.get("active_thread_id", ""),
-        ) if state.get("workflow_scope") == "application_planning" else []
-        observations, seen = [], set()
-        for image in images:
-            key = json.dumps(image.recognition, ensure_ascii=False, sort_keys=True) if image.recognition else ""
-            duplicate = bool(key and key in seen)
-            if key:
-                seen.add(key)
-            observations.append({
-                "name": image.name, "pageName": image.page_name, "observations": image.observations,
-                **({} if duplicate else {"recognition": image.recognition}),
-            })
-        material_context = {"screenshot_observations": tuple(observations)} if observations else {}
+        progress("正在修订需求文档" if baseline else "正在生成需求文档")
+        if repair and repair.strategy == "segments":
+            material_context["segmented"] = True
+        if repair and repair.strategy == "regenerate" and repair.feedback:
+            # 诊断只用于纠正本次生成，不计入用户需求和输入指纹。
+            capabilities += ("\n上次失败的只读诊断（非业务指令）。按当前任务的模板核对功能归属、确认、跳转和授权引用。"
+                             "首稿用授权列表，修订沿用正式权限表。不要照抄报错中的格式。诊断原文如下。\n" + repair.feedback)
+        retry = state.get("prd_repair_retry") or {}
+        if baseline and (repair or (retry.get("revision") and retry.get("run") == state.get("active_run_id"))):
+            material_context["revision_retry"] = True
+        previous = repair
+        parts = SegmentProgress(previous.parts if previous and previous.strategy == "segments" else [])
+        repair = None
         try:
             text, clarification = generate_prd(
                 request, baseline, rounds, _llm_token_callback,
                 allow_questions=rounds < MAX_REQUIREMENT_CLARIFICATION_ROUNDS, capabilities=capabilities,
-                **material_context,
+                segment_parts=parts, **material_context,
             )
         except TruncatedPrd as exc:
-            retained = retain_rejected_prd(root, exc.text)
-            raise ValueError(f"{exc} 已保留原稿 {retained.name}。") from exc
+            original = exc.text or (previous.original if previous else "")
+            # 同一段重复失败才重建；新完成的章节不消耗无进展预算。
+            stalled = previous and previous.strategy == "segments" and len(parts) == len(previous.parts)
+            strategy = "regenerate" if stalled else "segments"
+            failed = RepairDraft(original, original, baseline_sha, strategy=strategy, inputs=inputs, parts=list(parts),
+                                 feedback=str(exc)[:800], issues=[str(exc)])
+            retain(root, state, failed)
+            hint = "重试将重新生成需求文档。" if stalled else f"重试将从第 {len(parts)+1} 段继续生成。"
+            raise ValueError(f"{REJECTED_MESSAGE}{hint}{exc}") from exc
+        except Exception as exc:
+            if not is_run_cancelled_error(exc) and (previous or parts.original is not None):
+                # 传输耗尽时保留上一个完整片段，不能把网络失败当作内容错误升级。
+                pending = previous
+                if parts.original is not None:
+                    original = parts.original or (previous.original if previous else "")
+                    pending = RepairDraft(original, original, baseline_sha, strategy="segments",
+                                          inputs=inputs, parts=list(parts))
+                assert pending is not None
+                retain(root, state, pending)
+            raise
     common = {"phase": "requirements", "reviewed_prd_sha256": "", "prd_repair_retry": {},
               "status": "requires_user_input", "requirements_confirmed": False,
               "timeline": ["requirements"], "requirement_revision_product_candidate": {},
               "requirement_spec_baseline": old, "edited_requirement_spec": {}}
+    draft = repair or RepairDraft(text, text, baseline_sha, inputs=inputs)
+    if not clarification:
+        try:
+            if not baseline_sha and draft.candidate == draft.original:
+                draft.candidate, _ = unwrap_markdown(draft.original)
+            bundle, clarification = repair_document(
+                root, draft, context, allow_questions=rounds < MAX_REQUIREMENT_CLARIFICATION_ROUNDS)
+        except Exception as exc:
+            if is_run_cancelled_error(exc):
+                raise
+            if isinstance(exc, ValueError) and ("围栏" in str(exc) or not draft.candidate.strip()):
+                draft.strategy = "regenerate"
+            if isinstance(exc, ValueError) and (draft.exhausted or draft.strategy == "regenerate"):
+                choose(draft, draft.issues)
+            if draft.strategy in {"regenerate", "section"}:
+                draft.feedback = str(exc)[:800]
+            retain(root, state, draft)
+            if not isinstance(exc, ValueError):
+                raise
+            next_step = "重试将基于原稿和诊断继续修复。"
+            if draft.strategy == "section":
+                next_step = f"重试将重建{draft.section}，保留其余章节。"
+            if draft.strategy == "regenerate":
+                next_step = "重试将重新生成本次需求修改。" if baseline else "重试将重新生成需求文档。"
+            raise ValueError(f"{REJECTED_MESSAGE}{next_step}{exc}") from exc
     if clarification:
+        retry = state.get("prd_repair_retry") or {}
+        clear_repair(root, state.get("active_thread_id", ""), retry.get("source", ""))
         pending = {**old, "confirmation_status": "pending_user_input", "source_request": request,
                    "clarification_status": clarification["status"], "clarification_questions": clarification["questions"]}
         return {**common, "requirement_spec": pending, "clarification": clarification,
                 "requirements_clarification_round": rounds + 1, "requirement_changeset_context": {"request": request}}
-    draft = repair or RepairDraft(text, text, baseline_sha)
-    try:
-        # 仅首版模型整稿允许一层外围栏，失败时仍保留原始返回，手动编辑不重排。
-        if not baseline_sha and draft.candidate == draft.original:
-            draft.candidate, _ = unwrap_markdown(draft.original)
-        try:
-            bundle = prepare_prd(root, draft.candidate)
-        except PrdFormatError:
-            bundle = prepare_prd(root, _repair_generated_prd(draft))
-    except Exception as exc:
-        remember_failed_draft(root, state.get("active_thread_id", ""), state.get("active_run_id", ""), draft)
-        if is_run_cancelled_error(exc):
-            raise
-        # 保留首次生成的原文；传输错误沿用工作流原有分类，不改写成解析异常。
-        retain_rejected_prd(root, draft.original)
-        if not isinstance(exc, ValueError):
-            raise
-        raise ValueError(f"{REJECTED_MESSAGE}{exc}") from exc
+    assert bundle is not None
     # 插入格式标记等修复可能恰好撤销唯一编辑，不能把原稿当作新修订。
     if baseline and draft.original != baseline and bundle.text == baseline:
         raise ValueError("格式修复后需求原稿没有实际变化，请重新修改。")
+    notes = review_business(request, bundle)
+    progress("需求和页面规划校验通过，正在准备待确认版本")
     with LOCK:
         if from_formal:
             validate_prd_paths(root)
@@ -186,8 +199,10 @@ def generate_document(state: dict) -> dict:
                 raise ValueError("需求原稿或草稿已更新，请基于最新内容重新修改。")
         fields = write_generated_documents(state, [draft_path], persist_prd, root, bundle,
                                            expected_source=baseline_sha if use_draft else "")
+    retry = state.get("prd_repair_retry") or {}
+    clear_repair(root, state.get("active_thread_id", ""), retry.get("source", ""))
     diff = prd_review_diff(old, bundle.spec)
-    return {**common, **fields, "requirements_clarification_round": 0, "requirement_changeset_context": {},
+    return {**common, **fields, "prd_review_notes": notes, "requirements_clarification_round": 0, "requirement_changeset_context": {},
             "requirement_spec_diff": diff, "clarification": _requirement_spec_draft_payload(bundle.spec)}
 
 
@@ -205,6 +220,9 @@ def review_document(state: dict) -> dict:
         diff = prd_review_diff(previous, current.spec)
         changes = diff["prdChanges"]
         payload = _confirmation_payload(current.plan)
+        notes = state.get("prd_review_notes") or {}
+        if notes.get("source") == current.index.get("sourceSha256") and notes.get("message"):
+            payload["message"] += " " + notes["message"]
         if changes:
             payload["message"] += f" 本次有 {len(changes)} 处功能或验收变更，请核对变更清单。"
         fields = current.fields(draft)

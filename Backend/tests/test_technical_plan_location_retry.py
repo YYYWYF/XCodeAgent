@@ -109,6 +109,21 @@ class TechnicalPlanLocationRetryTests(IsolatedAsyncioTestCase):
         self.assertIn(DOCUMENT, prompts[1])
         self.assertEqual(state["clarification"]["mode"], "technical_plan_confirmation")
 
+    async def test_stalled_section_offers_whole_only_on_second_click(self):
+        """首轮停滞只重建故障章节，重建仍失败时第二次点击才允许整篇生成。"""
+        bad = DOCUMENT.replace("| finish |", "| 错误 |")
+        with patch("app.agents.main.technical_plan_revision.repair_technical_plan_changeset",
+                   side_effect=ValueError("纠错未完成")):
+            with repair_model(DOCUMENT, DOCUMENT):
+                failed, _ = await self.advance([bad])
+            self.assertEqual(failed["technical_retry_next"], "section")
+            self.assertIn("重做出错章节", failed["clarification"]["errors"][0])
+            with repair_model(DOCUMENT, DOCUMENT) as prompts:
+                second, _ = await self.advance([], failed)
+            self.assertIn("重建以下章节的错误内容：页面操作 todos", prompts[0])
+            self.assertEqual(second["technical_retry_next"], "regenerate")
+        await self.assert_whole_retry(second)
+
     async def test_failure_after_regeneration_still_resumes_original(self):
         """上一轮整份重试不会让新原稿修复耗尽后的手动重试再次整份生成。"""
         failed, _ = await self.advance(["## 实体\n无"])

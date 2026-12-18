@@ -26,6 +26,9 @@ class PlanningFragmentFailed(ValueError):
         self.fragment_key = key
         self.attempts = attempts
         self.unlocated = isinstance(reason, RepairLocationError)
+        self.exhausted = isinstance(reason, RepairStopped)
+        self.isolated = not self.unlocated and bool(getattr(reason, "isolated", True))
+        self.advanced = bool(getattr(reason, "advanced", False))
         # 保留既有错误前缀，前端沿原规则去掉内部片段身份后仍可展示尝试数和原因。
         hint = "" if self.unlocated else "。已完成片段已保留，重试将从未完成片段继续。"
         if key == "whole" and isinstance(reason, RepairStopped) and not self.unlocated:
@@ -57,6 +60,10 @@ def generate_fragment(
     requirement = requirement or {}
     pending = state.get("pending") or {}
     resume = pending.get("key") == key
+    if resume and key != "whole" and requirement.get("technical_retry_section") and not original:
+        # 只重建本轮失败片段，命中缓存的相邻片段仍直接复用。
+        resume = False
+        prompt += "\n上次该片段局部修复耗尽，请根据既有目录重新生成该片段，保留已确定的标识和引用。"
 
     def check(text: str) -> dict:
         """每次替换后重新解析整个片段，只有完整通过的结果才能发布。"""
@@ -80,7 +87,7 @@ def generate_fragment(
                 except ValueError as exc:
                     diagnostics = f"本次替换未通过：{str(exc)[:500]}\n"
                     if attempt == 3:
-                        raise PlanningFragmentFailed(key, attempt, str(exc)) from exc
+                        raise PlanningFragmentFailed(key, attempt, RepairStopped(str(exc), attempt)) from exc
                     continue
             with run_worker():
                 save(key, validated)

@@ -93,6 +93,7 @@ class ProjectState(TypedDict, total=False):
     requirement_spec: dict[str, Any]
     # 只在明确继续失败的需求节点时绑定本轮和来源运行，不在状态里保存原文。
     prd_repair_retry: dict[str, str]
+    prd_review_notes: dict[str, str]
     # 跨迭代增量合并产物：带 _change_status 标记的"展示版"RequirementSpec。
     # 仅供前端做"本次变更 vs 未变更内容"分区展示，不参与生成/确认/配置决策。
     requirement_spec_diff: dict[str, Any]
@@ -135,6 +136,8 @@ class ProjectState(TypedDict, total=False):
     technical_plan_failed_confirm_sha256: list[str]
     # 当前技术生成的内部片段摘要；正文由唯一候选目录保存，不进入公开状态。
     technical_plan_generation_input_sha256: str
+    technical_retry_next: str
+    technical_retry_active: str
     # 失败审阅门确认重试后，记录待交接的原生成 Run；只供当前事务内部消费。
     technical_plan_repair_source_run_id: str
     project_plan: dict[str, Any]

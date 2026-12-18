@@ -106,7 +106,7 @@ def entries(nodes, line, *, multiline=True):
     return result
 
 
-def action(item, labels, page_names, step=False):
+def action(item, labels, page_names, step=False, prior_confirmation=False):
     """只从显式组合操作的有序子列表生成 steps，不根据动词猜顺序。"""
     text, line = inline(item.children[0]), item.map[0] + 1
     fields = identified_text(text, tuple(KINDS))
@@ -127,7 +127,11 @@ def action(item, labels, page_names, step=False):
             raise PrdFormatError(start + 1, "组合操作缺少有序步骤", "子步骤按原顺序用缩进两格的 1. 2. 有序列表。", end=end)
         check(not step and len(nested) == 1 and nested[0].type == "ordered_list", line, "组合操作缺少有序步骤")
         labels["steps"] = [{} for _ in nested[0].children]
-        steps = [action(child, body, page_names, True) for child, body in zip(nested[0].children, labels["steps"], strict=True)]
+        steps = []
+        for child, body in zip(nested[0].children, labels["steps"], strict=True):
+            # 后续步骤可描述上一步确认后的结果，不为同一操作重复创建确认要求。
+            confirmed = bool(steps and steps[-1].get("requiresConfirmation"))
+            steps.append(action(child, body, page_names, True, confirmed))
         check(len({s["stepId"] for s in steps}) == len(steps) >= 2, line, "步骤不足或重复")
         result["steps"] = steps
     else:
@@ -139,7 +143,7 @@ def action(item, labels, page_names, step=False):
     if confirmation:
         result["requiresConfirmation"] = True
         description = description[confirmation.end():].strip()
-    elif re.search(r"需确认|二次确认|确认后|确认覆盖", description):
+    elif re.search(r"需确认|二次确认|确认覆盖", description) or ("确认后" in description and not prior_confirmation):
         check(False, line, "需二次确认时请在 ID 后单独标明“需确认”")
     check(kind == "组合操作" or description, line, "操作说明不能为空")
     labels["text"] = description
@@ -212,37 +216,73 @@ def permissions(nodes, roles, features, pages, rule_lines, lines):
     check(len(table.children) == 2, table.map[0] + 1, "权限表没有规则")
     rules, targets = [], {}
     for row in table.children[1].children:
-        line = row.map[0] + 1
-        kind, subject, role_cell = (inline(row.children[headers.index(key)]) for key in columns)
-        ref = re.fullmatch(rf"({CODE})(?:\s*{ARROW}\s*({CODE}))?", subject)
-        check(ref and kind in {"页面访问", "功能操作", "功能"}, line, "受控类型或对象无效")
-        key, binding = ref[1].strip("`"), (ref[2] or "").strip("`")
-        page = kind == "页面访问"
-        check(key in (pages if page else features) and not (page and binding), line, "权限对象无法定位")
-        # 功能只用于查找候选操作。先确定受控目标，显式和省略操作 ID 的写法才能统一判重。
-        if page:
-            target = {"pageId": key}
-            target_id = key
-        else:
-            matches = [(pid, aid) for pid, p in pages.items() for c in p["coverage"]
-                       if c["featureId"] == key for aid in c.get("actionIds", [])
-                       if not binding or aid == binding]
-            check(len(matches) == 1, line, f"{key} 的权限无法唯一绑定，请明确指定功能 ID → 顶层操作 ID")
-            pid, aid = matches[0]
-            target = {"pageId": pid, "actionId": aid, "mode": "hidden"}
-            target_id = f"{pid}/{aid}"
-        scope = "page" if page else "operation"
-        rid = str(uuid5(NAMESPACE_URL, f"xcodeagent/prd/{scope}/{target_id}"))
-        check(rid not in rule_lines, line, "权限规则重复")
-        allowed = [item.strip("`") for item in re.findall(CODE, role_cell)]
-        if not re.fullmatch(CODE + r"(?:\s*[,，、]\s*" + CODE + r")*", role_cell):
-            check(False, line, "授权列只能填写获授权的角色 ID")
-        check(set(allowed) <= roles and len(set(allowed)) == len(allowed), line, "引用未知角色或重复角色")
-        rule_lines[rid] = line
-        rules.append({"ruleId": rid, "type": scope, "pageId" if page else "featureId": key,
-                      "defaultGrantedRoleIds": allowed})
-        targets.setdefault("pageRules" if page else "operationRules", []).append({"ruleId": rid, **target})
+        permission_row(row, headers, roles, features, pages, rule_lines, rules, targets)
     return rules, targets
+
+
+def permission_grants(role_cell, roles, line):
+    """授权角色只依赖已声明的参与者，可在页面结构损坏时单独核对。"""
+    allowed = [item.strip("`") for item in re.findall(CODE, role_cell)]
+    if not re.fullmatch(CODE + r"(?:\s*[,，、]\s*" + CODE + r")*", role_cell):
+        check(False, line, "授权列只能填写获授权的角色 ID")
+    check(set(allowed) <= roles and len(set(allowed)) == len(allowed), line, "引用未知角色或重复角色")
+    return allowed
+
+
+def permission_row(row, headers, roles, features, pages, rule_lines, rules, targets):
+    """单条规则的引用及授权校验可供严格编译与独立诊断共同调用。"""
+    columns = ("受控类型", "功能或页面ID", "默认授权角色ID")
+    line = row.map[0] + 1
+    kind, subject, role_cell = (inline(row.children[headers.index(key)]) for key in columns)
+    ref = re.fullmatch(rf"({CODE})(?:\s*{ARROW}\s*({CODE}))?", subject)
+    check(ref and kind in {"页面访问", "功能操作", "功能"}, line, "受控类型或对象无效")
+    key, binding = ref[1].strip("`"), (ref[2] or "").strip("`")
+    page = kind == "页面访问"
+    check(key in (pages if page else features) and not (page and binding), line, "权限对象无法定位")
+    # 功能只用于查找候选操作。先确定受控目标，显式和省略操作 ID 的写法才能统一判重。
+    if page:
+        target = {"pageId": key}
+        target_id = key
+    else:
+        matches = [(pid, aid) for pid, p in pages.items() for c in p["coverage"]
+                   if c["featureId"] == key for aid in c.get("actionIds", [])
+                   if not binding or aid == binding]
+        check(len(matches) == 1, line, f"{key} 的权限无法唯一绑定，请明确指定功能 ID → 顶层操作 ID")
+        pid, aid = matches[0]
+        target = {"pageId": pid, "actionId": aid, "mode": "hidden"}
+        target_id = f"{pid}/{aid}"
+    scope = "page" if page else "operation"
+    rid = str(uuid5(NAMESPACE_URL, f"xcodeagent/prd/{scope}/{target_id}"))
+    check(rid not in rule_lines, line, "权限规则重复")
+    allowed = permission_grants(role_cell, roles, line)
+    rule_lines[rid] = line
+    rules.append({"ruleId": rid, "type": scope, "pageId" if page else "featureId": key,
+                  "defaultGrantedRoleIds": allowed})
+    targets.setdefault("pageRules" if page else "operationRules", []).append({"ruleId": rid, **target})
+
+
+def feature_body(heading, nodes, lines):
+    """在单个功能内验证验收项和正文，诊断时不依赖其它功能成功。"""
+    line = heading.map[0] + 1
+    # 没有空行时，Markdown 会把单独一行的“验收项”并入前一段，只认段尾的完整标记行。
+    markers = []
+    for i, node in enumerate(nodes):
+        if node.type != "paragraph" and node.tag != "h4":
+            continue
+        paragraph = [marker_label(part) for part in inline(node).split("\n")]
+        if "验收项" in paragraph:
+            check(paragraph.index("验收项") == len(paragraph) - 1, node.map[0] + 1, "验收项标记重复或位置错误")
+            markers.append(i)
+    if markers:
+        check(len(markers) == 1, line, "需要唯一的验收项列表")
+        end, start = nodes[markers[0]].map[1] - 1, markers[0] + 1
+    else:
+        # 只有纯段落说明和唯一尾列表时才允许缺省标记，不能将其他清单或损坏的标记吞入说明。
+        check(implicit_acceptance(nodes), line, "需要唯一的验收项列表")
+        end, start = nodes[-1].map[0], len(nodes) - 1
+    description = "\n".join(lines[heading.map[1]:end]).strip()
+    check(description, line, "功能说明不能为空")
+    return description, entries(nodes[start:], line)
 
 
 def parse_prd(text: str) -> ParsedPrd:
@@ -290,31 +330,13 @@ def parse_prd(text: str) -> ParsedPrd:
         doc.modules[mid] = module_name
         req["modules"].append({"id": mid})
         for heading, nodes in sections(body, "h3"):
+            description, acceptance = feature_body(heading, nodes, lines)
             fid, feature_name = identity(heading, "功能")
-            line = heading.map[0] + 1
-            check(fid not in feature_modules, line, "功能 ID 重复")
+            check(fid not in feature_modules, heading.map[0]+1, "功能 ID 重复")
             feature_modules[fid] = mid
-            # 没有空行时，Markdown 会把单独一行的“验收项”并入前一段，只认段尾的完整标记行。
-            markers = []
-            for i, node in enumerate(nodes):
-                if node.type != "paragraph" and node.tag != "h4":
-                    continue
-                paragraph = [marker_label(part) for part in inline(node).split("\n")]
-                if "验收项" in paragraph:
-                    check(paragraph.index("验收项") == len(paragraph) - 1, node.map[0] + 1, "验收项标记重复或位置错误")
-                    markers.append(i)
-            if markers:
-                check(len(markers) == 1, line, "需要唯一的验收项列表")
-                end, start = nodes[markers[0]].map[1] - 1, markers[0] + 1
-            else:
-                # 只有纯段落说明和唯一尾列表时才允许缺省标记，不能将其他清单或损坏的标记吞入说明。
-                check(implicit_acceptance(nodes), line, "需要唯一的验收项列表")
-                end, start = nodes[-1].map[0], len(nodes) - 1
-            description = "\n".join(lines[heading.map[1]:end]).strip()
-            check(description, line, "功能说明不能为空")
             doc.features[fid] = (feature_name, description)
             req["features"].append({"id": fid, "moduleId": mid, "sourceRef": source_ref(heading, nodes, lines),
-                                    "acceptance": entries(nodes[start:], line)})
+                                    "acceptance": acceptance})
         check(mid in feature_modules.values(), module.map[0] + 1, "空模块")
     # 先收集所有页面，支持向后引用，同时把目标错误定位到具体操作或组合步骤。
     page_sections = [(identity(h, "页面"), h, body) for h, body in sections(groups["页面规划"], "h2")]

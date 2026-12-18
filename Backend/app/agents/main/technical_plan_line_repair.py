@@ -26,6 +26,8 @@ class RepairStopped(ValueError):
     def __init__(self, message: str, attempts: int):
         """记录已实际调用的局部修复次数。"""
         self.attempts = attempts
+        self.advanced = False
+        self.isolated = True
         super().__init__(message)
 
 
@@ -159,6 +161,7 @@ def repair_lines(text: str, issue: ValueError, *, check: Callable[[str], dict], 
                  attempts: int = MAX_REPAIRS) -> tuple[dict, str]:
     """始终先保留证据，重验整个候选，按新原文重新定位下一处错误。"""
     feedback = ""
+    initial_error = str(issue)
     for attempt in range(attempts + 1):
         with run_worker():
             remember(text)
@@ -171,7 +174,9 @@ def repair_lines(text: str, issue: ValueError, *, check: Callable[[str], dict], 
         if not targets or len(targets) >= len(lines):
             raise RepairLocationError(f"{label}无法准确限定局部修复范围，已保留原稿。{issue}", attempt)
         if attempt == attempts:
-            raise RepairStopped(f"{label}第 {numbers} 行局部修复未通过，已保留修复稿。{issue} {feedback}", attempt)
+            stopped = RepairStopped(f"{label}第 {numbers} 行局部修复未通过，已保留修复稿。{issue} {feedback}", attempt)
+            stopped.advanced = str(issue) != initial_error
+            raise stopped
         detail = getattr(issue, "issue", issue)
         if isinstance(detail, ValidationError):
             error = detail.errors(include_input=False)[0]

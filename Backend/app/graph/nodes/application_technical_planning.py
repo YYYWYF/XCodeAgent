@@ -351,6 +351,10 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
                     legacy_base, legacy_digest = document.plan, document.legacy_digest
         elif read_technical_plan_carryover(workspace) and not carryover_source(workspace):
             legacy_base = revision_base
+    # 失败卡仅升级首稿策略；用户对已有规划的修改始终走修订路径。
+    retry_active = state.get("technical_retry_active", "") if operation is ApplicationPlanningOperation.REPAIR else ""
+    if not direct_revision and not legacy_base and retry_active == "section":
+        technical_requirement["technical_retry_section"] = True
     if legacy_base:
         from app.agents.main.legacy_planning import revise_technical_json
         plan, errors = revise_technical_json(state, technical_requirement, legacy_base, request, generation_fragments)
@@ -383,10 +387,24 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
             generation_fragments=generation_fragments,
         )
     if plan is None:
-        # 生成失败不写磁盘、不改生命周期；审阅节点会把错误作为当前业务交互展示。
+        # 只在真实业务纠错耗尽后升级。未生成候选或传输故障继续当前步骤。
+        from app.services.planning_retry_strategy import next_retry
+        strategy = retry_active
+        if not legacy_base and "repair_progress" in generation_fragments:
+            strategy = next_retry(retry_active, progressed=generation_fragments["repair_progress"],
+                                  isolated=generation_fragments["repair_isolated"])
+            hint = {"section": "重试将重做出错章节或片段。", "regenerate": "点击重试将重新生成整份技术规划。",
+                    "repair": "重试将基于原稿和校验错误重新修复。"}[strategy]
+            errors = [*errors]
+            if errors and hint not in errors[0]:
+                errors[0] = (errors[0].removesuffix("重试将基于原稿和校验错误重新修复。")
+                             .removesuffix("重试将从未完成片段继续。") + hint)
+        # 生成失败不写正式文档；审阅节点把错误作为当前业务交互展示。
         return {
             "phase": "technical_planning_generate",
             "status": "requires_user_input",
+            "technical_retry_next": strategy,
+            "technical_retry_active": "",
             "technical_plan_repair_candidate": failed_candidate or {},
             "technical_plan_repair_source_run_id": "",
             "technical_plan_repair_errors": errors[:12],
@@ -555,6 +573,8 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
         "technical_plan_diff": display_plan,
         "technical_plan_candidate_diff": {},
         "technical_plan_generation_input_sha256": "",
+        "technical_retry_active": "",
+        "technical_retry_next": "",
         "project_plan": candidate,
         "technical_plan_json_path": json_path,
         "project_plan_path": json_path,

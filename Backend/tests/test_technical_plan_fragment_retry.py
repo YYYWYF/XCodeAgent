@@ -28,6 +28,21 @@ class TechnicalPlanFragmentRetryTests(TestCase):
         ), patch.object(planning, "_planning_token_callback"):
             return planning._generate_valid_technical_plan({}, requirement, None, generation_fragments=progress)
 
+    def test_section_retry_rebuilds_only_failed_fragment(self):
+        """已通过的片段不得再次请求模型，只有失败片段在主动升级后重建。"""
+        cache = {"page:ok": {"name": "已完成"}}
+        pending = {"pending": {"key": "page:bad", "original": "错误", "text": "仍然错误"}}
+        invoke, save = Mock(return_value="正确"), Mock()
+        options = dict(invoke=invoke, validate=dict, save=save, label="页面", parse=lambda text: {"name": text},
+                       progress=pending, requirement={"technical_retry_section": True})
+        self.assertEqual(generate_fragment(cache, "page:ok", "正确片段", **options), {"name": "已完成"})
+        invoke.assert_not_called()
+        self.assertEqual(generate_fragment(cache, "page:bad", "错误片段", **options), {"name": "正确"})
+        self.assertIn("重新生成该片段", invoke.call_args.args[0])
+        invoke.assert_called_once()
+        save.assert_called_once_with("page:bad", {"name": "正确"})
+        self.assertNotIn("pending", pending)
+
     def test_every_catalog_contract_and_page_gets_three_independent_attempts(self):
         """所有片段都前两次格式错误、第三次成功，不共享三次总预算或重复已成功片段。"""
 
