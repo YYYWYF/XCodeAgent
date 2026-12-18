@@ -8,16 +8,18 @@ def record_frontend_invocation(result, scope, trace, tasks):
     """在 Scope 清理前记录正式步骤、Provider 用量与成功完成的任务身份。"""
     completed = [identity for identity, status in scope.outcomes.items()
                  if status in {"completed", "already_satisfied"} and scope.evidence.get(identity)]
+    failure = None if len(scope.completed_reports) == len(tasks) else classify_invocation_failure(result)
     fields = {
-        "failure_category": classify_invocation_failure(result),
+        "failure_category": failure,
         "finish_reason": result.finish_reason, "stop_reason": result.stop_reason,
         "model_name": result.model_name, "model_name_source": result.model_name_source,
         "usage": result.usage,
         "output_tokens": result.usage.get("completion_tokens", result.usage.get("output_tokens")),
         "max_output_tokens": result.max_output_tokens, "current_step": result.current_step,
         "tool_calls_count": result.tool_calls_count, "completed_task_ids": completed,
-        "failed_task_ids": [task["id"] for task in tasks if task["id"] not in completed]
-        if classify_invocation_failure(result) else [],
+        "failed_task_ids": [task["id"] for task in tasks if task["id"] not in completed and (
+            failure or scope.outcomes.get(task["id"]) == "failed"
+        )],
         "changed_files": None,
     }
     record_agent_invocation(fields)

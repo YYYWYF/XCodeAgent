@@ -185,8 +185,10 @@ def frontend_dependencies(
     return list(modules.values())
 
 
-def _design_read_paths(design: dict, task: dict, plan: dict, workspace: str) -> list[str]:
-    """从完成的直连共享任务验证导出，权限只包含冻结契约中精确文件。"""
+def _design_read_paths(
+    design: dict, task: dict, plan: dict, workspace: str,
+) -> tuple[list[str], dict[tuple[str, str], list[str]]]:
+    """核对已完成的直连模块和导出，同步提取已验证模块声明的 API 归属。"""
     from app.services.frontend_design_verification import module_exports, read_design_source
 
     root = Path(workspace).resolve(strict=True)
@@ -194,6 +196,8 @@ def _design_read_paths(design: dict, task: dict, plan: dict, workspace: str) -> 
     parent = registry.get(task.get("repairs", {}).get("task_id"), {})
     dependency_ids = set(task.get("dependencies", [])) | set(parent.get("dependencies", []))
     readable = set()
+    api_owners = {}
+    check_api_owners = task_kind(task) == PAGE and task.get("kind") != "repair" and not task.get("retry_count")
     for item in design["shared_dependencies"]:
         task_id = f"frontend:shared:{item['module_id']}::implementation"
         provider = registry.get(task_id, {})
@@ -209,11 +213,21 @@ def _design_read_paths(design: dict, task: dict, plan: dict, workspace: str) -> 
             if export["symbol"] not in module_exports(root, export["path"], paths):
                 raise ValueError(f"公共依赖 {export['path']} 缺少导出 {export['symbol']}。")
         readable.update(virtual_file(path) for path in paths)
+        apis = provider_design.get("api_dependencies")
+        if exports and check_api_owners and isinstance(apis, list):
+            # 仅使用冻结的组合身份；间接共享模块及未验证的自由文字无法证明委托。
+            for dependency in apis:
+                identity = dependency.get("identity") if isinstance(dependency, dict) else None
+                if not isinstance(identity, str):
+                    continue
+                parts = identity.split(":", 2)
+                if len(parts) == 3 and parts[0] == "api" and all(parts[1:]):
+                    api_owners.setdefault((parts[1], parts[2]), []).append(item["module_id"])
     for item in design["files"]:
         if item["operation"] == "reuse":
             read_design_source(root, item["path"])
             readable.add(virtual_file(item["path"]))
-    return sorted(readable)
+    return sorted(readable), api_owners
 
 
 def _standard_rules(kind: str) -> dict:
@@ -320,9 +334,12 @@ def frontend_task_packet(
             "frontend_standards": _standard_rules(kind),
         }
         frontend_design = task.get("frontend_design")
+        shared_api_owners = {}
         if frontend_design:
             implementation["frontend_design"] = frontend_design
-            implementation["design_read_paths"] = _design_read_paths(frontend_design, task, build_task_plan, workspace)
+            implementation["design_read_paths"], shared_api_owners = _design_read_paths(
+                frontend_design, task, build_task_plan, workspace,
+            )
         elif kind == SHARED:
             raise ValueError("公共模块任务缺少前端详细设计")
         if task.get("approved_revision"):
@@ -396,6 +413,10 @@ def frontend_task_packet(
             **({"execution_steps": step_ids,
                 "step_contracts": dict(zip(step_ids, STEPS[kind], strict=True))}
                if kind == PAGE else {}),
+            **({"_verified_shared_api_owners": [
+                {"api_contract_id": contract_id, "endpoint_id": endpoint_id, "module_ids": module_ids}
+                for (contract_id, endpoint_id), module_ids in shared_api_owners.items()
+            ]} if shared_api_owners else {}),
             "implementation_contract": implementation,
             "acceptance_rules": list(dict.fromkeys(
                 [check["kind"] for key in ("business_acceptance_checks", "acceptance_checks")

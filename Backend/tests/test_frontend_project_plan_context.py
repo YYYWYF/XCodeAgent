@@ -513,7 +513,8 @@ class FrontendProjectPlanContextTests(unittest.TestCase):
         for packet in packets:
             with patch("app.agents.frontend.generator.record_prompt"):
                 single = _scoped_generation_prompt([packet])
-            for control in ("begin_frontend_task", "advance_frontend_step", "complete_frontend_task"):
+            self.assertNotIn("begin_frontend_task", single)
+            for control in ("advance_frontend_step", "complete_frontend_task"):
                 self.assertEqual(control in single, packet["kind"] == "frontend.page")
             self.assertEqual(single.count('"implementation_contract"'), 1)
             self.assertIn("FE-API-BOUNDARY", single)

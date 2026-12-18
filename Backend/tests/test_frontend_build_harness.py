@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import httpx
+from openai import APITimeoutError
 from deepagents.backends import StateBackend
 from deepagents.backends.protocol import EditResult, WriteResult
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -21,8 +23,9 @@ from app.agents.frontend.execution_scope import (
 )
 from app.agents.frontend.file_backend import FrontendScopedFilesystemBackend
 from app.agents.frontend.generator import generate_frontend_with_deep_agent
+from app.agents.frontend.model_context import INITIAL_TASKS_ID, project_frontend_model_packet
 from app.agents.frontend.retry_guard import FRONTEND_MAX_RETRIES, FrontendTaskRetryExhausted
-from app.agents.frontend.task_packet import API, PAGE
+from app.agents.frontend.task_packet import API, PAGE, SERVICE
 from app.agents.tool_activity_stream import invoke_agent_with_tool_activity
 from tests.test_build_observability import ToolCapableTestModel
 from tests.test_frontend_build_execution import _packet, _create_file, _API, _PAGE
@@ -59,6 +62,7 @@ class FrontendBuildHarnessTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         _create_file(self.root, DOC, "# 模板规范\n必须使用紫色主题\n")
+        _create_file(self.root, SERVICE, "export default {};")
 
     def agent(self, scope, responses):
         """仅替换模型，保留生产工厂及全部中间件。"""
@@ -82,7 +86,7 @@ class FrontendBuildHarnessTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 scope = FrontendTaskExecutionScope(str(self.root), [_packet(API)], Mock())
                 responses = [turn(call("write_file", "w0", file_path=_API, content="x")),
-                             turn(call("read_file", "r", file_path=DOC)),
+                             turn(call("read_file", "r", file_path=SERVICE)),
                              turn(call("edit_file", "w1", file_path=_API, old_string="x", new_string="y")),
                              turn(call("write_file", "w2", file_path=_API, content="x")),
                              turn(call("edit_file", "w3", file_path=_API, old_string="x", new_string="y"),
@@ -104,18 +108,18 @@ class FrontendBuildHarnessTests(unittest.TestCase):
                 self.assertFalse(scope.core_docs_body)
 
     def test_real_id_feedback_and_recovery(self):
-        """模型猜测不同 ID 仍归属同一链，合法 begin 解除 ID 链。"""
+        """模型猜测不同 ID 仍归属同一链，合法推进解除 ID 链。"""
         scope = FrontendTaskExecutionScope(str(self.root), [_packet(PAGE)])
-        agent, model = self.agent(scope, [turn(call("begin_frontend_task", f"bad{i}", task_id=f"guess{i}"))
-                                         for i in range(3)] + [turn(call("begin_frontend_task", "good", task_id=PAGE)),
+        agent, model = self.agent(scope, [turn(call("advance_frontend_step", f"bad{i}", task_id=f"guess{i}", completion_evidence="核对"))
+                                         for i in range(3)] + [turn(call("advance_frontend_step", "good", task_id=PAGE, completion_evidence="已核对")),
                                          AIMessage(content="done")])
         result = self.invoke(agent)
         bad = [message for message in result["messages"] if isinstance(message, ToolMessage) and message.status == "error"]
         for i, message in enumerate(bad):
             feedback = json.loads(message.content.split("\n")[-1])
-            self.assertEqual((feedback["task_id"], feedback["retry_count"], feedback["task_started"]), (PAGE, i, False))
+            self.assertEqual((feedback["task_id"], feedback["retry_count"], feedback["task_started"]), (PAGE, i, True))
         self.assertEqual(scope.retry.failures, {})
-        self.assertEqual(scope.step, 1)
+        self.assertEqual(scope.step, 2)
         self.assertEqual(len(model.inputs), 5)
 
     def test_independent_paths_categories_and_corresponding_success(self):
@@ -159,13 +163,14 @@ class FrontendBuildHarnessTests(unittest.TestCase):
         for mode in ("sync", "async"):
             with self.subTest(mode=mode):
                 scope = FrontendTaskExecutionScope(str(self.root), [_packet(PAGE)])
-                scope.step = 2
-                scope.core_docs_read.add((PAGE, DOC))
-                scope.core_docs_body[(PAGE, DOC)] = ("1\t必须使用紫色主题", "old-doc")
+                bootstrap, _ = self.agent(scope, [AIMessage(content="准备已完成")])
+                self.invoke(bootstrap, mode)
+                scope.transition("advance_frontend_step", {"task_id": PAGE, "completion_evidence": "已核对"})
                 scope.retry.fail((PAGE, "file_version_conflict", _PAGE), "existing failure")
                 agent, model = self.agent(scope, [AIMessage(content=" "), AIMessage(content="已完成布局，继续当前实现"),
                                                 AIMessage(content="done")])
-                history = [HumanMessage(content=f"历史 {i}") for i in range(8)]
+                history = [HumanMessage(id=INITIAL_TASKS_ID, content="初始投影")]
+                history += [HumanMessage(content=f"历史 {i}") for i in range(7)]
                 with patch.object(FrontendContextGuard, "_should_summarize", return_value=True), patch.object(
                     FrontendContextGuard, "_determine_cutoff_index", return_value=6
                 ):
@@ -176,7 +181,8 @@ class FrontendBuildHarnessTests(unittest.TestCase):
                 self.assertEqual(len(blocks), 1)
                 state = json.loads(blocks[0]["text"].split("\n", 1)[1])
                 self.assertEqual((state["task_id"], state["step"], state["task_started"]), (PAGE, 2, True))
-                self.assertEqual(state["implementation_contract"], scope.packets[0]["implementation_contract"])
+                self.assertEqual(state["task_packet"], project_frontend_model_packet(scope.packets[0]))
+                self.assertNotIn("change_scope", state["task_packet"])
                 self.assertIn("紫色主题", state["core_documents"][DOC])
                 self.assertIn((PAGE, "file_version_conflict", _PAGE), scope.retry.failures)
                 self.assertNotIn(("@call", "context_compression_failed"), scope.retry.failures)
@@ -186,10 +192,9 @@ class FrontendBuildHarnessTests(unittest.TestCase):
         """真实完成工具之后后续任务耗尽，结果仍通过严格解析且保留前页回执。"""
         packets = [{**_packet(PAGE), "id": identity} for identity in ("A", "B", "C")]
         tasks = [{"id": identity, "owner": "frontend", "deliverables": [{"kind": PAGE}]} for identity in ("A", "B", "C")]
-        responses = [turn(call("begin_frontend_task", "a", task_id="A"))]
-        responses += [turn(call("advance_frontend_step", f"step{i}", task_id="A", completion_evidence="已实现", defer_to_repair=True)) for i in range(3)]
-        responses += [turn(call("complete_frontend_task", "done-a", task_id="A", status="completed"))]
-        responses += [turn(call("begin_frontend_task", f"bad{i}", task_id=f"guess{i}")) for i in range(4)]
+        responses = [turn(call("advance_frontend_step", f"step{i}", task_id="A", completion_evidence="已实现", defer_to_repair=True)) for i in range(3)]
+        responses += [turn(call("complete_frontend_task", "done-a", task_id="A", status="completed", summary="首页已实现"))]
+        responses += [turn(call("advance_frontend_step", f"bad{i}", task_id=f"guess{i}", completion_evidence="核对")) for i in range(4)]
         captured = []
 
         def factory(scope):
@@ -222,11 +227,9 @@ class FrontendBuildHarnessTests(unittest.TestCase):
                     tasks = [{"id": identity, "owner": "frontend", "deliverables": [{"kind": PAGE}]}
                              for identity in ("A", "B", "C")]
                     packets = [{**_packet(PAGE), "id": task["id"]} for task in tasks]
-                    responses = [turn(call("begin_frontend_task", "a", task_id="A"))]
-                    responses += [turn(call("advance_frontend_step", f"s{i}", task_id="A",
+                    responses = [turn(call("advance_frontend_step", f"s{i}", task_id="A",
                                             completion_evidence="已核对", defer_to_repair=True)) for i in range(3)]
-                    responses += [turn(call("complete_frontend_task", "done", task_id="A", status=status)),
-                                  turn(call("begin_frontend_task", "b", task_id="B")),
+                    responses += [turn(call("complete_frontend_task", "done", task_id="A", status=status, summary="首页已核对")),
                                   AIMessage(content="", response_metadata={"finish_reason": "length"})]
 
                     def factory(scope):
@@ -250,6 +253,41 @@ class FrontendBuildHarnessTests(unittest.TestCase):
                     self.assertEqual(results[1]["failure_detail"]["execution"]["current_step"], 1)
                     self.assertIsNone(results[2]["failure_detail"]["execution"]["current_step"])
 
+    def test_generator_keeps_receipt_and_revokes_scope_after_next_page_timeout(self):
+        """后续页面服务超时应保留首页原摘要，并撤销当前页面的全部授权。"""
+        tasks = [{"id": identity, "owner": "frontend", "deliverables": [{"kind": PAGE}]}
+                 for identity in ("A", "B")]
+        packets = [{**_packet(PAGE), "id": task["id"]} for task in tasks]
+        responses = [turn(call("advance_frontend_step", f"step{step}", task_id="A",
+                               completion_evidence="已核对", defer_to_repair=True)) for step in range(1, 4)]
+        responses.append(turn(call("complete_frontend_task", "done", task_id="A",
+                                   status="completed", summary="首页已确认交付")))
+        scopes = []
+        original = CapturingModel._generate
+
+        def generate(model, messages, **kwargs):
+            """首页完成后让真实模型边界接收 SDK 超时异常。"""
+            if len(model.inputs) == len(responses):
+                raise APITimeoutError(httpx.Request("POST", "https://example.invalid"))
+            return original(model, messages, **kwargs)
+
+        def factory(scope):
+            """记录派发作用域并创建生产 Agent 图。"""
+            scopes.append(scope)
+            return self.agent(scope, responses)[0]
+
+        _create_file(self.root, _PAGE, "export default function Orders() { return <div />; }")
+        with patch.object(CapturingModel, "_generate", generate), patch(
+            "app.agents.frontend.generator.frontend_task_packet", side_effect=packets,
+        ), patch("app.agents.create_agent_bundle", return_value=SimpleNamespace(frontend_build_factory=factory)):
+            results = generate_frontend_with_deep_agent(project_plan={}, build_task_plan={}, tasks=tasks,
+                                                        workspace=str(self.root), on_tool_activity=Mock())
+        self.assertEqual((results[0]["status"], results[0]["agent_note"]), ("completed", "首页已确认交付"))
+        self.assertEqual(results[1]["failure_category"], "model_timeout")
+        self.assertEqual(results[1]["failure_detail"]["execution"]["current_step"], 1)
+        self.assertIsNone(scopes[0].current)
+        self.assertFalse(scopes[0].writable())
+
     def test_protected_budget_prevents_main_model_call(self):
         """无法容纳保护内容时直接标准失败，不发送超窗主模型请求。"""
         scope = FrontendTaskExecutionScope(str(self.root), [_packet(API)])
@@ -267,10 +305,7 @@ class FrontendBuildHarnessTests(unittest.TestCase):
         for mode in ("sync", "async"):
             with self.subTest(mode=mode):
                 scope = FrontendTaskExecutionScope(str(self.root), [_packet(PAGE)], Mock())
-                responses = [turn(call("begin_frontend_task", "begin", task_id=PAGE)),
-                             turn(*[call("read_file", f"doc{i}", file_path=path, limit=2000)
-                                    for i, path in enumerate((DOC, SKILL))]),
-                             turn(call("advance_frontend_step", "advance", task_id=PAGE, completion_evidence="已核对")),
+                responses = [turn(call("advance_frontend_step", "advance", task_id=PAGE, completion_evidence="已核对")),
                              AIMessage(content="布局契约和规范已核对"),
                              turn(call("write_file", "write", file_path=_PAGE, content="export default () => <div />")),
                              AIMessage(content="页面结构已实现"), AIMessage(content="done")]
@@ -278,17 +313,18 @@ class FrontendBuildHarnessTests(unittest.TestCase):
 
                 def should_summarize(guard, messages, tokens):
                     """只在 Step 2 强制真实摘要，不改配对与提交实现。"""
-                    return scope.step == 2 and len(messages) > 3
+                    return scope.step == 2 and len(messages) >= 3
 
                 with patch.object(FrontendContextGuard, "_should_summarize", should_summarize), patch.object(
                     FrontendContextGuard, "_determine_cutoff_index", lambda guard, messages: len(messages) - 2
                 ):
                     result = self.invoke(agent, mode)
-                self.assertEqual(len(model.inputs), 7)
+                self.assertEqual(len(model.inputs), 5)
                 tools = [message for message in result["messages"] if isinstance(message, ToolMessage)]
-                self.assertEqual(sum(message.name == "read_file" for message in tools), 2)
+                self.assertEqual(sum(message.name == "read_file" for message in tools), 0)
+                self.assertEqual(len(scope.core_docs_read), 2)
                 self.assertEqual(len(scope.core_docs_body), 2)
-                for messages in (model.inputs[4], model.inputs[6]):
+                for messages in (model.inputs[2], model.inputs[4]):
                     blocks = [block for block in messages[0].content if block.get("id") == CONTEXT_ID]
                     self.assertEqual(len(blocks), 1)
                     state = json.loads(blocks[0]["text"].split("\n", 1)[1])
@@ -298,8 +334,9 @@ class FrontendBuildHarnessTests(unittest.TestCase):
     def test_structure_rejection_and_ast_warning_have_distinct_semantics(self):
         """结构拒绝只计一次且 defer 可推进；AST 告警不消耗重试。"""
         scope = FrontendTaskExecutionScope(str(self.root), [_packet(PAGE)])
-        scope.step = 2
-        scope.evidence[PAGE] = ["已核对"]
+        preparation, _ = self.agent(scope, [AIMessage(content="准备已完成")])
+        self.invoke(preparation)
+        scope.transition("advance_frontend_step", {"task_id": PAGE, "completion_evidence": "已核对"})
         responses = [turn(call("advance_frontend_step", "blocked", task_id=PAGE, completion_evidence="检查")),
                      turn(call("advance_frontend_step", "defer", task_id=PAGE, completion_evidence="交给修复", defer_to_repair=True)),
                      AIMessage(content="done")]

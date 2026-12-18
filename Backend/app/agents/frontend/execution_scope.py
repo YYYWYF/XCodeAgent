@@ -4,6 +4,7 @@ import asyncio
 from contextlib import contextmanager
 from collections import deque
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
 from threading import RLock
@@ -17,18 +18,42 @@ from app.agents.frontend.step_checks import FrontendStepChecks
 from app.agents.frontend.task_packet import API, PAGE, SERVICE, SHARED, virtual_file
 from app.services.agent_memory_runtime import AGENT_MEMORY_VIRTUAL_PATH
 from app.services.builtin_skills import BUILTIN_SKILLS_VIRTUAL_ROOT, FRONTEND_ENGINEERING_SKILL_NAME
+from app.services.build_result_coordinator import task_report_condition_error
 from app.services.user_skill_runtime import USER_SKILLS_VIRTUAL_ROOT
 from app.services.run_workers import current_run_id
 from app.workspace.virtual_paths import is_host_workspace_virtual_path
 
-_CONTROL = {"begin_frontend_task", "advance_frontend_step", "complete_frontend_task"}
+_CONTROL = {"advance_frontend_step", "complete_frontend_task"}
 _OPERATIONS = {"read_file": "read", "write_file": "write", "edit_file": "write",
                "delete_file": "delete", "grep": "search"}
 _SKILL_ROOTS = (BUILTIN_SKILLS_VIRTUAL_ROOT, USER_SKILLS_VIRTUAL_ROOT)
-_STATUSES = {"completed", "already_satisfied", "failed"}
 FRONTEND_ENGINEERING_DOC = f"{BUILTIN_SKILLS_VIRTUAL_ROOT}{FRONTEND_ENGINEERING_SKILL_NAME}/SKILL.md"
 FRONTEND_TEMPLATE_AGENTS_DOC = "/frontend/AGENTS.md"
 FRONTEND_CORE_DOCS = frozenset({FRONTEND_ENGINEERING_DOC, FRONTEND_TEMPLATE_AGENTS_DOC})
+
+
+def scoped_physical_path(root: Path, path: str) -> Path:
+    """校验虚拟路径映射、目录链接和普通文件身份，允许尚未创建的目标。"""
+    if is_host_workspace_virtual_path(root, path):
+        raise ValueError("不能使用宿主工作区绝对路径")
+    current = root
+    parts = path[1:].split("/")
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            continue
+        if index < len(parts) - 1:
+            is_junction = getattr(current, "is_junction", None)
+            if S_ISDIR(info.st_mode) and not (is_junction and is_junction()):
+                continue
+        elif S_ISREG(info.st_mode) and info.st_nlink == 1:
+            continue
+        raise ValueError("目标必须是工作区内无链接的普通文件")
+    if current.resolve() != current:
+        raise ValueError("目标路径映射与授权路径不一致")
+    return current
 
 
 class FrontendTaskExecutionScope:
@@ -45,13 +70,14 @@ class FrontendTaskExecutionScope:
         self.index = 0
         self.step = 0
         self.outcomes: dict[str, str] = {}
+        self.completed_reports: dict[str, dict] = {}
         self.evidence: dict[str, list[str | dict]] = {}
         self.task_level = len(packets) == 1 and packets[0]["kind"] in {API, SHARED}
         self.active = False
         self.run_id = current_run_id() or None
         self.reads = FrontendReadLedger()
         self.core_docs_read: set[tuple[str, str]] = set()
-        self.core_docs_body: dict[tuple[str, str], tuple[str, str]] = {}
+        self.core_docs_body: dict[str, tuple[tuple, str]] = {}
         self.retry = FrontendRetryGuard(self)
         self.revisions: dict[tuple[int, str], deque] = {}
         self.revert_warned: set[tuple[int, str]] = set()
@@ -120,8 +146,26 @@ class FrontendTaskExecutionScope:
                     frontend_step_no_change_edit_count=int(not changed),
                     frontend_step_revert_count=int(reverted))
 
+    def activate_next_page(self) -> None:
+        """在工具批次结束后的模型边界，激活尚未启动的下一项页面任务。"""
+        with self.lock:
+            self.retry.check()
+            if self.task_level or self.step != 0 or self.active or self.index >= len(self.packets):
+                return
+            task = self.packets[self.index]
+            if task["kind"] != PAGE:
+                return
+            self.step = 1
+            self.evidence[task["id"]] = []
+            self.reads.clear()
+            self.graph_queries.clear()
+            self.record(
+                "frontend_step_transition", step_transition="begin_frontend_task", previous_step=0,
+                from_step=0, to_step=1, source="platform", reason=None, evidence_ids=[],
+            )
+
     def transition(self, name: str, arguments: dict) -> dict:
-        """仅接受顺序启动、相邻推进及最后一步完成。"""
+        """仅接受当前页面的相邻推进和第四步正式结果。"""
         with self.lock:
             self.retry.check()
             task_id = arguments.get("task_id")
@@ -131,12 +175,7 @@ class FrontendTaskExecutionScope:
                 raise ValueError("当前任务的步骤推进来源未获授权")
             previous = self.step
             findings = []
-            if name == "begin_frontend_task" and not previous:
-                self.step = 1
-                self.evidence[task_id] = []
-                self.reads.clear()
-                self.graph_queries.clear()
-            elif name == "advance_frontend_step" and 1 <= previous < 4:
+            if name == "advance_frontend_step" and 1 <= previous < 4:
                 evidence = arguments.get("completion_evidence")
                 if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000:
                     raise ValueError("请提供 1 至 1000 字的步骤记录")
@@ -149,9 +188,18 @@ class FrontendTaskExecutionScope:
                 self.evidence[task_id].append(evidence)
                 self.step += 1
             elif name == "complete_frontend_task" and previous == 4:
-                status = arguments.get("status")
-                if status not in _STATUSES:
-                    raise ValueError("任务状态无效")
+                for field in ("status", "summary", "failure_category", "failure_reason"):
+                    if field in arguments and not isinstance(arguments[field], str):
+                        raise ValueError(f"{field} 必须是文本")
+                error = task_report_condition_error(arguments)
+                if error:
+                    raise ValueError(error)
+                status = arguments["status"].strip()
+                change = arguments.get("change_request")
+                if change is not None:
+                    descriptions = change.values() if isinstance(change, dict) else (change,)
+                    if not any(isinstance(value, str) and value.strip() for value in descriptions):
+                        raise ValueError("change_request 必须包含所需调整的具体说明。")
                 if self.current["kind"] == PAGE:
                     findings = [*self.checks.final(), *self.checks.design_findings()]
                     failed = [item for item in findings if item["status"] == "failed"
@@ -159,6 +207,10 @@ class FrontendTaskExecutionScope:
                     if failed and status != "failed":
                         return {"step": "step_4", "acceptance_failures": failed[:10],
                                 "next_action": "以 failed 完成本任务，由现有 Repair 处理。"}
+                self.completed_reports[task_id] = {
+                    key: value.strip() if isinstance(value, str) else deepcopy(value)
+                    for key, value in arguments.items()
+                }
                 self.outcomes[task_id] = status
             else:
                 raise ValueError("当前步骤不允许该状态切换")
@@ -172,14 +224,15 @@ class FrontendTaskExecutionScope:
                         and not (item["rule_id"] == "FE-PAGE-STRUCTURE" and item["status"] == "failed")]
             warning_result = {"ast_warnings": warnings[:10]} if warnings else {}
             if name == "complete_frontend_task":
+                self.step = 0
                 self.checks.clear()
                 self.reads.clear()
+                self.graph_queries.clear()
                 self.revisions.clear()
                 self.revert_warned.clear()
                 self.mutation_notice = None
-                self.step = 0
                 self.index += 1
-                return {"status": status, **warning_result}
+                return {"task_id": task_id, "status": status, **warning_result}
             return {"step": f"step_{self.step}", "readable_files": sorted(self.readable()),
                     "writable_files": sorted(self.writable()),
                     **warning_result}
@@ -213,34 +266,11 @@ class FrontendTaskExecutionScope:
         return {item["path"]: item["operation"] for item in self.current["change_scope"]
                 if item["operation"] != "read"}
 
-    def mark_core_doc_read(self, path: str) -> None:
-        """仅由串行工具成功返回完整正文后登记当前任务的核心文档。"""
-        self.core_docs_read.add((self.current["id"], path))
-
     def physical_path(self, path: str) -> Path:
-        """校验真实路径、链接、文件类型及硬链接，缺失目标可用于合法创建。"""
-        if is_host_workspace_virtual_path(self.root, path):
-            raise ValueError("不能使用宿主工作区绝对路径")
-        current = self.root
-        parts = path[1:].split("/")
-        for index, part in enumerate(parts):
-            current = current / part
-            try:
-                info = current.lstat()
-            except FileNotFoundError:
-                continue
-            if index < len(parts) - 1:
-                is_junction = getattr(current, "is_junction", None)
-                if S_ISDIR(info.st_mode) and not (is_junction and is_junction()):
-                    continue
-            elif S_ISREG(info.st_mode) and info.st_nlink == 1:
-                continue
-            raise ValueError("目标必须是工作区内无链接的普通文件")
-        if current.resolve() != current:
-            raise ValueError("目标路径映射与授权路径不一致")
-        return current
+        """按当前工作区根解析已通过虚拟路径检查的文件。"""
+        return scoped_physical_path(self.root, path)
 
-    def authorize(self, name: str, raw_path: Any) -> tuple[str, Path | None]:
+    def authorize(self, name: str, raw_path: Any, *, restore_core: bool = False) -> tuple[str, Path | None]:
         """在工具执行前校验精确路径和操作；默认拒绝未登记的工具。"""
         self.retry.check()
         if self.current is None:
@@ -255,9 +285,11 @@ class FrontendTaskExecutionScope:
         if path in FRONTEND_CORE_DOCS:
             if name != "read_file":
                 raise ValueError("核心文档仅允许 read_file 精确只读")
-            if (self.current["id"], path) in self.core_docs_read:
+            delivered = (self.current["id"], path) in self.core_docs_read
+            restoring = restore_core and delivered
+            if delivered and not restoring:
                 raise ValueError("本任务已读取该规范，请复用已读取内容")
-            if not self.task_level and self.step != 1:
+            if not self.task_level and self.step != 1 and not restoring:
                 raise ValueError("页面核心文档仅允许在 Step 1 读取")
             return path, (self.physical_path(path) if path == FRONTEND_TEMPLATE_AGENTS_DOC else None)
         scope_label = "任务" if self.task_level else "步骤"
@@ -281,13 +313,9 @@ class FrontendTaskExecutionScope:
         return path, physical
 
     def control_tools(self) -> list:
-        """提供只接受任务 ID、证据与状态的步骤控制工具。"""
+        """提供步骤推进和正式完成工具，启动由模型边界负责。"""
         if self.task_level:
             return []
-        @tool
-        def begin_frontend_task(task_id: str) -> dict:
-            """启动顺序中的下一项任务。"""
-            return self.transition("begin_frontend_task", {"task_id": task_id})
 
         @tool
         def advance_frontend_step(task_id: str, completion_evidence: str, defer_to_repair: bool = False) -> dict:
@@ -298,11 +326,19 @@ class FrontendTaskExecutionScope:
             })
 
         @tool
-        def complete_frontend_task(task_id: str, status: str) -> dict:
-            """在第四步提交状态，立即关闭本任务的文件权限。"""
-            return self.transition("complete_frontend_task", {"task_id": task_id, "status": status})
+        def complete_frontend_task(
+            task_id: str, status: str, summary: str, failure_category: str | None = None,
+            failure_reason: str | None = None, change_request: dict[str, Any] | str | None = None,
+        ) -> dict:
+            """提交第四步结果。失败必须提供分类和原因，契约或计划冲突还须说明具体变更。"""
+            fields = {"task_id": task_id, "status": status, "summary": summary,
+                      "failure_category": failure_category, "failure_reason": failure_reason,
+                      "change_request": change_request}
+            return self.transition("complete_frontend_task", {
+                key: value for key, value in fields.items() if value is not None
+            })
 
-        return [begin_frontend_task, advance_frontend_step, complete_frontend_task]
+        return [advance_frontend_step, complete_frontend_task]
 
     def code_graph_tool(self):
         """提供按 API 任务范围或页面 Step 1 范围构建符号视图的工具。"""

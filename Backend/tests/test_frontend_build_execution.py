@@ -104,6 +104,7 @@ class FrontendBuildExecutionTests(unittest.TestCase):
 
     def _replay(self, root: Path, asynchronous: bool):
         """脚本化模型仅驱动工具，真正的后端执行读写和权限检查。"""
+        _create_file(root, "/frontend/AGENTS.md", "# 模板规范")
         _create_file(root, _DESIGN, "// confirmed design")
         _create_file(root, SERVICE, "export const service = 1;")
         _create_file(root, _API, "export const list = () => [];")
@@ -139,8 +140,6 @@ class FrontendBuildExecutionTests(unittest.TestCase):
             turn(("advance_frontend_step", {"task_id": kind, "completion_evidence": "checked"}))
 
         turn(path_call("read_file", SERVICE))
-        turn(("begin_frontend_task", {"task_id": API}))
-        turn(("begin_frontend_task", {"task_id": PAGE}))
         for path in dependencies:
             turn(path_call("read_file", path))
         turn(("code_graph_context", {"paths": list(dependencies)}))
@@ -181,9 +180,7 @@ class FrontendBuildExecutionTests(unittest.TestCase):
         for path in dependencies:
             turn(path_call("read_file", path))
         turn(path_call("delete_file", _PAGE), path_call("read_file", _API))
-        turn(("complete_frontend_task", {"task_id": PAGE, "status": "completed"}))
-        turn(path_call("read_file", _PAGE))
-        responses.append(AIMessage(content="done"))
+        turn(("complete_frontend_task", {"task_id": PAGE, "status": "completed", "summary": "页面已实现"}))
         trace = Mock()
         scope = FrontendTaskExecutionScope(str(root), [_packet(PAGE)], trace)
         agent = create_frontend_agent(
@@ -198,7 +195,7 @@ class FrontendBuildExecutionTests(unittest.TestCase):
                  if isinstance(message, ToolMessage)}
         tool_text = "\n".join(str(message.content) for message in tools.values())
         self.assertIn("confirmed design", tool_text)
-        self.assertIn("FE-API-BOUNDARY", tool_text)
+        self.assertIn("本任务已读取该规范", tool_text)
         self.assertNotIn("export const service", tool_text)
         self.assertEqual(sum(message.additional_kwargs.get("no_change", False)
                              for message in tools.values()), 2)
@@ -242,7 +239,7 @@ class FrontendBuildExecutionTests(unittest.TestCase):
             target = root / _PAGE.lstrip("/")
             target.parent.mkdir(parents=True)
             scope = FrontendTaskExecutionScope(folder, [_packet(PAGE)])
-            scope.transition("begin_frontend_task", {"task_id": PAGE})
+            scope.activate_next_page()
             target.symlink_to(outside)
             with self.assertRaises(ValueError):
                 scope.authorize("read_file", _PAGE)

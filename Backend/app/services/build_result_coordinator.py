@@ -195,13 +195,13 @@ def _strict_task_report_error(
                 f"Agent result {task_id} contains unsupported fields: "
                 f"{', '.join(extra_fields)}."
             )
-        result_error = _strict_result_condition_error(report)
+        result_error = task_report_condition_error(report)
         if result_error:
             return f"Agent result {task_id} {result_error}"
     return ""
 
 
-def _strict_result_condition_error(report: dict[str, Any]) -> str:
+def task_report_condition_error(report: dict[str, Any]) -> str:
     """按任务状态校验摘要、满足证据、失败原因和 change_request 条件。"""
 
     status = str(report.get("status") or "").strip()

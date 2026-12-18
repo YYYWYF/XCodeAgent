@@ -8,7 +8,7 @@ from app.agents.frontend.task_packet import virtual_file
 from app.workspace.virtual_paths import is_host_workspace_virtual_path
 
 FRONTEND_MAX_RETRIES = 3
-CONTROL = {"begin_frontend_task", "advance_frontend_step", "complete_frontend_task"}
+CONTROL = {"advance_frontend_step", "complete_frontend_task"}
 
 
 class FrontendTaskRetryExhausted(RuntimeError):
@@ -25,7 +25,7 @@ class FrontendRetryGuard:
         self.termination = None
 
     def identity(self):
-        """包括 begin 前的真实任务，结束后使用独立收尾身份。"""
+        """包括平台激活前的真实任务，结束后使用独立收尾身份。"""
         scope = self.scope
         return scope.packets[scope.index]["id"] if scope.index < len(scope.packets) else "@finalize"
 
@@ -51,9 +51,7 @@ class FrontendRetryGuard:
             "task_started": bool(self.scope.current), "failure_category": key[1],
             "retry_count": count, "remaining_retries": FRONTEND_MAX_RETRIES - count,
             "reason": reason,
-            "next_action": ("继续当前任务和步骤，不得重新 begin。" if self.scope.current else
-                            "按真实 task_id 单独 begin。" if self.scope.index < len(self.scope.packets) else
-                            "仅返回 task_results。"),
+            "next_action": "按平台状态中的当前任务和步骤修正操作。",
         }
         self.failures[key] = feedback
         self.scope.record("frontend_tool_failure" if tool else "frontend_context_compression_failed",

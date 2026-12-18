@@ -1,39 +1,18 @@
 """串行执行前端工具并在真实调用边界核对任务或步骤授权。"""
 
 from pathlib import Path
-import re
-
-from deepagents.middleware.filesystem import DEFAULT_READ_LIMIT
-from deepagents.backends.utils import EMPTY_CONTENT_WARNING
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.messages import ToolMessage
 
 from app.agents.frontend.file_backend import FILE_ACCESS
 from app.agents.frontend.execution_scope import (
-    FRONTEND_CORE_DOCS,
     FrontendTaskExecutionScope,
     _CONTROL,
     _OPERATIONS,
 )
 from app.workspace.virtual_paths import is_host_workspace_virtual_path
 
-
-def _core_document_read_error(content, args: dict) -> str:
-    """按 DeepAgents 0.6.12 的 Tab 行号判断交付范围，分别报告读取异常。"""
-    if not isinstance(content, str) or not content.strip() or EMPTY_CONTENT_WARNING in content:
-        return "核心文档正文为空或不是文本"
-    if "[Output was truncated" in content:
-        return "核心文档正文被输出长度限制截断"
-    if args.get("offset", 0) != 0:
-        return "核心文档必须从首行完整读取"
-    # 长行的十进制续行号仍归属同一源文件行，不能按渲染行数判断分页。
-    lines = re.findall(r"^ *(\d+)(?:\.\d+)?\t", content, re.MULTILINE)
-    if not lines or int(lines[0]) != 1:
-        return "核心文档读取结果不符合 DeepAgents 0.6.12 的 Tab 行号格式"
-    # 此版本未返回总行数，满页无法区分恰好到末尾与仍有后续内容。
-    if int(lines[-1]) >= args.get("limit", DEFAULT_READ_LIMIT):
-        return "核心文档返回范围达到读取上限，无法确认已到末尾"
-    return ""
+from app.services.run_workers import run_worker
 
 
 class FrontendExecutionMiddleware(AgentMiddleware):
@@ -42,6 +21,22 @@ class FrontendExecutionMiddleware(AgentMiddleware):
     def __init__(self, scope: FrontendTaskExecutionScope):
         """绑定本次调用的授权状态。"""
         self.scope = scope
+
+    @hook_config(can_jump_to=["end"])
+    def before_model(self, state, runtime):
+        """在上一工具批次及其回调结束后，启动下一页或走正常终止边。"""
+        with run_worker(), self.scope.lock:
+            self.scope.retry.check()
+            if self.scope.task_level:
+                return None
+            if self.scope.index == len(self.scope.packets) and self.scope.completed_reports:
+                return {"jump_to": "end"}
+            self.scope.activate_next_page()
+        return None
+
+    async def abefore_model(self, state, runtime):
+        """异步图复用同一顺序及终止决策。"""
+        return self.before_model(state, runtime)
 
     def _permission(self, request) -> tuple[str, Path | None]:
         """控制工具必须单独调用，避免同一并发批次使用切换后的权限。"""
@@ -80,7 +75,7 @@ class FrontendExecutionMiddleware(AgentMiddleware):
             tool_name=name,
             virtual_path=path,
             operation=_OPERATIONS.get(name, name),
-            permission_decision="denied",
+            permission_decision="denied", source="agent",
             permission_denial_reason=reason,
         )
         return self.scope.retry.process(request, ToolMessage(
@@ -146,13 +141,6 @@ class FrontendExecutionMiddleware(AgentMiddleware):
             and isinstance(result, ToolMessage)
             and result.status == "success"
         ):
-            if path in FRONTEND_CORE_DOCS:
-                error = _core_document_read_error(result.content, request.tool_call["args"])
-                if error:
-                    return result.model_copy(update={"status": "error", "content":
-                        f"{error}；请以 tool_error 报告任务失败；不得重试扩大读取范围或搜索替代文档"})
-                self.scope.mark_core_doc_read(path)
-                self.scope.core_docs_body[(self.scope.current["id"], path)] = (result.content, result.tool_call_id)
             if isinstance(result.content, str):
                 fields.update(
                     self.scope.reads.observe(
@@ -170,7 +158,7 @@ class FrontendExecutionMiddleware(AgentMiddleware):
                 tool_name=name,
                 virtual_path=path,
                 operation=_OPERATIONS.get(name, name),
-                permission_decision="allowed",
+                permission_decision="allowed", source="agent",
                 **fields
             )
         return self._mutation_feedback(result)

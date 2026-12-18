@@ -1,4 +1,4 @@
-"""静态核对页面 Skill 启动顺序和 API 轻量模式的提示边界。"""
+"""核对平台规范、正式页面回执和 API 模式的提示边界。"""
 
 import json
 import re
@@ -19,7 +19,7 @@ class FrontendSkillLoadingPromptTests(unittest.TestCase):
     """检查实际构造边界的文本，不将脚本调用视为模型行为保证。"""
 
     def test_page_and_api_prompt_boundaries(self):
-        """页面先启动再读规范，API 保留原读取方式和无步骤执行。"""
+        """页面和 API 均消费已提供的规范，只有页面使用四步回执。"""
         with tempfile.TemporaryDirectory() as workspace:
             for kind in (PAGE, API):
                 with self.subTest(kind=kind):
@@ -40,19 +40,15 @@ class FrontendSkillLoadingPromptTests(unittest.TestCase):
                     self.assertTrue(prompt.endswith(task_text))
                     for text in (system, prompt):
                         self.assertIn("implementation_contract", text)
-                        self.assertIn("task_results", text)
+                        self.assertNotIn("begin_frontend_task", text)
                     for path in FRONTEND_CORE_DOCS:
                         self.assertEqual(prompt.count(path), 1)
                     self.assertNotIn("frontend-template-modification-boundary", prompt)
-                    self.assertIn("同一任务每份最多成功读取一次", prompt)
-                    self.assertIn("单次完整读取（offset=0，limit=2000）", prompt)
-                    self.assertIn("仅按需阅读示例", prompt)
-                    self.assertIn("不搜索替代 AGENTS.md、不回退旧边界 Skill", prompt)
-                    self.assertIn('最终输出单一 JSON 对象 {"task_results":[...]}', prompt)
-                    self.assertIn("status（completed、already_satisfied 或 failed）", prompt)
+                    self.assertNotIn("offset=0", prompt)
+                    self.assertIn("平台已提供两份完整核心规范", prompt)
+                    self.assertIn("仅按需读取示例", prompt)
+                    self.assertIn("status 为 completed、already_satisfied 或 failed", prompt)
                     self.assertIn("失败提供 failure_category、failure_reason", prompt)
-                    self.assertIn("failure_category=tool_error", prompt)
-                    self.assertIn("不将读取失败归类为契约或计划冲突", prompt)
                     self.assertIn("必须提供非空且具体说明所需调整的 change_request", prompt)
                     self.assertIn("其他失败分类不得携带 change_request", prompt)
                     if kind == PAGE:
@@ -62,27 +58,22 @@ class FrontendSkillLoadingPromptTests(unittest.TestCase):
                         self.assertIn("references/page-structure-examples.md 对应章节", prompt)
                         self.assertIn("不默认完整读取全部 references", prompt)
                         self.assertNotIn("不搜索其他业务 API 文件获取契约", prompt)
-                        self.assertIn("第一次工具调用必须单独调用 begin_frontend_task", system)
-                        self.assertIn("等待其成功返回 Step 1 后", system)
-                        self.assertIn("不能将 begin_frontend_task 与其他工具并行调用", system)
-                        self.assertIn("等待成功返回 Step 1", prompt)
-                        self.assertIn("不得与任何其他工具并发或同批发送", prompt)
-                        self.assertIn("仅在进入 Step 1 后，读取", prompt)
-                        self.assertIn("Step 1 之前不得尝试读取 Skill 或业务文件", prompt)
-                        self.assertIn("不因切换步骤重复读取", prompt)
-                        for path in FRONTEND_CORE_DOCS:
-                            self.assertIn(path, prompt)
-                        for step in ("Step 1 只读", "Step 2/3 复用核对结果", "Step 4 只读"):
-                            self.assertIn(step, prompt)
+                        self.assertIn("平台在首次请求前启动页面", system)
+                        self.assertIn("用 complete_frontend_task 一次提交", prompt)
+                        self.assertNotIn("task_results", prompt)
+                        for protocol in ("按 step_contracts 顺序实施", "Step 1 只读", "各控制工具单独发送一轮",
+                                         "defer_to_repair", "acceptance_verification_failed"):
+                            self.assertIn(protocol, prompt)
+                        for duplicate in ("Step 2/3 复用核对结果", "简单查询在页面直接使用 useRequest",
+                                          "通过 dataSource、loading 或 options"):
+                            self.assertNotIn(duplicate, prompt)
                         for boundary in ("不要求读完全部文件", "定向补读已授权精确文件",
                                          "读取失败不得猜测接口或扩大搜索范围"):
                             self.assertIn(boundary, prompt)
-                        self.assertLess(prompt.index("等待成功返回 Step 1"),
-                                        prompt.index("frontend-engineering-standards/SKILL.md"))
                     else:
                         self.assertIn("平台已初始化任务级权限", system)
-                        self.assertIn("开始实施时读取", prompt)
-                        self.assertIn("后续任务复用规范", prompt)
+                        self.assertIn("task_results", system)
+                        self.assertIn('最终输出单一 JSON 对象 {"task_results":[...]}', prompt)
                         for guidance in (
                             "直接使用 implementation_contract 中已注入的正式 API 契约",
                             "不搜索其他业务 API 文件获取契约",

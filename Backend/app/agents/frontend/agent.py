@@ -69,10 +69,8 @@ def create_frontend_agent(
         base_system_prompt = (
             "你是前端 Build Agent。按任务包完成四个步骤，只实施已批准的业务代码。"
             "平台控制当前步骤及允许操作，使用虚拟绝对文件路径。"
-            "implementation_contract 是唯一实施事实入口。输出既有 task_results JSON。"
-            "页面四步任务：在任何 Skill 或业务文件读取前，第一次工具调用必须单独调用 "
-            "begin_frontend_task；等待其成功返回 Step 1 后，才可以调用 read_file 等工具。"
-            "不能将 begin_frontend_task 与其他工具并行调用。"
+            "implementation_contract 是唯一实施事实入口。平台在首次请求前启动页面并提供两份核心规范。"
+            "按平台当前任务、步骤和文件范围执行，在第四步单独调用 complete_frontend_task 提交正式结果。"
         )
         if build_scope.task_level:
             base_system_prompt = (
@@ -126,7 +124,8 @@ def create_frontend_agent(
         system_prompt="\n\n".join(
             part for part in (base_system_prompt, required_user_skills_prompt) if part
         ),
-        skills=[BUILTIN_SKILLS_VIRTUAL_ROOT, USER_SKILLS_VIRTUAL_ROOT],
+        # 受控 Build 由平台读取内置规范正文，避免 Skill 自动发现再次打开该文件。
+        skills=[USER_SKILLS_VIRTUAL_ROOT] if build_scope else [BUILTIN_SKILLS_VIRTUAL_ROOT, USER_SKILLS_VIRTUAL_ROOT],
         memory=[AGENT_MEMORY_VIRTUAL_PATH],
         tools=runtime_tools,
         middleware=[

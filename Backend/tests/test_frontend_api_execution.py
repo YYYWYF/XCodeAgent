@@ -38,6 +38,7 @@ ENV = {
 
 def _fixture(root: Path) -> tuple[dict, dict]:
     """创建干净模板与由正式编译器生成的单任务契约。"""
+    _create_file(root, "/frontend/AGENTS.md", "# 模板规范")
     context = _formal_context()
     plan = context["project_plan"]
     plan["frontend_pages"] = []
@@ -135,11 +136,9 @@ class FrontendApiExecutionTests(unittest.TestCase):
         return results[0], changes, model.turns
 
     def test_real_tools_then_two_acceptance_boundaries(self):
-        """首轮无需启动工具即可读 Skill、创建文件，并通过双层平台验收。"""
+        """首轮使用已提供的规范创建文件，并通过双层平台验收。"""
         with patch("app.graph.subgraphs.build.verify_task_file_changes", wraps=verify_task_file_changes) as engineering:
             result, changes, model_calls = self._run(
-                _tool("read_file", "skill",
-                      file_path="/.devagentstudio/builtin-skills/frontend-engineering-standards/SKILL.md"),
                 _tool("write_file", "denied", file_path="/frontend/src/apis/other.ts", content=VALID_SOURCE),
                 _tool("write_file", "created", file_path=f"/{TARGET}", content=VALID_SOURCE),
             )

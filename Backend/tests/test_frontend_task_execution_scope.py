@@ -30,6 +30,7 @@ class FrontendTaskExecutionScopeTests(unittest.TestCase):
         for asynchronous in (False, True):
             with self.subTest(asynchronous=asynchronous), TemporaryDirectory() as folder:
                 root = Path(folder)
+                _create_file(root, "/frontend/AGENTS.md", "# 模板规范")
                 _create_file(root, SERVICE, "export default {};")
                 _create_file(root, _PAGE, "private-marker")
                 scope = FrontendTaskExecutionScope(folder, [_packet(API)])
@@ -63,11 +64,11 @@ class FrontendTaskExecutionScopeTests(unittest.TestCase):
                     self.assertEqual(scope.step, 0)
                 messages = {message.tool_call_id: message for message in result["messages"]
                             if isinstance(message, ToolMessage)}
-                for call in ("skill", "service", "created", "target", "search", "graph", "edited"):
+                for call in ("service", "created", "target", "search", "graph", "edited"):
                     self.assertEqual(messages[call].status, "success", messages[call])
-                for call in ("denied-read", "denied-write", "denied-delete"):
+                for call in ("skill", "denied-read", "denied-write", "denied-delete"):
                     self.assertEqual(messages[call].status, "error")
-                self.assertIn("FE-API-BOUNDARY", str(messages["skill"].content))
+                self.assertIn("本任务已读取该规范", str(messages["skill"].content))
                 self.assertIn("不允许执行 Shell", str(messages["shell"].content))
                 self.assertNotIn("private-marker", str(messages))
                 self.assertEqual((root / _API[1:]).read_text(), "export const load = 2;")
@@ -138,7 +139,7 @@ class FrontendTaskExecutionScopeTests(unittest.TestCase):
                     return generate_frontend_with_deep_agent(**state, tasks=[item])
 
             with patch("app.agents.frontend.generator._invoke_live_frontend_agent", side_effect=invoke), page_scope.task_context():
-                page_scope.transition("begin_frontend_task", {"task_id": PAGE})
+                page_scope.activate_next_page()
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     results = list(pool.map(dispatch, [task, second]))
                 barrier = None
@@ -163,16 +164,18 @@ class FrontendTaskExecutionScopeTests(unittest.TestCase):
             self.assertEqual(result["failure_category"], "runner_protocol_error")
 
     def test_page_keeps_step_tools_and_api_cannot_transition(self):
-        """页面模型仍收到三个控制工具，API 即使直接调用状态机也无法进入四步。"""
+        """页面模型只收到推进及完成工具，API 即使直接调用状态机也无法进入四步。"""
         with TemporaryDirectory() as folder:
+            _create_file(Path(folder), "/frontend/AGENTS.md", "# 模板规范")
             page = FrontendTaskExecutionScope(folder, [_packet(PAGE)])
             model = RecordingModel(responses=[AIMessage(content="done")])
             with page.task_context(), tracing_context(enabled=False):
                 agent = create_frontend_agent(model, folder, user_skills_backend=StateBackend(),
                                               agent_memory_backend=StateBackend(), build_scope=page)
                 agent.invoke({"messages": [{"role": "user", "content": "检查工具集合"}]})
-            for name in ("begin_frontend_task", "advance_frontend_step", "complete_frontend_task"):
+            self.assertNotIn("begin_frontend_task", model.tool_names)
+            for name in ("advance_frontend_step", "complete_frontend_task"):
                 self.assertIn(name, model.tool_names)
             api = FrontendTaskExecutionScope(folder, [_packet(API)])
             with api.task_context(), self.assertRaises(ValueError):
-                api.transition("begin_frontend_task", {"task_id": API})
+                api.transition("advance_frontend_step", {"task_id": API, "completion_evidence": "invalid"})

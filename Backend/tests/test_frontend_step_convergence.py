@@ -27,7 +27,7 @@ def _advance(scope, *, defer=False):
 def _begin(root, kind=PAGE):
     """启动带真实文件授权的单任务作用域。"""
     scope = FrontendTaskExecutionScope(str(root), [_packet(kind)], Mock())
-    scope.transition("begin_frontend_task", {"task_id": kind})
+    scope.activate_next_page()
     return scope
 
 
@@ -127,7 +127,7 @@ class FrontendStepConvergenceTests(unittest.TestCase):
             self.assertEqual(bad["ast_warnings"][0]["line"], 1)
             previous = scope.checks.results[1]["file_version"]
             file.write_text("export default function Page() { fetch('/again'); return null; }", encoding="utf-8")
-            result = scope.transition("complete_frontend_task", {"task_id": PAGE, "status": "completed"})
+            result = scope.transition("complete_frontend_task", {"task_id": PAGE, "status": "completed", "summary": "已检查页面"})
             self.assertNotEqual(result["ast_warnings"][0]["file_version"], previous)
             self.assertEqual(result["ast_warnings"][0]["step_id"], "step_4")
             self.assertNotIn("next_action", result)
@@ -144,7 +144,7 @@ class FrontendStepConvergenceTests(unittest.TestCase):
             _advance(scope)
             self.assertEqual(_advance(scope, defer=True)["step"], "step_4")
             self.assertTrue(scope.transition("complete_frontend_task", {
-                "task_id": PAGE, "status": "completed",
+                "task_id": PAGE, "status": "completed", "summary": "已检查页面",
             })["ast_warnings"])
             _create_file(root, _API, "export const load = () => fetch('/api');")
             api = FrontendTaskExecutionScope(folder, [_packet(API)])
@@ -170,7 +170,7 @@ class FrontendStepConvergenceTests(unittest.TestCase):
             _advance(scope)
             # 移走真实入口，由最终版本复验检测缺失，避免与 AST 不可判定混淆。
             file.rename(file.with_suffix(".missing"))
-            result = scope.transition("complete_frontend_task", {"task_id": PAGE, "status": "completed"})
+            result = scope.transition("complete_frontend_task", {"task_id": PAGE, "status": "completed", "summary": "已检查页面"})
             self.assertEqual(result["acceptance_failures"][0]["rule_id"], "FE-PAGE-STRUCTURE")
             self.assertNotIn(PAGE, scope.outcomes)
 

@@ -13,6 +13,7 @@ from app.agents.frontend.execution_middleware import FrontendExecutionMiddleware
 from app.agents.frontend.execution_scope import FrontendTaskExecutionScope
 from app.agents.frontend.file_backend import FILE_ACCESS, FrontendScopedFilesystemBackend
 from app.agents.frontend.generator import _scoped_generation_prompt, generate_frontend_with_deep_agent
+from app.agents.frontend.model_context import project_frontend_model_packet
 from app.agents.frontend.task_packet import PAGE, SHARED, frontend_task_packet
 from app.services.build_repair_planner import _repair_task
 from app.services.engineering_acceptance import ensure_engineering_acceptance
@@ -115,6 +116,35 @@ class FrontendDesignExecutionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ORDER_STATUS"):
             frontend_task_packet(self.formal, self.plan, self.page, workspace=str(self.root))
 
+    def test_model_delegation_uses_only_verified_completed_direct_module(self):
+        """沿正式设计、已完成 Task 与真实导出取证，保持正式 API 验收覆盖。"""
+        fields = page_design_fields(ENTRY, dependency="order-status", dependency_path=DICTIONARY)
+        fields.pop("Imports")
+        shared = {"Files": f"| {DICTIONARY} | add | 公共订单查询 |", "Dependencies": "| api:orders-api:archive |",
+                  "Contract": f"- 公开接口：`{DICTIONARY}` → `loadArchive` — 加载历史订单"}
+        endpoint = ("orders-api", "archive")
+        designs = compile_design(self.root, {("Page", "orders"): fields, ("Shared Module", "order-status"): shared},
+                                 page_ids=["orders"], page_api_keys={"orders": [endpoint]}, api_keys=[endpoint])
+        provider = _task(designs[MODULE], MODULE, SHARED, "implementation")
+        page = _task(designs[PAGE_UNIT], PAGE_UNIT, PAGE, "page")
+        page["dependencies"] = [provider["id"]]
+        provider["status"] = "completed"
+        build = {"task_registry": {provider["id"]: provider, page["id"]: page}}
+        _write(self.root, DICTIONARY, "import { archive } from '@/apis/ordersApi'; export const loadArchive = () => archive();")
+        self.formal["api_contracts"] = [{"id": "orders-api", "endpoints": [{"id": "archive"}]}]
+        self.formal["page_implementation_contracts"][0]["requiredEndpointIds"] = ["archive"]
+        packet = frontend_task_packet(self.formal, build, page, workspace=str(self.root))
+        model = project_frontend_model_packet(packet)["implementation_contract"]
+        self.assertEqual(packet["implementation_contract"]["api_contracts"][0]["endpoints"], [{"id": "archive"}])
+        self.assertEqual(model["api_contracts"], [])
+        self.assertEqual(model["delegated_api_dependencies"], [
+            {"api_contract_id": "orders-api", "endpoint_id": "archive", "module_ids": ["order-status"]},
+        ])
+        self.assertEqual(model["page_implementation_contracts"][0]["requiredEndpointIds"], ["archive"])
+        provider["status"] = "pending"
+        with self.assertRaisesRegex(ValueError, "缺少已完成的公共模块依赖"):
+            frontend_task_packet(self.formal, build, page, workspace=str(self.root))
+
     def test_page_checks_shared_export_then_reuses_read_coverage(self):
         """共享导出按冻结路径核对，同版本覆盖与变化后补读沿原账本记录。"""
         self._sources()
@@ -129,7 +159,7 @@ class FrontendDesignExecutionTests(unittest.TestCase):
 
         trace = Mock()
         scope = FrontendTaskExecutionScope(str(self.root), [packet], trace)
-        scope.transition("begin_frontend_task", {"task_id": self.page["id"]})
+        scope.activate_next_page()
         middleware = FrontendExecutionMiddleware(scope)
         request = SimpleNamespace(tool_call={"id": "read-shared", "name": "read_file", "args": {"file_path": path}})
 
