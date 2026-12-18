@@ -18,12 +18,11 @@ from app.services.requirement_image_preprocessing import (
     MAX_SOURCE_BYTES, SourceImage, decode_source_image, prepare_image, validate_source_image,
 )
 from app.services.requirement_materials import (
-    MATERIALS_RELATIVE_PATH, MAX_REQUIREMENT_IMAGES, RequirementImageEvidence, RequirementImageRecord,
-    _file_version, _regular_entry,
+    MATERIALS_RELATIVE_PATH, MAX_REQUIREMENT_IMAGES, MAX_STORED_REQUIREMENT_IMAGES,
+    RequirementImageEvidence, RequirementImageRecord, _MAX_MANIFEST_BYTES, _file_version, _regular_entry,
 )
 
 IMAGE_DIRECTORY = Path("inputs") / "screenshots"
-_MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 _MIME_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 
 
@@ -63,7 +62,7 @@ class _StoredImage(RequirementImageRecord):
 class _StoredManifest(BaseModel):
     """图片读取只拥有 images 字段，线程和绑定由材料服务负责校验。"""
     model_config = ConfigDict(extra="ignore")
-    images: list[_StoredImage] = Field(min_length=1, max_length=MAX_REQUIREMENT_IMAGES)
+    images: list[_StoredImage] = Field(min_length=1, max_length=MAX_STORED_REQUIREMENT_IMAGES)
 
 
 def prepare_requirement_images(images: list[RequirementImageUpload]) -> list[PreparedRequirementImage]:
@@ -159,6 +158,36 @@ def _safe_read(target: Path, directories: Callable[[], tuple[Path, ...]], max_by
     return data
 
 
+def write_runtime_requirement_image(root: Path, prepared: PreparedRequirementImage) -> None:
+    """在现有工作区只新增不可变原图，拒绝链接、同名异内容及并发目录替换。"""
+    metadata = root / WORKSPACE_ARTIFACT_DIR
+    _directory_identities((root, metadata))
+    for directory in (metadata / "inputs", metadata / IMAGE_DIRECTORY):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        _directory_identities((root, metadata, directory))
+    identities = _directory_identities(_image_directories(root))
+    expected = PurePosixPath(IMAGE_DIRECTORY.as_posix()) / f"{prepared.sha256}.{_MIME_EXTENSIONS[prepared.media_type]}"
+    if (prepared.material_id != prepared.sha256 or prepared.relative_path != expected.as_posix()
+            or len(prepared.raw) != prepared.size or hashlib.sha256(prepared.raw).hexdigest() != prepared.sha256):
+        raise ValueError("新增截图的身份或原字节不一致。")
+    target = metadata.joinpath(*expected.parts)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(target, flags, 0o600)
+    except FileExistsError:
+        if _safe_read(target, lambda: _image_directories(root), MAX_SOURCE_BYTES) != prepared.raw:
+            raise ValueError("截图副本与当前材料不一致，不能覆盖。") from None
+    else:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(prepared.raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if _safe_read(target, lambda: _image_directories(root), MAX_SOURCE_BYTES) != prepared.raw:
+            raise ValueError("新增截图在保存期间发生变化。")
+    if _directory_identities(_image_directories(root)) != identities:
+        raise ValueError("截图目录在保存期间发生变化。")
+
+
 def _load_manifest(root: Path) -> _StoredManifest:
     """从固定清单加载当前图片记录，不接受调用方提供任意文件路径。"""
     target = root / WORKSPACE_ARTIFACT_DIR / MATERIALS_RELATIVE_PATH
@@ -177,7 +206,7 @@ def _read_stored_image(root: Path, stored: _StoredImage) -> SourceImage:
 
 def read_requirement_image(root: Path, image_index: int) -> dict[str, str]:
     """按当前清单索引读取原始 PNG/JPEG/WebP，不返回增强或压缩预览。"""
-    if not isinstance(image_index, int) or isinstance(image_index, bool) or not 0 <= image_index < MAX_REQUIREMENT_IMAGES:
+    if not isinstance(image_index, int) or isinstance(image_index, bool) or not 0 <= image_index < MAX_STORED_REQUIREMENT_IMAGES:
         raise ValueError("截图索引无效。")
     try:
         manifest = _load_manifest(root)

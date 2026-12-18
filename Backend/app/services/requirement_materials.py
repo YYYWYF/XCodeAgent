@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from app.branding import WORKSPACE_ARTIFACT_DIR
 
 MAX_REQUIREMENT_IMAGES = 4
+# 单次联合识图最多四张，工作区参考库可以继续追加截图，两种预算分别控制。
+MAX_STORED_REQUIREMENT_IMAGES = 64
 MAX_REQUIREMENT_DOCUMENTS = 64
 MATERIALS_RELATIVE_PATH = Path("runtime") / "requirement-materials.json"
 _MAX_MANIFEST_BYTES = 2 * 1024 * 1024
@@ -56,15 +58,19 @@ class RequirementDocumentRecord(BaseModel):
     media_type: str = Field(alias="mediaType", min_length=1, max_length=128)
     sha256: _MaterialId
     size: int = Field(gt=0, le=64 * 1024 * 1024)
+    observations: str = Field(default="", max_length=20_000)
+    visual_notes: str = Field(default="", alias="visualNotes", max_length=12_000)
+    issues: list[str] = Field(default_factory=list, max_length=100)
+    source_locations: list[dict[str, Any]] = Field(default_factory=list, alias="sourceLocations", max_length=200)
 
 
 class RequirementMaterialBinding(BaseModel):
-    """一个页面对下次生成的显式图片选择；未出现绑定表示尚未选择。"""
+    """一个页面对下次生成的显式图片或 HTML 选择；未出现绑定表示尚未选择。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
 
     pageId: _PageId
-    mode: Literal["images", "none"]
+    mode: Literal["images", "materials", "none"]
     materialIds: list[_MaterialId] = Field(default_factory=list, max_length=MAX_REQUIREMENT_IMAGES)
     primaryMaterialId: _MaterialId | None = None
 
@@ -78,7 +84,11 @@ class RequirementMaterialBinding(BaseModel):
                 raise ValueError("不使用图片时不能保留图片选择。")
             return self
         if not self.materialIds:
-            raise ValueError("引用图片时至少选择一张图片。")
+            raise ValueError("引用材料时至少选择一份原型或图片。")
+        if self.mode == "materials":
+            if len(self.materialIds) != 1 or self.primaryMaterialId is not None:
+                raise ValueError("HTML 原型参考只选择一份材料，不携带主要图片。")
+            return self
         if self.primaryMaterialId is None:
             self.primaryMaterialId = self.materialIds[0]
         if self.primaryMaterialId not in self.materialIds:
@@ -87,9 +97,10 @@ class RequirementMaterialBinding(BaseModel):
 
 
 class RequirementMaterialReference(TypedDict):
-    """向设计稿确认卡返回材料摘要，原图仍由独立动作按需读取。"""
+    """向设计稿确认卡返回已有识别摘要，原图仍由独立动作按需读取。"""
 
-    imageIndex: int
+    imageIndex: int | None
+    kind: str
     materialId: str
     name: str
     pageName: str
@@ -105,10 +116,12 @@ class RequirementMaterialReferences(TypedDict):
 
 
 class UiReferenceSelection(TypedDict):
-    """单页生成实际使用的有序材料标识和对应布局摘要。"""
+    """单页生成实际使用的有序材料标识、原图子集和完整识别结果。"""
 
     materialIds: tuple[str, ...]
+    imageMaterialIds: tuple[str, ...]
     visualNotes: tuple[str, ...]
+    recognitionResults: tuple[dict[str, Any], ...]
 
 
 class _RequirementMaterials(BaseModel):
@@ -117,7 +130,7 @@ class _RequirementMaterials(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     thread_id: str = Field(min_length=1, max_length=256)
-    images: list[RequirementImageRecord] = Field(default_factory=list, max_length=MAX_REQUIREMENT_IMAGES)
+    images: list[RequirementImageRecord] = Field(default_factory=list, max_length=MAX_STORED_REQUIREMENT_IMAGES)
     documents: list[RequirementDocumentRecord] = Field(default_factory=list, max_length=MAX_REQUIREMENT_DOCUMENTS)
     page_bindings: list[RequirementMaterialBinding] = Field(default_factory=list, max_length=256)
 
@@ -166,7 +179,7 @@ def _material_directories(root: Path) -> tuple[tuple[int, int], ...]:
     """核对固定父目录实体，拒绝符号链接、重解析点或无法确认的身份。"""
     metadata = root / WORKSPACE_ARTIFACT_DIR
     identities = []
-    for directory in (metadata, metadata / MATERIALS_RELATIVE_PATH.parent):
+    for directory in (root, metadata, metadata / MATERIALS_RELATIVE_PATH.parent):
         info = directory.lstat()
         if not _regular_entry(info, stat.S_IFDIR) or not info.st_ino:
             raise OSError("材料摘要目录无效。")
@@ -182,26 +195,40 @@ def _read_material_bytes(root: Path) -> bytes:
     if not _regular_entry(before, stat.S_IFREG) or before.st_nlink != 1 or not before.st_ino:
         raise OSError("材料摘要文件无效。")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(target, flags), "rb") as stream:
-        opened = os.fstat(stream.fileno())
-        if not (
-            _regular_entry(opened, stat.S_IFREG) and opened.st_nlink == 1
-            and opened.st_ino and os.path.samestat(before, opened)
-            and before.st_size == opened.st_size <= _MAX_MANIFEST_BYTES
-            and before.st_mtime_ns == opened.st_mtime_ns
-        ):
-            raise OSError("材料摘要文件身份或大小无效。")
-        data = stream.read(opened.st_size + 1)
-        after = target.lstat()
-        if (
-            len(data) != opened.st_size
-            or not _regular_entry(after, stat.S_IFREG)
-            or _file_version(before) != _file_version(after)
-            or _file_version(opened) != _file_version(os.fstat(stream.fileno()))
-            or _material_directories(root) != directories
-        ):
-            raise OSError("材料摘要文件在读取期间发生变化。")
+    try:
+        with os.fdopen(os.open(target, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not (
+                _regular_entry(opened, stat.S_IFREG) and opened.st_nlink == 1
+                and opened.st_ino and os.path.samestat(before, opened)
+                and before.st_size == opened.st_size <= _MAX_MANIFEST_BYTES
+                and before.st_mtime_ns == opened.st_mtime_ns
+            ):
+                raise OSError("材料摘要文件身份或大小无效。")
+            data = stream.read(opened.st_size + 1)
+            after = target.lstat()
+            if (
+                len(data) != opened.st_size
+                or not _regular_entry(after, stat.S_IFREG)
+                or _file_version(before) != _file_version(after)
+                or _file_version(opened) != _file_version(os.fstat(stream.fileno()))
+                or _material_directories(root) != directories
+            ):
+                raise OSError("材料摘要文件在读取期间发生变化。")
+    except FileNotFoundError:
+        # 只有首次路径检查的缺失代表无清单，已开始读取后的消失属于并发变化。
+        raise OSError("材料摘要文件在读取期间消失。") from None
     return data
+
+
+def read_requirement_material_manifest(workspace: str | Path) -> _RequirementMaterials | None:
+    """只读取工作区当前真实清单，缺失返回空值，损坏或不安全读取明确失败。"""
+    try:
+        return _RequirementMaterials.model_validate_json(_read_material_bytes(Path(workspace)))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValidationError):
+        raise ValueError("无法读取材料摘要，请检查工作区后重试。") from None
 
 
 def _read_manifest(workspace: str | Path, thread_id: str) -> tuple[_RequirementMaterials, bytes] | None:
@@ -245,13 +272,19 @@ def _reference_pages(pages: list[dict], deleted_ids: set[str]) -> dict[str, str]
 
 
 def _project_references(manifest: _RequirementMaterials) -> list[RequirementMaterialReference]:
-    """按固定图片顺序返回稳定标识和识别摘要，不猜测页面归属。"""
+    """返回截图和 HTML 原型的既有识别结果，文档不作为视觉生成参考。"""
     return [
         RequirementMaterialReference(
-            imageIndex=index, materialId=image.material_id, name=image.name,
+            imageIndex=index, kind="image", materialId=image.material_id, name=image.name,
             pageName=image.page_name, observations=image.observations, visualNotes=image.visual_notes,
         )
         for index, image in enumerate(manifest.images)
+    ] + [
+        RequirementMaterialReference(
+            imageIndex=None, kind="html", materialId=document.material_id, name=document.name,
+            pageName="", observations=document.observations, visualNotes=document.visual_notes,
+        )
+        for document in manifest.documents if document.kind == "html"
     ]
 
 
@@ -262,7 +295,7 @@ def _project_bindings(manifest: _RequirementMaterials) -> list[dict[str, Any]]:
 
 def _ordered_selection(binding: RequirementMaterialBinding) -> list[str]:
     """主要参考排在首位，其余图片保持用户保存的顺序。"""
-    if binding.mode != "images":
+    if binding.mode not in {"images", "materials"}:
         return []
     return [binding.primaryMaterialId or binding.materialIds[0]] + [
         material_id for material_id in binding.materialIds if material_id != binding.primaryMaterialId
@@ -279,24 +312,38 @@ def visual_references_by_page(
     manifest, _ = loaded
     targets = _reference_pages(pages, deleted_ids)
     images = {image.material_id: image for image in manifest.images}
+    documents = {document.material_id: document for document in manifest.documents if document.kind == "html"}
     result: dict[str, UiReferenceSelection] = {}
     for binding in manifest.page_bindings:
-        if binding.mode != "images" or binding.pageId not in targets:
+        if binding.mode == "none" or binding.pageId not in targets:
             continue
         material_ids = _ordered_selection(binding)
-        missing = [material_id for material_id in material_ids if material_id not in images]
-        if missing:
-            raise ValueError("页面引用的图片已不可用，请重新选择后再生成。")
+        known = images if binding.mode == "images" else documents
+        if any(material_id not in known for material_id in material_ids):
+            raise ValueError("页面引用的材料已不可用，请重新选择后再生成。")
+        records = [known[material_id] for material_id in material_ids]
         result[binding.pageId] = UiReferenceSelection(
             materialIds=tuple(material_ids),
-            visualNotes=tuple(images[material_id].visual_notes for material_id in material_ids),
+            imageMaterialIds=tuple(material_ids) if binding.mode == "images" else (),
+            visualNotes=tuple(record.visual_notes for record in records),
+            recognitionResults=tuple({
+                "materialId": record.material_id, "name": record.name,
+                "kind": "image" if isinstance(record, RequirementImageRecord) else "html",
+                "observations": record.observations, "visualNotes": record.visual_notes,
+                **({"recognition": record.recognition} if isinstance(record, RequirementImageRecord) else {
+                    "issues": record.issues, "sourceLocations": record.source_locations,
+                }),
+            } for record in records),
         )
     return result
 
 
-def _replace_manifest(root: Path, original: bytes, manifest: _RequirementMaterials) -> None:
-    """同目录原子提交；先关闭句柄再替换，发现源或父目录变化则拒绝覆盖。"""
+def _replace_manifest(root: Path, original: bytes | None, manifest: _RequirementMaterials) -> None:
+    """同目录原子提交；首次创建不覆盖并发清单，关闭句柄后才替换或清理。"""
     target = root / WORKSPACE_ARTIFACT_DIR / MATERIALS_RELATIVE_PATH
+    data = manifest.model_dump_json(by_alias=True).encode("utf-8")
+    if len(data) > _MAX_MANIFEST_BYTES:
+        raise ValueError("材料识别结果过多，无法保存，请减少参考材料。")
     temporary: Path | None = None
     try:
         directories = _material_directories(root)
@@ -305,10 +352,14 @@ def _replace_manifest(root: Path, original: bytes, manifest: _RequirementMateria
                 dir=target.parent, prefix=".requirement-materials-", suffix=".tmp", delete=False,
             ) as stream:
                 temporary = Path(stream.name)
-                stream.write(manifest.model_dump_json(by_alias=True).encode("utf-8"))
+                stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            if _read_material_bytes(root) != original or _material_directories(root) != directories:
+            try:
+                current = _read_material_bytes(root)
+            except FileNotFoundError:
+                current = None
+            if current != original or _material_directories(root) != directories:
                 raise ValueError("材料摘要已经变化，请重新读取后再保存。")
             os.replace(temporary, target)
             temporary = None
@@ -321,6 +372,49 @@ def _replace_manifest(root: Path, original: bytes, manifest: _RequirementMateria
                     logger.warning("无法清理材料摘要的临时文件。")
     except OSError:
         raise ValueError("无法保存截图关联，请检查工作区后重试。") from None
+
+
+def add_requirement_reference_image(
+    workspace: str, thread_id: str, pages: list[dict], deleted_ids: set[str],
+    page_id: str, prepared: Any,
+) -> RequirementMaterialReferences:
+    """在当前规划锁内追加已识别原图与本页绑定，保留所有旧材料和其他页面选择。"""
+    from app.services.requirement_material_images import write_runtime_requirement_image
+
+    root = Path(workspace)
+    if page_id not in _reference_pages(pages, deleted_ids):
+        raise ValueError("所选页面已不存在或已删除，不能添加截图。")
+    try:
+        original = _read_material_bytes(root)
+    except FileNotFoundError:
+        original = None
+    manifest = _RequirementMaterials.model_validate_json(original) if original is not None else None
+    if manifest is not None and manifest.thread_id != thread_id:
+        raise ValueError("材料清单不属于当前规划线程，不能追加截图。")
+    record = RequirementImageRecord(
+        **prepared.evidence.model_dump(by_alias=True), materialId=prepared.material_id,
+        name=prepared.source_name, relativePath=prepared.relative_path, mediaType=prepared.media_type,
+        sha256=prepared.sha256, size=prepared.size,
+    )
+    images = list(manifest.images) if manifest else []
+    if not any(image.material_id == record.material_id for image in images):
+        if len(images) >= MAX_STORED_REQUIREMENT_IMAGES:
+            raise ValueError("工作区截图参考已达上限，不能再添加。")
+        images.append(record)
+    binding = RequirementMaterialBinding(pageId=page_id, mode="images", materialIds=[record.material_id])
+    bindings = [item for item in manifest.page_bindings if item.pageId != page_id] if manifest else []
+    updated = _RequirementMaterials(
+        thread_id=thread_id, images=images, documents=manifest.documents if manifest else [],
+        page_bindings=[*bindings, binding],
+    )
+    if len(updated.model_dump_json(by_alias=True).encode("utf-8")) > _MAX_MANIFEST_BYTES:
+        raise ValueError("材料识别结果过多，无法添加截图。")
+    write_runtime_requirement_image(root, prepared)
+    runtime = root / WORKSPACE_ARTIFACT_DIR / MATERIALS_RELATIVE_PATH.parent
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    _material_directories(root)
+    _replace_manifest(root, original, updated)
+    return RequirementMaterialReferences(references=_project_references(updated), pageBindings=_project_bindings(updated))
 
 
 def requirement_material_references(
@@ -338,9 +432,10 @@ def requirement_material_references(
     if binding is not None:
         if binding.pageId not in targets:
             raise ValueError("所选页面已不存在或已删除，请重新选择。")
-        known = {image.material_id for image in manifest.images}
+        known = ({image.material_id for image in manifest.images} if binding.mode == "images" else
+                 {document.material_id for document in manifest.documents if document.kind == "html"})
         if any(material_id not in known for material_id in binding.materialIds):
-            raise ValueError("所选图片已不可用，请重新读取材料后再选择。")
+            raise ValueError("所选图片或 HTML 原型已不可用，请重新读取材料后再选择。")
         remaining = [item for item in manifest.page_bindings if item.pageId != binding.pageId]
         updated = remaining + [binding]
         if [item.model_dump() for item in updated] != [item.model_dump() for item in manifest.page_bindings]:

@@ -557,6 +557,47 @@
   }
 }
 
+.@{class-prefix}-ui-design-artifact-header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+}
+
+.@{class-prefix}-ui-design-preview-fullscreen-btn.ant-btn,
+.@{class-prefix}-ui-design-fullscreen-toggle.ant-btn {
+  flex: 0 0 auto;
+  border: 1px solid var(--wb-accent-border);
+  border-radius: 7px;
+  color: var(--wb-accent);
+  background: var(--wb-accent-soft);
+  box-shadow: none;
+
+  &:hover:not(:disabled), &:focus:not(:disabled) {
+    border-color: var(--wb-accent);
+    color: var(--wb-accent-hover);
+    background: color-mix(in srgb, var(--wb-accent) 12%, transparent);
+  }
+}
+
+.@{class-prefix}-ui-design-preview-fullscreen-btn.ant-btn { align-self: center; }
+
+.@{class-prefix}-ui-design-fullscreen-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--wb-text);
+
+  > span {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
 // 全屏查看设计稿的 Modal：顶部居中，高度撑满，iframe 在 body 内自适应。
 .@{class-prefix}-ui-design-fullscreen-modal {
   .ant-modal {

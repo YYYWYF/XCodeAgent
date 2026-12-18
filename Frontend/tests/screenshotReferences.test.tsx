@@ -67,8 +67,8 @@ test('共享引用 hook 核对审阅身份，旧门迟到结果不能覆盖新�
 })
 
 const references: RequirementMaterialReference[] = [
-  { imageIndex: 0, materialId: 'image-a', name: 'home.png', pageName: '首页', observations: '顶部欢迎内容', visualNotes: '居中卡片' },
-  { imageIndex: 1, materialId: 'image-b', name: 'detail.jpg', pageName: '详情', observations: '内容与状态', visualNotes: '双栏布局' }
+  { imageIndex: 0, kind: 'image', materialId: 'image-a', name: 'home.png', pageName: '首页', observations: '顶部欢迎内容', visualNotes: '居中卡片' },
+  { imageIndex: 1, kind: 'image', materialId: 'image-b', name: 'detail.jpg', pageName: '详情', observations: '内容与状态', visualNotes: '双栏布局' }
 ]
 const bindings: RequirementMaterialBinding[] = [
   { pageId: 'home', mode: 'images', materialIds: ['image-a', 'image-b'], primaryMaterialId: 'image-b' }

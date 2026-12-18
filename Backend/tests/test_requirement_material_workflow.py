@@ -15,7 +15,7 @@ from app.graph.nodes.ui_confirmation import _enqueue_ui_design_generation, _late
 from app.protocols.requirement_materials import _MaterialReferenceRequest, _run_material_reference_action
 from app.services.requirement_material_images import prepare_requirement_images, write_requirement_image
 from app.services.requirement_materials import (
-    RequirementImageRecord, RequirementMaterialBinding, requirement_material_references,
+    RequirementDocumentRecord, RequirementImageRecord, RequirementMaterialBinding, requirement_material_references,
     write_requirement_materials,
 )
 from app.services.ui_design_generation_pool import UiDesignGenerationPool
@@ -163,6 +163,9 @@ class RequirementMaterialUiWorkflowTests(unittest.IsolatedAsyncioTestCase):
             await self.pool._queue.join()
             self.assertEqual(model.call_args.kwargs["screenshot_visual_notes"], ("视觉2", "视觉1"))
             self.assertEqual(len(model.call_args.kwargs["screenshot_reference_images"]), 2)
+            results = model.call_args.kwargs["reference_material_results"]
+            self.assertEqual([item["materialId"] for item in results], [record.material_id for record in reversed(self.records)])
+            self.assertTrue(all(item["recognition"]["candidateMarker"] == "joint-material-candidate" for item in results))
         manifest = load_ui_designs_json(ui_designs_json_path(self.state))
         page = manifest["pages"][0]
         self.assertEqual(page["screenshot_material_ids"], [self.records[1].material_id, self.records[0].material_id])
@@ -183,8 +186,36 @@ class RequirementMaterialUiWorkflowTests(unittest.IsolatedAsyncioTestCase):
             read.assert_not_called()
             self.assertEqual(model.call_args.kwargs["screenshot_reference_images"], ())
             self.assertEqual(model.call_args.kwargs["screenshot_visual_notes"], ())
+            self.assertEqual(model.call_args.kwargs["reference_material_results"], ())
         self.assertNotIn("screenshot_material_ids", load_ui_designs_json(ui_designs_json_path(self.state))["pages"][0])
         self.assertTrue((self.root / self.records[0].relative_path).is_file())
+
+    async def test_html_regenerate_reuses_saved_result_without_reading_screenshots(self):
+        """HTML 原型只提交已保存识别结果，不按图片读取，也不新增识别调用。"""
+        document = RequirementDocumentRecord(
+            materialId="d" * 64, name="列表原型.html", kind="html",
+            relativePath="inputs/materials/list.html", mediaType="text/html", sha256="d" * 64, size=128,
+            observations="原型包含查询区和结果表格", visualNotes="紧凑筛选与紫色主按钮",
+            issues=["原型仅作视觉参考"], sourceLocations=[{"text": "查询区", "source": "行 12"}],
+        )
+        write_requirement_materials(self.root, "design-thread", self.records, [document])
+        requirement_material_references(
+            str(self.root.parent), "design-thread", self.state["product_plan"]["pages"], set(),
+            binding=RequirementMaterialBinding(pageId="list_page", mode="materials", materialIds=[document.material_id]),
+        )
+        with patch("app.graph.nodes.ui_confirmation.read_ui_reference_images") as read, \
+             patch("app.services.ui_design_generation_task.generate_page_react_code", return_value=FAKE_CODE) as model:
+            await _enqueue_ui_design_generation(self.state, [], {"pageId": "list_page", "action": "regenerate"})
+            await self.pool._queue.join()
+            read.assert_not_called()
+            self.assertEqual(model.call_args.kwargs["screenshot_reference_images"], ())
+            results = model.call_args.kwargs["reference_material_results"]
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["kind"], "html")
+            self.assertEqual(results[0]["observations"], document.observations)
+            self.assertEqual(results[0]["sourceLocations"], document.source_locations)
+        page = load_ui_designs_json(ui_designs_json_path(self.state))["pages"][0]
+        self.assertEqual(page["screenshot_material_ids"], [document.material_id])
 
     async def test_template_does_not_read_even_damaged_material_manifest(self):
         """选模板与截图独立，材料损坏也不能阻断模板任务。"""
@@ -230,10 +261,15 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
              patch("app.services.ui_design_generator.create_chat_model", return_value=model), \
              patch("app.services.ui_design_generator.validate_page_code", return_value=(True, "")):
             generate_page_react_code({"pageId": "orders"}, "Orders", screenshot_visual_notes=("上方筛选",),
-                screenshot_reference_images=(image,))
+                screenshot_reference_images=(image,), reference_material_results=({
+                    "kind": "image", "visualNotes": "上方筛选",
+                    "recognition": {"candidateMarker": "persisted-ui-recognition"},
+                },))
         message = model.bind.return_value.stream.call_args.args[0][0]
         self.assertEqual(message.content[1], image)
         self.assertIn("上方筛选", message.content[0]["text"])
+        self.assertIn("persisted-ui-recognition", message.content[0]["text"])
+        self.assertIn("do not repeat material recognition", message.content[0]["text"])
         self.assertIn("Never add, rename or remove product facts", message.content[0]["text"])
 
     def test_material_connection_does_not_inherit_other_provider_credentials(self):

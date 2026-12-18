@@ -104,7 +104,7 @@ export async function recognizeRequirementFile(
     throw new Error(kind === 'document' ? '请选择不超过 16 MB 的 DOCX、MD 或 ZIP 文件。' : '请选择不超过 16 MB 的 HTML 或 ZIP 文件。')
   }
   signal.throwIfAborted()
-  const upload: RequirementFileUpload = { kind, name: file.name, mediaType, data: await readLocalFileBase64(file, '材料文件') }
+  const upload: Omit<RequirementFileUpload, 'entries'> = { kind, name: file.name, mediaType, data: await readLocalFileBase64(file, '材料文件') }
   signal.throwIfAborted()
   const agent = createMaterialAgent()
   agent.addMessage({ id: randomUUID(), role: 'user', content: kind === 'document' ? '识别需求文档。' : '识别 HTML 原型。' })
@@ -141,14 +141,22 @@ export async function mergeRequirementMaterials(
   return { description: payload.description }
 }
 
-/** 创建事务只提交已识别原文件，后端重新解析，不信任前端展开结果作为安全依据。 */
+/** 创建时提交原文件和识别摘要，后端重新安全解析并核对每份结果所属材料。 */
 export async function prepareRequirementFileUploads(files: RequirementFileDraft[]): Promise<RequirementFileUpload[]> {
   const uploads: RequirementFileUpload[] = []
   for (const draft of files) {
     const mediaType = requirementFileMediaType(draft.file, draft.kind)
-    if (draft.status !== 'recognized' || !draft.evidence?.entries.length || !mediaType || !draft.file.size ||
+    const recognizedEntries = draft.evidence?.entries
+    if (draft.status !== 'recognized' || !recognizedEntries?.length || !recognizedEntries.every(isMaterialEntry) ||
+        new Set(recognizedEntries.map((entry) => entry.materialId)).size !== recognizedEntries.length ||
+        recognizedEntries.some((entry) => entry.kind !== draft.kind) || !mediaType || !draft.file.size ||
         draft.file.size > MAX_REQUIREMENT_FILE_BYTES) throw new Error('请先识别材料文件，或移除不使用的文件。')
-    uploads.push({ kind: draft.kind, name: draft.file.name, mediaType,
+    // 创建合同只保留已声明的结果字段，不把识别专用的扩展证据或前端状态带入持久化请求。
+    const entries = recognizedEntries.map(({ materialId, name, kind, observations, visualNotes, issues, sourceLocations }) => ({
+      materialId, name, kind, observations, visualNotes, issues: [...issues],
+      ...(sourceLocations === undefined ? {} : { sourceLocations: sourceLocations.map((location) => ({ ...location })) })
+    }))
+    uploads.push({ kind: draft.kind, name: draft.file.name, mediaType, entries,
       data: await readLocalFileBase64(draft.file, '材料文件') })
   }
   return uploads

@@ -91,7 +91,7 @@ class UiDesignConfirmationGateTests(unittest.IsolatedAsyncioTestCase):
     async def test_any_ui_manifest_can_be_confirmed_without_readiness_checks(self):
         """空清单、过期摘要、无代码、错误控件和各类生成状态都可继续。"""
         with tempfile.TemporaryDirectory() as workspace:
-            for status in ('pending', 'queued', 'generating', 'stopping', 'generation_failed', 'cancelled', 'confirmed'):
+            for status in ('pending', 'queued', 'generating', 'stopping', 'generation_failed', 'cancelled', 'confirmed', 'skipped', 'deleted'):
                 for pages in ([], [{'pageId': 'old-page', 'status': status}]):
                     with self.subTest(status=status, pages=pages):
                         manifest = {'confirmation_status': 'pending_user_confirmation',
@@ -107,8 +107,37 @@ class UiDesignConfirmationGateTests(unittest.IsolatedAsyncioTestCase):
                             result = await ui_confirmation(state)
                         self.assertEqual(result['status'], 'completed')
                         self.assertEqual(result['ui_designs']['confirmation_status'], 'confirmed')
-                        self.assertEqual(result['ui_designs']['pages'], pages)
+                        expected_pages = [
+                            page if page['status'] in {'confirmed', 'deleted', 'skipped'} else {**page, 'status': 'skipped'}
+                            for page in pages
+                        ]
+                        self.assertEqual(result['ui_designs']['pages'], expected_pages)
                         persist.assert_called_once()
+
+    async def test_restore_skipped_page_reopens_review_without_regenerating(self):
+        """计划入口恢复只重开目标页和审阅门，其他设计稿及材料来源原样保留。"""
+        with tempfile.TemporaryDirectory() as workspace:
+            generated = {'pageId': 'done', 'status': 'confirmed', 'code_path': 'done/index.tsx',
+                         'screenshot_material_ids': ['a' * 64]}
+            skipped = {'pageId': 'later', 'status': 'skipped', 'page_key': 'Later'}
+            state = {'workspace': workspace, 'requirement_spec': {},
+                     'product_plan': {'confirmation_status': 'confirmed', 'pages': []},
+                     'ui_designs': {'confirmation_status': 'confirmed', 'pages': [generated, skipped]},
+                     'workflow_scope': 'application_planning',
+                     'application_planning_interaction': {'action': 'ui_action'},
+                     'ui_design_action': {'action': 'restore_ui_design', 'pageId': 'later'}}
+            with patch('app.graph.nodes.ui_confirmation.require_current_product_plan', return_value=state['product_plan']), \
+                 patch('app.graph.nodes.ui_confirmation._persist_ui_designs') as persist, \
+                 patch('app.graph.nodes.ui_confirmation._ui_design_confirmation_payload', return_value={}), \
+                 patch('app.graph.nodes.ui_confirmation._enqueue_ui_design_generation', new=AsyncMock()) as enqueue:
+                result = await ui_confirmation(state)
+            self.assertEqual(result['status'], 'requires_user_input')
+            self.assertEqual(result['ui_designs']['confirmation_status'], 'pending_user_confirmation')
+            self.assertEqual(result['ui_designs']['pages'][0], generated)
+            self.assertEqual(result['ui_designs']['pages'][1], {**skipped, 'status': 'pending'})
+            self.assertIsNone(result['ui_design_action'])
+            persist.assert_called_once_with(state, result['ui_designs'])
+            enqueue.assert_not_called()
 
     async def test_missing_manifest_and_explicit_skip_can_continue(self):
         """没有设计稿也能确认；显式跳过不进入生成器或代码验证。"""

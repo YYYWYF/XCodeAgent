@@ -194,6 +194,36 @@ class ApplicationPlanningStructuredActionTests(unittest.TestCase):
                 _submission("ui_designs", "confirm"),
             )
 
+    def test_planning_stage_restore_returns_to_ui_review(self) -> None:
+        """只有真实跳过页能沿原 AG-UI 动作回退，且恢复目标由服务端路由决定。"""
+
+        state = {
+            "ui_designs": {
+                "confirmation_status": "confirmed",
+                "pages": [{"pageId": "orders", "status": "skipped", "page_key": "Orders"}],
+            },
+            "clarification": {"status": "clear", "mode": "ui_design_confirmation", "questions": []},
+        }
+        payload = application_planning_review_payload(state, "planning_stage_entry")
+        submission = ApplicationPlanningInteraction(
+            gateId=payload["gateId"], artifact=payload["artifact"], artifactRevision=payload["artifactRevision"],
+            action="ui_action", uiAction={"action": "restore_ui_design", "pageId": "orders"},
+        )
+        validate_application_planning_review_action(state, "planning_stage_entry", submission)
+        with patch("app.graph.application_planning_interrupts.interrupt", return_value=submission.model_dump(by_alias=True)), \
+             patch("app.services.document_review_assets.require_current_document_review"):
+            command = resume_application_planning_review(state, "planning_stage_entry")
+        self.assertEqual(command.goto, "ui_confirmation")
+        self.assertEqual(command.update["ui_design_action"], {"action": "restore_ui_design", "pageId": "orders"})
+        self.assertNotIn("application_planning_recovery_boundary", command.update)
+
+        for invalid in (
+            _submission("ui_designs", "ui_action", ui_action={"action": "regenerate", "pageId": "orders"}),
+            _submission("ui_designs", "ui_action", ui_action={"action": "restore_ui_design", "pageId": "missing"}),
+        ):
+            with self.subTest(invalid=invalid.ui_action), self.assertRaisesRegex(ValueError, "已跳过"):
+                validate_application_planning_review_action(state, "planning_stage_entry", invalid)
+
     def test_generation_error_retry_preserves_failed_candidate(self) -> None:
         """生成失败卡的 revise 必须保留 repair candidate 并继续既有修复路由。"""
 

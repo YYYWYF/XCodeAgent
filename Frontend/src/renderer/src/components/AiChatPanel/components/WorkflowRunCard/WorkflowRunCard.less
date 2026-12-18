@@ -1879,3 +1879,39 @@ body:has(.@{class-prefix}-workbench-shell[data-theme='dark'])
   margin-top: 8px;
   font-size: 13px;
 }
+
+// 产物对话里的澄清卡收窄视觉层级，保留问题表单但去掉中央控制台装饰。
+.@{class-prefix}-workflow-run-card-design-conversation {
+  gap: 10px;
+  margin-top: 12px;
+  padding: 14px;
+  border-color: var(--wb-accent-border);
+  border-radius: 10px;
+  background: var(--wb-surface);
+  box-shadow: none;
+
+  &::before { display: none; }
+  .@{class-prefix}-workflow-run-signal { width: 8px; height: 8px; box-shadow: none; }
+  .@{class-prefix}-workflow-clarification { gap: 10px; }
+  .@{class-prefix}-clarification-confirm-btn.ant-btn {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 8px;
+    box-shadow: none;
+  }
+}
+
+// 中央设计产物只保留内容组件，不渲染工作流控制台的外框、顶栏和确认计数。
+.@{class-prefix}-workflow-run-card-artifact-content {
+  display: block;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+
+  &::before { display: none; }
+  .@{class-prefix}-workflow-clarification-artifact-content { display: block; }
+}

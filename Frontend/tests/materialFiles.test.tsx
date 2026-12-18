@@ -13,11 +13,19 @@ import {
   prepareRequirementFileUploads,
   recognizeRequirementFile
 } from '../src/renderer/src/service/requirementMaterialFiles'
-import type { RequirementFileDraft, RequirementImageDraft } from '../src/renderer/src/typings'
+import type { RequirementFileDraft, RequirementImageDraft, WorkflowRunPayload } from '../src/renderer/src/typings'
+import { WorkbenchPhaseContext } from '../src/renderer/src/context/workbenchPhaseState'
+import { WORKBENCH_PHASE_AGENTS } from '../src/renderer/src/workbenchPhase'
+import MessageList from '../src/renderer/src/components/AiChatPanel/components/MessageList'
+import type { AgentChatMessage } from '../src/renderer/src/components/AiChatPanel/types'
+import type { ApplicationPlanningCurrentState } from '../src/renderer/src/service/activeApplicationPlanning'
 import { installRendererDom } from './rendererDomHarness'
+import { listRequirementMaterials, readRequirementMaterial } from '../src/renderer/src/service/requirementMaterials'
+import DesignArtifactWorkspace from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/DesignArtifactWorkspace'
+import { useDesignArtifactSelection, type DesignArtifactSelection } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactSelection'
 
 const entries = [{
-  materialId: 'doc-a', name: 'requirements.docx', kind: 'document', observations: '学习流程与角色权限',
+  materialId: 'a'.repeat(64), name: 'requirements.docx', kind: 'document' as const, observations: '学习流程与角色权限',
   visualNotes: '', issues: ['待核对解锁条件'], sourceLocations: [{ text: '阶段解锁', source: '段落 2', certainty: 'fact' }]
 }]
 
@@ -58,6 +66,344 @@ function startAllButton(root: ReactTestRenderer): ReactTestInstance {
   assert.ok(button, '材料表单应提供统一开始识别按钮')
   return button
 }
+
+test('已落盘材料浏览独立走 AG-UI，按应用身份与材料标识读取且 HTML 使用受限配置', async () => {
+  const scope = { workspaceRoot: '/local/application', applicationId: 'app' }
+  const metadata = { materialId: 'a'.repeat(64), name: 'index.html', kind: 'html', mediaType: 'text/html',
+    relativePath: `inputs/materials/${'b'.repeat(64)}/index.html`, size: 50 }
+  const services = installServices((props) => {
+    const action = props.requirementMaterialBrowser as { action: string }
+    return { requirementMaterialBrowser: action.action === 'list'
+      ? { status: 'completed', materials: [metadata], empty: false }
+      : { status: 'completed', material: { ...metadata, extractedText: '[行 1] 原型内容', issues: [],
+        content: '<main onclick="attack()"><script>attack()</script>原型</main>', previewHtml: '<main>原型</main>' } } }
+  })
+  try {
+    const listed = await listRequirementMaterials(scope, new AbortController().signal)
+    assert.deepEqual(listed, { materials: [metadata], empty: false })
+    const material = await readRequirementMaterial({ ...scope, materialId: metadata.materialId }, new AbortController().signal)
+    assert.equal(material.content?.includes('<script>'), true, '原文只作为文本查看，不作为 iframe 输入')
+    assert.equal(material.htmlPreview?.sandbox, '')
+    assert.equal(material.htmlPreview?.referrerPolicy, 'no-referrer')
+    assert.match(material.htmlPreview?.srcDoc || '', /Content-Security-Policy/)
+    assert.match(material.htmlPreview?.srcDoc || '', /script-src 'none'/)
+    assert.match(material.htmlPreview?.srcDoc || '', /default-src 'none'/)
+    assert.doesNotMatch(material.htmlPreview?.srcDoc || '', /attack|onclick|<script>/)
+    assert.deepEqual((services.requests[0].forwardedProps as Record<string, unknown>).requirementMaterialBrowser, { ...scope, action: 'list' })
+    assert.deepEqual((services.requests[1].forwardedProps as Record<string, unknown>).requirementMaterialBrowser,
+      { ...scope, materialId: metadata.materialId, action: 'read' })
+    assert.ok(services.requests.every((request) => !('applicationPlanning' in (request.forwardedProps as object))))
+  } finally { services.restore() }
+})
+
+test('已落盘材料空、失败、缺失与截图均明确处理，取消不发请求', async () => {
+  const scope = { workspaceRoot: '/local/application', applicationId: 'app' }
+  const materialId = 'a'.repeat(64)
+  let payload: unknown = { status: 'completed', materials: [], empty: true }
+  const services = installServices(() => ({ requirementMaterialBrowser: payload }))
+  try {
+    assert.deepEqual(await listRequirementMaterials(scope, new AbortController().signal), { materials: [], empty: true })
+    payload = { status: 'failed', error: { message: '原文件不存在' } }
+    await assert.rejects(readRequirementMaterial({ ...scope, materialId }, new AbortController().signal), /原文件不存在/)
+    payload = { status: 'completed', materials: [], empty: false }
+    await assert.rejects(listRequirementMaterials(scope, new AbortController().signal), /完整/)
+    payload = { status: 'completed', material: { materialId, name: 'shot.png', kind: 'image', mediaType: 'image/png',
+      relativePath: `inputs/screenshots/${materialId}.png`, size: 5, dataUrl: 'data:image/png;base64,aW1hZ2U=',
+      extractedText: '页面观察', visualNotes: '布局摘要' } }
+    assert.equal((await readRequirementMaterial({ ...scope, materialId }, new AbortController().signal)).dataUrl,
+      'data:image/png;base64,aW1hZ2U=')
+    const controller = new AbortController()
+    controller.abort()
+    const count = services.requests.length
+    await assert.rejects(listRequirementMaterials(scope, controller.signal), { name: 'AbortError' })
+    assert.equal(services.requests.length, count)
+  } finally { services.restore() }
+})
+
+test('产物树浏览只读材料不触发规划，切换后修改入口跟随当前产物', async () => {
+  const metadata = { materialId: 'a'.repeat(64), name: '原型.png', kind: 'image', mediaType: 'image/png',
+    relativePath: `inputs/screenshots/${'a'.repeat(64)}.png`, size: 5 }
+  const services = installServices((props) => {
+    const request = props.requirementMaterialBrowser as { action: string }
+    return { requirementMaterialBrowser: request.action === 'list'
+      ? { status: 'completed', materials: [metadata], empty: false }
+      : { status: 'completed', material: { ...metadata, extractedText: '页面观察', visualNotes: '布局摘要',
+        dataUrl: 'data:image/png;base64,aW1hZ2U=' } } }
+  })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  let openCount = 0
+  /** 用真实选择状态挂载产物树，修改按钮只更新本地展开状态。 */
+  function Host(): ReactElement {
+    const [selection, setSelection] = useState<DesignArtifactSelection>({ type: 'document', key: 'requirement-spec' })
+    const [conversationOpen, setConversationOpen] = useState(false)
+    return <DesignArtifactWorkspace applicationId="app" workspaceRoot="/local/application"
+      selection={selection} onSelect={(next) => { setSelection(next); setConversationOpen(false) }}
+      pages={[{ pageId: 'project-list', name: '项目列表', status: 'confirmed' }]} requirementsConfirmed
+      conversationOpen={conversationOpen} onOpenConversation={() => { openCount += 1; setConversationOpen(true) }}
+      document={<div>需求正文</div>} confirmation={<div>UI 确认与进入计划</div>} />
+  }
+  try {
+    await act(async () => { root = create(<Host />) })
+    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+    assert.ok(root.root.findAllByType('button').some((item) => item.props.title === metadata.name))
+    const requestCount = services.requests.length
+    const collapse = root.root.findAllByType('button').find((item) => item.props['aria-expanded'] === true)!
+    await act(async () => collapse.props.onClick())
+    assert.ok(!root.root.findAllByType('button').some((item) => item.props.title === metadata.name))
+    assert.equal(services.requests.length, requestCount, '折叠产物组不重复读取或启动规划')
+    await act(async () => collapse.props.onClick())
+
+    await act(async () => root!.root.findAllByType('button').find((item) => item.props.title === metadata.name)!.props.onClick())
+    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(root.root.findByType('img').props.src, 'data:image/png;base64,aW1hZ2U=')
+    assert.ok(!root.root.findAllByType(Button).some((item) => String(item.props.children).startsWith('修改')))
+    assert.equal(openCount, 0)
+
+    await act(async () => root!.root.findAllByType('button').find((item) => item.props.title === '需求文档')!.props.onClick())
+    const edit = root.root.findAllByType(Button).find((item) => (Array.isArray(item.props.children)
+      ? item.props.children.join('') : String(item.props.children)) === '修改需求文档')!
+    await act(async () => edit.props.onClick())
+    assert.equal(openCount, 1)
+    await act(async () => root!.root.findAllByType('button').find((item) => item.props.title === '项目列表')!.props.onClick())
+    const designMarkup = JSON.stringify(root.toJSON())
+    assert.match(designMarkup, /UI 确认与进入计划|设计阶段 \/ UI 设计稿/)
+    for (const label of ['返回需求文档', '已确认', '已生成 1 / 1', '未开始']) {
+      assert.ok(designMarkup.includes(label), `UI 设计稿标题与进度应包含：${label}`)
+    }
+    assert.equal(openCount, 1)
+    const back = root.root.findAllByType(Button).find((item) => item.props.children === '返回需求文档')
+    assert.ok(back)
+    await act(async () => { back.props.onClick() })
+    assert.match(JSON.stringify(root.toJSON()), /需求正文/)
+    assert.equal(openCount, 1, '返回需求文档只切换产物，不启动或提交流程')
+    assert.deepEqual(services.requests.map((request) =>
+      (request.forwardedProps as { requirementMaterialBrowser: { action: string } }).requirementMaterialBrowser.action), ['list', 'read'])
+    assert.ok(services.requests.every((request) => !('applicationPlanning' in (request.forwardedProps as object))))
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
+test('设计标题右侧的跳过入口按当前页面状态显示，禁用和点击不打开对话', async () => {
+  const services = installServices(() => ({ requirementMaterialBrowser: { status: 'completed', materials: [], empty: true } }))
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  let skipped = 0
+  let opened = 0
+  const workflow = { threadId: 'thread', runId: 'run', events: [],
+    summary: { phase: 'ui_confirmation', status: 'requires_user_input' } } as WorkflowRunPayload
+  /** 用真实标题组件核对跳过文案与父级提交锁，不运行后端产品动作。 */
+  const view = (pages: Array<{ pageId: string; status: string }>, disabled = false): ReactElement => (
+    <DesignArtifactWorkspace applicationId="app" workspaceRoot="/local/application" workflow={workflow}
+      selection={{ type: 'ui-design' }} onSelect={() => {}} pages={pages} requirementsConfirmed
+      conversationOpen={false} conversationPending onOpenConversation={() => { opened += 1 }}
+      onSkipUiDesign={() => { skipped += 1 }} skipUiDesignDisabled={disabled} document={<div>需求正文</div>} />
+  )
+  /** 找到标题操作区中的跳过按钮，避免误点导航或页面生成入口。 */
+  const skipButton = (): ReactTestInstance | undefined => root!.root.findAllByType(Button)
+    .find((button) => ['跳过 UI 设计', '跳过剩余页面'].includes(String(button.props.children)))
+  try {
+    await act(async () => { root = create(view([{ pageId: 'a', status: 'pending' }])) })
+    const actions = root.root.findAllByType('div').find((node) => node.props.className === 'xa-design-artifact-actions')!
+    assert.deepEqual(actions.findAllByType(Button).map((button) => button.props.children),
+      ['返回需求文档', '跳过 UI 设计', '查看待确认'])
+    await act(async () => { skipButton()!.props.onClick() })
+    assert.equal(skipped, 1)
+    assert.equal(opened, 0)
+    const pages = [{ pageId: 'a', status: 'confirmed' }, { pageId: 'b', status: 'generating' }]
+    await act(async () => { root!.update(view(pages, true)) })
+    assert.equal(skipButton()!.props.children, '跳过剩余页面')
+    assert.equal(skipButton()!.props.disabled, true)
+    await act(async () => { skipButton()!.props.onClick() })
+    assert.equal(skipped, 1, '在途禁用必须阻止实际提交')
+    await act(async () => { root!.update(view(pages.map((page) => ({ ...page, status: 'confirmed' })))) })
+    assert.equal(skipButton(), undefined, '全部已生成时不再显示跳过剩余页面')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
+test('产物切换收起对话并隔离草稿，同一澄清不会反复自动展开', () => {
+  let current!: ReturnType<typeof useDesignArtifactSelection>
+  let renderer: ReactTestRenderer | undefined
+  /** 构造只影响本地浏览状态的服务端审阅快照。 */
+  const artifactWorkflow = (phase: string, mode: string, revision = 'revision-1'): WorkflowRunPayload => ({
+    threadId: 'artifact-thread', runId: `run-${revision}`, events: [],
+    summary: { status: 'requires_user_input', phase,
+      clarification: { mode, status: 'requires_user_input' } },
+    state: { phase, application_planning_interrupt: {
+      artifact: phase === 'requirements' ? 'requirement_spec' : 'ui_designs',
+      gateId: `gate-${revision}`, artifactRevision: revision
+    } }
+  }) as WorkflowRunPayload
+  /** 挂载真实选择 Hook，不连接任何 AG-UI 或文件服务。 */
+  function Harness({ workflow, scope = 'app-a' }: { workflow?: WorkflowRunPayload; scope?: string }): null {
+    current = useDesignArtifactSelection(scope, true, workflow)
+    return null
+  }
+  /** 更新当前应用或工作流并同步提交 Effect。 */
+  const update = (workflow?: WorkflowRunPayload, scope = 'app-a'): void => {
+    act(() => renderer!.update(<Harness workflow={workflow} scope={scope} />))
+  }
+  try {
+    act(() => { renderer = create(<Harness />) })
+    assert.deepEqual(current.selection, { type: 'document', key: 'requirement-spec' })
+    assert.equal(current.conversationOpen, false)
+
+    const question = artifactWorkflow('requirements', 'ask_user_question')
+    update(question)
+    assert.equal(current.conversationOpen, true)
+    act(() => current.setDraft('需求修改草稿'))
+    act(() => current.closeConversation())
+    update({ ...question, runId: 'later-frame-with-same-gate' })
+    assert.equal(current.conversationOpen, false)
+
+    act(() => current.select({ type: 'material', materialId: 'material-a' }))
+    assert.equal(current.draft, '')
+    act(() => current.openConversation())
+    assert.equal(current.conversationOpen, false, '只读材料不能打开修改对话')
+    act(() => current.select({ type: 'document', key: 'requirement-spec' }))
+    assert.equal(current.draft, '需求修改草稿')
+
+    const uiReview = artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-ui')
+    update(uiReview)
+    assert.deepEqual(current.selection, { type: 'ui-design' })
+    assert.equal(current.conversationOpen, true, '新的正式确认门自动展开设计清单对话')
+    act(() => current.closeConversation())
+    update({ ...uiReview, runId: 'later-ui-frame' })
+    assert.equal(current.conversationOpen, false, '收起后的同一确认门不被流式刷新重开')
+    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-page-generated'))
+    assert.equal(current.conversationOpen, false, '页面生成更新审阅版本后不自动重开对话')
+    act(() => current.select({ type: 'ui-design', pageId: 'page-a' }))
+    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-second-page-generated'))
+    assert.deepEqual(current.selection, { type: 'ui-design', pageId: 'page-a' }, '其他页面生成不能改变当前浏览页')
+    assert.equal(current.conversationOpen, false)
+    act(() => current.select({ type: 'ui-design' }))
+    act(() => current.openConversation())
+    act(() => current.setDraft('设计清单草稿'))
+    act(() => current.select({ type: 'ui-design', pageId: 'page-a' }))
+    assert.equal(current.conversationOpen, false)
+    assert.equal(current.draft, '')
+    act(() => current.setDraft('页面 A 草稿'))
+    act(() => current.select({ type: 'ui-design' }))
+    assert.equal(current.draft, '设计清单草稿')
+    act(() => current.select({ type: 'ui-design', pageId: 'page-a' }))
+    assert.equal(current.draft, '页面 A 草稿')
+
+    update(artifactWorkflow('requirements', 'ask_user_question', 'revision-new-question'))
+    assert.equal(current.conversationOpen, true, '新的服务端澄清仍应自动打开')
+    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-after-requirements'))
+    assert.equal(current.conversationOpen, true, '重新确认需求后首次进入 UI 步骤仍提示确认')
+    act(() => current.closeConversation())
+    update(artifactWorkflow('planning_stage_entry', 'planning_stage_entry_confirmation', 'revision-planning-entry'))
+    assert.equal(current.conversationOpen, true, '真正到达计划阶段入口仍展示新的交接确认')
+    update(undefined, 'app-b')
+    assert.deepEqual(current.selection, { type: 'document', key: 'requirement-spec' })
+    assert.equal(current.conversationOpen, false)
+    assert.equal(current.draft, '')
+  } finally {
+    act(() => renderer?.unmount())
+  }
+})
+
+test('产物布局中澄清与推进都使用右侧紧凑卡片并提交原协议', async () => {
+  const restoreDom = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} })
+  let root: ReactTestRenderer | undefined
+  const submissions: Array<{ workflow: WorkflowRunPayload; answers: Record<string, unknown> }> = []
+  /** 构造仅用于展示的真实当前审阅门。 */
+  const workflow = (phase: string, mode: string): WorkflowRunPayload => ({
+    threadId: 'thread', runId: `run-${mode}`, events: [],
+    summary: { status: 'requires_user_input', phase, clarification: {
+      mode, status: 'requires_user_input', questions: mode === 'ask_user_question'
+        ? [{ id: 'audience', question: '主要用户是谁？', header: '用户' }] : []
+    } },
+    state: { phase, application_planning_interrupt: {
+      gateId: `gate-${mode}`, artifact: mode === 'ask_user_question' || mode === 'requirement_document_confirmation'
+        ? 'requirement_spec' : 'ui_designs', artifactRevision: `revision-${mode}`
+    } }
+  }) as WorkflowRunPayload
+  /** 在产物工作台的产品阶段渲染真实消息列表，并模拟父级的产物归属与在途门禁。 */
+  const view = (current: WorkflowRunPayload, options?: {
+    confirmationVisible?: boolean
+    advanceDisabled?: boolean
+    loading?: boolean
+    messages?: AgentChatMessage[]
+  }): ReactElement => {
+    const planningState = { workflow: current, transportState: options?.loading ? 'running' : 'idle',
+      connection: { status: 'healthy', requestGeneration: 1 } } as ApplicationPlanningCurrentState
+    return <WorkbenchPhaseContext.Provider value={{
+      phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
+      agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
+    }}><MessageList designArtifactConversation designConfirmationVisible={options?.confirmationVisible ?? true}
+      designAdvanceDisabled={options?.advanceDisabled} designPhasePlanning
+      loading={options?.loading ?? false} messages={options?.messages ?? []}
+      planningState={planningState} onOpenCodeChangeFile={() => {}}
+      onSubmitClarification={async (workflow, answers) => { submissions.push({ workflow, answers }) }} />
+    </WorkbenchPhaseContext.Provider>
+  }
+  /** 点击当前推进卡的主按钮，不断言其它历史按钮。 */
+  const clickAction = async (label: string): Promise<void> => {
+    const button = root!.root.findAllByType(Button).find((item) => item.props.children === label)
+    assert.ok(button, `应展示操作：${label}`)
+    await act(async () => { button.props.onClick() })
+  }
+  try {
+    await act(async () => { root = create(view(workflow('requirements', 'ask_user_question'))) })
+    assert.equal(root.root.findAllByProps({ 'data-testid': 'current-planning-confirmation' }).length, 1)
+    const questionMarkup = JSON.stringify(root.toJSON())
+    assert.match(questionMarkup, /需要补充信息|待澄清|主要用户是谁？/)
+    assert.match(questionMarkup, /workflow-run-card-design-conversation/)
+    assert.doesNotMatch(questionMarkup, /工作流执行/)
+
+    await act(async () => root!.update(view(workflow('product_planning', 'requirement_document_confirmation'))))
+    assert.equal(root.root.findAllByProps({ 'data-testid': 'design-conversation-action-card', 'data-action': 'requirement' }).length, 1)
+    assert.doesNotMatch(JSON.stringify(root.toJSON()), /工作流执行|请审阅上方内容/)
+    await clickAction('确认并继续设计')
+    assert.deepEqual(submissions[0].answers, { requirement_document_confirmation: '正确，继续规划' })
+
+    const uiWorkflow = workflow('ui_confirmation', 'ui_design_confirmation')
+    await act(async () => root!.update(view(uiWorkflow, { advanceDisabled: true })))
+    const blocked = root.root.findAllByType(Button).find((item) => item.props.children === '确认全部设计稿')
+    assert.equal(blocked?.props.disabled, true)
+    await clickAction('确认全部设计稿')
+    assert.equal(submissions.length, 1, '在途门禁阻止全量确认')
+    await act(async () => root!.update(view(uiWorkflow)))
+    await clickAction('确认全部设计稿')
+    assert.deepEqual(submissions[1].answers, {
+      ui_design_confirmation: '确认全部设计稿', __applicationPlanningAction: 'confirm'
+    })
+
+    await act(async () => root!.update(view(workflow('planning_stage_entry', 'planning_stage_entry_confirmation'))))
+    await clickAction('进入计划阶段')
+    assert.deepEqual(submissions[2].answers, {
+      planning_stage_entry: 'enter', __applicationPlanningAction: 'enter_planning'
+    })
+    await act(async () => root!.update(view(workflow('ui_confirmation', 'ui_design_confirmation'), { confirmationVisible: false })))
+    assert.equal(root.root.findAllByProps({ 'data-testid': 'current-planning-confirmation' }).length, 0,
+      '单页对话不展示归属设计清单的全量推进动作')
+
+    const running = workflow('requirements', 'ask_user_question')
+    running.summary.status = 'running'
+    running.summary.intent = 'casual_chat'
+    running.summary.clarification = undefined
+    running.state = {}
+    const runningMessages: AgentChatMessage[] = [{ id: 900, role: 'assistant', content: '已生成部分需求正文',
+      workflow: running, designArtifactKey: 'requirement-spec', createdAt: 1 }]
+    await act(async () => root!.update(view(running, { loading: true, messages: runningMessages })))
+    const runningMarkup = JSON.stringify(root.toJSON())
+    assert.doesNotMatch(runningMarkup, /正在分析需求|正在识别产品目标|正在处理…/,
+      '产物对话不显示原型之外的通用分析或加载卡')
+    assert.match(runningMarkup, /已生成部分需求正文/, '隐藏进度卡不能隐藏流式正文')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restoreDom()
+  }
+})
 
 test('Electron 图片策略允许本地截图 blob 预览，不放宽脚本和连接权限', () => {
   const policy = rendererHtml.match(/content="([^"]+)"/)?.[1]
@@ -118,6 +464,7 @@ test('文档识别和合并均走官方 AG-UI forwardedProps，并保留 ZIP 条
     const evidence = await recognizeRequirementFile(file, 'document', new AbortController().signal, () => {})
     assert.equal(evidence.entries[0].sourceLocations?.[0].source, '段落 2')
     assert.equal((services.requests[0].forwardedProps as { requirementFile: { name: string } }).requirementFile.name, 'requirements.docx')
+    assert.ok(!('entries' in (services.requests[0].forwardedProps as { requirementFile: object }).requirementFile), '识别前上传不能要求已有识别结果')
     const merged = await mergeRequirementMaterials('原始需求', [{ name: 'requirements.docx', kind: 'document',
       observations: '学习流程与角色权限', visualNotes: '', issues: [] }], new AbortController().signal)
     assert.deepEqual(merged, { description: '合并后的需求' })
@@ -126,8 +473,62 @@ test('文档识别和合并均走官方 AG-UI forwardedProps，并保留 ZIP 条
         observations: '学习流程与角色权限', visualNotes: '', issues: [] }]
     })
     const uploads = await prepareRequirementFileUploads([{ id: 'doc', file, kind: 'document', status: 'recognized', evidence }])
-    assert.deepEqual(uploads, [{ kind: 'document', name: 'requirements.docx',
+    assert.deepEqual(uploads, [{ kind: 'document', name: 'requirements.docx', entries,
       mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: 'ZmlsZQ==' }])
+  } finally {
+    services.restore()
+  }
+})
+
+test('创建上传保留文档和 HTML 的原识别结果，仅投影声明字段且不再次请求识别', async () => {
+  const services = installServices()
+  const recognized = { ...entries[0], kind: 'document' as const,
+    facts: [{ text: '识别专用事实', source: '段落 2' }], inferences: [], questions: ['识别专用问题'] }
+  const htmlEntries = ['pages/首页.html', 'pages/detail.html'].map((name, index) => ({
+    materialId: String(index + 1).repeat(64), name, kind: 'html' as const,
+    observations: `${name} 的原识别摘要`, visualNotes: `第 ${index + 1} 页的布局`, issues: ['静态分析限制']
+  }))
+  try {
+    const uploads = await prepareRequirementFileUploads([
+      { id: 'doc', file: { name: 'requirements.docx', type: '', size: 4 } as File,
+        kind: 'document', status: 'recognized', evidence: { entries: [recognized] } },
+      { id: 'html', file: { name: '原型.zip', type: 'application/zip', size: 4 } as File,
+        kind: 'html', status: 'recognized', evidence: { entries: htmlEntries } }
+    ])
+    assert.deepEqual(uploads[0].entries, entries)
+    assert.deepEqual(uploads[1].entries, htmlEntries)
+    assert.equal(uploads[1].name, '原型.zip')
+    assert.ok(!('sourceLocations' in uploads[1].entries[0]), '可选来源定位不应凭空补入')
+    for (const field of ['facts', 'inferences', 'questions']) {
+      assert.ok(!(field in uploads[0].entries[0]), '识别回执的扩展字段不能进入严格创建合同')
+    }
+    assert.notEqual(uploads[0].entries, entries)
+    assert.notEqual(uploads[0].entries[0].issues, recognized.issues)
+    assert.notEqual(uploads[0].entries[0].sourceLocations?.[0], recognized.sourceLocations?.[0])
+    assert.equal(services.requests.length, 0, '创建准备只读本地字节与既有结果，不新增模型调用')
+  } finally {
+    services.restore()
+  }
+})
+
+test('创建前拒绝无识别结果、重复结果、类型错配和残缺识别摘要', async () => {
+  const services = installServices()
+  const recognized = { ...entries[0], kind: 'document' as const }
+  const draft: RequirementFileDraft = {
+    id: 'doc', file: { name: 'requirements.docx', type: '', size: 4 } as File,
+    kind: 'document', status: 'recognized', evidence: { entries: [recognized] }
+  }
+  try {
+    for (const invalid of [
+      { ...draft, status: 'pending' as const }, { ...draft, evidence: undefined },
+      { ...draft, evidence: { entries: [] } },
+      { ...draft, evidence: { entries: [recognized, recognized] } },
+      { ...draft, evidence: { entries: [{ ...recognized, kind: 'html' as const }] } },
+      { ...draft, evidence: { entries: [{ ...recognized, observations: ' ' }] } }
+    ]) {
+      await assert.rejects(prepareRequirementFileUploads([invalid]), /请先识别材料文件/)
+    }
+    assert.equal(services.requests.length, 0)
   } finally {
     services.restore()
   }

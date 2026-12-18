@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement, type ComponentProps } from 'react'
-import { act, create, type ReactTestRenderer } from 'react-test-renderer'
-import { Button, Input } from 'antd'
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
+import { Button, Input, Modal, Select } from 'antd'
 import UiDesignConfirmationPanel from '../src/renderer/src/components/Welcome/UiDesignConfirmationPanel'
+import UiDesignArtifactTable from '../src/renderer/src/components/Welcome/UiDesignArtifactTable'
+import { DesignArtifactMaterialsContext } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactMaterials'
+import WorkflowRunCard from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard'
+import { WorkbenchPhaseContext } from '../src/renderer/src/context/workbenchPhaseState'
+import { WORKBENCH_PHASE_AGENTS } from '../src/renderer/src/workbenchPhase'
 import type { WorkflowClarificationAnswers, WorkflowRunPayload } from '../src/renderer/src/typings'
 import { RequirementMaterialReferencesContext } from '../src/renderer/src/service/requirementMaterials'
 import type { RequirementMaterialReference, RequirementMaterialBinding } from '../src/renderer/src/service/requirementMaterials'
 import { installRendererDom } from './rendererDomHarness'
 import { useUiDesignReviewWorkflow } from '../src/renderer/src/components/AiChatPanel/components/MessageList/planningMessageWorkflow'
 
-type Page = { pageId: string; name: string; status: string }
+type Page = { pageId: string; name: string; status: string; code?: string }
 
 /** 沿消息列表的真实展示选择器挂载卡片，覆盖运行中快照曾导致的卸载重建。 */
 function ReviewHost(props: ComponentProps<typeof UiDesignConfirmationPanel>) {
@@ -23,6 +28,7 @@ async function withPanel(run: (context: {
   root: () => ReactTestRenderer
   submissions: WorkflowClarificationAnswers[]
   transfers: string[]
+  selections: string[]
   render: (
     pages: Page[],
     status?: string,
@@ -31,6 +37,9 @@ async function withPanel(run: (context: {
     phase?: string,
     options?: {
       runId?: string
+      artifactView?: { pageId?: string }
+      showPreview?: boolean
+      activePageId?: string
       structuralInstruction?: string
       preserveProductReply?: boolean
       materials?: RequirementMaterialReference[]
@@ -47,18 +56,24 @@ async function withPanel(run: (context: {
   document.createElement = ((tag: string) => Object.assign(createNode(tag), {
     removeAttribute: () => {}, scrollHeight: 24, style: {}
   })) as typeof document.createElement
-  Object.assign(window, { getComputedStyle: () => ({
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    getComputedStyle: () => ({
     getPropertyValue: (name: string) => name === 'box-sizing' ? 'border-box' : '0px'
   }) })
   // 不访问真实工作区；声明 IPC 可用，避免组件启用无 IPC 的刷新定时器。
-  Object.assign(window, { devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
   const submissions: WorkflowClarificationAnswers[] = []
   const transfers: string[] = []
+  const selections: string[] = []
   let root: ReactTestRenderer | undefined
   /** 用真实状态帧驱动入队 Run 的开始和结束。 */
   const render = async (pages: Page[], status = 'requires_user_input', disabled = false, includePages = true,
     phase = 'ui_confirmation', options: {
       runId?: string
+      artifactView?: { pageId?: string }
+      showPreview?: boolean
+      activePageId?: string
       structuralInstruction?: string
       preserveProductReply?: boolean
       materials?: RequirementMaterialReference[]
@@ -85,7 +100,9 @@ async function withPanel(run: (context: {
       }
     } as unknown as WorkflowRunPayload
     await act(async () => {
-      const panel = createElement(ReviewHost, { key: runId, workflow, disabled, showPreview: false,
+      const panel = createElement(ReviewHost, { key: runId, workflow, disabled, showPreview: options.showPreview ?? false,
+        artifactView: options.artifactView, activePageId: options.activePageId,
+        onActivePageChange: options.artifactView ? (pageId) => { selections.push(pageId) } : undefined,
         onSubmit: (_workflow, answers) => { submissions.push(answers) },
         onTransferToProductAgent: (instruction) => { transfers.push(instruction) } })
       const element = options.materials ? createElement(RequirementMaterialReferencesContext.Provider, { value: {
@@ -102,7 +119,7 @@ async function withPanel(run: (context: {
       })
     })
   }
-  try { await run({ root: () => root!, submissions, transfers, render }) } finally {
+  try { await run({ root: () => root!, submissions, transfers, selections, render }) } finally {
     if (root) await act(async () => { root!.unmount() })
     restore()
   }
@@ -113,10 +130,432 @@ function buttons(root: ReactTestRenderer, role: string) {
   return root.root.findAllByType(Button).filter((button) => String(button.props.className).includes(role))
 }
 
+test('中央 UI 与进入计划阶段共用原型设计内容，不渲染旧完成卡或工作流外壳', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  let root: ReactTestRenderer | undefined
+  const pages = [{ pageId: 'home', name: '应用首页', status: 'confirmed',
+    code: 'export default function Page() { return null }' }]
+  const selections: string[] = []
+  const submissions: WorkflowClarificationAnswers[] = []
+  try {
+    for (const phase of ['ui_confirmation', 'planning_stage_entry']) {
+      const planningEntry = phase === 'planning_stage_entry'
+      // 第三步的原生交接门没有 pages，页面展示读取当前设计产物，不能伪造 UI 确认门。
+      const workflow = {
+        runId: 'artifact-content-run', threadId: 'artifact-content-thread', events: [],
+        state: { ui_designs: { pages, confirmation_status: planningEntry ? 'confirmed' : 'pending_user_confirmation' } },
+        summary: { phase, status: 'requires_user_input', clarification: {
+          mode: planningEntry ? 'planning_stage_entry_confirmation' : 'ui_design_confirmation',
+          status: 'requires_user_input', ...(planningEntry ? {} : { pages })
+        } }
+      } as unknown as WorkflowRunPayload
+      await act(async () => {
+        const element = createElement(WorkbenchPhaseContext.Provider, { value: {
+          phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
+          agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
+        } }, createElement(WorkflowRunCard, {
+          workflow, interactionAvailability: 'active', uiDesignArtifactView: {}, uiDesignPreview: true,
+          onUiDesignActivePageChange: (pageId) => { selections.push(pageId) },
+          onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
+        }))
+        if (root) root.update(element)
+        else root = create(element)
+      })
+      const markup = JSON.stringify(root!.toJSON())
+      assert.match(markup, /设计稿清单|共 1 个页面/)
+      for (const label of ['页面', '生成方式', '模板 / 参考材料', '状态', '操作']) {
+        assert.ok(markup.includes(label), `设计稿清单应包含列：${label}`)
+      }
+      assert.match(markup, /ui-design-artifact-table/)
+      assert.match(markup, /已生成|查看设计稿|重新配置/)
+      assert.doesNotMatch(markup, /工作流执行|待确认事项|workflow-run-header|template-preparing-card|设计阶段已完成/)
+      assert.doesNotMatch(markup, /换一换/, '已生成页面在清单中沿原型提供重新配置，换一换仍保留在单页')
+      const panel = root!.root.findByType(UiDesignConfirmationPanel)
+      assert.equal(panel.props.workflow, workflow, '展示不改写原交接门、阶段或当前工作流')
+      const table = root!.root.findByType(UiDesignArtifactTable)
+      assert.deepEqual(table.props.pages.map((page: Page) => page.pageId), ['home'])
+      assert.equal(Boolean(table.props.disabled), false, '当前活动审阅门本身不额外锁定恢复动作')
+      assert.equal(Boolean(table.props.readOnly), planningEntry, '第三步以纯文本查看，恢复前不能出现编辑控件')
+      await act(async () => { table.props.onView('home') })
+      if (planningEntry) await act(async () => { table.props.onGenerateTemplate('home', 'commonTable') })
+    }
+    for (const source of ['workflow', 'workbench']) {
+      const workflow = {
+        runId: 'entry-run', threadId: 'entry-thread', events: [],
+        state: source === 'workflow' ? { ui_designs: { pages } } : {},
+        summary: { phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
+          mode: 'planning_stage_entry_confirmation', status: 'requires_user_input'
+        } }
+      } as unknown as WorkflowRunPayload
+      await act(async () => {
+        root!.update(createElement(WorkbenchPhaseContext.Provider, { value: {
+          phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
+          agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
+        } }, createElement(WorkflowRunCard, {
+          workflow, interactionAvailability: 'active', uiDesignArtifactView: { pageId: 'home' }, uiDesignPreview: true,
+          uiDesignSourcePages: source === 'workbench' ? pages : undefined,
+          onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
+        })))
+      })
+      assert.match(JSON.stringify(root!.toJSON()), /应用首页 · 设计稿|设计稿-应用首页/)
+      assert.doesNotMatch(JSON.stringify(root!.toJSON()), /暂无可展示|template-preparing-card|设计阶段已完成/)
+      assert.equal(root!.root.findByType(UiDesignConfirmationPanel).props.workflow, workflow)
+    }
+    assert.deepEqual(selections, ['home', 'home'], '两个节点都只通过原选页回调浏览')
+    assert.deepEqual(submissions, [], '浏览与交接阶段的生成调用不能自动确认或推进')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('已跳过页面沿原 AG-UI 门恢复，后端回到 UI 阶段后才重新编辑', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  const submissions: WorkflowClarificationAnswers[] = []
+  let root: ReactTestRenderer | undefined
+  const page = { pageId: 'orders', name: '订单列表', status: 'skipped' }
+  const phaseContext = {
+    phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
+    agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
+  } as const
+  /** 用同一原生门卡片驱动计划入口和恢复后的 UI 审阅帧。 */
+  const view = (workflow: WorkflowRunPayload) => createElement(WorkbenchPhaseContext.Provider, { value: phaseContext },
+    createElement(WorkflowRunCard, {
+      workflow, interactionAvailability: 'active', uiDesignArtifactView: {}, uiDesignPreview: true,
+      onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
+    }))
+  const planning = {
+    runId: 'restore-run', threadId: 'restore-thread', events: [],
+    state: { ui_designs: { confirmation_status: 'confirmed', pages: [page] } },
+    summary: { phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
+      mode: 'planning_stage_entry_confirmation', status: 'requires_user_input'
+    } }
+  } as unknown as WorkflowRunPayload
+  try {
+    await act(async () => { root = create(view(planning)) })
+    const table = root!.root.findByType(UiDesignArtifactTable)
+    assert.equal(table.props.readOnly, true)
+    assert.equal(root!.root.findAllByType(Select).length, 0, '计划入口只读展示不再渲染下拉框')
+    assert.doesNotMatch(JSON.stringify(root!.toJSON()), /添加 UI 截图|换一换/)
+    const restoreButton = root!.root.findAllByType(Button).find((button) => button.props.children === '恢复')
+    assert.ok(restoreButton, '已跳过页面在操作列提供恢复')
+    await act(async () => { restoreButton.props.onClick() })
+    assert.deepEqual(submissions, [{
+      ui_design_action: { action: 'restore_ui_design', pageId: 'orders' }, __applicationPlanningAction: 'ui_action'
+    }])
+    assert.equal(root!.root.findByType(UiDesignArtifactTable).props.readOnly, true, '点击本身不能在前端解除只读')
+
+    const restored = {
+      ...planning,
+      state: { ui_designs: { confirmation_status: 'pending_user_confirmation', pages: [{ ...page, status: 'pending' }] } },
+      summary: { phase: 'ui_confirmation', status: 'requires_user_input', clarification: {
+        mode: 'ui_design_confirmation', status: 'requires_user_input', pages: [{ ...page, status: 'pending' }]
+      } }
+    } as unknown as WorkflowRunPayload
+    await act(async () => { root!.update(view(restored)) })
+    assert.equal(root!.root.findByType(UiDesignArtifactTable).props.readOnly, false)
+    assert.ok(root!.root.findAllByType(Select).length > 0, '收到后端 UI 审阅新帧后恢复下拉编辑')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('产物设计清单不显示旧锚点或单页预览，浏览只调用选页回调', async () => {
+  await withPanel(async ({ root, render, submissions, selections }) => {
+    const pages = [{ pageId: 'a', name: '页面甲', status: 'pending' }, { pageId: 'b', name: '页面乙', status: 'generating' }]
+    // Ant Design Table 的可见性效果需要宿主类型；本用例不启用真实布局测量。
+    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class {} })
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: {}, showPreview: true })
+    assert.deepEqual(selections, [], '清单挂载不能自动定位第一页或触发生成')
+    const view = root().root
+    assert.equal(view.findAll((node) => node.type === 'aside').length, 0)
+    assert.equal(view.findAll((node) => node.type === 'div' && String(node.props.className).endsWith('ui-design-card-preview')).length, 0)
+    const table = view.findByType(UiDesignArtifactTable)
+    assert.deepEqual(table.props.pages.map((page: Page) => page.pageId), ['a', 'b'])
+    const browse = view.findAllByType(Button).filter((button) => button.props.children === '查看设计稿')
+    assert.equal(browse.length, 2)
+    assert.equal(Boolean(browse[1].props.disabled), false, '生成中页面仍允许只读浏览进度')
+    await act(async () => { browse[1].props.onClick() })
+    assert.deepEqual(selections, ['b'], '浏览回调仅触发一次')
+    assert.deepEqual(submissions, [])
+  })
+})
+
+test('生成方式与参考下拉列出真实图片和 HTML，选择绑定不触发生成', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  const bindings: RequirementMaterialBinding[] = []
+  let generated = 0
+  const materials = [
+    { materialId: 'image-home', name: '首页截图.png', kind: 'image' as const,
+      relativePath: 'inputs/screenshots/home.png', mediaType: 'image/png', size: 1 },
+    { materialId: 'html-home', name: '首页原型.html', kind: 'html' as const,
+      relativePath: 'inputs/materials/home.html', mediaType: 'text/html', size: 1 }
+  ]
+  const view = (items = materials, key = 'with-materials') => createElement(DesignArtifactMaterialsContext.Provider, {
+    value: { materials: items, loading: false }
+  }, createElement(RequirementMaterialReferencesContext.Provider, { value: {
+    current: true, references: [], pageBindings: [], retry: () => {},
+    setBinding: (binding) => { bindings.push(binding) }
+  } }, createElement(UiDesignArtifactTable, {
+    key,
+    pages: [{ pageId: 'page-a', name: '页面甲', status: 'pending' }],
+    templates: [], templateDraftIds: {}, activePageId: '', actingPageIds: [], generationSlotsFull: false,
+    savingScreenshotBinding: false, stoppingPageIds: [],
+    onView: () => {}, onSelectTemplate: () => {}, onGenerateTemplate: () => { generated += 1 },
+    onRegenerate: () => { generated += 1 }, onStop: () => {}
+  })))
+  try {
+    await act(async () => { root = create(view()) })
+    let selects = root.root.findAllByType(Select)
+    assert.equal(selects.length, 1)
+    assert.equal(selects[0].props.size, 'middle', '生成方式使用与模板按钮一致的标准控件高度')
+    assert.equal(selects[0].props.popupClassName, 'xa-ui-design-artifact-select-popup', '浮层使用独立明暗主题样式')
+    assert.deepEqual(selects[0].props.options.map((option: { label: string }) => option.label), ['默认', '页面模板', '原型或 UI 截图'])
+    await act(async () => { selects[0].props.onChange('reference') })
+    selects = root.root.findAllByType(Select)
+    assert.equal(selects.length, 2)
+    assert.deepEqual(selects[1].props.options.map((option: { label: string }) => option.label), ['首页截图.png', '首页原型.html'],
+      '新建应用上传的截图和 HTML 原型都进入参考清单')
+    assert.deepEqual(bindings, [], '只切换生成方式时不保存或生成')
+    await act(async () => { selects[1].props.onChange('image-home') })
+    assert.deepEqual(bindings, [{ pageId: 'page-a', mode: 'images', materialIds: ['image-home'], primaryMaterialId: 'image-home' }])
+    await act(async () => { selects[1].props.onChange('html-home') })
+    assert.deepEqual(bindings.at(-1), { pageId: 'page-a', mode: 'materials', materialIds: ['html-home'] },
+      'HTML 使用单项 materials 合同，不伪造主要图片')
+    assert.equal(generated, 0)
+
+    await act(async () => root!.update(view([], 'empty')))
+    selects = root.root.findAllByType(Select)
+    assert.equal(selects.length, 1)
+    assert.deepEqual(selects[0].props.options.map((option: { label: string }) => option.label), ['默认', '页面模板', '原型或 UI 截图'],
+      '没有既有材料也保留参考方式，用户可直接添加 UI 截图')
+    await act(async () => { selects[0].props.onChange('reference') })
+    selects = root.root.findAllByType(Select)
+    assert.equal(selects.length, 2)
+    assert.deepEqual(selects[1].props.options, [])
+    assert.equal(typeof selects[1].props.dropdownRender, 'function', '空材料下拉仍提供添加 UI 截图入口')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('新增 UI 截图在点击生成时先保存识别结果再提交本页生成', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  const calls: string[] = []
+  const materialId = 'b'.repeat(64)
+  const reference: RequirementMaterialReference = {
+    imageIndex: 0, kind: 'image', materialId, name: '新增.png', pageName: '页面甲',
+    observations: '列表和查询区', visualNotes: '上方筛选下方表格'
+  }
+  const pageBindings: RequirementMaterialBinding[] = [{
+    pageId: 'page-a', mode: 'images', materialIds: [materialId], primaryMaterialId: materialId
+  }]
+  try {
+    /** 用真实表格串起新增截图保存、材料刷新和本页生成回调。 */
+    const view = () => createElement(DesignArtifactMaterialsContext.Provider, {
+      value: { materials: [], loading: false, refresh: () => { calls.push('refresh') } }
+    }, createElement(RequirementMaterialReferencesContext.Provider, { value: {
+      current: true, references: [], pageBindings: [], retry: () => {}, setBinding: () => {},
+      addImage: async (file: File, pageId: string) => {
+        calls.push(`save:${file.name}:${pageId}`)
+        return { references: [reference], pageBindings }
+      }
+    } }, createElement(UiDesignArtifactTable, {
+      pages: [{ pageId: 'page-a', name: '页面甲', status: 'pending' }],
+      templates: [], templateDraftIds: {}, activePageId: '', actingPageIds: [], generationSlotsFull: false,
+      savingScreenshotBinding: false, stoppingPageIds: [],
+      onView: () => {}, onSelectTemplate: () => {}, onGenerateTemplate: () => {},
+      onRegenerate: (pageId) => { calls.push(`generate:${pageId}`) }, onStop: () => {}
+    })))
+    await act(async () => { root = create(view()) })
+    await act(async () => { root!.root.findAllByType(Select)[0].props.onChange('reference') })
+    const input = root!.root.findAll((node) => node.type === 'input' && node.props.type === 'file')[0]
+    const file = new File([new Uint8Array([1, 2, 3])], '新增.png', { type: 'image/png' })
+    await act(async () => { input.props.onChange({ currentTarget: { files: [file], value: 'selected' } }) })
+    const generate = root!.root.findAllByType(Button).find((button) => button.props.children === '生成')
+    assert.ok(generate)
+    await act(async () => {
+      generate.props.onClick()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.deepEqual(calls, ['save:新增.png:page-a', 'refresh', 'generate:page-a'],
+      '保存成功后才刷新材料并生成，识别和保存不能晚于本次设计任务')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('默认模式清除旧参考绑定，只显示短横线并直接生成', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  const calls: string[] = []
+  let pageBindings: RequirementMaterialBinding[] = [{
+    pageId: 'page-a', mode: 'images', materialIds: ['image-a'], primaryMaterialId: 'image-a'
+  }]
+  /** 用共享绑定的真实更新驱动重新渲染，核对清除后才允许默认生成。 */
+  const view = () => createElement(RequirementMaterialReferencesContext.Provider, { value: {
+    current: true, references: [], pageBindings, retry: () => {},
+    setBinding: (binding) => {
+      calls.push('clear')
+      pageBindings = [binding]
+    }
+  } }, createElement(UiDesignArtifactTable, {
+    pages: [{ pageId: 'page-a', name: '页面甲', status: 'pending' }],
+    templates: [], templateDraftIds: {}, activePageId: '', actingPageIds: [], generationSlotsFull: false,
+    savingScreenshotBinding: false, stoppingPageIds: [],
+    onView: () => {}, onSelectTemplate: () => {}, onGenerateTemplate: () => {},
+    onRegenerate: () => { calls.push('generate') }, onStop: () => {}
+  }))
+  try {
+    await act(async () => { root = create(view()) })
+    await act(async () => { root!.root.findAllByType(Select)[0].props.onChange('default') })
+    await act(async () => { root!.update(view()) })
+    assert.deepEqual(pageBindings, [{ pageId: 'page-a', mode: 'none', materialIds: [] }])
+    assert.equal(root!.root.findAllByType(Select).length, 1, '默认模式不再显示参考材料下拉')
+    assert.equal(root!.root.findAll((node) => node.type === 'input' && node.props.type === 'file').length, 0)
+    assert.equal(root!.root.findAll((node) => node.type === 'span' &&
+      String(node.props.className).includes('ui-design-artifact-source-text') && node.props.children === '-').length, 1)
+    const generate = root!.root.findAllByType(Button).find((button) => button.props.children === '生成')
+    assert.ok(generate)
+    assert.equal(generate.props.disabled, false)
+    await act(async () => { generate.props.onClick() })
+    assert.deepEqual(calls, ['clear', 'generate'], '先清除旧材料，再提交不带模板和材料的直接生成')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('模板选择只更新草稿，操作列生成才提交所选模板', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  let drafts: Record<string, string> = {}
+  const selections: string[] = []
+  const generated: Array<{ pageId: string; templateId: string }> = []
+  /** 用真实表格和模板按钮验证两阶段操作，不启动浏览器弹窗动画。 */
+  const view = () => createElement(UiDesignArtifactTable, {
+    pages: [{ pageId: 'page-a', name: '页面甲', status: 'pending' }],
+    templates: [{ manifest: { id: 'layout-a', name: '通用列表' } }],
+    templateDraftIds: drafts, activePageId: '', actingPageIds: [], generationSlotsFull: false,
+    savingScreenshotBinding: false, stoppingPageIds: [],
+    onView: () => {}, onSelectTemplate: (pageId) => { selections.push(pageId) },
+    onGenerateTemplate: (pageId, templateId) => { generated.push({ pageId, templateId }) },
+    onRegenerate: () => {}, onStop: () => {}
+  })
+  try {
+    await act(async () => { root = create(view()) })
+    await act(async () => { root!.root.findAllByType(Select)[0].props.onChange('template') })
+    const templateButton = root.root.findAllByType(Button).find((button) => button.props.children === '选模板')
+    assert.ok(templateButton, '模板单元格提供唯一选模板入口')
+    await act(async () => { templateButton.props.onClick() })
+    assert.deepEqual(selections, ['page-a'])
+    assert.deepEqual(generated, [], '打开模板选择不能触发生成')
+
+    drafts = { 'page-a': 'layout-a' }
+    await act(async () => root!.update(view()))
+    const generate = root.root.findAllByType(Button).find((button) => button.props.children === '生成')
+    assert.ok(generate)
+    assert.equal(generate.props.disabled, false)
+    await act(async () => { generate.props.onClick() })
+    assert.deepEqual(generated, [{ pageId: 'page-a', templateId: 'layout-a' }])
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('产物单页严格使用展示 pageId，中央不重复推进且原确认仍覆盖隐藏页', async () => {
+  await withPanel(async ({ root, render, submissions, selections }) => {
+    const pages = [{ pageId: 'a', name: '页面甲', status: 'generating' }, { pageId: 'b', name: '页面乙', status: 'pending' }]
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: { pageId: 'b' }, activePageId: 'a' })
+    const content = JSON.stringify(root().toJSON())
+    assert.match(content, /页面乙/)
+    assert.doesNotMatch(content, /页面甲/)
+    assert.equal(root().root.findAll((node) => node.type === 'aside').length, 0)
+    assert.equal(root().root.findAll((node) => node.type === 'div' && String(node.props.className).endsWith('ui-design-card-preview')).length, 1)
+    assert.match(content, /本页尚未生成设计稿|生成完成后可继续预览和调整/)
+    const header = root().root.find((node) => node.type === 'div' && String(node.props.className).endsWith('ui-design-card-header'))
+    const emptyActions = root().root.find((node) => node.type === 'div' && String(node.props.className).endsWith('ui-design-card-empty-actions'))
+    /** 读取指定区域内的真实按钮顺序，确保操作没有同时出现在右上角和中央。 */
+    const labels = (node: ReactTestInstance): string[] => node.findAllByType(Button).map((button) => String(button.props.children))
+    assert.deepEqual(labels(header), [], '单页右上角不再重复选模板和生成')
+    assert.deepEqual(labels(emptyActions), ['选模板', '生成'], '中央空状态按顺序提供选模板和生成')
+    assert.equal(buttons(root(), 'ui-design-confirm-all-btn').length, 0, '推进按钮只在右侧产物对话展示')
+    assert.deepEqual(selections, [])
+    assert.deepEqual(submissions, [])
+
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { showPreview: true, activePageId: 'b' })
+    assert.equal(buttons(root(), 'ui-design-confirm-all-btn')[0].props.disabled, true,
+      '非嵌入消费者的隐藏页面仍属于同一全量确认门')
+    await act(async () => { buttons(root(), 'ui-design-confirm-all-btn')[0].props.onClick() })
+    assert.deepEqual(submissions, [])
+    await render(pages.map((page) => ({ ...page, status: 'pending' })), 'requires_user_input', false, true,
+      'ui_confirmation', { showPreview: true, activePageId: 'b' })
+    await act(async () => { buttons(root(), 'ui-design-confirm-all-btn')[0].props.onClick() })
+    assert.equal(submissions[0].__applicationPlanningAction, 'confirm')
+    assert.equal(submissions[0].ui_design_confirmation, '确认全部设计稿')
+  })
+})
+
+test('失效单页展示明确空态而不退回第一页，非嵌入消费者保留原锚点', async () => {
+  await withPanel(async ({ root, render, submissions }) => {
+    const pages = [{ pageId: 'a', name: '页面甲', status: 'pending' }]
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: { pageId: 'missing' } })
+    assert.match(JSON.stringify(root().toJSON()), /当前页面不在设计清单中/)
+    assert.doesNotMatch(JSON.stringify(root().toJSON()), /页面甲/)
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { showPreview: true })
+    assert.equal(root().root.findAll((node) => node.type === 'aside').length, 1)
+    assert.match(JSON.stringify(root().toJSON()), /页面甲/)
+    assert.deepEqual(submissions, [])
+  })
+})
+
+test('单页设计稿可从标题栏放大和缩小，预览不提交任何动作', async () => {
+  await withPanel(async ({ root, render, submissions }) => {
+    const pages = [{ pageId: 'a', name: '页面甲', status: 'confirmed',
+      code: 'export default function Page() { return null }' }]
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: { pageId: 'a' } })
+    const heading = root().root.find((node) => node.type === 'header' &&
+      String(node.props.className).includes('ui-design-artifact-heading'))
+    assert.deepEqual(heading.findAllByType(Button).map((button) => button.props.children)
+      .filter((label) => ['换一换', '放大'].includes(String(label))), ['换一换', '放大'],
+    '换一换位于放大左侧，卡片内不再重复操作')
+    assert.equal(root().root.findAllByType(Button).filter((button) => button.props.children === '换一换').length, 1)
+    const expand = root().root.findAllByType(Button).find((button) => button.props.children === '放大')
+    assert.ok(expand, '单页标题区提供放大入口')
+    await act(async () => { expand.props.onClick() })
+    const fullscreen = root().root.findAllByType(Modal).find((modal) =>
+      String(modal.props.wrapClassName).includes('ui-design-fullscreen-modal'))
+    assert.ok(fullscreen)
+    assert.equal(fullscreen.props.open, true)
+    assert.equal(fullscreen.props.closable, false)
+    const shrink = root().root.findAllByType(Button).find((button) => button.props.children === '缩小')
+    assert.ok(shrink, '全屏标题区提供缩小入口')
+    await act(async () => { shrink.props.onClick() })
+    assert.equal(root().root.findAllByType(Modal).find((modal) =>
+      String(modal.props.wrapClassName).includes('ui-design-fullscreen-modal'))?.props.open, false)
+    assert.deepEqual(submissions, [])
+  })
+})
+
 test('真实确认卡使用当前多图合同，保存参考期间不生成或确认', async () => {
   await withPanel(async ({ root, render, submissions }) => {
     const pages = [{ pageId: 'a', name: '页面甲', status: 'pending' }]
-    const materials: RequirementMaterialReference[] = [{ imageIndex: 0, materialId: 'image-a', name: '页面甲.png',
+    const materials: RequirementMaterialReference[] = [{ imageIndex: 0, kind: 'image', materialId: 'image-a', name: '页面甲.png',
       pageName: '页面甲', observations: '查询与列表', visualNotes: '上方筛选下方表格' }]
     const pageBindings: RequirementMaterialBinding[] = [{ pageId: 'a', mode: 'images', materialIds: ['image-a'], primaryMaterialId: 'image-a' }]
     await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { materials, pageBindings })

@@ -28,6 +28,8 @@ export type AgentChatMessage = {
   /** 设计阶段规划占位标记：用户提交操作后追加的 assistant 占位消息，
    *  流式 chunk 到达前显示 loading 态；chunk 到达后清除。 */
   planningLoading?: boolean
+  /** 产物修改对话的展示归属，不参与工作流执行、确认资格或会话身份。 */
+  designArtifactKey?: string
 }
 
 /** 设计阶段右侧「文档」的产物 key，作为工作区 tab 使用。 */

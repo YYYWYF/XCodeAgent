@@ -1,0 +1,52 @@
+// 产物对话内的推进动作采用轻量信息卡，不沿用中央工作流的大标题和状态栏。
+.@{class-prefix}-design-conversation-action-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--wb-accent-border);
+  border-radius: 10px;
+  background: var(--wb-surface);
+}
+
+.@{class-prefix}-design-conversation-action-icon {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--wb-accent);
+  background: var(--wb-accent-soft);
+}
+
+.@{class-prefix}-design-conversation-action-content {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+
+  .ant-alert {
+    width: 100%;
+    margin: 2px 0 4px;
+  }
+
+  .ant-btn {
+    height: 36px;
+    margin-top: 6px;
+    border-radius: 8px;
+  }
+}
+
+.@{class-prefix}-design-conversation-action-description,
+.@{class-prefix}-design-conversation-action-hint {
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.@{class-prefix}-design-conversation-action-hint {
+  padding-top: 2px;
+  color: var(--wb-text-secondary);
+}

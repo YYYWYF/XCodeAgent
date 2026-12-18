@@ -82,11 +82,13 @@ class GeneratePageEntryTests(unittest.TestCase):
         """重生成传递视觉材料并记录本稿实际来源，不提前写设计稿。"""
         image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,fixture"}}
         task = _task(self.workspace, self.project_dir, screenshot_visual_notes=("布局",),
-            screenshot_material_ids=("a" * 64,), screenshot_reference_images=(image,))
+            screenshot_material_ids=("a" * 64,), screenshot_reference_images=(image,),
+            reference_material_results=({"materialId": "a" * 64, "recognition": {"marker": "saved"}},))
         with patch("app.services.ui_design_generation_task.generate_page_react_code", return_value=FAKE_CODE) as model:
             entry = generate_page_entry(task)
         self.assertEqual(entry["screenshot_material_ids"], ["a" * 64])
         self.assertEqual(model.call_args.kwargs["screenshot_reference_images"], (image,))
+        self.assertEqual(model.call_args.kwargs["reference_material_results"][0]["recognition"]["marker"], "saved")
 
     def test_adjustment_keeps_original_ids_and_does_not_regenerate(self) -> None:
         """调整只使用原稿和意见，不读取新绑定或进入初次生成器。"""

@@ -80,6 +80,10 @@ import {
   planningReviewIdentity,
   planningReviewMatchesActiveWorkflow
 } from '../src/renderer/src/components/AiChatPanel/components/MessageList/productConversationPresentation'
+import {
+  designConfirmationArtifact, designConversationMessages, designConversationRunningHere, designStageAdvanceBlocked
+} from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactSelection'
+import { buildDesignProgressSteps } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/DesignProgressStrip'
 import { workflowMessageContentForDisplay } from '../src/renderer/src/service/processStepHistory'
 import {
   applicationPlanningDisplayStatus,
@@ -2080,3 +2084,105 @@ const uiCardActionWithHistoricalIntent = {
 } as WorkflowRunPayload
 
 assert.equal(planningWorkflowActivity(uiCardActionWithHistoricalIntent), undefined)
+
+/** 构造带真实原生审阅门投影的产物工作流，避免用显示状态代替确认资格。 */
+function designArtifactWorkflow(phase: string, mode?: string, revision = 'revision-1'): WorkflowRunPayload {
+  const artifact = phase === 'requirements' ? 'requirement_spec' : 'ui_designs'
+  return {
+    threadId: 'artifact-thread', runId: `run-${revision}`, events: [],
+    summary: { status: 'requires_user_input', phase,
+      clarification: mode ? { mode, status: 'requires_user_input' } : undefined },
+    state: { phase, application_planning_interrupt: {
+      artifact, gateId: `gate-${revision}`, artifactRevision: revision
+    } }
+  } as WorkflowRunPayload
+}
+
+test('产物修改消息按需求、设计清单与精确页面隔离，单页回复不被全局紧缩删除', () => {
+  const pageA = { type: 'ui-design', pageId: 'page-a' } as const
+  const pageB = { type: 'ui-design', pageId: 'page-b' } as const
+  const messages: AgentChatMessage[] = [
+    { id: 1, role: 'user', content: '修改需求', designArtifactKey: 'requirement-spec', createdAt: 1 },
+    { id: 2, role: 'assistant', content: '需求已修改', designArtifactKey: 'requirement-spec', createdAt: 2 },
+    { id: 3, role: 'user', content: '页面 A 用双列', designArtifactKey: 'ui-design:page-a', createdAt: 3 },
+    { id: 4, role: 'assistant', content: '页面 A 已修改', designArtifactKey: 'ui-design:page-a',
+      workflow: designArtifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'page-a'), createdAt: 4 },
+    { id: 5, role: 'user', content: '页面 B 用表格', designArtifactKey: 'ui-design:page-b', createdAt: 5 },
+    { id: 6, role: 'assistant', content: '页面 B 正在修改', designArtifactKey: 'ui-design:page-b',
+      workflow: designArtifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'page-b'), createdAt: 6 },
+    { id: 7, role: 'assistant', content: '设计清单', workflow: designArtifactWorkflow('ui_confirmation'),
+      designArtifactKey: 'ui-design:', createdAt: 7 }
+  ]
+  const ids = (selection: Parameters<typeof designConversationMessages>[1]): number[] =>
+    designConversationMessages(messages, selection).map((message) => message.id)
+  assert.deepEqual(ids({ type: 'document', key: 'requirement-spec' }), [1, 2])
+  assert.deepEqual(ids(pageA), [3, 4])
+  assert.deepEqual(ids(pageB), [5, 6])
+  assert.deepEqual(ids({ type: 'ui-design' }), [7])
+  assert.deepEqual(ids({ type: 'material', materialId: 'source' }), [])
+  assert.deepEqual(compactPlanningMessageHistory(messages).map((message) => message.id), messages.map((message) => message.id))
+  assert.equal(designConversationRunningHere(messages.slice(0, 6), pageA), false)
+  assert.equal(designConversationRunningHere(messages.slice(0, 6), pageB), true)
+  assert.equal(designConversationRunningHere(messages.slice(0, 6), { type: 'ui-design' }), false)
+})
+
+test('未归属消息只按实际工作流节点放入文档或设计清单，不猜测到当前页面', () => {
+  const messages: AgentChatMessage[] = [
+    { id: 1, role: 'user', content: '未归属输入', createdAt: 1 },
+    { id: 2, role: 'assistant', content: '需求阶段', workflow: designArtifactWorkflow('requirements'), createdAt: 2 },
+    { id: 3, role: 'assistant', content: '设计阶段', workflow: designArtifactWorkflow('ui_confirmation'), createdAt: 3 }
+  ]
+  assert.deepEqual(designConversationMessages(messages, { type: 'document', key: 'requirement-spec' }).map((item) => item.id), [2])
+  assert.deepEqual(designConversationMessages(messages, { type: 'ui-design' }).map((item) => item.id), [3])
+  assert.deepEqual(designConversationMessages(messages, { type: 'ui-design', pageId: 'page-a' }), [])
+})
+
+test('正式确认与进入计划入口按需求文档或 UI 设计清单归属', () => {
+  assert.equal(designConfirmationArtifact(
+    designArtifactWorkflow('requirements', 'ask_user_question')
+  ), undefined)
+  assert.equal(designConfirmationArtifact(
+    designArtifactWorkflow('product_planning', 'requirement_document_confirmation')
+  ), 'document')
+  assert.equal(designConfirmationArtifact(
+    designArtifactWorkflow('ui_confirmation', 'ui_design_confirmation')
+  ), 'ui-design')
+  assert.equal(designConfirmationArtifact(
+    designArtifactWorkflow('planning_stage_entry', 'planning_stage_entry_confirmation')
+  ), 'ui-design')
+})
+
+test('右侧推进门覆盖隐藏页面生成、停止、本地动作、参考保存与运行中状态', () => {
+  const idle = { pages: [{ status: 'pending' }, { status: 'generation_failed' }, { status: 'cancelled' }],
+    actingPageIds: [], savingReference: false, workflowRunning: false }
+  assert.equal(designStageAdvanceBlocked(idle), false)
+  assert.equal(designStageAdvanceBlocked({ ...idle, pages: [{ status: 'confirmed' }, { status: 'generating' }] }), true)
+  assert.equal(designStageAdvanceBlocked({ ...idle, pages: [{ status: 'stopping' }] }), true)
+  assert.equal(designStageAdvanceBlocked({ ...idle, actingPageIds: ['adjust'] }), true)
+  assert.equal(designStageAdvanceBlocked({ ...idle, savingReference: true }), true)
+  assert.equal(designStageAdvanceBlocked({ ...idle, workflowRunning: true }), true)
+})
+
+test('原型三段进度展示需求确认、设计生成数量与计划入口状态', () => {
+  const clarify = designArtifactWorkflow('requirements', 'ask_user_question')
+  clarify.summary.clarification!.questions = [
+    { id: 'q1', question: '问题一' }, { id: 'q2', question: '问题二' }
+  ]
+  assert.deepEqual(buildDesignProgressSteps({ requirementsConfirmed: false, designsConfirmed: false,
+    pages: [], workflow: clarify }).map(({ name, label, state }) => ({ name, label, state })), [
+    { name: '需求文档', label: '待澄清 2', state: 'active' },
+    { name: 'UI 设计稿', label: '未开始', state: 'pending' },
+    { name: '进入计划阶段', label: '未开始', state: 'pending' }
+  ])
+  const pages = [{ status: 'confirmed' }, { status: 'pending' }]
+  assert.deepEqual(buildDesignProgressSteps({ requirementsConfirmed: true, designsConfirmed: false, pages })
+    .map(({ label, state }) => ({ label, state })), [
+    { label: '已确认', state: 'done' }, { label: '已生成 1 / 2', state: 'active' }, { label: '未开始', state: 'pending' }
+  ])
+  assert.deepEqual(buildDesignProgressSteps({ requirementsConfirmed: true, designsConfirmed: true, pages })
+    .map(({ label, state }) => ({ label, state })), [
+    { label: '已确认', state: 'done' }, { label: '已生成 1 / 2', state: 'done' }, { label: '待进入', state: 'active' }
+  ])
+  assert.equal(buildDesignProgressSteps({ requirementsConfirmed: true, designsConfirmed: true,
+    pages: [{ status: 'skipped' }] })[1].label, '已跳过')
+})

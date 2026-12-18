@@ -7,9 +7,9 @@ import binascii
 import hashlib
 import mimetypes
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.services.requirement_document_archive import ArchiveFile, read_material_zip, safe_virtual_path
 from app.services.requirement_document_formats import FORMAT_CONTENT_LIMIT, parse_document, parse_html
@@ -22,8 +22,30 @@ _DOCUMENT_SUFFIXES = {".docx", ".md"}
 _HTML_SUFFIXES = {".html"}
 
 
+class MaterialRecognitionEntry(BaseModel):
+    """创建请求携带的原识别摘要，只接受当前合同中的有界结果字段。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    material_id: str = Field(alias="materialId", pattern=r"^[0-9a-f]{64}$", min_length=64, max_length=64)
+    name: str = Field(min_length=1, max_length=500)
+    kind: Literal["document", "html"]
+    observations: str = Field(min_length=1, max_length=20_000)
+    visual_notes: str = Field(alias="visualNotes", max_length=12_000)
+    issues: list[Annotated[str, Field(min_length=1, max_length=2000)]] = Field(max_length=100)
+    source_locations: list[dict[str, Any]] = Field(default_factory=list, alias="sourceLocations", max_length=200)
+
+    @field_validator("observations")
+    @classmethod
+    def validate_observations(cls, value: str) -> str:
+        """拒绝空白识别摘要，保留有效原结果的文字及格式。"""
+        if not value.strip():
+            raise ValueError("材料识别摘要不能为空。")
+        return value
+
+
 class MaterialFileRequest(BaseModel):
-    """AG-UI 只接收材料字节和显示名称，不接收用户文件系统路径。"""
+    """AG-UI 接收材料字节，创建时附带识别结果，不接收本机路径。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
 
@@ -31,6 +53,8 @@ class MaterialFileRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     media_type: str = Field(alias="mediaType", min_length=1, max_length=128)
     data: str = Field(min_length=4, max_length=MAX_MATERIAL_BASE64_LENGTH)
+    # 识别前上传尚无结果；仅创建链路强制要求每个安全解析条目都有精确匹配的识别结果。
+    entries: list[MaterialRecognitionEntry] | None = Field(default=None, max_length=MAX_RECOGNIZABLE_ENTRIES)
 
 
 class ParsedResource(BaseModel):
@@ -51,6 +75,8 @@ class ParsedMaterial(ParsedResource):
     kind: Literal["document", "html"]
     content: str
     issues: list[str] = Field(default_factory=list)
+    # 原识别结果只能由创建预处理在重新解析并精确匹配身份后附加，静态解析不依赖客户端结果。
+    recognition: MaterialRecognitionEntry | None = None
 
 
 class ParsedMaterialBatch(BaseModel):

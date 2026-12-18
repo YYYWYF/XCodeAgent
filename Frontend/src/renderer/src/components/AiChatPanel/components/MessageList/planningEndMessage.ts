@@ -18,6 +18,7 @@ export function appendPlanningEndMessage(
     role: 'assistant',
     content: workflow.summary.message || '本轮任务已结束，已有文件已保留。',
     workflow,
+    designArtifactKey: messages[messages.length - 1]?.designArtifactKey,
     createdAt: messageId
   }]
 }

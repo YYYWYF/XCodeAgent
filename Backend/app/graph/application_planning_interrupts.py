@@ -132,10 +132,24 @@ def validate_application_planning_review_action(
         return
 
     if effective_node_name == "planning_stage_entry":
-        if mode != "planning_stage_entry_confirmation" or submission.action != "enter_planning":
+        if mode != "planning_stage_entry_confirmation" or submission.action not in {"enter_planning", "ui_action"}:
             raise ValueError(
-                "等待进入计划阶段门禁只允许 action=enter_planning 或设计变更。"
+                "等待进入计划阶段门禁只允许 action=enter_planning、恢复已跳过设计稿或设计变更。"
             )
+        if submission.action == "ui_action":
+            ui_action = submission.ui_action or {}
+            page_id = str(ui_action.get("pageId") or "").strip()
+            designs = state.get("ui_designs")
+            pages = designs.get("pages") if isinstance(designs, dict) else []
+            target = next(
+                (page for page in pages or [] if isinstance(page, dict) and page.get("pageId") == page_id),
+                None,
+            )
+            if (
+                ui_action.get("action") != "restore_ui_design" or not page_id
+                or not target or target.get("status") != "skipped"
+            ):
+                raise ValueError("只能恢复当前设计清单中已跳过的页面。")
         return
 
     if submission.action == "answer":
@@ -315,6 +329,13 @@ def prepare_application_planning_review_resume(
         update["design_change_generation_request"] = generation_request
         update["application_planning_interaction"]["request"] = generation_request
     if effective_node_name == "planning_stage_entry":
+        if submission.action == "ui_action":
+            # 恢复已跳过页面是明确回退：重新进入原 UI 节点，由节点重开同一审阅门。
+            update["ui_design_action"] = dict(submission.ui_action or {})
+            return ApplicationPlanningReviewResumeDecision(
+                update=update,
+                target_node="ui_confirmation",
+            )
         update["application_planning_recovery_boundary"] = _technical_input_boundary(
             operation=ApplicationPlanningOperation.INITIAL,
             gate_id=payload["gateId"],
@@ -527,7 +548,7 @@ def route_planning_stage_entry(state: ProjectState) -> str:
     """从入口 checkpoint 读取服务端决定的 TechnicalPlan begin 后继。"""
 
     target = str(state.get("application_planning_review_route") or "").strip()
-    if target not in {"technical_planning_begin", "design_intent_analysis"}:
+    if target not in {"technical_planning_begin", "ui_confirmation", "design_intent_analysis"}:
         raise ApplicationPlanningRoutingError("计划阶段入口缺少合法的服务端路由事实。")
     return target
 

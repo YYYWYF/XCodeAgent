@@ -350,6 +350,7 @@ def build_application_planning_graph(*, checkpointer):
     })
     builder.add_conditional_edges("planning_stage_entry", route_planning_stage_entry, {
         "technical_planning_begin": "technical_planning_begin",
+        "ui_confirmation": "ui_confirmation",
         "design_intent_analysis": "design_intent_analysis",
     })
     builder.add_edge("technical_planning_begin", "technical_planning_generate")

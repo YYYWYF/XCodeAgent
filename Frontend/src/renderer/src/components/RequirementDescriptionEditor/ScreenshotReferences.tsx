@@ -22,8 +22,9 @@ type BindingDraft = {
 
 /** 从服务端绑定生成本页编辑草稿；未选择保持空态，不擅自采用推荐图片。 */
 function pageBindingDraft(binding?: RequirementMaterialBinding): BindingDraft {
-  return binding ? { mode: binding.mode, materialIds: [...binding.materialIds],
-    primaryMaterialId: binding.primaryMaterialId } : { materialIds: [] }
+  return binding?.mode === 'images' || binding?.mode === 'none' ? {
+    mode: binding.mode, materialIds: [...binding.materialIds], primaryMaterialId: binding.primaryMaterialId
+  } : { materialIds: [] }
 }
 
 /** 比较草稿和已保存绑定，避免把未保存选择标成已经生效。 */
@@ -45,7 +46,7 @@ function useScreenshotSource(reference: RequirementMaterialReference, enabled: b
   useEffect(() => {
     const abort = new AbortController()
     setPreview({})
-    if (!enabled) return () => abort.abort()
+    if (!enabled || reference.kind !== 'image' || typeof reference.imageIndex !== 'number') return () => abort.abort()
     if (!readImage || !controller.current) {
       setPreview({ error: '当前审阅卡不能读取截图，请返回最新 UI 设计稿查看材料。' })
       return () => abort.abort()
@@ -56,7 +57,7 @@ function useScreenshotSource(reference: RequirementMaterialReference, enabled: b
       if (!abort.signal.aborted) setPreview({ error: reason instanceof Error ? reason.message : '截图读取失败，请重试。' })
     })
     return () => abort.abort()
-  }, [enabled, readImage, controller?.current, reference.imageIndex, attempt])
+  }, [enabled, readImage, controller?.current, reference.kind, reference.imageIndex, attempt])
   return { ...preview, retry: () => setAttempt((value) => value + 1) }
 }
 
@@ -124,13 +125,15 @@ export function UiDesignScreenshotReferences({ pages, disabled }: {
 
   useEffect(() => { setDraft(pageBindingDraft(binding)) }, [pageId, bindingKey])
   if (!controller) return null
-  const { current, references, loading, savingPageId, error, retry, setBinding } = controller
+  const { current, loading, savingPageId, error, retry, setBinding } = controller
+  const references = controller.references?.filter((reference) => reference.kind === 'image' && typeof reference.imageIndex === 'number')
   if (!current || (!references?.length && !loading && !error)) return null
   const awaiting = loading || savingPageId !== undefined
   const editable = !disabled && !awaiting
   const dirty = bindingDirty(pageId, draft, binding)
   const viewing = references?.find((reference) => reference.imageIndex === viewingIndex)
-  const nextLabel = !binding ? '未选择' : binding.mode === 'none' ? '不使用图片' : `已选择 ${binding.materialIds.length} 张图片`
+  const nextLabel = !binding ? '未选择' : binding.mode === 'none' ? '不使用图片' :
+    binding.mode === 'materials' ? '已选择 HTML 原型' : `已选择 ${binding.materialIds.length} 张图片`
 
   /** 切换引用方式只更新本地草稿，不自动保存或启动生成。 */
   const changeMode = (mode: 'images' | 'none'): void => {
@@ -179,7 +182,9 @@ export function UiDesignScreenshotReferences({ pages, disabled }: {
             const checked = draft.materialIds.includes(reference.materialId)
             return <li key={reference.materialId}>
               <div className={cx('ui-design-material-choice')}>
-                <ScreenshotThumbnail reference={reference} onOpen={() => setViewingIndex(reference.imageIndex)} />
+                <ScreenshotThumbnail reference={reference} onOpen={() => {
+                  if (typeof reference.imageIndex === 'number') setViewingIndex(reference.imageIndex)
+                }} />
                 <div><Checkbox checked={checked} disabled={!editable}
                   onChange={(event) => toggleMaterial(reference.materialId, event.target.checked)}>{reference.name}</Checkbox>
                   <p>{reference.visualNotes || reference.observations}</p>
@@ -206,9 +211,11 @@ export function UiDesignScreenshotReferences({ pages, disabled }: {
 export function UiDesignScreenshotReferenceBadge({ pageId }: { pageId: string }): ReactElement | null {
   const controller = useContext(RequirementMaterialReferencesContext)
   const [viewingIndex, setViewingIndex] = useState<number>()
-  if (!controller?.current || !controller.references?.length) return null
+  const references = controller?.references?.filter((reference) => reference.kind === 'image' && typeof reference.imageIndex === 'number')
+  if (!controller?.current || !references?.length) return null
   const binding = controller.pageBindings?.find((item) => item.pageId === pageId)
-  const primary = binding?.mode === 'images' ? controller.references.find((reference) =>
+  if (binding?.mode === 'materials') return null
+  const primary = binding?.mode === 'images' ? references.find((reference) =>
     reference.materialId === binding.primaryMaterialId) : undefined
   const label = !binding ? '未选择参考' : binding.mode === 'none' ? '不使用图片' : `截图参考 ${binding.materialIds.length}`
   return <span className={cx('ui-design-material-page-reference')}>
@@ -216,7 +223,7 @@ export function UiDesignScreenshotReferenceBadge({ pageId }: { pageId: string })
       <PictureOutlined /> {label}
     </span>
     {primary ? <button type="button" className={cx('ui-design-material-view-link')}
-      onClick={() => setViewingIndex(primary.imageIndex)}>查看原图</button> : null}
+      onClick={() => { if (typeof primary.imageIndex === 'number') setViewingIndex(primary.imageIndex) }}>查看原图</button> : null}
     {primary && viewingIndex === primary.imageIndex ?
       <ScreenshotMaterialViewer reference={primary} onClose={() => setViewingIndex(undefined)} /> : null}
   </span>

@@ -532,8 +532,8 @@ export interface RequirementImageUpload extends RequirementImageEvidence {
   image: { mediaType: 'image/png' | 'image/jpeg' | 'image/webp'; data: string }
 }
 
-/** 创建时携带文档或 HTML 原文件，后端会重新安全解析并落盘。 */
-export interface RequirementFileUpload {
+/** 创建时携带原文件及已识别结果，后端重新安全解析并逐条核对后落盘。 */
+export interface RequirementFileUpload extends RequirementFileEvidence {
   kind: 'document' | 'html'
   name: string
   mediaType: string

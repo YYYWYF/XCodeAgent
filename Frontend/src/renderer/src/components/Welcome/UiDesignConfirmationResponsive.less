@@ -1,3 +1,167 @@
+// 产物工作台由外层提供滚动，借鉴原型的区块标题、细线表格和独立预览，不保留旧弹窗卡片外壳。
+.@{class-prefix}-planning-question-panel.@{class-prefix}-is-ui-confirmation.@{class-prefix}-is-artifact-view {
+  max-height: none;
+  flex: 0 0 auto;
+  gap: 16px;
+  padding: 18px;
+  overflow: visible;
+  border: 1px solid var(--wb-border);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--wb-accent-soft), transparent 180px), var(--wb-surface);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--wb-accent) 6%, transparent);
+
+  .@{class-prefix}-planning-question-panel-header.@{class-prefix}-ui-design-artifact-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+
+    h4 { color: var(--wb-text); font-size: 16px; line-height: 24px; }
+    p { max-width: none; margin-top: 2px; color: var(--wb-text-secondary); font-size: 12px; }
+  }
+
+  .@{class-prefix}-ui-design-artifact-section-icon {
+    display: inline-flex;
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9px;
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    font-size: 16px;
+  }
+
+  .@{class-prefix}-ui-design-progress-badge.@{class-prefix}-ui-design-artifact-count {
+    padding: 3px 10px;
+    border: 1px solid var(--wb-accent-border);
+    border-radius: 999px;
+    background: var(--wb-accent-soft);
+    color: var(--wb-accent);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .@{class-prefix}-ui-design-content,
+  .@{class-prefix}-ui-design-page-list {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .@{class-prefix}-ui-design-body { display: block; }
+  .@{class-prefix}-ui-design-content { width: 100%; gap: 12px; }
+
+  // 单页只保留原型式预览区块，页面名称已由区块标题表达，不重复卡片序号与标题。
+  .@{class-prefix}-ui-design-card {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+
+    &.@{class-prefix}-is-confirmed { border: 0; background: transparent; }
+  }
+  .@{class-prefix}-ui-design-card-header { justify-content: flex-end; }
+  .@{class-prefix}-ui-design-card-meta { display: none; }
+  .@{class-prefix}-ui-design-card-actions { flex-wrap: wrap; }
+  .@{class-prefix}-ui-design-card-preview {
+    min-height: 460px;
+    flex: 0 0 auto;
+    border-color: var(--wb-border-strong);
+    border-radius: 10px;
+    background: var(--wb-canvas);
+    box-shadow: inset 0 0 0 1px var(--wb-border-soft);
+  }
+
+  // 单页未生成、生成中与失败引导共用主题化表面，不再使用固定浅色和灰色图标。
+  .@{class-prefix}-ui-design-card-empty,
+  .@{class-prefix}-ui-design-card-loading {
+    min-height: 360px;
+    padding: 48px 24px;
+    background:
+      radial-gradient(circle at 50% 18%, var(--wb-accent-soft), transparent 56%),
+      var(--wb-surface);
+  }
+  .@{class-prefix}-ui-design-card-empty { gap: 12px; }
+  .@{class-prefix}-ui-design-card-empty-icon {
+    display: grid;
+    width: 56px;
+    height: 56px;
+    margin: 0 0 8px;
+    place-items: center;
+    border: 1px solid var(--wb-accent-border);
+    border-radius: 16px;
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    box-shadow: 0 8px 20px color-mix(in srgb, var(--wb-accent) 10%, transparent);
+    font-size: 24px;
+  }
+  .@{class-prefix}-ui-design-card-empty-title {
+    color: var(--wb-text);
+    font-size: 16px;
+    line-height: 24px;
+  }
+  .@{class-prefix}-ui-design-card-empty-hint {
+    max-width: 420px;
+    margin: 0;
+    color: var(--wb-text-secondary);
+    font-size: 13px;
+    line-height: 1.7;
+  }
+  .@{class-prefix}-ui-design-card-empty-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 10px;
+
+    .ant-btn { height: 36px; padding: 0 16px; border-radius: 8px; box-shadow: none; }
+    .ant-btn-primary { border-color: var(--wb-accent); background: var(--wb-accent); }
+    .ant-btn-primary:hover:not(:disabled) { border-color: var(--wb-accent-hover); background: var(--wb-accent-hover); }
+  }
+  .@{class-prefix}-ui-design-card-empty.@{class-prefix}-is-failed .@{class-prefix}-ui-design-card-empty-icon {
+    border-color: color-mix(in srgb, var(--wb-danger) 34%, var(--wb-border));
+    color: var(--wb-danger);
+    background: color-mix(in srgb, var(--wb-danger) 8%, var(--wb-surface));
+  }
+  .@{class-prefix}-ui-design-card-empty.@{class-prefix}-is-cancelled .@{class-prefix}-ui-design-card-empty-icon {
+    border-color: color-mix(in srgb, var(--wb-warning) 34%, var(--wb-border));
+    color: var(--wb-warning);
+    background: color-mix(in srgb, var(--wb-warning) 9%, var(--wb-surface));
+  }
+  .@{class-prefix}-ui-design-card-loading { gap: 14px; }
+  .@{class-prefix}-ui-design-card-loading-text { color: var(--wb-text-secondary); font-size: 14px; }
+  .@{class-prefix}-ui-design-card-loading .ant-spin-dot-item { background: var(--wb-accent); }
+
+  .@{class-prefix}-ui-design-artifact-spec { margin-top: 18px; }
+  .@{class-prefix}-ui-design-artifact-spec-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    color: var(--wb-text-secondary);
+
+    h4 { margin: 0; color: var(--wb-text); font-size: 16px; }
+  }
+  .@{class-prefix}-ui-design-artifact-spec dl {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    margin: 0;
+    border: 1px solid var(--wb-border);
+    border-radius: 10px;
+    overflow: hidden;
+
+    dt, dd { margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--wb-border); overflow-wrap: anywhere; }
+    dt { border-right: 1px solid var(--wb-border); color: var(--wb-text); background: var(--wb-surface-subtle); font-weight: 500; }
+    dd { color: var(--wb-text-secondary); }
+  }
+
+}
+
 // 根据卡片实际宽度换行，分栏收窄时保留页面名称、状态及操作，宽卡片沿用原布局。
 .@{class-prefix}-planning-question-panel.@{class-prefix}-is-ui-confirmation {
   container-type: inline-size;

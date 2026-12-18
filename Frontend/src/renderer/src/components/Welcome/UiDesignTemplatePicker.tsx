@@ -10,12 +10,14 @@ import './UiDesignTemplatePicker.less'
 type Props = {
   open: boolean
   templateId?: string
+  /** 产物工作台只记录模板草稿，生成由用户点击操作列按钮另行触发。 */
+  deferGeneration?: boolean
   onSelect: (templateId: string) => void
   onClose: () => void
 }
 
-/** 共用原设计稿模板选择与悬浮预览，不改变选模板即提交生成的交互。 */
-export default function UiDesignTemplatePicker({ open, templateId, onSelect, onClose }: Props): ReactElement {
+/** 共用设计稿模板选择与悬浮预览；是否立即生成由调用方明确决定。 */
+export default function UiDesignTemplatePicker({ open, templateId, deferGeneration = false, onSelect, onClose }: Props): ReactElement {
   const templates = useMemo(() => getAvailableTemplates(), [])
   const [previewImage, setPreviewImage] = useState<string | null>(null)
   return (
@@ -48,8 +50,9 @@ export default function UiDesignTemplatePicker({ open, templateId, onSelect, onC
         ))}
       </div>
       <Typography.Text className={cx('ui-design-template-picker-hint')}>
-        模板只定版式与结构（表格/表单/页签等），点击后由Studio把本页真实信息与操作填入该版式，
-        需重新生成一次，期间该页显示「生成中」。内容与「换一换」一致，只是版式由你指定。
+        {deferGeneration
+          ? '模板只定版式与结构。选择后返回当前页面，点击“生成”才会填入本页真实内容；选择模板本身不会启动生成。'
+          : '模板只定版式与结构（表格/表单/页签等），点击后由Studio把本页真实信息与操作填入该版式，需重新生成一次，期间该页显示「生成中」。内容与「换一换」一致，只是版式由你指定。'}
       </Typography.Text>
       {previewImage ? <div className={cx('ui-design-template-image-zoom')}>
         <img src={previewImage} alt="模板预览" draggable={false} />

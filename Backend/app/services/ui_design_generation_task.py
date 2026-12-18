@@ -46,6 +46,7 @@ class UiDesignGenerationTask:
     screenshot_visual_notes: tuple[str, ...] = ()
     screenshot_material_ids: tuple[str, ...] = ()
     screenshot_reference_images: tuple[dict[str, Any], ...] = ()
+    reference_material_results: tuple[dict[str, Any], ...] = ()
 
 
 class UiDesignGenerationCancelled(RuntimeError):
@@ -85,6 +86,7 @@ def generate_page_entry(task: UiDesignGenerationTask, *, should_cancel: Callable
                 task.spec_page, task.page_key, task.project_dir, should_cancel=should_cancel,
                 screenshot_visual_notes=task.screenshot_visual_notes,
                 screenshot_reference_images=task.screenshot_reference_images,
+                reference_material_results=task.reference_material_results,
             )
         if should_cancel():
             raise UiDesignGenerationCancelled("页面设计生成已取消。")

@@ -76,6 +76,10 @@ class RequirementMaterialBindingTests(unittest.TestCase):
             self.images[1].material_id, self.images[0].material_id,
         ))
         self.assertEqual(selections["orders"]["visualNotes"], ("布局 2", "布局 1"))
+        self.assertEqual(selections["orders"]["imageMaterialIds"], selections["orders"]["materialIds"])
+        self.assertEqual([item["materialId"] for item in selections["orders"]["recognitionResults"]], [
+            self.images[1].material_id, self.images[0].material_id,
+        ])
         self.assertEqual(selections["details"]["materialIds"], (self.images[0].material_id,))
         self.assertNotIn("other", selections)
 

@@ -200,6 +200,8 @@ export function compactPlanningMessageHistory(
   const authoritativePhase = planningWorkflowPhase(authoritativeWorkflow)
 
   messages.forEach((message, index) => {
+    // 产物修改的真实正文和错误是独立记录，不按全局预览卡规则删掉另一页的回复。
+    if (message.designArtifactKey && (message.content.trim() || message.error)) return
     if (isSupersededPlanningPhaseMessage(message, authoritativePhase)) {
       removedIndexes.add(index)
     }

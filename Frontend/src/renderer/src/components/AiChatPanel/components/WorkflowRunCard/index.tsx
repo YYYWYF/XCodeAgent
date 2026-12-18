@@ -17,7 +17,7 @@ import {
   Tooltip,
   Typography
 } from 'antd'
-import type { ReactElement } from 'react'
+import type { ComponentProps, ReactElement } from 'react'
 import { useEffect, useMemo, useState } from 'react'
 import type {
   UiDesignIterationOrigin,
@@ -129,6 +129,14 @@ const ARTIFACT_CONFIRMATION_MAP: Record<string, { title: string; summary: string
 export type ClarificationAnswers = WorkflowClarificationAnswers
 
 type WorkflowRunCardProps = {
+  /** 产物工作台在中央展示设计预览，其他历史和对话入口保持原显示。 */
+  uiDesignPreview?: boolean
+  /** 嵌入中央产物时区分设计清单与单页，不改变全量生成与确认门。 */
+  uiDesignArtifactView?: { pageId?: string }
+  /** 阶段交接的中央设计面板复用工作台已读取的当前页面清单。 */
+  uiDesignSourcePages?: ComponentProps<typeof UiDesignConfirmationPanel>['sourcePages']
+  /** 设计产物对话中的澄清使用紧凑卡片，不沿用中央工作流标题与外框。 */
+  designConversationCompact?: boolean
   disabled?: boolean
   interactionAvailability: WorkflowInteractionAvailability
   workflowCardResult?: 'confirmed' | 'cancelled' | 'submitted'
@@ -173,6 +181,10 @@ type WorkflowRunCardProps = {
 
 /** 渲染 Workflow 交互卡片，并按已保存的操作结果恢复卡片状态。 */
 export default function WorkflowRunCard({
+  uiDesignPreview = false,
+  uiDesignArtifactView,
+  uiDesignSourcePages,
+  designConversationCompact = false,
   disabled,
   historicalClarificationAnswers,
   interactionAvailability,
@@ -258,6 +270,8 @@ export default function WorkflowRunCard({
     : undefined
   const technicalPlanGenerationError = clarification?.mode === 'technical_plan_generation_error'
   const planningStageEntry = clarification?.mode === 'planning_stage_entry_confirmation'
+  // 中央产物在第三步继续显示原设计清单与单页预览；右侧及其他入口仍保留原交接卡。
+  const planningStageDesignView = Boolean(uiDesignArtifactView && planningStageEntry)
   // UI 确认阶段：clarification.mode 或 summary.phase 判定。换一换/选模板期间流式快照
   // 可能短暂丢失 clarification.mode，用 phase=ui_confirmation 兜底，避免卡片闪烁切换。
   const uiDesignConfirmation =
@@ -395,14 +409,16 @@ export default function WorkflowRunCard({
         'workflow-run-card',
         apiDesignReadinessGate && 'workflow-run-card-api-design-readiness',
         activeConfirmation && 'workflow-run-card-pending',
+        designConversationCompact && 'workflow-run-card-design-conversation',
+        uiDesignArtifactView && 'workflow-run-card-artifact-content',
         revisionImpact && activeConfirmation && 'workflow-run-card-revision-impact'
       )}
     >
-      <div className={cx('workflow-run-header')}>
+      {!uiDesignArtifactView ? <div className={cx('workflow-run-header')}>
         <div className={cx('workflow-run-title')}>
           <span className={cx('workflow-run-signal')} aria-hidden="true" />
           <Text className={cx('workflow-run-name')} strong>
-            工作流执行
+            {designConversationCompact ? '需要补充信息' : '工作流执行'}
           </Text>
         </div>
         {/* 阶段入口卡只表达跳转动作，不显示通用待确认状态标签。 */}
@@ -424,18 +440,20 @@ export default function WorkflowRunCard({
                       : workflowStatusColor(status)
             }
           >
-            {workflowCardResult === 'confirmed'
-              ? '已确认'
-              : workflowCardResult === 'cancelled'
-                ? '已取消'
-                : workflowCardResult === 'submitted'
-                  ? '已提交'
-                  : staleConfirmation
-                    ? '已失效'
-                    : workflowStatusText(status)}
+            {designConversationCompact && clarification?.mode === 'ask_user_question'
+              ? '待澄清'
+              : workflowCardResult === 'confirmed'
+                ? '已确认'
+                : workflowCardResult === 'cancelled'
+                  ? '已取消'
+                  : workflowCardResult === 'submitted'
+                    ? '已提交'
+                    : staleConfirmation
+                      ? '已失效'
+                      : workflowStatusText(status)}
           </Tag>
         ) : null}
-      </div>
+      </div> : null}
       {unitTestRunning ? (
         <div className={cx('workflow-run-progress')}>
           <LoadingOutlined aria-hidden="true" />
@@ -528,11 +546,12 @@ export default function WorkflowRunCard({
         testPhaseConfirmation ||
         reviewPhaseConfirmation ||
         acceptancePhaseConfirmation) && (
-        <div className={cx('workflow-clarification', apiDesignReadinessGate && 'workflow-clarification-api-design-readiness')}>
-          {!artifactConfirmation && !reviewStage && !apiDesignReadinessGate && !revisionImpact && !entityDesignReview && !planningStageEntry && (
+        <div className={cx('workflow-clarification', apiDesignReadinessGate && 'workflow-clarification-api-design-readiness',
+          uiDesignArtifactView && 'workflow-clarification-artifact-content')}>
+          {!uiDesignArtifactView && !artifactConfirmation && !reviewStage && !apiDesignReadinessGate && !revisionImpact && !entityDesignReview && !planningStageEntry && (
             <div className={cx('workflow-clarification-header')}>
               <div>
-                <Text strong>{staleConfirmation ? '原确认内容' : '待确认事项'}</Text>
+                <Text strong>{staleConfirmation ? '原确认内容' : designConversationCompact ? '请回答以下问题' : '待确认事项'}</Text>
               </div>
               <Tag
                 className={cx('workflow-confirmation-count')}
@@ -581,7 +600,7 @@ export default function WorkflowRunCard({
                 })
               }
             />
-          ) : planningStageEntry ? (
+          ) : planningStageEntry && !planningStageDesignView ? (
             <PlanningStageEntryCard
               disabled={
                 disabled || interactionAvailability !== 'active' || !requiresConfirmation
@@ -760,20 +779,25 @@ export default function WorkflowRunCard({
                 title={artifactConfirmation?.title || '项目计划'}
               />
             )
-          ) : uiDesignConfirmation ? (
+          ) : uiDesignConfirmation || planningStageDesignView ? (
             <UiDesignConfirmationPanel
               disabled={disabled || interactionAvailability !== 'active'}
+              sourcePages={uiDesignSourcePages}
               onSubmit={(currentWorkflow, answers) => {
-                // 历史 UI 卡保留预览能力，但不能提交生成、调整或正式确认动作。
-                if (disabled || interactionAvailability !== 'active') return
+                const uiAction = answers.ui_design_action
+                const restoring = planningStageDesignView && Boolean(uiAction && typeof uiAction === 'object' &&
+                  !Array.isArray(uiAction) && (uiAction as Record<string, unknown>).action === 'restore_ui_design')
+                // 阶段交接仅放行已跳过页的恢复；其他生成、确认仍不能借只读展示提交。
+                if (disabled || interactionAvailability !== 'active' || (planningStageDesignView && !restoring)) return
                 return onSubmitClarification?.(currentWorkflow, answers)
               }}
               onTransferToProductAgent={
-                disabled || interactionAvailability !== 'active'
+                disabled || interactionAvailability !== 'active' || planningStageDesignView
                   ? undefined
                   : onTransferToProductAgent
               }
-              showPreview={false}
+              showPreview={uiDesignPreview}
+              artifactView={uiDesignArtifactView}
               iterationOrigins={uiDesignIterationOrigins}
               activePageId={uiDesignActivePageId}
               onActivePageChange={onUiDesignActivePageChange}

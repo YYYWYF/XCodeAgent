@@ -12,8 +12,25 @@ from app.services.requirement_materials import MAX_REQUIREMENT_DOCUMENTS, Requir
 
 
 def prepare_requirement_files(requests: list[MaterialFileRequest]) -> list[ParsedMaterialBatch]:
-    """在注册外部资源前完整解析所有文件，拒绝重复批次和过量条目。"""
-    batches = [parse_requirement_file(request) for request in requests]
+    """重新安全解析原文件并匹配原识别结果，在外部注册前拒绝不完整或错误绑定。"""
+    batches: list[ParsedMaterialBatch] = []
+    for request in requests:
+        value = MaterialFileRequest.model_validate(request)
+        batch = parse_requirement_file(value)
+        if not value.entries:
+            raise ValueError("创建应用必须提供完整的材料识别结果，请先识别或移除材料。")
+        by_id = {result.material_id: result for result in value.entries}
+        if len(by_id) != len(value.entries):
+            raise ValueError("材料识别结果包含重复条目，请重新识别。")
+        if set(by_id) != {entry.material_id for entry in batch.entries}:
+            raise ValueError("材料识别结果存在缺失、多余或与原文件不匹配的条目，请重新识别。")
+        for entry in batch.entries:
+            result = by_id[entry.material_id]
+            # 身份和虚拟名称均来自本次原字节重解析，不能仅凭前端顺序或摘要决定归属。
+            if result.name != entry.name or result.kind != entry.kind:
+                raise ValueError("材料识别结果的名称或类型与原文件不匹配，请重新识别。")
+            entry.recognition = result
+        batches.append(batch)
     batch_ids = [batch.batch_id for batch in batches]
     if len(set(batch_ids)) != len(batch_ids):
         raise ValueError("同一材料文件不能重复添加，请移除重复项。")
@@ -57,8 +74,23 @@ def _write_material_bytes(prepared_metadata: Path, relative_path: str, raw: byte
 def write_requirement_files(
     prepared_metadata: Path, batches: list[ParsedMaterialBatch],
 ) -> list[RequirementDocumentRecord]:
-    """保存全部可识别条目和资源，并返回进入当前清单的文档元数据。"""
+    """先复核已绑定的识别结果，再保存原文件、资源及完整材料记录。"""
     records: list[RequirementDocumentRecord] = []
+    for batch in batches:
+        for entry in batch.entries:
+            result = entry.recognition
+            if result is None or (result.material_id, result.name, result.kind) != (
+                entry.material_id, entry.name, entry.kind,
+            ):
+                raise ValueError("材料缺少匹配的原识别结果，不能保存。")
+            records.append(RequirementDocumentRecord(
+                materialId=entry.material_id, name=entry.name, kind=entry.kind,
+                relativePath=entry.relative_path, mediaType=entry.media_type,
+                sha256=hashlib.sha256(entry.raw).hexdigest(), size=len(entry.raw),
+                observations=result.observations, visualNotes=result.visual_notes,
+                issues=result.issues, sourceLocations=result.source_locations,
+            ))
+    # 在任何原字节落盘前完成所有结果校验，避免缺失结果留下部分材料文件。
     written_paths: set[str] = set()
     for batch in batches:
         for item in [*batch.entries, *batch.resources]:
@@ -66,10 +98,4 @@ def write_requirement_files(
                 raise ValueError("材料条目使用了重复保存路径。")
             _write_material_bytes(prepared_metadata, item.relative_path, item.raw)
             written_paths.add(item.relative_path)
-        for entry in batch.entries:
-            records.append(RequirementDocumentRecord(
-                materialId=entry.material_id, name=entry.name, kind=entry.kind,
-                relativePath=entry.relative_path, mediaType=entry.media_type,
-                sha256=hashlib.sha256(entry.raw).hexdigest(), size=len(entry.raw),
-            ))
     return records

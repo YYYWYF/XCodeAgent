@@ -1,4 +1,4 @@
-"""独立材料 AG-UI 操作：识图，以及 UI 审阅中的布局参考关联。"""
+"""独立材料 AG-UI 操作：识别、合并、只读浏览及 UI 审阅布局参考关联。"""
 
 import asyncio
 from pathlib import Path
@@ -25,13 +25,38 @@ from app.services.requirement_document_recognition import recognize_requirement_
 from app.services.requirement_material_merge import (
     RequirementMaterialMergeRequest, merge_requirement_materials,
 )
-from app.services.requirement_materials import MAX_REQUIREMENT_IMAGES, RequirementMaterialBinding, requirement_material_references
-from app.services.requirement_material_images import read_requirement_image
+from app.services.requirement_materials import (
+    MAX_REQUIREMENT_IMAGES, MAX_STORED_REQUIREMENT_IMAGES, RequirementMaterialBinding,
+    add_requirement_reference_image, requirement_material_references,
+)
+from app.services.requirement_material_images import (
+    RequirementImageUpload, prepare_requirement_images, read_requirement_image,
+)
+from app.services.requirement_material_browser import browse_requirement_materials
 
 _EVENT = "requirement-material"
 _STATE = "requirementMaterial"
 _REFERENCE_EVENT = "requirement-material-references"
 _REFERENCE_STATE = "requirementMaterialReferences"
+_BROWSER_EVENT = "requirement-material-browser"
+_BROWSER_STATE = "requirementMaterialBrowser"
+
+
+class _MaterialBrowserRequest(BaseModel):
+    """仅接受应用身份和清单材料标识，不接受聊天正文、任意路径或写入字段。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
+    action: Literal["list", "read"]
+    workspaceRoot: str = Field(min_length=1, max_length=4096)
+    applicationId: str = Field(min_length=1, max_length=256)
+    materialId: str | None = Field(default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def validate_read_action(self):
+        """列表不能携带读取目标，查看必须明确指定真实清单中的材料身份。"""
+        if (self.action == "read") != (self.materialId is not None):
+            raise ValueError("材料浏览动作与目标材料不匹配。")
+        return self
 
 
 class _ImagesRecognitionRequest(BaseModel):
@@ -47,21 +72,28 @@ class _MaterialReferenceRequest(BaseModel):
     """只接受当前规划审阅门身份及一张截图的关联选择。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
-    action: Literal["get", "set_binding", "get_image"]
+    action: Literal["get", "set_binding", "get_image", "add_image"]
     workspaceRoot: str = Field(min_length=1, max_length=4096)
     planningThreadId: str = Field(min_length=1, max_length=256)
     gateId: str = Field(min_length=1, max_length=256)
     artifactRevision: str = Field(min_length=1, max_length=64)
     binding: RequirementMaterialBinding | None = None
-    imageIndex: int | None = Field(default=None, ge=0, lt=MAX_REQUIREMENT_IMAGES)
+    imageIndex: int | None = Field(default=None, ge=0, lt=MAX_STORED_REQUIREMENT_IMAGES)
+    pageId: str | None = Field(default=None, min_length=1, max_length=256)
+    image: RequirementImageUpload | None = None
 
     @model_validator(mode="after")
     def validate_binding_action(self):
-        """查询不带写入字段，显式保存必须携带目标选择。"""
+        """查询、绑定、读图与新增截图分别携带且只携带各自字段。"""
         if (self.action == "set_binding") != (self.binding is not None):
             raise ValueError("截图关联动作与提交内容不匹配。")
         if (self.action == "get_image") != (self.imageIndex is not None):
             raise ValueError("查看截图需要明确的图片索引。")
+        if self.action == "add_image":
+            if not self.pageId or self.image is None or self.binding is not None or self.imageIndex is not None:
+                raise ValueError("新增截图必须携带目标页面和一份已识别图片。")
+        elif self.pageId is not None or self.image is not None:
+            raise ValueError("目标页面和新图片只能用于新增截图动作。")
         return self
 
 
@@ -75,9 +107,17 @@ def requirement_material_capabilities() -> dict[str, Any]:
         "mergeInputField": "forwardedProps.requirementMaterialMerge",
         "maxImageBytes": MAX_SOURCE_BYTES, "customEventName": _EVENT, "stateSnapshotKey": _STATE,
         "workflowIndependent": True,
+        "browser": {
+            "inputField": f"forwardedProps.{_BROWSER_STATE}", "actions": ["list", "read"],
+            "customEventName": _BROWSER_EVENT, "stateSnapshotKey": _BROWSER_STATE,
+            "authority": "workspace-application-manifest", "readOnly": True,
+            "identityFields": ["workspaceRoot", "applicationId"], "readTargetField": "materialId",
+            "htmlPreview": "sandbox-without-scripts-or-external-resources",
+        },
         "uiDesignReferences": {
             "inputField": f"forwardedProps.{_REFERENCE_STATE}",
-            "actions": ["get", "set_binding", "get_image"], "bindingModes": ["images", "none"],
+            "actions": ["get", "set_binding", "get_image", "add_image"],
+            "bindingModes": ["images", "materials", "none"],
             "customEventName": _REFERENCE_EVENT, "stateSnapshotKey": _REFERENCE_STATE,
             "authority": "current-ui-design-review", "getIsReadOnly": True,
             "appliedOn": "next-regenerate-only",
@@ -86,7 +126,7 @@ def requirement_material_capabilities() -> dict[str, Any]:
 
 
 async def _run_material_reference_action(request: _MaterialReferenceRequest) -> AgUiActionResult:
-    """只读取当前确认门的 ProductPlan，不执行 Graph，也不修改正式产物。"""
+    """核对当前确认门后读取或保存材料绑定，不执行 Graph，也不修改正式产物。"""
     from app.graph.application_planning_workflow import application_planning_graph_for_request
 
     workspace = Path(request.workspaceRoot).expanduser()
@@ -120,9 +160,17 @@ async def _run_material_reference_action(request: _MaterialReferenceRequest) -> 
         require_current_document_review(state)
         pages = [page for page in plan.get("pages", []) if isinstance(page, dict)]
         deleted = deleted_page_ids_from_spec(spec, state.get("requirement_spec_diff"))
-        projection = requirement_material_references(
-            workspace, thread_id, pages, deleted, binding=request.binding,
-        )
+        if request.action == "add_image":
+            # 前端已完成识别；这里只复核原图并原子保存识别结果和本页绑定，不重复调用模型。
+            prepared = await asyncio.to_thread(prepare_requirement_images, [request.image])
+            projection = await asyncio.to_thread(
+                add_requirement_reference_image, workspace, thread_id, pages, deleted,
+                request.pageId, prepared[0],
+            )
+        else:
+            projection = requirement_material_references(
+                workspace, thread_id, pages, deleted, binding=request.binding,
+            )
         if request.action == "get_image":
             # 图片索引先由当前线程清单确认，不接受任意路径，也不返回其它图片。
             reference = next(
@@ -134,7 +182,11 @@ async def _run_material_reference_action(request: _MaterialReferenceRequest) -> 
             return AgUiActionResult(data={"image": image}, message="已读取本地原图。")
     return AgUiActionResult(
         data=projection,
-        message="截图关联已保存，下次生成时生效。" if request.binding else "已读取截图关联。",
+        message=(
+            "截图及识别结果已保存，本次生成即可使用。"
+            if request.action == "add_image"
+            else "截图关联已保存，下次生成时生效。" if request.binding else "已读取截图关联。"
+        ),
     )
 
 
@@ -158,12 +210,40 @@ def _build_reference_stream(*, payload: dict[str, Any], raw: Any, accept: str | 
     )
 
 
+def _build_browser_stream(*, payload: dict[str, Any], raw: Any, accept: str | None) -> AsyncIterator[str]:
+    """沿独立 AG-UI 生命周期返回清单和原文，不进入模型、Graph 或材料绑定。"""
+    async def operation() -> AgUiActionResult:
+        """校验只读动作，失败不回显文件内容或本机绝对路径。"""
+        try:
+            request = _MaterialBrowserRequest.model_validate(raw)
+        except ValidationError:
+            raise ValueError("需求材料浏览请求无效，请从当前应用重新操作。") from None
+        props = payload.get("forwardedProps") or {}
+        if {"requirementImages", "requirementFile", "requirementMaterialMerge", _STATE, _REFERENCE_STATE} & props.keys():
+            raise ValueError("材料浏览不能与识别、合并或绑定动作一起提交。")
+        try:
+            result = await asyncio.to_thread(
+                browse_requirement_materials, request.workspaceRoot, request.applicationId, request.materialId,
+            )
+        except (OSError, RuntimeError):
+            raise ValueError("无法读取当前应用的需求材料，请检查工作区后重试。") from None
+        return AgUiActionResult(result, "已读取需求材料。" if request.action == "read" else "已读取需求材料清单。")
+
+    return build_ag_ui_action_stream(
+        payload=payload, event_name=_BROWSER_EVENT, state_key=_BROWSER_STATE,
+        run_id_prefix=_BROWSER_EVENT, operation=operation,
+        error_message_prefix="需求材料浏览失败", accept=accept, register_workspace_run=False,
+    )
+
+
 def build_requirement_material_stream(
     *, payload: dict[str, Any], settings: Settings, accept: str | None = None,
 ) -> AsyncIterator[str]:
-    """分发两类独立材料动作；识图与 UI 绑定均不推进原规划 Graph。"""
+    """分发独立材料动作；只读浏览、识图与 UI 绑定均不推进原规划 Graph。"""
     forwarded = payload.get("forwardedProps")
     props = forwarded if isinstance(forwarded, dict) else {}
+    if _BROWSER_STATE in props:
+        return _build_browser_stream(payload=payload, raw=props[_BROWSER_STATE], accept=accept)
     if _REFERENCE_STATE in props:
         return _build_reference_stream(payload=payload, raw=props[_REFERENCE_STATE], accept=accept)
 

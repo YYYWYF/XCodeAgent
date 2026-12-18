@@ -854,12 +854,13 @@ async def _enqueue_ui_design_generation(
             used_keys.add(page_key)
         selection = references_by_page.get(page_id) if sub_type == "regenerate" else None
         material_ids = selection["materialIds"] if selection else ()
-        if material_ids and material_ids not in reference_image_cache:
+        image_material_ids = selection["imageMaterialIds"] if selection else ()
+        if image_material_ids and image_material_ids not in reference_image_cache:
             try:
-                images = await asyncio.to_thread(read_ui_reference_images, Path(workspace), list(material_ids))
+                images = await asyncio.to_thread(read_ui_reference_images, Path(workspace), list(image_material_ids))
             except (OSError, ValueError):
                 raise ValueError("页面引用的截图无法读取，请重新选择后再生成。") from None
-            reference_image_cache[material_ids] = tuple(images)
+            reference_image_cache[image_material_ids] = tuple(images)
         tasks.append(
             UiDesignGenerationTask(
                 workspace=workspace,
@@ -872,7 +873,8 @@ async def _enqueue_ui_design_generation(
                 template_id=str(item.get("templateId") or "").strip(),
                 screenshot_visual_notes=selection["visualNotes"] if selection else (),
                 screenshot_material_ids=material_ids,
-                screenshot_reference_images=reference_image_cache.get(material_ids, ()),
+                screenshot_reference_images=reference_image_cache.get(image_material_ids, ()),
+                reference_material_results=selection["recognitionResults"] if selection else (),
             )
         )
 
@@ -900,6 +902,23 @@ async def _enqueue_ui_design_generation(
     )
 
 
+def _restore_skipped_ui_page(existing: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+    """只恢复指定跳过页并保留其他页面、源码路径和材料来源，重开同一 UI 审阅门。"""
+
+    page_id = str(action.get("pageId") or "").strip()
+    pages = [page for page in existing.get("pages") or [] if isinstance(page, dict)]
+    target = next((page for page in pages if _page_id(page) == page_id), None)
+    if not page_id or target is None or target.get("status") != "skipped":
+        raise ValueError("只能恢复当前设计清单中已跳过的页面。")
+    restored = {**target, "status": "pending"}
+    restored.pop("error", None)
+    return {
+        **existing,
+        "confirmation_status": "pending_user_confirmation",
+        "pages": [restored if page is target else page for page in pages],
+    }
+
+
 async def _apply_ui_design_action(
     state: ProjectState, existing: dict[str, Any], action: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -921,6 +940,12 @@ async def _apply_ui_design_action(
     # 显式恢复只进入既有孤立任务自愈；不重做活跃页，不确认产物或推进下游。
     if action_type == "refresh":
         return (await _latest_ui_designs(state, existing), None)
+
+    # 从计划入口恢复跳过页只改变审阅状态，不启动生成，也不丢弃现有设计稿和材料。
+    if action_type == "restore_ui_design":
+        restored = _restore_skipped_ui_page(existing, action)
+        _persist_ui_designs(state, restored)
+        return (restored, None)
 
     # 多页调整：顺序遍历 pageIds，对每页基于现有设计稿 + 调整指令重新生成。
     # adjust_pages 不落盘，需在此持久化；换一换/选模板由池落盘，这里不重复写。
@@ -1049,6 +1074,7 @@ async def ui_confirmation(state: ProjectState) -> dict:
         }
 
     # 单页动作路径：用户逐页"选模板"或"重新生成"，登记到后台池后立即重放确认卡。
+    # 计划入口的恢复动作例外地接收已确认清单，只重开审阅而不进入生成池。
     # 不推进到 project_planning——只有"确认全部设计稿"才放行。动作处理完清除
     # ui_design_action，避免下次恢复时残留动作被重复执行。池已写入最新状态，
     # _apply_ui_design_action 返回的 ui_designs 无需在此重复落盘。
@@ -1056,7 +1082,13 @@ async def ui_confirmation(state: ProjectState) -> dict:
         isinstance(action, dict)
         and not skip_designs
         and isinstance(existing, dict)
-        and existing.get("confirmation_status") == "pending_user_confirmation"
+        and (
+            existing.get("confirmation_status") == "pending_user_confirmation"
+            or (
+                action.get("action") == "restore_ui_design"
+                and existing.get("confirmation_status") in {"confirmed", "skipped"}
+            )
+        )
         and (
             interaction_action == "ui_action"
             if application_planning_scope
@@ -1086,9 +1118,16 @@ async def ui_confirmation(state: ProjectState) -> dict:
     ):
         latest = await _latest_ui_designs(state, existing if isinstance(existing, dict) else {})
         # 用户确认只表达继续流程，不附加页面数量、生成状态、代码或摘要校验。
+        # 未处于已生成、已删除或已跳过状态的页面记为明确跳过，计划入口据此提供恢复。
+        pages = [
+            page if page.get("status") in {"confirmed", "deleted", "skipped"} else {**page, "status": "skipped"}
+            for page in latest.get("pages") or []
+            if isinstance(page, dict)
+        ]
         ui_designs = {
             **latest,
             "confirmation_status": "confirmed",
+            "pages": pages,
         }
         _persist_ui_designs(state, ui_designs)
         return {

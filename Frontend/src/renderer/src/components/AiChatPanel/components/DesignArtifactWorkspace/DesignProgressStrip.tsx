@@ -1,0 +1,69 @@
+import { CheckOutlined } from '@ant-design/icons'
+import type { ReactElement } from 'react'
+import type { WorkflowRunPayload } from '../../../../typings'
+import { planningWorkflowClarification } from '../../../../service/applicationPlanningWorkflowState'
+import { cx } from '../../../../utils'
+
+type StepState = 'done' | 'active' | 'pending'
+type DesignProgressStep = {
+  key: 'requirements' | 'ui-design' | 'planning-entry'
+  name: string
+  caption: string
+  label: string
+  state: StepState
+}
+
+type ProgressInput = {
+  requirementsConfirmed: boolean
+  designsConfirmed: boolean
+  pages: Array<{ status?: string }>
+  workflow?: WorkflowRunPayload
+}
+
+/** 按原型三步口径计算设计进度，页面完成数只认当前 confirmed 状态。 */
+export function buildDesignProgressSteps(input: ProgressInput): DesignProgressStep[] {
+  const pages = input.pages.filter((page) => page.status !== 'deleted')
+  const designed = pages.filter((page) => page.status === 'confirmed').length
+  const skipped = pages.filter((page) => page.status === 'skipped').length
+  const clarification = input.workflow ? planningWorkflowClarification(input.workflow) : undefined
+  const pendingQuestions = clarification?.mode === 'ask_user_question' && Array.isArray(clarification.questions)
+    ? clarification.questions.length : 0
+  const requirementLabel = input.requirementsConfirmed ? '已确认'
+    : pendingQuestions ? `待澄清 ${pendingQuestions}` : '待确认'
+  const allSkipped = pages.length > 0 && designed === 0 && skipped === pages.length
+  return [
+    {
+      key: 'requirements', name: '需求文档', caption: '澄清并确认需求', label: requirementLabel,
+      state: input.requirementsConfirmed ? 'done' : 'active'
+    },
+    {
+      key: 'ui-design', name: 'UI 设计稿', caption: '为页面生成设计稿，可跳过',
+      label: allSkipped ? '已跳过' : designed || input.requirementsConfirmed ? `已生成 ${designed} / ${pages.length}` : '未开始',
+      state: !input.requirementsConfirmed ? 'pending' : input.designsConfirmed ? 'done' : 'active'
+    },
+    {
+      key: 'planning-entry', name: '进入计划阶段', caption: '需求文档与设计稿交给下一阶段',
+      label: input.requirementsConfirmed && input.designsConfirmed ? '待进入' : '未开始',
+      state: input.requirementsConfirmed && input.designsConfirmed ? 'active' : 'pending'
+    }
+  ]
+}
+
+/** 使用原型的圆点、连接线、说明和状态行展示设计阶段，不显示成通用确认卡。 */
+export default function DesignProgressStrip(input: ProgressInput): ReactElement {
+  const steps = buildDesignProgressSteps(input)
+  return (
+    <ol className={cx('design-progress-steps')} aria-label="设计阶段进度">
+      {steps.map((step) => (
+        <li key={step.key} className={cx(`is-${step.state}`)} aria-current={step.state === 'active' ? 'step' : undefined}>
+          <span className={cx('design-progress-marker')} aria-hidden="true">
+            {step.state === 'done' ? <CheckOutlined /> : null}
+          </span>
+          <strong>{step.name}</strong>
+          <p className={cx('design-progress-caption')}>{step.caption}</p>
+          <p className={cx('design-progress-state')}>{step.label}</p>
+        </li>
+      ))}
+    </ol>
+  )
+}

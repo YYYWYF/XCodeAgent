@@ -33,6 +33,8 @@ export type ChatSessionMessage = {
   toolCalls?: ToolCallRecord[];
   processSteps?: ProcessStepRecord[];
   revisionHandoff?: ChatSessionRevisionHandoff;
+  /** 仅保存产物修改记录的展示归属，不改变原会话或线程。 */
+  designArtifactKey?: string;
   createdAt: number;
 };
 
@@ -244,6 +246,9 @@ function normalizeMessages(value: unknown): ChatSessionMessage[] {
       toolCalls: normalizeToolCalls(item.toolCalls),
       processSteps: normalizeProcessSteps(item.processSteps),
       revisionHandoff: normalizeRevisionSessionHandoff(item.revisionHandoff),
+      designArtifactKey: typeof item.designArtifactKey === 'string' &&
+        (item.designArtifactKey === 'requirement-spec' || item.designArtifactKey.startsWith('ui-design:'))
+        ? item.designArtifactKey : undefined,
       approvalStatus:
         item.approvalStatus === 'approved_once' ||
         item.approvalStatus === 'approved_always' ||

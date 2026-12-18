@@ -3,9 +3,14 @@ import {
   CheckOutlined,
   DeleteOutlined,
   EyeOutlined,
+  FileTextOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
   InboxOutlined,
   LayoutOutlined,
-  ReloadOutlined
+  PictureOutlined,
+  ReloadOutlined,
+  UnorderedListOutlined
 } from '@ant-design/icons'
 import { Alert, Button, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -35,6 +40,7 @@ import DesignRenderer from '../DesignRenderer/DesignRenderer'
 import { getAvailableTemplates } from '../../service/templateService'
 import UiDesignTemplatePicker from './UiDesignTemplatePicker'
 import UiDesignFeedback from './UiDesignFeedback'
+import UiDesignArtifactTable from './UiDesignArtifactTable'
 import { UiDesignScreenshotReferenceBadge, UiDesignScreenshotReferences } from '../RequirementDescriptionEditor/ScreenshotReferences'
 import { RequirementMaterialReferencesContext } from '../../service/requirementMaterials'
 import './UiDesignConfirmationPanel.less'
@@ -67,7 +73,7 @@ type PageDesign = {
   error?: string
   /** 用户为本页选中的页面模板 id（后端 ui_confirmation 节点回传），用于回显"已选模板"。 */
   template_id?: string
-  /** 当前生成稿实际读取的图片材料标识，与下次生成设置分开。 */
+  /** 当前生成稿实际读取的图片或 HTML 参考材料标识，与下次生成设置分开。 */
   screenshot_material_ids?: string[]
   /** 本轮需求变更状态（后端从 requirement_spec_diff 注入）：added/modified/unchanged/deleted。
    *  旧页面（unchanged）禁用生成/换一换与 / 命令选中。字段缺失（旧数据降级）时不禁用。 */
@@ -75,6 +81,10 @@ type PageDesign = {
 }
 
 type Props = {
+  /** 产物工作台的展示范围：空对象显示设计清单，pageId 只显示该页；推进动作由右侧对话承载。 */
+  artifactView?: { pageId?: string }
+  /** 中央工作台传入当前设计清单，阶段交接时也保留已生成和已跳过的页面。 */
+  sourcePages?: PageDesign[]
   disabled?: boolean
   onSubmit: (
     workflow: WorkflowRunPayload,
@@ -117,10 +127,10 @@ function planningClarification(
   )
 }
 
-// 安全读取 clarification.pages 数组。
-function readPages(clarification?: WorkflowClarification): PageDesign[] {
-  if (!clarification) return []
-  const pages = (clarification as unknown as Record<string, unknown>).pages
+// 安全读取当前审阅内容或设计产物中的页面数组，不改写原确认门。
+function readPages(source?: unknown): PageDesign[] {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return []
+  const pages = (source as Record<string, unknown>).pages
   return Array.isArray(pages)
     ? (pages.filter((item) => item && typeof item === 'object') as PageDesign[])
     : []
@@ -143,7 +153,9 @@ function isPageDeleted(page: PageDesign): boolean {
 
 // 在创建规划页面展示逐页设计稿，并收集用户的逐页/全部确认动作。
 export default function UiDesignConfirmationPanel({
-  disabled,
+  artifactView,
+  sourcePages,
+  disabled: actionsDisabled,
   onSubmit,
   workflow,
   activePageId: controlledActivePageId,
@@ -156,7 +168,12 @@ export default function UiDesignConfirmationPanel({
   onTransferToProductAgent
 }: Props): ReactElement | null {
   const clarification = planningClarification(workflow)
-  const freshPages = useMemo(() => readPages(clarification), [clarification])
+  const planningStageEntry = planningWorkflowPhase(workflow) === 'planning_stage_entry'
+  // 阶段交接只复用设计稿展示，不把已确认产物重新开放为 UI 生成门。
+  const disabled = actionsDisabled || planningStageEntry
+  const freshPages = useMemo(() => planningStageEntry
+    ? sourcePages ?? readPages(workflow.state?.ui_designs)
+    : readPages(clarification), [clarification, planningStageEntry, sourcePages, workflow.state?.ui_designs])
   // 结构性变更触发自动转交产品意图识别后，clarification 会在若干帧内切到
   // design_intent_analysis 的中间态（pages 拿空），导致卡片闪过「暂无可展示的
   // 页面设计稿」。这里记录「上一次确实有页面 + 上一帧处于 structural_change」，
@@ -189,15 +206,19 @@ export default function UiDesignConfirmationPanel({
     retry: refreshUiDesigns } = useUiDesignPagesWithCode(workspaceRoot, rawPages)
   // 终态只来自后台落盘事实，停止请求发出时不提前覆盖成 cancelled。
   const pages = pagesWithCode
+  // 展示范围只影响中央内容；生成并发、在途任务和确认资格仍读取上面的完整页面集合。
+  const artifactPageId = artifactView?.pageId
+  const previewVisible = artifactView ? Boolean(artifactPageId) : showPreview
+  const selectedArtifactPage = artifactPageId ? pages.find((page) => page.pageId === artifactPageId) : undefined
   const materialReferences = useContext(RequirementMaterialReferencesContext)
   // 同一会话的历史卡也在共享 Provider 内，禁用卡不能展示当前审阅门的引用。
   const screenshotReferences = disabled ? undefined : materialReferences
   const savingScreenshotBinding = screenshotReferences?.savingPageId !== undefined
   const screenshotPages = useMemo(() => pages.flatMap((page) =>
-    page.pageId && !isPageDeleted(page)
+    page.pageId && !isPageDeleted(page) && (!artifactPageId || page.pageId === artifactPageId)
       ? [{ pageId: page.pageId, name: page.name || page.pageId, path: page.path,
         currentMaterialIds: page.screenshot_material_ids ?? [] }]
-      : []), [pages])
+      : []), [artifactPageId, pages])
   // 最终确认被后端事实校验拒绝时，直接展示确定性错误而不是只停留在当前页面。
   const validationErrors = useMemo(() => {
     const value = clarification?.validation_errors
@@ -260,6 +281,8 @@ export default function UiDesignConfirmationPanel({
   const templates = useMemo(() => getAvailableTemplates(), [])
   // 正在为哪个页面挑选模板（pageId，null=关闭模板选择弹窗）。
   const [templatePickerFor, setTemplatePickerFor] = useState<string | null>(null)
+  // 产物工作台先保存逐页模板草稿，只有点击生成才提交；其它入口仍沿用原即时生成行为。
+  const [templateDraftIds, setTemplateDraftIds] = useState<Record<string, string>>({})
   // 正在执行动作（选模板/换一换）的 pageId 集合：这些页渲染区显示加载态，run 完成后清除。
   // 受控模式（外部传入）优先，否则用内部状态；变化时通知外部联动右侧加载态。
   const [internalActingPageIds, setInternalActingPageIds] = useState<string[]>([])
@@ -484,7 +507,7 @@ export default function UiDesignConfirmationPanel({
   // queued/generating）的页跳过，避免重复入队。
   const submitPageAction = useCallback(
     (pageId: string, action: 'select_template' | 'regenerate', templateId?: string): void => {
-      if (savingScreenshotBinding || actingSet.has(pageId)) return
+      if (disabled || savingScreenshotBinding || actingSet.has(pageId)) return
       const page = pages.find((p) => (p.pageId || '') === pageId)
       if (page && isPageGenerating(page)) return
       // 并发上限与后端 pool 对齐：用 ref 实时计数已入队页面，避免快速连点时
@@ -504,7 +527,7 @@ export default function UiDesignConfirmationPanel({
       // 无 run 进行中：立即提交单页动作，生成由后台 pool 异步完成。
       flushPendingActions()
     },
-    [actingSet, flushPendingActions, generatingPageIds, isPageGenerating, onActivePageChange, pages, savingScreenshotBinding, setActingPageIds]
+    [disabled, actingSet, flushPendingActions, generatingPageIds, isPageGenerating, onActivePageChange, pages, savingScreenshotBinding, setActingPageIds]
   )
 
   // 从输入框文本解析 @页面名 提及，映射回 pageId。按已知页面名/ID 做最长匹配，
@@ -526,7 +549,7 @@ export default function UiDesignConfirmationPanel({
   const submitAdjustPages = useCallback((): void => {
     // 生成中不发新 run：同 thread 不能并发，提交会被 checkpoint 约束吞掉（点了没反应）。
     // 按钮与 Enter 已各自拦一道，这里再兜一道，覆盖任何新增的调用入口。
-    if (uiGenerationInProgress || savingScreenshotBinding) return
+    if (disabled || uiGenerationInProgress || savingScreenshotBinding) return
     const { pageIds, instruction } = parseMentionedPageIds(feedback)
     if (!instruction) return
     // 'adjust' 是全局哨兵（禁用跳过/进入规划等动作）；同时带上真实目标页 id，
@@ -545,7 +568,7 @@ export default function UiDesignConfirmationPanel({
       __applicationPlanningAction: 'ui_action'
     })
     setFeedback('')
-  }, [feedback, onSubmit, parseMentionedPageIds, savingScreenshotBinding, uiGenerationInProgress, workflow])
+  }, [disabled, feedback, onSubmit, parseMentionedPageIds, savingScreenshotBinding, uiGenerationInProgress, workflow])
 
   // 输入框变更：检测光标前最近的 / 触发提及浮层。
   const handleFeedbackChange = useCallback(
@@ -630,17 +653,22 @@ export default function UiDesignConfirmationPanel({
   const confirmTemplatePick = useCallback(
     (templateId: string): void => {
       if (!templatePickerFor) return
+      if (artifactView) {
+        setTemplateDraftIds((current) => ({ ...current, [templatePickerFor]: templateId }))
+        setTemplatePickerFor(null)
+        return
+      }
       submitPageAction(templatePickerFor, 'select_template', templateId)
     },
-    [templatePickerFor, submitPageAction]
+    [templatePickerFor, artifactView, submitPageAction]
   )
 
-  // 默认选中第一个页面。
+  // 非产物工作台沿用默认选中；工作台只由左侧产物树决定当前页面，清单不能被默认跳成单页。
   useEffect(() => {
-    if (!activePageId && pages.length > 0) {
+    if (!artifactView && !activePageId && pages.length > 0) {
       setActivePageId(pages[0].pageId || '')
     }
-  }, [activePageId, pages])
+  }, [activePageId, artifactView, pages])
 
   // 后端 run 完成后清除本批 acting 加载态并重置 runInFlight。
   // 完成信号：先观察到本轮 run 进入 running（observedRunningRef=true），再回到
@@ -737,21 +765,27 @@ export default function UiDesignConfirmationPanel({
     return () => window.clearTimeout(watchdog)
   }, [actingPageIds, setActingPageIds, flushPendingActions])
 
+  const artifactPageGenerating = Boolean(artifactPageId && selectedArtifactPage &&
+    (actingSet.has(artifactPageId) || isPageGenerating(selectedArtifactPage)))
+
   if (!clarification) return null
 
   return (
-    <section className={cx('planning-question-panel', 'is-ui-confirmation')}>
+    <section className={cx('planning-question-panel', 'is-ui-confirmation', artifactView && 'is-artifact-view')}>
       {cancellation.error ? <Alert type="error" showIcon message={cancellation.error} /> : null}
       {designReadError ? <Alert type="error" showIcon message={designReadError}
         action={<Button onClick={refreshUiDesigns}>重新读取</Button>} /> : null}
-      <header className={cx('planning-question-panel-header')}>
-        <span className={cx('planning-question-panel-icon')}>
-          <CheckOutlined />
+      <header className={cx('planning-question-panel-header', artifactView && 'ui-design-artifact-heading')}>
+        <span className={cx(artifactView ? 'ui-design-artifact-section-icon' : 'planning-question-panel-icon')}>
+          {artifactView ? artifactPageId ? <PictureOutlined /> : <UnorderedListOutlined /> : <CheckOutlined />}
         </span>
         <div className={cx('ui-design-header-copy')}>
-          <h4>UI设计稿</h4>
+          <h4>{artifactView ? artifactPageId ? `${selectedArtifactPage?.name || '当前页面'} · 设计稿` : '设计稿清单' : 'UI设计稿'}</h4>
           <p>
-            如需视觉参考可选择模板或换一换生成UI设计稿。对于已生成的UI设计稿，将作为后续生成页面时的参考内容。
+            {artifactView
+              ? planningStageEntry ? '已确认的设计稿仍可浏览，进入计划阶段请在右侧确认。'
+                : artifactPageId ? '预览当前页面，或重新选择模板与生成方式。' : '逐页选择模板或参考材料，再生成设计稿。'
+              : '如需视觉参考可选择模板或换一换生成UI设计稿。对于已生成的UI设计稿，将作为后续生成页面时的参考内容。'}
           </p>
           {actingPageIds.length > 0 || generatingPageIds.length > 0 ? (
             <span className={cx('ui-design-processing-hint')}>
@@ -761,9 +795,9 @@ export default function UiDesignConfirmationPanel({
             </span>
           ) : null}
         </div>
-        {pages.length > 0 ? (
-          <span className={cx('ui-design-progress-badge')}>
-            {confirmedCount} / {pages.length}
+        {pages.length > 0 && (!artifactView || !artifactPageId) ? (
+          <span className={cx('ui-design-progress-badge', artifactView && 'ui-design-artifact-count')}>
+            {artifactView ? `共 ${pages.length} 个页面` : `${confirmedCount} / ${pages.length}`}
           </span>
         ) : null}
         {actingPageIds.length > 0 || generatingPageIds.length > 0 ? (
@@ -777,6 +811,50 @@ export default function UiDesignConfirmationPanel({
           >
             刷新
           </Button>
+        ) : null}
+        {artifactView && artifactPageId && selectedArtifactPage && !isPageDeleted(selectedArtifactPage) ? (
+          <div className={cx('ui-design-artifact-header-actions')}>
+            {!planningStageEntry && artifactPageGenerating ? (
+              <Button
+                className={cx('ui-design-action-btn')}
+                danger
+                loading={cancellation.stopping.includes(artifactPageId)}
+                onClick={() => void cancelPageGeneration(artifactPageId)}
+                size="small"
+                title="停止本页生成，并等待后台退出"
+              >
+                {cancellation.stopping.includes(artifactPageId) || selectedArtifactPage.status === 'stopping' ? '正在停止' : '停止'}
+              </Button>
+            ) : !planningStageEntry && selectedArtifactPage.code && generationSlotsFull ? (
+              <Tooltip title={`仅支持同时 ${MAX_CONCURRENT_UI_GENERATION} 个UI设计稿正在生成，请稍后...`}>
+                <Button className={cx('ui-design-preview-fullscreen-btn')} disabled icon={<ReloadOutlined />} size="small">
+                  换一换
+                </Button>
+              </Tooltip>
+            ) : !planningStageEntry && selectedArtifactPage.code ? (
+              <Button
+                className={cx('ui-design-preview-fullscreen-btn')}
+                disabled={disabled || savingScreenshotBinding || !isPageActionable(selectedArtifactPage)}
+                icon={<ReloadOutlined />}
+                onClick={() => submitPageAction(artifactPageId, 'regenerate')}
+                size="small"
+                title={!isPageActionable(selectedArtifactPage) ? '旧页面（需求未变更），无需重新生成' : '重新生成本页设计稿'}
+              >
+                换一换
+              </Button>
+            ) : null}
+            {selectedArtifactPage.code ? (
+              <Button
+                className={cx('ui-design-preview-fullscreen-btn')}
+                icon={<FullscreenOutlined />}
+                onClick={() => setFullscreenPage(selectedArtifactPage)}
+                size="small"
+                title="放大查看设计稿"
+              >
+                放大
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </header>
 
@@ -815,10 +893,12 @@ export default function UiDesignConfirmationPanel({
 
       {pages.length === 0 ? (
         <Paragraph type="secondary">暂无可展示的页面设计稿。</Paragraph>
-      ) : showPreview ? (
+      ) : artifactPageId && !selectedArtifactPage ? (
+        <Paragraph type="secondary">当前页面不在设计清单中，请从应用产物重新选择。</Paragraph>
+      ) : previewVisible ? (
         <>
           <div className={cx('ui-design-body')}>
-            <aside className={cx('ui-design-anchor')}>
+            {!artifactView ? <aside className={cx('ui-design-anchor')}>
               <div className={cx('ui-design-anchor-actions')}>
                 <Text className={cx('ui-design-anchor-summary')} type="secondary">
                   {`已生成 ${confirmedCount}/${pages.length} 个页面`}
@@ -855,18 +935,19 @@ export default function UiDesignConfirmationPanel({
                   )
                 })}
               </nav>
-            </aside>
+            </aside> : null}
 
             <div className={cx('ui-design-content')}>
               {(() => {
                 const activeIndex = pages.findIndex(
-                  (p, i) => (p.pageId || `page-${i + 1}`) === activePageId
+                  (p, i) => (p.pageId || `page-${i + 1}`) === (artifactPageId || activePageId)
                 )
                 const page = activeIndex >= 0 ? pages[activeIndex] : pages[0]
                 if (!page) return null
                 const index = activeIndex >= 0 ? activeIndex : 0
                 const pageId = page.pageId || `page-${index + 1}`
                 const confirmed = isPageConfirmedForDisplay(page)
+                const selectedTemplateId = templateDraftIds[pageId] || page.template_id || ''
                 const deleted = isPageDeleted(page)
                 const generating = actingSet.has(pageId) || isPageGenerating(page)
                 return (
@@ -905,9 +986,9 @@ export default function UiDesignConfirmationPanel({
                           ) : null}
                         </div>
                       </div>
-                      {deleted ? null : (
+                      {deleted || artifactView ? null : (
                       <div className={cx('ui-design-card-actions')}>
-                        <Button
+                        {!artifactView ? <Button
                           className={cx('ui-design-action-btn')}
                           disabled={!page.code || generating || (disabled && actingSet.has('adjust'))}
                           icon={<EyeOutlined />}
@@ -915,28 +996,30 @@ export default function UiDesignConfirmationPanel({
                           title={generating ? '正在生成设计稿' : '在右侧查看设计稿'}
                         >
                           查看设计稿
-                        </Button>
-                        {!generating && generationSlotsFull ? (
-                          <Tooltip title={`仅支持同时 ${MAX_CONCURRENT_UI_GENERATION} 个UI设计稿正在生成，请稍后...`}>
+                        </Button> : null}
+                        {!artifactView ? (
+                          !generating && generationSlotsFull ? (
+                            <Tooltip title={`仅支持同时 ${MAX_CONCURRENT_UI_GENERATION} 个UI设计稿正在生成，请稍后...`}>
+                              <Button
+                                className={cx('ui-design-action-btn')}
+                                disabled
+                                icon={<LayoutOutlined />}
+                              >
+                                选模板
+                              </Button>
+                            </Tooltip>
+                          ) : (
                             <Button
                               className={cx('ui-design-action-btn')}
-                              disabled
+                              disabled={disabled || savingScreenshotBinding || generating || templates.length === 0 || !isPageActionable(page)}
                               icon={<LayoutOutlined />}
+                              onClick={() => setTemplatePickerFor(pageId)}
+                              title={!isPageActionable(page) ? '旧页面（需求未变更），无需重新生成' : templates.length === 0 ? '暂无可用页面模板' : '选择模板定版式，由 AI 填入本页内容并重新生成（需等待）'}
                             >
                               选模板
                             </Button>
-                          </Tooltip>
-                        ) : (
-                          <Button
-                            className={cx('ui-design-action-btn')}
-                            disabled={disabled || savingScreenshotBinding || generating || templates.length === 0 || !isPageActionable(page)}
-                            icon={<LayoutOutlined />}
-                            onClick={() => setTemplatePickerFor(pageId)}
-                            title={!isPageActionable(page) ? '旧页面（需求未变更），无需重新生成' : templates.length === 0 ? '暂无可用页面模板' : '选择模板定版式，由 AI 填入本页内容并重新生成（需等待）'}
-                          >
-                            选模板
-                          </Button>
-                        )}
+                          )
+                        ) : null}
                         {generating ? (
                           <Button
                             className={cx('ui-design-action-btn')}
@@ -947,7 +1030,7 @@ export default function UiDesignConfirmationPanel({
                           >
                             {cancellation.stopping.includes(pageId) || page.status === 'stopping' ? '正在停止' : '停止'}
                           </Button>
-                        ) : !generating && generationSlotsFull ? (
+                        ) : artifactView && !page.code ? null : !generating && generationSlotsFull ? (
                           <Tooltip title={`仅支持同时 ${MAX_CONCURRENT_UI_GENERATION} 个UI设计稿正在生成，请稍后...`}>
                             <Button
                               className={cx('ui-design-action-btn')}
@@ -971,12 +1054,12 @@ export default function UiDesignConfirmationPanel({
                       </div>
                       )}
                     </div>
-                    {page.description ? (
+                    {!artifactView && page.description ? (
                       <Paragraph className={cx('ui-design-card-desc')} type="secondary">
                         {page.description}
                       </Paragraph>
                     ) : null}
-                    {showPreview ? (
+                    {previewVisible ? (
                       <div className={cx('ui-design-card-preview')}>
                         {deleted ? (
                           // 已删除页面不渲染设计稿：既不能让用户查看，也不能再生成。
@@ -997,7 +1080,7 @@ export default function UiDesignConfirmationPanel({
                             </span>
                           </div>
                         ) : page.status === 'generation_failed' || page.status === 'cancelled' ? (
-                          <div className={cx('ui-design-card-empty')}>
+                          <div className={cx('ui-design-card-empty', page.status === 'generation_failed' ? 'is-failed' : 'is-cancelled')}>
                             <InboxOutlined className={cx('ui-design-card-empty-icon')} />
                             <span className={cx('ui-design-card-empty-title')}>
                               {page.status === 'cancelled' ? '已停止生成' : '设计稿生成失败'}
@@ -1012,6 +1095,7 @@ export default function UiDesignConfirmationPanel({
                             <div className={cx('ui-design-card-empty-actions')}>
                               <Button
                                 icon={<ReloadOutlined />}
+                                disabled={artifactView ? disabled || savingScreenshotBinding || generationSlotsFull || !isPageActionable(page) : undefined}
                                 onClick={() => submitPageAction(pageId, 'regenerate')}
                                 type="primary"
                               >
@@ -1036,26 +1120,46 @@ export default function UiDesignConfirmationPanel({
                           </>
                         ) : (
                           <div className={cx('ui-design-card-empty')}>
-                            <InboxOutlined className={cx('ui-design-card-empty-icon')} />
+                            <PictureOutlined className={cx('ui-design-card-empty-icon')} />
                             <span className={cx('ui-design-card-empty-title')}>
                               本页尚未生成设计稿
                             </span>
                             <span className={cx('ui-design-card-empty-hint')}>
-                              选择模板定版式，由 AI 填入本页内容并重新生成（需等待）。
+                              选择模板确定版式，由 AI 填入本页内容；生成完成后可继续预览和调整。
                             </span>
                             <div className={cx('ui-design-card-empty-actions')}>
                               <Button
                                 icon={<LayoutOutlined />}
-                                disabled={disabled || templates.length === 0}
+                                disabled={disabled || templates.length === 0 || Boolean(artifactView &&
+                                  (savingScreenshotBinding || generationSlotsFull || !isPageActionable(page)))}
                                 onClick={() => setTemplatePickerFor(pageId)}
+                                type={artifactView ? 'default' : 'primary'}
+                              >
+                                {selectedTemplateId
+                                  ? templates.find((item) => item.manifest.id === selectedTemplateId)?.manifest.name || selectedTemplateId
+                                  : '选模板'}
+                              </Button>
+                              {artifactView ? <Button
+                                icon={<ReloadOutlined />}
+                                disabled={disabled || savingScreenshotBinding || generationSlotsFull || !isPageActionable(page) || !selectedTemplateId}
+                                onClick={() => { if (selectedTemplateId) submitPageAction(pageId, 'select_template', selectedTemplateId) }}
+                                title={!selectedTemplateId ? '请先选择模板' : !isPageActionable(page) ? '旧页面（需求未变更），无需重新生成' : '使用所选模板生成本页设计稿'}
                                 type="primary"
                               >
-                                选模板
-                              </Button>
+                                生成
+                              </Button> : null}
                             </div>
                           </div>
                         )}
                       </div>
+                    ) : null}
+                    {artifactView && page.description ? (
+                      <section className={cx('ui-design-artifact-spec')}>
+                        <div className={cx('ui-design-artifact-spec-heading')}>
+                          <FileTextOutlined /><h4>{page.name || pageId} · 页面说明</h4>
+                        </div>
+                        <dl><dt>页面用途</dt><dd>{page.description}</dd></dl>
+                      </section>
                     ) : null}
                   </div>
                 )
@@ -1063,9 +1167,36 @@ export default function UiDesignConfirmationPanel({
             </div>
           </div>
         </>
+      ) : artifactView ? (
+        <UiDesignArtifactTable
+          pages={pages}
+          templates={templates}
+          templateDraftIds={templateDraftIds}
+          activePageId={activePageId}
+          disabled={actionsDisabled}
+          readOnly={planningStageEntry}
+          actingPageIds={actingPageIds}
+          adjustingPageId={adjustingPageId}
+          generationSlotsFull={generationSlotsFull}
+          savingScreenshotBinding={savingScreenshotBinding}
+          stoppingPageIds={cancellation.stopping}
+          iterationOrigins={iterationOrigins}
+          references={screenshotReferences?.references}
+          onView={setActivePageId}
+          onSelectTemplate={setTemplatePickerFor}
+          onGenerateTemplate={(pageId, templateId) => submitPageAction(pageId, 'select_template', templateId)}
+          onRegenerate={(pageId) => submitPageAction(pageId, 'regenerate')}
+          onRestore={planningStageEntry && !actionsDisabled ? (pageId) => {
+            // 只提交原审阅门恢复动作；是否编辑由后端返回的新 UI 阶段和清单决定。
+            onSubmit(workflow, {
+              ui_design_action: { action: 'restore_ui_design', pageId },
+              __applicationPlanningAction: 'ui_action'
+            })
+          } : undefined}
+          onStop={(pageId) => { void cancelPageGeneration(pageId) }}
+        />
       ) : (
-        // 工作台 MessageList 卡片模式：页面列表，每行一个页面 + 操作按钮。
-        // 设计稿预览由右侧"UI设计稿"tab 承接，卡片内不渲染预览/放大。
+        // 非嵌入消费者继续使用原页面列表；中央产物清单由独立 Ant Design Table 承载。
         <div className={cx('ui-design-page-list')}>
           {pages.map((page, index) => {
             const pageId = page.pageId || `page-${index + 1}`
@@ -1152,10 +1283,7 @@ export default function UiDesignConfirmationPanel({
                     className={cx('ui-design-action-btn')}
                     disabled={!page.code || generating || (disabled && actingSet.has('adjust'))}
                     icon={<EyeOutlined />}
-                    onClick={() => {
-                      setActivePageId(pageId)
-                      onActivePageChange?.(pageId)
-                    }}
+                    onClick={() => setActivePageId(pageId)}
                     title={generating ? '正在生成设计稿' : '在右侧查看设计稿'}
                   >
                     查看设计稿
@@ -1228,7 +1356,7 @@ export default function UiDesignConfirmationPanel({
         </div>
       )}
 
-      <div className={cx('ui-design-confirm-footer')}>
+      {!artifactView ? <div className={cx('ui-design-confirm-footer')}>
         <div className={cx('ui-design-feedback-wrap')}>
           <UiDesignFeedback value={feedback} onChange={handleFeedbackChange}
             onSubmit={submitAdjustPages} canSubmit={canSubmitAdjust}
@@ -1295,15 +1423,26 @@ export default function UiDesignConfirmationPanel({
             </Button>
           </div>
         </div>
-      </div>
+      </div> : null}
 
       <Modal
         bodyStyle={{ padding: 0 }}
-        cancelText="关闭"
+        closable={false}
         footer={null}
         onCancel={() => setFullscreenPage(null)}
         open={Boolean(fullscreenPage)}
-        title={fullscreenPage?.name || '设计稿预览'}
+        title={<div className={cx('ui-design-fullscreen-title')}>
+          <span>{fullscreenPage?.name || '设计稿预览'}</span>
+          <Button
+            className={cx('ui-design-fullscreen-toggle')}
+            icon={<FullscreenExitOutlined />}
+            onClick={() => setFullscreenPage(null)}
+            size="small"
+            title="缩小并返回当前页面"
+          >
+            缩小
+          </Button>
+        </div>}
         width="90vw"
         wrapClassName={cx('ui-design-fullscreen-modal')}
       >
@@ -1318,7 +1457,9 @@ export default function UiDesignConfirmationPanel({
 
       <UiDesignTemplatePicker
         open={Boolean(templatePickerFor)}
-        templateId={pages.find((page) => page.pageId === templatePickerFor)?.template_id}
+        deferGeneration={Boolean(artifactView)}
+        templateId={templatePickerFor ? templateDraftIds[templatePickerFor] ||
+          pages.find((page) => page.pageId === templatePickerFor)?.template_id : undefined}
         onClose={() => setTemplatePickerFor(null)}
         onSelect={confirmTemplatePick}
       />

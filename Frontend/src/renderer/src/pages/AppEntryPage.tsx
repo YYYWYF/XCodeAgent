@@ -3,7 +3,6 @@ import {
   SessionRuntimeProvider,
   useSessionRuntimeStore
 } from '../components/AiChatPanel/hooks/useSessionRuntimeStore'
-import ApplicationPagePlanningModal from '../components/Welcome/ApplicationPagePlanningModal'
 import { useActiveApplicationPlannings } from '../hooks/useActiveApplicationPlannings'
 import {
   hasNonTerminalApplicationExecution,
@@ -11,7 +10,6 @@ import {
 } from '../hooks/useApplicationLifecycleStore'
 import { useApplicationPlanningRuntimes } from '../hooks/useApplicationPlanningRuntimes'
 import { technicalPlanningReplyPresentation } from '../service/technicalPlanningConversation'
-import { useApplicationPlanningStreamingContent } from '../hooks/useApplicationPlanningStreamingContent'
 import { useApplicationPlanningWorkbenchBridge } from '../hooks/useApplicationPlanningWorkbenchBridge'
 import { useApplicationTheme } from '../hooks/useApplicationTheme'
 import { UiReadVisibility } from '../hooks/uiReadVisibility'
@@ -20,13 +18,11 @@ import {
 } from '../service/activeApplicationPlanning'
 import { getApplicationLifecycle, openApplicationWorkspace } from '../service/applicationLifecycle'
 import { applicationWorkspaceKey, sameApplicationWorkspace } from '../service/applicationWorkspace'
-import { isTemplateGenerationOrphaned, isTemplateReconcileRetryable } from '../service/templateApi'
 import { resolveApplicationPlanningThread } from '../service/planningThreadLocator'
 import { stopProjectPreview } from '../service/projectLaunch'
 import { leavePreviewRuntime } from '../service/previewRuntime'
 import { useReturnWelcome } from '../hooks/useReturnWelcome'
-import { NotificationNavigation, useNotificationNavigation, useNotificationView } from '../hooks/useNotificationNavigation'
-import { deriveWorkbenchPhase } from '../workbenchPhase'
+import { NotificationNavigation, useNotificationNavigation } from '../hooks/useNotificationNavigation'
 import type {
   ApplicationConfig,
   ApplicationLifecycle,
@@ -174,15 +170,6 @@ function AppEntryContent(): JSX.Element {
     ]
   )
 
-  const visiblePlanning = planningController.visiblePlanningId
-    ? planningController.getPlanningState(planningController.visiblePlanningId)
-    : undefined
-  const streamingContent = useApplicationPlanningStreamingContent(
-    visiblePlanning
-      ? planningRuntimeController.getRuntime(visiblePlanning.application.id)
-      : undefined
-  )
-
   // 新建应用：登记规划状态后直接进入工作台，后台执行由根部 Runtime Manager 接管。
   const handleOpenWorkbenchAfterCreate = useCallback(
     (application: ApplicationConfig, threadId: string, lifecycle: ApplicationLifecycle): void => {
@@ -255,12 +242,8 @@ function AppEntryContent(): JSX.Element {
     [openWorkbench, planningController, planningRuntimeController]
   )
 
-  const welcomeVisible = activeSurface === 'welcome' && !visiblePlanning
-  // 独立规划窗口覆盖工作台时，以可见规划的实际阶段为准。
-  useNotificationView(
-    visiblePlanning?.application,
-    visiblePlanning?.workflow ? deriveWorkbenchPhase(visiblePlanning.lifecycle, visiblePlanning.workflow) : 'product'
-  )
+  const welcomeVisible = activeSurface === 'welcome'
+  // 所有设计与规划都在同一工作台，后台 Runtime 不再依赖独立规划窗口显隐。
   const notificationNavigation = useNotificationNavigation(
     activeApplication, activeSurface === 'workbench', planningController.returnHome,
     handleOpenApplication, beforeLeave
@@ -280,40 +263,6 @@ function AppEntryContent(): JSX.Element {
         />
       </div>
 
-      {visiblePlanning ? (
-        <ApplicationPagePlanningModal
-          key={`${visiblePlanning.application.id}:${visiblePlanning.threadId}`}
-          planning={visiblePlanning}
-          streamingContent={streamingContent}
-          generatingTemplate={planningController.generatingWorkspaceKeys.has(
-            applicationWorkspaceKey(visiblePlanning.application)
-          )}
-          onSubmit={(...args) =>
-            planningRuntimeController.submitClarification(visiblePlanning.application.id, ...args)
-          }
-          onSaveRequirementSpec={(spec) =>
-            planningRuntimeController.saveRequirementSpec(visiblePlanning.application.id, spec)
-          }
-          onRetry={() => {
-            const generationFailed = Boolean((visiblePlanning.workflow?.state?.template_bootstrap as { error?: string } | undefined)?.error) ||
-              isTemplateGenerationOrphaned(visiblePlanning.workflow, planningController.generatingWorkspaceKeys.has(applicationWorkspaceKey(visiblePlanning.application)))
-            if (generationFailed) {
-              void planningController.retryTemplateGeneration(visiblePlanning.application.id)
-            } else if (isTemplateReconcileRetryable(visiblePlanning.workflow?.summary.templatePreparation)) {
-              void planningRuntimeController.retryTemplateReconcile(visiblePlanning.application.id)
-            } else {
-              void planningRuntimeController.retryCurrentFailure(visiblePlanning.application.id)
-            }
-          }}
-          onReconnect={() => {
-            void planningRuntimeController.reconcileCurrentState(visiblePlanning.application.id).catch(console.error)
-          }}
-          onReturnHome={planningController.returnHome}
-          theme={theme}
-          visible
-        />
-      ) : null}
-
       {activeApplication ? (
         <div
           aria-hidden={activeSurface !== 'workbench'}
@@ -321,7 +270,7 @@ function AppEntryContent(): JSX.Element {
           key={applicationWorkspaceKey(activeApplication)}
         >
           <NotificationNavigation.Provider value={notificationNavigation}>
-            <UiReadVisibility.Provider value={activeSurface === 'workbench' && !visiblePlanning}>
+            <UiReadVisibility.Provider value={activeSurface === 'workbench'}>
               <WorkbenchPage
                 application={activeApplication}
                 applicationLifecycle={applicationLifecycle || entryLifecycle}

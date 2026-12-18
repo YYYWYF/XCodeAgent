@@ -16,8 +16,12 @@ from PIL import Image
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.protocols.requirement_materials import _MaterialReferenceRequest, build_requirement_material_stream
+from app.protocols.requirement_materials import (
+    _MaterialReferenceRequest, _run_material_reference_action, build_requirement_material_stream,
+)
 from app.services.application_creation import initialize_application
+from app.services.application_lifecycle import create_application_lifecycle
+from app.services.requirement_material_browser import browse_requirement_materials
 from app.services.requirement_material_images import (
     RequirementImageUpload, prepare_requirement_images, read_requirement_image, write_requirement_image,
 )
@@ -114,6 +118,43 @@ class RequirementMaterialImagesTests(unittest.TestCase):
             events = asyncio.run(run(**options))
             self.assertEqual(events[-1]["result"]["requirementMaterialReferences"]["status"], "failed")
 
+    def test_add_image_saves_recognized_original_and_binding_without_rerecognizing(self) -> None:
+        """新增截图只复核并保存已有识别结果，同时绑定目标页，不再次调用识别模型。"""
+        state = {
+            "workspace": str(self.root), "active_thread_id": "design-thread",
+            "workflow_scope": "application_planning",
+            "requirement_spec": {"confirmation_status": "confirmed"},
+            "product_plan": {"confirmation_status": "confirmed", "pages": self.pages},
+        }
+        graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(values=state)))
+        gate = {"phase": "ui_confirmation", "artifact": "ui_designs", "gateId": "gate", "artifactRevision": "revision"}
+        raw = self.upload.model_dump(by_alias=True)
+        with Image.new("RGB", (320, 180), "black") as image, BytesIO() as buffer:
+            image.save(buffer, format="PNG")
+            raw["image"] = {"mediaType": "image/png", "data": base64.b64encode(buffer.getvalue()).decode("ascii")}
+        raw["name"] = "新增参考.png"
+        upload = RequirementImageUpload.model_validate(raw)
+        request = _MaterialReferenceRequest(
+            action="add_image", workspaceRoot=str(self.root), planningThreadId="design-thread",
+            gateId="gate", artifactRevision="revision", pageId="customers", image=upload,
+        )
+        with (
+            patch("app.protocols.requirement_materials.checkpoint_thread_exists", new=AsyncMock(return_value=True)),
+            patch("app.graph.application_planning_workflow.application_planning_graph_for_request", new=AsyncMock(return_value=graph)),
+            patch("app.protocols.requirement_materials.application_planning_interrupt_from_snapshot", return_value=gate),
+            patch("app.protocols.requirement_materials.recognize_requirement_image") as recognize,
+        ):
+            result = asyncio.run(_run_material_reference_action(request))
+        recognize.assert_not_called()
+        self.assertEqual(len(result.data["references"]), 2)
+        binding = next(item for item in result.data["pageBindings"] if item["pageId"] == "customers")
+        self.assertEqual(binding["mode"], "images")
+        self.assertEqual(binding["primaryMaterialId"], binding["materialIds"][0])
+        added = next(item for item in result.data["references"] if item["materialId"] == binding["materialIds"][0])
+        self.assertEqual(added["name"], "新增参考.png")
+        self.assertEqual(added["visualNotes"], "上方筛选，下方表格")
+        self.assertEqual(read_requirement_image(self.root, added["imageIndex"])["mediaType"], "image/png")
+
     def test_creation_commits_original_without_copying_to_configuration(self) -> None:
         """创建失败不占用目录，成功后保存原图、文件名和识别候选。"""
         configuration = {
@@ -148,6 +189,19 @@ class RequirementMaterialImagesTests(unittest.TestCase):
             "enabled": False, "restrictedPages": [], "restrictedOperations": [],
         })
 
+    def test_browser_reads_original_by_application_and_material_identity_without_ui_gate(self) -> None:
+        """只读应用浏览不要求规划 checkpoint，但只返回所选材料的严格原图。"""
+        lifecycle = create_application_lifecycle(application_id="material-browser", application_name="材料应用")
+        (self.metadata / "application-lifecycle.json").write_bytes(lifecycle.model_dump_json(by_alias=True).encode("utf-8"))
+        listed = browse_requirement_materials(str(self.root.resolve()), "material-browser")
+        self.assertEqual(listed["materials"][0]["kind"], "image")
+        material = browse_requirement_materials(str(self.root.resolve()), "material-browser", self.record.material_id)["material"]
+        self.assertEqual(base64.b64decode(material["dataUrl"].split(",", 1)[1]), self.prepared.raw)
+        self.assertEqual(material["extractedText"], self.record.observations)
+        self.assertEqual(material["visualNotes"], self.record.visual_notes)
+        with self.assertRaises(ValueError):
+            browse_requirement_materials(str(self.root), "other", self.record.material_id)
+
     def test_image_request_rejects_paths_and_legacy_binding_shape(self) -> None:
         """协议只接受固定索引和逐页材料标识，不接受任意路径或旧图片索引绑定。"""
         base = {
@@ -155,8 +209,11 @@ class RequirementMaterialImagesTests(unittest.TestCase):
             "gateId": "gate", "artifactRevision": "revision", "imageIndex": 0,
         }
         for values in (
-            {**base, "path": "outside.png"}, {**base, "imageIndex": 4},
+            {**base, "path": "outside.png"}, {**base, "imageIndex": 64},
             {**base, "action": "get"}, {**base, "imageIndex": None},
+            {**base, "action": "add_image", "imageIndex": None},
+            {**base, "action": "add_image", "imageIndex": None, "pageId": "customers"},
+            {**base, "action": "get", "imageIndex": None, "pageId": "customers", "image": self.upload},
             {**base, "action": "set_binding", "imageIndex": None,
              "binding": {"imageIndex": 0, "mode": "manual", "pageId": "customers"}},
         ):

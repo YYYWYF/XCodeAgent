@@ -16,6 +16,8 @@ import { Button, Input, Tag, Typography } from 'antd'
 import type { ReactElement, ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useUiDesignReviewWorkflow } from './planningMessageWorkflow'
+import { designConfirmationArtifact } from '../DesignArtifactWorkspace/designArtifactSelection'
+import DesignConversationActionCard from '../DesignArtifactWorkspace/DesignConversationActionCard'
 import { useWorkbenchPhase } from '../../../../context'
 import {
   WORKBENCH_PHASE_AGENTS,
@@ -286,6 +288,12 @@ function parseAnsweredClarificationTrace(
 }
 
 type MessageListProps = {
+  /** 设计阶段产物对话：历史确认不重复，当前澄清和推进动作使用对话内紧凑样式。 */
+  designArtifactConversation?: boolean
+  /** 当前选中产物是否应展示正式确认或阶段推进动作。 */
+  designConfirmationVisible?: boolean
+  /** UI 页面、参考材料或提交仍在途时禁用右侧推进动作。 */
+  designAdvanceDisabled?: boolean
   history?: SessionHistoryPage
   loadingHistory?: boolean
   historyError?: string
@@ -378,6 +386,9 @@ type MessageListProps = {
 
 /** 渲染聊天消息、Workflow 最终状态、历史卡片结果和代码变更操作。 */
 export default function MessageList({
+  designArtifactConversation = false,
+  designConfirmationVisible = false,
+  designAdvanceDisabled = false,
   history, loadingHistory = false, historyError, onLoadOlderMessages,
   relocatedUnitTestRunId,
   applicationLifecycle,
@@ -451,6 +462,10 @@ export default function MessageList({
     messageAgentPhase(planningWorkflow, currentPhase) === currentPhase &&
     (planningWorkflowRequiresUserInput(planningWorkflow) || uiDesignReviewWorkflow)
       ? uiDesignReviewWorkflow || planningWorkflow : undefined
+  // 当前正式确认与阶段推进在产物对话末尾展示；澄清问题继续使用原表单，不换成推进按钮。
+  const currentDesignAction = Boolean(designArtifactConversation && currentPlanningConfirmation &&
+    workflowClarification(currentPlanningConfirmation)?.mode !== 'ask_user_question' &&
+    designConfirmationArtifact(currentPlanningConfirmation))
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const messageColumnRef = useRef<HTMLDivElement>(null)
   const followLatestContentRef = useRef(true)
@@ -636,7 +651,7 @@ export default function MessageList({
                 agentKey={currentPhase}
                 onSubmit={(request) => onStartIterationPlanning?.(request) ?? Promise.resolve()}
               />
-            ) : loading ? (
+            ) : loading && !designArtifactConversation ? (
               <div role="status"><LoadingOutlined spin /> <Text>正在处理…</Text></div>
             ) : emptyContent ? (
               emptyContent
@@ -779,13 +794,15 @@ export default function MessageList({
                 : undefined
               // 规划中断和失败统一由底部恢复区域展示，空消息沿用下方规则隐藏 Agent 头。
               const technicalGenerationFailed = isTechnicalPlanGenerationFailure(planningCardWorkflow)
+              // 产物对话对齐原型：分析进度留在中央，右侧只保留真实回复、当前澄清与推进动作。
               const planningActivityVisible = Boolean(
-                planningActivity && !technicalGenerationFailed && !messageError && planningCardWorkflow?.summary.status !== 'failed' &&
+                !designArtifactConversation && planningActivity &&
+                !technicalGenerationFailed && !messageError && planningCardWorkflow?.summary.status !== 'failed' &&
                 (planningActivity.status !== 'running' || (loading && isCurrentPlanningMessage))
               )
               // 仅保留原消息内收到的步骤，确认卡和历史快照都不另建过程入口。
               const outputEnded = Boolean(
-                !planningActivityVisible && !isDuplicatePlanningReview &&
+                !designArtifactConversation && !planningActivityVisible && !isDuplicatePlanningReview &&
                 planningCardWorkflow?.technicalPlanningOutput?.length &&
                 planningWorkflowPhase(planningCardWorkflow) === 'technical_planning'
               )
@@ -842,7 +859,7 @@ export default function MessageList({
                 ) &&
                 planningCardWorkflow.summary?.status !== 'running'
               const showWorkflowCard = Boolean(
-                planningCardWorkflow &&
+                !designArtifactConversation && planningCardWorkflow &&
                   !technicalGenerationFailed &&
                   (!nonMutatingProductConversation || isActiveNonMutatingReviewFallback) &&
                   !isDuplicatePlanningReview &&
@@ -933,7 +950,7 @@ export default function MessageList({
                 planningCardWorkflow.summary?.status === 'running'
               // 占位消息不是执行凭据；仅当前 Agent 确实运行时显示普通 loading。
               const showPlanningLoading = Boolean(
-                messageLoading && !technicalGenerationFailed && !messageError && !message.revisionHandoff &&
+                !designArtifactConversation && messageLoading && !technicalGenerationFailed && !messageError && !message.revisionHandoff &&
                 !isUiDesignConfirmationCard && !showWorkflowCard && !planningActivityVisible && !outputEnded &&
                 !visibleAssistantContent.trim() && !(conversation && visibleProcessSteps?.length)
               )
@@ -1257,23 +1274,30 @@ export default function MessageList({
               </div>
             </article>
           ) : null}
-          {currentPlanningConfirmation ? (
+          {currentPlanningConfirmation && (!currentDesignAction || designConfirmationVisible) ? (
             <div data-testid="current-planning-confirmation">
-              <WorkflowRunCard
-                disabled={mutationDisabled}
-                interactionAvailability="active"
-                workflow={currentPlanningConfirmation}
-                application={application}
-                onSubmitClarification={onSubmitClarification}
-                onTransferToProductAgent={onTransferToProductAgent}
-                onSaveRequirementSpec={onSaveRequirementSpec}
-                uiDesignActivePageId={uiDesignActivePageId}
-                onUiDesignActivePageChange={onUiDesignActivePageChange}
-                uiDesignActingPageIds={uiDesignActingPageIds}
-                onUiDesignActingPageIdsChange={onUiDesignActingPageIdsChange}
-                rootPath={rootPath}
-                workspaceRoot={workspaceRoot}
-              />
+              {currentDesignAction ? (
+                <DesignConversationActionCard workflow={currentPlanningConfirmation}
+                  disabled={mutationDisabled} advanceDisabled={designAdvanceDisabled}
+                  onSubmit={onSubmitClarification} />
+              ) : (
+                <WorkflowRunCard
+                  designConversationCompact={designArtifactConversation}
+                  disabled={mutationDisabled}
+                  interactionAvailability="active"
+                  workflow={currentPlanningConfirmation}
+                  application={application}
+                  onSubmitClarification={onSubmitClarification}
+                  onTransferToProductAgent={onTransferToProductAgent}
+                  onSaveRequirementSpec={onSaveRequirementSpec}
+                  uiDesignActivePageId={uiDesignActivePageId}
+                  onUiDesignActivePageChange={onUiDesignActivePageChange}
+                  uiDesignActingPageIds={uiDesignActingPageIds}
+                  onUiDesignActingPageIdsChange={onUiDesignActingPageIdsChange}
+                  rootPath={rootPath}
+                  workspaceRoot={workspaceRoot}
+                />
+              )}
             </div>
           ) : null}
           {developmentNextStepContent}
