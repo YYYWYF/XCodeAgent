@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { cx } from '../../../../utils'
 import type { WorkflowRunPayload } from '../../../../typings'
 import { planningWorkflowPhase } from '../../../../service/applicationPlanningWorkflowState'
+import { workbenchPhaseForNode } from '../../../../workbenchPhase'
 import { listRequirementMaterials, type RequirementMaterialMetadata } from '../../../../service/requirementMaterials'
 import PlanningWorkflowActivity from '../MessageList/PlanningWorkflowActivity'
 import RequirementMaterialPanel from './RequirementMaterialPanel'
@@ -71,6 +72,8 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
   }, [applicationId, workspaceRoot, identity, revision])
   const visibleMaterials = materialsIdentity === identity ? materials : []
   const phase = planningWorkflowPhase(workflow)
+  // 后续阶段的活动与输出只属于原计划会话，回切设计后不再展示或延续其转圈状态。
+  const designActivityVisible = workbenchPhaseForNode(phase, undefined) === 'product'
   const designs = workflow?.state?.ui_designs as { confirmation_status?: string } | undefined
   const designsConfirmed = designs?.confirmation_status === 'confirmed' || phase === 'planning_stage_entry'
   const title = selection.type === 'material'
@@ -158,7 +161,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
             {notice}
             {selection.type === 'material' ? <RequirementMaterialPanel applicationId={applicationId}
               workspaceRoot={workspaceRoot} materialId={selection.materialId} /> : <>
-              <PlanningWorkflowActivity workflow={workflow} />
+              {designActivityVisible ? <PlanningWorkflowActivity workflow={workflow} /> : null}
               {selection.type === 'ui-design' && !selection.pageId && !designListInConfirmation ? (
                 pages.length ? <section className={cx('design-artifact-page-list')} aria-label="页面设计状态清单">
                   {pages.map((page) => page.pageId ? <div key={page.pageId}>

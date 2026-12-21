@@ -226,6 +226,32 @@ test('设计标题右侧的跳过入口按当前页面状态显示，禁用和�
   }
 })
 
+test('停止技术规划后回切设计不展示计划活动或持续转圈', async () => {
+  const services = installServices(() => ({ requirementMaterialBrowser: { status: 'completed', materials: [], empty: true } }))
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  const workflow = {
+    threadId: 'thread', runId: 'stopped-plan', events: [],
+    summary: { phase: 'technical_planning', status: 'stopped', message: '正在生成技术规划' },
+    state: { phase: 'technical_planning' },
+    technicalPlanningOutput: [{ id: 'generate', title: '正在生成完整技术规划', status: 'running', detail: '等待新的输出…' }]
+  } as unknown as WorkflowRunPayload
+  try {
+    await act(async () => {
+      root = create(<DesignArtifactWorkspace applicationId="app" workspaceRoot="/local/application" workflow={workflow}
+        selection={{ type: 'ui-design' }} onSelect={() => {}} pages={[{ pageId: 'a', name: '页面甲', status: 'confirmed' }]}
+        requirementsConfirmed conversationOpen={false} onOpenConversation={() => {}}
+        document={<div>需求正文</div>} confirmation={<div>设计稿清单正文</div>} designListInConfirmation />)
+    })
+    const markup = JSON.stringify(root!.toJSON())
+    assert.match(markup, /设计稿清单正文/)
+    assert.doesNotMatch(markup, /正在生成技术规划|正在生成完整技术规划|等待新的输出|planning-workflow-activity/)
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
 test('产物切换收起对话并隔离草稿，同一澄清不会反复自动展开', () => {
   let current!: ReturnType<typeof useDesignArtifactSelection>
   let renderer: ReactTestRenderer | undefined

@@ -108,7 +108,7 @@ import SessionExecutionLockDock from './components/SessionExecutionLockDock'
 import PlanningHistoryNotice from './components/PlanningHistoryNotice'
 import PlanningTaskNotice from './components/PlanningTaskNotice'
 import { planningTaskBlock } from './planningTaskAdmission'
-import { planningStageAccess, planningStageEntryTransferred, planningSessionOwnsThread, runningDevelopmentSession } from './planningStageAccess'
+import { planningStageAccess, planningStageEntryTransferred, planningSessionOwnsThread, planningHistoryNoticeVisible, runningDevelopmentSession } from './planningStageAccess'
 import { shouldPreserveTechnicalPlanningReply } from '../../service/technicalPlanningConversation'
 import DocPanel from './components/DocPanel'
 import SourcePanel from './components/SourcePanel'
@@ -5778,7 +5778,7 @@ export default function AiChatPanel({
               {!isDesignPhase && recoveryNotice}
 
               {planningStopPending ? (!isDesignPhase ? <PlanningStopNotice /> : null) : planningHistoryOnly ? (
-                <PlanningHistoryNotice access={planningAccess} onReturn={() => {
+                planningHistoryNoticeVisible(activeWorkbenchPhase) ? <PlanningHistoryNotice access={planningAccess} onReturn={() => {
                   const destination = planningAccess.destination
                   if (!destination) return
                   const current = allSessions.find((session) =>
@@ -5789,7 +5789,7 @@ export default function AiChatPanel({
                   } else if (destination !== 'development' && current) {
                     void handleOpenApplicationSession(current.id)
                   } else switchPhase(destination)
-                }} />
+                }} /> : null
               ) : developmentPlanningBlock && !currentSessionExecuting ? (
                 <PlanningTaskNotice block={developmentPlanningBlock} onReturn={handleReturnToCurrentPlanning} />
               ) : showSessionExecutionLock ? (

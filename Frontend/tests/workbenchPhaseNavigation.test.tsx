@@ -6,7 +6,7 @@ import './planningPhaseStability.test'
 import { test } from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import WorkbenchTopBar from '../src/renderer/src/components/WorkbenchTopBar'
-import { planningStageAccess, planningStageEntryTransferred } from '../src/renderer/src/components/AiChatPanel/planningStageAccess'
+import { planningStageAccess, planningStageEntryTransferred, planningHistoryNoticeVisible } from '../src/renderer/src/components/AiChatPanel/planningStageAccess'
 import { planningMessageAgentPhase } from '../src/renderer/src/components/AiChatPanel/components/MessageList/planningMessageWorkflow'
 import { latestApplicationLifecycle } from '../src/renderer/src/service/activeApplicationPlanning'
 import PlanningHistoryNotice from '../src/renderer/src/components/AiChatPanel/components/PlanningHistoryNotice'
@@ -440,6 +440,11 @@ test('真实阶段交接在途时展示同步，完成换绑后恢复当前确�
   const ready = planningStageAccess({ ...input, workflow, pendingStageEntryTransferred: true, enteringStage: true })
   assert.equal(ready.historyOnly, false)
   assert.equal(ready.transitioning, undefined)
+})
+
+test('设计回看隐藏重复历史提示，计划阶段仍保留返回当前会话入口', () => {
+  assert.equal(planningHistoryNoticeVisible('product'), false)
+  assert.equal(planningHistoryNoticeVisible('planning'), true)
 })
 
 test('开发及后续阶段始终关闭需求和计划自由输入，开发入口不随最远阶段关闭', () => {

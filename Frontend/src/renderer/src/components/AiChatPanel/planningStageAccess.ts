@@ -13,6 +13,11 @@ export type PlanningStageAccess = {
   developmentRunning?: boolean
 }
 
+/** 用户已主动回到设计阶段时，顶部计划入口已可返回，不再重复占用抽屉底部历史提示。 */
+export function planningHistoryNoticeVisible(phase: WorkbenchPhase): boolean {
+  return phase !== 'product'
+}
+
 /** 只定位当前应用目录里仍登记的开发运行，切换浏览阶段不会结束或转移该运行。 */
 export function runningDevelopmentSession(
   executions: readonly SessionExecutionEntry[],
