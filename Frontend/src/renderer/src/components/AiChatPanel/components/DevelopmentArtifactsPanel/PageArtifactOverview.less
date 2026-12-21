@@ -77,6 +77,27 @@
     outline-offset: 3px;
   }
 }
+// 接口概览也使用基础页头，仅压缩页面概览。
+.@{class-prefix}-page-artifact-compact {
+  padding-top: 16px;
+  .@{class-prefix}-page-artifact-breadcrumb { margin-bottom: 12px !important; }
+  .@{class-prefix}-page-artifact-page-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    font-size: 20px;
+  }
+  h2 { font-size: 20px; }
+  .ant-btn.@{class-prefix}-page-artifact-start-development:not(:disabled) {
+    color: var(--wb-canvas);
+    background: var(--wb-accent);
+    border-color: var(--wb-accent);
+    &:hover {
+      background: var(--wb-accent-hover);
+      border-color: var(--wb-accent-hover);
+    }
+  }
+}
 .@{class-prefix}-page-artifact-breadcrumb {
   color: var(--wb-text-secondary);
   font-size: 12px;

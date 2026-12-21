@@ -265,6 +265,46 @@ test('切换工作区或页面后不显示旧事实，迟到回执和卸载不�
   }
 })
 
+test('查看完整说明在当前页内下钻，返回概览不重新读取或打开设计稿', async () => {
+  const originalFetch = globalThis.fetch
+  const restore = installRendererDom()
+  let reads = 0
+  let mounted: ReactTestRenderer | undefined
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const { threadId, runId } = JSON.parse(String(init?.body))
+      reads++
+      return response(threadId, runId, 'orders', false, '订单')
+    }
+    await act(async () => {
+      mounted = create(createElement(PageArtifactOverviewPanel, {
+        workspaceRoot: '/workspace', pageId: 'orders', catalog: emptyPageCatalog,
+        onShowDesign: () => assert.fail('不能打开设计稿'), onShowFiles: () => undefined,
+        onEndpointSelect: () => undefined, onConfirmPlan: () => undefined,
+        onShowGenerationDetails: () => undefined, onModifyPage: async () => undefined,
+        onDevelopmentAction: async () => true
+      }))
+    })
+    const root = mounted!.root
+    assert.equal(root.findAllByType('details').length, 0)
+    const open = root.findByProps({ 'aria-label': '页面摘要' }).findByType('button')
+    act(() => open.props.onClick())
+    assert.equal(root.findByType('article').props['aria-label'], '订单 · 页面说明')
+    assert.equal(root.findAllByType(PageArtifactTasks).length, 0)
+    assert.equal(root.findAllByType('details').length, 3)
+    const back = root.findByType(Button)
+    assert.equal(back.props.children, '返回页面概览')
+    act(() => back.props.onClick())
+    assert.equal(root.findByType('article').props['aria-label'], '订单开发概览')
+    assert.equal(root.findAllByType(PageArtifactTasks).length, 1)
+    assert.equal(reads, 1)
+  } finally {
+    await act(async () => mounted?.unmount())
+    globalThis.fetch = originalFetch
+    restore()
+  }
+})
+
 test('同页后台刷新不卸载正文，失败只短暂提示一次，成功后原位更新', async (context) => {
   const originalFetch = globalThis.fetch
   const restore = installRendererDom()

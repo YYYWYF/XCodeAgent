@@ -8,7 +8,7 @@ import { installRendererDom } from './rendererDomHarness'
 import { beginDevelopmentProcess, endDevelopmentProcess, receiveDevelopmentProcess } from '../src/renderer/src/service/developmentProcess'
 import type { VerificationReport } from '../src/renderer/src/service/pageArtifacts'
 import { PageAcceptanceCriteria, PageRelatedEntities } from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactSections'
-import PageArtifactDescription from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactDescription'
+import PageArtifactDescription, { PageArtifactSummary } from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactDescription'
 
 const catalog = { pages: [], outlineLocked: false, onPageSelect: () => undefined }
 const details = { access: '需登录', actions: [], businessRules: [] }
@@ -18,66 +18,23 @@ const criteria = [
   { id: 'filter.sorted', title: '【筛选订单】最新订单排在首位' }
 ]
 
-test('页面说明按实际行高独立展开和收起，三行列表直接显示，宽度改变后重新判断', () => {
-  const restore = installRendererDom()
+test('概览仅展示页面用途、权限和实际数量，完整说明默认展开三组原文', () => {
   const page = {
-    ...details, goal: '在当前页查看订单、查询状态并跟踪处理进度。',
-    informationItems: ['编号', '状态', '金额'].map((label) => ({ id: label, label, description: '' })),
+    ...details, goal: '查看订单与处理进度。', access: '所有访问者，无需登录',
+    informationItems: ['编号 → 订单编号', '状态', '金额'].map((label) => ({ id: label, label, description: '' })),
     businessRules: [{ id: 'order', name: '下单', text: '第一条\n第二条\n第三条\n第四条' }]
   }
-  const goal = { offsetHeight: 96 }
-  const observers = new Set<() => void>()
-  Object.assign(window, {
-    getComputedStyle: () => ({ lineHeight: '24px' }),
-    requestAnimationFrame: (callback: () => void) => callback(),
-    ResizeObserver: class {
-      /** 保存当前栏的测量回调。 */
-      constructor(private measure: () => void) {}
-      /** 模拟开始监听正文尺寸。 */
-      observe(): void { observers.add(this.measure) }
-      /** 取消已卸载栏目的测量。 */
-      disconnect(): void { observers.delete(this.measure) }
-    }
-  })
-  let mounted: ReactTestRenderer | undefined
-  try {
-    act(() => {
-      mounted = create(createElement(PageArtifactDescription, { page, catalog }), {
-        /** 模拟四行正文、含两个间距的三行列表和单行短文。 */
-        createNodeMock: (element) => {
-          if (element.type !== 'div' || !element.props.id) return null
-          const content = element.props.children
-          if (content === page.goal) return goal
-          if (content.type === 'ul') return { offsetHeight: content.props.children.length === 3 ? 80 : 96 }
-          return { offsetHeight: 24 }
-        }
-      })
-    })
-    /** 读取每个开关对应的栏目和当前展开状态。 */
-    const toggles = () => mounted!.root.findAllByType('button').map(({ props }) => [props['aria-label'], props['aria-expanded']])
-    const [purpose, rules] = mounted!.root.findAllByType('button')
-    assert.deepEqual(toggles(), [['展开页面用途', false], ['展开业务规则', false]])
-    // 按钮只显示方向图标，读屏仍可获取动作和栏目名。
-    assert.equal(purpose.children.length, 1)
-    assert.equal(purpose.findByType('svg').props['data-icon'], 'down')
-    act(() => purpose.props.onClick())
-    assert.deepEqual(toggles(), [['收起页面用途', true], ['展开业务规则', false]])
-    assert.equal(purpose.children.length, 1)
-    assert.equal(purpose.findByType('svg').props['data-icon'], 'up')
-    act(() => rules.props.onClick())
-    assert.deepEqual(toggles(), [['收起页面用途', true], ['收起业务规则', true]])
-    act(() => rules.props.onClick())
-    assert.deepEqual(toggles(), [['收起页面用途', true], ['展开业务规则', false]])
-    goal.offsetHeight = 72
-    act(() => observers.forEach((measure) => measure()))
-    assert.deepEqual(toggles(), [['展开业务规则', false]])
-    goal.offsetHeight = 96
-    act(() => observers.forEach((measure) => measure()))
-    assert.deepEqual(toggles(), [['展开页面用途', false], ['展开业务规则', false]])
-  } finally {
-    act(() => mounted?.unmount())
-    restore()
-  }
+  const props = { page, onOpen: () => undefined }
+  const summary = renderToStaticMarkup(createElement(PageArtifactSummary, props))
+  assert.match(summary, /查看订单与处理进度。[\s\S]*无需登录[\s\S]*展示内容 3[\s\S]*用户操作 0[\s\S]*业务规则 1[\s\S]*查看完整说明/)
+  assert.doesNotMatch(summary, /第四条|编号|<details/)
+  const failed = renderToStaticMarkup(createElement(PageArtifactSummary, { ...props, accessError: '权限读取失败' }))
+  assert.match(failed, /role="alert"[\s\S]*权限读取失败/)
+  assert.doesNotMatch(failed, /无需登录/)
+  const full = renderToStaticMarkup(createElement(PageArtifactDescription, { page, catalog }))
+  assert.equal((full.match(/<details[^>]* open=""/g) || []).length, 3)
+  assert.match(full, /<strong>编号<\/strong> → 订单编号/)
+  assert.match(full.replace(/<[^>]+>/g, ''), /展示内容3[\s\S]*编号[\s\S]*用户操作0暂未记录用户操作[\s\S]*业务规则1下单[\s\S]*第四条/)
 })
 
 test('页面和实体链接使用目录身份，组合操作保留步骤、角色和业务原文', () => {
@@ -281,7 +238,7 @@ test('页面说明使用真实用途和信息项，展示内容行没有图标�
     assert.ok(html.includes(label), label)
   }
   assert.equal((html.match(/<li>/g) || []).length, 3)
-  assert.match(html, /订单列表：展示订单编号和状态。/)
+  assert.match(html, /<strong>订单列表<\/strong>：展示订单编号和状态。/)
   assert.ok(html.indexOf('订单列表') < html.indexOf('订单详情'))
   const functions = html.slice(html.indexOf('<ul'), html.indexOf('</ul>'))
   assert.doesNotMatch(functions, /anticon|<svg|<img/)

@@ -19,7 +19,8 @@ import type {
 import { usePageArtifactOverview } from '../../hooks/usePageArtifactOverview'
 import { workbenchWorkflowRunning } from '../../workbenchRunPresentation'
 import PageDevelopmentFlow from './PageDevelopmentFlow'
-import PageArtifactDescription from './PageArtifactDescription'
+import PageArtifactDescription, { PageArtifactSummary } from './PageArtifactDescription'
+import PageArtifactDetailHeader from './PageArtifactDetailHeader'
 import { PageAcceptanceCriteria, PageRelatedEntities } from './PageArtifactSections'
 import type { ApplicationOutlineProps } from '../ApplicationOutline'
 import PageArtifactFiles from './PageArtifactFiles'
@@ -32,6 +33,7 @@ import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigMo
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import './PageArtifactOverview.less'
+import './PageArtifactDescriptionView.less'
 
 type Props = {
   catalog: Pick<ApplicationOutlineProps, 'pages' | 'entities' | 'outlineLocked' | 'onPageSelect' | 'onEntitySelect'>
@@ -91,6 +93,7 @@ export default function PageArtifactOverview({
   onUnitTestDecisionVisibilityChange,
   onConfigureApi
 }: Props): ReactElement {
+  const [showDescription, setShowDescription] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [actionError, setActionError] = useState<DevelopmentIssue>()
   const { overview, error, loading, reload, checkPrerequisites } = usePageArtifactOverview(
@@ -131,6 +134,15 @@ export default function PageArtifactOverview({
       </div>
     )
   const { page, endpoints, files, issues } = overview
+  // 概览按工作区和页面挂载。下钻复用同一份数据，切页时自动回到新页面的概览。
+  if (showDescription) {
+    return (
+      <article className={cx('page-artifact-description-view')} aria-label={page.name + ' · 页面说明'}>
+        <PageArtifactDetailHeader name={page.name} caption="页面说明" onBack={() => setShowDescription(false)} />
+        <PageArtifactDescription page={page} catalog={catalog} accessError={issues.access} />
+      </article>
+    )
+  }
   const processTarget = { workspaceRoot, type: 'page' as const, targetId: pageId }
   const liveBuild = workflow?.summary.phase === 'build' && workbenchWorkflowRunning(workflow)
     ? (workflow.state?.buildExecutionSlice as WorkflowBuildExecutionSlice | undefined)
@@ -185,7 +197,7 @@ export default function PageArtifactOverview({
     return act(false, undefined, false, next)
   }
   return (
-    <article className={cx('page-artifact-overview')} aria-label={page.name + '开发概览'}>
+    <article className={cx('page-artifact-overview', 'page-artifact-compact')} aria-label={page.name + '开发概览'}>
       <p className={cx('page-artifact-breadcrumb')}>
         页面 <span>/</span> {page.name}
       </p>
@@ -250,7 +262,7 @@ export default function PageArtifactOverview({
           <Button icon={<ReloadOutlined />} aria-label="刷新页面开发概览" onClick={reload} />
         </div>
       </header>
-      <PageArtifactDescription page={page} catalog={catalog} accessError={issues.access} />
+      <PageArtifactSummary page={page} accessError={issues.access} onOpen={() => setShowDescription(true)} />
       <div className={cx('page-artifact-main')}>
         {issues.progress ? (
           <Alert

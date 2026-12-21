@@ -1,4 +1,4 @@
-import { ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, EditOutlined, LayoutOutlined, LockOutlined, ReloadOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, CloseOutlined, EditOutlined, LayoutOutlined, LockOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Alert, Button, Spin } from 'antd'
 import type { ReactElement } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -12,6 +12,7 @@ import { WORKBENCH_PHASE_AGENTS } from '../../../../workbenchPhase'
 import UiDesignTemplatePicker from '../../../Welcome/UiDesignTemplatePicker'
 import UiDesignFeedback from '../../../Welcome/UiDesignFeedback'
 import UiDesignPreviewPanel from '../UiDesignPreviewPanel'
+import PageArtifactDetailHeader from './PageArtifactDetailHeader'
 import './PageArtifactDesign.less'
 
 type Props = {
@@ -125,14 +126,8 @@ export default function PageArtifactDesign({ workspaceRoot, page, pages, onBack,
 
   return (
     <section className={cx('page-artifact-design')} aria-label={`${page.label}设计稿`}>
-      <header className={cx('page-artifact-design-header')}>
-        <Button className={cx('page-artifact-design-back')} type="text" icon={<ArrowLeftOutlined />}
-          onClick={onBack}>返回页面概览</Button>
-        <div className={cx('page-artifact-design-identity')}>
-          <strong title={page.label}>{page.label}</strong>
-          <span className={cx('page-artifact-design-caption')}>设计稿</span>
-          <span className={cx('page-artifact-design-status', busy && 'is-busy')}>{statusLabel}</span>
-        </div>
+      <PageArtifactDetailHeader name={page.label} caption="设计稿" onBack={onBack}
+        status={<span className={cx('page-artifact-design-status', busy && 'is-busy')}>{statusLabel}</span>}>
         <div className={cx('page-artifact-design-actions')}>
           <Button icon={<LayoutOutlined />} disabled={disabled || !templatesAvailable}
             onClick={() => setTemplateOpen(true)}>选模板</Button>
@@ -146,7 +141,7 @@ export default function PageArtifactDesign({ workspaceRoot, page, pages, onBack,
           {busy ? <Button danger disabled={submitting} loading={cancellation.stopping.includes(page.pageId)}
             onClick={() => void cancellation.cancel(page.pageId)}>停止</Button> : null}
         </div>
-      </header>
+      </PageArtifactDetailHeader>
       {error || cancellation.error ? <Alert type="error" showIcon message={error || cancellation.error} /> : null}
       {status === 'generation_failed' || status === 'cancelled' ?
         <Alert showIcon type="warning" message={status === 'cancelled' ? '已停止生成' : '设计稿生成失败，可重新生成。'} /> : null}
