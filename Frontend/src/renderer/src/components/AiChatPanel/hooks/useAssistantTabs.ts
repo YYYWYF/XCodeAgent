@@ -21,12 +21,6 @@ export type AssistantTab =
       pageLabel: string
     }
   | {
-      type: 'temporary'
-      key: string
-      label: string
-      sessionId: string
-    }
-  | {
       type: 'workflow-plan'
       key: string
       label: string
@@ -145,7 +139,7 @@ export function useAssistantTabs(
     [commit, view]
   )
 
-  /** 删除会话时移除它在各产物和对话管理中打开的所有标签。 */
+  /** 删除会话时移除它在各产物中打开的所有标签。 */
   const closeSessionTabs = useCallback((sessionId: string): void => {
     for (const [targetView, current] of Object.entries(stateRef.current.views)) {
       for (const tab of current.tabs) {
@@ -168,7 +162,7 @@ export function useAssistantTabs(
   )
   return {
     tabs,
-    // 隐藏的临时问答仍挂载在原位置，避免切换产物时丢掉未发送的输入。
+    // 跨产物保留已打开的接口调试面板。
     allTabs: Array.from(
       new Map(
         Object.values(views)

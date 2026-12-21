@@ -115,7 +115,6 @@ import SourcePanel from './components/SourcePanel'
 import StageOutputPanel from './components/StageOutputPanel'
 import DevelopmentArtifactsPanel from './components/DevelopmentArtifactsPanel'
 import PageTaskPlanPanel from './components/DevelopmentArtifactsPanel/PageTaskPlanPanel'
-import TemporaryChatOverlay from './components/TemporaryChatOverlay'
 import { useTemporaryChats } from './components/SessionSidebar/useTemporaryChats'
 import { assistantConversationLabel, useAssistantTabs } from './hooks/useAssistantTabs'
 import type { AssistantTab, ConversationTab } from './hooks/useAssistantTabs'
@@ -3280,11 +3279,6 @@ export default function AiChatPanel({
     `api:${target.apiContractId}:${target.endpointId}`)
     setRightPanelLayout('split')
   }
-  /** 临时问答使用同一右侧标签容器，不再遮盖左侧应用产物。 */
-  const openTemporaryChatTab = (sessionId: string): void => {
-    assistantTabs.openTab({ type: 'temporary', key: `temporary:${sessionId}`, sessionId, label: '临时会话' })
-    setRightPanelLayout('split')
-  }
   const activePageTitle =
     activePageOption?.label || application.defaultPage || application.pages?.[0] || '页面'
   const activePage = useMemo(
@@ -4503,7 +4497,7 @@ export default function AiChatPanel({
     setPageModificationFocusRequest((value) => value + 1)
   }
 
-  /** 标签切换仅选择现有会话，计划和临时问答不改变正式 Workflow 的归属。 */
+  /** 标签切换仅选择现有会话，计划和工具标签不改变正式 Workflow 的归属。 */
   const activateAssistantTab = (tab: AssistantTab | undefined): void => {
     if (tab?.type === 'field-mapping') {
       setApiDesignConfigTarget(tab.target)
@@ -4520,7 +4514,7 @@ export default function AiChatPanel({
 
   const activateAssistantTabRef = useRef(activateAssistantTab)
   activateAssistantTabRef.current = activateAssistantTab
-  /** 切回产物时沿原标签切换行为显示此前选中的会话，计划和临时问答只改变显隐。 */
+  /** 切回产物时沿原标签切换行为显示此前选中的会话，计划和工具标签只改变显隐。 */
   useLayoutEffect(() => {
     if (workspaceOnLeft) activateAssistantTabRef.current(assistantTabs.activeTab)
   }, [workspaceOnLeft, artifactView, assistantTabs.activeTab?.key, activeSessionId, loadingSessions])
@@ -4532,7 +4526,6 @@ export default function AiChatPanel({
     /** 保留未能停止或删除的标签，让用户可以重试。 */
     const close = async (): Promise<void> => {
       if (session && isModificationSession(session)) await handleDeleteSession(session.id)
-      if (tab?.type === 'temporary') temporaryChats.deleteSession(tab.sessionId)
       activateAssistantTab(assistantTabs.closeTab(key))
     }
     const running = session && (displayedSessionRunStates[session.id] || sessionExecutions.some((entry) =>
@@ -5460,11 +5453,7 @@ export default function AiChatPanel({
         <div className={cx('ai-chat-assistant', isDesignPhase && (designArtifactView.conversationOpen
           ? 'design-conversation-visible' : 'design-conversation-hidden'))}>
           <SessionSidebar
-            temporaryChats={{ ...temporaryChats, deleteSession: (sessionId) => {
-              temporaryChats.deleteSession(sessionId)
-              activateAssistantTab(assistantTabs.closeTab(`temporary:${sessionId}`))
-            } }}
-            onOpenTemporaryChatInPanel={workspaceOnLeft ? openTemporaryChatTab : undefined}
+            temporaryChats={temporaryChats}
             planningCatalogStatus={planningCatalogStatus}
             onPlanningCatalogRetry={onPlanningCatalogRetry}
             activeSessionId={activeSessionId}
@@ -5499,8 +5488,7 @@ export default function AiChatPanel({
             historyReadOnly={planningHistoryOnly}
             sessionRunStates={displayedSessionRunStates}
             sessions={sessions}
-            // 需求、计划和开发阶段都可查看历史，开发会话由具体业务入口创建。
-            historyEnabled={isApplicationPlanningPhase || activeWorkbenchPhase === 'development'}
+            workbenchPhase={activeWorkbenchPhase}
             settingsActive={activeView === 'settings'}
             skillsActive={activeView === 'skills'}
             theme={theme}
@@ -5515,14 +5503,10 @@ export default function AiChatPanel({
               </header> : null}
               {workspaceOnLeft && <RightPanelTabs<string>
                 ariaLabel="会话与任务计划"
-                tabs={assistantTabs.tabs.map((tab) => {
-                  const temporary = tab.type === 'temporary'
-                    ? temporaryChats.sessions.find((session) => session.id === tab.sessionId) : undefined
-                  return { key: tab.key, available: true, closable: true,
-                    label: temporary ? temporary.messages.find((item) => item.role === 'user')?.content
-                      || `临时会话 ${temporary.number}` : tab.label,
-                    pending: tab.type === 'page-task-plan' || tab.type === 'workflow-plan' }
-                })}
+                tabs={assistantTabs.tabs.map((tab) => ({
+                  key: tab.key, available: true, closable: true, label: tab.label,
+                  pending: tab.type === 'page-task-plan' || tab.type === 'workflow-plan'
+                }))}
                 active={assistantTabs.activeTab?.key}
                 onChange={(key) => activateAssistantTab(assistantTabs.selectTab(key))}
                 onCloseTab={closeAssistantTab}
@@ -5530,15 +5514,6 @@ export default function AiChatPanel({
               {workspaceOnLeft && <DevelopmentToolPanels key={workspaceRoot}
                 active={assistantTool?.type} debugOpened={internalDebugAllowed && assistantTabs.allTabs.some((tab) => tab.type === 'internal-api-debug')}
                 mapping={fieldMappingPanelProps} debug={internalDebugPanelProps} />}
-              {workspaceOnLeft && assistantTabs.allTabs.filter((tab) => tab.type === 'temporary').map((tab) => {
-                const session = temporaryChats.sessions.find((item) => item.id === tab.sessionId)
-                return session ? <div key={tab.key} className={cx('assistant-temporary-content')}
-                  style={{ display: assistantTabs.activeTab?.key === tab.key ? 'flex' : 'none' }}>
-                  <TemporaryChatOverlay embedded session={session}
-                    onBack={() => closeAssistantTab(tab.key)} onClose={() => closeAssistantTab(tab.key)}
-                    onSend={(request) => temporaryChats.sendMessage(session.id, request)} />
-                </div> : null
-              })}
               {assistantTool ? null : pagePlanView ? (
                 <PageTaskPlanPanel
                   key={JSON.stringify([workspaceRoot, pagePlanView.apiContractId, pagePlanView.pageId])}
@@ -5567,8 +5542,7 @@ export default function AiChatPanel({
                     confirmationDisabled={loading || workspaceBusy || !dagConfirmationHasIdentity}
                     onConfirmationSubmit={(action) => { void handlePinnedDagConfirmation(action) }} />
                 ) : <p role="status">当前没有待确认任务。</p>
-              ) : workspaceOnLeft && assistantTabs.activeTab?.type === 'temporary' ? null
-                : workspaceOnLeft && !assistantTabs.activeTab ? null
+              ) : workspaceOnLeft && !assistantTabs.activeTab ? null
                 : workspaceOnLeft && loadingSessions ? (
                   <p role="status">正在切换会话…</p>
                 ) : (

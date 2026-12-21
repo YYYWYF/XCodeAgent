@@ -335,7 +335,7 @@ class PageDevelopmentTests(PageArtifactTests):
 class PageDevelopmentConfirmationTests(unittest.IsolatedAsyncioTestCase):
     """从真实生成文件经过页面 AG-UI 入口验证确认，不替换规划输入组装或确认 authority。"""
 
-    async def pending_page(self, scope=None, *, shared=False):
+    async def pending_page(self, scope=None, *, shared=False, owner_session_id="old-session"):
         """只用固定模型输出生成真实 Pending，正式文件、扫描及后续确认均走生产实现。"""
         from pathlib import Path
         from tests.dag_planning_baseline_fixtures import project_plan, formal_artifacts, workspace_snapshot, write_json, write_confirmed_endpoint_designs
@@ -414,7 +414,7 @@ class PageDevelopmentConfirmationTests(unittest.IsolatedAsyncioTestCase):
         snapshot_path = write_json(fixture.workspace, ".devagentstudio/cache/workspace-snapshot.json", workspace_snapshot())
         state = {"workspace": str(fixture.workspace), "project_plan": plan,
                  "workspace_snapshot_path": str(snapshot_path), "build_execution_scope": scope or {"type": "page", "targetId": "orders"},
-                 "owner_session_id": "old-session", "active_run_id": "old-run", "active_thread_id": "old-thread"}
+                 "owner_session_id": owner_session_id, "active_run_id": "old-run", "active_thread_id": "old-thread"}
         from app.graph.nodes.api_design import api_design_readiness_gate
         from app.services.development_stage_status import record_development_node_status
         gate = api_design_readiness_gate(state)

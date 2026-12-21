@@ -10,6 +10,7 @@ import {
 import { renderToStaticMarkup } from 'react-dom/server'
 import BrowserPreviewPanel from '../src/renderer/src/components/BrowserPreviewPanel/BrowserPreviewPanel'
 import FreeChatHistory from '../src/renderer/src/components/AiChatPanel/components/SessionSidebar/FreeChatHistory'
+import SessionSidebar from '../src/renderer/src/components/AiChatPanel/components/SessionSidebar'
 import {
   beginOptimisticSkillSend,
   normalizeChatSkills,
@@ -65,6 +66,8 @@ import {
 import { normalizePersistentSessionMessage } from '../src/main/sessionMessageNormalization'
 import {
   chatSessionToSummary,
+  getPersistedActiveSessionId,
+  setPersistedActiveSessionId,
   normalizeMessageSkills,
   normalizeDevelopmentTarget,
   normalizeRevisionSessionContext
@@ -100,7 +103,36 @@ import type {
   WorkflowRunPayload
 } from '../src/renderer/src/typings'
 
-test('开发阶段常规对话隐藏新建入口，仍保护当前会话并允许删除历史会话', () => {
+test('仅开发阶段隐藏对话管理，其它阶段保留原入口和工作台快捷操作', () => {
+  /** 仅校验入口渲染，不触发导航。 */
+  const noop = (): void => undefined
+  for (const workbenchPhase of ['product', 'planning', 'development', 'test', 'review', 'acceptance', 'release'] as const) {
+    const dataSourcesEnabled = workbenchPhase !== 'product' && workbenchPhase !== 'planning'
+    const markup = renderToStaticMarkup(createElement(SessionSidebar, {
+      workbenchPhase, loadingSessions: false, sessions: [], sessionRunStates: {}, theme: 'light',
+      temporaryChats: { sessions: [], createSession: () => 'temporary', deleteSession: noop, sendMessage: async () => undefined },
+      sessionCreationDisabled: false, onDeleteSession: async () => undefined, onOpenSession: async () => undefined,
+      forceCollapsed: true, apiContracts: [], pages: [], pageTree: [], entities: [],
+      dataSourcesEnabled, dataSourcesActive: false, externalApisActive: false,
+      runiuApisActive: false, runiuEnabled: true, workspaceRoot: 'workspace', settingsActive: false, skillsActive: false,
+      outlineLocked: false, selectedApiEndpointKey: '', selectedEntityId: '', selectedPageId: '',
+      onApiEndpointSelect: noop, onEntitySelect: noop, onPageSelect: noop, onReturnWelcome: noop,
+      onShowDataSources: noop, onShowExternalApis: noop, onShowRuniuApis: noop,
+      onShowSettings: noop, onShowSkills: noop
+    }))
+    if (workbenchPhase === 'development') {
+      assert.doesNotMatch(markup, /对话管理|新建对话|临时对话|data-history-toggle/)
+    } else {
+      assert.match(markup, /aria-label="打开对话管理"/)
+    }
+    assert.match(markup, /title="设置"/)
+    assert.equal(markup.includes('title="数据源"'), dataSourcesEnabled)
+    assert.equal(markup.includes('title="外部 API"'), dataSourcesEnabled)
+    assert.equal(markup.includes('title="孺牛 API 开发"'), dataSourcesEnabled)
+  }
+})
+
+test('计划阶段常规对话仍保护当前会话并允许删除历史会话', () => {
   for (const theme of ['light', 'dark'] as const) {
     for (const activeSessionId of ['viewed', 'history']) {
       const sessions: ComponentProps<typeof FreeChatHistory>['sessions'] = [
@@ -109,7 +141,7 @@ test('开发阶段常规对话隐藏新建入口，仍保护当前会话并允�
         id,
         title: id,
         editorMode: 'frontend',
-        workbenchPhase: 'development',
+        workbenchPhase: 'planning',
         workflowId: 'application',
         threadId: `thread-${id}`,
         createdAt: 1,
@@ -178,6 +210,7 @@ test('验收预览禁用元素审查，移除设备切换并保留页面导航�
 Object.defineProperty(globalThis, 'window', {
   configurable: true,
   value: {
+    matchMedia: () => ({ matches: false }),
     localStorage: {
       getItem: (key: string): string | null => testLocalStorage.get(key) ?? null,
       removeItem: (key: string): void => {
@@ -352,9 +385,18 @@ test('页面和 Endpoint 开发目标严格规范化并投影到 Workflow scope'
       apiContractId: 'products-api'
     }
   })
-  // 自由会话和临时对话浮层都不声明目标，因此不会投影出正式开发 scope。
+  // 自由会话未声明目标时，因此不会投影出正式开发 scope。
   assert.equal(normalizeDevelopmentTarget(undefined), undefined)
   assert.deepEqual(developmentTargetWorkflowFields(undefined), {})
+})
+
+test('开发会话不写入跨重启选择，规划会话仍保留', () => {
+  setPersistedActiveSessionId('app', 'frontend', 'planning', 'plan')
+  setPersistedActiveSessionId('app', 'frontend', 'development', 'dev')
+  assert.equal(getPersistedActiveSessionId('app', 'frontend', 'planning'), 'plan')
+  assert.equal(getPersistedActiveSessionId('app', 'frontend', 'development'), undefined)
+  assert.equal(testLocalStorage.has('devagentstudio:active-session:app:frontend:development'), false)
+  setPersistedActiveSessionId('app', 'frontend', 'planning', undefined)
 })
 
 test('会话摘要和运行时身份保留不可变开发目标', () => {

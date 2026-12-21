@@ -1,3 +1,4 @@
+import { clearDevelopmentExecution } from './developmentSessionCleanup'
 import { stopProjectPreviewViaAgUi } from './projectPreviewControl'
 import { cancelStartupUpdate, focusStartupUpdate, runStartupUpdate } from './appUpdate/window'
 import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, Notification } from 'electron'
@@ -19,7 +20,7 @@ import { getBackendBaseUrl, isBackendTelemetryEnabled, startBackendService, stop
 import { installDesignRuntimeProtocol, registerDesignRuntimeScheme } from './designRuntimeProtocol'
 import { normalizePersistentSessionMessage } from './sessionMessageNormalization'
 import { readStoredSession, readStoredSessionSummary, saveStoredSession } from './sessionStorage'
-import { clearApplicationSessions, closeSessionStorage, mutateSession, reopenSessionStorage } from './applicationSessions'
+import { clearApplicationSessions, closeSessionStorage, mutateSession, reopenSessionStorage, sessionMutationKey, trackDevelopmentThread } from './applicationSessions'
 import { setupApplicationSettingsIpc } from './applicationSettings'
 import { setupClipboardIpc } from './clipboard'
 import { setupDesktopNotificationIpc } from './desktopNotification'
@@ -1651,6 +1652,14 @@ function setupSessionStorageIpc(): void {
     return { ...result, session: normalizeStoredSessionPage(result.session) }
   })
 
+  // 工作区和线程只用于定位清理文件，不创建聊天会话，也不改变任务计划的归属。
+  ipcMain.handle('sessions:track-development-thread', async (_event, payload = {}) => {
+    const workspaceRoot = resolveWorkspaceRoot(payload.workspaceRoot)
+    const threadId = assertSessionId(payload.threadId)
+    const id = 'thread-' + threadId
+    await trackDevelopmentThread(getSessionFile(workspaceRoot, payload.editorMode, id), { workspaceRoot, id, threadId })
+  })
+
   ipcMain.handle('sessions:create', async (_event, payload = {}) => {
     const result = await createChatSession(payload.workspaceRoot, payload.session)
     return { ok: true, ...result }
@@ -1953,8 +1962,6 @@ async function initializePrimaryApplication(): Promise<boolean> {
   }
 
   if (!(await clearAuthStateBeforeStartup())) return false
-  // 刷新 Renderer 不经过这里；真正新启动才清理上次异常退出留下的修改对话。
-  await clearApplicationSessions(getSessionStorageRoot(), readStoredSessionSummary)
 
   setupApplicationSettingsIpc()
   let backendStartupPromise: Promise<string> | undefined
@@ -2000,6 +2007,8 @@ async function initializePrimaryApplication(): Promise<boolean> {
   // IPC test
   ipcMain.on('ping', () => console.log('pong'))
   const backendBaseUrl = await ensureBackendReady()
+  // 真正启动时先清理上次异常退出的开发现场，再开放会话读取。
+  await clearDevelopmentSessions()
   console.log(`DevAgent Studio backend URL: ${backendBaseUrl}`)
   setupApplicationStorageIpc()
   setupDesktopNotificationIpc(ipcMain, Notification, () => mainWindow, openAuthenticatedWindow, {
@@ -2072,6 +2081,23 @@ if (!hasSingleInstanceLock) {
 let quitCleanupCompleted = false
 let quitCleanupStarted = false
 
+/** 只允许当前环境、工作区和会话文件一致的开发记录触发后端清理。 */
+async function clearDevelopmentSessions(): Promise<void> {
+  try {
+    await clearApplicationSessions(getSessionStorageRoot(), readStoredSessionSummary, async (session, file) => {
+      const mode = path.basename(path.dirname(file))
+      const expected = getSessionFile(session.workspaceRoot, mode, session.id)
+      if (sessionMutationKey(expected) !== sessionMutationKey(file)) {
+        throw new Error('开发会话与工作区目录不匹配。')
+      }
+      await clearDevelopmentExecution(getBackendBaseUrl(), session)
+    })
+  } catch (error) {
+    recordDiagnosticError('development_session_cleanup_failed', error)
+    console.error('开发会话清理未完成', error)
+  }
+}
+
 /** 在应用退出前清除认证状态并停止本地后端服务。 */
 async function cleanupBeforeQuit(): Promise<void> {
   await closeSessionStorage()
@@ -2087,17 +2113,11 @@ async function cleanupBeforeQuit(): Promise<void> {
     console.error('Failed to stop generated project previews', error)
   }
 
+  await clearDevelopmentSessions()
   try {
     await stopBackendService()
   } catch (error) {
     console.error('Failed to stop backend service', error)
-  }
-
-  try {
-    await clearApplicationSessions(getSessionStorageRoot(), readStoredSessionSummary)
-  } catch (error) {
-    recordDiagnosticError('modification_session_cleanup_failed', error)
-    console.error('Failed to clear modification sessions', error)
   }
 }
 

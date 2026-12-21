@@ -170,6 +170,8 @@ export function getPersistedActiveSessionId(
   editorMode: EditorMode,
   phase: WorkbenchPhase,
 ): string | undefined {
+  // 开发阶段的当前选择只由本次工作台运行维护。
+  if (phase === 'development') return undefined;
   const sessionId = window.localStorage.getItem(
     activeSessionStorageKey(applicationId, editorMode, phase),
   );
@@ -184,7 +186,7 @@ export function setPersistedActiveSessionId(
   sessionId: string | undefined,
 ): void {
   const key = activeSessionStorageKey(applicationId, editorMode, phase);
-  const normalizedSessionId = sessionId?.trim() || '';
+  const normalizedSessionId = phase === 'development' ? '' : sessionId?.trim() || '';
   if (normalizedSessionId) window.localStorage.setItem(key, normalizedSessionId);
   else window.localStorage.removeItem(key);
 }

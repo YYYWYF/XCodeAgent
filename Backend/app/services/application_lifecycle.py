@@ -896,8 +896,9 @@ def end_workbench_execution(
     *,
     run_id: str,
     missing_ok: bool = False,
+    preserve_formal_revision: bool = False,
 ) -> ApplicationLifecycle:
-    """终止当前计划并释放资源锁，结束后不保存继续凭据。"""
+    """移除执行并释放资源锁，桌面退出时保留仍需用户处理的正式修订。"""
 
     path = application_lifecycle_path(workspace)
     with _application_lifecycle_lock(path):
@@ -918,7 +919,7 @@ def end_workbench_execution(
             current=current,
             executions=remaining,
             resource_locks=_resource_locks_without_run(current.resource_locks, run_id),
-            clear_active_formal_revision=execution_belongs_to_active_revision(
+            clear_active_formal_revision=not preserve_formal_revision and execution_belongs_to_active_revision(
                 current,
                 ending_execution,
             ),

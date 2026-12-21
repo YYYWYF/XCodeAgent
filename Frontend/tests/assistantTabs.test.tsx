@@ -4,7 +4,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import RightPanelTabs from '../src/renderer/src/components/AiChatPanel/components/RightPanelTabs'
-import TemporaryChatOverlay from '../src/renderer/src/components/AiChatPanel/components/TemporaryChatOverlay'
 import {
   assistantConversationLabel,
   useAssistantTabs
@@ -135,16 +134,16 @@ test('计划可关闭并从入口重新打开，多次打开不重复，其他�
   try {
     await act(async () => tabs.openTab(chat))
     await act(async () =>
-      tabs.openTab({ type: 'temporary', key: 'temp', sessionId: 'temp', label: '临时问答' })
+      tabs.openTab({ type: 'conversation', key: 'chat:b', sessionId: 'b', label: '修改按钮' })
     )
     await act(async () => tabs.openTab(plan))
     await act(async () => tabs.openTab(plan))
     assert.equal(tabs!.tabs.length, 3)
     await act(async () => tabs.closeTab(plan.key))
-    assert.equal(tabs!.activeTab?.key, 'temp')
+    assert.equal(tabs!.activeTab?.key, 'chat:b')
     assert.deepEqual(
       tabs!.tabs.map((item) => item.key),
-      ['chat:a', 'temp']
+      ['chat:a', 'chat:b']
     )
     await act(async () => tabs.openTab(plan))
     assert.equal(tabs!.activeTab?.type, 'page-task-plan')
@@ -217,21 +216,6 @@ test('空目录不自动弹出新会话，手动打开后首轮发送替换草�
   }
 })
 
-test('临时会话嵌入右侧时没有浮层返回和关闭按钮', () => {
-  const html = renderToStaticMarkup(
-    createElement(TemporaryChatOverlay, {
-      embedded: true,
-      session: { id: 'temp', number: 1, messages: [], isRunning: false },
-      onBack: () => undefined,
-      onClose: () => undefined,
-      onSend: async () => undefined
-    })
-  )
-  assert.match(html, /temporary-chat-panel/)
-  assert.match(html, /临时对话消息/)
-  assert.doesNotMatch(html, /返回对话管理|关闭临时对话|temporary-chat-header/)
-})
-
 test('会话标签取首条用户消息，空白会话使用任务名称', () => {
   assert.equal(assistantConversationLabel([], '生成任务'), '生成任务')
   assert.equal(
@@ -261,7 +245,7 @@ test('切换产物隐藏整组会话和计划，切回后保留原选中标签',
   try {
     await act(async () => tabs.openTab(chat))
     await act(async () =>
-      tabs.openTab({ type: 'temporary', key: 'temp:a', sessionId: 'temp:a', label: '页面 A 问答' })
+      tabs.openTab({ type: 'conversation', key: 'modify:a', sessionId: 'modify:a', label: '页面 A 修改' })
     )
     await act(async () => tabs.openTab(plan))
     await act(async () => root!.update(createElement(Probe, { view: 'page:b' })))
@@ -277,7 +261,7 @@ test('切换产物隐藏整组会话和计划，切回后保留原选中标签',
     await act(async () => root!.update(createElement(Probe, { view: 'page:a' })))
     assert.deepEqual(
       tabs!.tabs.map((item) => item.key),
-      [chat.key, 'temp:a', plan.key]
+      [chat.key, 'modify:a', plan.key]
     )
     assert.equal(tabs!.activeTab?.key, plan.key)
   } finally {
@@ -302,7 +286,7 @@ test('创建动作完成前切走，稍后打开的会话仍保留在点击时�
     await act(async () => openAtClick(chat))
     assert.deepEqual(tabs!.tabs, [])
     await act(async () =>
-      tabs.openTab({ type: 'temporary', key: 'temp:b', sessionId: 'temp:b', label: '接口 B 问答' })
+      tabs.openTab({ type: 'conversation', key: 'modify:b', sessionId: 'modify:b', label: '接口 B 修改' })
     )
     await act(async () => root!.update(createElement(Probe, { view: 'page:a' })))
     assert.deepEqual(
@@ -312,9 +296,9 @@ test('创建动作完成前切走，稍后打开的会话仍保留在点击时�
     await act(async () => root!.update(createElement(Probe, { view: 'api:b' })))
     assert.deepEqual(
       tabs!.tabs.map((item) => item.key),
-      ['temp:b']
+      ['modify:b']
     )
-    assert.equal(tabs!.activeTab?.key, 'temp:b')
+    assert.equal(tabs!.activeTab?.key, 'modify:b')
   } finally {
     await act(async () => root?.unmount())
   }

@@ -19,10 +19,16 @@ test('计划确认成功即通知关闭，开发继续运行；拒绝确认或�
   let receive!: NonNullable<SendWorkflowMessageOptions['onWorkflow']>
   let finish!: () => void
   let closed = 0
+  const tracked = new Set<string>()
+  Object.assign(window, { devAgentStudio: { sessions: {
+    /** 记录实际提交前已登记的无会话开发线程。 */
+    trackDevelopmentThread: async ({ threadId }: { threadId: string }) => { tracked.add(threadId) }
+  } } })
   // Build 首帧的摘要可能尚未带入正式计划，开始事件已证明确定性确认通过。
   const workflow: WorkflowRunPayload = { runId: 'new-run', threadId: 'new-thread',
     events: [{ type: 'workflow.node.started', nodeName: 'build', status: 'running' }], summary: {} }
   AgUiChatSession.prototype.sendMessage = async function (_message, options) {
+    assert.ok(tracked.has(this.threadId))
     receive = options.onWorkflow!
     await new Promise<void>((resolve) => { finish = resolve })
     return { threadId: this.threadId, runId: 'new-run', answer: '', toolCalls: [], processSteps: [] }

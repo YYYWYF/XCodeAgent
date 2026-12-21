@@ -30,6 +30,7 @@ from app.services.application_lifecycle import (
     load_application_lifecycle,
 )
 from app.persistence.checkpoints import delete_workflow_checkpoints_for_threads
+from app.persistence.execution_recovery import delete_session_execution_records, session_execution_threads
 from app.protocols.workflow.run_control import workflow_run_registry
 from app.services.build_task_plan_lifecycle import (
     release_session_owned_pending_build_task_plan,
@@ -72,6 +73,7 @@ class ApplicationLifecycleAction(BaseModel):
         "release_session_pending",
         "cleanup_session_failed_executions",
         "prepare_session_deletion",
+        "clear_development_session",
         "skip_entity_development",
         "register_managed_database",
         "end_planning_execution",
@@ -111,11 +113,13 @@ class ApplicationLifecycleAction(BaseModel):
                 raise ValueError("初始化应用必须提供应用身份和完整配置。")
             validate_application_configuration(self.configuration)
             self.configuration["authorization"]["initialAdministratorSubjects"] = validate_new_admins(self.configuration["authorization"]["initialAdministratorSubjects"])
-        if self.action in {"release_session_pending", "cleanup_session_failed_executions", "prepare_session_deletion"}:
+        session_cleanup = self.action in {"prepare_session_deletion", "clear_development_session"}
+        if (self.action in {"prepare_session_deletion", "release_session_pending", "cleanup_session_failed_executions"}
+                or (self.action == "clear_development_session" and self.session_id is not None)):
             if not str(self.session_id or "").strip():
                 raise ValueError(f"{self.action} 必须提供合法非空的 sessionId。")
-        if self.action == "prepare_session_deletion" and not str(self.session_thread_id or "").strip():
-            raise ValueError("prepare_session_deletion 必须提供 sessionThreadId。")
+        if session_cleanup and not str(self.session_thread_id or "").strip():
+            raise ValueError(f"{self.action} 必须提供 sessionThreadId。")
         if self.action in {"get", "workspace_attach", "prepare_document_review"} and (self.session_id is not None or self.session_thread_id is not None):
             if not str(self.session_id or "").strip() or not str(self.session_thread_id or "").strip():
                 raise ValueError("会话结果读取必须同时提供 sessionId 和 sessionThreadId。")
@@ -161,6 +165,7 @@ def application_lifecycle_capabilities() -> dict[str, Any]:
             "release_session_pending",
             "cleanup_session_failed_executions",
             "prepare_session_deletion",
+            "clear_development_session",
             "skip_entity_development",
             "register_managed_database",
             "end_planning_execution",
@@ -226,16 +231,25 @@ async def _prepare_session_deletion(request: ApplicationLifecycleAction) -> Any:
     state = load_application_lifecycle(workspace)
     if state is None:
         raise ApplicationLifecycleMissingError("application-lifecycle.json 不存在。")
+    # 产物概览的独立线程没有会话，只能收口指定线程的页面或 API 执行。
     owned = {
         run_id: execution
         for run_id, execution in state.active_executions.items()
-        if execution.owner_session_id == session_id
+        if (execution.owner_session_id == session_id if session_id else
+            execution.owner_session_id is None and execution.thread_id == request.session_thread_id
+            and execution.scope in {"page", "endpoint"})
     }
     thread_ids = {request.session_thread_id or ""} | {
         execution.thread_id for execution in owned.values()
     }
-    for execution in state.active_executions.values():
-        if execution.owner_session_id != session_id and execution.thread_id in thread_ids:
+    # 只有开发阶段退出清理才追踪已结束的独立线程，手动删除仍按原会话范围处理。
+    development_cleanup = request.action == "clear_development_session"
+    recorded_runs: dict[str, str] = {}
+    if development_cleanup:
+        recorded_runs = await session_execution_threads(workspace, session_id, thread_ids)
+        thread_ids.update(recorded_runs.values())
+    for run_id, execution in state.active_executions.items():
+        if run_id not in owned and execution.thread_id in thread_ids:
             raise RuntimeError("该 Graph 线程仍由其它会话使用，不能删除 checkpoint。")
     for thread_id in thread_ids:
         workflow_run_registry.begin_thread_deletion(workspace, thread_id)
@@ -248,20 +262,26 @@ async def _prepare_session_deletion(request: ApplicationLifecycleAction) -> Any:
             )
             if result["remainingRunIds"] or result["remainingProcessIds"]:
                 raise RuntimeError(f"会话运行或子进程仍未退出：{result}")
-        await asyncio.to_thread(
-            release_session_owned_pending_build_task_plan,
-            {"workspace": workspace},
-            owner_session_id=session_id,
-        )
-        for run_id in owned:
+        # 退出只丢弃会话现场。草稿及其详细设计由产物确认入口继续读取，不写放弃标记。
+        if not development_cleanup:
             await asyncio.to_thread(
-                end_workbench_execution, workspace, run_id=run_id, missing_ok=True
+                release_session_owned_pending_build_task_plan,
+                {"workspace": workspace},
+                owner_session_id=session_id,
             )
+        for run_id in owned.keys() | recorded_runs.keys():
+            if run_id in owned:
+                await asyncio.to_thread(
+                    end_workbench_execution, workspace, run_id=run_id, missing_ok=True,
+                    preserve_formal_revision=development_cleanup,
+                )
             await asyncio.to_thread(best_effort_delete_planning_recovery, workspace, run_id)
-        # run 已退出且 Pending/lifecycle 已收口，此后不再允许其 checkpoint 被写回。
+        # 线程已退出并释放占用，此后不再允许其 checkpoint 被写回。
         await delete_workflow_checkpoints_for_threads(
             workspace=workspace, thread_ids=thread_ids
         )
+        if development_cleanup:
+            await delete_session_execution_records(workspace, session_id, thread_ids)
         refreshed = load_application_lifecycle(workspace)
         if refreshed is None:
             raise ApplicationLifecycleMissingError("会话删除后缺少 lifecycle。")
@@ -427,9 +447,11 @@ def build_application_lifecycle_ag_ui_stream(
                 request.session_id or "",
             )
             message = "已收口当前 Session 已删除后遗留的失败 Workflow execution。"
-        elif request.action == "prepare_session_deletion":
+        elif request.action in {"prepare_session_deletion", "clear_development_session"}:
             state = await _prepare_session_deletion(request)
-            message = "会话运行和 checkpoint 已清理，可以删除本地记录。"
+            message = ("开发会话已清理，保留开发进度和待确认计划。"
+                       if request.action == "clear_development_session"
+                       else "会话运行和 checkpoint 已清理，可以删除本地记录。")
         elif request.action == "skip_entity_development":
             from app.services.entity_development_skip import skip_entity_development
 
@@ -525,12 +547,12 @@ def build_application_lifecycle_ag_ui_stream(
         return AgUiActionResult(data=data, message=message)
 
     action = str(resolved_input.get("action") or "")
-    # 删除准备必须能停止目标会话的预览维护运行，不能先被维护互斥挡住。
-    guarded_workspace = (
-        None
-        if action in {"get", "workspace_attach", "prepare_document_review", "prepare_session_deletion", "end_planning_execution"}
-        else str(resolved_input.get("workspaceRoot") or "") or None
-    )
+    # 会话清理必须能停止目标会话的预览维护运行，不能先被维护互斥挡住。
+    register_run = action not in {
+        "get", "workspace_attach", "prepare_document_review", "prepare_session_deletion",
+        "clear_development_session", "end_planning_execution",
+    }
+    guarded_workspace = (str(resolved_input.get("workspaceRoot") or "") or None) if register_run else None
     return build_ag_ui_action_stream(
         payload=payload,
         event_name=APPLICATION_LIFECYCLE_EVENT_NAME,
@@ -541,5 +563,5 @@ def build_application_lifecycle_ag_ui_stream(
         error_data=lambda _exc: {"action": resolved_input.get("action")},
         accept=accept,
         workspace_root=guarded_workspace,
-        register_workspace_run=action not in {"get", "workspace_attach", "prepare_document_review", "prepare_session_deletion", "end_planning_execution"},
+        register_workspace_run=register_run,
     )

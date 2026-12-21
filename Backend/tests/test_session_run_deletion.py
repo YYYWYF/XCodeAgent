@@ -6,6 +6,10 @@ import threading
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from app.domain.execution_recovery import DurableExecutionStatus
+from app.persistence.checkpoints import close_workflow_checkpointer, workflow_checkpointer
+from app.persistence.execution_recovery import get_execution, get_execution_lease
+from app.services.execution_recovery import observe_execution_finished, observe_execution_started
 from app.protocols.workflow.run_control import WorkflowRunRegistry
 from app.protocols.application_lifecycle import ApplicationLifecycleAction, _prepare_session_deletion
 from app.services.application_lifecycle import load_application_lifecycle, start_workbench_execution
@@ -16,6 +20,66 @@ from tests.test_workflow_run_control import _write_ready_workbench_lifecycle
 
 class SessionRunDeletionTests(unittest.IsolatedAsyncioTestCase):
     """验证同工作区运行按真实 Graph thread 隔离。"""
+
+    async def test_session_cleanup_includes_finished_graph_threads(self) -> None:
+        """已完成的开发线程和可见会话一起清理，不影响规划或其它会话。"""
+        with tempfile.TemporaryDirectory() as workspace:
+            _write_ready_workbench_lifecycle(workspace)
+            saver = await workflow_checkpointer(workspace=workspace)
+            try:
+                for thread, owner, scope in (
+                    ("finished", "dev", "application"),
+                    ("modify", "dev", "conversation"),
+                    ("other", "other", "application"),
+                    ("planning", "plan", "application_planning"),
+                ):
+                    args = dict(workspace=workspace, thread_id=thread, run_id=thread, workflow_scope=scope)
+                    await observe_execution_started(**args, owner_session_id=owner,
+                                                    project_id="app", first_node="build")
+                    await observe_execution_finished(**args, status=DurableExecutionStatus.COMPLETED)
+                    tag, blob = saver.serde.dumps_typed({"channel_values": {"workspace": workspace}})
+                    await saver.conn.execute(
+                        "INSERT INTO checkpoints(thread_id, checkpoint_ns, checkpoint_id, type, checkpoint, metadata) "
+                        "VALUES (?, '', 'one', ?, ?, '{}')", (thread, tag, blob),
+                    )
+                    await saver.conn.execute(
+                        "INSERT INTO writes(thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value) "
+                        "VALUES (?, '', 'one', 'task', 0, 'state', ?, ?)", (thread, tag, blob),
+                    )
+                await saver.conn.commit()
+                request = ApplicationLifecycleAction(action="clear_development_session", workspaceRoot=workspace,
+                                                     sessionId="dev", sessionThreadId="visible")
+                with self.assertRaisesRegex(ValueError, "规划或其它会话"):
+                    await _prepare_session_deletion(request.model_copy(update={"session_thread_id": "planning"}))
+                await _prepare_session_deletion(request)
+                # 重复退出或重启补清必须幂等。
+                await _prepare_session_deletion(request)
+                for table in ("checkpoints", "writes"):
+                    async with saver.conn.execute(f"SELECT thread_id FROM {table} ORDER BY thread_id") as cursor:
+                        self.assertEqual(await cursor.fetchall(), [("other",), ("planning",)])
+                for thread in ("finished", "modify"):
+                    self.assertIsNone(await get_execution(workspace, thread))
+                    self.assertIsNone(await get_execution_lease(workspace, thread))
+                for thread in ("other", "planning"):
+                    self.assertIsNotNone(await get_execution(workspace, thread))
+            finally:
+                await close_workflow_checkpointer()
+
+    async def test_manual_deletion_keeps_original_planning_scope(self) -> None:
+        """规划阶段手动删除会话仍按原合同清理指定线程，不调用开发退出清理。"""
+        with tempfile.TemporaryDirectory() as workspace:
+            _write_ready_workbench_lifecycle(workspace)
+            request = ApplicationLifecycleAction(
+                action="prepare_session_deletion", workspaceRoot=workspace,
+                sessionId="planning-session", sessionThreadId="planning-thread",
+            )
+            with patch("app.protocols.application_lifecycle.session_execution_threads") as lookup, \
+                    patch("app.protocols.application_lifecycle.delete_session_execution_records") as cleanup, \
+                    patch("app.protocols.application_lifecycle.delete_workflow_checkpoints_for_threads") as checkpoints:
+                await _prepare_session_deletion(request)
+            lookup.assert_not_called()
+            cleanup.assert_not_called()
+            checkpoints.assert_awaited_once_with(workspace=workspace, thread_ids={"planning-thread"})
 
     async def test_deletion_waits_for_worker_after_outer_task_unregisters(self) -> None:
         """外层协程已注销时，仍按 owner Run 等待真实同步工作退出。"""

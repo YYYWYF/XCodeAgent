@@ -112,6 +112,11 @@ declare global {
       }
       sessions?: {
         listWorkspaces: () => Promise<{ workspaces?: unknown }>
+        trackDevelopmentThread: (payload: {
+          workspaceRoot: string
+          editorMode: 'frontend' | 'backend'
+          threadId: string
+        }) => Promise<void>
         list: (payload: {
           workspaceRoot: string
           editorMode: 'frontend' | 'backend'

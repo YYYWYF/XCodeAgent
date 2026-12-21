@@ -121,6 +121,8 @@ const devAgentStudioApi = {
   },
   sessions: {
     listWorkspaces: () => ipcRenderer.invoke('sessions:list-workspaces'),
+    // 登记无聊天会话的开发线程，供主进程退出时清理。
+    trackDevelopmentThread: (payload) => ipcRenderer.invoke('sessions:track-development-thread', payload),
     list: (payload) => ipcRenderer.invoke('sessions:list', payload),
     read: (payload) => ipcRenderer.invoke('sessions:read', payload),
     create: (payload) => ipcRenderer.invoke('sessions:create', {

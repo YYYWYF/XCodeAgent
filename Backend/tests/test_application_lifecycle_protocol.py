@@ -159,6 +159,7 @@ class ApplicationLifecycleProtocolTests(unittest.TestCase):
                 "release_session_pending",
                 "cleanup_session_failed_executions",
                 "prepare_session_deletion",
+                "clear_development_session",
                 "skip_entity_development",
                 "register_managed_database",
                 "end_planning_execution",

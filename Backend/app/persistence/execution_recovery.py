@@ -1657,6 +1657,62 @@ async def get_node_entry_boundary(
         return _node_entry_boundary_from_row(row) if row is not None else None
 
 
+async def session_execution_threads(
+    workspace: str, session_id: str, thread_ids: set[str],
+) -> dict[str, str]:
+    """按会话找到已退出生命周期的独立开发线程，并拒绝混用规划或其它会话的线程。"""
+
+    if not execution_recovery_db_path(workspace).is_file():
+        return {}
+    async with _connection(workspace) as connection:
+        runs: dict[str, str] = {}
+        if session_id:
+            async with connection.execute(
+                """SELECT run_id, thread_id FROM execution_records
+                   WHERE owner_session_id = ? AND execution_kind = 'workbench'""",
+                (session_id,),
+            ) as cursor:
+                runs = dict(await cursor.fetchall())
+        for thread_id in thread_ids | set(runs.values()):
+            # 无会话的开发执行必须按线程精确查找，不能一次清空所有无归属运行。
+            if not session_id:
+                async with connection.execute(
+                    """SELECT run_id, thread_id FROM execution_records
+                       WHERE thread_id = ? AND execution_kind = 'workbench' AND owner_session_id IS NULL""",
+                    (thread_id,),
+                ) as cursor:
+                    runs.update(await cursor.fetchall())
+            async with connection.execute(
+                """SELECT 1 FROM execution_records WHERE thread_id = ?
+                   AND (execution_kind != 'workbench' OR
+                        (owner_session_id IS NOT NULL AND owner_session_id != ?)) LIMIT 1""",
+                (thread_id, session_id),
+            ) as cursor:
+                if await cursor.fetchone():
+                    raise ValueError("该线程属于规划或其它会话，不能清理。")
+    return runs
+
+
+async def delete_session_execution_records(
+    workspace: str, session_id: str, thread_ids: set[str],
+) -> None:
+    """仅在对应线程停止并清空 checkpoint 后，事务删除恢复入口、节点边界和执行记录。"""
+
+    if not execution_recovery_db_path(workspace).is_file():
+        return
+    async with _connection(workspace) as connection:
+        await connection.execute("BEGIN IMMEDIATE")
+        for thread_id in thread_ids:
+            # 恢复尝试同时引用源运行和新运行，须先移除；租约随运行记录级联删除。
+            await connection.execute("DELETE FROM recovery_attempts WHERE thread_id = ?", (thread_id,))
+            await connection.execute("DELETE FROM node_entry_boundaries WHERE thread_id = ?", (thread_id,))
+            await connection.execute(
+                """DELETE FROM execution_records WHERE thread_id = ? AND execution_kind = 'workbench'
+                   AND (owner_session_id = ? OR owner_session_id IS NULL)""",
+                (thread_id, session_id),
+            )
+
+
 async def get_execution(
     workspace: str | Path,
     run_id: str,

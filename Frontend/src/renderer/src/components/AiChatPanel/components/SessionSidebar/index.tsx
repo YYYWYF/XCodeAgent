@@ -25,6 +25,7 @@ import type { ApplicationOutlineProps } from '../ApplicationOutline'
 import FreeChatHistory from './FreeChatHistory'
 import TemporaryChatOverlay from '../TemporaryChatOverlay'
 import type { useTemporaryChats } from './useTemporaryChats'
+import type { WorkbenchPhase } from '../../../../workbenchPhase'
 import './SessionSidebar.less'
 
 const COLLAPSED_SIDEBAR_WIDTH = 68
@@ -50,7 +51,7 @@ function SidebarAssetIcon({ source }: SidebarAssetIconProps): ReactElement {
 
 type SessionSidebarProps = {
   temporaryChats: ReturnType<typeof useTemporaryChats>
-  onOpenTemporaryChatInPanel?: (sessionId: string) => void
+  workbenchPhase: WorkbenchPhase
   onDocumentSelect?: ApplicationOutlineProps['onDocumentSelect']
   selectedDocumentKey?: ApplicationOutlineProps['selectedDocumentKey']
   planningCatalogStatus?: import('../../../../typings').PlanningCatalogStatus
@@ -100,8 +101,6 @@ type SessionSidebarProps = {
   sessions: ChatSessionSummary[]
   settingsActive: boolean
   skillsActive: boolean
-  /** 是否展示当前阶段历史，与新建入口独立控制。 */
-  historyEnabled: boolean
   theme: 'light' | 'dark'
   workspaceRoot: string
 }
@@ -110,7 +109,7 @@ type SessionSidebarProps = {
 export default function SessionSidebar({
   onDocumentSelect,
   temporaryChats,
-  onOpenTemporaryChatInPanel,
+  workbenchPhase,
   selectedDocumentKey,
   planningCatalogStatus,
   onPlanningCatalogRetry,
@@ -150,13 +149,19 @@ export default function SessionSidebar({
   sessionRunStates,
   sessions,
   settingsActive,
-  historyEnabled,
   theme,
   workspaceRoot
 }: SessionSidebarProps): ReactElement {
   const [collapsed, setCollapsed] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [activeTemporaryChatId, setActiveTemporaryChatId] = useState<string | null>(null)
+  const showConversationManager = workbenchPhase !== 'development'
+  // 阶段切换时收起已打开的浮层，保留其它阶段的临时会话和消息。
+  useEffect(() => {
+    if (showConversationManager) return
+    setHistoryOpen(false)
+    setActiveTemporaryChatId(null)
+  }, [showConversationManager])
   const [resizing, setResizing] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH)
   const activeTemporaryChat = temporaryChats.sessions.find(
@@ -207,16 +212,14 @@ export default function SessionSidebar({
     if (!workspaceRoot || historyReadOnly) return
     const sessionId = temporaryChats.createSession()
     setHistoryOpen(false)
-    if (onOpenTemporaryChatInPanel) onOpenTemporaryChatInPanel(sessionId)
-    else setActiveTemporaryChatId(sessionId)
+    setActiveTemporaryChatId(sessionId)
   }
 
   /** 从临时对话列表重新打开当前 Renderer 中保留的会话。 */
   const handleOpenTemporaryChat = (sessionId: string): void => {
     if (historyReadOnly || !temporaryChats.sessions.some((session) => session.id === sessionId)) return
     setHistoryOpen(false)
-    if (onOpenTemporaryChatInPanel) onOpenTemporaryChatInPanel(sessionId)
-    else setActiveTemporaryChatId(sessionId)
+    setActiveTemporaryChatId(sessionId)
   }
 
   /** 从临时对话列表关闭会话并立即清除其消息。 */
@@ -340,7 +343,7 @@ export default function SessionSidebar({
         ) : null}
         <nav className={cx('session-footer-nav')} aria-label="快捷入口">
           <div className={cx('session-rail-primary')}>
-            <div className={cx('free-chat-nav-row', historyOpen && 'active')}>
+            {showConversationManager && <div className={cx('free-chat-nav-row', historyOpen && 'active')}>
               <button
                 aria-expanded={historyOpen}
                 aria-label={historyOpen ? '关闭对话管理' : '打开对话管理'}
@@ -353,7 +356,7 @@ export default function SessionSidebar({
                 <SidebarAssetIcon source={freeChatIcon} />
                 <span>对话管理</span>
               </button>
-            </div>
+            </div>}
             {dataSourcesEnabled ? (
               <button
                 className={cx(dataSourcesActive && 'active')}
@@ -441,10 +444,10 @@ export default function SessionSidebar({
           />
         ) : null}
       </aside>
-      <FreeChatHistory
+      {showConversationManager && <FreeChatHistory
         key={workspaceRoot}
         open={historyOpen}
-        historyEnabled={historyEnabled}
+        historyEnabled={workbenchPhase === 'product' || workbenchPhase === 'planning'}
         historyReadOnly={historyReadOnly}
         advancingSessionId={advancingSessionId}
         activeSessionId={activeSessionId}
@@ -464,8 +467,8 @@ export default function SessionSidebar({
         temporaryChats={temporaryChats.sessions}
         temporaryChatEnabled={Boolean(workspaceRoot) && !historyReadOnly}
         theme={theme}
-      />
-      {activeTemporaryChat && !historyReadOnly ? (
+      />}
+      {showConversationManager && activeTemporaryChat && !historyReadOnly ? (
         <TemporaryChatOverlay
           key={activeTemporaryChat.id}
           onBack={handleBackFromTemporaryChat}

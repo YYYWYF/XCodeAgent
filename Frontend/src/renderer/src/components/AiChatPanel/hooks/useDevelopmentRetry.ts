@@ -76,6 +76,11 @@ export function useDevelopmentRetry(
       if (newlyConfirmed) onPlanConfirmed?.()
     }
     try {
+      // 新线程先登记清理身份，后续澄清沿用同一线程，不写入聊天列表。
+      const sessions = window.devAgentStudio?.sessions
+      if (options.pageDevelopment && sessions) {
+        await sessions.trackDevelopmentThread({ workspaceRoot, editorMode, threadId: session.threadId })
+      }
       const result = await session.sendMessage(message, {
         workspaceRoot, application, editorMode, conversation: false,
         ...options, onWorkflow: receive, onApplicationLifecycle: onLifecycle

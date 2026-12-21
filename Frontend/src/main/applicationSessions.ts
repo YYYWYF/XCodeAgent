@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { isModificationSession } from '../shared/modificationSession'
+import { writeSessionAtomically } from './sessionPersistence'
 
 const mutations = new Map<string, Promise<unknown>>()
 let closing = false
@@ -35,11 +35,39 @@ export function reopenSessionStorage(): void {
   closing = false
 }
 
-/** 仅清理修改对话及其索引；不跟随符号链接，也不删除工程正式成果。 */
+export type DevelopmentSessionIdentity = {
+  workspaceRoot: string
+  id: string
+  threadId: string
+  standalone?: true
+}
+
+/** 产物概览直接发起的执行没有聊天文件，只登记退出清理用的线程身份。 */
+export async function trackDevelopmentThread(file: string, identity: DevelopmentSessionIdentity): Promise<void> {
+  await mutateSession(file, async () => {
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await writeSessionAtomically(file + '.cleanup', { workbenchPhase: 'development', ...identity, standalone: true })
+  })
+}
+
+/** 仅从开发会话头部取清理所需的身份，禁止将消息、标题或草稿写入重试文件。 */
+function developmentIdentity(value: unknown): DevelopmentSessionIdentity | undefined {
+  if (!value || typeof value !== 'object') return
+  const { workbenchPhase, workspaceRoot, id, threadId } = value as Record<string, unknown>
+  if (workbenchPhase !== 'development' || typeof workspaceRoot !== 'string' ||
+      !path.isAbsolute(workspaceRoot) || typeof id !== 'string' || !id ||
+      typeof threadId !== 'string' || !threadId) return
+  return { workspaceRoot, id, threadId, ...('standalone' in value && value.standalone === true
+    ? { standalone: true as const } : {}) }
+}
+
+/** 清理本次 Electron 生命周期内的开发会话，规划及其它阶段的记录保持原样。 */
 export async function clearApplicationSessions(
   root: string,
-  readSummary: (file: string) => Promise<{ entryKey?: unknown }>
+  readSummary: (file: string) => Promise<Record<string, unknown>>,
+  clearExecution: (identity: DevelopmentSessionIdentity, file: string) => Promise<void>
 ): Promise<void> {
+  const failures: unknown[] = []
   let workspaces: import('node:fs').Dirent[]
   try {
     workspaces = await fs.readdir(root, { withFileTypes: true })
@@ -60,20 +88,36 @@ export async function clearApplicationSessions(
         throw error
       }
       for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue
-        const file = path.join(directory, entry.name)
-        let summary: { entryKey?: unknown }
+        if (!entry.isFile()) continue
+        const retry = entry.name.endsWith('.json.cleanup')
+        if (!retry && !entry.name.endsWith('.json')) continue
+        const source = path.join(directory, entry.name)
+        const file = retry ? source.slice(0, -'.cleanup'.length) : source
         try {
-          summary = await readSummary(file)
-        } catch {
-          // 与会话列表一致，损坏的无关历史不阻止其余修改对话清理。
-          continue
+          const summary: unknown = retry
+            ? JSON.parse(await fs.readFile(source, 'utf8'))
+            : await readSummary(file)
+          const identity = developmentIdentity(summary)
+          if (!identity || entry.name !== identity.id + (retry ? '.json.cleanup' : '.json')) continue
+          const pending = file + '.cleanup'
+          try {
+            await clearExecution(identity, file)
+            if (retry) await fs.unlink(pending)
+          } catch (error) {
+            // 后端不可用时只保留待清理身份，下一次启动重试，不让旧对话重新进入工作台。
+            if (!retry) await writeSessionAtomically(pending, { workbenchPhase: 'development', ...identity })
+            failures.push(error)
+          }
+          if (!retry) {
+            await fs.rm(file, { force: true })
+            await fs.rm(file + '.index', { force: true })
+          }
+        } catch (error) {
+          // 单条损坏或文件被占用时，仍继续清理其它工作区。
+          failures.push(error)
         }
-        if (!isModificationSession({ entryKey: typeof summary.entryKey === 'string' ? summary.entryKey : undefined })) continue
-        // 所有 Worker 读写都已结束，Windows 下也不会持有待删除文件的句柄。
-        await fs.rm(file, { force: true })
-        await fs.rm(`${file}.index`, { force: true })
       }
     }
   }
+  if (failures.length) throw new AggregateError(failures, '部分开发会话清理未完成。')
 }
