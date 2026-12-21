@@ -4,7 +4,7 @@
 
 ## 打包前准备
 
-1. 安装 Node.js 20.19.0 或 24.x。前端要求 `pnpm@9.15.9`，版本约束也记录在 `Frontend/package.json` 的 `engines` 和 `packageManager` 字段中。推荐使用 Corepack 启用项目声明的版本：
+1. 安装 Node.js 20.19.0 或 24.x。日常开发推荐使用 `Frontend/package.json` 的 `packageManager` 声明的 `pnpm@9.15.9`。打包前按锁文件安装依赖时，请使用该版本。可通过 Corepack 启用：
 
    ```bash
    cd Frontend

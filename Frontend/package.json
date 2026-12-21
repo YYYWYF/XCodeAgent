@@ -5,8 +5,7 @@
   "main": "./out/main/index.js",
   "author": "80303865",
   "engines": {
-    "node": ">=20.19.0 <25",
-    "pnpm": "9.15.9"
+    "node": ">=20.19.0 <25"
   },
   "scripts": {
     "test:page-development": "node scripts/run-development-artifact-tests.mjs pageDevelopment.test.tsx",
