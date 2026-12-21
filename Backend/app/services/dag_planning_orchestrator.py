@@ -162,6 +162,8 @@ async def plan_dag_sequential(
     generate_once: Callable[..., Awaitable[UnitGenerationAttemptResult]] | None = None,
     publish: SnapshotPublisher | None = None,
     recovery_snapshot: PlanningRecoverySnapshot | PlanningInterruptionSnapshot | None = None,
+    reusable_candidates: Mapping[str, CandidateAttempt] | None = None,
+    persist_run: bool = True,
     now: Callable[[], str] = _now,
 ) -> ValidatedAssembledPlan:
     """执行有限并发规划，保存轻量投影及独立的中断候选证据。
@@ -210,14 +212,9 @@ async def plan_dag_sequential(
                     if initial.unit_states[key].generation_strategy == "model"}
     except GenerationRequirementsError as exc:
         raise DagPlanningError(exc.issues) from exc
-    progress_publisher = (
-        publish if publish is not None else create_planning_run_progress_publisher()
-    )
-    controller = PlanningRunController(
-        initial,
-        workspace_state,
-        publish=progress_publisher,
-    )
+    if publish is None and persist_run:
+        publish = create_planning_run_progress_publisher()
+    controller = PlanningRunController(initial, workspace_state, publish=publish, persist=persist_run)
     scheduler = UnitGenerationScheduler(
         concurrency=(settings.dag_unit_generation_concurrency if settings else 3),
     )
@@ -296,11 +293,11 @@ async def plan_dag_sequential(
             now=now,
         )
 
-    async def accept_recovered_candidates() -> None:
-        """在首轮调度前按当前 Run/Context/Local Validator 接纳可复用 Candidate。"""
+    def recovery_candidates() -> Mapping[str, CandidateAttempt]:
+        """运行恢复沿用原始指纹门禁，修订调用方已按新旧 Unit 合同筛选。"""
 
         if recovery_snapshot is None:
-            return
+            return reusable_candidates or {}
         try:
             recovery = (
                 PlanningInterruptionSnapshot.model_validate(recovery_snapshot)
@@ -311,7 +308,7 @@ async def plan_dag_sequential(
             # Service loader 已经做过一次校验；纯领域调用传入损坏 Snapshot 时也只
             # 放弃优化，不让 Recovery 数据把正常 Planning 变成失败。
             _LOGGER.warning("Ignoring invalid in-memory Planning Recovery Snapshot", exc_info=True)
-            return
+            return {}
         current = controller.snapshot
         if (
             recovery.input_fingerprint != current.input_fingerprint
@@ -323,8 +320,14 @@ async def plan_dag_sequential(
                 "Planning Recovery Snapshot is stale for planning_run_id=%s; using fresh generation",
                 current.planning_run_id,
             )
-            return
-        for unit_id, source_candidate in recovery.candidates_by_unit.items():
+            return {}
+        return recovery.candidates_by_unit
+
+    async def accept_recovered_candidates() -> None:
+        """在首轮调度前按当前 Run/Context/Local Validator 接纳可复用 Candidate。"""
+
+        current = controller.snapshot
+        for unit_id, source_candidate in recovery_candidates().items():
             unit = current.unit_states.get(unit_id)
             if (
                 unit is None

@@ -230,8 +230,9 @@ export default function PageArtifactOverview({
           <Button icon={<PictureOutlined />} onClick={() => onShowDesign(page.id)}>
             查看设计稿
           </Button>
-          <FrontendDesignPreview key={`${workspaceRoot}:${pageId}:${overview.flow?.action === 'confirm'}`}
-            workspaceRoot={workspaceRoot} pending={overview.flow?.action === 'confirm'} />
+          <FrontendDesignPreview key={`${workspaceRoot}:${pageId}:${overview.flow?.action === 'confirm'}:${overview.flow?.confirmation?.frontendDesignDigest ?? ''}`}
+            workspaceRoot={workspaceRoot} pending={overview.flow?.action === 'confirm'}
+            designDigest={overview.flow?.confirmation?.frontendDesignDigest} />
           <Button
             icon={<ExportOutlined />}
             disabled={!previewAvailable}

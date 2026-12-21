@@ -1,7 +1,8 @@
 """走生产 Adapter 和 DAG 编译验证多文件、公共模块与确认。"""
 
 import json
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from app.graph.nodes.task_planning_adapter import create_async_workflow_planning_adapter
 from app.services.frontend_design_contracts import table_rows
@@ -91,6 +92,35 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
         self.assertNotEqual(result["status"], "completed")
         self.assertIsNone(read_design(self.workspace))
         self.assertEqual(len(self.model.calls), 1)
+
+    async def test_private_component_hook_and_calculation_share_page_task(self):
+        """私有组件、Hook 与纯计算文件随页面任务授权，不产生新的公共任务。"""
+        private_files = {
+            "OrderCards.tsx": "重复订单卡片",
+            "useOrderSelection.ts": "本页选择联动",
+            "calculateTotals.ts": "订单统计纯计算",
+        }
+        expected = set()
+
+        def private_design(sections, data):
+            """附加三个不同职责的本页文件，保留默认页面入口。"""
+            key, page = next(iter(data["pages"].items()))
+            entry = page["entry"]
+            fields = sections[("Page", key)] = page_design_fields(entry)
+            expected.add(entry)
+            for name, role in private_files.items():
+                path = entry.removesuffix("index.tsx") + name
+                fields["Files"] += f"\n| {path} | add | {role} |"
+                expected.add(path)
+
+        self.model.custom = private_design
+        pending = await self._pending()
+        frontend_tasks = [task for task in pending["task_registry"].values()
+                          if task.get("owner") == "frontend"]
+        page, = [task for task in frontend_tasks if task.get("frontend_design")]
+        self.assertTrue(page["id"].startswith("page:"))
+        self.assertEqual(set(page["target_files"]), expected)
+        self.assertEqual(set(page["allowed_paths"]), expected)
 
     async def test_file_actions_corrected_before_dag_freeze_and_publication(self):
         """两类状态不符一次修正，正确动作原样交给任务及正式 Markdown。"""
@@ -359,16 +389,250 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
         self.assertIsNone(read_design(self.workspace, pending=True))
 
     async def test_revise_rejects_structural_changes_without_replacing_pending(self):
-        """用详细设计名称发起结构性修改时，保留原稿且不调用模型。"""
+        """结构性修改进入设计校验，越出范围时保留原稿。"""
         pending = await self._pending()
         state = self._action(pending, "revise")
         state["build_task_plan_confirmation"]["instruction"] = "修改前端详细设计，把列配置移到另一页面。"
-        with patch("app.services.dag_planning_revision.create_chat_model") as model:
-            with self.assertRaisesRegex(ValueError, "重新生成任务"):
+        classified = SimpleNamespace(content=json.dumps({"revision_type": "frontend_design_edit",
+            "summary": "移到其他页面", "design_instruction": "将列配置移到另一页面"}))
+        classifier = SimpleNamespace(ainvoke=AsyncMock(return_value=classified))
+        other = "frontend/src/pages/Elsewhere/index.tsx"
+        self.model.custom = lambda sections, data: sections.update({("Page", "elsewhere"): page_design_fields(other)})
+        with patch("app.services.dag_planning_revision.create_chat_model", return_value=classifier):
+            with self.assertRaisesRegex(ValueError, "范围之外"):
                 await self.adapter(state)
-        model.assert_not_called()
+        classifier.ainvoke.assert_awaited_once()
         self.assertEqual(load_pending_build_task_plan(self.state), pending)
+        self.assertEqual(len(self.model.calls), 5)
+
+    async def _revise(self, pending, instruction, *, edits=(), responses=()):
+        """经生产 Adapter 执行一次结构性修订，记录分类与兼容性模型调用。"""
+        state = self._action(pending, "revise")
+        state["build_task_plan_confirmation"]["instruction"] = instruction
+        classified = {"revision_type": "frontend_design_edit", "summary": "修订实施设计",
+                      "design_instruction": instruction, "edits": list(edits)}
+        model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+            SimpleNamespace(content=json.dumps(payload)) for payload in (classified, *responses)
+        ]))
+        with patch("app.services.dag_planning_revision.create_chat_model", return_value=model):
+            result = await self.adapter(state)
+        return result, load_pending_build_task_plan(state), model.ainvoke.await_count
+
+    async def test_revise_private_component_and_remove_unused_shared_task(self):
+        """连续合并和拆分只改页面授权，非影响 Unit 无需再次调用模型。"""
+        original = await self._pending()
+        page_id = "page:orders::page"
+        self.generated_jobs.clear()
+
+        def card(sections, data):
+            """用页面私有组件替代列配置，并取消尚未实现的公共模块。"""
+            key, page = next(iter(data["pages"].items()))
+            path = page["entry"].replace("index.tsx", "components/SummaryCard.tsx")
+            sections[("Page", key)] = page_design_fields(page["entry"], private=path)
+
+        self.model.custom = card
+        result, first, classify_calls = await self._revise(original, "提取本页汇总卡片，合并列配置")
+        self.assertEqual(result["status"], "requires_user_input")
+        self.assertEqual(classify_calls, 1)
+        self.assertEqual(len(self.model.calls), 2)
+        self.assertEqual([job.context.unit_id for job in self.generated_jobs], ["page:orders"])
+        task = first["task_registry"][page_id]
+        files = task["allowed_paths"]
+        self.assertTrue(any(path.endswith("/components/SummaryCard.tsx") for path in files))
+        self.assertFalse(any(path.endswith("/columns.ts") for path in files))
+        self.assertNotIn(MODULE_TASK, first["task_registry"])
+        self.assertNotIn("order-status", read_design(self.workspace, pending=True))
+        self.assertNotEqual(first["frontend_design_binding"], original["frontend_design_binding"])
+        self.assertEqual(result["build_context"]["frontend_design_binding"], first["frontend_design_binding"])
+        self.assertNotEqual((await self.adapter(self._action(original, "confirm")))["status"], "completed")
+
+        self.generated_jobs.clear()
+
+        def hook(sections, data):
+            """从上一版草稿保留卡片，再增加本页查询 Hook。"""
+            self.assertIn("SummaryCard", data["pendingDesign"])
+            card(sections, data)
+            key, page = next(iter(data["pages"].items()))
+            path = page["entry"].replace("index.tsx", "hooks/useSummary.ts")
+            sections[("Page", key)]["Files"] += f"\n| {path} | add | 汇总查询状态 |"
+
+        self.model.custom = hook
+        _, second, _ = await self._revise(first, "增加汇总查询 Hook")
+        self.assertEqual([job.context.unit_id for job in self.generated_jobs], ["page:orders"])
+        self.assertTrue(set(files) < set(second["task_registry"][page_id]["allowed_paths"]))
+        confirmed = await self.adapter(self._action(second, "confirm"))
+        self.assertEqual(confirmed["status"], "completed")
+        self.assertIn("hooks/useSummary.ts", read_design(self.workspace))
+        self.assertNotIn("storage", confirmed["build_task_plan"]["frontend_design_binding"])
+        self._exercise_revised_build_contract(confirmed["build_task_plan"], page_id)
+
+    def _exercise_revised_build_contract(self, plan, page_id):
+        """用正式任务的 Build 文件授权真实创建文件并核对设计验收。"""
+        from app.agents.frontend.execution_scope import FrontendTaskExecutionScope
+        from app.agents.frontend.file_backend import FILE_ACCESS, FrontendScopedFilesystemBackend
+        from app.agents.frontend.task_packet import frontend_task_packet
+        from app.services.frontend_design_verification import read_design_source, verify_frontend_design
+        from tests.test_frontend_design_execution import _write
+
+        task = plan["task_registry"][page_id]
+        design = task["frontend_design"]
+        references = []
+        for api in design["api_dependencies"]:
+            _write(self.workspace, api["path"], "export const loadOrders = () => [];")
+            references.append("import { loadOrders } from '@/" +
+                              api["path"].removeprefix("frontend/src/").removesuffix(".ts") + "';")
+        for dependency in task["dependencies"]:
+            plan["task_registry"][dependency]["status"] = "completed"
+        packet = frontend_task_packet(self.plan, plan, task, workspace=str(self.workspace))
+        scope = FrontendTaskExecutionScope(str(self.workspace), [packet])
+        scope.step = 2
+        filesystem = FrontendScopedFilesystemBackend(scope)
+        component = next(path for path in task["allowed_paths"] if path.endswith("SummaryCard.tsx"))
+        hook = next(path for path in task["allowed_paths"] if path.endswith("useSummary.ts"))
+        sources = {component: "export default function SummaryCard() { return null; }",
+                   hook: "export const useSummary = () => 0;",
+                   design["entry"]: "\n".join([*references, "import Card from './components/SummaryCard';",
+                                                "import { useSummary } from './hooks/useSummary';",
+                                                "export default function Orders() { useSummary(); loadOrders(); return <Card />; }"])}
+        for path, source in sources.items():
+            virtual = "/" + path
+            scope.authorize("write_file", virtual)
+            token = FILE_ACCESS.set((scope, virtual))
+            try:
+                self.assertIsNone(filesystem.write(virtual, source).error)
+            finally:
+                FILE_ACCESS.reset(token)
+        self.assertEqual(verify_frontend_design(design, lambda path: read_design_source(self.workspace.resolve(), path)), [])
+
+    async def test_revise_cancel_and_concurrent_newer_draft(self):
+        """取消或并发替换发生在模型完成之后时，旧执行不能发布过期结果。"""
+        import asyncio
+        from app.services.run_workers import RunCancelledError
+
+        original = await self._pending()
+        self.model.custom = None
+        with patch("app.services.dag_planning_revision.workspace_process_registry.is_run_cancelled", return_value=True):
+            with self.assertRaises(RunCancelledError):
+                await self._revise(original, "合并组件后取消")
+        self.assertEqual(load_pending_build_task_plan(self.state), original)
+
+        ready, continue_old = asyncio.Event(), asyncio.Event()
+        generate = self._generate
+
+        async def blocked_generation(job, **kwargs):
+            """在旧执行编译候选时让另一执行发布更新的文字稿。"""
+            if job.context.unit_id == "page:orders":
+                ready.set()
+                await continue_old.wait()
+            return await generate(job, **kwargs)
+
+        self.adapter = create_async_workflow_planning_adapter(policy=self.policy, generate_once=blocked_generation)
+        task = asyncio.create_task(self._revise(original, "合并组件但有并发修改"))
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=10)
+            page_id = "page:orders::page"
+            state = self._action(original, "revise")
+            state["build_task_plan_confirmation"]["instruction"] = "补充核对订单数量"
+            response = {"revision_type": "task_edit", "summary": "补充核对数量",
+                        "edits": [{"id": page_id, "steps": ["核对订单数量"]}]}
+            classifier = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content=json.dumps(response))))
+            with patch("app.services.dag_planning_revision.create_chat_model", return_value=classifier):
+                await self.adapter(state)
+            newer = load_pending_build_task_plan(state)
+        finally:
+            continue_old.set()
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            await task
+        self.assertEqual(load_pending_build_task_plan(self.state), newer)
+        self.assertEqual(newer["frontend_design_binding"], original["frontend_design_binding"])
+
+    async def test_revise_mixed_edits_generate_shared_and_preserve_approved_steps(self):
+        """先改步骤，再修订共享设计和补充验收，保留两个版本的用户调整。"""
+        self.model.custom = None
+        original = await self._pending()
+        page_id = "page:orders::page"
+        state = self._action(original, "revise")
+        state["build_task_plan_confirmation"]["instruction"] = "增加空列表验证步骤"
+        text = {"revision_type": "task_edit", "summary": "增加步骤", "edits": [{"id": page_id, "steps": ["验证空列表"]}]}
+        classifier = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content=json.dumps(text))))
+        with patch("app.services.dag_planning_revision.create_chat_model", return_value=classifier):
+            await self.adapter(state)
+        intermediate = load_pending_build_task_plan(state)
         self.assertEqual(len(self.model.calls), 1)
+
+        self.model.custom = self._custom
+        self.generated_jobs.clear()
+        resolved = {**text, "edits": [{"id": page_id, "steps": ["验证空列表"], "additional_dependencies": []}]}
+        _, updated, count = await self._revise(intermediate, "新增订单状态公共模块并补充验收",
+            edits=[{"id": page_id, "acceptance": ["核对列表可达"]}], responses=[resolved])
+        task = updated["task_registry"][page_id]
+        self.assertEqual(count, 2)
+        self.assertEqual([job.context.unit_id for job in self.generated_jobs], ["page:orders"])
+        self.assertEqual(task["approved_revision"]["steps"], ["验证空列表"])
+        self.assertEqual(task["approved_revision"]["acceptance"], ["核对列表可达"])
+        self.assertIn(MODULE_TASK, task["dependencies"])
+        self.assertIn(MODULE_TASK, updated["planning_provenance"]["new_task_ids"])
+
+    async def test_revise_keeps_legacy_fixed_path_candidate_readable(self):
+        """已发布的固定路径设计沿原确认门提升，随后按其绑定清理。"""
+        from app.graph.nodes.task_planning_adapter import _assemble_planning_context
+        from app.workspace.task_documents import (
+            build_task_plan_draft_sha256, build_task_plan_pending_json_path, write_json_atomic,
+        )
+
+        pending = await self._pending()
+        markdown = read_design(self.workspace, pending=True)
+        pending["frontend_design_binding"].pop("storage")
+        legacy = self.workspace / ".devagentstudio/drafts/plans/frontend-design.pending.md"
+        legacy.write_bytes(markdown.encode("utf-8"))
+        path = build_task_plan_pending_json_path(self.state)
+        write_json_atomic(path, pending)
+        context = _assemble_planning_context(self.state, use_pending_design=True)
+        pending["draft_identity"]["input_fingerprint"] = context.inputs.sequential_inputs().input_fingerprint()
+        pending["draft_identity"]["draft_digest"] = build_task_plan_draft_sha256(pending)
+        write_json_atomic(path, pending)
+        result = await self.adapter(self._action(pending, "confirm"))
+        self.assertEqual(result["status"], "completed")
+        self.assertFalse(legacy.exists())
+        self.assertEqual(read_design(self.workspace), markdown)
+
+    async def test_revise_rejects_removing_existing_file_and_unbound_api_changes(self):
+        """真实源码及正式 API 保持受原门禁保护。"""
+        from tests.test_frontend_design_execution import _write
+
+        _write(self.workspace, "frontend/src/pages/Orders/columns.ts", "export const columns = [];")
+        original = await self._pending()
+        model_calls = len(self.model.calls)
+        state = self._action(original, "revise")
+        state["build_task_plan_confirmation"]["instruction"] = "修改正式 API 的返回字段"
+        response = {"revision_type": "upstream_change", "summary": "请先修订正式 API 契约。"}
+        classifier = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content=json.dumps(response))))
+        with patch("app.services.dag_planning_revision.create_chat_model", return_value=classifier):
+            with self.assertRaisesRegex(ValueError, "正式 API"):
+                await self.adapter(state)
+        self.assertEqual(len(self.model.calls), model_calls)
+        self.model.custom = None
+        with self.assertRaisesRegex(ValueError, "不支持删除已有源码"):
+            await self._revise(original, "删除已有的列配置文件")
+        self.assertEqual(load_pending_build_task_plan(self.state), original)
+
+    async def test_revise_pending_json_failure_preserves_binding_and_run(self):
+        """内容候选落盘后注入 JSON 写入失败，旧草稿仍能读取和确认。"""
+        from app.workspace.planning_run_documents import load_planning_run
+
+        original = await self._pending()
+        markdown = read_design(self.workspace, pending=True)
+        run = load_planning_run(self.state)
+        self.model.custom = None
+        with patch("app.workspace.task_documents.write_json_atomic", side_effect=OSError("test failed Pending JSON")):
+            with self.assertRaisesRegex(OSError, "failed Pending JSON"):
+                await self._revise(original, "合并页面私有模块")
+        self.assertEqual(load_pending_build_task_plan(self.state), original)
+        self.assertEqual(read_design(self.workspace, pending=True), markdown)
+        self.assertEqual(load_planning_run(self.state), run)
+        candidates = self.workspace / ".devagentstudio/drafts/plans/frontend-design"
+        self.assertEqual(len(list(candidates.glob("*.md"))), 2)
+        self.assertEqual((await self.adapter(self._action(original, "confirm")))["status"], "completed")
 
     async def test_confirm_publication_failure_preserves_pending_for_retry(self):
         """正式计划写入异常回滚 Markdown，原确认请求可以安全重试。"""

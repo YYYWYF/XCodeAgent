@@ -149,6 +149,7 @@ export type PageDevelopmentFlow = {
     taskPlan: WorkflowBuildTaskPlan
     targetReview?: WorkflowBuildTargetReview
     errors?: string[]
+    frontendDesignDigest?: string
     draftIdentity: { planningRunId: string; draftDigest: string }
   }
 }

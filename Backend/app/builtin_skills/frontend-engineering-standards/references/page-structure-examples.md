@@ -65,6 +65,8 @@ export default function OrderTabs() {
 
 页面拥有查询和当前有效选择；编辑表单内聚输入、校验、提交和异常反馈；只读详情与编辑使用可区分的弹窗状态，避免两个弹窗共用 record/open 导致串数据。编辑器见 `component-patterns.md`，不能仅更新 initialValues 而不重置实例。
 
+重复的勾选联动或独立生命周期可提取 Hook，返回选择状态及清理等语义操作，避免暴露页面布局或原始 Setter。有效选择等无状态计算可用普通纯函数，接收行和选中 ID 后返回结果，不读取表单实例或修改数组；短小派生可留在页面。
+
 ```tsx
 // src/pages/OrderManagement/index.tsx
 import { useState } from 'react';
@@ -75,8 +77,9 @@ import { useRequest } from 'ahooks';
 import { batchConfirmOrders, fetchOrderList } from '@/apis/order';
 import type { OrderListType, OrderQuery } from '@/apis/order';
 import OrderEditor from '@/components/OrderEditor';
+import type { OrderEditRecord } from '@/components/OrderEditor';
 
-type Dialog = { mode: 'edit'; record: OrderListType | null } | { mode: 'detail'; record: OrderListType };
+type Dialog = { mode: 'edit'; record: OrderEditRecord | null } | { mode: 'detail'; record: OrderListType };
 const INITIAL_QUERY: OrderQuery = { current: 1, pageSize: 10 };
 
 /** 组合查询、批量事件和独立编辑器，不在页面重写业务 API。 */
@@ -121,7 +124,9 @@ export default function OrderManagement() {
           { title: '状态', dataIndex: 'status' },
           { title: '操作', valueType: 'option', render: (_, record) => [
             <Button key="detail" disabled={submitting} onClick={() => setDialog({ mode: 'detail', record })}>详情</Button>,
-            <Button key="edit" disabled={submitting} onClick={() => setDialog({ mode: 'edit', record })}>编辑</Button>,
+            <Button key="edit" disabled={submitting} onClick={() => setDialog({ mode: 'edit',
+              record: { id: record.id, status: record.status, reason: record.reason },
+            })}>编辑</Button>,
           ] },
         ]}
         onSubmit={values => changeQuery({ ...query, status: values.status, current: 1 })}

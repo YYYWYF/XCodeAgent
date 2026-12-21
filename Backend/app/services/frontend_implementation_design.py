@@ -40,6 +40,7 @@ class FrontendImplementationDesign:
     markdown: str
     binding: dict
     slices: dict
+    notes: tuple[str, ...] = ()
 
 
 def _bounded_text(root, relative, limit):
@@ -226,7 +227,8 @@ def _compile(context, text, base, fingerprints, page_api_keys, endpoints, *,
             _LOGGER.warning("前端详细设计修正文件操作 path=%s original_action=%s file_exists=%s corrected_action=%s",
                             path, action, exists, corrected)
     return FrontendImplementationDesign(
-        text, {"digest": design_digest(text), "base_digest": design_digest(base) if base is not None else None},
+        text, {"digest": design_digest(text), "base_digest": design_digest(base) if base is not None else None,
+               "storage": "content_addressed"},
         slices,
     )
 
@@ -250,34 +252,46 @@ def read_pending_frontend_design(context, binding):
     return FrontendImplementationDesign(checked.markdown, binding, checked.slices)
 
 
-def _merge(base_sections, changed, fingerprints):
-    """只接受当前页面和真实依赖闭包内的模块修改，保护其他消费者契约。"""
-    if any(identity not in fingerprints for kind, identity in changed if kind == "Page"):
-        raise ValueError("前端设计增量包含其他页面。")
-    merged = {**base_sections, **changed}
-    before = design_dependency_closures(base_sections)
+def validate_frontend_design_candidate(context, candidate):
+    """发布前按最新正式事实和文件状态重验内存候选及其绑定。"""
+    _, _, fingerprints, page_api_keys, endpoints = _facts(context)
+    checked = _compile(context, candidate.markdown, read_design(context.workspace),
+                       fingerprints, page_api_keys, endpoints)
+    if checked.binding != candidate.binding or checked.slices != candidate.slices:
+        raise ValueError("前端详细设计的正式依据或文件状态已变化，请重新调整。")
+
+
+def _protect_outside_consumers(baseline, merged, fingerprints):
+    """核对范围外页面的传递依赖及公开接口，报告受影响的正式消费者。"""
+    before = design_dependency_closures(baseline)
     after = design_dependency_closures(merged)
-    needed = set().union(*(after.get(page, set()) for page in fingerprints))
-    outside_modules = set()
-    for page in before.keys() - fingerprints.keys():
+    for page in sorted(before.keys() - fingerprints.keys()):
         if removed := before[page] - after[page]:
             raise ValueError(f"公共模块调整使范围外页面 {page} 失去依赖：{', '.join(sorted(removed))}。")
-        outside_modules.update(before[page] | after[page])
+        for module in sorted(before[page] | after[page]):
+            key = ("Shared Module", module)
+            previous, current = baseline.get(key), merged[key]
+            if previous and (previous["Contract"] != current.get("Contract")
+                             or set(public_exports(previous)) != set(public_exports(current))):
+                raise ValueError(f"公共模块 {module} 的调整影响当前范围之外的页面 {page}，请联合规划相关页面。")
+
+
+def _merge(base_sections, changed, fingerprints):
+    """用完整章节替换当前页面和可达模块，平台重新绑定正式输入。"""
+    if any(identity not in fingerprints for kind, identity in changed if kind == "Page"):
+        raise ValueError("前端设计增量包含当前范围之外的页面，请在支持联合规划的范围内提交。")
+    merged = {**base_sections, **changed}
+    after = design_dependency_closures(merged)
+    needed = set().union(*(after.get(page, set()) for page in fingerprints))
     for kind, identity in changed:
         # 只采纳平台持有的输入指纹，模型回显不可用于任何页面或公共模块。
         merged[(kind, identity)] = {name: value for name, value in merged[(kind, identity)].items()
                                     if name != "Input Fingerprint"}
         if kind == "Page":
             merged[(kind, identity)]["Input Fingerprint"] = fingerprints[identity]
-            continue
-        if identity not in needed:
+        elif identity not in needed:
             raise ValueError(f"公共模块 {identity} 不属于当前页面的依赖闭包。")
-        previous = base_sections.get((kind, identity))
-        current = merged[(kind, identity)]
-        if previous and identity in outside_modules and (
-            previous["Contract"] != current.get("Contract") or set(public_exports(previous)) != set(public_exports(current))
-        ):
-            raise ValueError(f"公共模块 {identity} 的调整影响当前范围之外的消费者。")
+    _protect_outside_consumers(base_sections, merged, fingerprints)
     return merged
 
 
@@ -331,71 +345,152 @@ async def prepare_frontend_design(context, settings, policy):
             observation["frontend_design_action"] = "reuse"
             return _compile(context, None, base, fingerprints, page_api_keys, endpoints, sections=dict(prior))
         observation["frontend_design_action"] = "generate"
-        data["sharingContext"] = sharing_prompt_context(data["sharingContext"], prior, context.confirmed_plan)
-        data["pageSummaries"] = [{key: page[key] for key in ("pageId", "name", "summary", "purpose") if key in page}
-                                 for page in context.project_plan.get("pages", [])][:120]
-        data["entitySummaries"] = [{key: item[key] for key in ("id", "name", "description") if key in item}
-                                   for item in context.project_plan.get("entities", [])][:80]
-        data["existingDesign"] = [
-            {"kind": kind, "id": key, "fields": _model_design_fields(kind, fields)}
-            for (kind, key), fields in sorted(prior.items()) if kind == "Shared Module" or key in fingerprints
-        ][:48]
-        # 已完成状态帮助模型选择复用，当前文件和导出仍由原校验验证。
-        registry = (context.confirmed_plan or {}).get("task_registry", {})
-        for module in data["existingDesign"]:
-            if module["kind"] == "Shared Module":
-                task = registry.get(f"frontend:shared:{module['id']}::implementation", {})
-                if "status" in task:
-                    module["taskStatus"] = task["status"]
-        from app.agents.frontend.task_packet import SHARED, _business_path
+        return await _generate_design(context, settings, policy, root, data, fingerprints, page_api_keys,
+                                      endpoints, base, prior, observation, progress)
 
-        data["existingModuleIndex"] = _existing_module_index(context)
-        paths = {item["entry"] for item in data["pages"].values()}
-        for (kind, _), fields in prior.items():
-            if kind == "Shared Module":
-                paths.update(row[0] for row in table_rows(fields["Files"], 3)
-                             if _business_path("/" + row[0], SHARED))
-        # 先收录既有设计和本页源码，再按剩余预算纳入索引候选；不做全量源码扫描。
-        relevant = list(dict.fromkeys([*sorted(paths), *data["existingModuleIndex"]]))
-        data["existingSource"] = {path: _bounded_text(root, path, 4000) for path in relevant[:32]}
-        model = create_chat_model(
-            settings or Settings.from_env(),
-            max_tokens_override=policy.model_max_tokens,
-            max_retries_override=policy.model_max_retries,
-            timeout_seconds_override=policy.request_timeout,
-            extra_model_kwargs={"thinking": {"type": "disabled"}},
-        )
-        feedback = ""
-        with model_operation("frontend_implementation_design", business_stage="planning"):
-            async with asyncio.timeout(policy.unit_session_timeout):
-                for attempt in range(4):
-                    observation["retry"] = attempt > 0
-                    messages = [SystemMessage(content=FRONTEND_DESIGN_PROMPT),
-                                HumanMessage(content=json.dumps({**data, "validationFeedback": feedback}, ensure_ascii=False))]
-                    if attempt == 0:
-                        record_session_prompt(messages)
+
+_REVISION_GUIDANCE = """当前是待确认设计修订。按 revision.instruction 实施，分类摘要只是参考。
+以 Pending 为编辑基线，保留此前的调整。只输出本轮涉及的页面或必要公共模块的完整章节。
+页面私有组件、Hook 与纯函数都归本页。仅当要求明确或正式依据支持真实复用时才新增公共模块。
+页面合并可移除尚未实现的私有文件；取消公共依赖时只改消费者章节，平台会核对模块是否仍有用途。
+删除已有源码不受支持。不能改变正式业务行为、UI 要求或 API。
+不得扩大页面范围，不得输出代码。涉及无法支持的删除、越范围修改或没有可应用变更时，
+整轮仅输出一行「无法修订：具体原因」。"""
+
+
+async def revise_frontend_design(context, pending_design, instruction, design_instruction, summary, settings, policy):
+    """从待确认原文产生新候选，继续以正式设计和当前工程事实核验。"""
+    root, data, fingerprints, page_api_keys, endpoints = _facts(context)
+    base = read_design(root)
+    if pending_design.binding.get("base_digest") != (design_digest(base) if base is not None else None):
+        raise ValueError("正式前端设计已变化，请刷新后重试。")
+    prior = parse_design(pending_design.markdown)
+    formal = parse_design(base) if base else {}
+    data["revision"] = {"instruction": instruction, "designInstruction": design_instruction, "summary": summary}
+    data["pendingDesign"] = render_design({
+        (kind, key): _model_design_fields(kind, fields)
+        for (kind, key), fields in prior.items() if kind == "Shared Module" or key in fingerprints
+    })
+    with observe_frontend_design() as observation:
+        observation["frontend_design_action"] = "revise"
+        return await _generate_design(context, settings, policy, root, data, fingerprints, page_api_keys,
+                                      endpoints, base, prior, observation, None, formal=formal)
+
+
+def _revision_sections(root, prior, merged, formal, confirmed_plan):
+    """仅清理失去全部消费者、从未正式规划或实现的待确认模块。"""
+    before = set().union(*design_dependency_closures(prior).values())
+    after = set().union(*design_dependency_closures(merged).values())
+    # 无页面消费者的独立模块也可能引用待清理模块，沿这些边保护其完整闭包。
+    registry = (confirmed_plan or {}).get("task_registry", {})
+    modules = {key: fields for (kind, key), fields in merged.items() if kind == "Shared Module"}
+    removable = {
+        key for key in before - after
+        if ("Shared Module", key) not in formal
+        and f"frontend:shared:{key}::implementation" not in registry
+        and not any(design_source_path(root, row[0]).exists() for row in table_rows(modules[key]["Files"], 3))
+    }
+    required = set(modules) - removable
+    remaining = list(required)
+    while remaining:
+        key = remaining.pop()
+        for (dependency,) in table_rows(modules[key].get("Dependencies", "none"), 1):
+            if dependency in removable and dependency not in required:
+                required.add(dependency)
+                remaining.append(dependency)
+    for key in removable - required:
+        del merged[("Shared Module", key)]
+
+    # 设计可撤销尚未执行的创建。真实源码只允许既有支持的文件操作。
+    old_paths = {row[0] for fields in prior.values() for row in table_rows(fields["Files"], 3)}
+    new_paths = {row[0] for fields in merged.values() for row in table_rows(fields["Files"], 3)}
+    if existing := sorted(path for path in old_paths - new_paths if design_source_path(root, path).exists()):
+        raise ValueError(f"当前规划不支持删除已有源码：{', '.join(existing)}。")
+    return tuple(f"保留公共模块 {key}，其正式用途、现有实现或其他依赖仍需保留。"
+                 for key in sorted((before - after) & required))
+
+
+async def _generate_design(context, settings, policy, root, data, fingerprints, page_api_keys,
+                           endpoints, base, prior, observation, progress, *, formal=None):
+    """复用设计模型上下文、输出解析和有限校验重试。"""
+    observation["frontend_design_action"] = "generate"
+    data["sharingContext"] = sharing_prompt_context(data["sharingContext"], prior, context.confirmed_plan)
+    data["pageSummaries"] = [{key: page[key] for key in ("pageId", "name", "summary", "purpose") if key in page}
+                             for page in context.project_plan.get("pages", [])][:120]
+    data["entitySummaries"] = [{key: item[key] for key in ("id", "name", "description") if key in item}
+                               for item in context.project_plan.get("entities", [])][:80]
+    data["existingDesign"] = [
+        {"kind": kind, "id": key, "fields": _model_design_fields(kind, fields)}
+        for (kind, key), fields in sorted(prior.items()) if kind == "Shared Module" or key in fingerprints
+    ][:48]
+    # 已完成状态帮助模型选择复用，当前文件和导出仍由原校验验证。
+    registry = (context.confirmed_plan or {}).get("task_registry", {})
+    for module in data["existingDesign"]:
+        if module["kind"] == "Shared Module":
+            task = registry.get(f"frontend:shared:{module['id']}::implementation", {})
+            if "status" in task:
+                module["taskStatus"] = task["status"]
+    from app.agents.frontend.task_packet import SHARED, _business_path
+
+    data["existingModuleIndex"] = _existing_module_index(context)
+    paths = {item["entry"] for item in data["pages"].values()}
+    for (kind, _), fields in prior.items():
+        if kind == "Shared Module":
+            paths.update(row[0] for row in table_rows(fields["Files"], 3)
+                         if _business_path("/" + row[0], SHARED))
+    # 先收录既有设计和本页源码，再按剩余预算纳入索引候选；不做全量源码扫描。
+    relevant = list(dict.fromkeys([*sorted(paths), *data["existingModuleIndex"]]))
+    data["existingSource"] = {path: _bounded_text(root, path, 4000) for path in relevant[:32]}
+    model = create_chat_model(
+        settings or Settings.from_env(),
+        max_tokens_override=policy.model_max_tokens,
+        max_retries_override=policy.model_max_retries,
+        timeout_seconds_override=policy.request_timeout,
+        extra_model_kwargs={"thinking": {"type": "disabled"}},
+    )
+    feedback = ""
+    with model_operation("frontend_implementation_design", business_stage="planning"):
+        async with asyncio.timeout(policy.unit_session_timeout):
+            for attempt in range(4):
+                observation["retry"] = attempt > 0
+                messages = [SystemMessage(content=FRONTEND_DESIGN_PROMPT + ("\n" + _REVISION_GUIDANCE if formal is not None else "")),
+                            HumanMessage(content=json.dumps({**data, "validationFeedback": feedback}, ensure_ascii=False))]
+                if attempt == 0:
+                    record_session_prompt(messages)
+                if progress:
+                    progress.model_attempt(attempt)
+                reply = await model.ainvoke(messages, **({"config": {"callbacks": [progress]}} if progress else {}))
+                response = extract_candidate_text(reply.content).strip()
+                if progress:
+                    progress.response(response)
+                    progress.stage(2, "正在校验设计章节、文件和依赖")
+                # 契约冲突沿原规划阻断出口处理，只有上游正式修订可更新页面 API。
+                if response.startswith(_API_CONFLICT_PREFIX) and "\n" not in response:
+                    if reason := response.removeprefix(_API_CONFLICT_PREFIX).strip():
+                        fail_requirement_input("FORMAL_GENERATION_INPUT_INVALID",
+                                               f"{_API_CONFLICT_PREFIX}{reason}。请先修订并确认正式技术规划。")
+                if formal is not None and response.startswith("无法修订：") and "\n" not in response:
+                    raise ValueError(response)
+                try:
+                    parsed = parse_design(response)
+                    # 模型回显旧表也不能选择历史执行规则；历史精确边只来自已绑定文档。
+                    changed = {(kind, identity): _model_design_fields(kind, fields)
+                               for (kind, identity), fields in parsed.items()}
+                    merged = _merge(prior, changed, fingerprints)
+                    if formal is not None:
+                        # 分别校验正式范围外消费者和上一版 Pending 新增的消费者。
+                        _protect_outside_consumers(formal, merged, fingerprints)
+                        notes = _revision_sections(root, prior, merged, formal, context.confirmed_plan)
+                        candidate = _compile(context, None, base, fingerprints, page_api_keys, endpoints,
+                                             sections=merged, changed=merged,
+                                             correct_actions=True)
+                        if candidate.markdown == render_design(prior):
+                            raise ValueError("前端详细设计未产生实际变化。")
+                        return FrontendImplementationDesign(candidate.markdown, candidate.binding, candidate.slices, notes)
+                    return _compile(context, None, base, fingerprints, page_api_keys, endpoints,
+                                    sections=merged, changed=changed, correct_actions=True)
+                except ValueError as exc:
+                    feedback = str(exc)
                     if progress:
-                        progress.model_attempt(attempt)
-                    reply = await model.ainvoke(messages, **({"config": {"callbacks": [progress]}} if progress else {}))
-                    response = extract_candidate_text(reply.content).strip()
-                    if progress:
-                        progress.response(response)
-                        progress.stage(2, "正在校验设计章节、文件和依赖")
-                    # 契约冲突沿原规划阻断出口处理，只有上游正式修订可更新页面 API。
-                    if response.startswith(_API_CONFLICT_PREFIX) and "\n" not in response:
-                        if reason := response.removeprefix(_API_CONFLICT_PREFIX).strip():
-                            fail_requirement_input("FORMAL_GENERATION_INPUT_INVALID",
-                                                   f"{_API_CONFLICT_PREFIX}{reason}。请先修订并确认正式技术规划。")
-                    try:
-                        parsed = parse_design(response)
-                        # 模型回显旧表也不能选择历史执行规则；历史精确边只来自已绑定文档。
-                        changed = {(kind, identity): _model_design_fields(kind, fields)
-                                   for (kind, identity), fields in parsed.items()}
-                        merged = _merge(prior, changed, fingerprints)
-                        return _compile(context, None, base, fingerprints, page_api_keys, endpoints,
-                                        sections=merged, changed=changed, correct_actions=True)
-                    except ValueError as exc:
-                        feedback = str(exc)
-                        if progress:
-                            progress.failed(exc, retrying=attempt < 3)
-        raise ValueError(f"前端详细设计未通过校验：{feedback}")
+                        progress.failed(exc, retrying=attempt < 3)
+    raise ValueError(f"前端详细设计未通过校验：{feedback}")

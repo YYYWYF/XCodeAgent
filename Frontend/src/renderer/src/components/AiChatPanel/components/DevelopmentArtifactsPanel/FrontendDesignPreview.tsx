@@ -9,15 +9,19 @@ import { frontendDesignPreview } from './frontendDesignPreviewContent'
 import './FrontendDesignPreview.less'
 
 /** 按需预览当前阶段的详细设计文档，不影响任务计划的确认或执行。 */
-export default function FrontendDesignPreview({ workspaceRoot, pending }: {
+export default function FrontendDesignPreview({ workspaceRoot, pending, designDigest }: {
   workspaceRoot: string
   pending: boolean
+  designDigest?: string
 }): ReactElement {
   const [open, setOpen] = useState(false)
   const [content, setContent] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const path = `${WORKSPACE_ARTIFACT_DIR_NAME}/${pending ? 'drafts/plans/frontend-design.pending.md' : 'plans/frontend-design.md'}`
+  const pendingPath = designDigest && /^[0-9a-f]{64}$/.test(designDigest)
+    ? `drafts/plans/frontend-design/${designDigest}.md`
+    : 'drafts/plans/frontend-design.pending.md'
+  const path = `${WORKSPACE_ARTIFACT_DIR_NAME}/${pending ? pendingPath : 'plans/frontend-design.md'}`
 
   useEffect(() => {
     if (!open) return

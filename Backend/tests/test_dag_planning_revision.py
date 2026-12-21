@@ -22,7 +22,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         payload["forwardedProps"].pop("sessionId", None)
         request = payload["forwardedProps"]["pageDevelopment"]
         request.update(action="revise", revisionInstruction="拆分查询步骤，补充异常提示")
-        response = SimpleNamespace(content=json.dumps({"summary": "调整查询", "edits": edits}))
+        response = SimpleNamespace(content=json.dumps({"revision_type": "task_edit", "summary": "调整查询", "edits": edits}))
         model = AsyncMock()
         model.ainvoke.return_value = response
         with patch("app.services.dag_planning_revision.create_chat_model", return_value=model), \

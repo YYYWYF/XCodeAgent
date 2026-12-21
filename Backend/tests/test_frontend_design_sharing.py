@@ -21,7 +21,7 @@ from tests.test_build_task_reuse_workspace import _template_state_context
 
 
 def _scenario(workspace, *selected):
-    """提供当前正式投影形状的四个合成页面，无生产数据及模型输出。"""
+    """提供当前正式投影形状的合成页面，无生产数据及模型输出。"""
     pages = [
         {"pageId": "schedule", "name": "资源排期甘特图", "goal": "资源排期甘特图与任务管理列表共用一份内置任务数据。",
          "information_items": [{"description": "按资源折叠行，构建可见行和平铺甘特条；计算缩放刻度下的条块几何。"}]},
@@ -32,6 +32,13 @@ def _scenario(workspace, *selected):
                                {"description": "费用按分段费率和舍入边界计算，生效日期按日历区间另行推算。"}]},
         {"pageId": "people", "name": "人员列表", "goal": "简单只读人员列表，使用人员分页查询接口、useRequest 和受控分页。"},
     ]
+    card_pages = {
+        "stations": {"name": "工位巡检", "goal": "在同页的不同分组展示多组可操作的工位卡片。",
+                     "information_items": [{"description": "每张卡片采用相同的故障数、巡检进度、确认按钮与展开操作，只有工位数据不同。现有通用卡片只提供容器，其他页面没有该交互。"}]},
+        "metrics": {"name": "指标概览", "goal": "用标准 ProCard 映射展示三个只读指标。",
+                    "information_items": [{"description": "仅标题和值不同，无特殊行为、布局与交互。标准组件已经满足展示需求。"}]},
+    }
+    pages.extend({"pageId": key, **card_pages[key]} for key in selected if key in card_pages)
     feature = {"id": "task-catalog", "description": "工期按包含起止日的自然日规则计算。两页共用同一内置任务目录。",
                "links": [{"pageId": "schedule", "items": ["时间轴显示工期"]},
                          {"pageId": "tasks", "items": ["任务表显示工期"]}],
@@ -144,10 +151,12 @@ class FrontendDesignPromptTests(unittest.TestCase):
 
     def test_prompt_requires_shared_source_and_scope_aware_split(self):
         """检查三个决策层及增量的授权措辞，示例继续能被现有解析器读取。"""
-        for requirement in ("唯一公共数据来源", "共享静态数据", "相同规则评估公共纯函数", "独立纯函数",
-                            "简单页面可用单文件", "禁止机械创建", "保护范围外页面的直接和间接依赖",
+        for requirement in ("唯一公共数据来源", "共享静态数据", "共同实体不等于共享状态", "提取纯函数",
+                            "业务公共模块与全局通用模块", "应评估统一组件", "不重复封装", "由本页任务交付",
+                            "简单页面允许单文件", "不机械拆分", "保护范围外页面的直接和间接依赖",
+                            "不要求逐个设计 Props", "影响模块边界或跨任务协作",
                             "每行只声明一个公开导出（包括类型）", "正式共享要求", "有明确页面和业务场景",
-                            "页面目录中的独立文件", "仅有未来复用的设想", "消费者数量不决定模块归属"):
+                            "优先放在页面目录", "仅有未来复用的设想", "消费者数量不决定模块归属"):
             self.assertIn(requirement, FRONTEND_DESIGN_PROMPT)
         example = FRONTEND_DESIGN_PROMPT[FRONTEND_DESIGN_PROMPT.index("## 公共模块：stable-module-id"):]
         sections = parse_design(example)
@@ -183,7 +192,7 @@ class FrontendDesignMessageTests(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(os.getenv("XCODEAGENT_LIVE_FRONTEND_DESIGN") == "1", "需显式启用真实模型验收")
 class LiveFrontendDesignTests(unittest.IsolatedAsyncioTestCase):
-    """用真实模型调用检查四个合成场景的设计结果。"""
+    """用真实模型调用检查合成场景的设计结果。"""
 
     async def _generate(self, context):
         """沿用详细设计服务及模型工厂，产生候选供回归断言和人工审阅。"""
@@ -215,6 +224,24 @@ class LiveFrontendDesignTests(unittest.IsolatedAsyncioTestCase):
             slices = await self._generate(_scenario(workspace, "people"))
         self.assertEqual(set(slices), {"page:people"})
         self.assertEqual(len(slices["page:people"]["files"]), 1)
+
+    async def test_repeated_domain_cards_stay_private(self):
+        """多组重复业务卡片应提取本页组件，不生成公共模块。"""
+        with TemporaryDirectory() as workspace:
+            slices = await self._generate(_scenario(workspace, "stations"))
+        self.assertEqual(set(slices), {"page:stations"})
+        entry = canonical_page_entry_path("stations")
+        self.assertTrue(any(item["path"].endswith(".tsx") and item["path"] != entry
+                            for item in slices["page:stations"]["files"]))
+
+    async def test_standard_cards_need_no_wrapper(self):
+        """标准 ProCard 映射场景无需新增包装组件或公共模块。"""
+        with TemporaryDirectory() as workspace:
+            slices = await self._generate(_scenario(workspace, "metrics"))
+        self.assertEqual(set(slices), {"page:metrics"})
+        entry = canonical_page_entry_path("metrics")
+        self.assertEqual([item["path"] for item in slices["page:metrics"]["files"]
+                          if item["path"].endswith(".tsx")], [entry])
 
     async def test_incremental_reuse(self):
         """将任务列表接入现有模块，保留范围外页面和消费者契约。"""

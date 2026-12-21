@@ -583,6 +583,7 @@ def confirm_pending_build_task_plan(
             build_execution_scope=plain_json(identity.build_execution_scope),
         )
         if design is not None:
+            confirmed["frontend_design_binding"].pop("storage", None)
             with replace_design_on_commit(workspace_root(state), design):
                 write_json_atomic(path, confirmed)
         else:

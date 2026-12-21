@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from hashlib import sha256
 import os
+import re
 from pathlib import Path
 from stat import S_ISREG
 import tempfile
@@ -37,10 +38,24 @@ def render_design(sections: dict[tuple[str, str], dict[str, str]]) -> str:
     return render_sections(sections)
 
 
-def _design_path(workspace: str | Path, *, pending: bool = False, recovery_run: str | None = None) -> Path:
+def _design_path(workspace: str | Path, *, pending: bool = False,
+                 binding: dict | None = None, recovery_run: str | None = None) -> Path:
     """拒绝元数据目录或设计文件中的链接和目录重定向。"""
     root = Path(workspace).resolve(strict=True)
     relative = WORKSPACE_ARTIFACT_DIR / ("drafts/plans/frontend-design.pending.md" if pending else "plans/frontend-design.md")
+    if pending:
+        if binding is None:
+            from app.workspace.task_documents import load_pending_build_task_plan
+
+            plan = load_pending_build_task_plan({"workspace": str(root)})
+            binding = (plan or {}).get("frontend_design_binding") or {}
+        if binding.get("storage") == "content_addressed":
+            digest = binding.get("digest")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("前端详细设计候选摘要无效。")
+            relative = WORKSPACE_ARTIFACT_DIR / "drafts/plans/frontend-design" / f"{digest}.md"
+        elif "storage" in binding:
+            raise ValueError("前端详细设计候选存储方式无效。")
     if recovery_run is not None:
         relative = WORKSPACE_ARTIFACT_DIR / "runtime/planning-recovery" / f"frontend-design-{design_digest(recovery_run)}.md"
     target = root / relative
@@ -49,9 +64,10 @@ def _design_path(workspace: str | Path, *, pending: bool = False, recovery_run: 
     return target
 
 
-def read_design(workspace: str | Path, *, pending: bool = False, recovery_run: str | None = None) -> str | None:
+def read_design(workspace: str | Path, *, pending: bool = False,
+                binding: dict | None = None, recovery_run: str | None = None) -> str | None:
     """有界读取设计字节，保留原始换行以复验摘要。"""
-    path = _design_path(workspace, pending=pending, recovery_run=recovery_run)
+    path = _design_path(workspace, pending=pending, binding=binding, recovery_run=recovery_run)
     from app.agents.frontend.file_backend import file_revision, file_views_match
 
     try:
@@ -77,7 +93,7 @@ def read_design(workspace: str | Path, *, pending: bool = False, recovery_run: s
 
 def checked_pending_design(workspace: str | Path, binding: dict) -> str:
     """按草稿绑定校验候选，同时防止覆盖确认期间变化的正式设计。"""
-    content = read_design(workspace, pending=True)
+    content = read_design(workspace, pending=True, binding=binding)
     formal = read_design(workspace)
     if (content is None or design_digest(content) != binding.get("digest")
             or (design_digest(formal) if formal is not None else None) not in {binding.get("base_digest"), binding.get("digest")}):
@@ -117,12 +133,20 @@ def replace_design_on_commit(workspace: str | Path, content: str, *, pending: bo
         raise
 
 
+def write_pending_design_candidate(workspace: str | Path, content: str, binding: dict) -> None:
+    """先保存按内容寻址的候选，旧 Pending 仍指向自己的原文。"""
+    if binding.get("storage") != "content_addressed" or design_digest(content) != binding.get("digest"):
+        raise ValueError("前端设计候选必须使用已校验的内容摘要。")
+    if read_design(workspace, pending=True, binding=binding) != content:
+        _replace(_design_path(workspace, pending=True, binding=binding), content)
+
+
 def remove_pending_design(workspace: str | Path, binding: dict | None) -> None:
     """仅清理当前草稿实际绑定的候选文档。"""
     if binding:
-        content = read_design(workspace, pending=True)
+        content = read_design(workspace, pending=True, binding=binding)
         if content is not None and design_digest(content) == binding.get("digest"):
-            _replace(_design_path(workspace, pending=True), None)
+            _replace(_design_path(workspace, pending=True, binding=binding), None)
 
 
 def write_recovery_design(workspace: str | Path, workflow_run_id: str, content: str | None) -> None:

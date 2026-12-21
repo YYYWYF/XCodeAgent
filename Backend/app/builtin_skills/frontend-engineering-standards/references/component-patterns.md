@@ -208,7 +208,7 @@ export default function Orders() {
 
 ## ModalForm 新增 / 编辑与 ProFormDependency
 
-父组件仅在打开时挂载编辑器，关闭后卸载，不同记录用 key 重建。initialValues 只在初始化生效；外部更新同一记录时按交互重新打开或显式 resetFields/setFieldsValue。
+`OrderEditor` 是订单领域组件，负责从最小编辑数据初始化表单并调用订单保存 API。父组件仅在打开时挂载编辑器，关闭后卸载，不同记录用 key 重建。initialValues 只在初始化生效；外部更新同一记录时按交互重新打开或显式 resetFields/setFieldsValue。
 
 ```tsx
 // src/components/OrderEditor/index.tsx
@@ -218,11 +218,16 @@ import { ModalForm, ProFormDependency, ProFormSelect, ProFormText } from '@ant-d
 import { createOrder, updateOrder } from '@/apis/order';
 import type { OrderListType, OrderDraft } from '@/apis/order';
 
-interface Props { record?: OrderListType; onClose: () => void; onSaved: () => void }
+export type OrderEditRecord = Pick<OrderListType, 'id' | 'status' | 'reason'>;
+
+interface Props { record?: OrderEditRecord; onClose: () => void; onSaved: () => void }
 
 /** 打开时初始化表单，保存后通知父级刷新。 */
 export default function OrderEditor({ record, onClose, onSaved }: Props) {
   const [submitting, setSubmitting] = useState(false);
+  const initialValues: OrderDraft = record
+    ? { status: record.status, reason: record.reason }
+    : { status: 'pending' };
   /** 校验后提交；异常保留输入，成功才关闭。 */
   async function handleFinish(values: OrderDraft) {
     if (submitting) return false;
@@ -245,7 +250,7 @@ export default function OrderEditor({ record, onClose, onSaved }: Props) {
   }
   return (
     <ModalForm<OrderDraft> title={record ? '编辑订单' : '新增订单'} open
-      initialValues={record ?? { status: 'pending' }}
+      initialValues={initialValues}
       onOpenChange={open => { if (!open) onClose(); }}
       modalProps={{ destroyOnClose: true, closable: !submitting,
         maskClosable: !submitting, keyboard: !submitting }}
@@ -267,11 +272,11 @@ export default function OrderEditor({ record, onClose, onSaved }: Props) {
 }
 ```
 
-父级以 undefined 表示关闭、null 表示新增、OrderListType 表示编辑，条件挂载并用 `key={editor?.id ?? 'create'}` 切换，见页面组合示例。提交时遮罩阻止父级切换记录。动态选项用 useRequest 查询后传给 ProFormSelect.options，不在 JSX request 中调用 API。
+父级区分关闭、新增和编辑，编辑时适配 `OrderEditRecord`，并按订单 ID 重建表单，见页面组合示例。提交时遮罩阻止父级切换记录。动态选项用 useRequest 查询后传给 ProFormSelect.options，不在 JSX request 中调用 API。
 
 ## DrawerForm / StepsForm
 
-多字段且需保留页面上下文用 DrawerForm；将前例 ModalForm 改为 DrawerForm，容器配置改为 drawerProps，其余生命周期相同。下面提供可独立挂载的抽屉，取消可用，提交时禁用关闭与重复提交。父级关闭时卸载、保存时刷新。
+`OrderDrawer` 和 `OrderSteps` 同样属于订单领域，可按设计调用订单 API。多字段且需保留页面上下文用 DrawerForm；将前例 ModalForm 改为 DrawerForm，容器配置改为 drawerProps，其余生命周期相同。下面提供可独立挂载的抽屉，取消可用，提交时禁用关闭与重复提交。父级关闭时卸载、保存时刷新。
 
 ```tsx
 // src/components/OrderDrawer/index.tsx
@@ -341,7 +346,28 @@ export default function OrderSteps({ onSaved }: { onSaved: () => void }) {
 
 ## ProList / ProCard / Row / Col
 
-图文条目用 ProList 的 metas，分组与指标用 ProCard；Row/Col 使用 24 栅格及响应式断点。只消费父级 useRequest 查询结果，不用硬编码颜色模拟卡片。
+图文条目用 ProList 的 metas，分组与指标用 ProCard；Row/Col 使用 24 栅格及响应式断点。标准 ProCard 配合 `map` 已满足时直接使用。有真实重复的指标展示职责时，可以按授权路径提取通用卡片，由调用方适配数据。
+
+```tsx
+import { Statistic } from 'antd';
+import { ProCard } from '@ant-design/pro-components';
+import type { ReactNode } from 'react';
+
+interface SummaryCardProps {
+  title: string;
+  value: string | number;
+  icon?: ReactNode;
+}
+
+/** 展示调用方已适配的指标。 */
+export function SummaryCard({ title, value, icon }: SummaryCardProps) {
+  return <ProCard><Statistic title={title} value={value} prefix={icon} /></ProCard>;
+}
+```
+
+调用方按金额精度规范生成 `formattedTotal` 后渲染 `<SummaryCard title="资产总额" value={formattedTotal} />`。不要把完整 `AssetEntity`、`pageState` 或 `setPageState` 传给通用卡片。示例供按需参考，文件位置以设计授权为准。
+
+`OrderOverview` 是订单领域展示组件，只消费父级查询结果中需要的订单号、状态和总数，样式使用工程主题。
 
 ```tsx
 // src/components/OrderOverview/index.tsx
@@ -349,12 +375,14 @@ import { Col, Row, Statistic } from 'antd';
 import { ProCard, ProList } from '@ant-design/pro-components';
 import type { OrderListType } from '@/apis/order';
 
+type OrderSummary = Pick<OrderListType, 'id' | 'status'>;
+
 /** 用响应式栅格分组显示已查询的摘要和条目。 */
-export default function OrderOverview({ orders, total }: { orders: OrderListType[]; total: number }) {
+export default function OrderOverview({ orders, total }: { orders: OrderSummary[]; total: number }) {
   return <Row gutter={[16, 16]}>
     <Col xs={24} md={8}><ProCard title="概览"><Statistic title="订单总数" value={total} /></ProCard></Col>
     <Col xs={24} md={16}><ProCard title="订单">
-      <ProList<OrderListType> rowKey="id" dataSource={orders} split
+      <ProList<OrderSummary> rowKey="id" dataSource={orders} split
         metas={{ title: { dataIndex: 'id' }, description: { dataIndex: 'status' } }} />
     </ProCard></Col>
   </Row>;

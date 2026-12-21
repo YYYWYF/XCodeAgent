@@ -432,6 +432,8 @@ def _build_task_plan_confirmation_payload(
         },
         "targetReview": read_model["targetReview"],
     }
+    if revision := build_task_plan.get("revision"):
+        payload["taskPlan"]["revision"] = revision["summary"]
     draft_identity = build_task_plan.get("draft_identity")
     if isinstance(draft_identity, dict):
         planning_run_id = draft_identity.get("planning_run_id")

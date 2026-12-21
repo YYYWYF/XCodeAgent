@@ -65,7 +65,7 @@ def planning_interruption_path(state: dict, source_workflow_run_id: str) -> Path
     return checked.parent.parent / "planning-interruption" / checked.name
 
 
-def persist_planning_interruption(state: Mapping, run: PlanningRun) -> None:
+def persist_planning_interruption(state: Mapping, run: PlanningRun, *, candidate_key: str | None = None) -> None:
     """串行提交后尽力保存当前候选；全局修复失效的旧指针不能再次复用。"""
 
     # 独立页面/API 请求没有聊天会话，候选仍由真实规划 Run 和完整产物范围隔离。
@@ -92,7 +92,7 @@ def persist_planning_interruption(state: Mapping, run: PlanningRun) -> None:
         }
         payload["snapshot_digest"] = planning_recovery_snapshot_digest(payload)
         snapshot = PlanningInterruptionSnapshot.model_validate(payload)
-        write_json_atomic(planning_interruption_path(dict(state), run.workflow_run_id),
+        write_json_atomic(planning_interruption_path(dict(state), candidate_key or run.workflow_run_id),
                           snapshot.model_dump(mode="json"))
     except Exception:
         # 复用优化写入失败不能改变正常生成、Local Retry 或 Global Repair 的原始结果。
@@ -129,3 +129,24 @@ def load_planning_interruption(
     except Exception:
         _LOGGER.warning("Ignoring invalid DAG interruption candidates", exc_info=True)
         return None
+
+
+def load_pending_revision_candidates(state: Mapping, *, workflow_run_id: str, planning_run_id: str,
+                                     input_fingerprint: str, base_digest: str | None, scope: Mapping,
+                                     candidate_key: str | None = None):
+    """按已校验草稿的生成来源读取候选，草稿本身提供来源身份权威。"""
+    try:
+        path = planning_interruption_path(dict(state), candidate_key or workflow_run_id)
+        snapshot = PlanningInterruptionSnapshot.model_validate_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError):
+        _LOGGER.warning("Ignoring invalid Pending revision candidates", exc_info=True)
+        return {}
+    if (snapshot.source_workflow_run_id != workflow_run_id
+            or snapshot.source_planning_run_id != planning_run_id
+            or snapshot.input_fingerprint != input_fingerprint
+            or snapshot.base_confirmed_plan_digest != base_digest
+            or snapshot.build_execution_scope != scope):
+        return {}
+    return snapshot.candidates_by_unit

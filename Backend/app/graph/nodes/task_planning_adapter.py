@@ -189,10 +189,10 @@ async def _run_async_workflow_planning_adapter(
         if action == "revise":
             from app.services.dag_planning_revision import revise_pending_plan
 
-            context = _assemble_planning_context(state, use_pending_design=True)
-            if isinstance(context, dict):
-                raise ValueError("任务规划上下文已变化，请刷新后重新生成任务。")
-            pending = await revise_pending_plan(state, context, action_payload, settings, policy)
+            planning_action("revise")
+            pending, context = await revise_pending_plan(
+                state, action_payload, settings, policy, generate_once=generate_once,
+            )
             identity = pending["draft_identity"]
             return _project_pending_result(
                 pending_plan=pending, pending_plan_path=str(build_task_plan_pending_json_path(state)),

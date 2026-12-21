@@ -240,6 +240,7 @@ def _standard_rules(kind: str) -> dict:
                               "FE-DATA-PRECISION", "FE-NAMING", *(
             ["FE-API-USE-REQUEST", "FE-API-UI-DECOUPLING", "FE-CONSTANTS",
              "FE-PRO-COMPONENTS", "FE-HOOKS", "FE-ERROR-PRESENTATION",
+             "FE-MODULE-INTERFACE", "FE-COMPONENT-INTERFACE", "FE-PURE-FUNCTION",
              "FE-REACT-STATE", "FE-RENDER-SECURITY", "FE-LIST-KEY", "FE-JSX",
              "FE-FORM", "FE-SELECTION"] if page else []
         )],

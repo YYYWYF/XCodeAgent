@@ -82,7 +82,7 @@ class PlanningRunController:
 
     def __init__(
         self, initial_run: PlanningRun, workspace_state: Mapping[str, Any], *,
-        publish: SnapshotPublisher | None = None,
+        publish: SnapshotPublisher | None = None, persist: bool = True,
     ) -> None:
         """冻结初始领域状态和工作区路径；注入的发布钩子供后续 AG-UI 适配器使用。"""
 
@@ -92,6 +92,7 @@ class PlanningRunController:
         self._workspace_state = {"workspace": str(workspace_root(dict(workspace_state)).resolve())}
         self._workspace_state["owner_session_id"] = str(workspace_state.get("owner_session_id") or "").strip() or None
         self._publish = publish
+        self._persist = persist
         self._lock = asyncio.Lock()
         self._transaction: asyncio.Task[PlanningRun] | None = None
 
@@ -168,13 +169,15 @@ class PlanningRunController:
     async def _commit(self, proposed: PlanningRun) -> PlanningRun:
         """原子落盘成功后更新当前快照并发布同版投影；失败不暴露未提交状态。"""
 
-        try:
-            await asyncio.to_thread(write_planning_run_atomic, self._workspace_state, proposed)
-        except Exception as exc:
-            raise PlanningRunPersistenceError(proposed.revision) from exc
+        if self._persist:
+            try:
+                await asyncio.to_thread(write_planning_run_atomic, self._workspace_state, proposed)
+            except Exception as exc:
+                raise PlanningRunPersistenceError(proposed.revision) from exc
         self._snapshot = proposed
-        # 每次状态提交都刷新候选指针，确保 Global Repair 后旧候选立即失效。
-        await asyncio.to_thread(persist_planning_interruption, self._workspace_state, proposed)
+        if self._persist:
+            # 每次状态提交都刷新候选指针，确保 Global Repair 后旧候选立即失效。
+            await asyncio.to_thread(persist_planning_interruption, self._workspace_state, proposed)
         if self._publish is not None:
             try:
                 await self._publish(self.projection)

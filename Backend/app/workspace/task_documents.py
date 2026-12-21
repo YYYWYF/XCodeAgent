@@ -612,7 +612,7 @@ def write_pending_build_task_plan_atomic(
 
     path = build_task_plan_pending_json_path(state)
     from app.workspace.frontend_design_documents import (
-        checked_pending_design, design_digest, read_design, replace_design_on_commit,
+        checked_pending_design, design_digest, read_design, write_pending_design_candidate,
     )
 
     root = workspace_root(state)
@@ -623,12 +623,13 @@ def write_pending_build_task_plan_atomic(
             if (not binding or binding.get("digest") != design_digest(frontend_design_markdown)
                     or binding.get("base_digest") != (design_digest(formal) if formal is not None else None)):
                 raise ValueError("前端设计候选与待确认任务不匹配。")
-            with replace_design_on_commit(root, frontend_design_markdown, pending=True):
-                write_json_atomic(path, pending_plan)
-        else:
-            if binding:
-                checked_pending_design(root, binding)
-            write_json_atomic(path, pending_plan)
+            if binding.get("storage") == "content_addressed":
+                write_pending_design_candidate(root, frontend_design_markdown, binding)
+            # 已发布的固定路径草稿可继续审阅或重新生成，原文必须仍匹配其绑定。
+            checked_pending_design(root, binding)
+        elif binding:
+            checked_pending_design(root, binding)
+        write_json_atomic(path, pending_plan)
     return str(path)
 
 
