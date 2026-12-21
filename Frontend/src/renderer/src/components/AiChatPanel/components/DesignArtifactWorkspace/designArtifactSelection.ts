@@ -55,6 +55,17 @@ export function designConfirmationArtifact(workflow?: WorkflowRunPayload): 'docu
   return undefined
 }
 
+/** 全量 UI 确认与计划入口同属设计产物，浏览具体页面时也保留右侧推进卡。 */
+export function designConfirmationVisibleForSelection(
+  workflow: WorkflowRunPayload | undefined,
+  selection: DesignArtifactSelection
+): boolean {
+  const target = designConfirmationArtifact(workflow)
+  if (target === 'document') return selection.type === 'document'
+  if (target === 'ui-design') return selection.type === 'ui-design'
+  return false
+}
+
 /** 汇总右侧推进卡与原 UI 确认共用的在途条件，失败、取消和未生成页面不阻塞推进。 */
 export function designStageAdvanceBlocked(input: {
   pages: Array<{ status?: string }>

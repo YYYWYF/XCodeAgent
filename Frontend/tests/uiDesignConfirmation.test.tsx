@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement, type ComponentProps } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
-import { Button, Input, Modal, Select } from 'antd'
+import { Button, Input, Modal, Select, Typography } from 'antd'
 import UiDesignConfirmationPanel from '../src/renderer/src/components/Welcome/UiDesignConfirmationPanel'
 import UiDesignArtifactTable from '../src/renderer/src/components/Welcome/UiDesignArtifactTable'
 import { DesignArtifactMaterialsContext } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactMaterials'
@@ -211,6 +211,56 @@ test('中央 UI 与进入计划阶段共用原型设计内容，不渲染旧完�
   }
 })
 
+test('技术规划阶段回切设计仍展示完整清单和单页面板，但历史内容只读', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  const pages = [{ pageId: 'home', name: '应用首页', status: 'confirmed',
+    code: 'export default function Page() { return null }' }]
+  const submissions: WorkflowClarificationAnswers[] = []
+  let root: ReactTestRenderer | undefined
+  const workflow = {
+    runId: 'technical-review', threadId: 'technical-thread', events: [],
+    state: { ui_designs: { confirmation_status: 'confirmed', pages } },
+    summary: { phase: 'technical_planning', status: 'requires_user_input', clarification: {
+      mode: 'technical_plan_confirmation', status: 'requires_user_input'
+    } }
+  } as unknown as WorkflowRunPayload
+  /** 模拟顶部手动切回设计，而后端仍停在技术规划确认门。 */
+  const view = (artifactView: { pageId?: string }) => createElement(WorkbenchPhaseContext.Provider, { value: {
+    phase: 'product', derivedPhase: 'planning', reachedPhase: 'planning', manualOverride: 'product', locked: false,
+    agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
+  } as const }, createElement(WorkflowRunCard, {
+    workflow, interactionAvailability: 'active', uiDesignArtifactView: artifactView, uiDesignPreview: true,
+    uiDesignSourcePages: pages, uiDesignReadOnly: true, disabled: true,
+    onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
+  }))
+  try {
+    await act(async () => { root = create(view({})) })
+    const table = root!.root.findByType(UiDesignArtifactTable)
+    assert.equal(table.props.readOnly, true)
+    assert.equal(root!.root.findAllByType(Select).length, 0, '历史完整表格直接显示来源文字，不渲染禁用下拉')
+    assert.doesNotMatch(JSON.stringify(root!.toJSON()), /换一换|技术规划确认卡|确认并继续/)
+    assert.match(JSON.stringify(root!.toJSON()), /应用首页|已生成|查看设计稿/)
+
+    await act(async () => { root!.update(view({ pageId: 'home' })) })
+    const heading = root!.root.find((node) => node.type === 'header' &&
+      String(node.props.className).includes('ui-design-artifact-heading'))
+    const labels = heading.findAllByType(Button).map((button) => button.props.children)
+    assert.ok(labels.includes('放大'), '历史单页仍保留完整放大入口')
+    assert.ok(!labels.includes('换一换'), '历史单页不重新开放生成')
+    const expand = heading.findAllByType(Button).find((button) => button.props.children === '放大')
+    assert.ok(expand)
+    await act(async () => { expand.props.onClick() })
+    assert.equal(root!.root.findAllByType(Modal).find((modal) =>
+      String(modal.props.wrapClassName).includes('ui-design-fullscreen-modal'))?.props.open, true)
+    assert.deepEqual(submissions, [])
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
 test('已跳过页面沿原 AG-UI 门恢复，后端回到 UI 阶段后才重新编辑', async () => {
   const restore = installRendererDom()
   Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
@@ -379,9 +429,13 @@ test('新增 UI 截图在点击生成时先保存识别结果再提交本页生�
     })))
     await act(async () => { root = create(view()) })
     await act(async () => { root!.root.findAllByType(Select)[0].props.onChange('reference') })
-    const input = root!.root.findAll((node) => node.type === 'input' && node.props.type === 'file')[0]
+    const dropdown = root!.root.findAllByType(Select)[1].props.dropdownRender(createElement('div'))
+    let dropdownRoot: ReactTestRenderer | undefined
+    await act(async () => { dropdownRoot = create(createElement('div', {}, dropdown)) })
+    const input = dropdownRoot!.root.findAll((node) => node.type === 'input' && node.props.type === 'file')[0]
     const file = new File([new Uint8Array([1, 2, 3])], '新增.png', { type: 'image/png' })
     await act(async () => { input.props.onChange({ currentTarget: { files: [file], value: 'selected' } }) })
+    await act(async () => { dropdownRoot!.unmount() })
     const generate = root!.root.findAllByType(Button).find((button) => button.props.children === '生成')
     assert.ok(generate)
     await act(async () => {
@@ -426,8 +480,8 @@ test('默认模式清除旧参考绑定，只显示短横线并直接生成', as
     assert.deepEqual(pageBindings, [{ pageId: 'page-a', mode: 'none', materialIds: [] }])
     assert.equal(root!.root.findAllByType(Select).length, 1, '默认模式不再显示参考材料下拉')
     assert.equal(root!.root.findAll((node) => node.type === 'input' && node.props.type === 'file').length, 0)
-    assert.equal(root!.root.findAll((node) => node.type === 'span' &&
-      String(node.props.className).includes('ui-design-artifact-source-text') && node.props.children === '-').length, 1)
+    assert.equal(root!.root.findAllByType(Typography.Text)
+      .filter((node) => node.props.children === '-').length, 1)
     const generate = root!.root.findAllByType(Button).find((button) => button.props.children === '生成')
     assert.ok(generate)
     assert.equal(generate.props.disabled, false)
@@ -543,9 +597,12 @@ test('单页设计稿可从标题栏放大和缩小，预览不提交任何动�
     assert.ok(fullscreen)
     assert.equal(fullscreen.props.open, true)
     assert.equal(fullscreen.props.closable, false)
-    const shrink = root().root.findAllByType(Button).find((button) => button.props.children === '缩小')
+    let titleRoot: ReactTestRenderer | undefined
+    await act(async () => { titleRoot = create(fullscreen.props.title) })
+    const shrink = titleRoot!.root.findAllByType(Button).find((button) => button.props.children === '缩小')
     assert.ok(shrink, '全屏标题区提供缩小入口')
     await act(async () => { shrink.props.onClick() })
+    await act(async () => { titleRoot!.unmount() })
     assert.equal(root().root.findAllByType(Modal).find((modal) =>
       String(modal.props.wrapClassName).includes('ui-design-fullscreen-modal'))?.props.open, false)
     assert.deepEqual(submissions, [])

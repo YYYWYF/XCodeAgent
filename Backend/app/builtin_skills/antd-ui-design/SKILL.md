@@ -77,6 +77,9 @@ import { PlusOutlined, ReloadOutlined, SearchOutlined, EyeOutlined, EditOutlined
 5. **禁路由 / 权限**：不 `import` react-router、不写 `useNavigate`、
    不做权限判断。
 6. **禁外部依赖**：只用 antd / pro-components / icons 三个库，不引入其它。
+7. **展示入口不虚构操作**：ProductPlan 将某个入口声明为 information item、且后续行为未明确时，
+   按钮／链接／图标应绑定已有 `data-information-item-id` 和独立 `data-control-id`，
+   不要新增 `actionId`，也不要用 `data-preview-only` 替代真实业务内容；已声明 action 仍必须绑定。
 
 ## Mock 数据规范
 

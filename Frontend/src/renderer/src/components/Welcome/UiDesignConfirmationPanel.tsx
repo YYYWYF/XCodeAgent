@@ -85,6 +85,8 @@ type Props = {
   artifactView?: { pageId?: string }
   /** 中央工作台传入当前设计清单，阶段交接时也保留已生成和已跳过的页面。 */
   sourcePages?: PageDesign[]
+  /** 后续阶段回看设计产物时复用完整布局，但不重新激活历史审阅门。 */
+  readOnly?: boolean
   disabled?: boolean
   onSubmit: (
     workflow: WorkflowRunPayload,
@@ -155,6 +157,7 @@ function isPageDeleted(page: PageDesign): boolean {
 export default function UiDesignConfirmationPanel({
   artifactView,
   sourcePages,
+  readOnly: historyReadOnly = false,
   disabled: actionsDisabled,
   onSubmit,
   workflow,
@@ -169,11 +172,12 @@ export default function UiDesignConfirmationPanel({
 }: Props): ReactElement | null {
   const clarification = planningClarification(workflow)
   const planningStageEntry = planningWorkflowPhase(workflow) === 'planning_stage_entry'
-  // 阶段交接只复用设计稿展示，不把已确认产物重新开放为 UI 生成门。
-  const disabled = actionsDisabled || planningStageEntry
-  const freshPages = useMemo(() => planningStageEntry
-    ? sourcePages ?? readPages(workflow.state?.ui_designs)
-    : readPages(clarification), [clarification, planningStageEntry, sourcePages, workflow.state?.ui_designs])
+  const readOnly = planningStageEntry || historyReadOnly
+  // 阶段交接与后续阶段回看只复用设计稿展示，不把已确认产物重新开放为 UI 生成门。
+  const disabled = actionsDisabled || readOnly
+  const freshPages = useMemo(() => sourcePages ?? (planningStageEntry
+    ? readPages(workflow.state?.ui_designs)
+    : readPages(clarification)), [clarification, planningStageEntry, sourcePages, workflow.state?.ui_designs])
   // 结构性变更触发自动转交产品意图识别后，clarification 会在若干帧内切到
   // design_intent_analysis 的中间态（pages 拿空），导致卡片闪过「暂无可展示的
   // 页面设计稿」。这里记录「上一次确实有页面 + 上一帧处于 structural_change」，
@@ -768,7 +772,7 @@ export default function UiDesignConfirmationPanel({
   const artifactPageGenerating = Boolean(artifactPageId && selectedArtifactPage &&
     (actingSet.has(artifactPageId) || isPageGenerating(selectedArtifactPage)))
 
-  if (!clarification) return null
+  if (!clarification && !sourcePages) return null
 
   return (
     <section className={cx('planning-question-panel', 'is-ui-confirmation', artifactView && 'is-artifact-view')}>
@@ -784,6 +788,7 @@ export default function UiDesignConfirmationPanel({
           <p>
             {artifactView
               ? planningStageEntry ? '已确认的设计稿仍可浏览，进入计划阶段请在右侧确认。'
+                : historyReadOnly ? '历史设计稿仍可浏览，当前仅用于查看。'
                 : artifactPageId ? '预览当前页面，或重新选择模板与生成方式。' : '逐页选择模板或参考材料，再生成设计稿。'
               : '如需视觉参考可选择模板或换一换生成UI设计稿。对于已生成的UI设计稿，将作为后续生成页面时的参考内容。'}
           </p>
@@ -814,7 +819,7 @@ export default function UiDesignConfirmationPanel({
         ) : null}
         {artifactView && artifactPageId && selectedArtifactPage && !isPageDeleted(selectedArtifactPage) ? (
           <div className={cx('ui-design-artifact-header-actions')}>
-            {!planningStageEntry && artifactPageGenerating ? (
+            {!readOnly && artifactPageGenerating ? (
               <Button
                 className={cx('ui-design-action-btn')}
                 danger
@@ -825,13 +830,13 @@ export default function UiDesignConfirmationPanel({
               >
                 {cancellation.stopping.includes(artifactPageId) || selectedArtifactPage.status === 'stopping' ? '正在停止' : '停止'}
               </Button>
-            ) : !planningStageEntry && selectedArtifactPage.code && generationSlotsFull ? (
+            ) : !readOnly && selectedArtifactPage.code && generationSlotsFull ? (
               <Tooltip title={`仅支持同时 ${MAX_CONCURRENT_UI_GENERATION} 个UI设计稿正在生成，请稍后...`}>
                 <Button className={cx('ui-design-preview-fullscreen-btn')} disabled icon={<ReloadOutlined />} size="small">
                   换一换
                 </Button>
               </Tooltip>
-            ) : !planningStageEntry && selectedArtifactPage.code ? (
+            ) : !readOnly && selectedArtifactPage.code ? (
               <Button
                 className={cx('ui-design-preview-fullscreen-btn')}
                 disabled={disabled || savingScreenshotBinding || !isPageActionable(selectedArtifactPage)}
@@ -1174,7 +1179,7 @@ export default function UiDesignConfirmationPanel({
           templateDraftIds={templateDraftIds}
           activePageId={activePageId}
           disabled={actionsDisabled}
-          readOnly={planningStageEntry}
+          readOnly={readOnly}
           actingPageIds={actingPageIds}
           adjustingPageId={adjustingPageId}
           generationSlotsFull={generationSlotsFull}

@@ -81,7 +81,7 @@ import {
   planningReviewMatchesActiveWorkflow
 } from '../src/renderer/src/components/AiChatPanel/components/MessageList/productConversationPresentation'
 import {
-  designConfirmationArtifact, designConversationMessages, designConversationRunningHere, designStageAdvanceBlocked
+  designConfirmationArtifact, designConfirmationVisibleForSelection, designConversationMessages, designConversationRunningHere, designStageAdvanceBlocked
 } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactSelection'
 import { buildDesignProgressSteps } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/DesignProgressStrip'
 import { workflowMessageContentForDisplay } from '../src/renderer/src/service/processStepHistory'
@@ -2150,6 +2150,20 @@ test('正式确认与进入计划入口按需求文档或 UI 设计清单归属'
   assert.equal(designConfirmationArtifact(
     designArtifactWorkflow('planning_stage_entry', 'planning_stage_entry_confirmation')
   ), 'ui-design')
+})
+
+test('设计清单、具体页面与计划入口都保留右侧当前推进卡', () => {
+  const uiReview = designArtifactWorkflow('ui_confirmation', 'ui_design_confirmation')
+  const planningEntry = designArtifactWorkflow('planning_stage_entry', 'planning_stage_entry_confirmation')
+  for (const workflow of [uiReview, planningEntry]) {
+    assert.equal(designConfirmationVisibleForSelection(workflow, { type: 'ui-design' }), true)
+    assert.equal(designConfirmationVisibleForSelection(workflow, { type: 'ui-design', pageId: 'page-a' }), true)
+    assert.equal(designConfirmationVisibleForSelection(workflow, { type: 'document', key: 'requirement-spec' }), false)
+  }
+  assert.equal(designConfirmationVisibleForSelection(
+    designArtifactWorkflow('product_planning', 'requirement_document_confirmation'),
+    { type: 'document', key: 'requirement-spec' }
+  ), true)
 })
 
 test('右侧推进门覆盖隐藏页面生成、停止、本地动作、参考保存与运行中状态', () => {

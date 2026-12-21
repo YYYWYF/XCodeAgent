@@ -385,7 +385,7 @@ test('产物布局中澄清与推进都使用右侧紧凑卡片并提交原协�
     })
     await act(async () => root!.update(view(workflow('ui_confirmation', 'ui_design_confirmation'), { confirmationVisible: false })))
     assert.equal(root.root.findAllByProps({ 'data-testid': 'current-planning-confirmation' }).length, 0,
-      '单页对话不展示归属设计清单的全量推进动作')
+      '父级明确隐藏时不展示全量推进动作')
 
     const running = workflow('requirements', 'ask_user_question')
     running.summary.status = 'running'

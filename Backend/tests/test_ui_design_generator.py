@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 from app.config import Settings
 from app.services.ui_design_generator import (
     _auto_fix_missing_imports,
+    _build_repair_prompt,
     _build_ui_design_prompt,
     _extract_tsx_code,
     _find_undefined_refs,
@@ -69,6 +70,26 @@ class UiDesignGeneratorTests(unittest.TestCase):
         self.assertIn("ProductPlan is the ONLY source of product facts", prompt)
         self.assertIn("Do not invent additional metrics", prompt)
         self.assertIn('data-preview-only="true"', prompt)
+
+    def test_generation_and_repair_prompts_bind_unspecified_entries_to_information_items(self) -> None:
+        """首次生成与失败修复都应指导模型绑定已有信息项，而不是虚构动作。"""
+
+        page = {
+            "pageId": "schedule",
+            "name": "排期详情",
+            "information_items": [{"itemId": "info_8", "name": "新增排期段入口"}],
+            "actions": [],
+        }
+        prompts = (
+            _build_ui_design_prompt(page, "Schedule"),
+            _build_repair_prompt(page, "Schedule", "const broken = true;", ["未绑定 Button"]),
+        )
+        for prompt in prompts:
+            self.assertIn("visible entry point", prompt)
+            self.assertIn("behavior", prompt)
+            self.assertIn("data-information-item-id", prompt)
+            self.assertIn("instead of inventing", prompt)
+            self.assertIn("info_8", prompt)
 
     def test_generation_binds_dedicated_ui_design_token_limit(self) -> None:
         """单页设计稿生成必须绑定 UI 设计专用输出上限。"""

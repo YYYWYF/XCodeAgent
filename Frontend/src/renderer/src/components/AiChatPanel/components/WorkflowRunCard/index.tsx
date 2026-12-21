@@ -135,6 +135,8 @@ type WorkflowRunCardProps = {
   uiDesignArtifactView?: { pageId?: string }
   /** 阶段交接的中央设计面板复用工作台已读取的当前页面清单。 */
   uiDesignSourcePages?: ComponentProps<typeof UiDesignConfirmationPanel>['sourcePages']
+  /** 后续阶段回看也展示完整设计面板，但只读且不重新激活旧审阅门。 */
+  uiDesignReadOnly?: boolean
   /** 设计产物对话中的澄清使用紧凑卡片，不沿用中央工作流标题与外框。 */
   designConversationCompact?: boolean
   disabled?: boolean
@@ -184,6 +186,7 @@ export default function WorkflowRunCard({
   uiDesignPreview = false,
   uiDesignArtifactView,
   uiDesignSourcePages,
+  uiDesignReadOnly = false,
   designConversationCompact = false,
   disabled,
   historicalClarificationAnswers,
@@ -276,7 +279,9 @@ export default function WorkflowRunCard({
   // 可能短暂丢失 clarification.mode，用 phase=ui_confirmation 兜底，避免卡片闪烁切换。
   const uiDesignConfirmation =
     clarification?.mode === 'ui_design_confirmation' ||
-    workflow.summary?.phase === 'ui_confirmation'
+    workflow.summary?.phase === 'ui_confirmation' ||
+    // 中央产物浏览与当前工作流阶段解耦，后续阶段也复用完整 UI 面板。
+    Boolean(uiDesignArtifactView)
   const effectiveUiDesignWorkflow = workflow
   // 每个页面在历史迭代里的归属（后端按迭代记录的页面计划与产出事实），
   // 驱动设计稿卡片的「v1.0 已设计过」/「v1.0 该设计未设计」标注。
@@ -729,7 +734,7 @@ export default function WorkflowRunCard({
               }
               statements={databaseApproval.statements}
             />
-          ) : artifactConfirmation && (requiresConfirmation || clarification?.mode === 'technical_plan_confirmation') ? (
+          ) : !uiDesignArtifactView && artifactConfirmation && (requiresConfirmation || clarification?.mode === 'technical_plan_confirmation') ? (
             clarification?.mode === 'requirement_document_confirmation' ? (
               <RequirementSpecConfirmationCard
                 artifact={confirmationArtifact}
@@ -783,6 +788,7 @@ export default function WorkflowRunCard({
             <UiDesignConfirmationPanel
               disabled={disabled || interactionAvailability !== 'active'}
               sourcePages={uiDesignSourcePages}
+              readOnly={uiDesignReadOnly}
               onSubmit={(currentWorkflow, answers) => {
                 const uiAction = answers.ui_design_action
                 const restoring = planningStageDesignView && Boolean(uiAction && typeof uiAction === 'object' &&

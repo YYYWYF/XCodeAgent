@@ -2,7 +2,7 @@ import { buildFailureMessageForDisplay } from '../../service/buildFailureMessage
 import { useDevelopmentRetry, developmentTargetKey } from './hooks/useDevelopmentRetry'
 import WorkflowRunCard from './components/WorkflowRunCard'
 import DesignArtifactWorkspace from './components/DesignArtifactWorkspace/DesignArtifactWorkspace'
-import { designArtifactKey, designConfirmationArtifact, designConversationArtifactKey, designConversationMessages,
+import { designArtifactKey, designConfirmationArtifact, designConfirmationVisibleForSelection, designConversationArtifactKey, designConversationMessages,
   designConversationRunningHere, designStageAdvanceBlocked, useDesignArtifactSelection,
   type DesignArtifactSelection } from './components/DesignArtifactWorkspace/designArtifactSelection'
 import { useUiDesignReviewWorkflow } from './components/MessageList/planningMessageWorkflow'
@@ -5367,11 +5367,7 @@ export default function AiChatPanel({
   const designConversationTitle = designArtifactView.selection.type === 'ui-design'
     ? selectedDesignPageId ? selectedDesignPage?.name || selectedDesignPageId : '设计清单' : '需求文档'
   const confirmationTarget = designConfirmationArtifact(currentDesignReview)
-  const designConfirmationHere = confirmationTarget === 'document'
-    ? designArtifactView.selection.type === 'document'
-    : confirmationTarget === 'ui-design'
-      ? designArtifactView.selection.type === 'ui-design' && !selectedDesignPageId
-      : false
+  const designConfirmationHere = designConfirmationVisibleForSelection(currentDesignReview, designArtifactView.selection)
   // 右侧推进与原 UI 确认使用同一组在途事实，浏览单页也不能绕过其他页面的生成任务。
   const designAdvanceDisabled = designStageAdvanceBlocked({
     pages: uiDesignPages,
@@ -5379,10 +5375,9 @@ export default function AiChatPanel({
     savingReference: screenshotReferences.savingPageId !== undefined,
     workflowRunning: uiDesignGenerating
   })
-  // 中央只保留 UI 设计清单、单页预览和生成操作；需求确认与阶段推进均交给右侧对话。
-  const selectedConfirmation = designArtifactView.selection.type === 'ui-design' && confirmationTarget === 'ui-design'
-  const designConfirmation = selectedConfirmation && currentDesignReview &&
-    (planningWorkflowRequiresUserInput(currentPlanningWorkflow) || designReviewWorkflow) ? (
+  // 中央始终复用完整 UI 设计清单和单页面板；是否允许提交仍由当前审阅门与历史门禁决定。
+  const selectedConfirmation = designArtifactView.selection.type === 'ui-design'
+  const designConfirmation = selectedConfirmation && currentDesignReview ? (
       <div className={cx('design-artifact-content')} data-testid="current-design-artifact-confirmation">
         <WorkflowRunCard workflow={currentDesignReview} workspaceRoot={application.workspaceRoot}
           application={application} interactionAvailability="active"
@@ -5392,6 +5387,7 @@ export default function AiChatPanel({
           uiDesignActingPageIds={uiDesignActingPageIds} onUiDesignActingPageIdsChange={setUiDesignActingPageIds}
           uiDesignArtifactView={designArtifactView.selection.type === 'ui-design' ? { pageId: selectedDesignPageId } : undefined}
           uiDesignSourcePages={uiDesignPages}
+          uiDesignReadOnly={planningHistoryOnly}
           rootPath={application.menus?.rootPath || '/'} uiDesignPreview
           onTransferToProductAgent={planningHistoryOnly ? undefined : handleInitialProductConversationSend} />
       </div>

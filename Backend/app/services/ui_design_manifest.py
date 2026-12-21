@@ -559,6 +559,14 @@ def validate_ui_design_code(
             + "、".join(inspection["unowned_interactions"])
             + "。"
         )
+        # 行为未明确的展示入口可绑定已有信息项，不能把这类入口误判成必须新增动作。
+        if expected_items:
+            message += (
+                " 若该控件只是 ProductPlan 已声明、但后续行为未明确的展示入口，请绑定对应的 "
+                "data-information-item-id 和独立 data-control-id，不要新增 actionId。当前可用信息项："
+                + ", ".join(expected_items)
+                + "。"
+            )
         # error/empty 态 Result/Empty extra 里的重试按钮是高频遗漏：它属于评审
         # 工具，标 data-preview-only="true" 即可，不要为它发明 actionId。
         if "Button" in inspection["unowned_interactions"]:

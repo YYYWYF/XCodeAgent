@@ -664,6 +664,54 @@ export default Dashboard;
         self.assertIn("data-preview-only", button_error)
         self.assertIn("重试", button_error)
 
+    def test_display_entry_button_can_bind_information_item_without_action(self) -> None:
+        """行为未明确的入口按钮可绑定已有信息项，未知信息项仍属于越界。"""
+
+        page = {
+            "pageId": "schedule",
+            "information_items": [{"itemId": "info_8"}],
+            "actions": [],
+        }
+        code = """
+import React from 'react';
+import { Button } from 'antd';
+const Schedule = () => <Button data-information-item-id="info_8" data-control-id="info_8-entry">新增排期段</Button>;
+export default Schedule;
+"""
+
+        self.assertEqual(validate_ui_design_code(page, code), [])
+        manifest = build_ui_page_manifest(page, page_key="Schedule", code=code)
+        self.assertEqual(manifest["verification"]["status"], "passed")
+        self.assertEqual(manifest["bindings"]["information_items"], [{
+            "informationItemId": "info_8", "controlIds": ["info_8-entry"],
+        }])
+        unknown = validate_ui_design_code(page, code.replace("info_8", "unknown"))
+        self.assertTrue(any("越界" in error for error in unknown))
+
+    def test_unowned_button_error_lists_information_entry_repair_path(self) -> None:
+        """普通按钮的修复提示必须列出信息项绑定方式及当前可用 ID。"""
+
+        page = {
+            "pageId": "schedule",
+            "information_items": [{"itemId": "info_8"}, {"itemId": "info_9"}],
+            "actions": [],
+        }
+        code = """
+import React from 'react';
+import { Button } from 'antd';
+const Schedule = () => <Button>新增排期段</Button>;
+export default Schedule;
+"""
+
+        button_error = next(
+            error for error in validate_ui_design_code(page, code) if "Button" in error
+        )
+        self.assertIn("data-information-item-id", button_error)
+        self.assertIn("data-control-id", button_error)
+        self.assertIn("info_8", button_error)
+        self.assertIn("info_9", button_error)
+        self.assertIn("不要新增 actionId", button_error)
+
     def test_interface_action_requires_ui_owned_effect(self) -> None:
         """界面行为必须由真实 TSX 的 data-ui-effect 固化，不能留给 TechnicalPlan。"""
 
