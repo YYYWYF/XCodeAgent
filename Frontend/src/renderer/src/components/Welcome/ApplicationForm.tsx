@@ -316,7 +316,7 @@ export default function ApplicationForm({
         ]}
       />
 
-      {!isSettingsMode ? <RuniuConfigFields form={form} /> : null}
+      <RuniuConfigFields form={form} savedEnabled={isSettingsMode ? persistedValues.runiu?.enabled === true : undefined} />
 
       <ApplicationConfigEditor
         form={form}

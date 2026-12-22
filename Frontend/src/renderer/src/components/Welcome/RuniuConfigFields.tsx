@@ -19,17 +19,22 @@ const RUNIU_TASK_DDL = `CREATE TABLE \`runiu_task\` (
  COLLATE=utf8mb4_general_ci
  COMMENT='流程系统工单详情表';`
 
-/** 渲染新建项目阶段的孺牛能力开关和固定建表语句。 */
-export default function RuniuConfigFields({ form }: { form: FormInstance<ApplicationDraft> }): ReactElement {
-  const enabled = Form.useWatch(['runiu', 'enabled'], form) === true
+/** 新建时编辑孺牛开关，应用设置中展示已保存的状态和固定建表语句。 */
+export default function RuniuConfigFields({ form, savedEnabled }: {
+  form: FormInstance<ApplicationDraft>
+  savedEnabled?: boolean
+}): ReactElement {
+  const draftEnabled = Form.useWatch(['runiu', 'enabled'], form) === true
+  const enabled = savedEnabled ?? draftEnabled
+  const readOnly = savedEnabled !== undefined
   const authEnabled = Form.useWatch(['auth', 'enable'], form) === true
 
   // 一号通关闭后立即撤销孺牛开关，避免表单保留无法提交的非法组合。
   useEffect(() => {
-    if (!authEnabled && enabled) {
+    if (!readOnly && !authEnabled && draftEnabled) {
       form.setFieldValue(['runiu', 'enabled'], false)
     }
-  }, [authEnabled, enabled, form])
+  }, [authEnabled, draftEnabled, form, readOnly])
 
   return (
     <section className={cx('application-form-section', 'application-form-section--full', 'application-form-section--toggle')}>
@@ -40,21 +45,26 @@ export default function RuniuConfigFields({ form }: { form: FormInstance<Applica
           </span>
           <span className={cx('application-form-section-text')}>孺牛系统</span>
         </div>
-        <Form.Item
+        {readOnly ? (
+          <Switch aria-label="孺牛系统" checked={enabled} checkedChildren="启用" disabled unCheckedChildren="关闭" />
+        ) : <Form.Item
           className={cx('application-form-switch')}
           name={['runiu', 'enabled']}
           valuePropName="checked"
           noStyle
         >
           <Switch
+            aria-label="孺牛系统"
             checkedChildren="启用"
             disabled={!authEnabled}
             unCheckedChildren="关闭"
           />
-        </Form.Item>
+        </Form.Item>}
       </div>
       <div className={cx('application-form-section-description')}>
-        {authEnabled
+        {readOnly
+          ? (enabled ? '已启用孺牛。请在应用数据库中执行下方建表语句。' : '当前应用未启用孺牛。')
+          : authEnabled
           ? '启用后，后续模板生成将包含孺牛调用基础代码。请先在自己的数据库中执行下方建表语句。'
           : '孺牛依赖一号通登录，请先开启一号通登录。'}
       </div>

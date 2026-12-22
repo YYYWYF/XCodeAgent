@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { Form } from 'antd'
+import { renderToStaticMarkup } from 'react-dom/server'
 import type { ApplicationConfig, ApplicationDraft, ApplicationLifecycle } from '../src/renderer/src/typings'
 import { initialApplicationDraft } from '../src/renderer/src/components/Welcome/constants'
 import { buildApplicationSchema } from '../src/renderer/src/components/Welcome/utils'
 import { LOGIN_AUTHORIZATION_DEFAULTS } from '../src/renderer/src/components/Welcome/constants'
 import { createSettingsDraft } from '../src/renderer/src/components/SettingsPage/settingsDraft'
+import RuniuConfigFields from '../src/renderer/src/components/Welcome/RuniuConfigFields'
 import {
   applySettingsConfigChanges,
   configOperationEffectMessages,
@@ -15,6 +18,24 @@ import {
 } from '../src/renderer/src/components/SettingsPage/settingsConfigChanges'
 import { currentBranch, resolveBranchChain } from '../src/renderer/src/service/applicationBranches'
 import { deriveWorkbenchPhase } from '../src/renderer/src/workbenchPhase'
+
+/** 模拟设置页以已保存状态渲染孺牛配置。 */
+function RuniuSettings({ enabled }: { enabled: boolean }) {
+  const [form] = Form.useForm<ApplicationDraft>()
+  return <Form form={form}><RuniuConfigFields form={form} savedEnabled={enabled} /></Form>
+}
+
+test('应用设置展示已保存的孺牛开关，仅在启用时显示只读 DDL', () => {
+  const enabled = renderToStaticMarkup(<RuniuSettings enabled />)
+  assert.match(enabled, /aria-checked="true"/)
+  assert.match(enabled, /disabled=""/)
+  assert.match(enabled, /<textarea[^>]*readonly=""/)
+  assert.ok(enabled.includes('CREATE TABLE `runiu_task`'))
+
+  const disabled = renderToStaticMarkup(<RuniuSettings enabled={false} />)
+  assert.match(disabled, /aria-checked="false"/)
+  assert.ok(!disabled.includes('CREATE TABLE'))
+})
 
 /** 构造设置页提交所需的当前应用配置。 */
 function application(): ApplicationConfig {
