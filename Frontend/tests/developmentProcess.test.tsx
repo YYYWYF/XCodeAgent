@@ -19,11 +19,13 @@ test('功能验收按真实事件更新，筛选不改变总数，问题可展�
   const rows = [
     { id: 'sort.order', title: '倒序显示订单', status: 'passed' as const, detail: '已按时间倒序', evidence: [] },
     { id: 'home.return', title: '返回列表', status: 'failed' as const, detail: '按钮未绑定事件',
+      guidance: { title: '修复返回操作', items: [{ label: '建议', text: '绑定返回列表事件' }] },
       evidence: [
         { path: 'frontend/src/Home.tsx', start: 1, end: 2, sha256: 'a'.repeat(64) },
         { path: 'frontend/src/Home.tsx', start: 9, end: 9, sha256: 'a'.repeat(64) }
       ] },
-    { id: 'items.price', title: '价格区间', status: 'review' as const, detail: '需要验证组件默认值', evidence: [] }
+    { id: 'items.price', title: '点击重置后，显示默认价格区间。', status: 'review' as const,
+      detail: '需要验证组件默认值', evidence: [] }
   ]
   const report = { id: 'report-id', pageId: 'orders', rows, elapsedMs: 18000, reviewed: false, error: '' }
   let confirmed = ''
@@ -44,7 +46,16 @@ test('功能验收按真实事件更新，筛选不改变总数，问题可展�
     assert.equal(list.findByType('progress').props.max, 5)
     assert.match(JSON.stringify(mounted!.toJSON()), /正在核对输入框/)
     assert.match(JSON.stringify(mounted!.toJSON()), /按钮未绑定事件/)
-    // 同一文件显示一次，每段代码保留独立入口。运行时不能提前出现核对按钮。
+    assert.match(JSON.stringify(mounted!.toJSON()), /修复返回操作.*绑定返回列表事件/)
+    assert.match(JSON.stringify(mounted!.toJSON()), /需要验证组件默认值/)
+    assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /使用测试数据，点击重置|建议验证方式|本次验收未生成该项建议/)
+    // 文件默认折叠，按路径去重计数，展开后每个行号可独立查看。
+    const evidence = list.findAllByType('button').find((button) => button.children.includes('查看 AI 核查依据（'))
+    assert.ok(evidence)
+    assert.equal(evidence.props['aria-expanded'], false)
+    assert.ok(evidence.children.includes('1'))
+    assert.equal(list.findAllByProps({ 'aria-label': '查看代码 frontend/src/Home.tsx L9' }).length, 0)
+    await act(async () => evidence.props.onClick())
     assert.equal(list.findAllByType('span').filter((span) => span.children.includes('frontend/src/Home.tsx')).length, 1)
     assert.ok(list.findByProps({ 'aria-label': '查看代码 frontend/src/Home.tsx L1–2' }))
     assert.ok(list.findByProps({ 'aria-label': '查看代码 frontend/src/Home.tsx L9' }))
@@ -70,6 +81,7 @@ test('功能验收按真实事件更新，筛选不改变总数，问题可展�
     await act(async () => receiveDevelopmentProcess(runId, frame(runId, node, { status: 'cleared' })))
     assert.equal(developmentProcessSnapshot(target), undefined)
     assert.match(JSON.stringify(mounted!.toJSON()), /00:18/)
+    assert.match(JSON.stringify(mounted!.toJSON()), /本次验收未生成该项建议/)
     const actions = mounted!.root.findByType('footer').findAllByType('button')
     const rerun = actions.find((button) =>
       button.findAllByType('span').some((span) => span.children.includes('重新验收')))
@@ -78,13 +90,44 @@ test('功能验收按真实事件更新，筛选不改变总数，问题可展�
     assert.equal(reruns, 1)
     assert.equal(confirmed, '')
     const review = actions.find((button) =>
-      button.findAllByType('span').some((span) => span.children.includes('已核对，继续单元测试')))
+      button.findAllByType('span').some((span) => span.children.includes('已知晓，继续单元测试')))
     assert.ok(review)
     await act(async () => review.props.onClick({}))
     assert.equal(confirmed, report.id)
     assert.equal(reruns, 1)
   } finally {
     await act(async () => { endDevelopmentProcess(runId); mounted?.unmount() })
+    restore()
+  }
+})
+
+test('需求冲突和单测建议独立展示，均保留人工核对', async () => {
+  const restore = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  const rows = [
+    { id: 'scope', title: '仅看本人记录', status: 'conflict' as const, detail: '未定义身份来源', evidence: [],
+      guidance: { title: '谁会使用？', items: [{ label: '多人共用', text: '明确身份来源' }] } },
+    { id: 'sort', title: '排序', status: 'review' as const, detail: '需运行', unitAssertion: '同日后录入排在前面', evidence: [] }
+  ]
+  try {
+    await act(async () => { mounted = create(createElement(PageDevelopmentFlow, {
+      processTarget: target, flow: { stage: 'feature_verification', status: 'blocked', action: 'verify',
+        verification: { id: 'report', pageId: 'orders', rows, reviewed: false, elapsedMs: 10, error: '' } }
+    })) })
+    const list = mounted!.root.findByProps({ 'aria-label': '功能验收清单' })
+    await act(async () => list.findByType('input').props.onChange({ target: { checked: true } }))
+    assert.equal(list.findAllByType('li').length, 2)
+    assert.equal(list.findByType('progress').props.value, 2)
+    const html = JSON.stringify(mounted!.toJSON())
+    assert.match(html, /待确认.*为什么需要确认.*question-circle.*未定义身份来源.*谁会使用？.*多人共用.*明确身份来源/)
+    assert.match(html, /为什么需要验证.*question-circle.*需运行.*建议单测验证.*同日后录入排在前面/)
+    assert.doesNotMatch(html, /查看 AI 核查依据/)
+    const summary = list.findByType('footer')
+    assert.equal(summary.findByProps({ 'data-status': 'review' }).children.join(''), '1 项待验证')
+    assert.equal(summary.findByProps({ 'data-status': 'conflict' }).children.join(''), '1 项待确认')
+    assert.equal(summary.findAllByProps({ 'data-status': 'failed' }).length, 0)
+  } finally {
+    await act(async () => mounted?.unmount())
     restore()
   }
 })
@@ -188,11 +231,13 @@ test('构建现场列全本轮任务，并按右侧规则区分前后端及保�
   beginDevelopmentProcess(runId, target.workspaceRoot)
   try {
     receiveDevelopmentProcess(runId, frame(runId, 'build', { rows: [
-      { id: 'client', title: '实现列表客户端', owner: 'frontend', status: 'running' },
+      { id: 'client', title: '实现列表客户端', owner: 'frontend', status: 'running',
+        detail: '工具操作失败：删除文件：/frontend/src/apis/recordsApi.ts', path: '/frontend/src/apis/recordsApi.ts' },
       { id: 'page', title: '实现查询页面', unit_id: 'page:orders', status: 'pending' },
-      { id: 'api', title: '实现查询接口', owner: 'data_source', status: 'already_satisfied' },
-      { id: 'db', title: '准备数据库', unit_id: 'backend:database', status: 'failed' },
-      { id: 'other', title: '补充说明', status: 'skipped' }
+      { id: 'api', title: '实现查询接口', owner: 'data_source', status: 'already_satisfied',
+        detail: '已完成浏览目录：/backend', path: '/backend' },
+      { id: 'db', title: '准备数据库', unit_id: 'backend:database', status: 'failed', detail: '读取失败', path: '/backend/db' },
+      { id: 'other', title: '补充说明', status: 'skipped', path: '/docs' }
     ] }))
     await act(async () => { mounted = create(createElement(PageDevelopmentFlow, {
       flow: { stage: 'build', status: 'ready', action: 'continue_build' },
@@ -203,6 +248,12 @@ test('构建现场列全本轮任务，并按右侧规则区分前后端及保�
     assert.deepEqual(groups.map((heading) => heading.children[0]), ['前端任务', '后端任务', '其他任务'])
     const lists = process.findAllByType('ul')
     assert.deepEqual(lists.map((list) => list.findAllByType('li').length), [2, 2, 1])
+    // 前后端都只展示一行操作，缺少说明时保留路径。
+    const operations = lists.flatMap((list) => list.findAllByType('p'))
+    assert.deepEqual(operations.map((node) => node.children.join('')), [
+      '工具操作失败：删除文件：/frontend/src/apis/recordsApi.ts', '已完成浏览目录：/backend', '读取失败 · /backend/db', '/docs'
+    ])
+    assert.equal(lists.flatMap((list) => list.findAllByType('code')).length, 0)
     assert.deepEqual(lists.flatMap((list) => list.findAllByType('small').map((status) => status.children[0])),
       ['执行中', '待执行', '已满足', '失败', '已跳过'])
     await act(async () => receiveDevelopmentProcess(runId, frame(runId, 'build', { status: 'cleared' })))

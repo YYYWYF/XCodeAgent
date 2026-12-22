@@ -1,6 +1,5 @@
 import {
   CaretDownOutlined,
-  DatabaseOutlined,
   LockOutlined,
   ReloadOutlined,
   SearchOutlined
@@ -19,7 +18,8 @@ import type {
 import { cx } from '../../../../utils'
 import './ApplicationOutline.less'
 import { OutlineRow } from './outlineHelpers'
-import { WorkbenchChangeBadge, isDeletedStatus } from './WorkbenchChangeBadge'
+import { isDeletedStatus } from './WorkbenchChangeBadge'
+import OutlineArtifact, { outlineEntity } from './OutlineArtifact'
 import ApiOutlineGroup from './ApiOutlineGroup'
 import CatalogReadNotice from './CatalogReadNotice'
 import DocumentOutline from './DocumentOutline'
@@ -102,6 +102,7 @@ export default function ApplicationOutline({
             path: page.path,
             label: page.label,
             type: 'page',
+            changeStatus: page.changeStatus,
             purpose: page.purpose,
             keyFeatures: [],
             designed: page.designed,
@@ -291,14 +292,15 @@ export default function ApplicationOutline({
                 <span className={cx('development-count')}>{technicalAvailable ? entities.length : '—'}</span>
               </button>
               {entitiesExpanded ? (
-                <div className={cx('api-list')}>
+                <div className={cx('api-list', 'artifact-list')}>
                   {visibleEntities.map((entity) => {
                     // 已删除的实体不能进入开发 workflow。
                     const deleted = isDeletedStatus(entity.changeStatus)
+                    const artifact = outlineEntity(entity.changeStatus)
                     return (
                       <button
                         aria-current={selectedEntityId === entity.id ? 'true' : undefined}
-                        aria-label={`${entity.label}，${entity.id}`}
+                        aria-label={[entity.label, entity.id, artifact.change].filter(Boolean).join('，')}
                         className={cx(
                           'api-row',
                           'entity-row',
@@ -310,18 +312,10 @@ export default function ApplicationOutline({
                         onClick={() => {
                           if (!deleted) onEntitySelect(entity)
                         }}
-                        title={deleted ? '本轮已删除，不可进入开发流程' : entity.purpose}
+                        title={[entity.label, artifact.change, entity.purpose].filter(Boolean).join(' · ')}
                         type="button"
                       >
-                        <DatabaseOutlined className={cx('api-endpoint-icon')} />
-                        <span className={cx('api-copy')}>
-                          {/* 名称与变更徽标同一行，与接口行保持一致。 */}
-                          <span className={cx('api-endpoint-title-row')}>
-                            <strong>{entity.label}</strong>
-                            <WorkbenchChangeBadge status={entity.changeStatus}
-                              progress={developmentArtifacts?.entities[entity.id]} />
-                          </span>
-                        </span>
+                        <OutlineArtifact name={entity.label} artifact={artifact} />
                       </button>
                     )
                   })}

@@ -1,6 +1,7 @@
 import { CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, LoadingOutlined } from '@ant-design/icons'
-import type { ReactElement, ReactNode } from 'react'
-import type { DevelopmentProcessSnapshot } from '../../../../service/developmentProcess'
+import { Tooltip } from 'antd'
+import { useState, type ReactElement, type ReactNode } from 'react'
+import { developmentProcessDetail, type DevelopmentProcessSnapshot } from '../../../../service/developmentProcess'
 import { cx } from '../../../../utils'
 import { executionTaskGroup } from '../WorkflowRunCard/buildExecutionPresentation'
 import TestChecklist from '../ProcessSteps/TestChecklist'
@@ -21,6 +22,17 @@ function statusIcon(status: string): ReactElement {
   if (DONE.has(status)) return <CheckCircleOutlined />
   if (status === 'failed' || status === 'round_exhausted') return <CloseCircleOutlined />
   return <ClockCircleOutlined />
+}
+
+/** 路径只占一行，悬停时仅为被截断的操作提供完整说明。 */
+function ProcessOperation({ text }: { text: string }): ReactElement {
+  const [overflow, setOverflow] = useState(false)
+  return <Tooltip title={overflow ? text : null}>
+    <p className={cx('page-development-process-operation')}
+      onMouseEnter={({ currentTarget }) => setOverflow(currentTarget.scrollWidth > currentTarget.clientWidth)}>
+      {text}
+    </p>
+  </Tooltip>
 }
 
 /** 在步骤条内展示当前节点现场；数据清空后整个组件立即卸载，不保留隐藏历史。 */
@@ -56,8 +68,7 @@ export default function PageDevelopmentProcess({ process, actions, workspaceRoot
         (row.status === 'failed' || row.status === 'round_exhausted') && 'failed')}>
         <span className={cx('page-development-process-icon')}>{statusIcon(row.status)}</span>
         <div><strong>{row.title}</strong>
-          {row.detail && <p>{row.detail}</p>}
-          {row.path && <code>{row.path}</code>}
+          {row.path ? <ProcessOperation text={developmentProcessDetail(row)} /> : row.detail && <p>{row.detail}</p>}
         </div>
         <small>{LABELS[row.status] || '等待更新'}</small>
       </li>)}

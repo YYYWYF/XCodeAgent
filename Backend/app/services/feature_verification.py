@@ -7,6 +7,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
+from app.services.feature_unit_evidence import with_unit_evidence
+from app.services.feature_verification_context import verification_context
+from app.services.feature_verification_guidance import Guidance
 from app.services.feature_verification_scope import VerificationScope, verification_scope
 from app.services.stage_execution_artifacts import _file_digest
 from app.workspace.json_documents import write_json_atomic
@@ -28,17 +31,21 @@ class Check(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     id: str
     title: str
-    status: Literal["pending", "running", "passed", "failed", "review"] = "pending"
+    status: Literal["pending", "running", "passed", "failed", "review", "conflict"] = "pending"
     detail: str = ""
+    cause: Evidence | None = None
+    unitAssertion: str = ""
+    guidance: Guidance | None = None
+    needsReview: bool = False
     evidence: list[Evidence] = Field(default_factory=list)
 
 
 class SourceFile(BaseModel):
-    """按实际取证功能记录源码摘要，保留模型读取但未在最终结论中引用的文件。"""
+    """按实际取证验收项记录源码摘要，保留模型读取但未在最终结论中引用的文件。"""
 
     model_config = ConfigDict(strict=True, extra="forbid")
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    features: set[str]
+    criteria: set[str]
 
 
 class Report(BaseModel):
@@ -49,7 +56,8 @@ class Report(BaseModel):
     pageId: str
     buildId: str
     productHash: str
-    featureBuilds: dict[str, dict[str, str]]
+    contextHashes: dict[str, str]
+    criterionBuilds: dict[str, dict[str, str]]
     rows: list[Check] = Field(min_length=1)
     elapsedMs: int = Field(default=0, ge=0)
     repairRound: int = Field(default=0, ge=0, le=2)
@@ -60,22 +68,24 @@ class Report(BaseModel):
     error: str = ""
     files: dict[str, SourceFile] = Field(default_factory=dict)
 
-    def keep_features(self, assigned: dict[str, dict[str, str]]) -> None:
-        """只在内存裁剪已转交其他页的功能及其独用源码，共用文件和实际引用仍须完整校验。"""
-        self.rows = [row for row in self.rows if row.id.partition(".")[0] in assigned]
+    def keep_checks(self, assigned: dict[str, dict[str, str]]) -> None:
+        """只在内存裁剪已转交其他页的验收项及其独用源码，共用文件和实际引用仍须完整校验。"""
+        self.rows = [row for row in self.rows if row.id in assigned]
+        self.contextHashes = {pid: self.contextHashes[pid] for builds in assigned.values() for pid in builds
+                              if pid in self.contextHashes}
         self.reviewIds = self.reviewIds.intersection(row.id for row in self.rows)
-        self.featureBuilds = {fid: self.featureBuilds[fid] for fid in assigned}
+        self.criterionBuilds = {fid: self.criterionBuilds[fid] for fid in assigned}
         referenced = {ref.path for row in self.rows for ref in row.evidence}
         self.files = {path: source for path, source in self.files.items()
-                      if path in referenced or not source.features.isdisjoint(assigned)}
+                      if path in referenced or not source.criteria.isdisjoint(assigned)}
         # 核对操作只接受用户实际看到的那份清单，移出条目后旧核对按钮失效。
         self.id = sha256(f"{self.id}:{','.join(assigned)}".encode("utf-8")).hexdigest()[:32]
 
     def complete(self) -> bool:
         """只有完整、有出处的结论才能进入结果核对。"""
         return not self.pendingFinalization and not self.error and all(
-            row.status in {"passed", "failed", "review"} and row.detail
-            and (row.evidence or row.status == "review") for row in self.rows
+            not row.needsReview and row.status in {"passed", "failed", "review", "conflict"} and row.detail
+            and (row.evidence or row.status in {"review", "conflict"}) for row in self.rows
         )
 
     def ready(self) -> bool:
@@ -84,15 +94,30 @@ class Report(BaseModel):
 
     def public(self) -> dict:
         """工作台只读取展示数据和本次核对标识。"""
-        return self.model_dump(exclude={"files", "buildId", "productHash", "featureBuilds",
-                                        "pendingFinalization", "reviewIds"})
+        result = self.model_dump(exclude={"files", "buildId", "productHash", "criterionBuilds",
+                                          "pendingFinalization", "reviewIds", "contextHashes", "rows"})
+        result["rows"] = []
+        for check in self.rows:
+            row = check.model_dump(exclude={"cause", "needsReview", "unitAssertion", "guidance"})
+            if check.needsReview:
+                row.update(status="rechecking" if not self.pendingFinalization and not self.error else "pending",
+                           detail="正在独立复核" if not self.pendingFinalization and not self.error else "", evidence=[])
+            else:
+                if check.unitAssertion:
+                    row["unitAssertion"] = check.unitAssertion
+                if check.guidance:
+                    row["guidance"] = check.guidance.model_dump()
+            result["rows"].append(row)
+        return result
 
     def matches_inputs(self, root: Path, scope: VerificationScope | None = None, *,
                        refresh_progress: bool = False) -> bool:
         """修复前与展示时校验每个参与页面的 Build，防止原样重建后仍沿用旧结论。"""
         scope = scope or verification_scope(root, self.pageId)
         if (scope.build_id != self.buildId or self.productHash != scope.product.index["sourceSha256"]
-                or self.featureBuilds != scope.assigned):
+                or self.criterionBuilds != scope.assigned):
+            return False
+        if verification_context(root, scope)[1] != self.contextHashes:
             return False
         rows, _ = checklist(scope)
         if [(r.id, r.title) for r in rows] != [
@@ -102,11 +127,11 @@ class Report(BaseModel):
         if changed:
             if not refresh_progress or not self.pendingFinalization:
                 return False
-            # 仅在回读未结束的进度时重置受影响的功能，包含读过但未直接引用的源码。
-            affected = {fid for path in changed for fid in self.files[path].features}
+            # 仅在回读未结束的进度时重置受影响的验收项，包含读过但未直接引用的源码。
+            affected = {fid for path in changed for fid in self.files[path].criteria}
             self.rows = [
                 Check(id=row.id, title=row.title)
-                if row.id.partition(".")[0] in affected or any(ref.path in changed for ref in row.evidence)
+                if row.id in affected or any(ref.path in changed for ref in row.evidence)
                 else row for row in self.rows
             ]
             for path in changed:
@@ -130,18 +155,26 @@ _RESULT = TypeAdapter(Report | SkippedVerification)
 def checklist(scope: VerificationScope) -> tuple[list[Check], str]:
     """仅将本轮可验功能的原文和各页职责交给模型，暂缓功能不进入验收或修复。"""
     pages = {p["pageId"]: p for p in scope.product.plan["pages"]}
-    context = [f"本次验收发起页：{scope.page_id}"]
+    spec = scope.product.spec
+    context = [f"本次验收发起页：{scope.page_id}", "业务范围：" + str(spec.get("summary", ""))[:1600]]
+    for flow in spec.get("business_flows", []):
+        if flow.get("id") == "main":
+            context.append("业务流程：" + str(flow.get("steps", []))[:1500])
     rows = []
     for feature in scope.features:
         fid = feature["id"]
-        if scope.owners.get(fid) != scope.page_id:
+        selected = [item for item in feature["acceptance"]
+                    if scope.owners.get(f"{fid}.{item['id']}") == scope.page_id]
+        if not selected:
             continue
-        context.append(f"功能 {fid} {feature['name']}")
+        context.append(f"功能 {fid} {feature['name']} {feature.get('description', '')}")
         for link in feature["links"]:
             page = pages[link["pageId"]]
             actions = "、".join(link["items"] + link["actions"])
             context.append(f"- {page['name']} ({link['pageId']}) {page['path']}，{page['goal']}，承接 {actions}")
-        rows.extend(Check(id=f"{fid}.{item['id']}", title=item["text"]) for item in feature["acceptance"])
+        for item in selected:
+            key = f"{fid}.{item['id']}"
+            rows.append(Check(id=key, title=item["text"]))
     if (not rows and scope.assigned) or len({row.id for row in rows}) != len(rows):
         raise ValueError("页面验收项为空或标识重复，请核对需求文档。")
     return rows, "\n".join(context)
@@ -184,8 +217,8 @@ def current_verification(root: Path, page_id: str, build_id: str = "", *,
             return None
         if isinstance(report, SkippedVerification):
             return report
-        if assigned.keys() < report.featureBuilds.keys():
-            report.keep_features(assigned)
+        if assigned.keys() < report.criterionBuilds.keys():
+            report.keep_checks(assigned)
         return report if report.matches_inputs(root, scope, refresh_progress=True) else None
     except (ValueError, OSError, RuntimeError):
         return None
@@ -202,7 +235,7 @@ def verification_flow(root: Path, page_id: str, build_id: str, unit_status: str)
     scope = verification_scope(root, page_id)
     result = current_verification(root, page_id, build_id, scope=scope)
     report = result if isinstance(result, Report) else None
-    data = {"verification": report.public()} if report else {}
+    data = {"verification": with_unit_evidence(root, report)} if report else {}
     if isinstance(result, SkippedVerification):
         data = {"verificationSkipped": True}
     deferred = scope.build_id == build_id and not scope.assigned

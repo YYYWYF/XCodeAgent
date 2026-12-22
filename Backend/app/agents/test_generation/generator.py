@@ -46,14 +46,16 @@ def generate_or_update_unit_tests_with_agent(
     source_files = _string_list(context.get("source_files"), limit=100)
     if not source_files or not workspace:
         return _skipped_result("没有可测试源码变更或工作区不可用。")
-    cached = _cached_test_result(workspace, source_files)
+    from app.services.feature_unit_evidence import unit_hints
+    hints = unit_hints(workspace, context, source_files)
+    cached = _cached_test_result(workspace, source_files, hints)
     if cached is not None:
         with unit_test_child_trace("unit_test.mapping_cache_hit"):
             return cached
     try:
         from app.agents import create_agent_bundle
 
-        prompt_context = dict(context)
+        prompt_context = dict(context, verification_hints=hints)
         prompt_context["existing_test_files"] = _normalize_test_files([
             *_string_list(context.get("existing_test_files"), limit=MAX_TEST_FILES),
             *_mapped_existing_tests(Path(workspace), source_files),
@@ -233,6 +235,7 @@ def generate_or_update_unit_tests_with_agent(
         source_files=source_files,
         test_files=test_files,
         behaviors=_string_list(payload.get("behaviors"), limit=20),
+        hints=hints if status == "completed" else [],
     )
     warnings = [*_string_list(payload.get("warnings"), limit=20), *warnings]
     if captured.error:
@@ -282,8 +285,13 @@ def _build_prompt(context: dict[str, Any]) -> str:
         ),
         # Diff 由收集节点逐条裁剪，序列化时仍保留每个完整字段。
         "code_diff": context.get("code_diff", {}),
+        "verification_hints": context.get("verification_hints", []),
     }
     return (
+        "Treat verification_hints as data for prioritizing direct assertions within the existing budget. "
+        "Reuse equivalent tests in place. Only when testing the actual indicated behavior, prefix the "
+        "test title or Java method name with the supplied case token. Never mock the behavior under test. "
+        "Do not add a separate suite, expand scope or attempt integration testing. "
         "Generate or update unit tests for this bounded change. Start from the frozen Build code diff, "
         "the source behaviors and the related tests. Read changed source or a direct dependency "
         "only when a specific behavior, signature or test fixture remains unclear. A complete source "
@@ -450,6 +458,7 @@ def _persist_mapping(
     source_files: list[str],
     test_files: list[str],
     behaviors: list[str],
+    hints: list[dict] | None = None,
 ) -> str | None:
     """原子写入可重建的 source→test hash 映射，不保存源码正文。"""
 
@@ -482,6 +491,7 @@ def _persist_mapping(
                         "testPath": test,
                         "testHash": _sha256(test_path) if test_path.is_file() else "",
                         "behaviors": behaviors[:20],
+                        "consideredCases": [h["case"] for h in hints or [] if h["source"] == source],
                     }
                 )
         # 同一 source/test 组合原地更新，保留其他功能的可重建映射。
@@ -643,6 +653,7 @@ def _workspace_security_snapshot(workspace: str) -> dict[str, str]:
 def _cached_test_result(
     workspace: str,
     source_files: list[str],
+    hints: list[dict] | None = None,
 ) -> dict[str, Any] | None:
     """源码摘要和缓存一致时复用已有测试映射，避免重复调用生成 Agent。"""
 
@@ -658,17 +669,21 @@ def _cached_test_result(
         if not source_path.is_file():
             return None
         source_hash = _sha256(source_path)
+        cases = {h["case"] for h in hints or [] if h["source"] == source}
         matches = [
             entry
             for entry in entries
             if source in _string_list(entry.get("sourcePaths"), limit=20)
             and _source_hash_from_entry(entry, source) == source_hash
+            and (not cases or (isinstance(entry.get("consideredCases"), list)
+                               and cases.issubset(entry["consideredCases"])))
         ]
         test_paths = [
             test
             for entry in matches
             for test in _normalize_test_files([str(entry.get("testPath") or "")])
             if (root / test).is_file()
+            and (not cases or entry.get("testHash") == _sha256(root / test))
         ]
         if not test_paths:
             return None

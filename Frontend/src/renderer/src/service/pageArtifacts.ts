@@ -51,7 +51,7 @@ export type PageArtifactOverview = {
       title: string
       waitingFor?: string[]
       verificationPage?: string
-      result?: 'passed' | 'failed' | 'review' | 'skipped'
+      result?: 'passed' | 'failed' | 'conflict' | 'review' | 'skipped'
     }>
     confirmationStatus: string
   }
@@ -112,8 +112,11 @@ export type VerificationEvidence = { path: string; start: number; end: number; s
 export type VerificationRow = {
   id: string
   title: string
-  status: 'pending' | 'running' | 'repairing' | 'rechecking' | 'passed' | 'failed' | 'review'
+  status: 'pending' | 'running' | 'repairing' | 'rechecking' | 'passed' | 'failed' | 'conflict' | 'review'
   detail: string
+  guidance?: { title: string; items: { label: string; text: string }[] }
+  unitAssertion?: string
+  unitEvidence?: string
   evidence: VerificationEvidence[]
 }
 export type VerificationReport = {

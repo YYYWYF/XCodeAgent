@@ -81,7 +81,7 @@ class FeatureScopeTests(TestCase):
         self.assertEqual(self.verify("other")["clarification"]["mode"], "feature_verification_confirmation")
         self.assertEqual(self.verify("other", "run")["status"], "completed")
         report = current_report(self.root, "other")
-        self.assertEqual(report.featureBuilds, {"view": {"orders": first, "other": last}})
+        self.assertEqual(report.criterionBuilds, {"view.detail": {"orders": first, "other": last}})
         self.assertEqual([row.id for row in report.rows], ["view.detail"])
         context = self.model.invoke.call_args.args[0][1].content
         self.assertIn("订单列表 (orders)", context)
@@ -157,14 +157,14 @@ class FeatureScopeTests(TestCase):
 - 信息 `summary` 订单摘要
 # 权限要求"""))
         self.build("other")
-        self.assertEqual(verification_scope(self.root, "other").waiting, {"view": ["orders", "third"]})
+        self.assertEqual(verification_scope(self.root, "other").waiting, {"view.detail": ["orders", "third"]})
         self.build("orders")
         self.build("orders", stage="batch_committed")
         self.build("third")
-        self.assertEqual(verification_scope(self.root, "third").waiting, {"view": ["orders"]})
+        self.assertEqual(verification_scope(self.root, "third").waiting, {"view.detail": ["orders"]})
         self.build("orders", invalid_plan=True)
-        self.assertEqual(verification_scope(self.root, "third").waiting, {"view": ["orders"]})
+        self.assertEqual(verification_scope(self.root, "third").waiting, {"view.detail": ["orders"]})
         self.build("orders")
         for pid in ("orders", "other", "third"):
-            self.assertEqual(verification_scope(self.root, pid).owners["view"], "orders")
-        self.assertEqual(len(verification_scope(self.root, "orders").assigned["view"]), 3)
+            self.assertEqual(verification_scope(self.root, pid).owners["view.detail"], "orders")
+        self.assertEqual(len(verification_scope(self.root, "orders").assigned["view.detail"]), 3)

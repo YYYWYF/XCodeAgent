@@ -354,7 +354,9 @@ def workflow_capabilities() -> dict[str, Any]:
                 "fields": ["runId", "nodeName", "attempt", "scope", "message", "summary", "rows"],
                 "featureVerification": {"optionalFields": ["elapsedMs", "repairRound"],
                     "rowFields": ["id", "title", "status", "detail", "evidence"],
-                    "rowStatuses": ["pending", "running", "repairing", "rechecking", "passed", "failed", "review"]},
+                    "optionalRowFields": ["unitAssertion", "guidance"],
+                    "guidance": {"title": "string", "items": [{"label": "string", "text": "string"}]},
+                    "rowStatuses": ["pending", "running", "repairing", "rechecking", "passed", "failed", "review", "conflict"]},
                 "persistence": "client-memory-only-until-node-exits",
             },
             "eventTypes": [

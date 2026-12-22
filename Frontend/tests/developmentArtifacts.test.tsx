@@ -164,11 +164,22 @@ test('开发产物接口树展示 Contract 和 Endpoint 名称并通过悬停提
   assert.match(html, /查询商品列表，GET \/api\/product/)
 })
 
-test('开发目录展示实体浏览入口并标记当前选中的实体', () => {
+test('实体目录只展示迭代变更，绑定状态不进入右侧进度、悬停说明或读屏文案', () => {
   const html = renderToStaticMarkup(
     <ApplicationOutline
       apiContracts={[]}
-      entities={[{ id: 'Order', label: '订单实体', purpose: '规划定义', dataSourceType: 'database' }]}
+      entities={[
+        { id: 'Order', label: '订单实体', purpose: '规划定义', dataSourceType: 'database', changeStatus: 'added' },
+        { id: 'Item', label: '商品', purpose: '商品信息', dataSourceType: 'database', changeStatus: 'modified' },
+        { id: 'Log', label: '日志', purpose: '操作记录', dataSourceType: 'database', changeStatus: 'deleted' },
+        { id: 'User', label: '用户', purpose: '用户资料', dataSourceType: 'database', changeStatus: 'unchanged' }
+      ]}
+      currentBranch="v2"
+      developmentArtifacts={{ pages: {}, endpoints: {}, entities: {
+        Item: { initialDevelopmentStatus: 'in_progress' },
+        Log: { initialDevelopmentStatus: 'skipped' },
+        User: { initialDevelopmentStatus: 'completed', completedBranchName: 'v1' }
+      } }}
       pages={[]}
       pageTree={[]}
       outlineLocked={false}
@@ -181,7 +192,13 @@ test('开发目录展示实体浏览入口并标记当前选中的实体', () =>
     />
   )
   assert.match(html, /页面|接口/)
-  assert.match(html, /订单实体，Order/)
+  assert.match(html, /订单实体，Order，新增/)
+  assert.match(html, /订单实体 · 新增 · 规划定义/)
+  assert.match(html, />新</)
+  assert.match(html, />已修改</)
+  assert.match(html, />已删除</)
+  assert.match(html, /aria-label="用户，User"/)
+  assert.doesNotMatch(html, /artifact-progress|progress-circle|未开始|进行中|已完成|已跳过|未变更/)
   assert.match(html, /aria-current="true"/)
 })
 

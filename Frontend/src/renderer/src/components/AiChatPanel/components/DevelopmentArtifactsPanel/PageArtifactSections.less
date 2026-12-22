@@ -159,6 +159,7 @@
   }
   tr[data-status='passed'] { --acceptance-status: var(--wb-development-completed); }
   tr[data-status='failed'] { --acceptance-status: var(--wb-danger); }
+  tr[data-status='conflict'],
   tr[data-status='review'] { --acceptance-status: var(--wb-warning); }
   tbody tr:is([data-status='running'], [data-status='repairing'], [data-status='rechecking']) {
     --acceptance-status: var(--wb-accent);

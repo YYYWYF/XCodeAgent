@@ -1,10 +1,12 @@
 """将单页明确缺失的功能合成一个受限 SmallTask。证据只定位问题，不能授予写权限。"""
 
+import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from app.agents.small_task.scope import is_small_task_path_allowed, small_task_path_scope
+from app.services.application_config import read_application_config
 from app.services.build_context_resolver import resolve_confirmation_context
 from app.services.development_review_files import current_review_file, reviewable_file_path
 from app.services.feature_verification import Report
@@ -93,10 +95,16 @@ def repair_missing_features(
     except (ValueError, KeyError, TypeError, OSError):
         report.repairNote = "无法确认本页最新的开发范围或规划，已暂停自动修复。"
         return RepairDecision()
+    # 登录关闭时保留个人数据权限的写入限制，仅影响修复授权，不改变验收结论及建议。
+    login_enabled = read_application_config(root)["auth"]["enable"]
     checks = [{
         "id": row.id, "text": row.title, "reason": row.detail,
         "evidence": [ref.model_dump(exclude={"sha256"}) for ref in row.evidence],
-    } for row in missing if any(ref.path in paths for ref in row.evidence)]
+        "cause": row.cause.model_dump(exclude={"sha256"}),
+    } for row in missing if row.cause in row.evidence and row.cause.path in paths and not row.needsReview
+        and (login_enabled or not re.search(r"本人|他人|其他人|当前使用者|当前用户", row.title))]
+    # 仅授权两次取证一致的直接原因文件，页面引用后端缺陷不构成页面修复权限。
+    paths = sorted({item["cause"]["path"] for item in checks})
     attempt = report.repairRound + 1
     task = {
         "id": f"feature-repair-{report.id}-{attempt}", "kind": "repair", "owner": "frontend",

@@ -31,7 +31,9 @@
       > div { min-width: 0; flex: 1; }
       strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
       p { margin: 4px 0 0; overflow-wrap: anywhere; }
-      code { display: block; margin-top: 4px; font-size: 11px; color: var(--wb-text-secondary); overflow-wrap: anywhere; }
+      .@{class-prefix}-page-development-process-operation {
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
       small { flex-shrink: 0; color: var(--wb-text-secondary); font-size: 12px; }
       &.@{class-prefix}-active { background: var(--wb-accent-soft);
         .@{class-prefix}-page-development-process-icon, small { color: var(--wb-accent); }

@@ -1,0 +1,82 @@
+import { CheckCircleOutlined } from '@ant-design/icons'
+import { iterationOriginLabel, iterationOriginOf } from '../../../../service/iterationOrigin'
+import { cx } from '../../../../utils'
+import { workbenchArtifactBadge, type WorkbenchArtifactView, type WorkbenchChangeStatus } from './workbenchArtifactBadge'
+
+type Input = Pick<WorkbenchArtifactView, 'progress' | 'flow' | 'runtime'> & {
+  status?: WorkbenchChangeStatus
+  currentBranch?: string
+  artifactBranch?: string | null
+}
+
+/** 目录只从开发事实取进度，迭代变更单独附在名称后，不能覆盖开发状态。 */
+function outlineProgress({ progress, flow, runtime }: Input) {
+  // 上一轮完成但当前要求已变更的产物，本轮从未开始算起。保留真实待办、失败和运行步骤。
+  const needsWork = progress?.initialDevelopmentStatus === 'completed' && progress.changeStatus === 'changed'
+  const badge = workbenchArtifactBadge({
+    progress: needsWork ? { ...progress, initialDevelopmentStatus: 'pending' } : progress,
+    flow, runtime
+  })
+  // 保留原始步骤供卡片使用，行内的「进行中」不表示请求仍在执行。
+  if (badge) return badge.tone === 'completed'
+    ? { label: '已完成', tone: 'completed', badge, title: badge.title }
+    : { label: '进行中', tone: 'active', badge, title: badge.title }
+  if (progress?.initialDevelopmentStatus === 'in_progress')
+    return { label: '进行中', tone: 'active', badge, title: '开发进行中，可能正在等待确认' }
+  return { label: '未开始', tone: 'pending', badge, title: progress?.changeReason || '未开始' }
+}
+
+/** 共用同一份目录文案生成行内容、悬停说明和按钮的无障碍名称。 */
+export function outlineArtifact(input: Input) {
+  const progress = outlineProgress(input)
+  const completed = progress.tone === 'completed'
+  const changes = {
+    added: '新增', modified: completed ? '已修改' : '待修改',
+    deleted: completed ? '已删除' : '待删除', unchanged: ''
+  }
+  const branch = input.artifactBranch ?? input.progress?.completedBranchName
+  const origin = iterationOriginLabel(iterationOriginOf(branch, input.currentBranch), branch)
+  const change = input.status ? changes[input.status] : ''
+  const description = [change, progress.label, origin].filter(Boolean).join('，')
+  const step = progress.badge?.label || progress.label
+  const reason = step !== progress.title ? progress.title : ''
+  const detail = [description, step !== progress.label && step, reason].filter(Boolean).join('；')
+  return { status: input.status, change, origin, progress, reason, detail, pendingDeletion: input.status === 'deleted' && !completed }
+}
+
+/** 实体只展示规划中的迭代变更，数据源绑定和建表确认不代表开发进度。 */
+export function outlineEntity(status?: WorkbenchChangeStatus) {
+  const changes = { added: '新增', modified: '已修改', deleted: '已删除', unchanged: '' }
+  return { status, change: status ? changes[status] : '', progress: undefined }
+}
+
+/** 名称和迭代标记共用一行，仅页面与接口在右侧显示开发进度。 */
+export default function OutlineArtifact({ name, artifact }: {
+  name: string
+  artifact: ReturnType<typeof outlineArtifact | typeof outlineEntity>
+}): JSX.Element {
+  const { status, change, progress } = artifact
+  return (
+    <span className={cx('outline-artifact')}>
+      <span className={cx('artifact-name', status && status !== 'added' && `is-${status}`)}>{name}</span>
+      {change && (
+        <span className={cx('artifact-change', status === 'added' && 'is-added')}>
+          {status === 'added' ? '新' : change}
+        </span>
+      )}
+      {progress && <OutlineProgress progress={progress} />}
+    </span>
+  )
+}
+
+/** 缺少具体步骤时，卡片与目录行使用相同的进度图形。 */
+export function OutlineProgress({ progress }: { progress: ReturnType<typeof outlineProgress> }): JSX.Element {
+  return (
+    <span className={cx('artifact-progress', `is-${progress.tone}`)}>
+      {progress.tone === 'completed'
+        ? <CheckCircleOutlined aria-hidden="true" />
+        : <span className={cx('progress-circle')} aria-hidden="true" />}
+      {progress.label}
+    </span>
+  )
+}

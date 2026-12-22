@@ -55,7 +55,8 @@
   &.@{class-prefix}-is-completed { color: var(--badge-completed); }
   &.@{class-prefix}-is-unchanged { color: var(--wb-text-secondary); }
 }
-.@{class-prefix}-workbench-shell[data-theme='dark'] .@{class-prefix}-workbench-change-badge {
+.@{class-prefix}-workbench-shell[data-theme='dark'] .@{class-prefix}-workbench-change-badge,
+body:has(.@{class-prefix}-workbench-shell[data-theme='dark']) .@{class-prefix}-artifact-tooltip .@{class-prefix}-workbench-change-badge {
   --badge-running: #76b9ff;
   --badge-action: #ffb761;
   --badge-failed: #ff8589;

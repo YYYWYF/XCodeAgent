@@ -26,6 +26,12 @@ const listeners = new Set<() => void>()
 const MAX_RECENT = 60
 let runOrder = 0
 
+/** 任务行与最近过程共用操作说明，工具消息已包含路径时不再追加。 */
+export function developmentProcessDetail({ detail, path }: DevelopmentProcessRow): string {
+  if (!detail) return path
+  return path && !detail.includes(path) ? `${detail} · ${path}` : detail
+}
+
 /** 使用完整工程、页面或接口身份隔离现场，不以接口 ID 单独匹配。 */
 function targetKey(target: DevelopmentProcessTarget): string {
   return JSON.stringify([target.workspaceRoot, target.type, target.apiContractId || '', target.targetId])
@@ -74,12 +80,19 @@ function verificationRows(value: unknown): VerificationRow[] | undefined {
         typeof item.title !== 'string' || !item.title || !Array.isArray(item.evidence) ||
         (status !== 'pending' && status !== 'running' && status !== 'repairing' &&
           status !== 'rechecking' && status !== 'passed' &&
-          status !== 'failed' && status !== 'review')) return
+          status !== 'failed' && status !== 'conflict' && status !== 'review')) return
     ids.add(item.id)
     const evidence = item.evidence.filter((ref): ref is VerificationEvidence =>
       typeof ref?.path === 'string' && typeof ref.sha256 === 'string' &&
       Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.start > 0 && ref.end >= ref.start)
-    rows.push({ id: item.id, title: item.title, status, detail: text(item.detail), evidence })
+    const guidance = record(item.guidance)
+    const title = text(guidance.title, 90)
+    const items = Array.isArray(guidance.items) ? guidance.items.slice(0, 4).map((value) => ({
+      label: text(record(value).label, 16), text: text(record(value).text, 160)
+    })) : []
+    rows.push({ id: item.id, title: item.title, status, detail: text(item.detail, 1100), evidence,
+      ...(title && items.length && items.every((part) => part.label && part.text) ? { guidance: { title, items } } : {}),
+      ...(item.unitAssertion ? { unitAssertion: text(item.unitAssertion) } : {}) })
   }
   return rows
 }
@@ -157,7 +170,7 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
   for (const row of rows) {
     const old = previous?.rows.find((item) => item.id === row.id)
     if (planningPhase !== 'frontend_design' && row.detail && (row.detail !== old?.detail || row.status !== old?.status || row.path !== old?.path))
-      messages.push(`${row.title}：${row.detail}${row.path && !row.detail.includes(row.path) ? ` · ${row.path}` : ''}`)
+      messages.push(`${row.title}：${developmentProcessDetail(row)}`)
   }
   for (const message of messages) {
     if (recent.at(-1)?.message === message) continue

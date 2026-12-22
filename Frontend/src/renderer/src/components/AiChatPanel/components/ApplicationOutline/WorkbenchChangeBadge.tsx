@@ -39,11 +39,19 @@ export function WorkbenchChangeBadge({
 }): ReactElement | null {
   const badge = workbenchArtifactBadge({ status, progress, flow, runtime })
   if (!badge) return null
+  return <WorkbenchBadgeContent badge={badge} title={badge.title} />
+}
+
+/** 概览和悬浮卡片共用状态图标与配色，卡片内直接排版说明，不再叠加原生提示。 */
+export function WorkbenchBadgeContent({ badge, title }: {
+  badge: NonNullable<ReturnType<typeof workbenchArtifactBadge>>
+  title?: string
+}): ReactElement {
   const Icon = BADGE_ICONS[badge.tone]
   return (
     <span
       className={cx('workbench-change-badge', `is-${badge.tone}`)}
-      title={badge.title}
+      title={title}
     >
       {Icon && <Icon aria-hidden="true" />}
       {badge.label}

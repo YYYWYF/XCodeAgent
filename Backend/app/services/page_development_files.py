@@ -152,7 +152,8 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
             if isinstance(report, SkippedVerification):
                 result["verificationSkipped"] = True
             elif report and report.ready():
-                result["verification"] = report.public()
+                from app.services.feature_unit_evidence import with_unit_evidence
+                result["verification"] = with_unit_evidence(workspace, report)
         return result
     pending = page_pending_plan(workspace, page_id, api_contract_id)
     if pending:

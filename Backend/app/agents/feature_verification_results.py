@@ -4,9 +4,10 @@ import re
 from collections import Counter
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.services.feature_verification import Check, Evidence
+from app.services.feature_verification_guidance import Guidance
 
 
 class Finding(BaseModel):
@@ -14,9 +15,21 @@ class Finding(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
     index: int = Field(ge=1)
-    status: Literal["implemented", "partial", "missing", "needs_runtime", "inconclusive"]
+    status: Literal["implemented", "partial", "missing", "needs_runtime", "inconclusive", "conflict"]
+    cause: str = Field(default="", description="missing 时用一条已提交的证据定位直接原因，不能用调用方代替。")
+    unitAssertion: str = Field(default="", max_length=240, description="仅适用于 needs_runtime 的本地单元行为，写明输入和预期。")
     reason: str = Field(min_length=2, max_length=500)
+    guidance: Guidance | None = Field(default=None, description="未通过、待确认、待验证时提供具体下一步。")
     evidence: list[str] = Field(max_length=12, description="只填已读行号，如 E1:23 或 E1:23-27，说明放在 reason。")
+
+    @field_validator("guidance", mode="wrap")
+    @classmethod
+    def _check_guidance(cls, value, handler) -> Guidance | None:
+        """建议格式错误时单独补写，不因展示字段丢弃已经取得的证据。"""
+        try:
+            return handler(value)
+        except ValidationError:
+            return None
 
 
 class submit_verification(BaseModel):
@@ -49,17 +62,31 @@ def _record(row: Check, item: Finding, refs: dict[str, Evidence], limited: bool,
     if not item.reason.strip():
         raise ValueError("模型未说明核验原因。")
     evidence = [_evidence(value, refs) for value in item.evidence]
-    if not evidence and item.status != "inconclusive":
+    if not evidence and item.status not in {"inconclusive", "conflict"}:
         raise ValueError("该结论缺少已读源码行号。")
-    status = {"implemented": "passed", "missing": "failed"}.get(item.status, "review")
+    if item.cause and (item.status != "missing" or item.cause not in item.evidence):
+        raise ValueError("cause 必须是 missing 本项证据中的直接缺陷行号。")
+    if item.unitAssertion and item.status != "needs_runtime":
+        raise ValueError("只有需要运行才能确定的本地行为才可提供单测断言。")
+    status = {"implemented": "passed", "missing": "failed", "conflict": "conflict"}.get(item.status, "review")
     detail = item.reason.strip()
     if limited and status == "failed":
         status = "review"
-        detail = "源码目录未完整列出，请核实是否有其他实现。" + detail
+        detail = "源码目录未完整列出，无法排除其他实现。" + detail
     if status == "passed" and row.id in review_ids:
         status = "review"
         detail = "修复过程中需要人工确认。源码复验结果为：" + detail
     row.status, row.detail, row.evidence = status, detail, evidence
+    # 降级后原结论的修复建议不再适用，改由模型依据最终状态补充。
+    row.guidance = None if item.status == "implemented" or (limited and item.status == "missing") else item.guidance
+    row.cause = _evidence(item.cause, refs) if item.cause and status == "failed" else None
+    row.unitAssertion = item.unitAssertion.strip()
+    # 高风险通过项也要独立取证，不能只复核缺失项而漏掉不可达的业务链路。
+    critical = re.search(r"本人|他人|其他人|权限|越权|隔离|持久|重新进入|状态.{0,10}切换|切换.{0,10}状态|"
+                         r"删除成功|保存成功|相同.{0,12}(?:排|先|前|后)|仅限|不得|禁止", row.title)
+    row.needsReview = (status in {"failed", "conflict"} or item.status == "partial"
+                       or (status == "passed" and (bool(critical) or any(
+                           ref.path.startswith(("backend/", "frontend/src/apis/")) for ref in evidence))))
 
 
 def accept_findings(

@@ -47,7 +47,7 @@ def development_process_frame(
         report = progress["report"]
         rows = report["rows"]
         timing.update(elapsedMs=report["elapsedMs"], repairRound=report["repairRound"])
-        done = sum(r["status"] in {"passed", "failed", "review"} for r in rows)
+        done = sum(r["status"] in {"passed", "failed", "review", "conflict"} for r in rows)
         summary = f"已检查 {done} / {len(rows)} 项"
         if any(r["status"] == "repairing" for r in rows):
             summary = f"第 {report['repairRound']} 轮自动修复"

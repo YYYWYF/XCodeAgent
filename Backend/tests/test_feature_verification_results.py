@@ -14,7 +14,10 @@ from tests.test_feature_verification import VerificationFixture, call, read, sub
 
 def finding(index, *refs, status="implemented"):
     """按工具协议构造一项提交，支持混入多条引用或错误格式。"""
-    return {"index": index, "reason": f"已核对第 {index} 项", "status": status, "evidence": list(refs)}
+    return {"index": index, "reason": f"已核对第 {index} 项", "status": status, "evidence": list(refs),
+            "guidance": None if status == "implemented" else {
+                "title": f"核对第 {index} 项", "items": [{"label": "建议", "text": "对比新旧订单的排列。"}]},
+            "cause": refs[0] if refs and status == "missing" else ""}
 
 
 class VerificationResultsTests(VerificationFixture, TestCase):
@@ -52,7 +55,7 @@ class VerificationResultsTests(VerificationFixture, TestCase):
         saved = flow["verification"]
         self.assertNotIn("pendingFinalization", saved)
         self.assertEqual([r["status"] for r in saved["rows"]],
-                         ["passed", "pending", "failed", "review"] + ["passed"] * 4 + ["pending"] * 2)
+                         ["passed", "pending", "pending", "pending"] + ["passed"] * 4 + ["pending"] * 2)
         self.assertEqual(saved["rows"][1]["detail"], "")
         self.assertTrue(saved["rows"][0]["evidence"])
         with self.assertRaises(ValueError):
@@ -63,9 +66,12 @@ class VerificationResultsTests(VerificationFixture, TestCase):
         self.model.invoke.side_effect = [
             call("read_source", checking=[2, 9, 10], windows=window),
             call("submit_verification", results=[finding(i, "E1:1") for i in (2, 9, 10)]),
+            call("read_source", checking=[3, 4], windows=window),
+            call("submit_verification", results=[finding(3, "E1:1", status="missing"),
+                                                 finding(4, "E1:1", status="partial")]),
         ]
         self.assertEqual(feature_verification({**self.state, **fields})["status"], "requires_user_input")
-        prompt = self.model.invoke.call_args.args[0][1].content
+        prompt = str([c.args[0][1].content for c in self.model.invoke.call_args_list[-4:]])
         for row in saved["rows"]:
             self.assertEqual(row["title"] in prompt, row["status"] == "pending")
         final = current_report(self.root, "orders")
@@ -74,7 +80,7 @@ class VerificationResultsTests(VerificationFixture, TestCase):
         self.assertGreaterEqual(final.elapsedMs, saved["elapsedMs"])
         for previous, row in zip(saved["rows"], final.public()["rows"]):
             if previous["status"] == "pending":
-                self.assertEqual(row["status"], "passed")
+                self.assertEqual(row["status"], {"browse.check3": "failed", "browse.check4": "review"}.get(row["id"], "passed"))
             else:
                 self.assertEqual(row, previous)
 
@@ -93,7 +99,7 @@ class VerificationResultsTests(VerificationFixture, TestCase):
         """所有条目都已核对时停止，继续只处理未完成的修复及放行检查。"""
         self.allow_page_repair()
         self.repair.side_effect = RunCancelledError("停止")
-        self.model.invoke.side_effect = [read(), submit("missing")]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2
         with self.assertRaises(RunCancelledError):
             feature_verification(self.state)
         report = current_report(self.root, "orders")
@@ -101,7 +107,7 @@ class VerificationResultsTests(VerificationFixture, TestCase):
         self.assertFalse(report.complete())
         self.repair.side_effect = None
         self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
-        self.assertEqual(self.model.invoke.call_count, 2)
+        self.assertEqual(self.model.invoke.call_count, 4)
         self.assertEqual(self.fixture.overview()["flow"]["status"], "blocked")
 
     def test_resume_during_recheck_preserves_manual_review(self):
@@ -116,7 +122,7 @@ class VerificationResultsTests(VerificationFixture, TestCase):
 
         self.repair.side_effect = edit_then_escalate
         self.model.invoke.side_effect = [
-            read(), submit("missing"), submit(index=2),
+            read(), submit("missing"), submit(index=2), read(), submit("missing"),
             read(), submit(index=2), RunCancelledError("停止复验"),
         ]
         with self.assertRaises(RunCancelledError):
@@ -194,11 +200,14 @@ class VerificationResultsTests(VerificationFixture, TestCase):
         batch = [finding(i, "E1:1") for i in range(1, 8)] + [finding(8, "E1:72-75", status="missing")]
         self.model.invoke.side_effect = (
             [read()] * 9 + [call("submit_verification", results=batch)] * 6
-            + [call("read_source", checking=[9], windows=[{"file": 1, "start": 1, "end": 5}]), submit(index=9)]
+            + [call("read_source", checking=[9], windows=[{"file": 1, "start": 1, "end": 5}]), submit(index=9),
+               call("submit_guidance", results=[{"index": 8, "guidance": {
+                   "title": "需要第八项的有效证据", "items": [{"label": "证据", "text": "核对实际实现所在行。"}]}}])]
         )
         result = feature_verification(self.state)
         self.assertEqual(result["clarification"]["mode"], "feature_verification_review")
-        self.assertEqual(self.model.invoke.call_count, 17)
+        self.assertEqual(self.model.invoke.call_count, 18)
+        self.assertIn("browse.check8", self.model.invoke.call_args.args[0][1].content)
         report = current_report(self.root, "orders")
         self.assertTrue(report.complete())
         self.assertFalse(report.ready())

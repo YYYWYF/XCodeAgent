@@ -10,7 +10,7 @@ import { hasVerificationResult, verificationStatus } from './verificationStatus'
 import './PageArtifactSections.less'
 
 const acceptanceFilters = [
-  'all', 'pending', 'running', 'repairing', 'rechecking', 'failed', 'review', 'passed', 'deferred', 'skipped'
+  'all', 'pending', 'running', 'repairing', 'rechecking', 'failed', 'conflict', 'review', 'passed', 'deferred', 'skipped'
 ] as const
 type AcceptanceFilter = typeof acceptanceFilters[number]
 
@@ -33,14 +33,15 @@ export function PageAcceptanceCriteria({ criteria, processTarget, flow, runtime 
   const skipped = showSaved && flow?.verificationSkipped
   const report = showSaved && flow?.verification?.pageId === processTarget.targetId ? flow.verification : undefined
   const source = process?.verification?.rows ?? report?.rows.filter((row) => hasVerificationResult(row.status))
-  const statuses = new Map(source?.map(({ id, status }) => [id, status]))
+  const statuses = new Map(source?.map((row) => [row.id, row]))
   const rows = criteria.map(({ id, title, waitingFor, verificationPage, result }, index) => {
     const waiting = waitingFor?.length && !statuses.has(id)
     const elsewhere = verificationPage && showSaved && !statuses.has(id)
     return {
       id, title, number: String(index + 1).padStart(2, '0'),
-      note: waiting ? `等待${waitingFor.join('、')}完成代码开发` : elsewhere ? `由「${verificationPage}」验收` : '',
-      status: waiting ? 'deferred' : elsewhere ? result ?? 'pending' : skipped ? 'skipped' : statuses.get(id) ?? 'pending'
+      note: waiting ? `等待${waitingFor.join('、')}完成代码开发` : elsewhere ? `由「${verificationPage}」验收`
+        : statuses.get(id)?.unitEvidence ?? '',
+      status: waiting ? 'deferred' : elsewhere ? result ?? 'pending' : skipped ? 'skipped' : statuses.get(id)?.status ?? 'pending'
     } as const
   })
   // 统计与序号一律来自完整清单，筛选只改变表格中的可见行。

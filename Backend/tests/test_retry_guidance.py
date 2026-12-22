@@ -199,13 +199,15 @@ class RetryGuidanceTests(unittest.TestCase):
 
         model = FakeModel()
         report = Report(id="report", pageId="orders", buildId="build", productHash="hash",
-                        featureBuilds={}, rows=[Check(id="feature.1", title="核对空状态")])
+                        contextHashes={"orders": "hash"}, criterionBuilds={"feature.1": {"orders": "build"}},
+                        rows=[Check(id="feature.1", title="核对空状态")])
         with patch("app.agents.feature_verification.source_catalog", return_value=["frontend/src/Orders.tsx"]), patch(
             "app.agents.feature_verification.create_chat_model", return_value=model,
         ), patch("app.agents.feature_verification.Settings.from_env", return_value=object()):
             with bind_retry_guidance(RetryGuidance("feature_verification", "重点核对空数组")):
-                verify_features(SimpleNamespace(), report, lambda: None, "订单页")
+                verify_features(SimpleNamespace(), report, lambda record=False: None, "订单页")
         self.assertIn("重点核对空数组", model.received[1].content)
+        self.assertIn('["feature.1", "核对空状态", ["orders"]]', model.received[1].content)
         self.assertEqual(report.rows[0].status, "review")
 
     def test_integration_planner_and_small_tasks_receive_matching_guidance(self):

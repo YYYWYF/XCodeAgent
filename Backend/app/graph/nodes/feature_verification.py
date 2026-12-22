@@ -11,6 +11,7 @@ from app.services.feature_repair import repair_missing_features
 from app.services.feature_verification import (
     Report, SkippedVerification, checklist, current_report, current_verification, save_progress, save_report,
 )
+from app.services.feature_verification_context import verification_context
 from app.services.feature_verification_scope import verification_scope
 from app.services.run_workers import is_run_cancelled_error, run_worker
 from app.workspace.code_changes import merge_code_change_sets
@@ -70,14 +71,16 @@ def feature_verification(state: dict) -> dict:
         if choice != "run":
             raise ValueError("功能验收选择无效。")
         rows, context = checklist(selection)
+        supplement, hashes = verification_context(root, selection)
+        context += supplement
         saved = current_verification(root, page_id, build_id, scope=selection)
         # 只续接已校验的中途进度。已结束报告上的“重新验收”始终创建新一轮。
         if isinstance(saved, Report) and saved.pendingFinalization:
             report = saved
             report.pendingFinalization = False
         else:
-            report = Report(id=uuid4().hex, pageId=page_id, buildId=build_id, rows=rows,
-                            productHash=selection.product.index["sourceSha256"], featureBuilds=selection.assigned)
+            report = Report(id=uuid4().hex, pageId=page_id, buildId=build_id, rows=rows, contextHashes=hashes,
+                            productHash=selection.product.index["sourceSha256"], criterionBuilds=selection.assigned)
         prior_ms = report.elapsedMs
         started = monotonic()
         try:
@@ -111,9 +114,13 @@ def feature_verification(state: dict) -> dict:
                     break
             # 修复后重验本轮功能，关联页面重新开发时不能把新一轮功能夹带进来。
             fresh = verification_scope(root, page_id)
-            if fresh.product.index["sourceSha256"] != report.productHash or fresh.assigned != report.featureBuilds:
+            if fresh.product.index["sourceSha256"] != report.productHash or fresh.assigned != report.criterionBuilds:
                 raise ValueError("修复期间规划或开发记录已变化。")
             report.rows, context = checklist(fresh)
+            supplement, hashes = verification_context(root, fresh)
+            if report.contextHashes != hashes:
+                raise ValueError("复验期间应用能力或规划已变化。")
+            context += supplement
             report.files.clear()
             report.reviewIds = decision.review_ids
         collect_changes()
@@ -125,7 +132,7 @@ def feature_verification(state: dict) -> dict:
         if not report.ready():
             return {**fields, "status": "requires_user_input",
                     "clarification": {"mode": "feature_verification_review",
-                                      "message": "功能验收有未通过或待验证项，请在开发进度中核对。"}}
+                                      "message": "功能验收有需要核对的项目，请在开发进度中查看。"}}
         return {**fields, "status": "completed"}
     except Exception as error:
         if is_run_cancelled_error(error):

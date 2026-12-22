@@ -123,11 +123,11 @@ def _acceptance_criteria(workspace: Path, bundle: PrdBundle, pid: str, titles: d
     criteria = []
     for feature in scope.features:
         fid = feature["id"]
-        owner = scope.owners.get(fid)
-        waiting = [titles[key] for key in scope.waiting.get(fid, []) if key != pid]
         prefix = f"【{feature['name']}】" if len(scope.features) > 1 else ""
         for check in feature["acceptance"]:
             key = f"{fid}.{check['id']}"
+            owner = scope.owners.get(key)
+            waiting = [titles[dep] for dep in scope.waiting.get(key, []) if dep != pid]
             item = {"id": key, "title": prefix + check["text"]}
             if waiting:
                 item["waitingFor"] = waiting

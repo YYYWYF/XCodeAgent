@@ -1,4 +1,4 @@
-"""功能验收只给模型两个工具。平台决定清单与读取范围，模型负责沿源码取证。"""
+"""功能验收按清单沿源码取证，缺少用户提示时另行只读补写。"""
 
 import json
 import re
@@ -8,6 +8,8 @@ from typing import Callable
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.agents.feature_verification_guidance import GUIDANCE_RULES, complete_guidance, needs_guidance
+from app.agents.feature_verification_review import guard_finding, reconcile
 from app.agents.feature_verification_results import accept_findings, submit_verification
 from app.agents.model_factory import create_chat_model
 from app.config import Settings
@@ -46,7 +48,17 @@ SYSTEM = """你是只读功能验收工程师。只使用提供的两个工具�
 按功能核对每条业务验收原文。先 read_source，在 checking 写明本次正在核验的序号，可一起核对相关项。
 清单内功能的关联页均已完成代码开发。按各页职责核对完整功能，发起页仅决定验收时机。
 区分入口页和目标页。不能因入口页没有目标页的控件就判缺失，也不能仅凭入口判定整个功能已实现。
-沿真实入口、事件、数据、请求、服务端过滤及导航目标检查完整可达链路，留意共用组件默认行为、替代入口和空状态。
+逐条先明确前提、动作、预期与反例，复合条件每一项均须有依据。按原文和功能描述推演具体输入与输出，区分业务语义和代码可执行性。
+应用能力以 auth.enable 和 authorization.enabled 为准，不能仅凭开关或使用场景推断实际行为。核对其他实现及其证据。
+原文有歧义、与其他规则或应用能力冲突、必要业务前提未明确时用 conflict，不得自行改需求或配置。
+reason 用一两句白话讲清实际现象和依据。除 implemented 外逐项提交 guidance，已给出 unitAssertion 时避免重复。
+conflict 对应待确认，partial、needs_runtime、inconclusive 对应待验证，missing 对应未通过。
+沿真实入口、事件、请求、服务端、持久化、返回、刷新和导航目标检查可达链路，留意替代入口和空状态。
+已检查的接口契约直接复用其范围，跳过、旧结论或签名符合不能证明业务正确。禁止生成测试、执行编译、重跑契约或单测。
+跨层通过须引用关键各层源码。尤其沿客户端导入追到实际 service 对象，类型断言不增加运行时方法。检查 Mapper XML 和真实查询。
+若断在调用处，引用调用及被调用实现，cause 指向直接原因。missing 只有写出直接原因行号才可能修复。
+needs_runtime 仅在隔离测试可检验的本地行为提供 unitAssertion；真实数据库、跨页面、网络联调、环境和权限隔离不交单测。
+不要把数据库或服务的模拟返回当成实际执行证据。
 注释、命名、接口声明和开发总结不能证明实现。缺少一个文案或组件属性不等于功能缺失。
 implemented 表示整个条件有实现证据，missing 表示核对所有相关入口后确定缺失。
 提交前逐项确认 status 与 reason 一致。missing 会触发代码修改，必须写清仍缺失的行为；已满足时必须使用 implemented。
@@ -55,7 +67,7 @@ partial 表示部分满足，needs_runtime 表示需要实际运行，inconclusi
 尽快用 submit_verification 提交已核实的项，覆盖全部序号。每条用简短中文说明实际行为或缺口，并给出已读行号。
 逐项记录成功的结论不需要重复提交。evidence 只填源码行首标记（如 E2:73）或同一片段范围（如 E2:72-75）。
 证据编号由每次读取返回，和目录编号不同。解释只写在 reason 中。若提示引用无效，仅纠正剩余项。
-缺失要引用本应实现的上下文，确无源码依据时只能给 inconclusive。不要复制代码或敏感信息。"""
+缺失要引用本应实现的上下文，确无源码依据时只能给 inconclusive。不要复制代码或敏感信息。\n""" + GUIDANCE_RULES
 
 
 def source_catalog(root: Path, page_id: str, related: set[str] | None = None) -> list[str]:
@@ -66,21 +78,25 @@ def source_catalog(root: Path, page_id: str, related: set[str] | None = None) ->
         if folder.resolve() != folder:
             continue
         for path in folder.rglob("*"):
-            if path.suffix.lower() not in {".ts", ".tsx", ".js", ".jsx", ".java", ".kt", ".vue"}:
-                continue
             name = path.relative_to(root).as_posix()
+            # 只放行 MyBatis 映射目录，排除连接配置、构建 XML 和其他资源。
+            mapper = (name.startswith("backend/src/main/resources/mapper/")
+                      and path.name.lower().endswith("mapper.xml"))
+            if not mapper and path.suffix.lower() not in {".ts", ".tsx", ".js", ".jsx", ".java", ".kt", ".vue"}:
+                continue
             if (path.resolve() == path and not re.search(r"(^|/)(__tests__|tests|__mocks__)/|\.(test|spec)\.", name)
                     and current_review_file(root, name)):
                 paths.append(name)
     page_keys = {re.sub(r"[-_]", "", pid.lower().removeprefix("page_")) for pid in {page_id, *(related or ())}}
     return sorted(paths, key=lambda s: (
-        not any(key in re.sub(r"[-_/]", "", s.lower()) for key in page_keys), not s.startswith("frontend/"), s))
+        not any(key in re.sub(r"[-_/]", "", s.lower()) for key in page_keys),
+        not s.startswith(("frontend/src/apis/", "backend/src/main/resources/mapper/")), s))
 
 
 def _read(root: Path, paths: list[str], request: read_source, refs: dict[str, Evidence], report: Report) -> str:
     """按工具实际返回的行数登记证据，防止截断片段被当作整份源码。"""
     parts = []
-    features = {report.rows[i - 1].id.partition(".")[0] for i in request.checking}
+    criteria = {report.rows[i - 1].id for i in request.checking}
     remaining = 800
     for window in request.windows:
         if window.file > len(paths) or window.end < window.start or not remaining:
@@ -102,10 +118,10 @@ def _read(root: Path, paths: list[str], request: read_source, refs: dict[str, Ev
         if not lines:
             parts.append(f"{name} 该范围没有可读内容。")
             continue
-        source = report.files.setdefault(name, SourceFile(sha256=result["sha256"], features=set()))
+        source = report.files.setdefault(name, SourceFile(sha256=result["sha256"], criteria=set()))
         if source.sha256 != result["sha256"]:
             raise VerificationExecutionError(f"验收期间源码 {name} 已发生变化，请重新验收。")
-        source.features.update(features)
+        source.criteria.update(criteria)
         start = window.start
         end = start + len(lines) - 1
         key = f"E{len(refs)+1}"
@@ -144,10 +160,10 @@ def verify_features(
     """每批先开放源码和提交工具，再给未完成的条目预留独立的提交与纠正轮次。"""
     # 续验只发送未完成项，保留整页序号，避免提交和源码取证指向其他条目。
     remaining = [(i, row) for i, row in enumerate(report.rows, 1) if row.status == "pending"]
-    if not remaining:
+    if not remaining and not any(row.needsReview or needs_guidance(row) for row in report.rows):
         return
     try:
-        paths = source_catalog(root, report.pageId, {pid for builds in report.featureBuilds.values() for pid in builds})
+        paths = source_catalog(root, report.pageId, {pid for builds in report.criterionBuilds.values() for pid in builds})
     except OSError as error:
         raise VerificationExecutionError("无法读取应用源码目录，请检查文件权限后重试。") from error
     if not paths:
@@ -166,14 +182,29 @@ def verify_features(
     catalog = "\n".join(f"{n} {name}" for n, name in enumerate(paths, 1))
     if limited:
         catalog += "\n目录已裁剪，未列出的依赖不能据此判为缺失。"
+    _batches(root, report, publish, context, review_ids, remaining, paths, catalog, limited, inspect_model, submit_model)
+    # 独立上下文不携带初审答案或引用编号。中断后仅重做尚未完成的复核。
+    disputed = [(i, Check(id=row.id, title=row.title)) for i, row in enumerate(report.rows, 1) if row.needsReview]
+    if disputed:
+        _batches(root, report, publish, context, review_ids, disputed, paths, catalog, limited,
+                 inspect_model, submit_model, second=True)
+    complete_guidance(model, report, context, publish)
+
+
+def _batches(root: Path, report: Report, publish: Callable, context: str, review_ids: frozenset[str],
+             remaining: list[tuple[int, Check]], paths: list[str], catalog: str, limited: bool,
+             inspect_model, submit_model, *, second: bool = False) -> None:
+    """每批使用独立消息和证据编号，复核完成后逐项合并。"""
+    prompt = SYSTEM + ("\n本轮为独立复核。优先查找反例和其他实现，重新核实原文、直接原因与调用链。" if second else "")
     for start in range(0, len(remaining), 8):
         pending = dict(remaining[start:start+8])
-        checks = {key: [row.id, row.title] for key, row in pending.items()}
+        batch = pending.copy()
+        checks = {key: [row.id, row.title, list(report.criterionBuilds[row.id])] for key, row in pending.items()}
         refs: dict[str, Evidence] = {}
         problems: dict[int, str] = {}
         from app.services.retry_guidance import retry_guidance_prompt
-        messages = [SystemMessage(content=SYSTEM), HumanMessage(content=(
-            f"页面与职责\n{context}\n验收序号、标识与原文\n{json.dumps(checks, ensure_ascii=False)}"
+        messages = [SystemMessage(content=prompt), HumanMessage(content=(
+            f"页面与职责\n{context}\n验收序号、标识、原文与依赖页面\n{json.dumps(checks, ensure_ascii=False)}"
             f"\n源码编号\n{catalog}" + retry_guidance_prompt(target="feature_verification")))]
         for turn in range(INSPECTION_ROUNDS + SUBMISSION_ROUNDS):
             submit_only = turn >= INSPECTION_ROUNDS
@@ -197,9 +228,14 @@ def verify_features(
             for call in response.tool_calls:
                 with run_worker():
                     if call["name"] == "submit_verification":
-                        before = len(pending)
+                        before = set(pending)
                         answer = accept_findings(call["args"], pending, refs, limited, review_ids, problems)
-                        publish(record=len(pending) < before)
+                        for index in before - pending.keys():
+                            check = batch[index]
+                            guard_finding(root, report, check)
+                            if second:
+                                reconcile(report.rows[index - 1], check)
+                        publish(record=len(pending) < len(before))
                     elif submit_only:
                         answer = f"源码检查已结束，只能提交剩余序号 {list(pending)}。"
                     elif call["name"] == "read_source":
@@ -214,5 +250,7 @@ def verify_features(
             # 只转交未决条目，后续批次继续执行。待验证项没有自动修复权限。
             for index, row in pending.items():
                 reason = problems.get(index, "模型未在规定轮次内提交有效结论。")
-                row.status, row.detail, row.evidence = "review", reason + "请人工核对。", []
+                row.status, row.detail, row.evidence = "review", reason, []
+                if second:
+                    reconcile(report.rows[index - 1], row)
             publish(record=True)

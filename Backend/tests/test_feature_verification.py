@@ -24,15 +24,18 @@ def call(name, **args):
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": name}])
 
 
-def read():
+def read(index=1):
     """定位已注册的真实源码行。"""
-    return call("read_source", checking=[1], windows=[{"file": 1, "start": 1, "end": 40}])
+    return call("read_source", checking=[index], windows=[{"file": 1, "start": 1, "end": 40}])
 
 
 def submit(status="implemented", ref="E1:1", index=1):
     """提交一条结论，可以故意替换证据以验证拒绝路径。"""
     return call("submit_verification", results=[{
-        "index": index, "status": status, "reason": "已核对列表排序逻辑", "evidence": [ref]}])
+        "index": index, "status": status, "reason": "已核对列表排序逻辑", "evidence": [ref],
+        "guidance": None if status == "implemented" else {
+            "title": f"核对第 {index} 项", "items": [{"label": "顺序", "text": "对照两笔订单的创建时间。"}]},
+        "cause": ref if status == "missing" else ""}])
 
 
 class VerificationFixture:
@@ -146,7 +149,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
 
     def test_rerun_rejects_old_result_and_preserves_original_criteria(self):
         """修复后只重验，旧报告不能继续放行，核验项独立于任务描述。"""
-        self.model.invoke.side_effect = [read(), submit("missing"), read(), submit()]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2 + [read(), submit()]
         self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
         first = current_report(self.root, "orders")
         self.file.write_bytes(self.file.read_bytes() + b"\n")
@@ -162,7 +165,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
 
     def test_review_only_accepts_current_complete_report(self):
         """待验证不是通过，人工核对也不改写模型结论。"""
-        self.model.invoke.side_effect = [read(), submit("partial")]
+        self.model.invoke.side_effect = [read(), submit("partial")] * 2
         self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
         request = {"pageId": "orders", "action": "verify"}
         flow = self.fixture.overview()["flow"]
@@ -183,7 +186,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         self.assertEqual(result["stage"], "unit_test")
         self.assertTrue(result["verification"]["reviewed"])
         self.assertEqual(result["verification"]["rows"][0]["status"], "review")
-        self.assertEqual(self.model.invoke.call_count, 2)
+        self.assertEqual(self.model.invoke.call_count, 4)
         self.repair.assert_not_called()
 
     def edit_source(self, **kwargs):
@@ -198,14 +201,14 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         persist_prd(self.fixture.meta, compile_prd(product, confirmed=True), promote=True)
         self.repair.side_effect = self.edit_source
         self.model.invoke.side_effect = [
-            read(), submit("missing"), submit(index=2),
-            read(), submit(), submit("missing", index=2),
-            read(), submit(), submit("missing", index=2),
+            read(), submit("missing"), submit(index=2), read(), submit("missing"),
+            read(), submit(), submit("missing", index=2), read(2), submit("missing", index=2),
+            read(), submit(), submit("missing", index=2), read(2), submit("missing", index=2),
         ]
         result = feature_verification(self.state)
         report = current_report(self.root, "orders")
         self.assertEqual(result["status"], "requires_user_input")
-        self.assertEqual(self.model.invoke.call_count, 9)
+        self.assertEqual(self.model.invoke.call_count, 15)
         self.assertEqual(len(result["code_change_sets"]), 2)
         self.assertEqual(report.repairRound, 2)
         self.assertIn("2 轮", report.repairNote)
@@ -221,12 +224,12 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         """虚报完成不会通过，有真实差异也必须生成新的整页证据。"""
         self.allow_page_repair()
         self.repair.return_value = '{"status":"completed","summary":"完成"}'
-        self.model.invoke.side_effect = [read(), submit("missing")]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2
         self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
         before = current_report(self.root, "orders")
         self.assertFalse(before.ready())
         self.repair.side_effect = self.edit_source
-        self.model.invoke.side_effect = [read(), submit("missing"), read(), submit()]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2 + [read(), submit()]
         self.assertEqual(feature_verification(self.state)["status"], "completed")
         after = current_report(self.root, "orders")
         self.assertEqual(after.repairRound, 1)
@@ -237,7 +240,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         """主动停止时不走模型失败分支，也不保留修复前的放行状态。"""
         self.allow_page_repair()
         self.repair.side_effect = RunCancelledError("停止")
-        self.model.invoke.side_effect = [read(), submit("missing")]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2
         with self.assertRaises(RunCancelledError):
             feature_verification(self.state)
         self.assertEqual(self.fixture.overview()["flow"]["status"], "pending")
@@ -253,7 +256,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
                     return json.dumps({"status": status, "summary": "需确认修改范围"})
 
                 self.repair.side_effect = edit_then_escalate
-                self.model.invoke.side_effect = [read(), submit("missing"), read(), submit()]
+                self.model.invoke.side_effect = [read(), submit("missing")] * 2 + [read(), submit()]
                 result = feature_verification(self.state)
                 self.assertEqual(result["status"], "requires_user_input")
                 self.assertEqual(len(result["code_change_sets"]), 1)
@@ -267,10 +270,10 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         """修复方判断已满足仍须重新读取整页，双方继续冲突时不能反复写入。"""
         self.allow_page_repair()
         self.repair.return_value = '{"status":"already_satisfied","summary":"已有实现"}'
-        self.model.invoke.side_effect = [read(), submit("missing"), read(), submit("missing")]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 4
         self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
         self.repair.assert_called_once()
-        self.assertEqual(self.model.invoke.call_count, 4)
+        self.assertEqual(self.model.invoke.call_count, 8)
         self.assertFalse(current_report(self.root, "orders").ready())
 
     def test_mixed_findings_only_send_confirmed_missing_items(self):
@@ -279,7 +282,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         product = self.fixture.product.replace("最新订单排在首位。", "最新订单排在首位。\n- `count` 显示数量。")
         persist_prd(self.fixture.meta, compile_prd(product, confirmed=True), promote=True)
         self.model.invoke.side_effect = [
-            read(), submit("needs_runtime"), submit("missing", index=2),
+            read(), submit("needs_runtime"), submit("missing", index=2), read(2), submit("missing", index=2),
             read(), submit("needs_runtime"), submit(index=2),
         ]
         self.repair.side_effect = self.edit_source
@@ -292,7 +295,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         """本页规划已变更时必须保留原始未通过记录，不能使用旧授权。"""
         self.allow_page_repair()
         self.fixture.current_plan["page_implementation_contracts"][0]["productAcceptance"] = ["新规则"]
-        self.model.invoke.side_effect = [read(), submit("missing")]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2
         self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
         self.repair.assert_not_called()
 
@@ -308,7 +311,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
     async def test_completed_build_verifies_then_resumes_unit_confirmation(self):
         """真实开发后先等选择，执行发现缺口时再停，核对报告后才允许单测确认。"""
         from tests.test_feature_verification_decision import completed_page
-        self.model.invoke.side_effect = [read(), submit("missing")]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2
         root, graph, payload = await completed_page(self)
         self.model.invoke.assert_not_called()
         self.repair.assert_not_called()
@@ -329,13 +332,13 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         frames = "".join([chunk async for chunk in build_workflow_ag_ui_stream(graph=graph, payload=payload)])
         self.assertNotIn("RUN_ERROR", frames, frames[-1400:])
         self.assertIn("unit_test_confirmation", frames, frames[-1400:])
-        self.assertEqual(self.model.invoke.call_count, 2)
+        self.assertEqual(self.model.invoke.call_count, 4)
 
     async def test_real_workflow_projected_events(self):
         """走真实 AG-UI、Graph、页面文件重入，未通过时不能启动单测。"""
         from app.persistence.checkpoints import close_workflow_checkpointer
         self.addAsyncCleanup(close_workflow_checkpointer)
-        self.model.invoke.side_effect = [read(), submit("missing")]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2
         payload = {"threadId": "verify-thread", "runId": "verify-run", "request": "验收订单页面",
                    "forwardedProps": {"workspaceRoot": str(self.root),
                                       "pageDevelopment": {"pageId": "orders", "action": "verify",
@@ -349,7 +352,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         self.assertTrue(progress, frames[-1400:])
         self.assertEqual(progress[-1]["status"], "cleared")
         states = [event["rows"][0]["status"] for event in progress if event["rows"]]
-        self.assertEqual(states, ["pending", "running", "failed"])
+        self.assertEqual(states, ["pending", "running", "rechecking", "rechecking", "failed"])
         self.assertIn("frontend/src/pages/Orders/index.tsx", next(
             row["detail"] for event in progress for row in event["rows"] if row["status"] == "running"))
         self.assertNotIn("sortOrders", frames)

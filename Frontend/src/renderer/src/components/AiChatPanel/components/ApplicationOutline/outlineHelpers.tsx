@@ -1,6 +1,5 @@
 import {
   CaretDownOutlined,
-  FileTextOutlined,
   FolderOpenOutlined,
   FolderOutlined
 } from '@ant-design/icons'
@@ -9,9 +8,10 @@ import { useState } from 'react'
 import type { ApplicationMenuItem, DevelopmentArtifactProgress } from '../../../../typings'
 import { developmentCompletedCount } from '../../../../developmentArtifacts'
 import type { WorkbenchArtifactView } from './workbenchArtifactBadge'
-import IterationBadge from '../../../../components/IterationBadge'
+import OutlineArtifact, { outlineArtifact } from './OutlineArtifact'
+import OutlineArtifactTooltip from './OutlineArtifactTooltip'
 import { cx } from '../../../../utils'
-import { WorkbenchChangeBadge, isDeletedStatus } from './WorkbenchChangeBadge'
+import { isDeletedStatus } from './WorkbenchChangeBadge'
 
 type OutlineRowProps = {
   /** 当前迭代的分支名，用于标注页面归属。 */
@@ -55,49 +55,45 @@ export function OutlineRow({
   const deleted = isDeletedStatus(item.changeStatus)
   const view = !isFolder && currentArtifactStatus?.target.pageId === (item.pageKey || item.key)
     ? currentArtifactStatus : undefined
+  const progress = progressByPage?.[item.pageKey || item.key]
+  const artifact = isFolder ? undefined : outlineArtifact({
+    status: item.changeStatus, progress: view ? view.progress : progress, flow: view?.flow,
+    runtime: view?.runtime, currentBranch, artifactBranch: progress?.completedBranchName
+  })
 
-  return (
-    <div className={cx('outline-node')}>
-      <button
-        aria-current={selected ? 'page' : undefined}
-        aria-expanded={isFolder ? expanded : undefined}
-        className={cx('outline-row', selected && 'selected', deleted && 'is-deleted')}
-        disabled={disabled}
-        onClick={() => {
-          if (isFolder) setExpanded((current) => !current)
-          else if (!disabled) onSelect(item.key)
-        }}
-        title={deleted ? '本轮待删除，进入开发流程后会清理该页面的代码、路由与设计稿' : undefined}
-        style={{ '--outline-level': level } as React.CSSProperties}
-        type="button"
-      >
-        <span className={cx('outline-caret')}>
-          {isFolder ? <CaretDownOutlined className={cx(!expanded && 'collapsed')} /> : null}
-        </span>
-        <span className={cx('outline-icon')}>
-          {isFolder ? expanded ? <FolderOpenOutlined /> : <FolderOutlined /> : <FileTextOutlined />}
-        </span>
-        <span className={cx('outline-copy')}>
+  const row = (
+    <button
+      aria-current={selected ? 'page' : undefined}
+      aria-expanded={isFolder ? expanded : undefined}
+      aria-label={artifact ? [item.label, item.path, artifact.detail, artifact.pendingDeletion &&
+        '进入开发流程后会清理该页面的代码、路由与设计稿'].filter(Boolean).join('，') : undefined}
+      className={cx('outline-row', selected && 'selected', deleted && 'is-deleted')}
+      disabled={disabled}
+      onClick={() => {
+        if (isFolder) setExpanded((current) => !current)
+        else if (!disabled) onSelect(item.key)
+      }}
+      title={isFolder ? item.label : undefined}
+      type="button"
+    >
+      {isFolder && <>
+        <span className={cx('outline-caret')}><CaretDownOutlined className={cx(!expanded && 'collapsed')} /></span>
+        <span className={cx('outline-icon')}>{expanded ? <FolderOpenOutlined /> : <FolderOutlined />}</span>
+      </>}
+      <span className={cx('outline-copy')}>
+        {artifact ? <OutlineArtifact name={item.label} artifact={artifact} /> : (
           <span className={cx('outline-label-row')}>
             <span className={cx('outline-label')}>{item.label}</span>
-            <WorkbenchChangeBadge status={item.changeStatus}
-              progress={isFolder ? undefined : view ? view.progress : progressByPage?.[item.pageKey || item.key]}
-              flow={view?.flow} runtime={view?.runtime} />
-            {isFolder ? (
-              <span className={cx('development-count')}>
-                {completed}/{pageKeys.length}
-              </span>
-            ) : (
-              /* 归属标注：这个页面是以前迭代做的还是本轮的（未知则不渲染）。 */
-              <IterationBadge
-                artifactBranch={progressByPage?.[item.pageKey || item.key]?.completedBranchName}
-                currentBranch={currentBranch}
-              />
-            )}
+            <span className={cx('development-count')}>{completed}/{pageKeys.length}</span>
           </span>
-          {item.path ? <span className={cx('outline-meta')}>{item.path}</span> : null}
-        </span>
-      </button>
+        )}
+        {item.path ? <span className={cx('outline-meta')}>{item.path}</span> : null}
+      </span>
+    </button>
+  )
+  return (
+    <div className={cx('outline-node')} style={{ '--outline-level': level } as React.CSSProperties}>
+      {artifact ? <OutlineArtifactTooltip name={item.label} artifact={artifact}>{row}</OutlineArtifactTooltip> : row}
       {isFolder && expanded && children.length > 0 ? (
         <div className={cx('outline-children')}>
           {children.map((child) => (

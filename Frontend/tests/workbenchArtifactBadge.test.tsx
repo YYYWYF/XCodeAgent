@@ -7,6 +7,8 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { WorkbenchChangeBadge } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/WorkbenchChangeBadge'
 import { workbenchArtifactBadge } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/workbenchArtifactBadge'
 import ApiOutlineGroup from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/ApiOutlineGroup'
+import OutlineArtifact, { outlineArtifact } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/OutlineArtifact'
+import { OutlineArtifactCard } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/OutlineArtifactTooltip'
 import DevelopmentArtifactsPanel from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel'
 import { installRendererDom } from './rendererDomHarness'
 import type { ComponentProps } from 'react'
@@ -107,7 +109,54 @@ test('待删除始终明确显示；计划确认、失败和实体跳过不冒�
   assert.equal(workbenchArtifactBadge({ status: 'added', progress: { initialDevelopmentStatus: 'skipped' } })?.label, '已跳过')
 })
 
-test('接口目录按完整 Contract 身份应用当前映射缺项，每行只保留一个主标签', () => {
+test('目录的变更和进度分别可见，旧版完成不能代替本轮变更或清理', () => {
+  const changed = { ...completed, changeStatus: 'changed' as const, completedBranchName: 'v1' }
+  const cases: [Parameters<typeof outlineArtifact>[0], string, string, string?][] = [
+    [{ status: 'deleted', progress: changed }, '待删除', '未开始'],
+    [{ status: 'modified', progress: changed }, '待修改', '未开始'],
+    [{ status: 'modified', progress: changed, runtime: { stage: 'build' } }, '待修改', '进行中', '正在开发'],
+    [{ status: 'added', progress: { initialDevelopmentStatus: 'in_progress' } }, '新', '进行中'],
+    [{ status: 'added', progress: completed }, '新', '已完成'],
+    [{ status: 'added', flow: { stage: 'unit_test', status: 'failed', action: 'unit_test' } }, '新', '进行中', '单测未通过'],
+    [{ flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' } }, '', '进行中', '待确认任务'],
+    [{ progress: { initialDevelopmentStatus: 'pending', prerequisiteStatus: 'blocked' } }, '', '进行中', '映射待处理'],
+    [{ status: 'deleted', progress: completed }, '已删除', '已完成'],
+    [{ status: 'modified', progress: completed }, '已修改', '已完成'],
+    [{ status: 'unchanged', progress: completed }, '', '已完成'],
+    [{ progress: { initialDevelopmentStatus: 'skipped' } }, '', '进行中', '已跳过']
+  ]
+  for (const [input, change, progress, detail] of cases) {
+    const artifact = outlineArtifact({ ...input, currentBranch: 'v2' })
+    const html = renderToStaticMarkup(createElement(OutlineArtifact, { name: '导出工作记录', artifact }))
+    assert.ok(html.includes(`>${progress}</span>`))
+    if (detail) {
+      assert.match(html, /artifact-progress [^"]*is-active/)
+      assert.ok(!html.includes(detail))
+      assert.ok(artifact.detail.includes(detail))
+    }
+    if (change) assert.ok(html.includes(`>${change}</span>`))
+    else assert.doesNotMatch(html, /artifact-change/)
+    if (input.progress === changed) assert.match(artifact.detail, /v1 已完成/)
+    assert.doesNotMatch(html, /v1 已完成|未变更|workbench-change-badge/)
+  }
+})
+
+test('目录卡片分行显示具体步骤图标与原因，未开始和历史进度不冒充正在执行', () => {
+  /** 与两种目录共用相同的悬浮卡片内容。 */
+  const card = (input: Parameters<typeof outlineArtifact>[0], endpoint?: { method: string; path: string }) =>
+    renderToStaticMarkup(createElement(OutlineArtifactCard, { name: '工作记录', artifact: outlineArtifact(input), endpoint }))
+  const blocked = card({ status: 'added', progress: { initialDevelopmentStatus: 'pending', prerequisiteStatus: 'blocked' } })
+  assert.match(blocked, /工作记录.*新增.*anticon-clock-circle.*映射待处理.*artifact-tooltip-note.*请配置相关接口映射后重新检测/)
+  assert.doesNotMatch(blocked, /title=|进行中|anticon-loading/)
+  assert.match(card({ runtime: { stage: 'build' } }), /anticon-loading.*正在开发/)
+  assert.match(card({ progress: { ...completed, unitTestStatus: 'failed' } }), /anticon-exclamation-circle.*单测未通过/)
+  assert.match(card({ progress: completed }), /anticon-check.*已完成/)
+  assert.match(card({}), /progress-circle.*未开始/)
+  assert.doesNotMatch(card({ progress: { initialDevelopmentStatus: 'in_progress' } }), /anticon-loading/)
+  assert.match(card({ status: 'deleted' }, { method: 'GET', path: '/records' }), /待删除.*清理该接口的代码.*GET.*\/records/)
+})
+
+test('接口目录按完整 Contract 身份应用当前映射缺项，并保留新增标记', () => {
   const contract = { id: 'b', label: '/api/b', name: '分组 B', endpoints: [{
     id: 'list', apiContractId: 'b', name: '查询 B', method: 'GET', path: '/api/b',
     summary: '', designed: true, changeStatus: 'added' as const
@@ -123,11 +172,27 @@ test('接口目录按完整 Contract 身份应用当前映射缺项，每行只�
   const selected = renderToStaticMarkup(createElement(ApiOutlineGroup, { ...props,
     currentArtifactStatus: { target: { apiContractId: 'b', endpointId: 'list' }, progress: completed,
       flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' } } }))
-  assert.match(selected, />映射待处理</)
-  assert.equal((selected.match(/class="[^"]*workbench-change-badge/g) || []).length, 1)
+  assert.match(selected, />进行中</)
+  assert.doesNotMatch(selected, />映射待处理<|is-action|clock-circle/)
+  assert.match(selected, /artifact-change [^"]*is-added">新</)
+  assert.doesNotMatch(selected, /artifact-name [^"]*is-added|>新增</)
+  assert.match(selected, /新增，进行中；映射待处理；请配置相关接口映射后重新检测/)
+  assert.equal((selected.match(/class="[^"]*artifact-progress/g) || []).length, 1)
+  assert.doesNotMatch(selected, /workbench-change-badge|api-endpoint-icon/)
+  // 整组删除要覆盖接口自身的新增标记，旧版完成不能覆盖本轮清理进度。
+  const deletion = renderToStaticMarkup(createElement(ApiOutlineGroup, {
+    ...props, contract: { ...contract, changeStatus: 'deleted' },
+    developmentArtifacts: { pages: {}, entities: {}, endpoints: {
+      b: { list: { ...completed, changeStatus: 'changed' } }
+    } }
+  }))
+  assert.match(deletion, /artifact-name [^"]*is-deleted/)
+  assert.match(deletion, />待删除</)
+  assert.match(deletion, />未开始</)
+  assert.doesNotMatch(deletion, /disabled|>已完成<|>新</)
 })
 
-test('真实 AG-UI 概览同步左侧与标题，检测后的完成回执覆盖新增和修改', async () => {
+test('真实 AG-UI 概览同步目录与标题，完成回执更新右侧进度并保留变更类型', async () => {
   const restore = installRendererDom()
   const originalFetch = globalThis.fetch
   let mounted: ReactTestRenderer | undefined
@@ -148,7 +213,7 @@ test('真实 AG-UI 概览同步左侧与标题，检测后的完成回执覆盖�
   }
   /** 直接读取可见主标签文本，避免悬停里的迭代说明让断言误通过。 */
   const labels = (): string[] => mounted!.root.findAllByType('span')
-    .filter((node) => String(node.props.className || '').includes('workbench-change-badge'))
+    .filter((node) => /workbench-change-badge|artifact-progress |artifact-change\b/.test(String(node.props.className || '')))
     .map((node) => node.children.filter((child) => typeof child === 'string').join(''))
   try {
     globalThis.fetch = async (_url, init) => {
@@ -161,13 +226,16 @@ test('真实 AG-UI 概览同步左侧与标题，检测后的完成回执覆盖�
       ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
     }
     await act(async () => { mounted = create(createElement(DevelopmentArtifactsPanel, props)) })
-    assert.deepEqual(labels(), ['映射待处理', '映射待处理'])
+    assert.deepEqual(labels(), ['新', '进行中', '映射待处理'])
+    const row = mounted!.root.findAllByType('button').find((node) => node.props['aria-current'] === 'page')
+    assert.equal(row?.props.title, undefined)
+    assert.match(row?.props['aria-label'], /进行中；映射待处理；请配置相关接口映射后重新检测/)
     overview = { ...overview, flow: { stage: 'completed', status: 'completed', action: null } }
     await act(async () => mounted!.update(createElement(DevelopmentArtifactsPanel, { ...props, pageArtifactRefreshKey: 'complete' })))
-    assert.deepEqual(labels(), ['已完成', '已完成'])
+    assert.deepEqual(labels(), ['新', '已完成', '已完成'])
     await act(async () => mounted!.update(createElement(DevelopmentArtifactsPanel, { ...props,
       pages: [{ ...props.pages[0], changeStatus: 'modified' }], pageArtifactRefreshKey: 'complete' })))
-    assert.deepEqual(labels(), ['已完成', '已完成'])
+    assert.deepEqual(labels(), ['已修改', '已完成', '已完成'])
   } finally {
     await act(async () => mounted?.unmount())
     globalThis.fetch = originalFetch

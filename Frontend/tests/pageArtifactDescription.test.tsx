@@ -181,7 +181,7 @@ test('重开按有效报告显示，人工核对、跳过、旧轮次和临时�
   const report: VerificationReport = {
     id: 'report', pageId: 'orders', reviewed: true, elapsedMs: 1200, error: '',
     rows: [
-      { ...criteria[1], status: 'review', detail: '待确认', evidence: [] },
+      { ...criteria[1], status: 'review', detail: '待确认', unitEvidence: '关联单测已执行通过', evidence: [] },
       { ...criteria[0], status: 'passed', detail: '已排序', evidence: [] }
     ]
   }
@@ -189,7 +189,7 @@ test('重开按有效报告显示，人工核对、跳过、旧轮次和临时�
   const props = { criteria, processTarget, flow }
   const html = renderToStaticMarkup(createElement(PageAcceptanceCriteria, props))
   assert.match(html, /已验收 2\/2[\s\S]*已通过 1\/2/)
-  assert.match(html, /浏览订单[\s\S]*已通过[\s\S]*筛选订单[\s\S]*待验证/)
+  assert.match(html, /浏览订单[\s\S]*已通过[\s\S]*筛选订单[\s\S]*关联单测已执行通过[\s\S]*待验证/)
   const skipped = renderToStaticMarkup(createElement(PageAcceptanceCriteria, {
     ...props, flow: { ...flow, verification: undefined, verificationSkipped: true }
   }))

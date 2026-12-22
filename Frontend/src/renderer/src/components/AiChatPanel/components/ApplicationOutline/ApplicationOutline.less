@@ -1,13 +1,9 @@
 .@{class-prefix}-application-outline {
   --outline-accent: #6b3cf0;
   --outline-accent-gradient: linear-gradient(145deg, #a97aff 0%, #7e50f4 52%, #6337e8 100%);
-  --outline-accent-soft: linear-gradient(
-    110deg,
-    rgba(107, 60, 240, 0.12),
-    rgba(134, 82, 241, 0.065)
-  );
+  --outline-accent-soft: var(--wb-accent-soft);
   --outline-hover-text: #7658c8;
-  --outline-hover-bg: linear-gradient(110deg, rgba(107, 60, 240, 0.065), rgba(134, 82, 241, 0.03));
+  --outline-hover-bg: color-mix(in srgb, var(--wb-accent-soft) 50%, transparent);
   --outline-line: #e8e8f2;
   --outline-scrollbar-thumb: rgba(91, 96, 124, 0.2);
   box-sizing: border-box;
@@ -86,20 +82,13 @@
   .@{class-prefix}-application-outline {
     --outline-accent: #a782ff;
     --outline-accent-gradient: linear-gradient(145deg, #b488ff 0%, #9264f2 52%, #7549d8 100%);
-    --outline-accent-soft: linear-gradient(
-      110deg,
-      rgba(167, 130, 255, 0.17),
-      rgba(117, 73, 216, 0.1)
-    );
     --outline-hover-text: #c0a9ef;
-    --outline-hover-bg: linear-gradient(
-      110deg,
-      rgba(167, 130, 255, 0.09),
-      rgba(117, 73, 216, 0.05)
-    );
     --outline-line: #303646;
     --outline-scrollbar-thumb: rgba(238, 240, 247, 0.18);
     color: #eef0f7;
+
+    // 避免深色主题的通用行文字颜色覆盖目录选中态。
+    .@{class-prefix}-selected { color: var(--outline-accent); }
   }
 }
 
@@ -121,48 +110,172 @@
   }
 }
 
-// ===== 页面行的名称/徽标排布，与接口行保持一致 =====
-// 公共 `.outline-label` 用 `flex: 1` 撑满，徽标就被推到整行最右侧，看着和名称脱节；
-// 接口行的名称只占内容宽度、徽标紧跟其后、右侧留白，两种版块观感因此不一致。
-// 这里只覆盖本面板的页面行，不修改公共样式（会话侧边栏等仍在用）。
-.@{class-prefix}-application-outline .@{class-prefix}-outline-label-row {
-  > .@{class-prefix}-outline-label {
-    flex: 0 1 auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
+// 树枝由每行单独绘制，末行的竖线只延伸到名称中线。
+.@{class-prefix}-application-outline {
+  --outline-branch: color-mix(in srgb, var(--wb-text-secondary) 42%, transparent);
+  --outline-modified: #2985df;
+
+  .@{class-prefix}-outline-section .@{class-prefix}-artifact-list {
+    margin-left: 12px;
+    padding-left: 0;
+    &::before { display: none; }
+  }
+  .@{class-prefix}-artifact-list > :is(.@{class-prefix}-api-node, .@{class-prefix}-entity-row),
+  .@{class-prefix}-outline-children > .@{class-prefix}-outline-node {
+    position: relative;
+    --line-x: 0px;
+    --line-y: 50%;
+    &::before,
+    &::after {
+      content: '';
+      position: absolute;
+      left: var(--line-x);
+      pointer-events: none;
+    }
+    &::before {
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: var(--outline-branch);
+    }
+    &:last-child::before { height: var(--line-y); }
+    &::after {
+      top: var(--line-y);
+      width: 12px;
+      height: 1px;
+      background: var(--outline-branch);
+    }
+  }
+  .@{class-prefix}-outline-children::before { display: none; }
+  .@{class-prefix}-outline-children > .@{class-prefix}-outline-node {
+    --line-x: calc(var(--outline-level) * 16px - 8px);
+    --line-y: 16px;
+  }
+  .@{class-prefix}-outline-tree .@{class-prefix}-outline-node > .@{class-prefix}-outline-row {
+    padding-inline: calc(9px + var(--outline-level) * 16px) 9px;
+  }
+  .@{class-prefix}-artifact-list .@{class-prefix}-api-row {
+    padding: 3px 9px 3px 17px;
+    &:disabled { cursor: not-allowed; }
+  }
+  .@{class-prefix}-api-row:focus-visible,
+  .@{class-prefix}-outline-row:focus-visible {
+    outline: 2px solid var(--outline-accent);
+    outline-offset: -2px;
+  }
+
+  .@{class-prefix}-outline-artifact {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: 4px;
     white-space: nowrap;
+    line-height: 18px;
   }
-
-  // 徽标紧跟名称，不参与收缩，与接口行同一套间距。
-  > .@{class-prefix}-workbench-change-badge {
-    flex: 0 0 auto;
-    margin-inline-start: 6px;
+  .@{class-prefix}-artifact-name {
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    &.@{class-prefix}-is-modified {
+      text-decoration: underline dashed var(--outline-modified);
+      text-underline-offset: 3px;
+    }
+    &.@{class-prefix}-is-deleted {
+      color: var(--wb-text-secondary);
+      text-decoration: line-through var(--wb-code-delete-text);
+    }
   }
-
-  // 名称 + 徽标之后的空间留给归属标签/计数，使它们靠右而不是贴着徽标。
-  > .@{class-prefix}-development-count,
-  > .@{class-prefix}-iteration-badge {
-    flex: 0 0 auto;
-    margin-inline-start: auto;
+  .@{class-prefix}-artifact-change {
+    color: var(--wb-text-secondary);
+    font-size: 10px;
+    &.@{class-prefix}-is-added {
+      flex: none;
+      padding-inline: 3px;
+      color: var(--wb-code-add-text);
+      font-weight: 500;
+      line-height: 15px;
+      background: color-mix(in srgb, var(--wb-code-add) 70%, transparent);
+      border-radius: 4px;
+    }
   }
 }
 
-// 待删除产物：名称保留原样（不再划线），用"待删除"徽标表达状态即可。
-// 划线会与同级其它产物的名称观感不一致，反而让人以为它已经失效。
-// 它们仍然可点：点进去执行的是清理该产物代码的删除动作，因此悬停要有可点击的反馈。
-.@{class-prefix}-outline-row.@{class-prefix}-is-deleted,
-.@{class-prefix}-api-row.@{class-prefix}-is-deleted {
-  opacity: 1;
-  cursor: pointer;
-
-  .@{class-prefix}-outline-label,
-  .@{class-prefix}-api-copy strong {
-    color: var(--wb-danger, #f5222d);
-    text-decoration: none;
+.@{class-prefix}-application-outline,
+.@{class-prefix}-artifact-tooltip {
+  .@{class-prefix}-artifact-progress {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    margin-inline-start: auto;
+    color: var(--wb-text-secondary);
+    font-size: 11px;
+    .anticon { font-size: 12px; }
+    &.@{class-prefix}-is-completed .anticon { color: var(--wb-code-add-text); }
+    .@{class-prefix}-progress-circle {
+      width: 11px;
+      height: 11px;
+      border: 1px solid var(--wb-text-tertiary);
+      border-radius: 50%;
+    }
+    &.@{class-prefix}-is-active .@{class-prefix}-progress-circle {
+      border-color: var(--wb-accent);
+      background: linear-gradient(to right, var(--wb-accent-border) 50%, transparent 50%);
+    }
   }
+}
+.@{class-prefix}-workbench-shell[data-theme='dark'] .@{class-prefix}-application-outline {
+  --outline-modified: #78b9ff;
+}
+.@{class-prefix}-artifact-hover-card.ant-tooltip {
+  max-width: min(310px, calc(100vw - 24px));
+  .ant-tooltip-inner {
+    padding: 11px 14px;
+    border-radius: 10px;
+  }
+}
+.@{class-prefix}-artifact-tooltip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: min(176px, 60vw);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 18px;
 
-  &:hover {
-    background: color-mix(in srgb, var(--wb-danger, #f5222d) 7%, transparent);
+  .@{class-prefix}-artifact-tooltip-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+    flex-wrap: wrap;
+    strong { font-size: 13px; font-weight: 600; }
+    span { color: var(--wb-text-secondary); font-size: 11px; }
+  }
+  .@{class-prefix}-workbench-change-badge,
+  .@{class-prefix}-artifact-progress {
+    gap: 6px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    font-size: 12px;
+    font-weight: 500;
+    .anticon { font-size: 14px; }
+  }
+  .@{class-prefix}-artifact-tooltip-note {
+    margin-top: -3px;
+    color: var(--wb-text-secondary);
+  }
+  .@{class-prefix}-api-hover-tooltip-content {
+    padding-top: 7px;
+    border-top: 1px solid var(--wb-border);
+    align-items: flex-start;
+    code { white-space: normal; overflow-wrap: anywhere; }
   }
 }
 

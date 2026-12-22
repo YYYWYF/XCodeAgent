@@ -57,7 +57,16 @@ def bind_unit_test_report(state: dict[str, Any], report: dict[str, Any]) -> dict
         "frontend/tests/__mocks__/fileMock.cjs", "frontend/jest.config.cjs",
         "frontend/tsconfig.test.json", "frontend/package.json", "frontend/pnpm-lock.yaml",
     ) if (root / path).is_file())
+    binding = {}
+    scope = state.get("build_execution_scope") or {}
+    if scope.get("type") == "page" and scope.get("targetId"):
+        from app.services.feature_verification import current_report
+        verification = current_report(root, scope["targetId"])
+        if verification and verification.reviewed and verification.ready() and any(
+                row.unitAssertion for row in verification.rows):
+            binding["verificationId"] = verification.id
     return {**report, "artifact_context": {
+        **binding,
         "build_execution_scope": state.get("build_execution_scope"),
         "plan_sha256": build_task_plan_sha256(state.get("build_task_plan") or {}),
         "files": {path: _file_digest(root, path) for path in sorted(paths)},

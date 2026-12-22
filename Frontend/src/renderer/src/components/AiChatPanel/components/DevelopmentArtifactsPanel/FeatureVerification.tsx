@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 import { Button } from 'antd'
 import {
   ArrowRightOutlined, ClockCircleOutlined, CodeOutlined,
-  DownOutlined, FilterOutlined, LoadingOutlined, ProfileOutlined, ReloadOutlined
+  DownOutlined, FilterOutlined, LoadingOutlined, ProfileOutlined, QuestionCircleFilled, ReloadOutlined, RightOutlined
 } from '@ant-design/icons'
 import type { VerificationEvidence, VerificationRow } from '../../../../service/pageArtifacts'
 import { readWorkspaceFile } from '../../../../service/workspaceTools'
@@ -70,6 +70,7 @@ function EvidenceLink({ workspace, source }: { workspace: string; source: Verifi
 
 /** 同一文件只展示一次路径，各行号范围仍可单独展开、核对与收起。 */
 function EvidenceFiles({ workspace, evidence }: { workspace: string; evidence: VerificationEvidence[] }): ReactElement {
+  const [open, setOpen] = useState(false)
   const files = new Map<string, VerificationEvidence[]>()
   for (const ref of evidence) {
     const ranges = files.get(ref.path)
@@ -77,7 +78,12 @@ function EvidenceFiles({ workspace, evidence }: { workspace: string; evidence: V
     else files.set(ref.path, [ref])
   }
   return <>
-    {Array.from(files, ([path, ranges]) => (
+    <button type="button" className={cx('verification-evidence')} aria-expanded={open}
+      onClick={() => setOpen(!open)}>
+      <RightOutlined aria-hidden rotate={open ? 90 : 0} />
+      查看 AI 核查依据（{files.size} 个文件）
+    </button>
+    {open && Array.from(files, ([path, ranges]) => (
       <div key={path} className={cx('verification-source')}>
         <span className={cx('verification-path')}><CodeOutlined /><span>{path}</span></span>
         {ranges.map((source, index) => (
@@ -88,9 +94,37 @@ function EvidenceFiles({ workspace, evidence }: { workspace: string; evidence: V
   </>
 }
 
+const issueHeadings = {
+  failed: '为什么未通过',
+  conflict: '为什么需要确认',
+  review: '为什么需要验证'
+}
+
+/** 只展示当前项实际返回的内容，未生成建议时仍可核对原因和源码。 */
+function VerificationExplanation({ row, live }: { row: VerificationRow; live: boolean }): ReactElement {
+  const issue = row.status === 'failed' || row.status === 'conflict' || row.status === 'review' ? row.status : null
+  if (!issue) return <p>{row.detail}</p>
+  const assertion = issue === 'review' && row.unitAssertion
+  const { guidance } = row
+  return <>
+    <div className={cx('verification-reason')}>
+      <strong>{issueHeadings[issue]}{issue !== 'failed' && <QuestionCircleFilled aria-hidden />}</strong>
+      <p>{row.detail}</p>
+    </div>
+    {guidance && <div className={cx('verification-guidance')}>
+      <strong>{guidance.title}</strong>
+      {guidance.items.map((item, index) => <p key={index}><b>{item.label}</b>{item.text}</p>)}
+    </div>}
+    {assertion && !guidance?.items.some((part) => part.text === assertion) &&
+      <p><strong>建议单测验证</strong>　{assertion}</p>}
+    {!live && !guidance && !assertion && <p>本次验收未生成该项建议。</p>}
+    {row.unitEvidence && <p>{row.unitEvidence}</p>}
+  </>
+}
+
 /** 可疑和失败结果默认展开。行状态发生变化时重建详情，避免沿用等待态的折叠状态。 */
-function VerificationItem({ row, workspace }: { row: VerificationRow; workspace?: string }): ReactElement {
-  const [open, setOpen] = useState(row.status === 'failed' || row.status === 'review')
+function VerificationItem({ row, workspace, live }: { row: VerificationRow; workspace?: string; live: boolean }): ReactElement {
+  const [open, setOpen] = useState(row.status === 'failed' || row.status === 'conflict' || row.status === 'review')
   const { icon: Icon, label } = verificationStatus[row.status]
   const active = ['running', 'repairing', 'rechecking'].includes(row.status)
   const expandable = !active && Boolean(row.detail || row.evidence.length)
@@ -103,8 +137,8 @@ function VerificationItem({ row, workspace }: { row: VerificationRow; workspace?
         {expandable && <DownOutlined aria-hidden rotate={open ? 180 : 0} />}
       </button>
       {open && expandable && <div className={cx('verification-detail')}>
-        {row.detail && <p>{row.detail}</p>}
-        {workspace && <EvidenceFiles workspace={workspace} evidence={row.evidence} />}
+        <VerificationExplanation row={row} live={live} />
+        {workspace && row.evidence.length > 0 && <EvidenceFiles workspace={workspace} evidence={row.evidence} />}
       </div>}
     </li>
   )
@@ -126,7 +160,7 @@ export default function FeatureVerification({
   const [onlyIssues, setOnlyIssues] = useState(false)
   const repairing = rows.some((item) => item.status === 'repairing')
   const checked = rows.filter((item) => hasVerificationResult(item.status)).length
-  const issues = rows.filter((item) => ['failed', 'review', 'repairing'].includes(item.status))
+  const issues = rows.filter((item) => ['failed', 'review', 'conflict', 'repairing'].includes(item.status))
   const progress = repairing ? `第 ${repairRound} 轮自动修复`
     : repairRound && startedAt !== undefined ? `第 ${repairRound} 轮整页复验`
       : repairRound ? `已尝试修复 ${repairRound} 轮` : ''
@@ -151,15 +185,22 @@ export default function FeatureVerification({
         </div>
       </header>
       <ul>
-        {visible.map((row) => <VerificationItem key={row.id + ':' + row.status} row={row} workspace={workspace} />)}
+        {visible.map((row) => <VerificationItem key={row.id + ':' + row.status} row={row}
+          workspace={workspace} live={startedAt !== undefined} />)}
       </ul>
       {!visible.length && <p>{onlyIssues && repairRound && startedAt !== undefined
         ? '正在重新验收全部功能，发现问题后将在这里显示。'
-        : onlyIssues ? '当前没有未通过或待验证的项目' : '正在读取验收清单…'}</p>}
+        : onlyIssues ? '当前没有待核对的项目' : '正在读取验收清单…'}</p>}
       {repairNote && <p role="status">{repairNote}</p>}
       {review && <footer aria-live="polite">
         <div>
-          <strong>{issues.length} 项功能待核对</strong>
+          <div className={cx('verification-summary')}>
+            <strong>{issues.length} 项功能需要关注</strong>
+            {(['failed', 'conflict', 'review'] as const).map((status) => {
+              const count = issues.filter((item) => item.status === status).length
+              return count > 0 && <span key={status} data-status={status}>{count} 项{verificationStatus[status].label}</span>
+            })}
+          </div>
           <p>{review.disabledReason || '继续单元测试不会改变本次验收结果。'}</p>
         </div>
         <div className={cx('verification-actions')}>
@@ -169,7 +210,7 @@ export default function FeatureVerification({
           <RetryAdviceControls actionLabel="重新验收" disabled={disabled}
             onSubmit={(advice) => review.onRerun(advice)} />
           {review.onConfirm && <Button type="primary" disabled={disabled} onClick={review.onConfirm}>
-            已核对，继续单元测试<ArrowRightOutlined aria-hidden />
+            已知晓，继续单元测试<ArrowRightOutlined aria-hidden />
           </Button>}
         </div>
       </footer>}
