@@ -16,6 +16,7 @@ from app.agents.tool_activity_stream import (
 from app.config import Settings
 from app.services.api_design import validate_runiu_design_source
 from app.services.build_result_coordinator import create_agent_task_results
+from app.services.build_task_retry_queue import build_task_retry_advice_prompt
 from app.services.builtin_skills import SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME
 from app.services.runiu_endpoint import runiu_snapshot
 
@@ -45,7 +46,7 @@ def _invoke_live_data_source_agent(
         workspace_snapshot=workspace_snapshot,
         tasks=tasks,
         controller_workspace=workspace if SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME in builtin_skill_names else None,
-    )
+    ) + build_task_retry_advice_prompt(tasks)
     with data_source_trace(workspace=workspace, tasks=tasks) as trace:
         return invoke_agent_with_tool_activity(
             agent,

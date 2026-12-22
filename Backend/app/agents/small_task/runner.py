@@ -121,6 +121,12 @@ def invoke_small_task_agent(
         with model_operation(business_operation, business_stage=business_stage):
             bundle = create_agent_bundle(workspace, selected_skill_names)
             prompt = build_small_task_prompt(packet)
+            from app.services.retry_guidance import current_retry_guidance, retry_guidance_prompt
+            guidance = current_retry_guidance()
+            if guidance and ((guidance.target == "integration_test" and "integration" in str(packet.get("source")))
+                             or (guidance.target == "feature_verification"
+                                 and packet.get("source") == "feature_verification.small_task")):
+                prompt += retry_guidance_prompt(target=guidance.target)
             agent = bundle.integration_repair if restricted_repair else bundle.small_task
             if packet.get("verificationMode") == "platform_unit_test":
                 agent = bundle.unit_test_code_repair

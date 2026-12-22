@@ -8,10 +8,11 @@ import type { VerificationEvidence, VerificationRow } from '../../../../service/
 import { readWorkspaceFile } from '../../../../service/workspaceTools'
 import { cx } from '../../../../utils'
 import { hasVerificationResult, verificationStatus } from './verificationStatus'
+import RetryAdviceControls from '../RetryAdviceControls'
 import './FeatureVerification.less'
 
 type ReviewActions = {
-  onRerun: () => void
+  onRerun: (advice?: string) => void
   onConfirm?: () => void
   disabledReason?: string
   submitting?: boolean
@@ -162,9 +163,11 @@ export default function FeatureVerification({
           <p>{review.disabledReason || '继续单元测试不会改变本次验收结果。'}</p>
         </div>
         <div className={cx('verification-actions')}>
-          <Button icon={<ReloadOutlined aria-hidden />} onClick={review.onRerun} disabled={disabled} loading={review.submitting}>
+          <Button icon={<ReloadOutlined aria-hidden />} onClick={() => review.onRerun()} disabled={disabled} loading={review.submitting}>
             重新验收
           </Button>
+          <RetryAdviceControls actionLabel="重新验收" disabled={disabled}
+            onSubmit={(advice) => review.onRerun(advice)} />
           {review.onConfirm && <Button type="primary" disabled={disabled} onClick={review.onConfirm}>
             已核对，继续单元测试<ArrowRightOutlined aria-hidden />
           </Button>}

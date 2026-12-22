@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.domain.build_task_repair import MAX_BUILD_TASK_ADVICE_LENGTH
 from app.services.unit_test_repair_budget import UNIT_TEST_REPAIRS_PER_CHECK
 
 WORKFLOW_EVENT_PROTOCOL = "devagentstudio.workflow.event.v1"
@@ -114,7 +115,10 @@ def workflow_capabilities() -> dict[str, Any]:
         "transport": "ag-ui-sse",
         "pageDevelopment": {
             "requestField": "forwardedProps.pageDevelopment",
-            "fields": ["pageId", "apiContractId", "endpointId", "action", "planningRunId", "draftDigest", "revisionInstruction", "unitTestDecision", "verificationDecision", "reviewVerificationId", "taskId", "sourceRunId"],
+            "fields": ["pageId", "apiContractId", "endpointId", "action", "planningRunId", "draftDigest", "revisionInstruction", "unitTestDecision", "verificationDecision", "reviewVerificationId", "taskId", "sourceRunId", "retryAdvice"],
+            "retryAdvice": {"actions": ["retry_task", "verify"], "optional": True,
+                            "maxLength": MAX_BUILD_TASK_ADVICE_LENGTH, "scope": "current-model-retry-attempt",
+                            "verification": {"decision": "run", "requirement": "failed-or-existing-report-rerun"}},
             "targets": ["page", "endpoint"],
             "actions": ["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test", "confirm", "regenerate", "revise", "redevelop"],
             "authority": "current-workspace-artifacts",
@@ -123,6 +127,11 @@ def workflow_capabilities() -> dict[str, Any]:
             "verificationDecisions": ["run", "skip"],
             "runningState": "current-process-memory-only",
             "abandonEndpoint": "/page-artifacts/run",
+        },
+        "applicationPlanningInteraction": {
+            "requestField": "forwardedProps.applicationPlanningInteraction",
+            "retryAdvice": {"field": "retryAdvice", "optional": True, "maxLength": MAX_BUILD_TASK_ADVICE_LENGTH,
+                            "scope": "technical-planning-model-failure-retry-only"},
         },
         "technicalPlanningOutput": {
             "customEventName": "technical-planning.output", "kinds": ["text", "activity", "retry"],
@@ -157,6 +166,9 @@ def workflow_capabilities() -> dict[str, Any]:
         },
         "workflowActions": {
             "requestField": "forwardedProps.workflowAction",
+            "retryAdvice": {"requestField": "forwardedProps.retryAdvice", "actions": ["retry_code_review"],
+                            "optional": True, "maxLength": MAX_BUILD_TASK_ADVICE_LENGTH,
+                            "targetAuthority": "server-state.codeReviewRetry.target"},
             "values": {
                 "start_testing": (
                     "用户从应用产物栏明确开始全应用测试；重新校验所有页面和接口完成状态，"

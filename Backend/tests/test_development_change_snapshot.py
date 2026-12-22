@@ -89,6 +89,34 @@ class DevelopmentChangeSnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot["endpoints"], {"greeting_api": {"greeting_api.get": "added"}})
         self.assertEqual(snapshot["entities"], {"greeting": "added"})
 
+    def test_initial_iteration_ignores_unbuilt_review_deletions(self) -> None:
+        """首轮只经历规划新增后撤回且没有开发证据的对象不进入开发快照。"""
+        technical = self._plan()
+        technical["pages"][0]["_change_status"] = "deleted"
+        technical["entities"][0]["_change_status"] = "deleted"
+        technical["api_contracts"][0]["_change_status"] = "deleted"
+        product = self._product()
+        product["pages"][0]["_change_status"] = "deleted"
+        self.assertEqual(self._snapshot(technical, product), {"pages": {}, "entities": {}, "endpoints": {}})
+
+    def test_initial_iteration_preserves_deletions_with_actual_code(self) -> None:
+        """首轮已经生成页面、接口或实体成果后，删除仍保留真实清理任务。"""
+        technical = self._plan()
+        technical["pages"][0]["_change_status"] = "deleted"
+        technical["entities"][0]["_change_status"] = "deleted"
+        technical["entity_detail_plans"] = [{"entity_id": "greeting", "status": "confirmed"}]
+        technical["api_contracts"][0]["_change_status"] = "deleted"
+        product = self._product()
+        product["pages"][0]["_change_status"] = "deleted"
+        (self.workspace / "frontend/src/pages/Home").mkdir(parents=True)
+        api = self.workspace / "frontend/src/apis/greetingApiApi.ts"
+        api.parent.mkdir(parents=True)
+        api.write_text("export function get() {}\n", encoding="utf-8")
+        snapshot = self._snapshot(technical, product)
+        self.assertEqual(snapshot["pages"], {"home": "deleted"})
+        self.assertEqual(snapshot["entities"], {"greeting": "deleted"})
+        self.assertEqual(snapshot["endpoints"], {"greeting_api": {"greeting_api.get": "deleted"}})
+
     def test_iteration_baseline_is_not_last_review_and_reverted_changes_become_unchanged(self) -> None:
         """累积修改始终对比上一迭代；恢复原值后可重新判未变更，不信旧徽标。"""
 

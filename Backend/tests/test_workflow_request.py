@@ -1660,6 +1660,10 @@ class WorkflowRequestTests(unittest.TestCase):
         self.assertNotIn("database_planning_context", inputs["resume_values"])
 
     def test_workflow_debug_auto_loads_fixed_workspace_artifacts(self) -> None:
+        """节点调试从固定目录读取当前产品文档、任务计划和工作区快照。"""
+        from app.workspace.prd_documents import compile_prd, persist_prd
+        from tests.test_merged_prd import MARKDOWN
+
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir)
             specs_dir = workspace / ".devagentstudio" / "specs"
@@ -1668,9 +1672,10 @@ class WorkflowRequestTests(unittest.TestCase):
             specs_dir.mkdir(parents=True)
             plans_dir.mkdir(parents=True)
             snapshots_dir.mkdir(parents=True)
-            (specs_dir / "requirement-spec.json").write_text(
-                json.dumps({"version": "spec-v1"}),
-                encoding="utf-8",
+            product = persist_prd(
+                specs_dir.parent,
+                compile_prd(MARKDOWN, confirmed=True),
+                promote=True,
             )
             (plans_dir / "project-plan.json").write_text(
                 json.dumps({"version": "plan-v1"}),
@@ -1711,7 +1716,7 @@ class WorkflowRequestTests(unittest.TestCase):
             )
 
         self.assertEqual(inputs["resume_from"], "build")
-        self.assertEqual(inputs["resume_values"]["requirement_spec"]["version"], "spec-v1")
+        self.assertEqual(inputs["resume_values"]["requirement_spec"], product["requirement_spec"])
         self.assertEqual(inputs["resume_values"]["project_plan"]["version"], "plan-v1")
         self.assertEqual(inputs["resume_values"]["tasks"], [{"id": "task-1"}])
         self.assertEqual(inputs["resume_values"]["workspace_revision"], "rev-auto")

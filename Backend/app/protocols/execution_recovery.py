@@ -89,6 +89,9 @@ def execution_recovery_capabilities() -> dict[str, Any]:
             "confirmation": "explicit-user-confirmation",
             "missingEntry": "dismissible_notice",
             "missingDevelopmentCheckpoint": "restart-recorded-node-from-current-artifacts",
+            "retryAdviceTargets": ["requirements", "ui_confirmation", "technical_planning",
+                                   "technical_planning_begin", "technical_planning_generate", "integration_test"],
+            "retryAdviceExcludes": ["continue", "interrupted", "acceptance", "template", "connection", "status_sync"],
         },
         "request": {
             "forwardedProps": {
@@ -98,12 +101,37 @@ def execution_recovery_capabilities() -> dict[str, Any]:
                     "incidentId": "backend-issued current recovery incident",
                     "actionId": "backend-issued recovery action",
                     "sourceRunId": "current failed or interrupted source hint",
+                    "retryAdvice": "optional max-4000 guidance for the current failed model-node retry only",
                 },
             },
-            "clientSelectedFields": ["incidentId", "actionId", "sourceRunId"],
+            "clientSelectedFields": ["incidentId", "actionId", "sourceRunId", "retryAdvice"],
             "backendOwnedFields": sorted(_FORBIDDEN_RECOVERY_FIELDS),
         },
     }
+
+
+def _prepare_recovery_retry_guidance(
+    context: NativeRecoveryRuntimeContext, source: DurableExecutionRecord, retry_advice: str,
+) -> None:
+    """仅给真实失败的模型节点绑定一次性建议，确定性节点和中断继续不接受。"""
+    if not retry_advice:
+        return
+    if source.status is not DurableExecutionStatus.FAILED:
+        raise RecoveryExecutionError(
+            "RETRY_ADVICE_NOT_MODEL_DRIVEN", "只有失败重试可以携带建议，继续中断执行保持原流程。",
+        )
+    target = str(context.recovery_plan.target_node or "")
+    if target not in {"requirements", "ui_confirmation", "technical_planning", "technical_planning_begin",
+                      "technical_planning_generate", "integration_test"}:
+        raise RecoveryExecutionError(
+            "RETRY_ADVICE_NOT_MODEL_DRIVEN", "当前恢复动作不调用模型，不能携带重试建议。",
+        )
+    from app.services.retry_guidance import prepare_retry_guidance
+    values = getattr(context.fork_snapshot, "values", {})
+    failure = getattr(source.failure, "diagnostic_message", None) or (
+        values.get("error") if isinstance(values, dict) else ""
+    )
+    context.retry_guidance = prepare_retry_guidance(target, retry_advice, failure)
 
 
 def build_execution_recovery_ag_ui_stream(
@@ -124,7 +152,7 @@ def build_execution_recovery_ag_ui_stream(
         source_run_id = ""
         workspace = ""
         try:
-            workspace, action, source_run_id, incident_id, action_id = _parse_request(payload)
+            workspace, action, source_run_id, incident_id, action_id, retry_advice = _parse_request(payload)
             if action == "execute":
                 source_run_id = await _resolve_action_source_run(
                     workspace=workspace,
@@ -143,6 +171,7 @@ def build_execution_recovery_ag_ui_stream(
                 raise RecoveryExecutionError("RECOVERY_SOURCE_NOT_ACTIONABLE", "原执行未失败或中断，请同步当前状态。")
             from app.services.business_node_retry import prepare_business_node_retry
             context = await prepare_business_node_retry(source, graph, allow_stopped=allow_stopped)
+            _prepare_recovery_retry_guidance(context, source, retry_advice)
             async for frame in _native_recovery_stream(context, accept):
                 yield frame
             return
@@ -370,7 +399,7 @@ async def _resolve_failed_action(
     ), plan
 
 
-def _parse_request(payload: dict[str, Any]) -> tuple[str, str, str, str, str]:
+def _parse_request(payload: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
     """在协议边界拒绝客户端伪造的恢复定位与执行 authority。"""
 
     forwarded = payload.get("forwardedProps")
@@ -387,12 +416,12 @@ def _parse_request(payload: dict[str, Any]) -> tuple[str, str, str, str, str]:
             "executionRecovery 必须包含 workspaceRoot 和对象值。",
         )
     unexpected = sorted(
-        set(recovery) - {"action", "sourceRunId", "incidentId", "actionId"}
+        set(recovery) - {"action", "sourceRunId", "incidentId", "actionId", "retryAdvice"}
     )
     if unexpected:
         raise RecoveryExecutionError(
             "INVALID_EXECUTION_RECOVERY_REQUEST",
-            "executionRecovery 只允许 action、incidentId、actionId 和 sourceRunId。",
+            "executionRecovery 只允许 action、incidentId、actionId、sourceRunId 和 retryAdvice。",
         )
     forbidden = sorted(_FORBIDDEN_RECOVERY_FIELDS.intersection(recovery))
     if forbidden:
@@ -424,7 +453,14 @@ def _parse_request(payload: dict[str, Any]) -> tuple[str, str, str, str, str]:
             "INVALID_EXECUTION_RECOVERY_REQUEST",
             "execute 不允许客户端提交 sourceRunId。",
         )
-    return workspace, action, source_run_id, incident_id, action_id
+    retry_advice = recovery.get("retryAdvice") or ""
+    if not isinstance(retry_advice, str):
+        raise RecoveryExecutionError("INVALID_EXECUTION_RECOVERY_REQUEST", "executionRecovery.retryAdvice 必须是字符串。")
+    if action == "continue" and retry_advice.strip():
+        raise RecoveryExecutionError("RETRY_ADVICE_NOT_MODEL_DRIVEN", "继续动作不能携带重试建议。")
+    if len(retry_advice.strip()) > 4000:
+        raise RecoveryExecutionError("INVALID_EXECUTION_RECOVERY_REQUEST", "重试建议最多 4000 字。")
+    return workspace, action, source_run_id, incident_id, action_id, retry_advice.strip()
 
 
 async def _resolve_action_source_run(

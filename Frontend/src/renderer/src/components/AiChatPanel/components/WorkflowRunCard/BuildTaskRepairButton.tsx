@@ -1,9 +1,9 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Space, Typography } from 'antd'
-import { AppstoreOutlined, DownOutlined, ExclamationCircleOutlined, FileTextOutlined, LoadingOutlined, ToolOutlined } from '@ant-design/icons'
+import { AppstoreOutlined, DownOutlined, ExclamationCircleOutlined, FileTextOutlined, FormOutlined, LoadingOutlined, ToolOutlined } from '@ant-design/icons'
 import type { WorkflowBuildExecutionTask } from '../../../../typings'
 import type { BuildTaskRepairDraft, RepairTaskView, TaskRepairAction } from '../../../../service/buildTaskRepair'
-import { BuildTaskRetryContext } from './BuildTaskRetryButton'
+import { BuildTaskAdviceForm, BuildTaskRetryContext } from './BuildTaskRetryButton'
 import { BuildTaskFileList } from './BuildTaskFileList'
 import { canRepairBuildTask } from './buildTaskRepairEligibility'
 import { cx } from '../../../../utils'
@@ -15,6 +15,7 @@ export default function BuildTaskRepairButton({ task }: { task: WorkflowBuildExe
   const [pending, setPending] = useState<TaskRepairAction | null>(null)
   const [draft, setDraft] = useState<BuildTaskRepairDraft | null>(null)
   const [error, setError] = useState('')
+  const [editing, setEditing] = useState<'generate' | 'regenerate' | null>(null)
   const lock = useRef(false)
   const currentRun = useRef(sourceRunId)
   currentRun.current = sourceRunId
@@ -22,19 +23,22 @@ export default function BuildTaskRepairButton({ task }: { task: WorkflowBuildExe
   useEffect(() => {
     setDraft(null)
     setError('')
+    setEditing(null)
   }, [sourceRunId])
   const identity = String(task.id || task.task_id || '')
   if (!repair || !canRepairBuildTask(task)) return null
+  const busy = sharedPending || Boolean(pending)
 
   /** 自动诊断只生成待确认草稿；确认动作独立提交，失败原因保留在原卡片。 */
-  async function act(action: TaskRepairAction): Promise<void> {
-    if (lock.current || sharedPending || !repair) return
+  async function act(action: TaskRepairAction, feedback?: string): Promise<void> {
+    if (lock.current || busy || !repair) return
     lock.current = true
     const submittedRun = sourceRunId
+    setEditing(null)
     setPending(action)
     setError('')
     try {
-      const result = await repair(identity, action, undefined,
+      const result = await repair(identity, action, feedback,
         ['confirm', 'discard', 'regenerate'].includes(action) ? draft?.draftDigest : undefined)
       if (currentRun.current !== submittedRun) return
       if ((action === 'generate' || action === 'regenerate') && !result)
@@ -55,11 +59,16 @@ export default function BuildTaskRepairButton({ task }: { task: WorkflowBuildExe
     <>
       <span className={cx('workflow-task-repair-action')}>
         <Button size="small" icon={<ToolOutlined />} loading={pending === 'generate'}
-          disabled={sharedPending || Boolean(pending) || Boolean(draft)}
+          disabled={busy || Boolean(draft)}
           onClick={(event) => { event.stopPropagation(); void act('generate') }}>
           {pending === 'generate' ? '正在修复' : draft ? '修复方案待确认' : '修复任务'}
         </Button>
+        {!draft && <Button size="small" icon={<FormOutlined />} disabled={busy}
+          aria-label="补充修复建议" aria-expanded={editing === 'generate'}
+          onClick={() => setEditing(editing === 'generate' ? null : 'generate')}>补充建议</Button>}
       </span>
+      {!draft && editing === 'generate' && <BuildTaskAdviceForm actionLabel="生成修复方案" disabled={busy}
+        onCancel={() => setEditing(null)} onSubmit={(advice) => { void act('generate', advice) }} />}
       {pending === 'generate' && <div className={cx('workflow-task-repair-progress')} role="status">
         <LoadingOutlined aria-hidden="true" />
         <span>正在分析报错并生成修复方案…</span>
@@ -78,13 +87,20 @@ export default function BuildTaskRepairButton({ task }: { task: WorkflowBuildExe
           </div>
           <RepairChanges before={draft.before} after={draft.after} />
           {error && <Alert type="error" showIcon message={error} />}
-          <Space wrap className={cx('workflow-task-repair-controls')}>
-            <Button disabled={Boolean(pending) || sharedPending} onClick={() => void act('discard')}>放弃修复</Button>
-            <Button loading={pending === 'regenerate'} disabled={Boolean(pending) || sharedPending}
-              onClick={() => void act('regenerate')}>重新生成</Button>
-            <Button type="primary" loading={pending === 'confirm'} disabled={Boolean(pending) || sharedPending}
-              onClick={() => void act('confirm')}>确认并执行</Button>
-          </Space>
+          {editing === 'regenerate' ? (
+            <BuildTaskAdviceForm actionLabel="重新生成修复方案" disabled={busy}
+              onCancel={() => setEditing(null)} onSubmit={(advice) => { void act('regenerate', advice) }} />
+          ) : (
+            <Space wrap className={cx('workflow-task-repair-controls')}>
+              <Button disabled={busy} onClick={() => void act('discard')}>放弃修复</Button>
+              <Button loading={pending === 'regenerate'} disabled={busy}
+                onClick={() => void act('regenerate')}>重新生成</Button>
+              <Button icon={<FormOutlined />} disabled={busy} aria-label="补充建议并重新生成"
+                onClick={() => setEditing('regenerate')}>补充建议</Button>
+              <Button type="primary" loading={pending === 'confirm'} disabled={busy}
+                onClick={() => void act('confirm')}>确认并执行</Button>
+            </Space>
+          )}
       </section>}
     </>
   )

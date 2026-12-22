@@ -1491,6 +1491,68 @@ for (const confirmed of [true, false]) {
   assert.equal(h.current()?.workflow?.runId, 'run-B')
 }
 
+// AA0：真实规划失败始终走通用重试动作，建议只作为本次可选输入附带。
+for (const retryAdvice of [undefined, '先检查模型连接，再保留原需求重试。'] as const) {
+  const current = planningState()
+  let recoveryOptions: SendWorkflowMessageOptions | undefined
+  let authoritativeReads = 0
+  const childWorkflow = {
+    ...workflowWithoutInterrupt(), runId: 'run-B',
+    summary: { status: 'running', phase: 'requirements', message: '正在重试需求文档生成。' }
+  } as WorkflowRunPayload
+  const failedRecovery = recoveryProjection('thread-A', {
+    classification: 'failed', canContinue: true, userActionRequired: false,
+    reasonCode: 'BUSINESS_NODE_RETRY_READY', message: '读取当前文件，重新执行失败的业务步骤。',
+    recoveryActionPlan: {
+      schemaVersion: 'recovery-action-plan.v1', incidentId: 'incident-requirements',
+      sourceRunId: 'run-A', threadId: 'thread-A', executionKind: 'application_planning',
+      status: 'recoverable', reasonCode: 'BUSINESS_NODE_RETRY_READY',
+      message: '读取当前文件，重新执行失败的业务步骤。',
+      primaryAction: {
+        actionId: 'action-requirements', kind: 'retry_business_node', targetNode: 'requirements',
+        label: '重试', description: '读取当前文件，重新执行失败的业务步骤。', requiresConfirmation: false
+      },
+      alternateActions: []
+    }
+  })
+  const h = harness(current, {
+    createRecoverySession: () => ({
+      sendMessage: async (_message, options) => {
+        recoveryOptions = options
+        options.onWorkflow?.(childWorkflow)
+        return result(childWorkflow)
+      }
+    })
+  })
+  h.onRead(async () => {
+    authoritativeReads += 1
+    if (authoritativeReads > 1) {
+      return {
+        workflow: childWorkflow,
+        lifecycle: authoritativeLifecycle(current, { status: 'running' }),
+        recovery: recoveryProjection('thread-A', { classification: 'running', recoveryActionPlan: null })
+      }
+    }
+    return {
+      workflow: {
+        ...workflowWithoutInterrupt(),
+        summary: { status: 'failed', phase: 'requirements', message: '模型连接中断。' }
+      },
+      lifecycle: authoritativeLifecycle(current, { status: 'failed' }),
+      recovery: failedRecovery
+    }
+  })
+
+  await h.runtime.retryCurrentFailure(retryAdvice)
+
+  assert.deepEqual(recoveryOptions?.executionRecovery, {
+    action: 'execute', incidentId: 'incident-requirements', actionId: 'action-requirements',
+    ...(retryAdvice ? { retryAdvice } : {})
+  })
+  assert.equal(recoveryOptions?.applicationPlanningRecovery, undefined)
+  assert.equal(h.calls.length, 0, '失败重试不能降级成普通继续生成')
+}
+
 // AA1：恢复端点拒绝请求后，即使权威对账成功，当前卡片也必须保留动作错误。
 {
   const current = planningState()

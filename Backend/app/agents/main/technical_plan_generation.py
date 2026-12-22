@@ -95,6 +95,8 @@ def generate_technical_plan_sections(
         nonlocal model_requests
         if key not in cache and not (key == "whole" and local):
             model_requests += 1
+        from app.services.retry_guidance import retry_guidance_prompt
+        prompt += retry_guidance_prompt(target="technical_planning")
         return _fragment(cache, key, prompt, invoke, validate, save_fragment, label=label, parse=parse,
                          progress=progress, requirement=frozen, context=context)
 

@@ -15,21 +15,14 @@
   > span { display: flex; align-items: center; margin-left: 20px; border-bottom: 2px solid var(--wb-accent); color: var(--wb-accent); font-weight: 600; }
 }
 .@{class-prefix}-design-artifact-body { display: flex; flex: 1; min-width: 0; min-height: 0; }
-.@{class-prefix}-design-artifact-navigation { width: 236px; flex: 0 0 236px; min-width: 0; padding: 16px 10px; overflow-y: auto; border-right: 1px solid var(--wb-border); background: var(--wb-surface);
-  p { padding: 6px 12px; color: var(--wb-text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.@{class-prefix}-design-artifact-navigation.@{class-prefix}-application-outline { width: 240px; flex: 0 0 240px; min-width: 0; padding: 16px 12px 14px; overflow-y: auto; border-right: 1px solid var(--wb-border); background: var(--wb-surface-subtle); }
+.@{class-prefix}-design-artifact-group-content { min-width: 0; }
+.@{class-prefix}-design-artifact-item {
+  --outline-level: 0;
+  padding-right: 4px;
 }
-.@{class-prefix}-design-artifact-navigation-title { padding: 0 12px 14px; font-weight: 600; }
-.@{class-prefix}-design-artifact-group { margin-bottom: 14px; }
-.@{class-prefix}-design-artifact-group-title, .@{class-prefix}-design-artifact-item { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; background: transparent; text-align: left; color: var(--wb-text); cursor: pointer;
-  &:focus-visible { outline: 2px solid var(--wb-accent-border); outline-offset: -2px; }
-  &:hover { background: var(--wb-surface-hover); }
-}
-.@{class-prefix}-design-artifact-group-title { padding: 8px 12px; color: var(--wb-text-secondary); font-size: 12px; font-weight: 600; }
-.@{class-prefix}-design-artifact-item { padding: 10px 12px 10px 22px; border-radius: 6px;
-  > span:not(.anticon) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  > small { flex: 0 0 auto; color: var(--wb-text-secondary); font-size: 11px; }
-  &.@{class-prefix}-is-selected { color: var(--wb-accent); background: var(--wb-accent-soft); }
-}
+.@{class-prefix}-design-artifact-item-status { flex: 0 0 auto; color: var(--wb-text-secondary); font-size: 11px; line-height: 14px; }
+.@{class-prefix}-design-artifact-item.@{class-prefix}-document-row .@{class-prefix}-design-artifact-item-status { margin-left: auto; }
 .@{class-prefix}-design-artifact-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; container-type: inline-size; }
 .@{class-prefix}-design-artifact-heading { display: flex; min-height: 66px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--wb-border); background: var(--wb-surface);
   // 普通产物标题使用横向布局；UI 标题单独按纵向面包屑与全宽网格排列。
@@ -74,11 +67,22 @@
   }
 }
 .@{class-prefix}-design-artifact-scroll { display: flex; flex-direction: column; gap: 16px; flex: 1; min-height: 0; padding: 20px 24px; overflow-y: auto;
-  // 需求文档按真实内容高度收缩，避免三层 100% 高度在功能模块下方制造大块空白。
+  // 停止及恢复提示与活动卡共用同一内容列，不能沿用底部输入区的额外留白。
+  > .@{class-prefix}-session-execution-lock-dock,
+  > .@{class-prefix}-task-recovery-notice {
+    box-sizing: border-box;
+    width: 100%;
+  }
+  // 阅读态按真实内容高度收缩；打开原文或编辑后则占满可视区，避免 textarea 退回两行默认高度。
   .@{class-prefix}-doc-panel { height: auto; min-height: 0; flex: 0 0 auto; }
   .@{class-prefix}-doc-panel-stage { flex: 0 0 auto; overflow: visible; }
   .@{class-prefix}-doc-panel-viewer { height: auto; overflow: visible; }
   .@{class-prefix}-doc-panel-body { overflow: visible; }
+  .@{class-prefix}-doc-panel.@{class-prefix}-source-open { flex: 1 1 0; }
+  .@{class-prefix}-doc-panel.@{class-prefix}-source-open .@{class-prefix}-doc-panel-stage {
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
   .@{class-prefix}-ui-design-preview-panel { min-height: 520px; flex: 0 0 520px; }
 }
 // 与原型 progress-strip 对齐：圆点标记、步骤间短线、说明和独立状态行。
@@ -196,12 +200,10 @@
 }
 
 @media (max-width: 1150px) {
-  .@{class-prefix}-design-artifact-navigation { width: 200px; flex-basis: 200px; }
   .@{class-prefix}-ai-chat-panel.@{class-prefix}-design-artifacts-layout .@{class-prefix}-ai-chat-assistant .@{class-prefix}-ai-chat-main { width: 330px; flex-basis: 330px; }
   .@{class-prefix}-design-artifact-scroll, .@{class-prefix}-design-artifact-heading { padding: 16px; }
 }
 @media (max-width: 900px) {
   .@{class-prefix}-ai-chat-panel.@{class-prefix}-design-artifacts-layout .@{class-prefix}-design-conversation-visible .@{class-prefix}-ai-chat-main { position: absolute; top: 0; right: 0; bottom: 0; z-index: 8; width: min(390px, calc(100vw - 56px)); background: var(--wb-surface); box-shadow: var(--wb-shadow); }
-  .@{class-prefix}-design-artifact-navigation { width: 170px; flex-basis: 170px; }
   .@{class-prefix}-design-artifact-heading { flex-wrap: wrap; }
 }

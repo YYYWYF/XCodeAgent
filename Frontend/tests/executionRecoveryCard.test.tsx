@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Modal } from 'antd'
+import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { WorkbenchPhaseContext } from '../src/renderer/src/context/workbenchPhaseState'
 import RecoveryIncidentCard from '../src/renderer/src/components/RecoveryIncidentCard/RecoveryIncidentCard'
 import ApplicationPagePlanningModal from '../src/renderer/src/components/Welcome/ApplicationPagePlanningModal'
@@ -24,6 +25,8 @@ import type {
   WorkspaceCodeChangeSet
 } from '../src/renderer/src/typings'
 import { workflowClarification } from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/workflowClarification'
+import { installRendererDom } from './rendererDomHarness'
+import { BuildTaskAdviceForm } from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/BuildTaskRetryButton'
 
 /** 验证代码变更仍可审阅，撤销结果仅作为状态展示。 */
 test('代码变更卡不提供撤销按钮', (): void => {
@@ -185,6 +188,109 @@ test('测试局部修复失败的兜底说明从测试阶段重新开始', () =>
   assert.match(incident.recoveryMessage, /重新计算本轮修复次数/)
   assert.equal(incident.action.actionId, 'restart-tests')
   assert.equal(incident.action.targetNode, 'integration_test')
+})
+
+test('模型重试恢复卡显示建议，非模型恢复保持原操作', () => {
+  const candidate = recovery('ready')
+  candidate.executionStatus = 'failed'
+  candidate.recoveryActionPlan.primaryAction = {
+    actionId: 'restart-tests', kind: 'retry_business_node', targetNode: 'integration_test',
+    label: '重新测试', description: '从测试阶段重新开始', requiresConfirmation: false
+  }
+  const modelMarkup = renderToStaticMarkup(createElement(RecoverySurface, {
+    isApplicationPlanningPhase: false, activeExecutionRecovery: candidate, recoveryRunning: false,
+    onExecuteRecoveryAction: () => undefined
+  }))
+  assert.match(modelMarkup, /补充建议/)
+  candidate.executionStatus = 'interrupted'
+  const interruptedMarkup = renderToStaticMarkup(createElement(RecoverySurface, {
+    isApplicationPlanningPhase: false, activeExecutionRecovery: candidate, recoveryRunning: false,
+    onExecuteRecoveryAction: () => undefined
+  }))
+  assert.doesNotMatch(interruptedMarkup, /补充建议/)
+  candidate.executionStatus = 'failed'
+  candidate.recoveryActionPlan.primaryAction = {
+    ...candidate.recoveryActionPlan.primaryAction, targetNode: 'acceptance', actionId: 'restart-acceptance'
+  }
+  const deterministicMarkup = renderToStaticMarkup(createElement(RecoverySurface, {
+    isApplicationPlanningPhase: false, activeExecutionRecovery: candidate, recoveryRunning: false,
+    onExecuteRecoveryAction: () => undefined
+  }))
+  assert.doesNotMatch(deterministicMarkup, /补充建议/)
+})
+
+test('规划模型失败显示失败重试建议，普通中断只显示继续生成', () => {
+  const state = planningStateFromRecovery({
+    sourceRunId: 'planning-failed', model: '', diagnosticMessage: '模型连接在响应完成前断开。'
+  })
+  state.error = undefined
+  state.recovery!.classification = 'failed'
+  state.recovery!.reasonCode = 'BUSINESS_NODE_RETRY_READY'
+  state.recovery!.message = '读取当前文件，重新执行失败的业务步骤。'
+  state.recovery!.recoveryActionPlan!.reasonCode = 'BUSINESS_NODE_RETRY_READY'
+  state.recovery!.recoveryActionPlan!.message = state.recovery!.message
+  state.recovery!.recoveryActionPlan!.primaryAction = {
+    actionId: 'retry-requirements', kind: 'retry_business_node', targetNode: 'requirements',
+    label: '重试', description: state.recovery!.message, requiresConfirmation: false
+  }
+  const failedMarkup = renderToStaticMarkup(createElement(RecoverySurface, {
+    isApplicationPlanningPhase: true, planningState: state, recoveryRunning: false,
+    onRetryPlanning: () => undefined, onExecuteRecoveryAction: () => undefined
+  }))
+  assert.match(failedMarkup, /当前执行失败/)
+  assert.match(failedMarkup, /补充建议/)
+  assert.match(failedMarkup, /模型连接在响应完成前断开/)
+  assert.doesNotMatch(failedMarkup, /已停止任务|继续生成/)
+
+  state.recovery!.classification = 'ready_to_continue'
+  state.recovery!.failureDiagnostic = null
+  state.recovery!.reasonCode = 'PLANNING_CHECKPOINT'
+  state.recovery!.message = '生成已停止，可以继续生成，也可以输入新的要求。'
+  state.recovery!.recoveryActionPlan!.reasonCode = 'PLANNING_NODE_CONTINUE'
+  state.recovery!.recoveryActionPlan!.message = state.recovery!.message
+  state.recovery!.recoveryActionPlan!.primaryAction = {
+    actionId: 'continue-planning', kind: 'retry_business_node', targetNode: 'requirements',
+    label: '继续生成', description: state.recovery!.message, requiresConfirmation: false
+  }
+  state.workflow!.summary = { status: 'stopped', message: state.recovery!.message }
+  const interruptedMarkup = renderToStaticMarkup(createElement(RecoverySurface, {
+    isApplicationPlanningPhase: true, planningState: state, recoveryRunning: false,
+    onRetryPlanning: () => undefined, onExecuteRecoveryAction: () => undefined
+  }))
+  assert.match(interruptedMarkup, /已停止任务/)
+  assert.match(interruptedMarkup, /继续生成/)
+  assert.doesNotMatch(interruptedMarkup, /补充建议|当前执行失败/)
+})
+
+test('恢复卡建议表单只给本次提交传值，原快速重试保持无建议', async () => {
+  const restore = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  try {
+    const candidate = recovery('ready')
+    candidate.executionStatus = 'failed'
+    candidate.recoveryActionPlan.primaryAction = {
+      actionId: 'restart-tests', kind: 'retry_business_node', targetNode: 'integration_test',
+      label: '重新测试', description: '从测试阶段重新开始', requiresConfirmation: false
+    }
+    const incident = workbenchRecoveryIncident(candidate)!
+    const calls: Array<string | undefined> = []
+    await act(async () => {
+      mounted = create(createElement(RecoveryIncidentCard, {
+        incident, adviceAvailable: true, onAction: (advice) => calls.push(advice)
+      }))
+    })
+    await act(async () => mounted!.root.findByType(AgentErrorCard).props.onRetry())
+    assert.deepEqual(calls, [undefined])
+    const adviceButton = mounted!.root.findAllByType('button').find((item) =>
+      item.findAllByType('span').some((span) => span.children.join('') === '补充建议'))!
+    await act(async () => adviceButton.props.onClick())
+    const form = mounted!.root.findByType(BuildTaskAdviceForm)
+    await act(async () => form.props.onSubmit('先核对启动日志'))
+    assert.deepEqual(calls, [undefined, '先核对启动日志'])
+  } finally {
+    await act(async () => mounted?.unmount())
+    restore()
+  }
 })
 
 /** 模板失败显示明确原因，并保留后端签发的原节点重试动作。 */

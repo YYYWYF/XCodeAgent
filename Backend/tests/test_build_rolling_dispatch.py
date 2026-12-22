@@ -98,8 +98,10 @@ class RollingBuildTests(unittest.TestCase):
             ), patch("app.graph.subgraphs.build._finalize_build") as finalize:
                 result = run_build_scheduler(state, progress_writer=progress)
             self.assertCountEqual(calls, ["A", "B", "C"])
-            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["status"], "requires_user_input")
+            self.assertEqual(result["build_summary"]["status"], "paused")
             self.assertEqual(result["build_summary"]["completed"], 3)
+            self.assertEqual(result["build_summary"]["failed"], 0)
             finalize.assert_not_called()
 
     def test_refills_dependency_after_commit_and_keeps_running_locks(self):
@@ -184,9 +186,11 @@ class RollingBuildTests(unittest.TestCase):
 
             with patch("app.graph.subgraphs.build._execute_task", side_effect=execute):
                 result = run_build_scheduler(state)
-            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["status"], "requires_user_input")
+            self.assertEqual(result["build_summary"]["status"], "awaiting_task_retry")
             self.assertCountEqual(calls, ["A", "B", "C", "E"])
             self.assertEqual(result["build_summary"]["completed"], 3)
+            self.assertEqual(result["build_summary"]["failed"], 1)
 
     def test_confirmation_drains_running_results_without_refilling(self):
         """确认失败后停止补位，已运行任务的成功仍逐个落盘。"""

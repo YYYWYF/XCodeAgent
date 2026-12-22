@@ -73,6 +73,7 @@ from app.services.template_route_projector import (
 from app.services.build_dispatch import BuildDispatch
 from app.services.run_workers import is_run_cancelled_error
 from app.services.build_task_retry_queue import (
+    BuildTaskRetryAdvice, bind_build_task_retry_advice, current_build_task_retry_advice,
     register_build_scheduler, publish_build_retry_state, consume_build_task_retries, validate_task_retry,
 )
 from app.services.build_tool_activity import (
@@ -1826,7 +1827,10 @@ def run_build_scheduler(
 ) -> dict[str, Any]:
     """为当前 Build 登记唯一调度器，单任务重试始终交由该线程提交。"""
     with register_build_scheduler(state):
-        result = _run_build_scheduler(state, progress_writer=progress_writer)
+        retry_advice = current_build_task_retry_advice()
+        # 只有本次单任务派发可见；自动修复规划、后续步骤与其他任务不继承建议。
+        with bind_build_task_retry_advice(None):
+            result = _run_build_scheduler(state, progress_writer=progress_writer, retry_advice=retry_advice)
         # 任务级重试来源只供本次 Build 恢复进度，不能让下游阶段据此重新扫描工作区。
         if state.get("build_retry_task_ids") or state.get("build_task_repair_id"):
             result["retry_source_run_id"] = ""
@@ -1837,6 +1841,7 @@ def _run_build_scheduler(
     state: ProjectState,
     *,
     progress_writer: ProgressWriter | None = None,
+    retry_advice: BuildTaskRetryAdvice | None = None,
 ) -> dict[str, Any]:
     """按 build_execution_scope 裁剪任务图，并持续调度到当前切片完成或阻塞。"""
 
@@ -1846,6 +1851,8 @@ def _run_build_scheduler(
     progress_source_run_id = None
     disk_retry_source = str(state.get("retry_source_run_id") or "")
     selected_retries = set(state.get("build_retry_task_ids") or [])
+    if retry_advice and selected_retries != {retry_advice.task_id}:
+        retry_advice = None
     repaired_task = bool(state.get("build_task_repair_id"))
     # 中断和显式从 Build 开始走整轮重启；FAILED 走既有局部失败重试。
     restarting = ((recovery is not None and recovery.reentry_reason is WorkflowReentryReason.INTERRUPTED_CONTINUE)
@@ -2264,7 +2271,10 @@ def _run_build_scheduler(
                         ephemeral=True,
                     )
 
-            dispatch.submit(current_state, ready_tasks, update_batch_tool_activity)
+            dispatch.submit(current_state, ready_tasks, update_batch_tool_activity, retry_advice=retry_advice)
+            if retry_advice and retry_advice.task_id in ready_ids:
+                # 同一 Run 后续若再次入队，仍是普通重试，不继承这次提交的建议。
+                retry_advice = None
             completion = dispatch.completed()
             if completion is None:
                 continue

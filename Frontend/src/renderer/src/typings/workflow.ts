@@ -909,6 +909,7 @@ export type ApplicationPlanningInteraction = {
   artifactRevision: string
   action: ApplicationPlanningAction
   request?: string
+  retryAdvice?: string
   conversationTarget?: PlanningConversationTarget
   answers?: WorkflowClarificationAnswers
   editedRequirementSpec?: Record<string, unknown>

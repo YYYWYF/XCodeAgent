@@ -133,7 +133,8 @@ export function applicationPlanningRecoveryIncident(
     return {
       kind: 'recoverable',
       title: actionPlan.reasonCode === 'STAGE_PREREQUISITE_INCOMPLETE'
-        ? '前置文件需要重新生成' : templateFailure ? failureTitle : '执行已中断',
+        ? '前置文件需要重新生成' : templateFailure ? failureTitle
+          : recovery.classification === 'failed' ? '当前执行失败' : '执行已中断',
       failureDiagnostic: actionPlan.reasonCode === 'STAGE_PREREQUISITE_INCOMPLETE' && recovery.failureDiagnostic
         ? { ...recovery.failureDiagnostic, userMessage: actionPlan.message } : recovery.failureDiagnostic,
       failureMessage: currentPlanningFailureMessage(state, actionPlan),

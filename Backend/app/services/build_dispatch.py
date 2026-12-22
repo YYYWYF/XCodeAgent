@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.services.build_scheduler import normalize_task_results
+from app.services.build_task_retry_queue import BuildTaskRetryAdvice, bind_build_task_retry_advice
 from app.services.run_workers import current_run_id, is_run_cancelled_error
 from app.services.workspace_process_registry import workspace_process_registry
 
@@ -37,15 +38,21 @@ class BuildDispatch:
         """沿用当前运行的取消登记，阻止停止后补入任务。"""
         return bool(self.run_id and workspace_process_registry.is_run_cancelled(self.run_id))
 
-    def submit(self, state: Task, tasks: list[Task], callback: Callable) -> None:
-        """为每个任务复制派发时的状态及 LangGraph 上下文。"""
+    def _execute_task(self, state: Task, task: Task, callback: Callable, advice: BuildTaskRetryAdvice | None) -> ExecutionResult:
+        """只给目标派发绑定建议，同批的其他任务和后续重试不继承。"""
+        with bind_build_task_retry_advice(advice):
+            return self.execute(state, [task], on_batch_tool_activity=callback)
+
+    def submit(self, state: Task, tasks: list[Task], callback: Callable, *,
+               retry_advice: BuildTaskRetryAdvice | None = None) -> None:
+        """为每个任务复制派发状态，仅在匹配任务的工作线程绑定本次建议。"""
         if len(tasks) + len(self.pending) > self.limit:
             raise ValueError("Build 派发超过并发上限。")
         for task in tasks:
+            advice = retry_advice if retry_advice and task["id"] == retry_advice.task_id else None
             future = self.pool.submit(
-                contextvars.copy_context().run,
-                self.execute, deepcopy(state), [deepcopy(task)],
-                on_batch_tool_activity=callback,
+                contextvars.copy_context().run, self._execute_task,
+                deepcopy(state), deepcopy(task), callback, advice,
             )
             self.pending[future] = task
 

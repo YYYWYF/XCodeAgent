@@ -171,6 +171,12 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         or _optional_text(forwarded_props.get("workflowAction"))
         or _optional_text(forwarded_props.get("workflow_action"))
     )
+    raw_retry_advice = forwarded_props.get("retryAdvice")
+    if raw_retry_advice is not None and not isinstance(raw_retry_advice, str):
+        raise ValueError("retryAdvice 必须是字符串。")
+    if raw_retry_advice and workflow_action != "retry_code_review":
+        raise ValueError("只有代码审查模型重试可以提交顶层 retryAdvice。")
+    retry_guidance = None
     revision_continuation = _revision_continuation_request(
         forwarded_props.get("revisionContinuation")
     )
@@ -196,6 +202,8 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         fallback_request=request,
         original_request=original_request,
     )
+    if application_planning_interaction:
+        retry_guidance = application_planning_interaction.pop("retry_guidance", retry_guidance)
     if application_planning_interaction and workflow_scope != "application_planning":
         raise ValueError("创建规划交互只能提交到 application_planning Graph。")
     ui_design_action = _ui_design_action(clarification_answers)
@@ -260,6 +268,11 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
                 target=retry_target,
             )
         )
+        if raw_retry_advice:
+            from app.services.retry_guidance import prepare_retry_guidance
+            retry_guidance = prepare_retry_guidance(
+                f"code_review_{retry_target}", raw_retry_advice, resume_state.get("error"),
+            )
     elif workflow_action == "retry_template_reconcile":
         if workflow_scope not in APPLICATION_PLANNING_SCOPES:
             raise ValueError("retry_template_reconcile 只适用于 application_planning Graph。")
@@ -726,6 +739,7 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
     if workflow_scope in APPLICATION_PLANNING_SCOPES:
         resume_values["awaiting_initial_request"] = False
     page_development = forwarded_props.get("pageDevelopment")
+    build_task_retry_advice = None
     if page_development is not None:
         if reference or server_state is not None or workflow_scope or explicit_resume_from:
             raise ValueError("页面开发操作从当前项目文件开始，不接受会话恢复或调试入口。")
@@ -733,12 +747,17 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
             raise ValueError("放弃任务计划请使用页面产物的独立操作。")
         from app.services.page_development_request import page_development_inputs
         resume_from, page_values = page_development_inputs(workspace, page_development)
+        # 建议由本次 Runtime 传给原模型，不进入 Graph 输入、checkpoint 或业务原请求。
+        build_task_retry_advice = page_values.pop("build_task_retry_advice", None)
+        retry_guidance = page_values.pop("retry_guidance", retry_guidance)
         resume_values.update(page_values)
         selectedPageId = page_values["selectedPageId"]
         build_execution_scope = page_values["build_execution_scope"]
         resume_values.pop("active_run_id", None)
     return {
         "page_development": page_development is not None,
+        **({"build_task_retry_advice": build_task_retry_advice} if build_task_retry_advice else {}),
+        **({"retry_guidance": retry_guidance} if retry_guidance else {}),
         "plan_control_run_id": (
             _optional_text(payload.get("planControlRunId"))
             or _optional_text(payload.get("plan_control_run_id"))
@@ -1949,6 +1968,10 @@ def _application_planning_interaction(
         return None
     submission = ApplicationPlanningInteraction.model_validate(value)
     interaction = submission.model_dump(by_alias=False, exclude_none=True)
+    retry_advice = interaction.pop("retry_advice", "")
+    if retry_advice:
+        from app.services.retry_guidance import prepare_retry_guidance
+        interaction["retry_guidance"] = prepare_retry_guidance("technical_planning", retry_advice)
     interaction_request = _optional_text(interaction.get("request"))
     # 重试按钮携带的控制文案不是澄清答案；原技术输入由当前审阅门恢复。
     if not submission.is_technical_planning_retry() and (

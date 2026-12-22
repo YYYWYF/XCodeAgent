@@ -108,18 +108,20 @@ def invoke_code_review_repair_agent(
         if on_tool_activity is not None:
             on_tool_activity(activity)
 
+    repair_prompt = build_code_review_repair_prompt(
+        issues=issues, build_failures=build_failures, attempt=attempt, max_attempts=max_attempts,
+    )
+    from app.services.retry_guidance import current_retry_guidance, retry_guidance_prompt
+    guidance = current_retry_guidance()
+    if guidance and guidance.target == "code_review_repair":
+        repair_prompt += retry_guidance_prompt(target="code_review_repair", rules="仍只能修复当前问题快照，不能增加文件权限或跳过构建检查。")
     agent_output = invoke_agent_with_tool_activity(
         repair_agent,
         {
             "messages": [
                 {
                     "role": "user",
-                    "content": build_code_review_repair_prompt(
-                        issues=issues,
-                        build_failures=build_failures,
-                        attempt=attempt,
-                        max_attempts=max_attempts,
-                    ),
+                    "content": repair_prompt,
                 }
             ]
         },

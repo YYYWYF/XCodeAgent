@@ -61,7 +61,7 @@ async def _build_application_planning_recovery_projection(
     facts = await read_planning_facts(workspace, thread_id, graph, snapshot=snapshot)
     if facts.source is None:
         facts.source = source
-    return planning_continue_projection(facts, thread_id)
+    return await planning_continue_projection(facts, thread_id, graph)
 
 def application_page_planning_capabilities() -> dict[str, Any]:
     """发布设计阶段、计划阶段及其显式入口门禁的 AG-UI 能力。"""

@@ -5,6 +5,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+MAX_BUILD_TASK_ADVICE_LENGTH = 4000
+
+
 class RepairModel(BaseModel):
     """拒绝额外字段和隐式类型转换，防止模型提交平台运行字段。"""
 
@@ -20,7 +23,7 @@ class BuildTaskRepairInput(RepairModel):
     sourceThreadId: str = Field(min_length=1)
     sessionId: str = Field(min_length=1)
     taskId: str = Field(min_length=1)
-    feedback: str = Field(default="", max_length=4000)
+    feedback: str = Field(default="", max_length=MAX_BUILD_TASK_ADVICE_LENGTH)
     draftDigest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")

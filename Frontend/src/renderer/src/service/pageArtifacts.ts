@@ -14,6 +14,7 @@ export type PageArtifactTask = {
   status: string
   failureReason: string
   retryable?: boolean
+  retryAdviceAvailable?: boolean
   retryUnavailableReason?: string
   updatedAt: string
   dependencies: Array<{ id: string; title: string; inScope: boolean }>
@@ -98,6 +99,7 @@ export type PageDevelopmentAction =
 export type PageDevelopmentRequest = ArtifactDevelopmentTarget & {
   action: PageDevelopmentAction
   revisionInstruction?: string
+  retryAdvice?: string
   planningRunId?: string
   draftDigest?: string
   taskId?: string

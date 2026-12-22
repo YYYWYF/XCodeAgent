@@ -2,6 +2,7 @@ import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
+import { Input } from 'antd'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import PageArtifactOverview from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactOverview'
 import EndpointArtifactOverview from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/EndpointArtifactOverview'
@@ -35,7 +36,7 @@ test('页面与接口错误卡仅提交原批量动作，计数排除成功与�
             endpoint: { ...endpoint, name: '订单接口', contractName: '订单', method: 'GET', path: '/orders' },
             buildExecutionRunId: 'source', taskPlanAvailable: true, files: [], endpoints: [], entities: [], issues: {},
             tasks: [
-              { id: 'first', title: '第一个失败任务', status: 'failed', retryable },
+              { id: 'first', title: '第一个失败任务', status: 'failed', retryable, retryAdviceAvailable: true },
               { id: 'second', title: '第二个失败任务', status: 'failed', retryable },
               { id: 'blocked', title: '待确认任务', status: 'failed', retryable: false },
               { id: 'done', title: '成功任务', status: 'completed', retryable: true }
@@ -69,6 +70,31 @@ test('页面与接口错误卡仅提交原批量动作，计数排除成功与�
         action: 'retry_failed_tasks', sourceRunId: 'source' }])
       assert.equal(mounted!.root.findByType(AgentErrorCard).props.retryDisabled, true)
       assert.equal(pageDevelopmentEntryPhase(requests[0]), 'build')
+      await act(async () => { finish(true) })
+      const identity = subject === 'page' ? { pageId: 'orders' } : endpoint
+      /** 仅使用任务行自己的按钮，不把建议混入错误卡的批量重试。 */
+      const taskButton = (label: string) => mounted!.root.findAllByType('button')
+        .find((item) => item.props['aria-label'] === label)!
+      const adviceButton = taskButton('补充重试建议：第一个失败任务')
+      assert.equal(taskButton('补充重试建议：第二个失败任务'), undefined)
+      await act(async () => adviceButton.props.onClick())
+      /** 定位共用建议表单，验证提交前仅修改本地输入。 */
+      const input = () => mounted!.root.findByType(Input.TextArea)
+      assert.equal(input().props.maxLength, 4000)
+      await act(async () => input().props.onChange({ target: { value: ' 核对空值处理 ' } }))
+      assert.equal(requests.length, 1)
+      /** 按表单中的提交文字查找实际宿主按钮。 */
+      const submit = () => mounted!.root.findAllByType('button').find((item) =>
+        item.findAllByType('span').some((span) => span.children.join('') === '重试任务'))!
+      await act(async () => submit().props.onClick())
+      assert.deepEqual(requests.at(-1), { ...identity, action: 'retry_task', taskId: 'first',
+        sourceRunId: 'source', retryAdvice: '核对空值处理' })
+      await act(async () => { finish(true) })
+      await act(async () => taskButton('补充重试建议：第一个失败任务').props.onClick())
+      assert.equal(input().props.value, '')
+      await act(async () => input().props.onChange({ target: { value: ' \n ' } }))
+      await act(async () => submit().props.onClick())
+      assert.deepEqual(requests.at(-1), { ...identity, action: 'retry_task', taskId: 'first', sourceRunId: 'source' })
       await act(async () => { finish(true) })
       retryable = false
       await act(async () => mounted!.update(render('no-retryable-tasks')))

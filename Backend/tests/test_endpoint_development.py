@@ -115,6 +115,62 @@ class EndpointDevelopmentTests(unittest.IsolatedAsyncioTestCase):
             page_development_inputs(str(fixture.workspace), {**request, "draftDigest": "wrong"})
         self.assertEqual(load_pending_build_task_plan({"workspace": str(fixture.workspace)}), before)
 
+    async def test_retry_advice_reaches_backend_model_without_entering_checkpoint(self):
+        """从接口 AG-UI 入口跑过真实调度及后端 Prompt，仅替换外部模型。"""
+        from app.graph.workflow import build_graph
+        from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
+        from app.services.page_development_request import confirm_page_development_plan
+        from app.workspace.task_documents import (
+            build_task_plan_sha256, load_build_execution_record, write_build_execution_record, write_build_run_task_plan_json,
+        )
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        fixture, _, payload, scope = await self.fixture()
+        # 文件入口会重扫当前工程；补齐最小后端目录，让真实派发到达被替换的模型边界。
+        manifest = fixture.workspace / "backend/pom.xml"
+        manifest.parent.mkdir()
+        manifest.write_text("<project />\n", encoding="utf-8")
+        target = {"apiContractId": "orders-api", "endpointId": "orders.list"}
+        _, fields = page_development_inputs(str(fixture.workspace), payload["forwardedProps"]["pageDevelopment"])
+        state = {"workspace": str(fixture.workspace), **fields, "owner_session_id": "session",
+                 "active_thread_id": "confirm-thread", "active_run_id": "confirm-run"}
+        confirmed = confirm_page_development_plan(state)["build_task_plan"]
+        task = next(task for task in confirmed["task_registry"].values()
+                    if task["owner"] == "backend" and not task["dependencies"])
+        task_id = task["id"]
+        build_id = "build-" + "c" * 32
+        digest = build_task_plan_sha256(confirmed)
+        path = write_build_run_task_plan_json(state, build_run_id=build_id, build_task_plan=confirmed)
+        previous_failure = {"task_id": task_id, "owner": "backend", "status": "failed",
+                            "failure_category": "network_error", "failure_reason": "上次模型连接中断"}
+        binding = {"build_run_id": build_id, "build_run_plan_path": path, "build_run_plan_sha256": digest}
+        write_build_execution_record(state, {**binding, "execution_run_id": "source", "thread_id": "removed-thread",
+            "build_execution_scope": scope, "execution_stage": "finalized", "progress": {**binding,
+                "active_run_id": "source", "build_execution_scope": scope, "build_summary": {"status": "awaiting_task_retry"},
+                "tasks": [{**item, "status": "failed" if item["id"] == task_id else "pending"}
+                          for item in confirmed["task_registry"].values()], "build_results": [previous_failure]}})
+        advice = "先核对查询的空值处理"
+        request = {"runId": "retry", "threadId": "independent-retry-thread", "request": "重试接口任务",
+                   "forwardedProps": {"workspaceRoot": str(fixture.workspace), "pageDevelopment": {**target,
+                       "action": "retry_task", "sourceRunId": "source", "taskId": task_id, "retryAdvice": advice}}}
+        self.assertTrue(next(item for item in endpoint_artifact_overview(str(fixture.workspace), *target.values())["tasks"]
+                             if item["id"] == task_id)["retryAdviceAvailable"])
+        with patch("app.agents.create_agent_bundle"), \
+                patch("app.graph.nodes.workspace_inspection.get_code_graph_manager", return_value=None), \
+                patch("app.agents.data_source.generator.invoke_agent_with_tool_activity", return_value=json.dumps({
+                    "task_results": [{**previous_failure, "failure_reason": "模型仍不可用", "summary": "重试未完成"}]})) as invoke:
+            graph = build_graph(checkpointer=InMemorySaver(), prepare_build_tasks_node=lambda _: self.fail("不能重生成"))
+            frames = "".join([frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=request)])
+        self.assertEqual(invoke.call_count, 1, frames[-3000:])
+        content = invoke.call_args.args[1]["messages"][0]["content"]
+        self.assertIn(advice, content)
+        self.assertIn(previous_failure["failure_reason"], content)
+        self.assertNotIn(advice, frames)
+        self.assertNotIn(advice, repr(load_build_execution_record(state, "retry")))
+        checkpoint = await graph.aget_state({"configurable": {"thread_id": request["threadId"]}})
+        self.assertNotIn(advice, repr(checkpoint.values))
+        self.assertEqual(checkpoint.values["build_execution_scope"], scope)
+
     async def test_completed_endpoint_build_keeps_own_plan_for_unit_test(self):
         """接口 Build 完成后继续单测消费原计划与结果，不能借用另一接口或页面计划。"""
         from app.services.page_development_request import confirm_page_development_plan

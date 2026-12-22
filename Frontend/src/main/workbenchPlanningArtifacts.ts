@@ -111,6 +111,44 @@ async function readDevelopmentChangeSnapshot(
   }
 }
 
+/** 已确认开发目录只保留有效对象和快照认定的真实清理，设计审阅中的墓碑继续原样展示。 */
+function currentDevelopmentPlan(
+  plan: Record<string, unknown> | undefined,
+  snapshot: Record<string, unknown> | undefined,
+  kind: 'product' | 'technical'
+): Record<string, unknown> | undefined {
+  if (!plan || plan.confirmation_status !== 'confirmed' || !snapshot) return plan
+  const record = (value: unknown): Record<string, unknown> | undefined =>
+    value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+  const status = (...keys: string[]): string => {
+    let value: unknown = snapshot
+    for (const key of keys) value = record(value)?.[key]
+    return typeof value === 'string' ? value : ''
+  }
+  const result = { ...plan }
+  if (kind === 'product' && record(snapshot.pages)) {
+    result.pages = (plan.pages as Record<string, unknown>[]).filter((page) =>
+      status('pages', String(page.pageId)) === 'deleted' || page._change_status !== 'deleted')
+  }
+  if (kind === 'technical' && record(snapshot.entities)) {
+    result.entities = (plan.entities as Record<string, unknown>[]).filter((entity) =>
+      status('entities', String(entity.id)) === 'deleted' || entity._change_status !== 'deleted')
+  }
+  if (kind === 'technical' && record(snapshot.endpoints)) {
+    result.api_contracts = (plan.api_contracts as Record<string, unknown>[]).flatMap((contract) => {
+      const contractId = String(contract.id)
+      const endpoints = (contract.endpoints as Record<string, unknown>[]).filter((endpoint) => {
+        const endpointStatus = status('endpoints', contractId, String(endpoint.id))
+        return endpointStatus === 'deleted' ||
+          (contract._change_status !== 'deleted' && endpoint._change_status !== 'deleted')
+      })
+      if (contract._change_status === 'deleted' && endpoints.length === 0) return []
+      return [{ ...contract, endpoints }]
+    })
+  }
+  return result
+}
+
 /** 独立读取当前规划供目录浏览，确认状态只影响正式准入，不隐藏结构有效的待确认内容。 */
 export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Promise<{
   missing: string[]
@@ -272,5 +310,7 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
       }
     }
   }
+  result.productPlan = currentDevelopmentPlan(result.productPlan, result.changeSnapshot, 'product')
+  result.technicalPlan = currentDevelopmentPlan(result.technicalPlan, result.changeSnapshot, 'technical')
   return result
 }

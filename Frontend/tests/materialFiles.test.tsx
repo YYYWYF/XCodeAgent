@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { useState, type ReactElement } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
-import { Button, Modal, Typography } from 'antd'
+import { Button, Input, Modal, Typography } from 'antd'
 import { InfoCircleOutlined } from '@ant-design/icons'
 import rendererHtml from '../src/renderer/index.html?raw'
 import { MaterialFileRow, MaterialImageRow } from '../src/renderer/src/components/RequirementDescriptionEditor/MaterialEvidence'
@@ -133,11 +133,13 @@ test('产物树浏览只读材料不触发规划，切换后修改入口跟随�
   Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
   let root: ReactTestRenderer | undefined
   let openCount = 0
+  let catalogRefreshes = 0
   /** 用真实选择状态挂载产物树，修改按钮只更新本地展开状态。 */
   function Host(): ReactElement {
     const [selection, setSelection] = useState<DesignArtifactSelection>({ type: 'document', key: 'requirement-spec' })
     const [conversationOpen, setConversationOpen] = useState(false)
     return <DesignArtifactWorkspace applicationId="app" workspaceRoot="/local/application"
+      onPlanningCatalogRetry={() => { catalogRefreshes += 1 }}
       selection={selection} onSelect={(next) => { setSelection(next); setConversationOpen(false) }}
       pages={[{ pageId: 'project-list', name: '项目列表', status: 'confirmed' }]} requirementsConfirmed
       conversationOpen={conversationOpen} onOpenConversation={() => { openCount += 1; setConversationOpen(true) }}
@@ -147,10 +149,24 @@ test('产物树浏览只读材料不触发规划，切换后修改入口跟随�
     await act(async () => { root = create(<Host />) })
     for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
     assert.ok(root.root.findAllByType('button').some((item) => item.props.title === metadata.name))
+    assert.match(String(root.root.findByType('nav').props.className), /application-outline/)
+    const search = root.root.findByType(Input)
+    assert.equal(search.props['aria-label'], '搜索材料、文档或设计稿')
+    await act(async () => search.props.onChange({ target: { value: '没有匹配' } }))
+    assert.ok(!root.root.findAllByType('button').some((item) => item.props.title === metadata.name))
+    assert.match(JSON.stringify(root.toJSON()), /没有匹配的材料|没有匹配的文档|没有匹配的设计稿/)
+    await act(async () => search.props.onChange({ target: { value: '' } }))
+    assert.ok(root.root.findAllByType('button').some((item) => item.props.title === metadata.name), '清空搜索后应恢复材料')
+    const refresh = root.root.findAllByType('button').find((item) => item.props['aria-label'] === '刷新应用产物')!
+    assert.equal(refresh.props.disabled, false)
+    await act(async () => refresh.props.onClick())
+    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(catalogRefreshes, 1)
     const requestCount = services.requests.length
     const collapse = root.root.findAllByType('button').find((item) => item.props['aria-expanded'] === true)!
+    assert.match(String(collapse.props.className), /outline-section-heading/)
     await act(async () => collapse.props.onClick())
-    assert.ok(!root.root.findAllByType('button').some((item) => item.props.title === metadata.name))
+    assert.ok(!root.root.findAllByType('button').some((item) => item.props.title === metadata.name), '折叠后应隐藏材料')
     assert.equal(services.requests.length, requestCount, '折叠产物组不重复读取或启动规划')
     await act(async () => collapse.props.onClick())
 
@@ -160,12 +176,17 @@ test('产物树浏览只读材料不触发规划，切换后修改入口跟随�
     assert.ok(!root.root.findAllByType(Button).some((item) => String(item.props.children).startsWith('修改')))
     assert.equal(openCount, 0)
 
-    await act(async () => root!.root.findAllByType('button').find((item) => item.props.title === '需求文档')!.props.onClick())
+    const documentItem = root.root.findAllByType('button').find((item) => item.props.title === '需求文档')!
+    assert.match(String(documentItem.props.className), /document-row/)
+    await act(async () => documentItem.props.onClick())
+    assert.match(String(documentItem.props.className), /selected/)
     const edit = root.root.findAllByType(Button).find((item) => (Array.isArray(item.props.children)
       ? item.props.children.join('') : String(item.props.children)) === '修改需求文档')!
     await act(async () => edit.props.onClick())
     assert.equal(openCount, 1)
-    await act(async () => root!.root.findAllByType('button').find((item) => item.props.title === '项目列表')!.props.onClick())
+    const designItem = root.root.findAllByType('button').find((item) => item.props.title === '项目列表')!
+    assert.match(String(designItem.props.className), /outline-row/)
+    await act(async () => designItem.props.onClick())
     const designMarkup = JSON.stringify(root.toJSON())
     assert.match(designMarkup, /UI 确认与进入计划|设计阶段 \/ UI 设计稿/)
     for (const label of ['返回需求文档', '已确认', '已生成 1 / 1', '未开始']) {
@@ -178,7 +199,7 @@ test('产物树浏览只读材料不触发规划，切换后修改入口跟随�
     assert.match(JSON.stringify(root.toJSON()), /需求正文/)
     assert.equal(openCount, 1, '返回需求文档只切换产物，不启动或提交流程')
     assert.deepEqual(services.requests.map((request) =>
-      (request.forwardedProps as { requirementMaterialBrowser: { action: string } }).requirementMaterialBrowser.action), ['list', 'read'])
+      (request.forwardedProps as { requirementMaterialBrowser: { action: string } }).requirementMaterialBrowser.action), ['list', 'list', 'read'])
     assert.ok(services.requests.every((request) => !('applicationPlanning' in (request.forwardedProps as object))))
   } finally {
     if (root) await act(async () => root!.unmount())

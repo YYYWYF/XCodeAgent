@@ -222,11 +222,15 @@ def catalog_targets(workspace: str | Path) -> list[DevelopmentArtifactTarget]:
     # 删除事实有两个来源：正式 ProductPlan 上残留的 deleted 标记（模型漏掉删除时的兜底），
     # 以及技术规划确认时冻结的变更快照（正常路径）。
     changes = read_change_snapshot(workspace) or {}
-    deleted_pages = _deleted_page_ids(product) | {
-        page_id for page_id, status in (changes.get("pages") or {}).items() if status == "deleted"
-    }
+    page_changes = changes.get("pages")
+    deleted_pages = {
+        page_id for page_id, status in (page_changes or {}).items() if status == "deleted"
+    } if isinstance(page_changes, dict) else _deleted_page_ids(product)
     for page in _records(product.get("pages"), "ProductPlan.pages"):
         page_id = _identifier(page.get("pageId"))
+        if (page.get("_change_status") == "deleted" and isinstance(page_changes, dict)
+                and page_id not in deleted_pages):
+            continue
         targets.append(DevelopmentArtifactTarget(type="page", pageId=page_id))
     # 删除页面可能已经退出 ProductPlan，快照仍保留待清理的稳定身份。
     listed_pages = {target.page_id for target in targets}
@@ -248,7 +252,12 @@ def catalog_targets(workspace: str | Path) -> list[DevelopmentArtifactTarget]:
         contracts.add(contract_id)
         for endpoint in _records(contract.get("endpoints"), "API Contract.endpoints"):
             endpoint_id = _identifier(endpoint.get("id"))
-            # 计划删除仍是一项开发清理任务；只有本轮节点完成后才允许进入测试。
+            key = (contract_id, endpoint_id)
+            # 快照已把纯规划撤回项排除时，正式文档中的删除墓碑不能重新制造清理任务。
+            if ((contract.get("_change_status") == "deleted" or endpoint.get("_change_status") == "deleted")
+                    and isinstance(changes.get("endpoints"), dict) and key not in deleted_endpoints):
+                continue
+            # 有真实开发证据的计划删除仍是一项清理任务；完成后才允许进入测试。
             targets.append(DevelopmentArtifactTarget(
                 type="endpoint", apiContractId=contract_id,
                 endpointId=endpoint_id,
@@ -262,7 +271,8 @@ def catalog_targets(workspace: str | Path) -> list[DevelopmentArtifactTarget]:
     }
     for entity in _records(technical.get("entities", []), "TechnicalPlan.entities"):
         entity_id = _identifier(entity.get("id"))
-        if entity_id in deleted_entities:
+        if (entity_id in deleted_entities
+                or entity.get("_change_status") == "deleted" and isinstance(changes.get("entities"), dict)):
             continue
         targets.append(DevelopmentArtifactTarget(type="entity", entityId=entity_id))
     keys = [target.model_dump_json() for target in targets]

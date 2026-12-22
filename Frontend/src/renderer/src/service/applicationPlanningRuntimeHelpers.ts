@@ -99,6 +99,8 @@ export function buildPlanningInteraction(
   const action = answers.__applicationPlanningAction
   if (!action) throw new Error('当前规划提交缺少明确的交互动作，请从确认卡重新提交。')
   const visibleAnswers = { ...answers }
+  const retryAdvice = typeof visibleAnswers.__retryAdvice === 'string' ? visibleAnswers.__retryAdvice.trim() : ''
+  delete visibleAnswers.__retryAdvice
   delete visibleAnswers.__applicationPlanningAction
   const rawUiAction = visibleAnswers.ui_design_action
   if (action === 'ui_action') {
@@ -121,7 +123,8 @@ export function buildPlanningInteraction(
   }
   return {
     gateId, artifact, artifactRevision, action, request, answers: visibleAnswers,
-    editedRequirementSpec, requirementSpecFeedback: feedback || undefined
+    editedRequirementSpec, requirementSpecFeedback: feedback || undefined,
+    ...(retryAdvice ? { retryAdvice } : {})
   }
 }
 

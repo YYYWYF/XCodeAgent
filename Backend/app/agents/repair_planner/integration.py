@@ -106,9 +106,10 @@ def decide_integration_repair(
         result: IntegrationRepairDecision | None = None
         for attempt in range(2):
             try:
+                from app.services.retry_guidance import retry_guidance_prompt
                 result = invoke_repair_result(
                     model, UnitTestRepairDecision if unit_test else IntegrationRepairDecision, instructions=instructions,
-                    evidence=compact_json(evidence), first_prompt=attempt == 0 and not unit_test,
+                    evidence=compact_json(evidence) + retry_guidance_prompt(target="integration_test"), first_prompt=attempt == 0 and not unit_test,
                     accept_json_text=unit_test,
                 )
             except Exception as error:

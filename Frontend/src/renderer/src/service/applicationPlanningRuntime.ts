@@ -242,7 +242,7 @@ export class ApplicationPlanningRuntime {
   }
 
   /** 先读取当前事实，再从原节点继续；等待确认时保留原卡片。 */
-  async retryCurrentFailure(): Promise<void> {
+  async retryCurrentFailure(retryAdvice?: string): Promise<void> {
     this.dispatch({
       type: 'recovery_action_started',
       applicationId: this.applicationId,
@@ -259,7 +259,16 @@ export class ApplicationPlanningRuntime {
       const current = this.requireCurrentState()
       const recovery = current.recovery
       if (recovery?.canContinue) {
-        await this.continueGeneration()
+        const continuePlan = recovery.recoveryActionPlan
+        if (recovery.classification === 'failed') {
+          if (!continuePlan?.primaryAction) {
+            throw new Error('规划状态异常：后端未提供可执行的失败重试入口。')
+          }
+          await this.executeRecoveryAction(continuePlan, retryAdvice)
+        } else {
+          if (retryAdvice?.trim()) throw new Error('继续生成不能携带失败重试建议。')
+          await this.continueGeneration()
+        }
         return
       }
       // 重试对账发现同一规划已完成时，只消费服务端已签发的原续接，不重新执行模板节点。
@@ -283,11 +292,11 @@ export class ApplicationPlanningRuntime {
         throw new Error('规划状态异常：后端未提供可执行的重试入口，请检查当前规划状态。')
       }
       if (plan.status === 'needs_attention') {
-        await this.executeRecoveryRetry(plan)
+        await this.executeRecoveryRetry(plan, retryAdvice)
         return
       }
       if (plan.status !== 'recoverable' || !plan.primaryAction) return
-      await this.executeRecoveryAction(plan)
+      await this.executeRecoveryAction(plan, retryAdvice)
     } catch (reason) {
       this.reportRecoveryActionFailure(reason, '继续执行中断的规划失败')
     }
@@ -667,7 +676,8 @@ export class ApplicationPlanningRuntime {
 
   /** 只使用 Backend action identity 执行 Planning Recovery，不重发用户答案。 */
   private async executeRecoveryAction(
-    plan: ApplicationPlanningRecoveryActionPlan
+    plan: ApplicationPlanningRecoveryActionPlan,
+    retryAdvice?: string
   ): Promise<void> {
     if (plan.status !== 'recoverable' || !plan.primaryAction) return
     const primaryAction = plan.primaryAction
@@ -688,7 +698,8 @@ export class ApplicationPlanningRuntime {
               executionRecovery: {
                 action: 'execute',
                 incidentId: plan.incidentId,
-                actionId: primaryAction.actionId
+                actionId: primaryAction.actionId,
+                ...(retryAdvice?.trim() ? { retryAdvice: retryAdvice.trim() } : {})
               }
             },
             session
@@ -716,7 +727,8 @@ export class ApplicationPlanningRuntime {
 
   /** 对无法直接恢复的当前失败提交 source hint，由 Backend 重新判断安全入口。 */
   private async executeRecoveryRetry(
-    plan: Pick<ApplicationPlanningRecoveryActionPlan, 'threadId' | 'sourceRunId'>
+    plan: Pick<ApplicationPlanningRecoveryActionPlan, 'threadId' | 'sourceRunId'>,
+    retryAdvice?: string
   ): Promise<void> {
     let recoveryToken: number | undefined
     try {
@@ -734,7 +746,8 @@ export class ApplicationPlanningRuntime {
               workspaceRoot: current.application.workspaceRoot,
               executionRecovery: {
                 action: 'retry_current_failure',
-                sourceRunId: plan.sourceRunId
+                sourceRunId: plan.sourceRunId,
+                ...(retryAdvice?.trim() ? { retryAdvice: retryAdvice.trim() } : {})
               }
             },
             session

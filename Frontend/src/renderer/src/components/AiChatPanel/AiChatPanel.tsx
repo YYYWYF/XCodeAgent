@@ -114,6 +114,7 @@ import DocPanel from './components/DocPanel'
 import SourcePanel from './components/SourcePanel'
 import StageOutputPanel from './components/StageOutputPanel'
 import DevelopmentArtifactsPanel from './components/DevelopmentArtifactsPanel'
+import CodeReviewRetryAdvice from './components/CodeReviewRetryAdvice'
 import PageTaskPlanPanel from './components/DevelopmentArtifactsPanel/PageTaskPlanPanel'
 import { useTemporaryChats } from './components/SessionSidebar/useTemporaryChats'
 import { assistantConversationLabel, useAssistantTabs } from './hooks/useAssistantTabs'
@@ -451,7 +452,7 @@ type Props = {
   /** 当前应用是否正在生成模板（驱动前端加载态卡片）。 */
   generatingTemplate?: boolean
   /** 从工作台错误卡片重试规划 Graph。 */
-  onRetryPlanning?: () => void | Promise<void>
+  onRetryPlanning?: (retryAdvice?: string) => void | Promise<void>
   /** 底部连接恢复后读取当前规划中断事实，不启动生成或恢复动作。 */
   onReconcilePlanning?: () => void
   /** 仅重试应用模板初始化，独立于规划 Graph 的恢复。 */
@@ -2235,8 +2236,8 @@ export default function AiChatPanel({
   const [revisionStartRetrying, setRevisionStartRetrying] = useState(false)
 
   /** 目标会话已准备但确认尚未入场时，重试必须补交原请求，不能恢复上一轮完成规划。 */
-  const handleRetryPlanning = (): void => {
-    if (!activeSession?.revisionContext) { onRetryPlanning?.(); return }
+  const handleRetryPlanning = (retryAdvice?: string): void => {
+    if (!activeSession?.revisionContext) { onRetryPlanning?.(retryAdvice); return }
     if (revisionStartRetryLock.current) return
     revisionStartRetryLock.current = true
     setRevisionStartRetrying(true)
@@ -2252,7 +2253,7 @@ export default function AiChatPanel({
         designRevisionStartInteractionRef.current = ''
         await handleStartDesignStageRevision(input)
       },
-      recover: () => onRetryPlanning?.()
+      recover: () => onRetryPlanning?.(retryAdvice)
     }).catch((reason) => message.error(formatError(reason, '重新提交正式修改失败'))).finally(() => {
       revisionStartRetryLock.current = false
       setRevisionStartRetrying(false)
@@ -4991,11 +4992,12 @@ export default function AiChatPanel({
   }
 
   /** 底部重试复用当前原生门禁的原恢复答案及提交事务，不创建新的恢复协议。 */
-  const handleRetryTechnicalPlanning = (): void => {
+  const handleRetryTechnicalPlanning = (retryAdvice?: string): void => {
     if (!technicalFailureWorkflow || otherSessionExecutionLocked ||
       planningState?.transportState === 'running' || planningState?.transportState === 'reconciling') return
     void handleSubmitWorkflowClarification(technicalFailureWorkflow, {
-      planning_recovery: '请重新生成技术规划，并修复全部结构和契约错误。'
+      planning_recovery: '请重新生成技术规划，并修复全部结构和契约错误。',
+      ...(retryAdvice?.trim() ? { __retryAdvice: retryAdvice.trim() } : {})
     }).catch((reason) => message.error(formatError(reason, '重试技术规划失败')))
   }
 
@@ -5316,14 +5318,21 @@ export default function AiChatPanel({
           (planningState?.transportState === 'running' || planningState?.transportState === 'reconciling')}
           activeExecutionRecovery={activeExecutionRecovery} currentWorkflow={latestWorkflowForDisplay}
           isApplicationPlanningPhase={isApplicationPlanningPhase}
-          onExecuteRecoveryAction={(recovery) => { void handleExecuteRecoveryAction(recovery) }}
-          onRetryCurrentRecovery={() => { void retryCurrentRecovery() }} onRetryPlanning={handleRetryPlanning}
+          onExecuteRecoveryAction={(recovery, advice) => { void handleExecuteRecoveryAction(recovery, advice) }}
+          onRetryCurrentRecovery={(advice) => { void retryCurrentRecovery(advice) }} onRetryPlanning={handleRetryPlanning}
           planningState={sessionPlanningFailureState}
           recoveryError={isApplicationPlanningPhase ? sessionPlanningFailureState?.recoveryActionError : recoveryError}
           recoveryRunning={recoveryRunning} />
       ) : globalFallback.error === '找不到恢复入口，请手动发起流程。' ? (
         <RetryEntryNotice key={`${activeSession?.key || draftKey}:retry-entry`} />
       ) : globalFallback.error ? (
+        <CodeReviewRetryAdvice enabled={Boolean(workflowCodeReviewRetry(activeWorkflow) || technicalFailureWorkflow)}
+          actionLabel={workflowCodeReviewRetry(activeWorkflow) ? '重试代码审查' : '重试技术规划'}
+          disabled={otherSessionExecutionLocked || recoveryRunning}
+          onSubmit={(advice) => {
+            if (workflowCodeReviewRetry(activeWorkflow)) void handleRetryCodeReview(advice)
+            else handleRetryTechnicalPlanning(advice)
+          }}>
         <AgentErrorCard title={lifecycleSyncError ? '工作区状态读取失败' : planningStateReadError ? '规划状态读取失败'
           : recoveryProjectionError ? '任务恢复状态读取失败' : technicalPlanningError ? '技术规划生成失败'
             : previewFallbackError ? '预览服务操作失败' : globalFallbackScopeDenied ? '无权修改该路径' : undefined}
@@ -5337,6 +5346,7 @@ export default function AiChatPanel({
               : workflowCodeReviewRetry(activeWorkflow) ? () => { void handleRetryCodeReview() } : () => { void retryCurrentRecovery() })}
           retrying={recoveryRunning || revisionStartRetrying || recoveryProjectionSyncing ||
             Boolean(planningStateReadError && planningState?.transportState === 'reconciling')} />
+        </CodeReviewRetryAdvice>
       ) : null}
     </WorkbenchRecoveryNotice>
   ) : <PlanningStopNotice />
@@ -5417,6 +5427,7 @@ export default function AiChatPanel({
       <RequirementMaterialReferencesContext.Provider value={screenshotReferences}>
       {isDesignPhase && !versionReadOnly ? (
         <DesignArtifactWorkspace applicationId={application.id} workspaceRoot={application.workspaceRoot}
+          planningCatalogStatus={planningCatalogStatus} onPlanningCatalogRetry={onPlanningCatalogRetry}
           workflow={currentPlanningWorkflow} selection={designArtifactView.selection} onSelect={selectDesignArtifact}
           pages={uiDesignPages} requirementsConfirmed={requirementsConfirmed}
           conversationOpen={designArtifactView.conversationOpen} onOpenConversation={designArtifactView.openConversation}

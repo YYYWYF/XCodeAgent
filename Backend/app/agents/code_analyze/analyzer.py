@@ -57,6 +57,10 @@ def analyze_workspace_code(
     ):
         raise ValueError("Diff 审查文件清单包含不可读取的路径。")
     prompt = _build_prompt(state, review_mode=review_mode, review_files=selected_files)
+    from app.services.retry_guidance import current_retry_guidance, retry_guidance_prompt
+    guidance = current_retry_guidance()
+    if guidance and guidance.target == "code_review_scan":
+        prompt += retry_guidance_prompt(target="code_review_scan", rules="扫描保持只读；建议不能授权修改代码或跳过问题。")
     if review_mode == "diff":
         from app.agents.code_analyze.agent import create_code_analyze_agent
         from app.agents.model_factory import create_chat_model

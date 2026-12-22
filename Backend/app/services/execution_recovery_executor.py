@@ -102,6 +102,7 @@ class NativeRecoveryRuntimeContext:
     restart_node: bool = False
     retry_lifecycle_before_handoff: Any = None
     runtime_started: bool = False
+    retry_guidance: Any = None
 
     def node_recovery_context(self) -> NodeRecoveryContext | None:
         """从已验证的 source、child 和 checkpoint 生成一次性节点侧视图。"""
@@ -153,6 +154,7 @@ class NativeRecoveryRuntimeContext:
             "plan_control_run_id": "",
             "plan_control_planning_run_id": "",
             "plan_control_draft_digest": "",
+            "retry_guidance": self.retry_guidance,
         }
 
 

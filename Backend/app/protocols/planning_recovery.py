@@ -57,7 +57,7 @@ def build_planning_recovery_stream(*, graph: Any, payload: dict, request: Any, a
             await prepare_document_review(request.workspaceRoot, application_id=request.applicationId, thread_id=thread_id)
             active_graph = await read_graph()
             facts = await read_planning_facts(request.workspaceRoot, thread_id, active_graph)
-        projection = planning_continue_projection(facts, thread_id)
+        projection = await planning_continue_projection(facts, thread_id, active_graph)
         result = planning_fact_payload(facts, thread_id)
         if facts.waiting and facts.snapshot is not None:
             from app.protocols.application_planning_interrupt import project_application_planning_interrupt

@@ -114,7 +114,10 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
                     f"  2. 页面跳转 `{catalog.allocate('step')}` 成功后{target}"]
             lines[n:j] = [(tail or "\n").join(rows) + ending(lines[j-1])]
             return
-        if re.match(r"(?:进入|返回|打开|前往|跳转到)", success) and not re.fullmatch(r"进入.+(?:状态|阶段|流程)[。.]?", success):
+        modal_outcome = re.match(r"打开[^。；]*弹窗", success) and not re.search(r"进入|返回|前往|跳转到", success)
+        # 无页面箭头的“打开……弹窗”是当前页反馈，不能当成缺少目标的页面跳转。
+        if (re.match(r"(?:进入|返回|打开|前往|跳转到)", success)
+                and not re.fullmatch(r"进入.+(?:状态|阶段|流程)[。.]?", success) and not modal_outcome):
             return
         effect += ("" if effect.endswith(("。", "，", "；")) else "，") + "成功后" + success
     lines[n:j] = [f"- 业务操作 `{key}` {needs}{effect}" + ending(lines[j-1])]

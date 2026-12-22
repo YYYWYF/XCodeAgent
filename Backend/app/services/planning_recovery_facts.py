@@ -143,21 +143,38 @@ def planning_fact_payload(facts: PlanningRecoveryFacts, thread_id: str) -> dict[
 
 
 
-def planning_continue_projection(facts: PlanningRecoveryFacts, thread_id: str):
-    """沿用原恢复卡展示合同，动作仅是继续提示，不签发 hash 或版本门槛。"""
-    from app.domain.execution_recovery import RecoveryAction, RecoveryActionKind, RecoveryActionPlan, RecoveryIncidentStatus
+async def planning_continue_projection(facts: PlanningRecoveryFacts, thread_id: str, graph: Any = None):
+    """真实失败复用通用重试动作，普通停止仍保留轻量继续入口。"""
+    from app.domain.execution_recovery import (
+        DurableExecutionStatus, RecoveryAction, RecoveryActionKind, RecoveryActionPlan, RecoveryIncidentStatus,
+    )
     from app.protocols.application_planning_recovery_projection import build_application_planning_recovery_projection
-    classification = "awaiting_user" if facts.waiting else "running" if facts.running else "completed" if facts.node == "completed" else "ready_to_continue"
-    message = "当前应用规划正在等待你的确认。" if facts.waiting else "当前规划仍在运行。" if facts.running else "当前规划已经完成。" if facts.node == "completed" else "生成已停止，可以继续生成，也可以输入新的要求。"
+    failed = bool(facts.source and facts.source.status is DurableExecutionStatus.FAILED)
+    classification = ("awaiting_user" if facts.waiting else "running" if facts.running else "completed"
+                      if facts.node == "completed" else "failed" if failed else "ready_to_continue")
+    message = ("当前应用规划正在等待你的确认。" if facts.waiting else "当前规划仍在运行。" if facts.running
+               else "当前规划已经完成。" if facts.node == "completed" else "当前规划执行失败。" if failed
+               else "生成已停止，可以继续生成，也可以输入新的要求。")
     action = None
-    if classification == "ready_to_continue":
+    reason_code = "PLANNING_" + facts.origin.upper()
+    can_continue = classification == "ready_to_continue"
+    if classification == "failed":
+        if graph is None:
+            raise ValueError("失败规划必须提供 Graph 以解析真实重试入口。")
+        from app.services.business_node_retry import retry_action_plan
+        action_plan = await retry_action_plan(facts.source, graph)
+        message = action_plan.message
+        reason_code = action_plan.reason_code
+        can_continue = action_plan.primary_action is not None
+        action = action_plan.model_dump(mode="json", by_alias=True)
+    elif classification == "ready_to_continue":
         action = RecoveryActionPlan(incidentId="planning:" + thread_id, sourceRunId=str(facts.values.get("active_run_id") or "documents"),
             threadId=thread_id, executionKind="application_planning", status=RecoveryIncidentStatus.RECOVERABLE,
             reasonCode="PLANNING_NODE_CONTINUE", message=message, updatedAt=utc_now(),
             primaryAction=RecoveryAction(actionId="continue-planning", kind=RecoveryActionKind.RETRY_BUSINESS_NODE,
                 targetNode=facts.node, label="继续生成", description=message, requiresConfirmation=False)).model_dump(mode="json", by_alias=True)
     projection = build_application_planning_recovery_projection(classification=classification, source=facts.source, thread_id=thread_id,
-        reason_code="PLANNING_" + facts.origin.upper(), message=message, can_continue=classification == "ready_to_continue",
+        reason_code=reason_code, message=message, can_continue=can_continue,
         user_action_required=facts.waiting, recovery_action_plan=action)
     if facts.waiting and facts.snapshot is not None:
         interrupt = application_planning_interrupt_from_snapshot(facts.snapshot)

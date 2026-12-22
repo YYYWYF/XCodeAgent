@@ -198,6 +198,56 @@ class PageDevelopmentTests(PageArtifactTests):
         self.assertFalse(parsed["resume_values"].get("owner_session_id"))
         self.assertFalse((self.meta / "checkpoints").exists())
 
+    def test_retry_advice_is_only_current_run_input_and_uses_latest_failure(self):
+        """建议仅交给选中任务，使用最新脱敏失败证据，不能进入 Graph 输入或修改项目文件。"""
+        from app.protocols.workflow.request import workflow_run_inputs
+
+        self.plan["task_registry"]["orders.ui"].update(owner="frontend", status="failed", failure_category="network_error")
+        self.save_tasks()
+        self.save_build()
+        self.record["progress"]["build_results"] = [
+            {"task_id": "orders.ui", "status": "failed", "failure_category": "network_error", "failure_reason": reason}
+            for reason in ("旧失败", "新失败 token=synthetic-secret")
+        ]
+        write_build_execution_record({"workspace": str(self.root)}, self.record)
+        overview = self.overview()
+        self.assertTrue(overview["tasks"][0]["retryAdviceAvailable"])
+        self.assertFalse(overview["tasks"][1]["retryAdviceAvailable"])
+        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+        request = {"pageId": "orders", "action": "retry_task", "taskId": "orders.ui", "sourceRunId": "run-a"}
+        forwarded = {"workspaceRoot": str(self.root), "pageDevelopment": {**request, "retryAdvice": " 核对空值处理 \n"}}
+        parsed = workflow_run_inputs({"runId": "advice-run", "request": "重试任务", "forwardedProps": forwarded})
+        advice = parsed["build_task_retry_advice"]
+        self.assertEqual((advice.task_id, advice.text, advice.previous_failure),
+                         ("orders.ui", "核对空值处理", "新失败 token=[REDACTED]"))
+        self.assertEqual(parsed["resume_values"]["build_retry_task_ids"], ["orders.ui"])
+        self.assertNotIn("核对空值处理", repr(parsed["resume_values"]))
+        self.assertEqual(parsed["request"], "重试任务")
+        self.assertNotIn("build_task_retry_advice", page_development_inputs(str(self.root), {**request, "retryAdvice": " \n "})[1])
+        self.assertEqual(before, {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()})
+
+    def test_retry_advice_does_not_enable_deterministic_tasks_or_other_actions(self):
+        """确定性执行不显示或消费建议，超长文本和批量建议仍被请求模型拒绝。"""
+        from pydantic import ValidationError
+        from app.services.page_development_request import PageDevelopmentRequest
+
+        self.plan["task_registry"]["orders.ui"].update(owner="frontend", execution_strategy="deterministic",
+            platform_executor="test.executor", status="failed", failure_category="network_error")
+        self.save_tasks()
+        self.save_build()
+        task = self.overview()["tasks"][0]
+        self.assertTrue(task["retryable"])
+        self.assertFalse(task["retryAdviceAvailable"])
+        request = {"pageId": "orders", "action": "retry_task", "taskId": "orders.ui", "sourceRunId": "run-a"}
+        node, values = page_development_inputs(str(self.root), {**request, "retryAdvice": "核对配置"})
+        self.assertEqual((node, values["build_retry_task_ids"]), ("build", ["orders.ui"]))
+        self.assertNotIn("build_task_retry_advice", values)
+        for invalid in ({**request, "retryAdvice": "字" * 4001},
+                        {"pageId": "orders", "action": "retry_failed_tasks", "sourceRunId": "run-a", "retryAdvice": "建议"},
+                        {"pageId": "orders", "action": "confirm", "retryAdvice": "建议"}):
+            with self.subTest(action=invalid["action"]), self.assertRaises(ValidationError):
+                PageDevelopmentRequest.model_validate(invalid)
+
     def test_bulk_retry_uses_original_selector_and_rejects_stale_source(self):
         """批量沿原筛选器选中本页失败任务，保留成功及其他页面任务并拒绝过期来源。"""
         from app.services.build_task_retry_queue import resolve_task_retry_ids
@@ -488,12 +538,14 @@ class PageDevelopmentConfirmationTests(unittest.IsolatedAsyncioTestCase):
         text = read_prd(meta).text.replace("查看订单列表", "新的页面业务要求")
         persist_prd(meta, compile_prd(text, confirmed=True), promote=True)
         calls = len(fixture.generated_jobs)
-        with patch("app.graph.workflow.nodes.build", side_effect=AssertionError("不可执行过期计划")):
+        with patch("app.graph.workflow.nodes.build", side_effect=AssertionError("不可执行过期计划")) as build:
             graph = build_graph(checkpointer=InMemorySaver(), prepare_build_tasks_node=lambda state: self.fail("确认不能授权重新生成"))
             frames = "".join([frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)])
+        build.assert_not_called()
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(len(fixture.generated_jobs), calls)
-        self.assertIn("任务计划已不再适用", frames)
+        self.assertIn('"type":"RUN_ERROR"', frames)
+        self.assertIn("当前页面的前端设计输入已变化", frames)
 
     async def test_generate_after_discard_stays_in_planning_and_waits_for_confirmation(self):
         """放弃计划后去生成只扫描当前源码并生成新任务，不重跑前置或自动进入 Build。"""

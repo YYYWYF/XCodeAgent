@@ -1,6 +1,6 @@
 """独立单任务修复 AG-UI 入口；生成草稿和明确确认执行使用不同动作。"""
 
-from app.domain.build_task_repair import BuildTaskRepairInput
+from app.domain.build_task_repair import BuildTaskRepairInput, MAX_BUILD_TASK_ADVICE_LENGTH
 from app.protocols.ag_ui_action_stream import AgUiActionResult, build_ag_ui_action_stream
 from app.services.build_task_repair import repair_action
 

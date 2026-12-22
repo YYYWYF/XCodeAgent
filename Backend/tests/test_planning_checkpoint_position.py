@@ -61,7 +61,7 @@ class PlanningCheckpointPositionTests(unittest.IsolatedAsyncioTestCase):
             facts = await read_planning_facts(self.workspace, status, graph)
             self.assertEqual(facts.node, "product_planning")
             self.assertEqual(facts.values["request"], "本次原始需求")
-            self.assertTrue(planning_continue_projection(facts, status).can_continue)
+            self.assertTrue((await planning_continue_projection(facts, status)).can_continue)
             self.assertEqual(planning_fact_payload(facts, status)["phase"], "product_planning")
             self.assertFalse((Path(self.workspace) / ".devagentstudio/plans/technical-plan.json").exists())
 
@@ -115,7 +115,7 @@ class PlanningCheckpointPositionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(called[-1], ("本次原始需求", {"summary": suffix}, context.get("formal_revision")))
             restored = await read_planning_facts(self.workspace, suffix, graph)
             self.assertTrue(restored.waiting)
-            self.assertFalse(planning_continue_projection(restored, suffix).can_continue)
+            self.assertFalse((await planning_continue_projection(restored, suffix)).can_continue)
 
     async def test_unfinished_node_stays_put_even_with_completed_business_status(self):
         """状态文字不是任务完成证据；真实待执行任务仍恢复到原节点。"""

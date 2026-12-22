@@ -17,15 +17,15 @@ import { isConversationWorkflow } from './conversationMode'
 export type RecoverySurfaceProps = {
   isApplicationPlanningPhase: boolean
   planningState?: ApplicationPlanningCurrentState
-  onRetryPlanning?: () => void
+  onRetryPlanning?: (advice?: string) => void
   activeExecutionRecovery?: ExecutionRecoveryCandidate
   currentWorkflow?: WorkflowRunPayload
   recoveryError?: string
   recoveryRunning: boolean
   inlineAuthorizationBootstrap?: boolean
   actionDisabled?: boolean
-  onExecuteRecoveryAction: (candidate: ExecutionRecoveryCandidate) => void
-  onRetryCurrentRecovery?: () => void
+  onExecuteRecoveryAction: (candidate: ExecutionRecoveryCandidate, advice?: string) => void
+  onRetryCurrentRecovery?: (advice?: string) => void
 }
 
 /** 统一渲染当前 Recovery Incident，Planning 与 Workbench 不再并列暴露旧恢复卡。 */
@@ -112,16 +112,27 @@ export default function RecoverySurface({
     )
   }
 
+  const retryTarget = incident.kind === 'recoverable' ? incident.action?.targetNode : undefined
+  const failedExecution = isApplicationPlanningPhase
+    ? planningState?.recovery?.classification === 'failed'
+    : activeExecutionRecovery?.executionStatus === 'failed'
+  const adviceAvailable = Boolean(failedExecution) && (isApplicationPlanningPhase
+    ? ['requirements', 'ui_confirmation', 'technical_planning', 'technical_planning_begin', 'technical_planning_generate']
+      .includes(retryTarget || '')
+    : retryTarget === 'integration_test')
   return (
     <RecoveryIncidentCard
       incident={incident}
+      adviceAvailable={adviceAvailable}
       disabled={actionDisabled}
       error={isApplicationPlanningPhase ? recoveryError : undefined}
       onAction={
         isApplicationPlanningPhase
           ? onRetryPlanning
           : activeExecutionRecovery
-            ? (onRetryCurrentRecovery ?? (() => onExecuteRecoveryAction(activeExecutionRecovery)))
+            ? (advice) => onRetryCurrentRecovery
+              ? onRetryCurrentRecovery(advice)
+              : onExecuteRecoveryAction(activeExecutionRecovery, advice)
             : undefined
       }
       retrying={recoveryRunning}

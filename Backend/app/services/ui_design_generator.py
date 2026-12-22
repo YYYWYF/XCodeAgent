@@ -26,6 +26,7 @@ from app.agents.model_factory import create_chat_model
 from app.config import Settings
 from app.services.builtin_skills import read_builtin_skill_md
 from app.services.ui_design_manifest import validate_ui_design_code
+from app.services.retry_guidance import retry_guidance_prompt
 from app.workspace.spec_documents import REPOSITORY_ROOT
 
 
@@ -396,6 +397,19 @@ def _invoke_ui_design_model(
     """
 
     page_target = {"type": "page", "id": page_id} if page_id and page_id != "adjust-target-resolution" else None
+    guidance_prompt = retry_guidance_prompt(target="ui_confirmation")
+    if guidance_prompt:
+        # 图文输入保持同一个用户消息，建议作为文本块追加，不能按字符串拆分进列表。
+        if (isinstance(prompt, list) and prompt and isinstance(prompt[-1], HumanMessage)
+                and isinstance(prompt[-1].content, list)):
+            message = prompt[-1]
+            prompt = [*prompt[:-1], message.model_copy(update={
+                "content": [*message.content, {"type": "text", "text": guidance_prompt}],
+            })]
+        elif isinstance(prompt, list):
+            prompt = [*prompt, HumanMessage(content=guidance_prompt)]
+        else:
+            prompt += guidance_prompt
     attempts = max(1, max_retries + 1)
     for attempt in range(1, attempts + 1):
         try:

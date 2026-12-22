@@ -110,18 +110,18 @@ test('没有聊天会话也能提交任务重试，运行状态保留在工作�
     controller = useDevelopmentRetry({ workspaceRoot: '/workspace' } as ApplicationConfig, 'frontend', () => undefined)
     return null
   }
+  const request: PageDevelopmentRequest = { pageId: 'orders', action: 'retry_task',
+    taskId: 'orders.ui', sourceRunId: 'old-run', retryAdvice: '先核对可选字段' }
   try {
     await act(async () => { mounted = create(createElement(Harness)) })
     let result!: Promise<boolean>
-    await act(async () => { result = controller.retry({ pageId: 'orders', action: 'retry_task',
-      taskId: 'orders.ui', sourceRunId: 'old-run' }, '订单') })
+    await act(async () => { result = controller.retry(request, '订单') })
     assert.equal(controller.state?.running, true)
     await assert.rejects(controller.retry({ pageId: 'other', action: 'continue_build' }, '其他'), /正在执行/)
     assert.equal(requests.length, 1)
     assert.equal(requests[0].sessionId, undefined)
     assert.equal(requests[0].resumeReference, undefined)
-    assert.deepEqual(requests[0].pageDevelopment, { pageId: 'orders', action: 'retry_task',
-      taskId: 'orders.ui', sourceRunId: 'old-run' })
+    assert.deepEqual(requests[0].pageDevelopment, request)
     await act(async () => { finish(); assert.equal(await result, true) })
     assert.equal(controller.state?.running, false)
   } finally {

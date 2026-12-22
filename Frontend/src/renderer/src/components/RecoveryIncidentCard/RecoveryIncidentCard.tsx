@@ -10,12 +10,14 @@ import RetryEntryNotice from '../RetryEntryNotice'
 import AgentErrorCard from '../AgentErrorCard'
 import ErrorMessagePreview from '../AgentErrorCard/ErrorMessagePreview'
 import DiagnosticDetails, { recoveryDiagnosticText } from './RecoveryDiagnosticDetails'
+import RetryAdviceControls from '../AiChatPanel/components/RetryAdviceControls'
 
 const { Text } = Typography
 
 export type RecoveryIncidentCardProps = {
   incident: RecoveryIncidentPresentation
-  onAction?: () => void
+  onAction?: (advice?: string) => void
+  adviceAvailable?: boolean
   retrying?: boolean
   disabled?: boolean
   error?: string
@@ -26,6 +28,7 @@ export type RecoveryIncidentCardProps = {
 export default function RecoveryIncidentCard({
   incident,
   onAction,
+  adviceAvailable = false,
   retrying = false,
   disabled = false,
   error,
@@ -41,7 +44,7 @@ export default function RecoveryIncidentCard({
   const stopped = incident.kind === 'recoverable' && !error && !incident.failureMessage && !incident.failureDiagnostic
 
   /** 遵循 Backend requiresConfirmation，确认策略不由前端猜测。 */
-  const handleAction = (): void => {
+  const handleAction = (advice?: string): void => {
     if (!onAction || retrying || disabled || (!hasAction && !canRetry)) return
     if (action?.requiresConfirmation) {
       Modal.confirm({
@@ -49,11 +52,11 @@ export default function RecoveryIncidentCard({
         content: action.description,
         cancelText: '取消',
         okText: '继续',
-        onOk: onAction
+        onOk: () => onAction(advice)
       })
       return
     }
-    onAction()
+    onAction(advice)
   }
 
   // 正常停止只换成紧凑提示卡，继续动作、确认要求和禁用状态仍复用原入口。
@@ -65,7 +68,7 @@ export default function RecoveryIncidentCard({
           <span className={cx('stopped-task-notice-icon')} aria-hidden="true"><PauseOutlined /></span>
           <Text className={cx('stopped-task-notice-title')}>已停止任务</Text>
           {(hasAction || canRetry) && onAction ? (
-            <Button className={cx('stopped-task-notice-action')} onClick={handleAction}
+            <Button className={cx('stopped-task-notice-action')} onClick={() => handleAction()}
               loading={retrying} disabled={disabled}>
               继续生成 <ArrowRightOutlined aria-hidden="true" />
             </Button>
@@ -86,12 +89,16 @@ export default function RecoveryIncidentCard({
             {incident.recoveryMessage}
           </Text>
           {error ? <Text className={cx('application-planning-recovery-incident-message')} type="danger">{error}</Text> : null}
+          {adviceAvailable && hasAction && onAction && !stopped ? (
+            <RetryAdviceControls actionLabel={action?.label || '重试'} disabled={disabled || retrying}
+              onSubmit={(advice) => handleAction(advice)} />
+          ) : null}
         </>}
         hint=""
         details={recoveryDiagnosticText(incident.failureDiagnostic) || error || incident.failureMessage || incident.recoveryMessage}
         diagnosticContent={incident.failureDiagnostic ? <DiagnosticDetails diagnostic={incident.failureDiagnostic} /> : undefined}
         retryLabel={action?.label || '重试'} retrying={retrying} retryDisabled={disabled}
-        onRetry={(hasAction || canRetry) && onAction ? handleAction : undefined} />
+        onRetry={(hasAction || canRetry) && onAction ? () => handleAction() : undefined} />
     </div>
   )
 }

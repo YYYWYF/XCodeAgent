@@ -150,7 +150,7 @@ export default function PageArtifactOverview({
   const previewAvailable = Boolean(onPreviewPage && page.path)
   /** 点击后立即禁用重复提交，操作成功与否仍以服务端流和当前文件为准。 */
   const act = async (restart = false, decision?: 'run' | 'skip', retryFailedTasks = false,
-    currentFlow = overview.flow, reviewVerificationId?: string): Promise<boolean> => {
+    currentFlow = overview.flow, reviewVerificationId?: string, retryAdvice?: string): Promise<boolean> => {
     const action = restart ? 'restart' : retryFailedTasks ? 'retry_failed_tasks' : currentFlow?.action
     if (!action || submitting || runtime || developmentDisabledReason) return false
     // 顶部开发入口与修改、新建会话共用会话锁，不阻断当前流程内部的确认或继续。
@@ -170,6 +170,7 @@ export default function PageArtifactOverview({
           ...(action === 'verify' && (reviewVerificationId
             ? { reviewVerificationId } : { verificationDecision: decision ?? 'run' })),
           ...(action === 'unit_test' && decision ? { unitTestDecision: decision } : {}),
+          ...(action === 'verify' && retryAdvice?.trim() ? { retryAdvice: retryAdvice.trim() } : {}),
           ...(action === 'regenerate' ? currentFlow?.confirmation?.draftIdentity : {})
         },
         page.name,
@@ -289,7 +290,7 @@ export default function PageArtifactOverview({
                 onRetry: () => { void act(false, undefined, true) }
               } : undefined}
             onReviewVerification={(id) => { void act(false, undefined, false, overview.flow, id) }}
-            onVerificationDecision={(decision) => act(false, decision)}
+            onVerificationDecision={(decision, advice) => act(false, decision, false, overview.flow, undefined, advice)}
             onUnitTestDecision={(decision) => act(false, decision)}
             onUnitTestDecisionVisibilityChange={onUnitTestDecisionVisibilityChange}
             prerequisiteBinding={overview.prerequisites?.designs.length ? {
@@ -329,8 +330,9 @@ export default function PageArtifactOverview({
         <PageArtifactTasks overview={overview} runtime={runtime} liveBuild={liveBuild} onReload={reload}
           disabled={Boolean(developmentDisabledReason) || submitting}
           onRetry={overview.flow?.action === 'continue_build' && overview.buildExecutionRunId
-            ? (taskId) => onDevelopmentAction({ pageId, action: 'retry_task', taskId,
-                sourceRunId: overview.buildExecutionRunId || '' }, page.name, 'build') : undefined} />
+            ? (taskId, retryAdvice) => onDevelopmentAction({ pageId, action: 'retry_task', taskId,
+                sourceRunId: overview.buildExecutionRunId || '', ...(retryAdvice ? { retryAdvice } : {}) },
+              page.name, 'build') : undefined} />
         <PageAcceptanceCriteria criteria={page.acceptanceCriteria} processTarget={processTarget}
           flow={overview.flow} runtime={runtime} />
         <div className={cx('page-relations')}>

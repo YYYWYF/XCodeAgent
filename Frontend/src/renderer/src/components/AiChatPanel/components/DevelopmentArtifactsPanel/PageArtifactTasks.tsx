@@ -1,6 +1,6 @@
 import { Alert, Button } from 'antd'
-import { CheckCircleOutlined, CloseCircleFilled, LoadingOutlined, MinusCircleOutlined, ProfileOutlined, QuestionCircleOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons'
-import { useRef, useState, type ReactElement } from 'react'
+import { CheckCircleOutlined, CloseCircleFilled, FormOutlined, LoadingOutlined, MinusCircleOutlined, ProfileOutlined, QuestionCircleOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons'
+import { Fragment, useRef, useState, type ReactElement } from 'react'
 import type { WorkflowBuildExecutionSlice } from '../../../../typings'
 import type {
   PageArtifactOverview,
@@ -9,6 +9,7 @@ import type {
 import { cx } from '../../../../utils'
 import './PageArtifactTasks.less'
 import PageTaskFailurePopover from './PageTaskFailurePopover'
+import { BuildTaskAdviceForm } from '../WorkflowRunCard/BuildTaskRetryButton'
 
 const TASK_STATUSES: Record<string, { label: string; tone: string; icon?: ReactElement }> = {
   completed: { label: '已完成', tone: 'completed', icon: <CheckCircleOutlined /> },
@@ -50,24 +51,27 @@ export default function PageArtifactTasks({
   onRetry,
   disabled
 }: {
-  overview: Pick<PageArtifactOverview, 'issues' | 'tasks' | 'flow'>
+  overview: Pick<PageArtifactOverview, 'issues' | 'tasks' | 'flow' | 'buildExecutionRunId'>
   runtime?: PageDevelopmentRuntime
   liveBuild?: WorkflowBuildExecutionSlice
   onReload: () => void
-  onRetry?: (taskId: string) => Promise<boolean>
+  onRetry?: (taskId: string, advice?: string) => Promise<boolean>
   disabled?: boolean
 }): ReactElement {
   const lock = useRef(false)
   const [pending, setPending] = useState('')
   const [failure, setFailure] = useState<{ taskId: string; message: string }>()
+  const [editing, setEditing] = useState<{ taskId: string; sourceRunId: PageArtifactOverview['buildExecutionRunId'] }>()
+  const retryDisabled = disabled || Boolean(runtime) || Boolean(pending)
   /** 同一列表只提交一次，拒绝或传输错误留在用户点击的任务行。 */
-  const retry = async (taskId: string): Promise<void> => {
-    if (lock.current || disabled || !onRetry) return
+  const retry = async (taskId: string, advice?: string): Promise<void> => {
+    if (lock.current || retryDisabled || !onRetry) return
     lock.current = true
+    setEditing(undefined)
     setPending(taskId)
     setFailure(undefined)
     try {
-      await onRetry(taskId)
+      await onRetry(taskId, advice)
     } catch (reason) {
       setFailure({ taskId, message: reason instanceof Error ? reason.message : '任务重试失败。' })
     } finally {
@@ -115,7 +119,10 @@ export default function PageArtifactTasks({
                 const retryError = !['completed', 'already_satisfied'].includes(task.status) && failure?.taskId === task.id
                   ? failure.message : undefined
                 const hasReason = task.status === 'failed' || Boolean(retryError)
-                return <tr key={task.id}>
+                const canRetry = task.status === 'failed' && task.retryable && Boolean(onRetry)
+                const canEdit = canRetry && task.retryAdviceAvailable
+                const isEditing = canEdit && editing?.taskId === task.id && editing.sourceRunId === overview.buildExecutionRunId
+                return <Fragment key={task.id}><tr>
                   <td>{task.title}
                     {task.status === 'failed' && task.failureReason &&
                       <p className={cx('page-artifact-task-failure-summary')}>
@@ -133,15 +140,25 @@ export default function PageArtifactTasks({
                           {status.label}
                         </span>
                       </PageTaskFailurePopover>
-                      {task.status === 'failed' && task.retryable && onRetry &&
-                        <Button type="link" size="small" icon={<ReloadOutlined />}
-                          className={cx('page-artifact-task-retry')}
-                          aria-label={`重试任务：${task.title}`} loading={pending === task.id}
-                          disabled={disabled || Boolean(runtime) || Boolean(pending)}
-                          onClick={() => { void retry(task.id) }}>重试</Button>}
+                      {canRetry && <Button type="link" size="small" icon={<ReloadOutlined />}
+                        className={cx('page-artifact-task-retry')}
+                        aria-label={`重试任务：${task.title}`} loading={pending === task.id}
+                        disabled={retryDisabled}
+                        onClick={() => { void retry(task.id) }}>重试</Button>}
+                      {canEdit && <Button type="link" size="small" icon={<FormOutlined />}
+                        className={cx('page-artifact-task-retry')}
+                        aria-label={`补充重试建议：${task.title}`} aria-expanded={Boolean(isEditing)}
+                        disabled={retryDisabled} onClick={() => setEditing(isEditing ? undefined : {
+                          taskId: task.id, sourceRunId: overview.buildExecutionRunId
+                        })}>补充建议</Button>}
                     </div>
                   </td>
-                </tr>
+                </tr>{isEditing && <tr className={cx('page-artifact-task-advice-row')}>
+                  <td colSpan={2}>
+                    <BuildTaskAdviceForm actionLabel="重试任务" disabled={retryDisabled}
+                      onCancel={() => setEditing(undefined)} onSubmit={(advice) => { void retry(task.id, advice) }} />
+                  </td>
+                </tr>}</Fragment>
               }) : <tr><td colSpan={2} className={cx('page-artifact-task-empty')}>暂未生成开发任务</td></tr>}
             </tbody>
           </table>

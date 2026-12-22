@@ -127,6 +127,42 @@ test('待确认技术规划保留完整接口和实体供目录浏览', async ()
   })
 })
 
+test('首个迭代只展示最终有效目录，真实代码删除仍保留清理目标', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const technicalPath = path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.json')
+    const productPath = path.join(workspaceRoot, '.devagentstudio/specs/product.json')
+    const snapshotPath = path.join(workspaceRoot, '.devagentstudio/development-change-snapshot.json')
+    const technical = JSON.parse(await fs.readFile(technicalPath, 'utf8'))
+    technical.entities.push({ id: 'draft_only', _change_status: 'deleted' })
+    technical.api_contracts.push({ id: 'draft_api', _change_status: 'deleted', endpoints: [
+      { id: 'draft_api.get', path: '/draft', _change_status: 'deleted' }
+    ] })
+    const product = JSON.parse(await fs.readFile(productPath, 'utf8'))
+    product.deletedPages = [{ pageId: 'draft_page', name: '撤回页', path: '/draft' }]
+    await fs.writeFile(technicalPath, JSON.stringify(technical))
+    await fs.writeFile(productPath, JSON.stringify(product))
+    await fs.writeFile(snapshotPath, JSON.stringify({ pages: { help: 'added' }, entities: {}, endpoints: {} }))
+    const initial = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual((initial.technicalPlan?.entities as Record<string, unknown>[]).map((item) => item.id), ['article'])
+    assert.deepEqual((initial.technicalPlan?.api_contracts as Record<string, unknown>[]).map((item) => item.id), ['articles'])
+    assert.deepEqual((initial.productPlan?.pages as Record<string, unknown>[]).map((item) => item.pageId), ['help'])
+
+    technical.entities[0]._change_status = 'deleted'
+    await fs.writeFile(technicalPath, JSON.stringify(technical))
+    await fs.writeFile(snapshotPath, JSON.stringify({
+      pages: { help: 'added', draft_page: 'deleted' }, entities: { article: 'deleted' },
+      endpoints: { draft_api: { 'draft_api.get': 'deleted' } }
+    }))
+    const cleanup = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual((cleanup.technicalPlan?.entities as Record<string, unknown>[]).map((item) => item.id), ['article'])
+    assert.deepEqual((cleanup.technicalPlan?.api_contracts as Record<string, unknown>[]).map((item) => item.id),
+      ['articles', 'draft_api'])
+    assert.deepEqual((cleanup.productPlan?.pages as Record<string, unknown>[]).map((item) => item.pageId),
+      ['help', 'draft_page'])
+  })
+})
+
 /** 验证技术规划缺失、损坏或状态未知时，产品目录保持可读，整体准入仍报告该错误。 */
 test('技术规划异常不会遮蔽已确认的产品页面，也不会通过正式产物准入', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {

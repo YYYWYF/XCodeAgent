@@ -15,6 +15,7 @@ import PageArtifactOverview from '../src/renderer/src/components/AiChatPanel/com
 import EndpointArtifactOverview from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/EndpointArtifactOverview'
 import type { PageDevelopmentRequest, PageDevelopmentRuntime } from '../src/renderer/src/service/pageArtifacts'
 import { buildWorkflowForwardedProps } from '../src/renderer/src/service/agUiAgent'
+import RetryAdviceControls from '../src/renderer/src/components/AiChatPanel/components/RetryAdviceControls'
 
 const workflow: WorkflowRunPayload = {
   runId: 'unit-test-run', threadId: 'unit-test-thread', events: [],
@@ -149,6 +150,38 @@ test('跳过功能验收保留独立状态，未通过或没有验收记录时�
   }))
   assert.match(failed, /重试/)
   assert.match(failed, /跳过功能验收/)
+})
+
+test('功能验收失败建议只用于本次重验，原快速重试与首次选择不携带建议', async () => {
+  const restore = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  const decisions: Array<{ decision: string; advice?: string }> = []
+  let quickRetries = 0
+  try {
+    await act(async () => {
+      mounted = create(createElement(PageDevelopmentFlow, {
+        flow: { stage: 'feature_verification', action: 'verify', status: 'failed', failureReason: '验收中断' },
+        onAction: () => { quickRetries++ },
+        onVerificationDecision: async (decision, advice) => { decisions.push({ decision, advice }); return true },
+        onUnitTestDecision: async () => true
+      }))
+    })
+    await act(async () => mounted!.root.findByType(RetryAdviceControls).props.onSubmit('核对空状态'))
+    assert.deepEqual(decisions, [{ decision: 'run', advice: '核对空状态' }])
+    await act(async () => mounted!.root.findByType(AgentErrorCard).props.onRetry())
+    assert.equal(quickRetries, 0, '验收快速重试仍走原 run 决策')
+    assert.deepEqual(decisions, [
+      { decision: 'run', advice: '核对空状态' }, { decision: 'run', advice: undefined }
+    ])
+  } finally {
+    await act(async () => mounted?.unmount())
+    restore()
+  }
+  const initial = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    flow: { stage: 'feature_verification', action: 'verify', status: 'pending' },
+    onAction: () => undefined, onVerificationDecision: async () => true
+  }))
+  assert.doesNotMatch(initial, /补充建议/)
 })
 
 test('本次已验完即显示完成勾，其他页面的等待状态不覆盖本次通过、核对或跳过', () => {

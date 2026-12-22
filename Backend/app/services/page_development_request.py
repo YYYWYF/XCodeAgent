@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.build_task_repair import MAX_BUILD_TASK_ADVICE_LENGTH
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.page_development_files import (
     page_build_record, page_development_flow, page_generation_candidates, page_pending_plan, page_scope,
@@ -51,6 +52,7 @@ class PageDevelopmentRequest(ArtifactDevelopmentTarget):
     draftDigest: str | None = None
     taskId: str | None = Field(default=None, min_length=1)
     sourceRunId: str | None = Field(default=None, min_length=1)
+    retryAdvice: str | None = Field(default=None, max_length=MAX_BUILD_TASK_ADVICE_LENGTH)
     reviewVerificationId: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     verificationDecision: Literal["run", "skip"] | None = None
     unitTestDecision: Literal["run", "skip"] | None = None
@@ -67,7 +69,12 @@ class PageDevelopmentRequest(ArtifactDevelopmentTarget):
 
     @model_validator(mode="after")
     def validate_retry(self):
-        """单项和批量重试绑定眼前执行；批量目标由服务端筛选，不接受任务列表。"""
+        """单项重试和功能重验绑定眼前执行，建议不得用于批量、跳过或人工核对。"""
+        allowed_advice = self.action == "retry_task" or (
+            self.action == "verify" and self.verificationDecision == "run" and not self.reviewVerificationId
+        )
+        if self.retryAdvice is not None and not allowed_advice:
+            raise ValueError("只有单任务重试或重新执行功能验收可以提交建议。")
         if self.action == "retry_task":
             if not self.taskId or not self.sourceRunId:
                 raise ValueError("任务重试需要任务 ID 和来源执行 ID。")
@@ -93,8 +100,22 @@ class PageDevelopmentRequest(ArtifactDevelopmentTarget):
         return self
 
 
+def _verification_retry_guidance(request: PageDevelopmentRequest, flow: dict, execution: dict):
+    """只为失败重验或已有报告的重新验收准备建议，首次运行和人工核对保持原流程。"""
+    if not (request.retryAdvice or "").strip():
+        return None
+    has_report = flow.get("status") == "blocked" and isinstance(flow.get("verification"), dict)
+    if flow.get("status") != "failed" and not has_report:
+        raise ValueError("只有功能验收失败或已有报告的重新验收可以提交建议。")
+    from app.services.retry_guidance import prepare_retry_guidance
+    return prepare_retry_guidance(
+        "feature_verification", request.retryAdvice,
+        flow.get("failureReason") or (execution.get("progress") or {}).get("error"),
+    )
+
+
 def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
-    """重新读取当前成果后选择入口；返回值只进入本轮原有 Workflow 字段。"""
+    """重新读取当前成果后选择入口，并准备仅本次运行可用的单任务建议。"""
     request = PageDevelopmentRequest.model_validate(raw)
     root = Path(workspace).expanduser().resolve()
     from app.protocols.workflow.run_control import workflow_run_registry
@@ -182,14 +203,17 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
         if record:
             execution, bound = record
             if task_retry:
-                from app.services.build_task_retry_queue import resolve_task_retry_ids
+                from app.services.build_task_retry_queue import prepare_build_task_retry_advice, resolve_task_retry_ids
                 if execution["execution_run_id"] != request.sourceRunId:
                     raise ValueError("任务已有新的执行结果，请刷新后重试。")
                 # 批量不传 taskId，复用原批量重试的资格、范围裁剪与确认门。
-                selected = resolve_task_retry_ids({**fields, **(execution.get("progress") or {}),
-                    "build_task_plan": bound}, request.taskId)
+                retry_state = {**fields, **(execution.get("progress") or {}), "build_task_plan": bound}
+                selected = resolve_task_retry_ids(retry_state, request.taskId)
+                text = (request.retryAdvice or "").strip()
+                advice = prepare_build_task_retry_advice(retry_state, request.taskId, text) if request.taskId and text else None
                 return "build", {**fields, "build_task_plan": load_confirmed_build_task_plan(root),
-                    "retry_source_run_id": request.sourceRunId, "build_retry_task_ids": sorted(selected)}
+                    "retry_source_run_id": request.sourceRunId, "build_retry_task_ids": sorted(selected),
+                    **({"build_task_retry_advice": advice} if advice else {})}
             if request.action in {"verify", "unit_test"}:
                 # 重验和人工核对也会直接进入单测，必须恢复本页 Build 使用的原计划与结果。
                 restored = {key: value for key, value in (execution.get("progress") or {}).items()
@@ -202,10 +226,12 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
                     if request.reviewVerificationId and (flow.get("status") != "blocked"
                             or flow["verification"]["id"] != request.reviewVerificationId):
                         raise ValueError("验收结果已变化，请刷新后重新核对。")
+                    guidance = _verification_retry_guidance(request, flow, execution)
                     return "feature_verification", {**completed,
                         "verification_decision": request.verificationDecision or "",
                         "review_verification_id": request.reviewVerificationId or "",
-                        "unit_test_decision": "", "unit_test_gate_passed": False}
+                        "unit_test_decision": "", "unit_test_gate_passed": False,
+                        **({"retry_guidance": guidance} if guidance else {})}
                 unit_status = progress.unit_test_status if progress else "pending"
                 passed = unit_status in {"completed", "skipped"}
                 if passed and request.unitTestDecision is not None:

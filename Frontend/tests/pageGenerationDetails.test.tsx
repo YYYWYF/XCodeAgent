@@ -2,6 +2,7 @@ import { emptyPageDetails, emptyPageCatalog } from './pageArtifactFixtures'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
+import { Input } from 'antd'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import PageArtifactOverview from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactOverview'
 import { BuildExecutionTaskList } from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard/BuildExecutionTaskList'
@@ -155,7 +156,8 @@ test('原完整卡片保留文件和验收详情，重试只传任务 ID，修�
   /** 使用原 Provider 的动作协议记录单任务选择和草稿确认身份。 */
   const repair: RepairTaskAction = async (...args) => {
     repairs.push(args)
-    return args[1] === 'generate' ? draft : null
+    return args[1] === 'generate' ? draft : args[1] === 'regenerate'
+      ? { ...draft, draftDigest: 'b'.repeat(64) } : null
   }
   /** 从当前原卡片中查找可见操作，不能用页面级继续开发替代。 */
   const button = (label: string): ReactTestInstance => mounted!.root.findAllByType('button')
@@ -181,8 +183,21 @@ test('原完整卡片保留文件和验收详情，重试只传任务 ID，修�
     assert.equal(repairs[0][0], 'failed')
     assert.equal(repairs[0][1], 'generate')
     assert.ok(JSON.stringify(mounted!.toJSON()).includes('修复方案 · 等待确认'))
+    await act(async () => button('放弃修复').props.onClick())
+    assert.deepEqual(repairs[1], ['failed', 'discard', undefined, draft.draftDigest])
+    await act(async () => button('补充建议').props.onClick())
+    /** 只在已展开的修复方案编辑器中输入本次建议。 */
+    const input = () => mounted!.root.findByType(Input.TextArea)
+    await act(async () => input().props.onChange({ target: { value: ' 核对空值 ' } }))
+    await act(async () => button('生成修复方案').props.onClick())
+    assert.deepEqual(repairs[2], ['failed', 'generate', '核对空值', undefined])
+    await act(async () => button('补充建议').props.onClick())
+    await act(async () => input().props.onChange({ target: { value: ' 再核对边界条件 ' } }))
+    await act(async () => button('重新生成修复方案').props.onClick())
+    assert.deepEqual(repairs[3], ['failed', 'regenerate', '再核对边界条件', draft.draftDigest])
+    assert.equal(repairs.length, 4, '生成和重新生成都不会自动确认')
     await act(async () => button('确认并执行').props.onClick())
-    assert.deepEqual(repairs[1], ['failed', 'confirm', undefined, draft.draftDigest])
+    assert.deepEqual(repairs[4], ['failed', 'confirm', undefined, 'b'.repeat(64)])
     assert.equal(tasks[0].status, 'completed')
   } finally {
     await act(async () => mounted?.unmount())

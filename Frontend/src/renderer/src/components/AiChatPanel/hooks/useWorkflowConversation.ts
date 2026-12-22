@@ -321,14 +321,15 @@ type UseWorkflowConversationResult = {
     sessionIdentity: SessionIdentity
   ) => Promise<boolean>
   handleExecuteRecoveryAction: (
-    recovery: ExecutionRecoveryCandidate
+    recovery: ExecutionRecoveryCandidate,
+    retryAdvice?: string
   ) => Promise<boolean>
   handleEndPlan: (runId?: string, identity?: SessionIdentity) => Promise<boolean>
   handleResumePlan: (
     workflowDebug?: WorkflowDebugOptions,
     authorizationAction?: string
   ) => Promise<void>
-  handleRetryCodeReview: () => Promise<void>
+  handleRetryCodeReview: (retryAdvice?: string) => Promise<void>
   handleRetryBuildTask: (messageId: number, taskId?: string) => Promise<void>
   handleRepairBuildTask: (messageId: number, ...args: Parameters<RepairTaskAction>) => ReturnType<RepairTaskAction>
   handleSend: (
@@ -376,7 +377,7 @@ type UseWorkflowConversationResult = {
   recoveryRunning: boolean
   recoveryError?: string
   refreshExecutionRecoveryLifecycle: (fresh?: boolean) => Promise<boolean>
-  retryCurrentRecovery: () => Promise<boolean>
+  retryCurrentRecovery: (retryAdvice?: string) => Promise<boolean>
 }
 
 /** 从 Workflow 快照中读取最近一次页面选择，作为确认继续时的兜底上下文。 */
@@ -867,7 +868,8 @@ export function useWorkflowConversation({
 
   /** 只提交 Backend 签发的当前恢复动作，缺少 action identity 时保持 fail closed。 */
   const handleExecuteRecoveryAction = async (
-    recovery: ExecutionRecoveryCandidate
+    recovery: ExecutionRecoveryCandidate,
+    retryAdvice?: string
   ): Promise<boolean> => {
     const latestRecovery = executionRecoveryForSession(
       applicationLifecycleRef.current,
@@ -908,7 +910,8 @@ export function useWorkflowConversation({
         executionRecovery: {
           action: 'execute',
           incidentId: actionPlan.incidentId,
-          actionId: primaryAction.actionId
+          actionId: primaryAction.actionId,
+          ...(retryAdvice?.trim() ? { retryAdvice: retryAdvice.trim() } : {})
         },
         executionThreadId: recovery.threadId,
         sessionIdentity,
@@ -1174,7 +1177,7 @@ export function useWorkflowConversation({
   }, [applicationLifecycle, activeSession?.key])
 
   /** 单次点击先刷新 durable truth，再执行 Backend 当前允许的恢复或重新判断失败。 */
-  const retryCurrentRecovery = async (): Promise<boolean> => {
+  const retryCurrentRecovery = async (retryAdvice?: string): Promise<boolean> => {
     if (recoveryRetryRequestRef.current || loading || recoveringSourceRunId) {
       return false
     }
@@ -1225,7 +1228,7 @@ export function useWorkflowConversation({
       }
       if (recovery.recoveryActionPlan.status === 'recoverable') {
         // 等待恢复流真正收口后才清理恢复身份；直接返回 Promise 会提前执行 finally。
-        return await handleExecuteRecoveryAction(recovery)
+        return await handleExecuteRecoveryAction(recovery, retryAdvice)
       }
       if (recovery.recoveryActionPlan.status !== 'needs_attention') return false
       setRecoveringSourceRunId(recovery.sourceRunId)
@@ -1233,7 +1236,8 @@ export function useWorkflowConversation({
         return await sendWorkflowMessage('重试', {
           executionRecovery: {
             action: 'retry_current_failure',
-            sourceRunId: recovery.sourceRunId
+            sourceRunId: recovery.sourceRunId,
+            ...(retryAdvice?.trim() ? { retryAdvice: retryAdvice.trim() } : {})
           },
           executionThreadId: recovery.threadId,
           sessionIdentity: activeSession,
@@ -2683,7 +2687,7 @@ export function useWorkflowConversation({
   }
 
   /** 在原审查会话和执行范围内重新调用失败的扫描或修复模型子步骤。 */
-  const handleRetryCodeReview = async (): Promise<void> => {
+  const handleRetryCodeReview = async (retryAdvice?: string): Promise<void> => {
     if (!activeWorkflow || !workflowCodeReviewRetry(activeWorkflow) || loading || workspaceBusy) {
       return
     }
@@ -2697,7 +2701,8 @@ export function useWorkflowConversation({
       selectedPageId: workflowSelectedPageId(activeWorkflow) || selectedPageId,
       buildExecutionScope: activeWorkflow.summary.buildExecutionScope,
       titleFrom: '重试代码审查',
-      workflowAction: 'retry_code_review'
+      workflowAction: 'retry_code_review',
+      ...(retryAdvice?.trim() ? { retryAdvice: retryAdvice.trim() } : {})
     })
   }
 

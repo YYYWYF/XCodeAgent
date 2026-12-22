@@ -187,6 +187,73 @@ def _endpoint_status(
     return "unchanged" if _endpoint_content(contract, endpoint) == _endpoint_content(previous, old_endpoint) else "modified"
 
 
+def _has_development_evidence(
+    workspace: str | Path,
+    technical_plan: dict[str, Any],
+    target_type: str,
+    target_id: str,
+    contract_id: str | None = None,
+) -> bool:
+    """首轮删除只有存在真实开发证据时才保留清理，避免重放纯规划增删。"""
+    from app.services.application_lifecycle import load_application_lifecycle
+
+    root = Path(workspace).expanduser().resolve()
+    try:
+        lifecycle = load_application_lifecycle(root)
+    except (OSError, ValueError):
+        # 证据不可读时保守保留清理入口，不能把可能已存在的代码静默遗弃。
+        return True
+    if lifecycle is not None:
+        artifacts = lifecycle.development_artifacts
+        progress = (
+            artifacts.entities.get(target_id) if target_type == "entity"
+            else artifacts.pages.get(target_id) if target_type == "page"
+            else (artifacts.endpoints.get(contract_id or "") or {}).get(target_id)
+        )
+        if progress is not None and progress.initial_development_status in {"completed", "in_progress"}:
+            return True
+        if any(
+            execution.development_target is not None
+            and execution.development_target.type == target_type
+            and (
+                execution.development_target.page_id == target_id
+                or execution.development_target.entity_id == target_id
+                or execution.development_target.endpoint_id == target_id
+            )
+            for execution in lifecycle.active_executions.values()
+        ):
+            return True
+    if target_type == "entity":
+        return any(
+            isinstance(detail, dict) and detail.get("entity_id") == target_id
+            and detail.get("status") == "confirmed"
+            for detail in technical_plan.get("entity_detail_plans") or []
+        )
+    try:
+        if target_type == "page":
+            from app.services.page_deletion import preview_page_deletion
+
+            preview = preview_page_deletion(root, target_id)
+            if preview.directories or preview.route_entries or preview.referenced_by:
+                return True
+        else:
+            from app.services.endpoint_deletion import preview_endpoint_deletion
+
+            preview = preview_endpoint_deletion(root, contract_id or "", target_id)
+            if preview.removable:
+                return True
+        from app.services.page_development_files import page_build_record
+
+        record = page_build_record(root, target_id, contract_id if target_type == "endpoint" else None)
+        progress = (record[0].get("progress") or {}) if record else {}
+        return bool(progress.get("build_results")) or any(
+            task.get("status") in {"running", "completed", "failed", "already_satisfied"}
+            for task in progress.get("tasks") or []
+        )
+    except (OSError, ValueError):
+        return True
+
+
 def build_development_change_snapshot(
     workspace: str | Path, *, technical_plan: dict[str, Any], product_plan: dict[str, Any],
 ) -> dict[str, Any]:
@@ -195,10 +262,13 @@ def build_development_change_snapshot(
     baseline = drop_generated_fields(read_technical_plan_carryover(workspace) or {})
     current = drop_generated_fields(technical_plan)
     base_entities = _records(baseline, "entities", "id")
-    entities = {
-        key: _changed(record, base_entities.get(key))
-        for key, record in _records(current, "entities", "id").items()
-    }
+    entities = {}
+    for key, record in _records(current, "entities", "id").items():
+        previous = base_entities.get(key)
+        if (_status(record) == "deleted" and previous is None
+                and not _has_development_evidence(workspace, current, "entity", key)):
+            continue
+        entities[key] = _changed(record, previous)
     for key in base_entities:
         entities.setdefault(key, "deleted")
     endpoints: dict[str, dict[str, str]] = {}
@@ -206,10 +276,17 @@ def build_development_change_snapshot(
     for key, contract in _records(current, "api_contracts", "id").items():
         previous = base_contracts.get(key)
         old_endpoints = _records(previous or {}, "endpoints", "id")
-        endpoints[key] = {
-            endpoint_id: _endpoint_status(contract, endpoint, previous, old_endpoints.get(endpoint_id))
-            for endpoint_id, endpoint in _records(contract, "endpoints", "id").items()
-        }
+        current_endpoints = {}
+        for endpoint_id, endpoint in _records(contract, "endpoints", "id").items():
+            if ((_status(contract) == "deleted" or _status(endpoint) == "deleted")
+                    and (previous is None or endpoint_id not in old_endpoints)
+                    and not _has_development_evidence(workspace, current, "endpoint", endpoint_id, key)):
+                continue
+            current_endpoints[endpoint_id] = _endpoint_status(
+                contract, endpoint, previous, old_endpoints.get(endpoint_id),
+            )
+        if current_endpoints or previous is not None or _status(contract) != "deleted":
+            endpoints[key] = current_endpoints
         for endpoint_id in old_endpoints:
             endpoints[key].setdefault(endpoint_id, "deleted")
     for key, contract in base_contracts.items():
@@ -222,6 +299,10 @@ def build_development_change_snapshot(
     for key, page in _records(product_plan, "pages", "pageId").items():
         old_product = (carried.get(key) or {}).get("development_page")
         previous = base_pages.get(key)
+        deleting = _status(page) == "deleted" or _status(technical_pages.get(key)) == "deleted"
+        if (deleting and old_product is None and previous is None
+                and not _has_development_evidence(workspace, current, "page", key)):
+            continue
         status = _changed(page, old_product)
         if _status(technical_pages.get(key)) == "deleted":
             status = "deleted"

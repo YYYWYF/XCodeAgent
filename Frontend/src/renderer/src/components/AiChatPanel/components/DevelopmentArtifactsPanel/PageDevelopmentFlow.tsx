@@ -21,6 +21,7 @@ import './PageDevelopmentFlow.less'
 import type { DevelopmentProcessTarget } from '../../../../service/developmentProcess'
 import { useDevelopmentProcess } from '../../hooks/useDevelopmentProcess'
 import { useTaskPlanAutoOpen } from '../../hooks/useTaskPlanAutoOpen'
+import RetryAdviceControls from '../RetryAdviceControls'
 import FeatureVerification from './FeatureVerification'
 import PageDevelopmentProcess from './PageDevelopmentProcess'
 import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
@@ -61,7 +62,7 @@ export default function PageDevelopmentFlow({
   disabledReason?: string
   submitting?: boolean
   onReviewVerification?: (id: string) => void
-  onVerificationDecision?: (decision: 'run' | 'skip') => Promise<boolean>
+  onVerificationDecision?: (decision: 'run' | 'skip', advice?: string) => Promise<boolean>
   onUnitTestDecision?: (decision: 'run' | 'skip') => Promise<boolean>
   onUnitTestDecisionVisibilityChange?: (visible: boolean) => void
   prerequisiteBinding?: PagePrerequisiteBindingProps
@@ -204,7 +205,10 @@ export default function PageDevelopmentFlow({
   // 待核对的操作紧跟验收清单，失败时仍交由当前步骤的错误卡提供重试。
   const review = showCurrent && !process && !showErrorRetry && stage === 'feature_verification' &&
     flow.status === 'blocked' && flow.action === 'verify' && report ? {
-      onRerun: onAction,
+      onRerun: (advice?: string) => {
+        if (onVerificationDecision) void onVerificationDecision('run', advice)
+        else onAction()
+      },
       onConfirm: onReviewVerification ? () => onReviewVerification(report.id) : undefined,
       disabledReason,
       submitting
@@ -398,6 +402,10 @@ export default function PageDevelopmentFlow({
               <p className={cx('page-development-caption')}>
                 重新生成后仍需你确认，才会开始开发。
               </p>
+            )}
+            {verificationChoice && flow.status === 'failed' && (
+              <RetryAdviceControls actionLabel="重新验收" disabled={Boolean(disabledReason) || submitting}
+                onSubmit={(advice) => { void verificationChoice('run', advice) }} />
             )}
             {disabledReason && <p className={cx('page-development-caption')}>{disabledReason}</p>}
           </div>

@@ -97,10 +97,14 @@ test('重新生成时隐藏原文入口及已打开的上一版正文，结束�
   })
   /** 只检查文档工具栏，忽略正文内的其他操作。 */
   const actions = () => view.root.findByType('header').findAllByType('button')
+  const panelClass = () => String(view.root.findAllByType('div')[0].props.className)
+  assert.doesNotMatch(panelClass(), /source-open/)
   act(() => actions()[0].props.onClick())
   assert.equal(view.root.findByType('textarea').props.value, props.content)
+  assert.match(panelClass(), /source-open/)
   act(() => view.update(createElement(DocPanel, { ...props, sourceBlocked: true })))
   assert.equal(actions().length, 0)
+  assert.doesNotMatch(panelClass(), /source-open/)
   assert.equal(view.root.findAllByType('textarea').length, 0)
   act(() => view.update(createElement(DocPanel, {
     ...props, requirementSpec: { confirmation_status: 'confirmed', sourceSha256: 'new' }

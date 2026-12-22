@@ -176,8 +176,9 @@ export default function EndpointArtifactOverview({
         <PageArtifactTasks overview={overview} runtime={runtime} onReload={reload}
           disabled={Boolean(disabledReason) || submitting}
           onRetry={overview.flow?.action === 'continue_build' && overview.buildExecutionRunId
-            ? (taskId) => onAction({ ...target, action: 'retry_task', taskId,
-                sourceRunId: overview.buildExecutionRunId || '' }, endpoint.name, 'build') : undefined} />
+            ? (taskId, retryAdvice) => onAction({ ...target, action: 'retry_task', taskId,
+                sourceRunId: overview.buildExecutionRunId || '', ...(retryAdvice ? { retryAdvice } : {}) },
+              endpoint.name, 'build') : undefined} />
         <PageArtifactFiles files={overview.files} error={issues.tasks} onShowFiles={onShowFiles} />
       </div>
     </article>

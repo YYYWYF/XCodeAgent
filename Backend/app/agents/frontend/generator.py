@@ -25,6 +25,7 @@ from app.config import Settings
 from app.services.build_invocation_failure import classify_invocation_failure, invocation_failure_report
 from app.services.run_workers import is_run_cancelled_error
 from app.services.build_result_coordinator import create_agent_task_results
+from app.services.build_task_retry_queue import build_task_retry_advice_prompt
 
 
 def _scoped_generation_prompt(packets: list[dict]) -> str:
@@ -150,7 +151,7 @@ def _invoke_live_frontend_agent(
                     tasks=tasks,
                     page_template=page_template,
                     ui_designs=ui_designs,
-                )),
+                )) + build_task_retry_advice_prompt(tasks),
             }
         ]
     }

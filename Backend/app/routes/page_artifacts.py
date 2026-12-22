@@ -28,7 +28,8 @@ def page_artifacts_capabilities() -> dict[str, Any]:
     return {"endpoint": "/page-artifacts/run", "transport": "ag-ui-sse", "actions": ["get", "abandon", "check_prerequisites"],
             "customEventName": "page-artifact", "stateSnapshotKey": "pageArtifact",
             "targets": ["page", "endpoint"], "pageAcceptanceCriteriaFields": ["id", "title"],
-            "pageAcceptanceCriteriaOptionalFields": ["waitingFor", "verificationPage", "result"]}
+            "pageAcceptanceCriteriaOptionalFields": ["waitingFor", "verificationPage", "result"],
+            "taskRetryAdviceAvailableField": "overview.tasks[].retryAdviceAvailable"}
 
 
 @page_artifacts_router.post("/run")

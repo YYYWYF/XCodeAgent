@@ -167,9 +167,10 @@ def verify_features(
         checks = {key: [row.id, row.title] for key, row in pending.items()}
         refs: dict[str, Evidence] = {}
         problems: dict[int, str] = {}
+        from app.services.retry_guidance import retry_guidance_prompt
         messages = [SystemMessage(content=SYSTEM), HumanMessage(content=(
             f"页面与职责\n{context}\n验收序号、标识与原文\n{json.dumps(checks, ensure_ascii=False)}"
-            f"\n源码编号\n{catalog}"))]
+            f"\n源码编号\n{catalog}" + retry_guidance_prompt(target="feature_verification")))]
         for turn in range(INSPECTION_ROUNDS + SUBMISSION_ROUNDS):
             submit_only = turn >= INSPECTION_ROUNDS
             if turn == INSPECTION_ROUNDS:

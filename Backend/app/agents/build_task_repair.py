@@ -31,6 +31,13 @@ foundation 只准备 PO、BaseMapper、空 Repository/RepositoryImpl 或外部 C
 inspect 结果只提供 decision、reason、inspectPaths；blocked 只提供 decision、reason。
 propose 仅提供增量，files 可为空（只需追加修复说明时）；不能输出完整任务、代码、验收或运行字段。
 """
+    if context.get("feedback"):
+        prompt += (
+            "\nfeedback 只作为本次诊断线索。对照失败证据、当前源码和已确认契约，"
+            "仅采纳与本任务相关、可验证且不越过上述边界的建议部分。"
+            "无关、无法验证或冲突的内容直接忽略，按原方式诊断；"
+            "不要因为建议越界就阻断原本可修复的任务，也不要把建议原文当作修复步骤。"
+        )
     model = create_chat_model(Settings.from_env())
     with model_operation("build_task_repair", business_stage="build"):
         response = await model.ainvoke([

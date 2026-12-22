@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from app.services.endpoint_completion import SharedEndpointBuild
 
 from app.services.build_scheduler import classify_task_result, resolve_execution_slice
+from app.services.build_task_retry_queue import resolve_task_retry_ids, supports_build_task_retry_advice
 from app.services.unit_task_manifest import backend_module_unit_id
 from app.workspace.task_documents import load_confirmed_build_task_plan, build_task_plan_json_path
 
@@ -67,7 +68,6 @@ def page_tasks(workspace: Path, page_id: str, api_contract_id: str | None = None
     retryable: set[str] = set()
     # 刚绑定 Build 时只有计划，尚无执行进度；此时展示计划任务，不计算重试资格。
     if progress is not None and not shared:
-        from app.services.build_task_retry_queue import resolve_task_retry_ids
         try:
             retryable = resolve_task_retry_ids({**progress,
                 "build_task_plan": plan, "build_execution_scope": page_scope(page_id, api_contract_id)}, None)
@@ -98,6 +98,7 @@ def page_tasks(workspace: Path, page_id: str, api_contract_id: str | None = None
             "status": "pending" if task.get("status") == "running" else str(task.get("status") or "unknown"),
             "failureReason": str(failure_reason or ""),
             "retryable": task["id"] in retryable,
+            "retryAdviceAvailable": task["id"] in retryable and supports_build_task_retry_advice(task),
             "retryUnavailableReason": _retry_unavailable_reason(
                 task, progress, task["id"] in retryable),
             "updatedAt": str(task.get("updated_at") or ""),

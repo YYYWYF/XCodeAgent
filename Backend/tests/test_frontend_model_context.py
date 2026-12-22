@@ -9,6 +9,7 @@ from unittest.mock import patch
 from app.agents.frontend.generator import _invoke_live_frontend_agent
 from app.agents.frontend.model_context import INITIAL_TASKS_ID, project_frontend_model_context, project_frontend_model_packet
 from app.agents.frontend.task_packet import API, PAGE, SHARED
+from app.services.build_task_retry_queue import BuildTaskRetryAdvice, bind_build_task_retry_advice
 
 ENTRY = "/frontend/src/pages/Orders/index.tsx"
 STYLE = "/frontend/src/pages/Orders/style.less"
@@ -231,3 +232,26 @@ class FrontendModelContextTests(unittest.TestCase):
                     self.assertNotIn("pages", implementation)
                     self.assertNotIn("page_implementation_contracts", implementation)
                     self.assertEqual(implementation["api_contracts"], packet["implementation_contract"]["api_contracts"])
+
+    def test_retry_advice_is_appended_only_for_matching_frontend_task(self):
+        """仅追加本次建议数据，模型原任务包及派发授权保持不变。"""
+        packet = _packet()
+        scope = SimpleNamespace(packets=[packet])
+        args = dict(project_plan={}, build_task_plan={}, tasks=[{"id": "orders"}], workspace=None,
+                    selected_skill_names=None, scope=scope)
+        advice = BuildTaskRetryAdvice("orders", "核对空值和错误态", "上次输出截断")
+        with patch("app.agents.create_agent_bundle"), patch(
+            "app.agents.frontend.generator.invoke_agent_with_tool_activity", return_value="done",
+        ) as invoke:
+            _invoke_live_frontend_agent(**args)
+            with bind_build_task_retry_advice(advice):
+                _invoke_live_frontend_agent(**args)
+                _invoke_live_frontend_agent(**{**args, "tasks": [{"id": "another"}]})
+        baseline, guided, another = [call.args[1]["messages"][0]["content"] for call in invoke.call_args_list]
+        self.assertEqual(another, baseline)
+        self.assertTrue(guided.startswith(baseline))
+        self.assertIn("不相关", guided.replace("无关", "不相关"))
+        self.assertEqual(json.loads(guided.splitlines()[-1]), {
+            "task_id": "orders", "previous_failure": advice.previous_failure, "user_advice": advice.text,
+        })
+        self.assertEqual(packet, _packet())

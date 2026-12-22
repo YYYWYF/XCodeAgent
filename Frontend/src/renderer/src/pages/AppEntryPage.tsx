@@ -306,8 +306,8 @@ function AppEntryContent(): JSX.Element {
                   planningRuntimeController.saveRequirementSpec(activeApplication.id, spec)
                 }
                 onStopPlanning={() => planningRuntimeController.stop(activeApplication.id)}
-                onRetryPlanning={() =>
-                  planningRuntimeController.retryCurrentFailure(activeApplication.id)}
+                onRetryPlanning={(retryAdvice) =>
+                  planningRuntimeController.retryCurrentFailure(activeApplication.id, retryAdvice)}
                 onReconcilePlanning={() => {
                   void planningRuntimeController.reconcileCurrentState(activeApplication.id).catch(console.error)
                 }}

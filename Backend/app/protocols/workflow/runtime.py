@@ -103,6 +103,8 @@ from app.services.execution_recovery import (
 )
 from app.services.execution_failure_classifier import sanitize_failure_diagnostic
 from app.services.execution_recovery_executor import NativeRecoveryRuntimeContext, WorkflowReentryExecutor
+from app.services.build_task_retry_queue import bind_build_task_retry_advice
+from app.services.retry_guidance import bind_retry_guidance
 from app.services.node_recovery_context import bind_recovery_runtime
 from app.services.run_workers import bind_run_workers
 from app.services.technical_planning_output import OUTPUT_EVENT, TechnicalPlanningOutput
@@ -1328,10 +1330,12 @@ def build_workflow_ag_ui_stream(
 
                     try:
                         # ContextVar 只进入本次 producer；节点 wrapper 再限定首次目标调用。
-                        with bind_run_workers(run_id, str(workflow_inputs["workspace"] or "")), bind_recovery_runtime(
-                            native_recovery_context.node_recovery_context()
-                            if native_recovery_context is not None
-                            else None
+                        with (
+                            bind_run_workers(run_id, str(workflow_inputs["workspace"] or "")),
+                            bind_recovery_runtime(native_recovery_context.node_recovery_context()
+                                                  if native_recovery_context is not None else None),
+                            bind_build_task_retry_advice(workflow_inputs.get("build_task_retry_advice")),
+                            bind_retry_guidance(workflow_inputs.get("retry_guidance")),
                         ):
                             async for item in active_graph.astream(graph_input, **stream_kwargs):
                                 await queue.put(("item", item))

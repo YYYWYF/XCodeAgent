@@ -665,6 +665,7 @@ def _request_for_requirement_node(
 ) -> str:
     """为需求节点选择结构化交互中的明确请求，避免用阶段文本猜动作。"""
 
+    from app.services.retry_guidance import retry_guidance_prompt
     if state.get("workflow_scope") == "application_planning" and interaction:
         if interaction.get("action") == "answer":
             from app.services.requirement_clarification import requirement_clarification_request
@@ -690,9 +691,9 @@ def _request_for_requirement_node(
                 state.get("clarification") or {},
                 interaction.get("answers") or {},
                 "" if generated_resume_envelope else resume_request,
-            )
-        return str(interaction.get("request") or "").strip()
-    return str(state.get("request") or "")
+            ) + retry_guidance_prompt(target="requirements")
+        return (str(interaction.get("request") or "").strip()) + retry_guidance_prompt(target="requirements")
+    return str(state.get("request") or "") + retry_guidance_prompt(target="requirements")
 
 
 def _has_application_planning_revision_context(state: ProjectState) -> bool:

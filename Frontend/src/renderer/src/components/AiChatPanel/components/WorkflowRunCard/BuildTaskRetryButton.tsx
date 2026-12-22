@@ -1,16 +1,53 @@
 import {
   createContext,
   useContext,
+  useId,
   useRef,
   useState,
   type ReactElement,
   type ReactNode
 } from 'react'
-import { Button, Typography } from 'antd'
+import { Button, Input, Space, Typography } from 'antd'
 import type { WorkflowBuildExecutionTask } from '../../../../typings'
 import type { RepairTaskAction } from '../../../../service/buildTaskRepair'
+import { cx } from '../../../../utils'
+import './BuildTaskRetryNotice.less'
 
 type RetryAction = (taskId?: string) => Promise<void>
+
+const MAX_BUILD_TASK_ADVICE_LENGTH = 4000
+
+/** 在重试和修复方案入口使用同一份编辑器，留空时只提交原动作。 */
+export function BuildTaskAdviceForm({
+  actionLabel,
+  disabled,
+  onSubmit,
+  onCancel
+}: {
+  actionLabel: string
+  disabled?: boolean
+  onSubmit: (advice?: string) => void
+  onCancel: () => void
+}): ReactElement {
+  const id = useId()
+  const [advice, setAdvice] = useState('')
+  return (
+    <div className={cx('build-task-advice')}>
+      <label htmlFor={id}>指导建议（选填）</label>
+      <p id={`${id}-help`}>AI 会核对建议是否适用于当前任务。不相关或冲突的内容将被忽略；留空按原流程处理。</p>
+      <Input.TextArea id={id} aria-describedby={`${id}-help`} autoFocus rows={3}
+        value={advice} maxLength={MAX_BUILD_TASK_ADVICE_LENGTH} disabled={disabled}
+        placeholder="例如：上次失败可能与空值处理有关，请先核对已有实现。"
+        onChange={(event) => setAdvice(event.target.value)} />
+      <Space wrap>
+        <Button size="small" onClick={onCancel}>取消</Button>
+        <Button size="small" type="primary" disabled={disabled}
+          onClick={() => onSubmit(advice.trim() || undefined)}>{actionLabel}</Button>
+      </Space>
+    </div>
+  )
+}
+
 export const BuildTaskRetryContext = createContext<{
   retry?: RetryAction
   repair?: RepairTaskAction

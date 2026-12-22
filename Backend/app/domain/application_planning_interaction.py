@@ -51,6 +51,7 @@ class ApplicationPlanningInteraction(BaseModel):
         max_length=20000,
     )
     ui_action: dict[str, Any] | None = Field(default=None, alias="uiAction")
+    retry_advice: str = Field(default="", alias="retryAdvice", max_length=4000)
 
     @model_validator(mode="after")
     def validate_action_payload(self) -> "ApplicationPlanningInteraction":
@@ -78,6 +79,8 @@ class ApplicationPlanningInteraction(BaseModel):
                 raise ValueError("进入计划阶段动作不能携带 uiAction。")
         elif self.ui_action is not None:
             raise ValueError("只有 ui_action 可以携带 uiAction。")
+        if self.retry_advice and not self.is_technical_planning_retry():
+            raise ValueError("只有技术规划模型失败重试可以携带 retryAdvice。")
         return self
 
     def is_technical_planning_retry(self) -> bool:

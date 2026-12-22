@@ -33,6 +33,7 @@ from app.services.application_lifecycle import (
     create_application_lifecycle,
     write_application_lifecycle,
 )
+from app.services.planning_recovery_facts import PlanningRecoveryFacts, planning_continue_projection
 
 
 class ApplicationPlanningRecoveryProjectionTests(unittest.IsolatedAsyncioTestCase):
@@ -185,7 +186,8 @@ class ApplicationPlanningRecoveryProjectionTests(unittest.IsolatedAsyncioTestCas
                         boundary=boundary,
                     )
                 ),
-            }
+            },
+            next=(self.source.current_node,), tasks=(), config={},
         )
 
     async def _project(self, boundary: ApplicationPlanningRecoveryBoundary):
@@ -202,15 +204,9 @@ class ApplicationPlanningRecoveryProjectionTests(unittest.IsolatedAsyncioTestCas
                 "targetNode": self.source.current_node,
             },
         }
-        with (
-            patch(
-                "app.protocols.application_page_planning.FailureTargetResolver.resolve",
-                new=AsyncMock(return_value=object()),
-            ),
-            patch(
-                "app.services.business_node_retry.retry_action_plan",
-                new=AsyncMock(return_value=action_plan),
-            ),
+        with patch(
+            "app.services.business_node_retry.retry_action_plan",
+            new=AsyncMock(return_value=action_plan),
         ):
             return await _build_application_planning_recovery_projection(
                 workspace=str(self.workspace),
@@ -235,8 +231,41 @@ class ApplicationPlanningRecoveryProjectionTests(unittest.IsolatedAsyncioTestCas
             ApplicationPlanningRecoveryBoundary.INPUT_COMMITTED
         )
 
+        self.assertEqual(projection.classification, "failed")
+        self.assertTrue(projection.can_continue)
+        self.assertEqual(projection.reason_code, "FAILED_NODE_REENTRY_READY")
+        self.assertEqual(projection.message, "可以重试失败节点。")
+        self.assertEqual(
+            projection.recovery_action_plan["primaryAction"]["targetNode"],
+            self.source.current_node,
+        )
+
+    async def test_interrupted_planning_keeps_lightweight_continue_action(self) -> None:
+        """普通中断不进入失败动作规划器，也不开放失败重试建议。"""
+        source = self.source.model_copy(update={
+            "status": DurableExecutionStatus.INTERRUPTED,
+            "current_node": "requirements",
+            "failure": None,
+        })
+        facts = PlanningRecoveryFacts(
+            values={"active_run_id": source.run_id}, node="requirements",
+            snapshot=None, origin="checkpoint", source=source,
+        )
+        projection = await planning_continue_projection(facts, source.thread_id)
         self.assertEqual(projection.classification, "ready_to_continue")
         self.assertTrue(projection.can_continue)
+        self.assertEqual(projection.reason_code, "PLANNING_CHECKPOINT")
+        self.assertEqual(
+            projection.recovery_action_plan["primaryAction"],
+            {
+                "actionId": "continue-planning",
+                "kind": "retry_business_node",
+                "targetNode": "requirements",
+                "label": "继续生成",
+                "description": "生成已停止，可以继续生成，也可以输入新的要求。",
+                "requiresConfirmation": False,
+            },
+        )
 
     async def test_input_committed_changes_only_public_presentation(self) -> None:
         """同一 FAILED authority 的 action 不随 inputCommitted 展示事实变化。"""

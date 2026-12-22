@@ -104,6 +104,22 @@ class AssemblyTests(TestCase):
                   for row in manifest["defaultRoleAuthorization"]["roleResourceGrants"]}
         self.assertEqual(actual, {"employee": {"page_1", "page_1_save"}, "leader": {"reports"}})
 
+    def test_successful_modal_outcome_is_not_page_navigation(self):
+        """成功后打开当前页弹窗应保留为业务结果，未声明的页面跳转仍需拒绝。"""
+        raw = BRIEF.replace("   - 成功后：返回报销单并刷新", "   - 成功后：打开报销结果弹窗，展示申请编号")
+        doc = self.inspect(raw)
+        action = doc.index["pages"][0]["actions"][0]
+        self.assertEqual(action["type"], "business")
+        self.assertTrue(action["requiresConfirmation"])
+        self.assertFalse(action.get("steps"))
+        self.assertIn("- 业务操作 `save` 需确认 保存报销", doc.text)
+        self.assertIn("成功后打开报销结果弹窗，展示申请编号", doc.text)
+        self.assertIn("失败后保留输入", doc.text)
+        unresolved = raw.replace("打开报销结果弹窗，展示申请编号", "打开未声明页面")
+        bundle, errors = inspect_candidate(self.root, RepairDraft(unresolved, unresolved, ""))
+        self.assertIsNone(bundle)
+        self.assertTrue(any("操作格式无效" in error for error in errors))
+
     def test_only_unequivocal_step_can_authorize_parent(self):
         """只允许唯一写入加成功跳转映射到组合，不能把多步审批合并授权。"""
         steps = "  1. 业务操作 `submit` 保存，失败保留输入\n  2. 页面跳转 `back` 仅成功后返回 → `list_page`"

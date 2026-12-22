@@ -44,6 +44,7 @@ export type SendWorkflowMessageOptions = {
   technicalPlanningConversation?: import('./technicalPlanningConversation').TechnicalPlanningMessage
   editedRequirementSpec?: Record<string, unknown>
   requirementSpecFeedback?: string
+  retryAdvice?: string
   originalRequest?: string
   selectedSkillNames?: string[]
   selectedPageId?: string
@@ -65,8 +66,8 @@ export type SendWorkflowMessageOptions = {
   buildTaskRetry?: import('./buildTaskRetry').BuildTaskRetryRequest
   buildTaskRepair?: import('./buildTaskRepair').BuildTaskRepairRequest
   executionRecovery?:
-    | { action: 'execute'; incidentId: string; actionId: string }
-    | { action: 'retry_current_failure'; sourceRunId: string }
+    | ({ action: 'execute'; incidentId: string; actionId: string } & { retryAdvice?: string })
+    | ({ action: 'retry_current_failure'; sourceRunId: string } & { retryAdvice?: string })
     | { action: 'continue'; sourceRunId: string }
   onContent?: (content: string) => void
   onApplicationLifecycle?: (lifecycle: ApplicationLifecycle) => void
@@ -130,6 +131,7 @@ export function buildWorkflowForwardedProps(
     technicalPlanningConversation: options.technicalPlanningConversation,
     editedRequirementSpec: options.editedRequirementSpec,
     requirementSpecFeedback: options.requirementSpecFeedback,
+    retryAdvice: options.retryAdvice,
     originalRequest: options.originalRequest,
     selectedSkillNames: options.selectedSkillNames,
     selectedPageId: options.selectedPageId,

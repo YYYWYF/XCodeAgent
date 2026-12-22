@@ -92,6 +92,10 @@ class TechnicalPlanDiffTests(unittest.TestCase):
         self.assertEqual(confirmed, original)
 
         with tempfile.TemporaryDirectory() as workspace:
+            write_technical_plan_carryover(
+                workspace, source_branch="v1_0", plan=parse_source(render_source(baseline)),
+                markdown=render_source(baseline),
+            )
             snapshot = build_development_change_snapshot(
                 workspace, technical_plan=current, product_plan={"pages": []},
             )

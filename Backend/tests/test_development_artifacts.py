@@ -132,8 +132,34 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         self.assertNotIn("testEntryGate", json.loads((self.workspace / ".devagentstudio/application-lifecycle.json").read_text()))
         self.assertEqual(application_lifecycle_payload(state)["testEntryGate"]["total"], 3)
 
-    def test_snapshot_uses_final_plan_without_review_unchanged(self) -> None:
-        """首轮正式页面即使被审阅标未变更，开发快照仍独立判新增并保留删除目标。"""
+    def test_first_iteration_unbuilt_deletions_leave_development_catalog(self) -> None:
+        """首轮纯规划撤回项退出开发目录和测试门禁，最终有效页面仍正常保留。"""
+        self.product = {"confirmation_status": "confirmed", "pages": [{"pageId": "one"}]}
+        self.technical = {
+            "confirmation_status": "confirmed", "architecture": {},
+            "artifact_type": "technical-plan", "pages": [],
+            "entities": [{"id": "Greeting", "_change_status": "deleted"}],
+            "api_contracts": [{
+                "id": "greeting", "_change_status": "deleted",
+                "endpoints": [{"id": "greeting.get", "_change_status": "deleted"}],
+            }],
+        }
+        self.write_plans()
+        self.write_change_snapshot(pages={"one": "added"}, endpoints={}, entities={})
+        state = refresh_development_artifacts(self.workspace)
+        self.assertEqual(set(state.development_artifacts.pages), {"one"}, state.development_artifacts.catalog_error)
+        self.assertEqual(state.development_artifacts.endpoints, {})
+        self.assertEqual(read_test_entry_gate(state).total, 1)
+        self.write_change_snapshot(
+            pages={"one": "added"}, endpoints={"greeting": {"greeting.get": "deleted"}},
+            entities={"Greeting": "deleted"},
+        )
+        cleanup = refresh_development_artifacts(self.workspace)
+        self.assertIn("greeting", cleanup.development_artifacts.endpoints)
+        self.assertEqual(read_test_entry_gate(cleanup).total, 2)
+
+    def test_snapshot_uses_final_plan_without_replaying_unbuilt_deletions(self) -> None:
+        """首轮正式页面按最终有效内容新增，未开发删除墓碑不形成清理目标。"""
 
         from app.services.development_change_snapshot import change_snapshot_path, write_change_snapshot
         target = self.workspace / ".devagentstudio/display-source"
@@ -141,7 +167,7 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         plan = {"pages": [{"pageId": "one", "_change_status": "unchanged"}, {"pageId": "two", "_change_status": "deleted"}]}
         write_change_snapshot(target, technical_plan=plan, product_plan=plan)
         snapshot = json.loads(change_snapshot_path(target).read_text())
-        self.assertEqual(snapshot["pages"], {"one": "added", "two": "deleted"})
+        self.assertEqual(snapshot["pages"], {"one": "added"})
 
     def test_unmarked_final_plan_is_compared_and_invalid_identity_rejected(self) -> None:
         """开发 diff 接受无审阅标记正式版，坏目录仍必须拒绝。"""

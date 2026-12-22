@@ -1,9 +1,9 @@
-import { Button, Empty, Tag } from 'antd'
-import { CommentOutlined, FileTextOutlined, PictureOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
+import { Button, Empty, Input, Tag } from 'antd'
+import { CaretDownOutlined, CommentOutlined, FileTextOutlined, PictureOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 import { cx } from '../../../../utils'
-import type { WorkflowRunPayload } from '../../../../typings'
+import type { PlanningCatalogStatus, WorkflowRunPayload } from '../../../../typings'
 import { planningWorkflowPhase } from '../../../../service/applicationPlanningWorkflowState'
 import { workbenchPhaseForNode } from '../../../../workbenchPhase'
 import { listRequirementMaterials, type RequirementMaterialMetadata } from '../../../../service/requirementMaterials'
@@ -17,6 +17,8 @@ import './DesignArtifactWorkspace.less'
 type Props = {
   applicationId: string
   workspaceRoot?: string
+  planningCatalogStatus?: PlanningCatalogStatus
+  onPlanningCatalogRetry?: () => void
   workflow?: WorkflowRunPayload
   selection: DesignArtifactSelection
   onSelect: (selection: DesignArtifactSelection) => void
@@ -43,9 +45,14 @@ function pageStatus(status?: string): string {
   return labels[status || ''] || '待设计'
 }
 
+/** 按名称或稳定标识筛选设计目录，空查询保留全部产物。 */
+function matchesOutlineQuery(query: string, values: Array<string | undefined>): boolean {
+  return !query || values.some((value) => value?.toLocaleLowerCase().includes(query))
+}
+
 /** 以真实材料、文档和设计稿组织设计阶段，所有业务动作仍由原有确认组件承载。 */
-export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, workflow, selection, onSelect,
-  pages, requirementsConfirmed, conversationOpen, conversationPending = false, onOpenConversation,
+export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, planningCatalogStatus, onPlanningCatalogRetry,
+  workflow, selection, onSelect, pages, requirementsConfirmed, conversationOpen, conversationPending = false, onOpenConversation,
   onSkipUiDesign, skipUiDesignDisabled = false,
   designListInConfirmation = false, document, confirmation, notice }: Props): ReactElement {
   const [materials, setMaterials] = useState<RequirementMaterialMetadata[]>([])
@@ -53,6 +60,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
   const [error, setError] = useState<string>()
   const [revision, setRevision] = useState(0)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
+  const [outlineQuery, setOutlineQuery] = useState('')
   const identity = JSON.stringify([applicationId, workspaceRoot])
   const [materialsIdentity, setMaterialsIdentity] = useState('')
   useEffect(() => {
@@ -71,6 +79,11 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
     return () => controller.abort()
   }, [applicationId, workspaceRoot, identity, revision])
   const visibleMaterials = materialsIdentity === identity ? materials : []
+  const outlineKeyword = outlineQuery.trim().toLocaleLowerCase()
+  const filteredMaterials = visibleMaterials.filter((material) => matchesOutlineQuery(outlineKeyword, [material.name]))
+  const filteredPages = pages.filter((page) => matchesOutlineQuery(outlineKeyword, [page.name, page.pageId]))
+  const showDocument = matchesOutlineQuery(outlineKeyword, ['需求文档'])
+  const showDesignList = matchesOutlineQuery(outlineKeyword, ['设计清单', 'UI 设计稿'])
   const phase = planningWorkflowPhase(workflow)
   // 后续阶段的活动与输出只属于原计划会话，回切设计后不再展示或延续其转圈状态。
   const designActivityVisible = workbenchPhaseForNode(phase, undefined) === 'product'
@@ -84,26 +97,48 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
   const skipUiDesignLabel = pages.some((page) => ['confirmed', 'skipped'].includes(page.status || ''))
     ? '跳过剩余页面' : '跳过 UI 设计'
 
+  /** 刷新当前目录与需求材料，只重读文件，不启动或确认工作流。 */
+  const refreshArtifacts = (): void => {
+    setRevision((value) => value + 1)
+    onPlanningCatalogRetry?.()
+  }
+
   /** 每组展开状态只是本地浏览偏好，不改变当前产物和运行。 */
   const group = (key: string, label: string, content: ReactNode): ReactElement => (
-    <section className={cx('design-artifact-group')}>
-      <button type="button" className={cx('design-artifact-group-title')} aria-expanded={!collapsed[key]}
+    <section className={cx('design-artifact-group', 'outline-section')}>
+      <button type="button" className={cx('design-artifact-group-title', 'outline-section-heading')}
+        aria-expanded={!collapsed[key]}
         onClick={() => setCollapsed((current) => ({ ...current, [key]: !current[key] }))}>
-        <RightOutlined rotate={collapsed[key] ? 0 : 90} /><span>{label}</span>
+        <CaretDownOutlined className={cx(collapsed[key] && 'collapsed')} /><span>{label}</span>
       </button>
-      {!collapsed[key] ? content : null}
+      {!collapsed[key] ? <div className={cx('design-artifact-group-content', 'outline-tree')}>{content}</div> : null}
     </section>
   )
   /** 选择仅切换中央内容，不调用生成、确认、改绑或阶段交接。 */
-  const item = (target: DesignArtifactSelection, label: string, status?: string): ReactElement => (
-    <button type="button" key={designArtifactKey(target)} title={label}
-      className={cx('design-artifact-item', designArtifactKey(selection) === designArtifactKey(target) && 'is-selected')}
-      aria-current={designArtifactKey(selection) === designArtifactKey(target) ? 'page' : undefined}
-      onClick={() => onSelect(target)}>
-      {target.type === 'ui-design' ? <PictureOutlined /> : <FileTextOutlined />}
-      <span>{label}</span>{status ? <small>{status}</small> : null}
-    </button>
-  )
+  const item = (target: DesignArtifactSelection, label: string, status?: string): ReactElement => {
+    const selected = designArtifactKey(selection) === designArtifactKey(target)
+    const uiDesign = target.type === 'ui-design'
+    return (
+      <button type="button" key={designArtifactKey(target)} title={label}
+        className={cx('design-artifact-item', uiDesign ? 'outline-row' : 'document-row', selected && 'selected')}
+        aria-current={selected ? 'page' : undefined} onClick={() => onSelect(target)}>
+        {uiDesign ? <>
+          <span className={cx('outline-caret')} />
+          <span className={cx('outline-icon')}><PictureOutlined /></span>
+          <span className={cx('outline-copy')}>
+            <span className={cx('outline-label-row')}>
+              <span className={cx('outline-label')}>{label}</span>
+              {status ? <small className={cx('design-artifact-item-status')}>{status}</small> : null}
+            </span>
+          </span>
+        </> : <>
+          <FileTextOutlined aria-hidden="true" />
+          <span>{label}</span>
+          {status ? <small className={cx('design-artifact-item-status')}>{status}</small> : null}
+        </>}
+      </button>
+    )
+  }
   const conversationAction = selection.type !== 'material' ? (
     <Button icon={<CommentOutlined />} disabled={conversationOpen} onClick={onOpenConversation}>
       {conversationPending ? '查看待确认' : `修改${selection.type === 'document' ? '需求文档' : '设计稿'}`}
@@ -115,18 +150,34 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
     <div className={cx('design-artifact-workspace')}>
       <header className={cx('design-artifact-tabbar')}><span role="tab" aria-selected="true">应用产物</span></header>
       <div className={cx('design-artifact-body')}>
-        <nav className={cx('design-artifact-navigation')} aria-label="设计阶段应用产物">
-          <div className={cx('design-artifact-navigation-title')}>应用产物</div>
+        <nav className={cx('design-artifact-navigation', 'application-outline')} aria-label="设计阶段应用产物">
+          <div className={cx('catalog-search-row')}>
+            <Input allowClear aria-label="搜索材料、文档或设计稿" className={cx('session-search')}
+              prefix={<SearchOutlined />} placeholder="搜索材料、文档或设计稿" value={outlineQuery}
+              onChange={(event) => setOutlineQuery(event.target.value)} />
+            <Button aria-label="刷新应用产物" className={cx('catalog-refresh')} type="text"
+              icon={<ReloadOutlined />} title="刷新应用产物" loading={planningCatalogStatus?.loading}
+              disabled={planningCatalogStatus?.loading || !onPlanningCatalogRetry} onClick={refreshArtifacts} />
+          </div>
           {group('materials', '需求材料', <>
-            {loading ? <p role="status">正在读取材料…</p> : error ? <div role="alert"><p>{error}</p>
-              <Button size="small" icon={<ReloadOutlined />} onClick={() => setRevision((value) => value + 1)}>重新读取</Button></div>
-              : visibleMaterials.length ? visibleMaterials.map((material) => item({ type: 'material', materialId: material.materialId }, material.name))
-                : <p>暂无需求材料</p>}
+            {loading ? <div className={cx('outline-empty')} role="status">正在读取材料…</div> : error ? <div role="alert">
+              <div className={cx('outline-empty')}>{error}</div>
+              <Button size="small" icon={<ReloadOutlined />} onClick={() => setRevision((value) => value + 1)}>重新读取</Button>
+            </div> : <>
+              {filteredMaterials.map((material) => item({ type: 'material', materialId: material.materialId }, material.name))}
+              {visibleMaterials.length === 0 ? <div className={cx('outline-empty')}>暂无需求材料</div>
+                : filteredMaterials.length === 0 ? <div className={cx('outline-empty')}>没有匹配的材料</div> : null}
+            </>}
           </>)}
-          {group('documents', '文档', item({ type: 'document', key: 'requirement-spec' }, '需求文档', requirementsConfirmed ? '已确认' : '草稿'))}
+          {group('documents', '文档', showDocument
+            ? item({ type: 'document', key: 'requirement-spec' }, '需求文档', requirementsConfirmed ? '已确认' : '草稿')
+            : <div className={cx('outline-empty')}>没有匹配的文档</div>)}
           {group('designs', 'UI 设计稿', <>
-            {item({ type: 'ui-design' }, '设计清单')}
-            {pages.map((page) => page.pageId ? item({ type: 'ui-design', pageId: page.pageId }, page.name || page.pageId, pageStatus(page.status)) : null)}
+            {showDesignList ? item({ type: 'ui-design' }, '设计清单') : null}
+            {filteredPages.map((page) => page.pageId
+              ? item({ type: 'ui-design', pageId: page.pageId }, page.name || page.pageId, pageStatus(page.status)) : null)}
+            {!showDesignList && filteredPages.length === 0
+              ? <div className={cx('outline-empty')}>没有匹配的设计稿</div> : null}
           </>)}
         </nav>
         <main className={cx('design-artifact-main')} aria-label="当前设计产物">

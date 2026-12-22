@@ -72,7 +72,7 @@ class PlanningRecoveryFactsTests(unittest.IsolatedAsyncioTestCase):
         facts = await read_planning_facts(self.workspace, "thread", graph)
         self.assertEqual(facts.node, "requirements")
         self.assertEqual(facts.values["request"], "保留这次修改")
-        self.assertTrue(planning_continue_projection(facts, "thread").can_continue)
+        self.assertTrue((await planning_continue_projection(facts, "thread")).can_continue)
         payload = planning_fact_payload(facts, "thread")
         self.assertEqual(payload["status"], "stopped")
         self.assertNotIn("lifecycle", payload)
@@ -98,7 +98,7 @@ class PlanningRecoveryFactsTests(unittest.IsolatedAsyncioTestCase):
         await close_workflow_checkpointer_for_workspace(workspace=self.workspace)
         graph = await self.graph(review=True)
         facts = await read_planning_facts(self.workspace, "thread", graph)
-        projection = planning_continue_projection(facts, "thread")
+        projection = await planning_continue_projection(facts, "thread")
         self.assertTrue(facts.waiting)
         self.assertEqual(projection.classification, "awaiting_user")
         self.assertFalse(projection.can_continue)
@@ -139,7 +139,7 @@ class PlanningRecoveryFactsTests(unittest.IsolatedAsyncioTestCase):
         try:
             facts = await read_planning_facts(self.workspace, "thread", graph)
             self.assertEqual(facts.origin, "runtime")
-            self.assertFalse(planning_continue_projection(facts, "thread").can_continue)
+            self.assertFalse((await planning_continue_projection(facts, "thread")).can_continue)
             payload = planning_fact_payload(facts, "thread")
             self.assertEqual(payload["phase"], "requirements")
             self.assertEqual(payload["status"], "running")
@@ -176,7 +176,7 @@ class PlanningRecoveryFactsTests(unittest.IsolatedAsyncioTestCase):
         path.write_text(json.dumps({"confirmation_status": "pending_user_confirmation", "source_request": "已有需求"}))
         facts = read_planning_document_facts(self.workspace)
         self.assertEqual(facts.node, "product_planning")
-        self.assertTrue(planning_continue_projection(facts, "thread").can_continue)
+        self.assertTrue((await planning_continue_projection(facts, "thread")).can_continue)
 
     async def test_new_live_request_wins_over_previous_checkpoint(self):
         """新请求的首个 checkpoint 未写入时，旧确认卡不能重新出现。"""
@@ -190,7 +190,7 @@ class PlanningRecoveryFactsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(facts.origin, "runtime")
             self.assertTrue(facts.running)
             self.assertFalse(facts.waiting)
-            self.assertFalse(planning_continue_projection(facts, "thread").can_continue)
+            self.assertFalse((await planning_continue_projection(facts, "thread")).can_continue)
         finally:
             workflow_run_registry.unregister("new-live-run")
 

@@ -148,7 +148,7 @@ class ExecutionRecoveryProtocolTests(unittest.IsolatedAsyncioTestCase):
     def test_standard_ag_ui_envelope_is_accepted(self) -> None:
         """标准 AG-UI envelope 的客户端字段不能阻断 recovery authority 解析。"""
 
-        workspace, action, source_run_id, _incident_id, _action_id = _parse_request(
+        workspace, action, source_run_id, _incident_id, _action_id, _retry_advice = _parse_request(
             {
                 "threadId": "frontend-thread",
                 "runId": "frontend-run",
@@ -173,7 +173,7 @@ class ExecutionRecoveryProtocolTests(unittest.IsolatedAsyncioTestCase):
     def test_generic_retry_action_is_accepted_without_handler_fields(self) -> None:
         """通用重试只接受统一 action 与 sourceRunId，不接收旧 handler 路由字段。"""
 
-        workspace, action, source_run_id, _incident_id, _action_id = _parse_request(
+        workspace, action, source_run_id, _incident_id, _action_id, _retry_advice = _parse_request(
             {
                 "forwardedProps": {
                     "workspaceRoot": str(self.workspace),
