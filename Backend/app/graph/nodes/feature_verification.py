@@ -7,9 +7,9 @@ from uuid import uuid4
 from langgraph.config import get_stream_writer
 
 from app.agents.feature_verification import VerificationExecutionError, verify_features
-from app.services.feature_repair import RepairDecision, repair_missing_features
+from app.services.feature_repair import repair_missing_features
 from app.services.feature_verification import (
-    Report, SkippedVerification, checklist, current_report, save_report,
+    Report, SkippedVerification, checklist, current_report, current_verification, save_progress, save_report,
 )
 from app.services.feature_verification_scope import verification_scope
 from app.services.run_workers import is_run_cancelled_error, run_worker
@@ -70,17 +70,27 @@ def feature_verification(state: dict) -> dict:
         if choice != "run":
             raise ValueError("功能验收选择无效。")
         rows, context = checklist(selection)
-        report = Report(id=uuid4().hex, pageId=page_id, buildId=build_id, rows=rows,
-                        productHash=selection.product.index["sourceSha256"], featureBuilds=selection.assigned)
+        saved = current_verification(root, page_id, build_id, scope=selection)
+        # 只续接已校验的中途进度。已结束报告上的“重新验收”始终创建新一轮。
+        if isinstance(saved, Report) and saved.pendingFinalization:
+            report = saved
+            report.pendingFinalization = False
+        else:
+            report = Report(id=uuid4().hex, pageId=page_id, buildId=build_id, rows=rows,
+                            productHash=selection.product.index["sourceSha256"], featureBuilds=selection.assigned)
+        prior_ms = report.elapsedMs
         started = monotonic()
         try:
             writer = get_stream_writer()
         except (KeyError, RuntimeError):
             writer = None
 
-        def publish(repairing: set[str] | None = None) -> None:
-            """只在事件中展示修复与复验现场，瞬时状态不覆盖已核验的原文和结论。"""
-            report.elapsedMs = int((monotonic() - started) * 1000)
+        def publish(repairing: set[str] | None = None, *, record: bool = False) -> None:
+            """先原子保存新结论，再展示进度，避免用户看到已通过后停止却丢失结果。"""
+            report.elapsedMs = prior_ms + int((monotonic() - started) * 1000)
+            if record:
+                with run_worker():
+                    save_progress(root, report)
             if writer:
                 view = report.public()
                 for row in view["rows"]:
@@ -90,13 +100,9 @@ def feature_verification(state: dict) -> dict:
                         row["status"] = "rechecking"
                 writer({"type": "feature-verification.progress", "scope": scope, "report": view})
 
-        # 新一轮开始就撤销上一轮的放行资格，停止时保留待重试的完整清单。
-        decision = RepairDecision()
         while True:
-            with run_worker():
-                save_report(root, report)
-            publish()
-            verify_features(root, report, publish, context, review_ids=decision.review_ids)
+            publish(record=True)
+            verify_features(root, report, publish, context, review_ids=report.reviewIds)
             with run_worker():
                 if not report.complete() or not report.matches_inputs(root):
                     raise ValueError("验收未完整结束，或产品、源码与开发记录已变化。")
@@ -109,9 +115,10 @@ def feature_verification(state: dict) -> dict:
                 raise ValueError("修复期间规划或开发记录已变化。")
             report.rows, context = checklist(fresh)
             report.files.clear()
+            report.reviewIds = decision.review_ids
         collect_changes()
         with run_worker():
-            report.elapsedMs = int((monotonic() - started) * 1000)
+            report.elapsedMs = prior_ms + int((monotonic() - started) * 1000)
             save_report(root, report)
             if not current_report(root, page_id, build_id):
                 raise ValueError("验收期间产品或源码已变化。")
@@ -129,7 +136,7 @@ def feature_verification(state: dict) -> dict:
                    else "功能验收未完成，请检查产品文档、应用源码和开发记录后重试。")
         if report:
             report.error = message
-            report.elapsedMs = int((monotonic() - started) * 1000)
+            report.elapsedMs = prior_ms + int((monotonic() - started) * 1000)
             for row in report.rows:
                 if row.status == "running":
                     row.status, row.detail = "pending", ""

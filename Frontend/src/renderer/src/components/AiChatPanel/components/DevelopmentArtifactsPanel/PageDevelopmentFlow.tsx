@@ -27,7 +27,7 @@ import PageDevelopmentProcess from './PageDevelopmentProcess'
 import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 
 import { ACTIONS, STAGES, STATUS } from './pageDevelopmentFlowLabels'
-import { verificationStepResult } from './verificationStatus'
+import { hasVerificationResult, verificationStepResult } from './verificationStatus'
 
 /** 用文件成果绘制稳定步骤，仅以真实内存运行覆盖正在执行的提示。 */
 export default function PageDevelopmentFlow({
@@ -117,6 +117,8 @@ export default function PageDevelopmentFlow({
   // 接口沿用原五步，单页验收直接读取产品索引，不以接口开发任务替代页面需求。
   const stages = subject === '页面' ? STAGES : STAGES.filter((item) => item.id !== 'feature_verification')
   const report = flow.verification
+  const resumeVerification = stage === 'feature_verification' && flow.status === 'pending' &&
+    Boolean(report?.rows.some((row) => hasVerificationResult(row.status)))
   const deferred = criteria.filter((item) => item.waitingFor?.length).length
   const eligible = criteria.filter((item) => !item.waitingFor?.length && !item.verificationPage).length
   const current = stages.findIndex((item) => item.id === stage)
@@ -142,6 +144,7 @@ export default function PageDevelopmentFlow({
     ? runningText
     : pendingGeneration
       ? '待继续生成'
+    : resumeVerification ? '待继续验收'
     : stage === 'feature_verification' && flow.status === 'pending' ? '待验收'
     : flow.status === 'pending' && stage === 'prerequisites'
       ? '待检查'
@@ -150,6 +153,7 @@ export default function PageDevelopmentFlow({
         : STATUS[flow.status]
   const heading = runtime
     ? runningText
+    : resumeVerification ? '已保存验收进度'
     : stage === 'feature_verification'
       ? deferred ? `本次验收 ${eligible} 项，另有 ${deferred} 项等待关联页面完成开发` : '代码开发已完成，等待功能验收'
     : pendingGeneration
@@ -339,7 +343,7 @@ export default function PageDevelopmentFlow({
               <PagePrerequisiteBinding key={prerequisiteBinding.scopeKey} {...prerequisiteBinding}
                 disabled={prerequisiteBinding.disabled || Boolean(disabledReason) || submitting} />
             ) : verificationChoice && !showErrorRetry ? (
-              <PageUnitTestDecision step="feature_verification" onSubmit={verificationChoice}
+              <PageUnitTestDecision step="feature_verification" resumeVerification={resumeVerification} onSubmit={verificationChoice}
                 disabled={Boolean(disabledReason) || submitting} />
             ) : showUnitTestDecision && onUnitTestDecision ? (
               <PageUnitTestDecision onSubmit={onUnitTestDecision}

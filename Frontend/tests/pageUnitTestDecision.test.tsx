@@ -134,6 +134,36 @@ test('没有会话也能重开页面验收和页面或接口的单测选择，�
   }
 })
 
+test('停止后展示已保存的进度，继续验收仍沿原执行动作提交', async () => {
+  const restore = installRendererDom()
+  const decisions: string[] = []
+  const row = { id: 'browse.list', title: '显示列表', status: 'passed' as const, detail: '已核对', evidence: [] }
+  const view = createElement(PageDevelopmentFlow, {
+    flow: { stage: 'feature_verification', action: 'verify', status: 'pending',
+      verification: { id: 'report', pageId: 'orders', elapsedMs: 23000, reviewed: false, error: '',
+        rows: [row, { ...row, id: 'browse.count', title: '显示数量', status: 'pending', detail: '' }] } },
+    onAction: () => assert.fail('不能重新发起整页验收'),
+    onVerificationDecision: async (decision) => { decisions.push(decision); return true }
+  })
+  let mounted: ReactTestRenderer | undefined
+  try {
+    const html = renderToStaticMarkup(view)
+    assert.match(html, /已检查 1 \/ 2 项/)
+    assert.match(html, /已通过[\s\S]*等待中[\s\S]*已保存验收进度/)
+    assert.doesNotMatch(html, /执行功能验收|重新验收|执行单元测试/)
+    await act(async () => { mounted = create(view) })
+    const panel = mounted!.root.findByType(UnitTestConfirmationPanel)
+    const buttons = panel.findAllByType(Button)
+    assert.deepEqual(buttons.map((button) => button.props.children), ['继续验收', '跳过功能验收'])
+    assert.deepEqual(decisions, [])
+    await act(async () => { buttons[0].props.onClick() })
+    assert.deepEqual(decisions, ['run'])
+  } finally {
+    await act(async () => mounted?.unmount())
+    restore()
+  }
+})
+
 test('跳过功能验收保留独立状态，未通过或没有验收记录时不能显示为通过', () => {
   const props = { onAction: () => undefined, onUnitTestDecision: async () => true,
     onVerificationDecision: async () => true }

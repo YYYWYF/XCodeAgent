@@ -54,6 +54,8 @@ class Report(BaseModel):
     elapsedMs: int = Field(default=0, ge=0)
     repairRound: int = Field(default=0, ge=0, le=2)
     repairNote: str = ""
+    pendingFinalization: bool = False
+    reviewIds: frozenset[str] = frozenset()
     reviewed: bool = False
     error: str = ""
     files: dict[str, SourceFile] = Field(default_factory=dict)
@@ -61,6 +63,7 @@ class Report(BaseModel):
     def keep_features(self, assigned: dict[str, dict[str, str]]) -> None:
         """只在内存裁剪已转交其他页的功能及其独用源码，共用文件和实际引用仍须完整校验。"""
         self.rows = [row for row in self.rows if row.id.partition(".")[0] in assigned]
+        self.reviewIds = self.reviewIds.intersection(row.id for row in self.rows)
         self.featureBuilds = {fid: self.featureBuilds[fid] for fid in assigned}
         referenced = {ref.path for row in self.rows for ref in row.evidence}
         self.files = {path: source for path, source in self.files.items()
@@ -70,7 +73,7 @@ class Report(BaseModel):
 
     def complete(self) -> bool:
         """只有完整、有出处的结论才能进入结果核对。"""
-        return not self.error and all(
+        return not self.pendingFinalization and not self.error and all(
             row.status in {"passed", "failed", "review"} and row.detail
             and (row.evidence or row.status == "review") for row in self.rows
         )
@@ -81,9 +84,11 @@ class Report(BaseModel):
 
     def public(self) -> dict:
         """工作台只读取展示数据和本次核对标识。"""
-        return self.model_dump(exclude={"files", "buildId", "productHash", "featureBuilds"})
+        return self.model_dump(exclude={"files", "buildId", "productHash", "featureBuilds",
+                                        "pendingFinalization", "reviewIds"})
 
-    def matches_inputs(self, root: Path, scope: VerificationScope | None = None) -> bool:
+    def matches_inputs(self, root: Path, scope: VerificationScope | None = None, *,
+                       refresh_progress: bool = False) -> bool:
         """修复前与展示时校验每个参与页面的 Build，防止原样重建后仍沿用旧结论。"""
         scope = scope or verification_scope(root, self.pageId)
         if (scope.build_id != self.buildId or self.productHash != scope.product.index["sourceSha256"]
@@ -93,8 +98,19 @@ class Report(BaseModel):
         if [(r.id, r.title) for r in rows] != [
                 (r.id, r.title) for r in self.rows]:
             return False
-        if any(_file_digest(root, path) != source.sha256 for path, source in self.files.items()):
-            return False
+        changed = {path for path, source in self.files.items() if _file_digest(root, path) != source.sha256}
+        if changed:
+            if not refresh_progress or not self.pendingFinalization:
+                return False
+            # 仅在回读未结束的进度时重置受影响的功能，包含读过但未直接引用的源码。
+            affected = {fid for path in changed for fid in self.files[path].features}
+            self.rows = [
+                Check(id=row.id, title=row.title)
+                if row.id.partition(".")[0] in affected or any(ref.path in changed for ref in row.evidence)
+                else row for row in self.rows
+            ]
+            for path in changed:
+                del self.files[path]
         return all(ref.start <= ref.end and ref.path in self.files and self.files[ref.path].sha256 == ref.sha256
                    for row in self.rows for ref in row.evidence)
 
@@ -146,6 +162,12 @@ def save_report(root: Path, report: Report | SkippedVerification) -> None:
     write_json_atomic(_path(root, report.pageId), report.model_dump(mode="json"))
 
 
+def save_progress(root: Path, report: Report) -> None:
+    """只存已提交的结论。最后一项提交后仍需检查输入并处理修复，不能提前放行。"""
+    rows = [Check(id=row.id, title=row.title) if row.status == "running" else row for row in report.rows]
+    save_report(root, report.model_copy(update={"rows": rows, "pendingFinalization": True}))
+
+
 def current_verification(root: Path, page_id: str, build_id: str = "", *,
                          scope: VerificationScope | None = None) -> Report | SkippedVerification | None:
     """跳过记录按页面和 Build 核对，实际报告还要核对产品和取证源码。"""
@@ -164,7 +186,7 @@ def current_verification(root: Path, page_id: str, build_id: str = "", *,
             return report
         if assigned.keys() < report.featureBuilds.keys():
             report.keep_features(assigned)
-        return report if report.matches_inputs(root, scope) else None
+        return report if report.matches_inputs(root, scope, refresh_progress=True) else None
     except (ValueError, OSError, RuntimeError):
         return None
 

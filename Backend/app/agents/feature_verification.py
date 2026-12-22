@@ -142,6 +142,10 @@ def verify_features(
     root: Path, report: Report, publish: Callable, context: str, *, review_ids: frozenset[str] = frozenset(),
 ) -> None:
     """每批先开放源码和提交工具，再给未完成的条目预留独立的提交与纠正轮次。"""
+    # 续验只发送未完成项，保留整页序号，避免提交和源码取证指向其他条目。
+    remaining = [(i, row) for i, row in enumerate(report.rows, 1) if row.status == "pending"]
+    if not remaining:
+        return
     try:
         paths = source_catalog(root, report.pageId, {pid for builds in report.featureBuilds.values() for pid in builds})
     except OSError as error:
@@ -162,8 +166,8 @@ def verify_features(
     catalog = "\n".join(f"{n} {name}" for n, name in enumerate(paths, 1))
     if limited:
         catalog += "\n目录已裁剪，未列出的依赖不能据此判为缺失。"
-    for start in range(0, len(report.rows), 8):
-        pending = dict(enumerate(report.rows[start:start+8], start + 1))
+    for start in range(0, len(remaining), 8):
+        pending = dict(remaining[start:start+8])
         checks = {key: [row.id, row.title] for key, row in pending.items()}
         refs: dict[str, Evidence] = {}
         problems: dict[int, str] = {}
@@ -193,8 +197,9 @@ def verify_features(
             for call in response.tool_calls:
                 with run_worker():
                     if call["name"] == "submit_verification":
+                        before = len(pending)
                         answer = accept_findings(call["args"], pending, refs, limited, review_ids, problems)
-                        publish()
+                        publish(record=len(pending) < before)
                     elif submit_only:
                         answer = f"源码检查已结束，只能提交剩余序号 {list(pending)}。"
                     elif call["name"] == "read_source":
@@ -210,4 +215,4 @@ def verify_features(
             for index, row in pending.items():
                 reason = problems.get(index, "模型未在规定轮次内提交有效结论。")
                 row.status, row.detail, row.evidence = "review", reason + "请人工核对。", []
-            publish()
+            publish(record=True)

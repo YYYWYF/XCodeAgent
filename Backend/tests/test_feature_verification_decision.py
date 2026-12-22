@@ -21,12 +21,13 @@ async def completed_page(test, *, shared=False):
     )
     fixture, _, payload = await fixtures.PageDevelopmentConfirmationTests.pending_page(test, shared=shared)
     root = fixture.workspace
-    source = root / "frontend/src/pages/Orders/index.tsx"
-    source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text("export const Orders = () => null", encoding="utf-8")
 
     def build(state):
         """只替代实际写代码的步骤，使用原计划和正式 Build 结果写入器。"""
+        # 新增文件必须在任务计划确认后才创建，否则尚未进入验收就会被设计校验拦截。
+        source = root / "frontend/src/pages/Orders/index.tsx"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("export const Orders = () => null", encoding="utf-8")
         plan = state["build_task_plan"]
         tasks = [{**t, "status": "completed"} for t in plan["task_registry"].values()]
         scope = state["build_execution_scope"]

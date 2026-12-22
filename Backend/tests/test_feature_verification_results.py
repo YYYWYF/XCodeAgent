@@ -7,6 +7,7 @@ from app.agents.feature_verification import read_source, submit_verification
 from app.graph.nodes.feature_verification import feature_verification
 from app.services.feature_verification import current_report
 from app.services.page_development_request import page_development_inputs
+from app.services.run_workers import RunCancelledError
 from app.workspace.prd_documents import compile_prd, persist_prd
 from tests.test_feature_verification import VerificationFixture, call, read, submit
 
@@ -25,6 +26,110 @@ class VerificationResultsTests(VerificationFixture, TestCase):
         more = "".join(f"\n- `check{i}` 检查订单第 {i} 项。" for i in range(2, total + 1))
         product = fixture.product.replace("最新订单排在首位。", "最新订单排在首位。" + more)
         persist_prd(fixture.meta, compile_prd(product, confirmed=True), promote=True)
+
+    def test_stop_and_resume_only_unfinished_checks(self):
+        """已提交的结论先于进度事件保存；复开后只给模型原序号仍待处理的项目。"""
+        self.add_checks(10)
+        window = [{"file": 1, "start": 1, "end": 5}]
+        self.model.invoke.side_effect = [
+            call("read_source", checking=list(range(1, 9)), windows=window),
+            call("submit_verification", results=[
+                finding(1, "E1:1"), finding(3, "E1:1", status="missing"),
+                finding(4, "E1:1", status="partial"), *[finding(i, "E1:1") for i in range(5, 9)]]),
+        ]
+
+        def stop_on_result(event):
+            """用户刚看到第一个提交结果就停止，磁盘应已有完整批次且没有运行中状态。"""
+            if event["report"]["rows"][0]["status"] == "passed":
+                self.assertEqual(current_report(self.root, "orders").rows[0].status, "passed")
+                raise RunCancelledError("停止")
+
+        with patch("app.graph.nodes.feature_verification.get_stream_writer", return_value=stop_on_result), \
+                self.assertRaises(RunCancelledError):
+            feature_verification(self.state)
+        flow = self.fixture.overview()["flow"]
+        self.assertEqual((flow["stage"], flow["status"]), ("feature_verification", "pending"))
+        saved = flow["verification"]
+        self.assertNotIn("pendingFinalization", saved)
+        self.assertEqual([r["status"] for r in saved["rows"]],
+                         ["passed", "pending", "failed", "review"] + ["passed"] * 4 + ["pending"] * 2)
+        self.assertEqual(saved["rows"][1]["detail"], "")
+        self.assertTrue(saved["rows"][0]["evidence"])
+        with self.assertRaises(ValueError):
+            page_development_inputs(str(self.root), {
+                "pageId": "orders", "action": "verify", "reviewVerificationId": saved["id"]})
+        _, fields = page_development_inputs(str(self.root), {
+            "pageId": "orders", "action": "verify", "verificationDecision": "run"})
+        self.model.invoke.side_effect = [
+            call("read_source", checking=[2, 9, 10], windows=window),
+            call("submit_verification", results=[finding(i, "E1:1") for i in (2, 9, 10)]),
+        ]
+        self.assertEqual(feature_verification({**self.state, **fields})["status"], "requires_user_input")
+        prompt = self.model.invoke.call_args.args[0][1].content
+        for row in saved["rows"]:
+            self.assertEqual(row["title"] in prompt, row["status"] == "pending")
+        final = current_report(self.root, "orders")
+        self.assertTrue(final.complete())
+        self.assertFalse(final.ready())
+        self.assertGreaterEqual(final.elapsedMs, saved["elapsedMs"])
+        for previous, row in zip(saved["rows"], final.public()["rows"]):
+            if previous["status"] == "pending":
+                self.assertEqual(row["status"], "passed")
+            else:
+                self.assertEqual(row, previous)
+
+    def test_recheck_after_source_changes_during_stop(self):
+        """停下后改了取证源码，旧通过结论不能用于新代码。"""
+        self.add_checks(2)
+        self.model.invoke.side_effect = [read(), submit(), RunCancelledError("停止")]
+        with self.assertRaises(RunCancelledError):
+            feature_verification(self.state)
+        self.file.write_bytes(self.file.read_bytes() + b"// changed\n")
+        self.assertEqual([row.status for row in current_report(self.root, "orders").rows], ["pending"] * 2)
+        self.model.invoke.side_effect = [read(), submit(), submit(index=2)]
+        self.assertEqual(feature_verification(self.state)["status"], "completed")
+
+    def test_stop_before_repair_does_not_repeat_checks_or_bypass_review(self):
+        """所有条目都已核对时停止，继续只处理未完成的修复及放行检查。"""
+        self.allow_page_repair()
+        self.repair.side_effect = RunCancelledError("停止")
+        self.model.invoke.side_effect = [read(), submit("missing")]
+        with self.assertRaises(RunCancelledError):
+            feature_verification(self.state)
+        report = current_report(self.root, "orders")
+        self.assertEqual(report.rows[0].status, "failed")
+        self.assertFalse(report.complete())
+        self.repair.side_effect = None
+        self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
+        self.assertEqual(self.model.invoke.call_count, 2)
+        self.assertEqual(self.fixture.overview()["flow"]["status"], "blocked")
+
+    def test_resume_during_recheck_preserves_manual_review(self):
+        """修复写入后要求核对，整页复验中途停止也不能丢掉修复轮次或人工核对要求。"""
+        self.allow_page_repair()
+        self.add_checks(2)
+
+        def edit_then_escalate(**kwargs):
+            """模拟已写入源码后才发现还涉及规划调整。"""
+            self.file.write_bytes(self.file.read_bytes() + b"// updated\n")
+            return '{"status":"requires_workflow","summary":"需要修改契约"}'
+
+        self.repair.side_effect = edit_then_escalate
+        self.model.invoke.side_effect = [
+            read(), submit("missing"), submit(index=2),
+            read(), submit(index=2), RunCancelledError("停止复验"),
+        ]
+        with self.assertRaises(RunCancelledError):
+            feature_verification(self.state)
+        saved = current_report(self.root, "orders")
+        self.assertEqual(saved.repairRound, 1)
+        self.assertEqual([row.status for row in saved.rows], ["pending", "passed"])
+        self.model.invoke.side_effect = [read(), submit()]
+        self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
+        final = current_report(self.root, "orders")
+        self.assertEqual([row.status for row in final.rows], ["review", "passed"])
+        self.assertNotIn("browse.check2", self.model.invoke.call_args.args[0][1].content)
+        self.repair.assert_called_once()
 
     def test_accept_valid_rows_and_only_correct_remaining_ones(self):
         """同批存在越界、字段错误时，保留已接收项并给出精确的纠正范围。"""
