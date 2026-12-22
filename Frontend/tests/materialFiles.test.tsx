@@ -356,6 +356,58 @@ test('产物切换收起对话并隔离草稿，同一澄清不会反复自动�
   }
 })
 
+test('修改抽屉复用隐藏、分栏和全屏三档状态并保留原展开语义', () => {
+  let current!: ReturnType<typeof useDesignArtifactSelection>
+  let renderer: ReactTestRenderer | undefined
+  /** 挂载真实产物选择状态，不启动任何产品动作。 */
+  function Harness({ scope = 'app-a' }: { scope?: string }): null {
+    current = useDesignArtifactSelection(scope, true)
+    return null
+  }
+  /** 切换应用并提交对应 Effect。 */
+  const update = (scope = 'app-a'): void => {
+    act(() => renderer!.update(<Harness scope={scope} />))
+  }
+  try {
+    act(() => { renderer = create(<Harness />) })
+    assert.equal(current.conversationLayout, 'hidden')
+    assert.equal(current.conversationOpen, false)
+
+    act(() => current.openConversation())
+    assert.equal(current.conversationLayout, 'split')
+    assert.equal(current.conversationOpen, true)
+    act(() => current.setConversationLayout('full'))
+    assert.equal(current.conversationLayout, 'full')
+    assert.equal(current.conversationOpen, true)
+    act(() => current.closeConversation())
+    assert.equal(current.conversationLayout, 'hidden')
+    act(() => current.openConversation())
+    assert.equal(current.conversationLayout, 'full', '原收起按钮重新打开时保留全屏偏好')
+
+    act(() => current.setConversationLayout('hidden'))
+    assert.equal(current.conversationLayout, 'hidden')
+    assert.equal(current.conversationOpen, false)
+    act(() => current.setConversationLayout('split'))
+    assert.equal(current.conversationLayout, 'split')
+    assert.equal(current.conversationOpen, true)
+
+    act(() => current.select({ type: 'material', materialId: 'material-a' }))
+    act(() => current.setConversationLayout('full'))
+    assert.equal(current.conversationLayout, 'hidden', '只读材料不能借三档控件打开修改抽屉')
+    assert.equal(current.conversationOpen, false)
+    act(() => current.select({ type: 'document', key: 'requirement-spec' }))
+    act(() => current.setConversationLayout('full'))
+    assert.equal(current.conversationLayout, 'full')
+
+    update('app-b')
+    assert.equal(current.conversationLayout, 'hidden')
+    act(() => current.openConversation())
+    assert.equal(current.conversationLayout, 'split', '切换应用后恢复默认分栏宽度')
+  } finally {
+    act(() => renderer?.unmount())
+  }
+})
+
 test('产物布局中澄清与推进都使用右侧紧凑卡片并提交原协议', async () => {
   const restoreDom = installRendererDom()
   Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),

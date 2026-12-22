@@ -5273,6 +5273,13 @@ export default function AiChatPanel({
       value={displayedRightPanelLayout}
     />
   )
+  const designConversationLayoutControl = isDesignPhase && !versionReadOnly &&
+    designArtifactView.selection.type !== 'material' ? (
+    <RightPanelLayoutControl
+      onChange={designArtifactView.setConversationLayout}
+      value={designArtifactView.conversationLayout}
+    />
+  ) : undefined
 
   const fieldMappingPanelProps: ComponentProps<typeof FieldMappingWorkspace> = {
     runiuEnabled: application.runiu?.enabled === true && application.auth.enable,
@@ -5419,7 +5426,9 @@ export default function AiChatPanel({
         acceptanceAwaiting && 'acceptance-awaiting',
         acceptancePreviewFocus && 'acceptance-preview-focus',
         elementInspectionActive && 'element-inspection-active',
-        splitDragging && 'split-dragging'
+        splitDragging && 'split-dragging',
+        isDesignPhase && !versionReadOnly && designArtifactView.conversationOpen &&
+          designArtifactView.conversationLayout === 'full' && 'design-conversation-full'
       )}
       ref={panelRef}
       style={panelStyle}
@@ -5512,6 +5521,7 @@ export default function AiChatPanel({
                 <span>修改：{designConversationTitle}</span>
                 <Button type="text" aria-label="收起产物修改对话" onClick={designArtifactView.closeConversation}>收起</Button>
               </header> : null}
+              {designArtifactView.conversationOpen ? designConversationLayoutControl : null}
               {workspaceOnLeft && <RightPanelTabs<string>
                 ariaLabel="会话与任务计划"
                 tabs={assistantTabs.tabs.map((tab) => ({
@@ -6012,6 +6022,9 @@ export default function AiChatPanel({
           title="拖动调整左右面板宽度"
         />
       )}
+
+      {/* 设计阶段的修改抽屉隐藏后，在右边缘保留原三档控件以便重新展开。 */}
+      {isDesignPhase && !designArtifactView.conversationOpen ? designConversationLayoutControl : null}
 
       {/* 三档布局统一控制屏幕右侧内容；分栏时贴分隔条，隐藏或全屏时贴最右边线。 */}
       {workspaceOnLeft && !assistantPanelEmpty && (showRightPanel || rightPanelLayout !== 'split') ? (

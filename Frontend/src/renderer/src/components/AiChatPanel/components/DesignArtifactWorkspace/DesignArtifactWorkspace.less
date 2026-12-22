@@ -5,6 +5,14 @@
     .@{class-prefix}-session-sidebar { order: 0; }
     .@{class-prefix}-ai-chat-main { order: 2; width: 390px; min-width: 0; flex: 0 0 390px; border-left: 1px solid var(--wb-border); }
   }
+  &.@{class-prefix}-design-conversation-full {
+    .@{class-prefix}-design-artifact-workspace { display: none; }
+    .@{class-prefix}-ai-chat-assistant .@{class-prefix}-ai-chat-main {
+      width: 100%;
+      flex: 1 1 100%;
+      border-left: 0;
+    }
+  }
   .@{class-prefix}-design-artifact-workspace { order: 1; }
   .@{class-prefix}-design-conversation-hidden .@{class-prefix}-ai-chat-main { display: none; }
   .@{class-prefix}-design-conversation-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--wb-border); font-weight: 600; }
@@ -82,6 +90,11 @@
   .@{class-prefix}-doc-panel.@{class-prefix}-source-open .@{class-prefix}-doc-panel-stage {
     flex: 1 1 auto;
     overflow: hidden;
+  }
+  .@{class-prefix}-doc-panel.@{class-prefix}-empty-state { flex: 1 1 0; }
+  .@{class-prefix}-doc-panel.@{class-prefix}-empty-state .@{class-prefix}-doc-panel-stage {
+    flex: 1 1 auto;
+    overflow: auto;
   }
   .@{class-prefix}-ui-design-preview-panel { min-height: 520px; flex: 0 0 520px; }
 }

@@ -147,9 +147,10 @@ export default function DocPanel({
       error ||
       structuredDocumentLoading
   )
+  const showingEmptyState = !ready && !generating
 
   return (
-    <div className={cx('doc-panel', editing && sourceReady && !error && 'source-open')}>
+    <div className={cx('doc-panel', showingEmptyState && 'empty-state', editing && sourceReady && !error && 'source-open')}>
       <header className={cx('doc-panel-toolbar')}>
         {isTechnicalPlan ? (
           <div className={cx('doc-panel-path', 'doc-panel-technical-path')}>

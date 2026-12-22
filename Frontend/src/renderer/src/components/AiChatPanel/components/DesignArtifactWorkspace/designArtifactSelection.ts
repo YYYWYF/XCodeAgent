@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { WorkflowRunPayload } from '../../../../typings'
 import { planningWorkflowClarification, planningWorkflowPhase } from '../../../../service/applicationPlanningWorkflowState'
 import { planningReviewIdentity } from '../MessageList/productConversationPresentation'
-import type { AgentChatMessage } from '../../types'
+import type { AgentChatMessage, RightPanelLayout } from '../../types'
 
 export type DesignArtifactSelection =
   | { type: 'document'; key: 'requirement-spec' }
@@ -81,6 +81,7 @@ export function designStageAdvanceBlocked(input: {
 export function useDesignArtifactSelection(scope: string, enabled: boolean, workflow?: WorkflowRunPayload) {
   const [selection, setSelection] = useState<DesignArtifactSelection>({ type: 'document', key: 'requirement-spec' })
   const [conversationKey, setConversationKey] = useState<string>()
+  const [layout, setLayout] = useState<'split' | 'full'>('split')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const draftKey = `${scope}:${designArtifactKey(selection)}`
   /** 每个产物独立保留未发送内容，切换产物不把修改意见带到另一产物。 */
@@ -97,6 +98,7 @@ export function useDesignArtifactSelection(scope: string, enabled: boolean, work
     synchronized.current = { scope }
     setSelection({ type: 'document', key: 'requirement-spec' })
     setConversationKey(undefined)
+    setLayout('split')
   }, [scope])
 
   useEffect(() => {
@@ -136,7 +138,18 @@ export function useDesignArtifactSelection(scope: string, enabled: boolean, work
 
   /** 收起修改区保留运行和已输入内容，不提交任何产品动作。 */
   const closeConversation = useCallback((): void => setConversationKey(undefined), [])
+  /** 三档布局共用原展开状态；隐藏只收起抽屉，重新打开时恢复上次分栏或全屏。 */
+  const setConversationLayout = useCallback((next: RightPanelLayout): void => {
+    if (next === 'hidden') {
+      setConversationKey(undefined)
+      return
+    }
+    setLayout(next)
+    if (selection.type !== 'material') setConversationKey(designArtifactKey(selection))
+  }, [selection])
+  const conversationOpen = selection.type !== 'material' && conversationKey === designArtifactKey(selection)
+  const conversationLayout: RightPanelLayout = conversationOpen ? layout : 'hidden'
 
-  return { selection, select, openConversation, closeConversation, draft: drafts[draftKey] || '', setDraft,
-    conversationOpen: selection.type !== 'material' && conversationKey === designArtifactKey(selection) }
+  return { selection, select, openConversation, closeConversation, setConversationLayout,
+    conversationLayout, draft: drafts[draftKey] || '', setDraft, conversationOpen }
 }

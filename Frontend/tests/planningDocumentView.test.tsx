@@ -342,7 +342,7 @@ test('右侧加载与错误态可见，空态不要求先确认才能查看', ()
     })
   )
   assert.match(loading, /正在读取文档/)
-  assert.doesNotMatch(loading, /待生成/)
+  assert.doesNotMatch(loading, /待生成|empty-state/)
   const error = renderToStaticMarkup(
     createElement(DocPanel, {
       structuredDocument: 'requirement-doc',
@@ -352,8 +352,15 @@ test('右侧加载与错误态可见，空态不要求先确认才能查看', ()
   )
   assert.match(error, /文档读取失败/)
   assert.match(error, /重新读取/)
+  assert.doesNotMatch(error, /empty-state/)
+  const generating = renderToStaticMarkup(
+    createElement(DocPanel, { docName: '需求文档', generating: true })
+  )
+  assert.match(generating, /正在生成需求文档/)
+  assert.doesNotMatch(generating, /empty-state/)
   const empty = renderToStaticMarkup(createElement(DocPanel, { docName: '需求文档' }))
   assert.match(empty, /待生成/)
+  assert.match(empty, /empty-state/)
   assert.doesNotMatch(empty, /完成当前阶段确认后/)
 })
 
