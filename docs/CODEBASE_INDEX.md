@@ -159,6 +159,8 @@ Endpoint 字段映射的数据来源提供「数据表」「多表联查」「�
 
 孺牛 API 的开发阶段由 `services/runiu_endpoint.py` 从正式来源快照和入参绑定投影流程 Key 与字段对应关系。任务规划将孺牛归为模板提供的能力，按既有职责生成业务对象、ApplicationService 和 Controller。DataSource Agent 的 Business 任务按接口挂载并读取 `springboot-runiu-api`，调用模板中的 `RuNiuApplicationService.createRuNiuTicket`。普通外部 API 仍按其自身来源准备 Client。回归覆盖 `tests.test_runiu_binding`。
 
+孺牛与外部 API 共用 `springboot-backend-controller` 路由规则。Controller 执行前，`agents/data_source/workspace_context.py` 从已落地的模板 `application.yml` 提取 Servlet context path 并放入工作区上下文。Controller 结合该路径与正式接口契约确定映射，Servlet 已提供 `/api` 时省略该段，未配置时由 Controller 提供。回归见 `tests.test_runiu_binding`。
+
 Endpoint API 映射的 `databaseOperation` 采用 SQL 操作名 `insert`、`select`、`update`、`delete`。后端契约见 `Backend/app/domain/api_design.py`，前端类型见 `Frontend/src/renderer/src/typings/workflow.ts`。字段级 `usage` 表示读写方向，取值为 `read` 或 `write`。
 
 受控前端 Build 的 `retry_guard.py` 以唯一 `FRONTEND_MAX_RETRIES=3` 管理任务、错误类别及操作目标的独立失败链，首次失败计为 0，第四次失败确定性终止。`execution_middleware.py` 在串行工具结果边界统一统计，`execution_scope.py` 保存当前授权与正式回执，`generator.py` 在调用边界按派发顺序归并结果。发生中断时仅已获有效回执的页面保留完成状态。`context_guard.py` 仅为受控页面/API 在 DeepAgents 0.6.12 官方工厂的局部命名空间组装一个保护摘要器，保留原位置和事件提交机制，不修改全局；空摘要、占位和摘要服务错误在提交前独立重试。末尾模型门禁在 Memory 注入后恢复当前契约、步骤、权限、规范正文及未解决失败，核对完整请求预算和工具配对。正文复用按文件版本核对。Static 与其他 Agent 沿用原执行链路。没有新增配置或业务持久化。外层失败任务仍等待显式重试。回归：`tests.test_frontend_build_harness`、`tests.test_frontend_context_guard_edges`；实施说明见 [前端 Build Harness 验收](testing/frontend-build-harness.md)。

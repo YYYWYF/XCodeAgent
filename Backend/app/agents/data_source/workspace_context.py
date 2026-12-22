@@ -1,6 +1,29 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+import yaml
+
+
+def backend_servlet_context_path(workspace: str, backend_directory: str) -> str:
+    """从已拉取的模板主配置读取 Servlet 路径，只返回路由所需的值。"""
+    root = Path(workspace).resolve()
+    config = (root / backend_directory.lstrip("/") / "src/main/resources/application.yml").resolve()
+    if not config.is_relative_to(root):
+        raise ValueError("后端 application.yml 不在当前应用工作区内。")
+    if not config.is_file():
+        return ""
+    path = ""
+    for document in yaml.safe_load_all(config.read_text(encoding="utf-8-sig")):
+        server = (document or {}).get("server") or {}
+        servlet = server.get("servlet") or {}
+        for key in ("context-path", "contextPath"):
+            if key in servlet:
+                path = servlet[key] or ""
+    if not isinstance(path, str) or (path and not path.startswith("/")) or "${" in path:
+        raise ValueError("application.yml 的 Servlet context path 必须是确定的路径。")
+    return path.rstrip("/")
 
 
 def backend_workspace_context(workspace_snapshot: Any) -> dict[str, str]:

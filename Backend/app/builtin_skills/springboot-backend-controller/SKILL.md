@@ -31,21 +31,19 @@ definite result.
 
 ## Check Endpoint Routes
 
-The backend's `application.yml` sets the servlet context path:
+Use `backend_servlet_context_path` in Backend Workspace Context, read by the
+platform from the installed template's `application.yml` at
+`server.servlet.context-path` or `server.servlet.contextPath`. An empty value
+means the servlet adds no prefix.
 
-```yaml
-server:
-  servlet:
-    context-path: /api
-```
-
-Omit the leading `/api` from Controller mapping annotations because the context path
-already supplies it. Match endpoints by HTTP method and full path, combining the
-context path, class-level mapping, and method-level mapping. Keep shared route
-segments in the class-level mapping.
-
-For example, `@RequestMapping("/products")` with `@GetMapping("/{id}")` handles
-`GET /api/products/{id}`.
+For `GET /api/products/{id}` with context path `/api`, use
+`@RequestMapping("/products")` with `@GetMapping("/{id}")`. With an empty
+context path, use `@RequestMapping("/api/products")` with that same method mapping.
+These rules apply to all endpoints, including Runiu and external API integrations.
+Match the confirmed HTTP method and full public path against the combination of
+context path, class mapping, and method mapping. If a configured non-empty
+context path does not match the confirmed path prefix, report a contract
+mismatch. Keep shared route segments in the class mapping.
 
 Reuse the matching handler and preserve other existing routes.
 
@@ -89,8 +87,8 @@ public BeeResponseEntity<ProductDetailResponse> createProduct(
 }
 ```
 
-With `@RequestMapping("/products")` on the class, this example handles
-`POST /api/products`.
+Choose the class mapping using the context-path rules above so this example
+handles `POST /api/products`.
 Use the routes, DTOs, and Service corresponding to the current task.
 
 Apply the HTTP response status when explicitly specified by the contract.

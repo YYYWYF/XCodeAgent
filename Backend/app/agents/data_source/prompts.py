@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from app.agents.data_source.prompt_context import execution_task_packet
-from app.agents.data_source.workspace_context import backend_workspace_context
+from app.agents.data_source.workspace_context import backend_servlet_context_path, backend_workspace_context
 from app.observability.build_instrumentation import record_prompt
 from app.services.builtin_skills import (
     SPRINGBOOT_BACKEND_BOOTSTRAP_SKILL_NAME,
@@ -74,6 +74,7 @@ def data_source_generation_prompt(
     project_plan: dict[str, Any],
     workspace_snapshot: dict[str, Any],
     tasks: list[dict[str, Any]],
+    controller_workspace: str | None = None,
 ) -> str:
     """集中生成任务执行规则，并保留完整工作区上下文、任务包和结果协议。"""
 
@@ -82,6 +83,10 @@ def data_source_generation_prompt(
         for task in tasks
     ]
     workspace_context = backend_workspace_context(workspace_snapshot)
+    if controller_workspace:
+        workspace_context["backend_servlet_context_path"] = backend_servlet_context_path(
+            controller_workspace, workspace_context["backend_working_directory"],
+        )
     task_text = json.dumps(task_packets, ensure_ascii=False, indent=2)
     workspace_text = json.dumps(workspace_context, ensure_ascii=False, indent=2)
     prompt = (

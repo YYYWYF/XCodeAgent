@@ -1,11 +1,13 @@
 """孺牛字段映射从目录到正式快照的回归。"""
 import json
 import unittest
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from app.agents.data_source.execution_config import batch_required_builtin_skill_names
 from app.agents.data_source.generator import generate_data_sources_with_deep_agent
+from app.agents.data_source.prompts import data_source_generation_prompt
 from app.agents.data_source.prompt_context import execution_task_packet
 from app.services.task_generation_policy import required_bootstrap_source_types
 from app.services.unit_generation_requirements import _backend_requirements
@@ -24,7 +26,25 @@ from tests.test_api_design import _configured_mappings, _snapshot, _technical_pl
 
 
 class RuniuBindingTests(unittest.TestCase):
-    """覆盖孺牛能力开关、请求字段以及确认后的关联标识。"""
+    """覆盖孺牛路由、能力开关、请求字段以及确认后的关联标识。"""
+
+    def test_controller_prompt_uses_installed_template_context_path(self):
+        """Controller 执行只收到模板配置的路径，支持 Spring Boot 的两种键名。"""
+        snapshot = {"backend": {"dir_structure": "backend/"}}
+        for source, expected in (
+            ("server:\n  port: 8080\n", ""),
+            ("server:\n  servlet:\n    context-path: /api\n", "/api"),
+            ("server:\r\n  servlet:\r\n    contextPath: /api\r\n", "/api"),
+        ):
+            with self.subTest(source=source), TemporaryDirectory(prefix="路由配置 ") as workspace:
+                config = Path(workspace) / "backend/src/main/resources/application.yml"
+                config.parent.mkdir(parents=True)
+                config.write_bytes((source + "privateSetting: do-not-project\n").encode("utf-8"))
+                prompt = data_source_generation_prompt(
+                    project_plan={}, workspace_snapshot=snapshot, tasks=[], controller_workspace=workspace,
+                )
+                self.assertIn(f'"backend_servlet_context_path": "{expected}"', prompt)
+                self.assertNotIn("do-not-project", prompt)
 
     def test_confirm_runiu_mapping(self):
         """只有启用能力并完成入参映射后才能生成含流程标识的快照。"""
