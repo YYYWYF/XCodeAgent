@@ -17,6 +17,7 @@ from ag_ui.core import (
     TextMessageStartEvent,
 )
 from ag_ui.encoder import EventEncoder
+from app.error_reporting.actions import report_action
 from app.domain.execution_recovery import (
     DurableExecutionRecord,
     DurableExecutionStatus,
@@ -150,6 +151,9 @@ def build_execution_recovery_ag_ui_stream(
                 getattr(exc, "code", None) or "EXECUTION_RECOVERY_FAILED"
             )
             message = str(exc) or "Execution Recovery failed."
+            if error_code != "RETRY_ENTRY_NOT_FOUND":
+                report_action(payload, "execution-recovery", "executionRecovery",
+                              {"runId": request_run_id, "threadId": fallback_thread_id}, exc, code=error_code)
             yield encoder.encode(
                 RunStartedEvent(threadId=fallback_thread_id, runId=request_run_id)
             )

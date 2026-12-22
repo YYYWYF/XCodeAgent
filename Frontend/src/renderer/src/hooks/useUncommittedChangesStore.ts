@@ -50,13 +50,13 @@ export function useUncommittedChangesStore(
   }, [])
 
   /** 同一工作区的重叠刷新共用请求，失败后只等待下一次真实刷新事件。 */
-  const refresh = useCallback((): Promise<void> => {
+  const refresh = useCallback((inspectionSource?: 'uncommitted_auto_refresh'): Promise<void> => {
     if (!workspaceRoot) return Promise.resolve()
     const pending = inFlight.current.get(workspaceRoot)
     if (pending) return pending
     const request = (async (): Promise<void> => {
       try {
-        const next = await inspectAllVersionControl(workspaceRoot)
+        const next = await inspectAllVersionControl(workspaceRoot, inspectionSource)
         if (scopeRef.current === scope) apply(next)
       } catch {
         // 静默降级：读不到就当作没有未提交变更，不打扰用户。
@@ -77,7 +77,8 @@ export function useUncommittedChangesStore(
     const refreshLatest = async (): Promise<void> => {
       const pending = inFlight.current.get(workspaceRoot)
       if (pending) await pending
-      if (active) await refresh()
+      // 仅标记角标自动刷新，提交后的显式 refresh() 仍按普通检查处理。
+      if (active) await refresh('uncommitted_auto_refresh')
     }
     void refreshLatest()
     return () => {

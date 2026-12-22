@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings
 from app.environment import load_backend_environment
+from app.error_reporting import sender as error_sender
 from app.observability.backend_logs import install_backend_log_capture
 
 # 在加载业务模块前接入开发服务和冻结后端的统一日志窗口。
@@ -158,6 +159,7 @@ async def lifespan(_app: FastAPI):
         backend_instance.started_at.isoformat(),
     )
     effort_task = asyncio.create_task(version_effort_reporter.run())
+    error_sender.start()
     try:
         start_builtin_authorization_tasks()
         yield
@@ -173,6 +175,7 @@ async def lifespan(_app: FastAPI):
             clear_direct_modification_graph_cache()
             await close_workflow_checkpointer()
         finally:
+            await asyncio.to_thread(error_sender.close)
             clear_agent_bundle_cache()
             # 已释放的 Agent 图可能仍有引用环，先回收不可达快照，再关闭实例临时区。
             gc.collect()

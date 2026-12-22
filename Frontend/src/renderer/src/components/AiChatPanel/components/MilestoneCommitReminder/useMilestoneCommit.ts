@@ -45,7 +45,9 @@ export function useMilestoneCommit(
    * 设计阶段唯一的变更就是 `.devagentstudio`，按业务代码算永远是 0，门禁会彻底不出现。
    * 这与文档 §4.4「推进前门禁」把它和"代码提交入口分开"的定位一致：两条通道，两种口径。
    */
-  includePlatformArtifacts = false
+  includePlatformArtifacts = false,
+  /** 仅标记挂载时的后台预读，主动审阅时的 loadSnapshot 不使用此标识。 */
+  initialInspectionSource?: 'uncommitted_auto_refresh'
 ): UseMilestoneCommitReturn {
   // 常驻快照（顶部角标与各档提醒共用）：提交成功后必须回填，否则角标会停在旧数字，
   // 用户刚被告知"已提交"却仍看到未提交数，会怀疑没提交成功。
@@ -103,7 +105,7 @@ export function useMilestoneCommit(
     let active = true
     setInspecting(true)
     setInspectError('')
-    void inspectAllVersionControl(workspaceRoot)
+    void inspectAllVersionControl(workspaceRoot, initialInspectionSource)
       .then((nextSnapshot) => {
         if (!active) return
         setSnapshot(nextSnapshot)
@@ -121,7 +123,7 @@ export function useMilestoneCommit(
     return () => {
       active = false
     }
-  }, [workspaceRoot, milestoneId, includePlatformArtifacts])
+  }, [workspaceRoot, milestoneId, includePlatformArtifacts, initialInspectionSource])
 
   const handleDefer = (): void => {
     if (!snapshot) return

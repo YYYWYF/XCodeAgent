@@ -21,6 +21,9 @@ from app.workspace.workspace import _is_sensitive_path
 class VersionControlError(ValueError):
     """表示当前工作区不能安全完成版本控制动作。"""
 
+    # 仅供错误采集核对 Git 的仓库发现结果，不改变异常类型、提示或协议响应。
+    repository_not_found_at: Path | None = None
+
 
 class VersionControlFile(BaseModel):
     """描述 Git 工作区中的一个实际变更文件。"""
@@ -77,6 +80,7 @@ class InspectAllVersionControlRequest(BaseModel):
 
     action: Literal["inspect_all"]
     workspace_root: str = Field(alias="workspaceRoot", min_length=1)
+    inspection_source: str | None = Field(default=None, alias="inspectionSource")
 
 
 class SummarizeVersionControlRequest(BaseModel):
@@ -674,7 +678,12 @@ def _resolve_independent_repository_root(workspace_root: Path) -> Path:
         ["rev-parse", "--show-toplevel"],
     )
     if completed.returncode != 0:
-        raise VersionControlError("当前工作目录还不是 Git 仓库。")
+        error = VersionControlError("当前工作目录还不是 Git 仓库。")
+        # 相同的业务提示也可能来自权限或所有权异常，只标记 Git 明确返回的未发现仓库。
+        if (completed.returncode == 128 and (completed.stderr or "").strip()
+                == "fatal: not a git repository (or any of the parent directories): .git"):
+            error.repository_not_found_at = workspace_root
+        raise error
     repository_root = Path(completed.stdout.strip()).resolve()
     if repository_root != workspace_root:
         raise VersionControlError("工作区必须使用自己的 Git 仓库，不能提交到父目录仓库。")

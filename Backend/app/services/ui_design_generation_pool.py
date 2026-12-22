@@ -25,6 +25,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.config import Settings
+from app.error_reporting import design as design_errors
 from app.agents.model_business_context import bind_model_action_run
 from app.services.run_workers import bind_run_workers
 from app.services.ui_design_generation_task import (
@@ -167,6 +168,8 @@ class UiDesignGenerationPool:
                 logger.exception("ui_design_pool_worker_failed generation_id=%s", job.id)
                 async with self._lock_for(task.workspace):
                     if not job.cancelled.is_set():
+                        design_errors.report(task.design_report_context, "ui_design_pool_worker_failed", exc=exc,
+                                             page_id=task.page_id, action=task.action, generation_id=job.id)
                         self._commit(job, self._entry(job, "generation_failed", str(exc)))
             finally:
                 # 线程结束后才发布 cancelled；先释放 owner 再通知等待者，重试不与旧清理竞争。

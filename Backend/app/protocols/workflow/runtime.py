@@ -43,6 +43,8 @@ from app.protocols.workflow.projection import (
     _workflow_visual_payload,
 )
 from app.protocols.workflow.request import workflow_run_inputs
+from app.error_reporting import planning as planning_errors
+from app.error_reporting import workbench as workbench_errors
 from app.protocols.workflow.resume_source import resume_reference, read_resume_source
 from app.services.technical_planning_retry import (
     TechnicalPlanningMessageRevision, prepare_technical_planning_retry,
@@ -565,6 +567,10 @@ def build_workflow_ag_ui_stream(
             else None
         )
         workflow_scope = workflow_inputs.get("workflow_scope") or None
+        # 参数解析或建图失败时尚无运行态，保留本次请求中已有的身份信息。
+        report_state = None
+        initial_plan_report_run = None
+        pending_error_update = None
         current_phase = "api_design_readiness_gate"
         node_attempts: dict[str, int] = {}
         application_planning_run_lock_instance: asyncio.Lock | None = None
@@ -1039,6 +1045,10 @@ def build_workflow_ag_ui_stream(
             # 维护当前运行的增量状态；custom 进度帧不能回退到本轮恢复前的快照，
             # 否则修复完成后的构建检查会被旧的 awaiting_user 状态覆盖。
             stream_state: dict[str, Any] = dict(initial_state)
+            report_state = stream_state
+            initial_plan_report_run = planning_errors.begin_initial_plan(
+                stream_state, application_planning_interaction, run_id,
+            )
             # 生命周期签发的控制结果不属于 Graph checkpoint；统一保留到终帧，
             # 避免 aget_state 把门禁合同或一次性续接 token 覆盖掉。
             boundary_state: dict[str, Any] = {}
@@ -2127,6 +2137,13 @@ def build_workflow_ag_ui_stream(
                     if node_name == "code_review":
                         # 扫描完成、失败或进入修复后立即清除瞬态文件，防止终帧残留。
                         stream_state.pop("code_review_scan", None)
+                    if initial_plan_report_run and (node_name == "technical_planning_commit"
+                                                    or update.get("technical_plan_baseline")):
+                        planning_errors.end_initial_plan(initial_plan_report_run)
+                        initial_plan_report_run = None
+                    pending_error_update = workbench_errors.pending_update(
+                        pending_error_update, stream_state, node_name, update,
+                    )
                     # 节点更新是 LangGraph 的增量结果；先合并进运行态，供后续
                     # launch_project.progress 和 code_review.build_checks 帧继续投影。
                     stream_state.update(update)
@@ -2436,7 +2453,12 @@ def build_workflow_ag_ui_stream(
             if lifecycle_payload is not None and workflow_scope != "application_planning":
                 result["lifecycle"] = lifecycle_payload
             summary = _workflow_summary(result, events)
-            if durable_execution_status(result=result, summary=summary).value == "failed":
+            execution_status = durable_execution_status(result=result, summary=summary)
+            if pending_error_update and execution_status.value in ("failed", "awaiting_user"):
+                # 只处理本次增量；最终成功、取消、自动重试成功或异常退出均不补报中间结果。
+                reporter = planning_errors if workflow_scope == "application_planning" else workbench_errors
+                reporter.report_update(*pending_error_update, thread_id=thread_id, run_id=run_id)
+            if execution_status.value == "failed":
                 failed_run = True
                 # 正常返回的业务失败也必须等待残留线程和命令退出，才发布可重试终态。
                 failure_drained = await wait_failed_run(run_id)
@@ -2738,6 +2760,11 @@ def build_workflow_ag_ui_stream(
                             authoritative_node=authoritative_node,
                         ),
                     )
+            workbench_errors.report_failure(
+                report_state or workflow_inputs, payload, authoritative_node or (current_phase if report_state is not None else None),
+                thread_id=thread_id, run_id=run_id, exc=exc, message=safe_error_message,
+                code=error_code, evidence=structured_failure or failure_evidence, gate_blocked=gate_blocked,
+            )
             failed_event = _workflow_event(
                 events,
                 "workflow.test_entry.blocked" if gate_blocked else "workflow.run.failed",
@@ -2790,6 +2817,8 @@ def build_workflow_ag_ui_stream(
                 )
             )
         finally:
+            planning_errors.end_initial_plan(initial_plan_report_run)
+
             async def persist_failed_cleanup() -> None:
                 """原失败落盘与最终释放分开，失败补写不占住已退出的运行登记。"""
                 if workflow_lifecycle_owned and failure_error is not None:

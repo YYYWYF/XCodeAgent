@@ -1,11 +1,11 @@
 """为权限 Seed 路由和 SaaS 协议回归提供虚构正式输入。"""
 
-import json
 from pathlib import Path
 
 from app.services.authorization_manifest import _with_fingerprint
 from app.services.authorization_table_projection import TABLES
 from app.workspace.endpoint_design_documents import technical_plan_path
+from app.workspace.technical_plan_documents import persist_technical
 
 KEY = "12ab34cd56ef"
 SUBJECT = "fixture-admin-甲"
@@ -32,11 +32,11 @@ def seed_plan() -> dict:
 
 
 def save_plan(root: Path, plan: dict) -> None:
-    """保存正式规划到生产读取路径。"""
+    """按生产格式同时保存技术规划原文与索引，供权限任务读取。"""
 
     path = technical_plan_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    persist_technical(path, {"architecture": {}, "pages": [], "entities": [], "api_contracts": [], **plan})
 
 
 def write_schema(root: Path) -> Path:

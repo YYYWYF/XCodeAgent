@@ -143,12 +143,13 @@ export async function inspectVersionControl(input: {
   return response.snapshot
 }
 
-/** 读取工作区全部 Git 变更（里程碑提醒用，不限定文件范围）。 */
+/** 读取工作区全部 Git 变更。可选来源仅用于区分未提交变更的后台预读与其他检查的错误上报。 */
 export async function inspectAllVersionControl(
-  workspaceRoot: string
+  workspaceRoot: string,
+  inspectionSource?: 'uncommitted_auto_refresh'
 ): Promise<VersionControlSnapshot> {
   const response = await runVersionControl(
-    { action: 'inspect_all', workspaceRoot },
+    { action: 'inspect_all', workspaceRoot, ...(inspectionSource ? { inspectionSource } : {}) },
     '读取工作区全部 Git 状态。'
   )
   if (!isVersionControlSnapshot(response.snapshot)) {

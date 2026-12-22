@@ -14,6 +14,7 @@ index.tsx，并把源码内联到 ui_designs.pages[].code 供前端 DesignRender
 from __future__ import annotations
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
+from app.error_reporting import design as design_errors
 
 import asyncio
 import hashlib
@@ -710,6 +711,8 @@ async def _apply_adjust_pages(
             )
         except Exception as exc:
             logger.exception("ui_design_adjust_failed page_id=%s", page_id)
+            design_errors.report(design_errors.capture_context(state, "ui_confirmation"),
+                                 "ui_design_adjust_failed", exc=exc, page_id=page_id, action="adjust_pages")
             pages[idx] = build_ui_page_manifest(
                 spec_page,
                 page_key=page_key,
@@ -831,6 +834,7 @@ async def _enqueue_ui_design_generation(
             used_keys.add(key)
 
     tasks: list[UiDesignGenerationTask] = []
+    report_context = design_errors.capture_context(state, "ui_confirmation")
     for item in raw_actions:
         if not isinstance(item, dict):
             continue
@@ -875,6 +879,7 @@ async def _enqueue_ui_design_generation(
                 screenshot_material_ids=material_ids,
                 screenshot_reference_images=reference_image_cache.get(image_material_ids, ()),
                 reference_material_results=selection["recognitionResults"] if selection else (),
+                design_report_context=report_context,
             )
         )
 

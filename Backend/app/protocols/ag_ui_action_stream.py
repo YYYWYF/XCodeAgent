@@ -22,6 +22,7 @@ from ag_ui.encoder import EventEncoder
 from fastapi.encoders import jsonable_encoder
 
 from app.agents.model_business_context import bind_model_action_run
+from app.error_reporting.actions import report_action
 from app.protocols.workflow.run_control import workflow_run_registry
 
 
@@ -242,6 +243,8 @@ def build_ag_ui_action_stream(
                 **result.data,
             }
             message = result.message
+            if response_payload.get("status") == "failed" or event_name == "preview-runtime":
+                report_action(payload, event_name, state_key, response_payload, message=message)
         except Exception as exc:
             response_payload = {
                 "schemaVersion": 1,
@@ -252,6 +255,7 @@ def build_ag_ui_action_stream(
                 "error": {"type": type(exc).__name__, "message": str(exc)},
             }
             message = f"{error_message_prefix}：{type(exc).__name__}: {exc}"
+            report_action(payload, event_name, state_key, response_payload, exc)
 
         finally:
             if operation_task is not None and not operation_task.done():

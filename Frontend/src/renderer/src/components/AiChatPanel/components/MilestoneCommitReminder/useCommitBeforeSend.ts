@@ -98,7 +98,14 @@ export function useCommitBeforeSend(
   /** 设计稿还在生成中（见 shouldGateSend 的说明）。 */
   artifactsSettling = false
 ): CommitBeforeSendReturn {
-  const commit = useMilestoneCommit(workspaceRoot, milestoneId, defaultCommitMessage, true)
+  // 聊天面板挂载时会预读未提交变更，此时新工作区可能还没有 Git 仓库。
+  const commit = useMilestoneCommit(
+    workspaceRoot,
+    milestoneId,
+    defaultCommitMessage,
+    true,
+    'uncommitted_auto_refresh'
+  )
   // 判据必须跟着**当前工作区**走，所以读共享快照（顶部角标那份）而不是
   // `useMilestoneCommit` 的本地快照：后者只在挂载与显式重读时更新，会一直停在
   // 挂载那一刻 —— 应用刚打开时工作区还是干净的，之后 Agent 写了代码、角标已经是 3 了，

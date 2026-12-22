@@ -2,12 +2,20 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
+import { inspectAllVersionControl } from '../src/renderer/src/service/versionControl'
+import { UncommittedChangesContext } from '../src/renderer/src/context/uncommittedChangesState'
+import { useCommitBeforeSend } from '../src/renderer/src/components/AiChatPanel/components/MilestoneCommitReminder/useCommitBeforeSend'
+import { useMilestoneCommit } from '../src/renderer/src/components/AiChatPanel/components/MilestoneCommitReminder/useMilestoneCommit'
 import {
   useUncommittedChangesStore,
   type UncommittedChangesStore
 } from '../src/renderer/src/hooks/useUncommittedChangesStore'
 
-type GitRequest = { workspace: string; release: (count: number, failed?: boolean) => void }
+type GitRequest = {
+  workspace: string
+  inspectionSource?: string
+  release: (count: number, failed?: boolean) => void
+}
 type GitHarness = {
   requests: GitRequest[]
   focus: () => void
@@ -39,11 +47,12 @@ async function withGitHarness(run: (harness: GitHarness) => Promise<void>): Prom
   }
   globalThis.fetch = async (_url, init) => {
     const payload = JSON.parse(String(init?.body))
-    const { workspaceRoot, action } = payload.forwardedProps.versionControl
+    const { workspaceRoot, action, inspectionSource } = payload.forwardedProps.versionControl
     assert.equal(action, 'inspect_all')
     return new Promise<Response>((resolve) => {
       requests.push({
         workspace: workspaceRoot,
+        inspectionSource,
         /** 交付完整标准流；失败同样正常结束，验证不会触发无条件重试。 */
         release: (count, failed = false): void => {
           const paths = Array.from({ length: count }, (_, index) => `src/file-${index}.ts`)
@@ -115,6 +124,59 @@ async function withGitHarness(run: (harness: GitHarness) => Promise<void>): Prom
   }
 }
 
+test('打开工作台时角标和发送前预读均标记自动刷新，主动审阅和模板提交仍保留错误', async () => {
+  await withGitHarness(async ({ requests, state }) => {
+    let gate!: ReturnType<typeof useCommitBeforeSend>
+    let root: ReactTestRenderer | undefined
+    /** 挂载聊天区实际使用的发送前检查，复现打开应用时的第二条读取路径。 */
+    function ChatProbe(): null {
+      gate = useCommitBeforeSend('/workspace/a', 'a:commit-before-send', '保存当前改动')
+      return null
+    }
+    /** 模板提交共用同一个 Hook，但其初始化错误必须保留。 */
+    function TemplateProbe(): null {
+      useMilestoneCommit('/workspace/a', 'template-init', '初始化应用工程')
+      return null
+    }
+    try {
+      await act(async () => {
+        root = create(createElement(UncommittedChangesContext.Provider, { value: state() }, createElement(ChatProbe)))
+      })
+      assert.deepEqual(requests.map((r) => r.inspectionSource), [
+        'uncommitted_auto_refresh',
+        'uncommitted_auto_refresh'
+      ])
+      requests.forEach((request) => request.release(0, true))
+      await settle()
+      assert.equal(gate.commit.inspectError, 'Git 暂时不可用')
+      await act(async () => gate.handleReview())
+      assert.equal(requests[2].inspectionSource, undefined)
+      requests[2].release(0, true)
+      await settle()
+      await act(async () => {
+        root!.update(createElement(UncommittedChangesContext.Provider, { value: state() }, createElement(TemplateProbe)))
+      })
+      assert.equal(requests[3].inspectionSource, undefined)
+      requests[3].release(0, true)
+      await settle()
+    } finally {
+      await act(async () => root?.unmount())
+    }
+  })
+})
+
+test('普通全量检查不带角标自动刷新标识，Git 失败仍抛给调用方', async () => {
+  await withGitHarness(async (harness) => {
+    harness.requests[0].release(0, true)
+    await settle()
+    const ordinary = inspectAllVersionControl('/workspace/a')
+    await settle()
+    assert.equal(harness.requests[1].inspectionSource, undefined)
+    harness.requests[1].release(0, true)
+    await assert.rejects(ordinary, /Git 暂时不可用/)
+  })
+})
+
 test('Git 角标不因控制台归还焦点循环请求，显式并发刷新共用一次读取', async () => {
   await withGitHarness(async (harness) => {
     assert.equal(harness.requests.length, 1)
@@ -131,6 +193,8 @@ test('Git 角标不因控制台归还焦点循环请求，显式并发刷新共�
     const explicit = harness.state().refresh()
     await settle()
     assert.equal(harness.requests.length, 2)
+    assert.equal(harness.requests[0].inspectionSource, 'uncommitted_auto_refresh')
+    assert.equal(harness.requests[1].inspectionSource, undefined)
     harness.requests[1].release(0)
     await act(async () => {
       await explicit
@@ -151,6 +215,7 @@ test('Git 读取期间多次构建变化只补读最新状态，仍能更新角�
     harness.requests[0].release(1)
     await settle()
     assert.equal(harness.requests.length, 2)
+    assert.equal(harness.requests[1].inspectionSource, 'uncommitted_auto_refresh')
     harness.requests[1].release(4)
     await settle()
     assert.equal(harness.state().count, 4)

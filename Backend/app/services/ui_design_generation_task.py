@@ -2,10 +2,12 @@
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from app.services.page_templates import load_template_source
+from app.agents.model_business_context import current_model_action_run_id
+from app.error_reporting import design as design_errors
 from app.services.ui_design_generator import (
     UiDesignStreamCancelled, generate_adjusted_page_react_code, generate_page_react_code, load_page_code,
 )
@@ -47,6 +49,8 @@ class UiDesignGenerationTask:
     screenshot_material_ids: tuple[str, ...] = ()
     screenshot_reference_images: tuple[dict[str, Any], ...] = ()
     reference_material_results: tuple[dict[str, Any], ...] = ()
+    # 设计及开发阶段都保留提交时的身份，后台生成代次不能替代原操作 Run。
+    design_report_context: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
 
 class UiDesignGenerationCancelled(RuntimeError):
@@ -100,5 +104,7 @@ def generate_page_entry(task: UiDesignGenerationTask, *, should_cancel: Callable
         if should_cancel():
             raise UiDesignGenerationCancelled("页面设计生成已取消。") from exc
         logger.exception("ui_design_generation_failed page_id=%s", task.page_id)
+        design_errors.report(task.design_report_context, "ui_design_generation_failed", exc=exc,
+                             page_id=task.page_id, action=task.action, generation_id=current_model_action_run_id())
         return build_ui_page_manifest(task.spec_page, page_key=task.page_key,
             status="generation_failed", template_id=task.template_id, error=str(exc))

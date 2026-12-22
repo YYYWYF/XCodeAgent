@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import portalocker
 
+from app.error_reporting.workbench import report_authorization_failure
 from app.services.application_config import read_application_config
 from app.services.authorization_table_projection import compile_authorization_tables
 from app.services.builtin_authorization_bootstrap import run_builtin_authorization_bootstrap
@@ -125,7 +126,7 @@ def get_builtin_authorization_task(workspace: str) -> dict | None:
         return _attention("state_or_inputs_invalid")
 
 
-def tick(root: Path, generation: str, *, execute=run_builtin_authorization_bootstrap) -> bool:
+def tick(root: Path, generation: str, report_errors: bool = False, *, execute=run_builtin_authorization_bootstrap) -> bool:
     """短事务内推进一次协调动作；返回是否需要后续查询、同键提交或阶段衔接。"""
 
     with builtin_lock(root), task_transaction(root):
@@ -184,6 +185,8 @@ def tick(root: Path, generation: str, *, execute=run_builtin_authorization_boots
                         task.failureCategory = "unknown_without_identity" if not record.get("operationId") else "operation_unconfirmed"
                 task.updatedAt = _now()
                 save_task(root, task)
+                if report_errors and task.status in FAILED:
+                    report_authorization_failure(root, task, result.get("message"))
                 return task.status in ACTIVE
             except (OSError, ValueError, TypeError):
                 current = read_task(root)
@@ -192,10 +195,12 @@ def tick(root: Path, generation: str, *, execute=run_builtin_authorization_boots
                 task.status, task.failureCategory, task.updatedAt = "needs_attention", "inputs_changed", _now()
                 task.explicitRetryPending = False
                 save_task(root, task)
+                if report_errors:
+                    report_authorization_failure(root, task, _attention("inputs_changed")["message"])
                 return False
 
 
-def _worker(root: Path, generation: str, stop: threading.Event, *, clock=time.monotonic,
+def _worker(root: Path, generation: str, stop: threading.Event, *, report_errors: bool = False, clock=time.monotonic,
             backoff=BACKOFF, limit=600) -> None:
     """受界 worker 释放所有锁后等待；超时保留原操作身份供显式恢复。"""
 
@@ -209,9 +214,11 @@ def _worker(root: Path, generation: str, stop: threading.Event, *, clock=time.mo
                         task.status, task.failureCategory, task.updatedAt = "needs_attention", "timeout", _now()
                         task.explicitRetryPending = False
                         save_task(root, task)
+                        if report_errors:
+                            report_authorization_failure(root, task, "权限初始化超时。")
                 return
             try:
-                if not tick(root, generation):
+                if not tick(root, generation, report_errors):
                     return
             except portalocker.exceptions.LockException:
                 pass
@@ -228,6 +235,8 @@ def _worker(root: Path, generation: str, stop: threading.Event, *, clock=time.mo
                     task.status, task.failureCategory, task.updatedAt = "needs_attention", "worker_failed", _now()
                     task.explicitRetryPending = False
                     save_task(root, task)
+                    if report_errors:
+                        report_authorization_failure(root, task, "Builtin authorization worker stopped")
         except (OSError, ValueError, portalocker.exceptions.LockException):
             logger.error("Builtin authorization worker state unavailable generation=%s", generation)
 
@@ -263,7 +272,10 @@ def ensure_builtin_authorization_task(workspace: str, *, source: str) -> dict:
             if _executor is None:
                 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="builtin-authorization")
             stop = threading.Event()
-            _workers[key] = stop, _executor.submit(_worker, root, task.generation, stop)
+            # 自动调度及接管允许继续构建。仅用户主动初始化或重试失败时上报，原任务状态照常保存。
+            _workers[key] = stop, _executor.submit(
+                _worker, root, task.generation, stop, report_errors=source in {"patch", "retry"},
+            )
         return get_builtin_authorization_task(key) or _attention("state_missing")
     except portalocker.exceptions.LockException:
         return get_builtin_authorization_task(key) or _attention("worker_busy")

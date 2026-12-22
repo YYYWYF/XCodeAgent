@@ -1,5 +1,21 @@
 # DevAgent Studio Codebase Index
 
+## 应用各阶段错误采集
+
+`Backend/app/error_reporting/` 独立处理错误，不依赖分析埋点。工作流在 `protocols/workflow/runtime.py` 接入。设计和计划节点由 `planning.py` 处理，开发、测试、代码审查、验收及工作流异常由 `workbench.py` 处理。节点返回的失败在本次运行结束时按最终状态判断。构建停下等待手动重试时保留失败任务，自动修复成功、正常确认、暂停和可继续构建的权限降级不采集。失败汇总沿用原节点，只记录一次。
+
+独立动作由 `protocols/ag_ui_action_stream.py` 接入 `actions.py`。应用初始化失败从本次请求的 `applicationLifecycle.application` 提取身份。分支列表预读、状态轮询等后台动作跳过，提交时的分支检查失败仍采集。设计阶段和开发阶段的单页生成任务在入队时保留提交者及运行身份，后台失败时附上生成代次。已确认页面的校验提示不采集。内置权限任务仅在主动初始化或重试失败时采集。执行恢复和计划控制在各自协议接入。只消费当次错误，不扫描历史日志或 SQLite。新增返回结构时检查 `tests/test_error_reporting*.py` 与 `tests/test_workbench_error_reporting.py`。
+
+`main.py` 生命周期启动和关闭有界内存队列。设置 `DEVAGENTSTUDIO_ERROR_REPORT_ENABLED=true` 后，`DEVAGENTSTUDIO_ERROR_REPORT_MODE=local` 和 `http` 均将完整 JSON 以 `studio_error_report_local` 打印到后端控制台。行内切换到 `http` 并配置 `DEVAGENTSTUDIO_ERROR_REPORT_URL` 完整地址，后台将同一份 JSON 提交到 OPS。连接重试沿用原报文且不重复打印。只有收到 204 才记录 `studio_error_report_sent`，可按 `recordId` 核对。修改配置后重启 Backend，检查 `studio_error_reporting_initialized`。
+
+如果 HTTP 配置无效，后台会记录 `studio_error_http_init_failed` 并继续打印报文。启用上传时启动日志应显示 `sink=LocalSink+HttpSink`。仅出现 `studio_error_report_local` 不能证明 OPS 已接收。
+
+未提交变更角标自动刷新、聊天面板的发送前检查在挂载时预读未提交变更，均在 `inspect_all` 的 `forwardedProps.versionControl.inspectionSource` 标记 `uncommitted_auto_refresh`。只有 Git 明确未发现仓库且工作区没有 `.git` 入口时跳过该次错误埋点。原失败响应不变，显式刷新、主动审阅、模板提交、验收提交和历史迭代检查均不带此标记，来源和原因不明时保留上报。
+
+启动和退出时自动清理历史开发会话的 `clear_development_session` 不采集错误埋点，不打印埋点报文或上报 OPS。原失败响应、Electron 诊断和待清理标记均保留。用户主动删除会话的 `prepare_session_deletion` 失败仍上报。
+
+## 前端详细设计
+
 前端详细设计 Markdown 展示文件、可选依赖、技术决策、状态流和工程验收，公共模块对外接口列在 `Contract`。页面只在 `Dependencies` 列出公共模块。`frontend_design_contracts.py` 从正式页面 API 集合扣除传递依赖中已由公共模块承接的 API，将其余 API 与直接共享依赖一起写入冻结切片。正式 API 路径与模型输入的 `apiDependencyPaths` 同源。冻结切片由原 DAG、Task Packet、文件授权及 Agent 消费，`frontend_design_verification.py` 用真实 TypeScript 源码核对可达性、引用与公开导出。
 
 `workspace/frontend_design_markdown.py` 接受中英文标题并统一渲染中文标题和表头，保留页面与模块标识、文件操作及隐藏的平台指纹。解析器接受外层围栏和明确的列序变化，合并同一依赖的重复行。省略依赖节表示空依赖。必需技术内容由编译器校验。`FrontendDesignPreview.tsx` 通过既有只读文件能力预览草稿或正式设计。`frontend_design_documents.py` 负责有界读取、摘要绑定和原子发布。回归见 `tests.test_frontend_design_markdown`、`tests.test_frontend_design_guidance` 和 `tests.test_frontend_design_references`。

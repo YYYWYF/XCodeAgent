@@ -20,6 +20,7 @@ from ag_ui.core import (
 )
 from ag_ui.encoder import EventEncoder
 
+from app.error_reporting.design import capture_identity, report
 from app.persistence.execution_recovery import get_execution
 from app.services.preview_runtime_guard import maintenance_lock, require_no_maintenance
 
@@ -942,6 +943,10 @@ def _build_plan_control_error_frames(
         code = "PLAN_CONTROL_FAILED"
         message = "计划控制未能完成，请刷新当前计划后重试。"
     lifecycle = _safe_plan_control_lifecycle_payload(workspace)
+    if status == "failed":
+        context = capture_identity({"workspace": workspace, "lifecycle": lifecycle}, None,
+                                   thread_id=thread_id, run_id=run_id)
+        report(context, "workflow-run", exc=error, action=action, code=code, message=message)
     control_error = {
         "action": action,
         "status": status,

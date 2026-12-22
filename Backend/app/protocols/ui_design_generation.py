@@ -46,7 +46,8 @@ def build_ui_design_generation_stream(*, payload: dict[str, Any], accept: str | 
                 await report(AgUiActionProgress(stage="generating", message="正在修改设计稿…", percent=0,
                     data={"pageId": request.pageId}))
             result = await submit_page_design(workspace, request.pageId, request.action,
-                template_id=request.templateId, instruction=request.instruction, on_ui_ready=report_ui_ready)
+                template_id=request.templateId, instruction=request.instruction, on_ui_ready=report_ui_ready,
+                thread_id=payload.get("threadId"))
             return AgUiActionResult(data=result, message="该请求需要转交产品修改流程。" if result.get("transferToProduct")
                 else "本页设计稿操作已提交，正在后台处理。")
         if request.action == "get":

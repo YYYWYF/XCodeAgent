@@ -4,7 +4,9 @@ from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from app.agents.model_business_context import current_model_action_run_id
 from app.branding import WORKSPACE_ARTIFACT_DIR
+from app.error_reporting import design as design_errors
 from app.services.ui_design_generation_pool import get_ui_design_generation_pool
 from app.services.ui_design_generation_task import UiDesignGenerationTask, run_ui_design_thread
 from app.services.ui_design_generator import derive_page_key
@@ -15,6 +17,7 @@ from app.services.ui_design_feedback import resolve_ui_design_feedback
 async def submit_page_design(
     workspace: str, page_id: str, action: str, *, template_id: str = "", instruction: str = "",
     on_ui_ready: Callable[[], Awaitable[None]] | None = None,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
     """只从当前正式产品规划取得单页输入，复用原池的排队、写盘和停止语义。"""
     root = Path(workspace).expanduser().resolve()
@@ -44,6 +47,10 @@ async def submit_page_design(
     setup = await run_ui_design_thread(setup_ui_design_project, str(root))
     if setup["status"] != "ready":
         raise ValueError(setup["message"])
+    # 生成池会把模型调用绑定到本页代次，因此在入队前保留提交动作的原始 Run。
+    report_context = await design_errors.capture_page_context(
+        str(root), thread_id=thread_id, run_id=current_model_action_run_id(),
+    )
     # 目录准备会让出事件循环，随后读取最新清单再派生名称，保留其他页刚提交的键。
     pool = get_ui_design_generation_pool()
     manifest = pool._read_manifest(str(root), "")
@@ -54,7 +61,7 @@ async def submit_page_design(
     task = UiDesignGenerationTask(
         workspace=str(root), project_id="", project_dir=str(setup["project_dir"]),
         page_id=page_id, spec_page=matches[0], page_key=page_key, action=action,
-        template_id=template_id, instruction=instruction,
+        template_id=template_id, instruction=instruction, design_report_context=report_context,
         # 修改保留实际原稿的来源标识；不为开发阶段重生成新增截图绑定能力。
         screenshot_material_ids=tuple(current.get("screenshot_material_ids") or ()) if action == "adjust_pages" else (),
     )
