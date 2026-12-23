@@ -157,8 +157,8 @@ class NumericBoundsTests(TestCase):
         for description in ("数量，最小值 1", "数量，最小为 1", "最小值为1。", "最小值：1", "数量，>= 1"):
             row = {"类型": "integer", "说明": description, "可空": "是", "最大值": "5"}
             original = deepcopy(row)
-            self.assertEqual(field_schema(row), {"description": description, "anyOf": [
-                {"type": "integer", "minimum": 1, "maximum": 5}, {"type": "null"}]})
+            self.assertEqual(field_schema(row), {"description": description, "nullable": True,
+                "type": "integer", "minimum": 1, "maximum": 5})
             self.assertEqual(row, original)
         row = {"类型": "number", "最小值": "-1.25", "说明": "温度，最小值 -1.25，最大为 0"}
         self.assertEqual(field_schema(row), {"type": "number", "minimum": -1.25, "maximum": 0, "description": row["说明"]})

@@ -1,0 +1,83 @@
+.planning-task-popover {
+  .ant-popover-inner, .ant-popover-arrow-content {
+    background: var(--wb-canvas);
+  }
+  .ant-popover-inner {
+    border: 1px solid var(--wb-border);
+    border-radius: 10px;
+  }
+  .ant-popover-inner-content { padding: 14px; }
+}
+
+.planning-task-panel {
+  width: min(360px, calc(100vw - 72px));
+  color: var(--wb-text);
+  header, footer, .ptq-counts {
+    display: flex;
+    align-items: center;
+    gap: 6px 10px;
+    flex-wrap: wrap;
+  }
+  header, .ptq-counts { justify-content: space-between; }
+  footer {
+    justify-content: flex-end;
+    margin-top: 10px;
+    small { margin-inline-end: auto; }
+  }
+  small, .ptq-counts { color: var(--wb-text-secondary); }
+  .ptq-counts { font-size: 12px; }
+  .ant-progress-inner { background: var(--wb-surface-hover); }
+  .ant-progress-bg { background: var(--wb-accent); }
+  .ant-alert {
+    margin-top: 10px;
+    background: var(--wb-surface-subtle);
+    border-color: var(--wb-border);
+    .ant-alert-message { color: var(--wb-text); overflow-wrap: anywhere; }
+    .ant-alert-icon { color: var(--wb-danger); }
+  }
+  .ant-btn-text { color: var(--wb-text-secondary); }
+  .ant-btn-link { color: var(--wb-accent); }
+  .ant-btn-default {
+    color: var(--wb-text);
+    background: var(--wb-canvas);
+    border-color: var(--wb-border);
+  }
+  .ant-btn:disabled { color: var(--wb-text-secondary); }
+  .ptq-list {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    max-height: min(340px, 42vh);
+    overflow: auto;
+    li + li { margin-top: 3px; }
+    button {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 8px;
+      text-align: start;
+      background: var(--wb-surface-subtle);
+      color: var(--wb-text);
+      border: 1px solid transparent;
+      border-radius: 6px;
+      cursor: pointer;
+      &:hover:not(:disabled), &:focus-visible {
+        background: var(--wb-accent-soft);
+        border-color: var(--wb-accent-border);
+      }
+      &:disabled { cursor: default; }
+    }
+    .ptq-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .ptq-state {
+      flex: none;
+      color: var(--wb-text-secondary);
+      font-size: 12px;
+      &[data-status='ready'], &[data-status='running'] { color: var(--wb-accent); }
+      &[data-status='matched'], &[data-status='confirmed'] { color: var(--wb-code-add-text); }
+      &[data-status='question'], &[data-status='changed'] { color: var(--wb-warning); }
+      &[data-status='failed'] { color: var(--wb-danger); }
+      .anticon { margin-inline-end: 4px; }
+    }
+  }
+}

@@ -244,6 +244,8 @@ async def _lifecycle_payload_with_planning_refresh(
 def _validate_application_planning_resume(
     snapshot: Any,
     interaction: dict[str, Any],
+    *,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
     """在产生任何恢复投影前校验提交是否仍匹配 checkpoint 的当前中断。"""
 
@@ -271,6 +273,9 @@ def _validate_application_planning_resume(
     submission = ApplicationPlanningInteraction.model_validate(interaction)
     node_name = str(pending.get("phase") or "")
     validation_state = dict(snapshot.values)
+    # 工作区草稿按实际恢复的规划线程隔离，预检与正式提交必须使用同一个线程。
+    if thread_id:
+        validation_state["active_thread_id"] = thread_id
     from app.services.document_review_assets import require_current_document_review
     require_current_document_review(validation_state)
     pending_clarification = pending.get("clarification")
@@ -725,6 +730,7 @@ def build_workflow_ag_ui_stream(
                     planning_resume_gate = _validate_application_planning_resume(
                         checkpoint_snapshot,
                         application_planning_interaction,
+                        thread_id=thread_id,
                     )
                 checkpoint_values = dict(checkpoint_snapshot.values)
             snapshot_only = (
@@ -1310,7 +1316,8 @@ def build_workflow_ag_ui_stream(
                     from app.services.technical_planning_inputs import commit_planning_confirmation
 
                     receipt = commit_planning_confirmation(
-                        checkpoint_values, application_planning_interaction["answers"]["technicalPlanningStep"],
+                        {**checkpoint_values, "active_thread_id": thread_id},
+                        application_planning_interaction["answers"]["technicalPlanningStep"],
                     )
                     resume_interaction = {**application_planning_interaction, "answers": {"technicalPlanningStep": receipt}}
                 graph_input = Command(resume=resume_interaction)

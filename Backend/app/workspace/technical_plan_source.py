@@ -6,6 +6,8 @@ from app.workspace.technical_plan_tables import MISSING, Tables, read_schemas, s
 
 
 ARCHITECTURE = {"前端": "frontend", "后端": "backend", "数据": "data"}
+SINGLE_GROUP_COLUMNS = "标识 名称 路径前缀"
+SINGLE_ENDPOINT_COLUMNS = "接口 名称 方法 路径 请求体 响应体 错误码 说明"
 
 
 def _unique(rows: list[dict], key: str) -> list[dict]:
@@ -51,13 +53,15 @@ def _entities(doc: Tables) -> list[dict]:
     return entities
 
 
-def read_contract(doc: Tables, row: dict, endpoint_rows: list, *, standalone: bool = False) -> dict:
+def read_contract(doc: Tables, row: dict, endpoint_rows: list, *, standalone: bool = False,
+                  requires_login: bool = False) -> dict:
     """编译一个独立接口分组，全局身份仍由调用者统一核验。"""
     with at_row(row):
         group = {"id": row["标识"], "name": row["名称"], "base_path": row["路径前缀"],
                  "entity_ids": [] if standalone else names(optional_id(row["关联实体"])), "endpoints": [],
-                 "authentication": {"required": flag(row["需要登录"], "需要登录")}}
-    rows = doc.rows("接口 " + group["id"], "接口 名称 方法 路径 请求体 响应体 需要登录 错误码 说明", required=True)
+                 "authentication": {"required": False if standalone else flag(row["需要登录"], "需要登录")}}
+    columns = SINGLE_ENDPOINT_COLUMNS if standalone else "接口 名称 方法 路径 请求体 响应体 需要登录 错误码 说明"
+    rows = doc.rows("接口 " + group["id"], columns, required=True)
     endpoint_rows.extend(rows)
     for item in unique_rows(rows, "接口"):
         with at_row(item):
@@ -66,20 +70,20 @@ def read_contract(doc: Tables, row: dict, endpoint_rows: list, *, standalone: bo
                 "summary": item["说明"], "parameters": [], "error_codes": names(item["错误码"]),
                 "request_schema_ref": optional_id(item["请求体"]) or None,
                 "response_schema_ref": optional_id(item["响应体"]) or None,
-                "authentication": {"required": flag(item["需要登录"], "需要登录")},
+                "authentication": {"required": requires_login if standalone else flag(item["需要登录"], "需要登录")},
             })
-    read_schemas(doc, group)
+    read_schemas(doc, group, single_type=standalone)
     return group
 
 
-def _contracts(doc: Tables, *, standalone: bool = False) -> list[dict]:
+def _contracts(doc: Tables, *, standalone: bool = False, requires_login: bool = False) -> list[dict]:
     """先建接口目录，再按同组引用挂接参数与数据类型。"""
     endpoint_rows = []
     # 单接口预览只解析业务契约，正式规划原文仍按完整章节校验。
-    columns = "标识 名称 路径前缀 需要登录" if standalone else "标识 名称 路径前缀 关联实体 需要登录"
-    # 单接口模型偶尔会自行补写关联实体列，只允许该列出现，不读取它的值。
-    groups = doc.rows("接口分组", columns, optional={"关联实体"} if standalone else (), required=True)
-    contracts = [read_contract(doc, row, endpoint_rows, standalone=standalone) for row in unique_rows(groups, "标识")]
+    columns = SINGLE_GROUP_COLUMNS if standalone else "标识 名称 路径前缀 关联实体 需要登录"
+    groups = doc.rows("接口分组", columns, required=True)
+    contracts = [read_contract(doc, row, endpoint_rows, standalone=standalone, requires_login=requires_login)
+                 for row in unique_rows(groups, "标识")]
     unique_rows(endpoint_rows, "接口")
     return contracts
 
@@ -147,13 +151,13 @@ def _yes(value) -> str:
     return "是" if value else "否"
 
 
-def _contract_tables(group: dict) -> list[str]:
+def _contract_tables(group: dict, *, standalone: bool = False) -> list[str]:
     """截断后分段组装原稿，数组和联合类型复用同一套字段语法。"""
     gid = group["id"]
     endpoints = group.get("endpoints", [])
     rows = [{"接口": e["id"], "名称": e.get("name", ""), "方法": e.get("method", ""), "路径": e.get("path", ""),
              "请求体": e.get("request_schema_ref"), "响应体": e.get("response_schema_ref"),
-             "需要登录": _yes((e.get("authentication") or {}).get("required")),
+             **({} if standalone else {"需要登录": _yes((e.get("authentication") or {}).get("required"))}),
              "错误码": e.get("error_codes", []), "说明": e.get("summary", "")} for e in endpoints]
     sections = [table("接口 " + gid, rows)]
     params = [{"接口": e["id"], "位置": p["in"], "参数": p["name"], **schema_row(p["schema"], p.get("required"))}
@@ -170,6 +174,12 @@ def _contract_tables(group: dict) -> list[str]:
     if fields:
         sections.append(table("数据类型 " + gid, fields))
     return sections
+
+
+def render_single_contract(group: dict) -> str:
+    """将结构化契约投影成单接口表格，鉴权仅保留在内部索引中。"""
+    summary = table("接口分组", [{"标识": group["id"], "名称": group["name"], "路径前缀": group["base_path"]}])
+    return "\n\n".join([summary, *_contract_tables(group, standalone=True)])
 
 
 def render_source(plan: dict) -> str:

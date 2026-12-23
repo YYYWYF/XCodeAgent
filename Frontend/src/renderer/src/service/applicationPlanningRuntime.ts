@@ -1,4 +1,5 @@
 import { isBackendTransportError } from './backendRequestFailure'
+import { technicalPlanningGate } from './technicalPlanningConfiguration'
 import { normalizeWorkspaceRoot } from './applicationWorkspace'
 import { notifyWorkflow } from './desktopNotification'
 import { trackDesignGeneration } from './designGenerationNotification'
@@ -373,6 +374,18 @@ export class ApplicationPlanningRuntime {
       if (!planningTemplateAwaitingStart(current.workflow)) throw new Error('请先确认当前技术规划。')
       await this.retryCurrentFailure()
       return
+    }
+    // 本地浏览不改变挂起门。仅在跨步骤确认时切到目标门，再用新快照提交原始确认内容。
+    if (answers.__applicationPlanningAction === 'confirm_planning_step') {
+      const target = (answers.technicalPlanningStep as { step?: number } | undefined)?.step
+      if (target && target !== technicalPlanningGate(workflow)?.step) {
+        await this.editPlanningStep(workflow, target)
+        current = this.requireCurrentState()
+        if (!current.workflow || technicalPlanningGate(current.workflow)?.step !== target) {
+          throw new Error('技术规划步骤已变化，请重新核对后确认。')
+        }
+        workflow = current.workflow
+      }
     }
     if (answers.__applicationPlanningAction === 'edit_planning_step') {
       const step = Number(answers.technicalPlanningEditStep)

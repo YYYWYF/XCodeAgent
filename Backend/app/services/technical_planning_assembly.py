@@ -28,8 +28,6 @@ def assemble_plan(requirement: dict, inputs: dict, groups: list, resources: list
             if row["pageId"] != page["pageId"]:
                 continue
             endpoint = endpoints[row["name"]]
-            if row["initialLoad"] and endpoint["method"] != "GET":
-                raise ValueError(f"「{row['name']}」首屏加载仅支持 GET，请修改清单或契约。")
             dependencies.append({
                 "endpoint_id": endpoint["id"], "required_for_initial_load": row["initialLoad"],
                 "usage": row["purpose"], "trigger": row["trigger"],

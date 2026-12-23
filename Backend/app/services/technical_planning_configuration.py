@@ -286,6 +286,11 @@ def validate_step_confirmation(state: dict[str, Any], step: int, answers: dict[s
                        3: {"step", "sources", "usage"}, 4: {"step"}}[step]
     if step == 3 and "contract" in confirmation:
         expected_fields.update({"contract", "target"})
+    elif step == 3 and "selections" in confirmation:
+        # 批量确认只引用已审阅的工作区草稿，禁止夹带未选接口的来源和契约正文。
+        expected_fields = {"step", "selections", "usage"}
+    elif step == 3 and "discardContract" in confirmation:
+        expected_fields = {"step", "discardContract"}
     if set(confirmation) != expected_fields or type(confirmation.get("step")) is not int or confirmation["step"] != step:
         raise ValueError("技术规划步骤已更新，请刷新后重试。")
     if step == 1 and type(confirmation["configurationChanged"]) is not bool:

@@ -1,39 +1,5 @@
 """从已核验的技术规划推导资源引用和只读建表预览。"""
-import re
-
 from app.services.entity_ddl_validation import validate_entity_ddl
-
-SQL_TYPES = {"number": "BIGINT", "decimal": "DECIMAL(18,2)", "text": "VARCHAR(255)",
-             "long_text": "VARCHAR(512)", "enum": "VARCHAR(255)", "date": "TIMESTAMP",
-             "datetime": "TIMESTAMP", "boolean": "TINYINT(1)"}
-
-
-def _comment(value: str) -> str:
-    """转义注释中特殊字符，防止说明内容改变语句结构。"""
-    return value.replace("\x00", "").replace("\\", "\\\\").replace("'", "''")[:240]
-
-
-def create_preview(table: str, entity: dict) -> str:
-    """仅为用户已声明的表生成一条 CREATE TABLE，并用交付阶段相同规则复核。"""
-    if not re.fullmatch(r"[A-Za-z_0-9]{1,64}", table):
-        raise ValueError("新表名不符合规则。")
-    lines, keys = [], []
-    for field in entity["fields"]:
-        name = field["name"]
-        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) or field["type"] not in SQL_TYPES:
-            raise ValueError(f"请检查 {table} 的列名或类型。")
-        label = field.get("label") or name
-        if "唯一标识" in label or "唯一标识" in field.get("description", ""):
-            keys.append(name)
-        null = "NOT NULL" if field["required"] else "NULL"
-        lines.append(f"  `{name}` {SQL_TYPES[field['type']]} {null} COMMENT '{_comment(label)}'")
-    if len(keys) != 1:
-        raise ValueError(f"{table} 需要一个明确的非空唯一标识。")
-    lines.append(f"  PRIMARY KEY (`{keys[0]}`)")
-    sql = (f"CREATE TABLE `{table}` (\n" + ",\n".join(lines)
-           + f"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='{_comment(entity['name'])}';")
-    validate_entity_ddl(sql, {**entity, "table_name": table})
-    return sql
 
 
 def build_review(plan: dict, data: dict, resources: list) -> dict:
@@ -67,22 +33,21 @@ def build_review(plan: dict, data: dict, resources: list) -> dict:
         if "待核实" in endpoint.get("summary", ""):
             raise ValueError(f"「{endpoint['name']}」{endpoint['summary']}")
     entities = [e for e in plan["entities"] if e.get("_change_status") != "deleted"]
-    from app.services.planning_tables import identity, render_sql
+    from app.services.planning_tables import identity, validated_columns
 
     ddl = {}
     for design in data.get("tablePlans", []):
         row = next((r for r in resources if r["kind"] == "table" and identity(r) == identity(design)), None)
-        if not row or render_sql(design) != design["sql"]:
+        validated_columns(design)
+        if not row:
             raise ValueError("表设计与已确认 SQL 不一致，请返回契约步骤。")
         table_name = design["table"]
         sql = design["sql"]
         if design["builtin"] and design["operation"] == "create":
             match = next((e for e in entities if e.get("table_name") == design["table"]), None)
-            if not match or create_preview(design["table"], match) != design["sql"]:
+            if not match or {c["name"] for c in match["fields"]} != {c["name"] for c in design["fields"]}:
                 raise ValueError("内置表与确认的结构不一致。")
-            table_name = match["table_name"]
-            sql = create_preview(table_name, match)
-            row["table"] = table_name
+            validate_entity_ddl(sql, match, require_primary=True)
             entities.remove(match)
         key = f"{design['sourceName']} ({design['sourceId']}) / {design['schema'] or '内置库'} / {table_name}"
         row.update(ddlKey=key, operation=design["operation"], description=design["description"])

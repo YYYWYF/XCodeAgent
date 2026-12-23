@@ -1,9 +1,14 @@
 """按步骤确认应用 API 清单和引用。检查点不保存连接、调试数据或数据库样本。"""
+import logging
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from app.services.application_config.repository import ApplicationConfigRepository
+
+
+logger = logging.getLogger(__name__)
 
 
 class InputModel(BaseModel):
@@ -26,6 +31,7 @@ class ApiItem(InputModel):
     name: str = Field(min_length=1, max_length=128)
     purpose: str = Field(min_length=1, max_length=2000)
     initialLoad: bool = False
+    requiresLogin: bool | None = None
     trigger: str = Field(default="", max_length=1000)
     bindings: list[ActionBinding] = Field(default_factory=list, max_length=100)
 
@@ -115,12 +121,12 @@ def page_items(state: dict) -> list[dict]:
     return result or [{"pageId": "independent", "name": "独立接口", "path": "", "actions": []}]
 
 
-def inventory(state: dict, items: list) -> list[dict]:
+def inventory(state: dict, items: list, *, login_enabled: bool = False, confirm: bool = False) -> list[dict]:
     """校验页面归属和名称唯一性，同一接口跨页面复用时用途须一致。"""
     pages = {page["pageId"]: page for page in page_items(state)}
     slots = {(pid, a["actionId"], a["stepId"]) for pid, page in pages.items() for a in page["actions"]}
     used = set()
-    names, purposes = set(), {}
+    names, purposes, access = set(), {}, {}
     rows = Inventory(items=items).model_dump()["items"]
     for row in rows:
         key = (row["pageId"], row["name"])
@@ -128,6 +134,14 @@ def inventory(state: dict, items: list) -> list[dict]:
             raise ValueError(f"请检查「{row['name']}」的页面归属或重复名称。")
         if purposes.setdefault(row["name"], row["purpose"]) != row["purpose"]:
             raise ValueError(f"「{row['name']}」在不同页面用途不一致，请区分接口名称。")
+        if not login_enabled and row["requiresLogin"] is None:
+            row["requiresLogin"] = False
+        if confirm:
+            required = row["requiresLogin"]
+            if required is None or (required and not login_enabled):
+                raise ValueError(f"请在页面/API 清单确认「{row['name']}」的访问要求，并核对登录配置。")
+            if access.setdefault(row["name"], required) != required:
+                raise ValueError(f"「{row['name']}」在不同页面的访问要求不一致。")
         names.add(key)
         for binding in row["bindings"]:
             slot = (row["pageId"], binding["actionId"], binding["stepId"])
@@ -195,8 +209,8 @@ def retain_inventory_contracts(workspace: str, data: dict, rows: list[dict]) -> 
             retained[name] = contract
             continue
         # 用途及所在页面参与契约设计。仅页面绑定变化可以复用原契约。
-        old_context = sorted((row["pageId"], row["purpose"]) for row in original)
-        new_context = sorted((row["pageId"], row["purpose"]) for row in updated)
+        old_context = sorted((row["pageId"], row["purpose"], row.get("requiresLogin")) for row in original)
+        new_context = sorted((row["pageId"], row["purpose"], row.get("requiresLogin")) for row in updated)
         if not updated or old_context != new_context:
             continue
         source = old_sources.get(name)
@@ -246,15 +260,27 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
         data["pages"] = pages
         data.setdefault("items", [])
     elif step == 2:
-        rows = inventory(state, confirmation["items"])
+        rows = inventory(state, confirmation["items"], login_enabled=data["loginEnabled"], confirm=True)
         old = {row["name"]: ref for row, ref in zip(data["items"], data.get("sources", []))}
         data["contracts"] = retain_inventory_contracts(state["workspace"], data, rows)
         data.update(items=rows, sources=[old.get(r["name"]) for r in rows])
     elif step == 3:
+        if "discardContract" in confirmation:
+            # 共用接口只保存一份契约，撤销引用时保留所有页面关联和来源。
+            target = confirmation["discardContract"]
+            contracts = dict(data.get("contracts") or {})
+            if not isinstance(target, str) or target not in contracts:
+                raise ValueError("该接口没有可放弃的已确认契约，请刷新后重试。")
+            del contracts[target]
+            return {**data, "contracts": contracts}
         from app.services.planning_contracts import confirm_one, verify_contracts
 
         if "contract" in confirmation:
             return confirm_one(state, data, confirmation)
+        if "selections" in confirmation:
+            from app.services.planning_contract_confirmation import confirm_selections
+
+            return confirm_selections(state, data, confirmation)
         choices = Choices.model_validate({k: v for k, v in confirmation.items() if k != "step"}).model_dump()
         frontend_only = bool(data.get("frontendOnly"))
         check_sources(
@@ -296,8 +322,33 @@ def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
         affected = 2
     elif step < 4:
         affected = affected_planning_step(before, inputs, step)
-    save_planning_inputs(state["workspace"], before, inputs, discard_plan=affected is not None)
-    return {"step": step, "singleContract": step == 3 and "contract" in confirmation, "affectedStep": affected}
+    saved = save_planning_inputs(state["workspace"], before, inputs, discard_plan=affected is not None)
+    confirmed = set()
+    if step == 3 and "contract" in confirmation:
+        confirmed.add(confirmation["target"].strip())
+    elif step == 3 and "selections" in confirmation:
+        confirmed.update(row["target"].strip() for row in confirmation["selections"])
+    discarded = {confirmation["discardContract"]} if step == 3 and "discardContract" in confirmation else set()
+    # 仅在发布成功后清理该接口的暂存结果，避免重新展示旧草稿。
+    try:
+        from app.workspace.planning_contract_drafts import clear_confirmed, reconcile_drafts
+
+        if confirmed or discarded:
+            clear_confirmed(state, confirmed | discarded)
+        elif step in {1, 2} and affected is not None:
+            reconcile_drafts(state, saved)
+    except Exception:
+        logger.warning("技术规划清单已保存，未能同步清理契约缓存。", exc_info=True)
+    return {"step": step, "stayOnStep": bool(confirmed or discarded), "affectedStep": affected}
+
+
+class SourceUnavailable(ValueError):
+    """所选资源缺失或已变化，允许用户调整来源后再试。"""
+
+
+def planning_operation_path(path: str) -> str:
+    """选源和契约仅使用路由路径。域名、查询取值和片段不进入模型上下文或草稿。"""
+    return urlsplit(path.strip()).path
 
 
 def evidence(workspace: str, data: dict) -> list[dict]:
@@ -312,8 +363,8 @@ def evidence(workspace: str, data: dict) -> list[dict]:
         refs = [] if ref["kind"] == "table" else [ref]
         if ref["kind"] in {"table", "compose"}:
             for t in ref["tables"]:
-                if ref["kind"] == "compose" and (t["sourceId"] == "application-database") != bool(data.get("builtin")):
-                    raise ValueError("编排引用的表不属于当前数据库类型，请重新选择。")
+                if ref["kind"] == "compose" and data.get("builtin") and t["sourceId"] != "application-database":
+                    raise SourceUnavailable("编排引用的表不属于当前数据库类型，请重新选择。")
                 refs.append({"kind": "table", **t})
         if ref["kind"] == "compose":
             refs.extend({"kind": "external", "table": "", **op} for op in ref["operations"])
@@ -353,6 +404,9 @@ def evidence(workspace: str, data: dict) -> list[dict]:
                 row.update(name="平台内置数据库", sourceId=sid)
             elif ref["kind"] == "table":
                 source = next(s for s in public_catalog(workspace, source_id=sid).sources if s.id == sid and s.type == "database")
+                # 从应用配置导入的外置库也使用 application-database，仅凭 ID 不能判定为内置库。
+                if sid == "application-database" and source.mode == "builtin" and not data.get("builtin"):
+                    raise ValueError("应用当前未启用内置数据库")
                 if source.mode != "builtin" and not any(t.table == ref["table"] for t in source.managed_tables):
                     raise ValueError("数据表已取消登记")
                 fields = load_database_columns(workspace, sid, ref["table"])["columns"]
@@ -363,18 +417,18 @@ def evidence(workspace: str, data: dict) -> list[dict]:
                     name=op["sourceName"],
                     operationName=str(op["operation"].get("name") or ""),
                     method=op["operation"]["method"],
-                    path=op["operation"]["path"],
+                    path=planning_operation_path(op["operation"]["path"]),
                 )
                 fields = [f for f in op["fields"] if f.get("section") not in {"header", "headers"}]
             else:
                 continue
         except (ValueError, KeyError, StopIteration, OSError) as exc:
             if ref["kind"] == "table" and identity(ref) in plans and isinstance(exc, ValueError):
-                raise ValueError(f"「{users[0]}」表方案核验失败：{exc}") from exc
+                raise SourceUnavailable(f"「{users[0]}」表方案核验失败：{exc}") from exc
             resource_name = ref["table"] or ref.get("operationId", "")
-            raise ValueError(f"「{users[0]}」引用的资源 {resource_name} 已变化或无法读取，请刷新目录后重新选择。") from exc
+            raise SourceUnavailable(f"「{users[0]}」引用的资源 {resource_name} 已变化或无法读取，请刷新目录后重新选择。") from exc
         if not fields and ref["kind"] == "table":
-            raise ValueError(f"「{users[0]}」未读到 {ref['table']} 的表结构，请检查数据源访问权限。")
+            raise SourceUnavailable(f"「{users[0]}」未读到 {ref['table']} 的表结构，请检查数据源访问权限。")
         row["fields"] = [{k: v for k, v in field.items() if k in {
             "name", "path", "section", "type", "required", "description", "primaryKey", "autoIncrement"
         }} for field in fields]

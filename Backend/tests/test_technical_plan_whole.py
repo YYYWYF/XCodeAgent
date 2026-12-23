@@ -123,32 +123,28 @@ class WholeTechnicalPlanTests(TestCase):
         self.product = bundle.plan
 
     def test_single_api_group_without_entities(self):
-        """单接口预览只需要四列分组信息，无需关联实体。"""
+        """单接口正文仅保留业务列，索引从调用方接收已确认的访问要求。"""
         from app.workspace.technical_plan_source import Tables, _contracts
 
         body = """# 技术规划
 
 ## 接口分组
-| 标识 | 名称 | 路径前缀 | 需要登录 |
-| --- | --- | --- | --- |
-| todo | 待办 | /api/todos | 否 |
+| 标识 | 名称 | 路径前缀 |
+| --- | --- | --- |
+| todo | 待办 | /api/todos |
 
 ## 接口 todo
-| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 需要登录 | 错误码 | 说明 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| todo.remove | 删除待办 | DELETE | /api/todos | | | 否 | | 删除待办。 |
+| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| todo.remove | 删除待办 | DELETE | /api/todos | | | | 删除待办。 |
 """
         doc = Tables(body)
-        group, = _contracts(doc, standalone=True)
+        group, = _contracts(doc, standalone=True, requires_login=True)
         doc.finish()
         self.assertEqual(group["entity_ids"], [])
         self.assertEqual(group["endpoints"][0]["name"], "删除待办")
-        extra = body.replace("路径前缀 | 需要登录", "路径前缀 | 关联实体 | 需要登录").replace(
-            "| --- | --- | --- | --- |", "| --- | --- | --- | --- | --- |", 1
-        ).replace("/api/todos | 否", "/api/todos | 商品,分类 | 否")
-        doc = Tables(extra)
-        self.assertEqual(_contracts(doc, standalone=True), [group])
-        doc.finish()
+        self.assertTrue(group["endpoints"][0]["authentication"]["required"])
+        self.assertFalse(group["authentication"]["required"])
 
     def test_single_api_array_response(self):
         """分类选项保留数组根，元素仍引用原对象，不能替换为单个对象。"""
@@ -158,14 +154,14 @@ class WholeTechnicalPlanTests(TestCase):
         body = """# 技术规划
 
 ## 接口分组
-| 标识 | 名称 | 路径前缀 | 需要登录 |
-| --- | --- | --- | --- |
-| product | 商品管理 | /api/product | 否 |
+| 标识 | 名称 | 路径前缀 |
+| --- | --- | --- |
+| product | 商品管理 | /api/product |
 
 ## 接口 product
-| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 需要登录 | 错误码 | 说明 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| product.listProductCategories | 查询商品分类选项 | GET | /api/product/categories | | ProductCategoryOption[] | 否 | 500 | 返回全部商品分类选项。 |
+| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| product.listProductCategories | 查询商品分类选项 | GET | /api/product/categories | | ProductCategoryOption[] | 500 | 返回全部商品分类选项。 |
 
 ## 数据类型 product
 | 所属对象 | 字段 | 类型 | 必填 | 可空 | 说明 |
@@ -178,6 +174,21 @@ class WholeTechnicalPlanTests(TestCase):
         ref = result["endpoints"][0]["response_schema_ref"]
         self.assertEqual(ref, "ProductCategoryOption[]")
         self.assertEqual(set(result["schemas"]), {"ProductCategoryOption"})
+
+    def test_inventory_revision_keeps_bindings_in_markdown(self):
+        """清单修订请求中的首屏布尔值和动作数组通过协议校验，提示词保留业务标识。"""
+        from app.agents.main.planning_sources import _inventory_context
+        from app.protocols.technical_planning_configuration import TechnicalPlanningConfigurationAction
+
+        request = TechnicalPlanningConfigurationAction.model_validate({
+            "action": "inventory", "workspaceRoot": "workspace", "gateId": "gate", "applicationId": "app",
+            "items": [{"pageId": "products", "name": "查询列表", "purpose": "按名称查询",
+                       "initialLoad": True, "bindings": [{"actionId": "search", "stepId": None}]}],
+        })
+        context = _inventory_context({}, request.items, "增加分类筛选", True)
+        self.assertIn("search / null", context)
+        self.assertIn("增加分类筛选", context)
+        self.assertNotIn('"bindings":', context)
 
     def test_suggest_rules_with_mixed_resources(self):
         """多源编排只读取选择的元数据，规则建议不写入已确认清单。"""
@@ -207,7 +218,7 @@ class WholeTechnicalPlanTests(TestCase):
         load.assert_called_once_with("workspace", "erp", "inventory", "query")
         prompt = invoke.call_args.args[0]
         for fact in ("sku_code", "skuCode", "/stock", "data.items[].stock_count", "stockCount",
-                     "columns", "query", "response_body", "lowerCamelCase", "缺货时返回零"):
+                     "列名", "查询参数", "响应体", "lowerCamelCase", "缺货时返回零"):
             self.assertIn(fact, prompt)
         self.assertNotIn("privateHeader", prompt)
         self.assertEqual(result, {"rules": "按商品编码查库存。"})
@@ -242,7 +253,9 @@ class WholeTechnicalPlanTests(TestCase):
                              {"auth": {"enable": False}})
         prompt = invoke.call_args.args[0]
         self.assertIn("库存为零时返回零", prompt)
-        self.assertIn("直接读取或透传时必须使用 suggestedName", prompt)
+        self.assertIn("直接读取或透传时必须使用建议名", prompt)
+        self.assertIn("# 业务编排规则", prompt)
+        self.assertNotIn('"resources":', prompt)
         self.assertIn("考虑超时", prompt)
         self.assertNotIn("会员折扣规则", prompt)
         self.assertNotIn("所有字段须有实际列依据", prompt)
@@ -299,6 +312,31 @@ class WholeTechnicalPlanTests(TestCase):
             _, selected, _ = scope(data, "商品详情", data["sources"][1], "workspace")
             self.assertEqual([r["table"] for r in selected], ["products"])
 
+    def test_table_design_usage_covers_selected_interfaces_and_resolves_physical_names(self):
+        """同一份方案允许多个接口共用新表，拒绝范围外接口及未知表。"""
+        from types import SimpleNamespace
+        from app.services.planning_table_actions import _table_usage
+
+        covered = ["商品列表", "商品详情", "商品分类"]
+        proposed = [SimpleNamespace(table="product")]
+        changes = [{"table": "app_product"}]
+        selected = [{"table": "product_category"}]
+        usage = [
+            {"target": "商品列表", "tables": ["product", "product_category"]},
+            {"target": "商品详情", "tables": ["product"]},
+            {"target": "商品分类", "tables": ["product_category"]},
+        ]
+        mapped = _table_usage(usage, covered, proposed, changes, selected)
+        self.assertEqual(mapped[0]["tables"], ["app_product", "product_category"])
+        self.assertEqual(mapped[2]["tables"], ["product_category"])
+        for invalid in (
+            usage[:2],
+            [*usage[:2], {"target": "未勾选接口", "tables": ["product_category"]}],
+            [*usage[:2], {"target": "商品分类", "tables": ["unknown"]}],
+        ):
+            with self.assertRaises(ValueError):
+                _table_usage(invalid, covered, proposed, changes, selected)
+
     @patch("app.services.planning_tables.read_columns", return_value=[
         {"name": "id", "type": "bigint", "required": True, "primaryKey": True, "description": "实际编号"}])
     @patch("app.services.planning_tables.catalog", return_value=(
@@ -317,9 +355,8 @@ class WholeTechnicalPlanTests(TestCase):
         }
         body = DOCUMENT.replace("保存个人待办。", "保存个人待办至 todos。")
         from app.services.planning_contracts import fingerprint, parse_contract_markdown
-        from app.services.planning_tables import render_sql
         from app.services.technical_planning_inputs import evidence
-        from app.workspace.technical_plan_source import render_source
+        from app.workspace.technical_plan_source import render_single_contract
 
         data = self.state["technical_planning_inputs"]
         parsed = WholePlanDraft(self.product, False).parse(body)
@@ -327,15 +364,15 @@ class WholeTechnicalPlanTests(TestCase):
         design = {"table": "todos", "name": "待办", "description": "保存待办", "operation": "create",
                   "sourceId": "shop", "schema": "main", "builtin": False, "sourceName": "业务库",
                   "fields": [{"name": "id", "label": "编号", "type": "number", "required": True, "primaryKey": True}]}
-        design["sql"] = render_sql(design)
+        design["sql"] = ("CREATE TABLE `todos` (`id` BIGINT NOT NULL COMMENT '编号', PRIMARY KEY (`id`)) "
+                         "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='待办';")
         data["tablePlans"] = [design]
         resources = evidence(str(self.root), data)
         self.assertEqual(resources[0]["fields"][0]["description"], "实际编号")
         data["contracts"] = {}
         for i, (ep, item) in enumerate(zip(group["endpoints"], items, strict=True)):
             standalone = {**group, "entity_ids": [], "endpoints": [ep]}
-            markdown = render_source({"entities": [], "api_contracts": [standalone]})
-            markdown = markdown[markdown.index("## 接口分组"):]
+            markdown = render_single_contract(standalone)
             data["contracts"][ep["name"]] = {
                 **parse_contract_markdown(markdown, ep["name"], False),
                 "fingerprint": fingerprint([item], data["sources"][i], resources),
@@ -708,7 +745,8 @@ class WholeTechnicalPlanTests(TestCase):
             "technical_planning_inputs": {
                 "builtin": False,
                 "revision": 1,
-                "items": [{"pageId": "todos", "name": "查询待办", "initialLoad": True, "actionId": "", "stepId": "", "purpose": "查询列表"}],
+                "items": [{"pageId": "todos", "name": "查询待办", "initialLoad": True,
+                           "requiresLogin": True, "purpose": "查询列表"}],
                 "sources": [{"kind": "table", "table": "", "tables": [{"sourceId": "shop", "table": "todos"}], "sourceId": ""}],
                 "contracts": {},
             },
@@ -721,26 +759,35 @@ class WholeTechnicalPlanTests(TestCase):
         )
         reply = (
             "## 接口分组\n"
-            "| 标识 | 名称 | 路径前缀 | 需要登录 |\n"
-            "| --- | --- | --- | --- |\n"
-            "| todo | 待办 | /api/todos | 否 |\n\n"
+            "| 标识 | 名称 | 路径前缀 |\n"
+            "| --- | --- | --- |\n"
+            "| todo | 待办 | /api/todos |\n\n"
             "## 接口 todo\n"
-            "| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 需要登录 | 错误码 | 说明 |\n"
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-            "| todo.list | 查询待办 | GET | /api/todos | | TodoItem[] | 否 | | 查询待办列表 |\n\n"
+            "| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| todo.list | 查询待办 | GET | /api/todos | | TodoItem[] | | 查询待办列表 |\n\n"
             "## 数据类型 todo\n"
             "| 所属对象 | 字段 | 类型 | 必填 | 说明 |\n"
             "| --- | --- | --- | --- | --- |\n"
             "| TodoItem | id | integer | 否 | 记录ID |\n\n"
         )
         fields = [{"name": "id", "type": "BIGINT", "primaryKey": True}]
-        with patch("app.services.planning_contracts.evidence", return_value=[{"table": "todos", "fields": fields}]), \
+        with patch("app.services.planning_contracts.evidence", return_value=[{"kind": "table", "table": "todos", "fields": fields}]), \
                 patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=reply) as ask:
-            result = preview(state, request, {"auth": {"enable": False}})
+            result = preview(state, request, {"auth": {"enable": True}})
         prompt = ask.call_args.args[0]
-        self.assertIn("接口表", prompt)
+        self.assertTrue(prompt.startswith("# 任务"))
+        self.assertNotIn("需要登录", prompt)
+        self.assertNotIn("anyOf", prompt)
+        self.assertLess(prompt.index("# 输出协议"), prompt.index("# 本次输入"))
         self.assertIn("BIGINT", prompt)
+        self.assertIn("## 数据表 todos", prompt)
+        self.assertIn("## 业务需求", prompt)
+        self.assertNotIn("information_items", prompt)
+        self.assertNotIn("# 用户补充意见", prompt)
         self.assertEqual(result["contract"]["group"]["endpoints"][0]["id"], "todo.list")
+        self.assertTrue(result["contract"]["group"]["endpoints"][0]["authentication"]["required"])
+        self.assertNotIn("需要登录", result["contract"]["markdown"])
         self.assertNotIn("newTable", result["contract"])
 
     def test_frontend_only_external_contract_keeps_raw_path_and_fields_in_md_and_json(self):
@@ -812,13 +859,13 @@ class WholeTechnicalPlanTests(TestCase):
         )
         valid_reply = (
             "## 接口分组\n"
-            "| 标识 | 名称 | 路径前缀 | 需要登录 |\n"
-            "| --- | --- | --- | --- |\n"
-            "| randtime | 系统时间 | /randtime | 否 |\n\n"
+            "| 标识 | 名称 | 路径前缀 |\n"
+            "| --- | --- | --- |\n"
+            "| randtime | 系统时间 | /randtime |\n\n"
             "## 接口 randtime\n"
-            "| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 需要登录 | 错误码 | 说明 |\n"
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-            "| randtime.get | 获取系统时间 | GET | /randtime | | RandtimeResponse | 否 | | 获取外部随机时间 |\n\n"
+            "| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| randtime.get | 获取系统时间 | GET | /randtime | | RandtimeResponse | | 获取外部随机时间 |\n\n"
             "## 请求参数 randtime\n"
             "| 接口 | 位置 | 参数 | 类型 | 必填 | 说明 |\n"
             "| --- | --- | --- | --- | --- | --- |\n"
@@ -834,7 +881,9 @@ class WholeTechnicalPlanTests(TestCase):
                 result = preview(state, request, frontend_config)
             prompt = ask.call_args.args[0]
             self.assertIn("GET /randtime", prompt)
-            self.assertIn("严禁擅自添加 /api 前缀", prompt)
+            self.assertNotIn("建议名", prompt)
+            self.assertIn("添加 /api 前缀", prompt)
+            self.assertNotIn("需要登录", prompt)
             self.assertNotIn("PageResult<T>", prompt)
             self.assertNotIn("字段名统一使用 lowerCamelCase", prompt)
             contract = result["contract"]

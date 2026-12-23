@@ -10,6 +10,7 @@ export type ApiItem = {
   name: string
   purpose: string
   initialLoad?: boolean
+  requiresLogin?: boolean | null
   trigger?: string
   bindings?: ActionBinding[]
 }
@@ -32,10 +33,18 @@ export type TablePlan = TableRef & {
   name: string
   description: string
   operation: 'create' | 'alter'
-  fields: Array<{ name: string; label: string; type: string; required: boolean; primaryKey: boolean }>
+  fields: Array<{ name: string; label: string; type: string; required: boolean; primaryKey: boolean; description?: string; enumValues?: string[] }>
   sql: string
 }
-export type TableProposal = { sourceId: string; changes: unknown[] }
+export type TableProposal = { sourceId: string; changes: unknown[]; markdown?: string }
+export type TableUsage = { target: string; tables: string[] }
+export type TableRelation = {
+  fromTable: string
+  fromColumn: string
+  toTable: string
+  toColumn: string
+  cardinality: '一对一' | '一对多' | '多对一'
+}
 export type PlanningContract = {
   markdown: string
   group: Record<string, unknown> & { endpoints: Record<string, unknown>[] }
@@ -43,6 +52,49 @@ export type PlanningContract = {
   changes?: TablePlan[]
   proposal?: TableProposal
 }
+export type PlanningBatchTarget = { target: string; source: SourceChoice | null }
+export type ContractDecisions = {
+  mode: '' | 'supplement' | 'infer' | 'adjust'
+  answers: string[][]
+  note: string
+}
+export type ContractReview = {
+  id: string
+  feedback: string
+  problems: {
+    gaps: Array<{ requirement: string; reason: string; suggestion: string; fields: string[] }>
+    questions: Array<{ question: string; evidence: string; options: string[]; multiple: boolean }>
+  }
+  decisions: ContractDecisions
+}
+export type PlanningBatchEntry = {
+  problemKind?: 'unmatched' | 'gap' | 'clarify'
+  reason?: string
+  review?: ContractReview
+  revision?: boolean
+  proposal?: TableProposal
+  changes?: TablePlan[]
+  status: 'queued' | 'running' | 'interrupted' | 'matched' | 'ready' | 'question' | 'failed'
+  source?: SourceChoice | null
+  contract?: PlanningContract
+  question?: string
+  error?: string
+  draftId?: string
+}
+export type PlanningBatch = {
+  batchId: string
+  mode: 'generate'
+  order: string[]
+  entries: Record<string, PlanningBatchEntry>
+}
+type PlanningBatchRequest =
+  | { action: 'discardRevision'; target: string; reviewId?: string; draftId?: string }
+  | { action: 'saveAnswers'; target: string; reviewId: string; decisions: ContractDecisions }
+  | ({ action: 'recommendSource'; draftId?: string } & PlanningBatchTarget)
+  | { action: 'readBatch' }
+  | { action: 'startBatch'; mode: PlanningBatch['mode']; targets: PlanningBatchTarget[] }
+  | { action: 'processBatchItem'; batchId: string; target: string; current: PlanningBatch }
+  | ({ action: 'retryBatchItem'; feedback: string } & PlanningBatchTarget)
 export type PlanningInputs = {
   tablePlans?: TablePlan[]
   contracts?: Record<string, PlanningContract>
@@ -57,6 +109,7 @@ export type PlanningInputs = {
   usage?: string
   builtin: boolean
   runiu: boolean
+  loginEnabled?: boolean
   /** 仅纯前端工程（application.json 中 engineering.type === 'frontend'）为 true。 */
   frontendOnly?: boolean
   /** 纯前端工程绑定的外部 API 接口域 ID，用于收敛步骤 3 可选外部接口范围。 */
@@ -64,6 +117,10 @@ export type PlanningInputs = {
 }
 
 export type TechnicalPlanningConfiguration = {
+  sql?: string
+  tableUsage?: TableUsage[]
+  tableRelations?: TableRelation[]
+  batch?: PlanningBatch
   items?: ApiItem[]
   source?: SourceChoice
   changes?: TablePlan[]
@@ -104,10 +161,11 @@ export type TechnicalConfigurationValues = {
   authorizationApi?: ApplicationSchemaConfig['authorization']['api']
 }
 
-export type TechnicalConfigurationRequest = { action: 'read' | 'prepare' }
+export type TechnicalConfigurationRequest = PlanningBatchRequest | { action: 'read' | 'prepare' }
+  | { action: 'generateTableSql'; target: string; source: SourceChoice; proposal: TableProposal; table: string; feedback: string }
   | { action: 'verifyTables' | 'executeTable'; target: string; source: SourceChoice; proposal: TableProposal; confirmed?: boolean; table?: string }
   | { action: 'inspectTables'; source?: SourceChoice }
-  | { action: 'contract' | 'designTables'; proposal?: TableProposal; target: string; source: SourceChoice; previous?: PlanningContract['group']; feedback: string }
+  | { action: 'contract' | 'designTables'; proposal?: TableProposal; target: string; source: SourceChoice; previous?: PlanningContract['group']; feedback: string; saveDraft?: boolean; draftId?: string; coveredTargets?: string[]; reviewId?: string; decisions?: ContractDecisions }
   | { action: 'composeRules'; target: string; source: SourceChoice; feedback: string }
   | { action: 'inventory'; items: ApiItem[]; feedback: string }
   | { action: 'save'; values: TechnicalConfigurationValues; configRevision: number }
@@ -131,13 +189,19 @@ export function technicalPlanningGate(workflow?: WorkflowRunPayload): {
         inputs: gate.clarification?.planningInputs } : undefined
 }
 
+/** 本地浏览始终沿用真实确认门，模板等待阶段没有挂起门时绑定当前运行。 */
+export function planningViewIdentity(workflow?: WorkflowRunPayload): string {
+  const interrupt = workflow?.state?.application_planning_interrupt as { gateId?: string } | undefined
+  return interrupt?.gateId || String(workflow?.state?.active_run_id || workflow?.runId || '')
+}
+
 /** 通过标准 AG-UI 操作当前步骤的应用配置，响应不含已保存的私钥。 */
 export async function requestTechnicalConfiguration(
   { workflow, workspaceRoot, applicationId }: Context,
   request: TechnicalConfigurationRequest
 ): Promise<TechnicalPlanningConfiguration> {
-  const gate = technicalPlanningGate(workflow)
-  if (!gate) throw new Error('技术规划步骤已更新，请刷新后重试。')
+  const gateId = planningViewIdentity(workflow)
+  if (!gateId) throw new Error('技术规划步骤已更新，请刷新后重试。')
   const agent = createAgUiHttpAgent({ url: getApplicationPlanningUrl(), threadId: workflow.threadId })
   agent.addMessage({ id: randomUUID(), role: 'user', content: '同步当前技术配置。' })
   type Result = Partial<TechnicalPlanningConfiguration> & { status?: string; error?: { message?: string } }
@@ -146,8 +210,12 @@ export async function requestTechnicalConfiguration(
   const receive = (value: unknown): void => {
     if (value && typeof value === 'object' && 'status' in value) latest = value as Result
   }
+  // 每次只发当前接口的身份，避免把已生成的全部 Markdown 随每个请求重复传输。
+  const action = request.action === 'processBatchItem'
+    ? { action: request.action, batchId: request.batchId, target: request.target }
+    : request
   const result = await agent.runAgent({ forwardedProps: {
-    technicalPlanningConfiguration: { ...request, workspaceRoot, applicationId, gateId: gate.gateId }
+    technicalPlanningConfiguration: { ...action, workspaceRoot, applicationId, gateId }
   } }, {
     onCustomEvent: ({ event }) => {
       if (event.name === 'technical-planning-configuration') receive(event.value)
@@ -155,14 +223,26 @@ export async function requestTechnicalConfiguration(
     onStateSnapshotEvent: ({ event }) => receive((event.snapshot as { technicalPlanningConfiguration?: unknown })?.technicalPlanningConfiguration)
   })
   receive((result.result as { technicalPlanningConfiguration?: unknown })?.technicalPlanningConfiguration)
+  const batchAction = request.action === 'recommendSource' || request.action === 'discardRevision' || request.action === 'saveAnswers' || request.action === 'readBatch' || request.action === 'startBatch' ||
+    request.action === 'processBatchItem' || request.action === 'retryBatchItem'
   if (latest?.status !== 'completed' || typeof latest.configRevision !== 'number' ||
-    (request.action === 'executeTable' ? !latest.operationId && !latest.statuses :
+    (batchAction ? !latest.batch?.entries || !Array.isArray(latest.batch.order) :
+      request.action === 'executeTable' ? !latest.operationId && !latest.statuses :
       request.action === 'inspectTables' || request.action === 'verifyTables' ? !latest.statuses :
-      request.action === 'designTables' ? !latest.proposal && !latest.question :
+      request.action === 'designTables' ? !latest.tableUsage?.length && !latest.question :
+      request.action === 'generateTableSql' ? !latest.sql && !latest.question :
       request.action === 'composeRules' ? !latest.rules && !latest.question :
       request.action === 'contract' ? !latest.contract?.group?.endpoints?.length && !latest.question :
       request.action === 'inventory' ? !Array.isArray(latest.items) : request.action !== 'prepare' && (!latest.auth || !latest.runiu || !latest.authorization))) {
     throw new Error(latest?.error?.message || '技术配置尚未同步，请重试。')
+  }
+  if (request.action === 'processBatchItem') {
+    const delta = latest.batch
+    if (!delta || delta.batchId !== request.batchId || request.current.batchId !== delta.batchId ||
+        !Object.prototype.hasOwnProperty.call(delta.entries, request.target)) {
+      throw new Error('批次进度已变化，请刷新后查看最新结果。')
+    }
+    latest.batch = { ...delta, entries: { ...request.current.entries, ...delta.entries } }
   }
   if (request.action === 'save' || request.action === 'prepare') {
     window.dispatchEvent(new CustomEvent(APPLICATION_CONFIG_REFRESHED_EVENT, { detail: { workspaceRoot } }))

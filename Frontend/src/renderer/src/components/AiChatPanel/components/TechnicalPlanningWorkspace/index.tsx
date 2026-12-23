@@ -1,26 +1,27 @@
 import { CheckOutlined, ProfileOutlined } from '@ant-design/icons'
 import { Alert, Button, Form, Input, Modal, Spin } from 'antd'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { ApplicationDraft, WorkflowClarificationAnswers, WorkflowRunPayload } from '../../../../typings'
 import { planningWorkflowClarification, planningWorkflowPhase, planningWorkflowStage } from '../../../../service/applicationPlanningWorkflowState'
-import { requestTechnicalConfiguration, technicalPlanningGate } from '../../../../service/technicalPlanningConfiguration'
-import type { TechnicalPlanningConfiguration } from '../../../../service/technicalPlanningConfiguration'
+import { planningViewIdentity, requestTechnicalConfiguration, technicalPlanningGate, type PlanningInputs } from '../../../../service/technicalPlanningConfiguration'
+import type { SourceChoice, TechnicalPlanningConfiguration } from '../../../../service/technicalPlanningConfiguration'
 import { cx } from '../../../../utils'
 import TechnicalPlanReviewPanel from '../DocPanel/TechnicalPlanReviewPanel'
 import TechnicalConfigurationForm, { technicalConfigurationFormValues, technicalConfigurationInput } from './TechnicalConfigurationForm'
-import PlanningInventory, { type StepValue } from './PlanningInventory'
+import PlanningInventory, { type StepValue, type LocalDraft } from './PlanningInventory'
+import { DEFAULT_CONTRACT_VIEW } from './planningBatch'
 import './index.less'
 
 const STEPS = [
-  { title: '技术配置', description: '确认工程配置与后端能力' },
-  { title: '页面/API 清单', description: '核对页面与应用 API' },
-  { title: 'API 契约', description: '选择来源并逐个确认契约' },
-  { title: '生成规划', description: '汇总已确认契约与页面绑定' },
-  { title: '确认规划', description: '审阅后进入开发阶段' }
+  { title: '技术配置', description: '设置工程类型和后端能力' },
+  { title: '页面/API 清单', description: '整理各页面需要的接口' },
+  { title: 'API 契约', description: '匹配来源，生成并确认契约' },
+  { title: '生成规划', description: '核对来源和页面绑定' },
+  { title: '确认规划', description: '审阅规划，确认后生成模板' }
 ] as const
 
-type TransitionKind = 'advancing' | 'returning' | 'generating' | null
+type TransitionKind = 'advancing' | 'returning' | 'generating' | 'contract' | null
 
 type Props = {
   workflow?: WorkflowRunPayload
@@ -46,11 +47,31 @@ type Props = {
 }
 
 /** 展示技术规划步骤，允许在明确进入开发前返回已经完成的步骤。 */
-export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, applicationId, frontendOnly,
+export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, workspaceRoot, applicationId, frontendOnly,
   plan, product, baseline, documentsLoading, documentsError, readOnly, generating, preparingTemplate,
   templateError, onOpenSources, sourcesOpen, onSubmit, onRetryTemplate, onRetryPlanning, onEnterDevelopment }: Props): ReactElement {
   const [form] = Form.useForm<ApplicationDraft>()
-  const gate = technicalPlanningGate(workflow)
+  // 确认契约时工作流会暂时清空确认门。仅在本次提交期间保留原视图，避免误切到生成规划并卸载契约面板。
+  const [contractView, setContractView] = useState<{
+    workspaceRoot: string; applicationId: string; workflow: WorkflowRunPayload
+  }>()
+  const workflow = contractView && contractView.workspaceRoot === workspaceRoot &&
+    contractView.applicationId === applicationId && contractView.workflow.threadId === liveWorkflow?.threadId
+    ? contractView.workflow : liveWorkflow
+  const serverGate = technicalPlanningGate(workflow)
+  const identity = planningViewIdentity(workflow)
+  const scope = JSON.stringify([workspaceRoot, applicationId, workflow?.threadId, identity])
+  const [view, setView] = useState<{ scope: string; step: number }>()
+  const localDraft = useMemo<LocalDraft>(() => ({}), [scope])
+  const selected = view?.scope === scope && !readOnly && workflow?.state?.planning_development_entered !== true
+    ? view.step : undefined
+  const inputs = serverGate?.inputs ?? (workflow?.state?.technical_planning_inputs as PlanningInputs | undefined)
+  // 浏览只改变本地视图。真实确认门仍用于校验，绝不把浏览步骤写入工作流快照。
+  const gate = selected !== undefined && selected < 5 ? {
+    gateId: identity, step: selected, inputs,
+    reachedStep: serverGate?.reachedStep ?? 5, visitedStep: serverGate?.visitedStep ?? 5
+  } : selected === 5 ? undefined : serverGate
+  const restoreReview = selected === 5 && !!serverGate
   const gateId = gate?.gateId
   const phase = planningWorkflowPhase(workflow)
   const waitingForEntry = !workflow || phase === 'planning_stage_entry'
@@ -58,14 +79,25 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
   const mode = clarification?.mode
   const assembled = Boolean(clarification?.planningAssembly)
   const stage = planningWorkflowStage(workflow)
-  const ready = stage === 'ready_for_workbench'
-  const awaitingTemplate = stage === 'awaiting_application_template_generation'
-  const reviewingPlan = mode === 'technical_plan_confirmation'
+  const ready = !gate && stage === 'ready_for_workbench'
+  const awaitingTemplate = !gate && stage === 'awaiting_application_template_generation'
+  const reviewingPlan = !gate && mode === 'technical_plan_confirmation'
   const draft = reviewingPlan && plan?.confirmation_status === 'pending_user_confirmation'
-  const retryGeneration = mode === 'technical_plan_generation_error' || mode === 'project_plan_dependency_validation_error'
+  const generationError = mode === 'technical_plan_generation_error' || mode === 'project_plan_dependency_validation_error'
+  const retryGeneration = !gate && generationError
   const retryTemplate = Boolean(!gate && templateError && onRetryTemplate)
   const [loadedConfig, setLoadedConfig] = useState<{ gateId: string; data: TechnicalPlanningConfiguration }>()
   const [input, setInput] = useState<StepValue>()
+  // 单份或批量确认会重建清单，筛选条件和临时选源仅在同一应用、线程的第三步延续。
+  const inventory = useMemo(() => ({
+    view: DEFAULT_CONTRACT_VIEW, sources: new Map<string, SourceChoice>()
+  }), [workspaceRoot, applicationId, workflow?.threadId])
+  useEffect(() => {
+    if (serverGate?.step && serverGate.step !== 3) {
+      inventory.sources.clear()
+      inventory.view = DEFAULT_CONTRACT_VIEW
+    }
+  }, [serverGate?.step, inventory])
   const [reload, setReload] = useState(0)
   const [submitting, setSubmitting] = useState(false)
   const [transitionKind, setTransitionKind] = useState<TransitionKind>(null)
@@ -73,8 +105,8 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
   const [revising, setRevising] = useState(false)
   const [feedback, setFeedback] = useState('')
   const locked = useRef(false)
-  const currentWorkflow = useRef(workflow)
-  currentWorkflow.current = workflow
+  const currentWorkflow = useRef(liveWorkflow)
+  currentWorkflow.current = liveWorkflow
   // 缓存最近一次服务端确认的步骤号和第一步 gateId，避免 AG-UI 切换瞬间 interrupt 短暂清空导致页面闪烁。
   const lastStableStepRef = useRef<number>(1)
   const stepOneGateIdRef = useRef<string>('initial')
@@ -94,16 +126,16 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
   const config = gate?.step === 1 && gateId
     ? (loadedConfig?.gateId === gateId ? loadedConfig.data : undefined)
     : (inSetupTransition ? loadedConfig?.data : undefined)
-  const step = gate?.step
+  const step = selected ?? gate?.step
     ?? (inSetupTransition ? lastStableStepRef.current
       : (reviewingPlan || ready || awaitingTemplate || preparingTemplate || retryTemplate) ? 5
         : (transitionKind === 'generating' || generating || retryGeneration || onRetryPlanning) ? 4
           : waitingForEntry ? lastStableStepRef.current : 5)
 
-  /** 仅在服务端明确处于第一步门禁时读取该版本配置，切换步骤期间保留已有表单避免闪烁。 */
+  /** 同一确认门内复用已加载的配置，保留未提交的表单值。 */
   useEffect(() => {
     const source = currentWorkflow.current
-    if (gate?.step !== 1 || !gateId || !source) return
+    if (gate?.step !== 1 || !gateId || !source || loadedConfig?.gateId === gateId) return
     let cancelled = false
     setFailure('')
     void requestTechnicalConfiguration({ workflow: source, applicationId, workspaceRoot }, { action: 'read' }).then(
@@ -111,22 +143,25 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
       (error: unknown) => { if (!cancelled) setFailure(error instanceof Error ? error.message : '技术配置读取失败。') }
     )
     return () => { cancelled = true }
-  }, [gate?.step, gateId, applicationId, workspaceRoot, reload])
+  }, [gate?.step, gateId, applicationId, workspaceRoot, reload, loadedConfig?.gateId])
 
   /** 序列化用户操作，并将当前步骤的业务错误留在产物页。 */
   const perform = async (action: () => void | Promise<unknown>, kind: TransitionKind = null): Promise<void> => {
     if (locked.current || readOnly) return
     locked.current = true
+    if (kind === 'contract' && liveWorkflow) setContractView({ workspaceRoot, applicationId, workflow: liveWorkflow })
     setSubmitting(true)
     setTransitionKind(kind)
     setFailure('')
     try {
       await action()
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : '技术规划操作失败，请重试。')
+      // 单接口确认失败时由抽屉就地提示，保留当前编辑内容。
+      if (kind !== 'contract') setFailure(error instanceof Error ? error.message : '技术规划操作失败，请重试。')
       throw error
     } finally {
       locked.current = false
+      if (kind === 'contract') setContractView(undefined)
       setSubmitting(false)
       setTransitionKind(null)
     }
@@ -134,7 +169,7 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
 
   /** 第一步保存配置并完成模拟库注册，第四步核对配置并启动规划生成，中间步骤仅确认当前选择。 */
   const confirmStep = async (): Promise<void> => {
-    if (!workflow || !gate || (gate.step > 1 && (!input?.value || input.gateId !== gate.gateId))) return
+    if (!workflow || !gate || (gate.step > 1 && (!input?.value || input.gateId !== gate.gateId || input.step !== gate.step))) return
     const kind: TransitionKind = gate.step === 4 ? 'generating' : 'advancing'
     await perform(async () => {
       const context = { workflow, applicationId, workspaceRoot }
@@ -165,26 +200,33 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
     }, kind).catch(() => undefined)
   }
 
-  /** 点击已到达的步骤，使用新的服务端确认门重新打开对应表单。 */
+  /** 点击步骤不发起工作流请求，返回当前服务端步骤时撤销浏览状态。 */
   const editStep = (target: number): void => {
-    void perform(() => onSubmit({ __applicationPlanningAction: 'edit_planning_step',
-      technicalPlanningEditStep: String(target) }), 'returning')
-      .catch(() => undefined)
+    setFailure('')
+    setInput(undefined)
+    setView(target === activeStep ? undefined : { scope, step: target })
   }
 
   const busy = submitting || generating || preparingTemplate
-  const stepNavigationAvailable = !readOnly && workflow?.state?.planning_development_entered !== true &&
-    Boolean(gate || assembled || retryGeneration || retryTemplate || awaitingTemplate)
-  const reachableStep = gate?.reachedStep ?? (retryGeneration ? 4 : step)
-  const showAction = Boolean(inSetupSteps || draft || ready || awaitingTemplate || retryTemplate || retryGeneration || onRetryPlanning)
-  const label = awaitingTemplate ? '生成应用模板'
+  const batchBusy = input?.gateId === gateId && input?.processing
+  const activeStep = serverGate?.step ?? (generationError || onRetryPlanning ? 4 : 5)
+  const canBrowse = Boolean(serverGate || (inputs && (assembled || generationError || templateError ||
+    stage === 'awaiting_application_template_generation' || stage === 'ready_for_workbench')))
+  const stepNavigationAvailable = canBrowse && !readOnly && !batchBusy && workflow?.state?.planning_development_entered !== true
+  const reachableStep = serverGate?.reachedStep ?? (canBrowse ? activeStep : step)
+  const showAction = Boolean(restoreReview || inSetupSteps || draft || ready || awaitingTemplate || retryTemplate || retryGeneration || onRetryPlanning)
+  const label = restoreReview ? '恢复规划审阅' : awaitingTemplate ? '生成应用模板'
     : retryTemplate ? '重试模板生成' : ready ? '进入开发阶段' : draft ? '确认技术规划'
-    : (retryGeneration || onRetryPlanning) ? '继续生成' : step === 4 ? '生成规划' : step === 1 ? '确认技术配置' : '确认'
+    : !gate && (retryGeneration || onRetryPlanning) ? '继续生成' : step === 4 ? '生成规划'
+      : step === 3 ? '核对规划' : step === 2 ? '确认清单' : '确认技术配置'
   const statusTag = draft ? '待确认' : ready || awaitingTemplate ? '已确认' : undefined
 
   /** 主操作确认当前步骤、恢复失败动作，或按用户决定进入开发。 */
   const confirm = (): void => {
-    if (awaitingTemplate) {
+    if (restoreReview) {
+      void perform(() => onSubmit({ __applicationPlanningAction: 'edit_planning_step',
+        technicalPlanningEditStep: '5' }), 'returning').catch(() => undefined)
+    } else if (awaitingTemplate) {
       void perform(() => onSubmit({ __applicationPlanningAction: 'prepare_application_template' }))
         .catch(() => undefined)
     } else if (retryTemplate && onRetryTemplate) {
@@ -200,7 +242,7 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
         () => onSubmit({ __applicationPlanningAction: 'revise', planning_recovery: '重新生成技术规划' }),
         'generating'
       ).catch(() => undefined)
-    } else if (onRetryPlanning) {
+    } else if (!gate && onRetryPlanning) {
       void perform(onRetryPlanning, 'generating').catch(() => undefined)
     } else if (step === 1) {
       form.submit()
@@ -232,13 +274,14 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
                 <span className={cx('technical-planning-status', ready && 'is-confirmed')}>{statusTag}</span>
               )}
             </div>
-            <span>{!inSetupSteps && (draft || ready || plan) ? 'technical-plan.json' : STEPS[step - 1].title}</span>
+            <span>{ready ? '应用模板已就绪' : awaitingTemplate ? '等待生成应用模板'
+              : step === 1 && effectiveFrontendOnly ? '确认工程配置与外部接口域' : STEPS[step - 1].description}</span>
           </div>
         </div>
         <div className={cx('technical-planning-actions')}>
           {(draft || retryGeneration) && !readOnly && !assembled && <Button disabled={busy} onClick={() => setRevising(true)}>AI 对话修改</Button>}
           {showAction && !readOnly && <Button type="primary" loading={busy}
-            disabled={Boolean((gate && step > 1 && (input?.gateId !== gateId || !input?.value)) ||
+            disabled={Boolean((gate && step > 1 && (input?.gateId !== gateId || input?.step !== step || !input?.value)) ||
               (inSetupSteps && step === 1 && !config) || (draft && (!product || documentsLoading || documentsError)) ||
               (ready && !onEnterDevelopment))} onClick={confirm}>{label}</Button>}
         </div>
@@ -247,17 +290,15 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
         {STEPS.map((item, index) => {
           const number = index + 1
           const current = number === step && !ready
-          const completed = number < reachableStep || ready
+          const completed = number < reachableStep || ready || awaitingTemplate
           const editable = stepNavigationAvailable && number !== step && number <= reachableStep
           const needsReview = number > reachableStep && number <= (gate?.visitedStep ?? 0)
           const content = <>
             <span className={cx('technical-planning-step-icon')}>{completed ? <CheckOutlined /> : number}</span>
             <span className={cx('technical-planning-step-body')}>
               <strong>{item.title}</strong>
-              <span className={cx('technical-planning-step-desc')}>
-                {number === 1 && effectiveFrontendOnly ? '确认工程配置与外部接口域' : item.description}
-              </span>
-              <small>{current ? busy ? '处理中' : completed ? '已确认，可修改' : '待确认'
+              <small>{current ? busy ? '处理中' : awaitingTemplate ? '待生成模板' : retryTemplate ? '待重试模板'
+                : completed ? '已确认，可修改' : step === 4 ? '待生成' : '待确认'
                 : completed ? '已完成' : editable ? '可打开'
                   : needsReview ? number === 4 ? '待重新汇总' : '待重新确认' : '待开始'}</small>
             </span>
@@ -270,7 +311,11 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
         })}
       </ol>
       {failure && <Alert type="error" showIcon message={failure}
-        action={step === 1 && <Button size="small" onClick={() => setReload(reload + 1)}>重新读取</Button>} />}
+        action={step === 1 && <Button size="small" onClick={() => {
+          setLoadedConfig(undefined)
+          setReload(reload + 1)
+        }}>重新读取</Button>} />}
+      {gate && step > 1 && !gate.inputs && <Alert type="warning" showIcon message="当前快照缺少规划清单，请刷新后重试。" />}
       {awaitingTemplate && <Alert type="info" showIcon message="技术规划已确认。点击「生成应用模板」后开始准备模板。" />}
       {!inSetupSteps && !awaitingTemplate && templateError && <Alert type="error" showIcon message={templateError} />}
       {documentsError && !inSetupSteps && <Alert type="error" showIcon message={documentsError} />}
@@ -286,12 +331,19 @@ export default function TechnicalPlanningWorkspace({ workflow, workspaceRoot, ap
           onFinish={() => { void confirmStep() }}
         />
       ) : null}
-      {gate && gate.step > 1 && workflow && gate.inputs && <PlanningInventory key={gate.gateId}
+      {/* 第三步仅按应用、线程和清单重建，确认卡变更只更新契约数据。 */}
+      {gate && gate.step > 1 && workflow && gate.inputs && <PlanningInventory
+        key={gate.step === 3
+          ? JSON.stringify([workspaceRoot, applicationId, workflow.threadId, gate.inputs.items, gate.inputs.builtin,
+            gate.inputs.frontendOnly, gate.inputs.backendSourceId])
+          : JSON.stringify([scope, gate.step])}
+        localDraft={localDraft}
+        initialView={inventory.view} onViewChange={view => { inventory.view = view }} manualSources={inventory.sources}
         step={gate.step} gateId={gate.gateId} inputs={gate.inputs} applicationId={applicationId}
         frontendOnly={effectiveFrontendOnly}
         workspaceRoot={workspaceRoot} workflow={workflow} disabled={busy || readOnly} onChange={setInput}
         onConfirmContract={value => perform(() => onSubmit({ __applicationPlanningAction: 'confirm_planning_step',
-          technicalPlanningStep: { step: 3, ...value } }))}
+          technicalPlanningStep: { step: 3, ...value } }), 'contract')}
         sourcesOpen={sourcesOpen} onOpenSources={onOpenSources} />}
       {showConfigLoading && <div className={cx('technical-planning-progress')}><Spin />正在读取技术配置</div>}
       {showGenerationProgress && (

@@ -154,17 +154,16 @@ def _type(schema: dict) -> str:
 
 def schema_row(schema: dict, required: bool | None) -> dict:
     """把已验证片段转成带约束的 Markdown 行，可空与必填相互独立。"""
-    variants = schema.get("anyOf") or []
-    nullable = len(variants) == 2 and variants[1] == {"type": "null"}
-    base = variants[0] if nullable else schema
-    return {"类型": _type(base), "必填": MISSING if required is None else ("是" if required else "否"),
-            "可空": "是" if nullable else "否",
-            **{name: cell(base[key]) for name, key in CONSTRAINTS.items() if key in base},
+    return {"类型": _type(schema), "必填": MISSING if required is None else ("是" if required else "否"),
+            "可空": "是" if schema.get("nullable") else "否",
+            **{name: cell(schema[key]) for name, key in CONSTRAINTS.items() if key in schema},
             "说明": schema.get("description", "")}
 
 
-def _read_schema(row: dict) -> dict:
+def _read_schema(row: dict, *, single_type: bool = False) -> dict:
     """约束只来源于原文的明确列，说明里的示例数值不覆盖用户编辑。"""
+    if single_type and re.search(r"\b(?:oneOf|anyOf)\s*\(", row["类型"], re.IGNORECASE):
+        raise ValueError("单接口契约字段需要一个确定的类型，允许 null 时请填写「可空」。")
     if row["类型"] == "object":
         if any(row.get(k) for k in CONSTRAINTS) or flag(row.get("可空", "否"), "可空"):
             raise ValueError("对象请通过具名类型定义字段和约束。")
@@ -176,7 +175,7 @@ def _read_schema(row: dict) -> dict:
     return schema
 
 
-def read_schemas(doc: Tables, group: dict) -> None:
+def read_schemas(doc: Tables, group: dict, *, single_type: bool = False) -> None:
     """直接按对象、属性、参数身份建树，重复或断开的引用不能被字典覆盖。"""
     gid = group["id"]
     optional = {*CONSTRAINTS, "说明", "可空"}
@@ -187,7 +186,7 @@ def read_schemas(doc: Tables, group: dict) -> None:
             owner, name = row["所属对象"], row["字段"]
             if not owner or not name:
                 raise ValueError("所属对象和字段名不能为空。")
-            schema = _read_schema(row)
+            schema = _read_schema(row, single_type=single_type)
             if name == MISSING:
                 if owner in schemas or flag(row["必填"], "必填"):
                     raise ValueError(f"根类型 {owner} 重复或被标记为必填。")
@@ -211,7 +210,7 @@ def read_schemas(doc: Tables, group: dict) -> None:
             if (eid, location, name) in seen:
                 raise ValueError(f"请求参数重复：{eid} / {location} / {name}")
             seen.add((eid, location, name))
-            param = {"in": location, "name": name, "schema": _read_schema(row)}
+            param = {"in": location, "name": name, "schema": _read_schema(row, single_type=single_type)}
             if row["必填"] != MISSING:
                 param["required"] = flag(row["必填"], "必填")
             if location == "path" and not param.get("required"):

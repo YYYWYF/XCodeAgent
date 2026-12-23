@@ -274,6 +274,8 @@ function testPlanningInventoryStep3ForFrontendOnly(): void {
   assert.equal(sourceStatus({ kind: 'table', tables: [] }, [], true), '纯前端仅支持外部 API')
   assert.equal(sourceStatus({ kind: 'table', sourceId: 'application-database' }, [], true), '纯前端仅支持外部 API')
   assert.equal(sourceStatus({ kind: 'compose' }, [], true), '纯前端仅支持外部 API')
+  assert.equal(sourceStatus({ kind: 'compose', rules: '按单价计算金额' }, []), '')
+  assert.equal(sourceStatus({ kind: 'compose', tables: [{ sourceId: 'db', table: 'missing' }] }, []), '编排资源失效')
   assert.equal(
     sourceStatus(
       { kind: 'external', sourceId: 's1', directoryId: 'd1', operationId: 'o1' },
@@ -303,6 +305,9 @@ function testPlanningInventoryStep3ForFrontendOnly(): void {
     })
   )
   assert.match(step3FrontendHtml, /管理与调试外部 API/)
+  assert.doesNotMatch(step3FrontendHtml, /AI 匹配数据源/)
+  assert.match(step3FrontendHtml, /批量操作/)
+  assert.doesNotMatch(step3FrontendHtml, /业务编排|确认所选契约/)
   assert.doesNotMatch(step3FrontendHtml, /管理数据库表/)
   assert.match(step3FrontendHtml, /来源汇总 · 外部 API/)
   assert.doesNotMatch(step3FrontendHtml, /来源汇总 · 自备数据库/)
@@ -323,6 +328,7 @@ function testPlanningInventoryStep3ForFrontendOnly(): void {
     })
   )
   assert.match(step3DefaultHtml, /管理数据库表/)
+  assert.match(step3DefaultHtml, /AI 批量生成契约/)
   assert.match(step3DefaultHtml, /来源汇总/)
   assert.doesNotMatch(step3DefaultHtml, /来源汇总 · 自备数据库|目标数据库/)
 
@@ -342,6 +348,7 @@ function testPlanningInventoryStep3ForFrontendOnly(): void {
   )
   assert.match(step4FrontendHtml, /来源汇总 · 外部 API/)
   assert.match(step4FrontendHtml, /汇总已确认的接口清单、页面绑定和外部 API 契约/)
+  assert.doesNotMatch(step4FrontendHtml, /AI 匹配数据源|AI 批量生成契约|确认所选契约/)
   assert.doesNotMatch(step4FrontendHtml, /建表预览/)
 
   const ddlFrontendHtml = renderToStaticMarkup(

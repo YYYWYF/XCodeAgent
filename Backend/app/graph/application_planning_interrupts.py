@@ -260,9 +260,9 @@ def prepare_application_planning_review_resume(
 
         receipt = submission.answers.get("technicalPlanningStep")
         step = state.get("technical_planning_step")
-        if (not isinstance(receipt, dict) or set(receipt) != {"step", "singleContract", "affectedStep"}
-                or receipt["step"] != step or type(receipt["singleContract"]) is not bool
-                or (receipt["singleContract"] and step != 3) or receipt["affectedStep"] not in {None, 2, 3, 4}):
+        if (not isinstance(receipt, dict) or set(receipt) != {"step", "stayOnStep", "affectedStep"}
+                or receipt["step"] != step or type(receipt["stayOnStep"]) is not bool
+                or (receipt["stayOnStep"] and step != 3) or receipt["affectedStep"] not in {None, 2, 3, 4}):
             raise ValueError("技术规划确认已更新，请刷新后重新确认。")
         saved_step = read_planning_inputs(state["workspace"]), receipt
     else:
@@ -391,9 +391,9 @@ def prepare_application_planning_review_resume(
                         update["ui_designs"] = json.loads(ui_path.read_text(encoding="utf-8"))
                     except (OSError, json.JSONDecodeError):
                         pass
-            # 单接口确认只更新当前门，全部契约确认后由用户主动进入下一步。
-            if confirmation["singleContract"]:
-                next_step = 3
+            # 单份与批量确认都只刷新当前步骤，只有「核对规划」可以推进。
+            if confirmation["stayOnStep"]:
+                next_step = step
             reached = max(step, state.get("technical_planning_reached_step") or 0)
             affected = confirmation["affectedStep"]
             if affected is not None:

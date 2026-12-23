@@ -1,4 +1,5 @@
-import { Select, Space, Typography } from 'antd'
+import { Select } from 'antd'
+import { ApiOutlined, DatabaseOutlined } from '@ant-design/icons'
 import type { ReactElement } from 'react'
 import type { OperationRef, SourceChoice, TableRef } from '../../../../service/technicalPlanningConfiguration'
 
@@ -53,8 +54,9 @@ function ResourceSelect<T extends TableRef | OperationRef>({ title, values, cata
     if (!catalog.has(value)) options.push({ value, label: (loading ? '' : '目录中未找到 · ') +
       ('table' in ref ? ref.table : ref.operationId) })
   }
-  return <Select<string[]> aria-label={title} style={{ width: '100%' }} mode="multiple" allowClear
+  return <Select<string[]> aria-label={title} mode="multiple" allowClear
     showSearch optionFilterProp="label" placeholder={title + '（可多选）'} loading={loading}
+    notFoundContent={loading ? '正在读取资源…' : '暂无匹配的资源'}
     disabled={disabled || loading} options={options} value={values.map(resourceKey)}
     onChange={keys => onSelect(keys.map(key => catalog.get(key)?.ref || refs.get(key)!))} />
 }
@@ -68,12 +70,20 @@ export function CompositionResources({ source, options, loading, disabled, onCha
   onChange: (next: SourceChoice) => void
 }): ReactElement {
   const catalog = refsOf(options)
-  return <Space className="pi-compose" direction="vertical" style={{ width: '100%' }}>
-    <strong>编排资源（选填）</strong>
-    <ResourceSelect title="选择数据表" values={source.tables || []} catalog={catalog.tables}
-      loading={loading} disabled={disabled} onSelect={tables => onChange({ ...source, tables })} />
-    <ResourceSelect title="选择外部 API" values={source.operations || []} catalog={catalog.operations}
-      loading={loading} disabled={disabled} onSelect={operations => onChange({ ...source, operations })} />
-    <Typography.Text type="secondary">AI 只读取所选资源的结构。纯计算规则可以不选资源。</Typography.Text>
-  </Space>
+  return <section className="pi-compose pc-catalog">
+    <div className="pc-heading">
+      <span><strong>编排资源</strong>（选填）</span>
+      <small>AI 只读取所选资源的结构</small>
+    </div>
+    <div className="pc-resource-row">
+      <span><DatabaseOutlined />数据表</span>
+      <ResourceSelect title="选择数据表" values={source.tables || []} catalog={catalog.tables}
+        loading={loading} disabled={disabled} onSelect={tables => onChange({ ...source, tables })} />
+    </div>
+    <div className="pc-resource-row">
+      <span><ApiOutlined />外部 API</span>
+      <ResourceSelect title="选择外部 API" values={source.operations || []} catalog={catalog.operations}
+        loading={loading} disabled={disabled} onSelect={operations => onChange({ ...source, operations })} />
+    </div>
+  </section>
 }

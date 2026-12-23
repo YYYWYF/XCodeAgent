@@ -3,13 +3,14 @@ import { test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
-import { Form } from 'antd'
+import { Checkbox, Form } from 'antd'
 import { installRendererDom } from './rendererDomHarness'
 import DocPanel from '../src/renderer/src/components/AiChatPanel/components/DocPanel'
 import { ArchitectureSection } from '../src/renderer/src/components/AiChatPanel/components/DocPanel/TechnicalPlanDocSections'
 import TechnicalPlanningWorkspace from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace'
 import TechnicalConfigurationForm from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/TechnicalConfigurationForm'
-import type { TechnicalPlanningConfiguration } from '../src/renderer/src/service/technicalPlanningConfiguration'
+import { batchRows, contractListView, isSelected, remainingTargets, selectedDrafts } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/planningBatch'
+import type { PlanningBatch, SourceChoice, TechnicalPlanningConfiguration } from '../src/renderer/src/service/technicalPlanningConfiguration'
 import {
   reduceApplicationPlanningCurrentState,
   type ApplicationPlanningCurrentState
@@ -149,6 +150,47 @@ test('第四步执行生成规划，第五步展示规划并由确认技术规�
   }
 })
 
+test('从契约本地切换清单，往返保留草稿，点击确认时才提交第二步', async () => {
+  const restore = installRendererDom()
+  let root: ReactTestRenderer | undefined
+  const submitted: unknown[] = []
+  const workflow = planningWorkflow({ state: { application_planning_interrupt: {
+    gateId: 'step3', phase: 'planning_stage_entry',
+    clarification: { technicalPlanningStep: 3, planningInputs: {
+      pages: [{ pageId: 'list', name: '列表', path: '/list', actions: [] }], items: [], sources: []
+    } }
+  } } })
+  try {
+    await act(async () => {
+      root = create(createElement(TechnicalPlanningWorkspace, {
+        workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: false,
+        generating: false, preparingTemplate: false, workflow,
+        onSubmit: async answers => { submitted.push(answers) }
+      }))
+    })
+    /** 通过步骤按钮切换，确保没有提交工作流操作。 */
+    const openStep = (label: string): void => {
+      act(() => { root!.root.findByProps({ 'aria-label': '打开' + label }).props.onClick() })
+      assert.equal(submitted.length, 0)
+    }
+    openStep('页面/API 清单')
+    const checkbox = root!.root.findByType(Checkbox)
+    act(() => { checkbox.props.onChange({ target: { checked: true } }) })
+    openStep('API 契约')
+    openStep('页面/API 清单')
+    assert.equal(root!.root.findByType(Checkbox).props.checked, true)
+    const submit = root!.root.findAllByType('button').find(button =>
+      button.findAllByType('span').some(span => span.children.join('') === '确认清单'))
+    assert.ok(submit)
+    await act(async () => { submit.props.onClick() })
+    assert.deepEqual(submitted, [{ __applicationPlanningAction: 'confirm_planning_step',
+      technicalPlanningStep: { step: 2, items: [] } }])
+  } finally {
+    await act(async () => root?.unmount())
+    restore()
+  }
+})
+
 test('步骤切换的稀疏运行帧保留计划阶段交接与当前步骤，避免页面闪烁', async () => {
   const application = { id: 'app', appName: '简单api应用', workspaceRoot: '/workspace/app' } as ApplicationConfig
   const lifecycle = { revision: 1 } as ApplicationLifecycle
@@ -206,7 +248,7 @@ test('步骤切换的稀疏运行帧保留计划阶段交接与当前步骤，�
       }))
     })
     const confirmButton = root!.root.findAllByType('button').find((node) =>
-      node.findAllByType('span').map((s) => s.children.join('')).join('').replaceAll(' ', '') === '确认'
+      node.findAllByType('span').map((s) => s.children.join('')).join('').replaceAll(' ', '') === '确认清单'
     )
     assert.ok(confirmButton)
     act(() => { confirmButton.props.onClick() })
@@ -265,6 +307,88 @@ test('工程类型切换后只显示对应技术配置字段', () => {
   assert.doesNotMatch(defaultMode, /后端接口域/)
 })
 
+test('批量选源只补缺项，共用接口去重，勾选生成不代表确认', () => {
+  const names = ['商品列表', '查询库存', '已确认', '查询分类', '商品列表', '商品详情', '待编排']
+  const items = names.map((name, index) => ({ name, pageId: String(index), purpose: name }))
+  const table: SourceChoice = { kind: 'table', tables: [{ sourceId: 'db', table: 'product' }] }
+  const contract = { markdown: '商品列表', group: { endpoints: [{}] }, fingerprint: 'product' }
+  const sources: (SourceChoice | null)[] = [table, null, table, { kind: 'external' }, table, null,
+    { kind: 'compose', operations: [{ sourceId: 'api', directoryId: 'stock', operationId: 'get' }] }]
+  const batch: PlanningBatch = {
+    batchId: 'batch', mode: 'generate', order: names.slice(0, 2),
+    entries: { 商品列表: { status: 'ready', source: table, draftId: 'v2', contract },
+      查询库存: { status: 'question', question: '库存来自哪个服务？' } }
+  }
+  const rows = Array.from(batchRows(items, sources, { 已确认: contract }, [], batch).values())
+  assert.deepEqual(rows.map(row => row.target), ['商品列表', '查询库存', '查询分类', '商品详情', '待编排'])
+  assert.deepEqual(rows.filter(row => row.missingSource).map(row => row.target), ['查询库存', '查询分类', '商品详情'])
+  assert.deepEqual(rows.filter(row => row.selectable === 'generate').map(row => row.target), ['查询分类', '商品详情', '待编排'])
+  for (const id of ['', 'v1']) {
+    assert.deepEqual(selectedDrafts(rows, new Map([['商品列表', id]])), [])
+  }
+  const selected = new Map([['商品列表', 'v2'], ['查询库存', 'v1']])
+  assert.deepEqual(selectedDrafts(rows, selected), [{ target: '商品列表', draftId: 'v2' }])
+  sources[0] = { kind: 'table', tables: [{ sourceId: 'db', table: 'product2' }] }
+  const changed = batchRows(items, sources, {}, [], batch)
+  assert.equal(changed.get('商品列表')?.changed, true)
+  assert.deepEqual(selectedDrafts([...changed.values()], selected), [])
+})
+
+test('待澄清接口不能批量确认，切换来源后旧答案失效', () => {
+  const items = [{ pageId: 'list', name: '商品', purpose: '商品价格' }]
+  const source: SourceChoice = { kind: 'table', tables: [{ sourceId: 'db', table: 'product' }] }
+  const batch: PlanningBatch = {
+    batchId: '', order: [], mode: 'generate', entries: {
+      商品: { status: 'question', source, problemKind: 'clarify', review: {
+        id: 'q', feedback: '', decisions: { mode: '', answers: [['元']], note: '' },
+        problems: { gaps: [], questions: [{ question: '单位？', evidence: '未注明', options: [], multiple: false }] }
+      } }
+    }
+  }
+  const row = batchRows(items, [source], {}, [], batch).get('商品')!
+  assert.equal(row.changed, false)
+  assert.equal(row.selectable, undefined)
+  assert.deepEqual(selectedDrafts([row], new Map([['商品', 'old']])), [])
+  assert.equal(batchRows(items, [null], {}, [], batch).get('商品')?.changed, true)
+})
+
+test('契约目录保留清单下标，批量确认对跨页共享接口去重', () => {
+  const items = ['查询价格', '查询库存', '商品分类', '查询价格', '购买记录'].map((name, index) =>
+    ({ pageId: index < 3 ? 'list' : 'detail', name, purpose: name }))
+  const source: SourceChoice = { kind: 'table', tables: [{ sourceId: 'db', table: 'product' }] }
+  const contract = { markdown: '订货', group: { endpoints: [{}] }, fingerprint: 'fp' }
+  const batch: PlanningBatch = {
+    batchId: 'batch', mode: 'generate', order: ['查询价格', '查询库存', '商品分类'], entries: {
+      查询价格: { status: 'ready', source, draftId: 'price', contract },
+      查询库存: { status: 'question', question: '缺少库存' },
+      商品分类: { status: 'ready', source, draftId: 'category', contract }
+    }
+  }
+  const rows = batchRows(items, [source, null, source, source, null], {}, [], batch)
+  assert.deepEqual(Array.from(contractListView(items)), [['list', [0, 1, 2]], ['detail', [3, 4]]])
+  assert.equal(rows.size, 4)
+  const selected = new Map([['查询价格', 'price'], ['商品分类', 'category']])
+  assert.deepEqual(selectedDrafts(Array.from(rows.values()), selected), [
+    { target: '查询价格', draftId: 'price' }, { target: '商品分类', draftId: 'category' }
+  ])
+  assert.equal(isSelected(rows.get('商品分类')!, selected), true)
+  const updated = batchRows(items, [null, null, source, null, null], {}, [], batch)
+  assert.equal(isSelected(updated.get('查询价格')!, selected), false)
+})
+
+test('续跑只包含本批中断项和排队项，跳过已确认、已返回问题和失败的接口', () => {
+  const batch: PlanningBatch = {
+    mode: 'generate', batchId: 'batch', order: ['已确认', '草稿', '问题', '失败', '中断', '未开始'],
+    entries: {
+      草稿: { status: 'ready' }, 问题: { status: 'question' }, 失败: { status: 'failed' },
+      中断: { status: 'interrupted' }, 未开始: { status: 'queued' }, 其他批次: { status: 'queued' }
+    }
+  }
+  assert.deepEqual(remainingTargets(batch), ['中断', '未开始'])
+  batch.entries.中断 = { status: 'ready' }
+  assert.deepEqual(remainingTargets(batch), ['未开始'])
+})
+
 test('步骤 2–5 统一以前后端完整契约流渲染，不含纯前端跳过分支', () => {
   const pages = [{ pageId: 'button-page', name: '按钮页面', path: '/page/button-page' }]
   const items = [{ pageId: 'button-page', name: '查询订单', purpose: '查询订单列表' }]
@@ -296,11 +420,18 @@ test('步骤 2–5 统一以前后端完整契约流渲染，不含纯前端跳�
     }),
     onSubmit: async () => undefined
   }))
-  assert.match(step3Html, /1 个页面 · 1 个接口/)
+  assert.match(step3Html, /aria-label="契约确认进度"/)
   assert.match(step3Html, /管理数据库表/)
   assert.match(step3Html, /管理与调试外部 API/)
-  assert.match(step3Html, /已填写编排规则/)
-  assert.match(step3Html, /查看契约/)
+  assert.match(step3Html, /查看编排规则/)
+  assert.doesNotMatch(step3Html, /搜索接口或页面|筛选接口状态/)
+  assert.match(step3Html, /核对规划/)
+  assert.match(step3Html, /aria-label="页面与接口"/)
+  assert.match(step3Html, /aria-label="接口目录"/)
+  assert.match(step3Html, /aria-label="契约视图"/)
+  assert.match(step3Html, /aria-label="查询订单的处理页面"/)
+  assert.match(step3Html, /放弃契约/)
+  assert.doesNotMatch(step3Html, /AI 批量生成契约|确认所选契约/)
   assert.doesNotMatch(step3Html, /跳过应用 API/)
 
   const step4Html = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, {

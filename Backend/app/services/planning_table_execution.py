@@ -3,7 +3,7 @@ from app.config import Settings
 from app.domain.entity_tables import OperationReceipt
 from app.domain.managed_database_operations import parse_database_operations
 from app.services.managed_database_client import ManagedDatabaseClient
-from app.services.planning_tables import catalog, inspect_table, physical_name, render_sql, reviewed_plans
+from app.services.planning_tables import catalog, inspect_table, physical_name, reviewed_plans
 from app.services.technical_planning_inputs import Resource
 
 
@@ -59,7 +59,7 @@ def run_table_action(state, request, config):
             continue
         if any(op.status in {"RUNNING", "UNKNOWN"} for op in latest.values()):
             raise ValueError("模拟库有在途操作，请核对操作记录后再执行。")
-        sql = render_sql(plan)
+        sql = plan["sql"]
         if plan["operation"] == "create":
             if table in names:
                 raise ValueError("同名表已存在，请重新读取结构。")

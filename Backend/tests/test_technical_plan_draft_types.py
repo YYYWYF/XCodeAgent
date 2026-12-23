@@ -138,9 +138,8 @@ class DraftTypeTests(TestCase):
             "type": "string", "minLength": 1, "maxLength": 20, "pattern": r"^(?=.{1,20}$)(a|b)\d+$",
             "description": "甲|乙 & &#124; = 原值",
         })
-        self.assertEqual(schemas["A"]["properties"]["state"], {"anyOf": [
-            {"type": "string", "enum": ["OPEN", "CLOSED"], "default": "OPEN"}, {"type": "null"},
-        ]})
+        self.assertEqual(schemas["A"]["properties"]["state"],
+            {"type": "string", "enum": ["OPEN", "CLOSED"], "default": "OPEN", "nullable": True})
         self.assertEqual(schemas["B"]["properties"]["items"], {"type": "array", "minItems": 1,
             "maxItems": 5, "items": {"anyOf": [{"type": "integer"}, {"type": "string"}]}})
         props = groups[1]["schemas"]["Input"]["properties"]

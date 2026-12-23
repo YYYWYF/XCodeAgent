@@ -63,6 +63,7 @@ def planning_capabilities(config: dict) -> dict[str, Any]:
     return {
         "builtin": bool(((config.get("datasource") or {}).get("db") or {}).get("useBuiltin")),
         "runiu": bool((config.get("runiu") or {}).get("enabled")),
+        "loginEnabled": bool((config.get("auth") or {}).get("enable")),
         # 纯前端模式只依据 application.json 的 engineering.type 判定，不单独固化到清单文件。
         "frontendOnly": frontend_only,
         "backendSourceId": str(engineering.get("backendSourceId") or "") if frontend_only else "",
@@ -102,13 +103,14 @@ def _table_ref(plan):
 
 def _read_table(workspace, ref):
     """检查结构、物理位置与 SQL 原文是否一致。"""
-    from app.services.planning_tables import render_sql
+    from app.services.planning_tables import validated_columns
 
     index, script = _table_files(workspace, ref)
     design = _read_object(index)
     sql = script.read_text(encoding="utf-8")
-    if _table_ref(design) != ref or render_sql(design) != sql:
+    if _table_ref(design) != ref:
         raise ValueError("规划表结构与 SQL 不一致。")
+    validated_columns({**design, "sql": sql})
     return {**design, "sql": sql}
 
 
@@ -195,7 +197,7 @@ def save_planning_inputs(workspace: str, before: dict, inputs: dict, *, discard_
             raise ValueError("技术规划来源与接口清单不一致。")
         # 文件内用接口条目关联来源与契约，读取时恢复原有步骤数据结构。
         manifest = {key: value for key, value in normalized.items()
-                    if key not in {"builtin", "runiu", "frontendOnly", "items", "sources", "contracts"}}
+                    if key not in {"builtin", "runiu", "frontendOnly", "loginEnabled", "items", "sources", "contracts"}}
         manifest["items"] = [
             {**row, **({"source": _source_fields(source)} if source else {}),
              **({"contractId": ids[row["name"]]} if row["name"] in ids else {})}

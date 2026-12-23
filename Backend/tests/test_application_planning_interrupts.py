@@ -712,16 +712,26 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("engineering", repository.load())
                     self.assertEqual(repository.load()["menus"]["rootPath"], "/page")
                 if step == 2:
+                    blocked = await configure(workspace, gate, "readBatch")
+                    self.assertIn("请在当前技术规划步骤操作", blocked)
                     confirmation["items"] = [{"pageId": "independent", "name": "查询", "purpose": "查询列表"}]
                     stale = await submit(workspace, original, "enter_planning", "stale")
                     self.assertIn("已经过期", stale)
                 if step == 3:
                     self.assertEqual(gate["clarification"]["planningInputs"]["items"][0]["name"], "查询")
+                    # 浏览早先步骤可读取配置、生成清单建议，但不得切换挂起门或提前准备规划。
+                    self.assertIn('"completed"', await configure(workspace, gate, "read"))
+                    with patch("app.agents.main.planning_sources.suggest_inventory", return_value=[]):
+                        self.assertIn('"completed"', await configure(workspace, gate, "inventory"))
+                    self.assertIn("请在当前技术规划步骤操作", await configure(workspace, gate, "prepare"))
+                    after_view = await graph.aget_state(config)
+                    self.assertEqual(after_view.tasks[0].interrupts[0].value["gateId"], gate["gateId"])
+                    self.assertEqual(after_view.values["technical_planning_step"], 3)
                     rules = "按关键词查询列表，无匹配时返回空列表。"
                     confirmation.update(sources=[{"kind": "compose", "rules": rules}], usage="")
                     from app.services.planning_contracts import parse_contract_markdown, scope
                     from app.services.technical_planning_inputs import Resource
-                    from app.workspace.technical_plan_source import render_source
+                    from app.workspace.technical_plan_source import render_single_contract
 
                     source = Resource(kind="compose", rules=rules).model_dump()
                     _, _, stamp = scope(gate["clarification"]["planningInputs"], "查询", source, str(workspace))
@@ -732,9 +742,44 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                     group = {"id": "todo", "name": "待办", "base_path": "/api/todos", "entity_ids": [],
                              "authentication": auth, "endpoints": [endpoint], "schemas": {
                                  "Result": {"type": "object", "properties": {"title": {"type": "string"}}, "required": []}}}
-                    markdown = render_source({"api_contracts": [group]})
-                    markdown = markdown[markdown.index("## 接口分组"):]
+                    markdown = render_single_contract(group)
                     record = {**parse_contract_markdown(markdown, "查询", False), "fingerprint": stamp}
+                    # 通过独立 AG-UI 动作生成草稿，只有显式工作流确认才更新清单与步骤门。
+                    from app.workspace.planning_contract_drafts import batch_store
+
+                    state = {**snapshot.values, "active_thread_id": thread_id}
+                    started = await configure(workspace, gate, "startBatch", mode="generate",
+                                              targets=[{"target": "查询", "source": source}])
+                    self.assertIn('"completed"', started)
+                    with batch_store(state) as batch:
+                        batch_id = batch.batchId
+                    with patch("app.services.planning_contract_batches.run_item",
+                               return_value={"contract": record, "source": source}) as model:
+                        generated = await configure(workspace, gate, "processBatchItem", target="查询", batchId=batch_id)
+                        for event in ("RUN_STARTED", "technical-planning-configuration", "STATE_SNAPSHOT", "RUN_FINISHED"):
+                            self.assertIn(event, generated)
+                        self.assertIn('"ready"', generated)
+                        restored = await configure(workspace, gate, "readBatch")
+                        self.assertIn('"ready"', restored)
+                        model.assert_called_once()
+                    with batch_store(state) as batch:
+                        selection = {"target": "查询", "draftId": batch.entries["查询"].draftId}
+                    self.assertNotIn("查询", state["technical_planning_inputs"]["contracts"])
+                    result = await submit(workspace, gate, "confirm_planning_step", "confirm-selected",
+                                          {"technicalPlanningStep": {"step": 3, "selections": [selection], "usage": ""}})
+                    self.assertNotIn('"type":"RUN_ERROR"', result)
+                    gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
+                    self.assertEqual(gate["clarification"]["technicalPlanningStep"], 3)
+                    self.assertIn("查询", gate["clarification"]["planningInputs"]["contracts"])
+                    discarded = await submit(workspace, gate, "confirm_planning_step", "discard-api",
+                                             {"technicalPlanningStep": {"step": 3, "discardContract": "查询"}})
+                    self.assertNotIn('"type":"RUN_ERROR"', discarded)
+                    gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
+                    planning = gate["clarification"]
+                    self.assertEqual(planning["technicalPlanningStep"], 3)
+                    self.assertNotIn("查询", planning["planningInputs"]["contracts"])
+                    self.assertEqual(planning["planningInputs"]["sources"][0]["rules"], rules)
+                    # 放弃后可使用保留的来源重新确认契约，仍停留在本步骤。
                     await submit(workspace, gate, "confirm_planning_step", "confirm-api",
                                  {"technicalPlanningStep": {**confirmation, "target": "查询", "contract": record}})
                     gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
@@ -760,7 +805,7 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
         from app.services.application_config.repository import ApplicationConfigRepository
         from app.services.application_config.schema import normalize_application_configuration
         from app.services.planning_contracts import parse_contract_markdown, scope
-        from app.workspace.technical_plan_source import render_source
+        from app.workspace.technical_plan_source import render_single_contract
         from app.services.technical_planning_inputs import Resource
         from tests.test_merged_prd import setup_workspace
 
@@ -851,8 +896,7 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                         group = {"id": "products", "name": "商品", "base_path": "/products", "entity_ids": [],
                                  "authentication": auth, "endpoints": [endpoint], "schemas": {
                                      "Result": {"type": "object", "properties": {"product_name": {"type": "string"}}, "required": []}}}
-                        markdown = render_source({"api_contracts": [group]})
-                        markdown = markdown[markdown.index("## 接口分组"):]
+                        markdown = render_single_contract(group)
                         record = {**parse_contract_markdown(markdown, "查询商品", False), "fingerprint": stamp}
                         # 纯前端模式拒绝非外部 API 来源。
                         bad_result = await submit(workspace, gate, "confirm_planning_step", "fe-reject-compose",

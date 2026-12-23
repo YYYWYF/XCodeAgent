@@ -29,7 +29,7 @@ class TechnicalPlanEditorTest(unittest.IsolatedAsyncioTestCase):
                                "summary": "提交订单", "request_schema_ref": "Input"}],
                 "schemas": {"Input": {"type": "object", "properties": {
                     "nested": {"type": "array", "items": {"oneOf": [{"$ref": "A"}, {"$ref": "B"}]}, "minItems": 1},
-                    "state": {"anyOf": [{"type": "string", "enum": ["NEW", "OK"]}, {"type": "null"}],
+                    "state": {"type": "string", "enum": ["NEW", "OK"], "nullable": True,
                               "description": "审批状态"},
                 }, "required": ["state"]}}}],
             "pages": [{"pageId": "create", "references": {"endpoint_dependencies": [
@@ -54,8 +54,8 @@ class TechnicalPlanEditorTest(unittest.IsolatedAsyncioTestCase):
         saved = prepare_technical(edited, source)
         schema = saved.plan["api_contracts"][0]["schemas"]["Input"]
         self.assertEqual(schema["required"], [])
-        self.assertEqual(schema["properties"]["state"]["anyOf"],
-                         [{"type": "string", "enum": ["NEW", "OK", "CLOSED"]}, {"type": "null"}])
+        self.assertTrue(schema["properties"]["state"]["nullable"])
+        self.assertEqual(schema["properties"]["state"]["enum"], ["NEW", "OK", "CLOSED"])
         self.assertEqual(schema["properties"]["nested"], plan["api_contracts"][0]["schemas"]["Input"]["properties"]["nested"])
         self.assertEqual(saved.plan["pages"][0]["references"]["endpoint_dependencies"][0]["trigger"], "验证通过后")
         with self.assertRaisesRegex(ValueError, "重复"):

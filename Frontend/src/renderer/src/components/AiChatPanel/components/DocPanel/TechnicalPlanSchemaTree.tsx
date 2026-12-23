@@ -228,13 +228,18 @@ export function SchemaTree({
           <code>{displayName}</code>
         </span>
         <span className={cx('technical-plan-type')}>
-          {rootArray ? null : schemaType(schema)}
+          {rootArray ? null : schemaType(isField ? { ...schema, nullable: false } : schema)}
           {format ? ` · ${format}` : null}
         </span>
         {isField || fieldRequired || fieldOptional ? (
           <span className={cx('technical-plan-schema-status')}>
             {fieldRequired ? <span className={cx('technical-plan-required')}>必填</span> : null}
             {fieldOptional ? <span className={cx('technical-plan-type')}>可选</span> : null}
+          </span>
+        ) : null}
+        {isField ? (
+          <span className={cx('technical-plan-schema-nullable')} aria-label="可空">
+            {schema.nullable === true ? '是' : '否'}
           </span>
         ) : null}
         {showDefault && isField ? (
@@ -297,6 +302,7 @@ export function SchemaTree({
                 referenceTrail={fieldTrail}
                 isField
                 fieldRequired={required.has(fieldName)}
+                fieldOptional={!required.has(fieldName)}
               />
             </div>
           ))}

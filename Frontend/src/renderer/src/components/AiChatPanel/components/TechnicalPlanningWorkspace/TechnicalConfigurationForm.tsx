@@ -10,7 +10,9 @@ import FrontendBackendDomainSelect, { isValidFrontendProxyUrl } from '../../../W
 import RuniuConfigFields from '../../../Welcome/RuniuConfigFields'
 
 /** 用已保存的脱敏配置初始化与新建应用共用的能力控件；非纯前端模式保持空类型作为默认前后端。 */
-export function technicalConfigurationFormValues(config: TechnicalPlanningConfiguration): Partial<ApplicationDraft> {
+export function technicalConfigurationFormValues(config: TechnicalPlanningConfiguration): Pick<
+  ApplicationDraft, 'engineering' | 'menus' | 'auth' | 'runiu' | 'authorization' | 'datasource'
+> {
   return {
     engineering: config.engineering?.type === 'frontend'
       ? {

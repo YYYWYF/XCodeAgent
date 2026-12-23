@@ -74,7 +74,7 @@ class TechnicalPlanJsonStorageTests(unittest.TestCase):
             inputs = save_planning_inputs(directory, {}, inputs)
             checkpoint = {"channel_values": {"technical_planning_inputs": inputs},
                           "interrupts": [Interrupt({"clarification": {"planningInputs": inputs}}, id="planning")],
-                          "resume": {"answers": {"technicalPlanningStep": {"step": 3, "singleContract": True, "affectedStep": 3}}}}
+                          "resume": {"answers": {"technicalPlanningStep": {"step": 3, "stayOnStep": True, "affectedStep": 3}}}}
             encoded = serializer.dumps_typed(checkpoint)
             self.assertNotIn(b"checkpoint-test-endpoint", encoded[1])
             self.assertNotIn(b"checkpoint-test-markdown", encoded[1])
@@ -94,6 +94,10 @@ class TechnicalPlanJsonStorageTests(unittest.TestCase):
             self.assertFalse((root / ".submissions").exists())
             with self.assertRaisesRegex(ValueError, "只能保存步骤推进标记"):
                 serializer.dumps_typed({"answers": {"technicalPlanningStep": {"contract": inputs["contracts"]}}})
+            with self.assertRaisesRegex(ValueError, "只能保存步骤推进标记"):
+                serializer.dumps_typed({"answers": {"technicalPlanningStep": {
+                    "step": 3, "selections": [{"target": "库存", "draftId": "草稿"}], "usage": "",
+                }}})
             draft = root / "technical-plan.json"
             draft.write_text("{}", encoding="utf-8")
             draft.with_suffix(".md").write_text("# 草稿", encoding="utf-8")

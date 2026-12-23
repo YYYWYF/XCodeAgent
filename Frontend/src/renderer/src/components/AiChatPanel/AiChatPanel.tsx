@@ -1091,6 +1091,8 @@ export default function AiChatPanel({
   const isTechnicalPlanningPhase = activeWorkbenchPhase === 'planning'
   const acceptanceInputDisabled = activeWorkbenchPhase === 'acceptance'
   const isApplicationPlanningPhase = isDesignPhase || isTechnicalPlanningPhase
+  // 需求设计阶段隐藏资源入口，进入技术规划即可管理数据库与外部 API。
+  const dataSourcesEnabled = !isDesignPhase && Boolean(application.workspaceRoot)
   const externalBrowserPreview =
     application.auth?.enable === true &&
     (activeWorkbenchPhase === 'development' || activeWorkbenchPhase === 'acceptance')
@@ -5442,8 +5444,8 @@ export default function AiChatPanel({
             dataSourcesActive={activeView === 'dataSources'}
             externalApisActive={activeView === 'externalApis'}
             runiuApisActive={activeView === 'runiuApis'}
-            runiuEnabled={fieldMappingPanelProps.runiuEnabled === true}
-            dataSourcesEnabled={!isApplicationPlanningPhase && Boolean(application.workspaceRoot)}
+            runiuEnabled={!isApplicationPlanningPhase && fieldMappingPanelProps.runiuEnabled === true}
+            dataSourcesEnabled={dataSourcesEnabled}
             sessionError={sessionError}
             sessionCreationDisabled={sessionCreationDisabled}
             historyReadOnly={planningHistoryOnly}
