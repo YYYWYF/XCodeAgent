@@ -76,6 +76,57 @@ def database_type_locked(root: Path, config: dict, state: dict | None) -> bool:
     )
 
 
+def _path_uses_link(path: Path) -> bool:
+    """检查路径分量是否为软链接或 Windows 目录联接，避免跨工作区读取。"""
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _requirement_authorization_summary(
+    root: Path,
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """统计已确认需求中的页面/操作权限规则，供第一步前后端配置自动开启权限开关。"""
+    spec = state.get("requirement_spec") if isinstance(state, dict) else None
+    if isinstance(spec, dict) and isinstance(spec.get("authorization_requirements"), dict):
+        rules = spec["authorization_requirements"]
+        page_count = len([item for item in rules.get("restrictedPages") or [] if isinstance(item, dict)])
+        operation_count = len([item for item in rules.get("restrictedOperations") or [] if isinstance(item, dict)])
+        return {
+            "authorizationRequired": bool(page_count or operation_count),
+            "pageRuleCount": page_count,
+            "operationRuleCount": operation_count,
+        }
+
+    # 工作流状态未携带需求投影时，回读磁盘已确认的 product.json 索引。
+    resolved_root = root.resolve()
+    product_path = resolved_root
+    for part in (*WORKSPACE_ARTIFACT_DIR.parts, "specs", "product.json"):
+        product_path = product_path / part
+        if _path_uses_link(product_path):
+            return {"authorizationRequired": False, "pageRuleCount": 0, "operationRuleCount": 0}
+    if not product_path.is_file() or not product_path.resolve().is_relative_to(resolved_root):
+        return {"authorizationRequired": False, "pageRuleCount": 0, "operationRuleCount": 0}
+    try:
+        payload = json.loads(product_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"authorizationRequired": False, "pageRuleCount": 0, "operationRuleCount": 0}
+    if not isinstance(payload, dict):
+        return {"authorizationRequired": False, "pageRuleCount": 0, "operationRuleCount": 0}
+    targets = payload.get("authorizationTargets") if isinstance(payload.get("authorizationTargets"), dict) else None
+    if targets is not None:
+        page_count = len([item for item in targets.get("pageRules") or [] if isinstance(item, dict)])
+        operation_count = len([item for item in targets.get("operationRules") or [] if isinstance(item, dict)])
+    else:
+        raw_rules = [item for item in payload.get("permissionRules") or [] if isinstance(item, dict)]
+        page_count = sum(1 for item in raw_rules if item.get("type") == "page")
+        operation_count = sum(1 for item in raw_rules if item.get("type") == "operation")
+    return {
+        "authorizationRequired": bool(page_count or operation_count),
+        "pageRuleCount": page_count,
+        "operationRuleCount": operation_count,
+    }
+
+
 def technical_configuration_view(
     root: Path,
     config: dict[str, Any],
@@ -96,6 +147,7 @@ def technical_configuration_view(
         "hasPrivateKey": has_private_key,
         "runiu": config["runiu"],
         "authorization": config["authorization"],
+        "requirementCapabilities": _requirement_authorization_summary(root, state),
         "lockedCapabilities": {
             "login": "login" in installed,
             "authorization": "authorization" in installed,
@@ -235,8 +287,8 @@ def save_technical_configuration(
     if set(installed) - set(compile_template_capabilities(result)):
         raise ValueError("已安装的模板能力需要保留，请使用前后端工程并保留已安装能力。")
     compile_template_application_config(result)
-    if builtin and state is not None:
-        _validate_business_capabilities(result, state)
+    if state is not None:
+        _validate_business_capabilities(result, state, root=root)
     if result != config:
         result["configRevision"] += 1
         ApplicationConfigRepository(root).save(result)
@@ -259,7 +311,12 @@ def register_planning_database(root: Path, config: dict[str, Any]) -> dict[str, 
     return config
 
 
-def _validate_business_capabilities(config: dict[str, Any], state: dict[str, Any]) -> None:
+def _validate_business_capabilities(
+    config: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    root: Path | None = None,
+) -> None:
     """把双端工程的平台能力校验放在技术规划启动之前。"""
     from app.services.authorization_manifest import compile_authorization_resources
 
@@ -269,7 +326,10 @@ def _validate_business_capabilities(config: dict[str, Any], state: dict[str, Any
     spec = state.get("requirement_spec") or {}
     product = state.get("product_plan") or {}
     rules = spec.get("authorization_requirements") or {}
-    if (rules.get("restrictedPages") or rules.get("restrictedOperations")) and not config["authorization"]["enabled"]:
+    has_auth_rules = bool(rules.get("restrictedPages") or rules.get("restrictedOperations"))
+    if not has_auth_rules and not spec and root is not None:
+        has_auth_rules = _requirement_authorization_summary(root, state)["authorizationRequired"]
+    if has_auth_rules and not config["authorization"]["enabled"]:
         raise ValueError("已确认需求包含资源授权规则，请开启权限控制或修改需求。")
     if any(item.get("system") == "runiu" for item in product.get("external_integrations") or []):
         if not (config.get("runiu") or {}).get("enabled"):
@@ -303,9 +363,11 @@ def validate_step_confirmation(state: dict[str, Any], step: int, answers: dict[s
 
 
 def check_planning_configuration(config: dict, state: dict, step: int) -> None:
-    """第一步放行前及第四步汇总前只读核验绑定，防止绕过注册直接推进。"""
-    if step == 4:
-        _validate_business_capabilities(config, state)
+    """第一步放行前及第四步汇总前只读核验绑定与业务能力，防止绕过校验直接推进。"""
+    workspace = state.get("workspace")
+    root = Path(workspace).expanduser().resolve() if isinstance(workspace, str) and workspace.strip() else None
+    if step in {1, 4}:
+        _validate_business_capabilities(config, state, root=root)
     if (((config.get("datasource") or {}).get("db") or {}).get("useBuiltin") is True
             and (config.get("managedDatabase") or {}).get("status") != "REGISTERED"):
         raise ValueError("请在第一步确认技术配置，完成模拟数据库注册。")

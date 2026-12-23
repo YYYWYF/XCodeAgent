@@ -269,6 +269,27 @@
   }
 }
 
+// 需求触发自动开启权限与登录提示：沿用工作台紫色与浅/深色主题 token，避免默认蓝色。
+.@{class-prefix}-technical-configuration-auth-notice.ant-alert-info {
+  background: var(--wb-accent-soft);
+  border-color: var(--wb-accent-border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+
+  .ant-alert-icon {
+    color: var(--wb-accent);
+  }
+
+  .ant-alert-message {
+    color: var(--wb-text);
+    font-weight: 500;
+  }
+
+  .ant-alert-description {
+    color: var(--wb-text-secondary);
+  }
+}
+
 .@{class-prefix}-technical-planning-progress {
   display: flex;
   align-items: center;

@@ -169,7 +169,15 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
                 from app.agents.main.planning_sources import suggest_inventory
 
                 items = await asyncio.to_thread(
-                    suggest_inventory, state, request.items, request.feedback, login_enabled=bool(config["auth"]["enable"]),
+                    suggest_inventory,
+                    state,
+                    request.items,
+                    request.feedback,
+                    login_enabled=bool(config["auth"]["enable"]),
+                    authorization_enabled=(
+                        (config.get("engineering") or {}).get("type") != "frontend"
+                        and bool((config.get("authorization") or {}).get("enabled"))
+                    ),
                 )
                 return AgUiActionResult(data={"items": items, "configRevision": config["configRevision"]},
                                         message="清单建议已生成，请核对后确认。")

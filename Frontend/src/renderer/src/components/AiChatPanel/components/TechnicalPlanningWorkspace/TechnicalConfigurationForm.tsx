@@ -1,33 +1,74 @@
 import { DatabaseOutlined } from '@ant-design/icons'
-import { Button, Form, Input, Radio } from 'antd'
-import type { FormInstance } from 'antd'
+import { Alert, Button, Form, Input, Radio } from 'antd'
+import type { FormInstance, RadioChangeEvent } from 'antd'
 import { useState, type ReactElement } from 'react'
 import { DatasourceEnum, type ApplicationDraft, type ExternalApiDataSource } from '../../../../typings'
 import type { TechnicalConfigurationValues, TechnicalPlanningConfiguration } from '../../../../service/technicalPlanningConfiguration'
 import { cx } from '../../../../utils'
 import ApplicationConfigEditor from '../../../Welcome/ApplicationConfigEditor'
+import { LOGIN_AUTHORIZATION_DEFAULTS } from '../../../Welcome/constants'
 import FrontendBackendDomainSelect, { isValidFrontendProxyUrl } from '../../../Welcome/FrontendBackendDomainSelect'
 import RuniuConfigFields from '../../../Welcome/RuniuConfigFields'
 
-/** 用已保存的脱敏配置初始化与新建应用共用的能力控件；非纯前端模式保持空类型作为默认前后端。 */
+/** 组装补齐默认服务地址后的登录与权限初始值，供自动开启时复用。 */
+function buildAutoEnabledAuthAndAuthorization(config: TechnicalPlanningConfiguration): Pick<
+  ApplicationDraft, 'auth' | 'authorization'
+> {
+  return {
+    auth: {
+      enable: true,
+      yht: {
+        ...config.auth.yht,
+        centerUri: config.auth.yht.centerUri || LOGIN_AUTHORIZATION_DEFAULTS.centerUri,
+        authorizeUri: config.auth.yht.authorizeUri || LOGIN_AUTHORIZATION_DEFAULTS.authorizeUri,
+        redirectUri: config.auth.yht.redirectUri || LOGIN_AUTHORIZATION_DEFAULTS.redirectUri,
+        endUrl: config.auth.yht.endUrl || LOGIN_AUTHORIZATION_DEFAULTS.endUrl,
+        logoutShareJs: config.auth.yht.logoutShareJs || LOGIN_AUTHORIZATION_DEFAULTS.logoutShareJs,
+        privateKey: ''
+      }
+    },
+    authorization: {
+      ...config.authorization,
+      enabled: true,
+      api: {
+        baseUrl: config.authorization.api?.baseUrl || LOGIN_AUTHORIZATION_DEFAULTS.baseUrl,
+        viewId: config.authorization.api?.viewId || LOGIN_AUTHORIZATION_DEFAULTS.viewId
+      }
+    }
+  }
+}
+
+/** 用已保存的脱敏配置初始化与新建应用共用的能力控件；前后端工程且需求含权限规则时自动开启登录与权限控制。 */
 export function technicalConfigurationFormValues(config: TechnicalPlanningConfiguration): Pick<
   ApplicationDraft, 'engineering' | 'menus' | 'auth' | 'runiu' | 'authorization' | 'datasource'
 > {
+  const frontendOnly = config.engineering?.type === 'frontend'
+  const autoEnableAuthorization =
+    !frontendOnly && Boolean(config.requirementCapabilities?.authorizationRequired)
+  const autoAuth = autoEnableAuthorization ? buildAutoEnabledAuthAndAuthorization(config) : undefined
   return {
-    engineering: config.engineering?.type === 'frontend'
+    engineering: frontendOnly
       ? {
           type: 'frontend',
-          backendSourceId: config.engineering.backendSourceId,
-          backendUrl: config.engineering.backendUrl
+          backendSourceId: config.engineering?.backendSourceId,
+          backendUrl: config.engineering?.backendUrl
         }
       : { type: '', backendSourceId: '', backendUrl: '' },
     menus: {
       enable: true,
       rootPath: config.menuRootPath || '/page'
     },
-    auth: { ...config.auth, yht: { ...config.auth.yht, privateKey: '' } },
+    auth: autoAuth ? autoAuth.auth : { ...config.auth, yht: { ...config.auth.yht, privateKey: '' } },
     runiu: config.runiu,
-    authorization: config.authorization,
+    authorization: autoAuth
+      ? autoAuth.authorization
+      : {
+          ...config.authorization,
+          api: {
+            baseUrl: config.authorization.api?.baseUrl || LOGIN_AUTHORIZATION_DEFAULTS.baseUrl,
+            viewId: config.authorization.api?.viewId || LOGIN_AUTHORIZATION_DEFAULTS.viewId
+          }
+        },
     datasource: { db: { useBuiltin: config.useBuiltin }, type: DatasourceEnum.DB }
   }
 }
@@ -108,7 +149,44 @@ export default function TechnicalConfigurationForm({
     config.lockedCapabilities.login ||
     config.lockedCapabilities.authorization
   )
+  const requirementCapabilities = config.requirementCapabilities
+  const authorizationRequired = Boolean(requirementCapabilities?.authorizationRequired)
+  const pageRuleCount = requirementCapabilities?.pageRuleCount ?? 0
+  const operationRuleCount = requirementCapabilities?.operationRuleCount ?? 0
   const homePathPreview = formatHomePathPreview(watchedRootPath ?? config.menuRootPath)
+
+  /** 切回前后端工程时，若需求包含权限规则则自动开启一号通登录与权限控制并补齐默认地址。 */
+  const handleEngineeringTypeChange = (event: RadioChangeEvent): void => {
+    if (event.target.value === 'frontend' || !authorizationRequired) return
+    const currentAuth = form.getFieldValue('auth') as ApplicationDraft['auth'] | undefined
+    const currentAuthorization = form.getFieldValue('authorization') as ApplicationDraft['authorization'] | undefined
+    const defaults = buildAutoEnabledAuthAndAuthorization(config)
+    if (!currentAuth?.enable || !currentAuthorization?.enabled) {
+      form.setFieldsValue({
+        auth: {
+          enable: true,
+          yht: {
+            ...defaults.auth.yht,
+            ...(currentAuth?.yht ?? {}),
+            centerUri: currentAuth?.yht?.centerUri || defaults.auth.yht.centerUri,
+            authorizeUri: currentAuth?.yht?.authorizeUri || defaults.auth.yht.authorizeUri,
+            redirectUri: currentAuth?.yht?.redirectUri || defaults.auth.yht.redirectUri,
+            endUrl: currentAuth?.yht?.endUrl || defaults.auth.yht.endUrl,
+            logoutShareJs: currentAuth?.yht?.logoutShareJs || defaults.auth.yht.logoutShareJs
+          }
+        },
+        authorization: {
+          ...defaults.authorization,
+          ...(currentAuthorization ?? {}),
+          enabled: true,
+          api: {
+            baseUrl: currentAuthorization?.api?.baseUrl || defaults.authorization.api?.baseUrl || LOGIN_AUTHORIZATION_DEFAULTS.baseUrl,
+            viewId: currentAuthorization?.api?.viewId || defaults.authorization.api?.viewId || LOGIN_AUTHORIZATION_DEFAULTS.viewId
+          }
+        }
+      })
+    }
+  }
 
   return (
     <Form
@@ -133,6 +211,7 @@ export default function TechnicalConfigurationForm({
           <Radio.Group
             className={cx('technical-configuration-type-cards')}
             disabled={busy || engineeringLocked || backendRequired}
+            onChange={handleEngineeringTypeChange}
           >
             <Radio
               className={cx(
@@ -253,10 +332,20 @@ export default function TechnicalConfigurationForm({
               </Radio.Group>
             </Form.Item>
           </section>
+          {authorizationRequired && (
+            <Alert
+              className={cx('technical-configuration-auth-notice')}
+              type="info"
+              showIcon
+              message="已根据需求文档自动开启一号通登录与权限控制"
+              description={`已确认的需求文档包含 ${pageRuleCount} 条页面访问权限与 ${operationRuleCount} 条功能操作权限。前后端工程需补全一号通认证参数及初始管理员后确认配置。`}
+            />
+          )}
           <ApplicationConfigEditor
             form={form}
             hasSavedPrivateKey={config.hasPrivateKey}
             lockedCapabilities={config.lockedCapabilities}
+            requiredByRequirement={{ login: authorizationRequired, authorization: authorizationRequired }}
             visiblePaths={[
               'auth.enable', 'auth.yht.clientId', 'auth.yht.privateKey', 'auth.yht.publicKey',
               'auth.yht.centerPublicKey', 'auth.yht.centerUri', 'auth.yht.authorizeUri', 'auth.yht.redirectUri',
@@ -267,6 +356,7 @@ export default function TechnicalConfigurationForm({
           <ApplicationConfigEditor
             form={form}
             lockedCapabilities={config.lockedCapabilities}
+            requiredByRequirement={{ login: authorizationRequired, authorization: authorizationRequired }}
             administratorBaseline={config.authorization.initialAdministratorSubjects}
             visiblePaths={[
               'authorization.enabled', 'authorization.initialAdministratorSubjects',

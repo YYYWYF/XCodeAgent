@@ -1262,3 +1262,219 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
         completed = await graph.aget_state(config)
         self.assertEqual(completed.values["status"], "completed")
         self.assertFalse(completed.tasks)
+
+    async def test_requirement_authorization_auto_detection_and_planning_propagation(self) -> None:
+        """需求含权限规则时第一步透出能力信号、前后端自备库强制开启，且二三步注入角色与权限语义。"""
+        import json
+        from app.agents.main.planning_contract_prompt import contract_context
+        from app.agents.main.planning_sources import _inventory_context
+        from app.branding import WORKSPACE_ARTIFACT_DIR
+        from app.services.application_config.repository import ApplicationConfigRepository
+        from app.services.application_config.schema import normalize_application_configuration
+        from app.services.data_sources import mutate_catalog
+        from app.services.planning_contracts import _endpoint_authorization_context
+        from app.services.technical_planning_configuration import (
+            TechnicalConfiguration,
+            check_planning_configuration,
+            save_technical_configuration,
+            technical_configuration_view,
+        )
+        from app.services.technical_planning_inputs import inventory
+        from tests.test_merged_prd import setup_workspace
+
+        spec = {
+            "user_roles": [
+                {"id": "admin", "name": "管理员", "description": "查看系统时间并维护配置"},
+            ],
+            "authorization_requirements": {
+                "restrictedPages": [
+                    {
+                        "ruleId": "rule-page-time",
+                        "name": "系统时间",
+                        "description": "仅管理员可进入系统时间页面",
+                        "targetPageId": "system_time",
+                        "defaultGrantedRoleIds": ["admin"],
+                        "sourceRefs": ["L10"],
+                    }
+                ],
+                "restrictedOperations": [
+                    {
+                        "ruleId": "rule-op-refresh",
+                        "name": "刷新时间",
+                        "description": "仅管理员可手动刷新",
+                        "defaultGrantedRoleIds": ["admin"],
+                        "sourceRefs": ["L11"],
+                    }
+                ],
+            },
+        }
+        product_plan = {
+            "pages": [
+                {
+                    "pageId": "system_time",
+                    "name": "系统时间",
+                    "path": "/page/system-time",
+                    "goal": "查看后端系统时间",
+                    "actions": [
+                        {
+                            "actionId": "refresh_time",
+                            "name": "刷新时间",
+                            "description": "重新拉取系统时间",
+                            "behavior": {"type": "business", "expectedResult": "更新当前时间"},
+                            "requiresConfirmation": False,
+                        }
+                    ],
+                }
+            ],
+            "authorizationTargets": {
+                "pageRules": [{"ruleId": "rule-page-time", "pageId": "system_time"}],
+                "operationRules": [
+                    {
+                        "ruleId": "rule-op-refresh",
+                        "pageId": "system_time",
+                        "actionId": "refresh_time",
+                        "mode": "hidden",
+                    }
+                ],
+            },
+        }
+
+        async with _planning_workspace() as directory:
+            root = Path(directory).resolve()
+            setup_workspace(str(root))
+            repo = ApplicationConfigRepository(root)
+            config = normalize_application_configuration(repo.load())
+            config.update(theme={"primaryColor": "#6b3cf0"}, appIcon="appstore", datasource={"type": "database"})
+            repo.save(config)
+
+            # 无权限规则时返回 False。
+            empty_view = technical_configuration_view(root, config, {"workspace": str(root)})
+            self.assertEqual(
+                empty_view["requirementCapabilities"],
+                {"authorizationRequired": False, "pageRuleCount": 0, "operationRuleCount": 0},
+            )
+
+            # state 携带需求权限时返回 True 及准确计数。
+            state = {"workspace": str(root), "requirement_spec": spec, "product_plan": product_plan}
+            state_view = technical_configuration_view(root, config, state)
+            self.assertEqual(
+                state_view["requirementCapabilities"],
+                {"authorizationRequired": True, "pageRuleCount": 1, "operationRuleCount": 1},
+            )
+
+            # state 缺失需求时回读磁盘 specs/product.json 同样识别权限规则。
+            specs_dir = root / WORKSPACE_ARTIFACT_DIR / "specs"
+            specs_dir.mkdir(parents=True, exist_ok=True)
+            (specs_dir / "product.json").write_text(
+                json.dumps({"authorizationTargets": product_plan["authorizationTargets"]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            disk_view = technical_configuration_view(root, config, {"workspace": str(root)})
+            self.assertEqual(
+                disk_view["requirementCapabilities"],
+                {"authorizationRequired": True, "pageRuleCount": 1, "operationRuleCount": 1},
+            )
+
+            # 自备数据库前后端工程关闭权限控制时，第一步保存与放行均必须拦截。
+            with self.assertRaisesRegex(ValueError, "开启权限控制"):
+                save_technical_configuration(root, config, TechnicalConfiguration(useBuiltin=False), state)
+            with self.assertRaisesRegex(ValueError, "开启权限控制"):
+                check_planning_configuration(config, state, 1)
+
+            # 纯前端工程即使需求包含权限规则，第一步保存与放行也不阻塞。
+            mutate_catalog(
+                root,
+                action="create",
+                source={
+                    "type": "external_api",
+                    "id": "ext-time",
+                    "name": "时间服务",
+                    "baseUrl": "http://127.0.0.1:9000",
+                },
+            )
+            frontend_saved = save_technical_configuration(
+                root,
+                config,
+                TechnicalConfiguration(projectType="frontend", backendSourceId="ext-time"),
+                state,
+            )
+            self.assertEqual((frontend_saved.get("engineering") or {}).get("type"), "frontend")
+            self.assertFalse(frontend_saved["auth"]["enable"])
+            self.assertFalse(frontend_saved["authorization"]["enabled"])
+            check_planning_configuration(frontend_saved, state, 1)
+
+            # 切回前后端工程并开启一号通登录与权限控制后，自备数据库正常保存与放行。
+            enabled_values = TechnicalConfiguration(
+                useBuiltin=False,
+                loginEnabled=True,
+                authorizationEnabled=True,
+                yht={
+                    "clientId": "test-client",
+                    "privateKey": "test-private",
+                    "publicKey": "test-public",
+                    "centerPublicKey": "test-center",
+                },
+                administratorSubjects=["00123456/张三"],
+                authorizationApi={"baseUrl": "http://localhost/api", "viewId": "view-1"},
+            )
+            saved = save_technical_configuration(root, frontend_saved, enabled_values, state)
+            self.assertTrue(saved["auth"]["enable"])
+            self.assertTrue(saved["authorization"]["enabled"])
+            check_planning_configuration(saved, state, 1)
+
+            # 第二步：受控页面/操作接口在权限开启时自动默认 requiresLogin=True，确认拒绝公开访问。
+            raw_items = [
+                {
+                    "pageId": "system_time",
+                    "name": "获取系统时间",
+                    "purpose": "获取后端系统当前时间",
+                    "initialLoad": True,
+                    "requiresLogin": None,
+                    "trigger": "进入页面及点击刷新",
+                    "bindings": [{"actionId": "refresh_time", "stepId": None}],
+                }
+            ]
+            suggested = inventory(state, raw_items, login_enabled=True, authorization_enabled=True, confirm=False)
+            self.assertTrue(suggested[0]["requiresLogin"])
+            with self.assertRaisesRegex(ValueError, "登录后访问"):
+                inventory(
+                    state,
+                    [{**raw_items[0], "requiresLogin": False}],
+                    login_enabled=True,
+                    authorization_enabled=True,
+                    confirm=True,
+                )
+            confirmed = inventory(
+                state,
+                [{**raw_items[0], "requiresLogin": True}],
+                login_enabled=True,
+                authorization_enabled=True,
+                confirm=True,
+            )
+            inv_prompt = _inventory_context(state, [], "", True, authorization_enabled=True)
+            self.assertIn("应用权限控制：开启", inv_prompt)
+            self.assertIn("角色与权限规则", inv_prompt)
+            self.assertIn("管理员 (admin)", inv_prompt)
+
+            # 第三步：单接口契约上下文包含访问与权限要求；纯前端不注入后端权限提示。
+            matched_auth = _endpoint_authorization_context(state, confirmed, authorization_enabled=True)
+            self.assertEqual(len(matched_auth), 2)
+            ctx = {
+                "target": "获取系统时间",
+                "kind": "table",
+                "items": confirmed,
+                "pages": [{"pageId": "system_time", "name": "系统时间"}],
+                "resources": [],
+                "directory": [],
+                "feedback": "",
+                "history": "",
+                "inferred": set(),
+                "requiresLogin": True,
+                "authorization": matched_auth,
+            }
+            fullstack_prompt = contract_context(ctx, frontend_only=False)
+            self.assertIn("## 访问与权限要求", fullstack_prompt)
+            self.assertIn("需要登录：是", fullstack_prompt)
+            self.assertIn("管理员 (admin)", fullstack_prompt)
+            frontend_only_prompt = contract_context(ctx, frontend_only=True)
+            self.assertNotIn("## 访问与权限要求", frontend_only_prompt)

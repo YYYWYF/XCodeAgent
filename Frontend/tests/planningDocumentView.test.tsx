@@ -20,6 +20,9 @@ import RightPanelLayoutControl from '../src/renderer/src/components/AiChatPanel/
 import RightPanelTabs from '../src/renderer/src/components/AiChatPanel/components/RightPanelTabs'
 import { shouldShowRightWorkspace } from '../src/renderer/src/components/AiChatPanel/utils'
 import type { WorkbenchPhase } from '../src/renderer/src/workbenchPhase'
+import { technicalConfigurationFormValues } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/TechnicalConfigurationForm'
+import { declaredRequirementAuthorizationRoles } from '../src/renderer/src/components/AiChatPanel/components/DocPanel/RequirementAuthorizationData'
+import type { TechnicalPlanningConfiguration } from '../src/renderer/src/service/technicalPlanningConfiguration'
 
 /** 为不同版本构造当前内容寻址引用，不使用文件路径或完整执行状态。 */
 function reference(character: string): ArtifactReference {
@@ -452,4 +455,106 @@ test('计划阶段进入产物全屏，切回设计阶段恢复对话分栏布�
   assert.equal(phaseEntryRightPanelLayout('acceptance', 'full'), 'split')
   assert.equal(phaseEntryRightPanelLayout('development', 'full'), 'full')
   assert.equal(phaseEntryRightPanelLayout('development', 'hidden'), 'split')
+})
+
+/** 验证技术配置表单：前后端工程遇需求权限规则自动开启登录与权限并补齐默认地址，纯前端不自动开启。 */
+test('技术配置表单按需求权限与工程类型自动开启一号通登录与权限控制', () => {
+  const baseConfig: TechnicalPlanningConfiguration = {
+    configRevision: 1,
+    engineering: null,
+    menuRootPath: '/page',
+    useBuiltin: false,
+    auth: {
+      enable: false,
+      yht: {
+        clientId: '',
+        publicKey: '',
+        centerPublicKey: '',
+        centerUri: '',
+        authorizeUri: '',
+        redirectUri: '',
+        endUrl: '',
+        logoutShareJs: ''
+      }
+    },
+    hasPrivateKey: false,
+    runiu: { enabled: false },
+    authorization: {
+      enabled: false,
+      initialAdministratorSubjects: []
+    },
+    requirementCapabilities: {
+      authorizationRequired: true,
+      pageRuleCount: 1,
+      operationRuleCount: 1
+    },
+    lockedCapabilities: {}
+  }
+
+  const fullstackValues = technicalConfigurationFormValues(baseConfig)
+  assert.equal(fullstackValues.auth.enable, true)
+  assert.equal(fullstackValues.authorization.enabled, true)
+  assert.ok(fullstackValues.authorization.api?.baseUrl)
+  assert.ok(fullstackValues.authorization.api?.viewId)
+  assert.ok(fullstackValues.auth.yht.centerUri)
+
+  const frontendOnlyValues = technicalConfigurationFormValues({
+    ...baseConfig,
+    engineering: { type: 'frontend', backendSourceId: 'ext-1', backendUrl: 'http://127.0.0.1:9000' }
+  })
+  assert.equal(frontendOnlyValues.auth.enable, false)
+  assert.equal(frontendOnlyValues.authorization.enabled, false)
+
+  const noRulesValues = technicalConfigurationFormValues({
+    ...baseConfig,
+    requirementCapabilities: { authorizationRequired: false, pageRuleCount: 0, operationRuleCount: 0 }
+  })
+  assert.equal(noRulesValues.auth.enable, false)
+  assert.equal(noRulesValues.authorization.enabled, false)
+})
+
+/** 验证设计阶段在权限开关未启用时仍可从需求草稿投影页面与操作权限预览。 */
+test('设计阶段需求权限预览投影已声明的页面与操作规则', () => {
+  const spec = {
+    user_roles: [{ id: 'admin', name: '管理员', description: '管理系统时间' }],
+    authorization_requirements: {
+      restrictedPages: [
+        {
+          ruleId: 'r-page',
+          name: '系统时间',
+          description: '受控页面',
+          targetPageId: 'system_time',
+          defaultGrantedRoleIds: ['admin']
+        }
+      ],
+      restrictedOperations: [
+        {
+          ruleId: 'r-op',
+          name: '刷新时间',
+          description: '手动刷新后端时间',
+          defaultGrantedRoleIds: ['admin']
+        }
+      ]
+    }
+  }
+  const productPlan = {
+    pages: [
+      {
+        pageId: 'system_time',
+        name: '系统时间',
+        actions: [{ actionId: 'refresh', name: '刷新时间' }]
+      }
+    ],
+    authorizationTargets: {
+      pageRules: [{ ruleId: 'r-page', pageId: 'system_time' }],
+      operationRules: [{ ruleId: 'r-op', pageId: 'system_time', actionId: 'refresh', mode: 'hidden' }]
+    }
+  }
+
+  const declared = declaredRequirementAuthorizationRoles(spec, productPlan)
+  assert.equal(declared.hasDeclaredRules, true)
+  assert.equal(declared.roles.length, 1)
+  assert.equal(declared.roles[0].resources.length, 2)
+  assert.equal(declared.roles[0].resources[0].permissionDescription, '允许访问「系统时间」页面。')
+  assert.equal(declared.roles[0].resources[1].permissionDescription, '允许在「系统时间」页面执行「刷新时间」操作。')
 })

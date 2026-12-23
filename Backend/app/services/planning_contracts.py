@@ -134,6 +134,78 @@ def source_instructions(source: dict) -> str:
 - 应用字段沿用上游业务词并转为小驼峰，禁止根据控件用途重命名。上游分页能力或必要字段无法支撑需求时追问。"""
 
 
+def _endpoint_authorization_context(state: dict, items: list[dict], *, authorization_enabled: bool) -> list[dict]:
+    """提取与当前接口所属页面及绑定操作匹配的受控权限规则及默认授权角色。"""
+    if not authorization_enabled:
+        return []
+    spec = state.get("requirement_spec") or {}
+    product = state.get("product_plan") or {}
+    auth = spec.get("authorization_requirements") if isinstance(spec.get("authorization_requirements"), dict) else {}
+    targets = product.get("authorizationTargets") if isinstance(product.get("authorizationTargets"), dict) else {}
+    role_names = {
+        str(role.get("id") or "").strip(): str(role.get("name") or role.get("id") or "").strip()
+        for role in spec.get("user_roles") or []
+        if isinstance(role, dict) and str(role.get("id") or "").strip()
+    }
+    page_names = {
+        str(page.get("pageId") or "").strip(): str(page.get("name") or page.get("pageId") or "").strip()
+        for page in product.get("pages") or []
+        if isinstance(page, dict) and str(page.get("pageId") or "").strip()
+    }
+    op_targets = {
+        str(item.get("ruleId") or "").strip(): (
+            str(item.get("pageId") or "").strip(),
+            str(item.get("actionId") or "").strip(),
+        )
+        for item in targets.get("operationRules") or []
+        if isinstance(item, dict) and str(item.get("ruleId") or "").strip()
+    }
+    item_pages = {str(item.get("pageId") or "").strip() for item in items if str(item.get("pageId") or "").strip()}
+    item_actions = {
+        (str(item.get("pageId") or "").strip(), str(binding.get("actionId") or "").strip())
+        for item in items
+        for binding in item.get("bindings") or []
+        if isinstance(binding, dict) and str(binding.get("actionId") or "").strip()
+    }
+
+    def format_roles(role_ids: list) -> list[str]:
+        """格式化规则默认授权角色，保留角色名与稳定 ID。"""
+        result = []
+        for raw in role_ids or []:
+            role_id = str(raw or "").strip()
+            if not role_id:
+                continue
+            name = role_names.get(role_id)
+            result.append(f"{name} ({role_id})" if name and name != role_id else role_id)
+        return result
+
+    matched = []
+    for rule in auth.get("restrictedPages") or []:
+        if not isinstance(rule, dict):
+            continue
+        page_id = str(rule.get("targetPageId") or "").strip()
+        if page_id in item_pages:
+            matched.append({
+                "kind": "页面访问",
+                "target": f"{page_names.get(page_id, page_id)} ({page_id})",
+                "roles": format_roles(rule.get("defaultGrantedRoleIds") or []),
+            })
+    for rule in auth.get("restrictedOperations") or []:
+        if not isinstance(rule, dict):
+            continue
+        rule_id = str(rule.get("ruleId") or "").strip()
+        pair = op_targets.get(rule_id)
+        if pair and pair in item_actions:
+            page_id, action_id = pair
+            action_name = str(rule.get("name") or action_id).strip()
+            matched.append({
+                "kind": "功能操作",
+                "target": f"{page_names.get(page_id, page_id)} / {action_name} ({action_id})",
+                "roles": format_roles(rule.get("defaultGrantedRoleIds") or []),
+            })
+    return matched
+
+
 def preview(state: dict, request, config: dict) -> dict:
     """按当前接口场景生成可审阅的结构化契约，问题和草稿均不写入线程。"""
     from app.agents.main.planner import Settings, _invoke_prompt_with_chat_model
@@ -160,6 +232,7 @@ def preview(state: dict, request, config: dict) -> dict:
     expected_external = expected_external_spec(resources, source, frontend_only=frontend_only)
     login = bool(config["auth"]["enable"])
     requires_login = confirmed_login(items, login)
+    authorization_enabled = (not frontend_only) and bool((config.get("authorization") or {}).get("enabled"))
     others = {n: c for n, c in data.get("contracts", {}).items() if n != request.target}
     directory = [{"id": g["id"], "name": g["name"], "base_path": g["base_path"],
                   "types": list(g["schemas"]),
@@ -170,6 +243,10 @@ def preview(state: dict, request, config: dict) -> dict:
         "pages": data.get("pages", []),
         "resources": composition_resources(resources), "directory": directory, "feedback": request.feedback,
         "history": history, "inferred": inferred,
+        "requiresLogin": requires_login,
+        "authorization": _endpoint_authorization_context(
+            state, items, authorization_enabled=authorization_enabled,
+        ),
     }
     if source["kind"] == "compose":
         context["rules"] = source["rules"]

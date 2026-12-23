@@ -121,10 +121,62 @@ def page_items(state: dict) -> list[dict]:
     return result or [{"pageId": "independent", "name": "独立接口", "path": "", "actions": []}]
 
 
-def inventory(state: dict, items: list, *, login_enabled: bool = False, confirm: bool = False) -> list[dict]:
+def _restricted_authorization_targets(state: dict) -> tuple[set[str], set[tuple[str, str]]]:
+    """从已确认需求与产品规划中提取受控页面 ID 及受控 (pageId, actionId) 集合。"""
+    spec = state.get("requirement_spec") or {}
+    product = state.get("product_plan") or {}
+    auth = spec.get("authorization_requirements") if isinstance(spec.get("authorization_requirements"), dict) else {}
+    targets = product.get("authorizationTargets") if isinstance(product.get("authorizationTargets"), dict) else {}
+    page_ids = {
+        str(item.get("targetPageId") or "").strip()
+        for item in auth.get("restrictedPages") or []
+        if isinstance(item, dict) and str(item.get("targetPageId") or "").strip()
+    }
+    page_ids.update(
+        str(item.get("pageId") or "").strip()
+        for item in targets.get("pageRules") or []
+        if isinstance(item, dict) and str(item.get("pageId") or "").strip()
+    )
+    action_pairs = {
+        (str(item.get("pageId") or "").strip(), str(item.get("actionId") or "").strip())
+        for item in targets.get("operationRules") or []
+        if isinstance(item, dict)
+        and str(item.get("pageId") or "").strip()
+        and str(item.get("actionId") or "").strip()
+    }
+    return page_ids, action_pairs
+
+
+def _item_requires_authorization(
+    row: dict,
+    restricted_pages: set[str],
+    restricted_actions: set[tuple[str, str]],
+) -> bool:
+    """判断接口条目是否归属受控页面或绑定了受控业务操作。"""
+    page_id = str(row.get("pageId") or "").strip()
+    if page_id in restricted_pages:
+        return True
+    for binding in row.get("bindings") or []:
+        action_id = str(binding.get("actionId") or "").strip() if isinstance(binding, dict) else ""
+        if (page_id, action_id) in restricted_actions:
+            return True
+    return False
+
+
+def inventory(
+    state: dict,
+    items: list,
+    *,
+    login_enabled: bool = False,
+    authorization_enabled: bool = False,
+    confirm: bool = False,
+) -> list[dict]:
     """校验页面归属和名称唯一性，同一接口跨页面复用时用途须一致。"""
     pages = {page["pageId"]: page for page in page_items(state)}
     slots = {(pid, a["actionId"], a["stepId"]) for pid, page in pages.items() for a in page["actions"]}
+    restricted_pages, restricted_actions = (
+        _restricted_authorization_targets(state) if authorization_enabled else (set(), set())
+    )
     used = set()
     names, purposes, access = set(), {}, {}
     rows = Inventory(items=items).model_dump()["items"]
@@ -134,12 +186,18 @@ def inventory(state: dict, items: list, *, login_enabled: bool = False, confirm:
             raise ValueError(f"请检查「{row['name']}」的页面归属或重复名称。")
         if purposes.setdefault(row["name"], row["purpose"]) != row["purpose"]:
             raise ValueError(f"「{row['name']}」在不同页面用途不一致，请区分接口名称。")
+        controlled = authorization_enabled and _item_requires_authorization(row, restricted_pages, restricted_actions)
         if not login_enabled and row["requiresLogin"] is None:
             row["requiresLogin"] = False
+        elif controlled and not confirm and row["requiresLogin"] is None:
+            # 权限控制开启时，受控页面或受控操作关联接口默认建议登录后访问。
+            row["requiresLogin"] = True
         if confirm:
             required = row["requiresLogin"]
             if required is None or (required and not login_enabled):
                 raise ValueError(f"请在页面/API 清单确认「{row['name']}」的访问要求，并核对登录配置。")
+            if controlled and not required:
+                raise ValueError(f"「{row['name']}」归属受控页面或绑定受控操作，开启权限控制时访问要求必须为“登录后访问”。")
             if access.setdefault(row["name"], required) != required:
                 raise ValueError(f"「{row['name']}」在不同页面的访问要求不一致。")
         names.add(key)
@@ -260,7 +318,13 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
         data["pages"] = pages
         data.setdefault("items", [])
     elif step == 2:
-        rows = inventory(state, confirmation["items"], login_enabled=data["loginEnabled"], confirm=True)
+        rows = inventory(
+            state,
+            confirmation["items"],
+            login_enabled=data["loginEnabled"],
+            authorization_enabled=bool(data.get("authorizationEnabled")),
+            confirm=True,
+        )
         old = {row["name"]: ref for row, ref in zip(data["items"], data.get("sources", []))}
         data["contracts"] = retain_inventory_contracts(state["workspace"], data, rows)
         data.update(items=rows, sources=[old.get(r["name"]) for r in rows])

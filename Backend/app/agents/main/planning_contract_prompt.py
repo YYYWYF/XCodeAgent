@@ -75,6 +75,16 @@ def contract_context(context: dict, *, frontend_only: bool = False) -> str:
         interface_brief(context["target"], context["items"], context["pages"], context["kind"]),
         resource_markdown(context["resources"], suggest_names=not frontend_only),
     ]
+    if not frontend_only and (context.get("requiresLogin") or context.get("authorization")):
+        auth_lines = [f"- 需要登录：{'是' if context.get('requiresLogin') else '否'}"]
+        for rule in context.get("authorization") or []:
+            roles = "、".join(rule.get("roles") or []) or "未指定角色"
+            auth_lines.append(f"- {rule['kind']}「{rule['target']}」：默认授权角色 {roles}")
+        auth_lines.append(
+            "- 如需体现鉴权或无权限失败场景，请在错误码与接口说明中合理体现；"
+            "平台 RBAC 资源键由后续权限清单确定性编译，不要在契约表中自造资源键字段。"
+        )
+        sections.append("## 访问与权限要求\n" + "\n".join(auth_lines))
     if context.get("rules"):
         sections.append("## 业务编排规则\n" + context["rules"])
     if context.get("tableDesigns"):
