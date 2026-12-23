@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-from app.services.api_schema_refs import body_type_name
 import json
 import logging
 import os
@@ -22,7 +21,9 @@ from app.services.repository_branch import read_workspace_branch_name
 from app.services.technical_plan_carryover import (
     drop_generated_fields, read_technical_plan_carryover,
 )
-from app.services.api_schema_refs import normalize_local_schema_ref
+from app.services.development_plan_comparison import (
+    endpoint_content, page_dependencies, plan_content, target_digests, apply_completed_plans,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -61,46 +62,6 @@ def _status(record: Any) -> str:
     return value if value in {"added", "modified", "unchanged", "deleted"} else "unchanged"
 
 
-def _reset_previous_snapshot_redevelopment(workspace: str | Path) -> None:
-    """清空上一变更快照对应的已重做记录，防止旧证据抵消新的修改或删除。
-
-    已重做记录只有“目标键”，没有绑定快照内容。新 TechnicalPlan 确认后，如果不作废旧
-    记录，一个之前开发完成的接口随后被标记 deleted，门禁仍会把它当作已处理的未变更
-    接口，在页面删除后提前进入测试。清理与新快照在同一工作区锁内完成，失败时不继续
-    写入新快照，避免形成“新快照 + 旧已重做证据”的不安全组合。
-    """
-
-    from app.services.application_lifecycle import (
-        _application_lifecycle_lock,
-        application_lifecycle_path,
-        load_application_lifecycle,
-        write_application_lifecycle,
-    )
-    from app.services.development_artifacts import _REDEVELOPED_EXTENSION
-
-    root = Path(workspace).expanduser().resolve()
-    try:
-        with _application_lifecycle_lock(application_lifecycle_path(root)):
-            state = load_application_lifecycle(root)
-            if state is None:
-                return
-            extensions = state.extensions or {}
-            if _REDEVELOPED_EXTENSION not in extensions:
-                return
-            updated = state.model_copy(update={
-                "extensions": {
-                    key: value for key, value in extensions.items()
-                    if key != _REDEVELOPED_EXTENSION
-                },
-                "revision": state.revision + 1,
-                "updated_at": datetime.now(UTC),
-            })
-            write_application_lifecycle(root, updated, expected_revision=state.revision)
-    except (OSError, ValueError) as exc:
-        logger.exception("development_change_snapshot_redeveloped_reset_failed")
-        raise ValueError("无法重置上一技术规划的已开发记录。") from exc
-
-
 def _records(value: Any, field: str, key: str) -> dict[str, dict[str, Any]]:
     """校验当前规划目录的稳定身份，拒绝坏数据造成目标静默退出快照。"""
 
@@ -116,19 +77,6 @@ def _records(value: Any, field: str, key: str) -> dict[str, dict[str, Any]]:
     return result
 
 
-def _content(value: Any) -> Any:
-    """去掉审阅标记和运行派生内容，并规范集合顺序，只比较正式业务内容。"""
-
-    if isinstance(value, dict):
-        return {key: _content(child) for key, child in sorted(value.items())
-                if key not in {CHANGE_STATUS_FIELD, "confirmation_status", "detail_design", "entity_detail_plans", "page_implementation_contracts"}}
-    if isinstance(value, list):
-        children = [_content(child) for child in value]
-        # 身份列表及纯值集合重排不改变开发要求。
-        return sorted(children, key=lambda child: json.dumps(child, sort_keys=True, ensure_ascii=False))
-    return value
-
-
 def _changed(current: dict[str, Any] | None, previous: dict[str, Any] | None) -> str:
     """按最终业务内容计算增删改，只有 deleted 是正式删除事实而非审阅标记。"""
 
@@ -136,43 +84,7 @@ def _changed(current: dict[str, Any] | None, previous: dict[str, Any] | None) ->
         return "deleted"
     if previous is None or _status(previous) == "deleted":
         return "added"
-    return "unchanged" if _content(current) == _content(previous) else "modified"
-
-
-def _endpoint_content(contract: dict[str, Any], endpoint: dict[str, Any]) -> Any:
-    """展开接口实际引用的请求、响应类型，间接及循环引用都参与独立开发比较。"""
-
-    schemas = contract.get("schemas") or {}
-    referenced: dict[str, Any] = {}
-    contract_id = str(contract.get("id") or "")
-
-    def visit(value: Any) -> None:
-        """沿本契约类型引用展开，已访问名称终止循环。"""
-
-        if isinstance(value, dict):
-            if value.get("$ref"):
-                add(normalize_local_schema_ref(value["$ref"], contract_id=contract_id))
-            for child in value.values():
-                visit(child)
-        elif isinstance(value, list):
-            for child in value:
-                visit(child)
-
-    def add(name: str) -> None:
-        """收集类型定义；悬空引用明确失败而非伪造未变更。"""
-
-        if name in referenced:
-            return
-        if name not in schemas:
-            raise ValueError(f"开发比较遇到缺失类型：{contract_id}.{name}。")
-        referenced[name] = schemas[name]
-        visit(schemas[name])
-
-    for key in ("request_schema_ref", "response_schema_ref"):
-        if endpoint.get(key):
-            add(body_type_name(normalize_local_schema_ref(endpoint[key], contract_id=contract_id)))
-    shell = {key: value for key, value in contract.items() if key not in {"endpoints", "schemas"}}
-    return _content({"contract": shell, "endpoint": endpoint, "schemas": referenced})
+    return "unchanged" if plan_content(current) == plan_content(previous) else "modified"
 
 
 def _endpoint_status(
@@ -185,7 +97,7 @@ def _endpoint_status(
         return "deleted"
     if previous is None or old_endpoint is None or _status(old_endpoint) == "deleted":
         return "added"
-    return "unchanged" if _endpoint_content(contract, endpoint) == _endpoint_content(previous, old_endpoint) else "modified"
+    return "unchanged" if endpoint_content(contract, endpoint) == endpoint_content(previous, old_endpoint) else "modified"
 
 
 def _has_development_evidence(
@@ -311,12 +223,7 @@ def build_development_change_snapshot(
             status = "modified"
         # 产品与技术引用未变，但依赖接口的响应、参数或删除发生变化时页面仍须重做。
         references = (technical_pages.get(key) or previous or {}).get("references") or {}
-        dependencies = {item.get("endpoint_id") for item in references.get("endpoint_dependencies", []) if isinstance(item, dict)}
-        for binding in references.get("action_implementations", []):
-            if not isinstance(binding, dict):
-                continue
-            dependencies.add(binding.get("endpointId"))
-            dependencies.update(item.get("endpointId") for item in binding.get("stepBindings", []) if isinstance(item, dict))
+        dependencies = page_dependencies(references)
         if status == "unchanged" and any(
             endpoint_id in dependencies and change != "unchanged"
             for changes in endpoints.values() for endpoint_id, change in changes.items()
@@ -335,21 +242,53 @@ def write_change_snapshot(
     """冻结本次正式确认的开发变更事实，并用 changeId 区分相同内容的新修订。"""
 
     root = Path(workspace).expanduser().resolve()
-    changes = build_development_change_snapshot(root, technical_plan=technical_plan, product_plan=product_plan)
+    from app.services.application_lifecycle import _application_lifecycle_lock, application_lifecycle_path
+
+    # 读取上次完成记录和发布新快照期间，不能交错登记另一轮开发完成。
+    with _application_lifecycle_lock(application_lifecycle_path(root)):
+        changes = build_development_change_snapshot(root, technical_plan=technical_plan, product_plan=product_plan)
+        return _publish_snapshot(root, changes, target_digests(technical_plan, product_plan, changes), change_id)
+
+
+def _publish_snapshot(root: Path, changes: dict, digests: dict[str, str], change_id: str | None) -> dict:
+    """在生命周期锁内保留未受影响的完成记录，仍按原子替换发布快照。"""
+    from app.services.application_lifecycle import load_application_lifecycle, write_application_lifecycle
+    from app.services.development_artifacts import _REDEVELOPED_EXTENSION, redeveloped_target_keys
+
+    previous = read_change_snapshot(root) or {}
+    state = load_application_lifecycle(root)
+    done = redeveloped_target_keys(state) if state else set()
     payload = {
         "schemaVersion": _SCHEMA_VERSION,
         "sourceBranch": read_workspace_branch_name(root),
         "changeId": change_id or None,
+        "targetDigests": digests,
         "writtenAt": datetime.now(UTC).isoformat(),
         **changes,
     }
     path = change_snapshot_path(root)
-    previous = read_change_snapshot(root)
-    if previous is None or previous.get("changeId") != payload["changeId"] or any(
-        previous.get(field) != payload.get(field)
-        for field in ("pages", "entities", "endpoints")
-    ):
-        _reset_previous_snapshot_redevelopment(root)
+    if previous.get("sourceBranch") != payload["sourceBranch"]:
+        previous = {}
+    payload["completedPlans"] = apply_completed_plans(payload, previous, state, done)
+    if all(payload[field] == previous.get(field) for field in (
+        "changeId", "targetDigests", "pages", "entities", "endpoints",
+    )):
+        return previous
+    # 新快照不能复用只按目标名登记的旧凭据。只保留内容确实相同的目标。
+    if state and done:
+        retained = sorted(key for key in done if key in digests
+                          and digests[key] == previous.get("targetDigests", {}).get(key)
+                          and key in payload["completedPlans"])
+        if set(retained) != done:
+            extensions = dict(state.extensions)
+            if retained:
+                extensions[_REDEVELOPED_EXTENSION] = retained
+            else:
+                extensions.pop(_REDEVELOPED_EXTENSION)
+            updated = state.model_copy(update={
+                "extensions": extensions, "revision": state.revision + 1, "updated_at": datetime.now(UTC),
+            })
+            write_application_lifecycle(root, updated, expected_revision=state.revision)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=".development-change-", suffix=".tmp", dir=path.parent)
     try:

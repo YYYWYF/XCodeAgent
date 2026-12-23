@@ -399,11 +399,16 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
         # 本轮变更类型：只有"已完成 + 本轮改过"才需要重做，未完成的产物本来就要开发。
         # 已经针对本轮变更重新开发完成的目标，变更结论已经落实，不再算作待重做。
         status = _target_change_status(target, changed_pages, changed_endpoints)
+        key = development_artifact_key(target)
+        baseline = changes.get("completedPlans", {}).get(key)
         checked_current_snapshot = bool(snapshot_change_id) and progress.checked_change_id == snapshot_change_id
-        if checked_current_snapshot:
+        # 未重做就回退到上次完成的内容时，恢复其完成状态，保留原来的迭代标记。
+        restored = bool(baseline and baseline.get("digest")
+                        and baseline["digest"] == changes.get("targetDigests", {}).get(key))
+        if checked_current_snapshot and not baseline:
             # 同一快照的详细分析结果不能被写盘时的通用校准覆盖，否则每次检查都会反复改写状态。
             pass
-        elif status in {"added", "modified", "deleted"} and development_artifact_key(target) not in redeveloped:
+        elif status in {"added", "modified", "deleted"} and key not in redeveloped and not restored:
             progress = progress.model_copy(update={
                 "change_status": "changed",
                 "change_reason": (

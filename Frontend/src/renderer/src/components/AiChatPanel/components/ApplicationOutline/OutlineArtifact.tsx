@@ -30,18 +30,21 @@ function outlineProgress({ progress, flow, runtime }: Input) {
 export function outlineArtifact(input: Input) {
   const progress = outlineProgress(input)
   const completed = progress.tone === 'completed'
+  // 本轮新增的产物完成后再发生变更，当前要做的是修改已有实现。删除始终保留清理标记。
+  const status = input.status === 'added' && input.progress?.initialDevelopmentStatus === 'completed'
+    && input.progress.changeStatus === 'changed' ? 'modified' : input.status
   const changes = {
     added: '新增', modified: completed ? '已修改' : '待修改',
     deleted: completed ? '已删除' : '待删除', unchanged: ''
   }
   const branch = input.artifactBranch ?? input.progress?.completedBranchName
   const origin = iterationOriginLabel(iterationOriginOf(branch, input.currentBranch), branch)
-  const change = input.status ? changes[input.status] : ''
+  const change = status ? changes[status] : ''
   const description = [change, progress.label, origin].filter(Boolean).join('，')
   const step = progress.badge?.label || progress.label
   const reason = step !== progress.title ? progress.title : ''
   const detail = [description, step !== progress.label && step, reason].filter(Boolean).join('；')
-  return { status: input.status, change, origin, progress, reason, detail, pendingDeletion: input.status === 'deleted' && !completed }
+  return { status, change, origin, progress, reason, detail, pendingDeletion: status === 'deleted' && !completed }
 }
 
 /** 实体只展示规划中的迭代变更，数据源绑定和建表确认不代表开发进度。 */

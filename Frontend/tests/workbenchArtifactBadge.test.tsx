@@ -117,6 +117,8 @@ test('目录的变更和进度分别可见，旧版完成不能代替本轮变�
     [{ status: 'modified', progress: changed, runtime: { stage: 'build' } }, '待修改', '进行中', '正在开发'],
     [{ status: 'added', progress: { initialDevelopmentStatus: 'in_progress' } }, '新', '进行中'],
     [{ status: 'added', progress: completed }, '新', '已完成'],
+    [{ status: 'added', progress: changed }, '待修改', '未开始'],
+    [{ status: 'added', progress: { initialDevelopmentStatus: 'pending', changeStatus: 'changed' } }, '新', '未开始'],
     [{ status: 'added', flow: { stage: 'unit_test', status: 'failed', action: 'unit_test' } }, '新', '进行中', '单测未通过'],
     [{ flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' } }, '', '进行中', '待确认任务'],
     [{ progress: { initialDevelopmentStatus: 'pending', prerequisiteStatus: 'blocked' } }, '', '进行中', '映射待处理'],

@@ -13,8 +13,9 @@ from app.services.application_config import read_application_config
 from app.services.authorization_overlay import compile_authorization_overlay
 from app.services.build_unit_skeleton import ensure_build_unit_skeleton
 from app.services.development_artifacts import (
-    artifact_progress, catalog_targets, reconcile_development_artifacts,
+    artifact_progress, catalog_targets, development_artifact_key, reconcile_development_artifacts,
 )
+from app.services.development_change_snapshot import read_change_snapshot
 from app.services.page_task_freshness import page_task_covers_current_input
 from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.services.unit_generation_requirements import resolve_generation_requirements
@@ -92,22 +93,34 @@ def analyze_completed_development(workspace: str, *, change_id: str) -> dict[str
         targets = [target for target in catalog_targets(root) if target.type in allowed_types
                    and artifact_progress(state.development_artifacts, target).initial_development_status == "completed"]
         summary = {"checked": len(targets), "changed": 0, "unavailable": 0}
+        # 同轮已有逐项完成基线时，后续页面的任务计划不能代替该产物自己的完成证据。
+        snapshot = read_change_snapshot(root) or {}
+        compared = snapshot.get("completedPlans", {}) if snapshot.get("changeId") == change_id else {}
+        remaining = []
+        for target in targets:
+            if development_artifact_key(target) not in compared:
+                remaining.append(target)
+                continue
+            progress = artifact_progress(state.development_artifacts, target)
+            progress.checked_change_id = change_id
+            if progress.change_status == "changed":
+                summary["changed"] += 1
         # 整轮只加载一次正式基线与运行时页面合同；空目标集合也正常显示选择卡片。
         plan: dict[str, Any] = {}
         baseline = None
         input_error = None
-        if targets:
+        if remaining:
             try:
                 baseline = load_confirmed_build_task_plan(root)
                 if baseline is None:
                     raise ValueError("缺少有效的已确认任务基线。")
                 plan = _load_current_confirmation_plan(
-                    root, target_type="page" if any(target.type == "page" for target in targets) else "endpoint",
+                    root, target_type="page" if any(target.type == "page" for target in remaining) else "endpoint",
                     plan_path=root / WORKSPACE_ARTIFACT_DIR / "plans/technical-plan.json",
                 )
             except (OSError, ValueError, TypeError) as exc:
                 input_error = str(exc)
-        for target in targets:
+        for target in remaining:
             progress = artifact_progress(state.development_artifacts, target)
             try:
                 if input_error:
