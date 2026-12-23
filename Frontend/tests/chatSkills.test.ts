@@ -41,6 +41,7 @@ import type { ProcessStepRecord } from '../src/renderer/src/service/agUiAgent'
 import ApplicationPlanningQuestionPanel from '../src/renderer/src/components/Welcome/ApplicationPlanningQuestionPanel'
 import { ToolCallChain } from '../src/renderer/src/components/AiChatPanel/components/ToolCallCard'
 import {
+  codingClarificationOptions,
   isConversationWaitingForInput,
   isConversationWorkflow,
   shouldUseConversation
@@ -730,6 +731,36 @@ test('快速修改将 DOM 文件和行号直接追加到用户需求', () => {
   assert.equal(appendElementContextToConversationPrompt(message), message)
 })
 
+test('执行中澄清展示文字提问，回答只携带来源和原文，不提交文件授权', () => {
+  const workflow = {
+    runId: 'coding-question',
+    threadId: 'coding-thread',
+    events: [],
+    summary: {
+      status: 'requires_user_input',
+      phase: 'conversation',
+      intent: 'implementation_fix',
+      request: '按照上次的图改一下',
+      clarification: {
+        mode: 'coding_clarification',
+        status: 'requires_user_input',
+        questions: [{ id: 'coding_clarification', question: '具体要修改哪个列表？', type: 'text' as const }]
+      }
+    }
+  }
+  const markup = renderWorkflowRunCard({ interactionAvailability: 'active', workflow })
+  assert.match(markup, /具体要修改哪个列表？/)
+  assert.match(markup, /textarea/)
+  assert.match(markup, /回答并继续/)
+  assert.equal(shouldUseConversation(false, workflow, undefined), true)
+  const { conversationTarget, ...options } = codingClarificationOptions(workflow, ' 家庭成员列表 ')
+  assert.equal(conversationTarget, null)
+  const props = buildWorkflowForwardedProps({ ...options, editorMode: 'frontend', workspaceRoot: '/app' })
+  assert.deepEqual(props.resumeReference, { runId: 'coding-question', threadId: 'coding-thread' })
+  assert.deepEqual(props.clarificationAnswers, { coding_clarification: '家庭成员列表' })
+  assert.deepEqual(props.conversation, { workspaceRoot: '/app', selectedSkillNames: undefined })
+})
+
 test('SmallTask handoff 只在确认续跑时携带原请求、路径和决定', () => {
   const forwardedProps = buildWorkflowForwardedProps({
     editorMode: 'frontend',
@@ -773,10 +804,10 @@ test('快速修改自定义事件复用 Workflow 展示和流程步骤回调', a
       state: { ...({ status: 'completed' }), ...({ status: 'completed' }) },
 
       processStep: {
-        id: 'direct:execute_frontend',
+        id: 'direct:execute_coding',
         kind: 'workflow',
         status: 'completed',
-        title: '已完成 执行前端修改',
+        title: '已完成 修改代码',
         detail: '完成页面修改',
         sequence: 60
       }
@@ -789,8 +820,8 @@ test('快速修改自定义事件复用 Workflow 展示和流程步骤回调', a
       processStep: {
         ...value.processStep,
         status: 'running',
-        title: '正在执行 执行前端修改',
-        detail: '正在执行：执行前端修改'
+        title: '正在执行 修改代码',
+        detail: '正在执行：修改代码'
       }
     }
     const events = [
@@ -841,13 +872,13 @@ test('自由对话运行时展示实时步骤与工具活动', () => {
   }
   const steps = [
     {
-      id: 'direct:execute_frontend',
+      id: 'direct:execute_coding',
       kind: 'workflow' as const,
       status: 'running' as const,
-      title: '正在执行 执行前端修改',
-      detail: '正在执行：执行前端修改',
+      title: '正在执行 修改代码',
+      detail: '正在执行：修改代码',
       sequence: 65,
-      nodeName: 'execute_frontend'
+      nodeName: 'execute_coding'
     },
     {
       id: 'direct-tool:read-old',
@@ -856,7 +887,7 @@ test('自由对话运行时展示实时步骤与工具活动', () => {
       title: 'grep',
       detail: '已完成搜索代码：旧调用',
       sequence: 65,
-      nodeName: 'execute_frontend'
+      nodeName: 'execute_coding'
     },
     {
       id: 'direct-tool:read-current',
@@ -865,7 +896,7 @@ test('自由对话运行时展示实时步骤与工具活动', () => {
       title: 'read_file',
       detail: '正在读取文件：/src/App.tsx',
       sequence: 65,
-      nodeName: 'execute_frontend'
+      nodeName: 'execute_coding'
     }
   ]
 
@@ -881,11 +912,11 @@ test('自由对话运行时展示实时步骤与工具活动', () => {
 
   assert.deepEqual(
     runningSteps?.map((step) => step.id),
-    ['direct:execute_frontend', 'direct-tool:read-old', 'direct-tool:read-current']
+    ['direct:execute_coding', 'direct-tool:read-old', 'direct-tool:read-current']
   )
   assert.deepEqual(
     completedSteps?.map((step) => step.id),
-    ['direct:execute_frontend', 'direct-tool:read-old', 'direct-tool:read-current']
+    ['direct:execute_coding', 'direct-tool:read-old', 'direct-tool:read-current']
   )
   assert.match(markup, /正在处理请求/)
   assert.match(markup, /正在调用 read_file 工具/)
@@ -901,13 +932,13 @@ test('自由对话把工具调用链放入所属节点并保留失败与等待�
       loading: false,
       steps: [
         {
-          id: 'direct:execute_frontend',
+          id: 'direct:execute_coding',
           kind: 'workflow' as const,
           status: 'completed' as const,
-          title: '已完成 执行前端修改',
+          title: '已完成 修改代码',
           detail: '前端修改完成。',
           sequence: 65,
-          nodeName: 'execute_frontend'
+          nodeName: 'execute_coding'
         },
         {
           id: 'direct-tool:read-app',
@@ -916,7 +947,7 @@ test('自由对话把工具调用链放入所属节点并保留失败与等待�
           title: 'read_file',
           detail: '已完成读取文件：/frontend/src/App.tsx',
           sequence: 65,
-          nodeName: 'execute_frontend'
+          nodeName: 'execute_coding'
         },
         {
           id: 'direct:validate_direct_fix',
@@ -940,7 +971,7 @@ test('自由对话把工具调用链放入所属节点并保留失败与等待�
     })
   )
 
-  const executionStart = markup.indexOf('已完成修改前端文件')
+  const executionStart = markup.indexOf('已完成修改代码')
   const toolChain = markup.indexOf('aria-label="工具调用链"')
   const executionEnd = markup.indexOf('</details>', executionStart)
   const validation = markup.indexOf('验证本次修改失败')

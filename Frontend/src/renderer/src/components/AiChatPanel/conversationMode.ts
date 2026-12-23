@@ -10,6 +10,16 @@ const CONVERSATION_INTENTS = new Set([
 
 export type ChatInputMode = 'design' | 'conversation'
 
+/** 卡片和底部输入框共用同一份执行中回答。原修改目标和权限由服务端恢复。 */
+export function codingClarificationOptions(workflow: WorkflowRunPayload, answer: string) {
+  return {
+    conversation: true,
+    conversationTarget: null,
+    resumeReference: { runId: workflow.runId, threadId: workflow.threadId },
+    clarificationAnswers: { coding_clarification: answer.trim() }
+  }
+}
+
 const ACTIVE_CONVERSATION_STATUSES = new Set([
   'running',
   'in_progress',

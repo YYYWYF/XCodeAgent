@@ -65,6 +65,7 @@ import type {
   WorkflowTestTarget
 } from '../../../typings'
 import {
+  codingClarificationOptions,
   conversationRevisionHandoffCommitted,
   isConversationWorkflow,
   shouldUseConversation,
@@ -534,9 +535,9 @@ function workflowFieldsFromBuildScope(scope?: WorkflowBuildExecutionScope): {
   }
 }
 
-/** 判断用户是否在 SmallTask 正式工作流升级卡上明确选择了确认。 */
-function smallTaskHandoffApproved(answers: ClarificationAnswers): boolean {
-  return confirmationAnswerApproved(answers, 'small_task_handoff')
+/** 判断用户是否在 二次修改范围确认卡上明确选择了确认。 */
+function codingScopeApproved(answers: ClarificationAnswers): boolean {
+  return confirmationAnswerApproved(answers, 'coding_scope_confirmation')
 }
 
 /** 判断用户是否确认按已展示的需求和代码范围执行实现修改。 */
@@ -547,7 +548,7 @@ function implementationFixConfirmationApproved(answers: ClarificationAnswers): b
 /** 解析通用 yes/no 确认答案，兼容结构化单选和字符串答案。 */
 function confirmationAnswerApproved(
   answers: ClarificationAnswers,
-  key: 'small_task_handoff' | 'implementation_fix_confirmation'
+  key: 'coding_scope_confirmation' | 'implementation_fix_confirmation'
 ): boolean {
   const answer = answers[key]
   if (typeof answer === 'string') {
@@ -663,8 +664,8 @@ function revisionDraftInteractionMessage(
   }[action]
 }
 
-/** 从 SmallTask 确认卡读取用户批准的具体路径。 */
-function smallTaskRequestedPaths(workflow: WorkflowRunPayload): string[] {
+/** 从 二次修改确认卡读取用户批准的具体路径。 */
+function codingRequestedPaths(workflow: WorkflowRunPayload): string[] {
   const clarification = workflowClarification(workflow)
   const value = clarification?.requestedPaths
   return Array.isArray(value)
@@ -984,6 +985,16 @@ export function useWorkflowConversation({
     const pendingConversationClarification = conversation && activeWorkflow
       ? workflowClarification(activeWorkflow)
       : undefined
+    if (activeWorkflow && pendingConversationClarification?.mode === 'coding_clarification') {
+      // 回答只补充当前任务，不将此时界面的选择和范围开关带回原任务。
+      await sendWorkflowMessage(message, {
+        ...codingClarificationOptions(activeWorkflow, message),
+        sessionIdentity,
+        clearDraft: true,
+        titleFrom: workflowOriginalRequest(activeWorkflow)
+      })
+      return
+    }
     const canAppendToPendingConversation = Boolean(
       activeWorkflow?.summary.status === 'requires_user_input' &&
         pendingConversationClarification &&
@@ -2122,7 +2133,7 @@ export function useWorkflowConversation({
     const clarificationMode = workflowClarificationMode(workflow)
     const clarification = workflowClarification(workflow)
     const configPrerequisite = configPrerequisiteSubmission(workflow, answers)
-    const handoffApproved = smallTaskHandoffApproved(answers)
+    const handoffApproved = codingScopeApproved(answers)
     const implementationFixApproved = implementationFixConfirmationApproved(answers)
     const revisionSubmission = revisionImpactSubmission(workflow, answers)
     const revisionDraftInteraction = revisionDraftInteractionSubmission(answers)
@@ -2267,7 +2278,15 @@ export function useWorkflowConversation({
         conversation: false
       })
     }
-    if (conversation && clarificationMode === 'small_task_scope_confirmation') {
+    if (conversation && clarificationMode === 'coding_clarification') {
+      const answer = answers.coding_clarification
+      if (typeof answer !== 'string' || !answer.trim() || loading || workspaceBusy) return false
+      return sendWorkflowMessage(answer.trim(), {
+        ...codingClarificationOptions(workflow, answer),
+        titleFrom: originalRequest
+      })
+    }
+    if (conversation && clarificationMode === 'coding_scope_confirmation') {
       return sendWorkflowMessage(
         handoffApproved
           ? '用户已确认扩大代码范围，请继续执行原修改。'
@@ -2275,9 +2294,9 @@ export function useWorkflowConversation({
         {
           originalRequest,
           conversation: true,
-          conversationApprovedPaths: handoffApproved ? smallTaskRequestedPaths(workflow) : [],
+          conversationApprovedPaths: handoffApproved ? codingRequestedPaths(workflow) : [],
           conversationHandoffDecision: handoffApproved ? 'approved' : 'rejected',
-          titleFrom: originalRequest || 'SmallTask 范围确认'
+          titleFrom: originalRequest || '二次修改范围确认'
         }
       )
     }

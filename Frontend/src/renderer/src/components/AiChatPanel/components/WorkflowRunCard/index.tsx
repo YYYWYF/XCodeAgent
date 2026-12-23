@@ -890,7 +890,9 @@ export default function WorkflowRunCard({
                     size="large"
                     type="primary"
                   >
-                    {implementationFixCancelled ? '确认取消' : '确认并继续'}
+                    {clarification?.mode === 'coding_clarification'
+                      ? '回答并继续'
+                      : implementationFixCancelled ? '确认取消' : '确认并继续'}
                   </Button>
                 )}
             </>

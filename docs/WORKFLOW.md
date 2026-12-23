@@ -782,7 +782,7 @@ AG-UI `agent-process` 为 Workflow 步骤增加向后兼容的可选字段 `node
 
 修复任务由 `small_task_repair` 的共享 SmallTask Agent 执行。它只允许局部代码改动，不执行数据库 schema/DDL、不改正式 RequirementSpec/ProjectPlan、不改变已确认 API 契约，也不自行新增页面、接口或数据源；其成功结果回到 `integration_test` 复测。多个任务只有在依赖、目标路径和资源锁均不冲突时才并行；共享配置、路由、菜单和锁文件默认串行。
 
-SmallTask Agent 同时服务自由对话阶段。若识别出扩大范围、正式契约/工件变化或产品决策，会先生成 AG-UI 确认卡，用户确认后从 `project_planning`、`entity_source_binding`、`prepare_build_tasks` 或其他确定性节点继续。
+SmallTask Agent 在原有修复流程中识别出扩大范围、正式契约/工件变化或产品决策，会先生成 AG-UI 确认卡，用户确认后从 `project_planning`、`entity_source_binding`、`prepare_build_tasks` 或其他确定性节点继续。
 
 ## 目录职责
 
@@ -807,17 +807,29 @@ observability/  日志、Tracing、Metrics 和 Agent 运行诊断
 
 `POST /conversation/run` 是独立于 `/workflow/run` 的 AG-UI LangGraph，不保留旧 `/direct-modification/run` 协议。工作台普通自然语言输入统一使用该端点，由 Coordinator 自动分类为闲聊、工作区问答、澄清、实现修复或正式修改；正式计划的结构化确认与开发调试仍显式发送到 `/workflow/run`。设计阶段专用的“设计变更输入”继续进入原 application planning Graph，不经过普通对话路由。请求发送标准 AG-UI user message 和 `forwardedProps.conversation.workspaceRoot/selectedSkillNames`，并携带当前页面/API 目标上下文供 Coordinator 判断。公开事件名、状态快照键和 checkpoint thread 前缀均为 `conversation`。
 
-新请求入口顺序固定为 `scan_workspace_code -> classify_intent`。扫描节点先生成可缓存的只读 WorkspaceSnapshot 和代码图摘要；分类器只接收有界事实。`classify_intent` 输出当前五类路由：`casual_chat`、`workspace_question`、`clarification`、`implementation_fix`、`formal_revision`。分类器按语义判断正式修改，`RevisionRoutingService` 只做正式产物安全校验、字段合同校验和 branch 对齐；执行任何 formal branch 前先持久化只读 impact confirmation。批准 design branch 后服务端恢复原 planning thread，批准 workbench branch 后主 Workflow 只创建一个隔离草稿。`implementation_fix` 分类到前端、后端或全栈后，`confirmScopeBeforeExecution` 默认开启：系统展示整理后的需求、归属和候选路径并等待确认；关闭时需求明确后直接执行。缺少具体修改结果时始终先澄清；开启范围确认时允许用户在确认前继续补充并重新识别，随后走有界 SmallTask、测试与预览，不得写 `.devagentstudio` 正式产物或改变正式语义。`implementation_fix_confirmation` 和 `small_task_scope_confirmation` 的批准动作都不是新请求：服务端必须从同一 conversation thread 的待确认 checkpoint 恢复原始 intent/owner，跳过 `scan_workspace_code` 和 `classify_intent`；找不到匹配 checkpoint 时安全失败，不能降级为重新分类。
+新请求入口顺序固定为 `scan_workspace_code -> classify_intent`。扫描节点先生成可缓存的只读 WorkspaceSnapshot 和代码图摘要；分类器只接收有界事实。`classify_intent` 输出当前五类路由：`casual_chat`、`workspace_question`、`clarification`、`implementation_fix`、`formal_revision`。分类器按语义判断正式修改，`RevisionRoutingService` 只做正式产物安全校验、字段合同校验和 branch 对齐；执行任何 formal branch 前先持久化只读 impact confirmation。批准 design branch 后服务端恢复原 planning thread，批准 workbench branch 后主 Workflow 只创建一个隔离草稿。`implementation_fix` 默认先展示整理后的需求，允许补充后重新识别。关闭 `confirmScopeBeforeExecution` 时，明确请求直接进入执行。缺少具体修改结果时先澄清。
 
-`implementation_fix` 只区分 `frontend | backend | fullstack` 三种写入 owner，另保留只读问答和非写入路由。前端 Agent 可写 `frontend/` 内的源码、测试、脚本、文档和配置；后端 Agent 可写 `backend/` 内对应文件；全栈请求可写这两个目录。目标越出当前 owner 的目录时，分类节点在执行前直接拒绝并说明越界路径。前后端代码复用共享 SmallTask Agent，分类后直接开始执行；`fullstack` 固定后端优先并以结构化 `backend_handoff` 交接给前端，随后复用独立集成测试和预览启动。快速修改流程显式关闭 `unit_test_generation_enabled`，不生成或执行本轮新增单元测试；正式 Workflow 才启用测试收集与生成。任何写分支最终文件清单仍以工作区前后快照为准，模型声明不能替代真实 diff。
+`implementation_fix_confirmation` 和 `coding_scope_confirmation` 只从同一 conversation thread 的待确认 checkpoint 续跑，找不到匹配记录时停止。前者进入 `execute_coding`，后者在返修期间保留原失败证据和本轮批准的精确文件，回到 `direct_modification_repair`。
 
-前端、后端或 `fullstack` 的独立集成测试失败时，路由进入 `direct_modification_repair`：只读 RepairPlanner 接收测试报告、失败证据和本轮真实变更路径，生成受限 SmallTask，再回到 `integration_test` 复核。自由对话最多执行 3 轮真实局部修复；预算耗尽、证据不足、路径越权、数据库/正式工件/契约变更或需要扩大范围时停止，并保留失败证据或发出确认卡。该节点不直接回到 `build`，也不修改确认过的产品语义。
+执行或返修中遇到无法从项目确定的关键信息，Coding Agent 返回 `requires_clarification`、具体的 `question` 和进度摘要。Graph 保存本轮实际变更，暂停验收并向用户展示 `coding_clarification` 文字问题。问题卡和底部输入框均沿 `/conversation/run` 提交 `forwardedProps.clarificationAnswers.coding_clarification` 和 `forwardedProps.resumeReference`（原 `threadId`、`runId`）。只接受当前待答问题。服务端从原 checkpoint 恢复需求、目标、问答、已写入的变更和权限，直接继续原执行或返修节点。回答不消耗返修次数，不批准扩大文件范围或修改正式产物。新需求不继承本轮的问答列表。
 
-权限在路由后收紧：所有消息只先经过确定性只读扫描；`casual_chat` 仅额外获得扫描摘要，不创建 Deep Agent、不加载可写 workspace backend、不获得工具；`workspace_question` 使用独立 Workspace Assistant，只允许渐进读取工作区和已选 Skill/AGENTS 记忆，显式拒绝写入、命令、task、todo 和 subagent；只有 `workspace_change` 才获取 workspace run lease 并调用具备受限写权限的 SmallTask Agent。工具活动和文本增量通过 `conversation` 自定义事件、AG-UI `TEXT_MESSAGE_CONTENT` 与快照传输；自由对话界面实时展示助手正文、当前节点和工具活动，避免在整个运行期间只显示笼统的“正在思考”。常规回复和只读回答仍跳过集成测试、项目启动和 diff 生成。
+`agents/coding/` 的单个 Coding Agent 负责整个应用的二次修改。选中元素、页面或接口绑定的 Build 记录用于定位，必要时沿代码图跨目录查找。默认可写工作区内的 `frontend/` 和 `backend/`，纯前端模式和用户明确限制进一步收窄范围。工具拒绝敏感文件、依赖、生成物、迁移、正式产物及链接越界。技能和正式业务上下文按需查阅。工具活动通过现有 AG-UI 流展示。重复探索会先收到纠偏提示，持续无进展时停止并保留诊断。
 
-前端代码修改仍必须完整读取 `/.devagentstudio/builtin-skills/frontend-engineering-standards/SKILL.md` 和当前生成工程的 `/frontend/AGENTS.md`（工作区文档，并非内置 Skill）；后端当前没有必读内置 Skill。扫描快照中的页面、组件、API client、后端路由、模型和高价值工程配置路径作为分类/执行候选；读取顺序固定为本轮动态加入的精确文件、扫描命中的候选源码、最窄 `src` 源码根、必要的 package/build 元数据。SmallTask 文件后端拒绝读取或写入 `node_modules`、`dist`、`build`、`target`、`.next`、`.turbo`、缓存和虚拟环境目录；无路径 grep/glob 从当前任务的源码授权根开始，而不是遍历整个工作区。自由对话前端写入范围默认收紧为 `Frontend/src/**` 或 `frontend/src/**`，后端默认收紧为 `Backend|backend` 下的 `app/src/tests` 源码根。只要局部修改需要源码根之外的现有工作区文件，分类器就必须返回精确文件路径；后端不再按配置文件类型做白名单判断，而是在路径属于当前 owner、文件真实存在且未落入敏感/依赖/生成/迁移目录时，把任意文件类型动态并入本次运行的 `approvedPaths` 和优先读取候选。该授权不持久化、不接受目录或 glob，`.env`、凭据文件、lockfile、数据库 schema/migration 和 `.devagentstudio` 工件仍不可动态加入。快速执行禁用 `task`、`write_todos` 和默认通用子 Agent，继承共用 Provider 的正常超时/重试配置；写任务执行“读取相关上下文—修改—验证—修复—复查”循环，不得以管道截断或强制成功掩盖检查退出码。Agent 异常后仍执行 after-snapshot，保留异常前已落盘差异供审核和撤销。
+二次修改及其返修通过 Deep Agents 的 `FilesystemMiddleware` 使用原生 `ls`、`glob`、`grep`、`read_file`、`write_file` 和 `edit_file`。既有文件先读取再编辑，默认精确匹配一处，显式指定 `replace_all` 时替换全部相同文本。`write_file` 只允许新建。每轮独立的 `CodingFiles` 后端核对文件版本、授权范围与取消状态，保留原始换行。删除仍由受控的 `delete_file` 执行。
 
-参考架构映射在实现前已明确：learn-coding-agent 的“收集相关上下文—行动—验证”最小循环对应先生成只读工作区事实，再决定是否行动；OpenCode 在 session prompt 中显式绑定 worktree/path、角色和权限，对应 DevAgent Studio 的扫描上下文、无工具 ChatModel、只读 Workspace Assistant 和受限 SmallTask 分层；Deep Agents 提供只读 workspace backend、Skill/AGENTS 记忆、权限和 checkpoint。DevAgent Studio 的有意差异是使用确定性 conversation Graph 在模型分类前统一生成有界 WorkspaceSnapshot，而不是让主 Agent先自由调用探索工具；这样分类可以识别已有页面和组件，同时普通聊天仍不会获得 workspace lease 或写工具。Graph State 只保留不超过 4000 字符的滚动摘要、扫描引用、意图、结构化交接、diff 元数据和日志引用；分类 Prompt 中的扫描事实上限为 16000 字符，不保存全量历史、源码或工具输出，符合 128k 上下文预算。
+同一文件多处改动优先调用二次修改专用的 `edit_file_batch(file_path, edits)`。每项包含 `old_string` 和 `new_string`，按同一份已读原文唯一匹配。缺失、重复、重叠或无效的片段会阻止整批提交。预检通过后复用单处编辑的写前检查，一次写入并登记一次文件变化。AG-UI 仍显示一次 `edit_file` 活动，只包含安全路径和状态。
+
+单处和批量编辑成功后，回执只包含路径、修改数量和前六处变更的位置，源码由最新读取结果提供。匹配失败时保留诊断，省去提交的原文。文件再次写入、删除或检测到外部变更后，发给模型的旧回执和旧匹配诊断收起为失效提示。保留工具调用配对、状态和原始执行记录。
+
+二次修改后端日志中的 `coding_model_performance` 按执行标识和轮次记录模型总耗时、首个有效增量等待时间、其后到调用结束的时间、工具请求数及供应商返回的输入、输出、缓存读取与推理 Token 数。无有效增量或供应商未返回的对应指标记为空。工具请求次数与实际落盘次数分开统计。性能日志不含消息、源码或工具参数。
+
+文件工具把 `/` 作为应用根目录。`context.py` 用本轮文件权限筛选入口源码和工程说明，给模型提供可直接读取的虚拟路径。传入路径不会登记为已读。模型优先直接读取相关文件，可在一轮内发起多次独立读取，拿到结果后再合并互不影响的编辑。依赖前一步结果的操作分轮执行。代码图、变更清单和返修授权仍使用项目相对路径。
+
+二次修改实例的 `read_file` 默认最多取 600 行，可用零基 `offset` 和 `limit` 指定范围。源码结果展示总行数、实际可见行号与缺失位置。原生 `grep` 默认返回前 25 个命中及各自上下三行，合并重叠片段，显式指定路径模式或计数模式时只统计真实命中。搜索不授予编辑权限。
+
+`history.py` 根据模型输入容量、已用对话和工具定义估算剩余预算。模型未提供容量时按 48K token 估算。每次请求合并当前版本的已读区间，优先展示最近请求、搜索命中附近的源码和失败诊断。原始工具消息及文件快照只在本次 Agent 运行中使用。编辑后更新对应区间，过期搜索结果失效。再次读取仍核对磁盘版本，补读被裁剪的行可产生新信息。`loop.py` 按整轮判断是否有新可见行、不同的工具结果或成功写入，连续未获新信息时提示并在第 5 轮后停止。取消、写入版本校验和独立验收不依赖上下文展示。
+
+Agent 可按需执行固定的编译、构建或测试命令。`validate_direct_fix` 独立根据真实差异选择验收项。前端变化先做类型检查和构建，再执行项目重启验收。验收失败时将真实诊断、已改文件与上一轮摘要交给同一 Coding Agent，最多返修三轮，修复后重新验收。重启失败只授权诊断核实的文件。正式语义变化仍需影响确认，主工作流的 SmallTask 流程保持原样。
 
 ## 上下文管理
 

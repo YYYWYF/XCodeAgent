@@ -271,7 +271,7 @@ test('新执行和正式修改不展示旧验收结果，只读结束仍可保�
   const lifecycle = { extensions: { acceptanceStatus: 'passed' }, activeExecutions: {} } as ApplicationLifecycle
   assert.equal(currentRoundAcceptancePassed(lifecycle), true)
   assert.equal(currentRoundAcceptancePassed({ ...lifecycle, activeExecutions: {
-    run: acceptanceExecution({ phase: 'execute_frontend', status: 'running' })
+    run: acceptanceExecution({ phase: 'execute_coding', status: 'running' })
   } }), false)
   assert.equal(currentRoundAcceptancePassed({ ...lifecycle, pendingRevisionImpact: { interactionId: 'impact' } }), false)
   assert.equal(currentRoundAcceptancePassed({ ...lifecycle, extensions: { acceptanceStatus: 'pending' } }), false)
