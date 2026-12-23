@@ -378,7 +378,8 @@ export function usePreviewRuntime(options: Options): {
         (action === 'restart' || (action === 'confirm' && !repair?.layer)) &&
         workspaceRef.current === workspace
       )
-        captured.onReady(value.runtime.previewUrl)
+        // 启动期间用户可能已切换标签，刷新当前视图，避免重新打开旧页面。
+        optionsRef.current.onReady(value.runtime.previewUrl)
     } catch (reason) {
       if (operationController.signal.aborted) return
       const message = reason instanceof Error ? reason.message : '预览服务操作失败'

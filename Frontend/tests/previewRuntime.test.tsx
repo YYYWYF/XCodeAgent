@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import './databaseCheckPanel.test'
+import './developmentPreview.test'
 import './databaseTableTabs.test'
 import './internalApiDebug.test'
 import { createElement } from 'react'

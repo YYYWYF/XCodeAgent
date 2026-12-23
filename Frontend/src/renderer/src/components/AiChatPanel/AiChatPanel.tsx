@@ -83,6 +83,9 @@ import {
   shouldSuppressConfirmedTechnicalPlanTransitionChunk
 } from '../Welcome/planningWorkflowState'
 import BrowserPreviewPanel from '../BrowserPreviewPanel/BrowserPreviewPanel'
+import ServiceStatusDrawer from '../BrowserPreviewPanel/ServiceStatusDrawer'
+import DevelopmentServiceButton from './components/DevelopmentServiceButton'
+import { useDevelopmentPreview } from './hooks/useDevelopmentPreview'
 import PreviewRepairControls from '../BrowserPreviewPanel/PreviewRepairControls'
 import { previewRepairExecutionBlocks } from '../BrowserPreviewPanel/serviceStatusPolicy'
 import { usePreviewRuntime } from './hooks/usePreviewRuntime'
@@ -4400,17 +4403,33 @@ export default function AiChatPanel({
   const nextDevelopmentTasks = buildQuickTasks(displayedPlanningPages,
     isFrontendOnly ? [] : developmentPlanningApiContracts, [], applicationLifecycle?.developmentArtifacts)
 
+  /** 使用预览面板的目标路由加载当前服务，避免复用重启前的端口。 */
+  const showPreviewPage = (path: string): void => {
+    setPreviewError('')
+    setRightPanel({ type: 'preview', pageRequest: { path, key: crypto.randomUUID() } })
+  }
+  const serviceControl = {
+    ...previewRuntime.control,
+    frontendOnly: isFrontendOnly,
+    showDatabaseCheck:
+      !isFrontendOnly &&
+      application.datasource.type === 'database' &&
+      application.datasource.db?.useBuiltin === true,
+    onOpenEntity: handleOpenDatabaseEntity
+  }
+  const developmentPreview = useDevelopmentPreview(serviceControl,
+    workspaceOnLeft ? JSON.stringify([assistantScope, rightPanel?.type, artifactView, showRightPanel]) : '',
+    showPreviewPage, () => { message.success('预览服务已启动') })
+  const serviceAction = workspaceOnLeft && application.workspaceRoot ? (
+    <DevelopmentServiceButton status={developmentPreview.status} onOpen={() => developmentPreview.showService('manage')} />
+  ) : undefined
+
   /** 打开完成产物对应的面板，页面只传路由，服务就绪后由原预览导航。 */
   const handleOpenCompletedTarget = (): void => {
     if (!completionShortcut) return
     ensureRightPanelVisible()
     if (completionShortcut.type === 'preview') {
-      setPreviewError('')
-      setRightPanel({
-        type: 'preview',
-        // 每次显式定位以目标页面初始化，服务重启仍只刷新现有预览。
-        pageRequest: { path: completionShortcut.path, key: crypto.randomUUID() }
-      })
+      showPreviewPage(completionShortcut.path)
       return
     }
     openInternalDebugTab(completionShortcut.optionKey)
@@ -5395,6 +5414,7 @@ export default function AiChatPanel({
       style={panelStyle}
     >
       <RequirementMaterialReferencesContext.Provider value={screenshotReferences}>
+      {workspaceOnLeft && <ServiceStatusDrawer {...developmentPreview.drawer} />}
       {isDesignPhase && !versionReadOnly ? (
         <DesignArtifactWorkspace applicationId={application.id} workspaceRoot={application.workspaceRoot}
           planningCatalogStatus={planningCatalogStatus} onPlanningCatalogRetry={onPlanningCatalogRetry}
@@ -6053,6 +6073,7 @@ export default function AiChatPanel({
       {showRightPanel && rightPanel?.type === 'outline' && (
         <div className={cx('embedded-preview-pane', 'workspace-pane')}>
           <RightPanelTabs
+            serviceAction={serviceAction}
             tabs={displayedWorkspaceTabs}
             active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab}
@@ -6157,11 +6178,11 @@ export default function AiChatPanel({
                 pageDevelopment.runtime?.tasks
               ])}
               initialUiDesignPageId={uiDesignActivePageId}
-              onPreviewArtifactPage={runtimePreviewBaseUrl ? (path) => {
-                // 预览所浏览的页面，不修改当前开发会话的目标。
+              onPreviewArtifactPage={workspaceOnLeft ? developmentPreview.previewPage : runtimePreviewBaseUrl ? (path) => {
                 const url = composePreviewUrl(runtimePreviewBaseUrl, path)
                 if (url) setRightPanel({ type: 'preview', url, requestKey: url })
               } : undefined}
+              previewPrompt={workspaceOnLeft && !developmentPreview.ready ? developmentPreview.status : undefined}
               onShowArtifactFiles={(filePath) => setRightPanel({ type: 'source', filePath })}
               workspaceRoot={workspaceRoot}
               outlineLocked={false}
@@ -6185,6 +6206,7 @@ export default function AiChatPanel({
       {showRightPanel && rightPanel?.type === 'doc' && (
         <div className={cx('embedded-preview-pane', 'workspace-pane')}>
           <RightPanelTabs
+            serviceAction={serviceAction}
             tabs={displayedWorkspaceTabs}
             active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab}
@@ -6324,6 +6346,7 @@ export default function AiChatPanel({
           )}
         >
           <RightPanelTabs
+            serviceAction={serviceAction}
             tabs={displayedWorkspaceTabs}
             active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab}
@@ -6338,13 +6361,8 @@ export default function AiChatPanel({
               key={previewPane.acceptanceLoadKey ?? previewPane.pageRequest?.key}
               externalBrowser={externalBrowserPreview}
               inspectionDisabled={activeWorkbenchPhase === 'acceptance'}
-              serviceControl={{ ...previewRuntime.control,
-                frontendOnly: application.engineering?.type === 'frontend',
-                showDatabaseCheck:
-                  application.engineering?.type !== 'frontend' &&
-                  application.datasource.type === 'database' &&
-                  application.datasource.db?.useBuiltin === true,
-                onOpenEntity: handleOpenDatabaseEntity }}
+              serviceControl={serviceControl}
+              onOpenPreviewService={workspaceOnLeft ? () => developmentPreview.showService('preview') : undefined}
               application={application}
               pages={displayedPlanningPages}
               requestKey={previewPane.requestKey}
@@ -6400,6 +6418,7 @@ export default function AiChatPanel({
       {showRightPanel && rightPanel?.type === 'source' && (
         <div className={cx('embedded-preview-pane', 'workspace-pane')}>
           <RightPanelTabs
+            serviceAction={serviceAction}
             tabs={displayedWorkspaceTabs}
             active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab}

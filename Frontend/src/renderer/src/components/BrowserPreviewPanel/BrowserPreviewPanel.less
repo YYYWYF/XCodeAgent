@@ -317,6 +317,22 @@
   background: var(--wb-canvas);
   text-align: center;
 
+  strong {
+    color: var(--wb-text);
+    font-size: 17px;
+  }
+
+  .ant-btn-primary {
+    background: var(--wb-accent);
+    border-color: var(--wb-accent);
+
+    &:hover, &:focus-visible {
+      background: var(--wb-accent-hover);
+      border-color: var(--wb-accent-hover);
+      box-shadow: 0 0 0 3px var(--wb-accent-soft);
+    }
+  }
+
   p {
     margin: 0;
     font-size: 15px;

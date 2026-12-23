@@ -19,6 +19,40 @@
   align-items: center;
   flex: 0 0 auto;
   padding: 6px 12px;
+  gap: 8px;
+
+  .@{class-prefix}-development-service-button.ant-btn {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--wb-text);
+    background: var(--wb-canvas);
+    border-color: var(--wb-border-strong);
+    border-radius: 4px;
+    box-shadow: none;
+
+    .anticon { color: var(--wb-accent); }
+    .@{class-prefix}-service-dot {
+      width: 7px;
+      height: 7px;
+      margin-right: 7px;
+      border-radius: 50%;
+      background: var(--wb-development-completed);
+    }
+    &.@{class-prefix}-service-partial .@{class-prefix}-service-dot { background: var(--wb-warning); }
+    &.@{class-prefix}-service-unavailable .@{class-prefix}-service-dot,
+    &.@{class-prefix}-service-failed .@{class-prefix}-service-dot { background: var(--wb-danger); }
+    &:hover, &:focus-visible,
+    body:has(.@{class-prefix}-page-preview-prompt:not(.ant-popover-hidden)) & {
+      color: var(--wb-accent);
+      border-color: var(--wb-accent-border);
+      background: var(--wb-accent-soft);
+      box-shadow: 0 0 0 2px var(--wb-accent-soft);
+    }
+  }
 
   .@{class-prefix}-start-testing-button.ant-btn-primary {
     display: inline-flex;

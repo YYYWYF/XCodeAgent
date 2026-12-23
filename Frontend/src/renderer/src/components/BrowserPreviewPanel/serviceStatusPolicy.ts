@@ -60,6 +60,18 @@ export function shouldShowPreviewServiceEmptyState(input: {
     (input.frontendStopped === true || input.status !== 'running')
 }
 
+/** 页面入口和预览面板只接受当前前端进程明确提供的地址。 */
+export function readyPreviewOrigin(
+  runtime: PreviewRuntimePayload['runtime'],
+  frontendChanging: boolean
+): string {
+  if (frontendChanging || runtime?.status !== 'running' ||
+      runtime.frontend.status !== 'running' || runtime.frontend.stoppedByUser) return ''
+  return [runtime.previewUrl, runtime.frontend.url]
+    .map((url) => (url && /^https?:\/\//i.test(url.trim()) ? previewOrigin(url) : ''))
+    .find(Boolean) || ''
+}
+
 /** 使用本轮实际前端地址打开同源目标，避免待启动或换端口后继续使用旧地址。 */
 export function externalBrowserPreviewUrl(input: {
   runtime?: PreviewRuntimePayload['runtime']
@@ -68,17 +80,7 @@ export function externalBrowserPreviewUrl(input: {
   pagePath: string
 }): string {
   const { runtime, frontendChanging, requestedUrl, pagePath } = input
-  if (
-    frontendChanging ||
-    runtime?.status !== 'running' ||
-    runtime.frontend.status !== 'running' ||
-    runtime.frontend.stoppedByUser
-  )
-    return ''
-
-  const origin = [runtime.previewUrl, runtime.frontend.url]
-    .map((url) => (url && /^https?:\/\//i.test(url.trim()) ? previewOrigin(url) : ''))
-    .find(Boolean)
+  const origin = readyPreviewOrigin(runtime, frontendChanging)
   if (!origin) return ''
 
   if (requestedUrl && previewOrigin(requestedUrl) === origin) return normalizePreviewUrl(requestedUrl)

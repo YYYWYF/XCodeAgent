@@ -2,7 +2,6 @@ import { Alert, Button, Spin, Tag, message } from 'antd'
 import {
   FileTextOutlined,
   ReloadOutlined,
-  ExportOutlined,
   PictureOutlined,
   ArrowUpOutlined,
   PlayCircleOutlined
@@ -28,6 +27,8 @@ import PageArtifactEndpoints from './PageArtifactEndpoints'
 import PageArtifactTasks from './PageArtifactTasks'
 import PageModificationEntry from './PageModificationEntry'
 import FrontendDesignPreview from './FrontendDesignPreview'
+import PagePreviewButton from './PagePreviewButton'
+import type { DevelopmentServiceStatus } from '../../hooks/useDevelopmentPreview'
 import { developmentBadgeFlow, developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
@@ -47,6 +48,7 @@ type Props = {
   workflow?: WorkflowRunPayload
   catalogLoading?: boolean
   onPreviewPage?: (path: string) => void
+  previewPrompt?: DevelopmentServiceStatus
   onShowDesign: (pageId: string) => void
   onShowFiles: (path?: string) => void
   onEndpointSelect: (endpoint: PageArtifactEndpoint) => void
@@ -80,6 +82,7 @@ export default function PageArtifactOverview({
   workflow,
   catalogLoading,
   onPreviewPage,
+  previewPrompt,
   onShowDesign,
   onShowFiles,
   onEndpointSelect,
@@ -150,7 +153,6 @@ export default function PageArtifactOverview({
   const liveBuild = workflow?.summary.phase === 'build' && workbenchWorkflowRunning(workflow)
     ? (workflow.state?.buildExecutionSlice as WorkflowBuildExecutionSlice | undefined)
     : undefined
-  const previewAvailable = Boolean(onPreviewPage && page.path)
   /** 点击后立即禁用重复提交，操作成功与否仍以服务端流和当前文件为准。 */
   const act = async (restart = false, decision?: 'run' | 'skip', retryFailedTasks = false,
     currentFlow = overview.flow, reviewVerificationId?: string, retryAdvice?: string): Promise<boolean> => {
@@ -250,20 +252,7 @@ export default function PageArtifactOverview({
           <FrontendDesignPreview key={`${workspaceRoot}:${pageId}:${overview.flow?.action === 'confirm'}:${overview.flow?.confirmation?.frontendDesignDigest ?? ''}`}
             workspaceRoot={workspaceRoot} pending={overview.flow?.action === 'confirm'}
             designDigest={overview.flow?.confirmation?.frontendDesignDigest} />
-          <Button
-            icon={<ExportOutlined />}
-            disabled={!previewAvailable}
-            title={
-              !onPreviewPage
-                ? '前端服务尚未就绪，可在「页面预览」中启动服务。'
-                : !page.path
-                  ? '页面路径尚未记录。'
-                  : undefined
-            }
-            onClick={() => onPreviewPage?.(page.path)}
-          >
-            打开预览
-          </Button>
+          <PagePreviewButton path={page.path} name={page.name} prompt={previewPrompt} onPreview={onPreviewPage} />
           <Button icon={<ReloadOutlined />} aria-label="刷新页面开发概览" onClick={reload} />
         </div>
       </header>

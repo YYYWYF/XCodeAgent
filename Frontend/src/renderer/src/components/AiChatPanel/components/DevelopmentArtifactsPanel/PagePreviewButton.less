@@ -1,0 +1,72 @@
+.@{class-prefix}-page-preview-prompt {
+  width: min(322px, calc(100vw - 32px));
+
+  .ant-popover-inner { border-radius: 12px; }
+  .ant-popover-inner-content { padding: 18px 18px 16px; }
+  .ant-popover-message, .ant-popover-message-title { padding: 0; }
+
+  .@{class-prefix}-page-preview-summary {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr);
+    gap: 12px;
+    overflow-wrap: anywhere;
+
+    strong {
+      display: block;
+      color: var(--wb-text);
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 22px;
+    }
+    p {
+      margin: 4px 0 0;
+      color: var(--wb-text-secondary);
+      font-size: 13px;
+      line-height: 20px;
+    }
+  }
+
+  .@{class-prefix}-page-preview-icon {
+    display: grid;
+    place-items: center;
+    height: 34px;
+    border-radius: 10px;
+    font-size: 18px;
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+
+    &.@{class-prefix}-is-failed {
+      color: var(--wb-danger);
+      background: color-mix(in srgb, var(--wb-danger) 9%, transparent);
+    }
+  }
+
+  .ant-popover-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin: 16px 0 0;
+
+    .ant-btn {
+      margin: 0;
+      height: 30px;
+      padding: 0 13px;
+      border-radius: 6px;
+      font-size: 13px;
+      box-shadow: none;
+      text-shadow: none;
+      &:focus-visible { outline: 2px solid var(--wb-accent-border); outline-offset: 2px; }
+    }
+    .ant-btn-text {
+      color: var(--wb-text-secondary);
+      &:hover, &:focus-visible { color: var(--wb-text); background: var(--wb-surface-hover); }
+    }
+    .ant-btn-primary {
+      color: var(--wb-canvas);
+      background: var(--wb-accent);
+      border-color: transparent;
+      &:hover, &:focus-visible { background: var(--wb-accent-hover); }
+      &:active { background: var(--wb-accent-active); }
+    }
+  }
+}

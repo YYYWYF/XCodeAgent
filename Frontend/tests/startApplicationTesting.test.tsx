@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import RightPanelTabs from '../src/renderer/src/components/AiChatPanel/components/RightPanelTabs'
 import StartTestingButton from '../src/renderer/src/components/AiChatPanel/components/StartTestingButton'
+import DevelopmentServiceButton from '../src/renderer/src/components/AiChatPanel/components/DevelopmentServiceButton'
 import { startApplicationTesting } from '../src/renderer/src/components/AiChatPanel/hooks/startApplicationTesting'
 import type { SessionIdentity } from '../src/renderer/src/components/AiChatPanel/hooks/sessionRuntime'
 import type { TestEntryGate } from '../src/renderer/src/typings'
@@ -22,6 +23,17 @@ test('应用产物栏用全局测试按钮替代关闭按钮，未加载、未�
     assert.doesNotMatch(html, /关闭工作区面板/)
     assert.equal(/disabled/.test(html), gate?.allowed !== true)
   }
+})
+
+test('服务入口位于开始测试左边，测试尚未开放时仍能管理服务', () => {
+  const html = renderToStaticMarkup(<RightPanelTabs tabs={[]} onChange={() => {}}
+    serviceAction={<DevelopmentServiceButton status="idle" onOpen={() => {}} />}
+    action={<StartTestingButton onStart={async () => false} />} />)
+  const buttons = html.match(/<button\b.*?<\/button>/g) || []
+  assert.equal(buttons.length, 2)
+  assert.match(buttons[0], /启动服务/)
+  assert.doesNotMatch(buttons[0], /disabled/)
+  assert.match(buttons[1], /disabled.*开始测试/)
 })
 
 test('无开发会话也可发起应用级新测试，只在后端接纳后切阶段，拒绝会删除预建会话', async () => {

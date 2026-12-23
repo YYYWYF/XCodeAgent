@@ -41,6 +41,8 @@ type Props<Key extends string> = {
   ariaLabel?: string
   /** 关闭工作区面板；不传时不渲染关闭按钮（只读回看没有"关闭"语义）。 */
   onClose?: () => void
+  /** 开发服务入口与当前标签原有的测试或关闭操作并排。 */
+  serviceAction?: ReactNode
   /** 工作区级操作占据右上角，替代面板关闭入口。 */
   action?: ReactNode
 }
@@ -52,6 +54,7 @@ export default function RightPanelTabs<Key extends string = WorkspaceTabKey>({
   onChange,
   onClose,
   onCloseTab,
+  serviceAction,
   action,
   ariaLabel = '工作区标签'
 }: Props<Key>): ReactElement {
@@ -103,7 +106,8 @@ export default function RightPanelTabs<Key extends string = WorkspaceTabKey>({
           )
         })}
       </div>
-      {action ? <div className={cx('workspace-tabs-action')}>{action}</div> : onClose ? (
+      {serviceAction || action ? <div className={cx('workspace-tabs-action')}>{serviceAction}{action}</div> : null}
+      {!action && onClose ? (
         <button
           type="button"
           className={cx('workspace-tabs-close')}

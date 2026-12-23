@@ -12,6 +12,7 @@ import './DevelopmentArtifactsPanel.less'
 import ArtifactDocument from './ArtifactDocument'
 import ArtifactMenu from './ArtifactMenu'
 import PageArtifactOverview from './PageArtifactOverview'
+import type { DevelopmentServiceStatus } from '../../hooks/useDevelopmentPreview'
 import PageArtifactDesign from './PageArtifactDesign'
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import type {
@@ -35,6 +36,7 @@ type Props = ApplicationOutlineProps & {
   initialUiDesignPageId?: string
   technicalPlanning?: ReactNode
   onPreviewArtifactPage?: (path: string) => void
+  previewPrompt?: DevelopmentServiceStatus
   onShowArtifactFiles: (path?: string) => void
   onTransferToProductAgent?: (instruction: string) => Promise<void>
   transferDisabledReason?: string
@@ -75,6 +77,7 @@ export default function DevelopmentArtifactsPanel({
   initialUiDesignPageId,
   technicalPlanning,
   onPreviewArtifactPage,
+  previewPrompt,
   onShowArtifactFiles,
   onTransferToProductAgent,
   transferDisabledReason,
@@ -183,6 +186,7 @@ export default function DevelopmentArtifactsPanel({
             modificationDisabledReason={transferDisabledReason}
             generationDetailsDisabledReason={generationDetailsDisabledReason}
             onPreviewPage={onPreviewArtifactPage}
+            previewPrompt={previewPrompt}
             onShowDesign={setDesignPageId}
             onShowFiles={onShowArtifactFiles}
             onEndpointSelect={(endpoint) => outlineProps.onApiEndpointSelect({

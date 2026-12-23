@@ -125,7 +125,7 @@ test('当前版本停服后清空旧地址并展示启动服务空态', () => {
   )
 
   assert.ok(html.includes('value="about:blank"'), '停服后地址栏应显示 about:blank')
-  assert.ok(html.includes('请点击服务状态内的启动服务按钮进行预览'), '停服后应展示启动服务引导')
+  assert.match(html, /预览服务尚未启动[\s\S]*<button[^>]*>[\s\S]*启动服务/, '停服后提供启动服务入口')
   assert.ok(html.includes('browser-preview-service-empty__icon'), '停服空态应展示服务图标')
   assert.ok(!html.includes('<iframe'), '停服后不应继续渲染旧预览 iframe')
 })

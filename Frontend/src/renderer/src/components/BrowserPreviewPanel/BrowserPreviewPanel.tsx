@@ -33,6 +33,7 @@ import {
   externalBrowserPreviewUrl,
   previewServiceBadge,
   previewServiceState,
+  readyPreviewOrigin,
   shouldShowPreviewServiceEmptyState
 } from './serviceStatusPolicy'
 
@@ -42,6 +43,8 @@ type Props = {
   externalBrowser?: boolean
   inspectionDisabled?: boolean
   serviceControl?: ServiceStatusControl
+  /** 开发工作台统一挂载抽屉，预览入口只负责发出打开请求。 */
+  onOpenPreviewService?: () => void
   /**
    * 外部托管预览的服务状态（历史版本预览用）。
    *
@@ -79,6 +82,7 @@ export default function BrowserPreviewPanel({
   externalBrowser = false,
   inspectionDisabled = false,
   serviceControl,
+  onOpenPreviewService,
   externalServiceStatus,
   application,
   requestKey,
@@ -101,17 +105,19 @@ export default function BrowserPreviewPanel({
   }, [application.menus.items, application.pages, pages])
   const serviceRuntime = serviceControl?.snapshot?.runtime
   const runtimeServiceState = previewServiceState(serviceRuntime)
-  const showServiceEmptyState = shouldShowPreviewServiceEmptyState({
-    hasSnapshot: Boolean(serviceControl?.snapshot),
-    status: runtimeServiceState,
-    externalStatus: externalServiceStatus,
-    frontendStopped: serviceRuntime?.frontend.stoppedByUser
-  })
   const initialPagePath = selectedPagePath || pageOptions[0]?.value || '/'
   const frontendChanging =
     Boolean(serviceControl?.busyLaunchLabel) ||
     serviceControl?.busyStopLayer === 'frontend' ||
     ['restart', 'stop', 'stop_frontend'].includes(serviceRuntime?.maintenance?.action || '')
+  const managedByWorkspace = Boolean(onOpenPreviewService)
+  const currentBaseUrl = managedByWorkspace ? readyPreviewOrigin(serviceRuntime, frontendChanging) : previewBaseUrl
+  const showServiceEmptyState = shouldShowPreviewServiceEmptyState({
+    hasSnapshot: Boolean(serviceControl?.snapshot),
+    status: runtimeServiceState,
+    externalStatus: externalServiceStatus,
+    frontendStopped: serviceRuntime?.frontend.stoppedByUser
+  }) || (managedByWorkspace && !currentBaseUrl)
   const externalUrl = externalBrowser
     ? externalBrowserPreviewUrl({
         runtime: serviceRuntime,
@@ -124,7 +130,7 @@ export default function BrowserPreviewPanel({
     (showServiceEmptyState
       ? 'about:blank'
       : normalizePreviewUrl(requestedUrl || '') ||
-        composePreviewUrl(previewBaseUrl, initialPagePath)) || 'about:blank'
+        composePreviewUrl(currentBaseUrl, initialPagePath)) || 'about:blank'
   const [navigation, setNavigation] = useState(() => ({ history: [initialUrl], index: 0 }))
   const [draftUrl, setDraftUrl] = useState(initialUrl)
   const [selectedPage, setSelectedPage] = useState(initialPagePath)
@@ -177,9 +183,9 @@ export default function BrowserPreviewPanel({
       return
     }
     const readyUrl =
-      serviceRuntime?.status === 'running'
-        ? serviceRuntime.previewUrl || serviceRuntime.frontend.url || previewBaseUrl
-        : previewBaseUrl
+      serviceRuntime?.status === 'running' && !managedByWorkspace
+        ? serviceRuntime.previewUrl || serviceRuntime.frontend.url || currentBaseUrl
+        : currentBaseUrl
     if (!readyUrl) return
     // 运行状态也参与依赖：停服后即使仍使用相同端口，重新启动也必须恢复当前页面。
     setLaunchError('')
@@ -188,7 +194,8 @@ export default function BrowserPreviewPanel({
     )
   }, [
     externalBrowser,
-    previewBaseUrl,
+    currentBaseUrl,
+    managedByWorkspace,
     selectedPage,
     serviceRuntime?.frontend.url,
     serviceRuntime?.previewUrl,
@@ -225,7 +232,7 @@ export default function BrowserPreviewPanel({
   const handlePageChange = (pagePath: string): void => {
     if (externalBrowser) return
     setSelectedPage(pagePath)
-    const targetUrl = composePreviewUrl(previewBaseUrl, pagePath)
+    const targetUrl = composePreviewUrl(currentBaseUrl, pagePath)
     if (!targetUrl) {
       setLaunchError(externalError || '前端服务尚未启动完成，暂时无法预览页面')
       return
@@ -250,23 +257,21 @@ export default function BrowserPreviewPanel({
   }
 
   const showEmptyState = externalBrowser ? !externalUrl : showServiceEmptyState
-  let emptyMessage = '请点击服务状态内的启动服务按钮进行预览'
-  if (externalBrowser && (frontendChanging || runtimeServiceState === 'starting')) {
-    emptyMessage = '正在更新前端服务状态，请稍候'
-  } else if (externalBrowser && runtimeServiceState === 'failed') {
-    emptyMessage = '预览服务启动失败，请打开服务状态查看详情'
-  } else if (runtimeServiceState === 'running') {
-    emptyMessage =
-      externalBrowser && !serviceRuntime?.frontend.stoppedByUser
-        ? '正在等待前端服务就绪，请通过服务状态查看进度'
-        : '前端服务已停止，请通过服务状态重启服务后预览'
-  }
+  const waiting = frontendChanging || runtimeServiceState === 'starting'
+  const failed = runtimeServiceState === 'failed' || Boolean(!serviceControl?.snapshot && serviceControl?.error)
+  const checking = !serviceControl?.snapshot && !failed
+  const emptyTitle = waiting ? '预览服务正在更新' : checking ? '正在读取服务状态'
+    : failed ? '预览服务暂不可用' : '预览服务尚未启动'
+  const emptyMessage = waiting || checking ? '服务就绪后会自动加载当前页面。'
+    : failed ? '请查看服务状态和启动日志。' : '启动应用服务后即可查看当前页面。'
+  /** 开发工作台与顶部入口共用抽屉，其他阶段仍使用面板内的服务控件。 */
+  const openService = onOpenPreviewService ?? (() => serviceControl?.setOpen(true))
 
   return (
     <section
       className={cx('browser-preview-panel', externalBrowser && 'browser-preview-panel--external')}
     >
-      {serviceControl && (
+      {serviceControl && !onOpenPreviewService && (
         <ServiceStatusDrawer
           {...serviceControl}
           frontendOnly={serviceControl.frontendOnly ?? isFrontendOnly}
@@ -280,7 +285,7 @@ export default function BrowserPreviewPanel({
                 aria-label="打开服务状态"
                 className={cx('browser-service-status-button', `is-${serviceBadge.status}`)}
                 disabled={!serviceBadge.interactive}
-                onClick={() => serviceControl?.setOpen(true)}
+                onClick={openService}
               >
                 <span className={cx('browser-service-status-button__icon')}>
                   <CloudServerOutlined />
@@ -404,7 +409,11 @@ export default function BrowserPreviewPanel({
               <span className={cx('browser-preview-service-empty__icon')} aria-hidden="true">
                 <CloudServerOutlined />
               </span>
+              <strong>{emptyTitle}</strong>
               <p>{emptyMessage}</p>
+              {serviceBadge.interactive && <Button type="primary" onClick={openService}>
+                {waiting || checking || failed ? '查看服务状态' : '启动服务'}
+              </Button>}
             </div>
           ) : (
             <iframe
