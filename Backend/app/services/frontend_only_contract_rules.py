@@ -13,6 +13,18 @@ def normalize_external_path(path: str) -> str:
     return normalized if normalized.startswith("/") else "/" + normalized
 
 
+def default_frontend_base_path(expected_path: str) -> str:
+    """从外部 API 路径提取前导静态路径段，避免多个单段接口共用根路径 / 冲突。"""
+    normalized = normalize_external_path(expected_path)
+    segments: list[str] = []
+    for segment in normalized.strip("/").split("/"):
+        part = segment.strip()
+        if not part or "{" in part or "}" in part:
+            break
+        segments.append(part)
+    return "/" + "/".join(segments) if segments else "/"
+
+
 def _canonical_field_key(name: str) -> str:
     """折叠下划线与大小写，用于识别外部 API 原始字段被擅自改写为驼峰的情况。"""
     return re.sub(r"[_-]+", "", str(name or "")).casefold()

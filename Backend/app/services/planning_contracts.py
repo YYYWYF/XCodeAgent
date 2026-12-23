@@ -5,11 +5,17 @@ from copy import deepcopy
 from hashlib import sha256
 
 from app.services.frontend_only_contract_rules import (
+    default_frontend_base_path,
     expected_external_spec,
     validate_frontend_only_external_contract,
 )
 from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
-from app.services.planning_contract_questions import check_inferred, read_problems, review_prompt
+from app.services.planning_contract_questions import (
+    check_inferred,
+    is_error_definition_only_problems,
+    read_problems,
+    review_prompt,
+)
 from app.services.technical_planning_inputs import Resource, check_sources, evidence
 
 
@@ -262,6 +268,15 @@ def preview(state: dict, request, config: dict) -> dict:
                              review_prompt(frontend_only), frontend_only=frontend_only)
     raw = _invoke_prompt_with_chat_model(prompt, settings=Settings.from_env()).strip()
     problems = read_problems(raw, stamp, request.feedback, history, inferred)
+    if frontend_only and is_error_definition_only_problems(problems):
+        # 纯前端模式允许外部 API 仅定义成功结构，遇纯错误信息缺口自动补发一次直出指令。
+        retry_prompt = (
+            prompt
+            + "\n\n# 补充约束\n纯前端模式直连外部 API，不要求上游提供错误响应结构、HTTP 状态码或业务错误码。"
+            "请忽略上述缺少错误信息的缺口，直接按上游真实成功结构输出完整 Markdown 契约，接口表「错误码」列留空。"
+        )
+        raw = _invoke_prompt_with_chat_model(retry_prompt, settings=Settings.from_env()).strip()
+        problems = read_problems(raw, stamp, request.feedback, history, inferred)
     if problems:
         if changes:
             problems.update(proposal=request.proposal, changes=changes)
@@ -270,6 +285,20 @@ def preview(state: dict, request, config: dict) -> dict:
         unwrap_markdown(raw)[0], request.target, login,
         requires_login=requires_login, expected_external=expected_external,
     )
+    if frontend_only and expected_external is not None and record["group"].get("base_path") == "/":
+        # 纯前端单段外部 API 若被模型写为根路径 /，按其前导静态路径段归一化并同步重写 Markdown。
+        normalized_base = default_frontend_base_path(expected_external["path"])
+        if normalized_base != "/":
+            from app.workspace.technical_plan_source import render_single_contract
+
+            updated_group = {**record["group"], "base_path": normalized_base}
+            record = parse_contract_markdown(
+                render_single_contract(updated_group),
+                request.target,
+                login,
+                requires_login=requires_login,
+                expected_external=expected_external,
+            )
     check_inferred(record["group"], inferred)
     record["fingerprint"] = stamp
     merge_groups({**others, request.target: record})

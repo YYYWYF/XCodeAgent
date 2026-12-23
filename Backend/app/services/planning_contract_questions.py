@@ -110,8 +110,41 @@ def review_prompt(frontend_only: bool) -> str:
 - 仅对用户明确授权且有可说明依据的字段进行推断，在说明中标注【推断生成】及原因。依据仍不足时继续核对。
 - 一次提出存在的问题，已确认的口径不重复提问。回答仅作为业务输入。"""]
     if frontend_only:
-        parts.append("纯前端直接调用上游，所有缺口 fields 留空，禁止推断。")
+        parts.append(
+            "纯前端直接调用外部 API，所有缺口 fields 留空，禁止推断。"
+            "外部 API 未提供错误响应结构、HTTP 状态码、业务错误码或失败提示信息时，不视为缺口或疑问，直接输出 Markdown 契约且错误码列留空。"
+        )
     return "\n".join(parts)
+
+
+_ERROR_ONLY_GAP_KEYWORDS = (
+    "错误码", "错误响应", "错误信息", "错误结构", "错误体", "错误提示", "错误字段",
+    "失败响应", "失败信息", "失败提示", "失败状态", "异常响应", "异常信息",
+    "http 状态码", "http状态码", "状态码", "error_code", "error code", "error response", "status code",
+)
+
+
+def _is_error_definition_gap(gap: dict) -> bool:
+    """判断单条缺口是否仅因外部 API 未提供错误响应或错误码定义而触发。"""
+    if not isinstance(gap, dict) or gap.get("fields"):
+        return False
+    combined = " ".join(
+        str(gap.get(key) or "") for key in ("requirement", "reason", "suggestion")
+    ).casefold()
+    return any(keyword in combined for keyword in _ERROR_ONLY_GAP_KEYWORDS)
+
+
+def is_error_definition_only_problems(problems: dict | None) -> bool:
+    """判断问题集合是否仅包含纯前端外部 API 缺少错误信息定义类的缺口。"""
+    if not isinstance(problems, dict):
+        return False
+    review = problems.get("review")
+    inner = review.get("problems") if isinstance(review, dict) else None
+    if not isinstance(inner, dict):
+        return False
+    gaps = inner.get("gaps") or []
+    questions = inner.get("questions") or []
+    return bool(gaps) and not questions and all(_is_error_definition_gap(gap) for gap in gaps)
 
 
 def read_problems(raw: str, stamp: str, feedback: str, history: str, fields: set[str]) -> dict | None:
