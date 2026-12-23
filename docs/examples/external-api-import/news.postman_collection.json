@@ -1,0 +1,176 @@
+{
+  "info": {
+    "name": "苏州分行 · 多服务集合",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://news-sz.example.com",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "新闻分类",
+      "item": [
+        {
+          "name": "查询分类",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/portal/categories?enabled=true",
+            "header": [
+              {
+                "key": "X-Branch-Id",
+                "value": "3201"
+              }
+            ]
+          },
+          "response": [
+            {
+              "name": "成功",
+              "originalRequest": {
+                "method": "GET",
+                "url": "{{baseUrl}}/portal/categories?enabled=true",
+                "header": [
+                  {
+                    "key": "X-Branch-Id",
+                    "value": "3201"
+                  }
+                ]
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "[\n  {\n    \"id\": 10,\n    \"name\": \"公告\"\n  }\n]"
+            }
+          ]
+        },
+        {
+          "name": "新增分类",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/portal/categories",
+            "header": [
+              {
+                "key": "X-Branch-Id",
+                "value": "3201"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"活动\",\n  \"sort\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "成功",
+              "originalRequest": {
+                "method": "POST",
+                "url": "{{baseUrl}}/portal/categories",
+                "header": [
+                  {
+                    "key": "X-Branch-Id",
+                    "value": "3201"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"活动\",\n  \"sort\": 2\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"id\": 11,\n  \"name\": \"活动\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "其他服务",
+      "item": [
+        {
+          "name": "查询编辑人员",
+          "request": {
+            "method": "GET",
+            "url": "https://users.example.com/editors/:id",
+            "header": [
+              {
+                "key": "X-Branch-Id",
+                "value": "3201"
+              }
+            ]
+          },
+          "response": [
+            {
+              "name": "成功",
+              "originalRequest": {
+                "method": "GET",
+                "url": "https://users.example.com/editors/:id",
+                "header": [
+                  {
+                    "key": "X-Branch-Id",
+                    "value": "3201"
+                  }
+                ]
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"id\": 8,\n  \"name\": \"李明\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "查询归档记录",
+          "request": {
+            "method": "GET",
+            "url": "{{archiveUrl}}/archives?page=1",
+            "header": [
+              {
+                "key": "X-Branch-Id",
+                "value": "3201"
+              }
+            ]
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

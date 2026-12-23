@@ -1,0 +1,220 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "苏州分行 · 新闻发布",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://staging-news.example.com",
+      "description": "测试环境"
+    }
+  ],
+  "paths": {
+    "/portal/news/{newsId}": {
+      "parameters": [
+        {
+          "name": "newsId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          },
+          "description": "新闻编号"
+        }
+      ],
+      "get": {
+        "summary": "按编号读取新闻",
+        "tags": [
+          "新闻查询"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/News"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "删除新闻",
+        "tags": [
+          "新闻维护"
+        ],
+        "responses": {
+          "204": {
+            "description": "删除成功，无正文"
+          }
+        }
+      }
+    },
+    "/portal/news/{id}/publish": {
+      "post": {
+        "summary": "发布新闻",
+        "tags": [
+          "发布管理"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "新闻编号"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/portal/news/{id}/title": {
+      "patch": {
+        "summary": "局部更新标题",
+        "tags": [
+          "新闻维护"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "新闻编号"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "description": "新闻标题",
+                    "example": "苏州分行服务时间调整"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "News": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "新闻编号",
+            "example": 1001
+          },
+          "title": {
+            "type": "string",
+            "description": "新闻标题",
+            "example": "苏州分行服务时间调整"
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "作者",
+                "example": "办公室"
+              }
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "公告",
+              "苏州"
+            ]
+          }
+        }
+      },
+      "PublishRequest": {
+        "type": "object",
+        "properties": {
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "网站",
+              "手机银行"
+            ]
+          },
+          "notify": {
+            "type": "boolean",
+            "description": "通知订阅者",
+            "example": true
+          }
+        }
+      },
+      "Result": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "description": "操作结果",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "description": "结果描述",
+            "example": "已发布"
+          }
+        }
+      }
+    }
+  }
+}

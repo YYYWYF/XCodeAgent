@@ -658,6 +658,18 @@ API 映射门禁的“确认并检测”使用原 Run 引用。工作台准入�
 
 `debug_service_launcher.py` 通过 `/preview-runtime/run` 的 `restart_backend` 独立启动接口调试的后端，保留前端启动身份和日志。接口调试的诊断绑定后端启动失败证据，修复确认后只重启后端。「页面预览」继续使用联动 `restart`，前后端仍可通过服务状态分别停止。回归入口为 `tests.test_preview_runtime`、`tests.test_internal_api_debug`、`pnpm test:preview-runtime` 和 `pnpm test:service-logs`。
 
+### 外部 API 导入
+
+新增接口的 cURL 页签由 ExternalApiImport/CurlImport.tsx 和 curl.less 上下排列命令与解析结果，CurlCommandEditor.tsx 负责原生文本输入、行号与语法高亮，requests.ts 仅在内存中保留查询参数和请求头的脱敏预览，保存时只提交标准接口定义。顶部可切换已有接口域。解析后接口名称默认留空，用户填写非空名称后才可导入。
+
+外部 API 抽屉的 ExternalDomainPicker.tsx 支持按名称或地址搜索接口域，当前域置顶。接口列表标题行提供配置和新增接口按钮。新增域菜单提供手动创建和从文件导入，空态保留两个独立入口。ExternalApisPane.tsx 展示当前域按请求方法、名称、说明和路径筛选的接口。DataSourcesDrawer 的 new-domain 详情通过 importing 指定 ExternalApiImport/DomainCreate.tsx 的创建方式，切换入口沿用未保存草稿保护。文件导入先展示上传区，解析后显示文件名、格式和接口总数，域名称和唯一有效服务地址直接填入可编辑表单，多地址时由用户选择。更多设置默认折叠，接口清单位于其下。更换文件重新生成草稿。复用 FileImport、preview 和 AddressReview，异域核对与最终地址预览在面板内完成。校验配置走 /data-sources/validate，确认创建时通过 /data-sources/create 一次提交接口域与默认目录中的所选接口，不预建空域。已有域通过 edit-domain 在右侧复用 DomainCreate 表单，保存前重新读取最新请求头和接口目录。被纯前端工程引用的域禁止删除。
+
+新增接口默认进入文件导入。TargetCard.tsx 在弹窗确认后统一切换手动填写、文件和 cURL 的目标域，FileImport.tsx 负责来源文件、分类、状态和当前结果勾选。AddressReview.tsx 仅在地址不一致或无法确认时显示核对区，弹窗按全部选中项预览最终地址。切换目标域或改变勾选后重新确认。
+
+开发阶段的 DataSourcesDrawer 通过 DataSourcesPage/ExternalApiImport/ 提供手动填写、文件导入、cURL 导入。parse.worker.ts 在本地识别单份 Swagger 2.0、OpenAPI 3.0/3.1 或 Postman Collection 2.0/2.1 JSON（2 MB、400 条），swagger.ts 和 requests.ts 转换为现有接口及 JSON 样例。cURL 只解析单条命令文本。model.ts 按选中域计算相对路径、跨目录重复和剩余容量，AddressReview.tsx 对多来源、地址不符或缺失的选择要求用户复核，不修改域设置。
+
+service/dataSources.ts 使用独立 AG-UI 动作 POST /data-sources/import-external-operations。Backend/app/routes/data_sources.py 和 protocols/data_sources.py 负责注册、能力发布与动作生命周期，services/external_api_import.py 接收 workspaceRoot、sourceId、directoryId、baseUrl 和 operations，锁内核验域地址、默认目录、接口身份和容量后统一追加，返回 dataSources.catalog。原始文件和命令不提交，不新增存储格式。
+
 ## Update Policy
 
 Update this index in the same change when a code change:

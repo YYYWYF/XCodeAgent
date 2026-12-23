@@ -1,0 +1,183 @@
+// 仅扩展新建面板，接口详情和数据库抽屉保持原宽度。
+.source-drawer-stack.with-detail:has(.external-import) {
+  width: min(1380px, calc(100% - 68px));
+  .source-drawer-list { flex: 0 0 420px; }
+  .source-drawer-detail { flex: 1; width: auto; container-type: inline-size; }
+  .source-drawer-detail > .source-drawer-operation-header {
+    background: var(--wb-canvas); border: 0; padding: 20px 24px 4px; min-height: 0; margin: 0;
+    .source-operation-header-icon { width: 38px; height: 38px; border: 0; small { display: none; } }
+  }
+  .source-detail-content { padding: 0; overflow: hidden; scrollbar-gutter: auto; }
+  .source-detail-content > .ant-spin-nested-loading,
+  .source-detail-content > .ant-spin-nested-loading > .ant-spin-container { height: 100%; }
+  @media (max-width: 1150px) { max-width: 960px; }
+}
+
+.source-drawer-detail .external-import {
+  display: flex; flex-direction: column; height: 100%; min-height: 0;
+  --import-padding: 24px;
+  color: var(--wb-text);
+  overflow-wrap: anywhere;
+  [hidden] { display: none !important; }
+  fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+  fieldset:disabled { pointer-events: none; }
+  .ant-tabs-tab, .ant-btn-text, .ant-input, .ant-select { color: var(--wb-text); }
+  .ant-tabs-tab:hover, .ant-tabs-tab-active .ant-tabs-tab-btn, .ant-btn-link { color: var(--wb-accent); }
+  .ant-tabs-ink-bar { background: var(--wb-accent); }
+  .ant-tabs-nav::before { border-color: var(--wb-border); }
+  .ant-btn-primary:not(:disabled), .ant-checkbox-checked:not(.ant-checkbox-disabled) .ant-checkbox-inner {
+    background: var(--wb-accent); border-color: var(--wb-accent);
+  }
+  .ant-btn-primary:not(:disabled):hover { background: var(--wb-accent-hover); }
+  .ant-btn:disabled { color: var(--wb-text-secondary); background: var(--wb-surface-subtle); border-color: var(--wb-border); }
+  .ant-input, .ant-input-affix-wrapper, .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+    background: var(--wb-canvas); color: var(--wb-text); border-color: var(--wb-border);
+    &:hover, &:focus, &:focus-within { border-color: var(--wb-accent); }
+  }
+  .ant-input::placeholder, .ant-select-arrow, .ant-input-clear-icon { color: var(--wb-text-tertiary); }
+  .ant-alert { margin: 12px 0; background: var(--wb-surface); border-color: var(--wb-border-strong); }
+  .ant-alert-message, .ant-checkbox-wrapper { color: var(--wb-text); }
+  .ant-tabs { flex: none; }
+  .ant-tabs-nav { margin: 0; padding: 0 var(--import-padding); }
+  .ant-tabs-tab { font-size: 15px; }
+  .ant-tabs-tab-active { font-weight: 600; }
+  .import-body {
+    flex: 1; min-height: 0; padding: 22px var(--import-padding); overflow: auto;
+    scrollbar-color: var(--wb-border-strong) transparent; scrollbar-width: thin;
+  }
+  .import-heading, .import-identity, .import-tools, .import-filters, .import-urls, .import-footer {
+    display: flex; align-items: center; gap: 10px;
+  }
+  .import-heading {
+    justify-content: space-between; flex-wrap: wrap; gap: 4px;
+    color: var(--wb-text-secondary); font-size: 13px;
+    .ant-btn-link { padding: 0; height: auto; font-size: 13px; }
+    .ant-btn-link:hover { text-decoration: underline; color: var(--wb-accent-hover); }
+  }
+  .import-pair { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+  .import-card {
+    min-width: 0; padding: 14px 17px; border: 1px solid var(--wb-border);
+    background: var(--wb-surface-subtle); border-radius: 11px;
+  }
+  .import-domain { background: var(--wb-accent-soft); border-color: var(--wb-accent-border); }
+  .import-body > .import-domain { margin-bottom: 18px; }
+  .import-file { cursor: pointer; &:hover, &:focus-within { border-color: var(--wb-accent); } }
+  .import-identity {
+    margin: 7px 0 4px; font-size: 16px; gap: 8px;
+    .anticon { color: var(--wb-accent); }
+    strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+  .import-direction {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    font: 600 18px/1 Consolas, monospace; color: var(--wb-accent);
+  }
+  small { display: block; color: var(--wb-text-secondary); font-size: 13px; }
+  code { font: 13px/1.5 Consolas, monospace; overflow-wrap: anywhere; }
+  .import-tools { margin: 23px 0 13px; flex-wrap: wrap; strong { font-size: 16px; } }
+  .import-count {
+    background: var(--wb-accent-soft); color: var(--wb-accent); font-size: 13px;
+    font-weight: 600; border-radius: 7px; padding: 1px 8px;
+  }
+  .import-filters {
+    margin-left: auto;
+    .ant-input-affix-wrapper { width: 222px; height: 36px; border-radius: 7px; }
+    .ant-input-prefix { margin-right: 8px; color: var(--wb-text-tertiary); }
+    .ant-select { width: 118px; }
+    .ant-select-single .ant-select-selector { height: 36px; align-items: center; border-radius: 7px; }
+  }
+  .import-list {
+    max-height: 40vh; overflow: auto; border: 1px solid var(--wb-border); border-radius: 10px;
+    scrollbar-color: var(--wb-border-strong) transparent; scrollbar-width: thin;
+  }
+  table { width: 100%; border-spacing: 0; table-layout: fixed; }
+  th, td { padding: 0 7px; text-align: left; }
+  th { position: sticky; top: 0; z-index: 1; background: var(--wb-surface-subtle); height: 40px; font-size: 13px; font-weight: 500; }
+  td { border-top: 1px solid var(--wb-border); height: 54px; padding-block: 9px; }
+  th, td:nth-child(5) { color: var(--wb-text-secondary); }
+  th:first-child, td:first-child { width: 44px; text-align: center; }
+  th:nth-child(2) { width: 12%; }
+  th:nth-child(3) { width: 31%; }
+  th:nth-child(5) { width: 15%; }
+  th:last-child { width: 16%; }
+  tbody tr:hover { background: var(--wb-surface-hover); }
+  .import-method {
+    display: inline-block; min-width: 51px; text-align: center; font: bold 12px/23px "Segoe UI", sans-serif;
+    border-radius: 5px; padding: 0 5px; color: var(--wb-accent); background: var(--wb-accent-soft);
+    &[data-method="GET"] { color: var(--wb-code-add-text); background: var(--wb-code-add); }
+    &[data-method="POST"] { color: var(--source-api-delete-text); background: var(--source-api-delete-fill); }
+    &[data-method="DELETE"] { color: var(--wb-code-delete-text); background: var(--wb-code-delete); }
+  }
+  .import-status {
+    color: var(--wb-text-secondary); font-size: 13px;
+    &::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 2px; background: currentColor; }
+    &[data-status="可导入"] { color: var(--wb-code-add-text); }
+    &[data-status="需核对"], &[data-status="待配置地址"] { color: var(--wb-warning); }
+    &[data-status="无法导入"] { color: var(--wb-danger); }
+  }
+  .import-address {
+    margin-top: 18px; display: flex; gap: 11px; padding: 14px 16px; border-radius: 10px;
+    background: color-mix(in srgb, var(--wb-warning) 7%, var(--wb-canvas));
+    border: 1px solid color-mix(in srgb, var(--wb-warning) 35%, var(--wb-border));
+    > .anticon { font-size: 19px; margin-top: 2px; color: var(--wb-warning); }
+    > div { flex: 1; min-width: 0; }
+    strong { color: var(--wb-warning); font-size: 14px; }
+    .ant-checkbox-wrapper { color: var(--wb-text); }
+  }
+  .import-urls {
+    flex-wrap: wrap; font-size: 13px; color: var(--wb-text-secondary); margin: 6px 0 11px;
+    code { color: var(--wb-text); }
+  }
+  textarea, pre { font-family: monospace; margin-bottom: 10px; }
+  pre { max-height: 200px; overflow: auto; white-space: pre-wrap; }
+  .import-footer {
+    flex: none; padding: 16px var(--import-padding); border-top: 1px solid var(--wb-border);
+    > div { margin-right: auto; display: flex; flex-wrap: wrap; column-gap: 16px; align-items: baseline;
+      b { margin-inline: 4px; color: var(--wb-accent); }
+      span { color: var(--wb-text-secondary); font-size: 13px; }
+    }
+    .ant-btn { height: 38px; border-radius: 7px; padding-inline: 18px; }
+  }
+  .import-dialog {
+    .ant-modal-content, .ant-modal-header { border-radius: 12px; background: var(--wb-canvas); color: var(--wb-text); }
+    .ant-modal-title, .ant-modal-close { color: var(--wb-text); }
+    .ant-modal-header, .ant-modal-footer { border-color: var(--wb-border); }
+    .ant-modal-body { max-height: 50vh; overflow: auto; }
+    .ant-select { width: 100%; margin-bottom: 8px; }
+    .import-url + .import-url { margin-top: 16px; }
+  }
+  .ant-btn-default:not(:disabled) { color: var(--wb-text); border-color: var(--wb-border); background: var(--wb-canvas); }
+  .ant-btn-default:not(:disabled):hover { color: var(--wb-accent); border-color: var(--wb-accent); }
+  :focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
+}
+
+// 根据详情栏实际宽度折叠，左边的接口列表展开时同样适用。
+@container (max-width: 760px) {
+  .source-drawer-detail .external-import {
+    --import-padding: 16px;
+    .import-pair { grid-template-columns: 1fr; gap: 10px; }
+    .import-direction { display: none; }
+    .import-card { padding: 10px 14px; }
+    .import-identity { margin: 3px 0; }
+    .import-filters {
+      width: 100%; flex-wrap: wrap;
+      .ant-input-affix-wrapper { width: 100%; }
+      .ant-select { flex: 1; min-width: 100px; }
+    }
+    table, thead, tbody { display: block; }
+    thead { position: sticky; top: 0; z-index: 1; background: var(--wb-surface-subtle); }
+    tr {
+      display: grid; grid-template-columns: 34px 68px minmax(0, 1fr) 84px; align-items: center;
+      padding: 8px 4px; border-top: 1px solid var(--wb-border);
+      > :nth-child(n) { position: static; width: auto; height: auto; padding: 3px; border: 0; }
+      > td:nth-child(3) { grid-row: 2; grid-column: 2 / -1; }
+      > :nth-child(5), > th:nth-child(3) { display: none; }
+      > td[colspan] { grid-column: 1 / -1; }
+    }
+    .import-urls { display: grid; gap: 2px; .anticon { display: none; } }
+    .import-footer {
+      font-size: 13px; gap: 8px; flex-wrap: wrap;
+      > div { display: block; span { display: block; } }
+      .ant-btn { padding-inline: 12px; }
+    }
+  }
+}

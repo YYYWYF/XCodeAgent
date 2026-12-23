@@ -1,4 +1,4 @@
-import { Alert, Button, Input, Select } from 'antd'
+import { Alert, Input, Select } from 'antd'
 import { useEffect, useState, type FormEvent } from 'react'
 import type { DataSourceOperation } from '../../typings'
 import { cx } from '../../utils'
@@ -6,7 +6,7 @@ import { synchronizePathParameters } from './dataSourceOperations'
 
 type Props = {
   saving: boolean
-  onClose: () => void
+  formId: string
   onDirtyChange: (dirty: boolean) => void
   onSave: (operation: DataSourceOperation) => Promise<void>
 }
@@ -14,7 +14,7 @@ type Props = {
 const requestMethods: DataSourceOperation['method'][] = ['GET', 'POST', 'PUT', 'DELETE']
 
 /** 从用户填写的名称、请求方式和路径创建接口。 */
-export default function QuickExternalOperation({ saving, onClose, onDirtyChange, onSave }: Props) {
+export default function QuickExternalOperation({ saving, formId, onDirtyChange, onSave }: Props) {
   const [name, setName] = useState('')
   const [method, setMethod] = useState<DataSourceOperation['method']>()
   const [path, setPath] = useState('')
@@ -45,7 +45,7 @@ export default function QuickExternalOperation({ saving, onClose, onDirtyChange,
       setError(cause instanceof Error ? cause.message : '新增接口失败。')
     }
   }
-  return <form className="source-operation-editor" onSubmit={submit}>
+  return <form id={formId} className="source-operation-editor" onSubmit={submit}>
     {error && <Alert showIcon type="error" message={error} />}
     <div className={cx('data-source-editor-form')}>
       <label><span>接口名称</span><Input autoFocus disabled={saving} required maxLength={128}
@@ -56,10 +56,6 @@ export default function QuickExternalOperation({ saving, onClose, onDirtyChange,
       </label>
       <label><span>路径</span><Input disabled={saving} required maxLength={2048}
         value={path} placeholder="/posts/{id}" onChange={(event) => setPath(event.target.value)} /></label>
-    </div>
-    <div className={cx('data-source-modal-footer')}>
-      <Button disabled={saving} onClick={onClose}>取消</Button>
-      <Button htmlType="submit" loading={saving} type="primary">保存</Button>
     </div>
   </form>
 }

@@ -3,6 +3,7 @@ import type { AgentSubscriber } from '@ag-ui/client'
 import type { Message } from '@ag-ui/core'
 import type {
   DataSourceCatalog,
+  DataSourceOperation,
   DataSourceValidation,
   DatabaseDataSourceInput,
   ExternalApiDataSourceInput
@@ -23,6 +24,7 @@ type DataSourceAction =
   | 'database_columns'
   | 'database_rows' | 'database_operations'
   | 'external_operation'
+  | 'import_external_operations'
   | 'selected_tables' | 'add_tables' | 'remove_tables' | 'references'
 
 /** 已添加表只保存资源身份，不复制连接凭据或字段结构。 */
@@ -168,6 +170,16 @@ export async function runDataSourceAction(
     throw new AgUiBusinessError(dataSources.error?.message || '数据源操作失败。')
   }
   return dataSources
+}
+
+/** 提交已复核的相对路径和参数，域地址仅作为并发校验条件。 */
+export async function importExternalOperations(workspaceRoot: string, sourceId: string, directoryId: string,
+  baseUrl: string, operations: DataSourceOperation[]): Promise<DataSourceCatalog> {
+  const result = await runDataSourceAction(workspaceRoot, 'import_external_operations',
+    { sourceId, directoryId, baseUrl, operations }, '导入已选择的外部接口。')
+  const catalog = requireCatalog(result)
+  notifyDataSourcesChanged(workspaceRoot)
+  return catalog
 }
 
 function requireCatalog(payload: DataSourcesPayload): DataSourceCatalog {

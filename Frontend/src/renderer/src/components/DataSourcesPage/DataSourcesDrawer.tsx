@@ -1,5 +1,5 @@
 import { confirmWorkspaceAction } from '../workspaceDialogs'
-import { ApiOutlined, CloseOutlined, DatabaseOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, TableOutlined } from '@ant-design/icons'
+import { ApiOutlined, CloseOutlined, DatabaseOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, TableOutlined } from '@ant-design/icons'
 import { Alert, Button, Empty, Input, Spin, Tooltip, message } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
@@ -11,19 +11,24 @@ import { APPLICATION_CONFIG_REFRESHED_EVENT } from '../../service/applicationCon
 import DataSourceEditorModal from './DataSourceEditorModal'
 import ExternalOperationWorkspace, { type OperationDetailTab } from './ExternalOperationWorkspace'
 import type { OperationUpdater } from './operationEditorDraft'
-import QuickExternalOperation from './QuickExternalOperation'
+import ExternalOperationCreate from './ExternalApiImport'
+import DomainCreate from './ExternalApiImport/DomainCreate'
+import { importExternalOperations } from '../../service/dataSources'
 import ExternalApisPane, { type ExternalApiListItem } from './ExternalApisPane'
+import ExternalDomainPicker from './ExternalDomainPicker'
 import { AddDatabaseTables, DatabaseTableDetail } from './DatabaseTables'
 import { BuiltinAuthorizationConfigGate } from './BuiltinAuthorizationSection'
 import DatabaseTableTabs from './DatabaseTableTabs'
 import './DataSourcesDrawer.less'
 
 type Detail =
+  | { kind: 'edit-domain'; sourceId: string }
+  | { kind: 'new-domain'; importing: boolean }
   | { kind: 'table'; table: SelectedDataTable }
   | { kind: 'operation'; sourceId: string; directoryId: string; operationId?: string; operation?: DataSourceOperation }
   | { kind: 'empty-operation' }
 type DrawerMode = 'database' | 'external_api'
-type OperationWrite = { create: DataSourceOperation } | { id: string; update: OperationUpdater }
+type OperationWrite = { sourceId: string; create: DataSourceOperation } | { id: string; update: OperationUpdater }
 type Props = {
   allowDebug?: boolean
   workspaceRoot: string
@@ -52,7 +57,7 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [dirty, setDirty] = useState(false)
-  const [editor, setEditor] = useState<{ createType?: DrawerMode; editing?: DatabaseDataSource | ExternalApiDataSource; open: boolean }>({ open: false })
+  const [editor, setEditor] = useState<{ createType?: 'database'; editing?: DatabaseDataSource; open: boolean }>({ open: false })
   const [addingTables, setAddingTables] = useState(false)
   const requestId = useRef(0)
   const listRequestId = useRef(0)
@@ -82,9 +87,9 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
     setTab((current) => sources.some((source) => source.id === current) ? current : sources[0]?.id || '')
   }, [mode, tabIds])
 
-  /** 切换数据库后清空本地关键词，避免沿用上一连接的筛选而误以为没有表。 */
+  /** 切换数据库或接口域时清空上一数据源的筛选条件。 */
   useEffect(() => {
-    if (mode === 'database') setSearch('')
+    setSearch('')
   }, [mode, tab])
 
   /** 重新读取服务器事实，关闭后的响应不再写入界面。 */
@@ -150,6 +155,11 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
   /** 收起详情时取消在途响应，保持一级列表位置。 */
   const closeDetail = (): void => { requestId.current += 1; setDetail(undefined); setFullSource(undefined); setDetailLoading(false); setDirty(false) }
 
+  /** 从空态和域页签打开同一个内嵌创建面板，取消早先的详情加载。 */
+  const openNewDomain = (importing: boolean): void => guard(() => {
+    closeDetail(); setError(''); setEditor({ open: false }); setDetail({ kind: 'new-domain', importing })
+  })
+
   /** 打开接口前按需读取完整域名，列表摘要绝不作为保存输入。 */
   const openOperation = async (sourceId: string, directoryId: string, operationId?: string): Promise<void> => {
     const id = ++requestId.current
@@ -185,37 +195,64 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
     } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : '连接详情读取失败。') }
     finally { if (mounted.current) setLoading(false) }
   }
-  /** 读取完整接口域后打开域设置，避免用列表摘要覆盖域内接口。 */
+  /** 读取完整域配置，列表摘要不能作为更新输入。 */
+  const readDomain = async (sourceId: string): Promise<ExternalApiDataSource> => {
+    const response = await requestDataSourceDetails(workspaceRoot, sourceId)
+    const current = response.sources.find((item): item is ExternalApiDataSource => item.type === 'external_api' && item.id === sourceId)
+    if (!current) throw new Error('接口域不存在，请刷新。')
+    return current
+  }
+  /** 在右侧加载域配置，关闭或切换详情后忽略旧响应。 */
   const openDomain = async (source: ExternalApiDataSource): Promise<void> => {
-    setLoading(true); setError('')
+    closeDetail()
+    const id = requestId.current
+    setDetail({ kind: 'edit-domain', sourceId: source.id })
+    setDetailLoading(true); setError('')
     try {
-      const response = await requestDataSourceDetails(workspaceRoot, source.id)
-      const current = response.sources.find((item): item is ExternalApiDataSource => item.type === 'external_api' && item.id === source.id)
-      if (!current) throw new Error('接口域不存在，请刷新。')
-      if (mounted.current) setEditor({ createType: 'external_api', open: true, editing: current })
-    } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : '接口域详情读取失败。') }
-    finally { if (mounted.current) setLoading(false) }
+      const current = await readDomain(source.id)
+      if (id === requestId.current) setFullSource(current)
+    } catch (reason) {
+      if (id !== requestId.current) return
+      closeDetail()
+      setError(reason instanceof Error ? reason.message : '接口域详情读取失败。')
+    } finally { if (id === requestId.current) setDetailLoading(false) }
   }
   /** 保存数据库连接或接口域，并将页签定位到服务端返回的目标资源。 */
   const saveSource = async (source: DatabaseDataSourceInput | ExternalApiDataSourceInput): Promise<void> => {
     setSaving(true)
     try {
       const previousIds = new Set(catalog.sources.map((item) => item.id))
-      const next = editor.editing ? await updateDataSource(workspaceRoot, source) : await createDataSource(workspaceRoot, source)
+      // 配置期间左侧仍可删除接口，保存前只把表单字段合并到最新目录和请求头上。
+      const editingDomain = source.type === 'external_api' && detail?.kind === 'edit-domain'
+      const latest = editingDomain ? await readDomain(detail.sourceId) : undefined
+      const updatedDomain = latest && source.type === 'external_api'
+        ? { ...source, id: latest.id, headers: latest.headers, directories: latest.directories } : undefined
+      const next = updatedDomain
+        ? await updateDataSource(workspaceRoot, updatedDomain)
+        : editor.editing ? await updateDataSource(workspaceRoot, source) : await createDataSource(workspaceRoot, source)
       const selected = next.sources.find((item) => item.id === source.id)
         || next.sources.find((item) => item.type === source.type && !previousIds.has(item.id))
         || next.sources.find((item) => item.type === source.type)
-      // 数据库定位信息可能改变表清单，保存后统一从服务端刷新最新投影。
-      closeDetail(); setCatalog(next); setEditor({ open: false }); setTab(selected?.id || '')
-      message.success(source.type === 'external_api' ? '接口域已保存' : '连接配置已保存')
+      setCatalog(next)
+      if (updatedDomain) {
+        // 保留配置面板。列表摘要没有完整超时和目录信息，使用实际提交的配置更新编辑基准。
+        setFullSource(updatedDomain)
+        setDirty(false)
+      } else {
+        closeDetail(); setEditor({ open: false }); setTab(selected?.id || '')
+      }
+      const imported = source.type === 'external_api' && detail?.kind === 'new-domain' && !editor.editing
+        ? source.directories.flatMap(directory => directory.operations).length : 0
+      if (detail?.kind === 'new-domain') setSearch('')
+      message.success(imported ? '已创建接口域并导入 ' + imported + ' 条接口' : source.type === 'external_api' ? '接口域已保存' : '连接配置已保存')
       // 若更新了纯前端工程当前引用的接口域，通知工作台刷新 application.json 中的最新 backendUrl。
-      if (source.type === 'external_api' && editor.editing && source.id && source.id === referencedExternalApiId) {
+      if (editingDomain && source.id && source.id === referencedExternalApiId) {
         window.dispatchEvent(new CustomEvent(APPLICATION_CONFIG_REFRESHED_EVENT, { detail: { workspaceRoot } }))
       }
       await load()
     } finally { setSaving(false) }
   }
-  /** 将 AG-UI 检测原始结果交给配置弹窗，静态校验不冒充连接成功。 */
+  /** 将 AG-UI 检测原始结果交给配置表单，静态校验不冒充连接成功。 */
   const validate = async (source: DatabaseDataSourceInput | ExternalApiDataSourceInput): Promise<DataSourceValidation> => {
     setSaving(true)
     try { return await validateDataSource(workspaceRoot, source) }
@@ -235,29 +272,33 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
       message.warning(REFERENCED_DOMAIN_DELETE_MESSAGE)
       return
     }
+    const id = requestId.current
     try {
       const refs = await requestSourceReferences(workspaceRoot, source.id)
+      // 引用查询返回前用户可能已切换到其他详情。
+      if (id !== requestId.current) return
       confirmWorkspaceAction({
         title: `删除接口域 ${source.name}？`,
         content: `将同时删除该域下的接口配置，不会自动删除正式映射。${refs.length ? `关联接口：${refs.join('、')}` : '暂无正式映射引用。'}`,
         okText: '删除域', cancelText: '取消', okButtonProps: { danger: true },
         onOk: async () => {
+          if (id !== requestId.current) return
+          setSaving(true)
           try {
             setCatalog(await deleteDataSource(workspaceRoot, source.id))
-            setEditor({ open: false })
             closeDetail()
             await load()
           } catch (reason) {
             message.error(reason instanceof Error ? reason.message : '删除接口域失败。')
-          }
+          } finally { setSaving(false) }
         },
       })
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '读取引用失败。') }
+    } catch (reason) { if (id === requestId.current) setError(reason instanceof Error ? reason.message : '读取引用失败。') }
   }
   /** 从最新完整域名创建接口或合并当前页的保存范围，保留同目录中的其他配置。 */
   const saveOperation = async (directoryId: string, change: OperationWrite): Promise<DataSourceOperation> => {
     if (detail?.kind !== 'operation') throw new Error('请重新打开接口详情。')
-    const sourceId = detail.sourceId
+    const sourceId = 'create' in change ? change.sourceId : detail.sourceId
     setSaving(true)
     try {
       const response = await requestDataSourceDetails(workspaceRoot, sourceId)
@@ -278,9 +319,27 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
       setCatalog(await updateDataSource(workspaceRoot, savedSource))
       setFullSource(savedSource)
       setDetail({ kind: 'operation', sourceId, directoryId, operationId: next.id, operation: next })
-      if ('create' in change) setDirty(false)
+      if ('create' in change) { setTab(sourceId); setDirty(false) }
       message.success('接口已保存')
       return next
+    } finally { setSaving(false) }
+  }
+  /** 导入成功使用后端生成的正式结构打开首条接口，冲突时刷新域摘要并保留草稿。 */
+  const importOperations = async (domain: ExternalApiDataSource, directoryId: string, operations: DataSourceOperation[]): Promise<void> => {
+    setSaving(true)
+    try {
+      const next = await importExternalOperations(workspaceRoot, domain.id, directoryId, domain.baseUrl, operations)
+      const source = next.sources.find((item): item is ExternalApiDataSource => item.type === 'external_api' && item.id === domain.id)
+      const operation = source?.directories.find(item => item.id === directoryId)?.operations.find(item => item.id === operations[0].id)
+      if (!mounted.current) return
+      setCatalog(next); setTab(domain.id); setDirty(false); setOperationTab('basic')
+      setFullSource(source)
+      if (operation) setDetail({ kind: 'operation', sourceId: domain.id, directoryId, operationId: operation.id, operation })
+      else await openOperation(domain.id, directoryId, operations[0].id)
+      message.success('已导入 ' + operations.length + ' 条外部 API')
+    } catch (cause) {
+      if (mounted.current) void load()
+      throw cause
     } finally { setSaving(false) }
   }
   /** 从列表条目确定删除目标；删掉其他接口时保留当前详情和草稿。 */
@@ -328,13 +387,26 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
   }
   const allOperations = (mode === 'external_api' && activeExternal ? [activeExternal] : []).flatMap((source) => source.directories.flatMap((directory) => directory.operations.map((operation) => ({ source, directory, operation }))))
   const operations = allOperations
-    .filter(({ source, operation }) => `${operation.name} ${operation.description || ''} ${operation.path} ${source.name}`.toLowerCase().includes(search.toLowerCase()))
+    .filter(({ operation }) => [operation.method, operation.name, operation.description, operation.path]
+      .some(value => value?.toLowerCase().includes(search.trim().toLowerCase())))
   const allVisibleTables = tables.filter((table) => mode === 'database' && table.sourceId === tab)
   // 只筛选已加载的表名和说明，不随输入调用服务端，也不改变右侧已选表详情。
   const tableKeyword = search.trim().toLowerCase()
   const visibleTables = allVisibleTables.filter((table) => `${table.table} ${table.description || ''}`.toLowerCase().includes(tableKeyword))
   const isBuiltinDatabase = mode === 'database' && database?.mode === 'builtin'
-  const showSearch = mode === 'external_api' ? allOperations.length >= 5 : database?.mode === 'builtin' || allVisibleTables.length >= 5
+  const domainActions = <div className="source-domain-actions">
+    <Tooltip title="新增接口域"><span>
+      <Button type={externals.length ? 'text' : 'primary'} aria-label="新增接口域" icon={<PlusOutlined />}
+        disabled={saving || (detail?.kind === 'new-domain' && !detail.importing)} onClick={() => openNewDomain(false)}>
+        {externals.length ? null : '新增接口域'}
+      </Button>
+    </span></Tooltip>
+    <Button type="text" aria-label="从文件导入接口域" icon={<ImportOutlined />}
+      disabled={saving || (detail?.kind === 'new-domain' && detail.importing)} onClick={() => openNewDomain(true)}>
+      从文件导入
+    </Button>
+  </div>
+  const showSearch = mode === 'external_api' ? !!activeExternal : database?.mode === 'builtin' || allVisibleTables.length >= 5
   const selectedOperationDirectory = detail?.kind === 'operation' ? fullSource?.directories.find((directory) => directory.id === detail.directoryId) : undefined
   const selectedOperation = detail?.kind === 'operation' ? detail.operation : undefined
 
@@ -350,19 +422,34 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
   }
 
   return <div ref={rootRef} className={`source-drawer-stack ${detail ? 'with-detail' : ''}`} role="region" aria-label={mode === 'external_api' ? '外部 API' : '数据源'}>
-    <section className={`source-drawer-list ${isBuiltinDatabase ? 'is-builtin-database-list' : ''}`}><header className="source-drawer-header">{mode === 'external_api' ? <ApiOutlined /> : <DatabaseOutlined />}<div><h3>{mode === 'external_api' ? '外部 API' : '数据源'}</h3><p>{mode === 'external_api' ? '已登记的接口域与外部接口，按出入参粒度绑定' : '已接入的数据库连接与数据表，按字段粒度绑定'}</p></div><Button type="text" aria-label="关闭数据来源" icon={<CloseOutlined />} onClick={() => guard(onClose)} /></header>
-      {(mode === 'external_api' ? !externals.length : !databases.length) ? null : <nav className="source-drawer-tabs">{mode === 'external_api' ? <>{externals.map((source) => <button key={source.id} className={tab === source.id ? 'selected' : ''} onClick={() => guard(() => { closeDetail(); setTab(source.id) })}>{source.name}</button>)}<Tooltip title="新增接口域"><span><Button type="text" aria-label="新增接口域" icon={<PlusOutlined />} onClick={() => guard(() => setEditor({ createType: 'external_api', open: true }))} /></span></Tooltip></> : <>{databases.map((source) => <button key={source.id} className={tab === source.id ? 'selected' : ''} onClick={() => guard(() => { closeDetail(); setTab(source.id) })}>{source.name}</button>)}</>}</nav>}
+    <section className={`source-drawer-list ${isBuiltinDatabase ? 'is-builtin-database-list' : ''}`}><header className="source-drawer-header">{mode === 'external_api' ? <ApiOutlined /> : <DatabaseOutlined />}<div><h3>{mode === 'external_api' ? '外部 API' : '数据源'}</h3><p>{mode === 'external_api' ? '管理接口域及外部接口，按出入参绑定应用 API' : '已接入的数据库连接与数据表，按字段粒度绑定'}</p></div><Button type="text" aria-label="关闭数据来源" icon={<CloseOutlined />} onClick={() => guard(onClose)} /></header>
+      {mode === 'database' && databases.length > 0 && <nav className="source-drawer-tabs">
+        {databases.map(source => <button key={source.id} className={tab === source.id ? 'selected' : ''}
+          onClick={() => guard(() => { closeDetail(); setTab(source.id) })}>{source.name}</button>)}
+      </nav>}
       {isBuiltinDatabase &&
         <BuiltinAuthorizationConfigGate key={JSON.stringify([workspaceRoot, database.id])} workspaceRoot={workspaceRoot} />}
       <section className="source-drawer-items" aria-label={isBuiltinDatabase ? '数据表' : undefined}>
-        <div className={`source-drawer-tools ${mode === 'external_api' ? !activeExternal ? 'source-drawer-tools-empty' : '' : !database ? 'source-drawer-tools-empty' : ''}`}>{mode === 'external_api' ? activeExternal ? <div className="source-drawer-tool-row"><span className="source-drawer-static-hint">接口按出入参粒度与应用 API 适配。</span><div className="source-drawer-tool-actions"><Button onClick={() => guard(() => { void openDomain(activeExternal) })}>域设置</Button><Button disabled={!defaultDirectory} type="primary" onClick={() => guard(() => { if (defaultDirectory) void openOperation(activeExternal.id, defaultDirectory.id) })}>新增接口</Button></div></div> : <div className="source-drawer-empty-guide"><span className="source-empty-icon"><ApiOutlined /></span><strong>暂无接口域</strong><span>创建接口域后，可统一配置 Base URL 并管理域下的外部接口。</span><Button icon={<PlusOutlined />} type="primary" onClick={() => setEditor({ createType: 'external_api', open: true })}>新增接口域</Button></div> : database ? <div className="source-drawer-tool-row"><span className="source-drawer-static-hint">{database.mode === 'builtin' ? '数据表' : '数据表按字段粒度参与应用 API 绑定。'}</span><div className="source-drawer-tool-actions">{database.mode === 'builtin' ? <Button type="text" size="small" className="source-drawer-refresh" aria-label="刷新数据表" loading={loading} icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button> : <><Button disabled={loading} onClick={() => guard(() => { void openConnection(database) })}>连接设置</Button>
+        <div className={`source-drawer-tools ${mode === 'external_api' ? !activeExternal ? 'source-drawer-tools-empty' : '' : !database ? 'source-drawer-tools-empty' : ''}`}>{mode === 'external_api' ? activeExternal ?
+          <ExternalDomainPicker current={activeExternal} domains={externals} count={operations.length} disabled={saving || loading}
+            canAdd={!!defaultDirectory} creating={detail?.kind === 'new-domain' ? detail.importing : undefined}
+            onPick={id => guard(() => { closeDetail(); setTab(id) })} onCreate={openNewDomain}
+            onSettings={() => {
+              if (detail?.kind !== 'edit-domain' || detail.sourceId !== activeExternal.id) guard(() => { void openDomain(activeExternal) })
+            }}
+            onAdd={() => guard(() => { if (defaultDirectory) void openOperation(activeExternal.id, defaultDirectory.id) })} />
+          : <div className="source-drawer-empty-guide"><span className="source-empty-icon"><ApiOutlined /></span><strong>暂无接口域</strong><span>可手动创建接口域，或从 Swagger、Postman 文件批量导入接口。</span>{domainActions}</div> : database ? <div className="source-drawer-tool-row"><span className="source-drawer-static-hint">{database.mode === 'builtin' ? '数据表' : '数据表按字段粒度参与应用 API 绑定。'}</span><div className="source-drawer-tool-actions">{database.mode === 'builtin' ? <Button type="text" size="small" className="source-drawer-refresh" aria-label="刷新数据表" loading={loading} icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button> : <><Button disabled={loading} onClick={() => guard(() => { void openConnection(database) })}>连接设置</Button>
           <Button type="primary" disabled={loading || saving} onClick={() => setAddingTables(true)}>添加数据表</Button></>}</div></div> : <div className="source-drawer-empty-guide"><span className="source-empty-icon"><DatabaseOutlined /></span><strong>暂无数据库连接</strong><span className="source-database-empty-description">创建连接后，可检测数据库并添加用于字段绑定的数据表。</span><Button icon={<PlusOutlined />} type="primary" onClick={() => setEditor({ createType: 'database', open: true })}>新增数据库连接</Button></div>}
           {database?.mode === 'builtin' ? <p className="source-drawer-table-hint">表结构在实体中维护。</p> : null}
-          {showSearch ? isBuiltinDatabase ? (
+          {showSearch ? mode === 'external_api' ? (
+            <Input allowClear prefix={<SearchOutlined />} className="source-drawer-search domain-api-search"
+              aria-label="搜索接口" placeholder="搜索接口名称、描述或路径" value={search}
+              onChange={event => setSearch(event.target.value)} />
+          ) : isBuiltinDatabase ? (
             <Input allowClear prefix={<SearchOutlined />} className="source-drawer-search source-drawer-table-search"
               aria-label="搜索数据表" placeholder="搜索表名或说明" value={search}
               onChange={(event) => setSearch(event.target.value)} />
-          ) : <Input.Search allowClear className="source-drawer-search" aria-label={mode === 'external_api' ? '搜索接口' : '搜索数据表'} placeholder={mode === 'external_api' ? '搜索接口名称、说明或路径' : '搜索表名或说明'} value={search} onChange={(event) => setSearch(event.target.value)} /> : null}
+          ) : <Input.Search allowClear className="source-drawer-search" aria-label="搜索数据表" placeholder="搜索表名或说明" value={search} onChange={(event) => setSearch(event.target.value)} /> : null}
         </div>
         {onBackToFieldMapping && <Button className="source-drawer-return" onClick={() => guard(onBackToFieldMapping)}>返回字段映射</Button>}
         {error ? <Alert type="error" message={error} action={<Button onClick={() => {
@@ -370,7 +457,7 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
           else void load()
         }}>重试</Button>} /> : null}
         <Spin spinning={loading}>{mode === 'external_api' ? activeExternal ? <ExternalApisPane
-          items={operations} saving={saving} onOpen={selectOperation} onDelete={(item) => void deleteOperation(item)}
+          items={operations} filtered={!!allOperations.length} saving={saving} onOpen={selectOperation} onDelete={(item) => void deleteOperation(item)}
           selectedId={detail?.kind === 'operation' && detail.sourceId === activeExternal.id ? detail.operationId : undefined}
         /> : null : database ? <div className="source-drawer-rows">
           {visibleTables.map((table) => <button
@@ -392,9 +479,9 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
             onClose={() => guard(closeDetail)}
             onSave={(update) => saveOperation(selectedOperationDirectory.id, { id: selectedOperation.id, update })} />
         : <>
-          <header className={`source-drawer-header ${detail.kind === 'operation' ? 'source-drawer-operation-header' : ''}`}>
+          <header className={`source-drawer-header ${detail.kind !== 'table' && detail.kind !== 'empty-operation' ? 'source-drawer-operation-header' : ''}`}>
             {detail.kind === 'table' ? <TableOutlined /> : <span className="source-operation-header-icon"><ApiOutlined /><small>API</small></span>}
-            <div><h3>{detail.kind === 'table' ? detail.table.table : detail.kind === 'operation' && !detail.operationId ? '新增接口' : '接口详情'}</h3>
+            <div><h3>{detail.kind === 'table' ? detail.table.table : detail.kind === 'edit-domain' ? '配置接口域' : detail.kind === 'new-domain' ? (detail.importing ? '从文件导入接口域' : '新增接口域') : detail.kind === 'operation' && !detail.operationId ? '新增接口' : '接口详情'}</h3>
               {detail.kind === 'table' && <p>{database?.mode === 'builtin' ? '查看表结构、调试数据和操作记录' : '查看数据表及字段信息'}</p>}
             </div>
             <div className="source-drawer-header-actions">
@@ -406,11 +493,20 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
               ? database?.mode === 'builtin'
                 ? <DatabaseTableTabs key={`${detail.table.sourceId}:${detail.table.table}`} workspaceRoot={workspaceRoot} table={detail.table} theme={theme} />
                 : <DatabaseTableDetail workspaceRoot={workspaceRoot} table={detail.table} onRemoved={(next) => { syncManagedTables(next); closeDetail() }} />
+              : detail.kind === 'edit-domain'
+                ? fullSource && <DomainCreate key={detail.sourceId} editing={fullSource} importing={false} domains={externals}
+                    saving={saving} onDirtyChange={setDirty} onClose={() => guard(closeDetail)} onSave={saveSource} onValidate={validate}
+                    deleteDisabledReason={fullSource.id === referencedExternalApiId ? REFERENCED_DOMAIN_DELETE_MESSAGE : undefined}
+                    onDelete={() => void deleteDomain(fullSource)} />
+              : detail.kind === 'new-domain'
+                ? <DomainCreate key={detail.importing ? 'file' : 'manual'} importing={detail.importing} domains={externals} saving={saving} onDirtyChange={setDirty}
+                    onClose={() => guard(closeDetail)} onSave={saveSource} onValidate={validate} />
               : detail.kind === 'empty-operation' ? <Empty className="source-operation-empty" description="请选择接口" />
               : fullSource && !detail.operationId
-                ? <QuickExternalOperation key={`${detail.sourceId}:${detail.directoryId}`} saving={saving}
+                ? <ExternalOperationCreate key={`${detail.sourceId}:${detail.directoryId}`} saving={saving}
+                    initial={fullSource} domains={externals} onImport={importOperations}
                     onClose={() => guard(closeDetail)} onDirtyChange={setDirty}
-                    onSave={async (operation) => { await saveOperation(detail.directoryId, { create: operation }) }} />
+                    onSave={async (sourceId, directoryId, operation) => { await saveOperation(directoryId, { sourceId, create: operation }) }} />
                 : null}
           </Spin></div>
         </>}
@@ -418,15 +514,10 @@ export default function DataSourcesDrawer({ allowDebug, workspaceRoot, theme, mo
     {addingTables && database && <AddDatabaseTables theme={theme} workspaceRoot={workspaceRoot} source={database} selected={tables} onClose={() => setAddingTables(false)} onSaved={syncManagedTables} />}
     <DataSourceEditorModal
       createType={editor.createType}
-      deleteDisabledReason={
-        editor.editing?.type === 'external_api' && referencedExternalApiId && editor.editing.id === referencedExternalApiId
-          ? REFERENCED_DOMAIN_DELETE_MESSAGE
-          : undefined
-      }
       editing={editor.editing}
       open={editor.open}
       onClose={() => setEditor({ open: false })}
-      onDelete={editor.editing ? editor.editing.type === 'external_api' ? () => void deleteDomain(editor.editing as ExternalApiDataSource) : () => void deleteConnection() : undefined}
+      onDelete={editor.editing ? () => void deleteConnection() : undefined}
       saving={saving}
       theme={theme}
       onSave={saveSource}
