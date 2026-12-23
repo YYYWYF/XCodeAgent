@@ -101,7 +101,11 @@ def build_technical_planning_conversation_stream(*, graph, payload: dict[str, An
             config={"configurable": {"thread_id": str(payload.get("threadId") or request.planningThreadId)},
                     "metadata": {"project_id": request.applicationId}})
         intent, message = decision.intent, decision.message
-        if intent == "revise" and not prepared["technical_plan"] and request.conversationTarget is None:
+        from app.services.technical_planning_retry import uses_stepwise_technical_planning
+        if intent == "revise" and uses_stepwise_technical_planning(values):
+            intent = "reply"
+            message = "当前处于分步技术规划流程，请直接点击上方对应步骤修改技术配置、页面/API 清单或 API 契约后重新汇总。"
+        elif intent == "revise" and not prepared["technical_plan"] and request.conversationTarget is None:
             intent, message = "reply", "当前尚无技术规划，请使用上方重试入口重新生成；生成后可以在这里提出修改要求。"
         return AgUiActionResult(message=message, data={
             "intent": intent, "message": message,

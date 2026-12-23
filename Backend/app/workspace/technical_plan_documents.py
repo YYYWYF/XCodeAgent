@@ -12,11 +12,13 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 
 from app.workspace.prd_documents import _replace
 from app.workspace.technical_plan_source import parse_source, render_source
+from app.workspace.technical_plan_tables import table
 from app.workspace.technical_plan_projection import (
     assemble, business, index_bytes as serialize_index, index_for, workflow_state,
 )
 
 LOCK = RLock()
+RESOURCE_SECTION = "\n## 资源引用\n"
 
 
 @dataclass(frozen=True)
@@ -26,12 +28,48 @@ class TechnicalDocument:
     text: str
     index: dict
     plan: dict
-    legacy_digest: str = ""
+    appendix: str = ""
+
+    @property
+    def markdown(self) -> str:
+        """在业务正文后展示由平台校验的数据来源和建表预览。"""
+        return self.text + self.appendix
 
     @property
     def digest(self) -> str:
         """原文字节摘要同时用于编辑和确认时的并发校验。"""
-        return self.legacy_digest or self.index["sourceSha256"]
+        return self.index["sourceSha256"]
+
+
+def append_resource_review(source: str, resources: dict) -> str:
+    """将资源审阅与建表预览写入 Markdown 正文，无需复制到 JSON 索引。"""
+    rows = [{"类型": row["kind"], "数据源": row.get("name"), "表": row.get("table"),
+             "上游接口": " ".join(filter(None, (row.get("method"), row.get("path")))),
+             "应用接口": row.get("apis", []),
+             **({"编排规则": row["rules"]} if row.get("kind") == "compose" else {})}
+            for row in resources.get("resources", [])]
+    designs = {r["ddlKey"]: r for r in resources.get("resources", []) if r.get("ddlKey")}
+    ddl = [{"表": name, "说明": designs.get(name, {}).get("description", ""), "SQL": sql} for name, sql in sorted(resources.get("ddl", {}).items())]
+    fields = [{"表": name, "列": field["name"], "类型": field["type"],
+               "主键": "是" if field.get("primaryKey") else "否", "可空": "否" if field.get("required") else "是",
+               "说明": field.get("description", "")}
+              for name, row in designs.items() for field in row["fields"]]
+    configuration = (
+        [{"工程模式": "纯前端（仅外部 API）"}]
+        if resources.get("frontendOnly")
+        else [{"数据库类型": "模拟数据库" if resources.get("builtin") else "自备数据库",
+               "孺牛用途": resources.get("usage", "")}]
+    )
+    ddl_section = "" if resources.get("frontendOnly") else table("建表 DDL", ddl) + "\n\n"
+    return (source.rstrip() + "\n\n" + table("资源引用", rows) + "\n\n"
+            + (table("目标表结构", fields) + "\n\n" if fields else "")
+            + ddl_section + table("资源配置", configuration) + "\n")
+
+
+def _split_markdown(markdown: str) -> tuple[str, str]:
+    """资源附录随 Markdown 校验，业务编译只读取正式规划章节。"""
+    text, section, remainder = markdown.partition(RESOURCE_SECTION)
+    return text, section + remainder
 
 
 def _validate_paths(path: Path) -> None:
@@ -77,43 +115,38 @@ def read_technical(path: Path, *, index_bytes: bytes | None = None) -> Technical
     with LOCK:
         _validate_paths(path)
         try:
+            source = path.with_suffix(".md").read_bytes()
             raw = path.read_bytes() if index_bytes is None else index_bytes
             index = json.loads(raw, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
-            from app.workspace.legacy_planning import legacy_technical
-            if legacy_technical(path, index):
-                return TechnicalDocument("", index, index, sha256(raw).hexdigest())
-            source = path.with_suffix(".md").read_bytes()
             if not isinstance(index, dict) or not isinstance(index.get("sourceSha256"), str):
                 raise ValueError("技术规划验收索引格式无效。")
-            if path.parent.parent.name == "drafts" and "legacyBaseSha256" in index:
-                formal = path.parents[2] / "plans" / path.name
-                if read_technical(formal).legacy_digest != index["legacyBaseSha256"]:
-                    raise ValueError("旧版技术规划已变化，请重新生成草稿。")
             digest = sha256(source).hexdigest()
             if digest != index["sourceSha256"]:
                 raise ValueError("技术规划原文与索引不一致，请重新审阅。")
             if path.parent.parent.name == "drafts" and index.get("confirmation_status") == "confirmed":
                 raise ValueError("技术规划草稿不能标记为已确认。")
-            text = source.decode("utf-8")
+            markdown = source.decode("utf-8")
+            text, appendix = _split_markdown(markdown)
             plan = assemble(parse_source(text), workflow_state(index), index.get("authorization_manifest"))
             expected = index_for(plan, digest)
             # 只核对原文能派生的业务规则，未参与当前规划的顶层附注不进入执行索引。
             for key, label in (("entities", "实体"), ("api_contracts", "接口"), ("pages", "页面")):
                 if not _same_rules(expected[key], index.get(key)):
                     raise ValueError(f"技术规划原文与校验规则不一致，请重新审阅并确认{label}部分。")
-            return TechnicalDocument(text, expected, plan)
+            return TechnicalDocument(text, expected, plan, appendix)
         except (KeyError, IndexError, TypeError, AttributeError, OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"技术规划原文或索引缺失或损坏：{path.name}") from exc
 
 
 def prepare_technical(plan: dict, text: str | None = None) -> TechnicalDocument:
     """从原文生成索引，比较候选避免未表达的业务约束静默丢失。"""
-    source = render_source(business(plan)) if text is None else text
+    markdown = render_source(business(plan)) if text is None else text
+    source, appendix = _split_markdown(markdown)
     parsed = assemble(parse_source(source), workflow_state(plan), plan.get("authorization_manifest"))
     if parsed != plan:
         raise ValueError("技术规划原文与待保存内容无法完整对应，请检查修改。")
-    digest = sha256(source.encode("utf-8")).hexdigest()
-    return TechnicalDocument(source, index_for(parsed, digest), parsed)
+    digest = sha256(markdown.encode("utf-8")).hexdigest()
+    return TechnicalDocument(source, index_for(parsed, digest), parsed, appendix)
 
 
 def persist_technical(path: Path, plan: dict, *, text: str | None = None,
@@ -126,17 +159,9 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
             if previous.digest != expected_source or (expected_plan is not None and previous.plan != expected_plan):
                 raise ValueError("技术规划草稿已更新，请重新打开当前版本。")
             if draft is not None:
-                text = previous.text or None
+                text = previous.markdown
         document = prepare_technical(plan, text)
-        index = document.index
-        if path.parent.parent.name == "drafts" and path.name == "technical-plan.json":
-            # 旧版原稿只在 JSON 中。将原始字节摘要留在草稿，确认后正式索引无需再依赖它。
-            formal = path.parents[2] / "plans" / path.name
-            if formal.is_file() and not formal.with_suffix(".md").exists():
-                legacy_base = read_technical(formal).legacy_digest
-                if legacy_base:
-                    index = {**index, "legacyBaseSha256": legacy_base}
-        files = {path.with_suffix(".md"): document.text.encode("utf-8"), path: serialize_index(index)}
+        files = {path.with_suffix(".md"): document.markdown.encode("utf-8"), path: serialize_index(document.index)}
         cleanup = [draft, draft.with_suffix(".md")] if draft and draft != path else []
         if cleanup:
             _validate_paths(draft)

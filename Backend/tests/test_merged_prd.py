@@ -102,22 +102,19 @@ class MergedPrdTest(unittest.TestCase):
             action="save", workspaceRoot=self.state["workspace"], spec={"markdown": text, "sourceSha256": digest}))
 
     def test_runiu_link_is_preserved_through_joint_confirmation(self):
-        """孺牛意图由当前配置和原文共同决定，联合确认后可从正式稿恢复。"""
+        """孺牛业务意图由原文决定，确认后改变技术开关不会改写需求。"""
         config_path = self.root / "application.json"
         config = json.loads(config_path.read_bytes())
-        config["auth"] = {"enable": True, "yht": {
-            key: "test-only" for key in ("clientId", "privateKey", "publicKey", "centerPublicKey")
-        }}
-        config["runiu"] = {"enabled": True}
-        config_path.write_text(json.dumps(config), encoding="utf-8")
         text = MARKDOWN.replace('组合操作 `save`', '组合操作 `save` 提交工单【孺牛联动】')
-        self.assertEqual(compile_prd(text).plan["external_integrations"], [])
+        self.assertEqual(compile_prd(text).plan["external_integrations"][0]["system"], "runiu")
         self.stream.return_value = [AIMessageChunk(content=text)]
         self.run_node("requirements")
         self.assertIn("【孺牛联动】", self.stream.call_args.args[0])
         self.run_node("product_planning")
         self.assertFalse((self.root / PRODUCT).exists())
         self.run_node("product_planning", {"action": "confirm"})
+        config["runiu"] = {"enabled": True}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
         self.assertEqual(read_prd(self.root).plan["external_integrations"], [{
             "integrationId": "form_page_save_runiu", "system": "runiu",
             "pageId": "form_page", "actionId": "save", "purpose": "提交工单", "required": True,

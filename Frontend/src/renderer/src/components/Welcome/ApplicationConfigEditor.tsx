@@ -50,6 +50,8 @@ type Props = {
   lockedCapabilities?: { login?: boolean; authorization?: boolean }
   /** 真实已保存的管理员数组；新建和首次启用时为空。 */
   administratorBaseline?: string[]
+  /** 已保存的私钥留在服务端，空输入表示保留。 */
+  hasSavedPrivateKey?: boolean
 }
 
 /** 应用配置事务允许编辑、并在三个入口复用的字段路径。 */
@@ -86,7 +88,8 @@ export default function ApplicationConfigEditor({
   mode = 'create',
   lockedCapabilities,
   visiblePaths,
-  administratorBaseline = []
+  administratorBaseline = [],
+  hasSavedPrivateKey = false
 }: Props): ReactElement {
   const visible = visiblePaths ? new Set<ApplicationConfigFieldPath>(visiblePaths) : undefined
   /** 未指定字段集合时输出完整表单；对话卡传入白名单以限制本次提案范围。 */
@@ -205,9 +208,9 @@ export default function ApplicationConfigEditor({
                   extra="请填写加密后的内容。"
                   label="privateKey"
                   name={['auth', 'yht', 'privateKey']}
-                  rules={[{ required: true, whitespace: true, message: '启用一号通登录后请填写 privateKey' }]}
+                  rules={[{ required: !hasSavedPrivateKey, whitespace: true, message: '启用一号通登录后请填写 privateKey' }]}
                 >
-                  <TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
+                  <TextArea autoSize={{ minRows: 2, maxRows: 6 }} placeholder={hasSavedPrivateKey ? '留空保留已配置的私钥' : undefined} />
                 </Form.Item>
               ) : null}
               {show('auth.yht.publicKey') ? (

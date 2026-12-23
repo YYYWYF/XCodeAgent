@@ -1,14 +1,13 @@
 import {
+  ApiOutlined,
   AppstoreOutlined,
-  DatabaseOutlined,
   FolderOpenOutlined,
-  GithubOutlined,
-  MenuOutlined
+  GithubOutlined
 } from '@ant-design/icons'
 import { Button, Form, Input, Radio, Tooltip, Typography } from 'antd'
 import type { FormInstance } from 'antd'
-import type { ReactElement, ReactNode } from 'react'
-import type { ApplicationDraft } from '../../typings'
+import { useState, type ReactElement, type ReactNode } from 'react'
+import type { ApplicationDraft, ExternalApiDataSource } from '../../typings'
 import RequirementDescriptionEditor from '../RequirementDescriptionEditor'
 import type { BranchNameValidation } from '../../hooks/useBranchNameValidation'
 import BranchNameFeedback from '../BranchNameFeedback'
@@ -19,11 +18,11 @@ import {
   initialApplicationDraft,
   terminalLabels
 } from './constants'
-import { TabHintInput } from './components/TabHintInput'
 import DatasourceConfigFields from './DatasourceConfigFields'
 import ApplicationConfigEditor from './ApplicationConfigEditor'
 import RuniuConfigFields from './RuniuConfigFields'
 import ApplicationRequirementMaterialsFields from './ApplicationRequirementMaterialsFields'
+import FrontendBackendDomainSelect, { isValidFrontendProxyUrl } from './FrontendBackendDomainSelect'
 
 const { Text } = Typography
 
@@ -38,6 +37,16 @@ type Props = {
   initialValues?: ApplicationDraft
   /** 设置页传入已经落盘并注入工程的能力，用于禁止关闭。 */
   lockedCapabilities?: { login?: boolean; authorization?: boolean }
+  /** 设置页是否展示技术配置区块（工程类型、页面根路由及按模式区分的代理/后端能力）。 */
+  showTechnicalConfig?: boolean
+  /** 设置页是否展示数据库、登录与权限等后端能力配置（默认展示以兼容旧调用）。 */
+  showBackendCapabilities?: boolean
+  /** 设置页是否展示纯前端工程代理（后端接口域）配置。 */
+  showFrontendProxy?: boolean
+  /** 当前工作区根目录，用于设置页加载外部 API 接口域列表。 */
+  workspaceRoot?: string
+  /** 点击“+ 添加接口域”或“维护接口域”时打开左侧外部 API 抽屉。 */
+  onOpenExternalApis?: () => void
   onSelectProjectParent?: () => void
   selectingParent?: boolean
   children?: ReactNode
@@ -61,7 +70,7 @@ function SectionTitle({
   )
 }
 
-/** 渲染应用创建配置与项目目录提示。 */
+/** 渲染应用创建配置与设置页技术配置。 */
 export default function ApplicationForm({
   form,
   branchValidation,
@@ -72,18 +81,28 @@ export default function ApplicationForm({
   mode = 'create',
   initialValues,
   lockedCapabilities,
+  showTechnicalConfig,
+  showBackendCapabilities = true,
+  showFrontendProxy = false,
+  workspaceRoot = '',
+  onOpenExternalApis,
   children
 }: Props): ReactElement {
   const isSettingsMode = mode === 'settings'
+  const renderTechnicalConfig = showTechnicalConfig ?? (isSettingsMode && (showFrontendProxy || showBackendCapabilities))
   // 只读字段没有注册为 Form.Item 时，直接回退到 application.json 对应的初始配置。
   const persistedValues = initialValues ?? initialApplicationDraft
-  const menusEnabled = Form.useWatch(['menus', 'enable'], form) ?? true
-  const authEnabled = Form.useWatch(['auth', 'enable'], form) ?? persistedValues.auth.enable
+  const [resolvedBackendDomain, setResolvedBackendDomain] = useState<ExternalApiDataSource | undefined>()
   const projectPath = Form.useWatch('projectPath', form) ?? persistedValues.projectPath
   const terminal = Form.useWatch('terminal', form) ?? persistedValues.terminal
   const branchName = Form.useWatch('branchName', form) ?? persistedValues.branchName
   const branchNameInvalid = Boolean(validateBranchName(branchName))
   const rootPath = Form.useWatch(['menus', 'rootPath'], form) ?? persistedValues.menus.rootPath
+  const watchedBackendSourceId = Form.useWatch(['engineering', 'backendSourceId'], form)
+  const previewBackendUrl =
+    resolvedBackendDomain && resolvedBackendDomain.id === (watchedBackendSourceId ?? persistedValues.engineering?.backendSourceId)
+      ? resolvedBackendDomain.baseUrl
+      : persistedValues.engineering?.backendUrl || ''
 
   return (
     <Form
@@ -247,87 +266,99 @@ export default function ApplicationForm({
         </Form.Item>
       </section>
 
-      <section
-        id={isSettingsMode ? 'settings-menu' : undefined}
-        className={cx('application-form-section', 'application-form-section--full')}
-      >
-        <SectionTitle className="application-form-section-title--with-content" icon={<MenuOutlined />}>
-          菜单根路由
-        </SectionTitle>
-        <div className={cx('application-form-section-description')}>
-          用于确定应用菜单页面的统一访问路径前缀。
-        </div>
-        <Form.Item>
-          {isSettingsMode ? (
-            <Text className={cx('application-form-readonly-value')}>{rootPath || '—'}</Text>
-          ) : (
-            <Form.Item
-              name={['menus', 'rootPath']}
-              noStyle
-              rules={[
-                { required: true, message: '请输入页面根路由' },
-                {
-                  validator: (_rule, value: string) => {
-                    if ((menusEnabled || authEnabled) && value === '/') {
-                      return Promise.reject(new Error('启用默认菜单或认证时，根路由不能为 /'))
-                    }
-                    return Promise.resolve()
-                  }
-                }
-              ]}
-            >
-              <TabHintInput
-                aria-label="页面根路由"
-                form={form}
-                fieldName={['menus', 'rootPath']}
-                placeholder="请输入页面根路由"
-              />
-            </Form.Item>
-          )}
-        </Form.Item>
-      </section>
-
       <ApplicationConfigEditor form={form} mode={mode} visiblePaths={['theme.primaryColor']} />
 
-      {isSettingsMode ? <DatasourceConfigFields datasource={persistedValues.datasource} /> : (
-        <section className={cx('application-form-section', 'application-form-section--full')}>
-          <SectionTitle icon={<DatabaseOutlined />}>模拟数据库</SectionTitle>
-          <Form.Item
-            label="是否使用模拟数据库"
-            name={['datasource', 'db', 'useBuiltin']}
-            extra="选择不使用时，可在创建应用后通过工具栏的「数据源」添加连接。"
-          >
-            <Radio.Group buttonStyle="solid">
-              <Radio.Button value={false}>不使用</Radio.Button>
-              <Radio.Button value={true}>使用</Radio.Button>
-            </Radio.Group>
-          </Form.Item>
+      {isSettingsMode && renderTechnicalConfig && (
+        <section
+          id="settings-technical"
+          className={cx('application-form-section', 'application-form-section--full')}
+        >
+          <SectionTitle className="application-form-section-title--with-content" icon={<ApiOutlined />}>
+            技术配置
+          </SectionTitle>
+          <div className={cx('settings-technical-inline-row')}>
+            <span className={cx('settings-technical-field-label')}>工程类型</span>
+            <Text className={cx('application-form-readonly-value')}>
+              {showFrontendProxy ? '纯前端工程' : '前后端工程'}
+            </Text>
+          </div>
+          <div className={cx('settings-technical-frontend-card')}>
+            <div className={cx('settings-technical-card-title')}>前端配置</div>
+            <div className={cx('settings-technical-inline-row')}>
+              <span className={cx('settings-technical-field-label')}>页面根路由</span>
+              <Text className={cx('application-form-readonly-value')}>{rootPath || '/page'}</Text>
+            </div>
+            {showFrontendProxy && (
+              <>
+                <Form.Item
+                  className={cx('settings-technical-domain-item')}
+                  label="后端接口域"
+                  name={['engineering', 'backendSourceId']}
+                  rules={[
+                    { required: true, whitespace: true, message: '请选择后端接口域。' },
+                    {
+                      /** 校验所选接口域的域名地址格式是否满足纯前端代理要求。 */
+                      validator: async (_rule, value: string) => {
+                        if (!value?.trim()) return
+                        if (
+                          resolvedBackendDomain &&
+                          resolvedBackendDomain.id === value &&
+                          !isValidFrontendProxyUrl(resolvedBackendDomain.baseUrl)
+                        ) {
+                          throw new Error('所选外部 API 接口域的域名地址无效，请先在外部 API 中修正为 HTTP 或 HTTPS 地址。')
+                        }
+                      }
+                    }
+                  ]}
+                >
+                  <FrontendBackendDomainSelect
+                    disabled={disabled}
+                    onDomainResolved={setResolvedBackendDomain}
+                    onOpenExternalApis={onOpenExternalApis}
+                    workspaceRoot={workspaceRoot || projectPath || ''}
+                  />
+                </Form.Item>
+                <div className={cx('settings-technical-inline-row')}>
+                  <span className={cx('settings-technical-field-label')}>域名地址</span>
+                  <Text className={cx('application-form-readonly-value')}>
+                    {previewBackendUrl || '—'}
+                  </Text>
+                </div>
+                <div className={cx('settings-technical-domain-hint')}>
+                  保存后，前端会访问新域。请确认新域支持现有 API 契约。
+                </div>
+              </>
+            )}
+          </div>
         </section>
       )}
 
-      <ApplicationConfigEditor
-        form={form}
-        lockedCapabilities={lockedCapabilities}
-        mode={mode}
-        visiblePaths={[
-          'auth.enable', 'auth.yht.clientId', 'auth.yht.privateKey', 'auth.yht.publicKey',
-          'auth.yht.centerPublicKey', 'auth.yht.centerUri', 'auth.yht.authorizeUri', 'auth.yht.redirectUri',
-          'auth.yht.endUrl', 'auth.yht.logoutShareJs'
-        ]}
-      />
+      {isSettingsMode && showBackendCapabilities && <>
+        <DatasourceConfigFields datasource={persistedValues.datasource} />
+        <ApplicationConfigEditor
+          form={form}
+          lockedCapabilities={lockedCapabilities}
+          mode={mode}
+          visiblePaths={[
+            'auth.enable', 'auth.yht.clientId', 'auth.yht.privateKey', 'auth.yht.publicKey',
+            'auth.yht.centerPublicKey', 'auth.yht.centerUri', 'auth.yht.authorizeUri', 'auth.yht.redirectUri',
+            'auth.yht.endUrl', 'auth.yht.logoutShareJs'
+          ]}
+        />
 
-      <RuniuConfigFields form={form} savedEnabled={isSettingsMode ? persistedValues.runiu?.enabled === true : undefined} />
+        <RuniuConfigFields form={form} savedEnabled={persistedValues.runiu?.enabled === true} />
+        <ApplicationConfigEditor
+          form={form}
+          lockedCapabilities={lockedCapabilities}
+          administratorBaseline={persistedValues.authorization.initialAdministratorSubjects}
+          mode={mode}
+          visiblePaths={[
+            'authorization.enabled',
+            'authorization.initialAdministratorSubjects', 'authorization.api.baseUrl', 'authorization.api.viewId'
+          ]}
+        />
 
-      <ApplicationConfigEditor
-        form={form}
-        lockedCapabilities={lockedCapabilities}
-        administratorBaseline={mode !== 'create' && persistedValues.authorization.enabled ? persistedValues.authorization.initialAdministratorSubjects : []}
-        mode={mode}
-        visiblePaths={[
-          'authorization.enabled',
-          'authorization.initialAdministratorSubjects', 'authorization.api.baseUrl', 'authorization.api.viewId'
-        ]}
-      />
+      </>}
 
       {children}
 

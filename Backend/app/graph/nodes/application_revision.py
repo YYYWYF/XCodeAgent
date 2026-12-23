@@ -270,13 +270,19 @@ def _create_technical_plan_draft(
     artifact = preserve_deletion_records(existing, artifact)
     artifact = prune_unbased_deletions(artifact, formal_baseline)
     _validate_technical_plan(artifact, requirement_spec, product_plan, ui_designs, technical_input["application_config"])
-    if source.legacy_digest and read_technical(source_path).legacy_digest != source.legacy_digest:
-        raise ValueError("旧版技术规划已变化，请重新发起修改。")
+    if read_technical(source_path).digest != source.digest:
+        raise ValueError("技术规划已变化，请重新发起修改。")
     if bundle.legacy and read_prd(specs.parent).index["sourceSha256"] != bundle.index["sourceSha256"]:
         raise ValueError("旧版产品规划已变化，请重新发起修改。")
     based_on_paths = {
         "product-plan": product_path(specs.parent),
     }
+    # 修订草稿保留原技术规划尾部的资源引用与工程模式附录，避免确认覆盖后丢失。
+    draft_markdown = (
+        f"{output['source'].rstrip()}\n\n{source.appendix.lstrip()}"
+        if source.appendix.strip()
+        else output["source"]
+    )
     create_revision_draft(
         workspace,
         change_id=active.change_id,
@@ -284,7 +290,7 @@ def _create_technical_plan_draft(
         kind="technical_plan",
         target_id="application",
         canonical_json_path=canonical_json,
-        artifact=artifact, markdown=output["source"],
+        artifact=artifact, markdown=draft_markdown,
         based_on_paths=based_on_paths,
     )
     metadata, artifact = load_revision_draft(
@@ -349,8 +355,14 @@ def _validate_technical_plan(
 
     from app.services.technical_plan_changeset import revision_document
     from app.services.technical_plan_content_changes import technical_plan_content_errors
+    from app.services.template_reconcile.desired import is_frontend_only_application
 
-    content_errors = technical_plan_content_errors(artifact, product_plan)
+    frontend_only = is_frontend_only_application(application)
+    content_errors = technical_plan_content_errors(
+        artifact,
+        product_plan,
+        frontend_only=frontend_only,
+    )
     if content_errors:
         raise ValueError("TechnicalPlan revision 校验失败：" + "；".join(content_errors[:12]))
     artifact = {**artifact, **revision_document(artifact)}
@@ -363,7 +375,7 @@ def _validate_technical_plan(
     errors = [
         *validate_project_plan_dependencies(runtime),
         *validate_api_contract_consistency(runtime),
-        *validate_project_plan_datasource_policy(runtime),
+        *validate_project_plan_datasource_policy(runtime, frontend_only=frontend_only),
         *validate_technical_plan_api_contracts(artifact),
         *validate_technical_plan_chinese_prose(artifact),
         *validate_entity_display_language(artifact, builtin=uses_builtin_database(application)),

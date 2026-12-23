@@ -150,7 +150,8 @@ class ContractMarkdownTests(TestCase):
         self.assertEqual(state["status"], "requires_user_input")
         updated = read_technical(path)
         invoice = updated.index["api_contracts"][0]["schemas"]["PreviewRequest"]["properties"]["invoiceType"]
-        self.assertEqual(invoice["anyOf"][0]["enum"], ["PERSONAL", "COMPANY", "OTHER"])
+        self.assertTrue(invoice["nullable"])
+        self.assertEqual(invoice["enum"], ["PERSONAL", "COMPANY", "OTHER"])
         self.assertEqual(updated.text, edited)
         self.assertFalse(technical_plan_json_path(state).exists())
 
@@ -173,13 +174,13 @@ class ContractMarkdownTests(TestCase):
         definitions = contract["schemas"]
         request = definitions["PreviewRequest"]
         self.assertEqual(request["required"], ["invoiceType", "delivery"])
-        self.assertEqual(request["properties"]["invoiceType"], {"anyOf": [
-            {"type": "string", "enum": ["PERSONAL", "COMPANY"]}, {"type": "null"}]})
+        self.assertEqual(request["properties"]["invoiceType"],
+            {"type": "string", "enum": ["PERSONAL", "COMPANY"], "nullable": True})
         self.assertEqual(request["properties"]["couponCode"], {"type": "string"})
         self.assertEqual(request["properties"]["delivery"], {"oneOf": [{"$ref": "Courier"}, {"$ref": "Pickup"}]})
         self.assertEqual(definitions["Pickup"]["properties"]["kind"]["enum"], ["PICKUP"])
         self.assertEqual(definitions["PreviewResult"]["properties"]["discount"],
-            {"anyOf": [{"$ref": "Money"}, {"type": "null"}]})
+            {"$ref": "Money", "nullable": True})
         paths = response_field_paths([contract], "preview_order")
         self.assertIn("discount.amount", paths)
         self.assertIn("discount.currency", paths)
@@ -258,7 +259,7 @@ class ContractMarkdownTests(TestCase):
 | Input | value | anyOf(string, integer) | 是 |"""
         fields = parse_fields(table, plan["schemas"][0])
         self.assertEqual(fields["properties"]["value"], {
-            "anyOf": [{"anyOf": [{"type": "string"}, {"type": "integer"}]}, {"type": "null"}]})
+            "anyOf": [{"type": "string"}, {"type": "integer"}], "nullable": True})
         endpoint, = parse_endpoints(SPECIAL.split("####")[0], SPEC["endpoints"], plan, False)["endpoints"]
         self.assertEqual((endpoint["request_schema_ref"], endpoint["response_schema_ref"]), ("Input", "Output"))
         validate_schema_plan(plan, SPEC, {"entities": []})

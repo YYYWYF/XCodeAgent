@@ -15,7 +15,7 @@ class ArtifactCheckpointSerializer:
 
     def dumps_typed(self, value: Any) -> tuple[str, bytes]:
         """序列化前提取重复源材料，原类型元数据仍由 LangGraph 维护。"""
-        return self.base.dumps_typed(pack_materials(self.workspace, value))
+        return self.base.dumps_typed(pack_materials(self.workspace, value, checkpoint=True))
 
     def loads_typed(self, value: tuple[str, bytes]) -> Any:
         """恢复时核验并复用 hash 内容，缺失资料不会降级为不完整执行状态。"""

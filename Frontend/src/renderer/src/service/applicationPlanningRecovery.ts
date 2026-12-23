@@ -228,11 +228,14 @@ function readRecoveryState(value: unknown): ApplicationPlanningRecoveryEnvelope 
   return readRecoveryEnvelope((value as { workflow?: unknown }).workflow)
 }
 
-/** 在限定时间内执行一次只读 AG-UI recovery，并在超时后中止本次 HttpAgent。 */
+type PlanningRecoveryAction = 'get' | 'enter_development' |
+  { action: 'edit_step'; step: number; sourceRunId: string; gateId?: string }
+
+/** 在限定时间内执行一次 AG-UI 动作，并在超时后中止本次 HttpAgent。 */
 async function readRecoveryEnvelopeOnce(
   application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>,
   threadId: string,
-  action: 'get' | 'enter_development' = 'get'
+  action: PlanningRecoveryAction = 'get'
 ): Promise<ApplicationPlanningRecoveryEnvelope> {
   if (!application.workspaceRoot) throw new Error('应用缺少 workspaceRoot。')
   const agent: HttpAgent = createAgUiHttpAgent({
@@ -270,7 +273,7 @@ async function readRecoveryEnvelopeOnce(
           runId: randomUUID(),
           forwardedProps: {
             applicationPlanningRecovery: {
-              action,
+              ...(typeof action === 'string' ? { action } : action),
               workspaceRoot: application.workspaceRoot,
               applicationId: application.id
             }
@@ -292,7 +295,7 @@ async function readRecoveryEnvelopeOnce(
 async function readApplicationPlanningAuthoritativeSnapshotOnce(
   application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>,
   threadId: string,
-  action: 'get' | 'enter_development' = 'get'
+  action: PlanningRecoveryAction = 'get'
 ): Promise<ApplicationPlanningAuthoritativeSnapshot | undefined> {
   const envelope = await readRecoveryEnvelopeOnce(application, threadId, action)
   if (envelope.status === 'failed') {
@@ -315,6 +318,15 @@ async function readApplicationPlanningAuthoritativeSnapshotOnce(
 /** 显式进入开发时只把用户决定记录到当前 Thread，不发起生成或资格校验。 */
 export async function enterApplicationPlanningDevelopment(application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>, threadId: string): Promise<void> {
   await readApplicationPlanningAuthoritativeSnapshotOnce(application, threadId, 'enter_development')
+}
+
+/** 在原规划线程中返回选中的步骤，并读取新生成的权威确认门。 */
+export async function editApplicationPlanningStep(
+  application: Pick<ApplicationConfig, 'id' | 'workspaceRoot'>,
+  threadId: string,
+  input: { step: number; sourceRunId: string; gateId?: string }
+): Promise<ApplicationPlanningAuthoritativeSnapshot | undefined> {
+  return readApplicationPlanningAuthoritativeSnapshotOnce(application, threadId, { action: 'edit_step', ...input })
 }
 
 /** 以最多两次、单次二十秒的有界读取获取 application planning 权威状态。 */

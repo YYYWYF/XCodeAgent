@@ -7,6 +7,7 @@ import aiosqlite
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -14,11 +15,24 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from app.config import Settings
 from app.workspace.spec_documents import workflow_artifact_root
 from app.persistence.artifact_serializer import ArtifactCheckpointSerializer
+from app.workspace.content_artifacts import PLANNING_ARTIFACT_FIELDS, pack_materials
 
 _CHECKPOINT_EXIT_STACK = AsyncExitStack()
 _CHECKPOINT_SAVERS: dict[str, AsyncSqliteSaver] = {}
 _CHECKPOINT_IDENTITIES: dict[str, tuple[int, int]] = {}
 _CHECKPOINT_LOCK = asyncio.Lock()
+
+
+class WorkspaceCheckpointSaver(AsyncSqliteSaver):
+    """待提交写入按通道保存规划产物引用，避免通道名称在序列化前丢失。"""
+
+    async def aput_writes(
+        self, config: dict, writes: Sequence[tuple[str, Any]], task_id: str, task_path: str = "",
+    ) -> None:
+        """规划产物先写入工作区，SQLite 中的中间写入只保存引用。"""
+        pending = [(channel, pack_materials(self.serde.workspace, value, checkpoint=True, channel=channel)
+                    if channel in PLANNING_ARTIFACT_FIELDS else value) for channel, value in writes]
+        await super().aput_writes(config, pending, task_id, task_path)
 
 
 def _checkpoint_file_identity(path: Path) -> tuple[int, int] | None:
@@ -68,7 +82,7 @@ async def workflow_checkpointer(
             _CHECKPOINT_IDENTITIES.pop(cache_key, None)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         connection = await _CHECKPOINT_EXIT_STACK.enter_async_context(aiosqlite.connect(str(db_path)))
-        saver = AsyncSqliteSaver(connection, serde=ArtifactCheckpointSerializer(artifact_workspace))
+        saver = WorkspaceCheckpointSaver(connection, serde=ArtifactCheckpointSerializer(artifact_workspace))
         await saver.setup()
         _CHECKPOINT_SAVERS[cache_key] = saver
         identity = _checkpoint_file_identity(db_path)

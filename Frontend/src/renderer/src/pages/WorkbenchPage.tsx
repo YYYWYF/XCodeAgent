@@ -71,6 +71,7 @@ import type {
   WorkflowRunPayload
 } from '../typings'
 import { developmentArtifactTotals, developmentPlanningTotals } from '../developmentArtifacts'
+import { deriveWorkbenchPhase } from '../workbenchPhase'
 import { cx } from '../utils'
 import './WorkbenchPage.less'
 
@@ -270,10 +271,12 @@ function WorkbenchPage({
   // 模板是否就绪（lifecycle=ready_for_workbench），用于校准正式规划产物。
   const lifecycleReadyForWorkbench = isApplicationCreationComplete(planningState?.workflow)
 
+  // 正式技术规划流程不依赖开发目录，允许在尚未生成技术规划前直接打开工作台。
+  const catalogEnabled = deriveWorkbenchPhase(applicationLifecycle, planningState?.workflow) !== 'planning'
   const catalog = useWorkbenchPlanningCatalog(application.workspaceRoot, JSON.stringify([
     planningRefreshRevision, lifecycleReadyForWorkbench,
     planningState?.workflow?.runId, planningState?.transportState
-  ]))
+  ]), { enabled: catalogEnabled })
   const developmentPlanningPages = catalog.inspection?.pages || EMPTY_CATALOG.pages
   const developmentPlanningPageTree = catalog.inspection?.pageTree || EMPTY_CATALOG.pageTree
   const developmentPlanningApiContracts = catalog.inspection?.apiContracts || EMPTY_CATALOG.apiContracts
@@ -316,7 +319,7 @@ function WorkbenchPage({
 
   useEffect(() => {
     const inspection = catalog.inspection
-    if (!inspection || inspection.ready || inspection.planningUnconfirmed ||
+    if (!catalogEnabled || !inspection || inspection.ready || inspection.planningUnconfirmed ||
       inspection.catalogIssues.length || !lifecycleReadyForWorkbench || !application.workspaceRoot) return
     let active = true
     // 目录自身错误由目录重试面板承载；其它正式文件的完整性仍核对当前生命周期后提示。
@@ -336,7 +339,7 @@ function WorkbenchPage({
     }
     void warnIncompleteArtifacts()
     return () => { active = false }
-  }, [catalog.inspection, lifecycleReadyForWorkbench, application, onApplicationLifecycleChange])
+  }, [catalogEnabled, catalog.inspection, lifecycleReadyForWorkbench, application, onApplicationLifecycleChange])
 
   const handleThemeChange = (nextTheme: Theme): void => {
     onThemeChange(nextTheme)
@@ -377,13 +380,17 @@ function WorkbenchPage({
     viewedBranch?.name || workspaceApplication.id,
     planningThreadId
   )
+  const isFrontendOnlyWorkspace = workspaceApplication.engineering?.type === 'frontend'
   const topBarDevelopmentTotals = isViewingActiveVersion
     ? developmentPlanningTotals(
       developmentPlanningPages, developmentPlanningApiContracts,
-      applicationLifecycle?.developmentArtifacts
+      applicationLifecycle?.developmentArtifacts,
+      { frontendOnly: isFrontendOnlyWorkspace }
     )
     : topBarLifecycle?.developmentArtifacts
-      ? developmentArtifactTotals(topBarLifecycle.developmentArtifacts)
+      ? developmentArtifactTotals(topBarLifecycle.developmentArtifacts, {
+        frontendOnly: isFrontendOnlyWorkspace
+      })
       : undefined
   // 当前分支是否可提交推送（验收通过等条件齐全）。
   const versionReleasable =
@@ -1097,7 +1104,7 @@ function WorkbenchPage({
                   application={workspaceApplication}
                   applicationLifecycle={applicationLifecycle}
                   developmentTotals={topBarDevelopmentTotals}
-                  developmentPlanningReady={developmentPlanningPagesLoaded}
+                  developmentPlanningReady={catalog.settled || Boolean(catalog.inspection)}
                   planningCatalogStatus={catalog.status}
                   onPlanningCatalogRetry={catalog.reload}
                   developmentPlanningPages={developmentPlanningPages}

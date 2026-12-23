@@ -9,6 +9,7 @@ import tempfile
 from typing import Any
 
 from app.services.authorization_constants_projection import AUTH_CONSTANTS_RELATIVE_PATH
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 
 
 BACKEND_AUTH_UNIT = "backend:auth-resources"
@@ -110,6 +111,12 @@ def backend_resource_planning_context(
     """为后端构建冻结完整资源清单及应用状态，并在 Bootstrap 前登记规划单元。"""
 
     required = [unit for unit in build_context.get("required_unit_ids", ()) if unit != BACKEND_AUTH_UNIT]
+    if build_context.get("frontend_only") or is_frontend_only_workspace(workspace):
+        # 纯前端模式不存在后端 AuthConstants，直接跳过后端权限常量规划。
+        return {**build_context, "required_unit_ids": required, "backend_auth_resources": {
+            "constants": [],
+            "applied": False,
+        }}
     constants = compile_backend_resource_constants(project_plan, application_config)
     if constants and any(unit.startswith("backend:") for unit in required):
         required.insert(0, BACKEND_AUTH_UNIT)

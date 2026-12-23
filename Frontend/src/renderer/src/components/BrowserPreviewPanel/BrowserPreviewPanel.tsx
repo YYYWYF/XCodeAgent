@@ -141,10 +141,12 @@ export default function BrowserPreviewPanel({
     onInspectingChange,
     previewUrl
   })
+  const isFrontendOnly = application.engineering?.type === 'frontend'
   const serviceBadge = previewServiceBadge({
     hasServiceControl: Boolean(serviceControl),
     runtimeStatus: runtimeServiceState,
-    externalStatus: externalServiceStatus
+    externalStatus: externalServiceStatus,
+    frontendOnly: isFrontendOnly
   })
 
   useEffect(() => {
@@ -264,7 +266,12 @@ export default function BrowserPreviewPanel({
     <section
       className={cx('browser-preview-panel', externalBrowser && 'browser-preview-panel--external')}
     >
-      {serviceControl && <ServiceStatusDrawer {...serviceControl} />}
+      {serviceControl && (
+        <ServiceStatusDrawer
+          {...serviceControl}
+          frontendOnly={serviceControl.frontendOnly ?? isFrontendOnly}
+        />
+      )}
       <div className={cx('browser-preview-toolbar-scroll')}>
         <header className={cx('browser-preview-toolbar')}>
           <Tooltip title={serviceBadge.tooltip}>

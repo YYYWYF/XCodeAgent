@@ -839,8 +839,11 @@ export type ApplicationPlanningAction =
   | 'confirm'
   | 'revise'
   | 'ui_action'
-  | 'edit_technical_plan'
   | 'enter_planning'
+  | 'confirm_planning_step'
+  | 'edit_planning_step'
+  | 'prepare_application_template'
+  | 'back_to_technical_configuration'
   | 'design_change'
 
 export type WorkflowClarificationAnswers = Record<string, WorkflowClarificationAnswer> & {
@@ -941,6 +944,9 @@ export type WorkflowApiDesignReadinessItem = {
 
 export type WorkflowClarification = {
   mode?: string
+  technicalPlanningStep?: number
+  planningAssembly?: boolean
+  planningResourceReview?: Record<string, unknown>
   confirmScopeBeforeExecution?: boolean
   clarifiedRequest?: string
   reason?: string
@@ -1124,7 +1130,7 @@ export type WorkflowConfirmationArtifact = {
   sourceSha256?: string
   name: string
   path: string
-  format: 'markdown'
+  format: 'markdown' | 'json'
   content: string
   contentRef?: import('../service/workflowArtifacts').ArtifactReference
 }

@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any
 
 from app.services.application_parameter_updater.editors import ParameterUpdateError, edit_dotenv, edit_yht_yaml
+from app.services.template_reconcile.desired import TemplateCapabilityError, resolve_template_backend_url
 
 _FRONTEND = "frontend/.env"
 _BACKEND = "backend/src/main/resources/application-dev.yml"
 _ENV_PATHS = {
     "PUBLIC_APP_NAME": "appName", "PUBLIC_APP_ICON": "appIcon",
-    "PUBLIC_THEME_PRIMARY_COLOR": "theme.primaryColor", "PUBLIC_YHT_CLIENT_ID": "auth.yht.clientId",
+    "PUBLIC_THEME_PRIMARY_COLOR": "theme.primaryColor", "BACKEND_URL": "engineering.backendUrl",
+    "PUBLIC_YHT_CLIENT_ID": "auth.yht.clientId",
     "PUBLIC_YHT_AUTHORIZE_URI": "auth.yht.authorizeUri", "PUBLIC_YHT_END_URL": "auth.yht.endUrl",
     "PUBLIC_YHT_LOGOUT_SHARE_JS": "auth.yht.logoutShareJs",
 }
@@ -48,10 +50,15 @@ class ApplicationParameterUpdater:
         auth = desired_config.get("auth")
         if not isinstance(theme, dict) or not isinstance(auth, dict):
             raise ParameterUpdateError("CONFIG_VALUE_INVALID：应用配置结构无效。")
+        try:
+            backend_url = resolve_template_backend_url(desired_config)
+        except TemplateCapabilityError as exc:
+            raise ParameterUpdateError("CONFIG_VALUE_INVALID：工程后端域配置无效。") from exc
         env = {
             "PUBLIC_APP_NAME": desired_config.get("appName"),
             "PUBLIC_APP_ICON": desired_config.get("appIcon"),
             "PUBLIC_THEME_PRIMARY_COLOR": theme.get("primaryColor"),
+            "BACKEND_URL": backend_url,
         }
         if login_applied:
             yht = auth.get("yht")

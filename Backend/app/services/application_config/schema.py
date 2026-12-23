@@ -79,6 +79,8 @@ def validate_application_snapshot(application: Any) -> dict[str, Any]:
         raise ApplicationConfigError(
             "application.json 的 configRevision 必须是大于零的整数。"
         )
+    if "engineering" in application:
+        validate_engineering_configuration(application["engineering"])
     values: dict[str, bool] = {}
     for path in ("auth.enable", "authorization.enabled"):
         section, field = path.split(".")
@@ -155,6 +157,74 @@ def validate_application_snapshot(application: Any) -> dict[str, Any]:
     return application
 
 
+def validate_frontend_proxy_url(value: Any) -> str:
+    """校验纯前端工程代理目标 URL，仅允许无空白、无凭证且无锚点的 HTTP/HTTPS 地址。"""
+
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value.strip()) > 2048
+        or any(char.isspace() for char in value.strip())
+    ):
+        raise ApplicationConfigError("后端接口域的 Base URL 必须是有效的 HTTP 或 HTTPS 地址。")
+    normalized = value.strip()
+    if _is_http_url(normalized):
+        try:
+            parsed = urlparse(normalized)
+            if (
+                parsed.hostname
+                and parsed.port != 0
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.fragment == ""
+            ):
+                return normalized
+        except ValueError:
+            pass
+    raise ApplicationConfigError("后端接口域的 Base URL 必须是有效的 HTTP 或 HTTPS 地址。")
+
+
+def validate_menu_root_path(
+    value: Any,
+    *,
+    menus_enabled: bool = False,
+    auth_enabled: bool = False,
+) -> str:
+    """校验并规范化应用页面根路由，禁止非法前缀及开启菜单或认证时的根路径冲突。"""
+
+    if not isinstance(value, str):
+        raise ApplicationConfigError("页面根路由必须是字符串。")
+    normalized = value.strip()
+    if not normalized or len(normalized) > 128:
+        raise ApplicationConfigError("请输入有效的页面根路由（不超过 128 个字符）。")
+    if not normalized.startswith("/") or "//" in normalized or any(char.isspace() for char in normalized):
+        raise ApplicationConfigError("页面根路由必须以 / 开头，且不能包含空白字符或连续斜杠。")
+    if len(normalized) > 1:
+        normalized = normalized.rstrip("/") or "/"
+    if (menus_enabled or auth_enabled) and normalized == "/":
+        raise ApplicationConfigError("启用默认菜单或认证时，页面根路由不能为 /。")
+    return normalized
+
+
+def validate_engineering_configuration(value: Any) -> None:
+    """验证纯前端工程的 engineering 配置；默认前后端工程不得写入该字段。"""
+    if not isinstance(value, dict) or value.keys() != {"type", "backendSourceId", "backendUrl"}:
+        raise ApplicationConfigError("工程类型和后端接口域配置无效。")
+    mode, source_id, url = value["type"], value["backendSourceId"], value["backendUrl"]
+    if (
+        mode != "frontend"
+        or not isinstance(source_id, str)
+        or not source_id.strip()
+        or source_id != source_id.strip()
+        or len(source_id) > 128
+    ):
+        raise ApplicationConfigError("仅纯前端工程需要写入 engineering（type=frontend），并绑定有效的外部 API 接口域。")
+    try:
+        validate_frontend_proxy_url(url)
+    except ApplicationConfigError as exc:
+        raise ApplicationConfigError("仅纯前端工程需要写入 engineering（type=frontend），并绑定有效的 HTTP 或 HTTPS 后端接口域。") from exc
+
+
 def validate_application_configuration(application: Any) -> dict[str, Any]:
     """验证提交前完整配置及能力依赖，并返回已验证的对象。"""
 
@@ -167,6 +237,17 @@ def validate_application_configuration(application: Any) -> dict[str, Any]:
         "auth.enable": application["auth"]["enable"],
         "authorization.enabled": application["authorization"]["enabled"],
     }
+    engineering = application.get("engineering")
+    if isinstance(engineering, dict) and engineering.get("type") == "frontend":
+        runiu_enabled = isinstance(application.get("runiu"), dict) and application["runiu"].get("enabled") is True
+        datasource = application.get("datasource")
+        builtin_enabled = (
+            isinstance(datasource, dict)
+            and isinstance(datasource.get("db"), dict)
+            and datasource["db"].get("useBuiltin") is True
+        )
+        if values["auth.enable"] or values["authorization.enabled"] or runiu_enabled or builtin_enabled:
+            raise ApplicationConfigError("纯前端工程不支持启用登录认证、权限管理、孺牛系统或模拟数据库等后端能力。")
     if values["authorization.enabled"] and not values["auth.enable"]:
         raise ApplicationConfigError("启用权限管理时必须启用登录认证。")
     if values["authorization.enabled"]:
@@ -235,5 +316,8 @@ def _is_http_url(value: Any) -> bool:
         or any(char.isspace() for char in value)
     ):
         return False
-    parsed = urlparse(value)
-    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+    try:
+        parsed = urlparse(value)
+        return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+    except ValueError:
+        return False

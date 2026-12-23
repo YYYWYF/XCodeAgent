@@ -72,7 +72,7 @@ WORKFLOW_NODE_LABELS = {
 }
 
 WORKFLOW_STATIC_NEXT_NODES = {
-    "planning_stage_entry": ["technical_planning_begin", "design_intent_analysis"],
+    "planning_stage_entry": ["planning_stage_entry", "technical_planning_begin", "design_intent_analysis"],
     "technical_planning_begin": ["technical_planning_generate"],
     "technical_planning_generate": ["technical_planning_commit", "technical_planning_review"],
     "technical_planning_commit": ["technical_planning_review"],

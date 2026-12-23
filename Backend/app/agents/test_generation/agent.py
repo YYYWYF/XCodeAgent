@@ -53,17 +53,10 @@ def _without_disabled_tools(tools: list[Any]) -> list[Any]:
     ]
 
 
-def create_test_generation_agent(
-    model,
-    workspace_root: str | None = None,
-    *,
-    user_skills_backend: BackendProtocol,
-    agent_memory_backend: BackendProtocol,
-    required_user_skills_prompt: str = "",
-):
-    """创建只允许读源码和写测试文件的 TestGeneration Agent。"""
+def _test_generation_system_prompt(*, frontend_only: bool = False) -> str:
+    """构造 TestGeneration Agent 系统提示词；纯前端模式剔除后端 Java 单测规则。"""
 
-    system_prompt = (
+    shared_prefix = (
         "You are the TestGeneration Agent. Generate or update only the smallest set of "
         "unit tests for the current business-code change. Use the supplied diff and related "
         "tests first. Read targeted source or contract windows only to resolve missing facts. "
@@ -77,6 +70,21 @@ def create_test_generation_agent(
         "frontend/tests/__mocks__/fileMock.cjs. These are helpers, not runnable test files; "
         "do not include them in test_files or create other helper paths. "
         "Never introduce, request, or assume a new npm dependency for a generated test. "
+    )
+    if frontend_only:
+        tail = (
+            "This workspace is frontend-only and contains no backend project. "
+            "Generate or update only frontend unit tests under frontend/tests/*.test.ts(x) "
+            "and never read, create, or reference backend test files. "
+            "Cover only the main path and one important branch. "
+            "If all changed files are excluded, or there is no suitable frontend target, "
+            "return a skipped JSON result. Do not run commands. "
+            "Return one JSON object with status, "
+            "summary, affected_layers, test_files, mappings, warnings and behaviors. "
+            f"{VIRTUAL_WORKSPACE_PATH_INSTRUCTIONS}"
+        )
+        return shared_prefix + tail
+    backend_section = (
         "Backend tests must mirror the Java package under backend/src/test/java and use "
         "<Class>Test.java. Use only testing libraries already available from the current "
         "backend build and existing tests; never add a build dependency for generated tests. "
@@ -100,12 +108,28 @@ def create_test_generation_agent(
         "summary, affected_layers, test_files, mappings, warnings and behaviors. "
         f"{VIRTUAL_WORKSPACE_PATH_INSTRUCTIONS}"
     )
+    return shared_prefix + backend_section
+
+
+def create_test_generation_agent(
+    model,
+    workspace_root: str | None = None,
+    *,
+    user_skills_backend: BackendProtocol,
+    agent_memory_backend: BackendProtocol,
+    required_user_skills_prompt: str = "",
+    frontend_only: bool = False,
+):
+    """创建只允许读源码和写测试文件的 TestGeneration Agent。"""
+
+    system_prompt = _test_generation_system_prompt(frontend_only=frontend_only)
     backend = ScopedTestGenerationBackend(
         create_workspace_backend(
             workspace_root,
             user_skills_backend=user_skills_backend,
             agent_memory_backend=agent_memory_backend,
-        )
+        ),
+        frontend_only=frontend_only,
     )
     return create_deep_agent(
         name="test-generation-agent",

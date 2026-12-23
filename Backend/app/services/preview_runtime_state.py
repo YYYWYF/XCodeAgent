@@ -142,14 +142,33 @@ def write_record(workspace: str | Path, value: dict[str, Any]) -> None:
 
 
 def begin_attempt(workspace: str | Path) -> str:
-    """清空本轮标准日志并创建新的启动身份，避免混入上一轮错误。"""
+    """清空本轮标准日志并创建新的启动身份，避免混入上一轮错误；纯前端不将后端置为启动中。"""
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
     with _lock:
         root = runtime_root(workspace)
         root.mkdir(parents=True, exist_ok=True)
         _clear_service_logs(root, "frontend")
         _clear_service_logs(root, "backend")
         attempt = uuid4().hex
-        write_record(workspace, {"attemptId": attempt, "startedAt": datetime.now(UTC).isoformat(), "status": "starting", "diagnostics": [], "frontend": {"status": "stopped"}, "backend": {"status": "starting"}})
+        frontend_only = is_frontend_only_workspace(workspace)
+        initial_backend = (
+            {"status": "skipped", "message": "当前应用为纯前端工程，无需启动本地后端服务。"}
+            if frontend_only
+            else {"status": "starting"}
+        )
+        initial_frontend = {"status": "starting"} if frontend_only else {"status": "stopped"}
+        write_record(
+            workspace,
+            {
+                "attemptId": attempt,
+                "startedAt": datetime.now(UTC).isoformat(),
+                "status": "starting",
+                "diagnostics": [],
+                "frontend": initial_frontend,
+                "backend": initial_backend,
+            },
+        )
         return attempt
 
 
@@ -241,7 +260,8 @@ def finish_attempt(workspace: str | Path, result: dict[str, Any]) -> None:
             part = result.get(layer) or {}
             value[layer] = _service_result(part)
             if not part.get("message") and layer == "frontend" and result.get("status") == "failed":
-                value[layer]["message"] = "未启动：后端启动失败"
+                backend_failed = (result.get("backend") or {}).get("status") == "failed"
+                value[layer]["message"] = "未启动：后端启动失败" if backend_failed else "前端启动失败"
             if part.get("status") == "failed":
                 _record_service_failure(value[layer], workspace, layer, part, result.get("failed_stage"))
         # 只保留本轮失败证据，成功或主动停止不得带入旧故障。

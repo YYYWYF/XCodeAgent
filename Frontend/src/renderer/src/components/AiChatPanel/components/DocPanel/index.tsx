@@ -1,6 +1,6 @@
 import { CloseOutlined, EditOutlined, FileTextOutlined, SaveOutlined } from '@ant-design/icons'
 import { Alert, Button, Tag, Typography } from 'antd'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import MarkdownContent from '../../../MarkdownContent/MarkdownContent'
 import RichLoading from '../DesignProgress/RichLoading'
@@ -49,6 +49,7 @@ type Props = {
   technicalPlan?: Record<string, unknown>
   technicalPlanBaseline?: Record<string, unknown>
   technicalPlanUpdating?: boolean
+  frontendOnly?: boolean
   sourceBlocked?: boolean
   technicalPlanReviewKey?: string
   technicalPlanStatus?: string
@@ -57,8 +58,6 @@ type Props = {
   workspaceRoot?: string
   onReviseAuthorization?: () => void
   onSavePrd?: (edit: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>
-  onSaveTechnicalPlan?: (markdown: string) => Promise<boolean>
-  technicalSourceSha256?: string
   onPrdDirty?: (dirty: boolean) => void
 }
 
@@ -77,6 +76,7 @@ export default function DocPanel({
   technicalPlan,
   technicalPlanBaseline,
   technicalPlanUpdating,
+  frontendOnly,
   sourceBlocked,
   technicalPlanReviewKey,
   technicalPlanStatus,
@@ -85,8 +85,6 @@ export default function DocPanel({
   workspaceRoot,
   onReviseAuthorization,
   onSavePrd,
-  onSaveTechnicalPlan,
-  technicalSourceSha256,
   onPrdDirty
 }: Props): ReactElement {
   const isTechnicalPlan = structuredDocument === 'technical-plan'
@@ -101,25 +99,16 @@ export default function DocPanel({
     !structuredDocumentLoading &&
     !sourceBlocked &&
     !technicalPlanUpdating &&
-    Boolean(content && (requirementReady || (isTechnicalPlan && technicalPlan)))
+    Boolean(content && requirementReady)
   const [source, setSource] = useState<string>()
-  const lastTechnicalVersion = useRef(technicalSourceSha256)
   const [saving, setSaving] = useState(false)
-  const editing = source !== undefined && (isRequirementDoc || isTechnicalPlan)
+  const editing = source !== undefined && isRequirementDoc
   const dirty = editing && source !== content
-  const editable = isTechnicalPlan
-    ? Boolean(onSaveTechnicalPlan && technicalSourceSha256 && technicalPlan?.confirmation_status === 'pending_user_confirmation')
-    : Boolean(isRequirementDoc && onSavePrd && requirementSpec?.confirmation_status === 'pending_user_confirmation')
+  const editable = Boolean(isRequirementDoc && onSavePrd && requirementSpec?.confirmation_status === 'pending_user_confirmation')
   const showEditButton = editable && !editing
   useEffect(() => {
     setSource(undefined)
   }, [workspaceRoot, requirementSpec?.sourceSha256, structuredDocument])
-  // 只有新版本到达才丢弃旧稿，保存失败和中间进度帧都保留输入。
-  useEffect(() => {
-    if (!technicalSourceSha256) return
-    if (lastTechnicalVersion.current !== technicalSourceSha256) setSource(undefined)
-    lastTechnicalVersion.current = technicalSourceSha256
-  }, [technicalSourceSha256])
   useEffect(() => {
     onPrdDirty?.(dirty || saving)
     return () => onPrdDirty?.(false)
@@ -130,9 +119,7 @@ export default function DocPanel({
     if (!editable || source === undefined || saving) return
     setSaving(true)
     try {
-      const saved = isTechnicalPlan
-        ? await onSaveTechnicalPlan?.(source)
-        : await onSavePrd?.({ markdown: source, sourceSha256: requirementSpec?.sourceSha256 })
+      const saved = await onSavePrd?.({ markdown: source, sourceSha256: requirementSpec?.sourceSha256 })
       if (saved) setSource(undefined)
     } finally {
       setSaving(false)
@@ -157,7 +144,7 @@ export default function DocPanel({
             <FileTextOutlined aria-hidden="true" />
             <span>
               <strong>技术规划</strong>
-              <small>technical-plan.md</small>
+              <small>technical-plan.json</small>
             </span>
             {technicalPlan ? (
               <Tag className={cx('doc-panel-technical-status')}>
@@ -270,6 +257,7 @@ export default function DocPanel({
                   productPlan={productPlan}
                   baseline={technicalPlanBaseline}
                   updating={technicalPlanUpdating}
+                  frontendOnly={frontendOnly}
                   onReviseAuthorization={onReviseAuthorization}
                 />
               ) : (

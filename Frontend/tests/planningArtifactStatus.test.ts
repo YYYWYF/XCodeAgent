@@ -36,20 +36,22 @@ async function writeWorkbenchPlans(workspaceRoot: string, addNotice = false): Pr
   if (addNotice) {
     pages.push({ pageId: 'notice', path: '/page/notice', sourceRef: 'L4-L5' })
   }
-  const source = [
-    '# 技术规划', '', '## 实体', '', '| 标识 | 名称 | 说明 |', '| --- | --- | --- |', '| article | 文章 | 帮助说明 |',
-    '', '## 接口分组', '', '| 标识 | 名称 |', '| --- | --- |', '| articles | 帮助 |',
-    '', '## 接口 articles', '', '| 接口 | 名称 | 说明 |', '| --- | --- | --- |', '| list | 列表 | 获取文章 |'
-  ].join('\r\n')
+  const technicalMarkdown = [
+    '## 实体', '| 标识 | 名称 | 说明 |', '| --- | --- | --- |', '| article | 文章 | 帮助说明 |',
+    '## 接口分组', '| 标识 | 名称 |', '| --- | --- |', '| articles | 帮助 |',
+    '## 接口 articles', '| 接口 | 名称 | 说明 |', '| --- | --- | --- |', '| list | 列表 | 获取文章 |'
+  ].join('\n')
   const artifacts = {
-    'plans/technical-plan.md': source,
     'specs/product.md': prd,
     'specs/product.json': JSON.stringify({ ...stamp, pages }),
+    'plans/technical-plan.md': technicalMarkdown,
     'plans/technical-plan.json': JSON.stringify({
       artifact_type: 'technical-plan', confirmation_status: 'confirmed',
-      sourceSha256: createHash('sha256').update(source).digest('hex'),
+      sourceSha256: createHash('sha256').update(technicalMarkdown).digest('hex'),
       pages: [{ pageId: 'help' }], entities: [{ id: 'article' }],
-      api_contracts: [{ id: 'articles', endpoints: [{ id: 'list', path: '/articles' }] }]
+      api_contracts: [{ id: 'articles', endpoints: [
+        { id: 'list', path: '/articles' }
+      ] }]
     })
   }
   for (const [relativePath, content] of Object.entries(artifacts)) {
@@ -65,20 +67,21 @@ test('技术草稿优先用于目录浏览，确认后读取正式计划', async
     await writeWorkbenchPlans(workspaceRoot)
     const formalPath = path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.json')
     const draftPath = path.join(workspaceRoot, '.devagentstudio/drafts/plans/technical-plan.json')
+    const formalSource = formalPath.replace(/\.json$/, '.md')
+    const draftSource = draftPath.replace(/\.json$/, '.md')
     const original = await fs.readFile(formalPath, 'utf8')
-    const formalMd = formalPath.replace('.json', '.md')
-    const draftMd = draftPath.replace('.json', '.md')
-    const source = (await fs.readFile(formalMd, 'utf8')).replace('| article |', '| revised_article |')
-    const draft = {
-      ...JSON.parse(original), sourceSha256: createHash('sha256').update(source).digest('hex'), confirmation_status: 'pending_user_confirmation',
-      entities: [{ id: 'revised_article' }]
-    }
-    await fs.mkdir(path.dirname(draftPath), { recursive: true })
-    await fs.writeFile(draftMd, source)
-    const orphan = await readWorkbenchPlanningArtifacts(workspaceRoot)
-    assert.equal(orphan.technicalPlan, undefined)
-    await fs.writeFile(draftPath, JSON.stringify(draft))
+    const markdown = (await fs.readFile(formalSource, 'utf8')).replace('| article |', '| revised_article |')
     const expected = [{ id: 'revised_article', name: '文章', description: '帮助说明' }]
+    const draft = {
+      ...JSON.parse(original), confirmation_status: 'pending_user_confirmation', entities: [{ id: 'revised_article' }],
+      sourceSha256: createHash('sha256').update(markdown).digest('hex')
+    }
+    const formalBeforeDraft = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal((formalBeforeDraft.technicalPlan?.entities as { id: string }[])[0].id, 'article')
+    await fs.mkdir(path.dirname(draftPath), { recursive: true })
+    await fs.writeFile(draftSource, markdown)
+    assert.equal((await readWorkbenchPlanningArtifacts(workspaceRoot)).technicalPlan, undefined)
+    await fs.writeFile(draftPath, JSON.stringify(draft))
     const pending = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.deepEqual(pending.technicalPlan?.entities, expected)
     assert.deepEqual(pending.invalid, ['drafts/plans/technical-plan.json'])
@@ -93,8 +96,8 @@ test('技术草稿优先用于目录浏览，确认后读取正式计划', async
     const invalidDraft = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.equal(invalidDraft.technicalPlan, undefined)
     assert.deepEqual(invalidDraft.catalogIssues, [{ source: 'technical', reason: 'invalid' }])
-    await fs.rename(draftMd, formalMd)
     await fs.rename(draftPath, formalPath)
+    await fs.rename(draftSource, formalSource)
     const confirmed = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.deepEqual(confirmed.technicalPlan?.entities, expected)
     assert.deepEqual(confirmed.invalid, [])
@@ -286,8 +289,8 @@ test('原文和索引不一致会阻止产品准入', async () => {
   })
 })
 
-/** 目录读取不补造版本字段，技术原文被修改后仍须拒绝已失效的索引。 */
-test('产品和技术规划按原文与索引读入，保留原文一致性校验', async () => {
+/** 目录对使用的两份规划都核对原文和索引。 */
+test('产品和技术目录均校验原文与索引', async () => {
   await withTemporaryWorkspace(async (workspaceRoot) => {
     await writeWorkbenchPlans(workspaceRoot)
     const result = await readWorkbenchPlanningArtifacts(workspaceRoot)
@@ -296,7 +299,9 @@ test('产品和技术规划按原文与索引读入，保留原文一致性校�
       assert.ok(plan)
       assert.ok(!('schema_version' in plan) && !('version' in plan))
     }
-    await fs.appendFile(path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.md'), '\n已编辑')
+    await fs.writeFile(path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.md'), '额外文件')
+    assert.equal((await readWorkbenchPlanningArtifacts(workspaceRoot)).technicalPlan, undefined)
+    await fs.writeFile(path.join(workspaceRoot, '.devagentstudio/plans/technical-plan.json'), '{}')
     const changed = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.equal(changed.technicalPlan, undefined)
     assert.deepEqual(changed.catalogIssues, [{ source: 'technical', reason: 'invalid' }])
@@ -556,7 +561,7 @@ test('旧 JSON、单项升级、草稿与新版缺件分开判断', async () => 
     assert.notDeepEqual(mixed.productPlan?.pages, pages)
     await fs.writeFile(techPath, index)
     await fs.rename(path.join(specs, 'product.md'), path.join(specs, 'moved.md'))
-    await fs.rename(path.join(plans, 'technical-plan.md'), path.join(plans, 'moved.md'))
+    await fs.rename(techPath, path.join(plans, 'moved.json'))
     const broken = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.equal(broken.productPlan, undefined)
     assert.equal(broken.technicalPlan, undefined)

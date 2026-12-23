@@ -82,3 +82,20 @@
   color: var(--wb-text-secondary);
   font-size: 12px;
 }
+.@{class-prefix}-page-artifact-endpoint.@{class-prefix}-readonly {
+  grid-template-columns: 18px minmax(0, 1fr);
+  cursor: default;
+  &:hover strong {
+    color: var(--wb-text);
+    text-decoration: none;
+  }
+}
+.@{class-prefix}-page-artifact-endpoint-inline-readonly {
+  color: var(--wb-text);
+  font-size: 13px;
+  small {
+    margin-left: 4px;
+    color: var(--wb-text-secondary);
+    font-size: 12px;
+  }
+}

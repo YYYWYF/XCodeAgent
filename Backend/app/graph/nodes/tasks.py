@@ -31,6 +31,7 @@ from app.services.frontend_page_tree import project_plan_page_records
 from app.services.page_dependencies import validate_project_plan_dependencies
 from app.services.planning_issues import ValidationIssue
 from app.services.page_implementation_contract import materialize_technical_plan_runtime
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.services.template_state import effective_capabilities, load_template_state
 from app.services.stage_prerequisites import endpoint_development
 from app.tools.ask_user import AskUserQuestion, build_ask_user_payload
@@ -137,7 +138,11 @@ def _build_prerequisite_errors(
     scope = build_execution_scope if isinstance(build_execution_scope, dict) else {}
     target_type = str(scope.get("type") or "")
     target_id = str(scope.get("targetId") or "")
-    if target_type in {"application", "page", "endpoint"} and target_id:
+    frontend_only = is_frontend_only_workspace(workspace)
+    if frontend_only and target_type == "endpoint":
+        # 纯前端工程不包含后端代码，显式阻断后端接口开发入口。
+        errors.append("纯前端模式不支持开发后端接口，请直接开发关联页面。")
+    elif not frontend_only and target_type in {"application", "page", "endpoint"} and target_id:
         try:
             readiness = api_design_readiness(
                 workspace or "",

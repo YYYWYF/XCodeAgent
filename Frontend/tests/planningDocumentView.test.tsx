@@ -11,7 +11,11 @@ import DocPanel from '../src/renderer/src/components/AiChatPanel/components/DocP
 import type { WorkflowRunPayload } from '../src/renderer/src/typings'
 import type { ArtifactReference } from '../src/renderer/src/service/workflowArtifacts'
 import { planningDocumentPanel } from '../src/renderer/src/components/AiChatPanel/planningDocumentPanel'
-import { useAssistantPreviewLayout } from '../src/renderer/src/components/AiChatPanel/hooks/useAssistantPreviewLayout'
+import {
+  phaseEntryRightPanelLayout,
+  useAssistantPreviewLayout
+} from '../src/renderer/src/components/AiChatPanel/hooks/useAssistantPreviewLayout'
+import { useDevelopmentArtifactDetail } from '../src/renderer/src/components/AiChatPanel/hooks/useDevelopmentArtifactDetail'
 import RightPanelLayoutControl from '../src/renderer/src/components/AiChatPanel/components/RightPanelLayoutControl'
 import RightPanelTabs from '../src/renderer/src/components/AiChatPanel/components/RightPanelTabs'
 import { shouldShowRightWorkspace } from '../src/renderer/src/components/AiChatPanel/utils'
@@ -96,7 +100,8 @@ test('重新生成时隐藏原文入口及已打开的上一版正文，结束�
     restore()
   })
   /** 只检查文档工具栏，忽略正文内的其他操作。 */
-  const actions = () => view.root.findByType('header').findAllByType('button')
+  const actions = (): ReturnType<typeof view.root.findAllByType> =>
+    view.root.findByType('header').findAllByType('button')
   const panelClass = () => String(view.root.findAllByType('div')[0].props.className)
   assert.doesNotMatch(panelClass(), /source-open/)
   act(() => actions()[0].props.onClick())
@@ -282,22 +287,22 @@ test('技术规划只读取当前面板资料，文档关闭时不读取', async
     requirement_spec: reference('a')
   }
   source.confirmationArtifact = {
-    id: 'technical_plan', name: 'technical-plan.md', path: 'technical-plan.md', format: 'markdown', content: '',
-    contentRef: reference('d')
+    id: 'technical_plan', name: 'technical-plan.json', path: 'technical-plan.json', format: 'json', content: '',
+    sourceSha256: 'd'.repeat(64)
   }
   await harness(
     async (_workspace, ref) => {
       calls.push(ref.artifactId[0])
-      return ref.artifactId[0] === 'd' ? '# 技术规划' : { architecture: { frontend: 'React' } }
+      return { architecture: { frontend: 'React' } }
     },
     async (render, view) => {
       await render(source, '/workspace/a', 'technical-plan')
-      assert.deepEqual(calls, ['c', 'b', 'e', 'd'])
-      assert.equal(view().workflow?.confirmationArtifact?.content, '# 技术规划')
+      assert.deepEqual(calls, ['c', 'b', 'e'])
+      assert.equal(view().workflow?.confirmationArtifact?.sourceSha256, 'd'.repeat(64))
       assert.ok(view().workflow?.state?.technical_plan)
       assert.ok(view().workflow?.state?.technical_plan_baseline)
       await render(source, '/workspace/a', null)
-      assert.equal(calls.length, 4)
+      assert.equal(calls.length, 3)
     }
   )
 })
@@ -364,20 +369,22 @@ test('右侧加载与错误态可见，空态不要求先确认才能查看', ()
   assert.doesNotMatch(empty, /完成当前阶段确认后/)
 })
 
-test('设计与计划首帧保留文档，阶段交接不会沿用失效页签或影响开发面板', () => {
-  assert.deepEqual(planningDocumentPanel('product', undefined, false), {
+test('进入计划阶段以应用产物承载技术规划，保留用户打开的预览和代码', () => {
+  assert.deepEqual(planningDocumentPanel('product', undefined), {
     type: 'doc', docKey: 'requirement-spec'
   })
   const design = { type: 'doc', docKey: 'ui-design' } as const
-  assert.equal(planningDocumentPanel('product', design, false), design)
-  assert.deepEqual(planningDocumentPanel('planning', design, true), {
-    type: 'doc', docKey: 'requirement-spec'
-  })
-  assert.deepEqual(planningDocumentPanel('planning', design, false), {
-    type: 'doc', docKey: 'technical-plan'
-  })
+  assert.equal(planningDocumentPanel('product', design), design)
+  assert.deepEqual(planningDocumentPanel('planning', design), { type: 'outline' })
+  assert.deepEqual(planningDocumentPanel('planning', undefined), { type: 'outline' })
+  assert.deepEqual(planningDocumentPanel('planning', { type: 'doc', docKey: 'technical-plan' }), { type: 'outline' })
+  const outline = { type: 'outline' } as const
+  const preview = { type: 'preview' } as const
   const source = { type: 'source' } as const
-  assert.equal(planningDocumentPanel('development', source, false), source)
+  assert.equal(planningDocumentPanel('planning', outline), outline)
+  assert.equal(planningDocumentPanel('planning', preview), preview)
+  assert.equal(planningDocumentPanel('planning', source), source)
+  assert.equal(planningDocumentPanel('development', source), source)
 })
 
 test('文档区默认可见，隐藏、半屏和全屏由用户切换且跨设计与计划阶段保留', async () => {
@@ -388,7 +395,11 @@ test('文档区默认可见，隐藏、半屏和全屏由用户切换且跨设�
   /** 用真实布局 Hook 与文档选择器验证空文档和阶段变化不会决定区域是否显示。 */
   function Probe({ phase }: { phase: WorkbenchPhase }): ReturnType<typeof createElement> {
     layout = useAssistantPreviewLayout()
-    const panel = planningDocumentPanel(phase, layout.rightPanel, false)
+    const panel = planningDocumentPanel(phase, layout.rightPanel)
+    const { artifactOutlineProps } = useDevelopmentArtifactDetail({
+      applicationId: 'app', pages: [], apiContracts: [], setRightPanel: layout.setRightPanel,
+      setRightPanelLayout: layout.setRightPanelLayout, defaultDocumentKey: phase === 'planning' ? 'technical-plan' : undefined
+    })
     const visible = shouldShowRightWorkspace({
       versionReadOnly: false,
       rightPanelOpen: layout.rightPanelLayout !== 'hidden',
@@ -398,7 +409,8 @@ test('文档区默认可见，隐藏、半屏和全屏由用户切换且跨设�
       createElement(RightPanelLayoutControl, {
         value: layout.rightPanelLayout, onChange: layout.setRightPanelLayout
       }),
-      visible && createElement('article', { 'data-document': panel?.type === 'doc' ? panel.docKey : '' },
+      visible && createElement('article', { 'data-panel': panel?.type,
+        'data-document': panel?.type === 'doc' ? panel.docKey : artifactOutlineProps.selectedDocumentKey },
         createElement(RightPanelTabs, {
           tabs: [], active: 'requirement-spec', onChange: () => undefined
         })
@@ -416,6 +428,7 @@ test('文档区默认可见，隐藏、半屏和全屏由用户切换且跨设�
     await act(async () => { root!.update(createElement(Probe, { phase: 'planning' })) })
     assert.equal(layout.rightPanelLayout, 'hidden')
     await act(async () => layout.setRightPanelLayout('full'))
+    assert.equal(root!.root.findByType('article').props['data-panel'], 'outline')
     assert.equal(root!.root.findByType('article').props['data-document'], 'technical-plan')
     await act(async () => layout.setRightPanel(undefined))
     assert.equal(root!.root.findAllByType('article').length, 1)
@@ -427,4 +440,16 @@ test('文档区默认可见，隐藏、半屏和全屏由用户切换且跨设�
     await act(async () => root?.unmount())
     Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
   }
+})
+
+test('计划阶段进入产物全屏，切回设计阶段恢复对话分栏布局', () => {
+  assert.equal(phaseEntryRightPanelLayout('planning', 'split'), 'full')
+  assert.equal(phaseEntryRightPanelLayout('planning', 'hidden'), 'full')
+  assert.equal(phaseEntryRightPanelLayout('product', 'full'), 'split')
+  assert.equal(phaseEntryRightPanelLayout('product', 'hidden'), 'split')
+  assert.equal(phaseEntryRightPanelLayout('test', 'full'), 'split')
+  assert.equal(phaseEntryRightPanelLayout('review', 'full'), 'split')
+  assert.equal(phaseEntryRightPanelLayout('acceptance', 'full'), 'split')
+  assert.equal(phaseEntryRightPanelLayout('development', 'full'), 'full')
+  assert.equal(phaseEntryRightPanelLayout('development', 'hidden'), 'split')
 })

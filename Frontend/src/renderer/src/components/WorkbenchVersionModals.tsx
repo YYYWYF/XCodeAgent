@@ -364,7 +364,9 @@ export default function WorkbenchVersionModals({
   const allBranches = application.branches || []
   const currentBranchName = application.branchName || allBranches.at(-1)?.name || ''
   const isBuiltinDatabase =
-    application.datasource?.type === 'database' && application.datasource.db?.useBuiltin === true
+    application.engineering?.type !== 'frontend' &&
+    application.datasource?.type === 'database' &&
+    application.datasource.db?.useBuiltin === true
 
   return (
     <>

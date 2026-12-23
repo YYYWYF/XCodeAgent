@@ -192,14 +192,14 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         if ('draftRelativePath' in artifact) relativePath = artifact.draftRelativePath
         content = await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath), 'utf8')
       } catch (error) {
-        // 草稿整对都不存在时才使用正式计划，孤立原文不能被旧正式版本遮住。
+        // 仅在 JSON 草稿不存在时读取正式版，草稿读取失败仍报告错误。
         if (!('draftRelativePath' in artifact) || (error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
-        const source = path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath.replace(/\.json$/, '.md'))
-        const hasSource = await fs.stat(source).then(() => true, (reason: NodeJS.ErrnoException) => {
+        const draftSource = path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath.replace(/\.json$/, '.md'))
+        const hasDraftSource = await fs.stat(draftSource).then(() => true, (reason: NodeJS.ErrnoException) => {
           if (reason.code !== 'ENOENT') throw reason
           return false
         })
-        if (hasSource) throw error
+        if (hasDraftSource) throw error
         relativePath = artifact.relativePath
         content = await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath), 'utf8')
       }
@@ -234,16 +234,9 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         if (relativePath === artifact.draftRelativePath && plan.confirmation_status === 'confirmed') {
           throw new SyntaxError('技术规划草稿不能标记为已确认')
         }
-        if (!('sourceSha256' in plan) && plan.architecture && typeof plan.architecture === 'object' &&
-            !Array.isArray(plan.architecture)) {
-          // 历史完整 JSON 自带名称与说明。草稿仍需确认，不能用作正式准入。
-          if (plan.confirmation_status !== 'confirmed') result.invalid.push(relativePath)
-          result.technicalPlan = plan
-          continue
-        }
-        relativePath = relativePath.replace(/\.json$/, '.md')
-        technicalCatalogText(plan, await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, relativePath), 'utf8'))
-        relativePath = relativePath.replace(/\.md$/, '.json')
+        const markdownPath = relativePath.replace(/\.json$/, '.md')
+        const markdown = await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, markdownPath), 'utf8')
+        technicalCatalogText(plan, markdown)
       }
       if ('target' in artifact && artifact.target === 'productPlan') {
         // 先核对原文指纹，再从同一条页面索引读取路由、标题和操作。

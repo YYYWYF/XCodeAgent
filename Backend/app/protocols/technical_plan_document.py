@@ -1,4 +1,4 @@
-"""技术规划的只读 AG-UI 动作，编辑沿当前审阅中断返回同一个确认门。"""
+"""技术规划的只读 AG-UI 动作，修改意见沿当前正式审阅流程提交。"""
 
 from pathlib import Path
 from typing import Literal
@@ -20,10 +20,10 @@ class ReadTechnicalPlan(BaseModel):
 
 
 def technical_document_stream(payload, raw, accept):
-    """返回同一版本的原稿和已还原的结构化展示数据。"""
+    """返回当前版本的结构化技术规划和版本摘要。"""
 
     async def read() -> AgUiActionResult:
-        """草稿任一文件存在即校验整对，禁止混读正式原文或掩盖损坏。"""
+        """当前草稿优先，草稿损坏时保留真实错误。"""
         import asyncio
         request = ReadTechnicalPlan.model_validate(raw)
         root = Path(request.workspaceRoot).expanduser().resolve() / WORKSPACE_ARTIFACT_DIR
@@ -34,9 +34,8 @@ def technical_document_stream(payload, raw, accept):
         document = await asyncio.to_thread(read_technical, path)
         if request.confirmed and document.plan.get("confirmation_status") != "confirmed":
             raise ValueError("技术规划尚未确认。")
-        from app.workspace.plan_documents import render_project_plan_markdown
         return AgUiActionResult(data={"action": "read", "technicalPlan": document.plan,
-            "markdown": document.text or render_project_plan_markdown(document.plan), "sourceSha256": document.digest}, message="已读取技术规划。")
+            "sourceSha256": document.digest}, message="已读取技术规划。")
 
     return build_ag_ui_action_stream(
         payload=payload, event_name="technical-plan-document", state_key="technicalPlanDocument",

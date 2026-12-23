@@ -18,8 +18,9 @@ ApplicationPlanningAction = Literal[
     "confirm",
     "revise",
     "ui_action",
-    "edit_technical_plan",
     "enter_planning",
+    "confirm_planning_step",
+    "back_to_technical_configuration",
     "design_change",
 ]
 PlanningConversationTarget = Literal["technical_planning", "requirements", "ui_confirmation"]
@@ -57,12 +58,6 @@ class ApplicationPlanningInteraction(BaseModel):
     def validate_action_payload(self) -> "ApplicationPlanningInteraction":
         """校验动作与产物、文本及 UI 子动作之间的组合约束。"""
 
-        if self.action == "edit_technical_plan":
-            source = self.answers.get("markdown")
-            digest = self.answers.get("sourceSha256")
-            if (self.artifact != "technical_plan" or set(self.answers) != {"markdown", "sourceSha256"}
-                    or not isinstance(source, str) or not source.strip() or not isinstance(digest, str) or len(digest) != 64):
-                raise ValueError("编辑技术规划必须提供当前原文和版本摘要。")
         if self.action in {"revise", "design_change"} and not self.request.strip():
             raise ValueError("修改动作必须提供明确的修改要求。")
         if self.conversation_target is not None and self.action != "design_change":
@@ -72,11 +67,16 @@ class ApplicationPlanningInteraction(BaseModel):
         if self.action == "ui_action":
             if self.artifact != "ui_designs" or not isinstance(self.ui_action, dict):
                 raise ValueError("UI 动作必须绑定 ui_designs 并提供 uiAction。")
-        elif self.action == "enter_planning":
+        elif self.action in {"enter_planning", "confirm_planning_step"}:
             if self.artifact != "ui_designs":
                 raise ValueError("进入计划阶段动作必须绑定已确认的 ui_designs。")
             if self.ui_action is not None:
                 raise ValueError("进入计划阶段动作不能携带 uiAction。")
+        elif self.action == "back_to_technical_configuration":
+            if self.artifact not in {"ui_designs", "technical_plan"}:
+                raise ValueError("返回技术配置动作必须绑定计划阶段入口或技术规划。")
+            if self.ui_action is not None:
+                raise ValueError("返回技术配置动作不能携带 uiAction。")
         elif self.ui_action is not None:
             raise ValueError("只有 ui_action 可以携带 uiAction。")
         if self.retry_advice and not self.is_technical_planning_retry():

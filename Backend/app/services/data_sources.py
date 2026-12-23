@@ -675,6 +675,83 @@ def require_runiu_enabled(workspace_root: str | Path) -> None:
         raise DataSourceError("请先在应用配置中启用一号通和孺牛。")
 
 
+def frontend_engineering_referenced_source_id(workspace_root: str | Path) -> str | None:
+    """读取当前工作区纯前端工程引用的外部 API 接口域 ID；非纯前端或未配置时返回 None。"""
+
+    root = Path(workspace_root).expanduser().resolve()
+    application_file = root / WORKSPACE_ARTIFACT_DIR / "application.json"
+    if application_file.is_symlink():
+        raise DataSourceError("应用配置文件不允许使用符号链接。")
+    if not application_file.is_file():
+        return None
+    try:
+        application = json.loads(application_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DataSourceError("应用配置文件无法读取或格式无效，无法校验接口域引用。") from exc
+    if not isinstance(application, dict):
+        return None
+    engineering = application.get("engineering")
+    if isinstance(engineering, dict) and engineering.get("type") == "frontend":
+        source_id = str(engineering.get("backendSourceId") or "").strip()
+        return source_id or None
+    return None
+
+
+def resolve_frontend_backend_domain(workspace_root: str | Path, source_id: str) -> dict[str, str]:
+    """根据外部 API 接口域 ID 解析纯前端工程代理所需的名称与有效 HTTP/HTTPS 地址。"""
+
+    from app.services.application_config.schema import ApplicationConfigError, validate_frontend_proxy_url
+
+    key = str(source_id or "").strip()
+    if not key:
+        raise DataSourceError("请选择纯前端工程依赖的后端接口域。")
+    with DATA_SOURCE_LOCK:
+        sources = _read_catalog(workspace_root, detail=False)
+    target = next((item for item in sources if str(item.get("id") or "") == key), None)
+    if target is None or target.get("type") != "external_api" or target.get("runiuRelatedKey"):
+        raise DataSourceError("所选后端接口域不存在或不可用于纯前端工程，请重新选择。")
+    try:
+        base_url = validate_frontend_proxy_url(target.get("baseUrl"))
+    except ApplicationConfigError as exc:
+        raise DataSourceError("所选外部 API 接口域的 Base URL 不是有效的 HTTP 或 HTTPS 地址，请先在外部 API 面板中修正。") from exc
+    return {
+        "sourceId": key,
+        "name": str(target.get("name") or key),
+        "baseUrl": base_url,
+    }
+
+
+def _sync_referenced_frontend_backend_url(workspace_root: str | Path, source_id: str, base_url: str) -> None:
+    """外部 API 域修改 Base URL 后，若正被纯前端工程引用则同步更新 application.json 与 frontend/.env。"""
+
+    from app.services.application_config.repository import ApplicationConfigRepository
+    from app.services.application_parameter_updater import ApplicationParameterUpdater
+
+    root = Path(workspace_root).expanduser().resolve()
+    repository = ApplicationConfigRepository(root)
+    config = repository.load()
+    engineering = config.get("engineering")
+    if not isinstance(engineering, dict) or engineering.get("type") != "frontend":
+        return
+    if str(engineering.get("backendSourceId") or "") != source_id:
+        return
+    if str(engineering.get("backendUrl") or "") == base_url:
+        return
+    updated = {
+        **config,
+        "engineering": {
+            "type": "frontend",
+            "backendSourceId": source_id,
+            "backendUrl": base_url,
+        },
+        "configRevision": int(config["configRevision"]) + 1,
+    }
+    repository.save(updated)
+    # 若前端工程已生成，同步刷新 frontend/.env 中的 BACKEND_URL，保证本地代理与域设置一致。
+    if (root / WORKSPACE_ARTIFACT_DIR / "template-state.json").is_file() and (root / "frontend" / ".env").is_file():
+        ApplicationParameterUpdater().update(root, updated, login_applied=False, authorization_applied=False)
+
+
 def mutate_catalog(
     workspace_root: str | Path,
     *,
@@ -689,6 +766,7 @@ def mutate_catalog(
         if source and source.get("runiuRelatedKey") is not None:
             require_runiu_enabled(workspace_root)
         next_sources = [dict(item) for item in sources]
+        referenced_backend_sync: tuple[str, str] | None = None
         if action == "create":
             if source is None:
                 raise DataSourceError("创建数据源必须提供 source。")
@@ -705,6 +783,19 @@ def mutate_catalog(
             if not any(str(item.get("id")) == source_key for item in next_sources):
                 raise DataSourceError("目标数据源不存在。")
             candidate = _normalize_source(dict(source))
+            if (
+                candidate.get("type") == "external_api"
+                and frontend_engineering_referenced_source_id(workspace_root) == source_key
+            ):
+                from app.services.application_config.schema import ApplicationConfigError, validate_frontend_proxy_url
+
+                # 被纯前端工程引用的接口域修改 Base URL 时，必须保持为合法的 HTTP/HTTPS 代理地址。
+                try:
+                    validated_url = validate_frontend_proxy_url(candidate.get("baseUrl"))
+                except ApplicationConfigError as exc:
+                    raise DataSourceError("当前纯前端工程正在引用该接口域，Base URL 必须是有效的 HTTP 或 HTTPS 地址。") from exc
+                candidate["baseUrl"] = validated_url
+                referenced_backend_sync = (source_key, validated_url)
             current_sources = next_sources
             next_sources = []
             for item in current_sources:
@@ -730,11 +821,15 @@ def mutate_catalog(
                 raise DataSourceError("删除数据源必须提供 sourceId。")
             if not any(str(item.get("id")) == source_id for item in next_sources):
                 raise DataSourceError("目标数据源不存在。")
+            if frontend_engineering_referenced_source_id(workspace_root) == source_id:
+                raise DataSourceError("当前纯前端工程正在引用该接口域，无法删除。请先在技术配置或应用设置中切换其他接口域后再删除。")
             next_sources = [item for item in next_sources if str(item.get("id")) != source_id]
         else:
             raise DataSourceError("不支持的数据源目录动作。")
         _validate_stored_sources(next_sources)
         _write_catalog(workspace_root, next_sources)
+        if referenced_backend_sync is not None:
+            _sync_referenced_frontend_backend_url(workspace_root, *referenced_backend_sync)
         return DataSourceCatalogPublic(sources=[_public_source(item) for item in next_sources])
 
 

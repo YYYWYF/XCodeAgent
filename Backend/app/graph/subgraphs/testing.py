@@ -32,6 +32,7 @@ from app.services.backend_startup_diagnostics import startup_source_fingerprint
 from app.services.test_validation import evaluate_quality_gate
 from app.services.test_generation_diagnostics import generation_failure_diagnostics
 from app.services.test_error_logs import record_test_error_log
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.workspace.code_changes import code_change_state_update
 from app.workspace.code_changes import merge_code_change_sets
 from app.workspace.test_documents import (
@@ -297,9 +298,42 @@ def _without_unit_test_checks(value: Any) -> list[dict[str, Any]]:
     ]
 
 
-def _unit_test_confirmation_payload() -> dict[str, Any]:
+def _is_frontend_only_state(state: ProjectState | dict[str, Any]) -> bool:
+    """读取当前工作区权威配置，判断开发阶段单元测试是否处于纯前端模式。"""
+
+    return is_frontend_only_workspace(workspace_from_state(state))
+
+
+def _unit_test_confirmation_payload(*, frontend_only: bool = False) -> dict[str, Any]:
     """构造构建完成后的单元测试可选确认载荷。"""
 
+    if frontend_only:
+        return {
+            "mode": "unit_test_confirmation",
+            "status": "requires_user_input",
+            "message": "构建检查已完成，前端单元测试不是必须步骤，可以选择跳过。跳过前端单元测试不会对代码质量产生较大影响。",
+            "questions": [
+                {
+                    "id": "unit_test_confirmation",
+                    "header": "前端单元测试",
+                    "question": "是否执行前端单元测试？",
+                    "type": "choice",
+                    "allowOther": False,
+                    "options": [
+                        {
+                            "label": "执行前端单元测试",
+                            "value": "run",
+                            "description": "继续生成并执行前端单元测试。",
+                        },
+                        {
+                            "label": "不执行前端单元测试",
+                            "value": "skip",
+                            "description": "不生成、不执行前端单元测试。",
+                        },
+                    ],
+                }
+            ],
+        }
     return {
         "mode": "unit_test_confirmation",
         "status": "requires_user_input",
@@ -446,14 +480,43 @@ def collect_unit_test_targets(state: ProjectState) -> dict[str, Any]:
             "unit_test_affected_layers": [],
             "test_events": ["unit_test_targets:disabled"],
         }
+    frontend_only = _is_frontend_only_state(state)
+    allowed_layers = {"frontend"} if frontend_only else {"frontend", "backend"}
     previous_context = state.get("unit_test_generation_context")
     previous_context = previous_context if isinstance(previous_context, dict) else {}
     if state.get("unit_test_build_diff_captured") and previous_context:
+        if frontend_only:
+            # 复用前再次收口纯前端范围，防止异常状态携带后端文件或后端层。
+            reused_sources = [
+                path
+                for path in _string_list(previous_context.get("source_files"), limit=100)
+                if _source_layer(path) in allowed_layers
+            ]
+            reused_tests = [
+                path
+                for path in _string_list(previous_context.get("existing_test_files"), limit=100)
+                if _test_file_layer(path) in allowed_layers
+            ]
+            reused_layers = [
+                layer
+                for layer in _string_list(previous_context.get("affected_layers"), limit=2)
+                if layer in allowed_layers
+            ]
+            previous_context = {
+                **previous_context,
+                "frontend_only": True,
+                "source_files": reused_sources,
+                "existing_test_files": reused_tests,
+                "affected_layers": reused_layers,
+                "has_targets": bool(reused_sources),
+            }
         return {
             "unit_test_generation_context": previous_context,
-            "unit_test_affected_layers": _string_list(
-                previous_context.get("affected_layers"), limit=2
-            ),
+            "unit_test_affected_layers": [
+                layer
+                for layer in _string_list(previous_context.get("affected_layers"), limit=2)
+                if layer in allowed_layers
+            ],
             "test_events": ["unit_test_targets:reused_after_build"],
         }
 
@@ -483,7 +546,7 @@ def collect_unit_test_targets(state: ProjectState) -> dict[str, Any]:
             path = _normalized_workspace_path(item.get("path"))
             if path:
                 changed_paths.append(path)
-            if path and _source_layer(path) and _is_behavioral_change(item):
+            if path and _source_layer(path) in allowed_layers and _is_behavioral_change(item):
                 source_paths.append(path)
     if not changed_paths:
         # 某些旧 Build 节点只把 changed_files 放在 build_results 中；仅在没有
@@ -499,7 +562,7 @@ def collect_unit_test_targets(state: ProjectState) -> dict[str, Any]:
                 path = _normalized_workspace_path(item.get("path"))
                 if path:
                     changed_paths.append(path)
-                if path and _source_layer(path) and _is_behavioral_change(item):
+                if path and _source_layer(path) in allowed_layers and _is_behavioral_change(item):
                     source_paths.append(path)
     if not changed_paths:
         # 节点业务重试没有旧 Build 内存结果；阶段入口已从当前正式任务计划和磁盘收集文件。
@@ -507,7 +570,7 @@ def collect_unit_test_targets(state: ProjectState) -> dict[str, Any]:
             path = _normalized_workspace_path(item)
             if path:
                 changed_paths.append(path)
-                if _source_layer(path):
+                if _source_layer(path) in allowed_layers:
                     source_paths.append(path)
     source_paths = list(dict.fromkeys(source_paths))[:100]
     changed_paths = list(dict.fromkeys(changed_paths))
@@ -515,31 +578,38 @@ def collect_unit_test_targets(state: ProjectState) -> dict[str, Any]:
         dict.fromkeys(
             layer
             for path in source_paths
-            if (layer := _source_layer(path)) is not None
+            if (layer := _source_layer(path)) in allowed_layers
         )
     )
     existing_test_files = [
         path
         for path in changed_paths
-        if _test_file_layer(path) in {"frontend", "backend"}
+        if _test_file_layer(path) in allowed_layers
     ]
     if not source_paths and existing_test_files:
-        source_paths = _string_list(previous_context.get("source_files"), limit=100)
-        affected_layers = list(
-            dict.fromkeys(
+        source_paths = [
+            path
+            for path in _string_list(previous_context.get("source_files"), limit=100)
+            if _source_layer(path) in allowed_layers
+        ]
+        affected_layers = [
+            layer
+            for layer in dict.fromkeys(
                 [
                     *affected_layers,
                     *_string_list(state.get("unit_test_affected_layers"), limit=2),
                     *(
                         _test_file_layer(path)
                         for path in existing_test_files
-                        if _test_file_layer(path)
+                        if _test_file_layer(path) in allowed_layers
                     ),
                 ]
             )
-        )
+            if layer in allowed_layers
+        ]
     context = {
         "enabled": True,
+        **({"frontend_only": True} if frontend_only else {}),
         "source_files": source_paths,
         "code_diff": _bounded_test_generation_diff(change_sets, source_paths),
         "affected_layers": affected_layers,
@@ -553,10 +623,8 @@ def collect_unit_test_targets(state: ProjectState) -> dict[str, Any]:
         "build_execution_slice": state.get("build_execution_slice", {}),
         "build_task_plan_path": state.get("build_task_plan_path")
         or ".devagentstudio/plans/build-task-plan.json",
-        "technical_plan_json_path": state.get("technical_plan_json_path")
-        or ".devagentstudio/plans/technical-plan.json",
-        # 只提供正式原文的工具虚拟路径，按需读取时不依赖宿主机目录或分隔符。
-        "technical_plan_markdown_path": f"/{WORKSPACE_ARTIFACT_DIR_NAME}/plans/technical-plan.md",
+        # 正式规划用固定工具虚拟路径，避免将宿主机绝对路径传给测试代理。
+        "technical_plan_json_path": f"/{WORKSPACE_ARTIFACT_DIR_NAME}/plans/technical-plan.json",
     }
     return {
         "unit_test_generation_context": context,
@@ -572,10 +640,12 @@ def generate_unit_tests(
 
     context = state.get("unit_test_generation_context")
     context = context if isinstance(context, dict) else {}
+    frontend_only = _is_frontend_only_state(state)
+    allowed_layers = {"frontend"} if frontend_only else {"frontend", "backend"}
     context_layers = [
         layer
         for layer in _string_list(context.get("affected_layers"), limit=2)
-        if layer in {"frontend", "backend"}
+        if layer in allowed_layers
     ]
     reporter = _progress_reporter(config)
     generation_evidence = "正在调用 TestGeneration Agent 生成或更新受影响的单元测试文件。"
@@ -617,7 +687,11 @@ def generate_unit_tests(
             "mapping_path": state.get("unit_test_mapping_path"),
         }
     elif not context.get("has_targets"):
-        result = _skipped_generation_result("本轮没有可测试的前后端业务源码变更。")
+        result = _skipped_generation_result(
+            "本轮没有可测试的前端业务源码变更。"
+            if frontend_only
+            else "本轮没有可测试的前后端业务源码变更。"
+        )
     else:
         try:
             with integration_repair_trace(
@@ -680,13 +754,14 @@ def validate_generated_unit_tests(
     )
     context = state.get("unit_test_generation_context")
     context = context if isinstance(context, dict) else {}
+    allowed_layers = {"frontend"} if _is_frontend_only_state(state) else {"frontend", "backend"}
     layers = [
         layer
         for layer in _string_list(
             context.get("affected_layers") or generation.get("affected_layers"),
             limit=2,
         )
-        if layer in {"frontend", "backend"}
+        if layer in allowed_layers
     ]
     status = str(generation.get("status") or "skipped")
     if status not in _TEST_GENERATION_STATUSES:
@@ -795,16 +870,32 @@ def _validate_generation_files(
     from pathlib import Path
 
     root = Path(workspace).expanduser().resolve()
+    frontend_only = _is_frontend_only_state(state)
+    allowed_layers = {"frontend"} if frontend_only else {"frontend", "backend"}
     missing: list[str] = []
+    unauthorized_backend: list[str] = []
     for path in test_files:
+        if frontend_only and (
+            path.replace("\\", "/").lstrip("/").casefold().startswith("backend/")
+            or _test_file_layer(path) == "backend"
+        ):
+            unauthorized_backend.append(path)
+            continue
         try:
             resolved = (root / path).resolve()
             resolved.relative_to(root)
         except (OSError, RuntimeError, ValueError):
             missing.append(path)
             continue
-        if _test_file_layer(path) not in {"frontend", "backend"} or not resolved.is_file():
+        if _test_file_layer(path) not in allowed_layers or not resolved.is_file():
             missing.append(path)
+    if unauthorized_backend:
+        merged = dict(validation)
+        merged["valid"] = False
+        merged["unauthorized_paths"] = list(
+            dict.fromkeys([*_string_list(merged.get("unauthorized_paths"), limit=20), *unauthorized_backend])
+        )
+        return merged
     if not missing:
         from app.agents.test_generation.generator import _validate_test_files
 
@@ -816,6 +907,7 @@ def _validate_generation_files(
             test_files,
             [],
             source_files=source_files,
+            frontend_only=frontend_only,
         )
         merged = dict(validation)
         for key in ("invalid_paths", "invalid_contents", "missing_files"):
@@ -1113,12 +1205,18 @@ def _string_list(value: Any, *, limit: int) -> list[str]:
 
 
 def _startup_cache_is_current(state: ProjectState, checks: list[dict[str, Any]]) -> bool:
-    """仅复用包含本轮启动检查且源码未变化的完整构建检查快照。"""
+    """仅复用包含本轮启动检查且源码未变化的完整构建检查快照；纯前端模式不要求后端启动项。"""
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    workspace = workspace_root(state)
+    if is_frontend_only_workspace(workspace):
+        frontend_build = next((item for item in checks if item.get("id") == "frontend_build"), None)
+        return frontend_build is not None and not bool(frontend_build.get("skipped"))
     check = next((item for item in checks if item.get("id") == "backend_startup"), None)
     if check is None:
         return False
     try:
-        return check.get("source_fingerprint") == startup_source_fingerprint(workspace_root(state))
+        return check.get("source_fingerprint") == startup_source_fingerprint(workspace)
     except OSError:
         return False
 
@@ -1204,7 +1302,9 @@ def unit_test_confirmation(state: ProjectState) -> dict[str, Any]:
         }
     return {
         "status": "requires_user_input",
-        "clarification": _unit_test_confirmation_payload(),
+        "clarification": _unit_test_confirmation_payload(
+            frontend_only=_is_frontend_only_state(state),
+        ),
         "integration_next_action": "await_user_input",
         "test_events": ["unit_test_confirmation:requires_user_input"],
     }
@@ -1226,11 +1326,12 @@ def _unit_test_layers(state: ProjectState) -> list[str]:
 
     context = state.get("unit_test_generation_context")
     context = context if isinstance(context, dict) else {}
+    allowed_layers = {"frontend"} if _is_frontend_only_state(state) else {"frontend", "backend"}
     layers = _string_list(
         context.get("affected_layers") or state.get("unit_test_affected_layers"),
         limit=2,
     )
-    return [layer for layer in layers if layer in {"frontend", "backend"}]
+    return [layer for layer in layers if layer in allowed_layers]
 
 
 def _skipped_unit_test_check(
@@ -1462,8 +1563,11 @@ def main_quality_gate(
 ) -> dict[str, Any]:
     """评估质量门禁，并在可自动修复时立即广播修复准备状态。"""
 
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
     report = evaluate_quality_gate(
         test_results=state.get("test_results", []),
+        frontend_only=is_frontend_only_workspace(workspace_root(state)),
     )
     _report_repair_started(state, report, _progress_reporter(config))
     report_json_path = write_test_report_json(state, report)
@@ -1843,11 +1947,13 @@ def _failed_repair_owners(
     state: ProjectState,
 ) -> dict[str, list[dict[str, Any]]]:
     """把本轮阻塞失败按 frontend/backend owner 汇总，驱动目录级修复授权。"""
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
 
+    frontend_only = is_frontend_only_workspace(workspace_root(state))
     owners: dict[str, list[dict[str, Any]]] = {"frontend": [], "backend": []}
     for result in _blocking_test_failures(state):
         check_id = str(result.get("id") or "")
-        if check_id.startswith("frontend_"):
+        if frontend_only or check_id.startswith("frontend_"):
             owners["frontend"].append(result)
         elif check_id.startswith("backend_"):
             owners["backend"].append(result)
@@ -1898,8 +2004,11 @@ def _repair_scoped_tasks(state: ProjectState) -> list[dict[str, Any]]:
     context = state.get("unit_test_generation_context")
     context = context if isinstance(context, dict) else {}
     source_files = _string_list(context.get("source_files"), limit=100)
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
     failed_by_owner = _failed_repair_owners(state)
-    for owner in ("frontend", "backend"):
+    allowed_owners = ("frontend",) if is_frontend_only_workspace(workspace_root(state)) else ("frontend", "backend")
+    for owner in allowed_owners:
         owner_tests = [path for path in test_files if _test_file_layer(path) == owner]
         owner_sources = [path for path in source_files if _source_layer(path) == owner]
         config_hints = _repair_config_hints_for(state, owner)

@@ -111,6 +111,7 @@ def compile_expected_unit_formal_source_refs(
     generation_requirements: Sequence[Any],
     scoped_endpoint_keys: Sequence[tuple[str, str]],
     frozen_contract_store: FrozenContractStore,
+    frontend_only: bool = False,
 ) -> tuple[FormalContractSourceRef, ...]:
     """独立编译每项职责必须具备的完整 Frozen Store binding manifest。"""
 
@@ -142,6 +143,8 @@ def compile_expected_unit_formal_source_refs(
 
     for raw_requirement in generation_requirements:
         requirement_id, source_refs = requirement_record(raw_requirement)
+        if frontend_only and str(source_refs.get("kind") or "").startswith("backend."):
+            raise ContractCatalogBindingError("纯前端模式不允许为后端职责绑定正式来源。")
         if source_refs.get("kind") == "backend.auth.resources":
             grant(requirement_id, technical, {"/authorization_manifest", "/api_contracts"})
         page_id, relevant_keys = _endpoint_keys_for_requirement(
@@ -202,11 +205,13 @@ def compile_expected_unit_formal_source_refs(
                                 and "external_api" in source_refs.get("data_source_types", ()))
                 selectors.update(business_schema_selectors(contract, endpoint_indexes, request_only=request_only))
             grant(requirement_id, contract, selectors)
-            for key in relevant_keys:
-                if key[0] != contract.content.get("id"):
-                    continue
-                endpoint_api_design = _required_endpoint_api_design(endpoint_api_designs, key)
-                grant(requirement_id, endpoint_api_design, {"/"})
+            # 纯前端模式下前端 API 与页面仅绑定 TechnicalPlan api_contract，无需后端 endpoint_api_design。
+            if not frontend_only:
+                for key in relevant_keys:
+                    if key[0] != contract.content.get("id"):
+                        continue
+                    endpoint_api_design = _required_endpoint_api_design(endpoint_api_designs, key)
+                    grant(requirement_id, endpoint_api_design, {"/"})
 
         relevant_endpoint_ids = {key[1] for key in relevant_keys}
         for contract in authorization_matches(

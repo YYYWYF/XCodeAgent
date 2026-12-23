@@ -10,6 +10,7 @@ from app.services.build_context_resolver import resolve_confirmation_context
 from app.services.build_scheduler import resolve_execution_slice
 from app.services.task_input_freshness import task_covers_current_input
 from app.services.stage_execution_artifacts import _result_candidates, _read_result_object, _file_digest
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.workspace.planning_run_documents import load_planning_run
 from app.workspace.planning_interruption_documents import PlanningInterruptionSnapshot, planning_interruption_path
 from app.workspace.task_documents import (
@@ -226,7 +227,8 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
                 "action": "continue_build", "failureReason": reason}
     if formal and formal.get("build_execution_scope") == scope:
         return {"stage": "build", "status": "ready", "action": "continue_build"}
-    if prerequisite == "passed":
+    # 纯前端页面无需后端字段映射前置门禁，默认直接进入任务规划生成步骤。
+    if prerequisite == "passed" or (is_frontend_only_workspace(workspace) and not api_contract_id):
         return {"stage": "planning", "status": "pending", "action": "generate"}
     return {"stage": "prerequisites", "status": prerequisite, "action": "generate"}
 

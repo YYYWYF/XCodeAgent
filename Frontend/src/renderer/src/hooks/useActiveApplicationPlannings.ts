@@ -179,7 +179,7 @@ export function useActiveApplicationPlannings({
     [setVisiblePlanning]
   )
 
-  // 按应用复用同一个模板生成入口，TechnicalPlan 确认和失败重试都不重启规划 Graph。
+  // 模板首次生成复用独立 Bootstrap，按应用查找用户当前确认过的规划线程。
   const runTemplateGeneration = useCallback(
     (applicationId: string): Promise<boolean> => {
       const planning = activePlanningsRef.current.find(

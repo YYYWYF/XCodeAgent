@@ -177,25 +177,35 @@ def verify_features(
             raise
         raise VerificationExecutionError("验收模型初始化失败，请检查模型配置后重试。") from error
 
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    system_prompt = SYSTEM
+    if is_frontend_only_workspace(root):
+        system_prompt += (
+            "\n当前应用为纯前端工程（仅包含 frontend/，无本地 backend/ 源码，业务接口由外部后端提供）。"
+            "仅核验前端请求参数组装、外部 API 调用、响应渲染与客户端交互状态；"
+            "不得因缺少本地服务端实现、服务端持久化或服务端过滤代码而判定前端功能缺失。"
+        )
     limited = len(paths) > MAX_SOURCE_FILES
     paths = paths[:MAX_SOURCE_FILES]
     catalog = "\n".join(f"{n} {name}" for n, name in enumerate(paths, 1))
     if limited:
         catalog += "\n目录已裁剪，未列出的依赖不能据此判为缺失。"
-    _batches(root, report, publish, context, review_ids, remaining, paths, catalog, limited, inspect_model, submit_model)
+    _batches(root, report, publish, context, review_ids, remaining, paths, catalog, limited, inspect_model, submit_model,
+             system_prompt=system_prompt)
     # 独立上下文不携带初审答案或引用编号。中断后仅重做尚未完成的复核。
     disputed = [(i, Check(id=row.id, title=row.title)) for i, row in enumerate(report.rows, 1) if row.needsReview]
     if disputed:
         _batches(root, report, publish, context, review_ids, disputed, paths, catalog, limited,
-                 inspect_model, submit_model, second=True)
+                 inspect_model, submit_model, system_prompt=system_prompt, second=True)
     complete_guidance(model, report, context, publish)
 
 
 def _batches(root: Path, report: Report, publish: Callable, context: str, review_ids: frozenset[str],
              remaining: list[tuple[int, Check]], paths: list[str], catalog: str, limited: bool,
-             inspect_model, submit_model, *, second: bool = False) -> None:
+             inspect_model, submit_model, *, system_prompt: str = SYSTEM, second: bool = False) -> None:
     """每批使用独立消息和证据编号，复核完成后逐项合并。"""
-    prompt = SYSTEM + ("\n本轮为独立复核。优先查找反例和其他实现，重新核实原文、直接原因与调用链。" if second else "")
+    prompt = system_prompt + ("\n本轮为独立复核。优先查找反例和其他实现，重新核实原文、直接原因与调用链。" if second else "")
     for start in range(0, len(remaining), 8):
         pending = dict(remaining[start:start+8])
         batch = pending.copy()

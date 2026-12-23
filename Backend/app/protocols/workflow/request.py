@@ -1489,7 +1489,7 @@ def _debug_resume_values(
         workspace=workspace,
     )
     if project_plan_path:
-        values["project_plan_path"] = _markdown_sibling_path(project_plan_path)
+        values["project_plan_path"] = str(project_plan_path) if project_plan_path.name == "technical-plan.json" else _markdown_sibling_path(project_plan_path)
         values["project_plan_json_path"] = str(project_plan_path)
         values["project_plan"] = load_project_plan_json(
             project_plan_path,

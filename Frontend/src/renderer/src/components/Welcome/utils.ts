@@ -1,7 +1,5 @@
 import { DatasourceEnum } from '../../typings'
-import { validateAdminChange } from '../../utils/initialAdministrators'
 import type {
-  ApplicationDatasourceConfig,
   ApplicationDraft,
   ApplicationSchemaConfig
 } from '../../typings'
@@ -53,24 +51,6 @@ function parseEnv(value?: string): string[] {
 
 // 把新建应用表单转换为可写入 application.json 的初始配置。
 export function buildApplicationSchema(values: ApplicationDraft): ApplicationSchemaConfig {
-  const authorizationEnabled = values.authorization.enabled === true
-  // 新建应用只接收模拟数据库开关，连接信息由应用内的数据源页面管理。
-  const datasource: ApplicationDatasourceConfig = values.datasource.db?.useBuiltin === true
-    ? { type: DatasourceEnum.DB, db: { useBuiltin: true } }
-    : { type: DatasourceEnum.DB }
-  if (authorizationEnabled && values.auth.enable !== true) {
-    throw new Error('启用权限控制时必须同时启用认证。')
-  }
-  const initialAdministratorSubjects = authorizationEnabled
-    ? validateAdminChange([], values.authorization.initialAdministratorSubjects ?? [])
-    : []
-  if (authorizationEnabled && initialAdministratorSubjects.length === 0) {
-    throw new Error('启用权限控制时至少填写一个初始管理员 subjectId。')
-  }
-  if (initialAdministratorSubjects.some((subject) => subject === 'current-user')) {
-    throw new Error('初始管理员必须使用真实 subjectId，不能使用 current-user。')
-  }
-
   return {
     schemaVersion: 6,
     configRevision: 1,
@@ -82,19 +62,13 @@ export function buildApplicationSchema(values: ApplicationDraft): ApplicationSch
     terminal: values.terminal,
     layout: values.layout,
     theme: values.theme,
-    datasource,
-    runiu: {
-      enabled: values.runiu?.enabled === true
-    },
+    datasource: { type: DatasourceEnum.DB },
+    runiu: { enabled: false },
     env: parseEnv(values.envText),
     menus: { ...values.menus, homeMenuKey: '', items: [] },
     apis: [],
-    auth: values.auth,
-    authorization: {
-      enabled: authorizationEnabled,
-      initialAdministratorSubjects,
-      ...(authorizationEnabled ? { api: values.authorization.api } : {})
-    },
+    auth: { ...values.auth, enable: false },
+    authorization: { enabled: false, initialAdministratorSubjects: [] },
     track: values.track,
     apiTrack: values.apiTrack,
     environment: values.environment,

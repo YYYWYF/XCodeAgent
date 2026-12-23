@@ -1,5 +1,6 @@
 """为单接口业务规划选择并展示正式 DTO 定义。"""
 
+from app.services.api_schema_refs import body_type_name
 import json
 from collections.abc import Mapping
 
@@ -34,7 +35,7 @@ def business_schema_selectors(contract, indexes, *, request_only=False):
                 pending.extend(_references(parameter.get("schema", {})))
     selected = set()
     while pending:
-        name = normalize_local_schema_ref(pending.pop(), contract_id=content["id"])
+        name = body_type_name(normalize_local_schema_ref(pending.pop(), contract_id=content["id"]))
         if name in schemas and name not in selected:
             selected.add(name)
             pending.extend(_references(schemas[name]))

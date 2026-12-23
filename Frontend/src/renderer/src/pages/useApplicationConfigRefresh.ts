@@ -29,6 +29,8 @@ export function useApplicationConfigRefresh(
           auth: schema.auth,
           authorization: schema.authorization,
           datasource: schema.datasource,
+          engineering: schema.engineering,
+          runiu: schema.runiu,
           managedDatabase: schema.managedDatabase,
           configRevision: schema.configRevision
         }))

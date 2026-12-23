@@ -37,6 +37,8 @@ export type ServiceStatusControl = {
   onStop: (layer: PreviewServiceLayer) => void
   onDiagnose: () => void
   showDatabaseCheck?: boolean
+  /** 纯前端工程模式：仅展示前端服务状态卡片与前端启动日志。 */
+  frontendOnly?: boolean
   onOpenEntity?: (entityId: string) => void
 }
 
@@ -81,15 +83,23 @@ function servicePort(service?: PreviewServiceState): string {
   }
 }
 
-/** 展示主题化的服务状态、维护动作和前后端独立日志。 */
-export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactElement {
-  const { snapshot, blockedReason, busy } = props
+/** 展示服务状态卡片、维护操作与日志面板正文，便于独立复用与渲染测试。 */
+export function ServiceStatusDrawerBody(
+  props: ServiceStatusControl & {
+    logsExpanded: boolean
+    onToggleLogsExpanded: () => void
+  }
+): ReactElement {
+  const { snapshot, blockedReason, busy, frontendOnly = false, logsExpanded, onToggleLogsExpanded } = props
+  const visibleLayers: readonly PreviewServiceLayer[] = frontendOnly
+    ? ['frontend']
+    : ['frontend', 'backend']
   const [tab, setTab] = useState<PreviewServiceLayer>('frontend')
+  const activeTab: PreviewServiceLayer = frontendOnly ? 'frontend' : tab
   const [following, setFollowing] = useState(true)
   const { copied, copyError, copyLogs } = useServiceLogClipboard()
-  const [logsExpanded, setLogsExpanded] = useState(false)
   const runtime = snapshot?.runtime
-  const logs = runtime?.logs?.[tab] || []
+  const logs = runtime?.logs?.[activeTab] || []
   const content = logs
     .map(
       (log) =>
@@ -107,13 +117,13 @@ export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactE
   const launching = busy && !!props.busyLaunchLabel
 
   useEffect(() => {
+    if (frontendOnly) {
+      setTab('frontend')
+      return
+    }
     if (runtime?.failedStage)
       setTab(runtime.failedStage.startsWith('backend') ? 'backend' : 'frontend')
-  }, [runtime?.attemptId, runtime?.failedStage])
-
-  useEffect(() => {
-    if (!props.open) setLogsExpanded(false)
-  }, [props.open])
+  }, [frontendOnly, runtime?.attemptId, runtime?.failedStage])
 
   /** 切换日志端并恢复跟随，确保新选择的日志从最新位置开始查看。 */
   const selectLogTab = (key: string): void => {
@@ -129,22 +139,7 @@ export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactE
   }
 
   return (
-    <Drawer
-      title={
-        <span className="preview-service-drawer-title">
-          <span className="preview-service-drawer-title__icon">
-            <CloudServerOutlined />
-          </span>
-          <span>服务状态</span>
-        </span>
-      }
-      open={props.open}
-      onClose={() => props.setOpen(false)}
-      width="min(520px, 100%)"
-      getContainer={false}
-      className={`preview-service-drawer${logsExpanded ? ' is-log-expanded' : ''}`}
-    >
-      <div className="preview-service-drawer__body">
+    <div className="preview-service-drawer__body">
         <section
           className="preview-service-section"
           aria-labelledby="preview-service-status-heading"
@@ -155,8 +150,8 @@ export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactE
             </div>
             <span className="preview-section-caption">受控进程 · 就绪检测</span>
           </div>
-          <div className="preview-service-grid">
-            {(['frontend', 'backend'] as const).map((layer) => {
+          <div className={`preview-service-grid${visibleLayers.length === 1 ? ' is-single' : ''}`}>
+            {visibleLayers.map((layer) => {
               const service = runtime?.[layer]
               const status = service?.status || 'stopped'
               const stopped = status === 'stopped' && service?.stoppedByUser
@@ -193,7 +188,9 @@ export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactE
                         {port}
                       </Typography.Text>
                     ) : (
-                      <span className="is-empty">{stopped ? '—' : '等待端口'}</span>
+                      <span className="is-empty">
+                        {stopped || status === 'skipped' ? '—' : '等待端口'}
+                      </span>
                     )}
                   </div>
                   {service?.message && (
@@ -272,14 +269,14 @@ export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactE
               </div>
             </div>
             <span className="preview-log-count">
-              {logs.length} 个{tab === 'frontend' ? '前端' : '后端'}日志文件
+              {logs.length} 个{activeTab === 'frontend' ? '前端' : '后端'}日志文件
             </span>
           </div>
           <Tabs
             className="preview-log-tabs"
-            activeKey={tab}
+            activeKey={activeTab}
             onChange={selectLogTab}
-            items={(['frontend', 'backend'] as const).map((layer) => ({
+            items={visibleLayers.map((layer) => ({
               key: layer,
               label: (
                 <span className="preview-log-tab-label">
@@ -318,7 +315,7 @@ export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactE
                 icon={logsExpanded ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
                 aria-label={logsExpanded ? '还原日志高度' : '展开日志至抽屉高度'}
                 aria-pressed={logsExpanded}
-                onClick={() => setLogsExpanded((expanded) => !expanded)}
+                onClick={onToggleLogsExpanded}
               >
                 {logsExpanded ? '还原' : '展开'}
               </Button>
@@ -333,9 +330,9 @@ export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactE
             />
           )}
           <ServiceLogContent
-            key={`${runtime?.attemptId || ''}:${tab}`}
+            key={`${runtime?.attemptId || ''}:${activeTab}`}
             content={content}
-            label={`${tab === 'frontend' ? '前端' : '后端'}启动日志`}
+            label={`${activeTab === 'frontend' ? '前端' : '后端'}启动日志`}
             following={following}
             expanded={logsExpanded}
             onPauseFollowing={() => setFollowing(false)}
@@ -345,6 +342,38 @@ export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactE
         {props.showDatabaseCheck && <DatabaseCheckPanel report={runtime?.databaseCheck}
           onOpenEntity={props.onOpenEntity ? openEntity : undefined} />}
       </div>
+  )
+}
+
+/** 展示主题化的服务状态、维护动作和前后端独立日志。 */
+export default function ServiceStatusDrawer(props: ServiceStatusControl): ReactElement {
+  const [logsExpanded, setLogsExpanded] = useState(false)
+
+  useEffect(() => {
+    if (!props.open) setLogsExpanded(false)
+  }, [props.open])
+
+  return (
+    <Drawer
+      title={
+        <span className="preview-service-drawer-title">
+          <span className="preview-service-drawer-title__icon">
+            <CloudServerOutlined />
+          </span>
+          <span>服务状态</span>
+        </span>
+      }
+      open={props.open}
+      onClose={() => props.setOpen(false)}
+      width="min(520px, 100%)"
+      getContainer={false}
+      className={`preview-service-drawer${logsExpanded ? ' is-log-expanded' : ''}`}
+    >
+      <ServiceStatusDrawerBody
+        {...props}
+        logsExpanded={logsExpanded}
+        onToggleLogsExpanded={() => setLogsExpanded((expanded) => !expanded)}
+      />
     </Drawer>
   )
 }

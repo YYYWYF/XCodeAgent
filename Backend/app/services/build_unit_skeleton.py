@@ -39,9 +39,20 @@ def _active_page_id_list(project_plan: dict[str, Any]) -> list[str]:
     return result
 
 
-def _public_unit_ids(project_plan: dict[str, Any]) -> tuple[str, ...]:
-    """返回 Endpoint API 设计旅程固定需要的公共 Unit。"""
+def _public_unit_ids(
+    project_plan: dict[str, Any],
+    *,
+    frontend_only: bool = False,
+) -> tuple[str, ...]:
+    """返回 Endpoint API 设计旅程固定需要的公共 Unit；纯前端模式不含后端 Unit。"""
 
+    if frontend_only:
+        return (
+            "frontend:shell",
+            "frontend:api-client",
+            "frontend:auth-guard",
+            "app:integration",
+        )
     return (
         "backend:auth-resources",
         "frontend:shell",
@@ -56,11 +67,17 @@ def ensure_build_unit_skeleton(
     project_plan: dict[str, Any],
     workspace_snapshot: dict[str, Any] | None,
     build_task_plan: dict[str, Any] | None = None,
+    *,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
     """确保计划包含全局 Unit 骨架，并在输入未变化时复用已有骨架。"""
 
     current_plan = deepcopy(build_task_plan or {})
-    fingerprint = _skeleton_fingerprint(project_plan, workspace_snapshot)
+    fingerprint = _skeleton_fingerprint(
+        project_plan,
+        workspace_snapshot,
+        frontend_only=frontend_only,
+    )
     existing_skeleton = current_plan.get("unit_skeleton")
     if (
         isinstance(existing_skeleton, dict)
@@ -74,8 +91,16 @@ def ensure_build_unit_skeleton(
         }
         return current_plan
 
-    build_units = _build_units(project_plan, current_plan.get("build_units"))
-    unit_graph = _unit_graph(project_plan, build_units)
+    build_units = _build_units(
+        project_plan,
+        current_plan.get("build_units"),
+        frontend_only=frontend_only,
+    )
+    unit_graph = _unit_graph(
+        project_plan,
+        build_units,
+        frontend_only=frontend_only,
+    )
     return {
         **current_plan,
         "schema_version": "build-dag.v4",
@@ -97,21 +122,30 @@ def ensure_build_unit_skeleton(
 def build_unit_skeleton_input_fingerprint(
     project_plan: dict[str, Any],
     workspace_snapshot: dict[str, Any] | None,
+    *,
+    frontend_only: bool = False,
 ) -> str:
     """返回当前项目计划与工作区输入的 Unit 骨架指纹，供增量 DAG 判断新鲜度。"""
 
-    return _skeleton_fingerprint(project_plan, workspace_snapshot)
+    return _skeleton_fingerprint(
+        project_plan,
+        workspace_snapshot,
+        frontend_only=frontend_only,
+    )
 
 
 def _build_units(
     project_plan: dict[str, Any],
     existing_units: Any,
+    *,
+    frontend_only: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """从确认计划构造公共、后端模块和页面 Unit，并保留同一 Unit 的状态。"""
 
     existing = existing_units if isinstance(existing_units, dict) else {}
-    unit_ids = ["application:root", *_public_unit_ids(project_plan)]
-    unit_ids.extend(_backend_module_unit_ids(project_plan.get("api_contracts")))
+    unit_ids = ["application:root", *_public_unit_ids(project_plan, frontend_only=frontend_only)]
+    if not frontend_only:
+        unit_ids.extend(_backend_module_unit_ids(project_plan.get("api_contracts")))
     unit_ids.extend(
         f"page:{page_id}"
         for page_id in _active_page_id_list(project_plan)
@@ -156,14 +190,17 @@ def _unit_definition(unit_id: str, existing_unit: Any) -> dict[str, Any]:
 def _unit_graph(
     project_plan: dict[str, Any],
     build_units: dict[str, dict[str, Any]],
+    *,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
     """依据 ProjectPlan API 契约建立 Unit 级依赖边与校验结果。"""
 
     nodes = list(build_units)
     edges: list[dict[str, str]] = []
     errors: list[str] = []
-    public_unit_ids = _public_unit_ids(project_plan)
-    edges.append({"from": "backend:auth-resources", "to": "backend:bootstrap", "type": "depends_on"})
+    public_unit_ids = _public_unit_ids(project_plan, frontend_only=frontend_only)
+    if not frontend_only:
+        edges.append({"from": "backend:auth-resources", "to": "backend:bootstrap", "type": "depends_on"})
     for public_unit_id in public_unit_ids:
         if public_unit_id != "app:integration":
             edges.append(
@@ -180,14 +217,15 @@ def _unit_graph(
         for contract in _dict_items(project_plan.get("page_implementation_contracts"))
         if contract.get("pageId") or contract.get("id")
     }
-    for module_unit_id in _backend_module_unit_ids(contracts):
-        if module_unit_id not in build_units:
-            errors.append(f"API contract backend module {module_unit_id} has no Unit.")
-            continue
-        edges.append({"from": "application:root", "to": module_unit_id, "type": "contains"})
-        edges.append({"from": "backend:bootstrap", "to": module_unit_id, "type": "depends_on"})
-        edges.append({"from": "backend:auth-resources", "to": module_unit_id, "type": "depends_on"})
-        edges.append({"from": module_unit_id, "to": "app:integration", "type": "depends_on"})
+    if not frontend_only:
+        for module_unit_id in _backend_module_unit_ids(contracts):
+            if module_unit_id not in build_units:
+                errors.append(f"API contract backend module {module_unit_id} has no Unit.")
+                continue
+            edges.append({"from": "application:root", "to": module_unit_id, "type": "contains"})
+            edges.append({"from": "backend:bootstrap", "to": module_unit_id, "type": "depends_on"})
+            edges.append({"from": "backend:auth-resources", "to": module_unit_id, "type": "depends_on"})
+            edges.append({"from": module_unit_id, "to": "app:integration", "type": "depends_on"})
 
     auth_resource_pages = authorization_resource_consumer_page_ids(project_plan)
     for page in _active_page_records(project_plan):
@@ -205,15 +243,16 @@ def _unit_graph(
             edges.append(
                 {"from": "frontend:auth-guard", "to": page_unit_id, "type": "depends_on"}
             )
-        dependency_source = _page_dependency_source(
-            page,
-            page_contracts_by_id.get(page_id),
-        )
-        for module_unit_id in _page_backend_module_unit_ids(dependency_source, contracts):
-            if module_unit_id not in build_units:
-                errors.append(f"Page {page_id} references unknown backend module Unit {module_unit_id}.")
-                continue
-            edges.append({"from": module_unit_id, "to": page_unit_id, "type": "depends_on"})
+        if not frontend_only:
+            dependency_source = _page_dependency_source(
+                page,
+                page_contracts_by_id.get(page_id),
+            )
+            for module_unit_id in _page_backend_module_unit_ids(dependency_source, contracts):
+                if module_unit_id not in build_units:
+                    errors.append(f"Page {page_id} references unknown backend module Unit {module_unit_id}.")
+                    continue
+                edges.append({"from": module_unit_id, "to": page_unit_id, "type": "depends_on"})
         edges.append({"from": page_unit_id, "to": "app:integration", "type": "depends_on"})
 
     return {
@@ -254,11 +293,14 @@ def _page_dependency_source(
 def _skeleton_fingerprint(
     project_plan: dict[str, Any],
     workspace_snapshot: dict[str, Any] | None,
+    *,
+    frontend_only: bool = False,
 ) -> str:
     """为 Unit 骨架输入生成稳定指纹，供后续页面请求复用。"""
 
     payload = {
         "skeleton_policy": "backend-auth-resources-before-bootstrap",
+        **({"frontend_only": True} if frontend_only else {}),
         "project_plan_version": project_plan.get("version"),
         "architecture": project_plan.get("architecture"),
         "permission_model": project_plan.get("permission_model"),

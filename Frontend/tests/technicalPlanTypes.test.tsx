@@ -169,7 +169,7 @@ test('嵌套请求参数沿用同一类型树与默认值列，保留零值、�
                 },
                 page: { type: 'integer', default: 0 },
                 label: { type: 'string', default: '' },
-                nullable: { type: ['string', 'null'], default: null },
+                nullable: { type: 'string', nullable: true, default: null },
                 lines: { type: 'array', items: { $ref: 'OrderLine' } }
               }
             }
@@ -190,6 +190,8 @@ test('嵌套请求参数沿用同一类型树与默认值列，保留零值、�
   }
   assert.ok(!html.includes('默认值：'), '各层默认值仅在默认值列展示一次')
   assert.ok(html.includes('technical-plan-schema-column-head'), '参数沿用正文的列标题')
+  assert.ok(html.includes('aria-label="可空">是</span>'))
+  assert.ok(!html.includes('string | null') && !html.includes('anyOf'))
 })
 
 test('数组元素简化层级仍保留额外约束、缺失引用和循环引用提示', () => {

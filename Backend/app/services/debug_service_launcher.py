@@ -4,13 +4,17 @@ from pathlib import Path
 from typing import Any
 
 from app.services.backend_process_registry import backend_launch_lock
-from app.services.backend_project_launcher import launch_backend_project, stop_workspace_backend_project
+from app.services.backend_project_launcher import (
+    launch_backend_project,
+    stop_workspace_backend_project,
+)
 from app.services.preview_diagnostics import diagnostic_from_exception
 from app.services.preview_runtime_state import (
     begin_backend_attempt, finish_backend_attempt, mark_interrupted_attempt,
     read_record, record_progress, record_service_stop,
 )
 from app.services.project_launcher import LaunchProgressCallback, _application_has_no_backend_business
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 
 
 def restart_debug_backend(
@@ -32,10 +36,16 @@ def restart_debug_backend(
                 on_progress("backend", "running", message)
 
         try:
-            report("正在启动后端服务…")
-            if _application_has_no_backend_business(root):
+            if is_frontend_only_workspace(root):
+                result = {
+                    "status": "skipped",
+                    "reason": "frontend_only_application",
+                    "message": "当前应用为纯前端工程，无需启动本地后端服务。",
+                }
+            elif _application_has_no_backend_business(root):
                 result = {"status": "skipped", "message": "当前应用无后端业务实体与 API 契约。"}
             else:
+                report("正在启动后端服务…")
                 result = launch_backend_project(root, on_progress=report)
                 result.pop("_process", None)
         except Exception as exc:

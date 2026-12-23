@@ -26,14 +26,17 @@ type AssistantPreviewLayout = {
   splitDragging: boolean
 }
 
-/** 开发入口必须能看到应用产物；审查或验收时恢复对话分栏。 */
+/** 计划阶段进入产物全屏；设计、测试、审查或验收恢复对话分栏；开发入口必须能看到应用产物。 */
 export function phaseEntryRightPanelLayout(
   phase: WorkbenchPhase,
   currentLayout: RightPanelLayout
 ): RightPanelLayout {
+  if (phase === 'planning') return 'full'
   // 上一阶段隐藏的是文档区，进入开发后它变成产物区。没有会话标签时产物自动占满宽度。
   if (phase === 'development' && currentLayout === 'hidden') return 'split'
-  return phase === 'review' || phase === 'acceptance' ? 'split' : currentLayout
+  return phase === 'product' || phase === 'test' || phase === 'review' || phase === 'acceptance'
+    ? 'split'
+    : currentLayout
 }
 
 /** 管理工作区的三档布局，并按实际左右位置调整拖动与键盘方向。 */

@@ -16,7 +16,6 @@ from app.domain.application_planning_recovery import application_planning_sha256
 from app.graph.nodes.application_technical_planning import (
     technical_planning_generate, technical_planning_commit, technical_planning_confirm,
 )
-from app.graph.nodes.technical_plan_edit import save_technical_edit
 from app.workspace.prd_documents import prepare_prd, persist_prd
 from app.workspace.technical_plan_documents import prepare_technical, read_technical
 from app.workspace.technical_plan_projection import business
@@ -123,8 +122,286 @@ class WholeTechnicalPlanTests(TestCase):
         self.requirement = _technical_planning_requirement_spec(self.state, bundle.spec)
         self.product = bundle.plan
 
-    def test_original_survives_user_agent_confirmation(self):
-        """从首次生成到正式确认只写原文和索引，保留用户格式。"""
+    def test_single_api_group_without_entities(self):
+        """单接口正文仅保留业务列，索引从调用方接收已确认的访问要求。"""
+        from app.workspace.technical_plan_source import Tables, _contracts
+
+        body = """# 技术规划
+
+## 接口分组
+| 标识 | 名称 | 路径前缀 |
+| --- | --- | --- |
+| todo | 待办 | /api/todos |
+
+## 接口 todo
+| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| todo.remove | 删除待办 | DELETE | /api/todos | | | | 删除待办。 |
+"""
+        doc = Tables(body)
+        group, = _contracts(doc, standalone=True, requires_login=True)
+        doc.finish()
+        self.assertEqual(group["entity_ids"], [])
+        self.assertEqual(group["endpoints"][0]["name"], "删除待办")
+        self.assertTrue(group["endpoints"][0]["authentication"]["required"])
+        self.assertFalse(group["authentication"]["required"])
+
+    def test_single_api_array_response(self):
+        """分类选项保留数组根，元素仍引用原对象，不能替换为单个对象。"""
+        from app.workspace.technical_plan_source import Tables, _contracts
+        from app.services.planning_contracts import validate_group
+
+        body = """# 技术规划
+
+## 接口分组
+| 标识 | 名称 | 路径前缀 |
+| --- | --- | --- |
+| product | 商品管理 | /api/product |
+
+## 接口 product
+| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| product.listProductCategories | 查询商品分类选项 | GET | /api/product/categories | | ProductCategoryOption[] | 500 | 返回全部商品分类选项。 |
+
+## 数据类型 product
+| 所属对象 | 字段 | 类型 | 必填 | 可空 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| ProductCategoryOption | code | string | 否 | 否 | 分类编码 |
+| ProductCategoryOption | name | string | 否 | 否 | 分类名称 |
+"""
+        group, = _contracts(Tables(body), standalone=True)
+        result = validate_group(group, "查询商品分类选项", False)
+        ref = result["endpoints"][0]["response_schema_ref"]
+        self.assertEqual(ref, "ProductCategoryOption[]")
+        self.assertEqual(set(result["schemas"]), {"ProductCategoryOption"})
+
+    def test_inventory_revision_keeps_bindings_in_markdown(self):
+        """清单修订请求中的首屏布尔值和动作数组通过协议校验，提示词保留业务标识。"""
+        from app.agents.main.planning_sources import _inventory_context
+        from app.protocols.technical_planning_configuration import TechnicalPlanningConfigurationAction
+
+        request = TechnicalPlanningConfigurationAction.model_validate({
+            "action": "inventory", "workspaceRoot": "workspace", "gateId": "gate", "applicationId": "app",
+            "items": [{"pageId": "products", "name": "查询列表", "purpose": "按名称查询",
+                       "initialLoad": True, "bindings": [{"actionId": "search", "stepId": None}]}],
+        })
+        context = _inventory_context({}, request.items, "增加分类筛选", True)
+        self.assertIn("search / null", context)
+        self.assertIn("增加分类筛选", context)
+        self.assertNotIn('"bindings":', context)
+
+    def test_suggest_rules_with_mixed_resources(self):
+        """多源编排只读取选择的元数据，规则建议不写入已确认清单。"""
+        from types import SimpleNamespace
+        from app.services.planning_composition import suggest_rules
+        from app.services.technical_planning_inputs import Resource
+        from app.workspace.planning_input_documents import _source_fields
+
+        source = {"kind": "compose", "tables": [{"sourceId": "db", "table": "products"}],
+                  "operations": [{"sourceId": "erp", "directoryId": "inventory", "operationId": "query"}]}
+        original = {"items": [{"name": "详情", "pageId": "list", "purpose": "查询商品和库存"}]}
+        request = SimpleNamespace(target="详情", source=source, proposal=None, feedback="缺货时返回零")
+        db = SimpleNamespace(id="db", type="database", mode="external", name="商品库",
+                             managed_tables=[SimpleNamespace(table="products")])
+        operation = {"sourceName": "库存中心", "operation": {"method": "GET", "path": "/stock"},
+                     "fields": [{"section": "header", "name": "privateHeader"},
+                                {"section": "query", "path": "sku_code", "type": "string"},
+                                {"section": "response_body", "path": "data.items[].stock_count", "type": "integer"}]}
+        with (
+            patch("app.services.data_sources.public_catalog", return_value=SimpleNamespace(sources=[db])),
+            patch("app.services.api_design.load_database_columns", return_value={"columns": [{"name": "sku_code"}]}),
+            patch("app.services.api_design.load_external_operation", return_value=operation) as load,
+            patch("app.agents.main.planner.Settings.from_env"),
+            patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value="按商品编码查库存。") as invoke,
+        ):
+            result = suggest_rules({"technical_planning_inputs": original, "workspace": "workspace"}, request, {})
+        load.assert_called_once_with("workspace", "erp", "inventory", "query")
+        prompt = invoke.call_args.args[0]
+        for fact in ("sku_code", "skuCode", "/stock", "data.items[].stock_count", "stockCount",
+                     "列名", "查询参数", "响应体", "lowerCamelCase", "缺货时返回零"):
+            self.assertIn(fact, prompt)
+        self.assertNotIn("privateHeader", prompt)
+        self.assertEqual(result, {"rules": "按商品编码查库存。"})
+        self.assertNotIn("sources", original)
+        saved = {**source, **result}
+        self.assertEqual(_source_fields(Resource.model_validate(saved).model_dump()), saved)
+
+    def test_composition_options_keep_source_names(self):
+        """下拉选项直接返回来源字段，组件属性不能替代接口字段。"""
+        from app.services.planning_composition import composition_resources
+        from app.services.planning_contracts import source_instructions
+
+        keys = ["code", "name", "value", "label", "category_code"]
+        rows = [{"kind": "table", "table": "category", "fields": [{"name": key} for key in keys]}]
+        columns = composition_resources(rows)[0]["structure"]["columns"]
+        self.assertEqual([f["suggestedName"] for f in columns], ["code", "name", "value", "label", "categoryCode"])
+        self.assertIn("禁止改为 value、label", source_instructions({"kind": "compose"}))
+
+    def test_composition_prompt_is_scoped(self):
+        """生成只传目标规则和临时意见，模型追问不写入已确认内容。"""
+        from types import SimpleNamespace
+        from app.services.planning_contracts import preview
+
+        inputs = {"items": [{"name": "库存", "pageId": "detail"}, {"name": "价格", "pageId": "detail"}],
+                  "sources": [None, {"kind": "compose", "rules": "会员折扣规则"}]}
+        request = SimpleNamespace(target="库存", feedback="考虑超时", previous=None,
+                                  source={"kind": "compose", "rules": "库存为零时返回零"})
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", return_value="问题：超时时是否允许空库存？"
+        ) as invoke:
+            result = preview({"technical_planning_inputs": inputs, "workspace": "workspace"}, request,
+                             {"auth": {"enable": False}})
+        prompt = invoke.call_args.args[0]
+        self.assertIn("库存为零时返回零", prompt)
+        self.assertIn("直接读取或透传时必须使用建议名", prompt)
+        self.assertIn("# 业务编排规则", prompt)
+        self.assertNotIn('"resources":', prompt)
+        self.assertIn("考虑超时", prompt)
+        self.assertNotIn("会员折扣规则", prompt)
+        self.assertNotIn("所有字段须有实际列依据", prompt)
+        self.assertEqual(result["question"], "超时时是否允许空库存？")
+        self.assertNotIn("contract", result)
+        self.assertIsNone(inputs["sources"][0])
+
+    def test_composition_contract_scope(self):
+        """跨页共用接口只保留一份规则，空模板和规则变更不能沿用旧契约。"""
+        from app.services.planning_contracts import scope
+        from app.services.technical_planning_inputs import Resource, evidence
+        from app.workspace.technical_plan_documents import append_resource_review
+
+        items = [{"pageId": page, "name": name} for page, name in
+                 (("list", "库存"), ("detail", "库存"), ("detail", "价格"))]
+        stock = Resource(kind="compose", rules="库存为 0 时返回 0\n超时 | 返回空值").model_dump()
+        price = Resource(kind="compose", rules="折扣后保留两位小数").model_dump()
+        data = {"items": items, "sources": [stock, stock, price]}
+        for text in ("", "【业务目标】\n\n【异常处理】"):
+            with self.assertRaisesRegex(ValueError, "编排规则"):
+                scope(data, "库存", {**stock, "rules": text}, "workspace")
+        with self.assertRaises(ValueError):
+            Resource(kind="table", rules="禁止混填")
+        rows = evidence("workspace", data)
+        self.assertEqual([r["apis"] for r in rows], [["库存"], ["价格"]])
+        _, scoped, stamp = scope(data, "库存", stock, "workspace")
+        self.assertEqual(scoped, rows[:1])
+        self.assertNotEqual(stamp, scope(data, "库存", {**stock, "rules": "超时返回错误"}, "workspace")[2])
+        markdown = append_resource_review("正文", {"resources": rows})
+        self.assertIn("库存为 0 时返回 0&#10;超时 &#124; 返回空值", markdown)
+        self.assertIn(price["rules"], markdown)
+
+    def test_inventory_multiple_tables_per_api(self):
+        """多表接口一次获取完整上下文，另一个接口只看自己选中的共享表。"""
+        from types import SimpleNamespace
+        from app.services.technical_planning_inputs import advance, evidence
+        from app.services.planning_contracts import scope
+
+        items = [{"pageId": "list", "name": n, "purpose": n} for n in ("商品列表", "商品详情")]
+        state = {"technical_planning_inputs": {"items": items, "builtin": True}}
+        products = {"sourceId": "db", "table": "products"}
+        categories = {"sourceId": "db", "table": "categories"}
+        for invalid in ([], [products, products]):
+            with self.assertRaises(ValueError):
+                advance(state, 3, {"sources": [{"kind": "table", "tables": invalid}, {"kind": "compose"}]})
+        data = {"items": items, "sources": [{"kind": "table", "tables": [products, categories]},
+                                          {"kind": "table", "tables": [products]}]}
+        db = SimpleNamespace(id="db", name="商品库", type="database", mode="builtin")
+        with patch("app.services.data_sources.public_catalog", return_value=SimpleNamespace(sources=[db])), \
+                patch("app.services.api_design.load_database_columns", return_value={"columns": [{"name": "id"}]}) as load:
+            resources = evidence("workspace", data)
+            self.assertEqual(load.call_count, 2)
+            self.assertEqual(resources[0]["apis"], ["商品列表", "商品详情"])
+            _, selected, _ = scope(data, "商品详情", data["sources"][1], "workspace")
+            self.assertEqual([r["table"] for r in selected], ["products"])
+
+    def test_table_design_usage_covers_selected_interfaces_and_resolves_physical_names(self):
+        """同一份方案允许多个接口共用新表，拒绝范围外接口及未知表。"""
+        from types import SimpleNamespace
+        from app.services.planning_table_actions import _table_usage
+
+        covered = ["商品列表", "商品详情", "商品分类"]
+        proposed = [SimpleNamespace(table="product")]
+        changes = [{"table": "app_product"}]
+        selected = [{"table": "product_category"}]
+        usage = [
+            {"target": "商品列表", "tables": ["product", "product_category"]},
+            {"target": "商品详情", "tables": ["product"]},
+            {"target": "商品分类", "tables": ["product_category"]},
+        ]
+        mapped = _table_usage(usage, covered, proposed, changes, selected)
+        self.assertEqual(mapped[0]["tables"], ["app_product", "product_category"])
+        self.assertEqual(mapped[2]["tables"], ["product_category"])
+        for invalid in (
+            usage[:2],
+            [*usage[:2], {"target": "未勾选接口", "tables": ["product_category"]}],
+            [*usage[:2], {"target": "商品分类", "tables": ["unknown"]}],
+        ):
+            with self.assertRaises(ValueError):
+                _table_usage(invalid, covered, proposed, changes, selected)
+
+    @patch("app.services.planning_tables.read_columns", return_value=[
+        {"name": "id", "type": "bigint", "required": True, "primaryKey": True, "description": "实际编号"}])
+    @patch("app.services.planning_tables.catalog", return_value=(
+        {"sourceId": "shop", "schema": "main", "builtin": False, "sourceName": "业务库"}, {"todos": "待办"}))
+    def test_shared_table_review_and_confirmation(self, _catalog, _columns):
+        """三个接口共用同一份结构，用户确认后才发布资源引用和 DDL。"""
+        persist_prd(self.root, self.bundle, promote=True)
+        (self.root / "specs/ui-designs.json").write_text(json.dumps(self.state["ui_designs"]), encoding="utf-8")
+        items = [{"pageId": "todos", "name": name, "purpose": name, "initialLoad": action is None,
+                  "trigger": "进入页面" if action is None else "页面操作",
+                  "bindings": [{"actionId": action, "stepId": None}] if action else []}
+                 for name, action in (("查询待办", None), ("新增待办", "add"), ("标记完成", "finish"))]
+        self.state["technical_planning_inputs"] = {
+            "builtin": False, "items": items, "revision": self.requirement["application_config"]["configRevision"],
+            "sources": [{"kind": "table", "table": "", "tables": [{"sourceId": "shop", "table": "todos"}], "sourceId": ""}] * 3,
+        }
+        body = DOCUMENT.replace("保存个人待办。", "保存个人待办至 todos。")
+        from app.services.planning_contracts import fingerprint, parse_contract_markdown
+        from app.services.technical_planning_inputs import evidence
+        from app.workspace.technical_plan_source import render_single_contract
+
+        data = self.state["technical_planning_inputs"]
+        parsed = WholePlanDraft(self.product, False).parse(body)
+        group = parsed["api_contracts"][0]
+        design = {"table": "todos", "name": "待办", "description": "保存待办", "operation": "create",
+                  "sourceId": "shop", "schema": "main", "builtin": False, "sourceName": "业务库",
+                  "fields": [{"name": "id", "label": "编号", "type": "number", "required": True, "primaryKey": True}]}
+        design["sql"] = ("CREATE TABLE `todos` (`id` BIGINT NOT NULL COMMENT '编号', PRIMARY KEY (`id`)) "
+                         "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='待办';")
+        data["tablePlans"] = [design]
+        resources = evidence(str(self.root), data)
+        self.assertEqual(resources[0]["fields"][0]["description"], "实际编号")
+        data["contracts"] = {}
+        for i, (ep, item) in enumerate(zip(group["endpoints"], items, strict=True)):
+            standalone = {**group, "entity_ids": [], "endpoints": [ep]}
+            markdown = render_single_contract(standalone)
+            data["contracts"][ep["name"]] = {
+                **parse_contract_markdown(markdown, ep["name"], False),
+                "fingerprint": fingerprint([item], data["sources"][i], resources),
+            }
+        # 第四步只消费已确认的页面绑定和表设计。
+        with patch("app.agents.main.planner._invoke_prompt_with_chat_model") as ask:
+            self.state.update(technical_planning_generate(self.state))
+        ask.assert_not_called()
+        self.assertTrue(self.state.get("technical_plan_candidate"), self.state.get("clarification"))
+        references = self.state["technical_plan_candidate"]["pages"][0]["references"]
+        self.assertEqual([ref["endpoint_id"] for ref in references["endpoint_dependencies"]
+                          if ref["required_for_initial_load"]], ["todo.list"])
+        self.assertEqual({ref["actionId"]: ref["endpointId"] for ref in references["action_implementations"]},
+                         {"add": "todo.add", "finish": "todo.finish"})
+        self.state.update(technical_planning_commit(self.state))
+        self.assertFalse((self.root / "plans/technical-plan.json").exists())
+        draft = self.state["clarification"]["planningResourceReview"]
+        self.assertEqual(len(draft["resources"]), 1)
+        self.assertEqual(len(draft["ddl"]), 1)
+        self.assertNotIn("frontend", draft)
+        self.assertIn("CREATE TABLE `todos`", next(iter(draft["ddl"].values())))
+        with patch("app.graph.nodes.application_technical_planning.confirm_application_planning_artifacts", return_value={}):
+            self.state.update(technical_planning_confirm(self.state))
+        document = read_technical(self.root / "plans/technical-plan.json")
+        self.assertNotIn("resource_plan", document.index)
+        self.assertIn("CREATE TABLE", document.markdown)
+
+    def test_model_revision_and_confirmation_use_current_json(self):
+        """模型修订从当前 JSON 生成内存基线，确认只发布结构化文档。"""
         persist_prd(self.root, self.bundle, promote=True)
         (self.root / "specs/ui-designs.json").write_text(json.dumps(self.state["ui_designs"]), encoding="utf-8")
         body = DOCUMENT.replace("查询待办 | GET", "查询待办    | GET").replace("\n", "\r\n")
@@ -133,14 +410,11 @@ class WholeTechnicalPlanTests(TestCase):
         self.state.update(technical_planning_commit(self.state))
         draft = self.root / "drafts/plans/technical-plan.json"
         original = read_technical(draft)
-        self.assertTrue(original.text.endswith(body))
-        edited = original.text.replace("保存个人待办。", "只保存当前用户的待办。")
-        self.state.update(save_technical_edit(self.state, edited, original.digest))
-        with self.assertRaisesRegex(ValueError, "已更新"):
-            save_technical_edit(self.state, original.text, original.digest)
+        self.assertFalse(draft.with_suffix(".md").exists())
+        edited = original.text
         request = "将新增待办标题长度限制改为 50"
         self.state["application_planning_interaction"] = {"action": "revise", "request": request}
-        old = "| TodoInput | title | string | 是 | 40 |"
+        old = next(line for line in edited.splitlines() if line.startswith("| TodoInput | title |"))
         new = old.replace("40", "50")
         response = {"schemaVersion": 1, "baseSha256": application_planning_sha256({"markdown": edited}),
                     "intents": [{"id": "intent-1", "sourceText": request, "operations": [
@@ -154,7 +428,7 @@ class WholeTechnicalPlanTests(TestCase):
         self.assertEqual(self.state["technical_plan_repair_errors"], [])
         self.state.update(technical_planning_commit(self.state))
         revised = read_technical(draft)
-        self.assertEqual(revised.text, edited.replace(old, new))
+        self.assertIn(new, revised.text)
         self.assertEqual(revised.plan["confirmation_status"], "pending_user_confirmation")
         self.assertEqual(revised.plan["api_contracts"][0]["schemas"]["TodoInput"]["properties"]["title"]["maxLength"], 50)
         self.assert_plan_files(draft, revised.plan)
@@ -166,21 +440,20 @@ class WholeTechnicalPlanTests(TestCase):
         self.assertFalse(any(draft.parent.glob("technical-plan.*")))
         self.assert_plan_files(formal, {**revised.plan, "confirmation_status": "confirmed"})
         formal.with_suffix(".md").write_bytes(edited.encode("utf-8"))
-        with self.assertRaisesRegex(ValueError, "不一致"):
-            read_technical(formal)
+        self.assertEqual(read_technical(formal).text, revised.text)
 
     def assert_plan_files(self, path, plan):
-        """检查文件集合，确认状态和上游版本直接存放在索引里。"""
+        """检查只发布 JSON，并保留确认状态和上游版本。"""
         self.assertEqual({p.name for p in path.parent.glob("technical-plan.*")},
-                         {"technical-plan.md", "technical-plan.json"})
+                         {"technical-plan.json"})
         index = json.loads(path.read_bytes())
         self.assertNotIn("workflow", index)
         for key in ("confirmation_status", "product_plan_sha256", "ui_designs_sha256", "sourceConfigRevision"):
             self.assertEqual(index[key], plan[key])
-        self.assertEqual(parse_source(path.with_suffix(".md").read_bytes().decode("utf-8")), business(plan))
+        self.assertEqual(index, plan)
 
     def test_missing_index_cannot_restore_confirmation(self):
-        """孤立原文仍能解析业务内容，读取时不能凭空生成已确认的索引。"""
+        """孤立 Markdown 不提供正式规划，也不能影响确认状态。"""
         with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=DOCUMENT):
             self.state.update(technical_planning_generate(self.state))
         self.state.update(technical_planning_commit(self.state))
@@ -189,7 +462,7 @@ class WholeTechnicalPlanTests(TestCase):
         formal = self.root / "plans/technical-plan.json"
         before = read_technical(formal)
         formal.rename(formal.with_suffix(".moved"))
-        self.assertEqual(parse_source(formal.with_suffix(".md").read_bytes().decode("utf-8")), business(before.plan))
+        formal.with_suffix(".md").write_text(before.text, encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "缺失"):
             read_technical(formal)
         self.assertFalse(formal.exists())
@@ -432,3 +705,232 @@ class WholeTechnicalPlanTests(TestCase):
         result = WholePlanDraft({"pages": [{"pageId": "info", "actions": []}]}, False).parse(static)
         self.assertEqual(result["api_contracts"], [])
         self.assertEqual(result["pages"][0]["references"]["endpoint_dependencies"], [])
+
+    def test_no_entity_orphan_fields_section_guides_remove_and_repairs_cleanly(self):
+        """无实体应用提示省略实体字段节；误生成占位节时诊断指引 remove 且可一次修复。"""
+        placeholder = (
+            "## 实体字段\n"
+            "| 字段 | 名称 | 类型 | 必填 | 枚举值 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| 无 | 无 | 无 | 否 |  | 无 |"
+        )
+        broken = (
+            "## 实体\n\n无\n\n"
+            + placeholder
+            + "\n\n## 接口分组\n\n无\n\n## 页面依赖 info\n\n无"
+        )
+        product = {"pages": [{"pageId": "info", "name": "说明", "actions": []}]}
+        with self.assertRaisesRegex(ValueError, "未知章节「实体字段」.*remove"):
+            WholePlanDraft(product, False).parse(broken)
+        requirement = deepcopy(self.requirement)
+        requirement["confirmed_product_plan"] = {**self.product, "pages": product["pages"]}
+        requirement["pages"] = product["pages"]
+        model = Mock(return_value=broken)
+        remove_op = {"op": "remove", "path": "/实体字段", "expectedBefore": placeholder}
+        with repair_model([remove_op]) as prompts:
+            plan = generate_technical_plan_sections(requirement, invoke=model)
+        self.assertIn("无实体时省略全部实体字段节", model.call_args.args[0])
+        self.assertIn("remove", prompts[0])
+        self.assertEqual(plan["entities"], [])
+        self.assertEqual(plan["api_contracts"], [])
+
+    def test_contract_preview_builds_prompt_with_shared_table_rules(self):
+        """单接口契约预览直接复用拆分后的表格规则，不再依赖已移除的 FORMAT 常量。"""
+        from types import SimpleNamespace
+        from app.services.planning_contracts import preview
+
+        state = {
+            "workspace": str(self.root),
+            "product_plan": self.product,
+            "technical_planning_inputs": {
+                "builtin": False,
+                "revision": 1,
+                "items": [{"pageId": "todos", "name": "查询待办", "initialLoad": True,
+                           "requiresLogin": True, "purpose": "查询列表"}],
+                "sources": [{"kind": "table", "table": "", "tables": [{"sourceId": "shop", "table": "todos"}], "sourceId": ""}],
+                "contracts": {},
+            },
+        }
+        request = SimpleNamespace(
+            target="查询待办",
+            source={"kind": "table", "table": "", "tables": [{"sourceId": "shop", "table": "todos"}], "sourceId": ""},
+            feedback="",
+            previous=None,
+        )
+        reply = (
+            "## 接口分组\n"
+            "| 标识 | 名称 | 路径前缀 |\n"
+            "| --- | --- | --- |\n"
+            "| todo | 待办 | /api/todos |\n\n"
+            "## 接口 todo\n"
+            "| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| todo.list | 查询待办 | GET | /api/todos | | TodoItem[] | | 查询待办列表 |\n\n"
+            "## 数据类型 todo\n"
+            "| 所属对象 | 字段 | 类型 | 必填 | 说明 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| TodoItem | id | integer | 否 | 记录ID |\n\n"
+        )
+        fields = [{"name": "id", "type": "BIGINT", "primaryKey": True}]
+        with patch("app.services.planning_contracts.evidence", return_value=[{"kind": "table", "table": "todos", "fields": fields}]), \
+                patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=reply) as ask:
+            result = preview(state, request, {"auth": {"enable": True}})
+        prompt = ask.call_args.args[0]
+        self.assertTrue(prompt.startswith("# 任务"))
+        self.assertNotIn("需要登录", prompt)
+        self.assertNotIn("anyOf", prompt)
+        self.assertLess(prompt.index("# 输出协议"), prompt.index("# 本次输入"))
+        self.assertIn("BIGINT", prompt)
+        self.assertIn("## 数据表 todos", prompt)
+        self.assertIn("## 业务需求", prompt)
+        self.assertNotIn("information_items", prompt)
+        self.assertNotIn("# 用户补充意见", prompt)
+        self.assertEqual(result["contract"]["group"]["endpoints"][0]["id"], "todo.list")
+        self.assertTrue(result["contract"]["group"]["endpoints"][0]["authentication"]["required"])
+        self.assertNotIn("需要登录", result["contract"]["markdown"])
+        self.assertNotIn("newTable", result["contract"])
+
+    def test_frontend_only_external_contract_keeps_raw_path_and_fields_in_md_and_json(self):
+        """纯前端模式仅允许外部 API，且 MD/JSON 契约严格保留真实方法、无 /api 路径与原始字段名。"""
+        from types import SimpleNamespace
+        from app.services.planning_contracts import confirm_one, preview, verify_contracts
+        from app.services.technical_planning_inputs import check_sources, evidence
+        from app.workspace.planning_input_documents import (
+            planning_capabilities, read_planning_inputs, save_planning_inputs,
+        )
+        from app.workspace.technical_plan_documents import append_resource_review
+
+        frontend_config = {
+            "auth": {"enable": False},
+            "engineering": {
+                "type": "frontend",
+                "backendSourceId": "ext-main",
+                "backendUrl": "http://127.0.0.1:9000",
+            },
+            "datasource": {"db": {"useBuiltin": False}},
+            "runiu": {"enabled": False},
+        }
+        self.assertTrue(planning_capabilities(frontend_config)["frontendOnly"])
+
+        external_source = {
+            "kind": "external",
+            "sourceId": "ext-sys",
+            "directoryId": "dir-default",
+            "operationId": "op-randtime",
+        }
+        # 非外部 API 来源在纯前端模式必须被拒绝。
+        with self.assertRaisesRegex(ValueError, "纯前端模式仅支持选择外部 API"):
+            check_sources(
+                [{"pageId": "todos", "name": "获取系统时间"}],
+                [{"kind": "table", "table": "", "sourceId": "application-database", "tables": [], "directoryId": "", "operationId": ""}],
+                frontend_only=True,
+            )
+
+        external_op = {
+            "sourceName": "系统时间",
+            "operation": {"name": "返回随机时间", "method": "GET", "path": "/randtime"},
+            "fields": [
+                {"section": "query", "path": "time_zone", "type": "string", "required": False, "description": "时区"},
+                {"section": "response_body", "path": "rand_time", "type": "string", "required": True, "description": "随机时间"},
+                {"section": "response_body", "path": "ret_code", "type": "integer", "required": True, "description": "状态码"},
+            ],
+        }
+        state = {
+            "workspace": str(self.root),
+            "product_plan": self.product,
+            "technical_planning_inputs": {
+                "builtin": False,
+                "runiu": False,
+                "frontendOnly": True,
+                "pages": [{"pageId": "todos", "name": "系统时间页", "path": "/page/system-time", "actions": []}],
+                "items": [{
+                    "pageId": "todos", "name": "获取系统时间", "purpose": "获取外部随机时间",
+                    "initialLoad": True, "trigger": "进入页面", "bindings": [],
+                }],
+                "sources": [external_source],
+                "contracts": {},
+            },
+        }
+        request = SimpleNamespace(
+            target="获取系统时间",
+            source=external_source,
+            feedback="",
+            previous=None,
+        )
+        valid_reply = (
+            "## 接口分组\n"
+            "| 标识 | 名称 | 路径前缀 |\n"
+            "| --- | --- | --- |\n"
+            "| randtime | 系统时间 | /randtime |\n\n"
+            "## 接口 randtime\n"
+            "| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| randtime.get | 获取系统时间 | GET | /randtime | | RandtimeResponse | | 获取外部随机时间 |\n\n"
+            "## 请求参数 randtime\n"
+            "| 接口 | 位置 | 参数 | 类型 | 必填 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| randtime.get | query | time_zone | string | 否 | 时区 |\n\n"
+            "## 数据类型 randtime\n"
+            "| 所属对象 | 字段 | 类型 | 必填 | 说明 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| RandtimeResponse | rand_time | string | 否 | 随机时间 |\n"
+            "| RandtimeResponse | ret_code | integer | 否 | 状态码 |"
+        )
+        with patch("app.services.api_design.load_external_operation", return_value=external_op):
+            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=valid_reply) as ask:
+                result = preview(state, request, frontend_config)
+            prompt = ask.call_args.args[0]
+            self.assertIn("GET /randtime", prompt)
+            self.assertNotIn("建议名", prompt)
+            self.assertIn("添加 /api 前缀", prompt)
+            self.assertNotIn("需要登录", prompt)
+            self.assertNotIn("PageResult<T>", prompt)
+            self.assertNotIn("字段名统一使用 lowerCamelCase", prompt)
+            contract = result["contract"]
+            self.assertEqual(contract["group"]["base_path"], "/randtime")
+            self.assertEqual(contract["group"]["endpoints"][0]["path"], "/randtime")
+            self.assertIn("rand_time", contract["group"]["schemas"]["RandtimeResponse"]["properties"])
+
+            # 擅自添加 /api 前缀或改写路径必须被拒绝。
+            bad_api_prefix = valid_reply.replace("| /randtime |", "| /api/randtime |")
+            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=bad_api_prefix):
+                with self.assertRaisesRegex(ValueError, "不得擅自添加 /api 前缀"):
+                    preview(state, request, frontend_config)
+
+            # 擅自将下划线字段改写为 Java 驼峰必须被拒绝。
+            bad_camel_field = valid_reply.replace("| rand_time |", "| randTime |")
+            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=bad_camel_field):
+                with self.assertRaisesRegex(ValueError, "rand_time"):
+                    preview(state, request, frontend_config)
+
+            # 擅自将 query 参数改写为 Java 驼峰必须被拒绝。
+            bad_camel_param = valid_reply.replace("| time_zone |", "| timeZone |")
+            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=bad_camel_param):
+                with self.assertRaisesRegex(ValueError, "time_zone"):
+                    preview(state, request, frontend_config)
+
+            # 确认单接口并落盘 MD + JSON 双文件，再通过整步复验。
+            with patch("app.services.application_config.repository.ApplicationConfigRepository.load", return_value=frontend_config):
+                updated = confirm_one(state, state["technical_planning_inputs"], {
+                    "step": 3,
+                    "target": "获取系统时间",
+                    "contract": contract,
+                    "sources": [external_source],
+                    "usage": "",
+                })
+                saved = save_planning_inputs(str(self.root), {}, updated)
+                reloaded = read_planning_inputs(str(self.root))
+            self.assertTrue(reloaded["frontendOnly"])
+            contract_dir = self.root / ".devagentstudio/drafts/plans/contracts"
+            self.assertTrue((contract_dir / "randtime.get.json").is_file())
+            self.assertTrue((contract_dir / "randtime.get.md").is_file())
+            self.assertIn("| GET | /randtime |", (contract_dir / "randtime.get.md").read_text(encoding="utf-8"))
+            self.assertEqual(saved["contracts"]["获取系统时间"]["group"]["endpoints"][0]["path"], "/randtime")
+            resources = evidence(str(self.root), reloaded)
+            groups = verify_contracts(reloaded, resources, login=False, frontend_only=True)
+            self.assertEqual(groups[0]["endpoints"][0]["path"], "/randtime")
+            appendix = append_resource_review("# 技术规划\n\n## 实体\n\n无", {
+                "resources": resources, "ddl": {}, "builtin": False, "usage": "", "frontendOnly": True,
+            })
+            self.assertIn("纯前端（仅外部 API）", appendix)
+            self.assertNotIn("自备数据库", appendix)

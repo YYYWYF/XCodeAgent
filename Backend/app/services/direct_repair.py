@@ -105,7 +105,11 @@ def scoped_direct_repair_tasks(
     ]
 
 
-def normalize_direct_revision_requests(value: Any) -> list[dict[str, Any]]:
+def normalize_direct_revision_requests(
+    value: Any,
+    *,
+    frontend_only: bool = False,
+) -> list[dict[str, Any]]:
     """把测试返修 owner 归一为自由对话可执行的前端、后端或数据库边界。"""
 
     normalized: list[dict[str, Any]] = []
@@ -129,12 +133,14 @@ def normalize_direct_revision_requests(value: Any) -> list[dict[str, Any]]:
         owners = raw.get("owners") if isinstance(raw.get("owners"), list) else []
         owners = owners or [raw.get("owner")]
         mapped = _unique(
-            _normalize_repair_owner(owner, check_id)
+            _normalize_repair_owner(owner, check_id, frontend_only=frontend_only)
             for owner in owners
             if str(owner or "").strip()
         )
         if not mapped:
-            mapped = [_normalize_repair_owner("", check_id)]
+            mapped = [_normalize_repair_owner("", check_id, frontend_only=frontend_only)]
+        if frontend_only:
+            mapped = ["frontend"]
         item["failed_check"] = failed_check
         item["owner"] = mapped[0]
         item["owners"] = mapped
@@ -146,28 +152,32 @@ def normalize_direct_repair_tasks(
     value: Any,
     *,
     authorized_paths: dict[str, list[str]],
+    frontend_only: bool = False,
 ) -> tuple[list[dict[str, Any]], str]:
     """校验 Planner 任务只能使用本轮真实差异中的精确文件。"""
 
+    allowed_owners = {"frontend"} if frontend_only else {"frontend", "backend", "database"}
     result: list[dict[str, Any]] = []
     for raw in value if isinstance(value, list) else []:
         if not isinstance(raw, dict):
             continue
         task = deepcopy(raw)
-        owner = _normalize_repair_owner(task.get("owner"), "")
-        if owner not in {"frontend", "backend", "database"}:
-            return result, "RepairPlanner 返回了无法识别的修复 owner，已停止自动修复。"
+        owner = _normalize_repair_owner(task.get("owner"), "", frontend_only=frontend_only)
+        if owner not in allowed_owners:
+            return result, "RepairPlanner 返回了当前工程不支持的修复 owner，已停止自动修复。"
         task["owner"] = owner
         paths = _task_paths(task)
-        if owner in authorized_paths:
-            allowed = {path.casefold() for path in authorized_paths[owner]}
-            outside = [
-                path
-                for path in paths
-                if _normalize_path(path).casefold() not in allowed
-            ]
-            if outside and not all(_is_placeholder_path(path) for path in outside):
-                return result, "RepairPlanner 请求修改本轮授权之外的文件，已停止自动修复。"
+        owner_authorized = authorized_paths.get(owner)
+        if owner_authorized is None:
+            return result, "RepairPlanner 请求了未授权代码层的修复任务，已停止自动修复。"
+        allowed = {path.casefold() for path in owner_authorized}
+        outside = [
+            path
+            for path in paths
+            if _normalize_path(path).casefold() not in allowed
+        ]
+        if outside and not all(_is_placeholder_path(path) for path in outside):
+            return result, "RepairPlanner 请求修改本轮授权之外的文件，已停止自动修复。"
         result.append(task)
     return result, ""
 
@@ -257,15 +267,15 @@ def direct_repair_dict_list(value: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def _normalize_repair_owner(owner: Any, check_id: str) -> str:
-    """统一测试 owner 命名，并为缺省 owner 按检查前缀选择后端或前端。"""
+def _normalize_repair_owner(owner: Any, check_id: str, *, frontend_only: bool = False) -> str:
+    """统一测试 owner 命名，并为缺省 owner 按检查前缀或工程模式选择责任层。"""
 
     value = str(owner or "").strip().lower()
     if value in {"data_source", "datasource"}:
         return "backend"
     if value in {"frontend", "backend", "database"}:
         return value
-    if str(check_id).startswith("frontend_"):
+    if frontend_only or str(check_id).startswith("frontend_"):
         return "frontend"
     if str(check_id).startswith("backend_") or check_id == "api_contract":
         return "backend"

@@ -830,6 +830,82 @@ class DataSourcesServiceTests(unittest.TestCase):
                 "managedTables": [], "unexpected": True,
             })
 
+    def test_frontend_referenced_external_api_domain_cannot_be_deleted_and_syncs_base_url(self) -> None:
+        """被纯前端工程引用的外部 API 接口域禁止删除，修改 Base URL 时同步更新配置与 .env。"""
+
+        from app.services.application_config.schema import normalize_application_configuration
+
+        domain_a = mutate_catalog(
+            self.workspace,
+            action="create",
+            source={"type": "external_api", "id": "ext-news", "name": "行内新闻服务", "baseUrl": "https://news-sz.example.com"},
+        ).sources[0]
+        mutate_catalog(
+            self.workspace,
+            action="create",
+            source={"type": "external_api", "id": "ext-backup", "name": "备用服务", "baseUrl": "https://backup.example.com"},
+        )
+        app_payload = normalize_application_configuration({
+            "schemaVersion": 6,
+            "configRevision": 1,
+            "appName": "苏州分行门户",
+            "appIcon": "AppstoreOutlined",
+            "theme": {"primaryColor": "#6b3cf0"},
+            "datasource": {"type": "database"},
+            "menus": {"enable": True, "rootPath": "/page"},
+            "auth": {"enable": False, "yht": {}},
+            "authorization": {"enabled": False, "initialAdministratorSubjects": []},
+            "engineering": {
+                "type": "frontend",
+                "backendSourceId": domain_a.id,
+                "backendUrl": "https://news-sz.example.com",
+            },
+        })
+        self.write_application(app_payload)
+        state_file = self.workspace / ".devagentstudio" / "template-state.json"
+        state_file.write_text(
+            json.dumps({
+                "schemaVersion": 3, "templateRevision": "2026.12.15.2",
+                "requested": {}, "effective": {}, "installedArtifacts": {}, "managedContributions": {}, "stateSequence": 0,
+            }),
+            encoding="utf-8",
+        )
+        env_file = self.workspace / "frontend" / ".env"
+        env_file.parent.mkdir(parents=True, exist_ok=True)
+        env_file.write_text(
+            'PUBLIC_APP_NAME="苏州分行门户"\nPUBLIC_APP_ICON="AppstoreOutlined"\n'
+            'PUBLIC_THEME_PRIMARY_COLOR="#6b3cf0"\nBACKEND_URL="https://news-sz.example.com"\n',
+            encoding="utf-8",
+        )
+
+        # 1. 正在被引用的接口域不能删除。
+        with self.assertRaisesRegex(DataSourceError, "纯前端工程正在引用该接口域"):
+            mutate_catalog(self.workspace, action="delete", source_id="ext-news")
+
+        # 2. 修改被引用接口域为非法 URL 被拒绝；修改为合法新 URL 时同步 application.json 与 frontend/.env。
+        with self.assertRaisesRegex(DataSourceError, "有效的 HTTP 或 HTTPS"):
+            mutate_catalog(
+                self.workspace,
+                action="update",
+                source={"type": "external_api", "id": "ext-news", "name": "行内新闻服务", "baseUrl": "ftp://bad.example.com"},
+            )
+        mutate_catalog(
+            self.workspace,
+            action="update",
+            source={"type": "external_api", "id": "ext-news", "name": "行内新闻服务", "baseUrl": "https://news-v2.example.com"},
+        )
+        saved_app = json.loads((self.workspace / ".devagentstudio" / "application.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved_app["engineering"]["backendUrl"], "https://news-v2.example.com")
+        self.assertIn('BACKEND_URL="https://news-v2.example.com"', env_file.read_text(encoding="utf-8"))
+
+        # 3. 切换引用至另一个域后，原域解除引用可正常删除，新域受保护。
+        saved_app["engineering"]["backendSourceId"] = "ext-backup"
+        saved_app["engineering"]["backendUrl"] = "https://backup.example.com"
+        self.write_application(saved_app)
+        mutate_catalog(self.workspace, action="delete", source_id="ext-news")
+        with self.assertRaisesRegex(DataSourceError, "纯前端工程正在引用该接口域"):
+            mutate_catalog(self.workspace, action="delete", source_id="ext-backup")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,136 @@
+.@{class-prefix}-technical-planning-workspace .planning-inventory.pi-choices {
+  .pi-tools { gap: 8px 12px; margin-bottom: 4px; }
+  .pi-management, .pi-progress, .pb-actions, .pb-selection, .pb-buttons {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    font-size: 13px;
+    color: var(--wb-text-secondary);
+  }
+  .pi-management {
+    margin-left: auto;
+    gap: 4px;
+    .ant-btn {
+      padding-inline: 8px;
+      color: var(--wb-text-secondary);
+      font-size: 13px;
+      &:not(:disabled):hover, &:focus-visible { color: var(--wb-accent); background: var(--wb-accent-soft); }
+      &:disabled { opacity: .65; }
+    }
+  }
+  .pi-progress {
+    gap: 9px;
+    font-variant-numeric: tabular-nums;
+    progress {
+      width: clamp(64px, 9cqi, 130px);
+      appearance: none;
+      height: 5px;
+      border: none;
+      border-radius: 8px;
+      overflow: hidden;
+      &::-webkit-progress-bar { background: var(--wb-border-strong); }
+      &::-webkit-progress-value { background: var(--wb-accent); border-radius: 8px; }
+    }
+  }
+  .pi-progress {
+    padding-inline-start: 12px;
+    border-inline-start: 1px solid var(--wb-border-strong);
+    [role=status] { font-size: 13px; font-weight: 500; }
+    &[data-complete] {
+      [role=status] { color: var(--wb-code-add-text); }
+      progress::-webkit-progress-value { background: var(--wb-code-add-text); }
+    }
+  }
+
+  .pi-contracts {
+    min-width: 0;
+    .pi-page { scroll-margin-top: 100px; }
+    .pi-page:last-child { margin-bottom: 0; }
+    .ant-btn:focus-visible {
+      outline: 2px solid var(--wb-accent-border);
+      outline-offset: 2px;
+    }
+  }
+  .pi-empty {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 36px 12px;
+    color: var(--wb-text-secondary);
+    font-size: 13px;
+    .anticon-check-circle { color: var(--wb-code-add-text); }
+  }
+
+  .pb-tools {
+    .ant-btn { font-size: 13px; }
+    .ant-btn-default {
+      color: var(--wb-accent);
+      background: var(--wb-canvas);
+      border-color: var(--wb-accent-border);
+      &:hover:not(:disabled), &:focus-visible { border-color: var(--wb-accent); background: var(--wb-accent-soft); }
+    }
+    .ant-btn:disabled {
+      color: var(--wb-text-secondary);
+      background: var(--wb-surface-subtle);
+      border-color: var(--wb-border);
+    }
+    .ant-alert {
+      margin: 10px 0 0;
+      background: var(--wb-surface-subtle);
+      border-color: var(--wb-border);
+      max-height: 120px;
+      overflow: auto;
+      .ant-alert-message { color: var(--wb-text); overflow-wrap: anywhere; }
+      .ant-alert-icon { color: var(--wb-danger); }
+    }
+  }
+  .pb-tools {
+    margin: 0 10px 8px;
+    border: 1px solid var(--wb-border);
+    border-radius: 8px;
+    padding: 9px;
+    background: var(--wb-surface-subtle);
+  }
+  .pb-actions {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+    .ant-checkbox-wrapper { font-size: 13px; color: var(--wb-text); margin-inline-start: 0; }
+    .ant-checkbox-wrapper-disabled span { color: var(--wb-text-secondary); }
+    .pb-selection { gap: 6px 10px; }
+    .pb-buttons { gap: 6px; .ant-btn { flex: 1 1 auto; padding-inline: 9px; } }
+    .pb-number { margin-left: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  }
+  @container (max-width: 860px) {
+    .pi-management { margin-left: 0; }
+    .pi-management .ant-btn:first-child { padding-left: 0; }
+  }
+  @container (max-width: 620px) {
+    .pi-progress { border: 0; padding: 0; }
+    .pi-progress progress { display: none; }
+    .pi-management { width: 100%; gap: 2px; .ant-btn { padding-inline: 4px; font-size: 12px; } }
+    .pi-management .ant-btn-icon-only { margin-left: auto; }
+  }
+}
+
+// 弹窗挂在 body 下，使用工作台向浮层提供的同一套亮暗主题变量。
+.planning-batch-question.pi-inline-problem {
+    display: grid;
+    gap: 12px;
+    > .ant-btn { justify-self: start; }
+    .ant-alert { background: var(--wb-surface-subtle); border-color: var(--wb-border); border-radius: 7px; }
+    .ant-alert-message { color: var(--wb-text); overflow-wrap: anywhere; }
+    .ant-alert-icon { color: var(--wb-warning); }
+    .ant-input {
+      color: var(--wb-text);
+      background: var(--wb-canvas);
+      border-color: var(--wb-border-strong);
+      border-radius: 6px;
+      &::placeholder { color: var(--wb-text-secondary); }
+      &:focus, &:hover { border-color: var(--wb-accent); }
+    }
+}
+.planning-batch-prompt .ant-popover-message-title { max-width: 320px; color: var(--wb-text); }

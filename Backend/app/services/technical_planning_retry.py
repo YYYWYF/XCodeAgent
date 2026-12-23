@@ -54,11 +54,20 @@ def technical_planning_clarification_request(
     return requirement_clarification_request(original, clarification, answers or {}, request)
 
 
+def uses_stepwise_technical_planning(state: dict[str, Any]) -> bool:
+    """判断当前技术规划线程是否处于分步技术规划向导模式（步骤 1-5）。"""
+
+    return bool(state.get("technical_planning_inputs")) or state.get("phase") == "planning_stage_entry"
+
+
 def prepare_technical_planning_retry(
     state: dict[str, Any], *, target_node: str = "technical_planning_begin",
     new_request: str | None = None, allow_initial_generation: bool = False,
 ) -> dict[str, Any]:
     """保留上次业务要求，以当前已有技术规划为基线重新进入原生成链路。"""
+
+    if new_request is not None and uses_stepwise_technical_planning(state):
+        raise ValueError("请返回技术配置，修改并确认对应的清单或契约后重新汇总。")
 
     interaction = state.get("application_planning_interaction") or {}
     interaction_request = interaction.get("request") if interaction.get("action") in {"answer", "revise", "design_change"} else ""
@@ -73,7 +82,7 @@ def prepare_technical_planning_retry(
         raise ValueError("技术规划重试缺少上次用户要求。")
     # 已落盘的正式/待确认计划优先；无落盘计划时保留当前事务已有计划。
     path = current_technical_plan_json_path(state)
-    readable = path.is_file() or path.with_suffix(".md").is_file()
+    readable = path.is_file()
     baseline = load_project_plan_json(path, hydrate_detail_designs=True) if readable else state.get("technical_plan")
     baseline = deepcopy(baseline) if isinstance(baseline, dict) and baseline else {}
     # 正式文件和展示状态可能带派生字段；生成基线只保留业务内容。

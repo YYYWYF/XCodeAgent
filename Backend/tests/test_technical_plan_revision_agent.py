@@ -109,6 +109,23 @@ class TechnicalPlanRevisionAgentTests(TestCase):
         self.assertEqual(len(model.seen_messages), 15)
         self.assertEqual(result["api_contracts"][0]["endpoints"][0]["summary"], "最终说明")
 
+    def test_consecutive_duplicate_repair_aborts_immediately(self):
+        """模型连续重复提交相同无效纠错时立即中止，避免耗尽全部图步数。"""
+        responses = [
+            tool_response("repair_operation", operation_index=0, error_index=0, operations=[self.invalid])
+            for _ in range(10)
+        ]
+        model = ScriptedEditorModel(responses=responses)
+        with (patch("app.agents.main.technical_plan_revision.create_chat_model", return_value=model), patch(
+            "app.agents.main.technical_plan_revision.Settings.from_env", return_value=Settings(model_api_key="unused")),
+            self.assertRaisesRegex(ValueError, "重复提交相同无效操作"),
+        ):
+            repair_technical_plan_changeset(
+                {}, self.document, self.request, failed_changeset=self._batch([self.invalid]),
+                failures=[{"errors": ["错误旧值"], "operations": [self.invalid]}], validate_candidate=self._validate,
+            )
+        self.assertEqual(len(model.seen_messages), 3)
+
     def test_reply_without_finish_does_not_commit(self):
         """口头宣称成功不能跳过核对，内存修复不影响原基线。"""
         original = deepcopy(self.document)

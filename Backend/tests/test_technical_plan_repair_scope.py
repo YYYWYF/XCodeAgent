@@ -124,14 +124,14 @@ class TechnicalPlanPreservationTests(TestCase):
 
     def test_new_paginated_response_keeps_its_query_parameters(self):
         """修复无效列表引用时，新分页响应和对应的查询参数不能被拆成半份修改。"""
-        broken = DOCUMENT.replace("| TodoList | 否", "| TodoItem[] | 否")
+        broken = DOCUMENT.replace("| TodoList | 否", "| MissingList | 否")
         params = """| 接口 | 位置 | 参数 | 类型 | 必填 | 默认值 |
 | --- | --- | --- | --- | --- | --- |
 | todo.finish | path | id | integer | 是 | |
 | todo.list | query | current | integer | 否 | 1 |
 | todo.list | query | pageSize | integer | 否 | 20 |"""
         edits = [
-            replace("接口 todo", "| TodoItem[] | 否", "| PageResult | 否"),
+            replace("接口 todo", "| MissingList | 否", "| PageResult | 否"),
             replace("请求参数 todo", DOCUMENT.split("## 请求参数 todo\n")[1].split("\n\n")[0], params),
             replace("数据类型 todo", "| TodoList | list | TodoItem[] | 否 | |",
                     "| PageResult | total | integer | 否 | |\n| PageResult | current | integer | 否 | |\n"

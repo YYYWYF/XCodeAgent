@@ -186,22 +186,40 @@ def _frontend_generation_prompt(
         if has_static_data_source
         else ""
     )
-    service_response_instruction = (
-        "## Template service response boundary\n"
-        "`src/apis/service.ts` is the platform-owned HTTP client. Its response interceptor "
-        "validates the backend response envelope, handles the business return code, and "
-        "resolves a successful request to its business body.\n"
-        "For a real backend endpoint, `response_schema_ref` describes the business value `T` "
-        "returned by service. Import service using the template's existing export style and "
-        "type the request as `service.get<T>()`, `service.post<T>()`, `service.put<T>()`, or "
-        "`service.delete<T>()`.\n"
-        "Export each business API function as `Promise<T>` and return the service result "
-        "directly. For an endpoint without a response schema, await the corresponding "
-        "`service.<method><void>()` call and return normally.\n"
-        "Keep `src/apis/service.ts` unchanged. Pages and components consume the generated "
-        "business API functions. Static frontend data modules continue to return their "
-        "contract business values directly.\n\n"
-    )
+    from app.services.template_reconcile.desired import is_frontend_only_application
+
+    architecture = project_plan.get("architecture") if isinstance(project_plan, dict) else None
+    frontend_only = is_frontend_only_application(
+        project_plan.get("application_config") if isinstance(project_plan, dict) else None
+    ) or (isinstance(architecture, dict) and set(architecture) == {"frontend"})
+    if frontend_only:
+        service_response_instruction = (
+            "## Template service response boundary (Pure-Frontend External API)\n"
+            "`src/apis/service.ts` is the platform-owned HTTP client for pure-frontend projects. "
+            "It proxies development requests through `/__api_proxy__` to `BACKEND_URL` in `frontend/.env` "
+            "and resolves directly to raw `response.data` without `returnCode`/`SUC0000` checking or `body` unwrapping.\n"
+            "For every external API endpoint, use the exact method, path (do NOT prepend `/api`), and raw "
+            "request/response field names from the approved contract. Type the request as `service.get<T>()`, "
+            "`service.post<T>()`, `service.put<T>()`, or `service.delete<T>()` and return the service result directly.\n"
+            "Keep `src/apis/service.ts` unchanged. Pages and components consume the generated business API functions.\n\n"
+        )
+    else:
+        service_response_instruction = (
+            "## Template service response boundary\n"
+            "`src/apis/service.ts` is the platform-owned HTTP client. Its response interceptor "
+            "validates the backend response envelope, handles the business return code, and "
+            "resolves a successful request to its business body.\n"
+            "For a real backend endpoint, `response_schema_ref` describes the business value `T` "
+            "returned by service. Import service using the template's existing export style and "
+            "type the request as `service.get<T>()`, `service.post<T>()`, `service.put<T>()`, or "
+            "`service.delete<T>()`.\n"
+            "Export each business API function as `Promise<T>` and return the service result "
+            "directly. For an endpoint without a response schema, await the corresponding "
+            "`service.<method><void>()` call and return normally.\n"
+            "Keep `src/apis/service.ts` unchanged. Pages and components consume the generated "
+            "business API functions. Static frontend data modules continue to return their "
+            "contract business values directly.\n\n"
+        )
     incremental_api_module_instruction = (
         "## Incremental API Contract module rule\n"
         "For every `frontend.api_module` task, the declared target file is the canonical "

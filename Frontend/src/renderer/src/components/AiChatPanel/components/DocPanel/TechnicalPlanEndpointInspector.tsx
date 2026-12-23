@@ -37,6 +37,7 @@ function SchemaColumns({
       <span>字段名</span>
       <span>类型</span>
       {hideRequired ? null : <span>必填</span>}
+      <span>可空</span>
       {showDefault ? <span>默认值</span> : null}
       <span>说明</span>
     </div>
@@ -145,10 +146,12 @@ function BodySchema({
 /** 完整展示接口参数、请求体和响应体，各自独立解析同一 Contract 内的类型。 */
 export function EndpointInspector({
   contract,
-  endpoint
+  endpoint,
+  showAuthentication = true
 }: {
   contract: JsonRecord
   endpoint: JsonRecord
+  showAuthentication?: boolean
 }): ReactElement {
   const parameters = recordItems(endpoint.parameters)
   // 按参数位置分组，每组使用自己的标题和发送方式说明。
@@ -175,10 +178,10 @@ export function EndpointInspector({
       </div>
       {textValue(endpoint.summary) ? <Text>{textValue(endpoint.summary)}</Text> : null}
       <dl className={cx('technical-plan-inspector-grid')}>
-        <div>
+        {showAuthentication && <div>
           <dt>鉴权</dt>
           <dd>{authenticationLabel(endpoint.authentication || contract.authentication)}</dd>
-        </div>
+        </div>}
         <div>
           <dt>错误码</dt>
           <dd>{errorCodes.length ? errorCodes.join('、') : '未声明'}</dd>

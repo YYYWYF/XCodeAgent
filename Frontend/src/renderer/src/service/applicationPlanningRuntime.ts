@@ -1,4 +1,5 @@
 import { isBackendTransportError } from './backendRequestFailure'
+import { technicalPlanningGate } from './technicalPlanningConfiguration'
 import { normalizeWorkspaceRoot } from './applicationWorkspace'
 import { notifyWorkflow } from './desktopNotification'
 import { trackDesignGeneration } from './designGenerationNotification'
@@ -31,8 +32,9 @@ import {
 } from './applicationPagePlanning'
 import { isAuthenticationFailure } from './authentication'
 import { endApplicationPlanningExecution } from './applicationLifecycle'
-import { planningWorkflowCanPublishDuringRun, planningWorkflowPhase } from './applicationPlanningWorkflowState'
+import { planningTemplateAwaitingStart, planningWorkflowCanPublishDuringRun, planningWorkflowPhase } from './applicationPlanningWorkflowState'
 import {
+  editApplicationPlanningStep,
   readApplicationPlanningAuthoritativeSnapshot,
   type ApplicationPlanningAuthoritativeSnapshot,
   type ApplicationPlanningRecoveryActionPlan
@@ -41,6 +43,7 @@ import {
   buildPlanningInteraction,
   hasPlanningInterrupt,
   MISSING_INTERRUPT_ERROR,
+  planningInterrupt,
   planningInterruptIdentity,
   planningResumeFrom,
   planningRuntimeError,
@@ -376,6 +379,28 @@ export class ApplicationPlanningRuntime {
     }
     let current = this.requireCurrentState()
     if (workflow.threadId !== current.threadId) throw new Error('当前规划确认卡已经失效。')
+    if (answers.__applicationPlanningAction === 'prepare_application_template') {
+      if (!planningTemplateAwaitingStart(current.workflow)) throw new Error('请先确认当前技术规划。')
+      await this.retryCurrentFailure()
+      return
+    }
+    // 本地浏览不改变挂起门。仅在跨步骤确认时切到目标门，再用新快照提交原始确认内容。
+    if (answers.__applicationPlanningAction === 'confirm_planning_step') {
+      const target = (answers.technicalPlanningStep as { step?: number } | undefined)?.step
+      if (target && target !== technicalPlanningGate(workflow)?.step) {
+        await this.editPlanningStep(workflow, target)
+        current = this.requireCurrentState()
+        if (!current.workflow || technicalPlanningGate(current.workflow)?.step !== target) {
+          throw new Error('技术规划步骤已变化，请重新核对后确认。')
+        }
+        workflow = current.workflow
+      }
+    }
+    if (answers.__applicationPlanningAction === 'edit_planning_step') {
+      const step = Number(answers.technicalPlanningEditStep)
+      await this.editPlanningStep(workflow, step)
+      return
+    }
     if (designChangeRequest?.trim() && current.recovery?.canContinue) {
       // 生成已停止时新文字是新请求；新 Run 的 Workflow 到达后撤下旧继续入口。
       await this.runPlanning(designChangeRequest.trim())
@@ -404,6 +429,12 @@ export class ApplicationPlanningRuntime {
     const submittable = current.workflow
     if (!submittable || !hasPlanningInterrupt(submittable)) throw new Error(MISSING_INTERRUPT_ERROR)
     const submittedGateIdentity = planningInterruptIdentity(submittable)
+    const action = answers.__applicationPlanningAction
+    const exactReview = action === 'confirm_planning_step' || action === 'back_to_technical_configuration' ||
+      ((action === 'confirm' || action === 'revise') && planningWorkflowPhase(workflow) === 'technical_planning')
+    if (exactReview && planningInterruptIdentity(workflow) !== submittedGateIdentity) {
+      throw new Error('技术规划步骤或草稿已更新，请重新审阅后确认。')
+    }
     let submitToken: number | undefined
     try {
       await this.withExclusiveTransport(
@@ -419,7 +450,7 @@ export class ApplicationPlanningRuntime {
           const latest = this.requireCurrentState()
           const merged = await this.sendMessageWithinTransport(
             token,
-            interaction.action === 'edit_technical_plan' ? '保存技术规划草稿。' : designChangeRequest?.trim() || '请根据本轮确认继续创建规划。',
+            designChangeRequest?.trim() || '请根据本轮确认继续创建规划。',
             this.planningRunOptions(latest, interaction)
           )
           await this.handlePlanningResult(token, merged)
@@ -463,15 +494,32 @@ export class ApplicationPlanningRuntime {
       }
       throw reason
     }
-    if (answers.__applicationPlanningAction === 'edit_technical_plan') {
-      const latest = this.requireCurrentState().workflow
-      const reason = latest?.state?.technical_plan_edit_error
-      if (reason) throw new Error(String(reason))
-      const artifact = latest?.confirmationArtifact
-      if (artifact?.id !== 'technical_plan' || !artifact.sourceSha256 || artifact.sourceSha256 === answers.sourceSha256) {
-        throw new Error('尚未收到当前版本的保存回执，请重新读取技术规划。')
-      }
+
+  }
+
+  /** 切换步骤只接管服务端新签发的确认门，并撤下旧的模板确认状态。 */
+  private async editPlanningStep(workflow: WorkflowRunPayload, step: number): Promise<void> {
+    const current = this.requireCurrentState()
+    if (workflow.runId !== current.workflow?.runId ||
+        planningInterruptIdentity(workflow) !== planningInterruptIdentity(current.workflow)) {
+      throw new Error('当前技术规划步骤已更新，请重新选择。')
     }
+    const gate = hasPlanningInterrupt(workflow) ? planningInterrupt(workflow).gateId : undefined
+    const sourceRunId = String(workflow.state?.active_run_id || workflow.runId)
+    this.runToken = Math.max(this.runToken, current.connection.requestGeneration)
+    await this.withExclusiveTransport(async token => {
+      const snapshot = await editApplicationPlanningStep(current.application, this.threadId, {
+        step, sourceRunId, gateId: typeof gate === 'string' ? gate : undefined
+      })
+      if (!snapshot || !this.isCurrentRun(token)) throw new Error('未能读取返回步骤后的规划状态。')
+      this.completed = false
+      this.dispatch({
+        type: 'reconcile_received',
+        applicationId: this.applicationId, threadId: this.threadId,
+        workflow: snapshot.workflow, recovery: snapshot.recovery, requestGeneration: token
+      })
+      this.dependencies.publishWorkflow(snapshot.workflow)
+    })
   }
 
   /** 保存需求草稿后更新当前快照，提示消息由调用它的 UI 决定。 */
@@ -998,8 +1046,8 @@ export class ApplicationPlanningRuntime {
     if (merged && merged.runId === result.workflow?.runId) {
       const node = planningWorkflowPhase(merged)
       const phase = inPlanning || node === 'technical_planning' || node === 'template_reconcile' ? 'planning' : 'product'
-      if (merged.summary.status === 'failed' || (interaction?.action !== 'edit_technical_plan' &&
-          (!previousGate || previousGate !== planningInterruptIdentity(merged)))) {
+      if (merged.summary.status === 'failed' ||
+          !previousGate || previousGate !== planningInterruptIdentity(merged)) {
         notifyWorkflow({ application, phase }, merged)
       }
       if (node === 'ui_confirmation' && merged.summary.status === 'requires_user_input') {
@@ -1014,6 +1062,8 @@ export class ApplicationPlanningRuntime {
     token: number,
     workflow: WorkflowRunPayload | undefined
   ): Promise<void> {
+    // 确认的终态只展示模板按钮。启动动作走同一线程的显式继续入口。
+    if (workflow?.state?.template_start_pending === true) return
     const handoff = revisionContinuationHandoffFromWorkflow(workflow)
     if (handoff) {
       this.completed = true

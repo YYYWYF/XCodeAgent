@@ -41,22 +41,67 @@ class CodeAnalyzeMiddleware(AgentMiddleware):
 
 
 def create_code_analyze_agent(
-    model, workspace_root: str | None = None, *, allowed_files: frozenset[str] | None = None
+    model,
+    workspace_root: str | None = None,
+    *,
+    allowed_files: frozenset[str] | None = None,
+    frontend_only: bool = False,
 ):
-    """创建只读审查 Agent；Diff 模式由精确文件清单控制后端配置读取。"""
+    """创建只读审查 Agent；纯前端模式只加载前端扫描 Skill 并仅开放 frontend 目录。"""
 
     diff_mode = allowed_files is not None
-    scope_policy = (
-        "Scan ONLY the exact changed project files listed in the user request, including "
-        "backend configuration and resource files when listed. Never read, search, list deeply, "
-        "write, edit, delete, upload, execute, or delegate work outside those files and the "
-        "three required Skill files. Missing scan roots are skipped and reported. "
-        if diff_mode else
-        "Scan ONLY /frontend/** (excluding every node_modules subtree and sensitive file) "
-        "and /backend/src/main/java/** in the user workspace. Never read, search, list deeply, "
-        "write, edit, delete, upload, execute, or delegate work outside those paths. "
-        "Missing scan roots are skipped and reported. "
-    )
+    if frontend_only:
+        skill_instruction = (
+            "Before inspecting any source, you MUST read the required Skill document from the "
+            "virtual builtin-skills path: frontend-code-scan/SKILL.md. This is a frontend-only "
+            "application with no local backend directory; do NOT read backend Skills or inspect "
+            "any backend paths. "
+        )
+        scope_policy = (
+            "Scan ONLY the exact changed frontend files listed in the user request. Never read, "
+            "search, list deeply, write, edit, delete, upload, execute, or delegate work outside "
+            "those files and frontend-code-scan/SKILL.md. "
+            if diff_mode else
+            "Scan ONLY /frontend/** (excluding every node_modules subtree and sensitive file) "
+            "in the user workspace. Never read, search, list deeply, write, edit, delete, upload, "
+            "execute, or delegate work outside those paths. "
+        )
+        issue_prefix_rule = (
+            "Each issue must use a relative workspace path prefixed with frontend/, "
+            "side frontend, optional rule_id, severity critical/high/medium/low, title, "
+            "summary, optional line, and repair_actions. "
+        )
+        target_rule = (
+            "targets must contain ONLY the single frontend item using side frontend and root frontend, never scan_root. "
+        )
+    else:
+        skill_instruction = (
+            "Before inspecting any source, you MUST read all required Skill documents from the "
+            "virtual builtin-skills path: frontend-code-scan/SKILL.md, backend-code-scan/SKILL.md, "
+            "and backend-code-scan/references/rules-reference.md. Apply both scan Skills in the "
+            "same invocation. "
+        )
+        scope_policy = (
+            "Scan ONLY the exact changed project files listed in the user request, including "
+            "backend configuration and resource files when listed. Never read, search, list deeply, "
+            "write, edit, delete, upload, execute, or delegate work outside those files and the "
+            "three required Skill files. Missing scan roots are skipped and reported. "
+            if diff_mode else
+            "Scan ONLY /frontend/** (excluding every node_modules subtree and sensitive file) "
+            "and /backend/src/main/java/** in the user workspace. Never read, search, list deeply, "
+            "write, edit, delete, upload, execute, or delegate work outside those paths. "
+            "Missing scan roots are skipped and reported. "
+        )
+        issue_root = "backend/" if diff_mode else "backend/src/main/java/"
+        issue_prefix_rule = (
+            f"Each issue must use a relative workspace path prefixed with frontend/ or {issue_root}, "
+            "side frontend/backend, optional rule_id, severity critical/high/medium/low, title, "
+            "summary, optional line, and repair_actions. "
+        )
+        target_rule = (
+            "use root exactly (frontend and backend), never scan_root. "
+            if diff_mode else "use root exactly, never scan_root. "
+        )
     frontend_policy = (
         "If the frontend Skill contains no concrete scan rules, still read every selected "
         "frontend file, report its warning, and do not invent frontend issues. "
@@ -65,26 +110,16 @@ def create_code_analyze_agent(
         "files; report its warning, a completed target with scanned_file_count 0, and NEVER "
         "create frontend issues. "
     )
-    issue_root = "backend/" if diff_mode else "backend/src/main/java/"
-    target_rule = (
-        "use root exactly (frontend and backend), never scan_root. "
-        if diff_mode else "use root exactly, never scan_root. "
-    )
     system_prompt = "".join([
-        "You are the CodeAnalyze Agent. You perform a read-only security and quality review. "
-        "Before inspecting any source, you MUST read all required Skill documents from the "
-        "virtual builtin-skills path: frontend-code-scan/SKILL.md, backend-code-scan/SKILL.md, "
-        "and backend-code-scan/references/rules-reference.md. Apply both scan Skills in the "
-        "same invocation. ",
+        "You are the CodeAnalyze Agent. You perform a read-only security and quality review. ",
+        skill_instruction,
         scope_policy,
         frontend_policy,
         "Do not fix findings. Return exactly one JSON object without Markdown fences using keys "
         "status, summary, loaded_skills, targets, issues, and truncated. "
         "Set status to completed whenever the scan finishes, including when one or more issues "
-        "are found; findings belong only in issues and never make status failed. "
-        f"Each issue must use a relative workspace path prefixed with frontend/ or {issue_root}, "
-        "side frontend/backend, optional rule_id, severity critical/high/medium/low, title, "
-        "summary, optional line, and repair_actions. "
+        "are found; findings belong only in issues and never make status failed. ",
+        issue_prefix_rule,
         "Set repair_actions to [\"pnpm_install\"] only when the loaded Skill remediation explicitly "
         "requires pnpm i or pnpm install; otherwise use an empty array. Never invent other actions. "
         "Each targets item must use side, root, status, scanned_file_count, and optional warning; ",
@@ -96,22 +131,24 @@ def create_code_analyze_agent(
     backend = CodeAnalyzeScopedBackend(
         create_workspace_backend(workspace_root, include_builtin_skills=True),
         allowed_files=allowed_files,
+        frontend_only=frontend_only,
     )
+    skills = [f"{BUILTIN_SKILLS_VIRTUAL_ROOT}frontend-code-scan/"]
+    if not frontend_only:
+        skills.append(f"{BUILTIN_SKILLS_VIRTUAL_ROOT}backend-code-scan/")
     return create_deep_agent(
         name="code-analyze-agent",
         model=model,
         system_prompt=system_prompt,
         middleware=[CodeAnalyzeMiddleware()],
-        # 只注册两个扫描 Skill 目录，避免把其它生成类内置 Skill 暴露给审查 Agent。
-        skills=[
-            f"{BUILTIN_SKILLS_VIRTUAL_ROOT}frontend-code-scan/",
-            f"{BUILTIN_SKILLS_VIRTUAL_ROOT}backend-code-scan/",
-        ],
+        # 只注册所需扫描 Skill 目录，纯前端不暴露后端扫描 Skill。
+        skills=skills,
         backend=backend,
         permissions=create_workspace_permissions(
             workspace_root,
             mode="code_analyze_diff" if allowed_files is not None else "code_analyze",
             include_builtin_skills=True,
+            frontend_only=frontend_only,
         ),
     )
 

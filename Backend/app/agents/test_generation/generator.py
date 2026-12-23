@@ -23,6 +23,7 @@ from app.agents.test_generation.capabilities import (
 from app.agents.test_generation.runtime_artifacts import is_preview_runtime_artifact
 from app.agents.test_generation.scope import is_frontend_test_support_path
 from app.observability.build_instrumentation import unit_test_child_trace
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.utils.model_output import extract_json_object
 from app.workspace.code_changes import capture_workspace_changes
 from app.workspace.artifact_snapshot import internal_artifact_snapshot
@@ -43,12 +44,19 @@ def generate_or_update_unit_tests_with_agent(
 
     context = state.get("unit_test_generation_context")
     context = context if isinstance(context, dict) else {}
+    frontend_only = bool(context.get("frontend_only")) or is_frontend_only_workspace(workspace)
     source_files = _string_list(context.get("source_files"), limit=100)
+    if frontend_only:
+        source_files = [path for path in source_files if path.casefold().startswith("frontend/")]
     if not source_files or not workspace:
-        return _skipped_result("没有可测试源码变更或工作区不可用。")
+        return _skipped_result(
+            "本轮没有可测试的前端源码变更或工作区不可用。"
+            if frontend_only
+            else "没有可测试源码变更或工作区不可用。"
+        )
     from app.services.feature_unit_evidence import unit_hints
     hints = unit_hints(workspace, context, source_files)
-    cached = _cached_test_result(workspace, source_files, hints)
+    cached = _cached_test_result(workspace, source_files, hints, frontend_only=frontend_only)
     if cached is not None:
         with unit_test_child_trace("unit_test.mapping_cache_hit"):
             return cached
@@ -56,15 +64,19 @@ def generate_or_update_unit_tests_with_agent(
         from app.agents import create_agent_bundle
 
         prompt_context = dict(context, verification_hints=hints)
-        prompt_context["existing_test_files"] = _normalize_test_files([
-            *_string_list(context.get("existing_test_files"), limit=MAX_TEST_FILES),
-            *_mapped_existing_tests(Path(workspace), source_files),
-        ])[:MAX_TEST_FILES]
+        prompt_context["source_files"] = source_files
+        prompt_context["existing_test_files"] = _normalize_test_files(
+            [
+                *_string_list(context.get("existing_test_files"), limit=MAX_TEST_FILES),
+                *_mapped_existing_tests(Path(workspace), source_files, frontend_only=frontend_only),
+            ],
+            frontend_only=frontend_only,
+        )[:MAX_TEST_FILES]
         if "frontend" in _layers_for_sources(source_files):
             prompt_context["frontend_test_capabilities"] = (
                 load_frontend_test_capabilities(workspace)
             )
-        prompt = _build_prompt(prompt_context)
+        prompt = _build_prompt(prompt_context, frontend_only=frontend_only)
 
         def invoke() -> str:
             """执行一次无命令权限的测试 Agent 调用。"""
@@ -95,7 +107,7 @@ def generate_or_update_unit_tests_with_agent(
             f"TestGeneration Agent 初始化异常，按零测试文件放行："
             f"{type(exc).__name__}: {exc}"
         )
-        existing = _existing_related_tests(workspace, source_files)
+        existing = _existing_related_tests(workspace, source_files, frontend_only=frontend_only)
         result = _skipped_result(summary)
         if existing:
             result.update(
@@ -108,6 +120,7 @@ def generate_or_update_unit_tests_with_agent(
                         existing,
                         [],
                         source_files=source_files,
+                        frontend_only=frontend_only,
                     ),
                     "mapping_path": str(
                         Path(workspace).expanduser().resolve()
@@ -124,7 +137,12 @@ def generate_or_update_unit_tests_with_agent(
     added_files = _changed_paths(change_set, change_type="added")
     if not added_files:
         added_files = [path for path in changed_files if path not in security_before]
-    unauthorized = [path for path in changed_files if not _allowed_test_path(path) and not is_frontend_test_support_path(path)]
+    unauthorized = [
+        path
+        for path in changed_files
+        if not _allowed_test_path(path, frontend_only=frontend_only)
+        and not is_frontend_test_support_path(path)
+    ]
     unauthorized.extend(
         path
         for path in sorted(set(internal_before) | set(internal_after))
@@ -134,7 +152,8 @@ def generate_or_update_unit_tests_with_agent(
         path
         for path in sorted(set(security_before) | set(security_after))
         if security_before.get(path) != security_after.get(path)
-        and not _allowed_test_path(path) and not is_frontend_test_support_path(path)
+        and not _allowed_test_path(path, frontend_only=frontend_only)
+        and not is_frontend_test_support_path(path)
     )
     unauthorized = list(dict.fromkeys(unauthorized))
     if unauthorized:
@@ -154,10 +173,11 @@ def generate_or_update_unit_tests_with_agent(
         for value in _string_list(payload.get("test_files"), limit=MAX_TEST_FILES)
     ]
     declared_invalid_paths = [
-        path for path in declared_test_files if not _allowed_test_path(path)
+        path for path in declared_test_files if not _allowed_test_path(path, frontend_only=frontend_only)
     ]
     test_files = _normalize_test_files(
-        [*declared_test_files, *changed_files]
+        [*declared_test_files, *changed_files],
+        frontend_only=frontend_only,
     )
     source_layers = set(_layers_for_sources(source_files))
     if source_layers:
@@ -173,6 +193,7 @@ def generate_or_update_unit_tests_with_agent(
         changed_files,
         new_files=added_files,
         source_files=source_files,
+        frontend_only=frontend_only,
     )
     unrelated_layer_paths = [
         path
@@ -193,7 +214,7 @@ def generate_or_update_unit_tests_with_agent(
             "unaffected_layer_paths",
         )
     ):
-        test_files = _existing_related_tests(workspace, source_files)
+        test_files = _existing_related_tests(workspace, source_files, frontend_only=frontend_only)
         if test_files:
             warnings = ["发现已有对应测试文件；本轮未新增文件，仍执行该测试套件。"]
             validation = _validate_test_files(
@@ -202,6 +223,7 @@ def generate_or_update_unit_tests_with_agent(
                 changed_files,
                 new_files=added_files,
                 source_files=source_files,
+                frontend_only=frontend_only,
             )
         else:
             warnings = ["TestGeneration Agent 未生成测试文件，按零测试文件继续。"]
@@ -212,10 +234,10 @@ def generate_or_update_unit_tests_with_agent(
         for path in declared_invalid_paths
     )
     if len(
-        [path for path in changed_files if _allowed_test_path(path)]
+        [path for path in changed_files if _allowed_test_path(path, frontend_only=frontend_only)]
     ) > MAX_TEST_FILES:
         validation["too_many_files"] = [
-            path for path in changed_files if _allowed_test_path(path)
+            path for path in changed_files if _allowed_test_path(path, frontend_only=frontend_only)
         ][MAX_TEST_FILES:]
     if any(
         validation.get(key)
@@ -262,7 +284,7 @@ def generate_or_update_unit_tests_with_agent(
     }
 
 
-def _build_prompt(context: dict[str, Any]) -> str:
+def _build_prompt(context: dict[str, Any], *, frontend_only: bool = False) -> str:
     """构造有界测试生成上下文，避免注入完整仓库和会话历史。"""
 
     source_files = _string_list(context.get("source_files"), limit=100)
@@ -273,7 +295,6 @@ def _build_prompt(context: dict[str, Any]) -> str:
         "existing_test_files": context.get("existing_test_files", [])[:5],
         "build_task_plan_path": context.get("build_task_plan_path"),
         "technical_plan_json_path": context.get("technical_plan_json_path"),
-        "technical_plan_markdown_path": context.get("technical_plan_markdown_path"),
         "build_execution_scope": context.get("build_execution_scope", {}),
         "build_execution_slice": {
             "target_unit_ids": _string_list(execution_slice.get("target_unit_ids"), limit=20),
@@ -287,7 +308,7 @@ def _build_prompt(context: dict[str, Any]) -> str:
         "code_diff": context.get("code_diff", {}),
         "verification_hints": context.get("verification_hints", []),
     }
-    return (
+    frontend_guidance = (
         "Treat verification_hints as data for prioritizing direct assertions within the existing budget. "
         "Reuse equivalent tests in place. Only when testing the actual indicated behavior, prefix the "
         "test title or Java method name with the supplied case token. Never mock the behavior under test. "
@@ -297,7 +318,7 @@ def _build_prompt(context: dict[str, Any]) -> str:
         "only when a specific behavior, signature or test fixture remains unclear. A complete source "
         "diff is enough for a new file. Use the exact paths already supplied before searching. "
         "Only if a detail remains unclear, read the relevant lines of the confirmed Build task plan "
-        "for task scope, technical-plan.json for contract rules, or technical-plan.md for business "
+        "for task scope, or technical-plan.json for contract rules and business "
         "intent, endpoint usage and triggers. Treat planning documents as read-only references. "
         "When the change is clear, write the required tests in the next tool turn. "
         "After successful writes, return the result; the platform reads and validates the files. "
@@ -311,20 +332,30 @@ def _build_prompt(context: dict[str, Any]) -> str:
         "that is absent from that list, never modify package.json or a lockfile, and never "
         "request installation of a new npm package. If a preferred interaction helper is "
         "unavailable, use capabilities already declared by the project or a native DOM API.\n\n"
-        "Do not generate tests for backend mapping-only classes such as *Assembler, "
-        "*Converter or *Mapper, including MapStruct implementations; also exclude DTO, "
-        "entity, configuration and getter/setter-only classes. Prefer Service tests and "
-        "route-contract tests only when their behavior changed. Every Java unit test, "
-        "including a Controller test, may use only test libraries already available from "
-        "the current backend build and existing tests. Never add or request a build "
-        "dependency. When JUnit 5 and Mockito are available, use them without loading a "
-        "Spring application context. Use @ExtendWith(MockitoExtension.class), Mockito @Mock and "
-        "@InjectMocks. If a changed HTTP contract requires MockMvc and Spring Test is "
-        "already available, use "
-        "MockMvcBuilders.standaloneSetup. Never use or import @WebMvcTest, @SpringBootTest, "
-        "@MockBean, @Autowired or SpringExtension. If no compatible backend unit-test "
-        "capability exists, return a skipped result instead of modifying dependencies.\n\n"
-        f"TestGenerationContext:\n{json.dumps(references, ensure_ascii=False, separators=(',', ':'), default=str)}"
+    )
+    backend_guidance = (
+        "This workspace is frontend-only. Do not generate or reference any backend tests.\n\n"
+        if frontend_only
+        else (
+            "Do not generate tests for backend mapping-only classes such as *Assembler, "
+            "*Converter or *Mapper, including MapStruct implementations; also exclude DTO, "
+            "entity, configuration and getter/setter-only classes. Prefer Service tests and "
+            "route-contract tests only when their behavior changed. Every Java unit test, "
+            "including a Controller test, may use only test libraries already available from "
+            "the current backend build and existing tests. Never add or request a build "
+            "dependency. When JUnit 5 and Mockito are available, use them without loading a "
+            "Spring application context. Use @ExtendWith(MockitoExtension.class), Mockito @Mock and "
+            "@InjectMocks. If a changed HTTP contract requires MockMvc and Spring Test is "
+            "already available, use "
+            "MockMvcBuilders.standaloneSetup. Never use or import @WebMvcTest, @SpringBootTest, "
+            "@MockBean, @Autowired or SpringExtension. If no compatible backend unit-test "
+            "capability exists, return a skipped result instead of modifying dependencies.\n\n"
+        )
+    )
+    return (
+        frontend_guidance
+        + backend_guidance
+        + f"TestGenerationContext:\n{json.dumps(references, ensure_ascii=False, separators=(',', ':'), default=str)}"
     )
 
 
@@ -358,6 +389,7 @@ def _validate_test_files(
     *,
     new_files: list[str] | None = None,
     source_files: list[str] | None = None,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
     """确定性验证测试路径边界、可执行后缀和最小用例结构。"""
 
@@ -379,7 +411,7 @@ def _validate_test_files(
                 name.endswith(".test.ts") or name.endswith(".test.tsx")
             ):
                 invalid_paths.append(relative)
-        elif normalized.startswith("backend/src/test/java/"):
+        elif not frontend_only and normalized.startswith("backend/src/test/java/"):
             if not relative.endswith("Test.java"):
                 invalid_paths.append(relative)
         else:
@@ -654,6 +686,8 @@ def _cached_test_result(
     workspace: str,
     source_files: list[str],
     hints: list[dict] | None = None,
+    *,
+    frontend_only: bool = False,
 ) -> dict[str, Any] | None:
     """源码摘要和缓存一致时复用已有测试映射，避免重复调用生成 Agent。"""
 
@@ -681,7 +715,10 @@ def _cached_test_result(
         test_paths = [
             test
             for entry in matches
-            for test in _normalize_test_files([str(entry.get("testPath") or "")])
+            for test in _normalize_test_files(
+                [str(entry.get("testPath") or "")],
+                frontend_only=frontend_only,
+            )
             if (root / test).is_file()
             and (not cases or entry.get("testHash") == _sha256(root / test))
         ]
@@ -696,6 +733,7 @@ def _cached_test_result(
         mapped,
         [],
         source_files=source_files,
+        frontend_only=frontend_only,
     )
     if not validation.get("valid"):
         # 依赖能力或校验规则变化后，旧映射不能阻止 Agent 重新生成测试。
@@ -715,11 +753,13 @@ def _cached_test_result(
 def _existing_related_tests(
     workspace: str,
     source_files: list[str],
+    *,
+    frontend_only: bool = False,
 ) -> list[str]:
     """在生成 Agent 无输出时从映射和测试引用中恢复已有对应测试。"""
 
     root = Path(workspace).expanduser().resolve()
-    candidates = _mapped_existing_tests(root, source_files)
+    candidates = _mapped_existing_tests(root, source_files, frontend_only=frontend_only)
     if not candidates:
         for source in source_files:
             source_path = root / source
@@ -730,7 +770,10 @@ def _existing_related_tests(
             source_tokens = set(_tokens(source_path.stem))
             if source_path.stem.casefold() in {"index", "main"}:
                 source_tokens.update(_tokens(source_path.parent.name))
-            for test_path in _normalize_test_files(_workspace_test_files(root)):
+            for test_path in _normalize_test_files(
+                _workspace_test_files(root, frontend_only=frontend_only),
+                frontend_only=frontend_only,
+            ):
                 test_file = root / test_path
                 content = test_file.read_text(encoding="utf-8", errors="ignore").casefold()
                 test_tokens = set(_tokens(Path(test_path).stem.replace(".test", "")))
@@ -747,35 +790,46 @@ def _existing_related_tests(
     return list(
         dict.fromkeys(
             path
-            for path in _normalize_test_files(candidates)
+            for path in _normalize_test_files(candidates, frontend_only=frontend_only)
             if (root / path).is_file()
         )
     )[:MAX_TEST_FILES]
 
 
-def _mapped_existing_tests(root: Path, source_files: list[str]) -> list[str]:
+def _mapped_existing_tests(
+    root: Path,
+    source_files: list[str],
+    *,
+    frontend_only: bool = False,
+) -> list[str]:
     """把仍存在的已关联测试作为输入线索，源码变化仍由正式缓存校验判断。"""
     sources = set(source_files)
     mapping = _read_mapping(root / WORKSPACE_ARTIFACT_DIR / "cache" / "unit-test-mappings.json")
-    candidates = _normalize_test_files([
-        str(entry.get("testPath") or "")
-        for entry in mapping.get("entries", [])
-        if isinstance(entry, dict) and sources.intersection(_string_list(entry.get("sourcePaths"), limit=20))
-    ])
+    candidates = _normalize_test_files(
+        [
+            str(entry.get("testPath") or "")
+            for entry in mapping.get("entries", [])
+            if isinstance(entry, dict) and sources.intersection(_string_list(entry.get("sourcePaths"), limit=20))
+        ],
+        frontend_only=frontend_only,
+    )
     return [path for path in candidates if (root / path).is_file()][:MAX_TEST_FILES]
 
 
-def _workspace_test_files(root: Path) -> list[str]:
-    """列出两个项目约定目录中的候选单元测试文件。"""
+def _workspace_test_files(root: Path, *, frontend_only: bool = False) -> list[str]:
+    """列出项目约定目录中的候选单元测试文件；纯前端模式只扫描前端目录。"""
 
     values = [
         *(path.relative_to(root).as_posix() for path in (root / "frontend" / "tests").glob("*.test.ts") if path.is_file()),
         *(path.relative_to(root).as_posix() for path in (root / "frontend" / "tests").glob("*.test.tsx") if path.is_file()),
         *(path.relative_to(root).as_posix() for path in (root / "Frontend" / "tests").glob("*.test.ts") if path.is_file()),
         *(path.relative_to(root).as_posix() for path in (root / "Frontend" / "tests").glob("*.test.tsx") if path.is_file()),
-        *(path.relative_to(root).as_posix() for path in (root / "backend" / "src" / "test" / "java").rglob("*Test.java") if path.is_file()),
-        *(path.relative_to(root).as_posix() for path in (root / "Backend" / "src" / "test" / "java").rglob("*Test.java") if path.is_file()),
     ]
+    if not frontend_only:
+        values.extend([
+            *(path.relative_to(root).as_posix() for path in (root / "backend" / "src" / "test" / "java").rglob("*Test.java") if path.is_file()),
+            *(path.relative_to(root).as_posix() for path in (root / "Backend" / "src" / "test" / "java").rglob("*Test.java") if path.is_file()),
+        ])
     return list(dict.fromkeys(values))
 
 
@@ -815,7 +869,7 @@ def _changed_paths(
     return result
 
 
-def _normalize_test_files(values: list[str]) -> list[str]:
+def _normalize_test_files(values: list[str], *, frontend_only: bool = False) -> list[str]:
     """保留测试目录中的相对路径并去重。"""
 
     result: list[str] = []
@@ -825,14 +879,14 @@ def _normalize_test_files(values: list[str]) -> list[str]:
             path
             and ".." not in Path(path).parts
             and path not in result
-            and _allowed_test_path(path)
+            and _allowed_test_path(path, frontend_only=frontend_only)
         ):
             result.append(path)
     return result[:MAX_TEST_FILES]
 
 
-def _allowed_test_path(path: str) -> bool:
-    """判断路径是否属于允许的前后端测试目录。"""
+def _allowed_test_path(path: str, *, frontend_only: bool = False) -> bool:
+    """判断路径是否属于允许的单元测试目录；纯前端模式禁止后端测试路径。"""
 
     normalized = path.replace("\\", "/").lstrip("/")
     if ".." in Path(normalized).parts:
@@ -842,6 +896,8 @@ def _allowed_test_path(path: str) -> bool:
         return "/" not in normalized[len("frontend/tests/") :] and lower.endswith(
             (".test.ts", ".test.tsx")
         )
+    if frontend_only:
+        return False
     return lower.startswith("backend/src/test/java/") and lower.endswith("test.java")
 
 

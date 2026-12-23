@@ -47,7 +47,7 @@ for (const node of ['template_preparation', 'template_reconcile']) {
   const initial = planningState()
   const ready = authoritativeLifecycle(initial, { stage: 'ready_for_workbench', status: 'completed' })
   const receipt = { confirmedAt: '2026-11-26T00:00:00Z', directories: {},
-    artifacts: { technicalPlan: { markdown: { sha256: 'b'.repeat(64) }, json: { sha256: 'a'.repeat(64) } } } }
+    artifacts: { technicalPlan: { json: { sha256: 'a'.repeat(64) } } } }
   const completed: WorkflowRunPayload = { runId: 'template-done', threadId: initial.threadId, events: [],
     summary: { phase: 'template_reconcile', status: 'completed' }, state: {
       lifecycle: ready, technicalPlanConfirmed: true, application_planning_confirmation: receipt
@@ -261,7 +261,7 @@ for (const confirmed of [true, false]) {
   current.workflow = confirmationWorkflow()
   const confirmation = {
     confirmedAt: '2026-11-06T00:00:00Z', directories: { specs: 'specs', plans: 'plans' },
-    artifacts: { technicalPlan: { markdown: { sha256: 'b'.repeat(64) }, json: { sha256: 'c'.repeat(64) } } }
+    artifacts: { technicalPlan: { json: { sha256: 'c'.repeat(64) } } }
   }
   let bootstrapCalls = 0
   const h = harness(current, {
@@ -471,7 +471,6 @@ for (const confirmed of [true, false]) {
     confirmedAt: '2026-11-06T05:19:58Z',
     directories: { specs: '.devagentstudio/specs', plans: '.devagentstudio/plans' },
     artifacts: { technicalPlan: {
-      markdown: { format: 'markdown', path: '.devagentstudio/plans/technical-plan.md', sha256: 'd'.repeat(64) },
       json: { format: 'json', path: '.devagentstudio/plans/technical-plan.json', sha256: 'b'.repeat(64) }
     } }
   }
@@ -604,7 +603,7 @@ for (const confirmed of [true, false]) {
   assert.ok(h.order.indexOf('workflow_received') < h.order.indexOf('publish_workflow'))
 }
 
-// J：缺中断时先用独立 client 原子恢复，再由唯一 Session 发正式写请求。
+// J：恢复缺失的技术规划审阅门后，必须再次确认当前版本才能提交。
 {
   const current = planningState()
   current.workflow = workflowWithoutInterrupt()
@@ -618,7 +617,9 @@ for (const confirmed of [true, false]) {
     assert.equal(options.applicationPlanningInteraction?.gateId, 'recovered-gate')
     return result(confirmationWorkflow('thread-A', 'submitted-gate'))
   })
-  await h.runtime.submitClarification(current.workflow, { __applicationPlanningAction: 'confirm' })
+  await assert.rejects(h.runtime.submitClarification(current.workflow, { __applicationPlanningAction: 'confirm' }), /草稿已更新/)
+  assert.equal(h.calls.length, 0)
+  await h.runtime.submitClarification(h.current()!.workflow!, { __applicationPlanningAction: 'confirm' })
   assert.equal(h.readCalls(), 1)
   assert.equal(h.calls.length, 1)
   assert.equal(h.events.filter((event) => event.type === 'run_started').length, 1)
@@ -648,8 +649,9 @@ for (const confirmed of [true, false]) {
     lifecycle: authoritativeLifecycle(current, { status: 'awaiting_user' }),
     recovery: recoveryProjection()
   })
-  await Promise.all([submitting, retrying])
-  assert.equal(h.calls.length, 1)
+  await Promise.all([assert.rejects(submitting, /草稿已更新/), retrying])
+  assert.equal(h.readCalls(), 1)
+  assert.equal(h.calls.length, 0)
 }
 
 // L：并发手动同步共享同一个 single-flight 权威读取。
@@ -692,7 +694,9 @@ for (const confirmed of [true, false]) {
     h.order.push('formal_send')
     return result(confirmationWorkflow('thread-A', 'submitted-gate'))
   })
-  await h.runtime.submitClarification(current.workflow, { __applicationPlanningAction: 'confirm' })
+  await assert.rejects(h.runtime.submitClarification(current.workflow, { __applicationPlanningAction: 'confirm' }), /草稿已更新/)
+  assert.equal(h.calls.length, 0)
+  await h.runtime.submitClarification(h.current()!.workflow!, { __applicationPlanningAction: 'confirm' })
   assert.ok(h.order.indexOf('reconcile_received') < h.order.indexOf('formal_send'))
 }
 
@@ -1349,39 +1353,37 @@ for (const confirmed of [true, false]) {
   assert.equal(h.current()?.error, '503 Service Unavailable')
 }
 
-// 编辑仅使用当前确认卡和原稿摘要，失败时原门可再次提交，成功也不能启动模板。
+// 产物页步骤推进仍绑定当前工作流审阅门，不触发模板生成。
 {
   const current = planningState()
-  current.workflow = confirmationWorkflow()
+  const pending = confirmationWorkflow('thread-A', 'technical-config-step')
+  pending.state = { ...pending.state, application_planning_interrupt: {
+    gateId: 'technical-config-step', artifact: 'ui_designs', artifactRevision: 'step-one',
+    phase: 'planning_stage_entry', clarification: { technicalPlanningStep: 1 }
+  } }
+  current.workflow = pending
   const h = harness(current, {
-    onTechnicalPlanConfirmed: async () => assert.fail('保存不能启动模板')
+    onTechnicalPlanConfirmed: async () => assert.fail('确认配置不能启动模板')
   })
-  const answers = { __applicationPlanningAction: 'edit_technical_plan' as const,
-    sourceSha256: 'a'.repeat(64), markdown: '# 技术规划\n## 架构' }
-  const invalid = confirmationWorkflow()
-  invalid.state = { ...invalid.state, technical_plan_edit_error: '缺少架构表格' }
-  h.onSend(async () => result(invalid))
-  await assert.rejects(h.runtime.submitClarification(current.workflow, answers), /缺少架构表格/)
-  const saved = confirmationWorkflow('thread-A', 'edited-gate')
-  saved.confirmationArtifact = {
-    id: 'technical_plan', name: 'technical-plan.md', path: 'technical-plan.md',
-    format: 'markdown', content: '', sourceSha256: 'b'.repeat(64)
-  }
-  h.onSend(async () => result(saved))
-  await h.runtime.submitClarification(current.workflow, answers)
-  const action = h.calls[1].options.applicationPlanningInteraction
-  assert.equal(action?.action, 'edit_technical_plan')
-  assert.deepEqual(action?.answers, { markdown: answers.markdown, sourceSha256: answers.sourceSha256 })
-  assert.equal(h.current()?.workflow?.confirmationArtifact?.sourceSha256, saved.confirmationArtifact.sourceSha256)
-  assert.equal(h.current()?.workflow?.summary.status, 'requires_user_input')
+  h.onSend(async () => result(pending))
+  await h.runtime.submitClarification(pending, {
+    __applicationPlanningAction: 'confirm_planning_step',
+    technicalPlanningStep: { step: 1, configurationChanged: false }
+  })
+  const action = h.calls[0].options.applicationPlanningInteraction
+  assert.equal(action?.action, 'confirm_planning_step')
+  assert.equal(action?.gateId, 'technical-config-step')
+  assert.deepEqual(action?.answers, { technicalPlanningStep: { step: 1, configurationChanged: false } })
 }
 
-// 补充：同线程历史卡片不能决定交互门，跨线程卡片明确拒绝。
+// 技术规划拒绝同线程历史草稿，跨线程卡片也明确拒绝。
 {
   const current = planningState()
   current.workflow = confirmationWorkflow('thread-A', 'canonical-gate')
   const h = harness(current)
-  await h.runtime.submitClarification(confirmationWorkflow('thread-A', 'old-gate'), { __applicationPlanningAction: 'confirm' })
+  await assert.rejects(h.runtime.submitClarification(confirmationWorkflow('thread-A', 'old-gate'), { __applicationPlanningAction: 'confirm' }), /草稿已更新/)
+  assert.equal(h.calls.length, 0)
+  await h.runtime.submitClarification(current.workflow, { __applicationPlanningAction: 'confirm' })
   assert.equal(h.calls[0].options.applicationPlanningInteraction?.gateId, 'canonical-gate')
   await assert.rejects(h.runtime.submitClarification(confirmationWorkflow('thread-B'), { __applicationPlanningAction: 'confirm' }), /确认卡已经失效/)
   h.setCurrent({ ...current, threadId: 'replacement-thread' })

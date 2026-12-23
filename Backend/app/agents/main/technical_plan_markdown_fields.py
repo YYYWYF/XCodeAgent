@@ -219,7 +219,7 @@ def _numeric_bounds(row: dict, kind: str) -> dict:
 
 
 def field_schema(row: dict) -> dict:
-    """先约束非空值，再包裹可空分支。必填属于父对象，与可空互相独立。"""
+    """保留字段原类型，单独记录可空性，必填由父对象声明。"""
     schema = field_type(row["类型"])
     kind = schema.get("type")
     if row.get("枚举值"):
@@ -260,7 +260,7 @@ def field_schema(row: dict) -> dict:
             raise ValueError("默认值不在枚举范围内。")
         schema["default"] = default
     if flag(row.get("可空", "否"), "可空"):
-        schema = {"anyOf": [schema, {"type": "null"}]}
+        schema["nullable"] = True
     if row.get("说明"):
         schema["description"] = row["说明"]
     return schema

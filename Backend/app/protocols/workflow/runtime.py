@@ -248,6 +248,8 @@ async def _lifecycle_payload_with_planning_refresh(
 def _validate_application_planning_resume(
     snapshot: Any,
     interaction: dict[str, Any],
+    *,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
     """在产生任何恢复投影前校验提交是否仍匹配 checkpoint 的当前中断。"""
 
@@ -275,6 +277,9 @@ def _validate_application_planning_resume(
     submission = ApplicationPlanningInteraction.model_validate(interaction)
     node_name = str(pending.get("phase") or "")
     validation_state = dict(snapshot.values)
+    # 工作区草稿按实际恢复的规划线程隔离，预检与正式提交必须使用同一个线程。
+    if thread_id:
+        validation_state["active_thread_id"] = thread_id
     from app.services.document_review_assets import require_current_document_review
     require_current_document_review(validation_state)
     pending_clarification = pending.get("clarification")
@@ -373,7 +378,7 @@ def _application_planning_resume_node(interaction: Any) -> str:
         return ""
     if interaction.get("action") == "design_change":
         return "design_intent_analysis"
-    if interaction.get("action") == "enter_planning":
+    if interaction.get("action") in {"enter_planning", "confirm_planning_step", "back_to_technical_configuration"}:
         return "planning_stage_entry"
     # UI 单页动作（选模板/换一换/调整）由 ui_confirmation 节点处理：Command(resume=...)
     # 恢复同一 thread 的原生中断，LangGraph 从 ui_confirmation interrupt 点继续执行。
@@ -702,6 +707,7 @@ def build_workflow_ag_ui_stream(
             checkpoint_values: dict[str, Any] = {}
             execution_checkpoint_state: dict[str, Any] = {}
             checkpoint_snapshot: Any | None = None
+            planning_resume_gate: dict[str, Any] | None = None
             if native_recovery_context is not None:
                 checkpoint_snapshot = native_recovery_context.fork_snapshot
                 values = getattr(checkpoint_snapshot, "values", {})
@@ -729,9 +735,10 @@ def build_workflow_ag_ui_stream(
                     {"configurable": {"thread_id": thread_id}}
                 )
                 if isinstance(application_planning_interaction, dict):
-                    _validate_application_planning_resume(
+                    planning_resume_gate = _validate_application_planning_resume(
                         checkpoint_snapshot,
                         application_planning_interaction,
+                        thread_id=thread_id,
                     )
                 checkpoint_values = dict(checkpoint_snapshot.values)
             snapshot_only = (
@@ -1081,6 +1088,12 @@ def build_workflow_ag_ui_stream(
                 # 新执行必须保留空分支身份，不能被默认 thread 配置重新合并旧 State。
                 config["configurable"] = dict(native_recovery_context.fork_config["configurable"])
 
+            if planning_resume_gate and planning_resume_gate["phase"] == "planning_stage_entry":
+                # 只传服务端已核验的挂起门身份，避免节点重跑时用新投影重新签发旧门。
+                config["metadata"]["planning_resume_gate"] = {
+                    key: planning_resume_gate[key] for key in ("phase", "gateId", "artifact", "artifactRevision")
+                }
+
             # Recovery 记录是独立旁路：只在确认即将进入真实 Graph 后登记，且任何写入
             # 失败都由服务层降级为 warning，不得改变现有 Workflow 控制流。
             started_record = (
@@ -1307,10 +1320,19 @@ def build_workflow_ag_ui_stream(
                     dict,
                 )
             ):
-                # 传输层开启新 AG-UI run，但业务执行恢复同一 thread 的原生中断任务。
-                # 运行元数据由审阅节点在门禁校验成功后一次性写入；若校验失败，纯 resume
-                # 不留下可与下次重试冲突的 pending writes。
-                graph_input = Command(resume=application_planning_interaction)
+                # 技术规划确认已通过原生门校验，先落盘产物再交给 LangGraph。
+                # 恢复命令只携带流程推进标记，checkpoint 不会留下请求正文。
+                resume_interaction = application_planning_interaction
+                if (planning_resume_gate and planning_resume_gate["phase"] == "planning_stage_entry"
+                        and application_planning_interaction.get("action") == "confirm_planning_step"):
+                    from app.services.technical_planning_inputs import commit_planning_confirmation
+
+                    receipt = commit_planning_confirmation(
+                        {**checkpoint_values, "active_thread_id": thread_id},
+                        application_planning_interaction["answers"]["technicalPlanningStep"],
+                    )
+                    resume_interaction = {**application_planning_interaction, "answers": {"technicalPlanningStep": receipt}}
+                graph_input = Command(resume=resume_interaction)
             stream_kwargs: dict[str, Any] = {
                 "config": config,
                 "stream_mode": ["updates", "messages", "custom"],

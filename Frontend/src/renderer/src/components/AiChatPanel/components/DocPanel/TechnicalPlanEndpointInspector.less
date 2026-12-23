@@ -52,16 +52,16 @@
   }
 
   .@{class-prefix}-technical-plan-schema-table {
-    grid-template-columns: var(--schema-main-columns) var(--schema-required-column) minmax(0, 1fr);
+    grid-template-columns: var(--schema-main-columns) repeat(2, var(--schema-required-column)) minmax(0, 1fr);
   }
 
   .@{class-prefix}-technical-plan-schema-with-default {
-    grid-template-columns: var(--schema-main-columns) var(--schema-required-column)
+    grid-template-columns: var(--schema-main-columns) repeat(2, var(--schema-required-column))
       var(--schema-default-column) minmax(0, 1fr);
   }
 
   .@{class-prefix}-technical-plan-schema-without-required {
-    grid-template-columns: var(--schema-main-columns) minmax(0, 1fr);
+    grid-template-columns: var(--schema-main-columns) var(--schema-required-column) minmax(0, 1fr);
 
     .@{class-prefix}-technical-plan-schema-status {
       display: none;
@@ -155,6 +155,11 @@
     }
     > .@{class-prefix}-technical-plan-schema-status {
       grid-area: 1 / 3;
+    }
+    > .@{class-prefix}-technical-plan-schema-nullable {
+      grid-row: 1;
+      color: var(--wb-text-secondary);
+      font-size: 12px;
     }
     > .@{class-prefix}-technical-plan-schema-description {
       grid-area: 1 / -2;
@@ -321,7 +326,7 @@
 }
 
 // 窄分栏适当收紧缩进，给嵌套字段名和类型保留完整阅读空间。
-@container (max-width: 480px) {
+@container (max-width: 620px) {
   .@{class-prefix}-technical-plan-complete-types .@{class-prefix}-technical-plan-schema-table {
     --schema-indent: 14px;
     --schema-column-gap: 8px;
@@ -332,19 +337,19 @@
 }
 
 // 极窄区域把说明移到所属字段下方，避免多层缩进把字段名挤成单字。
-@container (max-width: 340px) {
+@container (max-width: 440px) {
   .@{class-prefix}-technical-plan-complete-types .@{class-prefix}-technical-plan-schema-table {
     --schema-indent: 10px;
-    --schema-main-columns: minmax(0, 46%) minmax(0, 1fr);
-    grid-template-columns: var(--schema-main-columns) var(--schema-required-column);
+    --schema-main-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    grid-template-columns: var(--schema-main-columns) repeat(2, var(--schema-required-column));
 
     &.@{class-prefix}-technical-plan-schema-with-default {
-      grid-template-columns: var(--schema-main-columns) var(--schema-required-column)
+      grid-template-columns: var(--schema-main-columns) repeat(2, var(--schema-required-column))
         var(--schema-default-column);
     }
 
     &.@{class-prefix}-technical-plan-schema-without-required {
-      grid-template-columns: var(--schema-main-columns);
+      grid-template-columns: var(--schema-main-columns) var(--schema-required-column);
     }
 
     .@{class-prefix}-technical-plan-schema-column-head > span:last-child {

@@ -57,8 +57,8 @@ def test_generation_path_scope(paths: list[str] | tuple[str, ...]):
     return scope()
 
 
-def is_test_generation_path_allowed(path: str) -> bool:
-    """判断虚拟工作区路径是否属于前后端单元测试目录。"""
+def is_test_generation_path_allowed(path: str, *, frontend_only: bool = False) -> bool:
+    """判断虚拟工作区路径是否属于允许的单元测试目录；纯前端模式禁止后端路径。"""
 
     candidate = _normalize_candidate(path)
     if not candidate:
@@ -68,6 +68,12 @@ def is_test_generation_path_allowed(path: str) -> bool:
     lowered = candidate.casefold()
     frontend_prefix = "frontend/tests/"
     backend_prefix = "backend/src/test/java/"
+    if frontend_only:
+        return (
+            lowered.startswith(frontend_prefix)
+            and "/" not in candidate[len(frontend_prefix) :]
+            and lowered.endswith((".test.ts", ".test.tsx"))
+        )
     if not (lowered.startswith(frontend_prefix) or lowered.startswith(backend_prefix)):
         return False
     if lowered.startswith(frontend_prefix):
@@ -81,8 +87,9 @@ def is_test_generation_path_allowed(path: str) -> bool:
 class ScopedTestGenerationBackend(BackendProtocol):
     """给文件系统 Backend 增加只能写测试目录的硬边界。"""
 
-    def __init__(self, delegate: BackendProtocol):
+    def __init__(self, delegate: BackendProtocol, *, frontend_only: bool = False):
         self._delegate = delegate
+        self._frontend_only = frontend_only
 
     def ls(self, path: str) -> LsResult:
         """转发技能加载和工作区浏览所需的目录列表操作。"""
@@ -112,7 +119,7 @@ class ScopedTestGenerationBackend(BackendProtocol):
     def write(self, file_path: str, content: str) -> WriteResult:
         """拒绝测试目录之外的新增文件。"""
 
-        if not is_test_generation_path_allowed(file_path):
+        if not is_test_generation_path_allowed(file_path, frontend_only=self._frontend_only):
             return WriteResult(error=f"test_generation_path_denied: {file_path}")
         return self._delegate.write(file_path, content)
 
@@ -125,20 +132,23 @@ class ScopedTestGenerationBackend(BackendProtocol):
     ) -> EditResult:
         """拒绝测试目录之外的修改。"""
 
-        if not is_test_generation_path_allowed(file_path):
+        if not is_test_generation_path_allowed(file_path, frontend_only=self._frontend_only):
             return EditResult(error=f"test_generation_path_denied: {file_path}")
         return self._delegate.edit(file_path, old_string, new_string, replace_all)
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         """批量写入前统一校验每个测试路径。"""
 
-        if any(not is_test_generation_path_allowed(path) for path, _ in files):
+        if any(
+            not is_test_generation_path_allowed(path, frontend_only=self._frontend_only)
+            for path, _ in files
+        ):
             return [
                 FileUploadResponse(
                     path=path,
                     error=(
                         None
-                        if is_test_generation_path_allowed(path)
+                        if is_test_generation_path_allowed(path, frontend_only=self._frontend_only)
                         else f"test_generation_path_denied: {path}"
                     ),
                 )

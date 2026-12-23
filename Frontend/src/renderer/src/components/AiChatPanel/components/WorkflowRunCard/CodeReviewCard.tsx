@@ -22,6 +22,8 @@ type Props = {
   scan?: WorkflowCodeReviewScan
   running?: boolean
   canRepair?: boolean
+  /** 纯前端工程模式：扫描与构建检查提示仅展示前端口径。 */
+  frontendOnly?: boolean
   onRepairAll?: () => void
 }
 
@@ -62,6 +64,7 @@ export default function CodeReviewCard({
   scan,
   running = false,
   canRepair = false,
+  frontendOnly = false,
   onRepairAll
 }: Props): ReactElement {
   const issues = Array.isArray(result?.issues) ? result.issues : []
@@ -99,7 +102,9 @@ export default function CodeReviewCard({
           <span className={cx('workflow-code-review-loading-icon')} aria-hidden="true">
             <LoadingOutlined spin />
           </span>
-          <Text strong>正在审查前后端代码，请稍候…</Text>
+          <Text strong>
+            {frontendOnly ? '正在审查前端代码，请稍候…' : '正在审查前后端代码，请稍候…'}
+          </Text>
         </div>
         {scan?.currentFile ? (
           <div className={cx('workflow-code-review-current-file')}>
@@ -214,13 +219,19 @@ export default function CodeReviewCard({
               role="status"
             >
               <LoadingOutlined spin aria-hidden="true" />
-              <Text strong>正在执行前后端构建检查</Text>
+              <Text strong>
+                {frontendOnly ? '正在执行前端构建检查' : '正在执行前后端构建检查'}
+              </Text>
             </div>
           ) : null}
           {!building ? (
             <div className={cx('workflow-code-review-actions')}>
               {repairCompleted ? (
-                <Text type="success">修复已执行，前后端构建检查通过</Text>
+                <Text type="success">
+                  {frontendOnly
+                    ? '修复已执行，前端构建检查通过'
+                    : '修复已执行，前后端构建检查通过'}
+                </Text>
               ) : repairFailed ? (
                 <Text type="danger">修复失败，项目未启动</Text>
               ) : (

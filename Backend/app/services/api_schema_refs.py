@@ -3,6 +3,29 @@ from __future__ import annotations
 from typing import Any
 
 
+def body_type_name(reference: str) -> str:
+    """取请求体或响应体引用的元素名称，保留原始契约中的数组后缀。"""
+    while reference.endswith("[]"):
+        reference = reference[:-2]
+    return reference
+
+
+def resolve_body_schema(schemas: dict, reference: str) -> dict | None:
+    """仅在遍历字段时展开数组维度，不向契约写入包装类型。"""
+    name = body_type_name(reference)
+    depth = (len(reference) - len(name)) // 2
+    if not name or depth > 24:
+        return None
+    schema = schemas.get(name)
+    if depth and name in {"string", "integer", "number", "boolean"}:
+        schema = {"type": name}
+    if not isinstance(schema, dict):
+        return None
+    for _ in range(depth):
+        schema = {"type": "array", "items": schema}
+    return schema
+
+
 def normalize_local_schema_ref(value: Any, *, contract_id: str = "") -> str:
     """把本契约内的 JSON Pointer 或限定引用转换为 Schema 裸名称。
 

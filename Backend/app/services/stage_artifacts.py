@@ -90,10 +90,9 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         if (node in _REQUIREMENT_STAGES and key in required
                 and (node == "product_planning" or key not in (state.get("formal_revision_pending_artifacts") or []))):
             draft = root / "drafts" / relative
-            if draft.is_file():
+            if draft.is_file() or (key == "technical_plan" and draft.with_suffix(".md").is_file()):
                 path = draft
         # 未消费的下游产物只清空 State 投影，绝不检查或解析磁盘，损坏文件也不能挡住上游。
-        # 技术规划只剩原文时，仍须进入成对校验，避免用空计划掩盖索引缺失。
         exists = key in required and (path.is_file() or (
             key == "technical_plan" and path.with_suffix(".md").is_file()
         ))
@@ -126,10 +125,10 @@ def load_stage_artifacts(state: dict[str, Any], node: str) -> dict[str, Any]:
         # 识别"上一轮 confirmed 旧产物"，避免误走"已确认直接复用"分支跳过 LLM。
         fields[f"{key}_loaded_from_disk"] = exists
         fields[f"{key}_json_path"] = str(path) if key in required else ""
-        markdown = (path.parent.parent / "specs/product.md" if key in {"requirement_spec", "product_plan"}
-                    else path.with_suffix(".md"))
+        document_path = (path.parent.parent / "specs/product.md" if key in {"requirement_spec", "product_plan"}
+                         else path if key == "technical_plan" else path.with_suffix(".md"))
         has_source = path.name not in {"requirement-spec.json", "product-plan.json"}
-        fields[f"{key}_path"] = str(markdown) if key in required and has_source else ""
+        fields[f"{key}_path"] = str(document_path) if key in required and has_source else ""
     if node == "requirements" and (state.get("application_planning_interaction") or {}).get("action") == "answer":
         # 保留连续澄清的原始请求，尚未形成文档时不能被空磁盘值覆盖。
         if (state.get("requirement_spec") or {}).get("confirmation_status") == "pending_user_input":

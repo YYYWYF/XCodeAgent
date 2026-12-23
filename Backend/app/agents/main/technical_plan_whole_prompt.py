@@ -8,6 +8,7 @@ from app.agents.main.technical_plan_first_draft import (
 from app.agents.main.technical_plan_generation_prompts import (
     COMMON_RULES, FIELD_RULES, RUNIU_API_RULE, WRITE_RESPONSE_RULE, scoped_runiu_integrations,
 )
+from app.services.template_reconcile.desired import is_frontend_only_application
 
 
 _TITLES = """【技术规划正文规则】
@@ -105,13 +106,41 @@ _PAGES = """【页面依赖与页面操作】
 """
 
 
+def _frontend_only_plan_markdown_rules() -> str:
+    """提供纯前端模式整稿生成与修订使用的 Markdown 表格规则，排除后端栈、建表实体与 Java 命名约束。"""
+    return (
+        "【纯前端技术规划约束】当前应用为纯前端工程（无本地后端与数据库），所有接口均直接调用用户绑定的外部 API。\n"
+        "1. 禁止定义任何数据库实体：「## 实体」标题下一行必须单独写「无」，不得输出任何「## 实体字段」章节；接口分组的「关联实体」列必须留空。\n"
+        "2. 严格保留外部 API 的原始方法、路径与参数/字段命名（含下划线和大小写），严禁擅自添加 /api 前缀或改写为 Java lowerCamelCase。\n"
+        "3. 按外部 API 实际入参和返回结构建模，禁止套用后端默认的 PageResult、OperationResult 或 current/pageSize 包装。\n"
+        "4. 仅展示和修改前端页面依赖与页面操作绑定。\n\n"
+        + _TITLES.format(layout="每节只放一张表，")
+        + _EMPTY
+        + "【接口分组表】\n"
+        "| 标识 | 名称 | 路径前缀 | 关联实体 | 需要登录 |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "分组标识用简洁小写英文，路径前缀取外部 API 的真实路径前缀，关联实体留空，需要登录填否。\n\n"
+        + contract_table_markdown_rules(frontend_only=True)
+        + FIELD_RULES
+        + _PAGES
+    )
+
+
 def plan_markdown_rules(requirement: dict) -> str:
-    """整稿纠错和用户修订沿用完整表格规则，不注入首稿示例或候选操作。"""
+    """整稿纠错和用户修订沿用完整表格规则，纯前端模式切换到无实体/外部 API 约束。"""
+    if is_frontend_only_application(requirement.get("application_config")):
+        return _frontend_only_plan_markdown_rules()
     pages = (requirement.get("confirmed_product_plan") or {}).get("pages", [])
     integrations = scoped_runiu_integrations(requirement, pages)
     return (COMMON_RULES + _SECTIONS + FIELD_RULES + _API_RULES.format(required="必填列", location="数据类型表中")
             + WRITE_RESPONSE_RULE
             + (RUNIU_API_RULE if integrations else "") + _PAGES)
+
+
+def entity_table_markdown_rules() -> str:
+    """提供单接口新建表预览使用的实体与实体字段表格式规则。"""
+    body = _SECTIONS[_SECTIONS.index("实体表"):_SECTIONS.index("【接口分组与接口】")]
+    return "标题为「## 实体」和「## 实体字段 <实体标识>」，区分大小写。\n" + body
 
 
 _FIRST_PASS = """【生成顺序】核对验收条件和数据来源 → 持久化实体 → 接口 → 参数和类型 → 各页依赖 → 操作绑定。只输出最终正文。
@@ -225,8 +254,13 @@ def whole_prompt(requirement: dict) -> str:
         + (f"本轮校验反馈仅补充待修问题，不覆盖用户原始要求：{feedback}\n" if feedback else "")
         + "已确认产品事实与能力：\n" + json.dumps(context, ensure_ascii=False, separators=(",", ":")) + "\n"
     )
+    rules = (
+        _frontend_only_plan_markdown_rules()
+        if is_frontend_only_application(requirement.get("application_config"))
+        else _first_draft_rules(context)
+    )
     return (
-        task + _first_draft_rules(context)
+        task + rules
         + "只输出 Markdown 正文，首行直接写 ## 实体。按实体、接口分组、页面的顺序编排，每个标题和对应内容只写一次。"
           "省略文档总标题和平台架构，不输出示例、额外解释、JSON 或代码围栏。"
     )

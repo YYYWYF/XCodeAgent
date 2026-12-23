@@ -7,6 +7,7 @@ import './PageUnitTestDecision.less'
 export type PageUnitTestDecisionProps = {
   step?: 'feature_verification' | 'unit_test'
   resumeVerification?: boolean
+  frontendOnly?: boolean
   message?: string
   disabled?: boolean
   onSubmit: (decision: 'run' | 'skip') => Promise<boolean>
@@ -15,7 +16,7 @@ export type PageUnitTestDecisionProps = {
 
 /** 根据当前产物步骤展示选择，不读取会话或本地推断结论。 */
 export default function PageUnitTestDecision({
-  step, resumeVerification, message, disabled, onSubmit, onVisibilityChange
+  step, resumeVerification, frontendOnly, message, disabled, onSubmit, onVisibilityChange
 }: PageUnitTestDecisionProps): ReactElement {
   const [submitting, setSubmitting] = useState<'run' | 'skip'>()
   const [error, setError] = useState('')
@@ -45,6 +46,7 @@ export default function PageUnitTestDecision({
       <UnitTestConfirmationPanel
         step={step}
         resumeVerification={resumeVerification}
+        frontendOnly={frontendOnly}
         message={message}
         disabled={disabled || Boolean(submitting)}
         submittingDecision={submitting}

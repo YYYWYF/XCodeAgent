@@ -29,6 +29,7 @@ type Props = {
   disabled: boolean
   disabledHint?: string
   loading: boolean
+  frontendOnly?: boolean
   catalogError?: string | null
   onStart: (task: QuickTaskItem) => Promise<void>
   onOpenCompletedTarget?: () => void
@@ -41,6 +42,7 @@ export default function NextDevelopmentGuide({
   disabled,
   disabledHint,
   loading,
+  frontendOnly,
   catalogError,
   onStart,
   onOpenCompletedTarget
@@ -89,9 +91,9 @@ export default function NextDevelopmentGuide({
           <CheckCircleOutlined />
         </span>
         <div className={cx('next-development-guide-heading-copy')}>
-          <Text strong>{step.reason === 'selection' ? '你想开发哪个页面或 API？' : step.reason === 'completed' ? '本轮开发已完成' : '本轮开发已结束'}</Text>
+          <Text strong>{step.reason === 'selection' ? (frontendOnly ? '你想开发哪个页面？' : '你想开发哪个页面或 API？') : step.reason === 'completed' ? '本轮开发已完成' : '本轮开发已结束'}</Text>
           <Text type="secondary">{step.reason === 'selection'
-            ? step.message || 'API 配置检测已通过，请选择一个具体目标开始开发。'
+            ? step.message || (frontendOnly ? '请选择一个具体页面开始开发。' : 'API 配置检测已通过，请选择一个具体目标开始开发。')
             : '继续完善应用，或在下方描述下一步修改。'}</Text>
         </div>
         <span className={cx('next-development-guide-status')}>
@@ -117,12 +119,14 @@ export default function NextDevelopmentGuide({
               应用页面<strong>{targets.filter((task) => task.kind === 'page').length}</strong>
             </span>
           </div>
-          <div>
-            <ApiOutlined aria-hidden="true" />
-            <span>
-              应用 API<strong>{targets.filter((task) => task.kind === 'endpoint').length}</strong>
-            </span>
-          </div>
+          {!frontendOnly ? (
+            <div>
+              <ApiOutlined aria-hidden="true" />
+              <span>
+                应用 API<strong>{targets.filter((task) => task.kind === 'endpoint').length}</strong>
+              </span>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {completedTarget && onOpenCompletedTarget ? (
@@ -143,7 +147,7 @@ export default function NextDevelopmentGuide({
       {loading || catalogError ? (
         <div className={cx('next-development-guide-notice')}>
           <Text type={catalogError ? 'danger' : 'secondary'}>
-            {catalogError || '正在读取页面与 API…'}
+            {catalogError || (frontendOnly ? '正在读取页面…' : '正在读取页面与 API…')}
           </Text>
         </div>
       ) : nextTask ? (
@@ -173,12 +177,12 @@ export default function NextDevelopmentGuide({
       <footer className={cx('next-development-guide-footer')}>
         <span className={cx('next-development-guide-counts')}>
           {loading || catalogError
-            ? '页面与 API'
+            ? (frontendOnly ? '应用页面' : '页面与 API')
             : !remaining.length
               ? '暂无开发目标'
               : [
                   pendingPages ? `${pendingPages} 个页面` : '',
-                  pendingApis ? `${pendingApis} 个 API` : ''
+                  !frontendOnly && pendingApis ? `${pendingApis} 个 API` : ''
                 ]
                   .filter(Boolean)
                   .join(' · ') + '未完成'}
@@ -190,7 +194,7 @@ export default function NextDevelopmentGuide({
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
         >
-          {expanded ? '收起全部目标' : '查看全部页面 / API'}
+          {expanded ? '收起全部目标' : frontendOnly ? '查看全部页面' : '查看全部页面 / API'}
           <DownOutlined rotate={expanded ? 180 : 0} />
         </Button>
       </footer>
@@ -204,6 +208,7 @@ export default function NextDevelopmentGuide({
         <DevelopmentTargetPicker
           tasks={tasks}
           blocked={blocked}
+          frontendOnly={frontendOnly}
           startingId={startingId}
           onStart={handleStart}
         />

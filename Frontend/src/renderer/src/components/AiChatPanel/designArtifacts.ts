@@ -47,8 +47,8 @@ export const LOCAL_DESIGN_ARTIFACTS: readonly DesignArtifactEntry[] = [
   {
     key: 'technical-plan',
     label: '技术规划',
-    markdownPaths: [`${ARTIFACT_ROOT}/plans/technical-plan.md`],
-    contentPaths: [`${ARTIFACT_ROOT}/plans/technical-plan.md`, `${ARTIFACT_ROOT}/plans/technical-plan.json`]
+    markdownPaths: [],
+    contentPaths: [`${ARTIFACT_ROOT}/plans/technical-plan.json`]
   }
 ]
 

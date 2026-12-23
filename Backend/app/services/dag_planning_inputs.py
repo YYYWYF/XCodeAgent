@@ -119,6 +119,7 @@ class SequentialPlanningInputs(FrozenPlanningModel):
                 "FORMAL_CONTRACT_INPUT_MISMATCH",
                 "FrozenContractStore 的 TechnicalPlan 正文必须与 Planning 正式 target 完全一致。",
             )
+        frontend_only = bool(self.build_context.get("frontend_only"))
         return resolve_generation_requirements(
             required_unit_ids=self.build_context.get("required_unit_ids", ()),
             build_execution_scope=self.build_execution_scope, unit_skeleton=self.skeleton_plan,
@@ -130,6 +131,7 @@ class SequentialPlanningInputs(FrozenPlanningModel):
                 contract.content
                 for contract in self.formal_contract_inputs.endpoint_api_designs
             )),
+            frontend_only=frontend_only,
         )
 
     def create_run(
@@ -201,6 +203,7 @@ class SequentialPlanningInputs(FrozenPlanningModel):
                 "FrozenContractStore 与当前 PlanningRun 身份不一致。",
                 unit_ids=(unit_id,),
             )
+        frontend_only = bool(self.build_context.get("frontend_only"))
         try:
             expected_formal_source_refs = compile_expected_unit_formal_source_refs(
                 unit_id=unit_id,
@@ -208,6 +211,7 @@ class SequentialPlanningInputs(FrozenPlanningModel):
                 generation_requirements=duties,
                 scoped_endpoint_keys=tuple(endpoints),
                 frozen_contract_store=frozen_contract_store,
+                frontend_only=frontend_only,
             )
             contract_catalog = build_unit_contract_catalog(
                 unit_id=unit_id,
@@ -306,6 +310,7 @@ def assemble_mainline_planning_inputs(
         plain_json(provisional.project_plan),
         provisional.build_execution_scope,
     )
+    frontend_only = bool(provisional.build_context.get("frontend_only"))
     formal_source_refs = tuple(
         source_ref
         for unit_id, unit_requirements in requirements.generation_requirements_by_unit.items()
@@ -316,6 +321,7 @@ def assemble_mainline_planning_inputs(
             generation_requirements=unit_requirements,
             scoped_endpoint_keys=tuple(endpoints),
             frozen_contract_store=manifest_store,
+            frontend_only=frontend_only,
         )
     )
     return MainlinePlanningInputs(

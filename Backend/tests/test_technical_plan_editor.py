@@ -1,4 +1,4 @@
-"""技术规划原稿保存只回到当前审阅门，确认后才允许开发读取。"""
+"""技术规划模型转换与 JSON 文档审阅门。"""
 
 import json
 import unittest
@@ -7,7 +7,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from app.graph.application_planning_workflow import build_application_planning_graph
-from app.graph.nodes.technical_plan_edit import save_technical_edit
+from app.graph.nodes.technical_plan_edit import current_technical_draft
 from app.protocols.workflow.projection import _workflow_confirmation_artifact
 from app.workspace.technical_plan_documents import read_technical, prepare_technical
 from app.workspace.technical_plan_source import parse_source, render_source
@@ -29,7 +29,7 @@ class TechnicalPlanEditorTest(unittest.IsolatedAsyncioTestCase):
                                "summary": "提交订单", "request_schema_ref": "Input"}],
                 "schemas": {"Input": {"type": "object", "properties": {
                     "nested": {"type": "array", "items": {"oneOf": [{"$ref": "A"}, {"$ref": "B"}]}, "minItems": 1},
-                    "state": {"anyOf": [{"type": "string", "enum": ["NEW", "OK"]}, {"type": "null"}],
+                    "state": {"type": "string", "enum": ["NEW", "OK"], "nullable": True,
                               "description": "审批状态"},
                 }, "required": ["state"]}}}],
             "pages": [{"pageId": "create", "references": {"endpoint_dependencies": [
@@ -43,27 +43,26 @@ class TechnicalPlanEditorTest(unittest.IsolatedAsyncioTestCase):
         plan["pages"][0]["references"]["action_implementations"] = []
         doc = prepare_technical(plan)
         self.assertEqual(doc.plan, plan)
-        raw = json.dumps({k:v for k,v in doc.index.items() if k!="authorization_manifest"}, ensure_ascii=False)
-        self.assertNotIn('"description":', json.dumps(doc.index["api_contracts"]))
+        raw = json.dumps(doc.plan, ensure_ascii=False)
         for phrase in ("前端", "订单", "审批状态", "点击时", "下单", "状态说明"):
-            self.assertNotIn(phrase, raw)
+            self.assertIn(phrase, raw)
             self.assertIn(phrase, doc.text)
-        self.assertEqual(doc.index["authorization_manifest"], plan["authorization_manifest"])
+        self.assertEqual(doc.plan["authorization_manifest"], plan["authorization_manifest"])
         source = doc.text.replace("NEW, OK", "NEW, OK, CLOSED").replace("点击时", "验证通过后")
         source = source.replace("state | string | 是 | 是", "state | string | 否 | 是")
         edited = parse_source(source)
         saved = prepare_technical(edited, source)
-        schema = saved.index["api_contracts"][0]["schemas"]["Input"]
+        schema = saved.plan["api_contracts"][0]["schemas"]["Input"]
         self.assertEqual(schema["required"], [])
-        self.assertEqual(schema["properties"]["state"]["anyOf"],
-                         [{"type": "string", "enum": ["NEW", "OK", "CLOSED"]}, {"type": "null"}])
+        self.assertTrue(schema["properties"]["state"]["nullable"])
+        self.assertEqual(schema["properties"]["state"]["enum"], ["NEW", "OK", "CLOSED"])
         self.assertEqual(schema["properties"]["nested"], plan["api_contracts"][0]["schemas"]["Input"]["properties"]["nested"])
         self.assertEqual(saved.plan["pages"][0]["references"]["endpoint_dependencies"][0]["trigger"], "验证通过后")
         with self.assertRaisesRegex(ValueError, "重复"):
             parse_source(source.replace("NEW, OK, CLOSED", "NEW, NEW"))
 
-    def test_candidate_is_private_and_missing_manuscript_cannot_publish(self):
-        """中间原稿只在内部节点交接，单独的结构化候选不能覆盖草稿。"""
+    def test_candidate_is_private_and_publishes_only_json(self):
+        """中间原稿只在内部节点交接，正式草稿只保留结构化版本。"""
         from app.graph.nodes.application_technical_planning import technical_planning_commit
         from app.protocols.workflow.projection import _public_workflow_state
         harness = TechnicalWorkspace()
@@ -73,8 +72,7 @@ class TechnicalPlanEditorTest(unittest.IsolatedAsyncioTestCase):
         public = _public_workflow_state(state)
         self.assertNotIn("technical_plan_candidate_markdown", public)
         self.assertNotIn("technical_plan_candidate", public)
-        with self.assertRaisesRegex(ValueError, "缺少原文"):
-            technical_planning_commit({**harness.state, "technical_plan_candidate": harness.candidate})
+        technical_planning_commit({**harness.state, "technical_plan_candidate": harness.candidate})
         self.assertFalse((harness.workspace / ".devagentstudio/drafts/plans/technical-plan.md").exists())
 
     def test_original_defines_columns_and_new_parameters_without_index(self):
@@ -100,7 +98,7 @@ class TechnicalPlanEditorTest(unittest.IsolatedAsyncioTestCase):
                                         "| todo.list | status |"))
 
     async def test_reopen_review_and_read_ag_ui_document(self):
-        """重新打开待确认稿应能取到同版的编辑原文、摘要和展示数据。"""
+        """重新打开待确认稿应能取到同版的 JSON 摘要和展示数据。"""
         from app.graph.nodes.application_technical_planning import technical_planning_commit
         from app.services.document_review_assets import find_document_review
         from app.protocols.application_page_planning import build_application_page_planning_ag_ui_stream
@@ -127,53 +125,36 @@ class TechnicalPlanEditorTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(action["status"], "failed")
             else:
                 self.assertEqual(action["status"], "completed")
-                self.assertEqual(action["markdown"], doc["content"])
+                self.assertNotIn("markdown", action)
                 self.assertEqual(action["sourceSha256"], doc["sourceSha256"])
                 self.assertEqual(action["technicalPlan"], harness.candidate)
 
-    async def test_failed_edit_new_gate_and_explicit_confirm(self):
-        """错误编辑不消耗草稿，正确编辑更新版本，提交与确认均校验旧版本。"""
+    async def test_stale_json_cannot_confirm_and_current_draft_can_publish(self):
+        """只接受已审阅的 JSON 字节版本，正式确认后清理本轮 JSON 草稿。"""
         harness = TechnicalWorkspace()
         self.addCleanup(harness.close)
         graph = build_application_planning_graph(checkpointer=InMemorySaver())
-        config = {"configurable": {"thread_id": "manual-tech-edit"},
+        config = {"configurable": {"thread_id": "technical-json-review"},
                   "metadata": {"workflow_scope": "application_planning", "workspace": str(harness.workspace)}}
         root = harness.workspace / ".devagentstudio"
         path = root / "drafts/plans/technical-plan.json"
         formal = root / "plans/technical-plan.json"
-        await graph.ainvoke({**harness.state, "technical_plan_candidate_markdown": render_source(harness.candidate),
-                             "technical_plan_candidate": harness.candidate,
+        await graph.ainvoke({**harness.state, "technical_plan_candidate": harness.candidate,
                              "resume_from": "technical_planning_commit"}, config)
-        initial = read_technical(path)
-        changed = initial.text.replace("基于单页应用", "基于 React 单页应用").replace("\n", "\r\n")
-        self.assertNotEqual(changed.strip(), initial.text.strip())
-        old_gate = None
-        for step in ("invalid", "save", "confirm"):
-            snap = await graph.aget_state(config)
-            gate = snap.tasks[0].interrupts[0].value
-            artifact = _workflow_confirmation_artifact(dict(snap.values))
-            self.assertEqual(artifact["content"], read_technical(path).text)
-            self.assertFalse(formal.exists())
-            request = {key: gate[key] for key in ("artifact", "gateId", "artifactRevision")}
-            if step == "confirm":
-                self.assertNotEqual(old_gate, gate["gateId"])
-                self.assertFalse(snap.values.get("technical_plan_edit_error"))
-                self.assertEqual(read_technical(path).text, changed)
-                with self.assertRaisesRegex(ValueError, "草稿已更新"):
-                    save_technical_edit(dict(snap.values), initial.text, initial.digest)
-                request["action"] = "confirm"
-            else:
-                if step == "save":
-                    self.assertEqual(old_gate, gate["gateId"])
-                    self.assertTrue(snap.values["technical_plan_edit_error"])
-                    self.assertEqual(read_technical(path), initial)
-                old_gate = gate["gateId"]
-                request.update(action="edit_technical_plan", answers={
-                    "sourceSha256": artifact["sourceSha256"],
-                    "markdown": changed if step == "save" else changed.replace("## 架构", "## 未知")})
-            result = await graph.ainvoke(Command(resume=request), config)
+        snapshot = await graph.aget_state(config)
+        gate = snapshot.tasks[0].interrupts[0].value
+        receipt = _workflow_confirmation_artifact(dict(snapshot.values))
+        original = path.read_bytes()
+        self.assertEqual(receipt["format"], "json")
+        self.assertEqual(receipt["sourceSha256"], read_technical(path).digest)
+        path.write_bytes(original + b"\n")
+        with self.assertRaisesRegex(ValueError, "草稿已更新"):
+            current_technical_draft(dict(snapshot.values))
+        self.assertFalse(formal.exists())
+        path.write_bytes(original)
+        request = {key: gate[key] for key in ("artifact", "gateId", "artifactRevision")}
+        result = await graph.ainvoke(Command(resume={**request, "action": "confirm"}), config)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(read_technical(formal).plan["confirmation_status"], "confirmed")
-        self.assertEqual(formal.with_suffix(".md").read_bytes(), changed.encode("utf-8"))
         self.assertFalse(path.exists())
-        self.assertFalse(path.with_suffix(".md").exists())
+        self.assertFalse(formal.with_suffix(".md").exists())

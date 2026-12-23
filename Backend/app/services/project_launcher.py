@@ -39,8 +39,10 @@ def _plan_declares_no_backend_business(root: Path) -> bool | None:
 
     plan_path = root / WORKSPACE_ARTIFACT_DIR / "plans" / "technical-plan.json"
     try:
-        plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        from app.workspace.technical_plan_documents import read_technical
+
+        plan = read_technical(plan_path).plan
+    except (OSError, ValueError):
         return None
     if not isinstance(plan, dict):
         return None
@@ -154,21 +156,28 @@ def _launch_project_preview(
             on_progress(stage, status, message)
 
     root = Path(workspace_path).expanduser().resolve()
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
     report("structure", "running", "正在识别工程结构…")
-    backend_project_root = find_backend_project_root(root)
-    no_backend_business = _application_has_no_backend_business(root)
+    frontend_only_app = is_frontend_only_workspace(root)
+    backend_project_root = None if frontend_only_app else find_backend_project_root(root)
+    no_backend_business = False if frontend_only_app else _application_has_no_backend_business(root)
     report("structure", "completed", "工程结构识别完成")
     backend_process = None
-    if backend_project_root is None or no_backend_business:
+    if frontend_only_app or backend_project_root is None or no_backend_business:
         backend = {
             "status": "skipped",
             "reason": (
-                "no_backend_business"
+                "frontend_only_application"
+                if frontend_only_app
+                else "no_backend_business"
                 if no_backend_business
                 else "backend_project_missing"
             ),
             "message": (
-                "应用无后端业务实体与 API 契约，跳过后端启动。"
+                "当前应用为纯前端工程，无需启动本地后端服务。"
+                if frontend_only_app
+                else "应用无后端业务实体与 API 契约，跳过后端启动。"
                 if no_backend_business
                 else "未识别到后端 Maven 工程，已跳过后端启动。"
             ),
@@ -236,13 +245,19 @@ def _launch_project_preview(
         "completed",
         str(frontend.get("message") or "前端服务已就绪。"),
     )
-    report("ready", "completed", "前后端服务均已就绪，可以开始预览。")
     frontend_only = backend.get("status") == "skipped"
+    report(
+        "ready",
+        "completed",
+        "前端服务已就绪，可以开始预览。" if frontend_only else "前后端服务均已就绪，可以开始预览。",
+    )
     return {
         **frontend,
         "status": "running",
         "message": (
-            "前端项目已启动并就绪，未识别到后端工程。"
+            "纯前端项目已启动并就绪。"
+            if frontend_only_app
+            else "前端项目已启动并就绪，未识别到后端工程。"
             if frontend_only
             else "Java 后端与前端项目均已启动并就绪。"
         ),

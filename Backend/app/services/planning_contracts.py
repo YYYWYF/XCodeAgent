@@ -1,0 +1,280 @@
+"""按接口生成临时预览，确认后保存正文与结构化契约。"""
+import json
+import re
+from copy import deepcopy
+from hashlib import sha256
+
+from app.services.frontend_only_contract_rules import (
+    expected_external_spec,
+    validate_frontend_only_external_contract,
+)
+from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
+from app.services.planning_contract_questions import check_inferred, read_problems, review_prompt
+from app.services.technical_planning_inputs import Resource, check_sources, evidence
+
+
+def fingerprint(items: list, source: dict, resources: list) -> str:
+    """绑定用途、所属页面和真实结构，不受同表被其他接口使用的影响。"""
+    # 未使用的编排字段不参与其他来源的指纹。
+    if source.get("kind") != "compose":
+        source = {key: value for key, value in source.items() if key not in {"rules", "operations"}}
+    selected = [{k: v for k, v in r.items() if k != "apis"} for r in resources]
+    # 共享的外部接口可能被其他行先引用，汇总时按内容排序保持单接口指纹稳定。
+    selected.sort(key=lambda r: (r.get("sourceId", ""), r.get("table", ""), json.dumps(r, sort_keys=True)))
+    return sha256(json.dumps([items, source, selected], sort_keys=True).encode()).hexdigest()
+
+
+def validate_group(group: dict, name: str, login: bool, *, expected_external: dict | None = None) -> dict:
+    """使用正式契约校验器检查单接口、鉴权、参数类型引用及纯前端外部 API 严格对齐。"""
+    from app.agents.main.technical_plan_generation_validation import validate_contract
+
+    endpoints = group.get("endpoints")
+    if not isinstance(endpoints, list) or len(endpoints) != 1 or not isinstance(endpoints[0], dict):
+        raise ValueError(f"「{name}」需要且仅允许一个接口，请重新生成。")
+    if endpoints[0].get("name") != name:
+        raise ValueError(f"生成的接口名称「{endpoints[0].get('name', '')}」与清单「{name}」不一致。")
+    if not all(group.get(k) for k in ("id", "name", "base_path")):
+        raise ValueError("接口分组缺少标识、名称或路径前缀。")
+    group = {**group, "entity_ids": []}
+    result = validate_contract({"api_contracts": [group]}, {"entities": []}, group)
+    ep = result["endpoints"][0]
+    if not login and (result["authentication"]["required"] or ep["authentication"]["required"]):
+        raise ValueError("应用未开启登录，请修改契约鉴权。")
+    if not ep["id"].startswith(result["id"] + ".") or not (ep["path"] + "/").startswith(result["base_path"].rstrip("/") + "/"):
+        raise ValueError("接口标识或路径超出分组范围。")
+    if expected_external is not None:
+        validate_frontend_only_external_contract(result, expected_external)
+    return result
+
+
+def merge_groups(contracts: dict) -> list:
+    """合并同一业务组，拒绝冲突的路由及同名不同定义的类型。"""
+    groups, routes, ids, prefixes = {}, set(), set(), {}
+    for record in contracts.values():
+        group = record["group"]
+        ep = group["endpoints"][0]
+        route = (ep["method"], re.sub(r"\{[^}]+\}", "{}", ep["path"]).rstrip("/"))
+        # 工作区按接口 ID 存文件，大小写不同的同名文件在 Windows 上可能互相覆盖。
+        if route in routes or ep["id"].casefold() in ids:
+            raise ValueError(f"「{ep['name']}」与其他接口的标识或路由重复，请修改。")
+        routes.add(route)
+        ids.add(ep["id"].casefold())
+        gid = group["id"]
+        target = groups.setdefault(gid, {**deepcopy(group), "endpoints": [], "schemas": {}})
+        if (prefixes.setdefault(group["base_path"], gid) != gid or
+                any(target[k] != group[k] for k in ("base_path", "name", "authentication"))):
+            raise ValueError(f"「{ep['name']}」与其他契约分组冲突，请复用已有分组标识、名称、路径和鉴权。")
+        target["endpoints"].append(deepcopy(ep))
+        for key, schema in group["schemas"].items():
+            if target["schemas"].setdefault(key, schema) != schema:
+                raise ValueError(f"「{ep['name']}」分组内类型 {key} 与已有定义冲突，请修改类型名称或复用原定义。")
+    return list(groups.values())
+
+
+def scope(data: dict, name: str, source: dict, workspace: str, *, frontend_only: bool = False) -> tuple:
+    """只读取当前接口的来源，不传入其他接口的表结构。"""
+    items = [i for i in data["items"] if i["name"] == name]
+    if not items:
+        raise ValueError("接口清单已变更，请重新选择。")
+    check_sources(
+        items[:1],
+        [source],
+        frontend_only=frontend_only,
+        backend_source_id=str(data.get("backendSourceId") or ""),
+    )
+    resources = evidence(workspace, {
+        "items": items[:1], "sources": [source], "builtin": data.get("builtin"),
+        "tablePlans": data.get("tablePlans", []),
+    })
+    return items, resources, fingerprint(items, source, resources)
+
+
+def parse_contract_markdown(
+    markdown: str, name: str, login: bool,
+    *, requires_login: bool = False, expected_external: dict | None = None,
+) -> dict:
+    """用同一套规则编译生成预览和待确认的契约正文。"""
+    from app.workspace.technical_plan_source import _contracts, Tables
+
+    doc = Tables(markdown, prefix="# 技术规划\n\n")
+    groups = _contracts(doc, standalone=True, requires_login=requires_login)
+    doc.finish()
+    if len(groups) != 1:
+        raise ValueError("请只生成当前接口的一个分组。")
+    record = {"group": validate_group(groups[0], name, login, expected_external=expected_external), "markdown": markdown}
+    return record
+
+
+def confirmed_login(items: list[dict], login_enabled: bool) -> bool:
+    """读取同名接口已确认的访问要求，并校验应用配置仍允许该要求。"""
+    required = {item.get("requiresLogin", None if login_enabled else False) for item in items}
+    if required == {False}:
+        return False
+    if required == {True} and login_enabled:
+        return True
+    raise ValueError(f"请返回页面/API 清单核对「{items[0]['name']}」的访问要求。")
+
+
+def source_instructions(source: dict) -> str:
+    """按来源限定字段证据与允许的派生方式。"""
+    if source["kind"] == "compose":
+        return COMPOSITION_FIELD_RULES + """
+
+## 编排边界
+- 以本次编排规则和接口用途推导调用方输入、可见结果、必填、可空和错误码。区分零值、空值、空列表和失败分支。
+- 仅暴露对外结果，隐藏中间字段。允许有依据的计算和聚合，未选资源时可依据规则定义契约。
+- 规则与用途、所选结构或补充意见冲突时，指出具体冲突并追问。"""
+    if source["kind"] == "table":
+        return """## 数据表约束
+- 按实际列选取业务字段，表设计说明仅补充业务关系。单条记录沿用真实唯一键和类型，不虚构 id。
+- 核对单位、关联键和基数，禁止仅凭同名列推断关联或假定可跨库联查。数据库非空不等于请求必填。
+- 按实际来源字段确定业务含义。联表时须有关联依据。"""
+    return """## 外部 API 约束
+- 对照所选上游的路径参数、查询参数、请求体和响应体逐项核对。保留标识含义、类型、单位及数组层级，不虚构 id 或响应字段。
+- 应用字段沿用上游业务词并转为小驼峰，禁止根据控件用途重命名。上游分页能力或必要字段无法支撑需求时追问。"""
+
+
+def preview(state: dict, request, config: dict) -> dict:
+    """按当前接口场景生成可审阅的结构化契约，问题和草稿均不写入线程。"""
+    from app.agents.main.planner import Settings, _invoke_prompt_with_chat_model
+    from app.agents.main.planning_contract_prompt import contract_prompt
+    from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
+
+    data = state["technical_planning_inputs"]
+    frontend_only = (config.get("engineering") or {}).get("type") == "frontend"
+    source = Resource.model_validate(request.source).model_dump()
+    from app.services.planning_table_actions import prepare_source
+
+    source, data, changes, question = prepare_source(state, request, source, frontend_only)
+    if question:
+        return {"question": question, "source": source, "problemKind": "unmatched"}
+    items, resources, stamp = scope(data, request.target, source, state["workspace"], frontend_only=frontend_only)
+    review = state.get("contract_review")
+    history, inferred = "", set()
+    if review and request.decisions is not None:
+        if review.stamp != stamp:
+            raise ValueError("需求或来源结构已变化，请重新分析后回答。")
+        history, inferred = review.resolve(request.decisions, frontend_only)
+    elif review and review.stamp == stamp:
+        raise ValueError("来源结构未变化，请先处理当前问题再生成契约。")
+    expected_external = expected_external_spec(resources, source, frontend_only=frontend_only)
+    login = bool(config["auth"]["enable"])
+    requires_login = confirmed_login(items, login)
+    others = {n: c for n, c in data.get("contracts", {}).items() if n != request.target}
+    directory = [{"id": g["id"], "name": g["name"], "base_path": g["base_path"],
+                  "types": list(g["schemas"]),
+                  "routes": [[e["id"], e["method"], e["path"]] for e in g["endpoints"]]}
+                 for g in merge_groups(others)]
+    context = {
+        "target": request.target, "kind": source["kind"], "items": items,
+        "pages": data.get("pages", []),
+        "resources": composition_resources(resources), "directory": directory, "feedback": request.feedback,
+        "history": history, "inferred": inferred,
+    }
+    if source["kind"] == "compose":
+        context["rules"] = source["rules"]
+    if source["kind"] == "table":
+        selected = {(t["sourceId"], t["table"]) for t in source["tables"]}
+        context["tableDesigns"] = [{"table": p["table"], "description": p["description"]}
+                                   for p in data.get("tablePlans", []) if (p["sourceId"], p["table"]) in selected]
+    if request.previous:
+        context["previous"] = {k: v for k, v in request.previous.items() if k != "entity_ids"}
+    if frontend_only and expected_external is None:
+        raise ValueError("所选外部 API 缺少方法或路径，请补充接口定义。")
+    prompt = contract_prompt(context, "" if frontend_only else source_instructions(source),
+                             review_prompt(frontend_only), frontend_only=frontend_only)
+    raw = _invoke_prompt_with_chat_model(prompt, settings=Settings.from_env()).strip()
+    problems = read_problems(raw, stamp, request.feedback, history, inferred)
+    if problems:
+        if changes:
+            problems.update(proposal=request.proposal, changes=changes)
+        return {"source": source, **problems}
+    record = parse_contract_markdown(
+        unwrap_markdown(raw)[0], request.target, login,
+        requires_login=requires_login, expected_external=expected_external,
+    )
+    check_inferred(record["group"], inferred)
+    record["fingerprint"] = stamp
+    merge_groups({**others, request.target: record})
+    if changes:
+        record["proposal"] = request.proposal
+        record["changes"] = changes
+    return {"contract": record, "source": source}
+
+
+def confirm_one(state: dict, data: dict, answer: dict) -> dict:
+    """单接口抽屉只提交目标行，其他行的来源以服务端保存内容为准。"""
+    from pydantic import Field
+    from app.services.planning_contract_confirmation import apply_contracts
+    from app.services.technical_planning_inputs import InputModel
+
+    class Confirmation(InputModel):
+        """同一接口出现在多页时，目标行应具有完全相同的来源。"""
+
+        step: int
+        target: str = Field(min_length=1, max_length=128)
+        contract: dict
+        sources: list[Resource | None] = Field(max_length=160)
+        usage: str = Field(max_length=1000)
+
+    payload = Confirmation.model_validate(answer)
+    approved_draft = False
+    if state.get("active_thread_id"):
+        from app.workspace.planning_contract_drafts import batch_store
+
+        with batch_store(state) as batch:
+            row = batch.entries.get(payload.target)
+            if row and (row.execution or row.status != "ready" or row.contract != payload.contract):
+                raise ValueError("该接口存在未解决的问题或更新的草稿，请重新审阅。")
+            approved_draft = row is not None
+    # 未绑定工作区预览的提交没有字段推断授权。
+    if not approved_draft and "【推断生成】" in str(payload.contract.get("markdown", "")):
+        raise ValueError("请先核对推断字段并通过工作区预览确认契约。")
+    if len(payload.sources) != len(data["items"]):
+        raise ValueError("接口清单已变化，请重新确认。")
+    selected = None
+    for item, source in zip(data["items"], payload.sources, strict=True):
+        if item["name"] != payload.target:
+            continue
+        if not source:
+            raise ValueError("请选择当前接口来源。")
+        ref = source.model_dump()
+        ref["tables"].sort(key=lambda t: (t["sourceId"], t["table"]))
+        if selected is not None and selected != ref:
+            raise ValueError("共用接口必须使用相同来源。")
+        selected = ref
+    if selected is None:
+        raise ValueError("接口清单已变化，请重新确认。")
+    return apply_contracts(state, data, {payload.target: {"source": selected, "contract": payload.contract}}, payload.usage)
+
+
+def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only: bool = False) -> list:
+    """按本次选中的清单核对正文和真实结构，再与已有契约一起校验路由和类型。"""
+    records = data.get("contracts", {})
+    for name in dict.fromkeys(i["name"] for i in data["items"]):
+        items = [i for i in data["items"] if i["name"] == name]
+        source = data["sources"][data["items"].index(items[0])]
+        if frontend_only and (not isinstance(source, dict) or source.get("kind") != "external"):
+            raise ValueError(f"纯前端模式仅支持外部 API，「{name}」请返回 API 契约重新选择。")
+        scoped_resources = [r for r in resources if name in r["apis"]]
+        stamp = fingerprint(items, source, scoped_resources)
+        record = records.get(name, {})
+        if record.get("fingerprint") != stamp:
+            raise ValueError(f"「{name}」尚未确认或来源、规则与需求发生变化，请重新生成契约。")
+        expected_external = expected_external_spec(scoped_resources, source, frontend_only=frontend_only)
+        if frontend_only and expected_external is None:
+            raise ValueError(f"「{name}」所选外部 API 缺少方法或路径，请补充接口定义。")
+        if not isinstance(record.get("markdown"), str) or not record["markdown"].strip():
+            raise ValueError(f"「{name}」缺少契约预览，请重新生成。")
+        try:
+            compiled = parse_contract_markdown(
+                record["markdown"], name, login, requires_login=confirmed_login(items, login),
+                expected_external=expected_external,
+            )
+        except ValueError as exc:
+            raise ValueError(f"「{name}」契约正文无效，{exc}") from exc
+        if compiled != {key: value for key, value in record.items() if key != "fingerprint"}:
+            raise ValueError(f"「{name}」的 Markdown 正文与契约索引不一致，请重新确认。")
+        if frontend_only:
+            check_inferred(compiled["group"], set())
+    return merge_groups(records)

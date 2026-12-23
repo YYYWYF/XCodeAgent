@@ -76,17 +76,21 @@ def run_integration_checks(
         raise ValueError(f"不支持的集成检查阶段：{phase}")
 
     root = workspace_root(state).resolve()
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
+
+    frontend_only_app = is_frontend_only_workspace(root)
     safe_namespace = _safe_artifact_namespace(artifact_namespace)
     log_root = workflow_artifact_root(state).resolve() / "runtime" / safe_namespace
     log_root.mkdir(parents=True, exist_ok=True)
     frontend = _find_frontend_package(root)
     datasource_type = _configured_datasource_type(root)
     affected_unit_test_layers = _unit_test_affected_layers(state)
+    default_layers = {"frontend"} if frontend_only_app else {"frontend", "backend"}
     selected_layers = (
-        {"frontend", "backend"}
+        default_layers
         if affected_layers is None
         else {str(layer).strip().lower() for layer in affected_layers}
-        & {"frontend", "backend"}
+        & default_layers
     )
 
     results: list[dict[str, Any]] = []
@@ -129,6 +133,9 @@ def run_integration_checks(
     for result in frontend_results:
         results.append(result)
         events.append(result["id"])
+    # 纯前端工程只执行前端检查，不进入后端分支，也不输出后端跳过检查项。
+    if frontend_only_app:
+        return {"test_results": results, "test_events": events}
     no_backend_business = _application_has_no_backend_business(state)
     # 纯前端应用（无实体、无 API 契约）即使数据源为 database，也不启动 Maven/Java，
     # 避免后端骨架模板触发环境级阻塞（如 macOS 未注册 JRE）。

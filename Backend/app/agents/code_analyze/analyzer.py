@@ -32,6 +32,9 @@ REQUIRED_SKILL_PATHS = {
     *REQUIRED_SKILLS,
     "/.devagentstudio/builtin-skills/backend-code-scan/references/rules-reference.md",
 }
+FRONTEND_ONLY_REQUIRED_SKILL_PATHS = {
+    "/.devagentstudio/builtin-skills/frontend-code-scan/SKILL.md",
+}
 
 
 def analyze_workspace_code(
@@ -47,34 +50,50 @@ def analyze_workspace_code(
     if not workspace:
         raise ValueError("代码审查需要显式用户 workspaceRoot。")
     from app.agents import create_agent_bundle
+    from app.services.template_reconcile.desired import is_frontend_only_workspace
 
+    frontend_only = is_frontend_only_workspace(workspace)
+    required_skill_paths = (
+        FRONTEND_ONLY_REQUIRED_SKILL_PATHS if frontend_only else REQUIRED_SKILL_PATHS
+    )
     selected_files = sorted(set(review_files or [])) if review_mode == "diff" else []
     if review_mode == "diff" and not selected_files:
         raise ValueError("Diff 审查没有可读取的开发阶段变动文件。")
     if review_mode == "diff" and any(
-        reviewable_file_path(path) != path or not current_review_file(workspace, path)
+        reviewable_file_path(path) != path
+        or not is_code_review_diff_path(path, frontend_only=frontend_only)
+        or not current_review_file(workspace, path)
         for path in selected_files
     ):
         raise ValueError("Diff 审查文件清单包含不可读取的路径。")
-    prompt = _build_prompt(state, review_mode=review_mode, review_files=selected_files)
+    prompt = _build_prompt(
+        state,
+        review_mode=review_mode,
+        review_files=selected_files,
+        frontend_only=frontend_only,
+    )
     from app.services.retry_guidance import current_retry_guidance, retry_guidance_prompt
     guidance = current_retry_guidance()
     if guidance and guidance.target == "code_review_scan":
         prompt += retry_guidance_prompt(target="code_review_scan", rules="扫描保持只读；建议不能授权修改代码或跳过问题。")
-    if review_mode == "diff":
+    if review_mode == "diff" or frontend_only:
         from app.agents.code_analyze.agent import create_code_analyze_agent
         from app.agents.model_factory import create_chat_model
         from app.config import Settings
 
-        readable_files = set(selected_files)
-        if readable_files.intersection({"frontend/package.json", "frontend/pnpm-lock.yaml"}):
-            for companion in ("frontend/package.json", "frontend/pnpm-lock.yaml"):
-                if current_review_file(workspace, companion):
-                    readable_files.add(companion)
+        readable_files: frozenset[str] | None = None
+        if review_mode == "diff":
+            files = set(selected_files)
+            if files.intersection({"frontend/package.json", "frontend/pnpm-lock.yaml"}):
+                for companion in ("frontend/package.json", "frontend/pnpm-lock.yaml"):
+                    if current_review_file(workspace, companion):
+                        files.add(companion)
+            readable_files = frozenset(files)
         agent = create_code_analyze_agent(
             create_chat_model(Settings.from_env()),
             workspace_root=workspace,
-            allowed_files=frozenset(readable_files),
+            allowed_files=readable_files,
+            frontend_only=frontend_only,
         )
     else:
         agent = create_agent_bundle(workspace).code_analyze
@@ -94,7 +113,7 @@ def analyze_workspace_code(
                 and activity.get("status") == "completed"
             ):
                 path = str(activity.get("path") or "")
-                if path in REQUIRED_SKILL_PATHS:
+                if path in required_skill_paths:
                     current_skill_reads.add(path)
                 if review_mode == "diff":
                     current_source_reads.add(normalize_virtual_path(path))
@@ -119,8 +138,12 @@ def analyze_workspace_code(
 
     # 已完成扫描后的协议校验不得重新调用 Agent，避免因可归一化的结果格式造成整轮重复扫描。
     try:
-        if not REQUIRED_SKILL_PATHS <= observed_skill_reads:
-            raise ValueError("CodeAnalyze Agent 未读取完整的前后端扫描 Skill 和规则引用。")
+        if not required_skill_paths <= observed_skill_reads:
+            raise ValueError(
+                "CodeAnalyze Agent 未读取前端扫描 Skill。"
+                if frontend_only
+                else "CodeAnalyze Agent 未读取完整的前后端扫描 Skill 和规则引用。"
+            )
         if review_mode == "diff" and not set(selected_files) <= observed_source_reads:
             raise ValueError("CodeAnalyze Agent 未读取全部开发阶段变动文件。")
         payload = extract_json_object(raw if isinstance(raw, str) else "")
@@ -130,6 +153,7 @@ def analyze_workspace_code(
             payload,
             workspace=workspace,
             allowed_issue_paths=set(selected_files) if review_mode == "diff" else None,
+            frontend_only=frontend_only,
         )
         if review_mode == "diff":
             result["review_mode"] = "diff"
@@ -150,14 +174,18 @@ def analyze_workspace_code(
 
 
 def normalize_code_review_result(
-    payload: dict[str, Any], *, workspace: str | None = None,
+    payload: dict[str, Any],
+    *,
+    workspace: str | None = None,
     allowed_issue_paths: set[str] | None = None,
+    frontend_only: bool = False,
 ) -> dict[str, Any]:
     """校验 Agent 输出、裁剪敏感字段并限制问题数量。"""
 
     reported_status = str(payload.get("status") or "").strip().lower()
     frontend_scan_warning = _frontend_scan_warning()
     skill_requires_pnpm_install = _frontend_skill_requires_pnpm_install()
+    allowed_sides = {"frontend"} if frontend_only else {"frontend", "backend"}
     issues: list[dict[str, Any]] = []
     normalized_issue_count = 0
     seen: set[tuple[str, str, str, int, str]] = set()
@@ -184,11 +212,12 @@ def normalize_code_review_result(
         # 模型可能在结果中声明工作区外、依赖目录或跨端文件；这些声明不再让
         # 整次扫描失败，只从公开问题中丢弃。真实文件读取仍受只读 Backend 限制。
         if (
-            side not in {"frontend", "backend"}
+            side not in allowed_sides
             or not file_path.startswith(expected_prefix)
             or not (
-                is_code_review_diff_path(file_path)
-                if allowed_issue_paths is not None else is_code_analyze_read_path(file_path)
+                is_code_review_diff_path(file_path, frontend_only=frontend_only)
+                if allowed_issue_paths is not None
+                else is_code_analyze_read_path(file_path, frontend_only=frontend_only)
             )
             or (allowed_issue_paths is not None and file_path not in allowed_issue_paths)
         ):
@@ -255,18 +284,25 @@ def normalize_code_review_result(
         workspace=workspace,
         frontend_scan_warning=frontend_scan_warning,
         backend_root="backend" if allowed_issue_paths is not None else "backend/src/main/java",
+        frontend_only=frontend_only,
     )
     loaded = _normalize_loaded_skills(
         payload.get("loaded_skills", payload.get("loadedSkills"))
     )
-    if set(loaded) != {"frontend-code-scan", "backend-code-scan"}:
-        raise ValueError("审查结果缺少前后端扫描 Skill。")
+    expected_skills = {"frontend-code-scan"} if frontend_only else {"frontend-code-scan", "backend-code-scan"}
+    if set(loaded) != expected_skills:
+        raise ValueError(
+            "审查结果缺少前端扫描 Skill。"
+            if frontend_only
+            else "审查结果缺少前后端扫描 Skill。"
+        )
     summary = _safe_review_text(
-        payload.get("summary") or "前后端代码审查完成。", workspace
+        payload.get("summary") or ("前端代码审查完成。" if frontend_only else "前后端代码审查完成。"),
+        workspace,
     )[:2_000]
     if frontend_scan_warning:
         summary = (
-            f"代码审查完成，共发现 {normalized_issue_count} 个后端问题；"
+            f"代码审查完成，共发现 {normalized_issue_count} 个{'前端' if frontend_only else '后端'}问题；"
             f"{frontend_scan_warning}"
             if normalized_issue_count
             else f"代码审查完成，未发现需要处理的问题；{frontend_scan_warning}"
@@ -284,12 +320,43 @@ def normalize_code_review_result(
 
 
 def _build_prompt(
-    state: dict[str, Any], *, review_mode: str = "full", review_files: list[str] | None = None
+    state: dict[str, Any],
+    *,
+    review_mode: str = "full",
+    review_files: list[str] | None = None,
+    frontend_only: bool = False,
 ) -> str:
     """构造只包含目标和当前工作区边界的审查提示。"""
 
     target = state.get("build_execution_scope")
     target = target if isinstance(target, dict) else {}
+    if frontend_only:
+        if review_mode == "diff":
+            return (
+                "开始审查前端代码（当前为纯前端工程，无本地后端目录）。严格先读取 frontend-code-scan Skill。\n"
+                "本次仅允许读取下列开发阶段已完成模块的前端目标文件，以及 frontend-code-scan/SKILL.md。"
+                "必须逐个读取每个目标文件的当前完整内容，文件超过单次读取限制时继续分段读取直到结尾。"
+                "不得读取或搜索其他项目文件，也不得读取后端 Skill。\n"
+                "按前端 Skill 的适用规则审查；问题位置仅限清单中的前端文件。"
+                "如果 package.json 或 pnpm-lock.yaml 只变动一个，可以读取另一文件辅助判断，"
+                "但不得报告未列入清单的文件问题。\n"
+                f"当前构建目标：{json.dumps(target, ensure_ascii=False)}\n"
+                "status 必须为 completed；发现问题只写入 issues。loaded_skills 仅包含 frontend-code-scan。"
+                "targets 仅包含前端一项（side=frontend，root=frontend）。"
+                "只返回约定 JSON，不修改任何文件。\n"
+                + "\n".join(f"- /{path}" for path in review_files or [])
+            )
+        return (
+            "开始审查前端代码（当前为纯前端工程，无本地后端目录）。严格先读取 frontend-code-scan Skill。\n"
+            "允许的最大范围为 frontend/**（必须排除所有 node_modules 和敏感文件）；其他用户目录与后端 Skill 禁止读取。\n"
+            f"当前构建目标：{json.dumps(target, ensure_ascii=False)}\n"
+            "当前端 Skill 的修复方案要求执行 pnpm i/pnpm install 时，对应 issue 必须设置 "
+            'repair_actions=["pnpm_install"]；否则设置空数组。不得声明其他修复动作。\n'
+            "只要扫描执行完成，status 必须始终为 completed；发现规范问题只写入 issues，"
+            "不得把 status 写成 failed、issues_found 或 non_compliant。\n"
+            "loaded_skills 仅包含 frontend-code-scan；targets 仅包含前端一项（side=frontend，root=frontend）。\n"
+            "只返回约定 JSON，不修改任何文件。"
+        )
     if review_mode == "diff":
         return (
             "开始审查前后端代码。严格先读取两个扫描 Skill 和后端规则引用。\n"
@@ -330,24 +397,23 @@ def _normalize_targets(
     workspace: str | None = None,
     frontend_scan_warning: str | None = None,
     backend_root: str = "backend/src/main/java",
+    frontend_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """归一化前后端扫描目标并拒绝第三方目录。"""
+    """归一化扫描目标并拒绝第三方目录；纯前端模式只保留前端目标。"""
 
     raw_targets: dict[str, dict[str, Any]] = {}
     target_items = _target_items(value)
+    expected_roots = {"frontend": "frontend"} if frontend_only else {"frontend": "frontend", "backend": backend_root}
     if target_items:
         for raw in target_items:
             if not isinstance(raw, dict):
                 continue
             side = str(raw.get("side") or "").strip().lower()
-            expected = {
-                "frontend": "frontend",
-                "backend": backend_root,
-            }.get(side)
+            expected = expected_roots.get(side)
             root = _normalize_target_root(raw, expected=expected, workspace=workspace)
             if not expected or root != expected:
                 # 越界目标仅是模型输出声明，不代表底层工具实际读取成功；忽略该项，
-                # 后续仍按两个固定安全根生成规范化目标，不再把审查整体标记失败。
+                # 后续仍按固定安全根生成规范化目标，不再把审查整体标记失败。
                 continue
             status = str(raw.get("status") or "completed").strip().lower()
             if status not in {"completed", "skipped"}:
@@ -376,7 +442,8 @@ def _normalize_targets(
 
     workspace_path = Path(workspace).resolve() if workspace else None
     targets: list[dict[str, Any]] = []
-    for side, root in (("frontend", "frontend"), ("backend", backend_root)):
+    target_pairs = (("frontend", "frontend"),) if frontend_only else (("frontend", "frontend"), ("backend", backend_root))
+    for side, root in target_pairs:
         target = raw_targets.get(
             side,
             {

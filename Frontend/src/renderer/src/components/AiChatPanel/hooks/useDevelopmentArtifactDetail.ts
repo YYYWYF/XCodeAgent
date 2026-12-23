@@ -10,6 +10,7 @@ import { apiEndpointDisplayPath } from '../utils'
 
 type ArtifactSelection = {
   applicationId: string
+  defaultDocumentKey?: ArtifactDocumentKey
   label: string
   pageId?: string
   endpointKey?: string
@@ -21,6 +22,7 @@ type ArtifactSelection = {
 
 type Options = {
   applicationId: string
+  defaultDocumentKey?: ArtifactDocumentKey
   pages: DevelopmentPlanningPageOption[]
   apiContracts: DevelopmentPlanningApiContract[]
   setRightPanel: (panel?: RightPanelState) => void
@@ -70,19 +72,28 @@ function defaultArtifactSelection(
 /** 开发产物仅维护本地浏览选择，不改变会话、开发目标或工作流。 */
 export function useDevelopmentArtifactDetail({
   applicationId,
+  defaultDocumentKey,
   pages,
   apiContracts,
   setRightPanel,
   setRightPanelLayout
 }: Options): DevelopmentArtifactDetail {
   const [selection, setSelection] = useState<ArtifactSelection>()
-  // 默认选择随异步目录到达而更新；用户主动选中后保留其选择，不被目录刷新覆盖。
-  const currentSelection = selection?.applicationId === applicationId
-    ? selection : defaultArtifactSelection(applicationId, pages, apiContracts)
+  // 用户的选择仅属于当前应用和入口；首帧即能打开计划文档，目录刷新保留手动选择。
+  const currentSelection: ArtifactSelection | undefined =
+    selection?.applicationId === applicationId && selection.defaultDocumentKey === defaultDocumentKey
+      ? selection
+      : defaultDocumentKey
+        ? {
+            applicationId,
+            documentKey: defaultDocumentKey,
+            label: ARTIFACT_DOCUMENTS.find((doc) => doc.key === defaultDocumentKey)!.label
+          }
+        : defaultArtifactSelection(applicationId, pages, apiContracts)
 
   /** 更新产物浏览选择，保持菜单与对应详情同时展示。 */
   const openDetail = (target: Omit<ArtifactSelection, 'applicationId'>): void => {
-    setSelection({ ...target, applicationId })
+    setSelection({ ...target, applicationId, defaultDocumentKey })
     setRightPanel({ type: 'outline' })
     // 隐藏态下打开详情要恢复可见；已是分栏/全宽则保持用户当前布局。
     setRightPanelLayout((current) => (current === 'hidden' ? 'split' : current))
@@ -116,7 +127,7 @@ export function useDevelopmentArtifactDetail({
   return {
     /** 无关联实体时清除上次浏览对象，仅展示现有产物目录。 */
     openArtifactOverview: (): void => {
-      setSelection({ applicationId, label: '' })
+      setSelection({ applicationId, defaultDocumentKey, label: '' })
       setRightPanel({ type: 'outline' })
       setRightPanelLayout((current) => current === 'hidden' ? 'split' : current)
     },

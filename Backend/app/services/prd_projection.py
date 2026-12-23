@@ -168,7 +168,7 @@ def _feature_links(doc: ParsedPrd, features: dict) -> None:
             features[row["featureId"]]["links"].append({"pageId": pg["pageId"], "items": items, "actions": labels})
 
 
-def project_prd(doc: ParsedPrd, metadata: dict, *, app_name: str, runiu_enabled: bool = False) -> tuple[dict, dict]:
+def project_prd(doc: ParsedPrd, metadata: dict, *, app_name: str) -> tuple[dict, dict]:
     """输出稳定的运行时视图。文档生成时间从文件读取，重复投影不产生新版本。"""
     req, product = doc.requirements, doc.product
     features = {f["id"]: {**f, "links": [], "name": doc.features[f["id"]][0], "description": doc.features[f["id"]][1]}
@@ -187,13 +187,13 @@ def project_prd(doc: ParsedPrd, metadata: dict, *, app_name: str, runiu_enabled:
     if cross:
         flows.append({"id": "cross", "name": "跨页验收", "steps": cross})
     specs, plans = _pages(doc, features)
-    # 仅投影当前配置已开启且当前原文明确标记的操作，已删除页面不参与。
+    # 仅投影原文明示的业务联动，模板能力由技术配置决定。
     integrations = [
         {"integrationId": f"{page_id}_{action_id}_runiu", "system": "runiu",
          "pageId": page_id, "actionId": action_id,
          "purpose": label["text"] or "该产品操作需要联动孺牛。", "required": True}
         for page_id, page in doc.pages.items() for action_id, label in page["actions"].items()
-        if runiu_enabled and label.get("runiu")
+        if label.get("runiu")
     ]
     # 权限只绑定本版页面，后面追加的已删除页面仅用于差异展示。
     permissions = _permissions(doc, plans)

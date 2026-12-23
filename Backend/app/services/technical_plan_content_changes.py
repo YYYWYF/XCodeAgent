@@ -44,7 +44,12 @@ def technical_plan_revision_binding_errors(before: dict, after: dict, product: d
     return errors
 
 
-def technical_plan_content_errors(plan: dict[str, Any], product_plan: dict[str, Any] | None = None) -> list[str]:
+def technical_plan_content_errors(
+    plan: dict[str, Any],
+    product_plan: dict[str, Any] | None = None,
+    *,
+    frontend_only: bool = False,
+) -> list[str]:
     """统一检查所有技术节点的身份、数组结构及引用闭合，失败不补回删除内容。"""
 
     errors: list[str] = []
@@ -53,8 +58,12 @@ def technical_plan_content_errors(plan: dict[str, Any], product_plan: dict[str, 
     except KeyError as exc:
         return [f"TechnicalPlan 缺少必需段：{exc.args[0]}。"]
     architecture = document["architecture"]
-    if not isinstance(architecture, dict) or set(architecture) != {"frontend", "backend", "data"}:
-        errors.append("TechnicalPlan architecture 必须且只能包含 frontend/backend/data。")
+    expected_keys = {"frontend"} if frontend_only else {"frontend", "backend", "data"}
+    if not isinstance(architecture, dict) or set(architecture) != expected_keys:
+        if frontend_only:
+            errors.append("纯前端模式 TechnicalPlan architecture 必须且只能包含 frontend。")
+        else:
+            errors.append("TechnicalPlan architecture 必须且只能包含 frontend/backend/data。")
     elif any(not isinstance(value, str) or not value.strip() for value in architecture.values()):
         errors.append("TechnicalPlan architecture 说明必须是非空字符串。")
 
@@ -78,6 +87,15 @@ def technical_plan_content_errors(plan: dict[str, Any], product_plan: dict[str, 
         entity_fields = rows(entity.get("fields"), f"entities/{identity}/fields", "name")
         fields[str(identity)] = {str(field.get("name")) for field in entity_fields}
     contracts = rows(document["api_contracts"], "api_contracts", "id")
+    if frontend_only:
+        # 纯前端模式无本地后端与数据库，禁止在修订或生成时引入数据库实体或关联实体引用。
+        if entities:
+            errors.append("纯前端模式 TechnicalPlan 不得包含实体定义（entities 必须为空）。")
+        for contract in contracts:
+            if contract.get("entity_ids"):
+                errors.append(
+                    f"纯前端模式接口分组「{contract.get('id') or 'unknown'}」不得关联实体（entity_ids 必须为空）。"
+                )
     # 首次生成、正式修订及确认统一检查后端范围，不补接口或静默清理孤立实体。
     errors.extend(validate_backend_entity_scope(entities, contracts))
     endpoints: set[str] = set()

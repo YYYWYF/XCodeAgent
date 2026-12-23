@@ -66,6 +66,7 @@ class TemplateReconcileDesiredTests(unittest.TestCase):
                     "appName": "订单中心",
                     "appIcon": "AppstoreOutlined",
                     "theme": {"primaryColor": "#6b3cf0"},
+                    "backendUrl": "http://127.0.0.1:8080",
                     "auth": {
                         "enable": True,
                         "authnSource": "yst",
@@ -94,4 +95,43 @@ class TemplateReconcileDesiredTests(unittest.TestCase):
                     "auth": {"enable": True, "yht": {"clientId": "000"}},
                     "authorization": {"enabled": False},
                 }
+            )
+
+    def test_projects_backend_url_by_engineering_type(self) -> None:
+        """未写 engineering（默认前后端）投影本地 8080，纯前端投影自定义后端域，拒绝写入 fullstack。"""
+
+        base = {
+            "appName": "订单中心",
+            "appIcon": "AppstoreOutlined",
+            "theme": {"primaryColor": "#6b3cf0"},
+            "auth": {"enable": False, "yht": {}},
+            "authorization": {"enabled": False},
+        }
+        fullstack = requested_config_from_application_config(base)
+        self.assertEqual(fullstack["applicationConfig"]["backendUrl"], "http://127.0.0.1:8080")
+        self.assertNotIn("frontendOnly", fullstack)
+
+        frontend = requested_config_from_application_config(
+            {**base, "engineering": {"type": "frontend", "backendSourceId": "ext-main", "backendUrl": "https://api.example.test:8443"}}
+        )
+        self.assertEqual(frontend["applicationConfig"]["backendUrl"], "https://api.example.test:8443")
+        self.assertIs(frontend["frontendOnly"], True)
+
+        with self.assertRaisesRegex(TemplateCapabilityError, "纯前端工程不支持启用"):
+            requested_config_from_application_config(
+                {
+                    **base,
+                    "engineering": {"type": "frontend", "backendSourceId": "ext-main", "backendUrl": "https://api.example.test:8443"},
+                    "auth": {"enable": True, "yht": {"clientId": "0", "privateKey": "1", "publicKey": "2", "centerPublicKey": "3"}},
+                }
+            )
+
+        with self.assertRaisesRegex(TemplateCapabilityError, "默认前后端不应写入该字段"):
+            requested_config_from_application_config(
+                {**base, "engineering": {"type": "fullstack", "backendUrl": ""}}
+            )
+
+        with self.assertRaisesRegex(TemplateCapabilityError, "后端域"):
+            requested_config_from_application_config(
+                {**base, "engineering": {"type": "frontend", "backendUrl": "ftp://invalid.test"}}
             )

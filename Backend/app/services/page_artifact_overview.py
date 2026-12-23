@@ -10,6 +10,7 @@ from app.services.page_artifact_tasks import page_tasks
 from app.services.feature_verification import SkippedVerification, current_verification
 from app.services.feature_verification_scope import verification_scope
 from app.services.development_prerequisite_overview import add_prerequisite_overview, development_flow_overview
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.workspace.content_artifacts import expand_materials
 from app.workspace.prd_documents import PrdBundle, read_prd
 
@@ -212,17 +213,20 @@ def page_artifact_overview(workspace_root: str, page_id: str) -> dict[str, Any]:
         overview.update(page_tasks(workspace, page_id))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         overview["issues"]["tasks"] = str(exc)
+    frontend_only = is_frontend_only_workspace(workspace)
     try:
         plan = _document(workspace, "plans/technical-plan.json")
         overview["endpoints"] = _endpoints(plan, page_id)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         overview["issues"]["endpoints"] = str(exc)
-        overview["issues"]["entities"] = "无法从关联接口确定实体。"
+        if not frontend_only:
+            overview["issues"]["entities"] = "无法从关联接口确定实体。"
     else:
-        try:
-            overview["entities"] = _entities(plan, overview["endpoints"])
-        except (ValueError, KeyError, TypeError) as exc:
-            overview["issues"]["entities"] = str(exc)
+        if not frontend_only:
+            try:
+                overview["entities"] = _entities(plan, overview["endpoints"])
+            except (ValueError, KeyError, TypeError) as exc:
+                overview["issues"]["entities"] = str(exc)
     try:
         overview["flow"] = development_flow_overview(workspace, overview, page_id, lifecycle)
     except (OSError, ValueError, TypeError, KeyError) as exc:

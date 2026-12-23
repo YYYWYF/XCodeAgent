@@ -291,6 +291,30 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         requirement_spec,
     )
     request = _technical_request(state)
+    inputs = state.get("technical_planning_inputs")
+    if inputs:
+        from app.services.planning_contracts import verify_contracts
+        from app.services.technical_planning_configuration import _validate_business_capabilities
+        from app.services.technical_planning_inputs import evidence
+        from app.workspace.planning_input_documents import planning_capabilities
+
+        # 重新读取已选中的结构；不让过期草稿或资源名称代替真实证据。
+        try:
+            config = technical_requirement["application_config"]
+            _validate_business_capabilities(config, state)
+            inputs = {**inputs, **planning_capabilities(config)}
+            if inputs["runiu"] and not inputs.get("usage", "").strip():
+                raise ValueError("请返回 API 契约步骤填写孺牛审批的使用位置和用途。")
+            if not inputs["runiu"]:
+                inputs.pop("usage", None)
+            resources = evidence(_technical_workspace(state), inputs)
+            groups = verify_contracts(
+                inputs, resources,
+                login=config["auth"]["enable"],
+                frontend_only=bool(inputs.get("frontendOnly")),
+            )
+        except ValueError as exc:
+            return _technical_generation_failure(state, [str(exc)], {})
     if request:
         technical_requirement = {
             **technical_requirement,
@@ -338,36 +362,24 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     # 整份重试仍保留原规划用于比较差异，但不把旧稿交给模型做增量修改。
     regenerate = operation is ApplicationPlanningOperation.REGENERATE
     direct_revision = not regenerate and (new_iteration_revision or edits_current_plan)
-    from app.workspace.technical_plan_documents import read_technical
-    # 上游页面有增删时也要携带旧 JSON，不能按空白应用重新生成。
-    legacy_base = None
-    legacy_digest = ""
-    if revision_base and not direct_revision:
-        path = current_technical_plan_json_path(state)
-        if path.is_file():
-            if not path.with_suffix(".md").exists():
-                document = read_technical(path)
-                if document.legacy_digest:
-                    legacy_base, legacy_digest = document.plan, document.legacy_digest
-        elif read_technical_plan_carryover(workspace) and not carryover_source(workspace):
-            legacy_base = revision_base
-    # 失败卡仅升级首稿策略；用户对已有规划的修改始终走修订路径。
     retry_active = state.get("technical_retry_active", "") if operation is ApplicationPlanningOperation.REPAIR else ""
-    if not direct_revision and not legacy_base and retry_active == "section":
-        technical_requirement["technical_retry_section"] = True
-    if legacy_base:
-        from app.agents.main.legacy_planning import revise_technical_json
-        plan, errors = revise_technical_json(state, technical_requirement, legacy_base, request, generation_fragments)
-        failed_candidate = None
+    if inputs:
+        from app.services.technical_planning_assembly import assemble_plan
+
+        # 逐接口产物汇总后的可审阅正文由最终规划生成，不能复用其他生成方式留下的旧稿。
+        generation_fragments.pop("source", None)
+        try:
+            plan = assemble_plan(technical_requirement, inputs, groups, resources)
+            plan = _attach_technical_plan_contracts(state, plan)
+            plan["confirmation_status"] = "pending_user_confirmation"
+        except (TypeError, ValueError) as exc:
+            return _technical_generation_failure(state, [str(exc)], generation_fragments)
+        errors, failed_candidate = [], None
     elif direct_revision:
-        # 交接与本轮修订均绑定原始字符，禁止把上一轮索引反排成新原文。
-        if new_iteration_revision:
-            source = carryover_source(workspace)
-        else:
-            document = read_technical(current_technical_plan_json_path(state))
-            source, legacy_digest = document.text, document.legacy_digest
-            if legacy_digest and document.plan != revision_base:
-                raise ValueError("旧版技术规划已变化，请重新发起修改。")
+        from app.workspace.technical_plan_documents import read_technical
+        # 用已保存的业务正文作为模型修订基线。
+        source = (carryover_source(workspace) if new_iteration_revision
+                  else read_technical(current_technical_plan_json_path(state)).text)
         plan, errors = generate_technical_plan_revision(
             state, technical_requirement, revision_base, request, source=source, output=generation_fragments,
             allow_clarification=edits_current_plan,
@@ -378,8 +390,12 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
             return _technical_generation_failure(state, errors, generation_fragments)
         failed_candidate = None
     else:
+        # 分章节重试仅适用于模型生成，已确认契约的汇总和当前规划修订各自处理失败。
+        if retry_active == "section":
+            technical_requirement["technical_retry_section"] = True
         if existing_plan and not upstream_refresh and not regenerate:
-            # 无明确修改要求的复核也必须用原文，避免因旧操作标记重新排版。
+            # 无明确修改要求的复核继续基于当前结构化规划。
+            from app.workspace.technical_plan_documents import read_technical
             generation_fragments["source"] = read_technical(current_technical_plan_json_path(state)).text
             technical_requirement["technical_plan_repair_source"] = generation_fragments["source"]
         plan, errors, failed_candidate = _generate_valid_technical_plan(
@@ -390,7 +406,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         # 只在真实业务纠错耗尽后升级。未生成候选或传输故障继续当前步骤。
         from app.services.planning_retry_strategy import next_retry
         strategy = retry_active
-        if not legacy_base and "repair_progress" in generation_fragments:
+        if "repair_progress" in generation_fragments:
             strategy = next_retry(retry_active, progressed=generation_fragments["repair_progress"],
                                   isolated=generation_fragments["repair_isolated"])
             hint = {"section": "重试将重做出错章节或片段。", "regenerate": "点击重试将重新生成整份技术规划。",
@@ -420,9 +436,6 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
             "clarification": _technical_generation_error_payload(errors),
             "timeline": ["technical_planning_generate"],
         }
-    # 模型生成可能耗时较长，旧文件发生变化时不能将新内容绑定到未经审阅的版本。
-    if legacy_digest and read_technical(current_technical_plan_json_path(state)).legacy_digest != legacy_digest:
-        raise ValueError("旧版技术规划已变化，请重新发起修改。")
     # 结果已经由生成/原子修订确定，基线只负责展示与现行开发删除记录。
     # 不做白名单、按页签合并、类型补回或模型候选兜底。
     candidate = preserve_deletion_records(existing_plan or baseline, plan)
@@ -430,9 +443,21 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     formal_path = technical_plan_json_path(state)
     deletion_baseline = (
         load_project_plan_json(formal_path)
-        if formal_path.is_file() or formal_path.with_suffix(".md").is_file() else read_technical_plan_carryover(workspace)
+        if formal_path.is_file() else read_technical_plan_carryover(workspace)
     )
     candidate = prune_unbased_deletions(candidate, deletion_baseline)
+    resource_review = None
+    if inputs:
+        from app.services.technical_planning_review import build_review
+        from app.workspace.technical_plan_documents import append_resource_review
+        from app.workspace.technical_plan_projection import business
+        from app.workspace.technical_plan_source import render_source
+
+        try:
+            resource_review = build_review(candidate, inputs, resources)
+            generation_fragments["source"] = append_resource_review(render_source(business(candidate)), resource_review)
+        except ValueError as exc:
+            return _technical_generation_failure(state, [str(exc)], generation_fragments)
     merged_with_status = technical_plan_revision_diff(baseline, candidate)
     # 只校验最终候选；不使用物化/修复返回值再次修改已核验的操作结果。
     try:
@@ -441,6 +466,8 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
     except (TypeError, ValueError) as exc:
         errors = [str(exc)]
     if errors:
+        if inputs:
+            return _technical_generation_failure(state, errors, generation_fragments)
         return {
             "phase": "technical_planning_generate",
             "status": "requires_user_input",
@@ -468,6 +495,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         "technical_plan": {},
         "project_plan": {},
         "technical_plan_candidate": candidate,
+        "technical_plan_resource_review": resource_review,
         "technical_plan_candidate_markdown": generation_fragments.get("source", ""),
         "technical_plan_candidate_sha256": candidate_sha256,
         "technical_plan_candidate_diff": merged_with_status,
@@ -492,6 +520,9 @@ def _technical_generation_failure(
 
     clarification = _technical_generation_error_payload(errors)
     clarification["message"] = "技术修订未完成，原草稿已保留，请核对修改要求及关联引用。"
+    if state.get("technical_planning_inputs"):
+        clarification["planningAssembly"] = True
+        clarification["message"] = "请核对本次规划。\n" + "\n".join(errors[:12])
     if clarify:
         clarification = build_ask_user_payload([
             AskUserQuestion(header=f"修改范围{index + 1}", question=question, type="text")
@@ -533,9 +564,6 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
     """按当前候选原子保存 TechnicalPlan 草稿，保留原用户确认门。"""
 
     candidate = state.get("technical_plan_candidate")
-    manuscript = state.get("technical_plan_candidate_markdown")
-    if not isinstance(manuscript, str) or not manuscript.strip():
-        raise ValueError("技术规划候选缺少原文，请重新生成。")
     if not isinstance(candidate, dict) or not candidate:
         raise ValueError("TechnicalPlan candidate 缺失，拒绝执行 commit。")
     # checkpoint 中已有当前候选，按该候选继续提交，不以旧摘要判断能否继续。
@@ -553,13 +581,16 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
     workspace = _technical_workspace(state)
     json_path = commit_technical_plan_document(
         state, candidate,
-        expected_sha256=candidate_sha256, text=manuscript,
+        expected_sha256=candidate_sha256, text=state.get("technical_plan_candidate_markdown") or None,
     )
     from app.workspace.technical_plan_documents import read_technical
     from pathlib import Path
     source = read_technical(Path(json_path))
     TechnicalPlanFragmentStore(workspace).clear(str(state.get("technical_plan_generation_input_sha256") or ""))
     from app.graph.nodes.planning import _planning_confirmation_payload
+    clarification = _planning_confirmation_payload(state, candidate)
+    if review := state.get("technical_plan_resource_review"):
+        clarification.update(planningAssembly=True, planningResourceReview=review)
 
     # 确认界面保留变更展示；下次修改直接读取当前磁盘计划，不保存输入一致性凭据。
     committed_plan = display_plan or candidate
@@ -569,7 +600,6 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
         # 确认界面读取的正式计划带本轮变更标记；校验 / 入库始终用剥离标记的候选。
         "technical_plan": committed_plan,
         "technical_plan_source_sha256": source.digest,
-        "technical_plan_edit_error": "",
         "technical_plan_diff": display_plan,
         "technical_plan_candidate_diff": {},
         "technical_plan_generation_input_sha256": "",
@@ -579,7 +609,8 @@ def technical_planning_commit(state: ProjectState) -> dict[str, Any]:
         "technical_plan_json_path": json_path,
         "project_plan_path": json_path,
         "project_plan_json_path": json_path,
-        "clarification": _planning_confirmation_payload(state, candidate),
+        "clarification": clarification,
+        "technical_plan_resource_review": None,
         "application_planning_recovery_boundary": _boundary_payload_for_state(
             {**state, "technical_plan": committed_plan},
             boundary=ApplicationPlanningRecoveryBoundary.ARTIFACT_COMMITTED,
@@ -616,6 +647,39 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
     }
     confirmed_plan = _attach_technical_plan_contracts(state, confirmed_plan)
     validation_errors = _project_plan_validation_errors(confirmed_plan, state)
+    if inputs := state.get("technical_planning_inputs"):
+        from app.services.planning_contracts import verify_contracts
+        from app.services.technical_planning_configuration import _validate_business_capabilities
+        from app.services.technical_planning_inputs import evidence
+        from app.workspace.planning_input_documents import planning_capabilities
+
+        # 正式确认前只核对证据是否仍有效，不再次调用模型。
+        try:
+            from app.services.application_config.repository import ApplicationConfigRepository
+
+            config = ApplicationConfigRepository(_technical_workspace(state)).load()
+            _validate_business_capabilities(config, state)
+            inputs = {**inputs, **planning_capabilities(config)}
+            if inputs["runiu"] and not inputs.get("usage", "").strip():
+                raise ValueError("请返回 API 契约步骤填写孺牛审批的使用位置和用途。")
+            if not inputs["runiu"]:
+                inputs.pop("usage", None)
+            resources = evidence(_technical_workspace(state), inputs)
+            from app.services.technical_planning_review import build_review
+            from app.workspace.plan_documents import technical_plan_draft_json_path
+            from app.workspace.technical_plan_documents import append_resource_review, read_technical
+
+            verify_contracts(
+                inputs, resources,
+                login=config["auth"]["enable"],
+                frontend_only=bool(inputs.get("frontendOnly")),
+            )
+            review = build_review(confirmed_plan, inputs, resources)
+            document = read_technical(technical_plan_draft_json_path(state))
+            if document.markdown != append_resource_review(document.text, review):
+                validation_errors.append("资源规划与当前配置或来源选择不一致，请重新生成规划。")
+        except ValueError as exc:
+            validation_errors.append(str(exc))
     # 确认动作只校验并提交当前版本，不是重新生成授权。任何失败都停在原生错误审阅门，
     # 只有用户提交修改意见才回到 begin/generate，避免内容每次稍变就绕过摘要去重。
     if validation_errors:
@@ -668,6 +732,7 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
         "application_planning_confirmation": confirmation,
         "revision_continuation": revision_continuation,
         "template_reconcile_pending": template_reconcile_pending,
+        "template_start_pending": True,
         # 确认成功，失败记录不再有约束意义，清空以免影响下一轮修订。
         "technical_plan_failed_confirm_sha256": [],
         "technical_plan_repair_errors": [],

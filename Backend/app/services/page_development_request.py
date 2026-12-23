@@ -10,6 +10,7 @@ from app.services.application_lifecycle import load_application_lifecycle
 from app.services.page_development_files import (
     page_build_record, page_development_flow, page_generation_candidates, page_pending_plan, page_scope,
 )
+from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.workspace.task_documents import load_confirmed_build_task_plan
 
 
@@ -122,6 +123,9 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
     if workflow_run_registry.workspace_active_runs(str(root)):
         raise ValueError("当前应用正在执行任务，请等待停止或完成后再开发其他页面或 API。")
     from app.branding import WORKSPACE_ARTIFACT_DIR
+    frontend_only = is_frontend_only_workspace(root)
+    if frontend_only and (request.endpointId or request.apiContractId):
+        raise ValueError("纯前端模式仅支持开发页面，不支持开发后端接口。")
     target_id = request.pageId or request.endpointId
     contract_id = request.apiContractId
     if request.pageId:
@@ -156,12 +160,17 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
                 raise ValueError("；".join(abandoned.errors) or "当前任务计划未能放弃。")
         update_development_stage_status(root, (DevelopmentArtifactTarget(type="endpoint", apiContractId=contract_id, endpointId=target_id)
              if contract_id else DevelopmentArtifactTarget(type="page", pageId=target_id)),
-            prerequisite_status="pending", unit_test_status="pending")
-        return "api_design_readiness_gate", {**restart_build_state_fields(), **clear_planning_projection(), **fields}
+            prerequisite_status="passed" if frontend_only else "pending", unit_test_status="pending")
+        restart_entry = "inspect_workspace" if frontend_only else "api_design_readiness_gate"
+        return restart_entry, {**restart_build_state_fields(), **clear_planning_projection(), **fields}
     flow = page_development_flow(root, target_id,
         progress.model_dump(by_alias=True) if progress else None, lifecycle, contract_id)
-    # 只按节点已保存的真实检查结论选择生成入口，不用其他步骤的位置代替通过事实。
-    generation_entry = "inspect_workspace" if progress and progress.prerequisite_status == "passed" else "api_design_readiness_gate"
+    # 只按节点已保存的真实检查结论选择生成入口；纯前端模式无需后端字段映射，直接进入工作区扫描。
+    generation_entry = (
+        "inspect_workspace"
+        if frontend_only or (progress and progress.prerequisite_status == "passed")
+        else "api_design_readiness_gate"
+    )
     from app.services.development_stage_status import reset_development_unit_test
     if request.action in {"confirm", "regenerate", "abandon", "revise"}:
         pending = page_pending_plan(root, target_id, contract_id)

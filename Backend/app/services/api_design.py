@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.services.api_schema_refs import resolve_body_schema
 import hashlib
 import json
 import math
@@ -170,7 +171,7 @@ def endpoint_api_fields(
     if request_ref:
         fields.extend(
             _schema_leaf_fields(
-                schemas.get(normalize_local_schema_ref(request_ref, contract_id=contract_id)),
+                resolve_body_schema(schemas, normalize_local_schema_ref(request_ref, contract_id=contract_id)),
                 schemas,
                 side="request",
                 location="request_body",
@@ -180,7 +181,7 @@ def endpoint_api_fields(
     if response_ref:
         fields.extend(
             _schema_leaf_fields(
-                schemas.get(normalize_local_schema_ref(response_ref, contract_id=contract_id)),
+                resolve_body_schema(schemas, normalize_local_schema_ref(response_ref, contract_id=contract_id)),
                 schemas,
                 side="response",
                 location="response_body",
@@ -1542,10 +1543,13 @@ def _schema_leaf_fields(
             matches = len(fields) + (nullable if path == prefix else 0)
             result.append(fields[0].model_copy(update={
                 "type": "|".join(dict.fromkeys(item.type for item in fields)),
-                "required": matches == len(alternatives) and all(item.required for item in fields),
+                "required": matches == len(alternatives) and all(item.required for item in fields)
+                and (path == prefix or not schema.get("nullable")),
                 "description": fields[0].description or (str(schema.get("description") or "") if path == prefix else ""),
             }))
         return result
+    # 可空容器可以整体为 null，子字段无需总是提交，标量本身仍按父对象的必填声明处理。
+    children_required = required and not schema.get("nullable")
     types = schema.get("type") if isinstance(schema.get("type"), list) else [schema.get("type")]
     if "array" in types:
         return _schema_leaf_fields(
@@ -1554,7 +1558,7 @@ def _schema_leaf_fields(
             side=side,
             location=location,
             prefix=f"{prefix}[]",
-            required=required,
+            required=children_required,
             visited_refs=visited_refs,
         )
     properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
@@ -1570,7 +1574,7 @@ def _schema_leaf_fields(
                     side=side,
                     location=location,
                     prefix=child_path,
-                    required=required and str(name) in required_names,
+                    required=children_required and str(name) in required_names,
                     visited_refs=visited_refs,
                 )
             )

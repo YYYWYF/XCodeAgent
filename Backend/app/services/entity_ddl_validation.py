@@ -93,6 +93,32 @@ def _validate_column(match: re.Match, field: dict[str, Any] | None) -> str:
     return sql_type
 
 
+def parse_planning_add_columns(sql: str, table_name: str, fields: list[dict]) -> dict[str, re.Match]:
+    """逐项消费单条 ALTER，仅允许计划中明确的 ADD COLUMN 可空列。"""
+    header = re.match(rf"ALTER\s+TABLE\s+({_IDENTIFIER})\s+", sql, re.I)
+    if not header or _identifier(header[1]) != table_name:
+        raise ValueError("ALTER TABLE 目标表与设计不一致。")
+    expected = {field["name"]: field for field in fields}
+    columns = {}
+    cursor = header.end()
+    while True:
+        add = re.compile(r"ADD\s+COLUMN\s+", re.I).match(sql, cursor)
+        col = _COLUMN.match(sql, add.end()) if add else None
+        if not col or col["required"] or col["default"] or col["collation"]:
+            raise ValueError("仅允许 ADD COLUMN 新增可空列，禁止其他变更。")
+        name = _identifier(col["name"])
+        if name not in expected or name in columns:
+            raise ValueError("新增列重复或超出表设计范围。")
+        _validate_column(col, expected[name])
+        columns[name] = col
+        separator = _SEPARATOR.match(sql, col.end())
+        if not separator:
+            if not re.fullmatch(r";?\s*", sql[col.end():]) or columns.keys() != expected.keys():
+                raise ValueError("新增列不完整或包含额外 SQL。")
+            return columns
+        cursor = separator.end()
+
+
 def parse_entity_ddl(sql: str, table_name: str) -> EntityDdlStructure:
     """识别单条建表语句及其声明，不调整原始 SQL 的换行或注释。"""
 

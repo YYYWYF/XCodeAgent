@@ -479,10 +479,8 @@ def _workflow_next_nodes(node_name: str, update: dict[str, Any]) -> list[str]:
             return []
         return ["product_planning"]
     if node_name == "technical_planning":
-        # 二次修改确认后的实际下一节点是 Template Reconcile。此处只负责
-        # AG-UI 时间线预测；若不投影 started 帧，前端会继续使用上一个
-        # technical_planning running 事件，错误地把模板更新显示为技术规划。
-        return ["template_reconcile"] if update.get("template_reconcile_pending") else []
+        # 确认规划后等待用户单独启动模板准备。
+        return []
     if node_name == "technical_planning_generate":
         # 只展示实际候选决定的后继，生成失败必须回原审阅门，不能假装开始提交。
         candidate = update.get("technical_plan_candidate")
@@ -497,7 +495,7 @@ def _workflow_next_nodes(node_name: str, update: dict[str, Any]) -> list[str]:
         # 与当前 Graph 的确认后路由一致；确认通过后不能再次投射生成加载态。
         if update.get("application_planning_review_route") == "technical_planning_begin":
             return ["technical_planning_begin"]
-        return ["template_reconcile"] if update.get("template_reconcile_pending") else []
+        return []
     if node_name == "technical_planning_commit":
         # 提交失败重试先回原生成入口，进度不能提前显示成等待确认。
         return ["technical_planning_begin"] if update.get("phase") == "technical_planning_begin" else ["technical_planning_review"]
@@ -655,6 +653,7 @@ def _public_workflow_state(
             "technical_plan_repair_errors",
             "technical_plan_repair_source_run_id",
             "technical_plan_generation_input_sha256",
+            "technical_planning_review_return",
         }
         and not (key.endswith("_path") and str(item).lower().endswith(".json"))
     }
@@ -1752,7 +1751,6 @@ def _workflow_visual_payload(
         "product_plan_path": result.get("product_plan_path"),
         "technical_plan": result.get("technical_plan"),
         "technical_plan_json_path": result.get("technical_plan_json_path"),
-        "technical_plan_edit_error": result.get("technical_plan_edit_error", ""),
         "project_plan": result.get("project_plan"),
         "pending_project_plan": result.get("pending_project_plan"),
         "project_plan_path": result.get("project_plan_path"),
@@ -1819,8 +1817,8 @@ def _workflow_confirmation_artifact(
             return None
         if document.digest != result["technical_plan_source_sha256"]:
             return None
-        return {"id": "technical_plan", "name": "technical-plan.md", "path": str(path.with_suffix(".md")),
-                "format": "markdown", "content": document.text, "sourceSha256": document.digest}
+        return {"id": "technical_plan", "name": "technical-plan.json", "path": str(path),
+                "format": "json", "sourceSha256": document.digest}
 
     artifact_contracts = {
         "requirement_document_confirmation": {
