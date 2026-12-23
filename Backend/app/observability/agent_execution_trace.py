@@ -25,7 +25,7 @@ from app.branding import (
 )
 from app.observability.model_stream_timing import ModelStreamTiming
 from app.observability.backend_log_redaction import LogRedactor
-from app.observability.build_instrumentation import current_build_attempt_identity
+from app.observability.build_instrumentation import bind_agent_trace_file, current_build_attempt_identity
 
 logger = logging.getLogger(__name__)
 _SECRET_KEY = re.compile(r"password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie", re.I)
@@ -315,7 +315,11 @@ def agent_execution_trace(
     start = time.monotonic()
     try:
         trace.start(workspace, tasks, invocation_id, agent_kind)
-        yield None if trace._failed else trace
+        if trace._failed:
+            yield None
+        else:
+            with bind_agent_trace_file(directory_name, filename):
+                yield trace
     except BaseException as exc:
         trace.finish(start, exc)
         raise

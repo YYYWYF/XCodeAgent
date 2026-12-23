@@ -120,6 +120,28 @@ def create_chat_model(
     # UserWarning（Parameters {'extra_body'} should be specified explicitly）。
     extra_body = dict(extra_model_kwargs) if extra_model_kwargs else None
 
+    callbacks = _model_callbacks(settings)
+    from app.observability.telemetry import enabled
+
+    openai_class = OpenCodeGoChatOpenAI if settings.model_opencode_go_headers_enabled else ChatOpenAI
+    anthropic_class = OpenCodeGoChatAnthropic if settings.model_opencode_go_headers_enabled else ChatAnthropic
+    sync_hooks = {"request": [check_model_request], "response": [guard_model_response]}
+    async_hooks = {"request": [check_async_model_request], "response": [guard_async_model_response]}
+    if enabled():
+        from app.agents.direct_model_observation import (
+            ObservedChatAnthropic, ObservedChatOpenAI,
+            ObservedOpenCodeGoChatAnthropic, ObservedOpenCodeGoChatOpenAI,
+            async_direct_headers_received, async_direct_request_started,
+            direct_headers_received, direct_request_started,
+        )
+
+        openai_class = ObservedOpenCodeGoChatOpenAI if settings.model_opencode_go_headers_enabled else ObservedChatOpenAI
+        anthropic_class = ObservedOpenCodeGoChatAnthropic if settings.model_opencode_go_headers_enabled else ObservedChatAnthropic
+        sync_hooks["request"].append(direct_request_started)
+        sync_hooks["response"].append(direct_headers_received)
+        async_hooks["request"].append(async_direct_request_started)
+        async_hooks["response"].append(async_direct_headers_received)
+
     if settings.model_provider == "anthropic":
         # Anthropic 原生协议：走 /v1/messages，使用 x-api-key + anthropic-version 鉴权
         # 注意 ChatAnthropic 的字段名与 ChatOpenAI 不同：anthropic_api_url / anthropic_api_key
@@ -132,12 +154,7 @@ def create_chat_model(
             anthropic_extra["thinking"] = extra_model_kwargs["thinking"]
         headers = {"anthropic-version": settings.anthropic_api_version}
         headers.update(settings.model_custom_headers)
-        model_class = (
-            OpenCodeGoChatAnthropic
-            if settings.model_opencode_go_headers_enabled
-            else ChatAnthropic
-        )
-        return model_class(
+        return anthropic_class(
             model=settings.model_api_name,
             anthropic_api_url=settings.model_base_url,
             anthropic_api_key=settings.model_api_key,
@@ -152,17 +169,12 @@ def create_chat_model(
             # 不匹配，chunk 被丢弃，最终返回空 messages 误报"未返回完整 JSON"。
             # model_output_log_enabled 只控制是否打印日志，不再复用为 streaming 开关。
             streaming=True,
-            callbacks=_model_callbacks(settings),
+            callbacks=callbacks,
             **anthropic_extra,
         )
 
     # OpenAI 兼容协议：走 /v1/chat/completions
-    model_class = (
-        OpenCodeGoChatOpenAI
-        if settings.model_opencode_go_headers_enabled
-        else ChatOpenAI
-    )
-    return model_class(
+    return openai_class(
         model=settings.model_api_name,
         base_url=settings.model_base_url,
         api_key=settings.model_api_key,
@@ -173,14 +185,14 @@ def create_chat_model(
         http_client=httpx.Client(
             trust_env=settings.model_trust_env,
             timeout=timeout,
-            event_hooks={"request": [check_model_request], "response": [guard_model_response]},
+            event_hooks=sync_hooks,
         ),
         http_async_client=httpx.AsyncClient(
             trust_env=settings.model_trust_env,
             timeout=timeout,
-            event_hooks={"request": [check_async_model_request], "response": [guard_async_model_response]},
+            event_hooks=async_hooks,
         ),
         streaming=True,
-        callbacks=_model_callbacks(settings),
+        callbacks=callbacks,
         extra_body=extra_body,
     )

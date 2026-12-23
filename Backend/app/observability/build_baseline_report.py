@@ -114,7 +114,7 @@ def _load_manifest(root):
 
 def _metric(row, key):
     """读取可选数值，保留未知。"""
-    return (row["data"]["metrics"] or {}).get(key)
+    return (row["data"].get("metrics") or {}).get(key)
 
 
 def _sum(values):
@@ -130,7 +130,7 @@ def _ratio(numerator, denominator):
 
 def _token(row, key):
     """只接受真实 Provider 用量。"""
-    model = row["data"]["model"] or {}
+    model = row["data"].get("model") or {}
     return model.get(key) if model.get("usage_source") == "provider" else None
 
 

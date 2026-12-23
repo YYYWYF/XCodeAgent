@@ -115,7 +115,9 @@ class DagPlanningObservationTests(PlanningAdapterFixture):
             parent = by_id[model["data"]["parent_span_id"]]
             self.assertEqual(parent["data"]["parent_span_id"], orchestration["data"]["span_id"])
             self.assertEqual(parent["data"]["status"], "completed")
-            self.assertEqual(model["context"]["extra"], {**parent["context"]["extra"], "model_round": 1})
+            model_extra = dict(model["context"]["extra"])
+            self.assertTrue(model_extra.pop("callback_run_id"))
+            self.assertEqual(model_extra, {**parent["context"]["extra"], "model_round": 1})
             self.assertEqual(model["data"]["model"]["total_tokens"], 7)
             self.assertIsNone(model["data"]["model"]["ttft_ms"])
         self.assertEqual({m["context"]["extra"]["attempt_id"] for m in models},

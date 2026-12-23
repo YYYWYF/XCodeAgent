@@ -10,6 +10,7 @@ from app.agents.workspace_scope import (
     create_workspace_backend,
     create_workspace_permissions,
 )
+from app.observability.build_instrumentation import record_prompt_sources
 from app.services.agent_memory_runtime import AGENT_MEMORY_VIRTUAL_PATH
 from app.services.builtin_skills import (
     BUILTIN_SKILLS_VIRTUAL_ROOT,
@@ -118,6 +119,7 @@ def create_frontend_agent(
         *(build_scope.control_tools() if build_scope else []),
     ]
     factory = (lambda **kwargs: create_guarded_frontend_agent(build_scope, **kwargs)) if build_scope else create_deep_agent
+    record_prompt_sources("system_prompt", system=base_system_prompt, skills=required_user_skills_prompt)
     return factory(
         name="frontend-generation-agent",
         model=model,

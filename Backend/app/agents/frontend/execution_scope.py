@@ -16,6 +16,7 @@ from app.agents.frontend.read_ledger import FrontendReadLedger
 from app.agents.frontend.retry_guard import FrontendRetryGuard
 from app.agents.frontend.step_checks import FrontendStepChecks
 from app.agents.frontend.task_packet import API, PAGE, SERVICE, SHARED, virtual_file
+from app.observability.build_instrumentation import record_frontend_fact
 from app.services.agent_memory_runtime import AGENT_MEMORY_VIRTUAL_PATH
 from app.services.builtin_skills import BUILTIN_SKILLS_VIRTUAL_ROOT, FRONTEND_ENGINEERING_SKILL_NAME
 from app.services.build_result_coordinator import task_report_condition_error
@@ -112,10 +113,14 @@ class FrontendTaskExecutionScope:
             self.revert_warned.clear()
             self.mutation_notice = None
 
-    def record(self, event: str, **fields: Any) -> None:
+    def record(self, event: str, *, observation=None, **fields: Any) -> None:
         """追踪步骤身份与权限决策，避免记录源码和模型提交的证据正文。"""
+        active = self.current or (self.packets[self.index] if self.index < len(self.packets) else {})
+        step_id = f"step_{self.step}" if self.step else None
+        record_frontend_fact(event, {"task_id": active.get("id"), "step_id": step_id,
+                                     "task_kind": active.get("kind")},
+                             {**fields, **observation} if observation else fields)
         if self.trace:
-            active = self.current or (self.packets[self.index] if self.index < len(self.packets) else {})
             try:
                 self.trace(event, run_id=self.run_id, task_id=active.get("id"), unit_id=active.get("unit_id"),
                            task_kind=active.get("kind"), step_id=f"step_{self.step}" if self.step else None,
@@ -129,6 +134,7 @@ class FrontendTaskExecutionScope:
         changed = before != after
         history = self.revisions.setdefault(key, deque(maxlen=3))
         reverted = False
+        repeated = changed and len(history) > 1 and history[-1] == before
         if changed:
             self.reads.invalidate(path)
             if not history or history[-1] != before:
@@ -142,6 +148,7 @@ class FrontendTaskExecutionScope:
         self.mutation_notice = {"changed": changed, "no_change": not changed,
                                 "revert_detected": reverted, "warn_revert": warning}
         self.record("frontend_file_mutation", virtual_path=path,
+                    observation={"frontend_step_repeated_edit_count": int(repeated)},
                     frontend_step_edit_count=int(changed),
                     frontend_step_no_change_edit_count=int(not changed),
                     frontend_step_revert_count=int(reverted))

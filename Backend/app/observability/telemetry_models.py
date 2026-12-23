@@ -67,6 +67,14 @@ class TelemetryContextExtra(OptionalTelemetryModel):
     repair: bool | None = None
     repair_round: Count | None = None
     model_round: Count | None = None
+    callback_run_id: str | None = None
+    callback_parent_run_id: str | None = None
+    agent_trace_file: str | None = None
+    step_id: str | None = None
+    tool_call_id: str | None = None
+    failure_category: str | None = None
+    tool_argument_fingerprint: str | None = None
+    task_dependency_ids: list[str] | None = None
     repair_close_reason: Literal[
         "additional_evidence", "unresolved_evidence", "invalid_result", "model_error", "result_recovered",
         "verified_diff_pending_retest", "unauthorized_diff"
@@ -83,9 +91,27 @@ class TelemetryMetrics(OptionalTelemetryModel):
     task_context_chars: Count | None = None
     task_context_bytes: Count | None = None
     initial_prompt_chars: Count | None = None
+    system_prompt_bytes: Count | None = None
+    skills_prompt_bytes: Count | None = None
+    engineering_prompt_bytes: Count | None = None
+    prompt_source_injections: Count | None = None
     initial_prompt_bytes: Count | None = None
     contract_reads: Count | None = None
     contract_bytes: Count | None = None
+    from_step: Count | None = None
+    to_step: Count | None = None
+    dependency_wait_ms: Count | None = None
+    dependency_ready_offset_ms: Count | None = None
+    ready_wait_ms: Count | None = None
+    tool_permission_denied: bool | None = None
+    duplicate_read: bool | None = None
+    duplicate_read_kind: Literal["exact", "covered", "new_range", "new_revision"] | None = None
+    frontend_read_repeated_covered_count: Count | None = None
+    frontend_step_edit_count: Count | None = None
+    frontend_step_repeated_edit_count: Count | None = None
+    frontend_step_no_change_edit_count: Count | None = None
+    frontend_step_revert_count: Count | None = None
+    tool_argument_bytes: Count | None = None
     tool_result_bytes: Count | None = None
     planned_tasks: Count | None = None
     completed_tasks: Count | None = None
@@ -125,6 +151,13 @@ class TelemetryActiveInterval(OptionalTelemetryModel):
     duration_ms: int | None = None
 
 
+class TelemetryInjectedToolResult(OptionalTelemetryModel):
+    """记录单个工具结果在供应商请求中的序列化大小。"""
+
+    tool_call_id: str
+    bytes: Count
+
+
 class TelemetryModelUsage(OptionalTelemetryModel):
     """描述一次模型调用的用量和流式耗时。"""
 
@@ -138,8 +171,8 @@ class TelemetryModelUsage(OptionalTelemetryModel):
     ttft_ms: int | None = None
     output_duration_ms: int | None = None
     model_transport: Literal["direct", "transmit"] | None = None
-    stream_observation_source: Literal["transmit_sse", "direct_sdk", "unavailable"] | None = None
-    stream_observation_status: Literal["multiple_client_attempts"] | None = None
+    stream_observation_source: Literal["transmit_sse", "direct_openai", "direct_anthropic", "direct_sdk", "unavailable"] | None = None
+    stream_observation_status: Literal["multiple_client_attempts", "sdk_attempts_hidden", "raw_protocol_unavailable"] | None = None
     streaming: bool | None = None
     transport_attempt_count: Count | None = None
     raw_first_chunk_ms: Count | None = None
@@ -157,6 +190,46 @@ class TelemetryModelUsage(OptionalTelemetryModel):
     callback_chunk_count: Count | None = None
     callback_effective_chunk_count: Count | None = None
     callback_last_effective_delta_ms: Count | None = None
+    callback_first_chunk_ms: Count | None = None
+    transport_start_ms: Count | None = None
+    transport_headers_received_ms: Count | None = None
+    transport_end_ms: Count | None = None
+    raw_last_content_delta_ms: Count | None = None
+    callback_first_content_delta_ms: Count | None = None
+    callback_last_content_delta_ms: Count | None = None
+    callback_content_chunk_count: Count | None = None
+    raw_content_chunk_count: Count | None = None
+    raw_last_reasoning_delta_ms: Count | None = None
+    callback_first_reasoning_delta_ms: Count | None = None
+    callback_last_reasoning_delta_ms: Count | None = None
+    callback_reasoning_chunk_count: Count | None = None
+    raw_reasoning_chunk_count: Count | None = None
+    raw_last_tool_call_delta_ms: Count | None = None
+    callback_first_tool_call_delta_ms: Count | None = None
+    callback_last_tool_call_delta_ms: Count | None = None
+    callback_tool_call_chunk_count: Count | None = None
+    raw_tool_call_chunk_count: Count | None = None
+    raw_last_tool_arguments_delta_ms: Count | None = None
+    callback_first_tool_arguments_delta_ms: Count | None = None
+    callback_last_tool_arguments_delta_ms: Count | None = None
+    callback_tool_arguments_chunk_count: Count | None = None
+    cached_write_input_tokens: Count | None = None
+    uncached_input_tokens: Count | None = None
+    requested_temperature: float | None = None
+    requested_max_output_tokens: Count | None = None
+    request_message_count: Count | None = None
+    request_message_bytes: Count | None = None
+    request_system_bytes: Count | None = None
+    request_history_bytes: Count | None = None
+    request_tool_message_bytes: Count | None = None
+    request_tool_schema_bytes: Count | None = None
+    requested_thinking_mode: Literal["enabled", "disabled", "adaptive"] | None = None
+    requested_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    request_prefix_fingerprint: str | None = None
+    context_change: Literal["initial", "append", "changed", "unchanged", "trimmed"] | None = None
+    cache_usage_status: Literal["complete", "partial", "unavailable"] | None = None
+    request_tool_results: list[TelemetryInjectedToolResult] | None = None
+    tool_call_ids: list[str] | None = None
     finish_reason: str | None = None
     reasoning_tokens: Count | None = None
     cached_input_tokens: Count | None = None
@@ -173,7 +246,9 @@ class ExecutionTraceData(OptionalTelemetryModel):
     started_at: str | None = None
     ended_at: str | None = None
     duration_ms: int | None = None
-    status: Literal["completed", "failed", "cancelled", "interrupted", "awaiting_user"] | None = None
+    status: Literal["completed", "failed", "cancelled", "interrupted", "awaiting_user", "denied"] | None = None
+    start_offset_ms: Count | None = None
+    end_offset_ms: Count | None = None
     active_intervals: list[TelemetryActiveInterval] | None = None
     model: TelemetryModelUsage | None = None
     metrics: TelemetryMetrics | None = None

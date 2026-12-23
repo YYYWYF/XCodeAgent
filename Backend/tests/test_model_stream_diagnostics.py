@@ -79,7 +79,8 @@ def journal(monkeypatch, tmp_path):
 
     monkeypatch.setattr(callback_module, "monotonic_ns", tick)
     monkeypatch.setattr(diagnostics, "monotonic_ns", tick)
-    trace = observe.BuildTrace({"run_id": "fixture-run"}, {}, workspace=str(tmp_path))
+    monkeypatch.setattr(diagnostics, "transport_clock_ns", lambda: clock["ns"])
+    trace = observe.BuildTrace({"run_id": "fixture-run"}, {}, workspace=str(tmp_path), started=0)
     root = observe.Span(trace, "build", "workflow", extra={"task_id": "fixture-task"})
     monkeypatch.setattr(
         callback_module, "start_model",
@@ -162,13 +163,18 @@ def test_transmit_writes_full_model_observation(journal, asynchronous, mode):
     data, = journal()
     assert data["status"] == "completed" and data["span_kind"] == "model"
     row = data["model"]
-    assert {key: row[key] for key in UNAVAILABLE_RAW_FIELDS} == {
+    expected = {
         "streaming": True, "transport_attempt_count": 1, "stream_observation_status": None,
         "raw_first_chunk_ms": 1, "raw_first_effective_delta_ms": 4, "raw_first_reasoning_delta_ms": 4,
         "raw_first_content_delta_ms": 14, "raw_first_tool_call_delta_ms": 8, "raw_first_tool_arguments_delta_ms": 10,
         "raw_last_effective_delta_ms": 16, "raw_chunk_count": 10, "raw_effective_chunk_count": 6,
         "raw_tool_arguments_chunk_count": 2, "raw_max_tool_arguments_delta_bytes": len(ARGUMENTS[12:].encode("utf-8")),
     }
+    assert all(row[key] == value for key, value in expected.items())
+    assert row["transport_start_ms"] <= row["transport_headers_received_ms"] <= row["raw_first_chunk_ms"]
+    assert row["raw_last_effective_delta_ms"] <= row["transport_end_ms"] <= data["duration_ms"]
+    assert row["raw_last_content_delta_ms"] == 16
+    assert row["raw_tool_call_chunk_count"] == 3
     assert row["model_transport"] == "transmit" and row["stream_observation_source"] == "transmit_sse"
     assert row["first_delta_type"] == "tool_call" and row["ttft_ms"] == 9
     assert row["callback_chunk_count"] == 9 and row["callback_effective_chunk_count"] == 5
@@ -271,6 +277,78 @@ def test_direct_openai_writes_callback_only(journal):
     assert (row["finish_reason"], row["reasoning_tokens"], row["cached_input_tokens"]) == ("stop", 2, 3)
 
 
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("entrypoint", ["stream", "invoke"])
+def test_observed_openai_sdk_conversion(journal, asynchronous, entrypoint):
+    """沿真实 SDK 的同步及异步调用验证思考至工具的原始时钟和标准终态。"""
+    from app.agents.direct_model_observation import (
+        ObservedOpenCodeGoChatOpenAI, async_direct_headers_received, async_direct_request_started,
+        direct_headers_received, direct_request_started,
+    )
+
+    def respond(request):
+        """发送合法协议增量，并确认原会话头和推理参数仍到达服务端。"""
+        assert request.headers["x-opencode-session"] == "fixture-thread"
+        body = json.loads(request.content)
+        assert body["thinking"] == {"type": "enabled"}
+        frames = [
+            _chunk({"role": "assistant"}),
+            _chunk({"reasoning_content": "private thinking"}),
+            _chunk({"tool_calls": [{"index": 0, "id": "tool-1", "type": "function",
+                                    "function": {"name": "lookup", "arguments": ""}}]}),
+            _chunk({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+            {"choices": [], "usage": {**USAGE, "prompt_cache_hit_tokens": 3, "prompt_cache_miss_tokens": 5}},
+        ]
+        output = "".join("data: " + json.dumps({"id": "fixture", "model": "fixture", **frame}) + "\n\n"
+                         for frame in frames)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=output + "data: [DONE]\n\n")
+
+    def config():
+        """使用工厂采用的 Callback，并开启测试用量尾帧。"""
+        return dict(model="fixture", api_key="fixture", base_url="https://fixture.invalid",
+                    callbacks=_model_callbacks(Settings(model_provider="openai", model_output_log_enabled=False)),
+                    stream_usage=True, streaming=True, max_tokens=128, extra_body={"thinking": {"type": "enabled"}})
+
+    runnable = {"configurable": {"thread_id": "fixture-thread"}}
+
+    async def consume():
+        """经异步客户端消费原生 Chat Completions SSE。"""
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond), event_hooks={
+            "request": [async_direct_request_started], "response": [async_direct_headers_received],
+        }) as client:
+            instance = ObservedOpenCodeGoChatOpenAI(**config(), http_async_client=client)
+            if entrypoint == "invoke":
+                return await instance.ainvoke("fixture", config=runnable)
+            chunks = [chunk async for chunk in instance.astream("fixture", config=runnable)]
+            return sum(chunks[1:], chunks[0])
+
+    if asynchronous:
+        result = asyncio.run(consume())
+    else:
+        with httpx.Client(transport=httpx.MockTransport(respond), event_hooks={
+            "request": [direct_request_started], "response": [direct_headers_received],
+        }) as client:
+            instance = ObservedOpenCodeGoChatOpenAI(**config(), http_client=client)
+            if entrypoint == "invoke":
+                result = instance.invoke("fixture", config=runnable)
+            else:
+                chunks = list(instance.stream("fixture", config=runnable))
+                result = sum(chunks[1:], chunks[0])
+    assert result.tool_calls[0]["id"] == "tool-1"
+    data, = journal()
+    row = data["model"]
+    assert row["stream_observation_source"] == "direct_openai"
+    assert row["transport_attempt_count"] == 1
+    assert row["raw_chunk_count"] == 6 and row["raw_reasoning_chunk_count"] == 1
+    assert row["raw_first_reasoning_delta_ms"] < row["raw_first_tool_call_delta_ms"]
+    assert row["raw_first_tool_call_delta_ms"] <= row["raw_first_tool_arguments_delta_ms"]
+    assert row["requested_thinking_mode"] == "enabled" and row["requested_max_output_tokens"] == 128
+    assert row["cached_input_tokens"] == 3 and row["uncached_input_tokens"] == 5
+    assert row["tool_call_ids"] == ["tool-1"]
+    assert row["ttft_ms"] + row["output_duration_ms"] == data["duration_ms"]
+
 def test_task_cancelled_before_first_frame_keeps_zero_counts(journal):
     """取消正在等待首帧的真实异步请求，保留观测次数并释放索引。"""
     entered = asyncio.Event()
@@ -316,7 +394,8 @@ def test_observation_categories_and_multiple_client_attempts(monkeypatch):
     raw.start_attempt(True)
     raw.observe_chunk(_chunk({"content": " ", "thinking": "private", "function_call": {"arguments": "{}"}}))
     fields = raw.fields(0)
-    assert fields["transport_attempt_count"] == fields["raw_chunk_count"] == 2
+    assert fields["transport_attempt_count"] == 2
+    assert fields["raw_chunk_count"] == 1
     assert fields["stream_observation_status"] == "multiple_client_attempts"
     assert fields["raw_effective_chunk_count"] == fields["raw_tool_arguments_chunk_count"] == 1
     assert fields["raw_first_content_delta_ms"] == fields["raw_first_reasoning_delta_ms"] == fields["raw_first_tool_call_delta_ms"] == 2
@@ -324,10 +403,10 @@ def test_observation_categories_and_multiple_client_attempts(monkeypatch):
     callback.observe("", ChatGenerationChunk(message=AIMessageChunk(content=" ", additional_kwargs={
         "reasoning_content": "private", "function_call": {"arguments": "{}"},
     })), 2_000_000)
-    assert callback.fields(0, True) == {
-        "first_delta_type": "mixed", "callback_chunk_count": 1,
-        "callback_effective_chunk_count": 1, "callback_last_effective_delta_ms": 2,
-    }
+    callback_fields = callback.fields(0, True)
+    assert callback_fields["first_delta_type"] == "mixed"
+    assert callback_fields["callback_effective_chunk_count"] == callback_fields["callback_tool_arguments_chunk_count"] == 1
+    assert callback_fields["callback_first_content_delta_ms"] == callback_fields["callback_first_reasoning_delta_ms"] == 2
 
 
 def test_telemetry_off_avoids_diagnostic_state_and_events(monkeypatch):
@@ -345,3 +424,111 @@ def test_telemetry_off_avoids_diagnostic_state_and_events(monkeypatch):
         model = _model(lambda request: _respond(request, [_chunk({"content": " "})]))
         assert "".join(message.content for message in model.stream("fixture")) == " "
     assert model.callbacks is None and observe.telemetry._pipeline is None
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_anthropic_native_sdk_events_and_cache(journal, asynchronous):
+    """原生 SDK 的消息首尾用量合并一次，缓存读写纳入规范化输入。"""
+    import httpx2
+
+    from app.agents.direct_model_observation import ObservedChatAnthropic
+
+    def respond(request):
+        """发送真实 Messages SSE 形状，包含独立签名帧及工具参数。"""
+        assert json.loads(request.content)["stream"]
+        frames = [
+            {"type": "message_start", "message": {
+                "id": "msg-fixture", "type": "message", "role": "assistant", "model": "fixture",
+                "content": [], "stop_reason": None, "stop_sequence": None,
+                "usage": {"input_tokens": 7, "output_tokens": 1, "cache_read_input_tokens": 3,
+                          "cache_creation_input_tokens": 2},
+            }},
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "thinking_delta", "thinking": "private thought"}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "signature_delta", "signature": "private signature"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1,
+             "content_block": {"type": "tool_use", "id": "tool-anthropic", "name": "lookup", "input": {}}},
+            {"type": "content_block_delta", "index": 1,
+             "delta": {"type": "input_json_delta", "partial_json": "{}"}},
+            {"type": "content_block_stop", "index": 1},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+             "usage": {"output_tokens": 5}},
+            {"type": "message_stop"},
+        ]
+        body = "".join(f"event: {frame['type']}\n" + "data: " + json.dumps(frame) + "\n\n" for frame in frames)
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+    callbacks = _model_callbacks(Settings(model_provider="anthropic", model_output_log_enabled=False))
+    options = dict(model="fixture", api_key="fixture", base_url="https://fixture.invalid",
+                   callbacks=callbacks, streaming=True, max_tokens=128)
+
+    async def consume():
+        """异步 SDK 同时覆盖实际原生使用量转换。"""
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            instance = ObservedChatAnthropic(**options, http_async_client=client)
+            return await instance.ainvoke("fixture")
+
+    if asynchronous:
+        result = asyncio.run(consume())
+    else:
+        with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
+            instance = ObservedChatAnthropic(**options, http_client=client)
+            result = instance.invoke("fixture")
+    assert result.tool_calls[0]["id"] == "tool-anthropic"
+    data, = journal()
+    row = data["model"]
+    assert row["stream_observation_source"] == "direct_anthropic"
+    assert row["stream_observation_status"] == "sdk_attempts_hidden"
+    assert row["raw_chunk_count"] == 10 and row["raw_effective_chunk_count"] == 3
+    assert row["raw_reasoning_chunk_count"] == row["raw_tool_arguments_chunk_count"] == 1
+    assert (row["input_tokens"], row["output_tokens"], row["total_tokens"]) == (12, 5, 17)
+    assert (row["uncached_input_tokens"], row["cached_input_tokens"], row["cached_write_input_tokens"]) == (7, 3, 2)
+
+
+def test_openai_structured_sdk_stream_supplements_without_inflating_raw(journal):
+    """结构化响应仍走 SDK 原生解析，终态补全不增加原始帧数。"""
+    from pydantic import BaseModel
+
+    from app.agents.direct_model_observation import (
+        ObservedChatOpenAI, direct_headers_received, direct_request_started,
+    )
+
+    class Result(BaseModel):
+        """本地合成结果。"""
+
+        value: int
+
+    def respond(request):
+        """复用原 JSON Schema 参数和 OpenAI 原生协议帧。"""
+        payload = json.loads(request.content)
+        assert payload["response_format"]["type"] == "json_schema"
+        frames = [
+            _chunk({"role": "assistant", "content": ""}),
+            _chunk({"content": '{"value":'}),
+            _chunk({"content": "42}"}),
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": USAGE},
+        ]
+        body = "".join("data: " + json.dumps({
+            "id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "fixture", **frame,
+        }) + "\n\n" for frame in frames)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body + "data: [DONE]\n\n")
+
+    with httpx.Client(transport=httpx.MockTransport(respond), event_hooks={
+        "request": [direct_request_started], "response": [direct_headers_received],
+    }) as client:
+        instance = ObservedChatOpenAI(
+            model="fixture", api_key="fixture", base_url="https://fixture.invalid",
+            callbacks=_model_callbacks(Settings(model_provider="openai", model_output_log_enabled=False)),
+            streaming=True, stream_usage=True, http_client=client,
+        )
+        result = instance.with_structured_output(Result, method="json_schema").invoke("fixture")
+    assert result == Result(value=42)
+    data, = journal()
+    assert data["model"]["raw_chunk_count"] == 5
+    assert data["model"]["raw_effective_chunk_count"] == 2
+    assert data["model"]["transport_attempt_count"] == 1

@@ -14,6 +14,7 @@ from app.agents.tool_activity_stream import (
     invoke_agent_with_tool_activity,
 )
 from app.config import Settings
+from app.observability.build_instrumentation import bind_agent_tasks
 from app.services.api_design import validate_runiu_design_source
 from app.services.build_result_coordinator import create_agent_task_results
 from app.services.build_task_retry_queue import build_task_retry_advice_prompt
@@ -45,9 +46,11 @@ def _invoke_live_data_source_agent(
         project_plan=project_plan,
         workspace_snapshot=workspace_snapshot,
         tasks=tasks,
-        controller_workspace=workspace if SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME in builtin_skill_names else None,
+        controller_workspace=(
+            workspace if SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME in builtin_skill_names else None
+        ),
     ) + build_task_retry_advice_prompt(tasks)
-    with data_source_trace(workspace=workspace, tasks=tasks) as trace:
+    with bind_agent_tasks(tasks), data_source_trace(workspace=workspace, tasks=tasks) as trace:
         return invoke_agent_with_tool_activity(
             agent,
             {"messages": [{"role": "user", "content": prompt}]},

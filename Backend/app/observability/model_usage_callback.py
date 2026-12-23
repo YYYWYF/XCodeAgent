@@ -9,6 +9,7 @@ from app.observability.model_stream_diagnostics import (
     UNAVAILABLE_RAW_FIELDS, CallbackStreamObservation, RawStreamObservation,
 )
 from app.observability.model_stream_timing import ModelStreamTiming
+from app.observability.model_request_observation import safe_tool_id
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import BaseMessageChunk
@@ -51,16 +52,29 @@ def _detail_counts(usage):
     for field, normalized, key, raw_sections in (
         ("reasoning_tokens", "output_token_details", "reasoning", ("completion_tokens_details", "output_tokens_details")),
         ("cached_input_tokens", "input_token_details", "cache_read", ("prompt_tokens_details", "input_tokens_details")),
+        ("cached_write_input_tokens", "input_token_details", "cache_creation", ()),
+        ("uncached_input_tokens", "", "", ()),
     ):
         raw_key = "reasoning_tokens" if field == "reasoning_tokens" else "cached_tokens"
-        candidates = [usage.get(field), usage.get("cache_read_input_tokens") if field == "cached_input_tokens" else None]
+        candidates = [usage.get(field)]
+        if field == "cached_input_tokens":
+            candidates.extend((usage.get("cache_read_input_tokens"), usage.get("prompt_cache_hit_tokens"),
+                               usage.get("cached_tokens")))
+        elif field == "cached_write_input_tokens":
+            candidates.append(usage.get("cache_creation_input_tokens"))
+        elif field == "uncached_input_tokens":
+            candidates.append(usage.get("prompt_cache_miss_tokens"))
         for section in raw_sections:
             details = usage.get(section)
             if isinstance(details, dict):
                 candidates.append(details.get(raw_key))
         details = usage.get(normalized)
         if isinstance(details, dict):
-            candidates.extend(details.get(prefix + key) for prefix in ("", "priority_", "flex_"))
+            tier_counts = [details.get(prefix + key) for prefix in ("priority_", "flex_")]
+            if field == "cached_write_input_tokens":
+                tier_counts = [details.get(tier) for tier in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")]
+            tier_counts = [count for count in tier_counts if type(count) is int and count >= 0]
+            candidates.extend((sum(tier_counts) if tier_counts else None, details.get(key)))
         value = next((count for count in candidates if type(count) is int and count >= 0), None)
         if value is not None:
             result[field] = value
@@ -81,6 +95,47 @@ def _terminal_details(response):
     reason = (info.get("finish_reason") or metadata.get("finish_reason")
               or info.get("stop_reason") or metadata.get("stop_reason"))
     return details, reason if isinstance(reason, str) and reason else None, message
+
+
+def _raw_usage(raw, provider):
+    """标准化供应商原始用量；Anthropic 原始 input 不含缓存读取和写入。"""
+    if provider != "anthropic":
+        return raw
+    source = dict(raw)
+    base = raw.get("input_tokens")
+    if type(base) is int:
+        source["input_tokens"] = base + sum(raw.get(key, 0) for key in (
+            "cache_read_input_tokens", "cache_creation_input_tokens",
+        ))
+        if type(raw.get("output_tokens")) is int:
+            source["total_tokens"] = source["input_tokens"] + raw["output_tokens"]
+    return source
+
+
+def _capture_context(current, ended_ns):
+    """只在同一父尝试串行发起相邻模型调用时比较消息序列。"""
+    span = current.span
+    raw = current.raw
+    if raw is None or raw.request_digest is None:
+        return
+    history_key = (span.parent, span.extra.get("attempt_id"))
+    sequence = raw.request_digest
+    with span.trace.lock:
+        previous = span.trace.model_contexts.get(history_key)
+        # 并行先发后结束时不能用更晚调用充当前序。
+        if previous is not None and previous[0] < span.started < previous[1]:
+            span.trace.model_contexts[history_key] = (span.started, ended_ns, sequence)
+            return
+        if previous is not None and previous[0] >= span.started:
+            return
+        if len(span.trace.model_contexts) < 128 or previous is not None:
+            span.trace.model_contexts[history_key] = (span.started, ended_ns, sequence)
+    old = previous[2] if previous else None
+    raw.request_fields["context_change"] = (
+        "initial" if old is None else "unchanged" if sequence == old else
+        "append" if sequence[:len(old)] == old else "trimmed" if sequence and old[-len(sequence):] == sequence
+        else "changed"
+    )
 
 
 def transmit_request_id(context):
@@ -130,6 +185,12 @@ class BuildModelUsageCallback(BaseCallbackHandler):
             current = self.inflight.get(run_id)
             return current.raw if current is not None else None
 
+    def direct_observation(self, run_id):
+        """按真实 Callback Run ID 获取直连 SDK 观测对象。"""
+        with self.lock:
+            current = self.inflight.get(run_id)
+            return current.raw if current is not None else None
+
     def _forget_request(self, current, run_id):
         """在已有锁中清理请求索引，包括异常、取消和上限淘汰。"""
         if current.request_id is not None:
@@ -144,9 +205,13 @@ class BuildModelUsageCallback(BaseCallbackHandler):
             span = start_model()
             if span is None:
                 return
-            raw = RawStreamObservation() if self.transport == "transmit" else None
+            span.extra["callback_run_id"] = str(run_id)
+            parent_id = kwargs.get("parent_run_id")
+            if parent_id is not None:
+                span.extra["callback_parent_run_id"] = str(parent_id)
+            raw = RawStreamObservation()
             request_id = None
-            if raw is not None and kwargs.get("batch_size", 1) == 1:
+            if self.transport == "transmit" and kwargs.get("batch_size", 1) == 1:
                 request_id = transmit_request_id((kwargs.get("invocation_params") or {}).get("_transmit_context"))
             with self.lock:
                 previous = self.inflight.get(run_id)
@@ -231,8 +296,14 @@ class BuildModelUsageCallback(BaseCallbackHandler):
     def _publish(self, current, response, status, ended_ns):
         """锁外提交唯一终态，所有耗时共享同一结束时间。"""
         span = current.span
+        raw_usage = current.raw.raw_usage if current.raw is not None else {}
         try:
-            usage = _usage(response, self.provider, self.name, current.stream_usage)
+            snapshot = _raw_usage(raw_usage, self.provider)
+            if self.provider == "anthropic":
+                # 原生 SDK 的累计 usage 首尾可能只传其中一部分。
+                complete = all(key in snapshot for key in ("input_tokens", "output_tokens", "total_tokens"))
+                snapshot = snapshot if status == "completed" and complete else None
+            usage = _usage(response, self.provider, self.name, snapshot or current.stream_usage)
         except Exception:
             usage = _usage(None, self.provider, self.name)
         duration = (ended_ns - span.started) // 1_000_000
@@ -249,12 +320,45 @@ class BuildModelUsageCallback(BaseCallbackHandler):
                 and not isinstance(message, BaseMessageChunk)):
             streaming = False
         source = "direct_sdk" if self.transport == "direct" else "unavailable"
-        if current.raw is not None and raw_fields["streaming"]:
-            source = "transmit_sse"
+        raw = current.raw
+        if raw is not None:
+            if self.transport == "transmit" and raw_fields["streaming"]:
+                source = "transmit_sse"
+            elif self.transport == "direct" and (raw.protocol_observed or raw.attempts and raw.protocol_supported):
+                source = "direct_anthropic" if self.provider == "anthropic" else "direct_openai"
+            elif not raw.protocol_supported:
+                raw_fields["stream_observation_status"] = "raw_protocol_unavailable"
+            if self.provider == "anthropic" and raw.attempts == 1:
+                raw_fields["stream_observation_status"] = "sdk_attempts_hidden"
+            _capture_context(current, ended_ns)
+            usage.update(raw.request_fields)
         usage.update(raw_fields, model_transport=self.transport, stream_observation_source=source,
-                     streaming=streaming, finish_reason=reason, reasoning_tokens=None, cached_input_tokens=None)
+                     streaming=streaming, finish_reason=reason or (raw.reason if raw else None),
+                     reasoning_tokens=None, cached_input_tokens=None, cached_write_input_tokens=None,
+                     uncached_input_tokens=None)
         usage.update(current.callback.fields(span.started, streaming))
         usage.update(details)
         usage.update(current.stream_details or {})
+        usage.update(_detail_counts(raw_usage))
+        if self.provider == "anthropic" and type(raw_usage.get("input_tokens")) is int:
+            usage["uncached_input_tokens"] = raw_usage["input_tokens"]
+        read, written, miss = (usage[key] for key in (
+            "cached_input_tokens", "cached_write_input_tokens", "uncached_input_tokens"
+        ))
+        total = usage["input_tokens"]
+        if miss is None and read is not None and total is not None and 0 <= read <= total:
+            if self.provider != "anthropic":
+                miss = total - read
+                usage["uncached_input_tokens"] = miss
+            elif written is not None and read + written <= total:
+                miss = total - read - written
+                usage["uncached_input_tokens"] = miss
+        usage["cache_usage_status"] = (
+            "complete" if all(value is not None for value in (total, read, written, miss))
+            else "partial" if any(value is not None for value in (read, written, miss)) else "unavailable"
+        )
+        if message is not None:
+            usage["tool_call_ids"] = [identifier for call in getattr(message, "tool_calls", ())[:16]
+                                      if (identifier := safe_tool_id(call.get("id"))) is not None]
         finish(span, "cancelled" if status != "completed" and _is_cancelled(span) else status,
                model=usage, ended_ns=ended_ns)

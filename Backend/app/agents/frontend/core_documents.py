@@ -11,6 +11,7 @@ from app.agents.frontend.execution_scope import (
 )
 from app.agents.frontend.file_backend import FILE_ACCESS
 from app.agents.frontend.retry_guard import FrontendTaskRetryExhausted
+from app.observability.build_instrumentation import record_prompt_sources
 from app.services.run_workers import RunCancelledError
 
 CORE_DOCUMENTS = (FRONTEND_ENGINEERING_DOC, FRONTEND_TEMPLATE_AGENTS_DOC)
@@ -119,6 +120,12 @@ class FrontendCoreDocuments:
     def commit(self):
         """在实际模型请求通过上下文门禁后登记，正文不进入读取观测。"""
         scope = self.scope
+        if all(path in self.pending for path in CORE_DOCUMENTS):
+            record_prompt_sources(
+                "core_document_injection",
+                skills=self.pending[CORE_DOCUMENTS[0]][2],
+                engineering=self.pending[CORE_DOCUMENTS[1]][2],
+            )
         for path, (physical, version, body, reused) in self.pending.items():
             key = (scope.current["id"], path)
             if reused and key in scope.core_docs_read:

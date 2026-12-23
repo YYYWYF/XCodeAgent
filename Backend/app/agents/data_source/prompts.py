@@ -6,15 +6,17 @@ import json
 from typing import Any
 
 from app.agents.data_source.prompt_context import execution_task_packet
-from app.agents.data_source.workspace_context import backend_servlet_context_path, backend_workspace_context
-from app.observability.build_instrumentation import record_prompt
+from app.agents.data_source.workspace_context import (
+    backend_servlet_context_path,
+    backend_workspace_context,
+)
+from app.observability.build_instrumentation import record_prompt, record_prompt_sources
 from app.services.builtin_skills import (
     SPRINGBOOT_BACKEND_BOOTSTRAP_SKILL_NAME,
     SPRINGBOOT_BACKEND_BUSINESS_SKILL_NAME,
     SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME,
     SPRINGBOOT_BACKEND_FOUNDATION_SKILL_NAME,
 )
-
 
 DATA_SOURCE_SYSTEM_PROMPT = """You are a Java Backend Development Agent using Java 8, Spring Boot, and Maven.
 Implement the provided tasks and implementation contracts by reading relevant code
@@ -62,10 +64,14 @@ def data_source_system_prompt(
         for skill_name, prompt in _STAGE_PROMPTS.items()
         if skill_name in builtin_skill_names
     ]
+    system_prompt = "\n\n".join(
+        part for part in (DATA_SOURCE_SYSTEM_PROMPT, *stage_prompts) if part
+    )
+    record_prompt_sources(
+        "system_prompt", system=system_prompt, skills=required_user_skills_prompt
+    )
     return "\n\n".join(
-        part
-        for part in (DATA_SOURCE_SYSTEM_PROMPT, *stage_prompts, required_user_skills_prompt)
-        if part
+        part for part in (system_prompt, required_user_skills_prompt) if part
     )
 
 
@@ -78,14 +84,14 @@ def data_source_generation_prompt(
 ) -> str:
     """集中生成任务执行规则，并保留完整工作区上下文、任务包和结果协议。"""
 
-    task_packets = [
-        execution_task_packet(project_plan, task)
-        for task in tasks
-    ]
+    task_packets = [execution_task_packet(project_plan, task) for task in tasks]
     workspace_context = backend_workspace_context(workspace_snapshot)
     if controller_workspace:
-        workspace_context["backend_servlet_context_path"] = backend_servlet_context_path(
-            controller_workspace, workspace_context["backend_working_directory"],
+        workspace_context["backend_servlet_context_path"] = (
+            backend_servlet_context_path(
+                controller_workspace,
+                workspace_context["backend_working_directory"],
+            )
         )
     task_text = json.dumps(task_packets, ensure_ascii=False, indent=2)
     workspace_text = json.dumps(workspace_context, ensure_ascii=False, indent=2)

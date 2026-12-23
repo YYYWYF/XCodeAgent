@@ -187,10 +187,15 @@ class ModelTransmitClient:
             with httpx.Client(**self._options(timeout), event_hooks={
                 "request": [check_model_request], "response": [guard_model_response],
             }) as client:
-                streaming = observation is not None and payload["forwardedProps"]["modelInference"]["request"]["stream"]
+                streaming = False
                 if observation is not None:
+                    request = payload["forwardedProps"]["modelInference"]["request"]
+                    streaming = request["stream"]
+                    observation.request(request, streaming=streaming)
                     observation.start_attempt(streaming)
                 with connect_sse(client, "POST", path, json=payload) as source:
+                    if observation is not None:
+                        observation.headers()
                     if source.response.is_error:
                         source.response.read()
                     self._check_http(source.response, error_name=state.error_name)
@@ -204,6 +209,9 @@ class ModelTransmitClient:
         except (httpx.HTTPError, ValueError) as exc:
             raise ModelTransmitError("模型转发连接或事件读取失败", code="MODEL_TRANSMIT_TRANSPORT_ERROR",
                                      retryable=True) from exc
+        finally:
+            if observation is not None:
+                observation.end()
 
     async def aiterate(self, path: str, payload: dict[str, Any], *, timeout: float = 120,
                        result_name: str = "model-inference.result",
@@ -214,10 +222,15 @@ class ModelTransmitClient:
             async with httpx.AsyncClient(**self._options(timeout), event_hooks={
                 "request": [check_async_model_request], "response": [guard_async_model_response],
             }) as client:
-                streaming = observation is not None and payload["forwardedProps"]["modelInference"]["request"]["stream"]
+                streaming = False
                 if observation is not None:
+                    request = payload["forwardedProps"]["modelInference"]["request"]
+                    streaming = request["stream"]
+                    observation.request(request, streaming=streaming)
                     observation.start_attempt(streaming)
                 async with aconnect_sse(client, "POST", path, json=payload) as source:
+                    if observation is not None:
+                        observation.headers()
                     if source.response.is_error:
                         await source.response.aread()
                     self._check_http(source.response, error_name=state.error_name)
@@ -231,6 +244,9 @@ class ModelTransmitClient:
         except (httpx.HTTPError, ValueError) as exc:
             raise ModelTransmitError("模型转发连接或事件读取失败", code="MODEL_TRANSMIT_TRANSPORT_ERROR",
                                      retryable=True) from exc
+        finally:
+            if observation is not None:
+                observation.end()
 
     def model_info(self, *, timeout: float = 120) -> dict[str, Any]:
         """首次真正调用时查询并缓存公开信息，构造和导入过程不访问网络。"""

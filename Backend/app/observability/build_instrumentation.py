@@ -18,8 +18,11 @@ from langgraph.config import get_config
 
 from app.agents.model_business_context import current_model_context
 from app.observability import telemetry
+from app.observability.model_request_observation import observation_digest, safe_tool_id, serialized_size
 from app.services.workspace_process_registry import workspace_process_registry
 
+_agent_tasks = ContextVar("telemetry_agent_tasks", default=None)
+_detail_file = ContextVar("agent_trace_file", default=None)
 _scope = ContextVar("build_telemetry_span", default=None)
 _SUCCESS = {"completed", "already_satisfied"}
 
@@ -37,6 +40,11 @@ class BuildTrace:
     lock: Lock = field(default_factory=Lock)
     business_stage: str = "build"
     workspace: str | None = None
+    started: int = field(default_factory=monotonic_ns)
+    model_contexts: dict = field(default_factory=dict)
+    ready_at: dict = field(default_factory=dict)
+    pending_at: dict = field(default_factory=dict)
+    steps: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -53,6 +61,7 @@ class Span:
     started: int = field(default_factory=monotonic_ns)
     node_name: str = "build"
     started_at: str | None = None
+    facts: dict = field(default_factory=dict)
 
 
 def _start(name, kind, extra=None):
@@ -62,8 +71,18 @@ def _start(name, kind, extra=None):
         if parent is None:
             return None
         operation = current_model_context({}).get("business_operation") or parent.operation
-        return Span(parent.trace, name, kind, parent.span_id,
-                    {**parent.extra, **(extra or {})}, operation,
+        identity = dict(parent.extra)
+        batch = _agent_tasks.get()
+        if batch is not None:
+            identity.update(task_id=None, attempt_id=None, task_ids=batch or None)
+        identity.update(extra or {})
+        if detail_file := _detail_file.get():
+            identity["agent_trace_file"] = detail_file
+        with parent.trace.lock:
+            step = parent.trace.steps.get(identity.get("attempt_id"))
+        if step is not None:
+            identity["step_id"] = step
+        return Span(parent.trace, name, kind, parent.span_id, identity, operation,
                     node_name=parent.node_name,
                     started_at=_check_span_time() if parent.started_at else None)
     except Exception:
@@ -79,6 +98,8 @@ def finish(span, status, *, metrics=None, model=None, timed=True, ended_ns=None)
         if span.parent is not None:
             with trace.lock:
                 trace.spans[span.kind] += 1
+        end = monotonic_ns() if ended_ns is None else ended_ns
+        metrics = {**span.facts, **(metrics or {})} if span.facts else metrics
         telemetry.publish({
             "producer": {"source": "backend"},
             "identity": trace.identity,
@@ -89,7 +110,9 @@ def finish(span, status, *, metrics=None, model=None, timed=True, ended_ns=None)
             "data": {
                 "trace_id": trace.trace_id, "span_id": span.span_id,
                 "parent_span_id": span.parent, "span_kind": span.kind, "run_name": span.name,
-                "duration_ms": ((monotonic_ns() if ended_ns is None else ended_ns) - span.started) // 1_000_000 if timed else None,
+                "duration_ms": (end - span.started) // 1_000_000 if timed else None,
+                "start_offset_ms": (span.started - trace.started) // 1_000_000 if timed else None,
+                "end_offset_ms": (end - trace.started) // 1_000_000 if timed else None,
                 "status": status, "metrics": metrics, "model": model,
                 **({"started_at": span.started_at, "ended_at": _check_span_time()} if span.started_at else {}),
             },
@@ -168,6 +191,7 @@ def observe_build(action):
             trace = BuildTrace(
                 {"project_id": state.get("project_id") or metadata.get("project_id"),
                  "run_id": state.get("active_run_id") or metadata.get("run_id"),
+                 "thread_id": state.get("active_thread_id") or metadata.get("thread_id"),
                  "operation_id": state.get("operation_id") or metadata.get("operation_id")},
                 {"experiment_tag": os.getenv("DEVAGENTSTUDIO_OBSERVABILITY_EXPERIMENT", "default"),
                  "scenario_id": os.getenv("DEVAGENTSTUDIO_OBSERVABILITY_SCENARIO", "default")},
@@ -253,6 +277,83 @@ def _task_status(results):
     return "failed"
 
 
+@contextmanager
+def bind_agent_tasks(tasks):
+    """批次仅记录真实任务列表，不把整批模型或工具成本归给其中一个任务。"""
+    if _scope.get() is None or len(tasks) <= 1:
+        yield
+        return
+    task_ids = [safe_tool_id(task.get("id")) for task in tasks] if len(tasks) <= 48 else []
+    if None in task_ids:
+        task_ids = []
+    token = _agent_tasks.set(task_ids)
+    try:
+        yield
+    finally:
+        _agent_tasks.reset(token)
+
+
+@contextmanager
+def bind_agent_trace_file(directory, filename):
+    """向量化片段传播现有详细日志相对路径，独立于详细事件写入。"""
+    if _scope.get() is None:
+        yield
+        return
+    token = _detail_file.set(f".devagentstudio/runtime/{directory}/{filename}")
+    try:
+        yield
+    finally:
+        _detail_file.reset(token)
+
+
+def record_ready_tasks(pending, ready):
+    """在调度器过滤文件冲突和当前容量前登记依赖已满足的时间。"""
+    span = _scope.get()
+    if span is None:
+        return
+    try:
+        now = monotonic_ns()
+        with span.trace.lock:
+            for task in pending:
+                span.trace.pending_at.setdefault(task["id"], now)
+            for task in ready:
+                span.trace.ready_at.setdefault(task["id"], now)
+    except Exception:
+        pass
+
+
+def record_frontend_fact(event, identity, fields):
+    """从业务事件获取固定步骤、文件变更和权限事实，只记录安全的枚举及计数。"""
+    parent = _scope.get()
+    if parent is None:
+        return
+    try:
+        if event == "frontend_step_transition":
+            with parent.trace.lock:
+                attempt = parent.extra.get("attempt_id")
+                if attempt is not None:
+                    parent.trace.steps[attempt] = identity["step_id"] if fields.get("to_step") else None
+        elif event == "frontend_tool_permission" and parent.kind == "tool":
+            parent.facts.update(
+                tool_permission_denied=fields.get("permission_decision") in {"denied", "blocked"},
+                duplicate_read=fields.get("duplicate_read") if fields.get("tool_name") == "read_file" else None,
+                duplicate_read_kind=fields.get("duplicate_read_kind"),
+                frontend_read_repeated_covered_count=fields.get("frontend_read_repeated_covered_count"),
+            )
+            parent.extra["step_id"] = identity["step_id"]
+            return
+        elif event != "frontend_file_mutation":
+            return
+        span = _start(event, "node", identity)
+        metrics = {key: fields[key] for key in (
+            "frontend_step_edit_count", "frontend_step_no_change_edit_count", "frontend_step_revert_count",
+            "frontend_step_repeated_edit_count", "from_step", "to_step",
+        ) if key in fields}
+        finish(span, "completed", metrics=metrics)
+    except Exception:
+        pass
+
+
 def observe_task(action):
     """为每次真实执行分配独立统计 attempt_id。"""
     @wraps(action)
@@ -265,9 +366,21 @@ def observe_task(action):
                 "task_id": task.get("id"), "task_owner": task.get("owner"),
                 "attempt_id": uuid4().hex, "retry": bool(task.get("retry_count")),
                 "task_kind": next((item.get("kind") for item in task.get("deliverables", ())
-                                   if item.get("kind") == "frontend.shared_module"), None),
+                                   if item.get("kind") == "frontend.shared_module"), task.get("kind")),
                 "repair": task.get("kind") == "repair",
             })
+            if span is not None:
+                dependencies = task.get("dependencies") or []
+                if len(dependencies) <= 48 and all(isinstance(dep, str) and len(dep) <= 96 for dep in dependencies):
+                    span.extra["task_dependency_ids"] = list(dependencies)
+                with span.trace.lock:
+                    ready = span.trace.ready_at.pop(task.get("id"), None)
+                    pending = span.trace.pending_at.pop(task.get("id"), None)
+                if ready is not None:
+                    if pending is not None:
+                        span.facts["dependency_wait_ms"] = (ready - pending) // 1_000_000
+                    span.facts["dependency_ready_offset_ms"] = (ready - span.trace.started) // 1_000_000
+                    span.facts["ready_wait_ms"] = max(0, (span.started - ready) // 1_000_000)
         except Exception:
             span = None
         if span is None:
@@ -276,6 +389,10 @@ def observe_task(action):
             result = action(state, task, *args, **kwargs)
             try:
                 status = "cancelled" if _is_cancelled(span) else _task_status(result[0])
+                category = next((safe_tool_id(item.get("failure_category")) for item in result[0]
+                                 if item.get("failure_category")), None)
+                if category is not None:
+                    span.extra["failure_category"] = category
                 if status == "completed" and not span.extra["retry"]:
                     with span.trace.lock:
                         span.trace.first_completed.add(span.extra["task_id"])
@@ -418,8 +535,12 @@ def utf8_size(text):
 
 def record_agent_invocation(fields):
     """沿用当前 Build 身份写入安全终态统计，不重复记录模型或任务耗时。"""
-    span = _start("frontend_invocation_result", "agent_invocation", fields)
-    finish(span, "failed" if fields.get("failure_category") else "completed", timed=False)
+    category = safe_tool_id(fields.get("failure_category"))
+    span = _start("frontend_invocation_result", "node", {
+        "failure_category": category,
+        **({"task_id": fields["task_id"]} if fields.get("task_id") else {}),
+    })
+    finish(span, "failed" if category else "completed", timed=False)
 
 
 def record_prompt(prompt, *, task_context, project_plan=None, workspace_context=None):
@@ -439,13 +560,28 @@ def record_prompt(prompt, *, task_context, project_plan=None, workspace_context=
         pass
 
 
+def record_prompt_sources(name, *, system=None, skills=None, engineering=None):
+    """按已装配的独立来源统计文本，避免重新生成或解析 Prompt。"""
+    span = _start(name, "node")
+    if span is None:
+        return
+    try:
+        sources = (("system_prompt", system), ("skills_prompt", skills), ("engineering_prompt", engineering))
+        metrics = {f"{source}_bytes": utf8_size(content) for source, content in sources if content}
+        if metrics:
+            metrics["prompt_source_injections"] = len(metrics)
+            finish(span, "completed", metrics=metrics, timed=False)
+    except Exception:
+        pass
+
+
 def start_model():
     """捕获模型调用开始时的 Build 归属。"""
     span = _start("model_inference", "model")
     if span is not None:
         with span.trace.lock:
             span.trace.spans["model_started"] += 1
-            if span.trace.business_stage in {"integration_test", "unit_test", "planning"} and (attempt := span.extra.get("attempt_id")):
+            if attempt := span.extra.get("attempt_id"):
                 span.trace.spans[attempt] += 1
                 span.extra["model_round"] = span.trace.spans[attempt]
     return span
@@ -455,7 +591,18 @@ def start_tool(request):
     """从实际调用读取工具名，拒绝记录工具参数。"""
     try:
         if _scope.get() is not None:
-            return _start(request.tool_call["name"], "tool")
+            call = request.tool_call
+            span = _start(call["name"], "tool", {"tool_call_id": safe_tool_id(call.get("id"))})
+            if span is not None:
+                try:
+                    args = call.get("args")
+                    if args is not None:
+                        digest = observation_digest()
+                        span.facts["tool_argument_bytes"] = serialized_size(args, digest)
+                        span.extra["tool_argument_fingerprint"] = digest.hexdigest()
+                except Exception:
+                    pass
+            return span
     except Exception:
         pass
     return None
@@ -482,4 +629,5 @@ def finish_tool(span, result):
                 size += utf8_size(text)
     except Exception:
         size = None
-    finish(span, status, metrics={"tool_result_bytes": size})
+    finish(span, "denied" if span.facts.get("tool_permission_denied") else status,
+           metrics={"tool_result_bytes": size})

@@ -47,7 +47,7 @@ CONFIRMATION_FAILURES = {
 }
 
 
-def select_ready_build_batch(tasks: list[dict[str, Any]]) -> dict[str, Any]:
+def select_ready_build_batch(tasks: list[dict[str, Any]], *, on_dependencies_ready=None) -> dict[str, Any]:
     """选择下一批依赖满足且文件锁兼容的构建任务。"""
 
     tasks_by_id = {str(task.get("id")): task for task in tasks if task.get("id")}
@@ -80,6 +80,9 @@ def select_ready_build_batch(tasks: list[dict[str, Any]]) -> dict[str, Any]:
             for error in missing_dependency_errors
         )
     ]
+
+    if on_dependencies_ready is not None:
+        on_dependencies_ready(pending, ready_candidates)
 
     running_locks = {
         lock for task in tasks_by_id.values() if task.get("status") == "running"

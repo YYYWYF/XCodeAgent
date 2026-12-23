@@ -37,6 +37,7 @@ from app.agents.frontend.invocation_observation import record_invocation_file_fa
 from app.observability.backend_log_redaction import LogRedactor
 from app.observability.build_instrumentation import (
     bind_build_run, bind_build_tasks, observe_build, observe_repair, observe_task, observe_validation,
+    record_ready_tasks,
 )
 from app.domain.execution_recovery import RecoveryExecutionError, WorkflowReentryReason
 from app.services.build_restart import fresh_build_tasks, refresh_build_workspace, restart_build_state
@@ -2198,7 +2199,7 @@ def _run_build_scheduler(
                 build_events.append("scheduler:no_tasks_in_scope")
                 break
 
-            selection = select_ready_build_batch(slice_tasks)
+            selection = select_ready_build_batch(slice_tasks, on_dependencies_ready=record_ready_tasks)
             if selection["errors"] and not dispatch.pending:
                 build_events.append("scheduler:invalid_dag")
                 break

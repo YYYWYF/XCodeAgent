@@ -20,7 +20,7 @@ from app.agents.tool_activity_stream import (
     ToolActivityCallback,
     invoke_agent_with_tool_activity,
 )
-from app.observability.build_instrumentation import record_prompt
+from app.observability.build_instrumentation import bind_agent_tasks, record_prompt
 from app.config import Settings
 from app.services.build_invocation_failure import classify_invocation_failure, invocation_failure_report
 from app.services.run_workers import is_run_cancelled_error
@@ -155,7 +155,7 @@ def _invoke_live_frontend_agent(
             }
         ]
     }
-    with frontend_agent_trace(workspace=workspace, tasks=tasks) as trace:
+    with bind_agent_tasks(tasks), frontend_agent_trace(workspace=workspace, tasks=tasks) as trace:
         if scope and trace:
             scope.trace = trace.frontend_event
         result = invoke_agent_with_tool_activity(

@@ -175,6 +175,12 @@ class FrontendAgentTraceTests(unittest.TestCase):
                 self.assertEqual(identity["attemptId"], attempt["context"]["extra"]["attempt_id"])
                 self.assertEqual(sum(span["span_kind"] == "model" for span in spans), 4)
                 self.assertEqual(sum(span["span_kind"] == "tool" for span in spans), 3)
+                model_spans = [row["context"]["extra"] for row in rows if row["data"]["span_kind"] == "model"]
+                tool_spans = [row["context"]["extra"] for row in rows if row["data"]["span_kind"] == "tool"]
+                self.assertEqual([row["callback_run_id"] for row in model_spans], [row["runId"] for row in models])
+                self.assertEqual([row["tool_call_id"] for row in tool_spans], [row["toolCallId"] for row in tool_starts])
+                self.assertTrue(all(row["agent_trace_file"] == log.relative_to(workspace).as_posix()
+                                    for row in model_spans + tool_spans))
                 self.assertNotIn("trace-command-output", json.dumps(rows))
 
     def test_parallel_invocations_and_batch_retry_keep_separate_files(self):
