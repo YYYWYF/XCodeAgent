@@ -187,6 +187,8 @@ test('产物树浏览只读材料不触发规划，切换后修改入口跟随�
     const designItem = root.root.findAllByType('button').find((item) => item.props.title === '项目列表')!
     assert.match(String(designItem.props.className), /outline-row/)
     await act(async () => designItem.props.onClick())
+    const designEdit = root.root.findAllByType(Button).find((item) => item.props.children === '修改设计稿')!
+    assert.equal(designEdit.props.icon, undefined, '普通修改设计稿入口不显示对话图标')
     const designMarkup = JSON.stringify(root.toJSON())
     assert.match(designMarkup, /UI 确认与进入计划|设计阶段 \/ UI 设计稿/)
     for (const label of ['返回需求文档', '已确认', '已生成 1 / 1', '未开始']) {
@@ -230,6 +232,11 @@ test('设计标题右侧的跳过入口按当前页面状态显示，禁用和�
     const actions = root.root.findAllByType('div').find((node) => node.props.className === 'xa-design-artifact-actions')!
     assert.deepEqual(actions.findAllByType(Button).map((button) => button.props.children),
       ['返回需求文档', '跳过 UI 设计', '查看待确认'])
+    const pendingButton = actions.findAllByType(Button)
+      .find((button) => button.props.children === '查看待确认')!
+    assert.equal(pendingButton.props.type, 'default')
+    assert.equal(pendingButton.props.icon, undefined, '查看待确认按钮不显示审阅图标')
+    assert.match(String(pendingButton.props.className), /design-artifact-conversation-action/)
     await act(async () => { skipButton()!.props.onClick() })
     assert.equal(skipped, 1)
     assert.equal(opened, 0)

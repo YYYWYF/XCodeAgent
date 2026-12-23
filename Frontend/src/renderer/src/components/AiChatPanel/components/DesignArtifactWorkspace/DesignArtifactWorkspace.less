@@ -74,6 +74,37 @@
     &:hover:not(:disabled), &:focus:not(:disabled) { border-color: var(--wb-accent-border); color: var(--wb-accent); background: var(--wb-accent-soft); }
   }
 }
+.@{class-prefix}-design-artifact-heading {
+  .@{class-prefix}-design-artifact-conversation-action.ant-btn {
+    display: inline-flex;
+    min-width: 112px;
+    height: 34px;
+    border-radius: 999px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 14px;
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    border-color: var(--wb-accent-border);
+    font-weight: 500;
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--wb-accent) 8%, transparent);
+    transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+
+    &:hover:not(:disabled), &:focus:not(:disabled) {
+      color: var(--wb-accent-hover);
+      background: color-mix(in srgb, var(--wb-accent) 14%, var(--wb-surface));
+      border-color: var(--wb-accent);
+      box-shadow: 0 4px 12px color-mix(in srgb, var(--wb-accent) 14%, transparent);
+      transform: translateY(-1px);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--wb-accent-border);
+      outline-offset: 2px;
+    }
+    &:active:not(:disabled) { transform: translateY(0); }
+  }
+}
 .@{class-prefix}-design-artifact-scroll { display: flex; flex-direction: column; gap: 16px; flex: 1; min-height: 0; padding: 20px 24px; overflow-y: auto;
   // 停止及恢复提示与活动卡共用同一内容列，不能沿用底部输入区的额外留白。
   > .@{class-prefix}-session-execution-lock-dock,

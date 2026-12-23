@@ -140,7 +140,9 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
     )
   }
   const conversationAction = selection.type !== 'material' ? (
-    <Button icon={<CommentOutlined />} disabled={conversationOpen} onClick={onOpenConversation}>
+    <Button className={cx('design-artifact-conversation-action')} type="default"
+      icon={conversationPending || selection.type === 'ui-design' ? undefined : <CommentOutlined />}
+      disabled={conversationOpen} onClick={onOpenConversation}>
       {conversationPending ? '查看待确认' : `修改${selection.type === 'document' ? '需求文档' : '设计稿'}`}
     </Button>
   ) : null
