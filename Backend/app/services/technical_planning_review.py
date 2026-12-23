@@ -54,10 +54,24 @@ def build_review(plan: dict, data: dict, resources: list) -> dict:
         ddl[key] = sql
     if entities:
         raise ValueError("存在未确认的内置表。")
+    from app.services.planning_runiu_mapping import planning_runiu_drafts
+
+    mappings = []
+    for _, endpoint, draft in planning_runiu_drafts(plan, data, resources):
+        for item in draft["externalApiBindings"]:
+            field = item["right"]["endpointField"]
+            mappings.append({"api": endpoint["name"], "direction": "入参",
+                             "applicationField": f"{field['location']}.{field['path']}",
+                             "runiuField": item["externalField"]["path"]})
+        for item in draft["fieldMappings"]:
+            mappings.append({"api": endpoint["name"], "direction": "响应",
+                             "applicationField": item["endpointField"]["path"],
+                             "runiuField": item["sourceFields"][0]["path"]})
     return {
         "resources": resources,
         "ddl": ddl,
         "builtin": data["builtin"],
         "usage": data.get("usage", ""),
         "frontendOnly": bool(data.get("frontendOnly")),
+        **({"runiuMappings": mappings} if mappings else {}),
     }

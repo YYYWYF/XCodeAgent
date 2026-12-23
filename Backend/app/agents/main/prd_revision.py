@@ -67,6 +67,8 @@ def revise_prd(model: BaseChatModel, request: str, baseline: str, *, allow_quest
     def call_editor() -> AIMessage:
         """传输重试沿用本次请求，不附带上一批模型输出或中间稿。"""
         feedback = f"\n\n上次失败原因：{detail}\n上批已全部撤销。按诊断修正定位或格式，基于原稿重新提交全部修改，保留本次用户要求。" if detail else ""
+        if "缺少一级标题" in detail:
+            feedback += "\n原稿中的一级标题仍在。请缩小 old_string 的匹配范围，只替换该章节正文；如果需要用标题定位，必须在 new_string 中逐字保留该标题。"
         with run_worker():
             return editor.invoke([system, HumanMessage(content=original + "".join(reads) + feedback)], config={"tags": ["nostream"]})
 

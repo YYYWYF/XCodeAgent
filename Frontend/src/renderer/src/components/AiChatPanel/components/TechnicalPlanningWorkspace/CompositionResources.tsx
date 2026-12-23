@@ -3,7 +3,7 @@ import { ApiOutlined, DatabaseOutlined } from '@ant-design/icons'
 import type { ReactElement } from 'react'
 import type { OperationRef, SourceChoice, TableRef } from '../../../../service/technicalPlanningConfiguration'
 
-export type CatalogEntry = { ref: SourceChoice; label: string }
+export type CatalogEntry = { ref: SourceChoice; label: string; runiu?: boolean }
 
 /** 使用完整目录身份区分同名接口，资源顺序不影响契约确认状态。 */
 function resourceKey(ref: TableRef | OperationRef): string {
@@ -19,10 +19,10 @@ export function selectionKey(source: SourceChoice): string {
 function refsOf(options: CatalogEntry[]) {
   const tables = new Map<string, { ref: TableRef; label: string }>()
   const operations = new Map<string, { ref: OperationRef; label: string }>()
-  for (const { ref, label } of options) {
+  for (const { ref, label, runiu } of options) {
     const table = ref.tables?.[0]
     if (ref.kind === 'table' && table) tables.set(resourceKey(table), { ref: table, label })
-    if (ref.kind === 'external' && ref.sourceId && ref.directoryId && ref.operationId) {
+    if (!runiu && ref.kind === 'external' && ref.sourceId && ref.directoryId && ref.operationId) {
       const op = { sourceId: ref.sourceId, directoryId: ref.directoryId, operationId: ref.operationId }
       operations.set(resourceKey(op), { ref: op, label })
     }

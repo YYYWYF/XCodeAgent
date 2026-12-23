@@ -120,6 +120,24 @@ class PrdRevisionTest(unittest.TestCase):
         self.assertIn("跳转目标不存在", self.editor.call_args_list[2].args[0][1].content)
         self.assertEqual(read_prd(self.draft).text, MARKDOWN.replace("大于 0", "大于 10"))
 
+    def test_retry_preserves_participants_heading_when_removing_role_restrictions(self):
+        """删除整个参与者章节时退回批次，重试保留标题、参与者 ID 和原有页面。"""
+        participant = "- `member` 成员：管理账单"
+        revised_participant = "- `member` 用户：登录后管理账单"
+        self.editor.side_effect = [
+            revision_message((f"# 业务参与者\n{participant}\n", "")),
+            revision_message((participant, revised_participant)),
+        ]
+        interaction = {"action": "revise", "request": "取消角色限制，所有登录用户均可管理账单。"}
+        revised = generate_document({**self.state, "application_planning_interaction": interaction})
+        self.assertEqual(self.editor.call_count, 2)
+        instructions, feedback = self.editor.call_args.args[0]
+        self.assertIn("业务参与者描述谁使用应用及其职责", instructions.content)
+        self.assertIn("缺少一级标题 ['业务参与者']", feedback.content)
+        self.assertIn("逐字保留该标题", feedback.content)
+        self.assertEqual(read_prd(self.draft).text, MARKDOWN.replace(participant, revised_participant))
+        self.assertFalse(revised["requirements_confirmed"])
+
     def test_clarification_is_separate_from_batch(self):
         """只提问时不提交编辑，回答后沿原始请求和磁盘版本生成一个批次。"""
         self.editor.side_effect = [

@@ -26,7 +26,8 @@ export default function PlanningResources({ review, section }: {
       </>
     ) : <>
       {resources.map((r, i) => <details key={i} open>
-        <summary>{[kinds[textValue(r.kind)], r.name, r.table, r.method, r.path].filter(Boolean).join(' · ')}</summary>
+        <summary>{[r.runiuRelatedKey ? '孺牛 API' : kinds[textValue(r.kind)], r.name, r.table, r.runiuRelatedKey ? '' : r.method,
+          r.runiuRelatedKey ? '' : r.path].filter(Boolean).join(' · ')}</summary>
         <p>关联接口　{stringItems(r.apis).join('、')}</p>
         {r.kind === 'compose' && <pre>{textValue(r.rules)}</pre>}
         {recordItems(r.fields).map((field, n) => <div key={n} className="pi-row">
@@ -34,6 +35,14 @@ export default function PlanningResources({ review, section }: {
           <span>{textValue(field.type)} {field.required ? '必填' : ''}</span><span>{textValue(field.description)}</span>
         </div>)}
       </details>)}
+      {recordItems(review.runiuMappings).length > 0 && <section aria-label="孺牛字段映射">
+        <h3>孺牛字段映射</h3>
+        {recordItems(review.runiuMappings).map((row, index) => <div key={index} className="pi-row">
+          <span>{textValue(row.api)} · {textValue(row.direction)}</span>
+          <code>{textValue(row.applicationField)}</code>
+          <code>{textValue(row.runiuField)}</code>
+        </div>)}
+      </section>}
       {!!review.usage && <p>孺牛审批　{textValue(review.usage)}</p>}
     </>}
   </section>

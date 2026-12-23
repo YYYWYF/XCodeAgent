@@ -962,6 +962,7 @@ def commit_technical_plan_document(
     text: str | None = None,
     expected_source: str = "",
     expected_plan: dict | None = None,
+    endpoint_designs: list[dict] | None = None,
 ) -> str:
     """把技术规划正文和 JSON 索引成对写入草稿或正式目录。"""
 
@@ -977,7 +978,8 @@ def commit_technical_plan_document(
     compact_plan = externalize_detail_designs(state, plan)
     from app.workspace.technical_plan_documents import persist_technical
     persist_technical(json_path, compact_plan, text=text, expected_source=expected_source,
-                      expected_plan=expected_plan, draft=technical_plan_draft_json_path(state) if confirmed else None)
+                      expected_plan=expected_plan, draft=technical_plan_draft_json_path(state) if confirmed else None,
+                      endpoint_designs=endpoint_designs)
     return str(json_path)
 
 

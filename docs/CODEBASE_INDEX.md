@@ -227,9 +227,11 @@ TechnicalPlan 恢复仍按实时 Runtime → 当前 Thread checkpoint → 当前
 
 Endpoint 字段映射的数据来源提供「数据表」「多表联查」「外部 API」三个常规入口，启用孺牛后另提供「孺牛 API」入口。多表联查草稿用空 `databaseJoins` 保存已选模式，生成与确认前至少选择一张关联表。`databaseJoins` 配置同一连接、同一 Schema 下的主表直连关系，每个 left/inner 关系在 `keys` 中保存一组按 AND 匹配的等值条件，每对连接键分别引用主表和关联表的列，固定值和接口参数可用于查询结果筛选。`FieldMapping/DatabaseJoins.tsx` 和 `JoinConditionRow.tsx` 编辑关系，`DatabaseQueryEditor.tsx` 按参与表组织结果筛选字段。`services/endpoint_design_join_assist.py` 推荐已添加的同库表并校验联查关系。`services/endpoint_design_assist.py` 通过原 `/endpoint-designs/run` 按联查关系、查询条件、返回字段、映射说明逐步生成并报告进度，能力元数据用 `joinMappingGenerationSteps` 声明顺序。关系有歧义时仅返回预览和问题，后续步骤使用已校验的关系与结果摘要，失败可复用本轮已校验结果重试。整套预览采纳后仍须显式确认。确认时冻结所有引用列并校验取值，Business 投影保留表别名、ON 条件和查询条件各自的语义。
 
-开发阶段孺牛 API 由 `AiChatPanel.tsx` 管理抽屉开关，与数据源和外部 API 共用左栏导航。`DataSourcesPage/RuniuApiManager.tsx` 复用 `WorkbenchDrawer` 的外部点击关闭逻辑，定义关联 Key 和请求字段，经现有数据源 AG-UI 持久化。目录以 `runiuRelatedKey` 区分孺牛接口；字段映射页单独列出候选，并复用外部接口的参数树、暂存和确认。正式来源快照携带关联 Key，确认时校验至少一个请求字段、按原值一一绑定及模板工单返回字段。映射读取、就绪检查和 Build 均核对当前孺牛开关、关联 Key 和字段契约。
+计划阶段的「API 契约」步骤通过 `DataSourcesPage/RuniuApiManager.tsx` 登记孺牛关联 Key 和请求字段，复用既有数据源 AG-UI。孺牛目录条目以 `runiuRelatedKey` 标识并沿用单一外部接口来源引用。自动匹配依据已确认页面操作的孺牛联动意图限定候选。`planning_contracts.py` 按实际登记字段生成应用接口，`planning_runiu_mapping.py` 根据唯一同义名称和已登记类型推导应用字段与孺牛字段映射，缺失或歧义停在契约步骤。映射在资源审阅中展示，技术规划正式确认时重新校验，并与规划成对发布的原文、索引置于同一写入事务。开发、就绪检查和 Build 继续读取正式 Endpoint 映射及来源快照。
 
-每条孺牛接口独占一份数据源配置。列表删除先查询其正式字段映射引用，经用户确认后调用现有数据源删除动作，并按服务端返回目录刷新列表。已确认的映射保留，后续配置须重新选择数据来源。
+孺牛契约由 `planning_contracts.py` 保留模型生成的请求字段与接口身份，再以 `runiu_endpoint.py::runiu_result_schema` 写入固定的 `success` 和 `message` 响应。预览生成时移除同组的模型错误码章节及错误码列表，确认时严格重编译正文并核对固定响应。应用服务根据模板调用结果填写消息，孺牛 Controller 直接返回 DTO，响应 JSON 的顶层仅包含这两个字段。
+
+每条孺牛接口独占一份数据源配置。计划阶段左栏使用同一个 Runiu 管理入口，未启用时提示在技术配置中启用并确认。开发阶段保留左栏 Runiu 管理入口及「字段映射 → 修改映射」，供用户纠正已登记接口和计划阶段生成的绑定。关闭管理抽屉后，常驻字段映射仅刷新来源和元数据，保留未提交草稿。列表删除先查询其正式字段映射引用，经用户确认后调用现有数据源删除动作，并按服务端返回目录刷新列表。已确认的映射保留，后续配置须重新选择数据来源。
 
 孺牛 API 的开发阶段由 `services/runiu_endpoint.py` 从正式来源快照和入参绑定投影流程 Key 与字段对应关系。任务规划将孺牛归为模板提供的能力，按既有职责生成业务对象、ApplicationService 和 Controller。DataSource Agent 的 Business 任务按接口挂载并读取 `springboot-runiu-api`，调用模板中的 `RuNiuApplicationService.createRuNiuTicket`。普通外部 API 仍按其自身来源准备 Client。回归覆盖 `tests.test_runiu_binding`。
 

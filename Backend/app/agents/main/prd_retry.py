@@ -96,8 +96,12 @@ def _replace_section(draft: RepairDraft, context: str) -> str:
         # 已有操作必须留在原页且保持顺序。不能把同名按钮换到另一页或改变确认对象。
         def anchors(source: str) -> list[str]:
             """逐项比对页面和动作，业务名称保持原意由后续完整性检查复核。"""
-            return re.findall(r"(?m)^(?:## 页面|- (?:组合操作|业务操作|页面跳转|操作|跳转)) "
-                              r"\x60[a-z0-9_]+\x60(?: 需确认)?", source)
+            # 只比较页面和操作身份，规范为正式标签不会改变原有归属。
+            normalized = re.sub(r"(?m)^- (操作|跳转) (?=\x60)",
+                                lambda match: "- " + {"操作": "业务操作", "跳转": "页面跳转"}[match[1]] + " ",
+                                source)
+            return re.findall(r"(?m)^(?:## 页面|- (?:组合操作|业务操作|页面跳转)) "
+                              r"\x60[a-z0-9_]+\x60(?: 需确认)?", normalized)
         if anchors(old) != anchors(body):
             raise ValueError("不能改变原有页面和操作的对应关系")
         jumps = r"(?m)^(?:- | +\d+\. )(?:页面跳转|跳转) (\x60[a-z0-9_]+\x60).*?→ *(\x60[a-z0-9_]+\x60)"

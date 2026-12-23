@@ -29,7 +29,7 @@ export function confirmedSource(ref: SourceChoice | null): SourceChoice | null {
 
 /** 读取数据库目录，纯前端工程只展示已绑定接口域的外部 API。 */
 export async function resources(workspace: string, builtin: boolean, context: Parameters<typeof requestTechnicalConfiguration>[0],
-  frontendOnly: boolean, backendSourceId?: string): Promise<{ options: Resource[]; registration?: string }> {
+  frontendOnly: boolean, backendSourceId?: string, runiuEnabled = false): Promise<{ options: Resource[]; registration?: string }> {
   const catalog = await requestDataSources(workspace)
   const options: Resource[] = []
   let registration: string | undefined
@@ -56,9 +56,11 @@ export async function resources(workspace: string, builtin: boolean, context: Pa
       }
     } else {
       if (backendSourceId && source.id !== backendSourceId) continue
+      const runiu = Boolean(source.runiuRelatedKey)
+      if (runiu && (frontendOnly || !runiuEnabled)) continue
       for (const dir of source.directories) for (const op of dir.operations) {
         options.push({ ref: { kind: 'external', sourceId: source.id, directoryId: dir.id, operationId: op.id },
-          label: [source.name, dir.name, op.name, op.method + ' ' + op.path].join(' / ') })
+          runiu, label: runiu ? '孺牛 API / ' + op.name : [source.name, dir.name, op.name, op.method + ' ' + op.path].join(' / ') })
       }
     }
   }

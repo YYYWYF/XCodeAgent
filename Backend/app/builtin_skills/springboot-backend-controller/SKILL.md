@@ -68,7 +68,11 @@ Do not add extra field-value validation.
 Read the actual Application Service method signature and pass the bound parameters
 to the corresponding method.
 
-All endpoint responses must use
+When `implementation_contract.runiu_result` is true, return the response DTO
+directly as JSON. The response has exactly two top-level fields, `success` and
+`message`. Preserve the result supplied by the Application Service.
+
+For other endpoint responses, use
 `com.cmb.bee.web.entity.BeeResponseEntity<T>`.
 Return successful results through `BeeResponseEntity.success(body)`;
 when there is no business body, use `BeeResponseEntity.success()`.

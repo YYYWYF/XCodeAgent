@@ -38,6 +38,8 @@ export function ContractList({ inputs, sources, issues, catalog, databaseId, fro
   runningContract, failedContracts }: Props): ReactElement {
   const [tableIndex, setTableIndex] = useState<number>()
   const [batchOpen, setBatchOpen] = useState(false)
+  // 来源控件可能随契约编辑内容重挂载，待选类型由目录按接口名保留。
+  const [pendingRuniu, setPendingRuniu] = useState<Record<string, SourceChoice>>({})
   const pages = contractListView(inputs.items)
   const waiting = loading || batch.work === 'read'
   const locked = disabled || batch.locked || !!runningContract
@@ -86,12 +88,20 @@ export function ContractList({ inputs, sources, issues, catalog, databaseId, fro
       </header>
       {renderEditor(index, createTable, () => setTableIndex(undefined),
       <SourceRow name={name} source={(readOnly ? original : sources[index]) ?? null} catalog={catalog} readOnly={readOnly}
-        databaseId={databaseId} loading={loading} disabled={locked} frontendOnly={frontendOnly}
+        databaseId={databaseId} loading={loading} disabled={locked} frontendOnly={frontendOnly} runiuEnabled={Boolean(inputs.runiu)}
+        runiuPending={!readOnly && Boolean(sources[index]) && pendingRuniu[name] === sources[index]}
         row={row} issue={issues[index]}
         recommending={batch.work === 'recommend' && batch.recommendation?.name === name}
         onRestore={restore ? () => { setTableIndex(undefined); onChoose(index, restore) } : undefined}
-        onChange={next => {
+        onChange={(next, selectingRuniu) => {
           setTableIndex(undefined)
+          setPendingRuniu(current => {
+            if (selectingRuniu) return { ...current, [name]: next }
+            if (!current[name]) return current
+            const updated = { ...current }
+            delete updated[name]
+            return updated
+          })
           onChoose(index, next)
         }} onCreate={() => setTableIndex(index)} />)}
     </section>

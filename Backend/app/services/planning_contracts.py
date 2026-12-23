@@ -10,6 +10,7 @@ from app.services.frontend_only_contract_rules import (
 )
 from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
 from app.services.planning_contract_questions import check_inferred, read_problems, review_prompt
+from app.services.runiu_endpoint import runiu_result_schema
 from app.services.technical_planning_inputs import Resource, check_sources, evidence
 
 
@@ -83,7 +84,7 @@ def scope(data: dict, name: str, source: dict, workspace: str, *, frontend_only:
         backend_source_id=str(data.get("backendSourceId") or ""),
     )
     resources = evidence(workspace, {
-        "items": items[:1], "sources": [source], "builtin": data.get("builtin"),
+        "items": items[:1], "sources": [source], "builtin": data.get("builtin"), "frontendOnly": frontend_only,
         "tablePlans": data.get("tablePlans", []),
     })
     return items, resources, fingerprint(items, source, resources)
@@ -91,18 +92,46 @@ def scope(data: dict, name: str, source: dict, workspace: str, *, frontend_only:
 
 def parse_contract_markdown(
     markdown: str, name: str, login: bool,
-    *, requires_login: bool = False, expected_external: dict | None = None,
+    *, requires_login: bool = False, expected_external: dict | None = None, runiu_generation: bool = False,
 ) -> dict:
     """用同一套规则编译生成预览和待确认的契约正文。"""
-    from app.workspace.technical_plan_source import _contracts, Tables
+    from app.workspace.technical_plan_source import _contracts, render_single_contract, Tables
 
     doc = Tables(markdown, prefix="# 技术规划\n\n")
     groups = _contracts(doc, standalone=True, requires_login=requires_login)
+    if runiu_generation and len(groups) == 1:
+        # 独立错误码章节属于模型生成的多余输出，孺牛调用的成功和失败都由响应体表示。
+        doc.pending.pop(f"错误码 {groups[0]['id']}", None)
     doc.finish()
     if len(groups) != 1:
         raise ValueError("请只生成当前接口的一个分组。")
-    record = {"group": validate_group(groups[0], name, login, expected_external=expected_external), "markdown": markdown}
+    group = groups[0]
+    if runiu_generation and len(group["endpoints"]) == 1:
+        _set_runiu_response(group)
+        markdown = render_single_contract(group)
+    record = {"group": validate_group(group, name, login, expected_external=expected_external), "markdown": markdown}
     return record
+
+
+def _set_runiu_response(group: dict) -> None:
+    """保留请求使用的类型，把模型生成的响应字段和错误码替换为固定结果。"""
+    from app.services.api_contract_validation import _collect_schema_refs
+
+    endpoint = group["endpoints"][0]
+    schemas = group["schemas"]
+    request_ref = (endpoint.get("request_schema_ref") or "").removesuffix("[]")
+    pending = [request_ref, *_collect_schema_refs({"parameters": endpoint["parameters"]})]
+    used = {}
+    while pending:
+        name = pending.pop()
+        if name in schemas and name not in used:
+            used[name] = schemas[name]
+            pending.extend(_collect_schema_refs(schemas[name]))
+    name = "RuniuLaunchResult"
+    while name in used:
+        name += "Response"
+    group["schemas"] = {**used, name: runiu_result_schema()}
+    endpoint.update(response_schema_ref=name, error_codes=[])
 
 
 def confirmed_login(items: list[dict], login_enabled: bool) -> bool:
@@ -144,7 +173,12 @@ def preview(state: dict, request, config: dict) -> dict:
     frontend_only = (config.get("engineering") or {}).get("type") == "frontend"
     source = Resource.model_validate(request.source).model_dump()
     from app.services.planning_table_actions import prepare_source
+    from app.services.planning_runiu_mapping import requires_runiu, runiu_mapping_draft
 
+    selected_items = [item for item in data["items"] if item["name"] == request.target]
+    required = requires_runiu(state.get("product_plan") or {}, selected_items)
+    if required and source["kind"] != "external":
+        return {"source": source, "question": "当前操作需要联动孺牛，请选择已登记的孺牛 API。"}
     source, data, changes, question = prepare_source(state, request, source, frontend_only)
     if question:
         return {"question": question, "source": source, "problemKind": "unmatched"}
@@ -181,7 +215,19 @@ def preview(state: dict, request, config: dict) -> dict:
         context["previous"] = {k: v for k, v in request.previous.items() if k != "entity_ids"}
     if frontend_only and expected_external is None:
         raise ValueError("所选外部 API 缺少方法或路径，请补充接口定义。")
-    prompt = contract_prompt(context, "" if frontend_only else source_instructions(source),
+    runiu = next((row for row in resources if row.get("runiuRelatedKey")), None) if source["kind"] == "external" else None
+    if required and not runiu:
+        return {"source": source, "question": "当前操作需要联动孺牛，请选择已登记的孺牛 API。"}
+    rules = "" if frontend_only else source_instructions(source)
+    if runiu:
+        rules = ("## 孺牛模板联动\n"
+                  "本接口调用已登记的孺牛流程。为每个已登记请求字段定义唯一应用入参，"
+                  "应用字段用与原字段同义的小驼峰，使用字段描述及需求确定类型。"
+                  "平台统一添加必有的 boolean success 和 string message，由调用结果决定值。"
+                  "仅生成请求和接口身份，响应体和错误码两列留空，不输出错误码章节。"
+                  "此规则优先于通用写操作响应规则。"
+                  "工单由模板持久化，禁止创建实体、改写流程 Key 或虚构字段。")
+    prompt = contract_prompt(context, rules,
                              review_prompt(frontend_only), frontend_only=frontend_only)
     raw = _invoke_prompt_with_chat_model(prompt, settings=Settings.from_env()).strip()
     problems = read_problems(raw, stamp, request.feedback, history, inferred)
@@ -191,9 +237,15 @@ def preview(state: dict, request, config: dict) -> dict:
         return {"source": source, **problems}
     record = parse_contract_markdown(
         unwrap_markdown(raw)[0], request.target, login,
-        requires_login=requires_login, expected_external=expected_external,
+        requires_login=requires_login, expected_external=expected_external, runiu_generation=bool(runiu),
     )
     check_inferred(record["group"], inferred)
+    if runiu:
+        group = record["group"]
+        try:
+            runiu_mapping_draft(group, group["endpoints"][0], runiu)
+        except ValueError as exc:
+            return {"source": source, "question": str(exc), "problemKind": "gap"}
     record["fingerprint"] = stamp
     merge_groups({**others, request.target: record})
     if changes:
@@ -275,6 +327,12 @@ def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only:
             raise ValueError(f"「{name}」契约正文无效，{exc}") from exc
         if compiled != {key: value for key, value in record.items() if key != "fingerprint"}:
             raise ValueError(f"「{name}」的 Markdown 正文与契约索引不一致，请重新确认。")
+        if any(resource.get("runiuRelatedKey") for resource in scoped_resources):
+            group = compiled["group"]
+            endpoint = group["endpoints"][0]
+            schema = group["schemas"].get(endpoint.get("response_schema_ref"))
+            if schema != runiu_result_schema() or endpoint["error_codes"]:
+                raise ValueError(f"「{name}」必须使用固定孺牛响应，请重新生成契约。")
         if frontend_only:
             check_inferred(compiled["group"], set())
     return merge_groups(records)

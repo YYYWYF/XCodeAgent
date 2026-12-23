@@ -28,6 +28,43 @@ from tests.test_api_design import _configured_mappings, _snapshot, _technical_pl
 class RuniuBindingTests(unittest.TestCase):
     """覆盖孺牛路由、能力开关、请求字段以及确认后的关联标识。"""
 
+    def test_planning_contract_replaces_model_response_and_discards_error_section(self):
+        """孺牛契约忽略模型附加错误码，正式确认仍严格编译相同的正文。"""
+        from app.services.planning_contracts import fingerprint, parse_contract_markdown, verify_contracts
+        from app.services.runiu_endpoint import runiu_result_schema
+        from app.workspace.technical_plan_source import render_single_contract
+
+        group = {
+            "id": "rnFlow", "name": "孺牛流程", "base_path": "/api/runiu",
+            "endpoints": [{
+                "id": "rnFlow.launch", "name": "发起孺牛", "method": "POST", "path": "/api/runiu/launch",
+                "summary": "发起孺牛流程", "request_schema_ref": "LaunchRequest", "response_schema_ref": "Ticket",
+                "error_codes": ["FAILED"],
+            }],
+            "schemas": {
+                "LaunchRequest": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer"}}},
+                "Ticket": {"type": "object", "properties": {"ticketId": {"type": "integer"}}},
+            },
+        }
+        model = render_single_contract(group) + "\n\n## 错误码 rnFlow\n\n无"
+        with self.assertRaisesRegex(ValueError, "未知章节"):
+            parse_contract_markdown(model, "发起孺牛", True)
+        record = parse_contract_markdown(model, "发起孺牛", True, runiu_generation=True)
+        self.assertNotIn("## 错误码", record["markdown"])
+        schemas = record["group"]["schemas"]
+        self.assertEqual(schemas["LaunchRequest"]["properties"]["version"]["type"], "integer")
+        result = record["group"]["endpoints"][0]
+        self.assertEqual(schemas[result["response_schema_ref"]], runiu_result_schema())
+        self.assertEqual(result["error_codes"], [])
+        self.assertNotIn("Ticket", schemas)
+        items = [{"name": "发起孺牛", "requiresLogin": False}]
+        source = {"kind": "external"}
+        resources = [{"apis": ["发起孺牛"], "runiuRelatedKey": "release_flow"}]
+        record["fingerprint"] = fingerprint(items, source, resources)
+        verified = verify_contracts({"items": items, "sources": [source], "contracts": {"发起孺牛": record}},
+                                    resources, login=True)
+        self.assertEqual(verified, [record["group"]])
+
     def test_controller_prompt_uses_installed_template_context_path(self):
         """Controller 执行只收到模板配置的路径，支持 Spring Boot 的两种键名。"""
         snapshot = {"backend": {"dir_structure": "backend/"}}
@@ -76,9 +113,10 @@ class RuniuBindingTests(unittest.TestCase):
             self.assertEqual(metadata["fields"][0]["type"], "unknown")
             self.assertEqual(
                 {field["path"]: field["type"] for field in metadata["fields"] if field["section"] == "response_body"},
-                {"ticketId": "integer", "ticketSn": "string", "status": "integer"},
+                {"success": "boolean", "message": "string"},
             )
             plan = _technical_plan()
+            plan["api_contracts"][0]["schemas"]["OrderOutput"]["properties"] = {"message": {"type": "string"}}
             _write_plan(workspace, plan)
             contract = plan["api_contracts"][0]
             fields = endpoint_api_fields(contract, contract["endpoints"][0])
@@ -96,7 +134,7 @@ class RuniuBindingTests(unittest.TestCase):
                 item if item["endpointField"]["side"] != "response" else {
                     "endpointField": _snapshot(response), "mappingType": "source_mapping",
                     "processingType": "direct", "sourceFields": [
-                        {**binding, "section": "response_body", "path": "ticketSn", "type": "string"}
+                        {**binding, "section": "response_body", "path": "message", "type": "string"}
                     ],
                 } for item in draft["fieldMappings"]
             ]
@@ -128,8 +166,10 @@ class RuniuBindingTests(unittest.TestCase):
             design = packet["implementation_contract"]["api_design"]
             self.assertEqual(design["runiu"], {"relatedKey": "change", "fields": [{"key": "title", "request": "query.verbose"}]})
             self.assertNotIn("connection", next(iter(design["sources"].values())))
+            controller = {**task, "source_refs": {**task["source_refs"], "backend_stage": "controller"}}
+            self.assertTrue(execution_task_packet(plan, controller)["implementation_contract"]["runiu_result"])
 
-            self.assertEqual(design["fieldMappings"][response["path"]]["source"], "external_api_1.response_body.ticketSn")
+            self.assertEqual(design["fieldMappings"][response["path"]]["source"], "external_api_1.response_body.message")
 
             source["runiuRelatedKey"] = "edited"
             mutate_catalog(workspace, action="update", source=source)
@@ -155,6 +195,66 @@ class RuniuBindingTests(unittest.TestCase):
             path.write_text(json.dumps(config), encoding="utf-8")
             with self.assertRaisesRegex(DataSourceError, "启用一号通和孺牛"):
                 load_confirmed_endpoint_designs(workspace, plan, [key[1]])
+
+    def test_planning_publishes_runiu_mapping_with_formal_plan(self):
+        """规划阶段按已登记字段生成映射，正式落盘后由开发读取相同快照。"""
+        from pathlib import Path
+
+        from app.services.planning_runiu_mapping import runiu_mapping_draft, validated_runiu_designs
+        from app.services.technical_planning_inputs import Resource, evidence
+        from app.workspace.technical_plan_documents import TechnicalDocument, persist_technical
+
+        with TemporaryDirectory() as workspace:
+            config_path = _write_application(workspace)
+            config = json.loads(config_path.read_bytes())
+            config["auth"]["enable"] = True
+            config["runiu"] = {"enabled": True}
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            mutate_catalog(workspace, action="create", source={
+                "type": "external_api", "id": "r", "name": "登记流程", "baseUrl": "${RUNIU_CREATE_TICKET_URL}",
+                "runiuRelatedKey": "release_flow", "directories": [{"id": "d", "name": "默认目录", "operations": [
+                    {"id": "op", "name": "登记流程", "method": "POST", "path": "/", "requestSample": {"app_name": ""}},
+                ]}],
+            })
+            plan = _technical_plan()
+            plan["confirmation_status"] = "confirmed"
+            group = plan["api_contracts"][0]
+            endpoint = group["endpoints"][0]
+            endpoint.update(name="提交工单", path="/api/orders")
+            endpoint["parameters"] = []
+            group["schemas"]["OrderInput"]["properties"] = {"appName": {"type": "string"}}
+            from app.services.runiu_endpoint import runiu_result_schema
+            group["schemas"]["OrderOutput"] = runiu_result_schema()
+            source = Resource(kind="external", sourceId="r", directoryId="d", operationId="op")
+            inputs = {"items": [{"name": endpoint["name"]}], "sources": [source.model_dump()]}
+            resources = evidence(workspace, inputs)
+            self.assertEqual(resources[0]["runiuRelatedKey"], "release_flow")
+            designs = validated_runiu_designs(workspace, plan, inputs, resources)
+            self.assertEqual(len(designs), 1)
+            draft = runiu_mapping_draft(group, endpoint, resources[0])
+            self.assertEqual(draft["externalApiBindings"][0]["right"]["endpointField"]["path"], "appName")
+            self.assertEqual({m["sourceFields"][0]["path"] for m in draft["fieldMappings"]}, {"success", "message"})
+
+            # 隔离技术规划序列化，保留正式文件事务及开发阶段映射回读。
+            document = TechnicalDocument("# 技术规划\n", {}, plan)
+            target = Path(workspace) / ".devagentstudio/plans/technical-plan.json"
+            with (
+                patch("app.workspace.technical_plan_documents.prepare_technical", return_value=document),
+                patch("app.workspace.technical_plan_documents.read_technical", return_value=document),
+            ):
+                persist_technical(target, plan, endpoint_designs=designs)
+            formal = read_endpoint_design(workspace, group["id"], endpoint["id"])
+            self.assertIsNotNone(formal)
+            self.assertEqual(formal["externalApiBindings"][0]["externalField"]["path"], "app_name")
+            with (
+                patch("app.workspace.technical_plan_documents.prepare_technical", return_value=document),
+                patch("app.workspace.technical_plan_documents.read_technical", return_value=document),
+            ):
+                persist_technical(target, plan, endpoint_designs=[])
+            self.assertIsNone(read_endpoint_design(workspace, group["id"], endpoint["id"]))
+            changed = {**resources[0], "fields": [{"section": "request_body", "path": "missing", "type": "unknown"}]}
+            with self.assertRaisesRegex(ValueError, "缺少唯一对应字段"):
+                runiu_mapping_draft(group, endpoint, changed)
 
     def test_technical_plan_batch_only_receives_scoped_runiu_actions(self):
         """技术契约生成只收到当前接口关联的已确认孺牛意图。"""

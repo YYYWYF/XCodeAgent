@@ -358,6 +358,7 @@ def evidence(workspace: str, data: dict) -> list[dict]:
 
     # 将接口与表的多对多关系按物理资源汇总，重叠的表只读取一次。
     grouped = {}
+    composition_apis = set()
     for item, ref in zip(data["items"], data["sources"], strict=True):
         # 编排的规则单独展示，依赖的表与外部接口沿用统一目录、脱敏和去重规则。
         refs = [] if ref["kind"] == "table" else [ref]
@@ -368,6 +369,7 @@ def evidence(workspace: str, data: dict) -> list[dict]:
                 refs.append({"kind": "table", **t})
         if ref["kind"] == "compose":
             refs.extend({"kind": "external", "table": "", **op} for op in ref["operations"])
+            composition_apis.update((op["sourceId"], op["directoryId"], op["operationId"]) for op in ref["operations"])
         for resource in refs:
             key = (resource["kind"], resource["sourceId"], resource["table"],
                    resource.get("directoryId"), resource.get("operationId"),
@@ -419,9 +421,20 @@ def evidence(workspace: str, data: dict) -> list[dict]:
                     method=op["operation"]["method"],
                     path=planning_operation_path(op["operation"]["path"]),
                 )
+                if op.get("runiuRelatedKey"):
+                    if data.get("frontendOnly"):
+                        raise SourceUnavailable("孺牛必须通过应用后端调用。")
+                    if (sid, ref["directoryId"], ref["operationId"]) in composition_apis:
+                        raise SourceUnavailable("孺牛 API 必须直接选为应用接口的来源。")
+                    row.update(
+                        runiuRelatedKey=op["runiuRelatedKey"], sourceId=sid,
+                        directoryId=ref["directoryId"], operationId=ref["operationId"],
+                    )
                 fields = [f for f in op["fields"] if f.get("section") not in {"header", "headers"}]
             else:
                 continue
+        except SourceUnavailable:
+            raise
         except (ValueError, KeyError, StopIteration, OSError) as exc:
             if ref["kind"] == "table" and identity(ref) in plans and isinstance(exc, ValueError):
                 raise SourceUnavailable(f"「{users[0]}」表方案核验失败：{exc}") from exc

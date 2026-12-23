@@ -21,11 +21,13 @@ confirmed application parameter reference `request` (location and full field pat
    `key` and `value`.
 3. Pass the list and the literal confirmed `relatedKey` to the template
    constructor. Call `RuNiuApplicationService.createRuNiuTicket` once per
-   invocation from the application Service. Apply the confirmed response
-   rules and the existing error conventions. The template return fields
-   `ticketId`, `ticketSn` and `status` map to the matching
-   `RuNiuTicketDTO` getters when referenced by the confirmed response mapping.
-4. Leave route binding and response wrapping to the usual Controller task.
+   invocation from the application Service. Read the template's success and
+   failure behavior. Return the confirmed result DTO with `success=true` and
+   `message="发起孺牛成功"` when the workflow starts. Convert template call
+   failures to `success=false` and `message="发起孺牛失败"`. Keep request
+   validation and authentication in their usual paths. Use the ticket DTO
+   internally and keep ticket fields out of the response.
+4. Leave route binding and serialization of the result DTO to the Controller task.
    Keep the template sources, configuration, and dependencies outside the
    generated endpoint's changes.
 

@@ -647,6 +647,7 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
     }
     confirmed_plan = _attach_technical_plan_contracts(state, confirmed_plan)
     validation_errors = _project_plan_validation_errors(confirmed_plan, state)
+    endpoint_designs = None
     if inputs := state.get("technical_planning_inputs"):
         from app.services.planning_contracts import verify_contracts
         from app.services.technical_planning_configuration import _validate_business_capabilities
@@ -678,6 +679,10 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
             document = read_technical(technical_plan_draft_json_path(state))
             if document.markdown != append_resource_review(document.text, review):
                 validation_errors.append("资源规划与当前配置或来源选择不一致，请重新生成规划。")
+            else:
+                from app.services.planning_runiu_mapping import validated_runiu_designs
+
+                endpoint_designs = validated_runiu_designs(_technical_workspace(state), confirmed_plan, inputs, resources)
         except ValueError as exc:
             validation_errors.append(str(exc))
     # 确认动作只校验并提交当前版本，不是重新生成授权。任何失败都停在原生错误审阅门，
@@ -704,6 +709,7 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
         confirmed_plan,
         expected_source=state.get("technical_plan_source_sha256") or "",
         expected_plan=plan,
+        endpoint_designs=endpoint_designs,
     )
     confirmation = confirm_application_planning_artifacts(
         {

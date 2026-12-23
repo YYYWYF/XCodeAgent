@@ -61,7 +61,10 @@ def append_resource_review(source: str, resources: dict) -> str:
                "孺牛用途": resources.get("usage", "")}]
     )
     ddl_section = "" if resources.get("frontendOnly") else table("建表 DDL", ddl) + "\n\n"
+    mappings = [{"应用接口": row["api"], "方向": row["direction"], "应用字段": row["applicationField"],
+                 "孺牛字段": row["runiuField"]} for row in resources.get("runiuMappings", [])]
     return (source.rstrip() + "\n\n" + table("资源引用", rows) + "\n\n"
+            + (table("孺牛字段映射", mappings) + "\n\n" if mappings else "")
             + (table("目标表结构", fields) + "\n\n" if fields else "")
             + ddl_section + table("资源配置", configuration) + "\n")
 
@@ -150,7 +153,8 @@ def prepare_technical(plan: dict, text: str | None = None) -> TechnicalDocument:
 
 
 def persist_technical(path: Path, plan: dict, *, text: str | None = None,
-                      draft: Path | None = None, expected_source: str = "", expected_plan: dict | None = None) -> TechnicalDocument:
+                      draft: Path | None = None, expected_source: str = "", expected_plan: dict | None = None,
+                      endpoint_designs: list[dict] | None = None) -> TechnicalDocument:
     """校验旧版本并事务发布，确认时连同草稿一起保护，任一文件失败都恢复原状。"""
     with LOCK:
         _validate_paths(path)
@@ -165,6 +169,38 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
         cleanup = [draft, draft.with_suffix(".md")] if draft and draft != path else []
         if cleanup:
             _validate_paths(draft)
+        if endpoint_designs is not None:
+            if plan.get("confirmation_status") != "confirmed":
+                raise ValueError("只有正式技术规划可发布 Endpoint 字段映射。")
+            from datetime import UTC, datetime
+            from uuid import uuid4
+
+            from app.domain.api_design import EndpointFieldMappingDesign
+            from app.services.runiu_endpoint import runiu_snapshot
+            from app.workspace.endpoint_design_documents import endpoint_design_path, read_endpoint_design
+
+            workspace = path.parent.parent.parent
+            stamp = sha256(files[path]).hexdigest()
+            confirmed_at = datetime.now(UTC)
+            for payload in endpoint_designs:
+                design = EndpointFieldMappingDesign.model_validate({
+                    **payload, "artifactRevision": uuid4().hex, "confirmedAt": confirmed_at,
+                    "basedOn": [{"artifactKey": "technical-plan", "sha256": stamp}],
+                })
+                target = endpoint_design_path(workspace, design.api_contract_id, design.endpoint_id)
+                _validate_paths(target)
+                files[target] = (json.dumps(design.model_dump(mode="json", by_alias=True, exclude_none=True),
+                                            ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            # 当前选源已改回其他类型时，清理上次正式孺牛映射，避免开发沿用原流程。
+            for group in plan["api_contracts"]:
+                for endpoint in group["endpoints"]:
+                    target = endpoint_design_path(workspace, group["id"], endpoint["id"])
+                    if target in files or not target.is_file():
+                        continue
+                    _validate_paths(target)
+                    existing = read_endpoint_design(workspace, group["id"], endpoint["id"], require_current=False)
+                    if existing and runiu_snapshot(existing):
+                        cleanup.append(target)
         originals = {p: p.read_bytes() if p.is_file() else None for p in [*files, *cleanup]}
         changed = []
         try:

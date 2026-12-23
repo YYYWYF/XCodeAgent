@@ -42,7 +42,7 @@ def _prepare_design_handoff(state: dict[str, Any], node: str, waiting: bool) -> 
         technical_plan_baseline={}, technical_plan_baseline_origin="",
         technical_plan_candidate_diff={}, technical_plan_diff={},
         technical_plan_failed_confirm_sha256=[], technical_plan_generation_input_sha256="",
-        template_bootstrap={}, template_preparation=None, template_reconcile_pending=False,
+        template_bootstrap={}, template_preparation=None,
         planning_development_entered=False,
     )
     if waiting and node in _DESIGN_REVIEW_NODES:

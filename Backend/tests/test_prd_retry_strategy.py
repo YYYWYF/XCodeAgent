@@ -133,6 +133,20 @@ class PrdRetryStrategyTest(TestCase):
         self.assertEqual(self.editor.stream.call_count, 2)
         self.model.invoke.assert_called_once()
 
+    def test_normalizes_runiu_action_without_changing_page_binding(self):
+        """首稿修复保留页面、操作标识和联动意图，规范松散标题与标记位置。"""
+        from app.agents.main.prd_generation_repair import inspect_candidate
+        from app.services.prd_repair_draft import RepairDraft
+
+        original = MARKDOWN.replace("  1. 业务操作 `submit` 保存，失败保留输入\n  2. 页面跳转 `back` 仅成功后返回 → `list_page`",
+                                   "").replace("- 组合操作 `save`", "- 操作 `save` 发起孺牛【孺牛联动】：成功时展示结果。\n  - 失败后：保留输入")
+        draft = RepairDraft(original, original, "")
+        bundle, errors = inspect_candidate(self.root, draft)
+        self.assertEqual(errors, [])
+        self.assertIn("- 业务操作 `save` 发起孺牛：成功时展示结果。 失败后：保留输入 【孺牛联动】", bundle.text)
+        page = next(page for page in bundle.plan["pages"] if page["pageId"] == "form_page")
+        self.assertEqual([action["actionId"] for action in page["actions"]], ["save"])
+
     def test_stale_or_modified_record_is_rejected(self):
         """原稿被改和工作副本被改都不能静默重新生成。"""
         self.fail_page()

@@ -34,7 +34,7 @@ type Props = {
   initialView?: ContractView
   onViewChange?: (next: ContractView) => void
   sourcesOpen?: boolean
-  onOpenSources?: (type: 'table' | 'external') => void
+  onOpenSources?: (type: 'table' | 'external' | 'runiu') => void
   onConfirmContract: (value: Record<string, unknown>) => Promise<void>
   onChange: (value: StepValue) => void
 }
@@ -145,7 +145,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
     setLoading(true)
     setError('')
     void resources(workspaceRoot, inputs.builtin && !frontendOnly, { workflow, applicationId, workspaceRoot },
-      frontendOnly, frontendOnly ? inputs.backendSourceId : undefined).then(result => {
+      frontendOnly, frontendOnly ? inputs.backendSourceId : undefined, inputs.runiu).then(result => {
       if (stale) return
       setRegistration(result.registration)
       setOptions(result.options)
@@ -157,7 +157,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
       })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
-  }, [needCatalog, sourcesOpen, items.length, workspaceRoot, reload, inputs.builtin, frontendOnly, inputs.backendSourceId])
+  }, [needCatalog, sourcesOpen, items.length, workspaceRoot, reload, inputs.builtin, frontendOnly, inputs.backendSourceId, inputs.runiu])
 
   /** 同名共用 API 同步选源，其他接口保持独立。 */
   function choose(index: number, ref: SourceChoice): void {
@@ -244,16 +244,18 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
       <small>{loading ? '读取中…' : groups.size + ' 项'}</small>
     </summary>
     {!loading && !groups.size && <p>暂无已选资源。</p>}
-    {Array.from(groups, ([key, { ref, names }]) => ref.kind === 'compose' && ref.rules
-      ? <details key={key}>
+    {Array.from(groups, ([key, { ref, names }]) => {
+      const option = options.find(entry => keyOf(entry.ref) === key)
+      return ref.kind === 'compose' && ref.rules ? <details key={key}>
           <summary><Tag>业务编排</Tag>{Array.from(names).join('、')}</summary>
           {compositionLabels(ref, options).map((label, i) => <Tag key={i}>{label}</Tag>)}
           <pre>{ref.rules}</pre>
         </details>
-      : <div key={key} className="pi-resource-line"><Tag>{kinds[ref.kind]}</Tag>
-          <span>{options.find(o => keyOf(o.ref) === key)?.label || ref.table || ref.operationId || '待填写规则'}</span>
+      : <div key={key} className="pi-resource-line"><Tag>{kinds[option?.runiu ? 'runiu' : ref.kind]}</Tag>
+          <span>{option?.label || ref.table || ref.operationId || '待填写规则'}</span>
           <span>{Array.from(names).join('、')}</span>
-        </div>)}
+        </div>
+    })}
   </details>
   /** 正式契约需显式进入编辑，已暂存的修订可直接继续处理。 */
   function configurationReadOnly(name: string): boolean {
@@ -309,6 +311,8 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
           aria-label="管理数据库表" onClick={() => onOpenSources?.('table')}>数据库表</Button>}
         <Button type="text" icon={<ApiOutlined />} disabled={locked} title="管理与调试外部 API"
           aria-label="管理与调试外部 API" onClick={() => onOpenSources?.('external')}>外部 API</Button>
+        {!frontendOnly && inputs.runiu && <Button type="text" icon={<ApiOutlined />} disabled={locked}
+          aria-label="管理孺牛 API" onClick={() => onOpenSources?.('runiu')}>孺牛 API</Button>}
         <Button type="text" disabled={locked} icon={<ReloadOutlined />} loading={loading}
           aria-label="刷新数据来源和契约进度" title="刷新数据来源和契约进度" onClick={() => {
           setReload(value => value + 1)

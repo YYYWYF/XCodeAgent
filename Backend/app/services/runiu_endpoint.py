@@ -1,6 +1,17 @@
 """从正式来源快照识别模板提供的孺牛能力。"""
 
 
+def runiu_result_schema() -> dict:
+    """定义应用接口向调用方返回的孺牛结果。"""
+    return {
+        "type": "object", "required": ["success", "message"],
+        "properties": {
+            "success": {"type": "boolean", "description": "是否发起孺牛成功"},
+            "message": {"type": "string", "description": "成功时为发起孺牛成功，失败时为发起孺牛失败"},
+        },
+    }
+
+
 def is_runiu_snapshot(snapshot) -> bool:
     """孺牛与外部接口共用映射协议，正式快照的关联 Key 区分实现方式。"""
     return snapshot.get("sourceType") == "external_api" and bool(

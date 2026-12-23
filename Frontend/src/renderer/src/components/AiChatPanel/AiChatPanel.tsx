@@ -1311,6 +1311,11 @@ export default function AiChatPanel({
     setMappingJourney(undefined)
     setActiveView('chat')
   }
+  /** 关闭孺牛目录后刷新当前映射编辑器的真实来源，同时保留未提交草稿。 */
+  const handleCloseRuniuApis = (): void => {
+    setActiveView('chat')
+    if (!isApplicationPlanningPhase) setMappingSourceRefreshKey((value) => value + 1)
+  }
   // 中间区卡片点"查看设计稿"时：切到右侧"UI设计稿"tab 并选中该页。
   const handleUiDesignActivePageChange = useCallback(
     (pageId: string) => {
@@ -5273,6 +5278,15 @@ export default function AiChatPanel({
     sourceRefreshKey: mappingSourceRefreshKey,
     onSaved: handleApiDesignConfigSaved
   }
+  const canOpenRuniuApis = fieldMappingPanelProps.runiuEnabled && application.engineering?.type !== 'frontend'
+  /** 计划阶段保留孺牛管理入口，技术配置未启用时提示用户先确认配置。 */
+  const handleShowRuniuApis = (): void => {
+    if (canOpenRuniuApis) {
+      setActiveView('runiuApis')
+      return
+    }
+    message.info('请先在「技术配置」中选择前后端工程，启用一号通登录和孺牛，然后确认技术配置。')
+  }
   const internalDebugPanelProps: ComponentProps<typeof InternalApiDebugPanel> = {
     workspaceRoot, contracts: developmentPlanningApiContracts, artifacts: applicationLifecycle?.developmentArtifacts,
     selectionRequest: workspaceOnLeft && assistantTool?.type === 'internal-api-debug'
@@ -5472,7 +5486,7 @@ export default function AiChatPanel({
             onReturnWelcome={onReturnWelcome}
             onShowDataSources={handleShowDataSources}
             onShowExternalApis={handleShowExternalApis}
-            onShowRuniuApis={() => setActiveView('runiuApis')}
+            onShowRuniuApis={handleShowRuniuApis}
             onShowSettings={handleShowSettings}
             onShowSkills={handleShowSkills}
             pages={displayedPlanningPages}
@@ -5484,7 +5498,7 @@ export default function AiChatPanel({
             dataSourcesActive={activeView === 'dataSources'}
             externalApisActive={activeView === 'externalApis'}
             runiuApisActive={activeView === 'runiuApis'}
-            runiuEnabled={!isApplicationPlanningPhase && fieldMappingPanelProps.runiuEnabled === true}
+            runiuEnabled={isTechnicalPlanningPhase || (activeWorkbenchPhase === 'development' && Boolean(canOpenRuniuApis))}
             dataSourcesEnabled={dataSourcesEnabled}
             sessionError={sessionError}
             sessionCreationDisabled={sessionCreationDisabled}
@@ -5964,12 +5978,14 @@ export default function AiChatPanel({
         />
       ) : null}
 
-      {activeView === 'runiuApis' && !isApplicationPlanningPhase && application.runiu?.enabled && application.auth.enable && workspaceRoot && (
+      {activeView === 'runiuApis' && workspaceRoot && canOpenRuniuApis && (
+        isTechnicalPlanningPhase || activeWorkbenchPhase === 'development'
+      ) && (
         <RuniuApiManager
           key={workspaceRoot}
           theme={theme}
           workspace={workspaceRoot}
-          onClose={() => setActiveView('chat')}
+          onClose={handleCloseRuniuApis}
         />
       )}
 
@@ -6092,8 +6108,11 @@ export default function AiChatPanel({
               documentsOnly={isTechnicalPlanningPhase}
               frontendOnly={application.engineering?.type === 'frontend'}
               technicalPlanning={isTechnicalPlanningPhase && workspaceRoot ? <TechnicalPlanningWorkspace
-                onOpenSources={(type) => setActiveView(type === 'table' ? 'dataSources' : 'externalApis')}
-                sourcesOpen={activeView === 'dataSources' || activeView === 'externalApis'}
+                onOpenSources={(type) => {
+                  if (type === 'runiu') handleShowRuniuApis()
+                  else setActiveView(type === 'table' ? 'dataSources' : 'externalApis')
+                }}
+                sourcesOpen={activeView === 'dataSources' || activeView === 'externalApis' || activeView === 'runiuApis'}
                 key={workspaceRoot}
                 workspaceRoot={workspaceRoot}
                 applicationId={application.id}

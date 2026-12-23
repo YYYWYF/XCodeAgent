@@ -115,7 +115,9 @@ def _candidates(workspace: str, data: dict, source: dict, allowed: set[str],
                 continue
             if not include_api or (data["frontendOnly"] and entry.id != data["backendSourceId"]):
                 continue
-            if entry.runiu_related_key and not data["runiu"]:
+            if entry.runiu_related_key and (not data["runiu"] or data["frontendOnly"] or "external" not in allowed):
+                continue
+            if data.get("runiuRequired") and not entry.runiu_related_key:
                 continue
             for directory in entry.directories:
                 if not directory.id or (directory_id and directory_id != directory.id):
@@ -125,7 +127,8 @@ def _candidates(workspace: str, data: dict, source: dict, allowed: set[str],
                         continue
                     # 不投影域名、连接信息、鉴权头、样例及路径中的查询值。
                     path = planning_operation_path(op.path)
-                    label = f"{entry.name[:48]} / {directory.name[:48]} / {op.name[:80]} · {op.method} {path[:120]}"
+                    label = (f"孺牛 API / {op.name[:80]}" if entry.runiu_related_key else
+                             f"{entry.name[:48]} / {directory.name[:48]} / {op.name[:80]} · {op.method} {path[:120]}")
                     ref = {"sourceId": entry.id, "directoryId": directory.id, "operationId": op.id}
                     operations.append(_Candidate(label, op.description[:120], ref, f"{entry.name} / {op.name}"))
     return {f"{prefix}{i}": entry for prefix, group in (("T", tables), ("A", operations))
@@ -180,10 +183,13 @@ def match_source(workspace: str, data: dict, items: list[dict], source: dict | N
 
     kind = (source or {}).get("kind")
     allowed = {"external"} if data["frontendOnly"] else {kind} if kind else {"table", "external", "compose"}
+    if data.get("runiuRequired"):
+        allowed = {"external"}
     item = items[0]
     choices = _candidates(workspace, data, source or {}, allowed, item["name"], item["purpose"] + " " + feedback)
     if not choices and "compose" not in allowed:
-        missing = ("请先配置可用的外部 API。" if allowed == {"external"} else
+        missing = ("请先登记当前业务操作需要的孺牛 API。" if data.get("runiuRequired") else
+                   "请先配置可用的外部 API。" if allowed == {"external"} else
                    "当前没有可选表，请登记已有表或新建表。")
         return {"source": source, "question": missing}
     rows = [{"编号": key, "类型": "数据表" if key.startswith("T") else "外部 API",
@@ -238,6 +244,9 @@ def run_item(state: dict, config: dict, target: str, source: dict | None, *,
     items = [item for item in data["items"] if item["name"] == target]
     if not items:
         raise ValueError("接口清单已变化，请重新选择。")
+    from app.services.planning_runiu_mapping import requires_runiu
+
+    data["runiuRequired"] = requires_runiu(state.get("product_plan") or {}, items)
     choice = Resource.model_validate(source).model_dump() if source else None
     if data["frontendOnly"] and not data["backendSourceId"]:
         return {"source": choice, "question": "请先在技术配置中绑定后端接口域。"}

@@ -6,13 +6,16 @@ import { compositionLabels, type CatalogEntry } from './CompositionResources'
 import type { BatchRow } from './planningBatch'
 import { keyOf, tableKey } from './planningSources'
 
-export const kinds = { table: '数据库', external: '外部 API', compose: '业务编排' }
+export const kinds = { table: '数据库', external: '外部 API', runiu: '孺牛 API', compose: '业务编排' }
+type SourceKind = keyof typeof kinds
 
 type SourceRowProps = {
   name: string
   source: SourceChoice | null
   catalog: CatalogEntry[]
   frontendOnly: boolean
+  runiuEnabled: boolean
+  runiuPending: boolean
   databaseId?: string
   disabled: boolean
   readOnly?: boolean
@@ -21,20 +24,34 @@ type SourceRowProps = {
   row?: BatchRow
   recommending?: boolean
   onRestore?: () => void
-  onChange: (next: SourceChoice) => void
+  onChange: (next: SourceChoice, pendingRuniu?: boolean) => void
   onCreate: () => void
 }
 
 /** 来源类型与资源并排展示，契约状态统一由接口标题呈现。 */
-export function SourceRow({ name, source, catalog, frontendOnly, databaseId, disabled, readOnly, loading, issue,
+export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, runiuPending, databaseId, disabled, readOnly, loading, issue,
   row, recommending, onChange, onCreate, onRestore }: SourceRowProps): ReactElement {
-  const choices = catalog.filter(o => o.ref.kind === source?.kind)
+  // 孺牛待选类型仅用于当前控件，选定接口后仍提交原有目录引用。
+  const selected = source?.operationId ? catalog.find(option => keyOf(option.ref) === keyOf(source)) : undefined
+  const kind = runiuEnabled && !frontendOnly && (selected?.runiu || runiuPending)
+    ? 'runiu' : source?.kind
+  const choices = catalog.filter(option => option.ref.kind === source?.kind &&
+    (option.ref.kind !== 'external' || Boolean(option.runiu) === (kind === 'runiu')))
+  const kindOptions = Object.entries(kinds)
+    .filter(([value]) => value !== 'runiu' || runiuEnabled)
+    .map(([value, label]) => ({ value, label }))
+
+  /** 将展示类型转换为当前选择，等待用户选定具体孺牛接口。 */
+  function changeKind(next: SourceKind): void {
+    onChange({ kind: next === 'runiu' ? 'external' : next }, next === 'runiu')
+  }
+
   if (readOnly) {
     const labels = source?.kind === 'external'
       ? [choices.find(option => keyOf(option.ref) === keyOf(source))?.label || source.operationId].filter(Boolean)
       : source ? compositionLabels(source, catalog) : []
     return <div className="pc-resources" aria-label={name + '的已确认来源'}>
-      <strong>{source ? kinds[source.kind] : '来源未配置'}</strong>
+      <strong>{kind ? kinds[kind] : '来源未配置'}</strong>
       {labels.map((label, index) => <Tag key={index}>{label}</Tag>)}
     </div>
   }
@@ -43,10 +60,9 @@ export function SourceRow({ name, source, catalog, frontendOnly, databaseId, dis
   const showIssue = !loading && !recommending && source && issue && (source.kind !== 'external' || source.operationId)
   return <div className="pi-source-row">
     {frontendOnly ? <span className="pi-kind"><ApiOutlined />外部 API</span> :
-      <Select<SourceChoice['kind']> className="pi-source-type" aria-label={name + '的来源类型'}
+      <Select<SourceKind> className="pi-source-type" aria-label={name + '的来源类型'}
         disabled={disabled || loading || waiting} placeholder="选择来源类型"
-        value={source?.kind} options={Object.entries(kinds).map(([value, label]) => ({ value, label }))}
-        onChange={kind => onChange({ kind })} />}
+        value={kind} options={kindOptions} onChange={changeKind} />}
     <div className="pi-resource">
       {source?.kind === 'table' ? <TablePicker choices={choices}
         selected={source.tables || []} disabled={disabled || waiting || loading || !databaseId}
@@ -57,8 +73,9 @@ export function SourceRow({ name, source, catalog, frontendOnly, databaseId, dis
           {source.rules ? '已填写编排规则' : '待填写编排规则'}
           {!!source.tables?.length && ` · ${source.tables.length} 张表`}
           {!!source.operations?.length && ` · ${source.operations.length} 个外部 API`}
-        </span> : source ? <Select aria-label={name + '的外部 API'} disabled={disabled || waiting || loading}
-          showSearch optionFilterProp="label" placeholder="选择外部 API" notFoundContent="暂无匹配的外部 API"
+        </span> : source ? <Select aria-label={name + '的' + (kind === 'runiu' ? kinds.runiu : kinds.external)} disabled={disabled || waiting || loading}
+          showSearch optionFilterProp="label" placeholder={kind === 'runiu' ? '选择孺牛 API' : '选择外部 API'}
+          notFoundContent={kind === 'runiu' ? '暂无匹配的孺牛 API，可在右上角管理孺牛 API' : '暂无匹配的接口'}
           value={choices.find(o => keyOf(o.ref) === keyOf(source)) ? keyOf(source) : undefined}
           options={choices.map(o => ({ value: keyOf(o.ref), label: o.label }))}
           onChange={value => onChange(choices.find(o => keyOf(o.ref) === value)!.ref)} />

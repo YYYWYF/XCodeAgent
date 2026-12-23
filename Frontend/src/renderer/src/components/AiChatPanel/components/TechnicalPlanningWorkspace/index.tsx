@@ -38,7 +38,7 @@ type Props = {
   generating: boolean
   preparingTemplate: boolean
   templateError?: string
-  onOpenSources?: (type: 'table' | 'external') => void
+  onOpenSources?: (type: 'table' | 'external' | 'runiu') => void
   sourcesOpen?: boolean
   onSubmit: (answers: WorkflowClarificationAnswers) => Promise<void>
   onRetryTemplate?: () => void | Promise<unknown>

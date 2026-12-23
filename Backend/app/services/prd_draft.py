@@ -188,6 +188,23 @@ def assemble_prd(text: str, *, first: bool = True, generic: bool = False) -> str
             continue
         line = STRUCTURAL.sub(r"\1\2", line)
         if section == "页面规划":
+            if first:
+                # 孺牛联动标记已明确这是业务操作，只规范顶层标签和标记位置。
+                body = line.rstrip("\r\n")
+                marker = "【孺牛联动】"
+                if body.startswith("- ") and body.count(marker) == 1:
+                    fields = identified_text(body[2:], ("操作", "业务操作", "组合操作"))
+                    if fields and marker in fields[2]:
+                        body = body.replace(marker, "").rstrip()
+                        if fields[0] == "操作":
+                            body = re.sub(r"^- 操作(?=[ \t：:`])", "- 业务操作", body)
+                        # 失败说明属于同一业务操作，吸收明确的失败说明行，保留真正子步骤供校验。
+                        if fields[0] != "组合操作" and n + 1 < len(lines):
+                            failure = re.fullmatch(r"[ \t]+[-*+]\s+(失败(?:时|后)?[：:][^\r\n]+)\s*", lines[n + 1])
+                            if failure:
+                                body += " " + failure[1].strip()
+                                lines[n + 1] = ""
+                        line = body + " " + marker + line[len(line.rstrip("\r\n")):]
             line = _confirm_marker(line)
         lines[n] = line
         if actions and section == "页面规划" and line.startswith("- "):
