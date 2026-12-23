@@ -83,7 +83,7 @@ Build 主动停止沿 `services/run_workers.py::RunCancelledError` 传播，模�
 
 页面/API 任务计划确认期间，`useDevelopmentRetry.ts` 的请求内存状态 `planConfirmation=pending` 使“生成任务”保持转圈与原“待确认”文案；入口摘要不能提前推进步骤。仅收到本请求 `workflow.node.started(build/running)` 后标记 confirmed、关闭 `PageTaskPlanPanel` 并切到代码开发，`PageDevelopmentFlow.tsx` 用该回执补齐概览刷新前的生成完成勾选。`AiChatPanel.tsx` 透传确认回调和临时状态，不改变后端确认门、协议或持久化。回归：`Frontend/tests/developmentRetry.test.tsx`、`Frontend/tests/pageDevelopment.test.tsx`。
 
-开发阶段 `RightPanelTabs.serviceAction` 在「开始测试」左侧或标签栏关闭按钮前展示 `DevelopmentServiceButton`。`PagePreviewButton` 在预览未就绪时引导用户打开服务状态。`AiChatPanel` 统一挂载原 `ServiceStatusDrawer`，`useDevelopmentPreview` 按入口和原工作区选择决定就绪后是否打开指定页面。前后端操作沿用原预览运行时。回归见 `Frontend/tests/developmentPreview.test.tsx` 和 `startApplicationTesting.test.tsx`。
+开发阶段 `RightPanelTabs.serviceAction` 在标签栏右侧展示 `DevelopmentServiceButton`，有「开始测试」时排在其左侧。「页面预览」和「代码」通过顶部标签切换，不提供面板关闭按钮。`PagePreviewButton` 在预览未就绪时引导用户打开服务状态。`AiChatPanel` 统一挂载原 `ServiceStatusDrawer`，`useDevelopmentPreview` 按入口和原工作区选择决定就绪后是否打开指定页面。前后端操作沿用原预览运行时。回归见 `Frontend/tests/developmentPreview.test.tsx` 和 `startApplicationTesting.test.tsx`。
 
 开发阶段应用产物栏右上角由 `StartTestingButton.tsx` 的「开始测试」替代面板关闭按钮，只在当前应用 `testEntryGate.allowed` 为真时启用；刷新后直接读取 Lifecycle，不依赖开发会话或临时卡片。`hooks/startApplicationTesting.ts` 通过原 Workflow AG-UI 的 `start_testing` 动作新建应用级测试会话，仅在后端登记执行后切换阶段，拒绝时回滚空会话。后端 `protocols/workflow/request.py` 清除页面选择与旧测试状态并进入 `integration_test`，`lifecycle.py` 重检全量完成门禁，沿现有原子操作接管待测试确认，不绕过运行占用。`RightPanelTabs` 的可选 `action` 槽替代整体关闭入口，其它标签关闭行为保持原样。回归：`Frontend/tests/startApplicationTesting.test.tsx`、`tests.test_workflow_request`、`tests.test_execution_resource_locks`。
 

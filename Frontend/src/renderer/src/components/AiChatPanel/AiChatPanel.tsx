@@ -6370,10 +6370,6 @@ export default function AiChatPanel({
             tabs={displayedWorkspaceTabs}
             active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab}
-            onClose={() => {
-              setRightPanel(undefined)
-              setRightPanelLayout('hidden')
-            }}
           />
           {/* 预览及其内联抽屉仅占用剩余高度，避让会动态换行的保存提示和验收底栏。 */}
           <RightPanelContent layoutControl={preloadingAcceptancePreview ? undefined : layoutControl}>
@@ -6442,10 +6438,6 @@ export default function AiChatPanel({
             tabs={displayedWorkspaceTabs}
             active={displayedWorkspaceTab}
             onChange={openDisplayedWorkspaceTab}
-            onClose={() => {
-              setRightPanel(undefined)
-              setRightPanelLayout('hidden')
-            }}
           />
           <RightPanelContent layoutControl={layoutControl}>
             <SourcePanel
