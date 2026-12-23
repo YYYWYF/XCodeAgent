@@ -277,18 +277,51 @@ def build_requirement_material_stream(
                 request = MaterialFileRequest.model_validate(props["requirementFile"])
             except ValidationError:
                 raise ValueError("请提交受支持的 Word、Markdown、HTML 或 ZIP 文件。") from None
-            await report(AgUiActionProgress("recognizing", "正在安全解析并识别文档或原型…", 15))
+            await report(AgUiActionProgress("parsing", "正在安全解析文档或原型…", 10))
+            last_percent = 10
 
             async def file_progress(progress: dict[str, Any]) -> None:
-                """仅投影条目计数，不把 ZIP 路径或材料正文写入进度事件。"""
-                total = max(1, int(progress.get("total") or 1))
-                completed = max(0, min(total, int(progress.get("completed") or 0)))
-                phase = str(progress.get("phase") or "recognizing")
-                percent = 15 + round(completed / total * 75)
-                await report(AgUiActionProgress(
-                    "completed" if phase == "completed" else "recognizing",
-                    f"已处理 {completed}/{total} 份材料。", percent,
-                ))
+                """把真实分段、补试和汇总投影到原材料行，不传材料名称或模型正文。"""
+                nonlocal last_percent
+                total, completed = progress["total"], progress["completed"]
+                phase = progress["phase"]
+                part, parts = progress.get("part", 0), progress.get("parts", 0)
+                finished_parts = progress.get("finished_parts", 0)
+                reason = progress.get("reason")
+                retry_reason = {
+                    "first_text_timeout": "模型未及时返回正文",
+                    "text_idle_timeout": "模型正文长时间未更新",
+                    "stream_interrupted": "模型响应中途断开",
+                    "connect_timeout": "连接模型服务超时",
+                    "read_timeout": "模型服务响应超时",
+                }.get(reason, "材料模型响应异常")
+                within_entry = 0.0
+                if phase in {"segment", "refining", "retrying"} and parts:
+                    within_entry = 0.75 * finished_parts / parts
+                    count = f"已完成 {finished_parts}/{parts} 段"
+                    if phase == "segment":
+                        message = f"正在识别材料，{count}…"
+                    elif phase == "refining":
+                        cause = retry_reason if reason == "first_text_timeout" else "模型输出超限"
+                        message = f"{cause}，正在缩小第 {part} 段后重试（{count}）…"
+                    else:
+                        message = f"{retry_reason}，正在补试第 {part} 段（{count}）…"
+                elif phase in {"summarizing", "summary_retrying"}:
+                    within_entry = 0.85
+                    message = "正在汇总各段识别结果…" if phase == "summarizing" else f"{retry_reason}，正在补试汇总…"
+                elif phase == "refining":
+                    cause = retry_reason if reason == "first_text_timeout" else "模型输出超限"
+                    message = f"{cause}，正在将材料拆分为较小片段后重试…"
+                elif phase == "retrying":
+                    message = f"{retry_reason}，正在补试…"
+                elif phase == "recognizing":
+                    message = "正在识别材料…"
+                else:
+                    message = f"已处理 {completed}/{total} 份材料。"
+                if total > 1 and phase in {"recognizing", "segment", "refining", "retrying", "summarizing", "summary_retrying"}:
+                    message = f"第 {completed + 1}/{total} 份材料：{message}"
+                last_percent = max(last_percent, 15 + round((completed + within_entry) / total * 75))
+                await report(AgUiActionProgress(phase, message, last_percent))
 
             result = await recognize_requirement_file(request, settings, on_progress=file_progress)
             return AgUiActionResult(result, "文档或原型识别完成，请核对展开结果。")

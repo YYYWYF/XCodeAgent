@@ -15,9 +15,7 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.domain.application_lifecycle import ApplicationLifecycle
 from app.protocols.workflow.run_control import workflow_run_registry
 from app.services.requirement_document_archive import safe_virtual_path
-from app.services.requirement_document_formats import (
-    FORMAT_CONTENT_LIMIT, _decode_html, parse_document, parse_html,
-)
+from app.services.requirement_document_formats import _decode_html, parse_document, parse_html
 from app.services.requirement_document_parser import MAX_MATERIAL_FILE_BYTES
 from app.services.requirement_material_images import (
     _StoredImage, _directory_identities, _safe_read, read_requirement_image,
@@ -159,8 +157,6 @@ def _read_document(root: Path, record: RequirementDocumentRecord) -> dict[str, A
     if identity != record.material_id:
         raise ValueError("材料原文件与清单身份不一致。")
     parsed = parse_html(record.name, raw) if record.kind == "html" else parse_document(record.name, raw)
-    if len(parsed.content) > FORMAT_CONTENT_LIMIT:
-        raise ValueError("材料解析内容过多，请拆分材料后重试。")
     result = {**_metadata(record), "extractedText": parsed.content, "issues": parsed.issues}
     if record.kind == "html":
         result["content"] = _decode_html(raw)

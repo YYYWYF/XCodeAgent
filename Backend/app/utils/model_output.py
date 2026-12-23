@@ -74,8 +74,8 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
     return None
 
 
-def extract_json_root_object_with_repair(text: str) -> dict[str, Any] | None:
-    """严格解析完整根对象，并仅在完整包络内执行一次受控语法修复。"""
+def extract_json_root_object_with_repair(text: str, *, log_diagnostics: bool = True) -> dict[str, Any] | None:
+    """仅修复完整 JSON 包络；材料类调用可关闭包含响应键名的通用诊断。"""
 
     stripped = _strip_json_code_fence(text)
     if not _has_complete_json_object_envelope(stripped):
@@ -92,25 +92,27 @@ def extract_json_root_object_with_repair(text: str) -> dict[str, Any] | None:
             )
         except Exception as repair_exc:
             # 第三方修复器面对任意模型文本不得击穿上层既有有界重试。
-            logger.warning(
-                "model_json_root_repair_failed response_sha256=%s "
-                "root_error_position=%s root_error=%s error_type=%s",
-                _response_fingerprint(stripped),
-                exc.pos,
-                exc.msg,
-                type(repair_exc).__name__,
-            )
+            if log_diagnostics:
+                logger.warning(
+                    "model_json_root_repair_failed response_sha256=%s "
+                    "root_error_position=%s root_error=%s error_type=%s",
+                    _response_fingerprint(stripped),
+                    exc.pos,
+                    exc.msg,
+                    type(repair_exc).__name__,
+                )
             return None
         if not isinstance(repaired, dict):
             return None
-        logger.warning(
-            "model_json_root_repair_applied response_sha256=%s "
-            "root_error_position=%s root_error=%s repaired_keys=%s",
-            _response_fingerprint(stripped),
-            exc.pos,
-            exc.msg,
-            sorted(str(key) for key in repaired),
-        )
+        if log_diagnostics:
+            logger.warning(
+                "model_json_root_repair_applied response_sha256=%s "
+                "root_error_position=%s root_error=%s repaired_keys=%s",
+                _response_fingerprint(stripped),
+                exc.pos,
+                exc.msg,
+                sorted(str(key) for key in repaired),
+            )
         return repaired
     return parsed if isinstance(parsed, dict) else None
 

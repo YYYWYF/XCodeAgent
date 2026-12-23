@@ -62,6 +62,9 @@ class Settings:
     # 截图、文档识别与需求正文润色分别限制连续无响应时长和单轮总时长，避免推理流被短总时限截断。
     material_model_timeout_seconds: float = 300.0
     material_model_total_timeout_seconds: float = 900.0
+    # 文档和 HTML 单次模型请求的正文时限；心跳与推理事件不重置时限。
+    material_file_first_text_timeout_seconds: float = 180.0
+    material_file_text_idle_timeout_seconds: float = 60.0
     ui_design_max_tokens: int = 32768
     # UI 设计稿生成后校验失败时的自动修复重试次数（回喂错误给 LLM 让其修正）。
     # 默认 1：外层校验重试 1 次 + 内层 API 重试 1 次，最坏 4 次 LLM 调用，
@@ -164,6 +167,9 @@ class Settings:
         if (not 0 < self.material_model_timeout_seconds < float("inf")
                 or not self.material_model_timeout_seconds <= self.material_model_total_timeout_seconds < float("inf")):
             raise ValueError("截图模型超时必须为有限正数，且总时限不能小于读取超时。")
+        if not (0 < self.material_file_first_text_timeout_seconds < float("inf")
+                and 0 < self.material_file_text_idle_timeout_seconds < float("inf")):
+            raise ValueError("MATERIAL_FILE_FIRST_TEXT_TIMEOUT_SECONDS 和 MATERIAL_FILE_TEXT_IDLE_TIMEOUT_SECONDS 必须为有限正数。")
         try:
             base_url = service_url(self.material_model_base_url or self.model_base_url)
         except ValueError:
@@ -277,6 +283,12 @@ class Settings:
             ),
             material_model_total_timeout_seconds=_env_float(
                 "MATERIAL_MODEL_TOTAL_TIMEOUT_SECONDS", default=900.0, minimum=0.1,
+            ),
+            material_file_first_text_timeout_seconds=_env_float(
+                "MATERIAL_FILE_FIRST_TEXT_TIMEOUT_SECONDS", default=180.0, minimum=0.1,
+            ),
+            material_file_text_idle_timeout_seconds=_env_float(
+                "MATERIAL_FILE_TEXT_IDLE_TIMEOUT_SECONDS", default=60.0, minimum=0.1,
             ),
             ui_design_max_retries=int(
                 os.getenv("DEVAGENTSTUDIO_UI_DESIGN_MAX_RETRIES", "1")

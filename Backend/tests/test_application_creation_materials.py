@@ -14,7 +14,7 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from app.config import Settings
 from app.protocols.requirement_materials import build_requirement_material_stream, requirement_material_capabilities
@@ -24,6 +24,7 @@ from app.protocols.application_lifecycle import build_application_lifecycle_ag_u
 from app.services.requirement_document_parser import (
     MAX_MATERIAL_FILE_BYTES, MaterialFileRequest, MaterialRecognitionEntry, parse_requirement_file,
 )
+from app.services.requirement_document_recognition import recognize_requirement_file
 from app.services.requirement_material_files import prepare_requirement_files, write_requirement_files
 from app.services.requirement_materials import read_requirement_material_manifest
 
@@ -104,6 +105,29 @@ class ApplicationCreationMaterialTests(unittest.TestCase):
         self.assertEqual(restored.documents[1].visual_notes, "顶部摘要与内容分区")
         self.assertEqual(restored.documents[0].source_locations, requests[0].entries[0].source_locations)
 
+    def test_long_recognition_result_can_create_and_browse_original(self) -> None:
+        """真实长文件识别回执按当前合同创建应用，CRLF 与材料尾部原字节不变。"""
+        title = "# 归档需求\r\n"
+        raw = (title + "学习记录。" * 42_000 + "\r\n仅管理员可导出。\r\n").encode("utf-8")
+        request = MaterialFileRequest(kind="document", name="长需求.md", mediaType="text/markdown",
+                                      data=base64.b64encode(raw).decode("ascii"))
+        model = AsyncMock(return_value='{"observations":"归档需求","facts":[{"text":"仅管理员可导出","source":"行 3"}]}')
+        with patch("app.services.requirement_document_recognition._stream_text", new=model):
+            result = asyncio.run(recognize_requirement_file(request, Settings(
+                model_base_url="https://model.invalid", model_api_key="fixture", model_name="fixture",
+            )))
+        self.assertGreater(model.await_count, 1)
+        # 创建端只回传前端已使用的摘要合同，不带模型专用 fields 或分段元数据。
+        fields = ("materialId", "name", "kind", "observations", "visualNotes", "issues", "sourceLocations")
+        entries = [{key: item[key] for key in fields} for item in result["entries"]]
+        self.create([MaterialFileRequest.model_validate({**request.model_dump(by_alias=True), "entries": entries})])
+        record = read_requirement_material_manifest(self.target).documents[0]
+        self.assertEqual((self.target / ".devagentstudio" / record.relative_path).read_bytes(), raw)
+        response = self.browse("read", materialId=record.material_id)[-1]["result"]["requirementMaterialBrowser"]
+        self.assertEqual(response["status"], "completed")
+        self.assertEqual(response["material"]["content"], raw.decode("utf-8"))
+        self.assertTrue(response["material"]["extractedText"].endswith("仅管理员可导出。"))
+
     def test_ag_ui_create_accepts_original_requirement_files(self) -> None:
         """initialize_application 的当前 AG-UI 字段能把原文件传入同一创建事务。"""
         request = _file("规则.md", "# 学习规则\n".encode())
@@ -177,11 +201,11 @@ class ApplicationCreationMaterialTests(unittest.TestCase):
         records = read_requirement_material_manifest(self.target).documents
         self.assertEqual([record.name for record in records], ["prototype/首页.html", "prototype/detail.html"])
         self.assertEqual([record.observations for record in records], [
-            f"{record.name} 的原始识别摘要" for record in records,
+            f"{record.name} 的原始识别摘要" for record in records
         ])
 
     def test_invalid_recognition_associations_fail_before_transaction(self) -> None:
-        """缺失、多余、重复、身份变化及名称类型错配均不能注册资源或留下创建目录。"""
+        """识别结果缺失、重复或错配时，不检查远端分支、不占用本地目录。"""
         request = _file("规则.md", b"# rules\n")
         original = request.model_dump(by_alias=True)
         entry = original["entries"][0]
@@ -191,15 +215,16 @@ class ApplicationCreationMaterialTests(unittest.TestCase):
             [{**entry, "name": "other.md"}], [{**entry, "name": f" {entry['name']}"}],
             [{**entry, "kind": "html"}],
         ]
-        with patch("app.services.application_creation.ensure_managed_database_registration") as register:
+        self.configuration.update(repoUrl="https://repository.invalid/project.git", branchName="v1_0")
+        with patch("app.services.application_creation.assert_remote_branch_available") as remote_check:
             for candidate in candidates:
                 payload = {**original, "entries": candidate}
                 if candidate is None:
                     payload.pop("entries")
-                with self.subTest(entries=candidate), self.assertRaises(ValueError):
+                with self.subTest(entries=candidate), self.assertRaisesRegex(ValueError, "材料识别结果|材料.*不匹配"):
                     self.create([MaterialFileRequest.model_validate(payload)])
                 self.assertEqual(list(self.root.iterdir()), [])
-        register.assert_not_called()
+        remote_check.assert_not_called()
 
     def test_creation_result_schema_is_strict_but_recognition_upload_needs_no_results(self) -> None:
         """识别前原文件可单独解析，创建结果则拒绝额外字段、非法类型及越界数据。"""

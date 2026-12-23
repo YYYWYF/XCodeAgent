@@ -10,7 +10,10 @@ from io import BytesIO
 
 from pydantic import ValidationError
 
-from app.services.requirement_document_parser import MaterialFileRequest, parse_requirement_file
+from app.services.requirement_document_formats import FORMAT_CONTENT_LIMIT
+from app.services.requirement_document_parser import (
+    MATERIAL_MODEL_INPUT_BYTES, MaterialFileRequest, parse_requirement_file, split_material_for_model,
+)
 
 
 def _request(name: str, raw: bytes, kind: str = "document") -> MaterialFileRequest:
@@ -40,7 +43,8 @@ def _docx(*, doctype: bool = False) -> bytes:
  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body>
 <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>学习平台</w:t></w:r></w:p>
 <w:p><w:r><w:t>完成当前阶段后解锁下一阶段</w:t></w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:p>
-<w:tbl><w:tr><w:tc><w:p><w:r><w:t>学习者</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>只能查看已解锁内容</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:tbl><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>角色</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>权限</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>学习者</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>只能查看已解锁内容</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 </w:body></w:document>"""
     relationships = """<?xml version="1.0" encoding="UTF-8"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -59,7 +63,8 @@ class RequirementDocumentParserTests(unittest.TestCase):
         result = parse_requirement_file(_request("学习需求.docx", raw))
         entry = result.entries[0]
         self.assertIn("[段落 1][标题 1] 学习平台", entry.content)
-        self.assertIn("[表格 1][行 1][列 2] 只能查看已解锁内容", entry.content)
+        self.assertIn("[表格 1][行 1][列 2][表头] 权限", entry.content)
+        self.assertIn("[表格 1][行 2][列 2] 只能查看已解锁内容", entry.content)
         self.assertIn("[内嵌图片：word/media/image1.png]", entry.content)
         self.assertTrue(entry.issues)
         self.assertEqual(entry.raw, raw)
@@ -118,6 +123,84 @@ class RequirementDocumentParserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "压缩比"):
             parse_requirement_file(_request("bad.zip", _zip([("zeros.bin", b"0" * (2 * 1024 * 1024))]), "html"))
 
+    def assert_chunks_cover(self, entry):
+        """逐个核对原文区间，无间隙、无重叠；额外上下文也算入模型输入配额。"""
+        chunks = split_material_for_model(entry)
+        cursor = 0
+        for chunk in chunks:
+            self.assertEqual(chunk.start, cursor)
+            self.assertGreater(chunk.end, chunk.start)
+            self.assertLessEqual(len(chunk.render(entry.content).encode("utf-8")), MATERIAL_MODEL_INPUT_BYTES)
+            cursor = chunk.end
+        self.assertEqual(cursor, len(entry.content))
+        self.assertEqual("".join(entry.content[chunk.start:chunk.end] for chunk in chunks), entry.content)
+        return chunks
+
+    def test_long_markdown_keeps_headings_headers_and_tail(self):
+        """跨段保留表头、章节和原行号；混合中文、英文和长行也不漏读。"""
+        rows = [f"| 规则 {number} | {'仅查看授权记录。😀' * 7} |" for number in range(2100)]
+        text = "\r\n".join(["# 权限", "", "| 角色 | 条件 |", "| --- | --- |", *rows,
+                            "", "## 导出", "学" * 26_000 + "。仅管理员可导出。"])
+        raw = text.encode("utf-8")
+        entry = parse_requirement_file(_request("长需求.md", raw)).entries[0]
+        self.assertGreater(len(entry.content), 200_000)
+        chunks = self.assert_chunks_cover(entry)
+        self.assertGreater(len(chunks), 3)
+        self.assertIn("# 权限", chunks[1].context)
+        self.assertIn("| 角色 | 条件 |", chunks[1].context)
+        last = chunks[-1].render(entry.content)
+        self.assertIn("## 导出", last)
+        self.assertIn(f"[行 {len(text.splitlines())}]", last)
+        self.assertTrue(last.endswith("仅管理员可导出。"))
+        self.assertEqual(entry.raw, raw)
+
+    def test_html_asset_compaction_and_boundaries_keep_script_style_and_tail(self):
+        """省略 Data URL 载荷和重复 CSS；不同样式、静态行为和原型尾部持续覆盖。"""
+        css = "".join(f".item-{n}{{display:grid;gap:{n % 20}px}}\n" for n in range(900))
+        asset = "U2FtcGxl" * 40_000
+        raw = (
+            f'<head><style>{css}</style><style>{css}</style></head>\n'
+            f'<body><main id="dashboard"><img src="data:image/png;base64,{asset}" alt="报告图标">'
+            '<style>.unique{color:purple}</style>'
+            '<section id="exports"><script>const policy = {export: "admins"};</script>'
+            '<button onclick="exportReport()">导出</button><p>仅管理员可下载归档</p></section></main></body>'
+        ).encode("utf-8")
+        entry = parse_requirement_file(_request("大原型.html", raw, "html")).entries[0]
+        chunks = self.assert_chunks_cover(entry)
+        self.assertNotIn(asset[:50], entry.content)
+        self.assertIn("[内嵌资源 image/png", entry.content)
+        self.assertIn("相同样式见行", entry.content)
+        self.assertEqual(entry.content.count(".item-500{display:grid"), 1)
+        self.assertIn(".unique{color:purple}", entry.content)
+        self.assertIn('onclick="exportReport()"', entry.content)
+        self.assertIn('export: "admins"', entry.content)
+        section_line = 2 * css.count("\n") + 2
+        self.assertIn(f"[行 {section_line}] <section #exports>", [point.label for point in entry.boundaries])
+        self.assertIn("仅管理员可下载归档", chunks[-1].render(entry.content))
+        self.assertEqual(entry.raw, raw)
+
+    def test_html_leading_head_and_tiny_tail_do_not_create_orphan_chunks(self):
+        """几百字节的 head 和结尾标签并入相邻段，180 KB 级 HTML 不会拆出碎段。"""
+        head = "<head><meta charset='utf-8'><title>系统原型</title>" + ("<!-- meta -->" * 40) + "</head>\n"
+        style = "<style>" + "".join(f".cls-{i}{{padding:{i % 12}px;color:#333}}\n" for i in range(1800)) + "</style>\n"
+        sections = "".join(f'<section id="s{i}"><p>模块{i}：{"字段规则说明" * 600}</p></section>\n' for i in range(6))
+        raw = f"<!doctype html><html>\n{head}{style}<body>{sections}</body></html>".encode("utf-8")
+        entry = parse_requirement_file(_request("大原型.html", raw, "html")).entries[0]
+        chunks = self.assert_chunks_cover(entry)
+        self.assertLessEqual(len(chunks), 5)
+        self.assertGreaterEqual(len(chunks), 3)
+        sizes = [len(entry.content[chunk.start:chunk.end].encode("utf-8")) for chunk in chunks]
+        self.assertGreaterEqual(min(sizes), MATERIAL_MODEL_INPUT_BYTES // 4)
+
+    def test_html_unclosed_raw_text_keeps_tail_without_execution(self):
+        """静态解析未闭合的脚本或样式也不能静默丢弃尾部。"""
+        for tag, tail in (("script", 'const role = "admin";'), ("style", ".controls{display:grid}")):
+            with self.subTest(tag=tag):
+                raw = f"<main>归档原型</main><{tag}>{tail}".encode("utf-8")
+                entry = parse_requirement_file(_request("尾部.html", raw, "html")).entries[0]
+                self.assertIn(tail, entry.content)
+                self.assertIn("缺少结束标签", " ".join(entry.issues))
+
     def test_invalid_container_encoding_and_budget_fail_explicitly(self):
         """旧 DOC、实体 XML、坏 Base64 与超内容预算都不能假成功或静默截断。"""
         with self.assertRaisesRegex(ValueError, "旧版"):
@@ -127,7 +210,7 @@ class RequirementDocumentParserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "编码"):
             parse_requirement_file(_request("bad.md", b"text").model_copy(update={"data": "!!!!"}))
         with self.assertRaisesRegex(ValueError, "内容过多"):
-            parse_requirement_file(_request("large.md", ("甲" * 200_001).encode()))
+            parse_requirement_file(_request("large.md", ("甲" * (FORMAT_CONTENT_LIMIT + 1)).encode()))
         with self.assertRaises(ValidationError):
             MaterialFileRequest.model_validate({"kind": "document", "name": "a.md", "mediaType": "text/markdown",
                                                 "data": "IyBh", "path": "/tmp/a.md"})

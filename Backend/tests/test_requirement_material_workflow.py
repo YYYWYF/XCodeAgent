@@ -290,6 +290,8 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
         active = Settings(**base).for_material_model()
         self.assertEqual(active.material_model_timeout_seconds, 300.0)
         self.assertEqual(active.material_model_total_timeout_seconds, 900.0)
+        self.assertEqual(active.material_file_first_text_timeout_seconds, 180.0)
+        self.assertEqual(active.material_file_text_idle_timeout_seconds, 60.0)
         invalid = (
             {"material_model_timeout_seconds": 0},
             {"material_model_timeout_seconds": float("inf")},
@@ -299,4 +301,15 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
         )
         for overrides in invalid:
             with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, "截图模型超时"):
+                Settings(**base, **overrides).for_material_model()
+        invalid_file_timeouts = (
+            {"material_file_first_text_timeout_seconds": 0},
+            {"material_file_first_text_timeout_seconds": float("inf")},
+            {"material_file_first_text_timeout_seconds": float("nan")},
+            {"material_file_text_idle_timeout_seconds": 0},
+            {"material_file_text_idle_timeout_seconds": float("inf")},
+            {"material_file_text_idle_timeout_seconds": float("nan")},
+        )
+        for overrides in invalid_file_timeouts:
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, "MATERIAL_FILE_FIRST_TEXT_TIMEOUT_SECONDS"):
                 Settings(**base, **overrides).for_material_model()

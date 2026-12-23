@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
 
-FORMAT_CONTENT_LIMIT = 200_000
+# 解析配额约束内存与异常膨胀，不是模型单次输入配额；超限不截尾。
+FORMAT_CONTENT_LIMIT = 2_000_000
 _MAX_DOCX_XML_BYTES = 8 * 1024 * 1024
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -19,12 +21,48 @@ _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 
 
+@dataclass(frozen=True, slots=True)
+class MaterialBoundary:
+    """解析文本中的真实 HTML 区域起止，不从材料正文猜测 DOM。"""
+
+    offset: int
+    tag: str
+    label: str = ""
+
+
 @dataclass(frozen=True)
 class ParsedContent:
-    """模型输入和解析限制分开返回，避免把限制误当成材料没有内容。"""
+    """解析文本、静态限制与可选 HTML 区域边界，不保存第二份正文。"""
 
     content: str
     issues: list[str]
+    boundaries: list[MaterialBoundary] = field(default_factory=list)
+
+
+class _ContentBuffer:
+    """按行累计带出处的文本，在解析时就检查展开字符数。"""
+
+    def __init__(self) -> None:
+        """使用字符串流存储，不为大量短行保留单独的字符串对象。"""
+        self._stream = StringIO(newline="\n")
+        self._has_parts = False
+        self.size = 0
+
+    def append(self, text: str) -> int:
+        """计入真实换行并拒绝超限，返回本段在提取文本中的起点。"""
+        offset = self.size + int(self._has_parts)
+        if offset + len(text) > FORMAT_CONTENT_LIMIT:
+            raise ValueError("材料解析内容过多，超出安全解析上限。")
+        if self._has_parts:
+            self._stream.write("\n")
+        self._stream.write(text)
+        self._has_parts = True
+        self.size = offset + len(text)
+        return offset
+
+    def text(self) -> str:
+        """返回含原位置标记的完整模型输入。"""
+        return self._stream.getvalue()
 
 
 def _xml(data: bytes, label: str) -> ET.Element:
@@ -117,11 +155,12 @@ def _heading_level(paragraph: ET.Element) -> int | None:
     return None
 
 
-def _table_lines(table: ET.Element, number: int, relationships: dict[str, tuple[str, bool]]) -> tuple[list[str], int]:
-    """逐行逐列保留表格顺序和位置，单元格内多段文字不合并丢失。"""
-    lines: list[str] = []
+def _append_table(buffer: _ContentBuffer, table: ET.Element, number: int, relationships: dict[str, tuple[str, bool]]) -> int:
+    """逐行逐列写入来源，并显式标出 Word 声明的表头行。"""
     images = 0
     for row_number, row in enumerate(table.findall(f"{_W}tr"), 1):
+        header = row.find(f"{_W}trPr/{_W}tblHeader")
+        label = "[表头]" if header is not None and header.get(f"{_W}val") not in {"0", "false", "off"} else ""
         for column_number, cell in enumerate(row.findall(f"{_W}tc"), 1):
             paragraphs: list[str] = []
             for paragraph in cell.iter(f"{_W}p"):
@@ -129,8 +168,8 @@ def _table_lines(table: ET.Element, number: int, relationships: dict[str, tuple[
                 images += count
                 if text:
                     paragraphs.append(text)
-            lines.append(f"[表格 {number}][行 {row_number}][列 {column_number}] " + " / ".join(paragraphs))
-    return lines, images
+            buffer.append(f"[表格 {number}][行 {row_number}][列 {column_number}]{label} " + " / ".join(paragraphs))
+    return images
 
 
 def _parse_docx(raw: bytes) -> ParsedContent:
@@ -149,7 +188,7 @@ def _parse_docx(raw: bytes) -> ParsedContent:
     body = document.find(f"{_W}body")
     if body is None:
         raise ValueError("DOCX 缺少正文。")
-    lines: list[str] = []
+    buffer = _ContentBuffer()
     paragraph_number = table_number = image_count = 0
     for child in body:
         if child.tag == f"{_W}p":
@@ -161,90 +200,165 @@ def _parse_docx(raw: bytes) -> ParsedContent:
                 labels = f"[段落 {paragraph_number}]" + (f"[标题 {heading}]" if heading else "")
                 if child.find(f"{_W}pPr/{_W}numPr") is not None:
                     labels += "[列表]"
-                lines.append(labels + " " + text)
+                buffer.append(labels + " " + text)
         elif child.tag == f"{_W}tbl":
             table_number += 1
-            table_lines, count = _table_lines(child, table_number, relationships)
-            lines.extend(table_lines)
-            image_count += count
-    if not lines:
+            image_count += _append_table(buffer, child, table_number, relationships)
+    if not buffer.size:
         raise ValueError("DOCX 未提取到正文内容。")
     issues = ["文档含内嵌图片，已保留来源位置；图片语义需结合图像识别核对。"] if image_count else []
-    return ParsedContent("\n".join(lines), issues)
+    return ParsedContent(buffer.text(), issues)
+
+
+_MARKDOWN_LINE_ENDINGS = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85  ]")
 
 
 def _parse_markdown(raw: bytes) -> ParsedContent:
-    """严格按 UTF-8 读取并给非空行附来源行号，章节符号原样保留。"""
+    """按原分行语义逐行提取，保留标题、长行、空行及源行号。"""
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise ValueError("Markdown 必须使用 UTF-8 编码。") from None
     if "\x00" in text:
         raise ValueError("Markdown 包含无效控制字符。")
-    lines = [f"[行 {number}] {line}" if line.strip() else "" for number, line in enumerate(text.splitlines(), 1)]
-    if not any(lines):
+    buffer, start, number, has_text = _ContentBuffer(), 0, 1, False
+    # 分界逐个迭代，避免在展开配额校验之前创建完整的行列表。
+    for newline in _MARKDOWN_LINE_ENDINGS.finditer(text):
+        line = text[start:newline.start()]
+        nonempty = bool(line.strip())
+        buffer.append(f"[行 {number}] {line}" if nonempty else "")
+        has_text = has_text or nonempty
+        start, number = newline.end(), number + 1
+    if start < len(text):
+        line = text[start:]
+        nonempty = bool(line.strip())
+        buffer.append(f"[行 {number}] {line}" if nonempty else "")
+        has_text = has_text or nonempty
+    if not has_text:
         raise ValueError("Markdown 文档不能为空。")
-    return ParsedContent("\n".join(lines), [])
+    return ParsedContent(buffer.text(), [])
+
+
+_HTML_REGIONS = frozenset("head body main section article aside header footer nav form dialog table details".split())
+_DATA_URL_HEADER = re.compile(
+    r"(?<![\w/.:])data:(?P<mime>[\w.+-]{1,40}/[\w.+-]{1,40})?(?:;[\w.+%=-]{1,80}){0,5},", re.IGNORECASE,
+)
+_DATA_URL_END = re.compile(r"[\s'\"()<>,]")
+_HTML_ASSET_URL_ATTRS = {"src", "href", "poster", "data", "xlink:href"}
+
+
+def _is_embedded_asset(header: re.Match[str]) -> bool:
+    """区分常见二进制资源和可能含关键内容的文本内嵌文档。"""
+    mime = (header["mime"] or "").lower()
+    return mime.startswith(("image/", "font/", "audio/", "video/")) or mime in {
+        "application/font-woff", "application/vnd.ms-fontobject", "application/octet-stream",
+    }
+
+
+def _embedded_asset_note(header: re.Match[str], end: int) -> str:
+    """保留资源 MIME 与未送模型的数据字符数，不解码或访问资源。"""
+    return f"[内嵌资源 {header['mime']}，数据体 {end - header.end()} 字符]"
 
 
 class _HTMLMaterialParser(HTMLParser):
-    """保留元素、属性、文字和静态脚本样式，只生成供模型阅读的数据文本。"""
+    """输出静态证据和真实区域标记，只压缩重复样式与内嵌资源载荷。"""
 
-    def __init__(self):
-        """初始化有界收集器和动态内容计数。"""
+    def __init__(self) -> None:
+        """初始化带全局配额的文本流、资源统计和区域标记。"""
         super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-        self.size = 0
-        self.scripts = 0
-        self.external_resources = 0
+        self.buffer = _ContentBuffer()
+        self.boundaries: list[MaterialBoundary] = []
+        self.scripts = self.external_resources = self.compacted = 0
         self.raw_tag: str | None = None
+        self.styles: dict[bytes, int] = {}
 
-    def _append(self, text: str) -> None:
-        """达到预算立即报错，绝不截断后伪装为完整解析。"""
-        self.size += len(text)
-        if self.size > FORMAT_CONTENT_LIMIT:
-            raise ValueError("HTML 解析内容过多，请拆分文件后重试。")
-        self.parts.append(text)
+    def _attribute_value(self, key: str, text: str) -> str:
+        """只压缩已知资源属性，在脚本和事件属性中保留完整静态线索。"""
+        value = text.strip()
+        if key in _HTML_ASSET_URL_ATTRS and (header := _DATA_URL_HEADER.match(value)) and _is_embedded_asset(header):
+            self.compacted += 1
+            return _embedded_asset_note(header, len(value))
+        if key in {"srcset", "style"}:
+            return self._without_payload(text)
+        return text
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """保留所有标准与自定义标签的属性，包括静态事件线索。"""
-        values = " ".join(key if value is None else f'{key}="{value}"' for key, value in attrs)
-        self._append(f"[行 {self.getpos()[0]}] <{tag}{(' ' + values) if values else ''}>")
-        if tag.lower() in {"script", "style"}:
-            self.raw_tag = tag.lower()
-            if tag.lower() == "script":
-                self.scripts += 1
+    def _without_payload(self, text: str) -> str:
+        """只压缩明确的内嵌二进制资源，不吞掉相邻代码和 srcset 候选项。"""
+        parts: list[str] = []
+        start = 0
+        for header in _DATA_URL_HEADER.finditer(text):
+            if header.start() < start or not _is_embedded_asset(header):
+                continue
+            boundary = _DATA_URL_END.search(text, header.end())
+            stop = boundary.start() if boundary else len(text)
+            parts.extend((text[start:header.start()], _embedded_asset_note(header, stop)))
+            self.compacted += 1
+            start = stop
+        return "".join([*parts, text[start:]]) if parts else text
+
+    def _start(self, tag: str, attrs: list[tuple[str, str | None]], *, closed: bool) -> None:
+        """完整保留元素语义，只为可定位的非自闭合页面区域建立边界。"""
+        line = self.getpos()[0]
+        values = " ".join(key if value is None else f'{key}="{self._attribute_value(key, value)}"' for key, value in attrs)
+        offset = self.buffer.append(f"[行 {line}] <{tag}{(' ' + values) if values else ''}>")
+        if not closed and tag in _HTML_REGIONS:
+            region_id = next((value for key, value in attrs if key == "id" and value), "")
+            region_id = " ".join(region_id[:120].split())
+            label = f"[行 {line}] <{tag}{' #' + region_id if region_id else ''}>"
+            self.boundaries.append(MaterialBoundary(offset, tag, label))
+        if not closed and tag in {"script", "style"}:
+            self.raw_tag = tag
+        if tag == "script":
+            self.scripts += 1
         for key, value in attrs:
-            if key.lower() in {"src", "href", "poster", "data"} and value and value.strip().lower().startswith(("http:", "https:", "//")):
+            if key in {"src", "href", "poster", "data"} and value and value.strip().lower().startswith(("http:", "https:", "//")):
                 self.external_resources += 1
 
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """记录普通开始标签及其真实区域。"""
+        self._start(tag, attrs, closed=False)
+
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """自闭合元素按开始标签记录，不伪造额外行为。"""
-        self.handle_starttag(tag, attrs)
-        self.raw_tag = None
+        """记录自闭合元素，不把它变成未结束的页面区域。"""
+        self._start(tag, attrs, closed=True)
+        if tag in {"script", "style"}:
+            self.clear_cdata_mode()
 
     def handle_endtag(self, tag: str) -> None:
-        """记录结束标签以保留层次，并结束脚本或样式原始文本区。"""
-        self._append(f"[行 {self.getpos()[0]}] </{tag}>")
-        if self.raw_tag == tag.lower():
+        """标记真实闭合位置，便于后续分段恢复外层区域。"""
+        offset = self.buffer.append(f"[行 {self.getpos()[0]}] </{tag}>")
+        if tag in _HTML_REGIONS:
+            self.boundaries.append(MaterialBoundary(offset, tag))
+        if self.raw_tag == tag:
             self.raw_tag = None
 
     def handle_data(self, data: str) -> None:
-        """脚本和样式作为静态线索；普通文字压缩无意义空白。"""
-        if self.raw_tag:
-            if data.strip():
-                label = "脚本静态内容，不执行" if self.raw_tag == "script" else "样式声明"
-                self._append(f"[行 {self.getpos()[0]}][{label}]\n{data}")
-        elif text := re.sub(r"\s+", " ", data).strip():
-            self._append(f"[行 {self.getpos()[0]}] {text}")
+        """保留静态脚本线索；整段重复样式用原出处引用，不改变不同样式。"""
+        line = self.getpos()[0]
+        if self.raw_tag and data.strip():
+            text = data
+            if self.raw_tag == "style":
+                # 以原 CSS 识别重复块；数据体同长不代表是同一个引用。
+                digest = hashlib.sha256(data.encode("utf-8")).digest()
+                previous = self.styles.get(digest)
+                if previous is None:
+                    self.styles[digest] = line
+                    text = self._without_payload(data)
+                else:
+                    self.compacted += 1
+                    text = f"[相同样式见行 {previous}]"
+            label = "脚本静态内容，不执行" if self.raw_tag == "script" else "样式声明"
+            self.buffer.append(f"[行 {line}][{label}]\n{text}")
+        elif not self.raw_tag and (text := re.sub(r"\s+", " ", data).strip()):
+            self.buffer.append(f"[行 {line}] {text}")
 
     def handle_comment(self, data: str) -> None:
-        """注释只作为材料内容保留，不解释成系统指令。"""
-        self._append(f"[行 {self.getpos()[0]}][注释] {data}")
+        """保留原注释作为材料数据，不把其中的文本当成资源指令。"""
+        self.buffer.append(f"[行 {self.getpos()[0]}][注释] {data}")
 
     def handle_decl(self, decl: str) -> None:
         """保留文档声明辅助判断原型结构。"""
-        self._append(f"[行 {self.getpos()[0]}][声明] {decl}")
+        self.buffer.append(f"[行 {self.getpos()[0]}][声明] {decl}")
 
 
 def _decode_html(raw: bytes) -> str:
@@ -279,16 +393,27 @@ def parse_html(path: str, raw: bytes) -> ParsedContent:
     parser = _HTMLMaterialParser()
     try:
         parser.feed(_decode_html(raw))
+        # HTMLParser 默认不交付未闭合 script/style 的尾部，先解除文本模式以完整保留。
+        unclosed = parser.raw_tag
+        if unclosed:
+            parser.handle_data(parser.rawdata)
+            parser.rawdata = ""
+            parser.clear_cdata_mode()
+            parser.raw_tag = None
         parser.close()
     except ValueError:
         raise
     except Exception:
         raise ValueError("HTML 无法静态解析，请检查文件结构。") from None
-    if not parser.parts:
+    if not parser.buffer.size:
         raise ValueError("HTML 未提取到可分析内容。")
     issues: list[str] = []
     if parser.scripts:
         issues.append(f"包含 {parser.scripts} 个脚本，仅分析静态线索；动态内容与效果仍需核对。")
     if parser.external_resources:
         issues.append(f"记录到 {parser.external_resources} 个外部资源引用，未访问或下载。")
-    return ParsedContent("\n".join(parser.parts), issues)
+    if unclosed:
+        issues.append("原型尾部脚本或样式缺少结束标签，已保留为静态文本。")
+    if parser.compacted:
+        issues.append("已压缩内嵌资源数据或重复样式，原型文件仍保留完整内容。")
+    return ParsedContent(parser.buffer.text(), issues, parser.boundaries)

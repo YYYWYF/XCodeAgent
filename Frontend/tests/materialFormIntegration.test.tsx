@@ -200,7 +200,7 @@ test('创建材料原文件沿 applicationLifecycle AG-UI 提交，不混入 con
   } finally { restore() }
 })
 
-test('真实创建动作提交已合并材料，保留孺牛配置且关闭重开清除材料', async () => {
+test('真实创建动作提交已合并材料，不启用孺牛且关闭重开清除材料', async () => {
   const requests: Record<string, unknown>[] = []
   let disk = buildApplicationSchema({ ...initialApplicationDraft, appName: '示例', senario: '需求', repoUrl: '' })
   const opened: ApplicationConfig[] = []
@@ -228,12 +228,8 @@ test('真实创建动作提交已合并材料，保留孺牛配置且关闭重�
     await act(async () => { root = create(<CreateApplicationAction theme="dark" onStartPlanning={(application) => { opened.push(application) }} />) })
     await act(async () => root!.root.findAllByType(Button).find((button) => button.props.children === '新建应用')!.props.onClick())
     const form = root.root.findByType(ApplicationForm).props.form as FormInstance<ApplicationDraft>
-    await act(async () => form.setFieldsValue({ appName: '示例', projectPath: '/local/application', senario: '合并后的需求',
-      repoUrl: '', auth: { enable: true, yht: { ...initialApplicationDraft.auth.yht,
-        clientId: 'test-client', privateKey: 'test-private', publicKey: 'test-public', centerPublicKey: 'test-center',
-        centerUri: 'https://example.invalid/auth', authorizeUri: 'https://example.invalid/authorize',
-        redirectUri: 'https://example.invalid/callback', endUrl: 'https://example.invalid/logout',
-        logoutShareJs: 'https://example.invalid/logout.js' } }, runiu: { enabled: true } }))
+    // 孺牛与认证不在新建弹窗启用；本用例验证材料不会改动初始化配置。
+    await act(async () => form.setFieldsValue({ appName: '示例', projectPath: '/local/application', senario: '合并后的需求', repoUrl: '' }))
     const file = { name: '需求.docx', type: '', size: 4 } as File
     await act(async () => form.setFields([
       { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'recognized', evidence: { entries } }] },
@@ -245,7 +241,8 @@ test('真实创建动作提交已合并材料，保留孺牛配置且关闭重�
     const action = requests.find((request) => request.applicationLifecycle)?.applicationLifecycle as Record<string, unknown>
     assert.ok(action, '实际创建按钮发起初始化')
     assert.equal((action.requirementFiles as Array<{ name: string }>)[0].name, '需求.docx')
-    assert.deepEqual((action.configuration as typeof disk).runiu, { enabled: true })
+    assert.deepEqual((action.configuration as typeof disk).runiu, { enabled: false })
+    assert.equal((action.configuration as typeof disk).auth.enable, false)
     assert.ok(!('requirementFiles' in disk))
     assert.equal(opened.length, 1)
     await act(async () => createModal.props.afterClose())
