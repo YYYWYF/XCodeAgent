@@ -9,7 +9,7 @@ from typing import Any
 
 from app.services.backend_project_launcher import find_backend_project_root
 from app.services.backend_startup_diagnostics import database_resource_failure, read_log_tail
-from app.services.direct_modification import direct_path_matches_owner
+from app.services.direct_modification import APPLICATION_ROOTS, coding_path_allowed
 from app.services.integration_repair_evidence import repair_log_path
 from app.services.preview_diagnostics import diagnostic_locations, safe_diagnostic_path, sanitize_diagnostic_text
 from app.services.preview_runtime_state import runtime_root
@@ -195,7 +195,8 @@ def verified_restart_repair_path(root: Path, owner: str, raw: str, cwd: str = ""
     """仅授权存在的同侧源码或工程配置，并在派发前再次复用这条边界。"""
 
     path = safe_diagnostic_path(root, raw, cwd) if raw else None
-    if not path or not direct_path_matches_owner(path, owner) or not (root / path).is_file():
+    if (not path or owner not in APPLICATION_ROOTS or not (root / path).is_file()
+            or not coding_path_allowed(path, allowed_roots=frozenset({owner}))):
         return None
     parts = Path(path).parts
     if any(part.casefold() in _GENERATED_DIRS for part in parts) or any(char in path for char in "*?[]"):

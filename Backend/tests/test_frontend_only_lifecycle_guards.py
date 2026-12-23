@@ -21,10 +21,7 @@ from app.services.application_config_prerequisite import analyze_application_con
 from app.services.business_acceptance_verifiers.typescript_api_bindings import (
     parameter_contract_errors,
 )
-from app.services.direct_repair import (
-    normalize_direct_repair_tasks,
-    normalize_direct_revision_requests,
-)
+from app.services.direct_modification import (coding_write_roots, coding_path_allowed)
 from app.services.endpoint_artifact_overview import endpoint_artifact_overview
 from app.services.project_plan import validate_project_plan_datasource_policy
 from app.services.technical_plan_content_changes import technical_plan_content_errors
@@ -176,28 +173,12 @@ class FrontendOnlyLifecycleGuardsTests(unittest.TestCase):
         with self.assertRaisesRegex(ApplicationConfigError, "纯前端工程不支持启用"):
             validate_application_configuration(invalid_auth_cfg)
 
-    def test_direct_repair_restricts_owners_to_frontend_in_pure_frontend_mode(self) -> None:
-        """纯前端直接修改修复循环仅允许 frontend owner，拒绝 backend/database 任务。"""
-        reqs = normalize_direct_revision_requests(
-            [{"owner": "backend", "failed_check": {"id": "workspace_project_restart"}, "reason": "重启失败"}],
-            frontend_only=True,
-        )
-        self.assertEqual(reqs[0]["owner"], "frontend")
-        self.assertEqual(reqs[0]["owners"], ["frontend"])
-
-        _, err_backend = normalize_direct_repair_tasks(
-            [{"owner": "backend", "target_files": ["backend/Foo.java"]}],
-            authorized_paths={"frontend": ["frontend/src/App.tsx"]},
-            frontend_only=True,
-        )
-        self.assertIn("不支持的修复 owner", err_backend)
-
-        _, err_database = normalize_direct_repair_tasks(
-            [{"owner": "database", "target_files": ["sql/a.sql"]}],
-            authorized_paths={"frontend": ["frontend/src/App.tsx"]},
-            frontend_only=False,
-        )
-        self.assertIn("未授权代码层", err_database)
+    def test_direct_repair_respects_frontend_only_project(self) -> None:
+        """纯前端工程仍在写入边界拒绝后端和数据库文件。"""
+        roots = coding_write_roots("修复应用", frontend_only=True)
+        self.assertTrue(coding_path_allowed("frontend/src/App.tsx", allowed_roots=roots))
+        self.assertFalse(coding_path_allowed("backend/Foo.java", allowed_roots=roots))
+        self.assertFalse(coding_path_allowed("sql/a.sql", allowed_roots=roots))
 
     def test_typescript_api_bindings_supports_header_and_skips_cookie(self) -> None:
         """外部 API 的 header 参数通过 config.headers 校验，cookie 参数不抛 UnsupportedBinding。"""

@@ -18,6 +18,7 @@ from app.agents.coding.context import coding_prompt
 from app.agents.coding.files import CodingFiles
 from app.agents.tool_activity_stream import invoke_agent_with_tool_activity
 from app.agents.workspace_scope import create_workspace_backend
+from app.graph.direct_modification_workflow import build_direct_modification_graph
 from app.services.unit_task_manifest import backend_module_unit_id
 from app.services.direct_modification import APPLICATION_ROOTS, coding_write_roots
 
@@ -149,6 +150,67 @@ class CodingAgentTests(unittest.TestCase):
         self.assertFalse(self.page.with_name("Other.tsx").exists())
         self.assertEqual(self.files.written, {"frontend/src/New.tsx"})
 
+    def test_graph_rechecks_with_same_coding_agent(self):
+        """从已确认节点跑完整图，第一轮写入、验收失败、继续返修和复验沿用同一套工具。"""
+        path = "frontend/src/Page.tsx"
+        model = ToolModel(responses=[
+            call(1, "read_file", file_path=path),
+            call(2, "edit_file", file_path=path, old_string="first", new_string="intermediate"),
+            AIMessage(content='{"status":"completed","summary":"已修改"}'),
+            call(3, "read_file", file_path=path),
+            call(4, "edit_file", file_path=path, old_string="intermediate", new_string="fixed"),
+            AIMessage(content='{"status":"completed","summary":"已修复"}'),
+        ])
+        scopes = []
+
+        def factory(*, files, target):
+            """替换模型提供方，保留生产 Agent 的运行边界。"""
+            scopes.append(files.repair)
+            return create_coding_agent(
+                model, files=files, target=target, user_skills_backend=self.backend,
+                agent_memory_backend=self.backend, required_user_skills_prompt="",
+            )
+
+        def validate(state, *, affected_layers):
+            """根据每轮真实文件内容决定检查结果。"""
+            self.assertEqual(affected_layers, {"frontend"})
+            passed = b"fixed" in self.page.read_bytes()
+            return {"test_results": [{
+                "id": "frontend_typecheck", "layer": "frontend", "name": "类型检查",
+                "passed": passed, "evidence": "ready" if passed else "src/Page.tsx(1,1): error TS2304",
+                "required": True, "repairable": True,
+            }]}
+
+        with patch("app.agents.create_agent_bundle", return_value=SimpleNamespace(coding_factory=factory)), \
+             patch("app.graph.nodes.direct_modification.run_direct_fix_validation", side_effect=validate) as checks:
+            graph = build_direct_modification_graph(checkpointer=None)
+            result = graph.invoke({
+                "workspace": str(self.root), "request": "修改页面", "conversation_intent": "implementation_fix",
+                "direct_modification_resume_node": "execute_coding", "direct_modification_scope": "direct",
+            })
+        self.assertEqual(result["status"], "completed", result.get("message"))
+        self.assertEqual(scopes, [None, {path}])
+        self.assertEqual(checks.call_count, 2)
+        self.assertEqual(result["repair_iteration"], 1)
+        self.assertEqual(list(result["direct_stage_results"]), ["coding", "repair_1"])
+        self.assertNotIn("owner", result["direct_modification_result"])
+        self.assertIn(b"fixed", self.page.read_bytes())
+
+    def test_stalled_work_cannot_be_reported_as_done_after_one_edit(self):
+        """部分文件能落盘不代表中途停滞的修改已完成。"""
+        from app.graph.nodes.direct_modification import execute_coding
+
+        def interrupted(**kwargs):
+            """模拟完成第一处编辑后在下一处停止。"""
+            self.page.write_text("partial", encoding="utf-8")
+            return json.dumps({"status": "failed", "stalled": True, "failureReason": "重复排查"})
+
+        with patch("app.graph.nodes.direct_modification.invoke_coding_agent", side_effect=interrupted):
+            result = execute_coding({"workspace": str(self.root), "request": "修改两个位置"})
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["message"], "重复排查")
+        self.assertEqual(result["direct_stage_results"]["coding"]["changedFiles"], ["frontend/src/Page.tsx"])
+
     def test_no_progress_stops_repeated_reads(self):
         """重复读取同一段代码必须有明确终态且零修改。"""
         model = ToolModel(responses=[call(i, "read_file", file_path="/frontend/src/Page.tsx") for i in range(12)])
@@ -158,6 +220,22 @@ class CodingAgentTests(unittest.TestCase):
         self.assertEqual(json.loads(result["messages"][-1].content)["status"], "failed")
         self.assertTrue(any("重复" in msg.content for msg in tools))
         self.assertFalse(self.files.written)
+
+    def test_scope_card_cannot_override_user_or_project_limits(self):
+        """只显示可追加的具体文件，拒绝把用户禁止的目录转成可批准范围。"""
+        from app.graph.nodes.direct_modification import execute_coding
+
+        note = json.dumps({
+            "status": "requires_user_confirmation", "summary": "还需要调整调用方。",
+            "escalation": {"requestedPaths": ["backend/src/Api.java"]},
+        })
+        with patch("app.graph.nodes.direct_modification.invoke_coding_agent", return_value=note):
+            blocked = execute_coding({"workspace": str(self.root), "request": "只改前端"})
+            pending = execute_coding({"workspace": str(self.root), "request": "修正显示"},
+                                     repair_paths=["frontend/src/Page.tsx"])
+        self.assertEqual(blocked["status"], "failed")
+        self.assertEqual(pending["clarification"]["mode"], "coding_scope_confirmation")
+        self.assertIn("backend/src/Api.java", pending["clarification"]["questions"][0]["question"])
 
     def test_repair_scope_and_user_limits(self):
         """用户限制和精确返修范围同时生效，未限制时可以跨目录。"""

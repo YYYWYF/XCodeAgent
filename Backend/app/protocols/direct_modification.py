@@ -24,6 +24,7 @@ from app.protocols.ag_ui_action_stream import (
     TextDeltaReporter,
     build_ag_ui_action_stream,
 )
+from app.protocols.coding_clarification import coding_reply, resume_coding_reply
 from app.protocols.direct_modification_projection import (
     DIRECT_NODE_PERCENT,
     direct_final_payload,
@@ -65,7 +66,7 @@ CONVERSATION_STATE_KEY = "conversation"
 
 _DIRECT_CONFIRMATION_MODES = {
     "implementation_fix_confirmation",
-    "small_task_scope_confirmation",
+    "coding_scope_confirmation",
 }
 
 _DIRECT_CONTINUATION_STATE_KEYS = (
@@ -77,7 +78,6 @@ _DIRECT_CONTINUATION_STATE_KEYS = (
     "change_impact_context",
     "change_impact_code_scan_required",
     "change_impact_code_scan",
-    "direct_modification_owner",
     "direct_modification_scope",
     "direct_modification_confidence",
     "direct_modification_reason",
@@ -85,20 +85,14 @@ _DIRECT_CONTINUATION_STATE_KEYS = (
     "direct_modification_confirm_scope",
     "direct_modification_target_paths",
     "direct_modification_approved_paths",
+    "direct_repair_approved_paths",
+    "direct_coding_answers",
     "direct_modification_result",
     "direct_stage_results",
     "direct_code_change_sets",
-    "backend_handoff",
     "repair_iteration",
     "max_repair_iterations",
-    "repair_task_plan",
-    "repair_tasks",
-    "small_task_tasks",
-    "small_task_results",
-    "small_task_code_change_sets",
-    "small_task_handoff",
-    "small_task_handoff_submission",
-    "small_task_route",
+    "revision_requests",
     "test_results",
     "test_report",
     "test_report_path",
@@ -241,7 +235,13 @@ def conversation_capabilities() -> dict[str, Any]:
             "implementation_fix",
             "formal_revision",
         ],
-        "owners": ["frontend", "backend", "fullstack", "none", "unknown"],
+        "codingAgent": {"node": "execute_coding", "scope": "application", "repair": "direct_modification_repair"},
+        "codingClarification": {
+            "mode": "coding_clarification",
+            "answerField": "forwardedProps.clarificationAnswers.coding_clarification",
+            "source": "forwardedProps.resumeReference",
+            "resumes": ["execute_coding", "direct_modification_repair"],
+        },
         "statuses": [
             "in_progress",
             "completed",
@@ -303,7 +303,7 @@ def conversation_capabilities() -> dict[str, Any]:
                 "source": "server-checkpoint",
                 "modes": [
                     "implementation_fix_confirmation",
-                    "small_task_scope_confirmation",
+                    "coding_scope_confirmation",
                 ],
                 "skips": ["scan_workspace_code", "classify_intent"],
             },
@@ -416,14 +416,11 @@ def _direct_confirmation_continuation(
     if mode not in _DIRECT_CONFIRMATION_MODES:
         if decision == "rejected" and str(request.impact_interaction_id or "").strip():
             return None
-        raise ValueError("确认续跑找不到匹配的 SmallTask 范围确认 checkpoint。")
+        raise ValueError("确认续跑找不到匹配的二次修改范围确认 checkpoint。")
     if values.get("status") != "requires_user_input":
-        raise ValueError("SmallTask 范围确认已过期，不能继续写入。")
+        raise ValueError("二次修改范围确认已过期，不能继续写入。")
     if values.get("conversation_intent") != "implementation_fix":
         raise ValueError("确认 checkpoint 的修改意图已变化，不能继续写入。")
-    owner = str(values.get("direct_modification_owner") or "").strip()
-    if owner not in {"frontend", "backend", "fullstack"}:
-        raise ValueError("确认 checkpoint 缺少有效的代码修改归属。")
     saved_thread_id = str(values.get("active_thread_id") or "").strip()
     if saved_thread_id and saved_thread_id != thread_id:
         raise ValueError("确认动作与原始会话不匹配。")
@@ -481,12 +478,14 @@ def _direct_confirmation_continuation(
         )
         return continuation
 
-    owner_node = {
-        "frontend": "execute_frontend",
-        "backend": "execute_backend",
-        "fullstack": "execute_backend",
-    }[owner]
-    resume_node = owner_node
+    resume_node = "execute_coding"
+    if mode == "coding_scope_confirmation" and values.get("revision_requests"):
+        resume_node = "direct_modification_repair"
+        # 只有用户在服务端返修确认卡中实际确认的路径才能扩大本轮范围。
+        additions = [path for path in submitted_paths if path in requested_paths]
+        continuation["direct_repair_approved_paths"] = list(dict.fromkeys([
+            *_safe_approved_paths(values.get("direct_repair_approved_paths")), *additions,
+        ]))[:100]
     continuation.update(
         {
             "status": "in_progress",
@@ -549,6 +548,13 @@ def build_conversation_ag_ui_stream(
             await report_text(delta)
 
         request = DirectModificationInput.model_validate(raw_input)
+        reply = coding_reply(normalized_payload["forwardedProps"])
+        if reply and (
+            request.approved_paths or request.handoff_decision or request.impact_interaction_id
+            or request.config_request_id or request.config_decision or request.resume_execution_run_id
+            or request.element_context or request.change_id
+        ):
+            raise ValueError("补充回答不能同时确认权限、切换目标或提交其他操作。")
         latest_user_request = _last_user_message(normalized_payload.get("messages"))
         # 普通澄清需要合并原始需求和本轮回答；确认续跑稍后会用服务端
         # checkpoint 中的原始请求覆盖确认按钮文案，避免再次触发自然语言分类。
@@ -572,7 +578,7 @@ def build_conversation_ag_ui_stream(
             request.handoff_decision == "rejected"
             and bool(str(request.impact_interaction_id or "").strip())
         )
-        # 正式 revision 拒绝需要回写 impact；实现修复和 SmallTask 范围拒绝由 Graph 收口。
+        # 正式 revision 拒绝需要回写 impact；实现修复和 二次修改范围拒绝由 Graph 收口。
         if formal_revision_rejected:
             submit_revision_impact(
                 workspace_root,
@@ -624,16 +630,11 @@ def build_conversation_ag_ui_stream(
             "direct_modification_resume_node": "",
             "integration_repair_enabled": False,
             "frontend_performance_test_enabled": False,
+            "direct_repair_approved_paths": [],
+            "direct_coding_answers": [],
+            "revision_requests": [],
             "repair_iteration": 0,
             "max_repair_iterations": 3,
-            "repair_task_plan": {},
-            "repair_tasks": [],
-            "small_task_tasks": [],
-            "small_task_results": [],
-            "small_task_code_change_sets": [],
-            "small_task_handoff": {},
-            "small_task_handoff_submission": {},
-            "small_task_route": "",
             "timeline": [],
         }
         if formal_revision_rejected:
@@ -646,7 +647,6 @@ def build_conversation_ag_ui_stream(
                     "status": "completed",
                     "message": "已取消本次正式修改，当前正式产物保持不变。",
                     "conversation_intent": "formal_revision",
-                    "direct_modification_owner": "none",
                     "direct_modification_scope": "formal",
                     "direct_modification_resume_node": "finalize_direct_modification",
                     "clarification": {},
@@ -696,16 +696,22 @@ def build_conversation_ag_ui_stream(
                 user_request = str(continuation["request"])
             if (
                 native_recovery_context is None
-                and
-                request.handoff_decision in {"approved", "rejected"}
+                and (reply or request.handoff_decision in {"approved", "rejected"})
                 and not formal_revision_rejected
             ):
                 checkpoint = await active_graph.aget_state(config)
-                continuation = _direct_confirmation_continuation(
-                    request=request,
-                    thread_id=thread_id,
-                    checkpoint_values=getattr(checkpoint, "values", {}),
-                )
+                values = getattr(checkpoint, "values", {}) or {}
+                if reply:
+                    continuation = resume_coding_reply(
+                        reply, values, thread_id=thread_id, original_request=request.original_request,
+                        target=state_view["change_target"],
+                    )
+                    state_view.update({key: values[key] for key in _DIRECT_CONTINUATION_STATE_KEYS if key in values})
+                    state_view["selected_skill_names"] = list(values.get("selected_skill_names") or [])
+                else:
+                    continuation = _direct_confirmation_continuation(
+                        request=request, thread_id=thread_id, checkpoint_values=values,
+                    )
                 if continuation is not None:
                     state_view.update(continuation)
                     user_request = str(continuation.get("request") or user_request)
@@ -733,11 +739,10 @@ def build_conversation_ag_ui_stream(
                 or "scan_workspace_code"
             )
             if (
-                initial_node_name in {"execute_frontend", "execute_backend"}
+                initial_node_name in {"execute_coding", "direct_modification_repair", "validate_direct_fix"}
                 and lease is None
-                and state_view.get("direct_modification_handoff_decision") == "approved"
             ):
-                # 小任务范围确认可能已经完成过 code.scan；此时首节点就是写入
+                # 二次修改范围确认可能已经完成过 code.scan；此时首节点就是写入
                 # Agent，必须在 Graph 执行前取得租约，不能等节点完成后再加锁。
                 lease = workspace_run_leases.acquire(
                     workspace_root=workspace_root,
@@ -825,7 +830,7 @@ def build_conversation_ag_ui_stream(
                         and bool(code_scan_findings)
                     )
                     acquire_after_confirmation_entry = (
-                        node_name in {"execute_frontend", "execute_backend"}
+                        node_name in {"execute_coding", "direct_modification_repair"}
                         and state_view.get("status") == "in_progress"
                         and state_view.get("direct_modification_handoff_decision") == "approved"
                     )

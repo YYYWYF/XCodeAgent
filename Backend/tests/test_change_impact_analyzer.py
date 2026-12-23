@@ -770,7 +770,6 @@ class ChangeImpactAnalyzerTests(unittest.TestCase):
         )
         decision = DirectModificationDecision(
             intent="implementation_fix",
-            owner="frontend",
             scope="direct",
             confidence=0.95,
             reason="登录按钮无响应",

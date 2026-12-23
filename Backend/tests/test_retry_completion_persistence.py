@@ -19,7 +19,7 @@ class RetryCompletionPersistenceTests(unittest.IsolatedAsyncioTestCase):
             def build(state):
                 """提交本轮完成的业务信息。"""
                 calls.append('build')
-                return {'status': 'in_progress', 'backend_handoff': {'summary': '已完成'}}
+                return {'status': 'in_progress', 'direct_stage_results': {'coding': {'summary': '已完成'}}}
             def review(state):
                 """制造下游独立失败。"""
                 raise RuntimeError('new review failure')

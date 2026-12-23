@@ -14,7 +14,7 @@ _STAGES = {
     "ui_confirmation": "ui_design", "technical_planning_generate": "technical_planning",
     "technical_planning": "technical_planning", "project_planning": "technical_planning",
     "prepare_build_tasks": "planning", "authorization_bootstrap": "build", "build": "build", "feature_verification": "build",
-    "execute_frontend": "conversation", "execute_backend": "conversation",
+    "execute_coding": "conversation",
     "classify_intent": "conversation", "scan_workspace_code": "conversation",
     "scan_change_impact_code": "conversation", "respond_conversation": "conversation",
     "answer_workspace": "conversation", "direct_modification_repair": "conversation",

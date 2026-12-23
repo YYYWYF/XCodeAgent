@@ -49,7 +49,7 @@ class ConversationPauseTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("继续后的模型请求异常")
             self.assertEqual(state["request"], "修改按钮文字")
             return {"phase": "classify_intent", "status": "requires_user_input",
-                    "clarification": {"mode": "small_task_scope_confirmation", "message": "请确认修改"}}
+                    "clarification": {"mode": "coding_scope_confirmation", "message": "请确认修改"}}
 
         async def finalize(state):
             """保存正常确认边界，不执行下游写入。"""
@@ -136,31 +136,30 @@ class ConversationPauseTests(unittest.IsolatedAsyncioTestCase):
                 after = await graph.aget_state({"configurable": {"thread_id": "thread"}})
                 self.assertEqual(after.values["active_run_id"], expected_run)
                 self.assertEqual(after.values["request"], "修改按钮文字")
-                self.assertEqual(after.values["clarification"]["mode"], "small_task_scope_confirmation")
+                self.assertEqual(after.values["clarification"]["mode"], "coding_scope_confirmation")
                 self.assertFalse(after.next)
                 self.assertEqual(load_application_lifecycle(directory).active_executions[expected_run].status.value, "awaiting_user")
                 self.assertIn("不是可继续的主动暂停", await run("duplicate", "paused"))
                 self.assertEqual(calls, {"scan": 1, "classify": 3 if fail_on_resume else 2})
 
-    def test_small_task_inherits_run_cancellation_fence(self):
-        """无 packet executionRunId 的二次修改也必须阻断取消后的文件写入。"""
-        from types import SimpleNamespace
-        from app.agents.small_task.runner import invoke_small_task_agent
-        from app.agents.small_task.scope import is_small_task_path_allowed
-        from app.services.run_workers import bind_run_workers
+    def test_coding_inherits_run_cancellation_fence(self):
+        """二次修改运行取消后，晚到的文件操作必须被原运行身份拦截。"""
+        from pathlib import Path
+        from app.agents.coding.files import CodingFiles
+        from app.services.direct_modification import APPLICATION_ROOTS
+        from app.services.run_workers import bind_run_workers, RunCancelledError
         from app.services.workspace_process_registry import workspace_process_registry
 
-        def invoke(*args, **kwargs):
-            """模拟迟到的真实 Agent 工具检查，不读取或改动测试文件。"""
-            return is_small_task_path_allowed("frontend/src/Page.tsx")
-
         run_id = "conversation-cancelled-tools"
-        workspace_process_registry.cancel_run(run_id)
-        try:
-            with (bind_run_workers(run_id, "/tmp"),
-                  patch("app.agents.create_agent_bundle", return_value=SimpleNamespace(small_task=object())),
-                  patch("app.agents.small_task.runner.invoke_agent_with_tool_activity", invoke)):
-                with self.assertRaisesRegex(RuntimeError, "停止"):
-                    invoke_small_task_agent(packet={"allowedPaths": ["frontend/src/**"]}, workspace="/tmp")
-        finally:
-            workspace_process_registry.allow_run(run_id)
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            (root / "frontend").mkdir()
+            with bind_run_workers(run_id, workspace):
+                files = CodingFiles(root, APPLICATION_ROOTS, None)
+            workspace_process_registry.cancel_run(run_id)
+            try:
+                with self.assertRaises(RunCancelledError):
+                    files.write("frontend/Page.tsx", "too late")
+                self.assertFalse((root / "frontend/Page.tsx").exists())
+            finally:
+                workspace_process_registry.allow_run(run_id)

@@ -7,14 +7,12 @@ from uuid import uuid4
 
 from langgraph.config import get_stream_writer
 
+from app.agents.coding import invoke_coding_agent
 from app.agents.direct_modification import (
     DirectModificationDecision,
     answer_casual_conversation,
     answer_workspace_question,
     classify_direct_modification_intent,
-    invoke_data_source_direct_modification,
-    invoke_frontend_direct_modification,
-    parse_direct_modification_agent_result,
 )
 from app.agents.change_impact_analyzer import (
     _analysis_queries,
@@ -30,7 +28,9 @@ from app.graph.nodes.common import (
 from app.graph.state import ProjectState
 from app.services.direct_modification import (
     append_direct_conversation_summary,
-    direct_path_matches_owner,
+    coding_request_with_answers,
+    coding_write_roots,
+    parse_direct_modification_agent_result,
     direct_final_message,
     direct_state_message,
     direct_test_log_paths,
@@ -86,7 +86,6 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
         # 用户已经拒绝上一轮写入确认时，不再重新调用任何分析模型。
         decision = DirectModificationDecision(
             intent="clarification",
-            owner="unknown",
             scope="clarification",
             confidence=1.0,
             reason="用户已取消本次修改。",
@@ -97,7 +96,7 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
         decision = DirectModificationDecision(**cached_decision)
     elif config_analysis is not None and config_analysis.config_route in {"awaiting_config_confirmation", "config_only_satisfied"} and not config_analysis.business_request_required:
         decision = DirectModificationDecision(
-            intent="clarification", owner="unknown", scope="clarification", confidence=1.0,
+            intent="clarification", scope="clarification", confidence=1.0,
             reason="仅需应用配置更新。", clarification_question="",
         )
     else:
@@ -111,40 +110,14 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
             on_response_delta=_conversation_text_delta_writer(),
             frontend_only=frontend_only,
         )
-    # 纯前端工程无本地 backend/ 目录：确定性兜底禁止路由至后端修改执行节点或后端/数据库正式修订。
-    if frontend_only and decision.intent == "implementation_fix" and decision.owner in {"backend", "fullstack"}:
-        if decision.owner == "fullstack":
-            from dataclasses import replace
-
-            decision = replace(
-                decision,
-                owner="frontend",
-                scope="direct",
-                target_paths=tuple(
-                    path for path in decision.target_paths if not path.lower().startswith("backend/")
-                ),
-            )
-        else:
-            decision = DirectModificationDecision(
-                intent="clarification",
-                owner="unknown",
-                scope="clarification",
-                confidence=decision.confidence,
-                reason="当前应用为纯前端模式，工作区不包含本地后端代码。",
-                clarification_question=(
-                    "当前应用为纯前端工程（仅包含 frontend/，接口代理至外部后端），不支持直接修改本地后端代码。"
-                    "如需调整外部接口，请在外部后端服务修改或在「应用设置 → 技术配置」切换后端接口域；"
-                    "如只需在前端页面或接口调用侧适配，请补充说明前端调整要求。"
-                ),
-            )
-    elif (
+    allowed_roots = coding_write_roots(request, frontend_only=frontend_only)
+    if (
         frontend_only
         and decision.intent == "formal_revision"
         and decision.revision_type in {"data_source_change", "endpoint_implementation_change"}
     ):
         decision = DirectModificationDecision(
             intent="clarification",
-            owner="unknown",
             scope="clarification",
             confidence=decision.confidence,
             reason="当前应用为纯前端模式，不包含本地后端与数据库实现。",
@@ -158,16 +131,12 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
     # 正式分支仍由后续一次性 interaction 和用户确认控制，不能因省略证据而绕过确认门。
     target_paths = list(decision.target_paths)
     element_path = _direct_element_workspace_path(state)
-    if (
-        decision.intent == "implementation_fix"
-        and decision.owner in {"frontend", "fullstack"}
-        and element_path
-    ):
+    if decision.intent == "implementation_fix" and element_path:
         target_paths = list(dict.fromkeys([element_path, *target_paths]))[:100]
     dynamic_workspace_paths = validated_dynamic_workspace_paths(
         workspace=workspace_from_state(state),
         request=request,
-        owner=decision.owner,
+        allowed_roots=allowed_roots,
         target_paths=target_paths,
     )
     approved_paths = list(
@@ -180,17 +149,17 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
     )[:100]
     scope_denial_paths = validated_direct_scope_denial_paths(
         target_paths,
-        owner=decision.owner,
+        allowed_roots=allowed_roots,
     )
     base: dict[str, Any] = {
         "phase": "classify_intent",
         "conversation_intent": decision.intent,
-        "direct_modification_owner": decision.owner,
         "direct_modification_scope": decision.scope,
         "direct_modification_confidence": decision.confidence,
         "direct_modification_reason": decision.reason,
         "conversation_response": decision.response,
         "direct_stage_results": {},
+        "direct_coding_answers": [],
         "direct_code_change_sets": [],
         "direct_modification_result": {},
         "direct_modification_confirm_scope": (
@@ -198,23 +167,16 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
         ),
         "direct_modification_target_paths": target_paths,
         "direct_modification_approved_paths": approved_paths,
+        "direct_repair_approved_paths": [],
+        "revision_requests": [],
         "change_impact_analysis": {},
         "change_impact_code_scan_required": False,
         "change_impact_code_scan": {},
-        "backend_handoff": {},
         "integration_repair_enabled": False,
         "unit_test_generation_enabled": False,
         "frontend_performance_test_enabled": False,
         "repair_iteration": max(0, int(state.get("repair_iteration", 0) or 0)),
         "max_repair_iterations": max(1, int(state.get("max_repair_iterations", 3) or 3)),
-        "repair_task_plan": {},
-        "repair_tasks": [],
-        "small_task_tasks": [],
-        "small_task_results": [],
-        "small_task_code_change_sets": [],
-        "small_task_handoff": {},
-        "small_task_handoff_submission": {},
-        "small_task_route": "",
         "test_results": [],
         "test_report": {},
         "test_report_path": "",
@@ -345,11 +307,7 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
         }
     if decision.intent == "implementation_fix" and scope_denial_paths:
         joined_paths = "、".join(scope_denial_paths)
-        allowed_directories = {
-            "frontend": "frontend/",
-            "backend": "backend/",
-            "fullstack": "frontend/ 和 backend/",
-        }.get(decision.owner, "frontend/ 或 backend/")
+        allowed_directories = " 和 ".join(f"{name}/" for name in sorted(allowed_roots)) or "无可写"
         message = (
             f"无权修改（超出职责范围）：当前修改只允许写入 {allowed_directories} 目录，"
             f"目标路径超出范围：{joined_paths}。本次请求已在执行前拒绝，未写入文件。"
@@ -369,7 +327,6 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
         }
     if (
         decision.intent == "implementation_fix"
-        and decision.owner in {"frontend", "backend", "fullstack"}
         and state.get("direct_modification_confirm_scope") is True
         and str(state.get("direct_modification_handoff_decision") or "").strip().lower()
         != "approved"
@@ -386,7 +343,6 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
                 "message": message,
                 "reason": decision.reason,
                 "clarifiedRequest": clarified_request,
-                "owner": decision.owner,
                 "requestedPaths": list(decision.target_paths),
                 "target": state.get("change_target") or {},
                 "confirmScopeBeforeExecution": True,
@@ -405,7 +361,7 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
                 ],
             },
         }
-    if decision.intent == "clarification" or decision.owner == "unknown":
+    if decision.intent == "clarification":
         question = decision.clarification_question
         return {
             **base,
@@ -432,7 +388,7 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
     return {
         **base,
         "status": "in_progress",
-        "message": _classification_message(decision.intent, decision.owner),
+        "message": _classification_message(decision.intent),
         "clarification": {},
     }
 
@@ -529,7 +485,6 @@ def _decision_from_impact_analysis(
             analysis,
             user_request=request,
             workspace=workspace,
-            owner=str(getattr(decision, "owner", "unknown") or "unknown"),
             # 契约阶段只负责证明 preserves；先取得只读 code.scan 证据，
             # 不把“待扫描”误降级成澄清，也不因此获得代码写权限。
             allow_pending_code_scan=True,
@@ -542,7 +497,6 @@ def _decision_from_impact_analysis(
         return replace(
             decision,
             intent="clarification",
-            owner="unknown",
             scope="clarification",
             confidence=0.0,
             reason="契约影响证据无法在当前 JSON 中复核。",
@@ -557,7 +511,6 @@ def _decision_from_impact_analysis(
         return replace(
             decision,
             intent="clarification",
-            owner="unknown",
             scope="clarification",
             confidence=min(float(getattr(decision, "confidence", 0.0) or 0.0), 0.69),
             reason="当前已确认 JSON 契约不足，不能安全判断这是契约修改还是实现问题。",
@@ -585,7 +538,6 @@ def _decision_from_impact_analysis(
         return replace(
             decision,
             intent="formal_revision",
-            owner="none",
             scope="formal_revision",
             reason=(analysis.request_summary or request)[:2_048],
             formal_branch=candidate.formal_branch.value if candidate.formal_branch else None,
@@ -596,19 +548,6 @@ def _decision_from_impact_analysis(
             affected_artifact_keys=tuple(artifact_keys),
             affected_resource_keys=tuple(resource_keys),
         )
-    if candidate.owner not in {"frontend", "backend", "fullstack"}:
-        # Analyzer 只证明契约保持，并不替分类器猜测实现归属；没有安全 owner
-        # 时必须停在澄清，不得让 graph 以 implementation_fix 继续写入。
-        return replace(
-            decision,
-            intent="clarification",
-            owner="unknown",
-            scope="clarification",
-            confidence=min(float(getattr(decision, "confidence", 0.0) or 0.0), 0.69),
-            reason="契约保持，但无法安全确定实现修改归属。",
-            clarification_question="请补充具体的前端页面、后端接口或源码位置。",
-        )
-    # 没有失效事实时保留原 owner；后续节点才可以取得目标导向代码证据。
     return replace(
         decision,
         intent="implementation_fix",
@@ -852,96 +791,14 @@ def scan_change_impact_code(state: ProjectState) -> dict[str, Any]:
     }
 
 
-def _direct_source_candidates(
-    state: ProjectState,
-    *,
-    owner: str,
-) -> list[str]:
-    """从代码证据和扫描快照提取源码候选，让执行 Agent 优先读取业务代码。"""
-
-    element_path = _direct_element_workspace_path(state)
-    candidates: list[str] = (
-        [element_path]
-        if element_path and owner == "frontend" and direct_path_matches_owner(element_path, owner)
-        else []
-    )
-
-    # ChangeImpactAnalyzer 的 code.scan 已经给出局部定位时优先使用它；
-    # 重新校验路径和 owner，避免把模型或扫描器返回的越界路径直接交给写 Agent。
-    scan = state.get("change_impact_code_scan")
-    findings = scan.get("findings") if isinstance(scan, dict) else []
-    workspace = workspace_from_state(state)
-    if isinstance(findings, list):
-        root = Path(workspace).expanduser().resolve() if workspace else None
-        for item in findings:
-            if not isinstance(item, dict):
-                continue
-            raw_path = str(item.get("path") or "").strip().replace("\\", "/").lstrip("/")
-            if (
-                not raw_path
-                or _is_generated_or_dependency_path(raw_path)
-                or not direct_path_matches_owner(raw_path, owner)
-                or root is None
-            ):
-                continue
-            candidate = (root / raw_path).resolve()
-            try:
-                candidate.relative_to(root)
-            except ValueError:
-                continue
-            if candidate.is_file() and raw_path not in candidates:
-                candidates.append(raw_path)
-            if len(candidates) >= 100:
-                return candidates
-
-    snapshot = _workspace_snapshot_for_classification(state)
-    section = snapshot.get("frontend" if owner == "frontend" else "backend")
-    section = section if isinstance(section, dict) else {}
-    keys = (
-        ("pages", "components", "api_clients")
-        if owner == "frontend"
-        else ("api_routes", "models")
-    )
-    for key in keys:
-        values = section.get(key)
-        if not isinstance(values, list):
-            continue
-        for item in values:
-            path = str(item.get("path") or "").strip() if isinstance(item, dict) else ""
-            normalized = path.replace("\\", "/").lstrip("/")
-            if not normalized or _is_generated_or_dependency_path(normalized):
-                continue
-            if normalized not in candidates:
-                candidates.append(normalized)
-            if len(candidates) >= 100:
-                return candidates
-    return candidates
-
-
-def _is_generated_or_dependency_path(path: str) -> bool:
-    """拒绝把依赖、缓存和构建产物作为自由对话源码候选。"""
-
-    ignored = {
-        ".next",
-        ".turbo",
-        ".venv",
-        "build",
-        "coverage",
-        "dist",
-        "node_modules",
-        "target",
-    }
-    return any(part.casefold() in ignored for part in path.split("/"))
-
-
-def _classification_message(intent: str, owner: str) -> str:
+def _classification_message(intent: str) -> str:
     """为自由对话分类结果生成不暴露内部 Prompt 的简短状态。"""
 
     if intent == "casual_chat":
         return "已识别为常规对话。"
     if intent == "workspace_question":
         return "已识别为只读工作区问答。"
-    return f"已识别为 {owner} 局部工作区修改。"
+    return "已识别为当前应用的代码修改。"
 
 
 def _revision_affected_resources(target: Any, resources: list[str]) -> list[str]:
@@ -1000,28 +857,24 @@ def respond_to_workspace_question(state: ProjectState) -> dict[str, Any]:
     }
 
 
-def execute_frontend_direct_modification(state: ProjectState) -> dict[str, Any]:
-    """使用共用 Frontend Agent 和独立 Prompt 执行局部前端修改。"""
-
-    workspace = workspace_from_state(state)
+def execute_coding(state: ProjectState, *, repair_paths: list[str] | None = None) -> dict[str, Any]:
+    """首次修改和验收返修使用相同工具、上下文和工作区差异检查。"""
     from app.services.template_reconcile.desired import is_frontend_only_workspace
 
-    frontend_only = is_frontend_only_workspace(workspace)
+    workspace = workspace_from_state(state)
+    roots = coding_write_roots(
+        coding_request_with_answers(state), frontend_only=is_frontend_only_workspace(workspace),
+    )
+    repair = repair_paths is not None
+    phase = "direct_modification_repair" if repair else "execute_coding"
+    stage = f"repair_{int(state.get('repair_iteration') or 0) + 1}" if repair else "coding"
+    previous = state.get("direct_stage_results", {}).get(stage, {}) if state.get("direct_coding_answers") else {}
     captured = capture_agent_file_changes(
         workspace=workspace,
-        source_tool="direct_modification.frontend",
-        action=lambda: invoke_frontend_direct_modification(
-            user_request=str(state.get("request") or ""),
-            conversation_summary=str(state.get("direct_modification_summary") or ""),
-            backend_handoff=None if frontend_only else state.get("backend_handoff"),
-            element_context=state.get("element_context"),
-            target_context=state.get("change_target"),
-            candidate_files=_direct_source_candidates(state, owner="frontend"),
-            approved_paths=state.get("direct_modification_approved_paths"),
-            workspace=workspace,
-            selected_skill_names=state.get("selected_skill_names"),
-            on_tool_activity=_tool_activity_writer("execute_frontend"),
-            frontend_only=frontend_only,
+        source_tool="direct_modification.coding",
+        action=lambda: invoke_coding_agent(
+            state=state, workspace=workspace, allowed_roots=roots, repair_paths=repair_paths,
+            on_tool_activity=_tool_activity_writer(phase),
         ),
         capture_exceptions=True,
     )
@@ -1031,85 +884,33 @@ def execute_frontend_direct_modification(state: ProjectState) -> dict[str, Any]:
     stage_result = validated_direct_stage_result(
         _direct_result_from_capture(captured),
         code_change_set=captured.code_change_set,
-        owner="frontend",
+        allowed_roots=roots,
+        repair_paths=repair_paths,
+        prior_changed_paths=previous.get("changedFiles"),
     )
     code_graph_index = refresh_code_graph_after_changes(
         workspace,
         [captured.code_change_set] if captured.code_change_set else [],
-        on_progress=_code_graph_progress_writer("execute_frontend"),
+        on_progress=_code_graph_progress_writer(phase),
     )
     update = _stage_update(
         state,
-        stage="frontend",
-        phase="execute_frontend",
+        stage=stage,
+        phase=phase,
         stage_result=stage_result,
         code_change_set=captured.code_change_set,
         code_graph_index=code_graph_index,
     )
-    # Agent 声称完成但没写出任何真实 diff（探索额度耗尽、误判 already_satisfied 等）时，
-    # 不进 validate 跑 tsc/vite build——那只会白白触发重型构建和后续 repair 循环。
-    # 改为要求用户补充精确修改范围，由 classify_intent 重新进入。
-    if (
-        update.get("status") == "in_progress"
-        and not _code_change_set_has_files(captured.code_change_set)
-    ):
-        update["status"] = "requires_user_input"
-        update["message"] = (
-            "未检测到实际代码改动。请补充要修改的具体页面或组件，"
-            "或说明要修复的问题现象，以便精确定位。"
-        )
-        update["clarification"] = {
-            "mode": "require_direct_modification_scope",
-            "status": "requires_user_input",
-            "message": update["message"],
-        }
+    if update["status"] == "in_progress" and not stage_result.get("changedFiles"):
+        # 未实际写入时不能伪造验收通过，也不启动无意义的构建或返修。
+        update["status"] = "failed" if repair else "requires_user_input"
+        update["message"] = "未产生代码差异。" + str(stage_result.get("summary") or "")
+        if not repair:
+            update["clarification"] = {
+                "mode": "require_direct_modification_scope", "status": "requires_user_input",
+                "message": update["message"] + "请补充需要调整的位置或预期效果。",
+            }
     return update
-
-
-def execute_backend_direct_modification(state: ProjectState) -> dict[str, Any]:
-    """使用共用 Data Source Agent 和独立 Prompt 执行局部后端修改。"""
-
-    workspace = workspace_from_state(state)
-    captured = capture_agent_file_changes(
-        workspace=workspace,
-        source_tool="direct_modification.data_source",
-        action=lambda: invoke_data_source_direct_modification(
-            user_request=str(state.get("request") or ""),
-            conversation_summary=str(state.get("direct_modification_summary") or ""),
-            candidate_files=_direct_source_candidates(state, owner="backend"),
-            approved_paths=state.get("direct_modification_approved_paths"),
-            workspace=workspace,
-            selected_skill_names=state.get("selected_skill_names"),
-            on_tool_activity=_tool_activity_writer("execute_backend"),
-        ),
-        capture_exceptions=True,
-    )
-    # 写入前失败交给现有节点恢复；已有差异仍沿原部分结果验收路径处理。
-    if captured.error is not None and not _code_change_set_has_files(captured.code_change_set):
-        raise captured.error
-    stage_result = validated_direct_stage_result(
-        _direct_result_from_capture(captured),
-        code_change_set=captured.code_change_set,
-        owner="backend",
-    )
-    code_graph_index = refresh_code_graph_after_changes(
-        workspace,
-        [captured.code_change_set] if captured.code_change_set else [],
-        on_progress=_code_graph_progress_writer("execute_backend"),
-    )
-    handoff = dict(stage_result.get("backendHandoff") or {})
-    handoff["changedFiles"] = list(stage_result.get("changedFiles") or [])
-    return {
-        **_stage_update(
-            state,
-            stage="backend",
-            phase="execute_backend",
-            stage_result=stage_result,
-            code_change_set=captured.code_change_set,
-            code_graph_index=code_graph_index,
-        ),
-        "backend_handoff": handoff,
-    }
 
 
 def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
@@ -1178,6 +979,7 @@ def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
     report_path = write_test_report_markdown(validation_state, report)
     return {
         "phase": "validate_direct_fix",
+        "direct_repair_approved_paths": [],
         "status": "completed" if passed else "in_progress" if can_repair else "failed",
         "message": (
             "本次修改范围验证通过。"
@@ -1211,11 +1013,6 @@ def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
             if can_repair
             else "handle_failure"
         ),
-        "repair_task_plan": state.get("repair_task_plan", {}),
-        "repair_tasks": state.get("repair_tasks", []),
-        "small_task_tasks": state.get("small_task_tasks", []),
-        "small_task_results": state.get("small_task_results", []),
-        "small_task_code_change_sets": state.get("small_task_code_change_sets", []),
         "direct_code_change_sets": state.get("direct_code_change_sets", []),
         "clarification": {},
         "timeline": ["validate_direct_fix"],
@@ -1363,7 +1160,6 @@ def finalize_direct_modification(state: ProjectState) -> dict[str, Any]:
     direct_result = {
         "status": status,
         "intent": conversation_intent,
-        "owner": state.get("direct_modification_owner", "unknown"),
         "scope": state.get("direct_modification_scope", "clarification"),
         "summary": message,
         "stageResults": stage_results,
@@ -1378,9 +1174,6 @@ def finalize_direct_modification(state: ProjectState) -> dict[str, Any]:
         "previewUrl": state.get("preview_url"),
         "repairIteration": state.get("repair_iteration", 0),
         "maxRepairIterations": state.get("max_repair_iterations", 3),
-        "repairTaskPlan": state.get("repair_task_plan", {}),
-        "repairTasks": state.get("repair_tasks", []),
-        "smallTaskResults": state.get("small_task_results", []),
         "changeImpactAnalysis": state.get("change_impact_analysis", {}),
         "changeImpactCodeScan": state.get("change_impact_code_scan", {}),
         **(
@@ -1395,10 +1188,15 @@ def finalize_direct_modification(state: ProjectState) -> dict[str, Any]:
         "message": message,
         "direct_modification_result": direct_result,
         "direct_stage_results": stage_results,
-        "direct_modification_summary": append_direct_conversation_summary(
-            str(state.get("direct_modification_summary") or ""),
-            request=str(state.get("request") or ""),
-            outcome=message,
+        # 执行中问答单独传递，避免每次追问都把原始需求重复塞进历史摘要。
+        "direct_modification_summary": (
+            str(state.get("direct_modification_summary") or "")
+            if (state.get("clarification") or {}).get("mode") == "coding_clarification"
+            else append_direct_conversation_summary(
+                str(state.get("direct_modification_summary") or ""),
+                request=str(state.get("request") or ""),
+                outcome=message,
+            )
         ),
         "code_changes": code_changes or {},
         "acceptance_request": {},
@@ -1424,8 +1222,11 @@ def _stage_update(
         and _code_change_set_has_files(code_change_set)
     )
     # 有真实落盘差异时，单次工具/模型异常只作为告警，继续交给独立验收节点判断。
-    recoverable_failure = stage_result.get("status") == "failed" and has_partial_changes
+    recoverable_failure = (
+        stage_result.get("status") == "failed" and has_partial_changes and not stage_result.get("stalled")
+    )
     escalated = stage_result.get("status") in {
+        "requires_clarification",
         "requires_user_confirmation",
         "requires_workflow",
     }
@@ -1445,7 +1246,8 @@ def _stage_update(
         "message": (
             "已保留已写入的修改，正在继续独立验收。"
             if recoverable_failure
-            else stage_result.get("summary")
+            else stage_result.get("question") if stage_result.get("status") == "requires_clarification"
+            else stage_result.get("failureReason") or stage_result.get("summary")
         ),
         "direct_stage_results": {
             **state.get("direct_stage_results", {}),
@@ -1455,7 +1257,7 @@ def _stage_update(
         "code_changes": code_change_set or state.get("code_changes", {}),
         **({"code_graph_index": code_graph_index} if code_graph_index else {}),
         **(
-            _direct_small_task_handoff(state, stage_result)
+            _direct_coding_handoff(state, stage_result)
             if escalated
             else {"clarification": {}}
         ),
@@ -1463,15 +1265,23 @@ def _stage_update(
     }
 
 
-def _direct_small_task_handoff(
+def _direct_coding_handoff(
     state: ProjectState,
     stage_result: dict[str, Any],
 ) -> dict[str, Any]:
-    """范围扩展保留确认卡；正式升级重新路由并生成统一只读影响确认。"""
+    """信息不足只提问，扩大文件权限与变更正式产物仍分别确认。"""
 
+    if stage_result.get("status") == "requires_clarification":
+        question = stage_result["question"]
+        return {"clarification": {
+            "mode": "coding_clarification", "status": "requires_user_input", "message": question,
+            "questions": [{
+                "id": "coding_clarification", "header": "补充修改信息", "question": question,
+                "type": "text", "placeholder": "请补充具体要求，回答后继续这次修改。",
+            }],
+        }}
     escalation = stage_result.get("escalation")
     escalation = escalation if isinstance(escalation, dict) else {}
-    target = str(escalation.get("workflowIntent") or "development_readiness_gate")
     reason = str(
         escalation.get("reason")
         or stage_result.get("summary")
@@ -1483,18 +1293,19 @@ def _direct_small_task_handoff(
             escalation=escalation,
             reason=reason,
         )
+    requested = escalation.get("requestedPaths", [])
     clarification = {
-        "mode": "small_task_scope_confirmation",
+        "mode": "coding_scope_confirmation",
         "status": "requires_user_input",
         "message": "自由对话修改需要确认后才能继续。",
         "reason": reason,
-        "requestedPaths": escalation.get("requestedPaths", []),
+        "requestedPaths": requested,
         "requestedResources": escalation.get("requestedResources", []),
         "questions": [
             {
-                "id": "small_task_handoff",
+                "id": "coding_scope_confirmation",
                 "header": "修改升级确认",
-                "question": f"该修改需要扩大代码范围。原因：{reason} 是否确认？",
+                "question": f"{reason} 是否允许本次修改这些文件？\n" + "\n".join(requested),
                 "type": "yesno",
                 "allowOther": False,
             }
@@ -1524,7 +1335,6 @@ def _direct_result_from_capture(captured: CapturedWorkspaceChanges) -> dict[str,
         "alreadySatisfied": False,
         "failureReason": failure_reason,
         "partialChanges": has_partial_changes,
-        "backendHandoff": {},
     }
 
 

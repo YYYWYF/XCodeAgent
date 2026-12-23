@@ -16,7 +16,6 @@ from app.graph.nodes.direct_repair import direct_modification_repair
 from app.protocols.direct_modification_projection import direct_node_process_step
 from app.services.direct_repair import authorized_direct_repair_paths
 from app.services.direct_validation import run_direct_fix_validation
-from app.services.test_validation import create_repair_task_plan
 from app.workspace.content_artifacts import read_artifact
 
 
@@ -39,7 +38,6 @@ class DirectValidationTests(unittest.TestCase):
             "workspace": str(self.root),
             "request": "将页面颜色改为蓝色",
             "conversation_intent": "implementation_fix",
-            "direct_modification_owner": "frontend",
             "direct_code_change_sets": [{"files": [{"path": "frontend/src/Page.tsx"}]}],
             "direct_stage_results": {"frontend": {"status": "failed", "partialChanges": True,
                 "changedFiles": ["frontend/src/Page.tsx"], "summary": "既有类型错误阻塞验证"}},
@@ -74,7 +72,7 @@ class DirectValidationTests(unittest.TestCase):
         self.assertTrue(full_log.endswith(f"\n\n--- stdout ---\n{stdout}\n\n--- stderr ---\n{stderr}"))
         self.assertFalse(failed.get("advisory", False))
         paths = authorized_direct_repair_paths({**self.state, **result})
-        self.assertEqual(paths["frontend"], ["frontend/src/Page.tsx", "frontend/src/App.tsx"])
+        self.assertEqual(paths, ["frontend/src/Page.tsx", "frontend/src/App.tsx"])
 
     def test_vite_failure_after_typecheck_also_enters_repair(self) -> None:
         """tsc 成功后 Vite 打包失败也必须阻断并返修。"""
@@ -166,8 +164,7 @@ class DirectValidationTests(unittest.TestCase):
             "id": "frontend_typecheck", "passed": False, "execution": execution,
         }}]}
         paths = authorized_direct_repair_paths(state)
-        self.assertEqual(paths["frontend"], ["frontend/src/Page.tsx", "frontend/src/App.tsx"])
-        self.assertEqual(paths["backend"], [])
+        self.assertEqual(paths, ["frontend/src/Page.tsx", "frontend/src/App.tsx"])
 
     def test_vite_importer_without_line_number_is_authorized(self) -> None:
         """Vite 的无行列号 importer 诊断也能定位已有源码。"""
@@ -178,7 +175,7 @@ class DirectValidationTests(unittest.TestCase):
             },
         }}]}
         paths = authorized_direct_repair_paths(state)
-        self.assertEqual(paths["frontend"], ["frontend/src/Page.tsx", "frontend/src/App.tsx"])
+        self.assertEqual(paths, ["frontend/src/Page.tsx", "frontend/src/App.tsx"])
 
     def test_restart_failure_is_not_mistaken_for_build_success(self) -> None:
         """即使编译打包通过，重启失败仍必须让整轮验收失败。"""
@@ -211,23 +208,12 @@ class DirectValidationTests(unittest.TestCase):
         self.assertFalse(final["direct_modification_result"]["tests"]["passed"])
 
     def test_real_tsc_failure_repairs_preexisting_app_then_passes_vite(self) -> None:
-        """真实运行 tsc/Vite，复现预先改坏 App 后由 SmallTask 修复并复验。"""
+        """真实运行 tsc/Vite，复现预先改坏 App 后由 Coding Agent 修复并复验。"""
         self._prepare_real_frontend()
         packets: list[dict] = []
 
-        def plan(**kwargs: object) -> dict:
-            """复用正式修复任务编译器，保留诊断和精确范围。"""
-            result = create_repair_task_plan(
-                revision_requests=kwargs["revision_requests"],
-                scoped_tasks=kwargs["scoped_tasks"],
-                build_execution_scope=kwargs["build_execution_scope"],
-                repair_attempt=kwargs["repair_attempt"],
-                agent_note="修复编译诊断中的未定义导出符号。",
-            )
-            return {**result, "strategy": "修复编译诊断中的未定义导出符号。"}
-
-        def repair(*, packet: dict, **_kwargs: object) -> str:
-            """替代模型输出，实际 SmallTask 调度、任务包与差异归属保持生产实现。"""
+        def repair(**packet) -> str:
+            """仅替换模型，保留真实写入、差异检查、编译及构建。"""
             packets.append(packet)
             self.app.write_text('const App = "test";\nexport default App;\n', encoding="utf-8")
             # Agent 在自己的修复批次内执行 tsc，会刷新前一次失败留下的增量缓存。
@@ -252,17 +238,15 @@ class DirectValidationTests(unittest.TestCase):
             self.assertEqual(_route_direct_validation(failed), "direct_modification_repair")
             state = {**self.state, **failed}
             with (
-                patch("app.graph.nodes.direct_repair.plan_repairs_with_repair_planner_agent", side_effect=plan),
-                patch("app.services.small_task.invoke_small_task_agent", side_effect=repair),
+                patch("app.graph.nodes.direct_modification.invoke_coding_agent", side_effect=repair),
             ):
                 repaired = direct_modification_repair(state)
             self.assertEqual(repaired["status"], "in_progress", repaired.get("message"))
             self.assertNotEqual(cache.read_bytes(), failed_cache)
             self.assertEqual(repaired["repair_iteration"], 1)
-            self.assertIn("frontend/src/App.tsx", packets[0]["allowedPaths"])
-            self.assertEqual(packets[0]["candidateFiles"][0], "frontend/src/App.tsx")
-            self.assertTrue(packets[0]["repairStrategy"])
-            self.assertEqual(repaired["small_task_results"][0]["changedFiles"], ["frontend/src/App.tsx"])
+            self.assertIn("frontend/src/App.tsx", packets[0]["repair_paths"])
+            self.assertIn("TS2304", str(packets[0]["state"]["revision_requests"]))
+            self.assertEqual(repaired["direct_stage_results"]["repair_1"]["changedFiles"], ["frontend/src/App.tsx"])
             state.update(repaired)
             verified = validate_direct_fix(state)
             self.assertTrue(verified["quality_gate_passed"], verified["test_results"])
@@ -285,7 +269,7 @@ class DirectValidationTests(unittest.TestCase):
         self.assertIn("Could not resolve", failed["test_results"][1]["evidence"])
         self.assertEqual(_route_direct_validation(failed), "direct_modification_repair")
         paths = authorized_direct_repair_paths({**self.state, **failed})
-        self.assertEqual(paths["frontend"], ["frontend/src/Page.tsx", "frontend/src/App.tsx"])
+        self.assertEqual(paths, ["frontend/src/Page.tsx", "frontend/src/App.tsx"])
 
     def _prepare_real_frontend(self) -> None:
         """复用本地已安装的工具创建可运行 tsc/Vite 的最小前端。"""

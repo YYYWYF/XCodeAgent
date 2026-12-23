@@ -20,7 +20,7 @@ from app.services.application_lifecycle import (
     write_application_lifecycle,
 )
 from app.services.model_transmit_client import ModelTransmitError
-from app.graph.nodes.direct_modification import execute_frontend_direct_modification, execute_backend_direct_modification
+from app.graph.nodes.direct_modification import execute_coding
 
 
 def model_errors() -> list[Exception]:
@@ -47,14 +47,13 @@ class DirectClassificationFailureTests(unittest.TestCase):
 
     def test_writers_without_changes_preserve_model_exception(self) -> None:
         """前后端写入前的模型异常保留原身份，不转成收尾失败或丢失 HTTP 原因。"""
-        for execute, invoke in ((execute_frontend_direct_modification, "invoke_frontend_direct_modification"),
-                                (execute_backend_direct_modification, "invoke_data_source_direct_modification")):
-            for error in model_errors():
-                with self.subTest(node=execute.__name__, error=type(error).__name__), tempfile.TemporaryDirectory() as workspace:
-                    with patch(f"app.graph.nodes.direct_modification.{invoke}", side_effect=error):
-                        with self.assertRaises(type(error)) as caught:
-                            execute({"workspace": workspace, "request": "修改现有代码"})
-                    self.assertIs(caught.exception, error)
+        execute, invoke = execute_coding, "invoke_coding_agent"
+        for error in model_errors():
+            with self.subTest(node=execute.__name__, error=type(error).__name__), tempfile.TemporaryDirectory() as workspace:
+                with patch(f"app.graph.nodes.direct_modification.{invoke}", side_effect=error):
+                    with self.assertRaises(type(error)) as caught:
+                        execute({"workspace": workspace, "request": "修改现有代码"})
+                self.assertIs(caught.exception, error)
 
     def test_model_failures_propagate_invoke_and_stream(self) -> None:
         """网络与 HTTP 失败不能返回可继续填写的澄清结果。"""

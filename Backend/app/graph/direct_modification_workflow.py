@@ -9,8 +9,7 @@ from app.services.stage_artifacts import ArtifactStateGraph as WorkerStateGraph
 
 from app.graph.nodes.direct_modification import (
     classify_direct_modification,
-    execute_backend_direct_modification,
-    execute_frontend_direct_modification,
+    execute_coding,
     finalize_direct_modification,
     respond_to_casual_conversation,
     respond_to_workspace_question,
@@ -28,8 +27,7 @@ _DIRECT_ENTRY_NODES = {
     "classify_intent", "respond_conversation", "answer_workspace", "validate_direct_fix", "direct_modification_repair",
     "scan_workspace_code",
     "scan_change_impact_code",
-    "execute_frontend",
-    "execute_backend",
+    "execute_coding",
     "finalize_direct_modification",
 }
 
@@ -48,8 +46,7 @@ def _route_classification(
 ) -> Literal[
     "respond_conversation",
     "answer_workspace",
-    "execute_frontend",
-    "execute_backend",
+    "execute_coding",
     "scan_change_impact_code",
     "finalize",
 ]:
@@ -68,12 +65,7 @@ def _route_classification(
         and state.get("change_impact_code_scan_required") is True
     ):
         return "scan_change_impact_code"
-    owner = state.get("direct_modification_owner")
-    if owner == "frontend":
-        return "execute_frontend"
-    if owner in {"backend", "fullstack"}:
-        return "execute_backend"
-    return "finalize"
+    return "execute_coding" if intent == "implementation_fix" else "finalize"
 
 
 def _route_scan_workspace(
@@ -84,24 +76,17 @@ def _route_scan_workspace(
     return "classify_intent" if state.get("status") == "completed" else "finalize"
 
 
-def _route_backend(
-    state: ProjectState,
-) -> Literal["execute_frontend", "validate_direct_fix", "finalize"]:
-    """后端成功后按 fullstack 或单端路径继续。"""
-
-    if state.get("status") != "in_progress":
-        return "finalize"
-    return (
-        "execute_frontend"
-        if state.get("direct_modification_owner") == "fullstack"
-        else "validate_direct_fix"
-    )
+def _route_findings(state: ProjectState) -> str:
+    """取得必要的代码证据后进入统一执行节点。"""
+    if state.get("status") == "in_progress" and _has_change_impact_code_findings(state):
+        return "execute_coding"
+    return "finalize"
 
 
-def _route_frontend(
+def _route_coding(
     state: ProjectState,
 ) -> Literal["validate_direct_fix", "finalize"]:
-    """前端失败立即结束，成功后只验证本轮真实修改范围。"""
+    """代码修改失败立即结束，成功后只验证本轮真实修改范围。"""
 
     return "finalize" if state.get("status") != "in_progress" else "validate_direct_fix"
 
@@ -141,23 +126,11 @@ def direct_next_node_name(node_name: str, state: ProjectState) -> str | None:
         route = _route_classification(state)
         return "finalize_direct_modification" if route == "finalize" else route
     if node_name == "scan_change_impact_code":
-        if (
-            state.get("status") == "in_progress"
-            and _has_change_impact_code_findings(state)
-        ):
-            return "execute_frontend" if state.get("direct_modification_owner") == "frontend" else (
-                "execute_backend"
-                if state.get("direct_modification_owner") in {"backend", "fullstack"}
-                else "finalize_direct_modification"
-            )
-        return "finalize_direct_modification"
+        return "execute_coding" if _route_findings(state) == "execute_coding" else "finalize_direct_modification"
     if node_name in {"respond_conversation", "answer_workspace"}:
         return "finalize_direct_modification"
-    if node_name == "execute_backend":
-        route = _route_backend(state)
-        return "finalize_direct_modification" if route == "finalize" else route
-    if node_name == "execute_frontend":
-        route = _route_frontend(state)
+    if node_name == "execute_coding":
+        route = _route_coding(state)
         return "finalize_direct_modification" if route == "finalize" else route
     if node_name == "validate_direct_fix":
         route = _route_direct_validation(state)
@@ -178,8 +151,7 @@ def build_direct_modification_graph(*, checkpointer: Any) -> Any:
     builder.add_node("scan_change_impact_code", observe_model_node('scan_change_impact_code', scan_change_impact_code))
     builder.add_node("respond_conversation", observe_model_node('respond_conversation', respond_to_casual_conversation))
     builder.add_node("answer_workspace", observe_model_node('answer_workspace', respond_to_workspace_question))
-    builder.add_node("execute_frontend", observe_model_node('execute_frontend', execute_frontend_direct_modification))
-    builder.add_node("execute_backend", observe_model_node('execute_backend', execute_backend_direct_modification))
+    builder.add_node("execute_coding", observe_model_node("execute_coding", execute_coding))
     builder.add_node("validate_direct_fix", observe_model_node('validate_direct_fix', validate_direct_fix))
     builder.add_node("direct_modification_repair", observe_model_node('direct_modification_repair', direct_modification_repair))
     builder.add_node("finalize_direct_modification", observe_model_node('finalize_direct_modification', finalize_direct_modification))
@@ -198,8 +170,7 @@ def build_direct_modification_graph(*, checkpointer: Any) -> Any:
             "direct_modification_repair": "direct_modification_repair",
             "scan_workspace_code": "scan_workspace_code",
             "scan_change_impact_code": "scan_change_impact_code",
-            "execute_frontend": "execute_frontend",
-            "execute_backend": "execute_backend",
+            "execute_coding": "execute_coding",
             "finalize_direct_modification": "finalize_direct_modification",
         },
     )
@@ -219,45 +190,19 @@ def build_direct_modification_graph(*, checkpointer: Any) -> Any:
         {
             "respond_conversation": "respond_conversation",
             "answer_workspace": "answer_workspace",
-            "execute_frontend": "execute_frontend",
-            "execute_backend": "execute_backend",
+            "execute_coding": "execute_coding",
             "scan_change_impact_code": "scan_change_impact_code",
             "finalize": "finalize_direct_modification",
         },
     )
     builder.add_conditional_edges(
         "scan_change_impact_code",
-        lambda state: (
-            "execute_frontend"
-            if state.get("status") == "in_progress"
-            and _has_change_impact_code_findings(state)
-            and state.get("direct_modification_owner") == "frontend"
-            else "execute_backend"
-            if state.get("status") == "in_progress"
-            and _has_change_impact_code_findings(state)
-            and state.get("direct_modification_owner") in {"backend", "fullstack"}
-            else "finalize"
-        ),
-        {
-            "execute_frontend": "execute_frontend",
-            "execute_backend": "execute_backend",
-            "finalize": "finalize_direct_modification",
-        },
-    )
-    builder.add_edge("respond_conversation", "finalize_direct_modification")
-    builder.add_edge("answer_workspace", "finalize_direct_modification")
-    builder.add_conditional_edges(
-        "execute_backend",
-        _route_backend,
-        {
-            "execute_frontend": "execute_frontend",
-            "validate_direct_fix": "validate_direct_fix",
-            "finalize": "finalize_direct_modification",
-        },
+        _route_findings,
+        {"execute_coding": "execute_coding", "finalize": "finalize_direct_modification"},
     )
     builder.add_conditional_edges(
-        "execute_frontend",
-        _route_frontend,
+        "execute_coding",
+        _route_coding,
         {
             "validate_direct_fix": "validate_direct_fix",
             "finalize": "finalize_direct_modification",

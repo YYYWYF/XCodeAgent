@@ -13,20 +13,14 @@ from app.agents.direct_modification import (
     DirectModificationDecision,
     _direct_modification_classifier_prompt,
     _partial_json_response_value,
-    _data_source_direct_modification_prompt,
-    _frontend_direct_modification_prompt,
     _normalize_direct_modification_decision,
     classify_direct_modification_intent,
-    invoke_data_source_direct_modification,
-    invoke_frontend_direct_modification,
-    parse_direct_modification_agent_result,
 )
 from app.graph.direct_modification_workflow import (
-    _route_backend,
     _route_classification,
     _route_direct_repair,
     _route_direct_entry,
-    _route_frontend,
+    _route_coding,
     _route_direct_validation,
     _route_scan_workspace,
     build_direct_modification_graph,
@@ -34,8 +28,7 @@ from app.graph.direct_modification_workflow import (
 )
 from app.graph.nodes.direct_modification import (
     classify_direct_modification,
-    execute_backend_direct_modification,
-    execute_frontend_direct_modification,
+    execute_coding,
     finalize_direct_modification,
     respond_to_casual_conversation,
     respond_to_workspace_question,
@@ -60,7 +53,8 @@ from app.protocols.direct_modification_projection import (
     direct_node_started_event,
 )
 from app.services.direct_modification import (
-    direct_path_matches_owner,
+    coding_path_allowed,
+    parse_direct_modification_agent_result,
     validated_direct_scope_denial_paths,
     validated_direct_stage_result,
     validated_dynamic_workspace_paths,
@@ -72,147 +66,13 @@ from app.tools.execute import ExecuteInput
 class DirectModificationPromptTests(unittest.TestCase):
     """验证快速修改 Prompt 与正式生成 Prompt 保持隔离。"""
 
-    def test_frontend_prompt_requires_declared_builtin_skills(self) -> None:
-        """前端写代码前恰好读取两份核心文档并保留验证与错误处理。"""
-
-        prompt = _frontend_direct_modification_prompt(
-            user_request="修改统计卡片间距",
-            conversation_summary="",
-            backend_handoff=None,
-        )
-
-        core_section = prompt.split("## Frontend core standards and current project guidance\n")[1].split("Return exactly")[0]
-        self.assertEqual(core_section.count("/SKILL.md`"), 1)
-        self.assertEqual(core_section.count("`/frontend/AGENTS.md`"), 1)
-        self.assertIn("/.devagentstudio/builtin-skills/frontend-engineering-standards/SKILL.md", prompt)
-        for obsolete in ("code-block-template", "react-develop-specification", "frontend-template-modification-boundary"):
-            self.assertNotIn(obsolete, prompt)
-        self.assertIn("not a built-in Skill", prompt)
-        self.assertIn("continue only when the requested change can still be made safely", prompt)
-        self.assertIn("read_file(limit=400)", prompt)
-        self.assertIn("task and write_todos are unavailable", prompt)
-        self.assertIn("appropriate to the actual change scope", prompt)
-        self.assertIn("avoid unrelated repository-wide scans", prompt)
-        self.assertIn("Internal verification and self-repair", prompt)
-        self.assertIn("repair the implementation", prompt)
-        self.assertIn("rerun the relevant check", prompt)
-        self.assertIn("Return status=completed only after", prompt)
-        self.assertIn("transient read/search/tool error is not by itself a task failure", prompt)
-        self.assertIn("`| head`", prompt)
-        self.assertNotIn("timeout=120", prompt)
-        self.assertNotIn("at most one focused", prompt)
-        self.assertNotIn("Approved frontend tasks", prompt)
-        self.assertNotIn("ProjectPlan context", prompt)
-        self.assertNotIn("BuildTaskPlan summary", prompt)
-
-    def test_frontend_direct_packet_allows_files_under_frontend_root(self) -> None:
-        """前端快速修改允许前端目录内源码、文档和配置，并优先传递业务源码。"""
-
-        with patch(
-            "app.agents.direct_modification.invoke_small_task_agent",
-            return_value='{"status":"already_satisfied"}',
-        ) as invoke:
-            invoke_frontend_direct_modification(
-                user_request="把宠物照片卡片宽度改成200px",
-                conversation_summary="",
-                backend_handoff=None,
-                target_context={"type": "page", "pageId": "pet_photo_list"},
-                element_context={
-                    "tagName": "div",
-                    "sourcePath": "/src/pages/PetPhotoList/index.tsx",
-                    "line": 18,
-                    "column": 5,
-                    "workspacePath": "frontend/src/pages/PetPhotoList/index.tsx",
-                },
-                candidate_files=[
-                    "frontend/src/pages/PetPhotoList/index.tsx",
-                    "frontend/node_modules/pkg/index.js",
-                ],
-                approved_paths=[
-                    "frontend/vite.config.ts",
-                    "frontend/node_modules/pkg/config.js",
-                ],
-                workspace="/workspace",
-                selected_skill_names=[],
-            )
-
-        packet = invoke.call_args.kwargs["packet"]
-        self.assertEqual(
-            packet["allowedPaths"],
-            [
-                "Frontend/**",
-                "frontend/**",
-                "frontend/vite.config.ts",
-            ],
-        )
-        self.assertEqual(packet["elementContext"]["line"], 18)
-        self.assertEqual(packet["currentTarget"], {"type": "page", "pageId": "pet_photo_list"})
-        self.assertIn('"pageId": "pet_photo_list"', packet["legacyInstructions"])
-        self.assertIn("Resolve the existing route", packet["legacyInstructions"])
-        self.assertIn("Selected DOM source context", packet["legacyInstructions"])
-        self.assertEqual(
-            packet["candidateFiles"],
-            [
-                "frontend/vite.config.ts",
-                "frontend/src/pages/PetPhotoList/index.tsx",
-            ],
-        )
-
-    def test_backend_prompt_has_no_required_builtin_skill(self) -> None:
-        """后端 Prompt 保留执行约束，但不声明不存在的必读内置 Skill。"""
-
-        prompt = _data_source_direct_modification_prompt(
-            user_request="增加状态校验",
-            conversation_summary="",
-        )
-
-        self.assertIn("no mandatory built-in skills", prompt)
-        self.assertIn("backendHandoff", prompt)
-        self.assertIn("Internal verification and self-repair", prompt)
-        self.assertIn("repair the implementation", prompt)
-        self.assertIn("rerun the relevant check", prompt)
-        self.assertNotIn("/.devagentstudio/builtin-skills/", prompt)
-        self.assertNotIn("Approved data-source tasks", prompt)
-
-    def test_backend_direct_packet_allows_files_under_backend_root(self) -> None:
-        """后端快速修改允许后端目录内源码、文档和配置。"""
-
-        with patch(
-            "app.agents.direct_modification.invoke_small_task_agent",
-            return_value='{"status":"already_satisfied"}',
-        ) as invoke:
-            invoke_data_source_direct_modification(
-                user_request="更新 Maven 依赖配置",
-                conversation_summary="",
-                approved_paths=[
-                    "backend/pom.xml",
-                    "backend/node_modules/pkg/config.js",
-                ],
-                workspace="/workspace",
-                selected_skill_names=[],
-            )
-
-        packet = invoke.call_args.kwargs["packet"]
-        self.assertEqual(
-            packet["allowedPaths"],
-            [
-                "Backend/**",
-                "backend/**",
-                "backend/pom.xml",
-            ],
-        )
-        self.assertEqual(packet["candidateFiles"], ["backend/pom.xml"])
-
-    def test_direct_owner_paths_are_limited_to_the_matching_root(self) -> None:
-        """前后端 Agent 只能写各自根目录，全栈 Agent 可写两边。"""
-
-        self.assertTrue(direct_path_matches_owner("frontend/README.md", "frontend"))
-        self.assertTrue(direct_path_matches_owner("backend/tests/test_api.py", "backend"))
-        self.assertTrue(direct_path_matches_owner("frontend/package.json", "fullstack"))
-        self.assertTrue(direct_path_matches_owner("backend/app/main.py", "fullstack"))
-        self.assertFalse(direct_path_matches_owner("README.md", "frontend"))
-        self.assertFalse(direct_path_matches_owner("backend/app/main.py", "frontend"))
-        self.assertFalse(direct_path_matches_owner("frontend/.env", "frontend"))
+    def test_application_paths_allow_both_roots(self) -> None:
+        """默认允许两棵工程目录并拒绝工程外文件和敏感路径。"""
+        self.assertTrue(coding_path_allowed("frontend/README.md"))
+        self.assertTrue(coding_path_allowed("backend/src/Api.java"))
+        self.assertFalse(coding_path_allowed("README.md"))
+        self.assertFalse(coding_path_allowed("backend/src/Api.java", allowed_roots=frozenset({"frontend"})))
+        self.assertFalse(coding_path_allowed("frontend/.env"))
 
     def test_execute_tool_guidance_preserves_real_check_exit_code(self) -> None:
         """执行工具说明应阻止 Agent 用管道掩盖检查命令的退出码。"""
@@ -233,14 +93,12 @@ class DirectModificationPromptTests(unittest.TestCase):
         self.assertIn("JSON", result["failureReason"])
 
     def test_classifier_normalizes_unsafe_results_to_clarification(self) -> None:
-        """未知归属、低置信度和无效分类字段都必须安全降级为等待补充。"""
+        """低置信度和无效分类字段都必须安全降级为等待补充。"""
 
         payloads = [
-            {"route": "implementation_fix", "owner": "unknown", "confidence": 0.95},
-            {"route": "implementation_fix", "owner": "frontend", "confidence": 0.64},
-            {"route": "implementation_fix", "owner": "invalid", "confidence": 0.95},
-            {"route": "clarification", "owner": "frontend", "confidence": 0.95},
-            {"intent": "invalid", "owner": "frontend", "confidence": 0.95},
+            {"route": "implementation_fix", "confidence": 0.64},
+            {"route": "clarification", "confidence": 0.95},
+            {"intent": "invalid", "confidence": 0.95},
             {},
         ]
 
@@ -312,21 +170,20 @@ class DirectModificationPromptTests(unittest.TestCase):
         self.assertIn("必须先判断用户请求是否改变了已确认的产品、设计或技术语义", prompt)
         self.assertIn("不能因为可以通过编辑或删除源文件实现", prompt)
         self.assertIn("formal_revision/design_stage_revision/requirement-spec", prompt)
-        self.assertIn("frontend/backend owner 不能覆盖更高优先级的 formal_revision 判断", prompt)
-        self.assertIn("requested files inside frontend/", prompt)
-        self.assertIn("requested files inside backend/", prompt)
+        self.assertNotIn("再选择 owner", prompt)
+        self.assertIn("frontend/ or backend/ where present", prompt)
         self.assertIn("Never propose a path outside these two directories", prompt)
         self.assertNotIn('"owner":"frontend|backend|fullstack|workspace|none|unknown"', prompt)
 
     def test_classifier_has_no_workspace_write_owner(self) -> None:
-        """自由对话只保留前端、后端和全栈写入归属。"""
+        """自由对话分类不再选择技术归属。"""
 
         prompt = _direct_modification_classifier_prompt(
             user_request="更新前端说明文档",
             conversation_summary="",
         )
 
-        self.assertIn('"owner":"frontend|backend|fullstack|none|unknown"', prompt)
+        self.assertNotIn('"owner"', prompt)
         self.assertNotIn("- workspace:", prompt)
 
     def test_classifier_prompt_routes_clear_requests_without_design_details(self) -> None:
@@ -378,13 +235,12 @@ class DirectModificationPromptTests(unittest.TestCase):
         self.assertEqual(decision.earliest_artifact.value, "requirement-spec")
         self.assertEqual(decision.target_paths, ())
 
-    def test_classifier_resolves_removed_workspace_owner_from_target_root(self) -> None:
-        """旧分类器把前端文档标为 workspace 时，按目标根目录归到前端 Agent。"""
+    def test_classifier_resolves_target_without_owner(self) -> None:
+        """分类器仅提供候选路径也能进入统一执行节点。"""
 
         decision = _normalize_direct_modification_decision(
             {
                 "route": "implementation_fix",
-                "owner": "workspace",
                 "confidence": 0.95,
                 "reason": "只修改前端文档。",
                 "candidatePaths": ["frontend/README.md"],
@@ -393,16 +249,15 @@ class DirectModificationPromptTests(unittest.TestCase):
         )
 
         self.assertEqual(decision.intent, "implementation_fix")
-        self.assertEqual(decision.owner, "frontend")
+        self.assertFalse(hasattr(decision, "owner"))
         self.assertEqual(decision.target_paths, ("frontend/README.md",))
 
-    def test_classifier_rejects_removed_workspace_owner_outside_allowed_roots(self) -> None:
-        """旧 workspace 写入目标位于两棵业务目录之外时，归一化为执行前拒绝。"""
+    def test_classifier_keeps_denied_path_for_rejection(self) -> None:
+        """候选写入目标位于两棵业务目录之外时，归一化为执行前拒绝。"""
 
         decision = _normalize_direct_modification_decision(
             {
                 "route": "implementation_fix",
-                "owner": "workspace",
                 "confidence": 0.95,
                 "reason": "修改仓库级文档。",
                 "candidatePaths": ["README.md"],
@@ -411,7 +266,7 @@ class DirectModificationPromptTests(unittest.TestCase):
         )
 
         self.assertEqual(decision.intent, "implementation_fix")
-        self.assertEqual(decision.owner, "unknown")
+        self.assertFalse(hasattr(decision, "owner"))
         self.assertEqual(decision.target_paths, ("README.md",))
         self.assertIn("超出", decision.reason)
 
@@ -435,7 +290,7 @@ class DirectModificationPromptTests(unittest.TestCase):
         )
 
         self.assertEqual(decision.intent, "implementation_fix")
-        self.assertEqual(decision.owner, "frontend")
+        self.assertFalse(hasattr(decision, "owner"))
         self.assertIsNone(decision.formal_branch)
         self.assertIsNone(decision.revision_type)
         self.assertIsNone(decision.earliest_artifact)
@@ -462,7 +317,7 @@ class DirectModificationPromptTests(unittest.TestCase):
             approved = validated_dynamic_workspace_paths(
                 workspace=workspace,
                 request="请修改前端的自定义工具规则和 Vite 配置",
-                owner="frontend",
+                allowed_roots=frozenset({"frontend"}),
                 target_paths=[
                     "frontend/tooling/custom.rules",
                     "frontend/vite.config.ts",
@@ -478,7 +333,6 @@ class DirectModificationPromptTests(unittest.TestCase):
             read_only = validated_dynamic_workspace_paths(
                 workspace=workspace,
                 request="请解释一下这个工程",
-                owner="frontend",
                 target_paths=["frontend/vite.config.ts"],
             )
 
@@ -507,7 +361,7 @@ class DirectModificationPromptTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "offline"):
                 classify_direct_modification_intent(user_request="sdf")
 
-        self.assertEqual(empty_decision.owner, "unknown")
+        self.assertFalse(hasattr(empty_decision, "owner"))
         self.assertEqual(empty_decision.scope, "clarification")
         self.assertTrue(empty_decision.clarification_question)
 
@@ -515,12 +369,11 @@ class DirectModificationPromptTests(unittest.TestCase):
 class DirectModificationNodeTests(unittest.TestCase):
     """验证分类、Agent 执行、测试和收口节点的快速模式语义。"""
 
-    def test_code_implementation_fix_starts_after_owner_classification(self) -> None:
+    def test_code_implementation_fix_starts_after_classification(self) -> None:
         """前后端实现修复在归属分类后直接进入对应执行节点。"""
 
         decision = DirectModificationDecision(
             intent="implementation_fix",
-            owner="frontend",
             scope="direct",
             confidence=0.98,
             reason="已确认语义不变，仅修复页面点击问题。",
@@ -539,10 +392,10 @@ class DirectModificationNodeTests(unittest.TestCase):
 
         self.assertEqual(update["status"], "in_progress")
         self.assertEqual(update["clarification"], {})
-        self.assertEqual(_route_classification(update), "execute_frontend")
+        self.assertEqual(_route_classification(update), "execute_coding")
 
     def test_satisfied_pure_config_never_calls_generic_classifier(self) -> None:
-        """同值主题配置必须直接完成，不能回落到前端 Agent 路由。"""
+        """同值主题配置必须直接完成，不能回落到代码修改路由。"""
 
         analysis = ConfigPrerequisiteAnalysis(
             original_request="将应用主题色修改为蓝色",
@@ -564,7 +417,6 @@ class DirectModificationNodeTests(unittest.TestCase):
 
         decision = DirectModificationDecision(
             intent="implementation_fix",
-            owner="frontend",
             scope="direct",
             confidence=0.99,
             reason="仅修改已存在按钮的视觉样式。",
@@ -592,14 +444,13 @@ class DirectModificationNodeTests(unittest.TestCase):
             ["frontend/src/pages/PageAgeEntry/index.tsx"],
         )
         self.assertEqual(update["status"], "in_progress")
-        self.assertEqual(_route_classification(update), "execute_frontend")
+        self.assertEqual(_route_classification(update), "execute_coding")
 
-    def test_frontend_documentation_routes_to_frontend_agent(self) -> None:
-        """前端目录中的文档修改也归前端 Agent，不再进入独立 Workspace Agent。"""
+    def test_frontend_documentation_routes_to_coding_agent(self) -> None:
+        """文档修改也使用同一 Coding Agent。"""
 
         decision = DirectModificationDecision(
             intent="implementation_fix",
-            owner="frontend",
             scope="direct",
             confidence=0.98,
             reason="只修改明确的文档文件。",
@@ -618,8 +469,8 @@ class DirectModificationNodeTests(unittest.TestCase):
             )
 
         self.assertEqual(update["status"], "in_progress")
-        self.assertEqual(update["direct_modification_owner"], "frontend")
-        self.assertEqual(_route_classification(update), "execute_frontend")
+        self.assertNotIn("direct_modification_owner", update)
+        self.assertEqual(_route_classification(update), "execute_coding")
 
     def test_classifier_receives_workspace_snapshot_created_by_scan(self) -> None:
         """分类节点必须读取前置扫描快照，而不是只依赖用户文本。"""
@@ -632,7 +483,6 @@ class DirectModificationNodeTests(unittest.TestCase):
             captured.update(kwargs)
             return DirectModificationDecision(
                 intent="implementation_fix",
-                owner="frontend",
                 scope="direct",
                 confidence=0.98,
                 reason="扫描结果中存在宠物照片列表页。",
@@ -669,15 +519,14 @@ class DirectModificationNodeTests(unittest.TestCase):
         snapshot = captured["workspace_snapshot"]
         self.assertIsInstance(snapshot, dict)
         self.assertIn("PetPhotoList", json.dumps(snapshot))
-        self.assertEqual(update["direct_modification_owner"], "frontend")
-        self.assertEqual(_route_classification(update), "execute_frontend")
+        self.assertNotIn("direct_modification_owner", update)
+        self.assertEqual(_route_classification(update), "execute_coding")
 
-    def test_classifier_accepts_fullstack_direct_request(self) -> None:
-        """跨端局部需求应继续执行后端阶段，而不是转正式工作流。"""
+    def test_classifier_accepts_cross_directory_request(self) -> None:
+        """跨目录修改也直接进入统一执行节点。"""
 
         decision = DirectModificationDecision(
             intent="implementation_fix",
-            owner="fullstack",
             scope="direct",
             confidence=0.95,
             reason="需要新增接口并展示结果。",
@@ -695,10 +544,10 @@ class DirectModificationNodeTests(unittest.TestCase):
             )
 
         self.assertEqual(update["status"], "in_progress")
-        self.assertEqual(update["direct_modification_owner"], "fullstack")
+        self.assertNotIn("direct_modification_owner", update)
         self.assertEqual(update["launch_result"], {})
         self.assertIs(update["quality_gate_passed"], False)
-        self.assertEqual(_route_classification(update), "execute_backend")
+        self.assertEqual(_route_classification(update), "execute_coding")
         self.assertEqual(_route_scan_workspace({"status": "completed"}), "classify_intent")
 
     def test_out_of_root_target_is_rejected_before_execution(self) -> None:
@@ -706,7 +555,6 @@ class DirectModificationNodeTests(unittest.TestCase):
 
         decision = DirectModificationDecision(
             intent="implementation_fix",
-            owner="frontend",
             scope="direct",
             confidence=0.95,
             reason="用户要求更新项目说明。",
@@ -741,8 +589,8 @@ class DirectModificationNodeTests(unittest.TestCase):
             "DIRECT_MODIFICATION_SCOPE_DENIED",
         )
 
-    def test_scope_denial_paths_are_safe_and_owner_specific(self) -> None:
-        """越权提示指出超出 owner 根目录的相对目标。"""
+    def test_scope_denial_paths_respect_user_restriction(self) -> None:
+        """越权提示指出超出用户指定目录的相对目标。"""
 
         self.assertEqual(
             validated_direct_scope_denial_paths(
@@ -755,7 +603,7 @@ class DirectModificationNodeTests(unittest.TestCase):
                     "README.md",
                     "frontend/src/*.tsx",
                 ],
-                owner="frontend",
+                allowed_roots=frozenset({"frontend"}),
             ),
             [
                 "backend/app/main.py",
@@ -763,18 +611,18 @@ class DirectModificationNodeTests(unittest.TestCase):
                 "frontend/src/App.tsx",
                 "backend/src/main.py",
                 "README.md",
+                "frontend/src/*.tsx",
             ],
         )
 
     def test_frontend_stage_result_accepts_frontend_documentation_path(self) -> None:
-        """前端 Agent 的真实 diff 可包含前端目录中的文档文件。"""
+        """Coding Agent 的真实 diff 可包含前端目录中的文档文件。"""
 
         change_set = {"files": [{"path": "frontend/README.md"}]}
         result = {"status": "completed", "summary": "更新说明"}
         denied = validated_direct_stage_result(
             result,
             code_change_set=change_set,
-            owner="frontend",
         )
         self.assertEqual(denied["status"], "completed")
         self.assertEqual(denied["changedFiles"], ["frontend/README.md"])
@@ -784,7 +632,6 @@ class DirectModificationNodeTests(unittest.TestCase):
 
         decision = DirectModificationDecision(
             intent="implementation_fix",
-            owner="frontend",
             scope="direct",
             confidence=0.98,
             reason="用户明确要求修改现有 Vite 配置。",
@@ -833,7 +680,7 @@ class DirectModificationNodeTests(unittest.TestCase):
             update = classify_direct_modification({"request": "你是谁"})
 
         self.assertEqual(update["conversation_intent"], "casual_chat")
-        self.assertEqual(update["direct_modification_owner"], "none")
+        self.assertNotIn("direct_modification_owner", update)
         self.assertEqual(update["status"], "completed")
         self.assertIn("DevAgent Studio", update["conversation_response"])
         self.assertEqual(_route_classification(update), "finalize")
@@ -872,7 +719,6 @@ class DirectModificationNodeTests(unittest.TestCase):
                 "status": "completed",
                 "message": "已取消本次正式修改，当前正式产物保持不变。",
                 "conversation_intent": "formal_revision",
-                "direct_modification_owner": "none",
                 "direct_modification_scope": "formal",
                 "direct_modification_handoff_decision": "rejected",
                 "direct_stage_results": {},
@@ -896,7 +742,6 @@ class DirectModificationNodeTests(unittest.TestCase):
                 "status": "failed",
                 "message": "用户已取消本次修改确认，本次工作区不会继续写入。",
                 "conversation_intent": "implementation_fix",
-                "direct_modification_owner": "frontend",
                 "direct_modification_scope": "direct",
                 "direct_modification_handoff_decision": "rejected",
                 "direct_stage_results": {},
@@ -936,7 +781,6 @@ class DirectModificationNodeTests(unittest.TestCase):
         question = "请说明要修改哪个页面或接口，以及期望结果。"
         waiting_decision = DirectModificationDecision(
             intent="clarification",
-            owner="unknown",
             scope="clarification",
             confidence=0.2,
             reason="需求信息不足。",
@@ -976,7 +820,6 @@ class DirectModificationNodeTests(unittest.TestCase):
             captured.update(kwargs)
             return DirectModificationDecision(
                 intent="implementation_fix",
-                owner="frontend",
                 scope="direct",
                 confidence=0.96,
                 reason="补充内容已明确页面和修改结果。",
@@ -1001,7 +844,7 @@ class DirectModificationNodeTests(unittest.TestCase):
         self.assertEqual(captured["conversation_summary"].count("用户：sdf"), 1)
         self.assertEqual(continued["status"], "in_progress")
         self.assertEqual(continued["clarification"], {})
-        self.assertEqual(_route_classification(continued), "execute_frontend")
+        self.assertEqual(_route_classification(continued), "execute_coding")
         self.assertEqual(_route_scan_workspace({"status": "completed"}), "classify_intent")
 
     def test_confirmation_gate_completes_classification_step(self) -> None:
@@ -1056,10 +899,10 @@ class DirectModificationNodeTests(unittest.TestCase):
                 )
 
             with patch(
-                "app.graph.nodes.direct_modification.invoke_frontend_direct_modification",
+                "app.graph.nodes.direct_modification.invoke_coding_agent",
                 side_effect=fake_invoke,
             ):
-                update = execute_frontend_direct_modification(
+                update = execute_coding(
                     {
                         "request": "修改页面",
                         "workspace": workspace,
@@ -1070,18 +913,18 @@ class DirectModificationNodeTests(unittest.TestCase):
 
         self.assertEqual(update["status"], "in_progress")
         self.assertEqual(
-            update["direct_stage_results"]["frontend"]["changedFiles"],
+            update["direct_stage_results"]["coding"]["changedFiles"],
             ["frontend/src/Page.tsx"],
         )
 
-    def test_backend_execution_builds_handoff_from_actual_diff(self) -> None:
-        """后端阶段应把真实改动文件补充到前端交接信息。"""
+    def test_backend_execution_uses_same_coding_agent(self) -> None:
+        """同一执行器能处理后端文件，无需交接。"""
 
         with tempfile.TemporaryDirectory() as workspace:
             target = Path(workspace) / "backend" / "src" / "Api.java"
 
             def fake_invoke(**_kwargs) -> str:
-                """模拟 Agent 写入后端文件并返回接口交接。"""
+                """模拟 Agent 写入后端文件。"""
 
                 target.parent.mkdir(parents=True)
                 target.write_text("class Api {}\n", encoding="utf-8")
@@ -1093,26 +936,14 @@ class DirectModificationNodeTests(unittest.TestCase):
                         "verification": ["mvn test"],
                         "alreadySatisfied": False,
                         "failureReason": None,
-                        "backendHandoff": {
-                            "summary": "新增统计接口",
-                            "endpoints": [
-                                {
-                                    "method": "GET",
-                                    "path": "/api/statistics",
-                                    "request": None,
-                                    "response": {"total": "number"},
-                                }
-                            ],
-                            "notes": [],
-                        },
                     }
                 )
 
             with patch(
-                "app.graph.nodes.direct_modification.invoke_data_source_direct_modification",
+                "app.graph.nodes.direct_modification.invoke_coding_agent",
                 side_effect=fake_invoke,
             ):
-                update = execute_backend_direct_modification(
+                update = execute_coding(
                     {
                         "request": "新增统计接口",
                         "workspace": workspace,
@@ -1122,7 +953,8 @@ class DirectModificationNodeTests(unittest.TestCase):
                 )
 
         self.assertEqual(update["status"], "in_progress")
-        self.assertEqual(update["backend_handoff"]["changedFiles"], ["backend/src/Api.java"])
+        self.assertNotIn("backend_handoff", update)
+        self.assertEqual(update["direct_stage_results"]["coding"]["changedFiles"], ["backend/src/Api.java"])
 
     def test_frontend_failure_preserves_changes_created_before_exception(self) -> None:
         """Agent 运行异常时仍应返回可审核、可撤销的真实差异。"""
@@ -1138,10 +970,10 @@ class DirectModificationNodeTests(unittest.TestCase):
                 raise TimeoutError("model verification timed out")
 
             with patch(
-                "app.graph.nodes.direct_modification.invoke_frontend_direct_modification",
+                "app.graph.nodes.direct_modification.invoke_coding_agent",
                 side_effect=failing_invoke,
             ):
-                update = execute_frontend_direct_modification(
+                update = execute_coding(
                     {
                         "request": "修改页面颜色",
                         "workspace": workspace,
@@ -1150,7 +982,7 @@ class DirectModificationNodeTests(unittest.TestCase):
                     }
                 )
 
-        result = update["direct_stage_results"]["frontend"]
+        result = update["direct_stage_results"]["coding"]
         self.assertEqual(update["status"], "in_progress")
         self.assertEqual(result["changedFiles"], ["frontend/src/Page.tsx"])
         self.assertIn("TimeoutError", result["failureReason"])
@@ -1165,7 +997,6 @@ class DirectModificationNodeTests(unittest.TestCase):
                 "request": "修改页面颜色",
                 "status": "completed",
                 "conversation_intent": "implementation_fix",
-                "direct_modification_owner": "frontend",
                 "direct_modification_scope": "direct",
                 "direct_stage_results": {
                     "frontend": {
@@ -1318,238 +1149,60 @@ class DirectModificationNodeTests(unittest.TestCase):
         self.assertEqual(update["integration_next_action"], "direct_modification_repair")
         self.assertEqual(len(update["revision_requests"]), 1)
 
-    def test_direct_repair_executes_bounded_task_and_returns_to_test(self) -> None:
-        """自由对话修复应只使用实际变更文件，并在成功后回到集成测试。"""
-
+    def test_direct_repair_reuses_coding_and_rechecks(self) -> None:
+        """验收失败直接把证据交给同一个执行器，使用真实差异触发复验。"""
         with tempfile.TemporaryDirectory() as workspace:
-            task_id = "repair:frontend_build"
-            plan = {
-                "version": "0.1.0",
-                "status": "ready",
-                "decision": "repair",
-                "tasks": [
-                    {
-                        "id": task_id,
-                        "owner": "frontend",
-                        "status": "pending",
-                        "allowed_paths": ["Frontend/src/App.tsx"],
-                        "target_files": ["Frontend/src/App.tsx"],
-                        "change_scope": [
-                            {"operation": "modify", "path": "Frontend/src/App.tsx"}
-                        ],
-                    }
-                ],
-            }
-            execution = {
-                "results": [
-                    {
-                        "taskId": task_id,
-                        "status": "completed",
-                        "summary": "修复完成",
-                        "changedFiles": ["Frontend/src/App.tsx"],
-                        "verification": ["pnpm build"],
-                        "alreadySatisfied": False,
-                        "failureReason": "",
-                        "escalation": {},
-                    }
-                ],
-                "codeChangeSets": [
-                    {
-                        "files": [
-                            {
-                                "path": "Frontend/src/App.tsx",
-                                "changeType": "modified",
-                            }
-                        ]
-                    }
-                ],
-                "unauthorizedPaths": [],
-            }
-            with (
-                patch(
-                    "app.graph.nodes.direct_repair.plan_repairs_with_repair_planner_agent",
-                    return_value=plan,
-                ) as planner,
-                patch(
-                    "app.graph.nodes.direct_repair.execute_small_task_batch",
-                    return_value=execution,
-                ) as executor,
-            ):
-                update = direct_modification_repair(
-                    {
-                        "workspace": workspace,
-                        "selected_skill_names": [],
-                        "test_report": {"passed": False},
-                        "revision_requests": [
-                            {
-                                "id": "revision:frontend_build",
-                                "owner": "frontend",
-                                "owners": ["frontend"],
-                                "reason": "前端构建失败",
-                                "failed_check": {
-                                    "id": "frontend_build",
-                                    "name": "前端构建检查",
-                                    "passed": False,
-                                    "evidence": "TS error",
-                                },
-                            }
-                        ],
-                        "direct_stage_results": {
-                            "frontend": {"changedFiles": ["Frontend/src/App.tsx"]}
-                        },
-                        "direct_code_change_sets": [],
-                        "small_task_results": [],
-                        "small_task_code_change_sets": [],
-                        "repair_iteration": 0,
-                        "max_repair_iterations": 3,
-                    }
-                )
+            path = Path(workspace) / "frontend/src/Page.tsx"
+            path.parent.mkdir(parents=True)
+            path.write_text("bad", encoding="utf-8")
 
-        planner.assert_called_once()
-        executor.assert_called_once()
-        self.assertEqual(update["status"], "in_progress")
+            def repair(**kwargs):
+                """验证本轮错误和精确路径确实交给执行器。"""
+                self.assertEqual(kwargs["repair_paths"], ["frontend/src/Page.tsx"])
+                self.assertEqual(kwargs["state"]["revision_requests"][0]["failed_check"]["evidence"], "TS2304")
+                path.write_text("fixed", encoding="utf-8")
+                return json.dumps({"status": "completed", "summary": "已修复"})
+
+            with patch("app.graph.nodes.direct_modification.invoke_coding_agent", side_effect=repair) as coding:
+                update = direct_modification_repair({
+                    "workspace": workspace, "request": "修复页面",
+                    "revision_requests": [{"failed_check": {"id": "frontend_typecheck", "evidence": "TS2304"}}],
+                    "direct_code_change_sets": [{"files": [{"path": "frontend/src/Page.tsx"}]}],
+                })
+        coding.assert_called_once()
+        self.assertNotIn("repair_task_plan", update)
         self.assertEqual(update["repair_iteration"], 1)
-        self.assertEqual(update["integration_next_action"], "validate_direct_fix")
-        self.assertEqual(update["direct_code_change_sets"], execution["codeChangeSets"])
         self.assertEqual(_route_direct_repair(update), "validate_direct_fix")
+        self.assertEqual(update["direct_stage_results"]["repair_1"]["changedFiles"], ["frontend/src/Page.tsx"])
 
-    def test_direct_repair_stops_before_planner_when_budget_is_exhausted(self) -> None:
-        """达到三轮修复上限时不能再次调用 Planner 或 SmallTask。"""
-
-        with tempfile.TemporaryDirectory() as workspace:
-            with patch(
-                "app.graph.nodes.direct_repair.plan_repairs_with_repair_planner_agent"
-            ) as planner:
-                update = direct_modification_repair(
-                    {
-                        "workspace": workspace,
-                        "revision_requests": [{"id": "revision:frontend_build"}],
-                        "repair_iteration": 3,
-                        "max_repair_iterations": 3,
-                        "direct_code_change_sets": [],
-                        "small_task_results": [],
-                        "small_task_code_change_sets": [],
-                    }
-                )
-
-        planner.assert_not_called()
-        self.assertEqual(update["status"], "failed")
-        self.assertEqual(update["integration_next_action"], "handle_failure")
-        self.assertIn("3 轮上限", update["message"])
-
-    def test_direct_repair_missing_file_scope_fails_without_formal_revision(self) -> None:
-        """修复任务缺少真实文件时必须停止，不能伪造 TechnicalPlan 正式升级。"""
-
-        plan = {
-            "version": "0.1.0",
-            "status": "ready",
-            "decision": "repair",
-            "tasks": [
-                {
-                    "id": "repair:frontend_build",
-                    "owner": "frontend",
-                    "status": "pending",
-                    "allowed_paths": [
-                        "<no file paths — repair is a command-level operation>"
-                    ],
-                }
-            ],
-        }
-        with tempfile.TemporaryDirectory() as workspace:
-            with (
-                patch(
-                    "app.graph.nodes.direct_repair.plan_repairs_with_repair_planner_agent",
-                    return_value=plan,
-                ),
-                patch(
-                    "app.graph.nodes.direct_repair.execute_small_task_batch"
-                ) as executor,
-            ):
-                update = direct_modification_repair(
-                    {
-                        "workspace": workspace,
-                        "revision_requests": [
-                            {
-                                "id": "revision:frontend_build",
-                                "owner": "frontend",
-                                "owners": ["frontend"],
-                                "failed_check": {
-                                    "id": "frontend_build",
-                                    "name": "前端构建检查",
-                                    "passed": False,
-                                    "evidence": "TS error",
-                                },
-                            }
-                        ],
-                        "direct_stage_results": {
-                            "frontend": {"changedFiles": ["Frontend/src/App.tsx"]}
-                        },
-                        "direct_code_change_sets": [],
-                        "small_task_results": [],
-                        "small_task_code_change_sets": [],
-                        "repair_iteration": 0,
-                        "max_repair_iterations": 3,
-                    }
-                )
-
-        executor.assert_not_called()
-        self.assertEqual(update["status"], "failed")
-        self.assertNotIn("revision_impact", update)
-        self.assertEqual(update["clarification"], {})
-        self.assertIn("真实代码文件范围", update["message"])
+    def test_direct_repair_stops_before_agent_for_missing_scope_or_budget(self) -> None:
+        """缺少可追溯文件或耗尽预算时均不进入写入节点。"""
+        with patch("app.graph.nodes.direct_modification.invoke_coding_agent") as coding:
+            for iteration in (0, 3):
+                update = direct_modification_repair({
+                    "request": "修复页面", "repair_iteration": iteration, "max_repair_iterations": 3,
+                    "revision_requests": [{"failed_check": {"id": "frontend_typecheck", "evidence": "TS2304"}}],
+                    "direct_code_change_sets": [{"files": [{"path": "frontend/src/Page.tsx"}]}] if iteration else [],
+                })
+                self.assertEqual(update["status"], "failed")
+                self.assertNotIn("revision_impact", update)
+        coding.assert_not_called()
 
     def test_direct_repair_explicit_formal_escalation_keeps_confirmation(self) -> None:
-        """RepairPlanner 明确证明正式语义变化时仍应保留正式修改确认门。"""
-
-        plan = {
-            "version": "0.1.0",
-            "status": "requires_user_confirmation",
-            "decision": "requires_user_confirmation",
-            "escalationKind": "formal_revision",
-            "reason": "修复需要改变已确认的 API 契约。",
-            "requestedPaths": [],
-            "tasks": [],
-            "candidateTasks": [],
-        }
-        with tempfile.TemporaryDirectory() as workspace:
-            with patch(
-                "app.graph.nodes.direct_repair.plan_repairs_with_repair_planner_agent",
-                return_value=plan,
-            ):
-                update = direct_modification_repair(
-                    {
-                        "workspace": workspace,
-                        "request": "修复接口调用",
-                        "revision_requests": [
-                            {
-                                "id": "revision:backend_build",
-                                "owner": "backend",
-                                "owners": ["backend"],
-                                "failed_check": {
-                                    "id": "backend_build",
-                                    "name": "后端构建检查",
-                                    "passed": False,
-                                    "evidence": "contract mismatch",
-                                },
-                            }
-                        ],
-                        "direct_stage_results": {
-                            "backend": {"changedFiles": ["Backend/app/api.py"]}
-                        },
-                        "direct_code_change_sets": [],
-                        "small_task_results": [],
-                        "small_task_code_change_sets": [],
-                        "repair_iteration": 0,
-                        "max_repair_iterations": 3,
-                    }
-                )
-
+        """执行器发现正式契约变化仍需用户确认。"""
+        reason = "修复需要改变已确认的 API 契约。"
+        note = json.dumps({"status": "requires_workflow", "summary": reason, "escalation": {"reason": reason}})
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "app.graph.nodes.direct_modification.invoke_coding_agent", return_value=note,
+        ):
+            update = direct_modification_repair({
+                "workspace": workspace, "request": "修复接口调用",
+                "revision_requests": [{"failed_check": {"id": "backend_build", "evidence": "contract mismatch"}}],
+                "direct_code_change_sets": [{"files": [{"path": "backend/src/Api.java"}]}],
+            })
         self.assertEqual(update["status"], "requires_user_input")
-        self.assertEqual(
-            update["clarification"]["mode"],
-            "revision_impact_confirmation",
-        )
-        self.assertEqual(update["revision_impact"]["reason"], plan["reason"])
+        self.assertEqual(update["clarification"]["mode"], "revision_impact_confirmation")
+        self.assertEqual(update["revision_impact"]["reason"], reason)
 
     def test_validation_success_is_finalized_without_preview_or_acceptance(self) -> None:
         """范围验证通过后快速通道直接完成，不生成预览或正式验收状态。"""
@@ -1558,7 +1211,6 @@ class DirectModificationNodeTests(unittest.TestCase):
             {
                 "request": "修改页面",
                 "status": "completed",
-                "direct_modification_owner": "frontend",
                 "direct_modification_scope": "direct",
                 "direct_stage_results": {
                     "frontend": {"status": "completed", "summary": "完成页面修改"}
@@ -1579,12 +1231,11 @@ class DirectModificationNodeTests(unittest.TestCase):
             ".devagentstudio/reports/test-report.md",
         )
 
-    def test_fullstack_routes_backend_then_frontend(self) -> None:
-        """fullstack 成功路径必须固定后端优先，再执行前端和测试。"""
-
-        state = {"status": "in_progress", "direct_modification_owner": "fullstack"}
-        self.assertEqual(_route_backend(state), "execute_frontend")
-        self.assertEqual(_route_frontend(state), "validate_direct_fix")
+    def test_application_edits_go_straight_to_validation(self) -> None:
+        """同一执行节点结束后直接按实际差异验收。"""
+        state = {"status": "in_progress", "conversation_intent": "implementation_fix"}
+        self.assertEqual(_route_classification(state), "execute_coding")
+        self.assertEqual(_route_coding(state), "validate_direct_fix")
 
     def test_progress_projection_uses_graph_route_for_next_running_step(self) -> None:
         """节点完成后必须沿真实路由立即投射下一节点的运行中状态。"""
@@ -1603,13 +1254,12 @@ class DirectModificationNodeTests(unittest.TestCase):
         self.assertEqual(running_step["title"], "正在执行 判断修改类型")
         self.assertEqual(completed_step["status"], "completed")
 
-    def test_preserves_route_requires_code_scan_before_owner_execution(self) -> None:
-        """契约保持时真实 Graph 顺序必须先扫描代码，再进入 owner 节点。"""
+    def test_preserves_route_requires_code_scan_before_coding_execution(self) -> None:
+        """契约保持时真实 Graph 顺序必须先扫描代码，再进入 Coding 节点。"""
 
         pending = {
             "status": "in_progress",
             "conversation_intent": "implementation_fix",
-            "direct_modification_owner": "frontend",
             "change_impact_enabled": True,
             "change_impact_code_scan_required": True,
         }
@@ -1636,10 +1286,10 @@ class DirectModificationNodeTests(unittest.TestCase):
         }
         self.assertEqual(
             direct_next_node_name("scan_change_impact_code", with_finding),
-            "execute_frontend",
+            "execute_coding",
         )
 
-    def test_fake_graph_executes_navigation_scan_then_contract_code_scan_then_owner(self) -> None:
+    def test_fake_graph_executes_navigation_scan_then_contract_code_scan_then_coding(self) -> None:
         """真实编译后的 Graph 必须把导航扫描与目标 code.scan 严格分成两步。"""
 
         calls: list[str] = []
@@ -1663,7 +1313,6 @@ class DirectModificationNodeTests(unittest.TestCase):
             return {
                 "status": "in_progress",
                 "conversation_intent": "implementation_fix",
-                "direct_modification_owner": "frontend",
                 "change_impact_enabled": True,
                 "change_impact_code_scan_required": True,
                 "direct_modification_target_paths": [],
@@ -1673,7 +1322,7 @@ class DirectModificationNodeTests(unittest.TestCase):
             }
 
         def fake_code_scan(_state: dict[str, Any]) -> dict[str, Any]:
-            """返回一条可交给前端 owner 的目标源码 finding。"""
+            """返回一条可交给Coding Agent 的目标源码 finding。"""
 
             calls.append("scan_change_impact_code")
             return {
@@ -1685,11 +1334,11 @@ class DirectModificationNodeTests(unittest.TestCase):
                 },
             }
 
-        def fake_owner(_state: dict[str, Any]) -> dict[str, Any]:
-            """模拟 owner 执行节点，并在这里结束本次假运行。"""
+        def fake_coding(_state: dict[str, Any]) -> dict[str, Any]:
+            """模拟 Coding 执行节点，并在这里结束本次假运行。"""
 
-            calls.append("execute_frontend")
-            return {"status": "requires_user_input", "phase": "execute_frontend"}
+            calls.append("execute_coding")
+            return {"status": "requires_user_input", "phase": "execute_coding"}
 
         def fake_finalize(_state: dict[str, Any]) -> dict[str, Any]:
             """记录终态节点，避免触发真实模型或文件写入。"""
@@ -1707,8 +1356,8 @@ class DirectModificationNodeTests(unittest.TestCase):
             "app.graph.direct_modification_workflow.scan_change_impact_code",
             new=fake_code_scan,
         ), patch(
-            "app.graph.direct_modification_workflow.execute_frontend_direct_modification",
-            new=fake_owner,
+            "app.graph.direct_modification_workflow.execute_coding",
+            new=fake_coding,
         ), patch(
             "app.graph.direct_modification_workflow.finalize_direct_modification",
             new=fake_finalize,
@@ -1728,7 +1377,7 @@ class DirectModificationNodeTests(unittest.TestCase):
                 "scan_workspace_code",
                 "classify_intent",
                 "scan_change_impact_code",
-                "execute_frontend",
+                "execute_coding",
                 "finalize_direct_modification",
             ],
         )
@@ -1750,11 +1399,11 @@ class DirectModificationNodeTests(unittest.TestCase):
                 },
             }
 
-        def fake_owner(_state: dict[str, Any]) -> dict[str, Any]:
+        def fake_coding(_state: dict[str, Any]) -> dict[str, Any]:
             """模拟确认后的前端写入节点。"""
 
-            calls.append("execute_frontend")
-            return {"status": "in_progress", "phase": "execute_frontend"}
+            calls.append("execute_coding")
+            return {"status": "in_progress", "phase": "execute_coding"}
 
         def fake_finalize(_state: dict[str, Any]) -> dict[str, Any]:
             """模拟确认续跑的终态节点。"""
@@ -1772,8 +1421,8 @@ class DirectModificationNodeTests(unittest.TestCase):
             "app.graph.direct_modification_workflow.scan_change_impact_code",
             new=fake_code_scan,
         ), patch(
-            "app.graph.direct_modification_workflow.execute_frontend_direct_modification",
-            new=fake_owner,
+            "app.graph.direct_modification_workflow.execute_coding",
+            new=fake_coding,
         ), patch(
             "app.graph.direct_modification_workflow.finalize_direct_modification",
             new=fake_finalize,
@@ -1785,7 +1434,6 @@ class DirectModificationNodeTests(unittest.TestCase):
                     "workspace": "/tmp/fake-user-workspace",
                     "status": "in_progress",
                     "conversation_intent": "implementation_fix",
-                    "direct_modification_owner": "frontend",
                     "change_impact_enabled": True,
                     "direct_modification_resume_node": "scan_change_impact_code",
                 }
@@ -1795,7 +1443,7 @@ class DirectModificationNodeTests(unittest.TestCase):
             calls,
             [
                 "scan_change_impact_code",
-                "execute_frontend",
+                "execute_coding",
                 "finalize_direct_modification",
             ],
         )
@@ -1804,14 +1452,14 @@ class DirectModificationNodeTests(unittest.TestCase):
         """快速模式节点开始事件必须包含可见的正在执行文案。"""
 
         event = direct_node_started_event(
-            "execute_frontend",
+            "execute_coding",
             run_id="direct-run",
             thread_id="direct-thread",
         )
 
         self.assertEqual(event["type"], "conversation.node.started")
         self.assertEqual(event["status"], "running")
-        self.assertEqual(event["message"], "正在执行：执行前端修改")
+        self.assertEqual(event["message"], "正在执行：修改代码")
 
 
 class DirectModificationProtocolTests(unittest.TestCase):
@@ -1853,8 +1501,8 @@ class DirectModificationProtocolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "重新选择元素"):
                 resolve_direct_element_context(context, workspace_root=workspace)
 
-    def test_approved_small_task_scope_confirmation_uses_server_checkpoint(self) -> None:
-        """SmallTask 范围确认必须复用服务端分类结果继续执行。"""
+    def test_approved_coding_scope_confirmation_uses_server_checkpoint(self) -> None:
+        """二次修改范围确认必须复用服务端分类结果继续执行。"""
 
         request = DirectModificationInput.model_validate(
             {
@@ -1871,7 +1519,6 @@ class DirectModificationProtocolTests(unittest.TestCase):
                 "active_thread_id": "conversation-thread",
                 "status": "requires_user_input",
                 "conversation_intent": "implementation_fix",
-                "direct_modification_owner": "frontend",
                 "direct_modification_scope": "direct",
                 "direct_modification_target_paths": ["Frontend/src/Login.tsx"],
                 "element_context": {
@@ -1883,22 +1530,44 @@ class DirectModificationProtocolTests(unittest.TestCase):
                 },
                 "direct_modification_approved_paths": [],
                 "clarification": {
-                    "mode": "small_task_scope_confirmation",
+                    "mode": "coding_scope_confirmation",
                     "requestedPaths": [],
                 },
             },
         )
 
         self.assertIsNotNone(continuation)
-        self.assertEqual(continuation["direct_modification_resume_node"], "execute_frontend")
+        self.assertEqual(continuation["direct_modification_resume_node"], "execute_coding")
         self.assertEqual(continuation["conversation_intent"], "implementation_fix")
-        self.assertEqual(continuation["direct_modification_owner"], "frontend")
+        self.assertNotIn("direct_modification_owner", continuation)
         self.assertEqual(continuation["request"], "修复登录按钮无响应")
         self.assertEqual(continuation["status"], "in_progress")
         self.assertEqual(continuation["element_context"]["line"], 8)
 
-    def test_rejected_small_task_scope_confirmation_is_completed_terminal_state(self) -> None:
-        """拒绝 SmallTask 范围扩展后直接成功收口，不得成为失败 Workflow。"""
+    def test_repair_scope_approval_returns_to_failed_check(self) -> None:
+        """返修扩展只接受已展示且明确批准的路径，保留失败证据。"""
+        checkpoint = {
+            "request": "调整页面", "status": "requires_user_input", "conversation_intent": "implementation_fix",
+            "active_thread_id": "thread", "revision_requests": [{"failed_check": {"id": "frontend_build"}}],
+            "clarification": {"mode": "coding_scope_confirmation", "requestedPaths": ["backend/src/Api.java"]},
+            "direct_modification_approved_paths": ["frontend/src/Other.tsx"],
+        }
+        request = DirectModificationInput.model_validate({
+            "workspaceRoot": "/workspace", "originalRequest": "调整页面", "handoffDecision": "approved",
+            "approvedPaths": ["backend/src/Api.java"],
+        })
+        result = _direct_confirmation_continuation(request=request, thread_id="thread", checkpoint_values=checkpoint)
+        self.assertEqual(result["direct_modification_resume_node"], "direct_modification_repair")
+        self.assertEqual(result["revision_requests"], checkpoint["revision_requests"])
+        self.assertEqual(result["direct_repair_approved_paths"], ["backend/src/Api.java"])
+        with self.assertRaises(ValueError):
+            _direct_confirmation_continuation(
+                request=request.model_copy(update={"approved_paths": ["backend/src/Unrelated.java"]}),
+                thread_id="thread", checkpoint_values=checkpoint,
+            )
+
+    def test_rejected_coding_scope_confirmation_is_completed_terminal_state(self) -> None:
+        """拒绝 二次修改范围扩展后直接成功收口，不得成为失败 Workflow。"""
 
         request = DirectModificationInput.model_validate(
             {
@@ -1915,12 +1584,11 @@ class DirectModificationProtocolTests(unittest.TestCase):
                 "active_thread_id": "conversation-thread",
                 "status": "requires_user_input",
                 "conversation_intent": "implementation_fix",
-                "direct_modification_owner": "frontend",
                 "direct_modification_scope": "direct",
                 "direct_modification_target_paths": ["Frontend/src/Login.tsx"],
                 "direct_modification_approved_paths": [],
                 "clarification": {
-                    "mode": "small_task_scope_confirmation",
+                    "mode": "coding_scope_confirmation",
                     "requestedPaths": [],
                 },
             },
@@ -1954,8 +1622,8 @@ class DirectModificationProtocolTests(unittest.TestCase):
                 checkpoint_values={"status": "completed"},
             )
 
-    def test_stream_approved_small_task_scope_confirmation_resumes_owner_node(self) -> None:
-        """SmallTask 范围确认的 AG-UI 续跑直接回到原代码归属节点。"""
+    def test_stream_approved_coding_scope_confirmation_resumes_coding_node(self) -> None:
+        """二次修改范围确认的 AG-UI 续跑直接回到原代码归属节点。"""
 
         captured_states: list[dict[str, Any]] = []
         checkpoint_values = {
@@ -1963,12 +1631,11 @@ class DirectModificationProtocolTests(unittest.TestCase):
             "active_thread_id": "confirmation-thread",
             "status": "requires_user_input",
             "conversation_intent": "implementation_fix",
-            "direct_modification_owner": "frontend",
             "direct_modification_scope": "direct",
             "direct_modification_target_paths": ["Frontend/src/Login.tsx"],
             "direct_modification_approved_paths": [],
             "clarification": {
-                "mode": "small_task_scope_confirmation",
+                "mode": "coding_scope_confirmation",
                 "requestedPaths": [],
             },
         }
@@ -1977,7 +1644,6 @@ class DirectModificationProtocolTests(unittest.TestCase):
             "status": "completed",
             "message": "前端修改完成",
             "conversation_intent": "implementation_fix",
-            "direct_modification_owner": "frontend",
             "direct_modification_scope": "direct",
             "direct_modification_result": {
                 "status": "completed",
@@ -2004,8 +1670,8 @@ class DirectModificationProtocolTests(unittest.TestCase):
 
                 captured_states.append(initial_state)
                 yield "updates", {
-                    "execute_frontend": {
-                        "phase": "execute_frontend",
+                    "execute_coding": {
+                        "phase": "execute_coding",
                         "status": "in_progress",
                         "message": "前端修改完成。",
                     }
@@ -2053,7 +1719,7 @@ class DirectModificationProtocolTests(unittest.TestCase):
 
         self.assertEqual(len(captured_states), 1)
         self.assertEqual(captured_states[0]["request"], "修复登录按钮无响应")
-        self.assertEqual(captured_states[0]["direct_modification_resume_node"], "execute_frontend")
+        self.assertEqual(captured_states[0]["direct_modification_resume_node"], "execute_coding")
         self.assertNotIn("判断修改类型", frames)
         self.assertIn("前端修改完成", frames)
 
@@ -2066,7 +1732,6 @@ class DirectModificationProtocolTests(unittest.TestCase):
             "status": "completed",
             "message": "已取消本次正式修改，当前正式产物保持不变。",
             "conversation_intent": "formal_revision",
-            "direct_modification_owner": "none",
             "direct_modification_scope": "formal",
             "direct_modification_handoff_decision": "rejected",
             "direct_modification_result": {
@@ -2182,7 +1847,6 @@ class DirectModificationProtocolTests(unittest.TestCase):
             "status": "completed",
             "message": "已收到补充信息。",
             "conversation_intent": "casual_chat",
-            "direct_modification_owner": "none",
             "direct_modification_scope": "respond",
             "direct_modification_result": {"status": "completed", "summary": "已收到补充信息。"},
         }
@@ -2253,8 +1917,8 @@ class DirectModificationProtocolTests(unittest.TestCase):
         self.assertEqual(capability["customEventName"], "conversation")
         self.assertEqual(capability["stateSnapshotKey"], "conversation")
         self.assertEqual(
-            capability["owners"],
-            ["frontend", "backend", "fullstack", "none", "unknown"],
+            capability["codingAgent"],
+            {"node": "execute_coding", "scope": "application", "repair": "direct_modification_repair"},
         )
         self.assertIs(capability["targetRequired"], False)
         self.assertEqual(capability["executionPolicy"]["subagentsEnabled"], False)
@@ -2266,7 +1930,7 @@ class DirectModificationProtocolTests(unittest.TestCase):
         )
         self.assertEqual(
             capability["executionPolicy"]["confirmationContinuation"]["modes"],
-            ["implementation_fix_confirmation", "small_task_scope_confirmation"],
+            ["implementation_fix_confirmation", "coding_scope_confirmation"],
         )
         self.assertIs(
             capability["formalRevision"]["additionalModelImpactAnalysis"],
@@ -2310,7 +1974,7 @@ class DirectModificationProtocolTests(unittest.TestCase):
                 report,
                 chunk={
                     "type": "conversation.tool_activity",
-                    "node_name": "execute_frontend",
+                    "node_name": "execute_coding",
                     "activity": {
                         "callId": "read-app",
                         "tool": "read_file",
@@ -2330,8 +1994,8 @@ class DirectModificationProtocolTests(unittest.TestCase):
         self.assertEqual(process_step["status"], "running")
         self.assertEqual(process_step["title"], "read_file")
         self.assertEqual(process_step["detail"], "正在读取文件：/src/App.tsx")
-        self.assertEqual(process_step["nodeName"], "execute_frontend")
-        self.assertEqual(process_step["sequence"], 65)
+        self.assertEqual(process_step["nodeName"], "execute_coding")
+        self.assertEqual(process_step["sequence"], 55)
 
     def test_text_delta_projects_to_ag_ui_stream_without_process_noise(self) -> None:
         """模型正文增量必须进入文本流，而不是伪装成“正在思考”进度。"""
@@ -2370,7 +2034,6 @@ class DirectModificationProtocolTests(unittest.TestCase):
             "status": "requires_user_input",
             "message": "该请求会修改已确认的正式语义，请确认是否进入正式修改流程。",
             "conversation_intent": "formal_revision",
-            "direct_modification_owner": "none",
             "direct_modification_scope": "formal",
             "clarification": {
                 "mode": "revision_impact_confirmation",
@@ -2442,7 +2105,6 @@ class DirectModificationProtocolTests(unittest.TestCase):
             "phase": "conversation",
             "status": "completed",
             "message": "快速修改完成",
-            "direct_modification_owner": "frontend",
             "direct_modification_scope": "direct",
             "direct_modification_result": {
                 "status": "completed",
@@ -2477,13 +2139,12 @@ class DirectModificationProtocolTests(unittest.TestCase):
                         "status": "in_progress",
                         "message": "已识别前端修改。",
                         "conversation_intent": "implementation_fix",
-                        "direct_modification_owner": "frontend",
                         "direct_modification_scope": "direct",
                     }
                 }
                 yield "updates", {
-                    "execute_frontend": {
-                        "phase": "execute_frontend",
+                    "execute_coding": {
+                        "phase": "execute_coding",
                         "status": "in_progress",
                         "message": "前端修改完成。",
                     }
@@ -2544,8 +2205,8 @@ class DirectModificationProtocolTests(unittest.TestCase):
         self.assertIn("正在执行 判断修改类型", frames)
         self.assertNotIn("启动本地预览", frames)
         self.assertLess(
-            frames.index("正在执行 执行前端修改"),
-            frames.index("已完成 执行前端修改"),
+            frames.index("正在执行 修改代码"),
+            frames.index("已完成 修改代码"),
         )
         self.assertEqual(frames.count("TEXT_MESSAGE_CONTENT"), 1)
 

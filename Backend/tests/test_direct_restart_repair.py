@@ -18,7 +18,6 @@ from app.services.backend_project_launcher import _run_backend_build
 from app.services.direct_repair import authorized_direct_repair_paths
 from app.services.direct_restart_diagnostics import capture_direct_restart_failure
 from app.services.preview_runtime_state import runtime_root
-from app.services.test_validation import create_repair_task_plan
 from app.workspace.content_artifacts import read_artifact
 
 
@@ -42,7 +41,6 @@ class DirectRestartRepairTests(unittest.TestCase):
         self.java_test = self._write("backend/src/test/java/example/ClockTest.java", "class ClockTest { Clock clock; }")
         self.state = {
             "workspace": str(self.root), "conversation_intent": "implementation_fix",
-            "direct_modification_owner": "frontend",
             "direct_code_change_sets": [{"files": [{"path": "frontend/src/Page.tsx"}]}],
         }
 
@@ -74,7 +72,7 @@ class DirectRestartRepairTests(unittest.TestCase):
         ]
 
     def test_frontend_change_repairs_backend_surefire_failure_and_restarts(self) -> None:
-        """使用真实启动编排和 SmallTask 调度，替换模型、外部命令与服务进程。"""
+        """使用真实启动编排和 Coding Agent 调度，替换模型、外部命令与服务进程。"""
 
         initial_log = (
             "[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0 -- in example.ClockTest\n"
@@ -86,7 +84,8 @@ class DirectRestartRepairTests(unittest.TestCase):
         def command(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
             """由后端文件状态决定 Maven 首轮失败、修复后成功。"""
 
-            commands.append(argv)
+            if argv[0] in {"pnpm", "mvn"}:
+                commands.append(argv)
             if argv[0] == "mvn" and "fixed" not in self.java.read_text(encoding="utf-8"):
                 return subprocess.CompletedProcess(argv, 1, initial_log, "")
             return subprocess.CompletedProcess(argv, 0, "current round succeeded", "")
@@ -100,26 +99,12 @@ class DirectRestartRepairTests(unittest.TestCase):
                         "message": "后端 Maven 构建失败。"}
             return {"status": "running"}
 
-        def plan(**kwargs: Any) -> dict[str, Any]:
-            """使用正式任务编译器验证 Planner 收到的责任方与精确 scope。"""
-
-            self.assertEqual(len(kwargs["revision_requests"]), 1)
-            self.assertEqual(kwargs["revision_requests"][0]["owner"], "backend")
-            self.assertEqual(len(kwargs["scoped_tasks"]), 1)
-            return create_repair_task_plan(
-                revision_requests=kwargs["revision_requests"], scoped_tasks=kwargs["scoped_tasks"],
-                build_execution_scope=kwargs["build_execution_scope"], repair_attempt=kwargs["repair_attempt"],
-                agent_note="修复时钟源码。",
-            )
-
-        def repair(*, packet: dict[str, Any], **_kwargs: object) -> str:
-            """只写诊断授权的业务源码，验证完整执行路径和真实差异。"""
-
-            self.assertEqual(packet["owner"], "backend")
-            self.assertEqual(set(packet["allowedPaths"]), {
+        def repair(**packet) -> str:
+            """验证前端触发的后端重启失败只授权诊断中的真实路径。"""
+            self.assertTrue(packet["state"]["revision_requests"])
+            self.assertEqual(set(packet["repair_paths"]), {
                 "backend/src/main/java/example/Clock.java", "backend/src/test/java/example/ClockTest.java",
             })
-            self.assertIn("保留有效用例和断言", packet["description"])
             self.java.write_text("class Clock { /* fixed */ }", encoding="utf-8")
             return json.dumps({"status": "completed", "summary": "已修复时钟源码", "verification": []})
 
@@ -129,8 +114,7 @@ class DirectRestartRepairTests(unittest.TestCase):
             patch("app.services.project_launcher.resolve_frontend_node", return_value=None),
             patch("app.services.project_launcher.launch_backend_project", side_effect=backend),
             patch("app.services.project_launcher.launch_frontend_project", return_value={"status": "running"}) as frontend,
-            patch("app.graph.nodes.direct_repair.plan_repairs_with_repair_planner_agent", side_effect=plan),
-            patch("app.services.small_task.invoke_small_task_agent", side_effect=repair),
+            patch("app.graph.nodes.direct_modification.invoke_coding_agent", side_effect=repair),
         ):
             failed = validate_direct_fix(self.state)
             frontend.assert_not_called()
@@ -198,4 +182,4 @@ class DirectRestartRepairTests(unittest.TestCase):
         self.java.unlink()
         self.java.symlink_to(self.java_test)
         state = {**self.state, "revision_requests": [{"failed_check": checks[1]}]}
-        self.assertEqual(authorized_direct_repair_paths(state), {"backend": [], "frontend": []})
+        self.assertEqual(authorized_direct_repair_paths(state), [])

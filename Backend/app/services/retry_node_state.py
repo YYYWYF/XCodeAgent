@@ -30,7 +30,7 @@ def retry_node_state(values: dict[str, Any], node: str, *, planning: bool) -> di
     if node.endswith("_review") or node == "planning_stage_entry":
         # 原审阅门重新要求用户作答；展示载荷不等于已经提交的确认动作。
         state["clarification"] = deepcopy(values.get("clarification") or {})
-    if node in {"unit_test_repair", "small_task_repair", "direct_modification_repair"}:
+    if node in {"unit_test_repair", "small_task_repair"}:
         for key in ("repair_tasks", "small_task_tasks"):
             if isinstance(state.get(key), list):
                 state[key] = [

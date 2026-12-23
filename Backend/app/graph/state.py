@@ -80,13 +80,14 @@ class ProjectState(TypedDict, total=False):
     planning_development_entered: bool
     application_planning_review_route: str
     requirement_revision_id: str
-    direct_modification_owner: str
     direct_modification_scope: str
     direct_modification_confidence: float
     direct_modification_reason: str
     direct_modification_summary: str
     direct_modification_confirm_scope: bool
     direct_modification_approved_paths: list[str]
+    direct_repair_approved_paths: list[str]
+    direct_coding_answers: list[dict[str, str]]
     direct_modification_handoff_decision: str
     direct_modification_target_paths: list[str]
     direct_modification_resume_node: str
@@ -94,7 +95,6 @@ class ProjectState(TypedDict, total=False):
     direct_stage_results: dict[str, dict[str, Any]]
     direct_code_change_sets: list[dict[str, Any]]
     unit_test_generation_enabled: bool
-    backend_handoff: dict[str, Any]
     integration_repair_enabled: bool
     requirement_spec: dict[str, Any]
     # 只在明确继续失败的需求节点时绑定本轮和来源运行，不在状态里保存原文。

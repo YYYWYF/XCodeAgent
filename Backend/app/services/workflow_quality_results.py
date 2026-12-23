@@ -2,7 +2,7 @@
 
 from typing import Any
 
-CODE_MUTATION_PHASES = {"prepare_build_tasks", "build", "execute_frontend", "execute_backend"}
+CODE_MUTATION_PHASES = {"prepare_build_tasks", "build", "execute_coding"}
 
 
 def pending_quality_results(extensions: dict[str, Any]) -> dict[str, Any]:

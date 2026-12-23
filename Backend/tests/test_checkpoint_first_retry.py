@@ -40,7 +40,7 @@ class CheckpointFirstRetryTests(unittest.IsolatedAsyncioTestCase):
             await graph.ainvoke({'active_run_id': 'source', 'request': '原始问题 ORIGINAL',
                 'workspace': workspace, 'clarification': {'old': True},
                 'selected_skill_names': ['original-skill'], 'direct_modification_summary': '原对话上下文',
-                'backend_handoff': {'changedFiles': ['backend/App.java']},
+                'direct_stage_results': {'coding': {'changedFiles': ['backend/App.java']}},
                 'technical_plan_candidate': {'draft': 'not-on-disk'},
                 'build_task_plan_confirmation': {'action': 'confirm'}},
                 {'configurable': {'thread_id': 'thread'}})
@@ -60,7 +60,7 @@ class CheckpointFirstRetryTests(unittest.IsolatedAsyncioTestCase):
         return graph, context, received
 
     async def test_full_context_latest_disk_and_new_identity(self):
-        """完整保留请求、技能、交接和候选，磁盘输入覆盖旧值，旧确认不复用。"""
+        """完整保留请求、技能、修改结果和候选，磁盘输入覆盖旧值，旧确认不复用。"""
         def behavior(count, state):
             """首次失败，重试成功。"""
             if count == 1:
@@ -80,7 +80,7 @@ class CheckpointFirstRetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(received), 2)
             self.assertEqual(state['requirement_spec'], {'latest': True})
             self.assertEqual(state['selected_skill_names'], ['original-skill'])
-            self.assertEqual(state['backend_handoff'], {'changedFiles': ['backend/App.java']})
+            self.assertEqual(state['direct_stage_results']['coding'], {'changedFiles': ['backend/App.java']})
             self.assertEqual(state['technical_plan_candidate'], {'draft': 'not-on-disk'})
             self.assertEqual(state['build_task_plan_confirmation'], {})
             self.assertEqual(state['request'], '原始问题 ORIGINAL')
@@ -115,10 +115,8 @@ class CheckpointFirstRetryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state['revision_requests'], [{'reason': '当前代码编译失败'}])
                 self.assertEqual(state['direct_modification_approved_paths'], ['frontend/src/Page.tsx'])
                 self.assertEqual(state['direct_code_change_sets'], [{'files': [{'path': 'frontend/src/Page.tsx'}]}])
-                self.assertEqual(state['backend_handoff'], {'summary': '后端已完成'})
+                self.assertEqual(state['direct_stage_results']['coding']['summary'], '已修改页面')
                 self.assertEqual(state['repair_iteration'], 1)
-                self.assertEqual(state['small_task_tasks'][0]['status'], 'completed')
-                self.assertEqual(state['small_task_tasks'][1]['status'], 'pending')
                 return {'status': 'in_progress', 'integration_next_action': 'validate_direct_fix'}
 
             def validate(state):
@@ -133,8 +131,7 @@ class CheckpointFirstRetryTests(unittest.IsolatedAsyncioTestCase):
                 'revision_requests': [{'reason': '当前代码编译失败'}],
                 'direct_modification_approved_paths': ['frontend/src/Page.tsx'],
                 'direct_code_change_sets': [{'files': [{'path': 'frontend/src/Page.tsx'}]}],
-                'backend_handoff': {'summary': '后端已完成'}, 'repair_iteration': 1,
-                'small_task_tasks': [{'id': 'done', 'status': 'completed'}, {'id': 'failed', 'status': 'failed'}]}
+                'direct_stage_results': {'coding': {'summary': '已修改页面'}}, 'repair_iteration': 1}
             with self.assertRaisesRegex(RuntimeError, '修复模型连接失败'):
                 await graph.ainvoke(state, {'configurable': {'thread_id': 'thread'}})
             source = initial.child_execution.model_copy(update={'workflow_scope': 'conversation', 'status': 'failed'})

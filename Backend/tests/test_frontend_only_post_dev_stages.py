@@ -494,57 +494,20 @@ class FrontendOnlyPostDevStagesTests(unittest.TestCase):
             self.assertEqual(export_database_scripts(root), [])
 
     def test_direct_modification_guardrail_for_frontend_only(self) -> None:
-        """纯前端模式下直接修改分类器拦截后端路由，并将 fullstack 收缩为 frontend。"""
-
+        """纯前端模式下任何目标都不能授权修改后端源码。"""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_application_json(root, frontend_only=True)
-
-            # 1) 模型误判为 backend 时，兜底转为 clarification
-            backend_decision = DirectModificationDecision(
-                intent="implementation_fix",
-                owner="backend",
-                scope="single_layer",
-                confidence=0.9,
-                reason="修改后端控制器",
-                clarification_question="",
-                target_paths=["backend/src/Controller.java"],
-            )
-            with patch(
-                "app.graph.nodes.direct_modification.classify_direct_modification_intent",
-                return_value=backend_decision,
-            ):
-                result = classify_direct_modification(
-                    {"workspace": str(root), "request": "修改后端接口返回字段"}
+            _write_application_json(Path(tmp), frontend_only=True)
+            for paths in (["backend/src/Api.java"], ["frontend/src/App.tsx", "backend/src/Api.java"]):
+                decision = DirectModificationDecision(
+                    intent="implementation_fix", scope="direct", confidence=0.9, reason="联动修改",
+                    clarification_question="", target_paths=tuple(paths),
                 )
-            self.assertEqual(result["conversation_intent"], "clarification")
-            self.assertEqual(result["direct_modification_owner"], "unknown")
-            self.assertIn("纯前端", str(result.get("message") or ""))
-
-            # 2) 模型误判为 fullstack 时，兜底收缩为 frontend 并剥离 backend/ 路径
-            fullstack_decision = DirectModificationDecision(
-                intent="implementation_fix",
-                owner="fullstack",
-                scope="cross_layer",
-                confidence=0.85,
-                reason="联动调整",
-                clarification_question="",
-                target_paths=["frontend/src/App.tsx", "backend/src/Api.java"],
-            )
-            with patch(
-                "app.graph.nodes.direct_modification.classify_direct_modification_intent",
-                return_value=fullstack_decision,
-            ):
-                result_fs = classify_direct_modification(
-                    {"workspace": str(root), "request": "调整列表样式并对接字段"}
-                )
-            self.assertEqual(result_fs["conversation_intent"], "implementation_fix")
-            self.assertEqual(result_fs["direct_modification_owner"], "frontend")
-            self.assertEqual(result_fs["direct_modification_scope"], "direct")
-            self.assertEqual(
-                result_fs["direct_modification_target_paths"],
-                ["frontend/src/App.tsx"],
-            )
+                with patch("app.graph.nodes.direct_modification.classify_direct_modification_intent",
+                           return_value=decision):
+                    result = classify_direct_modification({"workspace": tmp, "request": "修改接口返回字段"})
+                self.assertEqual(result["status"], "failed")
+                self.assertIn("frontend/", result["message"])
+                self.assertIn("backend/src/Api.java", result["message"])
 
 
 if __name__ == "__main__":

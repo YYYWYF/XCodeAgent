@@ -18,8 +18,7 @@ DIRECT_NODE_LABELS = {
     "scan_workspace_code": "扫描工作区代码",
     "respond_conversation": "生成对话回复",
     "answer_workspace": "读取工作区并回答",
-    "execute_backend": "执行后端修改",
-    "execute_frontend": "执行前端修改",
+    "execute_coding": "修改代码",
     "validate_direct_fix": "验证本次修改",
     "direct_modification_repair": "自动修复局部代码",
     "finalize_direct_modification": "整理修改结果",
@@ -30,8 +29,7 @@ DIRECT_NODE_PERCENT = {
     "scan_change_impact_code": 30,
     "respond_conversation": 80,
     "answer_workspace": 80,
-    "execute_backend": 40,
-    "execute_frontend": 65,
+    "execute_coding": 55,
     "validate_direct_fix": 80,
     "direct_modification_repair": 90,
     "finalize_direct_modification": 100,
@@ -94,7 +92,6 @@ def direct_summary(state: dict[str, Any], *, status: str) -> dict[str, Any]:
             if isinstance(state.get("clarification"), dict)
             else None
         ),
-        "owner": state.get("direct_modification_owner"),
         "scope": state.get("direct_modification_scope"),
         "intent": state.get("conversation_intent"),
         "repairIteration": state.get("repair_iteration", 0),
@@ -121,7 +118,6 @@ def public_direct_state(state: dict[str, Any]) -> dict[str, Any]:
         "message",
         "conversation_intent",
         "conversation_response",
-        "direct_modification_owner",
         "direct_modification_scope",
         "direct_modification_confidence",
         "direct_modification_reason",
@@ -131,16 +127,10 @@ def public_direct_state(state: dict[str, Any]) -> dict[str, Any]:
         "change_impact_code_scan_required",
         "clarification",
         "direct_stage_results",
-        "backend_handoff",
         "test_results",
         "quality_gate_passed",
         "repair_iteration",
         "max_repair_iterations",
-        "repair_task_plan",
-        "repair_tasks",
-        "small_task_tasks",
-        "small_task_results",
-        "small_task_code_change_sets",
         "integration_next_action",
         "preview_url",
         "launch_result",
@@ -300,11 +290,11 @@ def direct_node_status(node_name: str, update: dict[str, Any]) -> str:
         if isinstance(clarification, dict)
         else ""
     )
-    # 正式修改影响范围和 SmallTask 范围扩展由独立卡片确认，不把分类节点也显示成确认门。
+    # 正式修改影响范围和 二次修改范围扩展由独立卡片确认，不把分类节点也显示成确认门。
     if node_name == "classify_intent" and clarification_mode in {
         "revision_impact_confirmation",
         "implementation_fix_confirmation",
-        "small_task_scope_confirmation",
+        "coding_scope_confirmation",
     }:
         return "completed"
     if status in {"requires_user_input", "requires_planning"} and node_name != "launch_project":

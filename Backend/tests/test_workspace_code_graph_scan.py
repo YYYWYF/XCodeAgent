@@ -115,14 +115,14 @@ class WorkspaceCodeGraphScanTests(unittest.TestCase):
         """快速修改必须先扫描，再分类并进入对应执行节点。"""
 
         scanned = {"status": "completed"}
-        classified = {"status": "in_progress", "direct_modification_owner": "frontend"}
+        classified = {"status": "in_progress", "conversation_intent": "implementation_fix"}
         self.assertEqual(
             direct_next_node_name("scan_workspace_code", scanned),
             "classify_intent",
         )
         self.assertEqual(
             direct_next_node_name("classify_intent", classified),
-            "execute_frontend",
+            "execute_coding",
         )
 
     def test_entrypoints_include_user_frontend_and_spring_application_files(self) -> None:

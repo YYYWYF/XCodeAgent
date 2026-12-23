@@ -63,5 +63,5 @@ class AcceptanceDecisionProjectionTests(unittest.TestCase):
             start_workbench_execution(workspace, scope="application", target_id="conversation", page_id=None,
                                       thread_id="next", run_id="next", phase="scan_workspace_code")
             self.assertEqual(load_application_lifecycle(workspace).extensions["acceptanceStatus"], "passed")
-            update_workbench_execution(workspace, run_id="next", phase="execute_frontend", status=WorkbenchExecutionStatus.RUNNING)
+            update_workbench_execution(workspace, run_id="next", phase="execute_coding", status=WorkbenchExecutionStatus.RUNNING)
             self.assertEqual(load_application_lifecycle(workspace).extensions["acceptanceStatus"], "pending")

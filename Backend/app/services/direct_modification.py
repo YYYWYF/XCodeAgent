@@ -125,13 +125,11 @@ def validated_dynamic_workspace_paths(
     *,
     workspace: str | None,
     request: str,
-    owner: str,
+    allowed_roots: frozenset[str] = APPLICATION_ROOTS,
     target_paths: list[str] | tuple[str, ...],
 ) -> list[str]:
     """把当前修改需求所需的现有安全文件精确加入本轮追加授权。"""
 
-    if owner not in {"frontend", "backend", "fullstack"}:
-        return []
     normalized_request = request.casefold()
     if not any(marker in normalized_request for marker in _DYNAMIC_PATH_ACTION_MARKERS):
         return []
@@ -149,7 +147,7 @@ def validated_dynamic_workspace_paths(
         ):
             continue
         normalized = raw_text.replace("\\", "/").lstrip("/")
-        if not _is_safe_dynamic_path_candidate(normalized, owner=owner):
+        if not coding_path_allowed(normalized, allowed_roots=allowed_roots):
             continue
         candidate = (root / normalized).resolve()
         try:
@@ -161,17 +159,11 @@ def validated_dynamic_workspace_paths(
     return approved[:100]
 
 
-def validated_direct_scope_denial_paths(values: Any, *, owner: str) -> list[str]:
-    """提取超出当前前后端职责目录的目标路径，供写入前拒绝并说明原因。"""
+def validated_direct_scope_denial_paths(values: Any, *, allowed_roots: frozenset[str] = APPLICATION_ROOTS) -> list[str]:
+    """提取超出当前应用可写范围的目标路径，供写入前拒绝并说明原因。"""
 
     if not isinstance(values, (list, tuple)):
         return []
-    allowed_roots = {
-        "frontend": {"frontend"},
-        "backend": {"backend"},
-        "fullstack": {"frontend", "backend"},
-    }.get(owner, {"frontend", "backend"})
-    path_owner = owner if owner in {"frontend", "backend", "fullstack"} else "fullstack"
     denied: list[str] = []
     for value in values[:100]:
         raw_path = str(value or "").strip().replace("\\", "/")
@@ -191,18 +183,18 @@ def validated_direct_scope_denial_paths(values: Any, *, owner: str) -> list[str]
             or any(part in {".", ".."} for part in parts)
             or len(parts) < 2
             or parts[0].casefold() not in allowed_roots
-            or not direct_path_matches_owner(raw_path, path_owner)
+            or not coding_path_allowed(raw_path, allowed_roots=allowed_roots)
         ):
             lowered_parts = [part.casefold() for part in parts]
-            owner_index = next(
+            root_index = next(
                 (index for index, part in enumerate(lowered_parts) if part in {"frontend", "backend"}),
                 None,
             )
             display_parts = (
                 parts
                 if any(part in {".", ".."} for part in parts)
-                else parts[owner_index:]
-                if is_absolute and owner_index is not None
+                else parts[root_index:]
+                if is_absolute and root_index is not None
                 else ["（绝对路径）"]
                 if is_absolute
                 else parts
@@ -213,33 +205,6 @@ def validated_direct_scope_denial_paths(values: Any, *, owner: str) -> list[str]
             if normalized not in denied:
                 denied.append(normalized)
     return denied
-
-
-def _is_safe_dynamic_path_candidate(path: str, *, owner: str) -> bool:
-    """校验动态路径必须精确、归属正确且不触及敏感或生成目录。"""
-
-    if not path or any(character in path for character in "*?[]{}"):
-        return False
-    parts = [part for part in path.split("/") if part]
-    lowered_parts = [part.casefold() for part in parts]
-    if any(part in {".", ".."} for part in parts) or not lowered_parts:
-        return False
-    if any(part == ".env" or part.startswith(".env.") for part in lowered_parts):
-        return False
-    if lowered_parts[-1] in _DYNAMIC_PATH_DENIED_NAMES:
-        return False
-    if any(part in _DYNAMIC_PATH_DENIED_PARTS for part in lowered_parts):
-        return False
-    if owner not in {"frontend", "backend", "fullstack"}:
-        return False
-    root = lowered_parts[0] if lowered_parts else ""
-    if owner == "frontend" and root != "frontend":
-        return False
-    if owner == "backend" and root != "backend":
-        return False
-    if owner == "fullstack" and root not in {"frontend", "backend"}:
-        return False
-    return True
 
 
 def coding_path_allowed(path: str, *, allowed_roots: frozenset[str] = APPLICATION_ROOTS) -> bool:
@@ -277,11 +242,13 @@ def parse_direct_modification_agent_result(agent_note: str) -> dict[str, Any]:
         "completed",
         "failed",
         "already_satisfied",
+        "requires_clarification",
         "requires_user_confirmation",
         "requires_workflow",
     }:
         status = "failed"
     summary = str(payload.get("summary") or "").strip()
+    question = payload.get("question")
     failure_reason = str(payload.get("failureReason") or "").strip()
     if not payload:
         status = "failed"
@@ -289,18 +256,19 @@ def parse_direct_modification_agent_result(agent_note: str) -> dict[str, Any]:
     return {
         "status": "completed" if status == "already_satisfied" else status,
         "summary": summary or failure_reason or "Agent 未提供执行摘要。",
+        **({"question": question.strip()[:2000]} if status == "requires_clarification" and isinstance(question, str) else {}),
         "changedFiles": _string_list(payload.get("changedFiles"), limit=200),
         "verification": _string_list(payload.get("verification"), limit=100),
         "alreadySatisfied": already_satisfied,
         "failureReason": failure_reason or None,
-        "backendHandoff": _normalize_backend_handoff(payload.get("backendHandoff")),
+        "stalled": payload.get("stalled") is True,
         "escalation": _normalize_escalation(payload.get("escalation")),
         "agentNote": agent_note[-8_000:],
     }
 
 
 def _normalize_escalation(value: Any) -> dict[str, Any]:
-    """裁剪共享小任务 Agent 的升级信息，供自由对话继续路由。"""
+    """裁剪 Coding Agent 的升级信息，供自由对话继续路由。"""
 
     payload = value if isinstance(value, dict) else {}
     raw_analysis = payload.get("changeImpactAnalysis") or payload.get("change_impact_analysis")
@@ -320,35 +288,10 @@ def _normalize_escalation(value: Any) -> dict[str, Any]:
             payload.get("workflowIntent") or payload.get("workflow_intent") or ""
         )[:120],
         # 只保留有界的原始分析；进入 Router 前仍会按当前 JSON 重新复核，
-        # 不能因为 SmallTask 在升级包里携带了分析就直接取得写权限。
+        # 不能因为 Coding Agent 在升级包里携带了分析就直接取得写权限。
         "changeImpactAnalysis": (
             _bounded_json_value(raw_analysis) if isinstance(raw_analysis, dict) else {}
         ),
-    }
-
-
-def _normalize_backend_handoff(value: Any) -> dict[str, Any]:
-    """限制后端交接信息的大小和公开字段，避免污染后续前端上下文。"""
-
-    payload = value if isinstance(value, dict) else {}
-    raw_endpoints = payload.get("endpoints")
-    endpoints: list[dict[str, Any]] = []
-    for item in raw_endpoints if isinstance(raw_endpoints, list) else []:
-        if not isinstance(item, dict):
-            continue
-        endpoints.append(
-            {
-                "method": str(item.get("method") or "")[:16],
-                "path": str(item.get("path") or "")[:512],
-                "request": _bounded_json_value(item.get("request")),
-                "response": _bounded_json_value(item.get("response")),
-            }
-        )
-    return {
-        "summary": str(payload.get("summary") or "")[:1_000],
-        "endpoints": endpoints[:50],
-        "changedFiles": _string_list(payload.get("changedFiles"), limit=200),
-        "notes": _string_list(payload.get("notes"), limit=100),
     }
 
 
@@ -385,9 +328,11 @@ def validated_direct_stage_result(
     result: dict[str, Any],
     *,
     code_change_set: dict[str, Any] | None,
-    owner: str,
+    allowed_roots: frozenset[str] = APPLICATION_ROOTS,
+    repair_paths: list[str] | None = None,
+    prior_changed_paths: list[str] | None = None,
 ) -> dict[str, Any]:
-    """以工作区快照覆盖模型文件清单，并拒绝无差异或跨目录写入。"""
+    """以工作区快照覆盖模型文件清单，并拒绝无差异或超出授权范围的写入。"""
 
     files = (
         [item for item in code_change_set.get("files", []) if isinstance(item, dict)]
@@ -396,9 +341,12 @@ def validated_direct_stage_result(
     )
     changed_paths = [str(item.get("path") or "") for item in files if item.get("path")]
     invalid_paths = [
-        path for path in changed_paths if not direct_path_matches_owner(path, owner)
+        path for path in changed_paths
+        if not coding_path_allowed(path, allowed_roots=allowed_roots)
+        or (repair_paths is not None and path not in repair_paths)
     ]
-    normalized = {**result, "changedFiles": changed_paths}
+    # 同一阶段暂停前已落盘的改动也要验收。新写入仍单独按本轮权限检查。
+    normalized = {**result, "changedFiles": list(dict.fromkeys([*(prior_changed_paths or []), *changed_paths]))}
     if invalid_paths:
         return {
             **normalized,
@@ -408,7 +356,7 @@ def validated_direct_stage_result(
         }
     if (
         normalized.get("status") == "completed"
-        and not changed_paths
+        and not normalized["changedFiles"]
         and normalized.get("alreadySatisfied") is not True
     ):
         return {
@@ -417,31 +365,26 @@ def validated_direct_stage_result(
             "partialChanges": False,
             "failureReason": "Agent 报告完成，但工作区没有实际代码差异。",
         }
-    # 工具调用或模型自报失败不能覆盖已经落盘的授权范围内差异；后续节点仍需独立验收。
+    if normalized.get("status") == "requires_clarification" and not normalized.get("question"):
+        # 不能把格式错误的提问或已经写入的部分代码当成完成。
+        return {
+            **normalized, "status": "failed", "partialChanges": False,
+            "failureReason": "Coding Agent 未提供需要补充的具体问题。",
+        }
+    if normalized.get("status") == "requires_user_confirmation":
+        requested = (normalized.get("escalation") or {}).get("requestedPaths") or []
+        if not requested or validated_direct_scope_denial_paths(requested, allowed_roots=allowed_roots):
+            return {
+                **normalized, "status": "failed", "partialChanges": False,
+                "failureReason": "未提供可批准的项目文件，不能扩大本次修改范围。",
+            }
+    # 主动停止代表请求尚未完成，不能因部分代码可编译就将整个任务标为成功。
+    if normalized.get("stalled"):
+        return {**normalized, "status": "failed", "partialChanges": bool(changed_paths)}
+    # 工具异常发生前已落盘的授权范围内差异仍可交付独立验收。
     if normalized.get("status") == "failed" and changed_paths:
         return {**normalized, "partialChanges": True}
     return normalized
-
-
-def direct_path_matches_owner(path: str, owner: str) -> bool:
-    """按工作区顶层目录判断一次代码变更是否属于当前前端或后端 Agent。"""
-
-    parts = [part.casefold() for part in path.replace("\\", "/").split("/") if part]
-    if (
-        len(parts) < 2
-        or any(part in {".", ".."} for part in path.replace("\\", "/").split("/"))
-        or any(part == ".env" or part.startswith(".env.") for part in parts)
-        or ".devagentstudio" in parts
-    ):
-        return False
-    root = parts[0]
-    if owner == "frontend":
-        return root == "frontend"
-    if owner == "backend":
-        return root == "backend"
-    if owner == "fullstack":
-        return root in {"frontend", "backend"}
-    return False
 
 
 def append_direct_conversation_summary(
