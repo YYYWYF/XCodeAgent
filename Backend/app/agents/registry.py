@@ -49,6 +49,7 @@ class AgentBundle:
     data_source_builtin_skill_names: tuple[str, ...] = ()
     test_generation: Any = None
     _file_repair_factory: Callable[..., Any] | None = None
+    coding_factory: Callable[..., Any] | None = None
     frontend_build_factory: Callable[[Any], Any] | None = None
 
     @cached_property
@@ -159,6 +160,16 @@ def _create_agent_bundle_for_workspace(
         required_user_skills_prompt=required_user_skills_prompt,
     )
 
+    def coding_factory(*, files, target) -> Any:
+        """按次绑定二次修改的真实工作区、用户限制及精确返修范围。"""
+        from app.agents.coding import create_coding_agent
+
+        return create_coding_agent(
+            chat_model, files=files, target=target, user_skills_backend=user_skills.backend,
+            agent_memory_backend=agent_memory.backend,
+            required_user_skills_prompt=required_user_skills_prompt,
+        )
+
     def frontend_build_factory(scope) -> Any:
         """复用已验证的快照，为本次前端 Build 创建独立步骤状态。"""
         return create_frontend_agent(
@@ -252,6 +263,7 @@ def _create_agent_bundle_for_workspace(
         code_review_repair_with_pnpm=code_review_repair_with_pnpm,
         frontend=frontend,
         frontend_build_factory=frontend_build_factory,
+        coding_factory=coding_factory,
         data_source=data_source,
         database=database,
         repair_planner=repair_planner,

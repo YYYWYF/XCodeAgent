@@ -13,6 +13,8 @@ _VISIBLE_TOOL_CATEGORIES = {
     "grep": "search",
     "write_file": "write",
     "edit_file": "write",
+    "project_context": "read",
+    "run_check": "execute",
     "delete_file": "delete",
     "execute": "execute",
     "pnpm_install_frontend": "execute",
@@ -30,6 +32,9 @@ def normalized_tool_activity(
 ) -> dict[str, Any] | None:
     """把允许展示的工具调用转换为不含文件内容和宿主机路径的一行活动。"""
 
+    # 单文件批量替换在既有 AG-UI 合同中仍是一次编辑，不下发任何替换片段。
+    if tool_name == "edit_file_batch":
+        tool_name = "edit_file"
     category = _VISIBLE_TOOL_CATEGORIES.get(tool_name)
     if category is None:
         return None
@@ -107,6 +112,10 @@ def _tool_activity_message(
         return f"正在写入文件：{target}"
     if tool_name == "edit_file":
         return f"正在编辑文件：{target}"
+    if tool_name == "project_context":
+        return "正在核对页面或接口定义"
+    if tool_name == "run_check":
+        return "正在执行项目检查 " + _safe_pattern(payload.get("check"))
     if tool_name == "execute":
         return "正在执行项目验证命令"
     if tool_name == "pnpm_install_frontend":

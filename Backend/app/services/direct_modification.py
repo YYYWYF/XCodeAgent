@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,11 @@ _DYNAMIC_PATH_ACTION_MARKERS = (
 )
 _DYNAMIC_PATH_DENIED_PARTS = {
     ".git",
+    ".svn",
+    ".hg",
+    ".gradle",
+    ".cache",
+    "__pycache__",
     ".devagentstudio",
     ".next",
     ".nuxt",
@@ -63,6 +69,8 @@ _DYNAMIC_PATH_DENIED_PARTS = {
 }
 _DYNAMIC_PATH_DENIED_NAMES = {
     ".netrc",
+    ".yarnrc",
+    ".yarnrc.yml",
     ".npmrc",
     ".pypirc",
     "bun.lock",
@@ -78,6 +86,39 @@ _DYNAMIC_PATH_DENIED_NAMES = {
     "poetry.lock",
     "yarn.lock",
 }
+
+
+APPLICATION_ROOTS = frozenset({"frontend", "backend"})
+
+
+def coding_request_with_answers(state: dict[str, Any]) -> str:
+    """只把原始要求和用户自己的补充用于收紧权限，模型问题不能改变可写范围。"""
+    return "\n".join([
+        str(state.get("request") or ""),
+        *(turn["answer"] for turn in state.get("direct_coding_answers", [])),
+    ])
+
+
+def coding_write_roots(request: str, *, frontend_only: bool) -> frozenset[str]:
+    """按项目能力和明确的用户限制收窄写权限，不根据需求主题分派执行者。"""
+    roots = {"frontend"} if frontend_only else set(APPLICATION_ROOTS)
+    for name, label in (("frontend", "前端"), ("backend", "后端")):
+        layer = f"(?:{label}|{name})"
+        edit = r"(?:修改|改动|动|改|调整|编辑|处理)"
+        only = (
+            rf"(?<!要)(?<!不)(?<!别)(?:只|仅)(?:允许|能|需|需要|可)?\s*{edit}\s*{layer}(?!\s*(?:和|与|、|及))"
+            rf"|only (?:edit|change|modify) (?:the )?{name}\b"
+        )
+        exclude = (
+            rf"(?:不要|不能|禁止|不许|不得|别|不)\s*{edit}\s*{layer}"
+            rf"|{layer}\s*(?:不要|不能|禁止|不许|不得|别)\s*{edit}"
+            rf"|(?:do not|don't|never) (?:edit|change|modify|touch) (?:the )?{name}\b"
+        )
+        if re.search(only, request, re.I):
+            roots.intersection_update({name})
+        if re.search(exclude, request, re.I):
+            roots.discard(name)
+    return frozenset(roots)
 
 
 def validated_dynamic_workspace_paths(
@@ -199,6 +240,29 @@ def _is_safe_dynamic_path_candidate(path: str, *, owner: str) -> bool:
     if owner == "fullstack" and root not in {"frontend", "backend"}:
         return False
     return True
+
+
+def coding_path_allowed(path: str, *, allowed_roots: frozenset[str] = APPLICATION_ROOTS) -> bool:
+    """校验动态路径必须精确、归属正确且不触及敏感或生成目录。"""
+
+    if not path or any(character in path for character in "*?[]{}"):
+        return False
+    parts = [part for part in path.split("/") if part]
+    lowered_parts = [part.casefold() for part in parts]
+    if any(part in {".", ".."} for part in parts) or not lowered_parts or "//" in path:
+        return False
+    if any(part == ".env" or part.startswith(".env.") for part in lowered_parts):
+        return False
+    if lowered_parts[-1] in _DYNAMIC_PATH_DENIED_NAMES:
+        return False
+    if any(part in _DYNAMIC_PATH_DENIED_PARTS for part in lowered_parts):
+        return False
+    return (
+        len(parts) >= 2 and lowered_parts[0] in allowed_roots
+        and not path.startswith("/") and not any(c in path for c in ("\\", ":", "\x00"))
+        and not lowered_parts[-1].endswith((".pem", ".key", ".p12", ".pfx", ".sql", ".jks", ".tsbuildinfo"))
+        and not any(part.endswith((" ", ".")) for part in parts)
+    )
 
 
 def parse_direct_modification_agent_result(agent_note: str) -> dict[str, Any]:
