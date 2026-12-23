@@ -51,6 +51,12 @@
     h3 { font-size: 14px; line-height: 20px; } p { margin-top: 2px; font-size: 12px; line-height: 15px; }
   }
   .source-drawer-header > .source-drawer-header-actions { display: flex; flex: none; align-items: center; gap: 8px; }
+  .source-domain-actions {
+    display: flex; align-items: center; justify-content: center; gap: 4px; flex-wrap: wrap;
+    .ant-btn-text:not(:disabled) { color: var(--wb-accent); padding-inline: 8px; }
+    .ant-btn-text:not(:disabled):hover { background: var(--wb-accent-soft); }
+    .ant-btn-text:disabled { color: var(--wb-text-tertiary); }
+  }
   .source-drawer-tabs { display: flex; align-items: center; overflow-x: auto; border-bottom: 1px solid var(--wb-border); padding: 0 12px;
     > button { flex-shrink: 0; padding: 16px 12px; background: transparent; color: var(--wb-text-secondary); border: 0; border-bottom: 2px solid transparent; font-weight: 600; cursor: pointer;
       &.selected { color: var(--wb-accent); border-bottom-color: var(--wb-accent); }

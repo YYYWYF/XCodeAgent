@@ -48,6 +48,8 @@ type Props = {
   visiblePaths?: readonly ApplicationConfigFieldPath[]
   /** 已写入工程的能力不可关闭；仅设置页传入已持久化的能力状态。 */
   lockedCapabilities?: { login?: boolean; authorization?: boolean }
+  /** 由已确认需求规则要求的能力开关；未写入工程前不可误关闭但使用需求提示文案。 */
+  requiredByRequirement?: { login?: boolean; authorization?: boolean }
   /** 真实已保存的管理员数组；新建和首次启用时为空。 */
   administratorBaseline?: string[]
   /** 已保存的私钥留在服务端，空输入表示保留。 */
@@ -87,6 +89,7 @@ export default function ApplicationConfigEditor({
   form,
   mode = 'create',
   lockedCapabilities,
+  requiredByRequirement,
   visiblePaths,
   administratorBaseline = [],
   hasSavedPrivateKey = false
@@ -166,7 +169,9 @@ export default function ApplicationConfigEditor({
               <div className={cx('application-form-toggle-control')}>
                 {authorizationEnabled ? (
                   <span className={cx('application-form-toggle-hint')}>
-                    权限已启用，无法关闭登录开关，请先关闭权限。
+                    {requiredByRequirement?.authorization && !lockedCapabilities?.authorization
+                      ? '已确认需求包含权限规则，前后端工程需保持登录开启。'
+                      : '权限已启用，无法关闭登录开关，请先关闭权限。'}
                   </span>
                 ) : null}
                 <Form.Item
@@ -321,7 +326,10 @@ export default function ApplicationConfigEditor({
               >
                 <Switch
                   checkedChildren="启用"
-                  disabled={capabilityToggleDisabled(lockedCapabilities?.authorization)}
+                  disabled={capabilityToggleDisabled(
+                    lockedCapabilities?.authorization,
+                    requiredByRequirement?.authorization
+                  )}
                   unCheckedChildren="关闭"
                   onChange={(enabled) => {
                     // 权限依赖身份认证，关闭权限时同步清空管理员种子。
@@ -340,6 +348,10 @@ export default function ApplicationConfigEditor({
           {lockedCapabilities?.authorization ? (
             <p className={cx('application-form-section-description')}>
               已启用权限控制。关闭会删除已注入的工程代码，现阶段暂不支持。
+            </p>
+          ) : requiredByRequirement?.authorization ? (
+            <p className={cx('application-form-section-description')}>
+              已确认需求包含页面或操作权限规则，前后端工程已自动启用权限控制与一号通登录；若无需权限控制，请切换为纯前端工程或返回修改需求文档。
             </p>
           ) : null}
           {authorizationEnabled && show('authorization.initialAdministratorSubjects') ? (

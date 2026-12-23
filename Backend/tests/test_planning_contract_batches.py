@@ -308,3 +308,238 @@ class ContractBatchTests(TestCase):
             with self.assertRaises(PermissionError):
                 self.start(self.names[-1])
         self.assertEqual(self.action(), batch)
+
+    def test_frontend_only_skips_missing_error_definition_gap_while_fullstack_keeps_it(self):
+        """纯前端模式下外部 API 未提供错误信息定义不阻断生成，前后端模式保持原检测逻辑。"""
+        from app.agents.main.planning_contract_prompt import contract_prompt
+        from app.services.data_sources import mutate_catalog
+        from app.services.planning_contract_questions import review_prompt
+        from app.services.planning_contracts import preview
+
+        base_ctx = {
+            "target": "获取随机数",
+            "kind": "external",
+            "items": [{"pageId": "list", "name": "获取随机数", "purpose": "获取随机数，失败时返回错误信息"}],
+            "pages": [{"pageId": "list", "name": "随机数页面"}],
+            "resources": [],
+            "directory": [],
+            "feedback": "",
+            "history": "",
+            "inferred": set(),
+        }
+        fe_prompt = contract_prompt(base_ctx, "", review_prompt(True), frontend_only=True)
+        fs_prompt = contract_prompt(base_ctx, "", review_prompt(False), frontend_only=False)
+        self.assertIn("未提供错误响应结构", fe_prompt)
+        self.assertNotIn("未提供错误响应结构", fs_prompt)
+
+        mutate_catalog(
+            self.workspace,
+            action="create",
+            source={
+                "type": "external_api",
+                "id": "ext-rand",
+                "name": "随机数",
+                "baseUrl": "http://127.0.0.1:9000",
+                "directories": [
+                    {
+                        "id": "dir-default",
+                        "name": "默认目录",
+                        "operations": [
+                            {
+                                "id": "op-rand",
+                                "name": "返回随机数",
+                                "method": "GET",
+                                "path": "/randnum",
+                                "responseSample": {"number": 1},
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        ext_source = {
+            "kind": "external",
+            "sourceId": "ext-rand",
+            "directoryId": "dir-default",
+            "operationId": "op-rand",
+        }
+        fe_inputs = {
+            "pages": [{"pageId": "list", "name": "随机数页面"}],
+            "items": [{"pageId": "list", "name": "获取随机数", "purpose": "获取随机数；失败时返回错误信息", "requiresLogin": False}],
+            "sources": [ext_source],
+            "contracts": {},
+            "frontendOnly": True,
+            "backendSourceId": "ext-rand",
+        }
+        fe_state = {**self.state, "technical_planning_inputs": fe_inputs}
+        fe_config = {
+            "configRevision": 1,
+            "auth": {"enable": False},
+            "authorization": {"enabled": False, "initialAdministratorSubjects": []},
+            "engineering": {"type": "frontend", "backendSourceId": "ext-rand", "backendUrl": "http://127.0.0.1:9000"},
+        }
+        request = TechnicalPlanningConfigurationAction(
+            workspaceRoot=self.workspace,
+            applicationId="app",
+            gateId="gate",
+            action="contract",
+            target="获取随机数",
+            source=ext_source,
+        )
+        error_only_gap = (
+            '{"gaps":[{"requirement":"失败时返回错误信息",'
+            '"reason":"上游 GET /randnum 仅给出成功响应字段 number，未提供任何错误响应结构、HTTP 状态码或业务错误码定义",'
+            '"suggestion":"补充上游接口的错误响应结构及业务错误码清单","fields":[]}]}'
+        )
+        valid_markdown = (
+            "## 接口分组\n"
+            "| 标识 | 名称 | 路径前缀 |\n"
+            "| --- | --- | --- |\n"
+            "| randnum | 随机数 | /randnum |\n\n"
+            "## 接口 randnum\n"
+            "| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| randnum.getRandnum | 获取随机数 | GET | /randnum |  | RandnumResponse |  | 获取随机数 |\n\n"
+            "## 数据类型 randnum\n"
+            "| 所属对象 | 字段 | 类型 | 必填 | 可空 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| RandnumResponse | number | number | 否 | 否 | 随机数 |\n"
+        )
+        # 纯前端模式：若模型首轮误报纯错误信息缺口，自动补发一次直出指令并返回有效契约。
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            side_effect=[error_only_gap, valid_markdown],
+        ) as ai:
+            result = preview(fe_state, request, fe_config)
+            self.assertEqual(ai.call_count, 2)
+            self.assertIn("contract", result)
+            self.assertEqual(result["contract"]["group"]["endpoints"][0]["error_codes"], [])
+
+        # 前后端模式：保持原检测逻辑，遇到该缺口仍返回来源不足。
+        fs_config = {
+            "configRevision": 1,
+            "auth": {"enable": False},
+            "authorization": {"enabled": False, "initialAdministratorSubjects": []},
+        }
+        fs_state = {**self.state, "technical_planning_inputs": {**fe_inputs, "frontendOnly": False, "backendSourceId": ""}}
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            return_value=error_only_gap,
+        ) as ai:
+            result = preview(fs_state, request, fs_config)
+            self.assertEqual(ai.call_count, 1)
+            self.assertEqual(result["question"], "来源不足")
+
+    def test_frontend_only_normalizes_root_base_path_to_avoid_group_conflict(self):
+        """纯前端单段外部 API 若输出根路径 /，自动归一化为一级路径段并与已有 / 分组不冲突。"""
+        from app.agents.main.planning_contract_prompt import contract_prompt
+        from app.services.data_sources import mutate_catalog
+        from app.services.planning_contract_questions import review_prompt
+        from app.services.planning_contracts import parse_contract_markdown, preview
+
+        base_ctx = {
+            "target": "获取随机数",
+            "kind": "external",
+            "items": [{"pageId": "list", "name": "获取随机数", "purpose": "获取随机数"}],
+            "pages": [{"pageId": "list", "name": "随机数页"}],
+            "resources": [],
+            "directory": [],
+            "feedback": "",
+            "history": "",
+            "inferred": set(),
+        }
+        fe_prompt = contract_prompt(base_ctx, "", review_prompt(True), frontend_only=True)
+        self.assertIn("严禁填写根路径 /", fe_prompt)
+
+        mutate_catalog(
+            self.workspace,
+            action="create",
+            source={
+                "type": "external_api",
+                "id": "ext-multi",
+                "name": "后端",
+                "baseUrl": "http://127.0.0.1:9000",
+                "directories": [
+                    {
+                        "id": "dir-default",
+                        "name": "默认目录",
+                        "operations": [
+                            {
+                                "id": "op-time",
+                                "name": "获取系统时间",
+                                "method": "GET",
+                                "path": "/time",
+                                "responseSample": {"time": "2026-12-23"},
+                            },
+                            {
+                                "id": "op-rand",
+                                "name": "获取随机数",
+                                "method": "GET",
+                                "path": "/randnum",
+                                "responseSample": {"number": 1},
+                            },
+                        ],
+                    }
+                ],
+            },
+        )
+        time_source = {
+            "kind": "external", "sourceId": "ext-multi", "directoryId": "dir-default", "operationId": "op-time",
+        }
+        rand_source = {
+            "kind": "external", "sourceId": "ext-multi", "directoryId": "dir-default", "operationId": "op-rand",
+        }
+        existing_time_md = (
+            "## 接口分组\n| 标识 | 名称 | 路径前缀 |\n| --- | --- | --- |\n| time | 系统时间 | / |\n\n"
+            "## 接口 time\n| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| time.getTime | 获取系统时间 | GET | /time |  | TimeResp |  | 获取系统时间 |\n\n"
+            "## 数据类型 time\n| 所属对象 | 字段 | 类型 | 必填 | 可空 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- |\n| TimeResp | time | string | 否 | 否 | 时间 |\n"
+        )
+        existing_time = parse_contract_markdown(existing_time_md, "获取系统时间", False)
+        fe_inputs = {
+            "pages": [{"pageId": "list", "name": "随机数页"}],
+            "items": [
+                {"pageId": "list", "name": "获取系统时间", "purpose": "获取系统时间", "requiresLogin": False},
+                {"pageId": "list", "name": "获取随机数", "purpose": "获取随机数", "requiresLogin": False},
+            ],
+            "sources": [time_source, rand_source],
+            "contracts": {"获取系统时间": existing_time},
+            "frontendOnly": True,
+            "backendSourceId": "ext-multi",
+        }
+        fe_state = {**self.state, "technical_planning_inputs": fe_inputs}
+        fe_config = {
+            "configRevision": 1,
+            "auth": {"enable": False},
+            "authorization": {"enabled": False, "initialAdministratorSubjects": []},
+            "engineering": {"type": "frontend", "backendSourceId": "ext-multi", "backendUrl": "http://127.0.0.1:9000"},
+        }
+        request = TechnicalPlanningConfigurationAction(
+            workspaceRoot=self.workspace,
+            applicationId="app",
+            gateId="gate",
+            action="contract",
+            target="获取随机数",
+            source=rand_source,
+        )
+        root_base_path_md = (
+            "## 接口分组\n| 标识 | 名称 | 路径前缀 |\n| --- | --- | --- |\n| randnum | 随机数 | / |\n\n"
+            "## 接口 randnum\n| 接口 | 名称 | 方法 | 路径 | 请求体 | 响应体 | 错误码 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| randnum.getRandnum | 获取随机数 | GET | /randnum |  | RandResp |  | 获取随机数 |\n\n"
+            "## 数据类型 randnum\n| 所属对象 | 字段 | 类型 | 必填 | 可空 | 说明 |\n"
+            "| --- | --- | --- | --- | --- | --- |\n| RandResp | number | number | 否 | 否 | 随机数 |\n"
+        )
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            return_value=root_base_path_md,
+        ):
+            result = preview(fe_state, request, fe_config)
+        self.assertIn("contract", result)
+        self.assertEqual(result["contract"]["group"]["base_path"], "/randnum")
+        self.assertIn("| /randnum |", result["contract"]["markdown"])
+        # 验证回读重编 Markdown 与索引完全一致。
+        recompiled = parse_contract_markdown(result["contract"]["markdown"], "获取随机数", False)
+        self.assertEqual(recompiled["group"], result["contract"]["group"])

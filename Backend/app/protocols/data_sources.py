@@ -22,6 +22,7 @@ from app.services.data_sources import (
     validate_source,
 )
 from app.services.binding_workspace import source_references
+from app.services.external_api_import import ExternalImport, import_operations
 
 
 DATA_SOURCES_EVENT_NAME = "data-sources"
@@ -35,7 +36,7 @@ DataSourceActionName = Literal[
     "database_tables",
     "database_columns",
     "database_rows", "database_operations",
-    "external_operation",
+    "external_operation", "import_external_operations",
     "selected_tables", "add_tables", "remove_tables", "references",
 ]
 
@@ -65,7 +66,7 @@ def data_sources_capabilities() -> dict[str, Any]:
         "transport": "ag-ui-sse",
         "actions": [
             "list", "create", "update", "delete", "validate", "detail",
-            "database_tables", "database_columns", "external_operation",
+            "database_tables", "database_columns", "external_operation", "import_external_operations",
             "database_rows", "database_operations",
             "selected_tables", "add_tables", "remove_tables", "references",
         ],
@@ -81,6 +82,7 @@ def data_sources_capabilities() -> dict[str, Any]:
             "database_rows": "/data-sources/database-rows",
             "database_operations": "/data-sources/database-operations",
             "external_operation": "/data-sources/external-operation",
+            "import_external_operations": "/data-sources/import-external-operations",
             "selected_tables": "/data-sources/selected-tables",
             "add_tables": "/data-sources/add-tables",
             "remove_tables": "/data-sources/remove-tables",
@@ -108,6 +110,13 @@ def build_data_sources_ag_ui_stream(
     async def operation() -> AgUiActionResult:
         """执行一次严格校验后的固定数据源动作。"""
 
+        if action == "import_external_operations":
+            batch = ExternalImport.model_validate(action_input)
+            catalog = await asyncio.to_thread(import_operations, batch)
+            return AgUiActionResult(
+                data={"action": action, "catalog": catalog.model_dump(by_alias=True)},
+                message=f"已导入 {len(batch.operations)} 条外部 API。",
+            )
         request = DataSourceRequest.model_validate(action_input)
         _validate_action_input(request, action)
         if action in {"database_rows", "database_operations"}:

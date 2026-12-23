@@ -1,0 +1,165 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "苏州分行 · 新闻管理",
+    "version": "1.0.0"
+  },
+  "host": "news-sz.example.com",
+  "basePath": "/",
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/portal/news": {
+      "get": {
+        "tags": [
+          "新闻查询"
+        ],
+        "summary": "查询新闻列表",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "type": "integer",
+            "description": "页码"
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "type": "string",
+            "description": "标题关键字"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/News"
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "新闻维护"
+        ],
+        "summary": "新增新闻",
+        "parameters": [
+          {
+            "name": "X-Branch-Id",
+            "in": "header",
+            "type": "string",
+            "required": true,
+            "description": "分行编号"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/NewsInput"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "schema": {
+              "$ref": "#/definitions/News"
+            }
+          }
+        }
+      }
+    },
+    "/portal/news/{id}": {
+      "get": {
+        "tags": [
+          "新闻查询"
+        ],
+        "summary": "查询新闻详情",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "新闻编号"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "schema": {
+              "$ref": "#/definitions/News"
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "News": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "新闻编号",
+          "example": 1001
+        },
+        "title": {
+          "type": "string",
+          "description": "新闻标题",
+          "example": "苏州分行服务时间调整"
+        },
+        "author": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "作者",
+              "example": "办公室"
+            }
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "example": [
+            "公告",
+            "苏州"
+          ]
+        }
+      }
+    },
+    "NewsInput": {
+      "type": "object",
+      "required": [
+        "title",
+        "content"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "新闻标题",
+          "example": "苏州分行服务时间调整"
+        },
+        "content": {
+          "type": "string",
+          "description": "新闻正文",
+          "example": "本周六网点正常营业。"
+        }
+      }
+    }
+  }
+}

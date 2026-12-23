@@ -165,6 +165,15 @@ async def database_columns_metadata(
     return _data_source_response(action="database_columns", input_data=input_data, accept=accept)
 
 
+@data_sources_router.post("/import-external-operations")
+async def import_external_operations(
+    input_data: dict[str, Any] = Body(...),
+    accept: Optional[str] = Header(default="text/event-stream"),
+) -> StreamingResponse:
+    """通过独立 AG-UI 动作提交已确认的接口。"""
+    return _data_source_response(action="import_external_operations", input_data=input_data, accept=accept)
+
+
 @data_sources_router.post("/external-operation")
 async def external_operation_metadata(
     input_data: dict[str, Any] = Body(...),

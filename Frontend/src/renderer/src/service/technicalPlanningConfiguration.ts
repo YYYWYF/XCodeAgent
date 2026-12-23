@@ -110,6 +110,7 @@ export type PlanningInputs = {
   builtin: boolean
   runiu: boolean
   loginEnabled?: boolean
+  authorizationEnabled?: boolean
   /** 仅纯前端工程（application.json 中 engineering.type === 'frontend'）为 true。 */
   frontendOnly?: boolean
   /** 纯前端工程绑定的外部 API 接口域 ID，用于收敛步骤 3 可选外部接口范围。 */
@@ -142,6 +143,12 @@ export type TechnicalPlanningConfiguration = {
   hasPrivateKey: boolean
   runiu: NonNullable<ApplicationSchemaConfig['runiu']>
   authorization: ApplicationSchemaConfig['authorization']
+  /** 已确认需求中的权限规则摘要，用于前后端工程自动开启登录与权限控制。 */
+  requirementCapabilities?: {
+    authorizationRequired: boolean
+    pageRuleCount: number
+    operationRuleCount: number
+  }
   lockedCapabilities: { login?: boolean; authorization?: boolean; engineering?: boolean; database?: boolean }
 }
 

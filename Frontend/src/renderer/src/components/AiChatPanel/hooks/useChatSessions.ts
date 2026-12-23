@@ -117,6 +117,7 @@ type UseChatSessionsResult = {
   ensureActiveSession: () => Promise<SessionIdentity>
   ensureDevelopmentSession: (target: ChatSessionDevelopmentTarget) => Promise<SessionIdentity>
   ensureModificationSession: (target: ChatSessionDevelopmentTarget) => Promise<SessionIdentity>
+  prepareElementModificationSession: (iteration: string, view: string) => Promise<string>
   ensurePlanningSession: (
     threadId: string,
     phase?: WorkbenchPhase,
@@ -593,6 +594,19 @@ export function useChatSessions({
       entryKey: `${MODIFICATION_SESSION_PREFIX}${crypto.randomUUID()}`, title: `修改：${target.label}` })
   }
 
+  /** 元素修改独立于页面和接口的修改会话，交给右侧标签激活，避免异步创建时抢走焦点。 */
+  const prepareElementModificationSession = async (iteration: string, view: string): Promise<string> => {
+    const entryKey = `${MODIFICATION_SESSION_PREFIX}element:${JSON.stringify([editorMode, iteration, view])}`
+    const existing = sessionSummariesRef.current[editorMode].find((session) =>
+      session.workflowId === application.id && session.workbenchPhase === 'development' &&
+      session.entryKey === entryKey)
+    if (existing) return existing.id
+    const identity = await createNewSession({
+      workbenchPhase: 'development', entryKey, title: '元素修改', activate: false
+    })
+    return identity.sessionId
+  }
+
   /** 创建或恢复同一阶段入口的可见会话，保留原 Thread 身份。 */
   const ensurePlanningSession = async (
     entryKey: string,
@@ -936,6 +950,7 @@ export function useChatSessions({
     ensureActiveSession,
     ensureDevelopmentSession,
     ensureModificationSession,
+    prepareElementModificationSession,
     ensurePlanningSession,
     ensureRevisionDevelopmentSession,
     activateRevisionDevelopmentSession,

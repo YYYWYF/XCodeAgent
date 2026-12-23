@@ -5,12 +5,18 @@ from copy import deepcopy
 from hashlib import sha256
 
 from app.services.frontend_only_contract_rules import (
+    default_frontend_base_path,
     expected_external_spec,
     validate_frontend_only_external_contract,
 )
-from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
-from app.services.planning_contract_questions import check_inferred, read_problems, review_prompt
 from app.services.runiu_endpoint import runiu_result_schema
+from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
+from app.services.planning_contract_questions import (
+    check_inferred,
+    is_error_definition_only_problems,
+    read_problems,
+    review_prompt,
+)
 from app.services.technical_planning_inputs import Resource, check_sources, evidence
 
 
@@ -163,6 +169,78 @@ def source_instructions(source: dict) -> str:
 - 应用字段沿用上游业务词并转为小驼峰，禁止根据控件用途重命名。上游分页能力或必要字段无法支撑需求时追问。"""
 
 
+def _endpoint_authorization_context(state: dict, items: list[dict], *, authorization_enabled: bool) -> list[dict]:
+    """提取与当前接口所属页面及绑定操作匹配的受控权限规则及默认授权角色。"""
+    if not authorization_enabled:
+        return []
+    spec = state.get("requirement_spec") or {}
+    product = state.get("product_plan") or {}
+    auth = spec.get("authorization_requirements") if isinstance(spec.get("authorization_requirements"), dict) else {}
+    targets = product.get("authorizationTargets") if isinstance(product.get("authorizationTargets"), dict) else {}
+    role_names = {
+        str(role.get("id") or "").strip(): str(role.get("name") or role.get("id") or "").strip()
+        for role in spec.get("user_roles") or []
+        if isinstance(role, dict) and str(role.get("id") or "").strip()
+    }
+    page_names = {
+        str(page.get("pageId") or "").strip(): str(page.get("name") or page.get("pageId") or "").strip()
+        for page in product.get("pages") or []
+        if isinstance(page, dict) and str(page.get("pageId") or "").strip()
+    }
+    op_targets = {
+        str(item.get("ruleId") or "").strip(): (
+            str(item.get("pageId") or "").strip(),
+            str(item.get("actionId") or "").strip(),
+        )
+        for item in targets.get("operationRules") or []
+        if isinstance(item, dict) and str(item.get("ruleId") or "").strip()
+    }
+    item_pages = {str(item.get("pageId") or "").strip() for item in items if str(item.get("pageId") or "").strip()}
+    item_actions = {
+        (str(item.get("pageId") or "").strip(), str(binding.get("actionId") or "").strip())
+        for item in items
+        for binding in item.get("bindings") or []
+        if isinstance(binding, dict) and str(binding.get("actionId") or "").strip()
+    }
+
+    def format_roles(role_ids: list) -> list[str]:
+        """格式化规则默认授权角色，保留角色名与稳定 ID。"""
+        result = []
+        for raw in role_ids or []:
+            role_id = str(raw or "").strip()
+            if not role_id:
+                continue
+            name = role_names.get(role_id)
+            result.append(f"{name} ({role_id})" if name and name != role_id else role_id)
+        return result
+
+    matched = []
+    for rule in auth.get("restrictedPages") or []:
+        if not isinstance(rule, dict):
+            continue
+        page_id = str(rule.get("targetPageId") or "").strip()
+        if page_id in item_pages:
+            matched.append({
+                "kind": "页面访问",
+                "target": f"{page_names.get(page_id, page_id)} ({page_id})",
+                "roles": format_roles(rule.get("defaultGrantedRoleIds") or []),
+            })
+    for rule in auth.get("restrictedOperations") or []:
+        if not isinstance(rule, dict):
+            continue
+        rule_id = str(rule.get("ruleId") or "").strip()
+        pair = op_targets.get(rule_id)
+        if pair and pair in item_actions:
+            page_id, action_id = pair
+            action_name = str(rule.get("name") or action_id).strip()
+            matched.append({
+                "kind": "功能操作",
+                "target": f"{page_names.get(page_id, page_id)} / {action_name} ({action_id})",
+                "roles": format_roles(rule.get("defaultGrantedRoleIds") or []),
+            })
+    return matched
+
+
 def preview(state: dict, request, config: dict) -> dict:
     """按当前接口场景生成可审阅的结构化契约，问题和草稿均不写入线程。"""
     from app.agents.main.planner import Settings, _invoke_prompt_with_chat_model
@@ -194,6 +272,7 @@ def preview(state: dict, request, config: dict) -> dict:
     expected_external = expected_external_spec(resources, source, frontend_only=frontend_only)
     login = bool(config["auth"]["enable"])
     requires_login = confirmed_login(items, login)
+    authorization_enabled = (not frontend_only) and bool((config.get("authorization") or {}).get("enabled"))
     others = {n: c for n, c in data.get("contracts", {}).items() if n != request.target}
     directory = [{"id": g["id"], "name": g["name"], "base_path": g["base_path"],
                   "types": list(g["schemas"]),
@@ -204,6 +283,10 @@ def preview(state: dict, request, config: dict) -> dict:
         "pages": data.get("pages", []),
         "resources": composition_resources(resources), "directory": directory, "feedback": request.feedback,
         "history": history, "inferred": inferred,
+        "requiresLogin": requires_login,
+        "authorization": _endpoint_authorization_context(
+            state, items, authorization_enabled=authorization_enabled,
+        ),
     }
     if source["kind"] == "compose":
         context["rules"] = source["rules"]
@@ -231,6 +314,15 @@ def preview(state: dict, request, config: dict) -> dict:
                              review_prompt(frontend_only), frontend_only=frontend_only)
     raw = _invoke_prompt_with_chat_model(prompt, settings=Settings.from_env()).strip()
     problems = read_problems(raw, stamp, request.feedback, history, inferred)
+    if frontend_only and is_error_definition_only_problems(problems):
+        # 纯前端模式允许外部 API 仅定义成功结构，遇纯错误信息缺口自动补发一次直出指令。
+        retry_prompt = (
+            prompt
+            + "\n\n# 补充约束\n纯前端模式直连外部 API，不要求上游提供错误响应结构、HTTP 状态码或业务错误码。"
+            "请忽略上述缺少错误信息的缺口，直接按上游真实成功结构输出完整 Markdown 契约，接口表「错误码」列留空。"
+        )
+        raw = _invoke_prompt_with_chat_model(retry_prompt, settings=Settings.from_env()).strip()
+        problems = read_problems(raw, stamp, request.feedback, history, inferred)
     if problems:
         if changes:
             problems.update(proposal=request.proposal, changes=changes)
@@ -239,6 +331,20 @@ def preview(state: dict, request, config: dict) -> dict:
         unwrap_markdown(raw)[0], request.target, login,
         requires_login=requires_login, expected_external=expected_external, runiu_generation=bool(runiu),
     )
+    if frontend_only and expected_external is not None and record["group"].get("base_path") == "/":
+        # 纯前端单段外部 API 若被模型写为根路径 /，按其前导静态路径段归一化并同步重写 Markdown。
+        normalized_base = default_frontend_base_path(expected_external["path"])
+        if normalized_base != "/":
+            from app.workspace.technical_plan_source import render_single_contract
+
+            updated_group = {**record["group"], "base_path": normalized_base}
+            record = parse_contract_markdown(
+                render_single_contract(updated_group),
+                request.target,
+                login,
+                requires_login=requires_login,
+                expected_external=expected_external,
+            )
     check_inferred(record["group"], inferred)
     if runiu:
         group = record["group"]

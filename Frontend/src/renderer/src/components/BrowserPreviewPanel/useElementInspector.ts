@@ -100,7 +100,7 @@ export function useElementInspector({
         if (!disabled && activeRef.current) postActiveCommand(true)
         return
       }
-      if (disabled) return
+      if (disabled || !activeRef.current) return
       const context = inspectedElementContextFromMessage(message)
       const selectionContent = context
         ? inspectedElementLocationMessage(context)
@@ -109,10 +109,11 @@ export function useElementInspector({
         console.log(
           `[ElementInspector] <${context.tagName}> ${context.sourcePath}:${context.line}:${context.column}`
         )
-        elementContextChangeRef.current?.(context)
       } else {
         console.log(`[ElementInspector] <${message.tagName}> source unavailable`)
       }
+      // 无法定位的新选择也要撤下旧标签，避免把修改要求发给上一个元素。
+      elementContextChangeRef.current?.(context ?? undefined)
       antdMessage.info({
         key: ELEMENT_INSPECTOR_MESSAGE_KEY,
         content: selectionContent,

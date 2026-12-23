@@ -3,7 +3,7 @@ import { Alert, Spin, Typography } from 'antd'
 import { SafetyCertificateOutlined } from '@ant-design/icons'
 import { cx } from '../../../../utils'
 import { readRequirementAuthorization, type RequirementAuthorizationPreview } from '../../../../service/requirementAuthorization'
-import { requirementAuthorizationRoles } from './RequirementAuthorizationData'
+import { declaredRequirementAuthorizationRoles, requirementAuthorizationRoles } from './RequirementAuthorizationData'
 import { buildChangeStatusMap, ChangeBadge, resolveChangeStatus } from './RequirementDocSections'
 import type { JsonRecord } from './TechnicalPlanDocPanelData'
 import './AuthorizationSections.less'
@@ -31,7 +31,15 @@ export default function RequirementAuthorizationSection({ spec, productPlan, wor
     return () => controller.abort()
     // 输入内容变化才重编译，避免无关工作流进度反复读取；旧结果不覆盖新草稿。
   }, [inputKey])
-  const roles = requirementAuthorizationRoles(spec, productPlan, current?.data?.manifest)
+  const declared = useMemo(
+    () => declaredRequirementAuthorizationRoles(spec, productPlan),
+    [spec, productPlan]
+  )
+  const manifestEnabled = Boolean(current?.data?.enabled)
+  const showDeclaredPreview = !manifestEnabled && declared.hasDeclaredRules
+  const roles = manifestEnabled
+    ? requirementAuthorizationRoles(spec, productPlan, current?.data?.manifest)
+    : declared.roles
   const roleStatusMap = useMemo(
     () => buildChangeStatusMap(specDiff, 'user_roles', 'id'),
     [specDiff]
@@ -43,8 +51,13 @@ export default function RequirementAuthorizationSection({ spec, productPlan, wor
       {!workspaceRoot ? <Alert type="warning" showIcon message="缺少工作区，暂时无法读取权限配置。" />
         : current?.error ? <Alert type="error" showIcon message="权限资源尚未就绪" description={current.error} />
           : !current ? <Spin tip="正在读取角色与权限…" />
-            : !current.data?.enabled ? <Text type="secondary">权限控制未启用，以下仅展示业务角色。</Text>
-              : !current.data.ready ? <Text type="secondary">页面与操作生成后显示默认权限，请一并确认。</Text>
+            : !manifestEnabled
+              ? <Text type="secondary">
+                  {showDeclaredPreview
+                    ? '需求已声明页面或操作权限规则；进入计划阶段选择「前后端工程」时将自动开启一号通登录与权限控制。'
+                    : '当前需求未配置页面或操作权限限制，以下仅展示业务角色。'}
+                </Text>
+              : !current.data?.ready ? <Text type="secondary">页面与操作生成后显示默认权限，请一并确认。</Text>
                 : <Text type="secondary">页面与操作分别授权；未设权限要求的功能不受限制。</Text>}
       <div className={cx('authorization-stage-cards')}>
         {roles.length ? (() => {
@@ -62,8 +75,12 @@ export default function RequirementAuthorizationSection({ spec, productPlan, wor
                 <ChangeBadge changeStatus={r.changeStatus} />
               </div>
               {r.role.description ? <Text type="secondary">{r.role.description}</Text> : null}
-              {current?.data?.enabled && current.data.ready ? <>
-                <Text type="secondary">默认拥有 {r.role.resources.length} 项权限</Text>
+              {((manifestEnabled && current?.data?.ready) || showDeclaredPreview) ? <>
+                <Text type="secondary">
+                  {showDeclaredPreview
+                    ? `默认拥有 ${r.role.resources.length} 项权限（待计划阶段开启权限控制后生效）`
+                    : `默认拥有 ${r.role.resources.length} 项权限`}
+                </Text>
                 {r.role.resources.map((resource) => <div className={cx('authorization-stage-resource')} key={resource.key}>
                   <Text>{resource.permissionDescription}</Text>
                   {resource.description ? <Text type="secondary">{resource.description}</Text> : null}

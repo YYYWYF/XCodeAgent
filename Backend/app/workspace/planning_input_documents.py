@@ -64,6 +64,7 @@ def planning_capabilities(config: dict) -> dict[str, Any]:
         "builtin": bool(((config.get("datasource") or {}).get("db") or {}).get("useBuiltin")),
         "runiu": bool((config.get("runiu") or {}).get("enabled")),
         "loginEnabled": bool((config.get("auth") or {}).get("enable")),
+        "authorizationEnabled": (not frontend_only) and bool((config.get("authorization") or {}).get("enabled")),
         # 纯前端模式只依据 application.json 的 engineering.type 判定，不单独固化到清单文件。
         "frontendOnly": frontend_only,
         "backendSourceId": str(engineering.get("backendSourceId") or "") if frontend_only else "",
@@ -197,7 +198,7 @@ def save_planning_inputs(workspace: str, before: dict, inputs: dict, *, discard_
             raise ValueError("技术规划来源与接口清单不一致。")
         # 文件内用接口条目关联来源与契约，读取时恢复原有步骤数据结构。
         manifest = {key: value for key, value in normalized.items()
-                    if key not in {"builtin", "runiu", "frontendOnly", "loginEnabled", "items", "sources", "contracts"}}
+                    if key not in {"builtin", "runiu", "frontendOnly", "loginEnabled", "authorizationEnabled", "items", "sources", "contracts"}}
         manifest["items"] = [
             {**row, **({"source": _source_fields(source)} if source else {}),
              **({"contractId": ids[row["name"]]} if row["name"] in ids else {})}
