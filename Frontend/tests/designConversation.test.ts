@@ -84,6 +84,10 @@ import {
   designConfirmationArtifact, designConfirmationVisibleForSelection, designConversationMessages, designConversationRunningHere, designStageAdvanceBlocked
 } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactSelection'
 import { buildDesignProgressSteps } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/DesignProgressStrip'
+import {
+  resolveDesignHeaderActions,
+  resolveDesignHeaderTag
+} from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactHeaderActions'
 import { workflowMessageContentForDisplay } from '../src/renderer/src/service/processStepHistory'
 import {
   applicationPlanningDisplayStatus,
@@ -2199,4 +2203,66 @@ test('原型三段进度展示需求确认、设计生成数量与计划入口�
   ])
   assert.equal(buildDesignProgressSteps({ requirementsConfirmed: true, designsConfirmed: true,
     pages: [{ status: 'skipped' }] })[1].label, '已跳过')
+})
+
+test('设计阶段中央标题栏动作随产物、澄清/确认门与右侧抽屉开合准确切换', () => {
+  const doc = { type: 'document', key: 'requirement-spec' } as const
+  const ui = { type: 'ui-design' } as const
+  const material = { type: 'material', materialId: 'm1' } as const
+  const clarify = designArtifactWorkflow('requirements', 'ask_user_question')
+  clarify.summary.clarification!.questions = [{ id: 'q1', question: '范围？' }, { id: 'q2', question: '角色？' }]
+  const confirmReq = designArtifactWorkflow('product_planning', 'requirement_document_confirmation')
+  const uiReview = designArtifactWorkflow('ui_confirmation', 'ui_design_confirmation')
+  const planningEntry = designArtifactWorkflow('planning_stage_entry', 'planning_stage_entry_confirmation')
+
+  assert.deepEqual(
+    resolveDesignHeaderActions({
+      selection: material, pages: [], requirementsConfirmed: false, designsConfirmed: false, conversationOpen: false
+    }).map((item) => item.label),
+    ['返回需求文档']
+  )
+  assert.equal(resolveDesignHeaderTag(doc, clarify, false), '待澄清 2')
+  assert.deepEqual(
+    resolveDesignHeaderActions({
+      selection: doc, workflow: clarify, pages: [], requirementsConfirmed: false, designsConfirmed: false, conversationOpen: true
+    }),
+    []
+  )
+  assert.deepEqual(
+    resolveDesignHeaderActions({
+      selection: doc, workflow: clarify, pages: [], requirementsConfirmed: false, designsConfirmed: false, conversationOpen: false
+    }).map((item) => `${item.label}:${item.variant}`),
+    ['继续澄清（2）:primary']
+  )
+  assert.equal(resolveDesignHeaderTag(doc, confirmReq, false), '草稿待确认')
+  assert.deepEqual(
+    resolveDesignHeaderActions({
+      selection: doc, workflow: confirmReq, pages: [], requirementsConfirmed: false, designsConfirmed: false,
+      conversationOpen: true, hasConfirmRequirements: true
+    }),
+    []
+  )
+  assert.deepEqual(
+    resolveDesignHeaderActions({
+      selection: doc, workflow: confirmReq, pages: [], requirementsConfirmed: false, designsConfirmed: false,
+      conversationOpen: false, hasConfirmRequirements: true
+    }).map((item) => `${item.label}:${item.variant}`),
+    ['AI 对话修改:conversation', '确认需求文档:primary']
+  )
+  assert.deepEqual(
+    resolveDesignHeaderActions({
+      selection: ui, workflow: uiReview, pages: [{ pageId: 'p1', status: 'confirmed' }],
+      requirementsConfirmed: true, designsConfirmed: false, conversationOpen: false,
+      hasSkipUiDesign: true, hasConfirmUiDesigns: true
+    }).map((item) => `${item.label}:${item.variant}`),
+    ['返回需求文档:default', 'AI 对话修改:conversation', '确认全部设计稿:primary']
+  )
+  assert.deepEqual(
+    resolveDesignHeaderActions({
+      selection: ui, workflow: planningEntry, pages: [{ pageId: 'p1', status: 'confirmed' }],
+      requirementsConfirmed: true, designsConfirmed: true, conversationOpen: false,
+      hasEnterPlanning: true
+    }).map((item) => `${item.label}:${item.variant}`),
+    ['返回需求文档:default', 'AI 对话修改:conversation', '进入计划阶段:primary']
+  )
 })

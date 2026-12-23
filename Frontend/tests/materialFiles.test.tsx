@@ -173,7 +173,8 @@ test('产物树浏览只读材料不触发规划，切换后修改入口跟随�
     await act(async () => root!.root.findAllByType('button').find((item) => item.props.title === metadata.name)!.props.onClick())
     for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
     assert.equal(root.root.findByType('img').props.src, 'data:image/png;base64,aW1hZ2U=')
-    assert.ok(!root.root.findAllByType(Button).some((item) => String(item.props.children).startsWith('修改')))
+    assert.ok(!root.root.findAllByType(Button).some((item) => String(item.props.children).includes('AI 对话修改')))
+    assert.ok(root.root.findAllByType(Button).some((item) => item.props.children === '返回需求文档'))
     assert.equal(openCount, 0)
 
     const documentItem = root.root.findAllByType('button').find((item) => item.props.title === '需求文档')!
@@ -181,14 +182,14 @@ test('产物树浏览只读材料不触发规划，切换后修改入口跟随�
     await act(async () => documentItem.props.onClick())
     assert.match(String(documentItem.props.className), /selected/)
     const edit = root.root.findAllByType(Button).find((item) => (Array.isArray(item.props.children)
-      ? item.props.children.join('') : String(item.props.children)) === '修改需求文档')!
+      ? item.props.children.join('') : String(item.props.children)) === 'AI 对话修改')!
     await act(async () => edit.props.onClick())
     assert.equal(openCount, 1)
     const designItem = root.root.findAllByType('button').find((item) => item.props.title === '项目列表')!
     assert.match(String(designItem.props.className), /outline-row/)
     await act(async () => designItem.props.onClick())
-    const designEdit = root.root.findAllByType(Button).find((item) => item.props.children === '修改设计稿')!
-    assert.equal(designEdit.props.icon, undefined, '普通修改设计稿入口不显示对话图标')
+    const designEdit = root.root.findAllByType(Button).find((item) => item.props.children === 'AI 对话修改')!
+    assert.equal(designEdit.props.icon, undefined, 'UI 设计稿的 AI 对话修改入口不显示对话图标')
     const designMarkup = JSON.stringify(root.toJSON())
     assert.match(designMarkup, /UI 确认与进入计划|设计阶段 \/ UI 设计稿/)
     for (const label of ['返回需求文档', '已确认', '已生成 1 / 1', '未开始']) {
@@ -214,15 +215,19 @@ test('设计标题右侧的跳过入口按当前页面状态显示，禁用和�
   Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
   let root: ReactTestRenderer | undefined
   let skipped = 0
+  let confirmedAll = 0
   let opened = 0
   const workflow = { threadId: 'thread', runId: 'run', events: [],
-    summary: { phase: 'ui_confirmation', status: 'requires_user_input' } } as WorkflowRunPayload
-  /** 用真实标题组件核对跳过文案与父级提交锁，不运行后端产品动作。 */
-  const view = (pages: Array<{ pageId: string; status: string }>, disabled = false): ReactElement => (
+    summary: { phase: 'ui_confirmation', status: 'requires_user_input',
+      clarification: { mode: 'ui_design_confirmation', status: 'requires_user_input' } } } as WorkflowRunPayload
+  /** 用真实标题组件核对跳过文案、确认全部与父级提交锁，不运行后端产品动作。 */
+  const view = (pages: Array<{ pageId: string; status: string }>, disabled = false, conversationOpen = false): ReactElement => (
     <DesignArtifactWorkspace applicationId="app" workspaceRoot="/local/application" workflow={workflow}
       selection={{ type: 'ui-design' }} onSelect={() => {}} pages={pages} requirementsConfirmed
-      conversationOpen={false} conversationPending onOpenConversation={() => { opened += 1 }}
-      onSkipUiDesign={() => { skipped += 1 }} skipUiDesignDisabled={disabled} document={<div>需求正文</div>} />
+      conversationOpen={conversationOpen} onOpenConversation={() => { opened += 1 }}
+      onSkipUiDesign={() => { skipped += 1 }} skipUiDesignDisabled={disabled}
+      onConfirmUiDesigns={() => { confirmedAll += 1 }} confirmUiDesignsDisabled={disabled}
+      document={<div>需求正文</div>} />
   )
   /** 找到标题操作区中的跳过按钮，避免误点导航或页面生成入口。 */
   const skipButton = (): ReactTestInstance | undefined => root!.root.findAllByType(Button)
@@ -231,12 +236,12 @@ test('设计标题右侧的跳过入口按当前页面状态显示，禁用和�
     await act(async () => { root = create(view([{ pageId: 'a', status: 'pending' }])) })
     const actions = root.root.findAllByType('div').find((node) => node.props.className === 'xa-design-artifact-actions')!
     assert.deepEqual(actions.findAllByType(Button).map((button) => button.props.children),
-      ['返回需求文档', '跳过 UI 设计', '查看待确认'])
-    const pendingButton = actions.findAllByType(Button)
-      .find((button) => button.props.children === '查看待确认')!
-    assert.equal(pendingButton.props.type, 'default')
-    assert.equal(pendingButton.props.icon, undefined, '查看待确认按钮不显示审阅图标')
-    assert.match(String(pendingButton.props.className), /design-artifact-conversation-action/)
+      ['返回需求文档', '跳过 UI 设计', 'AI 对话修改'])
+    const aiEditButton = actions.findAllByType(Button)
+      .find((button) => button.props.children === 'AI 对话修改')!
+    assert.equal(aiEditButton.props.type, 'default')
+    assert.equal(aiEditButton.props.icon, undefined, 'UI 设计稿的 AI 对话修改按钮不显示审阅图标')
+    assert.match(String(aiEditButton.props.className), /design-artifact-conversation-action/)
     await act(async () => { skipButton()!.props.onClick() })
     assert.equal(skipped, 1)
     assert.equal(opened, 0)
@@ -248,6 +253,111 @@ test('设计标题右侧的跳过入口按当前页面状态显示，禁用和�
     assert.equal(skipped, 1, '在途禁用必须阻止实际提交')
     await act(async () => { root!.update(view(pages.map((page) => ({ ...page, status: 'confirmed' })))) })
     assert.equal(skipButton(), undefined, '全部已生成时不再显示跳过剩余页面')
+    const confirmAll = root.root.findAllByType(Button).find((button) => button.props.children === '确认全部设计稿')!
+    assert.equal(confirmAll.props.type, 'primary')
+    await act(async () => { confirmAll.props.onClick() })
+    assert.equal(confirmedAll, 1)
+    // 右侧抽屉展开时隐藏重复的 AI 对话修改与确认全部设计稿按钮。
+    await act(async () => { root!.update(view(pages.map((page) => ({ ...page, status: 'confirmed' })), false, true)) })
+    const openActions = root.root.findAllByType('div').find((node) => node.props.className === 'xa-design-artifact-actions')!
+    assert.deepEqual(openActions.findAllByType(Button).map((button) => button.props.children), ['返回需求文档'])
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
+test('需求文档右上角按钮对齐 Prototype 规则：抽屉展开时隐藏，收起后展示继续澄清或 AI 对话修改与确认需求文档', async () => {
+  const services = installServices(() => ({ requirementMaterialBrowser: { status: 'completed', materials: [], empty: true } }))
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  let opened = 0
+  let confirmed = 0
+  let enteredPlanning = 0
+  const selectedTargets: DesignArtifactSelection[] = []
+  const clarifyWorkflow = {
+    threadId: 'thread', runId: 'clarify', events: [],
+    summary: { phase: 'requirements', status: 'requires_user_input',
+      clarification: { mode: 'ask_user_question', status: 'requires_user_input', questions: [{ id: 'q1', question: '权限范围？' }] } }
+  } as unknown as WorkflowRunPayload
+  const confirmWorkflow = {
+    threadId: 'thread', runId: 'confirm', events: [],
+    summary: { phase: 'product_planning', status: 'requires_user_input',
+      clarification: { mode: 'requirement_document_confirmation', status: 'requires_user_input' } }
+  } as unknown as WorkflowRunPayload
+  const planningEntryWorkflow = {
+    threadId: 'thread', runId: 'enter', events: [],
+    summary: { phase: 'planning_stage_entry', status: 'requires_user_input',
+      clarification: { mode: 'planning_stage_entry_confirmation', status: 'requires_user_input' } }
+  } as unknown as WorkflowRunPayload
+
+  /** 按当前工作流与抽屉开关挂载设计工作台，核对标题栏动作投影。 */
+  const renderDoc = (props: Partial<Parameters<typeof DesignArtifactWorkspace>[0]>): ReactElement => (
+    <DesignArtifactWorkspace applicationId="app" workspaceRoot="/local/application"
+      selection={{ type: 'document', key: 'requirement-spec' }}
+      onSelect={(next) => { selectedTargets.push(next) }}
+      pages={[{ pageId: 'home', name: '首页', status: 'pending' }]}
+      requirementsConfirmed={false} conversationOpen={false}
+      onOpenConversation={() => { opened += 1 }}
+      onConfirmRequirements={() => { confirmed += 1 }}
+      onEnterPlanning={() => { enteredPlanning += 1 }}
+      document={<div>需求正文</div>} {...props} />
+  )
+  const headerButtons = (): ReactTestInstance[] => {
+    const container = root!.root.findAllByType('div').find((node) => node.props.className === 'xa-design-artifact-actions')
+    return container ? container.findAllByType(Button) : []
+  }
+
+  try {
+    // 1. 待澄清且右侧抽屉展开：右上角不重复显示按钮。
+    await act(async () => { root = create(renderDoc({ workflow: clarifyWorkflow, conversationOpen: true })) })
+    assert.deepEqual(headerButtons().map((b) => b.props.children), [])
+
+    // 2. 待澄清且右侧抽屉收起：展示「继续澄清（1）」主按钮并可重新打开抽屉。
+    await act(async () => { root!.update(renderDoc({ workflow: clarifyWorkflow, conversationOpen: false })) })
+    assert.deepEqual(headerButtons().map((b) => b.props.children), ['继续澄清（1）'])
+    assert.equal(headerButtons()[0].props.type, 'primary')
+    assert.match(JSON.stringify(root!.toJSON()), /待澄清 1/)
+    await act(async () => { headerButtons()[0].props.onClick() })
+    assert.equal(opened, 1)
+
+    // 3. 需求文档待确认且抽屉展开：右上角不重复显示按钮。
+    await act(async () => { root!.update(renderDoc({ workflow: confirmWorkflow, conversationOpen: true })) })
+    assert.deepEqual(headerButtons().map((b) => b.props.children), [])
+
+    // 4. 需求文档待确认且抽屉收起：展示「AI 对话修改」与「确认需求文档」主按钮。
+    await act(async () => { root!.update(renderDoc({ workflow: confirmWorkflow, conversationOpen: false })) })
+    assert.deepEqual(headerButtons().map((b) => b.props.children), ['AI 对话修改', '确认需求文档'])
+    assert.equal(headerButtons()[0].props.type, 'default')
+    assert.equal(headerButtons()[0].props.icon, undefined, '需求文档的 AI 对话修改按钮不显示图标')
+    assert.equal(headerButtons()[1].props.type, 'primary')
+    assert.match(JSON.stringify(root!.toJSON()), /草稿待确认/)
+    await act(async () => { headerButtons()[0].props.onClick() })
+    assert.equal(opened, 2)
+    await act(async () => { headerButtons()[1].props.onClick() })
+    assert.equal(confirmed, 1)
+
+    // 5. 需求确认按钮禁用时阻止提交。
+    await act(async () => { root!.update(renderDoc({ workflow: confirmWorkflow, conversationOpen: false, confirmRequirementsDisabled: true })) })
+    assert.equal(headerButtons()[1].props.disabled, true)
+    await act(async () => { headerButtons()[1].props.onClick() })
+    assert.equal(confirmed, 1)
+
+    // 6. 需求已确认且进入设计阶段、未完成全部设计：展示 AI 对话修改 + 配置设计稿（跳转到待设计页）。
+    await act(async () => { root!.update(renderDoc({ workflow: undefined, requirementsConfirmed: true, conversationOpen: false })) })
+    assert.deepEqual(headerButtons().map((b) => b.props.children), ['AI 对话修改', '配置设计稿'])
+    await act(async () => { headerButtons()[1].props.onClick() })
+    assert.deepEqual(selectedTargets, [{ type: 'ui-design', pageId: 'home' }])
+
+    // 7. 计划入口门禁：展示 AI 对话修改 + 进入计划阶段。
+    await act(async () => { root!.update(renderDoc({ workflow: planningEntryWorkflow, requirementsConfirmed: true, conversationOpen: false })) })
+    assert.deepEqual(headerButtons().map((b) => b.props.children), ['AI 对话修改', '进入计划阶段'])
+    await act(async () => { headerButtons()[1].props.onClick() })
+    assert.equal(enteredPlanning, 1)
+
+    // 8. 只读模式隐藏全部变更按钮。
+    await act(async () => { root!.update(renderDoc({ workflow: confirmWorkflow, requirementsConfirmed: true, readOnly: true })) })
+    assert.deepEqual(headerButtons().map((b) => b.props.children), [])
   } finally {
     if (root) await act(async () => root!.unmount())
     services.restore()

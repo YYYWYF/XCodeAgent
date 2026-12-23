@@ -5428,6 +5428,11 @@ export default function AiChatPanel({
       onSavePrd={!planningHistoryOnly && currentPlanningWorkflow && !planningPhaseRunning
         ? (edit) => handleSaveRequirementSpec(currentPlanningWorkflow, edit) : undefined} />
   )
+  const designWorkflowLocked = sessionActionsLocked || requirementReviewLocked ||
+    planningHistoryOnly || otherSessionExecutionLocked || !planningWorkflowRequiresUserInput(currentDesignReview)
+  const currentDesignClarificationMode = currentDesignReview
+    ? planningWorkflowClarification(currentDesignReview)?.mode : undefined
+  const currentDesignPhase = planningWorkflowPhase(currentDesignReview)
   return (
     <section
       className={cx(
@@ -5452,17 +5457,30 @@ export default function AiChatPanel({
       {isDesignPhase && !versionReadOnly ? (
         <DesignArtifactWorkspace applicationId={application.id} workspaceRoot={application.workspaceRoot}
           planningCatalogStatus={planningCatalogStatus} onPlanningCatalogRetry={onPlanningCatalogRetry}
-          workflow={currentPlanningWorkflow} selection={designArtifactView.selection} onSelect={selectDesignArtifact}
+          workflow={currentDesignReview} selection={designArtifactView.selection} onSelect={selectDesignArtifact}
           pages={uiDesignPages} requirementsConfirmed={requirementsConfirmed}
-          conversationOpen={designArtifactView.conversationOpen} onOpenConversation={designArtifactView.openConversation}
-          conversationPending={designQuestionHere || designConfirmationHere}
+          conversationOpen={designArtifactView.conversationOpen} readOnly={planningHistoryOnly}
+          onOpenConversation={designArtifactView.openConversation}
+          onConfirmRequirements={currentDesignReview && currentDesignClarificationMode === 'requirement_document_confirmation'
+            ? () => submitDesignArtifact(currentDesignReview, { requirement_document_confirmation: '正确，继续规划' }) : undefined}
+          confirmRequirementsDisabled={designWorkflowLocked || planningPhaseRunning}
           onSkipUiDesign={confirmationTarget === 'ui-design' && currentDesignReview &&
-            planningWorkflowPhase(currentDesignReview) === 'ui_confirmation' ? () => submitDesignArtifact(currentDesignReview, {
+            currentDesignPhase === 'ui_confirmation' ? () => submitDesignArtifact(currentDesignReview, {
               // 跳过是用户对当前 UI 步骤的明确确认；复用原确认门，保留已有稿，不发起新生成。
               ui_design_confirmation: '跳过未生成页面，确认已有设计稿并继续', __applicationPlanningAction: 'confirm'
             }) : undefined}
-          skipUiDesignDisabled={designAdvanceDisabled || sessionActionsLocked || requirementReviewLocked ||
-            planningHistoryOnly || otherSessionExecutionLocked || !planningWorkflowRequiresUserInput(currentDesignReview)}
+          skipUiDesignDisabled={designAdvanceDisabled || designWorkflowLocked}
+          onConfirmUiDesigns={confirmationTarget === 'ui-design' && currentDesignReview &&
+            (currentDesignClarificationMode === 'ui_design_confirmation' || currentDesignPhase === 'ui_confirmation')
+            ? () => submitDesignArtifact(currentDesignReview, {
+              ui_design_confirmation: '确认全部设计稿', __applicationPlanningAction: 'confirm'
+            }) : undefined}
+          confirmUiDesignsDisabled={designAdvanceDisabled || designWorkflowLocked}
+          onEnterPlanning={currentDesignReview && currentDesignClarificationMode === 'planning_stage_entry_confirmation'
+            ? () => submitDesignArtifact(currentDesignReview, {
+              planning_stage_entry: 'enter', __applicationPlanningAction: 'enter_planning'
+            }) : undefined}
+          enterPlanningDisabled={designAdvanceDisabled || designWorkflowLocked}
           designListInConfirmation={Boolean(designConfirmation)}
           notice={recoveryNotice}
           document={designDocument} confirmation={designConfirmation || (selectedDesignPageId ? (

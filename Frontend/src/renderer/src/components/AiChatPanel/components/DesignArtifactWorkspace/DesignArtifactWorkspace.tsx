@@ -1,5 +1,5 @@
 import { Button, Empty, Input, Tag } from 'antd'
-import { CaretDownOutlined, CommentOutlined, FileTextOutlined, PictureOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { CaretDownOutlined, FileTextOutlined, PictureOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 import { cx } from '../../../../utils'
@@ -12,6 +12,11 @@ import RequirementMaterialPanel from './RequirementMaterialPanel'
 import DesignProgressStrip from './DesignProgressStrip'
 import { DesignArtifactMaterialsContext } from './designArtifactMaterials'
 import { designArtifactKey, type DesignArtifactSelection } from './designArtifactSelection'
+import {
+  resolveDesignHeaderActions,
+  resolveDesignHeaderTag,
+  type DesignHeaderAction
+} from './designArtifactHeaderActions'
 import './DesignArtifactWorkspace.less'
 
 type Props = {
@@ -25,12 +30,20 @@ type Props = {
   pages: Array<{ pageId?: string; name?: string; status?: string }>
   requirementsConfirmed: boolean
   conversationOpen: boolean
-  /** 当前产物有待澄清或待推进动作时，收起对话后仍保留明确恢复入口。 */
-  conversationPending?: boolean
+  readOnly?: boolean
   onOpenConversation: () => void
+  /** 沿当前需求文档确认门提交联合确认，不绕过未保存编辑或运行锁。 */
+  onConfirmRequirements?: () => void | Promise<void>
+  confirmRequirementsDisabled?: boolean
   /** 沿当前 UI 确认门跳过未生成页面，保留已有设计稿，不自动进入计划阶段。 */
   onSkipUiDesign?: () => void | Promise<void>
   skipUiDesignDisabled?: boolean
+  /** 沿当前 UI 确认门确认全部设计稿。 */
+  onConfirmUiDesigns?: () => void | Promise<void>
+  confirmUiDesignsDisabled?: boolean
+  /** 设计阶段完成后沿原计划交接门进入计划阶段。 */
+  onEnterPlanning?: () => void | Promise<void>
+  enterPlanningDisabled?: boolean
   /** 中央确认组件已自带全量操作清单时，不再重复只读清单。 */
   designListInConfirmation?: boolean
   document: ReactNode
@@ -52,8 +65,11 @@ function matchesOutlineQuery(query: string, values: Array<string | undefined>): 
 
 /** 以真实材料、文档和设计稿组织设计阶段，所有业务动作仍由原有确认组件承载。 */
 export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, planningCatalogStatus, onPlanningCatalogRetry,
-  workflow, selection, onSelect, pages, requirementsConfirmed, conversationOpen, conversationPending = false, onOpenConversation,
+  workflow, selection, onSelect, pages, requirementsConfirmed, conversationOpen, readOnly = false, onOpenConversation,
+  onConfirmRequirements, confirmRequirementsDisabled = false,
   onSkipUiDesign, skipUiDesignDisabled = false,
+  onConfirmUiDesigns, confirmUiDesignsDisabled = false,
+  onEnterPlanning, enterPlanningDisabled = false,
   designListInConfirmation = false, document, confirmation, notice }: Props): ReactElement {
   const [materials, setMaterials] = useState<RequirementMaterialMetadata[]>([])
   const [loading, setLoading] = useState(false)
@@ -92,10 +108,56 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
   const title = selection.type === 'material'
     ? visibleMaterials.find((item) => item.materialId === selection.materialId)?.name || '需求材料'
     : selection.type === 'document' ? '需求文档' : 'UI 设计稿'
-  const skipUiDesignVisible = onSkipUiDesign && phase === 'ui_confirmation' &&
-    pages.some((page) => !['confirmed', 'deleted'].includes(page.status || ''))
-  const skipUiDesignLabel = pages.some((page) => ['confirmed', 'skipped'].includes(page.status || ''))
-    ? '跳过剩余页面' : '跳过 UI 设计'
+  const headerTag = resolveDesignHeaderTag(selection, workflow, requirementsConfirmed, readOnly)
+  const headerActions = resolveDesignHeaderActions({
+    selection,
+    workflow,
+    pages,
+    requirementsConfirmed,
+    designsConfirmed,
+    conversationOpen,
+    readOnly,
+    hasConfirmRequirements: Boolean(onConfirmRequirements),
+    confirmRequirementsDisabled,
+    hasSkipUiDesign: Boolean(onSkipUiDesign),
+    skipUiDesignDisabled,
+    hasConfirmUiDesigns: Boolean(onConfirmUiDesigns),
+    confirmUiDesignsDisabled,
+    hasEnterPlanning: Boolean(onEnterPlanning),
+    enterPlanningDisabled
+  })
+
+  /** 按动作类型分发中央标题区操作；禁用态直接拦住，避免重复提交。 */
+  const triggerHeaderAction = (action: DesignHeaderAction): void => {
+    if (action.disabled) return
+    if (action.kind === 'back-to-document') {
+      onSelect({ type: 'document', key: 'requirement-spec' })
+      return
+    }
+    if (action.kind === 'continue-clarification' || action.kind === 'ai-edit') {
+      onOpenConversation()
+      return
+    }
+    if (action.kind === 'confirm-requirements') {
+      void onConfirmRequirements?.()
+      return
+    }
+    if (action.kind === 'skip-ui-design') {
+      void onSkipUiDesign?.()
+      return
+    }
+    if (action.kind === 'configure-ui-design') {
+      onSelect(action.targetPageId ? { type: 'ui-design', pageId: action.targetPageId } : { type: 'ui-design' })
+      return
+    }
+    if (action.kind === 'confirm-ui-designs') {
+      void onConfirmUiDesigns?.()
+      return
+    }
+    if (action.kind === 'enter-planning') {
+      void onEnterPlanning?.()
+    }
+  }
 
   /** 刷新当前目录与需求材料，只重读文件，不启动或确认工作流。 */
   const refreshArtifacts = (): void => {
@@ -139,12 +201,21 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
       </button>
     )
   }
-  const conversationAction = selection.type !== 'material' ? (
-    <Button className={cx('design-artifact-conversation-action')} type="default"
-      icon={conversationPending || selection.type === 'ui-design' ? undefined : <CommentOutlined />}
-      disabled={conversationOpen} onClick={onOpenConversation}>
-      {conversationPending ? '查看待确认' : `修改${selection.type === 'document' ? '需求文档' : '设计稿'}`}
-    </Button>
+  const renderedHeaderActions = headerActions.length ? (
+    <div className={cx('design-artifact-actions')}>
+      {headerActions.map((action) => (
+        <Button key={action.kind}
+          className={cx(
+            action.variant === 'conversation' && 'design-artifact-conversation-action',
+            action.variant === 'primary' && 'design-artifact-primary-action'
+          )}
+          type={action.variant === 'primary' ? 'primary' : 'default'}
+          disabled={action.disabled}
+          onClick={() => triggerHeaderAction(action)}>
+          {action.label}
+        </Button>
+      ))}
+    </div>
   ) : null
   return (
     <DesignArtifactMaterialsContext.Provider value={{ materials: visibleMaterials, loading,
@@ -190,19 +261,13 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
                 <div className={cx('design-artifact-title-row')}>
                   <span className={cx('design-artifact-title-icon')} aria-hidden="true"><PictureOutlined /></span>
                   <div className={cx('design-artifact-title-copy')}><h2>UI 设计稿</h2></div>
-                  <div className={cx('design-artifact-actions')}>
-                    <Button onClick={() => onSelect({ type: 'document', key: 'requirement-spec' })}>返回需求文档</Button>
-                    {skipUiDesignVisible ? <Button disabled={skipUiDesignDisabled}
-                      onClick={() => { if (!skipUiDesignDisabled) void onSkipUiDesign?.() }}>{skipUiDesignLabel}</Button> : null}
-                    {conversationAction}
-                  </div>
+                  {renderedHeaderActions}
                 </div>
               </div>
             ) : (
               <>
-                <div><h2>{title}</h2><Tag>{selection.type === 'material' ? '只读材料'
-                  : requirementsConfirmed ? '已确认' : '待审阅'}</Tag></div>
-                {conversationAction}
+                <div className={cx('design-artifact-title-meta')}><h2>{title}</h2><Tag>{headerTag}</Tag></div>
+                {renderedHeaderActions}
               </>
             )}
           </header>
