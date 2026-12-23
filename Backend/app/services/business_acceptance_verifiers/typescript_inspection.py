@@ -70,22 +70,26 @@ def verify_api_contract_source(
     if any(not call.url.get("supported") for call in http_calls):
         return verification_result("blocked", "HTTP URL 包含无法安全验证的 AST 表达式。",
                                    facts={"reason_code": "verifier_unsupported_syntax"})
+    if not required_endpoints:
+        return verification_result("blocked", "缺少待核对的前端接口方法和路径。")
     facts: list[dict[str, Any]] = []
+    route_errors: list[str] = []
     errors: list[str] = []
+    unsupported_binding = ""
     for endpoint in required_endpoints:
         endpoint_id = str(endpoint.get("endpoint_id") or "")
         method = str(endpoint.get("method") or "GET").upper()
         path = str(endpoint.get("path") or "")
         matched = _find_endpoint_function(model.functions, method, path, client_call=client_call)
         if matched is None:
-            errors.append(f"未找到实现 {method} {path} 的导出函数（{endpoint_id}）。")
+            route_errors.append(f"未找到通过公共 service 调用 {method} {path} 的导出函数（{endpoint_id}）")
             continue
         function, call = matched
         try:
             errors.extend(request_contract_errors(endpoint, function, call))
         except UnsupportedBinding as exc:
-            return verification_result("blocked", str(exc),
-                                       facts={"reason_code": "verifier_unsupported_syntax"})
+            # 参数无法推断时仍要检查后续路由，不能让类型告警掩盖路径错误。
+            unsupported_binding = str(exc)
         if endpoint.get("response_schema") and (
             not function.response_type
             or not shape_matches(endpoint.get("response_schema"), function.response_shape)
@@ -102,26 +106,28 @@ def verify_api_contract_source(
             }
         )
     unexpected_paths = [
-        call.path or str(call.url.get("template") or "")
+        f"{call.method.upper()} {call.url.get('template')}"
         for call in http_calls
         if not any(call.url.get("template") == endpoint.get("path")
                    and call.method.casefold() == str(endpoint.get("method") or "GET").casefold()
                    for endpoint in accepted_endpoints)
     ]
     if unexpected_paths:
-        errors.append("业务 API 模块实现了契约外路径：" + "、".join(dict.fromkeys(unexpected_paths)))
-    if errors:
-        return verification_result("failed", "；".join(errors), facts={"endpoint_exports": facts})
-    if not facts and required_endpoints:
+        route_errors.append("业务 API 模块实现了契约外路径：" + "、".join(dict.fromkeys(unexpected_paths)))
+    evidence = {"endpoint_exports": facts, "routes_verified": not route_errors}
+    if route_errors:
+        return verification_result("failed", "。".join(route_errors), facts=evidence, observations=errors)
+    if unsupported_binding:
         return verification_result(
-            "blocked",
-            "AST 未提取到可验证的 TypeScript endpoint 导出。",
-            facts={"reason_code": "verifier_unsupported_syntax"},
+            "blocked", unsupported_binding,
+            facts={**evidence, "reason_code": "verifier_unsupported_syntax"},
         )
+    if errors:
+        return verification_result("failed", "；".join(errors), facts=evidence)
     return verification_result(
         "passed",
         f"已通过 AST 验证 {len(facts)} 个前端业务 API endpoint。",
-        facts={"endpoint_exports": facts},
+        facts=evidence,
     )
 
 

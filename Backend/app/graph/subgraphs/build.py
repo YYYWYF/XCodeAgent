@@ -60,6 +60,7 @@ from app.services.authorization_platform_projection import (
 )
 from app.services.authorization_edd import verify_authorization_edd
 from app.services.business_acceptance_verifier import verify_business_acceptance
+from app.services.business_acceptance_verifiers.route_contract import ROUTE_CHECKS, required_route_checks
 from app.services.engineering_acceptance_verifier import apply_batch_scope_violation, unauthorized_batch_paths
 from app.services.build_task_planner import (
     replace_build_task_plan_tasks,
@@ -789,6 +790,12 @@ def _verify_business_results(
         if task.get("id")
     }
     business_enabled = dag_business_self_check_enabled()
+    formal = state.get("project_plan")
+    formal = formal if isinstance(formal, dict) else None
+    context = state.get("build_context")
+    # Controller 的正式 API 设计随 BuildContext 传入，技术规划只保存接口契约。
+    if formal and isinstance(context, dict) and "endpoint_designs" in context:
+        formal = {**formal, "endpoint_designs": context["endpoint_designs"]}
     dependency_evidence = _completed_dependency_business_evidence(
         state.get("build_results"),
         owner_tasks,
@@ -796,9 +803,10 @@ def _verify_business_results(
     verified: list[dict[str, Any]] = []
     for result in results:
         task = tasks_by_id.get(str(result.get("task_id") or ""), {})
-        # API 改为任务级执行后仍须验收正式端点与模板 service，不能由可选自检开关跳过。
-        api_module = task_kind(task) == API
-        if not business_enabled and not api_module:
+        # 两端分别核对同一份正式契约，无需等待另一端的任务完成。
+        route_checks = required_route_checks(task)
+        api_module = "frontend.api_contract" in route_checks
+        if not business_enabled and not route_checks:
             verified.append(_skip_business_acceptance(result, task))
             continue
         if result.get("status") not in {"completed", "already_satisfied"}:
@@ -807,18 +815,19 @@ def _verify_business_results(
         business = verify_business_acceptance(
             task,
             workspace_root,
-            formal_artifacts=state.get("project_plan")
-            if isinstance(state.get("project_plan"), dict)
-            else None,
+            formal_artifacts=formal,
             dependency_evidence=dependency_evidence.get(str(task.get("id") or ""), []),
+            routes_only=not business_enabled,
             **({"frontend_build_task_plan": state.get("build_task_plan")} if task.get("frontend_design") else {}),
             **({"frontend_api_service_path": FRONTEND_TEMPLATE_SERVICE.lstrip("/")} if api_module else {}),
         )
-        # 原始证据和计数不变，仅由非 AST 失败决定任务阻断与 Repair。
+        # API 路由必须有明确的通过证据，类型推断和页面 AST 发现继续按告警处理。
         unsuccessful = [item for item in business["business_acceptance_evidence"]
                         if item.get("status") in {"failed", "blocked"}]
         blocking = [item for item in unsuccessful
-                    if item.get("verification_source") != "typescript_ast"]
+                    if item.get("verification_source") != "typescript_ast"
+                    or (item.get("kind") == "frontend.api_contract"
+                        and item.get("facts", {}).get("routes_verified") is not True)]
         business_status = (
             "failed" if any(item["status"] == "failed" for item in blocking)
             else "blocked" if blocking else "warning" if unsuccessful else "passed"
@@ -938,6 +947,10 @@ def _mark_business_acceptance_failure(result: dict[str, Any], category: str) -> 
     result["status"] = "failed"
     result["failure_category"] = category
     result["failure_reason"] = f"业务验收未通过（{summary_text}）。"
+    for item in result.get("business_acceptance_evidence") or []:
+        if item.get("kind") in ROUTE_CHECKS.values() and item.get("status") in {"failed", "blocked"}:
+            result["failure_reason"] += str(item.get("evidence") or "")[:1000]
+            break
     original_note = str(result.get("agent_note") or "")
     message = f"BUSINESS VERIFICATION FAILED: {result['failure_reason']}"
     result["agent_note"] = f"{original_note}\n\n{message}" if original_note else message

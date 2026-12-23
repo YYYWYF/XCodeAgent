@@ -1211,16 +1211,16 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
         )
 
     def test_business_acceptance_is_skipped_by_default(self) -> None:
-        """默认关闭业务自检时不调用校验器，并记录可展示的跳过状态。"""
+        """默认关闭业务自检时跳过非接口任务，并记录可展示的跳过状态。"""
 
         task = {
-            "id": "frontend-api",
+            "id": "frontend-page",
             "business_acceptance_checks": [
-                {"id": "business-api", "kind": "frontend.api_contract"}
+                {"id": "business-page", "kind": "frontend.page_endpoint_usage"}
             ],
         }
         result = {
-            "task_id": "frontend-api",
+            "task_id": "frontend-page",
             "status": "completed",
             "acceptance_status": {"engineering": "passed"},
         }
@@ -1334,7 +1334,7 @@ class BuildSubgraphSchedulerTests(unittest.TestCase):
             {"engineering": "skipped", "business": "failed"},
         )
         self.assertIn("业务验收未通过", result["failure_reason"])
-        self.assertNotIn("API 契约不匹配", result["failure_reason"])
+        self.assertIn("API 契约不匹配", result["failure_reason"])
         self.assertNotIn("acceptance_evidence", result)
         self.assertTrue(result["business_acceptance_evidence"])
 

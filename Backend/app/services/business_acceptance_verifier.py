@@ -22,6 +22,9 @@ from app.services.business_acceptance_verifiers.backend_application_service impo
     verify_application_service_source,
 )
 from app.services.business_acceptance_verifiers.backend_repository import verify_repository_source
+from app.services.business_acceptance_verifiers.route_contract import (
+    ROUTE_CHECKS, controller_context_path, required_route_checks, route_contract_error,
+)
 from app.services.business_acceptance_verifiers.frontend_api import verify_api_contract_source
 from app.services.business_acceptance_verifiers.frontend_page import verify_page_endpoint_usage_source
 from app.services.business_acceptance_verifiers.frontend_static_data import (
@@ -62,6 +65,7 @@ class BusinessAcceptanceVerifier:
         dependency_evidence: list[dict[str, Any]] | None = None,
         frontend_api_service_path: str | None = None,
         frontend_build_task_plan: dict | None = None,
+        routes_only: bool = False,
     ) -> dict[str, Any]:
         """验证单个任务的全部业务检查，Agent 自报结果不参与裁决。"""
 
@@ -72,15 +76,17 @@ class BusinessAcceptanceVerifier:
             if isinstance(item, dict)
         ]
         evidence: list[dict[str, Any]] = []
-        if frontend_api_service_path is not None and (
-            not checks or any(check.get("kind") != "frontend.api_contract" for check in checks)
-        ):
+        required = required_route_checks(task)
+        if frontend_api_service_path is not None:
+            required.add("frontend.api_contract")
+        for kind in sorted(required - {check.get("kind") for check in checks}):
             evidence.append({
-                "check_id": "", "kind": "frontend.api_contract",
-                **verification_result("blocked", "API 模块需要当前正式契约检查。"),
+                "check_id": "", "kind": kind,
+                **verification_result("blocked", "接口任务缺少当前正式契约检查。"),
             })
-            checks = []
         for check in checks:
+            if routes_only and check.get("kind") not in required:
+                continue
             started_at = monotonic()
             evidence.append(
                 {
@@ -93,6 +99,7 @@ class BusinessAcceptanceVerifier:
                         prior_results=evidence,
                         frontend_api_service_path=frontend_api_service_path,
                         frontend_build_task_plan=frontend_build_task_plan,
+                        routes_only=routes_only,
                     ),
                     "duration_ms": round(max(monotonic() - started_at, 0.0) * 1000, 3),
                 }
@@ -122,6 +129,7 @@ class BusinessAcceptanceVerifier:
         prior_results: list[dict[str, Any]],
         frontend_api_service_path: str | None,
         frontend_build_task_plan: dict | None,
+        routes_only: bool,
     ) -> dict[str, Any]:
         """执行单项检查并将异常收敛为 blocked，不允许异常吞掉后通过。"""
 
@@ -194,8 +202,22 @@ class BusinessAcceptanceVerifier:
                 **verification_result("blocked", "；".join(read_errors)),
             }
         try:
+            if kind in ROUTE_CHECKS.values():
+                sources = {(_pointer_contract_id(source["pointer"]), source["target_id"])
+                           for source in raw_sources if source["artifact"] == "api_contract"}
+                error = route_contract_error(check, _formal_items(formal_artifacts, "api_contracts"), sources)
+                if error:
+                    return {**base, **verification_result("blocked", error)}
             if kind == "frontend.api_contract" and frontend_api_service_path is not None:
                 result = verifier(files, check["expected"], service_path=frontend_api_service_path)
+            elif kind == "backend.endpoint_contract":
+                try:
+                    context_path = controller_context_path(workspace_root, files)
+                except (OSError, ValueError):
+                    return {**base, **verification_result(
+                        "blocked", "无法确定 Controller 的 Servlet 前缀，请检查后端目录和 application.yml。",
+                    )}
+                result = verifier(files, check["expected"], routes_only=routes_only, context_path=context_path)
             elif kind == "frontend.page_endpoint_usage":
                 from app.services.frontend_design_contracts import design_api_keys
                 from app.services.frontend_design_verification import read_page_dependency_sources
@@ -244,6 +266,7 @@ def verify_business_acceptance(
     *,
     frontend_api_service_path: str | None = None,
     frontend_build_task_plan: dict | None = None,
+    routes_only: bool = False,
 ) -> dict[str, Any]:
     """提供函数式入口，供 Build Scheduler 和单元测试直接调用。"""
 
@@ -254,6 +277,7 @@ def verify_business_acceptance(
         dependency_evidence=dependency_evidence,
         frontend_api_service_path=frontend_api_service_path,
         frontend_build_task_plan=frontend_build_task_plan,
+        routes_only=routes_only,
     )
 
 

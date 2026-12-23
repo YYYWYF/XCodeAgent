@@ -29,26 +29,26 @@ def _inspect_or_block(files: dict[str, str]) -> JavaAstModel | dict[str, Any]:
         )
 
 
-def _find_controller_method(
-    controllers: list[JavaType], method: str, path: str
-) -> tuple[JavaType, JavaMethod] | None:
-    """按类型级与方法级 Mapping 唯一匹配具体 Controller 方法。"""
-
-    matched = None
+def _controller_routes(
+    controllers: list[JavaType], context_path: str = "",
+) -> dict[tuple[str, str], list[tuple[JavaType, JavaMethod]]]:
+    """按 Servlet 前缀、类和方法的 Mapping 建立路由表，保留重复映射供验收拒绝。"""
+    routes: dict[tuple[str, str], list[tuple[JavaType, JavaMethod]]] = {}
     for controller in controllers:
-        base_paths = _mapping_paths(controller.annotations) or [""]
+        base_paths = _mapping_paths(controller.annotations)
         for handler in controller.methods:
-            if _mapping_http_method(handler.annotations) != method:
+            methods = _mapping_http_methods(handler.annotations)
+            if not methods:
                 continue
-            method_paths = _mapping_paths(handler.annotations) or [""]
-            if any(_join_paths(base, leaf) == path for base in base_paths for leaf in method_paths):
-                if matched is not None:
-                    return None
-                matched = (controller, handler)
-    return matched
+            paths = {_join_paths(context_path, base, leaf)
+                     for base in base_paths for leaf in _mapping_paths(handler.annotations)}
+            for method in methods:
+                for path in sorted(paths):
+                    routes.setdefault((method, path), []).append((controller, handler))
+    return routes
 
 
-def _mapping_http_method(annotations: list[JavaAnnotation]) -> str:
+def _mapping_http_methods(annotations: list[JavaAnnotation]) -> list[str]:
     """从 Spring Mapping 注解读取 HTTP method。"""
 
     names = {
@@ -60,32 +60,30 @@ def _mapping_http_method(annotations: list[JavaAnnotation]) -> str:
     }
     for annotation in annotations:
         if annotation.name in names:
-            return names[annotation.name]
+            return [names[annotation.name]]
         if annotation.name == "RequestMapping":
-            match = re.search(r"RequestMethod\.(GET|POST|PUT|PATCH|DELETE)", annotation.text)
-            if match:
-                return match.group(1)
-    return ""
+            return re.findall(r"RequestMethod\.(GET|POST|PUT|PATCH|DELETE)\b", annotation.arguments.get("method", ""))
+    return []
 
 
 def _mapping_paths(annotations: list[JavaAnnotation]) -> list[str]:
     """读取 Spring Mapping 注解中的静态路径。"""
 
     mapping_names = {"RequestMapping", "GetMapping", "PostMapping", "PutMapping", "PatchMapping", "DeleteMapping"}
-    return [path for annotation in annotations if annotation.name in mapping_names for path in annotation.strings]
+    return list(next((item.mapping_paths for item in annotations if item.name in mapping_names), ("",)))
 
 
-def _join_paths(base: str, leaf: str) -> str:
-    """按 Spring 语义拼接类型级和方法级路径。"""
+def _join_paths(*segments: str) -> str:
+    """拼接各级路径，保留重复声明的前缀以识别实际错配。"""
 
-    parts = [part.strip("/") for part in (base, leaf) if part.strip("/")]
+    parts = [part.strip("/") for part in segments if part.strip("/")]
     return "/" + "/".join(parts) if parts else "/"
 
 
 def _external_api_implemented(client: JavaType, method: str, path: str) -> bool:
     """验证 Feign 或项目 HTTP Client 的同方法 method/path 事实。"""
 
-    if _find_controller_method([client], method, path) is not None:
+    if len(_controller_routes([client]).get((method, path), [])) == 1:
         return True
     for handler in client.methods:
         method_matches = any(

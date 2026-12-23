@@ -21,6 +21,7 @@ class JavaAnnotation:
     strings: list[str]
     arguments: dict[str, str]
     text: str
+    mapping_paths: tuple[str, ...]
 
 
 @dataclass
@@ -327,9 +328,27 @@ def _annotations(node: Any, source: bytes) -> list[JavaAnnotation]:
                 ],
                 arguments=_annotation_arguments(annotation, source),
                 text=_text(annotation, source),
+                mapping_paths=_annotation_paths(annotation, source),
             )
         )
     return result
+
+
+def _annotation_paths(node: Any, source: bytes) -> tuple[str, ...]:
+    """仅提取匿名值、value 或 path，动态表达式不能冒充空路径。"""
+    args = node.child_by_field_name("arguments")
+    if args is None:
+        return ("",)
+    for item in args.named_children:
+        if item.type in {"line_comment", "block_comment"}:
+            continue
+        if item.type == "element_value_pair":
+            if _text(item.child_by_field_name("key"), source) not in {"path", "value"}:
+                continue
+            item = item.child_by_field_name("value")
+        values = item.named_children if item.type == "element_value_array_initializer" else [item]
+        return tuple(_literal(value, source) for value in values if value.type == "string_literal")
+    return ("",)
 
 
 def _annotation_arguments(node: Any, source: bytes) -> dict[str, str]:

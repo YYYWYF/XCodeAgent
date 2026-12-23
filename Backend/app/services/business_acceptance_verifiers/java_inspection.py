@@ -10,7 +10,7 @@ from app.services.business_acceptance_verifiers.java_inspection_support import (
     _dict_items,
     _dict_value,
     _external_api_implemented,
-    _find_controller_method,
+    _controller_routes,
     _has_annotation,
     _inspect_or_block,
     _method_matches_operation,
@@ -153,25 +153,38 @@ def verify_application_service_source(files: dict[str, str], expected: dict[str,
     )
 
 
-def verify_endpoint_source(files: dict[str, str], expected: dict[str, Any]) -> dict[str, Any]:
-    """通过 AST 验证 Controller Mapping、DTO、返回值和 Service 委托。"""
+def verify_endpoint_source(
+    files: dict[str, str], expected: dict[str, Any], *, context_path: str = "", routes_only: bool = False,
+) -> dict[str, Any]:
+    """总是核对 Controller 完整路由，按需再检查 DTO、返回值和 Service 委托。"""
 
     model = _inspect_or_block(files)
     if isinstance(model, dict):
         return model
-    controllers = [item for item in model.types if _type_has_suffix(item, "Controller", "Resource", "Endpoint", "Handler")]
+    controllers = [item for item in model.types
+                   if _type_has_suffix(item, "Controller", "Resource", "Endpoint", "Handler")
+                   or any(a.name in {"RestController", "Controller"} for a in item.annotations)]
     if not controllers:
         return verification_result("failed", "未找到 Controller/Resource 类型。")
+    routes = _controller_routes(controllers, context_path)
+    actual = [f"{method} {path}" for method, path in routes]
+    endpoints = _dict_items(expected.get("endpoints"))
+    if not endpoints:
+        return verification_result("blocked", "缺少待核对的后端接口方法和路径。")
+    route_errors: list[str] = []
     errors: list[str] = []
     checked: list[dict[str, str]] = []
-    for endpoint in _dict_items(expected.get("endpoints")):
+    for endpoint in endpoints:
         method = str(endpoint.get("method") or "GET").upper()
         path = str(endpoint.get("path") or "")
-        matched = _find_controller_method(controllers, method, path)
-        if matched is None:
-            errors.append(f"Controller 缺少 {method} {path} 的 Spring Mapping。")
+        matched = routes.get((method, path), [])
+        if len(matched) != 1:
+            route_errors.append(f"Controller {'缺少' if not matched else '重复声明'} {method} {path} 的 Spring Mapping")
             continue
-        controller, handler = matched
+        checked.append({"endpoint_id": str(endpoint.get("endpoint_id") or ""), "method": method, "path": path})
+        if routes_only:
+            continue
+        controller, handler = matched[0]
         request_ref = str(endpoint.get("request_schema_ref") or "")
         if request_ref and not any(parameter.annotations for parameter in handler.parameters):
             errors.append(f"Controller 缺少请求 DTO/参数绑定（{endpoint.get('endpoint_id')}）。")
@@ -195,13 +208,16 @@ def verify_endpoint_source(files: dict[str, str], expected: dict[str, Any]) -> d
                 errors.append(
                     f"Controller 未绑定业务说明字段 {description.get('path') or description.get('mapping_id')}。"
                 )
-        checked.append({"endpoint_id": str(endpoint.get("endpoint_id") or ""), "method": method, "path": path})
+    facts = {"endpoints": checked, "context_path": context_path, "actual_routes": actual}
+    if route_errors:
+        route_errors.append("实际路由：" + ("、".join(actual) or "未识别到静态映射"))
+        return verification_result("failed", "。".join(route_errors), facts=facts, observations=errors)
     if errors:
-        return verification_result("failed", "；".join(errors), facts={"endpoints": checked})
+        return verification_result("failed", "；".join(errors), facts=facts)
     return verification_result(
         "passed",
-        "已通过 AST 验证 Controller method/path、DTO 和 Service 委托。",
-        facts={"endpoints": checked},
+        "已核对 Controller 请求方法和完整路径。" if routes_only else "已通过 AST 验证 Controller method/path、DTO 和 Service 委托。",
+        facts=facts,
     )
 
 
