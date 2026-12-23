@@ -10,6 +10,7 @@ import EntityInfoPanel from '../EntityInfoPanel'
 import type { EndpointRecoveryReporter } from '../../hooks/useEndpointDesignRecovery'
 import './DevelopmentArtifactsPanel.less'
 import ArtifactDocument from './ArtifactDocument'
+import ArtifactMenu from './ArtifactMenu'
 import PageArtifactOverview from './PageArtifactOverview'
 import PageArtifactDesign from './PageArtifactDesign'
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
@@ -122,13 +123,9 @@ export default function DevelopmentArtifactsPanel({
       ...(view?.target.pageId === selectedPage.pageId ? view : {}), runtime: pageDevelopmentRuntime } : undefined
   return (
     <div className={cx('development-artifacts-panel')}>
-      <aside
-        aria-label="应用产物菜单"
-        className={cx('development-artifacts-menu', layoutControl && 'development-artifacts-menu-with-layout')}
-      >
+      <ArtifactMenu layoutControl={layoutControl}>
         <ApplicationOutline {...outlineProps} currentArtifactStatus={currentArtifactStatus} />
-        {layoutControl}
-      </aside>
+      </ArtifactMenu>
       <section
         aria-label={detailLabel ? `${detailLabel}详情` : '应用产物详情'}
         className={cx('development-artifacts-detail')}
