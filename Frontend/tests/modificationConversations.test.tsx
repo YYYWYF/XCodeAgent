@@ -6,9 +6,11 @@ import { useChatSessions } from '../src/renderer/src/components/AiChatPanel/hook
 import { SessionRuntimeProvider } from '../src/renderer/src/components/AiChatPanel/hooks/useSessionRuntimeStore'
 import { useAssistantTabs } from '../src/renderer/src/components/AiChatPanel/hooks/useAssistantTabs'
 import { useModificationConversations } from '../src/renderer/src/components/AiChatPanel/hooks/useModificationConversations'
+import { useElementModification } from '../src/renderer/src/components/AiChatPanel/hooks/useElementModification'
+import { isModificationSession } from '../src/shared/modificationSession'
 import { WorkbenchPhaseContext, type WorkbenchPhaseContextValue } from '../src/renderer/src/context/workbenchPhaseState'
 import { createChatSession } from '../src/renderer/src/service/chatSessions'
-import type { ApplicationConfig } from '../src/renderer/src/typings'
+import type { ApplicationConfig, InspectedElementContext } from '../src/renderer/src/typings'
 
 test('真实会话 Hook：修改不复用开发历史，刷新后恢复消息、草稿和标签，保留原线程且不执行请求', async () => {
   const savedWindow = globalThis.window
@@ -70,9 +72,70 @@ test('真实会话 Hook：修改不复用开发历史，刷新后恢复消息、
     // 再次打开仍是同一个可接新要求的对话，没有补建输出会话或工作流。
     await act(async () => chat.ensureModificationSession(target))
     assert.equal(chat.allSessions.length, 2)
+    // 元素会话不接管页面修改，也不提前激活；再次选择时保留当前元素会话的草稿。
+    let elementId = ''
+    await act(async () => { elementId = await chat.prepareElementModificationSession('v1', 'page:orders') })
+    assert.equal(chat.activeSessionId, identity.sessionId)
+    assert.equal(chat.allSessions.length, 3)
+    assert.ok(isModificationSession(chat.allSessions.find((session) => session.id === elementId)))
+    await act(async () => chat.handleOpenSession(elementId))
+    assert.equal(chat.activeSessionId, elementId)
+    assert.equal(chat.draft, '')
+    await act(async () => { chat.setDraftByKey(chat.draftKey, '调整间距') })
+    await act(async () => {
+      assert.equal(await chat.prepareElementModificationSession('v1', 'page:orders'), elementId)
+      assert.notEqual(await chat.prepareElementModificationSession('v1', 'application'), elementId)
+      assert.notEqual(await chat.prepareElementModificationSession('v2', 'page:orders'), elementId)
+    })
+    assert.equal(chat.draft, '调整间距')
+    assert.equal(chat.messages.length, 0)
+    await act(async () => chat.ensureModificationSession(target))
+    assert.equal(chat.activeSessionId, identity.sessionId)
+    assert.equal(chat.draft, '下次继续修改按钮')
   } finally {
     await act(async () => root?.unmount())
     Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: savedStorage })
+  }
+})
+
+test('元素选中只打开一次，等待目标会话激活后附加最新定位，刷新或切换时丢弃迟到结果', async () => {
+  const input = { tagName: 'input', sourcePath: '/src/form.tsx', line: 202, column: 3 }
+  const button = { ...input, tagName: 'button', line: 209 }
+  const attachments: (InspectedElementContext | undefined)[] = []
+  const requests: ((sessionId: string) => void)[] = []
+  let select!: ReturnType<typeof useElementModification>
+  let tabs!: ReturnType<typeof useAssistantTabs>
+  let root!: ReactTestRenderer
+  /** 分开模拟会话准备和异步激活，验证旧输入框收不到新元素。 */
+  function Probe({ activeId, scope }: { activeId: string; scope: string }): null {
+    tabs = useAssistantTabs('project', undefined, scope)
+    select = useElementModification({
+      scope, activeTab: tabs.activeTab, activeSessionId: activeId,
+      prepare: () => new Promise<string>((resolve) => { requests.push(resolve) }),
+      open: (sessionId) => tabs.openTab({ type: 'conversation', key: sessionId, sessionId, label: '元素修改' }),
+      attach: (context) => { attachments.push(context) },
+      onError: (error) => { throw error }
+    })
+    return null
+  }
+  await act(async () => { root = create(<Probe scope="orders" activeId="other" />) })
+  try {
+    await act(async () => { select(input); select(button) })
+    assert.equal(requests.length, 1)
+    await act(async () => { requests[0]('element') })
+    assert.equal(tabs.activeTab?.key, 'element')
+    assert.equal(attachments.length, 0)
+    await act(async () => { root.update(<Probe scope="orders" activeId="element" />) })
+    assert.deepEqual(attachments, [button])
+    await act(async () => { select(input); select(undefined); requests[1]('late') })
+    assert.deepEqual(attachments, [button, undefined])
+    assert.equal(tabs.tabs.length, 1)
+    await act(async () => { select(input); root.update(<Probe scope="other" activeId="other" />) })
+    await act(async () => { requests[2]('stale') })
+    assert.equal(tabs.allTabs.length, 1)
+    assert.deepEqual(attachments, [button, undefined])
+  } finally {
+    await act(async () => root.unmount())
   }
 })

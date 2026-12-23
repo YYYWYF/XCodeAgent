@@ -182,6 +182,7 @@ import {
 } from './hooks/useAssistantPreviewLayout'
 import { useChatSessions } from './hooks/useChatSessions'
 import { useModificationConversations } from './hooks/useModificationConversations'
+import { useElementModification } from './hooks/useElementModification'
 import { isModificationSession } from '../../../../shared/modificationSession'
 import { confirmWorkspaceAction } from '../workspaceDialogs'
 import { useDevelopmentArtifactDetail } from './hooks/useDevelopmentArtifactDetail'
@@ -1716,6 +1717,7 @@ export default function AiChatPanel({
     ensureDevelopmentSession,
     ensurePlanningSession,
     ensureModificationSession,
+    prepareElementModificationSession,
     getSessionMessages,
     handleCreateSessionFromList,
     handleDeleteSession,
@@ -4423,6 +4425,24 @@ export default function AiChatPanel({
   const serviceAction = workspaceOnLeft && application.workspaceRoot ? (
     <DevelopmentServiceButton status={developmentPreview.status} onOpen={() => developmentPreview.showService('manage')} />
   ) : undefined
+  const handleInspectedElement = useElementModification({
+    scope: workspaceOnLeft && visiblePreview
+      ? JSON.stringify([assistantScope, editorMode, artifactView, visiblePreview.pageRequest?.key]) : '',
+    activeTab: assistantTabs.activeTab,
+    activeSessionId,
+    blockedReason: sessionCreationDisabledReason || (deletingSessionId ? '正在关闭对话，请稍后再选择元素。' : ''),
+    prepare: () => prepareElementModificationSession(iterationToken, artifactView),
+    open: (sessionId) => {
+      setActiveView('chat')
+      assistantTabs.openTab({ type: 'conversation', key: `conversation:${sessionId}`, sessionId, label: '元素修改' })
+      setRightPanelLayout('split')
+    },
+    attach: (context) => {
+      setInspectedElementContext(context)
+      if (context && workspaceOnLeft) setPageModificationFocusRequest((value) => value + 1)
+    },
+    onError: (error) => message.error(formatError(error, '打开元素修改对话失败'))
+  })
 
   /** 打开完成产物对应的面板，页面只传路由，服务就绪后由原预览导航。 */
   const handleOpenCompletedTarget = (): void => {
@@ -6375,7 +6395,7 @@ export default function AiChatPanel({
                 preloadingAcceptancePreview ? revealAcceptancePreview : undefined
               }
               onInspectingChange={setElementInspectionActive}
-              onElementContextChange={setInspectedElementContext}
+              onElementContextChange={handleInspectedElement}
             />
           </RightPanelContent>
           {acceptanceAwaiting && !currentAcceptancePreview && (
