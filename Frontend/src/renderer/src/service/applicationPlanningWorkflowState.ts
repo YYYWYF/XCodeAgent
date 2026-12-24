@@ -308,7 +308,7 @@ export function planningRequirementsConfirmed(
   // 需要同时有 Workflow 的 phase/node 投影，避免把“正在整理需求”误标为正式需求文档。
   const projectedPhase =
     String(
-      workflow?.summary?.phase || workflow?.state?.phase || workflow?.state?.phase || ''
+      workflow?.summary?.phase || workflow?.state?.phase || ''
     ) ||
     [...(workflow?.events || [])]
       .reverse()
@@ -317,17 +317,27 @@ export function planningRequirementsConfirmed(
       .find(Boolean) ||
     ''
   if (
-    ['ui_confirmation', 'planning_stage_entry', 'technical_planning', 'project_planning'].includes(
-      projectedPhase
-    )
+    projectedPhase.startsWith('technical_planning') ||
+    [
+      'ui_confirmation',
+      'ui_confirmation_review',
+      'planning_stage_entry',
+      'project_planning',
+      'template_preparation',
+      'template_reconcile',
+      'completed'
+    ].includes(projectedPhase)
   ) {
     return true
   }
-  // 以当前 state/result 中第一个明确布尔值为准；修订首帧的 false 必须覆盖旧快照里的 true。
-  for (const source of [workflow?.state, workflow?.state, workflow?.summary]) {
+  // 以当前 state/summary 中第一个明确布尔值为准；修订首帧的 false 必须覆盖旧快照里的 true。
+  for (const source of [workflow?.state, workflow?.summary]) {
     const value = source?.requirementsConfirmed ?? source?.requirements_confirmed
     if (typeof value === 'boolean') return value
   }
+  // 内存已有当前 Workflow 时不再按预填路径猜测已确认：失败重试或首次生成期
+  // checkpoint 的 requirement_spec_path 已指向 specs/product.md，但文档尚未生成更未确认。
+  if (workflow) return false
   // 重新打开应用时可能没有内存 Workflow；此时只以本次真实读取到的正式 Markdown 路径兜底。
   return Boolean(requirementSpecPath && !requirementSpecPath.match(/[\\/]drafts[\\/]/))
 }

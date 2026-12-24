@@ -90,9 +90,11 @@ export default function DocPanel({
   const isTechnicalPlan = structuredDocument === 'technical-plan'
   const isRequirementDoc = structuredDocument === 'requirement-doc'
   const isProductPlan = structuredDocument === 'product-plan'
-  const reviewDocument = isProductPlan ? productPlan : requirementSpec
-  const requirementReady =
-    isRequirementDoc && Boolean(requirementSpec && Object.keys(requirementSpec).length)
+  const rawReviewDocument = isProductPlan ? productPlan : requirementSpec
+  // 空对象 `{}` 属于未生成占位，不能当作有效文档或展示「草稿」状态标签。
+  const reviewDocument =
+    rawReviewDocument && Object.keys(rawReviewDocument).length > 0 ? rawReviewDocument : undefined
+  const requirementReady = isRequirementDoc && Boolean(reviewDocument)
   // 重新生成时可保留上一版的可视化内容，但不能打开或继续显示原文。
   const sourceReady =
     !generating &&
@@ -134,10 +136,20 @@ export default function DocPanel({
       error ||
       structuredDocumentLoading
   )
-  const showingEmptyState = !ready && !generating
+  const showingLoadingState = Boolean(generating || structuredDocumentLoading)
+  const showingErrorState = !showingLoadingState && Boolean(error)
+  const showingEmptyState = !ready && !showingLoadingState
 
   return (
-    <div className={cx('doc-panel', showingEmptyState && 'empty-state', editing && sourceReady && !error && 'source-open')}>
+    <div
+      className={cx(
+        'doc-panel',
+        showingLoadingState && 'loading-state',
+        showingErrorState && 'error-state',
+        showingEmptyState && 'empty-state',
+        editing && sourceReady && !error && 'source-open'
+      )}
+    >
       <header className={cx('doc-panel-toolbar')}>
         {isTechnicalPlan ? (
           <div className={cx('doc-panel-path', 'doc-panel-technical-path')}>

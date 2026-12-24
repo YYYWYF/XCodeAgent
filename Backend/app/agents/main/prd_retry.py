@@ -6,6 +6,7 @@ import re
 
 from app.agents.main import merged_prd, prd_prompts
 from app.agents.main.prd_generation_repair import inspect_candidate
+from app.agents.messages import _coerce_content_text
 from app.agents.model_operations import model_operation
 from app.config import Settings
 from app.services.markdown_fence import unwrap_markdown
@@ -85,9 +86,10 @@ def _replace_section(draft: RepairDraft, context: str) -> str:
     if (meta.get("finish_reason") or meta.get("stop_reason")) in {
             "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded"}:
         raise ValueError("章节输出已截断")
-    if not isinstance(reply.content, str) or reply.tool_calls or reply.invalid_tool_calls:
+    content = _coerce_content_text(getattr(reply, "content", ""))
+    if not content.strip() or reply.tool_calls or reply.invalid_tool_calls:
         raise ValueError("未返回可用的章节正文")
-    body = unwrap_markdown(reply.content)[0].strip().replace("\r\n", "\n")
+    body = unwrap_markdown(content)[0].strip().replace("\r\n", "\n")
     if re.findall(r"(?m)^# .+$", body) != [label] or not body.startswith(label+"\n"):
         raise ValueError("章节范围不匹配")
     if not _protected(old) <= _protected(body):

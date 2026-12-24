@@ -1660,6 +1660,10 @@ def build_workflow_ag_ui_stream(
                                     # 它唯一能知道"正在改哪一页"的来源。
                                     "pageId": progress_detail.get("pageId")
                                     or progress_detail.get("adjust_current"),
+                                    # 进入 UI 阶段分析上传截图与页面默认绑定时置 true，供前端锁定操作并展示提示。
+                                    "matchingScreenshots": bool(
+                                        progress_detail.get("matching_screenshots")
+                                    ),
                                 },
                             },
                             attempt=progress_attempt,

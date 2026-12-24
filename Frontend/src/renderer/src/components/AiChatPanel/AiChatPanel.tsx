@@ -132,6 +132,7 @@ import {
   RequirementMaterialReferencesContext,
   useRequirementMaterialReferences
 } from '../../service/requirementMaterials'
+import { hasSubstantiveArtifactReference } from '../../service/workflowArtifacts'
 import MessageList from './components/MessageList'
 import DevelopmentRequestGuide from './components/DevelopmentRequestGuide'
 import AgentErrorCard from '../AgentErrorCard'
@@ -716,14 +717,14 @@ function productPlanFromWorkflow(
   return undefined
 }
 
-/** 从当前规划 Workflow 读取 RequirementSpec 结构化快照，供右侧需求文档可视化视图使用。 */
+/** 从当前规划 Workflow 读取 RequirementSpec 结构化快照，忽略空对象占位，供需求文档视图使用。 */
 function requirementSpecFromWorkflow(
   workflow: WorkflowRunPayload | undefined
 ): Record<string, unknown> | undefined {
   if (!workflow) return undefined
   for (const source of [workflow.state]) {
     const value = source?.requirement_spec
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
+    if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length) {
       return value as Record<string, unknown>
     }
   }
@@ -743,7 +744,7 @@ function requirementSpecDiffFromWorkflow(
   if (!workflow) return undefined
   for (const source of [workflow.state]) {
     const value = source?.requirement_spec_diff
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
+    if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length) {
       return value as Record<string, unknown>
     }
   }
@@ -1442,16 +1443,18 @@ export default function AiChatPanel({
   const requirementSpecMemory = requirementSpecFromWorkflow(planningDocumentWorkflow)
   const productPlanMemory = productPlanFromWorkflow(planningDocumentWorkflow)
   const technicalPlanMemory = technicalPlanFromWorkflow(planningDocumentWorkflow)
-  // 未打开面板前凭当前引用开放入口，正文仅在可见时读取，避免两套读取器和重复预取。
+  // 未打开面板前凭非空引用开放入口，忽略仅 2 字节的 `{}` 初始占位，避免重试生成时吞掉加载态。
   const planningDocumentRefs = asWorkflowRecord(currentPlanningWorkflow?.state?.artifactRefs)
   const requirementDocAvailable = Boolean(
     requirementDocContent.trim() || requirementSpecMemory || productPlanMemory ||
-    planningDocumentRefs?.requirement_spec || planningDocumentRefs?.product_plan ||
+    hasSubstantiveArtifactReference(planningDocumentRefs?.requirement_spec) ||
+    hasSubstantiveArtifactReference(planningDocumentRefs?.product_plan) ||
     planningDocumentView.loading || planningDocumentView.error
   )
   const uiDesignAvailable = Boolean(uiDesignDocContent.trim()) || uiDesignPages.length > 0
   const technicalPlanDocAvailable = Boolean(
-    technicalPlanMemory || technicalPlanFile || planningDocumentRefs?.technical_plan ||
+    technicalPlanMemory || technicalPlanFile ||
+    hasSubstantiveArtifactReference(planningDocumentRefs?.technical_plan) ||
     planningDocumentView.loading || planningDocumentView.error
   )
   // 按当前设计/计划阶段稳定生成右侧文档集合，避免阶段切换之外反复创建依赖对象。

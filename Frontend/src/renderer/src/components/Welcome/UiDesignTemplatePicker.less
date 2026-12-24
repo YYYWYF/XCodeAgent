@@ -1,22 +1,116 @@
 // 模板选择经 Portal 展示，沿用工作台同步到 body 的明暗主题令牌。
 .@{class-prefix}-ui-design-template-picker-modal {
-  .ant-modal-content, .ant-modal-header {
+  .ant-modal-content,
+  .ant-modal-header,
+  .ant-modal-footer {
     color: var(--wb-text);
     background: var(--wb-canvas);
     border-color: var(--wb-border);
   }
-  .ant-modal-title, .ant-modal-close, .ant-typography { color: var(--wb-text); }
-  .ant-typography-secondary { color: var(--wb-text-secondary); }
-  .@{class-prefix}-ui-design-template-card {
-    border-color: var(--wb-border);
-    &:hover, &.@{class-prefix}-selected { border-color: var(--wb-accent); }
-    &:hover { box-shadow: 0 4px 12px var(--wb-accent-soft); }
-    &.@{class-prefix}-selected::after { background: var(--wb-accent-active); }
+  .ant-modal-title,
+  .ant-modal-close,
+  .ant-typography {
+    color: var(--wb-text);
   }
-  .@{class-prefix}-ui-design-template-thumb { background: var(--wb-surface-subtle); }
+  .ant-modal-close:hover {
+    color: var(--wb-accent);
+  }
+  .ant-typography-secondary {
+    color: var(--wb-text-secondary);
+  }
+  .@{class-prefix}-ui-design-template-card {
+    background: var(--wb-surface);
+    border-color: var(--wb-border);
+
+    &:hover {
+      border-color: var(--wb-accent-border);
+      box-shadow: 0 4px 12px var(--wb-accent-soft);
+    }
+    &.@{class-prefix}-selected {
+      border-color: var(--wb-accent);
+      box-shadow: 0 0 0 1px var(--wb-accent-border), 0 4px 12px var(--wb-accent-soft);
+    }
+  }
+  .@{class-prefix}-ui-design-template-thumb {
+    background: var(--wb-surface-subtle);
+  }
+  .@{class-prefix}-ui-design-template-select-btn.ant-btn {
+    border-color: var(--wb-border-strong);
+    color: var(--wb-text);
+    background: var(--wb-surface);
+    box-shadow: none;
+
+    &:hover:not(:disabled),
+    &:focus:not(:disabled) {
+      border-color: var(--wb-accent-border);
+      color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+    }
+    &.@{class-prefix}-is-selected {
+      border-color: var(--wb-accent);
+      color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+      font-weight: 500;
+    }
+  }
   .@{class-prefix}-ui-design-template-picker-hint {
     color: var(--wb-text-secondary);
     border-color: var(--wb-border);
     background: var(--wb-editor);
+  }
+  .@{class-prefix}-ui-design-template-picker-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+
+    .ant-btn:not(.ant-btn-primary) {
+      height: 34px;
+      padding: 0 16px;
+      border-radius: 8px;
+      border-color: var(--wb-border-strong);
+      color: var(--wb-text);
+      background: var(--wb-surface);
+      box-shadow: none;
+
+      &:hover:not(:disabled),
+      &:focus:not(:disabled) {
+        border-color: var(--wb-accent-border);
+        color: var(--wb-accent);
+        background: var(--wb-accent-soft);
+      }
+    }
+    .ant-btn-primary:not(:disabled) {
+      height: 34px;
+      padding: 0 18px;
+      border-radius: 8px;
+      color: var(--wb-canvas);
+      border-color: var(--wb-accent);
+      background: var(--wb-accent);
+      box-shadow: none;
+
+      &:hover,
+      &:focus {
+        color: var(--wb-canvas);
+        border-color: var(--wb-accent-hover);
+        background: var(--wb-accent-hover);
+      }
+      &:active {
+        color: var(--wb-canvas);
+        border-color: var(--wb-accent-active);
+        background: var(--wb-accent-active);
+      }
+    }
+    .ant-btn-primary:disabled,
+    .ant-btn-primary:disabled:hover,
+    .ant-btn-primary:disabled:focus {
+      height: 34px;
+      padding: 0 18px;
+      border-radius: 8px;
+      color: var(--wb-text-secondary);
+      border-color: var(--wb-border-strong);
+      background: var(--wb-surface-subtle);
+      box-shadow: none;
+    }
   }
 }

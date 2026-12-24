@@ -235,6 +235,27 @@ class AssemblyTests(TestCase):
             self.assertEqual(doc.index["permissionRules"][0]["defaultGrantedRoleIds"], ["member"])
             self.assertEqual(doc.index["authorizationTargets"]["operationRules"][0]["actionId"], "cancel")
 
+    def test_relocates_page_lead_info_bullets_under_first_feature_without_moving_actions(self):
+        """首稿在页面目标后直接写的全页级 `- 信息` 自动归位到首个功能下；未归属 `- 操作` 仍严格拒绝。"""
+        anchor = "## 页面 `list_page` 账单列表\n页面目标：查看当月账单。\n### 功能 `view_bills` 查看账单"
+        with_lead_info = MARKDOWN.replace(
+            anchor,
+            "## 页面 `list_page` 账单列表\n页面目标：查看当月账单。\n\n- 信息 页面结构：顶栏高 58px，右侧抽屉宽 392px。\n\n### 功能 `view_bills` 查看账单",
+        )
+        self.assertNotEqual(with_lead_info, MARKDOWN)
+        assembled = assemble_prd(with_lead_info, first=True)
+        bundle = prepare_prd(self.root, assembled)
+        self.assertIn("顶栏高 58px，右侧抽屉宽 392px", bundle.text)
+        list_page = next(p for p in bundle.plan["pages"] if p["pageId"] == "list_page")
+        self.assertTrue(any("58px" in str(item.get("description") or "") for item in list_page["information_items"]))
+
+        with_lead_action = MARKDOWN.replace(
+            anchor,
+            "## 页面 `list_page` 账单列表\n页面目标：查看当月账单。\n\n- 操作 `stray_act` 导出：导出全部账单。\n\n### 功能 `view_bills` 查看账单",
+        )
+        with self.assertRaisesRegex(ValueError, "缺少说明或说明中存在未归属条目"):
+            prepare_prd(self.root, assemble_prd(with_lead_action, first=True))
+
     def test_explicit_confirmation_and_named_navigation(self):
         """只转换明确的确认前置条件；导航按唯一页面名称定位，负向条件不被改成确认。"""
         raw = MARKDOWN.replace(

@@ -162,33 +162,34 @@ def _expected_ids(page: dict[str, Any], collection: str, key: str) -> list[str]:
 _ATTR_INNER_JSX_RE = re.compile(r"<[A-Za-z/]")
 
 
-def _jsx_opening_tags(code: str) -> list[tuple[str, str, bool, bool]]:
-    """扫描 JSX 标签，返回 ``(tag, attrs, self_closing, is_closing)``。
+def _jsx_opening_tags_with_lines(
+    code: str, base_line: int = 1
+) -> list[tuple[str, str, bool, bool, int]]:
+    """扫描 JSX 标签并记录 1-based 行号，返回 ``(tag, attrs, self_closing, is_closing, line)``。
 
-    - 普通开标签 ``<Tag ...>`` → ``(tag, attrs, False, False)``
-    - 自闭合标签 ``<Tag .../>`` → ``(tag, attrs, True, False)``
-    - 闭合标签 ``</Tag>`` → ``(tag, "", False, True)``
+    - 普通开标签 ``<Tag ...>`` → ``(tag, attrs, False, False, line)``
+    - 自闭合标签 ``<Tag .../>`` → ``(tag, attrs, True, False, line)``
+    - 闭合标签 ``</Tag>`` → ``(tag, "", False, True, line)``
 
-    保留表达式内部箭头函数中的 ``>`` 字符（通过 brace_depth 保护）。
-    属性表达式内的 JSX（render props）随父标签 attrs 被整体消费，这里对含 JSX 的
-    attrs 递归扫描并把其中的标签展平进结果，否则其中的 data-action-id /
-    data-control-id 无法登记，校验会误报缺失。父标签返回的 attrs 已把花括号
-    表达式主体置空（保留 ``{}`` 骨架），嵌套 JSX 的 data-* 标记只归属给递归出的
-    子标签，避免 _attribute 的首个匹配把它们错误配对到父标签。
+    属性表达式内的 JSX（render props，如 ``extra={<Button />}``）随父标签 attrs 被整体消费，
+    这里对其递归扫描并保留对应行号偏移；当父标签为自闭合标签且属性里含嵌套 JSX 时，
+    先按非自闭合入栈再在属性 JSX 结束后补一个闭合条目，使 ``<Result data-preview-only="true"
+    extra={<Button />} />`` 这类写法也能正确继承父标签的祖先作用域。
     """
 
-    tags: list[tuple[str, str, bool, bool]] = []
+    tags: list[tuple[str, str, bool, bool, int]] = []
     index = 0
     length = len(code)
     while index < length:
         start = code.find("<", index)
         if start < 0 or start + 1 >= length:
             break
+        line_no = base_line + code.count("\n", 0, start)
         # 闭合标签 </Tag> —— 提取标签名用于维护祖先栈
         if code[start + 1] == "/":
             close_match = re.match(r"\s*([A-Za-z][\w.]*)", code[start + 2 :])
             if close_match:
-                tags.append((close_match.group(1), "", False, True))
+                tags.append((close_match.group(1), "", False, True, line_no))
                 gt = code.find(">", start + 2)
                 index = gt + 1 if gt >= 0 else start + 2
             else:
@@ -274,12 +275,18 @@ def _jsx_opening_tags(code: str) -> list[tuple[str, str, bool, bool]]:
             elif char == ">" and brace_depth == 0:
                 self_closing = cursor > attrs_start and code[cursor - 1] == "/"
                 attrs = code[attrs_start:cursor]
-                tags.append((tag, "".join(own_attrs), self_closing, False))
-                # render props 里的 JSX 随父标签 attrs 被整体消费，不递归扫描就登记
-                # 不到其中的 data-action-id / data-control-id（多按钮时只会有一个
-                # 被看见），导致校验误报"缺失"。
-                if _ATTR_INNER_JSX_RE.search(attrs):
-                    tags.extend(_jsx_opening_tags(attrs))
+                has_inner_jsx = bool(_ATTR_INNER_JSX_RE.search(attrs))
+                # 自闭合标签属性里含 JSX（如 <Result data-preview-only="true" extra={<Button />} />）时，
+                # 暂按非自闭合入栈，扫描完属性内 JSX 后立即闭合，确保内部子组件继承父标签作用域。
+                tags.append(
+                    (tag, "".join(own_attrs), self_closing and not has_inner_jsx, False, line_no)
+                )
+                if has_inner_jsx:
+                    attrs_line = base_line + code.count("\n", 0, attrs_start)
+                    tags.extend(_jsx_opening_tags_with_lines(attrs, base_line=attrs_line))
+                    if self_closing:
+                        end_line = base_line + code.count("\n", 0, cursor)
+                        tags.append((tag, "", False, True, end_line))
                 cursor += 1
                 break
             elif not brace_depth:
@@ -287,6 +294,29 @@ def _jsx_opening_tags(code: str) -> list[tuple[str, str, bool, bool]]:
             cursor += 1
         index = max(cursor, start + 1)
     return tags
+
+
+def _jsx_opening_tags(code: str) -> list[tuple[str, str, bool, bool]]:
+    """扫描 JSX 标签，返回 ``(tag, attrs, self_closing, is_closing)``。"""
+
+    return [
+        (tag, attrs, self_closing, is_closing)
+        for tag, attrs, self_closing, is_closing, _ in _jsx_opening_tags_with_lines(code)
+    ]
+
+
+def _format_unowned_locator(tag: str, attrs: str, line_no: int) -> str:
+    """生成带行号与可读属性的未绑定控件定位提示，帮助修复模型一步定位。"""
+
+    hints: list[str] = []
+    for attr in ("placeholder", "title", "aria-label", "name", "type"):
+        value = _attribute(attrs, attr)
+        if value:
+            hints.append(f'{attr}="{value[:24]}"')
+            if len(hints) >= 2:
+                break
+    suffix = f" {' '.join(hints)}" if hints else ""
+    return f"L{line_no} <{tag}{suffix}>"
 
 
 def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
@@ -305,15 +335,18 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
     step_effects: dict[str, dict[str, str]] = {}
     information_items: dict[str, list[str]] = {}
     unowned_interactions: list[str] = []
+    unowned_interaction_locations: list[str] = []
     unowned_displays: list[str] = []
-    # 祖先栈：(tag_name, has_information_item_id, has_preview_only, is_form_field_wrapper)
-    ancestor_stack: list[tuple[str, bool, bool, bool]] = []
+    unowned_display_locations: list[str] = []
+    duplicate_binding_locations: list[str] = []
+    # 祖先栈：(tag_name, has_information_item_id, has_preview_only, is_form_field_wrapper, has_action_id)
+    ancestor_stack: list[tuple[str, bool, bool, bool, bool]] = []
     # 预提取 .map() 数据源里的产品 id 字面量：模型用 ``cards.map((m) =>
     # <Tag data-information-item-id={m.itemId}>)`` 渲染多个 ProductPlan 项时，
     # id 仍以字面量存在于数组定义，可静态解析后与 expected 精确匹配。
     source_item_ids = _extract_map_source_ids(code, "itemId")
     source_action_ids = _extract_map_source_ids(code, "actionId")
-    for tag, attrs, self_closing, is_closing in _jsx_opening_tags(code):
+    for tag, attrs, self_closing, is_closing, line_no in _jsx_opening_tags_with_lines(code):
         if is_closing:
             # 从栈顶向下找最近的同名标签，弹出它及之上的所有标签
             for i in range(len(ancestor_stack) - 1, -1, -1):
@@ -323,6 +356,13 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
             continue
         action_id = _attribute(attrs, "data-action-id")
         information_item_id = _attribute(attrs, "data-information-item-id")
+        # 同一个 JSX 标签上重复写多个 data-action-id 或 data-information-item-id 在 JSX 中非法且后续属性会被丢弃，
+        # 显式标出精确行号指引模型拆成嵌套 <div>/<span> 承载。
+        if (
+            len(re.findall(r"\bdata-action-id\s*=", attrs)) > 1
+            or len(re.findall(r"\bdata-information-item-id\s*=", attrs)) > 1
+        ) and len(duplicate_binding_locations) < 12:
+            duplicate_binding_locations.append(_format_unowned_locator(tag, attrs, line_no))
         control_id = _attribute(attrs, "data-control-id")
         interaction_effect = _attribute(attrs, "data-ui-effect")
         action_step_id = _attribute(attrs, "data-action-step-id")
@@ -346,10 +386,10 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
         # 当前展示组件就被视为该信息项的子展示，不单独要求绑定。
         ancestor_has_item = any(s[1] for s in ancestor_stack)
         ancestor_has_preview = any(s[2] for s in ancestor_stack)
-        # 祖先链上有 Form.Item 等表单项包装器时，内嵌的录入类控件是表单提交
-        # action 的字段子控件，豁免 unowned_interactions（Button/a 除外——它们是
-        # 真实的 action 触发器，仍须自行绑定）。
+        # 祖先链上有 Form.Item 等表单项包装器、或已有带 data-action-id 的复合筛选/表单容器时，
+        # 内嵌的录入类控件是该 action 的字段子控件，豁免 unowned_interactions（Button/a 除外）。
         ancestor_has_form_field = any(s[3] for s in ancestor_stack)
+        ancestor_has_action = any(s[4] for s in ancestor_stack)
         if action_id:
             actions.setdefault(action_id, [])
             if control_id and control_id not in actions[action_id]:
@@ -363,28 +403,24 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
             if control_id and control_id not in information_items[information_item_id]:
                 information_items[information_item_id].append(control_id)
         decorative = tag in _DECORATIVE_TAGS
-        # 交互控件判定以组件类型为准：只有 _INTERACTIVE_TAGS 白名单内的真交互控件
-        # （Button/Input/Select 等）才算交互控件。不再用 _INTERACTION_ATTRIBUTE_RE
-        # 兜底匹配 onClick/onFinish 等属性——否则 ProForm/Form（onFinish 表单提交回调）、
-        # 容器 div（onClick 委托）会被误判为未绑定 actionId 的交互控件。白名单外的
-        # 组件即使带交互属性，要么是容器（其内嵌按钮才是 action）、要么是装饰，都不
-        # 该要求绑 actionId。真交互控件已在白名单内，带 onClick 时仍会被判，不会漏。
         interactive = tag in _INTERACTIVE_TAGS and not decorative
-        # 表单项（Form.Item 等）里的录入类控件豁免：它们向表单提交 action 提供
-        # 字段值，由提交按钮统一承载 data-action-id，字段自身不要求绑定。
+        # 表单项或已声明 action 容器内的录入类控件豁免；Button/a 仍须自行绑定或处 preview-only 容器内。
         form_entry_exempt = (
-            ancestor_has_form_field and tag in _FORM_ENTRY_TAGS
+            (ancestor_has_form_field or ancestor_has_action) and tag in _FORM_ENTRY_TAGS
         )
         if (
             interactive
             and not action_id
             and not information_item_id
             and not preview_only
+            and not ancestor_has_preview
             and not action_dynamic
             and not item_dynamic
             and not form_entry_exempt
         ):
             unowned_interactions.append(tag)
+            if len(unowned_interaction_locations) < 12:
+                unowned_interaction_locations.append(_format_unowned_locator(tag, attrs, line_no))
         if (
             tag in _BUSINESS_DISPLAY_TAGS
             and not decorative
@@ -395,12 +431,15 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
             and not item_dynamic
         ):
             unowned_displays.append(tag)
+            if len(unowned_display_locations) < 12:
+                unowned_display_locations.append(_format_unowned_locator(tag, attrs, line_no))
         # 非自闭合标签入栈，供后续子组件检查祖先。
-        # 动态绑定的标签同样视为已绑定 informationItemId，让内嵌展示组件被豁免。
+        # 动态绑定的标签同样视为已绑定 informationItemId / actionId，让内嵌子控件被正确识别。
         has_item = bool(information_item_id) or item_dynamic
+        has_action = bool(action_id) or action_dynamic
         if not self_closing:
             ancestor_stack.append(
-                (tag, has_item, preview_only, tag in _FORM_FIELD_WRAPPER_TAGS)
+                (tag, has_item, preview_only, tag in _FORM_FIELD_WRAPPER_TAGS, has_action)
             )
 
     # 补充扫描对象字面量里的 data-* 字符串键值：pro-components 的 submitter/
@@ -455,7 +494,10 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
         "step_effects": step_effects,
         "information_items": information_items,
         "unowned_interactions": sorted(set(unowned_interactions)),
+        "unowned_interaction_locations": unowned_interaction_locations,
         "unowned_displays": sorted(set(unowned_displays)),
+        "unowned_display_locations": unowned_display_locations,
+        "duplicate_binding_locations": duplicate_binding_locations,
     }
 
 
@@ -553,10 +595,19 @@ def validate_ui_design_code(
             + "、".join(missing_step_effects)
             + "。"
         )
+    if inspection.get("duplicate_binding_locations"):
+        errors.append(
+            "同一个 JSX 标签上不能重复书写多个 data-action-id 或 data-information-item-id（非法 JSX 且后面的属性会被忽略；位置："
+            + "；".join(inspection["duplicate_binding_locations"])
+            + "）。当同一个视觉元素承载多个操作（如单击+双击）或多个信息项时，请拆成嵌套的父/子 <div> 或 <span>，每个标签只挂一个 data-action-id 和一个 data-information-item-id。"
+        )
     if inspection["unowned_interactions"]:
+        locations = inspection.get("unowned_interaction_locations") or []
+        location_hint = f"（未绑定位置：{'；'.join(locations)}）" if locations else ""
         message = (
             "以下交互控件没有绑定 ProductPlan actionId，也未标记 data-preview-only=\"true\"："
             + "、".join(inspection["unowned_interactions"])
+            + location_hint
             + "。"
         )
         # 行为未明确的展示入口可绑定已有信息项，不能把这类入口误判成必须新增动作。
@@ -572,15 +623,19 @@ def validate_ui_design_code(
         if "Button" in inspection["unowned_interactions"]:
             message += (
                 " 若未绑定按钮是 error/empty 状态 Result/Empty 的 extra 里的"
-                "重试/恢复按钮，它属于评审工具，直接标 data-preview-only=\"true\"，"
+                "重试/恢复按钮，或弹窗/抽屉 footer/extra 中的纯取消/关闭按钮，"
+                "它们属于纯界面辅助控件，直接标 data-preview-only=\"true\"，"
                 "不要新增 ProductPlan 之外的 actionId。"
             )
         errors.append(message)
     if inspection["unowned_displays"]:
+        locations = inspection.get("unowned_display_locations") or []
+        location_hint = f"（未绑定位置：{'；'.join(locations)}）" if locations else ""
         message = (
             "以下业务展示组件没有绑定 ProductPlan informationItemId，也未标记 "
             "data-preview-only=\"true\"："
             + "、".join(inspection["unowned_displays"])
+            + location_hint
             + "。"
         )
         # render 辅助函数模式：展示组件写在 renderXxx() 函数体里，词法上不在

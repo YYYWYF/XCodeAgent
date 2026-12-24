@@ -418,6 +418,17 @@ class LongMaterialRecognitionTests(unittest.IsolatedAsyncioTestCase):
              self.assertRaises(_IncompleteStreamError):
             await _stream_openai(settings, entry, "incomplete-openai")
 
+    def test_html_and_summary_prompts_preserve_interaction_trigger_chains(self):
+        """HTML 识别与分段汇总提示词必须显式要求保留触发元素到界面反馈的完整交互链。"""
+        from app.services.requirement_document_recognition import _RecognitionInput, _prompt
+
+        html_fragment = _prompt(_RecognitionInput(name="board.html", kind="html", content="<div/>", phase="fragment"))
+        html_summary = _prompt(_RecognitionInput(name="board.html", kind="html", content="{}", phase="summary"))
+        self.assertIn("触发元素 + 触发方式", html_fragment)
+        self.assertIn("pointerdown", html_fragment)
+        self.assertIn("触发元素 + 触发方式", html_summary)
+        self.assertIn("侧栏/抽屉/弹窗", html_summary)
+
 
 class _StalledStream(_StreamBase):
     """按场景交付 SDK 形状事件，随后挂起并验证超时退出流。"""

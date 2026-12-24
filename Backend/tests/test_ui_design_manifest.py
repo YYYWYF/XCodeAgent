@@ -688,6 +688,93 @@ export default Schedule;
         unknown = validate_ui_design_code(page, code.replace("info_8", "unknown"))
         self.assertTrue(any("越界" in error for error in unknown))
 
+    def test_preview_only_container_and_result_extra_exempt_nested_controls(self) -> None:
+        """带 data-preview-only="true" 的容器及其自闭合 Result extra 内的控件不误报未归属。"""
+
+        page = {
+            "pageId": "schedule",
+            "information_items": [{"itemId": "info_1"}],
+            "actions": [],
+        }
+        code = """
+import React from 'react';
+import { Button, Result, Select, Statistic } from 'antd';
+const Schedule = () => (
+  <div>
+    <div data-preview-only="true">
+      <Select options={[]} />
+      <Button>切换态</Button>
+    </div>
+    <Result data-preview-only="true" status="error" extra={<Button>重试</Button>} />
+    <Statistic title="人数" value={8} data-information-item-id="info_1" data-control-id="info_1-display" />
+  </div>
+);
+export default Schedule;
+"""
+        self.assertEqual(validate_ui_design_code(page, code), [])
+
+    def test_action_container_exempts_entry_fields_and_reports_exact_unowned_lines(self) -> None:
+        """已绑 actionId 的复合筛选容器豁免内部录入控件，未绑定按钮和独立输入需报告准确行号。"""
+
+        page = {
+            "pageId": "schedule",
+            "information_items": [{"itemId": "info_1"}],
+            "actions": [{"actionId": "filter_schedules"}],
+        }
+        code = """import React from 'react';
+import { Button, Input, Select, Statistic } from 'antd';
+const Schedule = () => (
+  <div>
+    <div data-action-id="filter_schedules" data-control-id="filter-bar">
+      <Input placeholder="姓名" />
+      <Select placeholder="部门" />
+      <Button>未绑定按钮</Button>
+    </div>
+    <Input placeholder="外部未绑定搜索" />
+    <Statistic title="人数" value={8} data-information-item-id="info_1" data-control-id="info_1-display" />
+  </div>
+);
+export default Schedule;
+"""
+        errors = validate_ui_design_code(page, code)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Button、Input", errors[0])
+        self.assertNotIn("Select", errors[0])
+        self.assertIn("L8 <Button>", errors[0])
+        self.assertIn('L10 <Input placeholder="外部未绑定搜索">', errors[0])
+
+    def test_duplicate_binding_attributes_on_same_tag_report_line_and_nesting_guidance(self) -> None:
+        """同一 JSX 标签重复写多个 data-action-id/data-information-item-id 时显式报行号并提示嵌套拆分。"""
+
+        page = {
+            "pageId": "schedule",
+            "information_items": [{"itemId": "info_1"}, {"itemId": "info_2"}],
+            "actions": [{"actionId": "click_bar"}, {"actionId": "dblclick_bar"}],
+        }
+        bad_code = """import React from 'react';
+const Schedule = () => (
+  <div
+    data-information-item-id="info_1" data-control-id="info_1-display"
+    data-information-item-id="info_2" data-control-id="info_2-display"
+    data-action-id="click_bar" data-control-id="click-control"
+    data-action-id="dblclick_bar" data-control-id="dblclick-control"
+  >任务条</div>
+);
+export default Schedule;
+"""
+        errors = validate_ui_design_code(page, bad_code)
+        self.assertTrue(any("重复书写多个 data-action-id" in err and "L3 <div>" in err for err in errors))
+
+        good_code = """import React from 'react';
+const Schedule = () => (
+  <div data-action-id="click_bar" data-control-id="click-control" data-information-item-id="info_1" data-control-id-x="1">
+    <span data-action-id="dblclick_bar" data-control-id="dblclick-control" data-information-item-id="info_2">任务条</span>
+  </div>
+);
+export default Schedule;
+"""
+        self.assertEqual(validate_ui_design_code(page, good_code), [])
+
     def test_unowned_button_error_lists_information_entry_repair_path(self) -> None:
         """普通按钮的修复提示必须列出信息项绑定方式及当前可用 ID。"""
 

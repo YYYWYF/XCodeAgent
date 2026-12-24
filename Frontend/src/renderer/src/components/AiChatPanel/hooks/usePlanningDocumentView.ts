@@ -23,7 +23,13 @@ function documentRequests(
       ? (candidate as Record<string, unknown>)
       : undefined
   const requests = DOCUMENT_KEYS[kind]
-    .filter((key) => refs && key in refs)
+    .filter((key) => {
+      if (!refs || !(key in refs)) return false
+      const ref = refs[key]
+      // 合法但仅 2 字节的空对象/空数组占位（`{}`/`[]`）说明文档尚未生成，不发起无意义的读盘请求；
+      // 非法引用仍保留给后续校验，确保损坏引用能明确提示错误。
+      return !(isArtifactReference(ref) && ref.byteLength <= 2)
+    })
     .map((key) => ({ key, reference: refs?.[key] }))
   const artifact = source.confirmationArtifact
   const matches =

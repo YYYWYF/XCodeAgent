@@ -843,10 +843,67 @@ test('实际材料表单点击后才开始识别，合并直接更新原需求�
     await act(async () => { await merge.props.onClick() })
     for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
     assert.equal(services.requests.length, 2)
+    const mergePayload = (services.requests[1].forwardedProps as {
+      requirementMaterialMerge: { materials: Array<{ facts?: string[] }> }
+    }).requirementMaterialMerge
+    assert.deepEqual(mergePayload.materials[0].facts, ['阶段解锁'], '合并请求应透传已核实的 fact 事实条目')
     assert.equal(root.root.findAllByType(Modal).length, 0, '合并不再打开预览弹窗')
     const output = String(root.root.findByType('output').props.children)
     assert.match(output, /原始需求\\n学习流程与角色权限/)
     assert.match(output, /"merged":true/)
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
+test('HTML 合并只透传 certainty=fact 的交互事实，过滤 inference 推断条目', async () => {
+  const htmlEntries = [{
+    materialId: 'b'.repeat(64),
+    name: 'schedule.html',
+    kind: 'html' as const,
+    observations: '甘特排期台与右侧详情面板',
+    visualNotes: '右侧详情栏初始隐藏',
+    issues: [],
+    sourceLocations: [
+      { text: '单击甘特图任务条选中需求并展开右侧详情抽屉', source: '行 1517', certainty: 'fact' },
+      { text: '双击任务条打开排期编辑弹窗', source: '行 1532', certainty: 'fact' },
+      { text: '单击甘特图任务条选中需求并展开右侧详情抽屉', source: '行 1520', certainty: 'fact' },
+      { text: '可能是评审原型推断', source: '行 11', certainty: 'inference' }
+    ]
+  }]
+  const services = installServices((props) => props.requirementFile
+    ? { requirementMaterial: { status: 'completed', entries: htmlEntries } }
+    : props.requirementMaterialMerge
+      ? { requirementMaterial: { status: 'completed', description: '单击甘特图任务条展开右侧详情抽屉' } }
+      : undefined)
+  let root: ReactTestRenderer | undefined
+  try {
+    /** 用受控组件验证 HTML 识别结果进入材料合并时的 facts 过滤逻辑。 */
+    function Host(): ReactElement {
+      const [images, setImages] = useState<RequirementImageDraft[]>([])
+      const [files, setFiles] = useState<RequirementFileDraft[]>([])
+      const [description, setDescription] = useState('')
+      return <RequirementMaterialInputs value={images} onChange={setImages} files={files} onFilesChange={setFiles}
+        description={description} onDescriptionChange={setDescription} />
+    }
+    await act(async () => { root = create(<Host />) })
+    const htmlInput = root.root.findAllByType('input').filter((input) => input.props.type === 'file')[2]
+    const file = { name: 'schedule.html', type: 'text/html', size: 12, lastModified: 1 } as File
+    await act(async () => htmlInput.props.onChange({ target: { files: [file], value: '' } }))
+    for (let index = 0; index < 2; index += 1) await act(async () => { await Promise.resolve() })
+    await act(async () => startAllButton(root!).props.onClick())
+    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
+    const merge = root.root.findAllByType(Button).find((button) => button.props.children === '材料合并')!
+    await act(async () => { await merge.props.onClick() })
+    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
+    const mergePayload = (services.requests[1].forwardedProps as {
+      requirementMaterialMerge: { materials: Array<{ facts?: string[] }> }
+    }).requirementMaterialMerge
+    assert.deepEqual(mergePayload.materials[0].facts, [
+      '单击甘特图任务条选中需求并展开右侧详情抽屉',
+      '双击任务条打开排期编辑弹窗'
+    ])
   } finally {
     if (root) await act(async () => root!.unmount())
     services.restore()

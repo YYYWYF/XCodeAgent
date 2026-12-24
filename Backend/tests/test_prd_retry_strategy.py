@@ -184,6 +184,27 @@ class PrdRetryStrategyTest(TestCase):
         self.assertEqual(self.model.stream.call_count, 5)
         self.assertNotIn("功能目录", read_prd(self.root / "drafts").text)
 
+    def test_section_replace_accepts_anthropic_content_block_list(self):
+        """Anthropic 返回含 thinking 与 text 块列表时，章节重建必须正常提取正文而非报错。"""
+        from langchain_core.messages import AIMessage
+        from app.agents.main.prd_retry import _replace_section, section_range
+
+        self.fail_page()
+        a, b = section_range(MARKDOWN, "页面规划")
+        fixed_section = MARKDOWN[a:b].strip()
+        self.model.invoke.return_value = AIMessage(content=[
+            {"type": "thinking", "thinking": "先核对页面目标和原有操作"},
+            {"type": "text", "text": fixed_section},
+        ])
+        draft = RepairDraft(MISSING, MISSING, "", strategy="section", section="页面规划", feedback="补齐缺失信息")
+        rebuilt = _replace_section(draft, "用户需求")
+        self.assertIn("# 页面规划\n", rebuilt)
+        self.assertEqual(rebuilt.count("# 页面规划"), 1)
+        # 仅返回 thinking 块、无可见正文时仍应明确拒绝。
+        self.model.invoke.return_value = AIMessage(content=[{"type": "thinking", "thinking": "只有思考"}])
+        with self.assertRaisesRegex(ValueError, "未返回可用的章节正文"):
+            _replace_section(draft, "用户需求")
+
     def test_first_segment_transport_failure_keeps_truncated_evidence(self):
         """首段传输异常时不丢失整稿的截断证据，不消耗内容错误的升级次数。"""
         self.editor.stream.return_value = chunk("半篇原文", "length")

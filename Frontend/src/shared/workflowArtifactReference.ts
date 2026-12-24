@@ -18,6 +18,11 @@ export function isArtifactReference(value: unknown): value is ArtifactReference 
   )
 }
 
+/** 排除 checkpoint 初始空对象/空数组占位（`{}`/`[]` 仅 2 字节），避免把未生成文档误判为已就绪。 */
+export function hasSubstantiveArtifactReference(value: unknown): boolean {
+  return isArtifactReference(value) && value.byteLength > 2
+}
+
 /** 只接受完整且有序的引用列表，损坏时不静默丢弃日志片段。 */
 export function readArtifactReferences(value: unknown): ArtifactReference[] | undefined {
   return Array.isArray(value) && value.length > 0 && value.every(isArtifactReference)

@@ -444,3 +444,54 @@ def requirement_material_references(
     return RequirementMaterialReferences(
         references=_project_references(manifest), pageBindings=_project_bindings(manifest),
     )
+
+
+def list_unbound_screenshot_matching_inputs(
+    workspace: str | Path, thread_id: str, pages: list[dict], deleted_ids: set[str],
+) -> tuple[list[dict], list[RequirementImageRecord]]:
+    """返回当前线程下尚未有绑定的有效页面与已识别截图，无候选时直接返回空集合。"""
+    loaded = _read_manifest(workspace, thread_id)
+    if loaded is None:
+        return [], []
+    manifest, _ = loaded
+    if not manifest.images:
+        return [], []
+    targets = _reference_pages(pages, deleted_ids)
+    bound_ids = {item.pageId for item in manifest.page_bindings}
+    unbound = [
+        page for page in pages
+        if isinstance(page, dict)
+        and (page_id := str(page.get("pageId") or page.get("id") or "").strip()) in targets
+        and page_id not in bound_ids
+    ]
+    return unbound, list(manifest.images)
+
+
+def save_default_screenshot_bindings(
+    workspace: str | Path, thread_id: str, pages: list[dict], deleted_ids: set[str],
+    bindings: list[RequirementMaterialBinding],
+) -> list[RequirementMaterialBinding]:
+    """仅向尚无任何绑定的有效页面追加默认截图绑定，绝不覆盖用户既有选择或显式停用。"""
+    if not bindings:
+        return []
+    loaded = _read_manifest(workspace, thread_id)
+    if loaded is None:
+        return []
+    manifest, original = loaded
+    targets = _reference_pages(pages, deleted_ids)
+    known_images = {image.material_id for image in manifest.images}
+    existing_ids = {item.pageId for item in manifest.page_bindings}
+    accepted: list[RequirementMaterialBinding] = []
+    seen_pages: set[str] = set()
+    for item in bindings:
+        if (item.mode != "images" or item.pageId not in targets or item.pageId in existing_ids
+                or item.pageId in seen_pages or not item.materialIds
+                or any(material_id not in known_images for material_id in item.materialIds)):
+            continue
+        seen_pages.add(item.pageId)
+        accepted.append(item)
+    if not accepted:
+        return []
+    manifest.page_bindings = [*manifest.page_bindings, *accepted]
+    _replace_manifest(Path(workspace), original, manifest)
+    return accepted

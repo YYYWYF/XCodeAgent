@@ -1154,6 +1154,23 @@ assert.equal(
   ),
   false
 )
+// 失败重试运行中时 checkpoint 已预填正式目标路径 specs/product.md 但尚未生成确认，不能误判为已确认。
+assert.equal(
+  planningRequirementsConfirmed(
+    {
+      summary: { status: 'running', phase: 'requirements' },
+      state: { phase: 'requirements', requirement_spec: {}, requirement_spec_path: '/ws/.devagentstudio/specs/product.md' }
+    } as WorkflowRunPayload,
+    '/ws/.devagentstudio/specs/product.md'
+  ),
+  false
+)
+assert.equal(
+  planningRequirementsConfirmed(
+    { summary: { status: 'completed', phase: 'completed' }, state: {} } as WorkflowRunPayload
+  ),
+  true
+)
 
 const summaryOnlyQuestionsWorkflow = {
   runId: 'run-requirements',

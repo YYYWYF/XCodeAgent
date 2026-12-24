@@ -127,12 +127,31 @@ export default function RequirementMaterialInputs({
     invalidateMerge()
   }
 
-  /** 汇总所有成功条目的摘要和呈现参考；完整截图候选由创建流程单独保存。 */
+  /** 仅提取已核实的事实级条目（剔除推断并去重限长），在合并需求时保留 HTML 交互触发等关键细节。 */
+  const extractMaterialFacts = (locations?: Array<Record<string, unknown>>): string[] => {
+    const seen = new Set<string>()
+    const facts: string[] = []
+    for (const item of locations ?? []) {
+      if (item.certainty !== 'fact' || typeof item.text !== 'string') continue
+      const text = item.text.trim().slice(0, 4000)
+      if (!text || seen.has(text)) continue
+      seen.add(text)
+      facts.push(text)
+      if (facts.length >= 120) break
+    }
+    return facts
+  }
+
+  /** 汇总所有成功条目的摘要、高确定性事实和呈现参考；完整截图候选由创建流程单独保存。 */
   const recognizedMaterials = (): Parameters<typeof mergeRequirementMaterials>[1] => [
-    ...files.flatMap((draft) => draft.status === 'recognized' ? draft.evidence?.entries.map((entry) => ({
-      name: entry.name, kind: entry.kind, observations: entry.observations,
-      visualNotes: entry.visualNotes, issues: entry.issues
-    })) ?? [] : []),
+    ...files.flatMap((draft) => draft.status === 'recognized' ? draft.evidence?.entries.map((entry) => {
+      const facts = extractMaterialFacts(entry.sourceLocations)
+      return {
+        name: entry.name, kind: entry.kind, observations: entry.observations,
+        visualNotes: entry.visualNotes, issues: entry.issues,
+        ...(facts.length ? { facts } : {})
+      }
+    }) ?? [] : []),
     ...value.flatMap((image) => image.status === 'recognized' && image.evidence ? [{
       name: image.file.name, kind: 'image' as const, observations: image.evidence.observations,
       visualNotes: image.evidence.visualNotes

@@ -1,4 +1,4 @@
-// Ant Design 表格采用完整网格、渐变表头和隔行底色，确保明暗主题下都有清晰的单元格边界。
+// Ant Design 表格采用完整网格、渐变表头和隔行底色；窄屏滚动时通过粘性定位固定最右侧操作列，避免拖动才能操作。
 .@{class-prefix}-ui-design-artifact-table-scroll {
   width: 100%;
   overflow-x: auto;
@@ -10,21 +10,27 @@
 }
 
 .@{class-prefix}-ui-design-artifact-table {
-  .ant-table { min-width: 860px; color: var(--wb-text); background: var(--wb-surface); font-size: 13px; }
+  .ant-table { min-width: 640px; color: var(--wb-text); background: var(--wb-surface); font-size: 13px; }
   .ant-table-container { border-radius: 11px; }
   .ant-table-thead > tr > th {
-    padding: 12px 10px;
+    padding: 12px 8px;
     border-bottom: 1px solid var(--wb-accent-border);
     color: var(--wb-text);
     background: color-mix(in srgb, var(--wb-accent) 9%, var(--wb-surface));
     font-weight: 600;
   }
-  .ant-table-thead > tr > th:not(:last-child),
-  .ant-table-tbody > tr > td:not(:last-child) {
+  // 关闭 Ant Design 表头自带的 ::before 竖向分隔条，避免与列边框叠加显得表头竖线更粗。
+  .ant-table-thead > tr > th::before {
+    display: none !important;
+    content: none !important;
+  }
+  // 倒数第二列与粘性操作列的分界只由操作列的 border-inline-start 承担，保持全表统一 1px 细线。
+  .ant-table-thead > tr > th:not(:last-child):not(:nth-last-child(2)),
+  .ant-table-tbody > tr > td:not(:last-child):not(:nth-last-child(2)) {
     border-inline-end: 1px solid var(--wb-border) !important;
   }
   .ant-table-tbody > tr > td {
-    padding: 12px 10px;
+    padding: 12px 8px;
     border-bottom: 1px solid var(--wb-border);
     background: transparent;
     vertical-align: middle;
@@ -35,6 +41,37 @@
   .ant-table-tbody > tr:hover > td { background: var(--wb-surface-hover) !important; }
   .ant-table-tbody > tr.@{class-prefix}-is-current > td { background: var(--wb-accent-soft); }
   .ant-table-tbody > tr.@{class-prefix}-is-current > td:first-child { box-shadow: inset 3px 0 var(--wb-accent); }
+
+  // 粘性固定最右侧操作列：用不透明画布底叠加各行主题色调，防止横向滚动时底层内容在明暗主题下透出。
+  .ant-table-thead > tr > th.@{class-prefix}-ui-design-artifact-actions-col,
+  .ant-table-tbody > tr > td.@{class-prefix}-ui-design-artifact-actions-col {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    border-inline-start: 1px solid var(--wb-border);
+    box-shadow: -6px 0 12px -8px color-mix(in srgb, var(--wb-text) 18%, transparent);
+  }
+  .ant-table-thead > tr > th.@{class-prefix}-ui-design-artifact-actions-col {
+    z-index: 3;
+    background-color: var(--wb-canvas) !important;
+    background-image: linear-gradient(
+      color-mix(in srgb, var(--wb-accent) 9%, var(--wb-surface)),
+      color-mix(in srgb, var(--wb-accent) 9%, var(--wb-surface))
+    ) !important;
+  }
+  .ant-table-tbody > tr > td.@{class-prefix}-ui-design-artifact-actions-col {
+    background-color: var(--wb-canvas) !important;
+    background-image: linear-gradient(var(--wb-surface), var(--wb-surface)) !important;
+  }
+  .ant-table-tbody > tr:nth-child(even) > td.@{class-prefix}-ui-design-artifact-actions-col {
+    background-image: linear-gradient(var(--wb-surface-subtle), var(--wb-surface-subtle)) !important;
+  }
+  .ant-table-tbody > tr.@{class-prefix}-is-current > td.@{class-prefix}-ui-design-artifact-actions-col {
+    background-image: linear-gradient(var(--wb-accent-soft), var(--wb-accent-soft)) !important;
+  }
+  .ant-table-tbody > tr:hover > td.@{class-prefix}-ui-design-artifact-actions-col {
+    background-image: linear-gradient(var(--wb-surface-hover), var(--wb-surface-hover)) !important;
+  }
 }
 
 .@{class-prefix}-ui-design-artifact-mode-select,
@@ -197,6 +234,25 @@
   }
 }
 
+// 默认截图分析或参考绑定同步期间的单元格加载态，替代空白占位，兼容明暗主题。
+.@{class-prefix}-ui-design-artifact-matching-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  color: var(--wb-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+
+  .anticon {
+    color: var(--wb-accent);
+    font-size: 12px;
+    flex: none;
+  }
+}
+
 // 默认模式的短横线在单元格内水平、垂直居中，状态提示保持居中换行。
 .@{class-prefix}-ui-design-artifact-default-basis {
   display: flex;
@@ -253,7 +309,7 @@
 
 .@{class-prefix}-ui-design-artifact-action.ant-btn {
   height: 30px;
-  padding: 0 9px;
+  padding: 0 8px;
   border: 1px solid var(--wb-border-strong);
   border-radius: 7px;
   color: var(--wb-text);
@@ -283,7 +339,7 @@
   display: inline-flex;
   min-height: 24px;
   align-items: center;
-  padding: 2px 9px;
+  padding: 2px 7px;
   border: 1px solid var(--wb-border-strong);
   border-radius: 999px;
   color: var(--wb-text-secondary);

@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { usePlanningDocumentView } from '../src/renderer/src/components/AiChatPanel/hooks/usePlanningDocumentView'
 import DocPanel from '../src/renderer/src/components/AiChatPanel/components/DocPanel'
 import type { WorkflowRunPayload } from '../src/renderer/src/typings'
-import type { ArtifactReference } from '../src/renderer/src/service/workflowArtifacts'
+import { hasSubstantiveArtifactReference, type ArtifactReference } from '../src/renderer/src/service/workflowArtifacts'
 import { planningDocumentPanel } from '../src/renderer/src/components/AiChatPanel/planningDocumentPanel'
 import {
   phaseEntryRightPanelLayout,
@@ -350,6 +350,7 @@ test('右侧加载与错误态可见，空态不要求先确认才能查看', ()
     })
   )
   assert.match(loading, /正在读取文档/)
+  assert.match(loading, /loading-state/)
   assert.doesNotMatch(loading, /待生成|empty-state/)
   const error = renderToStaticMarkup(
     createElement(DocPanel, {
@@ -360,16 +361,63 @@ test('右侧加载与错误态可见，空态不要求先确认才能查看', ()
   )
   assert.match(error, /文档读取失败/)
   assert.match(error, /重新读取/)
+  assert.match(error, /error-state/)
   assert.doesNotMatch(error, /empty-state/)
   const generating = renderToStaticMarkup(
     createElement(DocPanel, { docName: '需求文档', generating: true })
   )
   assert.match(generating, /正在生成需求文档/)
+  assert.match(generating, /loading-state/)
   assert.doesNotMatch(generating, /empty-state/)
   const empty = renderToStaticMarkup(createElement(DocPanel, { docName: '需求文档' }))
   assert.match(empty, /待生成/)
   assert.match(empty, /empty-state/)
   assert.doesNotMatch(empty, /完成当前阶段确认后/)
+  // 重试生成时 checkpoint 残留空对象占位 `{}`，不能渲染「草稿」徽章或吞掉生成中转圈态。
+  const retryingWithEmptySpec = renderToStaticMarkup(
+    createElement(DocPanel, {
+      structuredDocument: 'requirement-doc',
+      docName: '需求文档',
+      requirementSpec: {},
+      generating: true
+    })
+  )
+  assert.match(retryingWithEmptySpec, /正在生成需求文档/)
+  assert.doesNotMatch(retryingWithEmptySpec, /草稿|待生成|empty-state/)
+  const emptySpecNotGenerating = renderToStaticMarkup(
+    createElement(DocPanel, {
+      structuredDocument: 'requirement-doc',
+      docName: '需求文档',
+      requirementSpec: {}
+    })
+  )
+  assert.match(emptySpecNotGenerating, /待生成/)
+  assert.doesNotMatch(emptySpecNotGenerating, /草稿/)
+})
+
+test('2 字节空对象占位引用不触发读取也不被视作已生成文档', async () => {
+  const placeholder: ArtifactReference = {
+    artifactId: '4'.repeat(64),
+    byteLength: 2,
+    mediaType: 'application/json'
+  }
+  assert.equal(hasSubstantiveArtifactReference(placeholder), false)
+  assert.equal(hasSubstantiveArtifactReference(reference('a')), true)
+  let readCount = 0
+  await harness(
+    async () => {
+      readCount += 1
+      return {}
+    },
+    async (render, view) => {
+      const source = workflow()
+      source.state!.artifactRefs = { requirement_spec: placeholder, product_plan: placeholder }
+      await render(source)
+      assert.equal(readCount, 0)
+      assert.equal(view().loading, false)
+      assert.equal(view().error, undefined)
+    }
+  )
 })
 
 test('进入计划阶段以应用产物承载技术规划，保留用户打开的预览和代码', () => {

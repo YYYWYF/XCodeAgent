@@ -8,6 +8,7 @@ import {
   FullscreenOutlined,
   InboxOutlined,
   LayoutOutlined,
+  LoadingOutlined,
   PictureOutlined,
   ReloadOutlined,
   UnorderedListOutlined
@@ -285,8 +286,15 @@ export default function UiDesignConfirmationPanel({
   const templates = useMemo(() => getAvailableTemplates(), [])
   // 正在为哪个页面挑选模板（pageId，null=关闭模板选择弹窗）。
   const [templatePickerFor, setTemplatePickerFor] = useState<string | null>(null)
-  // 产物工作台先保存逐页模板草稿，只有点击生成才提交；其它入口仍沿用原即时生成行为。
+  // 产物工作台先保存当前视图内的逐页模板草稿，只有点击生成才提交；切换产物视图时丢弃未提交草稿。
   const [templateDraftIds, setTemplateDraftIds] = useState<Record<string, string>>({})
+  // 已点击生成/换一换但后端清单尚未回传前，暂存本次生效中的模板，避免切换页面时丢失刚提交的选择。
+  const [submittedTemplateIds, setSubmittedTemplateIds] = useState<Record<string, string>>({})
+  const artifactViewKey = artifactView ? (artifactView.pageId || '__list__') : ''
+  useEffect(() => {
+    setTemplateDraftIds({})
+    setTemplatePickerFor(null)
+  }, [artifactViewKey])
   // 正在执行动作（选模板/换一换）的 pageId 集合：这些页渲染区显示加载态，run 完成后清除。
   // 受控模式（外部传入）优先，否则用内部状态；变化时通知外部联动右侧加载态。
   const [internalActingPageIds, setInternalActingPageIds] = useState<string[]>([])
@@ -399,6 +407,17 @@ export default function UiDesignConfirmationPanel({
   const adjustingHint = actingSet.has('adjust')
     ? generationProgress?.message || '正在调整设计稿…'
     : ''
+  // 首次进入 UI 节点或上游修订重开审阅时，后端会先分析上传截图与待生成页面的默认匹配关系，
+  // 随后前端读取落盘绑定；两段状态合并展示并暂锁编辑，避免表格先显示空白又突然被自动绑定。
+  const matchingDefaultScreenshots = Boolean(
+    !readOnly &&
+    String(workflow.summary?.status || '') === 'running' &&
+    generationProgress?.matchingScreenshots
+  )
+  const syncingScreenshotReferences = Boolean(
+    !readOnly &&
+    (matchingDefaultScreenshots || (!disabled && screenshotReferences?.loading))
+  )
 
   // adjust 完成收口：靠 **runId 换代 + run 落回待输入态** 判定，不用进度事件 ——
   // 进度只在生成过程中发，收尾那条也不带"本轮结束"的标记，拿它判完成会漏掉
@@ -524,6 +543,19 @@ export default function UiDesignConfirmationPanel({
       for (const id of generatingPageIds) inFlightIds.add(id)
       if (inFlightIds.size >= MAX_CONCURRENT_UI_GENERATION) return
       setActingPageIds((prev) => (prev.includes(pageId) ? prev : [...prev, pageId]))
+      setTemplateDraftIds((prev) => {
+        if (!(pageId in prev)) return prev
+        const next = { ...prev }
+        delete next[pageId]
+        return next
+      })
+      setSubmittedTemplateIds((prev) => {
+        if (action === 'select_template' && templateId) return { ...prev, [pageId]: templateId }
+        if (!(pageId in prev)) return prev
+        const next = { ...prev }
+        delete next[pageId]
+        return next
+      })
       pendingActionsRef.current.push({ pageId, action, templateId })
       onActivePageChange?.(pageId)
       setTemplatePickerFor(null)
@@ -533,6 +565,16 @@ export default function UiDesignConfirmationPanel({
     },
     [disabled, actingSet, flushPendingActions, generatingPageIds, isPageGenerating, onActivePageChange, pages, savingScreenshotBinding, setActingPageIds]
   )
+
+  // 合并当前视图未提交草稿与在途生成中的已提交模板，既防止切换产物泄漏未提交草稿，也避免生成瞬间表格闪烁。
+  const effectiveTemplateIds = useMemo(() => {
+    const merged: Record<string, string> = {}
+    for (const [id, templateId] of Object.entries(submittedTemplateIds)) {
+      const page = pages.find((item) => item.pageId === id)
+      if (actingSet.has(id) || (page && isPageGenerating(page))) merged[id] = templateId
+    }
+    return { ...merged, ...templateDraftIds }
+  }, [actingSet, isPageGenerating, pages, submittedTemplateIds, templateDraftIds])
 
   // 从输入框文本解析 @页面名 提及，映射回 pageId。按已知页面名/ID 做最长匹配，
   // 不能按空白切分：页面名可以带空格（产品计划里的 "Hello World"，pageId 是
@@ -832,13 +874,13 @@ export default function UiDesignConfirmationPanel({
               </Button>
             ) : !readOnly && selectedArtifactPage.code && generationSlotsFull ? (
               <Tooltip title={`仅支持同时 ${MAX_CONCURRENT_UI_GENERATION} 个UI设计稿正在生成，请稍后...`}>
-                <Button className={cx('ui-design-preview-fullscreen-btn')} disabled icon={<ReloadOutlined />} size="small">
+                <Button className={cx('ui-design-artifact-regenerate-btn')} disabled icon={<ReloadOutlined />} size="small">
                   换一换
                 </Button>
               </Tooltip>
             ) : !readOnly && selectedArtifactPage.code ? (
               <Button
-                className={cx('ui-design-preview-fullscreen-btn')}
+                className={cx('ui-design-artifact-regenerate-btn')}
                 disabled={disabled || savingScreenshotBinding || !isPageActionable(selectedArtifactPage)}
                 icon={<ReloadOutlined />}
                 onClick={() => submitPageAction(artifactPageId, 'regenerate')}
@@ -863,7 +905,18 @@ export default function UiDesignConfirmationPanel({
         ) : null}
       </header>
 
-      {!disabled ? <UiDesignScreenshotReferences pages={screenshotPages} disabled={uiGenerationInProgress} /> : null}
+      {!disabled ? <UiDesignScreenshotReferences pages={screenshotPages} disabled={uiGenerationInProgress || syncingScreenshotReferences} /> : null}
+
+      {syncingScreenshotReferences ? (
+        <div role="status" aria-live="polite" className={cx('ui-design-reference-matching-banner')}>
+          <LoadingOutlined spin />
+          <span>
+            {matchingDefaultScreenshots
+              ? generationProgress?.message || '正在分析上传截图与页面的默认参考关系，匹配完成后将自动绑定并开放选择…'
+              : '正在加载页面默认参考绑定，请稍候…'}
+          </span>
+        </div>
+      ) : null}
 
       {productPlanStale ? (
         <Alert
@@ -952,9 +1005,9 @@ export default function UiDesignConfirmationPanel({
                 const index = activeIndex >= 0 ? activeIndex : 0
                 const pageId = page.pageId || `page-${index + 1}`
                 const confirmed = isPageConfirmedForDisplay(page)
-                const selectedTemplateId = templateDraftIds[pageId] || page.template_id || ''
                 const deleted = isPageDeleted(page)
                 const generating = actingSet.has(pageId) || isPageGenerating(page)
+                const selectedTemplateId = effectiveTemplateIds[pageId] || page.template_id || ''
                 return (
                   <div
                     className={cx(
@@ -1130,13 +1183,13 @@ export default function UiDesignConfirmationPanel({
                               本页尚未生成设计稿
                             </span>
                             <span className={cx('ui-design-card-empty-hint')}>
-                              选择模板确定版式，由 AI 填入本页内容；生成完成后可继续预览和调整。
+                              可直接生成设计稿，或先选模板确定版式；生成完成后可继续预览和调整。
                             </span>
                             <div className={cx('ui-design-card-empty-actions')}>
                               <Button
                                 icon={<LayoutOutlined />}
                                 disabled={disabled || templates.length === 0 || Boolean(artifactView &&
-                                  (savingScreenshotBinding || generationSlotsFull || !isPageActionable(page)))}
+                                  (savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page)))}
                                 onClick={() => setTemplatePickerFor(pageId)}
                                 type={artifactView ? 'default' : 'primary'}
                               >
@@ -1146,9 +1199,15 @@ export default function UiDesignConfirmationPanel({
                               </Button>
                               {artifactView ? <Button
                                 icon={<ReloadOutlined />}
-                                disabled={disabled || savingScreenshotBinding || generationSlotsFull || !isPageActionable(page) || !selectedTemplateId}
-                                onClick={() => { if (selectedTemplateId) submitPageAction(pageId, 'select_template', selectedTemplateId) }}
-                                title={!selectedTemplateId ? '请先选择模板' : !isPageActionable(page) ? '旧页面（需求未变更），无需重新生成' : '使用所选模板生成本页设计稿'}
+                                disabled={disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page)}
+                                onClick={() => {
+                                  if (selectedTemplateId) submitPageAction(pageId, 'select_template', selectedTemplateId)
+                                  else submitPageAction(pageId, 'regenerate')
+                                }}
+                                title={syncingScreenshotReferences
+                                  ? matchingDefaultScreenshots ? '正在分析上传截图与页面的默认参考关系，请稍候…' : '正在加载页面参考绑定，请稍候…'
+                                  : !isPageActionable(page) ? '旧页面（需求未变更），无需重新生成'
+                                  : selectedTemplateId ? '使用所选模板生成本页设计稿' : '直接按需求生成本页设计稿'}
                                 type="primary"
                               >
                                 生成
@@ -1176,7 +1235,7 @@ export default function UiDesignConfirmationPanel({
         <UiDesignArtifactTable
           pages={pages}
           templates={templates}
-          templateDraftIds={templateDraftIds}
+          templateDraftIds={effectiveTemplateIds}
           activePageId={activePageId}
           disabled={actionsDisabled}
           readOnly={readOnly}
@@ -1184,6 +1243,7 @@ export default function UiDesignConfirmationPanel({
           adjustingPageId={adjustingPageId}
           generationSlotsFull={generationSlotsFull}
           savingScreenshotBinding={savingScreenshotBinding}
+          matchingDefaultScreenshots={matchingDefaultScreenshots}
           stoppingPageIds={cancellation.stopping}
           iterationOrigins={iterationOrigins}
           references={screenshotReferences?.references}
@@ -1463,7 +1523,7 @@ export default function UiDesignConfirmationPanel({
       <UiDesignTemplatePicker
         open={Boolean(templatePickerFor)}
         deferGeneration={Boolean(artifactView)}
-        templateId={templatePickerFor ? templateDraftIds[templatePickerFor] ||
+        templateId={templatePickerFor ? effectiveTemplateIds[templatePickerFor] ||
           pages.find((page) => page.pageId === templatePickerFor)?.template_id : undefined}
         onClose={() => setTemplatePickerFor(null)}
         onSelect={confirmTemplatePick}

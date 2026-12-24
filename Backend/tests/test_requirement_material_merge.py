@@ -106,6 +106,34 @@ class RequirementMaterialMergeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("材料识别结果", result.description)
         self.assertNotIn("UI 截图", result.description)
 
+    async def test_merge_forwards_html_interaction_facts_and_rejects_blank_fact(self) -> None:
+        """合并请求透传高确定性交互事实，空白事实项被严格 Pydantic 合同拒绝。"""
+        from pydantic import ValidationError
+
+        request = RequirementMaterialMergeRequest.model_validate({
+            "description": "保留用户目标。",
+            "materials": [{
+                "name": "排期台.html", "kind": "html",
+                "observations": "包含甘特图和右侧详情面板。", "visualNotes": "右侧栏默认隐藏",
+                "facts": [
+                    "甘特图色块 pointerdown 左键点击选中对应需求并展开右侧详情面板。",
+                    "双击色块打开排期段编辑弹窗。",
+                ],
+            }],
+        })
+        with patch(
+            "app.services.requirement_material_merge._stream_merge_text", new=AsyncMock(return_value=_POLISHED),
+        ) as stream:
+            await merge_requirement_materials(request, self.settings)
+        content = stream.await_args.args[1]
+        self.assertIn("展开右侧详情面板", content)
+        self.assertIn("双击色块打开排期段编辑弹窗", content)
+        with self.assertRaises(ValidationError):
+            RequirementMaterialMergeRequest.model_validate({
+                "description": "目标",
+                "materials": [{"name": "a.html", "kind": "html", "facts": ["   "]}],
+            })
+
     async def test_process_headings_and_empty_output_are_rejected(self) -> None:
         """材料元数据和空响应不能回填为需求描述。"""
         for text in (

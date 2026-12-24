@@ -1,9 +1,9 @@
 import { randomUUID } from '@ag-ui/client'
-import { isArtifactReference } from '../../../shared/workflowArtifactReference'
+import { hasSubstantiveArtifactReference, isArtifactReference } from '../../../shared/workflowArtifactReference'
 import type { ArtifactReference } from '../../../shared/workflowArtifactReference'
 import { createAgUiHttpAgent } from './authentication'
 
-export { isArtifactReference }
+export { hasSubstantiveArtifactReference, isArtifactReference }
 export type { ArtifactReference }
 
 const pendingReads = new Map<string, Promise<unknown>>()

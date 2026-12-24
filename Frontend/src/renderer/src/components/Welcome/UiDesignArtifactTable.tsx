@@ -1,4 +1,4 @@
-import { DownOutlined, EyeOutlined, LayoutOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { DownOutlined, EyeOutlined, LayoutOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Button, Select, Table, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useContext, useEffect, useRef, useState } from 'react'
@@ -43,6 +43,8 @@ type Props = {
   adjustingPageId?: string
   generationSlotsFull: boolean
   savingScreenshotBinding: boolean
+  /** 后端正在分析上传截图与各页面的默认参考关系，完成前暂锁表格选择与生成并给出加载态。 */
+  matchingDefaultScreenshots?: boolean
   stoppingPageIds: string[]
   iterationOrigins?: Record<string, UiDesignIterationOrigin>
   references?: MaterialReference[]
@@ -97,7 +99,7 @@ function actualDesignMode(page: PageDesign): DesignMode {
 /** 用 Ant Design 表格还原本地原型的五列设计清单，保留当前页面的真实操作。 */
 export default function UiDesignArtifactTable({
   pages, templates, templateDraftIds, activePageId, disabled = false, readOnly = false, actingPageIds, adjustingPageId,
-  generationSlotsFull, savingScreenshotBinding, stoppingPageIds, iterationOrigins, references,
+  generationSlotsFull, savingScreenshotBinding, matchingDefaultScreenshots = false, stoppingPageIds, iterationOrigins, references,
   onView, onSelectTemplate, onGenerateTemplate, onRegenerate, onRestore, onStop
 }: Props): ReactElement {
   const { materials, loading: materialsLoading, refresh } = useContext(DesignArtifactMaterialsContext)
@@ -111,7 +113,9 @@ export default function UiDesignArtifactTable({
   const mounted = useRef(true)
   const editable = useRef(false)
   editable.current = !disabled && !readOnly && Boolean(materialController?.current)
-  const busy = savingScreenshotBinding || Boolean(materialController?.loading || materialController?.savingPageId || uploadingPageId)
+  // 默认截图匹配与随后的页面绑定读取合并为同步中状态，防止用户操作瞬间被自动绑定覆盖。
+  const syncingReferences = Boolean(!readOnly && (matchingDefaultScreenshots || materialController?.loading))
+  const busy = savingScreenshotBinding || syncingReferences || Boolean(materialController?.savingPageId || uploadingPageId)
   const referenceMaterials = [...new Map([...materials.filter((material) => material.kind === 'image' || material.kind === 'html'),
     ...(materialController?.references || [])].map((material) => [material.materialId, material])).values()]
   const sourceReferences = [...referenceMaterials, ...(references || [])]
@@ -246,7 +250,9 @@ export default function UiDesignArtifactTable({
         ) : (
           <Button className={cx('ui-design-artifact-action', 'is-primary')} icon={<ReloadOutlined />}
             disabled={disabled || busy || generating || !isActionable(page) || referenceMissing || templateMissing || defaultMissing}
-            title={templateMissing ? '请先选择模板' : referenceMissing ? '请先保存本页参考材料或添加 UI 截图' :
+            title={syncingReferences
+              ? matchingDefaultScreenshots ? '正在分析上传截图与页面的匹配关系，请稍候…' : '正在读取页面参考绑定，请稍候…'
+              : templateMissing ? '请先选择模板' : referenceMissing ? '请先保存本页参考材料或添加 UI 截图' :
               defaultMissing ? '请先确认本页已清除参考材料绑定' : undefined}
             onClick={() => {
               if (disabled || readOnly || busy || generating || generationSlotsFull || !isActionable(page) || referenceMissing || templateMissing || defaultMissing) return
@@ -264,7 +270,7 @@ export default function UiDesignArtifactTable({
 
   const columns: ColumnsType<PageDesign> = [
     {
-      title: '页面', key: 'page', width: '19%',
+      title: '页面', key: 'page', width: '18%',
       render: (_value, page) => {
         const pageId = page.pageId || ''
         return <div className={cx('ui-design-artifact-page-cell')}>
@@ -276,7 +282,7 @@ export default function UiDesignArtifactTable({
       }
     },
     {
-      title: '生成方式', key: 'mode', width: '20%',
+      title: '生成方式', key: 'mode', width: 124,
       render: (_value, page) => {
         if (isDeleted(page) || (readOnly && page.status === 'skipped')) return <Text type="secondary">—</Text>
         const pageId = page.pageId || ''
@@ -290,7 +296,7 @@ export default function UiDesignArtifactTable({
           aria-label={`${page.name || pageId}的生成方式`}
           className={cx('ui-design-artifact-mode-select')}
           disabled={disabled || busy || generating || !isActionable(page)}
-          loading={materialsLoading}
+          loading={materialsLoading || syncingReferences}
           onChange={(value: DesignMode) => changeMode(page, value)}
           popupClassName={cx('ui-design-artifact-select-popup')}
           suffixIcon={<DownOutlined />}
@@ -322,9 +328,15 @@ export default function UiDesignArtifactTable({
         </Text>
         const selectedReference = fileDrafts[pageId] ? undefined : binding?.mode === 'images' || binding?.mode === 'materials'
           ? binding.primaryMaterialId || binding.materialIds[0] : undefined
+        const uploadingHere = uploadingPageId === pageId || materialController?.savingPageId === pageId
         const locked = disabled || busy || generating || !materialController?.current || !isActionable(page)
         return <div className={cx('ui-design-artifact-basis-cell')}>
-          {mode === 'default' ? <div className={cx('ui-design-artifact-reference-editor', 'ui-design-artifact-default-basis')}>
+          {syncingReferences && !page.code && !page.template_id ? (
+            <span role="status" className={cx('ui-design-artifact-matching-hint')}>
+              <LoadingOutlined spin />
+              {matchingDefaultScreenshots ? '正在匹配默认截图…' : '正在读取参考材料…'}
+            </span>
+          ) : mode === 'default' ? <div className={cx('ui-design-artifact-reference-editor', 'ui-design-artifact-default-basis')}>
             <Text className={cx('ui-design-artifact-source-text')}>-</Text>
             {materialController?.savingPageId === pageId ?
               <span role="status" className={cx('ui-design-artifact-reference-progress')}>正在清除参考材料…</span> : null}
@@ -338,7 +350,7 @@ export default function UiDesignArtifactTable({
               loading={materialsLoading || materialController?.loading}
               onChange={(materialId: string) => changeReference(pageId, materialId)}
               options={referenceMaterials.map((material) => ({ value: material.materialId, label: material.name }))}
-              placeholder={fileDrafts[pageId] ? '待上传 UI 截图' : '选择参考材料'}
+              placeholder={fileDrafts[pageId] ? (uploadingHere ? '正在识别 UI 截图…' : '待上传 UI 截图') : '选择参考材料'}
               popupClassName={cx('ui-design-artifact-select-popup')}
               dropdownRender={(menu) => <>{menu}<label className={cx('ui-design-artifact-add-image', locked && 'is-disabled')}>
                 <PlusOutlined /> 添加 UI 截图
@@ -350,9 +362,11 @@ export default function UiDesignArtifactTable({
               value={selectedReference}
             />
             {fileDrafts[pageId] ? <Text className={cx('ui-design-artifact-source-text')}>
-              待上传：{fileDrafts[pageId].name}（点击{page.code ? '换一换' : '生成'}时识别）
+              {uploadingHere
+                ? `正在识别：${fileDrafts[pageId].name}`
+                : `待上传：${fileDrafts[pageId].name}（点击${page.code ? '换一换' : '生成'}时识别）`}
             </Text> : null}
-            {materialController?.savingPageId === pageId || uploadingPageId === pageId ?
+            {uploadingHere ?
               <span role="status" className={cx('ui-design-artifact-reference-progress')}>
                 {materialController?.progress || '正在处理截图…'}
               </span> : null}
@@ -361,12 +375,12 @@ export default function UiDesignArtifactTable({
           </div> : <Button className={cx('ui-design-artifact-template-select')} icon={<LayoutOutlined />}
               disabled={disabled || busy || generating || templates.length === 0 || !isActionable(page)}
               onClick={() => onSelectTemplate(pageId)}>{templateName || '选模板'}</Button>}
-          {mode !== 'default' && !disabled && pageId ? <UiDesignScreenshotReferenceBadge pageId={pageId} /> : null}
+          {mode !== 'default' && !disabled && !syncingReferences && pageId ? <UiDesignScreenshotReferenceBadge pageId={pageId} /> : null}
         </div>
       }
     },
     {
-      title: '状态', key: 'status', width: 96,
+      title: '状态', key: 'status', width: 84,
       render: (_value, page) => {
         const pageId = page.pageId || ''
         const generating = actingPageIds.includes(pageId) || pageId === adjustingPageId ||
@@ -381,7 +395,7 @@ export default function UiDesignArtifactTable({
       }
     },
     {
-      title: '操作', key: 'actions', width: 210,
+      title: '操作', key: 'actions', width: 188, className: cx('ui-design-artifact-actions-col'),
       render: (_value, page) => renderActions(page, page.pageId || '')
     }
   ]

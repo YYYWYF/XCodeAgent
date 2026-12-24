@@ -162,10 +162,72 @@ def _missing_heading(lines: list[str], features: dict[str, str]) -> None:
             lines[item] = f"### 功能 `{key}` {name}{newline}" + lines[item]
 
 
+_PAGE_LEAD_INFO = re.compile(r"^[-+*]\s+(?:信息|复用信息)(?=\s|$)")
+
+
+def _relocate_page_lead_info(lines: list[str]) -> None:
+    """将首稿中误写在 `## 页面` 与首个 `### 功能` 之间的全页级 `- 信息` 归位到首个功能下。
+
+    仅在页面已存在页面目标段落且全部前置列表项都是纯展示 `- 信息`/`- 复用信息` 时移动，
+    绝不猜测 `- 操作`/`- 跳转` 的功能归属，保留原文、编号和行尾换行符不变。
+    """
+    in_pages = False
+    page_ranges: list[tuple[int, int]] = []
+    current_start: int | None = None
+    for idx, line in enumerate(lines):
+        if line.startswith("# "):
+            if current_start is not None:
+                page_ranges.append((current_start, idx))
+                current_start = None
+            in_pages = marker_label(line[2:]) == "页面规划"
+        elif in_pages and line.startswith("## "):
+            if current_start is not None:
+                page_ranges.append((current_start, idx))
+            current_start = idx
+    if current_start is not None:
+        page_ranges.append((current_start, len(lines)))
+
+    # 倒序处理各页面块，避免索引偏移相互影响。
+    for start, end in reversed(page_ranges):
+        first_feature = next((i for i in range(start + 1, end) if lines[i].startswith("### ")), None)
+        if first_feature is None:
+            continue
+        has_goal = False
+        first_list: int | None = None
+        for i in range(start + 1, first_feature):
+            stripped = lines[i].strip()
+            if not stripped:
+                continue
+            if re.match(r"^(?:[-+*]|\d+[.)])\s", stripped):
+                first_list = i
+                break
+            has_goal = True
+        if not has_goal or first_list is None:
+            continue
+        lead_indices: list[int] = []
+        valid = True
+        for i in range(first_list, first_feature):
+            raw = lines[i]
+            if not raw.strip():
+                continue
+            if raw[0].isspace() or not _PAGE_LEAD_INFO.match(raw):
+                valid = False
+                break
+            lead_indices.append(i)
+        if not valid or not lead_indices:
+            continue
+        moved = [lines[i] for i in lead_indices]
+        for i in reversed(lead_indices):
+            del lines[i]
+        insert_at = first_feature - len(lead_indices) + 1
+        lines[insert_at:insert_at] = moved
+
+
 def assemble_prd(text: str, *, first: bool = True, generic: bool = False) -> str:
     """从同稿唯一功能定义补充页内标题，限于结构位置消除 ID 加粗和有序步骤的排版差异。"""
     lines = text.splitlines(keepends=True)
     if first:
+        _relocate_page_lead_info(lines)
         catalog = prepare_catalog(lines, generic=generic)
         lines = expand_actions(lines, catalog)
     section, features, roles = "", {}, set()

@@ -479,6 +479,146 @@ class AutoFixImportsTests(unittest.TestCase):
         self.assertEqual(fixed, code)
         self.assertEqual(unresolved, [])
 
+    def test_rewrites_hallucinated_icon_suffix_and_imports_canonical_icon(self) -> None:
+        """模型常见幻觉后缀（如 SearchOutlinedIcon）自动纠正为 SearchOutlined 并补齐导入。"""
+
+        code = (
+            "import React from 'react';\n"
+            "const X = () => <div><SearchOutlinedIcon /></div>;\n"
+            "export default X;\n"
+        )
+        fixed, unresolved = _auto_fix_missing_imports(code)
+        self.assertEqual(unresolved, [])
+        self.assertIn("import { SearchOutlined } from '@ant-design/icons';", fixed)
+        self.assertIn("<SearchOutlined />", fixed)
+        self.assertNotIn("SearchOutlinedIcon", fixed)
+
+    def test_validate_page_code_aggregates_import_and_boundary_errors_together(self) -> None:
+        """单次校验同时汇总未定义组件与 ProductPlan 边界问题，避免首轮修复漏修边界错误。"""
+
+        from app.services.ui_design_generator import validate_page_code
+
+        page = {
+            "pageId": "schedule",
+            "information_items": [{"itemId": "info_1"}],
+            "actions": [{"actionId": "open_approval_records"}],
+        }
+        code = (
+            "import React from 'react';\n"
+            "import { Button } from 'antd';\n"
+            "const Schedule = () => <div><UnknownWidget /><Button>审批记录</Button></div>;\n"
+            "export default Schedule;\n"
+        )
+        ok, err = validate_page_code("", code, page)
+        self.assertFalse(ok)
+        self.assertIn("UnknownWidget", err)
+        self.assertIn("open_approval_records", err)
+        self.assertIn("info_1", err)
+        self.assertIn("L3 <Button>", err)
+
+    def test_converging_boundary_repair_gets_one_bonus_finishing_pass(self) -> None:
+        """首轮修复使 ProductPlan 边界缺口明显收敛时放行 1 次收尾修复，未收敛则按原上限停止。"""
+
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        from app.services.ui_design_generator import _boundary_error_weight, generate_page_react_code
+
+        err_many = (
+            "UI 设计稿越过或遗漏了 ProductPlan 产品事实边界：\n"
+            "- 业务操作标记必须与 ProductPlan actions 完全一致（缺少：['a1', 'a2', 'a3']；越界：无）。\n"
+            "- 业务信息标记必须与 ProductPlan information_items 完全一致（缺少：['info_1', 'info_2']；越界：无）。"
+        )
+        err_few = (
+            "UI 设计稿越过或遗漏了 ProductPlan 产品事实边界：\n"
+            "- 业务信息标记必须与 ProductPlan information_items 完全一致（缺少：['info_2']；越界：无）。"
+        )
+        self.assertGreater(_boundary_error_weight(err_many) or 0, _boundary_error_weight(err_few) or 0)
+        self.assertIsNone(_boundary_error_weight("语法错误"))
+
+        settings = SimpleNamespace(ui_design_max_tokens=32768, ui_design_max_retries=1)
+        fake_code = "import React from 'react';\nconst P = () => <div />;\nexport default P;\n"
+        fake_chunk = SimpleNamespace(content=fake_code)
+        fake_model = MagicMock()
+        fake_model.stream.side_effect = [[fake_chunk], [fake_chunk], [fake_chunk]]
+        with patch("app.services.ui_design_generator.Settings.from_env", return_value=settings), \
+             patch("app.services.ui_design_generator._create_ui_design_model", return_value=fake_model), \
+             patch("app.services.ui_design_generator.validate_page_code", side_effect=[
+                 (False, err_many), (False, err_few), (True, ""),
+             ]):
+            result = generate_page_react_code({"pageId": "p", "name": "页"}, "P", "")
+        self.assertIn("export default P", result)
+        self.assertEqual(fake_model.stream.call_count, 3)
+
+    def test_typescript_generics_and_dom_types_not_flagged_as_undefined_jsx(self) -> None:
+        """useRef<HTMLDivElement>、useState<Set<string>> 等 TS 泛型参数不得误判为未导入 JSX 组件。"""
+
+        from app.services.ui_design_generator import _find_undefined_refs
+
+        code = (
+            "import React, { useRef, useState } from 'react';\n"
+            "import { ProDescriptions } from '@ant-design/pro-components';\n"
+            "const deepClone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));\n"
+            "const pickKey = <T extends Record<string, unknown>, K = string>(obj: T) => obj;\n"
+            "const Board = () => {\n"
+            "  const scrollRef = useRef<HTMLDivElement>(null);\n"
+            "  const [ids] = useState<Set<string>>(new Set());\n"
+            "  const mapRef = useRef<Record<string, CustomRow> | null>(null);\n"
+            "  return <div ref={scrollRef}>{deepClone(1)}{pickKey({})}<ProDescriptions<CustomRow> /><UnknownWidget /></div>;\n"
+            "};\n"
+            "export default Board;\n"
+        )
+        self.assertEqual(_find_undefined_refs(code), ["UnknownWidget"])
+
+    def test_page_brief_and_repair_prompt_highlight_missing_binding_checklist(self) -> None:
+        """复杂页面提示词带紧凑必填 ID 清单，修复提示词展开缺失项中文说明便于逐项补齐。"""
+
+        from app.services.ui_design_generator import _build_repair_prompt, _page_brief
+
+        page = {
+            "pageId": "board",
+            "name": "排期总表",
+            "information_items": [{"itemId": "info_31", "label": "封网提示", "description": "封网期间不可上线"}],
+            "actions": [{"actionId": "open_drawer", "name": "打开抽屉", "description": "单击任务条展开右侧抽屉"}],
+        }
+        brief = _page_brief(page)
+        self.assertIn("MANDATORY static binding checklist", brief)
+        self.assertIn("info_31", brief)
+        self.assertIn("open_drawer", brief)
+
+        repair = _build_repair_prompt(
+            page,
+            "Board",
+            "const Board = () => <div />; export default Board;",
+            ["缺少：['info_31', 'open_drawer']"],
+        )
+        self.assertIn("MISSING BINDINGS DETAILS", repair)
+        self.assertIn("封网提示", repair)
+        self.assertIn("单击任务条展开右侧抽屉", repair)
+
+    def test_extract_tsx_preserves_multiline_imports_with_multiple_names_per_line(self) -> None:
+        """多行 import 块单行含多个逗号分隔导入或块间注释时，提取代码不得截断头部 import。"""
+
+        from app.services.ui_design_generator import _extract_tsx_code
+
+        raw = (
+            "import React, { useMemo, useState } from 'react';\n"
+            "import {\n"
+            "  Button, Card, Col, Row, Typography,\n"
+            "} from 'antd';\n"
+            "// 图标导入\n"
+            "import {\n"
+            "  UndoOutlined, RollbackOutlined, HistoryOutlined,\n"
+            "} from '@ant-design/icons';\n"
+            "import { ProCard, type ProColumns } from '@ant-design/pro-components';\n"
+            "\n"
+            "const Board = () => <ProCard><Button icon={<UndoOutlined />} /></ProCard>;\n"
+            "export default Board;\n"
+        )
+        extracted = _extract_tsx_code(raw)
+        self.assertTrue(extracted.startswith("import React, { useMemo, useState } from 'react';"))
+        self.assertIn("UndoOutlined, RollbackOutlined, HistoryOutlined", extracted)
+        self.assertIn("export default Board;", extracted)
+
 
 if __name__ == "__main__":
     unittest.main()

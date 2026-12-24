@@ -35,7 +35,11 @@ from app.services.product_plan import (
     require_current_product_plan,
 )
 from app.services.requirement_material_images import read_ui_reference_images
-from app.services.requirement_materials import visual_references_by_page
+from app.services.requirement_material_matching import apply_default_screenshot_bindings
+from app.services.requirement_materials import (
+    list_unbound_screenshot_matching_inputs,
+    visual_references_by_page,
+)
 from app.services.ui_design_generation_pool import (
     UI_DESIGN_STATUS_GENERATING,
     UI_DESIGN_STATUS_QUEUED,
@@ -1044,6 +1048,7 @@ async def ui_confirmation(state: ProjectState) -> dict:
         if ui_designs is None:
             ui_designs = await _build_pending_ui_designs(state)
         _persist_ui_designs(state, ui_designs)
+        await _prepare_default_screenshot_bindings(state, ui_designs)
         return {
             "phase": "ui_confirmation",
             "status": "requires_user_input",
@@ -1147,6 +1152,7 @@ async def ui_confirmation(state: ProjectState) -> dict:
     # "换一换"后才产生设计稿（经 ui_design_action 单页动作路径回填）。
     ui_designs = await _build_pending_ui_designs(state)
     _persist_ui_designs(state, ui_designs)
+    await _prepare_default_screenshot_bindings(state, ui_designs)
     updated_product_plan = None
     if (state.get("design_conversation_target") == "ui_confirmation"
             and interaction_action == "ui_action" and isinstance(action, dict)
@@ -1162,6 +1168,45 @@ async def ui_confirmation(state: ProjectState) -> dict:
         **({"product_plan": updated_product_plan} if updated_product_plan is not None else {}),
         "timeline": ["ui_confirmation"],
     }
+
+
+async def _prepare_default_screenshot_bindings(state: ProjectState, ui_designs: dict[str, Any]) -> None:
+    """首次进入或上游变更后，仅对尚无设计稿且未设绑定的待生成页尝试匹配截图，失败不阻断设计阶段。"""
+
+    if state.get("workflow_scope") != "application_planning":
+        return
+    workspace = workspace_root(state)
+    thread_id = str(state.get("active_thread_id") or "")
+    pages = _page_list(state)
+    deleted_ids = _deleted_page_ids(state)
+    if not thread_id or not pages:
+        return
+    design_pages = [item for item in (ui_designs.get("pages") or []) if isinstance(item, dict)]
+    pending_ids = {
+        _page_id(item) for item in design_pages
+        if _page_id(item)
+        and item.get("status") == "pending"
+        and not item.get("code")
+        and not item.get("template_id")
+    }
+    if not pending_ids:
+        return
+    candidate_pages = [page for page in pages if _page_id(page) in pending_ids]
+    try:
+        unbound, images = list_unbound_screenshot_matching_inputs(workspace, thread_id, candidate_pages, deleted_ids)
+    except (OSError, ValueError):
+        return
+    if not unbound or not images:
+        return
+    ready_count = sum(1 for item in design_pages if item.get("status") == "confirmed")
+    _emit_progress(
+        "正在分析上传截图与页面的默认参考关系…",
+        ready=ready_count,
+        total=len(design_pages),
+        pages=design_pages,
+        matching_screenshots=True,
+    )
+    await asyncio.to_thread(apply_default_screenshot_bindings, workspace, thread_id, candidate_pages, deleted_ids)
 
 
 def _persist_ui_designs(state: ProjectState, ui_designs: dict[str, Any]) -> None:

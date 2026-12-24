@@ -18,6 +18,8 @@ export type RequirementMergeMaterial = {
   observations: string
   visualNotes: string
   issues?: string[]
+  /** 已核实的事实级细节（不含推断），用于在合并时保留 HTML 交互触发链等关键事实。 */
+  facts?: string[]
 }
 
 export type RequirementMaterialMergeResult = {

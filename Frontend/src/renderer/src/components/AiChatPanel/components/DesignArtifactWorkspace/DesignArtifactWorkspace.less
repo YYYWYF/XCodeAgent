@@ -173,8 +173,16 @@
     flex: 1 1 auto;
     overflow: hidden;
   }
-  .@{class-prefix}-doc-panel.@{class-prefix}-empty-state { flex: 1 1 0; }
-  .@{class-prefix}-doc-panel.@{class-prefix}-empty-state .@{class-prefix}-doc-panel-stage {
+  // 空态、生成/加载态与读取失败态均撑满剩余可视高度并居中展示，避免卡片下方出现大截留白。
+  .@{class-prefix}-doc-panel.@{class-prefix}-empty-state,
+  .@{class-prefix}-doc-panel.@{class-prefix}-loading-state,
+  .@{class-prefix}-doc-panel.@{class-prefix}-error-state {
+    flex: 1 1 0;
+    min-height: 260px;
+  }
+  .@{class-prefix}-doc-panel.@{class-prefix}-empty-state .@{class-prefix}-doc-panel-stage,
+  .@{class-prefix}-doc-panel.@{class-prefix}-loading-state .@{class-prefix}-doc-panel-stage,
+  .@{class-prefix}-doc-panel.@{class-prefix}-error-state .@{class-prefix}-doc-panel-stage {
     flex: 1 1 auto;
     overflow: auto;
   }

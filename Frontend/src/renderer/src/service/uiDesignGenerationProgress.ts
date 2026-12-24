@@ -1,11 +1,13 @@
 import type { WorkflowEvent } from '../typings'
 
-/** 一次设计稿生成进度：最新文案 + 当前正在生成的那一页。 */
+/** 一次设计稿生成进度：最新文案、当前正在生成的那一页以及是否处于默认截图匹配中。 */
 export type UiDesignGenerationProgress = {
   /** 后端写好的进度文案，如「正在调整设计稿（第 1/2 页）：概览页」。 */
   message: string
   /** 当前正在生成的那一页；该页已收尾、或后端未报出具体页时为 undefined。 */
   pageId?: string
+  /** 首次进入或修订重开 UI 阶段时，后端是否正在分析上传截图与页面的默认参考关系。 */
+  matchingScreenshots?: boolean
 }
 
 /** UI 确认节点名：只有它的进度与本卡片相关。 */
@@ -36,6 +38,8 @@ export function uiDesignGenerationProgress(
   let started: { pageId: string; ready: number } | undefined
   /** 已见到的最大 ready，用来判断 started 是否已经收尾。 */
   let maxReady = -1
+  /** 最新一条 ui_confirmation 进度事件是否仍处于默认截图匹配阶段。 */
+  let matchingScreenshots = false
 
   for (const event of events || []) {
     if (event.type !== 'workflow.node.progress') continue
@@ -47,11 +51,12 @@ export function uiDesignGenerationProgress(
     // 也不要拼出一个匹配不上任何行的假 id 去点亮某一页。
     const pageId = typeof detail.pageId === 'string' ? detail.pageId.trim() : ''
     if (pageId) started = { pageId, ready }
+    matchingScreenshots = detail.matchingScreenshots === true
     if (event.message) message = event.message
   }
 
-  if (!message && !started) return undefined
+  if (!message && !started && !matchingScreenshots) return undefined
   // 该页已经收尾（后续进度把 ready 推得更大）→ 不再算作生成中，避免收尾那一瞬还挂着。
   const pageId = started && maxReady <= started.ready ? started.pageId : undefined
-  return { message, pageId }
+  return { message, pageId, ...(matchingScreenshots ? { matchingScreenshots: true } : {}) }
 }

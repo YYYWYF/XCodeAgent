@@ -70,12 +70,23 @@
   .@{class-prefix}-ui-design-card-meta { display: none; }
   .@{class-prefix}-ui-design-card-actions { flex-wrap: wrap; }
   .@{class-prefix}-ui-design-card-preview {
+    display: flex;
+    flex-direction: column;
+    // 明确给出高度，使子级 DesignRenderer 的 100% 高度完整撑满容器，避免底部露出空三边内阴影框。
+    height: 460px;
     min-height: 460px;
     flex: 0 0 auto;
-    border-color: var(--wb-border-strong);
+    border: 1px solid var(--wb-border-strong);
     border-radius: 10px;
     background: var(--wb-canvas);
-    box-shadow: inset 0 0 0 1px var(--wb-border-soft);
+    box-shadow: none;
+
+    > .@{class-prefix}-design-renderer-wrap,
+    > .@{class-prefix}-ui-design-card-empty,
+    > .@{class-prefix}-ui-design-card-loading {
+      flex: 1 1 auto;
+      min-height: 0;
+    }
   }
 
   // 单页未生成、生成中与失败引导共用主题化表面，不再使用固定浅色和灰色图标。
@@ -119,9 +130,65 @@
     gap: 10px;
     margin-top: 10px;
 
-    .ant-btn { height: 36px; padding: 0 16px; border-radius: 8px; box-shadow: none; }
-    .ant-btn-primary { border-color: var(--wb-accent); background: var(--wb-accent); }
-    .ant-btn-primary:hover:not(:disabled) { border-color: var(--wb-accent-hover); background: var(--wb-accent-hover); }
+    .ant-btn {
+      height: 36px;
+      padding: 0 16px;
+      border-radius: 8px;
+      box-shadow: none;
+    }
+    .ant-btn:not(.ant-btn-primary) {
+      color: var(--wb-text);
+      border-color: var(--wb-border-strong);
+      background: var(--wb-surface);
+
+      &:hover:not(:disabled),
+      &:focus:not(:disabled) {
+        color: var(--wb-accent);
+        border-color: var(--wb-accent-border);
+        background: var(--wb-accent-soft);
+      }
+      &:focus-visible {
+        outline: 2px solid var(--wb-accent-border);
+        outline-offset: 2px;
+      }
+      &:disabled,
+      &:disabled:hover,
+      &:disabled:focus {
+        color: var(--wb-text-secondary);
+        border-color: var(--wb-border);
+        background: var(--wb-surface-subtle);
+      }
+    }
+    .ant-btn-primary:not(:disabled) {
+      color: var(--wb-canvas);
+      border-color: var(--wb-accent);
+      background: var(--wb-accent);
+
+      &:hover,
+      &:focus {
+        color: var(--wb-canvas);
+        border-color: var(--wb-accent-hover);
+        background: var(--wb-accent-hover);
+      }
+      &:active {
+        color: var(--wb-canvas);
+        border-color: var(--wb-accent-active);
+        background: var(--wb-accent-active);
+      }
+      &:focus-visible {
+        outline: 2px solid var(--wb-accent-border);
+        outline-offset: 2px;
+      }
+    }
+    // 禁用态不得保留亮紫实底，避免 Ant Design 禁用灰字与紫底撞色导致文字难以辨认。
+    .ant-btn-primary:disabled,
+    .ant-btn-primary:disabled:hover,
+    .ant-btn-primary:disabled:focus {
+      color: var(--wb-text-secondary);
+      border-color: var(--wb-border-strong);
+      background: var(--wb-surface-subtle);
+      box-shadow: none;
+    }
   }
   .@{class-prefix}-ui-design-card-empty.@{class-prefix}-is-failed .@{class-prefix}-ui-design-card-empty-icon {
     border-color: color-mix(in srgb, var(--wb-danger) 34%, var(--wb-border));

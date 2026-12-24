@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement, type ComponentProps } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
-import { Button, Input, Modal, Select, Typography } from 'antd'
+import { Button, Input, Modal, Select, Table, Typography } from 'antd'
 import UiDesignConfirmationPanel from '../src/renderer/src/components/Welcome/UiDesignConfirmationPanel'
 import UiDesignArtifactTable from '../src/renderer/src/components/Welcome/UiDesignArtifactTable'
+import UiDesignTemplatePicker from '../src/renderer/src/components/Welcome/UiDesignTemplatePicker'
 import { DesignArtifactMaterialsContext } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactMaterials'
 import WorkflowRunCard from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard'
 import { WorkbenchPhaseContext } from '../src/renderer/src/context/workbenchPhaseState'
@@ -410,6 +411,8 @@ test('新增 UI 截图在点击生成时先保存识别结果再提交本页生�
   const pageBindings: RequirementMaterialBinding[] = [{
     pageId: 'page-a', mode: 'images', materialIds: [materialId], primaryMaterialId: materialId
   }]
+  let releaseUpload!: () => void
+  const uploadGate = new Promise<void>((resolve) => { releaseUpload = resolve })
   try {
     /** 用真实表格串起新增截图保存、材料刷新和本页生成回调。 */
     const view = () => createElement(DesignArtifactMaterialsContext.Provider, {
@@ -418,6 +421,7 @@ test('新增 UI 截图在点击生成时先保存识别结果再提交本页生�
       current: true, references: [], pageBindings: [], retry: () => {}, setBinding: () => {},
       addImage: async (file: File, pageId: string) => {
         calls.push(`save:${file.name}:${pageId}`)
+        await uploadGate
         return { references: [reference], pageBindings }
       }
     } }, createElement(UiDesignArtifactTable, {
@@ -436,10 +440,19 @@ test('新增 UI 截图在点击生成时先保存识别结果再提交本页生�
     const file = new File([new Uint8Array([1, 2, 3])], '新增.png', { type: 'image/png' })
     await act(async () => { input.props.onChange({ currentTarget: { files: [file], value: 'selected' } }) })
     await act(async () => { dropdownRoot!.unmount() })
+    assert.match(JSON.stringify(root!.toJSON()), /待上传：新增\.png/)
     const generate = root!.root.findAllByType(Button).find((button) => button.props.children === '生成')
     assert.ok(generate)
     await act(async () => {
       generate.props.onClick()
+      await Promise.resolve()
+    })
+    const inFlightMarkup = JSON.stringify(root!.toJSON())
+    assert.match(inFlightMarkup, /正在识别：新增\.png/, '点击生成开始识别后应显示正在识别，不再显示待上传')
+    assert.doesNotMatch(inFlightMarkup, /待上传：新增\.png/)
+    assert.equal(root!.root.findAllByType(Select)[1].props.placeholder, '正在识别 UI 截图…')
+    await act(async () => {
+      releaseUpload()
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -565,6 +578,57 @@ test('产物单页严格使用展示 pageId，中央不重复推进且原确认�
   })
 })
 
+test('单页空态未选模板时生成按钮可直接按默认方式生成', async () => {
+  await withPanel(async ({ root, render, submissions }) => {
+    const pages = [{ pageId: 'greeting', name: '问候展示页', status: 'pending' }]
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: { pageId: 'greeting' } })
+    const emptyActions = root().root.find((node) => node.type === 'div' && String(node.props.className).endsWith('ui-design-card-empty-actions'))
+    const generate = emptyActions.findAllByType(Button).find((button) => button.props.children === '生成')!
+    assert.equal(generate.props.disabled, false, '未选模板时单页空态也允许直接按默认方式生成')
+    await act(async () => { generate.props.onClick() })
+    assert.equal(submissions.length, 1)
+    assert.deepEqual(submissions[0].ui_design_action, { action: 'regenerate', pageId: 'greeting' })
+  })
+})
+
+test('设计清单未提交的模板草稿切换至单页后自动失效，已生效的模板在清单与单页保持一致', async () => {
+  await withPanel(async ({ root, render, submissions }) => {
+    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class {} })
+    const pendingPages = [{ pageId: 'greeting', name: '问候展示页', status: 'pending' }]
+    // 1. 先在设计清单切到模板模式并挑选模板，但不点击生成。
+    await render(pendingPages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: {} })
+    const modeSelect = root().root.findAllByType(Select).find((item) => item.props['aria-label'] === '问候展示页的生成方式')!
+    await act(async () => { modeSelect.props.onChange('template') })
+    const pickBtn = root().root.findAllByType(Button).find((button) => button.props.children === '选模板')!
+    await act(async () => { pickBtn.props.onClick() })
+    const picker = root().root.findAllByType(Modal).find((modal) => modal.props.open)
+    assert.ok(picker, '应打开模板选择弹窗')
+    // 点击第一张模板卡片的「选择」按钮，再点底部「确定」保存草稿（不点生成）。
+    const selectBtn = picker!.findAllByType(Button).find((button) => button.props.children === '选择')!
+    assert.ok(selectBtn, '每张模板卡片应有独立的选择按钮')
+    await act(async () => { selectBtn.props.onClick() })
+    assert.equal(root().root.findAllByType(Modal).some((modal) => modal.props.open), true, '点击选择按钮不立即关闭弹窗')
+    const okBtn = root().root.findAllByType(Modal).find((modal) => modal.props.open)!
+      .findAllByType(Button).find((button) => button.props.children === '确定')!
+    await act(async () => { okBtn.props.onClick() })
+    assert.equal(submissions.length, 0, '确定模板仅暂存草稿，不直接生成')
+    assert.equal(root().root.findAllByType(Button).some((button) => button.props.children === '选模板'), false,
+      '在清单页内选完模板后当前行应先回显所选模板名')
+
+    // 2. 未点生成即切到左侧「问候展示页」，未提交模板草稿应失效，按钮仍显示「选模板」。
+    await render(pendingPages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: { pageId: 'greeting' } })
+    const emptyActions = root().root.find((node) => node.type === 'div' && String(node.props.className).endsWith('ui-design-card-empty-actions'))
+    const templateButton = emptyActions.findAllByType(Button)[0]
+    assert.equal(templateButton.props.children, '选模板', '未点击生成时切换页面不能带入清单里的未提交模板草稿')
+
+    // 3. 模板实际生效（后端写入 template_id）后，设计清单和单页都展示该模板名。
+    const persistedPages = [{ pageId: 'greeting', name: '问候展示页', status: 'pending', template_id: 'multi-form' }] as unknown as Page[]
+    await render(persistedPages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: { pageId: 'greeting' } })
+    const syncedActions = root().root.find((node) => node.type === 'div' && String(node.props.className).endsWith('ui-design-card-empty-actions'))
+    assert.notEqual(syncedActions.findAllByType(Button)[0].props.children, '选模板', '已生效模板应在单页显示具体模板名称')
+  })
+})
+
 test('失效单页展示明确空态而不退回第一页，非嵌入消费者保留原锚点', async () => {
   await withPanel(async ({ root, render, submissions }) => {
     const pages = [{ pageId: 'a', name: '页面甲', status: 'pending' }]
@@ -589,8 +653,12 @@ test('单页设计稿可从标题栏放大和缩小，预览不提交任何动�
       .filter((label) => ['换一换', '放大'].includes(String(label))), ['换一换', '放大'],
     '换一换位于放大左侧，卡片内不再重复操作')
     assert.equal(root().root.findAllByType(Button).filter((button) => button.props.children === '换一换').length, 1)
+    const regenerateBtn = heading.findAllByType(Button).find((button) => button.props.children === '换一换')!
     const expand = root().root.findAllByType(Button).find((button) => button.props.children === '放大')
     assert.ok(expand, '单页标题区提供放大入口')
+    assert.match(String(regenerateBtn.props.className), /ui-design-artifact-regenerate-btn/, '换一换使用强调样式类')
+    assert.match(String(expand.props.className), /ui-design-preview-fullscreen-btn/, '放大使用轻量视觉工具样式类')
+    assert.notEqual(regenerateBtn.props.className, expand.props.className, '换一换与放大按钮应区分视觉权重')
     await act(async () => { expand.props.onClick() })
     const fullscreen = root().root.findAllByType(Modal).find((modal) =>
       String(modal.props.wrapClassName).includes('ui-design-fullscreen-modal'))
@@ -683,6 +751,108 @@ test('排队、生成及停止未完成时禁止下一步，停止完成后可�
   })
 })
 
+test('设计清单表格固定右侧操作列并收紧最小宽度，抽屉展开时操作列无需横向拖动即可见', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      root = create(
+        <UiDesignArtifactTable
+          pages={[{ pageId: 'home', name: '首页', status: 'pending' }]}
+          templates={[]}
+          templateDraftIds={{}}
+          actingPageIds={[]}
+          generationSlotsFull={false}
+          savingScreenshotBinding={false}
+          stoppingPageIds={[]}
+          onView={() => {}}
+          onSelectTemplate={() => {}}
+          onGenerateTemplate={() => {}}
+          onRegenerate={() => {}}
+          onStop={() => {}}
+        />
+      )
+    })
+    const table = root!.root.findByType(Table)
+    const columns = table.props.columns as Array<{ key?: string; className?: string; width?: number | string }>
+    const actionsColumn = columns.find((column) => column.key === 'actions')
+    assert.ok(actionsColumn)
+    assert.match(String(actionsColumn.className), /ui-design-artifact-actions-col/, '操作列带右侧粘性固定样式类')
+    assert.ok(Number(actionsColumn.width) <= 190)
+    const actionCells = root!.root.findAll((node) => (node.type === 'th' || node.type === 'td') &&
+      String(node.props.className || '').includes('ui-design-artifact-actions-col'))
+    assert.equal(actionCells.length, 2, '表头与数据行的操作单元格均应用粘性固定样式类')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('模板选择弹窗点击图片才放大预览、点击空白处退出，卡片内按钮选中后由底部确定或取消收口', async () => {
+  const restore = installRendererDom()
+  const selected: string[] = []
+  let closed = 0
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      root = create(
+        <UiDesignTemplatePicker open deferGeneration onSelect={(id) => { selected.push(id) }} onClose={() => { closed += 1 }} />
+      )
+    })
+    const modal = root!.root.findByType(Modal)
+    // 1. 卡片自身不绑定 onClick，复制介绍文案不会误选或关闭弹窗。
+    const cards = modal.findAll((node) => node.type === 'div' && String(node.props.className || '').includes('ui-design-template-card') &&
+      !String(node.props.className || '').includes('ui-design-template-cards') &&
+      !String(node.props.className || '').includes('ui-design-template-card-'))
+    assert.ok(cards.length > 0)
+    for (const card of cards) assert.equal(card.props.onClick, undefined, '卡片整体不绑定点击选中，允许自由复制文案')
+
+    // 2. 缩略图不绑定悬浮放大；点击预览图才打开放大浮层，点图本身不关闭、点空白处关闭。
+    const thumbButtons = modal.findAll((node) => node.type === 'button' &&
+      String(node.props.className || '').includes('ui-design-template-thumb-button'))
+    assert.ok(thumbButtons.length > 0)
+    assert.equal(thumbButtons[0].props.onMouseEnter, undefined, '鼠标悬停缩略图不应自动放大预览')
+    await act(async () => { thumbButtons[0].props.onClick() })
+    const zoom = () => root!.root.findAll((node) => node.type === 'div' &&
+      String(node.props.className || '').includes('ui-design-template-image-zoom'))
+    assert.equal(zoom().length, 1, '点击预览图应展示大图浮层')
+    let stopped = false
+    await act(async () => { zoom()[0].findByType('img').props.onClick({ stopPropagation: () => { stopped = true } }) })
+    assert.equal(stopped, true)
+    assert.equal(zoom().length, 1, '点击大图本身不退出放大预览')
+    await act(async () => { zoom()[0].props.onClick() })
+    assert.equal(zoom().length, 0, '点击空白背景应退出放大预览')
+    assert.equal(closed, 0, '退出放大预览不关闭模板弹窗')
+
+    // 3. 未选择模板时底部「确定」按钮禁用；点「选择」后变为「已选择」且不关闭弹窗，点「确定」才提交。
+    const okButton = () => modal.findAllByType(Button).find((button) => button.props.children === '确定')!
+    const cancelButton = () => modal.findAllByType(Button).find((button) => button.props.children === '取消')!
+    assert.equal(okButton().props.disabled, true, '未选中任何模板时禁用确定按钮')
+    const firstSelect = modal.findAllByType(Button).find((button) => button.props.children === '选择')!
+    await act(async () => { firstSelect.props.onClick() })
+    assert.equal(selected.length, 0, '点击卡片选择按钮不应立即提交或关闭弹窗')
+    assert.equal(closed, 0)
+    assert.ok(modal.findAllByType(Button).some((button) => button.props.children === '已选择'))
+    assert.equal(okButton().props.disabled, false)
+
+    // 4. 点击底部「取消」或右上角关闭（onCancel）均不提交模板。
+    await act(async () => { cancelButton().props.onClick() })
+    assert.equal(closed, 1)
+    assert.equal(selected.length, 0)
+    await act(async () => { modal.props.onCancel() })
+    assert.equal(closed, 2)
+    assert.equal(selected.length, 0)
+
+    // 5. 点击底部「确定」才回传当前选中的模板。
+    await act(async () => { okButton().props.onClick() })
+    assert.equal(selected.length, 1)
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
 test('连续提交三个页面，后两页在首个入队回执后提交，第四页等待空位', async () => {
   await withPanel(async ({ root, render, submissions }) => {
     const pages = ['a', 'b', 'c', 'd'].map((pageId) => ({ pageId, name: pageId, status: 'pending' }))
@@ -715,6 +885,56 @@ test('连续提交三个页面，后两页在首个入队回执后提交，第�
     assert.equal(Boolean(buttons(root(), 'ui-design-action-btn-regenerate').at(-1)!.props.disabled), false,
       '任一页生成完成后，第四页立即获得空位')
   })
+})
+
+test('默认截图匹配与绑定读取期间展示顶部状态条和单元格加载态，并锁定生成方式与生成按钮', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  try {
+    const { Select } = await import('antd')
+    const { uiDesignGenerationProgress } = await import('../src/renderer/src/service/uiDesignGenerationProgress')
+    const progress = uiDesignGenerationProgress([
+      {
+        type: 'workflow.node.progress',
+        nodeName: 'ui_confirmation',
+        status: 'running',
+        message: '正在分析上传截图与页面的默认参考关系…',
+        data: { phase: 'ui_confirmation', detail: { ready: 0, total: 2, matchingScreenshots: true } }
+      }
+    ])
+    assert.equal(progress?.matchingScreenshots, true)
+    assert.equal(progress?.message, '正在分析上传截图与页面的默认参考关系…')
+
+    await act(async () => {
+      root = create(
+        <UiDesignArtifactTable
+          pages={[{ pageId: 'schedule', name: '研发人员排期总表', status: 'pending' }]}
+          templates={[]}
+          templateDraftIds={{}}
+          actingPageIds={[]}
+          generationSlotsFull={false}
+          savingScreenshotBinding={false}
+          matchingDefaultScreenshots={true}
+          stoppingPageIds={[]}
+          onView={() => {}}
+          onSelectTemplate={() => {}}
+          onGenerateTemplate={() => {}}
+          onRegenerate={() => {}}
+          onStop={() => {}}
+        />
+      )
+    })
+    const html = JSON.stringify(root!.toJSON())
+    assert.match(html, /正在匹配默认截图…/, '匹配期间单元格展示明确加载文案而非空白短横线')
+    const modeSelect = root!.root.findByType(Select)
+    assert.equal(modeSelect.props.disabled, true, '匹配期间禁用生成方式下拉框防止抢点覆盖')
+    const generateBtn = root!.root.findAllByType(Button).find((button) => button.props.children === '生成')!
+    assert.equal(generateBtn.props.disabled, true, '匹配期间禁用生成按钮')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
 })
 
 test('非修改产品回复恢复原审阅卡时不重复自动转交结构性指令', async () => {
