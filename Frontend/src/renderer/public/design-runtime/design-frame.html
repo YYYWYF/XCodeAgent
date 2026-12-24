@@ -32,6 +32,42 @@
 <script>
   var nonce = new URLSearchParams(window.location.hash.slice(1)).get('nonce');
   var root = null;
+  var renderSeq = 0;
+
+  // 创建隔离在 iframe 内的错误边界：捕获 React 渲染期抛出的运行时异常并回传父窗口，
+  // 避免 React 18 卸载整棵树留下无提示白板。
+  function createErrorBoundary(React, currentSeq) {
+    function DesignErrorBoundary(props) {
+      React.Component.call(this, props);
+      this.state = { error: null };
+    }
+    DesignErrorBoundary.prototype = Object.create(React.Component.prototype);
+    DesignErrorBoundary.prototype.constructor = DesignErrorBoundary;
+    DesignErrorBoundary.getDerivedStateFromError = function (error) {
+      return { error: error };
+    };
+    DesignErrorBoundary.prototype.componentDidCatch = function (error) {
+      if (currentSeq !== renderSeq) return;
+      window.parent.postMessage({
+        type: 'design-rendered',
+        nonce: nonce,
+        ok: false,
+        error: (error && error.message) ? error.message : String(error),
+        stack: (error && error.stack) ? String(error.stack).slice(0, 1000) : ''
+      }, '*');
+    };
+    DesignErrorBoundary.prototype.render = function () {
+      if (this.state.error) {
+        return React.createElement(
+          'div',
+          { style: { padding: 24, color: '#cf1322', fontSize: 13, lineHeight: 1.6 } },
+          '设计稿渲染异常：' + ((this.state.error && this.state.error.message) || String(this.state.error))
+        );
+      }
+      return this.props.children;
+    };
+    return DesignErrorBoundary;
+  }
 
   // 仅向父窗口报告真实的运行时状态，防止丢失首个 ready 消息时永久等待。
   function reportReady() {
@@ -68,7 +104,15 @@
       if (typeof component !== 'function') throw new Error('设计稿没有有效的默认导出组件');
       var runtime = window.__DESIGN_RUNTIME__;
       if (!root) root = runtime.ReactDOMClient.createRoot(document.getElementById('root'));
-      root.render(runtime.React.createElement(component));
+      renderSeq += 1;
+      var Boundary = createErrorBoundary(runtime.React, renderSeq);
+      root.render(
+        runtime.React.createElement(
+          Boundary,
+          { key: 'render-' + renderSeq },
+          runtime.React.createElement(component)
+        )
+      );
       window.parent.postMessage({
         type: 'design-rendered',
         nonce: nonce,

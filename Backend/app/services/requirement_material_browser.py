@@ -96,21 +96,31 @@ class _StaticHtmlPreview(HTMLParser):
 
     _TAGS = set("html head body title style div span main section article aside header footer nav p h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table thead tbody tfoot tr th td caption colgroup col br hr pre code blockquote strong em b i u s small mark img figure figcaption a button input label select option textarea details summary".split())
     _VOID = {"br", "hr", "col", "img", "input"}
+    _VISIBLE_VOID_OR_CONTROL = {"img", "input", "select", "textarea", "button", "hr"}
     _ATTRS = {"id", "class", "style", "title", "width", "height", "colspan", "rowspan", "alt", "aria-label", "role", "type", "value", "placeholder"}
 
     def __init__(self) -> None:
-        """初始化输出缓冲和脚本原始文本标记，不加载任何外部解析器。"""
+        """初始化输出缓冲、脚本原始文本标记与正文可见性判定，不加载外部解析器。"""
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.in_script = False
         self.in_style = False
+        self.in_head = False
+        self.in_title = False
+        self.has_visible_content = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """只输出静态标签与展示属性，所有表单控件保持禁用。"""
         if tag == "script":
             self.in_script = True
+        if tag == "head":
+            self.in_head = True
+        if tag == "title":
+            self.in_title = True
         if tag not in self._TAGS or self.in_script:
             return
+        if not self.in_head and tag in self._VISIBLE_VOID_OR_CONTROL:
+            self.has_visible_content = True
         values = "".join(f' {key}="{escape(value, quote=True)}"' for key, value in attrs
                          if key in self._ATTRS and value is not None)
         if tag in {"button", "input", "select", "textarea"}:
@@ -128,6 +138,10 @@ class _StaticHtmlPreview(HTMLParser):
         if tag == "script":
             self.in_script = False
             return
+        if tag == "head":
+            self.in_head = False
+        if tag == "title":
+            self.in_title = False
         if tag in self._TAGS and tag not in self._VOID and not self.in_script:
             self.parts.append(f"</{tag}>")
         if tag == "style":
@@ -136,15 +150,17 @@ class _StaticHtmlPreview(HTMLParser):
     def handle_data(self, data: str) -> None:
         """正文转义为文本，样式仅保留静态声明并由 iframe CSP 阻断外部地址。"""
         if not self.in_script:
+            if not self.in_style and not self.in_head and not self.in_title and data.strip():
+                self.has_visible_content = True
             self.parts.append(data if self.in_style else escape(data, quote=False))
 
 
-def _static_html_preview(content: str) -> str:
-    """返回白名单静态 HTML；调用方仍必须采用空 sandbox 和严格 CSP 隔离。"""
+def _static_html_preview(content: str) -> tuple[str, bool]:
+    """返回白名单静态 HTML 及其是否含可见正文；空壳脚本渲染页不再展示纯空白画布。"""
     parser = _StaticHtmlPreview()
     parser.feed(content)
     parser.close()
-    return "".join(parser.parts)
+    return "".join(parser.parts), parser.has_visible_content
 
 
 def _read_document(root: Path, record: RequirementDocumentRecord) -> dict[str, Any]:
@@ -157,10 +173,18 @@ def _read_document(root: Path, record: RequirementDocumentRecord) -> dict[str, A
     if identity != record.material_id:
         raise ValueError("材料原文件与清单身份不一致。")
     parsed = parse_html(record.name, raw) if record.kind == "html" else parse_document(record.name, raw)
-    result = {**_metadata(record), "extractedText": parsed.content, "issues": parsed.issues}
+    result = {
+        **_metadata(record),
+        "extractedText": parsed.content,
+        "issues": parsed.issues,
+        "observations": record.observations,
+        "visualNotes": record.visual_notes,
+    }
     if record.kind == "html":
         result["content"] = _decode_html(raw)
-        result["previewHtml"] = _static_html_preview(result["content"])
+        preview_html, has_visible_content = _static_html_preview(result["content"])
+        result["previewHtml"] = preview_html
+        result["previewHasContent"] = has_visible_content
     elif PurePosixPath(record.name).suffix.lower() == ".md":
         # 原文按字节解码，保留 CRLF；提取文本是供模型阅读的带位置版本。
         result["content"] = raw.decode("utf-8-sig")

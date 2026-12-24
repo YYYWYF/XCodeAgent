@@ -162,6 +162,59 @@ def _missing_heading(lines: list[str], features: dict[str, str]) -> None:
             lines[item] = f"### 功能 `{key}` {name}{newline}" + lines[item]
 
 
+_BARE_ACCEPTANCE = re.compile(r"^(?:[-+*]\s+)?验收(?:\s+|[：:])")
+
+
+def _normalize_feature_acceptance(lines: list[str]) -> None:
+    """将首稿功能块末尾省略了 `验收项` 标题或列表符的 `验收 ...` 行补齐为规范验收列表。
+
+    仅在 `# 功能需求` 的 `### 功能` 块尚无独立 `验收项` 标记且前面已有功能说明时生效，
+    绝不编造新验收项或改写原文字。
+    """
+    in_features = False
+    feature_ranges: list[tuple[int, int]] = []
+    current_start: int | None = None
+    for idx, line in enumerate(lines):
+        if line.startswith("# "):
+            if current_start is not None:
+                feature_ranges.append((current_start, idx))
+                current_start = None
+            in_features = marker_label(line[2:]) == "功能需求"
+        elif in_features and line.startswith("## "):
+            if current_start is not None:
+                feature_ranges.append((current_start, idx))
+                current_start = None
+        elif in_features and line.startswith("### "):
+            if current_start is not None:
+                feature_ranges.append((current_start, idx))
+            current_start = idx
+    if current_start is not None:
+        feature_ranges.append((current_start, len(lines)))
+
+    for start, end in reversed(feature_ranges):
+        if any(
+            marker_label(lines[i].strip()) == "验收项"
+            or re.search(r"验收项[：:]?\s*$", lines[i].strip())
+            for i in range(start + 1, end)
+        ):
+            continue
+        non_empty = [i for i in range(start + 1, end) if lines[i].strip()]
+        if len(non_empty) < 2:
+            continue
+        first_acc = next((i for i in non_empty if _BARE_ACCEPTANCE.match(lines[i].strip())), None)
+        if first_acc is None or first_acc == non_empty[0]:
+            continue
+        trailing = [i for i in non_empty if i >= first_acc]
+        if not all(_BARE_ACCEPTANCE.match(lines[i].strip()) for i in trailing):
+            continue
+        for i in trailing:
+            stripped = lines[i].lstrip()
+            if not stripped.startswith(("- ", "+ ", "* ")):
+                lines[i] = "- " + stripped
+        nl = "\r\n" if lines[first_acc].endswith("\r\n") else "\n"
+        lines.insert(first_acc, f"验收项{nl}")
+
+
 _PAGE_LEAD_INFO = re.compile(r"^[-+*]\s+(?:信息|复用信息)(?=\s|$)")
 
 
@@ -227,6 +280,7 @@ def assemble_prd(text: str, *, first: bool = True, generic: bool = False) -> str
     """从同稿唯一功能定义补充页内标题，限于结构位置消除 ID 加粗和有序步骤的排版差异。"""
     lines = text.splitlines(keepends=True)
     if first:
+        _normalize_feature_acceptance(lines)
         _relocate_page_lead_info(lines)
         catalog = prepare_catalog(lines, generic=generic)
         lines = expand_actions(lines, catalog)

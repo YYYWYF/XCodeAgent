@@ -775,6 +775,37 @@ export default Schedule;
 """
         self.assertEqual(validate_ui_design_code(page, good_code), [])
 
+    def test_ternary_static_literal_bindings_register_both_branches_and_still_reject_unknown(self) -> None:
+        """三元表达式里的静态字符串字面量（不含条件比较值）正确登记两分支，越界 ID 仍拦截。"""
+
+        page = {
+            "pageId": "schedule",
+            "information_items": [{"itemId": "info_5"}, {"itemId": "info_14"}],
+            "actions": [
+                {"actionId": "open_edit_segment_dialog", "behavior": {"type": "interface"}},
+                {"actionId": "reject_edit_release_subsegment", "behavior": {"type": "interface"}},
+            ],
+        }
+        code = """import React from 'react';
+import { Button } from 'antd';
+const Schedule = ({ seg }: any) => (
+  <div
+    data-information-item-id={seg.kind === 'release' ? 'info_14' : 'info_5'}
+    data-control-id={seg.kind === 'release' ? 'info_14-display' : 'info_5-display'}
+  >
+    <Button
+      data-action-id={seg.kind === 'release' ? 'reject_edit_release_subsegment' : 'open_edit_segment_dialog'}
+      data-control-id={seg.kind === 'release' ? 'reject_edit_release_subsegment-control' : 'open_edit_segment_dialog-control'}
+      data-ui-effect={seg.kind === 'release' ? '拒绝编辑上线子段' : '打开编辑弹窗'}
+    >编辑</Button>
+  </div>
+);
+export default Schedule;
+"""
+        self.assertEqual(validate_ui_design_code(page, code), [])
+        bad = code.replace("reject_edit_release_subsegment", "undeclared_action")
+        self.assertTrue(any("越界" in err for err in validate_ui_design_code(page, bad)))
+
     def test_unowned_button_error_lists_information_entry_repair_path(self) -> None:
         """普通按钮的修复提示必须列出信息项绑定方式及当前可用 ID。"""
 

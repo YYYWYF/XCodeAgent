@@ -566,6 +566,23 @@ class ApplicationCreationMaterialTests(unittest.TestCase):
         with patch.object(Path, "lstat", changing_path), self.assertRaises(ValueError):
             browse_requirement_materials(str(self.target), "application-materials", item["materialId"])
 
+    def test_static_html_preview_detects_script_rendered_empty_body(self) -> None:
+        """仅靠脚本挂载内容的空壳 HTML 标记 previewHasContent=False，静态内容 HTML 标记 True。"""
+        from app.services.requirement_material_browser import _static_html_preview
+
+        script_only = (
+            "<!doctype html><html><head><title>排期台</title><style>body{background:#F3F5F9}</style></head>"
+            "<body><div class='root'></div><script>document.body.innerHTML='<h1>hi</h1>'</script></body></html>"
+        )
+        preview, has_content = _static_html_preview(script_only)
+        self.assertFalse(has_content)
+        self.assertNotIn("<script>", preview)
+
+        static_html = "<!doctype html><html><head><title>订单</title></head><body><h1>订单列表</h1></body></html>"
+        preview2, has_content2 = _static_html_preview(static_html)
+        self.assertTrue(has_content2)
+        self.assertIn("订单列表", preview2)
+
 
 if __name__ == "__main__":
     unittest.main()

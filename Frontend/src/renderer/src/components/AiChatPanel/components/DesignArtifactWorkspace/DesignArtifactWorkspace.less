@@ -29,8 +29,36 @@
   --outline-level: 0;
   padding-right: 4px;
 }
-.@{class-prefix}-design-artifact-item-status { flex: 0 0 auto; color: var(--wb-text-secondary); font-size: 11px; line-height: 14px; }
-.@{class-prefix}-design-artifact-item.@{class-prefix}-document-row .@{class-prefix}-design-artifact-item-status { margin-left: auto; }
+// 对齐开发阶段 ApplicationOutline 的状态圆圈样式，兼容明暗主题。
+.@{class-prefix}-design-artifact-item-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: var(--wb-text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+
+  .anticon { font-size: 12px; }
+  &.@{class-prefix}-is-completed .anticon { color: var(--wb-code-add-text); }
+  &.@{class-prefix}-is-failed .anticon { color: var(--wb-danger); }
+  .@{class-prefix}-progress-circle {
+    flex: none;
+    width: 11px;
+    height: 11px;
+    border: 1px solid var(--wb-text-tertiary);
+    border-radius: 50%;
+  }
+  &.@{class-prefix}-is-active .@{class-prefix}-progress-circle {
+    border-color: var(--wb-accent);
+    background: linear-gradient(to right, var(--wb-accent-border) 50%, transparent 50%);
+  }
+}
+.@{class-prefix}-design-artifact-item.@{class-prefix}-document-row .@{class-prefix}-design-artifact-item-status,
+.@{class-prefix}-design-artifact-item.@{class-prefix}-outline-row .@{class-prefix}-design-artifact-item-status {
+  margin-left: auto;
+}
 .@{class-prefix}-design-artifact-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; container-type: inline-size; }
 .@{class-prefix}-design-artifact-heading { display: flex; min-height: 66px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--wb-border); background: var(--wb-surface);
   // 普通产物标题使用横向布局；UI 标题单独按纵向面包屑与全宽网格排列。
@@ -291,7 +319,48 @@
 .@{class-prefix}-requirement-material-loading { display: flex; align-items: center; gap: 12px; padding: 32px; color: var(--wb-text-secondary); }
 .@{class-prefix}-requirement-material-image { display: block; max-width: 100%; height: auto; margin: 16px auto; }
 .@{class-prefix}-requirement-material-html { display: block; width: 100%; height: 560px; margin-top: 16px; border: 1px solid var(--wb-border); background: var(--wb-surface); }
-.@{class-prefix}-requirement-material-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--wb-text); }
+.@{class-prefix}-requirement-material-dynamic-html {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+
+  details { margin-top: 0; }
+}
+.@{class-prefix}-requirement-material-summary-card {
+  padding: 14px 16px;
+  border: 1px solid var(--wb-border);
+  border-radius: 10px;
+  background: var(--wb-surface-subtle);
+
+  h4 {
+    margin: 0 0 8px;
+    color: var(--wb-text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  p {
+    margin: 0;
+    color: var(--wb-text-secondary);
+    font-size: 13px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+.@{class-prefix}-requirement-material-text {
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  max-height: 460px;
+  overflow: auto;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  background: var(--wb-surface-subtle);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--wb-text);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
 
 @container (max-width: 620px) {
   .@{class-prefix}-design-progress-caption { display: none; }

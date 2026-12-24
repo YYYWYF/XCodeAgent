@@ -256,6 +256,31 @@ class AssemblyTests(TestCase):
         with self.assertRaisesRegex(ValueError, "缺少说明或说明中存在未归属条目"):
             prepare_prd(self.root, assemble_prd(with_lead_action, first=True))
 
+    def test_normalizes_bare_acceptance_prose_arrow_and_dialog_confirmation(self):
+        """首稿中省略 `验收项` 标题、业务说明误用 `→` 及“打开弹窗，确认后”可确定性规范通过，真实非法跳转仍拒绝。"""
+        bare = (
+            MARKDOWN
+            .replace("验收项\n- `positive` 金额大于 0，失败保留输入。", "验收 金额大于 0，失败保留输入。")
+            .replace("- 信息 `records` 账单明细",
+                     "- 信息 `records` 账单明细\n"
+                     "- 操作 `export_json` 导出 JSON：点击导出卡片 → 生成账单 JSON 文件\n"
+                     "- 操作 `add_seg` 新增分段：点击新增打开弹窗，确认后追加分段并刷新")
+        )
+        bundle = prepare_prd(self.root, assemble_prd(bare, first=True))
+        self.assertIn("验收项\n- `", bundle.text)
+        list_page = next(p for p in bundle.plan["pages"] if p["pageId"] == "list_page")
+        by_id = {a["actionId"]: a for a in list_page["actions"]}
+        self.assertIn("export_json", by_id)
+        self.assertTrue(by_id["add_seg"].get("requiresConfirmation"))
+
+        # 箭头右侧是反引号页面 ID 但目标不存在时，仍按严格跳转校验拒绝。
+        bad_jump = MARKDOWN.replace(
+            "- 信息 `records` 账单明细",
+            "- 信息 `records` 账单明细\n- 操作 `broken_nav` 查看详情 → `missing_page`",
+        )
+        with self.assertRaisesRegex(ValueError, "不存在"):
+            prepare_prd(self.root, assemble_prd(bad_jump, first=True))
+
     def test_explicit_confirmation_and_named_navigation(self):
         """只转换明确的确认前置条件；导航按唯一页面名称定位，负向条件不被改成确认。"""
         raw = MARKDOWN.replace(

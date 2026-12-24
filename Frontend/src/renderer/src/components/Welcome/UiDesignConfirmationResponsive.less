@@ -200,6 +200,58 @@
     color: var(--wb-warning);
     background: color-mix(in srgb, var(--wb-warning) 9%, var(--wb-surface));
   }
+  .@{class-prefix}-ui-design-card-empty {
+    overflow-y: auto;
+  }
+  // 失败/停止重试时的行内补充建议卡片：沿用工作台明暗主题令牌与紫色主操作风格。
+  .@{class-prefix}-ui-design-retry-advice {
+    display: grid;
+    gap: 8px;
+    width: min(500px, 100%);
+    margin-top: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--wb-border-strong);
+    border-radius: 10px;
+    background: var(--wb-surface-subtle);
+    color: var(--wb-text);
+    text-align: left;
+
+    label {
+      color: var(--wb-text);
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+    p {
+      margin: 0;
+      color: var(--wb-text-secondary);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .ant-input {
+      border-color: var(--wb-border-strong);
+      border-radius: 8px;
+      color: var(--wb-text);
+      background: var(--wb-canvas);
+      font-size: 13px;
+      resize: vertical;
+
+      &::placeholder { color: var(--wb-text-tertiary); }
+      &:hover:not(:disabled) { border-color: var(--wb-accent-border); }
+      &:focus {
+        border-color: var(--wb-accent);
+        box-shadow: 0 0 0 2px var(--wb-accent-soft);
+      }
+      &:disabled {
+        color: var(--wb-text-tertiary);
+        background: var(--wb-surface-subtle);
+      }
+    }
+  }
+  .@{class-prefix}-ui-design-retry-advice-actions {
+    justify-content: flex-end;
+    margin-top: 2px;
+  }
   .@{class-prefix}-ui-design-card-loading { gap: 14px; }
   .@{class-prefix}-ui-design-card-loading-text { color: var(--wb-text-secondary); font-size: 14px; }
   .@{class-prefix}-ui-design-card-loading .ant-spin-dot-item { background: var(--wb-accent); }

@@ -24,8 +24,11 @@ export type RequirementMaterialContent = RequirementMaterialMetadata & {
   extractedText: string
   issues?: string[]
   dataUrl?: string
+  observations?: string
   visualNotes?: string
   previewHtml?: string
+  /** 剥离脚本后的 HTML 静态预览是否包含可见正文；false 表示依赖脚本动态渲染。 */
+  previewHasContent?: boolean
   htmlPreview?: RequirementMaterialHtmlPreview
 }
 

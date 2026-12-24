@@ -25,7 +25,7 @@ from app.agents.messages import _coerce_content_text, strip_thinking_fragments
 from app.agents.model_factory import create_chat_model
 from app.config import Settings
 from app.services.builtin_skills import read_builtin_skill_md
-from app.services.ui_design_ast_check import find_undefined_jsx_refs_ast
+from app.services.ui_design_ast_check import find_undefined_jsx_refs_ast, inspect_tsx_ast
 from app.services.ui_design_manifest import validate_ui_design_code
 from app.services.ui_design_patch_repair import apply_or_extract_repair, build_patch_repair_prompt
 from app.services.retry_guidance import retry_guidance_prompt
@@ -935,6 +935,12 @@ def validate_page_code(
             "请在 import 语句中补充这些组件（Pro 系列从 "
             "@ant-design/pro-components、基础组件从 antd、图标从 "
             "@ant-design/icons 导入）。"
+        )
+    ast_checked = inspect_tsx_ast(code, _REACT_BUILTIN_TAGS)
+    if ast_checked and ast_checked[1]:
+        sections.append(
+            "以下 JSX 属性写法会导致运行时白屏：\n"
+            + "\n".join(f"- {item}" for item in ast_checked[1])
         )
     if isinstance(page, dict):
         contract_errors = validate_ui_design_code(page, code, allow_missing=allow_missing)

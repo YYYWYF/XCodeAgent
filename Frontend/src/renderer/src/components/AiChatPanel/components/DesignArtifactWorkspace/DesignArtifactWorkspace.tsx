@@ -1,5 +1,13 @@
 import { Button, Empty, Input, Tag } from 'antd'
-import { CaretDownOutlined, FileTextOutlined, PictureOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import {
+  CaretDownOutlined,
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  FileTextOutlined,
+  PictureOutlined,
+  ReloadOutlined,
+  SearchOutlined
+} from '@ant-design/icons'
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 import { cx } from '../../../../utils'
@@ -51,11 +59,36 @@ type Props = {
   notice?: ReactNode
 }
 
-/** 只展示明确的设计稿状态，不从有无会话推断生成或确认完成。 */
-function pageStatus(status?: string): string {
-  const labels: Record<string, string> = { confirmed: '已确认', queued: '排队中', generating: '生成中',
-    stopping: '正在停止', generation_failed: '生成失败', cancelled: '已停止', skipped: '已跳过', deleted: '已删除' }
-  return labels[status || ''] || '待设计'
+type DesignOutlineStatusTone = 'completed' | 'active' | 'pending' | 'failed'
+type DesignOutlineStatus = { label: string; tone: DesignOutlineStatusTone }
+
+/** 只展示明确的设计稿状态与进度圆圈语义，不从有无会话推断生成或确认完成。 */
+function pageStatus(status?: string): DesignOutlineStatus {
+  const states: Record<string, DesignOutlineStatus> = {
+    confirmed: { label: '已确认', tone: 'completed' },
+    queued: { label: '排队中', tone: 'active' },
+    generating: { label: '生成中', tone: 'active' },
+    stopping: { label: '正在停止', tone: 'active' },
+    generation_failed: { label: '生成失败', tone: 'failed' },
+    cancelled: { label: '已停止', tone: 'pending' },
+    skipped: { label: '已跳过', tone: 'pending' },
+    deleted: { label: '已删除', tone: 'pending' }
+  }
+  return states[status || ''] || { label: '待设计', tone: 'pending' }
+}
+
+/** 渲染与开发阶段应用产物目录一致的状态圆圈和文案。 */
+function renderOutlineStatus(status: DesignOutlineStatus): ReactElement {
+  return (
+    <small className={cx('design-artifact-item-status', 'artifact-progress', `is-${status.tone}`)}>
+      {status.tone === 'completed'
+        ? <CheckCircleOutlined aria-hidden="true" />
+        : status.tone === 'failed'
+          ? <CloseCircleOutlined aria-hidden="true" />
+          : <span className={cx('progress-circle')} aria-hidden="true" />}
+      {status.label}
+    </small>
+  )
 }
 
 /** 按名称或稳定标识筛选设计目录，空查询保留全部产物。 */
@@ -177,7 +210,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
     </section>
   )
   /** 选择仅切换中央内容，不调用生成、确认、改绑或阶段交接。 */
-  const item = (target: DesignArtifactSelection, label: string, status?: string): ReactElement => {
+  const item = (target: DesignArtifactSelection, label: string, status?: DesignOutlineStatus): ReactElement => {
     const selected = designArtifactKey(selection) === designArtifactKey(target)
     const uiDesign = target.type === 'ui-design'
     return (
@@ -190,13 +223,13 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
           <span className={cx('outline-copy')}>
             <span className={cx('outline-label-row')}>
               <span className={cx('outline-label')}>{label}</span>
-              {status ? <small className={cx('design-artifact-item-status')}>{status}</small> : null}
+              {status ? renderOutlineStatus(status) : null}
             </span>
           </span>
         </> : <>
           <FileTextOutlined aria-hidden="true" />
           <span>{label}</span>
-          {status ? <small className={cx('design-artifact-item-status')}>{status}</small> : null}
+          {status ? renderOutlineStatus(status) : null}
         </>}
       </button>
     )
@@ -243,7 +276,13 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
             </>}
           </>)}
           {group('documents', '文档', showDocument
-            ? item({ type: 'document', key: 'requirement-spec' }, '需求文档', requirementsConfirmed ? '已确认' : '草稿')
+            ? item(
+                { type: 'document', key: 'requirement-spec' },
+                '需求文档',
+                requirementsConfirmed
+                  ? { label: '已确认', tone: 'completed' }
+                  : { label: '草稿', tone: 'active' }
+              )
             : <div className={cx('outline-empty')}>没有匹配的文档</div>)}
           {group('designs', 'UI 设计稿', <>
             {showDesignList ? item({ type: 'ui-design' }, '设计清单') : null}
@@ -283,7 +322,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
               {selection.type === 'ui-design' && !selection.pageId && !designListInConfirmation ? (
                 pages.length ? <section className={cx('design-artifact-page-list')} aria-label="页面设计状态清单">
                   {pages.map((page) => page.pageId ? <div key={page.pageId}>
-                    <span>{page.name || page.pageId}</span><Tag>{pageStatus(page.status)}</Tag>
+                    <span>{page.name || page.pageId}</span><Tag>{pageStatus(page.status).label}</Tag>
                     <Button size="small" onClick={() => onSelect({ type: 'ui-design', pageId: page.pageId })}>查看设计稿</Button>
                   </div> : null)}
                 </section> : <Empty description="需求文档确认后，这里将展示页面设计清单" />

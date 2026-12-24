@@ -879,6 +879,7 @@ async def _enqueue_ui_design_generation(
                 page_key=page_key,
                 action=sub_type,
                 template_id=str(item.get("templateId") or "").strip(),
+                instruction=str(item.get("instruction") or "").strip(),
                 screenshot_visual_notes=selection["visualNotes"] if selection else (),
                 screenshot_material_ids=material_ids,
                 screenshot_reference_images=reference_image_cache.get(image_material_ids, ()),

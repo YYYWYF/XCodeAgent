@@ -67,10 +67,15 @@ def generate_page_entry(task: UiDesignGenerationTask, *, should_cancel: Callable
         if task.action == "select_template":
             if not task.project_dir or not task.template_id:
                 raise ValueError("模板生成缺少 project_dir 或 template_id")
+            template_instruction = (
+                "Treat the supplied template only as a visual reference. Replace its business semantics "
+                "with exactly the ProductPlan information items and actions; preserve no undeclared fields or actions."
+            )
+            if task.instruction.strip():
+                template_instruction += f"\n\nAdditional user guidance:\n{task.instruction.strip()}"
             code = generate_adjusted_page_react_code(
                 task.spec_page, task.page_key, task.project_dir, load_template_source(task.template_id),
-                "Treat the supplied template only as a visual reference. Replace its business semantics "
-                "with exactly the ProductPlan information items and actions; preserve no undeclared fields or actions.",
+                template_instruction,
                 should_cancel=should_cancel, business_operation="adapt_ui_design_template",
             )
         elif task.action == "adjust_pages":
@@ -88,6 +93,7 @@ def generate_page_entry(task: UiDesignGenerationTask, *, should_cancel: Callable
             material_ids = task.screenshot_material_ids if task.action == "regenerate" else ()
             code = generate_page_react_code(
                 task.spec_page, task.page_key, task.project_dir, should_cancel=should_cancel,
+                instruction=task.instruction,
                 screenshot_visual_notes=task.screenshot_visual_notes,
                 screenshot_reference_images=task.screenshot_reference_images,
                 reference_material_results=task.reference_material_results,

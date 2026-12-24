@@ -72,11 +72,18 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
                 lines[n] = f"- 页面跳转 `{key}` {title}：{target}" + tail
                 return
     if kind == "操作" and not options and re.search(ARROW, detail):
-        if re.search(r"(?:进入|返回|打开|前往|查看|跳转)", detail) and not re.search(
-                r"提交|保存|删除|修改|审核|校验|成功|失败|取消", detail):
-            lines[n] = f"- 页面跳转 `{key}` " + _destination(detail, catalog) + tail
-        # 含副作用但未声明跳转条件的简写保留给校验，禁止丢掉目标。
-        return
+        arrow_match = re.fullmatch(rf"(.+?)\s*{ARROW}\s*(.+)", detail)
+        rhs = arrow_match[2].strip() if arrow_match else ""
+        # 仅当箭头右侧是反引号 ID 或已规划页面名称时视作页面跳转；
+        # 模型在普通业务操作说明中用 `→` 连接触发与结果时，转为中文逗号避免误判为残缺跳转。
+        is_page_target = bool(rhs and (re.fullmatch(CODE, rhs) or unique(catalog.pages, rhs)))
+        if is_page_target:
+            if re.search(r"(?:进入|返回|打开|前往|查看|跳转)", detail) and not re.search(
+                    r"提交|保存|删除|修改|审核|校验|成功|失败|取消", detail):
+                lines[n] = f"- 页面跳转 `{key}` " + _destination(detail, catalog) + tail
+            # 含副作用但未声明跳转条件的简写保留给校验，禁止丢掉目标。
+            return
+        detail = re.sub(rf"\s*{ARROW}\s*", "，", detail)
     if not options and kind == "业务操作" and ref:
         # 只转换明确的纯跳转，避免将执行保存或变更状态的业务操作降为导航。
         if (not re.search(r"提交|保存|删除|修改|并|审核|校验|确认", detail)
@@ -87,6 +94,11 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
         return
     # “操作名：二次确认后执行”是明确前置条件，句中的条件、否定或后置提示不能强制提升。
     positive = re.match(r"^(?:[^，。：:；]{1,24}[：:]\s*)?(?:用户)?(?:二次确认后|弹出二次确认[，,；;]确认后|确认后(?:执行|将|进行|提交|完成))", detail)
+    if not positive and "确认后" in detail:
+        before_confirm = detail.split("确认后", 1)[0]
+        if (not re.search(r"不|无|免|仅|当|如|若|条件|可能|取消|失败|需确认", before_confirm)
+                and re.search(r"(?:打开|进入)[^，。；]{0,24}弹窗[，,；;]\s*$", before_confirm)):
+            positive = True
     if not positive and not re.search(r"不|无|免|仅|当|如|若|条件|可能|取消|失败|需确认", detail):
         positive = re.fullmatch(r"[^，。：:；]{1,24}[：:]\s*发起[\u3400-\u9fff]{1,20}并进行(?:二次)?确认[。.]?", detail)
     needs = "需确认 " if "需确认" in options or detail.startswith("需确认 ") or positive else ""

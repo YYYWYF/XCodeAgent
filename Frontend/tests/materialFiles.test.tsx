@@ -210,6 +210,95 @@ test('产物树浏览只读材料不触发规划，切换后修改入口跟随�
   }
 })
 
+test('设计阶段产物目录树的状态文案前展示与开发阶段一致的圆圈进度图标', async () => {
+  const services = installServices(() => ({ requirementMaterialBrowser: { status: 'completed', materials: [], empty: true } }))
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      root = create(
+        <DesignArtifactWorkspace
+          applicationId="app-1"
+          workspaceRoot="/tmp/ws"
+          selection={{ type: 'ui-design' }}
+          onSelect={() => {}}
+          pages={[
+            { pageId: 'p1', name: '排期总表', status: 'confirmed' },
+            { pageId: 'p2', name: '审批记录', status: 'generating' },
+            { pageId: 'p3', name: '导入导出', status: 'pending' },
+            { pageId: 'p4', name: '失败页面', status: 'generation_failed' }
+          ]}
+          requirementsConfirmed={true}
+          conversationOpen={false}
+          onOpenConversation={() => {}}
+          document={<div>文档</div>}
+        />
+      )
+    })
+    const statusNodes = root!.root.findAll((node) =>
+      node.type === 'small' && String(node.props.className || '').includes('design-artifact-item-status')
+    )
+    const serialized = statusNodes.map((node) =>
+      `${String(node.props.className)}|${node.children.filter((child): child is string => typeof child === 'string').join('')}`
+    )
+    assert.ok(serialized.some((text) => text.includes('is-completed') && text.includes('已确认')), '已确认状态带完成绿色圆圈类')
+    assert.ok(serialized.some((text) => text.includes('is-active') && text.includes('生成中')), '生成中状态带进行中半圆进度类')
+    assert.ok(serialized.some((text) => text.includes('is-pending') && text.includes('待设计')), '待设计状态带空心圆进度类')
+    assert.ok(serialized.some((text) => text.includes('is-failed') && text.includes('生成失败')), '生成失败状态带失败圆圈类')
+    const circles = root!.root.findAll((node) =>
+      node.type === 'span' && String(node.props.className || '').includes('progress-circle')
+    )
+    assert.equal(circles.length, 2, '生成中与待设计两项应渲染圆圈元素 progress-circle')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
+test('脚本动态渲染的空壳 HTML 不渲染空白灰色 iframe，改为直接展示说明、已识别摘要与静态提取文本', async () => {
+  const { default: RequirementMaterialPanel } = await import(
+    '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/RequirementMaterialPanel'
+  )
+  const metadata = {
+    materialId: 'c'.repeat(64),
+    name: '排期台.html',
+    kind: 'html' as const,
+    mediaType: 'text/html',
+    relativePath: `inputs/materials/${'d'.repeat(64)}/排期台.html`,
+    size: 120
+  }
+  const services = installServices(() => ({
+    requirementMaterialBrowser: {
+      status: 'completed',
+      material: {
+        ...metadata,
+        extractedText: '[行 11] script 排期台静态提取',
+        issues: ['包含 1 个脚本，仅分析静态线索'],
+        observations: '单文件排期台原型，含甘特图和右侧详情抽屉。',
+        visualNotes: '浅灰蓝底、白色面板、100vh 五段布局。',
+        content: '<html><body><div class="app"></div><script>mount()</script></body></html>',
+        previewHtml: '<html><body><div class="app"></div></body></html>',
+        previewHasContent: false
+      }
+    }
+  }))
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      root = create(<RequirementMaterialPanel applicationId="app" workspaceRoot="/tmp/ws" materialId={metadata.materialId} />)
+    })
+    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(root!.root.findAllByType('iframe').length, 0, '空壳脚本 HTML 不再渲染空白 iframe')
+    const rendered = JSON.stringify(root!.toJSON())
+    assert.match(rendered, /依赖脚本动态渲染/)
+    assert.match(rendered, /单文件排期台原型/)
+    assert.match(rendered, /100vh 五段布局/)
+    assert.match(rendered, /排期台静态提取/)
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
 test('设计标题右侧的跳过入口按当前页面状态显示，禁用和点击不打开对话', async () => {
   const services = installServices(() => ({ requirementMaterialBrowser: { status: 'completed', materials: [], empty: true } }))
   Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })

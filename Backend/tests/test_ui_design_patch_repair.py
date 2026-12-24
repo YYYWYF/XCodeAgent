@@ -156,6 +156,83 @@ class UiDesignAstCheckTests(unittest.TestCase):
         self.assertIsNotNone(missing, "开发仓库已安装 typescript，应启用官方 AST 检查")
         self.assertEqual(missing, ["MissingCard", "ProForm"])
 
+    def test_ast_check_catches_raw_string_in_antd_select_options(self) -> None:
+        """Select.options 数组内直接传入原始字符串时由 AST 拦下，避免运行时 rc-select 白屏。"""
+
+        from app.services.ui_design_ast_check import inspect_tsx_ast
+
+        bad = (
+            "import React from 'react';\n"
+            "import { Select } from 'antd';\n"
+            "const P = () => <Select options={['全部需求', { label: 'A', value: 'a' }]} />;\n"
+            "export default P;\n"
+        )
+        result = inspect_tsx_ast(bad, _REACT_BUILTIN_TAGS)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result[0], [])
+        self.assertEqual(len(result[1]), 1)
+        self.assertIn("L3", result[1][0])
+        self.assertIn("全部需求", result[1][0])
+
+        good = bad.replace("'全部需求'", "{ label: '全部需求', value: '全部需求' }")
+        result2 = inspect_tsx_ast(good, _REACT_BUILTIN_TAGS)
+        assert result2 is not None
+        self.assertEqual(result2, ([], []))
+
+
+class UiDesignRetryInstructionTests(unittest.TestCase):
+    """验证单页重试补充建议沿 AG-UI 协议校验并透传给页面生成模型。"""
+
+    def test_protocol_extracts_optional_instruction_and_rejects_oversized_text(self) -> None:
+        """单页和批量 regenerate 支持选填 instruction，留空忽略，超过 4000 字拒绝。"""
+
+        from app.protocols.workflow.request import _ui_design_action
+
+        single = _ui_design_action({
+            "ui_design_action": {"pageId": "board", "action": "regenerate", "instruction": "  单击任务条展开抽屉  "}
+        })
+        self.assertEqual(single, {"pageId": "board", "action": "regenerate", "instruction": "单击任务条展开抽屉"})
+
+        blank = _ui_design_action({
+            "ui_design_action": {"pageId": "board", "action": "regenerate", "instruction": "   "}
+        })
+        self.assertEqual(blank, {"pageId": "board", "action": "regenerate"})
+
+        multi = _ui_design_action({
+            "ui_design_action": {
+                "action": "multi",
+                "actions": [{"pageId": "board", "action": "regenerate", "instruction": "保持精简"}],
+            }
+        })
+        self.assertEqual(multi, {"action": "multi", "actions": [{"pageId": "board", "action": "regenerate", "instruction": "保持精简"}]})
+
+        with self.assertRaisesRegex(ValueError, "4000"):
+            _ui_design_action({
+                "ui_design_action": {"pageId": "board", "action": "regenerate", "instruction": "a" * 4001}
+            })
+
+    def test_generate_page_entry_forwards_retry_instruction_to_generator(self) -> None:
+        """generate_page_entry 在 regenerate 时将 task.instruction 原样传给 generate_page_react_code。"""
+
+        from app.services.ui_design_generation_task import UiDesignGenerationTask, generate_page_entry
+
+        task = UiDesignGenerationTask(
+            workspace="/tmp/ws",
+            project_id="proj-1",
+            project_dir="/tmp/ws/.devagentstudio/ui-design",
+            page_id="board",
+            spec_page={"pageId": "board", "name": "排期总表", "information_items": [], "actions": []},
+            page_key="Board",
+            action="regenerate",
+            instruction="双击任务条弹出编辑弹窗",
+        )
+        fake_code = "import React from 'react';\nconst Board = () => <div />;\nexport default Board;\n"
+        with patch("app.services.ui_design_generation_task.generate_page_react_code", return_value=fake_code) as gen:
+            entry = generate_page_entry(task)
+        self.assertEqual(entry["status"], "confirmed")
+        self.assertEqual(gen.call_args.kwargs.get("instruction"), "双击任务条弹出编辑弹窗")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import {
   DeleteOutlined,
   EyeOutlined,
   FileTextOutlined,
+  FormOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
   InboxOutlined,
@@ -13,7 +14,7 @@ import {
   ReloadOutlined,
   UnorderedListOutlined
 } from '@ant-design/icons'
-import { Alert, Button, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
+import { Alert, Button, Input, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type {
@@ -290,10 +291,14 @@ export default function UiDesignConfirmationPanel({
   const [templateDraftIds, setTemplateDraftIds] = useState<Record<string, string>>({})
   // 已点击生成/换一换但后端清单尚未回传前，暂存本次生效中的模板，避免切换页面时丢失刚提交的选择。
   const [submittedTemplateIds, setSubmittedTemplateIds] = useState<Record<string, string>>({})
+  // 失败/停止重试时的行内补充建议展开页与草稿，按页隔离，切换产物自动收起。
+  const [retryAdvicePageId, setRetryAdvicePageId] = useState<string | null>(null)
+  const [retryAdviceDrafts, setRetryAdviceDrafts] = useState<Record<string, string>>({})
   const artifactViewKey = artifactView ? (artifactView.pageId || '__list__') : ''
   useEffect(() => {
     setTemplateDraftIds({})
     setTemplatePickerFor(null)
+    setRetryAdvicePageId(null)
   }, [artifactViewKey])
   // 正在执行动作（选模板/换一换）的 pageId 集合：这些页渲染区显示加载态，run 完成后清除。
   // 受控模式（外部传入）优先，否则用内部状态；变化时通知外部联动右侧加载态。
@@ -321,7 +326,7 @@ export default function UiDesignConfirmationPanel({
   // 保证同一时刻最多一个 run（同 thread 不能并发 Graph run，见 checkpoint 约束）。
   // 不依赖 workflow.status 判断 run 中态（流式快照可能不可靠），只用显式 ref。
   const pendingActionsRef = useRef<
-    Array<{ pageId: string; action: 'select_template' | 'regenerate'; templateId?: string }>
+    Array<{ pageId: string; action: 'select_template' | 'regenerate'; templateId?: string; instruction?: string }>
   >([])
   const runInFlightRef = useRef(false)
   // 提交 adjust 时的 runId：新一轮 run 一旦开始就会换代，用于区分"提交瞬间"与"新一轮已开始"。
@@ -494,7 +499,12 @@ export default function UiDesignConfirmationPanel({
     observedRunningRef.current = false
     const payload =
       batch.length === 1
-        ? { pageId: batch[0].pageId, action: batch[0].action, ...(batch[0].templateId ? { templateId: batch[0].templateId } : {}) }
+        ? {
+            pageId: batch[0].pageId,
+            action: batch[0].action,
+            ...(batch[0].templateId ? { templateId: batch[0].templateId } : {}),
+            ...(batch[0].instruction ? { instruction: batch[0].instruction } : {})
+          }
         : { action: 'multi', actions: batch }
     // 用 ref 持有的最新 onSubmit/workflow，避免本 callback 依赖 workflow
     // （workflow 每次轮询都会变，会让 flushPendingActions 引用变化，进而触发
@@ -529,7 +539,7 @@ export default function UiDesignConfirmationPanel({
   // 等 run 完成后 cleanup-effect 自动 flush 下一批。已在处理中（本地 acting 或后台
   // queued/generating）的页跳过，避免重复入队。
   const submitPageAction = useCallback(
-    (pageId: string, action: 'select_template' | 'regenerate', templateId?: string): void => {
+    (pageId: string, action: 'select_template' | 'regenerate', templateId?: string, instruction?: string): void => {
       if (disabled || savingScreenshotBinding || actingSet.has(pageId)) return
       const page = pages.find((p) => (p.pageId || '') === pageId)
       if (page && isPageGenerating(page)) return
@@ -542,6 +552,7 @@ export default function UiDesignConfirmationPanel({
       for (const item of pendingActionsRef.current) inFlightIds.add(item.pageId)
       for (const id of generatingPageIds) inFlightIds.add(id)
       if (inFlightIds.size >= MAX_CONCURRENT_UI_GENERATION) return
+      const normalizedInstruction = instruction?.trim() || undefined
       setActingPageIds((prev) => (prev.includes(pageId) ? prev : [...prev, pageId]))
       setTemplateDraftIds((prev) => {
         if (!(pageId in prev)) return prev
@@ -556,7 +567,21 @@ export default function UiDesignConfirmationPanel({
         delete next[pageId]
         return next
       })
-      pendingActionsRef.current.push({ pageId, action, templateId })
+      setRetryAdvicePageId((current) => (current === pageId ? null : current))
+      if (normalizedInstruction) {
+        setRetryAdviceDrafts((prev) => {
+          if (!(pageId in prev)) return prev
+          const next = { ...prev }
+          delete next[pageId]
+          return next
+        })
+      }
+      pendingActionsRef.current.push({
+        pageId,
+        action,
+        templateId,
+        ...(normalizedInstruction ? { instruction: normalizedInstruction } : {})
+      })
       onActivePageChange?.(pageId)
       setTemplatePickerFor(null)
       if (runInFlightRef.current) return
@@ -1148,18 +1173,61 @@ export default function UiDesignConfirmationPanel({
                                 ? page.error.length > 120
                                   ? `${page.error.slice(0, 120)}…`
                                   : page.error
-                                : '可点击「重试生成」重新生成本页设计稿。'}
+                                : '可点击「重试生成」重新生成本页设计稿，或先「补充建议」引导本次生成。'}
                             </span>
-                            <div className={cx('ui-design-card-empty-actions')}>
-                              <Button
-                                icon={<ReloadOutlined />}
-                                disabled={artifactView ? disabled || savingScreenshotBinding || generationSlotsFull || !isPageActionable(page) : undefined}
-                                onClick={() => submitPageAction(pageId, 'regenerate')}
-                                type="primary"
-                              >
-                                重试生成
-                              </Button>
-                            </div>
+                            {retryAdvicePageId === pageId ? (
+                              <div className={cx('ui-design-retry-advice')}>
+                                <label htmlFor={`ui-design-retry-advice-${pageId}`}>补充生成建议（选填）</label>
+                                <p id={`ui-design-retry-advice-help-${pageId}`}>
+                                  AI 会在遵守产品规划的前提下参考你的建议；留空直接按原流程重试。
+                                </p>
+                                <Input.TextArea
+                                  id={`ui-design-retry-advice-${pageId}`}
+                                  aria-describedby={`ui-design-retry-advice-help-${pageId}`}
+                                  autoFocus
+                                  rows={3}
+                                  maxLength={4000}
+                                  disabled={disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page)}
+                                  placeholder="例如：布局尽量精简，甘特图任务条单击展开右侧抽屉、双击弹出编辑弹窗。"
+                                  value={retryAdviceDrafts[pageId] ?? ''}
+                                  onChange={(event) => {
+                                    const nextValue = event.target.value
+                                    setRetryAdviceDrafts((prev) => ({ ...prev, [pageId]: nextValue }))
+                                  }}
+                                />
+                                <div className={cx('ui-design-card-empty-actions', 'ui-design-retry-advice-actions')}>
+                                  <Button onClick={() => setRetryAdvicePageId(null)}>取消</Button>
+                                  <Button
+                                    icon={<ReloadOutlined />}
+                                    disabled={disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page)}
+                                    onClick={() => submitPageAction(pageId, 'regenerate', undefined, retryAdviceDrafts[pageId])}
+                                    type="primary"
+                                  >
+                                    {(retryAdviceDrafts[pageId] ?? '').trim() ? '带建议重试' : '重试生成'}
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className={cx('ui-design-card-empty-actions')}>
+                                {!readOnly ? (
+                                  <Button
+                                    icon={<FormOutlined />}
+                                    disabled={disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page)}
+                                    onClick={() => setRetryAdvicePageId(pageId)}
+                                  >
+                                    补充建议
+                                  </Button>
+                                ) : null}
+                                <Button
+                                  icon={<ReloadOutlined />}
+                                  disabled={artifactView ? disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page) : undefined}
+                                  onClick={() => submitPageAction(pageId, 'regenerate')}
+                                  type="primary"
+                                >
+                                  重试生成
+                                </Button>
+                              </div>
+                            )}
                           </div>
                         ) : page.code ? (
                           <>

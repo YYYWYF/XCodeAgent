@@ -25,12 +25,32 @@ process.stdin.on('end', () => {
   const sf = ts.createSourceFile('Page.tsx', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const jsxTags = new Set();
   const defined = new Set();
+  const runtimeIssues = [];
   const collectBinding = (name) => {
     if (!name) return;
     if (ts.isIdentifier(name)) { defined.add(name.text); return; }
     if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
       for (const el of name.elements) {
         if (ts.isBindingElement(el)) collectBinding(el.name);
+      }
+    }
+  };
+  const checkSelectOptions = (node, rootTag) => {
+    if (rootTag !== 'Select' || !node.attributes) return;
+    for (const prop of node.attributes.properties) {
+      if (!ts.isJsxAttribute(prop) || prop.name.text !== 'options') continue;
+      const init = prop.initializer;
+      if (!init || !ts.isJsxExpression(init) || !init.expression || !ts.isArrayLiteralExpression(init.expression)) continue;
+      for (const el of init.expression.elements) {
+        if (ts.isStringLiteral(el) || ts.isNoSubstitutionTemplateLiteral(el) || ts.isNumericLiteral(el)) {
+          const line = sf.getLineAndCharacterOfPosition(el.getStart(sf)).line + 1;
+          runtimeIssues.push(
+            `L${line} <Select options={[...]}> 中直接传入了原始值 ${JSON.stringify(el.text)}，` +
+            `antd v5 Select.options 必须全部为 { label, value } 对象（如 { label: ${JSON.stringify(el.text)}, value: ${JSON.stringify(el.text)} }），` +
+            `否则运行时 rc-select 会报 TypeError 白屏。`
+          );
+          break;
+        }
       }
     }
   };
@@ -53,12 +73,15 @@ process.stdin.on('end', () => {
     } else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       let tag = node.tagName;
       while (ts.isPropertyAccessExpression(tag)) tag = tag.expression;
-      if (ts.isIdentifier(tag) && /^[A-Z]/.test(tag.text)) jsxTags.add(tag.text);
+      if (ts.isIdentifier(tag) && /^[A-Z]/.test(tag.text)) {
+        jsxTags.add(tag.text);
+        checkSelectOptions(node, tag.text);
+      }
     }
     ts.forEachChild(node, walk);
   };
   walk(sf);
-  process.stdout.write(JSON.stringify({ jsx: [...jsxTags], defined: [...defined] }));
+  process.stdout.write(JSON.stringify({ jsx: [...jsxTags], defined: [...defined], runtimeIssues }));
 });
 """
 
@@ -80,8 +103,8 @@ def _typescript_module_path() -> str | None:
     return None
 
 
-def find_undefined_jsx_refs_ast(code: str, builtin_tags: set[str]) -> list[str] | None:
-    """用 TypeScript 官方 TSX AST 检测未导入/未定义的 JSX 组件；工具不可用时返回 None 交由 Python 兜底。"""
+def inspect_tsx_ast(code: str, builtin_tags: set[str]) -> tuple[list[str], list[str]] | None:
+    """用 TypeScript 官方 TSX AST 检测未导入 JSX 组件及高频运行时白屏写法；工具不可用时返回 None。"""
 
     ts_path = _typescript_module_path()
     if not ts_path or not code.strip():
@@ -108,4 +131,12 @@ def find_undefined_jsx_refs_ast(code: str, builtin_tags: set[str]) -> list[str] 
         return None
     jsx = {str(name) for name in (payload.get("jsx") or []) if isinstance(name, str)}
     defined = {str(name) for name in (payload.get("defined") or []) if isinstance(name, str)}
-    return sorted(jsx - defined - builtin_tags)
+    runtime_issues = [str(item) for item in (payload.get("runtimeIssues") or []) if isinstance(item, str) and item.strip()]
+    return sorted(jsx - defined - builtin_tags), runtime_issues
+
+
+def find_undefined_jsx_refs_ast(code: str, builtin_tags: set[str]) -> list[str] | None:
+    """兼容既有调用：仅返回未导入/未定义的 JSX 组件列表。"""
+
+    result = inspect_tsx_ast(code, builtin_tags)
+    return None if result is None else result[0]

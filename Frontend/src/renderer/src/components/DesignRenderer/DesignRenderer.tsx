@@ -104,7 +104,18 @@ export default function DesignRenderer({
       if (data.type === 'design-rendered') {
         const cb = pendingRenderRef.current
         pendingRenderRef.current = null
-        if (cb) cb(Boolean(data.ok), data)
+        if (cb) {
+          cb(Boolean(data.ok), data)
+          return
+        }
+        // React 18 异步挂载后的渲染期异常会由 iframe 内 ErrorBoundary 二次上报，
+        // 这里必须切换为错误态，避免展示无提示白板。
+        if (!data.ok) {
+          const message = data.error
+            ? `${String(data.error)}${data.stack ? `\n${String(data.stack)}` : ''}`
+            : '设计稿运行时渲染失败'
+          setState({ kind: 'error', message })
+        }
       }
     }
     window.addEventListener('message', onMessage)

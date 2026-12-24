@@ -937,6 +937,42 @@ test('默认截图匹配与绑定读取期间展示顶部状态条和单元格�
   }
 })
 
+test('设计稿生成失败态支持展开补充建议并携带 instruction 提交重试生成', async () => {
+  await withPanel(async ({ root, render, submissions }) => {
+    const failedPage = [{ pageId: 'board', name: '排期总表', status: 'generation_failed', error: '校验失败' }]
+    await render(failedPage, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: { pageId: 'board' } })
+
+    // 1. 默认态并排显示「补充建议」和「重试生成」按钮。
+    const adviceToggle = root().root.findAllByType(Button).find((button) => button.props.children === '补充建议')
+    assert.ok(adviceToggle, '失败卡片应显示补充建议入口')
+    const directRetry = root().root.findAllByType(Button).find((button) => button.props.children === '重试生成')
+    assert.ok(directRetry, '失败卡片仍保留一键重试生成按钮')
+
+    // 2. 点击「补充建议」展开编辑器，支持取消收起。
+    await act(async () => { adviceToggle!.props.onClick() })
+    const textarea = root().root.findAll((node) => node.type === 'textarea')[0]
+    assert.ok(textarea, '展开后应渲染多行建议输入框')
+    const cancelBtn = root().root.findAllByType(Button).find((button) => button.props.children === '取消')!
+    await act(async () => { cancelBtn.props.onClick() })
+    assert.equal(root().root.findAll((node) => node.type === 'textarea').length, 0, '取消后收起建议输入框')
+
+    // 3. 再次展开并填写建议后提交，应把 instruction 写入 ui_design_action。
+    const reopen = root().root.findAllByType(Button).find((button) => button.props.children === '补充建议')!
+    await act(async () => { reopen.props.onClick() })
+    const input = root().root.findAll((node) => node.type === 'textarea')[0]
+    await act(async () => { input.props.onChange({ target: { value: '  单击任务条展开右侧抽屉  ' } }) })
+    const submitWithAdvice = root().root.findAllByType(Button).find((button) => button.props.children === '带建议重试')
+    assert.ok(submitWithAdvice, '输入建议后主按钮文案应切换为「带建议重试」')
+    await act(async () => { submitWithAdvice!.props.onClick() })
+    assert.equal(submissions.length, 1)
+    assert.deepEqual(submissions[0].ui_design_action, {
+      pageId: 'board',
+      action: 'regenerate',
+      instruction: '单击任务条展开右侧抽屉'
+    })
+  })
+})
+
 test('非修改产品回复恢复原审阅卡时不重复自动转交结构性指令', async () => {
   await withPanel(async ({ render, transfers }) => {
     const pages = [{ pageId: 'a', name: '页面甲', status: 'confirmed' }]

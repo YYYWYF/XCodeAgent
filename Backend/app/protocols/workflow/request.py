@@ -2000,6 +2000,20 @@ def _application_planning_interaction(
     return interaction
 
 
+_MAX_UI_DESIGN_RETRY_INSTRUCTION_LENGTH = 4000
+
+
+def _optional_ui_design_instruction(value: Any) -> str | None:
+    """校验单页重试或生成携带的可选补充建议，留空返回 None，超长显式报错。"""
+
+    text = _optional_text(value)
+    if not text:
+        return None
+    if len(text) > _MAX_UI_DESIGN_RETRY_INSTRUCTION_LENGTH:
+        raise ValueError("补充建议过长，请控制在 4000 字以内。")
+    return text
+
+
 def _ui_design_action(value: Any) -> dict[str, Any] | None:
     """从结构化确认答案中提取 UI 确认节点的单页/多页动作。
 
@@ -2062,6 +2076,9 @@ def _ui_design_action(value: Any) -> dict[str, Any] | None:
                 if not template_id:
                     continue
                 sub["templateId"] = template_id
+            instruction = _optional_ui_design_instruction(item.get("instruction"))
+            if instruction:
+                sub["instruction"] = instruction
             # 同 pageId 去重：移除已有同 pageId 项，追加新项（保留最后一个）。
             normalized = [n for n in normalized if n.get("pageId") != page_id]
             normalized.append(sub)
@@ -2097,6 +2114,10 @@ def _ui_design_action(value: Any) -> dict[str, Any] | None:
         if not template_id:
             return None
         result["templateId"] = template_id
+    if action_type in {"regenerate", "select_template"}:
+        instruction = _optional_ui_design_instruction(action.get("instruction"))
+        if instruction:
+            result["instruction"] = instruction
     return result
 
 

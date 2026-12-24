@@ -95,6 +95,41 @@ def _attribute(attrs: str, name: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+_DATA_BINDING_ATTR_PREFIX_RE = re.compile(
+    r"\bdata-(?:action-id|information-item-id|control-id|ui-effect|action-step-id|preview-only)\s*=\s*$"
+)
+
+
+def _expression_attribute_literals(attrs: str, name: str) -> list[str]:
+    """提取 ``name={cond ? "a" : "b"}`` 或 ``name={"a"}`` 中的静态分支字符串字面量。
+
+    仅读取三元表达式 `?` 之后分支内的字符串字面量（或单字面量表达式），绝不把条件判断中的
+    比较字符串（如 `x === 'foo' ? 'a' : 'b'` 里的 `'foo'`）误认为产品 ID。
+    """
+
+    match = re.search(rf"\b{re.escape(name)}\s*=\s*\{{([^{{}}]+)\}}", attrs)
+    if not match:
+        return []
+    expr = match.group(1).strip()
+    if not expr:
+        return []
+    single = re.fullmatch(r"""(['"])([^'"]+)\1""", expr)
+    if single:
+        return [single.group(2).strip()]
+    if "?" not in expr or ":" not in expr:
+        return []
+    # 只扫描最后一个顶层问号之后的分支字面量，跳过条件侧的比较常量。
+    branches = expr.split("?", 1)[1]
+    values: list[str] = []
+    for part in branches.split(":"):
+        candidate = part.strip()
+        # 支持嵌套三元右侧的 `cond2 ? "b" : "c"` 形式。
+        if "?" in candidate:
+            candidate = candidate.split("?", 1)[1].strip()
+        lit = re.fullmatch(r"""(['"])([^'"]+)\1""", candidate)
+        if lit and lit.group(2).strip():
+            values.append(lit.group(2).strip())
+    return values
 def _has_dynamic_binding(attrs: str, name: str) -> bool:
     """检测 JSX 开始标签中某属性是否以 ``name={{...}}`` 表达式形式绑定。
 
@@ -250,6 +285,8 @@ def _jsx_opening_tags_with_lines(
         # `{}` 骨架。表达式内的 data-* 标记属于嵌套 JSX（下方递归扫描会以独立标签
         # 登记），不剥离会被 _attribute 的首个匹配错误配对到父标签。
         own_attrs: list[str] = []
+        brace_start = -1
+        keep_expr = False
         while cursor < length:
             char = code[cursor]
             if quote:
@@ -267,10 +304,19 @@ def _jsx_opening_tags_with_lines(
                 if not brace_depth:
                     own_attrs.append(char)
             elif char == "{":
+                if brace_depth == 0:
+                    brace_start = cursor
+                    keep_expr = bool(_DATA_BINDING_ATTR_PREFIX_RE.search("".join(own_attrs)))
                 brace_depth += 1
                 own_attrs.append(char)
             elif char == "}" and brace_depth:
                 brace_depth -= 1
+                if brace_depth == 0 and keep_expr and brace_start >= 0:
+                    expr = code[brace_start + 1 : cursor]
+                    if not _ATTR_INNER_JSX_RE.search(expr):
+                        own_attrs.append(expr)
+                    brace_start = -1
+                    keep_expr = False
                 own_attrs.append(char)
             elif char == ">" and brace_depth == 0:
                 self_closing = cursor > attrs_start and code[cursor - 1] == "/"
@@ -372,12 +418,33 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
         # 这样动态写法不再被判"缺失"或 unowned。无数据源时仅标记已绑定、不补 id。
         action_dynamic = _has_dynamic_binding(attrs, "data-action-id")
         item_dynamic = _has_dynamic_binding(attrs, "data-information-item-id")
-        if action_dynamic and not action_id:
+        expr_action_ids = _expression_attribute_literals(attrs, "data-action-id") if action_dynamic and not action_id else []
+        expr_item_ids = _expression_attribute_literals(attrs, "data-information-item-id") if item_dynamic and not information_item_id else []
+        expr_control_ids = _expression_attribute_literals(attrs, "data-control-id") if not control_id else []
+        expr_effects = _expression_attribute_literals(attrs, "data-ui-effect") if not interaction_effect else []
+        if expr_action_ids:
+            for idx, aid in enumerate(expr_action_ids):
+                actions.setdefault(aid, [])
+                cid = control_id or (expr_control_ids[idx] if idx < len(expr_control_ids) else (expr_control_ids[0] if expr_control_ids else ""))
+                if cid and cid not in actions[aid]:
+                    actions[aid].append(cid)
+                eff = interaction_effect or (expr_effects[idx] if idx < len(expr_effects) else (expr_effects[0] if expr_effects else ""))
+                if eff and aid not in interaction_effects:
+                    interaction_effects[aid] = eff
+                if eff and action_step_id:
+                    step_effects.setdefault(aid, {})[action_step_id] = eff
+        elif action_dynamic and not action_id:
             for source_id in source_action_ids:
                 actions.setdefault(source_id, [])
                 if not actions[source_id]:
                     actions[source_id].append("")
-        if item_dynamic and not information_item_id:
+        if expr_item_ids:
+            for idx, iid in enumerate(expr_item_ids):
+                information_items.setdefault(iid, [])
+                cid = control_id or (expr_control_ids[idx] if idx < len(expr_control_ids) else (expr_control_ids[0] if expr_control_ids else ""))
+                if cid and cid not in information_items[iid]:
+                    information_items[iid].append(cid)
+        elif item_dynamic and not information_item_id:
             for source_id in source_item_ids:
                 information_items.setdefault(source_id, [])
                 if not information_items[source_id]:
