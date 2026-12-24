@@ -33,6 +33,7 @@ class PageDevelopmentTests(PageArtifactTests):
         # 夹具隔离上游正式合同物化，任务裁剪、实际内容比较及文件读写仍使用生产实现。
         context = {"project_plan": self.current_plan, "build_context": {}}
         for target in ("app.services.page_development_files.resolve_confirmation_context",
+                       "app.services.page_development_request.resolve_confirmation_context",
                        "app.services.planning_refresh_recovery.resolve_confirmation_context"):
             patcher = patch(target, return_value=context)
             patcher.start()

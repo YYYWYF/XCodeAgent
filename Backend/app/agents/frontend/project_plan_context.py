@@ -6,7 +6,7 @@ from collections import defaultdict
 from copy import deepcopy
 from typing import Any
 
-from app.services.api_schema_refs import normalize_local_schema_ref
+from app.services.api_schema_refs import body_type_name, normalize_local_schema_ref, resolve_body_schema
 from app.services.frontend_page_tree import project_plan_page_records
 
 
@@ -205,6 +205,14 @@ def _schema_closure(contract: dict, endpoints: list[dict]) -> dict:
                 if key != "$ref" and child in (None, ""):
                     continue
                 name = normalize_local_schema_ref(_identity(child), contract_id=contract["id"])
+                if key in {"request_schema_ref", "response_schema_ref"}:
+                    # 正式体类型允许 Item[]；只收集元素依赖，原引用及数组维度保持不变。
+                    if resolve_body_schema(schemas, name) is None:
+                        raise _UncertainScope("schema_reference")
+                    name = body_type_name(name)
+                    if name not in schemas:
+                        # 已通过解析的基础类型数组没有需要加入闭包的具名 Schema。
+                        continue
                 if any(marker in name for marker in ("#", "/", "\\", ":")) or not isinstance(schemas.get(name), dict):
                     raise _UncertainScope("schema_reference")
                 if name not in visited:

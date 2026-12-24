@@ -1,12 +1,14 @@
 """用同一份正式契约回归前后端 Build 强制路由验收。"""
 
 from pathlib import Path
+from copy import deepcopy
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from app.graph.subgraphs.build import _verify_business_results
 from app.services.business_acceptance import compile_business_acceptance, compile_repair_business_acceptance
+from app.services.page_development_request import page_development_inputs
 from tests.test_business_acceptance import _formal_context, _task
 
 
@@ -137,3 +139,46 @@ class BuildRouteContractTests(TestCase):
         self.write(CONTROLLER, JAVA.replace('"/records"', '"/api/records"').replace("service.list(status)", "null"))
         self.assertEqual(self.verify(self.backend)["status"], "completed")
         self.assertIn("ApplicationService", self.verify(self.backend, True)["failure_reason"])
+
+    def test_file_reentry_rebuilds_formal_sources_before_controller_acceptance(self):
+        """页面和接口的新 Run 必须携带当前设计，仍阻断设计缺失及哈希变化。"""
+        plan = deepcopy(self.state["project_plan"])
+        plan.pop("executable_details", None)
+        current = {"project_plan": plan, "build_context": deepcopy(self.state["build_context"])}
+        self.write(CONTROLLER, JAVA.replace('"/records"', '"/api/records"'))
+        # 复现原故障：任务合同仍有来源哈希，新 Run 的技术规划没有设计正文。
+        self.state = {"project_plan": plan}
+        self.assertEqual(self.verify(self.backend)["failure_category"], "business_acceptance_blocked")
+        for target in ({"pageId": "orders"}, {"apiContractId": "orders-api", "endpointId": "orders.list"}):
+            for action in ("continue_build", "retry_task", "retry_failed_tasks"):
+                with (
+                    self.subTest(target=target, action=action),
+                    patch("app.workspace.plan_documents.load_project_plan_json",
+                          return_value={"pages": [{"pageId": "orders"}]}),
+                    patch("app.services.endpoint_artifact_overview.current_endpoint"),
+                    patch("app.services.page_development_request.load_application_lifecycle", return_value=None),
+                    patch("app.services.page_development_request.is_frontend_only_workspace", return_value=False),
+                    patch("app.services.page_development_request.page_development_flow",
+                          return_value={"action": "continue_build"}),
+                    patch("app.services.page_development_request.page_build_record",
+                          return_value=({"execution_run_id": "source", "progress": {}}, {})),
+                    patch("app.services.page_development_request.load_confirmed_build_task_plan", return_value={}),
+                    patch("app.services.build_task_retry_queue.resolve_task_retry_ids", return_value={"retry"}),
+                    patch("app.services.page_development_request.resolve_confirmation_context",
+                          return_value=current) as resolve,
+                ):
+                    request = {**target, "action": action}
+                    if action != "continue_build":
+                        request["sourceRunId"] = "source"
+                    if action == "retry_task":
+                        request["taskId"] = "retry"
+                    node, values = page_development_inputs(str(self.root), request)
+                    self.assertEqual(node, "build")
+                    scope = ({"type": "page", "targetId": "orders"} if "pageId" in target else
+                             {"type": "endpoint", "targetId": "orders.list", "apiContractId": "orders-api"})
+                    resolve.assert_called_once_with(self.root.resolve(), scope)
+                    self.state = values
+                    self.assertEqual(self.verify(self.backend)["status"], "completed")
+        for designs in ([], [{**current["build_context"]["endpoint_designs"][0], "implementationDescription": "新版本"}]):
+            self.state = {**current, "build_context": {"endpoint_designs": designs}}
+            self.assertEqual(self.verify(self.backend)["failure_category"], "business_acceptance_blocked")

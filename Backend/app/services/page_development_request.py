@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.build_task_repair import MAX_BUILD_TASK_ADVICE_LENGTH
 from app.services.application_lifecycle import load_application_lifecycle
+from app.services.build_context_resolver import resolve_confirmation_context
 from app.services.page_development_files import (
     page_build_record, page_development_flow, page_generation_candidates, page_pending_plan, page_scope,
 )
@@ -208,6 +209,9 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
         expected_action = "continue_build" if task_retry else request.action
         if flow.get("action") != expected_action:
             raise ValueError("当前计划已失效或开发状态已变化，请刷新页面后操作。")
+        if request.action in {"continue_build", "retry_task", "retry_failed_tasks"}:
+            # 文件入口创建新 Run，必须重建当前正式设计，任务进度不携带规划上下文。
+            fields.update(resolve_confirmation_context(root, scope))
         record = page_build_record(root, target_id, contract_id)
         if record:
             execution, bound = record

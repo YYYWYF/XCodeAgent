@@ -349,9 +349,47 @@ class FrontendProjectPlanContextTests(unittest.TestCase):
         with self.assertRaises(FrontendTaskProjectionError):
             project_frontend_task_project_plan(plan, [_page_task()])
 
+    def test_body_array_references_preserve_types_and_dependency_closure(self):
+        """请求和响应数组沿用正式类型表达式，保留循环及传递依赖并裁掉无关类型。"""
+        for field in ("request_schema_ref", "response_schema_ref"):
+            for ref in ("Order[]", "Order[][]", "orders-api#/schemas/Order[]"):
+                with self.subTest(field=field, ref=ref):
+                    plan = _plan()
+                    endpoint = plan["api_contracts"][0]["endpoints"][0]
+                    endpoint[field] = ref
+                    before = deepcopy(plan)
+                    task = _api_task(plan, endpoint_ids=("list",))
+                    scoped = project_frontend_task_project_plan(plan, [task])["api_contracts"][0]
+                    self.assertEqual(scoped["endpoints"][0][field], ref)
+                    self.assertEqual(set(scoped["schemas"]), {"Order", "BaseOrder", "Orders", "Filter"})
+                    self.assertEqual(plan, before)
+
+    def test_primitive_body_arrays_do_not_require_named_schemas(self):
+        """基础类型数组不产生虚构类型，仍保留参数的真实依赖。"""
+        for primitive in ("string", "integer", "number", "boolean"):
+            with self.subTest(primitive=primitive):
+                plan = _plan()
+                endpoint = plan["api_contracts"][0]["endpoints"][0]
+                endpoint.update(request_schema_ref=primitive + "[]", response_schema_ref=primitive + "[][]")
+                scoped = project_frontend_task_project_plan(
+                    plan, [_api_task(plan, endpoint_ids=("list",))],
+                )["api_contracts"][0]
+                self.assertEqual(scoped["endpoints"], [endpoint])
+                self.assertEqual(set(scoped["schemas"]), {"Filter"})
+
+    def test_invalid_body_array_references_fail_closed(self):
+        """数组语法不能放过缺失、跨契约、外部、子路径或超出层数上限的引用。"""
+        for ref in ("Missing[]", "other-api#/schemas/Order[]", "https://example.test/Order[]",
+                    "#/schemas/Order/properties/id[]", "Order" + "[]" * 25):
+            with self.subTest(ref=ref):
+                plan = _plan()
+                plan["api_contracts"][0]["endpoints"][0]["response_schema_ref"] = ref
+                with self.assertRaisesRegex(FrontendTaskProjectionError, "schema_reference"):
+                    project_frontend_task_project_plan(plan, [_page_task()])
+
     def test_invalid_schema_references_fail_closed(self):
         """缺失、跨合同、外部与格式不合法的 Schema 引用均回退。"""
-        for ref in ("Missing", "other-api#/schemas/Order", "https://example.test/schemas/Order",
+        for ref in ("Missing", "Order[]", "other-api#/schemas/Order", "https://example.test/schemas/Order",
                     "#/schemas/Order/properties/id", {"malformed": "Order"}):
             with self.subTest(ref=ref):
                 plan = _plan()
