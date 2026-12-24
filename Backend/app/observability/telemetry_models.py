@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.observability.frontend_context_models import TelemetryFrontendContext
+
 
 class OptionalTelemetryModel(BaseModel):
     """禁止拼错字段，同时允许合同中的每个字段省略。"""
@@ -74,6 +76,8 @@ class TelemetryContextExtra(OptionalTelemetryModel):
     tool_call_id: str | None = None
     failure_category: str | None = None
     tool_argument_fingerprint: str | None = None
+    frontend_active_task_id: str | None = None
+    frontend_active_step_id: str | None = None
     task_dependency_ids: list[str] | None = None
     repair_close_reason: Literal[
         "additional_evidence", "unresolved_evidence", "invalid_result", "model_error", "result_recovered",
@@ -233,6 +237,7 @@ class TelemetryModelUsage(OptionalTelemetryModel):
     finish_reason: str | None = None
     reasoning_tokens: Count | None = None
     cached_input_tokens: Count | None = None
+    frontend_context: TelemetryFrontendContext | None = None
 
 
 class ExecutionTraceData(OptionalTelemetryModel):

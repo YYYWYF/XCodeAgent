@@ -6,8 +6,9 @@ from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 
-from deepagents.backends.protocol import EditResult, WriteResult
+from deepagents.backends.protocol import EditResult, ReadResult, WriteResult
 from deepagents.backends.utils import perform_string_replacement
+from deepagents.middleware.filesystem import DEFAULT_READ_LIMIT, DEFAULT_READ_OFFSET
 
 from app.agents.auto_dedup_backend import (
     AutoDedupFilesystemBackend,
@@ -80,6 +81,20 @@ class FrontendScopedFilesystemBackend(AutoDedupFilesystemBackend):
             raise PermissionError("前端 Build 文件访问未获授权")
         return self.scope.physical_path(file_path)
 
+    def read(self, file_path: str, offset: int = DEFAULT_READ_OFFSET, limit: int = DEFAULT_READ_LIMIT) -> ReadResult:
+        """在真实读取入口提供明确的缺失证据，不将其他文件访问错误归为预期。"""
+        if self.scope.retry.missing_candidate == file_path:
+            path = self._resolve_path(file_path)
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                error = f"File '{file_path}' not found"
+                self.scope.retry.missing_read = (self.scope.retry.identity(), file_path, f"Error: {error}")
+                return ReadResult(error=error)
+            except OSError as exc:
+                return ReadResult(error=f"Error reading file '{file_path}': {exc}")
+        return super().read(file_path, offset=offset, limit=limit)
+
     def write(self, file_path: str, content: str) -> WriteResult:
         """沿用受限创建权限；已有文件进入同描述符的比较和写入。"""
         if _blocked_script_extension(file_path):
@@ -95,6 +110,7 @@ class FrontendScopedFilesystemBackend(AutoDedupFilesystemBackend):
             )
             if not result.error:
                 self.scope.note_mutation(file_path, None, sha256(content.encode("utf-8")).hexdigest())
+                self.scope.mutation_notice["before_version"] = ("absent",)
             return result
         result = self._update(file_path, path, content=content)
         return WriteResult(path=result.path, error=result.error)
@@ -150,6 +166,7 @@ class FrontendScopedFilesystemBackend(AutoDedupFilesystemBackend):
                 self.scope.note_mutation(
                     file_path, sha256(original).hexdigest(), sha256(candidate).hexdigest(),
                 )
+                self.scope.mutation_notice["before_version"] = path_version
                 return EditResult(path=file_path, occurrences=occurrences)
         except (OSError, UnicodeError) as exc:
             return EditResult(error=f"Error {'editing' if edit else 'writing'} file '{file_path}': {exc}")

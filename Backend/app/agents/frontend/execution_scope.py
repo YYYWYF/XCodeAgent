@@ -12,6 +12,8 @@ from typing import Any
 
 from langchain_core.tools import tool
 
+from app.agents.frontend.capabilities import require_tool
+
 from app.agents.frontend.read_ledger import FrontendReadLedger
 from app.agents.frontend.request_history import FrontendRequestHistory
 from app.agents.frontend.retry_guard import FrontendRetryGuard
@@ -80,7 +82,10 @@ class FrontendTaskExecutionScope:
         self.reads = FrontendReadLedger()
         self.request_history = FrontendRequestHistory(self)
         self.core_docs_read: set[tuple[str, str]] = set()
-        self.core_docs_body: dict[str, tuple[tuple, str]] = {}
+        self.page_prompt_cache: tuple[tuple[str, bool], str] | None = None
+        self.core_document_views = {}
+        self.core_docs_body: dict[str, tuple[tuple, str, str]] = {}
+        self.model_retry_advice: dict[str, str] = {}
         self.retry = FrontendRetryGuard(self)
         self.revisions: dict[tuple[int, str], deque] = {}
         self.revert_warned: set[tuple[int, str]] = set()
@@ -111,6 +116,9 @@ class FrontendTaskExecutionScope:
             self.request_history.clear()
             self.core_docs_read.clear()
             self.core_docs_body.clear()
+            self.page_prompt_cache = None
+            self.core_document_views.clear()
+            self.model_retry_advice.clear()
             self.graph_queries.clear()
             self.revisions.clear()
             self.revert_warned.clear()
@@ -286,6 +294,7 @@ class FrontendTaskExecutionScope:
         self.retry.check()
         if self.current is None:
             raise ValueError("没有活动的前端任务上下文")
+        require_tool(self, name)
         if name not in _OPERATIONS:
             raise ValueError("此工具在前端 Build 中不可用，请使用精确文件路径")
         if not isinstance(raw_path, str) or not raw_path.startswith("/"):
@@ -309,9 +318,7 @@ class FrontendTaskExecutionScope:
         ):
             return path, None
         if name in {"read_file", "grep"}:
-            if path not in self.readable() or (name == "grep" and (
-                (not self.task_level and self.step != 1) or not path.startswith("/frontend/")
-            )):
+            if path not in self.readable() or (name == "grep" and not path.startswith("/frontend/")):
                 raise ValueError(f"文件不在当前{scope_label}的读取范围")
         else:
             operation = self.writable().get(path)

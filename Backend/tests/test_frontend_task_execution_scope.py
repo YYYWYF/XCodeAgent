@@ -69,7 +69,9 @@ class FrontendTaskExecutionScopeTests(unittest.TestCase):
                 for call in ("skill", "denied-read", "denied-write", "denied-delete"):
                     self.assertEqual(messages[call].status, "error")
                 self.assertIn("本任务已读取该规范", str(messages["skill"].content))
-                self.assertIn("不允许执行 Shell", str(messages["shell"].content))
+                self.assertEqual(messages["shell"].status, "error")
+                self.assertIn("当前步骤不允许工具 execute", str(messages["shell"].content))
+                self.assertNotIn("execute", model.tool_names)
                 self.assertNotIn("private-marker", str(messages))
                 self.assertEqual((root / _API[1:]).read_text(), "export const load = 2;")
                 self.assertEqual((root / _PAGE[1:]).read_text(), "private-marker")
@@ -164,7 +166,7 @@ class FrontendTaskExecutionScopeTests(unittest.TestCase):
             self.assertEqual(result["failure_category"], "runner_protocol_error")
 
     def test_page_keeps_step_tools_and_api_cannot_transition(self):
-        """页面模型只收到推进及完成工具，API 即使直接调用状态机也无法进入四步。"""
+        """页面分析阶段只允许推进，禁止提前完成，API 即使直接调用状态机也无法进入四步。"""
         with TemporaryDirectory() as folder:
             _create_file(Path(folder), "/frontend/AGENTS.md", "# 模板规范")
             page = FrontendTaskExecutionScope(folder, [_packet(PAGE)])
@@ -174,8 +176,8 @@ class FrontendTaskExecutionScopeTests(unittest.TestCase):
                                               agent_memory_backend=StateBackend(), build_scope=page)
                 agent.invoke({"messages": [{"role": "user", "content": "检查工具集合"}]})
             self.assertNotIn("begin_frontend_task", model.tool_names)
-            for name in ("advance_frontend_step", "complete_frontend_task"):
-                self.assertIn(name, model.tool_names)
+            self.assertIn("advance_frontend_step", model.tool_names)
+            self.assertNotIn("complete_frontend_task", model.tool_names)
             api = FrontendTaskExecutionScope(folder, [_packet(API)])
             with api.task_context(), self.assertRaises(ValueError):
                 api.transition("advance_frontend_step", {"task_id": API, "completion_evidence": "invalid"})

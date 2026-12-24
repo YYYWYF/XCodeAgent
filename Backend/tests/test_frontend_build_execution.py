@@ -188,7 +188,10 @@ class FrontendBuildExecutionTests(unittest.TestCase):
             user_skills_backend=StateBackend(), agent_memory_backend=StateBackend(), build_scope=scope,
         )
         payload = {"messages": [{"role": "user", "content": "Run the scripted tasks."}]}
-        with patch("app.tools.execute.workspace_process_registry.run") as execute:
+        # 本例穷举全部越权场景，任务总恢复上限由独立能力回归验证。
+        with patch("app.tools.execute.workspace_process_registry.run") as execute, patch(
+            "app.agents.frontend.retry_guard.FRONTEND_MAX_TASK_FAILURES", 100
+        ):
             result = asyncio.run(agent.ainvoke(payload)) if asynchronous else agent.invoke(payload)
         self.assertFalse(any(call.kwargs.get("shell") for call in execute.call_args_list))
         tools = {message.tool_call_id: message for message in result["messages"]

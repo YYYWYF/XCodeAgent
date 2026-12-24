@@ -1,6 +1,7 @@
 """按运行身份渲染五维性能报告的 Markdown 明细。"""
 
 from collections import defaultdict
+from app.observability.frontend_context_report import frontend_context_section
 
 from app.observability.build_baseline_report import _metric, _ratio, _sum, _token
 from app.observability.performance_metrics import (
@@ -102,6 +103,7 @@ def _context_section(models, prompts):
         _table((*IDENTITY, *PROMPT_KEYS), [(*_identity(row), *(_metric(row, key) for key in PROMPT_KEYS))
                                            for row in prompts]),
         _table((*IDENTITY, "轮次", *REQUEST_SIZES, "消息序列变化", "同 Trace 重复前缀候选"), calls),
+        frontend_context_section(models, _table),
     ))
 
 

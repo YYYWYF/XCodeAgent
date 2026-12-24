@@ -125,12 +125,14 @@ def render_comparison(before, after, filters):
                           and acceptance >= gate["minimum_acceptance_rate"]) if gate is not None else None
                 rates.append((extra(row).get("build_run_id"), final, acceptance, passes))
             lines.append(_table(("BuildRun", "完成率", "验收通过率", "清单质量门禁"), rates))
-            lines.append(render_summary(scope, [], filters)[REPORTS[0]])
+            rendered = render_summary(scope, [], filters)
+            lines.extend((rendered[REPORTS[0]], rendered["context-analysis"]))
     if not scenarios:
         lines.append("缺少可核对的实验清单。以下汇总供定位原始样本。")
         for label, (rows, problems) in zip(("Baseline", "After"), readings):
             lines.append(f"## {label}")
-            lines.append(render_summary(rows, problems, filters)[REPORTS[0]])
+            rendered = render_summary(rows, problems, filters)
+            lines.extend((rendered[REPORTS[0]], rendered["context-analysis"]))
     for (_, manifest_errors), (_, read_errors) in zip(manifests, readings):
         lines.extend(manifest_errors + read_errors)
     if legacy is not None:

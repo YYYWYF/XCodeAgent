@@ -4,6 +4,34 @@
 
 Linux/UOS 桌面客户端与用户前后端工程启动兼容由 `Frontend/src/main/shellEnvironment.ts`、`Backend/app/utils/subprocess_platform.py` 与 `Backend/app/services/backend_java_runtime.py` 协同提供：`backendService.ts` 支持 `linux` 内置后端，并在打包态启动内置后端前通过用户交互登录 Shell（`-ilc` 带随机边界标记与 3 秒超时，失败回退 `-lc`）安全合并 `PATH`、`JAVA_HOME`、`MAVEN_HOME`、`M2_HOME`、`NVM_*`、`PNPM_HOME` 与代理变量，不覆盖 Studio 控制变量和桌面会话变量；`subprocess_platform.py::sanitized_subprocess_env` 在 Linux 冻结后端启动外部子进程时恢复 `LD_LIBRARY_PATH_ORIG` 或清除 `LD_LIBRARY_PATH`，统一接入 `workspace_process_registry.py` 及前后端预览/Git/进程查询；`backend_java_runtime.py` 统一按 `JAVA_HOME` 优先、可用 `mvnw`（校验 CRLF 与 `+x`）、`MAVEN_HOME`/`M2_HOME`、`PATH` 及 Linux `~/opt`/`/usr/lib/jvm`/`/opt` 兜底解析 JDK/Maven，服务于 `backend_project_launcher.py`、`backend_startup_check.py`、`integration_test_runner.py` 与 `authorization_bootstrap.py`（注入 `MAVEN_CMD`）；`frontend_node_runtime.py` 在 Linux 下同样跳过 Corepack shim 并补齐 `~/.nvm`/`~/opt` 兜底，`direct_validation.py` 与 `ui_design_generator.py` 复用统一 Node 解析，`frontend_performance_runner.py` 探测 UOS/Chromium 路径；`process_liveness.py` 排除 Linux `/proc/<pid>/stat` 僵尸状态，`backend_process_registry.py` 优先读 `/proc/<pid>/cmdline`；`tools/execute.py` 在 Linux 显式使用 `/bin/bash`，`frontend-pnpm-install-repair` 补充 `references/linux.md`。回归见 `tests.test_linux_runtime_compatibility` 与 `pnpm test:backend-environment`。
 
+## 前端 Build 模型上下文视图
+
+工具与指令由 `agents/frontend/scoped_factory.py` 在本图组装：编译时注册整批能力并集，`capabilities.py` 从当前任务/步骤和实际可写操作派生模型工具、执行授权及拒绝恢复方向。页面 Step 1 只读与定向搜索，Step 2/3 只提供读取、正式修改和推进，Step 4 只提供读取与正式完成。取消 Shell、目录工具、TODO 与默认委派；Memory/用户 Skills 保留为只读参考。`context_guard.py` 在最终模型边界动态过滤工具、验证完整配对及容量；损坏投影回退也不得重新引入已退休的工具交换。
+
+`context_rebuild.py` 将页面四步分为三段上下文：Step 1 集中只读分析，通过 completion_evidence 交接实施决策；Step 2/3 连续编码，共用轮数预算，分别授权、校验和推进；Step 4 依据正式契约和最终源码独立只读验收。仅在切段、切页、进入收尾或预算触发时，仅在全部调用取得配对回执后，将闭合 AI/Tool 交换转为不含工具 ID 的交接数据，切断 DeepSeek 服务端通过原 ID 恢复历史推理的入口；不改写 ID、不关闭思考、不修改原始图历史。平台契约、步骤证据、失败、验收与未知观察仍保留；模型陈述明确不作为验收。段内触发条件为达到 8 轮、供应商输入达到 48000 Token 或供应商输入高于完整本地估算至少 8192 Token。关闭遥测时仍从主模型返回取得 Usage；缺失 Usage 时轮数预算仍有效。
+
+`context_sources.py` 在交接时仅为已访问且当前可读文件生成完整源码快照，单文件最多 512 KiB；使用原始 UTF-8 字节摘要、独立 stat/fstat 前后版本与可靠文件身份验证，保留 CRLF，拒绝链接及未知身份。超限或读取失败不截断源码，保留原观察正文；已生成快照失效则撤销旧正文，按当前权限定向补读。最终可见的同版本完整快照参与读取复用。`retry_guard.py` 的合法同路径替代读取成功后只解除对应拒绝；任务累计 12 次失败终止，独立失败链仍保持首次失败后最多 3 次重试。`execution_middleware.py` 对仅文字宣称控制调用的响应作有界纠正，真实控制回执才改变步骤。回归见 `tests.test_frontend_capabilities`、`tests.test_frontend_context_rebuild`。
+
+快照建立后，只有新的同版本成功读写回执才能触发正文刷新，不能将外部修改默认为已核对。已交接源码路径单独登记省略事实，切页后即使原始图仍含正文也不重新注入旧页源码。下述历史投影/工作集规则继续处理尚未退休的近期原始交换；已退休交换使用无协议 ID 的交接数据和源码快照，不再要求保留最近推进的原始 AI/Tool 对。
+
+`execution_middleware.py` 先授权，再按页面正式 `add` 声明识别新增目标。`file_backend.py` 在本次读取中确认文件缺失后，`retry_guard.py` 按任务和路径登记预期缺失，不占真实失败预算。只有排他创建且落盘内容和身份验证通过才能关闭对应记录。修订、Repair、权限错误和已见文件消失仍走原失败处理。
+
+`history_projection.py` 先识别步骤推进和正式完成，再由 `control_projection.py` 核对活动页的单次成功推进、证据原文与纯权限回执。有权威平台状态时只移除更早的重复推进组，最近一次成功推进的完整 AI/Tool 交换始终保留，避免模型重复上一步动作。独立正文、未知元数据、告警和延期修复也始终保留。`request_history.py` 绑定实际结果摘要和同任务同文件的连续写入版本。普通页面第 2、3 步有可信后续写入且不属于当前源码工作集时可提前精简失效版本，已完成页面的独占源码也按同一版本链判定。跨页读取失败只有在可证明独立时才允许隔离，冲突、同页及未知依赖继续保护。回归见 `tests.test_frontend_expected_missing` 和 `tests.test_frontend_fixed_history`。
+
+`source_working_set.py` 在页面第 2 至 4 步反向选择实际可见的完整读取/写入及其后成功编辑，防止连续版本裁剪后只剩写入成功事实、迫使模型逐次重读。完整同版分段读取可替代旧链，有缺口、摘要丢失、外部版本变化或无法证明完整基线时保留剩余源码交换。`context_guard.py::_truncate_args` 在框架摘要器先行截断旧工具参数时保护同一工作集；保留其他参数截断和原摘要索引。已完成页面切换后的独占源码裁剪不变，不新增隐式读取或第二份源码。`scoped_prompt.py` 要求复用源码链、集中修改，并明确第三步必须实际完成接口与请求状态处理，第四步只在证据不足时读取授权交付文件。回归见 `tests.test_frontend_active_source`。
+
+`scoped_prompt.py::page_generation_parts` 将契约/参考的保守全文视图与执行步骤分离：失败、修订、Repair 中即使不能精简参考，操作指引也按真实步骤生成，不回退为第一步。04 工程的真实复跑、逐轮源码/控制轨迹证据、失败中间样本和质量验证见 [Build 对照报告](../artifacts/build-comparison-20261226-04-source-fix/REPORT.md)。
+
+业务读取的默认 offset/limit 直接使用文件中间件的 `DEFAULT_READ_OFFSET/DEFAULT_READ_LIMIT`，统一 `scoped_factory.py` 描述、`file_backend.py`、`read_ledger.py` 与 `request_history.py`，不再把实际默认 100 行的返回按 2000 行推断为 EOF 或完整覆盖。核心规范仍显式读取 2000 行。`frontend_context_models.py` 同步接纳 `active_source_dependency`，确保保留原因不会使模型 Usage 终态采集失败。
+
+`agents/frontend/scoped_prompt.py` 复用执行指引与正式任务事实，`generator.py` 保留初始注入登记。`context_guard.py` 统一摘要预算、最终请求和恢复的活动页视图；按步骤交付操作指引、当前页任务包与重试参考，原始批次、消息、四步调度与文件授权不变。完成状态和自由文本证据可能存在跨页消费义务，继续完整保留。
+
+`core_documents.py` 同版本缓存带行号校验结果与完整原文，实际模型注入使用无工具行号视图。普通页面按 `model_step_context.py` 校验多段纯参考链接和适用步骤；内置规范前三步保持稳定，第四步省略目录及任务包中与编译器完全一致的标准示例引用。任务文本和规范视图在 Scope 内按输入与投影条件复用，退出即释放。未标记模板、混入正文、修订、Repair 和未解决错误均保留规范全文。强制规则、完整验收、API/Schema、冻结设计和跨步证据始终保留。回归见 `tests.test_frontend_step_projection`。
+
+`request_history.py` 以实际工具返回绑定调用、正文、元数据与版本；正式成功完成并切页后，只裁剪其他任务不引用的独占目标源码交换。共享依赖、独立业务说明、失败、未知归属和混合摘要均保留。最终可见正文决定读取复用，统计只记录已知投影导致的同版本真实重读。
+
+`observability/frontend_context_observation.py` 在最终主模型边界通过 ContextVar 绑定脱敏计数，真实消息指纹匹配的 Usage 回调最多领取一次；不绑定摘要。严格子合同在 `frontend_context_models.py`，结果沿原 `model_inference` 终态与 Local/HTTP 管道输出。`frontend_context_report.py` 扩展原 context-analysis 与 compare，不新增日志位置。口径及保守边界见 [统一观测说明](design/observability/telemetry-usage.md#前端页面上下文视图与归因)。功能回归入口为 `tests.test_frontend_context_projection`、`test_frontend_request_history`、`test_frontend_core_docs` 和 `test_frontend_build_harness`。
+
 ## 应用各阶段错误采集
 
 `Backend/app/error_reporting/` 独立处理错误，不依赖分析埋点。工作流在 `protocols/workflow/runtime.py` 接入。设计和计划节点由 `planning.py` 处理，开发、测试、代码审查、验收及工作流异常由 `workbench.py` 处理。节点返回的失败在本次运行结束时按最终状态判断。构建停下等待手动重试时保留失败任务，自动修复成功、正常确认、暂停和可继续构建的权限降级不采集。失败汇总沿用原节点，只记录一次。
@@ -289,7 +317,7 @@ Build 在 `graph/subgraphs/build.py::_verify_business_results` 强制核对前�
 
 `complete_frontend_task` 在第四步校验结果和验收，正式结果随当前任务授权撤销一起提交。`contract_mismatch` 和 `plan_mismatch` 需要具体的 `change_request`。末页回执写入工具结果、回调结束后，图通过正常终止边退出，`generator.py` 将正式回执交给原结果协调与外层验收。中间页继续，校验拒绝时保留当前步骤。回归见 `tests.test_frontend_core_docs`、`tests.test_frontend_build_harness`、`tests.test_frontend_build_execution` 和 `tests.test_frontend_api_execution`。
 
-前端页面 Step 1 统一按需核对任务包已声明的 API、设计稿、权限模板、类型和常量依赖。`execution_scope.py::readable` 在页面 Step 1/3 开放已有 `template_read_dependencies` 和 `type_and_constant_files`，保留 API、设计稿的原有读取步骤，以及 Step 2/4、写入范围、Code Graph 校验和 API 任务模式。`task_packet.py::STEPS` 与 `generator.py` 要求 Step 2/3 复用已核对结果，只在版本变化、未完成核对或明确冲突时定向补读已授权文件；平台在页面进入 Step 1 后提供核心规范正文。本次不解析源码引用、不新增依赖字段或收集模块。回归见 `tests.test_frontend_build_execution`、`tests.test_frontend_project_plan_context`、`tests.test_frontend_skill_loading_prompt`。
+前端页面 Step 1 统一按需核对任务包已声明的 API、设计稿、权限模板、类型和常量依赖。`execution_scope.py::readable` 在页面 Step 1/3 开放已有 `template_read_dependencies` 和 `type_and_constant_files`，保留 API、设计稿的原有读取步骤，以及 Step 2/4、写入范围、Code Graph 校验和 API 任务模式。`task_packet.py::STEPS` 与 `scoped_prompt.py` 要求 Step 2/3 复用已核对结果，只在版本变化、未完成核对、明确冲突或具体校验失败时定向补读已授权文件；平台在页面进入 Step 1 后提供核心规范正文。本次不解析源码引用、不新增依赖字段或收集模块。回归见 `tests.test_frontend_build_execution`、`tests.test_frontend_project_plan_context`、`tests.test_frontend_skill_loading_prompt`。
 
 前端权限页面的 `task_packet.py::_template_read_dependencies` 在模型前核对当前 V3 TemplateState 与 Build 快照，从 authorization 的 `installedArtifacts` 确定唯一 Permission 源文件；无精确记录时仅核对 `components/authorization/Permission.{ts,tsx}` 和 `Permission/index.{ts,tsx}` 四个约定候选。RESOURCES 路径复用 `authorization_frontend_projection.py` 的规范投影常量。两项依赖逐层拒绝链接、硬链接与非普通文件，缺失、歧义或状态漂移经 `template_read_dependency_unresolved` 只失败当前页面。模板依赖的构造和安全校验保持原样。回归见 `tests.test_frontend_project_plan_context`、`tests.test_frontend_build_execution`。
 

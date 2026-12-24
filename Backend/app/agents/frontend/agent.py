@@ -86,26 +86,12 @@ def create_frontend_agent(
         ]
         middleware.append(FrontendExecutionMiddleware(build_scope))
 
-    def block_shell() -> str:
-        """在启动任何命令前拒绝前端 Build 的 Shell 执行。"""
-        reason = "前端 Build 不允许执行 Shell 命令"
-        build_scope.record(
-            "frontend_tool_permission",
-            tool_name="execute",
-            operation="shell",
-            permission_decision="denied",
-            permission_denial_reason=reason,
-        )
-        return reason
-
     def can_delete(path: str) -> bool:
         """删除工具在物理删除前再次校验当前任务或步骤及文件。"""
         build_scope.authorize("delete_file", path)
         return True
 
-    execute_tool = create_execute_tool(
-        workspace_root, blocked_by=block_shell if build_scope else None
-    )
+    execute_tool = create_execute_tool(workspace_root) if build_scope is None else None
     runtime_tools = [
         (
             build_scope.code_graph_tool()
@@ -115,7 +101,7 @@ def create_frontend_agent(
         create_delete_file_tool(
             workspace_root, path_guard=can_delete if build_scope else None
         ),
-        execute_tool,
+        *([execute_tool] if execute_tool is not None else []),
         *(build_scope.control_tools() if build_scope else []),
     ]
     factory = (lambda **kwargs: create_guarded_frontend_agent(build_scope, **kwargs)) if build_scope else create_deep_agent
@@ -132,7 +118,7 @@ def create_frontend_agent(
         tools=runtime_tools,
         middleware=[
             *middleware,
-            DirectModificationMiddleware(required_tools=[execute_tool]),
+            DirectModificationMiddleware(required_tools=[execute_tool] if execute_tool is not None else []),
         ],
         backend=backend,
         permissions=create_workspace_permissions(

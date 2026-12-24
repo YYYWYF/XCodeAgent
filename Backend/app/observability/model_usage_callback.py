@@ -10,6 +10,7 @@ from app.observability.model_stream_diagnostics import (
 )
 from app.observability.model_stream_timing import ModelStreamTiming
 from app.observability.model_request_observation import safe_tool_id
+from app.observability.frontend_context_observation import claim_frontend_context
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import BaseMessageChunk
@@ -158,6 +159,7 @@ class ModelCallState:
     request_id: str | None = None
     stream_usage: dict | None = None
     stream_details: dict | None = None
+    frontend_context: dict | None = None
 
 
 class BuildModelUsageCallback(BaseCallbackHandler):
@@ -210,6 +212,9 @@ class BuildModelUsageCallback(BaseCallbackHandler):
             if parent_id is not None:
                 span.extra["callback_parent_run_id"] = str(parent_id)
             raw = RawStreamObservation()
+            frontend = claim_frontend_context(messages)
+            if frontend:
+                span.extra.update(frontend_active_task_id=frontend[1], frontend_active_step_id=frontend[2])
             request_id = None
             if self.transport == "transmit" and kwargs.get("batch_size", 1) == 1:
                 request_id = transmit_request_id((kwargs.get("invocation_params") or {}).get("_transmit_context"))
@@ -219,6 +224,7 @@ class BuildModelUsageCallback(BaseCallbackHandler):
                     self._forget_request(previous, run_id)
                 self.inflight[run_id] = ModelCallState(
                     span, ModelStreamTiming(span.started), CallbackStreamObservation(), raw, request_id,
+                    frontend_context=frontend[0] if frontend else None,
                 )
                 if request_id is not None:
                     self.transmit_runs.setdefault(request_id, set()).add(run_id)
@@ -338,6 +344,8 @@ class BuildModelUsageCallback(BaseCallbackHandler):
                      uncached_input_tokens=None)
         usage.update(current.callback.fields(span.started, streaming))
         usage.update(details)
+        if current.frontend_context is not None:
+            usage["frontend_context"] = current.frontend_context
         usage.update(current.stream_details or {})
         usage.update(_detail_counts(raw_usage))
         if self.provider == "anthropic" and type(raw_usage.get("input_tokens")) is int:

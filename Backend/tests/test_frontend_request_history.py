@@ -38,7 +38,7 @@ class FrontendRequestHistoryTests(unittest.TestCase):
         """绑定真实格式的交换与平台成功回执。"""
         ai = harness.turn(harness.call(name, identity, **args))
         result = ToolMessage(content=body, tool_call_id=identity, name=name)
-        request = SimpleNamespace(tool_call=ai.tool_calls[0])
+        request = SimpleNamespace(tool_call=ai.tool_calls[0], state={"messages": [ai]})
         path = args.get("file_path", "")
         physical = self.scope.physical_path(path) if path else None
         version = self.scope.reads.version(physical)
@@ -53,13 +53,15 @@ class FrontendRequestHistoryTests(unittest.TestCase):
         return self.exchange("advance_frontend_step", "boundary", task_id=PAGE, completion_evidence="职责完成")
 
     def test_compaction_is_request_only_idempotent_and_version_bound(self):
-        """同一步不裁剪，推进后替换整组；外部变更和未解决错误保留原文。"""
+        """完整后续源码可替代已推进写入；外部变更和未解决错误保留原文。"""
         history = self.exchange("edit_file", "write", file_path=_PAGE, old_string="old", new_string="new")
         original = deepcopy(history)
         self.assertEqual(self.scope.request_history.project(history), history)
+        history += self.exchange("read_file", "snapshot", file_path=_PAGE,
+                                 body="1\texport default function Page() { return null; }")
         history += self.boundary()
         view = self.scope.request_history.project(history)
-        self.assertEqual(len(view), 3)
+        self.assertEqual(len(view), 5)
         self.assertIn("平台工具事实", view[0].content)
         self.assertNotIn("new_string", view[0].content)
         self.assertEqual(self.scope.request_history.project(history), view)
@@ -123,7 +125,7 @@ class FrontendRequestHistoryTests(unittest.TestCase):
         second = self.exchange("read_file", "r2", step=2, file_path=_PAGE, body=body)
         history = [*first, *second, *self.boundary()]
         view = self.scope.request_history.project(history)
-        self.assertEqual(view, [*first, *history[-2:]])
+        self.assertEqual(view, [*second, *history[-2:]])
         self.assertIn("Props", view[1].content)
         self.assertEqual(len(history), 6)
 
@@ -172,7 +174,7 @@ class FrontendRequestHistoryTests(unittest.TestCase):
                 self.assertEqual(len(model.inputs), 6)
 
     def test_real_step_compaction_original_history_and_fallback(self):
-        """真实步骤批次结束后裁剪写入；投影异常回退原视图，图历史仍含完整参数。"""
+        """完整后续读取替代写入后可裁剪；投影异常回退原视图，图历史仍含完整参数。"""
         for mode in ("sync", "async"):
             for fallback in (False, True):
                 scope = FrontendTaskExecutionScope(str(self.fixture.root), [_packet(PAGE)])
@@ -180,7 +182,9 @@ class FrontendRequestHistoryTests(unittest.TestCase):
                 responses = [harness.turn(harness.call("advance_frontend_step", "a", task_id=PAGE, completion_evidence="已核对")),
                              harness.turn(harness.call("edit_file", "w", file_path=_PAGE,
                                                       old_string="return null", new_string="return <div />")),
+                             harness.turn(harness.call("read_file", "snapshot", file_path=_PAGE)),
                              harness.turn(harness.call("advance_frontend_step", "b", task_id=PAGE, completion_evidence="UI 已完成")),
+                             harness.turn(harness.call("advance_frontend_step", "c", task_id=PAGE, completion_evidence="交互已完成")),
                              AIMessage(content="done")]
                 agent, model = self.fixture.agent(scope, responses)
                 if fallback:
@@ -192,7 +196,10 @@ class FrontendRequestHistoryTests(unittest.TestCase):
                                     for m in result["messages"] if isinstance(m, AIMessage)))
                 writes = [m for m in model.inputs[-1] if isinstance(m, AIMessage)
                           and any(c["id"] == "w" for c in m.tool_calls)]
-                self.assertEqual(bool(writes), fallback)
+                # 即使旧投影回退，也不得重新引入已退休的工具 ID；源码用版本快照交付。
+                self.assertFalse(writes)
+                self.assertTrue(any(m.id == f"frontend-source-snapshot:{_PAGE}" and "return <div />" in m.content
+                                    for m in model.inputs[-1]))
 
     def test_summary_eviction_allows_real_read_and_no_change_encourages_completion(self):
         """摘要移走正文后必须重读；无变化操作保留成功结果并提示结束等价修改。"""
@@ -221,7 +228,9 @@ class FrontendRequestHistoryTests(unittest.TestCase):
             ):
                 result = self.fixture.invoke(agent, mode)
             tools = {m.tool_call_id: m for m in result["messages"] if isinstance(m, ToolMessage)}
-            self.assertIn("export default", tools["r2"].content)
+            self.assertIn("平台源码快照", tools["r2"].content)
+            self.assertTrue(any(m.id == f"frontend-source-snapshot:{_PAGE}" and "export default" in m.content
+                                for m in model.inputs[-1]))
             self.assertTrue(tools["same"].additional_kwargs["no_change"])
             self.assertIn("优先推进或提交", tools["same"].content)
             self.assertEqual(len(model.inputs), 6)
@@ -249,7 +258,11 @@ class FrontendRequestHistoryTests(unittest.TestCase):
             self.assertEqual(prefix, second.split("平台状态为权威", 1)[0])
             self.assertIn("完整核心规范", prefix)
         initial = [next(m for m in messages if m.id == INITIAL_TASKS_ID) for messages in model.inputs]
-        self.assertTrue(all(isinstance(m, HumanMessage) and m.content == prompt for m in initial))
+        self.assertTrue(all(isinstance(m, HumanMessage) for m in initial))
+        self.assertEqual(initial[0].content, prompt)
+        self.assertIn("直接排他创建", initial[1].content)
+        self.assertNotIn("Step 1 只读", initial[1].content)
+        self.assertEqual(initial[1].content.split("前端任务包\n")[1], prompt.split("前端任务包\n")[1])
         self.fixture.root.joinpath("frontend/AGENTS.md").write_text("# 新规范\n新版本要求", encoding="utf-8")
         fresh, changed = self.fixture.agent(scope, [AIMessage(content="done")])
         self.fixture.invoke(fresh)

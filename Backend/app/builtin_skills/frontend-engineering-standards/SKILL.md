@@ -64,9 +64,11 @@ Step 4 不修改文件、不执行 Shell、不扩大授权。若核对发现问�
 
 ## 按需参考
 
+<!-- frontend-context:reference steps=1,2,3 -->
 - [业务 API 与 useRequest](references/api-request-patterns.md)
 - [表格、表单和选项](references/component-patterns.md)
 - [复杂请求与页面分层](references/page-structure-examples.md)
+<!-- /frontend-context:reference -->
 
 ## 已确认的前端详细设计
 

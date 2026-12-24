@@ -110,3 +110,16 @@ def test_compare_cross_dag_checks_conditions_and_uses_shared_quality(tmp_path):
     assert "清单条件与完整性检查通过" in report
     assert "| build | 1.000 | 1.000 | True |" in report
     assert "固定 DAG 的原 Baseline" not in report
+
+
+def test_control_projection_report():
+    """裁剪分类可追溯，未知投影耗时不计入有效分位数。"""
+    rows = [_row(str(index), kind="model", model={
+        "frontend_context": {"projection": {
+            "removed_kind_counts": {"redundant_step_control": 2}, "elapsed_ms": elapsed,
+        }},
+    }) for index, elapsed in enumerate((None, 2, 8))]
+    report = render_summary(rows, [], {})["context-analysis"]
+    assert "redundant_step_control" in report
+    timings = report.split("历史投影样本", 1)[1].split("\n\n", 1)[0]
+    assert [float(cell.strip()) for cell in timings.splitlines()[-1].strip("|").split("|")] == [2, 5, 8, 8]

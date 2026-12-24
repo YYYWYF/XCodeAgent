@@ -4,6 +4,7 @@ import re
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from deepagents.middleware.filesystem import DEFAULT_READ_LIMIT, DEFAULT_READ_OFFSET
 
 from app.agents.frontend.file_backend import file_revision
 
@@ -96,7 +97,7 @@ class FrontendReadLedger:
         if previous is None or new_revision:
             previous = self.files[path] = ReadCoverage(before)
             self.invalidated.discard(path)
-        result = previous.record(args.get("offset", 0), args.get("limit", 2000), content, step)
+        result = previous.record(args.get("offset", DEFAULT_READ_OFFSET), args.get("limit", DEFAULT_READ_LIMIT), content, step)
         if new_revision:
             result["duplicate_read_kind"] = "new_revision"
         return result

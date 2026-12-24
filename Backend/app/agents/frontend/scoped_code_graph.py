@@ -4,6 +4,8 @@ import json
 
 from langchain_core.tools import tool
 
+from app.agents.frontend.capabilities import require_tool
+
 from app.agents.frontend.task_packet import SERVICE
 from app.services.business_acceptance_verifiers.typescript_ast import (
     TypeScriptAstError,
@@ -20,8 +22,9 @@ def create_scoped_code_graph_tool(scope):
         with scope.lock:
             query = tuple(sorted(set(paths)))
             try:
-                if (not scope.task_level and scope.step != 1) or not query or len(query) > 20:
-                    raise ValueError("仅活动 API 任务或页面 Step 1 可查询明确的任务文件")
+                require_tool(scope, "code_graph_context")
+                if not query or len(query) > 20:
+                    raise ValueError("代码图必须提供 1 至 20 个明确的授权文件")
                 fresh = set(query) - scope.graph_queries
                 if not fresh:
                     raise ValueError("该范围已经查询，请复用已有代码图结果")
