@@ -41,9 +41,12 @@ def _complete(task, status, identity=None, **fields):
 
 
 def _context(messages):
-    """提取真正进入模型的唯一平台系统块。"""
-    block, = [item for item in messages[0].content if item.get("id") == CONTEXT_ID]
-    return json.loads(block["text"].split("\n", 1)[1])
+    """合并实际请求的静态与动态平台块，供原有行为断言使用。"""
+    from app.agents.frontend.context_guard import STATIC_ID
+
+    blocks = [item for item in messages[0].content if item.get("id") in {CONTEXT_ID, STATIC_ID}]
+    return {key: value for block in blocks
+            for key, value in json.loads(block["text"].split("\n", 1)[1]).items()}
 
 
 class ReceiptCallback(BaseCallbackHandler):

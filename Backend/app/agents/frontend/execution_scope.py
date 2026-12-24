@@ -13,6 +13,7 @@ from typing import Any
 from langchain_core.tools import tool
 
 from app.agents.frontend.read_ledger import FrontendReadLedger
+from app.agents.frontend.request_history import FrontendRequestHistory
 from app.agents.frontend.retry_guard import FrontendRetryGuard
 from app.agents.frontend.step_checks import FrontendStepChecks
 from app.agents.frontend.task_packet import API, PAGE, SERVICE, SHARED, virtual_file
@@ -77,6 +78,7 @@ class FrontendTaskExecutionScope:
         self.active = False
         self.run_id = current_run_id() or None
         self.reads = FrontendReadLedger()
+        self.request_history = FrontendRequestHistory(self)
         self.core_docs_read: set[tuple[str, str]] = set()
         self.core_docs_body: dict[str, tuple[tuple, str]] = {}
         self.retry = FrontendRetryGuard(self)
@@ -106,6 +108,7 @@ class FrontendTaskExecutionScope:
             self.step = 0
             self.checks.clear()
             self.reads.clear()
+            self.request_history.clear()
             self.core_docs_read.clear()
             self.core_docs_body.clear()
             self.graph_queries.clear()
@@ -146,7 +149,8 @@ class FrontendTaskExecutionScope:
         if warning:
             self.revert_warned.add(key)
         self.mutation_notice = {"changed": changed, "no_change": not changed,
-                                "revert_detected": reverted, "warn_revert": warning}
+                                "revert_detected": reverted, "warn_revert": warning,
+                                "content_sha256": after}
         self.record("frontend_file_mutation", virtual_path=path,
                     observation={"frontend_step_repeated_edit_count": int(repeated)},
                     frontend_step_edit_count=int(changed),

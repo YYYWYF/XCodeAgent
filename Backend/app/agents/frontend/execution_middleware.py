@@ -93,13 +93,15 @@ class FrontendExecutionMiddleware(AgentMiddleware):
             path = ""
             try:
                 path, physical, version = self._prepare(request)
+                reused = self.scope.request_history.reuse_read(request, path, physical, version) if request.tool_call["name"] == "read_file" else None
+                if reused is not None:
+                    return self._reused(request, path, reused, identity, step)
                 token = FILE_ACCESS.set((self.scope, path))
                 try:
                     result = handler(request)
                 finally:
                     FILE_ACCESS.reset(token)
-                return self.scope.retry.process(request, self._finish(request, path, physical, version, result),
-                                                identity=identity, step=step)
+                return self._processed(request, path, physical, version, result, identity, step)
             except (ValueError, PermissionError) as exc:
                 return self._denied(request, str(exc), path)
 
@@ -111,13 +113,15 @@ class FrontendExecutionMiddleware(AgentMiddleware):
             path = ""
             try:
                 path, physical, version = self._prepare(request)
+                reused = self.scope.request_history.reuse_read(request, path, physical, version) if request.tool_call["name"] == "read_file" else None
+                if reused is not None:
+                    return self._reused(request, path, reused, identity, step)
                 token = FILE_ACCESS.set((self.scope, path))
                 try:
                     result = await handler(request)
                 finally:
                     FILE_ACCESS.reset(token)
-                return self.scope.retry.process(request, self._finish(request, path, physical, version, result),
-                                                identity=identity, step=step)
+                return self._processed(request, path, physical, version, result, identity, step)
             except (ValueError, PermissionError) as exc:
                 return self._denied(request, str(exc), path)
 
@@ -131,6 +135,19 @@ class FrontendExecutionMiddleware(AgentMiddleware):
             else None
         )
         return path, physical, version
+
+    def _processed(self, request, path, physical, version, result, identity, step):
+        """失败分类完成后绑定可信回执，推进失败不会产生可裁剪边界。"""
+        result = self.scope.retry.process(request, self._finish(request, path, physical, version, result),
+                                          identity=identity, step=step)
+        self.scope.request_history.observe(request, result, identity, step, path, physical, version)
+        return result
+
+    def _reused(self, request, path, result, identity, step):
+        """复用仍记录授权观测并沿用既有读失败链的成功处理。"""
+        self.scope.record("frontend_tool_permission", tool_name="read_file", virtual_path=path,
+                          operation="read", permission_decision="allowed", source="agent", reused_context=True)
+        return self.scope.retry.process(request, result, identity=identity, step=step)
 
     def _finish(self, request, path, physical, version, result):
         """补充权限观测与读写统计，保持读取正文的兼容行为。"""
@@ -172,10 +189,10 @@ class FrontendExecutionMiddleware(AgentMiddleware):
             or result.status != "success"
         ):
             return result
-        metadata = {key: value for key, value in notice.items() if key != "warn_revert"}
+        metadata = {key: value for key, value in notice.items() if key not in {"warn_revert", "content_sha256"}}
         content = result.content
         if notice["no_change"]:
-            content += "\n文件内容完全相同，已跳过落盘。"
+            content += "\n文件内容完全相同，已跳过落盘。复用已满足的实现；本步职责全部完成时优先推进或提交结果，不做等价改写。"
         if notice["warn_revert"]:
             content += "\n该文件在本步骤回到既有版本，请按确定的方案继续。"
         return result.model_copy(

@@ -16,6 +16,7 @@ from app.agents.frontend.task_packet import API, PAGE
 from tests.test_frontend_build_execution import _packet
 from tests import test_frontend_build_harness as harness
 from tests.test_frontend_build_harness import CapturingModel
+from tests.test_frontend_core_docs import _context
 
 
 class RaisingModel(CapturingModel):
@@ -79,7 +80,7 @@ class FrontendContextEdgesTests(unittest.TestCase):
                 self.assertEqual(state["task_id"], kind)
                 self.assertTrue(state["task_started"])
                 self.assertEqual(state["step"], None if kind == API else 1)
-                self.assertIn("必须使用紫色主题", state["core_documents"][DOC])
+                self.assertIn("必须使用紫色主题", _context(model.inputs[-1])["core_documents"][DOC])
                 if kind == PAGE:
                     self.assertFalse(state["writable"])
 
@@ -89,8 +90,10 @@ class FrontendContextEdgesTests(unittest.TestCase):
         packet["implementation_contract"]["marker"] = "formal-unique-contract"
         scope = FrontendTaskExecutionScope(str(self.fixture.root), [packet])
         agent, model = self.fixture.agent(scope, [AIMessage(content="done")])
+        from app.agents.frontend.generator import _scoped_generation_prompt
+
         with scope.task_context():
             self.fixture.invoke(agent, messages=[HumanMessage(id="frontend-build-initial-tasks",
-                                content="前端任务包\n" + json.dumps([packet]))])
+                                content=_scoped_generation_prompt([packet]))])
         self.assertEqual(len(model.inputs), 1)
         self.assertEqual(str(model.inputs[0]).count("formal-unique-contract"), 1)

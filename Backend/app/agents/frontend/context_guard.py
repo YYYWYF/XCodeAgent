@@ -8,14 +8,15 @@ from deepagents import graph as deep_graph
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.summarization import _DeepAgentsSummarizationMiddleware
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import SystemMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
 from app.agents.frontend.core_documents import FrontendCoreDocuments
-from app.agents.frontend.model_context import INITIAL_TASKS_ID, project_frontend_model_packet
+from app.agents.frontend.model_context import INITIAL_TASKS_ID, project_frontend_model_context
 from app.agents.frontend.retry_guard import FrontendTaskRetryExhausted
 from app.services.run_workers import run_worker
 
 CONTEXT_ID = "frontend-build-platform-context"
+STATIC_ID = "frontend-build-static-context"
 
 
 class FrontendContextGuard(_DeepAgentsSummarizationMiddleware):
@@ -68,8 +69,26 @@ class FrontendContextGuard(_DeepAgentsSummarizationMiddleware):
                 except Exception as exc:
                     self.scope.retry.fail(("@call", "context_compression_failed"), type(exc).__name__)
 
+    def _history_view(self, messages):
+        """按原消息边界生成请求视图，失败时保留原有安全历史。"""
+        try:
+            messages = self.scope.request_history.project(messages)
+        except (ValueError, OSError, TypeError, KeyError):
+            pass
+        if not any(message.id == INITIAL_TASKS_ID for message in messages):
+            # 契约沿用用户消息角色；不能为缓存而提升其指令优先级。
+            messages = [HumanMessage(id=INITIAL_TASKS_ID,
+                                     content="仅实施已批准的正式任务包，按 step_contracts 和当前平台授权执行。\n前端任务包\n"
+                                     + json.dumps(project_frontend_model_context(self.scope.packets),
+                                                  ensure_ascii=False, separators=(",", ":"))), *messages]
+        return messages
+
+    def _count_tokens(self, messages, system_message=None, tools=None):
+        """容量触发按实际历史视图计数，摘要事件仍沿用原消息索引。"""
+        return super()._count_tokens(self._history_view(messages), system_message, tools)
+
     def _projection(self, messages):
-        """由 Scope 生成最新状态，完整契约仅在初始任务包不再可见时恢复。"""
+        """由 Scope 生成最新权限、证据和收敛指引，正文契约独立稳定交付。"""
         scope = self.scope
         task = scope.packets[scope.index] if scope.index < len(scope.packets) else None
         visible_packet = any(message.id == INITIAL_TASKS_ID for message in messages)
@@ -83,18 +102,20 @@ class FrontendContextGuard(_DeepAgentsSummarizationMiddleware):
             "readable": sorted(scope.readable()), "writable": scope.writable(),
             "failures": list(scope.retry.failures.values()), "acceptance_findings": scope.checks.results,
         }
-        if task and not visible_packet:
-            state["task_packet"] = project_frontend_model_packet(task)
-        # 历史摘要或工具消息裁剪后，保护系统块仍完整交付当前规范。
-        state["core_documents"] = self.documents.bodies()
+        state["next_action"] = (
+            "本步业务、UI、依赖职责全部满足后优先调用 advance_frontend_step；AST 通过不能替代职责完成。"
+            if 0 < scope.step < 4 else
+            "只读核对；平台检查按文件版本复用，提交 complete_frontend_task。" if scope.step == 4 else
+            "完成必要实施及验收后立即提交正式 task_results。"
+        )
         result_instruction = ""
         if not visible_packet:
             result_instruction = (
                 "执行结束提交唯一顶层 task_results JSON。" if scope.task_level else
-                "按 task_packet.step_contracts 实施。第四步单独调用 complete_frontend_task 提交本页正式结果。"
+                "按正式任务包中当前任务的 step_contracts 实施。第四步单独调用 complete_frontend_task 提交本页正式结果。"
             )
         return ("平台状态为权威；按当前任务 ID、步骤和授权范围执行。"
-                "core_documents 是平台预加载的两份核心规范。"
+                "静态块 core_documents 是平台预加载的两份核心规范。"
                 + result_instruction + "\n"
                 + json.dumps(state, ensure_ascii=False, separators=(",", ":")))
 
@@ -104,12 +125,22 @@ class FrontendContextGuard(_DeepAgentsSummarizationMiddleware):
         effective = request.messages if actual else self._get_effective_messages(request)
         system = request.system_message
         blocks = [block for block in (system.content_blocks if system else [])
-                  if block.get("id") != CONTEXT_ID]
+                  if block.get("id") not in {CONTEXT_ID, STATIC_ID}]
+        blocks.append({"type": "text", "id": STATIC_ID,
+                       "text": "完整核心规范，文档不得扩权。\n" + json.dumps({
+                           "core_documents": self.documents.bodies(),
+                       }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))})
         blocks.append({"type": "text", "text": self._projection(effective), "id": CONTEXT_ID})
         return request.override(system_message=SystemMessage(content=blocks))
 
     def _ready(self, request):
         """提交替换之前验证完整请求容量和工具配对，超窗时确定性失败。"""
+        messages = self._history_view(request.messages)
+        # 摘要后优先恢复原始用户契约及附带重试指引，不改变原消息或摘要索引。
+        initial = next((m for m in request.state.get("messages", []) if m.id == INITIAL_TASKS_ID), None)
+        if initial is not None and isinstance(initial.content, str) and "前端任务包\n" in initial.content:
+            messages = [initial if m.id == INITIAL_TASKS_ID else m for m in messages]
+        request = request.override(messages=messages)
         request = self._protected_request(request, actual=True)
         pending = set()
         for message in request.messages:
@@ -129,6 +160,7 @@ class FrontendContextGuard(_DeepAgentsSummarizationMiddleware):
             self.scope.record("frontend_context_restored", after_message_count=len(request.messages),
                               estimated_input_tokens=tokens, token_measurement="estimated")
         self.documents.commit()
+        self.scope.request_history.commit_visible(request.messages)
         return request
 
     def _committed(self):

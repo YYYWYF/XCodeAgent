@@ -301,6 +301,8 @@ Build 执行入口 `graph/subgraphs/build.py` 按正式 DAG 和 Run 摘要绑定
 
 `agents/frontend/step_checks.py` 在 Step 2→3 核对入口结构，在 Step 3→4 通过 `services/frontend_step_acceptance.py` 执行现有 TypeScript AST 工程规则。页面入口缺失仍阻断；AST 失败与不可判定结果仅告警，可继续推进。Step 4 在有文件版本变化时复验。`engineering_acceptance_verifier.py` 复用同一规则并保留逐规则 `passed`、`failed` 或 `not_evaluable` 证据。受控 Build 只发现工程规范内置 Skill，并在任务激活后读取模板 AGENTS；工程规范的示例仍按需读取。
 
+受控前端的 `request_history.py` 由 `execution_middleware.py` 绑定运行内成功工具回执，在 `context_guard.py` 的最终模型边界按成功推进、任务、步骤、完整交换及当前文件版本投影历史。已完成步骤的同版本写入交换变成平台事实；相同正文与范围的重复读取仅保留一组。混合批次、未知正文、未完成交换、未解决错误及无法核实的版本均保留。原消息、checkpoint 与摘要事件索引不变；摘要容量触发按安全视图估算，投影失败回退原视图。完整核心规范在稳定静态系统块交付，最新权限、证据、验收及下一动作独立动态注入。正式任务始终沿用原用户消息角色，摘要后恢复原初始任务消息；无原始初始消息时投影完整任务包，不为缓存提升契约优先级，也不插入 Provider 不支持的中途系统消息。读取权限检查之后，沿 `read_ledger.py::ReadCoverage` 核对最终请求仍可见的同版本完整区间，才可提示复用；连续再次请求允许真实读取。无变化编辑提示优先推进或提交，原验收与完成终止门不变。回归：`tests.test_frontend_request_history`，以及原 Harness、Core Docs、Step Convergence、API/Shared/Page 执行与文件版本测试；不新增持久化、工具 Schema 或产品配置。
+
 Windows/macOS 桌面诊断由 `Frontend/src/main/bootstrap.ts` 在业务入口前初始化，`diagnostics/` 按运行保存本地 Crashpad 转储、脱敏事件与原子摘要到 `~/<环境目录>/logs/diagnostics`，源码模式使用 `source-dev`。主实例检查上次中断并清理旧记录，退出按正常、重复启动、更新、启动失败或其他异常分类。`backendService.ts` 记录内置后端启动及退出，冻结入口 `Backend/packaging/backend_server.py` 用 `faulthandler` 按 PID 保存致命堆栈。回归见 `pnpm test:desktop-diagnostics` 和 `tests.test_frozen_parser_probe`，诊断位置及限制见 [跨平台排障](CROSS_PLATFORM_SUPPORT.md#desktop-crash-diagnostics)。
 Foundation、Business、Controller Skill 入口的 `Prerequisite Checks Are Complete` 明确前置任务已完成依赖和共享运行配置检查，禁止为重复检查读取或搜索 POM、应用配置及基础设施配置类；当前任务仍聚焦自身实现。Bootstrap 数据库参考对 `application-dev.yml` 的连接参数仅检查是否为非空具体字面值，有值即通过并保留，不要求匹配 mock 示例，也不查询真实连接信息；真实连接值由启动时环境变量注入。缺失、空值和占位符（含带默认值的占位符）才补 mock 字面值，不新增环境变量占位符。
 

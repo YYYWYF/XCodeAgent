@@ -181,9 +181,14 @@ class FrontendBuildHarnessTests(unittest.TestCase):
                 self.assertEqual(len(blocks), 1)
                 state = json.loads(blocks[0]["text"].split("\n", 1)[1])
                 self.assertEqual((state["task_id"], state["step"], state["task_started"]), (PAGE, 2, True))
-                self.assertEqual(state["task_packet"], project_frontend_model_packet(scope.packets[0]))
-                self.assertNotIn("change_scope", state["task_packet"])
-                self.assertIn("紫色主题", state["core_documents"][DOC])
+                from tests.test_frontend_core_docs import _context
+
+                static = _context(model.inputs[-1])
+                contract = next(m for m in model.inputs[-1] if m.id == INITIAL_TASKS_ID)
+                packet = json.loads(contract.content.split("前端任务包\n", 1)[1])[0]
+                self.assertEqual(packet, project_frontend_model_packet(scope.packets[0]))
+                self.assertNotIn("change_scope", packet)
+                self.assertIn("紫色主题", static["core_documents"][DOC])
                 self.assertIn((PAGE, "file_version_conflict", _PAGE), scope.retry.failures)
                 self.assertNotIn(("@call", "context_compression_failed"), scope.retry.failures)
                 self.assertEqual(len(result["messages"]), 9)  # 摘要事件不覆盖原始历史。
@@ -329,7 +334,9 @@ class FrontendBuildHarnessTests(unittest.TestCase):
                     self.assertEqual(len(blocks), 1)
                     state = json.loads(blocks[0]["text"].split("\n", 1)[1])
                     self.assertEqual(state["step"], 2)
-                    self.assertEqual(set(state["core_documents"]), {DOC, SKILL})
+                    from tests.test_frontend_core_docs import _context
+
+                    self.assertEqual(set(_context(messages)["core_documents"]), {DOC, SKILL})
 
     def test_structure_rejection_and_ast_warning_have_distinct_semantics(self):
         """结构拒绝只计一次且 defer 可推进；AST 告警不消耗重试。"""

@@ -161,7 +161,7 @@ class FrontendDesignExecutionTests(unittest.TestCase):
         scope = FrontendTaskExecutionScope(str(self.root), [packet], trace)
         scope.activate_next_page()
         middleware = FrontendExecutionMiddleware(scope)
-        request = SimpleNamespace(tool_call={"id": "read-shared", "name": "read_file", "args": {"file_path": path}})
+        request = SimpleNamespace(state={"messages": []}, tool_call={"id": "read-shared", "name": "read_file", "args": {"file_path": path}})
 
         def read(current_request):
             """保留文件当前正文并模拟现有工具的行号格式。"""
