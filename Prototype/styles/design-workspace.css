@@ -1,25 +1,24 @@
-/* 沿用技术规划的表格密度，约束长文件名和右侧操作列。 */
-.design-table{table-layout:fixed}
-.design-table :is(th,td){vertical-align:middle;overflow-wrap:anywhere}
+/* 设计稿与契约清单共用行高、单元格间距和操作按钮。 */
+.artifact-table{table-layout:fixed}
+.artifact-table :is(th,td){vertical-align:middle;overflow-wrap:anywhere}
+.artifact-table tbody tr{height:53px}
+.artifact-table .is-current{background:var(--bg)}
+.artifact-table .is-current > :first-child{box-shadow:inset 2px 0 var(--accent)}
+.artifact-table :is(.design-pick,select){min-width:0;width:100%;height:34px;padding-block:4px;font:inherit;text-overflow:ellipsis}
+.artifact-table-ops{display:flex;align-items:center;gap:12px;min-height:34px}
+.artifact-table-ops button{white-space:nowrap;font-size:13px}
+.artifact-table-ops .primary{padding:5px 11px}
+.has-drawer .artifact-table :is(th,td):not(.api-branch-cell){padding-inline:6px}
+.has-drawer .artifact-table-ops{gap:6px}
 .design-table th:nth-child(1){width:19%}
 .design-table th:nth-child(2){width:20%}
 .design-table th:nth-child(4){width:10%}
 .design-table th:last-child{width:174px}
-.design-table .is-current{background:var(--bg)}
-.design-table .is-current td:first-child{box-shadow:inset 2px 0 var(--accent)}
-.design-table :is(.design-pick,select){min-width:0;width:100%;height:34px;padding-block:4px;font:inherit;text-overflow:ellipsis}
 .design-table .design-pick{display:flex;align-items:center;justify-content:space-between;padding-inline:10px}
 .design-pick::after{content:'…';color:var(--muted)}
 #app .design-table td:first-child .req-link{font-weight:600;text-align:left;color:var(--text);white-space:normal;overflow-wrap:anywhere}
-.design-tools{display:flex;gap:12px;align-items:center;margin-left:auto}
-.design-preview-section{scroll-margin-top:18px}
-.design-ops{display:flex;align-items:center;gap:12px;min-height:34px}
-.design-ops button{white-space:nowrap;font-size:13px}
-.design-ops .primary{padding:5px 11px}
-.has-drawer .design-table :is(th,td){padding-inline:6px}
 .has-drawer .design-table th:nth-child(2){width:138px}
 .has-drawer .design-table th:last-child{width:148px}
-.has-drawer .design-ops{gap:6px}
 
 /* 模板以整张卡片作为点击范围，单选框不继承普通文本框的宽度。 */
 .dialog.design-picker{width:min(680px,100%)}

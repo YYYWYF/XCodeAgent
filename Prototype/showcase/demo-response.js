@@ -5,7 +5,13 @@ import { portalNewsListResponse, portalNewsOrchestration } from './portal-news.j
 export function demoApiResponse(endpoint, params = {}, showcase = false) {
   const orchestration = showcase && endpoint.sources?.[0]?.kind === 'custom' && portalNewsOrchestration[endpoint.id];
   if (orchestration) return orchestration.response(params);
-  if (showcase && endpoint.id === 'news-list') return portalNewsListResponse(params);
+  if (showcase && endpoint.id === 'news-list') {
+    const response = portalNewsListResponse({pageSize:endpoint.contract?.pageSize, ...params});
+    if (!endpoint.output.includes('、source')) {
+      for (const item of response.list) delete item.source;
+    }
+    return response;
+  }
   return demoResponseFields(apiCaseFields(endpoint.output), params);
 }
 

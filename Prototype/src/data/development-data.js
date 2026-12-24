@@ -113,7 +113,8 @@ export function mappingValues(state) {
 // 从已确认契约拆出接口的请求和响应字段，查询列表接口沿用固定的新闻列表字段。
 export function endpointMappingFields(endpoint) {
   if (!endpoint) return [];
-  if (endpoint.id === 'news-list') return newsListFields.map(name => ({ key:name, name, side:'返回字段' }));
+  if (endpoint.id === 'news-list') return newsListFields.filter(name => name !== 'list[].source' || endpoint.output.includes('、source'))
+    .map(name => ({ key:name, name, side:'返回字段' }));
   return [['请求字段',endpoint.input],['返回字段',endpoint.output]].flatMap(([side,fields]) =>
     (fields || '').split('、').filter(Boolean).map(name => ({ key:`${side}:${name}`, name, side })));
 }

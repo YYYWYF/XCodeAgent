@@ -156,11 +156,11 @@ export function mappingDrawerContent() {
 export function applicationFilesPanel() {
   const plan = state.dataJourney?.confirmed;
   const endpoints = developmentEndpoints(state);
-  const signatures = (plan?.bindings || []).map(endpoint => `${endpoint.method} ${endpoint.path}`).join('、');
   const files = [
     ['docs/requirement-spec.md','需求规格说明书',state.description],
     ['docs/ui-designs.json','UI 设计稿','记录本轮确认的页面设计。'],
-    ['docs/technical-plan.json','技术规划',signatures ? `API 契约：${signatures}。${plan ? '各接口按规划绑定的数据来源实现。' : ''}` : '页面与工程配置。'],
+    ['docs/technical-plan.json','技术规划','工程配置、页面绑定与建表规划。'],
+    ...(plan?.bindings || []).map(api => [`docs/contracts/${api.id}.json`,api.name + ' · API 契约',`${api.method} ${api.path}　请求：${api.input}　响应：${api.output}`]),
     ['docs/project-plan.md','项目计划','完成本轮规划中的开发任务和构建检查。'],
     ['README.md','项目说明',`${state.name}的应用说明与本地开发入口。`]
   ];
@@ -192,7 +192,7 @@ function pagePreviewContent(showServiceLinks) {
   const backStarting = Boolean(state.serviceStarting?.backend);
   const dataReady = pageDataReady(state);
   if (!frontReady) return `<div class="panel-empty">${frontStarting?'前端服务启动中，页面预览即将就绪。':'页面预览需要前端服务。'}${!frontStarting&&showServiceLinks?action('前往前端服务','service-open-frontend'):''}</div>`;
-  const backendNotice = backReady ? (state.isDemo && page?.id === 'about' ? branchProfile() : state.isDemo && page?.id === 'home' ? portalContent() : `<div class="simple-card"><strong>${safe(primaryPageName(state))}</strong><p>${safe(state.description)}</p></div>`) : `<div class="notice">${backStarting?'后端服务启动中，数据接口即将可用。':'前端页面可预览；后端服务未启动，数据接口不可用。'}${dataReady?action('前往后端服务','service-open-backend'):'<p class="hint">完成接口开发后即可联调数据。</p>'}</div>`;
+  const backendNotice = backReady ? (state.isDemo && page?.id === 'about' ? branchProfile() : state.isDemo && page?.id === 'home' ? portalContent(state.dataJourney?.hideNewsSource) : `<div class="simple-card"><strong>${safe(primaryPageName(state))}</strong><p>${safe(state.description)}</p></div>`) : `<div class="notice">${backStarting?'后端服务启动中，数据接口即将可用。':'前端页面可预览；后端服务未启动，数据接口不可用。'}${dataReady?action('前往后端服务','service-open-backend'):'<p class="hint">完成接口开发后即可联调数据。</p>'}</div>`;
   return `<div class="portal-shell"><aside><strong>${safe(state.name)}</strong>${state.dataJourney.pages.filter(item => state.completed.includes(item.name)).map(item => `<button type="button" data-select-debug-artifact="page" data-preview-page="${safe(item.id)}" aria-pressed="${item.id === page?.id}">${safe(item.name)}</button>`).join('')}</aside><div class="preview-page-content">${backendNotice}</div></div>`;
 }
 

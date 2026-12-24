@@ -5,6 +5,7 @@ import { toast } from './components/feedback.js';
 import { apiBindingReady, apiInventoryReady, draftDataPlan, missingPlanContext, planningCatalog, resourceAtDetail, sourceInConfiguredDomain } from './data/data-journey.js';
 import { applyTechConfig, settleTechConfig, techConfigIssue } from './data/tech-config.js';
 import { prepareInitialMapping } from './data/development-data.js';
+import { contractBindingInput } from './contract-actions.js';
 
 // 审阅新草稿并正式交接配置；数据来源变化时重置受影响的开发记录。
 export function confirmDataPlan() {
@@ -42,10 +43,10 @@ export function changePlanInput(input) {
   if (state.phase !== 1 || !journey || journey.draft) return false;
   if (input.matches('[data-api-field="sourceType"],[data-api-field="resourceId"]')) {
     if (journey.stage !== 'bindings') return false;
-    const row = journey.bindings.find(item => item.apiId === input.dataset.apiId);
+    const saved = journey.bindings.find(item => item.apiId === input.dataset.apiId);
+    const row = contractBindingInput(journey,saved);
     if (!row) return false;
-    // 直接在表里操作后，不再保留从产物树跳转过来时的行高亮。
-    journey.selectedApiId = '';
+    if (journey.requirementChange) return true;
     if (input.dataset.apiField === 'sourceType') {
       row.sourceType = input.value;
       row.resourceId = '';
@@ -75,7 +76,8 @@ export function submitTableDeclaration(form) {
   const journey = state.dataJourney;
   if (state.phase !== 1 || journey?.stage !== 'bindings' || journey.draft) return false;
   // 表名录入框带着所在行的应用 API：没有已声明的表时它会自动出现，这时并没有“正在声明的行”可查。
-  const binding = journey.bindings.find(item => item.apiId === (form.dataset.apiId || journey.declaringTableFor));
+  const saved = journey.bindings.find(item => item.apiId === (form.dataset.apiId || journey.declaringTableFor));
+  const binding = contractBindingInput(journey,saved);
   if (binding?.sourceType !== 'new-table') return false;
   const input = form.elements.namedItem('tableName');
   const name = input.value.trim();
@@ -92,7 +94,8 @@ export function submitTableDeclaration(form) {
     id:`planned-table-${journey.nextNewTable++}`, name,
     target:journey.config.target === 'managed' ? 'simulated' : 'self'
   };
-  journey.newTables.push(table);
+  if (binding === journey.bindingEditor) binding.newTable = table;
+  else journey.newTables.push(table);
   binding.resourceId = table.id;
   binding.configured = apiBindingReady(state,binding);
   journey.declaringTableFor = '';
@@ -185,17 +188,17 @@ async function copySql(tableId) {
 function returnToPlanStart(render) {
   const journey = state.dataJourney;
   if (state.phase !== 1 || journey.stage === 'config') return;
-  if (journey.inventoryEditor || document.getElementById('planned-table-name')?.value.trim()) {
+  if (journey.inventoryEditor || journey.bindingEditor || document.getElementById('planned-table-name')?.value.trim()) {
     toast('请先保存或取消正在编辑的内容。');
     return;
   }
-  Object.assign(journey, { stage:'config', draft:null, declaringTableFor:'', selectedApiId:'', revisionFeedback:'' });
+  Object.assign(journey, { stage:'config', draft:null, declaringTableFor:'', revisionFeedback:'' });
   Object.assign(state, { artifact:'doc:technical', section:'', drawer:null, planFeedback:'' });
   render();
   const confirm = document.querySelector('[data-action="data-confirm-tech-config"]');
   confirm?.closest('.work-center')?.scrollTo(0, 0);
   confirm?.focus({ preventScroll:true });
-  toast('已回到技术配置，可继续核对 API契约清单。');
+  toast('已回到技术配置，可继续核对 API 契约清单。');
 }
 
 // 维护来源绑定与技术规划状态，并响应技术规划详情里的交互。
@@ -221,8 +224,7 @@ export function handleDataAction(command, render) {
     if (!journey.typeLocked) settleTechConfig(journey);
     journey.apiInventoryGenerated = true;
     journey.stage = 'inventory-review';
-    journey.selectedApiId = '';
-    toast('请核对 API契约清单。');
+    toast('请核对 API 契约清单。');
   } else if (command === 'data-confirm-api-inventory' && !journey.draft && journey.stage === 'inventory-review') {
     if (!apiInventoryReady(journey)) return true;
     prepareShowcaseSources(state);
@@ -235,8 +237,7 @@ export function handleDataAction(command, render) {
       }
     }
     journey.stage = 'bindings';
-    journey.selectedApiId = '';
-    toast(journey.apiInventory.length ? '清单已确认，请核对数据来源。' : '无 API 契约，可直接生成技术规划。');
+    toast(journey.apiInventory.length ? '清单已确认，请逐条生成契约。' : '无 API 契约，可直接生成技术规划。');
   } else if (command === 'data-cancel-table-declaration' && !journey.draft && journey.stage === 'bindings') {
     // 取消后回到这一行的资源下拉；还没有已声明的表时不提供取消。
     const apiId = journey.declaringTableFor;
@@ -246,7 +247,7 @@ export function handleDataAction(command, render) {
     return true;
   } else if (command.startsWith('data-open-binding-') && journey.stage === 'bindings') {
     const apiId = command.slice('data-open-binding-'.length);
-    const binding = journey.bindings.find(item => item.apiId === apiId);
+    const binding = contractBindingInput(journey,journey.bindings.find(item => item.apiId === apiId));
     const reference = planningCatalog(state).find(resource => resource.id === binding?.resourceId);
     state.pane = reference?.pane || 'external';
     state.auxDetail = reference?.detail || '';

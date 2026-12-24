@@ -1,6 +1,6 @@
 import { createTechConfig, integrationOptions } from './tech-config.js';
 import { externalResourceId, operationFields, operationPath } from './external-api.js';
-import { portalNewsColumns, portalNewsExample } from '../../showcase/portal-news.js';
+import { newsRequirementConflict, portalNewsColumns, portalNewsExample } from '../../showcase/portal-news.js';
 
 // 清单、技术规划和开发阶段共用的数据来源名称。
 export const sourceKindLabels = { table:'存量表', feed:'外部 API', 'new-table':'待新建数据表', custom:'业务编排', planned:'待实现 API' };
@@ -19,13 +19,12 @@ export function createDataJourney(primaryColor = '#6b3cf0') {
   const tech = createTechConfig();
   return {
     config: { ...tech, primaryColor },
-    // 进入计划阶段先落在技术配置，确认后才生成API契约清单。
+    // 进入计划阶段先落在技术配置，确认后才生成 API 契约清单。
     stage: 'config',
     pages: [{ id:'home', name:'首页', dynamic:false, path:tech.homePath }],
     apiInventory:[], apiInventoryGenerated:false, nextApi:1, inventoryEditor:null,
     bindings:[],
-    // selectedApiId 记录从产物树跳转过来时要在清单表里高亮的应用 API，没有跳转时为空。
-    selectedApiId:'',
+    requirementChange:null,
     newTables:[], nextNewTable:1, declaringTableFor:'', scopes:[],
     verification: {}, draft: null, confirmed: null, revisionFeedback:'',
     development: { tables: {}, mappings: {}, mappingId: '', orchestrations: {} }
@@ -54,7 +53,7 @@ export function planningCatalog(state) {
     const {request,response,requestDefinition,responseDefinition} = operationFields(api);
     return {
       id:externalResourceId(domain,api), pane:'external', domain, url:api.url, detail:`api:${index}`,
-      apiName:state.dataJourney.config.backend ? '' : api.name, label:`${domain} · ${api.name}`, operation:operationLabel(api), path:operationPath(api), method:api.method, kind:'feed',
+      label:`${domain} · ${api.name}`, operation:operationLabel(api), path:operationPath(api), method:api.method, kind:'feed',
       requestDefinition,responseDefinition,requestFields:request,fields:response,
       sample:state.isDemo && api.url === portalNewsExample.url && api.method === portalNewsExample.method
     };
@@ -83,6 +82,7 @@ export function renameCatalogSource(state, kind, previous, next) {
   const rename = id => typeof id === 'string' && id.startsWith(prefix) ? `${kind}:${next}/${id.slice(prefix.length)}` : id;
   const paused = Object.values(journey.pausedApis || {}).flat().map(item => item.binding);
   for (const binding of [...journey.bindings,...paused]) binding.resourceId = rename(binding.resourceId);
+  if (journey.bindingEditor) journey.bindingEditor.resourceId = rename(journey.bindingEditor.resourceId);
   journey.verification = Object.fromEntries(Object.entries(journey.verification || {}).map(([id, result]) => [rename(id), result]));
 }
 
@@ -93,9 +93,20 @@ export function sourceVerification(state, reference) {
     ? 'available' : state.dataJourney.verification[reference.id] || 'pending';
 }
 
+// 用户决定保留需求后，只接受能满足当前契约的替代资源。
+export function replacementSourceAllowed(state, binding, source) {
+  if (!binding.awaitingReplacement) return true;
+  if (!source || !['table','feed'].includes(source.kind)) return false;
+  const api = state.dataJourney.apiInventory.find(item => item.id === binding.apiId);
+  if (source.kind === 'feed' && api?.contract?.method && api.contract.method !== source.method) return false;
+  const requirement = state.requirementImport?.sections['页面']?.find(item => item.id === api?.pageId);
+  return Boolean(api && !newsRequirementConflict({api,source,requirement}));
+}
+
 // 校验一条 API 是否已绑定可用的数据来源。
 export function apiBindingReady(state, binding) {
   if (!binding?.sourceType) return false;
+  if (binding.awaitingReplacement && !['table','external-api'].includes(binding.sourceType)) return false;
   if (binding.sourceType === 'planned') return !state.dataJourney.config.backend && Boolean(state.dataJourney.config.backendUrl);
   if (!state.dataJourney.config.backend && (binding.sourceType !== 'external-api' || !state.dataJourney.config.backendUrl)) return false;
   if (binding.sourceType === 'custom') return true;
@@ -104,6 +115,7 @@ export function apiBindingReady(state, binding) {
   const expectedKind = binding.sourceType === 'table' ? 'table'
     : binding.sourceType === 'external-api' ? 'feed' : 'new-table';
   return Boolean(reference && reference.kind === expectedKind && sourceInConfiguredDomain(state.dataJourney.config,reference) &&
+    replacementSourceAllowed(state,binding,reference) &&
     (reference.kind !== 'new-table' || reference.tableName?.trim()) &&
     ['available','passed'].includes(sourceVerification(state, reference)));
 }
@@ -119,16 +131,13 @@ export function inventoryPageFor(journey, api) {
   return journey.pages.find(page => page.id === api?.pageId) || journey.pages[0] || null;
 }
 
-// 判定是否完成生成规划所需的来源绑定；无契约时允许静态页面继续。
+// 只在全部契约与当前输入一致时生成规划；静态页面没有契约。
 export function missingPlanContext(state) {
   const journey = state.dataJourney;
-  const incomplete = journey.apiInventory.some(api => {
-    const binding = journey.bindings.find(item => item.apiId === api.id);
-    return !binding?.configured || !apiBindingReady(state,binding);
-  });
+  const incomplete = journey.apiInventory.some(api => contractProgress(state,api) !== 'done');
   const missingIntegration = journey.scopes.some(row =>
     row.resourceId.startsWith('integration:') && (!row.scope.trim() || !row.usage.trim()));
-  return Boolean(incomplete || missingIntegration || journey.declaringTableFor);
+  return Boolean(incomplete || missingIntegration || journey.bindingEditor || journey.declaringTableFor || journey.requirementChange);
 }
 
 // 只在数据来源确定后，参考来源字段生成应用 API 的契约草稿。
@@ -158,32 +167,71 @@ function deriveApiContract(api, reference) {
   return { ...contract, input, output:`total、current、pageSize、list（${responseFields}）` };
 }
 
-// 冻结页面、应用 API 和数据来源关系，用于生成演示技术规划。
+// 每次只读取一条契约的需求和资源。输入变化后，旧结果不能直接交付。
+export function contractContext(state, api) {
+  const journey = state.dataJourney;
+  const row = journey.bindings.find(item => item.apiId === api.id);
+  const page = inventoryPageFor(journey, api);
+  const planned = row?.sourceType === 'planned';
+  const source = row?.sourceType === 'custom'
+    ? { id:`custom:${api.id}`, label:sourceKindLabels.custom, kind:'custom', fields:[] }
+    : planned
+      ? { id:`planned:${api.id}`, label:sourceKindLabels.planned, kind:'planned', domain:journey.config.backendDomain, fields:[] }
+      : planningCatalog(state).find(resource => resource.id === row?.resourceId);
+  const requirement = state.requirementImport?.sections['页面']?.find(item => item.id === api.pageId);
+  const signature = JSON.stringify([api, page, source, api.id === 'news-list' ? requirement?.body : '']);
+  return {api, row, page, source, requirement, signature};
+}
+
+// 导航、概览和清单共用三态。打开详情本身不改变进度。
+export function contractProgress(state, api) {
+  const journey = state.dataJourney;
+  if (journey.stage === 'confirmed') return 'done';
+  const {row, signature} = contractContext(state,api);
+  if (!row?.design) return 'pending';
+  if (row.design.result && row.design.signature === signature && apiBindingReady(state,row)) return 'done';
+  return 'active';
+}
+
+// 直连接口保留列表元素的字段，便于核对需求中的显示项。
+function responseSignature(source) {
+  const body = source.responseDefinition?.trim();
+  if (!body?.startsWith('{')) return source.fields.join('、') || body || '无';
+  const record = JSON.parse(body);
+  return source.fields.map(field => {
+    const item = Array.isArray(record[field]) && record[field][0];
+    return item && typeof item === 'object' ? `${field}（${Object.keys(item).join('、')}）` : field;
+  }).join('、') || '无';
+}
+
+// 独立生成契约。直连已有接口沿用原定义，待实现接口与应用后端按需求设计。
+export function buildContract(state, context, instruction = '') {
+  const {api, row, page, source} = context;
+  const planned = source.kind === 'planned';
+  const contract = state.dataJourney.config.backend || planned ? deriveApiContract(api,source) : {
+    method:source.method, path:source.path,
+    input:source.requestFields.join('、') || '无', output:responseSignature(source)
+  };
+  if (api.id === 'news-list' && state.dataJourney.config.backend && state.dataJourney.hideNewsSource) {
+    contract.output = contract.output.replace(/、source(?=、|）|$)/g,'');
+  }
+  // 案例中分页约定可在首次生成和后续对话中修改，最近一次说明生效。
+  const size = instruction.matchAll(/每页(?:默认|显示|返回|改为|调整为|展示|\s)*([1-9]\d{0,3})\s*条/g);
+  const requested = Array.from(size).at(-1);
+  if (requested && contract.input.includes('pageSize')) contract.pageSize = Number(requested[1]);
+  return { ...api, contract, page:page?.name || '', pagePath:page?.path || '', instruction,
+    ...contract, scope:[page?.name, api.purpose].filter(Boolean).join(' · '), sources:[{...source,relation:row.sourceType}],
+    logic:source.kind === 'custom' ? '开发时补充编排规则。'
+      : planned ? '前端先按契约开发，后端按同一契约实现接口后登记并联调。' : api.purpose };
+}
+
+// 规划仅引用已完成的契约快照，不重新推导出入参。
 export function draftDataPlan(state) {
   const journey = state.dataJourney;
   if (missingPlanContext(state)) return null;
   const catalog = planningCatalog(state);
-  const bindings = journey.apiInventory.map(api => {
-    const binding = journey.bindings.find(item => item.apiId === api.id);
-    const planned = binding.sourceType === 'planned';
-    const reference = binding.sourceType === 'custom'
-      ? { id:`custom:${api.id}`, label:sourceKindLabels.custom, kind:'custom', fields:[] }
-      : planned
-        ? { id:`planned:${api.id}`, label:sourceKindLabels.planned, kind:'planned', domain:journey.config.backendDomain, fields:[] }
-        : catalog.find(resource => resource.id === binding.resourceId);
-    const source = { ...reference, relation:binding.sourceType };
-    // 已登记接口沿用实际定义，待实现接口根据需求形成契约，供前后端实现时共同使用。
-    const contract = journey.config.backend || planned ? deriveApiContract(api, reference) : {
-      method:reference.method, path:reference.path,
-      input:reference.requestFields.join('、') || '无', output:reference.fields.join('、') || reference.responseDefinition || '无'
-    };
-    const page = inventoryPageFor(journey, api);
-    return { ...api, contract, page:page?.name || '', pagePath:page?.path || '',
-      ...contract, scope:[page?.name, api.purpose].filter(Boolean).join(' · '), sources:[source],
-      logic:binding.sourceType === 'custom'
-        ? '技术规划确定出入参，开发时由用户补充编排规则。'
-        : planned ? '前端先按契约开发，后端按同一契约实现接口后登记并联调。' : api.purpose };
-  });
+  const bindings = journey.apiInventory.map(api =>
+    structuredClone(journey.bindings.find(row => row.apiId === api.id).design.result));
   const references = bindings.flatMap(binding => binding.sources);
   const usedTableIds = new Set(references.filter(item => item.kind === 'new-table').map(item => item.id));
   const columns = plannedColumns(state);
@@ -254,13 +302,12 @@ export function resourceAtDetail(state) {
   return planningCatalog(state).find(resource => resource.domain === state.domain && resource.detail === state.auxDetail);
 }
 
-// 读取接口执行所需的本轮来源名称。
+// 资源引用统一显示名称层级，接口方法和路径由详情字段单独展示。
 export function sourceLabel(value) {
-  if (value?.label) return [value.label,value.operation].filter(Boolean).join(' · ');
+  if (value?.label) return value.label;
   if (value?.main) {
     const sources = value.sources || [value.main];
-    const labels = sources.filter(item => item.kind !== 'integration').map(item =>
-      `${item.label}${item.operation ? ` · ${item.operation}` : ''}`);
+    const labels = sources.filter(item => item.kind !== 'integration').map(item => item.label);
     return [...new Set(labels)].join('、');
   }
   const key = value?.source || value;

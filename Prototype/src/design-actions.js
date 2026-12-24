@@ -37,7 +37,6 @@ export function selectedBasis(input) {
 // 清单操作同时切换下方页面说明，避免继续修改上一个页面的对话。
 function focusDesign(id) {
   if (state.artifact !== 'page:' + id) state.drawer = null;
-  if (state.phase === 0) state.paneView = '';
   state.artifact = 'page:' + id;
 }
 
@@ -79,9 +78,8 @@ export function handleDesignAction(name, button, render) {
   switch (name) {
     case 'design-row-view':
       focusDesign(id);
-      render();
-      document.querySelector('.design-preview-section')?.scrollIntoView({block:'start'});
-      return true;
+      state.paneView = 'design';
+      break;
     case 'design-row-pick':
       state.designPickerId = id;
       state.modal = 'ui-template';
@@ -114,7 +112,6 @@ export function handleDesignAction(name, button, render) {
       state.designResults[id] = { ...input, name:basis.name };
       delete state.designInputs[id];
       const key = 'page:' + id;
-      if (state.phase === 0) state.paneView = '';
       state.artifact = key;
       state.drawer = null;
       addChat(state,key,

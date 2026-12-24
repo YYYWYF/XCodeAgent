@@ -24,49 +24,19 @@ function tablePanel(table) {
   </section>`;
 }
 
-const sourceKinds = { ...sourceKindLabels, table:'存量数据表' };
-
 // 用一致的两列样式展示供开发核对的字段和值。
 function planFacts(rows) {
   return `<dl class="data-plan-facts">${rows.map(([label,value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
 }
 
-// 应用接口使用自己的请求与响应契约，来源只标明实现需要引用的对象。
-function apiContractPanel(binding, index) {
-  const sources = binding.sources.map(source => source.kind === 'custom'
-    ? `${sourceKindLabels.custom} · 开发时补充编排规则`
-    : source.kind === 'planned'
-      ? `${sourceKindLabels.planned} · 实现后登记到「${safe(source.domain)}」并联调`
-    : `${sourceKinds[source.kind]} · ${safe(source.label)}`).join('<br>');
-  return `<details class="data-resource" ${index === 0 ? 'open' : ''}>
-    <summary><strong>${safe(binding.name)}</strong><code>${safe(binding.method)} ${safe(binding.path)}</code></summary>
-    <p>${safe(binding.purpose)}</p>
-    ${planFacts([['请求参数',`<code>${safe(binding.input)}</code>`],['响应字段',`<code>${safe(binding.output)}</code>`],['数据来源',sources]])}
-  </details>`;
-}
 
-// 按资源归并引用，展开展示原始字段和使用该资源的应用 API。
-function resourceReferencesPanel(sources, bindings, integrations) {
-  const groups = ['table','feed','new-table'].map(kind => {
-    const entries = sources.filter(source => source.kind === kind).map(source => {
-      const fields = safe(source.fields?.join('、') || '未登记');
-      const endpoints = bindings.filter(binding => binding.sources.some(item => item.id === source.id));
-      const usage = endpoints.map(binding => safe(binding.name)).join('、');
-      const schema = source.schema ? [['Schema',`<code>${safe(source.schema)}</code>`]] : [];
-      const rows = kind === 'table' ? [...schema,['表字段',`<code>${fields}</code>`]]
-        : kind === 'feed' ? [['外部接口',`<code>${safe(source.operation)}</code>`],
-          ['请求参数',safe(source.requestFields?.join('、') || source.requestDefinition || '无')],['响应字段',safe(source.responseDefinition || '未登记')]]
-        : [['开发环境',source.target === 'simulated' ? '模拟数据库' : '自备数据库']];
-      return `<details class="data-resource" open><summary><strong>${safe(source.label)}</strong></summary>
-        ${planFacts([...rows,['关联契约',usage]])}</details>`;
-    }).join('');
-    return entries ? `<section class="data-section"><h3>${sourceKinds[kind]}</h3>${entries}</section>` : '';
-  }).join('');
+// 在架构中展示已配置的行内集成及其用途。
+function internalIntegrationsPanel(integrations) {
   const labels = { approval:'孺牛审批', objectStorage:'对象存储', redis:'Redis' };
   const internal = Object.entries(integrations).filter(([,item]) => item).map(([key,item]) =>
     `<section class="data-resource"><strong>${labels[key]}</strong>${planFacts([['使用位置',safe(item.scope)],['用途',safe(item.usage)]])}</section>`
   ).join('');
-  return `${groups}${internal ? `<section class="data-section"><h3>行内第三方资源</h3>${internal}</section>` : ''}`;
+  return `${internal ? `<section class="data-section"><h3>行内第三方资源</h3>${internal}</section>` : ''}`;
 }
 
 // 以已确认清单中的页面为入口，区分页面加载的读取依赖与业务操作。
@@ -75,7 +45,7 @@ function pageBindingsPanel(pages, plan) {
     const bindings = plan.bindings.filter(binding => binding.pagePath === page.path);
     const interfaces = bindings.map(binding => {
       const trigger = binding.id === 'news-list' ? '页面加载及切换板块、翻页时读取' : '对应业务操作时调用';
-      return `<li><strong>${safe(binding.name)}</strong><code>${safe(binding.method)} ${safe(binding.path)}</code><small>${trigger}</small></li>`;
+      return `<li><button type="button" class="req-link" data-node="contract:${safe(binding.id)}">${safe(binding.name)}</button><code>${safe(binding.method)} ${safe(binding.path)}</code><small>${trigger}</small></li>`;
     }).join('');
     return `<section class="data-section"><h3>${safe(page.name)} <code>${safe(page.path)}</code> <span class="tag">${page.dynamic ? '动态页面' : '静态页面'}</span></h3>
       <p>${safe(plan.design.visuals[page.id])}。</p>
@@ -89,10 +59,8 @@ export function plannedDataDocument() {
   const plan = journey.draft;
   if (!plan) return '';
   const { frontend, backend, bankLogin, permissions, applicationAgent, rootPath, homePath, clientId } = plan.configuration;
-  const { bindings, sources } = plan;
-  const resourceReferences = resourceReferencesPanel(sources, bindings, plan.integrations);
-  const tabs = ['架构', ...(plan.hasDDL ? [sourceKindLabels['new-table']] : []), 'API 契约',
-    ...(frontend ? ['页面绑定'] : []), ...(resourceReferences ? ['资源引用'] : []), ...(backend ? ['建表 DDL'] : [])];
+  const tabs = ['架构', ...(plan.hasDDL ? [sourceKindLabels['new-table']] : []),
+    ...(frontend ? ['页面绑定'] : []), ...(backend ? ['建表 DDL'] : [])];
   const section = tabs.includes(state.section) ? state.section : tabs[0];
   const delivery = [frontend && 'PC 端页面',backend && '应用后端',applicationAgent && '智能体工程'].filter(Boolean).join('、');
   const database = plan.target === 'managed' ? '模拟数据库' : '自备数据库';
@@ -103,12 +71,10 @@ export function plannedDataDocument() {
     ...(backend ? [['数据库环境',database],['登录认证',bankLogin ? '一事通认证' : '未启用'],['权限管理',permissions ? '启用' : '未启用']] : [])];
   if (plan.authTemplate) architecture.push(['工程模板','一事通认证'], ['clientId',`<code>${safe(clientId)}</code>`]);
   const views = {
-    '架构': `<section class="data-section"><h3>应用范围</h3>${planFacts(architecture)}</section>
+    '架构': `<section class="data-section"><h3>应用范围</h3>${planFacts(architecture)}</section>${internalIntegrationsPanel(plan.integrations)}
       <section class="data-section"><h3>设计依据</h3><p>${safe(plan.design.pageGoal)}</p>${plan.design.rules.map(rule => `<p><strong>${safe(rule.title)}　</strong>${safe(rule.body)}</p>`).join('')}</section>`,
     [sourceKindLabels['new-table']]: plan.newTables.map(tablePanel).join(''),
-    'API 契约': bindings.map(apiContractPanel).join('') || '<p>本次规划无需调用接口。</p>',
     '页面绑定': pageBindingsPanel(plan.pages, plan),
-    '资源引用': resourceReferences,
     '建表 DDL': plan.newTables.map(ddlPanel).join('') || '<div class="panel-empty">本次规划无需新建数据表。</div>'
   };
   return `<div class="data-plan doc-body">

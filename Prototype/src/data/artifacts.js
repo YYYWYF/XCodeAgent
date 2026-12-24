@@ -1,5 +1,8 @@
 import { developmentStep } from './development-data.js';
 import { unresolvedQuestions } from './requirement-import.js';
+import { contractProgress } from './data-journey.js';
+
+export const progressLabels = {pending:'未开始', active:'进行中', done:'已完成'};
 
 // 产物树的统一模型：把状态里的文档、需求材料、页面和接口整理成分组和节点，供左侧树、阶段概览与详情页共用。
 // 数据表不作为独立产物出现：新建表的字段与 DDL 在技术规划里，开发前的建表确认在引用它的接口详情里完成。
@@ -27,7 +30,11 @@ export function designState(state, page) {
   return result.feedback ? 'adjusted' : 'done';
 }
 
-export const designLabels = { done: '已生成', adjusted: '已调整', skipped: '已跳过', none: '未生成' };
+// 设计稿的编辑中状态跟随配置草稿，跳过的页面不计入产物数。
+export function designProgress(state,page) {
+  if (state.designInputs[page.id]) return 'active';
+  return designed(state)(page) ? 'done' : 'pending';
+}
 
 // 优先继续正在配置的设计稿，其次定位下一张待生成稿。全部处理后仍可回到交接步骤。
 export function currentDesignPage(state) {
@@ -82,6 +89,7 @@ export function artifactByKey(state, key) {
   const id = String(key).slice(kind.length + 1);
   if (kind === 'page') return pagesListed(state) ? stagePages(state).find(page => page.id === id) || null : null;
   if (kind === 'api') return apiViews(state).find(api => api.id === id) || null;
+  if (kind === 'contract') return state.dataJourney?.apiInventory.find(api => api.id === id) || null;
   return null;
 }
 
@@ -113,16 +121,17 @@ export function artifactTree(state) {
   const requirementKey = 'doc:requirement';
   const needsClarification = !state.designStep && state.requirementImport && unresolvedQuestions(state.requirementImport).length > 0;
   const docs = [{
-    key: requirementKey, name: documentNames[requirementKey], dot: state.designStep ? 'done' : 'active',
-    status: state.designStep ? '已确认' : needsClarification ? '待澄清' : '待确认'
+    key: requirementKey, name: documentNames[requirementKey], dot: state.designStep && !journey?.requirementChange ? 'done' : 'active',
+    tag: journey?.requirementChange ? '待修改' : '',
+    status: journey?.requirementChange ? '需求变更待确认' : state.designStep ? '已确认' : needsClarification ? '待澄清' : '待确认'
   }];
-  if (phase >= 1 && journey) {
+  if ((phase >= 1 || journey?.requirementChange) && journey) {
     const key = 'doc:technical';
     const done = journey.stage === 'confirmed';
     docs.push({ key, name: documentNames[key], dot: done ? 'done' : 'active',
       status: done ? '已确认' : journey.stage === 'review' ? '待确认' : '进行中' });
   }
-  groups.push({ id: 'docs', name: '文档', icon: 'file', nodes: docs });
+  groups.push({ id: 'docs', name: '文档', nodes: docs });
 
   const pages = stagePages(state);
   // 部分跳过时保留已生成的设计稿；进入计划后用独立视图打开，与页面开发详情分别高亮。
@@ -130,16 +139,27 @@ export function artifactTree(state) {
   // 只根据真实配置草稿与生成结果判断进度，浏览页面不启动任务。
   if (designs.length) {
     groups.push({
-      id: 'designs', name: 'UI设计稿', icon: 'image', total: designs.length, done: designs.filter(designed(state)).length,
+      id: 'designs', name: 'UI 设计稿', total: designs.length, done: designs.filter(page => designProgress(state,page) === 'done').length,
       nodes: designs.map(page => ({
-        key: `page:${page.id}`, paneView: phase === 0 ? '' : 'design', name: page.name, icon: 'image',
-        dot: state.designInputs[page.id] ? 'active' : designed(state)(page) ? 'done' : 'pending'
+        key: `page:${page.id}`, paneView: phase !== 0 || designProgress(state,page) === 'done' ? 'design' : '', name: page.name, icon: 'image',
+        dot: designProgress(state,page)
       }))
     });
   }
+  if (journey?.apiInventory.length && ['bindings','review','confirmed'].includes(journey.stage)) {
+    const children = journey.pages.map(page => {
+      const nodes = journey.apiInventory.filter(api => api.pageId === page.id).map(api => ({
+        key:'contract:' + api.id, name:api.name, icon:'api', dot:contractProgress(state,api)
+      }));
+      return {id:'contracts-' + page.id, name:page.name, icon:'page', nodes, total:nodes.length,
+        done:nodes.filter(node => node.dot === 'done').length};
+    }).filter(group => group.total);
+    groups.push({id:'contracts', name:'API 契约', children, total:journey.apiInventory.length,
+      done:children.reduce((count,group) => count + group.done,0)});
+  }
   if (pages.length && plannedArtifacts) {
     groups.push({
-      id: 'pages', name: '页面', icon: 'page', total: pages.length,
+      id: 'pages', name: '页面', total: pages.length,
       done: phase >= 2 ? pages.filter(page => state.completed.includes(page.name)).length : undefined,
       nodes: pages.map(page => ({
         key: `page:${page.id}`, name: page.name, icon: 'page',
@@ -156,10 +176,10 @@ export function artifactTree(state) {
     }));
     const children = journey.pages.map(page => {
       const items = nodes.filter((node,index) => apis[index].pageId === page.id);
-      return {id:'apis-' + page.id,name:page.name,total:items.length,nodes:items,
+      return {id:'apis-' + page.id,name:page.name,icon:'page',total:items.length,nodes:items,
         done:phase >= 2 ? items.filter(item => item.dot === 'done').length : undefined};
     }).filter(group => group.total);
-    groups.push({id:'apis',name:'接口',icon:'api',total:apis.length,done,nodes:[],children});
+    groups.push({id:'apis',name:'接口',total:apis.length,done,nodes:[],children});
   }
   return groups;
 }
@@ -178,7 +198,8 @@ export function addChat(state, key, ...messages) {
 export function chatSessions(state) {
   const pending = key => key === 'doc:requirement' && state.phase === 0 && state.designStep === 0
     && state.requirementImport && unresolvedQuestions(state.requirementImport).length > 0;
-  return [...new Set([...Object.keys(state.chats), 'doc:requirement'])].filter(key => state.chats[key]?.length || pending(key)).map(key => ({
+  return [...new Set([...Object.keys(state.chats), 'doc:requirement'])].filter(key =>
+    (!key.startsWith('contract:') || artifactByKey(state,key)) && (state.chats[key]?.length || pending(key))).map(key => ({
     key, name: artifactName(state, key), count: Math.max((state.chats[key] || []).filter(message => message.role === 'user').length, 1)
   }));
 }

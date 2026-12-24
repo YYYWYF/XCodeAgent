@@ -12,6 +12,13 @@ export const portalNewsDemoForms = {
   release:{ productivityMethod:'传统编程', previousEffort:'3', studioEffort:'1' }
 };
 
+// 删除契约待补的业务约定，与开发阶段的删除编排案例一致。
+export const portalNewsDeleteContext = {
+  question:'新闻已被删除，再次提交要返回什么？',
+  explanation:'需求只说明按编号删除。重复提交时，契约还需要约定如何返回结果。',
+  answer:'新闻编号必须为正整数。查不到对应新闻或新闻已被删除时，返回 success=false。'
+};
+
 export const portalNewsTable = {
   database:'新闻数据库', name:'portal_news',
   password:'demo',
@@ -29,6 +36,21 @@ export const portalNewsColumns = [
 
 const writeFields = 'title · summary · category · publishedAt · sourceName · content';
 const portalNewsOrigin = 'https://news-sz.example.com';
+
+// 案例只核对新闻列表的展示要求，识别存量表字段及外部响应中的同义字段。
+export function newsRequirementConflict({api, source, requirement}) {
+  if (api.id !== 'news-list' || !['table','feed'].includes(source.kind)) return null;
+  const before = requirement?.body.match(/(?:列表包含|新闻条目展示)[^。；]*[与和、]来源/)?.[0];
+  if (!before) return null;
+  const fields = [...source.fields];
+  if (source.kind === 'feed' && source.responseDefinition?.trim().startsWith('{')) {
+    const body = JSON.parse(source.responseDefinition);
+    fields.push(...Object.keys(body.list?.[0] || {}));
+  }
+  if (fields.some(field => /^(source|source_?name|来源|新闻来源)$/i.test(field))) return null;
+  return {before, after:before.replace(/[与和、]来源$/, ''), resource:source.label, kind:source.kind,
+    evidence:source.kind === 'table' ? '表中缺少新闻来源字段。' : '接口返回的新闻中缺少来源字段。'};
+}
 const directNews = {
   title:'光伏行业市场观察', summary:'本周行业动态与市场分析', category:'行情聚焦',
   publishedAt:'2026-12-08', sourceName:'苏州分行', content:'本周光伏行业市场需求稳步增长。'

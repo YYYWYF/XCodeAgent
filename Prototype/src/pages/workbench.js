@@ -11,6 +11,7 @@ import { stageOverview } from './stage-overview.js';
 import { materialDocument, requirementDocument } from './video-design.js';
 import { designWorkspace, designView, templatePicker } from './design-workspace.js';
 import { technicalDocument } from './data-journey.js';
+import { contractDetail } from './contract-design.js';
 import { apiDetail, pageDetail } from './artifact-development.js';
 import { acceptanceBar, reviewReportDocument, testReportDocument } from './video-verification.js';
 import { apiDebugCenter, applicationFilesPanel, pageDebugPanel, previewPanel } from './video-development.js';
@@ -38,9 +39,9 @@ function artifactCenter() {
   if (documents[key]) return documents[key]();
   const artifact = artifactByKey(state, key);
   if (!artifact) return stageOverview();
-  // 设计阶段使用全页清单，后续阶段只查看当前页面。
-  if (kind === 'page' && state.phase === 0) return designWorkspace(artifact);
+  if (kind === 'contract') return contractDetail(artifact);
   if (state.paneView === 'design') return designView(artifact);
+  if (kind === 'page' && state.phase === 0) return designWorkspace(artifact);
   if (state.paneView === 'debug') return apiDebugCenter();
   return kind === 'page' ? pageDetail(artifact) : apiDetail(artifact);
 }
@@ -63,9 +64,13 @@ function topBar() {
   return `<header class="wb-top"><a href="#home" class="wb-home-link" title="返回欢迎页"><span class="wb-brand">D</span><strong>DevAgent Studio</strong></a><span class="wb-separator"></span><strong class="wb-app-name">${safe(state.name)}</strong><div class="version-wrap"><button class="version-select" data-action="version-menu">v1_0</button>${version}</div><nav class="phase-nav" aria-label="工作阶段">${phases.map((p,i)=>`<span class="phase-cell"><button data-phase="${i}" class="${state.phase===i?'active':''}" ${i>state.reached?'disabled':''} title="${state.phase===i?'查看阶段概览':`进入${p}阶段`}">● ${p}阶段${i===2&&state.reached>=2?` <small class="phase-count">${complete}/${total}</small>`:''}</button><span class="phase-arrow">→</span></span>`).join('')}<button class="release-action" data-action="release" ${state.accepted&&!state.released?'':'disabled'}>${state.released?'已提交并推送':'提交并推送'}</button></nav></header>`;
 }
 
-// 工作区页签：应用产物为默认视图，交付了前端的应用提供页面预览，代码页签查看工程文件。
+// 应用产物始终可用，页面预览和代码从开发阶段起开放。
 function workTabs() {
-  const tabs = [['artifacts','应用产物','files'], ...(state.dataJourney?.config.frontend === false ? [] : [['preview','页面预览','monitor']]), ['code','代码','dev']];
+  const tabs = [['artifacts','应用产物','files']];
+  if (state.phase >= 2) {
+    if (state.dataJourney?.config.frontend !== false) tabs.push(['preview','页面预览','monitor']);
+    tabs.push(['code','代码','dev']);
+  }
   return `<div class="work-tabs" role="tablist" aria-label="工作区视图">${tabs.map(([view,label,glyph]) => `<button type="button" role="tab" data-view="${view}" aria-selected="${state.view === view}" class="${state.view === view ? 'selected' : ''}">${icon(glyph)}${label}</button>`).join('')}</div>`;
 }
 

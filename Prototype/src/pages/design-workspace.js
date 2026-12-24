@@ -1,8 +1,8 @@
 import { state, safe } from '../state.js';
 import { action, aiEditButton } from '../components/video-common.js';
-import { artifactHeader, sectionHeading, subviewHead } from '../components/artifact-detail.js';
+import { artifactHeader, emptyState, sectionHeading } from '../components/artifact-detail.js';
 import { designProgressStrip, designStepActions } from '../components/design-guide.js';
-import { designLabels, designState, stagePages, pageDescription } from '../data/artifacts.js';
+import { designProgress, progressLabels, designState, stagePages, pageDescription } from '../data/artifacts.js';
 import { designInput, referenceFiles, selectedBasis, templates } from '../design-actions.js';
 import { pageSpecTable } from './video-design.js';
 import { branchProfile } from '../../showcase/branch-profile.js';
@@ -50,6 +50,14 @@ function basisControl(page, input, basis) {
     <option value="upload">＋ 添加 UI 截图</option></select>`;
 }
 
+// 生成方式切换时，清单只展示当前路径可选的参考依据。
+function modeControl(page,input) {
+  const reference = input.mode === 'reference';
+  return `<select data-design-page="${safe(page.id)}" data-field="mode" aria-label="${safe(page.name)}的生成方式">
+    <option value="template" ${reference ? '' : 'selected'}>页面模板</option>
+    ${state.requirementImport ? `<option value="reference" ${reference ? 'selected' : ''}>原型或 UI 截图</option>` : ''}</select>`;
+}
+
 // 生成前逐行选来源，生成后展示实际使用的依据。重新配置时可以取消，原稿仍可预览。
 function designRow(page, current) {
   const status = designState(state,page);
@@ -59,9 +67,7 @@ function designRow(page, current) {
   const basis = editing ? selectedBasis(input) : result;
   const material = input?.mode === 'reference';
   const name = safe(page.name);
-  const mode = editing ? `<select data-design-page="${safe(page.id)}" data-field="mode" aria-label="${name}的生成方式">
-      <option value="template" ${material ? '' : 'selected'}>页面模板</option>
-      ${state.requirementImport ? `<option value="reference" ${material ? 'selected' : ''}>原型或 UI 截图</option>` : ''}</select>`
+  const mode = editing ? modeControl(page,input)
     : !result || result.skipped ? '—' : material ? '原型或 UI 截图' : '页面模板';
   const resource = editing ? basisControl(page,input,basis) : safe(result?.name || '—');
   let actions = '';
@@ -71,24 +77,23 @@ function designRow(page, current) {
   } else if (result?.skipped) {
     if (state.designStep) actions = rowAction(page,'恢复','restore');
   } else if (result) {
-    actions = (state.phase === 0 ? rowAction(page,'查看设计稿','view') : '')
-      + (state.designStep ? rowAction(page,'重新配置','edit') : '');
+    actions = rowAction(page,'查看设计稿','view') + (state.designStep ? rowAction(page,'重新配置','edit') : '');
   }
   return `<tr class="${current ? 'is-current' : ''}">
     <td>${state.phase === 0 ? `<button type="button" class="req-link" data-node="page:${safe(page.id)}">${name}</button>` : name}</td>
-    <td>${mode}</td><td>${resource}</td><td>${designLabels[status]}</td><td><div class="design-ops">${actions}</div></td></tr>`;
+    <td>${mode}</td><td>${resource}</td><td>${status === 'skipped' ? '已跳过' : progressLabels[designProgress(state,page)]}</td><td><div class="artifact-table-ops">${actions}</div></td></tr>`;
 }
 
 // 与技术规划的接口清单共用表格和列布局，行内生成不影响其他页面。
 function designTable(pages, current) {
-  return `<table class="video-table design-table" aria-label="设计稿清单">
+  return `<table class="video-table artifact-table design-table" aria-label="设计稿清单">
     <thead><tr>${['页面','生成方式','模板 / 参考材料','状态','操作'].map(text => `<th scope="col">${text}</th>`).join('')}</tr></thead>
     <tbody>${pages.map(page => designRow(page,page.id === current.id)).join('')}</tbody></table>`;
 }
 
 // 从当前页面取预览内容，普通项目只使用自己的需求，示例值留在 showcase。
 function layoutPreview(page, layout, info) {
-  const { columns, rows } = state.isDemo && page.id === 'home' ? portalDesignData() : {
+  const { columns, rows } = state.isDemo && page.id === 'home' ? portalDesignData(state.dataJourney?.hideNewsSource) : {
     columns:['分组','名称','说明'],
     rows:[[page.name,'页面用途',info.purpose], ...info.functions.map(item => [page.name,item.label || '主要功能',item.text])]
   };
@@ -118,12 +123,10 @@ function designPreview(page) {
   const sections = info.functions.map(item => item.text);
   const body = result.mode === 'template' ? layoutPreview(page,layout,info)
     : state.isDemo && page.id === 'about' ? branchProfile()
-    : state.isDemo && page.id === 'home' ? portalContent()
+    : state.isDemo && page.id === 'home' ? portalContent(state.dataJourney?.hideNewsSource)
     : `<div class="portal-content">${[info.purpose,...sections].map((text,index) =>
       `<section class="portal-section"><h3>${safe(info.functions[index-1]?.label || page.name)}</h3><article>${safe(text)}</article></section>`).join('')}</div>`;
-  const edit = state.phase !== 0 && state.designStep ? aiEditButton('page:' + page.id) : '';
-  const source = result.mode === 'reference' ? `<button type="button" data-node="material:${result.key}" class="req-link">查看参考材料</button>` : '';
-  return `<section class="artifact-section design-preview-section">${sectionHeading('image',safe(page.name) + ' · 设计稿',`<div class="design-tools">${source}${edit}</div>`)}
+  return `<section class="artifact-section" aria-label="设计稿预览">
     ${result.feedback ? `<p class="muted">本次调整 · ${safe(result.feedback)}</p>` : ''}
     <div class="design-preview layout-${layout}">${body}</div></section>`;
 }
@@ -132,17 +135,26 @@ function designPreview(page) {
 export function designWorkspace(page) {
   const pages = stagePages(state);
   const header = artifactHeader({ crumbs:['设计阶段','UI 设计稿'], glyph:'image', title:'UI 设计稿',
-    actions:(state.designStep ? '<button type="button" data-node="doc:requirement">查看需求文档</button>' : '') + designStepActions(['done','adjusted'].includes(designState(state,page)) ? aiEditButton('page:' + page.id) : '') });
+    actions:(state.designStep ? '<button type="button" data-node="doc:requirement">查看需求文档</button>' : '') + designStepActions() });
   const description = `<section class="artifact-section">${sectionHeading('page',safe(page.name) + ' · 页面说明')}${pageSpecTable(page)}</section>`;
   return `${header}${designProgressStrip()}<section class="artifact-section">
     ${sectionHeading('files','设计稿清单',`<span class="section-count">共 ${pages.length} 个页面</span>`)}
-    ${designTable(pages,page)}</section>${designPreview(page)}${description}`;
+    ${designTable(pages,page)}</section>${description}`;
 }
 
-// 计划及后续阶段只展示当前页，重新配置也沿用同一份生成表单。
+// 设计稿详情只展示预览和核对入口，生成配置及阶段推进留在清单。
 export function designView(page) {
-  const planned = Boolean(state.dataJourney?.confirmed);
-  const head = subviewHead({ back:planned ? 'page:' + page.id : 'doc:technical',
-    backLabel:planned ? '返回页面概览' : '返回技术规划', title:safe(page.name), note:'设计稿', tag:designLabels[designState(state,page)] });
-  return head + designTable([page],page) + designPreview(page);
+  const key = 'page:' + page.id;
+  const parent = state.phase === 0 ? {label:'设计稿清单',node:key}
+    : state.dataJourney?.confirmed ? {label:'页面概览',node:key} : {label:'技术规划',node:'doc:technical'};
+  const result = state.designResults[page.id];
+  const generated = result && !result.skipped;
+  let actions = '';
+  if (generated && result.mode === 'reference') {
+    actions += `<button type="button" data-node="material:${safe(result.key)}">查看参考材料</button>`;
+  }
+  if (generated && state.designStep) actions += aiEditButton(key);
+  const head = artifactHeader({crumbs:[parent,'UI 设计稿'],glyph:'image',title:safe(page.name),
+    tag:result?.skipped ? '已跳过' : progressLabels[designProgress(state,page)],actions});
+  return head + (generated ? designPreview(page) : emptyState('此页面尚无设计稿。'));
 }

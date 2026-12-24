@@ -4,16 +4,16 @@ import { action } from '../components/video-common.js';
 import { icon } from '../components/icons.js';
 import { artifactHeader, sectionHeading, stepBlock } from '../components/artifact-detail.js';
 import { designHeaderActions, designProgressStrip } from '../components/design-guide.js';
-import { apiViews, designLabels, designState, pageDescription, pagesListed, stagePages } from '../data/artifacts.js';
+import { progressLabels, designProgress, designState, pageDescription, pagesListed, stagePages } from '../data/artifacts.js';
 import { deliveryServicesReady, developmentOrderHint, developmentScope, developmentStep, developmentStepName, developmentTargets, pageContracts, pendingDevelopmentTargets } from '../data/development-data.js';
 import { unresolvedCount } from '../components/requirement-review.js';
 import { preflightRows } from './video-verification.js';
-import { apiBindingReady, sourceKindLabels } from '../data/data-journey.js';
+import { contractProgress, sourceKindLabels } from '../data/data-journey.js';
 
 // 各阶段交付的产物；开发阶段的范围随应用配置变化，由函数按当前应用生成。
-const deliverables = ['需求文档与 UI 设计稿', '技术规划（API契约清单与数据来源）', developmentScope, '测试报告', '审查报告', '验收通过的应用版本'];
+const deliverables = ['需求文档与 UI 设计稿', 'API 契约与技术规划', developmentScope, '测试报告', '审查报告', '验收通过的应用版本'];
 const stageGlyphs = ['design', 'plan', 'dev', 'test', 'review', 'accept'];
-const artifactGlyphs = { 文档:'file', UI设计稿:'image', 页面:'page', 接口:'api' };
+const artifactGlyphs = { 文档:'file', 'UI 设计稿':'image', 页面:'page', 'API 契约':'api', 接口:'api' };
 const openButton = (key, label = '打开') => `<button type="button" data-node="${safe(key)}">${label}</button>`;
 
 // 产物名称之前显示类型图标，鼠标提示和无障碍名称也包含产物类型。
@@ -57,10 +57,10 @@ function overviewRows() {
   if (phase === 0) {
     // UI 设计稿按页面生成；需求文档确认前页面还不是独立产物，这里只提示等待确认。
     const designs = pagesListed(state)
-      ? stagePages(state).map(page => row('UI设计稿', page.name, `page:${page.id}`, `设计稿 ${designLabels[designState(state, page)]}`,
-        designed(page) ? openButton(`page:${page.id}`, '查看设计稿')
+      ? stagePages(state).map(page => row('UI 设计稿', page.name, `page:${page.id}`, designState(state,page) === 'skipped' ? '已跳过' : progressLabels[designProgress(state,page)],
+        designed(page) ? action('查看设计稿','design-row-view',`data-page="${safe(page.id)}"`)
           : designState(state, page) === 'skipped' ? openButton(`page:${page.id}`, '查看') : openButton(`page:${page.id}`, '去生成')))
-      : [row('UI设计稿', '各页面的设计稿', 'doc:requirement', '待需求文档确认', openButton('doc:requirement', '查看需求文档'))];
+      : [row('UI 设计稿', '各页面的设计稿', 'doc:requirement', '待需求文档确认', openButton('doc:requirement', '查看需求文档'))];
     return [
       row('文档', '需求文档', 'doc:requirement', state.designStep === 0 ? (pending ? `待澄清 ${pending}` : '草稿待确认') : '已确认',
         pending ? `<button type="button" data-drawer="chat" data-key="doc:requirement">去澄清</button>` : openButton('doc:requirement')),
@@ -68,16 +68,12 @@ function overviewRows() {
     ].join('');
   }
   if (phase === 1) {
-    const binding = journey.apiInventoryGenerated && !journey.draft && journey.stage === 'bindings';
+    const contracts = ['bindings','review','confirmed'].includes(journey.stage) ? journey.apiInventory : [];
+    const status = {config:'技术配置', 'inventory-review':'核对清单', bindings:'API 契约设计', review:'待确认', confirmed:'已完成'};
     return [
-      row('文档', '技术规划', 'doc:technical', { config: journey.typeLocked ? '技术配置已确认' : '技术配置待确认', 'inventory-review': '清单待确认', bindings: '配置数据来源', review: '待确认', confirmed: '已确认', generate: '待生成' }[journey.stage], openButton('doc:technical')),
-      ...stagePages(state).map(page => row('页面', page.name, `page:${page.id}`, '已列入清单', openButton(`page:${page.id}`))),
-      ...(binding ? apiViews(state).map(api => {
-        const source = journey.bindings.find(item => item.apiId === api.id);
-        const configured = apiBindingReady(state,source);
-        const status = configured ? source.sourceType === 'planned' ? '已占位' : '数据来源已配置' : '待配置数据来源';
-        return row('接口', api.name, `api:${api.id}`, status, openButton(`api:${api.id}`, configured ? '查看' : '配置数据来源'));
-      }) : [])
+      row('文档','技术规划','doc:technical',status[journey.stage],openButton('doc:technical')),
+      ...contracts.map(api => row('API 契约',api.name,'contract:' + api.id,
+        progressLabels[contractProgress(state,api)],openButton('contract:' + api.id)))
     ].join('');
   }
   return developmentRows();
@@ -113,7 +109,11 @@ function nextBlock() {
   const phase = state.phase;
   const start = (target, label) => `<button type="button" class="primary" data-action="dev-start" data-name="${safe(target.name)}" data-kind="${target.kind}">${label}</button>`;
   if (phase === 1) {
-    return stepBlock('在技术规划中继续', '<p>技术配置、清单确认、数据来源绑定、规划生成与确认都在技术规划文档中完成。</p>', `<button type="button" class="primary" data-node="doc:technical">打开技术规划 →</button>`, '技术规划');
+    const journey = state.dataJourney;
+    if (journey.requirementChange) return stepBlock('确认需求变更','',openButton('doc:requirement','查看变更'));
+    const pending = journey.stage === 'bindings' && journey.apiInventory.find(api => contractProgress(state,api) !== 'done');
+    return pending ? stepBlock('继续设计契约','',openButton('contract:' + pending.id,safe(pending.name) + ' →'))
+      : stepBlock('技术规划','',openButton('doc:technical','打开技术规划 →'));
   }
   if (phase === 2) {
     const next = pendingDevelopmentTargets(state)[0];
@@ -131,7 +131,13 @@ function nextBlock() {
 export function stageOverview() {
   const name = phases[state.phase];
   const developing = state.phase === 2;
-  const finished = state.phase < state.reached || (state.phase === 5 && state.accepted);
+  const change = state.dataJourney?.requirementChange;
+  const finished = !change && (state.phase < state.reached || (state.phase === 5 && state.accepted));
+  if (change && state.phase === 0) {
+    return artifactHeader({crumbs:['工作台','设计阶段'],glyph:'design',title:'设计阶段',tag:'进行中',
+      actions:openButton('doc:requirement','查看需求变更')})
+      + stepBlock('新闻资讯 · 列表展示',`<p>${safe(change.before)} → ${safe(change.after)}</p>`);
+  }
   const deliverable = deliverables[state.phase];
   const next = state.phase === 0 ? designProgressStrip() : nextBlock();
   return `${artifactHeader({ crumbs: ['工作台', `${name}阶段`], glyph: stageGlyphs[state.phase], actions:state.phase === 0 ? designHeaderActions() : '', title: `${name}阶段`, tag: finished ? '已完成' : '进行中', tone: finished ? 'tag-ok' : '', meta: `本阶段交付：${typeof deliverable === 'function' ? deliverable(state) : deliverable}` })}

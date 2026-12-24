@@ -17,6 +17,7 @@ import { handleCreationMaterial, prepareRequirementImport } from './creation-mat
 import { saveClarificationDraft, submitClarification } from './components/requirement-review.js';
 import { createDataJourney, renameCatalogSource } from './data/data-journey.js';
 import { changePlanInput, editPlanContext, editTechConfig, submitTableDeclaration } from './data-journey-actions.js';
+import { submitContractClarification } from './contract-actions.js';
 import { editInventoryField, saveInventoryEditor } from './api-inventory-actions.js';
 import { applyMappingDraft, deliveryServicesReady, developmentEndpoints, mappingComplete, selectMappingEndpoint } from './data/development-data.js';
 import { beginAcceptancePreflight, enterPhase, goOverview, handleAction, openDrawer, selectArtifact, submitChat } from './workbench-actions.js';
@@ -218,6 +219,10 @@ document.addEventListener('submit', event => {
   }
   if (event.target.id==='design-clarification-form') {
     submitClarification(event.target, render);
+    return;
+  }
+  if (event.target.id === 'contract-clarification-form') {
+    submitContractClarification(event.target,render);
     return;
   }
   if (event.target.id==='inline-requirement-edit-form') {

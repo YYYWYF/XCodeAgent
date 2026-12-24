@@ -1,16 +1,15 @@
 import { state, safe } from '../state.js';
 import { icon } from './icons.js';
-import { artifactTree } from '../data/artifacts.js';
+import { artifactTree, progressLabels } from '../data/artifacts.js';
 
 const app = document.querySelector('#app');
-const dotLabels = { done: '已完成', active: '进行中', pending: '未开始' };
 
 // 单个产物节点：图标、名称、变更标记、第二行说明与状态点；depth 控制层级缩进。
 function nodeRow(node, selected, depth) {
   const pane = selected === state.artifact && state.paneView === 'design' ? 'design' : '';
   const current = selected === node.key && (node.paneView || '') === pane;
   const text = `<span class="node-text"><span class="node-name">${safe(node.name)}${node.tag ? `<span class="change-tag">${node.tag}</span>` : ''}</span>${node.meta ? `<small class="node-sub">${safe(node.meta)}</small>` : ''}</span>`;
-  const label = dotLabels[node.dot];
+  const label = progressLabels[node.dot];
   const status = node.status && node.status !== label ? `${label} · ${node.status}` : label;
   const dot = node.dot ? `<i class="status-dot ${node.dot}" role="img" aria-label="${status}" data-tip="${status}"></i>` : '';
   return `<button type="button" class="artifact-node${current ? ' is-selected' : ''}" data-node="${safe(node.key)}"${node.paneView ? ` data-pane-view="${node.paneView}"` : ''} data-search="${safe(node.name)}" style="--depth:${depth}" aria-current="${current}">${icon(node.icon || 'file')}${text}${dot}</button>`;
@@ -23,7 +22,7 @@ function groupSection(group, selected, depth) {
   const count = group.done === undefined ? group.total : `${group.done} / ${group.total}`;
   const content = collapsed ? '' : (group.nodes || []).map(node => nodeRow(node, selected, depth + 1)).join('')
     + (group.children || []).map(child => groupSection(child, selected, depth + 1)).join('');
-  return `<section class="artifact-group"><button type="button" class="artifact-group-head" data-tree-toggle="${group.id}" data-search="${safe(group.name)}" style="--depth:${depth}" aria-expanded="${!collapsed}"><i class="caret${collapsed ? ' is-collapsed' : ''}" aria-hidden="true"></i>${icon(group.icon)}<span>${group.name}</span>${count !== undefined ? `<span class="group-count">${count}</span>` : ''}</button>${content}</section>`;
+  return `<section class="artifact-group"><button type="button" class="artifact-group-head" data-tree-toggle="${group.id}" data-search="${safe(group.name)}" style="--depth:${depth}" aria-expanded="${!collapsed}"><i class="caret${collapsed ? ' is-collapsed' : ''}" aria-hidden="true"></i>${icon(group.icon || (depth === 0 ? 'files' : ''))}<span>${group.name}</span>${count !== undefined ? `<span class="group-count">${count}</span>` : ''}</button>${content}</section>`;
 }
 
 // 左侧产物树面板：搜索框和按阶段生成的产物分组；抽屉打开时高亮抽屉对应的产物。

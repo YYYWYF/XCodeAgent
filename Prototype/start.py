@@ -5,15 +5,43 @@ import os
 from functools import partial
 from http.client import HTTPConnection, HTTPException
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HOST = "127.0.0.1"
 PORT = 11350
 ROOT = Path(__file__).resolve().parent
+ASSET_PREFIX = "/_preview/"
+
+
+def preview_index() -> bytes:
+    """把预览资源放在独立路径下，避免命中普通静态服务曾缓存的模块和样式。"""
+    html = (ROOT / "index.html").read_bytes()
+    for target in (b'src="src/', b'href="styles/', b'href="showcase/'):
+        html = html.replace(target, target.replace(b'"', b'"' + ASSET_PREFIX.encode("ascii")))
+    return html
 
 
 class PreviewHandler(SimpleHTTPRequestHandler):
     """让浏览器每次刷新都读取本地原型的最新文件。"""
+
+    def send_head(self):
+        """只改写入口页，模块的相对引用会自动沿用预览路径。"""
+        if urlsplit(self.path).path not in ("/", "/index.html"):
+            return super().send_head()
+        content = preview_index()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        return BytesIO(content)
+
+    def translate_path(self, path: str) -> str:
+        """移除预览前缀后，仍由标准库在原型目录内解析静态文件。"""
+        if path.startswith(ASSET_PREFIX):
+            path = "/" + path.removeprefix(ASSET_PREFIX)
+        return super().translate_path(path)
 
     def end_headers(self) -> None:
         """禁用预览响应缓存。"""
@@ -29,7 +57,7 @@ class PreviewServer(ThreadingHTTPServer):
 
 def is_running(port: int) -> bool:
     """只有端口实际返回当前原型首页时才复用。"""
-    index = (ROOT / "index.html").read_bytes()
+    index = preview_index()
     connection = HTTPConnection(HOST, port, timeout=0.5)
     try:
         connection.request("GET", "/")

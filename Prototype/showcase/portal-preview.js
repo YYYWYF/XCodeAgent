@@ -7,14 +7,17 @@ const categories = [
 ];
 
 // 为设计稿提供按板块组织的字段和示例值。
-export function portalDesignData() {
-  return {
-    columns:['板块','标题','摘要'],
-    rows:categories.flatMap(([name,items]) => items.map(([title,summary]) => [name,title,summary]))
-  };
+export function portalDesignData(hideSource = false) {
+  const columns = ['板块','标题','摘要'];
+  const rows = categories.flatMap(([name,items]) => items.map(([title,summary]) => [name,title,summary]));
+  if (!hideSource) {
+    columns.push('来源');
+    for (const row of rows) row.push('数据中心');
+  }
+  return {columns,rows};
 }
 
 // 用简洁线框表达视频中的新闻门户。
-export function portalContent() {
-  return `<div class="portal-content">${categories.map(([name,items])=>`<section class="portal-section"><h3>${name}</h3>${items.map(([title,summary],i)=>`<article><details><summary><strong><span class="tag">${i+1}</span> ${title}</strong></summary><p>${summary} 相关团队将持续关注进展，并结合实际情况推进后续工作。</p></details><p>${summary}</p><small>${name}　发布日期：2024-03-01　来源：数据中心</small></article>`).join('')}</section>`).join('')}</div>`;
+export function portalContent(hideSource = false) {
+  return `<div class="portal-content">${categories.map(([name,items])=>`<section class="portal-section"><h3>${name}</h3>${items.map(([title,summary],i)=>`<article><details><summary><strong><span class="tag">${i+1}</span> ${title}</strong></summary><p>${summary} 相关团队将持续关注进展，并结合实际情况推进后续工作。</p></details><p>${summary}</p><small>${name}　发布日期：2024-03-01${hideSource ? '' : '　来源：数据中心'}</small></article>`).join('')}</section>`).join('')}</div>`;
 }

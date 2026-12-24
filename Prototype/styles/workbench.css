@@ -49,9 +49,9 @@
 .status-dot{position:relative;width:7px;height:7px;margin-top:6px;border:1px solid var(--line);border-radius:50%}
 .status-dot.done{border-color:var(--text);background:var(--text)}
 .status-dot.pending{border-color:var(--muted);background:transparent}
-.status-dot.active{border-color:var(--text);background:var(--text);outline:1px solid var(--muted);outline-offset:2px;box-shadow:0 0 0 3px color-mix(in srgb,var(--text) 14%,transparent)}
+.status-dot.active,.task-status.is-active::before,.progress-steps li.is-active .progress-marker{border-color:var(--text);background:var(--text);outline:1px solid var(--muted);outline-offset:1px;box-shadow:0 0 4px 3px color-mix(in srgb,var(--text) 20%,transparent)}
 @media (prefers-reduced-motion:no-preference){
-  .status-dot.active{animation:artifact-pulse 1.8s ease-in-out infinite alternate}
+  .status-dot.active,.task-status.is-active::before,.progress-steps li.is-active .progress-marker{animation:artifact-pulse 1.8s ease-in-out infinite alternate}
 }
 @keyframes artifact-pulse{to{box-shadow:0 0 5px 4px color-mix(in srgb,var(--text) 24%,transparent);outline-color:var(--text)}}
 /* 搜索过滤依赖 hidden 属性，显式覆盖节点自身的 display。 */
@@ -59,6 +59,8 @@
 
 /* ---------- 产物详情：标题区、区块、进度与当前步骤 ---------- */
 .artifact-crumbs{margin:0 0 14px;color:var(--muted);font-size:13px}
+#app .artifact-crumb-link{display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;color:var(--text);font:inherit}
+#app .artifact-crumb-link:hover,#app .artifact-crumb-link:focus-visible{text-decoration:underline;text-underline-offset:3px}
 .artifact-title-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:start;gap:14px}
 .artifact-icon{display:grid;width:44px;height:44px;place-items:center;border:1px solid var(--line);background:var(--soft)}
 .artifact-icon svg{width:22px;height:22px}
@@ -136,7 +138,6 @@
 .progress-marker{grid-column:1;grid-row:1;margin-top:1px;display:grid;width:18px;height:18px;line-height:1;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--muted)}
 .progress-marker svg{width:11px;height:11px}
 .progress-steps li.is-done .progress-marker{border-color:var(--text);color:var(--text)}
-.progress-steps li.is-active .progress-marker{border-color:var(--accent);background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 /* 未开始的步骤名称弱化，已完成恢复正文色，当前步骤加重，与实心圆点一起指向所在位置。 */
 .progress-steps strong{grid-column:2;grid-row:1;min-width:0;font-size:13px;font-weight:400;line-height:20px;color:var(--muted);overflow-wrap:anywhere}
 .progress-steps li.is-done strong{color:var(--text)}
@@ -164,7 +165,6 @@
 .task-status::before{content:"";width:8px;height:8px;border:1px solid var(--line);border-radius:50%}
 .task-status.is-done{color:var(--text)}
 .task-status.is-done::before{border-color:var(--text);background:var(--text)}
-.task-status.is-active::before{border-color:var(--accent);background:var(--accent)}
 .related-list{display:grid;gap:8px}
 .related-api{display:grid;grid-template-columns:30px minmax(0,1fr) auto;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line);background:var(--surface);text-align:left}
 .related-api.is-static{grid-template-columns:30px minmax(0,1fr) auto auto}

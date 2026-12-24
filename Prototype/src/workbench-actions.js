@@ -3,7 +3,7 @@ import { canConfirmDebug } from './data/development-debug.js';
 import { toast } from './components/feedback.js';
 import { confirmDataPlan, handleDataAction } from './data-journey-actions.js';
 import { applyApiInventoryFeedback, handleInventoryAction } from './api-inventory-actions.js';
-import { inventoryPageFor } from './data/data-journey.js';
+import { handleContractAction, openRequirementChange, selectContract, submitContractMessage } from './contract-actions.js';
 import { addChat, artifactByKey, artifactName, currentDesignPage, designReady, designState, stagePages } from './data/artifacts.js';
 import { handleDesignAction } from './design-actions.js';
 import { unresolvedCount } from './components/requirement-review.js';
@@ -18,6 +18,12 @@ export function enterPhase(phase) {
   if (state.acceptancePreflightStatus==='checking' && phase!==state.phase) {
     state.acceptancePreflightRun++;
     state.acceptancePreflightStatus='idle';
+  }
+  // 只在首次推进到新阶段时折叠上游产物，往返查看时保留手动展开状态。
+  if (state.reached < 1 && phase >= 1) state.treeCollapsed.designs = true;
+  if (state.reached < 2 && phase >= 2) {
+    state.treeCollapsed.docs = true;
+    state.treeCollapsed.contracts = true;
   }
   state.phase = phase;
   state.reached = Math.max(state.reached, phase);
@@ -34,6 +40,13 @@ export function goOverview() {
 
 // 选中产物树节点：跳到对应产物详情，并按阶段自动打开需要处理的抽屉。
 export function selectArtifact(key, resume = false) {
+  const journey = state.dataJourney;
+  if (key === 'doc:requirement' && journey?.requirementChange) return openRequirementChange();
+  if (key.startsWith('contract:') && bindingStage(journey) && !journey.requirementChange) {
+    if (state.phase === 0) enterPhase(1);
+    return selectContract(key.slice('contract:'.length));
+  }
+  if (key === 'doc:technical' && state.phase === 0 && journey?.requirementChange) enterPhase(1);
   // 从目录继续当前设计步骤，显式查看原文和回退仍打开需求文档。
   const resumeDesign = resume && key === 'doc:requirement' && state.phase === 0 && state.designStep;
   if (resumeDesign) {
@@ -48,16 +61,6 @@ export function selectArtifact(key, resume = false) {
     state.requirementImport.sourceKind = id.slice(0, id.indexOf(':'));
     state.requirementImport.sourceScreenshotIndex = Number(id.slice(id.lastIndexOf(':') + 1)) || 0;
     state.artifact = key;
-  } else if (kind === 'api' && bindingStage(state.dataJourney)) {
-    // 绑定阶段选择接口：详情区停留在技术规划，高亮清单树对应的接口并在行内配置数据来源。
-    const journey = state.dataJourney;
-    if (journey.declaringTableFor !== id) journey.declaringTableFor = '';
-    journey.selectedApiId = id;
-    state.artifact = 'doc:technical';
-    // 先展开接口所属页面，重绘后再把接口滚到可视范围。
-    const page = inventoryPageFor(journey, journey.apiInventory.find(api => api.id === id));
-    if (page) state.treeCollapsed[`inventory-page:${page.id}`] = false;
-    requestAnimationFrame(() => document.querySelector('.api-row.is-selected')?.scrollIntoView({ block:'nearest' }));
   } else {
     state.artifact = key;
     // 需求文档草稿还有待澄清的问题时，直接打开澄清对话。
@@ -201,6 +204,7 @@ export function submitChat(render) {
   if (!key || !value) return;
   const kind = key.slice(0, key.indexOf(':'));
   const review = state.requirementImport;
+  if (kind === 'contract') return submitContractMessage(key,value,render);
   const reply = text => addChat(state, key, { role:'user', text:value }, { role:'agent', text });
   if (key === 'doc:requirement' && state.phase === 0) {
     // 已确认的文档再次修改后回到草稿，需要重新确认；步骤条随之回到“需求文档”。
@@ -217,7 +221,7 @@ export function submitChat(render) {
     const journey = state.dataJourney;
     let text;
     // 技术配置是表单，直接修改即可；清单确认阶段把常见意见落成清单调整；其余阶段按草稿或确认稿回复。
-    if (journey.stage === 'config') text = '请直接在技术配置表单中修改，确认后生成API契约清单。';
+    if (journey.stage === 'config') text = '请直接在技术配置表单中修改，确认后生成 API 契约清单。';
     else if (journey.stage === 'inventory-review' && !journey.draft) text = applyApiInventoryFeedback(value);
     else if (journey.draft && journey.draft !== journey.confirmed) {
       journey.revisionFeedback = value;
@@ -244,6 +248,12 @@ export function submitChat(render) {
 
 // 处理工作台内的确认、切换和模拟结果；button 提供触发元素上的附加数据。
 export function handleAction(name, render, button) {
+  if (handleContractAction(name,button,render)) return;
+  if (state.dataJourney?.requirementChange && ['requirement-confirm','design-return-to-start','design-next','data-return-to-start'].includes(name)) {
+    openRequirementChange();
+    render();
+    return;
+  }
   if (handleDesignAction(name, button, render)) return;
   if (handleInventoryAction(name, render, button)) return;
   if (handleDataAction(name, render)) return;

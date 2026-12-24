@@ -1,8 +1,8 @@
 import { sampleRequirements } from './requirement-case.js';
 import { externalResourceId, operationConfig } from '../src/data/external-api.js';
-import { createDataJourney, draftDataPlan } from '../src/data/data-journey.js';
+import { buildContract, contractContext, createDataJourney, draftDataPlan } from '../src/data/data-journey.js';
 import { settleTechConfig } from '../src/data/tech-config.js';
-import { portalNewsApis, portalNewsColumns, portalNewsDemoForms, portalNewsExternal, portalNewsTable } from './portal-news.js';
+import { portalNewsApis, portalNewsColumns, portalNewsDemoForms, portalNewsExample, portalNewsExternal, portalNewsTable } from './portal-news.js';
 import { orchestrationSample, resolveOrchestrationResources } from '../src/data/orchestration.js';
 import { blankProjectState } from '../src/state.js';
 
@@ -60,6 +60,41 @@ export function prepareShowcaseSources(state) {
   journey.showcaseSourcesPrepared = true;
   if (journey.config.backend) prepareBackendDemo(state);
   else prepareFrontendDemo(state);
+  if (state.phase === 1) prepareNewsConflict(state);
+}
+
+// 简版资源缺少新闻来源，保留完整资源供用户在坚持原需求时切换。
+function prepareNewsConflict(state) {
+  const journey = state.dataJourney;
+  const row = journey.bindings.find(item => item.apiId === 'news-list');
+  if (!row) return;
+  if (journey.config.backend) {
+    const {database} = portalNewsTable;
+    const brief = 'portal_news_brief';
+    const {domain,backendUrl} = portalNewsExternal;
+    if (!state.domains.includes(domain)) {
+      state.domains.push(domain);
+      state.domainConfigs[domain] = {url:backendUrl};
+      state.domain ||= domain;
+    }
+    registerShowcaseApi(state,domain,{...portalNewsExample,description:'按板块分页查询新闻，返回新闻来源。'});
+    if (state.databaseTables[database].includes(brief)) return;
+    state.databaseTables[database].push(brief);
+    state.databaseTableFields[database][brief] = structuredClone(portalNewsColumns.filter(field => field.name !== 'source'));
+    row.resourceId = `table:${database}/${brief}`;
+  } else {
+    const domain = journey.config.backendDomain;
+    const full = state.domainApis[domain].find(item => item.contractId === row.apiId);
+    if (!full) return;
+    const brief = structuredClone(full);
+    brief.name = '查询新闻简表';
+    brief.url += '/brief';
+    brief.description = '按板块分页查询新闻，不返回新闻来源。';
+    const response = JSON.parse(brief.config.responseBody);
+    for (const item of response.list) delete item.sourceName;
+    brief.config.responseBody = JSON.stringify(response,null,2);
+    row.resourceId = registerShowcaseApi(state,domain,brief);
+  }
 }
 
 // 登记前后端案例使用的数据库和外部接口，保留用户提前登记的同名资源。
@@ -156,6 +191,10 @@ export function completedDemo(project) {
   settleTechConfig(journey);
   Object.assign(journey, { stage:'bindings', apiInventoryGenerated:true });
   prepareShowcaseSources(demo);
+  for (const api of journey.apiInventory) {
+    const context = contractContext(demo,api);
+    context.row.design = {signature:context.signature, result:buildContract(demo,context)};
+  }
   journey.confirmed = journey.draft = draftDataPlan(demo);
   journey.stage = 'confirmed';
   for (const endpoint of journey.confirmed.bindings.filter(item => item.sources[0].kind === 'custom')) {

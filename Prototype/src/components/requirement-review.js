@@ -6,8 +6,8 @@ import { materialNames as names } from './requirement-editor.js';
 
 export const docKey = 'doc:requirement';
 
-// 有澄清任务时，打开的需求对话接管草稿操作，收起后交还文档标题区。
-export function inClarificationDrawer() {
+// 判断当前需求对话是否应展示澄清过程和确认快捷入口。
+function inClarificationDrawer() {
   return state.phase === 0 && state.designStep === 0 && Boolean(state.requirementImport?.questions.length)
     && state.drawer?.type === 'chat' && state.drawer.key === docKey;
 }
@@ -137,23 +137,33 @@ function materialSourceName(review, kind, index = 0) {
 // 每轮只显示产品 Agent 的当前一条问题卡，回答后由下一题接替。
 function clarificationCard(review, question) {
   const excerpts = questionEvidence(review, question);
-  const evidence = excerpts.map(excerpt =>
-    `<div class="req-clarification-evidence"><small>${safe(excerpt.sourceName)} · ${safe(excerpt.location)}</small><p>${safe(excerpt.body)}</p></div>`
-  ).join('');
   const draft = review.answerDrafts?.[question.id];
-  const options = question.options.map(option =>
-    `<label class="req-clarification-choice"><input type="radio" name="decision" value="${option.value}" ${draft?.decision === option.value ? 'checked' : ''} required><span>${safe(option.label)}</span></label>`
-  ).join('');
-  const response = `<p class="muted req-question-context">${safe(question.context)}</p>
-    ${evidence ? `<div class="req-question-evidence">${evidence}</div>` : ''}
-    <form id="design-clarification-form" data-question-id="${question.id}">
-      <div class="req-clarification-options">${options}<label class="req-clarification-choice"><input type="radio" name="decision" value="custom" ${draft?.decision === 'custom' ? 'checked' : ''}><span>补充其他说明</span></label></div>
+  const options = [...question.options,{value:'custom',label:'补充其他说明'}];
+  const fields = `
       <textarea name="custom" rows="2" placeholder="补充确认后的规则或说明" ${draft?.decision === 'custom' ? '' : 'hidden'}>${safe(draft?.custom || '')}</textarea>
-      <p class="req-form-error" role="alert" hidden></p>
-      <div class="req-clarification-actions"><button type="button" class="req-link" data-req="revise-current" data-id="${question.id}">让产品 Agent 修改需求</button><button type="submit" class="primary">确认并继续</button></div>
-    </form>`;
+      <p class="req-form-error" role="alert" hidden></p>`;
+  const secondary = `<button type="button" class="req-link" data-req="revise-current" data-id="${question.id}">让产品 Agent 修改需求</button>`;
+  return clarificationFormCard(question,excerpts,options,{
+    attributes:`id="design-clarification-form" data-question-id="${safe(question.id)}"`,selected:draft?.decision,fields,secondary
+  });
+}
+
+// 产品和规划 Agent 共用澄清卡的标题、材料摘录、选择项与确认操作。
+export function clarificationFormCard(question, excerpts, options, {attributes,selected,fields = '',secondary = ''}) {
+  const evidence = excerpts.map(({sourceName,location,body}) =>
+    `<div class="req-clarification-evidence"><small>${safe([sourceName,location].filter(Boolean).join(' · '))}</small><p>${safe(body)}</p></div>`
+  ).join('');
+  const choices = options.map(({value,label}) =>
+    `<label class="req-clarification-choice"><input type="radio" name="decision" value="${safe(value)}" ${selected === value ? 'checked' : ''} required><span>${safe(label)}</span></label>`
+  ).join('');
   return `<article class="req-agent-question-card is-current">
-    <span class="req-question-kind">${safe(question.label)}</span><h3>${safe(question.title)}</h3>${response}
+    <span class="req-question-kind">${safe(question.label)}</span><h3>${safe(question.title)}</h3>
+    <p class="muted req-question-context">${safe(question.context)}</p>
+    ${evidence ? `<div class="req-question-evidence">${evidence}</div>` : ''}
+    <form ${attributes}>
+      <div class="req-clarification-options">${choices}</div>${fields}
+      <div class="req-clarification-actions">${secondary}<button type="submit" class="primary">确认并继续</button></div>
+    </form>
   </article>`;
 }
 
@@ -254,8 +264,30 @@ function inlineRequirementEditor(config) {
     '<p class="req-form-error" role="alert" hidden></p></form>';
 }
 
+// 在原句内标记最小的删改范围，保留前后正文供审阅。
+function requirementRevisionText(body, {before,after}) {
+  const start = body.indexOf(before);
+  if (start < 0) return safe(body);
+  let prefix = 0;
+  while (prefix < Math.min(before.length,after.length) && before[prefix] === after[prefix]) prefix++;
+  let beforeEnd = before.length;
+  let afterEnd = after.length;
+  while (beforeEnd > prefix && afterEnd > prefix && before[beforeEnd - 1] === after[afterEnd - 1]) {
+    beforeEnd--;
+    afterEnd--;
+  }
+  const removed = before.slice(prefix,beforeEnd);
+  const added = after.slice(prefix,afterEnd);
+  return safe(body.slice(0,start + prefix))
+    + (removed ? `<del title="拟删除">${safe(removed)}</del>` : '')
+    + (added ? `<ins title="拟添加">${safe(added)}</ins>` : '')
+    + safe(body.slice(start + beforeEnd));
+}
+
 // 标注来源和人工修订，同一页可直接补充操作。
 function requirementItem(item, review, editable) {
+  const change = state.dataJourney?.requirementChange;
+  const revision = state.section === '页面' && change?.itemId === item.id ? change : null;
   const question = editable && unresolvedQuestions(review).find(entry => entry.item === item.id);
   const source = review.materials[item.source];
   if (editable && review.inlineEdit?.type === 'item' &&
@@ -274,11 +306,12 @@ function requirementItem(item, review, editable) {
   const addingOperation = editable && review.inlineEdit?.type === 'operation-add' && review.inlineEdit.id === item.id
     ? `<li class="req-operation-editing">${inlineRequirementEditor({type:'operation-add',section:state.section,id:item.id})}</li>`
     : '';
-  return `<article class="req-item ${review.focus === item.id ? 'is-target' : ''}" data-req-item="${item.id}" tabindex="-1">
+  return `<article class="req-item ${review.focus === item.id ? 'is-target' : ''}${revision ? ' is-revision' : ''}" data-req-item="${item.id}" tabindex="-1">
     <div class="req-item-heading"><strong>${safe(item.title)}</strong>
-      <div class="req-actions">${question ? `<span class="tag">${question.label}</span>` : ''}
+      <div class="req-actions">${revision ? '<span class="tag">待审阅</span>' : ''}${question ? `<span class="tag">${question.label}</span>` : ''}
       ${editable ? `<button type="button" class="req-link" data-req="edit" data-id="${item.id}">编辑</button>` : ''}</div></div>
-    <p>${safe(item.body)}</p>
+    <p>${revision ? requirementRevisionText(item.body,revision) : safe(item.body)}</p>
+    ${revision ? `<p class="muted req-revision-note">${safe(revision.resource)}：${safe(revision.evidence)}</p>` : ''}
     ${item.operations?.length || addingOperation ? `<ul class="req-operations">${operations}${addingOperation}</ul>` : ''}
     <div class="req-item-footer">
       ${item.manual ? '<small>人工修订</small>' : ''}${item.aiRevised ? '<small>AI已调整</small>' : ''}

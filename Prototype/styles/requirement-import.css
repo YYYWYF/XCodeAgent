@@ -151,6 +151,10 @@
 .req-doc .req-item {padding:14px 0;border-bottom:1px solid var(--line);outline:none;overflow-wrap:anywhere}
 .req-doc .req-item p {margin:8px 0;white-space:pre-wrap}
 .req-doc .req-item.is-target {margin-inline:-10px;padding-inline:10px;background:var(--soft)}
+.req-item.is-revision del,.req-item.is-revision ins {background:var(--soft);color:inherit}
+.req-item.is-revision del {text-decoration-thickness:2px}
+.req-item.is-revision ins {text-decoration-style:double}
+.req-item .req-revision-note {font-size:12px}
 .req-item-footer {display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:12px}
 .req-item-footer small {font-size:inherit;color:var(--muted)}
 .req-operations {padding-left:18px;margin:8px 0}
