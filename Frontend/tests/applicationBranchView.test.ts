@@ -13,6 +13,7 @@ import {
   listLocalBranchVersions
 } from '../src/renderer/src/service/repositoryBranch'
 import { publishVersion, VersionPublishActionError } from '../src/renderer/src/service/versionPublish'
+import { emitApplicationVersionCreated, emitCompletedArtifacts, emitVersionPublished } from '../src/renderer/src/service/telemetry'
 import { summarizeVersionControl } from '../src/renderer/src/service/versionControl'
 import {
   branchIterationScope,
@@ -160,6 +161,97 @@ test('发布失败保留结构化分支冲突标记', async () => {
         }
       )
     }
+  } finally {
+    HttpAgent.prototype.runAgent = originalRun
+    globalThis.window = originalWindow
+  }
+})
+
+/** 捕获发给本地 AG-UI 的版本事件，不访问真实 Ops。 */
+test('创建版本、页面完成、API 完成和首次推送分别上报，重做不重复算新增', () => {
+  const originalWindow = globalThis.window
+  const originalRun = HttpAgent.prototype.runAgent
+  const studio = { telemetryEnabled: true }
+  globalThis.window = { devAgentStudio: studio } as unknown as Window & typeof globalThis
+  const events: unknown[] = []
+  HttpAgent.prototype.runAgent = async function (params) {
+    events.push(params?.forwardedProps?.telemetry)
+    return {} as never
+  }
+  try {
+    const app = { id: 'app1', workspaceRoot: '/example/project', branchName: 'v1_1' }
+    const branch = { name: app.branchName, createdAt: 1000 }
+    const catalog: Parameters<typeof emitCompletedArtifacts>[3] = {
+      catalogIssues: [],
+      pages: ['old', 'new', 'removed', 'pending'].map((pageId) => ({
+        pageId, key: pageId, label: pageId, path: '/', purpose: '', designed: true,
+        changeStatus: pageId === 'removed' ? 'deleted' : 'modified'
+      })),
+      apiContracts: [
+        { id: '/api/a', label: 'A', endpoints: [
+          { id: 'get', apiContractId: 'a', method: 'GET', path: '/a', summary: '' },
+          { id: 'remove', apiContractId: 'a', method: 'DELETE', path: '/a', summary: '', changeStatus: 'deleted' }
+        ] },
+        { id: 'b', label: 'B', endpoints: [
+          { id: 'get', method: 'GET', path: '/b', summary: '' },
+          { id: 'post', method: 'POST', path: '/b', summary: '' }
+        ] }
+      ]
+    }
+    const old = { initialDevelopmentStatus: 'completed', completedBranchName: 'v1_0', lastCompletedRunId: 'old' } as const
+    const added = { ...old, completedBranchName: 'v1_1', lastCompletedRunId: 'build' }
+    const changed = { ...old, changeStatus: 'changed' } as const
+    const initial = {
+      application: { id: app.id, name: '示例' }, revision: 1,
+      developmentArtifacts: {
+        entities: {}, pages: { old, removed: old, pending: { initialDevelopmentStatus: 'pending' } },
+        endpoints: { a: { remove: old }, b: { post: changed } }
+      }
+    } as const
+    const built = { ...initial, revision: 2, developmentArtifacts: {
+      ...initial.developmentArtifacts,
+      pages: { ...initial.developmentArtifacts.pages, new: added },
+      endpoints: { a: { get: added, remove: old }, b: { get: added, post: changed } }
+    } }
+    const pageRedo = { ...built, revision: 3, developmentArtifacts: {
+      ...built.developmentArtifacts, pages: { ...built.developmentArtifacts.pages, old: { ...old, lastCompletedRunId: 'page' } }
+    } }
+    const apiRedo = { ...pageRedo, revision: 4, developmentArtifacts: {
+      ...pageRedo.developmentArtifacts,
+      endpoints: { ...pageRedo.developmentArtifacts.endpoints, b: { get: added, post: { ...old, lastCompletedRunId: 'api' } } }
+    } }
+
+    emitApplicationVersionCreated(app)
+    emitCompletedArtifacts(app, undefined, initial, catalog)
+    emitCompletedArtifacts(app, initial, built, catalog)
+    emitCompletedArtifacts(app, built, { ...built, revision: 3 }, catalog)
+    emitCompletedArtifacts(app, built, pageRedo, catalog)
+    emitCompletedArtifacts(app, pageRedo, apiRedo, catalog)
+    emitCompletedArtifacts(app, apiRedo, initial, catalog)
+    emitCompletedArtifacts({ ...app, engineering: { type: 'frontend', backendSourceId: '', backendUrl: '' } }, pageRedo, apiRedo, catalog)
+    emitVersionPublished(app, branch, 6500)
+    emitVersionPublished(app, { ...branch, gitRef: { commitSha: 'abc', committedAt: 6500 } }, 7000)
+    studio.telemetryEnabled = false
+    emitApplicationVersionCreated(app)
+    emitCompletedArtifacts(app, initial, built, catalog)
+    emitVersionPublished(app, branch, 6500)
+
+    /** 各事件共享原有身份和传输格式。 */
+    const event = (name: string, fields = {}, run = '') => ({
+      action: 'emit_event', workspaceRoot: app.workspaceRoot,
+      record: {
+        record_id: `${name}:app1:v1_1${run}`, producer: { source: 'frontend' }, identity: { project_id: 'app1' },
+        data: { event_name: name, payload: { version_key: 'v1_1', ...fields } }
+      }
+    })
+    assert.deepEqual(events, [
+      event('application_version_created'),
+      event('page_completed', { completed_page_count: 2, new_page_count: 1 }, ':build'),
+      event('api_completed', { completed_api_count: 2, new_api_count: 2 }, ':build'),
+      event('page_completed', { completed_page_count: 2, new_page_count: 1 }, ':page'),
+      event('api_completed', { completed_api_count: 3, new_api_count: 2 }, ':api'),
+      event('version_published', { version_duration_ms: 5500 })
+    ])
   } finally {
     HttpAgent.prototype.runAgent = originalRun
     globalThis.window = originalWindow

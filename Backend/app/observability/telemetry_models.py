@@ -261,6 +261,12 @@ class TelemetryEventPayload(OptionalTelemetryModel):
     creation_source: str | None = None
     conversation_type: Literal["regular", "temporary"] | None = None
     turn_kind: Literal["request", "clarification_answer", "confirmation", "feedback"] | None = None
+    version_key: str | None = None
+    completed_page_count: Count | None = None
+    new_page_count: Count | None = None
+    completed_api_count: Count | None = None
+    new_api_count: Count | None = None
+    version_duration_ms: Count | None = None
     repo_id: str | None = None
     commit_sha: str | None = None
     generated_lines: int | None = None

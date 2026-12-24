@@ -6,7 +6,7 @@ import { initializeApplication } from '../../service/applicationLifecycle'
 import { prepareRequirementImageUploads } from '../../service/requirementMaterials'
 import { prepareRequirementFileUploads } from '../../service/requirementMaterialFiles'
 import { createPagePlanningThreadId } from '../../service/applicationPagePlanning'
-import { emitTelemetryEvent } from '../../service/telemetry'
+import { emitApplicationVersionCreated, emitTelemetryEvent } from '../../service/telemetry'
 import { encryptSensitiveDatasourceFields } from '../../service/databaseCredentialCrypto'
 import type { ApplicationConfig, ApplicationDraft, ApplicationLifecycle } from '../../typings'
 import { cx } from '../../utils'
@@ -133,6 +133,7 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
         identity: { project_id: persistedApplication.id },
         data: { event_name: 'application_created', payload: { creation_source: 'new_app' } }
       }, persistedApplication.workspaceRoot || projectPath)
+      emitApplicationVersionCreated(persistedApplication)
 
       setModalOpen(false)
       onStartPlanning(persistedApplication, planningThreadId, created.lifecycle)

@@ -716,6 +716,12 @@ For small local edits that do not change structure or ownership, leave the index
 
 首次正式发布的必填校验与模板服务连接状态独立。建表后两端配置同一个 `DEVAGENTSTUDIO_VERSION_EFFORT_SERVICE_KEY` 进行上报鉴权。缺少密钥或模板服务暂时不可用时，已确认推送的记录保存在本机队列。上报沿用 `DEVAGENTSTUDIO_TEMPLATE_ENGINE_BASE_URL`，远程地址使用 HTTPS。本机恢复信息、Git 仓库内容和凭据不进入上报载荷。回归为 `tests.test_version_effort` 和 `tests.test_repository_branch`。
 
+## Version and Artifact Telemetry
+
+`CreateApplicationAction.tsx` 保存首版、`WorkbenchPage.tsx` 保存新迭代后，通过 `service/telemetry.ts` 上报 `application_version_created`。各事件均携带 `versionKey`，沿用应用和会话的 Telemetry 通道。首次提交并推送成功时上报 `version_published`，仅增加 `versionDurationMs`，取成功时间与分支 `createdAt` 的毫秒差。
+
+工作台根据正式开发记录的 `lastCompletedRunId` 变化分别上报 `page_completed`（`completedPageCount`、`newPageCount`）和 `api_completed`（`completedApiCount`、`newApiCount`）。同轮完成页面和多个接口时各发一条。数量排除已删除、未完成和待重做产物，以首次完成分支判断新增。统计时按应用、版本和事件名各取最新快照，不累加快照。回归见 `pnpm test:branch-view` 和 `tests.test_version_published_telemetry`。
+
 ## OpenCode Go Model Routing
 
 `Backend/app/agents/model_request_headers.py` 保持业务 Thread 的稳定会话头；`opencode_stream_fallback.py` 仅在 OpenCode 流式调用返回 HTTP 400 且含明确 `[model_coming_soon]`、尚未向调用方交付流片段时，使用同一模型、会话、请求内容和工具做一次非流式补发。通过 SDK 原生消息/流接口返回结果，不引入新传输协议；调用级浅拷贝不修改共享模型。连续失败沿原错误路径上报，普通参数、认证、权限、额度错误不补发，部分输出禁止重放。不更换模型、重建业务会话或借用其他会话 ID。回归：`tests.test_model_request_headers`、`tests.test_model_factory`。

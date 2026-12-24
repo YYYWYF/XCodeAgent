@@ -1,6 +1,7 @@
 import { useApplicationConfigRefresh } from './useApplicationConfigRefresh'
 import { sameApplicationWorkspace } from '../service/applicationWorkspace'
 import { notifyTask } from '../service/desktopNotification'
+import { emitApplicationVersionCreated, emitCompletedArtifacts, emitVersionPublished } from '../service/telemetry'
 import { useWorkbenchEntry } from './useWorkbenchEntry'
 import { useWorkbenchPlanningCatalog } from './useWorkbenchPlanningCatalog'
 import { useWorkbenchLifecycleRecovery } from './useWorkbenchLifecycleRecovery'
@@ -281,6 +282,15 @@ function WorkbenchPage({
   const developmentPlanningPageTree = catalog.inspection?.pageTree || EMPTY_CATALOG.pageTree
   const developmentPlanningApiContracts = catalog.inspection?.apiContracts || EMPTY_CATALOG.apiContracts
   const developmentPlanningEntities = catalog.inspection?.entities || EMPTY_CATALOG.entities
+
+  // 仅比较工作台收到的相邻正式记录。首次打开和切换应用时不补报已有产物。
+  const previousLifecycle = useRef(applicationLifecycle)
+  useEffect(() => {
+    const previous = previousLifecycle.current
+    previousLifecycle.current = applicationLifecycle
+    if (previous === applicationLifecycle) return
+    emitCompletedArtifacts(workspaceApplication, previous, applicationLifecycle, catalog.inspection)
+  }, [applicationLifecycle, workspaceApplication, catalog.inspection])
 
   useEffect(() => {
     let active = true
@@ -748,6 +758,8 @@ function WorkbenchPage({
         )
       }
       setWorkspaceApplication(nextApplication)
+      // 提交成功仅记录首次发布耗时，版本和产物数量已在各自的业务节点上报。
+      emitVersionPublished(workspaceApplication, target, now)
       // 持久化到 application.json，刷新后分支状态不丢失。
       try {
         await persistApplicationConfig(nextApplication)
@@ -875,6 +887,7 @@ function WorkbenchPage({
       setWorkspaceApplication(nextApp)
       // 5. 持久化 application.json（分支表更新，写回前与磁盘合并）。
       await persistApplicationConfig(nextApp)
+      emitApplicationVersionCreated(nextApp)
       // 6. 阶段覆盖与浏览进度按「分支 + 迭代令牌」作用域持久化，本轮是新的作用域，
       //    旧的覆盖读不到。**但光靠作用域不够**：阶段 Provider 必须真的重挂载才会
       //    重新读取，所以它的 key 带上了迭代令牌（见 phaseProviderKey）。
@@ -1010,6 +1023,7 @@ function WorkbenchPage({
       }
       setWorkspaceApplication(nextApp)
       await persistApplicationConfig(nextApp)
+      emitApplicationVersionCreated(nextApp)
       // 6. 重置前端规划状态，新迭代从空白开始；viewingBranchName 清空让界面落在
       //    新的当前分支上。
       catalog.reset()
