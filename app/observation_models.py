@@ -16,6 +16,7 @@ class Identity(OptionalRecord):
 
     user_id: str | None = None
     project_id: str | None = None
+    version_key: str | None = None
     conversation_id: str | None = None
     thread_id: str | None = None
     run_id: str | None = None
@@ -53,6 +54,7 @@ class ModelUsage(OptionalRecord):
     usage_status: None = None
     ttft_ms: int | None = Field(default=None, ge=0)
     output_duration_ms: int | None = Field(default=None, ge=0)
+    output_tps: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class ExecutionError(OptionalRecord):

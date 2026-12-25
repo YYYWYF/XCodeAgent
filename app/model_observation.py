@@ -83,6 +83,17 @@ def build_observation_context(value: Any) -> ExecutionContext | None:
         return None
 
 
+def tokens_per_second(tokens: int | None, elapsed_ms: int | None) -> float | None:
+    """用已校验的 Token 数和毫秒区间计算速率，保留真实零用量。"""
+    if tokens is None or elapsed_ms is None or elapsed_ms <= 0:
+        return None
+    try:
+        return round(tokens * 1000 / elapsed_ms, 2)
+    except OverflowError:
+        # 异常大的上游计数不能导致整条观测丢失。
+        return None
+
+
 class ModelObservation:
     """保存单次上游调用的实际事实；日志响应体与 AG-UI 结果完全独立。"""
 
@@ -97,6 +108,10 @@ class ModelObservation:
             operation_id=optional_identity(extensions.get("operation_id")),
             workflow_scope=optional_identity(extensions.get("workflow_scope")),
         )
+        # 仅在本次请求提供有效版本时赋值，缺失时保持原有埋点结构。
+        version_key = optional_identity(extensions.get("version_key"))
+        if version_key is not None and version_key.isprintable():
+            self.identity.version_key = version_key
         self.context = build_observation_context(extensions.get("context"))
         self.provider, self.model = settings.model_upstream, settings.active_model
         self.streaming = bool(call.request.get("stream", False))
@@ -209,11 +224,16 @@ class ModelObservation:
             duration_ms=trace_duration(tree, metadata, duration), status=status,
             error=self._error(metadata, status, error),
         )
+        ttft = trace_metric(metadata, "ttft_ms", ttft) if self.streaming else None
+        output_duration = trace_metric(metadata, "output_duration_ms", output_duration) if self.streaming else None
+        # 使用最终输出用量和首末有效输出区间，排除首字等待及用量尾帧等待。
+        output_tps = None
+        if self.streaming and status == "completed":
+            output_tps = tokens_per_second(output_tokens, output_duration)
         data.model = ModelUsage(
             provider=provider, name=name, input_tokens=input_tokens, output_tokens=output_tokens,
             total_tokens=total_tokens, usage_source=None, usage_status=None,
-            ttft_ms=trace_metric(metadata, "ttft_ms", ttft) if self.streaming else None,
-            output_duration_ms=trace_metric(metadata, "output_duration_ms", output_duration) if self.streaming else None,
+            ttft_ms=ttft, output_duration_ms=output_duration, output_tps=output_tps,
         )
         # 形成终态快照时冻结北京时间，后台排队和 ES 重试不重新生成记录身份或时间。
         if self.occurred_at is None:
