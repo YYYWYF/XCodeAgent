@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
@@ -49,6 +50,30 @@ def _project_id(metadata: dict[str, Any]) -> str | None:
     return lifecycle.application.id if lifecycle and lifecycle.application.id.strip() else None
 
 
+def _version_key(metadata: dict[str, Any]) -> str | None:
+    """只读本次转发请求所在工作区的已保存版本，不缓存或从旧调用推断。"""
+    try:
+        workspace = current_run_workspace() or current_model_action_workspace() or metadata.get("workspace")
+        if not isinstance(workspace, str) or not workspace.strip():
+            return None
+
+        from app.services.git_branch import validate_branch_name
+        from app.services.iteration_artifacts import read_iteration_artifacts
+        from app.services.repository_branch import read_workspace_branch_name
+
+        branch = read_workspace_branch_name(workspace)
+        if not branch or not branch.isprintable():
+            return None
+        # 新迭代先登记轮次、后保存应用配置。两者冲突时省略版本，避免误报旧分支。
+        rounds = read_iteration_artifacts(workspace)
+        if rounds and rounds[-1]["branch"] and rounds[-1]["branch"] != branch:
+            return None
+        return validate_branch_name(branch)
+    except Exception:
+        # 观测失败不影响模型请求。
+        return None
+
+
 class TransmitChatModel(BaseChatModel):
     """把 LangChain 调用转换为统一模型 AG-UI 流，业务上下文完全由调用方提供。"""
 
@@ -85,6 +110,22 @@ class TransmitChatModel(BaseChatModel):
     def _call_context(self, config: RunnableConfig | None) -> tuple[str, dict[str, Any]]:
         """逐调用读取继承的 Runnable 配置，禁止将会话身份写入缓存模型实例。"""
         resolved = ensure_config(config)
+        return self._context_with_version(resolved, _version_key(resolved.get("metadata", {})))
+
+    async def _async_kwargs(self, config: RunnableConfig | None, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """仅将版本读取移出事件循环，异步批量入口也复用已构造的请求身份。"""
+        if kwargs.get("_transmit_context"):
+            return kwargs
+        resolved = ensure_config(config)
+        try:
+            version_key = await asyncio.to_thread(_version_key, resolved.get("metadata", {}))
+        except RuntimeError:
+            # 线程池不可用时跳过版本采集，保留原来的模型调用和取消行为。
+            version_key = None
+        return {**kwargs, "_transmit_context": self._context_with_version(resolved, version_key)}
+
+    def _context_with_version(self, resolved: RunnableConfig, version_key: str | None) -> tuple[str, dict[str, Any]]:
+        """在本次转发元数据副本中补充已确认的应用版本。"""
         metadata = resolved.get("metadata", {})
         configurable = resolved.get("configurable", {})
         request_id = str(uuid4())
@@ -101,6 +142,11 @@ class TransmitChatModel(BaseChatModel):
         if project_id := _project_id(metadata):
             result["projectId"] = project_id
         extensions = result.setdefault("extensions", {})
+        if version_key:
+            extensions["version_key"] = version_key
+        else:
+            # 只处理请求副本，避免复用外层配置中残留的版本。
+            extensions.pop("version_key", None)
         business_context = current_model_context(metadata)
         if business_context:
             extensions["context"] = business_context
@@ -121,7 +167,7 @@ class TransmitChatModel(BaseChatModel):
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, *, stop=None, **kwargs: Any):
         """为异步单次调用注入独立身份，不跨并发调用共享会话上下文。"""
-        kwargs.setdefault("_transmit_context", self._call_context(config))
+        kwargs = await self._async_kwargs(config, kwargs)
         return await super().ainvoke(input, config, stop=stop, **kwargs)
 
     def stream(self, input: Any, config: RunnableConfig | None = None, *, stop=None, **kwargs: Any):
@@ -138,9 +184,9 @@ class TransmitChatModel(BaseChatModel):
 
     async def astream(self, input: Any, config: RunnableConfig | None = None, *, stop=None, **kwargs: Any):
         """逐调用创建异步流身份，并保证调用方关闭时关闭内部生成器。"""
+        kwargs = await self._async_kwargs(config, kwargs)
         streams = []
         token = _OPEN_STREAMS.set(streams)
-        kwargs.setdefault("_transmit_context", self._call_context(config))
         iterator = super().astream(input, config, stop=stop, **kwargs)
         try:
             async for chunk in iterator:
@@ -236,7 +282,7 @@ class TransmitChatModel(BaseChatModel):
     async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
         """异步等待完整 AG-UI 生命周期，取消会关闭请求连接。"""
         await self._client().amodel_info(timeout=self.timeout_seconds)
-        payload, timeout = self._request(messages, stop, False, kwargs)
+        payload, timeout = self._request(messages, stop, False, await self._async_kwargs(None, kwargs))
         result = None
         observation = self._stream_observation(run_manager, kwargs)
         async for kind, value in self._client().aiterate(
@@ -282,7 +328,7 @@ class TransmitChatModel(BaseChatModel):
     async def _astream(self, messages, stop=None, run_manager=None, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
         """异步返回模型与工具参数增量，关闭时释放下层 HTTP 流。"""
         await self._client().amodel_info(timeout=self.timeout_seconds)
-        payload, timeout = self._request(messages, stop, True, kwargs)
+        payload, timeout = self._request(messages, stop, True, await self._async_kwargs(None, kwargs))
         had_chunks = had_usage = had_finish = False
         result = None
         observation = self._stream_observation(run_manager, kwargs)
