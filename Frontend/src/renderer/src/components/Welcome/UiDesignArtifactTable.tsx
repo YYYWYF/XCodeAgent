@@ -1,4 +1,4 @@
-import { DownOutlined, EyeOutlined, LayoutOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { DownOutlined, EyeOutlined, LayoutOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons'
 import { Button, Select, Table, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useContext, useEffect, useRef, useState } from 'react'
@@ -9,6 +9,7 @@ import { designOriginKind, designOriginLabel, designOriginTone, uiDesignPendingL
 import {
   MAX_REQUIREMENT_IMAGE_BYTES, REQUIREMENT_IMAGE_ACCEPT, RequirementMaterialReferencesContext, requirementImageMediaType
 } from '../../service/requirementMaterials'
+import type { RequirementMaterialBinding } from '../../service/requirementMaterials'
 import { DesignArtifactMaterialsContext } from '../AiChatPanel/components/DesignArtifactWorkspace/designArtifactMaterials'
 import IterationBadge from '../IterationBadge'
 import { UiDesignScreenshotReferenceBadge } from '../RequirementDescriptionEditor/ScreenshotReferences'
@@ -53,8 +54,12 @@ type Props = {
   /** 使用已选模板生成，不再由模板弹窗直接发起。 */
   onGenerateTemplate: (pageId: string, templateId: string) => void
   onRegenerate: (pageId: string) => void
-  /** 计划入口的已跳过页面通过原 AG-UI 审阅门恢复，不在本地直接解锁。 */
+  /** 单页跳过：仅把当前未生成页记为已跳过，留在设计阶段 UI 审阅门。 */
+  onSkip?: (pageId: string) => void
+  /** 恢复已跳过页面：设计阶段与计划入口均沿原 AG-UI 审阅门恢复，不在本地直接解锁。 */
   onRestore?: (pageId: string) => void
+  /** 取消重新配置时通知外层清空该页未提交的模板草稿。 */
+  onCancelReconfigure?: (pageId: string) => void
   onStop: (pageId: string) => void
 }
 
@@ -100,7 +105,7 @@ function actualDesignMode(page: PageDesign): DesignMode {
 export default function UiDesignArtifactTable({
   pages, templates, templateDraftIds, activePageId, disabled = false, readOnly = false, actingPageIds, adjustingPageId,
   generationSlotsFull, savingScreenshotBinding, matchingDefaultScreenshots = false, stoppingPageIds, iterationOrigins, references,
-  onView, onSelectTemplate, onGenerateTemplate, onRegenerate, onRestore, onStop
+  onView, onSelectTemplate, onGenerateTemplate, onRegenerate, onSkip, onRestore, onCancelReconfigure, onStop
 }: Props): ReactElement {
   const { materials, loading: materialsLoading, refresh } = useContext(DesignArtifactMaterialsContext)
   const materialController = useContext(RequirementMaterialReferencesContext)
@@ -108,6 +113,9 @@ export default function UiDesignArtifactTable({
   const [fileDrafts, setFileDrafts] = useState<Record<string, File>>({})
   const [referenceDrafts, setReferenceDrafts] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  // 已生成页面点击「重新配置」后才开放编辑；未点「重新生成」前原设计稿保持不变。
+  const [reconfiguringPageIds, setReconfiguringPageIds] = useState<Record<string, boolean>>({})
+  const reconfigureSnapshotsRef = useRef<Record<string, RequirementMaterialBinding | null>>({})
   const [uploadingPageId, setUploadingPageId] = useState<string>()
   const uploadPending = useRef(false)
   const mounted = useRef(true)
@@ -125,22 +133,117 @@ export default function UiDesignArtifactTable({
     return () => { mounted.current = false }
   }, [])
 
+  // 只读切换、开始生成或页面退出 confirmed 状态时，自动清理对应页的重新配置草稿状态。
+  useEffect(() => {
+    setReconfiguringPageIds((current) => {
+      const keys = Object.keys(current)
+      if (!keys.length) return current
+      if (readOnly) {
+        reconfigureSnapshotsRef.current = {}
+        return {}
+      }
+      const confirmedIds = new Set(
+        pages.filter((page) => page.status === 'confirmed' && page.pageId).map((page) => page.pageId as string)
+      )
+      const next: Record<string, boolean> = {}
+      let changed = false
+      for (const id of keys) {
+        if (confirmedIds.has(id) && !actingPageIds.includes(id)) next[id] = true
+        else {
+          delete reconfigureSnapshotsRef.current[id]
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
+  }, [actingPageIds, pages, readOnly])
+
   /** 当前页面的下次生成绑定只来自共享审阅门，不使用当前稿来源冒充新选择。 */
   const bindingFor = (pageId: string) => materialController?.pageBindings?.find((binding) => binding.pageId === pageId)
+
+  /** 判断该页是否处于配置编辑态：未生成/失败/停止页默认可编辑，已生成页仅点击「重新配置」后解锁。 */
+  const isRowEditing = (page: PageDesign): boolean => {
+    const pageId = page.pageId || ''
+    if (readOnly || isDeleted(page) || page.status === 'skipped') return false
+    if (page.status === 'confirmed') return Boolean(reconfiguringPageIds[pageId])
+    return true
+  }
 
   /** 只读时以已生成稿来源为准；未生成页面才允许显示已保存绑定。 */
   const sourceIds = (page: PageDesign): string[] => page.screenshot_material_ids?.length
     ? page.screenshot_material_ids : page.code || page.template_id ? [] : bindingFor(page.pageId || '')?.materialIds || []
 
-  /** 行内草稿优先；只读阶段忽略所有下次生成草稿和已有稿之外的绑定。 */
+  /** 行内草稿优先；展示态与只读阶段忽略所有下次生成草稿，严格展示当前稿实际来源。 */
   const modeFor = (page: PageDesign): DesignMode => {
     const pageId = page.pageId || ''
-    if (readOnly) return sourceIds(page).length ? 'reference' : page.template_id ? 'template' : 'default'
+    if (!isRowEditing(page)) return sourceIds(page).length ? 'reference' : page.template_id ? 'template' : 'default'
     if (modeDrafts[pageId]) return modeDrafts[pageId]
     const binding = bindingFor(pageId)
     if (binding?.mode === 'images' || binding?.mode === 'materials') return 'reference'
     if (binding?.mode === 'none') return 'default'
     return actualDesignMode(page)
+  }
+
+  /** 清理单页本地行内草稿（用于退出重新配置或单页跳过）。 */
+  const clearPageDrafts = (pageId: string): void => {
+    setModeDrafts((current) => { if (!(pageId in current)) return current; const next = { ...current }; delete next[pageId]; return next })
+    setFileDrafts((current) => { if (!(pageId in current)) return current; const next = { ...current }; delete next[pageId]; return next })
+    setReferenceDrafts((current) => { if (!(pageId in current)) return current; const next = { ...current }; delete next[pageId]; return next })
+    setErrors((current) => { if (!current[pageId]) return current; const next = { ...current }; delete next[pageId]; return next })
+  }
+
+  /** 进入已生成页的「重新配置」态，按原稿实际模式初始化控件并快照参考绑定，供取消时无损还原。 */
+  const startReconfigure = (page: PageDesign): void => {
+    const pageId = page.pageId
+    if (!pageId || readOnly || disabled || busy || !isActionable(page)) return
+    const currentBinding = bindingFor(pageId)
+    reconfigureSnapshotsRef.current[pageId] = currentBinding
+      ? { ...currentBinding, materialIds: [...currentBinding.materialIds] }
+      : null
+    clearPageDrafts(pageId)
+    setModeDrafts((current) => ({ ...current, [pageId]: actualDesignMode(page) }))
+    setReconfiguringPageIds((current) => ({ ...current, [pageId]: true }))
+  }
+
+  /** 提交重新生成后退出本页「重新配置」态，释放绑定快照。 */
+  const exitReconfigure = (pageId: string): void => {
+    delete reconfigureSnapshotsRef.current[pageId]
+    setReconfiguringPageIds((current) => {
+      if (!(pageId in current)) return current
+      const next = { ...current }
+      delete next[pageId]
+      return next
+    })
+    clearPageDrafts(pageId)
+  }
+
+  /** 取消「重新配置」：丢弃本次未提交草稿、还原可能被临时改动的参考绑定，原设计稿保持不变。 */
+  const cancelReconfigure = (pageId: string): void => {
+    if (!pageId || busy) return
+    setReconfiguringPageIds((current) => {
+      if (!(pageId in current)) return current
+      const next = { ...current }
+      delete next[pageId]
+      return next
+    })
+    clearPageDrafts(pageId)
+    onCancelReconfigure?.(pageId)
+    if (pageId in reconfigureSnapshotsRef.current) {
+      const snapshot = reconfigureSnapshotsRef.current[pageId]
+      delete reconfigureSnapshotsRef.current[pageId]
+      const currentBinding = bindingFor(pageId)
+      if (materialController?.current) {
+        if (snapshot) {
+          const changed = !currentBinding ||
+            currentBinding.mode !== snapshot.mode ||
+            currentBinding.primaryMaterialId !== snapshot.primaryMaterialId ||
+            JSON.stringify(currentBinding.materialIds) !== JSON.stringify(snapshot.materialIds)
+          if (changed) materialController.setBinding(snapshot)
+        } else if (currentBinding && currentBinding.mode !== 'none') {
+          materialController.setBinding({ pageId, mode: 'none', materialIds: [] })
+        }
+      }
+    }
   }
 
   /** 默认模式清除本页参考绑定；模板和参考模式只更新草稿，不自动识别或生成。 */
@@ -180,11 +283,15 @@ export default function UiDesignArtifactTable({
     setErrors((current) => ({ ...current, [pageId]: '' }))
   }
 
-  /** 点击生成后才处理新图；保存成功才生成，失败保留本页草稿和旧设计稿供重试。 */
+  /** 点击生成后才处理新图；保存成功才退出重新配置并提交生成，失败保留本页草稿和旧设计稿供重试。 */
   const generateReference = async (pageId: string): Promise<void> => {
     if (!editable.current || busy || uploadPending.current) return
     const file = fileDrafts[pageId]
-    if (!file) { onRegenerate(pageId); return }
+    if (!file) {
+      exitReconfigure(pageId)
+      onRegenerate(pageId)
+      return
+    }
     if (!materialController?.addImage) return
     uploadPending.current = true
     setUploadingPageId(pageId)
@@ -192,8 +299,7 @@ export default function UiDesignArtifactTable({
     try {
       await materialController.addImage(file, pageId)
       if (!mounted.current || !editable.current) return
-      setFileDrafts((current) => { const next = { ...current }; if (next[pageId] === file) delete next[pageId]; return next })
-      setReferenceDrafts((current) => { const next = { ...current }; delete next[pageId]; return next })
+      exitReconfigure(pageId)
       refresh?.()
       onRegenerate(pageId)
     } catch (reason: unknown) {
@@ -205,64 +311,120 @@ export default function UiDesignArtifactTable({
     }
   }
 
-  /** 操作列只改变对应页面；参考变化和待上传文件使已有稿重新开放换一换。 */
+  /** 按 Prototype 行状态机渲染操作列：待生成（生成/跳过）、已跳过（恢复）、已生成（查看/重新配置）、重新配置（重新生成/取消）。 */
   const renderActions = (page: PageDesign, pageId: string): ReactElement | null => {
     if (isDeleted(page)) return null
-    if (readOnly && page.status === 'skipped') {
+    if (page.status === 'skipped') {
+      if (!onRestore) return null
       return <div className={cx('ui-design-artifact-actions')}>
-        <Button className={cx('ui-design-artifact-action')} disabled={disabled || !onRestore}
-          icon={<ReloadOutlined />} title="返回 UI 设计稿审阅并恢复本页编辑"
-          onClick={() => { if (!disabled && pageId) onRestore?.(pageId) }}>恢复</Button>
+        <Button className={cx('ui-design-artifact-action')} disabled={disabled || busy || !pageId}
+          icon={<ReloadOutlined />}
+          title={readOnly ? '返回 UI 设计稿审阅并恢复本页编辑' : '恢复本页为待生成状态'}
+          onClick={() => { if (!disabled && !busy && pageId) onRestore(pageId) }}>恢复</Button>
       </div>
     }
     const acting = actingPageIds.includes(pageId) || ['queued', 'generating', 'stopping'].includes(String(page.status))
     const generating = acting || pageId === adjustingPageId
+    if (acting) {
+      return (
+        <div className={cx('ui-design-artifact-actions')}>
+          <Button className={cx('ui-design-artifact-action')} disabled={!page.pageId} icon={<EyeOutlined />}
+            onClick={() => onView(pageId)}>查看设计稿</Button>
+          {!readOnly ? (
+            <Button className={cx('ui-design-artifact-action')} danger loading={stoppingPageIds.includes(pageId)}
+              onClick={() => onStop(pageId)}>
+              {stoppingPageIds.includes(pageId) || page.status === 'stopping' ? '正在停止' : '停止'}
+            </Button>
+          ) : null}
+        </div>
+      )
+    }
+    const reconfiguring = Boolean(!readOnly && page.status === 'confirmed' && reconfiguringPageIds[pageId])
+    if (page.status === 'confirmed' && !reconfiguring) {
+      return (
+        <div className={cx('ui-design-artifact-actions')}>
+          <Button className={cx('ui-design-artifact-action')} disabled={!page.pageId} icon={<EyeOutlined />}
+            onClick={() => onView(pageId)}>查看设计稿</Button>
+          {!readOnly ? (
+            <Button className={cx('ui-design-artifact-action')}
+              disabled={disabled || busy || generating || !isActionable(page)}
+              icon={<SettingOutlined />}
+              title={!isActionable(page) ? '旧页面（需求未变更），无需重新配置' : '重新选择生成方式、模板或参考材料，原设计稿在重新生成前保持不变'}
+              onClick={() => startReconfigure(page)}>重新配置</Button>
+          ) : null}
+        </div>
+      )
+    }
+    if (readOnly) {
+      return page.code ? (
+        <div className={cx('ui-design-artifact-actions')}>
+          <Button className={cx('ui-design-artifact-action')} disabled={!page.pageId} icon={<EyeOutlined />}
+            onClick={() => onView(pageId)}>查看设计稿</Button>
+        </div>
+      ) : null
+    }
     const mode = modeFor(page)
     const binding = bindingFor(pageId)
     const file = fileDrafts[pageId]
     const selectedTemplateId = templateDraftIds[pageId] || page.template_id || ''
-    const templateDirty = mode === 'template' && Boolean(templateDraftIds[pageId] && templateDraftIds[pageId] !== page.template_id)
-    const referenceDirty = mode === 'reference' && (Boolean(file) ||
-      Boolean(binding && JSON.stringify(binding.materialIds) !== JSON.stringify(page.screenshot_material_ids || [])))
-    const modeDirty = mode !== actualDesignMode(page)
-    const generated = page.status === 'confirmed' && Boolean(page.code) && !templateDirty && !referenceDirty && !modeDirty
     const referenceMissing = mode === 'reference' && (file ? !materialController?.addImage :
       !['images', 'materials'].includes(binding?.mode || '') ||
       Boolean(referenceDrafts[pageId] && !binding?.materialIds.includes(referenceDrafts[pageId])))
     const templateMissing = mode === 'template' && !selectedTemplateId
     const defaultMissing = mode === 'default' && Boolean(materialController?.current &&
       ((binding && binding.mode !== 'none') || (materialController.error && !binding)))
+    const generateLabel = reconfiguring ? '重新生成' : '生成'
+    const generateDisabled = disabled || busy || generating || !isActionable(page) ||
+      referenceMissing || templateMissing || defaultMissing
+    const generateTitle = syncingReferences
+      ? matchingDefaultScreenshots ? '正在分析上传截图与页面的匹配关系，请稍候…' : '正在读取页面参考绑定，请稍候…'
+      : !isActionable(page) ? '旧页面（需求未变更），无需重新生成'
+      : templateMissing ? '请先选择模板'
+      : referenceMissing ? '请先保存本页参考材料或添加 UI 截图'
+      : defaultMissing ? '请先确认本页已清除参考材料绑定'
+      : undefined
     return (
       <div className={cx('ui-design-artifact-actions')}>
-        <Button className={cx('ui-design-artifact-action')} disabled={!page.pageId} icon={<EyeOutlined />}
-          onClick={() => onView(pageId)}>查看设计稿</Button>
-        {!readOnly && !generated ? acting ? (
-          <Button className={cx('ui-design-artifact-action')} danger loading={stoppingPageIds.includes(pageId)}
-            onClick={() => onStop(pageId)}>
-            {stoppingPageIds.includes(pageId) || page.status === 'stopping' ? '正在停止' : '停止'}
-          </Button>
-        ) : !acting && generationSlotsFull ? (
+        {generationSlotsFull ? (
           <Tooltip title="仅支持同时 3 个UI设计稿正在生成，请稍后...">
             <Button className={cx('ui-design-artifact-action')} disabled icon={<ReloadOutlined />}>
-              {page.code ? '换一换' : '生成'}
+              {generateLabel}
             </Button>
           </Tooltip>
         ) : (
           <Button className={cx('ui-design-artifact-action', 'is-primary')} icon={<ReloadOutlined />}
-            disabled={disabled || busy || generating || !isActionable(page) || referenceMissing || templateMissing || defaultMissing}
-            title={syncingReferences
-              ? matchingDefaultScreenshots ? '正在分析上传截图与页面的匹配关系，请稍候…' : '正在读取页面参考绑定，请稍候…'
-              : templateMissing ? '请先选择模板' : referenceMissing ? '请先保存本页参考材料或添加 UI 截图' :
-              defaultMissing ? '请先确认本页已清除参考材料绑定' : undefined}
+            disabled={generateDisabled}
+            title={generateTitle}
             onClick={() => {
-              if (disabled || readOnly || busy || generating || generationSlotsFull || !isActionable(page) || referenceMissing || templateMissing || defaultMissing) return
+              if (generateDisabled || generationSlotsFull) return
               if (mode === 'template') {
-                if (selectedTemplateId) onGenerateTemplate(pageId, selectedTemplateId)
-              } else if (mode === 'reference') void generateReference(pageId)
-              else onRegenerate(pageId)
+                if (selectedTemplateId) {
+                  exitReconfigure(pageId)
+                  onGenerateTemplate(pageId, selectedTemplateId)
+                }
+              } else if (mode === 'reference') {
+                void generateReference(pageId)
+              } else {
+                exitReconfigure(pageId)
+                onRegenerate(pageId)
+              }
             }}>
-            {page.code ? '换一换' : '生成'}
+            {generateLabel}
           </Button>
+        )}
+        {reconfiguring ? (
+          <Button className={cx('ui-design-artifact-action')} disabled={disabled || busy}
+            title="取消重新配置并保留当前设计稿"
+            onClick={() => cancelReconfigure(pageId)}>取消</Button>
+        ) : onSkip ? (
+          <Button className={cx('ui-design-artifact-action')}
+            disabled={disabled || busy || generating || !isActionable(page)}
+            title={!isActionable(page) ? '旧页面（需求未变更），无需跳过' : '暂不生成本页设计稿，后续仍可随时恢复'}
+            onClick={() => {
+              if (disabled || busy || generating || !isActionable(page) || !pageId) return
+              clearPageDrafts(pageId)
+              onSkip(pageId)
+            }}>跳过</Button>
         ) : null}
       </div>
     )
@@ -284,14 +446,20 @@ export default function UiDesignArtifactTable({
     {
       title: '生成方式', key: 'mode', width: 124,
       render: (_value, page) => {
-        if (isDeleted(page) || (readOnly && page.status === 'skipped')) return <Text type="secondary">—</Text>
+        if (isDeleted(page) || page.status === 'skipped') return <Text type="secondary">—</Text>
         const pageId = page.pageId || ''
         const mode = modeFor(page)
+        const editing = isRowEditing(page)
+        if (!editing) {
+          if (page.status !== 'confirmed' && !page.code && !page.template_id && !(page.screenshot_material_ids?.length)) {
+            return <Text type="secondary">—</Text>
+          }
+          return <Text className={cx('ui-design-artifact-source-text')}>
+            {mode === 'reference' ? '原型或 UI 截图' : mode === 'template' ? '页面模板' : '默认'}
+          </Text>
+        }
         const generating = actingPageIds.includes(pageId) || pageId === adjustingPageId ||
           ['queued', 'generating', 'stopping'].includes(String(page.status))
-        if (readOnly) return <Text className={cx('ui-design-artifact-source-text')}>
-          {mode === 'reference' ? '原型或 UI 截图' : mode === 'template' ? '页面模板' : '默认'}
-        </Text>
         return <Select
           aria-label={`${page.name || pageId}的生成方式`}
           className={cx('ui-design-artifact-mode-select')}
@@ -316,16 +484,23 @@ export default function UiDesignArtifactTable({
         const pageId = page.pageId || ''
         const mode = modeFor(page)
         const binding = bindingFor(pageId)
+        const editing = isRowEditing(page)
+        const reconfiguring = Boolean(!readOnly && page.status === 'confirmed' && reconfiguringPageIds[pageId])
         const generating = actingPageIds.includes(pageId) || pageId === adjustingPageId ||
           ['queued', 'generating', 'stopping'].includes(String(page.status))
         const selectedTemplateId = templateDraftIds[pageId] || page.template_id || ''
         const templateName = templates.find((item) => item.manifest.id === selectedTemplateId)?.manifest.name || selectedTemplateId
-        if (isDeleted(page) || (readOnly && page.status === 'skipped')) return <Text type="secondary">—</Text>
-        if (readOnly) return <Text className={cx('ui-design-artifact-source-text')}>
-          {sourceIds(page).length ? referenceLabel(sourceIds(page), sourceReferences) :
-            templates.find((item) => item.manifest.id === page.template_id)?.manifest.name || page.template_id ||
-            (mode === 'default' ? '-' : '—')}
-        </Text>
+        if (isDeleted(page) || page.status === 'skipped') return <Text type="secondary">—</Text>
+        if (!editing) {
+          if (page.status !== 'confirmed' && !page.code && !page.template_id && !(page.screenshot_material_ids?.length)) {
+            return <Text type="secondary">—</Text>
+          }
+          return <Text className={cx('ui-design-artifact-source-text')}>
+            {sourceIds(page).length ? referenceLabel(sourceIds(page), sourceReferences) :
+              templates.find((item) => item.manifest.id === page.template_id)?.manifest.name || page.template_id ||
+              (mode === 'default' ? '-' : '—')}
+          </Text>
+        }
         const selectedReference = fileDrafts[pageId] ? undefined : binding?.mode === 'images' || binding?.mode === 'materials'
           ? binding.primaryMaterialId || binding.materialIds[0] : undefined
         const uploadingHere = uploadingPageId === pageId || materialController?.savingPageId === pageId
@@ -364,7 +539,7 @@ export default function UiDesignArtifactTable({
             {fileDrafts[pageId] ? <Text className={cx('ui-design-artifact-source-text')}>
               {uploadingHere
                 ? `正在识别：${fileDrafts[pageId].name}`
-                : `待上传：${fileDrafts[pageId].name}（点击${page.code ? '换一换' : '生成'}时识别）`}
+                : `待上传：${fileDrafts[pageId].name}（点击${reconfiguring ? '重新生成' : '生成'}时识别）`}
             </Text> : null}
             {uploadingHere ?
               <span role="status" className={cx('ui-design-artifact-reference-progress')}>

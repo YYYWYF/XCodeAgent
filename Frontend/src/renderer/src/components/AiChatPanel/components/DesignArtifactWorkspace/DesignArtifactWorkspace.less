@@ -277,7 +277,19 @@
     color: var(--wb-code-add-text, #1a7f37);
     background: color-mix(in srgb, var(--wb-code-add-text, #1a7f37) 9%, var(--wb-surface));
   }
-  .@{class-prefix}-is-active & { border-color: var(--wb-accent); background: var(--wb-accent); box-shadow: 0 0 0 3px var(--wb-accent-soft); }
+  .@{class-prefix}-is-active & {
+    border-color: var(--wb-accent);
+    background: var(--wb-accent);
+    box-shadow: 0 0 0 3px var(--wb-accent-soft);
+    @media (prefers-reduced-motion: no-preference) {
+      animation: xa-design-progress-pulse 1.8s ease-in-out infinite alternate;
+    }
+  }
+}
+@keyframes xa-design-progress-pulse {
+  to {
+    box-shadow: 0 0 6px 4px color-mix(in srgb, var(--wb-accent) 26%, transparent);
+  }
 }
 .@{class-prefix}-design-progress-caption,
 .@{class-prefix}-design-progress-state { grid-column: 2; margin: 2px 0 0; color: var(--wb-text-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }

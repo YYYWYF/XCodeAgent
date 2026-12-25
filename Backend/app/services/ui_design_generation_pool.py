@@ -72,6 +72,10 @@ class UiDesignGenerationPool:
         """串行化同工作区清单与设计稿提交。"""
         return self._locks.setdefault(workspace, asyncio.Lock())
 
+    def workspace_lock(self, workspace: str) -> asyncio.Lock:
+        """暴露同工作区清单互斥锁，供审阅状态变更与后台生成池串行读写 ui-designs.json。"""
+        return self._lock_for(workspace)
+
     async def _ensure_started(self) -> None:
         """常驻 worker 使用空 Context，禁止继承首次提交的 Run 身份。"""
         if not self._workers:

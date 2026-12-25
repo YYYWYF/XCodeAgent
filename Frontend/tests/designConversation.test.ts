@@ -2300,11 +2300,12 @@ test('设计阶段中央标题栏动作随产物、澄清/确认门与右侧抽�
     ['返回需求文档']
   )
   assert.equal(resolveDesignHeaderTag(doc, clarify, false), '待澄清 2')
+  // 对齐 Prototype 254001d5：标题区阶段按钮常驻，不受右侧抽屉开合影响。
   assert.deepEqual(
     resolveDesignHeaderActions({
       selection: doc, workflow: clarify, pages: [], requirementsConfirmed: false, designsConfirmed: false, conversationOpen: true
-    }),
-    []
+    }).map((item) => `${item.label}:${item.variant}`),
+    ['继续澄清（2）:primary']
   )
   assert.deepEqual(
     resolveDesignHeaderActions({
@@ -2317,8 +2318,8 @@ test('设计阶段中央标题栏动作随产物、澄清/确认门与右侧抽�
     resolveDesignHeaderActions({
       selection: doc, workflow: confirmReq, pages: [], requirementsConfirmed: false, designsConfirmed: false,
       conversationOpen: true, hasConfirmRequirements: true
-    }),
-    []
+    }).map((item) => `${item.label}:${item.variant}`),
+    ['AI 对话修改:conversation', '确认需求文档:primary']
   )
   assert.deepEqual(
     resolveDesignHeaderActions({
@@ -2330,7 +2331,7 @@ test('设计阶段中央标题栏动作随产物、澄清/确认门与右侧抽�
   assert.deepEqual(
     resolveDesignHeaderActions({
       selection: ui, workflow: uiReview, pages: [{ pageId: 'p1', status: 'confirmed' }],
-      requirementsConfirmed: true, designsConfirmed: false, conversationOpen: false,
+      requirementsConfirmed: true, designsConfirmed: false, conversationOpen: true,
       hasSkipUiDesign: true, hasConfirmUiDesigns: true
     }).map((item) => `${item.label}:${item.variant}`),
     ['返回需求文档:default', 'AI 对话修改:conversation', '确认全部设计稿:primary']
@@ -2338,7 +2339,7 @@ test('设计阶段中央标题栏动作随产物、澄清/确认门与右侧抽�
   assert.deepEqual(
     resolveDesignHeaderActions({
       selection: ui, workflow: planningEntry, pages: [{ pageId: 'p1', status: 'confirmed' }],
-      requirementsConfirmed: true, designsConfirmed: true, conversationOpen: false,
+      requirementsConfirmed: true, designsConfirmed: true, conversationOpen: true,
       hasEnterPlanning: true
     }).map((item) => `${item.label}:${item.variant}`),
     ['返回需求文档:default', 'AI 对话修改:conversation', '进入计划阶段:primary']

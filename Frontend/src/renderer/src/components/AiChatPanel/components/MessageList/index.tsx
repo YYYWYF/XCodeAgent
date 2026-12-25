@@ -294,6 +294,8 @@ type MessageListProps = {
   designConfirmationVisible?: boolean
   /** UI 页面、参考材料或提交仍在途时禁用右侧推进动作。 */
   designAdvanceDisabled?: boolean
+  /** 与中央设计清单同步的实时页面状态，用于保持右侧抽屉与中央按钮文案一致。 */
+  designUiPages?: Array<{ pageId?: string; status?: string }>
   history?: SessionHistoryPage
   loadingHistory?: boolean
   historyError?: string
@@ -389,6 +391,7 @@ export default function MessageList({
   designArtifactConversation = false,
   designConfirmationVisible = false,
   designAdvanceDisabled = false,
+  designUiPages,
   history, loadingHistory = false, historyError, onLoadOlderMessages,
   relocatedUnitTestRunId,
   applicationLifecycle,
@@ -1278,6 +1281,7 @@ export default function MessageList({
             <div data-testid="current-planning-confirmation">
               {currentDesignAction ? (
                 <DesignConversationActionCard workflow={currentPlanningConfirmation}
+                  uiDesignPages={designUiPages}
                   disabled={mutationDisabled} advanceDisabled={designAdvanceDisabled}
                   onSubmit={onSubmitClarification} />
               ) : (

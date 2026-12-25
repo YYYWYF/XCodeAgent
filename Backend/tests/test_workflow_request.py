@@ -492,6 +492,32 @@ class WorkflowRequestTests(unittest.TestCase):
             {"pageId": "personnel_list_page", "action": "restore_ui_design"},
         )
 
+    def test_application_planning_preserves_skip_ui_design_action(self) -> None:
+        """设计清单单页跳过动作必须携带 pageId 并在请求解析层完整保留。"""
+
+        inputs = workflow_run_inputs(
+            {
+                "forwardedProps": {
+                    "workflowScope": "application_planning",
+                    "applicationPlanningInteraction": {
+                        "gateId": "ui_designs:revision-1",
+                        "artifact": "ui_designs",
+                        "artifactRevision": "revision-1",
+                        "action": "ui_action",
+                        "uiAction": {
+                            "pageId": "personnel_list_page",
+                            "action": "skip_ui_design",
+                        },
+                    },
+                }
+            }
+        )
+
+        self.assertEqual(
+            inputs["application_planning_interaction"]["ui_action"],
+            {"pageId": "personnel_list_page", "action": "skip_ui_design"},
+        )
+
     def test_application_planning_rejects_ui_design_skip_action(self) -> None:
         """已经下线的 UI skip 动作必须明确失败。"""
         with self.assertRaisesRegex(ValueError, "无效的 uiAction"):
@@ -516,6 +542,7 @@ class WorkflowRequestTests(unittest.TestCase):
             {"pageId": "p1", "action": "select_template"},
             {"pageId": "p1", "action": "unknown"},
             {"action": "regenerate"},
+            {"action": "skip_ui_design"},
             {"action": "restore_ui_design"},
         ):
             with self.assertRaisesRegex(ValueError, "uiAction"):

@@ -912,6 +912,29 @@ async def _enqueue_ui_design_generation(
     )
 
 
+def _skip_ui_page(existing: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+    """将指定未生成页标记为已跳过并留在当前 UI 审阅门，保留其余页面及材料来源。"""
+
+    page_id = str(action.get("pageId") or "").strip()
+    pages = [page for page in existing.get("pages") or [] if isinstance(page, dict)]
+    target = next((page for page in pages if _page_id(page) == page_id), None)
+    status = str(target.get("status") or "") if isinstance(target, dict) else ""
+    if (
+        not page_id
+        or target is None
+        or target.get("change_status") == "deleted"
+        or status not in {"", "pending", "generation_failed", "cancelled"}
+    ):
+        raise ValueError("只能跳过当前设计清单中尚未生成的页面。")
+    skipped = {**target, "status": "skipped"}
+    skipped.pop("error", None)
+    return {
+        **existing,
+        "confirmation_status": "pending_user_confirmation",
+        "pages": [skipped if page is target else page for page in pages],
+    }
+
+
 def _restore_skipped_ui_page(existing: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
     """只恢复指定跳过页并保留其他页面、源码路径和材料来源，重开同一 UI 审阅门。"""
 
@@ -951,11 +974,21 @@ async def _apply_ui_design_action(
     if action_type == "refresh":
         return (await _latest_ui_designs(state, existing), None)
 
-    # 从计划入口恢复跳过页只改变审阅状态，不启动生成，也不丢弃现有设计稿和材料。
+    # 单页跳过只改变目标页状态并留在当前 UI 审阅门，共用工作区锁防止覆盖后台池写盘结果。
+    if action_type == "skip_ui_design":
+        async with get_ui_design_generation_pool().workspace_lock(workspace):
+            latest = await _latest_ui_designs(state, existing)
+            skipped = _skip_ui_page(latest, action)
+            _persist_ui_designs(state, skipped)
+            return (skipped, None)
+
+    # 从设计阶段或计划入口恢复跳过页只改变审阅状态，不启动生成，也不丢弃现有设计稿和材料。
     if action_type == "restore_ui_design":
-        restored = _restore_skipped_ui_page(existing, action)
-        _persist_ui_designs(state, restored)
-        return (restored, None)
+        async with get_ui_design_generation_pool().workspace_lock(workspace):
+            latest = await _latest_ui_designs(state, existing)
+            restored = _restore_skipped_ui_page(latest, action)
+            _persist_ui_designs(state, restored)
+            return (restored, None)
 
     # 多页调整：顺序遍历 pageIds，对每页基于现有设计稿 + 调整指令重新生成。
     # adjust_pages 不落盘，需在此持久化；换一换/选模板由池落盘，这里不重复写。

@@ -423,17 +423,18 @@ test('设计标题右侧的跳过入口按当前页面状态显示，禁用和�
     assert.equal(confirmAll.props.type, 'primary')
     await act(async () => { confirmAll.props.onClick() })
     assert.equal(confirmedAll, 1)
-    // 右侧抽屉展开时隐藏重复的 AI 对话修改与确认全部设计稿按钮。
+    // 右侧抽屉展开时，中央标题区的阶段常驻按钮保持可见（对齐 Prototype 254001d5）。
     await act(async () => { root!.update(view(pages.map((page) => ({ ...page, status: 'confirmed' })), false, true)) })
     const openActions = root.root.findAllByType('div').find((node) => node.props.className === 'xa-design-artifact-actions')!
-    assert.deepEqual(openActions.findAllByType(Button).map((button) => button.props.children), ['返回需求文档'])
+    assert.deepEqual(openActions.findAllByType(Button).map((button) => button.props.children),
+      ['返回需求文档', 'AI 对话修改', '确认全部设计稿'])
   } finally {
     if (root) await act(async () => root!.unmount())
     services.restore()
   }
 })
 
-test('需求文档右上角按钮对齐 Prototype 规则：抽屉展开时隐藏，收起后展示继续澄清或 AI 对话修改与确认需求文档', async () => {
+test('需求文档右上角按钮对齐 Prototype 254001d5 常驻规则：无论抽屉开合均随文档进度展示操作按钮', async () => {
   const services = installServices(() => ({ requirementMaterialBrowser: { status: 'completed', materials: [], empty: true } }))
   Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
   let root: ReactTestRenderer | undefined
@@ -475,11 +476,11 @@ test('需求文档右上角按钮对齐 Prototype 规则：抽屉展开时隐藏
   }
 
   try {
-    // 1. 待澄清且右侧抽屉展开：右上角不重复显示按钮。
+    // 1. 待澄清且右侧抽屉展开：标题区仍常驻「继续澄清（1）」按钮。
     await act(async () => { root = create(renderDoc({ workflow: clarifyWorkflow, conversationOpen: true })) })
-    assert.deepEqual(headerButtons().map((b) => b.props.children), [])
+    assert.deepEqual(headerButtons().map((b) => b.props.children), ['继续澄清（1）'])
 
-    // 2. 待澄清且右侧抽屉收起：展示「继续澄清（1）」主按钮并可重新打开抽屉。
+    // 2. 待澄清且右侧抽屉收起：仍展示「继续澄清（1）」主按钮并可重新打开抽屉。
     await act(async () => { root!.update(renderDoc({ workflow: clarifyWorkflow, conversationOpen: false })) })
     assert.deepEqual(headerButtons().map((b) => b.props.children), ['继续澄清（1）'])
     assert.equal(headerButtons()[0].props.type, 'primary')
@@ -487,9 +488,9 @@ test('需求文档右上角按钮对齐 Prototype 规则：抽屉展开时隐藏
     await act(async () => { headerButtons()[0].props.onClick() })
     assert.equal(opened, 1)
 
-    // 3. 需求文档待确认且抽屉展开：右上角不重复显示按钮。
+    // 3. 需求文档待确认且抽屉展开：标题区常驻「AI 对话修改」与「确认需求文档」主按钮。
     await act(async () => { root!.update(renderDoc({ workflow: confirmWorkflow, conversationOpen: true })) })
-    assert.deepEqual(headerButtons().map((b) => b.props.children), [])
+    assert.deepEqual(headerButtons().map((b) => b.props.children), ['AI 对话修改', '确认需求文档'])
 
     // 4. 需求文档待确认且抽屉收起：展示「AI 对话修改」与「确认需求文档」主按钮。
     await act(async () => { root!.update(renderDoc({ workflow: confirmWorkflow, conversationOpen: false })) })
@@ -760,9 +761,28 @@ test('产物布局中澄清与推进都使用右侧紧凑卡片并提交原协�
       ui_design_confirmation: '确认全部设计稿', __applicationPlanningAction: 'confirm'
     })
 
+    // 与中央标题区保持一致：0 页已生成显示「跳过 UI 设计」，部分已生成显示「跳过剩余页面」。
+    const zeroGeneratedUi = {
+      ...uiWorkflow,
+      state: { ...uiWorkflow.state, ui_designs: { pages: [{ pageId: 'p1', status: 'pending' }, { pageId: 'p2', status: 'pending' }] } }
+    } as WorkflowRunPayload
+    await act(async () => root!.update(view(zeroGeneratedUi)))
+    assert.ok(root.root.findAllByType(Button).some((item) => item.props.children === '跳过 UI 设计'))
+    assert.ok(!root.root.findAllByType(Button).some((item) => item.props.children === '确认全部设计稿'))
+
+    const partialGeneratedUi = {
+      ...uiWorkflow,
+      state: { ...uiWorkflow.state, ui_designs: { pages: [{ pageId: 'p1', status: 'confirmed' }, { pageId: 'p2', status: 'pending' }] } }
+    } as WorkflowRunPayload
+    await act(async () => root!.update(view(partialGeneratedUi)))
+    await clickAction('跳过剩余页面')
+    assert.deepEqual(submissions[2].answers, {
+      ui_design_confirmation: '跳过未生成页面，确认已有设计稿并继续', __applicationPlanningAction: 'confirm'
+    })
+
     await act(async () => root!.update(view(workflow('planning_stage_entry', 'planning_stage_entry_confirmation'))))
     await clickAction('进入计划阶段')
-    assert.deepEqual(submissions[2].answers, {
+    assert.deepEqual(submissions[3].answers, {
       planning_stage_entry: 'enter', __applicationPlanningAction: 'enter_planning'
     })
     await act(async () => root!.update(view(workflow('ui_confirmation', 'ui_design_confirmation'), { confirmationVisible: false })))

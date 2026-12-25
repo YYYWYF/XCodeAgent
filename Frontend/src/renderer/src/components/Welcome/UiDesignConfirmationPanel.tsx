@@ -615,6 +615,40 @@ export default function UiDesignConfirmationPanel({
   const uiGenerationInProgress =
     actingPageIds.length > 0 || generatingPageIds.length > 0 || runInFlightRef.current
 
+  /** 单页跳过或恢复审阅状态：只改变该页是否参与本轮设计，不触发整阶段跳过或自动生成。 */
+  const submitPageReviewAction = useCallback(
+    (pageId: string, action: 'skip_ui_design' | 'restore_ui_design'): void => {
+      if (actionsDisabled || savingScreenshotBinding || runInFlightRef.current || actingSet.has('adjust')) return
+      if (action === 'skip_ui_design' && (readOnly || actingSet.has(pageId))) return
+      if (action === 'restore_ui_design' && historyReadOnly) return
+      const target = pages.find((item) => (item.pageId || '') === pageId)
+      if (action === 'skip_ui_design' && target && isPageGenerating(target)) return
+      if (action === 'skip_ui_design') {
+        setTemplateDraftIds((prev) => {
+          if (!(pageId in prev)) return prev
+          const next = { ...prev }
+          delete next[pageId]
+          return next
+        })
+      }
+      onSubmit(workflow, {
+        ui_design_action: { action, pageId },
+        __applicationPlanningAction: 'ui_action'
+      })
+    },
+    [actingSet, actionsDisabled, historyReadOnly, isPageGenerating, onSubmit, pages, readOnly, savingScreenshotBinding, workflow]
+  )
+
+  /** 取消某页的重新配置时清空该页未提交的模板草稿，确保再次进入时回显原生效模板。 */
+  const clearTemplateDraft = useCallback((pageId: string): void => {
+    setTemplateDraftIds((prev) => {
+      if (!(pageId in prev)) return prev
+      const next = { ...prev }
+      delete next[pageId]
+      return next
+    })
+  }, [])
+
   // 多页调整提交：解析 @页面名（可选）+ 调整指令，提交 adjust_pages 动作。
   // 无 @页面名时 pageIds 为空，后端让大模型根据 instruction 自行判断调整哪些页面。
   const submitAdjustPages = useCallback((): void => {
@@ -1244,6 +1278,28 @@ export default function UiDesignConfirmationPanel({
                               </div>
                             ) : null}
                           </>
+                        ) : page.status === 'skipped' ? (
+                          <div className={cx('ui-design-card-empty')}>
+                            <PictureOutlined className={cx('ui-design-card-empty-icon')} />
+                            <span className={cx('ui-design-card-empty-title')}>
+                              本页已跳过 UI 设计
+                            </span>
+                            <span className={cx('ui-design-card-empty-hint')}>
+                              已暂不生成本页设计稿；如需补充设计，可先恢复本页再选择模板或参考材料生成。
+                            </span>
+                            {!historyReadOnly && !actionsDisabled ? (
+                              <div className={cx('ui-design-card-empty-actions')}>
+                                <Button
+                                  icon={<ReloadOutlined />}
+                                  disabled={savingScreenshotBinding || syncingScreenshotReferences || actingSet.has('adjust')}
+                                  onClick={() => submitPageReviewAction(pageId, 'restore_ui_design')}
+                                  type="primary"
+                                >
+                                  恢复本页
+                                </Button>
+                              </div>
+                            ) : null}
+                          </div>
                         ) : (
                           <div className={cx('ui-design-card-empty')}>
                             <PictureOutlined className={cx('ui-design-card-empty-icon')} />
@@ -1319,13 +1375,12 @@ export default function UiDesignConfirmationPanel({
           onSelectTemplate={setTemplatePickerFor}
           onGenerateTemplate={(pageId, templateId) => submitPageAction(pageId, 'select_template', templateId)}
           onRegenerate={(pageId) => submitPageAction(pageId, 'regenerate')}
-          onRestore={planningStageEntry && !actionsDisabled ? (pageId) => {
-            // 只提交原审阅门恢复动作；是否编辑由后端返回的新 UI 阶段和清单决定。
-            onSubmit(workflow, {
-              ui_design_action: { action: 'restore_ui_design', pageId },
-              __applicationPlanningAction: 'ui_action'
-            })
+          onSkip={!readOnly && !actionsDisabled ? (pageId) => submitPageReviewAction(pageId, 'skip_ui_design') : undefined}
+          onRestore={!historyReadOnly && !actionsDisabled && (planningStageEntry || !readOnly) ? (pageId) => {
+            // 设计阶段与计划交接入口的恢复均沿原 AG-UI 审阅门提交，不在前端直接改状态。
+            submitPageReviewAction(pageId, 'restore_ui_design')
           } : undefined}
+          onCancelReconfigure={clearTemplateDraft}
           onStop={(pageId) => { void cancelPageGeneration(pageId) }}
         />
       ) : (
