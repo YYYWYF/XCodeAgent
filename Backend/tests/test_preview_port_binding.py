@@ -1,16 +1,26 @@
 """预览端口必须来自当前应用启动日志，不能误用其他应用的 HTTP 响应。"""
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from tests.frontend_node_fixture import stub_frontend_node
-from app.services.frontend_node_runtime import FRONTEND_NODE_FILE, write_node_record
+from app.services.frontend_node_runtime import (
+    FRONTEND_NODE_FILE,
+    record_frontend_dependencies,
+    write_node_record,
+)
 
 from app.services.frontend_project_launcher import (
-    _dev_server_log_is_ready, _resolve_actual_preview_url, _reuse_ready_server,
-    _wait_until_ready, launch_frontend_project,
+    SERVER_READY_TIMEOUT_SECONDS,
+    _dev_server_log_is_ready,
+    _dev_server_stderr_is_fatal,
+    _resolve_actual_preview_url,
+    _reuse_ready_server,
+    _wait_until_ready,
+    launch_frontend_project,
 )
 from app.services.preview_runtime_state import begin_attempt, finish_attempt, runtime_root, runtime_snapshot
 
@@ -52,7 +62,10 @@ class PreviewPortBindingTests(unittest.TestCase):
         self.log.write_text(old + "VITE ready in 200 ms\n")
         self.assertFalse(_dev_server_log_is_ready(self.log, len(old)))
         with patch("app.services.frontend_project_launcher._preview_is_ready", return_value=True) as probe, \
-             patch("app.services.frontend_project_launcher.time.monotonic", side_effect=[0, 0, 30]), \
+             patch(
+                 "app.services.frontend_project_launcher.time.monotonic",
+                 side_effect=[0, 0, SERVER_READY_TIMEOUT_SECONDS + 5],
+             ), \
              patch("app.services.frontend_project_launcher.time.sleep"):
             self.assertFalse(_wait_until_ready("http://localhost:3000", self.process, stdout_log=self.log, stdout_offset=len(old)))
         probe.assert_not_called()
@@ -133,3 +146,79 @@ class PreviewPortBindingTests(unittest.TestCase):
         self.assertEqual(value["frontend"]["url"], "http://localhost:3001")
         self.assertEqual(value["frontend"]["port"], 3001)
         probe.assert_called_once_with("http://localhost:3001")
+
+    def test_ansi_colored_rsbuild_output_is_detected_as_ready(self) -> None:
+        """剥离 ANSI 颜色码后能正确提取 Local 地址，并识别 Rsbuild Built in 标志。"""
+
+        self.assertEqual(SERVER_READY_TIMEOUT_SECONDS, 60)
+        self.log.write_text(
+            "  \x1b[32m➜\x1b[39m Local:    \x1b[36mhttp://localhost:80/\x1b[39m\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(_dev_server_log_is_ready(self.log, 0))
+        self.assertEqual(
+            _resolve_actual_preview_url(self.log, 0, "http://localhost:3000"),
+            "http://localhost:80",
+        )
+
+        self.log.write_text("ready   Built in 5.32 s (web)\n", encoding="utf-8")
+        self.assertTrue(_dev_server_log_is_ready(self.log, 0))
+
+    def test_stderr_fatal_error_uses_offset_and_distinct_failure_message(self) -> None:
+        """仅检查本轮 stderr 致命错误，并在失败文案中区分编译错误与超时。"""
+
+        stderr_log = self.root / "frontend.stderr.log"
+        historical = "Error: Cannot find module 'old-pkg'\n"
+        stderr_log.write_text(historical + "Warning: normal deprecation\n", encoding="utf-8")
+        self.assertTrue(_dev_server_stderr_is_fatal(stderr_log, 0))
+        self.assertFalse(_dev_server_stderr_is_fatal(stderr_log, len(historical.encode("utf-8"))))
+
+        frontend = self.root / "frontend"
+        frontend.mkdir()
+        (frontend / "package.json").write_text('{"scripts":{"start":"cmbjs-scripts dev"}}', encoding="utf-8")
+        runtime = runtime_root(self.root)
+        runtime.mkdir(parents=True, exist_ok=True)
+        record_frontend_dependencies(runtime, frontend.resolve(), self.node_runtime)
+
+        class FakePopen:
+            """模拟仍存活但就绪失败的真实 Popen 实例，验证清理调用。"""
+
+            def __init__(self) -> None:
+                self.pid = 54321
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                return None
+
+        fake_popen = FakePopen()
+
+        def fake_popen_factory(*_args, **kwargs):
+            stderr_stream = kwargs.get("stderr")
+            if stderr_stream is not None:
+                stderr_stream.write(b"Error: Cannot find module 'missing-dep'\n")
+                stderr_stream.flush()
+            return fake_popen
+
+        with (
+            patch("app.services.frontend_node_runtime.shutil.which", return_value="/usr/bin/pnpm"),
+            patch(
+                "app.services.frontend_project_launcher.subprocess.Popen",
+                side_effect=fake_popen_factory,
+            ),
+            patch(
+                "app.services.frontend_project_launcher._terminate_frontend_process",
+                return_value={"attempted": True, "success": True, "terminated": True},
+            ) as mock_terminate,
+        ):
+            result = launch_frontend_project(self.root, skip_install=True, force_restart=True)
+
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("致命编译或模块解析错误", result["message"])
+        self.assertNotIn("健康检查超时", result["message"])
+        mock_terminate.assert_called_once()
+        self.assertTrue(result["server"]["cleanup"]["terminated"])

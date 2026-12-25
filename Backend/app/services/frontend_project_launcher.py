@@ -35,7 +35,8 @@ from app.utils.subprocess_platform import (
 
 
 INSTALL_TIMEOUT_SECONDS = 600
-SERVER_READY_TIMEOUT_SECONDS = 20
+# Windows 杀软扫描或 Rsbuild/cmbjs-scripts 冷启动偶发超过 20s，与后端 60s 就绪超时对齐。
+SERVER_READY_TIMEOUT_SECONDS = 60
 SERVER_READY_INTERVAL_SECONDS = 1
 FRONTEND_STOP_TIMEOUT_SECONDS = 5
 FRONTEND_STOP_POLL_INTERVAL_SECONDS = 0.05
@@ -258,12 +259,14 @@ def _launch_frontend_runtime(
     _stdout_log = Path(str(launch_result.get("stdout_log") or ""))
     _stdout_offset = int(launch_result.get("stdout_offset") or 0)
     _stderr_log = Path(str(launch_result.get("stderr_log") or ""))
+    _stderr_offset = int(launch_result.get("stderr_offset") or 0)
     ready = process is not None and _wait_until_ready(
         preview_url,
         process,
         stdout_log=_stdout_log,
         stdout_offset=_stdout_offset,
         stderr_log=_stderr_log,
+        stderr_offset=_stderr_offset,
     )
     # Vite / webpack dev server 在端口被占用时会自动递增端口，
     # 这里从日志中提取实际监听地址并覆写 preview_url。
@@ -277,6 +280,7 @@ def _launch_frontend_runtime(
     returncode = process.poll() if process is not None else None
     process_running = process is not None and returncode is None
     launch_status = "running" if ready and process_running else "failed"
+    cleanup: dict[str, Any] | None = None
     if launch_status == "running":
         message = "前端项目已启动并可访问。"
     elif returncode is not None:
@@ -295,8 +299,29 @@ def _launch_frontend_runtime(
             message = f"前端启动进程已退出（退出码：{returncode}）。"
     elif process is None:
         message = "前端启动命令执行失败。"
+    elif _dev_server_stderr_is_fatal(_stderr_log, _stderr_offset):
+        message = "前端启动日志检测到致命编译或模块解析错误，请查看前端错误日志。"
     else:
         message = "前端服务健康检查超时。"
+
+    if launch_status == "failed" and process is not None and returncode is None:
+        # 就绪失败但进程仍存活时主动回收，避免后台残留进程继续写成功日志并占用端口。
+        pid_file_path = Path(str(launch_result.get("pid_file") or (runtime_root / "frontend.pid")))
+        cleanup = _cleanup_unready_frontend_process(
+            workspace=root,
+            process=process,
+            pid_file=pid_file_path,
+            runtime_subdir=runtime_subdir,
+        )
+
+    server_payload: dict[str, Any] = {
+        **launch_result,
+        "ready": ready,
+        "returncode": returncode,
+        "ready_checked_at": datetime.now(UTC).isoformat(),
+    }
+    if cleanup is not None:
+        server_payload["cleanup"] = cleanup
 
     result = {
         **_base_launch_payload(
@@ -310,12 +335,7 @@ def _launch_frontend_runtime(
         "message": message,
         "preview_url": preview_url,
         "install": install_result,
-        "server": {
-            **launch_result,
-            "ready": ready,
-            "returncode": returncode,
-            "ready_checked_at": datetime.now(UTC).isoformat(),
-        },
+        "server": server_payload,
     }
     result["diagnostics"] = launch_diagnostics(root, "frontend", result)
     return result
@@ -552,6 +572,7 @@ def _start_dev_server(
     stdout = stdout_path.open("ab")
     stderr = stderr_path.open("ab")
     stdout_offset = stdout.tell()
+    stderr_offset = stderr.tell()
     stdout.write(f"{node_runtime.describe()}\n".encode("utf-8"))
     stdout.flush()
     env = sanitized_subprocess_env(_launch_environment(script_command, node_runtime))
@@ -607,6 +628,7 @@ def _start_dev_server(
             "stdout_log": str(stdout_path),
             "stdout_offset": stdout_offset,
             "stderr_log": str(stderr_path),
+            "stderr_offset": stderr_offset,
             "preview_url": preview_url,
             "started_at": datetime.now(UTC).isoformat(),
         },
@@ -682,10 +704,17 @@ def _script_port(script: str) -> int | None:
         return None
 
 
+_ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _DEV_SERVER_URL_PATTERN = re.compile(
     r"(?:Local|localhost|127\.0\.0\.1)\s*:\s*(https?://[^\s\n]+)",
     re.IGNORECASE,
 )
+
+
+def _strip_ansi(text: str) -> str:
+    """移除终端 ANSI 颜色转义序列，避免干扰日志就绪和地址正则匹配。"""
+
+    return _ANSI_ESCAPE_PATTERN.sub("", text)
 
 
 def _resolve_actual_preview_url(
@@ -702,7 +731,7 @@ def _resolve_actual_preview_url(
     try:
         with stdout_log.open("rb") as stream:
             stream.seek(max(0, stdout_offset))
-            content = stream.read().decode("utf-8", errors="replace")
+            content = _strip_ansi(stream.read().decode("utf-8", errors="replace"))
     except OSError:
         return fallback_url
 
@@ -719,6 +748,7 @@ def _wait_until_ready(
     stdout_log: Path | None = None,
     stdout_offset: int = 0,
     stderr_log: Path | None = None,
+    stderr_offset: int = 0,
 ) -> bool:
     """结合 HTTP 与本次启动日志轮询就绪状态，并监督启动进程存活。
 
@@ -731,7 +761,7 @@ def _wait_until_ready(
     while time.monotonic() < deadline:
         if process.poll() is not None:
             return False
-        if _dev_server_stderr_is_fatal(stderr_log):
+        if _dev_server_stderr_is_fatal(stderr_log, stderr_offset):
             return False
         if stdout_log is not None and _dev_server_log_is_ready(stdout_log, stdout_offset):
             # 默认端口可能属于其他应用，只有本轮日志就绪后才探测它发布的地址。
@@ -765,7 +795,7 @@ def _dev_server_log_is_ready(stdout_log: Path, stdout_offset: int) -> bool:
     try:
         with stdout_log.open("rb") as stream:
             stream.seek(max(0, stdout_offset))
-            content = stream.read().decode("utf-8", errors="replace").lower()
+            content = _strip_ansi(stream.read().decode("utf-8", errors="replace")).lower()
     except OSError:
         return False
     ready_markers = (
@@ -773,6 +803,7 @@ def _dev_server_log_is_ready(stdout_log: Path, stdout_offset: int) -> bool:
         "compiled with warnings",
         "webpack compiled successfully",
         "you can now view",
+        "built in ",
     )
     # Vite 的 ready in 会早于 Local 地址输出，不能在地址发布之前放行。
     return bool(_DEV_SERVER_URL_PATTERN.search(content)) or any(marker in content for marker in ready_markers)
@@ -818,16 +849,38 @@ def _privileged_port_permission_error(
     return port if 0 < port < 1024 else None
 
 
-def _dev_server_stderr_is_fatal(stderr_log: Path | None) -> bool:
-    """检查 dev server stderr 是否包含致命编译错误。"""
+def _dev_server_stderr_is_fatal(stderr_log: Path | None, stderr_offset: int = 0) -> bool:
+    """仅检查本次启动追加的 stderr 日志是否包含致命编译错误。"""
 
     if stderr_log is None:
         return False
     try:
-        content = stderr_log.read_text(encoding="utf-8", errors="replace").lower()
+        with stderr_log.open("rb") as stream:
+            stream.seek(max(0, stderr_offset))
+            content = _strip_ansi(stream.read().decode("utf-8", errors="replace")).lower()
     except OSError:
         return False
     return any(pattern in content for pattern in _FATAL_STDERR_PATTERNS)
+
+
+def _cleanup_unready_frontend_process(
+    *,
+    workspace: Path,
+    process: subprocess.Popen[bytes],
+    pid_file: Path,
+    runtime_subdir: str,
+) -> dict[str, Any] | None:
+    """回收就绪检查失败但仍存活的真实前端子进程，避免后台残留继续占端口或写日志。"""
+
+    if not callable(getattr(process, "wait", None)) or not callable(getattr(process, "kill", None)):
+        _unregister_frontend_process(workspace, process, runtime_subdir=runtime_subdir)
+        return None
+    return _terminate_frontend_process(
+        workspace=workspace,
+        process=process,
+        pid_file=pid_file,
+        runtime_subdir=runtime_subdir,
+    )
 
 
 def _stop_frontend_process_from_pid_file(pid_file: Path) -> dict[str, Any]:
