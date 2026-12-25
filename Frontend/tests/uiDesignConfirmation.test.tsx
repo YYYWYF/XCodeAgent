@@ -5,7 +5,9 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { Button, Input, Modal, Select, Table, Typography } from 'antd'
 import UiDesignConfirmationPanel from '../src/renderer/src/components/Welcome/UiDesignConfirmationPanel'
 import UiDesignArtifactTable from '../src/renderer/src/components/Welcome/UiDesignArtifactTable'
+import UiDesignLiveProgressCard from '../src/renderer/src/components/Welcome/UiDesignLiveProgressCard'
 import UiDesignTemplatePicker from '../src/renderer/src/components/Welcome/UiDesignTemplatePicker'
+import { watchUiDesignGeneration, type UiDesignLiveProgress, type UiDesignWatchSnapshot } from '../src/renderer/src/service/uiDesignLiveProgress'
 import { DesignArtifactMaterialsContext } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactMaterials'
 import WorkflowRunCard from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard'
 import { WorkbenchPhaseContext } from '../src/renderer/src/context/workbenchPhaseState'
@@ -1235,6 +1237,88 @@ test('进入计划阶段技术配置或后续节点后回切设计，设计清�
     await act(async () => { root!.update(renderHistoryView(failedTech, {})) })
     assert.match(JSON.stringify(root!.toJSON()), /设计稿清单/)
     assert.deepEqual(submissions, [])
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('单页生成实时进度卡默认收起模型尾流，点击展开后展示思考与代码输出，并支持 AG-UI watch 消费', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  const progress: UiDesignLiveProgress = {
+    stage: 'repairing',
+    stageLabel: '正在局部补丁修复（第 1 轮）',
+    attempt: 2,
+    maxAttempts: 4,
+    repairMode: 'patch',
+    issueSummary: '发现 2 处校验问题（缺少 action 绑定）',
+    elapsedSeconds: 42,
+    idleSeconds: 1,
+    thinkingChars: 1250,
+    outputChars: 4800,
+    thinkingTail: '先检查按钮 data-action-id 是否缺失',
+    outputTail: '{"edits":[{"old_string":"<Button>","new_string":"<Button data-action-id=\\"save\\">"}]}',
+    truncatedThinking: false,
+    truncatedOutput: true,
+    streamKind: 'output',
+    seq: 8
+  }
+  try {
+    await act(async () => { root = create(createElement(UiDesignLiveProgressCard, { progress })) })
+    const collapsedMarkup = JSON.stringify(root!.toJSON())
+    assert.match(collapsedMarkup, /正在局部补丁修复（第 1 轮）/)
+    assert.match(collapsedMarkup, /局部补丁修复/)
+    assert.match(collapsedMarkup, /已输出.*4\.8K 字/)
+    assert.match(collapsedMarkup, /已用.*42s/)
+    assert.match(collapsedMarkup, /发现 2 处校验问题/)
+    assert.match(collapsedMarkup, /查看模型输出/)
+    // 默认收起时不渲染代码/思考 <pre> 内容，避免噪音刷屏。
+    assert.equal(root!.root.findAll((node) => node.type === 'pre').length, 0, '模型输出尾流默认应处于收起态')
+
+    const toggle = root!.root.findAll((node) => node.type === 'button' && node.props['aria-expanded'] === false)[0]
+    assert.ok(toggle)
+    await act(async () => { toggle.props.onClick() })
+    const expandedMarkup = JSON.stringify(root!.toJSON())
+    assert.match(expandedMarkup, /收起模型输出/)
+    assert.match(expandedMarkup, /先检查按钮 data-action-id 是否缺失/)
+    assert.match(expandedMarkup, /仅展示最近片段/)
+    assert.equal(root!.root.findAll((node) => node.type === 'pre').length, 2, '展开后应同时展示思考与代码尾流')
+
+    // 验证 AG-UI watch 服务只消费本页的 ui-design-generation 自定义事件并透传 liveProgress。
+    const received: UiDesignWatchSnapshot[] = []
+    const controller = new AbortController()
+    const snapshot = await watchUiDesignGeneration(
+      { workspaceRoot: '/tmp/ws', pageId: 'orders' },
+      (item) => { received.push(item) },
+      controller.signal,
+      {
+        runAgent: async (input, subscriber) => {
+          const forwarded = (input as { forwardedProps?: { uiDesignGeneration?: Record<string, unknown> } }).forwardedProps?.uiDesignGeneration
+          assert.equal(forwarded?.action, 'watch')
+          assert.equal(forwarded?.pageId, 'orders')
+          subscriber?.onCustomEvent?.({
+            event: {
+              type: 'CUSTOM',
+              name: 'ui-design-generation',
+              value: { status: 'in_progress', pageId: 'orders', pageStatus: 'generating', taskState: 'active', liveProgress: progress }
+            }
+          } as never)
+          return {
+            result: {
+              uiDesignGeneration: {
+                status: 'completed', pageId: 'orders', pageStatus: 'confirmed', taskState: 'settled', liveProgress: progress
+              }
+            },
+            newMessages: []
+          }
+        }
+      }
+    )
+    assert.equal(received.length, 2)
+    assert.equal(received[0].liveProgress?.stageLabel, '正在局部补丁修复（第 1 轮）')
+    assert.equal(snapshot?.taskState, 'settled')
   } finally {
     if (root) await act(async () => root!.unmount())
     restore()

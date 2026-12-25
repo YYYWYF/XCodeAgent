@@ -26,6 +26,11 @@ from app.agents.model_factory import create_chat_model
 from app.config import Settings
 from app.services.builtin_skills import read_builtin_skill_md
 from app.services.ui_design_ast_check import find_undefined_jsx_refs_ast, inspect_tsx_ast
+from app.services.ui_design_live_progress import (
+    record_ui_design_chunk,
+    record_ui_design_stage,
+    summarize_validation_issue,
+)
 from app.services.ui_design_manifest import validate_ui_design_code
 from app.services.ui_design_patch_repair import apply_or_extract_repair, build_patch_repair_prompt
 from app.services.retry_guidance import retry_guidance_prompt
@@ -459,6 +464,7 @@ def _invoke_ui_design_model(
                         raise UiDesignStreamCancelled(
                             "用户取消了本次生成，LLM 流已中断。"
                         )
+                    record_ui_design_chunk(chunk)
                     collected = chunk if collected is None else collected + chunk
             if collected is None:
                 raise RuntimeError("UI 设计模型调用未返回结果。")
@@ -1145,6 +1151,13 @@ def generate_adjusted_page_react_code(
     max_retries = max(0, settings.ui_design_max_retries)
 
     prompt = _build_adjust_prompt(page, page_key, prev_code, instruction)
+    record_ui_design_stage(
+        "generating",
+        "正在按所选模板生成设计稿" if business_operation == "adapt_ui_design_template" else "正在按意见调整设计稿",
+        attempt=1,
+        max_attempts=1 + max_retries,
+        new_call=True,
+    )
     result = _invoke_ui_design_model(
         model,
         prompt,
@@ -1161,6 +1174,7 @@ def generate_adjusted_page_react_code(
         len(code),
     )
 
+    record_ui_design_stage("validating", "正在校验语法与产品边界")
     ok, err = validate_page_code(project_dir, code, page, allow_missing=True)
     if not ok and "未 import 或未定义" in err:
         fixed_code, _ = _auto_fix_missing_imports(code)
@@ -1178,6 +1192,16 @@ def generate_adjusted_page_react_code(
             err[:200],
         )
         use_patch = _is_meaningful_code(code) and not patch_failed
+        repair_round = attempt - 1
+        record_ui_design_stage(
+            "repairing",
+            f"正在局部补丁修复（第 {repair_round} 轮）" if use_patch else f"正在整页重写修复（第 {repair_round} 轮）",
+            attempt=attempt,
+            max_attempts=1 + max_retries,
+            repair_mode="patch" if use_patch else "full",
+            issue_summary=summarize_validation_issue(err),
+            new_call=True,
+        )
         repair_prompt = (
             build_patch_repair_prompt(
                 _page_brief(page),
@@ -1222,6 +1246,7 @@ def generate_adjusted_page_react_code(
             attempt,
             len(code),
         )
+        record_ui_design_stage("validating", f"正在复验修复结果（第 {repair_round} 轮）")
         ok, err = validate_page_code(project_dir, code, page, allow_missing=True)
         if not ok and "未 import 或未定义" in err:
             fixed_code, _ = _auto_fix_missing_imports(code)
@@ -1388,6 +1413,13 @@ def generate_page_react_code(
         model_input = [HumanMessage(content=[
             {"type": "text", "text": prompt}, *screenshot_reference_images,
         ])]
+    record_ui_design_stage(
+        "generating",
+        "正在生成设计稿首稿",
+        attempt=1,
+        max_attempts=1 + max_retries,
+        new_call=True,
+    )
     result = _invoke_ui_design_model(
         model,
         model_input,
@@ -1418,6 +1450,7 @@ def generate_page_react_code(
     )
 
     # 校验 + 自动修复重试闭环
+    record_ui_design_stage("validating", "正在校验语法与产品边界")
     ok, err = validate_page_code(project_dir, code, page)
     # 程序化补 import：glm-5.2 长代码任务 thinking 压不掉，token 耗尽时 import 语句
     # 常被截断丢失，校验报"组件未 import"。模型 repair 会再消耗 thinking 预算、大概率
@@ -1453,6 +1486,12 @@ def generate_page_react_code(
                 page_id,
                 len(code),
             )
+            record_ui_design_stage(
+                "continuing",
+                "首稿达到输出上限，正在断点续写",
+                repair_mode="continuation",
+                new_call=True,
+            )
             continuation_prompt = _build_continuation_prompt(page, page_key, code)
             result = _invoke_ui_design_model(
                 model,
@@ -1475,6 +1514,7 @@ def generate_page_react_code(
                 len(completed),
             )
             code = completed
+            record_ui_design_stage("validating", "正在校验续写后的设计稿")
             ok, err = validate_page_code(project_dir, code, page)
             if ok:
                 break
@@ -1491,6 +1531,16 @@ def generate_page_react_code(
         # 已有完整组件代码时优先使用局部 JSON 补丁，仅修改报错位置（几秒完成且不破坏其余正确代码）；
         # 若补丁未命中，则自动退回整页重写模式。
         use_patch = _is_meaningful_code(code) and not patch_failed
+        repair_round = attempt - 1
+        record_ui_design_stage(
+            "repairing",
+            f"正在局部补丁修复（第 {repair_round} 轮）" if use_patch else f"正在整页重写修复（第 {repair_round} 轮）",
+            attempt=attempt,
+            max_attempts=1 + repair_limit,
+            repair_mode="patch" if use_patch else "full",
+            issue_summary=summarize_validation_issue(err),
+            new_call=True,
+        )
         repair_prompt = (
             build_patch_repair_prompt(
                 _page_brief(page),
@@ -1547,6 +1597,7 @@ def generate_page_react_code(
             repr(code[:200]),
             repr(code[-200:]) if len(code) > 200 else "",
         )
+        record_ui_design_stage("validating", f"正在复验修复结果（第 {repair_round} 轮）")
         ok, err = validate_page_code(project_dir, code, page)
         # repair 后的代码可能再次漏 import（thinking 仍占预算），程序化补一次。
         if not ok and "未 import 或未定义" in err:

@@ -1,13 +1,18 @@
 """以后台真实任务和当前清单指纹控制单页停止，不依赖前端磁盘镜像。"""
 
+import asyncio
 import hashlib
 import json
-from typing import Any
+from time import monotonic
+from typing import Any, Awaitable, Callable
 
+from app.protocols.ag_ui_action_stream import AgUiActionProgress
 from app.services.ui_design_generation_pool import UiDesignGenerationPool
 from app.workspace.spec_documents import write_ui_designs_json
 
 ACTIVE_STATUSES = {"queued", "generating", "stopping"}
+_WATCH_POLL_INTERVAL_SECONDS = 0.35
+_WATCH_MAX_DURATION_SECONDS = 45.0
 
 
 def _token(pool: UiDesignGenerationPool, workspace: str, page_id: str, identity: Any) -> str:
@@ -32,17 +37,60 @@ def _snapshot(pool: UiDesignGenerationPool, workspace: str, page_id: str) -> dic
         raise ValueError("当前页面生成记录不存在或无法读取，请重新读取设计稿。")
     identity = job.id if job else {k: v for k, v in page.items() if k != "code"}
     token = _token(pool, workspace, page_id, identity)
-    return {"pageId": page_id, "generationId": job.id if job else page.get("generation_id"),
+    generation_id = job.id if job else page.get("generation_id")
+    live_progress = pool.live_progress_snapshot(workspace, page_id, generation_id=generation_id)
+    result: dict[str, Any] = {
+        "pageId": page_id,
+        "generationId": generation_id,
         "pageStatus": ("stopping" if job.cancelled.is_set() else "generating" if job.active else "queued")
         if job else page.get("status", "pending"),
         "taskState": "active" if job else "preparing" if preparing else "orphaned"
-        if page.get("status") in ACTIVE_STATUSES else "settled", "stopToken": token}
+        if page.get("status") in ACTIVE_STATUSES else "settled",
+        "stopToken": token,
+    }
+    if live_progress is not None:
+        result["liveProgress"] = live_progress
+    return result
 
 
 async def inspect_page(pool: UiDesignGenerationPool, workspace: str, page_id: str) -> dict[str, Any]:
-    """只读返回可取消身份，不入队、不改清单、不恢复模型。"""
+    """只读返回可取消身份与实时进度，不入队、不改清单、不恢复模型。"""
     async with pool._lock_for(workspace):
         return _snapshot(pool, workspace, page_id)
+
+
+async def watch_page(
+    pool: UiDesignGenerationPool,
+    workspace: str,
+    page_id: str,
+    report: Callable[[AgUiActionProgress], Awaitable[None]],
+    *,
+    interval_seconds: float = _WATCH_POLL_INTERVAL_SECONDS,
+    max_duration_seconds: float = _WATCH_MAX_DURATION_SECONDS,
+) -> dict[str, Any]:
+    """在单次 AG-UI 流内按变化推送实时阶段与输出尾流，任务落定或达切片上限后正常收口。"""
+    deadline = monotonic() + max(0.5, max_duration_seconds)
+    last_signature: tuple[Any, ...] | None = None
+    while True:
+        current = await inspect_page(pool, workspace, page_id)
+        if current["taskState"] in {"settled", "orphaned"}:
+            return current
+        live = current.get("liveProgress") or {}
+        signature = (
+            current["taskState"],
+            current["pageStatus"],
+            live.get("seq"),
+            live.get("elapsedSeconds"),
+        )
+        if signature != last_signature:
+            last_signature = signature
+            stage = str(live.get("stage") or current["pageStatus"] or "generating")
+            label = str(live.get("stageLabel") or "正在生成设计稿…")
+            await report(AgUiActionProgress(stage=stage, message=label, percent=0, data=current))
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return current
+        await asyncio.sleep(min(interval_seconds, remaining))
 
 
 async def stop_page(pool: UiDesignGenerationPool, workspace: str, page_id: str, token: str) -> dict[str, Any]:
