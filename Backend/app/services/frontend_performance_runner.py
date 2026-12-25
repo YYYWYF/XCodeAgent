@@ -57,29 +57,34 @@ def frontend_build_passed(state: dict[str, Any]) -> bool:
 
 
 def _lighthouserc_config(preview_url: str) -> dict[str, Any]:
-    """生成 LHCI 0.7.2 配置；跳过整页截图规避新版 Chrome 的协议超时。"""
+    """生成 LHCI 0.7.2 配置；跳过整页截图规避新版 Chrome 的协议超时，Linux 下补充无沙箱参数。"""
 
+    settings: dict[str, Any] = {
+        "locale": "zh-CN",
+        # 保持 Lighthouse 7.3 可用的移动端模拟采集链路，
+        # 但把网络/CPU 限速调到接近本地无限制，避免
+        # dev server 未打包依赖被 1.6Mbps 模型放大。
+        "throttlingMethod": "simulate",
+        "throttling": {
+            "rttMs": 0,
+            "throughputKbps": 100_000,
+            "cpuSlowdownMultiplier": 1,
+        },
+        # 整页截图仅用于 HTML 报告的视觉展示，不参与评分和指标；
+        # Lighthouse 7.3 在较新 HeadlessChrome 上调用
+        # Page.captureScreenshot 会挂起并超时，直接跳过。
+        "skipAudits": ["full-page-screenshot"],
+    }
+    if sys.platform == "linux":
+        # 统信 UOS 20 Pro（Kernel 4.19）默认限制非特权 user namespace，
+        # Headless Chromium / uos-browser 必须携带 --no-sandbox 才能正常拉起。
+        settings["chromeFlags"] = "--no-sandbox --disable-gpu --disable-dev-shm-usage"
     return {
         "ci": {
             "collect": {
                 "url": [preview_url],
                 "numberOfRuns": 1,
-                "settings": {
-                    "locale": "zh-CN",
-                    # 保持 Lighthouse 7.3 可用的移动端模拟采集链路，
-                    # 但把网络/CPU 限速调到接近本地无限制，避免
-                    # dev server 未打包依赖被 1.6Mbps 模型放大。
-                    "throttlingMethod": "simulate",
-                    "throttling": {
-                        "rttMs": 0,
-                        "throughputKbps": 100_000,
-                        "cpuSlowdownMultiplier": 1,
-                    },
-                    # 整页截图仅用于 HTML 报告的视觉展示，不参与评分和指标；
-                    # Lighthouse 7.3 在较新 HeadlessChrome 上调用
-                    # Page.captureScreenshot 会挂起并超时，直接跳过。
-                    "skipAudits": ["full-page-screenshot"],
-                },
+                "settings": settings,
             },
             "upload": {
                 "target": "filesystem",
@@ -100,7 +105,8 @@ def run_frontend_performance_check(
     from app.services.integration_test_runner import report_check_progress
 
     root = workspace_root(state).resolve()
-    if not frontend_performance_available(state) or not frontend_build_passed(state):
+    package_json_path = _find_frontend_package_json(state)
+    if package_json_path is None or not frontend_performance_available(state) or not frontend_build_passed(state):
         result = _skipped_result(
             "未找到可启动的 frontend/package.json、缺少 dev/start 脚本，"
             "或前端构建检查未通过，跳过前端性能测试。"
@@ -109,7 +115,11 @@ def run_frontend_performance_check(
         return {"test_results": [result], "test_events": [PERFORMANCE_CHECK_ID]}
 
     try:
-        node_runtime = resolve_frontend_node(root)
+        # 复用企业内网 npm 镜像源配置，避免 npx 拉取 @lhci/cli@0.7.2 时直连外网失败。
+        node_runtime = resolve_frontend_node(root).configure_npm_registry(
+            workspace=root,
+            cwd=package_json_path.parent,
+        )
         execution = frontend_build_check(state).get("execution") or {}
         if not isinstance(execution, dict) or not node_runtime.matches(execution.get("nodeRuntime")):
             result = _skipped_result(
@@ -132,6 +142,21 @@ def run_frontend_performance_check(
         )
         report_check_progress(on_progress, status="failed", check=result)
         return {"test_results": [result], "test_events": [PERFORMANCE_CHECK_ID]}
+
+    linux_chrome_path: str | None = None
+    if sys.platform == "linux":
+        linux_chrome_path = (
+            str(node_runtime.env.get("CHROME_PATH") or "").strip()
+            or _resolve_linux_chrome_path(node_runtime.env.get("PATH"))
+        )
+        if not linux_chrome_path:
+            # 性能测试为咨询项；Linux/UOS 未安装浏览器时提前清晰跳过，避免无意义拉起前端与 npx。
+            result = _skipped_result(
+                "当前 Linux/UOS 环境未检测到可用的 Chrome/Chromium/UOS 浏览器"
+                "（可安装浏览器或配置 CHROME_PATH），跳过前端性能测试。"
+            )
+            report_check_progress(on_progress, status="skipped", check=result)
+            return {"test_results": [result], "test_events": [PERFORMANCE_CHECK_ID]}
 
     runtime_dir = (
         workflow_artifact_root(state).resolve()
@@ -216,7 +241,7 @@ def run_frontend_performance_check(
             "LHCI_BUILD_CONTEXT__CURRENT_BRANCH": "local",
         }
         if sys.platform == "linux" and not env.get("CHROME_PATH"):
-            chrome_path = _resolve_linux_chrome_path(env.get("PATH"))
+            chrome_path = linux_chrome_path or _resolve_linux_chrome_path(env.get("PATH"))
             if chrome_path:
                 env["CHROME_PATH"] = chrome_path
         try:
@@ -503,12 +528,21 @@ def _evidence_summary(
 def _resolve_linux_chrome_path(path_value: str | None) -> str | None:
     """在 Linux/UOS 下探测可用于 Lighthouse 的 Chromium/Chrome/UOS 浏览器路径。"""
 
-    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "uos-browser"):
+    for name in (
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "uos-browser",
+        "uos-browser-stable",
+    ):
         found = shutil.which(name, path=path_value)
         if found:
             return found
     for direct in (
         Path("/usr/bin/uos-browser"),
+        Path("/usr/bin/uos-browser-stable"),
+        Path("/opt/apps/org.deepin.browser/files/browser"),
         Path("/usr/bin/chromium"),
         Path("/usr/bin/chromium-browser"),
         Path("/usr/bin/google-chrome"),

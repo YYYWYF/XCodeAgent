@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from typing import Any, Literal
 from app.observability.build_instrumentation import unit_test_child_trace
 
 from app.services.data_source_policy import read_application_datasource_type
+from app.services.backend_launch_support import _maven_log_environment
 from app.services.backend_process_registry import backend_launch_lock
 from app.services.frontend_node_runtime import (
     FrontendNodeError, FrontendNodeRuntime, frontend_dependencies_node, frontend_operation_lock,
@@ -500,6 +502,7 @@ def _frontend_unit_test_results(
                     cwd=frontend.cwd, root=root, log_root=log_root, required=True,
                     on_progress=on_progress, node_runtime=node_runtime,
                     package_manager_argv=package_manager_argv,
+                    timeout_seconds=FRONTEND_INSTALL_TIMEOUT_SECONDS,
                 )
                 results.append(install)
                 if not install["passed"]:
@@ -536,7 +539,10 @@ def _frontend_unit_dependencies_ready(root: Path, package: PackageProject, node:
         project_lock = package.cwd / "pnpm-lock.yaml"
         if installed_lock.is_file() and project_lock.is_file():
             try:
-                if installed_lock.read_text(encoding="utf-8") != project_lock.read_text(encoding="utf-8"):
+                # 兼容 Windows 生成的 CRLF 锁文件与 Linux 下 pnpm 写入的 LF 副本，避免重复安装。
+                installed_text = installed_lock.read_text(encoding="utf-8").replace("\r\n", "\n")
+                project_text = project_lock.read_text(encoding="utf-8").replace("\r\n", "\n")
+                if installed_text != project_text:
                     return False
             except (OSError, UnicodeError):
                 return False
@@ -1322,25 +1328,31 @@ def _find_maven_project_root(root: Path) -> Path | None:
 def _maven_command(cwd: Path) -> list[str] | None:
     """优先选择当前平台可用的 Maven wrapper，再回退到 MAVEN_HOME、PATH 与常见安装目录。"""
 
-    argv, _ = _maven_command_with_env(cwd)
-    return argv
+    from app.services.backend_java_runtime import resolve_maven_command
+
+    command, _ = resolve_maven_command(cwd, which_fn=shutil.which)
+    return [command] if command else None
 
 
 def _maven_command_with_env(cwd: Path) -> tuple[list[str] | None, dict[str, str] | None]:
-    """解析 Maven 命令并补齐对应的 JAVA_HOME 与 PATH，仅在环境变量发生变化时显式透传。"""
+    """解析 Maven 命令并补齐 JAVA_HOME、PATH 及 Linux 下的 UTF-8 日志参数。"""
 
     from app.services.backend_java_runtime import resolve_java_command, resolve_maven_command
 
-    command, maven_env = resolve_maven_command(cwd, which_fn=shutil.which)
-    if not command:
+    # 通过 _maven_command 保留既有调用方与测试桩的扩展点。
+    command_argv = _maven_command(cwd)
+    if not command_argv:
         return None, None
+    _resolved_command, maven_env = resolve_maven_command(cwd, which_fn=shutil.which)
     _java, merged_env = resolve_java_command(maven_env, which_fn=shutil.which)
-    # 仅在解析出额外的 JAVA_HOME 或扩展了 PATH 时才显式传 env，保持与既有测试桩兼容。
+    # 仅在 Linux 或解析出额外 JAVA_HOME/PATH 时显式透传 env，避免在桌面图标启动丢失 locale 时乱码，
+    # 同时保持非 Linux 下既有测试桩行为兼容。
     env_changed = (
-        merged_env.get("PATH") != os.environ.get("PATH")
+        sys.platform == "linux"
+        or merged_env.get("PATH") != os.environ.get("PATH")
         or merged_env.get("JAVA_HOME") != os.environ.get("JAVA_HOME")
     )
-    return [command], (merged_env if env_changed else None)
+    return command_argv, (_maven_log_environment(merged_env) if env_changed else None)
 
 
 def _scripts(package: PackageProject) -> dict[str, Any]:

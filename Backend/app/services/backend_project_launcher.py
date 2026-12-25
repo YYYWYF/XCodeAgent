@@ -49,7 +49,8 @@ _BACKEND_READY_PATTERN = re.compile(
 )
 _BACKEND_FAILURE_PATTERN = re.compile(
     r"APPLICATION FAILED TO START|Application run failed|Web server failed to start"
-    r"|Port\s+\d+\s+was already in use|BindException[^\n]*Address already in use",
+    r"|Port\s+\d+\s+was already in use"
+    r"|BindException[^\n]*(?:Address already in use|地址已在使用|地址已被使用)",
     re.IGNORECASE,
 )
 _ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")

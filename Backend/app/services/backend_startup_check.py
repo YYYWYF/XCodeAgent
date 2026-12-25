@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from app.services.backend_java_runtime import resolve_java_command
+from app.services.backend_java_runtime import resolve_java_command, resolve_maven_command
 from app.services.backend_launch_support import (
     JAVA_BACKEND_JAR_OPTIONS,
     _backend_runtime_environment, _find_backend_jar,
@@ -135,7 +135,8 @@ def _run_backend_startup_check_locked(
     snapshot = None
     try:
         snapshot = prepare_managed_startup(root)
-        java, toolchain_env = resolve_java_command(which_fn=shutil.which)
+        _, maven_env = resolve_maven_command(backend_root, which_fn=shutil.which)
+        java, toolchain_env = resolve_java_command(maven_env, which_fn=shutil.which)
         if not java:
             raise RuntimeError("未找到 Java 命令：java。请确认已安装 JDK 并配置 PATH 或 JAVA_HOME。")
         # 非模拟模式允许无数据库配置；已有连接仍通过共享环境构造器按需注入。

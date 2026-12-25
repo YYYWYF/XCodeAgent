@@ -15,7 +15,11 @@ from langchain_core.tools import ToolException, tool
 
 from app.services.workspace_process_registry import workspace_process_registry
 from app.services.frontend_node_runtime import (
-    FrontendNodeError, frontend_operation_lock, record_frontend_dependencies, resolve_frontend_node,
+    FrontendNodeError,
+    frontend_operation_lock,
+    frontend_package_manager_argv,
+    record_frontend_dependencies,
+    resolve_frontend_node,
 )
 
 
@@ -75,10 +79,27 @@ def create_code_review_pnpm_install_tool(workspace_root: str | None):
         preview_runtime = root / WORKSPACE_ARTIFACT_DIR / "runtime/launch"
         if not preview_runtime.resolve().is_relative_to(root):
             raise ToolException("前端依赖记录目录超出工作区。")
+        package_manager_spec: Any = None
+        try:
+            package_payload = json.loads(package_json.read_text(encoding="utf-8"))
+            if isinstance(package_payload, dict):
+                package_manager_spec = package_payload.get("packageManager")
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            package_manager_spec = None
+
         with frontend_operation_lock(root):
             try:
-                node_runtime = resolve_frontend_node(root)
-                pnpm_command = node_runtime.command("pnpm")
+                node_runtime = resolve_frontend_node(root).configure_npm_registry(
+                    workspace=root,
+                    cwd=resolved_frontend,
+                )
+                package_manager_argv = frontend_package_manager_argv(
+                    node_runtime,
+                    "pnpm",
+                    package_manager_spec,
+                    workspace=root,
+                    cwd=resolved_frontend,
+                )
             except FrontendNodeError as exc:
                 raise ToolException(str(exc)) from exc
 
@@ -86,10 +107,15 @@ def create_code_review_pnpm_install_tool(workspace_root: str | None):
             log_root = resolved_runtime_root / execution_id
             log_root.mkdir()
             try:
-                node_runtime.verify(pnpm_command, workspace=root, cwd=resolved_frontend)
+                node_runtime.verify(
+                    package_manager_argv,
+                    workspace=root,
+                    cwd=resolved_frontend,
+                    before_install=True,
+                )
                 record_frontend_dependencies(preview_runtime, resolved_frontend, None)
                 completed = workspace_process_registry.run(
-                    [pnpm_command, "install"],
+                    [*package_manager_argv, "install"],
                     workspace=root,
                     cwd=resolved_frontend,
                     capture_output=True,
@@ -119,7 +145,7 @@ def create_code_review_pnpm_install_tool(workspace_root: str | None):
                 stderr = f"{stderr}\npnpm install 未在 frontend 内生成安全的 pnpm-lock.yaml。".strip()
             if exit_code == 0:
                 try:
-                    node_runtime.verify(pnpm_command, workspace=root, cwd=resolved_frontend)
+                    node_runtime.verify(package_manager_argv, workspace=root, cwd=resolved_frontend)
                     record_frontend_dependencies(preview_runtime, resolved_frontend, node_runtime)
                 except (OSError, FrontendNodeError) as exc:
                     exit_code = -1
