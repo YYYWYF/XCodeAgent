@@ -10,7 +10,7 @@
 }
 
 .@{class-prefix}-ui-design-artifact-table {
-  .ant-table { min-width: 640px; color: var(--wb-text); background: var(--wb-surface); font-size: 13px; }
+  .ant-table { min-width: 680px; color: var(--wb-text); background: var(--wb-surface); font-size: 13px; }
   .ant-table-container { border-radius: 11px; }
   .ant-table-thead > tr > th {
     padding: 12px 8px;
@@ -306,13 +306,15 @@
   display: flex;
   min-height: 32px;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 6px;
 }
 
 .@{class-prefix}-ui-design-artifact-action.ant-btn {
+  flex: none;
   height: 30px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: 1px solid var(--wb-border-strong);
   border-radius: 7px;
   color: var(--wb-text);

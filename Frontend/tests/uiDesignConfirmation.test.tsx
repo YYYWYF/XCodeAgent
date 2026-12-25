@@ -788,7 +788,8 @@ test('设计清单表格固定右侧操作列并收紧最小宽度，抽屉展�
     const actionsColumn = columns.find((column) => column.key === 'actions')
     assert.ok(actionsColumn)
     assert.match(String(actionsColumn.className), /ui-design-artifact-actions-col/, '操作列带右侧粘性固定样式类')
-    assert.ok(Number(actionsColumn.width) <= 190)
+    assert.ok(Number(actionsColumn.width) >= 210 && Number(actionsColumn.width) <= 224,
+      '操作列宽度既足够单行并排容纳查看设计稿与重新配置按钮，又保持右侧固定紧凑')
     const actionCells = root!.root.findAll((node) => (node.type === 'th' || node.type === 'td') &&
       String(node.props.className || '').includes('ui-design-artifact-actions-col'))
     assert.equal(actionCells.length, 2, '表头与数据行的操作单元格均应用粘性固定样式类')
@@ -1007,6 +1008,28 @@ test('非修改产品回复恢复原审阅卡时不重复自动转交结构性�
       ...structuralOptions, runId: 'new-adjust-run'
     })
     assert.deepEqual(transfers, [instruction, instruction], '用户重新分析同一指令仍可再次转交')
+  })
+})
+
+test('结构性变更到达时若发送锁尚未释放，不提前消耗去重标记，解锁后立即触发自动转交', async () => {
+  await withPanel(async ({ render, transfers }) => {
+    const pages = [{ pageId: 'data_io_page', name: '需求数据导入导出', status: 'confirmed' }]
+    const instruction = '关于页面“需求数据导入导出”（data_io_page）：新增一个审批备注字段'
+    // 1. SSE 快照先回到 requires_user_input，但卡片仍处于 disabled（模拟发送锁尚未释放）。
+    await render(pages, 'requires_user_input', true, true, 'ui_confirmation', {
+      structuralInstruction: instruction, runId: 'transfer-lock-run'
+    })
+    assert.deepEqual(transfers, [], '锁定期间不能发起转交，也不能提前写入去重标记')
+
+    // 2. 发送锁解除后立即触发自动转交，且同一指令只提交一次。
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', {
+      structuralInstruction: instruction, runId: 'transfer-lock-run'
+    })
+    assert.deepEqual(transfers, [instruction])
+    await render(pages, 'requires_user_input', false, true, 'ui_confirmation', {
+      structuralInstruction: instruction, runId: 'transfer-lock-run'
+    })
+    assert.deepEqual(transfers, [instruction], '解锁后同一指令仍保持只提交一次')
   })
 })
 
@@ -1319,6 +1342,46 @@ test('单页生成实时进度卡默认收起模型尾流，点击展开后展�
     assert.equal(received.length, 2)
     assert.equal(received[0].liveProgress?.stageLabel, '正在局部补丁修复（第 1 轮）')
     assert.equal(snapshot?.taskState, 'settled')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('同版本修订或产品规划过期时放开重新配置入口，仅历史迭代未变更旧页保持禁用', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  const pages = [
+    { pageId: 'current', name: '本轮修订页', status: 'confirmed', code: 'export default () => null', change_status: 'unchanged' as const },
+    { pageId: 'legacy', name: '历史迭代旧页', status: 'confirmed', code: 'export default () => null', change_status: 'unchanged' as const }
+  ]
+  const renderTable = (productPlanStale: boolean) => createElement(UiDesignArtifactTable, {
+    pages,
+    templates: [],
+    templateDraftIds: {},
+    actingPageIds: [],
+    generationSlotsFull: false,
+    savingScreenshotBinding: false,
+    stoppingPageIds: [],
+    iterationOrigins: { legacy: { designedIn: 'v1.0' } },
+    productPlanStale,
+    onView: () => {},
+    onSelectTemplate: () => {},
+    onGenerateTemplate: () => {},
+    onRegenerate: () => {},
+    onStop: () => {}
+  })
+  try {
+    await act(async () => { root = create(renderTable(false)) })
+    const reconfigButtons = root!.root.findAllByType(Button).filter((b) => b.props.children === '重新配置')
+    assert.equal(reconfigButtons.length, 2)
+    assert.equal(Boolean(reconfigButtons[0].props.disabled), false, '本轮新建/同版本页面即使标了 unchanged 也允许重新配置')
+    assert.equal(Boolean(reconfigButtons[1].props.disabled), true, '历史迭代遗留且未变更旧页保持禁用')
+
+    await act(async () => { root!.update(renderTable(true)) })
+    const staleButtons = root!.root.findAllByType(Button).filter((b) => b.props.children === '重新配置')
+    assert.equal(Boolean(staleButtons[1].props.disabled), false, '产品规划已更新（productPlanStale）时全部页面放开重新配置')
   } finally {
     if (root) await act(async () => root!.unmount())
     restore()

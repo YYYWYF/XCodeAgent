@@ -5,7 +5,8 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { UiDesignIterationOrigin } from '../../typings'
 import { cx } from '../../utils'
-import { designOriginKind, designOriginLabel, designOriginTone, uiDesignPendingLabel } from '../../service/iterationOrigin'
+import { designOriginKind, designOriginLabel, designOriginTone } from '../../service/iterationOrigin'
+import { isUiDesignPageDeleted, uiDesignPageStatus } from '../../service/uiDesignPageStatus'
 import {
   MAX_REQUIREMENT_IMAGE_BYTES, REQUIREMENT_IMAGE_ACCEPT, RequirementMaterialReferencesContext, requirementImageMediaType
 } from '../../service/requirementMaterials'
@@ -48,6 +49,8 @@ type Props = {
   matchingDefaultScreenshots?: boolean
   stoppingPageIds: string[]
   iterationOrigins?: Record<string, UiDesignIterationOrigin>
+  /** 产品规划发生上游修订且现有设计稿已过期时，放开所有未删除页面的重新配置与重新生成。 */
+  productPlanStale?: boolean
   references?: MaterialReference[]
   onView: (pageId: string) => void
   onSelectTemplate: (pageId: string) => void
@@ -65,26 +68,21 @@ type Props = {
 
 /** 已删除页面只保留删除记录，不提供查看或生成操作。 */
 function isDeleted(page: PageDesign): boolean {
-  return page.change_status === 'deleted' || page.status === 'deleted'
+  return isUiDesignPageDeleted(page)
 }
 
-/** 与现有设计确认一致，仅本轮新增或修改页面允许重新生成。 */
-function isActionable(page: PageDesign): boolean {
-  return !page.change_status || page.change_status === 'added' || page.change_status === 'modified'
+/** 仅历史迭代遗留且需求未变更、未过期的旧页面禁用重新配置/生成；同版本内修订或产品规划已更新时始终允许重新生成。 */
+function isUiRowActionable(page: PageDesign, origin?: UiDesignIterationOrigin, productPlanStale = false): boolean {
+  if (isDeleted(page)) return false
+  if (!page.change_status || page.change_status === 'added' || page.change_status === 'modified') return true
+  if (productPlanStale) return true
+  return !origin?.designedIn && !origin?.plannedButUndesignedIn
 }
 
-/** 使用与当前生成池一致的状态文字，未生成、失败和停止均不冒充已生成。 */
+/** 与左侧目录树共用统一状态文字，未生成、待重新生成、失败和停止均不冒充已生成。 */
 function statusLabel(page: PageDesign, generating: boolean, stopping: boolean,
   origin?: UiDesignIterationOrigin): string {
-  if (isDeleted(page)) return '待删除'
-  if (stopping) return '正在停止'
-  if (generating) return '生成中'
-  if (page.status === 'confirmed') return '已生成'
-  if (page.status === 'generation_failed') return '生成失败'
-  if (page.status === 'cancelled') return '已停止'
-  if (page.status === 'skipped') return '已跳过'
-  if (page.code || origin?.designedIn) return '待重新生成'
-  return uiDesignPendingLabel(origin)
+  return uiDesignPageStatus(page, { generating, stopping, origin }).label
 }
 
 /** 优先展示当前参考材料的真实名称；来源清单暂未读取时只显示数量。 */
@@ -104,9 +102,13 @@ function actualDesignMode(page: PageDesign): DesignMode {
 /** 用 Ant Design 表格还原本地原型的五列设计清单，保留当前页面的真实操作。 */
 export default function UiDesignArtifactTable({
   pages, templates, templateDraftIds, activePageId, disabled = false, readOnly = false, actingPageIds, adjustingPageId,
-  generationSlotsFull, savingScreenshotBinding, matchingDefaultScreenshots = false, stoppingPageIds, iterationOrigins, references,
+  generationSlotsFull, savingScreenshotBinding, matchingDefaultScreenshots = false, stoppingPageIds, iterationOrigins,
+  productPlanStale = false, references,
   onView, onSelectTemplate, onGenerateTemplate, onRegenerate, onSkip, onRestore, onCancelReconfigure, onStop
 }: Props): ReactElement {
+  /** 按当前迭代归属与产品规划过期状态判断该页是否允许重新配置或重新生成。 */
+  const isActionable = (page: PageDesign): boolean =>
+    isUiRowActionable(page, iterationOrigins?.[page.pageId || ''], productPlanStale)
   const { materials, loading: materialsLoading, refresh } = useContext(DesignArtifactMaterialsContext)
   const materialController = useContext(RequirementMaterialReferencesContext)
   const [modeDrafts, setModeDrafts] = useState<Record<string, DesignMode>>({})
@@ -432,7 +434,7 @@ export default function UiDesignArtifactTable({
 
   const columns: ColumnsType<PageDesign> = [
     {
-      title: '页面', key: 'page', width: '18%',
+      title: '页面', key: 'page', width: '22%',
       render: (_value, page) => {
         const pageId = page.pageId || ''
         return <div className={cx('ui-design-artifact-page-cell')}>
@@ -444,7 +446,7 @@ export default function UiDesignArtifactTable({
       }
     },
     {
-      title: '生成方式', key: 'mode', width: 124,
+      title: '生成方式', key: 'mode', width: 132,
       render: (_value, page) => {
         if (isDeleted(page) || page.status === 'skipped') return <Text type="secondary">—</Text>
         const pageId = page.pageId || ''
@@ -555,7 +557,7 @@ export default function UiDesignArtifactTable({
       }
     },
     {
-      title: '状态', key: 'status', width: 84,
+      title: '状态', key: 'status', width: 88,
       render: (_value, page) => {
         const pageId = page.pageId || ''
         const generating = actingPageIds.includes(pageId) || pageId === adjustingPageId ||
@@ -570,7 +572,7 @@ export default function UiDesignArtifactTable({
       }
     },
     {
-      title: '操作', key: 'actions', width: 188, className: cx('ui-design-artifact-actions-col'),
+      title: '操作', key: 'actions', width: 216, className: cx('ui-design-artifact-actions-col'),
       render: (_value, page) => renderActions(page, page.pageId || '')
     }
   ]

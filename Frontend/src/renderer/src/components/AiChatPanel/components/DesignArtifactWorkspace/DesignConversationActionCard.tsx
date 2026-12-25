@@ -56,7 +56,7 @@ function actionPresentation(
       kind: 'requirement',
       title: '确认需求文档',
       description: '请在中央审阅需求文档。确认后进入UI 设计稿环节；如需修改，可直接在下方输入。',
-      submitLabel: '确认并继续设计',
+      submitLabel: '确认需求文档',
       answers: { requirement_document_confirmation: '正确，继续规划' }
     }
   }

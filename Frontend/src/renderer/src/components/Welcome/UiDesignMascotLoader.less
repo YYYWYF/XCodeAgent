@@ -1,0 +1,236 @@
+// 卡通小画师 SVG 动效样式：全量使用工作台明暗主题紫色令牌，支持减弱动效偏好。
+.@{class-prefix}-ui-design-mascot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 184px;
+  height: 126px;
+  margin-bottom: 2px;
+}
+
+.@{class-prefix}-ui-design-mascot-svg {
+  width: 184px;
+  height: 126px;
+  overflow: visible;
+}
+
+.@{class-prefix}-ui-design-mascot-shadow {
+  fill: color-mix(in srgb, var(--wb-accent) 14%, transparent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xa-ui-mascot-shadow 2.6s ease-in-out infinite;
+}
+
+.@{class-prefix}-ui-design-mascot-buddy {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xa-ui-mascot-float 2.6s ease-in-out infinite;
+}
+
+.@{class-prefix}-ui-design-mascot-beret {
+  fill: var(--wb-accent);
+  stroke: color-mix(in srgb, var(--wb-accent) 68%, var(--wb-text));
+  stroke-width: 1.6;
+}
+
+.@{class-prefix}-ui-design-mascot-beret-stem {
+  stroke: var(--wb-accent);
+  stroke-width: 2.2;
+}
+
+.@{class-prefix}-ui-design-mascot-body {
+  fill: color-mix(in srgb, var(--wb-accent) 18%, var(--wb-surface));
+  stroke: var(--wb-accent-border);
+  stroke-width: 1.8;
+}
+
+.@{class-prefix}-ui-design-mascot-badge {
+  fill: var(--wb-accent);
+  opacity: 0.85;
+}
+
+.@{class-prefix}-ui-design-mascot-ear {
+  fill: color-mix(in srgb, var(--wb-accent) 22%, var(--wb-surface));
+  stroke: var(--wb-accent-border);
+  stroke-width: 1.6;
+}
+
+.@{class-prefix}-ui-design-mascot-head {
+  fill: var(--wb-surface);
+  stroke: var(--wb-accent-border);
+  stroke-width: 2;
+}
+
+.@{class-prefix}-ui-design-mascot-face {
+  fill: color-mix(in srgb, var(--wb-accent) 8%, var(--wb-canvas));
+}
+
+.@{class-prefix}-ui-design-mascot-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xa-ui-mascot-blink 4.2s ease-in-out infinite;
+}
+
+.@{class-prefix}-ui-design-mascot-eye {
+  fill: var(--wb-text);
+}
+
+.@{class-prefix}-ui-design-mascot-eye-shine {
+  fill: var(--wb-surface);
+}
+
+.@{class-prefix}-ui-design-mascot-blush {
+  fill: color-mix(in srgb, var(--wb-accent) 32%, #ff78a5);
+  opacity: 0.55;
+}
+
+.@{class-prefix}-ui-design-mascot-smile {
+  stroke: var(--wb-accent);
+  stroke-width: 2;
+}
+
+.@{class-prefix}-ui-design-mascot-arm {
+  transform-box: fill-box;
+  transform-origin: 78px 80px;
+  animation: xa-ui-mascot-paint 1.5s ease-in-out infinite;
+}
+
+.@{class-prefix}-ui-design-mascot-hand {
+  stroke: var(--wb-accent-border);
+  stroke-width: 4.5;
+}
+
+.@{class-prefix}-ui-design-mascot-paw {
+  fill: var(--wb-surface);
+  stroke: var(--wb-accent-border);
+  stroke-width: 1.8;
+}
+
+.@{class-prefix}-ui-design-mascot-brush-stick {
+  stroke: var(--wb-accent);
+  stroke-width: 3;
+}
+
+.@{class-prefix}-ui-design-mascot-brush-tip {
+  fill: color-mix(in srgb, var(--wb-accent) 65%, #f59e0b);
+}
+
+.@{class-prefix}-ui-design-mascot-board {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xa-ui-mascot-board 3.2s ease-in-out infinite;
+}
+
+.@{class-prefix}-ui-design-mascot-board-bg {
+  fill: var(--wb-surface);
+  stroke: var(--wb-accent-border);
+  stroke-width: 1.8;
+  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--wb-accent) 12%, transparent));
+}
+
+.@{class-prefix}-ui-design-mascot-board-divider {
+  stroke: var(--wb-border);
+  stroke-width: 1.2;
+}
+
+.@{class-prefix}-ui-design-mascot-dot {
+  &.@{class-prefix}-is-d1 { fill: color-mix(in srgb, var(--wb-danger) 65%, var(--wb-accent)); }
+  &.@{class-prefix}-is-d2 { fill: color-mix(in srgb, var(--wb-warning) 75%, var(--wb-surface)); }
+  &.@{class-prefix}-is-d3 { fill: color-mix(in srgb, var(--wb-code-add-text, #1a7f37) 70%, var(--wb-surface)); }
+}
+
+.@{class-prefix}-ui-design-mascot-wire {
+  fill: var(--wb-accent-soft);
+  stroke: color-mix(in srgb, var(--wb-accent) 28%, transparent);
+  stroke-width: 1;
+  animation: xa-ui-mascot-wire 2.2s ease-in-out infinite;
+
+  &.@{class-prefix}-is-w1 { fill: color-mix(in srgb, var(--wb-accent) 24%, var(--wb-surface)); animation-delay: 0s; }
+  &.@{class-prefix}-is-w2 { animation-delay: 0.25s; }
+  &.@{class-prefix}-is-w3 { animation-delay: 0.5s; }
+  &.@{class-prefix}-is-w4 { animation-delay: 0.75s; }
+  &.@{class-prefix}-is-w5 { animation-delay: 1s; }
+}
+
+.@{class-prefix}-ui-design-mascot-star {
+  fill: var(--wb-accent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xa-ui-mascot-twinkle 2.4s ease-in-out infinite;
+
+  &.@{class-prefix}-is-s2 {
+    opacity: 0.75;
+    animation-delay: 1.1s;
+  }
+}
+
+.@{class-prefix}-ui-design-mascot-bubble {
+  fill: color-mix(in srgb, var(--wb-accent) 36%, transparent);
+  animation: xa-ui-mascot-twinkle 2.8s ease-in-out infinite;
+
+  &.@{class-prefix}-is-b2 { animation-delay: 0.8s; }
+  &.@{class-prefix}-is-b3 { animation-delay: 1.6s; }
+}
+
+.@{class-prefix}-ui-design-mascot-loupe {
+  stroke: var(--wb-accent);
+  stroke-width: 2.2;
+  fill: color-mix(in srgb, var(--wb-accent) 10%, transparent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xa-ui-mascot-loupe 1.8s ease-in-out infinite;
+}
+
+@keyframes xa-ui-mascot-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes xa-ui-mascot-shadow {
+  0%, 100% { transform: scaleX(1); opacity: 0.85; }
+  50% { transform: scaleX(0.86); opacity: 0.5; }
+}
+
+@keyframes xa-ui-mascot-blink {
+  0%, 44%, 52%, 100% { transform: scaleY(1); }
+  48% { transform: scaleY(0.12); }
+}
+
+@keyframes xa-ui-mascot-paint {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(9deg); }
+}
+
+@keyframes xa-ui-mascot-board {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes xa-ui-mascot-wire {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes xa-ui-mascot-twinkle {
+  0%, 100% { opacity: 0.35; transform: scale(0.82) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.12) rotate(12deg); }
+}
+
+@keyframes xa-ui-mascot-loupe {
+  0%, 100% { transform: translate(0, 0) rotate(-4deg); }
+  50% { transform: translate(-4px, -3px) rotate(6deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .@{class-prefix}-ui-design-mascot-shadow,
+  .@{class-prefix}-ui-design-mascot-buddy,
+  .@{class-prefix}-ui-design-mascot-eyes,
+  .@{class-prefix}-ui-design-mascot-arm,
+  .@{class-prefix}-ui-design-mascot-board,
+  .@{class-prefix}-ui-design-mascot-wire,
+  .@{class-prefix}-ui-design-mascot-star,
+  .@{class-prefix}-ui-design-mascot-bubble,
+  .@{class-prefix}-ui-design-mascot-loupe {
+    animation: none;
+  }
+}

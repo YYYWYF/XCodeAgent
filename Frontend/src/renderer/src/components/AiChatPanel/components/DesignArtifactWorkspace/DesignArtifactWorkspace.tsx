@@ -15,6 +15,7 @@ import type { PlanningCatalogStatus, WorkflowRunPayload } from '../../../../typi
 import { planningWorkflowPhase } from '../../../../service/applicationPlanningWorkflowState'
 import { workbenchPhaseForNode } from '../../../../workbenchPhase'
 import { listRequirementMaterials, type RequirementMaterialMetadata } from '../../../../service/requirementMaterials'
+import { uiDesignPageStatus, type UiDesignOutlineStatusTone } from '../../../../service/uiDesignPageStatus'
 import PlanningWorkflowActivity from '../MessageList/PlanningWorkflowActivity'
 import RequirementMaterialPanel from './RequirementMaterialPanel'
 import DesignProgressStrip from './DesignProgressStrip'
@@ -35,7 +36,7 @@ type Props = {
   workflow?: WorkflowRunPayload
   selection: DesignArtifactSelection
   onSelect: (selection: DesignArtifactSelection) => void
-  pages: Array<{ pageId?: string; name?: string; status?: string }>
+  pages: Array<{ pageId?: string; name?: string; status?: string; code?: string; change_status?: string }>
   requirementsConfirmed: boolean
   conversationOpen: boolean
   readOnly?: boolean
@@ -59,22 +60,11 @@ type Props = {
   notice?: ReactNode
 }
 
-type DesignOutlineStatusTone = 'completed' | 'active' | 'pending' | 'failed'
-type DesignOutlineStatus = { label: string; tone: DesignOutlineStatusTone }
+type DesignOutlineStatus = { label: string; tone: UiDesignOutlineStatusTone }
 
-/** 只展示明确的设计稿状态与进度圆圈语义，不从有无会话推断生成或确认完成。 */
-function pageStatus(status?: string): DesignOutlineStatus {
-  const states: Record<string, DesignOutlineStatus> = {
-    confirmed: { label: '已确认', tone: 'completed' },
-    queued: { label: '排队中', tone: 'active' },
-    generating: { label: '生成中', tone: 'active' },
-    stopping: { label: '正在停止', tone: 'active' },
-    generation_failed: { label: '生成失败', tone: 'failed' },
-    cancelled: { label: '已停止', tone: 'pending' },
-    skipped: { label: '已跳过', tone: 'pending' },
-    deleted: { label: '已删除', tone: 'pending' }
-  }
-  return states[status || ''] || { label: '待设计', tone: 'pending' }
+/** 与中央设计清单表格共用同一状态文案和色阶，确保左右状态始终一致。 */
+function pageStatus(page: { status?: string; code?: string; change_status?: string }): DesignOutlineStatus {
+  return uiDesignPageStatus(page)
 }
 
 /** 渲染与开发阶段应用产物目录一致的状态圆圈和文案。 */
@@ -287,7 +277,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
           {group('designs', 'UI 设计稿', <>
             {showDesignList ? item({ type: 'ui-design' }, '设计清单') : null}
             {filteredPages.map((page) => page.pageId
-              ? item({ type: 'ui-design', pageId: page.pageId }, page.name || page.pageId, pageStatus(page.status)) : null)}
+              ? item({ type: 'ui-design', pageId: page.pageId }, page.name || page.pageId, pageStatus(page)) : null)}
             {!showDesignList && filteredPages.length === 0
               ? <div className={cx('outline-empty')}>没有匹配的设计稿</div> : null}
           </>)}
@@ -322,7 +312,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
               {selection.type === 'ui-design' && !selection.pageId && !designListInConfirmation ? (
                 pages.length ? <section className={cx('design-artifact-page-list')} aria-label="页面设计状态清单">
                   {pages.map((page) => page.pageId ? <div key={page.pageId}>
-                    <span>{page.name || page.pageId}</span><Tag>{pageStatus(page.status).label}</Tag>
+                    <span>{page.name || page.pageId}</span><Tag>{pageStatus(page).label}</Tag>
                     <Button size="small" onClick={() => onSelect({ type: 'ui-design', pageId: page.pageId })}>查看设计稿</Button>
                   </div> : null)}
                 </section> : <Empty description="需求文档确认后，这里将展示页面设计清单" />

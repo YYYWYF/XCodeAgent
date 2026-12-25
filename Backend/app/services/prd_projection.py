@@ -139,13 +139,67 @@ def _changes(old: dict, new: dict) -> list[str]:
     return changes
 
 
+def _page_semantic_signatures(spec: dict) -> dict[str, tuple]:
+    """按页面聚合归属功能、信息项、操作、验收与授权摘要，用于判断页面内容是否实际发生变更。"""
+    per_page: dict[str, list[str]] = {}
+    for feature in spec.get("features") or []:
+        if not isinstance(feature, dict):
+            continue
+        fid = str(feature.get("id") or "")
+        head = f"{feature.get('moduleId', '')}|{feature.get('name', '')}|{feature.get('description', '')}"
+        acceptance = "|".join(
+            f"{item.get('id', '')}:{item.get('text', '')}"
+            for item in (feature.get("acceptance") or [])
+            if isinstance(item, dict)
+        )
+        for link in feature.get("links") or []:
+            if not isinstance(link, dict):
+                continue
+            pid = str(link.get("pageId") or "").strip()
+            if not pid:
+                continue
+            items = "|".join(str(v) for v in (link.get("items") or []))
+            actions = "|".join(str(v) for v in (link.get("actions") or []))
+            per_page.setdefault(pid, []).append(f"f:{fid}:{head}:{items}:{actions}:{acceptance}")
+
+    auth = spec.get("authorizationRequirements") if isinstance(spec.get("authorizationRequirements"), dict) else {}
+    for rule in auth.get("restrictedPages") or []:
+        if not isinstance(rule, dict):
+            continue
+        pid = str(rule.get("targetPageId") or "").strip()
+        if pid:
+            roles = ",".join(str(r) for r in (rule.get("defaultGrantedRoleIds") or []))
+            per_page.setdefault(pid, []).append(f"p:{rule.get('ruleId', '')}:{roles}")
+    for rule in auth.get("restrictedOperations") or []:
+        if not isinstance(rule, dict):
+            continue
+        rid = str(rule.get("ruleId") or "")
+        roles = ",".join(str(r) for r in (rule.get("defaultGrantedRoleIds") or []))
+        for pid in per_page:
+            if rid.startswith(f"{pid}_") or rid.startswith(f"{pid}."):
+                per_page[pid].append(f"o:{rid}:{roles}")
+
+    return {pid: tuple(sorted(entries)) for pid, entries in per_page.items()}
+
+
 def prd_review_diff(previous: dict, current: dict) -> dict:
-    """删除记录只用于后续清理，计算变更时必须按真实缺失处理。"""
+    """删除记录只用于后续清理，计算变更时必须按真实缺失处理；页内功能与操作变更也标记该页为 modified。"""
     def active(spec):
         """去除上一轮已删除的页面，以实际页面清单为准。"""
         return {**spec, "pages": [p for p in spec.get("pages", []) if p.get("_change_status") != "deleted"]}
 
     diff = requirement_revision_diff(active(previous), active(current))
+    if previous:
+        old_sigs = _page_semantic_signatures(previous)
+        new_sigs = _page_semantic_signatures(current)
+        diff_pages = diff.get("pages")
+        if isinstance(diff_pages, list):
+            for page in diff_pages:
+                if not isinstance(page, dict) or page.get("_change_status") != "unchanged":
+                    continue
+                pid = str(page.get("pageId") or "").strip()
+                if pid and old_sigs.get(pid) != new_sigs.get(pid):
+                    page["_change_status"] = "modified"
     diff["prdChanges"] = _changes(previous, current)
     return diff
 

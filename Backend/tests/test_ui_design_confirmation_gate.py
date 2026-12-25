@@ -213,3 +213,106 @@ class UiDesignConfirmationGateTests(unittest.IsolatedAsyncioTestCase):
                      patch('app.graph.nodes.ui_confirmation._ui_design_confirmed_payload', return_value={}):
                     result = await ui_confirmation(state)
                 self.assertEqual(result['status'], 'completed')
+
+    def test_prd_review_diff_marks_page_modified_when_feature_links_change_without_goal_change(self):
+        """仅增删页面下承接的功能、信息或操作（未改页面目标文案）也必须把该页标为 modified。"""
+        from app.services.prd_projection import prd_review_diff
+        from app.graph.nodes.ui_confirmation import _with_change_status
+
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace) / ".devagentstudio"
+            before = prepare_prd(root, MARKDOWN).spec
+            updated_md = MARKDOWN.replace(
+                "- 信息 `records` 账单明细\n",
+                "- 信息 `records` 账单明细\n- 信息 `drawer` 账单详情抽屉\n- 业务操作 `open_drawer` 点击条目展开右侧抽屉\n",
+            )
+            after = prepare_prd(root, updated_md).spec
+            diff = prd_review_diff(before, after)
+            statuses = {p["pageId"]: p["_change_status"] for p in diff["pages"]}
+            self.assertEqual(statuses["list_page"], "modified")
+            self.assertEqual(statuses["form_page"], "unchanged")
+
+            # 同版本内修订（iteration_origins 为空）时，未变更页也不能锁成历史旧页；
+            # 只有真正来自历史迭代（iteration_origins 非空）且未变更的页面才保持 unchanged。
+            state = {"workspace": workspace, "requirement_spec_diff": diff}
+            same_iter = _with_change_status(
+                state, [{"pageId": "list_page"}, {"pageId": "form_page"}], iteration_origins={}
+            )
+            self.assertEqual([p["change_status"] for p in same_iter], ["modified", "added"])
+            cross_iter = _with_change_status(
+                state,
+                [{"pageId": "list_page"}, {"pageId": "form_page"}],
+                iteration_origins={"form_page": {"designedIn": "v1.0"}},
+            )
+            self.assertEqual([p["change_status"] for p in cross_iter], ["modified", "unchanged"])
+
+    async def test_reopen_ui_review_preserves_unaffected_confirmed_pages_when_deleting_or_modifying_pages(self):
+        """删除某页面后，其他未受影响且绑定仍兼容的已生成页面保持 confirmed；仅绑定失效页回退待重新生成。"""
+        from app.graph.nodes.ui_confirmation import _reopen_ui_review
+        from app.services.ui_design_generator import persist_page_code
+        from app.services.ui_design_project_setup import setup_ui_design_project
+
+        with tempfile.TemporaryDirectory() as workspace:
+            setup = setup_ui_design_project(workspace)
+            project_dir = setup["project_dir"]
+            board_code = (
+                "import React from 'react';\n"
+                "export default function BoardPage() {\n"
+                "  return <div data-information-item-id=\"info_1\" data-control-id=\"c1\">总表</div>;\n"
+                "}\n"
+            )
+            record_code = (
+                "import React from 'react';\n"
+                "export default function RecordPage() {\n"
+                "  return <div data-information-item-id=\"info_10\" data-control-id=\"c10\">记录</div>;\n"
+                "}\n"
+            )
+            board_path = persist_page_code(project_dir, "BoardPage", board_code)
+            record_path = persist_page_code(project_dir, "RecordPage", record_code)
+            existing = {
+                "confirmation_status": "pending_user_confirmation",
+                "product_plan_sha256": "old-sha",
+                "pages": [
+                    {"pageId": "board_page", "page_key": "BoardPage", "status": "confirmed", "code_path": board_path},
+                    {"pageId": "record_page", "page_key": "RecordPage", "status": "confirmed", "code_path": record_path},
+                    {"pageId": "data_io_page", "page_key": "DataIoPage", "status": "confirmed", "code_path": "DataIoPage/index.tsx"},
+                ],
+            }
+            # 场景 1：仅删除 data_io_page，board_page 与 record_page 绑定仍兼容 -> 二者均保持 confirmed。
+            state_delete_only = {
+                "workspace": workspace,
+                "requirement_spec": {"pages": [
+                    {"pageId": "board_page"}, {"pageId": "record_page"},
+                    {"pageId": "data_io_page", "_change_status": "deleted"},
+                ]},
+                "product_plan": {"pages": [
+                    {"pageId": "board_page", "name": "总表", "information_items": [{"itemId": "info_1"}], "actions": []},
+                    {"pageId": "record_page", "name": "记录", "information_items": [{"itemId": "info_10"}], "actions": []},
+                    {"pageId": "data_io_page", "name": "导入导出", "_change_status": "deleted"},
+                ]},
+            }
+            merged_delete = await _reopen_ui_review(state_delete_only, existing)
+            self.assertIsNotNone(merged_delete)
+            by_id = {p["pageId"]: p for p in merged_delete["pages"]}
+            self.assertEqual(by_id["board_page"]["status"], "confirmed")
+            self.assertEqual(by_id["record_page"]["status"], "confirmed")
+            self.assertEqual(by_id["data_io_page"]["status"], "deleted")
+
+            # 场景 2：删除 data_io_page 且给 board_page 新增 info_14（旧 TSX 缺新元素）-> 仅 board_page 降回 pending，record_page 仍 confirmed。
+            state_with_new_item = {
+                **state_delete_only,
+                "product_plan": {"pages": [
+                    {"pageId": "board_page", "name": "总表",
+                     "information_items": [{"itemId": "info_1"}, {"itemId": "info_14"}], "actions": []},
+                    {"pageId": "record_page", "name": "记录", "information_items": [{"itemId": "info_10"}], "actions": []},
+                    {"pageId": "data_io_page", "name": "导入导出", "_change_status": "deleted"},
+                ]},
+            }
+            merged_invalidated = await _reopen_ui_review(state_with_new_item, existing)
+            self.assertIsNotNone(merged_invalidated)
+            by_id2 = {p["pageId"]: p for p in merged_invalidated["pages"]}
+            self.assertEqual(by_id2["board_page"]["status"], "pending")
+            self.assertEqual(by_id2["board_page"]["page_key"], "BoardPage")
+            self.assertEqual(by_id2["record_page"]["status"], "confirmed")
+            self.assertEqual(by_id2["data_io_page"]["status"], "deleted")
+            self.assertTrue(merged_invalidated.get("product_plan_stale"))

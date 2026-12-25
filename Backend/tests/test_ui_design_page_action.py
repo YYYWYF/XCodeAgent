@@ -161,6 +161,17 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(classify.call_args.args[0], "增加一个审批页面")
         self.assertEqual(product, self.product)
 
+        # 右侧单页 UI 抽屉自动拼接的「请修改页面…的 UI 设计稿：」前缀转交上游修订时应转为中性页面语境。
+        drawer_instruction = "请修改页面“需求数据导入导出”（data_io_page）的 UI 设计稿：新增一个审批备注字段"
+        with patch("app.agents.design_conversation.router.classify_design_conversation", return_value=decision):
+            transferred, _ = await _apply_adjust_pages({"product_plan": self.product}, [], "",
+                {"pageIds": ["data_io_page"], "instruction": drawer_instruction})
+        self.assertTrue(transferred["structural_change"])
+        self.assertEqual(
+            transferred["structural_change_instruction"],
+            "关于页面“需求数据导入导出”（data_io_page）：新增一个审批备注字段",
+        )
+
     async def test_shared_router_only_keeps_pure_ui_on_page(self):
         """需求、产品行为和问答交回产品流程，只有纯 UI 视觉修改留在当前页。"""
         from app.services.ui_design_feedback import requires_product_flow

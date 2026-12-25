@@ -225,7 +225,9 @@ test('设计阶段产物目录树的状态文案前展示与开发阶段一致�
             { pageId: 'p1', name: '排期总表', status: 'confirmed' },
             { pageId: 'p2', name: '审批记录', status: 'generating' },
             { pageId: 'p3', name: '导入导出', status: 'pending' },
-            { pageId: 'p4', name: '失败页面', status: 'generation_failed' }
+            { pageId: 'p4', name: '待重做页', status: 'pending', code: 'export default () => null' },
+            { pageId: 'p5', name: '失败页面', status: 'generation_failed' },
+            { pageId: 'p6', name: '删除页面', status: 'deleted' }
           ]}
           requirementsConfirmed={true}
           conversationOpen={false}
@@ -240,14 +242,17 @@ test('设计阶段产物目录树的状态文案前展示与开发阶段一致�
     const serialized = statusNodes.map((node) =>
       `${String(node.props.className)}|${node.children.filter((child): child is string => typeof child === 'string').join('')}`
     )
-    assert.ok(serialized.some((text) => text.includes('is-completed') && text.includes('已确认')), '已确认状态带完成绿色圆圈类')
+    assert.ok(serialized.some((text) => text.includes('is-completed') && text.includes('已确认')), '需求文档已确认状态带完成绿色圆圈类')
+    assert.ok(serialized.some((text) => text.includes('is-completed') && text.includes('已生成')), '设计稿已生成与中央表格文案保持一致')
     assert.ok(serialized.some((text) => text.includes('is-active') && text.includes('生成中')), '生成中状态带进行中半圆进度类')
-    assert.ok(serialized.some((text) => text.includes('is-pending') && text.includes('待设计')), '待设计状态带空心圆进度类')
+    assert.ok(serialized.some((text) => text.includes('is-pending') && text.includes('未生成')), '无旧稿的待生成页与表格一致显示未生成')
+    assert.ok(serialized.some((text) => text.includes('is-pending') && text.includes('待重新生成')), '有旧稿的待重做页与表格一致显示待重新生成')
     assert.ok(serialized.some((text) => text.includes('is-failed') && text.includes('生成失败')), '生成失败状态带失败圆圈类')
+    assert.ok(serialized.some((text) => text.includes('is-failed') && text.includes('待删除')), '删除页与表格一致显示待删除')
     const circles = root!.root.findAll((node) =>
       node.type === 'span' && String(node.props.className || '').includes('progress-circle')
     )
-    assert.equal(circles.length, 2, '生成中与待设计两项应渲染圆圈元素 progress-circle')
+    assert.equal(circles.length, 3, '生成中、未生成与待重新生成三项应渲染圆圈元素 progress-circle')
   } finally {
     if (root) await act(async () => root!.unmount())
     services.restore()
@@ -746,7 +751,7 @@ test('产物布局中澄清与推进都使用右侧紧凑卡片并提交原协�
     await act(async () => root!.update(view(workflow('product_planning', 'requirement_document_confirmation'))))
     assert.equal(root.root.findAllByProps({ 'data-testid': 'design-conversation-action-card', 'data-action': 'requirement' }).length, 1)
     assert.doesNotMatch(JSON.stringify(root.toJSON()), /工作流执行|请审阅上方内容/)
-    await clickAction('确认并继续设计')
+    await clickAction('确认需求文档')
     assert.deepEqual(submissions[0].answers, { requirement_document_confirmation: '正确，继续规划' })
 
     const uiWorkflow = workflow('ui_confirmation', 'ui_design_confirmation')

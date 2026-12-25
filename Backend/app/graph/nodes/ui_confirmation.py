@@ -20,6 +20,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -158,8 +159,10 @@ def _ui_design_confirmation_payload(
     )
     product_plan = product_plan if isinstance(product_plan, dict) else {}
     pages = present_ui_pages(ui_designs, product_plan)
-    # 注入本轮需求变更状态（added/modified/unchanged），供前端禁用旧页面的生成/换一换。
-    pages = _with_change_status(state, pages)
+    # 注入本轮需求变更状态（added/modified/unchanged），仅锁定历史迭代未变更旧页，
+    # 本轮首次创建或同一版本内修订需求时仍允许重新生成全部本轮页面。
+    origins = _with_iteration_origins(state, pages)
+    pages = _with_change_status(state, pages, iteration_origins=origins)
     # 已删除页面不需要生成/确认，不能计入待确认数，否则用户永远无法通过本门禁。
     pending_count = sum(
         1
@@ -187,7 +190,7 @@ def _ui_design_confirmation_payload(
     payload["pending_count"] = pending_count
     payload["pages"] = pages
     # 每页在历史迭代里的归属（designedIn / plannedButUndesignedIn），供界面标注。
-    payload["iteration_origins"] = _with_iteration_origins(state, pages)
+    payload["iteration_origins"] = origins
     # 产品事实变更检测：两个来源任一命中即认为 stale —
     # 1. ui_designs 清单顶层已被 _build_pending_ui_designs 标记（基于继承被拒事实，
     #    这是**权威来源**——它在清单重建时持久化，覆盖所有恢复路径）；
@@ -224,18 +227,17 @@ def _with_iteration_origins(state: ProjectState, pages: list[dict[str, Any]]) ->
 
 
 def _with_change_status(
-    state: ProjectState, pages: list[dict[str, Any]]
+    state: ProjectState,
+    pages: list[dict[str, Any]],
+    *,
+    iteration_origins: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """把 requirement_spec_diff 里每页的 _change_status 注入到 ui_designs pages 上。
 
     让前端能区分"本轮需求变更的页面"（added/modified，允许生成设计稿）与
-    "继承自基线未变更的旧页面"（unchanged，禁用生成）。判定来源与需求文档（草稿）
-    的"本次变更 vs 未变更"分区同源（requirement_spec_diff），不复用 iteration_origins
-    ——后者是"历史轮次设计归属"语义，与"本轮需求是否变更"不同。
-
-    兜底口径与前端需求文档分区一致：
-    - requirement_spec_diff 完全没值（首轮创建 / 无基线）→ 全部标 added；
-    - 有值但某页没标（理论上 merger 每页都标）→ unchanged 兜底。
+    "继承自历史版本未变更的旧页面"（unchanged，禁用生成）。
+    同一版本内的需求修订（非跨版本历史继承页，即不在 iteration_origins 中）不把本轮
+    页面误锁成“旧页面”，保留重新配置与重新生成能力。
     """
 
     diff = state.get("requirement_spec_diff")
@@ -253,10 +255,14 @@ def _with_change_status(
                 status_by_id[pid] = status
     # diff 有值但映射为空（异常情况）时按"有基线"处理，兜底 unchanged。
     has_baseline = bool(status_by_id)
+    origins = iteration_origins if iteration_origins is not None else _with_iteration_origins(state, pages)
     result: list[dict[str, Any]] = []
     for page in pages:
         pid = _page_id(page)
         status = status_by_id.get(pid) or ("unchanged" if has_baseline else "added")
+        # 仅真正来自上一迭代的历史页面在未变更时保持 unchanged；本轮新建/同版本修订页保持可重新生成。
+        if status == "unchanged" and pid not in origins:
+            status = "added"
         result.append({**page, "change_status": status})
     return result
 
@@ -271,7 +277,8 @@ def _ui_design_confirmed_payload(
     product_plan = product_plan if isinstance(product_plan, dict) else {}
     pages = present_ui_pages(ui_designs, product_plan)
     # 注入本轮需求变更状态，与确认中 payload 同口径。
-    pages = _with_change_status(state, pages)
+    origins = _with_iteration_origins(state, pages)
+    pages = _with_change_status(state, pages, iteration_origins=origins)
     return {
         "mode": "ui_design_confirmation",
         "status": "clear",
@@ -280,7 +287,7 @@ def _ui_design_confirmed_payload(
         "assumptions": [],
         "message": "所有页面设计稿已确认，可以继续项目规划。",
         "pages": pages,
-        "iteration_origins": _with_iteration_origins(state, pages),
+        "iteration_origins": origins,
     }
 
 
@@ -524,6 +531,17 @@ def _product_plan_hash_for(plan: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+_UI_DRAWER_PREFIX_RE = re.compile(
+    r"^请修改页面“([^”]+)”（([^）]+)）的\s*UI\s*设计稿[：:]\s*"
+)
+
+
+def _normalize_structural_transfer_instruction(instruction: str) -> str:
+    """转交上游产品修订时剥离右侧 UI 抽屉附带的纯 UI 前缀，保留页面名称与 ID 语境。"""
+
+    return _UI_DRAWER_PREFIX_RE.sub(r"关于页面“\1”（\2）：", instruction.strip(), count=1)
+
+
 async def _apply_adjust_pages(
     state: ProjectState,
     pages: list[dict[str, Any]],
@@ -580,7 +598,7 @@ async def _apply_adjust_pages(
                 # 前端据此弹出「转交产品 Agent」按钮，把同一段指令作为
                 # design_change_request 提交到产品意图识别路径。
                 "structural_change": True,
-                "structural_change_instruction": instruction,
+                "structural_change_instruction": _normalize_structural_transfer_instruction(instruction),
             },
             product_plan,
         )
@@ -1024,28 +1042,84 @@ def _adjust_base_pages(
     return checkpoint_pages
 
 
-def _reopen_ui_review(
+async def _reopen_ui_review(
     state: ProjectState, existing: object,
 ) -> dict[str, Any] | None:
-    """页面范围和删除状态未变时保留现有设计稿，按最新产品顺序重新审阅。"""
+    """上游需求修订后合并保留现有设计稿：未受影响的已生成页保持 confirmed，仅结构失效页或新增页回退待生成。"""
 
     if not isinstance(existing, dict) or not existing.get("pages"):
         return None
-    pages = {_page_id(page): page for page in _page_dicts(existing.get("pages"))}
-    deleted_ids = _deleted_page_ids(state)
-    expected = {
-        page_id: page_id in deleted_ids
-        for page in _page_list(state)
-        if (page_id := _page_id(page))
-    }
-    if expected != {page_id: page.get("status") == "deleted" for page_id, page in pages.items()}:
+    existing_pages = _page_dicts(existing.get("pages"))
+    existing_by_id = {pid: page for page in existing_pages if (pid := _page_id(page))}
+    if not existing_by_id:
         return None
+    valid_pages = [page for page in _page_list(state) if _page_id(page)]
+    if not valid_pages:
+        return None
+
+    workspace = str(workspace_root(state))
+    setup = await run_ui_design_thread(setup_ui_design_project, workspace)
+    project_dir = str(setup.get("project_dir") or "")
+    carried = read_ui_design_carryover(workspace)
+    deleted_ids = _deleted_page_ids(state)
+    used_keys: set[str] = {"DefaultPage"}
+    used_keys.update(record["pageKey"] for record in carried.values())
+    for item in existing_by_id.values():
+        key = str(item.get("page_key") or "").strip()
+        if key:
+            used_keys.add(key)
+
+    merged_pages: list[dict[str, Any]] = []
+    has_invalidated = False
+    has_preserved_confirmed = False
+    for page in valid_pages:
+        pid = _page_id(page)
+        prev = existing_by_id.get(pid)
+        if pid in deleted_ids:
+            prev_key = str((prev or {}).get("page_key") or (carried.get(pid) or {}).get("pageKey") or "").strip()
+            merged_pages.append(
+                build_ui_page_manifest(
+                    page,
+                    page_key=prev_key or derive_page_key(page, used_keys),
+                    status="deleted",
+                )
+            )
+            continue
+        if prev is not None and prev.get("status") != "deleted":
+            if prev.get("status") == "confirmed":
+                prev_key = str(prev.get("page_key") or "").strip()
+                prev_code = str(prev.get("code") or "") or (
+                    load_page_code(project_dir, prev_key) if prev_key and project_dir else ""
+                )
+                # 仅当已有 TSX 代码不再满足新版 ProductPlan 绑定边界时，才将该页降为待重新生成；
+                # 未受影响或绑定仍兼容的已生成页面继续保持 confirmed，不因其他页面增删整表清空。
+                if prev_code and validate_ui_design_code(page, prev_code):
+                    has_invalidated = True
+                    rebuilt = build_ui_page_manifest(
+                        page,
+                        page_key=prev_key or derive_page_key(page, used_keys),
+                        status="pending",
+                        template_id=str(prev.get("template_id") or ""),
+                        screenshot_material_ids=tuple(prev.get("screenshot_material_ids") or ()),
+                    )
+                    rebuilt["inheritance_rejected"] = True
+                    merged_pages.append(rebuilt)
+                    continue
+                has_preserved_confirmed = True
+            merged_pages.append(prev)
+            continue
+        entry, _ = _ui_page_entry(page, project_dir, carried, used_keys)
+        merged_pages.append(entry)
+
+    current_hash = _product_plan_hash(state)
+    recorded_hash = existing.get("product_plan_sha256")
     return {
         "schema_version": UI_MANIFEST_SCHEMA_VERSION,
         "confirmation_status": "pending_user_confirmation",
-        # 保留原依赖摘要：未重生成的旧稿仍应提示产品规划已更新。
-        "product_plan_sha256": existing.get("product_plan_sha256"),
-        "pages": [pages[page_id] for page_id in expected],
+        # 仍有沿用的已生成旧稿时保留原依赖摘要，便于前端提示“检测到产品规划已更新”；无沿用稿时同步最新摘要。
+        "product_plan_sha256": recorded_hash if has_preserved_confirmed and recorded_hash else current_hash,
+        "pages": merged_pages,
+        **({"product_plan_stale": True} if has_invalidated else {}),
     }
 
 
@@ -1077,8 +1151,10 @@ async def ui_confirmation(state: ProjectState) -> dict:
         and not interaction
     )
     if upstream_revision:
-        # 已确认的上游事实只刷新 UI 审阅稿，不构造调整动作或调用意图模型。
-        ui_designs = _reopen_ui_review(state, existing)
+        # 先合入磁盘最新状态再按新版 ProductPlan 增量保留已生成设计稿，
+        # 不因其他页面的增删把未受影响的已生成页面重置为待生成。
+        latest_existing = await _latest_ui_designs(state, existing if isinstance(existing, dict) else {})
+        ui_designs = await _reopen_ui_review(state, latest_existing)
         if ui_designs is None:
             ui_designs = await _build_pending_ui_designs(state)
         _persist_ui_designs(state, ui_designs)

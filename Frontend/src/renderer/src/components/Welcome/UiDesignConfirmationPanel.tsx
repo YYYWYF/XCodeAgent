@@ -142,13 +142,17 @@ function readPages(source?: unknown): PageDesign[] {
     : []
 }
 
-// 旧页面（继承自基线未变更）不允许生成/换一换设计稿，也不允许在 / 命令里选中。
-// added/modified 是本轮需求变更，允许操作；deleted 也禁用（页面要删了）。
-// 字段缺失（旧数据降级）时不禁用，保持原行为。
-function isPageActionable(page: PageDesign): boolean {
+// 仅历史迭代遗留且需求未变更、未过期的旧页面禁用生成/换一换；同版本内修订或产品规划已更新时始终允许重新生成。
+function isUiPageActionable(
+  page: PageDesign,
+  origin?: UiDesignIterationOrigin,
+  productPlanStale = false
+): boolean {
+  if (isPageDeleted(page)) return false
   const status = page.change_status
-  if (!status) return true
-  return status === 'added' || status === 'modified'
+  if (!status || status === 'added' || status === 'modified') return true
+  if (productPlanStale) return true
+  return !origin?.designedIn && !origin?.plannedButUndesignedIn
 }
 
 // 本轮要删除的页面：已确认不再需要，设计稿只保留"已删除"状态，不允许查看。
@@ -242,6 +246,9 @@ export default function UiDesignConfirmationPanel({
   const productPlanStale = Boolean(
     (clarification as unknown as Record<string, unknown> | undefined)?.product_plan_stale
   )
+  /** 按当前迭代归属与产品规划过期状态判断单页是否允许重新配置或重新生成。 */
+  const isPageActionable = (page: PageDesign): boolean =>
+    isUiPageActionable(page, iterationOrigins?.[page.pageId || ''], productPlanStale)
   // 用户在调整输入框里提出了结构性变更（新增/删除整个页面），后端识别后通过
   // clarification.structural_change 透传；前端据此弹出「转交产品 Agent」按钮，
   // 点击后把同一段指令作为 design_change_request 提交到下方产品意图识别路径。
@@ -264,7 +271,8 @@ export default function UiDesignConfirmationPanel({
       transferFiredRef.current = ''
       return
     }
-    if (!onTransferToProductAgent || !awaitingUserInput) return
+    // 仍在锁定或上一轮传输尚未收口前先不写入去重标记，待放开后再触发转交，避免转交被发送锁静默吞掉。
+    if (disabled || !onTransferToProductAgent || !awaitingUserInput) return
     // 非修改产品回复会恢复同一个 structural_change 审阅门。卡片跨 run 重建后，
     // 本地 ref 无法记住旧指令已转交，必须依据 preserve 结果停止自动重放。
     if (nonMutatingProductReply) return
@@ -273,7 +281,7 @@ export default function UiDesignConfirmationPanel({
     if (transferFiredRef.current === structuralChangeInstruction) return
     transferFiredRef.current = structuralChangeInstruction
     void onTransferToProductAgent(structuralChangeInstruction)
-  }, [structuralChangeInstruction, onTransferToProductAgent, nonMutatingProductReply, awaitingUserInput])
+  }, [structuralChangeInstruction, disabled, onTransferToProductAgent, nonMutatingProductReply, awaitingUserInput])
   const [feedback, setFeedback] = useState('')
   const [internalActivePageId, setInternalActivePageId] = useState<string>('')
   // 受控模式（外部传入 activePageId）优先，否则用内部状态。
@@ -1005,7 +1013,7 @@ export default function UiDesignConfirmationPanel({
           description={
             <span>
               当前设计稿基于旧的产品规划生成或继承，可能与最新需求不符。
-              建议先逐页「换一换」重新生成受影响的页面，再确认进入计划阶段；
+              建议先逐页「重新配置」或进入单页「换一换」重新生成受影响的页面，再确认进入计划阶段；
               审视后认为不影响也可以直接点击下一步。
             </span>
           }
@@ -1387,6 +1395,7 @@ export default function UiDesignConfirmationPanel({
           matchingDefaultScreenshots={matchingDefaultScreenshots}
           stoppingPageIds={cancellation.stopping}
           iterationOrigins={iterationOrigins}
+          productPlanStale={productPlanStale}
           references={screenshotReferences?.references}
           onView={setActivePageId}
           onSelectTemplate={setTemplatePickerFor}

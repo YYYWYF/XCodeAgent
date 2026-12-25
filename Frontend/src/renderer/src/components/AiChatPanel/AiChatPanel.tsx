@@ -5416,7 +5416,11 @@ export default function AiChatPanel({
           uiDesignSourcePages={uiDesignPages}
           uiDesignReadOnly={planningHistoryOnly}
           rootPath={application.menus?.rootPath || '/'} uiDesignPreview
-          onTransferToProductAgent={planningHistoryOnly ? undefined : handleInitialProductConversationSend} />
+          onTransferToProductAgent={
+            planningHistoryOnly || productConversationSendDisabled || workflowInputLocked
+              ? undefined
+              : handleInitialProductConversationSend
+          } />
       </div>
     ) : undefined
   const designDocument = (
@@ -5734,7 +5738,7 @@ export default function AiChatPanel({
                   isTechnicalPlanningPhase ? handleInitialProductConversationSend : undefined
                 }
                 onTransferToProductAgent={
-                  planningHistoryOnly || !currentPlanningWorkflow
+                  planningHistoryOnly || !currentPlanningWorkflow || productConversationSendDisabled || workflowInputLocked
                     ? undefined
                     : async (instruction: string): Promise<void> => {
                         // 把 UI 调整输入框里的结构性变更请求（新增/删除整个页面）

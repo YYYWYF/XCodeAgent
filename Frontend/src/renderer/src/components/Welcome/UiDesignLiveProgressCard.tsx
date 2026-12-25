@@ -5,7 +5,7 @@ import {
   DownOutlined,
   UpOutlined
 } from '@ant-design/icons'
-import { Button, Spin, Tooltip, message } from 'antd'
+import { Button, Tooltip, message } from 'antd'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import {
@@ -14,11 +14,43 @@ import {
   type UiDesignLiveProgress
 } from '../../service/uiDesignLiveProgress'
 import { cx } from '../../utils'
+import UiDesignMascotLoader from './UiDesignMascotLoader'
 import './UiDesignLiveProgressCard.less'
+
+/** 首稿生成阶段轮播的轻松可爱文案。 */
+const GENERATING_PHRASES = [
+  '小画师正在勾勒页面骨架与卡片排版…',
+  '正在调配舒服的视觉层次与留白…',
+  '正在给每个按钮和表单接上真实交互…',
+  '正在细心打磨表格、筛选与弹窗细节…',
+  '很快就把初版设计稿呈现在你眼前…'
+] as const
+
+/** 校验阶段轮播的文案。 */
+const VALIDATING_PHRASES = [
+  '正在拿放大镜核对组件语法与产品边界…',
+  '正在确认所有业务操作与信息项完整就位…'
+] as const
+
+/** 修复阶段轮播的文案。 */
+const REPAIRING_PHRASES = [
+  '发现几处小瑕疵，小画师正在精准修补…',
+  '正在对齐产品边界与交互绑定细节…',
+  '马上修完并重新验收，请稍等片刻…'
+] as const
+
+const PHRASE_ROTATE_MS = 3400
 
 type Props = {
   /** 来自后台生成池 AG-UI watch 流的实时阶段与尾流快照；首帧到达前展示温和兜底。 */
   progress?: UiDesignLiveProgress
+}
+
+/** 根据当前阶段挑选对应轮播文案列表。 */
+function phrasesForStage(stage?: string): readonly string[] {
+  if (stage === 'validating') return VALIDATING_PHRASES
+  if (stage === 'repairing') return REPAIRING_PHRASES
+  return GENERATING_PHRASES
 }
 
 /** 根据修复模式返回更直观的阶段徽标文案。 */
@@ -37,9 +69,23 @@ export default function UiDesignLiveProgressCard({ progress }: Props): ReactElem
   // 按方案 A：模型代码/思考尾流默认收起，避免上千行 TSX 噪音刷屏；点击可随时展开检查复读或卡死。
   const [expanded, setExpanded] = useState(false)
   const [copying, setCopying] = useState(false)
+  const [phraseIndex, setPhraseIndex] = useState(0)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const panelId = useId()
+
+  const stage = progress?.stage || 'generating'
+  const phrases = phrasesForStage(stage)
+  const activePhrase = phrases[phraseIndex % phrases.length]
+
+  // 随生成阶段轮播轻松的卡通提示语，缓解等待感。
+  useEffect(() => {
+    setPhraseIndex(0)
+    const timer = setInterval(() => {
+      setPhraseIndex((current) => (current + 1) % phrases.length)
+    }, PHRASE_ROTATE_MS)
+    return () => clearInterval(timer)
+  }, [stage, phrases.length])
 
   const hasThinking = Boolean(progress?.thinkingTail)
   const hasOutput = Boolean(progress?.outputTail)
@@ -88,10 +134,16 @@ export default function UiDesignLiveProgressCard({ progress }: Props): ReactElem
   return (
     <div className={cx('ui-design-live-progress')}>
       <div className={cx('ui-design-live-progress-summary')}>
-        <Spin />
+        <UiDesignMascotLoader stage={stage} />
         <div className={cx('ui-design-live-progress-headline')}>
           <span className={cx('ui-design-card-loading-text', 'ui-design-live-progress-title')}>
             {stageLabel}
+          </span>
+          <span
+            className={cx('ui-design-live-progress-phrase')}
+            key={`${stage}-${phraseIndex}`}
+          >
+            {activePhrase}
           </span>
           {progress ? (
             <div className={cx('ui-design-live-progress-meta')}>
