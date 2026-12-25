@@ -5631,6 +5631,7 @@ export default function AiChatPanel({
                 designArtifactConversation={isDesignPhase}
                 designConfirmationVisible={designConfirmationHere}
                 designAdvanceDisabled={designAdvanceDisabled}
+                designUiPages={uiDesignPages}
                 relocatedUnitTestRunId={unitTestDecisionVisible ? duplicateUnitTestWorkflow?.runId : undefined}
                 onRetryBuildTask={handleRetryBuildTask}
                 onRepairBuildTask={handleRepairBuildTask}

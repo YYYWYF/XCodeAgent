@@ -69,14 +69,14 @@ export function resolveDesignHeaderTag(
 }
 
 /**
- * 按 Prototype 设计阶段规则推导中央产物标题区右上角按钮：
- * - 右侧抽屉展开时由抽屉承接当前产物的澄清、AI 修改与确认卡，标题区不重复堆叠同类按钮；
- * - 右侧抽屉收起后在标题区突出当前可执行动作（继续澄清、AI 对话修改、确认需求文档等）。
+ * 按 Prototype（254001d5）设计阶段常驻操作规则推导中央产物标题区右上角按钮：
+ * - 标题区的推进与修改操作只随当前产物和流程进度变化，不再因右侧抽屉展开而隐藏；
+ * - 抽屉内仍保留同一澄清/确认快捷入口，只读历史回看隐藏变更按钮。
  */
 export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): DesignHeaderAction[] {
   const {
     selection, workflow, pages, requirementsConfirmed, designsConfirmed,
-    conversationOpen, readOnly = false
+    readOnly = false
   } = input
   if (selection.type === 'material') {
     return [{ kind: 'back-to-document', label: '返回需求文档', variant: 'default' }]
@@ -103,8 +103,6 @@ export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): Des
   if (selection.type === 'document') {
     if (readOnly) return []
     if (!requirementsConfirmed) {
-      // 草稿期间展开右侧抽屉后，澄清问题、AI 修改与确认卡由抽屉接管，避免双份操作区。
-      if (conversationOpen) return []
       if (mode === 'ask_user_question') {
         const count = pendingRequirementClarificationCount(workflow, requirementsConfirmed)
         return [{
@@ -127,10 +125,9 @@ export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): Des
       return actions
     }
 
-    const actions: DesignHeaderAction[] = []
-    if (!conversationOpen) {
-      actions.push({ kind: 'ai-edit', label: 'AI 对话修改', variant: 'conversation' })
-    }
+    const actions: DesignHeaderAction[] = [
+      { kind: 'ai-edit', label: 'AI 对话修改', variant: 'conversation' }
+    ]
     if (skipUiDesignVisible) {
       actions.push({
         kind: 'skip-ui-design',
@@ -176,23 +173,21 @@ export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): Des
       disabled: input.skipUiDesignDisabled
     })
   }
-  if (!conversationOpen) {
-    uiActions.push({ kind: 'ai-edit', label: 'AI 对话修改', variant: 'conversation' })
-    if (enterPlanningVisible) {
-      uiActions.push({
-        kind: 'enter-planning',
-        label: '进入计划阶段',
-        variant: 'primary',
-        disabled: input.enterPlanningDisabled
-      })
-    } else if (confirmUiDesignsVisible) {
-      uiActions.push({
-        kind: 'confirm-ui-designs',
-        label: '确认全部设计稿',
-        variant: 'primary',
-        disabled: input.confirmUiDesignsDisabled
-      })
-    }
+  uiActions.push({ kind: 'ai-edit', label: 'AI 对话修改', variant: 'conversation' })
+  if (enterPlanningVisible) {
+    uiActions.push({
+      kind: 'enter-planning',
+      label: '进入计划阶段',
+      variant: 'primary',
+      disabled: input.enterPlanningDisabled
+    })
+  } else if (confirmUiDesignsVisible) {
+    uiActions.push({
+      kind: 'confirm-ui-designs',
+      label: '确认全部设计稿',
+      variant: 'primary',
+      disabled: input.confirmUiDesignsDisabled
+    })
   }
   return uiActions
 }

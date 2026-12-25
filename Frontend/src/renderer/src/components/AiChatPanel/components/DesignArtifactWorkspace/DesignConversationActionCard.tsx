@@ -17,8 +17,30 @@ type ActionPresentation = {
   answers: WorkflowClarificationAnswers
 }
 
+type UiDesignPageSummary = { pageId?: string; status?: string }
+
+/** 从外部实时清单或当前工作流快照读取 UI 设计稿页面状态，保持与中央标题区同一口径。 */
+function resolveUiDesignPages(
+  workflow: WorkflowRunPayload,
+  pages?: UiDesignPageSummary[]
+): UiDesignPageSummary[] {
+  if (pages && pages.length > 0) return pages
+  const clarificationPages = planningWorkflowClarification(workflow)?.pages
+  if (Array.isArray(clarificationPages) && clarificationPages.length > 0) {
+    return clarificationPages.filter((item): item is UiDesignPageSummary => Boolean(item && typeof item === 'object'))
+  }
+  const statePages = (workflow.state?.ui_designs as { pages?: unknown } | undefined)?.pages
+  if (Array.isArray(statePages) && statePages.length > 0) {
+    return statePages.filter((item): item is UiDesignPageSummary => Boolean(item && typeof item === 'object'))
+  }
+  return []
+}
+
 /** 只识别当前产物的正式推进动作，澄清问题仍由原工作流表单承载。 */
-function actionPresentation(workflow: WorkflowRunPayload): ActionPresentation | undefined {
+function actionPresentation(
+  workflow: WorkflowRunPayload,
+  uiDesignPages?: UiDesignPageSummary[]
+): ActionPresentation | undefined {
   const mode = planningWorkflowClarification(workflow)?.mode
   if (mode === 'planning_stage_entry_confirmation') {
     return {
@@ -39,6 +61,25 @@ function actionPresentation(workflow: WorkflowRunPayload): ActionPresentation | 
     }
   }
   if (mode === 'ui_design_confirmation' || planningWorkflowPhase(workflow) === 'ui_confirmation') {
+    const activePages = resolveUiDesignPages(workflow, uiDesignPages).filter((page) => page.status !== 'deleted')
+    const hasPendingPage = activePages.some((page) => !['confirmed', 'skipped'].includes(page.status || ''))
+    const hasDoneOrSkipped = activePages.some((page) => ['confirmed', 'skipped'].includes(page.status || ''))
+    // 与中央标题区（designArtifactHeaderActions.ts）保持一致：仍有未生成页时区分「跳过 UI 设计 / 跳过剩余页面」，全部完成后为「确认全部设计稿」。
+    if (hasPendingPage) {
+      const label = hasDoneOrSkipped ? '跳过剩余页面' : '跳过 UI 设计'
+      return {
+        kind: 'ui-design',
+        title: '确认 UI 设计稿',
+        description: hasDoneOrSkipped
+          ? '仍有页面尚未生成设计稿。可继续在中央生成，或跳过剩余页面、保留已有设计稿并继续流程。'
+          : '尚未生成页面设计稿。可在中央逐页生成，或跳过 UI 设计直接进入下一步。',
+        submitLabel: label,
+        answers: {
+          ui_design_confirmation: '跳过未生成页面，确认已有设计稿并继续',
+          __applicationPlanningAction: 'confirm'
+        }
+      }
+    }
     return {
       kind: 'ui-design',
       title: '确认 UI 设计稿',
@@ -52,6 +93,8 @@ function actionPresentation(workflow: WorkflowRunPayload): ActionPresentation | 
 
 type Props = {
   workflow: WorkflowRunPayload
+  /** 与中央设计清单共享的实时 UI 页面状态列表，用于同步按钮文案。 */
+  uiDesignPages?: UiDesignPageSummary[]
   disabled?: boolean
   /** 页面生成、停止、参考材料保存或提交在途时阻止推进。 */
   advanceDisabled?: boolean
@@ -59,9 +102,9 @@ type Props = {
 }
 
 /** 在产物对话末尾展示紧凑推进卡，不复制中央工作流外框或设计稿操作区。 */
-export default function DesignConversationActionCard({ workflow, disabled = false,
+export default function DesignConversationActionCard({ workflow, uiDesignPages, disabled = false,
   advanceDisabled = false, onSubmit }: Props): ReactElement | null {
-  const presentation = actionPresentation(workflow)
+  const presentation = actionPresentation(workflow, uiDesignPages)
   if (!presentation) return null
   const errors = planningWorkflowClarification(workflow)?.errors?.map(String).filter(Boolean) || []
   const actionDisabled = disabled || advanceDisabled || !planningWorkflowRequiresUserInput(workflow)

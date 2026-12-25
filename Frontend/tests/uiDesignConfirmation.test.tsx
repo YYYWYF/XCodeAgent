@@ -170,7 +170,14 @@ test('中央 UI 与进入计划阶段共用原型设计内容，不渲染旧完�
         assert.ok(markup.includes(label), `设计稿清单应包含列：${label}`)
       }
       assert.match(markup, /ui-design-artifact-table/)
-      assert.match(markup, /已生成|查看设计稿|重新配置/)
+      assert.match(markup, /已生成/)
+      assert.match(markup, /查看设计稿/)
+      if (planningEntry) {
+        assert.doesNotMatch(markup, /重新配置/, '第三步只读查看不开放重新配置')
+      } else {
+        assert.match(markup, /重新配置/, '设计阶段已生成页面应沿原型提供重新配置入口')
+      }
+      assert.equal(root!.root.findAllByType(Select).length, 0, '已生成页面未点击重新配置前以纯文本展示来源，不渲染下拉框')
       assert.doesNotMatch(markup, /工作流执行|待确认事项|workflow-run-header|template-preparing-card|设计阶段已完成/)
       assert.doesNotMatch(markup, /换一换/, '已生成页面在清单中沿原型提供重新配置，换一换仍保留在单页')
       const panel = root!.root.findByType(UiDesignConfirmationPanel)
@@ -329,9 +336,9 @@ test('产物设计清单不显示旧锚点或单页预览，浏览只调用选�
     const table = view.findByType(UiDesignArtifactTable)
     assert.deepEqual(table.props.pages.map((page: Page) => page.pageId), ['a', 'b'])
     const browse = view.findAllByType(Button).filter((button) => button.props.children === '查看设计稿')
-    assert.equal(browse.length, 2)
-    assert.equal(Boolean(browse[1].props.disabled), false, '生成中页面仍允许只读浏览进度')
-    await act(async () => { browse[1].props.onClick() })
+    assert.equal(browse.length, 1, '待生成页提供生成/跳过，生成中页保留查看设计稿进度入口')
+    assert.equal(Boolean(browse[0].props.disabled), false, '生成中页面仍允许只读浏览进度')
+    await act(async () => { browse[0].props.onClick() })
     assert.deepEqual(selections, ['b'], '浏览回调仅触发一次')
     assert.deepEqual(submissions, [])
   })
@@ -999,4 +1006,237 @@ test('非修改产品回复恢复原审阅卡时不重复自动转交结构性�
     })
     assert.deepEqual(transfers, [instruction, instruction], '用户重新分析同一指令仍可再次转交')
   })
+})
+
+test('已生成页面支持重新配置、取消还原绑定与草稿，以及确认重新生成', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  let pageBindings: RequirementMaterialBinding[] = [{
+    pageId: 'page-a', mode: 'images', materialIds: ['img-1'], primaryMaterialId: 'img-1'
+  }]
+  const bindingCalls: RequirementMaterialBinding[] = []
+  const cancelledIds: string[] = []
+  const generatedTemplates: Array<{ pageId: string; templateId: string }> = []
+  let templateDraftIds: Record<string, string> = {}
+  const page = {
+    pageId: 'page-a', name: '页面甲', status: 'confirmed',
+    code: 'export default function Page() { return null }',
+    screenshot_material_ids: ['img-1']
+  }
+  const materials = [{
+    materialId: 'img-1', name: '首页参考.png', kind: 'image' as const,
+    relativePath: 'inputs/screenshots/home.png', mediaType: 'image/png', size: 1
+  }]
+  /** 使用真实绑定和模板草稿驱动重新配置、取消与重新生成完整流转。 */
+  const view = () => createElement(DesignArtifactMaterialsContext.Provider, {
+    value: { materials, loading: false }
+  }, createElement(RequirementMaterialReferencesContext.Provider, {
+    value: {
+      current: true, references: [], pageBindings, retry: () => {},
+      setBinding: (binding) => {
+        bindingCalls.push(binding)
+        pageBindings = [binding]
+      }
+    }
+  }, createElement(UiDesignArtifactTable, {
+    pages: [page],
+    templates: [{ manifest: { id: 'layout-a', name: '通用列表' } }],
+    templateDraftIds, activePageId: '', actingPageIds: [], generationSlotsFull: false,
+    savingScreenshotBinding: false, stoppingPageIds: [],
+    onView: () => {}, onSelectTemplate: () => {},
+    onGenerateTemplate: (pageId, templateId) => { generatedTemplates.push({ pageId, templateId }) },
+    onRegenerate: () => {},
+    onCancelReconfigure: (pageId) => {
+      cancelledIds.push(pageId)
+      const next = { ...templateDraftIds }
+      delete next[pageId]
+      templateDraftIds = next
+    },
+    onStop: () => {}
+  })))
+  try {
+    await act(async () => { root = create(view()) })
+    // 1. 初始已生成态：只读展示「原型或 UI 截图」和「首页参考.png」，提供「查看设计稿」与「重新配置」。
+    assert.equal(root!.root.findAllByType(Select).length, 0)
+    const initialLabels = root!.root.findAllByType(Button).map((b) => String(b.props.children))
+    assert.deepEqual(initialLabels, ['查看设计稿', '重新配置'])
+    assert.match(JSON.stringify(root!.toJSON()), /原型或 UI 截图/)
+    assert.match(JSON.stringify(root!.toJSON()), /首页参考\.png/)
+
+    // 2. 点击「重新配置」：解锁控件，操作列切换为「重新生成」+「取消」。
+    const editBtn = root!.root.findAllByType(Button).find((b) => b.props.children === '重新配置')!
+    await act(async () => { editBtn.props.onClick() })
+    assert.ok(root!.root.findAllByType(Select).length >= 1, '重新配置后应解锁生成方式下拉')
+    assert.deepEqual(
+      root!.root.findAllByType(Button).map((b) => String(b.props.children)),
+      ['重新生成', '取消']
+    )
+
+    // 3. 临时切到默认模式（会写入 mode=none），随后点「取消」应恢复原截图绑定并退回只读展示。
+    await act(async () => { root!.root.findAllByType(Select)[0].props.onChange('default') })
+    await act(async () => { root!.update(view()) })
+    assert.equal(pageBindings[0].mode, 'none')
+    const cancelBtn = root!.root.findAllByType(Button).find((b) => b.props.children === '取消')!
+    await act(async () => { cancelBtn.props.onClick() })
+    await act(async () => { root!.update(view()) })
+    assert.deepEqual(cancelledIds, ['page-a'])
+    assert.deepEqual(pageBindings, [{ pageId: 'page-a', mode: 'images', materialIds: ['img-1'], primaryMaterialId: 'img-1' }],
+      '取消重新配置应还原临时改动前的参考绑定')
+    assert.equal(root!.root.findAllByType(Select).length, 0)
+    assert.deepEqual(root!.root.findAllByType(Button).map((b) => String(b.props.children)), ['查看设计稿', '重新配置'])
+
+    // 4. 再次「重新配置」选择模板并点击「重新生成」，应提交新模板并退出重新配置态。
+    await act(async () => {
+      root!.root.findAllByType(Button).find((b) => b.props.children === '重新配置')!.props.onClick()
+    })
+    await act(async () => { root!.root.findAllByType(Select)[0].props.onChange('template') })
+    templateDraftIds = { 'page-a': 'layout-a' }
+    await act(async () => { root!.update(view()) })
+    const regenBtn = root!.root.findAllByType(Button).find((b) => b.props.children === '重新生成')!
+    await act(async () => { regenBtn.props.onClick() })
+    assert.deepEqual(generatedTemplates, [{ pageId: 'page-a', templateId: 'layout-a' }])
+    assert.equal(bindingCalls.length, 2)
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('设计阶段清单支持单页跳过与恢复，单页跳过态也提供恢复入口', async () => {
+  await withPanel(async ({ root, render, submissions }) => {
+    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class {} })
+    // 1. 待生成页在设计清单显示「生成」与「跳过」，点击「跳过」提交单页 skip_ui_design。
+    await render([{ pageId: 'a', name: '页面甲', status: 'pending' }], 'requires_user_input', false, true, 'ui_confirmation', {
+      artifactView: {}, showPreview: true
+    })
+    const skipBtn = root().root.findAllByType(Button).find((b) => b.props.children === '跳过')
+    assert.ok(skipBtn, '待生成页应提供单页跳过按钮')
+    await act(async () => { skipBtn!.props.onClick() })
+    assert.deepEqual(submissions[0], {
+      ui_design_action: { action: 'skip_ui_design', pageId: 'a' },
+      __applicationPlanningAction: 'ui_action'
+    })
+
+    // 2. 已跳过页在设计阶段清单隐藏配置控件，仅显示「恢复」，点击提交 restore_ui_design。
+    await render([{ pageId: 'a', name: '页面甲', status: 'skipped' }], 'requires_user_input', false, true, 'ui_confirmation', {
+      artifactView: {}, showPreview: true
+    })
+    assert.equal(root().root.findAllByType(Select).length, 0, '已跳过页不渲染生成方式或材料下拉')
+    const restoreBtn = root().root.findAllByType(Button).find((b) => b.props.children === '恢复')
+    assert.ok(restoreBtn, '设计阶段已跳过页应直接提供恢复按钮')
+    await act(async () => { restoreBtn!.props.onClick() })
+    assert.deepEqual(submissions[1], {
+      ui_design_action: { action: 'restore_ui_design', pageId: 'a' },
+      __applicationPlanningAction: 'ui_action'
+    })
+
+    // 3. 单页视图打开已跳过页时展示明确提示与「恢复本页」入口。
+    await render([{ pageId: 'a', name: '页面甲', status: 'skipped' }], 'requires_user_input', false, true, 'ui_confirmation', {
+      artifactView: { pageId: 'a' }, showPreview: true
+    })
+    assert.match(JSON.stringify(root().toJSON()), /本页已跳过 UI 设计/)
+    const pageRestoreBtn = root().root.findAllByType(Button).find((b) => b.props.children === '恢复本页')
+    assert.ok(pageRestoreBtn)
+    await act(async () => { pageRestoreBtn!.props.onClick() })
+    assert.deepEqual(submissions[2], {
+      ui_design_action: { action: 'restore_ui_design', pageId: 'a' },
+      __applicationPlanningAction: 'ui_action'
+    })
+  })
+})
+
+test('进入计划阶段技术配置或后续节点后回切设计，设计清单与单页仍展示只读设计稿而非技术规划提示', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  const pages = [
+    { pageId: 'board', name: '月度排期总表页', status: 'confirmed', code: 'export default function Board() { return null }' },
+    { pageId: 'calc', name: '排期影响试算弹窗', status: 'confirmed', code: 'export default function Calc() { return null }' },
+    { pageId: 'audit', name: '审批记录页', status: 'skipped' }
+  ]
+  const selections: string[] = []
+  const submissions: WorkflowClarificationAnswers[] = []
+  let root: ReactTestRenderer | undefined
+  /** 构造已进入计划阶段步骤 1（technicalPlanningStep=1）时手动切回设计阶段的回看场景。 */
+  const renderHistoryView = (
+    workflow: WorkflowRunPayload,
+    artifactView: { pageId?: string },
+    workflowCardResult?: 'confirmed'
+  ) => createElement(WorkbenchPhaseContext.Provider, { value: {
+    phase: 'product', derivedPhase: 'planning', reachedPhase: 'planning', manualOverride: 'product', locked: false,
+    agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
+  } as const }, createElement(WorkflowRunCard, {
+    workflow, interactionAvailability: 'active', workflowCardResult,
+    uiDesignArtifactView: artifactView, uiDesignPreview: true,
+    uiDesignSourcePages: pages, uiDesignReadOnly: true, disabled: true,
+    onUiDesignActivePageChange: (pageId) => { selections.push(pageId) },
+    onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
+  }))
+  const techStepWorkflow = {
+    runId: 'tech-step-1', threadId: 'tech-step-thread', events: [],
+    state: { ui_designs: { confirmation_status: 'confirmed', pages } },
+    summary: { phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
+      mode: 'planning_stage_entry_confirmation', status: 'requires_user_input', technicalPlanningStep: 1
+    } }
+  } as unknown as WorkflowRunPayload
+  try {
+    // 1. 技术配置步骤 1 回看设计清单：必须渲染只读五列表格，不能被「请在技术规划中确认当前步骤」拦截。
+    await act(async () => { root = create(renderHistoryView(techStepWorkflow, {})) })
+    const listMarkup = JSON.stringify(root!.toJSON())
+    assert.doesNotMatch(listMarkup, /请在应用产物的「技术规划」中确认当前步骤/)
+    assert.match(listMarkup, /设计稿清单/)
+    assert.match(listMarkup, /月度排期总表页/)
+    assert.match(listMarkup, /排期影响试算弹窗/)
+    assert.match(listMarkup, /审批记录页/)
+    assert.equal(root!.root.findByType(UiDesignArtifactTable).props.readOnly, true)
+    assert.equal(root!.root.findAllByType(Select).length, 0)
+    assert.equal(root!.root.findAllByType(Button).filter((b) => b.props.children === '恢复').length, 0,
+      '已进入技术配置步骤后回看设计不能恢复已跳过页面')
+    const viewButtons = root!.root.findAllByType(Button).filter((b) => b.props.children === '查看设计稿')
+    assert.equal(viewButtons.length, 2)
+    await act(async () => { viewButtons[1].props.onClick() })
+    assert.deepEqual(selections, ['calc'])
+
+    // 2. 点击已生成单页：必须展示该页设计稿预览与放大按钮，不能出现技术规划提示。
+    await act(async () => { root!.update(renderHistoryView(techStepWorkflow, { pageId: 'calc' })) })
+    const pageMarkup = JSON.stringify(root!.toJSON())
+    assert.doesNotMatch(pageMarkup, /请在应用产物的「技术规划」中确认当前步骤/)
+    assert.match(pageMarkup, /排期影响试算弹窗 · 设计稿/)
+    assert.match(pageMarkup, /设计稿-排期影响试算弹窗/)
+    assert.ok(root!.root.findAllByType(Button).some((b) => b.props.children === '放大'))
+    assert.ok(!root!.root.findAllByType(Button).some((b) => b.props.children === '换一换'))
+
+    // 3. 点击已跳过单页：展示已跳过只读空态，不提供恢复按钮。
+    await act(async () => { root!.update(renderHistoryView(techStepWorkflow, { pageId: 'audit' })) })
+    const skippedMarkup = JSON.stringify(root!.toJSON())
+    assert.doesNotMatch(skippedMarkup, /请在应用产物的「技术规划」中确认当前步骤/)
+    assert.match(skippedMarkup, /本页已跳过 UI 设计/)
+    assert.ok(!root!.root.findAllByType(Button).some((b) => b.props.children === '恢复本页'))
+
+    // 4. 技术规划已确认或生成失败状态下回看设计清单，同样完整展示只读表格。
+    const confirmedTech = {
+      runId: 'tech-confirmed', threadId: 'tech-step-thread', events: [],
+      state: { ui_designs: { confirmation_status: 'confirmed', pages } },
+      summary: { phase: 'technical_planning', status: 'completed', clarification: {
+        mode: 'technical_plan_confirmation', status: 'completed'
+      } }
+    } as unknown as WorkflowRunPayload
+    await act(async () => { root!.update(renderHistoryView(confirmedTech, {}, 'confirmed')) })
+    assert.match(JSON.stringify(root!.toJSON()), /设计稿清单/)
+
+    const failedTech = {
+      runId: 'tech-failed', threadId: 'tech-step-thread', events: [],
+      state: { ui_designs: { confirmation_status: 'confirmed', pages } },
+      summary: { phase: 'technical_planning', status: 'requires_user_input', clarification: {
+        mode: 'technical_plan_generation_error', status: 'requires_user_input'
+      } }
+    } as unknown as WorkflowRunPayload
+    await act(async () => { root!.update(renderHistoryView(failedTech, {})) })
+    assert.match(JSON.stringify(root!.toJSON()), /设计稿清单/)
+    assert.deepEqual(submissions, [])
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
 })

@@ -1,7 +1,8 @@
 import { CheckOutlined } from '@ant-design/icons'
 import type { ReactElement } from 'react'
 import type { WorkflowRunPayload } from '../../../../typings'
-import { planningWorkflowClarification } from '../../../../service/applicationPlanningWorkflowState'
+import { planningWorkflowClarification, planningWorkflowPhase } from '../../../../service/applicationPlanningWorkflowState'
+import { workbenchPhaseForNode } from '../../../../workbenchPhase'
 import { cx } from '../../../../utils'
 
 type StepState = 'done' | 'active' | 'pending'
@@ -16,6 +17,8 @@ type DesignProgressStep = {
 type ProgressInput = {
   requirementsConfirmed: boolean
   designsConfirmed: boolean
+  /** 已经进入计划阶段或更后续阶段时，第三步展示「已进入」完成态而非「待进入」。 */
+  planningEntered?: boolean
   pages: Array<{ status?: string }>
   workflow?: WorkflowRunPayload
 }
@@ -26,6 +29,12 @@ export function buildDesignProgressSteps(input: ProgressInput): DesignProgressSt
   const designed = pages.filter((page) => page.status === 'confirmed').length
   const skipped = pages.filter((page) => page.status === 'skipped').length
   const clarification = input.workflow ? planningWorkflowClarification(input.workflow) : undefined
+  const phase = input.workflow ? planningWorkflowPhase(input.workflow) : undefined
+  const planningEntered = Boolean(
+    input.planningEntered ||
+    clarification?.technicalPlanningStep ||
+    (phase && workbenchPhaseForNode(phase, undefined) !== 'product')
+  )
   const pendingQuestions = clarification?.mode === 'ask_user_question' && Array.isArray(clarification.questions)
     ? clarification.questions.length : 0
   const requirementLabel = input.requirementsConfirmed ? '已确认'
@@ -43,8 +52,8 @@ export function buildDesignProgressSteps(input: ProgressInput): DesignProgressSt
     },
     {
       key: 'planning-entry', name: '进入计划阶段', caption: '需求文档与设计稿交给下一阶段',
-      label: input.requirementsConfirmed && input.designsConfirmed ? '待进入' : '未开始',
-      state: input.requirementsConfirmed && input.designsConfirmed ? 'active' : 'pending'
+      label: !input.requirementsConfirmed || !input.designsConfirmed ? '未开始' : planningEntered ? '已进入' : '待进入',
+      state: !input.requirementsConfirmed || !input.designsConfirmed ? 'pending' : planningEntered ? 'done' : 'active'
     }
   ]
 }

@@ -2024,7 +2024,7 @@ def _ui_design_action(value: Any) -> dict[str, Any] | None:
     多页并发动作形如 ``{ui_design_action: {action: "multi", actions: [{pageId,
     action, templateId?}, ...]}}``，由前端把连续点击的多页"换一换/选模板"攒成
     一个 run 提交，后端在一个 run 内并发处理（最多 3 个）。
-    action 接受 select_template / regenerate / adjust_pages / multi / refresh / restore_ui_design；其余视为无动作。
+    action 接受 select_template / regenerate / adjust_pages / multi / refresh / skip_ui_design / restore_ui_design；其余视为无动作。
     """
 
     if not isinstance(value, dict):
@@ -2039,6 +2039,7 @@ def _ui_design_action(value: Any) -> dict[str, Any] | None:
         "adjust_pages",
         "multi",
         "refresh",
+        "skip_ui_design",
         "restore_ui_design",
     }:
         return None
