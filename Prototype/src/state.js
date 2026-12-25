@@ -11,6 +11,7 @@ export function blankProjectState() {
     requirementFeedback: '', planFeedback: '',
     // dev 记录每个进行中产物的开发步骤，completed 是已完成产物，unitTests 和 debugChecks 分别记录单测与调试验收结果，chats 按产物保存修改对话。
     dev: {}, completed: [], unitTests: {}, debugChecks: {}, chats: {}, clarifyFirst: true,
+    revisionReview: null, revisionPrompts: {},
     mappingStep: '', mappingConfirmed: false, mappingDescription: '', mappingPanel: '', mappingGenerating: false,
     mappingManualFields: {}, fieldMappings: {}, mappingHints: {},
     testStep: 0, performanceSkipped: false, reviewStep: 0, accepted: false, released: false, releaseNote: '', acceptanceReminderDismissed: false,

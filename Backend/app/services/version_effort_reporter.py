@@ -14,64 +14,52 @@ from pydantic import TypeAdapter
 
 from app.config import Settings
 from app.services.version_effort_store import EffortEntry, VersionEffortStore
-from app.services.version_publish import recover_version_effort_push
 
 logger = logging.getLogger(__name__)
 _AG_UI_EVENT = TypeAdapter(Event)
 _EVENT_NAME = "studio-version-effort"
-_POLL_SECONDS = 15
 ReportOutcome = Literal["recorded", "conflict", "rejected"]
 
 
 class VersionEffortReporter:
-    """在后端进程存续期间尝试上报和恢复，下次启动继续处理原队列。"""
+    """仅在当前后端进程存续期间发送并重试已推送的版本耗时。"""
 
-    def __init__(self, settings: Settings, store: VersionEffortStore | None = None):
-        """复用模板服务地址，仅在 HTTP 本机地址或 HTTPS 上发送配置的服务密钥。"""
-        self.store = store if store is not None else VersionEffortStore()
+    def __init__(self, settings: Settings) -> None:
+        """只有配置了安全地址和服务密钥才接收待上报记录。"""
         self._service_key = settings.version_effort_service_key.strip()
         self._endpoint = _endpoint(settings.template_engine_base_url)
-        self._wake: asyncio.Event | None = None
-
-    def notify(self) -> None:
-        """推送成功后唤醒队列，不等待模板服务结果。"""
-        if self._wake is not None:
-            self._wake.set()
+        self.store = VersionEffortStore() if self._endpoint and self._service_key else None
 
     async def run(self) -> None:
-        """使用一个工作循环限量恢复、发送与退避重试。"""
-        wake = asyncio.Event()
-        self._wake = wake
-        if not self._endpoint or not self._service_key:
-            logger.warning("版本耗时上报缺少模板服务安全地址或服务密钥，记录将保留在本机。")
-        try:
-            async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
-                while True:
-                    wake.clear()
-                    try:
-                        await self.flush_once(client)
-                    except (OSError, ValueError) as exc:
-                        logger.warning("版本耗时队列暂无法读取或更新 (%s)。", type(exc).__name__)
-                    try:
-                        await asyncio.wait_for(wake.wait(), timeout=_POLL_SECONDS)
-                    except TimeoutError:
-                        continue
-        finally:
-            self._wake = None
+        """由单个后台任务处理所有应用的待上报记录。"""
+        if self.store is None:
+            logger.warning("版本耗时上报缺少模板服务安全地址或服务密钥，本次启动期间无法上报。")
+            return
 
-    async def flush_once(self, client: httpx.AsyncClient) -> None:
-        """先发送已确认记录，再限量核对未收到 Git 回执的推送。"""
-        if self._endpoint and self._service_key:
-            for entry in await asyncio.to_thread(self.store.due, state="pending", limit=10):
-                outcome = await self._report(client, entry)
-                if outcome is None:
-                    await asyncio.to_thread(self.store.defer, entry)
-                else:
-                    await asyncio.to_thread(self.store.acknowledge, entry.key, outcome)
-                    if outcome != "recorded":
-                        logger.warning("模板服务拒绝版本耗时写入 (%s)，已保留原始记录。", outcome)
-        for entry in await asyncio.to_thread(self.store.due, state="pushing", limit=1):
-            await asyncio.to_thread(recover_version_effort_push, self.store, entry)
+        async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+            while True:
+                await self._deliver_next(client, self.store)
+
+    async def _deliver_next(self, client: httpx.AsyncClient, store: VersionEffortStore) -> None:
+        """收到确定回执后移除记录，其他情况按原推送时间重新上报。"""
+        entry = await store.next_due()
+        try:
+            outcome = await self._report(client, entry)
+        except Exception as exc:
+            # 单条记录异常不能导致其他版本停止上报。
+            logger.warning("版本耗时上报异常 (%s)。", type(exc).__name__)
+            outcome = None
+
+        if outcome is None:
+            delay = store.defer(entry)
+            logger.warning("版本耗时上报失败，applicationId=%s version=%s，%s 秒后重试。", *entry.key, delay)
+            return
+
+        store.acknowledge(entry)
+        if outcome == "recorded":
+            logger.info("版本耗时上报成功，applicationId=%s version=%s。", *entry.key)
+        else:
+            logger.warning("模板服务拒绝版本耗时写入 (%s)，applicationId=%s version=%s，停止重试。", outcome, *entry.key)
 
     async def _report(self, client: httpx.AsyncClient, entry: EffortEntry) -> ReportOutcome | None:
         """使用官方 AG-UI 事件模型识别完整的写入回执，传输中断则保留原记录。"""
@@ -89,6 +77,7 @@ class VersionEffortReporter:
                 client, "POST", self._endpoint, headers=headers, json=payload,
             ) as source:
                 if not source.response.is_success:
+                    logger.warning("版本耗时统计接口返回 HTTP %s。", source.response.status_code)
                     return None
                 async for frame in source.aiter_sse():
                     if not frame.data:
@@ -112,7 +101,8 @@ class VersionEffortReporter:
                         if event.run_id != run_id or event.thread_id != run_id:
                             return None
                         return _outcome(receipt)
-        except (httpx.HTTPError, ValueError, TimeoutError):
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            logger.warning("版本耗时统计接口调用异常 (%s)。", type(exc).__name__)
             return None
         return None
 

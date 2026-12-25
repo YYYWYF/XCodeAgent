@@ -1,6 +1,6 @@
 import { state, safe } from '../state.js';
 import { action, aiEditButton, chatButton } from './video-common.js';
-import { progressStrip } from './artifact-detail.js';
+import { backButton, progressStrip } from './artifact-detail.js';
 import { designReady, designState, stagePages } from '../data/artifacts.js';
 import { unresolvedCount } from './requirement-review.js';
 
@@ -56,7 +56,7 @@ export function designProgressStrip() {
 
 // 回退、当前设计稿对话和下一步操作按固定顺序排列。
 export function designStepActions(edit = '') {
-  if (!state.designStep) return '<button type="button" data-node="doc:requirement">返回需求文档</button>';
+  if (!state.designStep) return backButton({label:'需求文档',node:'doc:requirement'});
   const tools = action('回到第一步','design-return-to-start') + edit;
   if (designReady(state)) return tools + action('进入计划阶段 →', 'design-next', 'class="primary"');
   const { designed, skipped } = designCounts();

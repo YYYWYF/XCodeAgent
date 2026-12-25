@@ -1,4 +1,5 @@
 import { state, safe } from '../state.js';
+import { artifactPath } from '../data/artifacts.js';
 import { action } from '../components/video-common.js';
 import { artifactHeader, progressSection, sectionHeading, stepBlock } from '../components/artifact-detail.js';
 import { deliveryServicesReady, developmentEndpoints, serviceLayers } from '../data/development-data.js';
@@ -44,7 +45,7 @@ export function testReportDocument() {
   const report = done
     ? `<section class="artifact-section">${sectionHeading('list', '检查结果')}<table class="video-table"><thead><tr><th>检查</th><th>状态</th><th>结果摘要</th></tr></thead><tbody>${checks.map(label => `<tr><td>${safe(label)}</td><td>通过</td><td>已完成</td></tr>`).join('')}${hasFrontend() ? `<tr><td>前端性能测试</td><td>${state.performanceSkipped ? '已跳过' : '通过'}</td><td>按本轮选择执行</td></tr>` : ''}</tbody></table></section>`
     : '';
-  return `${artifactHeader({ crumbs: ['文档', '测试报告'], glyph: 'test', title: '测试报告', tag: done ? '已生成' : '测试中', tone: done ? 'tag-ok' : '', meta: '.devagentstudio/reports/test-report.md' })}
+  return `${artifactHeader({ crumbs: artifactPath(state,'doc:test-report'), glyph: 'test', title: '测试报告', meta: '.devagentstudio/reports/test-report.md' })}
     ${progressSection('测试进度', steps, { glyph: 'test', block })}${report}`;
 }
 
@@ -73,7 +74,7 @@ export function reviewReportDocument() {
   const report = done
     ? `<section class="artifact-section">${sectionHeading('list', '审查结果')}<table class="video-table"><thead><tr><th>审查项</th><th>结果</th><th>说明</th></tr></thead><tbody><tr><td>代码规范</td><td>通过</td><td>命名与结构检查</td></tr><tr><td>安全检查</td><td>通过</td><td>参数与访问检查</td></tr><tr><td>健康度</td><td>通过</td><td>构建及代码质量检查</td></tr></tbody></table></section>`
     : '';
-  return `${artifactHeader({ crumbs: ['文档', '审查报告'], glyph: 'review', title: '审查报告', tag: done ? '已生成' : '未开始', tone: done ? 'tag-ok' : '', meta: '.devagentstudio/reports/code-review.md' })}
+  return `${artifactHeader({ crumbs: artifactPath(state,'doc:review-report'), glyph: 'review', title: '审查报告', meta: '.devagentstudio/reports/code-review.md' })}
     ${progressSection('审查进度', steps, { glyph: 'review', block })}${report}`;
 }
 

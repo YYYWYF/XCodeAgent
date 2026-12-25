@@ -1,8 +1,9 @@
 import { state, safe } from '../state.js';
 
+export const roles = ['产品','规划','研发','测试','审查','验收'];
+
 // 按产物对话所属阶段展示对应 Agent。
 export function agentHeader(phase = state.phase) {
-  const roles = ['产品','规划','研发','测试','审查','验收'];
   const initials = ['P','PM','RD','QA','CR','验'];
   return `<div class="agent-label"><span class="agent-avatar" aria-hidden="true">${initials[phase]}</span><span>${roles[phase]} Agent</span></div>`;
 }
@@ -19,7 +20,8 @@ export function chatButton(label, key, extra = '') {
 
 // 所有由 Agent 处理的产物修改使用同一个入口文案。
 export function aiEditButton(key) {
-  return chatButton('AI 对话修改', key);
+  const labels = {page:'AI 修改页面',api:'AI 修改接口',design:'AI 修改设计稿',contract:'AI 修改契约'};
+  return chatButton(labels[key.split(':')[0]] || 'AI 对话修改', key);
 }
 
 // 对用户输入做安全显示。

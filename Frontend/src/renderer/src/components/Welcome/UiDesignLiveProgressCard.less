@@ -1,0 +1,230 @@
+// 单页 UI 设计稿生成中进度与默认收起的模型尾流抽屉，完整继承工作台明暗主题紫色令牌。
+.@{class-prefix}-ui-design-live-progress {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: min(100%, 660px);
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.@{class-prefix}-ui-design-live-progress-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: center;
+}
+
+.@{class-prefix}-ui-design-live-progress-headline {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.@{class-prefix}-ui-design-live-progress-title {
+  color: var(--wb-text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.@{class-prefix}-ui-design-live-progress-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.@{class-prefix}-ui-design-live-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border: 1px solid var(--wb-border);
+  border-radius: 999px;
+  color: var(--wb-text-secondary);
+  background: var(--wb-surface-subtle);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+
+  &.@{class-prefix}-is-accent {
+    border-color: var(--wb-accent-border);
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    font-weight: 500;
+  }
+
+  &.@{class-prefix}-is-waiting {
+    border-color: color-mix(in srgb, var(--wb-warning) 36%, var(--wb-border));
+    color: var(--wb-warning);
+    background: color-mix(in srgb, var(--wb-warning) 9%, var(--wb-surface));
+  }
+}
+
+.@{class-prefix}-ui-design-live-progress-issue {
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 8px;
+  color: var(--wb-text-secondary);
+  background: var(--wb-surface-subtle);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.@{class-prefix}-ui-design-live-drawer {
+  width: 100%;
+  border: 1px solid var(--wb-border-strong);
+  border-radius: 10px;
+  background: var(--wb-surface);
+  overflow: hidden;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+
+  &:hover,
+  &.@{class-prefix}-is-expanded {
+    border-color: var(--wb-accent-border);
+  }
+}
+
+.@{class-prefix}-ui-design-live-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--wb-surface-subtle);
+}
+
+.@{class-prefix}-ui-design-live-drawer-toggle {
+  display: inline-flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--wb-text);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  text-align: left;
+
+  &:hover,
+  &:focus-visible {
+    color: var(--wb-accent);
+  }
+}
+
+.@{class-prefix}-ui-design-live-drawer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  color: var(--wb-accent);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.@{class-prefix}-ui-design-live-drawer-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wb-accent);
+  animation: xa-ui-design-live-pulse 1.4s ease-in-out infinite;
+}
+
+.@{class-prefix}-ui-design-live-drawer-arrow {
+  margin-left: auto;
+  color: var(--wb-text-tertiary);
+  font-size: 10px;
+}
+
+.@{class-prefix}-ui-design-live-drawer-copy.ant-btn {
+  color: var(--wb-text-secondary);
+  &:hover,
+  &:focus {
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+  }
+}
+
+.@{class-prefix}-ui-design-live-drawer-body {
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-top: 1px solid var(--wb-border);
+  background: var(--wb-canvas);
+  text-align: left;
+}
+
+.@{class-prefix}-ui-design-live-drawer-empty {
+  margin: 0;
+  color: var(--wb-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.@{class-prefix}-ui-design-live-drawer-section + .@{class-prefix}-ui-design-live-drawer-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--wb-border);
+}
+
+.@{class-prefix}-ui-design-live-drawer-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--wb-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+
+  small {
+    color: var(--wb-text-tertiary);
+    font-size: 11px;
+    font-weight: 400;
+  }
+}
+
+.@{class-prefix}-ui-design-live-drawer-pre {
+  margin: 0;
+  color: var(--wb-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+
+  &.@{class-prefix}-is-thinking {
+    color: var(--wb-text-secondary);
+  }
+}
+
+@keyframes xa-ui-design-live-pulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .@{class-prefix}-ui-design-live-drawer-dot {
+    animation: none;
+  }
+}

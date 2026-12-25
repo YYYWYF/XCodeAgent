@@ -54,6 +54,8 @@
 .design-preview.layout-html .portal-section{padding-block:10px}
 .design-preview.layout-html article p+p{display:none}
 .design-preview .portal-section:only-child{grid-column:1/-1}
+#app .design-source-link{padding:0;white-space:normal;text-align:left;overflow-wrap:anywhere;text-decoration:underline}
+.design-preview.emphasize-title :is(td:nth-child(2),summary strong){font-size:1.12em;font-weight:700}
 .layout-form section{display:grid;gap:14px;padding:20px;border:1px solid var(--line);background:var(--surface)}
 .layout-form h3{grid-column:1/-1;margin:0;padding-bottom:10px;border-bottom:1px solid var(--line)}
 .layout-singleForm .layout-form section{padding-inline:16%}

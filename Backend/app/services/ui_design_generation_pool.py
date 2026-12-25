@@ -32,6 +32,7 @@ from app.services.ui_design_generation_task import (
     UiDesignGenerationCancelled, UiDesignGenerationTask, generate_page_entry,
 )
 from app.services.ui_design_generator import persist_page_code
+from app.services.ui_design_live_progress import UiDesignLiveProgress, bind_ui_design_live_progress
 from app.services.ui_design_manifest import UI_MANIFEST_SCHEMA_VERSION, build_ui_page_manifest
 from app.services.workspace_process_registry import workspace_process_registry
 from app.workspace.spec_documents import load_ui_designs_json, ui_designs_json_path, write_ui_designs_json
@@ -43,12 +44,13 @@ UI_DESIGN_STATUS_GENERATING = "generating"
 
 @dataclass
 class _Generation:
-    """每次提交拥有独立身份、单向取消信号及真实退出回执。"""
+    """每次提交拥有独立身份、单向取消信号、实时进度记录器及真实退出回执。"""
 
     task: UiDesignGenerationTask
     id: str = field(default_factory=lambda: f"ui-design-{uuid4().hex}")
     cancelled: Event = field(default_factory=Event)
     done: asyncio.Event = field(default_factory=asyncio.Event)
+    progress: UiDesignLiveProgress = field(default_factory=UiDesignLiveProgress)
     active: bool = False
     failure: Exception | None = None
 
@@ -57,16 +59,41 @@ class UiDesignGenerationPool:
     """生成线程完整退出前保留页面占用，终态与代码由当前 owner 一次提交。"""
 
     def __init__(self, concurrency: int) -> None:
-        """初始化独立任务队列和工作区提交锁。"""
+        """初始化独立任务队列、工作区提交锁和近期实时进度缓存。"""
         self._concurrency = max(1, concurrency)
         self._queue: asyncio.Queue[_Generation] = asyncio.Queue()
         self._jobs: dict[tuple[str, str], _Generation] = {}
+        self._recent_progress: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self._deleting_workspaces: set[str] = set()
         self._stopping_workspaces: set[str] = set()
         self._locks: dict[str, asyncio.Lock] = {}
         self._workers: list[asyncio.Task[Any]] = []
         self.control_identity = uuid4().hex
         self.stop_receipts: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def live_progress_snapshot(
+        self,
+        workspace: str,
+        page_id: str,
+        *,
+        generation_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """读取活跃任务或刚结束同代次任务的实时阶段与输出尾流快照。"""
+        key = (workspace, page_id)
+        job = self._jobs.get(key)
+        if job is not None:
+            return job.progress.snapshot()
+        recent = self._recent_progress.get(key)
+        if recent is not None and (generation_id is None or recent[0] == generation_id):
+            return dict(recent[1])
+        return None
+
+    def _record_recent_progress(self, key: tuple[str, str], job: _Generation) -> None:
+        """缓存刚结束任务的最终进度快照并限制总容量，避免长时运行内存膨胀。"""
+        self._recent_progress[key] = (job.id, job.progress.snapshot())
+        if len(self._recent_progress) > 64:
+            oldest = next(iter(self._recent_progress))
+            self._recent_progress.pop(oldest, None)
 
     def _lock_for(self, workspace: str) -> asyncio.Lock:
         """串行化同工作区清单与设计稿提交。"""
@@ -160,6 +187,7 @@ class UiDesignGenerationPool:
                 if self._jobs.get(key) is not job:
                     continue
                 job.active = True
+                job.progress.set_stage("generating", "已领取任务，正在准备模型请求")
                 logger.info("ui_design_generation.started generationId=%s pageId=%s workspace=%s", job.id, task.page_id, task.workspace)
                 async with self._lock_for(task.workspace):
                     if not job.cancelled.is_set():
@@ -167,8 +195,9 @@ class UiDesignGenerationPool:
                 if not job.cancelled.is_set():
                     await self._process(job)
             except UiDesignGenerationCancelled:
-                pass
+                job.progress.set_stage("cancelled", "用户已停止本次生成")
             except Exception as exc:
+                job.progress.set_stage("failed", "设计稿生成失败")
                 logger.exception("ui_design_pool_worker_failed generation_id=%s", job.id)
                 async with self._lock_for(task.workspace):
                     if not job.cancelled.is_set():
@@ -181,22 +210,28 @@ class UiDesignGenerationPool:
                     if self._jobs.get(key) is job:
                         async with self._lock_for(task.workspace):
                             if job.cancelled.is_set() and task.workspace not in self._deleting_workspaces:
+                                job.progress.set_stage("cancelled", "用户已停止本次生成")
                                 self._commit(job, self._entry(job, "cancelled", "用户已停止本次生成。"))
                 except Exception as exc:
                     job.failure = exc
                     logger.exception("ui_design_stop_persistence_failed generation_id=%s", job.id)
                 finally:
                     if self._jobs.get(key) is job:
+                        self._record_recent_progress(key, job)
                         self._jobs.pop(key, None)
                     logger.info("ui_design_generation.exited generationId=%s pageId=%s cancelled=%s", job.id, task.page_id, job.cancelled.is_set())
                     job.done.set()
                     self._queue.task_done()
 
     async def _process(self, job: _Generation) -> None:
-        """逐任务绑定模型取消身份，并等待同步线程完成后才能收口。"""
+        """逐任务绑定模型取消身份与实时进度，并等待同步线程完成后才能收口。"""
+        def _run_entry() -> dict[str, Any]:
+            """在工作线程内绑定进度记录器，持续捕获模型流式输出和修复轮次。"""
+            with bind_ui_design_live_progress(job.progress):
+                return generate_page_entry(job.task, should_cancel=job.cancelled.is_set)
+
         with bind_run_workers(job.id, job.task.workspace), bind_model_action_run(job.id):
-            future = asyncio.create_task(asyncio.to_thread(
-                generate_page_entry, job.task, should_cancel=job.cancelled.is_set))
+            future = asyncio.create_task(asyncio.to_thread(_run_entry))
             try:
                 entry = await asyncio.shield(future)
             except asyncio.CancelledError:
@@ -207,7 +242,13 @@ class UiDesignGenerationPool:
         async with self._lock_for(job.task.workspace):
             if job.cancelled.is_set():
                 raise UiDesignGenerationCancelled("页面设计生成已取消。")
+            if entry.get("status") == "confirmed":
+                job.progress.set_stage("persisting", "校验通过，正在写入设计稿")
             self._commit(job, entry)
+            if entry.get("status") == "confirmed":
+                job.progress.set_stage("completed", "设计稿已生成")
+            elif entry.get("status") == "generation_failed":
+                job.progress.set_stage("failed", "设计稿生成失败")
 
     def _request_cancel(self, job: _Generation) -> None:
         """永久撤销此代任务，并在模型 HTTP 字节流边界中断响应。"""

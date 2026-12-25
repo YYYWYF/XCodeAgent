@@ -2,7 +2,7 @@ import { state, safe } from '../state.js';
 import { action, aiEditButton } from '../components/video-common.js';
 import { artifactHeader, emptyState, sectionHeading } from '../components/artifact-detail.js';
 import { designProgressStrip, designStepActions } from '../components/design-guide.js';
-import { designProgress, progressLabels, designState, stagePages, pageDescription } from '../data/artifacts.js';
+import { artifactPath, designProgress, progressLabels, designState, stagePages, pageDescription } from '../data/artifacts.js';
 import { designInput, referenceFiles, selectedBasis, templates } from '../design-actions.js';
 import { pageSpecTable } from './video-design.js';
 import { branchProfile } from '../../showcase/branch-profile.js';
@@ -128,13 +128,13 @@ function designPreview(page) {
       `<section class="portal-section"><h3>${safe(info.functions[index-1]?.label || page.name)}</h3><article>${safe(text)}</article></section>`).join('')}</div>`;
   return `<section class="artifact-section" aria-label="设计稿预览">
     ${result.feedback ? `<p class="muted">本次调整 · ${safe(result.feedback)}</p>` : ''}
-    <div class="design-preview layout-${layout}">${body}</div></section>`;
+    <div class="design-preview layout-${layout}${result.boldTitle ? ' emphasize-title' : ''}">${body}</div></section>`;
 }
 
 // 需求确认后直接打开所有页面的设计清单，左侧导航和表格行共同控制下方详情。
 export function designWorkspace(page) {
   const pages = stagePages(state);
-  const header = artifactHeader({ crumbs:['设计阶段','UI 设计稿'], glyph:'image', title:'UI 设计稿',
+  const header = artifactHeader({ crumbs:artifactPath(state,'designs'), glyph:'image', title:'UI 设计稿',
     actions:(state.designStep ? '<button type="button" data-node="doc:requirement">查看需求文档</button>' : '') + designStepActions() });
   const description = `<section class="artifact-section">${sectionHeading('page',safe(page.name) + ' · 页面说明')}${pageSpecTable(page)}</section>`;
   return `${header}${designProgressStrip()}<section class="artifact-section">
@@ -145,16 +145,18 @@ export function designWorkspace(page) {
 // 设计稿详情只展示预览和核对入口，生成配置及阶段推进留在清单。
 export function designView(page) {
   const key = 'page:' + page.id;
-  const parent = state.phase === 0 ? {label:'设计稿清单',node:key}
+  const parent = state.reached >= 2 ? {label:'页面',node:key}
+    : state.phase === 0 ? {label:'设计稿清单',node:key}
     : state.dataJourney?.confirmed ? {label:'页面概览',node:key} : {label:'技术规划',node:'doc:technical'};
   const result = state.designResults[page.id];
   const generated = result && !result.skipped;
-  let actions = '';
-  if (generated && result.mode === 'reference') {
-    actions += `<button type="button" data-node="material:${safe(result.key)}">查看参考材料</button>`;
-  }
-  if (generated && state.designStep) actions += aiEditButton(key);
-  const head = artifactHeader({crumbs:[parent,'UI 设计稿'],glyph:'image',title:safe(page.name),
-    tag:result?.skipped ? '已跳过' : progressLabels[designProgress(state,page)],actions});
-  return head + (generated ? designPreview(page) : emptyState('此页面尚无设计稿。'));
+  const source = generated && result.mode === 'reference'
+    ? referenceFiles().find(file => file.key === result.key) : null;
+  const meta = source
+    ? `参考材料 <button type="button" class="req-link design-source-link" data-node="material:${safe(source.key)}">${safe(source.name)}</button>` : '';
+  const actions = generated && state.designStep ? aiEditButton('design:' + page.id) : '';
+  const crumbs = state.reached >= 2 ? [...artifactPath(state,key,'pages'),'UI 设计稿']
+    : artifactPath(state,key,'designs');
+  const head = artifactHeader({crumbs,glyph:'image',title:safe(page.name),back:parent,meta,actions});
+  return head + (generated ? designPreview(page) : emptyState(result?.skipped ? '此页面已跳过设计稿生成。' : '此页面尚无设计稿。'));
 }

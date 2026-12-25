@@ -1,9 +1,9 @@
 import { state, safe } from '../state.js';
-import { apiBindingReady, contractContext, contractProgress, sourceKindLabels, sourceLabel, sourceVerification } from '../data/data-journey.js';
-import { artifactHeader, emptyState, factList, sectionHeading } from '../components/artifact-detail.js';
-import { action, agentHeader } from '../components/video-common.js';
-import { clarificationFormCard } from '../components/requirement-review.js';
-import { progressLabels } from '../data/artifacts.js';
+import { apiBindingReady, contractContext, contractProgress, missingPlanContext, sourceKindLabels, sourceLabel, sourceVerification } from '../data/data-journey.js';
+import { artifactHeader, backButton, emptyState, factList, sectionHeading } from '../components/artifact-detail.js';
+import { action, agentHeader, aiEditButton } from '../components/video-common.js';
+import { clarificationFormCard, nextStepCard } from '../components/requirement-review.js';
+import { artifactPath, progressLabels, contractParent } from '../data/artifacts.js';
 import { nextContract, pendingContractQuestion } from '../contract-actions.js';
 import { portalNewsDeleteContext } from '../../showcase/portal-news.js';
 
@@ -59,30 +59,38 @@ export function contractDetail(api) {
   const chatAttrs = `${attrs} aria-expanded="${state.drawer?.type === 'chat' && state.drawer.key === 'contract:' + api.id}"`;
   const pending = pendingContractQuestion(context);
   const ready = apiBindingReady(state,row);
-  const parent = editing ? {label:'契约清单',action:'contract-list',id:api.id}
+  const merged = state.reached >= 2;
+  const parent = merged ? {label:journey.config.backend ? '接口' : '页面',node:contractParent(state,api)}
+    : editing ? {label:'契约清单',action:'contract-list',id:api.id}
     : {label:'技术规划',node:'doc:technical'};
-  let next = '';
+  let next = merged ? aiEditButton('contract:' + api.id) : '';
+  let back = journey.requirementChange ? undefined : parent;
   if (editing) {
     if (stale) {
+      if (!ready) back = undefined;
       next = ready ? action('重新生成','contract-generate',attrs + ' class="primary"')
-        : action('返回清单配置来源','contract-list',attrs + ' class="primary"');
+        : backButton({label:'清单配置来源',action:'contract-list',id:api.id});
     } else if (progress === 'done') {
-      next = action('AI 对话修改','contract-open',chatAttrs);
+      next = action('AI 修改契约','contract-open',chatAttrs);
       const following = nextContract(api);
       if (following) next += action(`生成下一条「${safe(following.name)}」→`,'contract-generate',
         `data-id="${safe(following.id)}" class="primary"`);
       else {
         const blocked = journey.apiInventory.find(item => contractProgress(state,item) !== 'done');
-        if (blocked) next += action('返回清单配置来源','contract-list',
-          `data-id="${safe(blocked.id)}" class="primary"`);
+        if (blocked) {
+          back = undefined;
+          next += backButton({label:'清单配置来源',action:'contract-list',id:blocked.id});
+        }
       }
     } else if (pending) {
       next = action(pending === 'context' ? '补充上下文' : '继续澄清','contract-open',chatAttrs + ' class="primary"');
     }
   }
   const viewChange = journey.requirementChange ? '<button type="button" class="primary" data-node="doc:requirement">核对需求变更</button>' : '';
-  const header = artifactHeader({crumbs:[parent,page?.name || 'API 契约'],glyph:'api',title:safe(api.name),
-    tag:progressLabels[progress],actions:viewChange + next});
+  const crumbs = merged ? [...artifactPath(state,contractParent(state,api)),'API 契约']
+    : artifactPath(state,'contract:' + api.id);
+  const header = artifactHeader({crumbs,glyph:'api',title:safe(api.name),
+    back,actions:viewChange + next});
   // 在资源名称前标明存量表或外部 API，便于在契约内直接核对来源。
   const reference = result?.sources[0] || source;
   const label = sourceLabel(reference) || '未选择';
@@ -147,6 +155,11 @@ export function contractChat(key) {
       <p class="req-question-context">${safe(explanation)}</p></article>`;
     return {card,disabled:!ready,draft:answer};
   }
-  return {card:'',disabled:!editable || !done || !ready};
+  // 只有全部契约完成且技术规划可以生成时，才在输入框上方提示推进。
+  const total = journey.apiInventory.length;
+  const summary = editable && done && !missingPlanContext(state)
+    ? nextStepCard({label:'API 契约全部就绪', summary:`API 契约已完成 ${total} / ${total}`,
+      next:'技术规划', button:'生成技术规划', command:'data-generate'}) : '';
+  return {summary,disabled:!editable || !done || !ready};
 }
 

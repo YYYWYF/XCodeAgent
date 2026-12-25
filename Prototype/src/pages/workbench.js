@@ -41,7 +41,7 @@ function artifactCenter() {
   if (!artifact) return stageOverview();
   if (kind === 'contract') return contractDetail(artifact);
   if (state.paneView === 'design') return designView(artifact);
-  if (kind === 'page' && state.phase === 0) return designWorkspace(artifact);
+  if (kind === 'page' && state.phase === 0 && state.reached < 2) return designWorkspace(artifact);
   if (state.paneView === 'debug') return apiDebugCenter();
   return kind === 'page' ? pageDetail(artifact) : apiDetail(artifact);
 }

@@ -1,4 +1,4 @@
-import { sampleRequirements } from './requirement-case.js';
+import { sampleMaterials, sampleRequirements } from './requirement-case.js';
 import { externalResourceId, operationConfig } from '../src/data/external-api.js';
 import { buildContract, contractContext, createDataJourney, draftDataPlan } from '../src/data/data-journey.js';
 import { settleTechConfig } from '../src/data/tech-config.js';
@@ -169,7 +169,7 @@ export function completedDemo(project) {
   const journey = createDataJourney(primaryColor);
   const demo = {
     ...blankProjectState(), ...project, ...showcaseProjectData(journey), dataJourney:journey, hasProject:true,
-    requirementImport:{sections:structuredClone(sampleRequirements), materials:{},questions:[],answers:{},references:{},answerDrafts:{}},
+    requirementImport:{sections:structuredClone(sampleRequirements), materials:structuredClone(sampleMaterials),questions:[],answers:{},references:{},answerDrafts:{}},
     repoUrl,
     phase: 5, reached: 5, designStep: 1,
     designResults: { about:{mode:'reference',key:'html:0',name:'苏州分行门户原型.zip'}, home:{ mode:'template', key:'tabsTable', name:'多标签页表格' } },

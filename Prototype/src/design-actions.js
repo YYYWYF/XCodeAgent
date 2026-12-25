@@ -111,10 +111,10 @@ export function handleDesignAction(name, button, render) {
       if (!basis) { toast('请先选择模板或参考材料。'); return true; }
       state.designResults[id] = { ...input, name:basis.name };
       delete state.designInputs[id];
-      const key = 'page:' + id;
-      state.artifact = key;
+      state.artifact = 'page:' + id;
       state.drawer = null;
-      addChat(state,key,
+      // 清单选中页面，生成和重新生成的消息只归属该页的设计稿。
+      addChat(state,'design:' + id,
         { role:'user', text:`根据「${basis.name}」${previous ? '重新生成' : '生成'}${page.name}设计稿。` },
         { role:'agent', text:`${page.name}设计稿已生成，可以查看预览或继续调整。` });
       break;

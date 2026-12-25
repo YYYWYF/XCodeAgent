@@ -2,7 +2,7 @@ import { state, safe } from '../state.js';
 import { icon } from '../components/icons.js';
 import { action, aiEditButton } from '../components/video-common.js';
 import { artifactHeader, factList, nextBanner, progressSection, sectionHeading, stepBlock } from '../components/artifact-detail.js';
-import { designState } from '../data/artifacts.js';
+import { artifactPath, designState } from '../data/artifacts.js';
 import { pageContracts, developmentEndpoints, developmentFiles, developmentOrderHint, developmentProgress, developmentStep, developmentStepName, developmentTasks, endpointMappingFields, endpointSourceReady, mappingDraftOf, pendingDevelopmentTargets } from '../data/development-data.js';
 import { sourceKindLabels, sourceLabel } from '../data/data-journey.js';
 import { orchestrationOf } from '../data/orchestration.js';
@@ -105,6 +105,7 @@ export function pageDetail(page) {
   const endpoints = pageContracts(state,page.name);
   const direct = !state.dataJourney.config.backend;
   const contracts = direct ? endpoints.map(api => {
+    if (state.reached >= 2) return `<button class="related-api" data-node="contract:${safe(api.id)}">${icon('api')}<strong>${safe(api.name)}</strong><span>查看 API 契约 →</span></button>`;
     const planned = api.sources[0]?.kind === 'planned';
     return `<details class="data-resource"><summary>${safe(api.name)}　<code>${safe(api.method)} ${safe(api.path)}</code>${planned ? ` <span class="tag">${sourceKindLabels.planned}</span>` : ''}</summary><p>请求参数　${safe(api.input)}</p><p>响应字段　${safe(api.output)}</p>${planned ? `<p class="hint">${safe(api.logic)}</p>` : ''}</details>`;
   }).join('') : relatedApis(endpoints);
@@ -112,17 +113,18 @@ export function pageDetail(page) {
   const spec = `<section class="artifact-section">${sectionHeading('page', '页面说明')}${pageSpecTable(page)}</section>`;
   let actions = '';
   let body = '';
-  if (state.phase === 1) {
-    actions = designed ? '<button type="button" data-pane-view="design">查看设计稿</button>' : '';
+  const viewDesign = designed ? '<button type="button" data-pane-view="design">查看 UI 设计稿</button>' : '';
+  if (state.phase < 2) {
+    actions = viewDesign;
     body = spec + related;
   } else {
-    actions = `${done ? '<span class="tag tag-ok">已完成</span>' : ''}${aiEditButton(key)}${designed ? '<button type="button" data-pane-view="design">查看设计稿</button>' : ''}${refreshButton()}`;
+    actions = `${viewDesign}${aiEditButton(key)}${refreshButton()}`;
     // 开发完成后的下一步提示只在开发阶段出现；测试及之后的阶段不再引导开发或返回测试。
     body = `${done && state.phase === 2 ? developmentHandoff() : ''}`
       + progressSection('开发进度', developmentProgress(state, page.name, 'page'), { block: developmentBlock(page.name, 'page', key, step) })
       + (done || ['testing','tested'].includes(step) ? tasksSection(page.name, 'page') : '') + spec + related;
   }
-  return artifactHeader({ crumbs: ['页面', page.name], glyph: 'page', title: safe(page.name), tag: '新增', meta: safe(page.path) + (page.dynamic ? ' · 动态页面' : ' · 静态页面'), actions }) + body;
+  return artifactHeader({ crumbs: artifactPath(state,key,'pages'), glyph: 'page', title: safe(page.name), meta: safe(page.path) + (page.dynamic ? ' · 动态页面' : ' · 静态页面'), actions }) + body;
 }
 
 // 接口产物详情：开发阶段先展示开发进度、当前步骤和开发任务，API 功能作为参考信息排在后面。
@@ -139,9 +141,10 @@ export function apiDetail(api) {
   const mapped = side => fields.filter(field => field.side === side && draft?.fieldMappings?.[field.key]).length;
   const developing = state.phase >= 2 && planned;
   const operation = source?.kind === 'feed' ? '调用外部 API' : `${methodVerbs[api.method] || '数据操作'} · ${sourceKindLabels[source?.kind] || '待确定'}`;
+  const viewContract = `<button type="button" data-node="contract:${safe(api.id)}">查看 API 契约</button>`;
   const actions = developing
-    ? `${done ? '<span class="tag tag-ok">已完成</span>' : ''}${aiEditButton(key)}${custom || !step && !done || step === 'mapping' ? '' : action('打开字段映射', 'open-mapping')}${refreshButton()}`
-    : '<button type="button" data-node="doc:technical">查看技术规划</button>';
+    ? `${viewContract}${aiEditButton(key)}${custom || !step && !done || step === 'mapping' ? '' : action('打开字段映射', 'open-mapping')}${refreshButton()}`
+    : viewContract;
   let body = `<section class="artifact-section">${sectionHeading('api', 'API 功能')}<div class="simple-card fact-card"><p>${safe(api.purpose || '暂无功能描述')}</p>${factList([
     ['所属页面', safe(api.page || '—')],
     ...(planned ? [['接口', `<code>${safe(api.method)} ${safe(api.path)}</code>`], ['请求参数', `<code>${safe(api.input)}</code>`], ['响应字段', `<code>${safe(api.output)}</code>`]] : [['接口', '契约随技术规划生成']]),
@@ -154,5 +157,5 @@ export function apiDetail(api) {
       + progressSection('开发进度', developmentProgress(state, api.name, 'api'), { block: developmentBlock(api.name, 'api', key, step) })
       + (done || ['testing','tested','debugging'].includes(step) ? tasksSection(api.name, 'api') : '') + body;
   }
-  return artifactHeader({ crumbs: ['接口', ...([api.page].filter(Boolean)), api.name], glyph: 'api', title: safe(api.name), tag: '新增', meta: planned ? `<code>${safe(api.method)} ${safe(api.path)}</code>` : '', actions }) + body;
+  return artifactHeader({ crumbs: artifactPath(state,key), glyph: 'api', title: safe(api.name), meta: planned ? `<code>${safe(api.method)} ${safe(api.path)}</code>` : '', actions }) + body;
 }

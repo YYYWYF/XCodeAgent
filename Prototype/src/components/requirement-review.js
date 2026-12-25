@@ -79,7 +79,7 @@ export function submitClarification(form, render) {
   // 文档仍定位到本次改动，键盘焦点留在对话内。最终确认需单独操作，避免连续回车直接提交文档。
   const nextForm = document.querySelector('#design-clarification-form');
   const focusTarget = nextForm?.querySelector('input:checked') || nextForm?.querySelector('input')
-    || document.querySelector('.req-document-confirmation');
+    || document.querySelector('.drawer-step-summary');
   focusTarget?.focus({ preventScroll:true });
 }
 
@@ -89,19 +89,29 @@ export function chatMessages(log = [], phase = state.phase) {
     : `${agentHeader(phase)}${entry.question ? answeredClarificationCard(entry.question) : `<p class="agent-reply">${safe(entry.text)}</p>`}`).join('');
 }
 
-// 对话末尾只放当前可操作的卡片，历史消息中不保留可重复提交的确认按钮。
+// 在消息区保留澄清历史及当前需要回答的问题。
 export function requirementChat() {
   const review = state.requirementImport;
   const current = unresolvedQuestions(review)[0];
   const history = chatMessages(chatLog(state, docKey), 0);
-  if (current) return history + clarificationCard(review, current);
-  if (!inClarificationDrawer()) return history;
+  return current ? history + clarificationCard(review, current) : history;
+}
+
+// 澄清完成后，在输入框上方提示确认需求文档。
+export function requirementNextStep() {
+  if (!inClarificationDrawer() || unresolvedCount()) return '';
   const next = state.dataJourney?.config.frontend === false ? '计划阶段' : 'UI 设计稿';
-  return `${history}${agentHeader(0)}
-    <article class="req-agent-question-card req-document-confirmation" tabindex="-1" aria-label="需求文档待确认">
-      <h3>${review.questions.length} 项澄清已完成，需求文档已更新。</h3>
-      <div class="req-clarification-actions"><span class="muted">下一步 · ${next}</span>${action('确认需求文档', 'requirement-confirm', 'class="primary"')}</div>
-    </article>`;
+  return nextStepCard({label:'需求文档待确认',
+    summary:`${state.requirementImport.questions.length} 项澄清已完成，需求文档已更新。`,
+    next, button:'确认需求文档', command:'requirement-confirm'});
+}
+
+// 在输入框上方沿用澄清卡的样式，提示已就绪的下一步操作。
+export function nextStepCard({label, summary, next, button, command}) {
+  return `<section class="req-agent-question-card drawer-step-summary" tabindex="-1" aria-label="${safe(label)}">
+    <h3>${safe(summary)}</h3>
+    <div class="req-clarification-actions"><span class="muted">下一步 · ${safe(next)}</span>${action(safe(button), command, 'class="primary"')}</div>
+  </section>`;
 }
 
 // 按回答时的原文快照保留历史问题卡，用户回复作为独立对话消息显示。
@@ -286,7 +296,7 @@ function requirementRevisionText(body, {before,after}) {
 
 // 标注来源和人工修订，同一页可直接补充操作。
 function requirementItem(item, review, editable) {
-  const change = state.dataJourney?.requirementChange;
+  const change = state.revisionReview || state.dataJourney?.requirementChange;
   const revision = state.section === '页面' && change?.itemId === item.id ? change : null;
   const question = editable && unresolvedQuestions(review).find(entry => entry.item === item.id);
   const source = review.materials[item.source];

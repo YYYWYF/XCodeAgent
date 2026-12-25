@@ -35,7 +35,6 @@ from app.services.version_publish import (
     VersionPublishRequest,
     publish_version,
 )
-from app.services.version_effort_store import VersionEffortStore
 
 
 def _git(root: Path, *arguments: str) -> str:
@@ -302,13 +301,12 @@ class RepositoryBranchTests(unittest.TestCase):
             remote_head = _git(remote, "rev-parse", "refs/heads/v1_0")
             (root / "code.txt").write_text("local update\n", encoding="utf-8")
             request = _publish_request(root, "本地修改")
-            store = VersionEffortStore(base / "effort.sqlite3")
             with patch("app.services.version_publish.build_authenticated_remote_url", return_value=str(remote)):
                 with self.assertRaisesRegex(VersionPublishConflictError, "本地提交已保留"):
-                    publish_version(request, effort_store=store)
+                    publish_version(request)
                 local_head = _git(root, "rev-parse", "HEAD")
                 with self.assertRaises(VersionPublishError):
-                    publish_version(request, effort_store=store)
+                    publish_version(request)
                 self.assertEqual(_git(root, "rev-parse", "HEAD"), local_head)
             self.assertEqual(_git(remote, "rev-parse", "refs/heads/v1_0"), remote_head)
             self.assertNotEqual(local_head, remote_head)
@@ -324,10 +322,9 @@ class RepositoryBranchTests(unittest.TestCase):
             _git(root, "push", str(remote), "HEAD:refs/heads/v1_0")
             (root / "code.txt").write_text("finished\n", encoding="utf-8")
             request = _publish_request(root, "完成迭代")
-            store = VersionEffortStore(base / "effort.sqlite3")
             with patch("app.services.version_publish.build_authenticated_remote_url", return_value=str(remote)):
-                result = publish_version(request, effort_store=store)
-                self.assertEqual(publish_version(request, effort_store=store).commit_sha, result.commit_sha)
+                result = publish_version(request)
+                self.assertEqual(publish_version(request).commit_sha, result.commit_sha)
             self.assertEqual(_git(remote, "rev-parse", "refs/heads/v1_0"), result.commit_sha)
 
 

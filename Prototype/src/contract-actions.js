@@ -84,11 +84,16 @@ function generateContract(context, instruction, render, initial = false) {
       : size ? `契约已更新，每页默认返回 ${size} 条。`
       : instruction ? '已将补充说明写入契约。' : '契约已生成。';
     if (!initial) addChat(state,key,{role:'agent',text});
-    if (completingContext) state.drawer = null;
+    if (completingContext) {
+      const allDone = journey.apiInventory.every(item => contractProgress(state,item) === 'done');
+      if (!allDone) state.drawer = null;
+    }
   }
   render();
-  if (completingContext && !state.drawer) {
-    document.querySelector('.artifact-header [data-action="contract-open"]')?.focus();
+  if (completingContext) {
+    const continuation = document.querySelector('.artifact-drawer [data-action="data-generate"]')
+      || document.querySelector('.artifact-drawer #message');
+    (continuation || document.querySelector('.artifact-header [data-action="contract-open"]'))?.focus();
   }
 }
 

@@ -26,6 +26,7 @@ import type {
 import { cx } from '../../utils'
 import { useUiDesignPagesWithCode } from '../../hooks/useUiDesignPagesWithCode'
 import { useUiDesignCancellation } from '../../hooks/useUiDesignCancellation'
+import { useUiDesignLiveProgress } from '../../hooks/useUiDesignLiveProgress'
 import { shouldSettleAdjust } from '../../service/uiDesignAdjustSettlement'
 import { planningWorkflowPhase } from '../../service/applicationPlanningWorkflowState'
 import { parseDesignMentions } from '../../service/designMention'
@@ -43,6 +44,7 @@ import { getAvailableTemplates } from '../../service/templateService'
 import UiDesignTemplatePicker from './UiDesignTemplatePicker'
 import UiDesignFeedback from './UiDesignFeedback'
 import UiDesignArtifactTable from './UiDesignArtifactTable'
+import UiDesignLiveProgressCard from './UiDesignLiveProgressCard'
 import { UiDesignScreenshotReferenceBadge, UiDesignScreenshotReferences } from '../RequirementDescriptionEditor/ScreenshotReferences'
 import { RequirementMaterialReferencesContext } from '../../service/requirementMaterials'
 import './UiDesignConfirmationPanel.less'
@@ -875,6 +877,21 @@ export default function UiDesignConfirmationPanel({
 
   const artifactPageGenerating = Boolean(artifactPageId && selectedArtifactPage &&
     (actingSet.has(artifactPageId) || isPageGenerating(selectedArtifactPage)))
+  const previewedPage = useMemo(() => {
+    if (!previewVisible || pages.length === 0) return undefined
+    const targetId = artifactPageId || activePageId
+    const found = pages.find((item, index) => (item.pageId || `page-${index + 1}`) === targetId)
+    return found ?? (artifactPageId ? undefined : pages[0])
+  }, [activePageId, artifactPageId, pages, previewVisible])
+  const previewedPageId = previewedPage?.pageId || ''
+  const previewedPageGenerating = Boolean(
+    previewedPage &&
+    previewedPageId &&
+    !isPageDeleted(previewedPage) &&
+    (actingSet.has(previewedPageId) || isPageGenerating(previewedPage))
+  )
+  // 仅当当前正在浏览的单页处于活跃生成态时订阅后台池 AG-UI 实时阶段与模型尾流。
+  const liveProgress = useUiDesignLiveProgress(workspaceRoot, previewedPageId, previewedPageGenerating)
 
   if (!clarification && !sourcePages) return null
 
@@ -1194,10 +1211,7 @@ export default function UiDesignConfirmationPanel({
                           </div>
                         ) : generating ? (
                           <div className={cx('ui-design-card-loading')}>
-                            <Spin />
-                            <span className={cx('ui-design-card-loading-text')}>
-                              正在生成设计稿…
-                            </span>
+                            <UiDesignLiveProgressCard progress={liveProgress} />
                           </div>
                         ) : page.status === 'generation_failed' || page.status === 'cancelled' ? (
                           <div className={cx('ui-design-card-empty', page.status === 'generation_failed' ? 'is-failed' : 'is-cancelled')}>

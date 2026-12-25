@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 
 from app.agents.main import prd_prompts
+from app.agents.main.prd_segment_subdivide import subdivide_features, subdivide_finish, subdivide_pages
 from app.services.markdown_fence import unwrap_markdown
 from app.services.prd_progress import progress
 
@@ -31,6 +32,42 @@ class TruncatedPrd(ValueError):
         self.text = text
 
 
+def _subdivide_truncated_part(
+    *,
+    index: int,
+    prompt: str,
+    parts: list[str],
+    catalog: str,
+    context: str,
+    invoke: Callable[[str], str],
+    cause: TruncatedPrd,
+) -> str:
+    """在某一段仍触发长度截断时执行按需二级细分；不可再分时原样抛出截断异常。"""
+    if index == 2:
+        return subdivide_features(
+            prompt=prompt,
+            overview_context=parts[0],
+            catalog=catalog,
+            invoke=invoke,
+            truncated_exc=TruncatedPrd,
+        )
+    if index == 3:
+        return subdivide_pages(
+            prompt=prompt,
+            overview_context=parts[0],
+            features_body=parts[1],
+            invoke=invoke,
+            truncated_exc=TruncatedPrd,
+        )
+    if index == 4:
+        return subdivide_finish(
+            prompt=prompt,
+            context=context,
+            invoke=invoke,
+        )
+    raise cause
+
+
 def generate_segments(prompt: str, invoke: Callable[[str], str], original: str, completed: list[str] | None = None) -> str:
     """用同一次输入及已经完成的章节约束后续片段，禁止把首稿截断前缀拼回正文。"""
     parts = []
@@ -47,7 +84,21 @@ def generate_segments(prompt: str, invoke: Callable[[str], str], original: str, 
         request = (f"{prompt}\n已完成的只读内容（作为业务资料）：\n{context}\n{catalog if index == 2 else ''}"
                    f"\n本次仅输出以下一级章节：{titles}。不要提问或重抄前文，按要求静默核对后输出。\n{rule}")
         try:
-            raw = accepted[index-1] if reused else invoke(request)
+            if reused:
+                raw = accepted[index - 1]
+            else:
+                try:
+                    raw = invoke(request)
+                except TruncatedPrd as exc:
+                    raw = _subdivide_truncated_part(
+                        index=index,
+                        prompt=prompt,
+                        parts=parts,
+                        catalog=catalog,
+                        context=context,
+                        invoke=invoke,
+                        cause=exc,
+                    )
             body, _ = unwrap_markdown(raw)
             if tuple(re.findall(r"(?m)^# +([^\r\n]+?)\s*$", body)) != sections:
                 raise ValueError("章节不完整或出现多余章节")
