@@ -180,6 +180,35 @@ class PrdGenerationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("需要明确的 ID", self.stream.call_args.args[0])
         self.assertEqual(self.stream.call_count, 2)
 
+    def test_streams_model_thinking_without_polluting_prd_markdown(self):
+        """需求生成流式收到思考块时推送思考过程事件且绝不把思考正文混入需求文档。"""
+        from langchain_core.messages import AIMessageChunk
+        from app.agents.main.merged_prd import generate_prd
+        from app.agents.messages import extract_chunk_thinking_text
+
+        anthropic_chunk = AIMessageChunk(content=[{"type": "thinking", "thinking": "先梳理业务参与者"}])
+        openai_chunk = AIMessageChunk(content="", additional_kwargs={"reasoning_content": "再规划页面操作"})
+        text_chunk = AIMessageChunk(content=[{"type": "text", "text": "# 产品概述\n正文内容"}])
+        self.assertEqual(extract_chunk_thinking_text(anthropic_chunk), "先梳理业务参与者")
+        self.assertEqual(extract_chunk_thinking_text(openai_chunk), "再规划页面操作")
+        self.assertEqual(extract_chunk_thinking_text(text_chunk), "")
+
+        emitted: list[tuple[str, str, bool]] = []
+        self.stream.return_value = [anthropic_chunk, openai_chunk, text_chunk]
+        with patch(
+            "app.agents.main.merged_prd.emit_prd_output",
+            side_effect=lambda kind="thinking", text="", *, done=False: emitted.append((kind, text, done)),
+        ):
+            doc, clarification = generate_prd("做一个账本", "", 0, lambda _t: None, allow_questions=True)
+        self.assertEqual(clarification, {})
+        self.assertEqual(doc, "# 产品概述\n正文内容")
+        combined_thinking = "".join(text for kind, text, _ in emitted if kind == "thinking")
+        combined_output = "".join(text for kind, text, _ in emitted if kind == "output")
+        self.assertIn("先梳理业务参与者", combined_thinking)
+        self.assertIn("再规划页面操作", combined_thinking)
+        self.assertEqual(combined_output, "# 产品概述\n正文内容")
+        self.assertTrue(any(done for _, _, done in emitted))
+
     async def resume(self, state):
         """从实际的节点继续入口取回输入，仅隔离外部运行记录。"""
         facts = PlanningRecoveryFacts(values=state, node="requirements", snapshot=None, origin="checkpoint")

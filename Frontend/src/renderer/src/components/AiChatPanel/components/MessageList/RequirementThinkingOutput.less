@@ -1,0 +1,100 @@
+// 需求文档思考过程头部：轻巧活泼的脉冲光点与轮播文案，兼容明暗主题与减少动效偏好。
+.@{class-prefix}-requirement-thinking-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--wb-text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  .anticon {
+    color: var(--wb-accent);
+    font-size: 14px;
+  }
+}
+
+.@{class-prefix}-requirement-thinking-phrase {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--wb-accent-border);
+  background: var(--wb-canvas);
+  color: var(--wb-accent);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  animation: xa-thinking-phrase-in 0.35s ease both;
+
+  &.@{class-prefix}-done {
+    border-color: var(--wb-border);
+    background: transparent;
+    color: var(--wb-text-secondary);
+    font-weight: 400;
+    animation: none;
+  }
+}
+
+.@{class-prefix}-requirement-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+
+  > i {
+    display: block;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--wb-accent);
+    animation: xa-thinking-dot-bounce 1.2s ease-in-out infinite;
+  }
+  > i:nth-child(2) { animation-delay: 0.2s; }
+  > i:nth-child(3) { animation-delay: 0.4s; }
+}
+
+@keyframes xa-thinking-phrase-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes xa-thinking-dot-bounce {
+  0%, 80%, 100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2.5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .@{class-prefix}-requirement-thinking-phrase,
+  .@{class-prefix}-requirement-thinking-dots > i {
+    animation: none;
+  }
+}
+
+.@{class-prefix}-requirement-thinking-section + .@{class-prefix}-requirement-thinking-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--wb-border-strong);
+}
+
+.@{class-prefix}-requirement-thinking-section-label {
+  margin-bottom: 6px;
+  color: var(--wb-accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}

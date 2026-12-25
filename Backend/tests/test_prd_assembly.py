@@ -281,6 +281,18 @@ class AssemblyTests(TestCase):
         with self.assertRaisesRegex(ValueError, "不存在"):
             prepare_prd(self.root, assemble_prd(bad_jump, first=True))
 
+    def test_normalizes_hyphen_prefixed_numbered_combo_steps(self):
+        """首稿在 `- 组合操作` 下写成 `  - 1. 业务操作` / `  - 2. 页面跳转` 时自动规范为有序步骤并补齐步骤 ID。"""
+        mixed = MARKDOWN.replace(
+            "  1. 业务操作 `submit` 保存，失败保留输入\n  2. 页面跳转 `back` 仅成功后返回 → `list_page`",
+            "  - 1. 业务操作 保存，失败保留输入\n  - 2. 页面跳转 仅成功后返回 → `list_page`",
+        )
+        bundle = prepare_prd(self.root, assemble_prd(mixed, first=True))
+        form_page = next(p for p in bundle.plan["pages"] if p["pageId"] == "form_page")
+        save_action = next(a for a in form_page["actions"] if a["actionId"] == "save")
+        self.assertEqual(save_action["behavior"]["type"], "sequence")
+        self.assertEqual(len(save_action["behavior"]["steps"]), 2)
+
     def test_explicit_confirmation_and_named_navigation(self):
         """只转换明确的确认前置条件；导航按唯一页面名称定位，负向条件不被改成确认。"""
         raw = MARKDOWN.replace(

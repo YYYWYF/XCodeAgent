@@ -4,6 +4,7 @@ import type {
   WorkflowRunPayload
 } from '../typings'
 import { retainTechnicalPlanningOutput } from './technicalPlanningOutput'
+import { retainRequirementThinking } from './requirementThinkingOutput'
 
 /** 本轮界面作用域来自本机现场；阶段交接保留 checkpoint 中的原始作用域。 */
 export function planningWorkflowScope(workflow: WorkflowRunPayload | undefined, threadId = ''): string {
@@ -124,6 +125,7 @@ export function retainApplicationPlanningInterrupt(
   incoming: WorkflowRunPayload
 ): WorkflowRunPayload {
   incoming = retainTechnicalPlanningOutput(previous, incoming)
+  incoming = retainRequirementThinking(previous, incoming)
   const sameRun =
     previous?.threadId === incoming.threadId && previous?.runId === incoming.runId
   // 原生 checkpoint 确认门优先于 UI 预告，不能被此前预测的生成进度判作阶段回退。

@@ -276,12 +276,57 @@ def _relocate_page_lead_info(lines: list[str]) -> None:
         lines[insert_at:insert_at] = moved
 
 
+_COMBO_UNORDERED_STEP = re.compile(
+    r"^[ \t]+[-*+]\s+(?:\d+[.)]\s+)?(业务操作|页面跳转|操作|跳转)(\s+.+)"
+)
+
+
+def _normalize_combo_steps(lines: list[str]) -> None:
+    """将首稿 `- 组合操作` 下误写成无序或 `- 1.` 混合列表的子步骤规范为标准有序步骤 `  1. `。
+
+    仅当该组合操作的全部缩进子行都明确是 `业务操作`/`页面跳转`/`操作`/`跳转` 时转换，
+    保留原有顺序、标识、确认标记、跳转目标及行尾换行符不变。
+    """
+    in_pages = False
+    n = 0
+    while n < len(lines):
+        line = lines[n]
+        if line.startswith("# "):
+            in_pages = marker_label(line[2:]) == "页面规划"
+            n += 1
+            continue
+        if not in_pages or not line.startswith("- 组合操作 "):
+            n += 1
+            continue
+        j = n + 1
+        step_indices: list[int] = []
+        while j < len(lines):
+            raw = lines[j]
+            if not raw.strip():
+                j += 1
+                continue
+            if not raw[0].isspace():
+                break
+            step_indices.append(j)
+            j += 1
+        if step_indices and all(_COMBO_UNORDERED_STEP.match(lines[i].rstrip("\r\n")) for i in step_indices):
+            for order, idx in enumerate(step_indices, 1):
+                body = lines[idx].rstrip("\r\n")
+                nl = lines[idx][len(body):]
+                match = _COMBO_UNORDERED_STEP.match(body)
+                assert match is not None
+                kind = {"操作": "业务操作", "跳转": "页面跳转"}.get(match[1], match[1])
+                lines[idx] = f"  {order}. {kind}{match[2]}{nl}"
+        n = j
+
+
 def assemble_prd(text: str, *, first: bool = True, generic: bool = False) -> str:
     """从同稿唯一功能定义补充页内标题，限于结构位置消除 ID 加粗和有序步骤的排版差异。"""
     lines = text.splitlines(keepends=True)
     if first:
         _normalize_feature_acceptance(lines)
         _relocate_page_lead_info(lines)
+        _normalize_combo_steps(lines)
         catalog = prepare_catalog(lines, generic=generic)
         lines = expand_actions(lines, catalog)
     section, features, roles = "", {}, set()
@@ -362,7 +407,7 @@ def fix_known_format(text: str, issue: PrdFormatError) -> str:
             lines[start] = re.sub(rf"`{re.escape(issue.target)}`(?=[。.]?\s*$)", f"→ `{issue.target}`", row)
     elif issue.end > issue.line and "组合操作" in str(issue):
         block = lines[start:issue.end]
-        if all(re.match(r"^\s+[-*+]\s+(业务操作|页面跳转)", line) for line in block):
+        if all(re.match(r"^\s+[-*+]\s+(?:\d+[.)]\s+)?(业务操作|页面跳转)", line) for line in block):
             for i, row in enumerate(block):
-                lines[start+i] = re.sub(r"^(\s+)[-*+] ", rf"\g<1>{i+1}. ", row)
+                lines[start+i] = re.sub(r"^(\s+)[-*+]\s+(?:\d+[.)]\s+)?", rf"\g<1>{i+1}. ", row)
     return "".join(lines)

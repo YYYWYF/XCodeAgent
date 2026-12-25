@@ -172,6 +172,23 @@ class PrdRetryStrategyTest(TestCase):
             self.retry()
         self.model.invoke.assert_not_called()
 
+    def test_volatile_application_metadata_does_not_invalidate_retry_draft(self):
+        """仅 lastOpenedAt / configRevision / branches 镜像更新时不应误判为配置变化。"""
+        from langchain_core.messages import AIMessage
+        from app.agents.main.prd_retry import section_range
+
+        self.fail_page()
+        config = self.root / "application.json"
+        raw_cfg = json.loads(config.read_text(encoding="utf-8"))
+        raw_cfg["lastOpenedAt"] = 1798160399999
+        raw_cfg["configRevision"] = 2
+        raw_cfg["branches"] = [{"name": "v1_0", "createdAt": 1798160399999}]
+        config.write_text(json.dumps(raw_cfg, ensure_ascii=False), encoding="utf-8")
+        a, b = section_range(MARKDOWN, "页面规划")
+        self.model.invoke.return_value = AIMessage(content=MARKDOWN[a:b].strip())
+        self.assertFalse(self.retry()["requirements_confirmed"])
+        self.model.invoke.assert_called_once()
+
     def test_segments_survive_restart_and_verify_catalog(self):
         """前两段已完成时重启，重新校验目录但只向模型请求剩余两段。"""
         parts = segments()

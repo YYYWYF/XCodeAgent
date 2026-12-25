@@ -10,6 +10,7 @@ import type { WorkflowRunPayload } from '../../../../typings'
 import { cx } from '../../../../utils'
 import { planningWorkflowActivity, planningWorkflowPhase } from '../../../Welcome/planningWorkflowState'
 import { requirementGenerationProgress } from '../../../../service/requirementGenerationProgress'
+import RequirementThinkingOutput from './RequirementThinkingOutput'
 import TechnicalPlanningOutput from './TechnicalPlanningOutput'
 
 const { Text } = Typography
@@ -25,12 +26,18 @@ export default function PlanningWorkflowActivity({ workflow, outputEnded = false
   const progress = phase === 'requirements' && !outputEnded ? requirementGenerationProgress(workflow) : []
   const steps = phase === 'technical_planning' ? workflow?.technicalPlanningOutput : undefined
   const activity = outputEnded ? undefined : planningWorkflowActivity(workflow)
+  // 思考过程只在当前需求生成/失败活动卡存在时展示，进入待确认门后随活动卡一并收起。
+  const thinking =
+    activity && (phase === 'requirements' || phase === 'product_planning')
+      ? workflow?.requirementThinking
+      : undefined
+  const hasThinkingOutput = Boolean(thinking?.thinkingText || thinking?.outputText)
   if (!activity && !steps?.length) return null
 
   return (
     <section
       aria-live="polite"
-      className={cx('planning-workflow-activity', activity?.status, Boolean(steps?.length) && 'has-output')}
+      className={cx('planning-workflow-activity', activity?.status, Boolean(steps?.length || hasThinkingOutput) && 'has-output')}
     >
       <span className={cx('planning-workflow-activity-icon')} aria-hidden="true">
         {outputEnded ? (
@@ -60,6 +67,13 @@ export default function PlanningWorkflowActivity({ workflow, outputEnded = false
         ) : null}
       </div>
       {steps?.length ? <TechnicalPlanningOutput key={workflow?.runId} steps={steps} running={!outputEnded} /> : null}
+      {hasThinkingOutput ? (
+        <RequirementThinkingOutput
+          key={workflow?.runId}
+          thinking={thinking}
+          running={!outputEnded && activity?.status === 'running'}
+        />
+      ) : null}
     </section>
   )
 }

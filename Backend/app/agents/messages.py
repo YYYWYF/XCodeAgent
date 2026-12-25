@@ -121,3 +121,31 @@ def extract_candidate_text(content: Any) -> str:
         if isinstance(thought, str) and thought.strip():
             thoughts.append(thought)
     return "\n".join(thoughts) or primary
+
+
+def extract_chunk_thinking_text(chunk: Any) -> str:
+    """从 LangChain 流式 chunk 中提取思考/推理增量文本，不触碰可见正文。
+
+    兼容 Anthropic/GLM/Kimi 的 content block 列表（thinking / reasoning block）
+    以及 OpenAI 兼容协议的 additional_kwargs.reasoning_content / reasoning。
+    """
+
+    parts: list[str] = []
+    content = getattr(chunk, "content", None)
+    if isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            block_type = str(block.get("type") or "")
+            if block_type in {"thinking", "thinking_delta", "reasoning", "reasoning_delta"}:
+                piece = block.get("thinking") or block.get("reasoning") or block.get("text") or ""
+                if isinstance(piece, str) and piece:
+                    parts.append(piece)
+    extra = getattr(chunk, "additional_kwargs", None)
+    if isinstance(extra, dict):
+        for key in ("reasoning_content", "reasoning", "thinking"):
+            value = extra.get(key)
+            if isinstance(value, str) and value:
+                parts.append(value)
+                break
+    return "".join(parts)

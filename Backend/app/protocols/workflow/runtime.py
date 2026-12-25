@@ -2106,6 +2106,26 @@ def build_workflow_ag_ui_stream(
                             **output.model_dump(exclude_none=True),
                         }))
                         continue
+                    if event_type == "requirements.output":
+                        kind = str(progress.get("kind") or "thinking")
+                        if kind not in {"thinking", "output"}:
+                            continue
+                        text = progress.get("text")
+                        done = bool(progress.get("done"))
+                        if (isinstance(text, str) and text) or done:
+                            yield encoder.encode(
+                                CustomEvent(
+                                    name="requirements.output",
+                                    value={
+                                        "runId": run_id,
+                                        "threadId": thread_id,
+                                        "kind": kind,
+                                        **({"text": text} if isinstance(text, str) and text else {}),
+                                        **({"done": True} if done else {}),
+                                    },
+                                )
+                            )
+                        continue
                     if event_type == "llm.token":
                         if str(current_phase).startswith("technical_planning"):
                             token = progress.get("token")

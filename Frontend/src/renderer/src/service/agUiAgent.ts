@@ -12,6 +12,7 @@ import { createAgUiHttpAgent } from './authentication'
 import { parseRecoveryFailureDiagnostic } from './recoveryActionPlan'
 import { readWorkspaceToolActivity } from './workspaceToolActivity'
 import { appendTechnicalPlanningStep, retainTechnicalPlanningOutput } from './technicalPlanningOutput'
+import { appendRequirementThinking, retainRequirementThinking } from './requirementThinkingOutput'
 import { beginDevelopmentProcess, endDevelopmentProcess, receiveDevelopmentProcess, receiveDevelopmentTestProcess } from './developmentProcess'
 import type {
   ApplicationConfig,
@@ -714,6 +715,26 @@ export class AgUiChatSession {
             workflow = next
             // 正文只供手动展开查看，合并高频分片刷新；步骤变更仍立即交付完整内容。
             if (event.value?.kind === 'text') {
+              markdownUpdate ??= setTimeout(() => {
+                markdownUpdate = undefined
+                if (acceptingEvents && workflow) options.onWorkflow?.(workflow)
+              }, 100)
+              return
+            }
+            clearTimeout(markdownUpdate)
+            markdownUpdate = undefined
+            options.onWorkflow?.(workflow)
+          }
+          return
+        }
+        if (event.name === 'requirements.output') {
+          const prevStage = workflow?.requirementThinking?.stage
+          const next = appendRequirementThinking(workflow, event.value)
+          if (next && next !== workflow) {
+            workflow = next
+            const stageChanged = next.requirementThinking?.stage !== prevStage
+            // 高频分片按 100ms 节流刷新；思考转正式输出或结束时立即交付头部状态切换。
+            if (!event.value?.done && !stageChanged) {
               markdownUpdate ??= setTimeout(() => {
                 markdownUpdate = undefined
                 if (acceptingEvents && workflow) options.onWorkflow?.(workflow)
@@ -1513,6 +1534,7 @@ export function reconcileWorkflowFailurePayload(
 ): WorkflowRunPayload | undefined {
   if (!incoming) return previous
   incoming = retainTechnicalPlanningOutput(previous, incoming)
+  incoming = retainRequirementThinking(previous, incoming)
   if (
     !previous || previous.runId !== incoming.runId ||
     previous.threadId !== incoming.threadId ||

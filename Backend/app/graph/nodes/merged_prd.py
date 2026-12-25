@@ -23,6 +23,19 @@ from app.workspace.prd_documents import (
 from app.workspace.spec_documents import workflow_artifact_root
 from app.workspace.legacy_planning import legacy_product
 
+_VOLATILE_CONFIG_KEYS = frozenset({
+    "branches",
+    "configRevision",
+    "lastOpenedAt",
+    "planningThreadId",
+    "updatedAt",
+})
+
+
+def _config_fingerprint_payload(config: dict) -> dict:
+    """剔除打开时间、分支生命周期镜像与版本号等易变元数据，只保留真实应用能力配置参与重试指纹。"""
+    return {key: value for key, value in config.items() if key not in _VOLATILE_CONFIG_KEYS}
+
 def generate_document(state: dict) -> dict:
     """清晰需求、补充回答和修订都以当前原稿为基线，绝不在此节点确认。"""
     from app.graph.nodes.requirements import (
@@ -89,7 +102,7 @@ def generate_document(state: dict) -> dict:
     material_context = {"screenshot_observations": tuple(observations)} if observations else {}
     context = "\n".join((request, capabilities, json.dumps(observations, ensure_ascii=False, sort_keys=True)))
     # 应用配置只参与重试指纹，需求阶段继续保留用户语义，能力开关由技术规划核验。
-    config = read_application_config(root.parent) if (root / "application.json").is_file() else {}
+    config = _config_fingerprint_payload(read_application_config(root.parent)) if (root / "application.json").is_file() else {}
     inputs = sha256(json.dumps([context, config], sort_keys=True).encode("utf-8")).hexdigest()
     if repair and repair.inputs and repair.inputs != inputs:
         raise ValueError("需求、应用能力或参考材料已变化，请基于当前输入重新提交。")

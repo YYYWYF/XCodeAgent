@@ -1445,12 +1445,20 @@ export type TechnicalPlanningStep = {
   detail?: string
 }
 
+/** 需求文档生成期间模型的实时思考与正式输出过程，仅保存在当前运行内存，不落盘历史。 */
+export type RequirementThinkingState = {
+  thinkingText: string
+  outputText: string
+  stage: 'thinking' | 'output' | 'done'
+}
+
 export type WorkflowRunPayload = {
   runId: string
   threadId: string
   summary: WorkflowSummary
   events: WorkflowEvent[]
   technicalPlanningOutput?: TechnicalPlanningStep[]
+  requirementThinking?: RequirementThinkingState
   confirmationArtifact?: WorkflowConfirmationArtifact
   codeChanges?: WorkspaceCodeChangeSet
   state?: Record<string, unknown>

@@ -1512,6 +1512,67 @@ assert.equal(
   isTemplateSupersededPlanningProgressMessage(requirementDraftConfirmationMessage, true),
   false
 )
+
+// 需求思考过程只归属同 runId/threadId，支持有界截断、done 切换及换轮自动清空。
+{
+  const { appendRequirementThinking, retainRequirementThinking } = await import(
+    '../src/renderer/src/service/requirementThinkingOutput'
+  )
+  const baseWorkflow = {
+    runId: 'run-think-1',
+    threadId: 'thread-think-1',
+    summary: { status: 'running', phase: 'requirements' },
+    events: []
+  } as WorkflowRunPayload
+  const step1 = appendRequirementThinking(baseWorkflow, {
+    runId: 'run-think-1',
+    threadId: 'thread-think-1',
+    kind: 'thinking',
+    text: '先分析页面与角色'
+  })
+  assert.deepEqual(step1?.requirementThinking, { thinkingText: '先分析页面与角色', outputText: '', stage: 'thinking' })
+  // 异线程/异运行事件必须忽略。
+  const ignored = appendRequirementThinking(step1, {
+    runId: 'other-run',
+    threadId: 'thread-think-1',
+    kind: 'thinking',
+    text: '串线内容'
+  })
+  assert.equal(ignored, step1)
+  const step2 = appendRequirementThinking(step1, {
+    runId: 'run-think-1',
+    threadId: 'thread-think-1',
+    kind: 'output',
+    text: '# 产品概述\n正式内容'
+  })
+  assert.deepEqual(step2?.requirementThinking, {
+    thinkingText: '先分析页面与角色',
+    outputText: '# 产品概述\n正式内容',
+    stage: 'output'
+  })
+  const step3 = appendRequirementThinking(step2, {
+    runId: 'run-think-1',
+    threadId: 'thread-think-1',
+    kind: 'output',
+    done: true
+  })
+  assert.deepEqual(step3?.requirementThinking, {
+    thinkingText: '先分析页面与角色',
+    outputText: '# 产品概述\n正式内容',
+    stage: 'done'
+  })
+  const retainedSameRun = retainRequirementThinking(step3, {
+    ...baseWorkflow,
+    events: [{ type: 'workflow.node.progress', nodeName: 'requirements', message: '正在生成需求文档' }]
+  })
+  assert.deepEqual(retainedSameRun.requirementThinking, {
+    thinkingText: '先分析页面与角色',
+    outputText: '# 产品概述\n正式内容',
+    stage: 'done'
+  })
+  const nextRun = retainRequirementThinking(step3, { ...baseWorkflow, runId: 'run-think-2' })
+  assert.equal(nextRun.requirementThinking, undefined)
+}
 assert.equal(isTemplateSupersededPlanningProgressMessage(staleLoadingPlaceholder, false), false)
 assert.deepEqual(
   compactPlanningMessageHistory([

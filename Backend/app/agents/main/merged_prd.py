@@ -2,16 +2,18 @@
 
 from collections.abc import Callable
 import json
+from time import monotonic
 from typing import Any
 
 from app.agents.main import prd_prompts
 from app.agents.main.prd_revision import revise_prd
 from app.agents.main.prd_segments import TruncatedPrd, generate_segments
-from app.agents.messages import _coerce_content_text
+from app.agents.messages import _coerce_content_text, extract_chunk_thinking_text
 from app.agents.model_factory import create_chat_model
 from app.agents.model_operations import model_operation
 from app.config import Settings
 from app.services.model_transport_retry import run_with_transport_retry
+from app.services.prd_progress import emit_prd_output
 from app.tools.ask_user import ask_user, extract_ask_user_clarification
 
 
@@ -50,13 +52,58 @@ def generate_prd(request: str, baseline: str, round_number: int, on_token: Calla
         if questions:
             model = model.bind_tools([ask_user])
         merged, tokens = None, []
-        for chunk in model.stream(message):
-            token = _coerce_content_text(chunk.content)
-            if token:
-                tokens.append(token)
-                if message == prompt:
-                    on_token(token)
-            merged = chunk if merged is None else merged + chunk
+        # 轻量节流合并思考与正式正文增量（每 100ms 或满阈值推送一次），既减少高频小包，
+        # 又让用户随时能展开查看正式输出以第一时间发现复读/幻觉。
+        thinking_buf: list[str] = []
+        thinking_chars = 0
+        output_buf: list[str] = []
+        output_chars = 0
+        last_flush = monotonic()
+        had_any_stream = False
+
+        def flush_stream(*, done: bool = False) -> None:
+            """按先思考后正文的顺序推送攒批增量，流结束时发送完成标记。"""
+            nonlocal thinking_chars, output_chars, last_flush
+            thinking_text = "".join(thinking_buf)
+            output_text = "".join(output_buf)
+            thinking_buf.clear()
+            output_buf.clear()
+            thinking_chars = 0
+            output_chars = 0
+            last_flush = monotonic()
+            if thinking_text:
+                emit_prd_output("thinking", thinking_text)
+            if output_text:
+                emit_prd_output("output", output_text, done=done)
+            elif done and had_any_stream:
+                emit_prd_output("output", "", done=True)
+
+        try:
+            for chunk in model.stream(message):
+                thinking = extract_chunk_thinking_text(chunk)
+                if thinking:
+                    had_any_stream = True
+                    if output_buf:
+                        flush_stream()
+                    thinking_buf.append(thinking)
+                    thinking_chars += len(thinking)
+                    if thinking_chars >= 80 or monotonic() - last_flush >= 0.1:
+                        flush_stream()
+                token = _coerce_content_text(chunk.content)
+                if token:
+                    had_any_stream = True
+                    if thinking_buf:
+                        flush_stream()
+                    output_buf.append(token)
+                    output_chars += len(token)
+                    if output_chars >= 120 or monotonic() - last_flush >= 0.1:
+                        flush_stream()
+                    tokens.append(token)
+                    if message == prompt:
+                        on_token(token)
+                merged = chunk if merged is None else merged + chunk
+        finally:
+            flush_stream(done=True)
         if merged is None:
             raise ValueError("需求文档输出为空，请重试。")
         reason = merged.response_metadata.get("finish_reason") or merged.response_metadata.get("stop_reason")
