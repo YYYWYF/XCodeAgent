@@ -35,9 +35,9 @@ class RuniuBindingTests(unittest.TestCase):
         from app.workspace.technical_plan_source import render_single_contract
 
         group = {
-            "id": "rnFlow", "name": "孺牛流程", "base_path": "/api/runiu",
+            "id": "rnFlow", "name": "孺牛流程", "base_path": "/",
             "endpoints": [{
-                "id": "rnFlow.launch", "name": "发起孺牛", "method": "POST", "path": "/api/runiu/launch",
+                "id": "rnFlow.launch", "name": "发起孺牛", "method": "POST", "path": "/",
                 "summary": "发起孺牛流程", "request_schema_ref": "LaunchRequest", "response_schema_ref": "Ticket",
                 "error_codes": ["FAILED"],
             }],
@@ -54,6 +54,8 @@ class RuniuBindingTests(unittest.TestCase):
         schemas = record["group"]["schemas"]
         self.assertEqual(schemas["LaunchRequest"]["properties"]["version"]["type"], "integer")
         result = record["group"]["endpoints"][0]
+        self.assertEqual(record["group"]["base_path"], "/api/runiu")
+        self.assertEqual(result["path"], "/api/runiu/start-flow")
         self.assertEqual(schemas[result["response_schema_ref"]], runiu_result_schema())
         self.assertEqual(result["error_codes"], [])
         self.assertNotIn("Ticket", schemas)

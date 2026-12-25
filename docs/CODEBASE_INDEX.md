@@ -237,7 +237,7 @@ Endpoint 字段映射的数据来源提供「数据表」「多表联查」「�
 
 孺牛 API 的开发阶段由 `services/runiu_endpoint.py` 从正式来源快照和入参绑定投影流程 Key 与字段对应关系。任务规划将孺牛归为模板提供的能力，按既有职责生成业务对象、ApplicationService 和 Controller。DataSource Agent 的 Business 任务按接口挂载并读取 `springboot-runiu-api`，调用模板中的 `RuNiuApplicationService.createRuNiuTicket`。普通外部 API 仍按其自身来源准备 Client。回归覆盖 `tests.test_runiu_binding`。
 
-孺牛与外部 API 共用 `springboot-backend-controller` 路由规则。Controller 执行前，`agents/data_source/workspace_context.py` 从已落地的模板 `application.yml` 提取 Servlet context path 并放入工作区上下文。Controller 结合该路径与正式接口契约确定映射，Servlet 已提供 `/api` 时省略该段，未配置时由 Controller 提供。回归见 `tests.test_runiu_binding`。
+首次物化启用了孺牛的模板时，`workspace_bootstrap/materializer.py` 在隔离目录调用 `spring_servlet_config.py`，保留已有 `/api` 或补入 `server.servlet.context-path: /api`，再进行文件校验和 Git 基线提交。文件中显式配置了其他上下文时报告配置冲突。孺牛发起契约由 `planning_contracts.py` 固定为 `POST /api/runiu/start-flow`。前端沿用正式公开路径，Controller 根据工作区上下文使用 `@RequestMapping("/runiu")` 和 `@PostMapping("/start-flow")`。回归见 `tests.test_workspace_bootstrap_materializer`、`tests.test_runiu_binding`。
 
 Endpoint API 映射的 `databaseOperation` 采用 SQL 操作名 `insert`、`select`、`update`、`delete`。后端契约见 `Backend/app/domain/api_design.py`，前端类型见 `Frontend/src/renderer/src/typings/workflow.ts`。字段级 `usage` 表示读写方向，取值为 `read` 或 `write`。
 

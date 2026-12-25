@@ -50,6 +50,39 @@ def _write_package(path: Path, extra_entries: dict[str, str] | None = None) -> N
 class WorkspaceMaterializerTests(unittest.TestCase):
     """验证首次 Workspace 物化仅留下完整可用产物或零受管产物。"""
 
+    def test_runiu_materialization_adds_servlet_context_before_baseline(self) -> None:
+        """孺牛模板补入默认上下文，保留既有配置、注释及 Windows 换行。"""
+        relative = "backend/src/main/resources/application.yml"
+        original = "server:\r\n  port: 8080 # 保留\r\n---\r\nspring:\r\n  config:\r\n    activate:\r\n      on-profile: dev\r\n"
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "workspace"
+            workspace.mkdir()
+            archive = Path(directory) / "template.zip"
+            _write_package(archive, {relative: original})
+            state = _template_state().model_dump()
+            state["effective"]["runiu"] = {"enabled": True, "config": {}}
+            WorkspaceMaterializer().materialize(
+                workspace=workspace, archive_path=archive,
+                template_state=TemplateStateV3.model_validate(state),
+            )
+            text = (workspace / relative).read_bytes().decode("utf-8")
+            self.assertEqual(text, original.replace("---", "  servlet:\r\n    context-path: /api\r\n---"))
+            self.assertTrue(BootstrapGitManager().verify_baseline(workspace))
+
+    def test_existing_runiu_context_is_preserved_verbatim(self) -> None:
+        """已存在点分隔或驼峰配置时不追加同义键，也不改变 BOM 和行尾。"""
+        from app.services.spring_servlet_config import APPLICATION_YAML, ensure_runiu_servlet_context
+
+        for line in ("server.servlet.context-path: /api", "server:\r\n  servlet:\r\n    contextPath: /api"):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as directory:
+                backend = Path(directory)
+                path = backend / APPLICATION_YAML
+                path.parent.mkdir(parents=True)
+                original = (line + " # 保留\r\n").encode("utf-8-sig")
+                path.write_bytes(original)
+                ensure_runiu_servlet_context(backend)
+                self.assertEqual(path.read_bytes(), original)
+
     def test_materialize_creates_independent_git_baseline_and_excludes_state(self) -> None:
         """成功提交后必须存在两个根、唯一 State 与不包含 State 的 Git baseline。"""
 

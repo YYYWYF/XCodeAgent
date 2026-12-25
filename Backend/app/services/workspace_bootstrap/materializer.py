@@ -134,6 +134,10 @@ class WorkspaceMaterializer:
                         extractedFileCount=extracted_count,
                     )
             with _logged_stage(run_log, "materialization_manifest", "生成模板文件校验清单"):
+                if not frontend_only and (runiu := template_state.effective.get("runiu")) and runiu.enabled:
+                    from app.services.spring_servlet_config import ensure_runiu_servlet_context
+
+                    ensure_runiu_servlet_context(journal.staging / "backend")
                 # 来源摘要在隔离 ZIP 内容上生成，不能在首次投影时信任可编辑工程当前值。
                 from app.services.authorization_projection_sources import record_materialized_authorization_sources
                 record_materialized_authorization_sources(journal.staging, template_state)

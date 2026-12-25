@@ -10,6 +10,7 @@ from app.services.frontend_only_contract_rules import (
     validate_frontend_only_external_contract,
 )
 from app.services.runiu_endpoint import runiu_result_schema
+from app.services.spring_servlet_config import RUNIU_CONTEXT_PATH
 from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
 from app.services.planning_contract_questions import (
     check_inferred,
@@ -113,10 +114,41 @@ def parse_contract_markdown(
         raise ValueError("请只生成当前接口的一个分组。")
     group = groups[0]
     if runiu_generation and len(group["endpoints"]) == 1:
+        _set_runiu_route(group)
         _set_runiu_response(group)
         markdown = render_single_contract(group)
     record = {"group": validate_group(group, name, login, expected_external=expected_external), "markdown": markdown}
     return record
+
+
+def _set_runiu_route(group: dict) -> None:
+    """把孺牛发起接口写成应用业务路由，避免将模板来源路径 '/' 复制为应用路径。"""
+    endpoint = group["endpoints"][0]
+    name = re.sub(r"\s+", "", endpoint["name"]).removesuffix("接口")
+    if name in {"发起孺牛", "发起流程", "发起孺牛流程", "孺牛发起", "孺牛流程发起", "启动孺牛流程"}:
+        group["base_path"] = RUNIU_CONTEXT_PATH + "/runiu"
+        endpoint["method"] = "POST"
+        endpoint["path"] = group["base_path"] + "/start-flow"
+        return
+
+    segments = endpoint["path"].strip("/").split("/")
+    while segments and segments[0] == "api":
+        segments.pop(0)
+    if not any(segments):
+        # 模型未给出业务路径时，用接口的业务标识生成操作段。
+        action = endpoint["id"].rsplit(".", 1)[-1]
+        slug = re.sub(r"[^a-z0-9]+", "-", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", action).lower()).strip("-")
+        if not slug:
+            raise ValueError("孺牛接口缺少可识别的业务路径，请重新生成。")
+        segments = ["runiu", slug]
+    endpoint["path"] = RUNIU_CONTEXT_PATH + "/" + "/".join(segments)
+    base = group["base_path"].strip("/")
+    normalized_base = RUNIU_CONTEXT_PATH + "/" + (base.removeprefix("api/") if base != "api" else "")
+    group["base_path"] = (
+        normalized_base if base and base != "api" and
+        (endpoint["path"] + "/").startswith(normalized_base + "/")
+        else RUNIU_CONTEXT_PATH + "/" + segments[0]
+    )
 
 
 def _set_runiu_response(group: dict) -> None:
@@ -306,6 +338,8 @@ def preview(state: dict, request, config: dict) -> dict:
         rules = ("## 孺牛模板联动\n"
                   "本接口调用已登记的孺牛流程。为每个已登记请求字段定义唯一应用入参，"
                   "应用字段用与原字段同义的小驼峰，使用字段描述及需求确定类型。"
+                  "应用接口路径必须用 /api 起始，后接体现页面与操作业务含义的小写路径。"
+                  "例如发起孺牛流程使用 /api/runiu/start-flow，分组前缀为 /api/runiu，禁止复制孺牛来源路径 /。"
                   "平台统一添加必有的 boolean success 和 string message，由调用结果决定值。"
                   "仅生成请求和接口身份，响应体和错误码两列留空，不输出错误码章节。"
                   "此规则优先于通用写操作响应规则。"
@@ -438,6 +472,11 @@ def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only:
         if any(resource.get("runiuRelatedKey") for resource in scoped_resources):
             group = compiled["group"]
             endpoint = group["endpoints"][0]
+            route = deepcopy(group)
+            _set_runiu_route(route)
+            if (any(endpoint[key] != route["endpoints"][0][key] for key in ("method", "path")) or
+                    group["base_path"] != route["base_path"]):
+                raise ValueError(f"「{name}」缺少有效的孺牛应用业务路径，请重新生成契约。")
             schema = group["schemas"].get(endpoint.get("response_schema_ref"))
             if schema != runiu_result_schema() or endpoint["error_codes"]:
                 raise ValueError(f"「{name}」必须使用固定孺牛响应，请重新生成契约。")
