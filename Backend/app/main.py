@@ -6,7 +6,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any, Literal, Optional
 
-from fastapi import Body, FastAPI, Header
+from fastapi import Body, FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -139,7 +139,6 @@ from app.workspace import workspace as workspace_tools
 
 settings = Settings.from_env()
 bootstrap_service = workspace_bootstrap_service(settings)
-version_effort_reporter = VersionEffortReporter(settings)
 
 
 @asynccontextmanager
@@ -158,6 +157,9 @@ async def lifespan(_app: FastAPI):
         backend_instance.pid,
         backend_instance.started_at.isoformat(),
     )
+    # 内存队列在后端事件循环中创建，由所有发布请求共享。
+    version_effort_reporter = VersionEffortReporter(settings)
+    _app.state.version_effort_store = version_effort_reporter.store
     effort_task = asyncio.create_task(version_effort_reporter.run())
     error_sender.start()
     try:
@@ -169,6 +171,7 @@ async def lifespan(_app: FastAPI):
         try:
             effort_task.cancel()
             await asyncio.gather(effort_task, return_exceptions=True)
+            _app.state.version_effort_store = None
             await asyncio.to_thread(shutdown_builtin_authorization_tasks)
             clear_workflow_graph_cache()
             clear_application_planning_graph_cache()
@@ -515,6 +518,7 @@ async def run_version_control(
 
 @app.post("/version-publish/run")
 async def run_version_publish(
+    request: Request,
     input_data: dict[str, Any] = Body(...),
     accept: Optional[str] = Header(default="text/event-stream"),
 ) -> StreamingResponse:
@@ -523,8 +527,7 @@ async def run_version_publish(
     return StreamingResponse(
         build_version_publish_ag_ui_stream(
             payload=input_data, accept=accept,
-            effort_store=version_effort_reporter.store,
-            notify_effort=version_effort_reporter.notify,
+            effort_store=request.app.state.version_effort_store,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

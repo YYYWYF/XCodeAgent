@@ -716,11 +716,11 @@ For small local edits that do not change structure or ownership, leave the index
 
 ## Version Effort Capture
 
-`PublishBranchModal.tsx` 打开时直接显示耗时输入框，并保留当前弹窗的输入。点击确认后通过 `/version-publish/run` 的 `publish` 动作提交原始表单。后端在 Git 操作前检查首版和每个新分支首次发布必填的两项人天及以往开发方式，并用 `effortErrors` 返回字段提示。人天范围为 `0.5` 到 `999999999.5`，只接受整数或末位为 `.0`、`.5` 的一位小数。需要沿用上一笔待核对推送时，提交响应通过 `effortDraft` 恢复原值。同一版本后续补提可留空，已有记录不重复采集。模板基线推送和创建迭代分支不进入该动作。
+`PublishBranchModal.tsx` 在当前弹窗内保留输入，通过 `/version-publish/run` 的 `publish` 动作提交。每个应用的首版和每个新分支首次正式发布前，后端校验两项人天及以往开发方式，用 `effortErrors` 返回字段提示。人天范围为 `0.5` 到 `999999999.5`，只接受整数或末位为 `.0`、`.5` 的一位小数。模板基线推送和创建迭代分支不触发采集。
 
-`version_publish.py` 从工作区正式生命周期和应用配置读取应用 ID、分支与基线。新建应用在分支表尚未初始化时，以已经落盘的 `branchName` 识别首版，首次发布依然必填。在 Git 写入前通过 `version_effort_store.py` 保存用户目录下的独立 SQLite 队列，按应用和分支互斥提交。在 Git 推送前记录目标提交，确认成功后以北京时间冻结 `publishedAt`。未收到推送回执时仅在现有发布引用或同名远端分支可确认时补记。恢复由 `version_effort_reporter.py` 在后端生命周期内执行，通过官方 AG-UI 事件模型读取模板服务 `/v1/studio-version-efforts/run` 的终态。临时故障退避重试，确认入库或收到确定拒绝后停止重复上报。
+`version_publish.py` 从正式生命周期和应用配置读取应用 ID、分支与基线，首版分支表为空时使用 `branchName`。同一进程内同一版本的 Git 发布互斥。已有 `gitRef.commitSha` 或待上报记录时，补提无需重新填写。仅在 Git 推送明确成功后，`version_effort_store.py` 按应用 ID 和版本号将耗时及北京时间 `publishedAt` 加入内存队列。推送失败不留草稿或仓库绑定，更新应用仓库配置后可重新提交。耗时统计不再额外查询 Git 远端。
 
-首次正式发布的必填校验与模板服务连接状态独立。建表后两端配置同一个 `DEVAGENTSTUDIO_VERSION_EFFORT_SERVICE_KEY` 进行上报鉴权。缺少密钥或模板服务暂时不可用时，已确认推送的记录保存在本机队列。上报沿用 `DEVAGENTSTUDIO_TEMPLATE_ENGINE_BASE_URL`，远程地址使用 HTTPS。本机恢复信息、Git 仓库内容和凭据不进入上报载荷。回归为 `tests.test_version_effort` 和 `tests.test_repository_branch`。
+`main.py` 在 FastAPI 生命周期内启动 `version_effort_reporter.py`。上报沿用 `DEVAGENTSTUDIO_TEMPLATE_ENGINE_BASE_URL`（远程使用 HTTPS）和两端共享的 `DEVAGENTSTUDIO_VERSION_EFFORT_SERVICE_KEY`。地址或密钥缺失时记录警告并跳过上报，不影响必填校验和 Git 发布。队列通过 AG-UI 调用模板服务 `/v1/studio-version-efforts/run`，收到完整成功回执、数据冲突或输入无效回执后移除记录。其他失败依次等待 10 秒、30 秒、1 分钟、5 分钟，此后每 10 分钟重试，沿用首次推送时间。待上报记录不落盘，后端进程退出即丢失，不读取历史 SQLite 文件。回归见 `tests.test_version_effort` 和 `tests.test_repository_branch`。
 
 ## Version and Artifact Telemetry
 
