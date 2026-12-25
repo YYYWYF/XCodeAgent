@@ -12,7 +12,7 @@ from app.domain.application_lifecycle import ApplicationLifecycleStage, Applicat
 from app.domain.execution_recovery import DurableExecutionStatus, RecoveryAttemptStatus, RecoveryExecutionError, WorkflowReentryReason
 from app.graph.workflow import build_graph
 from app.graph.state import ProjectState
-from app.persistence.checkpoints import workflow_checkpointer
+from app.persistence.checkpoints import close_workflow_checkpointer, workflow_checkpointer
 from app.persistence.execution_recovery import get_execution, get_recovery_attempt, list_recovery_attempts_from_source, mark_execution_interrupted
 from app.services.application_lifecycle import create_application_lifecycle, start_workbench_execution, write_application_lifecycle
 from app.services.execution_recovery import observe_execution_started, observe_execution_finished, observe_execution_failed, observe_node_started
@@ -26,6 +26,10 @@ from app.protocols.workflow.lifecycle import project_workflow_lifecycle_boundary
 
 class IntegrationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
     """验证工作区变化不阻断测试重入，重试不会重复 fork。"""
+
+    async def asyncTearDown(self):
+        """释放测试线程打开的临时 SQLite 连接。"""
+        await close_workflow_checkpointer()
 
     async def test_business_failures_expose_retry_and_preserve_node_rules(self):
         """测试及局部修复业务失败都从测试入口重开，丢弃旧任务且仍停在确认门。"""
@@ -79,6 +83,13 @@ class IntegrationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     await observe_execution_finished(workspace=raw, run_id="source", thread_id="thread",
                                                      workflow_scope=None, status=DurableExecutionStatus.FAILED)
                 source = await get_execution(raw, "source")
+                # 工作台先收口已退出的执行并签发整轮重测。原生入口的独立校验须使用收口后的归属。
+                projection = await resolve_execution_recovery_projection(raw, active_workbench_run_ids={"source"})
+                candidate = projection.candidates[0]
+                self.assertFalse(candidate.can_continue)
+                self.assertEqual(candidate.recovery_action_plan.primary_action.kind, "restart_stage")
+                self.assertEqual(candidate.recovery_action_plan.primary_action.target_node, "integration_test")
+                self.assertEqual(candidate.recovery_action_plan.primary_action.label, "重新测试")
                 resolver = FailureTargetResolver() if escaped else BusinessTargetResolver()
                 plan = await resolver.resolve(workspace=raw, source=source, graph=graph)
                 self.assertEqual(plan.reason, WorkflowReentryReason.FAILURE_RETRY if escaped else WorkflowReentryReason.BUSINESS_RETRY)
@@ -87,11 +98,6 @@ class IntegrationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 if not escaped:
                     with self.assertRaises(RecoveryExecutionError):
                         await resolver.resolve(workspace=raw, source=source.model_copy(update={"current_node": other}), graph=graph)
-                projection = await resolve_execution_recovery_projection(raw, active_workbench_run_ids={"source"})
-                candidate = projection.candidates[0]
-                self.assertTrue(candidate.can_continue)
-                self.assertEqual(candidate.recovery_action_plan.primary_action.target_node, "integration_test")
-                self.assertEqual(candidate.recovery_action_plan.primary_action.label, "重新测试")
                 context = await prepare_native_recovery(
                     workspace=raw, source_run_id="source", graph=graph, reentry_plan=plan,
                 )

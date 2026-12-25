@@ -24,7 +24,13 @@ async def reconcile_missing_workspace_checkpoints(workspace: str) -> None:
     restartable = set()
     from app.persistence.execution_recovery import execution_recovery_db_path, get_execution, get_latest_execution_for_thread
     from app.services.missing_checkpoint_restart import missing_checkpoint_node
+    from app.services.testing_restart import indexed_testing_run
+    testing_runs = set()
     for run_id, execution in before.active_executions.items():
+        # 旧测试没有 checkpoint 也可重测；由测试中断投影在确认退出后释放其占用。
+        if await indexed_testing_run(workspace, execution):
+            testing_runs.add(run_id)
+            continue
         if not _run_is_live(workspace, run_id) and not await checkpoint_thread_exists(workspace, execution.thread_id):
             missing.add(run_id)
             if execution_recovery_db_path(workspace).is_file():
@@ -41,7 +47,8 @@ async def reconcile_missing_workspace_checkpoints(workspace: str) -> None:
         locks = before.resource_locks
         claims = [locks.application, *locks.pages.values(), *locks.api_contracts.values(),
                   *locks.endpoints.values(), *locks.data_sources.values()]
-        missing.update(lock.run_id for lock in claims if lock and not _run_is_live(workspace, lock.run_id))
+        missing.update(lock.run_id for lock in claims if lock and lock.run_id not in testing_runs
+                       and not _run_is_live(workspace, lock.run_id))
     with lifecycle_service._application_lifecycle_lock(lifecycle_service.application_lifecycle_path(workspace)):
         current = lifecycle_service.load_application_lifecycle(workspace)
         if current is None or current.revision != before.revision:

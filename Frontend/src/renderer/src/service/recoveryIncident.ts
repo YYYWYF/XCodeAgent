@@ -200,6 +200,18 @@ export function workbenchRecoveryIncident(
   const failureMessage = buildRetry && /^Workflow failed[：:]\s*完成 \d+ 个节点。$/.test(rawFailureMessage || '')
     ? '开发任务执行失败。' : rawFailureMessage
   if (actionPlan.status === 'recoverable' && actionPlan.primaryAction) {
+    // 只展示后端签发的整轮重测，不把旧测试的检查进度解释成可继续的步骤。
+    if (actionPlan.primaryAction.kind === 'restart_stage' && actionPlan.primaryAction.targetNode === 'integration_test') {
+      return {
+        kind: 'recoverable',
+        title: candidate.executionStatus === 'interrupted' ? '上次测试已中断' : '上次测试失败',
+        failureDiagnostic,
+        failureMessage,
+        recoveryMessage: actionPlan.message,
+        action: actionPlan.primaryAction,
+        incidentId: actionPlan.incidentId
+      }
+    }
     const regenerate = actionPlan.reasonCode === 'STAGE_PREREQUISITE_INCOMPLETE'
     const databaseBusy = actionPlan.reasonCode === 'MANAGED_DATABASE_RESOURCE_BUSY'
     const retryingNode = ['retry_failed_node', 'retry_business_node'].includes(

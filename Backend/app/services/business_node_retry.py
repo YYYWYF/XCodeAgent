@@ -15,6 +15,7 @@ from app.domain.execution_recovery import (
 )
 from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
 from app.services.stage_prerequisites import ArtifactRegeneration
+from app.services.testing_restart import fresh_testing_inputs, is_testing_run
 
 NO_RETRY_ENTRY = "找不到恢复入口，请手动发起流程。"
 _locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -193,56 +194,65 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
     from app.services.retry_node_state import retry_node_state, refresh_retry_node_inputs
 
     async with _locks.setdefault((source.workspace, source.run_id), asyncio.Lock()):
-        # 有现场沿原路径读取；确实缺失时只重建原节点输入，不把读取故障当作缺失。
-        checkpoint = await read_checkpoint_execution(source, graph)
-        hint = _execution_retry_hint(checkpoint, graph, source)
-        if hint is None:
-            await release_unretryable_execution(source)
-            raise RecoveryExecutionError("RETRY_ENTRY_NOT_FOUND", NO_RETRY_ENTRY)
-        if checkpoint is None:
-            from app.persistence.execution_recovery import get_latest_execution_for_thread
-            latest = await get_latest_execution_for_thread(source.workspace, thread_id=source.thread_id)
-            if latest is not None and latest.run_id != source.run_id:
-                raise RecoveryExecutionError("RECOVERY_SOURCE_SUPERSEDED", "任务已有新的执行，请刷新后操作。")
-        lifecycle = load_application_lifecycle(source.workspace)
+        restart_testing = is_testing_run(source) and source.status in {
+            DurableExecutionStatus.FAILED, DurableExecutionStatus.INTERRUPTED,
+        }
+        if restart_testing:
+            # 重测只接受当前工程和执行身份，不能把旧现场的检查结果、选择或修复进度带入新一轮。
+            state = await fresh_testing_inputs(source)
+            node = "integration_test"
+        else:
+            checkpoint = await read_checkpoint_execution(source, graph)
+            hint = _execution_retry_hint(checkpoint, graph, source)
+            if hint is None:
+                await release_unretryable_execution(source)
+                raise RecoveryExecutionError("RETRY_ENTRY_NOT_FOUND", NO_RETRY_ENTRY)
+            if checkpoint is None:
+                from app.persistence.execution_recovery import get_latest_execution_for_thread
+                latest = await get_latest_execution_for_thread(source.workspace, thread_id=source.thread_id)
+                if latest is not None and latest.run_id != source.run_id:
+                    raise RecoveryExecutionError("RECOVERY_SOURCE_SUPERSEDED", "任务已有新的执行，请刷新后操作。")
         await require_failed_run_drained(source.run_id)
         from app.services.failed_execution_reconciliation import reconcile_failed_execution_lifecycle
         reconcile_failed_execution_lifecycle(source)
         lifecycle = load_application_lifecycle(source.workspace)
         execution = lifecycle.active_executions.get(source.run_id) if lifecycle else None
-        node = hint.node
-        from app.services.missing_checkpoint_restart import missing_checkpoint_values
-        values = checkpoint.values if checkpoint is not None else missing_checkpoint_values(source, node)
-        issue = _retry_artifact_issue(source, node, graph, {**values, "workspace": source.workspace})
-        # 开发重试只重新检查原节点，不能把“重试”解释为修订上游文档。
-        if issue and (source.execution_kind == "application_planning" or issue.key == "build_task_plan"):
-            node = "api_design_readiness_gate" if issue.key == "build_task_plan" else issue.node
-        state = retry_node_state(values, node, planning=False)
-        if issue and node == "technical_planning_begin":
-            state["application_planning_recovery_boundary"] = {}
-        if _failed_test_retry(source) and node == "integration_test":
-            from app.services.integration_test_reentry import fresh_integration_test_fields
-
-            # 统一重试从新 Graph 输入启动，不进入 Native Recovery 上下文；在此重开测试轮次。
-            state.update(fresh_integration_test_fields())
-        state.update({"workspace": source.workspace, "project_id": source.project_id,
-                                 "request": hint.request, "resume_from": node,
-                                 "active_thread_id": source.thread_id,
-                                 "retry_source_run_id": "" if issue else source.run_id,
-                                 "owner_session_id": source.owner_session_id or "",
-                                 "workflow_scope": source.workflow_scope or ""})
+        if not restart_testing:
+            node = hint.node
+            from app.services.missing_checkpoint_restart import missing_checkpoint_values
+            values = checkpoint.values if checkpoint is not None else missing_checkpoint_values(source, node)
+            issue = _retry_artifact_issue(source, node, graph, {**values, "workspace": source.workspace})
+            # 开发重试只重新检查原节点，不能把“重试”解释为修订上游文档。
+            if issue and (source.execution_kind == "application_planning" or issue.key == "build_task_plan"):
+                node = "api_design_readiness_gate" if issue.key == "build_task_plan" else issue.node
+            state = retry_node_state(values, node, planning=False)
+            if issue and node == "technical_planning_begin":
+                state["application_planning_recovery_boundary"] = {}
+            if _failed_test_retry(source) and node == "integration_test":
+                from app.services.integration_test_reentry import fresh_integration_test_fields
+                state.update(fresh_integration_test_fields())
+            state.update({"workspace": source.workspace, "project_id": source.project_id,
+                          "request": hint.request, "resume_from": node,
+                          "active_thread_id": source.thread_id,
+                          "retry_source_run_id": "" if issue else source.run_id,
+                          "owner_session_id": source.owner_session_id or "",
+                          "workflow_scope": source.workflow_scope or ""})
         if execution:
             scope = {"type": execution.scope, "targetId": execution.target_id}
             if execution.development_target and execution.development_target.api_contract_id:
                 scope["apiContractId"] = execution.development_target.api_contract_id
             state.update(build_execution_scope=scope, selectedPageId=execution.page_id or "")
+            if restart_testing:
+                state["selected_api_contract_id"] = scope.get("apiContractId", "")
         revision = lifecycle.active_formal_revision if lifecycle else None
         if revision:
             state.update(change_id=revision.change_id, change_target=revision.target.model_dump(mode="json", by_alias=True))
         if node == "template_reconcile":
             state["workflow_action"] = "retry_template_reconcile"
         try:
-            refresh_retry_node_inputs(state, node)
+            # 测试由新 Run 的阶段入口加载最新磁盘输入，准备期间不重复检查。
+            if not restart_testing:
+                refresh_retry_node_inputs(state, node)
         except ManagedMetadataResourceBusyError:
             # 保留原输入与 Build 绑定，由新 Run 的节点入口重新读取正式产物。
             pass

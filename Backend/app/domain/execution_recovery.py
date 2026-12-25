@@ -359,6 +359,7 @@ class RecoveryActionKind(StrEnum):
     CONTINUE_CHECKPOINT = "continue_checkpoint"
     RETRY_FAILED_NODE = "retry_failed_node"
     RETRY_BUSINESS_NODE = "retry_business_node"
+    RESTART_STAGE = "restart_stage"
     RECONCILE_STATE = "reconcile_state"
     AWAIT_USER = "await_user"
     NEEDS_ATTENTION = "needs_attention"

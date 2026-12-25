@@ -173,6 +173,31 @@ test('找不到节点时 Planning 和二次修改均使用可关闭提示', () =
   assert.doesNotMatch(markup, /agent-error-card|>重试</)
 })
 
+/** 重测是新一轮检查，不能因为禁止续跑而隐藏重测入口。 */
+test('中断测试只展示重新测试按钮并提交服务端动作', () => {
+  const candidate = recovery('ready')
+  candidate.failureDiagnostic = null
+  candidate.canContinue = false
+  candidate.recoveryActionPlan.message = '将用当前工程文件重新运行整个测试阶段。'
+  candidate.recoveryActionPlan.primaryAction = {
+    actionId: 'restart-testing:abc', kind: 'restart_stage', targetNode: 'integration_test',
+    label: '重新测试', description: candidate.recoveryActionPlan.message, requiresConfirmation: false
+  }
+  const markup = renderToStaticMarkup(createElement(RecoverySurface, {
+    isApplicationPlanningPhase: false, activeExecutionRecovery: candidate, recoveryRunning: false,
+    onExecuteRecoveryAction: () => undefined
+  }))
+  assert.match(markup, /上次测试已中断/)
+  assert.match(markup, /当前工程文件/)
+  assert.match(markup, /重新测试/)
+  assert.doesNotMatch(markup, /继续执行|继续生成|补充建议/)
+  const incident = workbenchRecoveryIncident(candidate)
+  assert.ok(incident?.kind === 'recoverable')
+  assert.equal(incident.action.actionId, 'restart-testing:abc')
+  candidate.executionStatus = 'failed'
+  assert.equal(workbenchRecoveryIncident(candidate)?.title, '上次测试失败')
+})
+
 /** 测试失败统一解释为阶段重启，前端仍只执行后端签发的恢复动作。 */
 test('测试局部修复失败的兜底说明从测试阶段重新开始', () => {
   const candidate = recovery('ready')

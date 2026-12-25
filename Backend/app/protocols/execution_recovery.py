@@ -34,6 +34,7 @@ from app.persistence.execution_recovery import (
 from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.execution_recovery import recovery_graph_for_execution
+from app.services.testing_restart import is_testing_run, testing_restart_plan
 from app.services.execution_recovery_executor import (
     NativeRecoveryRuntimeContext,
     WorkflowReentryExecutor,
@@ -89,6 +90,7 @@ def execution_recovery_capabilities() -> dict[str, Any]:
             "confirmation": "explicit-user-confirmation",
             "missingEntry": "dismissible_notice",
             "missingDevelopmentCheckpoint": "restart-recorded-node-from-current-artifacts",
+            "integrationTest": "restart-stage-from-current-files-without-source-checkpoint",
             "retryAdviceTargets": ["requirements", "ui_confirmation", "technical_planning",
                                    "technical_planning_begin", "technical_planning_generate", "integration_test"],
             "retryAdviceExcludes": ["continue", "interrupted", "acceptance", "template", "connection", "status_sync"],
@@ -165,7 +167,10 @@ def build_execution_recovery_ag_ui_stream(
                 raise RecoveryExecutionError("INVALID_EXECUTION_RECOVERY_REQUEST", "工作区与原执行不一致。")
             graph = await recovery_graph_for_execution(source)
             from app.services.checkpoint_execution import resolve_checkpoint_source
-            source = await resolve_checkpoint_source(source, graph)
+            if not is_testing_run(source) or source.status is DurableExecutionStatus.CANCELLED:
+                source = await resolve_checkpoint_source(source, graph)
+            elif retry_advice and source.status is not DurableExecutionStatus.FAILED:
+                raise RecoveryExecutionError("RETRY_ADVICE_NOT_MODEL_DRIVEN", "中断后的重新测试不接受修复建议。")
             allow_stopped = action == "continue" and source.status is DurableExecutionStatus.CANCELLED
             if source.status not in {DurableExecutionStatus.FAILED, DurableExecutionStatus.INTERRUPTED} and not allow_stopped:
                 raise RecoveryExecutionError("RECOVERY_SOURCE_NOT_ACTIONABLE", "原执行未失败或中断，请同步当前状态。")
@@ -326,7 +331,7 @@ async def _load_requested_recovery_source(
     workspace: str,
     requested_source_run_id: str,
 ) -> DurableExecutionRecord:
-    """只加载客户端或 Backend action 定位的 source，当前性稍后由 checkpoint 校验。"""
+    """只加载动作指定的执行，具体的重测或重试入口随后校验其当前性。"""
 
     requested = await get_execution(workspace, requested_source_run_id)
     if requested is None:
@@ -479,6 +484,15 @@ async def _resolve_action_source_run(
             record.execution_kind == "workbench"
             and record.run_id not in active_workbench_run_ids
         ):
+            continue
+        if is_testing_run(record):
+            plan = testing_restart_plan(record, lifecycle)
+            if (plan and plan.incident_id == incident_id and plan.primary_action
+                    and plan.primary_action.action_id == action_id):
+                return record.run_id
+            continue
+        # 点击重测只匹配测试记录，不为寻找此按钮而校验其他阶段的执行现场。
+        if action_id.startswith("restart-testing:"):
             continue
         graph_factory = (
             application_planning_graph_for_request

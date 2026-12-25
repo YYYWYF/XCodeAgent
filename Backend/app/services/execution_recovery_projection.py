@@ -10,6 +10,8 @@ from app.domain.execution_recovery import (
     DurableExecutionStatus,
     ExecutionRecoveryProjection,
     ExecutionRecoveryProjectionCandidate,
+    RecoveryActionKind,
+    RecoveryActionPlan,
 )
 from app.graph.application_planning_workflow import application_planning_graph_for_request
 from app.graph.workflow import workflow_graph_for_request
@@ -21,6 +23,7 @@ from app.services.execution_recovery import recovery_graph_for_execution
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.recovery_read_diagnostic import recovery_read_error, recovery_read_operation
 from app.services.recovery_checkpoint import checkpoint_thread_exists
+from app.services.testing_restart import is_testing_run, testing_restart_plan
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -32,7 +35,8 @@ def recovery_failure_diagnostic(
     """把内部失败证据映射为稳定的 Recovery 公共诊断 DTO。"""
 
     # 展示可补充当前同一规划 Run 的原因，但绝不修改 Durable 失败身份或恢复动作。
-    if record.execution_kind == "workbench" and record.status is DurableExecutionStatus.FAILED:
+    if (record.execution_kind == "workbench" and record.status is DurableExecutionStatus.FAILED
+            and not is_testing_run(record)):
         from app.services.planning_failure_diagnostic import planning_failure_evidence
         from app.services.planning_run_contracts import PlanningRunProjection
         from app.workspace.planning_run_documents import load_planning_run
@@ -144,6 +148,12 @@ async def _resolve_candidate(
     record: DurableExecutionRecord, *, reconcile_ownership: bool = True,
 ) -> ExecutionRecoveryProjectionCandidate | None:
     """为单条记录选择 Graph，FAILED 与 INTERRUPTED 均走各自 authority resolver。"""
+    # 集成测试在检查旧存档、构建 Graph 和校验上游文件之前分流。
+    if is_testing_run(record):
+        plan = testing_restart_plan(record, load_application_lifecycle(record.workspace))
+        if not plan:
+            return None
+        return await _project_action(record, plan, reconcile_ownership)
     present = await checkpoint_thread_exists(record.workspace, record.thread_id)
     if not present:
         # 当前执行记录仍指明开发节点时可重新执行；查询动作不创建空 checkpoint 库。
@@ -164,7 +174,7 @@ async def _resolve_candidate(
                 project_id=record.project_id,
             )
     from app.services.checkpoint_execution import resolve_checkpoint_source, reuse_checkpoint_reads
-    from app.services.business_node_retry import retry_action_plan, release_unretryable_execution
+    from app.services.business_node_retry import retry_action_plan
     # 状态解释与重试节点定位消费同一份现场；生命周期写入前结束读取共享范围。
     with reuse_checkpoint_reads():
         with recovery_read_operation("读取任务执行进度"):
@@ -172,13 +182,22 @@ async def _resolve_candidate(
         if record.status not in {DurableExecutionStatus.FAILED, DurableExecutionStatus.INTERRUPTED}:
             return None
         action_plan = await retry_action_plan(record, graph)
+    return await _project_action(record, action_plan, reconcile_ownership)
+
+
+async def _project_action(
+    record: DurableExecutionRecord, action_plan: RecoveryActionPlan, reconcile_ownership: bool,
+) -> ExecutionRecoveryProjectionCandidate | None:
+    """收口原执行的占用，整阶段重测有独立动作但不允许续跑。"""
+    from app.services.business_node_retry import release_unretryable_execution
+
     if reconcile_ownership:
         from app.services.failed_execution_reconciliation import reconcile_failed_execution_lifecycle
         reconcile_failed_execution_lifecycle(record)
         if action_plan.primary_action is None:
             await release_unretryable_execution(record)
     availability = "ready" if action_plan.primary_action else "blocked"
-    can_continue = action_plan.primary_action is not None
+    can_continue = action_plan.primary_action is not None and action_plan.primary_action.kind != RecoveryActionKind.RESTART_STAGE
     owner_session_id = record.owner_session_id
     if not owner_session_id:
         return None

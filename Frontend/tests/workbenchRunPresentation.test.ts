@@ -284,6 +284,33 @@ test('Durable 已确认中断时，旧 running 不得继续阻塞恢复入口', 
   assert.equal(restoreWorkbenchPresentation([], lifecycle, session).workflow, undefined)
 })
 
+/** 已终止的测试在本地消息中可能还带着后端启动检查的最后一帧。 */
+test('中断测试保留前三项检查，旧运行帧不再阻塞重测或影响新 Run', () => {
+  const lifecycle = fixture()
+  lifecycle.activeExecutions['run-1'].phase = 'integration_test'
+  lifecycle.extensions.executionRecovery = {
+    schemaVersion: 'execution-recovery.v1', generatedAt: '2026-10-05T00:01:00Z',
+    candidates: [{ executionKind: 'workbench', sourceRunId: 'run-1', ownerSessionId: session.sessionId,
+      threadId: 'graph-thread', executionStatus: 'interrupted', message: '从第一项开始',
+      recoveryActionPlan: { primaryAction: { kind: 'restart_stage', targetNode: 'integration_test' } }
+    } as ExecutionRecoveryCandidate]
+  }
+  const messages = [{ id: 99, role: 'assistant', content: '',
+    workflow: { runId: 'run-1', threadId: 'graph-thread', events: [],
+      summary: { status: 'running', phase: 'integration_test' } },
+    processSteps: [{ id: 'tests', kind: 'workflow', nodeName: 'integration_test', status: 'running',
+      title: '测试', detail: '', sequence: 1, checks: ['a', 'b', 'c', 'backend_startup'].map((id) => ({
+        id, name: id, required: true, status: id === 'backend_startup' ? 'running' : 'passed'
+      })) }]
+  }] as AgentChatMessage[]
+  const old = messages[0].workflow!
+  assert.equal(resolveCurrentWorkbenchWorkflow(old, lifecycle), undefined)
+  const restored = restoreWorkbenchPresentation(messages, lifecycle, session)
+  assert.equal(restored.messages[0].processSteps?.[0].checks?.length, 3)
+  assert.equal(messages[0].processSteps?.[0].checks?.length, 4)
+  assert.equal(resolveCurrentWorkbenchWorkflow({ ...old, runId: 'new' }, lifecycle)?.runId, 'new')
+})
+
 test('相同 lifecycle revision 的进度可更新，迟到读取不能倒退或复活旧 Run', () => {
   const merged = latestApplicationLifecycle(fixture(1), fixture(4))
   assert.equal(merged.extensions.workbenchProgress!['run-1'].dagGeneration?.revision, 4)

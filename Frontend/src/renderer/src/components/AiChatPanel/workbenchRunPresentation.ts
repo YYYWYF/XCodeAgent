@@ -53,7 +53,14 @@ export function resolveCurrentWorkbenchWorkflow(
   runtimeWorkflow?: WorkflowRunPayload,
   lifecycle?: ApplicationLifecycle
 ): WorkflowRunPayload | undefined {
-  return runtimeWorkflow || readWorkflowPayload(lifecycle?.extensions.sessionWorkflow)
+  const workflow = runtimeWorkflow || readWorkflowPayload(lifecycle?.extensions.sessionWorkflow)
+  // 后端已确认原测试退出，断流前的运行帧不能遮住重测按钮或触发继续轮询。
+  if (workflow && lifecycle?.extensions.executionRecovery?.candidates.some((candidate) =>
+    candidate.sourceRunId === workflow.runId && candidate.threadId === workflow.threadId &&
+    candidate.recoveryActionPlan?.primaryAction?.kind === 'restart_stage' &&
+    candidate.recoveryActionPlan.primaryAction.targetNode === 'integration_test'
+  )) return undefined
+  return workflow
 }
 
 /** 本地流或重开后恢复的当前执行共用结束入口，不因缺少本地连接隐藏控制。 */
@@ -77,6 +84,25 @@ export function restoreWorkbenchPresentation(
   const workflowForDisplay = resolveCurrentWorkbenchWorkflow(currentWorkflow, lifecycle)
   if (workflowForDisplay) return { workflow: workflowForDisplay, messages }
   const execution = ownedWorkbenchExecution(lifecycle, session)
+  const restart = lifecycle?.extensions.executionRecovery?.candidates.find((item) =>
+    item.ownerSessionId === session?.sessionId && item.sourceRunId === execution?.runId &&
+    item.threadId === execution?.threadId && item.recoveryActionPlan?.primaryAction?.kind === 'restart_stage' &&
+    item.recoveryActionPlan.primaryAction.targetNode === 'integration_test'
+  )
+  if (restart) {
+    // 只整理原 Run 的展示副本，保留已完成检查，撤下没有结果的转圈行。
+    const title = restart.executionStatus === 'interrupted' ? '上次测试已中断' : '上次测试失败'
+    return { messages: messages.map((message) => {
+      if (message.workflow?.runId !== restart.sourceRunId || message.workflow.threadId !== restart.threadId)
+        return message
+      return { ...message, processSteps: message.processSteps?.map((step) => {
+        if (step.nodeName !== 'integration_test' || !step.checks?.some((check) => check.status === 'running'))
+          return step
+        return { ...step, title, detail: restart.message, status: 'failed' as const,
+          checks: step.checks.filter((check) => check.status !== 'running') }
+      }) }
+    }) }
+  }
   if (!execution || (!workbenchExecutionRunning(execution) && execution.status !== 'failed'))
     return { messages }
   const projection = lifecycle?.extensions.workbenchProgress?.[execution.runId]

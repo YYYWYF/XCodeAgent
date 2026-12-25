@@ -589,7 +589,7 @@ API 门禁的 `refresh` 继续以 `resumeReference` 读取服务端 checkpoint�
 
 工作台连接冷启动由 `AiChatPanel/hooks/useWorkflowConversation.ts` 在应用/会话切换后沿既有 Lifecycle AG-UI 同步收口，即使缺少 lifecycle 和活动 Run 也不遗留 `connecting`。`service/applicationLifecycle.ts::ApplicationLifecycleActionError` 表示 Backend 已响应的业务失败；Hook 保持连接健康并独立投影 `lifecycleSyncError`，底部展示“工作区状态读取失败 / 重新同步”，不自动修复状态文件或执行节点。回归：`pnpm test:connection-recovery` 的真实 React effect 冷启动、schema 失败及显式同步恢复。
 
-主工作流测试阶段的 `small_task_repair` 是集成测试内部修复步骤：失败后的公开 Recovery 动作和实际执行入口均由 `services/business_node_retry.py` 映射到 `integration_test`；统一重试在新 Graph State 中复用 `integration_test_reentry.py::fresh_integration_test_fields` 清除旧检查、任务、确认及修复次数，保留源码、变更归属和单测状态，并读取当前磁盘输入。二次修改 `workflow_scope=conversation`、开发阶段 `unit_test_repair` 和暂停续接仍保持原入口。回归：`tests.test_testing_stage_retry`、`tests.test_checkpoint_first_retry`、`tests.test_integration_test_reentry`。
+主流程集成测试（`integration_test` 及内部修复 `small_task_repair`）中断或失败后，`services/testing_restart.py` 按执行索引、会话归属和实际运行状态识别重测入口。打开工作区及测试会话时跳过旧测试 checkpoint、重试前置产物和远程表结构校验。`/application-lifecycle/run` 返回 `TEST_STAGE_RESTART` 和 `restart_stage` 动作，`canContinue=false`。前端 `service/recoveryIncident.ts` 展示“重新测试”，`workbenchRunPresentation.ts` 撤下原运行中没有结果的检查行。点击后由 `/execution-recovery/execute` 核对当前执行、确认门和占用，在原 Thread 新建 Run，使用当前文件从测试首项开始。正常运行、待确认、用户主动暂停、单测和二次修改沿原路径处理。回归见 `tests.test_testing_restart`、`tests.test_testing_stage_retry.TestingStageRetryTests`、`pnpm test:execution-recovery`、`pnpm test:connection-recovery`。
 
 放弃开发任务计划时，`services/pending_plan_execution.py` 以已验证 Pending 的 owner、DraftIdentity 和开发范围定位当前未提交的任务确认执行；`application_lifecycle.py::record_abandoned_planning_result` 收口匹配执行及其资源，生成来源 Run 仅用于溯源。确认失败发生执行交接后，Abandon 不再遗留当前确认门；其他草稿/会话、运行中执行和正式计划保留。现有 AG-UI Abandon 端点不变。回归：`tests.test_build_task_plan_lifecycle`、`tests.test_build_task_plan_abandon`。
 
@@ -782,9 +782,9 @@ TestGeneration 写入边界在平铺测试文件外，仅允许当前 Jest 契�
 
 旧 Build 绑定快照和单测报告属于可重新计算的结果缓存：`stage_execution_artifacts.py` 复用 `load_build_task_plan_json` 展开当前 `$artifact` 引用后校验计划摘要、恢复执行进度，避免大材料使有效 Build 被误判失效，跳过单测后循环回退 Build 并触发绑定冲突。对缺失、不可读、损坏及非法结构仍按结果失效处理，明确清空 checkpoint 中旧 Build/单测通过投影，再交给既有确认节点重做 Build 或单测。最新执行记录无法读取时不借用更旧成功；损坏文件原样保留，正式输入和原确认门不变。回归：`tests.test_stage_execution_artifacts`（含真实引用写读、单测跳过确认及引用缺失/损坏）。
 
-聊天底部 `/execution-recovery/execute` 统一调用 `services/business_node_retry.py`：从同 Run 的最新已提交失败现场保留完整业务上下文，经 `retry_node_state.py` 清理一次性操作并读取节点最新磁盘输入，以新 Run 在原 Thread 的全新 checkpoint 分支重新执行原失败节点。没有 checkpoint 续跑、自动降级或错误类型双重尝试；`/health.execution_recovery.retry.mode` 为 `full-context-node-reexecution`。技术规划提交保留未落盘候选；测试修复保留报告、任务与变更集，不回退生成或测试阶段。原工作真实退出后才交接资源，正式产物仍需显式确认。回归：`tests.test_checkpoint_first_retry`、`tests.test_business_node_retry`、`tests.test_conversation_native_recovery`、`tests.test_technical_planning_stage_retry`。
+聊天底部 `/execution-recovery/execute` 统一调用 `services/business_node_retry.py`：除整阶段重测外，从同 Run 的最新已提交失败现场保留完整业务上下文，经 `retry_node_state.py` 清理一次性操作并读取节点最新磁盘输入，以新 Run 在原 Thread 的全新 checkpoint 分支重新执行原失败节点。没有 checkpoint 续跑、自动降级或错误类型双重尝试；`/health.execution_recovery.retry.mode` 为 `full-context-node-reexecution`。技术规划提交保留未落盘候选；集成测试重测保留工程文件，清空旧检查、报告引用、修复任务及次数，详见 `/health.execution_recovery.retry.integrationTest`。原工作真实退出后才交接资源，正式产物仍需显式确认。回归：`tests.test_checkpoint_first_retry`、`tests.test_business_node_retry`、`tests.test_conversation_native_recovery`、`tests.test_technical_planning_stage_retry`。
 
-重试不再维护 retry-origins 辅助文件或完成标记，节点、原请求和业务上下文都来自原执行 checkpoint；新执行再次失败时按它自己的当前现场定位。只有确无业务入口时显示可关闭的 `RETRY_ENTRY_NOT_FOUND` 并释放原失败占用。已保存请求尚停在 `workflow_entry` 时，从同一 checkpoint 的 `resume_from` / 二次修改入口或原 Graph 默认路由定位首业务节点，保留可重试入口。
+重试不再维护 retry-origins 辅助文件或完成标记，整阶段重测按当前工程重新构造输入，其他重试从原执行 checkpoint 读取节点、原请求和业务上下文；新执行再次失败时按它自己的当前现场定位。只有确无业务入口时显示可关闭的 `RETRY_ENTRY_NOT_FOUND` 并释放原失败占用。已保存请求尚停在 `workflow_entry` 时，从同一 checkpoint 的 `resume_from` / 二次修改入口或原 Graph 默认路由定位首业务节点，保留可重试入口。
 
 原节点成功后，下游失败直接读取新 Run 的最新 checkpoint，不需要额外完成标记或补写责任。回归：`tests.test_retry_completion_persistence`。
 
@@ -922,7 +922,7 @@ Recovery GET 投影增加可选 `error`（`RECOVERY_PROJECTION_READ_FAILED`）�
 
 代码审查 `code_review` 首次执行及失败重试、中断续接均直接进入审查流程，`stage_artifacts.py` 与 `code_review_reentry.py` 无需刷新工作区代码索引。Diff 文件范围由服务端正式 Build 计划重新选取，审查 Agent 读取当前源码。Native Recovery 保留 Diff/full 方式、原入口的修复确认、同范围已提交问题快照和修复轮次，并严格校验运行身份、checkpoint、资源归属及 Build 绑定。回归：`tests.test_code_review_reentry`、`tests.test_code_review_native_recovery`。
 
-测试阶段 `services/integration_test_reentry.py` 在经验证的首次失败重入中刷新工作区、清空旧检查/报告/修复任务/交接与性能选择，并把本轮 `repair_iteration` 重置为 0；保留单测决定、既有代码变更归属与修复上限。入口更新先合并，再由真实节点结果覆盖，避免旧 checkpoint 状态残留或入口重置覆盖新报告。暂停续接保留原修复额度与同入口任务进度，正常内部修复循环不重置。执行归属、资源锁和 checkpoint 校验保持不变，已执行或起点变化的事务禁止再次准备。沿用现有 AG-UI 恢复入口；前端 `service/recoveryIncident.ts` 只解释服务端签发的测试重启，不推断恢复目标。回归：`tests.test_integration_test_reentry`、`tests.test_integration_native_recovery`、`pnpm test:execution-recovery`。
+测试阶段原生暂停续接与图内重入由 `services/integration_test_reentry.py` 处理。该模块在经验证的首次失败重入中刷新工作区、清空旧检查/报告/修复任务/交接与性能选择，并把本轮 `repair_iteration` 重置为 0；保留单测决定、既有代码变更归属与修复上限。入口更新先合并，再由真实节点结果覆盖，避免旧 checkpoint 状态残留或入口重置覆盖新报告。暂停续接保留原修复额度与同入口任务进度，正常内部修复循环不重置。执行归属、资源锁和 checkpoint 校验保持不变，已执行或起点变化的事务禁止再次准备。中断后的整轮重测走 `services/testing_restart.py`。前端 `service/recoveryIncident.ts` 只解释服务端签发的测试重启，不推断恢复目标。回归：`tests.test_integration_test_reentry`、`tests.test_integration_native_recovery`、`pnpm test:execution-recovery`。
 
 `processStepHistory.ts` 在当前 Workflow 存在 `workflow.run.started` / `workflow.node.started` 时只按本次 Run 的完成事件恢复步骤，不从来源 checkpoint 的整段 timeline 补建完成节点，避免 Electron 重启后继续测试局部修复时展示扫描、DAG、Build、单元测试等开发阶段进度。真实实时步骤、工具活动与本次 Run 的完成事件继续保留；不改变 Native Recovery 执行入口和恢复合同。回归：`pnpm test:chat-skills`。
 
