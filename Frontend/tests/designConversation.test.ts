@@ -2279,6 +2279,12 @@ test('原型三段进度展示需求确认、设计生成数量与计划入口�
     .map(({ label, state }) => ({ label, state })), [
     { label: '已确认', state: 'done' }, { label: '已生成 1 / 2', state: 'done' }, { label: '待进入', state: 'active' }
   ])
+  const inTechStep = designArtifactWorkflow('planning_stage_entry', 'planning_stage_entry_confirmation')
+  inTechStep.summary.clarification!.technicalPlanningStep = 1
+  assert.deepEqual(buildDesignProgressSteps({ requirementsConfirmed: true, designsConfirmed: true, pages, workflow: inTechStep })
+    .map(({ label, state }) => ({ label, state })), [
+    { label: '已确认', state: 'done' }, { label: '已生成 1 / 2', state: 'done' }, { label: '已进入', state: 'done' }
+  ])
   assert.equal(buildDesignProgressSteps({ requirementsConfirmed: true, designsConfirmed: true,
     pages: [{ status: 'skipped' }] })[1].label, '已跳过')
 })

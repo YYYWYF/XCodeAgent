@@ -313,7 +313,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
           <div className={cx('design-artifact-scroll')}>
             {selection.type !== 'material' ? <div className={cx('design-artifact-progress')}>
               <DesignProgressStrip requirementsConfirmed={requirementsConfirmed} designsConfirmed={designsConfirmed}
-                pages={pages} workflow={workflow} />
+                planningEntered={readOnly} pages={pages} workflow={workflow} />
             </div> : null}
             {notice}
             {selection.type === 'material' ? <RequirementMaterialPanel applicationId={applicationId}

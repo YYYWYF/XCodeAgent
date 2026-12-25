@@ -159,7 +159,7 @@ function isPageDeleted(page: PageDesign): boolean {
 export default function UiDesignConfirmationPanel({
   artifactView,
   sourcePages,
-  readOnly: historyReadOnly = false,
+  readOnly: historyReadOnlyProp = false,
   disabled: actionsDisabled,
   onSubmit,
   workflow,
@@ -173,13 +173,16 @@ export default function UiDesignConfirmationPanel({
   onTransferToProductAgent
 }: Props): ReactElement | null {
   const clarification = planningClarification(workflow)
-  const planningStageEntry = planningWorkflowPhase(workflow) === 'planning_stage_entry'
+  const inPlanningStageEntry = planningWorkflowPhase(workflow) === 'planning_stage_entry'
+  const inTechnicalConfiguration = Boolean(inPlanningStageEntry && clarification?.technicalPlanningStep)
+  const planningStageEntry = inPlanningStageEntry && !inTechnicalConfiguration
+  const historyReadOnly = historyReadOnlyProp || inTechnicalConfiguration
   const readOnly = planningStageEntry || historyReadOnly
   // 阶段交接与后续阶段回看只复用设计稿展示，不把已确认产物重新开放为 UI 生成门。
   const disabled = actionsDisabled || readOnly
-  const freshPages = useMemo(() => sourcePages ?? (planningStageEntry
+  const freshPages = useMemo(() => sourcePages ?? (readOnly || inPlanningStageEntry
     ? readPages(workflow.state?.ui_designs)
-    : readPages(clarification)), [clarification, planningStageEntry, sourcePages, workflow.state?.ui_designs])
+    : readPages(clarification)), [clarification, inPlanningStageEntry, readOnly, sourcePages, workflow.state?.ui_designs])
   // 结构性变更触发自动转交产品意图识别后，clarification 会在若干帧内切到
   // design_intent_analysis 的中间态（pages 拿空），导致卡片闪过「暂无可展示的
   // 页面设计稿」。这里记录「上一次确实有页面 + 上一帧处于 structural_change」，

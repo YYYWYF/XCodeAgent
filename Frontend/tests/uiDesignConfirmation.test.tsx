@@ -1145,3 +1145,98 @@ test('设计阶段清单支持单页跳过与恢复，单页跳过态也提供�
     })
   })
 })
+
+test('进入计划阶段技术配置或后续节点后回切设计，设计清单与单页仍展示只读设计稿而非技术规划提示', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  const pages = [
+    { pageId: 'board', name: '月度排期总表页', status: 'confirmed', code: 'export default function Board() { return null }' },
+    { pageId: 'calc', name: '排期影响试算弹窗', status: 'confirmed', code: 'export default function Calc() { return null }' },
+    { pageId: 'audit', name: '审批记录页', status: 'skipped' }
+  ]
+  const selections: string[] = []
+  const submissions: WorkflowClarificationAnswers[] = []
+  let root: ReactTestRenderer | undefined
+  /** 构造已进入计划阶段步骤 1（technicalPlanningStep=1）时手动切回设计阶段的回看场景。 */
+  const renderHistoryView = (
+    workflow: WorkflowRunPayload,
+    artifactView: { pageId?: string },
+    workflowCardResult?: 'confirmed'
+  ) => createElement(WorkbenchPhaseContext.Provider, { value: {
+    phase: 'product', derivedPhase: 'planning', reachedPhase: 'planning', manualOverride: 'product', locked: false,
+    agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
+  } as const }, createElement(WorkflowRunCard, {
+    workflow, interactionAvailability: 'active', workflowCardResult,
+    uiDesignArtifactView: artifactView, uiDesignPreview: true,
+    uiDesignSourcePages: pages, uiDesignReadOnly: true, disabled: true,
+    onUiDesignActivePageChange: (pageId) => { selections.push(pageId) },
+    onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
+  }))
+  const techStepWorkflow = {
+    runId: 'tech-step-1', threadId: 'tech-step-thread', events: [],
+    state: { ui_designs: { confirmation_status: 'confirmed', pages } },
+    summary: { phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
+      mode: 'planning_stage_entry_confirmation', status: 'requires_user_input', technicalPlanningStep: 1
+    } }
+  } as unknown as WorkflowRunPayload
+  try {
+    // 1. 技术配置步骤 1 回看设计清单：必须渲染只读五列表格，不能被「请在技术规划中确认当前步骤」拦截。
+    await act(async () => { root = create(renderHistoryView(techStepWorkflow, {})) })
+    const listMarkup = JSON.stringify(root!.toJSON())
+    assert.doesNotMatch(listMarkup, /请在应用产物的「技术规划」中确认当前步骤/)
+    assert.match(listMarkup, /设计稿清单/)
+    assert.match(listMarkup, /月度排期总表页/)
+    assert.match(listMarkup, /排期影响试算弹窗/)
+    assert.match(listMarkup, /审批记录页/)
+    assert.equal(root!.root.findByType(UiDesignArtifactTable).props.readOnly, true)
+    assert.equal(root!.root.findAllByType(Select).length, 0)
+    assert.equal(root!.root.findAllByType(Button).filter((b) => b.props.children === '恢复').length, 0,
+      '已进入技术配置步骤后回看设计不能恢复已跳过页面')
+    const viewButtons = root!.root.findAllByType(Button).filter((b) => b.props.children === '查看设计稿')
+    assert.equal(viewButtons.length, 2)
+    await act(async () => { viewButtons[1].props.onClick() })
+    assert.deepEqual(selections, ['calc'])
+
+    // 2. 点击已生成单页：必须展示该页设计稿预览与放大按钮，不能出现技术规划提示。
+    await act(async () => { root!.update(renderHistoryView(techStepWorkflow, { pageId: 'calc' })) })
+    const pageMarkup = JSON.stringify(root!.toJSON())
+    assert.doesNotMatch(pageMarkup, /请在应用产物的「技术规划」中确认当前步骤/)
+    assert.match(pageMarkup, /排期影响试算弹窗 · 设计稿/)
+    assert.match(pageMarkup, /设计稿-排期影响试算弹窗/)
+    assert.ok(root!.root.findAllByType(Button).some((b) => b.props.children === '放大'))
+    assert.ok(!root!.root.findAllByType(Button).some((b) => b.props.children === '换一换'))
+
+    // 3. 点击已跳过单页：展示已跳过只读空态，不提供恢复按钮。
+    await act(async () => { root!.update(renderHistoryView(techStepWorkflow, { pageId: 'audit' })) })
+    const skippedMarkup = JSON.stringify(root!.toJSON())
+    assert.doesNotMatch(skippedMarkup, /请在应用产物的「技术规划」中确认当前步骤/)
+    assert.match(skippedMarkup, /本页已跳过 UI 设计/)
+    assert.ok(!root!.root.findAllByType(Button).some((b) => b.props.children === '恢复本页'))
+
+    // 4. 技术规划已确认或生成失败状态下回看设计清单，同样完整展示只读表格。
+    const confirmedTech = {
+      runId: 'tech-confirmed', threadId: 'tech-step-thread', events: [],
+      state: { ui_designs: { confirmation_status: 'confirmed', pages } },
+      summary: { phase: 'technical_planning', status: 'completed', clarification: {
+        mode: 'technical_plan_confirmation', status: 'completed'
+      } }
+    } as unknown as WorkflowRunPayload
+    await act(async () => { root!.update(renderHistoryView(confirmedTech, {}, 'confirmed')) })
+    assert.match(JSON.stringify(root!.toJSON()), /设计稿清单/)
+
+    const failedTech = {
+      runId: 'tech-failed', threadId: 'tech-step-thread', events: [],
+      state: { ui_designs: { confirmation_status: 'confirmed', pages } },
+      summary: { phase: 'technical_planning', status: 'requires_user_input', clarification: {
+        mode: 'technical_plan_generation_error', status: 'requires_user_input'
+      } }
+    } as unknown as WorkflowRunPayload
+    await act(async () => { root!.update(renderHistoryView(failedTech, {})) })
+    assert.match(JSON.stringify(root!.toJSON()), /设计稿清单/)
+    assert.deepEqual(submissions, [])
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})

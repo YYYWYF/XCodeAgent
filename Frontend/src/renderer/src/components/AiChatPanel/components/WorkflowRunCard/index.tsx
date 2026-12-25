@@ -274,8 +274,10 @@ export default function WorkflowRunCard({
     : undefined
   const technicalPlanGenerationError = clarification?.mode === 'technical_plan_generation_error'
   const planningStageEntry = clarification?.mode === 'planning_stage_entry_confirmation'
-  // 中央产物在第三步继续显示原设计清单与单页预览；右侧及其他入口仍保留原交接卡。
-  const planningStageDesignView = Boolean(uiDesignArtifactView && planningStageEntry)
+  const inTechnicalConfiguration = Boolean(planningStageEntry && clarification?.technicalPlanningStep)
+  // 仅处于「进入计划阶段」交接门（step=0）时保留恢复已跳过页入口；已进入技术配置（step>=1）或后续阶段则严格只读回看。
+  const planningStageDesignView = Boolean(uiDesignArtifactView && planningStageEntry && !inTechnicalConfiguration)
+  const effectiveUiDesignReadOnly = uiDesignReadOnly || inTechnicalConfiguration
   // UI 确认阶段：clarification.mode 或 summary.phase 判定。换一换/选模板期间流式快照
   // 可能短暂丢失 clarification.mode，用 phase=ui_confirmation 兜底，避免卡片闪烁切换。
   const uiDesignConfirmation =
@@ -402,13 +404,69 @@ export default function WorkflowRunCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflow.threadId, clarificationFingerprint])
 
-  // 生成失败统一由输入框上方的原底部区域展示，历史失败也不再创建空卡片。
-  if (technicalPlanGenerationError) {
+  // 生成失败统一由输入框上方的原底部区域展示，历史失败也不再创建空卡片；
+  // 但中央设计工作台回看历史 UI 设计稿时不受技术规划失败状态拦截。
+  if (technicalPlanGenerationError && !uiDesignArtifactView) {
     return null
   }
   if (documents.loading) return <Alert type="info" showIcon message="正在读取确认资料…" />
   if (documents.error) return <Alert type="error" showIcon message="确认资料读取失败"
     description={documents.error} action={<Button onClick={documents.retry}>重新读取</Button>} />
+  // 中央设计工作台浏览 UI 设计清单或单页设计稿时直接渲染设计面板，
+  // 防止计划配置步骤（technicalPlanningStep）、技术规划或开发／测试／审查审阅门拦截历史设计回看。
+  if (uiDesignArtifactView) {
+    return (
+      <div
+        className={cx(
+          'workflow-run-card',
+          activeConfirmation && 'workflow-run-card-pending',
+          'workflow-run-card-artifact-content'
+        )}
+      >
+        <div className={cx('workflow-clarification', 'workflow-clarification-artifact-content')}>
+          {!effectiveUiDesignReadOnly && requiresConfirmation && interactionAvailability !== 'active' && (
+            <Alert
+              className={cx('workflow-confirmation-status')}
+              message={
+                interactionAvailability === 'unavailable'
+                  ? '正在校准确认状态，请稍候。'
+                  : '此确认已失效，请使用当前计划操作继续。'
+              }
+              showIcon
+              type="info"
+            />
+          )}
+          <UiDesignConfirmationPanel
+            disabled={disabled || interactionAvailability !== 'active' || effectiveUiDesignReadOnly}
+            sourcePages={uiDesignSourcePages}
+            readOnly={effectiveUiDesignReadOnly}
+            onSubmit={(currentWorkflow, answers) => {
+              const uiAction = answers.ui_design_action
+              const restoring = planningStageDesignView && Boolean(uiAction && typeof uiAction === 'object' &&
+                !Array.isArray(uiAction) && (uiAction as Record<string, unknown>).action === 'restore_ui_design')
+              // 阶段交接（step=0）仅放行已跳过页的恢复；进入技术配置或后续只读回看禁止提交任何变更。
+              if (disabled || interactionAvailability !== 'active' || effectiveUiDesignReadOnly || (planningStageDesignView && !restoring)) return
+              return onSubmitClarification?.(currentWorkflow, answers)
+            }}
+            onTransferToProductAgent={
+              disabled || interactionAvailability !== 'active' || effectiveUiDesignReadOnly || planningStageDesignView
+                ? undefined
+                : onTransferToProductAgent
+            }
+            showPreview={uiDesignPreview}
+            artifactView={uiDesignArtifactView}
+            iterationOrigins={uiDesignIterationOrigins}
+            activePageId={uiDesignActivePageId}
+            onActivePageChange={onUiDesignActivePageChange}
+            actingPageIds={uiDesignActingPageIds}
+            onActingPageIdsChange={onUiDesignActingPageIdsChange}
+            workflow={effectiveUiDesignWorkflow}
+            workspaceRoot={workspaceRoot}
+          />
+        </div>
+      </div>
+    )
+  }
   return (
     <div
       className={cx(
