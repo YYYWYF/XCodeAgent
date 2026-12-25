@@ -243,8 +243,8 @@ def _endpoint_authorization_context(state: dict, items: list[dict], *, authoriza
 
 def preview(state: dict, request, config: dict) -> dict:
     """按当前接口场景生成可审阅的结构化契约，问题和草稿均不写入线程。"""
-    from app.agents.main.planner import Settings, _invoke_prompt_with_chat_model
     from app.agents.main.planning_contract_prompt import contract_prompt
+    from app.agents.main.planning_output_repair import generate_checked
     from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
 
     data = state["technical_planning_inputs"]
@@ -312,52 +312,54 @@ def preview(state: dict, request, config: dict) -> dict:
                   "工单由模板持久化，禁止创建实体、改写流程 Key 或虚构字段。")
     prompt = contract_prompt(context, rules,
                              review_prompt(frontend_only), frontend_only=frontend_only)
-    raw = _invoke_prompt_with_chat_model(prompt, settings=Settings.from_env()).strip()
-    problems = read_problems(raw, stamp, request.feedback, history, inferred)
-    if frontend_only and is_error_definition_only_problems(problems):
-        # 纯前端模式允许外部 API 仅定义成功结构，遇纯错误信息缺口自动补发一次直出指令。
-        retry_prompt = (
-            prompt
-            + "\n\n# 补充约束\n纯前端模式直连外部 API，不要求上游提供错误响应结构、HTTP 状态码或业务错误码。"
-            "请忽略上述缺少错误信息的缺口，直接按上游真实成功结构输出完整 Markdown 契约，接口表「错误码」列留空。"
-        )
-        raw = _invoke_prompt_with_chat_model(retry_prompt, settings=Settings.from_env()).strip()
-        problems = read_problems(raw, stamp, request.feedback, history, inferred)
-    if problems:
-        if changes:
-            problems.update(proposal=request.proposal, changes=changes)
-        return {"source": source, **problems}
-    record = parse_contract_markdown(
-        unwrap_markdown(raw)[0], request.target, login,
-        requires_login=requires_login, expected_external=expected_external, runiu_generation=bool(runiu),
-    )
-    if frontend_only and expected_external is not None and record["group"].get("base_path") == "/":
-        # 纯前端单段外部 API 若被模型写为根路径 /，按其前导静态路径段归一化并同步重写 Markdown。
-        normalized_base = default_frontend_base_path(expected_external["path"])
-        if normalized_base != "/":
-            from app.workspace.technical_plan_source import render_single_contract
 
-            updated_group = {**record["group"], "base_path": normalized_base}
-            record = parse_contract_markdown(
-                render_single_contract(updated_group),
-                request.target,
-                login,
-                requires_login=requires_login,
-                expected_external=expected_external,
+    def check(raw: str, retry: bool) -> dict:
+        """只重新编译本接口，沿用同一批已确认来源、授权和其他接口。"""
+        raw = raw.strip()
+        problems = read_problems(raw, stamp, request.feedback, history, inferred)
+        # 纯前端缺少错误码的原有补发与格式纠错共用一次机会。
+        if not retry and frontend_only and is_error_definition_only_problems(problems):
+            raise ValueError(
+                "纯前端模式直连外部 API，不要求上游提供错误响应结构、HTTP 状态码或业务错误码。"
+                "请忽略上述缺少错误信息的缺口，直接按上游真实成功结构输出完整 Markdown 契约，接口表「错误码」列留空。"
             )
-    check_inferred(record["group"], inferred)
-    if runiu:
-        group = record["group"]
-        try:
-            runiu_mapping_draft(group, group["endpoints"][0], runiu)
-        except ValueError as exc:
-            return {"source": source, "question": str(exc), "problemKind": "gap"}
-    record["fingerprint"] = stamp
-    merge_groups({**others, request.target: record})
-    if changes:
-        record["proposal"] = request.proposal
-        record["changes"] = changes
-    return {"contract": record, "source": source}
+        if problems:
+            if changes:
+                problems.update(proposal=request.proposal, changes=changes)
+            return {"source": source, **problems}
+        record = parse_contract_markdown(
+            unwrap_markdown(raw)[0], request.target, login,
+            requires_login=requires_login, expected_external=expected_external, runiu_generation=bool(runiu),
+        )
+        if frontend_only and expected_external is not None and record["group"].get("base_path") == "/":
+            # 纯前端单段外部 API 若被模型写为根路径 /，按其前导静态路径段归一化并同步重写 Markdown。
+            normalized_base = default_frontend_base_path(expected_external["path"])
+            if normalized_base != "/":
+                from app.workspace.technical_plan_source import render_single_contract
+
+                updated_group = {**record["group"], "base_path": normalized_base}
+                record = parse_contract_markdown(
+                    render_single_contract(updated_group),
+                    request.target,
+                    login,
+                    requires_login=requires_login,
+                    expected_external=expected_external,
+                )
+        check_inferred(record["group"], inferred)
+        if runiu:
+            group = record["group"]
+            try:
+                runiu_mapping_draft(group, group["endpoints"][0], runiu)
+            except ValueError as exc:
+                return {"source": source, "question": str(exc), "problemKind": "gap"}
+        record["fingerprint"] = stamp
+        merge_groups({**others, request.target: record})
+        if changes:
+            record["proposal"] = request.proposal
+            record["changes"] = changes
+        return {"contract": record, "source": source}
+
+    return generate_checked(prompt, check)
 
 
 def confirm_one(state: dict, data: dict, answer: dict) -> dict:

@@ -99,6 +99,22 @@ class ContractBatchTests(TestCase):
         self.assertTrue(receipt["stayOnStep"])
         self.state["technical_planning_inputs"] = read_planning_inputs(self.workspace)
 
+    def test_repair_only_current_contract(self):
+        """错误接口名只修当前预览，通过校验后仍须用户确认。"""
+        target = self.names[0]
+        record = self.generate(self.state, self.config, target, self.source, match_only=False,
+                               drafts={}, feedback="")["contract"]
+        raw = record["markdown"].replace(target, "错误名称")
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[raw, record["markdown"]]
+        ) as ai:
+            entry = self.action("contract", target=target, source=self.source, saveDraft=True)["entries"][target]
+        self.assertEqual(ai.call_count, 2)
+        self.assertIn("与清单", ai.call_args.args[0])
+        self.assertIn(raw, ai.call_args.args[0])
+        self.assertEqual(entry["status"], "ready")
+        self.assertNotIn(target, read_planning_inputs(self.workspace).get("contracts", {}))
+
     def test_review_before_contract(self):
         """缺口与疑问同时暂存，授权并答完才允许生成，预览仍需另行确认。"""
         target = self.names[0]
@@ -414,6 +430,13 @@ class ContractBatchTests(TestCase):
             self.assertEqual(ai.call_count, 2)
             self.assertIn("contract", result)
             self.assertEqual(result["contract"]["group"]["endpoints"][0]["error_codes"], [])
+
+        # 修正格式后若又遇到该缺口，交回原问题流程，不能额外发起第三次调用。
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=["无效契约", error_only_gap]
+        ) as ai:
+            self.assertEqual(preview(fe_state, request, fe_config)["question"], "来源不足")
+            self.assertEqual(ai.call_count, 2)
 
         # 前后端模式：保持原检测逻辑，遇到该缺口仍返回来源不足。
         fs_config = {

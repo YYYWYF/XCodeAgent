@@ -58,6 +58,21 @@ class TableDesignTests(TestCase):
         self.assertNotIn("proposal", response)
         self.assertEqual(response["tableUsage"], [{"target": "读取订单", "tables": ["app_orders"]}])
 
+    def test_repair_reuses_verified_structure(self):
+        """修复接口遗漏时沿用只读缓存，第二次不能绕过真实列核对。"""
+        def design(name, rules, prompt, read_table_structure):
+            """第一次写错接口名，收到校验信息后按原名返回。"""
+            self.assertIn("order_code", read_table_structure("T1"))
+            if "接口使用关系须按原名" in prompt:
+                return REUSE
+            return REUSE.replace("读取订单", "其他接口")
+
+        self.agent.side_effect = design
+        response = table_action(self.state, self.request, {})
+        self.assertEqual(response["tableUsage"], [{"target": "读取订单", "tables": ["app_orders"]}])
+        self.assertEqual(self.agent.call_count, 2)
+        self.columns.assert_called_once()
+
     def test_questions_and_unknown_relations(self):
         """追问使用业务名称，拒绝没有实际字段依据的关联。"""
         self.agent.return_value = """## 待确认问题
@@ -66,6 +81,7 @@ class TableDesignTests(TestCase):
 | T1 的编码是否唯一？ | | |
 | 由谁赋值？ | | |"""
         self.assertEqual(table_action(self.state, self.request, {})["question"], "订单 的编码是否唯一？\n由谁赋值？")
+        self.agent.assert_called_once()
         self.agent.return_value = REUSE + """
 
 ## 表关联关系

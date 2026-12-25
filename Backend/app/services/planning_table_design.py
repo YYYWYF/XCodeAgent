@@ -8,7 +8,7 @@ from pydantic import Field
 from app.agents.main.planning_table_prompt import DESIGN_RULES, design_prompt, table_structure
 from app.services.planning_source_matching import _Candidate, _resource_copy, _shortlist
 from app.services.data_sources import public_catalog
-from app.services.planning_tables import Change, physical_type
+from app.services.planning_tables import Change, physical_type, validate_design
 from app.services.technical_planning_inputs import InputModel, Resource, SourceUnavailable, evidence
 from app.services.markdown_fence import unwrap_markdown
 from app.workspace.technical_plan_tables import Tables, flag
@@ -108,6 +108,7 @@ def _validate_relations(proposal, inspected):
 
 def propose_tables(workspace, data, database, item, targets, resources, sections, feedback):
     """在本轮只读目录内按需查询字段，只有已读资源可以进入接口用表清单。"""
+    from app.agents.main.planning_output_repair import generate_checked
     from app.agents.main.planning_source_agent import run_structure_agent
 
     inspected = {row["table"]: row["fields"] for row in resources}
@@ -136,19 +137,29 @@ def propose_tables(workspace, data, database, item, targets, resources, sections
                 results[ref] = table_structure(f"已有表 {row['table']}", row["fields"])
             return results[ref]
 
-    prompt = design_prompt(item, sections, choices, feedback)
-    raw = run_structure_agent("planning-table-design", DESIGN_RULES, prompt, read_table_structure)
-    answer = parse_design(unwrap_markdown(raw)[0].strip())
-    if isinstance(answer, str):
-        return None, [], _resource_copy(answer, choices)[:2000]
-    _validate_relations(answer, inspected)
-    for name, action in answer.operations.items():
-        if action == "复用表" and name not in inspected:
-            raise ValueError(f"未核对 {name} 的实际结构，请重新设计。")
-        if (action == "新建表") == (name in database[1]):
-            raise ValueError(f"{name} 的操作与当前数据库目录不一致，请重新设计。")
-    for change in answer.changes:
-        if change.table in database[1] and change.table not in selected:
-            return None, [], f"需要为 {change.table} 新增字段，请返回选源并选中该表后重新设计。"
-        change.description = _resource_copy(change.description, choices)
-    return answer, [{"table": name} for name in inspected], ""
+    def invoke(prompt: str) -> str:
+        """纠错沿用同一目录、读取缓存和次数上限。"""
+        return run_structure_agent("planning-table-design", DESIGN_RULES, prompt, read_table_structure)
+
+    def check(raw: str, _retry: bool) -> tuple:
+        """只复核模型提案，实际库表检查和 SQL 执行留在原步骤。"""
+        answer = parse_design(unwrap_markdown(raw)[0].strip())
+        if isinstance(answer, str):
+            return None, [], _resource_copy(answer, choices)[:2000]
+        _validate_relations(answer, inspected)
+        for name, action in answer.operations.items():
+            if action == "复用表" and name not in inspected:
+                raise ValueError(f"未核对 {name} 的实际结构，请重新设计。")
+            if (action == "新建表") == (name in database[1]):
+                raise ValueError(f"{name} 的操作与当前数据库目录不一致，请重新设计。")
+        for change in answer.changes:
+            if change.table in database[1] and change.table not in selected:
+                return None, [], f"需要为 {change.table} 新增字段，请返回选源并选中该表后重新设计。"
+            change.description = _resource_copy(change.description, choices)
+            operation = "alter" if change.table in database[1] else "create"
+            validate_design({**change.model_dump(), "operation": operation})
+        if sorted(row["target"] for row in answer.usage) != sorted(targets):
+            raise ValueError("接口使用关系须按原名覆盖所有已选接口，各出现一次。")
+        return answer, [{"table": name} for name in inspected], ""
+
+    return generate_checked(design_prompt(item, sections, choices, feedback), check, invoke=invoke)

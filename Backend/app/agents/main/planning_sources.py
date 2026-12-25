@@ -164,19 +164,22 @@ def suggest_inventory(
     authorization_enabled: bool = False,
 ) -> list[dict]:
     """从需求和页面动作整理可编辑建议，不提交正式清单。"""
-    from app.agents.main.planner import Settings, _invoke_prompt_with_chat_model, extract_json_object
+    from app.agents.main.planning_output_repair import generate_checked
+    from app.utils.model_output import extract_json_object
 
     prompt = INVENTORY_RULES + "\n\n" + _inventory_context(
         state, items, feedback, login_enabled, authorization_enabled=authorization_enabled,
     )
-    response = _invoke_prompt_with_chat_model(prompt, settings=Settings.from_env())
-    result = extract_json_object(response)
-    return inventory(
-        state,
-        result.get("items"),
-        login_enabled=login_enabled,
-        authorization_enabled=authorization_enabled,
-    )
+
+    def check(raw: str, _retry: bool) -> list[dict]:
+        """每次都用已确认页面和动作核对模型清单。"""
+        result = extract_json_object(raw)
+        if result is None or not isinstance(result.get("items"), list):
+            raise ValueError("请返回包含 items 数组的 JSON 对象。")
+        return inventory(state, result["items"], login_enabled=login_enabled,
+                         authorization_enabled=authorization_enabled)
+
+    return generate_checked(prompt, check)
 
 
 def _external_inventory_context(state: dict) -> str:
