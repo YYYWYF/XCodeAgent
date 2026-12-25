@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -279,7 +280,19 @@ def _launch_frontend_runtime(
     if launch_status == "running":
         message = "前端项目已启动并可访问。"
     elif returncode is not None:
-        message = f"前端启动进程已退出（退出码：{returncode}）。"
+        privileged_port = (
+            _privileged_port_permission_error(_stdout_log, _stdout_offset, _stderr_log)
+            if sys.platform == "linux"
+            else None
+        )
+        if privileged_port is not None:
+            message = (
+                f"前端启动进程已退出（退出码：{returncode}）：Linux 非 root 用户无权监听特权端口 {privileged_port}（EACCES）。"
+                f"请放开非特权端口限制（如 sudo sysctl -w net.ipv4.ip_unprivileged_port_start={privileged_port}）"
+                "或将前端开发端口修改为 1024 以上。"
+            )
+        else:
+            message = f"前端启动进程已退出（退出码：{returncode}）。"
     elif process is None:
         message = "前端启动命令执行失败。"
     else:
@@ -774,6 +787,35 @@ _FATAL_STDERR_PATTERNS = (
     "syntaxerror:",
     "unexpected token",
 )
+_PRIVILEGED_PORT_EACCES_PATTERN = re.compile(
+    r"listen\s+EACCES[^\n]*?(?:permission denied[^\n]*?)?:(\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _privileged_port_permission_error(
+    stdout_log: Path,
+    stdout_offset: int,
+    stderr_log: Path,
+) -> int | None:
+    """检查本轮前端启动日志是否包含 Linux 绑定 1024 以下特权端口的 EACCES 错误。"""
+
+    chunks: list[str] = []
+    try:
+        with stdout_log.open("rb") as stream:
+            stream.seek(max(0, stdout_offset))
+            chunks.append(stream.read().decode("utf-8", errors="replace"))
+    except OSError:
+        pass
+    try:
+        chunks.append(stderr_log.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        pass
+    match = _PRIVILEGED_PORT_EACCES_PATTERN.search("\n".join(chunks))
+    if not match:
+        return None
+    port = int(match.group(1))
+    return port if 0 < port < 1024 else None
 
 
 def _dev_server_stderr_is_fatal(stderr_log: Path | None) -> bool:

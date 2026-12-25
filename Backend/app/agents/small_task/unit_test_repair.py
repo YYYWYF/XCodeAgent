@@ -17,8 +17,9 @@ _CODE_FAILURE = re.compile(
     r"Assertion(?:Failed)?Error|expected:|expect\()", re.IGNORECASE,
 )
 _DEPENDENCY_OR_TOOL_FAILURE = re.compile(
-    r"\b(?:TS2307|TS2688|TS7016|ERR_PNPM_\w+|cannot (?:find|resolve) module|"
-    r"(?:could not|failed to) (?:resolve|download)|(?:command|mvn|jest): not found)\b",
+    r"(?:\b(?:TS2307|TS2688|TS7016|ERR_PNPM_\w+|cannot (?:find|resolve) module|"
+    r"(?:could not|failed to) (?:resolve|download)|(?:command|mvn|jest): not found|"
+    r"(?:mvn|jest|pnpm|npm|node|java|bash|sh)\b[^\n]*command not found)\b|未找到命令)",
     re.IGNORECASE,
 )
 _STACK_LOCATION = re.compile(r"\(([^()\r\n]+\.(?:java|[jt]sx?)):(\d+(?::\d+)?)\)")

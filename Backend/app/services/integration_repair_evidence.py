@@ -4,6 +4,7 @@ import json
 from itertools import islice
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 from app.branding import WORKSPACE_ARTIFACT_DIR_NAME
@@ -100,11 +101,26 @@ def _diagnosis(root: Path, runtime: Path, request: dict[str, Any]) -> tuple[dict
     ]
 
 
+def _runtime_platform_name() -> str:
+    """返回标准化的运行平台标识，供单测与集成修复规划器感知操作系统。"""
+
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
 def integration_repair_evidence(
     root: Path, runtime: Path, requests: list[dict[str, Any]], scoped_tasks: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """按检查和真实位置去重，并在添加可选项时保留完整 JSON 和总量边界。"""
-    evidence: dict[str, Any] = {"checks": [], "locations": [], "authorizedPaths": {}}
+    evidence: dict[str, Any] = {
+        "platform": _runtime_platform_name(),
+        "checks": [],
+        "locations": [],
+        "authorizedPaths": {},
+    }
     locations: dict[tuple[str, int], dict[str, Any]] = {}
     checks: set[str] = set()
     for request in requests:

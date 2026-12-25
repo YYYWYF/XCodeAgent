@@ -53,7 +53,8 @@ class IntegrationTestRunnerTests(unittest.TestCase):
                     ["npm", "config", "set", f"registry={registry}", "--location=user"],
                     ["pnpm", "--version"], [*launcher, "install", *install_args], [*launcher, "run", script],
                 ])
-                self.assertEqual(run.call_args_list[2].kwargs["timeout"], 600 if phase == "build" else 180)
+                # build 与 unit 阶段的依赖安装均统一使用 FRONTEND_INSTALL_TIMEOUT_SECONDS (600s)。
+                self.assertEqual(run.call_args_list[2].kwargs["timeout"], 600)
                 self.assertEqual(run.call_args_list[3].kwargs["timeout"], 180)
                 for call in run.call_args_list[1:]:
                     for key in ("npm_config_registry", "pnpm_config_registry", "COREPACK_NPM_REGISTRY"):

@@ -10,9 +10,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.agents.small_task import unit_test_repair
 from app.services import backend_java_runtime as java_runtime
 from app.services import backend_process_registry
+from app.services import backend_project_launcher
 from app.services import frontend_node_runtime as node_runtime
+from app.services import frontend_performance_runner
+from app.services import frontend_project_launcher
+from app.services import integration_repair_evidence
+from app.services import integration_test_runner
+from app.tools.code_review_pnpm import create_code_review_pnpm_install_tool
 from app.tools.execute import create_execute_tool
 from app.utils import process_liveness
 from app.utils import subprocess_platform
@@ -196,6 +203,230 @@ class LinuxRuntimeCompatibilityTests(unittest.TestCase):
         ):
             tool.invoke({"command": "source ~/.nvm/nvm.sh && node -v"})
         self.assertEqual(mock_run.call_args.kwargs.get("executable"), "/bin/bash")
+
+    def test_execute_tool_enriches_linux_toolchain_env_and_keeps_non_linux_unchanged(self) -> None:
+        """Linux 下 execute 注入兜底 JDK/Maven/内网 npm 镜像源，非 Linux 保持原行为。"""
+        jdk8 = self._make_executable(self.root / "opt" / "jdk1.8.0_211" / "bin" / "java")
+        maven_bin = self._make_executable(self.root / "opt" / "apache-maven-3.9.16" / "bin" / "mvn")
+        workspace = self.root / "demo-app"
+        (workspace / "backend").mkdir(parents=True)
+        (workspace / "backend" / "pom.xml").write_text("<project/>", encoding="utf-8")
+        tool = create_execute_tool(str(workspace))
+
+        with (
+            patch("app.tools.execute.sys.platform", "linux"),
+            patch.object(java_runtime.sys, "platform", "linux"),
+            patch.object(java_runtime.Path, "home", return_value=self.root),
+            patch.dict(
+                os.environ,
+                {"PATH": "", "DEVAGENTSTUDIO_NPM_REGISTRY": "https://npm.internal.example/"},
+                clear=True,
+            ),
+            patch("app.tools.execute.os.path.isfile", return_value=True),
+            patch("app.tools.execute.os.access", return_value=True),
+            patch(
+                "app.services.frontend_node_runtime.resolve_frontend_node",
+                side_effect=node_runtime.FrontendNodeError("no node"),
+            ),
+            patch(
+                "app.tools.execute.workspace_process_registry.run",
+                return_value=SimpleNamespace(returncode=0, stdout="ok", stderr=""),
+            ) as mock_run,
+        ):
+            tool.invoke({"command": "cd backend && mvn test"})
+
+        injected_env = mock_run.call_args.kwargs.get("env") or {}
+        self.assertEqual(injected_env.get("JAVA_HOME"), str(jdk8.parent.parent))
+        self.assertIn(str(maven_bin.parent), injected_env.get("PATH", "").split(os.pathsep))
+        self.assertEqual(injected_env.get("npm_config_registry"), "https://npm.internal.example")
+        self.assertEqual(injected_env.get("pnpm_config_registry"), "https://npm.internal.example")
+
+        with (
+            patch("app.tools.execute.sys.platform", "win32"),
+            patch(
+                "app.tools.execute.workspace_process_registry.run",
+                return_value=SimpleNamespace(returncode=0, stdout="ok", stderr=""),
+            ) as win_run,
+        ):
+            tool.invoke({"command": "mvn -v"})
+        self.assertNotIn("executable", win_run.call_args.kwargs)
+        self.assertNotIn("env", win_run.call_args.kwargs)
+
+    def test_frontend_performance_config_and_linux_chrome_skip_and_registry(self) -> None:
+        """Linux 性能测试注入 --no-sandbox 与内网 registry，缺失浏览器时提前跳过。"""
+        with patch.object(frontend_performance_runner.sys, "platform", "linux"):
+            linux_cfg = frontend_performance_runner._lighthouserc_config("http://localhost:3000")
+            self.assertIn("--no-sandbox", linux_cfg["ci"]["collect"]["settings"]["chromeFlags"])
+        with patch.object(frontend_performance_runner.sys, "platform", "darwin"):
+            mac_cfg = frontend_performance_runner._lighthouserc_config("http://localhost:3000")
+            self.assertNotIn("chromeFlags", mac_cfg["ci"]["collect"]["settings"])
+
+        frontend = self.root / "perf-app" / "frontend"
+        frontend.mkdir(parents=True)
+        (frontend / "package.json").write_text('{"scripts":{"dev":"rsbuild dev"}}', encoding="utf-8")
+        fake_runtime = node_runtime.FrontendNodeRuntime(
+            self.root / "node",
+            "v20.19.0",
+            "PATH",
+            {"PATH": ""},
+        )
+        state = {
+            "workspace": str(self.root / "perf-app"),
+            "test_results": [
+                {
+                    "id": "frontend_build",
+                    "passed": True,
+                    "execution": {"nodeRuntime": fake_runtime.evidence()},
+                }
+            ],
+        }
+        with (
+            patch.object(frontend_performance_runner.sys, "platform", "linux"),
+            patch.object(frontend_performance_runner, "resolve_frontend_node", return_value=fake_runtime),
+            patch.object(
+                node_runtime.FrontendNodeRuntime,
+                "configure_npm_registry",
+                return_value=fake_runtime,
+            ) as mock_registry,
+            patch.object(node_runtime.FrontendNodeRuntime, "command", return_value="/usr/bin/npx"),
+            patch.object(frontend_performance_runner, "_resolve_linux_chrome_path", return_value=None),
+            patch.object(frontend_performance_runner, "launch_frontend_project") as mock_launch,
+        ):
+            result = frontend_performance_runner.run_frontend_performance_check(state)
+
+        mock_registry.assert_called_once()
+        mock_launch.assert_not_called()
+        check = result["test_results"][0]
+        self.assertTrue(check["passed"])
+        self.assertTrue(check["skipped"])
+        self.assertIn("Chrome/Chromium/UOS", check["evidence"])
+
+    def test_frontend_unit_dependencies_ready_tolerates_crlf_vs_lf_lockfile(self) -> None:
+        """Windows CRLF 与 Linux LF 锁文件行尾差异不应触发重复 pnpm install。"""
+        frontend = self.root / "crlf-app" / "frontend"
+        (frontend / "node_modules" / ".pnpm").mkdir(parents=True)
+        (frontend / "node_modules" / "jest").mkdir(parents=True)
+        (frontend / "package.json").write_text(
+            '{"devDependencies":{"jest":"^29.0.0"}}',
+            encoding="utf-8",
+        )
+        (frontend / "pnpm-lock.yaml").write_bytes(b"lockfileVersion: '9.0'\r\nimporters: {}\r\n")
+        (frontend / "node_modules" / ".pnpm" / "lock.yaml").write_bytes(
+            b"lockfileVersion: '9.0'\nimporters: {}\n"
+        )
+        package = integration_test_runner.PackageProject(
+            cwd=frontend,
+            package_json={"devDependencies": {"jest": "^29.0.0"}},
+            package_json_path=frontend / "package.json",
+            package_manager="pnpm",
+        )
+        fake_runtime = node_runtime.FrontendNodeRuntime(self.root / "node", "v20.19.0", "PATH", {"PATH": ""})
+        self.assertTrue(
+            integration_test_runner._frontend_unit_dependencies_ready(
+                self.root / "crlf-app",
+                package,
+                fake_runtime,
+            )
+        )
+
+    def test_integration_maven_command_injects_utf8_maven_opts_on_linux(self) -> None:
+        """Linux 下集成测试执行 Maven 时自动补充 UTF-8 MAVEN_OPTS。"""
+        maven_bin = self._make_executable(self.root / "opt" / "apache-maven-3.9.16" / "bin" / "mvn")
+        jdk8 = self._make_executable(self.root / "opt" / "jdk1.8.0_211" / "bin" / "java")
+        backend_dir = self.root / "mvn-app" / "backend"
+        backend_dir.mkdir(parents=True)
+        with (
+            patch.object(integration_test_runner.sys, "platform", "linux"),
+            patch.object(java_runtime.sys, "platform", "linux"),
+            patch.object(java_runtime.Path, "home", return_value=self.root),
+            patch.dict(os.environ, {"PATH": ""}, clear=True),
+        ):
+            argv, env = integration_test_runner._maven_command_with_env(backend_dir)
+        self.assertEqual(argv, [str(maven_bin)])
+        assert env is not None
+        self.assertEqual(env.get("JAVA_HOME"), str(jdk8.parent.parent))
+        self.assertIn("-Dfile.encoding=UTF-8", env.get("MAVEN_OPTS", ""))
+
+    def test_chinese_bind_exception_and_linux_privileged_port_eacces_diagnostics(self) -> None:
+        """正确识别中文 BindException 端口占用与 Linux 1024 以下端口 EACCES 错误。"""
+        self.assertIsNotNone(
+            backend_project_launcher._BACKEND_FAILURE_PATTERN.search(
+                "Caused by: java.net.BindException: 地址已在使用"
+            )
+        )
+        stdout_log = self.root / "frontend.stdout.log"
+        stderr_log = self.root / "frontend.stderr.log"
+        stdout_log.write_text(
+            "error   Failed to start dev server.\nerror   listen EACCES: permission denied 0.0.0.0:80\n",
+            encoding="utf-8",
+        )
+        stderr_log.write_text("", encoding="utf-8")
+        self.assertEqual(
+            frontend_project_launcher._privileged_port_permission_error(stdout_log, 0, stderr_log),
+            80,
+        )
+        stdout_log.write_text("error   listen EACCES: permission denied 0.0.0.0:3000\n", encoding="utf-8")
+        self.assertIsNone(
+            frontend_project_launcher._privileged_port_permission_error(stdout_log, 0, stderr_log)
+        )
+
+    def test_unit_test_repair_classifies_bash_and_chinese_command_not_found_as_tool_failure(self) -> None:
+        """Linux bash 与中文 locale 下的缺命令报错应归类为工具链失败。"""
+        for sample in (
+            "bash: line 1: mvn: command not found",
+            "pnpm: command not found",
+            "bash: mvn: 未找到命令",
+        ):
+            self.assertIsNotNone(unit_test_repair._DEPENDENCY_OR_TOOL_FAILURE.search(sample), sample)
+
+    def test_code_review_pnpm_configures_npm_registry_and_package_manager(self) -> None:
+        """代码审查 pnpm_install_frontend 应同步应用内网 registry 与 packageManager 约束。"""
+        workspace = self.root / "review-app"
+        frontend = workspace / "frontend"
+        frontend.mkdir(parents=True)
+        (frontend / "package.json").write_text('{"packageManager":"pnpm@11.9.0"}', encoding="utf-8")
+        fake_runtime = node_runtime.FrontendNodeRuntime(
+            self.root / "node",
+            "v20.19.0",
+            "PATH",
+            {"PATH": "/usr/local/bin"},
+        )
+        tool = create_code_review_pnpm_install_tool(str(workspace))
+
+        def fake_run(*_args, **_kwargs):
+            (frontend / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+            return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+        with (
+            patch("app.tools.code_review_pnpm.resolve_frontend_node", return_value=fake_runtime),
+            patch.object(
+                node_runtime.FrontendNodeRuntime,
+                "configure_npm_registry",
+                return_value=fake_runtime,
+            ) as mock_registry,
+            patch(
+                "app.tools.code_review_pnpm.frontend_package_manager_argv",
+                return_value=["/usr/local/bin/pnpm"],
+            ) as mock_pm_argv,
+            patch.object(node_runtime.FrontendNodeRuntime, "verify"),
+            patch("app.tools.code_review_pnpm.workspace_process_registry.run", side_effect=fake_run),
+        ):
+            tool.invoke({})
+
+        mock_registry.assert_called_once()
+        mock_pm_argv.assert_called_once()
+        self.assertEqual(mock_pm_argv.call_args.args[2], "pnpm@11.9.0")
+
+    def test_integration_repair_evidence_includes_platform(self) -> None:
+        """单测与集成修复规划证据应包含当前运行平台字段。"""
+        with patch.object(integration_repair_evidence.sys, "platform", "linux"):
+            evidence = integration_repair_evidence.integration_repair_evidence(
+                self.root,
+                self.root / ".devagentstudio" / "runtime",
+                [],
+                [],
+            )
+        self.assertEqual(evidence.get("platform"), "linux")
 
 
 if __name__ == "__main__":
