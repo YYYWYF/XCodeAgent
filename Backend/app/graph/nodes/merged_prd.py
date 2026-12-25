@@ -4,9 +4,8 @@ import json
 from hashlib import sha256
 
 from app.agents.main.merged_prd import TruncatedPrd, generate_prd
-from app.agents.main.prd_generation_repair import repair_document
 from app.agents.main.prd_completeness import review_business
-from app.agents.main.prd_retry import choose, resume, retain
+from app.agents.main.prd_retry import choose, repair_generated, resume, retain
 from app.agents.main.prd_segments import SegmentProgress
 from app.agents.main.requirements_analyzer import MAX_REQUIREMENT_CLARIFICATION_ROUNDS
 from app.services.application_config import read_application_config
@@ -159,7 +158,7 @@ def generate_document(state: dict) -> dict:
         try:
             if not baseline_sha and draft.candidate == draft.original:
                 draft.candidate, _ = unwrap_markdown(draft.original)
-            bundle, clarification = repair_document(
+            bundle, clarification = repair_generated(
                 root, draft, context, allow_questions=rounds < MAX_REQUIREMENT_CLARIFICATION_ROUNDS)
         except Exception as exc:
             if is_run_cancelled_error(exc):

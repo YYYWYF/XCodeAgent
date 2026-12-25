@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.prd_action_draft import binding_choices
 from app.services.prd_catalog import ending
+from app.services.prd_page_repair import coverage_evidence, reference_fixes
 from app.services.prd_repair_draft import RepairDraft
 from app.services.prd_repair_issues import diagnose
 
@@ -65,6 +66,16 @@ def facts(draft: RepairDraft, issues: list[str]) -> str:
     rows = draft.candidate.splitlines()
     options = [f"候选 {i}：在 L{n+1} {rows[n][:120]} 前插入 {title}"
                for i, (n, title) in enumerate(choices(draft, issues), 1)]
+    if not draft.baseline:
+        for n, row in reference_fixes(draft.candidate, issues).items():
+            options.append(f"可用 MarkdownEditBatch 仅将 L{n+1} 的错误引用修正为整行：{row}")
+        for title, evidence in coverage_evidence(draft.candidate, issues).items():
+            options.append(f"未承接功能：{title}，可核对的说明与验收原文：{json.dumps(evidence, ensure_ascii=False)}")
+        if any(p.kind == "功能归属" for p in problems):
+            options.append("没有合适候选时请用 MarkdownEditBatch。结合需求、业务流程与页面内容选择已有页面。"
+                           "若原文明示展示区，在该页最后一个功能组之后插入上面的完整功能标题，"
+                           "下一行写“- 信息 `新英文ID` 展示内容”。展示内容必须从该功能说明或验收项逐字连续摘取，"
+                           "不要另加名称、标点或说明。不能把缺少的操作伪装成展示项，不能移动或重复原有按钮。")
     return "\n".join([json.dumps([asdict(p) for p in problems], ensure_ascii=False), *options])
 
 

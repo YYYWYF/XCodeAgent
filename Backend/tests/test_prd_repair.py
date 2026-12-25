@@ -84,13 +84,13 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("open_form", progress[0]["detail"])
 
     async def test_continue_repairs_only_remaining_error(self):
-        """真实重试入口沿用内存中已修好验收项的草稿，只再修跳转，不重发整篇。"""
+        """已修好跳转后仅剩功能需求错误，非独立可重建章节仍能从剩余验收项续修。"""
         workspace = self.state["workspace"]
         self.addAsyncCleanup(close_workflow_checkpointer_for_workspace, workspace=workspace)
         graph = build_application_planning_graph(checkpointer=await workflow_checkpointer(workspace=workspace))
         text = BROKEN.replace(JUMP, BROKEN_JUMP)
         self.stream.return_value = [AIMessageChunk(content=text)]
-        self.repair.side_effect = [FIX, *([revision_message()] * 5), revision_message((BROKEN_JUMP, JUMP))]
+        self.repair.side_effect = [revision_message((BROKEN_JUMP, JUMP)), *([revision_message()] * 5), FIX]
         payload = {"threadId": "prd-continue", "runId": "prd-first", "message": "记账需求",
                    "forwardedProps": {"workspaceRoot": workspace, "workflowScope": "application_planning"}}
         frames = [frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)]
@@ -104,9 +104,10 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.stream.assert_called_once()
         self.assertEqual(self.repair.call_count, 7)
         current = self.repair.call_args.args[0][1].content
-        self.assertIn(BROKEN_JUMP, current)
-        self.assertIn(CRITERION, current)
-        self.assertNotIn(BROKEN_CRITERION, current)
+        self.assertIn(JUMP, current)
+        self.assertNotIn(BROKEN_JUMP, current)
+        self.assertIn(BROKEN_CRITERION, current)
+        self.model.invoke.assert_not_called()
         snapshot = await graph.aget_state({"configurable": {"thread_id": "prd-continue"}})
         self.assertEqual(snapshot.next, ("requirement_document_review",))
         self.assertFalse(snapshot.values["requirements_confirmed"])

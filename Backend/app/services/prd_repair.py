@@ -47,30 +47,38 @@ def _information_evidence(text: str, issues: list[str]) -> dict[int, str]:
 
 
 def protect_changes(source: str, candidate: str, issues: list[str], *,
-                    placements: dict[int, set[str]] | None = None) -> None:
+                    placements: dict[int, set[str]] | None = None, first: bool = False) -> None:
     """整批原子核对修改范围，即使修后能通过解析也不准删除条目或改写业务条件。"""
+    from app.services.prd_page_repair import check_coverage_block, coverage_evidence, reference_fixes
+
     before, after = source.splitlines(), candidate.splitlines()
-    locations = {int(m[1])-1 for error in issues if (m := re.match(r"L(\d+):", error))}
+    locations = {int(m[1])-1 for error in issues if "未承接功能" not in error and (m := re.match(r"L(\d+):", error))}
     evidence = _information_evidence(source, issues)
+    coverage = coverage_evidence(source, issues) if first else {}
+    references = reference_fixes(source, issues) if first else {}
     for tag, i, j, a, b in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
         if tag == "equal":
             continue
-        if tag == "insert" and placements:
+        if tag == "insert":
             # 只忽略候选标题紧邻的空行。原有列表层级、步骤空行与正文仍逐行保护。
             inserted = [line for line in after[a:b] if line.strip()]
-            if len(inserted) == 1 and inserted[0] in placements.get(i, set()):
+            if placements and len(inserted) == 1 and inserted[0] in placements.get(i, set()):
                 continue
-        if tag == "insert" and b == a + 1:
-            info = re.fullmatch(r"- 信息 `?[a-z][a-z0-9_]*`? (.+)", after[a])
-            if info and info[1] in evidence.get(i, ""):
+            if check_coverage_block(before, i, inserted, coverage):
                 continue
-            if after[a] == "验收项" and any(issue.startswith(f"L{i+1}:") and "验收项" in issue for issue in issues):
-                continue
+            if len(inserted) == 1:
+                info = re.fullmatch(r"- 信息 `?[a-z][a-z0-9_]*`? (.+)", inserted[0])
+                if info and info[1] in evidence.get(i, ""):
+                    continue
+                if inserted[0] == "验收项" and any(issue.startswith(f"L{i+1}:") and "验收项" in issue for issue in issues):
+                    continue
         if tag != "replace" or j-i != b-a:
             raise ValueError("不得增删业务内容，保留功能、验收项、步骤及授权。")
         for offset, row in enumerate(after[a:b]):
             line = i+offset
             old = before[line]
+            if row == references.get(line):
+                continue
             if line not in locations or "|" in old or _normalized(old) != _normalized(row):
                 raise ValueError(f"L{line+1}: 修复改动了业务内容、标识或无关行")
             if old.lstrip().startswith(("-", "*", "+")) and len(old)-len(old.lstrip()) != len(row)-len(row.lstrip()):

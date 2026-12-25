@@ -4,6 +4,7 @@ import re
 
 from app.services.prd_catalog import Catalog, ending, unique
 from app.services.prd_inline import ARROW, CODE, identified_text, marker_label
+from app.services.prd_page_repair import coverage_evidence, missing_features
 
 TOP = re.compile(rf"^- (业务操作|组合操作|页面跳转) ({CODE}) (.+)")
 NAV = re.compile(rf"^- 页面跳转 ({CODE}) (.+?)\s*{ARROW}\s*({CODE})\s*$")
@@ -336,10 +337,11 @@ def expand_actions(lines: list[str], catalog: Catalog) -> list[str]:
 
 
 def binding_choices(text: str, issues: list[str]) -> dict[int, set[str]]:
-    """只在同页提供可核对的已有功能标题，词序不同须同时核对中英文，不能自动改归属。"""
-    missing = {key for issue in issues if "未承接功能" in issue for key in re.findall(r"'([a-z][a-z0-9_]*)'", issue)}
+    """只在同页提供原文支持的已有功能标题，不能自动改归属。"""
+    missing = missing_features(issues)
     if not missing or not re.search(r"(?m)^# 权限要求\s+无[。.]?\s*(?:^# |\Z)", text):
         return {}
+    evidence = coverage_evidence(text, issues)
     lines = text.splitlines()
     section, names, choices = "", {}, {}
     has_item = False
@@ -361,15 +363,21 @@ def binding_choices(text: str, issues: list[str]) -> dict[int, set[str]]:
             following = next((s for s in lines[n+1:] if s.startswith(("#", "- "))), "")
             if following.startswith("- ") or re.search(r"不允许|不支持|禁止|不能|无需", match[3]):
                 continue
+            # 动作和功能名称可能不同。若验收明确点名该按钮，交给模型判断，仍保留原页和动作。
+            label = match[3].removeprefix("需确认 ").partition("：")[0]
             for key in missing:
                 name = names.get(key, "")
+                title = f"### 功能 `{key}` {name}"
+                named = len(label) >= 2 and any(
+                    re.search(rf"(?:点击|单击|选择)“{re.escape(label)}”", value)
+                    and not re.search(r"不允许|不支持|禁止|不能|无需", value) for value in evidence.get(title, []))
                 # “信息清空”和“清空信息”仅在标识也恰好前后换序时作为候选交给模型。
                 parts = key.split("_")
                 swapped = (len(parts) > 1 and len(name) >= 4
                            and match[2].strip("`") == "_".join([parts[-1], *parts[:-1]])
-                           and match[3].removeprefix("需确认 ").partition("：")[0] == name[-2:] + name[:-2])
-                if len(name) >= 2 and (name in match[3] or swapped) and list(names.values()).count(name) == 1:
-                    choices.setdefault(n, set()).add(f"### 功能 `{key}` {name}")
+                           and label == name[-2:] + name[:-2])
+                if len(name) >= 2 and (name in match[3] or swapped or named) and list(names.values()).count(name) == 1:
+                    choices.setdefault(n, set()).add(title)
     return choices
 
 

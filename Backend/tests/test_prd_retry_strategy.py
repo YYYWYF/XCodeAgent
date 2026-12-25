@@ -99,14 +99,17 @@ class PrdRetryStrategyTest(TestCase):
         self.assertEqual(next_retry("section", progressed=True, isolated=True), "regenerate")
 
     def fail_page(self):
-        """耗尽无进展修复，原稿和可确认文档分开保管。"""
+        """局部修复停滞后同轮重建，传输故障时保留章节任务，原稿与可确认文档分开保管。"""
         self.editor.stream.return_value = chunk(MISSING)
         self.editor.invoke.return_value = revision_message()
-        with self.assertRaisesRegex(ValueError, "重建页面规划"):
+        self.model.invoke.side_effect = RuntimeError("章节传输中断")
+        with self.assertRaisesRegex(RuntimeError, "章节传输中断"):
             generate_document(self.state)
+        self.model.invoke.side_effect = None
         self.assertEqual(self.editor.invoke.call_count, 5)
         self.assertFalse((self.root / "drafts" / PRD).exists())
-        self.model.invoke.assert_not_called()
+        self.model.invoke.assert_called_once()
+        self.assertEqual(json.loads(self.record.read_bytes())["draft"]["strategy"], "section")
 
     def test_resume_after_restart_replaces_only_the_selected_section(self):
         """模拟进程丢失内存，局部重做后校验全文且停在联合审阅门。"""
@@ -120,16 +123,20 @@ class PrdRetryStrategyTest(TestCase):
         self.assertFalse((self.root / PRD).is_file())
         self.assertEqual(read_prd(self.root / "drafts").text.split("# 权限要求")[1], MARKDOWN.split("# 权限要求")[1])
         self.editor.stream.assert_called_once()
+        self.assertEqual(self.model.invoke.call_count, 2)
 
     def test_invalid_section_cannot_change_target_and_next_click_regenerates(self):
         """拒绝改动跳转目的地，本次不做额外生成，下一次点击才按诊断重新生成。"""
-        self.fail_page()
+        self.editor.stream.return_value = chunk(MISSING)
+        self.editor.invoke.return_value = revision_message()
         self.model.invoke.return_value = AIMessage(content=PAGE.replace("→ `list_page`", "→ `form_page`"))
         with self.assertRaisesRegex(ValueError, "重试将重新生成需求文档.*跳转目标"):
-            self.retry()
+            generate_document(self.state)
         self.editor.stream.assert_called_once()
+        self.assertEqual((self.root / "drafts" / REJECTED_PRD).read_bytes(), MISSING.encode())
+        self.assertEqual(json.loads(self.record.read_bytes())["draft"]["candidate"], MISSING)
         self.editor.stream.return_value = chunk(MARKDOWN)
-        self.assertFalse(self.retry("second", "third")["requirements_confirmed"])
+        self.assertFalse(self.retry()["requirements_confirmed"])
         self.assertEqual(self.editor.stream.call_count, 2)
         self.model.invoke.assert_called_once()
 
@@ -170,7 +177,7 @@ class PrdRetryStrategyTest(TestCase):
         config.write_bytes(config.read_bytes().replace(b"/page", b"/other"))
         with self.assertRaisesRegex(ValueError, "应用能力"):
             self.retry()
-        self.model.invoke.assert_not_called()
+        self.model.invoke.assert_called_once()
 
     def test_volatile_application_metadata_does_not_invalidate_retry_draft(self):
         """仅 lastOpenedAt / configRevision / branches 镜像更新时不应误判为配置变化。"""
@@ -187,7 +194,8 @@ class PrdRetryStrategyTest(TestCase):
         a, b = section_range(MARKDOWN, "页面规划")
         self.model.invoke.return_value = AIMessage(content=MARKDOWN[a:b].strip())
         self.assertFalse(self.retry()["requirements_confirmed"])
-        self.model.invoke.assert_called_once()
+        # 首次自动重建传输中断，更新元数据后只重试一次。
+        self.assertEqual(self.model.invoke.call_count, 2)
 
     def test_segments_survive_restart_and_verify_catalog(self):
         """前两段已完成时重启，重新校验目录但只向模型请求剩余两段。"""
@@ -213,7 +221,8 @@ class PrdRetryStrategyTest(TestCase):
             {"type": "thinking", "thinking": "先核对页面目标和原有操作"},
             {"type": "text", "text": fixed_section},
         ])
-        draft = RepairDraft(MISSING, MISSING, "", strategy="section", section="页面规划", feedback="补齐缺失信息")
+        # 使用上次失败时保留的真实诊断，限定只补缺失的页面信息。
+        draft = _failed[self.root, "test", "first"]
         rebuilt = _replace_section(draft, "用户需求")
         self.assertIn("# 页面规划\n", rebuilt)
         self.assertEqual(rebuilt.count("# 页面规划"), 1)
