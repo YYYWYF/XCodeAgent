@@ -561,7 +561,7 @@ def _backend_checks(
     state = state or {}
     maven_root = _find_maven_project_root(root)
     if maven_root is not None:
-        maven_argv = _maven_command(maven_root)
+        maven_argv, backend_env = _maven_command_with_env(maven_root)
         has_unit_tests = (
             _has_corresponding_unit_tests(state or {}, root, "backend")
             if "unit_test_affected_layers" in state
@@ -616,6 +616,7 @@ def _backend_checks(
             log_root=log_root,
             required=True,
             on_progress=on_progress,
+            command_env=backend_env,
         )
         if not include_unit_tests:
             return [build_result]
@@ -661,6 +662,7 @@ def _backend_checks(
                 log_root=log_root,
                 required=True,
                 on_progress=on_progress,
+                command_env=backend_env,
             )
         return [build_result, unit_test_result]
 
@@ -713,7 +715,7 @@ def _backend_unit_checks(
                 on_progress=on_progress,
             )
         ]
-    maven_argv = _maven_command(maven_root)
+    maven_argv, backend_env = _maven_command_with_env(maven_root)
     has_unit_tests = (
         _has_corresponding_unit_tests(state, root, "backend")
         if "unit_test_affected_layers" in state
@@ -793,6 +795,7 @@ def _backend_unit_checks(
             log_root=log_root,
             required=True,
             on_progress=on_progress,
+            command_env=backend_env,
         )
     ]
 
@@ -901,6 +904,7 @@ def _run_command_result(
     on_progress: CheckProgressCallback | None,
     node_runtime: FrontendNodeRuntime | None = None,
     package_manager_argv: list[str] | None = None,
+    command_env: dict[str, str] | None = None,
     timeout_seconds: int = COMMAND_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """执行实际检查，并为前端命令校验和记录同一 Node。"""
@@ -922,7 +926,9 @@ def _run_command_result(
     timed_out = False
     error: str | None = None
     try:
-        env_options = {}
+        env_options: dict[str, Any] = {}
+        if command_env is not None:
+            env_options["env"] = command_env
         if node_runtime is not None:
             node_runtime.verify(
                 package_manager_argv or argv[0], workspace=root, cwd=cwd,
@@ -1314,14 +1320,27 @@ def _find_maven_project_root(root: Path) -> Path | None:
 
 
 def _maven_command(cwd: Path) -> list[str] | None:
-    """优先选择当前平台的 Maven wrapper，再回退到全局 Maven。"""
+    """优先选择当前平台可用的 Maven wrapper，再回退到 MAVEN_HOME、PATH 与常见安装目录。"""
 
-    if os.name == "nt" and (cwd / "mvnw.cmd").is_file():
-        return [str(cwd / "mvnw.cmd")]
-    if os.name != "nt" and (cwd / "mvnw").is_file():
-        return [str(cwd / "mvnw")]
-    command = shutil.which("mvn")
-    return [command] if command else None
+    argv, _ = _maven_command_with_env(cwd)
+    return argv
+
+
+def _maven_command_with_env(cwd: Path) -> tuple[list[str] | None, dict[str, str] | None]:
+    """解析 Maven 命令并补齐对应的 JAVA_HOME 与 PATH，仅在环境变量发生变化时显式透传。"""
+
+    from app.services.backend_java_runtime import resolve_java_command, resolve_maven_command
+
+    command, maven_env = resolve_maven_command(cwd, which_fn=shutil.which)
+    if not command:
+        return None, None
+    _java, merged_env = resolve_java_command(maven_env, which_fn=shutil.which)
+    # 仅在解析出额外的 JAVA_HOME 或扩展了 PATH 时才显式传 env，保持与既有测试桩兼容。
+    env_changed = (
+        merged_env.get("PATH") != os.environ.get("PATH")
+        or merged_env.get("JAVA_HOME") != os.environ.get("JAVA_HOME")
+    )
+    return [command], (merged_env if env_changed else None)
 
 
 def _scripts(package: PackageProject) -> dict[str, Any]:

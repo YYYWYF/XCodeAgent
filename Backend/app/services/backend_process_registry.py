@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from app.services.backend_runtime_jar import (
 )
 from app.utils.process_liveness import pid_is_running
 from app.utils.subprocess_output import subprocess_output_text
-from app.utils.subprocess_platform import WINDOWS_CREATE_NO_WINDOW
+from app.utils.subprocess_platform import WINDOWS_CREATE_NO_WINDOW, apply_sanitized_subprocess_env
 
 
 BACKEND_STOP_TIMEOUT_SECONDS = 5
@@ -247,6 +248,10 @@ def _pid_is_running(pid: int) -> bool:
 def _query_process_command(pid: int) -> tuple[str, str | None]:
     """读取指定 PID 的完整命令行，用于避免 PID 复用导致误杀。"""
 
+    if sys.platform == "linux":
+        proc_command = _read_linux_proc_cmdline(pid)
+        if proc_command:
+            return proc_command, None
     try:
         if os.name == "nt":
             powershell = (
@@ -270,14 +275,15 @@ def _query_process_command(pid: int) -> tuple[str, str | None]:
             ]
         else:
             argv = ["ps", "-ww", "-p", str(pid), "-o", "command="]
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            timeout=BACKEND_STOP_TIMEOUT_SECONDS,
-            check=False,
+        run_kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "timeout": BACKEND_STOP_TIMEOUT_SECONDS,
+            "check": False,
             # 恢复预览时先核对旧进程身份，Windows 的 PowerShell 探测应静默执行。
-            creationflags=WINDOWS_CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+            "creationflags": WINDOWS_CREATE_NO_WINDOW if os.name == "nt" else 0,
+        }
+        apply_sanitized_subprocess_env(run_kwargs)
+        completed = subprocess.run(argv, **run_kwargs)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return "", f"无法读取后端进程命令行：{exc}"
     command = subprocess_output_text(completed.stdout).strip()
@@ -285,6 +291,19 @@ def _query_process_command(pid: int) -> tuple[str, str | None]:
         detail = subprocess_output_text(completed.stderr).strip()
         return "", detail or "无法确认后端进程命令行。"
     return command, None
+
+
+def _read_linux_proc_cmdline(pid: int) -> str:
+    """在 Linux 下优先从 /proc/<pid>/cmdline 读取完整参数，避免依赖外部 ps 命令。"""
+
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return ""
+    if not raw:
+        return ""
+    parts = [part.decode("utf-8", errors="replace") for part in raw.split(b"\x00") if part]
+    return " ".join(parts).strip()
 
 
 def _command_matches_backend_jar(command: str, jar: Path) -> bool:

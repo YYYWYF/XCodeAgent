@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from app.services.backend_java_runtime import resolve_java_command
 from app.services.backend_launch_support import (
     JAVA_BACKEND_JAR_OPTIONS,
     _backend_runtime_environment, _find_backend_jar,
@@ -134,14 +135,14 @@ def _run_backend_startup_check_locked(
     snapshot = None
     try:
         snapshot = prepare_managed_startup(root)
+        java, toolchain_env = resolve_java_command(which_fn=shutil.which)
+        if not java:
+            raise RuntimeError("未找到 Java 命令：java。请确认已安装 JDK 并配置 PATH 或 JAVA_HOME。")
         # 非模拟模式允许无数据库配置；已有连接仍通过共享环境构造器按需注入。
         if snapshot is None:
-            environment, config_error = _backend_runtime_environment(root)
+            environment, config_error = _backend_runtime_environment(root, base_env=toolchain_env)
             if config_error:
                 raise RuntimeError(f"后端启动配置不可用：{config_error}")
-        java = shutil.which("java")
-        if not java:
-            raise RuntimeError("未找到 Java 命令：java。")
         jar, candidates = _find_backend_jar(backend_root / "target")
         if jar is None:
             raise RuntimeError(
@@ -152,6 +153,7 @@ def _run_backend_startup_check_locked(
             repackage = _run_backend_repackage(
                 maven_command=maven_command, workspace=root, cwd=backend_root,
                 runtime_root=attempt_root, run_id=run_id, skip_tests=True,
+                base_env=toolchain_env,
             )
             execution["argv"] = repackage["argv"]
             execution["returncode"] = repackage["returncode"]
@@ -165,7 +167,9 @@ def _run_backend_startup_check_locked(
         if jar is None or _jar_has_main_class(jar) is not True:
             raise RuntimeError("后端 JAR 损坏或缺少可执行 Main-Class。")
         if snapshot is not None:
-            environment, config_error = _backend_runtime_environment(root, managed_snapshot=snapshot)
+            environment, config_error = _backend_runtime_environment(
+                root, managed_snapshot=snapshot, base_env=toolchain_env,
+            )
             if config_error:
                 category = "backend_database_resource"
                 raise RuntimeError(f"后端启动配置不可用：{config_error}")

@@ -1866,8 +1866,19 @@ def validate_tsx(project_dir: str, code: str) -> tuple[bool, str]:
         # 当生成代码含 GBK 无法编码的字符时，写 stdin 会抛 UnicodeEncodeError；
         # errors="replace" 同时避免子进程输出含异常字节时再次中断校验。
         workspace = Path(project_dir).expanduser().resolve(strict=False).parents[1]
+        node_command = "node"
+        node_env = None
+        try:
+            from app.services.frontend_node_runtime import resolve_frontend_node
+
+            resolved_node = resolve_frontend_node(workspace)
+            node_command = str(resolved_node.executable)
+            node_env = resolved_node.env
+        except Exception:
+            node_command = "node"
+            node_env = None
         proc = workspace_process_registry.run(
-            ["node", "-e", script, main_path],
+            [node_command, "-e", script, main_path],
             workspace=workspace,
             input=code,
             capture_output=True,
@@ -1875,6 +1886,7 @@ def validate_tsx(project_dir: str, code: str) -> tuple[bool, str]:
             encoding="utf-8",
             errors="replace",
             timeout=30,
+            **({"env": node_env} if node_env is not None else {}),
         )
     except (subprocess.SubprocessError, OSError, UnicodeError) as exc:
         logger.warning("ui_design_validate_error %s", exc)

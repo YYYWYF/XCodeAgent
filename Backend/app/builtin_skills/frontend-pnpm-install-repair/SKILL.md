@@ -33,18 +33,20 @@ description: 前端依赖安装失败的自动诊断与修复技能。当 DevAge
 
 ## 平台识别（必读）
 
-本技能的所有修复命令都分 macOS 和 Windows 两套写法。**开始任何修复动作前，先确认生成应用的目标操作系统**，再读对应的平台参考文件，**严格按对应平台的命令写**。
+本技能的修复命令分 macOS、Windows 和 Linux（含统信 UOS）三套写法。**开始任何修复动作前，先确认生成应用的目标操作系统**，再读对应的平台参考文件，**严格按对应平台的命令写**。
 
 **选中规则**（按优先级）：
 
 1. 后端 `Settings.deployment_platform`（环境变量 `DEVAGENTSTUDIO_PLATFORM`）显式配置：
    - `macos` → 读 `references/macos.md`
    - `windows` → 读 `references/windows.md`
+   - `linux` → 读 `references/linux.md`
 2. 未配置时（开发期），按当前进程操作系统识别（`sys.platform`）：
    - `darwin` → 读 `references/macos.md`
    - `win32` / `cygwin` → 读 `references/windows.md`
+   - `linux`（以 `linux` 开头）→ 读 `references/linux.md`
 
-**绝对不要**在没确认平台的情况下盲跑命令——`rm -rf` 在 Windows CMD 不存在、`rmdir /s /q` 在 macOS 报错，套错平台命令等于把修复搞砸。
+**绝对不要**在没确认平台的情况下盲跑命令——`rm -rf` 在 Windows CMD 不存在、`rmdir /s /q` 在 macOS/Linux 报错、`brew` 在 UOS 上也不存在，套错平台命令等于把修复搞砸。
 
 ## npm registry 选择（必读）
 

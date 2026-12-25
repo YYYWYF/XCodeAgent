@@ -9,7 +9,7 @@ const directory = await fs.mkdtemp(
   path.join(os.tmpdir(), 'devagentstudio-backend-environment-tests-')
 )
 try {
-  for (const entry of ['backendEnvironment', 'backendServiceLifecycle']) {
+  for (const entry of ['backendEnvironment', 'backendServiceLifecycle', 'shellEnvironment']) {
     await build({
       configFile: false,
       logLevel: 'error',

@@ -28,6 +28,7 @@ from app.services.backend_launch_support import (
     _maven_output_text,
     _run_backend_repackage,
 )
+from app.services.backend_java_runtime import resolve_java_command, resolve_maven_command
 from app.services.backend_runtime_jar import (
     BACKEND_JAR_DIRECTORY, BACKEND_PROCESS_FILENAME, ISOLATED_PREVIEW_SERVER_ARGS, remove_backend_jar,
     stage_backend_jar, write_backend_process_record,
@@ -37,7 +38,7 @@ from app.services.managed_database_runtime import ManagedDatabaseStartupError, p
 from app.services.database_credentials import DatabaseCredentialError
 from app.services.backend_startup_diagnostics import database_resource_failure, read_log_tail
 from app.services.preview_runtime_state import record_database_check
-from app.utils.subprocess_platform import preview_process_creation_options
+from app.utils.subprocess_platform import preview_process_creation_options, sanitized_subprocess_env
 
 
 BACKEND_BUILD_TIMEOUT_SECONDS = 600
@@ -78,10 +79,10 @@ def launch_backend_project(
             runtime_root=runtime_root,
             failed_stage="backend_validation",
         )
-    maven_command = _find_maven_command(backend_root)
+    maven_command, maven_env = resolve_maven_command(backend_root, which_fn=shutil.which)
     if not maven_command:
         return _failed_backend_launch(
-            "未找到 Maven 命令：mvn。",
+            "未找到 Maven 命令：mvn。请确认已安装 Maven 并配置 PATH 或 MAVEN_HOME。",
             root=root,
             backend_root=backend_root,
             pom_path=pom_path,
@@ -89,10 +90,10 @@ def launch_backend_project(
             failed_stage="backend_validation",
             category="dependency",
         )
-    java_command = shutil.which("java")
+    java_command, toolchain_env = resolve_java_command(maven_env, which_fn=shutil.which)
     if not java_command:
         return _failed_backend_launch(
-            "未找到 Java 命令：java。",
+            "未找到 Java 命令：java。请确认已安装 JDK 并配置 PATH 或 JAVA_HOME。",
             root=root,
             backend_root=backend_root,
             pom_path=pom_path,
@@ -110,6 +111,7 @@ def launch_backend_project(
             runtime_root=runtime_root,
             maven_command=maven_command,
             java_command=java_command,
+            toolchain_env=toolchain_env,
             on_progress=on_progress,
             preview_application_workspace=preview_application_workspace,
         )
@@ -139,15 +141,10 @@ def find_backend_project_root(workspace_path: str | Path) -> Path | None:
 
 
 def _find_maven_command(backend_root: Path) -> str | None:
-    """优先使用项目 Maven wrapper，再回退到当前 PATH 的全局 Maven。"""
+    """优先使用可用的项目 Maven wrapper，再回退到 MAVEN_HOME、PATH 与常见安装目录。"""
 
-    windows_wrapper = backend_root / "mvnw.cmd"
-    posix_wrapper = backend_root / "mvnw"
-    if os.name == "nt" and windows_wrapper.is_file():
-        return str(windows_wrapper)
-    if os.name != "nt" and posix_wrapper.is_file():
-        return str(posix_wrapper)
-    return shutil.which("mvn")
+    command, _ = resolve_maven_command(backend_root, which_fn=shutil.which)
+    return command
 
 
 def _launch_backend_project_locked(
@@ -158,6 +155,7 @@ def _launch_backend_project_locked(
     runtime_root: Path,
     maven_command: str,
     java_command: str,
+    toolchain_env: dict[str, str] | None = None,
     on_progress: Callable[[str], None] | None = None,
     preview_application_workspace: Path | None = None,
 ) -> dict[str, Any]:
@@ -175,7 +173,11 @@ def _launch_backend_project_locked(
                                       failed_stage=("backend_database_resource" if isinstance(exc, ManagedDatabaseStartupError)
                                                     else "backend_database_config"))
     # 内置模式此时只检查结构，连接凭据延后到构建完成再获取。
-    runtime_environment, database_config_error = ({}, None) if managed_snapshot is not None else _backend_runtime_environment(config_root)
+    runtime_environment, database_config_error = (
+        ({}, None)
+        if managed_snapshot is not None
+        else _backend_runtime_environment(config_root, base_env=toolchain_env)
+    )
     if database_config_error:
         return _failed_backend_launch(
             f"当前应用数据库配置不可用于启动后端：{database_config_error}",
@@ -208,6 +210,7 @@ def _launch_backend_project_locked(
         workspace=root,
         cwd=backend_root,
         runtime_root=runtime_root,
+        base_env=toolchain_env,
     )
     if build_result["returncode"] != 0:
         message = (
@@ -256,6 +259,7 @@ def _launch_backend_project_locked(
             workspace=root,
             cwd=backend_root,
             runtime_root=runtime_root,
+            base_env=toolchain_env,
         )
         if repackage_result["returncode"] != 0:
             return _failed_backend_launch(
@@ -293,7 +297,10 @@ def _launch_backend_project_locked(
         if on_progress:
             on_progress("正在复核实体表并获取内置数据库调试连接…")
         runtime_environment, database_config_error = _backend_runtime_environment(
-            config_root, managed_snapshot=managed_snapshot, on_database_check=lambda report: record_database_check(root, report),
+            config_root,
+            managed_snapshot=managed_snapshot,
+            base_env=toolchain_env,
+            on_database_check=lambda report: record_database_check(root, report),
         )
         if database_config_error:
             return _failed_backend_launch(database_config_error, root=root, backend_root=backend_root,
@@ -498,6 +505,7 @@ def _run_backend_build(
     workspace: Path,
     cwd: Path,
     runtime_root: Path,
+    base_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """执行 Maven clean install，并把完整输出写入后端构建日志。"""
 
@@ -508,7 +516,7 @@ def _run_backend_build(
             argv,
             workspace=workspace,
             cwd=str(cwd),
-            env=_maven_log_environment(),
+            env=_maven_log_environment(base_env),
             capture_output=True,
             timeout=BACKEND_BUILD_TIMEOUT_SECONDS,
             check=False,
@@ -586,7 +594,7 @@ def _start_backend_server(
                 stdout=subprocess.PIPE if redact_output else stdout,
                 stderr=subprocess.PIPE if redact_output else stderr,
                 stdin=subprocess.DEVNULL,
-                env={**environment, "SPRING_PROFILES_ACTIVE": "dev"},
+                env=sanitized_subprocess_env({**environment, "SPRING_PROFILES_ACTIVE": "dev"}),
                 **preview_process_creation_options(),
             )
             register_backend_process(workspace, process, jar_path)

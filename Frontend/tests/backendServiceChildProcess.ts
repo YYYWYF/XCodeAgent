@@ -4,6 +4,7 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process'
 const native = createRequire(import.meta.url)(
   'node:child_process'
 ) as typeof import('node:child_process')
+export const execFileSync = native.execFileSync
 export const launches: Array<{ child: ChildProcess; options: SpawnOptions }> = []
 const waiting = new Set<() => void>()
 

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
 from ctypes import wintypes
+from pathlib import Path
 
 
 def pid_is_running(pid: int) -> bool:
-    """跨平台只读检查 PID；权限不足时保守视为仍存活。"""
+    """跨平台只读检查 PID；排除 Linux 僵尸进程，权限不足时保守视为仍存活。"""
 
     if pid <= 0:
         return False
     if os.name == "nt":
         return _windows_pid_is_running(pid)
+    if sys.platform == "linux" and _linux_pid_is_zombie(pid):
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -23,6 +27,21 @@ def pid_is_running(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def _linux_pid_is_zombie(pid: int) -> bool:
+    """读取 Linux /proc/<pid>/stat 状态位，避免将已退出的僵尸进程误判为存活。"""
+
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    # 进程名放在括号内且可能包含空格或右括号，状态字符位于最后一个 ')' 之后。
+    closing = stat_text.rfind(")")
+    if closing == -1:
+        return False
+    fields = stat_text[closing + 1 :].split()
+    return bool(fields and fields[0] in {"Z", "X", "x"})
 
 
 def _windows_pid_is_running(pid: int) -> bool:

@@ -1,5 +1,9 @@
 # DevAgent Studio Codebase Index
 
+## Linux/UOS 桌面客户端与用户工程启动兼容
+
+Linux/UOS 桌面客户端与用户前后端工程启动兼容由 `Frontend/src/main/shellEnvironment.ts`、`Backend/app/utils/subprocess_platform.py` 与 `Backend/app/services/backend_java_runtime.py` 协同提供：`backendService.ts` 支持 `linux` 内置后端，并在打包态启动内置后端前通过用户交互登录 Shell（`-ilc` 带随机边界标记与 3 秒超时，失败回退 `-lc`）安全合并 `PATH`、`JAVA_HOME`、`MAVEN_HOME`、`M2_HOME`、`NVM_*`、`PNPM_HOME` 与代理变量，不覆盖 Studio 控制变量和桌面会话变量；`subprocess_platform.py::sanitized_subprocess_env` 在 Linux 冻结后端启动外部子进程时恢复 `LD_LIBRARY_PATH_ORIG` 或清除 `LD_LIBRARY_PATH`，统一接入 `workspace_process_registry.py` 及前后端预览/Git/进程查询；`backend_java_runtime.py` 统一按 `JAVA_HOME` 优先、可用 `mvnw`（校验 CRLF 与 `+x`）、`MAVEN_HOME`/`M2_HOME`、`PATH` 及 Linux `~/opt`/`/usr/lib/jvm`/`/opt` 兜底解析 JDK/Maven，服务于 `backend_project_launcher.py`、`backend_startup_check.py`、`integration_test_runner.py` 与 `authorization_bootstrap.py`（注入 `MAVEN_CMD`）；`frontend_node_runtime.py` 在 Linux 下同样跳过 Corepack shim 并补齐 `~/.nvm`/`~/opt` 兜底，`direct_validation.py` 与 `ui_design_generator.py` 复用统一 Node 解析，`frontend_performance_runner.py` 探测 UOS/Chromium 路径；`process_liveness.py` 排除 Linux `/proc/<pid>/stat` 僵尸状态，`backend_process_registry.py` 优先读 `/proc/<pid>/cmdline`；`tools/execute.py` 在 Linux 显式使用 `/bin/bash`，`frontend-pnpm-install-repair` 补充 `references/linux.md`。回归见 `tests.test_linux_runtime_compatibility` 与 `pnpm test:backend-environment`。
+
 ## 应用各阶段错误采集
 
 `Backend/app/error_reporting/` 独立处理错误，不依赖分析埋点。工作流在 `protocols/workflow/runtime.py` 接入。设计和计划节点由 `planning.py` 处理，开发、测试、代码审查、验收及工作流异常由 `workbench.py` 处理。节点返回的失败在本次运行结束时按最终状态判断。构建停下等待手动重试时保留失败任务，自动修复成功、正常确认、暂停和可继续构建的权限降级不采集。失败汇总沿用原节点，只记录一次。
