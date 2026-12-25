@@ -383,20 +383,19 @@ def load_external_operation(
 
 
 def _runiu_operation_fields(operation: dict[str, Any]) -> list[dict[str, Any]]:
-    """投影应用接口的固定调用结果，孺牛入参直接接收应用参数的原值。"""
-    from app.services.runiu_endpoint import runiu_result_schema
+    """只投影已登记的孺牛入参，统一 HTTP 响应不参与字段映射。"""
 
     request_properties = (operation.get("requestStructure") or {}).get("properties") or {}
     if not request_properties:
         raise ApiDesignError("孺牛接口至少需要一个请求字段，请先补齐接口配置。")
-    operation["responseStructure"] = runiu_result_schema()
+    operation.pop("responseStructure", None)
     # 流程字段 Key 是字面值，点号等字符也属于 Key，而非 Schema 路径分隔符。
     fields = [
         {"section": "request_body", "path": key, "type": "unknown", "required": True,
          "description": schema.get("description", "")}
         for key, schema in request_properties.items()
     ]
-    return [*fields, *_json_structure_leaf_fields(operation["responseStructure"], section="response_body")]
+    return fields
 
 
 def validate_runiu_design_source(workspace_root: str | Path, design: dict[str, Any]) -> None:

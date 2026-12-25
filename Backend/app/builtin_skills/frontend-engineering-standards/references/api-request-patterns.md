@@ -34,6 +34,10 @@ export async function confirmOrder(id: string): Promise<void> {
 
 前后端项目的 API 模块直接使用正式契约的公开路径。孺牛 API 在
 `ruNiuApi.ts` 中使用契约确认的完整 URL，包括避让冲突时追加的所有 `/new` 段。
+业务响应体为空的孺牛接口使用 `await service.post<void>(url, request)`。
+拦截器收到 `SUC0000` 后会正常完成，页面此时提示「发起孺牛成功」。
+收到 `FAILRUNIU` 时走错误分支，使用拦截器提供的错误提示，缺失时提示
+「发起孺牛失败」。不要读取解包后为 null 的 `body`，也不要再次检查响应信封。
 
 ## 动态路径参数：直接插值与 URL 编码
 

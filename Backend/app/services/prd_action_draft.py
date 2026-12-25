@@ -93,6 +93,12 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
         return
     if not detail or (options and j < len(lines) and lines[j].startswith((" ", "\t"))):
         return
+    # 联动标记属于顶层动作。先分离标记，再按普通业务操作吸收明确的成功、失败和确认说明。
+    marker = "【孺牛联动】"
+    if detail.count(marker) > 1:
+        return
+    runiu = f" {marker}" if marker in detail else ""
+    detail = detail.replace(marker, "").strip()
     # “操作名：二次确认后执行”是明确前置条件，句中的条件、否定或后置提示不能强制提升。
     positive = re.match(r"^(?:[^，。：:；]{1,24}[：:]\s*)?(?:用户)?(?:二次确认后|弹出二次确认[，,；;]确认后|确认后(?:执行|将|进行|提交|完成))", detail)
     if not positive and "确认后" in detail:
@@ -104,7 +110,7 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
         positive = re.fullmatch(r"[^，。：:；]{1,24}[：:]\s*发起[\u3400-\u9fff]{1,20}并进行(?:二次)?确认[。.]?", detail)
     needs = "需确认 " if "需确认" in options or detail.startswith("需确认 ") or positive else ""
     detail = detail.removeprefix("需确认 ")
-    if not detail or "【孺牛联动】" in detail and options:
+    if not detail:
         return
     effect = detail
     if "失败后" in options:
@@ -122,7 +128,7 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
                     effect = re.sub(r"并进行(?:二次)?确认", "", detail, count=1) + effect[len(detail):]
                 if success.startswith("刷新"):
                     effect = re.sub(r"并在(?:用户)?(?:二次)?确认后(?=刷新)", "并", effect, count=1)
-            rows = [f"- 组合操作 `{key}` {needs}{detail}",
+            rows = [f"- 组合操作 `{key}` {needs}{detail}{runiu}",
                     f"  1. 业务操作 `{catalog.allocate('step')}` {effect}",
                     f"  2. 页面跳转 `{catalog.allocate('step')}` 成功后{target}"]
             lines[n:j] = [(tail or "\n").join(rows) + ending(lines[j-1])]
@@ -133,7 +139,7 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
                 and not re.fullmatch(r"进入.+(?:状态|阶段|流程)[。.]?", success) and not modal_outcome):
             return
         effect += ("" if effect.endswith(("。", "，", "；")) else "，") + "成功后" + success
-    lines[n:j] = [f"- 业务操作 `{key}` {needs}{effect}" + ending(lines[j-1])]
+    lines[n:j] = [f"- 业务操作 `{key}` {needs}{effect}{runiu}" + ending(lines[j-1])]
 
 
 def _deduplicate(lines: list[str], indexes: list[int]) -> None:

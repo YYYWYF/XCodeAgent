@@ -150,7 +150,28 @@ class PrdRetryStrategyTest(TestCase):
         draft = RepairDraft(original, original, "")
         bundle, errors = inspect_candidate(self.root, draft)
         self.assertEqual(errors, [])
-        self.assertIn("- 业务操作 `save` 发起孺牛：成功时展示结果。 失败后：保留输入 【孺牛联动】", bundle.text)
+        self.assertIn("- 业务操作 `save` 发起孺牛：成功时展示结果。失败后保留输入 【孺牛联动】", bundle.text)
+        page = next(page for page in bundle.plan["pages"] if page["pageId"] == "form_page")
+        self.assertEqual([action["actionId"] for action in page["actions"]], ["save"])
+
+    def test_first_draft_merges_both_runiu_outcomes_without_model_retry(self):
+        """复现首稿的孺牛标记和两个结果子行，保留原动作、页面和业务结果。"""
+        from app.agents.main.prd_generation_repair import inspect_candidate
+        from app.services.prd_repair_draft import RepairDraft
+
+        original = MARKDOWN.replace(
+            "- 组合操作 `save`\n  1. 业务操作 `submit` 保存，失败保留输入\n  2. 页面跳转 `back` 仅成功后返回 → `list_page`",
+            "- 操作 `save` 发起流程：提交表单后发起孺牛流程【孺牛联动】\n"
+            "  - 成功后：在这个页面提示「孺牛流程已发起」\n"
+            "  - 失败后：提示失败原因，保留已填写的三个字段内容，允许用户修改或重试",
+        )
+        self.assertNotEqual(original, MARKDOWN)
+        bundle, errors = inspect_candidate(self.root, RepairDraft(original, original, ""))
+        self.assertEqual(errors, [])
+        operation = next(line for line in bundle.text.splitlines() if line.startswith("- 业务操作 `save`"))
+        self.assertIn("成功后在这个页面提示「孺牛流程已发起」", operation)
+        self.assertIn("失败后提示失败原因，保留已填写的三个字段内容，允许用户修改或重试", operation)
+        self.assertTrue(operation.endswith("【孺牛联动】"))
         page = next(page for page in bundle.plan["pages"] if page["pageId"] == "form_page")
         self.assertEqual([action["actionId"] for action in page["actions"]], ["save"])
 

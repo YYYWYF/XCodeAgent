@@ -1,15 +1,28 @@
 """从正式来源快照识别模板提供的孺牛能力。"""
 
+from app.services.spring_servlet_config import RUNIU_CONTEXT_PATH
 
-def runiu_result_schema() -> dict:
-    """定义应用接口向调用方返回的孺牛结果。"""
+
+RUNIU_API_BASE_PATH = RUNIU_CONTEXT_PATH + "/runiu"
+RUNIU_FAILURE_CODE = "FAILRUNIU"
+RUNIU_SUCCESS_CODE = "SUC0000"
+
+
+def runiu_response_envelope() -> dict:
+    """定义 Controller 两种调用结果在 HTTP 层的精确响应。"""
     return {
-        "type": "object", "required": ["success", "message"],
-        "properties": {
-            "success": {"type": "boolean", "description": "是否发起孺牛成功"},
-            "message": {"type": "string", "description": "成功时为发起孺牛成功，失败时为发起孺牛失败"},
-        },
+        "success": {"returnCode": RUNIU_SUCCESS_CODE, "errorMsg": "发起孺牛成功", "body": None},
+        "failure": {"returnCode": RUNIU_FAILURE_CODE, "errorMsg": "发起孺牛失败", "body": None},
     }
+
+
+def is_runiu_launch_contract(endpoint: dict) -> bool:
+    """用孺牛路径、方法和专用错误码识别空业务体契约。"""
+    return (
+        endpoint.get("method") == "POST"
+        and str(endpoint.get("path") or "").startswith(RUNIU_API_BASE_PATH + "/")
+        and endpoint.get("error_codes") == [RUNIU_FAILURE_CODE]
+    )
 
 
 def is_runiu_snapshot(snapshot) -> bool:

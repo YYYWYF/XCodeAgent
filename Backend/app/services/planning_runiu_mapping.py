@@ -35,7 +35,6 @@ def runiu_mapping_draft(group: dict, endpoint: dict, resource: dict) -> dict:
     """按真实来源字段推导一一绑定，保留孺牛原始 Key 和正式接口类型。"""
     nodes = endpoint_field_nodes(group, endpoint)
     request = [field for field in nodes if field["side"] == "request"]
-    response = [field for field in nodes if field["side"] == "response"]
     binding = {"sourceType": "external_api", **{
         key: resource[key] for key in ("sourceId", "directoryId", "operationId")
     }}
@@ -54,13 +53,7 @@ def runiu_mapping_draft(group: dict, endpoint: dict, resource: dict) -> dict:
     keys = {(field["right"]["endpointField"]["location"], field["right"]["endpointField"]["path"]) for field in inputs}
     if not inputs or len(keys) != len(inputs):
         raise ValueError("孺牛请求字段必须与不同的应用入参一一对应，请检查接口契约。")
-    upstream_response = [field for field in source_fields if field["section"] == "response_body"]
-    outputs = [
-        {"endpointField": _endpoint_field_snapshot(field), "mappingType": "source_mapping",
-         "processingType": "direct", "sourceFields": [external(_matching_field(field["path"], upstream_response))]}
-        for field in response
-    ]
-    return {"sourceBinding": binding, "externalApiBindings": inputs, "fieldMappings": outputs}
+    return {"sourceBinding": binding, "externalApiBindings": inputs, "fieldMappings": []}
 
 
 def planning_runiu_drafts(plan: dict, inputs: dict, resources: list[dict]) -> list[tuple[dict, dict, dict]]:

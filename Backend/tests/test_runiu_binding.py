@@ -31,7 +31,6 @@ class RuniuBindingTests(unittest.TestCase):
     def test_planning_contract_replaces_model_response_and_discards_error_section(self):
         """孺牛契约忽略模型附加错误码，正式确认仍严格编译相同的正文。"""
         from app.services.planning_contracts import fingerprint, parse_contract_markdown, verify_contracts
-        from app.services.runiu_endpoint import runiu_result_schema
         from app.workspace.technical_plan_source import render_single_contract
 
         group = {
@@ -56,8 +55,10 @@ class RuniuBindingTests(unittest.TestCase):
         result = record["group"]["endpoints"][0]
         self.assertEqual(record["group"]["base_path"], "/api/runiu")
         self.assertEqual(result["path"], "/api/runiu/app-online")
-        self.assertEqual(schemas[result["response_schema_ref"]], runiu_result_schema())
-        self.assertEqual(result["error_codes"], [])
+        self.assertIsNone(result["response_schema_ref"])
+        self.assertEqual(result["error_codes"], ["FAILRUNIU"])
+        self.assertIn("SUC0000", record["markdown"])
+        self.assertIn("body 固定为 null", record["markdown"])
         self.assertNotIn("Ticket", schemas)
         items = [{"name": "发起孺牛", "requiresLogin": False}]
         source = {"kind": "external"}
@@ -130,10 +131,11 @@ class RuniuBindingTests(unittest.TestCase):
             self.assertEqual(metadata["fields"][0]["type"], "unknown")
             self.assertEqual(
                 {field["path"]: field["type"] for field in metadata["fields"] if field["section"] == "response_body"},
-                {"success": "boolean", "message": "string"},
+                {},
             )
             plan = _technical_plan()
-            plan["api_contracts"][0]["schemas"]["OrderOutput"]["properties"] = {"message": {"type": "string"}}
+            plan["api_contracts"][0]["endpoints"][0]["response_schema_ref"] = None
+            del plan["api_contracts"][0]["schemas"]["OrderOutput"]
             _write_plan(workspace, plan)
             contract = plan["api_contracts"][0]
             fields = endpoint_api_fields(contract, contract["endpoints"][0])
@@ -146,15 +148,6 @@ class RuniuBindingTests(unittest.TestCase):
                 "externalField": {**binding, "section": "request_body", "path": "title", "type": "unknown"},
                 "right": {"kind": "endpoint", "endpointField": _snapshot(next(f for f in fields if f["location"] == "query" and f["type"] == "boolean"))},
             })
-            response = next(field for field in fields if field["side"] == "response")
-            draft["fieldMappings"] = [
-                item if item["endpointField"]["side"] != "response" else {
-                    "endpointField": _snapshot(response), "mappingType": "source_mapping",
-                    "processingType": "direct", "sourceFields": [
-                        {**binding, "section": "response_body", "path": "message", "type": "string"}
-                    ],
-                } for item in draft["fieldMappings"]
-            ]
             result = confirm_api_design(workspace, plan, action)
             self.assertIn('"runiuRelatedKey": "change"', json.dumps(result["design"]))
             reopened = read_endpoint_design(workspace, contract["id"], "orders.create")
@@ -184,9 +177,12 @@ class RuniuBindingTests(unittest.TestCase):
             self.assertEqual(design["runiu"], {"relatedKey": "change", "fields": [{"key": "title", "request": "query.verbose"}]})
             self.assertNotIn("connection", next(iter(design["sources"].values())))
             controller = {**task, "source_refs": {**task["source_refs"], "backend_stage": "controller"}}
-            self.assertTrue(execution_task_packet(plan, controller)["implementation_contract"]["runiu_result"])
-
-            self.assertEqual(design["fieldMappings"][response["path"]]["source"], "external_api_1.response_body.message")
+            result_envelopes = execution_task_packet(plan, controller)["implementation_contract"]["runiu_result"]
+            self.assertEqual(result_envelopes, {
+                "success": {"returnCode": "SUC0000", "errorMsg": "发起孺牛成功", "body": None},
+                "failure": {"returnCode": "FAILRUNIU", "errorMsg": "发起孺牛失败", "body": None},
+            })
+            self.assertFalse(any(field["side"] == "response" for field in fields))
 
             source["runiuRelatedKey"] = "edited"
             mutate_catalog(workspace, action="update", source=source)
@@ -240,8 +236,8 @@ class RuniuBindingTests(unittest.TestCase):
             endpoint.update(name="提交工单", path="/api/orders")
             endpoint["parameters"] = []
             group["schemas"]["OrderInput"]["properties"] = {"appName": {"type": "string"}}
-            from app.services.runiu_endpoint import runiu_result_schema
-            group["schemas"]["OrderOutput"] = runiu_result_schema()
+            endpoint["response_schema_ref"] = None
+            del group["schemas"]["OrderOutput"]
             source = Resource(kind="external", sourceId="r", directoryId="d", operationId="op")
             inputs = {"items": [{"name": endpoint["name"]}], "sources": [source.model_dump()]}
             resources = evidence(workspace, inputs)
@@ -250,7 +246,7 @@ class RuniuBindingTests(unittest.TestCase):
             self.assertEqual(len(designs), 1)
             draft = runiu_mapping_draft(group, endpoint, resources[0])
             self.assertEqual(draft["externalApiBindings"][0]["right"]["endpointField"]["path"], "appName")
-            self.assertEqual({m["sourceFields"][0]["path"] for m in draft["fieldMappings"]}, {"success", "message"})
+            self.assertEqual(draft["fieldMappings"], [])
 
             # 隔离技术规划序列化，保留正式文件事务及开发阶段映射回读。
             document = TechnicalDocument("# 技术规划\n", {}, plan)

@@ -9,11 +9,10 @@ from app.services.frontend_only_contract_rules import (
     expected_external_spec,
     validate_frontend_only_external_contract,
 )
-from app.services.runiu_endpoint import runiu_result_schema
-from app.services.spring_servlet_config import RUNIU_CONTEXT_PATH
+from app.services.runiu_endpoint import RUNIU_API_BASE_PATH, RUNIU_FAILURE_CODE, RUNIU_SUCCESS_CODE
 
 
-RUNIU_API_BASE_PATH = RUNIU_CONTEXT_PATH + "/runiu"
+RUNIU_RESPONSE_NOTE = f"响应使用统一格式 returnCode、errorMsg、body。成功为 {RUNIU_SUCCESS_CODE}，失败为 {RUNIU_FAILURE_CODE}，body 固定为 null。"
 from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
 from app.services.planning_contract_questions import (
     check_inferred,
@@ -163,7 +162,7 @@ def _set_runiu_route(group: dict, page_slug: str, existing_groups: tuple | list)
 
 
 def _set_runiu_response(group: dict) -> None:
-    """保留请求使用的类型，把模型生成的响应字段和错误码替换为固定结果。"""
+    """保留请求使用的类型，以空业务响应体和固定错误码描述统一 HTTP 响应。"""
     from app.services.api_contract_validation import _collect_schema_refs
 
     endpoint = group["endpoints"][0]
@@ -176,11 +175,11 @@ def _set_runiu_response(group: dict) -> None:
         if name in schemas and name not in used:
             used[name] = schemas[name]
             pending.extend(_collect_schema_refs(schemas[name]))
-    name = "RuniuLaunchResult"
-    while name in used:
-        name += "Response"
-    group["schemas"] = {**used, name: runiu_result_schema()}
-    endpoint.update(response_schema_ref=name, error_codes=[])
+    group["schemas"] = used
+    summary = endpoint["summary"].strip()
+    if RUNIU_RESPONSE_NOTE not in summary:
+        summary = f"{summary} {RUNIU_RESPONSE_NOTE}".strip()
+    endpoint.update(response_schema_ref=None, error_codes=[RUNIU_FAILURE_CODE], summary=summary)
 
 
 def confirmed_login(items: list[dict], login_enabled: bool) -> bool:
@@ -361,7 +360,7 @@ def preview(state: dict, request, config: dict) -> dict:
                   "已有路径表达相近业务时直接给出同一个基础路径，例如 /api/runiu/submit-homework，"
                   "无论该接口是否为孺牛。由平台确定性追加 /new 直至路径可用。"
                   "不要沿用上一版不符合当前规则的路径，也不要复制孺牛来源路径 /。"
-                  "平台统一添加必有的 boolean success 和 string message，由调用结果决定值。"
+                  "孺牛 HTTP 响应使用统一格式 returnCode、errorMsg、body，业务体恒为 null。"
                   "仅生成请求和接口身份，响应体和错误码两列留空，不输出错误码章节。"
                   "此规则优先于通用写操作响应规则。"
                   "工单由模板持久化，禁止创建实体、改写流程 Key 或虚构字段。")
@@ -497,8 +496,7 @@ def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only:
             if (endpoint["method"] != "POST" or group["base_path"] != RUNIU_API_BASE_PATH or not
                     re.fullmatch(re.escape(RUNIU_API_BASE_PATH) + r"/[a-z0-9]+(?:-[a-z0-9]+)*(?:/new)*", endpoint["path"])):
                 raise ValueError(f"「{name}」缺少有效的孺牛应用业务路径，请重新生成契约。")
-            schema = group["schemas"].get(endpoint.get("response_schema_ref"))
-            if schema != runiu_result_schema() or endpoint["error_codes"]:
+            if endpoint["response_schema_ref"] is not None or endpoint["error_codes"] != [RUNIU_FAILURE_CODE]:
                 raise ValueError(f"「{name}」必须使用固定孺牛响应，请重新生成契约。")
         if frontend_only:
             check_inferred(compiled["group"], set())

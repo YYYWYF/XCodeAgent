@@ -235,7 +235,7 @@ Endpoint 字段映射的数据来源提供「数据表」「多表联查」「�
 
 计划阶段的「API 契约」步骤通过 `DataSourcesPage/RuniuApiManager.tsx` 登记孺牛关联 Key 和请求字段，复用既有数据源 AG-UI。孺牛目录条目以 `runiuRelatedKey` 标识并沿用单一外部接口来源引用。自动匹配依据已确认页面操作的孺牛联动意图限定候选。`planning_contracts.py` 按实际登记字段生成应用接口，`planning_runiu_mapping.py` 根据唯一同义名称和已登记类型推导应用字段与孺牛字段映射，缺失或歧义停在契约步骤。映射在资源审阅中展示，技术规划正式确认时重新校验，并与规划成对发布的原文、索引置于同一写入事务。开发、就绪检查和 Build 继续读取正式 Endpoint 映射及来源快照。
 
-孺牛契约由 `planning_contracts.py` 保留模型生成的请求字段与接口身份，再以 `runiu_endpoint.py::runiu_result_schema` 写入固定的 `success` 和 `message` 响应。预览生成时移除同组的模型错误码章节及错误码列表，确认时严格重编译正文并核对固定响应。应用服务根据模板调用结果填写消息，孺牛 Controller 直接返回 DTO，响应 JSON 的顶层仅包含这两个字段。
+孺牛契约由 `planning_contracts.py` 保留业务请求字段，响应体为空，唯一孺牛调用失败码为 `FAILRUNIU`。预览生成时移除模型生成的同组错误码章节，确认时复核空业务体与固定失败码。应用服务把模板调用结果交给 Controller，`runiu_endpoint.py::runiu_response_envelope` 向 Controller 任务提供实际 HTTP 响应，包含 `returnCode`（`SUC0000` 或 `FAILRUNIU`）、`errorMsg` 和固定为 null 的 `body`。前端复用模板拦截器，按 Promise 正常完成或拒绝提示结果。
 
 每条孺牛接口独占一份数据源配置。计划阶段左栏使用同一个 Runiu 管理入口，未启用时提示在技术配置中启用并确认。开发阶段保留左栏 Runiu 管理入口及「字段映射 → 修改映射」，供用户纠正已登记接口和计划阶段生成的绑定。关闭管理抽屉后，常驻字段映射仅刷新来源和元数据，保留未提交草稿。列表删除先查询其正式字段映射引用，经用户确认后调用现有数据源删除动作，并按服务端返回目录刷新列表。已确认的映射保留，后续配置须重新选择数据来源。
 

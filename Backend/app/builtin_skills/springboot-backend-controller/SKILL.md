@@ -71,9 +71,15 @@ Do not add extra field-value validation.
 Read the actual Application Service method signature and pass the bound parameters
 to the corresponding method.
 
-When `implementation_contract.runiu_result` is true, return the response DTO
-directly as JSON. The response has exactly two top-level fields, `success` and
-`message`. Preserve the result supplied by the Application Service.
+When `implementation_contract.runiu_result` is present, select its `success`
+or `failure` envelope based on the Application Service's internal boolean.
+Return it as HTTP 200 JSON with exactly three top-level fields:
+`returnCode`, `errorMsg`, and `body`. The confirmed examples contain the exact
+codes and messages. Always serialize the `body` key with a null value, even if
+global Jackson settings omit nulls. A dedicated envelope DTO with
+`@JsonInclude(JsonInclude.Include.ALWAYS)` on its `body` property can ensure this.
+Return the envelope once, without additional wrapping. Preserve normal
+authentication and request validation.
 
 For other endpoint responses, use
 `com.cmb.bee.web.entity.BeeResponseEntity<T>`.

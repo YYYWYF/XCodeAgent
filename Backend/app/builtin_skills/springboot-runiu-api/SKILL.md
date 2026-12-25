@@ -22,12 +22,12 @@ confirmed application parameter reference `request` (location and full field pat
 3. Pass the list and the literal confirmed `relatedKey` to the template
    constructor. Call `RuNiuApplicationService.createRuNiuTicket` once per
    invocation from the application Service. Read the template's success and
-   failure behavior. Return the confirmed result DTO with `success=true` and
-   `message="发起孺牛成功"` when the workflow starts. Convert template call
-   failures to `success=false` and `message="发起孺牛失败"`. Keep request
-   validation and authentication in their usual paths. Use the ticket DTO
-   internally and keep ticket fields out of the response.
-4. Leave route binding and serialization of the result DTO to the Controller task.
+   failure behavior. Return an internal boolean to the Controller. Use `true`
+   only for a successful workflow start, and `false` for a failure result or
+   an exception from the template invocation. Keep the exception handling
+   scoped to that invocation. Keep request validation and authentication in
+   their usual paths. Use the ticket DTO internally.
+4. Leave route binding and construction of the unified HTTP response to the Controller task.
    Keep the template sources, configuration, and dependencies outside the
    generated endpoint's changes.
 

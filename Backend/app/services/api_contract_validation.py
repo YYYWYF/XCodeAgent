@@ -10,6 +10,7 @@ from app.services.api_contracts import (
 )
 from app.services.api_schema_refs import normalize_local_schema_ref
 from app.services.entity_definitions import normalize_entities
+from app.services.runiu_endpoint import is_runiu_launch_contract
 
 
 def _string_items(value: Any) -> list[str]:
@@ -150,7 +151,8 @@ def _validate_endpoint(
             )
     # 请求体由业务语义决定：命令型 POST/PUT/PATCH 可以只依赖路径参数和登录态，
     # 因此不能仅凭 HTTP Method 强制要求 request_schema_ref。
-    if method != "DELETE" and not endpoint.get("response_schema_ref"):
+    # 孺牛 Controller 有统一 HTTP 信封，契约的业务响应体为空。
+    if method != "DELETE" and not endpoint.get("response_schema_ref") and not is_runiu_launch_contract(endpoint):
         errors.append(
             f"Endpoint {endpoint_id} 缺少 response_schema_ref。"
             f"请在 api_contracts/{contract_id}/schemas 中定义响应类型，并将该类型名称"
