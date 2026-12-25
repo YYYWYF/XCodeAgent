@@ -25,7 +25,12 @@ from app.services.frontend_node_runtime import (
 from app.services.preview_diagnostics import launch_diagnostics, make_diagnostic, read_json_object
 from app.utils.process_liveness import pid_is_running
 from app.utils.subprocess_output import subprocess_output_text
-from app.utils.subprocess_platform import WINDOWS_CREATE_NO_WINDOW, preview_process_creation_options
+from app.utils.subprocess_platform import (
+    WINDOWS_CREATE_NO_WINDOW,
+    apply_sanitized_subprocess_env,
+    preview_process_creation_options,
+    sanitized_subprocess_env,
+)
 
 
 INSTALL_TIMEOUT_SECONDS = 600
@@ -536,7 +541,7 @@ def _start_dev_server(
     stdout_offset = stdout.tell()
     stdout.write(f"{node_runtime.describe()}\n".encode("utf-8"))
     stdout.flush()
-    env = _launch_environment(script_command, node_runtime)
+    env = sanitized_subprocess_env(_launch_environment(script_command, node_runtime))
     try:
         process = subprocess.Popen(
             argv,
@@ -725,15 +730,20 @@ def _wait_until_ready(
 
 
 def _preview_is_ready(preview_url: str) -> bool:
-    """执行一次本地预览 HTTP 探测，并兼容 urllib 对 4xx 抛出 HTTPError。"""
+    """执行一次本地预览 HTTP 探测，并在 localhost 失败时回退 127.0.0.1 兼容 Linux IPv6 映射。"""
 
-    try:
-        with urlopen(preview_url, timeout=2) as response:
-            return 200 <= response.status < 500
-    except HTTPError as exc:
-        return 200 <= exc.code < 500
-    except (OSError, URLError):
-        return False
+    candidates = [preview_url]
+    if "://localhost:" in preview_url or preview_url.endswith("://localhost"):
+        candidates.append(preview_url.replace("://localhost", "://127.0.0.1", 1))
+    for candidate in candidates:
+        try:
+            with urlopen(candidate, timeout=2) as response:
+                return 200 <= response.status < 500
+        except HTTPError as exc:
+            return 200 <= exc.code < 500
+        except (OSError, URLError):
+            continue
+    return False
 
 
 def _dev_server_log_is_ready(stdout_log: Path, stdout_offset: int) -> bool:
@@ -901,12 +911,13 @@ def _process_tree_pids(pid: int) -> list[int]:
     """
 
     try:
-        completed = subprocess.run(
-            ["ps", "-eo", "pid=,ppid="],
-            capture_output=True,
-            timeout=FRONTEND_STOP_TIMEOUT_SECONDS,
-            check=False,
-        )
+        ps_kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "timeout": FRONTEND_STOP_TIMEOUT_SECONDS,
+            "check": False,
+        }
+        apply_sanitized_subprocess_env(ps_kwargs)
+        completed = subprocess.run(["ps", "-eo", "pid=,ppid="], **ps_kwargs)
     except (OSError, subprocess.SubprocessError):
         return [pid]
 
@@ -976,11 +987,15 @@ def _running_pids(pids: list[int]) -> set[int]:
     if not pids:
         return set()
     try:
+        ps_kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "timeout": FRONTEND_STOP_TIMEOUT_SECONDS,
+            "check": False,
+        }
+        apply_sanitized_subprocess_env(ps_kwargs)
         completed = subprocess.run(
             ["ps", "-o", "pid=,stat=", "-p", ",".join(str(pid) for pid in pids)],
-            capture_output=True,
-            timeout=FRONTEND_STOP_TIMEOUT_SECONDS,
-            check=False,
+            **ps_kwargs,
         )
     except (OSError, subprocess.SubprocessError):
         # 状态查询不可用时退回零信号检查，宁可保守也不要漏判存活。

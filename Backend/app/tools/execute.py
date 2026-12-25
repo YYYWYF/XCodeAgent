@@ -13,7 +13,9 @@ it's a standalone tool passed via ``create_deep_agent(tools=[...])``.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -68,6 +70,10 @@ def create_execute_tool(
         if blocked_by is not None and (reason := blocked_by()):
             return json.dumps({"exit_code": 1, "stdout": "", "stderr": reason}, ensure_ascii=False)
         try:
+            shell_kwargs: dict[str, Any] = {}
+            # Debian/UOS 默认 /bin/sh 指向 dash，不支持 source 和 bash 语法；优先使用 /bin/bash。
+            if sys.platform == "linux" and os.path.isfile("/bin/bash") and os.access("/bin/bash", os.X_OK):
+                shell_kwargs["executable"] = "/bin/bash"
             result = workspace_process_registry.run(
                 command,
                 workspace=cwd,
@@ -76,6 +82,7 @@ def create_execute_tool(
                 text=True,
                 cwd=cwd,
                 timeout=timeout,
+                **shell_kwargs,
             )
             return json.dumps(
                 {

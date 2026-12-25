@@ -6,6 +6,7 @@ import path from 'node:path'
 import { APP_ENV, DEVAGENTSTUDIO_ENV } from './env'
 import { backendEnvFilename, checkBackendHealth } from './backendEnvironment'
 import { stopBackendProcess } from './backendProcess'
+import { resolvePackagedShellEnvironment } from './shellEnvironment'
 import {
   getDiagnosticRunDirectory,
   recordDiagnostic,
@@ -15,6 +16,7 @@ import {
 
 const BACKEND_EXECUTABLE_NAMES: Partial<Record<NodeJS.Platform, string>> = {
   darwin: 'devagentstudio-backend',
+  linux: 'devagentstudio-backend',
   win32: 'devagentstudio-backend.exe'
 }
 const BACKEND_HOST = '127.0.0.1'
@@ -91,8 +93,9 @@ async function performBackendStart(epoch: number): Promise<string> {
   const port = await findAvailablePort()
   if (epoch !== serviceEpoch) throw new Error('后台连接操作已取消。')
   backendBaseUrl = `http://${BACKEND_HOST}:${port}`
+  const baseEnv = resolvePackagedShellEnvironment(process.env)
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...baseEnv,
     APP_ENV,
     DEVAGENTSTUDIO_BACKEND_HOST: BACKEND_HOST,
     DEVAGENTSTUDIO_BACKEND_PORT: String(port),

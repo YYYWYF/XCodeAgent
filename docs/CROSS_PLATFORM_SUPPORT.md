@@ -193,6 +193,29 @@ than 14 days, or oldest-first when diagnostics exceed 200 MiB. Active runs and r
 Crashpad directories can temporarily exceed the limit. Review native dumps through the company's
 internal process because dumps can contain process memory.
 
+## Linux / UOS runtime compatibility
+
+Packaged Linux/UOS desktop launches (via `.desktop` launcher) do not inherit interactive shell
+profiles (`~/.bashrc`, `~/.profile`, `/etc/profile`). Before spawning the bundled Python backend,
+`Frontend/src/main/shellEnvironment.ts` probes the user's POSIX shell (`-ilc`, falling back to
+`-lc` with a 3-second timeout and random output markers) and merges toolchain/proxy variables
+(`PATH`, `JAVA_HOME`, `MAVEN_HOME`, `M2_HOME`, `NVM_*`, `PNPM_HOME`, proxy settings) without
+overriding Studio startup controls or desktop session variables.
+
+In the frozen Linux Python backend:
+- `Backend/app/utils/subprocess_platform.py::sanitized_subprocess_env` restores `LD_LIBRARY_PATH`
+  from `LD_LIBRARY_PATH_ORIG` (or removes it) for external child processes (`node`, `pnpm`, `java`,
+  `mvn`, `git`, `bash`, `ps`) so they do not load PyInstaller's bundled shared libraries.
+- `Backend/app/services/backend_java_runtime.py` resolves `java` (`JAVA_HOME` first, then `PATH`,
+  then Linux `~/opt`, `/usr/lib/jvm`, `/opt`, `/usr/local` preferring JDK 8) and Maven (`mvnw` with
+  executable-bit and CRLF checks, then `MAVEN_HOME`/`M2_HOME`, `PATH`, and Linux `~/opt`/`/opt`),
+  and passes `MAVEN_CMD` to `bootstrap-authorization.sh`.
+- `Backend/app/services/frontend_node_runtime.py` skips Corepack shims on Linux as well as Windows
+  and falls back to `~/.nvm`, `~/.fnm`, and `~/opt`/`/opt` Node installations.
+- `Backend/app/tools/execute.py` explicitly uses `/bin/bash` on Linux instead of `/bin/sh` (`dash`).
+- `Backend/app/utils/process_liveness.py` excludes Linux zombie (`Z`) states via `/proc/<pid>/stat`,
+  and `Backend/app/services/backend_process_registry.py` prefers `/proc/<pid>/cmdline`.
+
 ## Agent architecture mapping
 
 - learn-coding-agent: retain the compact gather, act, verify loop and structured argv-first terminal

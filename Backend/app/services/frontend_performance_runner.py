@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -213,6 +215,10 @@ def run_frontend_performance_check(
             "CI": "1",
             "LHCI_BUILD_CONTEXT__CURRENT_BRANCH": "local",
         }
+        if sys.platform == "linux" and not env.get("CHROME_PATH"):
+            chrome_path = _resolve_linux_chrome_path(env.get("PATH"))
+            if chrome_path:
+                env["CHROME_PATH"] = chrome_path
         try:
             node_runtime.verify(npx_command, workspace=root, cwd=runtime_dir, npx=True)
             completed = workspace_process_registry.run(
@@ -492,6 +498,24 @@ def _evidence_summary(
     if report_path is not None:
         parts.append(f"报告: {report_path}")
     return "；".join(parts) if parts else "Lighthouse 报告已生成。"
+
+
+def _resolve_linux_chrome_path(path_value: str | None) -> str | None:
+    """在 Linux/UOS 下探测可用于 Lighthouse 的 Chromium/Chrome/UOS 浏览器路径。"""
+
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "uos-browser"):
+        found = shutil.which(name, path=path_value)
+        if found:
+            return found
+    for direct in (
+        Path("/usr/bin/uos-browser"),
+        Path("/usr/bin/chromium"),
+        Path("/usr/bin/chromium-browser"),
+        Path("/usr/bin/google-chrome"),
+    ):
+        if direct.is_file() and os.access(direct, os.X_OK):
+            return str(direct)
+    return None
 
 
 def _relative(path: Path, root: Path) -> str:

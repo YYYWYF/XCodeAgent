@@ -6,7 +6,7 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 import os
 import subprocess
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,10 +53,10 @@ _BACKEND_DATABASE_ENV_KEYS = frozenset(
 )
 
 
-def _maven_log_environment() -> dict[str, str]:
+def _maven_log_environment(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
     """保留用户 Maven 参数，并让 Maven JVM 以 UTF-8 输出日志。"""
 
-    environment = os.environ.copy()
+    environment = dict(os.environ if base_env is None else base_env)
     existing_options = environment.get("MAVEN_OPTS", "")
     environment["MAVEN_OPTS"] = f"{existing_options} {' '.join(JAVA_UTF8_OPTIONS)}".strip()
     return environment
@@ -76,6 +76,7 @@ def _run_backend_repackage(
     runtime_root: Path,
     run_id: str = "",
     skip_tests: bool = False,
+    base_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """为缺少 Main-Class 的普通 JAR 补执行 Spring Boot repackage。"""
 
@@ -89,7 +90,7 @@ def _run_backend_repackage(
             workspace=workspace,
             run_id=run_id,
             cwd=str(cwd),
-            env=_maven_log_environment(),
+            env=_maven_log_environment(base_env),
             capture_output=True,
             timeout=BACKEND_REPACKAGE_TIMEOUT_SECONDS,
             check=False,
@@ -176,11 +177,15 @@ def _is_auxiliary_snapshot_jar(path: Path) -> bool:
 
 
 def _backend_runtime_environment(
-    root: Path, *, managed_snapshot=None, on_database_check: Callable[[dict], None] | None = None,
+    root: Path,
+    *,
+    managed_snapshot=None,
+    base_env: Mapping[str, str] | None = None,
+    on_database_check: Callable[[dict], None] | None = None,
 ) -> tuple[dict[str, str], str | None]:
     """清除全局数据库变量，仅在应用配置了连接时注入数据库环境。"""
 
-    environment = os.environ.copy()
+    environment = dict(os.environ if base_env is None else base_env)
     for key in _BACKEND_DATABASE_ENV_KEYS:
         environment.pop(key, None)
     # SaaS 服务密钥只属于 Studio，不能继承给生成的业务应用。

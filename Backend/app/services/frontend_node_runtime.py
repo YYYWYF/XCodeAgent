@@ -110,10 +110,10 @@ class FrontendNodeRuntime:
     def command(self, name: str) -> str:
         """在选定 Node 的 PATH 中查找包管理器，保留其启动脚本入口。
 
-        Windows 上 Corepack 会把 pnpm.CMD / yarn.CMD 等 shim 装进 Node 安装目录，
-        任何子命令都会先触发 Corepack 联网解析版本；企业内网无法访问
-        registry.npmjs.org 时这一步必然失败。这里扫描 PATH 中所有候选，
-        优先返回非 Corepack shim 的真实可执行文件；找不到时退而返回第一个候选。
+        Corepack 会在 Node 安装目录写入 pnpm/yarn 等 shim，任何子命令都可能触发
+        Corepack 联网解析版本；企业内网无法访问 registry.npmjs.org 时容易失败。
+        这里跨平台扫描 PATH 中所有候选，优先返回非 Corepack shim 的真实可执行文件；
+        找不到时退而返回第一个候选。
         """
         candidates = _path_commands_all(name, self.env["PATH"])
         if not candidates:
@@ -191,7 +191,7 @@ def frontend_package_manager_argv(
 
 
 def resolve_frontend_node(workspace: Path) -> FrontendNodeRuntime:
-    """按 Windows NVM、macOS NVM 或继承的 PATH 锁定一次操作的 Node。"""
+    """按 Windows NVM、POSIX NVM、继承的 PATH 或 Linux 常见安装目录锁定一次操作的 Node。"""
     env = dict(os.environ)
     windows = sys.platform == "win32"
     nvm_key = "NVM_SYMLINK" if windows else "NVM_BIN"
@@ -204,9 +204,16 @@ def resolve_frontend_node(workspace: Path) -> FrontendNodeRuntime:
             raise FrontendNodeError(f"{nvm_key} 指向的 Node 无效：{candidate}。请先执行 nvm use 选择已安装版本。")
     else:
         located = _path_command(node_name, env.get("PATH", os.defpath))
-        if not located:
+        if located:
+            candidate = Path(located)
+        elif sys.platform == "linux":
+            fallback = _scan_linux_node_candidates()
+            if fallback is None:
+                raise FrontendNodeError("未在 PATH 中找到 Node。请安装 Node 或使用 nvm use 选择已安装版本。")
+            candidate = fallback
+            source = "LINUX_FALLBACK"
+        else:
             raise FrontendNodeError("未在 PATH 中找到 Node。请安装 Node 或使用 nvm use 选择已安装版本。")
-        candidate = Path(located)
     try:
         executable = candidate.resolve(strict=True)
         actual_path, version = _probe_node([str(executable), "-p", _NODE_EXPRESSION], env, workspace, workspace)
@@ -220,10 +227,19 @@ def resolve_frontend_node(workspace: Path) -> FrontendNodeRuntime:
     if configured:
         excluded.add(os.path.normcase(os.path.normpath(configured)))
     entries = env.get("PATH", os.defpath).split(os.pathsep)
-    env["PATH"] = os.pathsep.join([
-        str(actual_path.parent),
-        *(entry for entry in entries if entry and os.path.normcase(os.path.normpath(entry.strip('"'))) not in excluded),
-    ])
+    extra_entries = _linux_extra_package_manager_dirs(env) if sys.platform == "linux" else []
+    merged_entries: list[str] = [str(actual_path.parent)]
+    seen = {os.path.normcase(os.path.normpath(str(actual_path.parent)))}
+    for entry in [*entries, *extra_entries]:
+        cleaned = entry.strip('"') if windows else entry
+        if not cleaned:
+            continue
+        key = os.path.normcase(os.path.normpath(cleaned))
+        if key in excluded or key in seen:
+            continue
+        seen.add(key)
+        merged_entries.append(entry)
+    env["PATH"] = os.pathsep.join(merged_entries)
     return FrontendNodeRuntime(actual_path, version, source, env)
 
 
@@ -240,16 +256,24 @@ def _path_command(name: str, path: str) -> str | None:
 
 
 def _path_commands_all(name: str, path: str) -> list[str]:
-    """按 PATH 顺序收集所有命中该命令的候选路径，保持原有 Windows 查询语义。"""
-    if sys.platform != "win32":
-        located = shutil.which(name, path=path)
-        return [located] if located else []
+    """按 PATH 顺序收集所有命中该命令的候选路径，跨平台支持跳过 Corepack shim。"""
     seen: set[str] = set()
     candidates: list[str] = []
+    if sys.platform == "win32":
+        for entry in path.split(os.pathsep):
+            if not entry:
+                continue
+            command = shutil.which(str(Path(entry.strip('"')).absolute() / name))
+            if command:
+                key = os.path.normcase(command)
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append(command)
+        return candidates
     for entry in path.split(os.pathsep):
         if not entry:
             continue
-        command = shutil.which(str(Path(entry.strip('"')).absolute() / name))
+        command = shutil.which(name, path=entry)
         if command:
             key = os.path.normcase(command)
             if key not in seen:
@@ -259,20 +283,84 @@ def _path_commands_all(name: str, path: str) -> list[str]:
 
 
 def _is_corepack_shim(command: str) -> bool:
-    """识别 Windows 上的 Corepack shim：脚本内容里显式引用 corepack。
-
-    Corepack 在 Node 安装目录写入 pnpm.CMD / yarn.CMD 等批处理脚本，前几行
-    就会出现 "corepack" 字样（调用 corepack.js 或 node corepack）。真实安装
-    的 pnpm（如 npm i -g pnpm 落在 %APPDATA%\\npm）脚本不含此引用。
-    仅 Windows 需要此判定；非 Windows 平台返回 False。
-    """
+    """识别 Corepack 生成的 pnpm/yarn shim，避免内网环境触发外网下载。"""
+    target = Path(command)
     if sys.platform != "win32":
-        return False
+        try:
+            # POSIX 上 Corepack shim 通常是软链到 node_modules/corepack/dist/*.js 或小型脚本。
+            if target.is_symlink() and "corepack" in str(target.resolve()).lower():
+                return True
+            raw = target.read_bytes()[:2048]
+            if raw.startswith(b"\x7fELF") or raw.startswith((b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")):
+                return False
+            return "corepack" in raw.decode("utf-8", errors="ignore").lower()
+        except OSError:
+            return False
     try:
-        head = Path(command).read_text(encoding="utf-8", errors="ignore")[:2048]
+        head = target.read_text(encoding="utf-8", errors="ignore")[:2048]
     except OSError:
         return False
     return "corepack" in head.lower()
+
+
+def _scan_linux_node_candidates() -> Path | None:
+    """在 Linux 常见安装目录（nvm、fnm、~/opt、/usr/local、/opt）兜底定位 Node，优先 20.19~22。"""
+    home = Path.home()
+    candidates: list[Path] = []
+    nvm_root = home / ".nvm"
+    default_alias = nvm_root / "alias" / "default"
+    if default_alias.is_file():
+        try:
+            alias_value = default_alias.read_text(encoding="utf-8", errors="ignore").strip().lstrip("v")
+        except OSError:
+            alias_value = ""
+        if alias_value:
+            for match in sorted((nvm_root / "versions" / "node").glob(f"v{alias_value}*/bin/node"), reverse=True):
+                if match.is_file() and os.access(match, os.X_OK):
+                    candidates.append(match)
+    for pattern_root, pattern in (
+        (nvm_root / "versions" / "node", "v*/bin/node"),
+        (home / ".fnm", "aliases/default/bin/node"),
+        (home / ".local" / "share" / "fnm", "aliases/default/bin/node"),
+        (home / "opt", "*node*/bin/node"),
+        (Path("/usr/local"), "*node*/bin/node"),
+        (Path("/opt"), "*node*/bin/node"),
+    ):
+        if not pattern_root.is_dir():
+            continue
+        for match in sorted(pattern_root.glob(pattern), reverse=True):
+            if match.is_file() and os.access(match, os.X_OK) and match not in candidates:
+                candidates.append(match)
+    for direct in (Path("/usr/local/bin/node"), Path("/usr/bin/node")):
+        if direct.is_file() and os.access(direct, os.X_OK) and direct not in candidates:
+            candidates.append(direct)
+    if not candidates:
+        return None
+    # 优先选择满足模板引擎区间（>=20.19 <23）的版本目录。
+    preferred = [path for path in candidates if _is_preferred_node_dir(path.parent.parent.name)]
+    return preferred[0] if preferred else candidates[0]
+
+
+def _is_preferred_node_dir(directory_name: str) -> bool:
+    """判断目录名中的 Node 主次版本是否落在模板推荐区间（20.19+ 至 22.x）。"""
+    match = re.search(r"v?(\d+)\.(\d+)(?:\.(\d+))?", directory_name)
+    if not match:
+        return False
+    major, minor = int(match.group(1)), int(match.group(2))
+    return (major == 20 and minor >= 19) or (21 <= major < 23)
+
+
+def _linux_extra_package_manager_dirs(env: Mapping[str, str]) -> list[str]:
+    """收集 Linux 用户级全局包管理器目录（仅追加实际存在的目录）。"""
+    home = Path.home()
+    candidates = [
+        Path(env["PNPM_HOME"]).expanduser() if env.get("PNPM_HOME", "").strip() else None,
+        home / ".local" / "share" / "pnpm",
+        home / ".npm-global" / "bin",
+        home / ".volta" / "bin",
+        home / ".local" / "bin",
+    ]
+    return [str(path) for path in candidates if path is not None and path.is_dir()]
 
 
 def _probe_yarn_launcher(

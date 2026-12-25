@@ -21,7 +21,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from app.utils.subprocess_platform import WINDOWS_CREATE_NO_WINDOW
+from app.utils.subprocess_platform import WINDOWS_CREATE_NO_WINDOW, apply_sanitized_subprocess_env
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -45,16 +45,17 @@ def _read_local_git_identity(key: str) -> str:
 
     for scope in ("--global", "--system"):
         try:
-            completed = subprocess.run(
-                ["git", "config", scope, "--get", key],
-                capture_output=True,
+            run_kwargs: dict[str, object] = {
+                "capture_output": True,
                 # 按字节捕获，避免 Windows 读取线程按系统编码解码中文 Git 身份失败。
-                text=False,
-                timeout=_IDENTITY_TIMEOUT_SECONDS,
-                check=False,
+                "text": False,
+                "timeout": _IDENTITY_TIMEOUT_SECONDS,
+                "check": False,
                 # 身份来自宿主机配置，独立于工作区命令执行器，需显式隐藏控制台。
-                creationflags=WINDOWS_CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
+                "creationflags": WINDOWS_CREATE_NO_WINDOW if os.name == "nt" else 0,
+            }
+            apply_sanitized_subprocess_env(run_kwargs)
+            completed = subprocess.run(["git", "config", scope, "--get", key], **run_kwargs)
         except (OSError, subprocess.SubprocessError):
             continue
         if completed.returncode != 0:

@@ -8,6 +8,11 @@ from typing import Any
 
 from app.services.backend_process_registry import backend_launch_lock
 from app.services.direct_restart_diagnostics import capture_direct_restart_failure
+from app.services.frontend_node_runtime import (
+    FrontendNodeError,
+    frontend_package_manager_argv,
+    resolve_frontend_node,
+)
 from app.services.integration_test_runner import (
     _find_frontend_package,
     _missing_tool_result,
@@ -36,18 +41,40 @@ def run_direct_fix_validation(
     if "frontend" in affected_layers:
         root = workspace_root(state).resolve()
         frontend = _find_frontend_package(root)
-        manager = shutil.which(frontend.package_manager) if frontend else None
-        if frontend is None or manager is None:
+        node_runtime = None
+        package_manager_argv: list[str] | None = None
+        missing_evidence: str | None = None
+        if frontend is None:
+            missing_evidence = "未找到前端 package.json。"
+        else:
+            try:
+                node_runtime = resolve_frontend_node(root).configure_npm_registry(
+                    workspace=root,
+                    cwd=frontend.cwd,
+                )
+                package_manager_argv = frontend_package_manager_argv(
+                    node_runtime,
+                    frontend.package_manager,
+                    frontend.package_json.get("packageManager"),
+                    workspace=root,
+                    cwd=frontend.cwd,
+                )
+            except FrontendNodeError as exc:
+                # 兜底兼容测试环境中只模拟 shutil.which 的旧路径。
+                fallback_manager = shutil.which(frontend.package_manager)
+                if fallback_manager:
+                    package_manager_argv = [fallback_manager]
+                    node_runtime = None
+                else:
+                    missing_evidence = str(exc) or f"未找到包管理器命令：{frontend.package_manager}。"
+        if frontend is None or package_manager_argv is None:
             result = _missing_tool_result(
                 check_id="frontend_typecheck",
                 name="前端类型检查（tsc -b）",
                 layer="frontend",
                 language="typescript",
                 required=True,
-                evidence=(
-                    "未找到前端 package.json。" if frontend is None
-                    else f"未找到包管理器命令：{frontend.package_manager}。"
-                ),
+                evidence=missing_evidence or "未找到前端包管理器。",
                 on_progress=None,
             )
             return {"test_results": [result], "test_events": [result["id"]]}
@@ -65,12 +92,14 @@ def run_direct_fix_validation(
                 name=name,
                 layer="frontend",
                 language="typescript",
-                argv=[manager, *command],
+                argv=[*package_manager_argv, *command],
                 cwd=frontend.cwd,
                 root=root,
                 log_root=log_root,
                 required=True,
                 on_progress=None,
+                node_runtime=node_runtime,
+                package_manager_argv=package_manager_argv,
             )
             results.append(result)
             if not result["passed"]:

@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from app.utils.subprocess_platform import apply_sanitized_subprocess_env
+
 
 class WorkspaceProcessRegistry:
     """为同步 subprocess 命令提供工作区删除栅栏和进程组终止能力。"""
@@ -80,6 +82,7 @@ class WorkspaceProcessRegistry:
         run_id = run_id or current_run_id()
         key = _workspace_key(workspace)
         _configure_process_group(kwargs)
+        apply_sanitized_subprocess_env(kwargs)
         with self._lock:
             if key in self._deleting_workspaces or run_id in self._cancelled_runs:
                 raise RuntimeError("工作区或当前运行已停止，拒绝启动检测进程。")
@@ -209,6 +212,7 @@ class WorkspaceProcessRegistry:
             if key in self._deleting_workspaces or run_id in self._cancelled_runs:
                 raise RuntimeError("应用正在删除，已拒绝启动验证进程。")
             _configure_process_group(kwargs)
+            apply_sanitized_subprocess_env(kwargs)
             process = subprocess.Popen(argv, **kwargs)
             self._processes.setdefault(key, []).append(process)
             if run_id:

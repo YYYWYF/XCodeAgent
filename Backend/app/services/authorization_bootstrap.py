@@ -14,6 +14,7 @@ from threading import Lock
 from typing import Any
 
 from app.utils.subprocess_output import subprocess_output_text
+from app.services.backend_java_runtime import resolve_backend_toolchain
 from app.services.backend_launch_support import _backend_runtime_environment
 from app.services.database_credentials import DatabaseCredentialError
 from app.services.authorization_bootstrap_policy import (
@@ -241,9 +242,13 @@ def _command_for_workspace(root: Path) -> tuple[list[str], str | None]:
 
 
 def _bootstrap_environment(root: Path) -> dict[str, str]:
-    """隔离宿主连接后，复用 Java 启动器解析并注入当前应用数据库凭据。"""
+    """隔离宿主连接后，复用 Java 启动器解析并注入当前应用数据库凭据与工具链路径。"""
 
-    environment, error = _backend_runtime_environment(root)
+    maven_command, _java_command, toolchain_env = resolve_backend_toolchain(root / "backend")
+    if maven_command:
+        # 模板脚本 bootstrap-authorization.sh 支持通过 MAVEN_CMD 指定精确 Maven 路径。
+        toolchain_env["MAVEN_CMD"] = maven_command
+    environment, error = _backend_runtime_environment(root, base_env=toolchain_env)
     if error or not environment.get("SPRING_DATASOURCE_URL"):
         # 初始化会产生数据库副作用，缺少连接时不能沿用模板默认值继续执行。
         raise DatabaseCredentialError("权限初始化缺少有效的当前应用数据库连接。")
