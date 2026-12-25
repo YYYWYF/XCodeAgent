@@ -1,12 +1,12 @@
 import { state, safe } from '../state.js';
 import { icon } from './icons.js';
-import { artifactTree, progressLabels } from '../data/artifacts.js';
+import { artifactTree, progressLabels, artifactByKey, contractParent } from '../data/artifacts.js';
 
 const app = document.querySelector('#app');
 
 // 单个产物节点：图标、名称、变更标记、第二行说明与状态点；depth 控制层级缩进。
 function nodeRow(node, selected, depth) {
-  const pane = selected === state.artifact && state.paneView === 'design' ? 'design' : '';
+  const pane = state.reached < 2 && selected === state.artifact && state.paneView === 'design' ? 'design' : '';
   const current = selected === node.key && (node.paneView || '') === pane;
   const text = `<span class="node-text"><span class="node-name">${safe(node.name)}${node.tag ? `<span class="change-tag">${node.tag}</span>` : ''}</span>${node.meta ? `<small class="node-sub">${safe(node.meta)}</small>` : ''}</span>`;
   const label = progressLabels[node.dot];
@@ -29,7 +29,8 @@ function groupSection(group, selected, depth) {
 export function artifactTreePanel() {
   // 需求文档可展示当前设计稿，目录仍选中用户点击的入口。
   const selected = state.phase === 0 && state.designStep && state.paneView === 'requirement-progress'
-    ? 'doc:requirement' : state.drawer?.key || state.artifact;
+    ? 'doc:requirement' : state.reached >= 2 && state.artifact.startsWith('contract:')
+      ? contractParent(state,artifactByKey(state,state.artifact)) : state.artifact;
   return `<aside class="artifact-panel" aria-label="应用产物"><div class="artifact-search">${icon('search')}<input id="artifact-search" aria-label="搜索产物" placeholder="搜索产物" value="${safe(state.treeQuery)}" autocomplete="off"><button type="button" class="icon-button" data-action="refresh-artifacts" title="刷新产物" aria-label="刷新产物">${icon('refresh')}</button></div><div class="artifact-groups">${artifactTree(state).map(group => groupSection(group, selected, 0)).join('')}</div></aside>`;
 }
 

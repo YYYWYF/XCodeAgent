@@ -1,16 +1,16 @@
 import { safe } from '../state.js';
 import { icon } from './icons.js';
 
-// 产物详情统一的标题区：面包屑、图标、名称、状态标记、路径与操作按钮；title 与 meta 可传入已转义的行内标记。
-export function artifactHeader({ crumbs = [], glyph = 'file', title, tag = '', tone = '', meta = '', actions = '' }) {
-  const trail = crumbs.map(crumb => typeof crumb === 'string' ? safe(crumb) : breadcrumbButton(crumb)).join('<span aria-hidden="true"> / </span>');
-  return `<header class="artifact-header"><nav class="artifact-crumbs" aria-label="面包屑">${trail}</nav><div class="artifact-title-row"><span class="artifact-icon">${icon(glyph)}</span><div class="artifact-title"><h1>${title}${tag ? `<span class="tag ${tone}">${tag}</span>` : ''}</h1>${meta ? `<p class="artifact-meta">${meta}</p>` : ''}</div><div class="artifact-actions">${actions}</div></div></header>`;
+// 产物详情统一的标题区：层级、图标、名称、路径及右侧操作。
+export function artifactHeader({ crumbs = [], glyph = 'file', title, meta = '', actions = '', back }) {
+  const trail = crumbs.length ? `<nav class="artifact-crumbs" aria-label="面包屑">${crumbs.map(safe).join('<span aria-hidden="true"> / </span>')}</nav>` : '';
+  return `<header class="artifact-header">${trail}<div class="artifact-title-row"><span class="artifact-icon">${icon(glyph)}</span><div class="artifact-title"><h1>${title}</h1>${meta ? `<p class="artifact-meta">${meta}</p>` : ''}</div><div class="artifact-actions">${back ? backButton(back) : ''}${actions}</div></div></header>`;
 }
 
-// 返回操作沿用各产物的导航规则，面包屑只负责呈现。
-function breadcrumbButton({ label, node, action, id }) {
+// 返回按钮写明目的地，并沿用各产物的导航规则。
+export function backButton({ label, node, action, id }) {
   const target = node ? `data-node="${safe(node)}"` : `data-action="${safe(action)}" data-id="${safe(id)}"`;
-  return `<button type="button" class="artifact-crumb-link" aria-label="返回${safe(label)}" ${target}><span aria-hidden="true">←</span>${safe(label)}</button>`;
+  return `<button type="button" class="artifact-back" ${target}>${icon('back')}<span>返回${safe(label)}</span></button>`;
 }
 
 // 带图标和说明文字的详情区块标题；extra 放在右侧，如计数或“停止执行”。

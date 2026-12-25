@@ -148,7 +148,7 @@ document.addEventListener('click', event => {
   }
   if (el.dataset.go) { location.hash=el.dataset.go; return; }
   if (el.dataset.view === 'preview') { state.pane=''; openDebug('page',render); render(); return; }
-  if (el.dataset.view) { state.view=el.dataset.view; state.paneView=''; state.pane=''; render(); return; }
+  if (el.dataset.view) { state.view=el.dataset.view; state.drawer=null; state.pane=''; render(); return; }
   if (el.dataset.phase!==undefined) {
     const phase=Number(el.dataset.phase);
     // 点击当前阶段回到阶段概览。
@@ -160,7 +160,7 @@ document.addEventListener('click', event => {
       beginAcceptancePreflight(render);
       return;
     }
-    if (state.isDemo && phase!==state.phase && phase<=state.reached) enterPhase(phase);
+    if ((state.isDemo || state.reached >= 2) && phase!==state.phase && phase<=state.reached) enterPhase(phase);
     else if (phase<state.phase) { state.pendingPhase=phase; state.modal='switch-phase'; }
     else if (phase<=state.reached && phase!==state.phase) enterPhase(phase);
     else { if (dismissedAuxiliary) render(); return; }
@@ -176,13 +176,13 @@ document.addEventListener('click', event => {
     openDebug(el.dataset.selectDebugArtifact === 'page' ? 'page' : 'api', render, el.dataset.previewPage);
     render(); return;
   }
-  if (el.dataset.chat) { state.pane=''; selectArtifact(el.dataset.chat); state.drawer = { type:'chat', key:el.dataset.chat }; render(); return; }
+  if (el.dataset.chat) { state.pane=''; openDrawer('chat',el.dataset.chat); render(); return; }
   if (el.dataset.aux) { handleAuxAction(el.dataset.aux); return; }
   if (el.dataset.section) { state.section=el.dataset.section; render(); return; }
   if (el.dataset.file) { state.selectedFilePath=el.dataset.file; render(); return; }
   // 产物树节点与抽屉入口：选中即跳到对应产物，按需直接进入设计稿视图或打开抽屉。
   if (el.dataset.node) { selectArtifact(el.dataset.node, el.classList.contains('artifact-node')); if (el.dataset.paneView) state.paneView=el.dataset.paneView; state.pane=''; render(); return; }
-  if (el.dataset.paneView) { state.paneView=el.dataset.paneView; render(); return; }
+  if (el.dataset.paneView) { state.drawer=null; state.paneView=el.dataset.paneView; render(); return; }
   if (el.dataset.drawer) { openDrawer(el.dataset.drawer, el.dataset.key); render(); document.querySelector('#message')?.focus(); return; }
   if (el.dataset.closeDrawer!==undefined) { state.drawer=null; render(); return; }
   if (el.dataset.treeToggle) {

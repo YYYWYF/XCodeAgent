@@ -68,8 +68,8 @@ function overviewRows() {
     ].join('');
   }
   if (phase === 1) {
-    const contracts = ['bindings','review','confirmed'].includes(journey.stage) ? journey.apiInventory : [];
-    const status = {config:'技术配置', 'inventory-review':'核对清单', bindings:'API 契约设计', review:'待确认', confirmed:'已完成'};
+    const contracts = ['bindings','generate','review','confirmed'].includes(journey.stage) ? journey.apiInventory : [];
+    const status = {config:'技术配置', 'inventory-review':'核对清单', bindings:'API 契约设计', generate:'生成中', review:'待确认', confirmed:'已完成'};
     return [
       row('文档','技术规划','doc:technical',status[journey.stage],openButton('doc:technical')),
       ...contracts.map(api => row('API 契约',api.name,'contract:' + api.id,
@@ -132,15 +132,14 @@ export function stageOverview() {
   const name = phases[state.phase];
   const developing = state.phase === 2;
   const change = state.dataJourney?.requirementChange;
-  const finished = !change && (state.phase < state.reached || (state.phase === 5 && state.accepted));
   if (change && state.phase === 0) {
-    return artifactHeader({crumbs:['工作台','设计阶段'],glyph:'design',title:'设计阶段',tag:'进行中',
+    return artifactHeader({crumbs:['工作台','设计阶段'],glyph:'design',title:'设计阶段',
       actions:openButton('doc:requirement','查看需求变更')})
       + stepBlock('新闻资讯 · 列表展示',`<p>${safe(change.before)} → ${safe(change.after)}</p>`);
   }
   const deliverable = deliverables[state.phase];
   const next = state.phase === 0 ? designProgressStrip() : nextBlock();
-  return `${artifactHeader({ crumbs: ['工作台', `${name}阶段`], glyph: stageGlyphs[state.phase], actions:state.phase === 0 ? designHeaderActions() : '', title: `${name}阶段`, tag: finished ? '已完成' : '进行中', tone: finished ? 'tag-ok' : '', meta: `本阶段交付：${typeof deliverable === 'function' ? deliverable(state) : deliverable}` })}
+  return `${artifactHeader({ crumbs: ['工作台', `${name}阶段`], glyph: stageGlyphs[state.phase], actions:state.phase === 0 ? designHeaderActions() : '', title: `${name}阶段`, meta: `本阶段交付：${typeof deliverable === 'function' ? deliverable(state) : deliverable}` })}
     <section class="artifact-section">${sectionHeading('flow', '下一步')}${next}</section>
     <section class="artifact-section">${sectionHeading('files', '本阶段产物')}<table class="video-table overview-table${developing ? ' development-overview-table' : ''}"><thead><tr><th>产物</th>${developing ? '<th class="overview-description">功能描述</th><th>数据来源</th>' : ''}<th>状态</th><th>下一步</th></tr></thead><tbody>${overviewRows()}</tbody></table></section>`;
 }

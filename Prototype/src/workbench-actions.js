@@ -1,4 +1,5 @@
 import { state } from './state.js';
+import { handleRevisionAction, proposeRevision } from './artifact-revision.js';
 import { canConfirmDebug } from './data/development-debug.js';
 import { toast } from './components/feedback.js';
 import { confirmDataPlan, handleDataAction } from './data-journey-actions.js';
@@ -30,25 +31,26 @@ export function enterPhase(phase) {
   state.pane = ''; state.auxDetail = ''; state.modal = ''; state.drawer = null; state.paneView = ''; state.section = '';
   // 只有一份核心文档的阶段直接落在该文档上；开发阶段从概览开始，验收阶段直接进入应用预览。
   state.view = phase===5 && state.dataJourney?.config.frontend !== false ? 'preview' : 'artifacts';
-  state.artifact = ['', 'doc:technical', '', 'doc:test-report', 'doc:review-report', ''][phase];
+  state.artifact = [state.reached >= 2 ? 'doc:requirement' : '', 'doc:technical', '', 'doc:test-report', 'doc:review-report', ''][phase];
 }
 
 // 回到当前阶段的概览。
 export function goOverview() {
+  if (state.reached >= 2 && state.phase < 2) return enterPhase(state.phase);
   state.view = 'artifacts'; state.artifact = ''; state.paneView = ''; state.drawer = null; state.section = '';
 }
 
 // 选中产物树节点：跳到对应产物详情，并按阶段自动打开需要处理的抽屉。
 export function selectArtifact(key, resume = false) {
   const journey = state.dataJourney;
-  if (key === 'doc:requirement' && journey?.requirementChange) return openRequirementChange();
+  if (key === 'doc:requirement' && (journey?.requirementChange || state.revisionReview)) return openRequirementChange();
   if (key.startsWith('contract:') && bindingStage(journey) && !journey.requirementChange) {
     if (state.phase === 0) enterPhase(1);
     return selectContract(key.slice('contract:'.length));
   }
   if (key === 'doc:technical' && state.phase === 0 && journey?.requirementChange) enterPhase(1);
   // 从目录继续当前设计步骤，显式查看原文和回退仍打开需求文档。
-  const resumeDesign = resume && key === 'doc:requirement' && state.phase === 0 && state.designStep;
+  const resumeDesign = state.reached < 2 && resume && key === 'doc:requirement' && state.phase === 0 && state.designStep;
   if (resumeDesign) {
     const page = currentDesignPage(state);
     if (page) key = 'page:' + page.id;
@@ -58,6 +60,8 @@ export function selectArtifact(key, resume = false) {
   if (state.artifact !== key || state.paneView || state.view !== 'artifacts') state.section = '';
   state.view = 'artifacts'; state.paneView = resumeDesign ? 'requirement-progress' : ''; state.drawer = null;
   if (kind === 'material' && state.requirementImport) {
+    state.treeCollapsed.materials = false;
+    if (!resume) state.treeQuery = '';
     state.requirementImport.sourceKind = id.slice(0, id.indexOf(':'));
     state.requirementImport.sourceScreenshotIndex = Number(id.slice(id.lastIndexOf(':') + 1)) || 0;
     state.artifact = key;
@@ -70,7 +74,15 @@ export function selectArtifact(key, resume = false) {
 
 // 打开右侧抽屉；字段映射先切换到对应接口的映射草稿，对话则跟随对应产物。
 export function openDrawer(type, key) {
-  if (type === 'chat' && state.artifact !== key) selectArtifact(key);
+  if (type === 'chat') {
+    if (key.startsWith('design:')) {
+      selectArtifact(key.replace(/^design:/,'page:'));
+      state.paneView = 'design';
+    } else {
+      if (state.reached >= 2 && state.phase < 2 && /^(page|api):/.test(key)) enterPhase(2);
+      if (state.artifact !== key || state.paneView === 'design') selectArtifact(key);
+    }
+  }
   if (type === 'mapping') {
     const endpoint = developmentEndpoints(state).find(item => item.id === artifactByKey(state, key)?.id);
     if (!endpoint) return;
@@ -204,6 +216,7 @@ export function submitChat(render) {
   if (!key || !value) return;
   const kind = key.slice(0, key.indexOf(':'));
   const review = state.requirementImport;
+  if (state.reached >= 2 && proposeRevision(key,value)) return render();
   if (kind === 'contract') return submitContractMessage(key,value,render);
   const reply = text => addChat(state, key, { role:'user', text:value }, { role:'agent', text });
   if (key === 'doc:requirement' && state.phase === 0) {
@@ -230,7 +243,7 @@ export function submitChat(render) {
       text = '已根据修改意见更新技术规划草稿，请核对后确认。';
     } else text = '如需调整，请在计划阶段点击「回到第一步」，按顺序重新确认。';
     reply(text);
-  } else if (kind === 'page' && state.designStep && (state.phase === 0 || state.paneView === 'design')) {
+  } else if (kind === 'design' && state.designStep) {
     const page = artifactByKey(state, key);
     if (!page || !['done','adjusted'].includes(designState(state,page))) {
       toast('请先为该页面生成设计稿。');
@@ -248,6 +261,10 @@ export function submitChat(render) {
 
 // 处理工作台内的确认、切换和模拟结果；button 提供触发元素上的附加数据。
 export function handleAction(name, render, button) {
+  if (name.startsWith('revision-')) {
+    handleRevisionAction(name,button,{enterPhase,selectArtifact,openDrawer,render});
+    return;
+  }
   if (handleContractAction(name,button,render)) return;
   if (state.dataJourney?.requirementChange && ['requirement-confirm','design-return-to-start','design-next','data-return-to-start'].includes(name)) {
     openRequirementChange();

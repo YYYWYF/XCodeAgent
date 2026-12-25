@@ -1,11 +1,32 @@
 import { prepareShowcaseDomain, prepareShowcaseSources } from '../showcase/demo-case.js';
 import { serviceOrigin } from './data/frontend-domain.js';
-import { state } from './state.js';
+import { projectMemory, state } from './state.js';
 import { toast } from './components/feedback.js';
 import { apiBindingReady, apiInventoryReady, draftDataPlan, missingPlanContext, planningCatalog, resourceAtDetail, sourceInConfiguredDomain } from './data/data-journey.js';
 import { applyTechConfig, settleTechConfig, techConfigIssue } from './data/tech-config.js';
 import { prepareInitialMapping } from './data/development-data.js';
 import { contractBindingInput } from './contract-actions.js';
+
+let planGenerationId = 0;
+
+// 演示中让“生成规划”停留 3 秒，再生成待确认草稿；切换项目时只更新发起生成的项目。
+function generatePlan(render) {
+  const journey = state.dataJourney;
+  const runId = ++planGenerationId;
+  Object.assign(journey, {stage:'generate', generationId:runId});
+  Object.assign(state, {artifact:'doc:technical', section:'', drawer:null});
+  render();
+  setTimeout(() => {
+    const project = state.dataJourney?.generationId === runId ? state : projectMemory.current;
+    const current = project?.dataJourney;
+    if (current?.generationId !== runId || current.stage !== 'generate') return;
+    current.draft = missingPlanContext(project) ? null : draftDataPlan(project);
+    current.stage = current.draft ? 'review' : 'bindings';
+    if (current.draft) current.revisionFeedback = '';
+    delete current.generationId;
+    if (project === state) render();
+  }, 3000);
+}
 
 // 审阅新草稿并正式交接配置；数据来源变化时重置受影响的开发记录。
 export function confirmDataPlan() {
@@ -256,13 +277,8 @@ export function handleDataAction(command, render) {
   } else if (command === 'data-generate') {
     if (state.phase !== 1 || journey.draft || journey.stage !== 'bindings') return true;
     if (missingPlanContext(state)) return true;
-    journey.draft = draftDataPlan(state);
-    if (!journey.draft) return true;
-    journey.revisionFeedback = '';
-    journey.stage = 'review';
-    state.artifact = 'doc:technical';
-    state.section = '';
-    state.drawer = null;
+    generatePlan(render);
+    return true;
   } else if (command.startsWith('data-check-table-')) {
     const tableId = command.slice('data-check-table-'.length);
     if (plan?.newTables.some(table => table.id === tableId && table.target === 'self')) {
