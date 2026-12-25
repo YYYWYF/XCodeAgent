@@ -49,13 +49,13 @@ class RuniuBindingTests(unittest.TestCase):
         model = render_single_contract(group) + "\n\n## 错误码 rnFlow\n\n无"
         with self.assertRaisesRegex(ValueError, "未知章节"):
             parse_contract_markdown(model, "发起孺牛", True)
-        record = parse_contract_markdown(model, "发起孺牛", True, runiu_generation=True)
+        record = parse_contract_markdown(model, "发起孺牛", True, runiu_generation=True, runiu_page_slug="app-online")
         self.assertNotIn("## 错误码", record["markdown"])
         schemas = record["group"]["schemas"]
         self.assertEqual(schemas["LaunchRequest"]["properties"]["version"]["type"], "integer")
         result = record["group"]["endpoints"][0]
         self.assertEqual(record["group"]["base_path"], "/api/runiu")
-        self.assertEqual(result["path"], "/api/runiu/start-flow")
+        self.assertEqual(result["path"], "/api/runiu/app-online")
         self.assertEqual(schemas[result["response_schema_ref"]], runiu_result_schema())
         self.assertEqual(result["error_codes"], [])
         self.assertNotIn("Ticket", schemas)
@@ -66,6 +66,21 @@ class RuniuBindingTests(unittest.TestCase):
         verified = verify_contracts({"items": items, "sources": [source], "contracts": {"发起孺牛": record}},
                                     resources, login=True)
         self.assertEqual(verified, [record["group"]])
+
+    def test_runiu_route_uses_semantic_base_and_checks_non_runiu_and_draft_paths(self):
+        """模型选中相近业务路径后，任何来源和 HTTP 方法占用的 URL 都触发逐级避让。"""
+        from app.services.planning_contracts import _set_runiu_route
+
+        base = "/api/runiu/submit-homework"
+        current = {"id": "homework", "name": "作业", "base_path": "/api/runiu", "endpoints": [
+            {"id": "homework.submit", "path": base, "method": "POST"},
+            {"id": "homework.submitNew", "path": base + "/new/", "method": "GET"},
+        ]}
+        group = {"endpoints": [{"id": "draft.submit", "path": base, "method": "POST"}]}
+        _set_runiu_route(group, "middle-school-homework", [current])
+        self.assertEqual(group["id"], "homework")
+        self.assertEqual(group["endpoints"][0]["path"], base + "/new/new")
+        self.assertEqual(group["endpoints"][0]["id"], "homework.submitHomeworkNewNew")
 
     def test_controller_prompt_uses_installed_template_context_path(self):
         """Controller 执行只收到模板配置的路径，支持 Spring Boot 的两种键名。"""

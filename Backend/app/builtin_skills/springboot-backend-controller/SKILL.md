@@ -40,9 +40,9 @@ For `GET /api/products/{id}` with context path `/api`, use
 `@RequestMapping("/products")` with `@GetMapping("/{id}")`. With an empty
 context path, use `@RequestMapping("/api/products")` with that same method mapping.
 These rules apply to all endpoints, including Runiu and external API integrations.
-For the Runiu launch contract `POST /api/runiu/start-flow` with context path
-`/api`, use `@RequestMapping("/runiu")` on the Controller and
-`@PostMapping("/start-flow")` on its handler.
+For a Runiu contract with context path `/api`, use `@RequestMapping("/runiu")`
+on the Controller and put the entire remaining path from the confirmed contract
+in `@PostMapping`, including every trailing `/new` segment.
 Match the confirmed HTTP method and full public path against the combination of
 context path, class mapping, and method mapping. If a configured non-empty
 context path does not match the confirmed path prefix, report a contract

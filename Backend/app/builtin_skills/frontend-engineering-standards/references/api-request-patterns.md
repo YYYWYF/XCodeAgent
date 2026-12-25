@@ -32,9 +32,8 @@ export async function confirmOrder(id: string): Promise<void> {
 }
 ```
 
-前后端项目的 API 模块直接使用正式契约的公开路径。孺牛发起契约为
-`POST /api/runiu/start-flow` 时，在 `ruNiuApi.ts` 中将
-`/api/runiu/start-flow` 作为 `service.post` 的 URL，沿用接口契约中的请求体。
+前后端项目的 API 模块直接使用正式契约的公开路径。孺牛 API 在
+`ruNiuApi.ts` 中使用契约确认的完整 URL，包括避让冲突时追加的所有 `/new` 段。
 
 ## 动态路径参数：直接插值与 URL 编码
 

@@ -11,6 +11,9 @@ from app.services.frontend_only_contract_rules import (
 )
 from app.services.runiu_endpoint import runiu_result_schema
 from app.services.spring_servlet_config import RUNIU_CONTEXT_PATH
+
+
+RUNIU_API_BASE_PATH = RUNIU_CONTEXT_PATH + "/runiu"
 from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
 from app.services.planning_contract_questions import (
     check_inferred,
@@ -100,6 +103,7 @@ def scope(data: dict, name: str, source: dict, workspace: str, *, frontend_only:
 def parse_contract_markdown(
     markdown: str, name: str, login: bool,
     *, requires_login: bool = False, expected_external: dict | None = None, runiu_generation: bool = False,
+    runiu_page_slug: str = "", existing_groups: tuple | list = (),
 ) -> dict:
     """用同一套规则编译生成预览和待确认的契约正文。"""
     from app.workspace.technical_plan_source import _contracts, render_single_contract, Tables
@@ -114,41 +118,48 @@ def parse_contract_markdown(
         raise ValueError("请只生成当前接口的一个分组。")
     group = groups[0]
     if runiu_generation and len(group["endpoints"]) == 1:
-        _set_runiu_route(group)
+        _set_runiu_route(group, runiu_page_slug, existing_groups)
         _set_runiu_response(group)
         markdown = render_single_contract(group)
     record = {"group": validate_group(group, name, login, expected_external=expected_external), "markdown": markdown}
     return record
 
 
-def _set_runiu_route(group: dict) -> None:
-    """把孺牛发起接口写成应用业务路由，避免将模板来源路径 '/' 复制为应用路径。"""
-    endpoint = group["endpoints"][0]
-    name = re.sub(r"\s+", "", endpoint["name"]).removesuffix("接口")
-    if name in {"发起孺牛", "发起流程", "发起孺牛流程", "孺牛发起", "孺牛流程发起", "启动孺牛流程"}:
-        group["base_path"] = RUNIU_CONTEXT_PATH + "/runiu"
-        endpoint["method"] = "POST"
-        endpoint["path"] = group["base_path"] + "/start-flow"
-        return
+def _runiu_slug(value: str) -> str:
+    """把已确认页面的英文路由或标识转成业务路径段。"""
+    camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", value)
+    return re.sub(r"[^a-z0-9]+", "-", camel.lower()).strip("-")
 
-    segments = endpoint["path"].strip("/").split("/")
-    while segments and segments[0] == "api":
-        segments.pop(0)
-    if not any(segments):
-        # 模型未给出业务路径时，用接口的业务标识生成操作段。
-        action = endpoint["id"].rsplit(".", 1)[-1]
-        slug = re.sub(r"[^a-z0-9]+", "-", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", action).lower()).strip("-")
-        if not slug:
-            raise ValueError("孺牛接口缺少可识别的业务路径，请重新生成。")
-        segments = ["runiu", slug]
-    endpoint["path"] = RUNIU_CONTEXT_PATH + "/" + "/".join(segments)
-    base = group["base_path"].strip("/")
-    normalized_base = RUNIU_CONTEXT_PATH + "/" + (base.removeprefix("api/") if base != "api" else "")
-    group["base_path"] = (
-        normalized_base if base and base != "api" and
-        (endpoint["path"] + "/").startswith(normalized_base + "/")
-        else RUNIU_CONTEXT_PATH + "/" + segments[0]
-    )
+
+def _set_runiu_route(group: dict, page_slug: str, existing_groups: tuple | list) -> None:
+    """在固定分组下分配业务路径，所有已登记接口均参与占用检查。"""
+    endpoint = group["endpoints"][0]
+    match = re.fullmatch(re.escape(RUNIU_API_BASE_PATH) + r"/([a-z0-9]+(?:-[a-z0-9]+)*)(?:/new)*/?",
+                         endpoint["path"])
+    existing = [entry for current in existing_groups for entry in current["endpoints"]]
+    occupied = {entry["path"].rstrip("/") for entry in existing}
+    candidate = match[1] if match else ""
+    # 模型可基于目录复用已有的相近业务路径，否则使用关联页面的路由名。
+    slug = candidate or page_slug
+    if not slug:
+        raise ValueError("孺牛接口缺少页面业务路径，请按页面名称生成小写短横线路径。")
+    path = RUNIU_API_BASE_PATH + "/" + slug
+    while path in occupied:
+        path += "/new"
+
+    established = next((current for current in existing_groups if current["base_path"] == RUNIU_API_BASE_PATH), None)
+    group_id = established["id"] if established else "runiu"
+    if established is None:
+        group_ids = {current["id"] for current in existing_groups}
+        while group_id in group_ids:
+            group_id += "Api"
+    group.update(id=group_id, name=established["name"] if established else "孺牛 API", base_path=RUNIU_API_BASE_PATH)
+    parts = re.split("[-/]", path.removeprefix(RUNIU_API_BASE_PATH + "/"))
+    identifier = group_id + "." + parts[0] + "".join(part.capitalize() for part in parts[1:])
+    existing_ids = {entry["id"].casefold() for entry in existing}
+    while identifier.casefold() in existing_ids:
+        identifier += "New"
+    endpoint.update(id=identifier, method="POST", path=path)
 
 
 def _set_runiu_response(group: dict) -> None:
@@ -306,10 +317,13 @@ def preview(state: dict, request, config: dict) -> dict:
     requires_login = confirmed_login(items, login)
     authorization_enabled = (not frontend_only) and bool((config.get("authorization") or {}).get("enabled"))
     others = {n: c for n, c in data.get("contracts", {}).items() if n != request.target}
+    existing_groups = merge_groups(others)
+    purposes = {item["name"]: item.get("purpose", "") for item in data["items"]}
     directory = [{"id": g["id"], "name": g["name"], "base_path": g["base_path"],
                   "types": list(g["schemas"]),
-                  "routes": [[e["id"], e["method"], e["path"]] for e in g["endpoints"]]}
-                 for g in merge_groups(others)]
+                  "routes": [[e["id"], e["method"], e["path"], e["name"], purposes.get(e["name"]) or e.get("summary", "")]
+                             for e in g["endpoints"]]}
+                 for g in existing_groups]
     context = {
         "target": request.target, "kind": source["kind"], "items": items,
         "pages": data.get("pages", []),
@@ -334,12 +348,19 @@ def preview(state: dict, request, config: dict) -> dict:
     if required and not runiu:
         return {"source": source, "question": "当前操作需要联动孺牛，请选择已登记的孺牛 API。"}
     rules = "" if frontend_only else source_instructions(source)
+    page_slug = ""
     if runiu:
+        page_id = items[0]["pageId"]
+        page = next((row for row in context["pages"] if row["pageId"] == page_id), {})
+        page_slug = _runiu_slug((page.get("path") or "").rstrip("/").rsplit("/", 1)[-1]) or _runiu_slug(page_id)
         rules = ("## 孺牛模板联动\n"
                   "本接口调用已登记的孺牛流程。为每个已登记请求字段定义唯一应用入参，"
                   "应用字段用与原字段同义的小驼峰，使用字段描述及需求确定类型。"
-                  "应用接口路径必须用 /api 起始，后接体现页面与操作业务含义的小写路径。"
-                  "例如发起孺牛流程使用 /api/runiu/start-flow，分组前缀为 /api/runiu，禁止复制孺牛来源路径 /。"
+                  "应用接口使用 POST 和固定前缀 /api/runiu。按使用页面名称翻译为英文小写短横线路径段，"
+                  "例如「应用上线」使用 /api/runiu/app-online。先查看已有 API 契约的路径、名称及用途，"
+                  "已有路径表达相近业务时直接给出同一个基础路径，例如 /api/runiu/submit-homework，"
+                  "无论该接口是否为孺牛。由平台确定性追加 /new 直至路径可用。"
+                  "不要沿用上一版不符合当前规则的路径，也不要复制孺牛来源路径 /。"
                   "平台统一添加必有的 boolean success 和 string message，由调用结果决定值。"
                   "仅生成请求和接口身份，响应体和错误码两列留空，不输出错误码章节。"
                   "此规则优先于通用写操作响应规则。"
@@ -364,6 +385,7 @@ def preview(state: dict, request, config: dict) -> dict:
         record = parse_contract_markdown(
             unwrap_markdown(raw)[0], request.target, login,
             requires_login=requires_login, expected_external=expected_external, runiu_generation=bool(runiu),
+            runiu_page_slug=page_slug, existing_groups=existing_groups,
         )
         if frontend_only and expected_external is not None and record["group"].get("base_path") == "/":
             # 纯前端单段外部 API 若被模型写为根路径 /，按其前导静态路径段归一化并同步重写 Markdown。
@@ -472,10 +494,8 @@ def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only:
         if any(resource.get("runiuRelatedKey") for resource in scoped_resources):
             group = compiled["group"]
             endpoint = group["endpoints"][0]
-            route = deepcopy(group)
-            _set_runiu_route(route)
-            if (any(endpoint[key] != route["endpoints"][0][key] for key in ("method", "path")) or
-                    group["base_path"] != route["base_path"]):
+            if (endpoint["method"] != "POST" or group["base_path"] != RUNIU_API_BASE_PATH or not
+                    re.fullmatch(re.escape(RUNIU_API_BASE_PATH) + r"/[a-z0-9]+(?:-[a-z0-9]+)*(?:/new)*", endpoint["path"])):
                 raise ValueError(f"「{name}」缺少有效的孺牛应用业务路径，请重新生成契约。")
             schema = group["schemas"].get(endpoint.get("response_schema_ref"))
             if schema != runiu_result_schema() or endpoint["error_codes"]:
