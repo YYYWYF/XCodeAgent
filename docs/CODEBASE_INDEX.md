@@ -472,7 +472,7 @@ Build 自然阻塞且全部失败均可直接重试时，`services/build_task_wa
 
 恢复查询失败通过既有 lifecycle GET 的 `extensions.executionRecovery.error.diagnostic` 返回诊断编号、发生操作、原始异常类型、脱敏原因和可选 Run/Thread；`services/recovery_read_diagnostic.py` 保留显式异常链并将同一编号写入完整后端日志，不公开代码位置或堆栈，不持久化为第二份任务状态。`executionRecoveryState.ts` 仅提取诊断白名单，仍在读取失败时拒绝旧恢复动作；`AgentErrorCard/` 展示具体原因、可展开详情和原生“复制诊断信息”，恢复入口标注“重新同步”并反馈同步中状态，沿用明暗主题令牌。回归：`tests.test_execution_recovery_projection`、`tests.test_application_lifecycle_protocol`、`pnpm test:execution-recovery`。
 
-工作台入口的加载条件与动画时序由 `Frontend/src/renderer/src/pages/useWorkbenchEntry.ts` 管理。挂载后最多等待 60 秒，`WorkbenchPage.tsx` 登记配置读取、规划目录检查和本地历史会话加载结果。`workbenchEntryMessages.ts` 按项目位置、配置、规划、历史对话和会话不存在等原因提示，超时仅列出未完成项。上述必要资源加载失败时返回首页。会话为空、规划文档缺失或待确认时沿用原有放行规则。
+工作台入口的加载条件与动画时序由 `Frontend/src/renderer/src/pages/useWorkbenchEntry.ts` 管理。`WorkbenchPage.tsx` 登记配置读取、规划目录检查和本地历史会话加载结果。入口不设整体超时，等待期间不会因耗时过长而返回首页。明确报告入口加载失败时，`workbenchEntryMessages.ts` 按项目位置、配置、规划、历史对话和会话不存在等原因提示并返回首页。会话为空、规划文档缺失或待确认时沿用原有放行规则。
 
 Windows 和 macOS 的 Electron 主窗口由 `Frontend/src/main/index.ts` 创建为无边框窗口。主窗口 preload 通过 `shared/windowControls.ts` 的专用桥接调用 `main/windowControls.ts`，只接受主窗口顶层页面发出的最小化、最大化/还原和关闭请求。原生最大化事件同步自绘按钮，关闭沿用现有托盘隐藏逻辑。工作台的 `DesktopWindowControls` 紧邻设置右侧；欢迎页、独立规划页及工作台载入时复用该组件。空白顶栏可拖动，欢迎页的全宽拖动区域延伸到窗口上沿，按钮和可滚动导航可交互，窄窗口右侧操作保持可见，控件继承明暗主题。登录、更新和独立预览窗口各自管理窗口外框。顶栏顺序回归由 `pnpm test:workbench-phase` 覆盖。
 

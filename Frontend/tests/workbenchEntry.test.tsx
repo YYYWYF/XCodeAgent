@@ -9,7 +9,7 @@ import {
   type WorkbenchEntryFailure
 } from '../src/renderer/src/pages/workbenchEntryMessages'
 
-// 使用可控时钟渲染真实入口 Hook，验证超时和放行时序而无需实际等待一分钟。
+// 使用可控时钟渲染真实入口 Hook，验证长时间等待和放行时序。
 function withEntry(run: (input: {
   current: () => ReturnType<typeof useWorkbenchEntry>
   advance: (ms: number) => void
@@ -72,32 +72,33 @@ function withEntry(run: (input: {
   }
 }
 
-test('入口等待满 60 秒才失败，超时准确列出尚未完成的资源', () => {
+test('规划和历史对话长时间未返回时，入口继续等待且不退回首页', () => {
   withEntry(({ current, advance, notices, failures }) => {
     act(() => current().markConfigurationLoaded())
-    advance(59_999)
+    advance(600_000)
+    assert.equal(current().entryStage, 'loading')
+    assert.deepEqual(notices, [])
     assert.equal(failures(), 0)
-    advance(1)
-    assert.equal(failures(), 1)
-    assert.match(notices[0], /规划内容、历史对话仍未加载完成/)
-    assert.doesNotMatch(notices[0], /当前会话状态/)
-    assert.ok(!notices[0].includes('应用配置'))
-    assert.ok(!notices[0].includes('已返回首页'))
   })
 })
 
-test('已完成规划检查后仅历史对话未完成时，超时不误报规划内容', () => {
-  withEntry(({ current, advance, notices }) => {
+test('历史对话超过 60 秒才加载完成时仍正常进入工作台', () => {
+  withEntry(({ current, advance, notices, failures }) => {
     act(() => {
-      current().markConfigurationLoaded(); current().markPlanningArtifactsLoaded()
+      current().markConfigurationLoaded()
+      current().markPlanningArtifactsLoaded()
     })
-    advance(60_000)
-    assert.match(notices[0], /历史对话仍未加载完成/)
-    assert.ok(!notices[0].includes('规划内容'))
+    advance(90_000)
+    assert.equal(current().entryStage, 'loading')
+    act(() => current().handleSessionHistoryReadyChange(true))
+    advance(280)
+    assert.equal(current().entryStage, 'ready')
+    assert.deepEqual(notices, [])
+    assert.equal(failures(), 0)
   })
 })
 
-test('全部加载完成后保留淡出动画，后续错误与超时不再触发导航', () => {
+test('全部加载完成后保留淡出动画，后续错误不再触发导航', () => {
   withEntry(({ current, advance, failures }) => {
     act(() => {
       current().markConfigurationLoaded()
