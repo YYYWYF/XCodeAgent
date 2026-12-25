@@ -41,13 +41,18 @@ export default function RequirementThinkingOutput({
   const hasOutput = Boolean(thinking?.outputText)
   const activeStage = running && thinking && thinking.stage !== 'done' ? thinking.stage : 'done'
   const activelyStreaming = activeStage !== 'done'
-  // 默认保持收起，让主区域清爽；用户想观察思考或排查正式输出复读/幻觉时随时点击展开。
-  const [expanded, setExpanded] = useState(false)
+  // 生成进行中（思考与正式输出）默认展开便于实时观察，输出结束落盘后自动收起，之后仍允许手动展开。
+  const [expanded, setExpanded] = useState(activelyStreaming)
   const [phraseIndex, setPhraseIndex] = useState(0)
   const [copying, setCopying] = useState(false)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const bodyId = useId()
+
+  // 运行结束或落盘完成时自动收起；期间从思考切换到正式输出保持当前展开状态不打断用户。
+  useEffect(() => {
+    setExpanded(activelyStreaming)
+  }, [activelyStreaming])
 
   // 思考中 / 正式输出中按各自文案列表轮播，阶段切换归零，结束后清理定时器。
   useEffect(() => {

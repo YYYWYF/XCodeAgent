@@ -299,7 +299,7 @@ test('脚本动态渲染的空壳 HTML 不渲染空白灰色 iframe，改为直�
   }
 })
 
-test('需求文档生成活动卡默认收起过程内容，按思考与正式输出切换头部文案并支持展开检查全量输出', async () => {
+test('需求文档生成活动卡进行中默认展开思考与正式输出，结束后自动收起且进入待确认态自动隐藏', async () => {
   const restore = installRendererDom()
   const { default: PlanningWorkflowActivity } = await import(
     '../src/renderer/src/components/AiChatPanel/components/MessageList/PlanningWorkflowActivity'
@@ -313,14 +313,14 @@ test('需求文档生成活动卡默认收起过程内容，按思考与正式�
   } as WorkflowRunPayload
   let root: ReactTestRenderer | undefined
   try {
-    // 1. 思考阶段默认收起，头部展示「思考中 + 正在开动小脑筋…」。
+    // 1. 思考阶段默认展开，头部展示「思考中 + 正在开动小脑筋…」，正文立即可见。
     await act(async () => { root = create(<PlanningWorkflowActivity workflow={runningThinking} />) })
-    const thinkingCollapsed = JSON.stringify(root!.toJSON())
-    assert.match(thinkingCollapsed, /思考中/)
-    assert.match(thinkingCollapsed, /正在开动小脑筋…/)
-    assert.doesNotMatch(thinkingCollapsed, /先分析研发排期角色与规则/, '默认应收起过程正文')
+    const thinkingExpanded = JSON.stringify(root!.toJSON())
+    assert.match(thinkingExpanded, /思考中/)
+    assert.match(thinkingExpanded, /正在开动小脑筋…/)
+    assert.match(thinkingExpanded, /先分析研发排期角色与规则/, '思考中默认展开过程正文')
 
-    // 2. 转入正式输出阶段，头部切换为「正在输出正文 + 正在奋笔疾书撰写需求…」。
+    // 2. 转入正式输出阶段仍保持展开，头部切换为「正在输出正文 + 正在奋笔疾书撰写需求…」，同时可见思考与正式输出。
     await act(async () => {
       root!.update(
         <PlanningWorkflowActivity
@@ -335,23 +335,33 @@ test('需求文档生成活动卡默认收起过程内容，按思考与正式�
         />
       )
     })
-    const outputCollapsed = JSON.stringify(root!.toJSON())
-    assert.match(outputCollapsed, /正在输出正文/)
-    assert.match(outputCollapsed, /正在奋笔疾书撰写需求…/)
-    assert.doesNotMatch(outputCollapsed, /排期系统正文/, '未手动展开时保持收起')
+    const outputExpanded = JSON.stringify(root!.toJSON())
+    assert.match(outputExpanded, /正在输出正文/)
+    assert.match(outputExpanded, /正在奋笔疾书撰写需求…/)
+    assert.match(outputExpanded, /思考过程/)
+    assert.match(outputExpanded, /正式输出/)
+    assert.match(outputExpanded, /排期系统正文/)
 
-    // 3. 点击展开后同时可见「思考过程」和「正式输出」两块内容，便于第一时间发现幻觉复读。
-    const toggleBtn = root!.root.findAllByType('button').find((btn) =>
-      String(btn.props.className || '').includes('technical-planning-output-toggle')
-    )!
-    await act(async () => { toggleBtn.props.onClick() })
-    const expandedJson = JSON.stringify(root!.toJSON())
-    assert.match(expandedJson, /思考过程/)
-    assert.match(expandedJson, /先分析研发排期角色与规则/)
-    assert.match(expandedJson, /正式输出/)
-    assert.match(expandedJson, /排期系统正文/)
+    // 3. 输出结束（done）后自动收起，仅留折叠头部「模型过程输出 · 输出完成」。
+    await act(async () => {
+      root!.update(
+        <PlanningWorkflowActivity
+          workflow={{
+            ...runningThinking,
+            requirementThinking: {
+              thinkingText: '先分析研发排期角色与规则',
+              outputText: '# 产品概述\n排期系统正文',
+              stage: 'done'
+            }
+          }}
+        />
+      )
+    })
+    const collapsedDone = JSON.stringify(root!.toJSON())
+    assert.match(collapsedDone, /输出完成/)
+    assert.doesNotMatch(collapsedDone, /排期系统正文/, '输出结束后应自动收起')
 
-    // 4. 生成完成进入待确认态时活动卡整体卸载。
+    // 4. 生成完成落盘进入待确认态时活动卡整体卸载。
     await act(async () => {
       root!.update(
         <PlanningWorkflowActivity
