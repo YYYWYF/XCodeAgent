@@ -19,7 +19,7 @@ from app.services.api_design import validate_runiu_design_source
 from app.services.build_result_coordinator import create_agent_task_results
 from app.services.build_task_retry_queue import build_task_retry_advice_prompt
 from app.services.builtin_skills import SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME
-from app.services.runiu_endpoint import runiu_snapshot
+from app.services.runiu_endpoint import require_runiu_response_template, runiu_snapshot
 
 
 def _invoke_live_data_source_agent(
@@ -84,6 +84,7 @@ def generate_data_sources_with_deep_agent(
                 if not workspace:
                     raise ValueError("孺牛接口开发需要应用工作区。")
                 validate_runiu_design_source(workspace, design)
+                require_runiu_response_template(workspace)
 
     settings = Settings.from_env()
     agent_note = _invoke_live_data_source_agent(

@@ -235,11 +235,11 @@ Endpoint 字段映射的数据来源提供「数据表」「多表联查」「�
 
 计划阶段的「API 契约」步骤通过 `DataSourcesPage/RuniuApiManager.tsx` 登记孺牛关联 Key 和请求字段，复用既有数据源 AG-UI。孺牛目录条目以 `runiuRelatedKey` 标识并沿用单一外部接口来源引用。自动匹配依据已确认页面操作的孺牛联动意图限定候选。`planning_contracts.py` 按实际登记字段生成应用接口，`planning_runiu_mapping.py` 根据唯一同义名称和已登记类型推导应用字段与孺牛字段映射，缺失或歧义停在契约步骤。映射在资源审阅中展示，技术规划正式确认时重新校验，并与规划成对发布的原文、索引置于同一写入事务。开发、就绪检查和 Build 继续读取正式 Endpoint 映射及来源快照。
 
-孺牛契约由 `planning_contracts.py` 保留业务请求字段，响应体为空，唯一孺牛调用失败码为 `FAILRUNIU`。预览生成时移除模型生成的同组错误码章节，确认时复核空业务体与固定失败码。应用服务把模板调用结果交给 Controller，`runiu_endpoint.py::runiu_response_envelope` 向 Controller 任务提供实际 HTTP 响应，包含 `returnCode`（`SUC0000` 或 `FAILRUNIU`）、`errorMsg` 和固定为 null 的 `body`。前端复用模板拦截器，按 Promise 正常完成或拒绝提示结果。
+孺牛契约由 `planning_contracts.py` 保留业务请求字段，响应体为空，唯一孺牛调用失败码为 `FAILRUNIU`。预览生成时移除模型生成的同组错误码章节，确认时复核空业务体与固定失败码。Controller 任务按孺牛 Endpoint ID 复用模板的 `com.cmbchina.backend.runiu.application.dto.RuNiuResponse`，根据应用服务的布尔结果调用 `success()` 或 `failure()`。HTTP 响应包含 `returnCode`（`SUC0000` 或 `FAILRUNIU`）、`errorMsg` 和固定为 null 的 `body`。前端复用模板拦截器，按 Promise 正常完成或拒绝提示结果。
 
 每条孺牛接口独占一份数据源配置。计划阶段左栏使用同一个 Runiu 管理入口，未启用时提示在技术配置中启用并确认。开发阶段保留左栏 Runiu 管理入口及「字段映射 → 修改映射」，供用户纠正已登记接口和计划阶段生成的绑定。关闭管理抽屉后，常驻字段映射仅刷新来源和元数据，保留未提交草稿。列表删除先查询其正式字段映射引用，经用户确认后调用现有数据源删除动作，并按服务端返回目录刷新列表。已确认的映射保留，后续配置须重新选择数据来源。
 
-孺牛 API 的开发阶段由 `services/runiu_endpoint.py` 从正式来源快照和入参绑定投影流程 Key 与字段对应关系。任务规划将孺牛归为模板提供的能力，按既有职责生成业务对象、ApplicationService 和 Controller。DataSource Agent 的 Business 任务按接口挂载并读取 `springboot-runiu-api`，调用模板中的 `RuNiuApplicationService.createRuNiuTicket`。普通外部 API 仍按其自身来源准备 Client。回归覆盖 `tests.test_runiu_binding`。
+孺牛 API 的开发阶段由 `services/runiu_endpoint.py` 从正式来源快照和入参绑定投影流程 Key 与字段对应关系。任务规划将孺牛归为模板提供的能力，按既有职责生成业务对象、ApplicationService 和 Controller。首次模板物化、涉及孺牛的任务规划和 Java 任务执行均检查模板中的 `RuNiuResponse.java`，旧模板在进入模型前报告缺失。DataSource Agent 的 Business 任务按接口挂载并读取 `springboot-runiu-api`，调用模板中的 `RuNiuApplicationService.createRuNiuTicket`。普通外部 API 仍按其自身来源准备 Client。回归覆盖 `tests.test_runiu_binding` 和 `tests.test_workspace_bootstrap_materializer`。
 
 首次物化启用了孺牛的模板时，`workspace_bootstrap/materializer.py` 在隔离目录调用 `spring_servlet_config.py`，保留已有 `/api` 或补入 `server.servlet.context-path: /api`，再进行文件校验和 Git 基线提交。文件中显式配置了其他上下文时报告配置冲突。孺牛发起契约由 `planning_contracts.py` 固定使用 `POST /api/runiu/<页面业务路径>`。模型根据当前页面名称及规划接口目录选取业务路径，可复用用途相近的基础路径。后端汇总已有契约和可用预览，跨来源和 HTTP 方法按 URL 检查占用，重复追加 `/new` 直到可用。前端使用完整公开 URL，Controller 使用 `@RequestMapping("/runiu")`，方法级 `@PostMapping` 保留剩余所有路径段。回归见 `tests.test_workspace_bootstrap_materializer`、`tests.test_runiu_binding`。
 

@@ -1,11 +1,26 @@
 """从正式来源快照识别模板提供的孺牛能力。"""
 
+from pathlib import Path
+
 from app.services.spring_servlet_config import RUNIU_CONTEXT_PATH
 
 
 RUNIU_API_BASE_PATH = RUNIU_CONTEXT_PATH + "/runiu"
 RUNIU_FAILURE_CODE = "FAILRUNIU"
 RUNIU_SUCCESS_CODE = "SUC0000"
+RUNIU_RESPONSE_JAVA_TYPE = "com.cmbchina.backend.runiu.application.dto.RuNiuResponse"
+
+
+def require_runiu_response_template(workspace: str | Path) -> None:
+    """在进入代码生成前检查已物化的孺牛响应类，缺失时明确阻断。"""
+    root = Path(workspace).resolve()
+    relative = Path("backend/src/main/java", *RUNIU_RESPONSE_JAVA_TYPE.split(".")).with_suffix(".java")
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise ValueError(
+            f"当前工程的孺牛模板缺少 {relative.as_posix()}。"
+            "请使用包含 RuNiuResponse 的模板发布版本，或从该版本同步孺牛模板文件后再继续开发。"
+        )
 
 
 def runiu_response_envelope() -> dict:

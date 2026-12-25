@@ -469,6 +469,10 @@ def _collect_planning_context(state: ProjectState) -> _PlanningContext | dict[st
         build_context = backend_resource_planning_context(
             project_plan, build_context, application_config=application_config, workspace=workspace,
         )
+        from app.services.runiu_endpoint import require_runiu_response_template, runiu_snapshot
+
+        if any(runiu_snapshot(design) for design in build_context.get("endpoint_designs", [])):
+            require_runiu_response_template(workspace)
     except ValueError as exc:
         return _context_blocked_result(
             project_plan=project_plan,

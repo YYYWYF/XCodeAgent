@@ -71,15 +71,20 @@ Do not add extra field-value validation.
 Read the actual Application Service method signature and pass the bound parameters
 to the corresponding method.
 
-When `implementation_contract.runiu_result` is present, select its `success`
-or `failure` envelope based on the Application Service's internal boolean.
-Return it as HTTP 200 JSON with exactly three top-level fields:
-`returnCode`, `errorMsg`, and `body`. The confirmed examples contain the exact
-codes and messages. Always serialize the `body` key with a null value, even if
-global Jackson settings omit nulls. A dedicated envelope DTO with
-`@JsonInclude(JsonInclude.Include.ALWAYS)` on its `body` property can ensure this.
-Return the envelope once, without additional wrapping. Preserve normal
-authentication and request validation.
+For each Endpoint listed in `implementation_contract.runiu_endpoint_ids`, import
+the installed template class named by `implementation_contract.runiu_response_type`
+(`com.cmbchina.backend.runiu.application.dto.RuNiuResponse`). Return this type
+directly as HTTP 200 JSON. Based on the Application Service's internal boolean,
+return `RuNiuResponse.success()` or `RuNiuResponse.failure()`. The template owns
+the three response fields and serializes `body` as null. Use the exact installed
+type and factories. Never create a nested or standalone response DTO, add response
+constants required by the template, or wrap its return value. If a template class
+or factory is missing or incompatible, report the template mismatch in the task
+result. Preserve normal authentication and request validation.
+Check the current Java source when resolving the response type. The install
+receipt records the original template bundle and may predate a source update.
+When revising an existing Runiu handler, replace the generated response type
+with the imported template type and remove the unused nested DTO.
 
 For other endpoint responses, use
 `com.cmb.bee.web.entity.BeeResponseEntity<T>`.

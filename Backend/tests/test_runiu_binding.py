@@ -177,7 +177,11 @@ class RuniuBindingTests(unittest.TestCase):
             self.assertEqual(design["runiu"], {"relatedKey": "change", "fields": [{"key": "title", "request": "query.verbose"}]})
             self.assertNotIn("connection", next(iter(design["sources"].values())))
             controller = {**task, "source_refs": {**task["source_refs"], "backend_stage": "controller"}}
-            result_envelopes = execution_task_packet(plan, controller)["implementation_contract"]["runiu_result"]
+            controller_contract = execution_task_packet(plan, controller)["implementation_contract"]
+            self.assertEqual(controller_contract["runiu_endpoint_ids"], [key[1]])
+            self.assertEqual(controller_contract["runiu_response_type"],
+                             "com.cmbchina.backend.runiu.application.dto.RuNiuResponse")
+            result_envelopes = controller_contract["runiu_result"]
             self.assertEqual(result_envelopes, {
                 "success": {"returnCode": "SUC0000", "errorMsg": "发起孺牛成功", "body": None},
                 "failure": {"returnCode": "FAILRUNIU", "errorMsg": "发起孺牛失败", "body": None},

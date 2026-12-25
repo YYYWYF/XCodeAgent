@@ -11,7 +11,7 @@ from app.agents.data_source.execution_config import (
     task_required_instruction_paths,
 )
 from app.agents.data_source.business_projection import business_api_design
-from app.services.runiu_endpoint import runiu_response_envelope, runiu_snapshot
+from app.services.runiu_endpoint import RUNIU_RESPONSE_JAVA_TYPE, runiu_response_envelope, runiu_snapshot
 
 
 _SOURCE_REFERENCE_DIRECTORIES = {"database", "external_api"}
@@ -122,9 +122,12 @@ def task_implementation_contract(
         return {**contract, "source_snapshots": _foundation_source_snapshots(endpoint_designs)}
     contract["api_contract"] = api_contracts[0]
     if stage == "controller":
-        return {**contract, "authorization_constraints": _endpoint_authorization_constraints(task),
-                **({"runiu_result": runiu_response_envelope()}
-                   if any(runiu_snapshot(design) for design in endpoint_designs) else {})}
+        contract["authorization_constraints"] = _endpoint_authorization_constraints(task)
+        runiu_ids = [design["endpointId"] for design in endpoint_designs if runiu_snapshot(design)]
+        if runiu_ids:
+            contract.update(runiu_result=runiu_response_envelope(), runiu_response_type=RUNIU_RESPONSE_JAVA_TYPE,
+                            runiu_endpoint_ids=runiu_ids)
+        return contract
     if len(endpoint_designs) != 1:
         raise ValueError("后端业务任务必须且只能携带一个已确认 Endpoint API 设计。")
     return {

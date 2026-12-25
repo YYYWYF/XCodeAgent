@@ -58,7 +58,11 @@ class WorkspaceMaterializerTests(unittest.TestCase):
             workspace = Path(directory) / "workspace"
             workspace.mkdir()
             archive = Path(directory) / "template.zip"
-            _write_package(archive, {relative: original})
+            _write_package(archive, {
+                relative: original,
+                "backend/src/main/java/com/cmbchina/backend/runiu/application/dto/RuNiuResponse.java":
+                    "public class RuNiuResponse {}\n",
+            })
             state = _template_state().model_dump()
             state["effective"]["runiu"] = {"enabled": True, "config": {}}
             WorkspaceMaterializer().materialize(
@@ -68,6 +72,24 @@ class WorkspaceMaterializerTests(unittest.TestCase):
             text = (workspace / relative).read_bytes().decode("utf-8")
             self.assertEqual(text, original.replace("---", "  servlet:\r\n    context-path: /api\r\n---"))
             self.assertTrue(BootstrapGitManager().verify_baseline(workspace))
+
+    def test_runiu_materialization_rejects_template_without_response(self) -> None:
+        """旧孺牛模板在写入基线前报告缺失，并回滚本次物化。"""
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "workspace"
+            workspace.mkdir()
+            archive = Path(directory) / "template.zip"
+            _write_package(archive)
+            state = _template_state().model_dump()
+            state["effective"]["runiu"] = {"enabled": True, "config": {}}
+            with self.assertRaisesRegex(ValueError, "孺牛模板缺少.*RuNiuResponse"):
+                WorkspaceMaterializer().materialize(
+                    workspace=workspace, archive_path=archive,
+                    template_state=TemplateStateV3.model_validate(state),
+                )
+            self.assertFalse((workspace / "backend").exists())
+            self.assertFalse((workspace / ".git").exists())
+            self.assertFalse((workspace / ".devagentstudio/bootstrap-staging").exists())
 
     def test_existing_runiu_context_is_preserved_verbatim(self) -> None:
         """已存在点分隔或驼峰配置时不追加同义键，也不改变 BOM 和行尾。"""
