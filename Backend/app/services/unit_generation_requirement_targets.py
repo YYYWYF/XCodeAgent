@@ -8,6 +8,7 @@ from app.services.authorization_resource_catalog import (
     compile_frontend_resource_catalog,
     resource_catalog_fingerprint as fingerprint_catalog,
 )
+from app.services.endpoint_composition import composition_source_types, validate_composition_inputs
 from app.services.runiu_endpoint import runiu_snapshot
 from app.services.unit_generation_contracts import GenerationRequirement
 from app.services.unit_generation_requirements_contracts import fail_requirement_input
@@ -84,7 +85,7 @@ def endpoint_source_types(
     endpoint_designs: Any,
     endpoints: Mapping,
 ) -> dict[tuple[str, str], frozenset[str]]:
-    """从完整 Endpoint API Design 的映射、写入和查询派生每个 Endpoint 的物理来源集合。"""
+    """从已确认的编排资源或普通映射、写入和查询提取每个接口的来源集合。"""
 
     designs: dict[tuple[str, str], Mapping[str, Any]] = {}
     if not isinstance(endpoint_designs, (list, tuple)):
@@ -122,6 +123,13 @@ def endpoint_source_types(
                 "FORMAL_GENERATION_INPUT_INVALID",
                 f"Endpoint {key[0]}/{key[1]} 的 fieldMappings 必须为数组。",
             )
+        if design.get("composition") is not None:
+            try:
+                validate_composition_inputs(design)
+            except (KeyError, TypeError, ValueError) as exc:
+                fail_requirement_input("FORMAL_GENERATION_INPUT_INVALID", f"Endpoint {key[0]}/{key[1]} 编排输入无效：{exc}")
+            result[key] = frozenset(composition_source_types(design))
+            continue
         source_types: set[str] = set()
         binding = design.get("sourceBinding")
         if isinstance(binding, Mapping) and binding.get("sourceType") in ENDPOINT_PHYSICAL_SOURCE_TYPES | {"static"}:

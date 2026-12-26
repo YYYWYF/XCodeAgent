@@ -24,8 +24,28 @@ response, and business error definitions.
 Read the shared information in `implementation_contract.api_design`:
 
 - `sources`: source information indexed by alias.
-- `fieldMappings`: response fields and their values.
-- `implementationDescription`: business implementation guidance.
+- `fieldMappings` supplies response values for mapped endpoints.
+- `implementationDescription` contains the confirmed rules for composition endpoints
+  and optional guidance for mapped endpoints.
+
+### Business composition
+
+When `api_design.composition` is present, use its tables and operations together
+with the corresponding `sources` entries. Match tables by source ID and table name,
+and operations by source ID, directory ID and operation ID. With no selected
+resources, implement only the confirmed computation.
+
+Implement the entire flow in the current endpoint's Service. Follow the confirmed
+order, branches, iteration, request and intermediate values, failure handling and
+response assembly in `implementationDescription`. Use the API contract for the
+public shape. Reuse Foundation structures and the source references below for
+each selected resource. Multiple tables alone do not imply a join.
+
+For this mode, the rules supply all data access and value bindings. Skip the
+field-value examples and any requirement for separate CRUD or binding fields.
+Report conflicts or missing required inputs instead of inventing defaults or calls.
+
+### Shared implementation requirements
 
 Reuse Foundation structures and existing project implementations to complete the
 DTOs, conversions, source access, and Service required by the current task.

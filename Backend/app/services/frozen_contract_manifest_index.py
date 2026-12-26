@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from app.services.endpoint_composition import composition_source_types
 from app.services.frozen_contract_catalog import ContractCatalogBindingError
 from app.services.frozen_contract_store import ContractKind, FrozenContract, FrozenContractStore
 
@@ -100,8 +101,10 @@ def endpoint_api_design_index(
 def endpoint_api_design_source_types(
     contract: FrozenContract,
 ) -> set[str]:
-    """从冻结 Endpoint API Design 的映射、写入和查询派生物理数据源类型。"""
+    """从冻结的编排资源或字段映射中派生 Bootstrap 所需的数据源类型。"""
 
+    if contract.content.get("composition") is not None:
+        return set(composition_source_types(contract.content))
     source_types: set[str] = set()
     binding = contract.content.get("sourceBinding")
     if isinstance(binding, Mapping) and binding.get("sourceType") in {"database", "external_api", "static"}:

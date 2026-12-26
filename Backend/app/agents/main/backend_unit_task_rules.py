@@ -244,6 +244,19 @@ def _field_planning_rules(sources: set[str]) -> tuple[str, ...]:
     return tuple(rules)
 
 
+def _composition_rules() -> tuple[str, ...]:
+    """约束单接口编排的调用链、数据依赖和边界，避免把缺少映射误判为缺少设计。"""
+    return (
+        "对标记「业务编排（已确认）」的接口，以编排规则和 API 契约为依据，在该接口唯一的 Business 任务内完成全部步骤。"
+        "不要求字段映射、单一 CRUD、查询规则或上游入参绑定，不为单表、单次调用或分支拆出额外任务。",
+        "按规则规划 Service 的执行顺序、前置校验、分支和循环；明确每步输入来自请求还是前序结果，"
+        "说明数据库访问、上游参数位置、结果关联与响应组装，以及空结果、失败和事务边界。只规划已确认的行为。",
+        "仅使用当前接口快照中的表和操作，复用 Foundation 的 Repository 与 Client 骨架。"
+        "多张表不代表必须联查，调用条件和次数由规则决定。无物理来源时只做业务计算。"
+        "规则与契约或快照冲突时指出具体缺口，不擅自增加资源或推断字段。",
+    )
+
+
 def _controller_rules() -> tuple[str, ...]:
     """概括 HTTP 适配职责，按最终路由规划并仅列出已声明的资源权限。"""
 
@@ -271,6 +284,8 @@ def resolve_backend_unit_task_rules(
     kinds = {spec["kind"] for item in manifest for spec in item["deliverables"]}
     stages = {item["stage"] for item in manifest}
     sources = {source for item in manifest for source in item["data_source_types"]}
+    composed = {item.source_refs["endpoint_id"] for item in context.generation_requirements
+                if item.source_refs.get("composition")}
     rules = [
         "### Common paths and file descriptions",
         *_backend_common_rules(stages),
@@ -282,6 +297,9 @@ def resolve_backend_unit_task_rules(
         foundation_sources = {source for item in manifest if item["stage"] == "foundation"
                               for source in item["data_source_types"]}
         rules.extend(("### foundation — shared skeletons", *_foundation_rules(foundation_sources)))
+        if composed:
+            rules.append("按已选资源快照合并模块骨架：每张物理表复用一套持久化骨架，同一上游连接复用 Client。"
+                         "只处理本批出现的资源，不按操作重复建 Client，不在 Foundation 实现编排步骤。")
     if "business" in stages:
         business_sources = {source for item in manifest if item["stage"] == "business"
                             for source in item["data_source_types"]}
@@ -301,7 +319,14 @@ def resolve_backend_unit_task_rules(
             rules.extend(_repository_rules())
         if "backend.upstream" in kinds:
             rules.extend(_upstream_rules())
-        rules.extend(_field_planning_rules(business_sources))
+        if composed:
+            rules.extend(_composition_rules())
+        mapped = [item for item in manifest if item["stage"] == "business"
+                  and not composed.intersection(item["endpoint_ids"])]
+        if mapped:
+            if composed:
+                rules.append("以下字段绑定规则仅适用于非业务编排接口。")
+            rules.extend(_field_planning_rules({source for item in mapped for source in item["data_source_types"]}))
     if "controller" in stages:
         rules.extend(("### controller — shared web adapter", *_controller_rules()))
     return tuple(rules)

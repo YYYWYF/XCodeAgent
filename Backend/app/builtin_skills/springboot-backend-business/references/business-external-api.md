@@ -7,7 +7,12 @@ Locate the current external API source in `api_design.sources` and read:
 - `connection`: the base address, configuration key, and confirmed connection settings.
 - `operation`: HTTP method, path, parameters, and request/response structures.
 
-Read `api_design.externalApiBindings` for the current Operation's Path, Query, Header,
+For `api_design.composition`, use `implementationDescription` wherever this
+reference mentions `externalApiBindings` or `fieldMappings`. Resolve each call's
+arguments from the request or prior results, preserve the confirmed conditions
+and call count, and pass results to later steps as specified.
+
+For mapped endpoints, read `api_design.externalApiBindings` for the current Operation's Path, Query, Header,
 and Body parameter values.
 
 Each binding has a `target` such as `external_api_1.query.offset` and a `value`

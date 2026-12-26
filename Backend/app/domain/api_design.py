@@ -192,6 +192,28 @@ class ArtifactLineageReference(ApiDesignModel):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class CompositionTable(ApiDesignModel):
+    """业务编排选中的表引用。"""
+
+    source_id: str = Field(alias="sourceId", min_length=1, max_length=256)
+    table: str = Field(min_length=1, max_length=256)
+
+
+class CompositionOperation(ApiDesignModel):
+    """业务编排选中的外部操作引用。"""
+
+    source_id: str = Field(alias="sourceId", min_length=1, max_length=256)
+    directory_id: str = Field(alias="directoryId", min_length=1, max_length=256)
+    operation_id: str = Field(alias="operationId", min_length=1, max_length=256)
+
+
+class CompositionResources(ApiDesignModel):
+    """保存业务编排规则依赖的数据表和外部操作。"""
+
+    tables: list[CompositionTable] = Field(max_length=100)
+    operations: list[CompositionOperation] = Field(max_length=100)
+
+
 class EndpointFieldMappingDesign(ApiDesignModel):
     """描述已确认的 Endpoint 自包含字段映射正式产物。"""
 
@@ -206,6 +228,7 @@ class EndpointFieldMappingDesign(ApiDesignModel):
     implementation_description: str | None = Field(default=None, alias="implementationDescription", max_length=4000)
     database_operation: Literal["insert", "select", "update", "delete"] | None = Field(default=None, alias="databaseOperation")
     source_binding: SourceBinding | None = Field(default=None, alias="sourceBinding")
+    composition: CompositionResources | None = None
     static_data: dict[str, Any] | list[dict[str, Any]] | None = Field(default=None, alias="staticData")
     field_mappings: list[ConfirmedFieldMapping] = Field(alias="fieldMappings", max_length=3000)
     database_writes: list[DatabaseWriteMapping] = Field(default_factory=list, alias="databaseWrites", max_length=3000)
@@ -220,6 +243,13 @@ class EndpointFieldMappingDesign(ApiDesignModel):
     def validate_database_operation_shape(self) -> "EndpointFieldMappingDesign":
         """保证正式产物中的数据库来源与单一 CRUD 操作成对出现。"""
 
+        if self.composition is not None:
+            if not (self.implementation_description or "").strip():
+                raise ValueError("请填写编排规则。")
+            if any((self.source_binding, self.database_operation, self.database_query, self.database_writes,
+                    self.database_joins, self.static_data, self.external_api_bindings, self.field_mappings)):
+                raise ValueError("业务编排只使用编排规则，不能同时提交字段映射。")
+            return self
         parse_database_joins(self.model_dump(by_alias=True, exclude_none=True), complete=True)
         validate_static_design(self.model_dump(by_alias=True, exclude_none=True))
         has_database_source = any(

@@ -164,6 +164,10 @@ def business_api_design(design: dict[str, Any]) -> dict[str, Any]:
 
     sources, aliases = _sources(design)
     result: dict[str, Any] = {"sources": sources}
+    if design.get("composition") is not None:
+        # 编排资源身份与完整来源快照配套使用，规则原文决定跨步骤取值，不合成普通字段映射。
+        return {**result, "composition": deepcopy(design["composition"]),
+                "implementationDescription": design["implementationDescription"]}
     if design.get("databaseOperation"):
         result["databaseOperation"] = design["databaseOperation"]
     if design.get("databaseJoins"):

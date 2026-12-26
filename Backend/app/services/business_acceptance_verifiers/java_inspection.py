@@ -84,7 +84,10 @@ def verify_repository_source(files: dict[str, str], expected: dict[str, Any]) ->
             if str(field) not in available:
                 errors.append(f"Repository 缺少 selector 字段 {field}（{endpoint_id}）。")
         operation_kind = str(operation.get("operation_kind") or "").casefold()
-        if operation_kind and not _operation_present(methods, model, operation_kind):
+        if operation_kind == "composition":
+            if not methods:
+                errors.append(f"编排缺少数据库访问方法（{endpoint_id}）。")
+        elif operation_kind and not _operation_present(methods, model, operation_kind):
             errors.append(f"Repository 缺少 {operation_kind} 操作方法（{endpoint_id}）。")
     for entity in _dict_items(expected.get("entities")):
         for binding in _dict_items(entity.get("database_bindings")):
@@ -100,6 +103,26 @@ def verify_repository_source(files: dict[str, str], expected: dict[str, Any]) ->
     )
 
 
+def _composition_dependencies(service, names: set[str]) -> set[str]:
+    """沿本接口入口和类内辅助方法追踪依赖，不借用同模块其他接口的调用证据。"""
+    pending = set(names)
+    visited = set()
+    fields = {field.name: field.type_name for field in service.fields}
+    dependencies = set()
+    while pending:
+        name = pending.pop()
+        visited.add(name)
+        for method in service.methods:
+            if method.name != name:
+                continue
+            for call in method.calls:
+                if call.object_name in {"", "this"} and call.method not in visited:
+                    pending.add(call.method)
+                elif (target := call.object_name.removeprefix("this.")) in fields:
+                    dependencies.add(fields[target])
+    return dependencies
+
+
 def verify_application_service_source(files: dict[str, str], expected: dict[str, Any]) -> dict[str, Any]:
     """通过 AST 验证 ApplicationService 的 Repository 委托和事务入口。"""
 
@@ -111,15 +134,30 @@ def verify_application_service_source(files: dict[str, str], expected: dict[str,
         return verification_result("failed", "未找到 ApplicationService 类型。")
     operations = _dict_items(expected.get("operations"))
     errors: list[str] = []
+    # 编排入口使用获批文件计划的签名，允许 Service 内部委托辅助方法执行不同分支。
+    for operation in operations:
+        if operation.get("operation_kind") != "composition":
+            continue
+        names = set(operation.get("service_methods", ()))
+        entries = [service for service in services if any(method.name in names for method in service.methods)]
+        if not entries:
+            errors.append(f"未找到计划中的业务编排入口（{operation.get('endpoint_id')}）。")
+            continue
+        dependencies = set().union(*(_composition_dependencies(service, names) for service in entries))
+        for required, suffixes in (("requires_repository", ("Repository", "Mapper")),
+                                   ("requires_upstream", ("Client", "Gateway", "Adapter"))):
+            if operation.get(required) and not any(_name_has_suffix(name, *suffixes) for name in dependencies):
+                errors.append(f"业务编排缺少 {'/'.join(suffixes)} 调用（{operation.get('endpoint_id')}）。")
+    mapped_operations = [item for item in operations if item.get("operation_kind") != "composition"]
     for service in services:
         repository_fields = {
             field.name for field in service.fields if _name_has_suffix(field.type_name, "Repository", "Mapper")
         }
-        requires_repository = any(operation.get("requires_repository") is True for operation in operations)
+        requires_repository = any(operation.get("requires_repository") is True for operation in mapped_operations)
         if requires_repository and not repository_fields:
             errors.append(f"ApplicationService {service.name} 未声明 Repository/Mapper 依赖。")
             continue
-        for operation in operations:
+        for operation in mapped_operations:
             operation_kind = str(operation.get("operation_kind") or "").casefold()
             candidates = [method for method in service.methods if _method_matches_operation(method.name, operation_kind)]
             if not candidates:

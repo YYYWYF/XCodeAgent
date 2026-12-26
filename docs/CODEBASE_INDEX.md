@@ -316,6 +316,10 @@ Business 规划在 `agents/main/backend_unit_task_rules.py::_field_planning_rule
 
 Foundation 规划在 `agents/main/backend_unit_task_rules.py::_foundation_rules` 中仅概括 PO、Mapper、Repository、Client 与连接配置职责，不再要求现有接口为空或仅注入 Mapper。`builtin_skills/springboot-backend-foundation/SKILL.md` 及来源参考区分新建骨架与已有实现：本阶段不新增业务方法，但保留已有方法及其必需依赖；先检查目标文件，仅为未明确的问题补读相关代码，所有必需检查有明确结果后结束。工具权限与结果协议保持不变，既有任务需重新生成才能获得新的规划文案。按用户要求未新增测试，未执行测试、编译、构建或健康检查。
 
+业务编排任务规划由 `services/endpoint_composition.py` 识别已确认的表和外部操作，并在职责生成前核对资源与快照身份。`unit_generation_requirement_targets.py` 和 `frozen_contract_manifest_index.py` 使用相同的物理来源类型。Bootstrap 按需生成，Foundation 按模块共享表骨架与客户端连接，纯计算编排无需物理来源。每个编排接口只有一个 Business 任务，Controller 沿用模块级入口。
+
+`agents/main/backend_unit_task_prompt.py` 标记编排接口，`backend_unit_task_rules.py::_composition_rules` 负责执行顺序、参数传递和结果组装，`services/backend_endpoint_facts.py` 保留规则原文。`agents/data_source/business_projection.py` 将所选资源、快照和规则交给现有 `springboot-backend-business` Skill。编排无需字段映射。`services/business_acceptance.py` 和 `business_acceptance_verifiers/java_inspection.py` 根据计划中的 Service 签名检查入口及所选来源的调用，不从空映射推断单次查询。
+
 Bootstrap 规划在 `agents/main/backend_unit_task_rules.py::_bootstrap_rules` 中仅列出 Maven 依赖、数据库连接和分页等简短检查项，具体字面量、占位符和 mock 替换规则集中在执行 Skill。数据库 Skill 明确带默认值的 `${...}` 也须替换为对应 mock 字面量，已有非空字面量保留；分页 Bean 包含 MySQL 分页且处于组件扫描范围内即完成检查。入口建议一次读取最多 300 行 POM，并在各项有明确结果后结束。若工程文档、实际配置与参考中的数据源前缀或驱动冲突，报告 `contract_mismatch`，不自行判定模板文档过时；本仓库未修改外部模板服务交付的工程文档。输出解析协议保持不变；按用户要求未新增测试，未执行测试、编译、构建或健康检查。
 
 Controller Skill 将 HTTP 适配、路由检查、参数绑定、Service 委派和强制 `BeeResponseEntity` 响应包装集中到入口；`references/controller-resource-authorization.md` 仅说明单资源点及多资源点的 `@RequireAnyResource` 用法。`agents/data_source/execution_config.py` 仅在任务的已确认端点权限切片存在非空 `operationResourceKeys` 时追加该参考，普通 Controller 任务只要求读取入口。资源常量由前置 `backend:auth-resources` 任务准备；Controller 只引用。旧 HTTP 参考已移除，必需资源注册同步更新；按用户要求不新增测试文件，不执行测试、编译、构建或健康检查。

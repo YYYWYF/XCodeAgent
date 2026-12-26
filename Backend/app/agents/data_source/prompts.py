@@ -40,7 +40,10 @@ _STAGE_PROMPTS = {
         "The current stage is Business. Implement the approved endpoint's business behavior "
         "through the Service and required supporting types. Complete database operations "
         "or external API calls, field mappings, response composition, and transaction "
-        "and error handling according to the implementation contract."
+        "and error handling according to the implementation contract. "
+        "When api_design.composition is present, implement the entire confirmed "
+        "implementationDescription in this one Business task. Use only the selected sources, "
+        "including intermediate results, without requiring fieldMappings or a single CRUD operation."
     ),
     SPRINGBOOT_BACKEND_CONTROLLER_SKILL_NAME: (
         "The current stage is Controller. Connect the approved HTTP endpoints to the "

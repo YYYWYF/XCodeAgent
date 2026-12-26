@@ -413,6 +413,36 @@ class ApiDesignTests(unittest.TestCase):
             self.assertNotIn("mappings", result["design"])
             self.assertEqual(result["design"]["implementationDescription"], "先校验请求参数。")
 
+    def test_composition_keeps_editor_resources_after_confirmation(self) -> None:
+        """业务编排的资源和逻辑确认后可回显，不能退回单一来源模式。"""
+        with tempfile.TemporaryDirectory() as workspace:
+            plan = _technical_plan()
+            _write_plan(workspace, plan)
+            resources = {"tables": [{"sourceId": "db", "table": "orders"}],
+                         "operations": [{"sourceId": "api", "directoryId": "catalog", "operationId": "lookup"}]}
+            action = {"action": "confirm", "apiContractId": "orders-api", "endpointId": "orders.create",
+                      "draft": {"fieldMappings": [], "composition": resources, "implementationDescription": "  "}}
+            with self.assertRaisesRegex(ValueError, "编排规则"):
+                confirm_api_design(workspace, plan, action)
+            action["draft"]["implementationDescription"] = "先读取订单，再查询商品。"
+            with patch("app.services.api_design.load_database_columns", return_value={
+                "table": "orders", "columns": [{"name": "product_no", "type": "varchar"}],
+            }), patch("app.services.api_design._database_source_display_name", return_value="订单库"), patch(
+                "app.services.api_design.load_external_operation", return_value={
+                    "operation": {"id": "lookup", "method": "GET", "path": "/products/{no}"},
+                    "fields": [{"section": "path", "path": "no", "required": True, "type": "string"}],
+                },
+            ):
+                design = confirm_api_design(workspace, plan, action)["design"]
+            self.assertEqual(design["fieldMappings"], [])
+            self.assertEqual(api_design_source_types([design]), ["database", "external_api"])
+            self.assertEqual(design["sourceSnapshots"][0]["details"]["columns"][0]["name"], "product_no")
+            self.assertEqual(len(design["sourceSnapshots"]), 2)
+            payload = initial_api_design_payload(workspace, plan, "orders-api", "orders.create")
+            self.assertEqual(payload["plannedComposition"], resources)
+            self.assertEqual(payload["draft"]["implementationDescription"], "先读取订单，再查询商品。")
+            self.assertIsNone(payload["draft"]["sourceBinding"])
+
     def test_old_graph_shape_is_rejected(self) -> None:
         """确认动作不读取或迁移旧 nodes/mappings 图结构。"""
 

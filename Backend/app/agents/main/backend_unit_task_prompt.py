@@ -43,6 +43,8 @@ def _task_manifest(context: UnitGenerationContext) -> str:
             "| Task key | Sources | covers: index = kind (endpoint_id) |",
             "| --- | --- | --- |",
         ]
+        composed = {item.source_refs["endpoint_id"] for item in context.generation_requirements
+                    if item.source_refs.get("composition")}
         for task in backend_stage_manifest(context):
             coverage = "; ".join(
                 f"{index} = {item['kind']} ({item['target_id']})"
@@ -50,6 +52,8 @@ def _task_manifest(context: UnitGenerationContext) -> str:
             )
             rows.append(f"| {_cell(task['key'])} | {', '.join(task['data_source_types'])} | {coverage} |")
         rows.append("Assign each file only the indices it implements. Shared files may cover multiple indices.")
+        if composed:
+            rows.append("业务编排接口：" + _json(sorted(composed)))
         if any(item.source_refs.get("kind") == "backend.objects" for item in context.generation_requirements):
             rows.append("Request/response DTOs and typed mappings cover backend.objects.")
     else:

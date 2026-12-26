@@ -16,11 +16,13 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 
+from app.services.endpoint_composition import composition_source_types
 from app.domain.api_design import (
     API_DESIGN_SCHEMA_VERSION,
     ApiDesignAction,
     ApiDesignGateAction,
     BusinessDescriptionFieldMapping,
+    CompositionResources,
     BusinessQueryRight,
     ValueFieldMapping,
     SourceBinding,
@@ -253,6 +255,7 @@ def initial_api_design_payload(
             status = {"status": "stale", "designed": False, "reason": str(exc)}
     return {
         "endpoint": {**endpoint, "apiContractId": api_contract_id},
+        **({"plannedComposition": existing["composition"]} if existing and existing.get("composition") else {}),
         "endpointFields": endpoint_nodes,
         "draft": draft,
         "existingStatus": _runiu_design_status(workspace_root, status, existing),
@@ -575,10 +578,13 @@ def load_confirmed_endpoint_designs(
 
 
 def api_design_source_types(designs: list[dict[str, Any]]) -> list[str]:
-    """从字段映射、写入、外部 API 配置和查询条件中提取有序来源类型。"""
+    """从编排资源、字段映射、写入、外部 API 配置和查询条件中提取有序来源类型。"""
 
     result: list[str] = []
     for design in designs:
+        for kind in composition_source_types(design):
+            if kind not in result:
+                result.append(kind)
         binding = design.get("sourceBinding") or {}
         if binding.get("sourceType") and binding["sourceType"] not in result:
             result.append(binding["sourceType"])
@@ -603,6 +609,9 @@ def api_design_mapping_flows(designs: list[dict[str, Any]]) -> list[str]:
 
     flows: list[str] = []
     for design in designs:
+        if design.get("composition") is not None:
+            flows.append(f"编排规则：{design['implementationDescription']}")
+            continue
         operation = str(design.get("databaseOperation") or "")
         if operation:
             flows.append(f"数据库操作：{operation}")
@@ -740,8 +749,18 @@ def _validate_design(
 ) -> dict[str, Any]:
     """校验自包含字段映射、来源真实性和必填 Endpoint 字段覆盖。"""
 
-    if set(draft) - {"apiContractId", "endpointId", "implementationDescription", "databaseOperation", "databaseWrites", "externalApiBindings", "sourceBinding", "staticData", "databaseJoins", "databaseQuery", "fieldMappings"}:
+    if set(draft) - {"apiContractId", "endpointId", "implementationDescription", "databaseOperation", "databaseWrites", "externalApiBindings", "sourceBinding", "composition", "staticData", "databaseJoins", "databaseQuery", "fieldMappings"}:
         raise ApiDesignError("API 设计草稿必须使用当前 fieldMappings 结构。")
+    if draft.get("composition") is not None:
+        resources = CompositionResources.model_validate(draft["composition"])
+        rules = _normalize_implementation_description(draft.get("implementationDescription"))
+        if not rules:
+            raise ApiDesignError("请填写编排规则。")
+        if any(draft.get(key) for key in ("sourceBinding", "databaseQuery", "databaseOperation", "databaseWrites",
+                                          "databaseJoins", "externalApiBindings", "staticData", "fieldMappings")):
+            raise ApiDesignError("业务编排不能同时提交字段映射。")
+        return {"composition": resources.model_dump(by_alias=True), "implementationDescription": rules,
+                "fieldMappings": [], "sourceSnapshots": _validated_source_snapshots(workspace_root, [], composition=resources)}
     joins = parse_database_joins(draft, complete=True)
     validate_static_design(draft)
     field_mappings = _parse_field_mappings(draft.get("fieldMappings"))
@@ -1060,6 +1079,11 @@ def _validate_persisted_design(
     reason = endpoint_change_reason(design["endpointContract"], endpoint)
     if reason:
         raise ApiDesignError(reason)
+    if design.get("composition") is not None:
+        # 编排规则覆盖整个接口，契约变更仍由上方检查阻断。
+        if not str(design.get("implementationDescription") or "").strip():
+            raise ApiDesignError("请填写编排规则。")
+        return
     field_mappings = _parse_confirmed_field_mappings(design.get("fieldMappings"))
     database_writes = _parse_database_writes(design.get("databaseWrites"))
     external_api_bindings = _parse_external_api_bindings(design.get("externalApiBindings", []))
@@ -1227,6 +1251,7 @@ def _validated_source_snapshots(
     external_api_bindings: list[ExternalApiBinding] | None = None,
     binding: Any = None,
     joins: list[DatabaseJoin] | None = None,
+    composition: CompositionResources | None = None,
 ) -> list[dict[str, Any]]:
     """重新读取字段、写入、外部 API 固定值和查询引用并形成无凭据快照。"""
 
@@ -1238,6 +1263,11 @@ def _validated_source_snapshots(
     ]
     database_refs: defaultdict[tuple[str, str], list[DatabaseSourceField | DatabaseQueryCondition]] = defaultdict(list)
     external_refs: defaultdict[tuple[str, str, str], list[ExternalSourceField]] = defaultdict(list)
+    if composition is not None:
+        for resource in composition.tables:
+            database_refs[(resource.source_id, resource.table)] = []
+        for operation_ref in composition.operations:
+            external_refs[(operation_ref.source_id, operation_ref.directory_id, operation_ref.operation_id)] = []
     if isinstance(binding, DatabaseBinding):
         database_refs[(binding.source_id, binding.table)] = []
         for join in joins or []:
@@ -1276,6 +1306,8 @@ def _validated_source_snapshots(
         if isinstance(binding, DatabaseBinding) and binding.source_id == source_id and binding.table == table and binding.schema_name != actual_schema:
             raise ApiDesignError("数据库表绑定与当前来源的 Schema 不一致，请重新选择。")
         columns = {str(item.get("name") or ""): item for item in _dict_items(metadata.get("columns"))}
+        if composition is not None and not columns:
+            raise ApiDesignError(f"编排引用的数据表 {table} 不存在或未返回字段。")
         for join in joins or []:
             if table not in (binding.table, join.table):
                 continue
@@ -1299,7 +1331,7 @@ def _validated_source_snapshots(
                 "sourceType": "database",
                 "sourceId": source_id,
                 "name": _database_source_display_name(workspace_root, source_id),
-                "details": _project_database_snapshot(metadata, refs),
+                "details": _project_database_snapshot(metadata, refs, selected_table=table if composition else None),
             }
         )
     for join in joins or []:
@@ -1326,7 +1358,7 @@ def _validated_source_snapshots(
                     raise ApiDesignError("孺牛请求字段必须与接口请求参数一一对应。")
                 used.add(identity)
         for identity, actual in available.items():
-            if actual.get("required") and identity[0] != "response_body":
+            if composition is None and actual.get("required") and identity[0] != "response_body":
                 item = configured.get(identity)
                 if item is None:
                     raise ApiDesignError(f"外部接口必填字段尚未映射：{identity[0]}.{identity[1]}。")
@@ -1374,16 +1406,18 @@ def _database_source_display_name(workspace_root: str | Path, source_id: str) ->
 def _project_database_snapshot(
     metadata: dict[str, Any],
     refs: list[DatabaseSourceField | DatabaseQueryCondition],
+    *, selected_table: str | None = None,
 ) -> dict[str, Any]:
-    """仅保留实际参与映射的数据库列，同时保留表和 Schema 身份元数据。"""
+    """普通映射只保存引用列，业务编排保存所选表的完整列结构。"""
 
     selected_columns = {ref.column for ref in refs}
+    selected_tables = {selected_table} if selected_table else {ref.table for ref in refs}
     projected = dict(metadata)
     if isinstance(metadata.get("columns"), list):
         projected["columns"] = [
             item
             for item in _dict_items(metadata.get("columns"))
-            if str(item.get("name") or item.get("column_name") or "") in selected_columns
+            if selected_table or str(item.get("name") or item.get("column_name") or "") in selected_columns
         ]
     schemas = metadata.get("schemas")
     if isinstance(schemas, dict):
@@ -1391,18 +1425,18 @@ def _project_database_snapshot(
             table: [
                 item
                 for item in _dict_items(columns)
-                if str(item.get("name") or item.get("column_name") or "") in selected_columns
+                if selected_table or str(item.get("name") or item.get("column_name") or "") in selected_columns
             ]
             for table, columns in schemas.items()
             if isinstance(columns, list)
-            and table in {ref.table for ref in refs}
+            and table in selected_tables
         }
     tables = metadata.get("tables")
     if isinstance(tables, list):
         projected["tables"] = [
             item
             for item in _dict_items(tables)
-            if str(item.get("table_name") or item.get("name") or "") in {ref.table for ref in refs}
+            if str(item.get("table_name") or item.get("name") or "") in selected_tables
         ]
     return projected
 

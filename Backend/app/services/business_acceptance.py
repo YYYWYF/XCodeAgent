@@ -487,6 +487,14 @@ def _checks_for_deliverable(
         ]
     if kind == "backend.application_service":
         operations = _operation_expectations(formal)
+        for operation in operations:
+            if operation.get("operation_kind") == "composition":
+                # 业务任务已按接口隔离，使用计划首行的 Service 签名定位入口，不猜测 CRUD 前缀。
+                operation["service_methods"] = sorted({
+                    match.group(1) for item in _dict_items(task.get("change_scope"))
+                    if item.get("path") in deliverable["paths"]
+                    if (match := re.search(r"([\w$]+)\s*\(", _text(item.get("description")).partition("\n")[0]))
+                })
         descriptions = _business_description_expectations(formal)
         if not operations and not descriptions:
             return []
@@ -773,6 +781,15 @@ def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
     for design in _dict_items(formal.get("endpoint_designs")):
         endpoint = _dict_value(design.get("endpointContract"))
         method = _text(endpoint.get("method"), "GET").upper()
+        if design.get("composition") is not None:
+            # 编排可能混合多次读写和上游调用，不能因没有字段映射就推断成单次详情查询。
+            result.append({
+                "api_contract_id": design["apiContractId"], "endpoint_id": design["endpointId"],
+                "operation_kind": "composition", "processing_logic": [design["implementationDescription"]],
+                "requires_repository": bool(design["composition"]["tables"]),
+                "requires_upstream": bool(design["composition"]["operations"]),
+            })
+            continue
         field_mappings = _dict_items(design.get("fieldMappings"))
         response_is_collection = any(
             _dict_value(mapping.get("endpointField")).get("side") == "response"
@@ -975,6 +992,8 @@ def _external_operations_from_field_mappings(
         if item.get("sourceType") == "external_api"
     }
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for ref in _dict_items(_dict_value(design.get("composition")).get("operations")):
+        groups.setdefault((ref["sourceId"], ref["directoryId"], ref["operationId"]), [])
     # 无入参且返回值由业务生成时，显式绑定仍代表需要验收的上游操作。
     binding = _dict_value(design.get("sourceBinding"))
     if binding.get("sourceType") == "external_api":
@@ -1092,7 +1111,8 @@ def _external_designs(formal: dict[str, Any]) -> list[dict[str, Any]]:
         ]
         value_bindings = _dict_items(design.get("externalApiBindings"))
         binding = _dict_value(design.get("sourceBinding"))
-        if not direct_mappings and not value_bindings and binding.get("sourceType") != "external_api":
+        operations = _dict_value(design.get("composition")).get("operations")
+        if not operations and not direct_mappings and not value_bindings and binding.get("sourceType") != "external_api":
             continue
         contract_id = _text(design.get("apiContractId"))
         endpoint_id = _text(design.get("endpointId"))

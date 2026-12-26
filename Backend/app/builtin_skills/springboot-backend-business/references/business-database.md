@@ -5,7 +5,12 @@
 Locate the current database source in `api_design.sources` and read its database,
 table, and column structures.
 
-Database-specific fields:
+For `api_design.composition`, derive each operation, predicate, write and result
+from `implementationDescription` using the selected table structures. Apply the
+repository and conversion guidance below to each step. The single-operation
+fields and field mappings below apply only to mapped endpoints.
+
+Database-specific fields for mapped endpoints:
 
 - `databaseOperation`: `insert`, `select`, `update`, or `delete`.
 - `databaseJoins`: each relationship specifies its related table alias, connection kind,

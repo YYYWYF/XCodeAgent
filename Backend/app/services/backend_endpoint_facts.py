@@ -135,11 +135,17 @@ def endpoint_fact_lines(design, *, route=False):
     identity = design.get("endpointId") or endpoint.get("id")
     lines = ["## 接口 " + " · ".join(filter(None, (identity, endpoint.get("name"))))]
     descriptions = []
-    for source in (design.get("implementationDescription"), endpoint.get("summary") if not route else None):
+    composing = design.get("composition") is not None
+    for source in (None if composing else design.get("implementationDescription"), endpoint.get("summary") if not route else None):
         if source:
             descriptions.extend(part.strip() for part in re.split(r"(?<=[。！？])", source) if part.strip())
     if descriptions:
         lines.append("业务说明：" + "".join(dict.fromkeys(descriptions)))
+    if composing:
+        # 编排中的重复步骤、缩进和先后顺序都具有业务意义，不参与普通说明的拆句去重。
+        lines.extend(["### 业务编排（已确认）", design["implementationDescription"]])
+        if not design.get("sourceSnapshots"):
+            lines.append("纯业务计算，未选择数据表或外部 API。")
     if route:
         lines.append(f"路由：{endpoint['method']} {endpoint['path']}")
     bindings = []

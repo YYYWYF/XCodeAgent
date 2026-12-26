@@ -36,6 +36,7 @@ def _endpoint_requirements(kind: str, keys: Sequence[tuple[str, str]]) -> list[G
 def _backend_requirements(
     key: tuple[str, str],
     source_types: Sequence[str],
+    *, composing: bool = False,
 ) -> list[GenerationRequirement]:
     """按 Endpoint 及物理来源集合列出职责，不按实体拆分职责或独立映射阶段。"""
 
@@ -46,10 +47,12 @@ def _backend_requirements(
         "endpoint_id": key[1],
         "target_id": key[1],
         "data_source_types": list(physical_types),
+        **({"composition": True} if composing else {}),
     }
     result = [responsibility(
         "backend.foundation", *key,
-        description=f"准备 {key[0]}/{key[1]} 所需 PO、基础 Mapper、无业务方法 Repository 或 FeignClient 骨架。",
+        description=(f"按 {key[0]}/{key[1]} 编排所选表和上游连接准备共享骨架，复用已有实现。" if composing else
+                     f"准备 {key[0]}/{key[1]} 所需 PO、基础 Mapper、无业务方法 Repository 或 FeignClient 骨架。"),
         kind="backend.foundation", **shared_refs,
     )] if physical_types else []
     result.append(responsibility(
@@ -73,7 +76,8 @@ def _backend_requirements(
         responsibility(
             "backend.application_service", *key,
             description=(
-                f"实现 Endpoint {key[0]}/{key[1]} 的字段映射、多来源组合、"
+                f"按已确认的编排规则实现 Endpoint {key[0]}/{key[1]} 的执行顺序、数据传递、异常处理及结果组装。"
+                if composing else f"实现 Endpoint {key[0]}/{key[1]} 的字段映射、多来源组合、"
                 "业务说明及响应转换职责。"
             ),
             kind="backend.application_service", **shared_refs,
@@ -90,6 +94,7 @@ def _backend_requirements(
 def _unit_responsibilities(
     unit_id: str, pages: Mapping, endpoints: Mapping,
     source_types_by_endpoint: Mapping[tuple[str, str], Sequence[str]], plan: dict,
+    composition_keys: set[tuple[str, str]],
 ) -> list[GenerationRequirement]:
     """由 Unit 的正式身份选择职责规则；未知 Unit 不能默认为任意模型任务。"""
 
@@ -113,7 +118,7 @@ def _unit_responsibilities(
             fail_requirement_input("GENERATION_UNIT_UNSUPPORTED", f"当前正式静态数据 Unit 身份必须为 frontend:data:static，收到 {unit_id}。", unit_ids=[unit_id])
         return _endpoint_requirements(
             "frontend.static_data_module",
-            [key for key in endpoints if not source_types_by_endpoint[key]],
+            [key for key in endpoints if not source_types_by_endpoint[key] and key not in composition_keys],
         )
     if unit_id == "backend:bootstrap":
         source_types = {
@@ -132,7 +137,7 @@ def _unit_responsibilities(
         if not matches:
             fail_requirement_input("GENERATION_UNIT_OUTSIDE_SCOPE", f"后端模块 Unit {unit_id} 不在当前 Scope 内。", unit_ids=[unit_id])
         return [requirement for key in sorted(matches)
-                for requirement in _backend_requirements(key, source_types_by_endpoint[key])]
+                for requirement in _backend_requirements(key, source_types_by_endpoint[key], composing=key in composition_keys)]
     if unit_id == "frontend:auth-guard":
         fingerprint = resource_catalog_fingerprint(plan)
         return [] if fingerprint is None else [responsibility(
@@ -220,11 +225,14 @@ def resolve_generation_requirements(
         fail_requirement_input("FORMAL_GENERATION_INPUT_INVALID", "formal_target 与 BuildExecutionScope 必须为明确对象。")
     plan = plain_json(formal_target)
     pages, endpoints = scoped_formal_targets(plan, build_execution_scope)
-    sources = (
-        endpoint_source_types(endpoint_designs, endpoints)
-        if _requires_endpoint_source_types(required, endpoints, frontend_only=frontend_only)
-        else {key: frozenset() for key in endpoints}
-    )
+    composition_keys = set()
+    if _requires_endpoint_source_types(required, endpoints, frontend_only=frontend_only):
+        sources = endpoint_source_types(endpoint_designs, endpoints)
+        # 编排是接口实现方式，不能把它作为物理来源交给 Bootstrap 或 Skill 选择器。
+        composition_keys = {(item["apiContractId"], item["endpointId"]) for item in endpoint_designs
+                            if item.get("composition") is not None}
+    else:
+        sources = {key: frozenset() for key in endpoints}
     requirements_by_unit = {}
     strategies = {}
     for unit_id in required:
@@ -260,7 +268,7 @@ def resolve_generation_requirements(
         if unit_id == "backend:bootstrap" and build_execution_scope.get("type") == "page":
             completed = set(completed_backend_endpoints)
             unit_sources = {key: types for key, types in sources.items() if key not in completed}
-        duties = _unit_responsibilities(unit_id, pages, endpoints, unit_sources, plan)
+        duties = _unit_responsibilities(unit_id, pages, endpoints, unit_sources, plan, composition_keys)
         if build_execution_scope.get("type") == "page" and unit_id.startswith(BACKEND_MODULE_PREFIX):
             # 同模块 A 完成、B 未完成时，只移除 A 的后端职责，前端调用职责保持完整。
             completed = set(completed_backend_endpoints)
