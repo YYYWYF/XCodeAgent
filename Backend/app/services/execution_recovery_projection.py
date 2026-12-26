@@ -23,7 +23,7 @@ from app.services.execution_recovery import recovery_graph_for_execution
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.recovery_read_diagnostic import recovery_read_error, recovery_read_operation
 from app.services.recovery_checkpoint import checkpoint_thread_exists
-from app.services.testing_restart import is_testing_run, testing_restart_plan
+from app.services.stage_restart import stage_restart_node, stage_restart_plan
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -36,7 +36,7 @@ def recovery_failure_diagnostic(
 
     # 展示可补充当前同一规划 Run 的原因，但绝不修改 Durable 失败身份或恢复动作。
     if (record.execution_kind == "workbench" and record.status is DurableExecutionStatus.FAILED
-            and not is_testing_run(record)):
+            and not stage_restart_node(record)):
         from app.services.planning_failure_diagnostic import planning_failure_evidence
         from app.services.planning_run_contracts import PlanningRunProjection
         from app.workspace.planning_run_documents import load_planning_run
@@ -148,9 +148,9 @@ async def _resolve_candidate(
     record: DurableExecutionRecord, *, reconcile_ownership: bool = True,
 ) -> ExecutionRecoveryProjectionCandidate | None:
     """为单条记录选择 Graph，FAILED 与 INTERRUPTED 均走各自 authority resolver。"""
-    # 集成测试在检查旧存档、构建 Graph 和校验上游文件之前分流。
-    if is_testing_run(record):
-        plan = testing_restart_plan(record, load_application_lifecycle(record.workspace))
+    # 集成测试和代码审查在检查旧存档、构建 Graph 和校验上游文件之前分流。
+    if stage_restart_node(record):
+        plan = stage_restart_plan(record, load_application_lifecycle(record.workspace))
         if not plan:
             return None
         return await _project_action(record, plan, reconcile_ownership)
@@ -188,7 +188,7 @@ async def _resolve_candidate(
 async def _project_action(
     record: DurableExecutionRecord, action_plan: RecoveryActionPlan, reconcile_ownership: bool,
 ) -> ExecutionRecoveryProjectionCandidate | None:
-    """收口原执行的占用，整阶段重测有独立动作但不允许续跑。"""
+    """收口原执行的占用，整阶段重跑有独立动作但不允许续跑。"""
     from app.services.business_node_retry import release_unretryable_execution
 
     if reconcile_ownership:

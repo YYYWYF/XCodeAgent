@@ -4,6 +4,7 @@ import type { SessionIdentity } from './hooks/sessionRuntime'
 import type { ApplicationPlanningCurrentState } from '../../service/activeApplicationPlanning'
 import { planningWorkflowIsActivelyRunning } from '../../service/applicationPlanningWorkflowState'
 import { readWorkflowPayload } from '../../service/agUiAgent'
+import { stageRestartTitle } from '../../service/recoveryIncident'
 
 /** 重入后的后台规划继续提供停止入口；权威待确认或终态不能被旧 running 消息覆盖。 */
 export function planningGenerationRunning(state?: ApplicationPlanningCurrentState): boolean {
@@ -54,11 +55,10 @@ export function resolveCurrentWorkbenchWorkflow(
   lifecycle?: ApplicationLifecycle
 ): WorkflowRunPayload | undefined {
   const workflow = runtimeWorkflow || readWorkflowPayload(lifecycle?.extensions.sessionWorkflow)
-  // 后端已确认原测试退出，断流前的运行帧不能遮住重测按钮或触发继续轮询。
+  // 后端已确认原执行退出，断流前的运行帧不能遮住重跑按钮或触发继续轮询。
   if (workflow && lifecycle?.extensions.executionRecovery?.candidates.some((candidate) =>
     candidate.sourceRunId === workflow.runId && candidate.threadId === workflow.threadId &&
-    candidate.recoveryActionPlan?.primaryAction?.kind === 'restart_stage' &&
-    candidate.recoveryActionPlan.primaryAction.targetNode === 'integration_test'
+    stageRestartTitle(candidate)
   )) return undefined
   return workflow
 }
@@ -86,19 +86,28 @@ export function restoreWorkbenchPresentation(
   const execution = ownedWorkbenchExecution(lifecycle, session)
   const restart = lifecycle?.extensions.executionRecovery?.candidates.find((item) =>
     item.ownerSessionId === session?.sessionId && item.sourceRunId === execution?.runId &&
-    item.threadId === execution?.threadId && item.recoveryActionPlan?.primaryAction?.kind === 'restart_stage' &&
-    item.recoveryActionPlan.primaryAction.targetNode === 'integration_test'
+    item.threadId === execution?.threadId && stageRestartTitle(item)
   )
-  if (restart) {
+  const titleForRestart = restart && stageRestartTitle(restart)
+  if (restart && titleForRestart) {
     // 只整理原 Run 的展示副本，保留已完成检查，撤下没有结果的转圈行。
-    const title = restart.executionStatus === 'interrupted' ? '上次测试已中断' : '上次测试失败'
+    const review = restart.recoveryActionPlan.primaryAction?.targetNode === 'code_review'
     return { messages: messages.map((message) => {
       if (message.workflow?.runId !== restart.sourceRunId || message.workflow.threadId !== restart.threadId)
         return message
-      return { ...message, processSteps: message.processSteps?.map((step) => {
+      // 运行卡由摘要状态控制。中断后旧扫描和一键修复只保留为历史，不再展示为活动任务。
+      const workflow = review ? { ...message.workflow, summary: {
+        ...message.workflow.summary, status: 'failed', message: titleForRestart
+      } } : message.workflow
+      return { ...message, workflow, processSteps: message.processSteps?.map((step) => {
+        if (review) {
+          return step.nodeName === 'code_review' && step.status === 'running'
+            ? { ...step, title: titleForRestart, detail: restart.message, status: 'failed' as const }
+            : step
+        }
         if (step.nodeName !== 'integration_test' || !step.checks?.some((check) => check.status === 'running'))
           return step
-        return { ...step, title, detail: restart.message, status: 'failed' as const,
+        return { ...step, title: titleForRestart, detail: restart.message, status: 'failed' as const,
           checks: step.checks.filter((check) => check.status !== 'running') }
       }) }
     }) }

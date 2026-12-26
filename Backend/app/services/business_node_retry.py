@@ -15,7 +15,7 @@ from app.domain.execution_recovery import (
 )
 from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
 from app.services.stage_prerequisites import ArtifactRegeneration
-from app.services.testing_restart import fresh_testing_inputs, is_testing_run
+from app.services.stage_restart import fresh_stage_inputs, stage_restart_node
 
 NO_RETRY_ENTRY = "找不到恢复入口，请手动发起流程。"
 _locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -194,13 +194,13 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
     from app.services.retry_node_state import retry_node_state, refresh_retry_node_inputs
 
     async with _locks.setdefault((source.workspace, source.run_id), asyncio.Lock()):
-        restart_testing = is_testing_run(source) and source.status in {
+        restart_stage = stage_restart_node(source) if source.status in {
             DurableExecutionStatus.FAILED, DurableExecutionStatus.INTERRUPTED,
-        }
-        if restart_testing:
-            # 重测只接受当前工程和执行身份，不能把旧现场的检查结果、选择或修复进度带入新一轮。
-            state = await fresh_testing_inputs(source)
-            node = "integration_test"
+        } else None
+        if restart_stage:
+            # 重跑时从当前工程开始，不沿用旧检查、修复授权或修复进度。
+            state = await fresh_stage_inputs(source)
+            node = restart_stage
         else:
             checkpoint = await read_checkpoint_execution(source, graph)
             hint = _execution_retry_hint(checkpoint, graph, source)
@@ -217,7 +217,7 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
         reconcile_failed_execution_lifecycle(source)
         lifecycle = load_application_lifecycle(source.workspace)
         execution = lifecycle.active_executions.get(source.run_id) if lifecycle else None
-        if not restart_testing:
+        if not restart_stage:
             node = hint.node
             from app.services.missing_checkpoint_restart import missing_checkpoint_values
             values = checkpoint.values if checkpoint is not None else missing_checkpoint_values(source, node)
@@ -242,7 +242,7 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
             if execution.development_target and execution.development_target.api_contract_id:
                 scope["apiContractId"] = execution.development_target.api_contract_id
             state.update(build_execution_scope=scope, selectedPageId=execution.page_id or "")
-            if restart_testing:
+            if restart_stage:
                 state["selected_api_contract_id"] = scope.get("apiContractId", "")
         revision = lifecycle.active_formal_revision if lifecycle else None
         if revision:
@@ -250,8 +250,8 @@ async def prepare_business_node_retry(source: DurableExecutionRecord, graph: Any
         if node == "template_reconcile":
             state["workflow_action"] = "retry_template_reconcile"
         try:
-            # 测试由新 Run 的阶段入口加载最新磁盘输入，准备期间不重复检查。
-            if not restart_testing:
+            # 整阶段重跑由新 Run 的入口加载磁盘输入，准备期间不重复检查。
+            if not restart_stage:
                 refresh_retry_node_inputs(state, node)
         except ManagedMetadataResourceBusyError:
             # 保留原输入与 Build 绑定，由新 Run 的节点入口重新读取正式产物。

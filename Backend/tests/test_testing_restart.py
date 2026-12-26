@@ -15,16 +15,19 @@ from app.protocols.execution_recovery import build_execution_recovery_ag_ui_stre
 from app.services.application_lifecycle import (
     ensure_application_lifecycle, load_application_lifecycle, start_workbench_execution,
 )
-from app.services.testing_restart import is_testing_run, testing_restart_plan
+from app.services.stage_restart import stage_restart_node, stage_restart_plan
 from app.workspace.prd_documents import compile_prd
 from tests.test_merged_prd import MARKDOWN
 
 
-class TestingRestartTests(unittest.IsolatedAsyncioTestCase):
-    """使用真实工作区索引和 AG-UI 动作，只替换工程构建与外部依赖。"""
+class StageRestartCase(unittest.IsolatedAsyncioTestCase):
+    """为整阶段重跑建立独立的工作区、执行索引与真实 AG-UI 读取入口。"""
+
+    phase = "integration_test"
+    first_node = "test_phase_confirmation"
 
     async def asyncSetUp(self):
-        """在独立临时目录登记一项没有旧 checkpoint 的中断测试。"""
+        """在独立临时目录登记一项没有旧 checkpoint 的中断任务。"""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.addAsyncCleanup(close_workflow_checkpointer)
@@ -33,18 +36,18 @@ class TestingRestartTests(unittest.IsolatedAsyncioTestCase):
         ensure_application_lifecycle(self.workspace, application_id="app", application_name="测试")
         start_workbench_execution(self.workspace, scope="application", target_id="application", page_id=None,
                                   thread_id="thread", run_id="source", owner_session_id="session",
-                                  phase="integration_test")
+                                  phase=self.phase)
         now = datetime.now(timezone.utc)
         self.source = DurableExecutionRecord(
             run_id="source", thread_id="thread", workspace=self.workspace, project_id="app",
-            execution_kind="workbench", first_node="test_phase_confirmation", current_node="integration_test",
+            execution_kind="workbench", first_node=self.first_node, current_node=self.phase,
             owner_session_id="session", started_at=now, updated_at=now, ended_at=now,
             status=DurableExecutionStatus.INTERRUPTED,
         )
         await insert_execution(self.source)
 
     async def read(self, *, session=True, action="workspace_attach", thread="thread"):
-        """分别模拟从首页打开项目、选中测试会话和手动同步。"""
+        """分别模拟从首页打开项目、选中会话和手动同步。"""
         request = {"action": action, "workspaceRoot": self.workspace}
         if session:
             request.update(sessionId="session", sessionThreadId=thread)
@@ -56,6 +59,10 @@ class TestingRestartTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["type"], "RUN_FINISHED", events[-1])
         result = next(event["value"] for event in events if event.get("name") == "application-lifecycle")
         return result["lifecycle"]
+
+
+class TestingRestartTests(StageRestartCase):
+    """使用真实工作区索引和 AG-UI 动作，只替换工程构建与外部依赖。"""
 
     async def test_open_without_checkpoint_does_not_probe_retry_or_remove_testing(self):
         """不存在检查点时仍保留重测动作，首次扫描和会话读取都不做前置产物复核。"""
@@ -164,14 +171,14 @@ class TestingRestartTests(unittest.IsolatedAsyncioTestCase):
     async def test_other_stages_live_work_and_confirmations_are_not_restarted(self):
         """保留其他阶段、仍在执行的测试、其他会话及用户待确认卡的原边界。"""
         lifecycle = load_application_lifecycle(self.workspace)
-        for node in ("build", "unit_test", "unit_test_repair", "test_phase_confirmation", "code_review", "acceptance"):
-            self.assertFalse(is_testing_run(self.source.model_copy(update={"current_node": node})))
-        self.assertFalse(is_testing_run(self.source.model_copy(update={"workflow_scope": "conversation"})))
+        for node in ("build", "unit_test", "unit_test_repair", "test_phase_confirmation", "review_phase_confirmation", "acceptance_phase_confirmation", "acceptance"):
+            self.assertFalse(stage_restart_node(self.source.model_copy(update={"current_node": node})))
+        self.assertFalse(stage_restart_node(self.source.model_copy(update={"workflow_scope": "conversation"})))
         for status in (DurableExecutionStatus.RUNNING, DurableExecutionStatus.AWAITING_USER,
                        DurableExecutionStatus.COMPLETED, DurableExecutionStatus.CANCELLED):
-            self.assertIsNone(testing_restart_plan(self.source.model_copy(update={"status": status}), lifecycle))
-        self.assertIsNone(testing_restart_plan(self.source.model_copy(update={"owner_session_id": "other"}), lifecycle))
+            self.assertIsNone(stage_restart_plan(self.source.model_copy(update={"status": status}), lifecycle))
+        self.assertIsNone(stage_restart_plan(self.source.model_copy(update={"owner_session_id": "other"}), lifecycle))
         with patch("app.services.checkpoint_execution.execution_is_live", return_value=True):
-            self.assertIsNone(testing_restart_plan(self.source, lifecycle))
+            self.assertIsNone(stage_restart_plan(self.source, lifecycle))
         repair = self.source.model_copy(update={"current_node": "small_task_repair", "status": DurableExecutionStatus.FAILED})
-        self.assertEqual(testing_restart_plan(repair, lifecycle).primary_action.target_node, "integration_test")
+        self.assertEqual(stage_restart_plan(repair, lifecycle).primary_action.target_node, "integration_test")

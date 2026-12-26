@@ -287,7 +287,7 @@ async def index_missing_checkpoint_executions(workspace: str, *, owner_session_i
     from app.services.application_lifecycle import load_application_lifecycle
     from app.graph.workflow import workflow_graph_for_request
     from app.services.recovery_checkpoint import checkpoint_thread_exists
-    from app.services.testing_restart import indexed_testing_run
+    from app.services.stage_restart import indexed_stage_restart
 
     lifecycle = load_application_lifecycle(workspace)
     if lifecycle is None:
@@ -296,7 +296,7 @@ async def index_missing_checkpoint_executions(workspace: str, *, owner_session_i
     threads = {item.thread_id: item for item in lifecycle.active_executions.values()
                if owner_session_id is None or item.owner_session_id == owner_session_id}
     for thread_id, item in threads.items():
-        if await indexed_testing_run(workspace, item):
+        if await indexed_stage_restart(workspace, item):
             continue
         if not await checkpoint_thread_exists(workspace, thread_id):
             continue

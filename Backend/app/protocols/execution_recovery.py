@@ -34,7 +34,7 @@ from app.persistence.execution_recovery import (
 from app.protocols.workflow.runtime import build_workflow_ag_ui_stream
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.execution_recovery import recovery_graph_for_execution
-from app.services.testing_restart import is_testing_run, testing_restart_plan
+from app.services.stage_restart import STAGE_RESTART_PREFIXES, stage_restart_node, stage_restart_plan
 from app.services.execution_recovery_executor import (
     NativeRecoveryRuntimeContext,
     WorkflowReentryExecutor,
@@ -91,6 +91,7 @@ def execution_recovery_capabilities() -> dict[str, Any]:
             "missingEntry": "dismissible_notice",
             "missingDevelopmentCheckpoint": "restart-recorded-node-from-current-artifacts",
             "integrationTest": "restart-stage-from-current-files-without-source-checkpoint",
+            "codeReview": "restart-full-scan-from-current-files-without-source-checkpoint",
             "retryAdviceTargets": ["requirements", "ui_confirmation", "technical_planning",
                                    "technical_planning_begin", "technical_planning_generate", "integration_test"],
             "retryAdviceExcludes": ["continue", "interrupted", "acceptance", "template", "connection", "status_sync"],
@@ -167,8 +168,11 @@ def build_execution_recovery_ag_ui_stream(
                 raise RecoveryExecutionError("INVALID_EXECUTION_RECOVERY_REQUEST", "工作区与原执行不一致。")
             graph = await recovery_graph_for_execution(source)
             from app.services.checkpoint_execution import resolve_checkpoint_source
-            if not is_testing_run(source) or source.status is DurableExecutionStatus.CANCELLED:
+            restart_stage = stage_restart_node(source)
+            if not restart_stage or source.status is DurableExecutionStatus.CANCELLED:
                 source = await resolve_checkpoint_source(source, graph)
+            elif retry_advice and restart_stage == "code_review":
+                raise RecoveryExecutionError("RETRY_ADVICE_NOT_MODEL_DRIVEN", "重新审查从全量扫描开始，不接受上一轮的修复建议。")
             elif retry_advice and source.status is not DurableExecutionStatus.FAILED:
                 raise RecoveryExecutionError("RETRY_ADVICE_NOT_MODEL_DRIVEN", "中断后的重新测试不接受修复建议。")
             allow_stopped = action == "continue" and source.status is DurableExecutionStatus.CANCELLED
@@ -485,14 +489,14 @@ async def _resolve_action_source_run(
             and record.run_id not in active_workbench_run_ids
         ):
             continue
-        if is_testing_run(record):
-            plan = testing_restart_plan(record, lifecycle)
+        if stage_restart_node(record):
+            plan = stage_restart_plan(record, lifecycle)
             if (plan and plan.incident_id == incident_id and plan.primary_action
                     and plan.primary_action.action_id == action_id):
                 return record.run_id
             continue
-        # 点击重测只匹配测试记录，不为寻找此按钮而校验其他阶段的执行现场。
-        if action_id.startswith("restart-testing:"):
+        # 整阶段重跑只匹配对应记录，不为查找按钮读取其他阶段的旧现场。
+        if action_id.startswith(STAGE_RESTART_PREFIXES):
             continue
         graph_factory = (
             application_planning_graph_for_request

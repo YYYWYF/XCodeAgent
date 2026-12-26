@@ -18,6 +18,7 @@ import {
 import { latestApplicationLifecycle } from '../src/renderer/src/service/activeApplicationPlanning'
 import { workflowInteractionAvailability, workflowMessageInteractionAvailability, deriveDisplayedPlanExecutionMode } from '../src/renderer/src/components/AiChatPanel/planExecutionMode'
 import type { AgentChatMessage } from '../src/renderer/src/components/AiChatPanel/types'
+import { workflowShouldShowCodeReview } from '../src/renderer/src/components/AiChatPanel/utils'
 import type { ApplicationLifecycle, WorkbenchExecution, ExecutionRecoveryCandidate } from '../src/renderer/src/typings'
 import type { SessionIdentity } from '../src/renderer/src/components/AiChatPanel/hooks/sessionRuntime'
 import type { DagGenerationSnapshot } from '../src/renderer/src/service/agUiAgent'
@@ -309,6 +310,34 @@ test('中断测试保留前三项检查，旧运行帧不再阻塞重测或影�
   assert.equal(restored.messages[0].processSteps?.[0].checks?.length, 3)
   assert.equal(messages[0].processSteps?.[0].checks?.length, 4)
   assert.equal(resolveCurrentWorkbenchWorkflow({ ...old, runId: 'new' }, lifecycle)?.runId, 'new')
+})
+
+/** 展示副本撤下过期的扫描动画和旧动作，同时保留历史与新一轮进度。 */
+test('中断审查不再显示旧运行帧，新扫描和其他会话不受影响', () => {
+  const lifecycle = fixture()
+  lifecycle.activeExecutions['run-1'].phase = 'code_review'
+  lifecycle.extensions.executionRecovery = {
+    schemaVersion: 'execution-recovery.v1', generatedAt: '2026-10-05T00:01:00Z',
+    candidates: [{ executionKind: 'workbench', sourceRunId: 'run-1', ownerSessionId: session.sessionId,
+      threadId: 'graph-thread', executionStatus: 'interrupted', message: '重新审查',
+      recoveryActionPlan: { primaryAction: { kind: 'restart_stage', targetNode: 'code_review' } }
+    } as ExecutionRecoveryCandidate]
+  }
+  const messages = [{ id: 100, role: 'assistant', content: '审查历史',
+    workflow: { runId: 'run-1', threadId: 'graph-thread', events: [],
+      summary: { status: 'running', phase: 'code_review', codeReviewScan: { status: 'running', currentFile: 'a.ts' } } },
+    processSteps: [{ id: 'scan', kind: 'workflow', nodeName: 'code_review', status: 'running',
+      title: '代码审查', detail: '', sequence: 1 }]
+  }] as AgentChatMessage[]
+  const old = messages[0].workflow!
+  const restored = restoreWorkbenchPresentation(messages, lifecycle, session, old)
+  assert.equal(restored.workflow, undefined)
+  assert.equal(workflowShouldShowCodeReview(restored.messages[0].workflow), false)
+  assert.equal(restored.messages[0].processSteps?.[0].title, '上次审查已中断')
+  assert.equal(restored.messages[0].content, '审查历史')
+  assert.equal(old.summary.status, 'running')
+  assert.equal(resolveCurrentWorkbenchWorkflow({ ...old, runId: 'new' }, lifecycle)?.runId, 'new')
+  assert.equal(resolveCurrentWorkbenchWorkflow({ ...old, threadId: 'other' }, lifecycle)?.threadId, 'other')
 })
 
 test('相同 lifecycle revision 的进度可更新，迟到读取不能倒退或复活旧 Run', () => {

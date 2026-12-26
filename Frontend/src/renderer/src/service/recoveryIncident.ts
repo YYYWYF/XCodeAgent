@@ -161,6 +161,16 @@ export function applicationPlanningRecoveryIncident(
   return undefined
 }
 
+/** 只为后端明确签发的整阶段重跑动作生成标题，避免把普通失败误判为中断。 */
+export function stageRestartTitle(candidate: ExecutionRecoveryCandidate): string | undefined {
+  const action = candidate.recoveryActionPlan?.primaryAction
+  if (action?.kind !== 'restart_stage') return undefined
+  const interrupted = candidate.executionStatus === 'interrupted'
+  if (action.targetNode === 'code_review') return interrupted ? '上次审查已中断' : '上次审查失败'
+  if (action.targetNode === 'integration_test') return interrupted ? '上次测试已中断' : '上次测试失败'
+  return undefined
+}
+
 /** 只从 Workbench ActionPlan 生成当前 Incident，禁止回退到 availability/canContinue 猜动作。 */
 export function workbenchRecoveryIncident(
   candidate?: ExecutionRecoveryCandidate,
@@ -200,11 +210,11 @@ export function workbenchRecoveryIncident(
   const failureMessage = buildRetry && /^Workflow failed[：:]\s*完成 \d+ 个节点。$/.test(rawFailureMessage || '')
     ? '开发任务执行失败。' : rawFailureMessage
   if (actionPlan.status === 'recoverable' && actionPlan.primaryAction) {
-    // 只展示后端签发的整轮重测，不把旧测试的检查进度解释成可继续的步骤。
-    if (actionPlan.primaryAction.kind === 'restart_stage' && actionPlan.primaryAction.targetNode === 'integration_test') {
+    const restartTitle = stageRestartTitle(candidate)
+    if (restartTitle) {
       return {
         kind: 'recoverable',
-        title: candidate.executionStatus === 'interrupted' ? '上次测试已中断' : '上次测试失败',
+        title: restartTitle,
         failureDiagnostic,
         failureMessage,
         recoveryMessage: actionPlan.message,

@@ -198,6 +198,35 @@ test('中断测试只展示重新测试按钮并提交服务端动作', () => {
   assert.equal(workbenchRecoveryIncident(candidate)?.title, '上次测试失败')
 })
 
+/** 中断与失败均使用重审动作，不能退回到修复模型的上次输入。 */
+test('审查中断只显示重新审查并使用后端签发的动作', () => {
+  const candidate = recovery('ready')
+  candidate.canContinue = false
+  candidate.failureDiagnostic = null
+  candidate.recoveryActionPlan.message = '将全量扫描当前工程代码。发现问题后，需重新确认是否修复。'
+  candidate.recoveryActionPlan.primaryAction = {
+    actionId: 'restart-review:abc', kind: 'restart_stage', targetNode: 'code_review',
+    label: '重新审查', description: candidate.recoveryActionPlan.message, requiresConfirmation: false
+  }
+  const executed: string[] = []
+  const props = {
+    isApplicationPlanningPhase: false, activeExecutionRecovery: candidate, recoveryRunning: false,
+    onExecuteRecoveryAction: (value: ExecutionRecoveryCandidate) => {
+      executed.push(value.recoveryActionPlan.primaryAction?.actionId || '')
+    }
+  }
+  const markup = renderToStaticMarkup(createElement(RecoverySurface, props))
+  assert.match(markup, /上次审查已中断/)
+  assert.match(markup, /重新审查/)
+  assert.match(markup, /全量扫描当前工程代码/)
+  assert.doesNotMatch(markup, /继续执行|重试代码审查|补充建议|重新测试/)
+  assert.deepEqual(executed, [])
+  RecoverySurface(props)?.props.onAction()
+  assert.deepEqual(executed, ['restart-review:abc'])
+  candidate.executionStatus = 'failed'
+  assert.equal(workbenchRecoveryIncident(candidate)?.title, '上次审查失败')
+})
+
 /** 测试失败统一解释为阶段重启，前端仍只执行后端签发的恢复动作。 */
 test('测试局部修复失败的兜底说明从测试阶段重新开始', () => {
   const candidate = recovery('ready')

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.execution_recovery import ExecutionRecoveryProjection
 from app.services.recovery_read_diagnostic import recovery_read_error
-from app.services.testing_restart import skip_test_session_snapshot
+from app.services.stage_restart import skip_stage_session_snapshot
 from app.services.requirement_materials import MAX_REQUIREMENT_IMAGES
 from app.services.requirement_material_images import RequirementImageUpload
 from app.services.requirement_document_parser import MaterialFileRequest
@@ -311,7 +311,7 @@ def build_application_lifecycle_ag_ui_stream(
 
         request = ApplicationLifecycleAction.model_validate(resolved_input)
         attached_recovery: ExecutionRecoveryProjection | None = None
-        skip_test_snapshot = False
+        skip_stage_snapshot = False
         if request.action == "initialize_application":
             from pathlib import Path
             from app.services.application_creation import initialize_application
@@ -419,9 +419,9 @@ def build_application_lifecycle_ag_ui_stream(
                     # 恢复设施错误不能阻断资产工作区；保留占用，由恢复投影呈现读取故障。
                     logger.warning("Workspace 恢复校准失败，保留原执行状态。", exc_info=True)
             if request.session_id and request.session_thread_id:
-                skip_test_snapshot = await skip_test_session_snapshot(
+                skip_stage_snapshot = await skip_stage_session_snapshot(
                     request.workspace_root, request.session_id, request.session_thread_id)
-            if request.session_id and request.session_thread_id and not skip_test_snapshot:
+            if request.session_id and request.session_thread_id and not skip_stage_snapshot:
                 from app.services.session_checkpoint_reconciliation import reconcile_session_checkpoint
                 session_deferred = await reconcile_session_checkpoint(request.workspace_root,
                     session_id=request.session_id, thread_id=request.session_thread_id) is None
@@ -493,10 +493,10 @@ def build_application_lifecycle_ag_ui_stream(
             }
         if request.action in {"get", "workspace_attach", "prepare_document_review"} and request.include_recovery:
             if request.action == "get" and request.session_id and request.session_thread_id:
-                skip_test_snapshot = await skip_test_session_snapshot(
+                skip_stage_snapshot = await skip_stage_session_snapshot(
                     request.workspace_root, request.session_id, request.session_thread_id)
-            if skip_test_snapshot:
-                # 旧测试的进度、审阅和确认均不能恢复；只返回本轮可点的重测入口。
+            if skip_stage_snapshot:
+                # 中断的测试和审查只返回重跑入口，不恢复上一轮进度和确认。
                 data["lifecycle"]["extensions"].update(sessionWorkflow=None, workbenchResult=None)
             elif request.session_id and request.session_thread_id:
                 data["lifecycle"]["extensions"]["sessionWorkflow"] = await project_session_workflow(
@@ -506,7 +506,7 @@ def build_application_lifecycle_ag_ui_stream(
                     session_id=request.session_id, thread_id=request.session_thread_id,
                 )
             review_thread = request.planning_thread_id or request.session_thread_id
-            if review_thread and (request.planning_thread_id or not skip_test_snapshot):
+            if review_thread and (request.planning_thread_id or not skip_stage_snapshot):
                 from app.services.document_review_assets import project_document_review_availability
                 data["lifecycle"]["extensions"]["documentReview"] = await project_document_review_availability(
                     request.workspace_root, thread_id=review_thread, planning=bool(request.planning_thread_id))

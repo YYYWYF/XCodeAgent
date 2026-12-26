@@ -2368,7 +2368,9 @@ export default function AiChatPanel({
   const restoredRun = localWorkflowLoading || awaitingSessionState
     ? { messages, workflow: undefined }
     : restoreWorkbenchPresentation(messages, applicationLifecycle, activeSession, currentWorkbenchWorkflow)
-  const activeWorkflow = awaitingSessionState ? undefined : currentWorkbenchWorkflow || restoredRun.workflow || localActiveWorkflow
+  // 本地历史可能还带着上次审查的模型重试动作，不能覆盖已签发的整轮重跑入口。
+  const activeWorkflow = awaitingSessionState ? undefined : currentWorkbenchWorkflow || restoredRun.workflow ||
+    (localActiveWorkflow && resolveCurrentWorkbenchWorkflow(localActiveWorkflow, applicationLifecycle))
   const displayedMessages = restoredRun.messages
   const designMessages = isDesignPhase ? designConversationMessages(displayedMessages, designArtifactView.selection) : displayedMessages
   const designConversationBusy = designConversationRunningHere(displayedMessages, designArtifactView.selection, currentPlanningWorkflow)
