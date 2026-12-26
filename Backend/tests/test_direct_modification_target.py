@@ -3,11 +3,22 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from app.agents.direct_modification import DirectModificationDecision, _direct_modification_classifier_prompt
+from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.graph.direct_modification_workflow import _route_classification
-from app.graph.nodes.direct_modification import _workspace_snapshot_for_classification
+from app.graph.nodes.direct_modification import (
+    _workspace_snapshot_for_classification,
+    classify_direct_modification,
+    respond_to_workspace_question,
+)
+from app.workspace.technical_plan_documents import persist_technical
+from app.workspace.technical_plan_source import parse_source, render_source
+from app.services.application_lifecycle import create_application_lifecycle, load_application_lifecycle, write_application_lifecycle
+from app.services.application_revision_lifecycle import submit_revision_impact
 from app.protocols.direct_modification import (
     DirectModificationInput,
     _direct_confirmation_continuation,
+    _persist_revision_impact,
     conversation_capabilities,
     resolve_direct_element_context,
 )
@@ -59,6 +70,77 @@ def test_page_design_route_is_bound_to_original_artifact() -> None:
     with pytest.raises(ValidationError, match="设计稿只能绑定单个页面"):
         DirectModificationInput.model_validate({**request, "target": {
             "type": "endpoint", "apiContractId": "orders", "endpointId": "orders.list", "artifact": "ui-design"}})
+
+
+def test_api_contract_context_and_revision_gate(tmp_path, monkeypatch) -> None:
+    """正式契约的问答和修改使用当前分组，模型误判也不能写代码。"""
+    target = {"type": "endpoint", "apiContractId": "orders", "endpointId": "list", "artifact": "api-contract"}
+    payload = {"workspaceRoot": str(tmp_path), "target": target}
+    request = DirectModificationInput.model_validate(payload)
+    assert request.target.model_dump(by_alias=True, exclude_none=True) == target
+    assert conversation_capabilities()["target"]["endpointArtifacts"] == ["api-contract"]
+    for invalid in ({"type": "page", "pageId": "orders", "artifact": "api-contract"},
+                    {**target, "pageId": "orders"}, {**target, "endpointId": ""}):
+        with pytest.raises(ValidationError):
+            DirectModificationInput.model_validate({**payload, "target": invalid})
+    with pytest.raises(ValidationError):
+        DirectModificationInput.model_validate({**payload, "approvedPaths": ["backend/orders.py"]})
+    path = tmp_path / WORKSPACE_ARTIFACT_DIR / "plans/technical-plan.json"
+    path.parent.mkdir(parents=True)
+    plan = {
+        "artifact_type": "technical-plan", "confirmation_status": "confirmed", "architecture": {},
+        "entities": [], "pages": [], "api_contracts": [
+            {"id": "other", "endpoints": [{"id": "other.list", "name": "其他", "method": "GET", "path": "/other"}]},
+            {"id": "orders", "endpoints": [{"id": "list", "name": "查询订单", "method": "GET",
+                "path": "/api/orders", "parameters": [{"in": "query", "name": "pageNo", "schema": {"type": "integer"}}]}]},
+        ],
+    }
+    plan.update(parse_source(render_source(plan)))
+    persist_technical(path, plan)
+    state = {"workspace": str(tmp_path), "change_target": target, "request": "增加状态查询参数"}
+    context = _workspace_snapshot_for_classification(state)
+    assert context["currentTarget"]["name"] == "查询订单"
+    assert context["currentTarget"]["fields"][0]["path"] == "pageNo"
+    prompt = _direct_modification_classifier_prompt(user_request=state["request"], conversation_summary="",
+                                                   workspace_snapshot=context)
+    assert "已确认 API 契约" in prompt and "/api/orders" in prompt and "/other" not in prompt
+    monkeypatch.setattr("app.graph.nodes.direct_modification.answer_workspace_question",
+                        lambda **kwargs: kwargs["user_request"])
+    question = respond_to_workspace_question({**state, "request": "有什么查询参数？"})["conversation_response"]
+    assert "有什么查询参数？" in question and "pageNo" in question and "/other" not in question
+    decision = DirectModificationDecision(intent="formal_revision", scope="formal_revision", confidence=1,
+        reason="调整订单查询契约", clarification_question="", formal_branch="workbench_plan_revision",
+        earliest_artifact="technical-plan", revision_type="technical_contract_change")
+    monkeypatch.setattr("app.graph.nodes.direct_modification.classify_direct_modification_intent", lambda **_: decision)
+    result = classify_direct_modification(state)
+    assert result["clarification"]["mode"] == "revision_impact_confirmation"
+    assert result["revision_impact"]["formalBranch"] == "workbench_plan_revision"
+    assert result["revision_impact"]["affectedResources"] == ["endpoint:list"]
+    assert _route_classification({**state, **result}) == "finalize"
+    # 用独立工作区执行真实的确认登记和交接，批准只开启技术规划草稿，保留原接口身份。
+    original = path.read_bytes()
+    write_application_lifecycle(tmp_path, create_application_lifecycle(application_id="orders", application_name="订单"))
+    _persist_revision_impact(workspace_root=str(tmp_path), source_thread_id="thread", source_run_id="run",
+                             request=state["request"], state={**state, **result})
+    pending = load_application_lifecycle(tmp_path)
+    assert pending.active_formal_revision is None
+    assert pending.pending_revision_impact.target.model_dump(by_alias=True, exclude_none=True) == target
+    active = submit_revision_impact(tmp_path, interaction_id=result["revision_impact"]["interactionId"], decision="approved")
+    assert active.status == "drafting" and active.current_artifact == "technical-plan"
+    assert active.target.model_dump(by_alias=True, exclude_none=True) == target
+    assert path.read_bytes() == original
+    decision = DirectModificationDecision(intent="implementation_fix", scope="direct", confidence=1,
+        reason="改实现", clarification_question="", target_paths=("backend/orders.py",))
+    result = classify_direct_modification(state)
+    assert result["clarification"]["mode"] == "direct_modification_clarification"
+    assert not result["direct_modification_target_paths"]
+    assert _route_classification({**state, "status": "in_progress", "conversation_intent": "workspace_question"}) == "answer_workspace"
+    assert _route_classification({**state, "status": "in_progress", "conversation_intent": "implementation_fix"}) == "finalize"
+    with pytest.raises(ValueError, match="不能确认代码修改"):
+        _direct_confirmation_continuation(thread_id="thread", checkpoint_values={
+            **state, "status": "requires_user_input", "conversation_intent": "implementation_fix",
+            "clarification": {"mode": "implementation_fix_confirmation"}},
+            request=DirectModificationInput.model_validate({**payload, "handoffDecision": "approved"}))
 
 
 def test_direct_modification_input_rejects_incomplete_target() -> None:

@@ -108,6 +108,23 @@ test('真实会话 Hook：修改不复用开发历史，刷新后恢复消息、
     await act(async () => chat.ensureModificationSession(target))
     assert.equal(chat.activeSessionId, identity.sessionId)
     assert.equal(chat.draft, '下次继续修改按钮')
+    // 同一接口的代码和契约独占线程，不同分组的同名接口也不能复用。
+    const api = { type: 'endpoint' as const, apiContractId: 'orders', endpointId: 'list', label: '订单列表' }
+    let contract!: typeof identity
+    await act(async () => { contract = await chat.ensureModificationSession(api, 'api-contract') })
+    assert.match(contract.entryKey!, /^modification:api-contract:/)
+    await act(async () => { chat.setDraftByKey(contract.key, '添加筛选字段') })
+    await act(async () => { assert.notEqual((await chat.ensureModificationSession(api)).threadId, contract.threadId) })
+    assert.equal(chat.draft, '')
+    await act(async () => { assert.notEqual((await chat.ensureModificationSession(
+      { ...api, apiContractId: 'other' }, 'api-contract')).threadId, contract.threadId) })
+    await act(async () => root!.unmount())
+    await mount()
+    assert.ok(tabs.allTabs.some((tab) => tab.type === 'conversation' && tab.sessionId === contract.sessionId &&
+      tab.label === '修改契约：订单列表'))
+    await act(async () => { await chat.ensureModificationSession(api, 'api-contract') })
+    assert.equal(chat.draft, '添加筛选字段')
+    assert.equal(chat.activeSessionId, contract.sessionId)
   } finally {
     await act(async () => root?.unmount())
     Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })

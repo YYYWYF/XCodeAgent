@@ -1,5 +1,5 @@
 import { readWorkflowPayload } from '../../../service/agUiAgent'
-import { isPageDesignSession } from '../../../../../shared/modificationSession'
+import { modificationArtifact } from '../../../../../shared/modificationSession'
 import { refreshPageDesignSource } from '../../../hooks/uiDesignPageSource'
 import { pageDevelopmentEntryPhase } from '../pageDevelopmentPresentation'
 import type { PageDevelopmentRuntime } from '../../../service/pageArtifacts'
@@ -1003,7 +1003,7 @@ export function useWorkflowConversation({
           String(pendingConversationClarification.mode || '')
         )
     )
-    const elementContext = conversation && !isPageDesignSession(sessionIdentity) ? inspectedElementContext : undefined
+    const elementContext = conversation && !modificationArtifact(sessionIdentity) ? inspectedElementContext : undefined
     const requestMessage = conversation
       ? appendElementContextToConversationPrompt(message, elementContext)
       : message
@@ -1349,9 +1349,14 @@ export function useWorkflowConversation({
     }
 
     const identity = options?.sessionIdentity || (await ensureActiveSession())
-    if (isPageDesignSession(identity) &&
-      (identity.developmentTarget?.type !== 'page' || !identity.developmentTarget.pageId)) {
+    const artifact = modificationArtifact(identity)
+    const bound = identity.developmentTarget
+    if (artifact === 'ui-design' && (bound?.type !== 'page' || !bound.pageId)) {
       setErrors((current) => ({ ...current, [identity.key]: '缺少页面信息，请从设计稿重新打开修改对话。' }))
+      return false
+    }
+    if (artifact === 'api-contract' && (bound?.type !== 'endpoint' || !bound.apiContractId || !bound.endpointId)) {
+      setErrors((current) => ({ ...current, [identity.key]: '缺少接口信息，请从 API 契约重新打开修改对话。' }))
       return false
     }
     // 可见会话 threadId 用于消息归属；resumeReference/显式参数的 threadId 才是本次 Graph 执行线程。
@@ -1388,10 +1393,12 @@ export function useWorkflowConversation({
         activePlanControlContextRef.current
       )
 
-    // 首次发送、补充说明和确认都绑定同一会话的页面，不从此刻浏览的产物推断设计稿。
-    const designTarget = isPageDesignSession(identity) && identity.developmentTarget?.type === 'page'
-      ? { type: 'page' as const, pageId: identity.developmentTarget.pageId, artifact: 'ui-design' as const }
-      : undefined
+    // 首次发送、补充和确认始终使用会话绑定的产物，不附加当前浏览的页面、元素或代码执行范围。
+    const artifactTarget = artifact === 'ui-design' && bound?.type === 'page'
+      ? { type: bound.type, pageId: bound.pageId, artifact } as const
+      : artifact === 'api-contract' && bound?.type === 'endpoint'
+        ? { type: bound.type, apiContractId: bound.apiContractId, endpointId: bound.endpointId, artifact } as const
+        : undefined
     const explicitBuildExecutionScope =
       options?.buildExecutionScope || options?.workflowDebug?.buildExecutionScope
     const explicitScopeFields = workflowFieldsFromBuildScope(explicitBuildExecutionScope)
@@ -1656,12 +1663,12 @@ export function useWorkflowConversation({
         originalRequest: options?.originalRequest,
         onApplicationLifecycle: onPlanControlLifecycle,
         selectedSkillNames: selectedSkillNames(options?.selectedSkills),
-        selectedPageId: designTarget?.pageId ?? effectiveSelectedPageId,
-        selectedApiContractId: designTarget ? undefined : effectiveSelectedApiContractId,
-        selectedEndpointId: designTarget ? undefined : effectiveSelectedEndpointId,
-        selectedEntityId: designTarget ? undefined : options?.selectedEntityId,
-        detailTargetType: designTarget ? undefined : effectiveDetailTargetType,
-        buildExecutionScope: designTarget ? undefined : effectiveBuildExecutionScope,
+        selectedPageId: artifactTarget ? artifactTarget.pageId : effectiveSelectedPageId,
+        selectedApiContractId: artifactTarget ? artifactTarget.apiContractId : effectiveSelectedApiContractId,
+        selectedEndpointId: artifactTarget ? artifactTarget.endpointId : effectiveSelectedEndpointId,
+        selectedEntityId: artifactTarget ? undefined : options?.selectedEntityId,
+        detailTargetType: artifactTarget ? undefined : effectiveDetailTargetType,
+        buildExecutionScope: artifactTarget ? undefined : effectiveBuildExecutionScope,
         workflowAction: options?.workflowAction,
         workflowDebug: options?.workflowDebug,
         planControlAction: options?.planControlAction,
@@ -1672,11 +1679,11 @@ export function useWorkflowConversation({
         resumeReference: options?.resumeReference,
         pageTemplate: options?.pageTemplate,
         conversation: options?.conversation,
-        conversationTarget: designTarget ?? (
+        conversationTarget: artifactTarget ?? (
           options?.conversationTarget === null ? undefined : options?.conversationTarget ||
             conversationTargetFromSelection(effectiveSelectedPageId, effectiveSelectedApiContractId, effectiveSelectedEndpointId)
         ),
-        conversationElementContext: designTarget ? undefined : options?.conversationElementContext,
+        conversationElementContext: artifactTarget ? undefined : options?.conversationElementContext,
         conversationApprovedPaths: options?.conversationApprovedPaths,
         conversationHandoffDecision: options?.conversationHandoffDecision,
         conversationImpactInteractionId: options?.conversationImpactInteractionId,
@@ -1721,7 +1728,7 @@ export function useWorkflowConversation({
         return false
       }
       backendRunSettled = true
-      if (designTarget && options?.conversation) refreshPageDesignSource(identity.workspaceRoot)
+      if (artifact === 'ui-design' && options?.conversation) refreshPageDesignSource(identity.workspaceRoot)
       setConnectionState((current) =>
         completeConnectionRequest(current, connectionRequestGeneration)
       )

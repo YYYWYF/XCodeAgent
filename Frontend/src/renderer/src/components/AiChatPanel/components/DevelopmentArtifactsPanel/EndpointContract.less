@@ -1,0 +1,178 @@
+.@{class-prefix}-endpoint-contract {
+  padding: 18px 26px 32px;
+
+  .@{class-prefix}-endpoint-contract-nav,
+  h2,
+  .@{class-prefix}-endpoint-contract-path {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+  }
+
+  .@{class-prefix}-endpoint-contract-nav {
+    margin-bottom: 16px;
+    color: var(--wb-text-secondary);
+    > span {
+      flex: 1 1 220px;
+      padding-left: 16px;
+      border-left: 1px solid var(--wb-border-strong);
+      line-height: 1.4;
+    }
+    .ant-btn { font-size: 13px; }
+    .ant-btn-text {
+      margin-left: -8px;
+      padding-inline: 8px;
+      color: var(--wb-accent);
+      background: transparent;
+      border-color: transparent;
+    }
+    .ant-btn-primary:not(:disabled) {
+      margin-left: auto;
+      color: var(--wb-canvas);
+      background: var(--wb-accent);
+      border-color: var(--wb-accent);
+      &:hover {
+        @hover-color: color-mix(in srgb, var(--wb-accent-active) 75%, var(--wb-accent));
+        color: var(--wb-canvas);
+        background: @hover-color;
+        border-color: @hover-color;
+      }
+    }
+  }
+
+  h2 > span { color: var(--wb-accent); font-family: monospace; }
+  h2 > small {
+    padding: 2px 8px;
+    border-radius: 5px;
+    color: var(--wb-accent);
+    background: var(--wb-accent-soft);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .@{class-prefix}-endpoint-contract-path {
+    margin: 12px 0 22px;
+    font-size: 15px;
+    .@{class-prefix}-technical-plan-method { height: auto; padding: 4px 8px; font-size: 14px; }
+  }
+
+  .@{class-prefix}-technical-plan-inspector {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    gap: 22px;
+    grid-template-columns: minmax(0, 1fr);
+    dl {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 10px 28px;
+      margin: 0;
+      font-size: 14px;
+    }
+    dt { color: var(--wb-text-secondary); font-weight: 400; }
+    dd { margin: 0; white-space: pre-wrap; }
+    dd code {
+      display: inline-block;
+      max-width: 100%;
+      margin: 0 8px 4px 0;
+      padding: 1px 8px;
+      background: var(--wb-surface-subtle);
+      border-radius: 4px;
+      font-size: 13px;
+    }
+  }
+
+  .@{class-prefix}-technical-plan-schema-card {
+    padding-top: 16px;
+    grid-template-columns: minmax(0, 1fr);
+    .@{class-prefix}-technical-plan-schema-heading {
+      margin: 0 0 6px;
+      min-height: 26px;
+      strong { font-size: 16px; }
+    }
+    // 参数表直接包含表头，正文的表头在根类型下。边框只包住表格，保留上方的类型折叠按钮。
+    .@{class-prefix}-technical-plan-schema-table,
+    .@{class-prefix}-technical-plan-schema-children {
+      &:has(> .@{class-prefix}-technical-plan-schema-column-head) {
+        overflow: clip;
+        border: 1px solid var(--wb-border);
+        border-radius: 5px;
+        &::before { content: none; }
+      }
+    }
+    // 根类型的直接字段与参数表平齐，只有继续展开的子字段保留树缩进。
+    .@{class-prefix}-technical-plan-schema-children:has(> .@{class-prefix}-technical-plan-schema-column-head) {
+      > .@{class-prefix}-technical-plan-schema-column-head,
+      > .@{class-prefix}-technical-plan-schema-field-group > .@{class-prefix}-technical-plan-schema-node > .@{class-prefix}-technical-plan-schema-field {
+        --schema-indent: 0px;
+      }
+    }
+    .@{class-prefix}-technical-plan-schema-column-head {
+      background: var(--wb-control);
+      font-size: 13px;
+    }
+    .@{class-prefix}-technical-plan-schema-field::after {
+      left: 0;
+      bottom: -1px;
+    }
+    .@{class-prefix}-technical-plan-schema-column-head > span:last-child,
+    .@{class-prefix}-technical-plan-schema-field > .@{class-prefix}-technical-plan-schema-description {
+      padding-right: 14px;
+    }
+    .@{class-prefix}-technical-plan-schema-field > .@{class-prefix}-technical-plan-schema-description {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+}
+
+// 分栏后收窄类型和状态列，给六列参数表的说明留出换行空间。
+@container (min-width: 441px) and (max-width: 760px) {
+  .@{class-prefix}-endpoint-contract .@{class-prefix}-technical-plan-schema-table {
+    --schema-main-columns: minmax(0, 27%) minmax(0, 19%);
+    --schema-column-gap: 8px;
+    --schema-required-column: 32px;
+    --schema-default-column: 44px;
+  }
+}
+
+// 响应体省略必填列，类型占用这部分宽度，让可空和说明与请求体对齐。
+@container (min-width: 441px) {
+  .@{class-prefix}-endpoint-contract .@{class-prefix}-technical-plan-schema-without-required {
+    grid-template-columns: var(--schema-main-columns) repeat(2, var(--schema-required-column)) minmax(0, 1fr);
+    .@{class-prefix}-technical-plan-schema-column-head > span:nth-child(2),
+    .@{class-prefix}-technical-plan-schema-field > .@{class-prefix}-technical-plan-type {
+      grid-column: 2 / span 2;
+    }
+  }
+}
+
+// 宽屏将类型名与标题放在一行，右侧打开对话后自动恢复规划组件的窄栏排版。
+@container artifact-detail (min-width: 700px) {
+  .@{class-prefix}-endpoint-contract .@{class-prefix}-technical-plan-schema-card {
+    --schema-main-columns: minmax(0, 26%) minmax(0, 18%);
+    --schema-required-column: 10%;
+    &:has(> .@{class-prefix}-technical-plan-schema-table > .@{class-prefix}-technical-plan-schema-node > .@{class-prefix}-technical-plan-schema-node-head) {
+      > .@{class-prefix}-technical-plan-schema-heading {
+        grid-area: 1 / 1;
+        place-self: start;
+        z-index: 1;
+      }
+      > .@{class-prefix}-technical-plan-schema-table {
+        grid-area: 1 / 1;
+        > .@{class-prefix}-technical-plan-schema-node > .@{class-prefix}-technical-plan-schema-node-head {
+          padding: 2px 0 14px 94px;
+        }
+      }
+    }
+  }
+}
+
+@container artifact-detail (max-width: 620px) {
+  .@{class-prefix}-endpoint-contract {
+    padding: 14px 16px;
+    .@{class-prefix}-endpoint-contract-nav > span { display: none; }
+    .@{class-prefix}-technical-plan-inspector dl { gap: 8px 12px; }
+  }
+}

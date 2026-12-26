@@ -993,18 +993,27 @@ test('设计稿发送和确认都走普通对话，绑定原页面设计稿，�
   }
 })
 
-test('页面修改由原 Conversation 携带页面上下文识别，正式回退仍等待用户确认', async () => {
+test('页面修改由原 Conversation 携带绑定上下文识别，正式修订仍等待用户确认', () => verifyRevisionHandoff('page'))
+test('契约修改绑定原接口，确认后才转交技术规划', () => verifyRevisionHandoff('api-contract'))
+
+/** 复用真实发送与确认入口，检查两种开发会话的目标和正式修订分支。 */
+async function verifyRevisionHandoff(kind: 'page' | 'api-contract'): Promise<void> {
+  const contract = kind === 'api-contract'
   const savedFetch = globalThis.fetch
   const savedWindow = globalThis.window
   Object.defineProperty(globalThis, 'window', { configurable: true,
     value: Object.assign(new EventTarget(), { devAgentStudio: { agentBaseUrl: 'http://agent.test' } }) })
+  const target = contract
+    ? { type: 'endpoint', apiContractId: 'orders', endpointId: 'list', artifact: 'api-contract' } as const
+    : { type: 'page', pageId: 'orders' } as const
   const identity = { ...buildSessionIdentity(),
-    developmentTarget: { type: 'page', pageId: 'orders', label: '订单' } as const }
-  const requestText = '让这个页面支持导出订单'
+    ...(contract ? { entryKey: 'modification:api-contract:orders' } : {}),
+    developmentTarget: { ...target, label: '订单' } }
+  const requestText = contract ? '增加状态查询参数' : '让这个页面支持导出订单'
   const workflow = { runId: 'page-modification', threadId: identity.threadId, events: [],
     summary: { phase: 'conversation', status: 'requires_user_input', intent: 'formal_revision',
-      request: requestText, target: { type: 'page', pageId: 'orders' },
-      revisionImpact: { interactionId: 'page-impact', formalBranch: 'design_stage_revision' },
+      request: requestText, target,
+      revisionImpact: { interactionId: 'page-impact', formalBranch: contract ? 'workbench_plan_revision' : 'design_stage_revision' },
       clarification: { mode: 'revision_impact_confirmation', status: 'requires_user_input' } },
     state: { workflow_scope: 'conversation' } } as WorkflowRunPayload
   let requests = 0
@@ -1018,9 +1027,15 @@ test('页面修改由原 Conversation 携带页面上下文识别，正式回退
     onApplicationLifecycleChange: () => undefined })
   params.draft = requestText
   params.selectedPageId = 'orders'
+  if (contract) {
+    params.selectedApiContractId = 'unrelated'
+    params.selectedEndpointId = 'other'
+    params.inspectedElementContext = { tagName: 'div', sourcePath: 'frontend/src/Other.tsx', line: 1, column: 3 }
+    params.onStartWorkbenchPlanRevision = async (input) => { transferred = input }
+  }
   params.conversationEnabled = true
   params.inputMode = 'conversation'
-  params.onStartDesignStageRevision = async (input) => { transferred = input }
+  if (!contract) params.onStartDesignStageRevision = async (input) => { transferred = input }
   /** 实际执行原发送与确认入口，避免只检查上下文字段拼装。 */
   function Probe(): ReactElement { runtime = useWorkflowConversation(params); return createElement('div') }
   globalThis.fetch = async (input, init) => {
@@ -1030,7 +1045,14 @@ test('页面修改由原 Conversation 携带页面上下文识别，正式回退
     }
     assert.match(String(input), /\/conversation\/run$/)
     requests++
-    assert.deepEqual(body.forwardedProps.conversation.target, { type: 'page', pageId: 'orders' })
+    assert.deepEqual(body.forwardedProps.conversation.target, target)
+    if (contract) {
+      assert.equal(body.forwardedProps.selectedApiContractId, 'orders')
+      assert.equal(body.forwardedProps.selectedEndpointId, 'list')
+      assert.equal(body.forwardedProps.selectedPageId, undefined)
+      assert.equal(body.forwardedProps.buildExecutionScope, undefined)
+      assert.equal(body.forwardedProps.conversation.elementContext, undefined)
+    }
     assert.equal(body.forwardedProps.pageDevelopment, undefined)
     assert.equal(body.messages.at(-1).content, requestText)
     return sseResponse(body.threadId, body.runId, { workflow })
@@ -1042,7 +1064,7 @@ test('页面修改由原 Conversation 携带页面上下文识别，正式回退
     assert.equal(transferred, undefined, '意图识别后不能自行跳回前序阶段')
     await act(async () => { assert.equal(await runtime.handleSubmitClarification(workflow,
       { revision_impact_confirmation: 'approved' }), true) })
-    assert.deepEqual(transferred, { request: requestText, target: { type: 'page', pageId: 'orders' },
+    assert.deepEqual(transferred, { request: requestText, target,
       impact: workflow.summary.revisionImpact, sourceSessionId: identity.sessionId,
       sourceConversationThreadId: identity.threadId, sourceRunId: workflow.runId })
     assert.equal(requests, 1, '批准后复用原 Planning Runtime 交接，不另发聊天')
@@ -1052,7 +1074,7 @@ test('页面修改由原 Conversation 携带页面上下文识别，正式回退
     Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
     workspaceRecoveryAttachments.invalidate()
   }
-})
+}
 
 test('正式修订确认沿用卡片目标并交给应用 Planning Runtime，不另发聊天请求', async () => {
  for (const branch of ['design_stage_revision', 'workbench_plan_revision']) {

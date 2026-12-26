@@ -6,7 +6,7 @@ import { useRef, useState, type ReactElement } from 'react'
 export default function PageModificationEntry({
   disabledReason, onOpen, subject = '页面'
 }: {
-  subject?: '页面' | '接口'
+  subject?: '页面' | '接口' | '契约'
   disabledReason?: string
   onOpen: () => Promise<void>
 }): ReactElement {
@@ -26,9 +26,11 @@ export default function PageModificationEntry({
       setOpening(false)
     }
   }
+  const contract = subject === '契约'
   return (
-    <Button icon={<EditOutlined />} aria-label={`修改当前${subject}`} loading={opening}
+    <Button icon={<EditOutlined />} type={contract ? 'primary' : 'default'}
+      aria-label={contract ? 'AI 修改契约' : `修改当前${subject}`} loading={opening}
       disabled={Boolean(disabledReason)} title={disabledReason || `在右侧描述当前${subject}的修改要求`}
-      onClick={() => { void open() }}>修改</Button>
+      onClick={() => { void open() }}>{contract ? 'AI 修改契约' : '修改'}</Button>
   )
 }

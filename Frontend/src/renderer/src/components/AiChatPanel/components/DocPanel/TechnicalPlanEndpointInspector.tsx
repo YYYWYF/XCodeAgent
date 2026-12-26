@@ -147,10 +147,13 @@ function BodySchema({
 export function EndpointInspector({
   contract,
   endpoint,
+  overview,
   showAuthentication = true
 }: {
   contract: JsonRecord
   endpoint: JsonRecord
+  /** 开发阶段的单接口详情可替换概述，字段解析和类型树与规划共用。 */
+  overview?: ReactNode
   showAuthentication?: boolean
 }): ReactElement {
   const parameters = recordItems(endpoint.parameters)
@@ -169,25 +172,29 @@ export function EndpointInspector({
   const requestReference = textValue(endpoint.request_schema_ref).trim()
   return (
     <div className={cx('technical-plan-inspector', 'technical-plan-complete-types')}>
-      <div className={cx('technical-plan-inspector-title')}>
-        <span className={cx('technical-plan-method', methodClass(method))}>{method}</span>
-        <strong className={cx('technical-plan-endpoint-name')}>
-          {textValue(endpoint.name, '未命名接口')}
-        </strong>
-        <code>{path}</code>
-      </div>
-      {textValue(endpoint.summary) ? <Text>{textValue(endpoint.summary)}</Text> : null}
-      <dl className={cx('technical-plan-inspector-grid')}>
-        {showAuthentication && <div>
-          <dt>鉴权</dt>
-          <dd>{authenticationLabel(endpoint.authentication || contract.authentication)}</dd>
-        </div>}
-        <div>
-          <dt>错误码</dt>
-          <dd>{errorCodes.length ? errorCodes.join('、') : '未声明'}</dd>
-        </div>
-      </dl>
-      <Text type="secondary">以下为 API 契约类型（JSON Schema），数据库列类型单独定义。</Text>
+      {overview ?? (
+        <>
+          <div className={cx('technical-plan-inspector-title')}>
+            <span className={cx('technical-plan-method', methodClass(method))}>{method}</span>
+            <strong className={cx('technical-plan-endpoint-name')}>
+              {textValue(endpoint.name, '未命名接口')}
+            </strong>
+            <code>{path}</code>
+          </div>
+          {textValue(endpoint.summary) ? <Text>{textValue(endpoint.summary)}</Text> : null}
+          <dl className={cx('technical-plan-inspector-grid')}>
+            {showAuthentication && <div>
+              <dt>鉴权</dt>
+              <dd>{authenticationLabel(endpoint.authentication || contract.authentication)}</dd>
+            </div>}
+            <div>
+              <dt>错误码</dt>
+              <dd>{errorCodes.length ? errorCodes.join('、') : '未声明'}</dd>
+            </div>
+          </dl>
+          <Text type="secondary">以下为 API 契约类型（JSON Schema），数据库列类型单独定义。</Text>
+        </>
+      )}
       {Array.from(parameterGroups, ([location, group]) => {
         const label = parameterLocationLabels[location] ?? `${location} 参数`
         return (

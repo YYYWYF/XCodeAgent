@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { isModificationSession, isPageDesignSession } from '../../../../../shared/modificationSession'
+import { isModificationSession, modificationArtifact, modificationTitle } from '../../../../../shared/modificationSession'
 import type { ChatSessionSummary } from '../../../service/chatSessions'
 import type { AssistantTab } from './useAssistantTabs'
 
@@ -30,8 +30,9 @@ export function useModificationConversations(
       if (!isModificationSession(session) || !target || restoredRef.current.has(session.id)) continue
       const view = target.type === 'page' ? `page:${target.pageId}` : `api:${target.apiContractId}:${target.endpointId}`
       restoredRef.current.set(session.id, view)
+      const artifact = modificationArtifact(session)
       openTab({ type: 'conversation', key: `conversation:${session.id}`,
-        sessionId: session.id, label: isPageDesignSession(session) ? `修改设计稿：${target.label}` : session.title }, view)
+        sessionId: session.id, label: artifact ? modificationTitle(target.label, artifact) : session.title }, view)
     }
   }, [scope, sessions, loading, openTab, closeSessionTabs])
 }

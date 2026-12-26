@@ -28,6 +28,8 @@ def page_artifacts_capabilities() -> dict[str, Any]:
     return {"endpoint": "/page-artifacts/run", "transport": "ag-ui-sse", "actions": ["get", "abandon", "check_prerequisites"],
             "customEventName": "page-artifact", "stateSnapshotKey": "pageArtifact",
             "targets": ["page", "endpoint"], "pageAcceptanceCriteriaFields": ["id", "title"],
+            "endpointContractSummaryField": "overview.endpoint.contractSummary",
+            "endpointContractSummaryFields": ["authentication", "requestFieldCount", "responseFieldCount", "errorCodeCount"],
             "changeDetailsField": "overview.flow.changes", "changeDetailFields": ["label", "before", "after"],
             "pageAcceptanceCriteriaOptionalFields": ["waitingFor", "verificationPage", "result"],
             "taskRetryAdviceAvailableField": "overview.tasks[].retryAdviceAvailable"}

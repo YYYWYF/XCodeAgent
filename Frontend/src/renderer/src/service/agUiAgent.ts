@@ -96,6 +96,7 @@ export type SendWorkflowMessageOptions = {
         type: 'endpoint'
         apiContractId: string
         endpointId: string
+        artifact?: 'api-contract'
       }
   conversationElementContext?: InspectedElementContext
   conversationApprovedPaths?: string[]

@@ -9,6 +9,7 @@ import { Button, Input, Select, Switch, Tag, Tooltip, Typography } from 'antd'
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
+import type { ModificationArtifact } from '../../../../../../shared/modificationSession'
 import type {
   ChatMessageSkill,
   EditorMode,
@@ -43,8 +44,8 @@ type ChatComposerProps = {
   builtinPatchContent?: ReactNode
   copy: ChatCopy[EditorMode]
   debugOnly?: boolean
-  /** 单页设计稿只接收本页的修改意见，不提供工作流调试或技能。 */
-  designFeedback?: boolean
+  /** 设计稿和契约只接收对应产物的修改意见，不提供工作流调试或技能。 */
+  artifactFeedback?: ModificationArtifact
   debugStage?: WorkflowDebugStage
   draft: string
   focusRequest?: number
@@ -69,6 +70,7 @@ type ChatComposerProps = {
   stopping: boolean
   selectedSkills: ChatMessageSkill[]
   workspaceBusy: boolean
+  workspaceBusyHint?: string
   workspaceRoot: string
 }
 
@@ -78,7 +80,7 @@ export default function ChatComposer({
   builtinPatchContent,
   copy,
   debugOnly = false,
-  designFeedback = false,
+  artifactFeedback,
   debugStage = 'development',
   draft,
   focusRequest,
@@ -99,6 +101,7 @@ export default function ChatComposer({
   stopping,
   selectedSkills,
   workspaceBusy,
+  workspaceBusyHint,
   workspaceRoot
 }: ChatComposerProps): ReactElement {
   const inputRef = useRef<TextAreaRef>(null)
@@ -233,8 +236,8 @@ export default function ChatComposer({
               ) : (
                 <TextArea
                   ref={inputRef}
-                  aria-label={designFeedback ? '设计稿修改意见' : `${copy.title}输出内容`}
-                  autoFocus={designFeedback}
+                  aria-label={artifactFeedback === 'api-contract' ? '契约修改意见' : artifactFeedback ? '设计稿修改意见' : `${copy.title}输出内容`}
+                  autoFocus={Boolean(artifactFeedback)}
                   autoSize={{ minRows: 1, maxRows: 6 }}
                   bordered={false}
                   disabled={inputDisabled}
@@ -243,7 +246,7 @@ export default function ChatComposer({
                   onChange={(event) => onDraftChange(event.target.value)}
                   onKeyDown={handleInputKeyDown}
                   onPressEnter={(event) => {
-                    if (designFeedback && event.nativeEvent.isComposing) return
+                    if (artifactFeedback && event.nativeEvent.isComposing) return
                     if (!event.shiftKey) {
                       event.preventDefault()
                       handleSend()
@@ -368,7 +371,7 @@ export default function ChatComposer({
           <div className={cx('ai-chat-composer-footer')}>
             {debugOnly ? (
               <Text className={cx('workflow-debug-resume-label')}>选择要重新开始执行的节点</Text>
-            ) : designFeedback ? null : (
+            ) : artifactFeedback ? null : (
               <div className={cx('composer-toolbar')}>
                 <ResourceSkillMenu
                   disabled={loading || workspaceBusy || inputDisabled}
@@ -409,7 +412,7 @@ export default function ChatComposer({
             )}
             {workspaceBusy && !(debugOnly && loading) && (
               <Text className={cx('workspace-busy-label')} type="warning">
-                其他会话正在执行
+                {workspaceBusyHint || '其他会话正在执行'}
               </Text>
             )}
             {!workspaceBusy && sendDisabled && sendDisabledHint && (
@@ -431,7 +434,7 @@ export default function ChatComposer({
               {showScopeConfirmationToggle && !debugEnabled && (
                 <Tooltip
                   overlayClassName={cx('composer-tool-tooltip')}
-                  title={designFeedback ? '开启后先确认修改要求，再调整当前页面的设计稿。'
+                  title={artifactFeedback === 'ui-design' ? '开启后先确认修改要求，再调整当前页面的设计稿。'
                     : '开启后会先整理澄清后的需求和修改范围，确认后才开始改代码；关闭时只在需求不明确时追问。'}
                 >
                   <label className={cx('composer-scope-confirmation')}>
@@ -442,7 +445,7 @@ export default function ChatComposer({
                       onChange={setConfirmScopeBeforeExecution}
                       size="small"
                     />
-                    <Text>{designFeedback ? '先确认再改稿' : '先澄清后开发'}</Text>
+                    <Text>{artifactFeedback === 'ui-design' ? '先确认再改稿' : '先澄清后开发'}</Text>
                   </label>
                 </Tooltip>
               )}
@@ -461,13 +464,13 @@ export default function ChatComposer({
                 />
               ) : (
                 <Button
-                  aria-label={designFeedback ? '提交修改' : debugEnabled ? '从指定节点执行' : '发送给 Workflow'}
+                  aria-label={artifactFeedback ? '提交修改' : debugEnabled ? '从指定节点执行' : '发送给 Workflow'}
                   className={cx('composer-send-button')}
                   disabled={!canSend || workspaceBusy || submitDisabled || (debugOnly && loading)}
                   icon={<SendOutlined />}
                   onClick={handleSend}
                   shape="circle"
-                  title={designFeedback ? '提交修改' : debugEnabled ? '从指定节点执行' : '发送给 Workflow'}
+                  title={artifactFeedback ? '提交修改' : debugEnabled ? '从指定节点执行' : '发送给 Workflow'}
                   type="primary"
                 />
               )}

@@ -18,6 +18,7 @@ from app.graph.direct_modification_workflow import (
     direct_next_node_name,
 )
 from app.graph.nodes.page_design_modification import is_page_design_target
+from app.graph.nodes.api_contract_modification import is_api_contract_target
 from app.protocols.ag_ui_action_stream import (
     AgUiActionProgress,
     AgUiActionResult,
@@ -114,7 +115,7 @@ class DirectModificationTarget(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     type: Literal["page", "endpoint"]
-    artifact: Literal["ui-design"] | None = None
+    artifact: Literal["ui-design", "api-contract"] | None = None
     page_id: str | None = Field(default=None, alias="pageId", max_length=512)
     api_contract_id: str | None = Field(
         default=None,
@@ -129,8 +130,10 @@ class DirectModificationTarget(BaseModel):
 
         if self.type == "page" and not str(self.page_id or "").strip():
             raise ValueError("页面目标必须提供 pageId。")
-        if self.artifact and (self.type != "page" or self.endpoint_id or self.api_contract_id):
+        if self.artifact == "ui-design" and (self.type != "page" or self.endpoint_id or self.api_contract_id):
             raise ValueError("设计稿只能绑定单个页面。")
+        if self.artifact == "api-contract" and (self.type != "endpoint" or self.page_id is not None):
+            raise ValueError("API 契约只能绑定单个接口。")
         if self.type == "endpoint" and (
             not str(self.api_contract_id or "").strip()
             or not str(self.endpoint_id or "").strip()
@@ -221,6 +224,13 @@ class DirectModificationInput(BaseModel):
     config_request_id: str | None = Field(default=None, alias="configRequestId", min_length=8, max_length=128)
     config_decision: str | None = Field(default=None, alias="configDecision")
 
+    @model_validator(mode="after")
+    def validate_contract_context(self) -> "DirectModificationInput":
+        """开发契约对话不接受页面元素定位或源码写入授权。"""
+        if self.target and self.target.artifact == "api-contract" and (self.element_context or self.approved_paths):
+            raise ValueError("API 契约对话不能附带页面元素或代码路径。")
+        return self
+
 
 def conversation_capabilities() -> dict[str, Any]:
     """发布自由对话 Graph 的 AG-UI 能力元数据。"""
@@ -283,6 +293,7 @@ def conversation_capabilities() -> dict[str, Any]:
         "target": {
             "optional": True,
             "pageArtifacts": ["ui-design"],
+            "endpointArtifacts": ["api-contract"],
             "types": {
                 "page": ["pageId"],
                 "endpoint": ["apiContractId", "endpointId"],
@@ -444,6 +455,8 @@ def _direct_confirmation_continuation(
         if request.target is not None
         else {}
     )
+    if is_api_contract_target(saved_target) or is_api_contract_target(supplied_target):
+        raise ValueError("API 契约修改必须通过正式修订确认，不能确认代码修改。")
     if supplied_target and (saved_target or is_page_design_target(supplied_target)) and saved_target != supplied_target:
         raise ValueError("确认动作与原始页面或接口目标不匹配。")
     target = saved_target or supplied_target

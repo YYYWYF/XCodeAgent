@@ -77,6 +77,12 @@ export type EndpointArtifactOverview = Omit<PageArtifactOverview, 'page' | 'endp
     method: string
     path: string
     summary: string
+    contractSummary: {
+      authentication: { required: boolean }
+      requestFieldCount: number
+      responseFieldCount: number
+      errorCodeCount: number
+    } | null
   }
 }
 export type ArtifactDevelopmentTarget =

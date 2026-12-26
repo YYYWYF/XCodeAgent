@@ -77,13 +77,22 @@ def _direct_modification_classifier_prompt(
 
     target = (workspace_snapshot or {}).get("currentTarget")
     # 同一意图分类器只判断用户要做什么，写入哪种产物由会话绑定的目标决定。
-    design_notice = (
+    artifact_notice = (
         "当前对象是 currentTarget.pageId 对应页面的 UI 设计稿，页名以 currentTarget.pageName 为准。这里的 implementation_fix "
         "仅表示修改这张设计稿，不修改应用源码。比如‘我想把背景改成红色’属于本页设计稿调整。"
         "澄清和确认内容应写明本页设计稿，candidatePaths 必须为空。"
         "若明确要求改应用源码，请提示在‘修改页面’中操作。业务或契约变化仍走 formal_revision。\n\n"
         if isinstance(target, dict) and target.get("artifact") == "ui-design" else ""
     )
+    if isinstance(target, dict) and target.get("artifact") == "api-contract":
+        artifact_notice = (
+            "当前对象是 currentTarget.apiContractId 和 endpointId 唯一确定的已确认 API 契约。"
+            "按 currentTarget 中的名称、方法、路径和字段理解指代，回答或澄清时只讨论这个接口。"
+            "修改参数、请求体、响应字段、错误码或契约说明属于 formal_revision，"
+            "选 technical_contract_change / workbench_plan_revision / technical-plan，理由写明接口和变更。"
+            "只询问现有契约时选 workspace_question。不得选 implementation_fix，candidatePaths 必须为空。"
+            "若明确只想改实现代码，请提示从接口概览的「修改」进入。\n\n"
+        )
     frontend_only_notice = (
         "Engineering Mode Constraint: This application is FRONTEND-ONLY (only frontend/ exists; "
         "there is NO local backend/ directory; APIs proxy to an external backend configured via "
@@ -220,7 +229,7 @@ def _direct_modification_classifier_prompt(
         '"clarifiedRequirements":[],'
         '"candidatePaths":["precise/relative/path"],'
         '"affectedArtifactKeys":[],"affectedResourceKeys":[],"questions":[]}\n\n'
-        f"{design_notice}"
+        f"{artifact_notice}"
         f"Bounded workspace scan context:\n{_workspace_routing_context(workspace_snapshot)}\n\n"
         f"Bounded quick-chat summary:\n{conversation_summary or '(empty)'}\n\n"
         f"Current user request:\n{user_request}"

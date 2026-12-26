@@ -4,7 +4,7 @@ import type { SessionHistoryPage } from '../../../../../shared/sessionHistory'
 import { useSessionHistory } from './useSessionHistory'
 import { MISSING_RESTORE_SESSION_MESSAGE } from '../../../pages/workbenchEntryMessages'
 import { enqueueSessionSave } from './sessionSaveQueue'
-import { isModificationSession, isPageDesignSession, MODIFICATION_SESSION_PREFIX, PAGE_DESIGN_SESSION_PREFIX } from '../../../../../shared/modificationSession'
+import { isModificationSession, modificationArtifact, modificationTitle, MODIFICATION_SESSION_PREFIX, type ModificationArtifact } from '../../../../../shared/modificationSession'
 import { useWorkbenchPhase } from '../../../context'
 import { reachedPhaseFromSessions } from '../../../workbenchPhaseNavigation'
 import { AgUiChatSession } from '../../../service/agUiAgent'
@@ -116,7 +116,7 @@ type UseChatSessionsResult = {
   discardPreparedSession: (identity: SessionIdentity) => Promise<void>
   ensureActiveSession: () => Promise<SessionIdentity>
   ensureDevelopmentSession: (target: ChatSessionDevelopmentTarget) => Promise<SessionIdentity>
-  ensureModificationSession: (target: ChatSessionDevelopmentTarget, artifact?: 'ui-design') => Promise<SessionIdentity>
+  ensureModificationSession: (target: ChatSessionDevelopmentTarget, artifact?: ModificationArtifact) => Promise<SessionIdentity>
   prepareElementModificationSession: (iteration: string, view: string) => Promise<string>
   ensurePlanningSession: (
     threadId: string,
@@ -563,7 +563,7 @@ export function useChatSessions({
     if (workbenchPhase !== 'development') {
       throw new Error('页面/API 开发目标只能创建在 DEVELOPMENT 会话中。')
     }
-    if (activeSession && !isPageDesignSession(activeSession) && sameDevelopmentTarget(activeSession.developmentTarget, target)) {
+    if (activeSession && !modificationArtifact(activeSession) && sameDevelopmentTarget(activeSession.developmentTarget, target)) {
       ensureAgent(activeSession)
       return activeSession
     }
@@ -583,19 +583,21 @@ export function useChatSessions({
   }
 
   /** 修改入口只复用本产物的修改对话，不接管已有开发历史。 */
-  const ensureModificationSession = async (target: ChatSessionDevelopmentTarget, artifact?: 'ui-design'): Promise<SessionIdentity> => {
-    const design = artifact === 'ui-design'
-    if (design && target.type !== 'page') throw new Error('修改设计稿需要指定页面。')
+  const ensureModificationSession = async (target: ChatSessionDevelopmentTarget, artifact?: ModificationArtifact): Promise<SessionIdentity> => {
+    if (artifact === 'ui-design' && target.type !== 'page') throw new Error('修改设计稿需要指定页面。')
+    if (artifact === 'api-contract' && (workbenchPhase !== 'development' || target.type !== 'endpoint')) {
+      throw new Error('请从开发阶段的接口契约打开修改对话。')
+    }
     const existing = sessionSummariesRef.current[editorMode].find((session) =>
-      isModificationSession(session) && isPageDesignSession(session) === design &&
+      isModificationSession(session) && modificationArtifact(session) === artifact &&
       sameDevelopmentTarget(session.developmentTarget, target))
     if (existing) {
       await openChatSession(editorMode, existing.id, 'development')
       return loadChatSessionIdentity(editorMode, existing.id)
     }
     return createNewSession({ workbenchPhase: 'development', developmentTarget: target,
-      entryKey: `${design ? PAGE_DESIGN_SESSION_PREFIX : MODIFICATION_SESSION_PREFIX}${crypto.randomUUID()}`,
-      title: design ? `修改设计稿：${target.label}` : `修改：${target.label}` })
+      entryKey: `${MODIFICATION_SESSION_PREFIX}${artifact ? artifact + ':' : ''}${crypto.randomUUID()}`,
+      title: modificationTitle(target.label, artifact) })
   }
 
   /** 元素修改独立于页面和接口的修改会话，交给右侧标签激活，避免异步创建时抢走焦点。 */

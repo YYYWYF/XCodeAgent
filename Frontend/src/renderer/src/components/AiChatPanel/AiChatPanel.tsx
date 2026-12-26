@@ -185,7 +185,7 @@ import {
 import { useChatSessions } from './hooks/useChatSessions'
 import { useModificationConversations } from './hooks/useModificationConversations'
 import { useElementModification } from './hooks/useElementModification'
-import { isModificationSession, isPageDesignSession } from '../../../../shared/modificationSession'
+import { isModificationSession, modificationArtifact, modificationTitle } from '../../../../shared/modificationSession'
 import { confirmWorkspaceAction } from '../workspaceDialogs'
 import { useDevelopmentArtifactDetail } from './hooks/useDevelopmentArtifactDetail'
 import { useCodeReviewReportPanel } from './hooks/useCodeReviewReportPanel'
@@ -3211,12 +3211,12 @@ export default function AiChatPanel({
       : artifactOutlineProps.selectedEntityId ? `entity:${artifactOutlineProps.selectedEntityId}`
         : artifactOutlineProps.selectedDocumentKey ? `document:${artifactOutlineProps.selectedDocumentKey}`
           : 'application'
-  const designConversation = workspaceOnLeft && isPageDesignSession(activeSession)
+  const artifactFeedback = workspaceOnLeft ? modificationArtifact(activeSession) : undefined
   const conversationTab: ConversationTab = {
     type: 'conversation', key: activeSessionId ? `conversation:${activeSessionId}` : 'conversation-draft',
     sessionId: activeSessionId,
-    label: designConversation && activeSession?.developmentTarget
-      ? `修改设计稿：${activeSession.developmentTarget.label}`
+    label: artifactFeedback && activeSession?.developmentTarget
+      ? modificationTitle(activeSession.developmentTarget.label, artifactFeedback)
       : assistantConversationLabel(messages, sessions.find((session) => session.id === activeSessionId)?.title || '新会话')
   }
   const assistantScope = JSON.stringify([application.id, workspaceRoot, iterationToken])
@@ -3226,7 +3226,7 @@ export default function AiChatPanel({
   const pageDesign = usePageDesign({
     scope: assistantScope, workspaceRoot, pages: displayedPlanningPages,
     selectedPageId: workspaceOnLeft ? artifactOutlineProps.selectedPageId : undefined,
-    editing: designConversation && assistantTabs.activeTab?.key === conversationTab.key,
+    editing: artifactFeedback === 'ui-design' && assistantTabs.activeTab?.key === conversationTab.key,
     onModify: (pageId, label) => openPageModification(pageId, label, 'ui-design')
   })
   // 没有标签时复用工作区全宽布局，只收起显示区域，不改变原有分栏设置。
@@ -4500,7 +4500,7 @@ export default function AiChatPanel({
     setGeneratingDetailTargetKey('')
     setActiveDetailTarget({ type: 'page', pageId })
     assistantTabs.openTab({ type: 'conversation', key: `conversation:${identity.sessionId}`,
-      sessionId: identity.sessionId, label: artifact ? `修改设计稿：${label}` : `修改：${label}` }, `page:${pageId}`)
+      sessionId: identity.sessionId, label: modificationTitle(label, artifact) }, `page:${pageId}`)
     setRightPanelLayout('split')
     setPageModificationFocusRequest((value) => value + 1)
   }
@@ -4514,15 +4514,17 @@ export default function AiChatPanel({
   }
 
   /** 打开接口修改对话，不自动发送或替用户确认正式修改。 */
-  const openEndpointModification = async (target: { apiContractId: string; endpointId: string }, label: string): Promise<void> => {
+  const openEndpointModification = async (
+    target: { apiContractId: string; endpointId: string }, label: string, artifact?: 'api-contract'
+  ): Promise<void> => {
     if (sessionCreationDisabled) throw new Error(sessionCreationDisabledReason)
-    const identity = await ensureModificationSession({ type: 'endpoint', ...target, label })
+    const identity = await ensureModificationSession({ type: 'endpoint', ...target, label }, artifact)
     setActiveView('chat')
     setInteractingDetailTargetKey('')
     setGeneratingDetailTargetKey('')
     setActiveDetailTarget({ type: 'endpoint', ...target, endpointKey: `${target.apiContractId}:${target.endpointId}`, label })
     assistantTabs.openTab({ type: 'conversation', key: `conversation:${identity.sessionId}`,
-      sessionId: identity.sessionId, label: `修改：${label}` }, `api:${target.apiContractId}:${target.endpointId}`)
+      sessionId: identity.sessionId, label: modificationTitle(label, artifact) }, `api:${target.apiContractId}:${target.endpointId}`)
     setRightPanelLayout('split')
     setPageModificationFocusRequest((value) => value + 1)
   }
@@ -4558,7 +4560,7 @@ export default function AiChatPanel({
       if (session && isModificationSession(session)) await handleDeleteSession(session.id)
       const next = assistantTabs.closeTab(key)
       // 从全屏改稿关闭最后一个标签时恢复左侧工作区，避免两侧同时隐藏。
-      if (!next && isPageDesignSession(session) && rightPanelLayout === 'hidden') setRightPanelLayout('split')
+      if (!next && modificationArtifact(session) && rightPanelLayout === 'hidden') setRightPanelLayout('split')
       activateAssistantTab(next)
     }
     const running = session && (displayedSessionRunStates[session.id] || sessionExecutions.some((entry) =>
@@ -5703,7 +5705,7 @@ export default function AiChatPanel({
                 onOpenPendingDagConfirmation={handleOpenPendingDagConfirmation}
                 // 开发空会话只展示页面/API 需求说明，不添加示例快捷入口。
                 emptyContent={activeWorkbenchPhase === 'development'
-                  ? <DevelopmentRequestGuide frontendOnly={isFrontendOnly} designFeedback={designConversation} /> : !isApplicationPlanningPhase ? <></> : undefined}
+                  ? <DevelopmentRequestGuide frontendOnly={isFrontendOnly} artifactFeedback={artifactFeedback} /> : !isApplicationPlanningPhase ? <></> : undefined}
                 error={isApplicationPlanningPhase ? planningError : error}
                 key={isDesignPhase ? JSON.stringify([activeSession?.key || draftKey, designArtifactKey(designArtifactView.selection)])
                   : activeSession?.key || draftKey}
@@ -5911,8 +5913,8 @@ export default function AiChatPanel({
               ) : (
                 <>
                   <ChatComposer
-                    key={designConversation ? 'page-design' : 'default'}
-                    designFeedback={designConversation}
+                    key={artifactFeedback || 'default'}
+                    artifactFeedback={artifactFeedback}
                     activeWorkflow={activeWorkflow}
                     builtinPatchContent={builtinPatchContent}
                     copy={copy}
@@ -5932,14 +5934,15 @@ export default function AiChatPanel({
                           ? 'technical_planning'
                           : workflowResumeNode(activeWorkflow, scopedExecution?.phase)
                     }
-                    inspectedElementContext={designConversation ? undefined : inspectedElementContext}
+                    inspectedElementContext={artifactFeedback ? undefined : inspectedElementContext}
                     inputDisabled={acceptanceInputDisabled}
                     loading={currentGenerationLoading}
                     onDraftChange={setComposerDraft}
                     onInspectedElementContextClear={() => setInspectedElementContext(undefined)}
                     onSelectedSkillsChange={(value) => setSelectedSkillsByKey(draftKey, value)}
                     placeholder={
-                      designConversation ? '描述这个页面的设计稿需要调整的内容…' : acceptanceInputDisabled
+                      artifactFeedback === 'api-contract' ? '描述这个接口的契约需要调整的内容…'
+                      : artifactFeedback === 'ui-design' ? '描述这个页面的设计稿需要调整的内容…' : acceptanceInputDisabled
                         ? '验收阶段不可发送消息'
                         : isTechnicalPlanningPhase
                           ? '可以询问方案或提出修改意见，输入 @ 指定要执行的节点…'
@@ -5948,6 +5951,7 @@ export default function AiChatPanel({
                             : undefined
                     }
                     showScopeConfirmationToggle={
+                      artifactFeedback !== 'api-contract' &&
                       !acceptanceInputDisabled &&
                       !productConversationAvailable &&
                       !isApplicationPlanningPhase
@@ -5994,6 +5998,8 @@ export default function AiChatPanel({
                     stopping={stopping}
                     selectedSkills={selectedSkills}
                     workspaceBusy={workflowInputLocked}
+                    workspaceBusyHint={artifactFeedback === 'api-contract' && pendingPlanActionable
+                      ? '请先处理待确认的任务计划' : undefined}
                     workspaceRoot={workspaceRoot}
                   />
                   {!entityDesignChatActive &&
@@ -6212,6 +6218,7 @@ export default function AiChatPanel({
               onModifyPage={openPageModification}
               onConfirmEndpointPlan={openEndpointTaskPlan}
               onModifyEndpoint={openEndpointModification}
+              onModifyContract={workspaceOnLeft ? (target, label) => openEndpointModification(target, label, 'api-contract') : undefined}
               onShowEndpointDetails={openEndpointTaskDetails}
               onDebugEndpoint={(target) => openInternalDebugTab(JSON.stringify([target.apiContractId, target.endpointId]))}
               generationDetailsDisabledReason={generationDetailsDisabledReason}

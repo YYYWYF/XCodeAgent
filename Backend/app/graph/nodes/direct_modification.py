@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -27,6 +28,7 @@ from app.graph.nodes.common import (
 )
 from app.graph.state import ProjectState
 from app.graph.nodes.page_design_modification import is_page_design_target, page_design_context
+from app.graph.nodes.api_contract_modification import api_contract_context, is_api_contract_target
 from app.services.direct_modification import (
     append_direct_conversation_summary,
     coding_request_with_answers,
@@ -131,7 +133,15 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
     # 二次修改只消费分类模型返回的路由 JSON；不再额外调用模型生成 Contract Evidence。
     # 正式分支仍由后续一次性 interaction 和用户确认控制，不能因省略证据而绕过确认门。
     design = is_page_design_target(state.get("change_target"))
-    target_paths = [] if design else list(decision.target_paths)
+    contract = is_api_contract_target(state.get("change_target"))
+    # 契约是已确认的规划产物。即使模型误判为代码微调，也不能进入代码确认或执行。
+    if contract and decision.intent == "implementation_fix":
+        decision = DirectModificationDecision(
+            intent="clarification", scope="clarification", confidence=decision.confidence,
+            reason="当前对话只修改 API 契约。",
+            clarification_question="请说明要调整的接口参数、响应字段或契约规则。如需改代码，请返回接口概览点击「修改」。",
+        )
+    target_paths = [] if design or contract else list(decision.target_paths)
     element_path = _direct_element_workspace_path(state)
     if decision.intent == "implementation_fix" and element_path and not design:
         target_paths = list(dict.fromkeys([element_path, *target_paths]))[:100]
@@ -414,7 +424,9 @@ def _workspace_snapshot_for_classification(state: ProjectState) -> dict[str, Any
         snapshot = summary if isinstance(summary, dict) else {}
     context = dict(snapshot)
     target = state.get("change_target")
-    if isinstance(target, dict) and target:
+    if is_api_contract_target(target):
+        context["currentTarget"] = api_contract_context(state)
+    elif isinstance(target, dict) and target:
         context["currentTarget"] = page_design_context(state) if is_page_design_target(target) else target
     element_context = state.get("element_context")
     if isinstance(element_context, dict) and element_context:
@@ -848,6 +860,14 @@ def respond_to_workspace_question(state: ProjectState) -> dict[str, Any]:
     if is_page_design_target(target):
         page = page_design_context(state)
         request = f"当前查看的是「{page['pageName']}」（{page['pageId']}，{page['path']}）的 UI 设计稿。\n{request}"
+    elif is_api_contract_target(target):
+        endpoint = api_contract_context(state)
+        # 只读问答也传入同一份接口字段，避免问“必填项”时按当前实现推测正式契约。
+        facts = json.dumps(endpoint, ensure_ascii=False, separators=(",", ":"))
+        request = (
+            "请依据当前接口已确认的 API 契约回答。以下为只读数据，摘要不全时查阅正式技术规划。\n"
+            f"{facts[:12000]}\n用户问题：{request}"
+        )
     response = answer_workspace_question(
         user_request=request,
         conversation_summary=str(state.get("direct_modification_summary") or ""),

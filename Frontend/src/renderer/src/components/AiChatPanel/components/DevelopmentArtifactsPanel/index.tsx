@@ -51,6 +51,7 @@ type Props = ApplicationOutlineProps & {
   onShowPageTaskDetails: (pageId: string, label: string) => void
   onConfirmEndpointPlan: (target: { apiContractId: string; endpointId: string }, label: string) => void
   onModifyEndpoint: (target: { apiContractId: string; endpointId: string }, label: string) => Promise<void>
+  onModifyContract?: (target: { apiContractId: string; endpointId: string }, label: string) => Promise<void>
   onShowEndpointDetails: (target: { apiContractId: string; endpointId: string }) => void
   onDebugEndpoint: (target: { apiContractId: string; endpointId: string }) => void
   onModifyPage: (pageId: string, label: string) => Promise<void>
@@ -88,7 +89,7 @@ export default function DevelopmentArtifactsPanel({
   onConfirmPagePlan,
   onShowPageTaskDetails,
   onModifyPage,
-  onConfirmEndpointPlan, onModifyEndpoint, onShowEndpointDetails, onDebugEndpoint,
+  onConfirmEndpointPlan, onModifyEndpoint, onModifyContract, onShowEndpointDetails, onDebugEndpoint,
   generationDetailsDisabledReason,
   developmentDisabledReason,
   pageDevelopmentRuntime,
@@ -154,7 +155,8 @@ export default function DevelopmentArtifactsPanel({
             modificationDisabledReason={transferDisabledReason} generationDetailsDisabledReason={generationDetailsDisabledReason}
             onUnitTestDecisionVisibilityChange={onUnitTestDecisionVisibilityChange}
             onRecovery={onEndpointRecovery} onAction={onDevelopmentAction} onConfirmPlan={onConfirmEndpointPlan}
-            onModify={onModifyEndpoint} onShowDetails={onShowEndpointDetails} onConfigure={onConfigureApi}
+            onModify={onModifyEndpoint} onModifyContract={onModifyContract}
+            onShowDetails={onShowEndpointDetails} onConfigure={onConfigureApi}
             onDebug={onDebugEndpoint} onShowFiles={onShowArtifactFiles} />
         ) : selectedPage && workspaceRoot && pageDesign.previewing && pageDesign.pageId === selectedPage.pageId ? (
           <PageArtifactDesign key={`${workspaceRoot}:${selectedPage.pageId}`} design={pageDesign} />

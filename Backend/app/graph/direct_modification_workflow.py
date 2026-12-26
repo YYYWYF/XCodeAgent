@@ -19,6 +19,7 @@ from app.graph.nodes.direct_modification import (
 from app.graph.nodes.workspace_inspection import scan_workspace_code
 from app.graph.nodes.direct_repair import direct_modification_repair
 from app.graph.nodes.page_design_modification import adjust_page_design, is_page_design_target
+from app.graph.nodes.api_contract_modification import is_api_contract_target
 from app.graph.state import ProjectState
 from app.persistence.checkpoints import workflow_checkpoint_db_path, workflow_checkpointer
 from app.services.workflow_reentry import SYNTHETIC_WORKFLOW_ENTRY_NODE, workflow_entry
@@ -62,6 +63,9 @@ def _route_classification(
         return "respond_conversation"
     if intent == "workspace_question":
         return "answer_workspace"
+    if is_api_contract_target(state.get("change_target")):
+        # 契约会话没有直接写代码的分支，正式修订沿现有确认门交接。
+        return "finalize"
     if intent == "implementation_fix" and is_page_design_target(state.get("change_target")):
         return "adjust_page_design"
     if (

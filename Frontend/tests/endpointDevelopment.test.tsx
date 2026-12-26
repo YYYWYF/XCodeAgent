@@ -14,7 +14,8 @@ import type { WorkflowRunPayload } from '../src/renderer/src/typings'
 
 const target = { apiContractId: 'articles', endpointId: 'list' }
 const overview = {
-  endpoint: { ...target, name: '查询文章', contractName: '文章', method: 'GET', path: '/api/articles', summary: '查询文章列表' },
+  endpoint: { ...target, name: '查询文章', contractName: '文章', method: 'GET', path: '/api/articles', summary: '查询文章列表',
+    contractSummary: { authentication: { required: false }, requestFieldCount: 1, responseFieldCount: 1, errorCodeCount: 1 } },
   tasks: [], files: [], issues: {}, taskPlanAvailable: false,
   flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' } as const
 }
@@ -27,8 +28,18 @@ function mockStream(calls: unknown[], result: unknown = overview): typeof fetch 
     }
     calls.push(request.forwardedProps)
     const mapping = String(url).includes('endpoint-designs')
-    const key = mapping ? 'endpointDesigns' : 'pageArtifact'
-    const payload = mapping ? {
+    const plan = request.forwardedProps.technicalPlanDocument
+    const key = plan ? 'technicalPlanDocument' : mapping ? 'endpointDesigns' : 'pageArtifact'
+    const payload = plan ? {
+      status: 'completed', sourceSha256: 'confirmed', technicalPlan: { api_contracts: [
+        { id: 'other', endpoints: [{ id: 'list', name: '其他分组接口' }] },
+        { id: 'articles', name: '文章', authentication: { required: false },
+          endpoints: [{ ...overview.endpoint, id: 'list', error_codes: ['INVALID_PAGE'],
+            parameters: [{ name: 'pageNo', in: 'query', schema: { type: 'integer' } }],
+            response_schema_ref: 'ListResponse' }],
+          schemas: { ListResponse: { type: 'object', properties: { articleTitle: { type: 'string' } } } } }
+      ] }
+    } : mapping ? {
       schemaVersion: 1, threadId: request.threadId, runId: request.runId, status: 'completed',
       detail: { ...target, status: 'confirmed', design: {
         implementationDescription: '返回全部文章的编号和标题。', databaseOperation: 'select', requestMappings: [], responseMappings: []
@@ -81,6 +92,7 @@ test('API 功能来自真实映射，两个入口是标题按钮，开发和确�
       .find((node) => node.children.some((child) => typeof child === 'object' && child && child.children.includes(label)))!
     const text = JSON.stringify(mounted!.toJSON())
     assert.match(text, /返回全部文章的编号和标题。/)
+    assert.doesNotMatch(text, /查看完整 API 契约|接口摘要/)
     const badge = mounted!.root.findAllByType('span').find((node) =>
       String(node.props.className || '').includes('workbench-change-badge'))
     // 待确认只显示静态待办图标和文字。
@@ -122,6 +134,58 @@ test('API 功能来自真实映射，两个入口是标题按钮，开发和确�
     assert.equal(button('开始修改').findAllByProps({ role: 'img' }).length, 0)
     await act(async () => { button('开始修改').props.onClick() })
     assert.deepEqual(actions.at(-1), { ...target, action: 'redevelop' })
+  } finally {
+    await act(async () => mounted?.unmount())
+    globalThis.fetch = originalFetch
+    restoreDom()
+  }
+})
+
+test('开发阶段从接口用途和字段摘要进入完整契约，修改契约与实现分开，返回保留原概览', async () => {
+  const restoreDom = installRendererDom()
+  const originalFetch = globalThis.fetch
+  const requests: unknown[] = []
+  const opened: unknown[] = []
+  let mounted: ReactTestRenderer | undefined
+  try {
+    globalThis.fetch = mockStream(requests)
+    await act(async () => { mounted = create(createElement(EndpointArtifactOverview, {
+      workspaceRoot: '/workspace', target, onAction: async () => false,
+      onModify: async () => { opened.push('code') },
+      onModifyContract: async (next, label) => { opened.push([next, label]) },
+      onConfirmPlan: () => undefined, onDebug: () => undefined, onShowDetails: () => undefined,
+      onShowFiles: () => undefined, onConfigure: () => undefined
+    })) })
+    /** 通过实际按钮操作下钻，检查每一步发起的请求。 */
+    const click = async (label: string) => {
+      const button = mounted!.root.findAllByType('button').find((item) =>
+        item.children.some((child) => typeof child === 'string' ? child === label : child.children.includes(label)))!
+      await act(async () => { button.props.onClick() })
+    }
+    const summary = mounted!.root.findByProps({ 'aria-label': '接口摘要' })
+    assert.deepEqual(summary.findByType('p').children, ['查询文章列表'])
+    assert.deepEqual(summary.findAllByType('span').map((node) =>
+      node.children.filter((child) => typeof child === 'string').join('')).filter(Boolean),
+    ['无需认证', '请求字段 1', '响应字段 1', '错误码 1'])
+    assert.equal(summary.findByType('button').children[0], '查看完整 API 契约')
+    assert.match(summary.findByType('button').props.className, /page-artifact-text-link/)
+    const firstPage = JSON.stringify(mounted!.toJSON())
+    assert.equal(firstPage.match(/查看完整 API 契约/g)?.length, 1)
+    assert.doesNotMatch(firstPage, /查看 API 契约|API 功能|AI 修改契约|articleTitle|返回全部文章的编号和标题/)
+    assert.equal(requests.length, 1)
+    await click('查看完整 API 契约')
+    assert.deepEqual((requests[1] as any).technicalPlanDocument, { action: 'read', workspaceRoot: '/workspace', confirmed: true })
+    const detail = JSON.stringify(mounted!.toJSON())
+    assert.match(detail, /接口概述.*无需认证.*INVALID_PAGE.*查询参数.*pageNo.*响应体.*articleTitle/)
+    assert.doesNotMatch(detail, /其他分组接口|打开字段映射|开发任务|请求体/)
+    assert.deepEqual(opened, [])
+    await click('AI 修改契约')
+    assert.deepEqual(opened, [[target, '查询文章']])
+    await click('返回接口')
+    assert.equal(mounted!.root.findByProps({ 'aria-label': '接口摘要' }).findByType('button').children[0], '查看完整 API 契约')
+    await click('修改')
+    assert.equal(opened.at(-1), 'code')
+    assert.equal(requests.length, 2)
   } finally {
     await act(async () => mounted?.unmount())
     globalThis.fetch = originalFetch

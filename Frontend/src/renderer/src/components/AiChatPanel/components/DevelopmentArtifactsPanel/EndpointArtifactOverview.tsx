@@ -1,5 +1,8 @@
 import { Alert, Button, Spin, Tag, message } from 'antd'
-import { ApiOutlined, ArrowUpOutlined, FileTextOutlined, PlayCircleOutlined } from '@ant-design/icons'
+import {
+  ApiOutlined, ArrowUpOutlined, CodeOutlined, FileTextOutlined, PlayCircleOutlined,
+  RightOutlined, SafetyOutlined, SwapOutlined
+} from '@ant-design/icons'
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { PageDevelopmentRequest, PageDevelopmentRuntime } from '../../../../service/pageArtifacts'
 import { cx } from '../../../../utils'
@@ -7,14 +10,17 @@ import { useEndpointArtifactOverview } from '../../hooks/usePageArtifactOverview
 import { useEndpointDesignDetail } from '../../hooks/useEndpointDesignDetail'
 import type { EndpointRecoveryReporter } from '../../hooks/useEndpointDesignRecovery'
 import { endpointDesignSummary } from '../EndpointDesignResult/endpointDesignResultModel'
+import { authenticationLabel } from '../DocPanel/TechnicalPlanDocPanelData'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import PageDevelopmentFlow from './PageDevelopmentFlow'
 import PageModificationEntry from './PageModificationEntry'
+import EndpointContract from './EndpointContract'
 import { developmentBadgeFlow, developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 import PageArtifactTasks from './PageArtifactTasks'
 import PageArtifactFiles from './PageArtifactFiles'
 import './PageArtifactOverview.less'
+import './PageArtifactDescription.less'
 import './EndpointArtifactOverview.less'
 
 type Target = { apiContractId: string; endpointId: string }
@@ -37,6 +43,7 @@ type Props = {
   onAction: (request: PageDevelopmentRequest, label: string, stage?: PageDevelopmentRuntime['stage']) => Promise<boolean>
   onConfirmPlan: (target: Target, label: string) => void
   onModify: (target: Target, label: string) => Promise<void>
+  onModifyContract?: (target: Target, label: string) => Promise<void>
   onShowDetails: (target: Target) => void
   onConfigure: (target: Target & { label?: string }) => void
   onDebug: (target: Target) => void
@@ -49,10 +56,12 @@ export default function EndpointArtifactOverview({
   runtime, disabledReason, modificationDisabledReason, generationDetailsDisabledReason,
   onStopDevelopment, stoppingDevelopment,
   onUnitTestDecisionVisibilityChange, onRecovery, onAction, onConfirmPlan,
-  onModify, onShowDetails, onConfigure, onDebug, onShowFiles
+  onModify, onModifyContract, onShowDetails, onConfigure, onDebug, onShowFiles
 }: Props): ReactElement {
   const { overview, error, loading, reload, checkPrerequisites } = useEndpointArtifactOverview(workspaceRoot, target, refreshKey, catalogLoading)
-  const mapping = useEndpointDesignDetail(workspaceRoot, target, mappingRefreshKey, onRecovery)
+  // 只有开发阶段下钻查看正式契约，其余阶段仍展示原来的映射摘要。
+  const mapping = useEndpointDesignDetail(workspaceRoot, onModifyContract ? undefined : target, mappingRefreshKey, onRecovery)
+  const [showContract, setShowContract] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [actionError, setActionError] = useState<DevelopmentIssue>()
   const statusReporter = useRef(onStatusChange)
@@ -68,6 +77,12 @@ export default function EndpointArtifactOverview({
     // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
     if (overview && error) message.error(error)
   }, [overview, error])
+  const modifyReason = modificationDisabledReason || disabledReason || (runtime ? '当前接口正在开发，请等待停止或完成。' : undefined)
+  if (showContract && onModifyContract) return (
+    <EndpointContract workspaceRoot={workspaceRoot} target={target} catalogLoading={catalogLoading}
+      disabledReason={changeStatus === 'deleted' ? '当前接口待删除，不能修改契约。' : modifyReason}
+      onBack={() => setShowContract(false)} onModify={onModifyContract} />
+  )
   if (loading) return <div className={cx('development-artifacts-placeholder')} role="status">
     <Spin /><p>正在读取接口开发概览…</p>
   </div>
@@ -76,6 +91,7 @@ export default function EndpointArtifactOverview({
       action={<Button onClick={reload}>重新读取</Button>} />
   </div>
   const { endpoint, flow, progress, issues } = overview
+  const { contractSummary } = endpoint
   const detail = mapping.detail
   const summary = detail ? endpointDesignSummary(detail) : undefined
   // 编排说明包含完整执行步骤，仅在映射面板展示，概览使用契约摘要。
@@ -116,27 +132,46 @@ export default function EndpointArtifactOverview({
     return act(false, undefined, false, next)
   }
   return (
-    <article className={cx('page-artifact-overview', 'endpoint-artifact-overview')} aria-label={`${endpoint.name}开发概览`}>
+    <article className={cx('page-artifact-overview', 'endpoint-artifact-overview', onModifyContract && 'page-artifact-compact')}
+      aria-label={`${endpoint.name}开发概览`}>
       <p className={cx('page-artifact-breadcrumb')}>接口 <span>/</span> {endpoint.contractName} <span>/</span> {endpoint.name}</p>
       <header className={cx('page-artifact-heading')}>
-        <span className={cx('page-artifact-page-icon')}><ApiOutlined /></span>
+        <span className={cx('page-artifact-page-icon')} aria-hidden="true">
+          {onModifyContract ? <strong>{'{ }'}</strong> : <ApiOutlined />}
+        </span>
         <div className={cx('page-artifact-identity')}>
           <div className={cx('page-artifact-title')}><h2>{endpoint.name}</h2>
             <WorkbenchChangeBadge status={changeStatus} progress={progress} flow={badgeFlow} runtime={runtime} /></div>
-          <p className={cx('page-artifact-path')}><code>{endpoint.method} {endpoint.path}</code></p>
+          <p className={cx('page-artifact-path')}>{onModifyContract
+            ? `${endpoint.method} ${endpoint.path}`
+            : <code>{endpoint.method} {endpoint.path}</code>}</p>
         </div>
         <div className={cx('page-artifact-actions')}>
           <Button className={cx('page-artifact-start-development')} icon={<PlayCircleOutlined />}
             aria-label="从头开发当前接口" disabled={Boolean(runtime || modificationDisabledReason || disabledReason) || submitting}
             title={modificationDisabledReason || disabledReason || '从前置检查开始开发当前接口'} loading={submitting}
             onClick={() => { void act(true) }}>开发</Button>
-          <PageModificationEntry subject="接口" onOpen={() => onModify(target, endpoint.name)}
-            disabledReason={modificationDisabledReason || disabledReason || (runtime ? '当前接口正在开发，请等待停止或完成。' : undefined)} />
-          <Button onClick={() => onDebug(target)}>打开调试</Button>
-          <Button onClick={() => onConfigure({ ...target, label: endpoint.name })}>打开字段映射</Button>
+          <PageModificationEntry subject="接口" onOpen={() => onModify(target, endpoint.name)} disabledReason={modifyReason} />
+          <Button icon={onModifyContract && <CodeOutlined />} onClick={() => onDebug(target)}>打开调试</Button>
+          <Button icon={onModifyContract && <SwapOutlined />} onClick={() => onConfigure({ ...target, label: endpoint.name })}>打开字段映射</Button>
         </div>
       </header>
-      <section className={cx('endpoint-artifact-description')} aria-label="API 功能">
+      {onModifyContract ? (
+        <section className={cx('page-artifact-summary')} aria-label="接口摘要">
+          <p title={endpoint.summary}>{endpoint.summary || '接口功能尚未记录。'}</p>
+          <div className={cx('page-artifact-summary-meta')}>
+            {contractSummary ? <>
+              <span><SafetyOutlined aria-hidden="true" />{authenticationLabel(contractSummary.authentication)}</span>
+              <span>请求字段 {contractSummary.requestFieldCount}</span>
+              <span>响应字段 {contractSummary.responseFieldCount}</span>
+              <span>错误码 {contractSummary.errorCodeCount}</span>
+            </> : <span>技术规划尚未确认</span>}
+            <button type="button" className={cx('page-artifact-text-link')} onClick={() => setShowContract(true)}>
+              查看完整 API 契约<RightOutlined aria-hidden="true" />
+            </button>
+          </div>
+        </section>
+      ) : <section className={cx('endpoint-artifact-description')} aria-label="API 功能">
         <header className={cx('page-artifact-section-heading')}><h3><FileTextOutlined /> API 功能</h3>
           {detail && <Tag>{detail.status === 'confirmed' ? '映射已确认' : detail.status === 'stale' ? '映射已失效' : '待设计'}</Tag>}
         </header>
@@ -151,7 +186,7 @@ export default function EndpointArtifactOverview({
             </>}
           </dl>
         </div>
-      </section>
+      </section>}
       <div className={cx('page-artifact-main')}>
         {(issues.progress || issues.flow) && <Alert showIcon type="warning" message={issues.progress || issues.flow} action={<Button onClick={reload}>重新读取</Button>} />}
         {flow && <PageDevelopmentFlow subject="接口" flow={flow} issue={actionError} progress={progress || undefined}

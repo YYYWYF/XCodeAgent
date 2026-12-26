@@ -1,5 +1,5 @@
 import type { WorkflowRunPayload } from '../../typings'
-import { isPageDesignSession } from '../../../../shared/modificationSession'
+import { modificationArtifact } from '../../../../shared/modificationSession'
 import type { PageDevelopmentRequest, PageDevelopmentRuntime } from '../../service/pageArtifacts'
 import type { SessionExecutionEntry, SessionIdentity } from './hooks/sessionRuntime'
 import type { AgentChatMessage } from './types'
@@ -27,7 +27,7 @@ export function pageDevelopmentSession(
   apiTarget?: { apiContractId: string; endpointId: string }
 ): ChatSessionSummary | undefined {
   return sessionToRestoreForPhase(sessions.filter((session) =>
-    !isPageDesignSession(session) && matchesTarget(session.developmentTarget, pageId, apiTarget)
+    !modificationArtifact(session) && matchesTarget(session.developmentTarget, pageId, apiTarget)
   ), 'development')
 }
 

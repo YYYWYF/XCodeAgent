@@ -332,6 +332,28 @@ class PageArtifactTests(unittest.TestCase):
         self.save_technical()
         self.assertIn("不存在或身份不唯一", self.overview()["issues"]["endpoints"])
 
+    def test_endpoint_contract_summary(self) -> None:
+        """只返回当前正式接口的计数，合计请求参数和正文，嵌套响应按叶子统计。"""
+        group = self.technical["api_contracts"][0]
+        group["schemas"] = {
+            "Query": {"type": "object", "properties": {"keyword": {"type": "string"}}},
+            "Result": {"type": "object", "properties": {
+                "total": {"type": "integer"}, "items": {"type": "array", "items": {"$ref": "Order"}}}},
+            "Order": {"type": "object", "properties": {"id": {"type": "integer"}, "title": {"type": "string"}}},
+        }
+        group["endpoints"][0].update({
+            "summary": "按关键词查询订单", "method": "POST", "authentication": {"required": True},
+            "parameters": [{"in": "query", "name": "page", "schema": {"type": "integer"}}],
+            "request_schema_ref": "Query", "response_schema_ref": "Result", "error_codes": ["INVALID_PAGE"],
+        })
+        self.save_technical()
+        endpoint = endpoint_artifact_overview(str(self.root), "api", "api.list")["endpoint"]
+        self.assertEqual(endpoint["summary"], "按关键词查询订单")
+        self.assertEqual(endpoint["contractSummary"], {
+            "authentication": {"required": True}, "requestFieldCount": 2, "responseFieldCount": 3, "errorCodeCount": 1,
+        })
+        self.assertNotIn("fields", endpoint)
+
     def test_ag_ui_success_and_handled_failure_emit_complete_lifecycle(self) -> None:
         """真实 ASGI 流覆盖成功和请求校验失败，两者均发送消息、结果、快照和结束事件。"""
         app = FastAPI()
