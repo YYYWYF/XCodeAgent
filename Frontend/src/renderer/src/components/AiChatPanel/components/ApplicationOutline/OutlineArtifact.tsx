@@ -1,6 +1,7 @@
 import { CheckCircleOutlined } from '@ant-design/icons'
 import { iterationOriginLabel, iterationOriginOf } from '../../../../service/iterationOrigin'
 import { cx } from '../../../../utils'
+import { modificationReason } from '../DevelopmentArtifactsPanel/pageDevelopmentFlowLabels'
 import { workbenchArtifactBadge, type WorkbenchArtifactView, type WorkbenchChangeStatus } from './workbenchArtifactBadge'
 
 type Input = Pick<WorkbenchArtifactView, 'progress' | 'flow' | 'runtime'> & {
@@ -23,7 +24,8 @@ function outlineProgress({ progress, flow, runtime }: Input) {
     : { label: '进行中', tone: 'active', badge, title: badge.title }
   if (progress?.initialDevelopmentStatus === 'in_progress')
     return { label: '进行中', tone: 'active', badge, title: '开发进行中，可能正在等待确认' }
-  return { label: '未开始', tone: 'pending', badge, title: progress?.changeReason || '未开始' }
+  const reason = needsWork ? modificationReason(progress?.changeReason) : progress?.changeReason
+  return { label: '未开始', tone: 'pending', badge, title: reason || '未开始' }
 }
 
 /** 共用同一份目录文案生成行内容、悬停说明和按钮的无障碍名称。 */

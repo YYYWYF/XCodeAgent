@@ -247,10 +247,12 @@ def write_change_snapshot(
     # 读取上次完成记录和发布新快照期间，不能交错登记另一轮开发完成。
     with _application_lifecycle_lock(application_lifecycle_path(root)):
         changes = build_development_change_snapshot(root, technical_plan=technical_plan, product_plan=product_plan)
-        return _publish_snapshot(root, changes, target_digests(technical_plan, product_plan, changes), change_id)
+        digests = target_digests(technical_plan, product_plan, changes)
+        return _publish_snapshot(root, changes, digests, change_id, technical_plan, product_plan)
 
 
-def _publish_snapshot(root: Path, changes: dict, digests: dict[str, str], change_id: str | None) -> dict:
+def _publish_snapshot(root: Path, changes: dict, digests: dict[str, str], change_id: str | None,
+                      technical_plan: dict, product_plan: dict) -> dict:
     """在生命周期锁内保留未受影响的完成记录，仍按原子替换发布快照。"""
     from app.services.application_lifecycle import load_application_lifecycle, write_application_lifecycle
     from app.services.development_artifacts import _REDEVELOPED_EXTENSION, redeveloped_target_keys
@@ -274,6 +276,15 @@ def _publish_snapshot(root: Path, changes: dict, digests: dict[str, str], change
         "changeId", "targetDigests", "pages", "entities", "endpoints",
     )):
         return previous
+    # 仅补充展示资料，变更判定、已完成基线和幂等判断仍只使用原来的摘要。
+    from app.services.development_change_details import review_inputs
+    try:
+        prior = previous.get("reviewInputs") or {}
+        retained_inputs = {item["digest"]: prior[item["digest"]] for item in payload["completedPlans"].values()
+                           if item["digest"] in prior}
+        payload["reviewInputs"] = {**retained_inputs, **review_inputs(technical_plan, product_plan, digests)}
+    except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+        logger.warning("开发变更明细无法整理，保留原有开发判定。", exc_info=True)
     # 新快照不能复用只按目标名登记的旧凭据。只保留内容确实相同的目标。
     if state and done:
         retained = sorted(key for key in done if key in digests

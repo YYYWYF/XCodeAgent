@@ -326,6 +326,23 @@ test('页面开发请求只传动作，不传 checkpoint 或历史会话快照',
   assert.equal(props.resumeState, undefined)
 })
 
+test('待修改页面展示上次完成结果，缺少依据不编造数量，运行和确认优先', () => {
+  const flow = { stage: 'completed', status: 'completed', action: 'redevelop' } as const
+  const progress = { initialDevelopmentStatus: 'completed', changeStatus: 'changed',
+    changeReason: '页面导航目标已变更', unitTestStatus: 'skipped' } as const
+  const props = { flow, progress, onAction: () => undefined }
+  const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, { ...props, disabledReason: '其他页面正在开发' }))
+  assert.match(html, /上次开发进度.*已跳过.*当前页面要求已变更.*页面导航目标已变更.*保留已符合要求的部分.*disabled.*开始修改/s)
+  assert.doesNotMatch(html, /项变更|重新开发|页面开发已完成/)
+  const active = renderToStaticMarkup(createElement(PageDevelopmentFlow, { ...props, runtime: { stage: 'planning' } }))
+  assert.doesNotMatch(active, /开始修改|上次开发进度/)
+  const confirm = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    ...props, flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' }
+  }))
+  assert.match(confirm, /去确认/)
+  assert.doesNotMatch(confirm, /开始修改|上次开发进度/)
+})
+
 test('标题开发按钮常驻，点击从头启动，当前或其他产物运行时禁用', async () => {
   const originalFetch = globalThis.fetch
   const restoreDom = installRendererDom()
@@ -457,6 +474,18 @@ test('标题开发按钮常驻，点击从头启动，当前或其他产物运�
       )
     })
     assert.equal(button().props.disabled, true)
+    flow = { stage: 'completed', status: 'completed', action: 'redevelop',
+      changes: ['页面路径调整', '页面说明已变更', '新增页面信息', '新增关联接口'].map(label => ({ label })) }
+    await act(async () => mounted!.update(createElement(PageArtifactOverviewPanel, { ...props, refreshKey: 'changed' })))
+    const changeList = mounted!.root.findAllByType('button').find(item => item.children.includes('展开其余 1 项'))!
+    assert.equal(changeList.props['aria-expanded'], false)
+    assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /新增关联接口/)
+    await act(async () => { changeList.props.onClick() })
+    assert.match(JSON.stringify(mounted!.toJSON()), /新增关联接口/)
+    const start = mounted!.root.findAllByType('button').find((item) =>
+      item.children.some(child => typeof child === 'object' && child.children.includes('开始修改')))!
+    await act(async () => { start.props.onClick() })
+    assert.deepEqual(calls.at(-1), { request: { pageId: 'orders', action: 'redevelop' }, stage: 'completed' })
   } finally {
     await act(async () => {
       mounted?.unmount()

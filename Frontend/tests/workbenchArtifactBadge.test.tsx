@@ -87,7 +87,7 @@ test('当前缺项和实际运行优先，旧首次完成及已完成流程不�
   assert.equal(workbenchArtifactBadge({ status: 'added', progress: completed,
     flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' } })?.label, '映射待处理')
   assert.equal(workbenchArtifactBadge({ status: 'added', progress: { ...completed, changeStatus: 'changed' },
-    flow: { stage: 'completed', status: 'completed', action: 'redevelop' } })?.label, '需重新开发')
+    flow: { stage: 'completed', status: 'completed', action: 'redevelop' } })?.label, '待修改')
   assert.equal(workbenchArtifactBadge({ status: 'modified', progress: completed,
     flow: { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } })?.label, '需重新开发')
   assert.equal(workbenchArtifactBadge({ status: 'modified', progress: { ...completed, changeStatus: 'unavailable' } })?.label, '待检查')

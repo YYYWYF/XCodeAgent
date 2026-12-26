@@ -1,4 +1,20 @@
 import type { PageDevelopmentFlow } from '../../../../service/pageArtifacts'
+import type { DevelopmentArtifactProgress } from '../../../../typings'
+
+/** 统一目录提示和概览说明的用语，保留原始开发记录。 */
+export function modificationReason(reason?: string | null): string | undefined {
+  return reason?.replaceAll('重新开发', '修改现有代码')
+}
+
+/** 仅标记已完成后等待修改的产物，不覆盖未完成任务的失效、重试和继续入口。 */
+export function awaitingModification(flow?: PageDevelopmentFlow,
+  progress?: Partial<Pick<DevelopmentArtifactProgress, 'initialDevelopmentStatus' | 'changeStatus'>>): boolean {
+  return flow?.action === 'redevelop' && (
+    (flow.stage === 'completed' && flow.status === 'completed') ||
+    (flow.status === 'needs_regeneration' && progress?.initialDevelopmentStatus === 'completed'
+      && progress.changeStatus === 'changed')
+  )
+}
 
 export const STAGES = [
   { id: 'prerequisites', label: '前置检查', description: '检查开发所需条件' },

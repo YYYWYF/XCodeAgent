@@ -109,6 +109,19 @@ test('API 功能来自真实映射，两个入口是标题按钮，开发和确�
     }
     await act(async () => mounted!.update(createElement(EndpointArtifactOverview, props)))
     assert.equal(mounted!.root.findAllByProps({ 'aria-label': '查看生成详情' }).length, 0)
+    // 上次随页面完成的接口按当前接口身份提交，差异只在概览展示。
+    globalThis.fetch = mockStream(requests, {
+      ...overview, progress: { initialDevelopmentStatus: 'completed', changeStatus: 'changed', unitTestStatus: 'skipped' },
+      flow: { stage: 'completed', status: 'completed', action: 'redevelop',
+        changes: [{ label: '返回字段「内容描述」更名', before: 'contentDescription', after: 'description' }] }
+    })
+    await act(async () => mounted!.update(createElement(EndpointArtifactOverview, { ...props, refreshKey: 'changed' })))
+    const changed = JSON.stringify(mounted!.toJSON())
+    assert.match(changed, /上次开发进度.*返回字段「内容描述」更名.*contentDescription.*→.*description.*开始修改.*上次开发任务/)
+    assert.doesNotMatch(changed, /接口开发已完成|重新开发/)
+    assert.equal(button('开始修改').findAllByProps({ role: 'img' }).length, 0)
+    await act(async () => { button('开始修改').props.onClick() })
+    assert.deepEqual(actions.at(-1), { ...target, action: 'redevelop' })
   } finally {
     await act(async () => mounted?.unmount())
     globalThis.fetch = originalFetch

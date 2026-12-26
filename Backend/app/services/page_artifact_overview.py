@@ -6,6 +6,7 @@ from typing import Any
 from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.application_config import read_application_config
 from app.services.application_lifecycle import load_application_lifecycle
+from app.services.development_change_details import add_change_details
 from app.services.page_artifact_tasks import page_tasks
 from app.services.feature_verification import SkippedVerification, current_verification
 from app.services.feature_verification_scope import verification_scope
@@ -233,4 +234,5 @@ def page_artifact_overview(workspace_root: str, page_id: str) -> dict[str, Any]:
         overview["issues"]["flow"] = str(exc)
         overview["flow"] = {"stage": "planning", "status": "unavailable", "action": None}
     add_prerequisite_overview(workspace, overview, page_id)
+    add_change_details(workspace, overview, page_id)
     return overview

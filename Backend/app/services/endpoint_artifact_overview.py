@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.application_lifecycle import load_application_lifecycle
+from app.services.development_change_details import add_change_details
 from app.services.page_artifact_overview import _document, _records
 from app.services.page_artifact_tasks import page_tasks
 from app.services.endpoint_completion import shared_endpoint_build
@@ -64,4 +65,5 @@ def endpoint_artifact_overview(workspace_root: str, contract_id: str, endpoint_i
         overview["issues"]["flow"] = str(exc)
         overview["flow"] = {"stage": "planning", "status": "unavailable", "action": None}
     add_prerequisite_overview(workspace, overview, endpoint_id, contract_id)
+    add_change_details(workspace, overview, endpoint_id, contract_id)
     return overview

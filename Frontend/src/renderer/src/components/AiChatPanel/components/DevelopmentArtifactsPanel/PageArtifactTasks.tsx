@@ -9,6 +9,7 @@ import type {
 import { cx } from '../../../../utils'
 import './PageArtifactTasks.less'
 import PageTaskFailurePopover from './PageTaskFailurePopover'
+import { awaitingModification } from './pageDevelopmentFlowLabels'
 import { BuildTaskAdviceForm } from '../WorkflowRunCard/BuildTaskRetryButton'
 
 const TASK_STATUSES: Record<string, { label: string; tone: string; icon?: ReactElement }> = {
@@ -51,7 +52,7 @@ export default function PageArtifactTasks({
   onRetry,
   disabled
 }: {
-  overview: Pick<PageArtifactOverview, 'issues' | 'tasks' | 'flow' | 'buildExecutionRunId'>
+  overview: Pick<PageArtifactOverview, 'issues' | 'tasks' | 'flow' | 'buildExecutionRunId' | 'progress'>
   runtime?: PageDevelopmentRuntime
   liveBuild?: WorkflowBuildExecutionSlice
   onReload: () => void
@@ -82,6 +83,8 @@ export default function PageArtifactTasks({
   }
   const { issues } = overview
   const liveTasks = new Map(runtime?.tasks?.map((task) => [task.id, task.status]))
+  const previous = !runtime && awaitingModification(overview.flow, overview.progress ?? undefined)
+  const title = previous ? '上次开发任务' : '开发任务'
   const tasks = currentTasks(overview.tasks, liveBuild).map((task) => ({
     ...task,
     status: liveTasks.get(task.id) || task.status
@@ -91,9 +94,9 @@ export default function PageArtifactTasks({
   ).length
   const satisfied = tasks.filter((task) => task.status === 'already_satisfied').length
   return (
-    <section className={cx('page-artifact-task-section')} aria-label="开发任务">
+    <section className={cx('page-artifact-task-section')} aria-label={title}>
       <div className={cx('page-artifact-section-heading')}>
-        <h3><ProfileOutlined className={cx('page-artifact-section-icon')} aria-hidden="true" />开发任务</h3>
+        <h3><ProfileOutlined className={cx('page-artifact-section-icon')} aria-hidden="true" />{title}</h3>
         {!issues.tasks && tasks.length > 0 && (
           <span className={cx('page-artifact-task-count')}>
             {completed} / {tasks.length} {satisfied ? '已完成或无需修改' : '已完成'}
@@ -110,7 +113,7 @@ export default function PageArtifactTasks({
         />
       ) : (
         <div className={cx('page-artifact-task-table-container')}>
-          <table className={cx('page-artifact-task-table')} aria-label="开发任务列表">
+          <table className={cx('page-artifact-task-table')} aria-label={title + '列表'}>
             <thead><tr><th scope="col">任务</th><th scope="col">状态</th></tr></thead>
             <tbody>
               {tasks.length ? tasks.map((task) => {

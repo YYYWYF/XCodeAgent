@@ -1,5 +1,6 @@
 import type { DevelopmentArtifactProgress } from '../../../../typings'
 import type { ArtifactDevelopmentTarget, PageDevelopmentFlow, PageDevelopmentRuntime } from '../../../../service/pageArtifacts'
+import { awaitingModification } from '../DevelopmentArtifactsPanel/pageDevelopmentFlowLabels'
 
 export type WorkbenchChangeStatus = 'added' | 'modified' | 'unchanged' | 'deleted'
 export type WorkbenchArtifactView = {
@@ -54,6 +55,8 @@ export function workbenchArtifactBadge({ status, progress, flow, runtime }: Inpu
   }
   if (flow?.status === 'unavailable' || progress?.changeStatus === 'unavailable')
     return current('待检查', 'action', progress?.changeReason || '暂无法判断当前开发要求是否已满足')
+  if (progress?.initialDevelopmentStatus === 'completed' && awaitingModification(flow, progress))
+    return current('待修改', 'action', '开发要求有变更，确认计划后会在现有代码上按需修改')
   if (flow?.status === 'needs_regeneration' || flow?.status === 'invalid_plan')
     return current('需重新开发', 'action', '原任务已不适用于当前要求，请重新生成并确认任务')
   if (flow?.status === 'awaiting_confirmation') return current('待确认任务', 'action')
@@ -63,7 +66,7 @@ export function workbenchArtifactBadge({ status, progress, flow, runtime }: Inpu
     return current('待测试', 'action')
   if (flow?.stage === 'build' && flow.action === 'continue_build') return current('待继续开发', 'action')
   if (progress?.initialDevelopmentStatus === 'completed' && progress.changeStatus === 'changed')
-    return current('需重新开发', 'action', progress.changeReason || '当前要求已变化，需要重新开发')
+    return current('待修改', 'action', '当前要求已变化，请查看变更内容')
   if (progress?.unitTestStatus === 'failed') return current('单测未通过', 'failed')
   // 完成后的新增/修改均显示已完成；旧首次完成不能覆盖当前流程的待办。
   if ((!flow || flow.stage === 'completed') && progress?.initialDevelopmentStatus === 'completed')

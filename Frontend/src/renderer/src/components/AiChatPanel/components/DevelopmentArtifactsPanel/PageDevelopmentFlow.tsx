@@ -26,7 +26,8 @@ import FeatureVerification from './FeatureVerification'
 import PageDevelopmentProcess from './PageDevelopmentProcess'
 import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 
-import { ACTIONS, STAGES, STATUS } from './pageDevelopmentFlowLabels'
+import { ACTIONS, STAGES, STATUS, awaitingModification } from './pageDevelopmentFlowLabels'
+import DevelopmentChanges from './DevelopmentChanges'
 import { hasVerificationResult, verificationStepResult } from './verificationStatus'
 
 /** 用文件成果绘制稳定步骤，仅以真实内存运行覆盖正在执行的提示。 */
@@ -57,7 +58,7 @@ export default function PageDevelopmentFlow({
   /** 纯前端模式下单元测试步骤文案收口为前端单元测试口径。 */
   frontendOnly?: boolean
   progress?: Pick<DevelopmentArtifactProgress, 'prerequisiteStatus' | 'unitTestStatus'> &
-    Partial<Pick<DevelopmentArtifactProgress, 'initialDevelopmentStatus'>>
+    Partial<Pick<DevelopmentArtifactProgress, 'initialDevelopmentStatus' | 'changeStatus' | 'changeReason'>>
   issue?: DevelopmentIssue
   runtime?: PageDevelopmentRuntime
   processTarget?: DevelopmentProcessTarget
@@ -119,6 +120,8 @@ export default function PageDevelopmentFlow({
     (unitTestFailed ? `${unitTestLabel}未通过或执行中断，请重试。` : undefined)
   // 错误卡复用当前步骤的原动作，避免卡片外再出现一份继续／重试按钮。
   const showErrorRetry = Boolean(failureReason && flow.action && !prerequisiteBinding && !showUnitTestDecision)
+  const showChanges = !runtime && !process && !prerequisiteBinding && !showErrorRetry &&
+    awaitingModification(flow, progress)
   const verificationChoice = stage === 'feature_verification' && flow.action === 'verify' &&
     (flow.status === 'pending' || flow.status === 'failed') ? onVerificationDecision : undefined
   /** 单测重试明确选择执行，沿原请求重测，不能回到首次执行／跳过确认。 */
@@ -244,7 +247,7 @@ export default function PageDevelopmentFlow({
       <header className={cx('page-development-heading')}>
         <h3>
           <ApartmentOutlined />
-          开发进度
+          {showChanges && flow.stage === 'completed' ? '上次开发进度' : '开发进度'}
         </h3>
         {stage === 'feature_verification' && stopButton}
       </header>
@@ -345,7 +348,10 @@ export default function PageDevelopmentFlow({
         ) : null}
         {process && !process.verification && <PageDevelopmentProcess key={`${process.runId}:${process.nodeName}:${process.attempt}`}
           process={process} actions={stopButton} workspaceRoot={processTarget?.workspaceRoot} />}
-        {showCurrent && !process && !review && (
+        {showChanges ? (
+          <DevelopmentChanges subject={subject} changes={flow.changes} reason={progress?.changeReason}
+            disabledReason={disabledReason} submitting={submitting} onAction={onAction} />
+        ) : showCurrent && !process && !review && (
           <div className={cx('page-development-current')} aria-live="polite">
             <p className={cx('page-development-eyebrow')}>当前步骤 · {stages[current]?.label}</p>
             {!showErrorRetry && <h3>{heading}</h3>}

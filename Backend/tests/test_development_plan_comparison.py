@@ -1,7 +1,10 @@
 """同一迭代多次确认正式规划，按页面与接口分别核对最近完成版本。"""
 
+import json
 from copy import deepcopy
+from unittest.mock import patch
 
+from app.services.api_design import endpoint_api_fields
 from app.services.application_lifecycle import start_workbench_execution
 from app.services.completed_development_analysis import analyze_completed_development
 from app.services.development_artifacts import (
@@ -9,7 +12,9 @@ from app.services.development_artifacts import (
     test_entry_gate as gate,
 )
 from app.services.development_change_snapshot import write_change_snapshot
+from app.services.development_change_details import add_change_details, review_changes
 from app.workspace.prd_documents import compile_prd, persist_prd, read_prd
+from app.workspace.task_documents import build_run_task_plan_json_path, build_task_plan_sha256
 from tests.test_page_api_completion import PageApiWorkspace
 from tests.test_technical_plan_whole import TODO_PRD
 
@@ -25,7 +30,7 @@ class DevelopmentPlanComparisonTests(PageApiWorkspace):
         self.contract = self.plan["api_contracts"][0]
         self.contract["schemas"] = {
             "List": {"type": "array", "items": {"$ref": "#/schemas/Row"}},
-            "Row": {"type": "object", "properties": {"title": {"type": "string"}}},
+            "Row": {"type": "object", "properties": {"title": {"type": "string", "description": "标题。"}}},
             "Result": {"type": "boolean", "description": "操作结果"},
         }
         self.endpoints = {item["id"]: item for item in self.contract["endpoints"]}
@@ -56,6 +61,76 @@ class DevelopmentPlanComparisonTests(PageApiWorkspace):
         self.assertEqual(set(snapshot["endpoints"]["api"].values()), {"added"})
         self.assertEqual(state.development_artifacts, self.done.development_artifacts)
         self.assertEqual(self.confirm("second")[0], snapshot)
+
+    def test_review_uses_last_completed_version_without_changing_actions(self):
+        """连续调整页面和接口时对比上次开发版本，确认、继续等动作不附加修改入口。"""
+        fields = self.contract["schemas"]["Row"]["properties"]
+        fields["otherTitle"] = fields.pop("title")
+        self.confirm("intermediate")
+        fields["description"] = fields.pop("otherTitle")
+        self.product["pages"][0]["path"] = "/changed"
+        snapshot, state = self.confirm("current")
+        self.assertLessEqual(len(snapshot["reviewInputs"]), len(snapshot["targetDigests"]) + 2)
+        progress = state.development_artifacts.endpoints["api"]["get"].model_dump(by_alias=True)
+        flow = {"stage": "completed", "status": "completed", "action": "redevelop"}
+        overview = {"progress": progress, "flow": flow.copy()}
+        add_change_details(self.workspace, overview, "get", "api")
+        self.assertEqual(overview["flow"], {**flow, "changes": [
+            {"label": "返回字段「标题」更名", "before": "title", "after": "description"}]})
+        page = {"progress": state.development_artifacts.pages["one"].model_dump(by_alias=True), "flow": flow.copy()}
+        add_change_details(self.workspace, page, "one")
+        rows = page["flow"]["changes"]
+        self.assertEqual(rows[0]["after"], "/changed")
+        self.assertIn("关联接口", rows[1]["label"])
+        for action in ("confirm", "continue_generation", "continue_build", "regenerate", None):
+            overview["flow"] = {**flow, "action": action}
+            add_change_details(self.workspace, overview, "get", "api")
+            self.assertNotIn("changes", overview["flow"])
+        # 无同分组证据时不能借用同名接口的差异。
+        overview["flow"] = flow.copy()
+        add_change_details(self.workspace, overview, "get", "unrelated")
+        self.assertEqual(overview["flow"], flow)
+
+    def test_review_checks_the_shared_build_before_comparing_fields(self):
+        """随页面交付的接口只使用上次完成且能核验的任务计划，拒绝串用或被改写的计划。"""
+        state = self.build_state()
+        plan = state["build_task_plan"]
+        endpoint = self.endpoints["get"]
+        plan["task_registry"]["task-1"]["source_refs"] = {"endpoint_designs": [{
+            "apiContractId": "api", "endpointId": "get", "endpointContract": endpoint,
+            "fieldMappings": [{"endpointField": field} for field in endpoint_api_fields(self.contract, endpoint)],
+        }]}
+        ref = {"sourcePageId": "one", "executionRunId": "run", "buildRunId": "build-" + "e" * 32,
+               "planSha256": build_task_plan_sha256(plan)}
+        path = build_run_task_plan_json_path(state, ref["buildRunId"])
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(json.dumps(plan), encoding="utf-8")
+        fields = self.contract["schemas"]["Row"]["properties"]
+        fields["description"] = fields.pop("title")
+        progress = {"initialDevelopmentStatus": "completed", "changeStatus": "changed", "lastCompletedBuild": ref}
+        flow = {"stage": "completed", "status": "completed", "action": "redevelop"}
+        overview = {"progress": progress, "flow": flow.copy(), "tasks": [{"id": "task-1"}],
+                    "buildExecutionRunId": "run"}
+        with patch("app.services.page_artifact_overview._document", return_value=self.plan):
+            add_change_details(self.workspace, overview, "get", "api")
+            self.assertEqual(overview["flow"].pop("changes"), [
+                {"label": "返回字段「标题」更名", "before": "title", "after": "description"}])
+            overview["buildExecutionRunId"] = "another"
+            add_change_details(self.workspace, overview, "get", "api")
+            self.assertEqual(overview["flow"], flow)
+            overview["buildExecutionRunId"] = "run"
+            ref["planSha256"] = "0" * 64
+            add_change_details(self.workspace, overview, "get", "api")
+            self.assertEqual(overview["flow"], flow)
+
+    def test_ambiguous_field_names_are_not_paired(self):
+        """同层有相同含义的多个字段时只显示增删，不猜测更名关系。"""
+        field = {"label": "名称", "type": "string", "required": False}
+        source = {"summary": "", "authentication": "", "errors": "", "parameters": {}}
+        before = {**source, "fields": {"response_body": {"list[].a": field, "list[].b": field}}}
+        after = {**source, "fields": {"response_body": {"list[].c": field, "list[].b": field}}}
+        self.assertEqual(review_changes(before, after, page=False), [
+            {"label": "删除返回字段", "before": "list[].a"}, {"label": "新增返回字段", "after": "list[].c"}])
 
     def test_schema_change_follows_only_actual_consumers_and_reverts(self):
         """真实字段名即使叫 description 也参与比较，未重做前连续修订不能丢失变更。"""
