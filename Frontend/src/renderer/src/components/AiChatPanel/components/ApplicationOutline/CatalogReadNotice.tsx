@@ -5,9 +5,10 @@ import { cx } from '../../../../utils'
 import './CatalogReadNotice.less'
 
 /** 明确区分正在读盘、文件缺失/损坏和真实空目录，并提供原路径重新读取。 */
-export default function CatalogReadNotice({ status, onRetry }: {
+export default function CatalogReadNotice({ status, onRetry, hideEntityGroup }: {
   status?: PlanningCatalogStatus
   onRetry?: () => void
+  hideEntityGroup?: boolean
 }): ReactElement | null {
   if (!status || (!status.loading && !status.error && !status.issues.length)) return null
   const failed = Boolean(status.error || status.issues.length)
@@ -18,7 +19,7 @@ export default function CatalogReadNotice({ status, onRetry }: {
       {status.error ? <div>{status.error}</div> : null}
       {status.issues.map((issue) => (
         <div key={issue.source}>
-          {issue.source === 'product' ? '页面' : '接口与实体'}：{reasons[issue.reason]}
+          {issue.source === 'product' ? '页面' : hideEntityGroup ? '接口' : '接口与实体'}：{reasons[issue.reason]}
         </div>
       ))}
       {failed && (status.productAvailable || status.technicalAvailable) ? <div>已有内容暂时保留，请重新读取。</div> : null}

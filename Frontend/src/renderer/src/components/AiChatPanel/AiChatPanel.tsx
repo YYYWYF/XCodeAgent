@@ -6172,6 +6172,7 @@ export default function AiChatPanel({
           <div className={cx('workspace-content')}>
             <DevelopmentArtifactsPanel
               documentsOnly={isTechnicalPlanningPhase}
+              hideEntityGroup={workspaceOnLeft}
               frontendOnly={application.engineering?.type === 'frontend'}
               technicalPlanning={isTechnicalPlanningPhase && workspaceRoot ? <TechnicalPlanningWorkspace
                 onOpenSources={(type) => {

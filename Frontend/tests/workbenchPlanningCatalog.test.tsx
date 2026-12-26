@@ -196,6 +196,21 @@ test('目录没有成功读取时显示加载或失败，不显示虚假的暂�
   assert.doesNotMatch(html, /暂无接口|暂无实体|暂无页面/)
 })
 
+test('开发目录隐藏实体分组和搜索提示，保留文档、页面和接口', () => {
+  const { pages, pageTree, apiContracts } = inspection()
+  const entities = inspection('订单记录').entities
+  const html = renderToStaticMarkup(<ApplicationOutline hideEntityGroup pages={pages} pageTree={pageTree}
+    apiContracts={apiContracts} entities={entities} selectedEntityId={entities[0].id}
+    outlineLocked={false} selectedPageId="" selectedApiEndpointKey="" onDocumentSelect={() => undefined}
+    onPageSelect={() => undefined} onApiEndpointSelect={() => undefined} onEntitySelect={() => undefined}
+    planningCatalogStatus={{ loading: false, productAvailable: true, technicalAvailable: true,
+      issues: [{ source: 'technical', reason: 'missing' }] }} />)
+  assert.match(html, /搜索文档、页面或接口/)
+  assert.match(html, /接口：文件未读到/)
+  assert.match(html, /需求文档.*>页面<.*>接口</)
+  assert.doesNotMatch(html, /实体|订单记录|entity-row/)
+})
+
 test('技术规划目录只展示文档并忽略开发目录读取提示', () => {
   const { pages, pageTree, apiContracts, entities } = inspection('仅开发可见')
   const html = renderToStaticMarkup(<ApplicationOutline documentsOnly pages={pages} pageTree={pageTree} apiContracts={apiContracts} entities={entities}

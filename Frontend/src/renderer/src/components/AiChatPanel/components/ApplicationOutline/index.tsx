@@ -37,6 +37,8 @@ const { Text } = Typography
 export type ApplicationOutlineProps = {
   /** 计划阶段的目录仅供浏览文档。 */
   documentsOnly?: boolean
+  /** 开发阶段仅隐藏目录分组，保留其他入口按实体 ID 打开详情。 */
+  hideEntityGroup?: boolean
   /** 纯前端模式仅展示文档与页面，隐藏后端接口和实体开发入口。 */
   frontendOnly?: boolean
   onDocumentSelect?: (key: ArtifactDocumentKey) => void
@@ -68,6 +70,7 @@ export type ApplicationOutlineProps = {
 /** 渲染开发产物列表，提供搜索、分组展开与产物浏览入口。 */
 export default function ApplicationOutline({
   documentsOnly = false,
+  hideEntityGroup = false,
   frontendOnly = false,
   onDocumentSelect,
   selectedDocumentKey,
@@ -99,7 +102,7 @@ export default function ApplicationOutline({
     ? '搜索文档'
     : frontendOnly
       ? '搜索文档或页面'
-      : '搜索文档、页面、接口或实体'
+      : hideEntityGroup ? '搜索文档、页面或接口' : '搜索文档、页面、接口或实体'
   const productAvailable = planningCatalogStatus?.productAvailable !== false
   const technicalAvailable = planningCatalogStatus?.technicalAvailable !== false
   const pagesById = useMemo(() => new Map(documentsOnly ? [] : pages.map((page) => [page.pageId, page])), [documentsOnly, pages])
@@ -149,7 +152,7 @@ export default function ApplicationOutline({
     })
   }, [apiContracts, documentsOnly, frontendOnly, outlineQuery])
   const query = outlineQuery.trim().toLocaleLowerCase()
-  const visibleEntities = documentsOnly || frontendOnly ? [] : entities.filter((entity) =>
+  const visibleEntities = documentsOnly || frontendOnly || hideEntityGroup ? [] : entities.filter((entity) =>
     [entity.id, entity.label, entity.purpose].some((value) =>
       value.toLocaleLowerCase().includes(query)
     )
@@ -194,7 +197,8 @@ export default function ApplicationOutline({
             />}
           </div>
           <div className={cx('session-outline-scroll')}>
-            {!documentsOnly && <CatalogReadNotice status={planningCatalogStatus} onRetry={onPlanningCatalogRetry} />}
+            {!documentsOnly && <CatalogReadNotice status={planningCatalogStatus} onRetry={onPlanningCatalogRetry}
+              hideEntityGroup={hideEntityGroup} />}
             {onDocumentSelect ? (
               <DocumentOutline query={outlineQuery} selectedKey={selectedDocumentKey} onSelect={onDocumentSelect} />
             ) : null}
@@ -292,7 +296,7 @@ export default function ApplicationOutline({
                 </div>
               ) : null}
             </section>
-            <section className={cx('outline-section')}>
+            {!hideEntityGroup && <section className={cx('outline-section')}>
               <button
                 aria-expanded={entitiesExpanded}
                 className={cx('outline-section-heading')}
@@ -338,7 +342,7 @@ export default function ApplicationOutline({
                   ) : null}
                 </div>
               ) : null}
-            </section></>}
+            </section>}</>}
             </>}
           </div>
         </div>
