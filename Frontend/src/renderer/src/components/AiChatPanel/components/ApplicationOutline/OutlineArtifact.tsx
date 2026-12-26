@@ -1,7 +1,7 @@
 import { CheckCircleOutlined } from '@ant-design/icons'
 import { iterationOriginLabel, iterationOriginOf } from '../../../../service/iterationOrigin'
 import { cx } from '../../../../utils'
-import { modificationReason } from '../DevelopmentArtifactsPanel/pageDevelopmentFlowLabels'
+import { modificationReason, outdatedTaskPlan } from '../DevelopmentArtifactsPanel/pageDevelopmentFlowLabels'
 import { workbenchArtifactBadge, type WorkbenchArtifactView, type WorkbenchChangeStatus } from './workbenchArtifactBadge'
 
 type Input = Pick<WorkbenchArtifactView, 'progress' | 'flow' | 'runtime'> & {
@@ -14,8 +14,11 @@ type Input = Pick<WorkbenchArtifactView, 'progress' | 'flow' | 'runtime'> & {
 function outlineProgress({ progress, flow, runtime }: Input) {
   // 上一轮完成但当前要求已变更的产物，本轮从未开始算起。保留真实待办、失败和运行步骤。
   const needsWork = progress?.initialDevelopmentStatus === 'completed' && progress.changeStatus === 'changed'
+  // 点开详情才拿到旧计划的校验结论；它不代表用户已经启动新一轮开发。
+  if (!runtime && outdatedTaskPlan(flow))
+    return { label: '未开始', tone: 'pending', badge: undefined, title: '原任务计划已不适用，请重新生成任务' }
   const badge = workbenchArtifactBadge({
-    progress: needsWork ? { ...progress, initialDevelopmentStatus: 'pending' } : progress,
+    progress: needsWork ? { ...progress, initialDevelopmentStatus: 'pending', unitTestStatus: 'pending' } : progress,
     flow, runtime
   })
   // 保留原始步骤供卡片使用，行内的「进行中」不表示请求仍在执行。

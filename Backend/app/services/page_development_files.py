@@ -86,9 +86,11 @@ def completed_page_builds(workspace: Path, page_ids: set[str]) -> dict[str, str]
                 or ((record.get("progress") or {}).get("build_summary") or {}).get("status") != "completed"):
             continue
         try:
-            _bound_build_plan(workspace, record)
-        except ValueError:
-            # 其他页面缺少可验证的开发成果时，仅暂缓依赖它的功能。
+            bound = _bound_build_plan(workspace, record)
+            if not page_plan_covers_current_input(workspace, page_id, bound):
+                continue
+        except (OSError, ValueError):
+            # 关联页面缺少有效的当前成果时，暂缓依赖它的功能，不回溯旧的成功记录。
             continue
         completed[page_id] = record["build_run_id"]
     return completed
@@ -195,10 +197,12 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
                  and marker.get("baseConfirmedPlanDigest") == (build_task_plan_sha256(formal) if formal else None))
     if abandoned:
         return {"stage": "planning", "status": "pending", "action": "generate"}
-    # 已完成 Build 的单测继续使用原计划；完整页面结束后也不因后来覆盖的计划撤销完成事实。
-    if formal and formal.get("build_execution_scope") == scope and not build_complete:
-        if not page_plan_covers_current_input(workspace, page_id, formal, api_contract_id):
-            return {"stage": "planning", "status": "needs_regeneration", "action": "redevelop"}
+    # 页面验收和接口单测都从原执行继续。核对它实际使用的计划，不能拿后来别的目标的计划代替。
+    plan = formal if formal and formal.get("build_execution_scope") == scope else None
+    if record:
+        plan = record[1]
+    if plan and not page_plan_covers_current_input(workspace, page_id, plan, api_contract_id):
+        return {"stage": "planning", "status": "needs_regeneration", "action": "redevelop"}
     if complete:
         return {"stage": "completed", "status": "completed",
                 "action": "redevelop" if progress.get("changeStatus") == "changed" else None}
@@ -206,8 +210,7 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
         execution, bound = record
         saved = execution.get("progress") or {}
         summary = saved.get("build_summary") or {}
-        # Build 完成后不再比较当前计划，后续页面覆盖不能撤销已完成的开发。
-        if execution.get("execution_stage") == "finalized" and summary.get("status") == "completed":
+        if build_complete:
             unit_status = (progress or {}).get("unitTestStatus", "pending")
             if not api_contract_id:
                 from app.services.feature_verification import verification_flow
@@ -215,7 +218,7 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
             return {"stage": "unit_test", "status": "passed" if unit_status == "completed"
                     else unit_status, "action": "unit_test"}
         if not formal or not same_build_plan(bound, formal):
-            return {"stage": "build", "status": "invalid_plan", "action": "redevelop"}
+            return {"stage": "planning", "status": "invalid_plan", "action": "redevelop"}
         selected = resolve_execution_slice(build_task_plan=bound, tasks=saved.get("tasks", []),
                                            build_execution_scope=scope)["tasks"]
         failed = [task for task in selected if task.get("status") == "failed"]

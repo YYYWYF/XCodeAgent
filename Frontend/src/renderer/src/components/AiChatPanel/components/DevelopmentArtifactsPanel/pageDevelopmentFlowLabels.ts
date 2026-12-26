@@ -13,6 +13,11 @@ export function modificationReason(reason?: string | null): string | undefined {
   return reason?.replaceAll('重新开发', '修改现有代码')
 }
 
+/** 失效的旧计划不能代表本轮进度，当前开发失败的诊断仍属于本轮。 */
+export function outdatedTaskPlan(flow?: PageDevelopmentFlow): boolean {
+  return flow?.status === 'invalid_plan' || (flow?.status === 'needs_regeneration' && !flow.failureOrigin)
+}
+
 /** 仅标记已完成后等待修改的产物，不覆盖未完成任务的失效、重试和继续入口。 */
 export function awaitingModification(flow?: PageDevelopmentFlow,
   progress?: Partial<Pick<DevelopmentArtifactProgress, 'initialDevelopmentStatus' | 'changeStatus'>>): boolean {

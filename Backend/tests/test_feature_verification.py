@@ -292,11 +292,11 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         self.assertEqual([row.status for row in current_report(self.root, "orders").rows], ["review", "passed"])
 
     def test_stale_plan_cannot_authorize_writes(self):
-        """本页规划已变更时必须保留原始未通过记录，不能使用旧授权。"""
+        """本页规划已变更时，旧授权不能用于启动验收或写入修复。"""
         self.allow_page_repair()
         self.fixture.current_plan["page_implementation_contracts"][0]["productAcceptance"] = ["新规则"]
-        self.model.invoke.side_effect = [read(), submit("missing")] * 2
-        self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
+        self.assertEqual(feature_verification(self.state)["status"], "failed")
+        self.model.invoke.assert_not_called()
         self.repair.assert_not_called()
 
     def test_host_paths_and_unrelated_targets_are_not_writable(self):

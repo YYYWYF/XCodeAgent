@@ -171,10 +171,9 @@ class EndpointDevelopmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(advice, repr(checkpoint.values))
         self.assertEqual(checkpoint.values["build_execution_scope"], scope)
 
-    async def test_completed_endpoint_build_keeps_own_plan_for_unit_test(self):
-        """接口 Build 完成后继续单测消费原计划与结果，不能借用另一接口或页面计划。"""
+    async def completed_endpoint(self):
+        """生成并确认本接口计划，保存一份等待单测的构建结果。"""
         from app.services.page_development_request import confirm_page_development_plan
-        from app.services.page_development_files import completed_page_build
         from app.workspace.task_documents import (
             write_build_execution_record, write_build_run_task_plan_json, build_task_plan_sha256,
         )
@@ -189,6 +188,12 @@ class EndpointDevelopmentTests(unittest.IsolatedAsyncioTestCase):
             "build_execution_scope": scope, "build_run_id": build_id,
             "build_run_plan_sha256": build_task_plan_sha256(confirmed), "execution_stage": "finalized",
             "progress": {"build_summary": {"status": "completed"}, "tasks": list(confirmed["task_registry"].values())}})
+        return fixture, state, scope, confirmed
+
+    async def test_completed_endpoint_build_keeps_own_plan_for_unit_test(self):
+        """接口 Build 完成后继续单测消费原计划与结果，不能借用另一接口或页面计划。"""
+        from app.services.page_development_files import completed_page_build
+        fixture, state, scope, confirmed = await self.completed_endpoint()
         overview = endpoint_artifact_overview(str(fixture.workspace), "orders-api", "orders.list")
         self.assertEqual((overview["flow"]["stage"], overview["flow"]["action"]), ("unit_test", "unit_test"))
         request = {"apiContractId": "orders-api", "endpointId": "orders.list", "action": "unit_test"}
@@ -198,3 +203,24 @@ class EndpointDevelopmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(values["build_task_plan"]["task_registry"], confirmed["task_registry"])
         self.assertEqual(completed_page_build(state, "unit_test")[0], confirmed)
         self.assertIsNone(completed_page_build({**state, "build_execution_scope": {**scope, "targetId": "customers.list"}}, "unit_test"))
+
+    async def test_finished_endpoint_must_replan_after_design_change(self):
+        """仅修改本接口正式实现规则，原单测入口与旧执行均不得继续。"""
+        from app.domain.api_design import EndpointApiDesign
+        from app.workspace.endpoint_design_documents import read_endpoint_design, write_endpoint_design
+        fixture, _, _, _ = await self.completed_endpoint()
+        root = fixture.workspace
+        design = read_endpoint_design(root, "orders-api", "orders.list")
+        design["implementationDescription"] = "只查询尚未完成的订单。"
+        write_endpoint_design(root, EndpointApiDesign.model_validate(design))
+        target = {"apiContractId": "orders-api", "endpointId": "orders.list"}
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        overview = endpoint_artifact_overview(str(root), "orders-api", "orders.list")
+        self.assertEqual(overview["flow"], {"stage": "planning", "status": "needs_regeneration", "action": "redevelop"})
+        for decision in ("skip", "run"):
+            with self.assertRaisesRegex(ValueError, "已失效"):
+                page_development_inputs(str(root), {**target, "action": "unit_test", "unitTestDecision": decision})
+        self.assertEqual(before, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
+        node, fields = page_development_inputs(str(root), {**target, "action": "redevelop"})
+        self.assertEqual(node, "inspect_workspace")
+        self.assertNotIn("retry_source_run_id", fields)

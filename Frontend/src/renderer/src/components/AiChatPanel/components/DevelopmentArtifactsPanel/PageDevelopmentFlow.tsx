@@ -26,7 +26,7 @@ import FeatureVerification from './FeatureVerification'
 import PageDevelopmentProcess from './PageDevelopmentProcess'
 import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 
-import { ACTIONS, FAILURE_RECOVERY, STAGES, STATUS, awaitingModification } from './pageDevelopmentFlowLabels'
+import { ACTIONS, FAILURE_RECOVERY, STAGES, STATUS, awaitingModification, outdatedTaskPlan } from './pageDevelopmentFlowLabels'
 import DevelopmentChanges from './DevelopmentChanges'
 import { hasVerificationResult, verificationStepResult } from './verificationStatus'
 
@@ -118,6 +118,7 @@ export default function PageDevelopmentFlow({
   const showUnitTestDecision = stage === 'unit_test' && flow.action === 'unit_test' &&
     flow.status === 'pending' && !unitTestFailed && Boolean(onUnitTestDecision)
   const unitTestLabel = frontendOnly ? '前端单元测试' : '单元测试'
+  const unitTestStatus = outdatedTaskPlan(flow) ? 'pending' : progress?.unitTestStatus || 'pending'
   const recovery = flow.failureOrigin ? FAILURE_RECOVERY[flow.failureOrigin] : undefined
   const failureReason = (recovery && operationError) || flow.failureReason || operationError ||
     (unitTestFailed ? `${unitTestLabel}未通过或执行中断，请重试。` : undefined)
@@ -268,7 +269,7 @@ export default function PageDevelopmentFlow({
               item.id === 'prerequisites'
                 ? prerequisiteBinding && !runtime ? 'blocked' : progress?.prerequisiteStatus || 'pending'
                 : item.id === 'unit_test'
-                  ? progress?.unitTestStatus || 'pending'
+                  ? unitTestStatus
                   : undefined
             const done =
               !executing && (verification

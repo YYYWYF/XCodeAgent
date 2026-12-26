@@ -68,6 +68,14 @@ class DevelopmentStageStatusTests(test_page_artifacts.PageArtifactTests):
 
     def prepare_unit_test(self):
         """保存本页 Build 和独立的功能验收选择，让概览真实进入单测步骤。"""
+        from app.services.page_task_freshness import page_task_input_digest
+        # 本组专测单测结论，原项目与复制件使用同一份页面合同。
+        context = {"project_plan": self.technical, "build_context": {}}
+        resolver = patch("app.services.page_development_files.resolve_confirmation_context", return_value=context)
+        resolver.start()
+        self.addCleanup(resolver.stop)
+        self.plan["task_registry"]["orders.ui"]["source_refs"] = {
+            "page_input_sha256": page_task_input_digest("page:orders", self.technical)}
         self.plan["build_execution_scope"] = {"type": "page", "targetId": "orders"}
         self.save_tasks()
         test_page_development.PageDevelopmentTests.save_build(self, completed=True)

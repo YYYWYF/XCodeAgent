@@ -386,6 +386,22 @@ test('页面开发请求只传动作，不传 checkpoint 或历史会话快照',
   assert.equal(props.resumeState, undefined)
 })
 
+test('页面和接口计划失效后不沿用原单测结论，已有任务只作为上次记录展示', () => {
+  const flow = { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } as const
+  for (const subject of ['页面', '接口'] as const) {
+    const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+      subject, flow, progress: { initialDevelopmentStatus: 'completed', changeStatus: 'changed',
+        prerequisiteStatus: 'passed', unitTestStatus: 'skipped' }, onAction: () => undefined
+    }))
+    assert.match(html, /需重新生成.*代码开发.*未开始.*单元测试.*待测试.*开始修改/s)
+    assert.doesNotMatch(html, /待验收|开始验收|已跳过|执行单元测试|继续开发/)
+  }
+  const tasks = renderToStaticMarkup(createElement(PageArtifactTasks, {
+    overview: { flow, issues: {}, tasks: [] }, onReload: () => undefined
+  }))
+  assert.match(tasks, /上次开发任务/)
+})
+
 test('待修改页面展示上次完成结果，缺少依据不编造数量，运行和确认优先', () => {
   const flow = { stage: 'completed', status: 'completed', action: 'redevelop' } as const
   const progress = { initialDevelopmentStatus: 'completed', changeStatus: 'changed',

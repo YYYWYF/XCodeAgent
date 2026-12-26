@@ -9,7 +9,7 @@ import type {
 import { cx } from '../../../../utils'
 import './PageArtifactTasks.less'
 import PageTaskFailurePopover from './PageTaskFailurePopover'
-import { awaitingModification } from './pageDevelopmentFlowLabels'
+import { awaitingModification, outdatedTaskPlan } from './pageDevelopmentFlowLabels'
 import { BuildTaskAdviceForm } from '../WorkflowRunCard/BuildTaskRetryButton'
 
 const TASK_STATUSES: Record<string, { label: string; tone: string; icon?: ReactElement }> = {
@@ -83,7 +83,8 @@ export default function PageArtifactTasks({
   }
   const { issues } = overview
   const liveTasks = new Map(runtime?.tasks?.map((task) => [task.id, task.status]))
-  const previous = !runtime && awaitingModification(overview.flow, overview.progress ?? undefined)
+  const previous = !runtime && (outdatedTaskPlan(overview.flow) ||
+    awaitingModification(overview.flow, overview.progress ?? undefined))
   const title = previous ? '上次开发任务' : '开发任务'
   const tasks = currentTasks(overview.tasks, liveBuild).map((task) => ({
     ...task,

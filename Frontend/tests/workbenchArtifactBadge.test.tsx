@@ -115,6 +115,14 @@ test('目录的变更和进度分别可见，旧版完成不能代替本轮变�
   const cases: [Parameters<typeof outlineArtifact>[0], string, string, string?][] = [
     [{ status: 'deleted', progress: changed }, '待删除', '未开始'],
     [{ status: 'modified', progress: changed }, '待修改', '未开始'],
+    [{ status: 'modified', progress: changed,
+      flow: { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } }, '待修改', '未开始'],
+    [{ status: 'modified', progress: changed,
+      flow: { stage: 'planning', status: 'invalid_plan', action: 'redevelop' } }, '待修改', '未开始'],
+    [{ status: 'modified', progress: changed, runtime: { stage: 'planning' },
+      flow: { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } }, '待修改', '进行中', '正在生成'],
+    [{ status: 'modified', progress: changed, flow: { stage: 'planning', status: 'needs_regeneration',
+      action: 'redevelop', failureOrigin: 'task_plan' } }, '待修改', '进行中', '需重新开发'],
     [{ status: 'modified', progress: changed, runtime: { stage: 'build' } }, '待修改', '进行中', '正在开发'],
     [{ status: 'added', progress: { initialDevelopmentStatus: 'in_progress' } }, '新', '进行中'],
     [{ status: 'added', progress: completed }, '新', '已完成'],
@@ -182,6 +190,12 @@ test('接口目录按完整 Contract 身份应用当前映射缺项，并保留�
   assert.match(selected, /新增，进行中；映射待处理；请配置相关接口映射后重新检测/)
   assert.equal((selected.match(/class="[^"]*artifact-progress/g) || []).length, 1)
   assert.doesNotMatch(selected, /workbench-change-badge|api-endpoint-icon/)
+  const stale = renderToStaticMarkup(createElement(ApiOutlineGroup, { ...props,
+    currentArtifactStatus: { target: { apiContractId: 'b', endpointId: 'list' },
+      progress: { ...completed, changeStatus: 'changed' },
+      flow: { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } } }))
+  assert.match(stale, /待修改，未开始/)
+  assert.doesNotMatch(stale, />进行中<|>已完成<|待测试/)
   // 整组删除要覆盖接口自身的新增标记，旧版完成不能覆盖本轮清理进度。
   const deletion = renderToStaticMarkup(createElement(ApiOutlineGroup, {
     ...props, contract: { ...contract, changeStatus: 'deleted' },
@@ -245,6 +259,10 @@ test('真实 AG-UI 概览同步目录与标题，完成回执更新右侧进度�
     await act(async () => mounted!.update(createElement(Panel, { ...props,
       pages: [{ ...props.pages[0], changeStatus: 'modified' }], pageArtifactRefreshKey: 'complete' })))
     assert.deepEqual(labels(), ['已修改', '已完成', '已完成'])
+    overview = { ...overview, progress: { ...completed, changeStatus: 'changed', unitTestStatus: 'pending' },
+      flow: { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } }
+    await act(async () => mounted!.update(createElement(Panel, { ...props, pageArtifactRefreshKey: 'changed' })))
+    assert.deepEqual(labels(), ['待修改', '未开始', '待修改'])
   } finally {
     await act(async () => mounted?.unmount())
     globalThis.fetch = originalFetch

@@ -10,6 +10,7 @@ from app.services.feature_verification_scope import verification_scope
 from app.services.page_artifact_overview import page_artifact_overview
 from app.services.page_development_files import page_development_flow, page_scope
 from app.services.page_development_request import page_development_inputs
+from app.services.page_task_freshness import page_task_input_digest
 from app.workspace.prd_documents import compile_prd, persist_prd
 from app.workspace.task_documents import (
     build_execution_record_path, build_task_plan_sha256, write_build_execution_record,
@@ -49,7 +50,12 @@ class FeatureScopeTests(TestCase):
         run_id = f"run-{self.sequence}"
         build_id = f"build-{self.sequence:032x}"
         scope = page_scope(pid)
-        plan = {**self.fixture.plan, "build_execution_scope": scope}
+        # 为每个被验收页面绑定自己生成时的正式输入，不能借用列表页任务。
+        unit = f"page:{pid}"
+        task = {"id": pid, "unit_id": unit, "status": "completed", "dependencies": [],
+                "source_refs": {"page_input_sha256": page_task_input_digest(unit, self.fixture.current_plan)}}
+        plan = {**self.fixture.plan, "build_execution_scope": scope, "task_registry": {pid: task},
+                "unit_graph": {"nodes": [unit], "edges": []}}
         write_build_run_task_plan_json(self.state, build_run_id=build_id, build_task_plan=plan)
         write_build_execution_record(self.state, {
             "execution_run_id": run_id, "build_run_id": build_id, "build_execution_scope": scope,
@@ -148,6 +154,14 @@ class FeatureScopeTests(TestCase):
         self.build("orders")
         self.assertIsNone(current_report(self.root, "other"))
         self.assertEqual(self.fixture.overview()["flow"]["action"], "verify")
+
+    def test_changed_page_no_longer_unlocks_shared_checks(self):
+        """关联页业务要求变化后，旧成功记录不再放行跨页验收。"""
+        self.build("orders")
+        self.build("other")
+        self.assertFalse(verification_scope(self.root, "other").waiting)
+        self.fixture.current_plan["page_implementation_contracts"][0]["productAcceptance"] = ["新的列表要求"]
+        self.assertEqual(verification_scope(self.root, "other").waiting, {"view.detail": ["orders"]})
 
     def test_three_pages_require_latest_valid_success_on_every_page(self):
         """所有显式关联都必须完成，旧成功、任务批次和损坏的计划不能放行。"""

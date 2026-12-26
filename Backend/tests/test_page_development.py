@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+from pathlib import Path
 import tempfile
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from tests.test_page_artifacts import PageArtifactTests
 from app.workspace.prd_documents import compile_prd, persist_prd, read_prd
 from app.workspace.technical_plan_documents import persist_technical
 from app.services.build_plan_content import same_build_plan
+from app.services.build_context_resolver import resolve_confirmation_context
 from app.services.page_development_request import page_development_inputs
 from app.services.page_task_freshness import page_task_input_digest
 from app.workspace.task_documents import (
@@ -32,10 +34,17 @@ class PageDevelopmentTests(PageArtifactTests):
             "page_input_sha256": page_task_input_digest("page:orders", self.current_plan)}
         # 夹具隔离上游正式合同物化，任务裁剪、实际内容比较及文件读写仍使用生产实现。
         context = {"project_plan": self.current_plan, "build_context": {}}
+
+        def fixture_context(workspace, scope, **kwargs):
+            """仅隔离这个夹具的正式合同，其他独立工作区仍从其真实文件读取。"""
+            if Path(workspace).resolve() == self.root.resolve():
+                return context
+            return resolve_confirmation_context(workspace, scope, **kwargs)
+
         for target in ("app.services.page_development_files.resolve_confirmation_context",
                        "app.services.page_development_request.resolve_confirmation_context",
                        "app.services.planning_refresh_recovery.resolve_confirmation_context"):
-            patcher = patch(target, return_value=context)
+            patcher = patch(target, side_effect=fixture_context)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -131,20 +140,41 @@ class PageDevelopmentTests(PageArtifactTests):
         self.save_tasks()
         self.assertEqual(self.overview()["flow"]["action"], "continue_build")
 
-    def test_real_plan_changes_invalidate_only_unfinished_build(self):
-        """任务要求改变时阻止继续；已经 Build 完成后不受其他正式计划覆盖影响。"""
+    def test_unfinished_build_requires_its_plan_but_finished_build_survives_unrelated_plans(self):
+        """未完成的开发不能套用另一份计划；已完成的开发只看自己的业务输入。"""
         self.save_tasks()
         self.save_build()
         self.plan["task_registry"]["orders.ui"]["description"] = "新的实现要求"
         self.save_tasks()
-        self.assertEqual(self.overview()["flow"]["status"], "invalid_plan")
+        self.assertEqual(self.overview()["flow"], {"stage": "planning", "status": "invalid_plan", "action": "redevelop"})
         self.save_build(completed=True)
-        self.current_plan["page_implementation_contracts"][0]["productAcceptance"] = ["Build 完成后出现的要求"]
         self.assertEqual(self.overview()["flow"]["stage"], "feature_verification")
         self.plan["build_execution_scope"] = {"type": "page", "targetId": "other"}
         self.save_tasks()
         self.assertEqual(self.overview()["flow"]["stage"], "feature_verification")
         self.assertNotIn("invalid", self.overview()["flow"]["status"])
+
+    def test_stale_finished_build_cannot_resume_verification_or_testing(self):
+        """即使正式计划已换成别的页面，也必须用本页冻结计划核对最新要求。"""
+        from app.services.page_development_files import page_development_flow
+        self.save_build(completed=True)
+        self.plan["build_execution_scope"] = {"type": "page", "targetId": "other"}
+        self.save_tasks()
+        self.current_plan["page_implementation_contracts"][0]["productAcceptance"] = ["修改后需按金额排序"]
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        expected = {"stage": "planning", "status": "needs_regeneration", "action": "redevelop"}
+        self.assertEqual(self.overview()["flow"], expected)
+        progress = {"initialDevelopmentStatus": "completed", "changeStatus": "changed",
+                    "prerequisiteStatus": "passed", "unitTestStatus": "pending"}
+        self.assertEqual(page_development_flow(self.root, "orders", progress, None), expected)
+        for action in ({"action": "verify", "verificationDecision": "run"},
+                       {"action": "unit_test", "unitTestDecision": "skip"}, {"action": "continue_build"}):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "已失效"):
+                page_development_inputs(str(self.root), {"pageId": "orders", **action})
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        node, fields = page_development_inputs(str(self.root), {"pageId": "orders", "action": "redevelop"})
+        self.assertEqual(node, "api_design_readiness_gate")
+        self.assertNotIn("retry_source_run_id", fields)
 
     def test_continue_uses_saved_results_without_original_session(self):
         """新会话继续只定位已有 Build 文件，业务输入没有原 checkpoint 或原线程。"""
