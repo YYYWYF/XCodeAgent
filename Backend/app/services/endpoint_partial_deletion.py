@@ -2,79 +2,28 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from tree_sitter_language_pack import get_parser
-
-
-def _matching_delimiter(source: str, start: int, opening: str, closing: str) -> int | None:
-    """返回配对分隔符位置，忽略字符串、模板字符串和注释中的分隔符。"""
-
-    depth = 0
-    quote = ""
-    escaped = False
-    line_comment = False
-    block_comment = False
-    index = start
-    while index < len(source):
-        char = source[index]
-        following = source[index + 1] if index + 1 < len(source) else ""
-        if line_comment:
-            if char in "\r\n":
-                line_comment = False
-            index += 1
-            continue
-        if block_comment:
-            if char == "*" and following == "/":
-                block_comment = False
-                index += 2
-            else:
-                index += 1
-            continue
-        if quote:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == quote:
-                quote = ""
-            index += 1
-            continue
-        if char == "/" and following == "/":
-            line_comment = True
-            index += 2
-            continue
-        if char == "/" and following == "*":
-            block_comment = True
-            index += 2
-            continue
-        if char in {'"', "'", "`"}:
-            quote = char
-            index += 1
-            continue
-        if char == opening:
-            depth += 1
-        elif char == closing:
-            depth -= 1
-            if depth == 0:
-                return index
-        index += 1
-    return None
 
 
 def _trim_removal_span(content: str, start: int, end: int) -> tuple[int, int]:
     """把紧邻的 JSDoc/JavaDoc、行首缩进和尾部空行纳入删除范围。"""
 
     line_start = content.rfind("\n", 0, start) + 1
-    comment_start = content.rfind("/**", 0, line_start)
+    if content[line_start:start].strip():
+        # 同一行可能还有类声明或其它方法，绝不能连同行首一起截掉。
+        return start, end
+    comment_start = content.rfind("/*", 0, line_start)
     comment_end = content.rfind("*/", 0, line_start)
     if (
         comment_start >= 0
+        and content.startswith("/**", comment_start)
         and comment_end > comment_start
         and not content[comment_end + 2:line_start].strip()
     ):
-        start = comment_start
+        prefix = content.rfind("\n", 0, comment_start) + 1
+        start = comment_start if content[prefix:comment_start].strip() else prefix
     else:
         start = line_start
     cursor = end
@@ -96,40 +45,36 @@ def _trim_removal_span(content: str, start: int, end: int) -> tuple[int, int]:
 
 
 def _typescript_function_span(content: str, function_name: str) -> tuple[int, int] | None:
-    """定位一个导出的 TypeScript 函数及其注释，无法安全解析时返回 None。"""
-
-    matches = list(re.finditer(
-        rf"\bexport\s+(?:async\s+)?function\s+{re.escape(function_name)}\s*\(",
-        content,
-    ))
+    """只移除顶层导出的唯一函数或单个箭头函数，不截断多变量声明与相邻代码。"""
+    source = content.encode("utf-8")
+    root = get_parser("typescript").parse(source).root_node
+    if root.has_error:
+        return None
+    matches = []
+    for statement in root.named_children:
+        if statement.type != "export_statement":
+            continue
+        node = statement.child_by_field_name("declaration")
+        if node is None:
+            continue
+        if node.type in {"lexical_declaration", "variable_declaration"}:
+            variables = [v for v in node.named_children if v.type == "variable_declarator"]
+            if len(variables) != 1:
+                continue
+            node = variables[0]
+            value = node.child_by_field_name("value")
+            if not value or value.type not in {"arrow_function", "function_expression"}:
+                continue
+        elif node.type != "function_declaration":
+            continue
+        name = node.child_by_field_name("name")
+        if name and name.text.decode("utf-8") == function_name:
+            matches.append(statement)
     if len(matches) != 1:
         return None
-    declaration = matches[0]
-    parameters_open = content.find("(", declaration.start(), declaration.end())
-    if parameters_open < 0:
-        return None
-    parameters_close = _matching_delimiter(content, parameters_open, "(", ")")
-    if parameters_close is None:
-        return None
-    body_open = -1
-    angle_depth = 0
-    for index in range(parameters_close + 1, len(content)):
-        char = content[index]
-        if char == "<":
-            angle_depth += 1
-        elif char == ">" and angle_depth > 0:
-            angle_depth -= 1
-        elif char == "{" and angle_depth == 0:
-            body_open = index
-            break
-        elif char == ";":
-            return None
-    if body_open < 0:
-        return None
-    body_close = _matching_delimiter(content, body_open, "{", "}")
-    if body_close is None:
-        return None
-    return _trim_removal_span(content, declaration.start(), body_close + 1)
+    start = len(source[:matches[0].start_byte].decode("utf-8"))
+    end = len(source[:matches[0].end_byte].decode("utf-8"))
+    return _trim_removal_span(content, start, end)
 
 
 def remove_typescript_function(content: str, function_name: str) -> str | None:

@@ -67,6 +67,9 @@ def endpoint_artifact_overview(workspace_root: str, contract_id: str, endpoint_i
         raise ValueError("当前应用工作区不存在。")
     if is_frontend_only_workspace(workspace):
         raise ValueError("纯前端模式不支持独立后端接口开发概览，请在页面概览中查看关联外部 API 契约。")
+    from app.services.development_deletion import deletion_overview
+    if deletion := deletion_overview(workspace, endpoint_id, contract_id):
+        return deletion
     overview = {"endpoint": current_endpoint(workspace, contract_id, endpoint_id, contract_view="summary"),
                 "progress": None, "tasks": [], "files": [], "taskPlanAvailable": False, "issues": {}}
     lifecycle = None

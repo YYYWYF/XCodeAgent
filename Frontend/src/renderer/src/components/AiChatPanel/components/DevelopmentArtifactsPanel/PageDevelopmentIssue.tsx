@@ -1,14 +1,30 @@
 import type { ReactElement } from 'react'
 import { AgUiRunError } from '../../../../service/agUiAgent'
-import type { PageDevelopmentFlow } from '../../../../service/pageArtifacts'
+import type { DeletionStep, PageDevelopmentFlow } from '../../../../service/pageArtifacts'
+import type { WorkflowRunPayload } from '../../../../typings'
 import AgentErrorCard from '../../../AgentErrorCard'
 import './PageDevelopmentIssue.less'
 
-export type DevelopmentIssue = { stage: PageDevelopmentFlow['stage']; message: string; restart?: boolean }
+export type DevelopmentIssue = { stage: PageDevelopmentFlow['stage']; message: string; restart?: boolean; deletionStep?: DeletionStep }
+
+/** 清理和复查在同一次事务里完成，只根据当前 AG-UI 执行事件推进步骤。 */
+export function deletionStep(workflow?: WorkflowRunPayload): DeletionStep {
+  for (const event of [...(workflow?.events ?? [])].reverse()) {
+    if (event.type !== 'workflow.node.progress' ||
+        (event.nodeName !== 'delete_development_page' && event.nodeName !== 'delete_development_endpoint')) continue
+    const detail = event.data?.detail
+    if (!detail || typeof detail !== 'object' || !('deletionStep' in detail)) continue
+    const step = detail.deletionStep
+    if (step === 'analysis' || step === 'cleanup' || step === 'verification') return step
+  }
+  return 'analysis'
+}
 
 /** 使用本次失败帧的实际步骤归属错误；没有失败快照时保留点击时的步骤。 */
 export function developmentIssue(reason: unknown, stage: DevelopmentIssue['stage'], restart = false): DevelopmentIssue {
   const workflow = reason instanceof AgUiRunError ? reason.workflow : undefined
+  if (stage === 'deletion') return { stage, deletionStep: deletionStep(workflow),
+    message: reason instanceof Error ? reason.message : '删除未完成，请重试。' }
   // 最终失败帧的 phase 可能是 failed；从本轮最后进入的节点定位实际失败步骤。
   const phase = workflow?.summary.phase === 'failed'
     ? [...workflow.events].reverse().find((event) => event.nodeName)?.nodeName

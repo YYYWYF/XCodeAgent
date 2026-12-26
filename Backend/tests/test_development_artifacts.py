@@ -7,6 +7,7 @@ import json
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,7 +30,8 @@ from app.services.development_artifacts import (
     refresh_development_artifacts, require_test_entry, test_entry_gate as read_test_entry_gate,
 )
 from app.services.entity_development_skip import skip_entity_development
-from app.workspace.prd_documents import PRODUCT, compile_prd
+from app.workspace.prd_documents import PRD, PRODUCT, compile_prd
+from app.services.development_deletion import deletion_preview, snapshot_identity
 
 
 class DevelopmentArtifactsTests(unittest.TestCase):
@@ -87,7 +89,8 @@ class DevelopmentArtifactsTests(unittest.TestCase):
             for path, data in bundle.files(self.plans.parent).items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
-        (self.plans / "technical-plan.json").write_text(json.dumps(self.technical), encoding="utf-8")
+        from tests.deletion_workspace import write_technical
+        write_technical(self.workspace, self.technical)
 
     def write_change_snapshot(self, *, pages=None, endpoints=None, entities=None) -> None:
         """写入本轮变更快照；默认全部未变更，用例按需覆盖。"""
@@ -197,9 +200,17 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         state = complete_scope_target_development(
             self.workspace, scope={"type": "page", "targetId": "two"},
             run_id="delete-page", thread_id="delete-page-thread",
+            deletion_result={"completed": True, "snapshot": snapshot_identity({}), "referencedBy": []},
         )
         self.assertTrue(read_test_entry_gate(state).allowed)
         self.assertTrue(read_test_entry_gate(refresh_development_artifacts(self.workspace)).allowed)
+        # 下一轮即使再次删除同名页面，也须重新核对实际文件和引用。
+        path = self.plans.parent / "development-change-snapshot.json"
+        snapshot = {**json.loads(path.read_bytes()), "changeId": "next"}
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        next_state = refresh_development_artifacts(self.workspace)
+        self.assertIsNone(next_state.development_artifacts.pages["two"].deletion_receipt)
+        self.assertFalse(read_test_entry_gate(next_state).allowed)
 
     def test_deleted_endpoint_blocks_tests_after_page_cleanup(self) -> None:
         """删除页面不会完成独立的接口删除任务，继承的旧完成记录不能放行测试。"""
@@ -213,6 +224,7 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         complete_scope_target_development(
             self.workspace, scope={"type": "page", "targetId": "two"},
             run_id="delete-page", thread_id="delete-page-thread",
+            deletion_result={"completed": True, "snapshot": snapshot_identity({}), "referencedBy": []},
         )
         gate = read_test_entry_gate(refresh_development_artifacts(self.workspace))
         self.assertFalse(gate.allowed)
@@ -220,6 +232,7 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         state = complete_scope_target_development(
             self.workspace, scope={"type": "endpoint", "targetId": "get", "apiContractId": "api"},
             run_id="delete-endpoint", thread_id="delete-endpoint-thread",
+            deletion_result={"completed": True, "snapshot": snapshot_identity({}), "referencedBy": []},
         )
         self.assertTrue(read_test_entry_gate(state).allowed)
 
@@ -243,7 +256,8 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         def test_probe(state: ProjectState) -> dict:
             """只替换实际测试命令，确认前置读取及路由保留真实生产实现。"""
             observed.append("integration_test")
-            self.assertEqual(state["deleted_page_result"], {"pageId": "two", "pageLabel": "two", "directories": [], "routeEntries": [], "referencedBy": [], "completed": True})
+            self.assertTrue(state["deleted_page_result"]["completed"])
+            self.assertEqual(state["deleted_page_result"]["pageId"], "two")
             return {"phase": "integration_test", "status": "requires_user_input",
                     "clarification": {"mode": "unit_test_confirmation", "status": "requires_user_input", "questions": []}}
 
@@ -266,9 +280,16 @@ class DevelopmentArtifactsTests(unittest.TestCase):
             builder.add_edge("integration_test", END)
             graph = builder.compile(checkpointer=saver)
             payload = {"threadId": "delete-thread", "runId": "delete-run", "request": "删除页面 two", "forwardedProps": {
-                "workspaceRoot": str(self.workspace), "selectedPageId": "two", "buildExecutionScope": {"type": "page", "targetId": "two"},
+                "workspaceRoot": str(self.workspace), "pageDevelopment": {"action": "delete", "pageId": "two",
+                    "deletionDigest": deletion_preview(self.workspace, "two")["digest"]},
             }}
             frames = [frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)]
+            # 一个事务内三个真实步骤都要通过正式 AG-UI 工作流事件传到开发详情。
+            events = [json.loads(line[5:]) for frame in frames for line in frame.splitlines() if line.startswith("data:")]
+            steps = [item["data"]["detail"]["deletionStep"] for event in events if event.get("name") == "workflow-run"
+                     for item in event["value"]["events"] if item.get("type") == "workflow.node.progress"
+                     and item.get("nodeName") == "delete_development_page"]
+            self.assertEqual(list(dict.fromkeys(steps)), ["analysis", "cleanup", "verification"])
             source = await graph.aget_state({"configurable": {"thread_id": "delete-thread"}})
             self.assertEqual(source.values.get("phase"), "test_phase_confirmation", "\n".join(frames))
             confirm = {"threadId": "test-thread", "runId": "test-run", "message": "进入测试阶段", "forwardedProps": {
@@ -648,12 +669,17 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         self.product = {"confirmation_status": "confirmed", "pages": [{"pageId": "one"}]}
         self.technical["api_contracts"] = []
         self.write_plans()
-        # 合法原稿至少包含一页。空索引必须被拒绝，另测上游返回空目录时的最终门禁。
+        # 目录从正式原文派生，清空页面章节并同步摘要，单独验证空目录保护。
         index = self.plans.parent / PRODUCT
         data = json.loads(index.read_bytes())
-        index.write_text(json.dumps({**data, "pages": []}), encoding="utf-8")
+        source = self.plans.parent / PRD
+        text = source.read_bytes()
+        empty = text[:text.index("## 页面".encode())] + text[text.index("# 权限要求".encode()):]
+        source.write_bytes(empty)
+        index.write_text(json.dumps({**data, "sourceSha256": sha256(empty).hexdigest()}), encoding="utf-8")
         with self.assertRaises(DevelopmentArtifactsIncompleteError):
             require_test_entry(self.workspace)
+        self.write_plans()
         with patch("app.services.development_artifacts.catalog_targets", return_value=[]):
             gate = read_test_entry_gate(refresh_development_artifacts(self.workspace))
         self.assertEqual(gate.total, 0)

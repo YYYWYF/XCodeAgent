@@ -39,6 +39,8 @@ def page_artifacts_capabilities() -> dict[str, Any]:
     return {"endpoint": "/page-artifacts/run", "transport": "ag-ui-sse",
             "actions": ["get", "outline", "abandon", "check_prerequisites"],
             "outlineItemFields": ["target", "flow"],
+            "deletionField": "overview.deletion", "deletionStage": "deletion",
+            "deletionFields": ["files", "directories", "referencedBy", "alsoDeletes", "digest", "snapshot"],
             "customEventName": "page-artifact", "stateSnapshotKey": "pageArtifact",
             "targets": ["page", "endpoint"], "pageAcceptanceCriteriaFields": ["id", "title"],
             "endpointContractSummaryField": "overview.endpoint.contractSummary",
@@ -72,6 +74,9 @@ async def run_page_artifact(payload: dict[str, Any] = Body(...), accept: str | N
                         request.workspaceRoot, request.apiContractId, request.endpointId))
         from app.services.application_lifecycle import load_application_lifecycle, application_lifecycle_payload
         lifecycle = await asyncio.to_thread(load_application_lifecycle, request.workspaceRoot)
+        if lifecycle and overview.get("deletion") is not None:
+            from app.services.development_artifacts import reconcile_development_artifacts
+            lifecycle = await asyncio.to_thread(reconcile_development_artifacts, request.workspaceRoot, lifecycle)
         return AgUiActionResult(data={"overview": overview,
             "lifecycle": application_lifecycle_payload(lifecycle) if lifecycle else None}, message="已读取开发概览。")
 

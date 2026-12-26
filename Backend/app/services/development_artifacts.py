@@ -24,6 +24,7 @@ from app.workspace.detail_design_documents import hydrate_external_detail_design
 from app.workspace.prd_documents import read_prd
 
 INITIAL_DEVELOPMENT_PHASES = frozenset({
+    "delete_development_page", "delete_development_endpoint",
     "api_design_readiness_gate", "inspect_workspace", "prepare_build_tasks",
     "authorization_bootstrap", "builtin_authorization_bootstrap", "build", "unit_test", "unit_test_repair",
     "test_phase_confirmation",
@@ -217,8 +218,7 @@ def catalog_targets(workspace: str | Path) -> list[DevelopmentArtifactTarget]:
     product = read_prd(Path(workspace) / WORKSPACE_ARTIFACT_DIR).plan
     technical = read_confirmed_technical_plan(workspace)
     targets: list[DevelopmentArtifactTarget] = []
-    # 本轮删除的页面不再属于开发产物：留在目录里会让"全部产物完成"门禁永远无法通过，
-    # 也会让构建范围继续以为它还需要开发。
+    # 本轮删除的页面仍占一个开发名额，只允许删除复查成功后计入完成。
     # 删除事实有两个来源：正式 ProductPlan 上残留的 deleted 标记（模型漏掉删除时的兜底），
     # 以及技术规划确认时冻结的变更快照（正常路径）。
     changes = read_change_snapshot(workspace) or {}
@@ -405,7 +405,15 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
         # 未重做就回退到上次完成的内容时，恢复其完成状态，保留原来的迭代标记。
         restored = bool(baseline and baseline.get("digest")
                         and baseline["digest"] == changes.get("targetDigests", {}).get(key))
-        if checked_current_snapshot and not baseline:
+        if status == "deleted":
+            from app.services.development_deletion import current_receipt
+            receipt = current_receipt(changes, progress)
+            cleared = receipt is not None and receipt.status == "completed"
+            progress = progress.model_copy(update={
+                "deletion_receipt": receipt, "change_status": "unchanged" if cleared else "changed",
+                "change_reason": None if cleared else "本轮需要清理已删除的产物及其引用。",
+            })
+        elif checked_current_snapshot and not baseline:
             # 同一快照的详细分析结果不能被写盘时的通用校准覆盖，否则每次检查都会反复改写状态。
             pass
         elif status in {"added", "modified", "deleted"} and key not in redeveloped and not restored:
@@ -419,6 +427,8 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
             })
         else:
             progress = progress.model_copy(update={"change_status": "unchanged", "change_reason": None})
+        if status != "deleted" and progress.deletion_receipt:
+            progress = progress.model_copy(update={"deletion_receipt": None})
         if target.type == "page":
             artifacts.pages[target.page_id or ""] = progress
         else:
@@ -570,6 +580,40 @@ def complete_initial_development(
         return write_application_lifecycle(workspace, updated, expected_revision=state.revision)
 
 
+def _register_deletions(workspace, state, target, result, run_id: str, thread_id: str) -> ApplicationLifecycle:
+    """同时登记用户已确认的关联删除，整个批次只提交一次生命周期。"""
+    from app.domain.development_artifacts import DeletionReceipt
+    from app.services.application_lifecycle import write_application_lifecycle
+    from app.services.development_deletion import snapshot_identity, is_deletion
+
+    snapshot = read_change_snapshot(workspace) or {}
+    if state.development_artifacts.catalog_error or result["snapshot"] != snapshot_identity(snapshot):
+        raise ValueError("本轮删除范围已变化，请重新查看。")
+    targets = result.get("targets") or [(target.api_contract_id, target.page_id or target.endpoint_id)]
+    branch = read_workspace_branch_name(workspace) or None
+    for contract, key in targets:
+        item = (DevelopmentArtifactTarget(type="endpoint", apiContractId=contract, endpointId=key)
+                if contract else DevelopmentArtifactTarget(type="page", pageId=key))
+        current = artifact_progress(state.development_artifacts, item)
+        if not is_deletion(snapshot, key, contract) or not isinstance(current, DevelopmentArtifactProgress):
+            raise ValueError("待删除目标已变化，请重新查看。")
+        current.deletion_receipt = DeletionReceipt(snapshot=result["snapshot"],
+            status="completed" if result["completed"] else "blocked", referencedBy=result["referencedBy"])
+        if result["completed"]:
+            if current.initial_development_status != "completed":
+                current.initial_development_status = "completed"
+                current.completed_at = utc_now()
+                current.completed_run_id = run_id
+                current.completed_thread_id = thread_id
+                current.completed_branch_name = branch
+            current.last_completed_run_id = run_id
+            current.last_completed_thread_id = thread_id
+            current.last_completed_build = None
+            state = _with_redeveloped_target(state, item)
+    updated = state.model_copy(update={"revision": state.revision + 1, "updated_at": utc_now()})
+    return write_application_lifecycle(workspace, updated, expected_revision=state.revision)
+
+
 def complete_scope_target_development(
     workspace: str | Path,
     *,
@@ -577,6 +621,7 @@ def complete_scope_target_development(
     run_id: str,
     thread_id: str,
     build_state: dict[str, Any] | None = None,
+    deletion_result: dict[str, Any] | None = None,
 ) -> ApplicationLifecycle:
     """按本轮 Build 执行范围补记目标完成，供既有完成证据缺失时兜底。
 
@@ -603,13 +648,15 @@ def complete_scope_target_development(
     with _application_lifecycle_lock(application_lifecycle_path(workspace)):
         state = refresh_development_artifacts(workspace)
         current = artifact_progress(state.development_artifacts, target)
-        # 实体完成以正式绑定确认状态为证据，这里只补页面与接口的 Build 完成事实。
+        if deletion_result is not None:
+            if not run_id.strip() or not thread_id.strip():
+                raise ValueError("缺少删除执行身份，不能登记完成。")
+            return _register_deletions(workspace, state, target, deletion_result, run_id, thread_id)
         if not isinstance(current, DevelopmentArtifactProgress):
             return state
         run_id = run_id.strip()
         thread_id = thread_id.strip()
         if not run_id or not thread_id:
-            # 缺少稳定证据时不伪造完成记录（领域模型会拒绝没有证据的 completed）。
             return state
         changed = False
         if current.initial_development_status != "completed":

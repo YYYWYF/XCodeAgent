@@ -1089,7 +1089,7 @@ export function useWorkflowConversation({
         undefined,
         resultSession
           ? { ...resultSession, threadId: acceptanceExecution?.threadId ?? resultSession.threadId, fresh }
-          : undefined
+          : fresh ? { fresh } : undefined
       )
       if (!isCurrent()) return false
       setLifecycleSyncError(undefined)

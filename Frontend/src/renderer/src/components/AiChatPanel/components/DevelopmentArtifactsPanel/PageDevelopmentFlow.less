@@ -18,6 +18,12 @@
       color: var(--page-development-action-text);
     }
     &:focus-visible { color: var(--page-development-action-text); }
+    &.ant-btn-dangerous:not(:disabled) {
+      color: var(--wb-danger);
+      background: var(--wb-surface-subtle);
+      border-color: var(--wb-danger);
+      &:hover, &:focus-visible { box-shadow: 0 0 0 2px var(--wb-border); }
+    }
   }
 }
 .@{class-prefix}-page-artifact-overview .@{class-prefix}-page-development-heading {
@@ -69,6 +75,7 @@
 .@{class-prefix}-page-development-steps {
   display: grid;
   --step-count: 5;
+  &[data-steps='4'] { --step-count: 4; }
   &[data-steps='6'] { --step-count: 6; }
   grid-template-columns: repeat(var(--step-count), minmax(116px, 1fr));
   gap: 14px;

@@ -9,6 +9,7 @@ import type {
 import { cx } from '../../../../utils'
 import './PageArtifactTasks.less'
 import PageTaskFailurePopover from './PageTaskFailurePopover'
+import type { DevelopmentIssue } from './PageDevelopmentIssue'
 import { awaitingModification, outdatedTaskPlan } from './pageDevelopmentFlowLabels'
 import { BuildTaskAdviceForm } from '../WorkflowRunCard/BuildTaskRetryButton'
 
@@ -48,11 +49,13 @@ export default function PageArtifactTasks({
   overview,
   runtime,
   liveBuild,
+  deletionIssue,
   onReload,
   onRetry,
   disabled
 }: {
-  overview: Pick<PageArtifactOverview, 'issues' | 'tasks' | 'flow' | 'buildExecutionRunId' | 'progress'>
+  overview: Pick<PageArtifactOverview, 'issues' | 'tasks' | 'flow' | 'buildExecutionRunId' | 'progress' | 'deletion'>
+  deletionIssue?: DevelopmentIssue
   runtime?: PageDevelopmentRuntime
   liveBuild?: WorkflowBuildExecutionSlice
   onReload: () => void
@@ -86,10 +89,16 @@ export default function PageArtifactTasks({
   const previous = !runtime && (outdatedTaskPlan(overview.flow) ||
     awaitingModification(overview.flow, overview.progress ?? undefined))
   const title = previous ? '上次开发任务' : '开发任务'
-  const tasks = currentTasks(overview.tasks, liveBuild).map((task) => ({
-    ...task,
-    status: liveTasks.get(task.id) || task.status
-  }))
+  const active = overview.tasks.findIndex((task) => task.id === (runtime?.deletionStep || 'analysis'))
+  const tasks = currentTasks(overview.tasks, liveBuild).map((task, index) => {
+    if (!overview.deletion) return { ...task, status: liveTasks.get(task.id) || task.status }
+    if (overview.flow?.stage === 'completed') return task
+    if (runtime?.stage === 'deletion' && active >= 0)
+      return { ...task, status: index === active ? 'running' : index < active ? 'completed' : 'pending' }
+    if (deletionIssue && task.id === (deletionIssue.deletionStep || 'analysis') && task.status !== 'blocked')
+      return { ...task, status: 'failed', failureReason: deletionIssue.message }
+    return task
+  })
   const completed = tasks.filter((task) =>
     ['completed', 'already_satisfied'].includes(task.status)
   ).length

@@ -48,6 +48,14 @@ class CompletedBuildReference(DevelopmentArtifactModel):
     source_page_id: str | None = Field(default=None, alias="sourcePageId", min_length=1)
 
 
+class DeletionReceipt(DevelopmentArtifactModel):
+    """删除的复查结果只属于本轮变更，不借用普通开发或单测记录。"""
+
+    snapshot: str
+    status: Literal["completed", "blocked"]
+    referenced_by: list[str] = Field(default_factory=list, alias="referencedBy")
+
+
 class DevelopmentArtifactProgress(DevelopmentArtifactModel):
     """保存不可被二次修改覆盖的初次完成事实。"""
 
@@ -81,6 +89,7 @@ class DevelopmentArtifactProgress(DevelopmentArtifactModel):
     change_status: Literal["unchanged", "changed", "unavailable"] = Field(default="unchanged", alias="changeStatus")
     change_reason: str | None = Field(default=None, alias="changeReason")
     checked_change_id: str | None = Field(default=None, alias="checkedChangeId")
+    deletion_receipt: DeletionReceipt | None = Field(default=None, alias="deletionReceipt")
 
     @model_validator(mode="after")
     def validate_completion(self) -> "DevelopmentArtifactProgress":

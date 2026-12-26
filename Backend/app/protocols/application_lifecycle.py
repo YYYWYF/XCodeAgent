@@ -411,6 +411,8 @@ def build_application_lifecycle_ag_ui_stream(
             workspace_reconciled = False
             session_deferred = False
             if request.reconcile_workspace:
+                from app.services.deletion_transaction import recover_deletion
+                await asyncio.to_thread(recover_deletion, request.workspace_root)
                 await reconcile_workspace_recovery(request.workspace_root)
                 try:
                     attached_recovery = await reconcile_recovery_ownership(request.workspace_root)

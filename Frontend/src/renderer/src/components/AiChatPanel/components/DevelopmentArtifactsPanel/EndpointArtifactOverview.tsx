@@ -21,6 +21,7 @@ import PageArtifactFiles from './PageArtifactFiles'
 import './PageArtifactOverview.less'
 import './PageArtifactDescription.less'
 import './EndpointArtifactOverview.less'
+import { useDeletionDevelopment } from './useDeletionDevelopment'
 
 type Target = { apiContractId: string; endpointId: string }
 type Props = {
@@ -58,19 +59,23 @@ export default function EndpointArtifactOverview({
   onUnitTestDecisionVisibilityChange, onRecovery, onAction, onConfirmPlan,
   onModify, onModifyContract, onShowDetails, onConfigure, onDebug, onShowFiles, onReturnToStage
 }: Props): ReactElement {
-  const { overview, error, loading, reload, checkPrerequisites } = useEndpointArtifactOverview(workspaceRoot, target, refreshKey, catalogLoading)
+  const { overview, error, loading, refreshing, reload, checkPrerequisites } = useEndpointArtifactOverview(workspaceRoot, target, refreshKey, catalogLoading)
+  const deletion = useDeletionDevelopment({ overview, target, name: overview?.endpoint.name, runtime,
+    disabledReason, refreshing, error, reload, refreshOutline: onPrerequisitesChecked, onAction })
   // 只有开发阶段下钻查看正式契约，其余阶段仍展示原来的映射摘要。
-  const mapping = useEndpointDesignDetail(workspaceRoot, onModifyContract ? undefined : target, mappingRefreshKey, onRecovery)
+  const mapping = useEndpointDesignDetail(workspaceRoot,
+    onModifyContract || changeStatus === 'deleted' || overview?.deletion ? undefined : target, mappingRefreshKey, onRecovery)
   const [showContract, setShowContract] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [actionError, setActionError] = useState<DevelopmentIssue>()
-  const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, actionError), [overview?.flow, actionError])
+  const issue = deletion ? deletion.flowProps.issue : actionError
+  const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, issue), [overview?.flow, issue])
   useEffect(() => {
     // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
     if (overview && error) message.error(error)
   }, [overview, error])
   const modifyReason = modificationDisabledReason || disabledReason || (runtime ? '当前接口正在开发，请等待停止或完成。' : undefined)
-  if (showContract && onModifyContract) return (
+  if (showContract && onModifyContract && !overview?.deletion) return (
     <EndpointContract workspaceRoot={workspaceRoot} target={target} catalogLoading={catalogLoading}
       disabledReason={changeStatus === 'deleted' ? '当前接口待删除，不能修改契约。' : modifyReason}
       onBack={() => setShowContract(false)} onModify={onModifyContract} />
@@ -141,6 +146,7 @@ export default function EndpointArtifactOverview({
             : <code>{endpoint.method} {endpoint.path}</code>}</p>
         </div>
         <div className={cx('page-artifact-actions')}>
+          {deletion ? deletion.header : <>
           <Button className={cx('page-artifact-start-development')} icon={<PlayCircleOutlined />}
             aria-label="从头开发当前接口" disabled={Boolean(runtime || modificationDisabledReason || disabledReason) || submitting}
             title={modificationDisabledReason || disabledReason || '从前置检查开始开发当前接口'} loading={submitting}
@@ -148,9 +154,10 @@ export default function EndpointArtifactOverview({
           <PageModificationEntry subject="接口" onOpen={() => onModify(target, endpoint.name)} disabledReason={modifyReason} />
           <Button icon={onModifyContract && <CodeOutlined />} onClick={() => onDebug(target)}>打开调试</Button>
           <Button icon={onModifyContract && <SwapOutlined />} onClick={() => onConfigure({ ...target, label: endpoint.name })}>打开字段映射</Button>
+          </>}
         </div>
       </header>
-      {onModifyContract ? (
+      {deletion ? deletion.summary : onModifyContract ? (
         <section className={cx('page-artifact-summary')} aria-label="接口摘要">
           <p title={endpoint.summary}>{endpoint.summary || '接口功能尚未记录。'}</p>
           <div className={cx('page-artifact-summary-meta')}>
@@ -183,10 +190,11 @@ export default function EndpointArtifactOverview({
       </section>}
       <div className={cx('page-artifact-main')}>
         {(issues.progress || issues.flow) && <Alert showIcon type="warning" message={issues.progress || issues.flow} action={<Button onClick={reload}>重新读取</Button>} />}
-        {flow && <PageDevelopmentFlow subject="接口" flow={flow} issue={actionError} progress={progress || undefined}
+        {flow && <PageDevelopmentFlow subject="接口" flow={deletion?.flowProps.flow ?? flow} issue={issue}
+          deletion={deletion?.flowProps.deletion} progress={progress || undefined}
           onReturnToStage={onReturnToStage}
           processTarget={{ workspaceRoot, type: 'endpoint', targetId: target.endpointId, apiContractId: target.apiContractId }}
-          runtime={runtime} disabledReason={disabledReason} submitting={submitting}
+          runtime={runtime} disabledReason={disabledReason} submitting={deletion?.flowProps.submitting ?? submitting}
           failedTaskRetry={flow.action === 'continue_build' && overview.buildExecutionRunId &&
             overview.tasks.some((task) => task.status === 'failed' && task.retryable) ? {
               count: overview.tasks.filter((task) => task.status === 'failed' && task.retryable).length,
@@ -200,14 +208,14 @@ export default function EndpointArtifactOverview({
             onConfirm: checkAndGenerate
           } : undefined} onUnitTestDecision={(decision) => act(false, decision)}
           onUnitTestDecisionVisibilityChange={onUnitTestDecisionVisibilityChange}
-          onAction={() => { void act(actionError?.restart) }} />}
+          onAction={deletion?.flowProps.onAction ?? (() => { void act(actionError?.restart) })} />}
         {issues.prerequisites && <Alert showIcon type="error" message="前置检查详情读取失败"
           description={issues.prerequisites} action={<Button onClick={reload}>重新读取</Button>} />}
         {/* 与页面一致，入口只对应生成任务步骤的进度卡片。 */}
         {runtime?.stage === 'planning' && <button className={cx('page-artifact-text-link')} type="button" aria-label="查看生成详情"
           disabled={Boolean(generationDetailsDisabledReason)} title={generationDetailsDisabledReason}
           onClick={() => onShowDetails(target)}>查看生成详情 <ArrowUpOutlined /></button>}
-        <PageArtifactTasks overview={overview} runtime={runtime} onReload={reload}
+        <PageArtifactTasks overview={overview} runtime={runtime} deletionIssue={deletion?.flowProps.issue} onReload={reload}
           disabled={Boolean(disabledReason) || submitting}
           onRetry={overview.flow?.action === 'continue_build' && overview.buildExecutionRunId
             ? (taskId, retryAdvice) => onAction({ ...target, action: 'retry_task', taskId,

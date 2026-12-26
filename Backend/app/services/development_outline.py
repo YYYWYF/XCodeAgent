@@ -3,6 +3,8 @@
 from pathlib import Path
 
 from app.services.application_lifecycle import load_application_lifecycle
+from app.services.development_change_snapshot import read_change_snapshot
+from app.services.development_deletion import deletion_flow, is_deletion
 from app.services.development_prerequisite_overview import development_flow_overview
 from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
 from app.services.page_development_files import OutlineFiles
@@ -20,10 +22,15 @@ def development_outline(workspace_root: str) -> list[dict]:
     if not is_frontend_only_workspace(workspace):
         targets.update({(contract, key): progress for contract, endpoints in artifacts.endpoints.items()
                         for key, progress in endpoints.items()})
-    files = OutlineFiles(workspace, set(targets))
+    snapshot = read_change_snapshot(workspace) or {}
+    normal = {pair for pair in targets if not is_deletion(snapshot, pair[1], pair[0])}
+    files = OutlineFiles(workspace, normal) if normal else None
     items = []
     for (contract, key), progress in targets.items():
         target = {"apiContractId": contract, "endpointId": key} if contract else {"pageId": key}
+        if (contract, key) not in normal:
+            items.append({"target": target, "flow": deletion_flow(snapshot, progress)})
+            continue
         overview = {"progress": progress.model_dump(by_alias=True, mode="json")}
         try:
             flow = development_flow_overview(workspace, overview, key, lifecycle, contract, outline=files)

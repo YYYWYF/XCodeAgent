@@ -48,7 +48,9 @@ class ArtifactDevelopmentTarget(BaseModel):
 
 class PageDevelopmentRequest(ArtifactDevelopmentTarget):
     """只接受动作和明确产物身份；确认和放弃绑定用户实际看到的草稿。"""
-    action: Literal["restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test", "confirm", "regenerate", "revise", "abandon", "redevelop"]
+    action: Literal["delete", "restart", "generate", "continue_generation", "continue_build", "retry_task", "retry_failed_tasks", "verify", "unit_test", "confirm", "regenerate", "revise", "abandon", "redevelop"]
+    deletionDigest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    confirmRelatedDeletion: bool = Field(default=False, strict=True)
     revisionInstruction: str | None = Field(default=None, max_length=3000)
     planningRunId: str | None = None
     draftDigest: str | None = None
@@ -62,6 +64,8 @@ class PageDevelopmentRequest(ArtifactDevelopmentTarget):
     @model_validator(mode="after")
     def validate_revision(self):
         """修改必须绑定用户眼前的版本，其他操作不接收修改要求。"""
+        if (self.action == "delete") != bool(self.deletionDigest) or (self.confirmRelatedDeletion and self.action != "delete"):
+            raise ValueError("删除必须单独提交当前预览的确认信息。")
         if self.action == "revise":
             if not self.planningRunId or not self.draftDigest or not (self.revisionInstruction or "").strip():
                 raise ValueError("请提供当前任务计划身份及修改要求。")
@@ -132,6 +136,19 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
         raise ValueError("纯前端模式仅支持开发页面，不支持开发后端接口。")
     target_id = request.pageId or request.endpointId
     contract_id = request.apiContractId
+    from app.services.development_change_snapshot import read_change_snapshot
+    from app.services.development_deletion import is_deletion
+    scope = page_scope(target_id, contract_id)
+    fields = {"selectedPageId": request.pageId or "", "selected_endpoint_id": request.endpointId or "",
+              "selected_api_contract_id": contract_id or "", "build_execution_scope": scope}
+    deleting = is_deletion(read_change_snapshot(root) or {}, target_id, contract_id)
+    if deleting != (request.action == "delete"):
+        raise ValueError("当前产物的操作与本轮删除范围不符，请刷新应用产物。")
+    if deleting:
+        # 指定删除节点，禁止先进入映射、生成任务或重置单测。节点在工作区锁内复核预览。
+        return ("delete_development_endpoint" if contract_id else "delete_development_page"), {
+            **fields, "deletion_digest": request.deletionDigest,
+            "confirm_related_deletion": request.confirmRelatedDeletion}
     if request.pageId:
         from app.workspace.plan_documents import load_project_plan_json
         product = load_project_plan_json(root / WORKSPACE_ARTIFACT_DIR / "specs/product.json")
@@ -143,10 +160,7 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
     lifecycle = load_application_lifecycle(root)
     progress = (lifecycle.development_artifacts.endpoints.get(contract_id, {}).get(target_id)
                 if contract_id else lifecycle.development_artifacts.pages.get(target_id)) if lifecycle else None
-    scope = page_scope(target_id, contract_id)
     state = {"workspace": str(root), "build_execution_scope": scope}
-    fields = {"selectedPageId": request.pageId or "", "selected_endpoint_id": request.endpointId or "",
-              "selected_api_contract_id": contract_id or "", "build_execution_scope": scope}
     if request.action == "restart":
         from app.services.build_restart import restart_build_state_fields
         from app.graph.nodes.tasks import clear_planning_projection

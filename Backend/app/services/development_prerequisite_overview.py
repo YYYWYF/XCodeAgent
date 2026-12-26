@@ -56,6 +56,10 @@ def check_artifact_prerequisites(workspace_root: str, target_id: str, api_contra
     workspace = Path(workspace_root).expanduser().resolve()
     if workflow_run_registry.workspace_active_runs(str(workspace)):
         raise ValueError("当前应用正在执行任务，请等待停止或完成后重新检测。")
+    from app.services.development_change_snapshot import read_change_snapshot
+    from app.services.development_deletion import is_deletion
+    if is_deletion(read_change_snapshot(workspace) or {}, target_id, api_contract_id):
+        raise ValueError("删除目标无需检查字段映射，请刷新应用产物。")
     if api_contract_id:
         from app.services.endpoint_artifact_overview import current_endpoint
         current_endpoint(workspace, api_contract_id, target_id)

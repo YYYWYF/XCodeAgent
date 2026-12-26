@@ -8,33 +8,28 @@
 - 目标文件由 pageId 确定推出（`frontend/src/pages/<PageKey>/`、路由条目、
   `.devagentstudio/ui-design/pages/<PageKey>/`），不需要调用模型；
 - 先在只读预演里返回"将要删什么"，用户确认后才真正执行；
-- 只删除能被精确证明属于该页面的东西。其它页面里指向它的链接 / 注释**只报告、
-  不自动改写** —— 那是别人写的业务代码，改错比留着更糟。
+- 只清理能确认归属的内容。其余页面的引用交给批次预演判定，忽略注释。
 """
 
 from __future__ import annotations
 
 import re
-import shutil
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.development_change_snapshot import read_change_snapshot
-from app.services.repository_branch import read_workspace_branch_name
+from app.services.development_deletion import checked_path
+from tree_sitter_language_pack import get_parser
+from app.services.page_identity import page_id_to_page_key as page_directory_name
+from app.services.ui_design_carryover import read_ui_design_carryover
 
 # 页面路由的唯一配置来源（与前端 `utils/pageIdentity.ts` 的约定一致）。
 ROUTES_FILE_RELATIVE = Path("frontend/src/constants/routes.tsx")
 PAGES_DIR_RELATIVE = Path("frontend/src/pages")
 UI_DESIGN_DIR_RELATIVE = Path(WORKSPACE_ARTIFACT_DIR / "ui-design/pages")
-
-
-def page_directory_name(page_id: str) -> str:
-    """把 pageId 转成 React 页面目录名，与前端 `pageDirectoryFromPath` 保持一致。"""
-
-    segments = [segment for segment in str(page_id or "").split("_") if segment]
-    return "".join(segment[0].upper() + segment[1:] for segment in segments)
 
 
 @dataclass
@@ -46,6 +41,7 @@ class DeletionPreview:
     directories: list[str] = field(default_factory=list)
     route_entries: list[str] = field(default_factory=list)
     referenced_by: list[str] = field(default_factory=list)
+    edits: dict[Path, str | None] = field(default_factory=dict, repr=False)
 
     @property
     def removable(self) -> bool:
@@ -83,8 +79,7 @@ def deleted_page_targets(workspace: str | Path) -> dict[str, str]:
     labels: dict[str, str] = {}
     from app.workspace.plan_documents import load_project_plan_json
 
-    from app.workspace.legacy_planning import product_path as resolve_product
-    product_path = resolve_product(Path(workspace).expanduser().resolve() / WORKSPACE_ARTIFACT_DIR)
+    product_path = Path(workspace).expanduser().resolve() / WORKSPACE_ARTIFACT_DIR / "specs/product.json"
     if product_path.is_file():
         try:
             product = load_project_plan_json(product_path)
@@ -96,16 +91,83 @@ def deleted_page_targets(workspace: str | Path) -> dict[str, str]:
     return {page_id: labels.get(page_id, page_id) for page_id in sorted(deleted)}
 
 
-def _route_entry_pattern(page_id: str) -> re.Pattern[str]:
-    """匹配该页面的路由条目对象，兼容单双引号与属性顺序。"""
+def _route_changes(content: str, page_id: str) -> tuple[str, list[str], set[str]]:
+    """按模板的层级路由解析实际 URL，只移除唯一的目标叶节点。"""
+    source = content.encode("utf-8")
+    tree = get_parser("tsx").parse(source).root_node
+    if tree.has_error:
+        raise ValueError("路由文件无法解析，已停止删除。")
+    variables = {}
+    for statement in tree.named_children:
+        declaration = statement.child_by_field_name("declaration") or statement
+        for item in declaration.named_children:
+            name = item.child_by_field_name("name")
+            if name:
+                variables[name.text] = item.child_by_field_name("value")
+    routes = variables.get(b"PAGE_ROUTES")
+    base = variables.get(b"PAGE_ROUTE")
+    if not routes or routes.type != "array" or (base and base.type != "string"):
+        raise ValueError("无法确认页面路由范围，请先核对路由配置。")
+    prefix = base.text[1:-1].decode().strip("/") if base else "page"
+    spans = []
+    urls = set()
 
-    return re.compile(
-        r"\{\s*path:\s*[\"']" + re.escape(page_id) + r"[\"'][^{}]*\}\s*,?\s*",
-        re.MULTILINE,
-    )
+    def walk(items, parent: str) -> None:
+        """只接受静态路由树，动态拼接、重复身份和目录节点均需人工核对。"""
+        for route in items.named_children:
+            if route.type == "comment":
+                continue
+            fields = {pair.child_by_field_name("key").text.strip(b"'\""): pair.child_by_field_name("value")
+                      for pair in route.named_children if pair.type == "pair"}
+            path, children = fields.get(b"path"), fields.get(b"children")
+            if (not path or path.type != "string" or (children and children.type != "array")
+                    or any(item.type == "spread_element" for item in route.named_children)):
+                raise ValueError("存在无法确定归属的页面路由，请先核对。")
+            key = path.text[1:-1].decode()
+            url = parent + "/" + key.replace("_", "-")
+            if key == page_id:
+                if children or spans:
+                    raise ValueError("页面标识重复或指向菜单目录，已停止删除。")
+                comma = route.next_sibling
+                end = comma.end_byte if comma and comma.type == "," else route.end_byte
+                spans.append((route.start_byte, end))
+                urls.add(url)
+            elif children:
+                walk(children, url)
+
+    walk(routes, "/" + prefix if prefix else "")
+    entries = [" ".join(source[start:end].decode().split()) for start, end in spans]
+    for start, end in spans:
+        source = source[:start] + source[end:]
+    return source.decode(), entries, urls
 
 
-def preview_page_deletion(workspace: str | Path, page_id: str) -> DeletionPreview:
+def _page_locations(root: Path, page_id: str) -> tuple[str, set[str]]:
+    """从正式页面和设计稿清单取得自定义路径、碰撞消歧后的目录名，并保护其它页面。"""
+    from app.workspace.prd_documents import PRODUCT, read_prd
+    base = root / WORKSPACE_ARTIFACT_DIR
+    # 首轮规划发布前也会预演以判断是否有实际文件需要清理。
+    pages = read_prd(base).plan["pages"] if (base / PRODUCT).is_file() else []
+    key = page_directory_name(page_id)
+    manifest = checked_path(root, base / "specs/ui-designs.json")
+    designs = read_ui_design_carryover(root)
+    if manifest.is_file():
+        for page in json.loads(manifest.read_bytes()).get("pages", []):
+            if page.get("page_key"):
+                designs[page["pageId"]] = {"pageKey": page["page_key"]}
+    design = designs.get(page_id, {}).get("pageKey", key)
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", design):
+        raise ValueError("设计稿目录标识无效。")
+    others = {page["pageId"] for page in pages} | set(deleted_page_targets(root))
+    others.discard(page_id)
+    if (any(page_directory_name(other).casefold() == key.casefold() for other in others)
+            or any(str(designs.get(other, {}).get("pageKey") or page_directory_name(other)).casefold() == design.casefold()
+                   for other in (others | set(designs)) - {page_id})):
+        raise ValueError("其它页面共用此目录，无法确认独占归属。")
+    return design, {p["path"] for p in pages if p["pageId"] == page_id and p.get("path")}
+
+
+def preview_page_deletion(workspace: str | Path, page_id: str, *, routes: str | None = None) -> DeletionPreview:
     """只读预演：列出该页面会被删除的目录与路由条目，不做任何修改。"""
 
     root = Path(workspace).expanduser().resolve()
@@ -114,78 +176,51 @@ def preview_page_deletion(workspace: str | Path, page_id: str) -> DeletionPrevie
         page_id=page_id,
         page_label=deleted_page_targets(root).get(page_id, page_id),
     )
-    for relative in (PAGES_DIR_RELATIVE / directory_name, UI_DESIGN_DIR_RELATIVE / directory_name):
-        if (root / relative).is_dir():
+    design, urls = _page_locations(root, page_id)
+    for relative in (PAGES_DIR_RELATIVE / directory_name, UI_DESIGN_DIR_RELATIVE / design):
+        if checked_path(root, root / relative).is_dir():
             preview.directories.append(relative.as_posix())
-    routes_path = root / ROUTES_FILE_RELATIVE
+    routes_path = checked_path(root, root / ROUTES_FILE_RELATIVE)
     if routes_path.is_file():
-        try:
-            content = routes_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            content = ""
-        for match in _route_entry_pattern(page_id).finditer(content):
-            preview.route_entries.append(" ".join(match.group(0).split()))
-    # 其它页面里对它的引用只报告不修改：那是对他人业务代码的改写，必须由人决定。
-    preview.referenced_by = _referencing_files(root, page_id, directory_name)
+        content = routes if routes is not None else routes_path.read_bytes().decode("utf-8")
+        remaining, preview.route_entries, actual = _route_changes(content, page_id)
+        urls.update(actual)
+        if preview.route_entries:
+            preview.edits[routes_path] = remaining
+        routes = remaining
+    urls.add("/page/" + page_id.replace("_", "-"))
+    preview.referenced_by = _referencing_files(root, page_id, directory_name, urls, routes)
     return preview
 
 
-def _referencing_files(root: Path, page_id: str, directory_name: str) -> list[str]:
-    """扫描前端源码里仍指向该页面的文件（排除即将删除的页面自身）。"""
-
-    pages_root = root / PAGES_DIR_RELATIVE
-    if not pages_root.is_dir():
-        return []
-    pattern = re.compile(rf"\b{re.escape(page_id)}\b|\b{re.escape(directory_name)}\b")
-    found: list[str] = []
-    for path in sorted(pages_root.rglob("*.tsx")):
-        relative = path.relative_to(root)
-        if relative.parts[len(PAGES_DIR_RELATIVE.parts)] == directory_name:
+def _referencing_files(root: Path, page_id: str, directory_name: str, urls: set[str], routes: str | None) -> list[str]:
+    """在预演后的源码中扫描菜单、导入和实际跳转，不修改其它页面。"""
+    frontend = checked_path(root, root / "frontend/src")
+    own_page = root / PAGES_DIR_RELATIVE / directory_name
+    paths = "|".join(re.escape(url) for url in urls if url != "/")
+    pattern = re.compile(
+        rf"\b(?:{re.escape(page_id)}|{re.escape(directory_name)})\b|"
+        rf"(?:{paths})(?![\w-])"
+    )
+    found = []
+    for path in sorted(frontend.rglob("*")):
+        if path.suffix.lower() not in {".tsx", ".ts", ".js", ".jsx", ".json"} or path.is_relative_to(own_page):
             continue
-        try:
-            if pattern.search(path.read_text(encoding="utf-8")):
-                found.append(relative.as_posix())
-        except (OSError, UnicodeError):
+        content = checked_path(root, path).read_bytes().decode("utf-8")
+        if path == root / ROUTES_FILE_RELATIVE and routes is not None:
+            content = routes
+        if not pattern.search(content):
             continue
+        # 忽略纯注释，保留菜单、常量、组件导入和带查询参数的真实跳转。
+        source = content.encode("utf-8")
+        tree = get_parser("tsx").parse(source).root_node
+        stack = [tree]
+        while stack:
+            node = stack.pop()
+            if node.type == "comment":
+                continue
+            if not node.named_child_count and pattern.search(source[node.start_byte:node.end_byte].decode("utf-8")):
+                found.append(path.relative_to(root).as_posix())
+                break
+            stack.extend(node.named_children)
     return found
-
-
-def delete_page_artifacts(workspace: str | Path, page_id: str) -> dict[str, Any]:
-    """执行页面删除：移除代码目录、设计稿目录与路由条目。
-
-    先删文件再改路由：即使中途失败，留下的也是一条指向不存在组件的路由（构建期
-    立刻报错、容易定位），而不是删了路由却留下死目录这种更难发现的残留。
-    """
-
-    root = Path(workspace).expanduser().resolve()
-    preview = preview_page_deletion(root, page_id)
-    if not preview.removable:
-        raise ValueError(f"页面 {page_id} 没有可删除的代码或路由条目。")
-
-    removed_directories: list[str] = []
-    for relative in preview.directories:
-        target = root / relative
-        if target.is_dir():
-            shutil.rmtree(target)
-            removed_directories.append(relative)
-    # 刻意不清理空的父目录：pages/ 与 ui-design/pages/ 是模板级固定目录，
-    # 是否保留由模板契约决定，这里不越权删除。
-
-    removed_routes: list[str] = []
-    routes_path = root / ROUTES_FILE_RELATIVE
-    if routes_path.is_file():
-        content = routes_path.read_text(encoding="utf-8")
-        pattern = _route_entry_pattern(page_id)
-        remaining, count = pattern.subn("", content)
-        if count:
-            routes_path.write_text(remaining, encoding="utf-8")
-            removed_routes = preview.route_entries
-
-    return {
-        "pageId": page_id,
-        "pageLabel": preview.page_label,
-        "directories": removed_directories,
-        "routeEntries": removed_routes,
-        "referencedBy": preview.referenced_by,
-        "branch": read_workspace_branch_name(root),
-    }

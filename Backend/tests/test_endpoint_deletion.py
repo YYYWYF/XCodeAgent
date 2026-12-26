@@ -1,19 +1,16 @@
-"""开发阶段接口删除的回归：预演只读、整组清理精确、图入口正确分流。
-
-接口产物是模型自由生成的模块（前端 API 客户端 + 后端模块目录），单个接口没有
-可切分的文件边界。因此清理只允许在"整个契约已无存活接口"时整组进行；契约内仍有
-存活接口时不动文件，只把引用清单交给用户。
-"""
+"""开发阶段接口删除的回归，覆盖确认、精确清理与残留阻断。"""
 
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from app.workspace.technical_plan_documents import read_technical
+from tests.deletion_workspace import apply_files, write_product, write_technical
+
 from app.services.endpoint_deletion import (
     _camel,
     _endpoint_function_name,
-    delete_endpoint_artifacts,
     deleted_endpoint_targets,
     preview_endpoint_deletion,
 )
@@ -71,7 +68,8 @@ class EndpointDeletionTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.root / "frontend/src/apis/accessCardContractApi.ts").write_text(
-            "export function listAccessCards() {}\nexport function applyCancellation() {}\n",
+            "export function listAccessCards() { return service.get('/api/access-cards') }\n"
+            "export function applyCancellation() { return service.patch('/api/access-cards/cancellation') }\n",
             encoding="utf-8",
         )
         (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text(
@@ -80,9 +78,7 @@ class EndpointDeletionTests(unittest.TestCase):
         module = self.root / "backend/src/main/java/com/example/backend/modules/greeting"
         (module / "adapter/web").mkdir(parents=True)
         (module / "adapter/web/GreetingController.java").write_text(_CONTROLLER, encoding="utf-8")
-        (self.root / ".devagentstudio/plans/technical-plan.json").write_text(
-            json.dumps(_TECHNICAL_PLAN), encoding="utf-8",
-        )
+        write_technical(self.root, _TECHNICAL_PLAN)
 
     def _snapshot(self, endpoints: dict[str, dict[str, str]]) -> None:
         """写入本轮接口变更快照。"""
@@ -115,6 +111,19 @@ class EndpointDeletionTests(unittest.TestCase):
         targets = deleted_endpoint_targets(self.root)
         self.assertEqual(list(targets), ["access_card_contract::access_card_contract.listAccessCards"])
 
+    def test_removed_group_uses_only_declared_iteration_target(self) -> None:
+        """整组已退出当前技术规划时，用迭代交接原稿核实路由，不恢复其它目标。"""
+        from app.services.technical_plan_carryover import write_technical_plan_carryover
+        path = self.root / ".devagentstudio/plans/technical-plan.json"
+        write_technical_plan_carryover(self.root, source_branch="v1", plan=read_technical(path).plan,
+                                       markdown=path.with_suffix(".md").read_text(encoding="utf-8"))
+        write_technical(self.root, {**_TECHNICAL_PLAN, "api_contracts": []})
+        self._snapshot({"greeting_contract": {"greeting_contract.getGreeting": "deleted"}})
+        preview = preview_endpoint_deletion(self.root, "greeting_contract", "greeting_contract.getGreeting")
+        self.assertTrue(preview.contract_removed)
+        self.assertTrue(preview.backend_module.endswith("/greeting"))
+        self.assertEqual(list(deleted_endpoint_targets(self.root)), ["greeting_contract::greeting_contract.getGreeting"])
+
     def test_preview_is_read_only_while_contract_has_survivors(self) -> None:
         """契约内仍有存活接口时预演不动文件，且报告仍在引用它的地方。"""
 
@@ -146,9 +155,11 @@ class EndpointDeletionTests(unittest.TestCase):
         # 预演只读。
         self.assertTrue((self.root / "frontend/src/apis/greetingContractApi.ts").is_file())
 
-        result = delete_endpoint_artifacts(
-            self.root, "greeting_contract", "greeting_contract.getGreeting"
-        )
+        with self.assertRaisesRegex(ValueError, "引用"):
+            apply_files(self.root, "greeting_contract.getGreeting", "greeting_contract")
+        self.assertTrue((self.root / "frontend/src/apis/greetingContractApi.ts").is_file())
+        (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text("export default () => null", encoding="utf-8")
+        result = apply_files(self.root, "greeting_contract.getGreeting", "greeting_contract")
         self.assertTrue(result["contractRemoved"])
         self.assertFalse((self.root / "frontend/src/apis/greetingContractApi.ts").exists())
         self.assertFalse(
@@ -161,14 +172,14 @@ class EndpointDeletionTests(unittest.TestCase):
         """Controller 与 Service 只移除目标方法，保留同模块其它接口。"""
 
         plan_path = self.root / ".devagentstudio/plans/technical-plan.json"
-        plan = json.loads(plan_path.read_text())
+        plan = read_technical(plan_path).plan
         plan["api_contracts"][0]["endpoints"].append({
             "id": "greeting_contract.getOtherGreeting",
             "method": "GET",
             "path": "/api/greetings/other",
             "summary": "其它存活接口",
         })
-        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        write_technical(self.root, plan)
         self._snapshot({
             "greeting_contract": {
                 "greeting_contract.getGreeting": "deleted",
@@ -176,13 +187,14 @@ class EndpointDeletionTests(unittest.TestCase):
             }
         })
         (self.root / "frontend/src/apis/greetingContractApi.ts").write_text(
-            "export function getGreeting() {}\nexport function getOtherGreeting() {}\n",
+            "export function getGreeting() { return service.get('/api/greetings') }\nexport function getOtherGreeting() {}\n",
             encoding="utf-8",
         )
         controller = self.root / "backend/src/main/java/com/example/backend/modules/greeting/adapter/web/GreetingController.java"
         controller.write_text(
             "package com.example.backend.modules.greeting.adapter.web;\n"
             "public class GreetingController {\n"
+            "  private GreetingApplicationService greetingApplicationService;\n"
             "  /** 目标接口。 */\n"
             "  @GetMapping(\"/api/greetings\")\n"
             "  public String getGreeting() { return greetingApplicationService.getGreeting(); }\n"
@@ -205,13 +217,11 @@ class EndpointDeletionTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        result = delete_endpoint_artifacts(
-            self.root, "greeting_contract", "greeting_contract.getGreeting"
-        )
         (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text(
             "import { getOtherGreeting } from '@/apis/greetingContractApi'\n",
             encoding="utf-8",
         )
+        result = apply_files(self.root, "greeting_contract.getGreeting", "greeting_contract")
 
         self.assertIn("frontend/src/apis/greetingContractApi.ts", result["files"])
         for path in (controller, service):
@@ -223,11 +233,128 @@ class EndpointDeletionTests(unittest.TestCase):
         )
         self.assertEqual(remaining.referenced_by, [])
 
+    def test_partial_deletion_preserves_other_mapper_and_shared_types(self) -> None:
+        """精确清理同一路由的 Java、XML 与独占类型，保留同名旁支、共享类型及 CRLF。"""
+        contract, endpoint = "access_card_contract", "access_card_contract.applyCancellation"
+        self._snapshot({contract: {endpoint: "deleted"}})
+        module = self.root / "backend/src/main/java/com/example/cards"
+        xml = self.root / "backend/src/main/resources/mappers"
+        (module / "adapter/web").mkdir(parents=True)
+        (module / "dto").mkdir()
+        xml.mkdir(parents=True)
+        controller = module / "adapter/web/CardController.java"
+        controller.write_bytes((
+            "import com.example.cards.dto.ApplyCancellationRequest;\r\n"
+            "import com.example.cards.dto.Shared;\r\n"
+            "import org.springframework.web.bind.annotation.PatchMapping;\r\n"
+            "class CardController {\r\n  private CardMapper mapper;\r\n"
+            "  @PatchMapping(\"/api/access-cards/cancellation\")\r\n"
+            "  public Shared applyCancellation(ApplyCancellationRequest request) { return mapper.applyCancellation(); }\r\n"
+            "  @GetMapping(\"/api/access-cards\") public Shared listAccessCards() { return null; }\r\n}\r\n"
+        ).encode())
+        for symbol in ("ApplyCancellationRequest", "Shared"):
+            (module / "dto" / f"{symbol}.java").write_text(f"class {symbol} {{}}", encoding="utf-8")
+        for name in ("CardMapper", "OtherMapper"):
+            (module / f"{name}.java").write_text(
+                f"interface {name} {{ Shared applyCancellation(); Shared list(); }}", encoding="utf-8")
+            (xml / f"{name}.xml").write_text(
+                f'<mapper namespace="com.example.cards.{name}"><update id="applyCancellation">UPDATE cards</update>'
+                '<select id="list">SELECT 1</select></mapper>', encoding="utf-8")
+        client = self.root / "frontend/src/apis/accessCardContractApi.ts"
+        client.write_bytes(b"export const applyCancellation = () => service.patch('/api/access-cards/cancellation')\r\n"
+                           b"export function listAccessCards() {}\r\n")
+        other = module.parent / "RelatedService.java"
+        other.write_text("import com.example.cards.CardMapper; class RelatedService { CardMapper mapper; "
+                         "void run() { mapper.applyCancellation(); } }", encoding="utf-8")
+        shared = preview_endpoint_deletion(self.root, contract, endpoint)
+        self.assertIn(other.relative_to(self.root).as_posix(), shared.referenced_by)
+        self.assertNotIn(controller.relative_to(self.root).as_posix(), shared.files)
+        other.write_text("class RelatedService {}", encoding="utf-8")
+        apply_files(self.root, endpoint, contract)
+        self.assertEqual(client.read_bytes(), b"export function listAccessCards() {}\r\n")
+        self.assertNotIn(b"PatchMapping", controller.read_bytes())
+        self.assertNotIn(b"ApplyCancellationRequest", controller.read_bytes())
+        self.assertIn(b"Shared listAccessCards", controller.read_bytes())
+        self.assertNotIn(b"\n", controller.read_bytes().replace(b"\r\n", b""))
+        self.assertFalse((module / "dto/ApplyCancellationRequest.java").exists())
+        self.assertTrue((module / "dto/Shared.java").exists())
+        for path in (module / "CardMapper.java", xml / "CardMapper.xml"):
+            self.assertNotIn(b"applyCancellation", path.read_bytes())
+            self.assertIn(b"list", path.read_bytes())
+        for path in (module / "OtherMapper.java", xml / "OtherMapper.xml"):
+            self.assertIn(b"applyCancellation", path.read_bytes())
+        again = preview_endpoint_deletion(self.root, contract, endpoint)
+        self.assertFalse(again.removable)
+        self.assertEqual(again.referenced_by, [])
+
+    def test_cleanup_follows_calls_and_keeps_shared_methods(self) -> None:
+        """方法异名时沿实际调用清理接口、实现及 SQL，保留另一个路由共用的查询。"""
+        contract, endpoint = "access_card_contract", "access_card_contract.applyCancellation"
+        self._snapshot({contract: {endpoint: "deleted"}})
+        module = self.root / "backend/src/main/java/com/example/cards"
+        (module / "adapter/web").mkdir(parents=True)
+        sources = {
+            "adapter/web/CardController": 'class CardController { CardService service; '
+                '@PatchMapping("/api/access-cards/cancellation") void cancel() { service.revoke(); } '
+                '@GetMapping("/api/access-cards") void list() { service.lookup(); } }',
+            "CardService": "class CardService { CardRepository repo; void revoke() { lookup(); repo.save(); } "
+                           "void lookup() { repo.find(); } }",
+            "CardRepository": "interface CardRepository { void save(); void find(); }",
+            "CardRepositoryImpl": "class CardRepositoryImpl implements CardRepository { CardMapper store; "
+                                  "public void save() { store.invalidate(); } public void find() { store.read(); } }",
+            "CardMapper": "interface CardMapper { void invalidate(); void read(); }",
+        }
+        for key, text in sources.items():
+            (module / f"{key}.java").write_text(text, encoding="utf-8")
+        xml = self.root / "backend/src/main/resources/mappers/CardMapper.xml"
+        xml.parent.mkdir(parents=True)
+        xml.write_text('<mapper namespace="com.example.cards.CardMapper"><update id="invalidate">UPDATE cards</update>'
+                       '<select id="read">SELECT 1</select></mapper>', encoding="utf-8")
+        client = self.root / "frontend/src/apis/accessCardContractApi.ts"
+        client.write_bytes(b"export function revokeCard() { return service.patch('/api/access-cards/cancellation') }\n"
+                           b"export const shared = 1\n")
+        caller = self.root / "frontend/src/pages/CardReturn/index.tsx"
+        caller.write_bytes(b"import { revokeCard } from '@/apis/accessCardContractApi'")
+        with self.assertRaisesRegex(ValueError, "引用"):
+            apply_files(self.root, endpoint, contract)
+        self.assertIn(b"revokeCard", client.read_bytes())
+        self.assertIn(b"invalidate", xml.read_bytes())
+        caller.write_bytes(b"export default () => null")
+        apply_files(self.root, endpoint, contract)
+        self.assertEqual(client.read_bytes(), b"export const shared = 1\n")
+        code = " ".join(p.read_text(encoding="utf-8") for p in module.rglob("*.java"))
+        for removed in ("cancel", "revoke", "save", "invalidate"):
+            self.assertNotIn(removed, code)
+        for kept in ("list", "lookup", "find", "read"):
+            self.assertIn(kept, code)
+        self.assertIn(b"SELECT", xml.read_bytes())
+        self.assertNotIn(b"UPDATE", xml.read_bytes())
+
+    def test_whole_contract_preserves_unrelated_files_and_rejects_unclear_clients(self) -> None:
+        """整个契约退出时也要保护旁支文件，不能仅按同名函数删代码。"""
+        contract, endpoint = "greeting_contract", "greeting_contract.getGreeting"
+        self._snapshot({contract: {endpoint: "deleted"}})
+        (self.root / "frontend/src/pages/CardReturn/index.tsx").write_bytes(b"export default () => null")
+        module = self.root / "backend/src/main/java/com/example/backend/modules/greeting"
+        extra = module / "Utility.java"
+        extra.write_bytes(b"class Utility {}")
+        client = self.root / "frontend/src/apis/greetingContractApi.ts"
+        original = client.read_bytes()
+        client.write_bytes(b"export function getGreeting() { return unrelated() }")
+        with self.assertRaisesRegex(ValueError, "同名函数"):
+            apply_files(self.root, endpoint, contract)
+        self.assertIn(b"unrelated", client.read_bytes())
+        client.write_bytes(original + b"export const shared = 1")
+        apply_files(self.root, endpoint, contract)
+        self.assertEqual(extra.read_bytes(), b"class Utility {}")
+        self.assertEqual(client.read_bytes(), b"export const shared = 1")
+
     def test_repeat_delete_is_idempotent(self) -> None:
         """已清理过的接口再次预演时不可删，避免空操作被当成成功。"""
 
         self._snapshot({"greeting_contract": {"greeting_contract.getGreeting": "deleted"}})
-        delete_endpoint_artifacts(self.root, "greeting_contract", "greeting_contract.getGreeting")
+        (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text("export default () => null", encoding="utf-8")
+        apply_files(self.root, "greeting_contract.getGreeting", "greeting_contract")
         preview = preview_endpoint_deletion(
             self.root, "greeting_contract", "greeting_contract.getGreeting"
         )
@@ -245,18 +372,10 @@ class DeleteEndpointNodeTests(unittest.TestCase):
         self.root = Path(temporary.name)
         (self.root / "frontend/src/apis").mkdir(parents=True)
         (self.root / ".devagentstudio/plans").mkdir(parents=True)
-        (self.root / "frontend/src/apis/greetingContractApi.ts").write_text("x", encoding="utf-8")
-        (self.root / ".devagentstudio/plans/product-plan.json").write_text(
-            json.dumps({"confirmation_status": "confirmed", "pages": [{"pageId": "home", "name": "欢迎页"}]}),
-            encoding="utf-8",
-        )
-        (self.root / ".devagentstudio/plans/technical-plan.json").write_text(
-            json.dumps({
-                **_TECHNICAL_PLAN,
-                "api_contracts": [_TECHNICAL_PLAN["api_contracts"][0]],
-            }),
-            encoding="utf-8",
-        )
+        (self.root / "frontend/src/apis/greetingContractApi.ts").write_text(
+            "export function getGreeting() { return service.get('/api/greetings') }\n", encoding="utf-8")
+        write_product(self.root, {"home": "欢迎页"})
+        write_technical(self.root, {**_TECHNICAL_PLAN, "api_contracts": [_TECHNICAL_PLAN["api_contracts"][0]]})
         (self.root / ".devagentstudio/development-change-snapshot.json").write_text(
             json.dumps({
                 "pages": {"home": "unchanged"},
@@ -273,8 +392,11 @@ class DeleteEndpointNodeTests(unittest.TestCase):
     def _state(self, endpoint_id: str) -> dict:
         """构造一次接口开发请求的最小状态。"""
 
+        from app.services.development_deletion import deletion_preview
         return {
             "workspace": str(self.root),
+            "deletion_digest": deletion_preview(self.root, endpoint_id, "greeting_contract")["digest"],
+            "active_run_id": "delete-run", "active_thread_id": "delete-thread",
             "selected_api_contract_id": "greeting_contract",
             "selected_endpoint_id": endpoint_id,
             "build_execution_scope": {
@@ -292,6 +414,22 @@ class DeleteEndpointNodeTests(unittest.TestCase):
             "delete_development_endpoint",
         )
 
+    def test_endpoint_confirmation_is_bound_to_target_and_content(self) -> None:
+        """旧确认、普通开发和跨分组提交均不能触发接口删除。"""
+        from app.graph.nodes.development_readiness import delete_development_endpoint
+        from app.services.page_development_request import page_development_inputs
+        state = self._state("greeting_contract.getGreeting")
+        target = {"endpointId": state["selected_endpoint_id"], "apiContractId": "greeting_contract"}
+        with self.assertRaisesRegex(ValueError, "删除范围"):
+            page_development_inputs(str(self.root), {**target, "action": "generate"})
+        with self.assertRaisesRegex(ValueError, "执行范围"):
+            delete_development_endpoint({**state, "selected_api_contract_id": "other"})
+        client = self.root / "frontend/src/apis/greetingContractApi.ts"
+        client.write_text("export function getGreeting() { return service.get('/api/greetings') }", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "删除范围已变化"):
+            delete_development_endpoint(state)
+        self.assertTrue(client.exists())
+
     def test_delete_node_reports_cleanup(self) -> None:
         """删除节点清理产物，并在门禁未通过时结束本轮开发。"""
 
@@ -308,17 +446,17 @@ class DeleteEndpointNodeTests(unittest.TestCase):
         """共享 API 文件只删除目标函数，保留其它接口并判定清理完成。"""
 
         plan_path = self.root / ".devagentstudio/plans/technical-plan.json"
-        plan = json.loads(plan_path.read_text())
+        plan = read_technical(plan_path).plan
         plan["api_contracts"][0]["endpoints"].append({
             "id": "greeting_contract.getOtherGreeting",
             "method": "GET",
             "path": "/api/greetings/other",
             "summary": "其它存活接口",
         })
-        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        write_technical(self.root, plan)
         api_path = self.root / "frontend/src/apis/greetingContractApi.ts"
         api_path.write_text(
-            "export function getGreeting() {}\nexport function getOtherGreeting() {}\n",
+            "export function getGreeting() { return service.get('/api/greetings') }\nexport function getOtherGreeting() {}\n",
             encoding="utf-8",
         )
         (self.root / ".devagentstudio/development-change-snapshot.json").write_text(
@@ -348,16 +486,16 @@ class DeleteEndpointNodeTests(unittest.TestCase):
         """残留引用阻断删除时结束本轮并展示继续开发，而不是卡在通用确认页。"""
 
         plan_path = self.root / ".devagentstudio/plans/technical-plan.json"
-        plan = json.loads(plan_path.read_text())
+        plan = read_technical(plan_path).plan
         plan["api_contracts"][0]["endpoints"].append({
             "id": "greeting_contract.getOtherGreeting",
             "method": "GET",
             "path": "/api/greetings/other",
             "summary": "其它存活接口",
         })
-        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        write_technical(self.root, plan)
         (self.root / "frontend/src/apis/greetingContractApi.ts").write_text(
-            "export function getGreeting() {}\nexport function getOtherGreeting() {}\n",
+            "export function getGreeting() { return service.get('/api/greetings') }\nexport function getOtherGreeting() {}\n",
             encoding="utf-8",
         )
         (self.root / ".devagentstudio/development-change-snapshot.json").write_text(
@@ -374,7 +512,7 @@ class DeleteEndpointNodeTests(unittest.TestCase):
         )
         from app.graph.nodes.development_readiness import delete_development_endpoint
 
-        # 即使共享 API 文件中的函数已精确移除，页面里的调用残留仍会阻止删除完成。
+        # 页面仍在调用接口时，共享 API 文件必须保持原样。
         (self.root / "frontend/src/pages/CardReturn").mkdir(parents=True, exist_ok=True)
         (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text(
             "import { getGreeting } from '@/apis/greetingContractApi'\n",
@@ -387,6 +525,7 @@ class DeleteEndpointNodeTests(unittest.TestCase):
         self.assertEqual(update["clarification"]["mode"], "development_target_selection")
         self.assertNotEqual(update["clarification"]["mode"], "test_phase_confirmation")
         self.assertFalse(update["deleted_endpoint_result"]["completed"])
+        self.assertIn(b"getGreeting()", (self.root / "frontend/src/apis/greetingContractApi.ts").read_bytes())
         self.assertTrue(update["deleted_endpoint_result"]["referencedBy"])
         blockers = update["clarification"]["testEntryGate"]["blockers"]
         self.assertTrue(any(

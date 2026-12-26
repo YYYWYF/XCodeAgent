@@ -150,10 +150,9 @@ def _has_development_evidence(
             if preview.directories or preview.route_entries or preview.referenced_by:
                 return True
         else:
-            from app.services.endpoint_deletion import preview_endpoint_deletion
+            from app.services.endpoint_deletion import has_endpoint_code
 
-            preview = preview_endpoint_deletion(root, contract_id or "", target_id)
-            if preview.removable:
+            if has_endpoint_code(root, technical_plan, contract_id or "", target_id):
                 return True
         from app.services.page_development_files import page_build_record
 

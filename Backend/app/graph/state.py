@@ -214,6 +214,8 @@ class ProjectState(TypedDict, total=False):
     pending_build_results: list[dict[str, Any]]
     build_results: list[dict[str, Any]]
     build_summary: dict[str, Any]
+    deletion_digest: str
+    confirm_related_deletion: bool
     # 删除节点清理掉了哪些页面产物；未声明的键会被 TypedDict State 丢弃。
     deleted_page_result: dict[str, Any]
     # 接口删除同样保存独立的完成结果，跨测试线程由服务端 checkpoint 交接。

@@ -1314,6 +1314,7 @@ export type DevelopmentArtifactTarget =
   | { type: 'endpoint'; apiContractId: string; endpointId: string }
 
 export type DevelopmentArtifactProgress = {
+  deletionReceipt?: { snapshot: string; status: 'blocked' | 'completed'; referencedBy: string[] } | null
   /** 产物节点写入的稳定结论，不用于恢复运行中的会话。 */
   prerequisiteStatus?: 'pending' | 'passed' | 'blocked' | 'failed'
   unitTestStatus?: 'pending' | 'completed' | 'skipped' | 'failed'

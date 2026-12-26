@@ -26,13 +26,14 @@ import FeatureVerification from './FeatureVerification'
 import PageDevelopmentProcess from './PageDevelopmentProcess'
 import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 
-import { ACTIONS, FAILURE_RECOVERY, STAGES, STATUS, awaitingModification, outdatedTaskPlan } from './pageDevelopmentFlowLabels'
+import { ACTIONS, DELETION_STAGES, FAILURE_RECOVERY, STAGES, STATUS, awaitingModification, outdatedTaskPlan } from './pageDevelopmentFlowLabels'
 import DevelopmentChanges from './DevelopmentChanges'
 import { hasVerificationResult, verificationStepResult } from './verificationStatus'
 
 /** 用文件成果绘制稳定步骤，仅以真实内存运行覆盖正在执行的提示。 */
 export default function PageDevelopmentFlow({
   flow: savedFlow,
+  deletion,
   criteria = [],
   subject = '页面',
   frontendOnly = false,
@@ -54,6 +55,7 @@ export default function PageDevelopmentFlow({
   onAction
 }: {
   flow: Flow
+  deletion?: { confirming: boolean; related: string[]; recheck: boolean; cancel: () => void }
   criteria?: PageArtifactOverview['page']['acceptanceCriteria']
   subject?: '页面' | '接口'
   /** 纯前端模式下单元测试步骤文案收口为前端单元测试口径。 */
@@ -77,7 +79,7 @@ export default function PageDevelopmentFlow({
   onAction: () => void
 }): ReactElement {
   const flow = runtime ? savedFlow : developmentFlowAfterIssue(savedFlow, issue)
-  const process = useDevelopmentProcess(processTarget)
+  const process = useDevelopmentProcess(deletion ? undefined : processTarget)
   useTaskPlanAutoOpen(flow, processTarget,
     Boolean(runtime || process || submitting || disabledReason), onAction)
   const stopPendingRef = useRef(false)
@@ -99,7 +101,9 @@ export default function PageDevelopmentFlow({
       setStopPending(false)
     }
   }
-  const stage = process?.stage || runtime?.stage || (prerequisiteBinding ? 'prerequisites' : flow.stage)
+  const stage = deletion
+    ? flow.stage === 'completed' ? 'completed' : runtime?.deletionStep || issue?.deletionStep || 'analysis'
+    : process?.stage || runtime?.stage || (prerequisiteBinding ? 'prerequisites' : flow.stage)
   // 纯前端新建未开发页面没有前置检查步骤，直接停留在 planning/pending，不应误判为“中断后待继续生成”。
   const untouchedFrontendPage = Boolean(
     frontendOnly &&
@@ -138,7 +142,7 @@ export default function PageDevelopmentFlow({
   }
   const batchRetry = flow.stage === 'build' && flow.action === 'continue_build' ? failedTaskRetry : undefined
   // 接口沿用原五步，单页验收直接读取产品索引；纯前端页面无后端映射前置检查，步骤条直接从生成任务开始。
-  const stages = (subject === '页面' ? STAGES : STAGES.filter((item) => item.id !== 'feature_verification'))
+  const stages = deletion ? DELETION_STAGES : (subject === '页面' ? STAGES : STAGES.filter((item) => item.id !== 'feature_verification'))
     .filter((item) => !frontendOnly || item.id !== 'prerequisites')
   const report = flow.verification
   const resumeVerification = stage === 'feature_verification' && flow.status === 'pending' &&
@@ -151,10 +155,11 @@ export default function PageDevelopmentFlow({
   const savedCurrent = Math.max(stages.findIndex((item) => item.id === flow.stage),
     runtime?.planConfirmation === 'confirmed' ? stages.findIndex((item) => item.id === 'build') : -1)
   // 从头开发进入较早步骤时，旧轮次的 Build 完成勾选不能冒充本轮已经完成。
-  const resultCurrent = process?.verification ? current :
+  // 删除回滚后整批需要重试。只有执行中的实际步骤或本轮完成回执可以点亮进度。
+  const resultCurrent = deletion ? (runtime || flow.stage === 'completed' ? current : 0) : process?.verification ? current :
     runtime || process ? Math.min(savedCurrent, current) : savedCurrent
   const runningText =
-    stage === 'planning'
+    stage === 'analysis' ? '正在分析' : stage === 'cleanup' ? '正在清理' : stage === 'planning'
       ? '正在生成'
       : stage === 'build'
         ? '正在开发'
@@ -166,6 +171,8 @@ export default function PageDevelopmentFlow({
     ? STATUS.awaiting_confirmation
     : runtime || process
     ? runningText
+    : deletion && stage !== 'completed'
+      ? failureReason ? '需要处理' : deletion.confirming ? '待确认' : '未开始'
     : pendingGeneration
       ? '待继续生成'
     : resumeVerification ? '待继续验收'
@@ -177,6 +184,7 @@ export default function PageDevelopmentFlow({
         : STATUS[flow.status]
   const heading = runtime
     ? runningText
+    : deletion ? '请确认关联删除范围'
     : resumeVerification ? '已保存验收进度'
     : stage === 'feature_verification'
       ? deferred ? `本次验收 ${eligible} 项，另有 ${deferred} 项等待关联页面完成开发` : '代码开发已完成，等待功能验收'
@@ -212,7 +220,9 @@ export default function PageDevelopmentFlow({
                     : stage === 'build'
                       ? flow.status === 'failed' ? '代码开发未完成，请查看原因' : '开发已暂停，可以继续开发'
                       : flow.status === 'failed' ? '任务生成未完成，可以重新开发' : `生成${subject}开发任务`
-  const description = !runtime && !recovery
+  const description = deletion?.confirming
+    ? `以下项目也在本轮删除计划中，将一起清理「${deletion.related.join('」、「')}」。`
+    : !runtime && !recovery
     ? flow.status === 'partial'
       ? '已有部分任务生成结果，继续完成剩余内容。'
       : flow.status === 'awaiting_confirmation'
@@ -227,9 +237,9 @@ export default function PageDevelopmentFlow({
     flow.action === 'regenerate' ||
     flow.action === 'redevelop'
   // 普通开发统一从标题按钮进入；步骤条下仅保留确认、绑定、继续等实际待办。
-  const showCurrent = !runtime && Boolean(
+  const showCurrent = !runtime && (deletion ? Boolean(deletion.confirming || failureReason || disabledReason) : Boolean(
     recovery || pendingGeneration || (flow.action && flow.action !== 'generate') || showUnitTestDecision || prerequisiteBinding || operationError
-  )
+  ))
   // 待核对的操作紧跟验收清单，失败时仍交由当前步骤的错误卡提供重试。
   const review = showCurrent && !process && !showErrorRetry && stage === 'feature_verification' &&
     flow.status === 'blocked' && flow.action === 'verify' && report ? {
@@ -278,7 +288,7 @@ export default function PageDevelopmentFlow({
                   ? saved === 'passed' || saved === 'completed'
                   : index < resultCurrent || (!runtime && !process && flow.stage === 'completed'))
             const skipped = !executing && (saved === 'skipped' || verification?.marker === 'minus')
-            const failed = !executing && (saved === 'blocked' || saved === 'failed')
+            const failed = !executing && (saved === 'blocked' || saved === 'failed' || Boolean(deletion && active && failureReason))
             const savedText =
               saved === 'pending'
                 ? item.id === 'prerequisites'
@@ -360,11 +370,11 @@ export default function PageDevelopmentFlow({
         ) : showCurrent && !process && !review && (
           <div className={cx('page-development-current')} aria-live="polite">
             <p className={cx('page-development-eyebrow')}>当前步骤 · {stages[current]?.label}</p>
-            {!showErrorRetry && <h3>{heading}</h3>}
+            {!showErrorRetry && (!deletion || deletion.confirming) && <h3>{heading}</h3>}
             <PageDevelopmentIssue message={failureReason} title={recovery?.title || `${stages[current]?.label || '开发任务'}失败`}
               summary={operationError ? undefined : flow.failureSummary}
               onRetry={showErrorRetry ? batchRetry?.onRetry || retryCurrentStep : undefined}
-              retryLabel={recovery?.label || (batchRetry ? `重试全部失败任务（${batchRetry.count}）`
+              retryLabel={deletion ? deletion.recheck ? '重新检查' : '重试删除' : recovery?.label || (batchRetry ? `重试全部失败任务（${batchRetry.count}）`
                 : flow.action === 'continue_build' ? '继续开发' : undefined)} retrying={submitting}
               disabled={Boolean(disabledReason) || submitting} />
             {stage === 'prerequisites' && prerequisiteBinding ? (
@@ -403,9 +413,11 @@ export default function PageDevelopmentFlow({
                   <span>{description}</span>
                 </p>
               )}
-              {flow.action && !runtime && !showErrorRetry && (
+              {deletion?.confirming && <Button onClick={deletion.cancel} disabled={submitting}>取消</Button>}
+              {flow.action && !runtime && !showErrorRetry && (!deletion || deletion.confirming) && (
                 <Button
                   type="primary"
+                  danger={deletion?.confirming}
                   icon={
                     flow.action === 'regenerate' || flow.action === 'redevelop' ? (
                       <ReloadOutlined />

@@ -77,7 +77,8 @@ function useArtifactOverview<T extends PageArtifactOverview | EndpointArtifactOv
             setState((previous) => {
               const waiting = previous?.resourceIdentity === resourceIdentity && previous.overview?.prerequisites
               // 保存后刷新可更新事实，但不能代替用户明确重新检测或自动进入后续步骤。
-              const keepReview = waiting && !overview.prerequisites && !overview.issues.flow
+              const keepReview = waiting && !overview.deletion && !overview.prerequisites && !overview.issues.flow &&
+                overview.flow?.stage !== 'completed'
               return { resourceIdentity, identity, overview: keepReview ? {
                 ...overview, flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' },
                 prerequisites: { designs: waiting.designs.map((design) => ({

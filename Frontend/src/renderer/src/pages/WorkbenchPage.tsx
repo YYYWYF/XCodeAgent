@@ -283,6 +283,15 @@ function WorkbenchPage({
   const developmentPlanningApiContracts = catalog.inspection?.apiContracts || EMPTY_CATALOG.apiContracts
   const developmentPlanningEntities = catalog.inspection?.entities || EMPTY_CATALOG.entities
 
+  /** 手动刷新同时校准生命周期和目录，顶部进度及测试入口共用本次回执。 */
+  const refreshDevelopmentCatalog = (): void => {
+    catalog.reload()
+    if (!application.workspaceRoot) return
+    void getApplicationLifecycle(application, undefined, { fresh: true })
+      .then(onApplicationLifecycleChange)
+      .catch((error: unknown) => message.error(error instanceof Error ? error.message : '开发进度刷新失败。'))
+  }
+
   // 仅比较工作台收到的相邻正式记录。首次打开和切换应用时不补报已有产物。
   const previousLifecycle = useRef(applicationLifecycle)
   useEffect(() => {
@@ -1120,7 +1129,7 @@ function WorkbenchPage({
                   developmentTotals={topBarDevelopmentTotals}
                   developmentPlanningReady={catalog.settled || Boolean(catalog.inspection)}
                   planningCatalogStatus={catalog.status}
-                  onPlanningCatalogRetry={catalog.reload}
+                  onPlanningCatalogRetry={refreshDevelopmentCatalog}
                   developmentPlanningPages={developmentPlanningPages}
                   developmentPlanningPageTree={developmentPlanningPageTree}
                   developmentPlanningApiContracts={developmentPlanningApiContracts}

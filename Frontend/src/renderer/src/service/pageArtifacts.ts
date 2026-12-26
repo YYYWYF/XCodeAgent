@@ -29,7 +29,16 @@ export type PageArtifactEndpoint = {
   usage: string
   trigger: string
 }
+export type DeletionPreview = {
+  files: string[]
+  directories: string[]
+  referencedBy: string[]
+  alsoDeletes?: string[]
+  digest?: string
+  snapshot?: string
+}
 export type PageArtifactOverview = {
+  deletion?: DeletionPreview
   page: {
     id: string
     name: string
@@ -95,6 +104,7 @@ export function developmentTargetKey(target: ArtifactDevelopmentTarget): string 
 }
 
 export type PageDevelopmentAction =
+  | 'delete'
   | 'restart'
   | 'generate'
   | 'continue_generation'
@@ -109,6 +119,8 @@ export type PageDevelopmentAction =
   | 'redevelop'
 export type PageDevelopmentRequest = ArtifactDevelopmentTarget & {
   action: PageDevelopmentAction
+  deletionDigest?: string
+  confirmRelatedDeletion?: boolean
   revisionInstruction?: string
   retryAdvice?: string
   planningRunId?: string
@@ -145,7 +157,7 @@ export type PageDevelopmentFlow = {
   changes?: Array<{ label: string; before?: string; after?: string }>
   verification?: VerificationReport
   verificationSkipped?: boolean
-  stage: 'prerequisites' | 'planning' | 'build' | 'feature_verification' | 'unit_test' | 'completed'
+  stage: 'deletion' | 'prerequisites' | 'planning' | 'build' | 'feature_verification' | 'unit_test' | 'completed'
   status:
     | 'pending'
     | 'partial'
@@ -175,8 +187,10 @@ export type PageDevelopmentFlow = {
     draftIdentity: { planningRunId: string; draftDigest: string }
   }
 }
+export type DeletionStep = 'analysis' | 'cleanup' | 'verification'
 export type PageDevelopmentRuntime = {
   stage: PageDevelopmentFlow['stage']
+  deletionStep?: DeletionStep
   planConfirmation?: 'pending' | 'confirmed'
   runId?: string
   tasks?: Array<{ id: string; status: string }>

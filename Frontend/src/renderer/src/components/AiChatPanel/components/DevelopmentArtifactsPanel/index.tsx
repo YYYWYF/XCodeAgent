@@ -141,7 +141,7 @@ export default function DevelopmentArtifactsPanel({
             workspaceRoot={workspaceRoot} target={apiTarget} refreshKey={pageArtifactRefreshKey}
             onPrerequisitesChecked={refreshOutline}
             mappingRefreshKey={apiDesignRefreshKey} catalogLoading={outlineProps.planningCatalogStatus?.loading}
-            changeStatus={selectedEndpoint?.changeStatus || (endpointContract?.changeStatus === 'deleted' ? 'deleted' : undefined)}
+            changeStatus={endpointContract?.changeStatus === 'deleted' ? 'deleted' : selectedEndpoint?.changeStatus}
             runtime={pageDevelopmentRuntime} disabledReason={developmentDisabledReason}
             onStopDevelopment={onStopDevelopment} stoppingDevelopment={stoppingDevelopment}
             modificationDisabledReason={transferDisabledReason} generationDetailsDisabledReason={generationDetailsDisabledReason}

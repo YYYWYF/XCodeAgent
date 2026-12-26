@@ -28,6 +28,13 @@ export function awaitingModification(flow?: PageDevelopmentFlow,
   )
 }
 
+export const DELETION_STAGES = [
+  { id: 'analysis', label: '分析删除范围', description: '检查引用和关联项' },
+  { id: 'cleanup', label: '执行代码清理', description: '移除专属代码和文件' },
+  { id: 'verification', label: '检查清理结果', description: '核对残留引用和保留文件' },
+  { id: 'completed', label: '删除完成', description: '登记开发进度' }
+] as const
+
 export const STAGES = [
   { id: 'prerequisites', label: '前置检查', description: '检查开发所需条件' },
   { id: 'planning', label: '生成任务', description: '拆解页面开发任务' },
@@ -45,6 +52,7 @@ export const STATUS: Record<PageDevelopmentFlow['status'], string> = {
 }
 
 export const ACTIONS = {
+  delete: '确认一起删除',
   restart: '开发', generate: '开发', continue_generation: '继续生成', confirm: '去确认',
   continue_build: '继续开发', retry_task: '重试任务', retry_failed_tasks: '重试全部失败任务', verify: '重新验收', unit_test: '继续单元测试',
   redevelop: '重新开发', regenerate: '重新生成任务', revise: '修改任务计划'

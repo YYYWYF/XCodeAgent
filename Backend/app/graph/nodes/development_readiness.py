@@ -16,13 +16,7 @@ def development_readiness_gate(state: ProjectState) -> dict:
 
 
 def delete_development_page_if_deleted(state: ProjectState) -> str:
-    """判断当前开发目标是否为本轮已删除的页面，是则返回 pageId。
-
-    **为什么要单独判断**：已删除页面不在开发产物目录里（`catalog_targets` 会剔除），
-    常规开发流程既不会为它生成任务，也不会清理基线里遗留的代码与设计稿。
-    用户点进它时应当执行"删除"而不是"开发"。
-    """
-
+    """当前变更快照决定页面是否需要清理。"""
     page_id = str(state.get("selectedPageId") or "").strip()
     if not page_id:
         return ""
@@ -35,15 +29,7 @@ def delete_development_page_if_deleted(state: ProjectState) -> str:
 
 
 def delete_development_endpoint_if_deleted(state: ProjectState) -> str:
-    """判断当前开发目标是否为本轮已删除的接口，是则返回 `contract::endpoint`。
-
-    与页面同理：已删除接口退出开发产物目录后，基线里生成的前端 API 客户端与
-    后端模块不会自己消失。用户点进它时应当执行"删除"而不是"开发"。
-
-    已删除页面的专属接口会被级联标为 deleted；那种情况下页面自身已经是删除目标，
-    页面节点会连带清理，这里仍返回接口键并不冲突——两者都只清理各自的产物。
-    """
-
+    """接口身份须同时匹配分组和接口编号。"""
     endpoint_id = str(state.get("selected_endpoint_id") or "").strip()
     contract_id = str(state.get("selected_api_contract_id") or "").strip()
     if not endpoint_id or not contract_id:
@@ -60,66 +46,71 @@ def delete_development_endpoint_if_deleted(state: ProjectState) -> str:
     )
 
 
-def delete_development_endpoint(state: ProjectState) -> dict:
-    """删除本轮已删除接口的代码与契约残留。
+def _execute_deletion(state: ProjectState, target_id: str, contract: str | None = None) -> dict:
+    """先校验整批预览，文件和进度登记共用一次可恢复的提交。"""
+    from app.services.development_artifacts import complete_scope_target_development
+    from app.services.development_deletion import deletion_plan, deletion_sources
+    from app.services.deletion_transaction import apply_deletion, deletion_lock
+    from app.services.page_development_files import page_scope
+    from langgraph.config import get_stream_writer
 
-    删除同样是确定性操作：目标由 `(contractId, endpointId)` 推导，不调用模型。
-    执行后该接口已不在开发产物目录里，因此直接产出与页面删除相同的测试确认门，
-    让本轮其余产物照常推进到测试 → 审查 → 验收。
-    """
+    try:
+        writer = get_stream_writer()
+    except (KeyError, RuntimeError):
+        writer = None
 
-    import logging
+    def publish(step: str, message: str) -> None:
+        """只有实际进入步骤才发送进度，同一事务内不另建检查点。"""
+        if writer:
+            writer({"type": "development_deletion.progress", "message": message,
+                    "node_name": "delete_development_endpoint" if contract else "delete_development_page",
+                    "detail": {"deletionStep": step}})
 
     workspace = workspace_from_state(state)
-    if not workspace:
-        raise ValueError("删除接口必须提供 workspaceRoot。")
-    contract_id = str(state.get("selected_api_contract_id") or "").strip()
-    endpoint_id = str(state.get("selected_endpoint_id") or "").strip()
-    if not contract_id or not endpoint_id:
-        raise ValueError("删除接口缺少 apiContractId 或 endpointId。")
+    scope = state.get("build_execution_scope")
+    if not workspace or not target_id or scope != page_scope(target_id, contract):
+        raise ValueError("删除目标与本次执行范围不一致。")
+    run_id = str(state.get("active_run_id") or "")
+    thread_id = str(state.get("active_thread_id") or "")
+    publish("analysis", "正在分析删除范围和关联引用。")
+    with deletion_lock(workspace) as root:
+        sources = deletion_sources(root, include_backend=bool(contract))
+        preview, plan = deletion_plan(root, target_id, contract)
+        if preview["digest"] != state.get("deletion_digest"):
+            raise ValueError("删除范围已变化，请重新查看并确认删除。")
+        if preview["alsoDeletes"] and state.get("confirm_related_deletion") is not True:
+            raise ValueError("涉及其他待删除项，请核对范围后确认一起删除。")
+        result = {**plan.result, "snapshot": preview["snapshot"], "targets": plan.targets,
+                  "referencedBy": plan.referenced_by, "completed": not plan.referenced_by}
+        if plan.referenced_by:
+            # 已知阻塞只登记原因，不能先把能删的一部分写进工程。
+            result.update(files=[], directories=[], routeEntries=[], contractRemoved=False)
+            complete_scope_target_development(root, scope=scope, deletion_result=result, run_id=run_id, thread_id=thread_id)
+        else:
+            publish("cleanup", "正在清理目标代码和专属文件。")
+            with apply_deletion(root, plan, run_id=run_id,
+                                on_verify=lambda: publish("verification", "正在检查残留引用和保留文件。")):
+                # 事务已经逐个复查清理清单。保留源码也须与引用分析时一致，避免漏掉新引用。
+                remaining = deletion_sources(root, include_backend=bool(contract))
+                for name in plan.originals:
+                    sources.pop(name, None)
+                    remaining.pop(name, None)
+                if sources != remaining:
+                    raise ValueError("清理期间其他源码发生变化，请重新分析删除范围。")
+                complete_scope_target_development(root, scope=scope, deletion_result=result, run_id=run_id, thread_id=thread_id)
+    return result
 
-    from app.services.endpoint_deletion import delete_endpoint_artifacts, preview_endpoint_deletion
 
-    # 重复进入或上一轮已清理时不报错：删除应当幂等。
-    preview = preview_endpoint_deletion(workspace, contract_id, endpoint_id)
-    result: dict[str, Any] = {
-        "apiContractId": contract_id,
-        "endpointId": endpoint_id,
-        "endpointLabel": preview.endpoint_label,
-        "files": [],
-        "contractRemoved": False,
-        "referencedBy": preview.referenced_by,
-    }
-    if preview.removable:
-        executed = delete_endpoint_artifacts(workspace, contract_id, endpoint_id)
-        result.update({
-            "files": executed.get("files") or [],
-            "contractRemoved": executed.get("contractRemoved") is True,
-        })
-
-    if result["referencedBy"]:
-        # 只提示不自动改写：其它页面里对该接口函数的调用属于别人的业务代码。
-        logging.getLogger("uvicorn.error").warning(
-            "deleted_endpoint_still_referenced: %s -> %s", endpoint_id, result["referencedBy"]
-        )
-
-    # 清理后重新读取残留，部分接口尚未移除实现/调用时不能冒充开发完成。
-    remaining = preview_endpoint_deletion(workspace, contract_id, endpoint_id)
-    result["referencedBy"] = remaining.referenced_by
-    result["completed"] = not remaining.removable and not remaining.referenced_by
-    if result["files"]:
-        message = (
-            f"已删除接口「{result['endpointLabel']}」：{len(result['files'])} 项产物已清理。"
-            + ("该接口分组已无接口，整组模块一并清理。" if result["contractRemoved"] else "")
-        )
-    else:
-        message = (
-            f"接口「{result['endpointLabel']}」所在分组仍有其它接口，本轮不改动生成代码；"
-            "请按引用清单手动移除残留调用。"
-        )
+def delete_development_endpoint(state: ProjectState) -> dict:
+    """按接口身份发起已确认的清理。"""
+    contract = str(state.get("selected_api_contract_id") or "").strip()
+    endpoint = str(state.get("selected_endpoint_id") or "").strip()
+    if not contract:
+        raise ValueError("接口删除需要明确的接口分组。")
+    result = _execute_deletion(state, endpoint, contract)
     return _development_deletion_result(
         state, phase="delete_development_endpoint", result_key="deleted_endpoint_result",
-        summary_key="deletedEndpoint", result=result, message=message,
+        summary_key="deletedEndpoint", result=result, message=f"已删除接口「{result['endpointLabel']}」。",
     )
 
 
@@ -144,18 +135,16 @@ def _development_deletion_result(
     """
 
     from app.graph.nodes.lifecycle import _test_target_record
-    from app.services.development_artifacts import (
-        complete_scope_target_development, refresh_development_artifacts, test_entry_gate,
-    )
+    from app.services.development_artifacts import refresh_development_artifacts, test_entry_gate
 
     workspace = workspace_from_state(state)
-    if result.get("completed") is False:
+    if not result["completed"]:
         # 当前目标仍未完成，但不能把用户锁在一个没有下一步的通用确认页。
         # 与常规部分完成一致：结束当前 Run，保留变更快照与残留引用，交由“继续开发”
         # 卡片展示其它页面/接口；当前目标仍在 testEntryGate.blockers 中，不会被误标完成。
         gate = test_entry_gate(refresh_development_artifacts(workspace))
         target = _test_target_record(state)
-        stopped_message = "接口删除尚未完成，可继续开发其他页面或接口。"
+        stopped_message = "仍有引用，未修改任何文件。请处理引用后重新确认。"
         return {
             "phase": phase,
             "status": "completed",
@@ -172,12 +161,6 @@ def _development_deletion_result(
             "message": stopped_message,
             "timeline": [phase],
         }
-    result = {**result, "completed": True}
-    # 删除也是本轮开发任务，清理成功后登记唯一目标；页面完成不能替接口删除记账。
-    complete_scope_target_development(
-        workspace, scope=state.get("build_execution_scope"),
-        run_id=str(state.get("active_run_id") or ""), thread_id=str(state.get("active_thread_id") or ""),
-    )
     gate = test_entry_gate(refresh_development_artifacts(workspace))
     target = _test_target_record(state)
     if not gate.allowed:
@@ -227,54 +210,10 @@ def _development_deletion_result(
 
 
 def delete_development_page(state: ProjectState) -> dict:
-    """删除本轮已删除页面的代码、路由注册与 UI 设计稿。
-
-    删除是确定性操作：目标文件由 pageId 推导，不调用模型。执行后该目标既不在
-    开发产物目录里，也不会出现在构建范围内，因此直接进入测试阶段确认节点，
-    让本轮其余（未变更即已完成）产物照常推进到测试 → 审查 → 验收。
-    """
-
-    workspace = workspace_from_state(state)
-    if not workspace:
-        raise ValueError("删除页面必须提供 workspaceRoot。")
+    """清理页面代码、路由和设计稿，重新扫描其它文件中的跳转和导入。"""
     page_id = str(state.get("selectedPageId") or "").strip()
-    if not page_id:
-        raise ValueError("删除页面缺少 selectedPageId。")
-
-    from app.services.page_deletion import delete_page_artifacts, preview_page_deletion
-
-    # 已删过（重复进入、或上一轮已清理）时不再报错：删除应当幂等，
-    # 否则用户重试就会看到一个"没有可删除内容"的失败。
-    preview = preview_page_deletion(workspace, page_id)
-    result: dict[str, Any] = {
-        "pageId": page_id,
-        "pageLabel": preview.page_label,
-        "directories": [],
-        "routeEntries": [],
-        "referencedBy": preview.referenced_by,
-    }
-    if preview.removable:
-        executed = delete_page_artifacts(workspace, page_id)
-        result.update({
-            "directories": executed.get("directories") or [],
-            "routeEntries": executed.get("routeEntries") or [],
-        })
-
-    if result["referencedBy"]:
-        # 只提示不自动改写：其它页面里指向被删页面的链接属于别人的业务代码。
-        import logging
-
-        logging.getLogger("uvicorn.error").warning(
-            "deleted_page_still_referenced: %s -> %s", page_id, result["referencedBy"]
-        )
-
-    removed = len(result["directories"]) + len(result["routeEntries"])
-    message = (
-        f"已删除页面「{result['pageLabel']}」：{removed} 项产物已清理。"
-        if removed
-        else f"页面「{result['pageLabel']}」没有需要删除的产物，跳过清理。"
-    )
+    result = _execute_deletion(state, page_id)
     return _development_deletion_result(
         state, phase="delete_development_page", result_key="deleted_page_result",
-        summary_key="deletedPage", result=result, message=message,
+        summary_key="deletedPage", result=result, message=f"已删除页面「{result['pageLabel']}」。",
     )

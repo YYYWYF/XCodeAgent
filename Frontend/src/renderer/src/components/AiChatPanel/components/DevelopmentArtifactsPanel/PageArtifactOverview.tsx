@@ -33,6 +33,7 @@ import { developmentBadgeFlow, developmentIssue, type DevelopmentIssue } from '.
 import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
 import './PageArtifactOverview.less'
+import { useDeletionDevelopment } from './useDeletionDevelopment'
 import './PageArtifactDescriptionView.less'
 
 type Props = {
@@ -103,14 +104,17 @@ export default function PageArtifactOverview({
   const [showDescription, setShowDescription] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [actionError, setActionError] = useState<DevelopmentIssue>()
-  const { overview, error, loading, reload, checkPrerequisites } = usePageArtifactOverview(
+  const { overview, error, loading, refreshing, reload, checkPrerequisites } = usePageArtifactOverview(
     workspaceRoot,
     pageId,
     refreshKey,
     catalogLoading
   )
-  // 只更新徽标展示，操作和重试继续使用原概览。
-  const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, actionError), [overview?.flow, actionError])
+  const deletion = useDeletionDevelopment({ overview, target: { pageId }, name: overview?.page.name,
+    runtime, disabledReason: developmentDisabledReason, refreshing, error, reload,
+    refreshOutline: onPrerequisitesChecked, onAction: onDevelopmentAction })
+  const issue = deletion ? deletion.flowProps.issue : actionError
+  const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, issue), [overview?.flow, issue])
   useEffect(() => {
     // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
     if (overview && error) message.error(error)
@@ -135,8 +139,9 @@ export default function PageArtifactOverview({
       </div>
     )
   const { page, endpoints, files, issues } = overview
+  const pagePath = page.path || (deletion && catalog.pages.find((item) => item.pageId === pageId)?.path)
   // 概览按工作区和页面挂载。下钻复用同一份数据，切页时自动回到新页面的概览。
-  if (showDescription) {
+  if (showDescription && !deletion) {
     return (
       <article className={cx('page-artifact-description-view')} aria-label={page.name + ' · 页面说明'}>
         <PageArtifactDetailHeader name={page.name} caption="页面说明" onBack={() => setShowDescription(false)} />
@@ -224,9 +229,10 @@ export default function PageArtifactOverview({
               </Tag>
             )}
           </div>
-          <p className={cx('page-artifact-path')}>{page.path || '页面路径未记录'}</p>
+          <p className={cx('page-artifact-path')}>{pagePath || '页面路径未记录'}</p>
         </div>
         <div className={cx('page-artifact-actions')}>
+          {deletion ? deletion.header : <>
           <Button
             className={cx('page-artifact-start-development')}
             icon={<PlayCircleOutlined />}
@@ -251,9 +257,10 @@ export default function PageArtifactOverview({
             designDigest={overview.flow?.confirmation?.frontendDesignDigest} />
           <PagePreviewButton path={page.path} name={page.name} prompt={previewPrompt} onPreview={onPreviewPage} />
           <Button icon={<ReloadOutlined />} aria-label="刷新页面开发概览" onClick={reload} />
+          </>}
         </div>
       </header>
-      <PageArtifactSummary page={page} accessError={issues.access} onOpen={() => setShowDescription(true)} />
+      {deletion ? deletion.summary : <PageArtifactSummary page={page} accessError={issues.access} onOpen={() => setShowDescription(true)} />}
       <div className={cx('page-artifact-main')}>
         {issues.progress ? (
           <Alert
@@ -267,15 +274,16 @@ export default function PageArtifactOverview({
           <PageDevelopmentFlow
             onReturnToStage={onReturnToStage}
             frontendOnly={frontendOnly}
-            issue={actionError}
+            issue={issue}
+            deletion={deletion?.flowProps.deletion}
             processTarget={processTarget}
-            flow={overview.flow}
+            flow={deletion?.flowProps.flow ?? overview.flow}
             criteria={page.acceptanceCriteria}
             progress={overview.progress || undefined}
             runtime={runtime}
             onStop={onStopDevelopment} stopping={stoppingDevelopment}
             disabledReason={developmentDisabledReason}
-            submitting={submitting}
+            submitting={deletion?.flowProps.submitting ?? submitting}
             failedTaskRetry={overview.flow.action === 'continue_build' && overview.buildExecutionRunId &&
               overview.tasks.some((task) => task.status === 'failed' && task.retryable) ? {
                 count: overview.tasks.filter((task) => task.status === 'failed' && task.retryable).length,
@@ -291,9 +299,9 @@ export default function PageArtifactOverview({
               onConfigure: onConfigureApi,
               onConfirm: checkAndGenerate
             } : undefined}
-            onAction={() => {
+            onAction={deletion?.flowProps.onAction ?? (() => {
               void act(overview.flow?.stage !== 'feature_verification' && actionError?.restart)
-            }}
+            })}
           />
         )}
         {issues.prerequisites && <Alert showIcon type="error" message="前置检查详情读取失败"
@@ -319,18 +327,19 @@ export default function PageArtifactOverview({
             查看生成详情 <ArrowUpOutlined />
           </button>
         </div>}
-        <PageArtifactTasks overview={overview} runtime={runtime} liveBuild={liveBuild} onReload={reload}
+        <PageArtifactTasks overview={overview} runtime={runtime} liveBuild={deletion ? undefined : liveBuild}
+          deletionIssue={deletion?.flowProps.issue} onReload={reload}
           disabled={Boolean(developmentDisabledReason) || submitting}
           onRetry={overview.flow?.action === 'continue_build' && overview.buildExecutionRunId
             ? (taskId, retryAdvice) => onDevelopmentAction({ pageId, action: 'retry_task', taskId,
                 sourceRunId: overview.buildExecutionRunId || '', ...(retryAdvice ? { retryAdvice } : {}) },
               page.name, 'build') : undefined} />
-        <PageAcceptanceCriteria criteria={page.acceptanceCriteria} processTarget={processTarget}
-          flow={overview.flow} runtime={runtime} />
+        {!deletion && <PageAcceptanceCriteria criteria={page.acceptanceCriteria} processTarget={processTarget}
+          flow={overview.flow} runtime={runtime} />}
         <div className={cx('page-relations')}>
-          <PageArtifactEndpoints endpoints={endpoints} error={issues.endpoints}
-            readOnly={frontendOnly} onSelect={onEndpointSelect} onReload={reload} />
-          {!frontendOnly && (
+          {!deletion && <PageArtifactEndpoints endpoints={endpoints} error={issues.endpoints}
+            readOnly={frontendOnly} onSelect={onEndpointSelect} onReload={reload} />}
+          {!deletion && !frontendOnly && (
             <PageRelatedEntities entities={overview.entities} catalog={catalog} error={issues.entities} onReload={reload} />
           )}
           <PageArtifactFiles files={files} error={issues.tasks} onShowFiles={onShowFiles} />

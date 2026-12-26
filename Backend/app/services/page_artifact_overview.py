@@ -177,6 +177,9 @@ def page_artifact_overview(workspace_root: str, page_id: str) -> dict[str, Any]:
     workspace = Path(workspace_root).expanduser().resolve()
     if not workspace.is_dir() or not (workspace / WORKSPACE_ARTIFACT_DIR).is_dir():
         raise ValueError("当前应用工作区不存在。")
+    from app.services.development_deletion import deletion_overview
+    if deletion := deletion_overview(workspace, page_id):
+        return deletion
     bundle = read_prd(workspace / WORKSPACE_ARTIFACT_DIR, max_file_bytes=16 * 1024 * 1024)
     product = bundle.plan
     pages = _records(product.get("pages"), "ProductPlan.pages")

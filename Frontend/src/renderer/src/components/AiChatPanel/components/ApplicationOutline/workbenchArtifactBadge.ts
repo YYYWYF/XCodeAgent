@@ -26,6 +26,7 @@ const ITERATION: Record<WorkbenchChangeStatus, Badge> = {
 
 // 只有当前请求正在执行的步骤才使用动态徽标，完成状态仍按产物事实判断。
 const RUNNING: Record<Exclude<PageDevelopmentRuntime['stage'], 'completed'>, string> = {
+  deletion: '正在删除',
   prerequisites: '正在检查',
   planning: '正在生成',
   build: '正在开发',
@@ -40,7 +41,16 @@ export function workbenchArtifactBadge({ status, progress, flow, runtime }: Inpu
   const current = (label: string, tone: Badge['tone'], reason = label): Badge => ({
     label, tone, title: [reason, iteration?.title].filter(Boolean).join('；')
   })
-  if (status === 'deleted') return iteration
+  if (runtime?.stage === 'deletion') return current('正在删除', 'active')
+  if (flow?.stage === 'deletion') {
+    if (flow.status === 'blocked' || flow.status === 'failed')
+      return current('删除未完成', 'failed', flow.failureReason || '请核对残留引用后重新删除')
+    return iteration
+  }
+  if (status === 'deleted') return flow?.stage === 'completed' && progress?.deletionReceipt?.status === 'completed'
+    ? current('已删除', 'completed', '本轮已清理完成') : iteration
+  if (flow?.stage === 'completed' && progress?.deletionReceipt?.status === 'completed')
+    return current('已完成', 'completed', '本轮已清理完成')
   if (runtime && runtime.stage !== 'completed')
     return current(runtime.planConfirmation === 'pending' ? '正在提交' : RUNNING[runtime.stage], 'active')
   if ((flow?.stage === 'prerequisites' && flow.status === 'blocked') || progress?.prerequisiteStatus === 'blocked')

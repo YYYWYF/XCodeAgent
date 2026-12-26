@@ -4,13 +4,14 @@ import type { ApplicationConfig, ApplicationLifecycle, EditorMode, WorkflowClari
 import type { ArtifactDevelopmentTarget, PageDevelopmentRequest, PageDevelopmentRuntime } from '../../../service/pageArtifacts'
 import { buildClarificationContinuationMessage } from '../components/WorkflowRunCard'
 import { pageDevelopmentEntryPhase } from '../pageDevelopmentPresentation'
-import { developmentIssue, type DevelopmentIssue } from '../components/DevelopmentArtifactsPanel/PageDevelopmentIssue'
+import { deletionStep, developmentIssue, type DevelopmentIssue } from '../components/DevelopmentArtifactsPanel/PageDevelopmentIssue'
 import { notifyWorkflow } from '../../../service/desktopNotification'
 
 /** 重试只使用工程事实与请求级 AG-UI 流；不创建、读取或保存聊天会话。 */
 export function useDevelopmentRetry(
   application: ApplicationConfig, editorMode: EditorMode,
-  onLifecycle: (lifecycle: ApplicationLifecycle) => void
+  onLifecycle: (lifecycle: ApplicationLifecycle) => void,
+  refreshLifecycle?: () => Promise<boolean>
 ) {
   const lock = useRef(false)
   const execution = useRef<{ session: AgUiChatSession; settled: Promise<void> }>()
@@ -20,6 +21,7 @@ export function useDevelopmentRetry(
     workspaceRoot: string; target: ArtifactDevelopmentTarget; running: boolean
     stopping?: boolean
     planConfirmation?: PageDevelopmentRuntime['planConfirmation']
+    deletionStep?: PageDevelopmentRuntime['deletionStep']
     stage: PageDevelopmentRuntime['stage']; workflow?: WorkflowRunPayload; issue?: DevelopmentIssue
   }>()
   /** 接收当前流的权威投影，不把消息正文或任务状态写入聊天存储。 */
@@ -60,13 +62,14 @@ export function useDevelopmentRetry(
         event.type === 'workflow.node.started' && event.nodeName === 'build' && event.status === 'running')
       const newlyConfirmed = !planConfirmed && confirmationStarted
       if (confirmationStarted) planConfirmed = true
-      const currentStage = confirmingPlan && !planConfirmed ? 'planning'
+      const currentStage = stage === 'deletion' ? 'deletion' : confirmingPlan && !planConfirmed ? 'planning'
         : phase === 'feature_verification' ? 'feature_verification'
         : phase.startsWith('unit_test') || phase === 'test_phase_confirmation'
         ? 'unit_test' : phase === 'build' ? 'build'
           : confirmingPlan ? 'build'
             : phase === 'prepare_build_tasks' || phase === 'inspect_workspace' ? 'planning' : stage
       setState((current) => current && ({ ...current, workflow, stage: currentStage,
+        deletionStep: stage === 'deletion' ? deletionStep(workflow) : undefined,
         planConfirmation: confirmingPlan ? planConfirmed ? 'confirmed' : 'pending' : undefined }))
       // 确认请求只有提交正式计划后才发出 Build 开始事件；收到即关闭视图，不等待开发结束。
       if (newlyConfirmed) onPlanConfirmed?.()
@@ -100,6 +103,8 @@ export function useDevelopmentRetry(
       }
       return false
     } finally {
+      // 主流程结束后再读取已提交的进度，遗漏最后一帧也不会锁住测试入口。
+      if (workspaceRoot && !stoppingRef.current) await refreshLifecycle?.()
       lock.current = stoppingRef.current
       setState((current) => current && ({ ...current, running: stoppingRef.current }))
       settle()
@@ -139,6 +144,10 @@ export function useDevelopmentRetry(
     onPlanConfirmed?: () => void): Promise<boolean> => {
     const target: ArtifactDevelopmentTarget = request.pageId === undefined
       ? { apiContractId: request.apiContractId, endpointId: request.endpointId } : { pageId: request.pageId }
+    if (request.action === 'delete') {
+      return execute(target, 'deletion', `确认删除${request.pageId ? '页面' : '接口'}「${label}」。`,
+        { pageDevelopment: request }, undefined, undefined, label)
+    }
     const phase = pageDevelopmentEntryPhase(request, stage)
     const entryStage = phase === 'feature_verification' ? 'feature_verification' : phase === 'unit_test' ? 'unit_test' : phase === 'build' ? 'build'
       : phase === 'inspect_workspace' ? 'planning' : 'prerequisites'

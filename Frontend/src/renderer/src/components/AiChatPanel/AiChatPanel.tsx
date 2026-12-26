@@ -2913,7 +2913,8 @@ export default function AiChatPanel({
     applicationLifecycle
   )
   const currentSessionId = activeSessionId || ''
-  const developmentRetry = useDevelopmentRetry(application, editorMode, onApplicationLifecycleChange)
+  const developmentRetry = useDevelopmentRetry(application, editorMode, onApplicationLifecycleChange,
+    () => refreshExecutionRecoveryLifecycle(true))
   /** 所有产物开发动作从当前文件发起新请求，不创建或寻找原聊天会话。 */
   const handlePageDevelopment: typeof developmentRetry.retry = (request, label, stage, onPlanConfirmed) =>
     developmentRetry.retry(request, label, stage, onPlanConfirmed)
@@ -2924,7 +2925,7 @@ export default function AiChatPanel({
     artifactOutlineProps.selectedPageId, getSessionMessages, apiTarget)
   // 按执行的真实目标更新目录。选中项只决定详情能否操作这一轮开发。
   const retryExecution = retryState?.running ? { target: retryState.target, runtime: {
-    stage: retryState.stage, planConfirmation: retryState.planConfirmation,
+    stage: retryState.stage, planConfirmation: retryState.planConfirmation, deletionStep: retryState.deletionStep,
     runId: retryState.workflow?.runId, tasks: liveBuildTasks(retryState.workflow)
   } } : undefined
   const pageDevelopment = retryExecution ? retrySelected ? {
@@ -6284,7 +6285,7 @@ export default function AiChatPanel({
               pageTree={displayedPlanningPageTree}
               {...artifactOutlineProps}
             />
-            {retryWorkflow?.summary.status === 'requires_user_input' && workflowClarification(retryWorkflow) &&
+            {retryState?.stage !== 'deletion' && retryWorkflow?.summary.status === 'requires_user_input' && workflowClarification(retryWorkflow) &&
               !['unit_test_confirmation', 'build_task_plan_confirmation', 'feature_verification_confirmation',
                 'feature_verification_review'].includes(workflowClarification(retryWorkflow)?.mode || '') && (
               <WorkflowRunCard workflow={retryWorkflow} workspaceRoot={workspaceRoot}

@@ -127,8 +127,12 @@ class AutomaticArtifactRegenerationTests(unittest.IsolatedAsyncioTestCase):
         """服务端删除结果已完成时，测试确认不需要不存在的 Build DAG，也不能退回开发。"""
 
         with tempfile.TemporaryDirectory() as workspace:
-            root = self.write_artifacts(workspace)
-            (root / "plans/technical-plan.json").write_text(json.dumps({"confirmation_status": "confirmed"}))
+            from tests.deletion_workspace import write_product, write_technical
+            root = Path(workspace)
+            write_product(root, {"return_card": "归还"})
+            write_technical(root, {"confirmation_status": "confirmed", "pages": [{"pageId": "return_card"}],
+                                   "entities": [], "api_contracts": []})
+            (root / ".devagentstudio/application.json").write_text("{}", encoding="utf-8")
             inputs = {"workspace": workspace, "resume_from": "test_phase_confirmation", "resume_values": {
                 "build_execution_scope": {"type": "page", "targetId": "return_card"},
                 "deleted_page_result": {"pageId": "return_card", "completed": True},

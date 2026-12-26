@@ -11,8 +11,16 @@ type Input = WorkbenchArtifactView & {
 }
 
 /** 目录只从开发事实取进度，迭代变更单独附在名称后，不能覆盖开发状态。 */
-function outlineProgress({ progress, flow, runtime, settling }: Input) {
+function outlineProgress({ status, progress, flow, runtime, settling }: Input) {
   if (settling) return { label: '进行中', tone: 'active', badge: undefined, title: '正在读取开发结果' }
+  // 目录还未返回时也不能借用旧开发完成、映射失败或单测状态。
+  if (status === 'deleted' && runtime?.stage !== 'deletion' && flow?.stage !== 'deletion') {
+    if (progress?.deletionReceipt?.status === 'completed' && progress.changeStatus === 'unchanged')
+      return { label: '已完成', tone: 'completed', badge: undefined, title: '已清理本轮删除目标' }
+    if (progress?.deletionReceipt?.status === 'blocked')
+      return { label: '进行中', tone: 'active', badge: undefined, title: '删除未完成，请处理残留引用' }
+    return { label: '未开始', tone: 'pending', badge: undefined, title: '请查看清理范围并确认删除' }
+  }
   // 上一轮完成但当前要求已变更的产物，本轮从未开始算起。保留真实待办、失败和运行步骤。
   const needsWork = progress?.initialDevelopmentStatus === 'completed' && progress.changeStatus === 'changed'
   // 目录按当前要求核对计划，失效的旧计划不代表用户已经启动新一轮开发。

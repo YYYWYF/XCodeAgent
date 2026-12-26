@@ -4,12 +4,14 @@ import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { installRendererDom } from './rendererDomHarness'
+import { emptyPageCatalog, emptyPageDetails } from './pageArtifactFixtures'
+import PageArtifactOverview from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactOverview'
 import EndpointArtifactOverview from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/EndpointArtifactOverview'
 import PageDevelopmentFlow from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageDevelopmentFlow'
 import PageTaskPlanPanel from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageTaskPlanPanel'
 import { pageDevelopmentPresentation, pageUnitTestConfirmationWorkflow } from '../src/renderer/src/components/AiChatPanel/pageDevelopmentPresentation'
 import { readEndpointArtifactOverview, type PageDevelopmentRequest } from '../src/renderer/src/service/pageArtifacts'
-import { buildWorkflowForwardedProps } from '../src/renderer/src/service/agUiAgent'
+import { AgUiRunError, buildWorkflowForwardedProps } from '../src/renderer/src/service/agUiAgent'
 import type { WorkflowRunPayload } from '../src/renderer/src/typings'
 
 const target = { apiContractId: 'articles', endpointId: 'list' }
@@ -65,6 +67,131 @@ test('接口概览使用页面五步流程，文案指向接口并保留显式�
   assert.match(html, /接口开发流程|拆解接口开发任务|接口要求已更新/)
   assert.match(html, /重新生成后仍需你确认/)
   assert.doesNotMatch(html, /页面/)
+})
+
+test('页面与接口从开发概览开始删除，阻断后可复查，关联项二次确认后一起提交', async () => {
+  const restoreDom = installRendererDom()
+  const originalFetch = globalThis.fetch
+  const digest = 'a'.repeat(64)
+  try {
+    for (const item of [target, { pageId: 'articles' }] as const) {
+      const calls: unknown[] = []
+      const actions: PageDevelopmentRequest[] = []
+      const page = 'pageId' in item
+      const props = { workspaceRoot: '/workspace', changeStatus: 'deleted' as const,
+        onConfirmPlan: () => undefined, onShowFiles: () => undefined }
+      /** 点击后模拟服务端根据实时文件复查的结果，下一次读取才改变状态。 */
+      const confirm = async (request: PageDevelopmentRequest): Promise<boolean> => {
+        actions.push(request)
+        respond(actions.length === 1 ? 'blocked' : 'completed')
+        return true
+      }
+      /** 已有的映射错误和开发完成记录不能代替删除回执。 */
+      const respond = (status: 'pending' | 'blocked' | 'completed'): void => {
+        globalThis.fetch = mockStream(calls, {
+          ...overview, page: { id: 'articles', name: '文章', ...emptyPageDetails() }, endpoints: [], entities: [],
+          flow: { stage: status === 'completed' ? 'completed' : 'deletion', status, action: status === 'completed' ? null : 'delete' },
+          progress: { initialDevelopmentStatus: 'completed', prerequisiteStatus: 'blocked',
+            deletionReceipt: status === 'completed' ? { status } : undefined },
+          tasks: ['analysis', 'cleanup', 'verification'].map((id) => ({
+            id, title: id, status: status === 'completed' ? 'completed' : 'pending', failureReason: ''
+          })),
+          files: [{ path: 'file.ts', taskIds: ['cleanup'] }],
+          deletion: { digest, files: ['file.ts'], directories: [], referencedBy: status === 'blocked' ? ['menu.ts'] : [],
+            alsoDeletes: status === 'pending' && actions.length ? ['关联页'] : [] }
+        })
+      }
+      respond('pending')
+      let mounted: ReactTestRenderer | undefined
+      await act(async () => {
+        mounted = create(page ? createElement(PageArtifactOverview, {
+          ...props, pageId: 'articles', catalog: emptyPageCatalog, onDevelopmentAction: confirm,
+          onModifyPage: async () => undefined, onShowGenerationDetails: () => undefined,
+          onShowDesign: () => undefined, onEndpointSelect: () => undefined
+        }) : createElement(EndpointArtifactOverview, {
+          ...props, target, onAction: confirm, onModify: async () => undefined,
+          onConfigure: () => undefined, onDebug: () => undefined, onShowDetails: () => undefined
+        }))
+      })
+      try {
+        assert.equal(calls.length, 1)
+        /** 按界面文案点击，避免把刷新、取消或展开文件误当成提交。 */
+        const button = (label: string) => mounted!.root.findAllByType('button').find((node) =>
+          node.findAllByType('span').some((span) => span.children.join('').replaceAll(' ', '') === label))
+        const initial = JSON.stringify(mounted!.toJSON())
+        assert.match(initial, /开始开发.*开发进度.*分析删除范围.*执行代码清理.*检查清理结果.*删除完成.*开发任务列表.*关联文件/)
+        assert.doesNotMatch(initial, /字段映射|生成任务|功能验收|单元测试|打开调试|确认删除接口|确认删除页面/)
+        await act(async () => { button('开始开发')!.props.onClick() })
+        assert.deepEqual(actions, [{ ...item, action: 'delete', deletionDigest: digest }])
+        assert.match(JSON.stringify(mounted!.toJSON()), /menu.ts.*重新检查/)
+        respond('pending')
+        await act(async () => { button('重新检查')!.props.onClick() })
+        await act(async () => { button('开始开发')!.props.onClick() })
+        assert.equal(actions.length, 1)
+        assert.match(JSON.stringify(mounted!.toJSON()), /关联页.*确认一起删除/)
+        await act(async () => { button('取消')!.props.onClick() })
+        assert.equal(actions.length, 1)
+        await act(async () => { button('开始开发')!.props.onClick() })
+        await act(async () => { button('确认一起删除')!.props.onClick() })
+        assert.deepEqual(actions[1], { ...item, action: 'delete', deletionDigest: digest, confirmRelatedDeletion: true })
+        assert.match(JSON.stringify(mounted!.toJSON()), /已删除/)
+        assert.equal(button('开始开发'), undefined)
+        assert.equal(button('确认一起删除'), undefined)
+      } finally {
+        await act(async () => { mounted?.unmount() })
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    restoreDom()
+  }
+})
+
+test('删除复查失败定位到实际步骤，回滚后从错误卡重新执行整批清理', async () => {
+  const restoreDom = installRendererDom()
+  const originalFetch = globalThis.fetch
+  let mounted: ReactTestRenderer | undefined
+  const actions: PageDevelopmentRequest[] = []
+  const digest = 'b'.repeat(64)
+  const workflow: WorkflowRunPayload = {
+    runId: 'delete', threadId: 'thread', summary: { status: 'failed' }, state: {},
+    events: ['analysis', 'cleanup', 'verification'].map((step) => ({
+      type: 'workflow.node.progress', nodeName: 'delete_development_endpoint', data: { detail: { deletionStep: step } }
+    }))
+  }
+  try {
+    globalThis.fetch = mockStream([], {
+      ...overview, flow: { stage: 'deletion', status: 'pending', action: 'delete' },
+      deletion: { digest, files: [], directories: [], referencedBy: [] },
+      tasks: ['analysis', 'cleanup', 'verification'].map((id) => ({ id, title: id, status: 'pending' }))
+    })
+    await act(async () => {
+      mounted = create(createElement(EndpointArtifactOverview, {
+        workspaceRoot: '/workspace', target, changeStatus: 'deleted',
+        onAction: async (request) => {
+          actions.push(request)
+          throw new AgUiRunError('其他源码发生变化', { workflow })
+        },
+        onConfirmPlan: () => undefined, onShowFiles: () => undefined, onModify: async () => undefined,
+        onConfigure: () => undefined, onDebug: () => undefined, onShowDetails: () => undefined
+      }))
+    })
+    /** 使用共用的开发按钮和错误卡，不创建独立的删除确认入口。 */
+    const click = (label: string) => act(async () => {
+      mounted!.root.findAllByType('button').find((node) =>
+        node.findAllByType('span').some((span) => span.children.includes(label)))!.props.onClick()
+    })
+    await click('开始开发')
+    assert.match(JSON.stringify(mounted!.toJSON()), /检查清理结果失败.*其他源码发生变化.*重试删除/)
+    assert.equal(mounted!.root.findAllByType('tr').filter((row) =>
+      row.findAllByType('span').some((node) => node.children.includes('已完成'))).length, 0)
+    await click('重试删除')
+    assert.deepEqual(actions, Array(2).fill({ ...target, action: 'delete', deletionDigest: digest }))
+  } finally {
+    await act(async () => { mounted?.unmount() })
+    globalThis.fetch = originalFetch
+    restoreDom()
+  }
 })
 
 test('API 功能来自真实映射，两个入口是标题按钮，开发和确认携带完整接口身份', async () => {

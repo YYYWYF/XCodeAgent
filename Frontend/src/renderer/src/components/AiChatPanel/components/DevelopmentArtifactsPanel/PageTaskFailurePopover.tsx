@@ -15,6 +15,9 @@ type FailureProps = {
 
 /** 将已有说明拆成简短原因和处理建议，不解析或改写原始错误的业务含义。 */
 function failureGuidance({ task, flow, hasRetryAction, retryError }: FailureProps) {
+  if (flow?.stage === 'deletion') {
+    return { canRetry: false, reasons: ['删除未完成'], nextStep: '请按开发进度中的提示重新检查或重试删除。' }
+  }
   if (flow?.failureOrigin) {
     const recovery = FAILURE_RECOVERY[flow.failureOrigin]
     return { canRetry: false, reasons: [recovery.title], nextStep: `在开发进度中点击“${recovery.label}”。` }

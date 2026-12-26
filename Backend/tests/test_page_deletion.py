@@ -7,10 +7,11 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
+from tests.deletion_workspace import apply_files, write_product, write_technical
 from pathlib import Path
 
 from app.services.page_deletion import (
-    delete_page_artifacts,
     page_directory_name,
     preview_page_deletion,
 )
@@ -48,22 +49,13 @@ class PageDeletionTests(unittest.TestCase):
         (self.root / "frontend/src/pages/CancelCompleted/index.tsx").write_text("export default () => null", encoding="utf-8")
         (self.root / "frontend/src/pages/CardReturn").mkdir(parents=True)
         (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text(
-            "/** 已完成注销界面路由，对应产品页面 cancel_completed */", encoding="utf-8"
+            "const target = '/page/cancel-completed?id=3'; navigate(target)", encoding="utf-8"
         )
         (self.root / "frontend/src/constants").mkdir(parents=True)
         (self.root / "frontend/src/constants/routes.tsx").write_text(_ROUTES, encoding="utf-8")
         (self.root / ".devagentstudio/ui-design/pages/CancelCompleted").mkdir(parents=True)
         (self.root / ".devagentstudio/plans").mkdir(parents=True)
-        (self.root / ".devagentstudio/plans/product-plan.json").write_text(
-            json.dumps({
-                "confirmation_status": "confirmed",
-                "pages": [
-                    {"pageId": "cancel_completed", "name": "已完成界面"},
-                    {"pageId": "card_return", "name": "门禁卡归还页面"},
-                ],
-            }),
-            encoding="utf-8",
-        )
+        write_product(self.root, {"cancel_completed": "已完成界面", "card_return": "门禁卡归还页面"})
         (self.root / ".devagentstudio/development-change-snapshot.json").write_text(
             json.dumps({"pages": {"cancel_completed": "deleted", "card_return": "modified"}}), encoding="utf-8"
         )
@@ -95,7 +87,11 @@ class PageDeletionTests(unittest.TestCase):
     def test_delete_removes_only_that_page(self) -> None:
         """执行后目标目录与路由条目消失，其它页面与路由保持完好。"""
 
-        result = delete_page_artifacts(self.root, "cancel_completed")
+        with self.assertRaisesRegex(ValueError, "引用"):
+            apply_files(self.root, "cancel_completed")
+        self.assertTrue((self.root / "frontend/src/pages/CancelCompleted/index.tsx").exists())
+        (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text("export default () => null", encoding="utf-8")
+        result = apply_files(self.root, "cancel_completed")
 
         self.assertEqual(len(result["directories"]), 2)
         self.assertFalse((self.root / "frontend/src/pages/CancelCompleted").exists())
@@ -110,7 +106,8 @@ class PageDeletionTests(unittest.TestCase):
     def test_repeat_delete_reports_nothing_removable(self) -> None:
         """已清理过的页面再次预演时不可删，避免空操作被当成成功。"""
 
-        delete_page_artifacts(self.root, "cancel_completed")
+        (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text("export default () => null", encoding="utf-8")
+        apply_files(self.root, "cancel_completed")
         self.assertFalse(preview_page_deletion(self.root, "cancel_completed").removable)
 
 
@@ -134,30 +131,10 @@ class DeletePageNodeTests(unittest.TestCase):
         (self.root / "frontend/src/pages/CancelCompleted/index.tsx").write_text("x", encoding="utf-8")
         (self.root / "frontend/src/pages/CardReturn/index.tsx").write_text("y", encoding="utf-8")
         (self.root / "frontend/src/constants/routes.tsx").write_text(_ROUTES, encoding="utf-8")
-        (self.root / ".devagentstudio/plans/product-plan.json").write_text(
-            json.dumps({
-                "confirmation_status": "confirmed",
-                "pages": [
-                    {"pageId": "cancel_completed", "name": "已完成界面"},
-                    {"pageId": "card_return", "name": "门禁卡归还页面"},
-                ],
-            }),
-            encoding="utf-8",
-        )
+        write_product(self.root, {"cancel_completed": "已完成界面", "card_return": "门禁卡归还页面"})
         # 门禁还要读已确认的技术规划（接口/实体目录），这里给一份最小可用版本。
-        (self.root / ".devagentstudio/plans/technical-plan.json").write_text(
-            json.dumps({
-                "confirmation_status": "confirmed",
-                "artifact_type": "technical-plan",
-                "entities": [],
-                "api_contracts": [],
-                "pages": [
-                    {"pageId": "cancel_completed"},
-                    {"pageId": "card_return"},
-                ],
-            }),
-            encoding="utf-8",
-        )
+        write_technical(self.root, {"confirmation_status": "confirmed", "entities": [], "api_contracts": [],
+                                    "pages": [{"pageId": "cancel_completed"}, {"pageId": "card_return"}]})
         (self.root / ".devagentstudio/development-change-snapshot.json").write_text(
             json.dumps({"pages": {"cancel_completed": "deleted", "card_return": "modified"}}), encoding="utf-8"
         )
@@ -171,8 +148,10 @@ class DeletePageNodeTests(unittest.TestCase):
     def _state(self, page_id: str) -> dict:
         """构造一次页面开发请求的最小状态。"""
 
+        from app.services.development_deletion import deletion_preview
         return {
             "workspace": str(self.root),
+            "deletion_digest": deletion_preview(self.root, page_id)["digest"] if page_id == "cancel_completed" else "",
             "selectedPageId": page_id,
             "active_run_id": f"delete-{page_id}",
             "active_thread_id": f"delete-thread-{page_id}",
@@ -216,6 +195,165 @@ class DeletePageNodeTests(unittest.TestCase):
         self.assertEqual(again["deleted_page_result"]["routeEntries"], [])
         self.assertEqual(again["status"], "completed")
 
+    def test_deletion_requires_current_action_and_digest(self) -> None:
+        """普通开发动作不得进入待删除目标，删除也不能越过确认或作用于存活页面。"""
+        from app.services.page_development_request import page_development_inputs
+
+        target = {"pageId": "cancel_completed"}
+        for request in ({"action": "generate", **target}, {"action": "delete", **target},
+                        {"action": "delete", "pageId": "card_return", "deletionDigest": "1" * 64}):
+            with self.assertRaises(ValueError):
+                page_development_inputs(str(self.root), request)
+        digest = self._state("cancel_completed")["deletion_digest"]
+        phase, fields = page_development_inputs(str(self.root), {"action": "delete", **target, "deletionDigest": digest})
+        self.assertEqual(phase, "delete_development_page")
+        self.assertEqual(fields["deletion_digest"], digest)
+
+    def test_windows_reparse_point_rejected_before_deletion(self) -> None:
+        """模拟 Windows 连接点属性，确认底层目录不会被当成普通目录清理。"""
+        import stat
+        from types import SimpleNamespace
+        from app.services.development_deletion import checked_path
+
+        directory = self.root / "frontend/src/pages/CancelCompleted"
+        metadata = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        with patch.object(Path, "lstat", return_value=metadata), self.assertRaisesRegex(ValueError, "链接"):
+            checked_path(self.root.resolve(), directory.resolve())
+        self.assertTrue((directory / "index.tsx").exists())
+
+    def test_changed_preview_is_rejected_and_links_block_until_retry(self) -> None:
+        """确认过期不写文件，残留 URL、菜单与组件导入阻断完成，修正后允许重试。"""
+        from app.graph.nodes.development_readiness import delete_development_page
+        state = self._state("cancel_completed")
+        new_file = self.root / "frontend/src/pages/CancelCompleted/notes.ts"
+        new_file.write_text("export const edited = true", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "删除范围已变化"):
+            delete_development_page(state)
+        self.assertTrue(new_file.exists())
+        menu = self.root / "frontend/src/constants/menu.ts"
+        menu.write_text("export const path = '/page/cancel-completed'", encoding="utf-8")
+        other = self.root / "frontend/src/pages/CardReturn/index.tsx"
+        other.write_text("import Page from '@/pages/CancelCompleted'", encoding="utf-8")
+        result = delete_development_page(self._state("cancel_completed"))["deleted_page_result"]
+        self.assertFalse(result["completed"])
+        self.assertTrue(new_file.exists())
+        self.assertIn("cancel_completed", (self.root / "frontend/src/constants/routes.tsx").read_text(encoding="utf-8"))
+        self.assertEqual(result["referencedBy"], ["frontend/src/constants/menu.ts", "frontend/src/pages/CardReturn/index.tsx"])
+        menu.write_text("export const path = '/page/cancel-completed-history'", encoding="utf-8")
+        other.write_text("export default () => null", encoding="utf-8")
+        self.assertTrue(delete_development_page(self._state("cancel_completed"))["deleted_page_result"]["completed"])
+
+    def test_nested_route_reference_protects_page(self) -> None:
+        """按实际前缀和父级菜单识别深层链接，只移除叶节点。"""
+        from app.graph.nodes.development_readiness import delete_development_page
+        routes = self.root / "frontend/src/constants/routes.tsx"
+        original = ("export const PAGE_ROUTE = 'portal';\r\nexport const PAGE_ROUTES = ["
+                    "{path: 'admin', children: [{path:'cancel_completed'}, {path:'card_return'}]}];")
+        routes.write_bytes(original.encode())
+        caller = self.root / "frontend/src/pages/CardReturn/index.tsx"
+        caller.write_bytes(b"navigate('/portal/admin/cancel-completed?from=detail')")
+        blocked = delete_development_page(self._state("cancel_completed"))
+        self.assertFalse(blocked["deleted_page_result"]["completed"])
+        self.assertEqual(routes.read_bytes(), original.encode())
+        caller.write_bytes(b"// navigate('/portal/admin/cancel-completed')")
+        delete_development_page(self._state("cancel_completed"))
+        self.assertEqual(routes.read_bytes(), original.replace("{path:'cancel_completed'},", "").encode())
+
+    def test_only_confirmed_pending_pages_can_be_deleted_together(self) -> None:
+        """互相跳转的两页需重新确认扩大后的范围，一次提交两份完成回执。"""
+        from app.graph.nodes.development_readiness import delete_development_page
+        from app.services.development_deletion import deletion_preview
+        pages = self.root / "frontend/src/pages"
+        (pages / "CancelCompleted/index.tsx").write_bytes(b"navigate('/page/card-return')")
+        (pages / "CardReturn/index.tsx").write_bytes(b"navigate('/page/cancel-completed')")
+        single = self._state("cancel_completed")
+        (self.root / ".devagentstudio/development-change-snapshot.json").write_text(
+            json.dumps({"pages": {"cancel_completed": "deleted", "card_return": "deleted"}}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "删除范围已变化"):
+            delete_development_page(single)
+        preview = deletion_preview(self.root, "cancel_completed")
+        self.assertEqual(preview["alsoDeletes"], ["门禁卡归还页面"])
+        self.assertEqual(preview["referencedBy"], [])
+        state = self._state("cancel_completed")
+        with self.assertRaisesRegex(ValueError, "确认一起删除"):
+            delete_development_page(state)
+        self.assertEqual(len(list(pages.iterdir())), 2)
+        result = delete_development_page({**state, "confirm_related_deletion": True})
+        self.assertEqual(result["phase"], "test_phase_confirmation")
+        self.assertFalse(list(pages.iterdir()))
+        routes = (self.root / "frontend/src/constants/routes.tsx").read_bytes()
+        self.assertIn(b"home", routes)
+        self.assertNotIn(b"card_return", routes)
+        self.assertNotIn(b"cancel_completed", routes)
+
+    def test_new_reference_during_cleanup_prevents_completion(self) -> None:
+        """分析后新出现的引用会阻止登记，恢复清理目标且不覆盖新引用。"""
+        from app.graph.nodes.development_readiness import delete_development_page
+        from app.services.development_deletion import deletion_overview
+        from app.services.deletion_transaction import _atomic_replace
+
+        routes = self.root / "frontend/src/constants/routes.tsx"
+        caller = self.root / "frontend/src/pages/CardReturn/index.tsx"
+        original = routes.read_bytes()
+
+        def edit_during_write(path, content, *, mode):
+            """只在真正改路由时模拟另一个编辑器同时写入。"""
+            _atomic_replace(path, content, mode=mode)
+            if path == routes.resolve() and content != original:
+                caller.write_bytes(b"navigate('/page/cancel-completed')")
+
+        with patch("app.services.deletion_transaction._atomic_replace", side_effect=edit_during_write):
+            with self.assertRaisesRegex(ValueError, "其他源码发生变化"):
+                delete_development_page(self._state("cancel_completed"))
+        self.assertEqual(routes.read_bytes(), original)
+        self.assertTrue((self.root / "frontend/src/pages/CancelCompleted/index.tsx").exists())
+        overview = deletion_overview(self.root, "cancel_completed")
+        self.assertEqual(overview["deletion"]["referencedBy"], ["frontend/src/pages/CardReturn/index.tsx"])
+        self.assertEqual([task["status"] for task in overview["tasks"]], ["blocked", "pending", "pending"])
+
+    def test_failed_progress_write_rolls_back_files_and_empty_directories(self) -> None:
+        """进度登记失败时，恢复所有文件的原始字节及空目录。"""
+        from app.graph.nodes.development_readiness import delete_development_page
+        entry = self.root / "frontend/src/pages/CancelCompleted/index.tsx"
+        entry.write_bytes(b"export default 'ok'\r\n")
+        routes = self.root / "frontend/src/constants/routes.tsx"
+        original = routes.read_bytes()
+        with patch("app.services.development_artifacts.complete_scope_target_development", side_effect=OSError):
+            with self.assertRaises(OSError):
+                delete_development_page(self._state("cancel_completed"))
+        self.assertEqual(routes.read_bytes(), original)
+        self.assertEqual(entry.read_bytes(), b"export default 'ok'\r\n")
+        self.assertTrue((self.root / ".devagentstudio/ui-design/pages/CancelCompleted").is_dir())
+        self.assertFalse((self.root / ".devagentstudio/runtime/development-deletion").exists())
+
+    def test_interruption_preserves_edits_and_committed_receipts(self) -> None:
+        """中断后先保护外部修改，恢复后可重试，完成登记后的中断不反向恢复。"""
+        from app.graph.nodes.development_readiness import delete_development_page
+        from app.services.deletion_transaction import recover_deletion
+        entry = self.root / "frontend/src/pages/CancelCompleted/index.tsx"
+        routes = self.root / "frontend/src/constants/routes.tsx"
+        original = routes.read_bytes()
+        with patch("app.services.development_artifacts.complete_scope_target_development", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                delete_development_page(self._state("cancel_completed"))
+        self.assertFalse(entry.exists())
+        pending = routes.read_bytes()
+        routes.write_bytes(pending + b"// user edit")
+        with self.assertRaisesRegex(ValueError, "恢复冲突"):
+            recover_deletion(self.root)
+        self.assertEqual(routes.read_bytes(), pending + b"// user edit")
+        self.assertFalse(entry.exists())
+        routes.write_bytes(pending)
+        recover_deletion(self.root)
+        self.assertEqual(routes.read_bytes(), original)
+        self.assertTrue(entry.is_file())
+        with patch("app.services.deletion_transaction._discard", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                delete_development_page(self._state("cancel_completed"))
+        recover_deletion(self.root)
+        self.assertFalse(entry.exists())
+        self.assertEqual(routes.read_bytes(), pending)
+
     def test_delete_node_opens_test_gate_when_all_others_completed(self) -> None:
         """其余产物全部完成时，删除后应产出可确认的测试门，而不是直接结束。"""
 
@@ -245,10 +383,11 @@ class DeletePageNodeTests(unittest.TestCase):
         """页面删完但接口仍待删除时，结束本次开发并交接接口，不弹测试确认。"""
 
         from app.graph.nodes.development_readiness import delete_development_page
+        from app.workspace.technical_plan_documents import read_technical
         plan_path = self.root / ".devagentstudio/plans/technical-plan.json"
-        plan = json.loads(plan_path.read_text())
+        plan = read_technical(plan_path).plan
         plan["api_contracts"] = [{"id": "return_api", "endpoints": [{"id": "submit"}]}]
-        plan_path.write_text(json.dumps(plan))
+        write_technical(self.root, plan)
         snapshot_path = self.root / ".devagentstudio/development-change-snapshot.json"
         snapshot_path.write_text(json.dumps({
             "pages": {"cancel_completed": "deleted", "card_return": "modified"},

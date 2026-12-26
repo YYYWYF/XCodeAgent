@@ -213,7 +213,12 @@ function AppEntryContent(): JSX.Element {
       const requestId = ++openRequestRef.current
       const existingPlanning = planningController.getPlanningState(application.id)
       if (existingPlanning && sameApplicationWorkspace(existingPlanning.application, application)) {
-        await openWorkbench(existingPlanning.application, existingPlanning.lifecycle)
+        // 欢迎页只隐藏工作台。再次进入时同步最新执行结果，不能重放隐藏前的进度。
+        const lifecycle = await getApplicationLifecycle(application, undefined, { fresh: true }).catch((error: unknown) => {
+          console.warn('重新进入工作台时未能同步应用进度。', error)
+          return existingPlanning.lifecycle
+        })
+        if (requestId === openRequestRef.current) await openWorkbench(existingPlanning.application, lifecycle)
         return
       }
       // 切换到克隆目录时只释放旧前端状态和订阅，原后端任务仍由自己的工作区持有。

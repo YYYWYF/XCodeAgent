@@ -48,6 +48,8 @@ def _route_prepare_build_tasks_resume(state: ProjectState) -> str:
 def route_workflow_start(state: ProjectState) -> str:
     """让主 Workflow 从 API 门禁、开发检查、旧实体入口或指定节点开始。"""
 
+    if state.get("resume_from") in {"delete_development_page", "delete_development_endpoint"}:
+        return state["resume_from"]
     if state.get("resume_from") == "api_design_readiness_gate":
         return "api_design_readiness_gate"
     if state.get("resume_from") == "entity_source_binding":
