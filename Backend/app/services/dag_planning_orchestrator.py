@@ -25,6 +25,7 @@ from app.services.planning_frozen import FrozenPlanningModel, plain_json
 from app.services.planning_issues import ValidationIssue
 from app.services.planning_recovery_contracts import PlanningRecoverySnapshot
 from app.workspace.planning_interruption_documents import PlanningInterruptionSnapshot
+from app.workspace.spec_documents import workspace_root
 from app.services.planning_run_contracts import PlanningRun, UnitRunState
 from app.services.planning_run_controller import PlanningRunController, SnapshotPublisher
 from app.services.planning_run_events import (
@@ -222,6 +223,7 @@ async def plan_dag_sequential(
 
     if generate_once is None:
         batch_prefixes: BatchPrefixes = {}
+        root = workspace_root(dict(workspace_state))
 
         async def active_generate_once(job, **kwargs) -> UnitGenerationAttemptResult:
             """为默认 Worker 显式绑定当前 PlanningRun 的内存 Frozen Store。"""
@@ -231,6 +233,7 @@ async def plan_dag_sequential(
                 frozen_contract_store=contract_store,
                 formal_source_refs=frozen.formal_source_refs,
                 batch_prefixes=batch_prefixes,
+                workspace=root,
                 **kwargs,
             )
     else:

@@ -39,6 +39,7 @@ type Props = ApplicationOutlineProps & {
   onPreviewArtifactPage?: (path: string) => void
   previewPrompt?: DevelopmentServiceStatus
   onShowArtifactFiles: (path?: string) => void
+  onReturnToStage?: (phase: 'product' | 'planning') => void
   pageDesign: PageDesign
   transferDisabledReason?: string
   onConfigureApi?: (target: { apiContractId: string; endpointId: string; label?: string }) => void
@@ -81,6 +82,7 @@ export default function DevelopmentArtifactsPanel({
   onPreviewArtifactPage,
   previewPrompt,
   onShowArtifactFiles,
+  onReturnToStage,
   pageDesign,
   transferDisabledReason,
   onConfigureApi,
@@ -146,6 +148,7 @@ export default function DevelopmentArtifactsPanel({
           />
         ) : !frontendOnly && apiTarget && workspaceRoot && onConfigureApi ? (
           <EndpointArtifactOverview key={`${workspaceRoot}:${apiTarget.apiContractId}:${apiTarget.endpointId}`}
+            onReturnToStage={onReturnToStage}
             workspaceRoot={workspaceRoot} target={apiTarget} refreshKey={pageArtifactRefreshKey}
             onStatusChange={reportStatus}
             mappingRefreshKey={apiDesignRefreshKey} catalogLoading={outlineProps.planningCatalogStatus?.loading}
@@ -162,6 +165,7 @@ export default function DevelopmentArtifactsPanel({
           <PageArtifactDesign key={`${workspaceRoot}:${selectedPage.pageId}`} design={pageDesign} />
         ) : selectedPage && workspaceRoot ? (
           <PageArtifactOverview
+            onReturnToStage={onReturnToStage}
             key={`${workspaceRoot}:${selectedPage.pageId}`}
             workspaceRoot={workspaceRoot}
             pageId={selectedPage.pageId}

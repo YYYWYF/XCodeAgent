@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
+from app.services.build_failure_diagnosis import recovery_flow
 from app.services.build_plan_content import same_build_plan
 from app.services.build_context_resolver import resolve_confirmation_context
 from app.services.build_scheduler import resolve_execution_slice
@@ -218,6 +219,8 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
         selected = resolve_execution_slice(build_task_plan=bound, tasks=saved.get("tasks", []),
                                            build_execution_scope=scope)["tasks"]
         failed = [task for task in selected if task.get("status") == "failed"]
+        if recovery := recovery_flow(saved, failed):
+            return recovery
         finalization_error = summary.get("finalization_error")
         # 任务错误保留在各自任务行；收尾失败单独归属代码步骤，不把已完成任务改成失败。
         reason = (f"{len(failed)} 个任务失败：" + "、".join(str(task.get("title") or task["id"]) for task in failed)

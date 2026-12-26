@@ -26,7 +26,7 @@ import FeatureVerification from './FeatureVerification'
 import PageDevelopmentProcess from './PageDevelopmentProcess'
 import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 
-import { ACTIONS, STAGES, STATUS, awaitingModification } from './pageDevelopmentFlowLabels'
+import { ACTIONS, FAILURE_RECOVERY, STAGES, STATUS, awaitingModification } from './pageDevelopmentFlowLabels'
 import DevelopmentChanges from './DevelopmentChanges'
 import { hasVerificationResult, verificationStepResult } from './verificationStatus'
 
@@ -50,6 +50,7 @@ export default function PageDevelopmentFlow({
   onUnitTestDecisionVisibilityChange,
   prerequisiteBinding,
   failedTaskRetry,
+  onReturnToStage,
   onAction
 }: {
   flow: Flow
@@ -72,6 +73,7 @@ export default function PageDevelopmentFlow({
   onUnitTestDecisionVisibilityChange?: (visible: boolean) => void
   prerequisiteBinding?: PagePrerequisiteBindingProps
   failedTaskRetry?: { count: number; onRetry: () => void }
+  onReturnToStage?: (phase: 'product' | 'planning') => void
   onAction: () => void
 }): ReactElement {
   const flow = runtime ? savedFlow : developmentFlowAfterIssue(savedFlow, issue)
@@ -116,17 +118,20 @@ export default function PageDevelopmentFlow({
   const showUnitTestDecision = stage === 'unit_test' && flow.action === 'unit_test' &&
     flow.status === 'pending' && !unitTestFailed && Boolean(onUnitTestDecision)
   const unitTestLabel = frontendOnly ? '前端单元测试' : '单元测试'
-  const failureReason = flow.failureReason || operationError ||
+  const recovery = flow.failureOrigin ? FAILURE_RECOVERY[flow.failureOrigin] : undefined
+  const failureReason = (recovery && operationError) || flow.failureReason || operationError ||
     (unitTestFailed ? `${unitTestLabel}未通过或执行中断，请重试。` : undefined)
   // 错误卡复用当前步骤的原动作，避免卡片外再出现一份继续／重试按钮。
-  const showErrorRetry = Boolean(failureReason && flow.action && !prerequisiteBinding && !showUnitTestDecision)
+  const showErrorRetry = Boolean(failureReason && (flow.action || (recovery?.phase && onReturnToStage))
+    && !prerequisiteBinding && !showUnitTestDecision)
   const showChanges = !runtime && !process && !prerequisiteBinding && !showErrorRetry &&
     awaitingModification(flow, progress)
   const verificationChoice = stage === 'feature_verification' && flow.action === 'verify' &&
     (flow.status === 'pending' || flow.status === 'failed') ? onVerificationDecision : undefined
   /** 单测重试明确选择执行，沿原请求重测，不能回到首次执行／跳过确认。 */
   const retryCurrentStep = (): void => {
-    if (unitTestFailed && onUnitTestDecision) void onUnitTestDecision('run')
+    if (recovery?.phase) onReturnToStage?.(recovery.phase)
+    else if (unitTestFailed && onUnitTestDecision) void onUnitTestDecision('run')
     else if (verificationChoice) void verificationChoice('run')
     else onAction()
   }
@@ -206,7 +211,7 @@ export default function PageDevelopmentFlow({
                     : stage === 'build'
                       ? flow.status === 'failed' ? '代码开发未完成，请查看原因' : '开发已暂停，可以继续开发'
                       : flow.status === 'failed' ? '任务生成未完成，可以重新开发' : `生成${subject}开发任务`
-  const description = !runtime
+  const description = !runtime && !recovery
     ? flow.status === 'partial'
       ? '已有部分任务生成结果，继续完成剩余内容。'
       : flow.status === 'awaiting_confirmation'
@@ -222,7 +227,7 @@ export default function PageDevelopmentFlow({
     flow.action === 'redevelop'
   // 普通开发统一从标题按钮进入；步骤条下仅保留确认、绑定、继续等实际待办。
   const showCurrent = !runtime && Boolean(
-    pendingGeneration || (flow.action && flow.action !== 'generate') || showUnitTestDecision || prerequisiteBinding || operationError
+    recovery || pendingGeneration || (flow.action && flow.action !== 'generate') || showUnitTestDecision || prerequisiteBinding || operationError
   )
   // 待核对的操作紧跟验收清单，失败时仍交由当前步骤的错误卡提供重试。
   const review = showCurrent && !process && !showErrorRetry && stage === 'feature_verification' &&
@@ -355,10 +360,11 @@ export default function PageDevelopmentFlow({
           <div className={cx('page-development-current')} aria-live="polite">
             <p className={cx('page-development-eyebrow')}>当前步骤 · {stages[current]?.label}</p>
             {!showErrorRetry && <h3>{heading}</h3>}
-            <PageDevelopmentIssue message={failureReason} title={`${stages[current]?.label || '开发任务'}失败`}
+            <PageDevelopmentIssue message={failureReason} title={recovery?.title || `${stages[current]?.label || '开发任务'}失败`}
+              summary={operationError ? undefined : flow.failureSummary}
               onRetry={showErrorRetry ? batchRetry?.onRetry || retryCurrentStep : undefined}
-              retryLabel={batchRetry ? `重试全部失败任务（${batchRetry.count}）`
-                : flow.action === 'continue_build' ? '继续开发' : undefined} retrying={submitting}
+              retryLabel={recovery?.label || (batchRetry ? `重试全部失败任务（${batchRetry.count}）`
+                : flow.action === 'continue_build' ? '继续开发' : undefined)} retrying={submitting}
               disabled={Boolean(disabledReason) || submitting} />
             {stage === 'prerequisites' && prerequisiteBinding ? (
               <PagePrerequisiteBinding key={prerequisiteBinding.scopeKey} {...prerequisiteBinding}
@@ -418,14 +424,14 @@ export default function PageDevelopmentFlow({
               )}
             </div>
             )}
-            {!runtime && !prerequisiteBinding && flow.status === 'needs_regeneration' && (
+            {!runtime && !prerequisiteBinding && !recovery && flow.status === 'needs_regeneration' && (
               <p className={cx('page-development-caption', 'page-development-instruction')}>
                 请重新生成任务，核对新计划并确认后，再开始代码开发。
               </p>
             )}
             {!runtime && !prerequisiteBinding && generatesPlan && (
               <p className={cx('page-development-caption')}>
-                重新生成后仍需你确认，才会开始开发。
+                {recovery && '已写入的代码会保留。'}重新生成后仍需你确认，才会开始开发。
               </p>
             )}
             {verificationChoice && flow.status === 'failed' && (

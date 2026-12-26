@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from app.config import Settings
 from app.services.backend_module_candidate import materialize_backend_candidate
+from app.services.backend_module_paths import BackendModulePaths
 from app.services.frozen_contract_catalog import FormalContractSourceRef
 from app.services.frozen_contract_store import FrozenContractStore
 from app.services.planning_issues import ValidationIssue
@@ -84,6 +86,7 @@ async def generate_backend_batches(
     local_feedback: Sequence[ValidationIssue],
     unit_kind_rules: Sequence[str],
     settings: Settings | None,
+    workspace: Path | None = None,
 ) -> UnitGenerationAttemptResult:
     """逐批解析文件计划，仅在模块任务齐备后向外提交 Candidate。"""
 
@@ -94,6 +97,7 @@ async def generate_backend_batches(
     if not manifest:
         raise ValueError(f"后端模块 {identity.unit_id} 缺少增量职责。")
     resumed = len(drafts)
+    paths = BackendModulePaths(job.context, workspace)
     totals = {}
     for record in manifest[resumed:]:
         scoped = _batch_job(job, set(record["requirement_ids"]), bindings, store)
@@ -116,7 +120,8 @@ async def generate_backend_batches(
                 totals[name] = totals.get(name, 0) + result.generation_metadata[name]
         metadata = {**result.generation_metadata, **totals, "batch_count": len(manifest),
                     "reused_batch_count": resumed, "batch_key": record["key"]}
-        if result.validation_issues:
+        issues = result.validation_issues or paths.validate(result.tasks, drafts)
+        if issues:
             if drafts and identity.attempt_in_round < job.policy.local_max_attempts:
                 prefixes[(*scope, identity.attempt_in_round + 1)] = drafts
             batch_issues = [
@@ -124,7 +129,7 @@ async def generate_backend_batches(
                     "task_ids": (record["task_id"],),
                     "message": f"{record['key']}：{issue.message}",
                 })
-                for issue in result.validation_issues
+                for issue in issues
             ]
             return UnitGenerationAttemptResult(
                 identity=identity, input_fingerprint=job.context.input_fingerprint,

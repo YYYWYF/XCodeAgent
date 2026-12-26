@@ -6173,6 +6173,7 @@ export default function AiChatPanel({
           />
           <div className={cx('workspace-content')}>
             <DevelopmentArtifactsPanel
+              onReturnToStage={(phase) => handleSidebarNavigation(() => switchPhase(phase))}
               documentsOnly={isTechnicalPlanningPhase}
               hideEntityGroup={workspaceOnLeft}
               frontendOnly={application.engineering?.type === 'frontend'}

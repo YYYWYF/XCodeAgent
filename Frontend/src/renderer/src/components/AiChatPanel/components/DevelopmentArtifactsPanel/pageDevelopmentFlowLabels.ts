@@ -1,6 +1,13 @@
 import type { PageDevelopmentFlow } from '../../../../service/pageArtifacts'
 import type { DevelopmentArtifactProgress } from '../../../../typings'
 
+/** 只返回已知的工作台阶段。上游正式产物沿原流程修改和确认。 */
+export const FAILURE_RECOVERY = {
+  task_plan: { title: '任务计划需要调整', label: '重新生成任务', phase: undefined },
+  technical_plan: { title: '接口合同需要核对', label: '返回技术规划', phase: 'planning' },
+  product_design: { title: '页面要求需要核对', label: '返回产品设计', phase: 'product' }
+} as const
+
 /** 统一目录提示和概览说明的用语，保留原始开发记录。 */
 export function modificationReason(reason?: string | null): string | undefined {
   return reason?.replaceAll('重新开发', '修改现有代码')

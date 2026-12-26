@@ -44,6 +44,7 @@ from app.services.build_restart import fresh_build_tasks, refresh_build_workspac
 from app.services.node_recovery_context import current_node_recovery_context
 from app.agents.auto_dedup_backend import repair_create_only_scope
 from app.services.build_repair_addition import validate_repair_addition
+from app.services.build_failure_diagnosis import diagnosis_only
 from app.services.build_repair_planner import (
     approve_repair_scope_confirmation,
     append_repair_tasks_to_build_plan,
@@ -84,6 +85,7 @@ from app.services.build_tool_activity import (
 )
 from app.services.build_scheduler import (
     classify_task_result,
+    current_failed_results,
     mark_tasks_running,
     normalize_task_results,
     ready_repair_task_ids,
@@ -2380,43 +2382,38 @@ def _run_build_scheduler(
                     message=f"构建任务结果已更新：{len(results)} 个任务返回结果。",
                 )
 
-            summary = summarize_build_runtime(
-                resolve_execution_slice(
-                    build_task_plan=current_state["build_task_plan"],
-                    tasks=current_state["tasks"],
-                    build_execution_scope=build_execution_scope,
-                )["tasks"],
-                _results_for_tasks(current_state.get("build_results", []), slice_tasks),
-            )
+            slice_tasks = resolve_execution_slice(
+                build_task_plan=current_state["build_task_plan"],
+                tasks=current_state["tasks"],
+                build_execution_scope=build_execution_scope,
+            )["tasks"]
+            slice_results = _results_for_tasks(current_state.get("build_results", []), slice_tasks)
+            summary = summarize_build_runtime(slice_tasks, slice_results)
             pause_dispatch = pause_dispatch or summary["status"] == "requires_confirmation"
             if dispatch.pending:
                 continue
             if dispatch.cancelled() or budget_exhausted:
                 build_events.append("scheduler:cancelled" if dispatch.cancelled() else "scheduler:iteration_budget_exhausted")
                 break
-            if summary["status"] == "needs_repair" and select_ready_build_batch(
-                resolve_execution_slice(
-                    build_task_plan=current_state["build_task_plan"], tasks=current_state["tasks"],
-                    build_execution_scope=build_execution_scope,
-                )["tasks"]
-            )["ready_tasks"]:
+            # 等独立任务都完成后再诊断。瞬时故障、审批和普通成功路径都不调用模型。
+            scoped = (build_execution_scope or {}).get("type") in {"page", "endpoint"}
+            failures = current_failed_results(slice_tasks, slice_results)
+            examine = summary["status"] == "needs_repair" or (
+                scoped and summary["status"] == "failed" and any(map(diagnosis_only, failures))
+            )
+            if examine and select_ready_build_batch(slice_tasks)["ready_tasks"]:
                 continue
-            if summary["status"] == "needs_repair":
+            if examine:
                 repair_task_plan = observe_repair(
                     create_build_failure_repair_plan,
-                    failed_results=[
-                        result
-                        for result in _results_for_tasks(
-                            current_state.get("build_results", []),
-                            slice_tasks,
-                        )
-                        if result.get("status") == "failed"
-                    ],
+                    failed_results=failures,
+                    diagnosis_scope=build_execution_scope if scoped else None,
+                    project_plan=current_state["project_plan"],
                     tasks=current_state["tasks"],
                     existing_repair_tasks=[
                         task for task in current_state["tasks"] if task.get("kind") == "repair"
                     ],
-                    workspace_snapshot=current_state.get("workspace_snapshot"),
+                    workspace_snapshot=_workspace_snapshot_from_state(current_state) if scoped else current_state.get("workspace_snapshot"),
                     workspace=workspace_root(current_state),
                     repair_planner=lambda repair_input: _plan_build_repair_with_repair_planner(
                         current_state,

@@ -594,6 +594,13 @@ def _normalize_path(value: Any) -> str:
     return "/".join(part for part in text.split("/") if part not in {"", "."})
 
 
+def current_failed_results(tasks: list[dict[str, Any]], build_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """只取切片内仍然失败任务的最后一次尝试，已修复的父任务不再参与诊断。"""
+    failed_ids = {task.get("id") for task in tasks if task.get("status") == "failed"}
+    return [result for key, result in _latest_task_results(build_results).items()
+            if key in failed_ids and result.get("status") == "failed"]
+
+
 def summarize_build_runtime(
     tasks: list[dict[str, Any]],
     build_results: list[dict[str, Any]],
@@ -606,18 +613,7 @@ def summarize_build_runtime(
     for task in tasks:
         counts[str(task.get("status") or RUNNABLE_STATUS)] += 1
     latest_results = _latest_task_results(build_results)
-    # 修复任务成功后父任务会被关闭为 completed；旧失败结果只作审计记录，不能再次触发 RepairPlanner。
-    active_failed_task_ids = {
-        str(task.get("id") or "")
-        for task in tasks
-        if task.get("status") == "failed"
-    }
-    failed_results = [
-        result
-        for result in latest_results.values()
-        if result.get("status") == "failed"
-        and str(result.get("task_id") or "") in active_failed_task_ids
-    ]
+    failed_results = current_failed_results(tasks, build_results)
     retryable = [
         result
         for result in failed_results

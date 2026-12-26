@@ -48,6 +48,7 @@ type Props = {
   onConfigure: (target: Target & { label?: string }) => void
   onDebug: (target: Target) => void
   onShowFiles: (path?: string) => void
+  onReturnToStage?: (phase: 'product' | 'planning') => void
 }
 
 /** 展示接口功能、开发步骤、任务和关联文件，并提供打开右侧映射面板的入口。 */
@@ -56,7 +57,7 @@ export default function EndpointArtifactOverview({
   runtime, disabledReason, modificationDisabledReason, generationDetailsDisabledReason,
   onStopDevelopment, stoppingDevelopment,
   onUnitTestDecisionVisibilityChange, onRecovery, onAction, onConfirmPlan,
-  onModify, onModifyContract, onShowDetails, onConfigure, onDebug, onShowFiles
+  onModify, onModifyContract, onShowDetails, onConfigure, onDebug, onShowFiles, onReturnToStage
 }: Props): ReactElement {
   const { overview, error, loading, reload, checkPrerequisites } = useEndpointArtifactOverview(workspaceRoot, target, refreshKey, catalogLoading)
   // 只有开发阶段下钻查看正式契约，其余阶段仍展示原来的映射摘要。
@@ -109,7 +110,8 @@ export default function EndpointArtifactOverview({
     setActionError(undefined)
     try {
       const completed = await onAction({ ...target, action,
-        ...(retryFailedTasks ? { sourceRunId: overview.buildExecutionRunId || '' } : {}),
+        ...(retryFailedTasks || (action === 'redevelop' && currentFlow?.failureOrigin === 'task_plan')
+          ? { sourceRunId: overview.buildExecutionRunId || '' } : {}),
         ...(unitTestDecision ? { unitTestDecision } : {}),
         ...(action === 'regenerate' ? currentFlow?.confirmation?.draftIdentity : {}) }, endpoint.name,
       restart ? 'prerequisites' : currentFlow?.stage)
@@ -190,6 +192,7 @@ export default function EndpointArtifactOverview({
       <div className={cx('page-artifact-main')}>
         {(issues.progress || issues.flow) && <Alert showIcon type="warning" message={issues.progress || issues.flow} action={<Button onClick={reload}>重新读取</Button>} />}
         {flow && <PageDevelopmentFlow subject="接口" flow={flow} issue={actionError} progress={progress || undefined}
+          onReturnToStage={onReturnToStage}
           processTarget={{ workspaceRoot, type: 'endpoint', targetId: target.endpointId, apiContractId: target.apiContractId }}
           runtime={runtime} disabledReason={disabledReason} submitting={submitting}
           failedTaskRetry={flow.action === 'continue_build' && overview.buildExecutionRunId &&

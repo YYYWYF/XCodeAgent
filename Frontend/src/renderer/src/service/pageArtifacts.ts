@@ -157,7 +157,11 @@ export type PageDevelopmentFlow = {
     | 'blocked'
   action: PageDevelopmentAction | null
   completedUnits?: number
+  /** 已归因错误的简短提示，完整诊断仍使用 failureReason。 */
+  failureSummary?: string
   failureReason?: string
+  /** 仅在后端已核实失败依据和来源阶段时提供。 */
+  failureOrigin?: 'task_plan' | 'technical_plan' | 'product_design'
   confirmation?: {
     taskPlan: WorkflowBuildTaskPlan
     targetReview?: WorkflowBuildTargetReview

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -20,6 +21,7 @@ from app.services.frozen_contract_catalog import FormalContractSourceRef
 from app.services.frozen_contract_reader import FrozenContractReader
 from app.services.frozen_contract_store import FrozenContractStore
 from app.services.planning_issues import ValidationIssue
+from app.services.retry_guidance import retry_guidance_prompt
 from app.services.unit_candidate_parser import (
     RawUnitCandidateParseError,
     parse_raw_unit_candidate,
@@ -126,6 +128,7 @@ async def generate_unit_candidate_once(
     frozen_contract_store: FrozenContractStore | None = None,
     formal_source_refs: Sequence[FormalContractSourceRef] | None = None,
     batch_prefixes: BatchPrefixes | None = None,
+    workspace: Path | None = None,
 ) -> UnitGenerationAttemptResult:
     """按 Unit 类型调度后端分批生成或原有单会话生成。"""
 
@@ -134,6 +137,7 @@ async def generate_unit_candidate_once(
         return await generate_backend_batches(
             job, generate=_generate_session, bindings=formal_source_refs, store=frozen_contract_store,
             prefixes=batch_prefixes if batch_prefixes is not None else {},
+            workspace=workspace,
             global_feedback=global_feedback, local_feedback=local_feedback,
             unit_kind_rules=unit_kind_rules, settings=settings,
         )
@@ -181,6 +185,8 @@ async def _generate_session(
         unit_kind_rules=unit_kind_rules,
         contract_tool_enabled=contract_tool_enabled,
     )
+    prompt += retry_guidance_prompt(target="prepare_build_tasks",
+                                    rules="只处理当前批次的职责，依据最新工程和正式合同重新规划。")
     tool_session = (
         ContractToolSession(
             frozen_job,

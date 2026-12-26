@@ -51,6 +51,7 @@ type Props = {
   previewPrompt?: DevelopmentServiceStatus
   onShowDesign: (pageId: string) => void
   onShowFiles: (path?: string) => void
+  onReturnToStage?: (phase: 'product' | 'planning') => void
   onEndpointSelect: (endpoint: PageArtifactEndpoint) => void
   runtime?: PageDevelopmentRuntime
   onStopDevelopment?: (runId?: string) => Promise<boolean>
@@ -85,6 +86,7 @@ export default function PageArtifactOverview({
   previewPrompt,
   onShowDesign,
   onShowFiles,
+  onReturnToStage,
   onEndpointSelect,
   runtime,
   onStopDevelopment,
@@ -171,7 +173,8 @@ export default function PageArtifactOverview({
         {
           pageId,
           action,
-          ...(retryFailedTasks ? { sourceRunId: overview.buildExecutionRunId || '' } : {}),
+          ...(retryFailedTasks || (action === 'redevelop' && currentFlow?.failureOrigin === 'task_plan')
+            ? { sourceRunId: overview.buildExecutionRunId || '' } : {}),
           ...(action === 'verify' && (reviewVerificationId
             ? { reviewVerificationId } : { verificationDecision: decision ?? 'run' })),
           ...(action === 'unit_test' && decision ? { unitTestDecision: decision } : {}),
@@ -268,6 +271,7 @@ export default function PageArtifactOverview({
         ) : null}
         {overview.flow && (
           <PageDevelopmentFlow
+            onReturnToStage={onReturnToStage}
             frontendOnly={frontendOnly}
             issue={actionError}
             processTarget={processTarget}

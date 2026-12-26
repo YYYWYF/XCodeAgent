@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from app.services.build_repair_addition import validate_repair_addition
+from app.services.build_failure_diagnosis import (
+    diagnosis_only, diagnosis_sources, task_workspace_facts, validated_diagnosis,
+)
 from app.services.engineering_acceptance import compile_repair_engineering_acceptance
 from app.services.business_acceptance import compile_repair_business_acceptance
 from app.services.build_task_planner import (
@@ -31,6 +34,8 @@ def create_build_failure_repair_plan(
     targeted_snapshot: dict[str, Any] | None = None,
     repair_planner: RepairPlanner | None = None,
     workspace: Path | None = None,
+    diagnosis_scope: dict | None = None,
+    project_plan: dict | None = None,
 ) -> dict[str, Any]:
     """为可修复构建失败生成受调度器边界约束的修复计划。"""
 
@@ -49,7 +54,8 @@ def create_build_failure_repair_plan(
 
     for result in failed_results:
         decision = result.get("scheduler_decision") or {}
-        if decision.get("action") != "repair":
+        read_only = bool(diagnosis_scope and diagnosis_only(result))
+        if decision.get("action") != "repair" and not read_only:
             continue
 
         parent_id = str(result.get("task_id") or "")
@@ -88,6 +94,12 @@ def create_build_failure_repair_plan(
             targeted_snapshot=targeted_snapshot,
             source_ref=source_ref,
         )
+        if diagnosis_scope:
+            repair_input["diagnosis_sources"] = diagnosis_sources(parent_task, tasks, project_plan or {}, diagnosis_scope)
+            repair_input["diagnosis_only"] = read_only
+            repair_input["workspace_snapshot"] = task_workspace_facts(
+                parent_task, tasks, repair_input["workspace_snapshot"], workspace,
+            )
         planner_inputs.append(repair_input)
         try:
             raw_plan = (
@@ -104,6 +116,9 @@ def create_build_failure_repair_plan(
                 "repair_tasks": [],
                 "failure_handling": "stop_build",
             }
+        # 被阻断的验收只允许定位原因，模型不能把它升级成写代码或申请新权限。
+        if read_only and (not isinstance(raw_plan, dict) or raw_plan.get("decision") != "terminal_failure"):
+            raw_plan = {"decision": "terminal_failure", "reason": result.get("failure_reason")}
         normalized = normalize_repair_plan(
             repair_input=repair_input,
             raw_plan=raw_plan,
@@ -111,6 +126,9 @@ def create_build_failure_repair_plan(
             result=result,
             source_ref=source_ref,
         )
+        if diagnosis := validated_diagnosis(raw_plan, repair_input):
+            normalized["diagnosis"] = diagnosis
+            normalized["reason"] = diagnosis["reason"]
         if normalized["decision"] == "requires_user_confirmation":
             _prepare_repair_addition(normalized, parent_task, result, workspace, tasks, confirmations)
         planner_outputs.append(normalized)

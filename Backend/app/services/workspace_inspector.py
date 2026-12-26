@@ -14,7 +14,7 @@ from app.workspace.workspace import SENSITIVE_FILE_NAMES
 from app.services.workspace_process_registry import workspace_process_registry
 
 
-INSPECTOR_SCHEMA_VERSION = "1.2.0"
+INSPECTOR_SCHEMA_VERSION = "1.3.0"
 MAX_FILE_BYTES = 256_000
 MAX_FILES = 4_000
 SENSITIVE_FILE_NAMES_CASEFOLD = {name.casefold() for name in SENSITIVE_FILE_NAMES}
@@ -238,13 +238,14 @@ def _run(
 
 
 def _list_workspace_files(workspace_root: Path) -> list[str]:
+    """把宿主文件清单统一为工作区相对路径，保留真实大小写。"""
     rg_result = _run(["rg", "--files", *_rg_ignore_globs()], cwd=workspace_root)
     if rg_result and rg_result.returncode == 0:
         return sorted(
-            path
-            for path in rg_result.stdout.splitlines()
-            if path and not _is_ignored_path(path)
-            and _safe_workspace_file(workspace_root, path)
+            Path(line).as_posix()
+            for line in rg_result.stdout.splitlines()
+            if line and not _is_ignored_path(line)
+            and _safe_workspace_file(workspace_root, line)
         )[:MAX_FILES]
 
     files: list[str] = []
@@ -534,6 +535,8 @@ def _backend_facts(workspace_root: Path, files: list[str]) -> dict[str, Any]:
         "models": models,
         "workflow_nodes": workflow_nodes,
         "agent_factories": agent_factories,
+        # 批次校验使用同一次扫描的原始路径，不解析展示树或重新遍历工程。
+        "source_paths": [path for path in files if path.startswith("backend/src/main/")],
         "dir_structure": _dir_structure(files)
     }
 

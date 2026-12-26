@@ -185,6 +185,66 @@ test('任务不再适用时在当前生成步骤提供重新生成，真实运�
   assert.doesNotMatch(running, /原任务依据之前|页面要求已更新/)
 })
 
+test('默认显示一句提示，完整诊断只放在折叠详情里，新错误不复用旧提示', () => {
+  const props = {
+    flow: {
+      stage: 'planning', status: 'needs_regeneration', action: 'redevelop', failureOrigin: 'task_plan',
+      failureSummary: '按计划中的路径找不到 Orders.tsx，请重新生成任务。',
+      failureReason: '任务要求修改的文件不存在，change_scope 指向 frontend/src/Orders.tsx'
+    } as const,
+    onAction: () => undefined
+  }
+  const [visible, details] = renderToStaticMarkup(createElement(PageDevelopmentFlow, props)).split('<details')
+  assert.match(visible, /按计划中的路径找不到 Orders.tsx，请重新生成任务。/)
+  assert.doesNotMatch(visible, /change_scope|frontend\/src/)
+  assert.doesNotMatch(details.split('>')[0], /\bopen\b/)
+  assert.ok(details.includes(props.flow.failureReason))
+  assert.match(details, /复制诊断/)
+  const retry = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
+    ...props, issue: { stage: 'planning', message: '本次生成请求失败' }
+  }))
+  assert.match(retry, /本次生成请求失败/)
+  assert.doesNotMatch(retry, /Orders.tsx/)
+})
+
+test('核实失败来源后只提供对应的重新生成或正式阶段入口，不继续执行旧任务', async () => {
+  const restore = installRendererDom()
+  let mounted: ReactTestRenderer | undefined
+  const calls: string[] = []
+  try {
+    for (const [failureOrigin, label, expected] of [
+      ['task_plan', '重新生成任务', 'redevelop'],
+      ['technical_plan', '返回技术规划', 'planning'],
+      ['product_design', '返回产品设计', 'product']
+    ] as const) {
+      const replan = failureOrigin === 'task_plan'
+      await act(async () => {
+        mounted = create(createElement(PageDevelopmentFlow, {
+          subject: failureOrigin === 'product_design' ? '页面' : '接口',
+          flow: { stage: replan ? 'planning' : 'build', status: replan ? 'needs_regeneration' : 'failed',
+            action: replan ? 'redevelop' : null, failureOrigin, failureReason: '汇总依赖与任务要求冲突' },
+          onAction: () => { calls.push('redevelop') },
+          onReturnToStage: (stage) => { calls.push(stage) }
+        }))
+      })
+      const output = JSON.stringify(mounted!.toJSON())
+      assert.match(output, /汇总依赖与任务要求冲突/)
+      assert.doesNotMatch(output, /继续开发|重试全部失败任务|要求已更新|原任务依据之前/)
+      if (replan) assert.match(output, /已写入的代码会保留/)
+      const button = mounted!.root.findAllByType('button').find((item) =>
+        item.findAllByType('span').some((span) => span.children.join('') === label))!
+      assert.ok(button, label)
+      assert.equal(calls.length, 0)
+      await act(async () => button.props.onClick())
+      assert.deepEqual(calls.splice(0), [expected])
+      await act(async () => mounted?.unmount())
+    }
+  } finally {
+    await act(async () => mounted?.unmount())
+    restore()
+  }
+})
+
 test('没有真实执行时不读取聊天消息，不恢复旧运行提示', () => {
   const result = pageDevelopmentPresentation([], '/workspace', 'orders', () => {
     throw new Error('不应读取历史消息')

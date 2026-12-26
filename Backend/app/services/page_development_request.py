@@ -83,6 +83,9 @@ class PageDevelopmentRequest(ArtifactDevelopmentTarget):
         elif self.action == "retry_failed_tasks":
             if not self.sourceRunId or self.taskId is not None:
                 raise ValueError("批量重试需要来源执行 ID，且不能指定单个任务。")
+        elif self.action == "redevelop" and self.taskId is None:
+            # 仅失败诊断引导的重新规划绑定来源执行，后面按当前概览再次校验。
+            return self
         elif self.taskId is not None or self.sourceRunId is not None:
             raise ValueError("当前动作不接受任务重试字段。")
         return self
@@ -258,10 +261,22 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
         if task_retry or request.action == "verify":
             raise ValueError("任务执行结果不存在，请刷新后操作。")
         return "build", {**fields, "build_task_plan": load_confirmed_build_task_plan(root)}
-    if request.action == "generate" and flow.get("action") not in {"generate", None}:
+    if request.action == "generate" and (flow.get("failureOrigin") or flow.get("action") not in {"generate", None}):
         raise ValueError("该产物已有任务成果，请使用当前产物提供的操作。")
     if request.action == "redevelop" and flow.get("action") != "redevelop":
         raise ValueError("开发状态已变化，请刷新后使用当前可用操作。")
+    if request.action == "redevelop" and (flow.get("failureOrigin") or request.sourceRunId):
+        from app.services.build_failure_diagnosis import replanning_guidance
+        from app.services.build_scheduler import resolve_execution_slice
+        record = page_build_record(root, target_id, contract_id)
+        if (flow.get("failureOrigin") != "task_plan" or not record
+                or not request.sourceRunId or request.sourceRunId != record[0]["execution_run_id"]):
+            raise ValueError("任务已有新的执行结果，请刷新后重新生成。")
+        # 新规划不复用失败候选，不改变已写入的业务源码，补充要求仅传给本轮模型。
+        execution, bound = record
+        selected = resolve_execution_slice(build_task_plan=bound, tasks=execution["progress"]["tasks"],
+                                           build_execution_scope=scope)["tasks"]
+        fields["retry_guidance"] = replanning_guidance(selected, flow["failureReason"])
     reset_development_unit_test(root, scope)
     return generation_entry, fields
 

@@ -39,10 +39,10 @@ export function developmentBadgeFlow(flow?: PageDevelopmentFlow, issue?: Develop
 }
 
 /** 复用工作台红色错误卡，诊断、复制和重试交互均沿原组件。 */
-export default function PageDevelopmentIssue({ message, title, onRetry, retryLabel, retrying, disabled }: {
-  message?: string; title?: string; onRetry?: () => void; retryLabel?: string; retrying?: boolean; disabled?: boolean
+export default function PageDevelopmentIssue({ message, summary, title, onRetry, retryLabel, retrying, disabled }: {
+  message?: string; summary?: string; title?: string; onRetry?: () => void; retryLabel?: string; retrying?: boolean; disabled?: boolean
 }): ReactElement | null {
   if (!message) return null
-  return <AgentErrorCard title={title} error={message} details={message} hint=""
+  return <AgentErrorCard title={title} summary={summary} error={message} details={message} hint=""
     onRetry={onRetry} retryLabel={retryLabel} retrying={retrying} retryDisabled={disabled} />
 }

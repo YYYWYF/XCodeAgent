@@ -173,6 +173,35 @@ class PageDevelopmentTests(PageArtifactTests):
         self.assertNotIn("resume_reference", values)
         self.assertFalse((self.meta / "checkpoints").exists())
 
+    def test_diagnosed_plan_regeneration_checks_run_and_carries_approved_requirements(self):
+        """旧执行和继续开发不能绕过重排，诊断及已确认要求仅随新规划请求传递。"""
+        from app.protocols.workflow.request import workflow_run_inputs
+        from tests.test_build_failure_diagnosis import FAILURE, TASK, diagnosis, plan_for
+
+        task = self.plan["task_registry"]["orders.ui"]
+        task.update(TASK, approved_revision={"acceptance": ["含税总额按分取整"]})
+        self.save_tasks()
+        self.save_build()
+        self.record["progress"].update(build_summary={"status": "failed"}, build_results=[FAILURE],
+                                       repair_task_plan=plan_for(diagnosis(), task=task))
+        write_build_execution_record({"workspace": str(self.root)}, self.record)
+        flow = self.overview()["flow"]
+        self.assertEqual((flow["stage"], flow["status"], flow["action"]),
+                         ("planning", "needs_regeneration", "redevelop"))
+        self.assertEqual(flow["failureOrigin"], "task_plan")
+        for stale in ({"action": "redevelop", "sourceRunId": "other"}, {"action": "redevelop"},
+                      {"action": "continue_build"}, {"action": "generate"}):
+            with self.assertRaises(ValueError):
+                page_development_inputs(str(self.root), {"pageId": "orders", **stale})
+        parsed = workflow_run_inputs({"runId": "regen", "threadId": "orders",
+            "request": "重新生成任务", "forwardedProps": {"workspaceRoot": str(self.root),
+                "pageDevelopment": {"pageId": "orders", "action": "redevelop", "sourceRunId": "run-a"}}})
+        self.assertIn(parsed["resume_from"], {"api_design_readiness_gate", "inspect_workspace"})
+        self.assertNotIn("retry_source_run_id", parsed["resume_values"])
+        self.assertNotIn("build_task_plan_confirmation", parsed["resume_values"])
+        self.assertIn("含税总额按分取整", parsed["retry_guidance"].text)
+        self.assertIn("前置依赖", parsed["retry_guidance"].previous_failure)
+
     def test_task_retry_uses_current_files_without_session_or_checkpoint(self):
         """已删除会话时仍按当前任务文件定位失败，成功任务不进入重试列表。"""
         self.plan["task_registry"]["orders.ui"].update(status="failed", failure_category="network_error",

@@ -4,6 +4,7 @@ import { useRef, useState, type FocusEvent, type KeyboardEvent, type ReactElemen
 import type { PageArtifactTask, PageDevelopmentFlow } from '../../../../service/pageArtifacts'
 import { cx } from '../../../../utils'
 import './PageTaskFailurePopover.less'
+import { FAILURE_RECOVERY } from './pageDevelopmentFlowLabels'
 
 type FailureProps = {
   task: PageArtifactTask
@@ -14,6 +15,10 @@ type FailureProps = {
 
 /** 将已有说明拆成简短原因和处理建议，不解析或改写原始错误的业务含义。 */
 function failureGuidance({ task, flow, hasRetryAction, retryError }: FailureProps) {
+  if (flow?.failureOrigin) {
+    const recovery = FAILURE_RECOVERY[flow.failureOrigin]
+    return { canRetry: false, reasons: [recovery.title], nextStep: `在开发进度中点击“${recovery.label}”。` }
+  }
   const canRetry = Boolean(task.retryable && hasRetryAction)
   const [reason, ...advice] = (task.retryUnavailableReason || '').split('。').filter(Boolean)
   const reasons: string[] = []
