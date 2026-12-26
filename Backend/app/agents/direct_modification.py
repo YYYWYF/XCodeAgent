@@ -75,6 +75,15 @@ def _direct_modification_classifier_prompt(
 ) -> str:
     """构造自由对话、只读问答和工作区变更的统一分类 Prompt。"""
 
+    target = (workspace_snapshot or {}).get("currentTarget")
+    # 同一意图分类器只判断用户要做什么，写入哪种产物由会话绑定的目标决定。
+    design_notice = (
+        "当前对象是 currentTarget.pageId 对应页面的 UI 设计稿，页名以 currentTarget.pageName 为准。这里的 implementation_fix "
+        "仅表示修改这张设计稿，不修改应用源码。比如‘我想把背景改成红色’属于本页设计稿调整。"
+        "澄清和确认内容应写明本页设计稿，candidatePaths 必须为空。"
+        "若明确要求改应用源码，请提示在‘修改页面’中操作。业务或契约变化仍走 formal_revision。\n\n"
+        if isinstance(target, dict) and target.get("artifact") == "ui-design" else ""
+    )
     frontend_only_notice = (
         "Engineering Mode Constraint: This application is FRONTEND-ONLY (only frontend/ exists; "
         "there is NO local backend/ directory; APIs proxy to an external backend configured via "
@@ -211,6 +220,7 @@ def _direct_modification_classifier_prompt(
         '"clarifiedRequirements":[],'
         '"candidatePaths":["precise/relative/path"],'
         '"affectedArtifactKeys":[],"affectedResourceKeys":[],"questions":[]}\n\n'
+        f"{design_notice}"
         f"Bounded workspace scan context:\n{_workspace_routing_context(workspace_snapshot)}\n\n"
         f"Bounded quick-chat summary:\n{conversation_summary or '(empty)'}\n\n"
         f"Current user request:\n{user_request}"
@@ -275,6 +285,8 @@ def _workspace_routing_context(snapshot: dict[str, Any] | None) -> str:
     code_graph = snapshot.get("code_graph")
     code_graph = code_graph if isinstance(code_graph, dict) else {}
     context = {
+        # 将会话目标置于可能很长的扫描清单之前，避免截断时丢失页面和产物身份。
+        "currentTarget": snapshot.get("currentTarget"),
         "workspaceRevision": str(snapshot.get("workspace_revision") or "")[:160],
         "techStack": _bounded_routing_items(snapshot.get("tech_stack"), limit=30),
         "projectRoots": _bounded_routing_items(snapshot.get("project_roots"), limit=30),

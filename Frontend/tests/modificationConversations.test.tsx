@@ -92,6 +92,22 @@ test('真实会话 Hook：修改不复用开发历史，刷新后恢复消息、
     await act(async () => chat.ensureModificationSession(target))
     assert.equal(chat.activeSessionId, identity.sessionId)
     assert.equal(chat.draft, '下次继续修改按钮')
+    // 同一页两种修改各有自己的线程，刷新后从入口身份恢复标签与草稿。
+    let design!: typeof identity
+    await act(async () => { design = await chat.ensureModificationSession(target, 'ui-design') })
+    assert.notEqual(design.threadId, identity.threadId)
+    assert.match(design.entryKey!, /^modification:ui-design:/)
+    await act(async () => { chat.setDraftByKey(design.key, '调整设计稿背景') })
+    await act(async () => root!.unmount())
+    await mount()
+    assert.ok(tabs.tabs.some((tab) => tab.type === 'conversation' && tab.sessionId === design.sessionId &&
+      tab.label === `修改设计稿：${target.label}`))
+    await act(async () => chat.ensureModificationSession(target, 'ui-design'))
+    assert.equal(chat.activeSessionId, design.sessionId)
+    assert.equal(chat.draft, '调整设计稿背景')
+    await act(async () => chat.ensureModificationSession(target))
+    assert.equal(chat.activeSessionId, identity.sessionId)
+    assert.equal(chat.draft, '下次继续修改按钮')
   } finally {
     await act(async () => root?.unmount())
     Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })

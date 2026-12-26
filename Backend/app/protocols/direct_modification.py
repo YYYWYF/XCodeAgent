@@ -17,6 +17,7 @@ from app.graph.direct_modification_workflow import (
     direct_modification_graph_for_request,
     direct_next_node_name,
 )
+from app.graph.nodes.page_design_modification import is_page_design_target
 from app.protocols.ag_ui_action_stream import (
     AgUiActionProgress,
     AgUiActionResult,
@@ -113,6 +114,7 @@ class DirectModificationTarget(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     type: Literal["page", "endpoint"]
+    artifact: Literal["ui-design"] | None = None
     page_id: str | None = Field(default=None, alias="pageId", max_length=512)
     api_contract_id: str | None = Field(
         default=None,
@@ -127,6 +129,8 @@ class DirectModificationTarget(BaseModel):
 
         if self.type == "page" and not str(self.page_id or "").strip():
             raise ValueError("页面目标必须提供 pageId。")
+        if self.artifact and (self.type != "page" or self.endpoint_id or self.api_contract_id):
+            raise ValueError("设计稿只能绑定单个页面。")
         if self.type == "endpoint" and (
             not str(self.api_contract_id or "").strip()
             or not str(self.endpoint_id or "").strip()
@@ -278,6 +282,7 @@ def conversation_capabilities() -> dict[str, Any]:
         "targetRequired": False,
         "target": {
             "optional": True,
+            "pageArtifacts": ["ui-design"],
             "types": {
                 "page": ["pageId"],
                 "endpoint": ["apiContractId", "endpointId"],
@@ -439,7 +444,7 @@ def _direct_confirmation_continuation(
         if request.target is not None
         else {}
     )
-    if saved_target and supplied_target and saved_target != supplied_target:
+    if supplied_target and (saved_target or is_page_design_target(supplied_target)) and saved_target != supplied_target:
         raise ValueError("确认动作与原始页面或接口目标不匹配。")
     target = saved_target or supplied_target
 
@@ -478,7 +483,11 @@ def _direct_confirmation_continuation(
         )
         return continuation
 
-    resume_node = "execute_coding"
+    # 确认只恢复服务器记录的修改对象，设计稿和同页实现不能互相替换。
+    design = is_page_design_target(saved_target)
+    resume_node = "adjust_page_design" if design else "execute_coding"
+    if design and mode != "implementation_fix_confirmation":
+        raise ValueError("设计稿修改不能确认代码路径。")
     if mode == "coding_scope_confirmation" and values.get("revision_requests"):
         resume_node = "direct_modification_repair"
         # 只有用户在服务端返修确认卡中实际确认的路径才能扩大本轮范围。
@@ -490,7 +499,7 @@ def _direct_confirmation_continuation(
         {
             "status": "in_progress",
             "phase": resume_node,
-            "message": "用户已确认实现修改范围，继续执行原修改。",
+            "message": "已确认本页设计稿修改。" if design else "用户已确认实现修改范围，继续执行原修改。",
             "direct_modification_resume_node": resume_node,
         }
     )
@@ -739,7 +748,7 @@ def build_conversation_ag_ui_stream(
                 or "scan_workspace_code"
             )
             if (
-                initial_node_name in {"execute_coding", "direct_modification_repair", "validate_direct_fix"}
+                initial_node_name in {"execute_coding", "direct_modification_repair", "validate_direct_fix", "adjust_page_design"}
                 and lease is None
             ):
                 # 二次修改范围确认可能已经完成过 code.scan；此时首节点就是写入

@@ -11,6 +11,11 @@ export type DesignSourceSnapshot = {
 }
 export const EMPTY_DESIGN_SOURCE: DesignSourceSnapshot = { codes: {}, statuses: {}, pageErrors: {}, materialIds: {}, loading: true }
 const sources = new Map<string, UiDesignPageSource>()
+
+/** 普通对话提交改稿后刷新已打开的预览，后续排队及生成沿用原共享轮询。 */
+export function refreshPageDesignSource(workspace: string): void {
+  void sources.get(workspace)?.refresh()
+}
 const readsInFlight = new Map<string, Promise<DesignPageSource[] | undefined>>()
 
 /** 视图隐藏后马上重新显示时也复用尚未完成的 IPC，避免旧读取与新订阅重叠。 */

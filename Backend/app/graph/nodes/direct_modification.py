@@ -26,6 +26,7 @@ from app.graph.nodes.common import (
     workspace_from_state,
 )
 from app.graph.state import ProjectState
+from app.graph.nodes.page_design_modification import is_page_design_target, page_design_context
 from app.services.direct_modification import (
     append_direct_conversation_summary,
     coding_request_with_answers,
@@ -129,9 +130,10 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
         )
     # 二次修改只消费分类模型返回的路由 JSON；不再额外调用模型生成 Contract Evidence。
     # 正式分支仍由后续一次性 interaction 和用户确认控制，不能因省略证据而绕过确认门。
-    target_paths = list(decision.target_paths)
+    design = is_page_design_target(state.get("change_target"))
+    target_paths = [] if design else list(decision.target_paths)
     element_path = _direct_element_workspace_path(state)
-    if decision.intent == "implementation_fix" and element_path:
+    if decision.intent == "implementation_fix" and element_path and not design:
         target_paths = list(dict.fromkeys([element_path, *target_paths]))[:100]
     dynamic_workspace_paths = validated_dynamic_workspace_paths(
         workspace=workspace_from_state(state),
@@ -331,7 +333,7 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
         and str(state.get("direct_modification_handoff_decision") or "").strip().lower()
         != "approved"
     ):
-        message = "AI 已按条整理你的需求，请确认理解是否准确。"
+        message = "请确认当前页面的设计稿修改要求。" if design else "AI 已按条整理你的需求，请确认理解是否准确。"
         clarified_request = "\n".join(decision.clarified_requirements).strip() or request
         return {
             **base,
@@ -343,14 +345,15 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
                 "message": message,
                 "reason": decision.reason,
                 "clarifiedRequest": clarified_request,
-                "requestedPaths": list(decision.target_paths),
+                "requestedPaths": [] if design else list(decision.target_paths),
                 "target": state.get("change_target") or {},
                 "confirmScopeBeforeExecution": True,
                 "questions": [
                     {
                         "id": "implementation_fix_confirmation",
                         "header": "请确认需求理解",
-                        "question": "AI 对需求的理解是否准确？确认后将按此需求开始修改。",
+                        "question": ("确认后仅修改本页 UI 设计稿，是否继续？" if design
+                                     else "AI 对需求的理解是否准确？确认后将按此需求开始修改。"),
                         "type": "yesno",
                         "allowOther": False,
                         "options": [
@@ -388,7 +391,8 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
     return {
         **base,
         "status": "in_progress",
-        "message": _classification_message(decision.intent),
+        "message": ("已识别为本页设计稿修改。" if design and decision.intent == "implementation_fix"
+                    else _classification_message(decision.intent)),
         "clarification": {},
     }
 
@@ -411,7 +415,7 @@ def _workspace_snapshot_for_classification(state: ProjectState) -> dict[str, Any
     context = dict(snapshot)
     target = state.get("change_target")
     if isinstance(target, dict) and target:
-        context["currentTarget"] = target
+        context["currentTarget"] = page_design_context(state) if is_page_design_target(target) else target
     element_context = state.get("element_context")
     if isinstance(element_context, dict) and element_context:
         context["currentElement"] = element_context
@@ -839,8 +843,13 @@ def respond_to_casual_conversation(state: ProjectState) -> dict[str, Any]:
 def respond_to_workspace_question(state: ProjectState) -> dict[str, Any]:
     """调用只读工作区 Agent 回答需要工程证据的问题。"""
 
+    request = str(state.get("request") or "")
+    target = state.get("change_target") or {}
+    if is_page_design_target(target):
+        page = page_design_context(state)
+        request = f"当前查看的是「{page['pageName']}」（{page['pageId']}，{page['path']}）的 UI 设计稿。\n{request}"
     response = answer_workspace_question(
-        user_request=str(state.get("request") or ""),
+        user_request=request,
         conversation_summary=str(state.get("direct_modification_summary") or ""),
         workspace=workspace_from_state(state),
         selected_skill_names=state.get("selected_skill_names"),
@@ -1111,6 +1120,7 @@ def finalize_direct_modification(state: ProjectState) -> dict[str, Any]:
     launch_result = state.get("launch_result") if isinstance(state.get("launch_result"), dict) else {}
     conversation_intent = str(state.get("conversation_intent") or "implementation_fix")
     is_answer = conversation_intent in {"casual_chat", "workspace_question"}
+    is_design_adjustment = conversation_intent == "implementation_fix" and is_page_design_target(state.get("change_target"))
     is_cancelled = (
         str(state.get("direct_modification_handoff_decision") or "").strip().lower()
         == "rejected"
@@ -1139,7 +1149,7 @@ def finalize_direct_modification(state: ProjectState) -> dict[str, Any]:
     ]
     message = (
         str(state.get("conversation_response") or direct_state_message(state)).strip()
-        if is_answer or is_cancelled
+        if is_answer or is_cancelled or is_design_adjustment
         else direct_final_message(
             status=status,
             current_message=direct_state_message(state),

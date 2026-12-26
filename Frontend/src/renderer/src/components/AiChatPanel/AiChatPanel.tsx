@@ -117,6 +117,7 @@ import DocPanel from './components/DocPanel'
 import SourcePanel from './components/SourcePanel'
 import StageOutputPanel from './components/StageOutputPanel'
 import DevelopmentArtifactsPanel from './components/DevelopmentArtifactsPanel'
+import { usePageDesign } from './components/DevelopmentArtifactsPanel/usePageDesign'
 import CodeReviewRetryAdvice from './components/CodeReviewRetryAdvice'
 import TechnicalPlanningWorkspace from './components/TechnicalPlanningWorkspace'
 import { technicalPlanningGate } from '../../service/technicalPlanningConfiguration'
@@ -184,7 +185,7 @@ import {
 import { useChatSessions } from './hooks/useChatSessions'
 import { useModificationConversations } from './hooks/useModificationConversations'
 import { useElementModification } from './hooks/useElementModification'
-import { isModificationSession } from '../../../../shared/modificationSession'
+import { isModificationSession, isPageDesignSession } from '../../../../shared/modificationSession'
 import { confirmWorkspaceAction } from '../workspaceDialogs'
 import { useDevelopmentArtifactDetail } from './hooks/useDevelopmentArtifactDetail'
 import { useCodeReviewReportPanel } from './hooks/useCodeReviewReportPanel'
@@ -2259,7 +2260,6 @@ export default function AiChatPanel({
     handleExecuteRecoveryAction,
     handleRetryCodeReview,
     endingPlan,
-    handleDesignFeedbackTransfer,
     handleEndPlan,
     handleResumePlan,
     handleSend,
@@ -3211,15 +3211,24 @@ export default function AiChatPanel({
       : artifactOutlineProps.selectedEntityId ? `entity:${artifactOutlineProps.selectedEntityId}`
         : artifactOutlineProps.selectedDocumentKey ? `document:${artifactOutlineProps.selectedDocumentKey}`
           : 'application'
+  const designConversation = workspaceOnLeft && isPageDesignSession(activeSession)
   const conversationTab: ConversationTab = {
     type: 'conversation', key: activeSessionId ? `conversation:${activeSessionId}` : 'conversation-draft',
     sessionId: activeSessionId,
-    label: assistantConversationLabel(messages, sessions.find((session) => session.id === activeSessionId)?.title || '新会话')
+    label: designConversation && activeSession?.developmentTarget
+      ? `修改设计稿：${activeSession.developmentTarget.label}`
+      : assistantConversationLabel(messages, sessions.find((session) => session.id === activeSessionId)?.title || '新会话')
   }
   const assistantScope = JSON.stringify([application.id, workspaceRoot, iterationToken])
   const assistantTabs = useAssistantTabs(assistantScope,
     workspaceOnLeft ? conversationTab : undefined, artifactView)
   useModificationConversations(assistantScope, allSessions, loadingSessions, assistantTabs.openTab, assistantTabs.closeSessionTabs)
+  const pageDesign = usePageDesign({
+    scope: assistantScope, workspaceRoot, pages: displayedPlanningPages,
+    selectedPageId: workspaceOnLeft ? artifactOutlineProps.selectedPageId : undefined,
+    editing: designConversation && assistantTabs.activeTab?.key === conversationTab.key,
+    onModify: (pageId, label) => openPageModification(pageId, label, 'ui-design')
+  })
   // 没有标签时复用工作区全宽布局，只收起显示区域，不改变原有分栏设置。
   const assistantPanelEmpty = workspaceOnLeft && assistantTabs.tabs.length === 0
   const temporaryChats = useTemporaryChats(application.workspaceRoot || '', application.id)
@@ -4483,15 +4492,15 @@ export default function AiChatPanel({
   }
 
   /** 打开可刷新恢复的页面修改对话，发送仍沿原 AG-UI 意图入口。 */
-  const openPageModification = async (pageId: string, label: string): Promise<void> => {
+  const openPageModification = async (pageId: string, label: string, artifact?: 'ui-design'): Promise<void> => {
     if (sessionCreationDisabled) throw new Error(sessionCreationDisabledReason)
-    const identity = await ensureModificationSession({ type: 'page', pageId, label })
+    const identity = await ensureModificationSession({ type: 'page', pageId, label }, artifact)
     setActiveView('chat')
     setInteractingDetailTargetKey('')
     setGeneratingDetailTargetKey('')
     setActiveDetailTarget({ type: 'page', pageId })
     assistantTabs.openTab({ type: 'conversation', key: `conversation:${identity.sessionId}`,
-      sessionId: identity.sessionId, label: `修改：${label}` }, `page:${pageId}`)
+      sessionId: identity.sessionId, label: artifact ? `修改设计稿：${label}` : `修改：${label}` }, `page:${pageId}`)
     setRightPanelLayout('split')
     setPageModificationFocusRequest((value) => value + 1)
   }
@@ -4547,7 +4556,10 @@ export default function AiChatPanel({
     /** 保留未能停止或删除的标签，让用户可以重试。 */
     const close = async (): Promise<void> => {
       if (session && isModificationSession(session)) await handleDeleteSession(session.id)
-      activateAssistantTab(assistantTabs.closeTab(key))
+      const next = assistantTabs.closeTab(key)
+      // 从全屏改稿关闭最后一个标签时恢复左侧工作区，避免两侧同时隐藏。
+      if (!next && isPageDesignSession(session) && rightPanelLayout === 'hidden') setRightPanelLayout('split')
+      activateAssistantTab(next)
     }
     const running = session && (displayedSessionRunStates[session.id] || sessionExecutions.some((entry) =>
       entry.identity.sessionId === session.id && entry.identity.workspaceRoot === application.workspaceRoot))
@@ -5691,7 +5703,7 @@ export default function AiChatPanel({
                 onOpenPendingDagConfirmation={handleOpenPendingDagConfirmation}
                 // 开发空会话只展示页面/API 需求说明，不添加示例快捷入口。
                 emptyContent={activeWorkbenchPhase === 'development'
-                  ? <DevelopmentRequestGuide frontendOnly={isFrontendOnly} /> : !isApplicationPlanningPhase ? <></> : undefined}
+                  ? <DevelopmentRequestGuide frontendOnly={isFrontendOnly} designFeedback={designConversation} /> : !isApplicationPlanningPhase ? <></> : undefined}
                 error={isApplicationPlanningPhase ? planningError : error}
                 key={isDesignPhase ? JSON.stringify([activeSession?.key || draftKey, designArtifactKey(designArtifactView.selection)])
                   : activeSession?.key || draftKey}
@@ -5899,6 +5911,8 @@ export default function AiChatPanel({
               ) : (
                 <>
                   <ChatComposer
+                    key={designConversation ? 'page-design' : 'default'}
+                    designFeedback={designConversation}
                     activeWorkflow={activeWorkflow}
                     builtinPatchContent={builtinPatchContent}
                     copy={copy}
@@ -5918,14 +5932,14 @@ export default function AiChatPanel({
                           ? 'technical_planning'
                           : workflowResumeNode(activeWorkflow, scopedExecution?.phase)
                     }
-                    inspectedElementContext={inspectedElementContext}
+                    inspectedElementContext={designConversation ? undefined : inspectedElementContext}
                     inputDisabled={acceptanceInputDisabled}
                     loading={currentGenerationLoading}
                     onDraftChange={setComposerDraft}
                     onInspectedElementContextClear={() => setInspectedElementContext(undefined)}
                     onSelectedSkillsChange={(value) => setSelectedSkillsByKey(draftKey, value)}
                     placeholder={
-                      acceptanceInputDisabled
+                      designConversation ? '描述这个页面的设计稿需要调整的内容…' : acceptanceInputDisabled
                         ? '验收阶段不可发送消息'
                         : isTechnicalPlanningPhase
                           ? '可以询问方案或提出修改意见，输入 @ 指定要执行的节点…'
@@ -6208,12 +6222,7 @@ export default function AiChatPanel({
               onStopDevelopment={async (runId) => sessionDevelopment.executionIdentity && !(retrySelected && retryState?.running)
                 ? handleEndPlan(runId, sessionDevelopment.executionIdentity) : developmentRetry.stop(runId)}
               transferDisabledReason={sessionCreationDisabledReason}
-              onTransferToProductAgent={async (instruction) => {
-                if (sessionCreationDisabled) throw new Error(sessionCreationDisabledReason)
-                // 沿开发对话的正式修改确认再回到权威需求节点，不直接切历史阶段或伪造确认。
-                await handleDesignFeedbackTransfer(instruction)
-                setGeneratingDetailTargetKey('')
-              }}
+              pageDesign={pageDesign}
               planningCatalogStatus={planningCatalogStatus}
               onPlanningCatalogRetry={onPlanningCatalogRetry}
               theme={theme}

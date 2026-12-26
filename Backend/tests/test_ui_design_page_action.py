@@ -5,9 +5,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+from app.graph.direct_modification_workflow import direct_modification_graph_for_request
+from app.persistence.checkpoints import close_workflow_checkpointer_for_workspace
+from app.protocols.direct_modification import build_conversation_ag_ui_stream
 from app.protocols.ui_design_generation import build_ui_design_generation_stream
+from app.services.application_lifecycle import create_application_lifecycle, write_application_lifecycle
 from app.services.ui_design_generation_pool import UiDesignGenerationPool
 from app.services.ui_design_generator import load_page_code
 from app.workspace.spec_documents import load_ui_designs_json, ui_designs_json_path, write_ui_designs_json
@@ -42,6 +47,7 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
         for worker in self.pool._workers:
             worker.cancel()
         await asyncio.gather(*self.pool._workers, return_exceptions=True)
+        await close_workflow_checkpointer_for_workspace(workspace=str(self.workspace))
         self.temporary.cleanup()
         self.routing_patch.stop()
 
@@ -88,6 +94,69 @@ class UiDesignPageActionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(latest["pages"][0]["screenshot_material_ids"], ["a" * 64])
         self.assertEqual(self.product_path.read_bytes(), self.original_product)
         self.assertEqual([page["pageId"] for page in manifest["pages"]], ["orders"])
+
+    async def test_conversation_adjusts_only_the_bound_design_after_approval(self):
+        """普通对话只识别一次，确认后复用原稿生成器，不触发二次分流和应用编码。"""
+        write_application_lifecycle(self.workspace, create_application_lifecycle(
+            application_id="app", application_name="修改设计稿"))
+        with patch("app.services.ui_design_generation_task.generate_page_react_code", return_value=FAKE_CODE):
+            await self.request("regenerate")
+            await self.pool._queue.join()
+        instruction = "我想把背景改成红色"
+        target = {"type": "page", "pageId": "orders", "artifact": "ui-design"}
+        invoke = Mock(return_value=SimpleNamespace(content=json.dumps({
+            "route": "implementation_fix", "confidence": 0.99, "reason": "仅调整本页设计稿颜色",
+            "clarifiedRequirements": ["将账单列表设计稿背景改成红色"], "candidatePaths": [],
+        })))
+        with patch("app.graph.direct_modification_workflow.execute_coding",
+                   side_effect=AssertionError("设计稿不能执行编码")) as coding:
+            graph = await direct_modification_graph_for_request(workspace=str(self.workspace))
+
+        async def send(run_id, message, **options):
+            """用相同普通对话线程提交原文和确认，读取服务端真实 checkpoint。"""
+            stream = build_conversation_ag_ui_stream(payload={
+                "threadId": "design-orders", "runId": run_id,
+                "messages": [{"role": "user", "content": message}],
+                "forwardedProps": {"sessionId": "design-session", "conversation": {
+                    "workspaceRoot": str(self.workspace), "target": target, "confirmScopeBeforeExecution": True,
+                    **options,
+                }},
+            })
+            frames = [json.loads(line[5:]) async for raw in stream
+                      for line in raw.splitlines() if line.startswith("data:")]
+            self.assertEqual(frames[0]["type"], "RUN_STARTED")
+            self.assertEqual(frames[-1]["type"], "RUN_FINISHED", frames[-2:])
+            self.assertIn("STATE_SNAPSHOT", [frame["type"] for frame in frames])
+            return (await graph.aget_state({"configurable": {"thread_id": "design-orders"}})).values
+
+        adjusted = FAKE_CODE.replace("页面设计稿", "红色背景设计稿")
+        with (
+            patch("app.agents.direct_modification.create_chat_model", return_value=SimpleNamespace(invoke=invoke)),
+            patch("app.services.ui_design_generation_pool._POOL", self.pool),
+            patch("app.services.ui_design_generation_task.generate_adjusted_page_react_code",
+                  return_value=adjusted) as modify,
+        ):
+            pending = await send("design-request", instruction)
+            self.assertEqual(pending.get("status"), "requires_user_input", pending.get("message"))
+            self.assertEqual(pending["clarification"]["mode"], "implementation_fix_confirmation")
+            self.assertIn("设计稿", pending["clarification"]["message"])
+            modify.assert_not_called()
+            completed = await send("design-approval", "确认", handoffDecision="approved")
+            self.assertEqual(completed.get("status"), "completed", completed.get("message"))
+            self.assertIn("设计稿", completed["message"])
+            await self.pool._queue.join()
+            invoke.assert_called_once()
+            prompt = invoke.call_args.args[0][-1].content
+            self.assertIn("orders", prompt)
+            self.assertIn('"pageName":"账单列表"', prompt)
+            self.assertIn('"path":"/orders"', prompt)
+            self.assertIn("ui-design", prompt)
+            modify.assert_called_once()
+            self.assertEqual(modify.call_args.args[0], self.product["pages"][0])
+            self.assertEqual(modify.call_args.args[3:], (FAKE_CODE, instruction))
+            self.routing.assert_not_called()
+            coding.assert_not_called()
+        self.assertEqual(self.product_path.read_bytes(), self.original_product)
 
     async def test_invalid_targets_and_missing_inputs_never_submit(self):
         """未知/删除页面、缺失模板和空修改意见明确失败，不能排队或写出设计稿。"""

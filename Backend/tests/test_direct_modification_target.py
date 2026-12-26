@@ -3,9 +3,11 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from app.graph.direct_modification_workflow import _route_classification
 from app.graph.nodes.direct_modification import _workspace_snapshot_for_classification
 from app.protocols.direct_modification import (
     DirectModificationInput,
+    _direct_confirmation_continuation,
     conversation_capabilities,
     resolve_direct_element_context,
 )
@@ -34,6 +36,29 @@ def test_direct_modification_input_accepts_endpoint_target() -> None:
         "apiContractId": "orders",
         "endpointId": "orders.list",
     }
+
+
+def test_page_design_route_is_bound_to_original_artifact() -> None:
+    """同一分类按修改对象分流，确认不能换页、换产物或将接口标成设计稿。"""
+    page = {"type": "page", "pageId": "orders"}
+    design = {**page, "artifact": "ui-design"}
+    running = {"conversation_intent": "implementation_fix", "status": "in_progress"}
+    assert _route_classification({**running, "change_target": page}) == "execute_coding"
+    assert _route_classification({**running, "change_target": design}) == "adjust_page_design"
+    pending = {**running, "status": "requires_user_input", "request": "修改背景",
+               "change_target": design, "clarification": {"mode": "implementation_fix_confirmation"}}
+    request = {"workspaceRoot": "/workspace", "handoffDecision": "approved"}
+    assert _route_classification(pending) == "finalize"
+    for wrong_target in [page, {**design, "pageId": "other"}]:
+        with pytest.raises(ValueError, match="目标不匹配"):
+            _direct_confirmation_continuation(thread_id="thread", checkpoint_values=pending,
+                request=DirectModificationInput.model_validate({**request, "target": wrong_target}))
+    cancelled = _direct_confirmation_continuation(thread_id="thread", checkpoint_values=pending,
+        request=DirectModificationInput.model_validate({**request, "target": design, "handoffDecision": "rejected"}))
+    assert cancelled["direct_modification_resume_node"] == "finalize_direct_modification"
+    with pytest.raises(ValidationError, match="设计稿只能绑定单个页面"):
+        DirectModificationInput.model_validate({**request, "target": {
+            "type": "endpoint", "apiContractId": "orders", "endpointId": "orders.list", "artifact": "ui-design"}})
 
 
 def test_direct_modification_input_rejects_incomplete_target() -> None:

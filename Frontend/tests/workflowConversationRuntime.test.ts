@@ -929,22 +929,21 @@ test('恢复会话保存失败静默处理，重新挂载仍读取当前状态',
   }
 })
 
-test('设计稿修改转交真实提交原对话，沿原正式确认进入设计流程，不只收起输入框', async () => {
+test('设计稿发送和确认都走普通对话，绑定原页面设计稿，不附加正在浏览的元素', async () => {
   const savedFetch = globalThis.fetch
   const savedWindow = globalThis.window
   Object.defineProperty(globalThis, 'window', { configurable: true,
     value: Object.assign(new EventTarget(), { devAgentStudio: { agentBaseUrl: 'http://agent.test' } }) })
-  const identity = buildSessionIdentity()
-  const requestText = '希望文章列表支持导出功能'
-  const workflow: WorkflowRunPayload = { runId: 'feedback-source', threadId: identity.threadId, events: [],
-    summary: { phase: 'conversation', status: 'requires_user_input', intent: 'formal_revision',
-      request: requestText, target: { type: 'application' },
-      revisionImpact: { interactionId: 'feedback-impact', formalBranch: 'design_stage_revision' } as any,
-      clarification: { mode: 'revision_impact_confirmation', status: 'requires_user_input' } },
-    state: { workflow_scope: 'conversation' } }
-  let conversationRequests = 0
-  let transferred: unknown
-  let draftCleared = false
+  const identity = { ...buildSessionIdentity(), entryKey: 'modification:ui-design:orders',
+    developmentTarget: { type: 'page', pageId: 'orders', label: '订单' } as const }
+  const requestText = '我想把背景改成红色'
+  const target = { type: 'page', pageId: 'orders', artifact: 'ui-design' } as const
+  const workflow = { runId: 'design-feedback', threadId: identity.threadId, events: [],
+    summary: { phase: 'conversation', status: 'requires_user_input', intent: 'implementation_fix',
+      request: requestText, target, clarification: { mode: 'implementation_fix_confirmation',
+        status: 'requires_user_input', confirmScopeBeforeExecution: true } },
+    state: { workflow_scope: 'conversation' } } as WorkflowRunPayload
+  const requests: Array<{ threadId: string, forwardedProps: any, messages: Array<{ content: string }> }> = []
   let root: ReactTestRenderer | undefined
   let runtime!: ReturnType<typeof useWorkflowConversation>
   const params = buildRuntimeParams({ activeSession: identity,
@@ -953,9 +952,11 @@ test('设计稿修改转交真实提交原对话，沿原正式确认进入设�
     acquireSessionExecution: () => undefined, releaseSessionExecution: () => undefined,
     onApplicationLifecycleChange: () => undefined })
   params.selectedPageId = 'a-different-browsed-page'
-  params.setDraftByKey = () => { draftCleared = true }
-  params.onStartDesignStageRevision = async (input) => { transferred = input }
-  /** 挂载生产 Hook，让原 AG-UI 会话提交与确认交接实际执行。 */
+  params.inspectedElementContext = { tagName: 'div', sourcePath: 'frontend/src/Other.tsx', line: 1, column: 3 }
+  params.draft = requestText
+  params.conversationEnabled = true
+  params.inputMode = 'conversation'
+  /** 实际执行原发送与确认入口，避免只检查上下文字段拼装。 */
   function Probe(): ReactElement { runtime = useWorkflowConversation(params); return createElement('div') }
   globalThis.fetch = async (input, init) => {
     const body = JSON.parse(String(init?.body))
@@ -963,25 +964,29 @@ test('设计稿修改转交真实提交原对话，沿原正式确认进入设�
       return sseResponse(body.threadId, body.runId, { applicationLifecycle: buildIdleLifecycle() })
     }
     assert.match(String(input), /\/conversation\/run$/)
-    conversationRequests++
-    assert.equal(body.forwardedProps.conversation.target, undefined, '不把浏览的设计稿页面绑定到产品请求')
-    assert.equal(body.messages.at(-1).content, requestText)
-    return sseResponse(body.threadId, body.runId, { workflow })
+    requests.push(body)
+    return sseResponse(body.threadId, body.runId, { workflow: requests.length === 1 ? workflow :
+      { ...workflow, summary: { phase: 'conversation', status: 'completed', message: '已提交本页设计稿修改。' } } })
   }
   try {
     await act(async () => { root = create(createElement(Probe)) })
-    await act(async () => { await runtime.handleDesignFeedbackTransfer(requestText) })
-    assert.equal(conversationRequests, 1, '转交必须实际提交给原对话服务')
-    assert.equal(transferred, undefined, '保留原正式影响确认，不自行跳过')
-    assert.equal(draftCleared, false, '转交不清除原开发输入草稿')
+    await act(async () => { await runtime.handleSend(undefined, true) })
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].messages.at(-1)?.content, requestText)
+    assert.equal(requests[0].forwardedProps.conversation.confirmScopeBeforeExecution, true)
     await act(async () => { assert.equal(await runtime.handleSubmitClarification(workflow,
-      { revision_impact_confirmation: 'approved' }), true) })
-    assert.deepEqual(transferred, { request: requestText, target: { type: 'application' },
-      impact: workflow.summary.revisionImpact, sourceSessionId: identity.sessionId,
-      sourceConversationThreadId: identity.threadId, sourceRunId: workflow.runId })
-    assert.equal(conversationRequests, 1, '确认沿原 Planning Runtime 交接，不再次发送普通聊天')
+      { implementation_fix_confirmation: '是' }), true) })
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].forwardedProps.conversation.handoffDecision, 'approved')
+    for (const request of requests) {
+      assert.equal(request.threadId, identity.threadId)
+      assert.deepEqual(request.forwardedProps.conversation.target, target)
+      assert.equal(request.forwardedProps.selectedPageId, 'orders')
+      assert.equal(request.forwardedProps.conversation.elementContext, undefined)
+      assert.equal(request.forwardedProps.pageDevelopment, undefined)
+    }
   } finally {
-    await act(async () => { root?.unmount() })
+    await act(async () => root?.unmount())
     globalThis.fetch = savedFetch
     Object.defineProperty(globalThis, 'window', { configurable: true, value: savedWindow })
     workspaceRecoveryAttachments.invalidate()

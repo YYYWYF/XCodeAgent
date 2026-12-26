@@ -14,6 +14,7 @@ import ArtifactMenu from './ArtifactMenu'
 import PageArtifactOverview from './PageArtifactOverview'
 import type { DevelopmentServiceStatus } from '../../hooks/useDevelopmentPreview'
 import PageArtifactDesign from './PageArtifactDesign'
+import type { PageDesign } from './usePageDesign'
 import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import type {
   PageDevelopmentRequest,
@@ -38,7 +39,7 @@ type Props = ApplicationOutlineProps & {
   onPreviewArtifactPage?: (path: string) => void
   previewPrompt?: DevelopmentServiceStatus
   onShowArtifactFiles: (path?: string) => void
-  onTransferToProductAgent?: (instruction: string) => Promise<void>
+  pageDesign: PageDesign
   transferDisabledReason?: string
   onConfigureApi?: (target: { apiContractId: string; endpointId: string; label?: string }) => void
   onDevelopmentAction: (
@@ -79,7 +80,7 @@ export default function DevelopmentArtifactsPanel({
   onPreviewArtifactPage,
   previewPrompt,
   onShowArtifactFiles,
-  onTransferToProductAgent,
+  pageDesign,
   transferDisabledReason,
   onConfigureApi,
   onEndpointRecovery,
@@ -96,7 +97,6 @@ export default function DevelopmentArtifactsPanel({
   onUnitTestDecisionVisibilityChange,
   ...outlineProps
 }: Props): ReactElement {
-  const [designPageId, setDesignPageId] = useState('')
   const [statusSnapshot, setStatusSnapshot] = useState<{
     workspaceRoot?: string; refreshKey?: string; artifacts: ApplicationOutlineProps['developmentArtifacts'];
     view: WorkbenchArtifactView
@@ -156,12 +156,8 @@ export default function DevelopmentArtifactsPanel({
             onRecovery={onEndpointRecovery} onAction={onDevelopmentAction} onConfirmPlan={onConfirmEndpointPlan}
             onModify={onModifyEndpoint} onShowDetails={onShowEndpointDetails} onConfigure={onConfigureApi}
             onDebug={onDebugEndpoint} onShowFiles={onShowArtifactFiles} />
-        ) : selectedPage && workspaceRoot && designPageId === selectedPage.pageId ? (
-          <PageArtifactDesign key={`${workspaceRoot}:${selectedPage.pageId}`}
-            onTransferToProductAgent={onTransferToProductAgent}
-            transferDisabledReason={transferDisabledReason}
-            workspaceRoot={workspaceRoot} page={selectedPage} pages={outlineProps.pages}
-            onBack={() => setDesignPageId('')} />
+        ) : selectedPage && workspaceRoot && pageDesign.previewing && pageDesign.pageId === selectedPage.pageId ? (
+          <PageArtifactDesign key={`${workspaceRoot}:${selectedPage.pageId}`} design={pageDesign} />
         ) : selectedPage && workspaceRoot ? (
           <PageArtifactOverview
             key={`${workspaceRoot}:${selectedPage.pageId}`}
@@ -187,7 +183,7 @@ export default function DevelopmentArtifactsPanel({
             generationDetailsDisabledReason={generationDetailsDisabledReason}
             onPreviewPage={onPreviewArtifactPage}
             previewPrompt={previewPrompt}
-            onShowDesign={setDesignPageId}
+            onShowDesign={pageDesign.show}
             onShowFiles={onShowArtifactFiles}
             onEndpointSelect={(endpoint) => outlineProps.onApiEndpointSelect({
               apiContractId: endpoint.apiContractId,

@@ -46,20 +46,6 @@
     &:disabled { color: var(--wb-text-tertiary); background: var(--wb-surface-subtle); border-color: var(--wb-border); }
   }
 
-  .ant-input {
-    color: var(--wb-text);
-    background: var(--wb-canvas);
-    border-color: var(--wb-border);
-    border-radius: 8px;
-    padding: 10px 12px;
-    font-size: 13px;
-    line-height: 22px;
-    resize: none;
-    &::placeholder { color: var(--wb-text-tertiary); }
-    &:not(:disabled):hover, &:focus { border-color: var(--wb-accent); }
-    &:focus { box-shadow: 0 0 0 2px var(--wb-accent-soft); }
-    &:disabled { background: var(--wb-surface-subtle); }
-  }
 }
 
 .@{class-prefix}-page-artifact-design-status {
@@ -148,110 +134,7 @@
   .@{class-prefix}-page-artifact-design-placeholder { fill: var(--wb-accent-soft); stroke: none; }
 }
 
-.@{class-prefix}-page-artifact-design-feedback {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 18px 16px;
-  border-top: 1px solid var(--wb-border);
-  background: var(--wb-canvas);
-  animation: page-design-feedback-enter 160ms ease-out;
-  .ant-input { width: 100%; }
-}
-
-.@{class-prefix}-page-artifact-design-feedback-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  strong { font-size: 13px; font-weight: 600; }
-  .@{class-prefix}-page-artifact-design-feedback-close {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    color: var(--wb-text-secondary);
-    background: transparent;
-    border: 0;
-  }
-}
-
-.@{class-prefix}-page-artifact-design-feedback-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  > .ant-btn { flex-shrink: 0; height: 34px; margin-left: auto; padding: 0 16px; }
-}
-
-.@{class-prefix}-page-artifact-design-thinking {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--wb-text-secondary);
-  font-size: 13px;
-  .ant-spin { display: inline-flex; color: var(--wb-accent); }
-  .ant-spin-dot-item { background-color: var(--wb-accent); }
-}
-
-.@{class-prefix}-page-artifact-design-feedback-result {
-  padding: 0 0 0 12px;
-  border-left: 3px solid var(--wb-accent);
-  p { margin: 6px 0 8px; color: var(--wb-text-secondary); font-size: 13px; line-height: 1.6; }
-}
-
-.@{class-prefix}-page-artifact-design-feedback-result-heading {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  strong { color: var(--wb-text); font-size: 14px; font-weight: 600; }
-}
-
-.@{class-prefix}-page-artifact-design-feedback-kind {
-  padding: 2px 7px;
-  border-radius: 5px;
-  color: var(--wb-accent);
-  background: var(--wb-accent-soft);
-  font-size: 12px;
-  line-height: 20px;
-}
-
-.@{class-prefix}-page-artifact-design-feedback-route {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  color: var(--wb-text-secondary);
-  font-size: 12px;
-  > span:not(.anticon) { padding: 3px 8px; border-radius: 5px; background: var(--wb-control); }
-  > span.@{class-prefix}-page-artifact-design-feedback-destination {
-    color: var(--wb-accent);
-    background: var(--wb-accent-soft);
-  }
-}
-
-.@{class-prefix}-page-artifact-design-feedback-blocked {
-  display: inline-flex;
-  align-items: baseline;
-  flex: 1 1 220px;
-  gap: 8px;
-  color: var(--wb-text-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-  .anticon { flex-shrink: 0; }
-}
-
-@keyframes page-design-feedback-enter {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .@{class-prefix}-page-artifact-design-feedback { animation: none; }
-}
-
-// 分栏收窄时按面板实际宽度压缩间距，保持标题、操作和底部输入可读。
+// 分栏收窄时保持预览和操作可读。
 @container page-design (max-width: 620px) {
   .@{class-prefix}-page-artifact-design-canvas { padding: 16px; }
   .@{class-prefix}-page-artifact-design-empty {
@@ -262,5 +145,4 @@
 
 @container page-design (max-width: 420px) {
   .@{class-prefix}-page-artifact-design-actions { width: 100%; justify-content: flex-end; }
-  .@{class-prefix}-page-artifact-design-feedback { padding: 12px; }
 }

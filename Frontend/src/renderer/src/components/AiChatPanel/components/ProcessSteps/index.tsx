@@ -668,6 +668,7 @@ function processStepTitle(
     respond_conversation: '生成回答',
     answer_workspace: '读取工作区并回答',
     execute_coding: '修改代码',
+    adjust_page_design: '提交本页设计稿修改',
     integration_test: '验证修改',
     validate_direct_fix: '验证本次修改',
     direct_modification_repair: '自动修复局部代码',

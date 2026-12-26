@@ -90,6 +90,7 @@ export type SendWorkflowMessageOptions = {
     | {
         type: 'page'
         pageId: string
+        artifact?: 'ui-design'
       }
     | {
         type: 'endpoint'

@@ -18,6 +18,7 @@ from app.graph.nodes.direct_modification import (
 )
 from app.graph.nodes.workspace_inspection import scan_workspace_code
 from app.graph.nodes.direct_repair import direct_modification_repair
+from app.graph.nodes.page_design_modification import adjust_page_design, is_page_design_target
 from app.graph.state import ProjectState
 from app.persistence.checkpoints import workflow_checkpoint_db_path, workflow_checkpointer
 from app.services.workflow_reentry import SYNTHETIC_WORKFLOW_ENTRY_NODE, workflow_entry
@@ -28,6 +29,7 @@ _DIRECT_ENTRY_NODES = {
     "scan_workspace_code",
     "scan_change_impact_code",
     "execute_coding",
+    "adjust_page_design",
     "finalize_direct_modification",
 }
 
@@ -47,6 +49,7 @@ def _route_classification(
     "respond_conversation",
     "answer_workspace",
     "execute_coding",
+    "adjust_page_design",
     "scan_change_impact_code",
     "finalize",
 ]:
@@ -59,6 +62,8 @@ def _route_classification(
         return "respond_conversation"
     if intent == "workspace_question":
         return "answer_workspace"
+    if intent == "implementation_fix" and is_page_design_target(state.get("change_target")):
+        return "adjust_page_design"
     if (
         intent == "implementation_fix"
         and state.get("change_impact_enabled") is True
@@ -127,7 +132,7 @@ def direct_next_node_name(node_name: str, state: ProjectState) -> str | None:
         return "finalize_direct_modification" if route == "finalize" else route
     if node_name == "scan_change_impact_code":
         return "execute_coding" if _route_findings(state) == "execute_coding" else "finalize_direct_modification"
-    if node_name in {"respond_conversation", "answer_workspace"}:
+    if node_name in {"respond_conversation", "answer_workspace", "adjust_page_design"}:
         return "finalize_direct_modification"
     if node_name == "execute_coding":
         route = _route_coding(state)
@@ -152,6 +157,8 @@ def build_direct_modification_graph(*, checkpointer: Any) -> Any:
     builder.add_node("respond_conversation", observe_model_node('respond_conversation', respond_to_casual_conversation))
     builder.add_node("answer_workspace", observe_model_node('answer_workspace', respond_to_workspace_question))
     builder.add_node("execute_coding", observe_model_node("execute_coding", execute_coding))
+    builder.add_node("adjust_page_design", observe_model_node("adjust_page_design", adjust_page_design))
+    builder.add_edge("adjust_page_design", "finalize_direct_modification")
     builder.add_node("validate_direct_fix", observe_model_node('validate_direct_fix', validate_direct_fix))
     builder.add_node("direct_modification_repair", observe_model_node('direct_modification_repair', direct_modification_repair))
     builder.add_node("finalize_direct_modification", observe_model_node('finalize_direct_modification', finalize_direct_modification))
@@ -171,6 +178,7 @@ def build_direct_modification_graph(*, checkpointer: Any) -> Any:
             "scan_workspace_code": "scan_workspace_code",
             "scan_change_impact_code": "scan_change_impact_code",
             "execute_coding": "execute_coding",
+            "adjust_page_design": "adjust_page_design",
             "finalize_direct_modification": "finalize_direct_modification",
         },
     )
@@ -191,6 +199,7 @@ def build_direct_modification_graph(*, checkpointer: Any) -> Any:
             "respond_conversation": "respond_conversation",
             "answer_workspace": "answer_workspace",
             "execute_coding": "execute_coding",
+            "adjust_page_design": "adjust_page_design",
             "scan_change_impact_code": "scan_change_impact_code",
             "finalize": "finalize_direct_modification",
         },

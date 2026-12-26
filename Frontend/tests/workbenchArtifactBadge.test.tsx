@@ -10,6 +10,7 @@ import ApiOutlineGroup from '../src/renderer/src/components/AiChatPanel/componen
 import OutlineArtifact, { outlineArtifact } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/OutlineArtifact'
 import { OutlineArtifactCard } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/OutlineArtifactTooltip'
 import DevelopmentArtifactsPanel from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel'
+import { usePageDesign } from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/usePageDesign'
 import { installRendererDom } from './rendererDomHarness'
 import type { ComponentProps } from 'react'
 import type { PageArtifactOverview } from '../src/renderer/src/service/pageArtifacts'
@@ -202,7 +203,13 @@ test('真实 AG-UI 概览同步目录与标题，完成回执更新右侧进度�
     goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' }, progress: completed,
     tasks: [], files: [], endpoints: [], entities: [], taskPlanAvailable: true, issues: {},
     flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' } }
-  const props: ComponentProps<typeof DevelopmentArtifactsPanel> = {
+  /** 共享真实的设计稿浏览状态，未打开设计稿时不应产生额外请求。 */
+  function Panel(input: Omit<ComponentProps<typeof DevelopmentArtifactsPanel>, 'pageDesign'>) {
+    const pageDesign = usePageDesign({ scope: 'badge', workspaceRoot: '/workspace', pages: input.pages,
+      selectedPageId: input.selectedPageId, editing: false, onModify: async () => undefined })
+    return createElement(DevelopmentArtifactsPanel, { ...input, pageDesign })
+  }
+  const props: ComponentProps<typeof Panel> = {
     theme: 'light', workspaceRoot: '/workspace', pages: [{ pageId: 'orders', label: '订单', path: '/orders',
       hasDetailPlan: true, changeStatus: 'added' }], pageTree: [], apiContracts: [], entities: [],
     developmentArtifacts: { pages: { orders: completed }, endpoints: {}, entities: {} },
@@ -227,15 +234,15 @@ test('真实 AG-UI 概览同步目录与标题，完成回执更新右侧进度�
         { type: 'RUN_FINISHED', threadId: request.threadId, runId: request.runId, result: { pageArtifact: payload } }
       ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
     }
-    await act(async () => { mounted = create(createElement(DevelopmentArtifactsPanel, props)) })
+    await act(async () => { mounted = create(createElement(Panel, props)) })
     assert.deepEqual(labels(), ['新', '进行中', '映射待处理'])
     const row = mounted!.root.findAllByType('button').find((node) => node.props['aria-current'] === 'page')
     assert.equal(row?.props.title, undefined)
     assert.match(row?.props['aria-label'], /进行中；映射待处理；请配置相关接口映射后重新检测/)
     overview = { ...overview, flow: { stage: 'completed', status: 'completed', action: null } }
-    await act(async () => mounted!.update(createElement(DevelopmentArtifactsPanel, { ...props, pageArtifactRefreshKey: 'complete' })))
+    await act(async () => mounted!.update(createElement(Panel, { ...props, pageArtifactRefreshKey: 'complete' })))
     assert.deepEqual(labels(), ['新', '已完成', '已完成'])
-    await act(async () => mounted!.update(createElement(DevelopmentArtifactsPanel, { ...props,
+    await act(async () => mounted!.update(createElement(Panel, { ...props,
       pages: [{ ...props.pages[0], changeStatus: 'modified' }], pageArtifactRefreshKey: 'complete' })))
     assert.deepEqual(labels(), ['已修改', '已完成', '已完成'])
   } finally {
