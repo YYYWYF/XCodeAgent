@@ -258,5 +258,10 @@ test('接口运行与原生门禁按分组隔离，同名接口及页面不能�
     workbenchPhase: 'development' as const, editorMode: 'backend' as const, workspaceRoot: '/workspace', developmentTarget: selected },
     status: 'running' as const, conversation: false, phase: 'build' }]
   assert.equal(pageDevelopmentPresentation(entries, '/workspace', '', () => [], target).runtime?.stage, 'build')
-  assert.ok(pageDevelopmentPresentation(entries, '/workspace', '', () => [], { ...target, apiContractId: 'other' }).disabledReason)
+  const other = pageDevelopmentPresentation(entries, '/workspace', '', () => [], { ...target, apiContractId: 'other' })
+  assert.ok(other.disabledReason)
+  assert.equal(other.runtime, undefined)
+  assert.equal(other.executionIdentity, undefined)
+  assert.deepEqual(other.outlineExecution?.target, target)
+  assert.equal(other.outlineExecution?.runtime.stage, 'build')
 })

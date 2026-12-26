@@ -13,6 +13,7 @@ from app.workspace.prd_documents import compile_prd, persist_prd, read_prd
 from app.workspace.technical_plan_documents import persist_technical
 from app.services.build_plan_content import same_build_plan
 from app.services.build_context_resolver import resolve_confirmation_context
+from app.services.development_outline import development_outline
 from app.services.page_development_request import page_development_inputs
 from app.services.page_task_freshness import page_task_input_digest
 from app.workspace.task_documents import (
@@ -57,6 +58,19 @@ class PageDevelopmentTests(PageArtifactTests):
             build_execution_scope=self.plan["build_execution_scope"], created_at="2026-12-06T00:00:00Z",
             planning_provenance={"schema_version": "planning-provenance.v2", "review_task_ids": ids,
                 "platform_task_ids": [], "new_task_ids": ids, "reused_task_ids": []})
+
+    def test_outline_reads_current_pending_before_detail_without_confirmation_payload(self):
+        """未浏览页面也能看到待确认，正式输入变更后立即丢弃旧计划进度。"""
+        self.save_pending()
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        with patch("app.services.planning_refresh_recovery._pending_confirmation",
+                   side_effect=AssertionError("目录不生成确认卡片")):
+            self.assertEqual(development_outline(str(self.root))[0], {"target": {"pageId": "orders"},
+                "flow": {"stage": "planning", "status": "awaiting_confirmation", "action": "confirm"}})
+            self.current_plan["page_implementation_contracts"][0]["productAcceptance"] = ["按金额排序"]
+            self.assertEqual(development_outline(str(self.root))[0]["flow"],
+                             {"stage": "planning", "status": "needs_regeneration", "action": "regenerate"})
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
 
     def test_current_tasks_not_old_change_notice_decide_regeneration(self):
         """旧变更结论不能使新任务失效；任务输入真正改变后才提示重新生成。"""
@@ -158,11 +172,13 @@ class PageDevelopmentTests(PageArtifactTests):
         """即使正式计划已换成别的页面，也必须用本页冻结计划核对最新要求。"""
         from app.services.page_development_files import page_development_flow
         self.save_build(completed=True)
+        self.assertEqual(development_outline(str(self.root))[0]["flow"]["stage"], "feature_verification")
         self.plan["build_execution_scope"] = {"type": "page", "targetId": "other"}
         self.save_tasks()
         self.current_plan["page_implementation_contracts"][0]["productAcceptance"] = ["修改后需按金额排序"]
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         expected = {"stage": "planning", "status": "needs_regeneration", "action": "redevelop"}
+        self.assertEqual(development_outline(str(self.root))[0]["flow"], expected)
         self.assertEqual(self.overview()["flow"], expected)
         progress = {"initialDevelopmentStatus": "completed", "changeStatus": "changed",
                     "prerequisiteStatus": "passed", "unitTestStatus": "pending"}

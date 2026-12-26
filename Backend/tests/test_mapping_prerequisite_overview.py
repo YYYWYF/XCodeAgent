@@ -30,7 +30,7 @@ class MappingPrerequisiteOverviewTests(unittest.TestCase):
         contract["endpoints"][0]["response_schema_ref"] = "Order"
         contract["schemas"] = {"Order": {"type": "object", "properties": {
             "id": {"type": "integer"}, "memberName": {"type": "string"}}}}
-        self.fixture.write("plans/technical-plan.json", plan)
+        self.fixture.save_technical()
         fields = endpoint_field_nodes(contract, contract["endpoints"][0])
         self.design = confirm_api_design(self.root, plan, {
             "action": "confirm", "apiContractId": "api", "endpointId": "api.list", "draft": {
@@ -70,6 +70,26 @@ class MappingPrerequisiteOverviewTests(unittest.TestCase):
         for kind in ("TEXT_MESSAGE_START", "TEXT_MESSAGE_END", "CUSTOM", "STATE_SNAPSHOT"):
             self.assertIn(kind, [event["type"] for event in events])
         return events[-1]["result"]["pageArtifact"]
+
+    def test_outline_reads_all_targets_once_without_writes_or_selection(self):
+        """目录动作只扫描一次执行记录，单个目标前置受阻不能影响其他接口或页面。"""
+        from app.services.stage_execution_artifacts import _result_candidates
+        lifecycle = load_application_lifecycle(self.root)
+        lifecycle.development_artifacts.endpoints["api"]["api.list"].prerequisite_status = "failed"
+        write_application_lifecycle(self.root, lifecycle)
+        before = self._files()
+        with patch("app.services.page_development_files.resolve_confirmation_context", side_effect=self._validate_context), \
+                patch("app.services.page_development_files._result_candidates", wraps=_result_candidates) as scan:
+            result = self._request("outline", {})
+            self.assertEqual(result["status"], "completed", result)
+            scan.assert_called_once()
+        self.assertEqual([(item["target"], item["flow"]["status"]) for item in result["items"]], [
+            ({"pageId": "orders"}, "blocked"),
+            ({"pageId": "other"}, "pending"),
+            ({"apiContractId": "api", "endpointId": "api.list"}, "failed"),
+        ])
+        self.assertEqual(self._request("outline", {"pageId": "orders"})["status"], "failed")
+        self.assertEqual(before, self._files())
 
     def test_mapping_mismatch_returns_to_prerequisites_for_page_and_endpoint_without_writes(self):
         """页面与接口使用同一缺项投影，保留原检查事实、任务和全部文件。"""

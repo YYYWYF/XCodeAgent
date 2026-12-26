@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.routes.page_artifacts import page_artifacts_router
+from app.services.development_outline import development_outline
 from app.services.endpoint_artifact_overview import endpoint_artifact_overview
 from app.services.page_development_request import page_development_inputs
 from app.workspace.task_documents import load_pending_build_task_plan
@@ -31,6 +32,9 @@ class EndpointDevelopmentTests(unittest.IsolatedAsyncioTestCase):
         """只读原草稿及正式接口定义，成功与错误均发出完整 AG-UI 生命周期。"""
         fixture, _, _, _ = await self.fixture()
         before = {p: p.read_bytes() for p in fixture.workspace.rglob("*") if p.is_file()}
+        target = {"apiContractId": "orders-api", "endpointId": "orders.list"}
+        self.assertIn({"target": target, "flow": {"stage": "planning", "status": "awaiting_confirmation",
+                                                 "action": "confirm"}}, development_outline(str(fixture.workspace)))
         result = endpoint_artifact_overview(str(fixture.workspace), "orders-api", "orders.list")
         self.assertEqual(result["endpoint"]["path"], "/orders")
         self.assertEqual(result["flow"]["status"], "awaiting_confirmation")
@@ -210,13 +214,16 @@ class EndpointDevelopmentTests(unittest.IsolatedAsyncioTestCase):
         from app.workspace.endpoint_design_documents import read_endpoint_design, write_endpoint_design
         fixture, _, _, _ = await self.completed_endpoint()
         root = fixture.workspace
+        target = {"apiContractId": "orders-api", "endpointId": "orders.list"}
+        self.assertIn({"target": target, "flow": {"stage": "unit_test", "status": "pending",
+                                                 "action": "unit_test"}}, development_outline(str(root)))
         design = read_endpoint_design(root, "orders-api", "orders.list")
         design["implementationDescription"] = "只查询尚未完成的订单。"
         write_endpoint_design(root, EndpointApiDesign.model_validate(design))
-        target = {"apiContractId": "orders-api", "endpointId": "orders.list"}
         before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
         overview = endpoint_artifact_overview(str(root), "orders-api", "orders.list")
         self.assertEqual(overview["flow"], {"stage": "planning", "status": "needs_regeneration", "action": "redevelop"})
+        self.assertIn({"target": target, "flow": overview["flow"]}, development_outline(str(root)))
         for decision in ("skip", "run"):
             with self.assertRaisesRegex(ValueError, "已失效"):
                 page_development_inputs(str(root), {**target, "action": "unit_test", "unitTestDecision": decision})

@@ -1,6 +1,6 @@
 import type { WorkflowRunPayload } from '../../typings'
 import { modificationArtifact } from '../../../../shared/modificationSession'
-import type { PageDevelopmentRequest, PageDevelopmentRuntime } from '../../service/pageArtifacts'
+import type { DevelopmentExecution, PageDevelopmentRequest, PageDevelopmentRuntime } from '../../service/pageArtifacts'
 import type { SessionExecutionEntry, SessionIdentity } from './hooks/sessionRuntime'
 import type { AgentChatMessage } from './types'
 import type { ChatSessionSummary, ChatSessionDevelopmentTarget } from '../../service/chatSessions'
@@ -54,7 +54,7 @@ export function pageDevelopmentPresentation(
   pageId: string,
   messagesForKey: (key: string) => AgentChatMessage[],
   apiTarget?: { apiContractId: string; endpointId: string }
-): { runtime?: PageDevelopmentRuntime; executionIdentity?: SessionIdentity; disabledReason?: string } {
+): { runtime?: PageDevelopmentRuntime; outlineExecution?: DevelopmentExecution; executionIdentity?: SessionIdentity; disabledReason?: string } {
   const live = executions.filter(
     (entry) =>
       entry.identity.workspaceRoot === workspace &&
@@ -74,8 +74,6 @@ export function pageDevelopmentPresentation(
     : scope?.type === 'page' && scope.targetId
       ? { type: 'page' as const, pageId: scope.targetId, label: '' }
       : entry.identity.developmentTarget
-  if (!matchesTarget(selected, pageId, apiTarget))
-    return { disabledReason: '当前应用有页面或 API 正在开发，请等待停止或完成。' }
   const phase = entry.phase || workflow?.summary.phase || ''
   const stage =
     phase === 'build' || phase.includes('authorization_bootstrap')
@@ -86,7 +84,14 @@ export function pageDevelopmentPresentation(
         : phase === 'prepare_build_tasks' || phase === 'inspect_workspace'
           ? 'planning'
           : 'prerequisites'
-  return { runtime: { stage, runId: workflow?.runId, tasks: liveBuildTasks(workflow) },
+  const runtime: PageDevelopmentRuntime = { stage, runId: workflow?.runId, tasks: liveBuildTasks(workflow) }
+  // 目录始终标记实际目标，详情和停止按钮只接收当前选中产物的执行。
+  const target = selected?.type === 'page' ? { pageId: selected.pageId }
+    : selected?.type === 'endpoint' ? { apiContractId: selected.apiContractId, endpointId: selected.endpointId } : undefined
+  const outlineExecution = target && { target, runtime }
+  if (!matchesTarget(selected, pageId, apiTarget))
+    return { outlineExecution, disabledReason: '当前应用有页面或 API 正在开发，请等待停止或完成。' }
+  return { runtime, outlineExecution,
     executionIdentity: entry.identity, disabledReason: undefined }
 }
 

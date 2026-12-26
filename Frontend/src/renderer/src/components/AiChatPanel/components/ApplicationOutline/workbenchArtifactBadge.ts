@@ -1,14 +1,15 @@
 import type { DevelopmentArtifactProgress } from '../../../../typings'
-import type { ArtifactDevelopmentTarget, PageDevelopmentFlow, PageDevelopmentRuntime } from '../../../../service/pageArtifacts'
+import type { PageDevelopmentFlow, PageDevelopmentRuntime } from '../../../../service/pageArtifacts'
 import { awaitingModification } from '../DevelopmentArtifactsPanel/pageDevelopmentFlowLabels'
 
 export type WorkbenchChangeStatus = 'added' | 'modified' | 'unchanged' | 'deleted'
 export type WorkbenchArtifactView = {
-  target: ArtifactDevelopmentTarget
   progress?: DevelopmentArtifactProgress | null
   flow?: PageDevelopmentFlow
   runtime?: PageDevelopmentRuntime
+  settling?: boolean
 }
+export type ArtifactStatuses = ReadonlyMap<string, Omit<WorkbenchArtifactView, 'progress'>>
 type Badge = {
   label: string
   title: string
@@ -60,6 +61,7 @@ export function workbenchArtifactBadge({ status, progress, flow, runtime }: Inpu
   if (flow?.status === 'needs_regeneration' || flow?.status === 'invalid_plan')
     return current('需重新开发', 'action', '原任务已不适用于当前要求，请重新生成并确认任务')
   if (flow?.status === 'awaiting_confirmation') return current('待确认任务', 'action')
+  if (flow?.status === 'partial') return current('待继续生成', 'action')
   if (flow?.stage === 'feature_verification' && flow.action === 'verify')
     return current(flow.status === 'blocked' ? '待核对' : '待验收', 'action')
   if (flow?.stage === 'unit_test' && flow.status === 'pending' && flow.action === 'unit_test')

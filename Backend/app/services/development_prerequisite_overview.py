@@ -1,7 +1,7 @@
 """按当前产物重读前置映射缺项，不读取会话或恢复执行。"""
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.services.api_design import ApiDesignError, api_design_readiness
 from app.services.managed_database_metadata import ManagedMetadataResourceBusyError
@@ -9,16 +9,20 @@ from app.services.template_reconcile.desired import is_frontend_only_workspace
 from app.workspace.endpoint_design_documents import technical_plan_path
 from app.workspace.plan_documents import load_project_plan_json
 
+if TYPE_CHECKING:
+    from app.services.page_development_files import OutlineFiles
+
 
 def development_flow_overview(
     workspace: Path, overview: dict[str, Any], target_id: str, lifecycle: Any,
-    api_contract_id: str | None = None,
+    api_contract_id: str | None = None, *, outline: "OutlineFiles | None" = None,
 ) -> dict[str, Any]:
     """将确定的映射缺项归回前置步骤，真实读取异常仍交给概览原错误区域。"""
     from app.services.page_development_files import page_development_flow
 
     try:
-        return page_development_flow(workspace, target_id, overview["progress"], lifecycle, api_contract_id)
+        return page_development_flow(workspace, target_id, overview["progress"], lifecycle, api_contract_id,
+                                     outline=outline)
     except ApiDesignError:
         readiness = _read_readiness(workspace, target_id, api_contract_id)
         if readiness["ready"]:

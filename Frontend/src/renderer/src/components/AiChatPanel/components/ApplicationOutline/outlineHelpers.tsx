@@ -7,7 +7,8 @@ import type { ReactElement } from 'react'
 import { useState } from 'react'
 import type { ApplicationMenuItem, DevelopmentArtifactProgress } from '../../../../typings'
 import { developmentCompletedCount } from '../../../../developmentArtifacts'
-import type { WorkbenchArtifactView } from './workbenchArtifactBadge'
+import type { ArtifactStatuses } from './workbenchArtifactBadge'
+import { developmentTargetKey } from '../../../../service/pageArtifacts'
 import OutlineArtifact, { outlineArtifact } from './OutlineArtifact'
 import OutlineArtifactTooltip from './OutlineArtifactTooltip'
 import { cx } from '../../../../utils'
@@ -17,7 +18,7 @@ type OutlineRowProps = {
   /** 当前迭代的分支名，用于标注页面归属。 */
   currentBranch?: string
   progressByPage?: Record<string, DevelopmentArtifactProgress>
-  currentArtifactStatus?: WorkbenchArtifactView
+  artifactStatuses?: ArtifactStatuses
   disabled?: boolean
   item: ApplicationMenuItem
   level: number
@@ -36,7 +37,7 @@ function outlineLeafKeys(item: ApplicationMenuItem): string[] {
 export function OutlineRow({
   currentBranch,
   progressByPage,
-  currentArtifactStatus,
+  artifactStatuses,
   disabled = false,
   item,
   level,
@@ -53,12 +54,11 @@ export function OutlineRow({
   // 已删除的页面仍然可点：点进去执行的是"清理代码、路由与设计稿"的删除动作，
   // 与开发阶段起始页的待删除项保持一致。只有菜单（文件夹）需要保持可展开。
   const deleted = isDeletedStatus(item.changeStatus)
-  const view = !isFolder && currentArtifactStatus?.target.pageId === (item.pageKey || item.key)
-    ? currentArtifactStatus : undefined
-  const progress = progressByPage?.[item.pageKey || item.key]
+  const pageId = item.pageKey || item.key
+  const view = !isFolder ? artifactStatuses?.get(developmentTargetKey({ pageId })) : undefined
+  const progress = progressByPage?.[pageId]
   const artifact = isFolder ? undefined : outlineArtifact({
-    status: item.changeStatus, progress: view ? view.progress : progress, flow: view?.flow,
-    runtime: view?.runtime, currentBranch, artifactBranch: progress?.completedBranchName
+    status: item.changeStatus, progress, ...view, currentBranch, artifactBranch: progress?.completedBranchName
   })
 
   const row = (
@@ -100,7 +100,7 @@ export function OutlineRow({
             <OutlineRow
               currentBranch={currentBranch}
               progressByPage={progressByPage}
-              currentArtifactStatus={currentArtifactStatus}
+              artifactStatuses={artifactStatuses}
               disabled={disabled}
               item={child}
               key={child.key}

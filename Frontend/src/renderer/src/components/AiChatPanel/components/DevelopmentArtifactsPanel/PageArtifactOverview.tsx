@@ -6,7 +6,7 @@ import {
   ArrowUpOutlined,
   PlayCircleOutlined
 } from '@ant-design/icons'
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useState, type ReactElement } from 'react'
 import { cx } from '../../../../utils'
 import type { WorkflowBuildExecutionSlice, WorkflowRunPayload } from '../../../../typings'
 import type { PageArtifactEndpoint } from '../../../../service/pageArtifacts'
@@ -32,7 +32,6 @@ import type { DevelopmentServiceStatus } from '../../hooks/useDevelopmentPreview
 import { developmentBadgeFlow, developmentIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
-import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import './PageArtifactOverview.less'
 import './PageArtifactDescriptionView.less'
 
@@ -43,7 +42,7 @@ type Props = {
   /** 纯前端模式下隐藏关联实体，并将关联接口改为只读展示。 */
   frontendOnly?: boolean
   changeStatus?: WorkbenchChangeStatus
-  onStatusChange?: (view: WorkbenchArtifactView) => void
+  onPrerequisitesChecked?: () => void
   refreshKey?: string
   workflow?: WorkflowRunPayload
   catalogLoading?: boolean
@@ -78,7 +77,7 @@ export default function PageArtifactOverview({
   pageId,
   frontendOnly = false,
   changeStatus,
-  onStatusChange,
+  onPrerequisitesChecked,
   refreshKey,
   workflow,
   catalogLoading,
@@ -110,14 +109,8 @@ export default function PageArtifactOverview({
     refreshKey,
     catalogLoading
   )
-  const statusReporter = useRef(onStatusChange)
-  statusReporter.current = onStatusChange
   // 只更新徽标展示，操作和重试继续使用原概览。
   const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, actionError), [overview?.flow, actionError])
-  useEffect(() => {
-    // 同步同一页面的概览与当前步骤错误，不把展示状态写入 Lifecycle。
-    if (overview) statusReporter.current?.({ target: { pageId }, progress: overview.progress, flow: badgeFlow })
-  }, [overview, pageId, badgeFlow])
   useEffect(() => {
     // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
     if (overview && error) message.error(error)
@@ -201,6 +194,7 @@ export default function PageArtifactOverview({
   const checkAndGenerate = async (): Promise<boolean> => {
     const checked = await checkPrerequisites()
     if (!checked) return false
+    onPrerequisitesChecked?.()
     const next: DevelopmentFlow | undefined = checked.flow
     if (checked.progress?.prerequisiteStatus !== 'passed' || next?.stage !== 'planning' ||
       !next.action || !['generate', 'continue_generation', 'regenerate', 'redevelop'].includes(next.action)) return true

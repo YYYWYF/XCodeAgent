@@ -7,13 +7,14 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { WorkbenchChangeBadge } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/WorkbenchChangeBadge'
 import { workbenchArtifactBadge } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/workbenchArtifactBadge'
 import ApiOutlineGroup from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/ApiOutlineGroup'
+import { apiEndpointSelectionKey } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/outlineUtils'
 import OutlineArtifact, { outlineArtifact } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/OutlineArtifact'
 import { OutlineArtifactCard } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/OutlineArtifactTooltip'
 import DevelopmentArtifactsPanel from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel'
 import { usePageDesign } from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/usePageDesign'
 import { installRendererDom } from './rendererDomHarness'
 import type { ComponentProps } from 'react'
-import type { PageArtifactOverview } from '../src/renderer/src/service/pageArtifacts'
+import { developmentTargetKey, type PageArtifactOverview } from '../src/renderer/src/service/pageArtifacts'
 
 const completed = { initialDevelopmentStatus: 'completed', changeStatus: 'unchanged',
   prerequisiteStatus: 'passed', unitTestStatus: 'skipped' } as const
@@ -175,14 +176,21 @@ test('接口目录按完整 Contract 身份应用当前映射缺项，并保留�
   const props = { contract, allEndpoints: contract.endpoints, expanded: true, selectedKey: '',
     onToggle: () => undefined, onSelect: () => undefined,
     developmentArtifacts: { pages: {}, entities: {}, endpoints: { b: { list: completed } } } }
+  /** 按真实分组定位同名接口，选中状态不参与查找。 */
+  const key = (apiContractId: string) => developmentTargetKey({ apiContractId, endpointId: 'list' })
+  const blocked = { flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' } } as const
   const other = renderToStaticMarkup(createElement(ApiOutlineGroup, { ...props,
-    currentArtifactStatus: { target: { apiContractId: 'a', endpointId: 'list' },
-      flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' } } }))
+    artifactStatuses: new Map([[key('a'), blocked]]) }))
   assert.match(other, />已完成</)
   assert.doesNotMatch(other, /映射待处理|development-status-dot/)
+  for (const selectedKey of ['', apiEndpointSelectionKey('b', 'list'), apiEndpointSelectionKey('a', 'list')]) {
+    const running = renderToStaticMarkup(createElement(ApiOutlineGroup, { ...props, selectedKey,
+      artifactStatuses: new Map([[key('b'), { runtime: { stage: 'build' } } as const]]) }))
+    assert.match(running, /新增，进行中；正在开发/)
+    assert.doesNotMatch(running, />已完成<|>未开始</)
+  }
   const selected = renderToStaticMarkup(createElement(ApiOutlineGroup, { ...props,
-    currentArtifactStatus: { target: { apiContractId: 'b', endpointId: 'list' }, progress: completed,
-      flow: { stage: 'prerequisites', status: 'blocked', action: 'generate' } } }))
+    artifactStatuses: new Map([[key('b'), blocked]]) }))
   assert.match(selected, />进行中</)
   assert.doesNotMatch(selected, />映射待处理<|is-action|clock-circle/)
   assert.match(selected, /artifact-change [^"]*is-added">新</)
@@ -191,9 +199,9 @@ test('接口目录按完整 Contract 身份应用当前映射缺项，并保留�
   assert.equal((selected.match(/class="[^"]*artifact-progress/g) || []).length, 1)
   assert.doesNotMatch(selected, /workbench-change-badge|api-endpoint-icon/)
   const stale = renderToStaticMarkup(createElement(ApiOutlineGroup, { ...props,
-    currentArtifactStatus: { target: { apiContractId: 'b', endpointId: 'list' },
-      progress: { ...completed, changeStatus: 'changed' },
-      flow: { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } } }))
+    developmentArtifacts: { ...props.developmentArtifacts, endpoints: { b: { list: { ...completed, changeStatus: 'changed' } } } },
+    artifactStatuses: new Map([[key('b'), {
+      flow: { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } } as const]]) }))
   assert.match(stale, /待修改，未开始/)
   assert.doesNotMatch(stale, />进行中<|>已完成<|待测试/)
   // 整组删除要覆盖接口自身的新增标记，旧版完成不能覆盖本轮清理进度。
@@ -209,10 +217,12 @@ test('接口目录按完整 Contract 身份应用当前映射缺项，并保留�
   assert.doesNotMatch(deletion, /disabled|>已完成<|>新</)
 })
 
-test('真实 AG-UI 概览同步目录与标题，完成回执更新右侧进度并保留变更类型', async () => {
+test('目录在选中前就展示进度，切换详情不重读或覆盖目录，执行结束后刷新真实步骤', async () => {
   const restore = installRendererDom()
   const originalFetch = globalThis.fetch
   let mounted: ReactTestRenderer | undefined
+  let outlineReads = 0
+  let releaseRead: (() => void) | undefined
   let overview: PageArtifactOverview = { page: { id: 'orders', name: '订单', path: '/orders', description: '',
     goal: '', ...emptyPageDetails(), confirmationStatus: 'confirmed' }, progress: completed,
     tasks: [], files: [], endpoints: [], entities: [], taskPlanAvailable: true, issues: {},
@@ -240,29 +250,71 @@ test('真实 AG-UI 概览同步目录与标题，完成回执更新右侧进度�
     .map((node) => node.children.filter((child) => typeof child === 'string').join(''))
   try {
     globalThis.fetch = async (_url, init) => {
-      const request = JSON.parse(String(init?.body)) as { threadId: string; runId: string }
-      const payload = { status: 'completed', overview }
+      const request = JSON.parse(String(init?.body)) as { threadId: string; runId: string
+        forwardedProps: { pageArtifact: { action: string; workspaceRoot: string } } }
+      const outline = request.forwardedProps.pageArtifact.action === 'outline'
+      if (outline) outlineReads++
+      const payload = outline
+        ? { status: 'completed', items: [{ target: { pageId: 'orders' }, flow: overview.flow }] }
+        : { status: 'completed', overview }
+      if (outline && request.forwardedProps.pageArtifact.workspaceRoot === '/slow')
+        await new Promise<void>((resolve) => { releaseRead = resolve })
       return new Response([
         { type: 'RUN_STARTED', threadId: request.threadId, runId: request.runId },
         { type: 'STATE_SNAPSHOT', snapshot: { pageArtifact: payload } },
         { type: 'RUN_FINISHED', threadId: request.threadId, runId: request.runId, result: { pageArtifact: payload } }
       ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
     }
-    await act(async () => { mounted = create(createElement(Panel, props)) })
+    const unselected = { ...props, selectedPageId: '' }
+    await act(async () => { mounted = create(createElement(Panel, unselected)) })
+    assert.deepEqual(labels(), ['新', '进行中'])
+    await act(async () => mounted!.update(createElement(Panel, props)))
     assert.deepEqual(labels(), ['新', '进行中', '映射待处理'])
     const row = mounted!.root.findAllByType('button').find((node) => node.props['aria-current'] === 'page')
     assert.equal(row?.props.title, undefined)
     assert.match(row?.props['aria-label'], /进行中；映射待处理；请配置相关接口映射后重新检测/)
     overview = { ...overview, flow: { stage: 'completed', status: 'completed', action: null } }
     await act(async () => mounted!.update(createElement(Panel, { ...props, pageArtifactRefreshKey: 'complete' })))
+    // 即使详情单独返回另一份结果，也不能仅因浏览就覆盖目录。
+    assert.deepEqual(labels(), ['新', '进行中', '已完成'])
+    await act(async () => mounted!.update(createElement(Panel, unselected)))
+    assert.deepEqual(labels(), ['新', '进行中'])
+    assert.equal(outlineReads, 1)
+    await act(async () => mounted!.update(createElement(Panel, { ...props, outlineRevision: 1 })))
     assert.deepEqual(labels(), ['新', '已完成', '已完成'])
     await act(async () => mounted!.update(createElement(Panel, { ...props,
-      pages: [{ ...props.pages[0], changeStatus: 'modified' }], pageArtifactRefreshKey: 'complete' })))
+      pages: [{ ...props.pages[0], changeStatus: 'modified' }], outlineRevision: 1 })))
     assert.deepEqual(labels(), ['已修改', '已完成', '已完成'])
     overview = { ...overview, progress: { ...completed, changeStatus: 'changed', unitTestStatus: 'pending' },
       flow: { stage: 'planning', status: 'needs_regeneration', action: 'redevelop' } }
-    await act(async () => mounted!.update(createElement(Panel, { ...props, pageArtifactRefreshKey: 'changed' })))
+    const changed = { ...props, pageArtifactRefreshKey: 'changed', outlineRevision: 2,
+      developmentArtifacts: { ...props.developmentArtifacts!, pages: { orders: overview.progress! } } }
+    await act(async () => mounted!.update(createElement(Panel, changed)))
     assert.deepEqual(labels(), ['待修改', '未开始', '待修改'])
+    const other = { ...changed, selectedPageId: '' }
+    await act(async () => mounted!.update(createElement(Panel, other)))
+    assert.deepEqual(labels(), ['待修改', '未开始'])
+    const outlineExecution = { target: { pageId: 'orders' }, runtime: { stage: 'planning' as const } }
+    await act(async () => mounted!.update(createElement(Panel, { ...other, outlineExecution })))
+    assert.deepEqual(labels(), ['待修改', '进行中'])
+    await act(async () => mounted!.update(createElement(Panel, { ...changed, outlineExecution,
+      pageDevelopmentRuntime: outlineExecution.runtime })))
+    assert.deepEqual(labels(), ['待修改', '进行中', '正在生成'])
+    assert.equal(outlineReads, 3)
+    overview = { ...overview, flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' } }
+    await act(async () => mounted!.update(createElement(Panel, other)))
+    assert.deepEqual(labels(), ['待修改', '进行中'])
+    await act(async () => mounted!.update(createElement(Panel, changed)))
+    assert.deepEqual(labels(), ['待修改', '进行中', '待确认任务'])
+    assert.equal(outlineReads, 4)
+    // 同名页面切换工作区时不沿用旧目录，迟到回执也不能覆盖新工作区的结果。
+    await act(async () => mounted!.update(createElement(Panel, { ...other, workspaceRoot: '/slow' })))
+    assert.deepEqual(labels(), ['待修改', '未开始'])
+    assert.ok(releaseRead)
+    overview = { ...overview, flow: { stage: 'planning', status: 'invalid_plan', action: 'redevelop' } }
+    await act(async () => mounted!.update(createElement(Panel, { ...other, workspaceRoot: '/new' })))
+    await act(async () => { releaseRead?.() })
+    assert.deepEqual(labels(), ['待修改', '未开始'])
   } finally {
     await act(async () => mounted?.unmount())
     globalThis.fetch = originalFetch

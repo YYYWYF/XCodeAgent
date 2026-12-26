@@ -1,5 +1,5 @@
 import { buildFailureMessageForDisplay } from '../../service/buildFailureMessage'
-import { useDevelopmentRetry, developmentTargetKey } from './hooks/useDevelopmentRetry'
+import { useDevelopmentRetry } from './hooks/useDevelopmentRetry'
 import WorkflowRunCard from './components/WorkflowRunCard'
 import DesignArtifactWorkspace from './components/DesignArtifactWorkspace/DesignArtifactWorkspace'
 import { designArtifactKey, designConfirmationArtifact, designConfirmationVisibleForSelection, designConversationArtifactKey, designConversationMessages,
@@ -125,7 +125,7 @@ import PageTaskPlanPanel from './components/DevelopmentArtifactsPanel/PageTaskPl
 import { useTemporaryChats } from './components/SessionSidebar/useTemporaryChats'
 import { assistantConversationLabel, useAssistantTabs } from './hooks/useAssistantTabs'
 import type { AssistantTab, ConversationTab } from './hooks/useAssistantTabs'
-import { readPageArtifactOverview, readEndpointArtifactOverview } from '../../service/pageArtifacts'
+import { developmentTargetKey, readPageArtifactOverview, readEndpointArtifactOverview } from '../../service/pageArtifacts'
 import { liveBuildTasks, pageDevelopmentPresentation, pageDevelopmentSession, pageUnitTestConfirmationWorkflow } from './pageDevelopmentPresentation'
 import InternalApiDebugPanel from './components/InternalApiDebug'
 import UiDesignPreviewPanel from './components/UiDesignPreviewPanel'
@@ -2922,9 +2922,13 @@ export default function AiChatPanel({
     apiTarget || { pageId: artifactOutlineProps.selectedPageId })
   const sessionDevelopment = pageDevelopmentPresentation(sessionExecutions, application.workspaceRoot || '',
     artifactOutlineProps.selectedPageId, getSessionMessages, apiTarget)
-  const pageDevelopment = retryState?.running ? retrySelected ? {
-    runtime: { stage: retryState.stage, planConfirmation: retryState.planConfirmation,
-      runId: retryState.workflow?.runId, tasks: liveBuildTasks(retryState.workflow) },
+  // 按执行的真实目标更新目录。选中项只决定详情能否操作这一轮开发。
+  const retryExecution = retryState?.running ? { target: retryState.target, runtime: {
+    stage: retryState.stage, planConfirmation: retryState.planConfirmation,
+    runId: retryState.workflow?.runId, tasks: liveBuildTasks(retryState.workflow)
+  } } : undefined
+  const pageDevelopment = retryExecution ? retrySelected ? {
+    runtime: retryExecution.runtime,
     disabledReason: undefined
   } : { runtime: undefined, disabledReason: '当前应用正在重试其他页面或 API，请等待完成。' } : sessionDevelopment
   const retryWorkflow = retrySelected ? retryState?.workflow : undefined
@@ -6229,6 +6233,11 @@ export default function AiChatPanel({
               onUnitTestDecisionVisibilityChange={setUnitTestDecisionVisible}
               developmentDisabledReason={pageDevelopment.disabledReason}
               pageDevelopmentRuntime={pageDevelopment.runtime}
+              currentBranch={application.branchName}
+              outlineExecution={retryExecution || sessionDevelopment.outlineExecution}
+              outlineFailure={!retryState?.running && retryState?.issue
+                ? { target: retryState.target, issue: retryState.issue } : undefined}
+              outlineRevision={applicationLifecycle?.revision}
               stoppingDevelopment={endingPlan || stopping || retryState?.stopping}
               onStopDevelopment={async (runId) => sessionDevelopment.executionIdentity && !(retrySelected && retryState?.running)
                 ? handleEndPlan(runId, sessionDevelopment.executionIdentity) : developmentRetry.stop(runId)}

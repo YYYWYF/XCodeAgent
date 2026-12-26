@@ -1,6 +1,7 @@
 """只读页面与 API 开发的现有项目文件；不读取聊天、checkpoint 或恢复数据库。"""
 
 from collections.abc import Iterator
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +41,10 @@ def page_unit_report(workspace: Path, page_id: str, plan: dict) -> dict | None:
     return report
 
 
-def _latest_build_records(
-    workspace: Path, targets: set[str], api_contract_id: str | None = None,
-) -> Iterator[tuple[str, dict]]:
+TargetKey = tuple[str | None, str]
+
+
+def _latest_build_records(workspace: Path, targets: set[TargetKey]) -> Iterator[tuple[TargetKey, dict]]:
     """一次扫描各目标的最新执行，遇到未完成记录也不能继续借用更早的成功结果。"""
     pending = set(targets)
     for path in _result_candidates(workspace / WORKSPACE_ARTIFACT_DIR / "plans/build-runs"):
@@ -51,10 +53,14 @@ def _latest_build_records(
             continue
         scope = record.get("build_execution_scope")
         page_id = scope.get("targetId") if isinstance(scope, dict) else None
-        if not isinstance(page_id, str) or page_id not in pending or scope != page_scope(page_id, api_contract_id):
+        contract = scope.get("apiContractId") if isinstance(scope, dict) else None
+        if not isinstance(page_id, str) or (contract is not None and not isinstance(contract, str)):
             continue
-        pending.remove(page_id)
-        yield page_id, record
+        key = (contract, page_id)
+        if key not in pending or scope != page_scope(page_id, contract):
+            continue
+        pending.remove(key)
+        yield key, record
         if not pending:
             break
 
@@ -71,17 +77,48 @@ def _bound_build_plan(workspace: Path, record: dict) -> dict:
     return plan
 
 
-def page_build_record(workspace: Path, page_id: str, api_contract_id: str | None = None) -> tuple[dict, dict] | None:
+class OutlineFiles:
+    """仅在一次目录读取内共享项目文件，避免为每个页面和接口重新扫描执行记录。"""
+
+    def __init__(self, workspace: Path, targets: set[TargetKey]):
+        """记录本次目录的完整目标，按需加载文件。"""
+        self.workspace = workspace
+        self.targets = targets
+
+    @cached_property
+    def records(self) -> dict[TargetKey, dict]:
+        """按完整身份分别保留最新执行，页面和不同分组的同名接口互不覆盖。"""
+        return dict(_latest_build_records(self.workspace, self.targets))
+
+    @cached_property
+    def formal(self) -> dict | None:
+        """本次读取共用同一份正式计划。"""
+        return load_confirmed_build_task_plan(self.workspace)
+
+    @cached_property
+    def pending(self) -> tuple[dict, Any] | None:
+        """只校验一次草稿摘要，再按草稿范围匹配产物。"""
+        plan = load_pending_build_task_plan({"workspace": str(self.workspace)})
+        return (plan, validate_pending_self_digest(plan)) if plan is not None else None
+
+    @cached_property
+    def planning(self) -> dict | None:
+        """只读取一次当前生成任务的中间进度。"""
+        return load_planning_run({"workspace": str(self.workspace)})
+
+
+def page_build_record(workspace: Path, page_id: str, api_contract_id: str | None = None,
+                      *, outline: OutlineFiles | None = None) -> tuple[dict, dict] | None:
     """读取完整产物目标最近已保存的 Build 结果与不可变计划。"""
-    for _, record in _latest_build_records(workspace, {page_id}, api_contract_id):
-        return record, _bound_build_plan(workspace, record)
-    return None
+    key = (api_contract_id, page_id)
+    record = (outline or OutlineFiles(workspace, {key})).records.get(key)
+    return (record, _bound_build_plan(workspace, record)) if record else None
 
 
 def completed_page_builds(workspace: Path, page_ids: set[str]) -> dict[str, str]:
     """按执行记录从新到旧返回有效的页面 Build ID，单测与整页完成状态不参与判断。"""
     completed = {}
-    for page_id, record in _latest_build_records(workspace, page_ids):
+    for (_, page_id), record in _latest_build_records(workspace, {(None, key) for key in page_ids}):
         if (record.get("execution_stage") != "finalized" or not record.get("build_run_id")
                 or ((record.get("progress") or {}).get("build_summary") or {}).get("status") != "completed"):
             continue
@@ -96,10 +133,11 @@ def completed_page_builds(workspace: Path, page_ids: set[str]) -> dict[str, str]
     return completed
 
 
-def page_generation_candidates(workspace: Path, page_id: str, api_contract_id: str | None = None) -> PlanningInterruptionSnapshot | None:
+def page_generation_candidates(workspace: Path, page_id: str, api_contract_id: str | None = None,
+                               *, outline: OutlineFiles | None = None) -> PlanningInterruptionSnapshot | None:
     """只有当前规划真正保存的有效候选才提供继续生成，文件里的 active 不表示仍运行。"""
     state = {"workspace": str(workspace)}
-    projection = load_planning_run(state)
+    projection = outline.planning if outline else load_planning_run(state)
     if not projection or projection.get("build_execution_scope") != page_scope(page_id, api_contract_id):
         return None
     path = planning_interruption_path(state, projection["workflow_run_id"])
@@ -115,13 +153,11 @@ def page_generation_candidates(workspace: Path, page_id: str, api_contract_id: s
     return saved
 
 
-def page_pending_plan(workspace: Path, page_id: str, api_contract_id: str | None = None) -> tuple[dict, Any] | None:
+def page_pending_plan(workspace: Path, page_id: str, api_contract_id: str | None = None,
+                      *, outline: OutlineFiles | None = None) -> tuple[dict, Any] | None:
     """从唯一真实草稿读取目标产物计划，不要求原会话或本机执行索引存在。"""
-    pending = load_pending_build_task_plan({"workspace": str(workspace)})
-    if pending is None:
-        return None
-    identity = validate_pending_self_digest(pending)
-    return (pending, identity) if dict(identity.build_execution_scope) == page_scope(page_id, api_contract_id) else None
+    pending = (outline or OutlineFiles(workspace, {(api_contract_id, page_id)})).pending
+    return pending if pending and dict(pending[1].build_execution_scope) == page_scope(page_id, api_contract_id) else None
 
 
 def page_plan_covers_current_input(workspace: Path, page_id: str, plan: dict, api_contract_id: str | None = None) -> bool:
@@ -137,7 +173,8 @@ def page_plan_covers_current_input(workspace: Path, page_id: str, plan: dict, ap
     ) for task in tasks)
 
 
-def page_development_flow(workspace: Path, page_id: str, progress: dict | None, lifecycle: Any, api_contract_id: str | None = None) -> dict:
+def page_development_flow(workspace: Path, page_id: str, progress: dict | None, lifecycle: Any,
+                          api_contract_id: str | None = None, *, outline: OutlineFiles | None = None) -> dict:
     """按已保存成果返回只读步骤和操作；运行中状态只能由本次内存流覆盖。"""
     scope = page_scope(page_id, api_contract_id)
     prerequisite = (progress or {}).get("prerequisiteStatus", "pending")
@@ -150,7 +187,7 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
     if complete and progress.get("changeStatus") != "changed":
         # 完整流程已结束时只展示完成事实，不再读取或比较后来替换的计划。
         result = {"stage": "completed", "status": "completed", "action": None}
-        if not api_contract_id:
+        if not api_contract_id and not outline:
             from app.services.feature_verification import SkippedVerification, current_verification
             report = current_verification(workspace, page_id)
             if isinstance(report, SkippedVerification):
@@ -159,10 +196,15 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
                 from app.services.feature_unit_evidence import with_unit_evidence
                 result["verification"] = with_unit_evidence(workspace, report)
         return result
-    pending = page_pending_plan(workspace, page_id, api_contract_id)
+    pending = page_pending_plan(workspace, page_id, api_contract_id, outline=outline)
     if pending:
         from app.services.planning_refresh_recovery import _pending_confirmation
         plan, identity = pending
+        current = page_plan_covers_current_input(workspace, page_id, plan, api_contract_id)
+        step = {"stage": "planning", "status": "awaiting_confirmation" if current else "needs_regeneration",
+                "action": "confirm" if current else "regenerate"}
+        if outline:
+            return step
         confirmation = _pending_confirmation(str(workspace), plan, identity)
         binding = plan.get("frontend_design_binding") or {}
         if binding.get("storage") == "content_addressed":
@@ -172,22 +214,18 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
         # 页面动作只消费草稿身份，不把原会话归属作为请求字段传回。
         confirmation["draftIdentity"] = {"planningRunId": identity.planning_run_id,
                                          "draftDigest": identity.draft_digest}
-        if not page_plan_covers_current_input(workspace, page_id, plan, api_contract_id):
-            return {"stage": "planning", "status": "needs_regeneration", "action": "regenerate",
-                    "confirmation": confirmation}
-        return {"stage": "planning", "status": "awaiting_confirmation", "action": "confirm",
-                "confirmation": confirmation}
+        return {**step, "confirmation": confirmation}
     marker = lifecycle.extensions.get("planningResultLifecycle", {}) if lifecycle else {}
-    record = page_build_record(workspace, page_id, api_contract_id) if not complete else None
+    record = page_build_record(workspace, page_id, api_contract_id, outline=outline) if not complete else None
     build_complete = bool(record and record[0].get("execution_stage") == "finalized"
                           and ((record[0].get("progress") or {}).get("build_summary") or {}).get("status") == "completed")
     try:
-        formal = load_confirmed_build_task_plan(workspace)
+        formal = outline.formal if outline else load_confirmed_build_task_plan(workspace)
     except (OSError, ValueError):
         if not complete and not build_complete:
             raise
         formal = None
-    candidates = page_generation_candidates(workspace, page_id, api_contract_id)
+    candidates = page_generation_candidates(workspace, page_id, api_contract_id, outline=outline)
     confirmed_from = (formal or {}).get("confirmed_from") or {}
     if (candidates and candidates.source_planning_run_id != confirmed_from.get("planning_run_id")
             and candidates.source_planning_run_id != marker.get("planningRunId")):

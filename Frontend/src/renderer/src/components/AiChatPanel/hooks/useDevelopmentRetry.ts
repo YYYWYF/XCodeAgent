@@ -4,12 +4,8 @@ import type { ApplicationConfig, ApplicationLifecycle, EditorMode, WorkflowClari
 import type { ArtifactDevelopmentTarget, PageDevelopmentRequest, PageDevelopmentRuntime } from '../../../service/pageArtifacts'
 import { buildClarificationContinuationMessage } from '../components/WorkflowRunCard'
 import { pageDevelopmentEntryPhase } from '../pageDevelopmentPresentation'
+import { developmentIssue, type DevelopmentIssue } from '../components/DevelopmentArtifactsPanel/PageDevelopmentIssue'
 import { notifyWorkflow } from '../../../service/desktopNotification'
-
-/** 用完整产物身份隔离重试进度，切换会话不参与匹配。 */
-export function developmentTargetKey(target: ArtifactDevelopmentTarget): string {
-  return JSON.stringify([target.pageId, target.apiContractId, target.endpointId])
-}
 
 /** 重试只使用工程事实与请求级 AG-UI 流；不创建、读取或保存聊天会话。 */
 export function useDevelopmentRetry(
@@ -24,7 +20,7 @@ export function useDevelopmentRetry(
     workspaceRoot: string; target: ArtifactDevelopmentTarget; running: boolean
     stopping?: boolean
     planConfirmation?: PageDevelopmentRuntime['planConfirmation']
-    stage: PageDevelopmentRuntime['stage']; workflow?: WorkflowRunPayload; error?: string
+    stage: PageDevelopmentRuntime['stage']; workflow?: WorkflowRunPayload; issue?: DevelopmentIssue
   }>()
   /** 接收当前流的权威投影，不把消息正文或任务状态写入聊天存储。 */
   const execute = async (
@@ -97,7 +93,8 @@ export function useDevelopmentRetry(
       }
       if (!stoppingRef.current) {
         const error = reason instanceof Error ? reason : new Error('开发操作失败。')
-        setState((current) => current && ({ ...current, error: error.message }))
+        const issue = developmentIssue(error, stage, options.pageDevelopment?.action === 'restart')
+        setState((current) => current && ({ ...current, issue }))
         // 文件入口把具体错误交回所属步骤或任务行，不能再由宿主追加通用横幅。
         if (options.pageDevelopment) throw error
       }
@@ -117,7 +114,7 @@ export function useDevelopmentRetry(
     const workspaceRoot = state?.workspaceRoot || application.workspaceRoot || ''
     stoppingRef.current = true
     lock.current = true
-    setState((value) => value && ({ ...value, stopping: true, error: undefined }))
+    setState((value) => value && ({ ...value, stopping: true, issue: undefined }))
     try {
       if (current) {
         await session.stop()

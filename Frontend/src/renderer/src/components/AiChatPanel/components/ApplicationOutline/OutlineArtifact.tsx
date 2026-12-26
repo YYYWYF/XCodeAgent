@@ -4,17 +4,18 @@ import { cx } from '../../../../utils'
 import { modificationReason, outdatedTaskPlan } from '../DevelopmentArtifactsPanel/pageDevelopmentFlowLabels'
 import { workbenchArtifactBadge, type WorkbenchArtifactView, type WorkbenchChangeStatus } from './workbenchArtifactBadge'
 
-type Input = Pick<WorkbenchArtifactView, 'progress' | 'flow' | 'runtime'> & {
+type Input = WorkbenchArtifactView & {
   status?: WorkbenchChangeStatus
   currentBranch?: string
   artifactBranch?: string | null
 }
 
 /** 目录只从开发事实取进度，迭代变更单独附在名称后，不能覆盖开发状态。 */
-function outlineProgress({ progress, flow, runtime }: Input) {
+function outlineProgress({ progress, flow, runtime, settling }: Input) {
+  if (settling) return { label: '进行中', tone: 'active', badge: undefined, title: '正在读取开发结果' }
   // 上一轮完成但当前要求已变更的产物，本轮从未开始算起。保留真实待办、失败和运行步骤。
   const needsWork = progress?.initialDevelopmentStatus === 'completed' && progress.changeStatus === 'changed'
-  // 点开详情才拿到旧计划的校验结论；它不代表用户已经启动新一轮开发。
+  // 目录按当前要求核对计划，失效的旧计划不代表用户已经启动新一轮开发。
   if (!runtime && outdatedTaskPlan(flow))
     return { label: '未开始', tone: 'pending', badge: undefined, title: '原任务计划已不适用，请重新生成任务' }
   const badge = workbenchArtifactBadge({

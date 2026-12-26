@@ -1,6 +1,5 @@
 import { Button } from 'antd'
 import type { ReactElement, ReactNode } from 'react'
-import { useCallback, useState } from 'react'
 import type { WorkflowRunPayload } from '../../../../typings'
 import { cx } from '../../../../utils'
 import ApplicationOutline from '../ApplicationOutline'
@@ -15,13 +14,13 @@ import PageArtifactOverview from './PageArtifactOverview'
 import type { DevelopmentServiceStatus } from '../../hooks/useDevelopmentPreview'
 import PageArtifactDesign from './PageArtifactDesign'
 import type { PageDesign } from './usePageDesign'
-import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
+import { useDevelopmentOutline, type OutlineProgressProps } from './useDevelopmentOutline'
 import type {
   PageDevelopmentRequest,
   PageDevelopmentRuntime
 } from '../../../../service/pageArtifacts'
 
-type Props = ApplicationOutlineProps & {
+type Props = Omit<ApplicationOutlineProps, 'artifactStatuses'> & OutlineProgressProps & {
   theme: 'light' | 'dark'
   layoutControl?: ReactElement
   useBuiltinDatabase?: boolean
@@ -95,21 +94,20 @@ export default function DevelopmentArtifactsPanel({
   generationDetailsDisabledReason,
   developmentDisabledReason,
   pageDevelopmentRuntime,
+  outlineRevision,
+  outlineExecution,
+  outlineFailure,
   onStopDevelopment,
   stoppingDevelopment,
   onUnitTestDecisionVisibilityChange,
   ...outlineProps
 }: Props): ReactElement {
-  const [statusSnapshot, setStatusSnapshot] = useState<{
-    workspaceRoot?: string; refreshKey?: string; artifacts: ApplicationOutlineProps['developmentArtifacts'];
-    view: WorkbenchArtifactView
-  }>()
-  const artifacts = outlineProps.developmentArtifacts
+  const { artifactStatuses, refreshOutline } = useDevelopmentOutline({
+    workspaceRoot: outlineProps.documentsOnly ? undefined : workspaceRoot,
+    currentBranch: outlineProps.currentBranch, catalogLoading: outlineProps.planningCatalogStatus?.loading,
+    apiDesignRefreshKey, outlineRevision, outlineExecution, outlineFailure
+  })
   const frontendOnly = Boolean(outlineProps.frontendOnly)
-  /** 只保存当前浏览产物的展示投影，工作区或正式状态刷新后不沿用旧回执。 */
-  const reportStatus = useCallback((view: WorkbenchArtifactView): void => {
-    setStatusSnapshot({ workspaceRoot, refreshKey: pageArtifactRefreshKey, artifacts, view })
-  }, [workspaceRoot, pageArtifactRefreshKey, artifacts])
   const selectedEntity = outlineProps.entities.find(
     (entity) => entity.id === outlineProps.selectedEntityId
   )
@@ -118,19 +116,10 @@ export default function DevelopmentArtifactsPanel({
     contract.endpoints.some((endpoint) => (endpoint.apiContractId || contract.id) === apiTarget.apiContractId &&
       endpoint.id === apiTarget.endpointId)) : undefined
   const selectedEndpoint = endpointContract?.endpoints.find((endpoint) => endpoint.id === apiTarget?.endpointId)
-  const view = statusSnapshot?.workspaceRoot === workspaceRoot &&
-    statusSnapshot?.refreshKey === pageArtifactRefreshKey && statusSnapshot?.artifacts === artifacts
-    ? statusSnapshot?.view : undefined
-  const currentArtifactStatus: WorkbenchArtifactView | undefined = apiTarget
-    ? { target: apiTarget, progress: artifacts?.endpoints[apiTarget.apiContractId]?.[apiTarget.endpointId],
-      ...(view?.target.apiContractId === apiTarget.apiContractId && view.target.endpointId === apiTarget.endpointId ? view : {}),
-      runtime: pageDevelopmentRuntime }
-    : selectedPage ? { target: { pageId: selectedPage.pageId }, progress: artifacts?.pages[selectedPage.pageId],
-      ...(view?.target.pageId === selectedPage.pageId ? view : {}), runtime: pageDevelopmentRuntime } : undefined
   return (
     <div className={cx('development-artifacts-panel')}>
       <ArtifactMenu layoutControl={layoutControl}>
-        <ApplicationOutline {...outlineProps} currentArtifactStatus={currentArtifactStatus} />
+        <ApplicationOutline {...outlineProps} artifactStatuses={artifactStatuses} />
       </ArtifactMenu>
       <section
         aria-label={detailLabel ? `${detailLabel}详情` : '应用产物详情'}
@@ -150,7 +139,7 @@ export default function DevelopmentArtifactsPanel({
           <EndpointArtifactOverview key={`${workspaceRoot}:${apiTarget.apiContractId}:${apiTarget.endpointId}`}
             onReturnToStage={onReturnToStage}
             workspaceRoot={workspaceRoot} target={apiTarget} refreshKey={pageArtifactRefreshKey}
-            onStatusChange={reportStatus}
+            onPrerequisitesChecked={refreshOutline}
             mappingRefreshKey={apiDesignRefreshKey} catalogLoading={outlineProps.planningCatalogStatus?.loading}
             changeStatus={selectedEndpoint?.changeStatus || (endpointContract?.changeStatus === 'deleted' ? 'deleted' : undefined)}
             runtime={pageDevelopmentRuntime} disabledReason={developmentDisabledReason}
@@ -171,7 +160,7 @@ export default function DevelopmentArtifactsPanel({
             pageId={selectedPage.pageId}
             frontendOnly={frontendOnly}
             catalog={outlineProps}
-            onStatusChange={reportStatus}
+            onPrerequisitesChecked={refreshOutline}
             changeStatus={selectedPage.changeStatus}
             refreshKey={pageArtifactRefreshKey}
             workflow={pageArtifactWorkflow}

@@ -89,6 +89,11 @@ export type ArtifactDevelopmentTarget =
   | { pageId: string; apiContractId?: never; endpointId?: never }
   | { pageId?: never; apiContractId: string; endpointId: string }
 
+/** 同名接口按分组隔离，页面和接口也不共用进度。 */
+export function developmentTargetKey(target: ArtifactDevelopmentTarget): string {
+  return JSON.stringify([target.pageId, target.apiContractId, target.endpointId])
+}
+
 export type PageDevelopmentAction =
   | 'restart'
   | 'generate'
@@ -177,6 +182,9 @@ export type PageDevelopmentRuntime = {
   tasks?: Array<{ id: string; status: string }>
 }
 
+export type DevelopmentExecution = { target: ArtifactDevelopmentTarget; runtime: PageDevelopmentRuntime }
+export type DevelopmentOutlineItem = { target: ArtifactDevelopmentTarget; flow: PageDevelopmentFlow }
+
 /** 使用官方 AG-UI 客户端独立读取页面事实，不运行模型或进入开发工作流。 */
 export async function readPageArtifactOverview(
   workspaceRoot: string,
@@ -208,13 +216,37 @@ export async function readEndpointArtifactOverview(
   return overview
 }
 
-/** 统一读取页面和接口的文件成果，错误及取消仍交给官方客户端处理。 */
+/** 目录只接收各产物的当前步骤，不发起逐项详情请求。 */
+export async function readDevelopmentOutline(workspaceRoot: string, signal: AbortSignal): Promise<DevelopmentOutlineItem[]> {
+  const { items } = await runPageArtifact({ action: 'outline', workspaceRoot }, signal)
+  if (!Array.isArray(items) || items.some(({ target, flow }) =>
+    !target || (!target.pageId && !(target.apiContractId && target.endpointId)) || !flow?.stage || !flow.status))
+    throw new Error('未能读取完整的开发目录进度。')
+  return items
+}
+
+/** 读取单个页面或接口的完整概览。 */
 async function readArtifactOverview(
   workspaceRoot: string, target: ArtifactDevelopmentTarget, signal?: AbortSignal,
   abandon?: { planningRunId: string; draftDigest: string },
   onLifecycle?: (lifecycle: ApplicationLifecycle) => void,
   checkPrerequisites = false
 ): Promise<PageArtifactOverview | EndpointArtifactOverview> {
+  const { overview, lifecycle } = await runPageArtifact({
+    action: abandon ? 'abandon' : checkPrerequisites ? 'check_prerequisites' : 'get', workspaceRoot, ...target, ...abandon
+  }, signal)
+  if (lifecycle) onLifecycle?.(lifecycle)
+  if (!overview || !Array.isArray(overview.tasks) || !Array.isArray(overview.files) || !overview.issues)
+    throw new Error('页面概览没有返回完整的当前页面数据。')
+  return overview
+}
+
+/** 目录和详情共用官方 AG-UI 请求、取消和错误处理。 */
+async function runPageArtifact(pageArtifact: { workspaceRoot: string } & (
+  { action: 'outline' } | (ArtifactDevelopmentTarget & {
+    action: 'get' | 'abandon' | 'check_prerequisites'; planningRunId?: string; draftDigest?: string
+  })
+), signal?: AbortSignal) {
   const base = window.devAgentStudio?.agentBaseUrl?.replace(/\/$/, '') || '/api/agent'
   const agent = createAgUiHttpAgent({ url: `${base}/page-artifacts/run`, threadId: randomUUID() })
   /** 将视图取消传递到标准客户端，停止不再需要的只读请求。 */
@@ -222,15 +254,12 @@ async function readArtifactOverview(
   signal?.addEventListener('abort', abort, { once: true })
   try {
     if (signal?.aborted) throw new DOMException('已取消读取', 'AbortError')
-    const result = await agent.runAgent({
-      forwardedProps: {
-        pageArtifact: { action: abandon ? 'abandon' : checkPrerequisites ? 'check_prerequisites' : 'get', workspaceRoot, ...target, ...abandon }
-      }
-    })
+    const result = await agent.runAgent({ forwardedProps: { pageArtifact } })
     const payload = (
       result.result as {
         pageArtifact?: {
           status?: string
+          items?: DevelopmentOutlineItem[]
           overview?: PageArtifactOverview | EndpointArtifactOverview
           lifecycle?: ApplicationLifecycle
           error?: { message?: string }
@@ -240,17 +269,7 @@ async function readArtifactOverview(
     if (signal?.aborted) throw new DOMException('已取消读取', 'AbortError')
     if (payload?.status !== 'completed')
       throw new Error(payload?.error?.message || '页面概览读取失败。')
-    const overview = payload.overview
-    if (payload.lifecycle) onLifecycle?.(payload.lifecycle)
-    if (
-      !overview ||
-      !Array.isArray(overview.tasks) ||
-      !Array.isArray(overview.files) ||
-      !overview.issues
-    ) {
-      throw new Error('页面概览没有返回完整的当前页面数据。')
-    }
-    return overview
+    return payload
   } finally {
     signal?.removeEventListener('abort', abort)
   }

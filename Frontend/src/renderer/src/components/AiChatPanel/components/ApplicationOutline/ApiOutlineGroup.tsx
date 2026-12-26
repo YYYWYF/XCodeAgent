@@ -6,7 +6,8 @@ import { cx } from '../../../../utils'
 import { apiEndpointDisplayPath } from '../../utils'
 import type { ApplicationOutlineProps } from './index'
 import { apiEndpointSelectionKey } from './outlineUtils'
-import type { WorkbenchArtifactView } from './workbenchArtifactBadge'
+import type { ArtifactStatuses } from './workbenchArtifactBadge'
+import { developmentTargetKey } from '../../../../service/pageArtifacts'
 import OutlineArtifact, { outlineArtifact } from './OutlineArtifact'
 import { isDeletedStatus } from './WorkbenchChangeBadge'
 
@@ -16,7 +17,7 @@ type Props = {
   /** 当前迭代的分支名，用于标注接口归属。 */
   currentBranch?: string
   developmentArtifacts?: DevelopmentArtifacts
-  currentArtifactStatus?: WorkbenchArtifactView
+  artifactStatuses?: ArtifactStatuses
   expanded: boolean
   onToggle: () => void
   onSelect: ApplicationOutlineProps['onApiEndpointSelect']
@@ -29,7 +30,7 @@ export default function ApiOutlineGroup({
   allEndpoints,
   currentBranch,
   developmentArtifacts,
-  currentArtifactStatus,
+  artifactStatuses,
   expanded,
   onToggle,
   onSelect,
@@ -70,13 +71,12 @@ export default function ApiOutlineGroup({
             // 已删除的接口仍可点选：点进去执行的是清理该接口产物的删除动作，
             // 与页面的待删除项保持一致（整组删除时组内接口同样视为删除）。
             const deleted = isDeletedStatus(endpoint.changeStatus) || isDeletedStatus(contract.changeStatus)
-            const view = currentArtifactStatus?.target.apiContractId === apiContractId &&
-              currentArtifactStatus.target.endpointId === endpointId ? currentArtifactStatus : undefined
+            const view = artifactStatuses?.get(developmentTargetKey({ apiContractId, endpointId }))
             const progress = developmentArtifacts?.endpoints[apiContractId]?.[endpointId]
             const name = endpoint.name || displayPath
             const artifact = outlineArtifact({
               status: deleted ? 'deleted' : endpoint.changeStatus,
-              progress: view ? view.progress : progress, flow: view?.flow, runtime: view?.runtime,
+              progress, ...view,
               currentBranch, artifactBranch: progress?.completedBranchName
             })
             return (

@@ -291,7 +291,8 @@ test('独立请求把实际失败原因和步骤交回调用方，避免失败�
       await assert.rejects(controller.retry({ pageId: 'orders', action: 'continue_build' }, '订单'),
         (error: unknown) => error === failure)
     })
-    assert.equal(controller.state?.error, failure.message)
+    assert.equal(controller.state?.issue?.message, failure.message)
+    assert.equal(controller.state?.issue?.stage, 'build')
     assert.equal(controller.state?.running, false)
     assert.equal(controller.state?.stage, 'build')
   } finally {

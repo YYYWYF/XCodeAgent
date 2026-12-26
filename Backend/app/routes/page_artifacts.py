@@ -1,15 +1,16 @@
 """开发概览读取、前置映射检测与放弃待确认计划的独立 AG-UI 入口。"""
 
 import asyncio
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Header
 from fastapi.responses import StreamingResponse
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.protocols.ag_ui_action_stream import AgUiActionResult, build_ag_ui_action_stream
 from app.services.page_artifact_overview import page_artifact_overview
 from app.services.endpoint_artifact_overview import endpoint_artifact_overview
+from app.services.development_outline import development_outline
 from app.services.page_development_request import ArtifactDevelopmentTarget
 
 page_artifacts_router = APIRouter(prefix="/page-artifacts", tags=["page-artifacts"])
@@ -23,9 +24,21 @@ class PageArtifactRead(ArtifactDevelopmentTarget):
     draftDigest: str | None = None
 
 
+class OutlineRead(BaseModel):
+    """目录读取只接受工作区，不能由选中项限定范围或传入状态。"""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["outline"]
+    workspaceRoot: str = Field(min_length=1, max_length=4096)
+
+
+_read = TypeAdapter(Annotated[PageArtifactRead | OutlineRead, Field(discriminator="action")])
+
+
 def page_artifacts_capabilities() -> dict[str, Any]:
     """公布页面/API 概览、明确检测与放弃动作的当前合同。"""
-    return {"endpoint": "/page-artifacts/run", "transport": "ag-ui-sse", "actions": ["get", "abandon", "check_prerequisites"],
+    return {"endpoint": "/page-artifacts/run", "transport": "ag-ui-sse",
+            "actions": ["get", "outline", "abandon", "check_prerequisites"],
+            "outlineItemFields": ["target", "flow"],
             "customEventName": "page-artifact", "stateSnapshotKey": "pageArtifact",
             "targets": ["page", "endpoint"], "pageAcceptanceCriteriaFields": ["id", "title"],
             "endpointContractSummaryField": "overview.endpoint.contractSummary",
@@ -41,7 +54,10 @@ async def run_page_artifact(payload: dict[str, Any] = Body(...), accept: str | N
     async def operation() -> AgUiActionResult:
         """在线程池读取当前事实，避免磁盘查询阻塞其他工作流。"""
         forwarded = payload.get("forwardedProps")
-        request = PageArtifactRead.model_validate(forwarded.get("pageArtifact") if isinstance(forwarded, dict) else None)
+        request = _read.validate_python(forwarded.get("pageArtifact") if isinstance(forwarded, dict) else None)
+        if isinstance(request, OutlineRead):
+            items = await asyncio.to_thread(development_outline, request.workspaceRoot)
+            return AgUiActionResult(data={"items": items}, message="已读取开发目录进度。")
         if request.action == "abandon":
             from app.services.page_development_request import page_development_inputs
             await asyncio.to_thread(page_development_inputs, request.workspaceRoot,

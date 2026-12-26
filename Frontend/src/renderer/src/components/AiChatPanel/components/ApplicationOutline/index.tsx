@@ -25,7 +25,7 @@ import CatalogReadNotice from './CatalogReadNotice'
 import DocumentOutline from './DocumentOutline'
 import type { ArtifactDocumentKey } from './artifactDocuments'
 import { developmentCompletedCount } from '../../../../developmentArtifacts'
-import type { WorkbenchArtifactView } from './workbenchArtifactBadge'
+import type { ArtifactStatuses } from './workbenchArtifactBadge'
 import {
   collectVisibleKeys,
   containsMenuKey,
@@ -46,7 +46,7 @@ export type ApplicationOutlineProps = {
   planningCatalogStatus?: import('../../../../typings').PlanningCatalogStatus
   onPlanningCatalogRetry?: () => void
   developmentArtifacts?: DevelopmentArtifacts
-  currentArtifactStatus?: WorkbenchArtifactView
+  artifactStatuses?: ArtifactStatuses
   /** 当前迭代的分支名（= 版本号），用于标注产物归属。 */
   currentBranch?: string
   apiContracts: DevelopmentPlanningApiContract[]
@@ -77,7 +77,7 @@ export default function ApplicationOutline({
   planningCatalogStatus,
   onPlanningCatalogRetry,
   developmentArtifacts,
-  currentArtifactStatus,
+  artifactStatuses,
   currentBranch,
   apiContracts = [],
   entities = [],
@@ -226,7 +226,7 @@ export default function ApplicationOutline({
                       <OutlineRow
                         currentBranch={currentBranch}
                         progressByPage={developmentArtifacts?.pages}
-                        currentArtifactStatus={currentArtifactStatus}
+                        artifactStatuses={artifactStatuses}
                         disabled={outlineLocked}
                         item={item}
                         key={item.key}
@@ -281,7 +281,7 @@ export default function ApplicationOutline({
                       }
                       currentBranch={currentBranch}
                       developmentArtifacts={developmentArtifacts}
-                      currentArtifactStatus={currentArtifactStatus}
+                      artifactStatuses={artifactStatuses}
                       expanded={!collapsedApiContractIds.has(contract.id)}
                       onToggle={() => handleApiContractToggle(contract.id)}
                       onSelect={onApiEndpointSelect}

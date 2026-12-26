@@ -3,7 +3,7 @@ import {
   ApiOutlined, ArrowUpOutlined, CodeOutlined, FileTextOutlined, PlayCircleOutlined,
   RightOutlined, SafetyOutlined, SwapOutlined
 } from '@ant-design/icons'
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useState, type ReactElement } from 'react'
 import type { PageDevelopmentRequest, PageDevelopmentRuntime } from '../../../../service/pageArtifacts'
 import { cx } from '../../../../utils'
 import { useEndpointArtifactOverview } from '../../hooks/usePageArtifactOverview'
@@ -12,7 +12,6 @@ import type { EndpointRecoveryReporter } from '../../hooks/useEndpointDesignReco
 import { endpointDesignSummary } from '../EndpointDesignResult/endpointDesignResultModel'
 import { authenticationLabel } from '../DocPanel/TechnicalPlanDocPanelData'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
-import type { WorkbenchArtifactView } from '../ApplicationOutline/workbenchArtifactBadge'
 import PageDevelopmentFlow from './PageDevelopmentFlow'
 import PageModificationEntry from './PageModificationEntry'
 import EndpointContract from './EndpointContract'
@@ -31,7 +30,7 @@ type Props = {
   mappingRefreshKey?: number
   catalogLoading?: boolean
   changeStatus?: WorkbenchChangeStatus
-  onStatusChange?: (view: WorkbenchArtifactView) => void
+  onPrerequisitesChecked?: () => void
   runtime?: PageDevelopmentRuntime
   onStopDevelopment?: (runId?: string) => Promise<boolean>
   stoppingDevelopment?: boolean
@@ -53,7 +52,7 @@ type Props = {
 
 /** 展示接口功能、开发步骤、任务和关联文件，并提供打开右侧映射面板的入口。 */
 export default function EndpointArtifactOverview({
-  workspaceRoot, target, refreshKey, mappingRefreshKey, catalogLoading, changeStatus, onStatusChange,
+  workspaceRoot, target, refreshKey, mappingRefreshKey, catalogLoading, changeStatus, onPrerequisitesChecked,
   runtime, disabledReason, modificationDisabledReason, generationDetailsDisabledReason,
   onStopDevelopment, stoppingDevelopment,
   onUnitTestDecisionVisibilityChange, onRecovery, onAction, onConfirmPlan,
@@ -65,15 +64,7 @@ export default function EndpointArtifactOverview({
   const [showContract, setShowContract] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [actionError, setActionError] = useState<DevelopmentIssue>()
-  const statusReporter = useRef(onStatusChange)
-  statusReporter.current = onStatusChange
-  // 同一份徽标状态同时用于接口标题和目录，不改变实际操作。
   const badgeFlow = useMemo(() => developmentBadgeFlow(overview?.flow, actionError), [overview?.flow, actionError])
-  useEffect(() => {
-    // 完整接口身份隔离同名 Endpoint。
-    if (overview) statusReporter.current?.({ target: { apiContractId: target.apiContractId, endpointId: target.endpointId },
-      progress: overview.progress, flow: badgeFlow })
-  }, [overview, target.apiContractId, target.endpointId, badgeFlow])
   useEffect(() => {
     // 已有正文时刷新失败只短暂提示；同一错误持续期间不重复弹出。
     if (overview && error) message.error(error)
@@ -128,6 +119,7 @@ export default function EndpointArtifactOverview({
   const checkAndGenerate = async (): Promise<boolean> => {
     const checked = await checkPrerequisites()
     if (!checked) return false
+    onPrerequisitesChecked?.()
     const next = checked.flow
     if (checked.progress?.prerequisiteStatus !== 'passed' || next?.stage !== 'planning' ||
       !next.action || !['generate', 'continue_generation', 'regenerate', 'redevelop'].includes(next.action)) return true
