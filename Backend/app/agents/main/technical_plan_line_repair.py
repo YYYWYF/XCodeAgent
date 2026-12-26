@@ -89,7 +89,7 @@ def _facts(text: str, targets: list[Line], product: dict, context: dict) -> str:
     return json.dumps(facts, ensure_ascii=False)[:2500] if facts else ""
 
 
-def _prompt(text: str, targets: list[Line], duplicate: bool, reason: str, facts: str, feedback: str) -> str:
+def line_repair_prompt(text: str, targets: list[Line], duplicate: bool, reason: str, facts: str, feedback: str = "") -> str:
     """只发送表头、诊断、已定位行和必要的业务上下文。"""
     lines = text.splitlines()
     blocks = []
@@ -187,7 +187,7 @@ def repair_lines(text: str, issue: ValueError, *, check: Callable[[str], dict], 
             reason = str(detail)
         else:
             reason = str(detail).split("；")[0]
-        prompt = _prompt(text, targets, duplicate, reason, _facts(text, targets, product, context), feedback)
+        prompt = line_repair_prompt(text, targets, duplicate, reason, _facts(text, targets, product, context), feedback)
         with run_worker():
             try:
                 with planning_step("repair", f"{label}第 {numbers} 行（{attempt+1}/{attempts}）"):

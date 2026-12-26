@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 from hashlib import sha256
 
+from app.agents.main.technical_plan_line_errors import RowIssue, TableIssue
 from app.services.frontend_only_contract_rules import (
     default_frontend_base_path,
     expected_external_spec,
@@ -43,16 +44,31 @@ def validate_group(group: dict, name: str, login: bool, *, expected_external: di
     if not isinstance(endpoints, list) or len(endpoints) != 1 or not isinstance(endpoints[0], dict):
         raise ValueError(f"「{name}」需要且仅允许一个接口，请重新生成。")
     if endpoints[0].get("name") != name:
-        raise ValueError(f"生成的接口名称「{endpoints[0].get('name', '')}」与清单「{name}」不一致。")
+        raise RowIssue(f"生成的接口名称「{endpoints[0].get('name', '')}」与清单「{name}」不一致。",
+                       {"接口": endpoints[0]["id"]}, title="接口 " + group["id"])
     if not all(group.get(k) for k in ("id", "name", "base_path")):
         raise ValueError("接口分组缺少标识、名称或路径前缀。")
     group = {**group, "entity_ids": []}
-    result = validate_contract({"api_contracts": [group]}, {"entities": []}, group)
+    try:
+        result = validate_contract({"api_contracts": [group]}, {"entities": []}, group)
+    except ValueError as exc:
+        # 缺定义时应补数据类型表，不能通过删掉请求或响应引用来消除错误。
+        from app.services.api_contract_validation import _collect_schema_refs
+        from app.services.api_schema_refs import body_type_name, resolve_body_schema
+
+        refs = [endpoints[0].get(key) for key in ("request_schema_ref", "response_schema_ref")]
+        missing = {body_type_name(ref) for ref in [*refs, *_collect_schema_refs(group)]
+                   if ref and resolve_body_schema(group["schemas"], ref) is None}
+        if missing:
+            raise TableIssue(f"{exc} 请补齐类型 {'、'.join(sorted(missing))}，保留所有已有定义。",
+                             "数据类型 " + group["id"], columns="所属对象 字段 类型 必填 可空 说明", append=True) from exc
+        raise
     ep = result["endpoints"][0]
     if not login and (result["authentication"]["required"] or ep["authentication"]["required"]):
         raise ValueError("应用未开启登录，请修改契约鉴权。")
     if not ep["id"].startswith(result["id"] + ".") or not (ep["path"] + "/").startswith(result["base_path"].rstrip("/") + "/"):
-        raise ValueError("接口标识或路径超出分组范围。")
+        raise RowIssue(f"接口标识或路径超出分组范围。分组为 {result['id']}，路径前缀为 {result['base_path']}。",
+                       {"接口": ep["id"]}, title="接口 " + result["id"])
     if expected_external is not None:
         validate_frontend_only_external_contract(result, expected_external)
     return result
@@ -82,19 +98,22 @@ def merge_groups(contracts: dict) -> list:
         route = (ep["method"], re.sub(r"\{[^}]+\}", "{}", ep["path"]).rstrip("/"))
         # 工作区按接口 ID 存文件，大小写不同的同名文件在 Windows 上可能互相覆盖。
         if route in routes or ep["id"].casefold() in ids:
-            raise ValueError(f"「{ep['name']}」与其他接口的标识或路由重复，请修改。")
+            raise RowIssue(f"「{ep['name']}」与其他接口的标识或路由重复，请修改。",
+                           {"接口": ep["id"]}, title="接口 " + group["id"])
         routes.add(route)
         ids.add(ep["id"].casefold())
         gid = group["id"]
         target = groups.setdefault(gid, {**deepcopy(group), "endpoints": [], "schemas": {}})
         if (prefixes.setdefault(group["base_path"], gid) != gid or
                 any(target[k] != group[k] for k in ("base_path", "name", "authentication"))):
-            raise ValueError(f"「{ep['name']}」与其他契约分组冲突，请复用已有分组标识、名称、路径和鉴权。")
+            raise RowIssue(f"「{ep['name']}」与其他契约分组冲突，请复用已有分组标识、名称、路径和鉴权。",
+                           {"标识": gid}, title="接口分组")
         target["endpoints"].append(deepcopy(ep))
         for key, schema in group["schemas"].items():
             existing = target["schemas"].setdefault(key, schema)
             if existing != schema and _schema_structure(existing) != _schema_structure(schema):
-                raise ValueError(f"「{ep['name']}」分组内类型 {key} 与已有定义冲突，请修改类型名称或复用原定义。")
+                raise RowIssue(f"「{ep['name']}」分组内类型 {key} 与已有定义冲突，请修改类型名称或复用原定义。",
+                               {"所属对象": key}, title="数据类型 " + gid)
     return list(groups.values())
 
 
@@ -178,21 +197,30 @@ def _set_runiu_route(group: dict, page_slug: str, existing_groups: tuple | list)
     endpoint.update(id=identifier, method="POST", path=path)
 
 
-def _set_runiu_response(group: dict) -> None:
-    """保留请求使用的类型，以空业务响应体和固定错误码描述统一 HTTP 响应。"""
+def _referenced_schemas(group: dict, *, include_response: bool) -> dict:
+    """从参数和报文的根类型出发，收集当前接口直接及间接使用的定义。"""
     from app.services.api_contract_validation import _collect_schema_refs
+    from app.services.api_schema_refs import body_type_name
 
     endpoint = group["endpoints"][0]
     schemas = group["schemas"]
-    request_ref = (endpoint.get("request_schema_ref") or "").removesuffix("[]")
-    pending = [request_ref, *_collect_schema_refs({"parameters": endpoint["parameters"]})]
+    pending = [body_type_name(endpoint.get("request_schema_ref") or ""),
+               *_collect_schema_refs({"parameters": endpoint["parameters"]})]
+    if include_response:
+        pending.append(body_type_name(endpoint.get("response_schema_ref") or ""))
     used = {}
     while pending:
         name = pending.pop()
         if name in schemas and name not in used:
             used[name] = schemas[name]
             pending.extend(_collect_schema_refs(schemas[name]))
-    group["schemas"] = used
+    return used
+
+
+def _set_runiu_response(group: dict) -> None:
+    """保留请求使用的类型，以空业务响应体和固定错误码描述统一 HTTP 响应。"""
+    endpoint = group["endpoints"][0]
+    group["schemas"] = _referenced_schemas(group, include_response=False)
     summary = endpoint["summary"].strip()
     if RUNIU_RESPONSE_NOTE not in summary:
         summary = f"{summary} {RUNIU_RESPONSE_NOTE}".strip()
@@ -302,7 +330,7 @@ def _endpoint_authorization_context(state: dict, items: list[dict], *, authoriza
 
 def preview(state: dict, request, config: dict) -> dict:
     """按当前接口场景生成可审阅的结构化契约，问题和草稿均不写入线程。"""
-    from app.agents.main.planning_contract_prompt import contract_prompt
+    from app.agents.main.planning_contract_prompt import contract_prompt, contract_repair_context
     from app.agents.main.planning_output_repair import generate_checked
     from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
 
@@ -417,6 +445,11 @@ def preview(state: dict, request, config: dict) -> dict:
                     requires_login=requires_login,
                     expected_external=expected_external,
                 )
+        if retry:
+            group = record["group"]
+            unrelated = group["schemas"].keys() - _referenced_schemas(group, include_response=True).keys()
+            if unrelated:
+                raise ValueError("修复稿包含当前接口未引用的类型：" + "、".join(sorted(unrelated)))
         check_inferred(record["group"], inferred)
         if runiu:
             group = record["group"]
@@ -431,7 +464,8 @@ def preview(state: dict, request, config: dict) -> dict:
             record["changes"] = changes
         return {"contract": record, "source": source}
 
-    return generate_checked(prompt, check)
+    return generate_checked(prompt, check,
+                            context=lambda raw: contract_repair_context(context, raw, frontend_only=frontend_only))
 
 
 def confirm_one(state: dict, data: dict, answer: dict) -> dict:

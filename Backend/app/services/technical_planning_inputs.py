@@ -180,6 +180,15 @@ def _item_requires_authorization(
     return False
 
 
+class InventoryFieldError(ValueError):
+    """只在校验本次清单时记录出错条目及字段，不改变清单的存储格式。"""
+
+    def __init__(self, message: str, index: int, field: str):
+        """位置对应原始 items，不能用可能重复的页面或接口名称代替。"""
+        super().__init__(message)
+        self.index, self.field = index, field
+
+
 def inventory(
     state: dict,
     items: list,
@@ -197,12 +206,13 @@ def inventory(
     used = set()
     names, purposes, access = set(), {}, {}
     rows = Inventory(items=items).model_dump()["items"]
-    for row in rows:
+    for index, row in enumerate(rows):
         key = (row["pageId"], row["name"])
         if row["pageId"] not in pages or key in names:
-            raise ValueError(f"请检查「{row['name']}」的页面归属或重复名称。")
+            field = "pageId" if row["pageId"] not in pages else "name"
+            raise InventoryFieldError(f"请检查「{row['name']}」的页面归属或重复名称。", index, field)
         if purposes.setdefault(row["name"], row["purpose"]) != row["purpose"]:
-            raise ValueError(f"「{row['name']}」在不同页面用途不一致，请区分接口名称。")
+            raise InventoryFieldError(f"「{row['name']}」在不同页面用途不一致，请区分接口名称。", index, "name")
         controlled = authorization_enabled and _item_requires_authorization(row, restricted_pages, restricted_actions)
         if not login_enabled and row["requiresLogin"] is None:
             row["requiresLogin"] = False
@@ -221,7 +231,7 @@ def inventory(
         for binding in row["bindings"]:
             slot = (row["pageId"], binding["actionId"], binding["stepId"])
             if slot not in slots or slot in used:
-                raise ValueError(f"「{row['name']}」引用了无效或重复的页面操作。")
+                raise InventoryFieldError(f"「{row['name']}」引用了无效或重复的页面操作。", index, "bindings")
             used.add(slot)
     return rows
 

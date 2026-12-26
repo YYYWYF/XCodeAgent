@@ -1,4 +1,5 @@
 """用真实清单校验检查分步规划的纠错次数和中止边界。"""
+import json
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -23,14 +24,29 @@ class PlanningOutputRepairTests(TestCase):
                            (self.valid.replace("orders", "invalid"), "页面归属")]:
             with self.subTest(error=error):
                 self.ask.reset_mock()
-                self.ask.side_effect = [raw, self.valid]
+                self.ask.side_effect = [raw, '{"pageId":"orders"}' if error == "页面归属" else self.valid]
                 rows = suggest_inventory(self.state, [], "保留编号")
                 self.assertEqual(rows[0]["pageId"], "orders")
                 self.assertEqual(self.ask.call_count, 2 if error else 1)
                 if error:
                     prompt = self.ask.call_args.args[0]
-                    for fragment in (raw, error, "保留编号"):
+                    for fragment in ("invalid" if error == "页面归属" else raw, error, "保留编号"):
                         self.assertIn(fragment, prompt)
+
+    def test_inventory_repairs_only_selected_field(self):
+        """同页多个接口精确定位，缺字段可补，越权改名、整份重写和二次错误都拒绝。"""
+        first = json.loads(self.valid)["items"][0]
+        second = {"pageId": "orders", "name": "保存订单"}
+        raw = json.dumps({"items": [first, second]})
+        self.ask.side_effect = [raw, '{"purpose":"保存修改"}']
+        rows = suggest_inventory(self.state, [], "")
+        self.assertEqual([(r["name"], r["purpose"]) for r in rows], [("查订单", "按编号查询"), ("保存订单", "保存修改")])
+        for answer in (self.valid, '{"purpose":"保存修改","name":"删除订单"}', '{"purpose":""}'):
+            with self.subTest(answer=answer), self.assertRaises(ValueError):
+                self.ask.reset_mock()
+                self.ask.side_effect = [raw, answer]
+                suggest_inventory(self.state, [], "")
+            self.assertEqual(self.ask.call_count, 2)
 
     def test_stop_on_second_error_or_model_failure(self):
         """模型中断不算内容错误，二次校验仍失败时返回最新诊断。"""

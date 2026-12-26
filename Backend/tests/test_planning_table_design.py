@@ -64,7 +64,7 @@ class TableDesignTests(TestCase):
             """第一次写错接口名，收到校验信息后按原名返回。"""
             self.assertIn("order_code", read_table_structure("T1"))
             if "接口使用关系须按原名" in prompt:
-                return REUSE
+                return REUSE.splitlines()[-1]
             return REUSE.replace("读取订单", "其他接口")
 
         self.agent.side_effect = design
@@ -72,6 +72,25 @@ class TableDesignTests(TestCase):
         self.assertEqual(response["tableUsage"], [{"target": "读取订单", "tables": ["app_orders"]}])
         self.assertEqual(self.agent.call_count, 2)
         self.columns.assert_called_once()
+
+    def test_repair_one_column_preserves_other_rows(self):
+        """字段行按实际位置替换，未涉及的表、主键、接口关系和 CRLF 保持不变。"""
+        self.request.source = {"kind": "table"}
+        markdown = (REUSE.replace("复用表", "新建表") + """
+
+## 字段 app_orders
+| 字段 | 名称 | 类型 | 非空 | 主键 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| code | 编号 | text | 是 | 是 | 订单唯一编码 |
+| status | 状态 | enum | 是 | 否 | 已支付、待支付 |""").replace("\n", "\r\n")
+        for old, wrong, index in (("| enum |", "| wrong |", -1), ("| 是 | 是 |", "| 否 | 是 |", -2)):
+            with self.subTest(index=index):
+                self.agent.reset_mock()
+                self.agent.side_effect = [markdown.replace(old, wrong), markdown.splitlines()[index]]
+                result = table_action(self.state, self.request, {})
+                self.assertEqual(result["proposal"]["markdown"], markdown)
+                self.assertEqual(self.agent.call_count, 2)
+                self.assertNotIn(markdown.splitlines()[-3-index], self.agent.call_args.args[2])
 
     def test_questions_and_unknown_relations(self):
         """追问使用业务名称，拒绝没有实际字段依据的关联。"""

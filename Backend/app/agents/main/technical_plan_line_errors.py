@@ -12,6 +12,15 @@ class PlanRow(dict):
         self.number = number
 
 
+class TableIssue(ValueError):
+    """保存已知的章节边界，缺表时附上预期表头，供局部修复定位。"""
+
+    def __init__(self, message: str, title: str, *, columns: str = "", append: bool = False):
+        """只在诊断中携带位置，不把错误信息写入正文。"""
+        super().__init__(message)
+        self.title, self.columns, self.append = title, columns, append
+
+
 class PlanLineError(ValueError):
     """限定当前诊断可以修改的原文行，非连续冲突不能扩大为整个区间。"""
 

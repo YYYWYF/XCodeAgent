@@ -71,6 +71,21 @@ def resource_markdown(resources: list, *, suggest_names: bool = True) -> str:
     return "\n\n".join(sections)
 
 
+def contract_repair_context(context: dict, raw: str, *, frontend_only: bool) -> str:
+    """修复时只展示当前接口引用的类型，避免把整组其他接口的数据类型复制进单份契约。"""
+    from app.agents.main.technical_plan_locations import line_index
+    from app.services.api_schema_refs import body_type_name
+
+    names = {body_type_name(row.cells[key]) for row in line_index(raw)
+             for key in ("请求体", "响应体", "所属对象", "类型") if row.cells.get(key)}
+    directory = [{**g, "schemas": {k: v for k, v in g["schemas"].items() if k in names}}
+                 for g in context["directory"]]
+    return ("只定义当前接口直接或间接引用的类型。沿用本稿已经写明的接口字段名，不按数据库列名重新命名。"
+            "已有契约只供核对。必填、可空列只填是或否，"
+            "说明写入说明列。\n" + _TYPE_RULES + "\n"
+            + contract_context({**context, "directory": directory}, frontend_only=frontend_only))
+
+
 def contract_context(context: dict, *, frontend_only: bool = False) -> str:
     """仅追加本次存在的表设计、编排规则、已确认目录和修改依据。"""
     sections = [
@@ -144,6 +159,13 @@ _DIRECT = """## 纯前端直连
 - 外部 API 未提供错误响应结构、HTTP 状态码、业务错误码或失败提示信息时属于正常情况，严禁将其当作数据缺口（gaps）或待澄清问题（questions）；接口表「错误码」列留空即可（仅上游明确声明时填写），不得虚构错误响应字段。
 - 仅当上游确实缺少核心业务请求参数或核心成功响应字段、无法满足业务展示或提交需求时，才返回缺口。"""
 
+_TYPE_RULES = (
+    "类型用 string、integer、number、boolean 或本组类型名，数组加 []。对象逐行定义字段，嵌套对象独立命名。"
+    "标量根类型的字段填 —。响应专用字段的必填填否，共用类型以请求约束为准。"
+    "允许追加枚举值、最小值、最大值、最小长度、最大长度、最少项、最多项、默认值、格式列。枚举值用逗号分隔，日期时间格式写 date-time。"
+    "表头、分隔行和数据行列数一致。"
+)
+
 _OUTPUT = "\n\n".join([
     "# 输出协议\n信息足够时只输出 Markdown，从「## 接口分组」开始。"
     "将 <分组标识> 替换为实际标识。无请求参数或类型时省略对应章节。",
@@ -153,10 +175,7 @@ _OUTPUT = "\n\n".join([
     table_format("请求参数 <分组标识>", "接口 位置 参数 类型 必填 可空 说明"),
     "参数位置为 path、query 或 header。接口填写完整标识。",
     table_format("数据类型 <分组标识>", "所属对象 字段 类型 必填 可空 说明"),
-    "类型用 string、integer、number、boolean 或本组类型名，数组加 []。对象逐行定义字段，嵌套对象独立命名。"
-    "标量根类型的字段填 —。响应专用字段的必填填否，共用类型以请求约束为准。"
-    "允许追加枚举值、最小值、最大值、最小长度、最大长度、最少项、最多项、默认值、格式列。枚举值用逗号分隔，日期时间格式写 date-time。"
-    "表头、分隔行和数据行列数一致。",
+    _TYPE_RULES,
     "需要核对时只输出下列结构的 JSON，省略空数组，不附 Markdown 契约。\n"
     '{"gaps":[{"requirement":"需求","reason":"缺口","suggestion":"补充方式","fields":["fieldName"]}],'
     '"questions":[{"question":"待确认事项","evidence":"现有依据","options":[],"multiple":false}]}',

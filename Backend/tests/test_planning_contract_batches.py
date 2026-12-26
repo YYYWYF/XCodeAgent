@@ -105,15 +105,47 @@ class ContractBatchTests(TestCase):
         record = self.generate(self.state, self.config, target, self.source, match_only=False,
                                drafts={}, feedback="")["contract"]
         raw = record["markdown"].replace(target, "错误名称")
+        line = next(line for line in record["markdown"].splitlines() if target in line)
         with patch("app.agents.main.planner.Settings.from_env"), patch(
-            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[raw, record["markdown"]]
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[raw, line]
         ) as ai:
             entry = self.action("contract", target=target, source=self.source, saveDraft=True)["entries"][target]
         self.assertEqual(ai.call_count, 2)
         self.assertIn("与清单", ai.call_args.args[0])
-        self.assertIn(raw, ai.call_args.args[0])
+        self.assertNotIn(raw, ai.call_args.args[0])
+        self.assertEqual(entry["contract"]["markdown"], record["markdown"])
         self.assertEqual(entry["status"], "ready")
         self.assertNotIn(target, read_planning_inputs(self.workspace).get("contracts", {}))
+
+    def test_repair_limits_heading_and_broken_section(self):
+        """错误标题只替换标题行，列数不齐的表格只替换本节，不能提交整篇。"""
+        target = self.names[0]
+        text = self.generate(self.state, self.config, target, self.source, match_only=False,
+                             drafts={}, feedback="")["contract"]["markdown"]
+        prefix, table = text.split("## 数据类型 todo\n")
+        broken = prefix + "## 数据类型 todo\n" + table.replace("| --- | --- |", "| --- |", 1)
+        wrong = text.replace("## 接口 todo", "## 接口 <todo>")
+        args = dict(target=target, source=self.source, saveDraft=True)
+        for raw, reply in ((wrong, "## 接口 todo"), (broken, table)):
+            with patch("app.agents.main.planner.Settings.from_env"), patch(
+                "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[raw, reply]
+            ) as ai:
+                entry = self.action("contract", **args)["entries"][target]
+                self.assertEqual(entry["contract"]["markdown"], text)
+                self.assertEqual(ai.call_count, 2)
+                args["draftId"] = entry["draftId"]
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[wrong, text]
+        ) as ai, self.assertRaisesRegex(ValueError, "局部修复未通过"):
+            self.action("contract", **args)
+        self.assertEqual(ai.call_count, 2)
+        self.assertEqual(self.action()["entries"][target]["draftId"], args["draftId"])
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            side_effect=[broken, table + "\n| Extra | name | string | 否 | 否 | |"]
+        ) as ai, self.assertRaisesRegex(ValueError, "未引用的类型"):
+            self.action("contract", **args)
+        self.assertEqual(ai.call_count, 2)
 
     def test_reused_type_in_preview_and_repair(self):
         """重试仍须独立定义类型，字段顺序和普通说明不同不影响合并或原文保存。"""
@@ -130,7 +162,8 @@ class ContractBatchTests(TestCase):
             texts[name] = render_single_contract(group)
         missing = texts[d].split("## 数据类型")[0]
         with patch("app.agents.main.planner.Settings.from_env"), patch(
-            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[texts[a], missing, texts[d]]
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            side_effect=[texts[a], missing, texts[d].split("## 数据类型 todo")[1].strip()]
         ) as ai:
             for name in (a, d):
                 self.action("contract", target=name, source=self.source, saveDraft=True)

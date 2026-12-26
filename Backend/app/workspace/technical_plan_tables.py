@@ -7,7 +7,7 @@ import re
 
 from markdown_it.tree import SyntaxTreeNode
 
-from app.agents.main.technical_plan_line_errors import PlanLineError, PlanRow, at_row, unique_rows
+from app.agents.main.technical_plan_line_errors import PlanLineError, PlanRow, TableIssue, at_row, unique_rows
 from app.agents.main.technical_plan_markdown_fields import (
     field_schema, flag, section_title, source_blocks, structure_label, table_note, table_rows,
 )
@@ -122,12 +122,17 @@ class Tables:
         self.current = title
         if title not in self.pending:
             if required:
-                raise ValueError(f"缺少「{title}」表格。")
+                raise TableIssue(f"缺少「{title}」表格。", title, columns=columns)
             return []
-        node = _section_table(title, self.pending.pop(title), self.offset, entity_name)
-        if node is None:
-            return []
-        rows = table_rows(node, self.lines, set(columns.split()), set(optional), offset=self.offset, row_errors=row_errors)
+        try:
+            node = _section_table(title, self.pending.pop(title), self.offset, entity_name)
+            if node is None:
+                return []
+            rows = table_rows(node, self.lines, set(columns.split()), set(optional), offset=self.offset, row_errors=row_errors)
+        except PlanLineError:
+            raise
+        except ValueError as exc:
+            raise TableIssue(str(exc), title, columns=columns) from exc
         return [PlanRow({k: html.unescape(v) for k, v in row.items()}, row.number) for row in rows]
 
     def finish(self) -> None:

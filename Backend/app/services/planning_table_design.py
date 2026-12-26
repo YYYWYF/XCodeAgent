@@ -5,10 +5,11 @@ from typing import Literal
 
 from pydantic import Field
 
-from app.agents.main.planning_table_prompt import DESIGN_RULES, design_prompt, table_structure
+from app.agents.main.planning_table_prompt import DESIGN_CONSTRAINTS, DESIGN_RULES, design_prompt, table_structure
+from app.agents.main.technical_plan_line_errors import RowIssue, TableIssue, at_row, unique_rows
 from app.services.planning_source_matching import _Candidate, _resource_copy, _shortlist
 from app.services.data_sources import public_catalog
-from app.services.planning_tables import Change, physical_type, validate_design
+from app.services.planning_tables import Change, Column, physical_type, validate_design
 from app.services.technical_planning_inputs import InputModel, Resource, SourceUnavailable, evidence
 from app.services.markdown_fence import unwrap_markdown
 from app.workspace.technical_plan_tables import Tables, flag
@@ -51,29 +52,34 @@ def parse_design(markdown: str) -> Proposal | str:
     entries = doc.rows("数据表", "表名 名称 操作 说明", required=True)
     operations = {}
     changes = []
-    for row in entries:
+    for row in unique_rows(entries, "表名"):
         name, action = row["表名"], row["操作"]
-        if not name or name in operations or action not in {"新建表", "新增字段", "复用表"}:
-            raise ValueError("表名重复、缺失或操作无效，请重新设计。")
+        if action not in {"新建表", "新增字段", "复用表"}:
+            raise RowIssue("操作限新建表、新增字段或复用表。", {"表名": name}, title="数据表")
         operations[name] = action
         if action == "复用表":
             continue
         fields = []
-        for col in doc.rows("字段 " + name, "字段 名称 类型 非空 主键 说明", required=True):
-            enum = col["类型"] == "enum"
-            values = [value.strip() for value in col["说明"].split("、")] if enum else []
-            fields.append({"name": col["字段"], "label": col["名称"], "type": col["类型"],
-                           "required": flag(col["非空"], "非空"), "primaryKey": flag(col["主键"], "主键"),
-                           "enumValues": values, "description": "" if enum else col["说明"]})
-        changes.append(Change(table=name, name=row["名称"], description=row["说明"], fields=fields))
-    relations = [Relation(fromTable=r["来源表"], fromColumn=r["来源字段"], toTable=r["关联表"],
-                          toColumn=r["关联字段"], cardinality=r["关系"])
-                 for r in doc.rows("表关联关系", "来源表 来源字段 关联表 关联字段 关系")]
+        columns = doc.rows("字段 " + name, "字段 名称 类型 非空 主键 说明", required=True)
+        for col in unique_rows(columns, "字段"):
+            with at_row(col):
+                enum = col["类型"] == "enum"
+                values = [value.strip() for value in col["说明"].split("、")] if enum else []
+                fields.append(Column(name=col["字段"], label=col["名称"], type=col["类型"],
+                                     required=flag(col["非空"], "非空"), primaryKey=flag(col["主键"], "主键"),
+                                     enumValues=values, description="" if enum else col["说明"]))
+        with at_row(row):
+            changes.append(Change(table=name, name=row["名称"], description=row["说明"], fields=fields))
+    relations = []
+    for r in doc.rows("表关联关系", "来源表 来源字段 关联表 关联字段 关系"):
+        with at_row(r):
+            relations.append(Relation(fromTable=r["来源表"], fromColumn=r["来源字段"], toTable=r["关联表"],
+                                      toColumn=r["关联字段"], cardinality=r["关系"]))
     usage = [{"target": r["接口"], "tables": [v.strip() for v in r["使用表"].replace("，", ",").split(",")]}
              for r in doc.rows("接口使用关系", "接口 使用表", required=True)]
     doc.finish()
     if {name for row in usage for name in row["tables"]} != set(operations):
-        raise ValueError("接口使用关系与数据表清单不一致。")
+        raise TableIssue(f"接口使用关系与数据表清单不一致。所用表应为 {'、'.join(operations)}。", "接口使用关系")
     return Proposal(changes=changes, usage=usage, relations=relations, operations=operations, markdown=markdown)
 
 
@@ -100,12 +106,13 @@ def _validate_relations(proposal, inspected):
     for change in proposal.changes:
         columns.setdefault(change.table, {}).update({c.name: None for c in change.fields})
     for link in proposal.relations:
+        identity = {"来源表": link.fromTable, "来源字段": link.fromColumn, "关联表": link.toTable, "关联字段": link.toColumn}
         if (link.fromColumn not in columns.get(link.fromTable, ())
                 or link.toColumn not in columns.get(link.toTable, ())):
-            raise ValueError("表关联引用了未核对的列，请重新设计。")
+            raise RowIssue("表关联引用了未核对的列，请重新设计。", identity, title="表关联关系")
         left, right = columns[link.fromTable][link.fromColumn], columns[link.toTable][link.toColumn]
         if left and right and left != right:
-            raise ValueError("已有表的关联字段类型不一致，请核对关联。")
+            raise RowIssue("已有表的关联字段类型不一致，请核对关联。", identity, title="表关联关系")
 
 
 def propose_tables(workspace, data, database, item, targets, resources, sections, feedback):
@@ -140,8 +147,12 @@ def propose_tables(workspace, data, database, item, targets, resources, sections
             return results[ref]
 
     def invoke(prompt: str) -> str:
-        """纠错沿用同一目录、读取缓存和次数上限。"""
+        """首次设计使用完整方案协议。"""
         return run_structure_agent("planning-table-design", DESIGN_RULES, prompt, read_table_structure)
+
+    def repair_invoke(prompt: str) -> str:
+        """纠错共享只读目录、缓存和额度，输出范围由本次诊断限定。"""
+        return run_structure_agent("planning-table-design", DESIGN_CONSTRAINTS, prompt, read_table_structure)
 
     def check(raw: str, _retry: bool) -> tuple:
         """只复核模型提案，实际库表检查和 SQL 执行留在原步骤。"""
@@ -151,17 +162,32 @@ def propose_tables(workspace, data, database, item, targets, resources, sections
         _validate_relations(answer, inspected)
         for name, action in answer.operations.items():
             if action == "复用表" and name not in inspected:
-                raise ValueError(f"未核对 {name} 的实际结构，请重新设计。")
+                raise RowIssue(f"未核对 {name} 的实际结构，请重新设计。", {"表名": name}, title="数据表")
             if (action == "新建表") == (name in database[1]):
-                raise ValueError(f"{name} 的操作与当前数据库目录不一致，请重新设计。")
+                raise RowIssue(f"{name} 的操作与当前数据库目录不一致，请重新设计。", {"表名": name}, title="数据表")
         for change in answer.changes:
             if change.table in database[1] and change.table not in selected:
                 return None, [], f"需要为 {change.table} 新增字段，请返回选源并选中该表后重新设计。"
             change.description = _resource_copy(change.description, choices)
             operation = "alter" if change.table in database[1] else "create"
-            validate_design({**change.model_dump(), "operation": operation})
+            try:
+                validate_design({**change.model_dump(), "operation": operation})
+            except ValueError as exc:
+                # 单个主键或新增列的非空约束可定位到行，缺主键等跨行约束只在当前表内处理。
+                title = "字段 " + change.table
+                affected = [col for col in change.fields if col.primaryKey or (operation == "alter" and col.required)]
+                if len(affected) == 1 and len({col.label for col in change.fields}) == len(change.fields):
+                    raise RowIssue(str(exc), {"字段": affected[0].name}, title=title) from exc
+                raise TableIssue(str(exc), title, columns="字段 名称 类型 非空 主键 说明") from exc
         if sorted(row["target"] for row in answer.usage) != sorted(targets):
-            raise ValueError("接口使用关系须按原名覆盖所有已选接口，各出现一次。")
+            reason = "接口使用关系须按原名覆盖所有已选接口，各出现一次。"
+            unknown = [r["target"] for r in answer.usage if r["target"] not in targets]
+            missing = set(targets) - {r["target"] for r in answer.usage}
+            if len(unknown) == len(missing) == 1 and len(answer.usage) == len(targets):
+                raise RowIssue(reason + f"本行应为「{missing.pop()}」，保留原使用表。",
+                               {"接口": unknown[0]}, title="接口使用关系")
+            raise TableIssue(reason + "、".join(targets), "接口使用关系")
         return answer, [{"table": name} for name in inspected], ""
 
-    return generate_checked(design_prompt(item, sections, choices, feedback), check, invoke=invoke)
+    prompt = design_prompt(item, sections, choices, feedback)
+    return generate_checked(prompt, check, context=prompt, invoke=invoke, repair_invoke=repair_invoke)
