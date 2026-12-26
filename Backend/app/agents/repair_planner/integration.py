@@ -98,6 +98,10 @@ def decide_integration_repair(
             )
         else:
             instructions += (
+                " Delegate actionable compiler errors in authorized source files to the Coding Agent "
+                "with repair. It can inspect imports, dependencies and usage before editing. "
+                "A missing import or a version warning alone does not establish an environmental blocker. "
+                "Stop for environment issues only when the evidence shows they prevent a local fix. "
                 " A change to confirmed product or API semantics must return terminal_failure "
                 "with its diagnostic reason. Integration testing does not initiate formal revisions."
             )

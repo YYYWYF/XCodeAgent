@@ -77,10 +77,35 @@ class CodingContextTests(unittest.TestCase):
         self.assertEqual(rounds[1]["1"].count("first"), 1)
         self.assertIn("last", rounds[1]["1"])
         self.assertIn("2: > needle one", rounds[1]["1"])
-        self.assertEqual(rounds[2]["2"], self.path + ": 2")
-        self.assertEqual(rounds[3]["3"], self.path)
+        original = {m.tool_call_id: m.content for m in messages if isinstance(m, ToolMessage)}
+        self.assertEqual(original["2"], self.path + ": 2")
+        self.assertEqual(original["3"], self.path)
+        for index in (2, 3):
+            result = rounds[index][str(index)]
+            self.assertEqual(result.splitlines()[0], original[str(index)])
+            self.assertIn("未获得新信息", result)
         self.assertEqual(messages[-2].status, "error")
         self.assertFalse(self.files.seen)
+
+    def test_exploration_tracks_batches_and_resets_after_edit(self):
+        """并行工具共同计一轮，目录和已读命中不算新证据，定向补读和编辑仍可继续。"""
+        batch = call(1, "read_file", file_path=self.path, limit=2)
+        batch.tool_calls.extend(call(2, "ls", path="/frontend").tool_calls)
+        _, rounds = self.invoke(
+            batch, call(3, "grep", pattern="needle one", path=self.path),
+            call(4, "read_file", file_path=self.path, offset=2),
+            call(5, "edit_file", file_path=self.path, old_string="last", new_string="updated"),
+            call(6, "read_file", file_path=self.path),
+        )
+        self.assertNotIn("连续查阅", str(rounds[1]))
+        self.assertIn("连续查阅 2 轮", rounds[2]["3"])
+        self.assertIn("距无修改时限", rounds[2]["3"])
+        self.assertIn("未获得新信息", rounds[2]["3"])
+        self.assertIn("缺少的具体事实", rounds[3]["4"])
+        self.assertIn("本轮有新线索", rounds[3]["4"])
+        self.assertNotIn("连续查阅", str(rounds[4]))
+        self.assertIn("连续查阅 1 轮", rounds[5]["6"])
+        self.assertIn("updated", self.page.read_text(encoding="utf-8"))
 
     def test_overlapping_windows_and_own_edit(self):
         """相交区间只传一份。编辑后保留对应新源码和调用配对，移除旧搜索结果。"""

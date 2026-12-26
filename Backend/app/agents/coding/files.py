@@ -1,5 +1,6 @@
 """给 Deep Agents 原生文件工具提供按次隔离的项目访问权限和版本保护。"""
 
+from collections.abc import Callable
 from hashlib import sha256
 import ntpath
 import os
@@ -37,12 +38,14 @@ def _reserved_name(name: str) -> bool:
 class CodingFiles(BackendProtocol):
     """每次运行独立保存读版本、授权路径和写入进度，不在 Agent 缓存中共享。"""
 
-    def __init__(self, root: Path, roots: frozenset[str], repair_paths: list[str] | None):
+    def __init__(self, root: Path, roots: frozenset[str], repair_paths: list[str] | None,
+                 *, write_guard: Callable[[str], bool] | None = None):
         """初始化项目目录与更窄的返修文件范围。"""
         self.root = root.resolve(strict=True)
         self.run_id = current_run_id()
         self.roots = roots
         self.repair = None if repair_paths is None else frozenset(repair_paths)
+        self.write_guard = write_guard
         self.skills: BackendProtocol | None = None
         self.seen: dict[Path, bytes] = {}
         self.edit_versions: dict[Path, int] = {}
@@ -86,6 +89,9 @@ class CodingFiles(BackendProtocol):
             raise ToolException("只支持单一普通文件。")
         if write:
             relative = target.relative_to(self.root).as_posix()
+            # 以磁盘目录大小写统一检查新建、编辑、批量编辑和删除，保留任务的目录与通配符授权。
+            if self.write_guard is not None and not self.write_guard(relative):
+                raise ToolException("文件超出本次修复的 allowedPaths，请先申请确认。")
             if self.repair is not None and relative not in self.repair:
                 raise ToolException("超出本轮返修文件，请先申请确认精确路径。")
             if not target.exists() and target.suffix.casefold() in {".sh", ".ps1", ".bat", ".cmd", ".bash", ".py", ".exe"}:

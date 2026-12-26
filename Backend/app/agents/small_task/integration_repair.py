@@ -184,6 +184,14 @@ def integration_repair_packet(task: dict[str, Any], state: dict[str, Any], sourc
         value = bounded_diagnostic_text(excerpt[-1_600:], available)
         if value:
             evidence[field] = value
+    if root and root.is_dir():
+        # 最后才使用剩余预算补充实际入口，不能挤掉诊断、授权或验收项。
+        from app.agents.coding.context import project_entries
+        from app.agents.coding.files import CodingFiles
+
+        entries = project_entries(CodingFiles(root, frozenset({owner}), None))
+        if entries and len(compact_json({**packet, "projectEntries": entries})) <= DIAGNOSTIC_CHARS:
+            packet["projectEntries"] = entries
     return packet
 
 

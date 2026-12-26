@@ -16,6 +16,7 @@ from .reading import Observation, SourceRead, observation
 
 logger = logging.getLogger(__name__)
 _WRITES = {"write_file", "edit_file", "edit_file_batch", "delete_file"}
+_IDLE_LIMIT = 420
 
 
 class CodingProgress(AgentMiddleware):
@@ -29,6 +30,8 @@ class CodingProgress(AgentMiddleware):
         self.visible = {}
         self.versions = {}
         self.gained = False
+        self.evidence = self.checked = False
+        self.search_hits = set()
         self.start = self.last_change = monotonic()
         self.calls = self.read_rounds = self.repeats = self.failures = self.writes = 0
         self.keys = set()
@@ -50,6 +53,7 @@ class CodingProgress(AgentMiddleware):
             self.changed = True
             self.last_change = monotonic()
             self.keys.clear()
+            self.search_hits.clear()
             self.failures = 0
             self.latest = ""
             logger.info("Coding Agent 已落盘，累计修改 %d 次，用时 %.1fs", self.writes, monotonic() - self.start)
@@ -62,7 +66,7 @@ class CodingProgress(AgentMiddleware):
             shown = self.visible.get(path, set())
             end = min(len(self.files.documents.get(path, "").splitlines()), view.offset + view.limit)
             if view.version != self.versions.get(path) or any(i not in shown for i in range(view.offset, end)):
-                self.gained = True
+                self.gained = self.evidence = True
                 return result
             # 仍然通过原生读取校验磁盘版本，不能在确认版本前按参数直接拦截。
             return result.model_copy(update={"content": f"重复读取，当前上下文已有第 {view.offset + 1}–{end} 行。"})
@@ -71,6 +75,14 @@ class CodingProgress(AgentMiddleware):
         if key not in self.keys:
             self.gained = True
             self.keys.add(key)
+            # 路径清单变化可帮助定位，但不能据此认定已拿到新源码。搜索命中从 1 开始计行。
+            if name == "grep":
+                hits = {(path, line) for path, lines in view.hits.items() for line in lines
+                        if line - 1 not in self.visible.get(path, set())}
+                self.evidence |= bool(hits - self.search_hits)
+                self.search_hits.update(hits)
+            elif name not in {"ls", "glob"}:
+                self.evidence = True
         return result
 
     def wrap_tool_call(self, request, handler):
@@ -97,6 +109,8 @@ class CodingProgress(AgentMiddleware):
         finally:
             observation.reset(token)
         with self.lock:
+            if name == "run_check":
+                self.checked = True
             # 成功位置和失败诊断都只对应工具真正操作过的文件版本。
             if name in {"edit_file", "edit_file_batch"} and view.edit_version:
                 self.observations[call["id"]] = view
@@ -109,17 +123,20 @@ class CodingProgress(AgentMiddleware):
     def wrap_model_call(self, request, handler):
         """保留原始需求、完整工具调用配对和近期结果，压缩历史读取内容。"""
         self.calls += 1
-        # 只有整轮没有新证据才累加，批量读取多个新位置不会被误判成反复操作。
+        # 重复结果沿用原停止条件。新证据只影响探索提示，允许复杂任务继续跨目录定位。
         self.repeats = 0 if self.gained or self.changed or self.calls == 1 else self.repeats + 1
-        self.gained = False
-        self.read_rounds = 0 if self.changed else self.read_rounds + 1
-        self.changed = False
+        if self.changed or self.checked:
+            self.read_rounds = 0
+        elif self.calls > 1:
+            self.read_rounds += 1
+        evidence = self.evidence
+        self.changed = self.checked = self.gained = self.evidence = False
         elapsed = monotonic() - self.last_change
         if (self.repeats >= 5 or self.failures >= 6
-                or elapsed > 420 or self.calls > 64):
+                or elapsed > _IDLE_LIMIT or self.calls > 64):
             reason = (
                 "已达到本轮模型调用上限，尚未完成修改。" if self.calls > 64 else
-                f"已停止重复排查，最近 {self.read_rounds - 1} 轮没有新的文件改动。"
+                f"已停止重复排查，最近 {self.read_rounds} 轮没有新的文件改动。"
             )
             if self.latest:
                 reason += "最近一次工具错误为 " + self.latest
@@ -129,11 +146,14 @@ class CodingProgress(AgentMiddleware):
             }, ensure_ascii=False))])
         messages, self.visible = project_history(request, self.files, self.observations)
         self.versions = dict(self.files.seen)
-        if self.read_rounds >= 7 or self.repeats >= 2 or self.failures >= 3 or elapsed > 180:
+        if self.read_rounds and (not evidence or self.read_rounds >= 2 or elapsed >= 30 or self.failures >= 3):
             if messages and isinstance(messages[-1], ToolMessage):
                 item = messages[-1]
+                progress = "本轮有新线索。" if evidence else "本轮未获得新信息或仅发现路径，请收窄搜索。"
                 messages[-1] = item.model_copy(update={"content": str(item.content) +
-                    f"\n当前可见 {sum(bool(v) for v in self.visible.values())} 个源码文件，"
-                    f"连续 {self.repeats} 轮未获得新信息。请直接编辑已明确的位置，"
-                    "缺少证据时同轮补齐所需片段，无法推进则说明卡点。"})
+                    f"\n已连续查阅 {self.read_rounds} 轮，当前可见 {sum(map(bool, self.visible.values()))} 个源码文件。"
+                    f"{progress}距无修改时限还剩约 {int(_IDLE_LIMIT - elapsed)} 秒。"
+                    "本轮先完成依据充分、可独立验证的修改，无需等其他问题全部查清。已满足则按要求提交结果。"
+                    "仍需查证时，先用一句话说明缺少的具体事实，同轮沿相关符号或引用定向补齐。"
+                    "避免重新遍历目录和无关配置。无法推进时说明卡点。"})
         return handler(request.override(messages=messages))

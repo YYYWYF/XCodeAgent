@@ -1,6 +1,7 @@
 """创建工作台和自由对话共同使用的局部代码修改 Agent。"""
 
 from collections.abc import Callable
+from pathlib import Path
 
 from app.agents.execution_control import RunCancellationMiddleware, create_deep_agent
 from deepagents.backends.protocol import BackendProtocol
@@ -21,6 +22,7 @@ from app.middleware.small_task_cancellation import SmallTaskCancellationMiddlewa
 from app.observability.build_instrumentation import record_prompt
 from app.services.agent_memory_runtime import AGENT_MEMORY_VIRTUAL_PATH
 from app.services.builtin_skills import BUILTIN_SKILLS_VIRTUAL_ROOT
+from app.services.direct_modification import APPLICATION_ROOTS
 from app.services.user_skill_runtime import USER_SKILLS_VIRTUAL_ROOT
 from app.tools.delete_file import create_delete_file_tool
 from app.tools.execute import create_execute_tool
@@ -47,11 +49,26 @@ def create_integration_repair_agent(
     feature_repair: bool = False,
 ):
     """为集成、单测和页面功能修复组装受限的文件工具。"""
-    code_only = unit_test or feature_repair
+    if not unit_test and not feature_repair:
+        if not workspace_root:
+            raise ValueError("集成修复需要应用工作区。")
+        # 与自由对话入口一致，延迟加载 Coding Agent，避免注册阶段循环导入验证服务。
+        from app.agents.coding import CodingFiles, create_coding_agent
+
+        files = CodingFiles(Path(workspace_root), APPLICATION_ROOTS, None, write_guard=is_small_task_path_allowed)
+        return create_coding_agent(
+            model, files=files, target={},
+            user_skills_backend=user_skills_backend, agent_memory_backend=agent_memory_backend,
+            required_user_skills_prompt=required_user_skills_prompt,
+            integration_middleware=(
+                SmallTaskCancellationMiddleware(), ModelCallLimitMiddleware(run_limit=12, exit_behavior="end"),
+                IntegrationRepairPromptMetrics(),
+            ),
+        )
     backend = ScopedSmallTaskBackend(create_workspace_backend(
         workspace_root, include_builtin_skills=True,
         user_skills_backend=user_skills_backend, agent_memory_backend=agent_memory_backend,
-    ), limit_context=True, unit_test_code_only=code_only)
+    ), limit_context=True, unit_test_code_only=True)
     filesystem = FilesystemMiddleware(
         backend=backend, _permissions=create_workspace_permissions(
             workspace_root, mode="small_task", include_builtin_skills=True,
@@ -60,7 +77,7 @@ def create_integration_repair_agent(
     )
     file_tools = {"ls", "read_file", "write_file", "edit_file", "glob", "grep"}
     filesystem.tools = [tool for tool in filesystem.tools if tool.name in file_tools]
-    unit_instructions = (
+    instructions = (
         "Repair one unit-test code failure. Start with the exact diagnosed location and make the "
         "smallest authorized edit. Preserve all valid tests, assertions, and formal contracts. "
         "Do not modify test scripts or dependency manifests. The platform reruns the original tests. "
@@ -68,16 +85,7 @@ def create_integration_repair_agent(
         "Return one SmallTask JSON object with status, summary, changedFiles, verification, failureReason "
         "and escalation. Leave verification empty for platform retest."
     )
-    integration_instructions = (
-        "Repair one integration failure using the task packet. Start with diagnosed source "
-        "before configuration hints. Edit only allowedPaths and preserve acceptance checks and formal "
-        "contracts. The platform runs installation and build checks after edits. Never claim a check "
-        "passed. Keep exploration narrow and make the smallest verified-on-disk change. If more scope "
-        "is needed, return exact requestedPaths with requires_user_confirmation; for formal changes "
-        "return requires_workflow before editing. Finish with one JSON object containing status and summary."
-    )
-    instructions = unit_instructions if unit_test else integration_instructions
-    name = "unit-test-code-repair" if unit_test else "integration-repair-small-task"
+    name = "unit-test-code-repair"
     if feature_repair:
         name = "page-feature-repair"
         instructions = (
@@ -96,14 +104,13 @@ def create_integration_repair_agent(
             instructions,
             VIRTUAL_WORKSPACE_PATH_INSTRUCTIONS, required_user_skills_prompt,
         ])),
-        tools=[] if code_only else [create_delete_file_tool(workspace_root, path_guard=is_small_task_path_allowed)],
+        tools=[],
         middleware=[
             RunCancellationMiddleware(model), SmallTaskCancellationMiddleware(),
             ModelCallLimitMiddleware(run_limit=12, exit_behavior="end"),
             filesystem,
             SkillsMiddleware(backend=backend, sources=[BUILTIN_SKILLS_VIRTUAL_ROOT, USER_SKILLS_VIRTUAL_ROOT]),
             MemoryMiddleware(backend=backend, sources=[AGENT_MEMORY_VIRTUAL_PATH]),
-            *([] if code_only else [IntegrationRepairPromptMetrics()]),
         ],
     ).with_config({"recursion_limit": 128})
 

@@ -76,6 +76,23 @@ def _source_path(files: CodingFiles, path: str | None) -> str | None:
     return None
 
 
+def project_entries(files: CodingFiles) -> list[str]:
+    """复用文件工具的权限过滤，只列工程顶层的真实入口，不读取内容或授予编辑权限。"""
+    paths = []
+    for name in sorted(files.roots):
+        if name not in files.directories:
+            continue
+        try:
+            entries = files.ls(name).entries or []
+        except (OSError, ToolException):
+            continue
+        for entry in entries[:24]:
+            path = entry["path"] + ("/" if entry["is_dir"] else "")
+            if path.isprintable() and len(path) <= 120:
+                paths.append(path)
+    return paths
+
+
 def coding_prompt(state: dict, files: CodingFiles) -> str:
     """仅发送一次当前需求，失败重试保留前次修改结果和裁剪脱敏的真实诊断。"""
     root = files.root
@@ -105,6 +122,7 @@ def coding_prompt(state: dict, files: CodingFiles) -> str:
     data = {
         "需求": state.get("request"), "目标": target, "选中元素": element,
         "应用根目录": "/", "优先查看": paths,
+        "工程入口": project_entries(files),
         "可写目录": ["/" + files.directories[name] for name in directories if name in files.roots],
         "工程说明": [doc for name in directories if (doc := _source_path(files, name + "/AGENTS.md"))],
         "历史摘要": str(state.get("direct_modification_summary") or "")[-1800:],

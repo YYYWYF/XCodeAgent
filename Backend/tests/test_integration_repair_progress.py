@@ -80,17 +80,20 @@ class IntegrationRepairProgressTests(unittest.TestCase):
                                  [] if expected == "handle_failure" else None)
             testing.invoke.assert_called_once()
 
-    def test_repeated_reads_stop_at_model_budget_without_protocol_retries(self) -> None:
-        """真实 Agent 反复读文件时应明确失败，不能无限调用或启动三次输出重试。"""
+    def test_new_reads_stop_at_model_budget_without_protocol_retries(self) -> None:
+        """每轮都获得新源码时，通用 Agent 仍须服从集成修复的调用上限。"""
         with tempfile.TemporaryDirectory() as workspace:
             target = Path(workspace) / "backend/src/main/java/App.java"
             target.parent.mkdir(parents=True)
             target.write_text("const App = ( => {}")
+            # 重复读取同一段会被 CodingProgress 提前叫停，这里单独验证硬上限。
+            for index in range(20):
+                (target.parent / f"Part{index}.java").write_text(f"class Part{index} {{}}", encoding="utf-8")
             usage = {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10}
             callback = BuildModelUsageCallback("fake-test", "fake-model")
             model = ReadLoopModel(callbacks=[callback], responses=[AIMessage(content="", usage_metadata=usage, tool_calls=[{
                 "name": "read_file", "id": f"read-loop-{index}",
-                "args": {"file_path": "/backend/src/main/java/App.java"},
+                "args": {"file_path": f"/backend/src/main/java/Part{index}.java"},
             }]) for index in range(20)])
             agent = create_integration_repair_agent(
                 # 生产技能/记忆后端不依赖 Agent 的 files channel；这里同样使用磁盘后端，
@@ -122,7 +125,8 @@ class IntegrationRepairProgressTests(unittest.TestCase):
             self.assertEqual(model.i, 12)
             self.assertTrue(model.tool_sets)
             for tools in model.tool_sets:
-                self.assertFalse(tools & {"execute", "task", "write_todos"})
+                self.assertIn("edit_file_batch", tools)
+                self.assertFalse(tools & {"execute", "task", "write_todos", "run_check"})
             self.assertEqual(target.read_text(), "const App = ( => {}")
             rows = [call.args[0] for call in publish.call_args_list]
             models = [row for row in rows if row["data"]["span_kind"] == "model"]
@@ -131,6 +135,59 @@ class IntegrationRepairProgressTests(unittest.TestCase):
                 self.assertEqual(row["identity"]["run_id"], "loop-run")
                 self.assertEqual(row["context"]["business_operation"], "repair_backend_integration_code")
             self.assertNotIn("const App", json.dumps(rows))
+
+    def test_coding_agent_batch_edits_respect_task_paths(self) -> None:
+        """即使已读取同目录其他文件，批量编辑和新建也不能跨越当前任务授权。"""
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace) / "Frontend/src"
+            root.mkdir(parents=True)
+            for name in ("A.ts", "B.ts"):
+                (root / name).write_bytes(b"first\r\nsecond\r\n")
+            edits = [{"old_string": "first", "new_string": "updated"}]
+            model = ReadLoopModel(responses=[
+                AIMessage(content="", tool_calls=[
+                    {"name": "read_file", "id": f"read-{name}", "args": {"file_path": f"/Frontend/src/{name}"}}
+                    for name in ("A.ts", "B.ts")
+                ]),
+                AIMessage(content="", tool_calls=[
+                    {"name": "edit_file_batch", "id": f"edit-{name}",
+                     "args": {"file_path": f"/Frontend/src/{name}", "edits": edits}}
+                    for name in ("A.ts", "B.ts")
+                ] + [{"name": "write_file", "id": "new", "args": {"file_path": "/Frontend/src/C.ts", "content": "x"}}]),
+                AIMessage(content='{"status":"completed","summary":"已修复 A"}'),
+            ])
+            backend = FilesystemBackend(root_dir=workspace, virtual_mode=True)
+            agent = create_integration_repair_agent(
+                model, workspace, user_skills_backend=backend, agent_memory_backend=backend,
+                required_user_skills_prompt="",
+            )
+            with tracing_context(enabled=False), patch(
+                "app.agents.create_agent_bundle", return_value=SimpleNamespace(integration_repair=agent),
+            ):
+                result = execute_small_task_batch(state={"workspace": workspace}, tasks=[{
+                    "id": "frontend", "owner": "frontend", "allowed_paths": ["Frontend/src/A.ts"],
+                }])
+            self.assertEqual(result["results"][0]["changedFiles"], ["Frontend/src/A.ts"])
+            self.assertEqual((root / "A.ts").read_bytes(), b"updated\r\nsecond\r\n")
+            self.assertEqual((root / "B.ts").read_bytes(), b"first\r\nsecond\r\n")
+            self.assertFalse((root / "C.ts").exists())
+
+    def test_repair_entries_are_filtered_separately_from_write_scope(self) -> None:
+        """只展示当前工程的可见入口，保留尚未落盘文件的原始写权限。"""
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            layer = root / "Frontend"
+            (layer / "页面").mkdir(parents=True)
+            (layer / "node_modules").mkdir()
+            (layer / "pnpm-lock.yaml").touch()
+            (layer / "AGENTS.md").touch()
+            (root / "backend").mkdir()
+            (root / "backend/pom.xml").touch()
+            task = {"id": "ui", "owner": "frontend", "allowed_paths": ["Frontend/页面/new.ts"]}
+            packet = build_small_task_packet(task, {"workspace": workspace}, source="integration_test.small_task")
+            self.assertEqual(packet["projectEntries"], ["/Frontend/AGENTS.md", "/Frontend/页面/"])
+            self.assertEqual(packet["allowedPaths"], task["allowed_paths"])
+            self.assertEqual(packet["candidateFiles"], [])
 
     def test_backend_packet_prefers_maven_workdir_locations_and_crops_evidence(self) -> None:
         """依照实际 Maven 模块路径定位源码，过滤越界目标并保留合法 JSON。"""
@@ -162,6 +219,7 @@ class IntegrationRepairProgressTests(unittest.TestCase):
                 {"path": f"Backend/{filename}", "line": 22, "column": 3},
             ])
             self.assertEqual(packet["candidateFiles"], [f"Backend/{filename}", "Backend/pom.xml"])
+            self.assertEqual(packet["projectEntries"], ["/Backend/pom.xml", "/Backend/src/"])
             self.assertEqual(packet["engineeringAcceptanceChecks"], ["Maven 构建通过"])
 
     def test_backend_startup_only_supplements_valid_current_log_windows(self) -> None:

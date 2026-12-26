@@ -52,9 +52,9 @@ class AgentBundle:
     coding_factory: Callable[..., Any] | None = None
     frontend_build_factory: Callable[[Any], Any] | None = None
 
-    @cached_property
+    @property
     def integration_repair(self) -> Any:
-        """在集成修复首次执行时创建前后端共用的受限 Agent。"""
+        """每个集成修复任务独立记录读取版本和进度，不在并行任务或复测轮次间复用。"""
         if self._file_repair_factory is None:
             raise RuntimeError("集成修复 Agent 未配置。")
         return self._file_repair_factory(False)
