@@ -134,6 +134,23 @@ class CodingContextTests(unittest.TestCase):
         self.assertIn("not found", rounds[-1]["3"])
         self.assertNotIn(missing, str(rounds[-1]))
 
+    def test_diagnostic_check_after_edit_still_guides_followup(self):
+        """平台负责最终验收，编辑后的中途检查仍能返回诊断并允许继续修改。"""
+        (self.root / "frontend/package.json").write_text('{"scripts":{"build":"vite build"}}', encoding="utf-8")
+        with patch("app.agents.coding.checks.shutil.which", return_value="pnpm"), \
+             patch("app.agents.coding.checks.workspace_process_registry.run",
+                   return_value=SimpleNamespace(returncode=1, stdout="", stderr="TS2304")) as run:
+            _, rounds = self.invoke(
+                call(1, "read_file", file_path=self.path),
+                call(2, "edit_file", file_path=self.path, old_string="first", new_string="draft"),
+                call(3, "run_check", check="typecheck"),
+                call(4, "edit_file", file_path=self.path, old_string="draft", new_string="fixed"),
+            )
+        run.assert_called_once()
+        self.assertIn("TS2304", rounds[3]["3"])
+        self.assertIn("已失效", rounds[4]["2"])
+        self.assertIn("fixed", rounds[4]["1"])
+
     def test_parallel_same_file_retains_only_final_receipt(self):
         """同轮改同一文件时允许两种执行顺序，每次只保留实际最后一次的行号。"""
         _, rounds = self.invoke(

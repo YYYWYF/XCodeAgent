@@ -18,7 +18,7 @@ def verification_tool(files: CodingFiles):
 
     @tool
     def run_check(check: Literal["typecheck", "build", "test", "maven_compile", "maven_test"]) -> str:
-        """按需运行项目类型检查、构建、测试或 Maven 编译、测试。最长 120 秒。"""
+        """仅用于中途诊断、用户指定或平台未覆盖的必要检查（如 Maven 编译）。前端收尾类型检查和构建由平台统一执行。最长 120 秒。"""
         with files.lock:
             files.require_active()
             layer = "backend" if check.startswith("maven_") else "frontend"
