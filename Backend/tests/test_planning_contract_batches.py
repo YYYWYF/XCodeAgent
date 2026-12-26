@@ -9,7 +9,7 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.protocols.technical_planning_configuration import ContractBatchAction, TechnicalPlanningConfigurationAction
 from app.services.application_config.repository import ApplicationConfigRepository
 from app.services.planning_contract_batches import batch_action
-from app.services.planning_contracts import parse_contract_markdown, scope
+from app.services.planning_contracts import merge_groups, parse_contract_markdown, scope
 from app.services.technical_planning_configuration import validate_step_confirmation
 from app.services.technical_planning_inputs import Resource, commit_planning_confirmation
 from app.workspace.planning_contract_drafts import batch_store, execution_id
@@ -114,6 +114,53 @@ class ContractBatchTests(TestCase):
         self.assertIn(raw, ai.call_args.args[0])
         self.assertEqual(entry["status"], "ready")
         self.assertNotIn(target, read_planning_inputs(self.workspace).get("contracts", {}))
+
+    def test_reused_type_in_preview_and_repair(self):
+        """重试仍须独立定义类型，字段顺序和普通说明不同不影响合并或原文保存。"""
+        a, d = self.names[0], self.names[3]
+        texts = {}
+        for name in (a, d):
+            group = self.generate(self.state, self.config, name, self.source, match_only=False,
+                                  drafts={}, feedback="")["contract"]["group"]
+            fields = {"description": {"type": "string", "maxLength": 30, "description": name},
+                      "tags": {"type": "array", "items": {"type": "string"}, "nullable": True}}
+            if name == d:
+                fields = dict(reversed(fields.items()))
+            group["schemas"]["Result"].update(properties=fields, required=list(fields))
+            texts[name] = render_single_contract(group)
+        missing = texts[d].split("## 数据类型")[0]
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[texts[a], missing, texts[d]]
+        ) as ai:
+            for name in (a, d):
+                self.action("contract", target=name, source=self.source, saveDraft=True)
+        self.assertEqual(ai.call_count, 3)
+        for call in ai.call_args_list[1:]:
+            self.assertIn(texts[a][texts[a].index("## 数据类型"):], call.args[0])
+        self.assertIn("unknown schema Result", ai.call_args.args[0])
+        self.confirm(self.answer(a, d))
+        records = self.state["technical_planning_inputs"]["contracts"]
+        self.assertEqual({name: record["markdown"] for name, record in records.items()}, texts)
+        self.assertEqual(merge_groups(records)[0]["schemas"], records[a]["group"]["schemas"])
+
+    def test_reused_type_rejects_real_conflicts(self):
+        """同名业务字段、约束、推断标记和引用都不能被普通说明的比较规则忽略。"""
+        a, d = self.names[0], self.names[3]
+        records = {n: self.generate(self.state, self.config, n, self.source, match_only=False,
+                                    drafts={}, feedback="")["contract"] for n in (a, d)}
+        for change in ({"type": "integer"}, {"nullable": True}, {"maxLength": 12}, {"enum": ["a", "b"]},
+                       {"default": "a"}, {"format": "date"}, {"description": "【推断生成】展示所需"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "类型 Result"):
+                records[d]["group"]["schemas"]["Result"]["properties"]["title"] = {"type": "string", **change}
+                merge_groups(records)
+        left, right = (records[n]["group"]["schemas"]["Result"] for n in (a, d))
+        left["properties"] = {"description": {"type": "array", "items": {"$ref": "Item"}}}
+        right["properties"] = {"description": {"type": "array", "items": {"$ref": "Other"}}}
+        with self.assertRaisesRegex(ValueError, "类型 Result"):
+            merge_groups(records)
+        right.update(properties=left["properties"], required=["description"])
+        with self.assertRaisesRegex(ValueError, "类型 Result"):
+            merge_groups(records)
 
     def test_review_before_contract(self):
         """缺口与疑问同时暂存，授权并答完才允许生成，预览仍需另行确认。"""

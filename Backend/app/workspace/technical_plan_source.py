@@ -164,16 +164,21 @@ def _contract_tables(group: dict, *, standalone: bool = False) -> list[str]:
               for e in endpoints for p in e.get("parameters", [])]
     if params:
         sections.append(table("请求参数 " + gid, params))
+    if group.get("schemas"):
+        sections.append(render_contract_types(group))
+    return sections
+
+
+def render_contract_types(group: dict) -> str:
+    """契约正文与生成提示共用同一份类型表，保留字段引用和约束。"""
     fields = []
-    for owner, definition in group.get("schemas", {}).items():
+    for owner, definition in group["schemas"].items():
         if props := definition.get("properties"):
             for name, schema in props.items():
                 fields.append({"所属对象": owner, "字段": name, **schema_row(schema, name in definition.get("required", []))})
         else:
             fields.append({"所属对象": owner, "字段": MISSING, **schema_row(definition, False)})
-    if fields:
-        sections.append(table("数据类型 " + gid, fields))
-    return sections
+    return table("数据类型 " + group["id"], fields)
 
 
 def render_single_contract(group: dict) -> str:

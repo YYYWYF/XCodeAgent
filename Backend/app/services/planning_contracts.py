@@ -15,6 +15,7 @@ from app.services.runiu_endpoint import RUNIU_API_BASE_PATH, RUNIU_FAILURE_CODE,
 RUNIU_RESPONSE_NOTE = f"响应使用统一格式 returnCode、errorMsg、body。成功为 {RUNIU_SUCCESS_CODE}，失败为 {RUNIU_FAILURE_CODE}，body 固定为 null。"
 from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
 from app.services.planning_contract_questions import (
+    MARKER,
     check_inferred,
     is_error_definition_only_problems,
     read_problems,
@@ -57,6 +58,21 @@ def validate_group(group: dict, name: str, login: bool, *, expected_external: di
     return result
 
 
+def _schema_structure(schema: dict) -> dict:
+    """只在合并比较时忽略普通说明和必填字段顺序，保留推断标记及其依据。"""
+    result = schema.copy()
+    if MARKER not in schema.get("description", ""):
+        result.pop("description", None)
+    # 只遍历类型节点，避免误删名为 description 的业务字段或改动默认值。
+    if "properties" in schema:
+        result["properties"] = {name: _schema_structure(prop) for name, prop in schema["properties"].items()}
+    if "items" in schema:
+        result["items"] = _schema_structure(schema["items"])
+    if "required" in schema:
+        result["required"] = sorted(schema["required"])
+    return result
+
+
 def merge_groups(contracts: dict) -> list:
     """合并同一业务组，拒绝冲突的路由及同名不同定义的类型。"""
     groups, routes, ids, prefixes = {}, set(), set(), {}
@@ -76,7 +92,8 @@ def merge_groups(contracts: dict) -> list:
             raise ValueError(f"「{ep['name']}」与其他契约分组冲突，请复用已有分组标识、名称、路径和鉴权。")
         target["endpoints"].append(deepcopy(ep))
         for key, schema in group["schemas"].items():
-            if target["schemas"].setdefault(key, schema) != schema:
+            existing = target["schemas"].setdefault(key, schema)
+            if existing != schema and _schema_structure(existing) != _schema_structure(schema):
                 raise ValueError(f"「{ep['name']}」分组内类型 {key} 与已有定义冲突，请修改类型名称或复用原定义。")
     return list(groups.values())
 
@@ -319,7 +336,7 @@ def preview(state: dict, request, config: dict) -> dict:
     existing_groups = merge_groups(others)
     purposes = {item["name"]: item.get("purpose", "") for item in data["items"]}
     directory = [{"id": g["id"], "name": g["name"], "base_path": g["base_path"],
-                  "types": list(g["schemas"]),
+                  "schemas": g["schemas"],
                   "routes": [[e["id"], e["method"], e["path"], e["name"], purposes.get(e["name"]) or e.get("summary", "")]
                              for e in g["endpoints"]]}
                  for g in existing_groups]

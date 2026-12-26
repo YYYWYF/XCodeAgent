@@ -1,7 +1,9 @@
 """技术规划单接口契约与编排规则共享的业务上下文。"""
 
 from app.agents.main.technical_plan_catalog_markdown import table_format
-from app.workspace.technical_plan_source import SINGLE_ENDPOINT_COLUMNS, SINGLE_GROUP_COLUMNS, render_single_contract
+from app.workspace.technical_plan_source import (
+    SINGLE_ENDPOINT_COLUMNS, SINGLE_GROUP_COLUMNS, render_contract_types, render_single_contract,
+)
 from app.workspace.technical_plan_tables import table
 
 
@@ -98,9 +100,10 @@ def contract_context(context: dict, *, frontend_only: bool = False) -> str:
     if context["directory"]:
         sections.append(table("已有 API 契约", [
             {"分组标识": g["id"], "名称": g["name"], "路径前缀": g["base_path"],
-             "类型": g["types"], "接口与路由": [" ".join(route) for route in g["routes"]]}
+             "类型": list(g["schemas"]), "接口与路由": [" ".join(route) for route in g["routes"]]}
             for g in context["directory"]
         ]))
+        sections.extend(render_contract_types(g) for g in context["directory"] if g["schemas"])
     if previous := context.get("previous"):
         sections.append("## 上一版契约\n\n" + render_single_contract(previous))
     if context["feedback"]:
@@ -122,7 +125,9 @@ _GENERAL = """# 生成规则
 - 同业务复用分组标识、名称和路径前缀。接口标识、方法和路径组合不可重复。路径占位符必须是必填路径参数。
 - 来源字段尽量保留业务词并转为小驼峰，明确指定的别名按需求处理。每个字段有一个确定的类型，允许 null 时保留原类型，在「可空」填是。
 - 分别填写必填和可空。数据库非空不等于请求必填。已有约束写到对应列，没有依据的约束留空。
-- 仅复用结构及约束一致的同组类型。修订只调整受影响内容，使用真实来源复核字段。契约不包含 SQL、物理字段映射或实现代码。"""
+- 同组同名类型按已有数据类型表复用，字段、类型、必填、可空及约束必须一致。结构或约束不同时另取类型名。
+- 每份契约必须能独立解析。请求参数、请求体和响应体引用的所有具名类型（含间接引用）都要在本份数据类型表中完整定义，复用已有类型也不能省略。
+- 修订只调整受影响内容，使用真实来源复核字段。契约不包含 SQL、物理字段映射或实现代码。"""
 
 _BACKEND = """## 特殊规则 1：列表接口
 - 列表项单独定义。用户指定类型名时沿用指定名称。未指定时复用同组结构一致的类型，需要新建时建议以 Item 结尾。
