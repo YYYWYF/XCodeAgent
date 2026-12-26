@@ -369,9 +369,9 @@
         font-size: 12px;
         background: var(--wb-surface-hover);
         color: var(--wb-text-secondary);
-        &[data-status='已确认'] { background: var(--wb-code-add); color: var(--wb-code-add-text); }
-        &[data-status='生成中'], &[data-status='待确认'] { background: var(--wb-accent-soft); color: var(--wb-accent); }
-        &[data-status='待更新'], &[data-status='待处理'], &[data-status='待澄清'],
+        &[data-status='已绑定'], &[data-status='已确认'] { background: var(--wb-code-add); color: var(--wb-code-add-text); }
+        &[data-status='生成中'], &[data-status='生成编排中'], &[data-status='待确认'] { background: var(--wb-accent-soft); color: var(--wb-accent); }
+        &[data-status='待绑定'], &[data-status='待更新'], &[data-status='待处理'], &[data-status='待澄清'],
         &[data-status='待补充来源'], &[data-status='来源不足'] { background: var(--wb-code-modify); color: var(--wb-warning); }
         &[data-status='生成失败'] { color: var(--wb-danger); }
       }

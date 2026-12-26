@@ -11,14 +11,15 @@ import TechnicalPlanReviewPanel from '../DocPanel/TechnicalPlanReviewPanel'
 import TechnicalConfigurationForm, { technicalConfigurationFormValues, technicalConfigurationInput } from './TechnicalConfigurationForm'
 import PlanningInventory, { type StepValue, type LocalDraft } from './PlanningInventory'
 import { DEFAULT_CONTRACT_VIEW } from './planningBatch'
+import { usePlanningStepIndicator } from './usePlanningStepIndicator'
 import './index.less'
 
 const STEPS = [
-  { title: '技术配置', description: '设置工程类型和后端能力' },
-  { title: '页面/API 清单', description: '整理各页面需要的接口' },
-  { title: 'API 契约', description: '匹配来源，生成并确认契约' },
-  { title: '生成规划', description: '核对来源和页面绑定' },
-  { title: '确认规划', description: '审阅规划，确认后生成模板' }
+  { title: '技术配置', summary: '确认工程类型与配置', description: '设置工程类型和后端能力' },
+  { title: '页面/API 清单', summary: '核对页面与接口需求', description: '整理各页面需要的接口' },
+  { title: '数据来源', summary: '为 API 绑定数据源', description: '为所有 API 选择并确认数据来源' },
+  { title: '生成规划', summary: '生成并确认 API 契约', description: '核对并确认全部契约后生成规划' },
+  { title: '确认规划', summary: '审阅并确认技术规划', description: '审阅规划，确认后生成模板' }
 ] as const
 
 type TransitionKind = 'advancing' | 'returning' | 'generating' | 'contract' | null
@@ -88,14 +89,14 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
   const retryTemplate = Boolean(!gate && templateError && onRetryTemplate)
   const [loadedConfig, setLoadedConfig] = useState<{ gateId: string; data: TechnicalPlanningConfiguration }>()
   const [input, setInput] = useState<StepValue>()
-  // 单份或批量确认会重建清单，筛选条件和临时选源仅在同一应用、线程的第三步延续。
+  // 单份或批量确认会重建清单，第四步保留接口选择，临时选源只在第三步延续。
   const inventory = useMemo(() => ({
     view: DEFAULT_CONTRACT_VIEW, sources: new Map<string, SourceChoice>()
   }), [workspaceRoot, applicationId, workflow?.threadId])
   useEffect(() => {
     if (serverGate?.step && serverGate.step !== 3) {
       inventory.sources.clear()
-      inventory.view = DEFAULT_CONTRACT_VIEW
+      if (serverGate.step !== 4) inventory.view = DEFAULT_CONTRACT_VIEW
     }
   }, [serverGate?.step, inventory])
   const [reload, setReload] = useState(0)
@@ -218,7 +219,7 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
   const label = restoreReview ? '恢复规划审阅' : awaitingTemplate ? '生成应用模板'
     : retryTemplate ? '重试模板生成' : ready ? '进入开发阶段' : draft ? '确认技术规划'
     : !gate && (retryGeneration || onRetryPlanning) ? '继续生成' : step === 4 ? '生成规划'
-      : step === 3 ? '核对规划' : step === 2 ? '确认清单' : '确认技术配置'
+      : step === 3 ? '确认数据来源' : step === 2 ? '确认清单' : '确认技术配置'
   const statusTag = draft ? '待确认' : ready || awaitingTemplate ? '已确认' : undefined
 
   /** 主操作确认当前步骤、恢复失败动作，或按用户决定进入开发。 */
@@ -257,6 +258,7 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
       : loadedConfig?.data
         ? loadedConfig.data.engineering?.type === 'frontend'
         : Boolean(frontendOnly)
+  const stepsRef = usePlanningStepIndicator(ready ? null : step)
   const showConfigLoading = inSetupSteps && step === 1 && !config && !failure
   const showGenerationProgress = !inSetupSteps && !failure && (
     preparingTemplate || generating || transitionKind === 'generating' || (documentsLoading && !plan)
@@ -286,7 +288,7 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
               (ready && !onEnterDevelopment))} onClick={confirm}>{label}</Button>}
         </div>
       </header>
-      <ol className={cx('technical-planning-steps')} aria-label="技术规划步骤">
+      <ol ref={stepsRef} className={cx('technical-planning-steps')} aria-label="技术规划步骤">
         {STEPS.map((item, index) => {
           const number = index + 1
           const current = number === step && !ready
@@ -294,9 +296,12 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
           const editable = stepNavigationAvailable && number !== step && number <= reachableStep
           const needsReview = number > reachableStep && number <= (gate?.visitedStep ?? 0)
           const content = <>
-            <span className={cx('technical-planning-step-icon')}>{completed ? <CheckOutlined /> : number}</span>
+            <span className={cx('technical-planning-step-icon')} aria-hidden="true">
+              {completed && !current ? <CheckOutlined /> : number}
+            </span>
             <span className={cx('technical-planning-step-body')}>
               <strong>{item.title}</strong>
+              <span>{item.summary}</span>
               <small>{current ? busy ? '处理中' : awaitingTemplate ? '待生成模板' : retryTemplate ? '待重试模板'
                 : completed ? '已确认，可修改' : step === 4 ? '待生成' : '待确认'
                 : completed ? '已完成' : editable ? '可打开'
@@ -305,8 +310,8 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
           </>
           return <li key={item.title} aria-current={current ? 'step' : undefined}
             className={cx(current && 'current', completed && 'completed')}>
-            {editable ? <button type="button" aria-label={`打开${item.title}`} disabled={busy}
-              onClick={() => editStep(number)}>{content}</button> : content}
+            {editable ? <button className={cx('technical-planning-step')} type="button" aria-label={`打开${item.title}`} disabled={busy}
+              onClick={() => editStep(number)}>{content}</button> : <span className={cx('technical-planning-step')}>{content}</span>}
           </li>
         })}
       </ol>
@@ -331,10 +336,11 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
           onFinish={() => { void confirmStep() }}
         />
       ) : null}
-      {/* 第三步仅按应用、线程和清单重建，确认卡变更只更新契约数据。 */}
+      {/* 第四步仅按应用、线程和清单重建，确认卡变更只更新契约数据。 */}
       {gate && gate.step > 1 && workflow && gate.inputs && <PlanningInventory
-        key={gate.step === 3
-          ? JSON.stringify([workspaceRoot, applicationId, workflow.threadId, gate.inputs.items, gate.inputs.builtin,
+        autoGenerate={serverGate?.step === 4 && selected === undefined}
+        key={gate.step === 4
+          ? JSON.stringify([4, workspaceRoot, applicationId, workflow.threadId, gate.inputs.items, gate.inputs.builtin,
             gate.inputs.frontendOnly, gate.inputs.backendSourceId])
           : JSON.stringify([scope, gate.step])}
         localDraft={localDraft}
@@ -343,7 +349,7 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
         frontendOnly={effectiveFrontendOnly}
         workspaceRoot={workspaceRoot} workflow={workflow} disabled={busy || readOnly} onChange={setInput}
         onConfirmContract={value => perform(() => onSubmit({ __applicationPlanningAction: 'confirm_planning_step',
-          technicalPlanningStep: { step: 3, ...value } }), 'contract')}
+          technicalPlanningStep: { step: 4, ...value } }), 'contract')}
         sourcesOpen={sourcesOpen} onOpenSources={onOpenSources} />}
       {showConfigLoading && <div className={cx('technical-planning-progress')}><Spin />正在读取技术配置</div>}
       {showGenerationProgress && (

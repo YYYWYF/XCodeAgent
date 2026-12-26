@@ -13,7 +13,7 @@ def build_review(plan: dict, data: dict, resources: list) -> dict:
     for group in actual_groups:
         group["entity_ids"] = []
     if actual_groups != _technical_api_contracts(merge_groups(data.get("contracts", {}))):
-        raise ValueError("规划改动了已确认的接口，请返回第三步修改并重新确认。")
+        raise ValueError("规划改动了已确认的接口，请返回第四步修改并重新确认。")
     expected = {r["name"] for r in data["items"]}
     endpoints = [e for g in plan["api_contracts"] if g.get("_change_status") != "deleted"
                  for e in g["endpoints"] if e.get("_change_status") != "deleted"]

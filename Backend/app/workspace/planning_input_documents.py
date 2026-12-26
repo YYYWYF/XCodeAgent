@@ -80,7 +80,10 @@ def _source_fields(source: dict) -> dict:
     kind = source["kind"]
     if kind == "table" and not source.get("tables") and source.get("sourceId"):
         return {"kind": kind, "sourceId": source["sourceId"]}
-    return {"kind": kind, **{key: source[key] for key in fields[kind]}}
+    stored = {"kind": kind, **{key: source[key] for key in fields[kind]}}
+    if source.get("usageRules"):
+        stored["usageRules"] = source["usageRules"]
+    return stored
 
 
 def _table_files(workspace, ref):
@@ -113,6 +116,31 @@ def _read_table(workspace, ref):
         raise ValueError("规划表结构与 SQL 不一致。")
     validated_columns({**design, "sql": sql})
     return {**design, "sql": sql}
+
+
+def endpoint_planning_source(workspace: str, contract_id: str, endpoint: dict) -> dict | None:
+    """仅读取当前接口已确认契约对应的来源，避免其他接口草稿影响开发。"""
+    from app.services.technical_planning_inputs import Resource
+
+    with LOCK:
+        manifest = _paths(workspace, "planning-inputs.json")
+        if not manifest.is_file():
+            return None
+        rows = [row for row in _read_object(manifest)["items"]
+                if row.get("contractId") == endpoint["id"] and row.get("name") == endpoint["name"]]
+        if not rows or not rows[0].get("source"):
+            return None
+        index, _ = _interface_files(workspace, endpoint["id"])
+        group = _read_object(index)["group"]
+        # 正式修订可能复用接口 ID，不能将其他路由的来源带入当前映射。
+        if group["id"] != contract_id or len(group["endpoints"]) != 1:
+            return None
+        planned = group["endpoints"][0]
+        if any(planned.get(key) != endpoint.get(key) for key in ("id", "name", "method", "path")):
+            return None
+        if any(row.get("source") != rows[0]["source"] for row in rows):
+            return None
+        return _source_fields(Resource.model_validate(rows[0]["source"]).model_dump())
 
 
 def read_planning_inputs(workspace: str) -> dict:

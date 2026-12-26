@@ -1,5 +1,6 @@
-"""按应用规划线程暂存第三步的选源、契约预览和可继续的批次。"""
+"""按应用规划线程暂存第三步的选源、第四步的契约预览和可继续的批次。"""
 
+import json
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Literal
@@ -29,6 +30,8 @@ class DraftEntry(BaseModel):
     review: Review | None = None
     problemKind: Literal["unmatched", "gap", "clarify", ""] = ""
     reason: str = ""
+    matchId: str = ""
+    sourceConfirmed: bool = False
     proposal: dict | None = None
     changes: list[dict] = Field(default_factory=list)
     revision: bool = False
@@ -68,7 +71,7 @@ class DraftBatch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     project: str
     batchId: str = ""
-    mode: Literal["generate"] = "generate"
+    mode: Literal["generate", "match"] = "generate"
     order: list[str] = Field(default_factory=list, max_length=160)
     entries: dict[str, DraftEntry] = Field(default_factory=dict, max_length=160)
 
@@ -136,14 +139,17 @@ def batch_store(state: dict, *, write: bool = False, inputs: dict | None = None)
     project = state.get("project_id") or ""
     if not thread:
         raise ValueError("缺少当前规划线程，无法恢复契约预览。")
+    # 两个步骤各自保存顺序和结果，返回选源时不能替换暂停中的契约批次。
+    mode = state.get("planning_batch_mode", "generate")
+    thread = json.dumps([thread, mode], ensure_ascii=False)
     with LOCK:
         path = _path(state["workspace"])
         records = _read_object(path) if path.is_file() else {}
         try:
-            batch = DraftBatch.model_validate(records[thread]) if thread in records else DraftBatch(project=project)
+            batch = DraftBatch.model_validate(records[thread]) if thread in records else DraftBatch(project=project, mode=mode)
         except ValidationError:
             raise ValueError("契约暂存记录已损坏，无法恢复本批次。") from None
-        if batch.project != project:
+        if batch.project != project or batch.mode != mode:
             raise ValueError("契约暂存记录不属于当前应用。")
         batch.reconcile(state["technical_planning_inputs"] if inputs is None else inputs)
         yield batch
@@ -194,5 +200,6 @@ def clear_confirmed(state: dict, targets: set[str]) -> None:
 def reconcile_drafts(state: dict, inputs: dict) -> None:
     """上游清单实际变更后立即同步，避免下次新增同名接口时捡回旧草稿。"""
     if state.get("active_thread_id") and _path(state["workspace"]).is_file():
-        with batch_store(state, write=True, inputs=inputs):
-            pass
+        for mode in ("generate", "match"):
+            with batch_store({**state, "planning_batch_mode": mode}, write=True, inputs=inputs):
+                pass

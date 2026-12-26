@@ -80,6 +80,8 @@ def parse_design(markdown: str) -> Proposal | str:
 def _catalog_choices(workspace, database, selected, targets, items, feedback):
     """仅在目标库内挑选未展示结构的候选，外部库限制为已登记且仍存在的表。"""
     db, names = database
+    if not db["sourceId"]:
+        return {}
     if not db["builtin"]:
         registered = {t.table for entry in public_catalog(workspace, source_id=db["sourceId"]).sources
                       if entry.type == "database" and entry.id == db["sourceId"]

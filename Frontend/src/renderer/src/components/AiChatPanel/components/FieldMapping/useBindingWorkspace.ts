@@ -14,6 +14,7 @@ import { endpointRecoveryScope, type EndpointRecoveryReporter } from '../../hook
 import { observeBindingSources, type BindingSourcesReader } from './bindingSources'
 
 export type BindingEntry = {
+  composition?: import('../../../../service/technicalPlanningConfiguration').SourceChoice
   preparation: EndpointDesignPreparation; value: BindingDraft; readOnly: boolean; complex: boolean; conflict: boolean; dirty: boolean
   manualMapping: boolean
 }
@@ -34,7 +35,7 @@ type BindingWorkspaceState = {
   metadataLoading: boolean
   update: (next: BindingEntry) => void
   edit: (draft: WorkflowApiDesignDraft, selection?: BindingDraft['selection'], manualMapping?: boolean) => void
-  save: (confirm: boolean) => Promise<void>
+  save: (confirm: boolean, composition?: BindingEntry['composition']) => Promise<void>
   reload: () => void
   discard: () => Promise<void>
   refreshSources: () => void
@@ -121,6 +122,11 @@ export function useBindingWorkspace(workspaceRoot: string, target: ApiDesignConf
       publish('prepare')
       let draft = normalizeApiDesignDraft(preparation.payload)
       const inferred = inferSelection(draft)
+      // 已保存的编排即使只用了一个实际字段来源，也保留编排模式。
+      if (preparation.payload.plannedComposition && !preparation.bindingDraft) {
+        inferred.selection = null
+        draft = { ...draft, composition: preparation.payload.plannedComposition, fieldMappings: [] }
+      }
       // 数据库来源首次进入工作台时按 HTTP 方法初始化 CRUD；外部 API 不携带数据库操作。
       if (inferred.selection?.sourceType === 'database' && !draft.databaseOperation) {
         draft = { ...draft, databaseOperation: defaultDatabaseOperation(String(preparation.payload.endpoint?.method || '')) }
@@ -129,7 +135,8 @@ export function useBindingWorkspace(workspaceRoot: string, target: ApiDesignConf
       const conflict = Boolean(saved && (saved.baseRevision !== (preparation.artifactRevision || null) || saved.technicalPlanHash !== preparation.technicalPlanHash))
       update({ preparation, value: saved || { draft, selection: inferred.selection, baseRevision: preparation.artifactRevision || null,
         technicalPlanHash: preparation.technicalPlanHash }, readOnly: !saved && preparation.payload.existingStatus?.status === 'confirmed',
-        complex: inferred.complex, conflict, dirty: false, manualMapping: Boolean(saved || inferred.selection) })
+        complex: inferred.complex,
+        conflict, dirty: false, manualMapping: Boolean(saved || inferred.selection) })
     }).catch((reason) => { if (!disposed) failRead(reason, 'prepare') })
       .finally(() => { if (!disposed) setLoading(false) })
     return () => { disposed = true }
@@ -180,13 +187,24 @@ export function useBindingWorkspace(workspaceRoot: string, target: ApiDesignConf
   const edit: BindingWorkspaceState['edit'] = (draft, selection = entry?.value.selection, manualMapping): void => {
     if (!entry) return
     const sameSource = selectionKey(selection) === selectionKey(entry.value.selection)
-    update({ ...entry, readOnly: false, dirty: true, manualMapping: sameSource && (manualMapping ?? entry.manualMapping),
+    update({ ...entry, readOnly: false, dirty: true, complex: sameSource && entry.complex,
+      composition: sameSource ? entry.composition : undefined, manualMapping: sameSource && (manualMapping ?? entry.manualMapping),
       value: { ...entry.value, draft, selection: selection || null } })
   }
 
   /** 保存草稿或复用正式确认动作，并锁定重复点击。 */
-  const save = async (confirm: boolean): Promise<void> => {
-    if (!entry || !target || locked.current || entry.conflict) return
+  const save: BindingWorkspaceState['save'] = async (confirm, composition) => {
+    const current = entries[key]
+    if (!current || !target || locked.current || current.conflict) return
+    // 保存成功前保留原来源草稿，编排仅提交资源引用和规则正文。
+    const entry: BindingEntry = composition ? {
+      ...current, complex: false, composition, manualMapping: false,
+      value: { ...current.value, selection: null, draft: {
+        apiContractId: target.apiContractId, endpointId: target.endpointId, fieldMappings: [],
+        composition: { tables: composition.tables || [], operations: composition.operations || [] },
+        implementationDescription: composition.rules || ''
+      } }
+    } : current
     locked.current = true; setBusy(true); setError('')
     const requestGeneration = generation.current
     let saved = false
@@ -196,11 +214,11 @@ export function useBindingWorkspace(workspaceRoot: string, target: ApiDesignConf
         const hasFields = Boolean(entry.preparation.payload.endpointFields?.length)
         // 空字段确认保留原契约；已有来源必须由用户主动清除，不能提交时静默丢弃。
         if (!hasFields && (selection || entry.value.draft.fieldMappings.length)) throw new BindingInputError('当前接口没有可映射字段，请先清除来源选择再确认；也可保留并保存草稿。')
-        if (hasFields) {
+        if (hasFields && !composition) {
           if (!selection) throw new BindingInputError('请选择数据来源。')
           if (selection.sourceType === 'database' && !tableIsSelected(selection, await requestSelectedTables(workspaceRoot))) throw new BindingInputError('请先在数据来源中添加所选数据表。')
         }
-        const errors = validateApiDesignDraft(entry.value.draft)
+        const errors = composition ? {} : validateApiDesignDraft(entry.value.draft)
         if (Object.keys(errors).length) throw new BindingInputError('配置尚未完成，请检查标红的项目。')
         const fresh = await requestEndpointDesignPreparation(workspaceRoot, target.apiContractId, target.endpointId)
         if (fresh.technicalPlanHash !== entry.value.technicalPlanHash || (fresh.artifactRevision || null) !== entry.value.baseRevision) throw new BindingInputError('契约或正式映射已变化，请重新加载；当前输入仍保留。')
@@ -210,7 +228,7 @@ export function useBindingWorkspace(workspaceRoot: string, target: ApiDesignConf
         update({ ...entry, dirty: false, readOnly: true, value: { ...entry.value, baseRevision: result.artifactRevision } })
         saved = true
         await onSaved(target, result)
-        message.success('映射已确认，开发仍需在门禁中确认继续。')
+        message.success(composition ? '编排规则已确认。' : '映射已确认，开发仍需在门禁中确认继续。')
       } else {
         const value = await saveEndpointBindingDraft(workspaceRoot, entry.value)
         if (generation.current !== requestGeneration) return

@@ -324,7 +324,7 @@ def preview(state: dict, request, config: dict) -> dict:
                              for e in g["endpoints"]]}
                  for g in existing_groups]
     context = {
-        "target": request.target, "kind": source["kind"], "items": items,
+        "target": request.target, "kind": source["kind"], "items": items, "usageRules": source["usageRules"],
         "pages": data.get("pages", []),
         "resources": composition_resources(resources), "directory": directory, "feedback": request.feedback,
         "history": history, "inferred": inferred,
@@ -470,7 +470,7 @@ def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only:
         items = [i for i in data["items"] if i["name"] == name]
         source = data["sources"][data["items"].index(items[0])]
         if frontend_only and (not isinstance(source, dict) or source.get("kind") != "external"):
-            raise ValueError(f"纯前端模式仅支持外部 API，「{name}」请返回 API 契约重新选择。")
+            raise ValueError(f"纯前端模式仅支持外部 API，「{name}」请返回数据来源重新选择。")
         scoped_resources = [r for r in resources if name in r["apis"]]
         stamp = fingerprint(items, source, scoped_resources)
         record = records.get(name, {})

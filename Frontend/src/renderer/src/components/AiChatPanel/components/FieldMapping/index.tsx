@@ -6,8 +6,9 @@ import type { ReactElement } from 'react'
 import type { DevelopmentPlanningApiContract, DevelopmentPlanningEntityOption, EndpointDesignSaveResult, WorkflowApiDesignDraft } from '../../../../typings'
 import type { BindingSelection } from '../../../../typings/endpointDesign'
 import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
-import ApiDesignConfigModal from '../WorkflowRunCard/ApiDesignConfigModal'
 import { apiDesignFieldKey, createUnconfiguredFieldMapping, defaultDatabaseOperation, validateApiDesignDraft } from '../WorkflowRunCard/apiDesignSerialization'
+import CompositionBinding, { compositionSource } from './CompositionBinding'
+import CompositionDetail from './CompositionDetail'
 import ExternalMapping from './ExternalMapping'
 import { JoinPlan, JoinSourceSummary, JoinTablePicker, JoinLoadError, selectJoinTables, useJoinMetadata } from './DatabaseJoins'
 import DatabaseMapping from './DatabaseMapping'
@@ -27,7 +28,7 @@ import { staticFields } from './staticData'
 import { useMockDataAssist } from './useMockDataAssist'
 import { resolveDatabaseGuideEntities, resolveDatabasePrerequisite, type DatabaseModeHint } from './databasePrerequisite'
 
-type SourceChoice = BindingSelection['sourceType'] | 'database_join' | 'runiu'
+type SourceChoice = BindingSelection['sourceType'] | 'database_join' | 'runiu' | 'compose'
 
 type Props = {
   runiuEnabled?: boolean
@@ -50,14 +51,16 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
   /** 汇总尚未应用的规则编辑器，防止确认旧值。 */
   const trackRuleEditing = useCallback((delta: number) => setEditingRules((count) => count + delta), [])
   const [sourceChoice, setSourceChoice] = useState<SourceChoice>()
-  const kind = sourceChoice === 'database_join' ? 'database' : sourceChoice
+  const kind = sourceChoice === 'database_join' ? 'database' : sourceChoice === 'compose' ? undefined : sourceChoice
   const [guideEntityId, setGuideEntityId] = useState<string>()
   const [sourceChanging, setSourceChanging] = useState(false)
   const [pendingSelection, setPendingSelection] = useState<BindingSelection | null>(null)
-  const [advanced, setAdvanced] = useState(false)
+  const [pendingComposition, setPendingComposition] = useState<ReturnType<typeof compositionSource>>()
   const [sourceCollapsed, setSourceCollapsed] = useState(false)
   const [validation, setValidation] = useState<{ draft: WorkflowApiDesignDraft; errors: Record<string, string> }>()
   const selection = entry?.value.selection
+  const composing = sourceChoice === 'compose'
+  const composition = entry && composing ? (sourceChanging && pendingComposition) || compositionSource(entry) : undefined
   const selectedRuniu = selection?.sourceType === 'external_api' && catalog.sources.some((s) => s.id === selection.sourceId && s.type === 'external_api' && s.runiuRelatedKey)
   const fields = entry?.preparation.payload.endpointFields || []
   const validationErrors = entry ? validateApiDesignDraft(entry.value.draft) : {}
@@ -68,7 +71,12 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
   const isMultiTable = Boolean(databaseSelection && joins !== undefined)
   const tableLabels = new Map(tables.filter((item) => databaseSelection && item.sourceId === databaseSelection.sourceId
     && item.schema === databaseSelection.schema).map((item) => [item.table, item.description || item.table]))
-  const activeSourceChoice = isMultiTable ? 'database_join' : selectedRuniu ? 'runiu' : selection?.sourceType
+  // 从普通来源切换并暂存编排后，退出更换态。
+  useEffect(() => {
+    if (entry?.value.draft.composition && !entry.dirty) { setSourceChanging(false); setPendingComposition(undefined) }
+  }, [entry?.value.draft, entry?.dirty])
+  const activeSourceChoice: SourceChoice | undefined = isMultiTable ? 'database_join' : selectedRuniu ? 'runiu'
+    : selection?.sourceType || (entry?.complex || entry?.value.draft.composition ? 'compose' : undefined)
   const related = useJoinMetadata(workspaceRoot, entry?.readOnly ? undefined : databaseSelection, entry?.readOnly ? undefined : joins, metadata)
   const unavailableTable = Boolean(selection && !tableIsSelected(selection, tables) || databaseSelection
     && joins?.some((join) => !tableIsSelected({ ...databaseSelection, table: join.table }, tables)))
@@ -147,21 +155,21 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
   /** 用户编辑使 AI 建议与撤销权限失效，再交给原有草稿逻辑。 */
   const editMapping: typeof state.edit = (draft, nextSelection) => { assist.invalidate(); mock.invalidate(); state.edit(draft, nextSelection) }
   /** 保存前清除建议及一次撤销，复用原草稿与正式确认链路。 */
-  const saveMapping = (confirm: boolean): void => { assist.invalidate(); mock.invalidate(); void state.save(confirm) }
+  const saveMapping = (confirm: boolean): void => { assist.invalidate(); mock.invalidate(); void state.save(confirm, composition) }
   useEffect(() => { if (editingRules > 0) { assist.invalidate(); mock.invalidate() } }, [editingRules, assist.invalidate, mock.invalidate])
   // 映射应用是后续修改，不能在撤销映射后恢复旧 Mock 数据的撤销资格。
   useEffect(() => { if (assist.phase === 'applying') mock.invalidate() }, [assist.phase, mock.invalidate])
   const withoutSource = fields.length === 0 && !selection && entry?.value.draft.fieldMappings.length === 0 && !entry?.value.draft.externalApiBindings?.length
-  const canConfirm = !assist.open && (!selection || manualActive) && !mock.blocking && (!assist.receipt || Object.keys(validationErrors).length === 0) && editable && !sourceChanging && editingRules === 0 && assist.phase === 'idle' && mock.phase === 'idle'
+  const canConfirm = !composing && !assist.open && (!selection || manualActive) && !mock.blocking && (!assist.receipt || Object.keys(validationErrors).length === 0) && editable && !sourceChanging && editingRules === 0 && assist.phase === 'idle' && mock.phase === 'idle'
     && (selection?.sourceType !== 'database' || !state.sourcesRefreshing && !state.sourcesError)
     && (withoutSource || fields.length > 0 && Boolean(selection && (selection.sourceType === 'static' || metadata)) && !metadataLoading && !unavailableTable && !missingFields && !missingQueryColumns && !missingWriteColumns && !missingRequiredExternal && !related.loading && !related.error)
   const prerequisite = resolveDatabasePrerequisite({ kind, mode: databaseMode, catalog, tables, loading: state.sourcesLoading, error: state.sourcesError })
 
   // 返回时仅刷新候选与真实元数据；保持当前 Endpoint、来源选择及全部内存输入。
   useEffect(() => { if (sourceRefreshKey) state.refreshSourceCandidates() }, [sourceRefreshKey])
-  useEffect(() => { setGuideEntityId(undefined) }, [state.key])
+  useEffect(() => { setGuideEntityId(undefined); setPendingComposition(undefined) }, [state.key])
 
-  useEffect(() => { setSourceChoice(undefined); setSourceChanging(false); setPendingSelection(null); setAdvanced(false); setSourceCollapsed(false); setValidation(undefined) }, [state.key, entry?.readOnly])
+  useEffect(() => { setSourceChoice(undefined); setSourceChanging(false); setPendingSelection(null); setSourceCollapsed(false); setValidation(undefined) }, [state.key, entry?.readOnly])
   useEffect(() => { setSourceChoice(activeSourceChoice) }, [state.key, entry?.readOnly, activeSourceChoice])
 
   const candidates: Array<{ value: string; label: string; selection: BindingSelection }> = kind === 'database'
@@ -184,7 +192,8 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
     const sameSource = selectionKey(next) === selectionKey(selection)
     if (sameSource && choice === activeSourceChoice) return
     const multiTable = choice === 'database_join'
-    const current = entry.value.draft
+    const current = entry.value.draft.composition && !selection
+      ? { ...entry.value.draft, composition: undefined, implementationDescription: '' } : entry.value.draft
     const apply = (): void => {
       assist.close()
       setSourceChoice(choice)
@@ -218,6 +227,7 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
 
   /** 进入数据来源更换态，保留当前来源直至用户明确确认。 */
   const beginSourceChange = (): void => {
+    setPendingComposition(undefined)
     setPendingSelection(selection || null)
     setSourceChoice(activeSourceChoice)
     setSourceChanging(true)
@@ -225,6 +235,7 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
 
   /** 取消数据来源更换并恢复当前正式选择。 */
   const cancelSourceChange = (): void => {
+    setPendingComposition(undefined)
     setPendingSelection(null)
     setSourceChoice(activeSourceChoice)
     setSourceChanging(false)
@@ -233,6 +244,7 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
   /** 只在用户尝试确认时显示未完成字段的错误，并阻止无效提交。 */
   const confirmMapping = (): void => {
     if (!entry) return
+    if (composition) { saveMapping(true); return }
     // 每次提交生成独立校验结果，手动收起后再次提交仍能定位错误。
     setValidation({ draft: entry.value.draft, errors: validationErrors })
     if (Object.keys(validationErrors).length) return
@@ -280,10 +292,9 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
       {!target ? <Empty description="请从当前 API 的入口打开字段映射" /> : loading && !entry ? <Spin tip="正在读取 API 契约…" /> : null}
       {(recovery.issue || error) ? <Alert type="error" showIcon message={recovery.issue ? (recovery.issue.reason instanceof Error ? recovery.issue.reason.message : String(recovery.issue.reason)) : error} action={<Space><Button loading={recovery.retrying} disabled={busy} onClick={() => { if (recovery.issue) void recovery.retry(); else state.refreshSources() }}>同步状态</Button>{entry && <Button disabled={busy} onClick={() => confirmWorkspaceAction({ title: '放弃草稿并重新加载？', content: '未确认的修改将被清除，正式映射不变。', okText: '放弃并加载', cancelText: '继续编辑', onOk: state.discard })}>重新加载</Button>}</Space>} /> : null}
       {entry && displayedDraft && <>
-        <header className="binding-heading"><div className="binding-heading-copy"><span className="binding-heading-contract">{activeContractName}</span><strong className="binding-heading-name">{activeEndpointName}</strong><div className="binding-heading-endpoint"><Tag>{String(entry.preparation.payload.endpoint.method || 'API')}</Tag><code>{activeEndpointPath}</code></div></div><Space className="binding-heading-actions">{entry.readOnly ? <Button className="binding-edit-button" icon={<EditOutlined />} onClick={enterManualMapping}>修改映射</Button> : !entry.complex ? <>
-          <Button className="binding-stash-button" loading={busy} disabled={assist.open || mock.blocking || mock.phase !== 'idle' || entry.conflict || sourceChanging || editingRules > 0 || assist.phase !== 'idle'} onClick={() => saveMapping(false)}>暂存</Button><Button className="binding-confirm-button" type="primary" loading={busy} disabled={!canConfirm} onClick={confirmMapping}>保存并确认</Button></> : null}</Space></header>
+        <header className="binding-heading"><div className="binding-heading-copy"><span className="binding-heading-contract">{activeContractName}</span><strong className="binding-heading-name">{activeEndpointName}</strong><div className="binding-heading-endpoint"><Tag>{String(entry.preparation.payload.endpoint.method || 'API')}</Tag><code>{activeEndpointPath}</code></div></div><Space className="binding-heading-actions">{entry.readOnly ? <Button className="binding-edit-button" icon={<EditOutlined />} onClick={enterManualMapping}>{composing ? '修改编排' : '修改映射'}</Button> : composing || !entry.complex ? <>
+          <Button className="binding-stash-button" loading={busy} disabled={composing ? entry.conflict : assist.open || mock.blocking || mock.phase !== 'idle' || entry.conflict || sourceChanging || editingRules > 0 || assist.phase !== 'idle'} onClick={() => saveMapping(false)}>暂存</Button><Button className="binding-confirm-button" type="primary" loading={busy} disabled={composing ? entry.conflict || !composition?.rules?.trim() : !canConfirm} onClick={confirmMapping}>保存并确认</Button></> : null}</Space></header>
         {entry.conflict ? <Alert type="warning" message="草稿基于的契约或正式映射已变化，当前草稿已保留。" description="请核对当前内容后，明确放弃旧草稿并重新加载。" action={<Button disabled={busy} onClick={() => confirmWorkspaceAction({ title: '放弃旧草稿并重新加载？', okText: '放弃并加载', cancelText: '保留草稿', onOk: state.discard })}>重新加载</Button>} /> : null}
-        {entry.complex ? <Alert type="info" message="当前接口包含复杂映射，继续使用原有编辑能力。" action={<Button onClick={() => setAdvanced(true)}>打开完整编辑器</Button>} /> : <>
           {entry.readOnly && selection && <section className="binding-section database-source-section">
             <div className="database-section-heading"><div className="database-section-title is-card"><h4>数据来源</h4></div></div>
             <div className="database-section-content">{databaseSelection && joins
@@ -291,6 +302,7 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
                   databaseName={catalog.sources.find((source) => source.id === databaseSelection.sourceId)?.name || databaseSelection.sourceId} />
               : <div className="database-source-summary"><div><Tag>{selection.sourceType === 'database' ? '数据表' : selection.sourceType === 'static' ? '静态数据' : selectedRuniu ? '孺牛 API' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div></div>}</div>
           </section>}
+          {entry.readOnly && composition && <CompositionDetail source={composition} catalog={catalog} loading={state.sourcesLoading} />}
           {!entry.readOnly && <section className={`binding-section database-source-section${sourceCollapsed ? ' is-collapsed' : ''}`}>
             <div className="database-section-heading">
               <div className="database-section-title is-card"><h4>数据来源</h4></div>
@@ -301,14 +313,15 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
                 <div><Tag>{selection.sourceType === 'database' ? (isMultiTable ? '多表联查' : '数据表') : selection.sourceType === 'static' ? '静态数据' : selectedRuniu ? '孺牛 API' : '外部 API'}</Tag><strong>{sourceLabel}</strong></div>
                 <Button disabled={busy || previewing || entry.conflict || editingRules > 0} onClick={beginSourceChange}>更换数据源</Button>
               </div> : <>
-                <Radio.Group className="database-source-choices" disabled={busy || entry.conflict} aria-label="数据来源类型" value={sourceChoice} onChange={(event) => stageSourceKind(event.target.value)}>
+                <Radio.Group className="database-source-choices" disabled={entry.readOnly || busy || entry.conflict} aria-label="数据来源类型" value={sourceChoice} onChange={(event) => stageSourceKind(event.target.value)}>
                   <Radio.Button value="database">数据表</Radio.Button>
                   <Radio.Button value="database_join">多表联查</Radio.Button>
                   <Radio.Button value="external_api">外部 API</Radio.Button>
+                  <Radio.Button value="compose">业务编排</Radio.Button>
                   {runiuEnabled && <Radio.Button value="runiu">孺牛 API</Radio.Button>}
                 </Radio.Group>
                 {kind && kind !== 'static' && <Select className="binding-target" showSearch optionFilterProp="label" placeholder={kind === 'database' ? (sourceChoice === 'database_join' ? '选择主表' : '选择已添加的数据表') : kind === 'runiu' ? '搜索或选择孺牛 API' : '选择域名 / 目录 / 接口'} disabled={busy || entry.conflict || kind === 'database' && prerequisite !== 'ready'} value={candidates.find((item) => item.value === selectionKey(displayedSelection))?.value} options={candidates} onDropdownVisibleChange={(open) => { if (open) state.refreshSourceCandidates() }} onChange={(value) => stageSourceSelection(candidates.find((item) => item.value === value)?.selection || null)} />}
-                {sourceChanging ? <div className="database-source-toolbar"><Space><Button disabled={busy} onClick={cancelSourceChange}>取消</Button><Button type="primary" disabled={busy || entry.conflict || !pendingSelectionChanged} onClick={() => { if (pendingSelection) changeSelection(pendingSelection, sourceChoice) }}>确认更换</Button></Space></div> : null}
+                {sourceChanging ? <div className="database-source-toolbar"><Space><Button disabled={busy} onClick={cancelSourceChange}>取消</Button>{!composing && <Button type="primary" disabled={busy || entry.conflict || !pendingSelectionChanged} onClick={() => { if (pendingSelection) changeSelection(pendingSelection, sourceChoice) }}>确认更换</Button>}</Space></div> : null}
                 {kind === 'runiu' && !candidates.length && <p>暂无孺牛 API，请先在孺牛 API 开发中新增接口。</p>}
                 {kind === 'external_api' && !candidates.length ? <p>暂无可绑定来源，请先配置外部 API 接口。</p> : null}
                 {prerequisite !== 'hidden' && prerequisite !== 'ready' && <div className="binding-database-guide" role="status" aria-live="polite">
@@ -321,6 +334,7 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
                   </> : <Button disabled={busy || !onOpenDatabaseSources} onClick={() => onOpenDatabaseSources?.(prerequisite === 'external_config_connection' ? 'configure_connection' : 'add_tables')}>{prerequisite === 'external_config_connection' ? '去配置连接' : '去添加数据表'}</Button>}
                 </div>}
               </>}
+              {!composing && <>
               {databaseSelection && !sourceChanging && isMultiTable && <JoinTablePicker selection={databaseSelection}
                 tables={tables} draft={displayedDraft} request={tableRecommendationRequest} disabled={busy || previewing || !editable || assist.phase !== 'idle' || editingRules > 0} onChange={editMapping} />}
               {isMultiTable && !sourceChanging && !joins?.length && <p className="database-join-selection-hint" role="status">至少选择一张关联表，再生成或确认联查方案。</p>}
@@ -329,8 +343,13 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
               {!previewing && !related.loading && !related.error && missingFields ? <Alert type="warning" message="映射引用的数据库字段已发生变化，请重新配置并确认 API 映射。" /> : null}
               {!previewing && missingQueryColumns ? <Alert type="warning" message="查询条件中的字段已失效，请从参与查询的数据表重新选择。" /> : null}
               {!previewing && missingWriteColumns ? <Alert type="warning" message="写入字段已发生变化，请重新配置并确认 API 映射。" /> : null}
+              </>}
             </div> : null}
           </section>}
+          {!entry.readOnly && composition && <CompositionBinding source={composition} catalog={catalog} tables={tables} loading={state.sourcesLoading}
+            disabled={busy || entry.conflict}
+            onChange={next => sourceChanging ? setPendingComposition(next) : state.update({ ...entry, composition: next, dirty: true })} />}
+          {!composing && <>
           {editable && selection && !sourceChanging && !previewing && <MappingModePicker aiActive={assist.open} manualActive={manualActive}
             aiDisabled={assistDisabled} manualDisabled={busy || editingRules > 0 || mock.blocking || assist.phase !== 'idle'}
             needsStaticData={selection.sourceType === 'static' && !staticSources.length} onAi={assist.show} onManual={enterManualMapping} />}
@@ -356,10 +375,9 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
           {previewing && assist.result && <section className="mapping-assist-panel mapping-assist-decision" ref={mappingReview} tabIndex={-1} aria-label={joins?.length ? 'AI 联查方案采纳选项' : 'AI 映射采纳选项'}>
             <MappingAssistResult assist={assist} result={assist.result} disabled={reviewDisabled} />
           </section>}
-          {entry.readOnly && <p className="binding-readonly"><NodeIndexOutlined /> 映射已确认</p>}
-        </>}
+          </>}
+          {entry.readOnly && !composing && <p className="binding-readonly"><NodeIndexOutlined /> 映射已确认</p>}
       </>}
     </main>
-    <ApiDesignConfigModal open={advanced} target={target} workspaceRoot={workspaceRoot} onClose={() => setAdvanced(false)} onSaved={async (current, result) => { await onSaved(current, result); state.reload() }} />
   </div></RuleAssistContext.Provider></RuleEditingContext.Provider>
 }

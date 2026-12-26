@@ -85,6 +85,10 @@ def contract_context(context: dict, *, frontend_only: bool = False) -> str:
             "平台 RBAC 资源键由后续权限清单确定性编译，不要在契约表中自造资源键字段。"
         )
         sections.append("## 访问与权限要求\n" + "\n".join(auth_lines))
+    if context["kind"] == "table" and len(context["resources"]) > 1:
+        sections.append("## 多表联查\n按已确认的关联条件在数据库内完成查询，不拆成应用层编排步骤。")
+    if context.get("usageRules"):
+        sections.append("## 已确认的数据使用规则\n" + context["usageRules"])
     if context.get("rules"):
         sections.append("## 业务编排规则\n" + context["rules"])
     if context.get("tableDesigns"):
@@ -158,6 +162,8 @@ def contract_prompt(context: dict, source_rules: str, review_rules: str, *, fron
     """按任务、规则、协议和动态输入的顺序组装单接口提示词。"""
     task = _TASK
     general = _GENERAL
+    if context.get("usageRules"):
+        general += "\n按已确认的数据使用规则核对请求参数、取值路径和结果范围。与真实结构或业务要求冲突时提出核对问题，禁止虚构字段。"
     if frontend_only:
         task = task.replace(
             "定义接口标识、HTTP 方法、路径、请求参数、请求体、响应体和业务错误码。",

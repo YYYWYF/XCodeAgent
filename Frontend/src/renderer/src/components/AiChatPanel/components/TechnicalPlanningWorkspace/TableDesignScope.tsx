@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from 'react'
-import { Button, Checkbox, Input, Tabs, Tag } from 'antd'
+import { Button, Checkbox, Input, Tabs, Tag, Typography } from 'antd'
 import { DownOutlined, ReloadOutlined, UpOutlined } from '@ant-design/icons'
 import type { ApiItem, PlanningInputs, TablePlan, TableRef, TableRelation, TableUsage } from '../../../../service/technicalPlanningConfiguration'
 import { TableReview } from './TableReview'
@@ -118,7 +118,9 @@ export function TableDesignReview({ inputs, plans, usage, relations, results, lo
     { key: 'sql', label: 'SQL 预览', children: <>
       <div className="pc-heading pc-sql-tools">
         <small>{missing ? '请先完成所有表的 SQL 生成。' : results.every(s => s === '结构已核验') && results.length === plans.length
-          ? '所有表均已核验。' : plans[0].builtin ? '请逐表确认执行，再核验实际表结构。' : '请在外部数据库执行 SQL，再核验并登记。'}</small>
+          ? '所有表均已核验。' : plans[0].builtin ? '请逐表确认执行，再核验实际表结构。' : '请自行执行 SQL，建表后点击「数据库表」导入，再返回选择实际表。'}</small>
+        {!plans[0].builtin && plans.length > 1 && !missing && !locked &&
+          <Typography.Text copyable={{ text: plans.map(plan => plan.sql).join('\n\n') }}>复制全部 SQL</Typography.Text>}
         {onRegenerate && !missing && <Button type="link" size="small" disabled={locked} icon={<ReloadOutlined />}
           onClick={onRegenerate}>重新生成 SQL</Button>}
       </div>

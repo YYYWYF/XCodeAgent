@@ -64,6 +64,7 @@ class Resource(InputModel):
     table: str = Field(default="", max_length=256)
     directoryId: str = Field(default="", max_length=256)
     operationId: str = Field(default="", max_length=256)
+    usageRules: str = Field(default="", max_length=2000)
     rules: str = Field(default="", max_length=4000)
     operations: list[OperationRef] = Field(default_factory=list)
 
@@ -76,6 +77,14 @@ class Resource(InputModel):
         if len({(op.sourceId, op.directoryId, op.operationId) for op in value}) != len(value):
             raise ValueError("请勿重复选择同一个外部 API。")
         return sorted(value, key=lambda op: (op.sourceId, op.directoryId, op.operationId))
+
+    @field_validator("usageRules")
+    @classmethod
+    def normalize_usage_rules(cls, value: str, info: ValidationInfo) -> str:
+        """编排只维护一份逻辑，普通来源统一使用规则换行。"""
+        if value and info.data.get("kind") == "compose":
+            raise ValueError("业务编排请只填写编排逻辑。")
+        return value.replace("\r\n", "\n").replace("\r", "\n")
 
     @field_validator("rules")
     @classmethod
@@ -92,10 +101,18 @@ class Inventory(InputModel):
     items: list[ApiItem] = Field(max_length=160)
 
 
+class VerifiedDesign(InputModel):
+    """来源确认只接受已核验的表方案，服务端重新比对实际结构。"""
+
+    proposal: dict
+    changes: list[dict]
+
+
 class Choices(InputModel):
     """按确认清单的下标逐项对应资源。"""
 
     sources: list[Resource] = Field(max_length=160)
+    tableDesigns: dict[str, VerifiedDesign] = Field(default_factory=dict, max_length=160)
     usage: str = Field(default="", max_length=1000)
 
 
@@ -224,7 +241,7 @@ def check_sources(
     for item, ref in zip(items, sources, strict=True):
         if frontend_only and ref["kind"] != "external":
             raise ValueError(f"纯前端模式仅支持选择外部 API，请修改「{item['name']}」的数据来源。")
-        keys = {k for k, value in ref.items() if value and k != "kind"}
+        keys = {k for k, value in ref.items() if value and k not in {"kind", "usageRules"}}
         expected = {"table": {"tables"}, "external": {"sourceId", "directoryId", "operationId"},
                     "compose": keys & {"tables", "operations", "rules"}}[ref["kind"]]
         if ref["kind"] == "compose" and not drafting_rules and not any(
@@ -249,6 +266,8 @@ def affected_planning_step(before: dict, after: dict, step: int) -> int | None:
     """只在确认内容发生变化时收回需要复核的后续步骤。"""
     if before == after:
         return None
+    if step >= 3:
+        return 4
     if step == 2 and all(row["name"] in after.get("contracts", {}) for row in after["items"]):
         return 4
     return 3
@@ -329,6 +348,22 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
         data["contracts"] = retain_inventory_contracts(state["workspace"], data, rows)
         data.update(items=rows, sources=[old.get(r["name"]) for r in rows])
     elif step == 3:
+        choices = Choices.model_validate({k: v for k, v in confirmation.items() if k != "step"}).model_dump()
+        frontend_only = bool(data.get("frontendOnly"))
+        check_sources(
+            data["items"],
+            choices["sources"],
+            frontend_only=frontend_only,
+            backend_source_id=str(data.get("backendSourceId") or ""),
+        )
+        if data["runiu"] and not choices["usage"].strip():
+            raise ValueError("请填写孺牛审批的使用位置和用途。")
+        from app.services.planning_contract_confirmation import bind_sources
+
+        return bind_sources(state, data, choices)
+    elif step == 4:
+        if len(data.get("sources", [])) != len(data["items"]) or not all(data["sources"]):
+            raise ValueError("请先为全部接口确认数据来源。")
         if "discardContract" in confirmation:
             # 共用接口只保存一份契约，撤销引用时保留所有页面关联和来源。
             target = confirmation["discardContract"]
@@ -345,20 +380,9 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
             from app.services.planning_contract_confirmation import confirm_selections
 
             return confirm_selections(state, data, confirmation)
-        choices = Choices.model_validate({k: v for k, v in confirmation.items() if k != "step"}).model_dump()
-        frontend_only = bool(data.get("frontendOnly"))
-        check_sources(
-            data["items"],
-            choices["sources"],
-            frontend_only=frontend_only,
-            backend_source_id=str(data.get("backendSourceId") or ""),
-        )
-        if data["runiu"] and not choices["usage"].strip():
-            raise ValueError("请填写孺牛审批的使用位置和用途。")
-        data.update(choices)
         verify_contracts(
             data, evidence(state["workspace"], data),
-            login=config["auth"]["enable"], frontend_only=frontend_only,
+            login=config["auth"]["enable"], frontend_only=bool(data.get("frontendOnly")),
         )
     return data
 
@@ -384,21 +408,30 @@ def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
     affected = None
     if step == 1 and confirmation.get("configurationChanged"):
         affected = 2
-    elif step < 4:
+    else:
         affected = affected_planning_step(before, inputs, step)
     saved = save_planning_inputs(state["workspace"], before, inputs, discard_plan=affected is not None)
     confirmed = set()
-    if step == 3 and "contract" in confirmation:
+    if step == 4 and "contract" in confirmation:
         confirmed.add(confirmation["target"].strip())
-    elif step == 3 and "selections" in confirmation:
+    elif step == 4 and "selections" in confirmation:
         confirmed.update(row["target"].strip() for row in confirmation["selections"])
-    discarded = {confirmation["discardContract"]} if step == 3 and "discardContract" in confirmation else set()
+    discarded = {confirmation["discardContract"]} if step == 4 and "discardContract" in confirmation else set()
     # 仅在发布成功后清理该接口的暂存结果，避免重新展示旧草稿。
     try:
         from app.workspace.planning_contract_drafts import clear_confirmed, reconcile_drafts
 
         if confirmed or discarded:
             clear_confirmed(state, confirmed | discarded)
+        elif step == 3:
+            # 同名接口只清理一次，避免旧来源的预览覆盖本次已确认的绑定。
+            changed = {row["name"] for row, old, new in zip(inputs["items"], before["sources"], inputs["sources"])
+                       if old != new}
+            changed.update(set(before.get("contracts", {})) - set(inputs["contracts"]))
+            if changed:
+                clear_confirmed(state, changed)
+            # 确认后以清单为准，结束本轮匹配，不影响未改动接口的契约队列。
+            clear_confirmed({**state, "planning_batch_mode": "match"}, {item["name"] for item in inputs["items"]})
         elif step in {1, 2} and affected is not None:
             reconcile_drafts(state, saved)
     except Exception:

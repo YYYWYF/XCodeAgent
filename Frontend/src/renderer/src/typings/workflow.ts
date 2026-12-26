@@ -624,6 +624,7 @@ export type WorkflowApiFieldMapping = {
 
 /** 可随加载动作往返传递的 Endpoint 字段映射草稿。 */
 export type WorkflowApiDesignDraft = {
+  composition?: WorkflowApiDesignPayload['plannedComposition']
   apiContractId: string
   endpointId: string
   /** Endpoint 级可选实现指导，不参与字段映射完整性判断。 */
@@ -650,6 +651,11 @@ export type WorkflowApiDesignAction = {
 
 /** API 设计节点向前端投影的契约和草稿；来源元数据由独立数据源接口补充。 */
 export type WorkflowApiDesignPayload = {
+  /** 首次配置业务编排时带入技术规划已确认的资源引用。 */
+  plannedComposition?: {
+    tables: Array<{ sourceId: string; table: string }>
+    operations: Array<{ sourceId: string; directoryId: string; operationId: string }>
+  }
   endpoint: Record<string, unknown> & { apiContractId?: string; id?: string }
   endpointFields: WorkflowApiField[]
   /** 仅供前端将独立数据源目录合并进工作台，不由 /workflow/run 返回。 */

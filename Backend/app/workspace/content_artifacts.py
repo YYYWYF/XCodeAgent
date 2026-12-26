@@ -101,7 +101,7 @@ def pack_materials(workspace: str | Path, value: Any, *, checkpoint: bool = Fals
                 return {INPUT_REFERENCE_KEY: True}
             if field == "technicalPlanningStep":
                 if (set(item) != {"step", "stayOnStep", "affectedStep"} or type(item["step"]) is not int
-                        or type(item["stayOnStep"]) is not bool or (item["stayOnStep"] and item["step"] != 3)
+                        or type(item["stayOnStep"]) is not bool or (item["stayOnStep"] and item["step"] != 4)
                         or (item["affectedStep"] is not None and type(item["affectedStep"]) is not int)):
                     raise ValueError("技术规划恢复请求只能保存步骤推进标记。")
                 return item

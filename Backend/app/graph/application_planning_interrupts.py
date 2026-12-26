@@ -262,7 +262,7 @@ def prepare_application_planning_review_resume(
         step = state.get("technical_planning_step")
         if (not isinstance(receipt, dict) or set(receipt) != {"step", "stayOnStep", "affectedStep"}
                 or receipt["step"] != step or type(receipt["stayOnStep"]) is not bool
-                or (receipt["stayOnStep"] and step != 3) or receipt["affectedStep"] not in {None, 2, 3, 4}):
+                or (receipt["stayOnStep"] and step != 4) or receipt["affectedStep"] not in {None, 2, 3, 4}):
             raise ValueError("技术规划确认已更新，请刷新后重新确认。")
         saved_step = read_planning_inputs(state["workspace"]), receipt
     else:
@@ -391,7 +391,7 @@ def prepare_application_planning_review_resume(
                         update["ui_designs"] = json.loads(ui_path.read_text(encoding="utf-8"))
                     except (OSError, json.JSONDecodeError):
                         pass
-            # 单份与批量确认都只刷新当前步骤，只有「核对规划」可以推进。
+            # 单份与批量确认都只刷新当前步骤，只有「生成规划」可以推进。
             if confirmation["stayOnStep"]:
                 next_step = step
             reached = max(step, state.get("technical_planning_reached_step") or 0)
@@ -411,7 +411,7 @@ def prepare_application_planning_review_resume(
             update["technical_planning_visited_step"] = max(
                 step, reached, state.get("technical_planning_visited_step") or 0,
             )
-        if step < 4:
+        if next_step <= 4:
             return ApplicationPlanningReviewResumeDecision(
                 update={**update, "technical_planning_step": next_step,
                         "technical_planning_setup_id": uuid4().hex,

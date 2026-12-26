@@ -35,9 +35,10 @@ type Props = {
   startOnConfiguration?: boolean
   cached?: PlanningBatchEntry
   resetPreview?: boolean
+  onBindSource?: (source: SourceChoice) => void
   sourceControls: ReactElement
+  sourceApproval?: ReactElement
   recommendation?: (locked: boolean) => ReactElement
-  autoGenerate?: (locked: boolean) => ReactElement
   taskAction?: ReactElement
   onDraft?: (batch: PlanningBatch) => void
   onSaveAnswers: (id: string, decisions: ContractDecisions) => void
@@ -55,7 +56,7 @@ type Props = {
 /** 单项和批量共用工作区草稿，待澄清时先收齐用户选择再生成预览。 */
 export default function ContractDrawer({
   item, context, source, catalog, catalogLoading, createTable = false, frontendOnly = false, inputs,
-  saved, cached, resetPreview, sourceControls, recommendation, autoGenerate, onDraft, disabled, onBusyChange, onClose, onConfirm, onDiscard,
+  onBindSource, saved, cached, resetPreview, sourceControls, sourceApproval, recommendation, onDraft, disabled, onBusyChange, onClose, onConfirm, onDiscard,
   verifiedDesign, onUseTables, onSaveAnswers, flushAnswers, taskAction, configurationReadOnly, onEditConfiguration,
   onCancelConfiguration, startOnConfiguration, onGenerationChange
 }: Props): ReactElement {
@@ -89,10 +90,12 @@ export default function ContractDrawer({
   const [relations, setRelations] = useState<TableRelation[]>([])
   const reuseOnly = tableUsage.length > 0 && !proposal
   const verified = changes.length > 0 && changes.every((_, index) => statuses[index] === '结构已核验')
-  const started = statuses.some(status => status && !['待执行', '待外部执行', '执行失败 · 可重试'].includes(status))
+  const started = statuses.some(status => status && !['待执行', '执行失败 · 可重试'].includes(status))
   const scopeChanged = createTable && tableUsage.length > 0 &&
     (tableUsage.length !== covered.length || tableUsage.some(row => !covered.includes(row.target)))
-  const sid = source.sourceId || source.tables?.[0]?.sourceId
+  // 外部新表设计不自动选用目录里的第一条连接，已有表变更才携带实际库标识。
+  const externalDesign = createTable && !inputs.builtin
+  const sid = externalDesign ? source.tables?.[0]?.sourceId : source.sourceId || source.tables?.[0]?.sourceId
   const missingSql = changes.some(plan => !plan.sql)
   const { progress, issues, generateSql } = useTableSql(context, item.name, { ...selection, sourceId: sid }, (base, plans) => {
     setProposal(base)
@@ -137,6 +140,7 @@ export default function ContractDrawer({
       if (result.rules) {
         setPreviousRules(rules)
         setRules(result.rules)
+        onBindSource?.({ ...composition, rules: result.rules })
         setRuleFeedback('')
         setQuestion('')
       }
@@ -159,7 +163,7 @@ export default function ContractDrawer({
 
   /** 建表受理后保留回执，仅用户主动刷新并核验全部实际列后开放契约生成。 */
   async function checkTables(table?: string): Promise<void> {
-    if (!proposal || missingSql || locked || scopeChanged || question) return
+    if (!inputs.builtin || !proposal || missingSql || locked || scopeChanged || question) return
     setPending(table ? 'execute' : 'verify')
     setError('')
     setDraft(undefined)
@@ -235,7 +239,7 @@ export default function ContractDrawer({
           setChanges(result.changes || [])
           setTableUsage(result.tableUsage)
           setScopeCollapsed(true)
-          setTableTab('fields')
+          setTableTab(externalDesign ? 'sql' : 'fields')
           setRelations(result.tableRelations || [])
           setFeedback('')
           setQuestion('')
@@ -339,15 +343,13 @@ export default function ContractDrawer({
           onClick={() => void generate(true)}>AI 设计表结构</Button>
       ) : tableUsage.length > 0 && (reuseOnly || verified) && !question ? (
         <Button type="primary" disabled={locked} onClick={useVerifiedTables}>{reuseOnly ? '使用已有表' : '使用已核验的表'}</Button>
-      ) : tableUsage.length > 0 && question ? null : verifying ? (
+      ) : tableUsage.length > 0 && question ? null : verifying && inputs.builtin ? (
         <Button type="primary" loading={pending === 'verify' || pending === 'execute'} disabled={locked || missingSql} icon={<ReloadOutlined />}
           onClick={() => void checkTables()}>
-          {pending === 'execute' ? '正在提交 SQL' : changes[0]?.builtin ? '刷新并核验实际表' : '核验并登记实际表'}
+          {pending === 'execute' ? '正在提交 SQL' : '刷新并核验实际表'}
         </Button>
       ) : activeReview ? null : <>
-        {taskAction ?? (missingRules && !rules.trim() && selectionKey(selection) === selectionKey(source) && autoGenerate
-          ? autoGenerate(locked)
-          : <Button type="primary" icon={<ThunderboltOutlined />} loading={pending === 'contract'}
+        {taskAction ?? (<Button type="primary" icon={<ThunderboltOutlined />} loading={pending === 'contract'}
               disabled={locked || missingRules || !!ruleQuestion} onClick={() => void generate()}>
               {current ? '重新生成契约' : 'AI 生成契约'}
             </Button>)}
@@ -356,7 +358,7 @@ export default function ContractDrawer({
   </div>
 
   const content = <>
-    {!createTable && <div className="pc-view-switch" role="group" aria-label="契约视图">
+    {!onBindSource && !createTable && <div className="pc-view-switch" role="group" aria-label="契约视图">
       <button type="button" aria-pressed={!reviewing} disabled={viewLocked} onClick={() => setEditing(true)}>
         <SettingOutlined />{tableMode ? '表结构设计' : '契约配置'}
       </button>
@@ -370,12 +372,15 @@ export default function ContractDrawer({
         collapsed={scopeCollapsed && !question} onCollapse={setScopeCollapsed} started={started}
         canCollapse={!!tableUsage.length && !question} feedback={feedback} onFeedback={setFeedback}
         covered={covered} disabled={locked || started} onChange={setCovered} />}
+      {!onBindSource && !composing && source.usageRules && <details className="pc-context">
+        <summary>查看数据使用规则</summary><pre>{source.usageRules}</pre>
+      </details>}
       {reviewing && composing && <details className="pc-context">
         <summary>查看编排规则</summary><pre>{baseline.rules}</pre>
       </details>}
       {!createTable && !reviewing && <section className="pc-source">
         <div className="pc-heading"><strong>数据来源</strong>
-          {!configurationReadOnly && !activeReview && !tableMode && !(composing && (rules.trim() || selection.tables?.length || selection.operations?.length)) &&
+          {!configurationReadOnly && !activeReview && !tableMode &&
             recommendation?.(locked)}
         </div>
         {sourceControls}
@@ -408,51 +413,41 @@ export default function ContractDrawer({
       </section> : configurationReadOnly ? composing && <details className="pc-context">
         <summary>查看编排规则</summary><pre>{baseline.rules}</pre>
       </details> : <>
-        {composing && <>
+        {composing && onBindSource && <>
           <CompositionResources source={selection} options={catalog} loading={catalogLoading} disabled={locked}
-            onChange={next => { setSelection(next); setRuleQuestion(''); setError('') }} />
+            onChange={next => { setSelection(next); onBindSource?.({ ...next, rules }); setRuleQuestion(''); setError('') }} />
           <section className="pc-rules">
-            <CompositionRules value={rules} disabled={locked} onChange={value => { setRules(value); setRuleQuestion('') }} />
-            <div className="pc-suggest">
-              <Input.TextArea aria-label="编排要求" placeholder="给 AI 的编排要求（选填），如先查商品，再按编码查询库存"
+            <CompositionRules value={rules} disabled={locked} onChange={value => { setRules(value); onBindSource?.({ ...composition, rules: value }); setRuleQuestion('') }} />
+            {(missingRules || previousRules !== undefined) && <div className="pc-suggest">
+              {missingRules && <Input.TextArea aria-label="编排要求" placeholder="给 AI 的编排要求（选填），如先查商品，再按编码查询库存"
                 value={ruleFeedback} onChange={event => setRuleFeedback(event.target.value)} disabled={locked}
-                maxLength={4000} autoSize={{ minRows: 1, maxRows: 5 }} />
+                maxLength={4000} autoSize={{ minRows: 1, maxRows: 5 }} />}
               <div className="pc-actions">
                 {previousRules !== undefined && <Button type="link" icon={<UndoOutlined />} disabled={locked}
                   onClick={() => {
                     setRules(previousRules)
+                    onBindSource?.({ ...composition, rules: previousRules })
                     setPreviousRules(undefined)
                     setRuleQuestion('')
                   }}>撤销本次生成</Button>}
-                <Button loading={suggesting} disabled={locked} type={missingRules ? 'primary' : 'default'}
-                  onClick={() => void suggestRules()}>{missingRules ? 'AI 生成规则' : 'AI 修改规则'}</Button>
+                {missingRules && <Button loading={suggesting} disabled={locked} type="primary"
+                  onClick={() => void suggestRules()}>AI 生成编排逻辑</Button>}
               </div>
-            </div>
+            </div>}
           </section>
+          {sourceApproval}
         </>}
-        {designing && <Alert type="info" showIcon message={extendTable
+        {designing && <Alert type="info" showIcon message={externalDesign
+          ? '根据接口需求生成 MySQL 脚本。请自行执行 SQL，随后在「数据库表」中导入实际表，再返回选择。'
+          : extendTable
           ? 'AI 将按缺口设计新增字段或关联表，核验真实结构后再生成契约。'
           : 'AI 会按需读取已有表结构，优先复用，缺少数据时再设计新表或新增字段。'} />}
         {current && rulesChanged && <Alert type="warning" showIcon message="编排规则或资源已修改，请重新生成契约。" />}
-        {!createTable && !activeReview && (!started || verified) && <section className="pc-feedback">
+        {!onBindSource && !createTable && !activeReview && (!started || verified) && <section className="pc-feedback">
           <label htmlFor="pc-feedback"><strong>{tableMode ? '建表要求' : current ? '契约修改意见' : '契约补充意见'}</strong>（选填）</label>
           <Input.TextArea id="pc-feedback" autoSize={{ minRows: 4, maxRows: 7 }} showCount
             placeholder={tableMode ? '补充拆表、字段或关联要求' : '例如指定分页大小、字段单位或空值处理方式'}
             disabled={locked} maxLength={4000} value={feedback} onChange={e => setFeedback(e.target.value)} />
-          {!started && source.kind === 'table' && !designing && (question || proposal || reuseOnly) && <div className="pc-actions">
-            {(proposal || reuseOnly) && <Button disabled={locked} onClick={() => {
-              setStatuses([])
-              setProposal(undefined)
-              setTableUsage([])
-              setRelations([])
-              setChanges([])
-              setDraft(undefined)
-              setQuestion('请重新选择数据表或补充需求。')
-            }}>放弃表方案</Button>}
-            <Button disabled={locked} loading={pending === 'design'} onClick={() => void generate(true)}>
-              {proposal || reuseOnly ? '修改表方案' : 'AI 设计表结构'}
-            </Button>
-          </div>}
         </section>}
         {reuseOnly && !question && <section className="pc-tables">
           <Alert showIcon type={scopeChanged ? 'warning' : 'success'}
@@ -469,10 +464,10 @@ export default function ContractDrawer({
             : verified
             ? '所有表均已核验，可基于实际字段生成契约。'
             : changes[0].builtin ? '请在 SQL 预览中逐表确认执行，操作受理后再核验实际表结构。'
-              : '请在外部数据库执行 SQL，完成后核验并登记新表。')} />}
+              : '请自行执行 SQL，随后在「数据库表」中导入实际表。')} />}
           {missingSql && Object.entries(issues).map(([name, issue]) =>
             <Alert key={name} type="warning" showIcon message={name} description={issue} />)}
-          {scopeChanged && <Alert showIcon type="warning" message="覆盖范围已变更，请重新设计后再执行或核验。" />}
+          {scopeChanged && <Alert showIcon type="warning" message="覆盖范围已变更，请重新设计。" />}
           {tableUsage.length ? <TableDesignReview plans={changes} inputs={inputs} usage={tableUsage} relations={relations} results={statuses}
             activeTab={tableTab} onTabChange={setTableTab}
             onRegenerate={proposal?.markdown && !started && !scopeChanged ? () => void retrySql() : undefined}
@@ -481,7 +476,7 @@ export default function ContractDrawer({
           : <TableReview plans={changes} inputs={inputs} preview target={item.name}
             results={statuses} locked={locked || statuses.some(s => s?.startsWith('已受理') || s === '执行中' || s === '结果待核对')}
             onExecute={table => void checkTables(table)} />}
-          {!createTable && verified && <Button disabled={locked} loading={pending === 'verify'} icon={<ReloadOutlined />}
+          {!createTable && inputs.builtin && verified && <Button disabled={locked} loading={pending === 'verify'} icon={<ReloadOutlined />}
             onClick={() => void checkTables()}>重新核验实际表</Button>}
         </section>}
       </>}
@@ -492,7 +487,7 @@ export default function ContractDrawer({
     maskClosable={false} closable={!locked} keyboard={!locked}
     title={<div className="pc-title"><strong>{extendTable ? '设计表变更' : '新建数据表'}</strong><span>{inputs.builtin ? '模拟数据库' : '外部数据库'}</span></div>}
     footer={<div className="pc-footer">
-      <Button disabled={locked} onClick={onClose}>返回契约</Button>
+      <Button disabled={locked} onClick={onClose}>返回选源</Button>
       <div className="pc-actions">
         {proposal && !started && <Button disabled={locked} onClick={() => void generate(true)}>重新设计</Button>}
         {reuseOnly && !scopeChanged && !question && <Button type="primary" disabled={locked} onClick={useVerifiedTables}>使用已有表</Button>}
@@ -502,6 +497,7 @@ export default function ContractDrawer({
           : verified && !scopeChanged ? <Button type="primary" disabled={locked} onClick={useVerifiedTables}>使用已核验的表</Button>
             : tableTab !== 'sql' && !started && !scopeChanged && !missingSql ?
               <Button type="primary" disabled={locked} onClick={() => setTableTab('sql')}>查看 SQL</Button>
+            : externalDesign ? null
             : <Button type="primary" loading={pending === 'verify'} disabled={locked || scopeChanged || missingSql}
               onClick={() => void checkTables()}>核验实际表结构</Button>}
       </div>
@@ -509,6 +505,6 @@ export default function ContractDrawer({
 
   return <div className="planning-contract-drawer planning-contract-inline">
     {content}
-    {(!activeReview || reviewing || tableMode || onCancelConfiguration) && footer}
+    {!onBindSource && (!activeReview || reviewing || tableMode || onCancelConfiguration) && footer}
   </div>
 }

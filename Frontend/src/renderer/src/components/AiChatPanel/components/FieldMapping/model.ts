@@ -52,8 +52,13 @@ export function selectionKey(value?: BindingSelection | null): string {
 
 /** 从现有正式字段映射恢复单一来源，复杂映射由既有编辑器承担。 */
 export function inferSelection(draft: WorkflowApiDesignDraft): { selection: BindingSelection | null; complex: boolean } {
+  const resources = mappingResources(draft)
+  return { selection: resources.length === 1 ? resources[0] : null, complex: resources.length > 1 }
+}
+
+/** 汇总已有映射的物理来源，供切换到业务编排时预选。 */
+export function mappingResources(draft: WorkflowApiDesignDraft): BindingSelection[] {
   const selections = new Map<string, BindingSelection>()
-  const complex = false
   if (draft.sourceBinding) selections.set(selectionKey(draft.sourceBinding), draft.sourceBinding)
   for (const mapping of draft.fieldMappings) {
     if (mapping.mappingType === 'unconfigured') continue
@@ -89,7 +94,7 @@ export function inferSelection(draft: WorkflowApiDesignDraft): { selection: Bind
     const target: BindingSelection = { sourceType: 'external_api', sourceId: field.sourceId, directoryId: field.directoryId, operationId: field.operationId }
     selections.set(selectionKey(target), target)
   }
-  return { selection: selections.size === 1 ? [...selections.values()][0] : null, complex: complex || selections.size > 1 }
+  return [...selections.values()]
 }
 
 /** 判断数据库来源是否仍在应用已添加清单中。 */

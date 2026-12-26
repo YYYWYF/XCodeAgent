@@ -344,21 +344,23 @@ def validate_step_confirmation(state: dict[str, Any], step: int, answers: dict[s
         raise ValueError("请从技术规划产物页确认当前步骤。")
     expected_fields = {1: {"step", "configurationChanged"}, 2: {"step", "items"},
                        3: {"step", "sources", "usage"}, 4: {"step"}}[step]
-    if step == 3 and "contract" in confirmation:
-        expected_fields.update({"contract", "target"})
-    elif step == 3 and "selections" in confirmation:
+    if step == 3 and "tableDesigns" in confirmation:
+        expected_fields.add("tableDesigns")
+    if step == 4 and "contract" in confirmation:
+        expected_fields.update({"contract", "target", "sources", "usage"})
+    elif step == 4 and "selections" in confirmation:
         # 批量确认只引用已审阅的工作区草稿，禁止夹带未选接口的来源和契约正文。
         expected_fields = {"step", "selections", "usage"}
-    elif step == 3 and "discardContract" in confirmation:
+    elif step == 4 and "discardContract" in confirmation:
         expected_fields = {"step", "discardContract"}
     if set(confirmation) != expected_fields or type(confirmation.get("step")) is not int or confirmation["step"] != step:
         raise ValueError("技术规划步骤已更新，请刷新后重试。")
     if step == 1 and type(confirmation["configurationChanged"]) is not bool:
         raise ValueError("技术配置变更标记无效，请重新保存。")
-    if step in {2, 3}:
+    if step in {2, 3, 4}:
         from app.services.technical_planning_inputs import advance
         advance(state, step, confirmation)
-    if step in {1, 4}:
+    if step == 1 or (step == 4 and len(confirmation) == 1):
         check_planning_configuration(ApplicationConfigRepository(state["workspace"]).load(), state, step)
 
 

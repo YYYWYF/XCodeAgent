@@ -7,21 +7,28 @@ type Context = Parameters<typeof requestTechnicalConfiguration>[0]
 type Work = PlanningBatch['mode'] | 'recommend' | 'read' | 'confirm' | 'retry'
 
 /** 只接收 AG-UI 返回的工作区进度，不能用本地计数推断请求是否生效。 */
-async function requestBatch(context: Context, request: TechnicalConfigurationRequest): Promise<PlanningBatch> {
-  const result = await requestTechnicalConfiguration(context, request)
+async function requestBatch(context: Context, request: TechnicalConfigurationRequest,
+  onComposing?: (target: string) => void): Promise<PlanningBatch> {
+  const result = await requestTechnicalConfiguration(context, request, onComposing)
   if (!result.batch) throw new Error('未能读取批量进度，请刷新后重试。')
   return result.batch
 }
 
-/** 管理第 3 步的批量操作。工作区保留执行顺序，只有用户发起生成或继续时才逐项调用 AI。 */
+/** 管理选源和契约批次，工作区记录执行顺序，继续时只处理剩余项。 */
 export function usePlanningBatch(context: Context, enabled: boolean,
   applySources: (batch: PlanningBatch, names: string[], initial: boolean) => void,
-  confirmDrafts: (selections: DraftSelection[]) => Promise<void>) {
+  confirmDrafts: (selections: DraftSelection[]) => Promise<void>, queueMode: PlanningBatch['mode'] = 'generate') {
   const [batch, setBatch] = useState<PlanningBatch>()
   const [selection, setSelection] = useState(new Map<string, string>())
   const [work, setWork] = useState<Work | undefined>(enabled ? 'read' : undefined)
   const [recommendation, setRecommendation] = useState<{ name: string; error?: string }>()
   const [target, setTarget] = useState('')
+  const [composing, setComposing] = useState('')
+
+  /** 只更新当前执行项的编排进度，切换步骤后忽略迟到的事件。 */
+  function compositionProgress(alive: () => boolean): (name: string) => void {
+    return name => { if (alive()) setComposing(name) }
+  }
   const [error, setError] = useState('')
   const [needsRead, setNeedsRead] = useState(false)
   const [pausing, setPausing] = useState(false)
@@ -71,7 +78,7 @@ export function usePlanningBatch(context: Context, enabled: boolean,
     setSelection(previous => {
       const next = new Map(previous)
       for (const row of rows) {
-        if (checked && row.selectable) next.set(row.target, row.selectable === 'confirm' ? row.entry!.draftId! : '')
+        if (checked && row.selectable) next.set(row.target, row.selectable === 'approve' ? row.entry!.matchId! : row.selectable === 'confirm' ? row.entry!.draftId! : '')
         else next.delete(row.target)
       }
       return next
@@ -87,7 +94,7 @@ export function usePlanningBatch(context: Context, enabled: boolean,
       const next = new Map(previous)
       for (const [name, id] of previous) {
         const current = entryFor(result, name)
-        if (id ? id !== current?.draftId : current && !['matched', 'queued', 'running'].includes(current.status)) {
+        if (id ? id !== (current?.matchId || current?.draftId) : current && !['matched', 'queued', 'running'].includes(current.status)) {
           next.delete(name)
         }
       }
@@ -119,7 +126,7 @@ export function usePlanningBatch(context: Context, enabled: boolean,
     /** 切换步骤或应用时，丢弃上一个执行环境的返回。 */
     const alive = (): boolean => version === serial.current
     setWork(kind)
-    if (kind !== 'recommend') setError('')
+    setError('')
     setRecommendation(undefined)
     try {
       await saves.current
@@ -133,24 +140,28 @@ export function usePlanningBatch(context: Context, enabled: boolean,
         setWork(undefined)
         setPausing(false)
         setTarget('')
+        setComposing('')
         busy.current = false
       }
     }
   }
 
-  /** 单项推荐仅复用草稿和请求互斥，不创建、替换或推进生成队列。 */
-  function recommend(row: BatchRow): void {
+  /** 单项推荐不替换或推进批量任务。 */
+  function recommend(row: BatchRow, feedback = ''): void {
     void perform('recommend', async alive => {
       const name = row.target
       setRecommendation({ name })
+      setTarget(name)
       try {
-        const result = await requestBatch(context, {
+        const result = await requestBatch(context, feedback.trim() && row.source ? {
+          action: 'reviseSource', target: name, source: row.source, matchId: row.entry?.matchId, feedback: feedback.trim()
+        } : {
           action: 'recommendSource', target: name, source: row.source, draftId: row.entry?.draftId
-        })
-        if (alive()) {
-          accept(result, [name])
-          setRecommendation(undefined)
-        }
+        }, compositionProgress(alive))
+        if (!alive()) return
+        accept(result, [name])
+        toggle([row], false)
+        setRecommendation(undefined)
       } catch (cause) {
         if (alive()) setRecommendation({ name, error: cause instanceof Error ? cause.message : '推荐失败，请重试。' })
       }
@@ -160,13 +171,13 @@ export function usePlanningBatch(context: Context, enabled: boolean,
   /** 首次进入和断线核对都只读；读取成功后也不会自动开始下一项。 */
   function refresh(initial = false): void {
     void perform('read', async alive => {
-      const result = await requestBatch(context, { action: 'readBatch' })
+      const result = await requestBatch(context, { action: 'readBatch', mode: queueMode })
       if (!alive()) return
       // 正常刷新不覆盖未提交的选源。发生断线时重新投影结果未明的接口。
       const names = Object.keys(result.entries).filter(name => {
         const before = entryFor(batch, name)
         const after = entryFor(result, name)
-        return initial || !before || before.status !== after?.status || before.draftId !== after?.draftId ||
+        return initial || !before || before.status !== after?.status || before.matchId !== after?.matchId || before.sourceConfirmed !== after?.sourceConfirmed || before.draftId !== after?.draftId ||
           JSON.stringify(before.source) !== JSON.stringify(after?.source)
       })
       accept(result, names, initial)
@@ -180,11 +191,11 @@ export function usePlanningBatch(context: Context, enabled: boolean,
       serial.current++
       busy.current = false
     }
-  }, [enabled, context.applicationId, context.workspaceRoot, context.workflow.threadId])
+  }, [enabled, context.applicationId, context.workspaceRoot, context.workflow.threadId, queueMode])
 
   /** 保留在途请求，当前项回写后再暂停，避免重复消耗模型调用。 */
   function pause(): void {
-    if (work !== 'generate') return
+    if (work !== 'generate' && work !== 'match') return
     pauseRequested.current = true
     setPausing(true)
   }
@@ -195,10 +206,10 @@ export function usePlanningBatch(context: Context, enabled: boolean,
     void perform(mode, async alive => {
       let current = await requestBatch(context, rows
         ? { action: 'startBatch', mode, targets: rows.map(({ target, source }) => ({ target, source })) }
-        : { action: 'readBatch' })
+        : { action: 'readBatch', mode: queueMode })
       if (!alive()) return
       const prior = batch
-      if (rows && mode === 'generate') toggle(rows, false)
+      if (rows) toggle(rows, false)
       accept(current, rows ? current.order : remaining)
       if (!rows && (!prior || current.batchId !== prior.batchId || current.mode !== mode)) {
         setError('批次已变化，已刷新进度，请核对后继续。')
@@ -211,7 +222,7 @@ export function usePlanningBatch(context: Context, enabled: boolean,
         setTarget(name)
         current = await requestBatch(context, {
           action: 'processBatchItem', batchId: current.batchId, target: name, current
-        })
+        }, compositionProgress(alive))
         if (!alive()) return
         accept(current, [name])
         const state = entryFor(current, name)?.status
@@ -223,22 +234,11 @@ export function usePlanningBatch(context: Context, enabled: boolean,
     })
   }
 
-  /** 未指定可用资源的追问允许补充说明后重新匹配并生成当前契约。 */
-  function retry(row: PlanningBatchTarget, feedback: string): void {
-    void perform('retry', async alive => {
-      setTarget(row.target)
-      const result = await requestBatch(context, {
-        action: 'retryBatchItem', target: row.target, source: row.source, feedback
-      })
-      if (alive()) accept(result, [row.target])
-    })
-  }
-
   /** 按原批次顺序重试失败项，保留已生成的草稿和待回答问题。 */
   function retryFailed(rows: PlanningBatchTarget[]): void {
     if (!rows.length || remaining.length) return
     void perform('retry', async alive => {
-      let current = await requestBatch(context, { action: 'readBatch' })
+      let current = await requestBatch(context, { action: 'readBatch', mode: queueMode })
       if (!alive()) return
       if (current.batchId !== batch?.batchId || remainingTargets(current).length) {
         accept(current, [])
@@ -249,9 +249,22 @@ export function usePlanningBatch(context: Context, enabled: boolean,
         const row = rows.find(candidate => candidate.target === name)
         if (!alive() || !row || entryFor(current, name)?.status !== 'failed') continue
         setTarget(name)
-        current = await requestBatch(context, { action: 'retryBatchItem', ...row, feedback: '' })
+        current = await requestBatch(context, { action: 'retryBatchItem', mode: queueMode, ...row, feedback: '' }, compositionProgress(alive))
         if (alive()) accept(current, [name])
       }
+    })
+  }
+
+  /** 单项与批量共用同一次确认动作，携带用户实际审阅的来源及规则。 */
+  function approveSources(rows: BatchRow[]): void {
+    const approvals = rows.flatMap(({ target, entry, source, selectable }) =>
+      selectable === 'approve' && source && entry?.matchId ? [{ target, matchId: entry.matchId, source }] : [])
+    if (!approvals.length || approvals.length !== rows.length) return
+    void perform('confirm', async alive => {
+      const result = await requestBatch(context, { action: 'confirmSources', approvals })
+      if (!alive()) return
+      accept(result, approvals.map(row => row.target))
+      toggle(rows, false)
     })
   }
 
@@ -263,8 +276,9 @@ export function usePlanningBatch(context: Context, enabled: boolean,
   }
 
   return {
+    sourceStage: target && composing === target ? '生成编排中' : '匹配中',
     batch, work, error, recommend, recommendation, target: target || running, remaining, needsRead, running,
-    selection, toggle, refresh, run, pause, pausing, confirm, retry, retryFailed, accept, saveAnswers, flushAnswers, discardRevision, settleContracts,
+    selection, toggle, refresh, run, pause, pausing, confirm, approveSources, retryFailed, accept, saveAnswers, flushAnswers, discardRevision, settleContracts,
     locked: !!work || !!running || needsRead
   }
 }

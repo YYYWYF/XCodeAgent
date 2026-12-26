@@ -1,4 +1,4 @@
-"""第三步的单接口推荐、逐个生成与恢复。每次 AG-UI 调用至多处理一个清单接口。"""
+"""第三步推荐来源，第四步逐个生成契约并恢复进度。每次 AG-UI 调用至多处理一个清单接口。"""
 
 from uuid import uuid4
 
@@ -40,21 +40,25 @@ def _start(state: dict, request) -> dict:
             if name not in selected:
                 continue
             revision = name in data.get("contracts", {})
-            if revision:
+            if revision and request.mode != "match":
                 continue
             current = batch.entries.get(name)
             if current and current.status == "ready":
                 continue
             # 没有提交选择时优先沿用该接口的缓存和清单来源，避免重复调用覆盖人工指定的资源。
             ref = selected[name]
-            ref = ref or (current.source if current else None)
-            if ref is None and saved.get(name):
-                ref = Resource.model_validate(saved[name])
+            if request.mode == "match":
+                if not needs_match(_source(ref)):
+                    continue
+            else:
+                ref = ref or (current.source if current else None)
+                if ref is None and saved.get(name):
+                    ref = Resource.model_validate(saved[name])
             if current and current.review and current.source == ref:
                 continue
             pending[name] = DraftEntry(status="queued", source=ref, purpose=purpose, pages=pages, revision=revision)
         if not pending:
-            raise ValueError("没有待生成的接口。")
+            raise ValueError("没有待匹配的接口。" if request.mode == "match" else "没有待生成的接口。")
         # 用户另选批次时停止旧队列。保留旧的来源、问题和预览，不把未选项带入本次执行。
         for name in batch.order:
             entry = batch.entries.get(name)
@@ -136,7 +140,7 @@ def _outcome(row: DraftEntry, result: dict, match_only: bool) -> DraftEntry:
     if not source:
         raise ValueError("未匹配到可用资源。")
     if match_only:
-        return DraftEntry(**values, status="matched", reason=result.get("reason", ""))
+        return DraftEntry(**values, status="matched", matchId=uuid4().hex, reason=result.get("reason", ""))
     if not result.get("contract"):
         raise ValueError("没有返回可审阅的契约。")
     return DraftEntry(**values, status="ready", draftId=uuid4().hex, contract=result["contract"])
@@ -146,10 +150,12 @@ def _process(state: dict, request, config: dict, token: str) -> dict:
     """分开登记和提交结果，只有本次执行仍拥有该项时才允许覆盖暂存文件。"""
     name = request.target
     sequential = request.action == "processBatchItem"
-    match_only = request.action == "recommendSource"
+    revising = request.action == "reviseSource"
+    single_match = request.action == "recommendSource" or revising
+    match_only = state["planning_batch_mode"] == "match"
     with batch_store(state, write=True) as batch:
         # 直接选源后的单份生成与批量结果共享暂存目录，不替换正在等待继续的队列。
-        first_preview = (match_only or request.action == "contract") and name not in batch.entries
+        first_preview = (single_match or request.action == "contract") and name not in batch.entries
         if first_preview:
             data = state["technical_planning_inputs"]
             contexts = item_contexts(data)
@@ -171,7 +177,9 @@ def _process(state: dict, request, config: dict, token: str) -> dict:
                 raise ValueError("该接口尚未执行，请先继续当前批次。")
             if request.action == "retryBatchItem" and original.status not in {"question", "failed"}:
                 raise ValueError("接口状态已更新，请刷新后查看最新结果。")
-            if match_only and (not needs_match(_source(request.source)) or (original.status == "ready" and
+            if revising and request.matchId != original.matchId:
+                raise ValueError("来源已变化，请刷新后重新修改。")
+            if match_only and not revising and (not needs_match(_source(request.source)) or (original.status == "ready" and
                     (not original.revision or original.source == request.source))):
                 raise ValueError("当前接口已有来源或待确认契约，请刷新后核对。")
             if (match_only or request.action == "contract") and original.draftId != request.draftId:
@@ -199,13 +207,17 @@ def _process(state: dict, request, config: dict, token: str) -> dict:
         # 模型或单个来源错误不阻塞队列。仅对用户展示业务校验信息，不缓存 SDK 报错中的敏感参数。
         detail = str(exc)[:1000] if isinstance(exc, ValueError) and not isinstance(exc, ValidationError) else ""
         reason = detail or ("推荐来源失败，请重试。" if match_only else "当前接口生成失败，请检查模型服务和数据来源后重试。")
-        if match_only or request.action == "contract":
+        if single_match or request.action == "contract":
             # 抽屉修订没有生成新版本时保留原稿，交给用户调整后重试。
             entry = original
             manual_error = reason
         else:
             entry = DraftEntry(status="failed", source=row.source, purpose=row.purpose, pages=row.pages,
                                revision=row.revision, error=reason)
+    # 修改意见仍需澄清时不替换已有推荐，也不撤销原版本的确认。
+    if revising and entry.status == "question":
+        manual_error = entry.question
+        entry = original
     with batch_store(state, write=True) as latest:
         running = latest.entries.get(name)
         if not running or running.execution != token:
@@ -223,11 +235,22 @@ def _process(state: dict, request, config: dict, token: str) -> dict:
 
 
 def batch_action(state: dict, request, config: dict) -> tuple[dict, str]:
-    """只在用户明确点击时生成；进度恢复不排队、不调用模型。"""
+    """按生成队列执行，读取进度本身不排队、不调用模型。"""
     data = state.get("technical_planning_inputs")
     if not data or "items" not in data:
         raise ValueError("请先确认页面与接口清单。")
     state = {**state, "technical_planning_inputs": {**data, **planning_capabilities(config)}}
+    # 同一套队列动作按模式隔离。第三步只匹配资源，绝不进入契约生成。
+    state["planning_batch_mode"] = "match" if (
+        request.action in {"recommendSource", "reviseSource", "confirmSources"} or getattr(request, "mode", None) == "match"
+    ) else "generate"
+    if request.action == "confirmSources":
+        from app.services.planning_contract_confirmation import approve_sources
+
+        with batch_store(state, write=True) as batch:
+            _check_idle(batch)
+            approve_sources(state["technical_planning_inputs"], batch, request.approvals)
+            return {"batch": batch.view()}, "已确认所选数据来源。"
     if request.action == "readBatch":
         with batch_store(state) as batch:
             return {"batch": batch.view()}, "已读取接口草稿和批次进度。"
@@ -252,6 +275,6 @@ def batch_action(state: dict, request, config: dict) -> tuple[dict, str]:
     with execution_id() as token:
         result = _process(state, request, config, token)
     status = result["batch"]["entries"][request.target]["status"]
-    message = {"matched": "已匹配来源。", "ready": "契约已生成，请审阅。", "question": "请核对来源问题。",
+    message = {"matched": "已匹配来源，请确认。", "ready": "契约已生成，请审阅。", "question": "请核对来源问题。",
                "failed": "本项生成失败，可单独重试。", "running": "当前接口仍在处理。"}
     return result, message.get(status, "已同步接口进度。")

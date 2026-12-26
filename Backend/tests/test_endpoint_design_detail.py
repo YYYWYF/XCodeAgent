@@ -22,6 +22,49 @@ from app.services.api_design import ApiDesignError
 class EndpointDesignDetailTests(unittest.TestCase):
     """验证查询目标隔离、编辑准备、revision 冲突以及 pending/stale 投影。"""
 
+    def test_prepare_planned_sources(self) -> None:
+        """首次准备按已确认契约带入来源，暂存草稿优先且不自动确认。"""
+        from app.workspace.planning_input_documents import _paths, _interface_files
+        from types import SimpleNamespace
+
+        endpoint = {"id": "orders.list", "name": "订单列表", "method": "GET", "path": "/orders"}
+        table = {"sourceId": "db", "table": "orders"}
+        operation = {"sourceId": "api", "directoryId": "catalog", "operationId": "categories"}
+        database = SimpleNamespace(id="db", type="database", mode="direct", schema_name="shop")
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "app.services.endpoint_design_detail._read_current_technical_plan", return_value={}
+        ), patch("app.services.endpoint_design_detail.read_endpoint_design", return_value=None), patch(
+            "app.services.endpoint_design_detail.technical_plan_sha256", return_value="c" * 64
+        ), patch("app.services.endpoint_design_detail.read_binding_draft", return_value=None) as saved, patch(
+            "app.services.endpoint_design_detail.initial_api_design_payload"
+        ) as initial, patch("app.services.data_sources.public_catalog", return_value=SimpleNamespace(sources=[database])):
+            request = EndpointDesignPrepareRequest(workspaceRoot=workspace, apiContractId="orders", endpointId=endpoint["id"])
+            index, _ = _interface_files(workspace, endpoint["id"])
+            index.parent.mkdir(parents=True)
+            index.write_text(json.dumps({"group": {"id": "orders", "endpoints": [endpoint]}}), encoding="utf-8")
+
+            def prepare(source: dict) -> dict:
+                """替换本次清单的来源并重新准备空白映射。"""
+                row = {"name": endpoint["name"], "contractId": endpoint["id"], "source": source}
+                _paths(workspace, "planning-inputs.json").write_text(json.dumps({"items": [row]}), encoding="utf-8")
+                initial.return_value = {"endpoint": endpoint, "endpointFields": [{}], "draft": {}}
+                return prepare_endpoint_design(request)["payload"]
+
+            single = prepare({"kind": "table", "tables": [table]})["draft"]
+            self.assertEqual(single["sourceBinding"], {"sourceType": "database", "schema": "shop", **table})
+            self.assertNotIn("databaseJoins", single)
+            joined = prepare({"kind": "table", "tables": [table, {**table, "table": "items"}]})["draft"]
+            self.assertEqual(joined["databaseJoins"][0]["table"], "items")
+            self.assertIsNone(joined["databaseJoins"][0]["kind"])
+            external = prepare({"kind": "external", **operation})["draft"]
+            self.assertEqual(external["sourceBinding"], {"sourceType": "external_api", **operation})
+            composition = {"kind": "compose", "tables": [table], "operations": [operation], "rules": "按分类编码补充名称"}
+            payload = prepare(composition)
+            self.assertEqual(payload["plannedComposition"], {"tables": [table], "operations": [operation]})
+            self.assertEqual(payload["draft"], {"implementationDescription": composition["rules"]})
+            saved.return_value = {"draft": {"fieldMappings": []}}
+            self.assertNotIn("plannedComposition", prepare(composition))
+
     def test_missing_json_is_pending_without_writing(self) -> None:
         """缺少 JSON 时返回 pending，查询不会创建目录或产物。"""
 

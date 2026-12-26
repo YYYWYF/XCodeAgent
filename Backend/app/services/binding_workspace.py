@@ -235,7 +235,7 @@ def save_binding_draft(request: BindingDraftRequest) -> dict[str, Any]:
         if revision != request.base_revision or technical_plan_sha256(request.workspace_root) != request.technical_plan_hash:
             raise ValueError("契约或正式映射已变化，请重新加载；当前输入仍保留。")
         draft = request.draft
-        if set(draft) - {"apiContractId", "endpointId", "implementationDescription", "databaseOperation", "databaseWrites", "externalApiBindings", "sourceBinding", "staticData", "databaseJoins", "databaseQuery", "fieldMappings"}:
+        if set(draft) - {"apiContractId", "endpointId", "implementationDescription", "databaseOperation", "databaseWrites", "externalApiBindings", "sourceBinding", "composition", "staticData", "databaseJoins", "databaseQuery", "fieldMappings"}:
             raise ValueError("草稿包含未支持字段。")
         if draft.get("apiContractId") != request.api_contract_id or draft.get("endpointId") != request.endpoint_id:
             raise ValueError("草稿接口身份与请求不一致。")
@@ -259,6 +259,12 @@ def save_binding_draft(request: BindingDraftRequest) -> dict[str, Any]:
             "databaseQuery": query,
             "fieldMappings": mappings,
         }
+        if draft.get("composition") is not None:
+            from app.domain.api_design import CompositionResources
+
+            if request.selection or mappings or writes or query or external_fixed_values or joins or draft.get("sourceBinding"):
+                raise ValueError("编排规则草稿不能同时包含字段映射。")
+            clean["composition"] = CompositionResources.model_validate(draft["composition"]).model_dump(by_alias=True)
         if request.selection and request.selection.source_type == "static":
             if draft.get("staticData") is not None:
                 static_fields(draft["staticData"])
@@ -399,6 +405,9 @@ def source_references(workspace: str | Path, source_id: str, table: str | None =
         fields = [source for mapping in design.get("fieldMappings", []) for source in mapping.get("sourceFields", [])]
         fields.extend(item.get("externalField", {}) for item in design.get("externalApiBindings", []) if isinstance(item, dict))
         fields.extend(design.get("databaseWrites", []))
+        composition = design.get("composition") or {}
+        fields.extend(composition.get("tables", []))
+        fields.extend(composition.get("operations", []))
         if isinstance(design.get("sourceBinding"), dict):
             fields.append(design["sourceBinding"])
             fields.extend({**design["sourceBinding"], "table": join["table"]} for join in design.get("databaseJoins", []))

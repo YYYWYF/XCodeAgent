@@ -13,18 +13,23 @@ export function keyOf(ref?: SourceChoice | null): string {
   return JSON.stringify([ref?.kind, ref?.sourceId || '', ref?.directoryId || '', ref?.operationId || '', ref?.table || ''])
 }
 
-/** 用实际来源比较已确认状态，目录刷新和多选顺序不改变契约。 */
-export function sameSource(a?: SourceChoice | null, b?: SourceChoice | null): boolean {
+/** 只比较实际资源，编辑使用规则时保留推荐理由和已核验表方案。 */
+export function sameResources(a?: SourceChoice | null, b?: SourceChoice | null): boolean {
   if (!a || !b || a.kind !== b.kind) return false
-  if (a.kind === 'compose') return !!a.rules && a.rules === b.rules && selectionKey(a) === selectionKey(b)
-  if (a.kind !== 'table') return keyOf(a) === keyOf(b)
-  return JSON.stringify(a.tables?.map(tableKey).sort()) === JSON.stringify(b.tables?.map(tableKey).sort())
+  if (a.kind === 'external') return keyOf(a) === keyOf(b)
+  return selectionKey(a) === selectionKey(b)
 }
 
+/** 资源相同但使用规则变化时，旧契约也需要重新生成。 */
+export function sameSource(a?: SourceChoice | null, b?: SourceChoice | null): boolean {
+  if (!a || !b || !sameResources(a, b) || (a.usageRules || '').trim() !== (b.usageRules || '').trim()) return false
+  return a.kind !== 'compose' || (!!a.rules && a.rules === b.rules)
+}
 
-/** 已选择具体表时仅保存对应表引用。 */
+/** 具体表绑定保留已核对的数据使用规则，移除仅用于选择的数据库标识。 */
 export function confirmedSource(ref: SourceChoice | null): SourceChoice | null {
-  return ref?.kind === 'table' && ref.tables?.length ? { kind: 'table', tables: ref.tables } : ref
+  if (ref?.kind !== 'table' || !ref.tables?.length) return ref
+  return { kind: 'table', tables: ref.tables, ...(ref.usageRules && { usageRules: ref.usageRules }) }
 }
 
 /** 读取数据库目录，纯前端工程只展示已绑定接口域的外部 API。 */

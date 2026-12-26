@@ -23,7 +23,7 @@ export function TableReview({ plans, inputs, context, preview, target, usage, vi
   const [checks, setStatuses] = useState<string[]>([])
   const statuses = results || checks
 
-  /** 外部执行或模拟库创建后按实际列核验，失败时清除上次结果。 */
+  /** 模拟库创建后按实际列核验，失败时清除上次结果。 */
   async function inspect(): Promise<void> {
     if (!context) return
     setBusy(true)
@@ -40,7 +40,7 @@ export function TableReview({ plans, inputs, context, preview, target, usage, vi
   return <section className="pc-table-review">
     {!view && <div className="pc-table-head">
       <strong>{preview ? '表结构与执行状态' : '已核验表方案'} · {plans.length}</strong>
-      {context && <Button icon={<ReloadOutlined />} loading={busy} onClick={() => void inspect()}>重新读取并核验结构</Button>}
+      {context && inputs.builtin && <Button icon={<ReloadOutlined />} loading={busy} onClick={() => void inspect()}>重新读取并核验结构</Button>}
     </div>}
     {error && <Alert type="error" showIcon message={error} />}
     {plans.map((plan, i) => {
@@ -48,7 +48,7 @@ export function TableReview({ plans, inputs, context, preview, target, usage, vi
         : inputs.items.filter((_, index) => inputs.sources?.[index]?.tables?.some(
           ref => ref.sourceId === plan.sourceId && ref.table === plan.table)).map(item => item.name))
       if (target) related.add(target)
-      const status = !plan.sql ? '待生成 SQL' : statuses[i] || (preview ? plan.builtin ? '待执行' : '待外部执行' : '')
+      const status = !plan.sql ? '待生成 SQL' : statuses[i] || (preview && plan.builtin ? '待执行' : '')
       const sections = [
             { key: 'fields', label: plan.operation === 'create' ? '目标结构' : '新增列',
               children: <table aria-label={plan.table + ' 的字段'}>
@@ -67,7 +67,7 @@ export function TableReview({ plans, inputs, context, preview, target, usage, vi
                       {plan.operation === 'create' ? '创建模拟表' : '执行新增字段'}
                     </Button>
                   </Popconfirm>
-                : <Typography.Paragraph copyable={locked ? false : { text: plan.sql }}>在外部数据库执行 SQL</Typography.Paragraph>)}
+                : <Typography.Paragraph copyable={locked ? false : { text: plan.sql }}>复制 SQL</Typography.Paragraph>)}
             </> }
       ]
       return <details key={JSON.stringify([plan.sourceId, plan.schema, plan.table])} open={preview && (!view || i === 0)}>

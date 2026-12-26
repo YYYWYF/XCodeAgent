@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react'
-import { Button, Checkbox, Typography } from 'antd'
+import { Button, Checkbox, Modal, Typography } from 'antd'
 import { CheckCircleOutlined, ClockCircleOutlined, CodeOutlined, ExclamationCircleOutlined, FileTextOutlined, FolderOpenOutlined, LoadingOutlined, RightOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import type { PlanningInputs, SourceChoice } from '../../../../service/technicalPlanningConfiguration'
 import type { CatalogEntry } from './CompositionResources'
@@ -10,6 +10,7 @@ import { contractListView, isSelected, type BatchRow, type ContractView } from '
 import type { PlanningBatchController } from './usePlanningBatch'
 
 type Props = {
+  sourcing: boolean
   inputs: PlanningInputs
   sources: (SourceChoice | null)[]
   issues: string[]
@@ -33,7 +34,7 @@ type Props = {
 }
 
 /** 按页面展示接口，保留原始清单位置，避免打开或修改同页的另一个接口。 */
-export function ContractList({ inputs, sources, issues, catalog, databaseId, frontendOnly, disabled, loading, confirmed,
+export function ContractList({ sourcing, inputs, sources, issues, catalog, databaseId, frontendOnly, disabled, loading, confirmed,
   rows, batch, view, onViewChange, onBatchStart, onChoose, summary, renderEditor, configurationReadOnly,
   runningContract, failedContracts }: Props): ReactElement {
   const [tableIndex, setTableIndex] = useState<number>()
@@ -67,10 +68,14 @@ export function ContractList({ inputs, sources, issues, catalog, databaseId, fro
     const previous = !row ? inputs.sources?.[index] : row.entry?.status === 'ready' ? row.entry.source : undefined
     const restore = previous && !sameSource(previous, sources[index]) ? previous : undefined
     const readOnly = configurationReadOnly(name)
-    const createTable = tableIndex === index && !batch.locked && !readOnly
+    const createTable = tableIndex === index && (!inputs.builtin || !!databaseId) && !batch.locked && !readOnly
     const page = inputs.pages.find(entry => entry.pageId === pageId)
     const original = inputs.sources?.[index]
-    const state = runningContract === name || batch.target === name ? '生成中'
+    const sourceState = batch.target === name ? batch.sourceStage : waiting ? '读取中'
+      : row?.entry?.status === 'queued' ? '排队中' : row?.entry?.status === 'interrupted' ? '已中断'
+      : row?.selectable === 'approve' ? '待确认' : !issues[index] ? '已绑定' : row?.entry?.status === 'question' ? '待处理'
+      : row?.entry?.status === 'failed' ? '匹配失败' : '待绑定'
+    const state = sourcing ? sourceState : runningContract === name || batch.target === name ? '生成中'
       : failedContracts.has(name) ? '生成失败'
       : row?.entry?.status === 'queued' ? '排队中' : row?.entry?.status === 'interrupted' ? '已中断'
       : saved ? '已确认' : row?.changed || !row ? '待更新'
@@ -87,10 +92,11 @@ export function ContractList({ inputs, sources, issues, catalog, databaseId, fro
         </Typography.Paragraph>
       </header>
       {renderEditor(index, createTable, () => setTableIndex(undefined),
-      <SourceRow name={name} source={(readOnly ? original : sources[index]) ?? null} catalog={catalog} readOnly={readOnly}
-        databaseId={databaseId} loading={loading} disabled={locked} frontendOnly={frontendOnly} runiuEnabled={Boolean(inputs.runiu)}
-        runiuPending={!readOnly && Boolean(sources[index]) && pendingRuniu[name] === sources[index]}
-        row={row} issue={issues[index]}
+      <SourceRow name={name} source={(readOnly ? original : sources[index]) ?? null} catalog={catalog} readOnly={!sourcing}
+        loading={loading} disabled={locked} frontendOnly={frontendOnly} runiuEnabled={Boolean(inputs.runiu)}
+        runiuPending={sourcing && Boolean(sources[index]) && pendingRuniu[name] === sources[index]}
+        row={row} issue={!inputs.builtin && !databaseId && sources[index]?.kind === 'table' && !sources[index]?.tables?.length
+          ? '可选择「新建表」生成 SQL，或在「数据库表」中导入已有表。' : issues[index]}
         recommending={batch.work === 'recommend' && batch.recommendation?.name === name}
         onRestore={restore ? () => { setTableIndex(undefined); onChoose(index, restore) } : undefined}
         onChange={(next, selectingRuniu) => {
@@ -108,13 +114,18 @@ export function ContractList({ inputs, sources, issues, catalog, databaseId, fro
   }
 
   return <div className="pi-contracts">
+    {tableIndex !== undefined && inputs.builtin && !databaseId && !loading &&
+      <Modal open title="新建数据表" onCancel={() => setTableIndex(undefined)}
+        footer={<Button onClick={() => setTableIndex(undefined)}>返回选源</Button>}>
+        模拟数据库尚未就绪，请返回「技术配置」核对数据库设置。
+      </Modal>}
     <div className="pi-contract-layout">
       <aside className="pi-contract-menu" aria-label="接口目录">
         <div className="pi-directory-heading"><strong>接口目录</strong>
           {!!rows.size && <Button type="link" size="small" icon={<UnorderedListOutlined />}
             aria-expanded={batchOpen} onClick={() => setBatchOpen(open => !open)}>批量操作</Button>}
         </div>
-        {batchOpen && !!rows.size && <BatchTools controller={batch} rows={Array.from(rows.values())}
+        {batchOpen && !!rows.size && <BatchTools sourcing={sourcing} controller={batch} rows={Array.from(rows.values())}
           disabled={disabled || !!runningContract || loading} onStart={target => {
             setTableIndex(undefined)
             setBatchOpen(false)
@@ -139,7 +150,7 @@ export function ContractList({ inputs, sources, issues, catalog, databaseId, fro
                   const { name } = inputs.items[i]
                   const row = rows.get(name)
                   return <div className="pi-contract-menu-item" key={name} data-active={active === i || undefined}>
-                    {batchOpen && row?.selectable && <Checkbox aria-label={(row.selectable === 'confirm' ? '确认' : '生成') + name}
+                    {batchOpen && row?.selectable && <Checkbox aria-label={(sourcing ? row.selectable === 'approve' ? '确认来源' : '匹配' : row.selectable === 'confirm' ? '确认' : '生成') + name}
                       checked={isSelected(row, batch.selection)} disabled={locked || loading}
                       onChange={event => batch.toggle([row], event.target.checked)} />}
                     <button type="button" aria-current={active === i ? 'true' : undefined} title={name}
@@ -148,13 +159,13 @@ export function ContractList({ inputs, sources, issues, catalog, databaseId, fro
                       }}>
                       <CodeOutlined className="pi-item-icon" aria-hidden="true" /><span className="pi-item-name">{name}</span>
                       {runningContract === name || batch.target === name
-                        ? <LoadingOutlined spin className="pi-item-ready" title="生成中" aria-label="生成中" />
+                        ? <LoadingOutlined spin className="pi-item-ready" title={sourcing ? batch.sourceStage : '生成中'} aria-label={sourcing ? batch.sourceStage : '生成中'} />
                         : failedContracts.has(name) ? <ExclamationCircleOutlined className="pi-item-problem" title="生成失败" />
                         : row?.entry?.status === 'queued' ? <ClockCircleOutlined title="排队中" />
-                        : confirmed.has(name) ? <CheckCircleOutlined title="已确认" />
-                        : row?.entry?.status === 'ready' && !row.changed ? <ClockCircleOutlined className="pi-item-ready" title="待确认" />
+                        : confirmed.has(name) ? <CheckCircleOutlined title={sourcing ? '已绑定' : '已确认'} />
+                        : row?.selectable === 'approve' || (!sourcing && row?.entry?.status === 'ready' && !row.changed) ? <ClockCircleOutlined className="pi-item-ready" title="待确认" />
                           : issues[i] || row?.changed || row?.entry?.status === 'failed' || row?.entry?.status === 'question'
-                            ? <ExclamationCircleOutlined className="pi-item-problem" title={row?.entry?.question || '待处理'} /> : null}
+                            ? <ExclamationCircleOutlined className="pi-item-problem" title="待处理" aria-label="待处理" /> : null}
                     </button>
                   </div>
                 })}

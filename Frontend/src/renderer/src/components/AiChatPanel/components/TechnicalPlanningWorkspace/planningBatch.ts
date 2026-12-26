@@ -2,12 +2,12 @@ import type {
   ApiItem, PlanningBatch, PlanningBatchEntry, PlanningBatchTarget, PlanningInputs, SourceChoice
 } from '../../../../service/technicalPlanningConfiguration'
 import { hasRules } from './CompositionRules'
-import { confirmedSource, sameSource } from './planningSources'
+import { confirmedSource, sameResources, sameSource } from './planningSources'
 
 export type BatchRow = PlanningBatchTarget & {
   entry?: PlanningBatchEntry
   missingSource: boolean
-  selectable?: 'generate' | 'confirm'
+  selectable?: 'approve' | 'match' | 'generate' | 'confirm'
   changed: boolean
 }
 export type DraftSelection = { target: string; draftId: string }
@@ -29,7 +29,7 @@ export function needsMatch(source: SourceChoice | null): boolean {
 
 /** 按清单首次出现的顺序合并共用接口，已确认接口修改来源后仍通过单份操作更新。 */
 export function batchRows(items: ApiItem[], sources: (SourceChoice | null)[], contracts: PlanningInputs['contracts'],
-  issues: string[], batch?: PlanningBatch): Map<string, BatchRow> {
+  issues: string[], batch?: PlanningBatch, sourcing = false): Map<string, BatchRow> {
   const rows = new Map<string, BatchRow>()
   items.forEach(({ name }, index) => {
     if (rows.has(name)) return
@@ -43,10 +43,16 @@ export function batchRows(items: ApiItem[], sources: (SourceChoice | null)[], co
     // 未选来源和仅选外部类型可以自动匹配。已经失效的具体引用需先由用户修复。
     const canMatch = !source || (source.kind === 'external' && !source.operationId)
     const canGenerate = !revision && (!entry || entry.status === 'matched') && (!issues[index] || canMatch)
+    const missingSource = needsMatch(source) && (!ready || (revision && changed)) && (!entry?.review || changed)
+    // 第三步仅补空缺，不能用选源请求覆盖契约队列或已绑定的资源。
+    const matchable = missingSource && !['queued', 'interrupted', 'running'].includes(entry?.status ?? '')
+    const needsApproval = sourcing && entry?.matchId && sameResources(source, entry.source) &&
+      (!entry.sourceConfirmed || !sameSource(source, entry.source) ||
+        (source?.usageRules || '') !== (entry.source?.usageRules || ''))
     rows.set(name, {
       target: name, source, entry, changed,
-      missingSource: needsMatch(source) && (!ready || (revision && changed)) && (!entry?.review || changed),
-      selectable: canConfirm ? 'confirm' : canGenerate ? 'generate' : undefined
+      missingSource: sourcing ? matchable : missingSource,
+      selectable: sourcing ? (needsApproval && !issues[index] ? 'approve' : matchable && !needsApproval ? 'match' : undefined) : canConfirm ? 'confirm' : canGenerate ? 'generate' : undefined
     })
   })
   return rows
@@ -63,7 +69,7 @@ export function remainingTargets(batch: PlanningBatch): string[] {
 /** 勾选始终绑定当前行的操作和草稿，切换筛选不把旧版本当作新版本。 */
 export function isSelected(row: BatchRow, selection: Map<string, string>): boolean {
   if (!row.selectable || !selection.has(row.target)) return false
-  return selection.get(row.target) === (row.selectable === 'generate' ? '' : row.entry?.draftId)
+  return selection.get(row.target) === (row.selectable === 'approve' ? row.entry?.matchId : row.selectable === 'confirm' ? row.entry?.draftId : '')
 }
 
 /** 按页面归组，保留各接口在原始清单中的下标。 */

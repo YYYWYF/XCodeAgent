@@ -129,11 +129,17 @@ def table_action(state, request, config):
 
     source = Resource.model_validate(request.source).model_dump()
     sid = source["sourceId"]
-    if source["kind"] != "table" or not sid:
+    # 外部库未选存量表时只生成独立建表脚本，空标识不能成为可绑定的表引用。
+    builtin = bool(((config.get("datasource") or {}).get("db") or {}).get("useBuiltin"))
+    offline = not builtin and not sid and not source["tables"]
+    if source["kind"] != "table" or (not sid and not offline):
         raise ValueError("请选择变更目标库。")
     if any(t["sourceId"] != sid for t in source["tables"]):
         raise ValueError("请只选择目标数据库下的表。")
-    database = catalog(workspace, sid)
+    if offline:
+        database = ({"builtin": False, "sourceId": "", "schema": "", "sourceName": "外部数据库"}, {})
+    else:
+        database = catalog(workspace, sid)
     data = {**data, "builtin": database[0]["builtin"]}
     item = next((r for r in data["items"] if r["name"] == request.target), None)
     if not item:
@@ -142,12 +148,14 @@ def table_action(state, request, config):
         from app.services.planning_table_sql import generate_table_sql
 
         return generate_table_sql(workspace, data, database, config, request, source)
-    resources = evidence(workspace, {**data, "items": [item], "sources": [source]})
+    resources = [] if offline else evidence(workspace, {**data, "items": [item], "sources": [source]})
     covered = getattr(request, "coveredTargets", [])
     known = {row["name"] for row in data["items"]}
     if covered and (request.target not in covered or len(set(covered)) != len(covered) or not set(covered) <= known):
         raise ValueError("覆盖接口已变化，请重新勾选，并包含当前接口。")
     sections = _design_context(data, item, source, database, resources, request.proposal, covered)
+    if offline:
+        sections.append("本次为独立的 MySQL 建表脚本设计。请根据接口需求设计新表，不依赖已有表或数据库连接。")
     from app.services.planning_table_design import propose_tables
 
     targets = covered or [item["name"]]
@@ -157,7 +165,7 @@ def table_action(state, request, config):
     if question:
         return {"question": question}
     # 复用已有表时不创建空的 SQL 提案，仍须由用户确认采用接口用表关系。
-    changes = design_changes(workspace, config, source, proposal) if proposal.changes else []
+    changes = design_changes(workspace, config, source, proposal, database) if proposal.changes else []
     usage = _table_usage(proposal.usage, targets, proposal.changes, changes, inspected)
     names = {change.table: plan["table"] for change, plan in zip(proposal.changes, changes, strict=True)}
     used = {name for row in usage for name in row["tables"]}

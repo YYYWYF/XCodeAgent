@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from app.services.binding_workspace import BINDING_STATE_LOCK, BindingTarget, read_binding_draft, clear_binding_draft, validate_binding_selection
+from app.workspace.planning_input_documents import endpoint_planning_source
 
 from app.workspace.endpoint_design_documents import (
     endpoint_design_status,
@@ -72,6 +73,49 @@ def read_endpoint_design_detail(request: EndpointDesignDetailRequest) -> dict[st
     }
 
 
+def _initialize_planned_source(workspace: Path, payload: dict, source: dict) -> None:
+    """预填首次编辑的来源，字段、连接条件和最终确认仍由用户决定。"""
+    from app.services.data_sources import public_catalog
+
+    draft = payload["draft"]
+    if source["kind"] == "compose":
+        payload["plannedComposition"] = {
+            "tables": source.get("tables", []), "operations": source.get("operations", []),
+        }
+        draft["implementationDescription"] = source["rules"]
+        return
+    if source["kind"] == "external":
+        draft["sourceBinding"] = {
+            "sourceType": "external_api",
+            **{key: source[key] for key in ("sourceId", "directoryId", "operationId")},
+        }
+        return
+    tables = source.get("tables", [])
+    if not tables or len({table["sourceId"] for table in tables}) != 1:
+        return
+    main, *related = tables
+    database = next((item for item in public_catalog(workspace).sources
+                     if item.type == "database" and item.id == main["sourceId"]), None)
+    if not database:
+        return
+    # 列表索引不含外置库的 Schema，只按当前来源 ID 读取详情。
+    if database.mode != "builtin":
+        database = next(item for item in public_catalog(workspace, source_id=database.id).sources
+                        if item.id == main["sourceId"])
+    draft["sourceBinding"] = {
+        "sourceType": "database", **main,
+        "schema": "" if database.mode == "builtin" else database.schema_name or "",
+    }
+    if related:
+        # 规划只记录表集合，不推测连接方式或字段。
+        draft["databaseOperation"] = "select"
+        draft["databaseJoins"] = [
+            {"table": item["table"], "kind": None,
+             "keys": [{"mainColumn": "", "right": {"kind": "column", "column": ""}}]}
+            for item in related
+        ]
+
+
 def prepare_endpoint_design(request: EndpointDesignPrepareRequest) -> dict[str, Any]:
     """读取 TechnicalPlan 并构造独立 API 映射编辑器的完整输入。"""
 
@@ -89,13 +133,18 @@ def prepare_endpoint_design(request: EndpointDesignPrepareRequest) -> dict[str, 
         request.endpoint_id,
         require_current=False,
     )
+    saved = read_binding_draft(workspace, request.api_contract_id, request.endpoint_id)
+    if not existing and not saved and payload.get("endpoint"):
+        source = endpoint_planning_source(str(workspace), request.api_contract_id, payload["endpoint"])
+        if source and (payload["endpointFields"] or source["kind"] == "compose"):
+            _initialize_planned_source(workspace, payload, source)
     return {
         "apiContractId": request.api_contract_id,
         "endpointId": request.endpoint_id,
         "payload": payload,
         "artifactRevision": str(existing.get("artifactRevision") or "") if existing else None,
         "technicalPlanHash": technical_plan_sha256(workspace),
-        "bindingDraft": read_binding_draft(workspace, request.api_contract_id, request.endpoint_id),
+        "bindingDraft": saved,
     }
 
 

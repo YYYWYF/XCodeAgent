@@ -1,0 +1,19 @@
+.binding-workspace .binding-composition-detail {
+  color: var(--wb-text);
+  overflow-wrap: anywhere;
+  .composition-status { color: var(--wb-accent); font-size: 13px; }
+  .composition-operation {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+  .composition-resource {
+    font-size: 14px;
+    line-height: 24px;
+    > span, code, small { color: var(--wb-text-secondary); font-size: 13px; }
+    > div + div { margin-top: 6px; }
+    code { font-family: var(--wb-font-mono); }
+  }
+  p { margin: 0; white-space: pre-wrap; line-height: 1.8; }
+}

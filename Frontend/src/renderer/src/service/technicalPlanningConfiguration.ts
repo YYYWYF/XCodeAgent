@@ -18,6 +18,7 @@ export type TableRef = { sourceId: string; table: string }
 export type OperationRef = { sourceId: string; directoryId: string; operationId: string }
 export type SourceChoice = {
   kind: 'table' | 'external' | 'compose'
+  usageRules?: string
   rules?: string
   operations?: OperationRef[]
   tables?: TableRef[]
@@ -68,6 +69,8 @@ export type ContractReview = {
   decisions: ContractDecisions
 }
 export type PlanningBatchEntry = {
+  matchId?: string
+  sourceConfirmed?: boolean
   problemKind?: 'unmatched' | 'gap' | 'clarify'
   reason?: string
   review?: ContractReview
@@ -83,18 +86,20 @@ export type PlanningBatchEntry = {
 }
 export type PlanningBatch = {
   batchId: string
-  mode: 'generate'
+  mode: 'generate' | 'match'
   order: string[]
   entries: Record<string, PlanningBatchEntry>
 }
 type PlanningBatchRequest =
+  | { action: 'confirmSources'; approvals: { target: string; matchId: string; source: SourceChoice }[] }
+  | { action: 'reviseSource'; target: string; matchId?: string; source: SourceChoice; feedback: string }
   | { action: 'discardRevision'; target: string; reviewId?: string; draftId?: string }
   | { action: 'saveAnswers'; target: string; reviewId: string; decisions: ContractDecisions }
   | ({ action: 'recommendSource'; draftId?: string } & PlanningBatchTarget)
-  | { action: 'readBatch' }
+  | { action: 'readBatch'; mode?: PlanningBatch['mode'] }
   | { action: 'startBatch'; mode: PlanningBatch['mode']; targets: PlanningBatchTarget[] }
   | { action: 'processBatchItem'; batchId: string; target: string; current: PlanningBatch }
-  | ({ action: 'retryBatchItem'; feedback: string } & PlanningBatchTarget)
+  | ({ action: 'retryBatchItem'; mode?: PlanningBatch['mode']; feedback: string } & PlanningBatchTarget)
 export type PlanningInputs = {
   tablePlans?: TablePlan[]
   contracts?: Record<string, PlanningContract>
@@ -205,7 +210,8 @@ export function planningViewIdentity(workflow?: WorkflowRunPayload): string {
 /** 通过标准 AG-UI 操作当前步骤的应用配置，响应不含已保存的私钥。 */
 export async function requestTechnicalConfiguration(
   { workflow, workspaceRoot, applicationId }: Context,
-  request: TechnicalConfigurationRequest
+  request: TechnicalConfigurationRequest,
+  onComposing?: (target: string) => void
 ): Promise<TechnicalPlanningConfiguration> {
   const gateId = planningViewIdentity(workflow)
   if (!gateId) throw new Error('技术规划步骤已更新，请刷新后重试。')
@@ -215,11 +221,17 @@ export async function requestTechnicalConfiguration(
   let latest: Result | undefined
   /** 只消费配置动作的当前 AG-UI 状态。 */
   const receive = (value: unknown): void => {
-    if (value && typeof value === 'object' && 'status' in value) latest = value as Result
+    if (!value || typeof value !== 'object' || !('status' in value)) return
+    const event = value as Result & { progress?: { stage?: string }; target?: string }
+    if (event.status === 'in_progress') {
+      if (event.progress?.stage === 'composing' && event.target) onComposing?.(event.target)
+      return
+    }
+    latest = event
   }
   // 每次只发当前接口的身份，避免把已生成的全部 Markdown 随每个请求重复传输。
   const action = request.action === 'processBatchItem'
-    ? { action: request.action, batchId: request.batchId, target: request.target }
+    ? { action: request.action, mode: request.current.mode, batchId: request.batchId, target: request.target }
     : request
   const result = await agent.runAgent({ forwardedProps: {
     technicalPlanningConfiguration: { ...action, workspaceRoot, applicationId, gateId }
@@ -230,7 +242,7 @@ export async function requestTechnicalConfiguration(
     onStateSnapshotEvent: ({ event }) => receive((event.snapshot as { technicalPlanningConfiguration?: unknown })?.technicalPlanningConfiguration)
   })
   receive((result.result as { technicalPlanningConfiguration?: unknown })?.technicalPlanningConfiguration)
-  const batchAction = request.action === 'recommendSource' || request.action === 'discardRevision' || request.action === 'saveAnswers' || request.action === 'readBatch' || request.action === 'startBatch' ||
+  const batchAction = request.action === 'confirmSources' || request.action === 'reviseSource' || request.action === 'recommendSource' || request.action === 'discardRevision' || request.action === 'saveAnswers' || request.action === 'readBatch' || request.action === 'startBatch' ||
     request.action === 'processBatchItem' || request.action === 'retryBatchItem'
   if (latest?.status !== 'completed' || typeof latest.configRevision !== 'number' ||
     (batchAction ? !latest.batch?.entries || !Array.isArray(latest.batch.order) :
@@ -245,7 +257,7 @@ export async function requestTechnicalConfiguration(
   }
   if (request.action === 'processBatchItem') {
     const delta = latest.batch
-    if (!delta || delta.batchId !== request.batchId || request.current.batchId !== delta.batchId ||
+    if (!delta || delta.mode !== request.current.mode || delta.batchId !== request.batchId || request.current.batchId !== delta.batchId ||
         !Object.prototype.hasOwnProperty.call(delta.entries, request.target)) {
       throw new Error('批次进度已变化，请刷新后查看最新结果。')
     }

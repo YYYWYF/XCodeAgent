@@ -42,7 +42,7 @@ class Change(InputModel):
 class ReviewedTable(Change):
     """接收物理表和 SQL 原文，服务端解析并核对声明。"""
 
-    sourceId: str = Field(min_length=1, max_length=256)
+    sourceId: str = Field(max_length=256)
     sourceName: str
     schema_name: str = Field(alias="schema")
     builtin: bool
@@ -207,9 +207,9 @@ def inspect_table(workspace, plan, database):
     return list(actual.values()), present
 
 
-def design_changes(workspace, config, source, proposal):
+def design_changes(workspace, config, source, proposal, database):
     """根据实际目录区分 CREATE 与 ALTER，将内置新表名转换为物理名。"""
-    db, names = catalog(workspace, source["sourceId"])
+    db, names = database
     selected = {identity(t) for t in source["tables"]}
     changes = []
     for change in proposal.changes:
@@ -239,6 +239,8 @@ def design_changes(workspace, config, source, proposal):
 def reviewed_plans(raw, database, *, allow_pending=False):
     """仅设计和生成时允许尚无 SQL 的表，执行及确认必须全部通过校验。"""
     db, _ = database
+    if not db["sourceId"] and not allow_pending:
+        raise ValueError("外部 SQL 仅供预览，执行后请导入实际表。")
     if not isinstance(raw, dict) or raw.get("sourceId") != db["sourceId"]:
         raise ValueError("变更目标库已改变。")
     changes = raw.get("changes")
@@ -262,13 +264,9 @@ def reviewed_plans(raw, database, *, allow_pending=False):
 def verified_source(workspace, data, source, proposal):
     """预览、确认均重读数据库；把已执行的变更作为交付记录，字段一律取自真实表。"""
     db = catalog(workspace, source["sourceId"])
-    changes = reviewed_plans(proposal, db)
     if not db[0]["builtin"]:
-        source_entry = next(s for s in public_catalog(workspace, source_id=source["sourceId"]).sources
-                            if s.id == source["sourceId"])
-        registered = {item.table for item in source_entry.managed_tables}
-        if any(p["table"] not in registered for p in changes):
-            raise ValueError("请先核验并登记实际表。")
+        raise ValueError("请导入实际表后再选择数据来源。")
+    changes = reviewed_plans(proposal, db)
     plans = {identity(p): p for p in data.get("tablePlans", [])}
     selected = {identity(t) for t in source["tables"]}
     for plan in changes:

@@ -7,6 +7,7 @@ import type { PlanningBatchController } from './usePlanningBatch'
 import './BatchTaskPanel.less'
 
 type Props = {
+  sourcing?: boolean
   controller: PlanningBatchController
   rows: Map<string, BatchRow>
   confirmed: Set<string>
@@ -22,32 +23,34 @@ const taskLabels = {
 }
 
 /** 用已落盘的批次和当前执行项展示任务，收起浮层时只改变可见性。 */
-export function BatchTaskPanel({ controller, rows, confirmed, disabled, open, onOpenChange, onPick }: Props): ReactElement | null {
+export function BatchTaskPanel({ sourcing, controller, rows, confirmed, disabled, open, onOpenChange, onPick }: Props): ReactElement | null {
   const { batch, work, running, target, remaining, needsRead, error, locked, pausing } = controller
-  const processing = work === 'generate'
+  const processing = work === 'generate' || work === 'match'
   const active = processing || work === 'retry' || !!running
   const tasks = (batch?.order || []).map(name => {
     const entry = entryFor(batch, name)
-    const status = active && target === name ? 'running' : confirmed.has(name) ? 'confirmed'
+    const status: keyof typeof taskLabels = active && target === name ? 'running' : confirmed.has(name) ? 'confirmed'
+      : sourcing && rows.get(name)?.selectable === 'approve' ? 'ready'
+      : sourcing && entry?.status === 'matched' ? 'question'
       : rows.get(name)?.changed ? 'changed' : entry?.status || 'changed'
-    return { name, status, detail: entry?.error || entry?.question }
+    return { name, status }
   })
   if (!tasks.length && !active && !needsRead && !error) return null
   const completed = tasks.filter(({ status }) => status !== 'queued' && status !== 'running' && status !== 'interrupted').length
-  const successful = tasks.filter(({ status }) => status === 'matched' || status === 'ready' || status === 'confirmed').length
+  const successful = tasks.filter(({ status }) => status === 'matched' || (!sourcing && status === 'ready') || status === 'confirmed').length
   const failed = tasks.filter(({ status }) => status === 'failed')
-  const pending = tasks.filter(({ status }) => status === 'question' || status === 'changed')
+  const pending = tasks.filter(({ status }) => status === 'question' || status === 'changed' || (sourcing && status === 'ready'))
   const canResume = !!batch && !!remaining.length && !needsRead && !active
   const result = tasks.find(({ status }) => status === 'ready') || pending[0] || failed[0] || tasks[0]
   const retryRows = failed.flatMap(({ name }) => {
     const row = rows.get(name)
     return row ? [{ target: row.target, source: row.source }] : []
   })
-  const title = '生成契约'
-  const label = needsRead ? '需刷新任务' : active ? (work === 'retry' ? '重试中' : '生成中')
+  const title = sourcing ? '匹配数据来源' : '生成契约'
+  const label = needsRead ? '需刷新任务' : active ? (work === 'retry' ? '重试中' : sourcing ? controller.sourceStage : '生成中')
     : canResume ? '任务已暂停' : failed.length ? `${failed.length} 项失败`
       : pending.length ? `${pending.length} 项待处理` : error ? '任务异常' : '任务已完成'
-  const content = <section className="planning-task-panel" aria-label="契约任务队列">
+  const content = <section className="planning-task-panel" aria-label={sourcing ? '来源匹配任务队列' : '契约任务队列'}>
     <header>
       <strong>{title}</strong>
       <Button type="text" size="small" icon={<CloseOutlined />} aria-label="收起任务"
@@ -58,12 +61,12 @@ export function BatchTaskPanel({ controller, rows, confirmed, disabled, open, on
       <div className="ptq-counts"><span>已处理 {completed} / {tasks.length}</span>
         <span>成功 {successful} · 待处理 {pending.length} · 失败 {failed.length}</span></div>
       <ul className="ptq-list">
-        {tasks.map(({ name, status, detail }) => <li key={name}>
-          <button type="button" disabled={disabled} onClick={() => onPick(name)} title={detail || name}>
+        {tasks.map(({ name, status }) => <li key={name}>
+          <button type="button" disabled={disabled} onClick={() => onPick(name)} title={name}>
             <span className="ptq-name">{name}</span>
             <span className="ptq-state" data-status={status}>
               {status === 'running' && <LoadingOutlined spin />}
-              {taskLabels[status]}
+              {sourcing && status === 'running' ? controller.sourceStage : taskLabels[status]}
             </span>
             <RightOutlined aria-hidden="true" />
           </button>
@@ -73,7 +76,7 @@ export function BatchTaskPanel({ controller, rows, confirmed, disabled, open, on
     {error && <Alert showIcon type="error" message={error} />}
     <footer>
       {active && <small>收起后继续执行</small>}
-      {!active && successful > 0 && <small>已生成的契约可按需确认</small>}
+      {!active && successful > 0 && <small>{sourcing ? '已确认的来源将随第三步提交' : '已生成的契约可按需确认'}</small>}
       {(needsRead || !!running) && <Button size="small" disabled={disabled || !!work}
         onClick={() => controller.refresh()}>刷新进度</Button>}
       {processing && remaining.length > 1 &&
@@ -81,7 +84,7 @@ export function BatchTaskPanel({ controller, rows, confirmed, disabled, open, on
           {pausing ? '本项结束后暂停…' : '暂停'}
         </Button>}
       {canResume && batch && <Button size="small" type="primary" disabled={disabled || locked}
-        onClick={() => controller.run(batch.mode)}>继续生成</Button>}
+        onClick={() => controller.run(batch.mode)}>{sourcing ? '继续匹配' : '继续生成'}</Button>}
       {!active && !remaining.length && !!retryRows.length && <Button size="small" type="primary"
         disabled={disabled || locked} onClick={() => controller.retryFailed(retryRows)}>重试失败项</Button>}
       {!active && result && <Button size="small" type="link" disabled={disabled}

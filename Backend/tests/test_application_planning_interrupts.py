@@ -729,6 +729,9 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(after_view.values["technical_planning_step"], 3)
                     rules = "按关键词查询列表，无匹配时返回空列表。"
                     confirmation.update(sources=[{"kind": "compose", "rules": rules}], usage="")
+                    blocked = await configure(workspace, gate, "startBatch", mode="generate", targets=[{"target": "查询"}])
+                    self.assertIn("请在当前技术规划步骤操作", blocked)
+                if step == 4:
                     from app.services.planning_contracts import parse_contract_markdown, scope
                     from app.services.technical_planning_inputs import Resource
                     from app.workspace.technical_plan_source import render_single_contract
@@ -766,26 +769,25 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                         selection = {"target": "查询", "draftId": batch.entries["查询"].draftId}
                     self.assertNotIn("查询", state["technical_planning_inputs"]["contracts"])
                     result = await submit(workspace, gate, "confirm_planning_step", "confirm-selected",
-                                          {"technicalPlanningStep": {"step": 3, "selections": [selection], "usage": ""}})
+                                          {"technicalPlanningStep": {"step": 4, "selections": [selection], "usage": ""}})
                     self.assertNotIn('"type":"RUN_ERROR"', result)
                     gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
-                    self.assertEqual(gate["clarification"]["technicalPlanningStep"], 3)
+                    self.assertEqual(gate["clarification"]["technicalPlanningStep"], 4)
                     self.assertIn("查询", gate["clarification"]["planningInputs"]["contracts"])
                     discarded = await submit(workspace, gate, "confirm_planning_step", "discard-api",
-                                             {"technicalPlanningStep": {"step": 3, "discardContract": "查询"}})
+                                             {"technicalPlanningStep": {"step": 4, "discardContract": "查询"}})
                     self.assertNotIn('"type":"RUN_ERROR"', discarded)
                     gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
                     planning = gate["clarification"]
-                    self.assertEqual(planning["technicalPlanningStep"], 3)
+                    self.assertEqual(planning["technicalPlanningStep"], 4)
                     self.assertNotIn("查询", planning["planningInputs"]["contracts"])
                     self.assertEqual(planning["planningInputs"]["sources"][0]["rules"], rules)
                     # 放弃后可使用保留的来源重新确认契约，仍停留在本步骤。
                     await submit(workspace, gate, "confirm_planning_step", "confirm-api",
-                                 {"technicalPlanningStep": {**confirmation, "target": "查询", "contract": record}})
+                                 {"technicalPlanningStep": {**confirmation, "sources": [source], "usage": "", "target": "查询", "contract": record}})
                     gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
-                    self.assertEqual(gate["clarification"]["technicalPlanningStep"], 3)
+                    self.assertEqual(gate["clarification"]["technicalPlanningStep"], 4)
                     self.assertIn("查询", gate["clarification"]["planningInputs"]["contracts"])
-                if step == 4:
                     self.assertEqual(gate["clarification"]["planningInputs"]["sources"][0]["kind"], "compose")
                     self.assertEqual(gate["clarification"]["planningInputs"]["sources"][0]["rules"], rules)
                     response = await configure(workspace, gate, "prepare")
@@ -901,14 +903,14 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                         # 纯前端模式拒绝非外部 API 来源。
                         bad_result = await submit(workspace, gate, "confirm_planning_step", "fe-reject-compose",
                                                   {"technicalPlanningStep": {"step": 3, "sources": [{"kind": "compose"}],
-                                                                             "usage": "", "target": "查询商品", "contract": record}})
+                                                                             "usage": ""}})
                         self.assertIn("纯前端模式仅支持选择外部 API", bad_result)
-                        await submit(workspace, gate, "confirm_planning_step", "fe-confirm-api",
-                                     {"technicalPlanningStep": {**confirmation, "target": "查询商品", "contract": record}})
-                        gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
-                        self.assertEqual(gate["clarification"]["technicalPlanningStep"], 3)
-                        self.assertIn("查询商品", gate["clarification"]["planningInputs"]["contracts"])
                     elif step == 4:
+                        await submit(workspace, gate, "confirm_planning_step", "fe-confirm-api",
+                                     {"technicalPlanningStep": {**confirmation, "sources": [external_source], "usage": "", "target": "查询商品", "contract": record}})
+                        gate = (await graph.aget_state(config)).tasks[0].interrupts[0].value
+                        self.assertEqual(gate["clarification"]["technicalPlanningStep"], 4)
+                        self.assertIn("查询商品", gate["clarification"]["planningInputs"]["contracts"])
                         self.assertEqual(gate["clarification"]["planningInputs"]["sources"][0]["kind"], "external")
                         self.assertIn('"completed"', await configure(workspace, gate, "prepare"))
                     result = await submit(workspace, gate, "confirm_planning_step", f"fe-step-{step}",
@@ -1456,7 +1458,7 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("角色与权限规则", inv_prompt)
             self.assertIn("管理员 (admin)", inv_prompt)
 
-            # 第三步：单接口契约上下文包含访问与权限要求；纯前端不注入后端权限提示。
+            # 第四步：单接口契约上下文包含访问与权限要求；纯前端不注入后端权限提示。
             matched_auth = _endpoint_authorization_context(state, confirmed, authorization_enabled=True)
             self.assertEqual(len(matched_auth), 2)
             ctx = {
@@ -1471,10 +1473,13 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
                 "inferred": set(),
                 "requiresLogin": True,
                 "authorization": matched_auth,
+                "usageRules": "按当前应用对应的时区返回时间。",
             }
             fullstack_prompt = contract_context(ctx, frontend_only=False)
             self.assertIn("## 访问与权限要求", fullstack_prompt)
+            self.assertIn("按当前应用对应的时区返回时间。", fullstack_prompt)
             self.assertIn("需要登录：是", fullstack_prompt)
             self.assertIn("管理员 (admin)", fullstack_prompt)
             frontend_only_prompt = contract_context(ctx, frontend_only=True)
             self.assertNotIn("## 访问与权限要求", frontend_only_prompt)
+            self.assertIn("按当前应用对应的时区返回时间。", frontend_only_prompt)

@@ -16,7 +16,6 @@ type SourceRowProps = {
   frontendOnly: boolean
   runiuEnabled: boolean
   runiuPending: boolean
-  databaseId?: string
   disabled: boolean
   readOnly?: boolean
   loading: boolean
@@ -29,7 +28,7 @@ type SourceRowProps = {
 }
 
 /** 来源类型与资源并排展示，契约状态统一由接口标题呈现。 */
-export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, runiuPending, databaseId, disabled, readOnly, loading, issue,
+export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, runiuPending, disabled, readOnly, loading, issue,
   row, recommending, onChange, onCreate, onRestore }: SourceRowProps): ReactElement {
   // 孺牛待选类型仅用于当前控件，选定接口后仍提交原有目录引用。
   const selected = source?.operationId ? catalog.find(option => keyOf(option.ref) === keyOf(source)) : undefined
@@ -37,9 +36,11 @@ export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, r
     ? 'runiu' : source?.kind
   const choices = catalog.filter(option => option.ref.kind === source?.kind &&
     (option.ref.kind !== 'external' || Boolean(option.runiu) === (kind === 'runiu')))
+  // 只有直接使用多张表的数据库来源才展示联查，业务编排可以包含相同的表。
+  const joined = source?.kind === 'table' && (source.tables?.length ?? 0) > 1
   const kindOptions = Object.entries(kinds)
     .filter(([value]) => value !== 'runiu' || runiuEnabled)
-    .map(([value, label]) => ({ value, label }))
+    .map(([value, label]) => ({ value, label: joined && value === 'table' ? '多表联查' : label }))
 
   /** 将展示类型转换为当前选择，等待用户选定具体孺牛接口。 */
   function changeKind(next: SourceKind): void {
@@ -51,7 +52,7 @@ export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, r
       ? [choices.find(option => keyOf(option.ref) === keyOf(source))?.label || source.operationId].filter(Boolean)
       : source ? compositionLabels(source, catalog) : []
     return <div className="pc-resources" aria-label={name + '的已确认来源'}>
-      <strong>{kind ? kinds[kind] : '来源未配置'}</strong>
+      <strong>{joined ? '多表联查' : kind ? kinds[kind] : '来源未配置'}</strong>
       {labels.map((label, index) => <Tag key={index}>{label}</Tag>)}
     </div>
   }
@@ -65,7 +66,7 @@ export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, r
         value={kind} options={kindOptions} onChange={changeKind} />}
     <div className="pi-resource">
       {source?.kind === 'table' ? <TablePicker choices={choices}
-        selected={source.tables || []} disabled={disabled || waiting || loading || !databaseId}
+        selected={source.tables || []} disabled={disabled || waiting || loading}
         createLabel={row?.entry?.problemKind === 'gap' && source.tables?.length ? '设计表变更' : '新建表'}
         onCreate={onCreate}
         onChange={tables => onChange({ kind: 'table', tables })} />
@@ -119,6 +120,7 @@ function TablePicker({ choices, selected, disabled, createLabel, onCreate, onCha
     }))
   }
 
+  // 即使目录为空也可设计外部建表 SQL。
   return <Select<string[]> mode="multiple" aria-label="选择数据表" disabled={disabled}
     open={!disabled && open} onDropdownVisibleChange={setOpen}
     allowClear showArrow showSearch placeholder="选择数据表，可多选"

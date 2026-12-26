@@ -91,6 +91,30 @@ class TableDesignTests(TestCase):
         with self.assertRaisesRegex(ValueError, "未核对的列"):
             table_action(self.state, self.request, {})
 
+    def test_external_script_without_connection(self):
+        """外部库空目录也能生成建表脚本，全程不读取连接、不登记或绑定提案。"""
+        self.request.source = {"kind": "table"}
+        self.agent.return_value = REUSE.replace("复用表", "新建表") + """
+
+## 字段 app_orders
+| 字段 | 名称 | 类型 | 非空 | 主键 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| code | 编号 | text | 是 | 是 | 订单唯一编码 |"""
+        sql = ("CREATE TABLE `app_orders` (`code` VARCHAR(48) NOT NULL COMMENT '编号', PRIMARY KEY (`code`)) "
+               "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='订单';")
+        with patch("app.services.planning_table_actions.catalog") as catalog, patch(
+                "app.services.planning_table_design.public_catalog") as directory:
+            result = table_action(self.state, self.request, {})
+            self.request.proposal = result["proposal"]
+            self.assertEqual(self.request.proposal["sourceId"], "")
+            self.request.action = "generateTableSql"
+            self.request.table = "app_orders"
+            self.agent.return_value = "```sql\n" + sql + "\n```"
+            self.assertEqual(table_action(self.state, self.request, {}), {"sql": sql})
+            catalog.assert_not_called()
+            directory.assert_not_called()
+        self.assertEqual(self.state["technical_planning_inputs"]["sources"], [None])
+
     def test_sql_uses_design_and_preserves_length(self):
         """设计只给字段原文，SQL 由第二次调用生成，拒绝未生成或夹带额外语句的提案。"""
         from app.services.planning_table_design import parse_design

@@ -1,25 +1,27 @@
-import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { Alert, Button, Checkbox, Input, Modal, Select, Tag } from 'antd'
 import { ApiOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined, RightOutlined, AppstoreOutlined } from '@ant-design/icons'
 import { requestTechnicalConfiguration, type ApiItem, type PlanningInputs, type SourceChoice } from '../../../../service/technicalPlanningConfiguration'
 import type { WorkflowRunPayload } from '../../../../typings'
+import { hasRules } from './CompositionRules'
 import { TableReview } from './TableReview'
 import { ContractList } from './ContractList'
 import { BatchTaskPanel } from './BatchTaskPanel'
-import { batchRows, DEFAULT_CONTRACT_VIEW, entryFor, type BatchRow, type ContractView } from './planningBatch'
+import { batchRows, DEFAULT_CONTRACT_VIEW, entryFor, needsMatch, type BatchRow, type ContractView } from './planningBatch'
 import { usePlanningBatch } from './usePlanningBatch'
 import { InventoryDrawer } from './InventoryDrawer'
 import type { VerifiedTableDesign } from './ContractDrawer'
 import { compositionLabels, type CatalogEntry as Resource } from './CompositionResources'
 import { kinds, PurposeEditor } from './InventoryFields'
-import { confirmedSource, keyOf, resources, sameSource, sourceStatus } from './planningSources'
+import { confirmedSource, keyOf, resources, sameResources, sameSource, sourceStatus } from './planningSources'
 import './PlanningInventory.less'
 
 export { sourceStatus } from './planningSources'
 
 export type StepValue = { gateId: string; step: number; value?: Record<string, unknown>; processing?: boolean }
-export type LocalDraft = { items?: ApiItem[]; instruction?: string; noApi?: boolean; usage?: string }
+export type LocalDraft = { items?: ApiItem[]; instruction?: string; noApi?: boolean; usage?: string; designs?: Record<string, VerifiedTableDesign> }
 type Props = {
+  autoGenerate?: boolean
   localDraft?: LocalDraft
   applicationId: string
   workflow: WorkflowRunPayload
@@ -41,7 +43,7 @@ type Props = {
 
 
 /** 以当前确认门为编辑边界。下一步只采用服务端确认的清单。 */
-export default function PlanningInventory({ step, inputs, localDraft, applicationId, workspaceRoot, frontendOnly = false, workflow, gateId,
+export default function PlanningInventory({ autoGenerate, step, inputs, localDraft, applicationId, workspaceRoot, frontendOnly = false, workflow, gateId,
   disabled, sourcesOpen, onOpenSources, onConfirmContract, onChange, manualSources, initialView, onViewChange }: Props): ReactElement {
   const [navigationLocked, setEditorBusy] = useState(false)
   const [runningContract, setRunningContract] = useState<string>()
@@ -62,7 +64,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
   const [cancelledContractEdit, setCancelledContractEdit] = useState<string>()
   const [contractView, setContractView] = useState(initialView ?? DEFAULT_CONTRACT_VIEW)
   const [tasksOpen, setTasksOpen] = useState(false)
-  const [verifiedDesigns, setVerifiedDesigns] = useState<Record<string, VerifiedTableDesign>>({})
+  const [verifiedDesigns, setVerifiedDesigns] = useState<Record<string, VerifiedTableDesign>>(step === 3 ? localDraft?.designs ?? {} : {})
   const [items, setItems] = useState(step === 2 ? localDraft?.items ?? inputs.items : inputs.items)
   const [selectedRefs, setRefs] = useState<(SourceChoice | null)[]>(() =>
     items.map(({ name }, i) => {
@@ -81,8 +83,8 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
   useEffect(() => {
     if (!localDraft) return
     if (step === 2) Object.assign(localDraft, { items, instruction, noApi })
-    if (step === 3) localDraft.usage = usage
-  }, [localDraft, step, items, instruction, noApi, usage])
+    if (step === 3) Object.assign(localDraft, { usage, designs: verifiedDesigns })
+  }, [localDraft, step, items, instruction, noApi, usage, verifiedDesigns])
   const [emptyResult, setEmptyResult] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState('')
@@ -96,21 +98,30 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
   const [reload, setReload] = useState(0)
   const editing = step === 2
   const selecting = step === 3
+  const contracting = step === 4
   const needCatalog = selecting || (step === 4 && refs.some(ref =>
     ref?.kind === 'external' || ref?.kind === 'table' || ref?.tables?.length || ref?.operations?.length))
   const [loading, setLoading] = useState(needCatalog && !!items.length)
   const context = { applicationId, workflow, workspaceRoot }
-  const batch = usePlanningBatch(context, selecting && !!items.length, (snapshot, names, initial) => {
+  const batch = usePlanningBatch(context, !editing && !!items.length, (snapshot, names, initial) => {
+    // 生成阶段始终使用已确认来源，不能用旧批次覆盖新绑定。
+    if (!selecting) return
     // 恢复或更新当前批次涉及的行，其余接口保留用户尚未提交的选择。
-    const affected = new Set(names.filter(name => !initial || !manualSources?.has(name)))
+    const affected = new Set(names.filter(name => entryFor(snapshot, name)?.status === 'matched' &&
+      (!initial || !manualSources?.has(name))))
     setFailedContracts(previous => new Set([...previous].filter(name => !affected.has(name))))
+    // 改用其他资源后，旧表方案不能再随新的来源提交。
+    const replaced = items.filter(({ name }, i) => affected.has(name) &&
+      !sameResources(refs[i], entryFor(snapshot, name)?.source)).map(item => item.name)
+    if (replaced.length) setVerifiedDesigns(current =>
+      Object.fromEntries(Object.entries(current).filter(([name]) => !replaced.includes(name))))
     for (const name of affected) manualSources?.delete(name)
     setRefs(current => items.map(({ name }, i) => {
       const selected = entryFor(snapshot, name)?.source
-      if (!affected.has(name) || !selected) return current[i]
+      if (!affected.has(name) || !selected || (initial && !entryFor(snapshot, name)?.matchId && current[i] && !needsMatch(current[i]))) return current[i]
       return frontendOnly && selected.kind !== 'external' ? current[i] : selected
     }))
-  }, selections => submitContracts({ selections, usage }, selections.map(row => row.target)))
+  }, selections => submitContracts({ selections, usage }, selections.map(row => row.target)), selecting ? 'match' : 'generate')
 
   /** 工作流成功后只清理本次提交的接口，失败时保留编辑内容和勾选。 */
   async function submitContracts(value: Record<string, unknown>, targets: string[]): Promise<void> {
@@ -140,9 +151,11 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
     })
   }, [frontendOnly, selecting])
   useEffect(() => {
-    if (!needCatalog || sourcesOpen || !items.length) return
-    let stale = false
+    if (!needCatalog || !items.length) return
+    // 从配置页返回时先等目录刷新，避免用旧目录再次提示缺少连接。
     setLoading(true)
+    if (sourcesOpen) return
+    let stale = false
     setError('')
     void resources(workspaceRoot, inputs.builtin && !frontendOnly, { workflow, applicationId, workspaceRoot },
       frontendOnly, frontendOnly ? inputs.backendSourceId : undefined, inputs.runiu).then(result => {
@@ -164,7 +177,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
     const row = rows.get(items[index].name)
     const name = items[index].name
     setFailedContracts(previous => new Set([...previous].filter(target => target !== name)))
-    if (Object.prototype.hasOwnProperty.call(verifiedDesigns, name)) {
+    if (!sameResources(refs[index], ref) && Object.prototype.hasOwnProperty.call(verifiedDesigns, name)) {
       setVerifiedDesigns(current => Object.fromEntries(Object.entries(current).filter(([target]) => target !== name)))
     }
     if (row) batch.toggle([row], false)
@@ -202,33 +215,42 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
         : inputs.loginEnabled && item.requiresLogin == null ? '请确认访问要求'
         : items.some(other => other.name.trim() === item.name.trim() &&
           (other.requiresLogin ?? false) !== (item.requiresLogin ?? false)) ? '跨页面访问要求不一致' : ''
-    : sourceStatus(refs[i], options, frontendOnly))
+    : sourceStatus(refs[i], options, frontendOnly) ||
+      (refs[i]?.kind === 'table' && !refs[i]?.tables?.length ? '请选择具体数据表'
+        : refs[i]?.kind === 'compose' && !hasRules(refs[i]?.rules || '') ? '请填写编排规则' : ''))
   const missing = status.filter(Boolean).length
+  const rows = editing ? new Map<string, BatchRow>() : batchRows(items, refs, selecting ? {} : inputs.contracts, status, batch.batch, selecting)
   // 变更来源后必须重新生成，按接口名称去重统计跨页确认结果。
-  const confirmed = new Set(items.filter((item, i) => selecting && (loading || !status[i]) &&
+  const confirmed = new Set(items.filter((item, i) => !status[i] && (selecting ? rows.get(item.name)?.selectable !== 'approve' : (
     Object.prototype.hasOwnProperty.call(inputs.contracts || {}, item.name) && !entryFor(batch.batch, item.name)?.revision &&
-    sameSource(refs[i], inputs.sources?.[i])).map(item => item.name))
+    sameSource(refs[i], inputs.sources?.[i])))).map(item => item.name))
   const total = new Set(items.map(item => item.name.trim()).filter(Boolean)).size
-  const rows = selecting ? batchRows(items, refs, inputs.contracts, status, batch.batch) : new Map<string, BatchRow>()
-  // 核验后的表方案由当前接口的单项生成携带，批量生成只使用已存在资源。
-  for (const name of Object.keys(verifiedDesigns)) {
-    const row = rows.get(name)
-    if (row?.selectable === 'generate') row.selectable = undefined
-    // 原表追加字段后引用可能完全相同，此时必须重新读取实际列。
-    if (row?.entry?.review && !row.entry.proposal) row.changed = true
-  }
-  const invalid = (selecting && (confirmed.size !== total || batch.locked || editorBusy)) || !!missing || generating || loading || sourcesOpen || !!(selecting && inputs.runiu && !usage.trim()) ||
+  const started = useRef(false)
+  // 等待目录和服务端队列同时就绪。已有草稿、失败和中断项保留给用户处理。
+  useEffect(() => {
+    if (!autoGenerate || started.current || !contracting || disabled || loading || missing || error ||
+        !batch.batch || batch.locked || editorBusy || sourcesOpen) return
+    started.current = true
+    const pending = [...rows.values()].filter(row => row.selectable === 'generate')
+    if (pending.length && !batch.remaining.length) {
+      batch.run('generate', pending)
+    }
+  }, [autoGenerate, contracting, disabled, loading, missing, error, batch, rows, editorBusy, sourcesOpen])
+  const invalid = (!editing && confirmed.size !== total) || batch.locked || editorBusy || !!missing ||
+    generating || loading || sourcesOpen || !!(selecting && inputs.runiu && !usage.trim()) ||
     (editing && !items.length && !noApi)
   useEffect(() => {
     onChange({ gateId, step, processing: generating || editorBusy || !!batch.work || !!batch.running,
-      value: invalid ? undefined : editing ? { items } : selecting ? { sources: normalized, usage } : {} })
-  }, [gateId, step, items, refs, editing, selecting, usage, invalid, generating, editorBusy, onChange, batch.work, batch.running])
+      value: invalid ? undefined : editing ? { items } : selecting ? {
+        sources: normalized, usage, ...(Object.keys(verifiedDesigns).length > 0 && { tableDesigns: verifiedDesigns })
+      } : {} })
+  }, [gateId, step, items, refs, editing, selecting, usage, invalid, verifiedDesigns, generating, editorBusy, onChange, batch.work, batch.running])
 
   const groups = new Map<string, { ref: SourceChoice; names: Set<string> }>()
   refs.forEach((ref, i) => {
     // 清单编辑时来源仍按上次确认的顺序排列，新增或删除行后不能按旧下标汇总。
     if (editing) return
-    if (!ref || status[i]) return
+    if (!ref || status[i] || (selecting && !confirmed.has(items[i].name))) return
     const selected: SourceChoice[] = ref.kind === 'table'
       ? (ref.tables || []).map(table => ({ kind: 'table', tables: [table] })) : [ref]
     for (const resource of selected) {
@@ -259,7 +281,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
   </details>
   /** 正式契约需显式进入编辑，已暂存的修订可直接继续处理。 */
   function configurationReadOnly(name: string): boolean {
-    return Object.prototype.hasOwnProperty.call(inputs.contracts || {}, name) &&
+    return contracting && Object.prototype.hasOwnProperty.call(inputs.contracts || {}, name) &&
       editingContract !== name && !rows.get(name)?.entry?.revision
   }
 
@@ -295,41 +317,44 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
     setTasksOpen(keepOpen)
   }
 
-  return <section className={'planning-inventory ' + (editing ? 'pi-editor' : selecting ? 'pi-choices' : 'pi-review')}>
+  return <section className={'planning-inventory ' + (editing ? 'pi-editor' : 'pi-choices')}>
     <div className="pi-tools">
-      {selecting ? <strong className="pi-contract-title"><AppstoreOutlined />API 契约</strong>
-        : <strong>{editing ? '页面与应用 API' : '生成前核对'}</strong>}
-      {(!selecting || !total) && <span>{`${inputs.pages.length} 个页面 · ${total} 个接口`}</span>}
+      {!editing ? <strong className="pi-contract-title"><AppstoreOutlined />{selecting ? '数据来源' : 'API 契约'}</strong>
+        : <strong>页面与应用 API</strong>}
+      {(editing || !total) && <span>{`${inputs.pages.length} 个页面 · ${total} 个接口`}</span>}
       {editing && !!items.length && <Button icon={<EditOutlined />} disabled={locked || !!missing}
         onClick={() => { setError(''); setFeedback('') }}>AI 修改清单</Button>}
-      {selecting && total > 0 && <div className="pi-progress" data-complete={!loading && confirmed.size === total || undefined}>
-        <progress aria-label="契约确认进度" max={total} value={loading ? undefined : confirmed.size} />
-        <span role="status">{loading ? '读取来源中…' : `已确认 ${confirmed.size} / ${total}`}</span>
+      {!editing && total > 0 && <div className="pi-progress" data-complete={!loading && confirmed.size === total || undefined}>
+        <progress aria-label={selecting ? '来源绑定进度' : '契约确认进度'} max={total} value={loading ? undefined : confirmed.size} />
+        <span role="status">{loading ? '读取来源中…' : `${selecting ? '已绑定' : '已确认'} ${confirmed.size} / ${total}`}</span>
       </div>}
-      {selecting && <div className="pi-management">
-        {!frontendOnly && <Button type="text" icon={<DatabaseOutlined />} disabled={locked} title="管理数据库表"
-          aria-label="管理数据库表" onClick={() => onOpenSources?.('table')}>数据库表</Button>}
-        <Button type="text" icon={<ApiOutlined />} disabled={locked} title="管理与调试外部 API"
-          aria-label="管理与调试外部 API" onClick={() => onOpenSources?.('external')}>外部 API</Button>
-        {!frontendOnly && inputs.runiu && <Button type="text" icon={<ApiOutlined />} disabled={locked}
-          aria-label="管理孺牛 API" onClick={() => onOpenSources?.('runiu')}>孺牛 API</Button>}
+      {!editing && <div className="pi-management">
+        {selecting && <>
+          {!frontendOnly && <Button type="text" icon={<DatabaseOutlined />} disabled={locked} title="管理数据库表"
+            aria-label="管理数据库表" onClick={() => onOpenSources?.('table')}>数据库表</Button>}
+          <Button type="text" icon={<ApiOutlined />} disabled={locked} title="管理与调试外部 API"
+            aria-label="管理与调试外部 API" onClick={() => onOpenSources?.('external')}>外部 API</Button>
+          {!frontendOnly && inputs.runiu && <Button type="text" icon={<ApiOutlined />} disabled={locked}
+            aria-label="管理孺牛 API" onClick={() => onOpenSources?.('runiu')}>孺牛 API</Button>}
+        </>}
         <Button type="text" disabled={locked} icon={<ReloadOutlined />} loading={loading}
           aria-label="刷新数据来源和契约进度" title="刷新数据来源和契约进度" onClick={() => {
           setReload(value => value + 1)
           batch.refresh()
         }} />
-        <BatchTaskPanel controller={batch} rows={rows} confirmed={confirmed} open={tasksOpen}
+        <BatchTaskPanel sourcing={selecting} controller={batch} rows={rows} confirmed={confirmed} open={tasksOpen}
           disabled={disabled || editorBusy || !!sourcesOpen || loading}
           onOpenChange={setTasksOpen} onPick={openTask} />
       </div>}
     </div>
+    {selecting && batch.error && <Alert type="error" showIcon message={batch.error} />}
     {selecting && !loading && registration && registration !== 'REGISTERED' && (
       <Alert showIcon type="warning" message="模拟数据库绑定异常，请返回第一步核对技术配置。" />
     )}
     {frontendOnly && selecting && total > 0 && !loading && !error && !options.some(option => option.ref.kind === 'external') && (
       <Alert type="info" showIcon message="当前尚未配置外部 API，请先点击右上角「外部 API」添加接口。" />
     )}
-    {step === 4 && !loading && missing > 0 && <Alert type="warning" message="存在失效的数据来源，请返回「API 契约」重新选择。"
+    {step === 4 && !loading && missing > 0 && <Alert type="warning" message="存在失效的数据来源，请返回「数据来源」重新选择。"
       action={<Button onClick={() => setReload(reload + 1)}>刷新</Button>} />}
     {error && feedback === undefined && <Alert type="error" message={error} />}
     {editing && !items.length && <div className="pi-start">
@@ -350,7 +375,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
       </div>
     </div>}
     {editing && !!items.length && <p>点击名称或描述即可编辑。跨页共用的接口需保持名称和描述一致。</p>}
-    {selecting && total > 0 && <ContractList inputs={inputs} sources={refs} issues={status}
+    {!editing && total > 0 && <ContractList sourcing={selecting} inputs={inputs} sources={refs} issues={status}
       catalog={options} databaseId={databaseId} frontendOnly={frontendOnly} loading={loading}
       disabled={disabled || navigationLocked || !!sourcesOpen} confirmed={confirmed} rows={rows} batch={batch}
       runningContract={runningContract} failedContracts={failedContracts}
@@ -364,8 +389,9 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
         const inProgress = batch.target === item.name
         const queued = row?.entry?.status === 'queued' || row?.entry?.status === 'interrupted'
         return <InventoryDrawer
-          key={JSON.stringify([item.name, refs[index], createTable, row?.entry?.status, row?.entry?.draftId,
-            row?.entry?.review?.id, row?.changed, readOnly])}
+          onBindSource={selecting ? source => choose(index, source) : undefined}
+          key={JSON.stringify([item.name, selecting ? refs[index]?.kind : refs[index], createTable, row?.entry?.status, row?.entry?.matchId, row?.entry?.draftId,
+            row?.entry?.review?.id, contracting && row?.changed, readOnly])}
           createTable={createTable} sourceControls={sourceControls} catalog={options} catalogLoading={loading}
           inputs={inputs} item={item} source={(readOnly ? inputs.sources?.[index] : refs[index]) ?? null} frontendOnly={frontendOnly}
           configurationReadOnly={readOnly} onEditConfiguration={() => {
@@ -374,7 +400,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
           }}
           startOnConfiguration={readOnly ? cancelledContractEdit === item.name
             : editingContract === item.name && !row?.entry?.revision}
-          onCancelConfiguration={!readOnly && Object.prototype.hasOwnProperty.call(inputs.contracts || {}, item.name)
+          onCancelConfiguration={contracting && !readOnly && Object.prototype.hasOwnProperty.call(inputs.contracts || {}, item.name)
             ? () => cancelContractEdit(index) : undefined}
           disabled={disabled || batch.locked || !!sourcesOpen || loading || !!runningContract}
           onBusyChange={setEditorBusy} onGenerationChange={updateGeneration}
@@ -382,8 +408,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
           taskAction={(inProgress || queued) && <Button type="primary" onClick={() => setTasksOpen(true)}>
             {inProgress ? '查看任务进度' : '查看任务队列'}
           </Button> || undefined}
-          saved={readOnly || sameSource(refs[index], inputs.sources?.[index]) ? inputs.contracts?.[item.name] : undefined}
-          verifiedDesign={!readOnly && Object.prototype.hasOwnProperty.call(verifiedDesigns, item.name) ? verifiedDesigns[item.name] : undefined}
+          saved={contracting && (readOnly || sameSource(refs[index], inputs.sources?.[index])) ? inputs.contracts?.[item.name] : undefined}
           onUseTables={(selected, design) => {
             choose(index, selected)
             if (design) setVerifiedDesigns(current => ({ ...current, [item.name]: design }))
@@ -442,7 +467,7 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
         <Input disabled={locked || !selecting} placeholder="请填写审批的使用位置和用途"
           maxLength={1000} value={usage} onChange={e => setUsage(e.target.value)} />
       </label>}
-      {step === 4 && <>
+      {contracting && confirmed.size === total && <>
         <p>{frontendOnly ? '汇总已确认的接口清单、页面绑定和外部 API 契约。' : '汇总已确认的接口契约、页面绑定和数据来源。'}</p>
         <h3>页面与接口</h3>
         {inputs.pages.map(page => {
@@ -461,7 +486,6 @@ export default function PlanningInventory({ step, inputs, localDraft, applicatio
           </details>
         })}
       </>}
-      {step === 4 && !!items.length && sourceSummary}
       {!items.length && <p>本次未声明应用 API。</p>}
     </>}
     <Modal open={feedback !== undefined} title="AI 修改清单" onCancel={() => {

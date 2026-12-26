@@ -63,6 +63,18 @@ class PlanningSourceMatchingTests(TestCase):
         """只处理商品接口。"""
         return run_item(self.state, self.config, "查询商品", source, match_only=match_only, drafts={})
 
+    def test_revise_source_with_feedback(self):
+        """修订基于原规则重新读取所选资源，允许按意见补充其他表。"""
+        source = {"kind": "table", "tables": [{"sourceId": "db", "table": "product"}], "usageRules": "只查商品"}
+        self.selection = '{"kind":"join","refs":["T1","T2"],"usageRules":"关联分类表读取分类名称。"}'
+        result = run_item(self.state, self.config, "查询商品", source, match_only=True, drafts={}, feedback="补充分类名称")
+        prompt = self.agent.call_args.args[0]
+        for token in ("当前可用资源编号：T1", "只查商品", "补充分类名称"):
+            self.assertIn(token, prompt)
+        self.assertEqual(len(result["source"]["tables"]), 2)
+        self.assertEqual(result["source"]["usageRules"], "关联分类表读取分类名称。")
+        self.preview.assert_not_called()
+
     def test_missing_source_stops_recommendation_and_generation(self):
         """推荐与直接生成都不能把未匹配的结果交给契约模型。"""
         self.selection = '{"question":"T1（product）没有价格字段，请补充价格表。"}'
@@ -75,12 +87,13 @@ class PlanningSourceMatchingTests(TestCase):
 
     def test_match_only_compares_source_types_and_omits_unrelated_data(self):
         """仅选择数据库类型时仍可比较外部 API，实际读取的结构来自所选候选。"""
-        self.selection = '{"kind":"table","refs":["T1","T2"],"reason":"T1（product）与T2关联，保留 product_T1。"}'
+        self.selection = '{"kind":"join","refs":["T1","T2"],"usageRules":"读取T1的 product_code，核对T2的商品编码。","reason":"T1（product）与T2关联，保留 product_T1。"}'
         result = self.generate({"kind": "table", "sourceId": "db"}, match_only=True)
         self.assertEqual(result["reason"], "商品与商品分类关联，保留 product_T1。")
+        self.assertEqual(result["source"]["usageRules"], "读取商品的 product_code，核对商品分类的商品编码。")
         self.assertEqual({r["table"] for r in result["source"]["tables"]}, {"product", "category"})
         prompt = self.agent.call_args.args[0]
-        for token in ("商品列表", "product", "category", "库存服务", "compose、external、table"):
+        for token in ("商品列表", "product", "category", "库存服务", "compose、external、join、table"):
             self.assertIn(token, prompt)
         for token in ("其他接口正文", "privateValue", "不得更改用户指定的来源类型"):
             self.assertNotIn(token, prompt)
@@ -89,15 +102,43 @@ class PlanningSourceMatchingTests(TestCase):
         self.assertNotIn("product_code", prompt)
         self.operation.assert_not_called()
         self.preview.assert_not_called()
-        self.selection = '{"kind":"table","refs":["T9"]}'
+        self.selection = '{"kind":"table","refs":["T9"],"usageRules":"读取商品编码。"}'
         with self.assertRaisesRegex(ValueError, "无效"):
             self.generate(match_only=True)
         self.assertIn("不在本轮候选", self.tool_results["T9"])
         self.assertEqual(self.columns.call_count, 2)
 
+    def test_join_and_composition_use_distinct_flows(self):
+        """相同表集合根据执行方式进入直接联查或分步编排。"""
+        answer = {"refs": ["T1", "T2"], "usageRules": "多表联查，读取分类名称。"}
+        self.selection = json.dumps({**answer, "kind": "join"})
+        joined = self.generate(match_only=True)["source"]
+        self.assertEqual(joined["kind"], "table")
+        self.assertFalse(joined["rules"])
+        self.ask.assert_not_called()
+        self.selection = json.dumps({"refs": answer["refs"], "kind": "compose", "reason": "先校验分类状态，再按结果分支写入商品。"})
+        self.ask.return_value = "分类启用时才允许新增商品。"
+        composed = self.generate(match_only=True)["source"]
+        self.assertEqual(composed["kind"], "compose")
+        self.assertEqual(composed["rules"], self.ask.return_value)
+        self.assertFalse(composed["usageRules"])
+        self.ask.assert_called_once()
+        self.preview.assert_not_called()
+        self.assertEqual(composed["tables"], joined["tables"])
+        self.selection = json.dumps({**answer, "kind": "join", "refs": ["T1"]})
+        with self.assertRaisesRegex(ValueError, "表数量"):
+            self.generate(match_only=True)
+
+    def test_matching_requires_usage_rules(self):
+        """只给出推荐依据或空规则不能作为成功匹配。"""
+        for extra in ({}, {"usageRules": "  "}):
+            self.selection = json.dumps({"kind": "table", "refs": ["T1"], "reason": "包含商品编码", **extra})
+            with self.assertRaisesRegex(ValueError, "选源结果格式无效"):
+                self.generate(match_only=True)
+
     def test_recommendation_can_change_an_unconfigured_type(self):
         """用户只选了数据库类型时，推荐仍可以选中满足需求的外部接口。"""
-        self.selection = '{"kind":"external","refs":["A1"]}'
+        self.selection = '{"kind":"external","refs":["A1"],"usageRules":"读取响应中的 stock_count。"}'
         result = self.generate({"kind": "table", "sourceId": "db"}, match_only=True)
         self.assertEqual(result["source"]["kind"], "external")
         self.assertEqual(result["source"]["sourceId"], "stock")
@@ -106,7 +147,7 @@ class PlanningSourceMatchingTests(TestCase):
     def test_requires_structure_before_recommending_a_table(self):
         """模型跳过工具时，未核对的候选不能成为推荐结果。"""
         self.agent.side_effect = None
-        self.agent.return_value = '{"kind":"table","refs":["T1"]}'
+        self.agent.return_value = '{"kind":"table","refs":["T1"],"usageRules":"读取商品编码。"}'
         result = self.generate(match_only=True)
         self.assertEqual(result["problemKind"], "unmatched")
         self.assertIn("未能核对", result["question"])
@@ -114,9 +155,15 @@ class PlanningSourceMatchingTests(TestCase):
 
     def test_compose_matches_resources_then_generates_rules_and_contract(self):
         """自动选源后复用规则与契约，已有规则再次生成时不被覆盖。"""
-        self.selection = '{"kind":"compose","refs":["T1","A1"]}'
+        self.selection = '{"kind":"compose","refs":["T1","A1"],"reason":"商品和库存需要分别查询。"}'
         self.ask.return_value = "用 productCode 查询并合并 stockCount。"
-        self.generate()
+        stages = []
+        self.state["report_composition"] = stages.append
+        result = self.generate(match_only=True)
+        self.assertEqual(stages, ["查询商品"])
+        self.assertEqual(result["source"]["rules"], self.ask.return_value)
+        self.preview.assert_not_called()
+        self.generate(result["source"])
         match = self.agent.call_args.args[0]
         rules = self.ask.call_args.args[0]
         self.assertNotIn("privateValue", match)
@@ -124,6 +171,7 @@ class PlanningSourceMatchingTests(TestCase):
         self.assertNotIn("privateHeader", rules)
         self.assertIn("product_code", rules)
         self.assertIn("stock_count", rules)
+        self.assertNotIn("# 数据使用规则", rules)
         self.assertEqual(self.columns.call_count, 2)
         self.columns.assert_called_with("workspace", "db", "product")
         self.assertEqual(self.operation.call_count, 2)
@@ -133,15 +181,27 @@ class PlanningSourceMatchingTests(TestCase):
         source = self.preview.call_args.args[1].source
         self.assertEqual(source["rules"], "用 productCode 查询并合并 stockCount。")
         self.generate(source)
-        self.assertEqual(self.ask.call_count, 2)
+        self.ask.assert_called_once()
         self.agent.assert_called_once()
         self.assertEqual(self.preview.call_count, 2)
         self.assertNotIn("contracts", self.state["technical_planning_inputs"])
 
+    def test_composition_revision_and_question(self):
+        """修改编排保留原规则作为参考，缺少依据时暂停当前项。"""
+        self.selection = '{"kind":"compose","refs":[],"reason":"按输入计算折扣。"}'
+        self.ask.return_value = "问题：请说明折扣比例。"
+        result = run_item(self.state, self.config, "查询商品", {"kind": "compose", "rules": "按原价计算"},
+                          match_only=True, feedback="增加折扣", drafts={})
+        self.assertEqual(result["question"], "请说明折扣比例。")
+        prompt = self.ask.call_args.args[0]
+        self.assertIn("按原价计算", prompt)
+        self.assertIn("增加折扣", prompt)
+        self.preview.assert_not_called()
+
     def test_frontend_uses_only_bound_domain(self):
         """纯前端限定绑定域，不允许模型或手选跨域取数。"""
         self.config["engineering"] = {"type": "frontend", "backendSourceId": "stock"}
-        self.selection = '{"kind":"external","refs":["A1"],"reason":"A1（提供库存）满足需求。"}'
+        self.selection = '{"kind":"external","refs":["A1"],"usageRules":"沿用 stock_count 返回库存。","reason":"A1（提供库存）满足需求。"}'
         result = self.generate(match_only=True)
         self.assertEqual(result["source"]["sourceId"], "stock")
         self.assertEqual(result["reason"], "库存服务 / 库存（提供库存）满足需求。")

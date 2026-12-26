@@ -78,7 +78,9 @@ export default function EndpointArtifactOverview({
   const { endpoint, flow, progress, issues } = overview
   const detail = mapping.detail
   const summary = detail ? endpointDesignSummary(detail) : undefined
-  const description = String(detail?.design?.implementationDescription || endpoint.summary || '接口功能尚未记录。')
+  // 编排说明包含完整执行步骤，仅在映射面板展示，概览使用契约摘要。
+  const isComposition = Boolean(detail?.design?.composition)
+  const description = String((!isComposition && detail?.design?.implementationDescription) || endpoint.summary || '接口功能尚未记录。')
   /** 当前操作携带完整接口身份；精确草稿确认在右侧完成，成功前不修改进度。 */
   const act = async (restart = false, unitTestDecision?: 'run' | 'skip', retryFailedTasks = false,
     currentFlow = flow): Promise<boolean> => {
@@ -143,8 +145,10 @@ export default function EndpointArtifactOverview({
           <dl>
             <div><dt>API Contract</dt><dd><code>{endpoint.apiContractId}</code></dd></div>
             <div><dt>接口 ID</dt><dd><code>{endpoint.endpointId}</code></dd></div>
-            <div><dt>数据库操作</dt><dd>{detail ? String(detail.design?.databaseOperation || '无数据库映射') : '尚未读取'}</dd></div>
-            <div><dt>映射数量</dt><dd>{summary ? `请求 ${summary.requestCount} 项 · 返回 ${summary.responseCount} 项` : '尚未读取'}</dd></div>
+            {isComposition ? <div><dt>数据来源</dt><dd>业务编排</dd></div> : <>
+              <div><dt>数据库操作</dt><dd>{detail ? String(detail.design?.databaseOperation || '无数据库映射') : '尚未读取'}</dd></div>
+              <div><dt>映射数量</dt><dd>{summary ? `请求 ${summary.requestCount} 项 · 返回 ${summary.responseCount} 项` : '尚未读取'}</dd></div>
+            </>}
           </dl>
         </div>
       </section>

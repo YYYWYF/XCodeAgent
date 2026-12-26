@@ -17,11 +17,11 @@ export function CompositionRules({ value, disabled, onChange }: {
 }): ReactElement {
   return <div className="pi-compose">
     <div className="pc-heading">
-      <label htmlFor="planning-compose-rules"><strong>编排规则</strong>（必填）</label>
+      <label htmlFor="planning-compose-rules"><strong>业务编排逻辑</strong>（必填）</label>
       {!value.trim() && <Button size="small" type="link" disabled={disabled}
         onClick={() => onChange(headings.join('\n\n') + '\n')}>插入模板</Button>}
     </div>
-    <Input.TextArea id="planning-compose-rules" aria-required value={value} disabled={disabled} maxLength={4000}
+    <Input.TextArea id="planning-compose-rules" spellCheck={false} aria-required value={value} disabled={disabled} maxLength={4000}
       autoSize={{ minRows: 5, maxRows: 13 }} showCount onChange={event => onChange(event.target.value)}
       placeholder="可直接填写规则，或使用下方 AI 生成。例如按商品编号查询详情，库存服务超时时仍返回详情，库存为 null。" />
   </div>

@@ -62,7 +62,8 @@ function ResourceSelect<T extends TableRef | OperationRef>({ title, values, cata
 }
 
 /** 数据表和外部接口可以同时使用，纯计算场景允许全部留空。 */
-export function CompositionResources({ source, options, loading, disabled, onChange }: {
+export function CompositionResources({ source, options, loading, disabled, onChange, children }: {
+  children?: (tables: ReactElement, operations: ReactElement) => ReactElement
   source: SourceChoice
   options: CatalogEntry[]
   loading: boolean
@@ -70,6 +71,11 @@ export function CompositionResources({ source, options, loading, disabled, onCha
   onChange: (next: SourceChoice) => void
 }): ReactElement {
   const catalog = refsOf(options)
+  const tablePicker = <ResourceSelect title="选择数据表" values={source.tables || []} catalog={catalog.tables}
+    loading={loading} disabled={disabled} onSelect={tables => onChange({ ...source, tables })} />
+  const operationPicker = <ResourceSelect title="选择外部 API" values={source.operations || []} catalog={catalog.operations}
+    loading={loading} disabled={disabled} onSelect={operations => onChange({ ...source, operations })} />
+  if (children) return children(tablePicker, operationPicker)
   return <section className="pi-compose pc-catalog">
     <div className="pc-heading">
       <span><strong>编排资源</strong>（选填）</span>
@@ -77,13 +83,11 @@ export function CompositionResources({ source, options, loading, disabled, onCha
     </div>
     <div className="pc-resource-row">
       <span><DatabaseOutlined />数据表</span>
-      <ResourceSelect title="选择数据表" values={source.tables || []} catalog={catalog.tables}
-        loading={loading} disabled={disabled} onSelect={tables => onChange({ ...source, tables })} />
+      {tablePicker}
     </div>
     <div className="pc-resource-row">
       <span><ApiOutlined />外部 API</span>
-      <ResourceSelect title="选择外部 API" values={source.operations || []} catalog={catalog.operations}
-        loading={loading} disabled={disabled} onSelect={operations => onChange({ ...source, operations })} />
+      {operationPicker}
     </div>
   </section>
 }

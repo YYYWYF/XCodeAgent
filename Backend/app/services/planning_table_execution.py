@@ -16,6 +16,8 @@ def run_table_action(state, request, config):
     source = Resource.model_validate(request.source)
     if source.kind != "table" or not source.sourceId:
         raise ValueError("请先选择数据库来源。")
+    if not ((config.get("datasource") or {}).get("db") or {}).get("useBuiltin"):
+        raise ValueError("外部数据库请自行执行 SQL 后导入实际表。")
     database = catalog(workspace, source.sourceId)
     db, names = database
     plans = reviewed_plans(request.proposal, database)
@@ -55,7 +57,7 @@ def run_table_action(state, request, config):
             if pending and pending.status == "FAILED":
                 statuses.append("执行失败 · 可重试")
             else:
-                statuses.append("待执行" if db["builtin"] else "待外部执行")
+                statuses.append("待执行")
             continue
         if any(op.status in {"RUNNING", "UNKNOWN"} for op in latest.values()):
             raise ValueError("模拟库有在途操作，请核对操作记录后再执行。")
@@ -73,10 +75,4 @@ def run_table_action(state, request, config):
         return {"operationId": operation.operationId, "table": table}
     if executing and request.table not in {plan["table"] for plan in plans}:
         raise ValueError("当前表不在已审阅的方案内。")
-    if not db["builtin"] and all(status == "结构已核验" for status in statuses):
-        from app.services.data_sources import change_selected_tables
-
-        created = [p["table"] for p in plans if p["operation"] == "create"]
-        if created:
-            change_selected_tables(workspace, source.sourceId, created, False)
     return {"statuses": statuses}

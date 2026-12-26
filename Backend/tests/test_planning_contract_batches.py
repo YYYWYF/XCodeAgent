@@ -1,4 +1,4 @@
-"""第三步的批量生成、工作区恢复与用户确认。"""
+"""第四步的批量生成、工作区恢复与用户确认。"""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +18,7 @@ from app.workspace.technical_plan_source import render_single_contract
 
 
 class ContractBatchTests(TestCase):
-    """用真实规划清单、Markdown 编译器与文件写入逻辑检查第三步，隔离模型和网络。"""
+    """用真实规划清单、Markdown 编译器与文件写入逻辑检查第四步，隔离模型和网络。"""
 
     def setUp(self):
         """构造两个页面共享一个接口的清单，临时目录覆盖空格与非 ASCII 路径。"""
@@ -35,7 +35,7 @@ class ContractBatchTests(TestCase):
         items.append({**items[0], "pageId": "detail"})
         inputs = save_planning_inputs(self.workspace, {}, {
             "pages": [{"pageId": "list", "name": "列表"}, {"pageId": "detail", "name": "详情"}],
-            "items": items,
+            "items": items, "sources": [self.source] * len(items),
         })
         self.state = {"workspace": self.workspace, "project_id": "app", "active_thread_id": "plan",
                       "technical_planning_inputs": inputs}
@@ -86,14 +86,14 @@ class ContractBatchTests(TestCase):
     def answer(self, *names):
         """用户勾选时只携带所见的草稿标识。"""
         rows = self.action()["entries"]
-        return {"step": 3, "usage": "", "selections": [
+        return {"step": 4, "usage": "", "selections": [
             {"target": name, "draftId": rows[name]["draftId"]} for name in names
         ]}
 
     def confirm(self, answer):
         """预检必须只读，写入完成后读取和下一个步骤门相同的工作区输入。"""
         before = self.cache.read_bytes()
-        validate_step_confirmation(self.state, 3, {"technicalPlanningStep": answer})
+        validate_step_confirmation(self.state, 4, {"technicalPlanningStep": answer})
         self.assertEqual(self.cache.read_bytes(), before)
         receipt = commit_planning_confirmation(self.state, answer)
         self.assertTrue(receipt["stayOnStep"])
@@ -177,7 +177,7 @@ class ContractBatchTests(TestCase):
         self.confirm(self.answer(a, d))
         data = self.state["technical_planning_inputs"]
         self.assertEqual(set(data["contracts"]), {a, d})
-        self.assertEqual(data["sources"], [self.source, None, None, self.source, None, self.source])
+        self.assertEqual(data["sources"], [self.source] * 6)
         files = {f.name for f in (self.plans / "contracts").iterdir()}
         self.assertEqual(files, {f"todo.query{i}.{ext}" for i in (0, 3) for ext in ("md", "json")})
         remaining = self.action()
@@ -193,16 +193,44 @@ class ContractBatchTests(TestCase):
         self.assertEqual(set(read_planning_inputs(self.workspace)["contracts"]), set(self.names))
         receipt = commit_planning_confirmation(self.state, {"step": 3, "sources": [self.source] * 6, "usage": ""})
         self.assertFalse(receipt["stayOnStep"])
+        # 未改来源可以直接汇总，变更共用接口后仅该接口需要重做。
+        self.state["technical_planning_inputs"] = read_planning_inputs(self.workspace)
+        commit_planning_confirmation(self.state, {"step": 4})
+        changed = {**self.source, "rules": "按名称返回展示标题。"}
+        commit_planning_confirmation(self.state, {"step": 3, "sources": [changed, *([self.source] * 4), changed], "usage": ""})
+        self.state["technical_planning_inputs"] = read_planning_inputs(self.workspace)
+        self.assertEqual(self.state["technical_planning_inputs"]["sources"][0], changed)
+        self.assertEqual(set(self.state["technical_planning_inputs"]["contracts"]), set(self.names[1:]))
+        with self.assertRaisesRegex(ValueError, "尚未确认"):
+            commit_planning_confirmation(self.state, {"step": 4})
+
+    def test_match_queue_resume_and_retry(self):
+        """匹配失败和追问分别保留，恢复队列后仅重试失败项，不触发契约生成。"""
+        a, b, c = self.names[:3]
+        batch = self.start(a, b, c, a, mode="match")
+        self.assertEqual(batch["order"], [a, b, c])
+        self.ai.side_effect = [ValueError("匹配失败"), {"question": "需要补充字段"},
+                               {"source": self.source}, {"source": self.source}]
+        for name in batch["order"]:
+            self.action("processBatchItem", mode="match", batchId=batch["batchId"], target=name)
+        entries = self.action(mode="match")["entries"]
+        self.assertEqual([entries[n]["status"] for n in (a, b, c)], ["failed", "question", "matched"])
+        retried = self.action("retryBatchItem", mode="match", target=a)
+        self.assertEqual(retried["entries"][a]["status"], "matched")
+        self.assertEqual(retried["entries"][b]["question"], "需要补充字段")
+        self.assertTrue(all(call.kwargs["match_only"] for call in self.ai.call_args_list))
+        self.assertFalse(self.action()["order"])
 
     def test_single_source_recommendation_and_followup_generation(self):
         """来源推荐仅处理单个接口，批量生成沿用已推荐的来源。"""
         a, b, _, d, _ = self.names
         pending = self.start(a)
         batch = self.action("recommendSource", target=b)
-        self.assertEqual(batch["order"], [a])
-        self.assertEqual(batch["batchId"], pending["batchId"])
-        self.assertEqual(batch["entries"][a]["status"], "queued")
+        self.assertEqual(batch["order"], [])
         self.assertEqual(batch["entries"][b]["status"], "matched")
+        generation = self.action()
+        self.assertEqual(generation["batchId"], pending["batchId"])
+        self.assertEqual(generation["entries"][a]["status"], "queued")
         batch = self.start(b, a)
         self.assertEqual(batch["order"], [a, b])
         self.process(batch, a)
@@ -211,15 +239,50 @@ class ContractBatchTests(TestCase):
         self.assertEqual(self.ai.call_args.args[3], self.source)
         self.assertEqual(self.start(a, d)["order"], [d])
 
+    def test_revise_matched_source(self):
+        """追问保留已确认来源，修订成功后仅当前接口需要按新版本确认。"""
+        name = self.names[0]
+        entry = self.action("recommendSource", target=name)["entries"][name]
+        approval = {"target": name, "matchId": entry["matchId"], "source": self.source}
+        approved = self.action("confirmSources", approvals=[approval])["entries"][name]
+        request = {**approval, "matchId": approved["matchId"], "feedback": "修改标题显示方式"}
+        self.ai.side_effect = [{"question": "如何计算标题？"}, {"source": {**self.source, "rules": "按编号生成标题"}}]
+        with self.assertRaisesRegex(ValueError, "如何计算标题"):
+            self.action("reviseSource", **request)
+        self.assertEqual(self.action(mode="match")["entries"][name], approved)
+        updated = self.action("reviseSource", **request)["entries"][name]
+        self.assertNotEqual(updated["matchId"], approved["matchId"])
+        self.assertFalse(updated.get("sourceConfirmed"))
+        with self.assertRaisesRegex(ValueError, "来源已变化"):
+            self.action("reviseSource", **request)
+        self.action("confirmSources", approvals=[{**approval, "matchId": updated["matchId"], "source": updated["source"]}])
+
+    def test_confirm_matched_sources_together(self):
+        """批量确认必须引用当前推荐版本，规则改动后不能直接提交第三步。"""
+        a, b = self.names[:2]
+        batch = self.start(a, b, mode="match")
+        for name in (a, b):
+            self.action("processBatchItem", target=name, mode="match", batchId=batch["batchId"])
+        entries = self.action(mode="match")["entries"]
+        approvals = [{"target": name, "matchId": entries[name]["matchId"], "source": self.source} for name in (a, b)]
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            self.action("confirmSources", approvals=[approvals[0], {**approvals[1], "matchId": "stale"}])
+        self.assertFalse(self.action(mode="match")["entries"][a].get("sourceConfirmed"))
+        approved = self.action("confirmSources", approvals=approvals)
+        self.assertTrue(all(approved["entries"][name]["sourceConfirmed"] for name in (a, b)))
+        edited = {**self.source, "rules": "调整展示标题"}
+        with self.assertRaisesRegex(ValueError, "请先确认"):
+            commit_planning_confirmation(self.state, {"step": 3, "sources": [edited, *([self.source] * 4), edited]})
+
     def test_recommend_source_while_editing_confirmed_contract(self):
-        """清空已确认来源后，单项推荐创建修订且可取消。"""
+        """清空已确认来源后，单项推荐仍需按版本确认。"""
         name = self.names[0]
         self.process(self.start(name), name)
         self.confirm(self.answer(name))
         before = read_planning_inputs(self.workspace)
         choice = Resource(kind="table").model_dump()
         batch = self.action("recommendSource", target=name, source=choice)
-        restored = self.action()
+        restored = self.action(mode="match")
         self.assertEqual(restored["batchId"], batch["batchId"])
         self.assertEqual(restored["order"], [])
         entry = restored["entries"][name]
@@ -227,8 +290,15 @@ class ContractBatchTests(TestCase):
         self.assertTrue(entry["revision"])
         self.assertEqual(self.ai.call_args.args[3], choice)
         self.assertEqual(read_planning_inputs(self.workspace), before)
-        result = self.action("discardRevision", target=name)
-        self.assertNotIn(name, result["entries"])
+        confirmation = {"step": 3, "sources": before["sources"], "usage": ""}
+        with self.assertRaisesRegex(ValueError, "请先确认"):
+            commit_planning_confirmation(self.state, confirmation)
+        approval = {"target": name, "matchId": entry["matchId"], "source": self.source}
+        self.action("confirmSources", approvals=[approval])
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            self.action("confirmSources", approvals=[approval])
+        commit_planning_confirmation(self.state, confirmation)
+        self.assertNotIn(name, self.action(mode="match")["entries"])
         self.assertEqual(read_planning_inputs(self.workspace), before)
 
     def test_stale_preview_or_write_error_never_partially_commits(self):
