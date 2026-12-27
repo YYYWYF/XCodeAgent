@@ -358,7 +358,9 @@ Controller 规划在 `agents/main/backend_unit_task_rules.py::_controller_rules`
 
 Business 规划在 `agents/main/backend_unit_task_rules.py::_field_planning_rules` 中按来源概括查询、写入、外部绑定及字段映射职责，不再下发 `missingBehavior`、`defaultValue`、`builtinFields` 或 omit 缺值分支说明；字段格式、是否必需及可空性直接引用已确认 API Schema，不推导临时时间格式、默认值或额外校验。`builtin_skills/springboot-backend-business/SKILL.md` 要求先检查目标、按未明确问题补读、有明确结果后结束，并区分字段必须出现、响应可空性与数据库列约束；数据库参考按查询或写入补充所需方向的转换。`agents/data_source/prompts.py` 的公共结果文案要求简短摘要、避免重复的完整源码证据及仅报告实际验证，不改变任务包、结果字段或解析器。既有正式契约和任务未重写，规划文案需重新生成任务才能生效。按用户要求未新增测试，未执行测试、编译、构建或健康检查。
 
-Foundation 规划在 `agents/main/backend_unit_task_rules.py::_foundation_rules` 中仅概括 PO、Mapper、Repository、Client 与连接配置职责，不再要求现有接口为空或仅注入 Mapper。`builtin_skills/springboot-backend-foundation/SKILL.md` 及来源参考区分新建骨架与已有实现：本阶段不新增业务方法，但保留已有方法及其必需依赖；先检查目标文件，仅为未明确的问题补读相关代码，所有必需检查有明确结果后结束。工具权限与结果协议保持不变，既有任务需重新生成才能获得新的规划文案。按用户要求未新增测试，未执行测试、编译、构建或健康检查。
+Foundation 规划在 `agents/main/backend_unit_task_rules.py::_foundation_rules` 中仅概括 PO、Mapper、Repository、Client 与连接配置职责，不再要求现有接口为空或仅注入 Mapper。`builtin_skills/springboot-backend-foundation/SKILL.md` 及来源参考区分新建骨架与已有实现：本阶段不新增业务方法，但保留已有方法及其必需依赖；先检查目标文件，仅为未明确的问题补读相关代码，所有必需检查有明确结果后结束。
+
+共享骨架通过 `agents/data_source/database_context.py` 按已绑定的数据源、库和表读取完整列，同任务同表只读一次，逐接口核对冻结引用。表身份或引用字段变化时停止生成。普通 Business 接口仍仅携带引用列，不能据此推断未列出的字段不存在。骨架不挂载删除工具，`agents/data_source/foundation_files.py` 在整文件及局部写入前核对 Java 既有声明、表映射和方法，并保留已有 Mapper XML。与前端 Build 共用 `agents/guarded_files.py` 的排他创建、版本核对与同句柄写回。回归见 `tests.test_foundation_preservation`、`tests.test_frontend_file_versions`。
 
 Bootstrap 规划在 `agents/main/backend_unit_task_rules.py::_bootstrap_rules` 中仅列出 Maven 依赖、数据库连接和分页等简短检查项，具体字面量、占位符和 mock 替换规则集中在执行 Skill。数据库 Skill 明确带默认值的 `${...}` 也须替换为对应 mock 字面量，已有非空字面量保留；分页 Bean 包含 MySQL 分页且处于组件扫描范围内即完成检查。入口建议一次读取最多 300 行 POM，并在各项有明确结果后结束。若工程文档、实际配置与参考中的数据源前缀或驱动冲突，报告 `contract_mismatch`，不自行判定模板文档过时；本仓库未修改外部模板服务交付的工程文档。输出解析协议保持不变；按用户要求未新增测试，未执行测试、编译、构建或健康检查。
 

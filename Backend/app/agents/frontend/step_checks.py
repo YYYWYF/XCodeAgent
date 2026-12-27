@@ -2,7 +2,7 @@
 
 import os
 
-from app.agents.frontend.file_backend import file_revision, file_views_match
+from app.agents.guarded_files import file_revision, file_views_match
 from app.services.frontend_step_acceptance import evaluate_frontend_page
 
 

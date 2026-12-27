@@ -14,7 +14,7 @@ from app.services.frontend_request_acceptance import _workspace_module, page_req
 
 def read_design_source(root: Path, path: str) -> str:
     """有界读取精确普通文件，并分别核对 Windows 路径和句柄文件版本。"""
-    from app.agents.frontend.file_backend import file_revision, file_views_match
+    from app.agents.guarded_files import file_revision, file_views_match
 
     physical = design_source_path(root, path)
     original = physical.lstat()

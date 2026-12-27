@@ -34,13 +34,18 @@ _STAGE_PROMPTS = {
         "and integration foundations, including database mappings, Mapper interfaces, "
         "repository skeletons, external API client structures, and client connection "
         "configuration, as required by the task. These structures support business "
-        "implementation in subsequent stages."
+        "implementation in subsequent stages. Database source_snapshots contain the full columns "
+        "of each bound table, not a list of fields to generate. Add only missing required mappings. "
+        "Preserve existing mappings and method implementations, including unrelated queries. "
+        "If they conflict with the table, report the conflict instead of removing them."
     ),
     SPRINGBOOT_BACKEND_BUSINESS_SKILL_NAME: (
         "The current stage is Business. Implement the approved endpoint's business behavior "
         "through the Service and required supporting types. Complete database operations "
         "or external API calls, field mappings, response composition, and transaction "
         "and error handling according to the implementation contract. "
+        "Database columns in an endpoint design are scoped to its needs. Omission does not "
+        "prove a column is absent. Preserve unrelated mappings and methods. "
         "When api_design.composition is present, implement the entire confirmed "
         "implementationDescription in this one Business task. Use only the selected sources, "
         "including intermediate results, without requiring fieldMappings or a single CRUD operation."
@@ -83,16 +88,16 @@ def data_source_generation_prompt(
     project_plan: dict[str, Any],
     workspace_snapshot: dict[str, Any],
     tasks: list[dict[str, Any]],
-    controller_workspace: str | None = None,
+    workspace: str | None = None,
 ) -> str:
     """集中生成任务执行规则，并保留完整工作区上下文、任务包和结果协议。"""
 
-    task_packets = [execution_task_packet(project_plan, task) for task in tasks]
+    task_packets = [execution_task_packet(project_plan, task, workspace=workspace) for task in tasks]
     workspace_context = backend_workspace_context(workspace_snapshot)
-    if controller_workspace:
+    if workspace and any(packet["stage"] == "controller" for packet in task_packets):
         workspace_context["backend_servlet_context_path"] = (
             backend_servlet_context_path(
-                controller_workspace,
+                workspace,
                 workspace_context["backend_working_directory"],
             )
         )

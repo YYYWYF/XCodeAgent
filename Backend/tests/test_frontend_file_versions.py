@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from app.agents.frontend.file_backend import FILE_ACCESS, FrontendScopedFilesystemBackend, file_revision
+from app.agents.frontend.file_backend import FILE_ACCESS, FrontendScopedFilesystemBackend
+from app.agents.guarded_files import file_revision
 from tests.test_frontend_build_execution import _PAGE, _create_file
 from tests.test_frontend_step_convergence import _advance, _begin
 
@@ -41,7 +42,7 @@ class FrontendFileVersionTests(unittest.TestCase):
 
             token = FILE_ACCESS.set((scope, _PAGE))
             try:
-                with patch("app.agents.frontend.file_backend.os.fstat", side_effect=windows_fstat):
+                with patch("app.agents.guarded_files.os.fstat", side_effect=windows_fstat):
                     self.assertIsNone(backend.write(_PAGE, original).error)
                     self.assertTrue(scope.mutation_notice["no_change"])
                     self.assertIsNone(backend.write(_PAGE, original.replace("null", "1")).error)
@@ -75,7 +76,7 @@ class FrontendFileVersionTests(unittest.TestCase):
 
                 token = FILE_ACCESS.set((scope, _PAGE))
                 try:
-                    with patch("app.agents.frontend.file_backend.os.fstat", side_effect=changed_fstat):
+                    with patch("app.agents.guarded_files.os.fstat", side_effect=changed_fstat):
                         self.assertIn("文件已变化", backend.write(_PAGE, "replacement").error)
                     self.assertEqual(file.read_bytes(), original)
                 finally:
@@ -97,7 +98,7 @@ class FrontendFileVersionTests(unittest.TestCase):
                 info = real_fstat(fd)
                 return _stat_view(info, st_ctime_ns=info.st_ctime_ns + int(calls > 1))
 
-            with patch("app.agents.frontend.file_backend.os.fstat", side_effect=changed_fstat):
+            with patch("app.agents.guarded_files.os.fstat", side_effect=changed_fstat):
                 with self.assertRaisesRegex(ValueError, "读取期间文件版本已变化"):
                     scope.checks._read(_PAGE)
 
@@ -145,7 +146,7 @@ class FrontendFileVersionTests(unittest.TestCase):
 
                 token = FILE_ACCESS.set((scope, _PAGE))
                 try:
-                    with patch("app.agents.frontend.file_backend.os.fstat", side_effect=replaced_fstat):
+                    with patch("app.agents.guarded_files.os.fstat", side_effect=replaced_fstat):
                         self.assertIn("文件身份", backend.write(_PAGE, "replacement").error)
                         with self.assertRaisesRegex(ValueError, "身份"):
                             scope.checks._read(_PAGE)
@@ -170,7 +171,7 @@ class FrontendFileVersionTests(unittest.TestCase):
 
             token = FILE_ACCESS.set((scope, _PAGE))
             try:
-                with patch("app.agents.frontend.file_backend._replacement", side_effect=external_edit):
+                with patch("app.agents.guarded_files._replacement", side_effect=external_edit):
                     self.assertIn("文件已变化", backend.edit(_PAGE, "return 1", "return 2").error)
                 self.assertEqual(file.read_bytes(), external)
             finally:

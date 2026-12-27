@@ -9,7 +9,7 @@ from deepagents.middleware.filesystem import DEFAULT_READ_LIMIT, DEFAULT_READ_OF
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agents.frontend.read_ledger import ReadCoverage
-from app.agents.frontend.file_backend import file_revision, file_views_match
+from app.agents.guarded_files import file_revision, file_views_match
 
 
 def fingerprint(value):

@@ -5,7 +5,7 @@ from hashlib import sha256
 
 from langchain_core.messages import HumanMessage
 
-from app.agents.frontend.file_backend import file_revision, file_views_match
+from app.agents.guarded_files import file_revision, file_views_match
 
 MAX_SOURCE_BYTES = 512 * 1024
 

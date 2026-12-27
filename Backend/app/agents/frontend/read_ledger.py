@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from deepagents.middleware.filesystem import DEFAULT_READ_LIMIT, DEFAULT_READ_OFFSET
 
-from app.agents.frontend.file_backend import file_revision
+from app.agents.guarded_files import file_revision
 
 _LINE_NUMBER = re.compile(r"^\s*(\d+)(?:\.\d+)?\t")
 

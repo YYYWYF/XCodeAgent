@@ -174,7 +174,8 @@ async def repair_action(request, progress) -> dict:
                          "relatedFiles": inventory, "failure": task.get("failure_detail") or task.get("failure_reason") or state.get("error")}
         if task.get("owner") == "backend":
             from app.agents.data_source.prompt_context import task_implementation_contract
-            model_context["approvedContract"] = task_implementation_contract(context["project_plan"], task)
+            model_context["approvedContract"] = await asyncio.to_thread(
+                task_implementation_contract, context["project_plan"], task, workspace=state["workspace"])
         await progress(AgUiActionProgress(stage="generating", message="AI 正在生成单任务修改草稿。", percent=35))
         proposal = await propose_task_repair(model_context)
         unread = {item.path for item in proposal.files if item.path not in texts

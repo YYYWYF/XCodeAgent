@@ -68,7 +68,7 @@ def read_design(workspace: str | Path, *, pending: bool = False,
                 binding: dict | None = None, recovery_run: str | None = None) -> str | None:
     """有界读取设计字节，保留原始换行以复验摘要。"""
     path = _design_path(workspace, pending=pending, binding=binding, recovery_run=recovery_run)
-    from app.agents.frontend.file_backend import file_revision, file_views_match
+    from app.agents.guarded_files import file_revision, file_views_match
 
     try:
         before = path.lstat()

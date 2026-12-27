@@ -21,6 +21,7 @@ _OUTER_VERIFICATION_POLICY = "outer_integration_test_only"
 def execution_task_packet(
     project_plan: dict[str, Any],
     task: dict[str, Any],
+    *, workspace: str | None = None,
 ) -> dict[str, Any]:
     """把 Build 任务和已确认设计编译为 Java Agent 可直接执行的最小任务包。"""
 
@@ -40,7 +41,7 @@ def execution_task_packet(
         ],
         "instruction_paths": task_required_instruction_paths(task),
         "implementation_contract": {
-            **task_implementation_contract(project_plan, task),
+            **task_implementation_contract(project_plan, task, workspace=workspace),
             **({"approved_revision": task["approved_revision"]} if task.get("approved_revision") else {}),
         },
     }
@@ -49,6 +50,7 @@ def execution_task_packet(
 def task_implementation_contract(
     project_plan: dict[str, Any],
     task: dict[str, Any],
+    *, workspace: str | None = None,
 ) -> dict[str, Any]:
     """按基础环境、骨架、单接口业务和共享 Controller 编译各自的只读契约。"""
 
@@ -119,7 +121,7 @@ def task_implementation_contract(
         "verification_policy": _OUTER_VERIFICATION_POLICY,
     }
     if stage == "foundation":
-        return {**contract, "source_snapshots": _foundation_source_snapshots(endpoint_designs)}
+        return {**contract, "source_snapshots": _foundation_source_snapshots(endpoint_designs, workspace)}
     contract["api_contract"] = api_contracts[0]
     if stage == "controller":
         contract["authorization_constraints"] = _endpoint_authorization_constraints(task)
@@ -136,14 +138,19 @@ def task_implementation_contract(
     }
 
 
-def _foundation_source_snapshots(endpoint_designs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """为基础阶段保留表结构和上游连接，去掉外部 Operation 的业务合同。"""
+def _foundation_source_snapshots(endpoint_designs: list[dict[str, Any]], workspace: str | None) -> list[dict[str, Any]]:
+    """基础骨架按表读取完整元数据，逐份核对接口引用，不回写冻结设计。"""
+
+    from app.agents.data_source.database_context import foundation_table
 
     snapshots: list[dict[str, Any]] = []
+    tables = {}
     for design in endpoint_designs:
         for snapshot in _dict_items(design.get("sourceSnapshots")):
             source_type = snapshot.get("sourceType")
-            if source_type == "external_api":
+            if source_type == "database":
+                snapshot = foundation_table(workspace, snapshot, tables)
+            elif source_type == "external_api":
                 snapshot = {
                     **snapshot,
                     "details": {"connection": snapshot.get("details", {}).get("connection")},

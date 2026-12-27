@@ -96,7 +96,10 @@ class RuniuBindingTests(unittest.TestCase):
                 config.parent.mkdir(parents=True)
                 config.write_bytes((source + "privateSetting: do-not-project\n").encode("utf-8"))
                 prompt = data_source_generation_prompt(
-                    project_plan={}, workspace_snapshot=snapshot, tasks=[], controller_workspace=workspace,
+                    project_plan={"api_contracts": [{"id": "items", "endpoints": [{"id": "list"}]}]},
+                    workspace_snapshot=snapshot, workspace=workspace,
+                    tasks=[{"source_refs": {"backend_stage": "controller", "target": {"api_contract_id": "items"},
+                            "endpoint_ids": ["list"], "endpoint_designs": [{"apiContractId": "items", "endpointId": "list"}]}}],
                 )
                 self.assertIn(f'"backend_servlet_context_path": "{expected}"', prompt)
                 self.assertNotIn("do-not-project", prompt)
