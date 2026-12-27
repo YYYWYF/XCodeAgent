@@ -16,6 +16,7 @@ from app.services.dag_planning_inputs import SequentialPlanningInputs
 from app.services.deterministic_unit_candidates import build_auth_guard_candidate, build_shared_module_candidate
 from app.services.backend_auth_resource_candidate import build_backend_auth_resource_candidate
 from app.services.backend_module_batches import BatchPrefixes
+from app.services.backend_module_paths import PlanningPaths
 from app.services.backend_authorization_resources import BACKEND_AUTH_UNIT
 from app.services.frozen_contract_store import FrozenContractStore
 from app.services.global_issue_attribution import GlobalRepairDecision, attribute_global_issues
@@ -220,10 +221,15 @@ async def plan_dag_sequential(
         concurrency=(settings.dag_unit_generation_concurrency if settings else 3),
     )
     assembled: ScopeAssemblyResult | None = None
+    root = workspace_root(dict(workspace_state))
+    paths = PlanningPaths(frozen.workspace_snapshot, root)
+
+    def validate_candidate(context, tasks, reuse_facts):
+        """新生成与中断恢复的任务共用结构检查和磁盘校验，错误回到当前单元重试。"""
+        return validate_unit_candidate(context, tasks, reuse_facts) or paths.issues(tasks)
 
     if generate_once is None:
         batch_prefixes: BatchPrefixes = {}
-        root = workspace_root(dict(workspace_state))
 
         async def active_generate_once(job, **kwargs) -> UnitGenerationAttemptResult:
             """为默认 Worker 显式绑定当前 PlanningRun 的内存 Frozen Store。"""
@@ -292,6 +298,7 @@ async def plan_dag_sequential(
             reuse_facts=frozen.reuse_facts,
             settings=settings,
             generate_once=active_generate_once,
+            validate_candidate=validate_candidate,
             run_deterministic=regenerate_deterministic,
             now=now,
         )
@@ -358,7 +365,7 @@ async def plan_dag_sequential(
                     )
                     continue
             try:
-                local_issues = validate_unit_candidate(
+                local_issues = validate_candidate(
                     context,
                     source_candidate.tasks,
                     frozen.reuse_facts,
@@ -405,7 +412,11 @@ async def plan_dag_sequential(
         except ScopeAssemblyError as exc:
             return _attribute(snapshot, frozen, exc.issues)
         await controller.apply(GlobalValidationStarted(at=now()))
-        return _attribute(snapshot, frozen, _compiled_issues(assembled), assembled)
+        issues = _compiled_issues(assembled) or paths.issues(
+            [assembled.assembled_plan["task_registry"][key] for key in assembled.review_task_ids],
+            assembled=True,
+        )
+        return _attribute(snapshot, frozen, issues, assembled)
 
     try:
         await controller.apply(GenerationStarted(at=now()))

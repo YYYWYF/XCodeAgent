@@ -47,22 +47,22 @@ def table_rows(value: str, width: int) -> list[tuple[str, ...]]:
     return rows
 
 
-def design_source_path(root: Path, relative: str) -> Path:
+def design_source_path(root: Path, relative: str, *, label: str = "前端设计路径") -> Path:
     """验证虚拟路径并逐层拒绝大小写别名、链接、junction 和保留文件名。"""
     parts = relative.split("/")
     if not all(part and not part.startswith(".") and not _UNSAFE_SEGMENT.search(part)
                and part == part.strip() and not part.endswith(".")
                and not _RESERVED.fullmatch(part) and part.casefold() != "node_modules" for part in parts):
-        raise ValueError(f"前端设计路径不规范：{relative}。")
+        raise ValueError(f"{label}不规范：{relative}。")
     path = root
     for part in parts:
         if path.is_dir() and any(item.name.casefold() == part.casefold() and item.name != part for item in path.iterdir()):
-            raise ValueError(f"前端设计路径存在大小写冲突：{relative}。")
+            raise ValueError(f"{label}存在大小写冲突：{relative}。")
         path = path / part
         if path.is_symlink() or getattr(path, "is_junction", _no_junction)():
-            raise ValueError(f"前端设计路径含链接或 junction：{relative}。")
+            raise ValueError(f"{label}含链接或 junction：{relative}。")
     if path.resolve() != path or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
-        raise ValueError(f"前端设计路径必须是普通工程文件：{relative}。")
+        raise ValueError(f"{label}必须是普通工程文件：{relative}。")
     return path
 
 

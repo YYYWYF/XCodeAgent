@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 import json
 import logging
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -15,6 +16,8 @@ from app.agents.messages import extract_candidate_text
 from app.agents.model_factory import create_chat_model
 from app.agents.model_operations import model_operation
 from app.config import Settings
+from app.services.backend_module_paths import pending_path_errors
+from app.services.build_failure_diagnosis import task_workspace_facts
 from app.services.build_task_confirmation import build_task_confirmation_read_model
 from app.services.build_task_plan_lifecycle import (
     ConfirmedFrom, _abandoned_request_matches, _dag_gate_errors, _end_matching_planning_run,
@@ -26,6 +29,7 @@ from app.services.frontend_implementation_design import (
 )
 from app.services.page_development_files import page_plan_covers_current_input
 from app.services.run_workers import RunCancelledError
+from app.services.task_file_revision import FileChange, apply_file_changes, revision_summary
 from app.services.workspace_process_registry import workspace_process_registry
 from app.workspace.frontend_design_documents import remove_pending_design
 from app.workspace.spec_documents import workspace_root
@@ -49,13 +53,14 @@ class TaskEdit(BaseModel):
     steps: list[_Short] | None = Field(default=None, max_length=30)
     acceptance: list[_Short] | None = Field(default=None, max_length=30)
     additional_dependencies: list[_Short] | None = Field(default=None, max_length=50)
+    file_changes: list[FileChange] | None = Field(default=None, min_length=1, max_length=80)
 
 
 class Revision(BaseModel):
     """修改摘要或无法调整的具体原因，以及受影响的任务。"""
     model_config = ConfigDict(extra="forbid")
     summary: _Text
-    revision_type: Literal["task_edit", "frontend_design_edit", "upstream_change", "no_change"]
+    revision_type: Literal["task_edit", "file_edit", "frontend_design_edit", "upstream_change", "no_change"]
     edits: list[TaskEdit] = Field(default_factory=list, max_length=100)
     design_instruction: _Text | None = None
 
@@ -65,8 +70,10 @@ class Revision(BaseModel):
         if self.revision_type == "frontend_design_edit":
             if self.design_instruction is None:
                 raise ValueError("详细设计修订需要 design_instruction。")
-        elif self.design_instruction is not None or bool(self.edits) != (self.revision_type == "task_edit"):
+        elif self.design_instruction is not None or bool(self.edits) != (self.revision_type in {"task_edit", "file_edit"}):
             raise ValueError("任务修订正文与 revision_type 不一致。")
+        if (self.revision_type == "file_edit") != any(edit.file_changes for edit in self.edits):
+            raise ValueError("文件修改必须通过 file_edit 提交实际的 file_changes。")
         return self
 
 
@@ -75,6 +82,12 @@ _PROMPT = """你是开发任务规划师。结合当前待确认版本与用户�
 "title":"任务名","description":"完整新描述","steps":["子任务一"],
 "acceptance":["补充验收条件"],"additional_dependencies":["其他任务ID"]}]}
 task_edit 仅修改标题、说明、步骤、补充验收和额外依赖，返回非空 edits，只返回受影响字段。
+用户要求修正文件路径或操作时，必须使用 file_edit，不能仅改说明、步骤或补充验收。
+例如 {"revision_type":"file_edit","summary":"纠正文件位置","edits":[{"id":"原任务ID",
+"file_changes":[{"path":"原 change_scope 中的错误路径","new_path":"实际同名文件路径","operation":"modify"}]}]}。
+fileOperations 是本次磁盘证据。仅调整受影响文件，原路径不变时省略 new_path。
+add 用于真正新增，已有文件用 modify。无法确定同名文件时用 no_change 请用户指定。
+不允许增删文件职责或绕过平台固定路径。页面私有和共享文件由 frontend_design_edit 调整。
 列表传修改后完整列表，空列表表示清空。仅可编辑 editableIds，保留未涉及调整。
 frontend_design_edit 仅在 canReviseFrontendDesign 为真时使用。待确认实施设计可以调整
 组件、Hook、纯函数、模块归属、技术选型或状态所有权。提供非空 design_instruction。
@@ -85,7 +98,7 @@ no_change 用于不支持或无实质改变的要求，其 summary 解释原因�
 任何分类都不得编写代码、执行命令、直接指定正式授权、必需依赖或正式验收。"""
 
 
-async def _suggest(context, plan, instruction, settings, policy, *, prior_revisions=None):
+async def _suggest(context, plan, instruction, settings, policy, *, prior_revisions=None, feedback=None):
     """用同一模型入口分类，也可按新合同定向复核前序用户调整。"""
     review = build_task_confirmation_read_model(plan, context.scope, project_plan=context.project_plan,
                                                 build_context=context.build_context)
@@ -94,9 +107,14 @@ async def _suggest(context, plan, instruction, settings, policy, *, prior_revisi
                              and prior_revisions is None)
     if (not editable and not can_revise_design) or review.get("classificationBlocked"):
         raise ValueError("当前没有可修改的待执行任务。")
+    tasks = [plan["task_registry"][item["id"]] for item in review["reviewTasks"]]
     for item in review["reviewTasks"]:
         task = plan["task_registry"][item["id"]]
         item["currentRevision"] = task.get("approved_revision", {})
+        if item["id"] in editable and prior_revisions is None:
+            item["fileOperations"] = task_workspace_facts(
+                task, tasks, context.workspace_snapshot, Path(context.workspace).resolve(),
+            )["file_operations"]
         if task.get("frontend_design"):
             item["frontendDesign"] = task["frontend_design"]
     data = {"target": review["targetReview"], "tasks": review["reviewTasks"], "editableIds": editable,
@@ -104,6 +122,9 @@ async def _suggest(context, plan, instruction, settings, policy, *, prior_revisi
             "endpointContract": context.build_context.get("endpoint_contract"), "instruction": instruction,
             "canReviseFrontendDesign": can_revise_design}
     prompt = _PROMPT
+    if feedback:
+        data["validationErrors"] = feedback
+        prompt += "\n上次修改未通过校验，仍以原稿和用户要求为准，针对 validationErrors 修正文件操作。"
     if prior_revisions is not None:
         data["editableIds"] = editable = [key for key in editable if key in prior_revisions]
         data["previousUserRevisions"] = prior_revisions
@@ -127,11 +148,10 @@ async def _suggest(context, plan, instruction, settings, policy, *, prior_revisi
     return revision, set(editable)
 
 
-def _apply_edits(plan, revision, editable, context, *, allow_noop=False):
+def _apply_edits(plan, revision, editable, context, *, allow_noop=False, instruction=""):
     """从原稿复制并修改，平台生成的强制依赖和验收合同始终保留。"""
     registry = deepcopy(plan["task_registry"])
-    changed, seen = [], set()
-    added, removed = [], []
+    changed, seen = False, set()
     for edit in revision.edits:
         if edit.id not in editable or edit.id in seen:
             raise ValueError("调整包含重复、已完成或不属于当前目标的任务。")
@@ -140,33 +160,33 @@ def _apply_edits(plan, revision, editable, context, *, allow_noop=False):
         previous = task.get("approved_revision", {})
         original = {key: task.get(key, "") for key in ("title", "description")}
         original.update({key: previous.get(key, []) for key in ("steps", "acceptance", "additional_dependencies")})
-        updated = {**original, **edit.model_dump(exclude={"id"}, exclude_none=True)}
-        if updated == original:
+        updated = {**original, **edit.model_dump(exclude={"id", "file_changes"}, exclude_none=True)}
+        if updated == original and not edit.file_changes:
             continue
         required = [key for key in task.get("dependencies", []) if key not in original["additional_dependencies"]]
         extra = updated["additional_dependencies"]
         if not set(extra) <= editable - {edit.id} or set(extra) & set(required) or len(extra) != len(set(extra)):
             raise ValueError("新增依赖必须指向当前范围内的其他任务，且不能重复。")
-        task.update(title=updated["title"], description=updated["description"],
-                    dependencies=required + extra, approved_revision=updated)
-        changed.append(edit.id)
-        added.extend({"taskId": edit.id, "text": step} for step in updated["steps"] if step not in original["steps"])
-        removed.extend(step for step in original["steps"] if step not in updated["steps"])
+        if updated != original:
+            task.update(title=updated["title"], description=updated["description"],
+                        dependencies=required + extra, approved_revision=updated)
+        changed = True
     if not changed:
         if allow_noop:
-            return plan, {"message": revision.summary, "changed": [], "addedSteps": [], "removedSteps": []}
+            return plan
         raise ValueError("本次调整未产生实际变化，请补充修改要求。")
     # 按平台编译器重建并行批次和拓扑顺序，再由确认门按正式输入复验。
     inputs = context.inputs.sequential_inputs()
     retained = set(registry) - set(plan["planning_provenance"]["new_task_ids"])
-    candidate = replace_build_task_plan_tasks(plan, list(registry.values()),
-        pending_compilation_context(inputs, retained),
+    compilation = pending_compilation_context(inputs, retained)
+    if revision.revision_type == "file_edit":
+        apply_file_changes(plan, registry, revision.edits, context, compilation, instruction)
+    candidate = replace_build_task_plan_tasks(plan, list(registry.values()), compilation,
         preserve_task_contract_ids=set(registry))
     errors = candidate["task_graph"]["validation"]["errors"] or _dag_gate_errors(candidate, inputs)
     if errors:
         raise ValueError("调整后的计划未通过校验：" + "；".join(errors))
-    summary = {"message": revision.summary, "changed": changed, "addedSteps": added, "removedSteps": removed}
-    return candidate, summary
+    return candidate
 
 
 def _read_current(state, context, request):
@@ -205,11 +225,23 @@ async def revise_pending_plan(state, action, settings, policy, *, generate_once=
             raise ValueError("页面的正式规划依据已变化，请刷新后重试。")
         pending_design = read_pending_frontend_design(base, old_binding) if base is not None else None
         old_fingerprint = context.inputs.sequential_inputs().input_fingerprint()
-    revision, editable = await _suggest(context, plan, action["instruction"], settings, policy)
-    if revision.revision_type in {"upstream_change", "no_change"}:
-        raise ValueError(revision.summary)
-    if any(edit.id not in editable for edit in revision.edits):
-        raise ValueError("调整包含已完成或不属于当前目标的任务。")
+    # 只对路径校验失败给一次定向反馈，重试从原稿开始，不发布中间方案。
+    feedback = []
+    for attempt in range(2):
+        revision, editable = await _suggest(context, plan, action["instruction"], settings, policy, feedback=feedback)
+        if revision.revision_type in {"upstream_change", "no_change"}:
+            raise ValueError(revision.summary)
+        if any(edit.id not in editable for edit in revision.edits):
+            raise ValueError("调整包含已完成或不属于当前目标的任务。")
+        if revision.revision_type == "frontend_design_edit":
+            break
+        candidate = _apply_edits(plan, revision, editable, context, instruction=action["instruction"])
+        feedback = pending_path_errors(candidate, context.workspace_snapshot, workspace_root(state))
+        if not feedback:
+            candidate.pop("draft_identity")
+            break
+        if attempt:
+            raise ValueError("文件操作校验未通过，原草稿已保留：" + "；".join(feedback))
 
     planning_run_id = f"planning-{uuid4().hex}"
     candidate_source = revision_candidate_source(plan, identity)
@@ -220,7 +252,7 @@ async def revise_pending_plan(state, action, settings, policy, *, generate_once=
             raise ValueError("当前任务没有可修订的待确认页面设计。")
         design = await revise_frontend_design(base, pending_design, action["instruction"],
                                               revision.design_instruction, revision.summary, settings, policy)
-        candidate, candidate_context, summary, planned = await compile_revised_plan(
+        candidate, candidate_context, planned = await compile_revised_plan(
             state, base, context, design, plan, identity, revision, settings, policy,
             planning_run_id=planning_run_id, candidate_source=candidate_source, generate_once=generate_once,
         )
@@ -230,11 +262,9 @@ async def revise_pending_plan(state, action, settings, policy, *, generate_once=
         # 保存新 Run 独占的候选副本，旧 Run 的候选与草稿在发布前始终可读。
         persist_planning_interruption({**state, "owner_session_id": identity.owner_session_id}, run,
                                       candidate_key=run.planning_run_id)
-    else:
-        candidate, summary = _apply_edits(plan, revision, editable, context)
-        candidate.pop("draft_identity")
-
-    provenance = candidate.pop("planning_provenance")
+    summary = revision_summary(plan, candidate)
+    if design and design.notes:
+        summary["message"] += " " + " ".join(design.notes)
     candidate["revision"] = {"sourcePlanningRunId": identity.planning_run_id, "candidateSource": candidate_source,
                              "instruction": action["instruction"], "summary": summary}
     fingerprint = candidate_context.inputs.sequential_inputs().input_fingerprint()
@@ -253,6 +283,9 @@ async def revise_pending_plan(state, action, settings, policy, *, generate_once=
             fresh_context = _freeze_planning_context(state, fresh_base, design)
             if fresh_context.inputs.sequential_inputs().input_fingerprint() != fingerprint:
                 raise ValueError("新版任务的规划依据已变化，请刷新后重试。")
+        if errors := pending_path_errors(candidate, current.workspace_snapshot, workspace_root(state)):
+            raise ValueError("文件操作校验未通过，原草稿已保留：" + "；".join(errors))
+        provenance = candidate.pop("planning_provenance")
         write_pending_build_task_plan_atomic(state, candidate,
             owner_session_id=identity.owner_session_id, planning_run_id=planning_run_id,
             workflow_run_id=state["active_run_id"], base_confirmed_plan_digest=identity.base_confirmed_plan_digest,

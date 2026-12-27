@@ -18,6 +18,7 @@ from app.services.planning_frozen import (
 from app.services.planning_run_contracts import PlanningRun, PlanningRunProjection
 from app.services.retained_task_projection import project_retained_tasks
 from app.services.template_state import validate_template_context
+from app.services.backend_module_paths import pending_path_errors
 from app.workspace.spec_documents import workspace_root
 
 _Identifier = Annotated[str, StringConstraints(min_length=1, pattern=r"^\S(?:.*\S)?$")]
@@ -569,7 +570,9 @@ def confirm_pending_build_task_plan(
         except (ValueError, TypeError) as exc:
             return ConfirmPromotionResult(status="stale_inputs", errors=(str(exc),))
 
-        errors = _dag_gate_errors(pending, inputs)
+        errors = _dag_gate_errors(pending, inputs) or pending_path_errors(
+            pending, inputs.workspace_snapshot, workspace_root(state),
+        )
         if errors:
             return ConfirmPromotionResult(status="invalid_dag", errors=tuple(errors))
         confirmed = deepcopy(pending)

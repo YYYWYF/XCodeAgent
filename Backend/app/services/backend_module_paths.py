@@ -1,54 +1,49 @@
-"""在后端模块批次交接前核对工作区文件和之前批次的创建计划。"""
+"""在模块批次、页面和接口任务进入下一阶段前核对文件操作。"""
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
-from stat import S_ISREG
 from typing import Any
 
+from app.services.frontend_design_contracts import design_source_path
 from app.services.planning_issues import ValidationIssue
 from app.services.unit_generation_contracts import UnitGenerationContext
 
 
 def planned_file_exists(workspace: Path, path: str) -> bool:
     """只探测工作区内的精确文件，链接、目录和访问异常均不能视作空闲路径。"""
-    target = workspace / path
-    if not target.is_relative_to(workspace) or target.resolve() != target or target.is_symlink():
-        raise ValueError("目标经过链接或目录重定向，请使用真实工程路径")
+    target = design_source_path(workspace, path, label="任务路径")
     try:
-        mode = target.stat().st_mode
+        target.stat()
     except FileNotFoundError:
         return False
-    if not S_ISREG(mode):
-        raise ValueError("目标不是普通文件")
     return True
 
 
-class BackendModulePaths:
-    """每次模块尝试只构造一次索引，批次共享，不把路径表重复发送给模型。"""
+class PlanningPaths:
+    """批次、普通候选和待确认计划共用工作区快照及精确文件检查。"""
 
-    def __init__(self, context: UnitGenerationContext, workspace: Path | None):
+    def __init__(self, snapshot: Mapping, workspace: Path | None):
         """从冻结工程清单取得真实拼写和 Spring 入口所在的包。"""
-        self.unit_id = context.unit_id
         self.workspace = workspace
-        snapshot = context.workspace_context
         files = snapshot.get("backend", {}).get("source_paths", ())
         self.files = {path.casefold(): path for path in files}
+        frontend = snapshot.get("frontend", {})
+        for group in ("pages", "components", "api_clients"):
+            for item in frontend.get(group, ()):
+                if isinstance(item, Mapping) and isinstance(path := item.get("path"), str):
+                    self.files[path.casefold()] = path
         self.packages = {
             PurePosixPath(entry["path"]).parent for entry in snapshot.get("entrypoints", ())
             if entry.get("kind") == "spring_application"
         }
 
-    def _check(self, path: str, operation: str, earlier: dict[str, str], created: set[str]) -> str:
-        """只检查本批明确声明的路径，不猜测应当选择哪个同名文件。"""
+    def check(self, path: str, operation: str, *, created: bool = False) -> str:
+        """磁盘是最终依据，只有明确的前置创建任务允许修改尚不存在的文件。"""
         key = path.casefold()
-        actual = earlier.get(key) or self.files.get(key)
+        actual = self.files.get(key)
         if actual and actual != path:
             return f"路径大小写不一致，请使用 {actual}"
-        if key in earlier:
-            # 完整模块编译会把后续复用同一文件的操作统一为 modify。
-            if path in created:
-                return ""
-            operation = "modify"
         exists = bool(actual)
         if self.workspace is not None:
             # 只探测目标，兼顾扫描截断、生成期间变动及 Windows 目录别名。
@@ -58,14 +53,89 @@ class BackendModulePaths:
                 return str(error)
             except (OSError, RuntimeError):
                 return "无法核对工作区目标，请检查路径"
-        if operation == "modify" and not exists:
-            return "没有此文件，前面批次也未计划创建。请核对完整目录，确需新建才使用 add"
-        if operation == "add" and exists:
+        if operation in {"modify", "delete"} and not (exists or created):
+            return "没有此文件，前置任务也未计划创建。请核对完整目录和操作"
+        if operation == "add" and (exists or created):
             return "文件已存在，请使用 modify"
         if operation == "add" and path.endswith(".java") and self.packages:
             if not self.packages.intersection(PurePosixPath(path).parents):
                 return "新增 Java 文件应位于工程包下：" + "、".join(sorted(map(str, self.packages)))
         return ""
+
+    def same_name_paths(self, path: str, earlier: Mapping | None = None) -> list[str]:
+        """复用当前工程清单，不额外遍历工作区或根据文件名猜测唯一位置。"""
+        name = path.rsplit("/", 1)[-1].casefold()
+        files = self.files | earlier if earlier else self.files
+        return [p for key, p in files.items() if key.rsplit("/", 1)[-1] == name and p != path]
+
+    def problem(self, path: str, operation: str, reason: str, earlier: Mapping | None = None) -> dict:
+        """同名候选只作反馈，不自动改写模型的文件操作。"""
+        return {"path": path, "operation": operation, "reason": reason,
+                "same_name_paths": self.same_name_paths(path, earlier)[:5]}
+
+    def issues(self, tasks: Sequence[Mapping], *, assembled: bool = False) -> tuple[ValidationIssue, ...]:
+        """仅校验本轮待执行任务。模块的阶段依赖由组装器生成，组装后必须有真实依赖边。"""
+        pending = {task["id"]: task for task in tasks if task.get("status", "pending") == "pending"}
+        creators = defaultdict(dict)
+        for key, task in pending.items():
+            for item in task.get("change_scope", ()):
+                if item["operation"] == "add":
+                    creators[item["path"].casefold()][key] = item["path"]
+        issues, earlier = [], set()
+        for key, task in pending.items():
+            unit = task["unit_id"]
+            ancestors = set()
+            queue = list(task.get("dependencies", ()))
+            while queue:
+                dep = queue.pop()
+                if dep in pending and dep not in ancestors:
+                    ancestors.add(dep)
+                    queue.extend(pending[dep].get("dependencies", ()))
+            # 局部模块候选的阶段依赖尚未编译，只承认已经通过的前序批次。
+            if not assembled and unit.startswith("backend:module:"):
+                ancestors = earlier.copy()
+            earlier.add(key)
+            problems = []
+            changes = task.get("change_scope", ())
+            if not changes and task.get("platform_executor"):
+                # 平台投影允许首次生成或覆盖，只核对固定目标的文件边界。
+                changes = [{"path": path, "operation": "write"} for path in task["target_files"]]
+            for item in changes:
+                path, operation = item["path"], item["operation"]
+                owners = creators.get(path.casefold(), {})
+                created = any(owner in ancestors and name == path for owner, name in owners.items())
+                reason = self.check(path, operation, created=created)
+                if operation == "add" and len(owners) > 1:
+                    reason = "多个任务重复创建同一文件，请指定唯一创建任务"
+                if reason:
+                    problems.append(self.problem(path, operation, reason))
+            if problems:
+                first = problems[0]
+                issues.append(ValidationIssue(
+                    code="GLOBAL_CONTRACT_VIOLATION" if assembled else "UNIT_PATH_MISMATCH",
+                    level="global" if assembled else "unit", category="generation",
+                    unit_ids=(unit,), task_ids=(key,), retry_unit_ids=(unit,), retryable=True,
+                    message=f"{task.get('title') or key}：{first['path']}（{first['operation']}）{first['reason']}。",
+                    details={"files": problems},
+                ))
+        return tuple(issues)
+
+
+def pending_path_errors(plan: Mapping, snapshot: Mapping, workspace: Path) -> list[str]:
+    """修订发布与确认共用相同的作用域，不把其他范围或已完成任务重新当作创建计划。"""
+    provenance = plan["planning_provenance"]
+    keys = dict.fromkeys([*provenance["review_task_ids"], *provenance["new_task_ids"]])
+    tasks = [plan["task_registry"][key] for key in keys]
+    return [issue.message for issue in PlanningPaths(snapshot, workspace).issues(tasks, assembled=True)]
+
+
+class BackendModulePaths(PlanningPaths):
+    """保留后端逐批交接规则和失败批次的局部重试。"""
+
+    def __init__(self, context: UnitGenerationContext, workspace: Path | None):
+        """从当前模块上下文构建可复用索引。"""
+        super().__init__(context.workspace_context, workspace)
+        self.unit_id = context.unit_id
 
     def validate(self, tasks: Sequence[Mapping[str, Any]], drafts: list[dict]) -> tuple[ValidationIssue, ...]:
         """把本批全部问题作为一次可重试反馈返回，错误草稿不进入后续批次。"""
@@ -76,14 +146,14 @@ class BackendModulePaths:
         for task in tasks:
             for change in task["change_scope"]:
                 path, operation = change["path"], change["operation"]
-                reason = self._check(path, operation, earlier, created)
-                if not reason:
-                    continue
-                name = path.rsplit("/", 1)[-1].casefold()
-                matches = [p for key, p in (self.files | earlier).items()
-                           if key.rsplit("/", 1)[-1] == name and p != path]
-                problems.append({"path": path, "operation": operation, "reason": reason,
-                                 "same_name_paths": matches[:5]})
+                prior = earlier.get(path.casefold())
+                if prior and prior != path:
+                    reason = f"路径大小写不一致，请使用 {prior}"
+                else:
+                    # 模块合并时前批已经声明的文件统一编译为修改。
+                    reason = self.check(path, "modify" if prior else operation, created=path in created)
+                if reason:
+                    problems.append(self.problem(path, operation, reason, earlier))
         if not problems:
             return ()
         first = problems[0]

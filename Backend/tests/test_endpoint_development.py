@@ -130,15 +130,15 @@ class EndpointDevelopmentTests(unittest.IsolatedAsyncioTestCase):
         from langgraph.checkpoint.memory import InMemorySaver
 
         fixture, _, payload, scope = await self.fixture()
-        # 文件入口会重扫当前工程；补齐最小后端目录，让真实派发到达被替换的模型边界。
-        manifest = fixture.workspace / "backend/pom.xml"
-        manifest.parent.mkdir()
-        manifest.write_text("<project />\n", encoding="utf-8")
         target = {"apiContractId": "orders-api", "endpointId": "orders.list"}
         _, fields = page_development_inputs(str(fixture.workspace), payload["forwardedProps"]["pageDevelopment"])
         state = {"workspace": str(fixture.workspace), **fields, "owner_session_id": "session",
                  "active_thread_id": "confirm-thread", "active_run_id": "confirm-run"}
         confirmed = confirm_page_development_plan(state)["build_task_plan"]
+        # 计划声明新增，在确认后模拟首次执行已写入清单，供重试入口扫描。
+        manifest = fixture.workspace / "backend/pom.xml"
+        manifest.parent.mkdir()
+        manifest.write_text("<project />\n", encoding="utf-8")
         task = next(task for task in confirmed["task_registry"].values()
                     if task["owner"] == "backend" and not task["dependencies"])
         task_id = task["id"]

@@ -402,6 +402,9 @@ def model_tasks(job):
         value["change_scope"][0]["description"] = "按正式职责修改"
         value["deliverables"][0]["provides"] = [requirement.requirement_id]
         tasks.append(value)
+    # 临时工程没有预置这些业务源码，设计绑定的文件再按真实设计覆盖。
+    for item in tasks:
+        item["change_scope"][0]["operation"] = "add"
     if design := job.context.frontend_design:
         # 只模拟模型正常回报设计中已确定的文件和操作。
         for item in tasks:

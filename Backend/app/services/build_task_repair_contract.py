@@ -165,11 +165,7 @@ def compile_repaired_plan(state: dict, task_id: str, proposal: TaskRepairProposa
         deliverables=deliverables, status="pending",
         retry_count=max(int(original.get("retry_count") or 0), int(state.get("task_repair_retry_count") or 0)) + 1)
     replacement["lock_scope"] = sorted(names)
-    replacement = compile_engineering_acceptance([replacement], context)[0]
-    replacement = compile_business_acceptance([replacement], context)[0]
-    # 不允许重编译丢失原验收种类和正式预期；路径可变，业务预期必须原样保持。
-    if business_expectations(original) != business_expectations(replacement):
-        raise ValueError("修复后的业务验收预期发生变化，请检查正式输入或进入任务重规划。")
+    replacement = recompile_file_acceptance(original, replacement, context)
     registry = {key: replacement if key == task_id else deepcopy(value) for key, value in plan["task_registry"].items()}
     checked = replace_build_task_plan_tasks(deepcopy(plan), list(registry.values()),
         {**context, "_validate_task_scope": False, "_compile_auth_capability_dependencies": True},
@@ -188,6 +184,15 @@ def compile_repaired_plan(state: dict, task_id: str, proposal: TaskRepairProposa
         raise ValueError("修复后 DAG 校验未通过：" + "；".join(errors or ["存在阻断批次"]))
     checked["status"] = "ready"
     return checked
+
+
+def recompile_file_acceptance(original: dict, replacement: dict, context: dict) -> dict:
+    """草稿纠错和执行中修复共用验收编译，路径可以变化，正式业务预期必须保持。"""
+    replacement = compile_engineering_acceptance([replacement], context)[0]
+    replacement = compile_business_acceptance([replacement], context)[0]
+    if business_expectations(original) != business_expectations(replacement):
+        raise ValueError("修复后的业务验收预期发生变化，请检查正式输入或进入任务重规划。")
+    return replacement
 
 
 def business_expectations(task: dict) -> list[str]:

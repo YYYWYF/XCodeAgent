@@ -355,30 +355,22 @@ class ConcurrentPlanningIntegrationTests(unittest.IsolatedAsyncioTestCase):
         snapshot = self._recovery_snapshot_from_success(source)
         self.calls.clear()
 
-        def current_validator(context, tasks, reuse_facts):
-            """模拟当前正式 Validator 只拒绝 A 的恢复正文。"""
+        # 中断期间只有 A 的目标文件落盘，原来的 add 已不适用。
+        task = next(item for item in source.assembly.assembled_plan["task_registry"].values()
+                    if item["unit_id"] == "page:a")
+        path = Path(self.workspace["workspace"]) / task["target_files"][0]
+        path.parent.mkdir(parents=True)
+        path.touch()
 
-            if context.unit_id == "page:a":
-                return [ValidationIssue(
-                    code="CURRENT_LOCAL_VALIDATION_REJECTED",
-                    level="unit",
-                    category="generation",
-                    unit_ids=(context.unit_id,),
-                    retry_unit_ids=(context.unit_id,),
-                    retryable=True,
-                    message="当前输入下 Candidate A 已失效。",
-                )]
-            return []
+        async def regenerate(job, **kwargs):
+            """用修改现有文件的候选验证恢复后的新任务。"""
+            result = await self._generate(job, **kwargs)
+            data = result.model_dump(mode="json")
+            data["tasks"][0]["change_scope"][0]["operation"] = "modify"
+            return type(result).model_validate(data)
 
-        with patch(
-            "app.services.dag_planning_orchestrator.validate_unit_candidate",
-            side_effect=current_validator,
-        ):
-            result = await self._plan(
-                inputs,
-                planning_run_id="local-recovery-fallback-run",
-                recovery_snapshot=snapshot,
-            )
+        result = await self._plan(inputs, planning_run_id="local-recovery-fallback-run",
+                                  recovery_snapshot=snapshot, generate_once=regenerate)
 
         self.assertEqual([job.identity.unit_id for job, _ in self.calls], ["page:a"])
         page_a = result.planning_run.unit_states["page:a"]

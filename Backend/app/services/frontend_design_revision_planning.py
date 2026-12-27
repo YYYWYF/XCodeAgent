@@ -47,6 +47,18 @@ def _task_contract(task):
     )}, "dependencies": [key for key in task.get("dependencies", ()) if key not in extra]}
 
 
+def _current_files(candidate, plan):
+    """复用设计之外的候选时，保留当前草稿已经纠正的文件，仍须通过原候选校验。"""
+    data = candidate.model_dump(mode="json")
+    for task in data["tasks"]:
+        current = plan["task_registry"].get(task["id"])
+        if (current and current["unit_id"] == task["unit_id"] and not current.get("frontend_design")
+                and current.get("change_scope") != task.get("change_scope")):
+            for key in ("target_files", "allowed_paths", "change_scope", "deliverables"):
+                task[key] = current[key]
+    return type(candidate).model_validate(data)
+
+
 async def _restore_approved_revisions(candidate, plan, context, changed_units, settings, policy, source, edits):
     """复用未变化的用户调整，变化合同交给原文字模型定向复核。"""
     from app.services.dag_planning_revision import Revision, _apply_edits, _suggest
@@ -86,7 +98,7 @@ async def _restore_approved_revisions(candidate, plan, context, changed_units, s
 
     if unchanged:
         carry = Revision.model_validate({"revision_type": "task_edit", "summary": "保留原任务调整", "edits": unchanged})
-        candidate, _ = _apply_edits(candidate, carry, editable, context, allow_noop=True)
+        candidate = _apply_edits(candidate, carry, editable, context, allow_noop=True)
         for edit in unchanged:
             task_id = edit["id"]
             if not replacement_fields.get(task_id):
@@ -101,7 +113,7 @@ async def _restore_approved_revisions(candidate, plan, context, changed_units, s
         for edit in revision.edits:
             if edit.model_dump(exclude={"id"}, exclude_none=True) != conflicts[edit.id]:
                 raise ValueError(f"任务 {edit.id} 的前序调整与新设计可能冲突，请在修改要求中明确要替换的内容。")
-        candidate, _ = _apply_edits(candidate, revision, editable, context, allow_noop=True)
+        candidate = _apply_edits(candidate, revision, editable, context, allow_noop=True)
     return candidate, editable
 
 
@@ -119,7 +131,7 @@ async def compile_revised_plan(state, base, old_context, design, plan, identity,
     planned = await plan_dag_sequential(
         inputs, workspace_state=state, planning_run_id=planning_run_id, workflow_run_id=context.inputs.workflow_run_id,
         thread_id=context.inputs.thread_id, policy=policy, settings=settings, generate_once=generate_once,
-        reusable_candidates={key: value for key, value in source.items() if key not in changed_units},
+        reusable_candidates={key: _current_files(value, plan) for key, value in source.items() if key not in changed_units},
         persist_run=False,
     )
     assembly = planned.assembly
@@ -131,9 +143,8 @@ async def compile_revised_plan(state, base, old_context, design, plan, identity,
     candidate, editable = await _restore_approved_revisions(
         candidate, plan, context, changed_units, settings, policy, source, revision.edits,
     )
-    summary = {"message": revision.summary, "changed": [], "addedSteps": [], "removedSteps": []}
     if revision.edits:
-        candidate, summary = _apply_edits(candidate, revision, editable, context, allow_noop=True)
+        candidate = _apply_edits(candidate, revision, editable, context, allow_noop=True)
     # 文字调整可能加入额外边，按最终图重新计算审阅任务及其依赖闭包。
     review_ids, reused_ids = _scope_review_task_ids(
         candidate, current_unit_ids=set(context.build_context["required_unit_ids"]),
@@ -145,10 +156,4 @@ async def compile_revised_plan(state, base, old_context, design, plan, identity,
     )
     if errors := _dag_gate_errors(candidate, inputs):
         raise ValueError("调整后的计划未通过校验：" + "；".join(errors))
-    old_registry = plan["task_registry"]
-    summary["changed"] = list(dict.fromkeys([*summary["changed"], *(
-        key for key in review_ids if key not in old_registry or candidate["task_registry"][key]["unit_id"] in changed_units
-    )]))
-    if design.notes:
-        summary["message"] += " " + " ".join(design.notes)
-    return candidate, context, summary, planned
+    return candidate, context, planned
