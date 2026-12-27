@@ -120,7 +120,7 @@ class FrontendDesignServiceTests(PlanningAdapterFixture):
         module_file.write_text("export const ORDER_STATUS = 'ready';", encoding="utf-8")
         context = _assemble_planning_context(self._state(execution_scope()))
         cases = (
-            (module_path, "reuse", False, "缺少可核验的已完成实现"),
+            ("frontend/src/constants/missing.ts", "reuse", False, "设计操作与真实文件状态不符"),
             (module_path, "delete", False, "超出职责或受模板管理"),
             ("frontend/src/constants/../orderStatus.ts", "modify", False, "路径不规范"),
             ("frontend/src/constants/menus.ts", "modify", False, "平台受管文件"),

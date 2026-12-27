@@ -83,6 +83,60 @@ class FrontendDesignExecutionTests(unittest.TestCase):
         return verify_engineering_acceptance(task=task, status="already_satisfied", code_change_set=None,
             workspace_root=str(self.root), authorization_checks_only=True, frontend_build_task_plan=self.plan)
 
+    def test_reference_requires_unambiguous_source_evidence(self):
+        """索引线索必须由实际源码证实，不凭过期符号、歧义或已废弃的导入增加依赖。"""
+        from app.services.frontend_design_reuse import MissingSharedDependency, check_shared_references
+
+        page = self.page["frontend_design"]
+        page["shared_dependencies"] = []
+        page["technical_decisions"] = "使用 `ORDER_STATUS`。"
+        index = {DICTIONARY: ["ORDER_STATUS"]}
+        _write(self.root, DICTIONARY, "export const OTHER = 1;")
+        check_shared_references(self.root, page, index)
+        _write(self.root, DICTIONARY, "export const ORDER_STATUS = 1;")
+        with self.assertRaisesRegex(MissingSharedDependency, DICTIONARY):
+            check_shared_references(self.root, page, index)
+        other = "frontend/src/constants/other.ts"
+        _write(self.root, other, "export const ORDER_STATUS = 2;")
+        index[other] = ["ORDER_STATUS"]
+        check_shared_references(self.root, page, index)
+        self._sources()
+        page["technical_decisions"] = "引用 `@/constants/orderStatus`。"
+        with self.assertRaisesRegex(MissingSharedDependency, DICTIONARY):
+            check_shared_references(self.root, page, {})
+        page["technical_decisions"] = "切换到页面本地的 `FILTER_OPTIONS`。"
+        check_shared_references(self.root, page, index)
+
+    def test_source_only_dependency_is_read_only_and_bound_to_verified_files(self):
+        """无任务字典只读进入开发和业务验收，源码漂移后两条路径都须拒绝。"""
+        from app.services.frontend_design_reuse import bind_source_proofs
+        from app.services.frontend_design_verification import read_page_dependency_sources
+
+        self._sources()
+        shared = self.shared["frontend_design"]
+        shared["files"][0]["operation"] = "reuse"
+        self.plan["task_registry"].pop(self.shared["id"])
+        self.page["dependencies"] = []
+        slices = {MODULE: shared, PAGE_UNIT: self.page["frontend_design"]}
+        _write(self.root, DICTIONARY, "export const OTHER = 'ready';")
+        with self.assertRaisesRegex(ValueError, "设计导出缺失"):
+            bind_source_proofs(self.root, slices, self.plan["task_registry"])
+        self._sources()
+        bind_source_proofs(self.root, slices, self.plan["task_registry"])
+        packet = frontend_task_packet(self.formal, self.plan, self.page, workspace=str(self.root))
+        scope = FrontendTaskExecutionScope(str(self.root), [packet])
+        scope.step = 2
+        scope.authorize("read_file", "/" + DICTIONARY)
+        with self.assertRaises(ValueError):
+            scope.authorize("edit_file", "/" + DICTIONARY)
+        self.assertIn(DICTIONARY, read_page_dependency_sources(self.root, self.page, self.plan, {}, max_files=3))
+        self.assertEqual(self._verify(self.page)[1], [])
+        _write(self.root, DICTIONARY, "export const ORDER_STATUS = 'changed';")
+        with self.assertRaisesRegex(ValueError, "源码已变化"):
+            read_page_dependency_sources(self.root, self.page, self.plan, {}, max_files=3)
+        with self.assertRaisesRegex(ValueError, "源码已变化"):
+            frontend_task_packet(self.formal, self.plan, self.page, workspace=str(self.root))
+
     def test_page_canonical_entry_permissions_and_design_acceptance(self):
         """私有组件也用 index.tsx 时，真实入口与只读公共依赖仍可确定。"""
         self._sources()

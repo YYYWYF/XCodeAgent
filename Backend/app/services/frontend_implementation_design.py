@@ -21,6 +21,7 @@ from app.services.frontend_design_contracts import (
     public_exports, table_rows,
 )
 from app.services.frontend_design_progress import current_design_progress
+from app.services.frontend_design_reuse import MissingSharedDependency, bind_source_proofs, check_shared_references
 from app.services.frontend_design_sharing import formal_sharing_by_page, sharing_prompt_context
 from app.services.page_identity import canonical_page_entry_path
 from app.services.unit_generation_requirement_targets import scoped_formal_targets
@@ -195,8 +196,13 @@ def _compile(context, text, base, fingerprints, page_api_keys, endpoints, *,
     root = Path(context.workspace).resolve(strict=True)
     if text is None:
         _adapt_existing_actions(context, root, sections, slices, changed=changed)
+    registry = (context.confirmed_plan or {}).get("task_registry", {})
+    index = _existing_module_index(context)
     corrections = []
-    for record in slices.values():
+    for unit, record in slices.items():
+        # 无实施任务的完整只读模块在下方整体核验，不能把部分复用变成整模块免检。
+        source_only = not record["entry"] and f"{unit}::implementation" not in registry and all(
+            item["operation"] == "reuse" for item in record["files"])
         actions_changed = False
         for file in record["files"]:
             path = file["path"]
@@ -212,13 +218,15 @@ def _compile(context, text, base, fingerprints, page_api_keys, endpoints, *,
                 file["operation"] = corrected
                 corrections.append((path, action, exists, corrected))
                 actions_changed = True
-            if action == "reuse" and (not exists or not _completion_matches(context, record, path)):
+            if action == "reuse" and not source_only and not _completion_matches(context, record, path):
                 raise ValueError(f"缺少可核验的已完成实现及导出证据：{path}。")
+        check_shared_references(root, record, index)
         if actions_changed:
             key = ("Page" if record["entry"] else "Shared Module", record["id"])
             sections[key]["Files"] = "\n".join(
                 f"| {file['path']} | {file['operation']} | {file['responsibility']} |" for file in record["files"]
             )
+    bind_source_proofs(root, slices, registry)
     if text is None or corrections:
         # 完成校验后统一渲染并复验文档上限，再绑定候选原文。
         text = render_design(sections)
@@ -307,7 +315,8 @@ def _adapt_existing_actions(context, root, sections, slices, *, changed):
             exists = design_source_path(root, path).is_file()
             action = "add"
             if exists:
-                action = "reuse" if not record["entry"] and _completion_matches(context, record, path) else "modify"
+                action = "reuse" if not record["entry"] and (
+                    item["operation"] == "reuse" or _completion_matches(context, record, path)) else "modify"
             item["operation"] = action
             rows.append(f"| {path} | {action} | {item['responsibility']} |")
         sections[key] = {**sections[key], "Files": "\n".join(rows)}
@@ -340,10 +349,18 @@ async def prepare_frontend_design(context, settings, policy):
             fail_requirement_input("FORMAL_GENERATION_TARGET_MISSING", f"正式页面 API 映射缺失：{', '.join(sorted(missing))}。")
         if all(prior.get(("Page", key), {}).get("Input Fingerprint") == value for key, value in fingerprints.items()):
             if progress:
-                progress.stage(1, "复用有效详细设计，无需调用模型")
-                progress.stage(2, "正在校验已有设计与真实文件")
-            observation["frontend_design_action"] = "reuse"
-            return _compile(context, None, base, fingerprints, page_api_keys, endpoints, sections=dict(prior))
+                progress.stage(1, "正在校验已有设计与真实文件")
+            try:
+                candidate = _compile(context, None, base, fingerprints, page_api_keys, endpoints,
+                                     sections={key: dict(fields) for key, fields in prior.items()})
+            except MissingSharedDependency as error:
+                # 本轮正式输入可能未变，但有缺陷的设计不能再次原样进入开发。
+                data["validationFeedback"] = str(error)
+            else:
+                if progress:
+                    progress.stage(2, "复用有效详细设计，无需调用模型")
+                observation["frontend_design_action"] = "reuse"
+                return candidate
         observation["frontend_design_action"] = "generate"
         return await _generate_design(context, settings, policy, root, data, fingerprints, page_api_keys,
                                       endpoints, base, prior, observation, progress)
@@ -448,7 +465,7 @@ async def _generate_design(context, settings, policy, root, data, fingerprints, 
         timeout_seconds_override=policy.request_timeout,
         extra_model_kwargs={"thinking": {"type": "disabled"}},
     )
-    feedback = ""
+    feedback = data.pop("validationFeedback", "")
     with model_operation("frontend_implementation_design", business_stage="planning"):
         async with asyncio.timeout(policy.unit_session_timeout):
             for attempt in range(4):

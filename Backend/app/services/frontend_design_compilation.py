@@ -114,6 +114,8 @@ def _dependency_errors(task, design, registry):
     errors = []
     for shared in design["shared_dependencies"]:
         provider = f"{SHARED_UNIT_PREFIX}{shared['module_id']}::implementation"
+        if shared.get("source_proof") and provider not in registry:
+            continue
         if provider not in {item["id"] for item in dependencies}:
             errors.append(f"{task_id} 缺少公共模块前置任务 {provider}。")
     for api in design["api_dependencies"]:

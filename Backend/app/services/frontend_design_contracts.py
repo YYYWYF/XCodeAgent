@@ -232,11 +232,15 @@ def _slice(record, modules, api_paths):
                                  "paths": [item["path"] for item in module["files"]]} for module in shared],
         "api_dependencies": [{"identity": key, "path": api_paths[key]} for key in apis],
     }
-    # 执行操作会随文件状态变化，切片语义以真实职责及技术决策为准。
-    semantic = {key: value for key, value in result.items() if key != "files"}
-    semantic["files"] = [{"path": item["path"], "responsibility": item["responsibility"]} for item in result["files"]]
-    result["slice_digest"] = design_digest(json.dumps(semantic, ensure_ascii=False, sort_keys=True))
+    result["slice_digest"] = slice_digest(result)
     return result
+
+
+def slice_digest(result):
+    """文件操作随工程状态变化，切片身份只绑定职责、设计和依赖证据。"""
+    semantic = {key: value for key, value in result.items() if key not in {"files", "slice_digest"}}
+    semantic["files"] = [{"path": item["path"], "responsibility": item["responsibility"]} for item in result["files"]]
+    return design_digest(json.dumps(semantic, ensure_ascii=False, sort_keys=True))
 
 
 def _validate_legacy_imports(record, shared, apis, api_paths):

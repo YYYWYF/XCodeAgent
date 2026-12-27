@@ -83,6 +83,71 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
         self.assertIsNotNone(read_design(self.workspace))
         self.assertIsNone(read_design(self.workspace, pending=True))
 
+    async def test_existing_source_dependency_retry_and_confirm(self):
+        """遗漏已有 Hook 时先反馈，补齐后不伪造实施任务，且只读复用进入正式计划。"""
+        from tests.test_frontend_design_execution import _write
+
+        path = "frontend/src/hooks/useOrders.ts"
+        _write(self.workspace, path, "export function useOrders() { return []; }")
+        _write(self.workspace, "frontend/src/pages/Orders/index.tsx",
+               "import {useOrders} from '@/hooks/useOrders'; export default function Orders(){return useOrders()}")
+
+        def reuse(sections, data):
+            """第一轮只有技术决策，第二轮按错误反馈补上模块和依赖。"""
+            page = sections["Page", "orders"]
+            page.pop("Imports")
+            page["Technical Decisions"] = "复用 `useOrders` 查询。"
+            if data["validationFeedback"]:
+                page["Dependencies"] = "| orders-hook |"
+                sections["Shared Module", "orders-hook"] = {
+                    "Files": f"| {path} | reuse | 订单查询 |",
+                    "Contract": f"- 公开接口：`{path}` → `useOrders`",
+                }
+
+        self.model.custom = reuse
+        pending = await self._pending()
+        self.assertEqual(len(self.model.calls), 2)
+        self.assertIn(path, self.model.calls[1]["validationFeedback"])
+        registry = pending["task_registry"]
+        self.assertNotIn("frontend:shared:orders-hook::implementation", registry)
+        page = registry["page:orders::page"]
+        self.assertNotIn(path, page["allowed_paths"])
+        self.assertIn(path, page["frontend_design"]["shared_dependencies"][0]["source_proof"]["digests"])
+        # 同名导出仍在，只有正文改变也必须阻止旧草稿确认。
+        _write(self.workspace, path, "export function useOrders() { return [1]; }")
+        stale = await self.adapter(self._action(pending, "confirm"))
+        self.assertNotEqual(stale["status"], "completed")
+        self.assertIsNone(read_design(self.workspace))
+        _write(self.workspace, path, "export function useOrders() { return []; }")
+        result = await self.adapter(self._action(pending, "confirm"))
+        self.assertEqual(result["status"], "completed", result.get("clarification"))
+
+    async def test_recheck_cached_design_against_current_imports(self):
+        """设计指纹未变，后续落地的真实导入仍可揭示依赖遗漏并触发重新生成。"""
+        from tests.test_frontend_design_execution import _write
+
+        def decisions(sections, data):
+            """初次规划尚无现成模块，重新规划时依据反馈声明真实依赖。"""
+            page = sections["Page", "orders"]
+            page["Technical Decisions"] = "使用 `ORDER_STATUS`。"
+            if data["validationFeedback"]:
+                page["Dependencies"] = "| order-status |"
+                sections["Shared Module", "order-status"] = {
+                    "Files": f"| {SHARED} | reuse | 业务字典 |",
+                    "Contract": f"- 公开接口：`{SHARED}` → `ORDER_STATUS`",
+                }
+
+        self.model.custom = decisions
+        first = await self._pending()
+        await self.adapter(self._action(first, "confirm"))
+        _write(self.workspace, SHARED, "export const ORDER_STATUS = 'ready';")
+        _write(self.workspace, "frontend/src/pages/Orders/index.tsx",
+               "import {ORDER_STATUS} from '@/constants/orderStatus'; export default () => ORDER_STATUS;")
+        self.state["active_run_id"] = "new-import"
+        await self._pending()
+        self.assertEqual(len(self.model.calls), 2)
+        self.assertIn(SHARED, self.model.calls[1]["validationFeedback"])
+
     async def test_tampered_candidate_cannot_confirm(self):
         """候选被手工改动后不提升任何正式结果。"""
         pending = await self._pending()

@@ -33,6 +33,24 @@ def read_design_source(root: Path, path: str) -> str:
     return source.decode("utf-8")
 
 
+def verified_shared_sources(root, shared):
+    """消费只读模块前，按冻结范围重新核对源码，拒绝摘要不符和越界文件。"""
+    from app.agents.frontend.task_packet import SHARED, _business_path
+    from app.workspace.frontend_design_documents import design_digest
+
+    digests = shared["source_proof"]["digests"]
+    if not digests or set(shared["paths"]) - digests.keys():
+        raise ValueError(f"公共模块 {shared['module_id']} 缺少源码证据。")
+    sources = {}
+    for path, digest in digests.items():
+        if not _business_path("/" + path, SHARED):
+            raise ValueError(f"公共模块源码越界：{path}。")
+        sources[path] = read_design_source(root, path)
+        if design_digest(sources[path]) != digest:
+            raise ValueError(f"复用的公共模块源码已变化：{path}，请重新生成任务。")
+    return sources
+
+
 def read_page_dependency_sources(workspace, task, plan, files, *, max_files):
     """为业务验收读取页面及冻结闭包中已完成的共享源码，继承原读取上限。"""
     from app.services.frontend_design_compilation import SHARED_UNIT_PREFIX
@@ -40,6 +58,7 @@ def read_page_dependency_sources(workspace, task, plan, files, *, max_files):
     root = Path(workspace).resolve(strict=True)
     registry = (plan or {}).get("task_registry", {})
     paths = {item["path"] for item in task["frontend_design"]["files"]}
+    proofs = []
     visited = set()
     pending = [task]
     while pending:
@@ -48,6 +67,10 @@ def read_page_dependency_sources(workspace, task, plan, files, *, max_files):
         dependencies = {*current.get("dependencies", ()), *parent.get("dependencies", ())}
         for shared in current["frontend_design"]["shared_dependencies"]:
             identity = f"{SHARED_UNIT_PREFIX}{shared['module_id']}::implementation"
+            if shared.get("source_proof") and identity not in registry:
+                paths.update(shared["source_proof"]["digests"])
+                proofs.append(shared)
+                continue
             provider = registry.get(identity, {})
             frozen = provider.get("frontend_design", {})
             provider_paths = {item["path"] for item in frozen.get("files", ())}
@@ -62,6 +85,8 @@ def read_page_dependency_sources(workspace, task, plan, files, *, max_files):
     paths = {path for path in paths if path.endswith((".ts", ".tsx"))}
     if len(paths | files.keys()) > max_files:
         raise ValueError(f"页面及公共模块源码超过业务验收文件上限：{max_files}。")
+    for shared in proofs:
+        files.update({path: source for path, source in verified_shared_sources(root, shared).items() if path in paths})
     return {**files, **{path: read_design_source(root, path) for path in sorted(paths - files.keys())}}
 
 
@@ -80,12 +105,17 @@ def reachable_design_sources(files, entry):
     return reachable
 
 
+def module_candidates(name: str) -> tuple[str, ...]:
+    """设计预检和源码验收按相同的模块后缀及目录入口查找文件。"""
+    return name, name + ".ts", name + ".tsx", name + "/index.ts", name + "/index.tsx"
+
+
 def _resolved_import(source: str, module: str, allowed: set[str]) -> str | None:
     """按模板别名与相对路径解析已声明文件，不搜索授权之外的路径。"""
     if not module.startswith(("./", "../", "@/")):
         return None
     name = _workspace_module(source, module)
-    for target in (name, name + ".ts", name + ".tsx", name + "/index.ts", name + "/index.tsx"):
+    for target in module_candidates(name):
         if target in allowed:
             return target
     return None
@@ -220,7 +250,7 @@ def verify_frontend_design(design: dict, read: Callable[[str], str], api_paths: 
 
     for path in sorted(own & facts.keys()):
         for reference in sorted(facts[path][3]):
-            candidates = (reference, reference + ".ts", reference + ".tsx", reference + "/index.tsx")
+            candidates = module_candidates(reference)
             if any(name.removeprefix("frontend/src/").casefold() in PROTECTED for name in candidates):
                 continue
             if any(_business_path("/" + name, kind) for name in candidates for kind in (API, PAGE, SHARED)):

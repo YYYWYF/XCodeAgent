@@ -48,6 +48,8 @@ Linux/UOS 桌面客户端与用户前后端工程启动兼容由 `Frontend/src/m
 
 ## 前端详细设计
 
+`services/frontend_design_reuse.py` 在设计编译时结合现有导入、模块索引和真实导出检查遗漏的公共依赖，沿原设计重试流程反馈。没有实施任务且全部文件为 `reuse` 的公共模块须先通过源码验收。平台把文件摘要和 API 归属写入直接消费者的 `shared_dependencies[].source_proof`，纳入切片摘要。开发和业务验收复核源码，开发只授权直接依赖的只读路径。有实施任务的模块仍须满足原任务依赖和完成条件。
+
 前端详细设计 Markdown 展示文件、可选依赖、技术决策、状态流和工程验收，公共模块对外接口列在 `Contract`。页面只在 `Dependencies` 列出公共模块。`frontend_design_contracts.py` 从正式页面 API 集合扣除传递依赖中已由公共模块承接的 API，将其余 API 与直接共享依赖一起写入冻结切片。正式 API 路径与模型输入的 `apiDependencyPaths` 同源。冻结切片由原 DAG、Task Packet、文件授权及 Agent 消费，`frontend_design_verification.py` 用真实 TypeScript 源码核对可达性、引用与公开导出。
 
 `workspace/frontend_design_markdown.py` 接受中英文标题并统一渲染中文标题和表头，保留页面与模块标识、文件操作及隐藏的平台指纹。解析器接受外层围栏和明确的列序变化，合并同一依赖的重复行。省略依赖节表示空依赖。必需技术内容由编译器校验。`FrontendDesignPreview.tsx` 通过既有只读文件能力预览草稿或正式设计。`frontend_design_documents.py` 负责有界读取、摘要绑定和原子发布。回归见 `tests.test_frontend_design_markdown`、`tests.test_frontend_design_guidance` 和 `tests.test_frontend_design_references`。

@@ -189,7 +189,7 @@ def _design_read_paths(
     design: dict, task: dict, plan: dict, workspace: str,
 ) -> tuple[list[str], dict[tuple[str, str], list[str]]]:
     """核对已完成的直连模块和导出，同步提取已验证模块声明的 API 归属。"""
-    from app.services.frontend_design_verification import module_exports, read_design_source
+    from app.services.frontend_design_verification import module_exports, read_design_source, verified_shared_sources
 
     root = Path(workspace).resolve(strict=True)
     registry = plan.get("task_registry", {})
@@ -203,10 +203,15 @@ def _design_read_paths(
         provider = registry.get(task_id, {})
         provider_design = provider.get("frontend_design", {})
         exports = item["exports"]
-        if (task_id not in dependency_ids or provider.get("status") not in {"completed", "already_satisfied"}
+        if item.get("source_proof") and task_id not in registry:
+            verified_shared_sources(root, item)
+            paths = set(item["paths"])
+            provider_design = item["source_proof"]
+        elif (task_id not in dependency_ids or provider.get("status") not in {"completed", "already_satisfied"}
                 or task_kind(provider) != SHARED or provider_design.get("exports") != exports):
             raise ValueError(f"当前任务缺少已完成的公共模块依赖：{item['module_id']}。")
-        paths = {file["path"] for file in provider_design["files"]}
+        else:
+            paths = {file["path"] for file in provider_design["files"]}
         if paths != set(item["paths"]):
             raise ValueError(f"公共模块 {item['module_id']} 的精确文件范围已变化。")
         for export in exports:
