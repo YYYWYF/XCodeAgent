@@ -16,6 +16,7 @@ from app.services.run_workers import run_worker
 from app.services.small_task import execute_small_task_batch
 from app.services.small_task_scope import small_task_preflight
 
+MAX_REPAIRS = 2
 SOURCE = "feature_verification.small_task"
 
 
@@ -79,12 +80,15 @@ def _repair_inputs(root: Path, report: Report) -> tuple[list[str], dict]:
 def repair_missing_features(
     root: Path, state: dict, report: Report, context: str, publish: Callable, changes: list[dict],
 ) -> RepairDecision:
-    """每轮按最新验收证据重新授权，无法确认范围或需要修改契约时交还用户。"""
+    """改动后全页复验。判断冲突时只复核一次，不允许因争议重复改写。"""
     missing = [row for row in report.rows if row.status == "failed"]
     if report.ready():
         report.repairNote = ""
         return RepairDecision()
     if not missing or report.repairNote:
+        return RepairDecision()
+    if report.repairRound >= MAX_REPAIRS:
+        report.repairNote = "已自动修复 2 轮，仍有未通过项，请核对。"
         return RepairDecision()
     try:
         paths, contract = _repair_inputs(root, report)
@@ -127,13 +131,15 @@ def repair_missing_features(
         elif status == "requires_user_confirmation":
             report.repairNote = "修复需要本页授权外的文件，请核对修改范围。"
         elif not batch["codeChangeSets"] and (
-            status in {"completed", "already_satisfied"}
-            or result.get("failureCode") in {"invalid_agent_output", "no_code_changes"}
+            status == "already_satisfied" or result.get("failureCode") == "invalid_agent_output"
         ):
-            # 无差异也不能凭模型自述通过。重新取证，只有再次确认缺漏才允许继续修复。
+            # 不从自由文本猜测是否已经实现。没有差异时允许一次只读复核，仍有争议则停。
+            report.repairNote = "本轮未改动源码，整页复验后仍有疑问，请核对。"
             return RepairDecision(recheck=True)
         elif status not in {"completed", "already_satisfied"}:
             report.repairNote = "自动修复未完成，请核对后重试。"
+        elif not batch["codeChangeSets"]:
+            report.repairNote = "本轮没有产生源码变更，保留原验收结论。"
         if not batch["codeChangeSets"]:
             return RepairDecision()
         if status in {"requires_workflow", "requires_user_confirmation"}:

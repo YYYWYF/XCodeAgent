@@ -252,9 +252,6 @@ def execute_small_task_batch(
         ]
         if result["status"] == "completed" and not task_files and not result["alreadySatisfied"]:
             result["status"] = "failed"
-            # 功能验收凭真实源码复验，保留其他修复入口的原有失败协议。
-            if source == "feature_verification.small_task":
-                result["failureCode"] = "no_code_changes"
             result["failureReason"] = "Agent 报告完成，但授权范围内没有实际代码差异。"
         if unauthorized and (
             is_restricted_integration_task(source, task.get("owner"))

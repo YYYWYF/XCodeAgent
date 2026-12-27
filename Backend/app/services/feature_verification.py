@@ -60,7 +60,7 @@ class Report(BaseModel):
     criterionBuilds: dict[str, dict[str, str]]
     rows: list[Check] = Field(min_length=1)
     elapsedMs: int = Field(default=0, ge=0)
-    repairRound: int = Field(default=0, ge=0)
+    repairRound: int = Field(default=0, ge=0, le=2)
     repairNote: str = ""
     pendingFinalization: bool = False
     reviewIds: frozenset[str] = frozenset()

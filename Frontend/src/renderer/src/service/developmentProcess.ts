@@ -179,8 +179,7 @@ function receiveProcessFrame(runId: string, value: unknown, checks?: Integration
   snapshots.set(key, { runId, nodeName, attempt,
     planningPhase: nodeName === 'prepare_build_tasks' ? planningPhase : undefined,
     verification: checklist ? { rows: checklist,
-      repairRound: typeof frame.repairRound === 'number' && Number.isSafeInteger(frame.repairRound)
-        && frame.repairRound > 0 ? frame.repairRound : 0,
+      repairRound: frame.repairRound === 1 || frame.repairRound === 2 ? frame.repairRound : 0,
       startedAt: previous?.verification?.startedAt ??
       Date.now() - (typeof frame.elapsedMs === 'number' ? frame.elapsedMs : 0) } : undefined,
     stage: verifying ? 'feature_verification' : nodeName.startsWith('unit_test') ? 'unit_test' : nodeName === 'build' ? 'build' : 'planning',

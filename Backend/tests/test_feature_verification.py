@@ -114,13 +114,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
 
     def test_incomplete_evidence_and_cancellation(self):
         """越界证据、越界序号、空结果或停止，一律不能产生验收通过。"""
-        self.model.invoke.side_effect = (
-            [read(), submit(ref="E1:1-2"), submit(index=2)] + [AIMessage(content="成功")] * 12
-            + [call("submit_verification", results=[{
-                "index": 1, "status": "inconclusive", "reason": "E1:1-2 超出已读范围", "evidence": [],
-                "guidance": {"title": "核对排序", "items": [{"label": "顺序", "text": "请在列表核对排序。"}]},
-            }])]
-        )
+        self.model.invoke.side_effect = [read(), submit(ref="E1:1-2"), submit(index=2)] + [AIMessage(content="成功")] * 12
         self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
         self.assertEqual(self.fixture.overview()["flow"]["status"], "blocked")
         row = current_report(self.root, "orders").rows[0]
@@ -200,8 +194,8 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         self.file.write_bytes(self.file.read_bytes() + b"\n// repaired\n")
         return '{"status":"completed","summary":"已更新实现"}'
 
-    def test_third_repair_still_requires_whole_page_verification(self):
-        """第二轮后仍有缺漏时继续修复，每轮只处理已确认的缺漏并重新验收整页。"""
+    def test_two_round_budget_is_for_whole_page(self):
+        """首轮补一项后发现原通过项退化，第二轮只修退化项，之后仍未通过则停止。"""
         self.allow_page_repair()
         product = self.fixture.product.replace("最新订单排在首位。", "最新订单排在首位。\n- `count` 显示数量。")
         persist_prd(self.fixture.meta, compile_prd(product, confirmed=True), promote=True)
@@ -210,18 +204,18 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
             read(), submit("missing"), submit(index=2), read(), submit("missing"),
             read(), submit(), submit("missing", index=2), read(2), submit("missing", index=2),
             read(), submit(), submit("missing", index=2), read(2), submit("missing", index=2),
-            read(), submit(), submit(index=2),
         ]
         result = feature_verification(self.state)
         report = current_report(self.root, "orders")
-        self.assertEqual(result["status"], "completed")
-        self.assertEqual(self.model.invoke.call_count, 18)
-        self.assertEqual(len(result["code_change_sets"]), 3)
-        self.assertEqual(report.repairRound, 3)
-        self.assertTrue(report.ready())
+        self.assertEqual(result["status"], "requires_user_input")
+        self.assertEqual(self.model.invoke.call_count, 15)
+        self.assertEqual(len(result["code_change_sets"]), 2)
+        self.assertEqual(report.repairRound, 2)
+        self.assertIn("2 轮", report.repairNote)
+        self.assertFalse(report.ready())
         packets = [call.kwargs["packet"] for call in self.repair.call_args_list]
         self.assertEqual([[r["id"] for r in p["businessAcceptanceChecks"]] for p in packets],
-                         [["browse.sorted"], ["browse.count"], ["browse.count"]])
+                         [["browse.sorted"], ["browse.count"]])
         self.assertEqual(packets[0]["allowedPaths"], ["frontend/src/pages/Orders/index.tsx"])
         self.assertIn("technical", packets[0]["confirmedContext"])
         self.assertEqual(packets[1]["businessAcceptanceChecks"][0]["text"], "显示数量。")
@@ -230,7 +224,7 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
         """虚报完成不会通过，有真实差异也必须生成新的整页证据。"""
         self.allow_page_repair()
         self.repair.return_value = '{"status":"completed","summary":"完成"}'
-        self.model.invoke.side_effect = [read(), submit("missing")] * 2 + [read(), submit("needs_runtime")]
+        self.model.invoke.side_effect = [read(), submit("missing")] * 2
         self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
         before = current_report(self.root, "orders")
         self.assertFalse(before.ready())
@@ -272,16 +266,15 @@ class FeatureVerificationTests(VerificationFixture, IsolatedAsyncioTestCase):
                 self.assertTrue(report.repairNote)
                 self.assertFalse(report.ready())
 
-    def test_disagreement_rechecks_before_each_repair(self):
-        """修复方判断已满足时，复验仍确认缺漏才会再次授权，停止后不再写入。"""
+    def test_disagreement_only_triggers_one_read_only_recheck(self):
+        """修复方判断已满足仍须重新读取整页，双方继续冲突时不能反复写入。"""
         self.allow_page_repair()
         self.repair.return_value = '{"status":"already_satisfied","summary":"已有实现"}'
-        self.model.invoke.side_effect = [read(), submit("missing")] * 4 + [RunCancelledError("停止")]
-        with self.assertRaises(RunCancelledError):
-            feature_verification(self.state)
-        self.assertEqual(self.repair.call_count, 2)
-        self.assertEqual(self.model.invoke.call_count, 9)
-        self.assertFalse(current_report(self.root, "orders").complete())
+        self.model.invoke.side_effect = [read(), submit("missing")] * 4
+        self.assertEqual(feature_verification(self.state)["status"], "requires_user_input")
+        self.repair.assert_called_once()
+        self.assertEqual(self.model.invoke.call_count, 8)
+        self.assertFalse(current_report(self.root, "orders").ready())
 
     def test_mixed_findings_only_send_confirmed_missing_items(self):
         """同一页面只有明确缺失的项可以要求写代码，待验证项经整页复核后仍需人工判断。"""

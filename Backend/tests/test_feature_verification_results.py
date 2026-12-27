@@ -1,8 +1,9 @@
-"""核验逐条接收、持续纠正和真实执行故障的分界。"""
+"""核验逐条接收、限次纠正和真实执行故障的分界。"""
 
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from app.agents.feature_verification import read_source, submit_verification
 from app.graph.nodes.feature_verification import feature_verification
 from app.services.feature_verification import current_report
 from app.services.page_development_request import page_development_inputs
@@ -177,33 +178,41 @@ class VerificationResultsTests(VerificationFixture, TestCase):
         self.assertEqual([row.status for row in rows], ["passed"] * 3 + ["review"])
         self.repair.assert_not_called()
 
-    def test_can_correct_and_read_after_fifteen_turns(self):
-        """取证和提交一直可用，不接受未读取的证据。"""
-        self.model.invoke.side_effect = [read()] * 12 + [submit(ref="E13:1")] * 4 + [read(), submit(ref="E13:1")]
-        self.assertEqual(feature_verification(self.state)["status"], "completed")
-        self.assertEqual(self.model.invoke.call_count, 18)
-        messages = self.model.invoke.call_args.args[0]
+    def test_reserved_turns_only_allow_submissions(self):
+        """前十二轮全部取证后仍有三次机会，提交阶段即使收到读取调用也不能扩大可用证据。"""
+        inspect, submit_only = Mock(), Mock()
+        inspect.invoke.side_effect = [read()] * 12
+        submit_only.invoke.side_effect = [read(), submit(ref="E13:1"), submit(ref="E12:1")]
+        with patch("app.agents.feature_verification.create_chat_model") as client:
+            bind = client.return_value.bind_tools
+            bind.side_effect = [inspect, submit_only]
+            self.assertEqual(feature_verification(self.state)["status"], "completed")
+        self.assertEqual([args.args[0] for args in bind.call_args_list],
+                         [[read_source, submit_verification], [submit_verification]])
+        self.assertEqual((inspect.invoke.call_count, submit_only.invoke.call_count), (12, 3))
+        messages = submit_only.invoke.call_args.args[0]
         self.assertTrue(any("E13 不在本批" in m.content for m in messages if m.type == "tool"))
 
-    def test_unresolved_item_can_report_insufficient_evidence_and_run_next_batch(self):
-        """越界后模型明确报告证据不足，完整保存前七项并继续第九项。"""
+    def test_exhaustion_only_moves_unresolved_item_to_review_and_runs_next_batch(self):
+        """重现八项中仅第八项多次越界，完整保存前七项并继续第九项。"""
         self.allow_page_repair()
         self.add_checks(9)
         batch = [finding(i, "E1:1") for i in range(1, 8)] + [finding(8, "E1:72-75", status="missing")]
         self.model.invoke.side_effect = (
             [read()] * 9 + [call("submit_verification", results=batch)] * 6
-            + [call("submit_verification", results=[finding(8, status="inconclusive")]),
-               call("read_source", checking=[9], windows=[{"file": 1, "start": 1, "end": 5}]), submit(index=9)]
+            + [call("read_source", checking=[9], windows=[{"file": 1, "start": 1, "end": 5}]), submit(index=9),
+               call("submit_guidance", results=[{"index": 8, "guidance": {
+                   "title": "需要第八项的有效证据", "items": [{"label": "证据", "text": "核对实际实现所在行。"}]}}])]
         )
         result = feature_verification(self.state)
         self.assertEqual(result["clarification"]["mode"], "feature_verification_review")
         self.assertEqual(self.model.invoke.call_count, 18)
-        self.assertIn("browse.check9", self.model.invoke.call_args.args[0][1].content)
+        self.assertIn("browse.check8", self.model.invoke.call_args.args[0][1].content)
         report = current_report(self.root, "orders")
         self.assertTrue(report.complete())
         self.assertFalse(report.ready())
         self.assertEqual([r.status for r in report.rows], ["passed"] * 7 + ["review", "passed"])
-        self.assertIn("第 8 项", report.rows[7].detail)
+        self.assertIn("E1:72-75", report.rows[7].detail)
         self.assertEqual(report.rows[7].evidence, [])
         self.assertEqual(self.fixture.overview()["flow"]["status"], "blocked")
         self.repair.assert_not_called()

@@ -19,6 +19,8 @@ from app.services.run_workers import is_run_cancelled_error, run_worker
 from app.workspace.workspace import ReadFileRequest, read_file
 
 MAX_SOURCE_FILES = 600
+INSPECTION_ROUNDS = 12
+SUBMISSION_ROUNDS = 3
 
 
 class VerificationExecutionError(RuntimeError):
@@ -155,7 +157,7 @@ def _inspect(
 def verify_features(
     root: Path, report: Report, publish: Callable, context: str, *, review_ids: frozenset[str] = frozenset(),
 ) -> None:
-    """每批持续开放取证和提交工具，直至全部条目给出有效结论或用户停止。"""
+    """每批先开放源码和提交工具，再给未完成的条目预留独立的提交与纠正轮次。"""
     # 续验只发送未完成项，保留整页序号，避免提交和源码取证指向其他条目。
     remaining = [(i, row) for i, row in enumerate(report.rows, 1) if row.status == "pending"]
     if not remaining and not any(row.needsReview or needs_guidance(row) for row in report.rows):
@@ -169,6 +171,7 @@ def verify_features(
     try:
         model = create_chat_model(Settings.from_env(), max_tokens_override=4608, max_retries_override=0)
         inspect_model = model.bind_tools([read_source, submit_verification])
+        submit_model = model.bind_tools([submit_verification])
     except Exception as error:
         if is_run_cancelled_error(error):
             raise
@@ -188,19 +191,19 @@ def verify_features(
     catalog = "\n".join(f"{n} {name}" for n, name in enumerate(paths, 1))
     if limited:
         catalog += "\n目录已裁剪，未列出的依赖不能据此判为缺失。"
-    _batches(root, report, publish, context, review_ids, remaining, paths, catalog, limited, inspect_model,
+    _batches(root, report, publish, context, review_ids, remaining, paths, catalog, limited, inspect_model, submit_model,
              system_prompt=system_prompt)
     # 独立上下文不携带初审答案或引用编号。中断后仅重做尚未完成的复核。
     disputed = [(i, Check(id=row.id, title=row.title)) for i, row in enumerate(report.rows, 1) if row.needsReview]
     if disputed:
         _batches(root, report, publish, context, review_ids, disputed, paths, catalog, limited,
-                 inspect_model, system_prompt=system_prompt, second=True)
+                 inspect_model, submit_model, system_prompt=system_prompt, second=True)
     complete_guidance(model, report, context, publish)
 
 
 def _batches(root: Path, report: Report, publish: Callable, context: str, review_ids: frozenset[str],
              remaining: list[tuple[int, Check]], paths: list[str], catalog: str, limited: bool,
-             inspect_model, *, system_prompt: str = SYSTEM, second: bool = False) -> None:
+             inspect_model, submit_model, *, system_prompt: str = SYSTEM, second: bool = False) -> None:
     """每批使用独立消息和证据编号，复核完成后逐项合并。"""
     prompt = system_prompt + ("\n本轮为独立复核。优先查找反例和其他实现，重新核实原文、直接原因与调用链。" if second else "")
     for start in range(0, len(remaining), 8):
@@ -208,40 +211,56 @@ def _batches(root: Path, report: Report, publish: Callable, context: str, review
         batch = pending.copy()
         checks = {key: [row.id, row.title, list(report.criterionBuilds[row.id])] for key, row in pending.items()}
         refs: dict[str, Evidence] = {}
+        problems: dict[int, str] = {}
         from app.services.retry_guidance import retry_guidance_prompt
         messages = [SystemMessage(content=prompt), HumanMessage(content=(
             f"页面与职责\n{context}\n验收序号、标识、原文与依赖页面\n{json.dumps(checks, ensure_ascii=False)}"
             f"\n源码编号\n{catalog}" + retry_guidance_prompt(target="feature_verification")))]
-        while pending:
+        for turn in range(INSPECTION_ROUNDS + SUBMISSION_ROUNDS):
+            submit_only = turn >= INSPECTION_ROUNDS
+            if turn == INSPECTION_ROUNDS:
+                messages.append(HumanMessage(content=(
+                    f"源码检查已结束，仅剩 {SUBMISSION_ROUNDS} 轮提交和纠正机会。"
+                    f"请用 submit_verification 提交剩余序号 {list(pending)}。证据不足时用 inconclusive。")))
             with run_worker():
                 try:
-                    response = inspect_model.invoke(messages)
+                    response = (submit_model if submit_only else inspect_model).invoke(messages)
                 except Exception as error:
                     if is_run_cancelled_error(error):
                         raise
                     raise VerificationExecutionError("验收模型调用失败，请检查模型服务和连接后重试。") from error
             if not response.tool_calls:
                 # 纯文本与无法解析的工具调用均没有可采信的结论，不把正文当作通过凭据。
-                # 连续无效回复只保留一条纠正提示，避免重复内容挤掉有效证据。
-                if len(messages) == 2 or not isinstance(messages[-1], HumanMessage):
-                    messages.append(HumanMessage(content=(
-                        f"请读取必要源码或用 submit_verification 提交剩余序号 {list(pending)}，证据不足时用 inconclusive。")))
+                messages.append(HumanMessage(content=(
+                    f"未收到有效的工具调用，请用 submit_verification 提交剩余序号 {list(pending)}。")))
                 continue
             messages.append(response)
             for call in response.tool_calls:
                 with run_worker():
                     if call["name"] == "submit_verification":
                         before = set(pending)
-                        answer = accept_findings(call["args"], pending, refs, limited, review_ids)
+                        answer = accept_findings(call["args"], pending, refs, limited, review_ids, problems)
                         for index in before - pending.keys():
                             check = batch[index]
                             guard_finding(root, report, check)
                             if second:
                                 reconcile(report.rows[index - 1], check)
                         publish(record=len(pending) < len(before))
+                    elif submit_only:
+                        answer = f"源码检查已结束，只能提交剩余序号 {list(pending)}。"
                     elif call["name"] == "read_source":
                         answer = _inspect(call["args"], root, paths, report, refs, pending)
                         publish()
                     else:
                         answer = "只可读取源码或提交验收结论。"
                     messages.append(ToolMessage(content=answer, tool_call_id=call["id"]))
+            if not pending:
+                break
+        if pending:
+            # 只转交未决条目，后续批次继续执行。待验证项没有自动修复权限。
+            for index, row in pending.items():
+                reason = problems.get(index, "模型未在规定轮次内提交有效结论。")
+                row.status, row.detail, row.evidence = "review", reason, []
+                if second:
+                    reconcile(report.rows[index - 1], row)
+            publish(record=True)
