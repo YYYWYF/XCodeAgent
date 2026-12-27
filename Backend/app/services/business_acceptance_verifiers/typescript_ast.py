@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Any
 
 from tree_sitter_language_pack import get_parser
@@ -32,6 +33,7 @@ class TypeScriptCall:
     argument_bindings: list[dict[str, Any]] = field(default_factory=list)
     url: dict[str, Any] = field(default_factory=dict)
     object_shadowed: bool = False
+    result_shape: dict[str, Any] | None = None
 
 
 @dataclass
@@ -47,6 +49,7 @@ class TypeScriptFunction:
     response_shape: dict[str, Any] | None = None
     calls: list[TypeScriptCall] = field(default_factory=list)
     parameters: list[dict[str, Any]] = field(default_factory=list)
+    source_digest: str = ""
 
 
 @dataclass
@@ -279,11 +282,12 @@ def _local_functions(
             request_shape=first.get("shape"),
             response_shape=response_shape,
             calls=_function_calls(
-                function_node, item.source, string_constants,
+                function_node, item.source, string_constants, declarations,
                 url_constants=static_url_constants(item.root, function_node, item.source),
                 encoding_shadowed=encoding_shadowed,
             ),
             parameters=parameters,
+            source_digest=sha256(function_node.text).hexdigest(),
         )
     return result
 
@@ -309,6 +313,7 @@ def _function_calls(
     node: Any,
     source: bytes,
     string_constants: dict[str, str],
+    declarations: dict,
     *, url_constants: dict[str, str], encoding_shadowed: bool = False,
 ) -> list[TypeScriptCall]:
     """提取函数体内的调用对象、method、参数和静态路径。"""
@@ -339,6 +344,8 @@ def _function_calls(
         if encoding_shadowed and any(binding["expression"].get("kind") == "encoded"
                                      for binding in url.get("bindings", [])):
             url = {"supported": False}
+        generics = call.child_by_field_name("type_arguments")
+        result_type = generics.named_children[0] if generics and generics.named_children else None
         calls.append(
             TypeScriptCall(
                 callee=_node_text(function, source),
@@ -349,6 +356,7 @@ def _function_calls(
                 argument_bindings=[expression(argument, source) for argument in argument_nodes],
                 url=url,
                 object_shadowed=object_name.partition(".")[0] in local_names,
+                result_shape=_type_shape(result_type, source, declarations, set()),
             )
         )
     return calls

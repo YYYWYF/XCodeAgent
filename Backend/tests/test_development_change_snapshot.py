@@ -210,6 +210,25 @@ class DevelopmentChangeSnapshotTests(unittest.TestCase):
         self.assertEqual(self._snapshot(plan, product)["pages"]["orders"], "unchanged")
         _write(self.workspace, path, imports + "function unused(){const r=useRequest(query)} export default ()=>null")
         self.assertIn("page:orders", self._snapshot(plan, product)["pendingChecks"])
+        for callback in ("()=>keyword ? query() : Promise.resolve([])",
+                         "async ()=>{if(!keyword) return []; return query()}",
+                         "()=>enabled && query()", "()=>({refresh:()=>query()})",
+                         "()=>{const load=()=>query();return []}"):
+            with self.subTest(callback=callback):
+                _write(self.workspace, path, imports + source.replace("OPTIONS", "{}").replace("()=>query()", callback))
+                self.assertIn("page:orders", self._snapshot(plan, product)["pendingChecks"])
+        for callback in ("query", "async ()=>({rows:await query()})", "async ()=>{const rows=await query();return rows}"):
+            with self.subTest(callback=callback):
+                _write(self.workspace, path, imports + source.replace("OPTIONS", "{}").replace("()=>query()", callback))
+                self.assertEqual(self._snapshot(plan, product)["pages"]["orders"], "unchanged")
+        for body, status in (("return query()", "unchanged"), ("if(!ready) return []; return query()", "modified")):
+            _write(self.workspace, path, imports + "export default function Screen(){const load=async()=>{" + body
+                   + "};const r=useRequest(load);return r.data}")
+            self.assertEqual(self._snapshot(plan, product)["pages"]["orders"], status)
+        # 真实调用不能证明额外的触发语义也已实现。
+        _write(self.workspace, path, imports + source.replace("OPTIONS", "{}"))
+        row["trigger"] = "每次保存成功后刷新列表"
+        self.assertIn("page:orders", self._snapshot(plan, product)["pendingChecks"])
 
     def test_removed_records_are_retained_for_development_cleanup(self) -> None:
         """最终目录省略旧目标时快照仍保留删除目标；新增目标不被旧审阅标记禁用。"""

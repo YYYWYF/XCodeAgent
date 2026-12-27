@@ -20,7 +20,7 @@ from app.agents.database.generator import generate_database_with_deep_agent
 from app.agents.data_source.generator import generate_data_sources_with_deep_agent
 from app.agents.frontend.generator import generate_frontend_with_deep_agent
 from app.agents.frontend.task_packet import API, SERVICE as FRONTEND_TEMPLATE_SERVICE, task_kind
-from app.services.frontend_api_preservation import verification_task
+from app.services.frontend_api_preservation import ApiBaselineError, verification_task
 from app.domain.models import (
     BuildTaskExecutionContractError,
     resolve_build_task_execution_contract,
@@ -622,8 +622,10 @@ def _execute_owner_tasks(
                 else set()
             )
             # 在调用 Agent 之前固定已有导出，只给独立验收使用，不污染正式计划及模型上下文。
+            api_recovery: dict[str, str] = {}
             verification_tasks = [
-                verification_task(task, workspace, FRONTEND_TEMPLATE_SERVICE[1:])
+                verification_task(task, workspace, FRONTEND_TEMPLATE_SERVICE[1:],
+                                  state.get("build_results", []), api_recovery)
                 if owner == "frontend" and workspace and task_kind(task) == API else task
                 for task in owner_tasks
             ]
@@ -635,6 +637,7 @@ def _execute_owner_tasks(
                     project_plan=state["project_plan"],
                     build_task_plan=state["build_task_plan"],
                     tasks=owner_tasks,
+                    **({"api_recovery": api_recovery} if api_recovery else {}),
                     workspace=workspace,
                     selected_skill_names=state.get("selected_skill_names"),
                     **(
@@ -663,6 +666,12 @@ def _execute_owner_tasks(
                         captured.code_change_set, owner_tasks, source_tool=source_tool,
                         mutation_paths=mutation_paths)
                 raise captured.error
+    except ApiBaselineError as exc:
+        return normalize_task_results(dispatched_tasks=owner_tasks, raw_results=[
+            {"task_id": task["id"], "status": "failed", "failure_category": "business_acceptance_blocked",
+             "failure_reason": str(exc), "acceptance_status": {"business": "blocked"}}
+            for task in owner_tasks
+        ]), None
     except Exception as exc:
         if is_run_cancelled_error(exc):
             return [], None

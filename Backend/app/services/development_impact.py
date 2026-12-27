@@ -87,9 +87,7 @@ def comparison_inputs(workspace, technical, products, *, previous=False):
         refs = dict(page.get("references") or {})
         dependencies = {eid: public.get(eid, {}) for eid in page_dependencies(refs)}
         rows = refs.pop("endpoint_dependencies", [])
-        bound = page_dependencies(refs)
         notes = {row["endpoint_id"]: {"initial": row.get("required_for_initial_load", False),
-                                       "bound": row["endpoint_id"] in bound,
                                        "text": _digest([row.get("usage"), row.get("trigger")])} for row in rows}
         refs["endpoint_dependencies"] = [{k: v for k, v in row.items()
                                          if k not in {"required_for_initial_load", "usage", "trigger"}} for row in rows]
@@ -137,8 +135,8 @@ def compare_target(key, before, after, covers):
         groups = after["dependencies"][eid]
         if old and old["initial"] and not note["initial"]:
             return "modified", ""
-        # 非首屏调用须有保持不变的动作或步骤绑定，只有同名函数调用不能证明触发要求。
-        if (len(groups) != 1 or (not note["initial"] and not note["bound"])
-                or not covers(key.removeprefix("page:"), next(iter(groups)), eid, note["initial"])):
+        # 只有新增首屏要求能由自动请求证明。调用本身不能证明新的用途或触发语义。
+        if (not old or old["text"] != note["text"] or not note["initial"] or len(groups) != 1
+                or not covers(key.removeprefix("page:"), next(iter(groups)), eid)):
             return "modified", f"接口 {eid} 的调用要求有变化，无法从当前页面和客户端确认已满足。"
     return "unchanged", ""

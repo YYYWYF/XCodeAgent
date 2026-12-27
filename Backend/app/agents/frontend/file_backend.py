@@ -97,6 +97,9 @@ class FrontendScopedFilesystemBackend(AutoDedupFilesystemBackend):
 
     def write(self, file_path: str, content: str) -> WriteResult:
         """沿用受限创建权限；已有文件进入同描述符的比较和写入。"""
+        from app.agents.frontend.task_packet import API
+        from app.services.business_acceptance_verifiers.typescript_ast import TypeScriptAstError, _parse_source
+
         if _blocked_script_extension(file_path):
             return WriteResult(error=_blocked_script_error(file_path))
         path = self._resolve_path(file_path)
@@ -105,11 +108,20 @@ class FrontendScopedFilesystemBackend(AutoDedupFilesystemBackend):
             return WriteResult(error="该文件不在当前修复的授权范围内。")
         # API 创建始终排他执行，即使授权后目标被并发创建也不覆盖。
         if policy == "create_only" or self.scope.task_level or not path.exists():
+            api = self.scope.task_level and self.scope.current["kind"] == API
+            if api:
+                try:
+                    _parse_source(file_path, content)
+                except TypeScriptAstError:
+                    return WriteResult(error="API 模块有 TypeScript 语法错误，尚未创建文件。请修正后重新写入。")
             result = super().write(file_path, content) if policy == "create_only" else self._create(
                 file_path, path, content,
             )
             if not result.error:
-                self.scope.note_mutation(file_path, None, sha256(content.encode("utf-8")).hexdigest())
+                digest = sha256(content.encode("utf-8")).hexdigest()
+                if api and policy == "normal":
+                    self.scope.api_creation = {"path": file_path, "sha256": digest}
+                self.scope.note_mutation(file_path, None, digest)
                 self.scope.mutation_notice["before_version"] = ("absent",)
             return result
         result = self._update(file_path, path, content=content)
@@ -142,8 +154,11 @@ class FrontendScopedFilesystemBackend(AutoDedupFilesystemBackend):
         others = task["implementation_contract"]["allowed_existing_endpoints"]
         path = file_path.lstrip("/")
         try:
-            before = api_surface(path, original.decode("utf-8"), others, SERVICE[1:])
             after = api_surface(path, content, others, SERVICE[1:])
+            # 仅放行派发时已确认归属、此刻仍是相同字节的损坏版本。候选仍须通过解析。
+            if self.scope.api_recovery_digest and self.scope.api_recovery_digest == sha256(original).hexdigest():
+                return ""
+            before = api_surface(path, original.decode("utf-8"), others, SERVICE[1:])
         except ValueError:
             return "无法解析 API 模块以核对原有导出，请检查语法后重新提交完整修改。"
         return preservation_error(before, after)

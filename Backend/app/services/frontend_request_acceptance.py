@@ -106,7 +106,7 @@ def _runtime_imports(item) -> list[TypeScriptImport]:
     return result
 
 
-def _bindings(item, nodes: list):
+def _callback_bindings(item, nodes: list):
     """仅建立唯一的本地回调绑定，保守处理重名与解构变量。"""
     callbacks = {}
     repeated = set()
@@ -125,6 +125,12 @@ def _bindings(item, nodes: list):
         callbacks[symbol] = value
     for name in repeated:
         callbacks.pop(name, None)
+    return callbacks
+
+
+def _bindings(item, nodes: list):
+    """将唯一局部绑定用于请求引用关系追踪。"""
+    callbacks = _callback_bindings(item, nodes)
 
     def related(node: Any, symbols: set[str], visited: frozenset[str] = frozenset()) -> set:
         """沿函数值、调用目标和唯一局部绑定追踪具体业务引用。"""

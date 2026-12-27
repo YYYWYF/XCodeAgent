@@ -164,17 +164,40 @@ class FrontendApiExecutionTests(unittest.TestCase):
                          "allowed")
         self.assertFalse((self.root / "frontend/src/apis/other.ts").exists())
 
-    def test_invalid_ast_cannot_prove_routes(self):
-        """无法解析的 API 不能完成，保留 blocked 证据及真实变更。"""
-        result, changes, _ = self._run(_tool("write_file", "created", file_path=f"/{TARGET}",
+    def test_invalid_creation_rejected_before_write_and_can_retry(self):
+        """首次语法错误不落盘，仍能在原任务范围内排他创建。"""
+        result, changes, _ = self._run(_tool("write_file", "broken", file_path=f"/{TARGET}",
                                              content="export function malformed( {"))
         self.assertEqual(result["status"], "failed")
-        self.assertEqual(result["acceptance_status"]["business"], "blocked")
-        self.assertEqual(result["failure_category"], "business_acceptance_blocked")
-        self.assertEqual(result["business_acceptance_evidence"][0]["status"], "blocked")
-        self.assertEqual(result["business_acceptance_evidence"][0]["facts"]["reason_code"],
-                         "verifier_unsupported_syntax")
-        self.assertEqual(changes["files"][0]["changeType"], "added")
+        self.assertFalse((self.root / TARGET).exists())
+        self.assertFalse(changes)
+        self.assertNotIn("api_creation", result)
+        result, _, _ = self._run(_tool("write_file", "correct", file_path=f"/{TARGET}", content=VALID_SOURCE))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["api_creation"]["path"], f"/{TARGET}")
+
+    def test_invalid_existing_file_requires_matching_exclusive_creation(self):
+        """错误源码只允许有同任务、同路径、同内容的失败创建回执时编辑。"""
+        from hashlib import sha256
+
+        broken = "export function malformed( {\r\n"
+        path = self.root / TARGET
+        path.write_bytes(broken.encode())
+        receipt = {"path": f"/{TARGET}", "sha256": sha256(path.read_bytes()).hexdigest()}
+        prior = {"task_id": self.task["id"], "status": "failed", "api_creation": receipt}
+        for item in ({}, {**prior, "task_id": "different"}, {**prior, "status": "completed"},
+                     {**prior, "api_creation": {**receipt, "sha256": "stale"}},
+                     {**prior, "api_creation": {**receipt, "path": "/other.ts"}}):
+            self.state["build_results"] = [item]
+            with patch("app.graph.subgraphs.build.generate_frontend_with_deep_agent") as runner:
+                results, _ = _execute_owner_tasks(self.state, "frontend", [self.task])
+            runner.assert_not_called()
+            self.assertEqual(results[0]["failure_category"], "business_acceptance_blocked")
+            self.assertEqual(path.read_bytes(), broken.encode())
+        self.state["build_results"] = [prior]
+        result, _, _ = self._run(_tool("edit_file", "fix", file_path=f"/{TARGET}",
+                                       old_string=broken, new_string=VALID_SOURCE))
+        self.assertEqual(result["status"], "completed", result)
 
     def test_written_file_wrong_route_requires_repair(self):
         """即使自检关闭，真实错误路径也要进入 Repair。"""
@@ -306,6 +329,22 @@ class FrontendApiExecutionTests(unittest.TestCase):
         self.assertEqual(result["scheduler_decision"]["action"], "repair")
         self.assertIn("submit (POST /orders)", result["failure_reason"])
         self.assertNotIn("preserve_api", self.task["business_acceptance_checks"][0]["expected"])
+
+    def test_other_endpoint_payload_protected_at_write_and_acceptance(self):
+        """保留路由但清空请求体，工具和独立验收都应拦截，等价形参改名允许通过。"""
+        self.task, self.state = _fixture(self.root, shared=True)
+        original = VALID_SOURCE + "export function submit(data: OrderRequest){return service.post('/orders', data)}"
+        path = _create_file(self.root, TARGET, original)
+        renamed = original.replace("data", "payload")
+        damaged = original.replace("'/orders', data", "'/orders', {}")
+        result, _, _ = self._run(
+            _tool("edit_file", "bad", file_path=f"/{TARGET}", old_string=original, new_string=damaged),
+            _tool("edit_file", "good", file_path=f"/{TARGET}", old_string=original, new_string=renamed))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(path.read_text(), renamed)
+        result, _, _ = self._run(status="already_satisfied", after_agent=lambda: path.write_text(damaged))
+        self.assertEqual(result["scheduler_decision"]["action"], "repair")
+        self.assertIn("submit (POST /orders)", result["failure_reason"])
 
     def test_absent_other_endpoint_is_not_an_obligation(self):
         """同组尚未实现的接口不会被强制加入当前任务。"""

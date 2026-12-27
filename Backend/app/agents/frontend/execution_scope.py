@@ -90,6 +90,8 @@ class FrontendTaskExecutionScope:
         self.revisions: dict[tuple[int, str], deque] = {}
         self.revert_warned: set[tuple[int, str]] = set()
         self.mutation_notice: dict | None = None
+        self.api_creation: dict[str, str] | None = None
+        self.api_recovery_digest: str | None = None
         self.graph_queries: set[str] = set()
         self.lock = RLock()
         self.async_lock = asyncio.Lock()

@@ -13,6 +13,30 @@ BODY = {"type": "object", "properties": {"name": {"type": "string", "required": 
 class FrontendApiContractBindingsTests(unittest.TestCase):
     """覆盖路径编码、多形参和请求位置的正反例。"""
 
+    def test_existing_call_compares_real_binding_and_signature(self):
+        """比较范围外调用的实际入参、来源、路径、请求头和响应，不要求历史代码重新符合新契约。"""
+        from app.services.frontend_api_preservation import api_surface, preservation_error
+
+        def surface(source):
+            """用真实模板调用提取签名和请求证据。"""
+            return api_surface("frontend/src/apis/relations.ts", "import svc from '../service';\n" + source,
+                               [{"method": "PUT", "path": PATH}], "frontend/src/service.ts")
+
+        source = """interface Response { ok: boolean }
+        export function save(id: string, first: string, second: string) {
+          return svc.put<Response>(`/api/mentor-employee-relations/${id}`, {name:first},
+            {params:{filter:second}, headers:{token:first}});
+        }"""
+        before = surface(source)
+        self.assertTrue(before["routes"])
+        self.assertFalse(preservation_error(before, surface(source.replace("first", "input"))))
+        for old, new in (("name:first", "name:second"), ("token:first", "token:second"),
+                         ("filter:second", "filter:first"), ("${id}", "${first}"),
+                         ("first: string", "first: number"), ("second: string", "second?: string"),
+                         ("ok: boolean", "ok: string"), ("<Response>", "<number>")):
+            with self.subTest(field=old):
+                self.assertIn("save", preservation_error(before, surface(source.replace(old, new))))
+
     def verify(self, source, *, method="PUT", body=True, parameters=None):
         """通过实际默认 service 导入和完整正式契约运行验收。"""
         endpoint = {

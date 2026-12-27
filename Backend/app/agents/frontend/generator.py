@@ -107,6 +107,7 @@ def generate_frontend_with_deep_agent(
     page_template: dict[str, Any] | None = None,
     ui_designs: dict[str, Any] | None = None,
     template_page_id: str | None = None,
+    api_recovery: dict[str, str] | None = None,
     on_tool_activity: ToolActivityCallback | None = None,
 ) -> list[dict[str, Any]]:
     """通过带技能白名单的 Frontend Deep Agent 执行已批准任务。"""
@@ -151,6 +152,8 @@ def generate_frontend_with_deep_agent(
         if not group:
             continue
         page_scope = group_scope if group_scope and not group_scope.task_level else None
+        if group_scope and api_recovery:
+            group_scope.api_recovery_digest = api_recovery.get(group[0]["id"])
         interrupted = False
         try:
             with group_scope.task_context() if group_scope else nullcontext():
@@ -189,6 +192,10 @@ def generate_frontend_with_deep_agent(
             invocation_result=None if page_scope else invocation_result,
         )
         for task, report in zip(group, reports, strict=True):
+            # 创建归属仅来自平台排他写入，不能采用模型自报的文件摘要。
+            report.pop("api_creation", None)
+            if group_scope and group_scope.api_creation:
+                report["api_creation"] = group_scope.api_creation
             if invocation_result and report["status"] == "failed":
                 report["failure_detail"] = {"execution": {
                     "current_step": invocation_result.current_step
