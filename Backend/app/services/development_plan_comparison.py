@@ -7,16 +7,19 @@ from typing import Any
 from app.services.api_schema_refs import body_type_name, normalize_local_schema_ref
 
 
-def plan_content(value: Any) -> Any:
+def plan_content(value: Any, field: str = "") -> Any:
     """去掉审阅标记和运行派生内容，并规范集合顺序，只比较正式业务内容。"""
 
     if isinstance(value, dict):
-        return {key: plan_content(child) for key, child in sorted(value.items())
+        return {key: plan_content(child, key) for key, child in sorted(value.items())
                 if key not in {"_change_status", "confirmation_status", "detail_design", "entity_detail_plans", "page_implementation_contracts"}}
     if isinstance(value, list):
         children = [plan_content(child) for child in value]
-        # 身份列表及纯值集合重排不改变开发要求。
-        return sorted(children, key=lambda child: json.dumps(child, sort_keys=True, ensure_ascii=False))
+        # 只有明确的集合允许重排，业务步骤、字段展示顺序及未知数组保留原顺序。
+        if field in {"fields", "parameters", "required", "enum", "error_codes", "entity_ids",
+                     "endpoint_dependencies", "action_implementations", "operationResourceKeys"}:
+            children.sort(key=lambda child: json.dumps(child, sort_keys=True, ensure_ascii=False))
+        return children
     return value
 
 
@@ -32,7 +35,7 @@ def _schema_content(value: Any) -> Any:
             continue
         if key in {"properties", "patternProperties", "$defs", "definitions"} and isinstance(child, dict):
             result[key] = {name: _schema_content(schema) for name, schema in child.items()}
-        elif key in {"items", "additionalProperties", "allOf", "oneOf", "anyOf", "not"}:
+        elif key in {"schema", "items", "additionalProperties", "allOf", "oneOf", "anyOf", "not"}:
             result[key] = _schema_content(child)
         else:
             result[key] = child
@@ -72,8 +75,10 @@ def endpoint_content(contract: dict[str, Any], endpoint: dict[str, Any]) -> Any:
     for key in ("request_schema_ref", "response_schema_ref"):
         if endpoint.get(key):
             add(body_type_name(normalize_local_schema_ref(endpoint[key], contract_id=contract_id)))
-    shell = {key: value for key, value in contract.items() if key not in {"endpoints", "schemas"}}
-    return plan_content({"contract": shell, "endpoint": endpoint, "schemas": referenced})
+    shell = {key: value for key, value in contract.items() if key not in {"endpoints", "schemas", "name"}}
+    definition = {k: v for k, v in endpoint.items() if k != "name"}
+    definition["parameters"] = _schema_content(endpoint.get("parameters", []))
+    return plan_content({"contract": shell, "endpoint": definition, "schemas": referenced})
 
 
 def page_dependencies(references: dict) -> set[str]:
@@ -93,38 +98,18 @@ def _digest(value: Any) -> str:
     return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def target_digests(technical: dict, product: dict, changes: dict) -> dict[str, str]:
-    """按本次已确认内容冻结开发输入，删除单独标识，防止沿用存活时的完成证据。"""
-    digests = {}
-    contracts = {item["id"]: item for item in technical.get("api_contracts", [])}
-    by_endpoint: dict[str, dict[str, str]] = {}
-    for contract_id, statuses in changes["endpoints"].items():
-        contract = contracts.get(contract_id, {})
-        endpoints = {item["id"]: item for item in contract.get("endpoints", [])}
-        for endpoint_id, status in statuses.items():
-            digest = "deleted" if status == "deleted" else _digest(endpoint_content(contract, endpoints[endpoint_id]))
-            digests[f"endpoint:{contract_id}:{endpoint_id}"] = digest
-            if status != "deleted":
-                by_endpoint.setdefault(endpoint_id, {})[contract_id] = digest
-
-    products = {item["pageId"]: item for item in product.get("pages", [])}
-    pages = {item["pageId"]: item for item in technical.get("pages", [])}
-    for page_id, status in changes["pages"].items():
-        key = f"page:{page_id}"
-        if status == "deleted":
-            digests[key] = "deleted"
-            continue
-        page = pages.get(page_id, {})
-        dependencies = page_dependencies(page.get("references") or {})
-        digests[key] = _digest({
-            "product": plan_content(products[page_id]), "technical": plan_content(page),
-            "dependencies": {name: by_endpoint.get(name) for name in dependencies},
-        })
-    return digests
+def target_digests(inputs: dict, changes: dict) -> dict[str, str]:
+    """正式删除目标仍单独绑定删除凭据，其他摘要使用实际开发输入。"""
+    targets = {f"page:{pid}": status for pid, status in changes["pages"].items()}
+    targets.update({f"endpoint:{cid}:{eid}": status for cid, group in changes["endpoints"].items()
+                    for eid, status in group.items()})
+    return {key: "deleted" if status == "deleted" else _digest(inputs[key]) for key, status in targets.items()}
 
 
-def apply_completed_plans(snapshot: dict, previous: dict, state, done: set[str]) -> dict:
+def apply_completed_plans(snapshot: dict, previous: dict, state, done: set[str], covers) -> dict:
     """仅在有真实完成记录时，按最后已开发的内容修正迭代标记。"""
+    from app.services.development_impact import compare_target
+
     completed = {}
     if state is None:
         return completed
@@ -135,15 +120,23 @@ def apply_completed_plans(snapshot: dict, previous: dict, state, done: set[str])
             return
         baseline = previous.get("completedPlans", {}).get(key)
         prior = previous.get("targetDigests", {}).get(key)
-        if prior and key in done:
-            baseline = {"digest": prior, "status": old[identity]}
+        # 兼容扩充没有发生重新开发，不能把它当作新的完成版本，否则撤回扩充会误报。
+        if (prior and key in done and key in previous.get("comparisonInputs", {})
+                and (not baseline or baseline["runId"] != progress.last_completed_run_id)):
+            baseline = {"digest": prior, "status": old[identity], "runId": progress.last_completed_run_id,
+                        "inputs": previous["comparisonInputs"][key]}
         if not baseline:
             return
-        completed[key] = baseline
-        if snapshot["targetDigests"][key] == baseline["digest"]:
-            statuses[identity] = baseline["status"]
-        elif statuses[identity] != "deleted":
-            statuses[identity] = "modified"
+        snapshot["pendingChecks"].pop(key, None)
+        matches = snapshot["targetDigests"][key] == baseline["digest"]
+        if statuses[identity] != "deleted":
+            if baseline["inputs"]:
+                status, reason = compare_target(key, baseline["inputs"], snapshot["comparisonInputs"][key], covers)
+                matches = status == "unchanged"
+                if reason:
+                    snapshot["pendingChecks"][key] = reason
+            statuses[identity] = baseline["status"] if matches else "modified"
+        completed[key] = {**baseline, "matches": matches}
 
     artifacts = state.development_artifacts
     for page_id in snapshot["pages"]:

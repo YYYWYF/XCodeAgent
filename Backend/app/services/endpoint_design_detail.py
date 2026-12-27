@@ -152,7 +152,11 @@ def save_endpoint_design(request: EndpointDesignSaveRequest) -> dict[str, Any]:
     """校验独立编辑器草稿、检查修订冲突并保存当前 Endpoint 映射。"""
 
     with BINDING_STATE_LOCK:
-        return _save_endpoint_design_locked(request)
+        result = _save_endpoint_design_locked(request)
+    # 映射可在技术规划确认后独立变更；释放绑定锁再按正式文档重算，不创建新修订。
+    from app.services.development_change_snapshot import refresh_mapping_impact
+    refresh_mapping_impact(Path(request.workspace_root).expanduser().resolve())
+    return result
 
 
 def _save_endpoint_design_locked(request: EndpointDesignSaveRequest) -> dict[str, Any]:

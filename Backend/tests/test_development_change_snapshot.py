@@ -154,6 +154,63 @@ class DevelopmentChangeSnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot["endpoints"]["greeting_api"], {"greeting_api.get": "modified", "other": "unchanged"})
         self.assertEqual(snapshot["pages"]["home"], "modified")
 
+    def test_preserve_business_step_order(self):
+        """同一组动作先后颠倒时，不能因为成员相同而跳过页面。"""
+        product = self._product()
+        steps = [{"stepId": "validate"}, {"stepId": "submit"}]
+        product["pages"][0]["actions"] = [{"actionId": "send", "behavior": {"steps": steps}}]
+        technical = self._plan()
+        self._seed_baseline(technical, product)
+        steps.reverse()
+        self.assertEqual(self._snapshot(technical, product)["pages"]["home"], "modified")
+
+    def test_group_change_needs_proof_and_mapping_change_stays_local(self):
+        """实体关联消失须复核每份真实映射，变更实现不波及同组接口或消费者。"""
+        from app.services.endpoint_design_carryover import write_endpoint_design_carryover
+        from app.workspace.endpoint_design_documents import write_endpoint_design
+        from tests.test_api_design_readiness import _empty_design, _plan, _write_plan
+
+        plan = _plan()
+        product = {"pages": [{"pageId": "orders", "name": "订单", "actions": []}]}
+        self._seed_baseline(plan, product)
+        _write_plan(self.workspace, plan)
+        design = _empty_design(self.workspace, "orders.list")
+        write_endpoint_design(self.workspace, design)
+        files = (self.workspace / ".devagentstudio/plans/endpoints").glob("*.json")
+        write_endpoint_design_carryover(self.workspace, files={f.name: f.read_text(encoding="utf-8") for f in files})
+        plan["api_contracts"][0]["entity_ids"] = []
+        snapshot = self._snapshot(plan, product)
+        self.assertEqual(snapshot["endpoints"]["orders-api"]["orders.list"], "unchanged")
+        self.assertIn("endpoint:orders-api:orders.create", snapshot["pendingChecks"])
+        write_endpoint_design(self.workspace, design.model_copy(update={"implementation_description": "改为只查有效订单"}))
+        snapshot = self._snapshot(plan, product)
+        self.assertEqual(snapshot["endpoints"]["orders-api"]["orders.list"], "modified")
+        self.assertEqual(snapshot["pages"]["orders"], "unchanged")
+
+    def test_initial_load_requires_real_automatic_request(self):
+        """正式映射到的客户端别名和自动请求可核对首屏加载，手动调用及无关函数不能。"""
+        from tests.test_api_design_readiness import _plan
+        from tests.test_frontend_design_execution import _write
+
+        plan = _plan()
+        product = {"pages": [{"pageId": "orders", "name": "订单", "actions": []}]}
+        row = plan["pages"][0]["references"]["endpoint_dependencies"][0]
+        row["required_for_initial_load"] = False
+        self._seed_baseline(plan, product)
+        row["required_for_initial_load"] = True
+        _write(self.workspace, "frontend/src/apis/ordersApi.ts",
+               "import service from './service'; export function list(){return service.get('/orders')}")
+        path = "frontend/src/pages/Orders/index.tsx"
+        imports = "import {list as query} from '@/apis/ordersApi'; import {useRequest} from 'ahooks';"
+        source = "export default function Screen(){const r=useRequest(()=>query(), OPTIONS);return r.data}"
+        for options in ("{manual:true}", "{ready:false}", "{...config}"):
+            _write(self.workspace, path, imports + source.replace("OPTIONS", options))
+            self.assertIn("page:orders", self._snapshot(plan, product)["pendingChecks"])
+        _write(self.workspace, path, imports + source.replace("OPTIONS", "{}"))
+        self.assertEqual(self._snapshot(plan, product)["pages"]["orders"], "unchanged")
+        _write(self.workspace, path, imports + "function unused(){const r=useRequest(query)} export default ()=>null")
+        self.assertIn("page:orders", self._snapshot(plan, product)["pendingChecks"])
+
     def test_removed_records_are_retained_for_development_cleanup(self) -> None:
         """最终目录省略旧目标时快照仍保留删除目标；新增目标不被旧审阅标记禁用。"""
 

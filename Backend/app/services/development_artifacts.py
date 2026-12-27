@@ -202,6 +202,15 @@ def _target_change_status(
     return "unchanged"
 
 
+def has_plan_comparison(changes: dict, target: DevelopmentArtifactTarget) -> bool:
+    """只有逐项完成基线或跨迭代实际比较过的目标才有结论，首次新增仍需核对任务。"""
+    key = development_artifact_key(target)
+    return key in changes.get("completedPlans", {}) or (
+        key in changes.get("comparisonInputs", {})
+        and _target_change_status(target, changes["pages"], changes["endpoints"]) in {"modified", "unchanged"}
+    )
+
+
 def read_confirmed_technical_plan(workspace: str | Path) -> dict[str, Any]:
     """供内部接口调试只读获取当前正式技术规划。"""
     path = Path(workspace) / WORKSPACE_ARTIFACT_DIR / "plans/technical-plan.json"
@@ -403,8 +412,7 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
         baseline = changes.get("completedPlans", {}).get(key)
         checked_current_snapshot = bool(snapshot_change_id) and progress.checked_change_id == snapshot_change_id
         # 未重做就回退到上次完成的内容时，恢复其完成状态，保留原来的迭代标记。
-        restored = bool(baseline and baseline.get("digest")
-                        and baseline["digest"] == changes.get("targetDigests", {}).get(key))
+        restored = bool(baseline and baseline["matches"])
         if status == "deleted":
             from app.services.development_deletion import current_receipt
             receipt = current_receipt(changes, progress)
@@ -413,7 +421,9 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
                 "deletion_receipt": receipt, "change_status": "unchanged" if cleared else "changed",
                 "change_reason": None if cleared else "本轮需要清理已删除的产物及其引用。",
             })
-        elif checked_current_snapshot and not baseline:
+        elif (reason := changes.get("pendingChecks", {}).get(key)) and key not in redeveloped:
+            progress = progress.model_copy(update={"change_status": "unavailable", "change_reason": reason})
+        elif checked_current_snapshot and not has_plan_comparison(changes, target):
             # 同一快照的详细分析结果不能被写盘时的通用校准覆盖，否则每次检查都会反复改写状态。
             pass
         elif status in {"added", "modified", "deleted"} and key not in redeveloped and not restored:

@@ -184,7 +184,7 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
     # 首次完成事实保留；用户从头开发重置单测后，本轮不能继续冒充已经结束。
     complete = bool(progress and progress.get("initialDevelopmentStatus") == "completed"
                     and progress.get("unitTestStatus") in {"completed", "skipped"})
-    if complete and progress.get("changeStatus") != "changed":
+    if complete and progress.get("changeStatus") not in {"changed", "unavailable"}:
         # 完整流程已结束时只展示完成事实，不再读取或比较后来替换的计划。
         result = {"stage": "completed", "status": "completed", "action": None}
         if not api_contract_id and not outline:
@@ -235,6 +235,8 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
                  and marker.get("baseConfirmedPlanDigest") == (build_task_plan_sha256(formal) if formal else None))
     if abandoned:
         return {"stage": "planning", "status": "pending", "action": "generate"}
+    if complete and progress.get("changeStatus") == "unavailable":
+        return {"stage": "prerequisites", "status": "pending", "action": "redevelop"}
     # 页面验收和接口单测都从原执行继续。核对它实际使用的计划，不能拿后来别的目标的计划代替。
     plan = formal if formal and formal.get("build_execution_scope") == scope else None
     if record:

@@ -22,8 +22,10 @@ from app.services.technical_plan_carryover import (
     drop_generated_fields, read_technical_plan_carryover,
 )
 from app.services.development_plan_comparison import (
-    endpoint_content, page_dependencies, plan_content, target_digests, apply_completed_plans,
+    plan_content, target_digests, apply_completed_plans,
 )
+from app.services.development_impact import comparison_inputs, compare_target
+from app.services.development_page_evidence import page_evidence
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -85,19 +87,6 @@ def _changed(current: dict[str, Any] | None, previous: dict[str, Any] | None) ->
     if previous is None or _status(previous) == "deleted":
         return "added"
     return "unchanged" if plan_content(current) == plan_content(previous) else "modified"
-
-
-def _endpoint_status(
-    contract: dict[str, Any], endpoint: dict[str, Any], previous: dict[str, Any] | None,
-    old_endpoint: dict[str, Any] | None,
-) -> str:
-    """按接口外壳、正文和依赖类型比较开发状态，忽略全部非删除审阅标识。"""
-
-    if _status(contract) == "deleted" or _status(endpoint) == "deleted":
-        return "deleted"
-    if previous is None or old_endpoint is None or _status(old_endpoint) == "deleted":
-        return "added"
-    return "unchanged" if endpoint_content(contract, endpoint) == endpoint_content(previous, old_endpoint) else "modified"
 
 
 def _has_development_evidence(
@@ -171,8 +160,30 @@ def build_development_change_snapshot(
 ) -> dict[str, Any]:
     """按冻结的上迭代基线独立计算完整开发快照，不消费计划审阅 diff。"""
 
+    return _compare_plans(workspace, technical_plan, product_plan)[0]
+
+
+def _compare_plans(workspace, technical_plan, product_plan):
+    """基线和当前正式规划用相同规则裁剪；缺少证明时让已完成目标进入待检查。"""
     baseline = drop_generated_fields(read_technical_plan_carryover(workspace) or {})
     current = drop_generated_fields(technical_plan)
+    products = _records(product_plan, "pages", "pageId")
+    carried = read_product_plan_carryover(workspace)
+    old_products = {key: item["development_page"] for key, item in carried.items() if item.get("development_page")}
+    previous_inputs = comparison_inputs(workspace, baseline, old_products, previous=True)
+    inputs = comparison_inputs(workspace, current, products)
+    covers = page_evidence(workspace, current)
+    checks = {}
+
+    def compare(key):
+        """新增目标没有可继承的完成事实，存量目标只比较自身要求。"""
+        if key not in previous_inputs:
+            return "added"
+        status, reason = compare_target(key, previous_inputs[key], inputs[key], covers)
+        if reason:
+            checks[key] = reason
+        return status
+
     base_entities = _records(baseline, "entities", "id")
     entities = {}
     for key, record in _records(current, "entities", "id").items():
@@ -194,9 +205,8 @@ def build_development_change_snapshot(
                     and (previous is None or endpoint_id not in old_endpoints)
                     and not _has_development_evidence(workspace, current, "endpoint", endpoint_id, key)):
                 continue
-            current_endpoints[endpoint_id] = _endpoint_status(
-                contract, endpoint, previous, old_endpoints.get(endpoint_id),
-            )
+            deleting = _status(contract) == "deleted" or _status(endpoint) == "deleted"
+            current_endpoints[endpoint_id] = "deleted" if deleting else compare(f"endpoint:{key}:{endpoint_id}")
         if current_endpoints or previous is not None or _status(contract) != "deleted":
             endpoints[key] = current_endpoints
         for endpoint_id in old_endpoints:
@@ -206,32 +216,21 @@ def build_development_change_snapshot(
             endpoints[key] = {endpoint_id: "deleted" for endpoint_id in _records(contract, "endpoints", "id")}
     technical_pages = _records(current, "pages", "pageId")
     base_pages = _records(baseline, "pages", "pageId")
-    carried = read_product_plan_carryover(workspace)
     pages: dict[str, str] = {}
-    for key, page in _records(product_plan, "pages", "pageId").items():
+    for key, page in products.items():
         old_product = (carried.get(key) or {}).get("development_page")
         previous = base_pages.get(key)
         deleting = _status(page) == "deleted" or _status(technical_pages.get(key)) == "deleted"
         if (deleting and old_product is None and previous is None
                 and not _has_development_evidence(workspace, current, "page", key)):
             continue
-        status = _changed(page, old_product)
-        if _status(technical_pages.get(key)) == "deleted":
-            status = "deleted"
-        elif status == "unchanged" and _changed(technical_pages.get(key), previous) != "unchanged":
-            status = "modified"
-        # 产品与技术引用未变，但依赖接口的响应、参数或删除发生变化时页面仍须重做。
-        references = (technical_pages.get(key) or previous or {}).get("references") or {}
-        dependencies = page_dependencies(references)
-        if status == "unchanged" and any(
-            endpoint_id in dependencies and change != "unchanged"
-            for changes in endpoints.values() for endpoint_id, change in changes.items()
-        ):
-            status = "modified"
-        pages[key] = status
+        pages[key] = "deleted" if deleting else compare(f"page:{key}")
     for key in set(carried) | set(base_pages):
         pages.setdefault(key, "deleted")
-    return {"pages": pages, "entities": entities, "endpoints": endpoints}
+    changes = {"pages": pages, "entities": entities, "endpoints": endpoints}
+    if checks:
+        changes["pendingChecks"] = checks
+    return changes, inputs, covers
 
 
 def write_change_snapshot(
@@ -245,13 +244,12 @@ def write_change_snapshot(
 
     # 读取上次完成记录和发布新快照期间，不能交错登记另一轮开发完成。
     with _application_lifecycle_lock(application_lifecycle_path(root)):
-        changes = build_development_change_snapshot(root, technical_plan=technical_plan, product_plan=product_plan)
-        digests = target_digests(technical_plan, product_plan, changes)
-        return _publish_snapshot(root, changes, digests, change_id, technical_plan, product_plan)
+        changes, inputs, covers = _compare_plans(root, technical_plan, product_plan)
+        return _publish_snapshot(root, changes, inputs, change_id, technical_plan, product_plan, covers)
 
 
-def _publish_snapshot(root: Path, changes: dict, digests: dict[str, str], change_id: str | None,
-                      technical_plan: dict, product_plan: dict) -> dict:
+def _publish_snapshot(root: Path, changes: dict, inputs: dict, change_id: str | None,
+                      technical_plan: dict, product_plan: dict, covers) -> dict:
     """在生命周期锁内保留未受影响的完成记录，仍按原子替换发布快照。"""
     from app.services.application_lifecycle import load_application_lifecycle, write_application_lifecycle
     from app.services.development_artifacts import _REDEVELOPED_EXTENSION, redeveloped_target_keys
@@ -259,20 +257,23 @@ def _publish_snapshot(root: Path, changes: dict, digests: dict[str, str], change
     previous = read_change_snapshot(root) or {}
     state = load_application_lifecycle(root)
     done = redeveloped_target_keys(state) if state else set()
+    digests = target_digests(inputs, changes)
     payload = {
         "schemaVersion": _SCHEMA_VERSION,
         "sourceBranch": read_workspace_branch_name(root),
         "changeId": change_id or None,
         "targetDigests": digests,
+        "comparisonInputs": inputs,
+        "pendingChecks": {},
         "writtenAt": datetime.now(UTC).isoformat(),
         **changes,
     }
     path = change_snapshot_path(root)
     if previous.get("sourceBranch") != payload["sourceBranch"]:
         previous = {}
-    payload["completedPlans"] = apply_completed_plans(payload, previous, state, done)
+    payload["completedPlans"] = apply_completed_plans(payload, previous, state, done, covers)
     if all(payload[field] == previous.get(field) for field in (
-        "changeId", "targetDigests", "pages", "entities", "endpoints",
+        "changeId", "targetDigests", "pages", "entities", "endpoints", "pendingChecks",
     )):
         return previous
     # 仅补充展示资料，变更判定、已完成基线和幂等判断仍只使用原来的摘要。
@@ -287,8 +288,7 @@ def _publish_snapshot(root: Path, changes: dict, digests: dict[str, str], change
     # 新快照不能复用只按目标名登记的旧凭据。只保留内容确实相同的目标。
     if state and done:
         retained = sorted(key for key in done if key in digests
-                          and digests[key] == previous.get("targetDigests", {}).get(key)
-                          and key in payload["completedPlans"])
+                          and payload["completedPlans"].get(key, {}).get("matches"))
         if set(retained) != done:
             extensions = dict(state.extensions)
             if retained:
@@ -312,6 +312,24 @@ def _publish_snapshot(root: Path, changes: dict, digests: dict[str, str], change
         logger.exception("development_change_snapshot_persist_failed")
         raise ValueError("开发变更快照写入失败，未发布开发就绪状态。") from exc
     return payload
+
+
+def refresh_mapping_impact(root: Path) -> None:
+    """接口映射确认后沿用当前修订，避免仅修改来源、查询或写入规则时沿用完成状态。"""
+    from app.services.application_lifecycle import _application_lifecycle_lock, application_lifecycle_path
+    from app.services.development_artifacts import refresh_development_artifacts
+    from app.workspace.plan_documents import load_project_plan_json
+
+    with _application_lifecycle_lock(application_lifecycle_path(root)):
+        snapshot = read_change_snapshot(root)
+        if not snapshot:
+            return
+        artifacts = root / WORKSPACE_ARTIFACT_DIR
+        write_change_snapshot(root, technical_plan=load_project_plan_json(artifacts / "plans/technical-plan.json"),
+                              product_plan=load_project_plan_json(artifacts / "specs/product.json"),
+                              change_id=snapshot.get("changeId"))
+        if application_lifecycle_path(root).is_file():
+            refresh_development_artifacts(root)
 
 
 def clear_change_snapshot(workspace: str | Path) -> None:

@@ -13,7 +13,7 @@ from app.services.application_config import read_application_config
 from app.services.authorization_overlay import compile_authorization_overlay
 from app.services.build_unit_skeleton import ensure_build_unit_skeleton
 from app.services.development_artifacts import (
-    artifact_progress, catalog_targets, development_artifact_key, reconcile_development_artifacts,
+    artifact_progress, catalog_targets, has_plan_comparison, reconcile_development_artifacts,
 )
 from app.services.development_change_snapshot import read_change_snapshot
 from app.services.page_task_freshness import page_task_covers_current_input
@@ -93,18 +93,17 @@ def analyze_completed_development(workspace: str, *, change_id: str) -> dict[str
         targets = [target for target in catalog_targets(root) if target.type in allowed_types
                    and artifact_progress(state.development_artifacts, target).initial_development_status == "completed"]
         summary = {"checked": len(targets), "changed": 0, "unavailable": 0}
-        # 同轮已有逐项完成基线时，后续页面的任务计划不能代替该产物自己的完成证据。
+        # 已完成逐项目标比较时，不能拿后来其他目标的任务计划覆盖本次判断。
         snapshot = read_change_snapshot(root) or {}
-        compared = snapshot.get("completedPlans", {}) if snapshot.get("changeId") == change_id else {}
         remaining = []
         for target in targets:
-            if development_artifact_key(target) not in compared:
+            if snapshot.get("changeId") != change_id or not has_plan_comparison(snapshot, target):
                 remaining.append(target)
                 continue
             progress = artifact_progress(state.development_artifacts, target)
             progress.checked_change_id = change_id
-            if progress.change_status == "changed":
-                summary["changed"] += 1
+            if progress.change_status in {"changed", "unavailable"}:
+                summary[progress.change_status] += 1
         # 整轮只加载一次正式基线与运行时页面合同；空目标集合也正常显示选择卡片。
         plan: dict[str, Any] = {}
         baseline = None

@@ -42,8 +42,8 @@ class RequestFinding:
     message: str
 
 
-def query_exports(modules: dict[str, str], endpoints: list[dict]) -> dict[str, set[str]]:
-    """通过已完成业务 API 模块的实际导出和唯一 GET 路径绑定查询契约。"""
+def query_exports(modules: dict[str, str], endpoints: list[dict], *, method: str = "GET") -> dict[str, set[str]]:
+    """通过已完成业务 API 模块的实际导出和唯一方法、路径绑定契约。"""
     exports = {}
     for path, source in modules.items():
         model = inspect_typescript_sources({path: source})
@@ -52,7 +52,7 @@ def query_exports(modules: dict[str, str], endpoints: list[dict]) -> dict[str, s
         for endpoint in endpoints:
             matches = {
                 fn.export_symbol for fn in model.functions
-                if any(call.object_name in client_names and call.method.lower() == "get"
+                if any(call.object_name in client_names and call.method.lower() == method.lower()
                        and _paths_match(call.path, endpoint["path"]) for call in fn.calls)
             }
             if len(matches) == 1:

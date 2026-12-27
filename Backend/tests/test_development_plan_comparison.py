@@ -41,7 +41,9 @@ class DevelopmentPlanComparisonTests(PageApiWorkspace):
         ]}
         self.confirm("first")
         self.start_page()
-        self.done = complete_initial_development(self.workspace, run_id="run", build_state=self.build_state())
+        self.done = complete_initial_development(
+            self.workspace, run_id="run", build_state={**self.build_state(), "unit_test_decision": "skip"},
+        )
         self.assertEqual(gate(self.done).completed, 3)
 
     def confirm(self, change_id):
@@ -167,6 +169,59 @@ class DevelopmentPlanComparisonTests(PageApiWorkspace):
         _, state = self.confirm("fourth")
         self.assertEqual(state.development_artifacts.pages["one"].change_status, "unchanged")
         self.assertEqual(state.development_artifacts.endpoints["api"]["get"].change_status, "changed")
+
+    def test_additive_contract_does_not_force_page_and_removal_still_counts(self):
+        """新增可选请求和响应属性不影响已有调用，约束收紧和原字段消失必须传播。"""
+        query = {"name": "filter", "in": "query", "schema": {"type": "string"}, "required": False}
+        self.endpoints["get"]["parameters"] = [query]
+        fields = self.contract["schemas"]["Row"]["properties"]
+        fields["owner"] = {"type": "integer"}
+        snapshot, state = self.confirm("optional")
+        self.assertEqual(snapshot["endpoints"]["api"]["get"], "modified")
+        self.assertEqual(state.development_artifacts.pages["one"].change_status, "unchanged")
+        self.assertEqual(gate(state).completed, 2)
+        self.confirm("optional-again")
+        self.endpoints["get"]["parameters"] = []
+        del fields["owner"]
+        self.assertEqual(gate(self.confirm("withdraw")[1]).completed, 3)
+        self.endpoints["get"]["parameters"] = [query]
+        query["required"] = True
+        self.assertEqual(self.confirm("required")[0]["pages"]["one"], "modified")
+        query["required"] = False
+        del fields["title"]
+        self.assertEqual(self.confirm("removed")[0]["pages"]["one"], "modified")
+
+    def test_unknown_mapping_blocks_only_affected_endpoints(self):
+        """分组关联改变缺少证据时，刷新和完成分析都不得绕过待检查，撤回后恢复。"""
+        from app.services.page_development_files import page_development_flow
+
+        original = self.contract.get("entity_ids", [])
+        self.contract["entity_ids"] = [*original, "extra"]
+        snapshot, _ = self.confirm("check")
+        self.assertIn("endpoint:api:get", snapshot["pendingChecks"])
+        self.assertEqual(analyze_completed_development(str(self.workspace), change_id="check")["unavailable"], 2)
+        state = refresh_development_artifacts(self.workspace)
+        self.assertEqual(gate(state).completed, 1)
+        self.assertEqual(state.development_artifacts.pages["one"].change_status, "unchanged")
+        progress = state.development_artifacts.endpoints["api"]["get"]
+        self.assertEqual(progress.change_status, "unavailable")
+        flow = page_development_flow(self.workspace, "get", progress.model_dump(by_alias=True), state, "api")
+        self.assertEqual(flow["action"], "redevelop")
+        self.contract["entity_ids"] = original
+        self.assertEqual(gate(self.confirm("restore")[1]).completed, 3)
+
+    def test_permission_changes_propagate_and_scope_is_preserved(self):
+        """接口权限影响直接消费者，页面权限不反向污染接口。"""
+        bindings = {"endpoints": [{"endpointId": "get", "operationResourceKeys": ["read"]}]}
+        self.plan["authorization_manifest"] = {"bindings": bindings}
+        snapshot, _ = self.confirm("api-permission")
+        self.assertEqual(snapshot["pages"]["one"], "modified")
+        self.assertEqual(snapshot["endpoints"]["api"]["get"], "modified")
+        bindings.clear()
+        bindings["actions"] = [{"pageId": "one", "actionId": "save", "resourceKey": "write"}]
+        snapshot, state = self.confirm("action-permission")
+        self.assertEqual(snapshot["pages"]["one"], "modified")
+        self.assertEqual(state.development_artifacts.endpoints["api"]["get"].change_status, "unchanged")
 
     def test_changed_page_without_endpoint_changes(self):
         """页面绑定或业务要求调整不能让未变更的接口重新进入待开发。"""
