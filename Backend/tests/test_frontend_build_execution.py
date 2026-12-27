@@ -43,7 +43,8 @@ def _packet(kind: str) -> dict:
             "implementation_contract": ({"confirmed_design": _DESIGN, "page_entry": _PAGE,
                     "api_dependencies": [{"path": _API, "kind": API, "endpoints": []}],
                     "template_read_dependencies": [_PERMISSION, _RESOURCES],
-                    "type_and_constant_files": [_TYPE, _CONSTANT]} if kind == PAGE else {})}
+                    "type_and_constant_files": [_TYPE, _CONSTANT]} if kind == PAGE
+                    else {"allowed_existing_endpoints": []})}
 
 
 def _create_file(root: Path, path: str, source: str) -> Path:

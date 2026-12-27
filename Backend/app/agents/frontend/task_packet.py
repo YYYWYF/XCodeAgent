@@ -339,6 +339,9 @@ def frontend_task_packet(
             },
             "frontend_standards": _standard_rules(kind),
         }
+        if kind == API:
+            from app.services.frontend_api_preservation import other_endpoints
+            implementation["allowed_existing_endpoints"] = other_endpoints(task)
         frontend_design = task.get("frontend_design")
         shared_api_owners = {}
         if frontend_design:

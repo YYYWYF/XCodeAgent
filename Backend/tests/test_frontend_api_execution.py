@@ -36,11 +36,15 @@ ENV = {
 }
 
 
-def _fixture(root: Path) -> tuple[dict, dict]:
+def _fixture(root: Path, *, shared=False) -> tuple[dict, dict]:
     """创建干净模板与由正式编译器生成的单任务契约。"""
     _create_file(root, "/frontend/AGENTS.md", "# 模板规范")
     context = _formal_context()
     plan = context["project_plan"]
+    if shared:
+        plan["api_contracts"][0]["endpoints"].append({
+            "id": "orders.save", "method": "POST", "path": "/orders", "parameters": [],
+        })
     plan["frontend_pages"] = []
     task = _task("frontend.api_module", owner="frontend", unit_id="frontend:api-client",
                  path=TARGET, target_id="orders.list")
@@ -264,6 +268,51 @@ class FrontendApiExecutionTests(unittest.TestCase):
         self.task["business_acceptance_checks"] = []
         result, _, _ = self._run(_tool("write_file", "created", file_path=f"/{TARGET}", content=VALID_SOURCE))
         self.assertEqual(result["failure_category"], "business_acceptance_blocked")
+
+    def test_incremental_edit_rejects_removals_before_write(self):
+        """同一文件保留别名导出、类型及真实方法，拒绝误删后允许继续修复本次接口。"""
+        self.task, self.state = _fixture(self.root, shared=True)
+        self.task["change_scope"][0]["operation"] = "modify"
+        types = "export interface Payload { id: string }"
+        save = "function save(data: Payload) {return service.post('/orders', data)}\nexport {save as submit};"
+        source = VALID_SOURCE + types + "\n" + save
+        path = _create_file(self.root, TARGET, source.replace("'/orders', { params }", "'/wrong', { params }"))
+        result, _, _ = self._run(*[
+            _tool("edit_file", str(i), file_path=f"/{TARGET}", old_string=old, new_string=new)
+            for i, (old, new) in enumerate([
+                (types, ""), (save, ""), ("service.post", "service.get"), ("'/wrong'", "'/orders'"),
+            ])
+        ])
+        self.assertEqual(path.read_text(encoding="utf-8"), source)
+        self.assertEqual(result["status"], "completed", result)
+        contract = self.scope.packets[0]["implementation_contract"]
+        self.assertEqual([ep["id"] for ep in contract["api_contracts"][0]["endpoints"]], ["orders.list"])
+        self.assertEqual(contract["allowed_existing_endpoints"], [{
+            "api_contract_id": "orders-api", "endpoint_id": "orders.save", "method": "POST", "path": "/orders",
+        }])
+
+    def test_missing_existing_route_enters_repair_even_after_noop(self):
+        """绕过写入工具抹去调用但保留函数名，最终验收仍须独立拒绝并进入原修复流程。"""
+        self.task, self.state = _fixture(self.root, shared=True)
+        source = VALID_SOURCE + "export const submit = () => service.post('/orders');"
+        path = _create_file(self.root, TARGET, source)
+
+        def break_call():
+            """模拟执行后验收前发生的外部变更。"""
+            path.write_text(source.replace("service.post('/orders')", "null"), encoding="utf-8")
+
+        result, _, _ = self._run(status="already_satisfied", after_agent=break_call)
+        self.assertEqual(result["status"], "failed", result)
+        self.assertEqual(result["scheduler_decision"]["action"], "repair")
+        self.assertIn("submit (POST /orders)", result["failure_reason"])
+        self.assertNotIn("preserve_api", self.task["business_acceptance_checks"][0]["expected"])
+
+    def test_absent_other_endpoint_is_not_an_obligation(self):
+        """同组尚未实现的接口不会被强制加入当前任务。"""
+        self.task, self.state = _fixture(self.root, shared=True)
+        _create_file(self.root, TARGET, VALID_SOURCE)
+        result, _, _ = self._run(status="already_satisfied")
+        self.assertEqual(result["status"], "already_satisfied", result)
 
     def test_already_satisfied_still_records_contract_acceptance(self):
         """已有文件无修改完成时仍须通过接口路由检查。"""

@@ -23,6 +23,15 @@ from app.services.business_acceptance_verifiers.typescript_ast import (
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 
 
+def service_imports(model: TypeScriptAstModel, path: str, service_path: str) -> set[str]:
+    """增量保护与契约验收使用相同的模板 service 路径和默认导入绑定。"""
+    return {
+        item.local for item in model.imports_by_path[path]
+        if item.imported == "default"
+        and _resolve_import_path(path, item.module, {service_path: ""}) == service_path
+    }
+
+
 def verify_api_contract_source(
     files: dict[str, str],
     expected: dict[str, Any],
@@ -46,17 +55,13 @@ def verify_api_contract_source(
         if len(files) != 1:
             return verification_result("blocked", "无法绑定单个 API 模块的模板 service 导入。")
         path, = files
-        service_imports = {
-            item.local for item in model.imports_by_path[path]
-            if item.imported == "default"
-            and _resolve_import_path(path, item.module, {service_path: ""}) == service_path
-        }
-        if not service_imports:
+        clients = service_imports(model, path, service_path)
+        if not clients:
             return verification_result("failed", "API 模块缺少模板 service 的默认值导入。")
 
         def client_call(call: TypeScriptCall) -> bool:
             """待核验 Endpoint 必须通过模板 service 的实际导入调用。"""
-            return call.object_name in service_imports and not call.object_shadowed
+            return call.object_name in clients and not call.object_shadowed
 
     required_endpoints = _dict_items(expected.get("required_endpoints"))
     if not required_endpoints:
@@ -74,6 +79,12 @@ def verify_api_contract_source(
         return verification_result("blocked", "缺少待核对的前端接口方法和路径。")
     facts: list[dict[str, Any]] = []
     route_errors: list[str] = []
+    if service_path and (before := expected.get("preserve_api")):
+        from app.services.frontend_api_preservation import api_surface, preservation_error
+
+        after = api_surface(path, files[path], allowed_existing_endpoints, service_path, model=model)
+        if error := preservation_error(before, after):
+            route_errors.append(error)
     errors: list[str] = []
     unsupported_binding = ""
     for endpoint in required_endpoints:

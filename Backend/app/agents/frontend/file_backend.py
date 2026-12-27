@@ -131,6 +131,23 @@ class FrontendScopedFilesystemBackend(AutoDedupFilesystemBackend):
             return EditResult(error="当前修复无权编辑该文件。")
         return self._update(file_path, path, edit=(old_string, new_string, replace_all))
 
+    def _api_edit_error(self, file_path: str, original: bytes, content: str) -> str:
+        """用本次读取的原文核对编辑候选，失败时向 Agent 返回需保留的具体符号。"""
+        from app.agents.frontend.task_packet import API, SERVICE
+        from app.services.frontend_api_preservation import api_surface, preservation_error
+
+        task = self.scope.current
+        if task["kind"] != API:
+            return ""
+        others = task["implementation_contract"]["allowed_existing_endpoints"]
+        path = file_path.lstrip("/")
+        try:
+            before = api_surface(path, original.decode("utf-8"), others, SERVICE[1:])
+            after = api_surface(path, content, others, SERVICE[1:])
+        except ValueError:
+            return "无法解析 API 模块以核对原有导出，请检查语法后重新提交完整修改。"
+        return preservation_error(before, after)
+
     def _update(self, file_path, path, *, content=None, edit=None) -> EditResult:
         """在同一个文件描述符上读、校验版本、比较和写回，避免先截断再比较。"""
         try:
@@ -150,6 +167,9 @@ class FrontendScopedFilesystemBackend(AutoDedupFilesystemBackend):
                         return EditResult(error=replacement)
                     content, occurrences = replacement
                 candidate = content.encode("utf-8")
+                if candidate != original and self.scope.task_level:
+                    if error := self._api_edit_error(file_path, original, content):
+                        return EditResult(error=error)
                 if (file_revision(os.fstat(stream.fileno())) != version
                     or file_revision(self._resolve_path(file_path).stat()) != path_version):
                     return EditResult(error="文件已变化，请读取当前版本后重试。")

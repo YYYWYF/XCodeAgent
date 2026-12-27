@@ -45,6 +45,8 @@ def _instructions(packets, step):
         if page else
         "平台已初始化当前 API 模块任务的权限上下文，仅实施当前 API 模块职责。"
         "直接使用 implementation_contract 中已注入的正式 API 契约，不搜索其他业务 API 文件获取契约。"
+        "api_contracts 只列本任务负责的接口，不是文件的完整清单。allowed_existing_endpoints 是同模块其他合法接口，"
+        "已有实现必须保留，未实现的无需补写。禁止因未列入本次任务而删除、改名或破坏已有导出、类型及其调用。"
         "使用契约的精确路径字面量调用统一请求封装，不自行拼接基础路径或动态 URL。"
         "按需读取已授权的统一请求封装 src/apis/service.ts 和当前目标文件；"
         "已有目标文件时，先依据当前 implementation_contract 和适用工程规范核对现有实现，仅在发现明确差异时修改。"
