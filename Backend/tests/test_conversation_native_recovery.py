@@ -75,7 +75,7 @@ class ConversationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
             return {"status": "completed", "phase": "scan_workspace_code"}
 
         async def classify(state):
-            """首次模拟模型中断，重入时保留原请求和修复额度。"""
+            """首次模拟模型中断，重入时保留原请求且不附加修复轮数限制。"""
             calls["classify"] += 1
             if fail:
                 if interrupted:
@@ -85,7 +85,7 @@ class ConversationNativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     return {"status": "failed", "phase": "classify_intent", "message": "分类暂时失败"}
                 raise RuntimeError("分类模型连接中断")
             self.assertEqual(state["request"], "修改按钮文字")
-            self.assertEqual(state["max_repair_iterations"], 3)
+            self.assertNotIn("max_repair_iterations", state)
             if confirmation:
                 return {"status": "requires_user_input", "phase": "classify_intent",
                         "clarification": {"mode": "coding_scope_confirmation", "message": "请确认修改范围"}}

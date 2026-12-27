@@ -30,7 +30,7 @@ export default function UnitTestConfirmationPanel({
         {message || (verifying && resumeVerification
           ? '继续时只检查剩余项。自动修复后会整页复验。跳过将清除本次验收结果，进入单元测试选择。'
           : verifying
-          ? '按产品验收项检查页面功能。发现明确缺漏时会自动修复，最多两轮。跳过后直接进入单元测试选择。'
+          ? '按产品验收项检查页面功能。发现明确缺漏时会自动修复并整页复验。跳过后直接进入单元测试选择。'
           : defaultUnitTestMessage)}
       </Typography.Text>
       <div className={cx('workflow-unit-test-confirmation-actions')}>

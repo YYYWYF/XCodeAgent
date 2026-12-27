@@ -28,7 +28,7 @@ from app.services.frontend_implementation_design import (
     read_pending_frontend_design, revise_frontend_design, validate_frontend_design_candidate,
 )
 from app.services.page_development_files import page_plan_covers_current_input
-from app.services.run_workers import RunCancelledError
+from app.services.run_workers import RunCancelledError, run_worker
 from app.services.task_file_revision import FileChange, apply_file_changes, revision_summary
 from app.services.workspace_process_registry import workspace_process_registry
 from app.workspace.frontend_design_documents import remove_pending_design
@@ -225,10 +225,11 @@ async def revise_pending_plan(state, action, settings, policy, *, generate_once=
             raise ValueError("页面的正式规划依据已变化，请刷新后重试。")
         pending_design = read_pending_frontend_design(base, old_binding) if base is not None else None
         old_fingerprint = context.inputs.sequential_inputs().input_fingerprint()
-    # 只对路径校验失败给一次定向反馈，重试从原稿开始，不发布中间方案。
+    # 路径错误反馈给模型，每轮都从原稿生成；停止或校验失败时不发布中间方案。
     feedback = []
-    for attempt in range(2):
-        revision, editable = await _suggest(context, plan, action["instruction"], settings, policy, feedback=feedback)
+    while True:
+        with run_worker():
+            revision, editable = await _suggest(context, plan, action["instruction"], settings, policy, feedback=feedback)
         if revision.revision_type in {"upstream_change", "no_change"}:
             raise ValueError(revision.summary)
         if any(edit.id not in editable for edit in revision.edits):
@@ -240,8 +241,6 @@ async def revise_pending_plan(state, action, settings, policy, *, generate_once=
         if not feedback:
             candidate.pop("draft_identity")
             break
-        if attempt:
-            raise ValueError("文件操作校验未通过，原草稿已保留：" + "；".join(feedback))
 
     planning_run_id = f"planning-{uuid4().hex}"
     candidate_source = revision_candidate_source(plan, identity)

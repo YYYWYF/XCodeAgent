@@ -339,6 +339,19 @@ class SmallTaskExecutionTests(unittest.TestCase):
         self.assertEqual(result["changedFiles"], ["frontend/src/index.tsx"])
         self.assertEqual(execution["unauthorizedPaths"], [])
 
+    def test_serial_repair_continues_past_twenty_batches(self) -> None:
+        """串行执行完整待办清单，批次缺少回执时禁止重复派发。"""
+        tasks = [_task(str(i), f"frontend/src/page{i}.tsx") for i in range(21)]
+        state = {"repair_tasks": tasks, "small_task_max_concurrency": 1}
+        with patch("app.graph.nodes.small_task.execute_small_task_batch") as execute:
+            execute.side_effect = [
+                {"results": [{"taskId": task["id"], "status": "completed"}], "codeChangeSets": []}
+                for task in tasks
+            ]
+            self.assertEqual(len(small_task_repair(state)["small_task_results"]), 21)
+            execute.side_effect = [{"results": [], "codeChangeSets": []}]
+            self.assertEqual(small_task_repair(state)["status"], "failed")
+
     def test_successful_repair_node_clears_failed_status_and_requests_retest(self) -> None:
         """SmallTask 成功必须覆盖上一轮 failed 状态并显式请求重新集成测试。"""
 

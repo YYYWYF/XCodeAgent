@@ -91,7 +91,7 @@ def _record(row: Check, item: Finding, refs: dict[str, Evidence], limited: bool,
 
 def accept_findings(
     args: dict, pending: dict[int, Check], refs: dict[str, Evidence], limited: bool,
-    review_ids: frozenset[str], problems: dict[int, str],
+    review_ids: frozenset[str],
 ) -> str:
     """先核对工具外层，再逐条执行同一份 Finding 校验，避免单项格式错误撤销其他有效结果。"""
     results = args.get("results")
@@ -123,9 +123,7 @@ def accept_findings(
             errors[index] = str(error)
         else:
             pending.pop(index)
-            problems.pop(index, None)
             accepted.append(index)
-    problems.update(errors)
     feedback = [f"本次已记录序号 {accepted}。"] if accepted else []
     if invalid_index:
         feedback.append("已忽略无效或已记录的序号。")

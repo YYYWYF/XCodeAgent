@@ -93,7 +93,6 @@ _DIRECT_CONTINUATION_STATE_KEYS = (
     "direct_stage_results",
     "direct_code_change_sets",
     "repair_iteration",
-    "max_repair_iterations",
     "revision_requests",
     "test_results",
     "test_report",
@@ -656,7 +655,6 @@ def build_conversation_ag_ui_stream(
             "direct_coding_answers": [],
             "revision_requests": [],
             "repair_iteration": 0,
-            "max_repair_iterations": 3,
             "timeline": [],
         }
         if formal_revision_rejected:

@@ -36,7 +36,7 @@ class IntegrationRepairPromptMetrics(AgentMiddleware):
         self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse],
     ) -> ModelResponse:
         """在技能和记忆处理后统计完整系统提示及首轮任务文本。"""
-        if request.state.get("run_model_call_count", 0) == 0 and request.messages:
+        if request.messages and request.messages[-1].type == "human":
             task = request.messages[0].text
             system = request.system_message.text if request.system_message else ""
             record_prompt(f"{system}\n{task}", task_context=task)
@@ -61,8 +61,7 @@ def create_integration_repair_agent(
             user_skills_backend=user_skills_backend, agent_memory_backend=agent_memory_backend,
             required_user_skills_prompt=required_user_skills_prompt,
             integration_middleware=(
-                SmallTaskCancellationMiddleware(), ModelCallLimitMiddleware(run_limit=12, exit_behavior="end"),
-                IntegrationRepairPromptMetrics(),
+                SmallTaskCancellationMiddleware(), IntegrationRepairPromptMetrics(),
             ),
         )
     backend = ScopedSmallTaskBackend(create_workspace_backend(

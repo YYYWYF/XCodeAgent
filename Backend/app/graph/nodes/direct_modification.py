@@ -188,7 +188,6 @@ def classify_direct_modification(state: ProjectState) -> dict[str, Any]:
         "unit_test_generation_enabled": False,
         "frontend_performance_test_enabled": False,
         "repair_iteration": max(0, int(state.get("repair_iteration", 0) or 0)),
-        "max_repair_iterations": max(1, int(state.get("max_repair_iterations", 3) or 3)),
         "test_results": [],
         "test_report": {},
         "test_report_path": "",
@@ -930,15 +929,14 @@ def execute_coding(state: ProjectState, *, repair_paths: list[str] | None = None
         code_change_set=captured.code_change_set,
         code_graph_index=code_graph_index,
     )
-    if update["status"] == "in_progress" and not stage_result.get("changedFiles"):
-        # 未实际写入时不能伪造验收通过，也不启动无意义的构建或返修。
-        update["status"] = "failed" if repair else "requires_user_input"
+    if not repair and update["status"] == "in_progress" and not stage_result.get("changedFiles"):
+        # 首次修改必须有真实差异；返修已有上一轮差异和失败证据，由原检查重新判定。
+        update["status"] = "requires_user_input"
         update["message"] = "未产生代码差异。" + str(stage_result.get("summary") or "")
-        if not repair:
-            update["clarification"] = {
-                "mode": "require_direct_modification_scope", "status": "requires_user_input",
-                "message": update["message"] + "请补充需要调整的位置或预期效果。",
-            }
+        update["clarification"] = {
+            "mode": "require_direct_modification_scope", "status": "requires_user_input",
+            "message": update["message"] + "请补充需要调整的位置或预期效果。",
+        }
     return update
 
 
@@ -946,10 +944,6 @@ def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
     """对受影响前端执行编译打包和项目重启验收，失败交给局部修复节点。"""
 
     repair_iteration = max(0, int(state.get("repair_iteration", 0) or 0))
-    max_repair_iterations = max(
-        1,
-        int(state.get("max_repair_iterations", 3) or 3),
-    )
     changed_paths = _direct_fix_changed_paths(state)
     affected_layers = set(changed_paths)
     validation_state = {
@@ -957,7 +951,6 @@ def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
         # 快速修改只做受影响层的构建验证，既不生成也不执行单元测试。
         "unit_test_generation_enabled": False,
         "repair_iteration": repair_iteration,
-        "max_repair_iterations": max_repair_iterations,
     }
     result = run_direct_fix_validation(
         validation_state,
@@ -999,11 +992,7 @@ def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
         if scope_valid
         else []
     )
-    can_repair = (
-        not passed
-        and bool(revision_requests)
-        and repair_iteration < max_repair_iterations
-    )
+    can_repair = not passed and bool(revision_requests)
     report_json_path = write_test_report_json(validation_state, report)
     report_path = write_test_report_markdown(validation_state, report)
     return {
@@ -1014,12 +1003,10 @@ def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
             "本次修改范围验证通过。"
             if passed
             else (
-                f"本次修改范围验证失败，准备执行第 {repair_iteration + 1}/{max_repair_iterations} 轮自动修复。"
+                f"本次修改范围验证失败，准备执行第 {repair_iteration + 1} 轮自动修复。"
                 if can_repair
                 else (
-                    f"本次修改范围验证失败，自动修复已达到 {max_repair_iterations} 轮上限。"
-                    if revision_requests and repair_iteration >= max_repair_iterations
-                    else "本次修改缺少可验证的真实代码范围。"
+                    "本次修改缺少可验证的真实代码范围。"
                     if not scope_valid
                     else "本次修改范围验证失败，请查看验证日志。"
                 )
@@ -1034,7 +1021,6 @@ def validate_direct_fix(state: ProjectState) -> dict[str, Any]:
         "needs_revision": bool(revision_requests),
         "revision_requests": revision_requests,
         "repair_iteration": repair_iteration,
-        "max_repair_iterations": max_repair_iterations,
         "integration_next_action": (
             "finalize_direct_modification"
             if passed
@@ -1203,7 +1189,6 @@ def finalize_direct_modification(state: ProjectState) -> dict[str, Any]:
         "launchResult": launch_result,
         "previewUrl": state.get("preview_url"),
         "repairIteration": state.get("repair_iteration", 0),
-        "maxRepairIterations": state.get("max_repair_iterations", 3),
         "changeImpactAnalysis": state.get("change_impact_analysis", {}),
         "changeImpactCodeScan": state.get("change_impact_code_scan", {}),
         **(

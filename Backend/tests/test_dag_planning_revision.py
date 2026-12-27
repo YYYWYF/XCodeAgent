@@ -17,7 +17,7 @@ from tests import test_endpoint_development, test_page_development
 class RevisionTests(unittest.IsolatedAsyncioTestCase):
     """使用真实规划、磁盘和工作流，只模拟外部模型。"""
 
-    async def run_revision(self, fixture, payload, edits, *, valid=True, kind="task_edit", attempts=1):
+    async def run_revision(self, fixture, payload, edits, *, valid=True, kind="task_edit", rejected=()):
         """禁止调整分支进入 Build，并捕获发送给模型的本轮上下文。"""
         payload["forwardedProps"].pop("sessionId", None)
         request = payload["forwardedProps"]["pageDevelopment"]
@@ -27,7 +27,10 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
             result["design_instruction"] = "拆分页面私有列配置"
         response = SimpleNamespace(content=json.dumps(result))
         model = AsyncMock()
-        model.ainvoke.return_value = response
+        model.ainvoke.side_effect = [
+            *(SimpleNamespace(content=json.dumps({**result, "revision_type": "task_edit", "edits": attempt}))
+              for attempt in rejected), response,
+        ]
         with patch("app.services.dag_planning_revision.create_chat_model", return_value=model), \
                 patch("app.graph.workflow.nodes.build", side_effect=AssertionError("不允许自动开发")):
             graph = build_graph(checkpointer=InMemorySaver(), prepare_build_tasks_node=fixture.adapter)
@@ -36,7 +39,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue('"type":"RUN_FINISHED"' in frames or '"type":"RUN_ERROR"' in frames, frames[-1500:])
         if valid:
             self.assertTrue('"type":"RUN_FINISHED"' in frames, frames[-1500:])
-        self.assertEqual(model.ainvoke.await_count, attempts)
+        self.assertEqual(model.ainvoke.await_count, len(rejected) + 1)
         return frames, model.ainvoke.call_args.args[0][-1].content
 
     async def test_page_and_endpoint_revision(self):
@@ -103,14 +106,13 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
             state = {"workspace": workspace, **fields, "active_thread_id": "t", "active_run_id": "c"}
             with self.assertRaisesRegex(ValueError, "文件已存在"):
                 confirm_page_development_plan(state)
-            frames, prompt = await self.run_revision(fixture, payload, [
-                {"id": task["id"], "description": "已改为修改文件"}], valid=False, attempts=2)
-            self.assertIn("validationErrors", prompt)
-            self.assertIn("文件已存在", frames)
+            rejected = [{"id": task["id"], "description": "已改为修改文件"}]
             self.assertEqual(load_pending_build_task_plan(state), old)
-            payload.update(runId="correct", threadId="correct")
-            await self.run_revision(fixture, payload, [
-                {"id": task["id"], "file_changes": [{"path": name, "operation": "modify"}]}], kind="file_edit")
+            _, prompt = await self.run_revision(fixture, payload, [
+                {"id": task["id"], "file_changes": [{"path": name, "operation": "modify"}]}],
+                kind="file_edit", rejected=[rejected, rejected])
+            self.assertIn("validationErrors", prompt)
+            self.assertIn("文件已存在", prompt)
             plan = load_pending_build_task_plan(state)
             edited = plan["task_registry"][task["id"]]
             self.assertEqual(edited["change_scope"][0]["operation"], "modify")

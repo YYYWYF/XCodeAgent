@@ -99,7 +99,7 @@ class CodingContextTests(unittest.TestCase):
         )
         self.assertNotIn("连续查阅", str(rounds[1]))
         self.assertIn("连续查阅 2 轮", rounds[2]["3"])
-        self.assertIn("距无修改时限", rounds[2]["3"])
+        self.assertNotIn("距无修改时限", rounds[2]["3"])
         self.assertIn("未获得新信息", rounds[2]["3"])
         self.assertIn("缺少的具体事实", rounds[3]["4"])
         self.assertIn("本轮有新线索", rounds[3]["4"])
@@ -328,11 +328,14 @@ class CodingContextTests(unittest.TestCase):
         self.assertIn(139, shown)
         self.assertNotIn("test169()", view)
 
-    def test_repeated_subsets_stall_even_with_different_arguments(self):
-        """连续查询当前可见范围的不同子集也应触发纠偏和停止。"""
-        messages, rounds = self.invoke(
-            call(1, "read_file", file_path=self.path),
-            *(call(i + 2, "read_file", file_path=self.path, limit=i + 1) for i in range(7)),
-        )
-        self.assertIn('"stalled": true', messages[-1].content)
+    def test_repeated_subsets_only_prompt_the_model(self):
+        """连续查询相同内容、工具失败和长时间探索均应继续交给模型。"""
+        with patch("app.agents.coding.loop.monotonic", return_value=1000):
+            messages, rounds = self.invoke(
+                call(1, "read_file", file_path=self.path),
+                *(call(i, "read_file", file_path=self.path) for i in range(2, 63)),
+                *(call(i, "read_file", file_path="/frontend/src/missing.ts") for i in range(63, 70)),
+            )
+        self.assertEqual(len(rounds), 70)
+        self.assertEqual(messages[-1].content, '{"status":"completed"}')
         self.assertTrue(any("未获得新信息" in str(batch) for batch in rounds))

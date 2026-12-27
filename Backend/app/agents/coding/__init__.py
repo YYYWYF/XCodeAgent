@@ -78,11 +78,12 @@ def create_coding_agent(model, *, files: CodingFiles, target: dict, user_skills_
     )
     tools = [batch_tool(files), delete_tool(files), create_code_graph_context_tool(files.root),
              project_context_tool(files.root, target)]
-    # 集成修复保留原任务的取消、调用预算和观测，命令由平台在整个批次结束后统一执行。
+    # 集成修复保留原任务的取消和观测，命令由平台在整个批次结束后统一执行。
     instructions = _INTEGRATION_INSTRUCTIONS
     if integration_middleware is None:
         instructions = _INSTRUCTIONS
         tools.append(verification_tool(files))
+    # 沿用工程 Agent 的图递归保护，避免一次工具往返的多个节点过早打断正常探索。
     return create_agent(
         name="application-coding", model=model, state_schema=FilesystemState,
         system_prompt="\n\n".join(filter(None, [instructions, required_user_skills_prompt])),
@@ -93,7 +94,7 @@ def create_coding_agent(model, *, files: CodingFiles, target: dict, user_skills_
             MemoryMiddleware(backend=skills, sources=[AGENT_MEMORY_VIRTUAL_PATH]),
             *(integration_middleware or ()), CodingProgress(files),
         ],
-    ).with_config({"recursion_limit": 150})
+    ).with_config({"recursion_limit": 9_999})
 
 
 def invoke_coding_agent(*, state: dict, workspace: str, allowed_roots: frozenset[str],

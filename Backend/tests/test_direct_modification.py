@@ -1062,7 +1062,7 @@ class DirectModificationNodeTests(unittest.TestCase):
         self.assertEqual(update["integration_next_action"], "finalize_direct_modification")
         self.assertEqual(_route_direct_validation(update), "finalize")
 
-    def test_failed_free_conversation_test_enters_bounded_repair_node(self) -> None:
+    def test_failed_free_conversation_test_enters_repair_node(self) -> None:
         """自由对话测试失败且有精确证据时应进入独立自动修复节点。"""
 
         state = {
@@ -1070,7 +1070,6 @@ class DirectModificationNodeTests(unittest.TestCase):
             "quality_gate_passed": False,
             "integration_next_action": "direct_modification_repair",
             "repair_iteration": 0,
-            "max_repair_iterations": 3,
         }
 
         self.assertEqual(_route_direct_validation(state), "direct_modification_repair")
@@ -1114,7 +1113,7 @@ class DirectModificationNodeTests(unittest.TestCase):
         self.assertTrue(update["test_results"][0]["advisory"])
 
     def test_direct_validation_repairs_failure_attributed_to_changed_file(self) -> None:
-        """检查证据命中真实变更文件时仍应进入有界自动修复。"""
+        """检查证据命中真实变更文件时，第三轮之后仍应进入自动修复。"""
 
         with tempfile.TemporaryDirectory() as workspace:
             with patch(
@@ -1139,8 +1138,7 @@ class DirectModificationNodeTests(unittest.TestCase):
                         "direct_code_change_sets": [
                             {"files": [{"path": "Frontend/src/Page.tsx"}]}
                         ],
-                        "repair_iteration": 0,
-                        "max_repair_iterations": 3,
+                        "repair_iteration": 3,
                     }
                 )
 
@@ -1175,18 +1173,22 @@ class DirectModificationNodeTests(unittest.TestCase):
         self.assertEqual(_route_direct_repair(update), "validate_direct_fix")
         self.assertEqual(update["direct_stage_results"]["repair_1"]["changedFiles"], ["frontend/src/Page.tsx"])
 
-    def test_direct_repair_stops_before_agent_for_missing_scope_or_budget(self) -> None:
-        """缺少可追溯文件或耗尽预算时均不进入写入节点。"""
+    def test_direct_repair_requires_scope_and_revalidates_without_new_diff(self) -> None:
+        """缺少范围时仍禁止写入，第四轮未写入时也须重新验证原失败。"""
+        state = {"request": "修复页面", "repair_iteration": 3,
+                 "revision_requests": [{"failed_check": {"id": "frontend_typecheck", "evidence": "TS2304"}}]}
         with patch("app.graph.nodes.direct_modification.invoke_coding_agent") as coding:
-            for iteration in (0, 3):
+            self.assertEqual(direct_modification_repair(state)["status"], "failed")
+            coding.assert_not_called()
+            with tempfile.TemporaryDirectory() as workspace:
+                coding.return_value = json.dumps({"status": "completed", "summary": "请复验"})
                 update = direct_modification_repair({
-                    "request": "修复页面", "repair_iteration": iteration, "max_repair_iterations": 3,
-                    "revision_requests": [{"failed_check": {"id": "frontend_typecheck", "evidence": "TS2304"}}],
-                    "direct_code_change_sets": [{"files": [{"path": "frontend/src/Page.tsx"}]}] if iteration else [],
+                    **state, "workspace": workspace,
+                    "direct_code_change_sets": [{"files": [{"path": "frontend/src/Page.tsx"}]}],
                 })
-                self.assertEqual(update["status"], "failed")
-                self.assertNotIn("revision_impact", update)
-        coding.assert_not_called()
+            coding.assert_called_once()
+            self.assertEqual(update["repair_iteration"], 4)
+            self.assertEqual(_route_direct_repair(update), "validate_direct_fix")
 
     def test_direct_repair_explicit_formal_escalation_keeps_confirmation(self) -> None:
         """执行器发现正式契约变化仍需用户确认。"""

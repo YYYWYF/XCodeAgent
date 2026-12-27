@@ -332,7 +332,7 @@ def validated_direct_stage_result(
     repair_paths: list[str] | None = None,
     prior_changed_paths: list[str] | None = None,
 ) -> dict[str, Any]:
-    """以工作区快照覆盖模型文件清单，并拒绝无差异或超出授权范围的写入。"""
+    """以工作区快照确认实际差异。初次开发必须有依据，返修无新差异时交由原检查复验。"""
 
     files = (
         [item for item in code_change_set.get("files", []) if isinstance(item, dict)]
@@ -356,6 +356,7 @@ def validated_direct_stage_result(
         }
     if (
         normalized.get("status") == "completed"
+        and repair_paths is None
         and not normalized["changedFiles"]
         and normalized.get("alreadySatisfied") is not True
     ):

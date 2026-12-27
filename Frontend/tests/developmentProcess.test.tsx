@@ -138,7 +138,8 @@ test('验收清单超过 200 条仍完整保留，重复序号不能覆盖清单
   try {
     const rows = Array.from({ length: 205 }, (_, n) =>
       ({ id: String(n), title: '验收原文', status: 'pending', evidence: [] }))
-    receiveDevelopmentProcess(id, frame(id, 'feature_verification', { rows }))
+    receiveDevelopmentProcess(id, frame(id, 'feature_verification', { rows, repairRound: 4 }))
+    assert.equal(developmentProcessSnapshot(target)?.verification?.repairRound, 4)
     receiveDevelopmentProcess(id, frame(id, 'feature_verification', { rows: [rows[0], rows[0]] }))
     assert.equal(developmentProcessSnapshot(target)?.verification?.rows.length, 205)
   } finally {

@@ -124,12 +124,12 @@ class DirectRestartRepairTests(unittest.TestCase):
             self.assertEqual(check["id"], "frontend_project_restart")
             self.assertEqual(check["status"], "failed")
 
-            exhausted = validate_direct_fix({**self.state, "repair_iteration": 3})
-            self.assertEqual(exhausted["status"], "failed")
-            self.assertEqual(_route_direct_validation(exhausted), "finalize")
-            state = {**self.state, **failed}
+            retry = validate_direct_fix({**self.state, "repair_iteration": 3})
+            self.assertEqual(retry["status"], "in_progress")
+            self.assertEqual(_route_direct_validation(retry), "direct_modification_repair")
+            state = {**self.state, **retry}
             fixed = direct_modification_repair(state)
-            self.assertEqual(fixed["repair_iteration"], 1, fixed.get("message"))
+            self.assertEqual(fixed["repair_iteration"], 4, fixed.get("message"))
             verified = validate_direct_fix({**state, **fixed})
             self.assertTrue(verified["quality_gate_passed"], verified["test_results"])
             frontend.assert_called_once()

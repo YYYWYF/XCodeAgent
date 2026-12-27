@@ -9,6 +9,7 @@ from langgraph.config import get_stream_writer
 
 from app.agents.tool_activity_stream import ToolActivityCallback
 from app.graph.state import ProjectState
+from app.services.run_workers import run_worker
 from app.services.small_task import (
     build_small_task_handoff,
     execute_small_task_batch,
@@ -84,7 +85,7 @@ def small_task_repair(state: ProjectState) -> dict[str, Any]:
         if isinstance(item, dict)
     ]
     dispatched = False
-    for _ in range(20):
+    while True:
         pending_tasks = [
             task for task in working_tasks if str(task.get("status") or "pending") == "pending"
         ]
@@ -135,14 +136,15 @@ def small_task_repair(state: ProjectState) -> dict[str, Any]:
                     state, working_tasks, all_results, all_change_sets, budget_error,
                 )
         dispatched = True
-        execution = execute_small_task_batch(
-            state=state,
-            tasks=batch,
-            on_tool_activity=_small_task_tool_activity_writer(
-                "unit_test_repair" if repair_return_node == "unit_test" else "small_task_repair"
-            ),
-            source=f"{repair_return_node}.small_task",
-        )
+        with run_worker():
+            execution = execute_small_task_batch(
+                state=state,
+                tasks=batch,
+                on_tool_activity=_small_task_tool_activity_writer(
+                    "unit_test_repair" if repair_return_node == "unit_test" else "small_task_repair"
+                ),
+                source=f"{repair_return_node}.small_task",
+            )
         batch_results = execution["results"]
         all_results.extend(batch_results)
         all_change_sets.extend(
@@ -241,14 +243,11 @@ def small_task_repair(state: ProjectState) -> dict[str, Any]:
                 return recover_unit_test_output_failure(state, failure, batch_results)
             return failure
 
-    if any(str(task.get("status") or "pending") == "pending" for task in working_tasks):
-        return _small_task_failure(
-            state,
-            working_tasks,
-            all_results,
-            all_change_sets,
-            "小任务执行批次超过安全上限，已停止继续修改。",
-        )
+        # 正常批次必须消耗待办任务，缺失回执不能反复派发同一批写入。
+        if not any(str(task.get("id")) in by_id for task in pending_tasks):
+            return _small_task_failure(
+                state, working_tasks, all_results, all_change_sets, "未收到本批任务的执行结果。",
+            )
     merged_changes = merge_code_change_sets(all_change_sets)
     iteration_key = (
         "unit_test_repair_iteration"

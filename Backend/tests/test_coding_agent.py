@@ -211,13 +211,16 @@ class CodingAgentTests(unittest.TestCase):
         self.assertEqual(result["message"], "重复排查")
         self.assertEqual(result["direct_stage_results"]["coding"]["changedFiles"], ["frontend/src/Page.tsx"])
 
-    def test_no_progress_stops_repeated_reads(self):
-        """重复读取同一段代码必须有明确终态且零修改。"""
-        model = ToolModel(responses=[call(i, "read_file", file_path="/frontend/src/Page.tsx") for i in range(12)])
+    def test_repeated_reads_allow_model_to_finish(self):
+        """重复读取只触发提示，保留模型的主动结束结论。"""
+        model = ToolModel(responses=[
+            *(call(i, "read_file", file_path="/frontend/src/Page.tsx") for i in range(12)),
+            AIMessage(content='{"status":"already_satisfied"}'),
+        ])
         result = self.agent(model).invoke({"messages": [{"role": "user", "content": "修复页面"}]})
         tools = [msg for msg in result["messages"] if isinstance(msg, ToolMessage)]
-        self.assertLess(len(tools), 12)
-        self.assertEqual(json.loads(result["messages"][-1].content)["status"], "failed")
+        self.assertEqual(len(tools), 12)
+        self.assertEqual(json.loads(result["messages"][-1].content)["status"], "already_satisfied")
         self.assertTrue(any("重复" in msg.content for msg in tools))
         self.assertFalse(self.files.written)
 

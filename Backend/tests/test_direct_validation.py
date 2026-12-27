@@ -194,18 +194,19 @@ class DirectValidationTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(_route_direct_validation(result), "finalize")
 
-    def test_exhausted_budget_keeps_compile_failure_terminal(self) -> None:
-        """修复额度耗尽后保留真实失败，不得再显示任务完成。"""
+    def test_compile_failure_after_three_rounds_keeps_repairing(self) -> None:
+        """第三轮仍有编译错误时继续返修，保留当前失败证据。"""
         with (
             patch("app.services.direct_validation.shutil.which", return_value="pnpm"),
             patch("app.services.integration_test_runner.workspace_process_registry.run",
                   return_value=subprocess.CompletedProcess([], 1, "TS2304", "")),
         ):
             result = validate_direct_fix({**self.state, "repair_iteration": 3})
-        final = finalize_direct_modification({**self.state, **result, "launch_result": {"status": "running"}})
-        self.assertEqual(_route_direct_validation(result), "finalize")
-        self.assertEqual(final["status"], "failed")
-        self.assertFalse(final["direct_modification_result"]["tests"]["passed"])
+        self.assertEqual(_route_direct_validation(result), "direct_modification_repair")
+        self.assertEqual(result["status"], "in_progress")
+        self.assertFalse(result["quality_gate_passed"])
+        self.assertIn("第 4 轮", result["message"])
+        self.assertTrue(result["revision_requests"])
 
     def test_real_tsc_failure_repairs_preexisting_app_then_passes_vite(self) -> None:
         """真实运行 tsc/Vite，复现预先改坏 App 后由 Coding Agent 修复并复验。"""

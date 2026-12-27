@@ -1,13 +1,12 @@
 """按实际工具反馈控制二次修改的重复探索和上下文大小。"""
 
-import json
 import logging
 from hashlib import sha256
 from threading import Lock
 from time import monotonic
 
-from langchain.agents.middleware import AgentMiddleware, ModelResponse
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import ToolMessage
 from langchain_core.tools import ToolException
 
 from .files import CodingFiles
@@ -16,11 +15,10 @@ from .reading import Observation, SourceRead, observation
 
 logger = logging.getLogger(__name__)
 _WRITES = {"write_file", "edit_file", "edit_file_batch", "delete_file"}
-_IDLE_LIMIT = 420
 
 
 class CodingProgress(AgentMiddleware):
-    """按运行隔离记录相同操作、实际修改和验证结果，无进展时先纠偏再明确停止。"""
+    """按运行记录探索和写入进度，只向模型提示重复操作和工具失败。"""
 
     def __init__(self, files: CodingFiles):
         """创建单次调用的进度记录。"""
@@ -35,7 +33,6 @@ class CodingProgress(AgentMiddleware):
         self.start = self.last_change = monotonic()
         self.calls = self.read_rounds = self.repeats = self.failures = self.writes = 0
         self.keys = set()
-        self.latest = ""
         self.changed = False
 
     def _record_result(self, call: dict, view: Observation, result):
@@ -55,7 +52,6 @@ class CodingProgress(AgentMiddleware):
             self.keys.clear()
             self.search_hits.clear()
             self.failures = 0
-            self.latest = ""
             logger.info("Coding Agent 已落盘，累计修改 %d 次，用时 %.1fs", self.writes, monotonic() - self.start)
             if view.receipt:
                 return result.model_copy(update={"content": f"{result.content}\n{view.receipt}"})
@@ -116,14 +112,13 @@ class CodingProgress(AgentMiddleware):
                 self.observations[call["id"]] = view
             if getattr(result, "status", "") == "error":
                 self.failures += 1
-                self.latest = str(result.content)[:240]
                 return result
             return self._record_result(call, view, result)
 
     def wrap_model_call(self, request, handler):
         """保留原始需求、完整工具调用配对和近期结果，压缩历史读取内容。"""
         self.calls += 1
-        # 重复结果沿用原停止条件。新证据只影响探索提示，允许复杂任务继续跨目录定位。
+        # 探索轮数、工具错误和距上次写入的时间只用于纠偏，不能替模型判定任务失败。
         self.repeats = 0 if self.gained or self.changed or self.calls == 1 else self.repeats + 1
         if self.changed or self.checked:
             self.read_rounds = 0
@@ -132,18 +127,6 @@ class CodingProgress(AgentMiddleware):
         evidence = self.evidence
         self.changed = self.checked = self.gained = self.evidence = False
         elapsed = monotonic() - self.last_change
-        if (self.repeats >= 5 or self.failures >= 6
-                or elapsed > _IDLE_LIMIT or self.calls > 64):
-            reason = (
-                "已达到本轮模型调用上限，尚未完成修改。" if self.calls > 64 else
-                f"已停止重复排查，最近 {self.read_rounds} 轮没有新的文件改动。"
-            )
-            if self.latest:
-                reason += "最近一次工具错误为 " + self.latest
-            logger.warning("Coding Agent 停止，轮数 %d，重复 %d，失败 %d", self.calls, self.repeats, self.failures)
-            return ModelResponse(result=[AIMessage(content=json.dumps({
-                "status": "failed", "summary": reason, "failureReason": reason, "stalled": True,
-            }, ensure_ascii=False))])
         messages, self.visible = project_history(request, self.files, self.observations)
         self.versions = dict(self.files.seen)
         if self.read_rounds and (not evidence or self.read_rounds >= 2 or elapsed >= 30 or self.failures >= 3):
@@ -152,7 +135,7 @@ class CodingProgress(AgentMiddleware):
                 progress = "本轮有新线索。" if evidence else "本轮未获得新信息或仅发现路径，请收窄搜索。"
                 messages[-1] = item.model_copy(update={"content": str(item.content) +
                     f"\n已连续查阅 {self.read_rounds} 轮，当前可见 {sum(map(bool, self.visible.values()))} 个源码文件。"
-                    f"{progress}距无修改时限还剩约 {int(_IDLE_LIMIT - elapsed)} 秒。"
+                    f"{progress}连续重复 {self.repeats} 轮，已连续 {int(elapsed)} 秒未写入，期间工具失败 {self.failures} 次。"
                     "本轮先完成依据充分、可独立验证的修改，无需等其他问题全部查清。已满足则按要求提交结果。"
                     "仍需查证时，先用一句话说明缺少的具体事实，同轮沿相关符号或引用定向补齐。"
                     "避免重新遍历目录和无关配置。无法推进时说明卡点。"})

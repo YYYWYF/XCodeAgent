@@ -80,13 +80,12 @@ class IntegrationRepairProgressTests(unittest.TestCase):
                                  [] if expected == "handle_failure" else None)
             testing.invoke.assert_called_once()
 
-    def test_new_reads_stop_at_model_budget_without_protocol_retries(self) -> None:
-        """每轮都获得新源码时，通用 Agent 仍须服从集成修复的调用上限。"""
+    def test_integration_repair_continues_past_twelve_calls(self) -> None:
+        """超过十二次仍能继续读取，模型主动结束后才走已有的格式纠正。"""
         with tempfile.TemporaryDirectory() as workspace:
             target = Path(workspace) / "backend/src/main/java/App.java"
             target.parent.mkdir(parents=True)
             target.write_text("const App = ( => {}")
-            # 重复读取同一段会被 CodingProgress 提前叫停，这里单独验证硬上限。
             for index in range(20):
                 (target.parent / f"Part{index}.java").write_text(f"class Part{index} {{}}", encoding="utf-8")
             usage = {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10}
@@ -94,7 +93,7 @@ class IntegrationRepairProgressTests(unittest.TestCase):
             model = ReadLoopModel(callbacks=[callback], responses=[AIMessage(content="", usage_metadata=usage, tool_calls=[{
                 "name": "read_file", "id": f"read-loop-{index}",
                 "args": {"file_path": f"/backend/src/main/java/Part{index}.java"},
-            }]) for index in range(20)])
+            }]) for index in range(20)] + [AIMessage(content="缺少结构化结果", usage_metadata=usage)])
             agent = create_integration_repair_agent(
                 # 生产技能/记忆后端不依赖 Agent 的 files channel；这里同样使用磁盘后端，
                 # 避免嵌在范围代理内的 StateBackend 在真正调用模型前就因缺少 channel 失败。
@@ -122,7 +121,7 @@ class IntegrationRepairProgressTests(unittest.TestCase):
             self.assertEqual(closer.tool_sets, [{"IntegrationRepairResult"}])
             self.assertEqual(result["results"][0]["status"], "failed")
             self.assertEqual(result["results"][0]["failureCode"], "invalid_agent_output")
-            self.assertEqual(model.i, 12)
+            self.assertEqual(len(model.tool_sets), 21)
             self.assertTrue(model.tool_sets)
             for tools in model.tool_sets:
                 self.assertIn("edit_file_batch", tools)
@@ -130,7 +129,7 @@ class IntegrationRepairProgressTests(unittest.TestCase):
             self.assertEqual(target.read_text(), "const App = ( => {}")
             rows = [call.args[0] for call in publish.call_args_list]
             models = [row for row in rows if row["data"]["span_kind"] == "model"]
-            self.assertEqual([row["context"]["extra"]["model_round"] for row in models], list(range(1, 14)))
+            self.assertEqual([row["context"]["extra"]["model_round"] for row in models], list(range(1, 23)))
             for row in rows:
                 self.assertEqual(row["identity"]["run_id"], "loop-run")
                 self.assertEqual(row["context"]["business_operation"], "repair_backend_integration_code")
