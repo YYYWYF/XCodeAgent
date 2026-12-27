@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from app.graph.nodes.task_planning_adapter import _assemble_planning_context
+from app.graph.nodes.task_planning_adapter import _assemble_planning_context, _prepare_planning_context
 from app.services.frontend_design_contracts import compile_design, design_source_path
 from app.services.frontend_implementation_design import _merge, prepare_frontend_design
 from app.workspace.frontend_design_documents import parse_design, read_design, render_design, replace_design_on_commit
@@ -90,6 +90,25 @@ class FrontendDesignDocumentsTests(unittest.TestCase):
         self.assertEqual(set(slices), {"page:gantt", "page:listing"})
         self.assertEqual(empty[catalog], base[catalog])
 
+    def test_read_only_echo_keeps_original_contract_but_not_write_access(self):
+        """只读复述保留正式契约，真实的公开接口、依赖或写操作变动不能借此越过保护。"""
+        shared = ("Shared Module", "catalog")
+        page = ("Page", "orders")
+        path = "frontend/src/constants/catalog.ts"
+        previous = {"Files": f"| {path} | add | 目录 |",
+                    "Contract": f"共享目录\n- 公开接口：`{path}` → `ITEMS` — 只读。"}
+        base = {shared: previous, page: page_design_fields("frontend/src/pages/Orders/index.tsx", dependency="catalog"),
+                ("Page", "listing"): page_design_fields("frontend/src/pages/Listing/index.tsx", dependency="catalog")}
+        echo = {"Files": f"| {path} | reuse | 引用目录 |",
+                "Contract": previous["Contract"].replace("共享目录", "用于展示").replace("只读", "列表展示")}
+        merged = _merge(base, {page: base[page], shared: echo}, {"orders": "fp"})
+        self.assertEqual(merged[shared], {**previous, "Files": f"| {path} | reuse | 目录 |"})
+        for change in ({"Files": echo["Files"].replace("reuse", "modify")},
+                       {"Contract": previous["Contract"].replace("ITEMS", "OTHER")},
+                       {"Dependencies": "| api:orders:list |"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "范围之外"):
+                _merge(base, {page: base[page], shared: {**echo, **change}}, {"orders": "fp"})
+
     def test_failed_plan_replace_rolls_back_design(self):
         """真实 Markdown 原子替换后若计划发布失败，恢复字节及原换行。"""
         with TemporaryDirectory() as directory:
@@ -147,6 +166,50 @@ class FrontendDesignServiceTests(PlanningAdapterFixture):
                     await prepare_frontend_design(context, None, self.policy)
                 self.assertEqual(len(model.calls), 2)
                 self.assertIn(error, model.calls[1]["validationFeedback"])
+                self.assertIn(path, model.calls[1]["previousCandidate"])
+
+    async def test_invalid_cached_design_uses_same_generation_loop(self):
+        """已有设计指纹匹配但章节校验失败时，带上诊断重新生成，正式稿保持不变。"""
+        _ready_template(self.workspace)
+        context = _assemble_planning_context(self._state(execution_scope()))
+        model = SimpleFrontendDesignModel(self.workspace)
+        with patch("app.services.frontend_implementation_design.create_chat_model", return_value=model):
+            original = await prepare_frontend_design(context, None, self.policy)
+            sections = parse_design(original.markdown)
+            sections[("Page", "orders")]["Verification"] = "暂无"
+            invalid = render_design(sections)
+            with replace_design_on_commit(self.workspace, invalid):
+                pass
+            repaired = await prepare_frontend_design(context, None, self.policy)
+        self.assertIn("缺少必需设计内容", model.calls[-1]["validationFeedback"])
+        self.assertEqual(repaired.markdown, original.markdown)
+        self.assertEqual(read_design(self.workspace), invalid)
+
+    async def test_design_failures_are_not_missing_api_clarifications(self):
+        """真实契约冲突才回到规划，格式重试耗尽和模型故障留在任务生成。"""
+        _ready_template(self.workspace)
+        for response, count, status, message in (
+            ("invalid", 4, "failed", "自动修复未通过"),
+            (ValueError("模型请求无效"), 1, "failed", "模型调用失败"),
+            ("正式 API 契约冲突：缺少正式查询接口", 1, "requires_user_input", "修订并确认正式技术规划"),
+        ):
+            model = AsyncMock()
+            if isinstance(response, Exception):
+                model.ainvoke.side_effect = response
+            else:
+                model.ainvoke.return_value.content = response
+            with self.subTest(message=message), patch(
+                "app.services.frontend_implementation_design.create_chat_model", return_value=model,
+            ):
+                result = await _prepare_planning_context(self._state(execution_scope()), None, self.policy)
+                self.assertEqual(model.ainvoke.await_count, count)
+                self.assertEqual(result["status"], status)
+                if status == "failed":
+                    self.assertEqual(result["clarification"], {})
+                    self.assertIn(message, result["error"])
+                else:
+                    self.assertEqual(result["clarification"]["mode"], "api_contract_consistency_error")
+                    self.assertIn(message, result["clarification"]["message"])
 
     async def test_format_retry_is_bounded_and_leaves_no_pending(self):
         """模型格式连续错误时只尝试四次，不落可确认的候选。"""

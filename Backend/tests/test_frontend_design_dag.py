@@ -234,8 +234,9 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
         markdown = read_design(self.workspace, pending=True)
         _write(self.workspace, SHARED, "export const ORDER_STATUS = 'ready';")
         result = await self.adapter(self._action(pending, "confirm"))
-        self.assertNotEqual(result["status"], "completed")
-        self.assertIn("设计操作与真实文件状态不符", result["clarification"]["message"])
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["clarification"], {})
+        self.assertIn("设计操作与真实文件状态不符", result["error"])
         self.assertEqual(read_design(self.workspace, pending=True), markdown)
         self.assertIsNone(read_design(self.workspace))
         self.assertEqual(len(self.model.calls), 1)
@@ -840,7 +841,8 @@ class FrontendDesignDagTests(PlanningAdapterFixture):
                     before_return = True
         self.assertTrue(before_return)
         design = [event for event in events if event.get("type") == "frontend_implementation_design.progress"]
-        self.assertTrue(any(event["rows"][2]["status"] == "failed" for event in design))
+        self.assertTrue(any("自动修复" in event["message"] for event in design))
+        self.assertFalse(any(row["status"] == "failed" for event in design for row in event["rows"]))
         self.assertEqual(design[-1]["retryCount"], 1)
         self.assertTrue(all(row["status"] == "completed" for row in design[-1]["rows"]))
         self.assertGreater(design[-1]["bodyChars"], 0)

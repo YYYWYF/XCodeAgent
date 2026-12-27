@@ -3,7 +3,7 @@
 import re
 
 from app.services.frontend_design_compilation import SHARED_UNIT_PREFIX, writable_design_files
-from app.services.frontend_design_contracts import design_source_path, slice_digest
+from app.services.frontend_design_contracts import design_source_path, public_exports, slice_digest, table_rows
 from app.services.frontend_design_verification import (
     _facts, module_candidates, module_exports, read_design_source, verify_frontend_design,
 )
@@ -13,6 +13,21 @@ from app.workspace.frontend_design_documents import design_digest
 
 class MissingSharedDependency(ValueError):
     """缓存设计缺少真实公共依赖，需要重新生成而非重复接受同一设计。"""
+
+
+def reuse_shared_contract(previous, candidate):
+    """模型重复描述只读依赖时，沿用原契约；不把模型的说明当作新授权。"""
+    files = table_rows(candidate.get("Files", "none"), 3)
+    if not files or any(action != "reuse" for _, action, _ in files):
+        return candidate
+    original = table_rows(previous["Files"], 3)
+    if (sorted(row[0] for row in files) != sorted(row[0] for row in original)
+            or set(table_rows(previous.get("Dependencies", "none"), 1))
+            != set(table_rows(candidate.get("Dependencies", "none"), 1))
+            or set(public_exports(previous)) != set(public_exports(candidate))):
+        return candidate
+    # 只保留本次明确的只读操作，避免沿用旧的 add/modify。源码、导出和依赖仍由编译器逐项验证。
+    return {**previous, "Files": "\n".join(f"| {path} | reuse | {role} |" for path, _, role in original)}
 
 
 def check_shared_references(root, record, index):

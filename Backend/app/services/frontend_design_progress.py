@@ -52,7 +52,9 @@ class FrontendDesignProgress(BaseCallbackHandler):
         self.characters = 0
         self.sections = []
         self.line = ""
-        self.stage(1, "等待模型响应")
+        if retry_count:
+            self.rows[2].update(status="pending", detail="")
+        self.stage(1, "正在自动修复详细设计" if retry_count else "等待模型响应")
 
     def on_llm_new_token(self, token, *, chunk=None, **kwargs):
         """只统计模型正文增量，排除推理块并有界识别完整章节标题。"""
@@ -91,13 +93,14 @@ class FrontendDesignProgress(BaseCallbackHandler):
     def failed(self, error, *, retrying=False):
         """保留当前失败步骤和实际错误，重试继续使用原业务循环。"""
         self.error = str(error)[:500]
-        self.rows[self.step].update(status="failed", detail=self.error)
-        self.activity = "校验失败，准备重试" if retrying else "执行失败"
+        self.rows[self.step].update(status="running" if retrying else "failed", detail=self.error)
+        self.activity = "正在准备自动修复" if retrying else "执行失败"
         self.emit(force=True)
 
     def finish(self):
         """全部实际步骤完成后等待既有 DAG 进度接管面板。"""
         self.rows[self.step]["status"] = "completed"
+        self.error = ""
         self.activity = "详细设计已就绪，准备生成 DAG 任务"
         self.emit(force=True)
 

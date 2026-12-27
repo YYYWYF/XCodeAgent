@@ -127,7 +127,7 @@ class FrontendDesignReferenceServiceTests(PlanningAdapterFixture):
     """通过原服务验证精确事实首次注入与失败反馈的闭环。"""
 
     async def test_retry_rejects_unknown_api_and_freezes_formal_mapping(self):
-        """未授权 API 进入原反馈；漏写的正式 API 由平台补齐且不冒用模型指纹。"""
+        """越权引用仍重试，重复声明的正式 API 自动归一，最终仅采用平台分配的依赖和指纹。"""
         _ready_template(self.workspace)
         context = _assemble_planning_context(self._state(execution_scope()))
         calls = []
@@ -145,7 +145,7 @@ class FrontendDesignReferenceServiceTests(PlanningAdapterFixture):
             self.assertIn("不生成 Imports、Exports", messages[0].content)
             if len(calls) == 2:
                 self.assertIn("Dependencies 仅可声明公共模块", data["validationFeedback"])
-            fields = page_design_fields(page["entry"], dependency="api:unknown:missing" if len(calls) == 1 else None)
+            fields = page_design_fields(page["entry"], dependency="api:unknown:missing" if len(calls) == 1 else dependency)
             fields.pop("Imports")
             fields["Input Fingerprint"] = "fake-model-fingerprint"
             return SimpleNamespace(content=render_design({("Page", page_id): fields}))

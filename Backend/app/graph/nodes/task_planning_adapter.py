@@ -334,7 +334,7 @@ async def _run_regenerate_branch(
                 if isinstance(clarification, dict)
                 else ""
             )
-            raise ValueError(message or "Regenerate 无法从当前正式产物重建 Planning 输入。")
+            raise ValueError(context.get("error") or message or "Regenerate 无法从当前正式产物重建 Planning 输入。")
         if plain_json(context.confirmed_plan) != fresh_formal:
             raise ValueError("Regenerate 重建输入期间 ConfirmedPlan 已变化。")
         refreshed_context.append(context)
@@ -515,6 +515,29 @@ def _collect_planning_context(state: ProjectState) -> _PlanningContext | dict[st
     )
 
 
+def _design_failure_result(context, error):
+    """只有正式接口输入冲突需要回到技术规划，设计失败沿当前任务的重试入口返回。"""
+    from app.services.execution_failure_classifier import sanitize_failure_diagnostic
+    from app.services.unit_generation_requirements_contracts import GenerationRequirementsError
+
+    message = sanitize_failure_diagnostic(error) or "前端详细设计失败，请重试。"
+    if isinstance(error, TimeoutError):
+        message = "前端详细设计超时，请稍后重试。"
+    clarification = {}
+    if isinstance(error, GenerationRequirementsError) and any(
+        issue.code in {"FORMAL_GENERATION_INPUT_INVALID", "FORMAL_GENERATION_TARGET_MISSING",
+                       "FORMAL_GENERATION_ENDPOINT_AMBIGUOUS"} for issue in error.issues
+    ):
+        clarification = {**_api_contract_inconsistency_payload([message], context.scope), "message": message}
+    result = _context_blocked_result(
+        project_plan=context.project_plan, skeleton=context.skeleton, scope=context.scope,
+        formal_state=context.formal_state, clarification=clarification,
+    )
+    if not clarification:
+        result.update(status="failed", error=message, message=message)
+    return result
+
+
 def _assemble_planning_context(
     state: ProjectState, *, use_pending_design: bool = False,
 ) -> _PlanningContext | dict[str, Any]:
@@ -531,11 +554,7 @@ def _assemble_planning_context(
                     raise ValueError("Pending DAG 的 template_context 与当前 Planning Inputs 不一致。")
                 return _freeze_planning_context(state, context, read_pending_frontend_design(context, binding))
             except (OSError, ValueError) as error:
-                return _context_blocked_result(
-                    project_plan=context.project_plan, skeleton=context.skeleton, scope=context.scope,
-                    formal_state=context.formal_state,
-                    clarification={**_build_context_error_payload(str(error), context.scope), "message": str(error)},
-                )
+                return _design_failure_result(context, error)
     return _freeze_planning_context(state, context)
 
 
@@ -560,11 +579,7 @@ async def _prepare_planning_context(state, settings, policy, *, recovery_source_
             except (OSError, ValueError) as error:
                 if progress:
                     progress.failed(error)
-                return _context_blocked_result(
-                    project_plan=context.project_plan, skeleton=context.skeleton, scope=context.scope,
-                    formal_state=context.formal_state,
-                    clarification={**_build_context_error_payload(str(error), context.scope), "message": str(error)},
-                )
+                return _design_failure_result(context, error)
             context = _freeze_planning_context(state, context, design)
             if design is None:
                 return context
