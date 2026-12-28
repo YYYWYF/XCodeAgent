@@ -7,12 +7,71 @@ import unittest
 from unittest.mock import patch
 
 from app.services.backend_module_paths import BackendModulePaths, PlanningPaths
+from app.services.build_scheduler import select_ready_build_batch
+from app.services.build_task_planner import compile_build_task_plan_scope
+from app.services.build_unit_compiler import apply_unit_compilation
 from app.services.unit_generation import generate_unit_candidate_once
 from app.services.unit_generation_contracts import AttemptIdentity, UnitAttemptJob, UnitGenerationContext
 from app.services.workspace_inspector import _backend_facts, _entrypoints, _list_workspace_files
-from tests.test_backend_module_feedback import DTO, ROOT, SERVICE, context_payload, draft
+from tests.test_backend_module_feedback import DTO, ROOT, SERVICE, context_payload, draft, parse
 from tests.test_unit_generation import FakeAsyncModel, _settings
 from tests.test_unit_generation_contracts import _policy_payload
+
+
+class BackendModuleDependencyTests(unittest.TestCase):
+    """核对模块候选、任务组装和最终文件检查使用同一创建顺序。"""
+
+    def test_shared_files_depend_on_creator_after_assembly(self):
+        """三个接口共用新 Service 和 DTO，逆序组装仍只依赖唯一创建者。"""
+        tasks = parse(draft())
+        creator, detail, complete, controller = [task["id"] for task in tasks]
+        context = {"endpoint_designs": [
+            {"apiContractId": "todo_api", "endpointId": item["target_id"]}
+            for item in tasks[-1]["deliverables"]
+        ]}
+        skeleton = {"build_units": {tasks[0]["unit_id"]: {"kind": "backend"}}, "unit_graph": {"edges": []}}
+        paths = PlanningPaths({}, None)
+        self.assertFalse(paths.issues(tasks))
+        plan = compile_build_task_plan_scope(skeleton, list(reversed(tasks)), context, validate_task_scope=False)
+        registry = plan["task_registry"]
+        self.assertFalse(paths.issues(list(registry.values()), assembled=True))
+        self.assertTrue(plan["task_graph"]["validation"]["is_valid"])
+        self.assertEqual(registry[creator]["dependencies"], [])
+        self.assertEqual(select_ready_build_batch(list(registry.values()))["ready_task_ids"], [creator])
+        for modifier in (detail, complete):
+            self.assertEqual(registry[modifier]["dependencies"], [creator])
+            self.assertIn({"from": creator, "to": modifier, "type": "depends_on"}, plan["task_graph"]["edges"])
+        self.assertCountEqual(registry[controller]["dependencies"], [creator, detail, complete])
+
+    def test_shared_files_keep_foundation_and_all_distinct_creators(self):
+        """两个文件分别由不同任务创建，修改者同时保留原有基础依赖。"""
+        first, second, modifier, _ = parse(draft())
+        first["change_scope"] = [first["change_scope"][0]]
+        second["change_scope"] = [{"path": SERVICE, "operation": "add"}]
+        foundation = {
+            "id": "base", "unit_id": first["unit_id"],
+            "deliverables": [{"kind": "backend.foundation", "target_id": "todo_api.mark_complete"}],
+        }
+        compiled = apply_unit_compilation({}, [modifier, second, first, foundation], {})
+        self.assertCountEqual(compiled[0]["dependencies"], ["base", first["id"], second["id"]])
+        self.assertFalse(PlanningPaths({}, None).issues(compiled, assembled=True))
+
+    def test_missing_ambiguous_or_unrelated_creators_still_fail(self):
+        """不猜测大小写别名、重复创建、范围外任务或已完成任务的文件归属。"""
+        first, second, modifier, _ = parse(draft())
+        first["change_scope"] = [{"path": SERVICE, "operation": "add"}]
+        modifier["change_scope"] = [{"path": SERVICE, "operation": "modify"}]
+        for creators in (
+            [], [dict(first, status="completed")], [dict(first, kind="repair")],
+            [dict(first, unit_id="backend:module:other")],
+            [dict(first, change_scope=[{"path": SERVICE.lower(), "operation": "add"}])],
+            [first, dict(second, change_scope=[{"path": SERVICE.lower(), "operation": "add"}])],
+            [first, dict(second, change_scope=first["change_scope"])],
+        ):
+            with self.subTest(creators=[item["id"] for item in creators]):
+                compiled = apply_unit_compilation({}, [modifier, *creators], {})
+                self.assertEqual(compiled[0]["dependencies"], [])
+                self.assertTrue(PlanningPaths({}, None).issues(compiled, assembled=True))
 
 
 class BackendModulePathTests(unittest.IsolatedAsyncioTestCase):

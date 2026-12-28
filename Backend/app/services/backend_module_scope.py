@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 
+from app.services.backend_module_paths import file_creation_dependencies
 from app.services.unit_generation_requirement_targets import backend_foundation_requirement_id
 from app.services.unit_task_manifest import BACKEND_MODULE_PREFIX
 
@@ -81,19 +82,26 @@ def scoped_task_ids(
 def module_task_dependencies(
     tasks: list[dict], foundation_providers: Mapping, scoped_endpoints: set[tuple[str, str]],
 ) -> dict[str, list[str]]:
-    """绑定基础骨架与实际接口消费者、Controller 与各自业务任务。"""
+    """按模块阶段和共享文件的创建顺序绑定本轮任务依赖。"""
     foundations: dict[tuple[str, str], list[dict]] = {}
     business: dict[tuple[str, str], list[dict]] = {}
     tasks_by_id = {task["id"]: task for task in tasks if task.get("id")}
+    pending = {}
     for task in tasks:
         if task.get("kind") == "repair":
             continue
+        endpoints = task_endpoint_keys(task)
+        # 单接口开发不能因共享文件带入本轮范围外的业务任务。
+        if (task.get("id") and task.get("status", "pending") == "pending" and endpoints
+                and (not scoped_endpoints or endpoints & scoped_endpoints)):
+            pending[task["id"]] = task
         stage = (task.get("source_refs") or {}).get("backend_stage")
         index = foundations if stage == "foundation" else business if stage == "business" else None
         if index is not None:
-            for key in task_endpoint_keys(task):
+            for key in endpoints:
                 index.setdefault(key, []).append(task)
 
+    file_dependencies = file_creation_dependencies(pending)
     dependencies = {}
     for task in tasks:
         endpoints = task_endpoint_keys(task)
@@ -112,7 +120,9 @@ def module_task_dependencies(
             current_keys = {key for key in scoped_endpoints if key[0] == contract}
             keys = current_keys if endpoints & current_keys else endpoints
             providers = [provider for key in keys for provider in business.get(key, ())]
-        dependencies[task["id"]] = sorted({provider["id"] for provider in providers})
+        # 文件依赖只约束执行顺序，不能把其他接口的业务文件当作基础骨架交付物。
+        provider_ids = {provider["id"] for provider in providers}
+        dependencies[task["id"]] = sorted(provider_ids | file_dependencies.get(task["id"], set()))
         if stage == "business" and not task.get("source_refs", {}).get("foundation_paths"):
             # 基础文件是只读验收输入，包含复用来源的源码，不计入 Agent 写入范围。
             task["source_refs"]["foundation_paths"] = sorted({

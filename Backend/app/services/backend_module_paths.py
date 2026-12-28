@@ -20,6 +20,34 @@ def planned_file_exists(workspace: Path, path: str) -> bool:
     return True
 
 
+def _file_creators(pending: Mapping[str, Mapping]) -> dict[str, dict[str, str]]:
+    """按虚拟路径归集待执行的创建任务，保留原拼写用于精确匹配和冲突检查。"""
+    creators = defaultdict(dict)
+    for key, task in pending.items():
+        for item in task.get("change_scope", ()):
+            if item["operation"] == "add":
+                creators[item["path"].casefold()][key] = item["path"]
+    return creators
+
+
+def file_creation_dependencies(pending: Mapping[str, Mapping]) -> dict[str, set[str]]:
+    """为同模块内修改新文件的任务找出唯一创建者，不把修改任务彼此串行化。"""
+    creators = _file_creators(pending)
+    dependencies = defaultdict(set)
+    for key, task in pending.items():
+        for item in task.get("change_scope", ()):
+            if item["operation"] != "modify":
+                continue
+            # 大小写别名和多任务创建仍由文件校验拒绝，不能任选一个创建者。
+            owners = creators.get(item["path"].casefold(), {})
+            if len(owners) != 1:
+                continue
+            owner, path = next(iter(owners.items()))
+            if owner != key and path == item["path"] and pending[owner]["unit_id"] == task["unit_id"]:
+                dependencies[key].add(owner)
+    return dependencies
+
+
 class PlanningPaths:
     """批次、普通候选和待确认计划共用工作区快照及精确文件检查。"""
 
@@ -76,11 +104,7 @@ class PlanningPaths:
     def issues(self, tasks: Sequence[Mapping], *, assembled: bool = False) -> tuple[ValidationIssue, ...]:
         """仅校验本轮待执行任务。模块的阶段依赖由组装器生成，组装后必须有真实依赖边。"""
         pending = {task["id"]: task for task in tasks if task.get("status", "pending") == "pending"}
-        creators = defaultdict(dict)
-        for key, task in pending.items():
-            for item in task.get("change_scope", ()):
-                if item["operation"] == "add":
-                    creators[item["path"].casefold()][key] = item["path"]
+        creators = _file_creators(pending)
         issues, earlier = [], set()
         for key, task in pending.items():
             unit = task["unit_id"]

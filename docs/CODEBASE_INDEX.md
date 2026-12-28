@@ -1283,6 +1283,7 @@ The current Build path is `confirmed formal artifacts + template readiness + Pag
 
 - 后端模块规划由 `services/unit_generation.py` 调用 `backend_module_batches.py`，按现有阶段清单串行生成共享基础、逐 Endpoint 业务和共享 Controller。每批独立使用模型会话、超时和读取预算，生产入口按职责筛选冻结合同。后批接收前批文件路径及成员变更摘要；普通文件说明引用已确认契约，特殊实现约束按需展开。同轮内容重试在当前 PlanningRun 内复用成功前缀，完整候选再按模块清单统一编译、校验并进入原确认门。
 - 每批通过解析后，`services/backend_module_paths.py` 使用 WorkspaceSnapshot 的 `backend.source_paths`、Spring 入口、实际文件和已通过的前序批次校验路径与操作。错误以 `BACKEND_BATCH_PATH_MISMATCH` 交回当批重试，附同名候选，不自动改写路径。回归见 `tests.test_backend_module_paths`。
+- 组装后端模块任务时，`backend_module_scope.py` 在原有阶段依赖上补充文件创建依赖。同一模块、本轮接口范围内的待执行任务修改新文件时，`backend_module_paths.py` 按完整路径匹配唯一创建任务。多个修改任务各自依赖创建者，重复创建和大小写冲突仍由文件校验拦截。回归见 `tests.test_backend_module_paths.BackendModuleDependencyTests`。
 - 页面和接口规划在 `dag_planning_orchestrator.py` 共用 `PlanningPaths`。新候选及恢复候选核实当前磁盘，错误交原单元重试。组装、修订和确认按当前待执行任务复查，尚不存在的文件需有明确前置创建任务才能修改。详细设计和平台固定文件仍按原权限约束。修订后文件校验失败时只向模型反馈一次，失败保留原稿。
 
 - 后端模块提示词按通用路径、foundation、business、controller 分组；既有实现沿用原路径增量修改，新增职责使用规范目录，不隐式迁移。每个接口仍独立成任务，但默认在模块共享 ApplicationService、Assembler 中追加方法；Converter 按来源/目标模型复用，数据库与外部 API 保持访问和传输边界。首个负责的业务任务新增共享文件，后续任务修改同一路径并保留已有成员，不把业务实现挪入基础任务。DTO 仅在字段、校验与语义一致时复用。文件说明按实际职责选择栏目并逐项换行，不强制五栏：数据对象写字段及必要类型约束，接口写签名及必要调用语义，PO/Feign 补充映射或绑定；Service、RepositoryImpl、适配器和转换器仅描述各自承担的逻辑与边界，直接映射简述，不逐文件重复业务算法或通用规范。`backend_module_candidate.py` 保留多行字符串，确认卡既有 `white-space: pre-wrap` 原样展示，任务级说明仍沿用确定性拼接去重。`covers` 只标注实际职责，并给出共享 PO 覆盖多个端点的条件示例。目录树不能证明已有方法签名或实现兼容性，契约目录缺少端点标签时不推测关联。
