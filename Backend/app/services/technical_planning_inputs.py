@@ -313,6 +313,12 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
                                  if not record["group"]["authentication"]["required"]
                                  and not record["group"]["endpoints"][0]["authentication"]["required"]}
         prepare_inventory_review(effective_state, data)
+        if isinstance(data.get("inventoryBasis"), dict):
+            scope_id = state.get("planning_scope_id") or state.get("active_thread_id", "")
+            if scope_id and data["inventoryBasis"].get("scope") != scope_id:
+                # 承接跨二次修改或新迭代的已确认基线后，将 scope 刷新为本轮作用域，
+                # 保留 pages/contracts 业务哈希供 Step 2 核对变更。
+                data["inventoryBasis"] = {**data["inventoryBasis"], "scope": scope_id}
         data["pages"] = pages
         data.setdefault("items", [])
     elif step == 2:
@@ -405,9 +411,24 @@ def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
 
     step = confirmation["step"]
     before = state.get("technical_planning_inputs") or {}
+    disk_before = before
+    carried_over = False
     if step == 1 and not before and not confirmation.get("configurationChanged"):
-        # 需求修订交接后新线程没有下游状态。只把同一轮已确认清单带回第二步，保留并发写入校验。
-        before = scoped_inventory(state["workspace"], state.get("planning_scope_id") or state.get("active_thread_id", ""))
+        scope_id = state.get("planning_scope_id") or state.get("active_thread_id", "")
+        # 需求修订交接后新线程没有下游状态。优先接续同一规划作用域的已确认清单；
+        # 若因二次修改或新迭代切换了作用域，则从已确认正式基线交接还原来源与契约。
+        before = scoped_inventory(state["workspace"], scope_id)
+        if before:
+            disk_before = before
+        else:
+            from app.services.planning_inputs_carryover import read_planning_inputs_carryover
+
+            config = ApplicationConfigRepository(state["workspace"]).load()
+            carried = read_planning_inputs_carryover(state["workspace"], config=config)
+            if carried:
+                before = carried
+                disk_before = {}
+                carried_over = True
         state = {**state, "technical_planning_inputs": before}
     inputs = advance(state, step, confirmation)
     inputs.setdefault("contracts", {})
@@ -428,12 +449,12 @@ def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
     else:
         inputs.pop("tablePlans", None)
     affected = None
-    if step == 1 and (confirmation.get("configurationChanged") or inputs.get("inventoryReview")):
-        # 增量核对期间仅允许审阅清单，不能从已访问的步骤直接跳到旧来源或契约。
+    if step == 1 and (confirmation.get("configurationChanged") or inputs.get("inventoryReview") or carried_over):
+        # 增量核对或跨轮次基线承接期间先在第二步核对清单，不能直接跳到旧来源或契约。
         affected = 2
     else:
         affected = affected_planning_step(before, inputs, step)
-    saved = save_planning_inputs(state["workspace"], before, inputs, discard_plan=affected is not None)
+    saved = save_planning_inputs(state["workspace"], disk_before, inputs, discard_plan=affected is not None)
     confirmed = set()
     if step == 4 and "contract" in confirmation:
         confirmed.add(confirmation["target"].strip())

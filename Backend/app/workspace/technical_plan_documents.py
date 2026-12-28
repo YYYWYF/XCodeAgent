@@ -216,14 +216,48 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
                     existing = read_endpoint_design(workspace, group["id"], endpoint["id"], require_current=False)
                     if existing and runiu_snapshot(existing):
                         cleanup.append(target)
+        plan_digest = sha256(files[path]).hexdigest()
+        is_formal_confirmed = (
+            path.name == "technical-plan.json"
+            and path.parent.name == "plans"
+            and plan.get("confirmation_status") == "confirmed"
+        )
         if carried is not None:
             from app.services.application_tables import encoded
-            files[registry] = encoded({**carried, "planHash": sha256(files[path]).hexdigest()})
+            from app.services.planning_inputs_carryover import (
+                planning_inputs_carryover_path,
+                update_carryover_plan_hash,
+            )
+
+            files[registry] = encoded({**carried, "planHash": plan_digest})
+            carryover_bytes = update_carryover_plan_hash(
+                path.parents[2],
+                expected_plan_hash=str(carried.get("planHash") or ""),
+                new_plan_hash=plan_digest,
+            )
+            if carryover_bytes is not None:
+                carryover_target = planning_inputs_carryover_path(path.parents[2])
+                _validate_paths(carryover_target)
+                files[carryover_target] = carryover_bytes
         if planning_inputs is not None:
             # 与正式规划同一事务发布，开发阶段不能从可编辑草稿读取表设计。
             from app.services.application_tables import planning_registry
+
             _validate_paths(registry)
-            files[registry] = planning_registry(path.parents[2], plan, planning_inputs, sha256(files[path]).hexdigest())
+            files[registry] = planning_registry(path.parents[2], plan, planning_inputs, plan_digest)
+            if is_formal_confirmed:
+                # 同步在事务内写入已确认规划输入基线，供二次修改与新迭代承接来源和契约。
+                from app.services.planning_inputs_carryover import (
+                    planning_inputs_carryover_path,
+                    serialize_planning_inputs_carryover,
+                )
+
+                carryover_target = planning_inputs_carryover_path(path.parents[2])
+                _validate_paths(carryover_target)
+                files[carryover_target] = serialize_planning_inputs_carryover(
+                    planning_inputs,
+                    plan_hash=plan_digest,
+                )
         originals = {p: p.read_bytes() if p.is_file() else None for p in [*files, *cleanup]}
         changed = []
         try:

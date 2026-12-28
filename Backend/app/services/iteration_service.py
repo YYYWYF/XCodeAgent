@@ -24,6 +24,12 @@ from app.services.endpoint_design_carryover import (
     restore_endpoint_design_files,
     write_endpoint_design_carryover,
 )
+from app.services.planning_inputs_carryover import (
+    clear_planning_inputs_carryover,
+    planning_inputs_match_plan,
+    refresh_planning_inputs_carryover_branch,
+    write_planning_inputs_carryover,
+)
 from app.services.requirement_spec_carryover import write_requirement_spec_carryover
 from app.services.technical_plan_carryover import (
     drop_generated_fields,
@@ -245,6 +251,9 @@ def _clear_iteration_artifacts(
     _register_technical_plan_carryover(
         workspace_root, devagentstudio_dir, source_branch=resolved_source_branch
     )
+    _register_planning_inputs_carryover(
+        workspace_root, devagentstudio_dir, source_branch=resolved_source_branch
+    )
     _register_endpoint_design_carryover(
         workspace_root, devagentstudio_dir, source_branch=resolved_source_branch
     )
@@ -458,6 +467,54 @@ def _register_technical_plan_carryover(
         # 剥掉每轮必然变化的派生字段，避免下一轮 diff 把它们全标成"修改"。
         plan=drop_generated_fields(plan), markdown=document.text,
     )
+
+
+def _register_planning_inputs_carryover(
+    workspace_root: Path,
+    devagentstudio_dir: Path,
+    *,
+    source_branch: str,
+) -> None:
+    """在清空 plans/ 和 drafts/ 前登记已确认的规划输入基线，未确认轮次则清理旧交接。"""
+    from hashlib import sha256
+
+    formal_path = devagentstudio_dir / "plans" / "technical-plan.json"
+    try:
+        from app.workspace.technical_plan_documents import read_technical
+
+        raw = formal_path.read_bytes()
+        plan = read_technical(formal_path).plan
+    except (OSError, ValueError):
+        clear_planning_inputs_carryover(workspace_root)
+        return
+    if not isinstance(plan, dict) or plan.get("confirmation_status") != "confirmed" or not plan:
+        clear_planning_inputs_carryover(workspace_root)
+        return
+    plan_hash = sha256(raw).hexdigest()
+    # 正式确认阶段已写入同版本交接时直接刷新来源分支即可。
+    if refresh_planning_inputs_carryover_branch(
+        workspace_root,
+        expected_plan_hash=plan_hash,
+        source_branch=source_branch,
+    ):
+        return
+    # 若草稿目录仍存在与本轮正式规划完全一致的 planning-inputs.json，补登一次交接基线。
+    try:
+        from app.workspace.planning_input_documents import read_planning_inputs
+
+        draft_inputs = read_planning_inputs(str(workspace_root))
+    except (OSError, ValueError):
+        clear_planning_inputs_carryover(workspace_root)
+        return
+    if planning_inputs_match_plan(draft_inputs, plan):
+        write_planning_inputs_carryover(
+            workspace_root,
+            planning_inputs=draft_inputs,
+            plan_hash=plan_hash,
+            source_branch=source_branch,
+        )
+    else:
+        clear_planning_inputs_carryover(workspace_root)
 
 
 def _register_endpoint_design_carryover(
