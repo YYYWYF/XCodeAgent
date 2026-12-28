@@ -97,7 +97,7 @@ def repair_markdown(raw: str, error: ValueError, context: str, invoke: Invoke) -
 
 
 def generate_checked(prompt: str, check: Callable[[str, bool], T], *, context: str | Callable[[str], str],
-                     invoke: Invoke = _invoke, repair: Callable[[str, ValueError, str, Invoke], str | None] = repair_markdown,
+                     invoke: Invoke = _invoke, repair: Callable[[str, ValueError, str, Invoke], str | None] | None = repair_markdown,
                      repair_invoke: Invoke | None = None) -> T:
     """只捕获首稿校验错误，模型中断、业务追问和第二次校验失败按原流程返回。"""
     raw = invoke(prompt)
@@ -107,10 +107,12 @@ def generate_checked(prompt: str, check: Callable[[str, bool], T], *, context: s
         if is_run_cancelled_error(exc):
             raise
         # 只分配一次模型纠错。局部修改失败或复验失败都不能再重发整份原稿。
-        facts = context(raw) if callable(context) else context
-        candidate = repair(raw, exc, facts, repair_invoke or invoke)
-        if candidate is not None:
-            return check(candidate, True)
+        # 结构化核对结果只按原 JSON 协议纠错，不进入 Markdown 行修复。
+        if repair is not None:
+            facts = context(raw) if callable(context) else context
+            candidate = repair(raw, exc, facts, repair_invoke or invoke)
+            if candidate is not None:
+                return check(candidate, True)
         detail = validation_detail(exc)[:4000]
     correction = (
         "\n\n# 修正本次输出\n只修正校验指出的问题，按原协议返回完整结果。保留无关内容、已选来源和授权范围，"

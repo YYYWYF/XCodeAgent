@@ -5,7 +5,9 @@ from copy import deepcopy
 from hashlib import sha256
 
 from app.agents.main.technical_plan_line_errors import RowIssue, TableIssue
-from app.agents.main.planning_requirement_contract import REQUIREMENT_RULES, related_fields, requirement_context
+from app.agents.main.planning_requirement_contract import (
+    REQUIREMENT_RULES, feasibility_requirements, related_fields, requirement_context,
+)
 from app.services.frontend_only_contract_rules import (
     default_frontend_base_path,
     expected_external_spec,
@@ -19,11 +21,7 @@ from app.services.planning_inventory_revision import contract_basis
 from app.services.planning_composition import composition_resources
 from app.services.planning_contract_questions import (
     MARKER,
-    Conflict,
     check_inferred,
-    is_error_definition_only_problems,
-    read_problems,
-    review_prompt,
 )
 from app.services.technical_planning_inputs import Resource, check_sources, evidence
 
@@ -144,6 +142,23 @@ def scope(data: dict, name: str, source: dict, workspace: str, *, frontend_only:
     return items, resources, fingerprint(items, source, resources, state=state, basis=basis)
 
 
+def _check_application_paths(group: dict, markdown: str) -> None:
+    """按完整路径段校验应用路由，一次定位需要共同修正的分组和接口行。"""
+    from app.agents.main.technical_plan_line_errors import PlanLineError
+    from app.agents.main.technical_plan_locations import line_index
+
+    paths = {"接口分组": group["base_path"], "接口 " + group["id"]: group["endpoints"][0]["path"]}
+    invalid = set()
+    for title, path in paths.items():
+        segments = path.split("/", 3)
+        if segments[:2] != ["", "api"] or segments[2:3] == ["api"]:
+            invalid.add(title)
+    if invalid:
+        lines = [row.number for row in line_index(markdown) if row.title in invalid
+                 and ("路径前缀" in row.cells or "路径" in row.cells)]
+        raise PlanLineError("分组路径前缀和接口完整路径必须以 /api 开头且不能重复，请保留业务路径。", *lines)
+
+
 def parse_contract_markdown(
     markdown: str, name: str, login: bool,
     *, requires_login: bool = False, expected_external: dict | None = None, runiu_generation: bool = False,
@@ -165,6 +180,9 @@ def parse_contract_markdown(
         _set_runiu_route(group, runiu_page_slug, existing_groups)
         _set_runiu_response(group)
         markdown = render_single_contract(group)
+    # 纯前端直连沿用上游原始路径；孺牛先生成平台指定的 /api/runiu 路由。
+    if expected_external is None and len(group["endpoints"]) == 1:
+        _check_application_paths(group, markdown)
     record = {"group": validate_group(group, name, login, expected_external=expected_external), "markdown": markdown}
     return record
 
@@ -247,20 +265,12 @@ def confirmed_login(items: list[dict], login_enabled: bool) -> bool:
 
 
 def source_instructions(source: dict) -> str:
-    """按来源限定字段证据与允许的派生方式。"""
+    """只提供对外字段设计约束，来源可行性由前一步判断。"""
     if source["kind"] == "compose":
-        return """## 业务编排的契约边界
-- 根据接口用途、页面需求和已选资源定义调用方的请求与响应字段。核对必需数据和操作能力，允许有业务依据的计算与聚合。
-- 直接读取或透传时沿用来源业务词和建议名。例如 product_code 对应 productCode，下拉选项的 code、name 禁止改为 value、label。仅明确指定别名、同名不同义或派生字段按业务含义命名。
-- 不设计或追问调用顺序、字段传递、合并步骤、连接方式、异常补偿等编排细节。仅缺少实现规则时直接生成契约。"""
+        return "计算和聚合字段说明业务口径。下拉选项的 code、name 禁止改为 value、label。"
     if source["kind"] == "table":
-        return """## 数据表约束
-- 按实际列选取业务字段，表设计说明仅补充业务关系。单条记录沿用真实唯一键和类型，不虚构 id。
-- 核对单位、关联键和基数，禁止仅凭同名列推断关联或假定可跨库联查。数据库非空不等于请求必填。
-- 按实际来源字段确定业务含义。联表时须有关联依据。"""
-    return """## 外部 API 约束
-- 对照所选上游的路径参数、查询参数、请求体和响应体逐项核对。保留标识含义、类型、单位及数组层级，不虚构 id 或响应字段。
-- 应用字段沿用上游业务词并转为小驼峰，禁止根据控件用途重命名。上游分页能力或必要字段无法支撑需求时追问。"""
+        return "按实际列定义字段，沿用真实唯一键和类型，不虚构 id。数据库非空不等于请求必填。"
+    return "保留上游标识含义、类型、单位和数组层级，不虚构 id 或响应字段。"
 
 
 def _endpoint_authorization_context(state: dict, items: list[dict], *, authorization_enabled: bool) -> list[dict]:
@@ -337,18 +347,23 @@ def _endpoint_authorization_context(state: dict, items: list[dict], *, authoriza
 
 def preview(state: dict, request, config: dict) -> dict:
     """按当前接口场景生成可审阅的结构化契约，问题和草稿均不写入线程。"""
+    from app.agents.main.planning_contract_feasibility import Feasible, analyze_feasibility
     from app.agents.main.planning_contract_prompt import contract_prompt, contract_repair_context
     from app.agents.main.planning_output_repair import generate_checked
     from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
 
+    from app.workspace.planning_input_documents import planning_capabilities
+
     data = state["technical_planning_inputs"]
-    frontend_only = (config.get("engineering") or {}).get("type") == "frontend"
+    capabilities = planning_capabilities(config)
+    frontend_only = capabilities["frontendOnly"]
+    runiu_enabled = capabilities["runiu"] and not frontend_only
     source = Resource.model_validate(request.source).model_dump()
     from app.services.planning_table_actions import prepare_source
     from app.services.planning_runiu_mapping import requires_runiu, runiu_mapping_draft
 
     selected_items = [item for item in data["items"] if item["name"] == request.target]
-    required = requires_runiu(state.get("product_plan") or {}, selected_items)
+    required = runiu_enabled and requires_runiu(state.get("product_plan") or {}, selected_items)
     if required and source["kind"] != "external":
         return {"source": source, "question": "当前操作需要联动孺牛，请选择已登记的孺牛 API。"}
     source, data, changes, question = prepare_source(state, request, source, frontend_only)
@@ -385,7 +400,7 @@ def preview(state: dict, request, config: dict) -> dict:
     context = {
         "target": request.target, "kind": source["kind"], "items": items,
         "pages": data.get("pages", []), "inventory": data["items"],
-        "resources": composition_resources(resources), "directory": directory, "feedback": feedback, "requirements": requirements,
+        "resources": composition_resources(resources), "directory": directory, "feedback": feedback,
         "history": history, "inferred": inferred,
         "requiresLogin": requires_login,
         "authorization": _endpoint_authorization_context(
@@ -405,13 +420,29 @@ def preview(state: dict, request, config: dict) -> dict:
     if frontend_only and expected_external is None:
         raise ValueError("所选外部 API 缺少方法或路径，请补充接口定义。")
     runiu = next((row for row in resources if row.get("runiuRelatedKey")), None) if source["kind"] == "external" else None
+    # 配置关闭后不能继续用已绑定的模板操作，也不能把它当成普通外部接口生成。
+    if runiu and not runiu_enabled:
+        return {"source": source, "problemKind": "unmatched", "question": "当前应用配置不支持所选操作，请重新选择数据来源。"}
     if required and not runiu:
         return {"source": source, "question": "当前操作需要联动孺牛，请选择已登记的孺牛 API。"}
     if requirements_only:
-        rules, review_rules = REQUIREMENT_RULES, ""
+        rules = REQUIREMENT_RULES
     else:
         rules = "" if frontend_only else source_instructions(source)
-        review_rules = review_prompt(frontend_only)
+    # 已选来源直接核对，回答和重新选源均使用当前结构，不复用上一轮结论。
+    analysis = analyze_feasibility(
+        context, state=state, runiu=bool(runiu),
+        frontend_only=frontend_only, stamp=review_stamp, data=data,
+    )
+    if not isinstance(analysis, Feasible):
+        if changes:
+            analysis.update(proposal=request.proposal, changes=changes)
+        return {"source": source, **analysis}
+    # 正式需求全文继续绑定澄清指纹；模型只取清单用途之外的约束。
+    context["requirements"] = feasibility_requirements(
+        state, items, revision=bool(previous or feedback or history or requirements_only),
+    )
+    context["runiu"] = bool(runiu)
     page_slug = ""
     if runiu:
         page_id = items[0]["pageId"]
@@ -429,32 +460,11 @@ def preview(state: dict, request, config: dict) -> dict:
                   "仅生成请求和接口身份，响应体和错误码两列留空，不输出错误码章节。"
                   "此规则优先于通用写操作响应规则。"
                   "工单由模板持久化，禁止创建实体、改写流程 Key 或虚构字段。")
-    prompt = contract_prompt(context, rules, review_rules, frontend_only=frontend_only)
+    prompt = contract_prompt(context, rules, frontend_only=frontend_only)
 
     def check(raw: str, retry: bool) -> dict:
         """只重新编译本接口，沿用同一批已确认来源、授权和其他接口。"""
         raw = raw.strip()
-        problems = read_problems(raw, review_stamp, feedback, history, inferred)
-        # 延后配置没有物理来源可补，要求模型重新按业务需求生成，避免误导用户去选表或授权推断。
-        if requirements_only and problems and (
-                problems["review"]["problems"].get("gaps")
-                or (problems["review"]["problems"].get("conflict") or {}).get("kind") == "source"):
-            raise ValueError("开发时配置无需核对来源，请直接根据业务需求定义字段，仅通过 questions 澄清业务歧义。")
-        # 纯前端缺少错误码的原有补发与格式纠错共用一次机会。
-        if not retry and frontend_only and is_error_definition_only_problems(problems):
-            raise ValueError(
-                "纯前端模式直连外部 API，不要求上游提供错误响应结构、HTTP 状态码或业务错误码。"
-                "请忽略上述缺少错误信息的缺口，直接按上游真实成功结构输出完整 Markdown 契约，接口表「错误码」列留空。"
-            )
-        if problems:
-            detail = problems["review"]["problems"]
-            if detail.get("conflict"):
-                conflict = Conflict.model_validate(detail["conflict"])
-                conflict.check_inventory(data)
-                detail["conflict"] = conflict.model_dump()
-            if changes:
-                problems.update(proposal=request.proposal, changes=changes)
-            return {"source": source, **problems}
         record = parse_contract_markdown(
             unwrap_markdown(raw)[0], request.target, login,
             requires_login=requires_login, expected_external=expected_external, runiu_generation=bool(runiu),

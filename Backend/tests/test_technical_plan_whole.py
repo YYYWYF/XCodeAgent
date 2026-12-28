@@ -106,6 +106,9 @@ DOCUMENT = """## 实体
 | finish | | todo.finish |"""
 
 
+FEASIBLE = '{"status":"feasible"}'
+
+
 class WholeTechnicalPlanTests(TestCase):
     """用正式需求编译器和技术规划校验器验证整份输出。"""
 
@@ -149,7 +152,7 @@ class WholeTechnicalPlanTests(TestCase):
     def test_single_api_array_response(self):
         """分类选项保留数组根，元素仍引用原对象，不能替换为单个对象。"""
         from app.workspace.technical_plan_source import Tables, _contracts
-        from app.services.planning_contracts import validate_group
+        from app.services.planning_contracts import parse_contract_markdown, validate_group
 
         body = """# 技术规划
 
@@ -174,6 +177,11 @@ class WholeTechnicalPlanTests(TestCase):
         ref = result["endpoints"][0]["response_schema_ref"]
         self.assertEqual(ref, "ProductCategoryOption[]")
         self.assertEqual(set(result["schemas"]), {"ProductCategoryOption"})
+        # 两张表必须同时使用完整的 /api 路径段，禁止近似或重复的前缀。
+        markdown = body[body.index("## 接口分组"):]
+        for prefix in ("", "/apix", "/api/api"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(ValueError, "必须以 /api 开头"):
+                parse_contract_markdown(markdown.replace("/api/product", prefix + "/product"), "查询商品分类选项", False)
 
     def test_inventory_revision_keeps_bindings_in_markdown(self):
         """清单修订请求中的首屏布尔值和动作数组通过协议校验，提示词保留业务标识。"""
@@ -779,7 +787,7 @@ class WholeTechnicalPlanTests(TestCase):
         )
         fields = [{"name": "id", "type": "BIGINT", "primaryKey": True}]
         with patch("app.services.planning_contracts.evidence", return_value=[{"kind": "table", "table": "todos", "fields": fields}]), \
-                patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=reply) as ask:
+                patch("app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, reply]) as ask:
             result = preview(state, request, {"auth": {"enable": True}})
         prompt = ask.call_args.args[0]
         self.assertTrue(prompt.startswith("# 任务"))
@@ -883,7 +891,7 @@ class WholeTechnicalPlanTests(TestCase):
             "| RandtimeResponse | ret_code | integer | 否 | 状态码 |"
         )
         with patch("app.services.api_design.load_external_operation", return_value=external_op):
-            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=valid_reply) as ask:
+            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, valid_reply]) as ask:
                 result = preview(state, request, frontend_config)
             prompt = ask.call_args.args[0]
             self.assertIn("GET /randtime", prompt)
@@ -899,19 +907,19 @@ class WholeTechnicalPlanTests(TestCase):
 
             # 擅自添加 /api 前缀或改写路径必须被拒绝。
             bad_api_prefix = valid_reply.replace("| /randtime |", "| /api/randtime |")
-            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=bad_api_prefix):
+            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, bad_api_prefix, bad_api_prefix]):
                 with self.assertRaisesRegex(ValueError, "不得擅自添加 /api 前缀"):
                     preview(state, request, frontend_config)
 
             # 擅自将下划线字段改写为 Java 驼峰必须被拒绝。
             bad_camel_field = valid_reply.replace("| rand_time |", "| randTime |")
-            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=bad_camel_field):
+            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, bad_camel_field, bad_camel_field]):
                 with self.assertRaisesRegex(ValueError, "rand_time"):
                     preview(state, request, frontend_config)
 
             # 擅自将 query 参数改写为 Java 驼峰必须被拒绝。
             bad_camel_param = valid_reply.replace("| time_zone |", "| timeZone |")
-            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value=bad_camel_param):
+            with patch("app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, bad_camel_param, bad_camel_param]):
                 with self.assertRaisesRegex(ValueError, "time_zone"):
                     preview(state, request, frontend_config)
 

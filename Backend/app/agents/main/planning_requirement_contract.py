@@ -8,12 +8,36 @@ REQUIREMENT_RULES = """## 仅根据需求生成契约，开发时配置编排
 - 以当前接口的用途和用户补充意见界定职责。根据关联需求、验收要求和绑定动作确定输入、筛选、排序及业务结果。
 - 页面展示内容只用于核对相关输出，不要把整页或其他接口的字段一并返回。保留后续操作明确需要的业务标识。
 - 按业务语义定义小驼峰字段名、类型、必填和可空。计算与统计字段说明结果口径。相同业务含义参考已有接口命名和类型。
-- 不虚构业务约束，不生成控件状态、样式、数据库设计、物理映射、编排步骤或代码。
+- 不虚构业务约束，不生成控件状态、样式、数据库设计、物理映射、编排步骤或代码。"""
 
-## 生成前核对
-- 数据来源和实现逻辑留到开发阶段。未选表、未选上游接口或未填写编排规则均不属于缺口，不能因此追问。
-- 需求明确的字段可直接定义。仅当业务歧义影响接口输入或输出时，一次性通过 questions 核对，已回答的问题不重复询问。
-- 仅对用户明确授权推断的字段标注【推断生成】及依据。回答不代表契约确认。"""
+
+def feasibility_requirements(state: dict, items: list[dict], *, revision: bool) -> str:
+    """为来源分析和契约生成补充绑定动作，修订及延后配置时附上引用页面的正式约束。"""
+    pages = {item["pageId"] for item in items}
+    bindings = {(item["pageId"], b["actionId"], b.get("stepId"))
+                for item in items for b in item.get("bindings", [])}
+    purposes = {item["purpose"].strip() for item in items}
+    facts = []
+    for page in page_items(state):
+        for action in page["actions"]:
+            if (page["pageId"], action["actionId"], action["stepId"]) in bindings:
+                result = action["purpose"].strip()
+                if result and result not in purposes:
+                    facts.append(f"{page['name']} · {action['name']}：{result}")
+    # 功能按页面关联，不能把同页其他接口的验收项当作本接口首次选源的要求。
+    if revision:
+        for feature in (state.get("requirement_spec") or {}).get("features", []):
+            if feature.get("_change_status") == "deleted" or not any(
+                link.get("pageId") in pages and link.get("_change_status") != "deleted"
+                for link in feature.get("links", [])
+            ):
+                continue
+            details = [feature.get("description", ""), *(a["text"] for a in feature.get("acceptance", [])
+                                                        if a.get("_change_status") != "deleted")]
+            unique = dict.fromkeys(text.strip() for text in details if text and text.strip() not in purposes)
+            if unique:
+                facts.append(feature["name"] + "：" + "；".join(unique))
+    return "## 补充业务约束\n" + "\n".join(dict.fromkeys(facts)) if facts else ""
 
 
 def requirement_context(state: dict, items: list[dict]) -> str:

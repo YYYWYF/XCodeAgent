@@ -17,6 +17,9 @@ from app.workspace.planning_input_documents import read_planning_inputs, save_pl
 from app.workspace.technical_plan_source import render_single_contract
 
 
+FEASIBLE = '{"status":"feasible"}'
+
+
 class ContractBatchTests(TestCase):
     """用真实规划清单、Markdown 编译器与文件写入逻辑检查第四步，隔离模型和网络。"""
 
@@ -198,16 +201,16 @@ class ContractBatchTests(TestCase):
                                drafts={}, feedback="")["contract"]
         self.ai.side_effect = run_item
         with patch("app.agents.main.planner.Settings.from_env"), patch(
-            "app.agents.main.planner._invoke_prompt_with_chat_model", return_value=record["markdown"]
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, record["markdown"]]
         ) as model, patch("app.services.planning_source_matching.match_source") as match:
             entry = self.process(self.start(target), target)
             self.assertEqual(entry["status"], "ready", entry)
             match.assert_not_called()
-            model.assert_called_once()
+            self.assertEqual(model.call_count, 2)
             prompt = model.call_args.args[0]
-            for text in ("缺货商品仍可查看", "库存数量", "按名称匹配", "查看商品明细", "仅根据需求生成契约"):
+            for text in ("缺货商品仍可查看", "查询可售库存", "按名称匹配", "仅根据需求生成契约"):
                 self.assertIn(text, prompt)
-            for text in ("废弃字段", "无关动作结果", "其他页面需求", "## 编排边界", "使用真实来源复核字段"):
+            for text in ("库存数量", "查看商品明细", "废弃字段", "无关动作结果", "其他页面需求", "## 编排边界", "使用真实来源复核字段"):
                 self.assertNotIn(text, prompt)
         self.assertNotIn(target, read_planning_inputs(self.workspace).get("contracts", {}))
         answer = self.answer(target)
@@ -257,6 +260,88 @@ class ContractBatchTests(TestCase):
         with self.assertRaisesRegex(ValueError, "纯前端"):
             check_sources(rows, [Resource(kind="compose").model_dump()], frontend_only=True)
 
+    def test_feasibility_gate_and_prompt_boundaries(self):
+        """来源分析与契约生成使用独立协议，只有明确通过才能生成预览。"""
+        target = self.names[0]
+        args = dict(target=target, source=self.source, saveDraft=True)
+        record = self.generate(self.state, self.config, target, self.source, match_only=False,
+                               drafts={}, feedback="")["contract"]
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            side_effect=[record["markdown"], '{"status":"feasible","summary":"通过"}'],
+        ) as model:
+            with self.assertRaises(ValueError):
+                self.action("contract", **args)
+            self.assertEqual(model.call_count, 2)
+            self.assertNotIn("draftId", self.action()["entries"].get(target, {}))
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, record["markdown"]]
+        ) as model:
+            self.action("contract", **args)
+            analysis, generation = [call.args[0] for call in model.call_args_list]
+            self.assertIn('"status":"feasible"', analysis)
+            self.assertIn("跳过物理来源核对", analysis)
+            self.assertNotIn('"kind":"source"', analysis)
+            self.assertNotIn("## 接口分组", analysis)
+            self.assertNotIn("数据源可行性分析结果", generation)
+            self.assertNotIn("引用页面（pageId", generation)
+            self.assertIn("## 接口分组", generation)
+            self.assertNotIn('"conflict"', generation)
+
+    def test_table_analysis_context_is_scoped(self):
+        """首次核对只带接口用途和真实列，修订再补正式需求，不重复发送页面全文。"""
+        from app.agents.main.planning_contract_feasibility import feasibility_prompt
+
+        state = {"requirement_spec": {"features": [
+            {"name": "商品列表", "description": "需展示商品编码", "links": [{"pageId": "list"}]},
+        ]}}
+        items = [{"pageId": "list", "name": "商品列表", "purpose": "按分类查询商品"}]
+        context = dict(target="商品列表", items=items, pages=[{"pageId": "list", "name": "列表"}],
+                       kind="table", requirements="整页验收条件", feedback="", history="", inferred=set(),
+                       inventory=items + [{"pageId": "list", "name": "详情", "purpose": "查看详情全文"}],
+                       resources=[{"kind": "table", "table": "product", "structure": {
+                           "columns": [{"name": "product_no", "type": "varchar", "suggestedName": "productNo"}]
+                       }}])
+        prompt = feasibility_prompt(context, state=state, frontend_only=False, runiu=False)
+        self.assertEqual(prompt.count("按分类查询商品"), 1)
+        for text in ("kind=source", "无法确定选哪个", "完整字段路径和含义", "product_no", "varchar", "list → 商品列表"):
+            self.assertIn(text, prompt)
+        for text in ("查看详情全文", "整页验收条件", "建议名", "需展示商品编码"):
+            self.assertNotIn(text, prompt)
+        context["feedback"] = "去掉商品编码"
+        revised = feasibility_prompt(context, state=state, frontend_only=False, runiu=False)
+        for text in ("kind=request", "需展示商品编码", "去掉商品编码"):
+            self.assertIn(text, revised)
+
+    def test_generation_rules_and_directory_scope(self):
+        """保留跨组路由和两类响应规则，隔离无关类型和推断授权。"""
+        from app.agents.main.planning_contract_prompt import contract_prompt
+
+        groups = [{"id": key, "name": name, "base_path": "/api/" + key,
+                   "routes": [[key + ".get", "GET", "/api/" + key, name + "详情", "完整用途"]],
+                   "schemas": {key + "Info": {"type": "object", "properties": {"code": {"type": "string"}}}}}
+                  for key, name in (("product", "商品"), ("order", "订单"))]
+        context = dict(target="查询商品列表", items=[{"pageId": "list", "purpose": "按名称筛选"}],
+                       pages=[], kind="table", resources=[], directory=groups, feedback="", history="", inferred=set())
+        prompt = contract_prompt(context, "")
+        for value in ("PageResult", "OperationResult", "productInfo", "/api/order", "order.get", "只加一次"):
+            self.assertIn(value, prompt)
+        for value in ("orderInfo", "完整用途", "【推断生成】", "多表联查", "纯前端直连", "孺牛"):
+            self.assertNotIn(value, prompt)
+        direct = contract_prompt(context, "", frontend_only=True)
+        self.assertIn("纯前端直连", direct)
+        for value in ("PageResult", "OperationResult", "孺牛"):
+            self.assertNotIn(value, direct)
+        context.update(target="新增商品", inferred={"title"})
+        write = contract_prompt(context, "")
+        self.assertIn("OperationResult", write)
+        self.assertIn("【推断生成】", write)
+        self.assertIn("PageResult", write)
+        context.update(target="查询商品详情", inferred=set())
+        detail = contract_prompt(context, "")
+        self.assertIn("PageResult", detail)
+        self.assertIn("OperationResult", detail)
+
     def test_repair_only_current_contract(self):
         """错误接口名只修当前预览，通过校验后仍须用户确认。"""
         target = self.names[0]
@@ -265,10 +350,10 @@ class ContractBatchTests(TestCase):
         raw = record["markdown"].replace(target, "错误名称")
         line = next(line for line in record["markdown"].splitlines() if target in line)
         with patch("app.agents.main.planner.Settings.from_env"), patch(
-            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[raw, line]
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, raw, line]
         ) as ai:
             entry = self.action("contract", target=target, source=self.source, saveDraft=True)["entries"][target]
-        self.assertEqual(ai.call_count, 2)
+        self.assertEqual(ai.call_count, 3)
         self.assertIn("与清单", ai.call_args.args[0])
         self.assertNotIn(raw, ai.call_args.args[0])
         self.assertEqual(entry["contract"]["markdown"], record["markdown"])
@@ -286,24 +371,24 @@ class ContractBatchTests(TestCase):
         args = dict(target=target, source=self.source, saveDraft=True)
         for raw, reply in ((wrong, "## 接口 todo"), (broken, table)):
             with patch("app.agents.main.planner.Settings.from_env"), patch(
-                "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[raw, reply]
+                "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, raw, reply]
             ) as ai:
                 entry = self.action("contract", **args)["entries"][target]
                 self.assertEqual(entry["contract"]["markdown"], text)
-                self.assertEqual(ai.call_count, 2)
+                self.assertEqual(ai.call_count, 3)
                 args["draftId"] = entry["draftId"]
         with patch("app.agents.main.planner.Settings.from_env"), patch(
-            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[wrong, text]
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[FEASIBLE, wrong, text]
         ) as ai, self.assertRaisesRegex(ValueError, "局部修复未通过"):
             self.action("contract", **args)
-        self.assertEqual(ai.call_count, 2)
+        self.assertEqual(ai.call_count, 3)
         self.assertEqual(self.action()["entries"][target]["draftId"], args["draftId"])
         with patch("app.agents.main.planner.Settings.from_env"), patch(
             "app.agents.main.planner._invoke_prompt_with_chat_model",
-            side_effect=[broken, table + "\n| Extra | name | string | 否 | 否 | |"]
+            side_effect=[FEASIBLE, broken, table + "\n| Extra | name | string | 否 | 否 | |"]
         ) as ai, self.assertRaisesRegex(ValueError, "未引用的类型"):
             self.action("contract", **args)
-        self.assertEqual(ai.call_count, 2)
+        self.assertEqual(ai.call_count, 3)
 
     def test_reused_type_in_preview_and_repair(self):
         """重试仍须独立定义类型，字段顺序和普通说明不同不影响合并或原文保存。"""
@@ -321,12 +406,12 @@ class ContractBatchTests(TestCase):
         missing = texts[d].split("## 数据类型")[0]
         with patch("app.agents.main.planner.Settings.from_env"), patch(
             "app.agents.main.planner._invoke_prompt_with_chat_model",
-            side_effect=[texts[a], missing, texts[d].split("## 数据类型 todo")[1].strip()]
+            side_effect=[FEASIBLE, texts[a], FEASIBLE, missing, texts[d].split("## 数据类型 todo")[1].strip()]
         ) as ai:
             for name in (a, d):
                 self.action("contract", target=name, source=self.source, saveDraft=True)
-        self.assertEqual(ai.call_count, 3)
-        for call in ai.call_args_list[1:]:
+        self.assertEqual(ai.call_count, 5)
+        for call in ai.call_args_list[3:]:
             self.assertIn(texts[a][texts[a].index("## 数据类型"):], call.args[0])
         self.assertIn("unknown schema Result", ai.call_args.args[0])
         self.confirm(self.answer(a, d))
@@ -435,7 +520,7 @@ class ContractBatchTests(TestCase):
         body = previous["contracts"][target]["markdown"]
         with patch("app.agents.main.planner.Settings.from_env"), patch(
             "app.agents.main.planner._invoke_prompt_with_chat_model",
-            side_effect=[conflict, body[body.index("## 接口分组"):]]
+            side_effect=[conflict, FEASIBLE, body[body.index("## 接口分组"):]]
         ):
             row = self.action("contract", **args)["entries"][target]
             self.assertEqual(read_planning_inputs(self.workspace), previous)
@@ -476,7 +561,7 @@ class ContractBatchTests(TestCase):
                                   drafts={}, feedback="")["contract"]["group"]
             group["schemas"]["Result"]["properties"]["title"]["description"] = "标题【推断生成】缺少标题来源"
             body = render_single_contract(group)
-            ai.return_value = body[body.index("## 接口分组"):]
+            ai.side_effect = [FEASIBLE, body[body.index("## 接口分组"):]]
             ready = self.action("contract", **args, reviewId=key, decisions={"mode": "infer", "answers": [["中文"]]})
             self.assertEqual(ready["entries"][target]["status"], "ready")
             self.assertNotIn(target, self.state["technical_planning_inputs"].get("contracts", {}))
@@ -733,7 +818,6 @@ class ContractBatchTests(TestCase):
         """纯前端模式下外部 API 未提供错误信息定义不阻断生成，前后端模式保持原检测逻辑。"""
         from app.agents.main.planning_contract_prompt import contract_prompt
         from app.services.data_sources import mutate_catalog
-        from app.services.planning_contract_questions import review_prompt
         from app.services.planning_contracts import preview
 
         base_ctx = {
@@ -747,8 +831,8 @@ class ContractBatchTests(TestCase):
             "history": "",
             "inferred": set(),
         }
-        fe_prompt = contract_prompt(base_ctx, "", review_prompt(True), frontend_only=True)
-        fs_prompt = contract_prompt(base_ctx, "", review_prompt(False), frontend_only=False)
+        fe_prompt = contract_prompt(base_ctx, "", frontend_only=True)
+        fs_prompt = contract_prompt(base_ctx, "", frontend_only=False)
         self.assertIn("未提供错误响应结构", fe_prompt)
         self.assertNotIn("未提供错误响应结构", fs_prompt)
 
@@ -825,21 +909,22 @@ class ContractBatchTests(TestCase):
             "| --- | --- | --- | --- | --- | --- |\n"
             "| RandnumResponse | number | number | 否 | 否 | 随机数 |\n"
         )
-        # 纯前端模式：若模型首轮误报纯错误信息缺口，自动补发一次直出指令并返回有效契约。
+        # 纯前端模式：若模型首轮误报纯错误信息缺口，重新核对通过后再生成契约。
         with patch("app.agents.main.planner.Settings.from_env"), patch(
             "app.agents.main.planner._invoke_prompt_with_chat_model",
-            side_effect=[error_only_gap, valid_markdown],
+            side_effect=[error_only_gap, FEASIBLE, valid_markdown],
         ) as ai:
             result = preview(fe_state, request, fe_config)
-            self.assertEqual(ai.call_count, 2)
+            self.assertEqual(ai.call_count, 3)
             self.assertIn("contract", result)
             self.assertEqual(result["contract"]["group"]["endpoints"][0]["error_codes"], [])
 
-        # 修正格式后若又遇到该缺口，交回原问题流程，不能额外发起第三次调用。
+        # 分析修正后仍误报错误定义时，禁止生成契约，不能额外发起第三次调用。
         with patch("app.agents.main.planner.Settings.from_env"), patch(
             "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=["无效契约", error_only_gap]
         ) as ai:
-            self.assertEqual(preview(fe_state, request, fe_config)["question"], "来源不足")
+            with self.assertRaisesRegex(ValueError, "不要求上游提供错误定义"):
+                preview(fe_state, request, fe_config)
             self.assertEqual(ai.call_count, 2)
 
         # 前后端模式：保持原检测逻辑，遇到该缺口仍返回来源不足。
@@ -861,7 +946,6 @@ class ContractBatchTests(TestCase):
         """纯前端单段外部 API 若输出根路径 /，自动归一化为一级路径段并与已有 / 分组不冲突。"""
         from app.agents.main.planning_contract_prompt import contract_prompt
         from app.services.data_sources import mutate_catalog
-        from app.services.planning_contract_questions import review_prompt
         from app.services.planning_contracts import parse_contract_markdown, preview
 
         base_ctx = {
@@ -875,7 +959,7 @@ class ContractBatchTests(TestCase):
             "history": "",
             "inferred": set(),
         }
-        fe_prompt = contract_prompt(base_ctx, "", review_prompt(True), frontend_only=True)
+        fe_prompt = contract_prompt(base_ctx, "", frontend_only=True)
         self.assertIn("严禁填写根路径 /", fe_prompt)
 
         mutate_catalog(
@@ -961,7 +1045,7 @@ class ContractBatchTests(TestCase):
         )
         with patch("app.agents.main.planner.Settings.from_env"), patch(
             "app.agents.main.planner._invoke_prompt_with_chat_model",
-            return_value=root_base_path_md,
+            side_effect=[FEASIBLE, root_base_path_md],
         ):
             result = preview(fe_state, request, fe_config)
         self.assertIn("contract", result)
