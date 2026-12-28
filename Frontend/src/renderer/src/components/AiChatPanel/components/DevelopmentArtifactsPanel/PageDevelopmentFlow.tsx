@@ -20,7 +20,7 @@ import PagePrerequisiteBinding, { type PagePrerequisiteBindingProps } from './Pa
 import './PageDevelopmentFlow.less'
 import type { DevelopmentProcessTarget } from '../../../../service/developmentProcess'
 import { useDevelopmentProcess } from '../../hooks/useDevelopmentProcess'
-import { useTaskPlanAutoOpen } from '../../hooks/useTaskPlanAutoOpen'
+import PageTaskPlanReview, { type PlanReviewControls } from './PageTaskPlanReview'
 import RetryAdviceControls from '../RetryAdviceControls'
 import FeatureVerification from './FeatureVerification'
 import PageDevelopmentProcess from './PageDevelopmentProcess'
@@ -50,6 +50,7 @@ export default function PageDevelopmentFlow({
   onUnitTestDecision,
   onUnitTestDecisionVisibilityChange,
   prerequisiteBinding,
+  planControls,
   failedTaskRetry,
   onReturnToStage,
   onAction
@@ -74,14 +75,13 @@ export default function PageDevelopmentFlow({
   onUnitTestDecision?: (decision: 'run' | 'skip') => Promise<boolean>
   onUnitTestDecisionVisibilityChange?: (visible: boolean) => void
   prerequisiteBinding?: PagePrerequisiteBindingProps
+  planControls?: PlanReviewControls
   failedTaskRetry?: { count: number; onRetry: () => void }
   onReturnToStage?: (phase: 'product' | 'planning') => void
   onAction: () => void
 }): ReactElement {
   const flow = runtime ? savedFlow : developmentFlowAfterIssue(savedFlow, issue)
   const process = useDevelopmentProcess(deletion ? undefined : processTarget)
-  useTaskPlanAutoOpen(flow, processTarget,
-    Boolean(runtime || process || submitting || disabledReason), onAction)
   const stopPendingRef = useRef(false)
   const [stopPending, setStopPending] = useState(false)
   const [stopError, setStopError] = useState('')
@@ -225,14 +225,15 @@ export default function PageDevelopmentFlow({
     : !runtime && !recovery
     ? flow.status === 'partial'
       ? '已有部分任务生成结果，继续完成剩余内容。'
-      : flow.status === 'awaiting_confirmation'
-        ? '在右侧核对任务计划，确认后自动进入开发。'
-        : flow.status === 'needs_regeneration'
-          ? `原任务依据之前的${subject}要求生成，已不适用于当前${subject}。`
-          : flow.status === 'invalid_plan'
-            ? '当前任务计划与未完成开发使用的计划不一致，需要重新开发。'
-            : undefined
+      : flow.status === 'needs_regeneration'
+        ? `原任务依据之前的${subject}要求生成，已不适用于当前${subject}。`
+        : flow.status === 'invalid_plan'
+          ? '当前任务计划与未完成开发使用的计划不一致，需要重新开发。'
+          : undefined
     : undefined
+  // 删除确认也使用 awaiting_confirmation，只有生成任务的确认门能显示草稿和执行按钮。
+  const reviewingPlan = !deletion && stage === 'planning' && flow.status === 'awaiting_confirmation' &&
+    flow.action === 'confirm' && !showErrorRetry
   const generatesPlan =
     flow.action === 'regenerate' ||
     flow.action === 'redevelop'
@@ -370,14 +371,20 @@ export default function PageDevelopmentFlow({
         ) : showCurrent && !process && !review && (
           <div className={cx('page-development-current')} aria-live="polite">
             <p className={cx('page-development-eyebrow')}>当前步骤 · {stages[current]?.label}</p>
-            {!showErrorRetry && (!deletion || deletion.confirming) && <h3>{heading}</h3>}
+            {!reviewingPlan && !showErrorRetry && (!deletion || deletion.confirming) && <h3>{heading}</h3>}
             <PageDevelopmentIssue message={failureReason} title={recovery?.title || `${stages[current]?.label || '开发任务'}失败`}
               summary={operationError ? undefined : flow.failureSummary}
               onRetry={showErrorRetry ? batchRetry?.onRetry || retryCurrentStep : undefined}
               retryLabel={deletion ? deletion.recheck ? '重新检查' : '重试删除' : recovery?.label || (batchRetry ? `重试全部失败任务（${batchRetry.count}）`
                 : flow.action === 'continue_build' ? '继续开发' : undefined)} retrying={submitting}
               disabled={Boolean(disabledReason) || submitting} />
-            {stage === 'prerequisites' && prerequisiteBinding ? (
+            {reviewingPlan ? (
+              <PageTaskPlanReview key={flow.confirmation?.draftIdentity?.draftDigest}
+                heading={heading} confirmation={flow.confirmation} controls={planControls}
+                disabled={Boolean(disabledReason || submitting)} onConfirm={onAction}
+                confirmError={issue?.confirmationDigest && issue.confirmationDigest === flow.confirmation?.draftIdentity?.draftDigest
+                  ? issue.message : undefined} />
+            ) : stage === 'prerequisites' && prerequisiteBinding ? (
               <PagePrerequisiteBinding key={prerequisiteBinding.scopeKey} {...prerequisiteBinding}
                 disabled={prerequisiteBinding.disabled || Boolean(disabledReason) || submitting} />
             ) : verificationChoice && !showErrorRetry ? (

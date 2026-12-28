@@ -38,7 +38,7 @@ import type {
   PageDevelopmentRuntime
 } from '../src/renderer/src/service/pageArtifacts'
 
-test('确认是生成任务内部状态，页面在单测前新增功能验收，操作为去确认', () => {
+test('确认是生成任务内部状态，页面在单测前新增功能验收，主流程提供调整和确认', () => {
   const html = renderToStaticMarkup(
     createElement(PageDevelopmentFlow, {
       flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' },
@@ -49,7 +49,8 @@ test('确认是生成任务内部状态，页面在单测前新增功能验收�
   assert.match(html, /代码开发[\s\S]*功能验收[\s\S]*单元测试/)
   assert.match(html, /生成任务/)
   assert.match(html, /待确认/)
-  assert.match(html, /去确认/)
+  assert.match(html, /AI调整任务[\s\S]*重新规划[\s\S]*确认并执行任务/)
+  assert.doesNotMatch(html, /去确认|在右侧核对任务计划|本次开发目标与范围/)
   assert.doesNotMatch(html, /<strong>确认任务/)
 })
 
@@ -92,7 +93,7 @@ test('确认期间生成任务转圈，后端成功后打勾并进入开发，�
     assert.match(confirmedSteps[1], /anticon-check[\s\S]*生成任务[\s\S]*已完成/)
     assert.match(confirmedSteps[2], /anticon-loading[\s\S]*代码开发[\s\S]*正在开发/)
     const failed = renderToStaticMarkup(createElement(PageDevelopmentFlow, { ...props, subject }))
-    assert.match(failed, /待确认|去确认/)
+    assert.match(failed, /待确认|确认并执行任务/)
     assert.doesNotMatch(failed, /anticon-loading|正在开发/)
   }
 })
@@ -415,7 +416,7 @@ test('待修改页面展示上次完成结果，缺少依据不编造数量，�
   const confirm = renderToStaticMarkup(createElement(PageDevelopmentFlow, {
     ...props, flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' }
   }))
-  assert.match(confirm, /去确认/)
+  assert.match(confirm, /确认并执行任务/)
   assert.doesNotMatch(confirm, /开始修改|上次开发进度/)
 })
 
@@ -426,7 +427,9 @@ test('标题开发按钮常驻，点击从头启动，当前或其他产物运�
   let flow: PageArtifactOverview['flow'] = {
     stage: 'planning',
     status: 'awaiting_confirmation',
-    action: 'confirm'
+    action: 'confirm',
+    confirmation: { taskPlan: { status: 'ready', reviewTasks: [] },
+      draftIdentity: { planningRunId: 'orders-plan', draftDigest: 'orders-v1' } }
   }
   const calls: Array<{ request: PageDevelopmentRequest; stage?: PageDevelopmentRuntime['stage'] }> =
     []
@@ -501,6 +504,12 @@ test('标题开发按钮常驻，点击从头启动，当前或其他产物运�
     await act(async () => modify.props.onClick())
     assert.equal(modificationsOpened, 1)
     assert.deepEqual(calls, [], '点击修改只打开原对话，不能从头开发')
+    const confirm = mounted!.root.findAllByType('button').find((item) =>
+      item.children.some((child) => typeof child === 'object' && child.children.includes('确认并执行任务')))!
+    assert.equal(confirm.props.disabled, false)
+    await act(async () => confirm.props.onClick())
+    assert.deepEqual(calls.shift(), { request: { pageId: 'orders', action: 'confirm',
+      planningRunId: 'orders-plan', draftDigest: 'orders-v1' }, stage: 'planning' })
     await act(async () => {
       button().props.onClick()
     })

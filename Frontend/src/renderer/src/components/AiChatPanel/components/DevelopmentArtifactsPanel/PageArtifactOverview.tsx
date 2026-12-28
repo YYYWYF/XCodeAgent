@@ -160,10 +160,10 @@ export default function PageArtifactOverview({
     if (!action || submitting || runtime || developmentDisabledReason) return false
     // 顶部开发入口与修改、新建会话共用会话锁，不阻断当前流程内部的确认或继续。
     if (restart && modificationDisabledReason) return false
-    if (action === 'confirm') {
-      onConfirmPlan(pageId)
-      return true
-    }
+    const draft = currentFlow?.confirmation?.draftIdentity
+    if (action === 'confirm' && currentFlow?.status !== 'awaiting_confirmation') return false
+    if ((action === 'confirm' || action === 'regenerate') &&
+      (refreshing || error || !draft?.planningRunId || !draft.draftDigest)) return false
     setSubmitting(true)
     setActionError(undefined)
     try {
@@ -177,7 +177,7 @@ export default function PageArtifactOverview({
             ? { reviewVerificationId } : { verificationDecision: decision ?? 'run' })),
           ...(action === 'unit_test' && decision ? { unitTestDecision: decision } : {}),
           ...(action === 'verify' && retryAdvice?.trim() ? { retryAdvice: retryAdvice.trim() } : {}),
-          ...(action === 'regenerate' ? currentFlow?.confirmation?.draftIdentity : {})
+          ...(action === 'regenerate' || action === 'confirm' ? draft : {})
         },
         page.name,
         restart ? (frontendOnly ? 'planning' : 'prerequisites') : currentFlow?.stage
@@ -187,7 +187,9 @@ export default function PageArtifactOverview({
       // 生成及单测失败留在所属步骤，避免一次性提示消失后只剩操作按钮。
       const fallbackStage = frontendOnly ? 'planning' : 'prerequisites'
       const issue = developmentIssue(reason, restart ? fallbackStage : currentFlow?.stage || fallbackStage, restart)
-      if (issue.stage === 'planning' || issue.stage === 'feature_verification' || issue.stage === 'unit_test') setActionError(issue)
+      if ((action === 'confirm' || action === 'regenerate') && issue.stage === 'planning')
+        setActionError({ ...issue, confirmationDigest: draft?.draftDigest })
+      else if (issue.stage === 'planning' || issue.stage === 'feature_verification' || issue.stage === 'unit_test') setActionError(issue)
       else message.error(issue.message)
       return false
     } finally {
@@ -283,6 +285,10 @@ export default function PageArtifactOverview({
             runtime={runtime}
             onStop={onStopDevelopment} stopping={stoppingDevelopment}
             disabledReason={developmentDisabledReason}
+            planControls={{ onAdjust: () => onConfirmPlan(pageId), refreshing, error, reload,
+              onRegenerate: () => {
+                if (overview.flow) void act(false, undefined, false, { ...overview.flow, action: 'regenerate' })
+              } }}
             submitting={deletion?.flowProps.submitting ?? submitting}
             failedTaskRetry={overview.flow.action === 'continue_build' && overview.buildExecutionRunId &&
               overview.tasks.some((task) => task.status === 'failed' && task.retryable) ? {
@@ -300,7 +306,7 @@ export default function PageArtifactOverview({
               onConfirm: checkAndGenerate
             } : undefined}
             onAction={deletion?.flowProps.onAction ?? (() => {
-              void act(overview.flow?.stage !== 'feature_verification' && actionError?.restart)
+              void act(overview.flow?.action !== 'confirm' && overview.flow?.stage !== 'feature_verification' && actionError?.restart)
             })}
           />
         )}

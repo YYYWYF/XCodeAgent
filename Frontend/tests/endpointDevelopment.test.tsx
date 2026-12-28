@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
+import { Input, Popconfirm } from 'antd'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { installRendererDom } from './rendererDomHarness'
@@ -19,11 +20,13 @@ const overview = {
   endpoint: { ...target, name: '查询文章', contractName: '文章', method: 'GET', path: '/api/articles', summary: '查询文章列表',
     contractSummary: { authentication: { required: false }, requestFieldCount: 1, responseFieldCount: 1, errorCodeCount: 1 } },
   tasks: [], files: [], issues: {}, taskPlanAvailable: false,
-  flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' } as const
+  flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm',
+    confirmation: { draftIdentity: { planningRunId: 'article-run', draftDigest: 'article-draft' },
+      taskPlan: { reviewTasks: [{ id: 'list', title: '分页查询文章', description: '查询文章', status: 'pending' }] } } } as const
 }
 
 /** 通过真实官方客户端读取标准 AG-UI 回执，同时记录请求的完整产物身份。 */
-function mockStream(calls: unknown[], result: unknown = overview): typeof fetch {
+function mockStream(calls: unknown[], result: unknown = overview, decision?: unknown): typeof fetch {
   return async (url, init) => {
     const request = JSON.parse(String(init?.body)) as {
       threadId: string; runId: string; forwardedProps: Record<string, unknown>
@@ -31,8 +34,14 @@ function mockStream(calls: unknown[], result: unknown = overview): typeof fetch 
     calls.push(request.forwardedProps)
     const mapping = String(url).includes('endpoint-designs')
     const plan = request.forwardedProps.technicalPlanDocument
+    const chat = request.forwardedProps.pageArtifact as {
+      action: string; planningRunId: string; draftDigest: string; message: string
+    } | undefined
     const key = plan ? 'technicalPlanDocument' : mapping ? 'endpointDesigns' : 'pageArtifact'
-    const payload = plan ? {
+    const payload = chat?.action === 'plan_message' ? {
+      status: 'completed', draftIdentity: { planningRunId: chat.planningRunId, draftDigest: chat.draftDigest },
+      planDecision: decision ?? { intent: 'revise', revisionInstruction: chat.message }
+    } : plan ? {
       status: 'completed', sourceSha256: 'confirmed', technicalPlan: { api_contracts: [
         { id: 'other', endpoints: [{ id: 'list', name: '其他分组接口' }] },
         { id: 'articles', name: '文章', authentication: { required: false },
@@ -194,7 +203,7 @@ test('删除复查失败定位到实际步骤，回滚后从错误卡重新执�
   }
 })
 
-test('API 功能来自真实映射，两个入口是标题按钮，开发和确认携带完整接口身份', async () => {
+test('API 功能展示接口摘要，开发和确认携带完整接口身份', async () => {
   const restoreDom = installRendererDom()
   const originalFetch = globalThis.fetch
   const requests: unknown[] = []
@@ -218,7 +227,8 @@ test('API 功能来自真实映射，两个入口是标题按钮，开发和确�
     const button = (label: string) => mounted!.root.findAllByType('button')
       .find((node) => node.children.some((child) => typeof child === 'object' && child && child.children.includes(label)))!
     const text = JSON.stringify(mounted!.toJSON())
-    assert.match(text, /返回全部文章的编号和标题。/)
+    assert.match(text, /查询文章列表/)
+    assert.doesNotMatch(text, /返回全部文章的编号和标题。/)
     assert.doesNotMatch(text, /查看完整 API 契约|接口摘要/)
     const badge = mounted!.root.findAllByType('span').find((node) =>
       String(node.props.className || '').includes('workbench-change-badge'))
@@ -229,10 +239,15 @@ test('API 功能来自真实映射，两个入口是标题按钮，开发和确�
     assert.match(text, /暂未生成开发任务/)
     assert.doesNotMatch(text, /接口工具/)
     assert.equal(mounted!.root.findAllByProps({ 'aria-label': '查看生成详情' }).length, 0)
-    for (const label of ['打开调试', '打开字段映射', '去确认', '修改', '开发']) {
+    assert.match(text, /分页查询文章/)
+    assert.deepEqual(opened, [])
+    await act(async () => mounted!.root.findAllByType(Popconfirm).find((item) => item.props.okText === '确认重新规划')!.props.onConfirm())
+    for (const label of ['打开调试', '打开字段映射', 'AI调整任务', '修改', '确认并执行任务', '开发']) {
       await act(async () => { button(label).props.onClick() })
     }
-    assert.deepEqual(actions, [{ ...target, action: 'restart' }])
+    assert.deepEqual(actions, [{ ...target, action: 'regenerate', ...overview.flow.confirmation.draftIdentity },
+      { ...target, action: 'confirm', ...overview.flow.confirmation.draftIdentity },
+      { ...target, action: 'restart' }])
     assert.deepEqual(opened.slice(0, 3), [['debug', target], ['mapping', { ...target, label: '查询文章' }], ['confirm', target]])
     assert.ok(requests.some((value) => JSON.stringify(value).includes('pageArtifact')))
     await act(async () => mounted!.update(createElement(EndpointArtifactOverview, { ...props, runtime: { stage: 'build' } })))
@@ -330,7 +345,7 @@ test('API 请求与右侧计划读取完整接口身份，不使用 pageId 或 c
     await readEndpointArtifactOverview('/workspace', target)
     await act(async () => { mounted = create(createElement(PageTaskPlanPanel, {
       workspaceRoot: '/workspace', pageId: target.endpointId, apiContractId: target.apiContractId, label: '查询文章',
-      onExit: () => undefined, onAction: async () => true, onAbandon: async () => undefined
+      onAction: async () => true
     })) })
     for (const call of calls) assert.deepEqual(call, { pageArtifact: { action: 'get', workspaceRoot: '/workspace', ...target } })
     const props = buildWorkflowForwardedProps({ editorMode: 'backend', pageDevelopment: { ...target, action: 'confirm' } })
@@ -343,7 +358,7 @@ test('API 请求与右侧计划读取完整接口身份，不使用 pageId 或 c
   }
 })
 
-test('修改后的接口计划显示调整摘要和修改入口，提交继续携带当前版本', async () => {
+test('调整任务直接从输入框提交最新草稿版本，重读后反馈结果并继续修改', async () => {
   const restore = installRendererDom()
   const original = globalThis.fetch
   let mounted: ReactTestRenderer | undefined
@@ -352,20 +367,80 @@ test('修改后的接口计划显示调整摘要和修改入口，提交继续�
     reviewTasks: [{ id: 'query', title: '查询文章', status: 'pending', description: '分页查询' }],
     revision: { message: '补充空结果提示', changed: ['query'], addedSteps: [{ taskId: 'query', text: '空状态' }], removedSteps: [] }
   }
+  const actions: PageDevelopmentRequest[] = []
   try {
     globalThis.fetch = mockStream([], { ...overview, flow: { ...overview.flow, confirmation: { draftIdentity, taskPlan } } })
     await act(async () => { mounted = create(createElement(PageTaskPlanPanel, {
       workspaceRoot: '/workspace', pageId: target.endpointId, apiContractId: target.apiContractId, label: '查询文章',
-      onExit: () => assert.fail('不得退出计划'), onAction: async () => assert.fail('不得自动确认'),
-      onAbandon: async () => assert.fail('不得放弃草稿')
+      onAction: async (request: PageDevelopmentRequest) => {
+        actions.push(request)
+        globalThis.fetch = mockStream([], { ...overview, flow: { ...overview.flow, confirmation: {
+          draftIdentity: { planningRunId: 'next', draftDigest: 'next-digest' },
+          taskPlan: { ...taskPlan, revision: { ...taskPlan.revision, message: '已增加分页' } }
+        } } })
+        return true
+      },
     })) })
     const text = JSON.stringify(mounted!.toJSON())
     assert.match(text, /补充空结果提示/)
     assert.match(text, /已修改/)
-    assert.ok(mounted!.root.findAllByType('button').some(node =>
-      !node.props.disabled && node.children.some(child => typeof child === 'object' && child.children.includes('修改'))))
+    assert.doesNotMatch(text, /修改任务计划|确认并执行任务|本次开发目标与范围|任务计划待确认/)
+    assert.deepEqual(actions, [])
+    /** 直接在常驻输入框修改，不能打开弹窗或发起确认。 */
+    const send = async (value: string) => {
+      await act(async () => mounted!.root.findByType(Input.TextArea).props.onChange({ target: { value } }))
+      await act(async () => mounted!.root.findByProps({ 'aria-label': '发送' }).props.onClick())
+    }
+    await send('添加分页')
     const request = { ...target, ...draftIdentity, action: 'revise' as const, revisionInstruction: '添加分页' }
+    assert.deepEqual(actions, [request])
+    assert.match(JSON.stringify(mounted!.toJSON()), /已增加分页/)
+    await send('补充验收')
+    assert.deepEqual(actions[1], { ...request, planningRunId: 'next', draftDigest: 'next-digest', revisionInstruction: '补充验收' })
+    assert.match(JSON.stringify(mounted!.toJSON()), /尚未读取到新的待确认计划/)
+    assert.equal(mounted!.root.findByType(Input.TextArea).props.value, '补充验收')
     assert.deepEqual(buildWorkflowForwardedProps({ pageDevelopment: request }).pageDevelopment, request)
+  } finally {
+    await act(async () => mounted?.unmount())
+    globalThis.fetch = original
+    restore()
+  }
+})
+
+test('任务对话自动识别意图，仅明确修改时提交当前草稿', async () => {
+  const restore = installRendererDom()
+  const original = globalThis.fetch
+  let mounted: ReactTestRenderer | undefined
+  const actions: unknown[] = []
+  const calls: unknown[] = []
+  const next = { planningRunId: 'new-run', draftDigest: 'new-version' }
+  try {
+    globalThis.fetch = mockStream(calls)
+    await act(async () => { mounted = create(createElement(PageTaskPlanPanel, {
+      workspaceRoot: '/workspace', pageId: target.endpointId, apiContractId: target.apiContractId, label: '查询文章',
+      onAction: async (request) => {
+        actions.push(request)
+        globalThis.fetch = mockStream(calls, { ...overview, flow: { ...overview.flow,
+          confirmation: { ...overview.flow.confirmation, draftIdentity: next } } })
+        return true
+      },
+    })) })
+    assert.doesNotMatch(JSON.stringify(mounted!.toJSON()), /放弃当前规划|只读提问|修改任务/)
+    const send = async (value: string, decision: unknown) => {
+      globalThis.fetch = mockStream(calls, overview, decision)
+      await act(async () => mounted!.root.findByType(Input.TextArea).props.onChange({ target: { value } }))
+      await act(async () => mounted!.root.findByProps({ 'aria-label': '发送' }).props.onClick())
+    }
+    await send('任务1做什么？', { intent: 'reply', message: '查询文章列表。' })
+    await send('感觉有点复杂', { intent: 'clarify', message: '需要修改哪一项？' })
+    await send('开始执行', { intent: 'unsupported', message: '请在主流程确认。' })
+    const { pageArtifact } = calls[2] as { pageArtifact: { action: string; history: unknown } }
+    assert.equal(pageArtifact.action, 'plan_message')
+    assert.deepEqual(pageArtifact.history, [{ user: '任务1做什么？', assistant: '查询文章列表。' }])
+    assert.deepEqual(actions, [])
+    const revisionInstruction = '给任务1补充分页验收'
+    await send('请补充分页验收', { intent: 'revise', revisionInstruction })
+    assert.deepEqual(actions, [{ ...target, ...overview.flow.confirmation.draftIdentity, action: 'revise', revisionInstruction }])
   } finally {
     await act(async () => mounted?.unmount())
     globalThis.fetch = original

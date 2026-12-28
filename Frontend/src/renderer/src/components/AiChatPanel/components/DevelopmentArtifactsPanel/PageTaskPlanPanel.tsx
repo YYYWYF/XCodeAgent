@@ -1,155 +1,168 @@
-import { Alert, Button, Input, Modal, Spin, Typography } from 'antd'
-import { useState } from 'react'
-import type { ReactElement } from 'react'
-import type { PageDevelopmentRequest } from '../../../../service/pageArtifacts'
-import type { WorkflowBuildTaskPlanConfirmation } from '../../../../typings'
+import { CodeOutlined, SendOutlined } from '@ant-design/icons'
+import { Alert, Button, Input, Spin } from 'antd'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { sendTaskPlanMessage, type PageDevelopmentRequest, type TaskPlanTurn } from '../../../../service/pageArtifacts'
 import { useDevelopmentArtifactOverview } from '../../hooks/usePageArtifactOverview'
-import StageOutputPanel from '../StageOutputPanel'
+import MarkdownContent from '../../../MarkdownContent/MarkdownContent'
 import { cx } from '../../../../utils'
+import '../ChatComposer/ChatComposer.less'
 import './PageTaskPlanPanel.less'
 
-/** 右侧独立计划视图直接读取磁盘草稿，关闭不等于放弃，确认沿原任务计划门禁执行。 */
+type PendingTurn = { text: string; version: string; stage: 'thinking' | 'revising' | 'reading' }
+
+/** 当前产物的任务对话。确认和重新规划只在概览中提供，聊天只允许显式修订。 */
 export default function PageTaskPlanPanel({
-  workspaceRoot,
-  pageId,
-  apiContractId,
-  label,
-  disabledReason,
-  onExit,
-  onAction,
-  onAbandon
+  workspaceRoot, pageId, apiContractId, label, refreshKey, disabledReason, onAction
 }: {
   workspaceRoot: string
   pageId: string
   apiContractId?: string
   label: string
+  refreshKey?: string
   disabledReason?: string
-  onExit: () => void
-  onAction: (request: PageDevelopmentRequest, label: string, onPlanConfirmed?: () => void) => Promise<boolean>
-  onAbandon: (identity: { planningRunId: string; draftDigest: string }) => Promise<void>
+  onAction: (request: PageDevelopmentRequest, label: string) => Promise<boolean>
 }): ReactElement {
   const target = apiContractId ? { apiContractId, endpointId: pageId } : { pageId }
-  const subject = apiContractId ? '接口' : '页面'
-  const { overview, loading, refreshing, error, reload } = useDevelopmentArtifactOverview(workspaceRoot, target)
-  const [submitting, setSubmitting] = useState(false)
-  const [submitError, setSubmitError] = useState('')
-  const [editing, setEditing] = useState(false)
-  const [instruction, setInstruction] = useState('')
-  const [revisionError, setRevisionError] = useState('')
-  const [revising, setRevising] = useState(false)
-  const confirmation = overview?.flow?.confirmation
-  /** 在当前计划标签中刷新，失败时恢复用户上一次输入。 */
-  const revise = async (): Promise<void> => {
-    if (!confirmation || !instruction.trim() || disabledReason || refreshing || submitting || revising) return
-    setEditing(false)
-    setRevising(true)
-    setRevisionError('')
-    setSubmitError('')
-    try {
-      const done = await onAction({ ...target, ...confirmation.draftIdentity,
-        action: 'revise', revisionInstruction: instruction.trim() }, label)
-      if (!done) throw new Error('已停止调整，请核对当前计划。')
-      setInstruction('')
-    } catch (reason) {
-      setRevisionError(reason instanceof Error ? reason.message : '请检查网络或稍后重试。')
-      setEditing(true)
-    } finally {
-      setRevising(false)
-      reload()
-    }
-  }
-  /** 只提交当前文件的精确草稿身份，服务端成功前不标记已确认。 */
-  const submit = async (action: WorkflowBuildTaskPlanConfirmation): Promise<void> => {
-    if (!confirmation || submitting || revising) return
-    setSubmitting(true)
-    setSubmitError('')
-    let exited = false
-    /** 确认回执只关闭本次计划一次，流收尾不能再次关闭后来打开的标签。 */
-    const exit = (): void => {
-      if (exited) return
-      exited = true
-      onExit()
-    }
-    try {
-      if (action.action === 'abandon') {
-        await onAbandon(confirmation.draftIdentity)
-        exit()
+  const { overview, loading, refreshing, error, reload } = useDevelopmentArtifactOverview(workspaceRoot, target, refreshKey)
+  const [input, setInput] = useState('')
+  const [turns, setTurns] = useState<TaskPlanTurn[]>([])
+  const [pending, setPending] = useState<PendingTurn>()
+  const [failure, setFailure] = useState('')
+  const intent = useRef<AbortController>()
+  const previousVersion = useRef<string>()
+  const log = useRef<HTMLDivElement>(null)
+  const flow = overview?.flow
+  const confirmation = flow?.confirmation
+  const identity = confirmation?.draftIdentity
+  const version = JSON.stringify([identity?.planningRunId, identity?.draftDigest])
+  const plan = confirmation?.taskPlan
+  const tasks = plan?.reviewTasks || []
+  const reviewing = flow?.status === 'awaiting_confirmation' && flow.action === 'confirm'
+  const blocked = Boolean(disabledReason || error || refreshing || pending || !reviewing ||
+    !identity?.planningRunId || !identity.draftDigest)
+  const canEdit = !confirmation?.errors?.length && tasks.some((task) => task.status === 'pending')
+
+  // 关闭、切换草稿或主流程开始执行后，迟到的意图不得触发修改。已提交的修订仍由工作流管理。
+  useLayoutEffect(() => () => intent.current?.abort(), [version, disabledReason, reviewing])
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight
+  }, [turns, pending, failure])
+
+  // 本轮修订保留对话；重新规划或切换外部版本后，旧建议不能再用于新计划。
+  useEffect(() => {
+    if (refreshing || (pending && pending.stage !== 'reading')) return
+    if (pending) {
+      if (error || !reviewing || !identity || pending.version === version) {
+        setFailure(error || '尚未读取到新的待确认计划，请重新读取并核对。')
+        setInput(pending.text)
       } else {
-        // 确认从当前草稿新建执行；失败留在计划视图，不依赖原聊天承接错误。
-        if (
-          !(await onAction({ ...target, action: action.action, ...confirmation.draftIdentity }, label,
-            action.action === 'confirm' ? exit : undefined))
-        ) {
-          return
-        }
-        // 确认仅由后端 Build 开始回执关闭，不能把请求收尾当作确认成功。
-        if (action.action !== 'confirm') exit()
+        const revision = plan?.revision
+        const assistant = revision
+          ? `${revision.message} 已修改 ${revision.changed.length} 个任务，新增 ${revision.addedSteps.length} 个子任务，移除 ${revision.removedSteps.length} 个子任务。`
+          : '已调整任务计划，请在主流程核对。'
+        setTurns((items) => [...items, { user: pending.text, assistant }])
       }
-    } catch (reason) {
-      const detail = reason instanceof Error ? reason.message : '任务计划操作失败。'
-      setSubmitError(detail)
-    } finally {
-      setSubmitting(false)
+      setPending(undefined)
+    } else if (previousVersion.current && previousVersion.current !== version) {
+      setTurns([])
+      setInput('')
+      setFailure('')
+    }
+    previousVersion.current = version
+  }, [refreshing, pending, error, reviewing, identity, version, plan])
+
+  /** 先只读判断本轮意图。工作流只接收当前目标、原草稿身份和已消解指代的修订指令。 */
+  const send = async (): Promise<void> => {
+    const text = input.trim()
+    if (blocked || !identity || !text || intent.current) return
+    const controller = new AbortController()
+    intent.current = controller
+    setPending({ text, version, stage: 'thinking' })
+    setInput('')
+    setFailure('')
+    try {
+      const decision = await sendTaskPlanMessage(workspaceRoot, {
+        ...target, ...identity, message: text, history: turns
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      if (decision.intent !== 'revise') {
+        setTurns((items) => [...items, { user: text, assistant: decision.message }])
+        setPending(undefined)
+        return
+      }
+      if (!canEdit) throw new Error('当前没有可调整的待执行任务，请在主流程核对任务计划。')
+      intent.current = undefined
+      setPending({ text, version, stage: 'revising' })
+      const done = await onAction({
+        ...target, ...identity, action: 'revise', revisionInstruction: decision.revisionInstruction
+      }, label)
+      if (!done) throw new Error('已停止调整，请核对当前计划。')
       reload()
+      setPending({ text, version, stage: 'reading' })
+    } catch (reason) {
+      if (controller.signal.aborted) return
+      setPending(undefined)
+      setInput(text)
+      setFailure(reason instanceof Error ? reason.message : '任务对话失败，请重试。')
+      reload()
+    } finally {
+      if (controller.signal.aborted) {
+        setPending(undefined)
+        setInput(text)
+      }
+      intent.current = undefined
     }
   }
+
   return (
-    <section className={cx('page-task-plan-panel')} aria-label={`${label}任务计划确认`}>
-      {editing && <Modal title="修改任务计划" open width={600} centered
-        okText="调整" cancelText="取消" onOk={() => void revise()}
-        onCancel={() => { setEditing(false); setInstruction(''); setRevisionError('') }}
-        okButtonProps={{ disabled: !instruction.trim() || submitting || revising || refreshing ||
-          Boolean(disabledReason || error) || overview?.flow?.status !== 'awaiting_confirmation' }}>
-        {revisionError && <Alert showIcon type="error" message="任务计划未能调整" description={revisionError} />}
-        <Typography.Paragraph>请描述希望调整的内容，AI 将基于当前任务计划进行修改。</Typography.Paragraph>
-        <label htmlFor="plan-revision-instruction">修改要求</label>
-        <Input.TextArea id="plan-revision-instruction" autoFocus rows={7} maxLength={3000} showCount
-          value={instruction} onChange={event => setInstruction(event.target.value)}
-          placeholder="例如：将查询任务拆分为列表查询和详情查询两个子任务，并补充异常处理和空数据状态的验收要求。" />
-        <Typography.Text type="secondary">调整完成后仍需确认任务计划，才会开始开发。</Typography.Text>
-      </Modal>}
-      {revising && <Alert type="info" showIcon icon={<Spin size="small" />} message="正在调整任务计划，请稍候…" />}
-      {error || submitError ? (
-        <Alert
-          showIcon
-          type="error"
-          message={error || submitError}
-          action={<Button onClick={reload}>重新读取</Button>}
-        />
-      ) : null}
-      {loading ? (
-        <p role="status">正在读取待确认任务…</p>
-      ) : confirmation && overview?.flow?.status === 'needs_regeneration' ? (
-        <Alert
-          showIcon
-          type="warning"
-          message={`${subject}要求已更新，需要重新生成任务`}
-          description={`原任务已不适用于当前${subject}，重新生成并确认新计划后再开始开发。`}
-          action={
-            <Button
-              disabled={Boolean(disabledReason) || submitting}
-              loading={submitting}
-              onClick={() => {
-                void submit({ mode: 'build_task_plan_confirmation', action: 'regenerate' })
-              }}
-            >
-              重新生成任务
-            </Button>
-          }
-        />
-      ) : confirmation ? (
-        <StageOutputPanel
-          confirmationPlan={confirmation.taskPlan}
-          confirmationTargetReview={confirmation.targetReview}
-          confirmationErrors={confirmation.errors}
-          confirmationDisabled={Boolean(disabledReason || error) || submitting || revising || refreshing}
-          onRevise={() => setEditing(true)}
-          onConfirmationSubmit={(action) => {
-            void submit(action)
-          }}
-        />
-      ) : (
-        <p role="status">当前{subject}没有待确认任务，请刷新概览。</p>
+    <section className={cx('page-task-plan-panel')} aria-label={`${label}任务调整`}>
+      <div className={cx('page-plan-dialog')} role="log" aria-live="polite" ref={log}>
+        <strong className={cx('page-plan-agent')}><CodeOutlined />DevAgent</strong>
+        {loading ? <Spin size="small" /> : flow?.status === 'needs_regeneration' ? (
+          <Alert type="warning" showIcon message={`${apiContractId ? '接口' : '页面'}要求已更新，请在主流程重新规划。`} />
+        ) : confirmation && reviewing ? (
+          <>
+            <div className={cx('ai-message-content')}>
+              已生成 {tasks.length} 个开发任务。{canEdit ? '可以问我任务之间的依赖，也可以直接告诉我需要怎么改。' : '当前计划仅支持提问。'}
+              {!turns.length && plan?.revision && <p>{plan.revision.message} 已修改 {plan.revision.changed.length} 个任务。</p>}
+            </div>
+            {turns.map((turn, index) => (
+              <div key={index} className={cx('page-plan-turn')}>
+                <div className={cx('ai-message', 'user')}><div className={cx('ai-message-content')}>{turn.user}</div></div>
+                <div className={cx('ai-message-content')}><MarkdownContent content={turn.assistant} /></div>
+              </div>
+            ))}
+            {pending && <div className={cx('ai-message', 'user')}><div className={cx('ai-message-content')}>{pending.text}</div></div>}
+          </>
+        ) : !error && <p>当前没有待确认任务。</p>}
+        {pending && <div role="status"><Spin size="small" /> {pending.stage === 'thinking' ? '正在分析任务计划…' : '正在调整任务计划…'}</div>}
+        {(error || failure) && <Alert type="error" showIcon message={error || failure}
+          action={<Button size="small" onClick={() => { setFailure(''); reload() }}>重新读取</Button>} />}
+        {!pending && disabledReason && <p>{disabledReason}</p>}
+      </div>
+      {confirmation && reviewing && (
+        <div className={cx('ai-chat-composer')}>
+          <div className={cx('ai-chat-composer-column')}>
+            <div className={cx('ai-chat-composer-frame', blocked && 'input-disabled')}>
+              <div className={cx('composer-inline-input')}>
+                <Input.TextArea aria-label="任务对话" value={input} placeholder="询问任务计划，或直接描述修改要求…"
+                  disabled={blocked} bordered={false} maxLength={3000} rows={3}
+                  onChange={(event) => setInput(event.target.value)}
+                  onPressEnter={(event) => {
+                    if (event.shiftKey || event.nativeEvent.isComposing) return
+                    event.preventDefault()
+                    void send()
+                  }} />
+              </div>
+              <div className={cx('ai-chat-composer-footer')}>
+                <span className={cx('composer-send-actions')}>
+                  <Button type="primary" shape="circle" className={cx('composer-send-button')} icon={<SendOutlined />}
+                    aria-label="发送" disabled={blocked || !input.trim()} onClick={() => void send()} />
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   )

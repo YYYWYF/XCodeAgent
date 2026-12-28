@@ -1,0 +1,91 @@
+.@{class-prefix}-page-plan-review {
+  container-type: inline-size;
+  min-width: 0;
+  > header {
+    display: flex;
+    align-items: center;
+    gap: 6px 10px;
+    margin: 6px 0 12px 12px;
+    h3 { flex: 0 1 auto; }
+    small {
+      color: var(--wb-text-secondary);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+  }
+  .@{class-prefix}-page-plan-buttons {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    .ant-btn {
+      height: 36px;
+      font-size: 13px;
+    }
+    .ant-btn.@{class-prefix}-page-plan-adjust:not(:disabled) {
+      color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+      border-color: var(--wb-accent-border);
+      &:hover { border-color: var(--wb-accent); }
+    }
+  }
+  > .@{class-prefix}-workflow-dag-confirmation-existing-summary { margin-bottom: 10px; }
+  .@{class-prefix}-page-plan-tasks.ant-collapse {
+    border: 1px solid var(--wb-border);
+    border-radius: 8px;
+    overflow: hidden;
+    > .ant-collapse-item {
+      min-width: 0;
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+      + .ant-collapse-item { border-top: 1px solid var(--wb-border); }
+      > .ant-collapse-header {
+        padding: 10px 13px;
+        .ant-collapse-header-text { min-width: 0; }
+        &:hover { background: var(--wb-accent-soft); }
+        &:focus-visible { box-shadow: inset 0 0 0 2px var(--wb-accent); }
+      }
+    }
+    .@{class-prefix}-workflow-dag-confirmation-task-header { align-items: center; }
+    .@{class-prefix}-workflow-dag-confirmation-task-title-line strong {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--wb-text);
+    }
+    .@{class-prefix}-workflow-dag-confirmation-task-details {
+      color: var(--wb-text);
+      white-space: normal;
+      ol, ul { margin-bottom: 0; padding-left: 20px; }
+    }
+  }
+  .ant-btn.@{class-prefix}-page-plan-more {
+    margin-top: 6px;
+    background: transparent;
+    border-color: transparent;
+    color: var(--wb-accent);
+  }
+  // 任务始终单列；拖动分栏时先压缩按钮间距，再收起非必要图标。
+  @container (max-width: 760px) {
+    > header { margin-left: 0; gap: 6px; }
+    .@{class-prefix}-page-plan-tasks.ant-collapse > .ant-collapse-item > .ant-collapse-header { padding: 7px 12px; }
+    .@{class-prefix}-page-plan-buttons {
+      gap: 6px;
+      .ant-btn.ant-btn { padding: 0 8px; }
+      .anticon + span { margin-left: 5px; }
+    }
+  }
+  @container (max-width: 575px) {
+    > header small { display: none; }
+  }
+  @container (max-width: 515px) {
+    .@{class-prefix}-page-plan-buttons .anticon { display: none; }
+    .@{class-prefix}-page-plan-buttons .anticon + span { margin-left: 0; }
+  }
+  @container (max-width: 450px) {
+    > header, .@{class-prefix}-page-plan-buttons { flex-wrap: wrap; }
+    .@{class-prefix}-page-plan-buttons { flex: 0 1 auto; }
+    > header small { display: block; }
+  }
+}

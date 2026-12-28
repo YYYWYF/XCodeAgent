@@ -5,7 +5,11 @@ import type { WorkflowRunPayload } from '../../../../typings'
 import AgentErrorCard from '../../../AgentErrorCard'
 import './PageDevelopmentIssue.less'
 
-export type DevelopmentIssue = { stage: PageDevelopmentFlow['stage']; message: string; restart?: boolean; deletionStep?: DeletionStep }
+export type DevelopmentIssue = {
+  stage: PageDevelopmentFlow['stage']; message: string; restart?: boolean; deletionStep?: DeletionStep
+  /** 确认失败仅跟随被拒绝的草稿，调整或重新规划后立即失效。 */
+  confirmationDigest?: string
+}
 
 /** 清理和复查在同一次事务里完成，只根据当前 AG-UI 执行事件推进步骤。 */
 export function deletionStep(workflow?: WorkflowRunPayload): DeletionStep {

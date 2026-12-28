@@ -126,7 +126,7 @@ import PageTaskPlanPanel from './components/DevelopmentArtifactsPanel/PageTaskPl
 import { useTemporaryChats } from './components/SessionSidebar/useTemporaryChats'
 import { assistantConversationLabel, useAssistantTabs } from './hooks/useAssistantTabs'
 import type { AssistantTab, ConversationTab } from './hooks/useAssistantTabs'
-import { developmentTargetKey, readPageArtifactOverview, readEndpointArtifactOverview } from '../../service/pageArtifacts'
+import { developmentTargetKey } from '../../service/pageArtifacts'
 import { liveBuildTasks, pageDevelopmentPresentation, pageDevelopmentSession, pageUnitTestConfirmationWorkflow } from './pageDevelopmentPresentation'
 import InternalApiDebugPanel from './components/InternalApiDebug'
 import UiDesignPreviewPanel from './components/UiDesignPreviewPanel'
@@ -2902,9 +2902,7 @@ export default function AiChatPanel({
   const currentSessionId = activeSessionId || ''
   const developmentRetry = useDevelopmentRetry(application, editorMode, onApplicationLifecycleChange,
     () => refreshExecutionRecoveryLifecycle(true))
-  /** 所有产物开发动作从当前文件发起新请求，不创建或寻找原聊天会话。 */
-  const handlePageDevelopment: typeof developmentRetry.retry = (request, label, stage, onPlanConfirmed) =>
-    developmentRetry.retry(request, label, stage, onPlanConfirmed)
+  const [planRefreshKey, setPlanRefreshKey] = useState(0)
   const retryState = developmentRetry.state
   const retrySelected = retryState && developmentTargetKey(retryState.target) === developmentTargetKey(
     apiTarget || { pageId: artifactOutlineProps.selectedPageId })
@@ -3216,6 +3214,16 @@ export default function AiChatPanel({
   const assistantScope = JSON.stringify([application.id, workspaceRoot, iterationToken])
   const assistantTabs = useAssistantTabs(assistantScope,
     workspaceOnLeft ? conversationTab : undefined, artifactView)
+  /** 只在本次确认收到 Build 开始回执后关闭所属产物的调整标签，不影响调试或其他会话。 */
+  const handlePageDevelopment: typeof developmentRetry.retry = (request, label, stage) => {
+    const tab = request.action === 'confirm' && assistantTabs.tabs.find((item) =>
+      item.type === 'page-task-plan' && item.pageId === (request.pageId ?? request.endpointId) &&
+      item.apiContractId === request.apiContractId)
+    const result = developmentRetry.retry(request, label, stage, tab ? () => assistantTabs.closeTab(tab.key) : undefined)
+    // 调整期间即使切走再回来，两个视图也应重读同一份最新草稿。
+    return request.action === 'revise' || request.action === 'regenerate'
+      ? result.finally(() => setPlanRefreshKey((key) => key + 1)) : result
+  }
   useModificationConversations(assistantScope, allSessions, loadingSessions, assistantTabs.openTab, assistantTabs.closeSessionTabs)
   const pageDesign = usePageDesign({
     scope: assistantScope, workspaceRoot, pages: displayedPlanningPages,
@@ -3256,16 +3264,16 @@ export default function AiChatPanel({
     assistantTabs.openTab({ type: 'field-mapping', key: 'field-mapping', label: '字段映射', target, gateWorkflow })
     setRightPanelLayout('split')
   }, [assistantTabs.openTab, setRightPanelLayout])
-  /** 页面计划使用右侧独立内存视图，打开时保留左侧概览。 */
+  /** 仅“AI调整任务”打开右侧对话，保留左侧当前草稿。 */
   const openPageTaskPlan = useCallback((pageId: string, label: string): void => {
     assistantTabs.openTab({ type: 'page-task-plan', key: `page-task-plan:${pageId}`,
-      pageId, pageLabel: label, label: `待确认任务 · ${label}` }, `page:${pageId}`)
+      pageId, pageLabel: label, label: `AI调整任务 · ${label}` }, `page:${pageId}`)
     setRightPanelLayout('split')
   }, [assistantTabs.openTab, setRightPanelLayout])
-  /** API 计划使用页面同款确认视图，并保留接口分组的完整身份。 */
+  /** 接口调整对话与页面共用入口，按完整分组身份隔离。 */
   const openEndpointTaskPlan = (target: { apiContractId: string; endpointId: string }, label: string): void => {
     assistantTabs.openTab({ type: 'page-task-plan', key: `endpoint-task-plan:${target.apiContractId}:${target.endpointId}`,
-      pageId: target.endpointId, apiContractId: target.apiContractId, pageLabel: label, label: `待确认任务 · ${label}` },
+      pageId: target.endpointId, apiContractId: target.apiContractId, pageLabel: label, label: `AI调整任务 · ${label}` },
     `api:${target.apiContractId}:${target.endpointId}`)
     setRightPanelLayout('split')
   }
@@ -3495,7 +3503,6 @@ export default function AiChatPanel({
       const page = displayedPlanningPages.find((item) => item.pageId === pendingDagExecution.targetId)
       if (page) {
         artifactOutlineProps.onPageSelect(page)
-        openPageTaskPlan(page.pageId, page.label)
         return
       }
     }
@@ -3528,7 +3535,6 @@ export default function AiChatPanel({
     pendingDagExecution?.targetId,
     displayedPlanningPages,
     artifactOutlineProps.onPageSelect,
-    openPageTaskPlan,
     assistantTabs.openTab,
     setRightPanelLayout,
     ensureRightPanelVisible,
@@ -3563,7 +3569,7 @@ export default function AiChatPanel({
       }
       if (workspaceOnLeft ||
           (rightPanel?.type === 'outline' && artifactOutlineProps.selectedPageId)) {
-        // 页面流程只在用户点击“去确认”时打开右侧计划，生成结束不能自动抢走概览。
+        // 开发概览直接审阅任务，生成结束不打开调整对话。
         lastAutoGuidedPendingDagKeyRef.current = scopedPendingDagGuidanceKey
         return
       }
@@ -5568,19 +5574,10 @@ export default function AiChatPanel({
                   pageId={pagePlanView.pageId}
                   apiContractId={pagePlanView.apiContractId}
                   label={pagePlanView.pageLabel}
-                  disabledReason={pageDevelopment.runtime ? '当前页面正在执行，请等待本次任务结束。' : pageDevelopment.disabledReason}
-                  onExit={() => {
-                    assistantTabs.closeTab(pagePlanView.key)
-                  }}
-                  onAction={(request, label, onPlanConfirmed) =>
-                    handlePageDevelopment(request, label, undefined, onPlanConfirmed)}
-                  onAbandon={async (identity) => {
-                    if (pagePlanView.apiContractId) await readEndpointArtifactOverview(workspaceRoot,
-                      { apiContractId: pagePlanView.apiContractId, endpointId: pagePlanView.pageId }, undefined,
-                      identity, onApplicationLifecycleChange)
-                    else await readPageArtifactOverview(workspaceRoot, pagePlanView.pageId, undefined,
-                      identity, onApplicationLifecycleChange)
-                  }}
+                  refreshKey={JSON.stringify([planRefreshKey, applicationLifecycle?.revision])}
+                  disabledReason={pageDevelopment.runtime
+                    ? '当前任务正在执行，请等待本次任务结束。' : pageDevelopment.disabledReason}
+                  onAction={handlePageDevelopment}
                 />
               ) : workflowPlanView ? (
                 dagConfirmationPlan && workflowPlanView.sessionKey === stageOutputSessionKey ? (
@@ -6225,6 +6222,7 @@ export default function AiChatPanel({
               apiDesignRefreshKey={apiDesignRefreshKey}
               pageArtifactWorkflow={currentWorkbenchWorkflow}
               pageArtifactRefreshKey={JSON.stringify([
+                planRefreshKey,
                 applicationLifecycle?.revision,
                 latestWorkflowForDisplay?.runId,
                 latestWorkflowForDisplay?.summary.status,

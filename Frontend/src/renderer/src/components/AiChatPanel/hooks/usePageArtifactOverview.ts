@@ -23,12 +23,12 @@ export function useEndpointArtifactOverview(
 
 /** 计划视图按明确产物身份读取，关闭与重新打开不依赖原会话。 */
 export function useDevelopmentArtifactOverview(
-  workspaceRoot: string, target: ArtifactDevelopmentTarget
+  workspaceRoot: string, target: ArtifactDevelopmentTarget, refreshKey?: string
 ): OverviewState<PageArtifactOverview | EndpointArtifactOverview> {
   return useArtifactOverview<PageArtifactOverview | EndpointArtifactOverview>(JSON.stringify([workspaceRoot, target.pageId, target.apiContractId, target.endpointId]),
     (signal, check) => target.pageId === undefined
       ? readEndpointArtifactOverview(workspaceRoot, target, signal, undefined, undefined, check)
-      : readPageArtifactOverview(workspaceRoot, target.pageId, signal, undefined, undefined, check))
+      : readPageArtifactOverview(workspaceRoot, target.pageId, signal, undefined, undefined, check), refreshKey)
 }
 
 type OverviewState<T> = { overview?: T; error?: string; loading: boolean; refreshing: boolean; reload: () => void; checkPrerequisites: () => Promise<T | undefined> }

@@ -87,14 +87,17 @@ export default function EndpointArtifactOverview({
   </div>
   const { endpoint, flow, progress, issues } = overview
   const { contractSummary } = endpoint
-  /** 当前操作携带完整接口身份；精确草稿确认在右侧完成，成功前不修改进度。 */
+  /** 从概览提交完整接口身份及当前审阅的草稿版本，成功前不修改进度。 */
   const act = async (restart = false, unitTestDecision?: 'run' | 'skip', retryFailedTasks = false,
     currentFlow = flow): Promise<boolean> => {
     const action = restart ? 'restart' : retryFailedTasks ? 'retry_failed_tasks' : currentFlow?.action
     if (!action || submitting || runtime || disabledReason) return false
     // 顶部开发入口与修改、新建会话共用会话锁，不阻断当前流程内部的确认或继续。
     if (restart && modificationDisabledReason) return false
-    if (action === 'confirm') { onConfirmPlan(target, endpoint.name); return true }
+    const draft = currentFlow?.confirmation?.draftIdentity
+    if (action === 'confirm' && currentFlow?.status !== 'awaiting_confirmation') return false
+    if ((action === 'confirm' || action === 'regenerate') &&
+      (refreshing || error || !draft?.planningRunId || !draft.draftDigest)) return false
     setSubmitting(true)
     setActionError(undefined)
     try {
@@ -102,13 +105,15 @@ export default function EndpointArtifactOverview({
         ...(retryFailedTasks || (action === 'redevelop' && currentFlow?.failureOrigin === 'task_plan')
           ? { sourceRunId: overview.buildExecutionRunId || '' } : {}),
         ...(unitTestDecision ? { unitTestDecision } : {}),
-        ...(action === 'regenerate' ? currentFlow?.confirmation?.draftIdentity : {}) }, endpoint.name,
+        ...(action === 'regenerate' || action === 'confirm' ? draft : {}) }, endpoint.name,
       restart ? 'prerequisites' : currentFlow?.stage)
       return completed
     } catch (reason) {
       // 与页面一致保留生成及单测失败，刷新概览不能清除本次错误原因。
       const issue = developmentIssue(reason, restart ? 'prerequisites' : currentFlow?.stage || 'prerequisites', restart)
-      if (issue.stage === 'planning' || issue.stage === 'unit_test') setActionError(issue)
+      if ((action === 'confirm' || action === 'regenerate') && issue.stage === 'planning')
+        setActionError({ ...issue, confirmationDigest: draft?.draftDigest })
+      else if (issue.stage === 'planning' || issue.stage === 'unit_test') setActionError(issue)
       else message.error(issue.message)
       return false
     } finally { setSubmitting(false); reload() }
@@ -183,6 +188,8 @@ export default function EndpointArtifactOverview({
           onReturnToStage={onReturnToStage}
           processTarget={{ workspaceRoot, type: 'endpoint', targetId: target.endpointId, apiContractId: target.apiContractId }}
           runtime={runtime} disabledReason={disabledReason} submitting={deletion?.flowProps.submitting ?? submitting}
+          planControls={{ onAdjust: () => onConfirmPlan(target, endpoint.name), refreshing, error, reload,
+            onRegenerate: () => { void act(false, undefined, false, { ...flow, action: 'regenerate' }) } }}
           failedTaskRetry={flow.action === 'continue_build' && overview.buildExecutionRunId &&
             overview.tasks.some((task) => task.status === 'failed' && task.retryable) ? {
               count: overview.tasks.filter((task) => task.status === 'failed' && task.retryable).length,
@@ -196,7 +203,7 @@ export default function EndpointArtifactOverview({
             onConfirm: checkAndGenerate
           } : undefined} onUnitTestDecision={(decision) => act(false, decision)}
           onUnitTestDecisionVisibilityChange={onUnitTestDecisionVisibilityChange}
-          onAction={deletion?.flowProps.onAction ?? (() => { void act(actionError?.restart) })} />}
+          onAction={deletion?.flowProps.onAction ?? (() => { void act(flow.action !== 'confirm' && actionError?.restart) })} />}
         {issues.prerequisites && <Alert showIcon type="error" message="前置检查详情读取失败"
           description={issues.prerequisites} action={<Button onClick={reload}>重新读取</Button>} />}
         {/* 与页面一致，入口只对应生成任务步骤的进度卡片。 */}

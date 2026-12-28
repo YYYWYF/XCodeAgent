@@ -214,7 +214,7 @@ test('页面和接口无会话重开仍显示当前缺项，操作失败仅提�
       await act(async () => { await mounted!.root.findAllByType(Button)
         .find((node) => node.props.children === '重新检测')!.props.onClick() })
       assert.deepEqual(actions, [], '检测发现已有待确认计划时不能自动确认或开始 Build')
-      assert.match(JSON.stringify(mounted!.toJSON()), /去确认/)
+      assert.match(JSON.stringify(mounted!.toJSON()), /确认并执行任务/)
       await act(async () => mounted?.unmount())
       releaseAfterCheck = false
       awaitingConfirmation = false

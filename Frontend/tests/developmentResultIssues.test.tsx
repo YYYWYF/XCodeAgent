@@ -125,7 +125,7 @@ test('任务计划成功落盘等待确认后，旧生成请求的错误不覆�
     flow: { stage: 'planning', status: 'awaiting_confirmation', action: 'confirm' },
     issue: { stage: 'planning', message: '请求传输中断' }, onAction: () => undefined
   }))
-  assert.match(html, /去确认/)
+  assert.match(html, /确认并执行任务/)
   assert.doesNotMatch(html, /请求传输中断/)
 })
 

@@ -199,6 +199,37 @@ export type PageDevelopmentRuntime = {
 export type DevelopmentExecution = { target: ArtifactDevelopmentTarget; runtime: PageDevelopmentRuntime }
 export type DevelopmentOutlineItem = { target: ArtifactDevelopmentTarget; flow: PageDevelopmentFlow }
 
+export type TaskPlanTurn = { user: string; assistant: string }
+type PlanMessage = ArtifactDevelopmentTarget & {
+  planningRunId: string
+  draftDigest: string
+  message: string
+  history: TaskPlanTurn[]
+}
+type PlanDecision =
+  | { intent: 'reply' | 'clarify' | 'unsupported'; message: string }
+  | { intent: 'revise'; revisionInstruction: string }
+
+/** 当前对话只获取意图与答复，不能把模型字段作为工作流动作透传。 */
+export async function sendTaskPlanMessage(
+  workspaceRoot: string, input: PlanMessage, signal: AbortSignal
+): Promise<PlanDecision> {
+  const { planDecision, draftIdentity } = await runPageArtifact({
+    ...input, workspaceRoot, action: 'plan_message', history: input.history.slice(-6)
+  }, signal)
+  if (draftIdentity?.planningRunId !== input.planningRunId || draftIdentity.draftDigest !== input.draftDigest)
+    throw new Error('任务计划已变化，请重新读取后再发送。')
+  if (planDecision?.intent === 'revise') {
+    const instruction = planDecision.revisionInstruction
+    if (typeof instruction === 'string' && instruction.trim() && Array.from(instruction).length <= 3000)
+      return { intent: 'revise', revisionInstruction: instruction.trim() }
+  } else if (planDecision && ['reply', 'clarify', 'unsupported'].includes(planDecision.intent) &&
+    typeof planDecision.message === 'string' && planDecision.message.trim()) {
+    return planDecision
+  }
+  throw new Error('未能识别任务意图，未修改计划，请重试。')
+}
+
 /** 使用官方 AG-UI 客户端独立读取页面事实，不运行模型或进入开发工作流。 */
 export async function readPageArtifactOverview(
   workspaceRoot: string,
@@ -257,7 +288,7 @@ async function readArtifactOverview(
 
 /** 目录和详情共用官方 AG-UI 请求、取消和错误处理。 */
 async function runPageArtifact(pageArtifact: { workspaceRoot: string } & (
-  { action: 'outline' } | (ArtifactDevelopmentTarget & {
+  { action: 'outline' } | (PlanMessage & { action: 'plan_message' }) | (ArtifactDevelopmentTarget & {
     action: 'get' | 'abandon' | 'check_prerequisites'; planningRunId?: string; draftDigest?: string
   })
 ), signal?: AbortSignal) {
@@ -274,6 +305,8 @@ async function runPageArtifact(pageArtifact: { workspaceRoot: string } & (
         pageArtifact?: {
           status?: string
           items?: DevelopmentOutlineItem[]
+          planDecision?: PlanDecision
+          draftIdentity?: { planningRunId: string; draftDigest: string }
           overview?: PageArtifactOverview | EndpointArtifactOverview
           lifecycle?: ApplicationLifecycle
           error?: { message?: string }
