@@ -22,7 +22,11 @@ import type { ApplicationPlanningCurrentState } from '../src/renderer/src/servic
 import { installRendererDom } from './rendererDomHarness'
 import { listRequirementMaterials, readRequirementMaterial } from '../src/renderer/src/service/requirementMaterials'
 import DesignArtifactWorkspace from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/DesignArtifactWorkspace'
-import { useDesignArtifactSelection, type DesignArtifactSelection } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactSelection'
+import {
+  designClarificationRequiresDrawer,
+  useDesignArtifactSelection,
+  type DesignArtifactSelection
+} from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactSelection'
 
 const entries = [{
   materialId: 'a'.repeat(64), name: 'requirements.docx', kind: 'document' as const, observations: '学习流程与角色权限',
@@ -381,7 +385,7 @@ test('需求文档生成活动卡进行中默认展开思考与正式输出，�
   }
 })
 
-test('设计标题右侧的跳过入口按当前页面状态显示，禁用和点击不打开对话', async () => {
+test('设计清单的跳过入口在 AI 对话修改右侧使用主按钮，禁用和点击不打开对话', async () => {
   const services = installServices(() => ({ requirementMaterialBrowser: { status: 'completed', materials: [], empty: true } }))
   Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
   let root: ReactTestRenderer | undefined
@@ -407,7 +411,9 @@ test('设计标题右侧的跳过入口按当前页面状态显示，禁用和�
     await act(async () => { root = create(view([{ pageId: 'a', status: 'pending' }])) })
     const actions = root.root.findAllByType('div').find((node) => node.props.className === 'xa-design-artifact-actions')!
     assert.deepEqual(actions.findAllByType(Button).map((button) => button.props.children),
-      ['返回需求文档', '跳过 UI 设计', 'AI 对话修改'])
+      ['返回需求文档', 'AI 对话修改', '跳过 UI 设计'])
+    assert.equal(skipButton()?.props.type, 'primary')
+    assert.match(String(skipButton()?.props.className), /design-artifact-primary-action.*design-artifact-skip-action/)
     const aiEditButton = actions.findAllByType(Button)
       .find((button) => button.props.children === 'AI 对话修改')!
     assert.equal(aiEditButton.props.type, 'default')
@@ -445,6 +451,7 @@ test('需求文档右上角按钮对齐 Prototype 254001d5 常驻规则：无论
   let root: ReactTestRenderer | undefined
   let opened = 0
   let confirmed = 0
+  let skipped = 0
   let enteredPlanning = 0
   const selectedTargets: DesignArtifactSelection[] = []
   const clarifyWorkflow = {
@@ -456,6 +463,11 @@ test('需求文档右上角按钮对齐 Prototype 254001d5 常驻规则：无论
     threadId: 'thread', runId: 'confirm', events: [],
     summary: { phase: 'product_planning', status: 'requires_user_input',
       clarification: { mode: 'requirement_document_confirmation', status: 'requires_user_input' } }
+  } as unknown as WorkflowRunPayload
+  const uiWorkflow = {
+    threadId: 'thread', runId: 'ui', events: [],
+    summary: { phase: 'ui_confirmation', status: 'requires_user_input',
+      clarification: { mode: 'ui_design_confirmation', status: 'requires_user_input' } }
   } as unknown as WorkflowRunPayload
   const planningEntryWorkflow = {
     threadId: 'thread', runId: 'enter', events: [],
@@ -472,6 +484,7 @@ test('需求文档右上角按钮对齐 Prototype 254001d5 常驻规则：无论
       requirementsConfirmed={false} conversationOpen={false}
       onOpenConversation={() => { opened += 1 }}
       onConfirmRequirements={() => { confirmed += 1 }}
+      onSkipUiDesign={() => { skipped += 1 }}
       onEnterPlanning={() => { enteredPlanning += 1 }}
       document={<div>需求正文</div>} {...props} />
   )
@@ -521,6 +534,21 @@ test('需求文档右上角按钮对齐 Prototype 254001d5 常驻规则：无论
     await act(async () => { headerButtons()[1].props.onClick() })
     assert.deepEqual(selectedTargets, [{ type: 'ui-design', pageId: 'home' }])
 
+    // 从设计清单返回需求文档时，配置在中间，最右侧保留同款跳过主按钮。
+    await act(async () => { root!.update(renderDoc({
+      workflow: uiWorkflow, requirementsConfirmed: true, conversationOpen: false
+    })) })
+    const buttonsOnReturn = headerButtons()
+    assert.deepEqual(buttonsOnReturn.map((b) => b.props.children), ['AI 对话修改', '配置设计稿', '跳过 UI 设计'])
+    assert.match(String(buttonsOnReturn[0].props.className), /design-artifact-conversation-action/)
+    assert.equal(buttonsOnReturn[1].props.type, 'default')
+    assert.match(String(buttonsOnReturn[1].props.className), /design-artifact-configure-action/)
+    assert.equal(buttonsOnReturn[2].props.type, 'primary')
+    assert.match(String(buttonsOnReturn[2].props.className), /design-artifact-skip-action/)
+    await act(async () => { buttonsOnReturn[2].props.onClick() })
+    assert.equal(skipped, 1)
+    assert.equal(opened, 2, '跳过不会打开对话')
+
     // 7. 计划入口门禁：展示 AI 对话修改 + 进入计划阶段。
     await act(async () => { root!.update(renderDoc({ workflow: planningEntryWorkflow, requirementsConfirmed: true, conversationOpen: false })) })
     assert.deepEqual(headerButtons().map((b) => b.props.children), ['AI 对话修改', '进入计划阶段'])
@@ -562,18 +590,29 @@ test('停止技术规划后回切设计不展示计划活动或持续转圈', as
   }
 })
 
-test('产物切换收起对话并隔离草稿，同一澄清不会反复自动展开', () => {
+test('产物切换收起对话并隔离草稿，仅存在待澄清表单项时自动弹起抽屉且确认后关闭等待下次澄清', () => {
   let current!: ReturnType<typeof useDesignArtifactSelection>
   let renderer: ReactTestRenderer | undefined
   /** 构造只影响本地浏览状态的服务端审阅快照。 */
-  const artifactWorkflow = (phase: string, mode: string, revision = 'revision-1'): WorkflowRunPayload => ({
+  const artifactWorkflow = (
+    phase: string,
+    mode: string,
+    revision = 'revision-1',
+    questions?: Array<{ id: string; question: string }>
+  ): WorkflowRunPayload => ({
     threadId: 'artifact-thread', runId: `run-${revision}`, events: [],
     summary: { status: 'requires_user_input', phase,
-      clarification: { mode, status: 'requires_user_input' } },
+      clarification: { mode, status: 'requires_user_input', ...(questions !== undefined ? { questions } : {}) } },
     state: { phase, application_planning_interrupt: {
-      artifact: phase === 'requirements' ? 'requirement_spec' : 'ui_designs',
+      artifact: phase === 'requirements' || phase === 'product_planning' ? 'requirement_spec' : 'ui_designs',
       gateId: `gate-${revision}`, artifactRevision: revision
     } }
+  }) as WorkflowRunPayload
+  /** 构造运行中的无澄清工作流快照，模拟用户确认后后端继续执行。 */
+  const runningWorkflow = (phase: string, runId: string): WorkflowRunPayload => ({
+    threadId: 'artifact-thread', runId, events: [],
+    summary: { status: 'running', phase },
+    state: { phase }
   }) as WorkflowRunPayload
   /** 挂载真实选择 Hook，不连接任何 AG-UI 或文件服务。 */
   function Harness({ workflow, scope = 'app-a' }: { workflow?: WorkflowRunPayload; scope?: string }): null {
@@ -589,13 +628,34 @@ test('产物切换收起对话并隔离草稿，同一澄清不会反复自动�
     assert.deepEqual(current.selection, { type: 'document', key: 'requirement-spec' })
     assert.equal(current.conversationOpen, false)
 
-    const question = artifactWorkflow('requirements', 'ask_user_question')
+    // 后端复用 questions 承载确认提示；这不是需要填写的澄清表单。
+    const requirementConfirmationPrompt = [{ id: 'requirement_review', question: '请确认完整需求文档后再进入 UI 设计。' }]
+    const uiConfirmationPrompt = [{ id: 'ui_review', question: '请逐页审核已生成的设计稿并确认。' }]
+    const reqConfirm = artifactWorkflow('product_planning', 'requirement_document_confirmation', 'revision-doc', requirementConfirmationPrompt)
+    assert.equal(designClarificationRequiresDrawer(reqConfirm), false)
+    update(reqConfirm)
+    assert.deepEqual(current.selection, { type: 'document', key: 'requirement-spec' })
+    assert.equal(current.conversationOpen, false, '落盘需求文档且无待澄清项时不自动弹起右侧抽屉')
+
+    const emptyQuestion = artifactWorkflow('requirements', 'ask_user_question', 'revision-empty-q', [])
+    update(emptyQuestion)
+    assert.equal(current.conversationOpen, false, '显式空问题列表不自动弹起右侧抽屉')
+    update(artifactWorkflow('requirements', 'ask_user_question', 'revision-missing-q'))
+    assert.equal(current.conversationOpen, false, '没有可填写的问题时不自动弹起右侧抽屉')
+
+    // 存在真实待澄清问题时自动弹起抽屉；用户收起后同一澄清门不被流式刷新重开。
+    const question = artifactWorkflow('requirements', 'ask_user_question', 'revision-q1', [
+      { id: 'target_users', question: '目标用户是谁？' }
+    ])
+    update({ ...question, state: { phase: 'requirements' } })
+    assert.equal(current.conversationOpen, false, '没有当前中断的历史澄清不能弹起抽屉')
+    assert.equal(designClarificationRequiresDrawer(question), true)
     update(question)
-    assert.equal(current.conversationOpen, true)
+    assert.equal(current.conversationOpen, true, '存在待澄清表单项时自动弹起右侧抽屉')
     act(() => current.setDraft('需求修改草稿'))
     act(() => current.closeConversation())
     update({ ...question, runId: 'later-frame-with-same-gate' })
-    assert.equal(current.conversationOpen, false)
+    assert.equal(current.conversationOpen, false, '手动收起后的同一澄清门不被流式刷新重开')
 
     act(() => current.select({ type: 'material', materialId: 'material-a' }))
     assert.equal(current.draft, '')
@@ -604,17 +664,16 @@ test('产物切换收起对话并隔离草稿，同一澄清不会反复自动�
     act(() => current.select({ type: 'document', key: 'requirement-spec' }))
     assert.equal(current.draft, '需求修改草稿')
 
-    const uiReview = artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-ui')
+    // 进入 UI 确认与计划阶段入口时只切换中央产物，不自动弹起右侧抽屉。
+    const uiReview = artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-ui', uiConfirmationPrompt)
+    assert.equal(designClarificationRequiresDrawer(uiReview), false)
     update(uiReview)
     assert.deepEqual(current.selection, { type: 'ui-design' })
-    assert.equal(current.conversationOpen, true, '新的正式确认门自动展开设计清单对话')
-    act(() => current.closeConversation())
-    update({ ...uiReview, runId: 'later-ui-frame' })
-    assert.equal(current.conversationOpen, false, '收起后的同一确认门不被流式刷新重开')
-    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-page-generated'))
+    assert.equal(current.conversationOpen, false, '进入 UI 设计清单时不自动弹起右侧抽屉')
+    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-page-generated', uiConfirmationPrompt))
     assert.equal(current.conversationOpen, false, '页面生成更新审阅版本后不自动重开对话')
     act(() => current.select({ type: 'ui-design', pageId: 'page-a' }))
-    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-second-page-generated'))
+    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-second-page-generated', uiConfirmationPrompt))
     assert.deepEqual(current.selection, { type: 'ui-design', pageId: 'page-a' }, '其他页面生成不能改变当前浏览页')
     assert.equal(current.conversationOpen, false)
     act(() => current.select({ type: 'ui-design' }))
@@ -629,13 +688,39 @@ test('产物切换收起对话并隔离草稿，同一澄清不会反复自动�
     act(() => current.select({ type: 'ui-design', pageId: 'page-a' }))
     assert.equal(current.draft, '页面 A 草稿')
 
-    update(artifactWorkflow('requirements', 'ask_user_question', 'revision-new-question'))
-    assert.equal(current.conversationOpen, true, '新的服务端澄清仍应自动打开')
-    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-after-requirements'))
-    assert.equal(current.conversationOpen, true, '重新确认需求后首次进入 UI 步骤仍提示确认')
+    // 出现下一次需要澄清的事项时自动重新弹起抽屉；确认后关闭抽屉，再有新澄清再次弹起。
+    const nextQuestion = artifactWorkflow('requirements', 'ask_user_question', 'revision-new-question', [
+      { id: 'approval_flow', question: '是否需要多级审批？' }
+    ])
+    update(nextQuestion)
+    assert.equal(current.conversationOpen, true, '新的服务端澄清仍应自动弹起抽屉')
+    // 模拟用户在抽屉中确认提交后立即关闭抽屉，随后进入运行态及无澄清的需求确认态。
     act(() => current.closeConversation())
-    update(artifactWorkflow('planning_stage_entry', 'planning_stage_entry_confirmation', 'revision-planning-entry'))
-    assert.equal(current.conversationOpen, true, '真正到达计划阶段入口仍展示新的交接确认')
+    assert.equal(current.conversationOpen, false)
+    update(runningWorkflow('requirements', 'run-after-confirm'))
+    assert.equal(current.conversationOpen, false)
+    update(artifactWorkflow('product_planning', 'requirement_document_confirmation', 'revision-doc-2', []))
+    assert.equal(current.conversationOpen, false, '澄清确认后落盘的需求文档仍保持抽屉收起')
+
+    // 权限受限操作归属选择与数据权限不支持提示也属于需要用户处理的澄清项，自动弹起。
+    const authOpQuestion = artifactWorkflow('product_planning', 'authorization_operation_action_resolution', 'revision-auth-op', [
+      { id: 'authorization_operation_rule_1', question: '请选择受限操作所属页面' }
+    ])
+    assert.equal(designClarificationRequiresDrawer(authOpQuestion), true)
+    update(authOpQuestion)
+    assert.equal(current.conversationOpen, true, '权限受限操作归属表单自动弹起右侧抽屉')
+    act(() => current.closeConversation())
+
+    const authNotSupported = artifactWorkflow('requirements', 'authorization_capability_not_supported', 'revision-auth-cap', [])
+    assert.equal(designClarificationRequiresDrawer(authNotSupported), true)
+    update(authNotSupported)
+    assert.equal(current.conversationOpen, true, '不支持的数据权限提示自动弹起右侧抽屉')
+    act(() => current.closeConversation())
+
+    update(artifactWorkflow('ui_confirmation', 'ui_design_confirmation', 'revision-after-requirements', []))
+    assert.equal(current.conversationOpen, false, '重新确认需求后进入 UI 确认门不自动弹起抽屉')
+    update(artifactWorkflow('planning_stage_entry', 'planning_stage_entry_confirmation', 'revision-planning-entry', []))
+    assert.equal(current.conversationOpen, false, '到达计划阶段入口时不自动弹起抽屉，直接使用中央按钮推进')
     update(undefined, 'app-b')
     assert.deepEqual(current.selection, { type: 'document', key: 'requirement-spec' })
     assert.equal(current.conversationOpen, false)

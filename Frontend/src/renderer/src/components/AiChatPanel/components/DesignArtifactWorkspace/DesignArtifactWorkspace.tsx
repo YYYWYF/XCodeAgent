@@ -230,7 +230,9 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
         <Button key={action.kind}
           className={cx(
             action.variant === 'conversation' && 'design-artifact-conversation-action',
-            action.variant === 'primary' && 'design-artifact-primary-action'
+            action.variant === 'primary' && 'design-artifact-primary-action',
+            action.kind === 'configure-ui-design' && 'design-artifact-configure-action',
+            action.kind === 'skip-ui-design' && 'design-artifact-skip-action'
           )}
           type={action.variant === 'primary' ? 'primary' : 'default'}
           disabled={action.disabled}

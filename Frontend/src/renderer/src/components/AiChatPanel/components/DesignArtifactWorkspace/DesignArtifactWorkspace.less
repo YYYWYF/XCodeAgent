@@ -113,17 +113,28 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    color: var(--wb-canvas);
-    background: var(--wb-accent);
-    border-color: var(--wb-accent);
+    color: var(--design-primary-text, var(--wb-canvas));
+    background: var(--design-primary-fill, var(--wb-accent));
+    border-color: var(--design-primary-fill, var(--wb-accent));
     font-weight: 500;
     box-shadow: 0 2px 6px color-mix(in srgb, var(--wb-accent) 18%, transparent);
     transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 
+    &.@{class-prefix}-design-artifact-skip-action {
+      --design-primary-text: #fff;
+
+      // 深色主题强调色偏亮，实底混入画布色以保留白字对比度。
+      .@{class-prefix}-workbench-shell[data-theme='dark'] & {
+        --design-primary-fill: color-mix(in srgb, var(--wb-accent) 68%, var(--wb-canvas));
+        --design-primary-hover: color-mix(in srgb, var(--wb-accent-hover) 68%, var(--wb-canvas));
+        --design-primary-active: color-mix(in srgb, var(--wb-accent-active) 68%, var(--wb-canvas));
+      }
+    }
+
     &:hover:not(:disabled), &:focus:not(:disabled) {
-      color: var(--wb-canvas);
-      background: var(--wb-accent-hover);
-      border-color: var(--wb-accent-hover);
+      color: var(--design-primary-text, var(--wb-canvas));
+      background: var(--design-primary-hover, var(--wb-accent-hover));
+      border-color: var(--design-primary-hover, var(--wb-accent-hover));
       box-shadow: 0 4px 12px color-mix(in srgb, var(--wb-accent) 24%, transparent);
       transform: translateY(-1px);
     }
@@ -132,9 +143,9 @@
       outline-offset: 2px;
     }
     &:active:not(:disabled) {
-      color: var(--wb-canvas);
-      background: var(--wb-accent-active);
-      border-color: var(--wb-accent-active);
+      color: var(--design-primary-text, var(--wb-canvas));
+      background: var(--design-primary-active, var(--wb-accent-active));
+      border-color: var(--design-primary-active, var(--wb-accent-active));
       transform: translateY(0);
     }
     &:disabled, &:disabled:hover, &:disabled:focus {
@@ -181,6 +192,39 @@
       border-color: var(--wb-border);
       box-shadow: none;
       transform: none;
+    }
+  }
+
+  // 仅在配置与跳过并列时完整互换配置和对话的色板（底色、文字色、边框色与阴影），保留按钮形状和禁用样式。
+  .@{class-prefix}-design-artifact-actions:has(.@{class-prefix}-design-artifact-configure-action):has(.@{class-prefix}-design-artifact-skip-action) {
+    .@{class-prefix}-design-artifact-configure-action.ant-btn:not(:disabled) {
+      color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+      border-color: var(--wb-accent-border);
+      font-weight: 500;
+      box-shadow: 0 2px 6px color-mix(in srgb, var(--wb-accent) 8%, transparent);
+
+      &:hover, &:focus {
+        color: var(--wb-accent-hover);
+        background: color-mix(in srgb, var(--wb-accent) 14%, var(--wb-surface));
+        border-color: var(--wb-accent);
+        box-shadow: 0 4px 12px color-mix(in srgb, var(--wb-accent) 14%, transparent);
+      }
+    }
+    .@{class-prefix}-design-artifact-conversation-action.ant-btn:not(:disabled) {
+      color: var(--wb-text);
+      background: var(--wb-surface);
+      border-color: var(--wb-border-strong);
+      font-weight: 400;
+      box-shadow: none;
+
+      &:hover, &:focus {
+        color: var(--wb-accent);
+        background: var(--wb-accent-soft);
+        border-color: var(--wb-accent-border);
+        box-shadow: none;
+        transform: none;
+      }
     }
   }
 }

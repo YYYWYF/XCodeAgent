@@ -90,8 +90,14 @@ export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): Des
   const skipUiDesignVisible = Boolean(
     !readOnly && input.hasSkipUiDesign && phase === 'ui_confirmation' && Boolean(pendingPage)
   )
-  const skipUiDesignLabel = activePages.some((page) => ['confirmed', 'skipped'].includes(page.status || ''))
-    ? '跳过剩余页面' : '跳过 UI 设计'
+  // 需求文档与设计清单共用跳过按钮的文案、主按钮样式及提交锁。
+  const skipUiDesignAction: DesignHeaderAction | undefined = skipUiDesignVisible ? {
+    kind: 'skip-ui-design',
+    label: activePages.some((page) => ['confirmed', 'skipped'].includes(page.status || ''))
+      ? '跳过剩余页面' : '跳过 UI 设计',
+    variant: 'primary',
+    disabled: input.skipUiDesignDisabled
+  } : undefined
   const confirmUiDesignsVisible = Boolean(
     !readOnly && input.hasConfirmUiDesigns && !skipUiDesignVisible &&
     (mode === 'ui_design_confirmation' || phase === 'ui_confirmation')
@@ -128,14 +134,6 @@ export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): Des
     const actions: DesignHeaderAction[] = [
       { kind: 'ai-edit', label: 'AI 对话修改', variant: 'conversation' }
     ]
-    if (skipUiDesignVisible) {
-      actions.push({
-        kind: 'skip-ui-design',
-        label: skipUiDesignLabel,
-        variant: 'default',
-        disabled: input.skipUiDesignDisabled
-      })
-    }
     if (enterPlanningVisible) {
       actions.push({
         kind: 'enter-planning',
@@ -154,10 +152,11 @@ export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): Des
       actions.push({
         kind: 'configure-ui-design',
         label: '配置设计稿',
-        variant: 'primary',
+        variant: skipUiDesignAction ? 'default' : 'primary',
         targetPageId: pendingPage.pageId
       })
     }
+    if (skipUiDesignAction) actions.push(skipUiDesignAction)
     return actions
   }
 
@@ -165,14 +164,6 @@ export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): Des
     { kind: 'back-to-document', label: '返回需求文档', variant: 'default' }
   ]
   if (readOnly) return uiActions
-  if (skipUiDesignVisible) {
-    uiActions.push({
-      kind: 'skip-ui-design',
-      label: skipUiDesignLabel,
-      variant: 'default',
-      disabled: input.skipUiDesignDisabled
-    })
-  }
   uiActions.push({ kind: 'ai-edit', label: 'AI 对话修改', variant: 'conversation' })
   if (enterPlanningVisible) {
     uiActions.push({
@@ -189,5 +180,6 @@ export function resolveDesignHeaderActions(input: DesignHeaderActionsInput): Des
       disabled: input.confirmUiDesignsDisabled
     })
   }
+  if (skipUiDesignAction) uiActions.push(skipUiDesignAction)
   return uiActions
 }

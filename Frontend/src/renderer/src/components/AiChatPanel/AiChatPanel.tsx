@@ -2,7 +2,7 @@ import { buildFailureMessageForDisplay } from '../../service/buildFailureMessage
 import { useDevelopmentRetry } from './hooks/useDevelopmentRetry'
 import WorkflowRunCard from './components/WorkflowRunCard'
 import DesignArtifactWorkspace from './components/DesignArtifactWorkspace/DesignArtifactWorkspace'
-import { designArtifactKey, designConfirmationArtifact, designConfirmationVisibleForSelection, designConversationArtifactKey, designConversationMessages,
+import { designArtifactKey, designClarificationRequiresDrawer, designConfirmationArtifact, designConfirmationVisibleForSelection, designConversationArtifactKey, designConversationMessages,
   designConversationRunningHere, designStageAdvanceBlocked, useDesignArtifactSelection,
   type DesignArtifactSelection } from './components/DesignArtifactWorkspace/designArtifactSelection'
 import { useUiDesignReviewWorkflow } from './components/MessageList/planningMessageWorkflow'
@@ -2363,7 +2363,7 @@ export default function AiChatPanel({
   const designConversationBusy = designConversationRunningHere(displayedMessages, designArtifactView.selection, currentPlanningWorkflow)
   const designQuestionHere = designArtifactView.selection.type === 'document' &&
     currentPlanningWorkflow !== undefined &&
-    planningWorkflowClarification(currentPlanningWorkflow)?.mode === 'ask_user_question'
+    designClarificationRequiresDrawer(currentPlanningWorkflow)
   const restoredRunRunning = !planEnded && workbenchWorkflowRunning(currentWorkbenchWorkflow)
   const loading = localWorkflowLoading || restoredRunRunning
   const [stopGenerationPending, setStopGenerationPending] = useState(false)
@@ -4805,6 +4805,8 @@ export default function AiChatPanel({
           )
           if (planningStageTransitionRef.current === stageEntryKey) return
           planningStageTransitionRef.current = stageEntryKey
+          // 用户确认进入计划阶段后立即收起设计右侧抽屉，等待后续有新澄清时再弹出。
+          if (isDesignPhase) designArtifactView.closeConversation()
           setPlanningEntry({ workspace: application.workspaceRoot, key: stageEntryKey })
           let planningIdentity: SessionIdentity | undefined
           let sourceMessages: AgentChatMessage[] = []
@@ -4946,6 +4948,8 @@ export default function AiChatPanel({
             planningAnswers,
             !revisionTechnicalPlanConfirmed && !technicalPlanConfirmed
           )
+          // 设计阶段在右侧抽屉完成澄清或确认提交后立即收起抽屉，待下一次有澄清事项时自动再弹起。
+          if (isDesignPhase) designArtifactView.closeConversation()
         }
       }
       await onSubmitPlanningClarification(workflow, planningAnswers, editedRequirementSpec)

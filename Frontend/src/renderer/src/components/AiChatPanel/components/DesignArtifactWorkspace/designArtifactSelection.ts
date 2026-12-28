@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { WorkflowRunPayload } from '../../../../typings'
-import { planningWorkflowClarification, planningWorkflowPhase } from '../../../../service/applicationPlanningWorkflowState'
+import {
+  planningWorkflowClarification, planningWorkflowPhase, planningWorkflowRequiresUserInput
+} from '../../../../service/applicationPlanningWorkflowState'
 import { planningReviewIdentity } from '../MessageList/productConversationPresentation'
 import type { AgentChatMessage, RightPanelLayout } from '../../types'
 
@@ -77,7 +79,24 @@ export function designStageAdvanceBlocked(input: {
     input.pages.some((page) => ['queued', 'generating', 'stopping'].includes(page.status || ''))
 }
 
-/** 保持产物浏览独立于执行，只在新阶段首次到达时定位产物，新澄清与推进门自动展开对话。 */
+/** 只为当前确认门的实际澄清表单或能力阻断提示自动展开右侧抽屉。 */
+export function designClarificationRequiresDrawer(workflow?: WorkflowRunPayload): boolean {
+  if (!workflow || !planningWorkflowRequiresUserInput(workflow)) return false
+  const clarification = planningWorkflowClarification(workflow)
+  if (clarification?.status !== 'requires_user_input') return false
+  switch (clarification.mode) {
+    case 'ask_user_question':
+    case 'authorization_operation_action_resolution':
+      return Array.isArray(clarification.questions) && clarification.questions.length > 0
+    case 'authorization_capability_not_supported':
+      return true
+    default:
+      // 文档与 UI 的确认提示也在 questions 中，但不展示填写表单；直接使用中央确认按钮。
+      return false
+  }
+}
+
+/** 保持产物浏览独立于执行，只在新阶段首次到达时定位产物，仅在有待澄清事项时自动展开右侧抽屉。 */
 export function useDesignArtifactSelection(scope: string, enabled: boolean, workflow?: WorkflowRunPayload) {
   const [selection, setSelection] = useState<DesignArtifactSelection>({ type: 'document', key: 'requirement-spec' })
   const [conversationKey, setConversationKey] = useState<string>()
@@ -110,18 +129,19 @@ export function useDesignArtifactSelection(scope: string, enabled: boolean, work
       setSelection(stage === 'ui-design' ? { type: 'ui-design' } : { type: 'document', key: 'requirement-spec' })
       setConversationKey(undefined)
     }
-    // UI 逐页生成会更新 Run 和审阅版本，但仍属于同一个设计步骤，不能借此重开已收起的对话。
-    // 新需求澄清和阶段交接仍按真实审阅门提示，用户收起后同一门不会反复展开。
-    const actionableMode = ['ask_user_question', 'requirement_document_confirmation',
-      'ui_design_confirmation', 'planning_stage_entry_confirmation'].includes(mode || '')
-    const conversationGate = mode === 'ui_design_confirmation' ? 'ui-design-review'
-      : actionableMode ? `${gateId}:${mode}` : undefined
-    if (conversationGate && synchronized.current.conversationGate !== conversationGate) {
-      synchronized.current.conversationGate = conversationGate
-      const next: DesignArtifactSelection = mode !== 'ask_user_question' && target === 'ui-design'
-        ? { type: 'ui-design' } : { type: 'document', key: 'requirement-spec' }
-      setSelection(next)
-      setConversationKey(designArtifactKey(next))
+    // 只有存在真实待澄清问题/表单项时才自动弹起右侧抽屉；纯文档/UI/阶段确认已在中央提供按钮，不自动弹起。
+    // 离开澄清门后重置去重标记，确保下一次出现新的澄清事项时能够再次自动弹起。
+    const requiresDrawer = designClarificationRequiresDrawer(workflow)
+    const conversationGate = requiresDrawer ? `${gateId}:${mode || 'clarification'}` : undefined
+    if (conversationGate) {
+      if (synchronized.current.conversationGate !== conversationGate) {
+        synchronized.current.conversationGate = conversationGate
+        const next: DesignArtifactSelection = { type: 'document', key: 'requirement-spec' }
+        setSelection(next)
+        setConversationKey(designArtifactKey(next))
+      }
+    } else if (workflow) {
+      synchronized.current.conversationGate = undefined
     }
   }, [enabled, gateId, mode, phase, workflow])
 
