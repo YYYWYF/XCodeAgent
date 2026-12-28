@@ -78,6 +78,16 @@
   }
 }
 
+.planning-contract-drawer.pc-conversation {
+  .ant-drawer-body { padding: 16px; color: var(--wb-text); }
+  .pc-dialog-purpose { color: var(--wb-text-secondary); overflow-wrap: anywhere; }
+  .pc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pc-questions { margin-bottom: 16px; overflow-wrap: anywhere; }
+  .ant-radio-wrapper { color: var(--wb-text); white-space: normal; }
+  .ant-input { color: var(--wb-text); background: var(--wb-surface); border-color: var(--wb-border); }
+  .ant-input:hover, .ant-input:focus { border-color: var(--wb-accent); }
+}
+
 .planning-contract-drawer {
   .pc-questions {
     border: 1px solid var(--wb-border);
@@ -237,15 +247,16 @@
       overflow-wrap: anywhere;
     }
   }
-  .pc-usage-rules {
+  .pc-source-feedback {
     display: grid;
     gap: 8px;
-    margin-top: 14px;
+    margin-top: 8px;
+    min-width: 0;
     color: var(--wb-text);
     .ant-input-textarea-show-count::after { color: var(--wb-text-secondary); }
   }
 
-  .pc-notices, .pc-rules, .pc-catalog, .pc-feedback, .pc-tables, .pc-preview {
+  .pc-notices, .pc-catalog, .pc-feedback, .pc-tables, .pc-preview {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
@@ -260,23 +271,6 @@
     .ant-select-selector { border-radius: 6px; }
     .ant-select-arrow, .ant-select-clear { color: var(--wb-text-secondary); }
     .ant-select-clear { background: var(--wb-canvas); }
-  }
-  .pc-rules, .pc-rules + .pc-feedback {
-    padding-top: 16px;
-    border-top: 1px solid var(--wb-border);
-  }
-  .pc-rules .pi-compose {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-    .ant-input-textarea-show-count::after { font-size: 12px; }
-  }
-  .pc-suggest {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    > textarea { flex: 1; min-width: 0; }
-    .pc-actions { max-width: 45%; }
   }
   .pc-preview {
     .pc-heading > span { color: var(--wb-accent); }
@@ -336,11 +330,6 @@
 @container (max-width: 520px) {
   .planning-contract-drawer {
     .pc-resource-row { grid-template-columns: minmax(0, 1fr); }
-    .pc-suggest {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      .pc-actions { max-width: none; }
-    }
     .ant-alert { flex-wrap: wrap; gap: 8px; }
   }
 }

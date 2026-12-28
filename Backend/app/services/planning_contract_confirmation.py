@@ -1,4 +1,4 @@
-"""第四步单份和批量确认的共同预检。只构造下一份完整清单，写盘由确认动作统一完成。"""
+"""契约设计单份和批量确认的共同预检。只构造下一份完整清单，写盘由确认动作统一完成。"""
 
 from copy import deepcopy
 from typing import Literal
@@ -38,7 +38,14 @@ def confirm_selections(state: dict, data: dict, answer: dict) -> dict:
     for name in requested:
         if name not in names or (name in data.get("contracts", {}) and len(requested) != 1):
             raise ValueError(f"「{name}」不在清单中或需要单独确认修订，请刷新后重试。")
-    return apply_contracts(state, data, read_selections(state, requested), payload.usage)
+    drafts = read_selections(state, requested)
+    # 仅采用服务端按版本读取的换源草稿，任一校验失败都不会改动正式清单。
+    replacements = {name: row["source"] for name, row in drafts.items() if row.get("replaceSource")}
+    if replacements:
+        check_recommendations(state, replacements)
+        data = {**data, "sources": [replacements.get(item["name"], ref)
+                                   for item, ref in zip(data["items"], data["sources"], strict=True)]}
+    return apply_contracts(state, data, drafts, payload.usage)
 
 
 def _verified_plans(state: dict, data: dict, drafts: dict, frontend_only: bool) -> tuple[dict, dict]:
@@ -82,7 +89,7 @@ def _check_shared_tables(state: dict, data: dict, records: dict, added: dict) ->
         source = refs.get(name)
         if not source or not any(identity(t) in added for t in source["tables"]):
             continue
-        rows, actual, stamp = scope(data, name, source, state["workspace"])
+        rows, actual, stamp = scope(data, name, source, state["workspace"], state=state)
         if record["fingerprint"] == stamp:
             continue
         # 从当前真实结构移除本次新增列，反推其他接口确认时所见的结构。
@@ -92,19 +99,19 @@ def _check_shared_tables(state: dict, data: dict, records: dict, added: dict) ->
                 row["fields"] = [c for c in row["fields"] if c["name"] not in added[identity(row)]]
                 if identity(row) not in old_plans:
                     row.pop("schema", None)
-        if record["fingerprint"] != fingerprint(rows, source, baseline):
+        if record["fingerprint"] != fingerprint(rows, source, baseline, state=state):
             raise ValueError(f"「{name}」共用表还有其他结构变化，请先重新核对该契约。")
         records[name] = {**record, "fingerprint": stamp}
 
 
 def _binding_key(source: dict) -> tuple:
-    """按实际资源识别推荐，编辑使用规则不能绕过确认，手动更换资源则独立处理。"""
+    """按实际资源识别推荐，手动更换资源则独立处理。"""
     return (source["kind"], source["sourceId"], source["directoryId"], source["operationId"],
             sorted((row["sourceId"], row["table"]) for row in source["tables"]), source["operations"])
 
 
 def approve_sources(data: dict, batch, approvals: list) -> None:
-    """校验整批推荐版本和资源，只允许修改使用规则与编排规则。"""
+    """校验整批推荐版本和资源。"""
     updates = []
     for approval in approvals:
         name = approval.target
@@ -119,16 +126,13 @@ def approve_sources(data: dict, batch, approvals: list) -> None:
     for entry, source in updates:
         entry.source = source
         entry.sourceConfirmed = True
-        # 每次确认都更新版本，过期窗口不能用旧的规则覆盖已确认内容。
+        # 每次确认都更新版本，过期窗口不能覆盖已确认的来源。
         entry.matchId = uuid4().hex
 
 
-def bind_sources(state: dict, data: dict, choices: dict) -> dict:
-    """按真实来源重算接口指纹，仅保留输入未变化的契约。"""
-    designs = choices.pop("tableDesigns")
-    data = {**data, **choices}
-    refs = {row["name"]: ref for row, ref in zip(data["items"], data["sources"], strict=True)}
-    # 单项或批量确认只更新推荐草稿，第三步整体提交才正式写入清单。
+def check_recommendations(state: dict, refs: dict) -> None:
+    """校验实际引用的推荐版本和资源，首次绑定与换源修订共用。"""
+    # 单项或批量确认只更新推荐草稿，绑定对应接口时才正式写入清单。
     if state.get("active_thread_id"):
         with batch_store({**state, "planning_batch_mode": "match"}) as batch:
             for name, entry in batch.entries.items():
@@ -137,11 +141,16 @@ def bind_sources(state: dict, data: dict, choices: dict) -> dict:
                 if not entry.matchId or not entry.source or name not in refs:
                     continue
                 suggested = entry.source.model_dump()
-                if _binding_key(suggested) == _binding_key(refs[name]) and (
-                    not entry.sourceConfirmed or suggested["usageRules"] != refs[name]["usageRules"]
-                    or suggested["rules"] != refs[name]["rules"]
-                ):
-                    raise ValueError(f"请先确认「{name}」的 AI 推荐来源和使用规则。")
+                if _binding_key(suggested) == _binding_key(refs[name]) and not entry.sourceConfirmed:
+                    raise ValueError(f"请先确认「{name}」的 AI 推荐来源。")
+
+
+def bind_sources(state: dict, data: dict, choices: dict) -> dict:
+    """按真实来源重算接口指纹，仅保留输入未变化的契约。"""
+    designs = choices.pop("tableDesigns")
+    data = {**data, **choices}
+    refs = {row["name"]: ref for row, ref in zip(data["items"], data["sources"], strict=True)}
+    check_recommendations(state, refs)
     if not designs.keys() <= refs.keys():
         raise ValueError("表方案对应的接口不在当前清单中。")
     if designs:
@@ -152,7 +161,7 @@ def bind_sources(state: dict, data: dict, choices: dict) -> dict:
     for name, record in data.get("contracts", {}).items():
         rows = [row for row in data["items"] if row["name"] == name]
         scoped = [resource for resource in resources if name in resource["apis"]]
-        if rows and record.get("fingerprint") == fingerprint(rows, refs[name], scoped):
+        if rows and record.get("fingerprint") == fingerprint(rows, refs[name], scoped, state=state):
             retained[name] = record
     return {**data, "contracts": retained}
 
@@ -164,12 +173,12 @@ def apply_contracts(state: dict, data: dict, drafts: dict, usage: str) -> dict:
     rows = [item for item in data["items"] if item["name"] in drafts]
     sources = [drafts[row["name"]]["source"] for row in rows]
     check_sources(rows, sources, frontend_only=frontend_only, backend_source_id=data.get("backendSourceId") or "")
-    # 第四步只能确认第三步已绑定的来源，禁止用旧预览或请求体替换绑定。
+    # 契约只能使用当前接口已绑定的来源，禁止用旧预览或请求体替换绑定。
     if usage.strip() != data.get("usage", "").strip():
-        raise ValueError("请返回数据来源步骤确认审批用途。")
+        raise ValueError("请在契约设计中重新配置来源并确认审批用途。")
     for row, saved in zip(data["items"], data["sources"], strict=True):
         if row["name"] in drafts and saved != drafts[row["name"]]["source"]:
-            raise ValueError(f"「{row['name']}」来源已变化，请返回数据来源步骤重新确认。")
+            raise ValueError(f"「{row['name']}」来源已变化，请在契约设计中重新配置来源。")
     data, added = _verified_plans(state, data, drafts, frontend_only)
     records = {name: record for name, record in data.get("contracts", {}).items() if name not in drafts}
     _check_shared_tables(state, data, records, added)
@@ -178,7 +187,7 @@ def apply_contracts(state: dict, data: dict, drafts: dict, usage: str) -> dict:
         record = draft["contract"]
         records[name] = {k: record[k] for k in ("group", "markdown", "fingerprint") if k in record}
     scoped = {**data, "items": rows, "sources": sources, "contracts": records}
-    verify_contracts(scoped, evidence(state["workspace"], scoped),
+    verify_contracts(scoped, evidence(state["workspace"], scoped), state=state,
                      login=config["auth"]["enable"], frontend_only=frontend_only)
 
     return {**data, "contracts": records}

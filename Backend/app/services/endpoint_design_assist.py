@@ -14,7 +14,7 @@ from app.domain.endpoint_design_assist_steps import JoinStepResult, OperationSte
 from app.protocols.ag_ui_action_stream import AgUiActionProgress, ProgressReporter
 from app.services.api_design import _endpoint_field_snapshot, load_database_columns
 from app.services.data_sources import selected_tables
-from app.services.endpoint_design_detail import EndpointDesignPrepareRequest, prepare_endpoint_design
+from app.services.endpoint_design_detail import EndpointDesignPrepareRequest, mapping_usage_rules, prepare_endpoint_design
 from app.services.endpoint_design_assist_validation import (
     digest, field_key, complete_mapping, validate_generated_mapping, incomplete_mapping_questions,
 )
@@ -32,7 +32,7 @@ def load_assist_context(request: AssistRequest) -> dict[str, Any]:
         raise ValueError("映射草稿超过 AI 辅助大小限制。")
     preparation = prepare_endpoint_design(EndpointDesignPrepareRequest(
         workspaceRoot=request.workspace_root, apiContractId=request.api_contract_id, endpointId=request.endpoint_id,
-    ))
+    ), include_planned_source=True)
     if preparation["technicalPlanHash"] != request.technical_plan_hash or (preparation.get("artifactRevision") or None) != request.base_revision:
         raise ValueError("接口契约或正式映射已变化，请同步后重新生成建议。")
     draft, selection = request.draft, request.selection.model_dump(by_alias=True)
@@ -63,12 +63,14 @@ def load_assist_context(request: AssistRequest) -> dict[str, Any]:
         joined[join.table] = [{key: col[key] for key in ("name", "type", "description", "primaryKey", "nullable") if key in col}
                               for col in related["columns"]]
     fields = preparation["payload"]["endpointFields"]
+    rules = mapping_usage_rules(preparation, selection, tuple(joined))
+    metadata_key = {"selection": selection, "columns": joined if joins else columns, "usageRules": rules}
     # 不把客户端描述作为模型依据；字段快照来自正式 Endpoint 与实时表元数据。
-    return {"endpoint": preparation["payload"]["endpoint"], "endpointFields": fields,
+    return {"endpoint": preparation["payload"]["endpoint"], "endpointFields": fields, "usageRules": rules,
             "joinCandidates": [{"table": item["table"], "description": item.get("description", "")} for item in same_database if item["table"] != selection["table"]],
             "joinColumns": joined, "selectedJoins": [j.model_dump(by_alias=True) for j in joins],
             "columns": columns, "selection": selection, "draft": draft, "databaseOperation": draft.get("databaseOperation"),
-            "baseline": {"draftHash": digest(draft), "metadataHash": digest({"selection": selection, "columns": joined if joins else columns})}}
+            "baseline": {"draftHash": digest(draft), "metadataHash": digest(metadata_key)}}
 
 
 async def generate_mapping(request: GenerateMappingRequest, report: ProgressReporter, thread_id: str | None = None) -> dict[str, Any]:
@@ -86,6 +88,7 @@ async def generate_mapping(request: GenerateMappingRequest, report: ProgressRepo
         model_context["joinColumns"] = context["joinColumns"]
     else:
         model_context["tableDdl"] = await asyncio.to_thread(load_mapping_table_ddl, request.workspace_root, context["selection"])
+    model_context["usageRules"] = context["usageRules"]
     model_context["instruction"] = request.instruction
     model_context["clarification"] = request.clarification
     labels = {"query": "查询条件", "write": "写入字段", "return": "返回字段", "description": "映射说明"}

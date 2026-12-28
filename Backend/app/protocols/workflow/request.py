@@ -12,7 +12,6 @@ from app.domain.application_revision import (
     RevisionContinuationRequest,
     StartRevisionRequest,
 )
-from app.services.entity_design import normalize_entity_design_action
 from app.services.api_design import ApiDesignError, normalize_api_design_gate_action
 from app.domain.application_planning_interaction import ApplicationPlanningInteraction
 from app.services.execution_resource_scope import resolve_execution_resource_claims
@@ -352,8 +351,8 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         resume_from = "api_design_readiness_gate"
     if not request and resume_from:
         request = f"从 {resume_from} 节点继续执行 workflow 调试。"
-    entity_source_binding_submission = _entity_source_binding_submission(clarification_answers)
-    entity_design_action = _entity_design_action(clarification_answers)
+    if isinstance(clarification_answers, dict) and {"entity_design", "entity_source_binding"} & clarification_answers.keys():
+        raise ValueError("开发阶段仅支持页面和接口，请在业务编排中配置所需数据表。")
     # API 设计编辑与元数据读取属于独立 AG-UI 端点，主工作流只接受门禁重新检测动作。
     if isinstance(clarification_answers, dict) and isinstance(
         clarification_answers.get("api_design"), dict
@@ -365,8 +364,6 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
         if api_design_gate_action
         else ""
     )
-    if entity_source_binding_submission or entity_design_action:
-        resume_from = "entity_source_binding"
     if api_design_gate_action:
         resume_from = "api_design_readiness_gate"
     acceptance_decision = _page_acceptance_decision(clarification_answers)
@@ -451,11 +448,8 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
     # 页面与接口开发目标互斥；本次明确选择接口时，不允许恢复态里的旧页面 ID 回流。
     if detail_target_type == "endpoint" or selected_endpoint_id:
         selectedPageId = ""
-    # 实体数据源绑定与页面/API开发互斥；本次明确选择实体时，不允许旧开发目标回流。
-    if detail_target_type == "entity" or selected_entity_id:
-        selectedPageId = ""
-        selected_endpoint_id = ""
-        selected_api_contract_id = ""
+    if detail_target_type == "entity" or selected_entity_id or resume_from == "entity_source_binding":
+        raise ValueError("开发阶段仅支持页面和接口，请在业务编排中配置所需数据表。")
     # 页面会话是 PendingPlan 的业务归属；同一会话可跨多个 Workflow Run 继续操作。
     owner_session_id = (
         _optional_text(payload.get("sessionId"))
@@ -666,12 +660,6 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
             else {}
         ),
         "selected_skill_names": list(selected_skill_names),
-        **(
-            {"entity_source_binding_submission": entity_source_binding_submission}
-            if entity_source_binding_submission
-            else {}
-        ),
-        **({"entity_design_action": entity_design_action} if entity_design_action else {}),
         **({"api_design_gate_action": api_design_gate_action} if api_design_gate_action else {}),
         **({"api_design_gate_action": {}} if workflow_action == "continue_revision_build" else {}),
         **({"ui_design_action": ui_design_action} if ui_design_action else {}),
@@ -1223,7 +1211,6 @@ def _supported_resume_node(node_name: str, *, workflow_scope: str = "") -> str:
         supported = {
             "api_design_readiness_gate",
             "development_readiness_gate",
-            "entity_source_binding",
             "project_planning",
             "inspect_workspace",
             "prepare_build_tasks",
@@ -1290,7 +1277,6 @@ def _server_resume_values(value: dict[str, Any] | None) -> dict[str, Any]:
         "detail_target_type",
         "deleted_page_result",
         "deleted_endpoint_result",
-        "entity_source_binding_submission",
         "execution_resource_claims",
         "frontend_pages",
         "frontend_performance_decision",
@@ -1906,36 +1892,6 @@ def _answer_to_text(value: Any) -> str:
             f"{key}={answer}" for key, answer in value.items() if str(answer).strip()
         )
     return str(value).strip() if value is not None else ""
-
-
-def _entity_source_binding_submission(value: Any) -> dict[str, Any] | None:
-    """读取独立 EntitySourceBinding 的确认提交。"""
-
-    if not isinstance(value, dict):
-        return None
-    submission = value.get("entity_source_binding")
-    if not isinstance(submission, dict):
-        return None
-    if submission.get("review_status") != "confirmed":
-        return None
-    return submission
-
-
-def _entity_design_action(value: Any) -> dict[str, Any] | None:
-    """从结构化确认答案中提取实体设计动作。
-
-    EntitySourceBinding 是独立交互：前端在数据源选择、
-    外部 API 信息补充、静态数据构建、手动绑定与表生成审批等步骤提交
-    ``{entity_design: {action, entity_id, ...}}``，由本函数规整后进入
-    resume_values 供 entity_source_binding 节点消费。
-    """
-
-    if not isinstance(value, dict):
-        return None
-    action = value.get("entity_design")
-    if not isinstance(action, dict):
-        return None
-    return normalize_entity_design_action(action)
 
 
 def _api_design_gate_action(value: Any) -> dict[str, Any] | None:

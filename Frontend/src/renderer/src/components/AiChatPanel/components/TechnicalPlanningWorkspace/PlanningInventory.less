@@ -25,7 +25,8 @@
 }
 
 .@{class-prefix}-technical-planning-workspace .planning-inventory,
-.@{class-prefix}-technical-plan-doc-panel .planning-inventory {
+.@{class-prefix}-technical-plan-doc-panel .planning-inventory,
+.planning-contract-drawer .planning-inventory.pi-drawer-view {
   color: var(--wb-text);
   padding: clamp(12px, 2cqi, 22px);
   container-type: inline-size;
@@ -278,72 +279,21 @@
   }
 
   .pi-contract-layout {
-    display: grid;
-    grid-template-columns: clamp(208px, 25%, 330px) minmax(0, 1fr);
-    align-items: stretch;
-    min-height: 530px;
-
-    .pi-contract-menu, .pi-contract-detail {
+    min-width: 0;
+    .pi-contract-detail {
       display: flex;
       flex-direction: column;
       min-width: 0;
     }
-
-    .pi-contract-menu {
-      border-inline-end: 1px solid var(--wb-border);
-      .pi-directory-heading {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 16px 14px 10px;
-        > .ant-btn { margin-inline-start: auto; padding-inline-end: 0; }
-      }
-      .pi-contract-tree { max-height: min(55vh, 600px); overflow-y: auto; padding: 0 10px 12px; }
-      .pi-page { margin: 0; border: 0; border-radius: 0; }
-      .pi-page + .pi-page { border-top: 1px solid var(--wb-border); }
-      .pi-page > summary { padding: 10px; flex-wrap: wrap; background: transparent; }
-      .pi-page > summary:hover { background: var(--wb-surface-hover); }
-      .pi-summary { margin: auto 0 0; border: 0; border-radius: 0; border-top: 1px solid var(--wb-border); }
-      .pi-summary > summary { background: transparent; padding-block: 15px; }
-      .pi-summary > details { margin: 8px; }
-      .pi-resource-line { padding: 8px 12px; flex-wrap: wrap; }
-      .pi-resource-line > span { overflow-wrap: anywhere; }
-    }
-    .pi-contract-menu-item {
+    .pi-binding-actions {
       display: flex;
-      align-items: center;
-      padding-inline: 12px 4px;
-      margin-block: 2px;
-      border-radius: 8px;
-      &[data-active] {
-        background: var(--wb-accent-soft);
-        button { color: var(--wb-accent); font-weight: 600; }
-      }
-      &:hover:not([data-active]) { background: var(--wb-surface-hover); }
-      > button {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding: 10px 8px;
-        text-align: left;
-        color: var(--wb-text);
-        background: transparent;
-        border: 0;
-        cursor: pointer;
-        &:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: -2px; }
-        &:disabled { cursor: default; }
-        .pi-item-name { flex: 1; overflow-wrap: anywhere; }
-        .anticon { flex: none; color: var(--wb-code-add-text); }
-        .pi-item-icon, .pi-item-ready { color: var(--wb-accent); }
-        .pi-item-problem { color: var(--wb-warning); }
-      }
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 4px var(--pc-inset) 12px;
     }
     .pi-contract-detail {
-      &[hidden] { display: none; }
       --pc-inset: clamp(16px, 2.5cqi, 36px);
+      .pc-source-question { margin: 0 var(--pc-inset) 12px; overflow-wrap: anywhere; }
       .pi-contract-heading {
         display: flex;
         flex-wrap: wrap;
@@ -369,11 +319,11 @@
         font-size: 12px;
         background: var(--wb-surface-hover);
         color: var(--wb-text-secondary);
-        &[data-status='已绑定'], &[data-status='已确认'] { background: var(--wb-code-add); color: var(--wb-code-add-text); }
-        &[data-status='生成中'], &[data-status='生成编排中'], &[data-status='待确认'] { background: var(--wb-accent-soft); color: var(--wb-accent); }
+        &[data-status='已配置'], &[data-status='已生成'] { background: var(--wb-code-add); color: var(--wb-code-add-text); }
+        &[data-status='生成中'], &[data-status='草稿'] { background: var(--wb-accent-soft); color: var(--wb-accent); }
         &[data-status='待绑定'], &[data-status='待更新'], &[data-status='待处理'], &[data-status='待澄清'],
         &[data-status='待补充来源'], &[data-status='来源不足'] { background: var(--wb-code-modify); color: var(--wb-warning); }
-        &[data-status='生成失败'] { color: var(--wb-danger); }
+        &[data-status='生成失败'], &[data-status='保存失败'] { color: var(--wb-danger); }
       }
       .pi-source-row {
         display: flex;
@@ -450,17 +400,7 @@
     }
   }
 
-  @container (max-width: 660px) {
-    .pi-contract-layout {
-      grid-template-columns: minmax(0, 1fr);
-      min-height: 0;
-      .pi-contract-menu {
-        border-inline-end: 0;
-        border-bottom: 1px solid var(--wb-border);
-        .pi-contract-tree { max-height: 200px; }
-      }
-    }
-  }
+
 }
 
 .pi-table-design-option {

@@ -55,23 +55,39 @@ export type PlanningContract = {
 }
 export type PlanningBatchTarget = { target: string; source: SourceChoice | null }
 export type ContractDecisions = {
-  mode: '' | 'supplement' | 'infer' | 'adjust'
+  mode: '' | 'supplement' | 'infer' | 'adjust' | 'keep' | 'revise' | 'explain'
   answers: string[][]
   note: string
+}
+export type InventoryImpact = {
+  action: 'update' | 'add' | 'remove'
+  pageId: string
+  name: string
+  purpose: string
 }
 export type ContractReview = {
   id: string
   feedback: string
   problems: {
+    conflict?: {
+      kind: 'source' | 'request'
+      question: string
+      requirement: string
+      evidence: string
+      proposal: string
+      impacts: InventoryImpact[]
+    } | null
     gaps: Array<{ requirement: string; reason: string; suggestion: string; fields: string[] }>
     questions: Array<{ question: string; evidence: string; options: string[]; multiple: boolean }>
   }
   decisions: ContractDecisions
 }
 export type PlanningBatchEntry = {
+  questionId?: string
   matchId?: string
   sourceConfirmed?: boolean
-  problemKind?: 'unmatched' | 'gap' | 'clarify'
+  replaceSource?: boolean
+  problemKind?: 'unmatched' | 'gap' | 'clarify' | 'conflict'
   reason?: string
   review?: ContractReview
   revision?: boolean
@@ -93,6 +109,7 @@ export type PlanningBatch = {
 type PlanningBatchRequest =
   | { action: 'confirmSources'; approvals: { target: string; matchId: string; source: SourceChoice }[] }
   | { action: 'reviseSource'; target: string; matchId?: string; source: SourceChoice; feedback: string }
+  | { action: 'cancelQuestion'; mode: PlanningBatch['mode']; target: string; questionId: string }
   | { action: 'discardRevision'; target: string; reviewId?: string; draftId?: string }
   | { action: 'saveAnswers'; target: string; reviewId: string; decisions: ContractDecisions }
   | ({ action: 'recommendSource'; draftId?: string } & PlanningBatchTarget)
@@ -101,6 +118,8 @@ type PlanningBatchRequest =
   | { action: 'processBatchItem'; batchId: string; target: string; current: PlanningBatch }
   | ({ action: 'retryBatchItem'; mode?: PlanningBatch['mode']; feedback: string } & PlanningBatchTarget)
 export type PlanningInputs = {
+  inventoryReview?: { pageIds: string[]; previousPages: PlanningInputs['pages']; affected: string[] }
+  pendingUpdates?: string[]
   tablePlans?: TablePlan[]
   contracts?: Record<string, PlanningContract>
   pages: Array<{
@@ -136,7 +155,6 @@ export type TechnicalPlanningConfiguration = {
   operationId?: string
   proposal?: TableProposal
   contract?: PlanningContract
-  rules?: string
   question?: string
   configRevision: number
   /** 仅纯前端工程返回该字段（type='frontend'）；为空即默认前后端工程。 */
@@ -177,12 +195,18 @@ export type TechnicalConfigurationRequest = PlanningBatchRequest | { action: 're
   | { action: 'generateTableSql'; target: string; source: SourceChoice; proposal: TableProposal; table: string; feedback: string }
   | { action: 'verifyTables' | 'executeTable'; target: string; source: SourceChoice; proposal: TableProposal; confirmed?: boolean; table?: string }
   | { action: 'inspectTables'; source?: SourceChoice }
-  | { action: 'contract' | 'designTables'; proposal?: TableProposal; target: string; source: SourceChoice; previous?: PlanningContract['group']; feedback: string; saveDraft?: boolean; draftId?: string; coveredTargets?: string[]; reviewId?: string; decisions?: ContractDecisions }
-  | { action: 'composeRules'; target: string; source: SourceChoice; feedback: string }
-  | { action: 'inventory'; items: ApiItem[]; feedback: string }
+  | { action: 'contract' | 'designTables'; proposal?: TableProposal; target: string; source: SourceChoice; previous?: PlanningContract['group']; feedback: string; saveDraft?: boolean; replaceSource?: boolean; draftId?: string; coveredTargets?: string[]; reviewId?: string; decisions?: ContractDecisions }
+
+  | { action: 'inventory'; items: ApiItem[]; feedback: string; incremental?: boolean }
   | { action: 'save'; values: TechnicalConfigurationValues; configRevision: number }
 
 type Context = { workspaceRoot: string; applicationId: string; workflow: WorkflowRunPayload }
+
+/** 需求修订会用空对象清除下游清单，只有页面和接口数组都已就绪时才允许展示。 */
+export function readPlanningInputs(value: unknown): PlanningInputs | undefined {
+  const inputs = value as PlanningInputs | null | undefined
+  return Array.isArray(inputs?.pages) && Array.isArray(inputs?.items) ? inputs : undefined
+}
 
 /** 读取当前步骤门，复用后端投影的版本信息。 */
 export function technicalPlanningGate(workflow?: WorkflowRunPayload): {
@@ -191,14 +215,14 @@ export function technicalPlanningGate(workflow?: WorkflowRunPayload): {
   const gate = workflow?.state?.application_planning_interrupt as {
     gateId?: string; phase?: string; clarification?: {
       technicalPlanningStep?: number; technicalPlanningReachedStep?: number
-      technicalPlanningVisitedStep?: number; planningInputs?: PlanningInputs
+      technicalPlanningVisitedStep?: number; planningInputs?: unknown
     }
   } | undefined
   const step = gate?.clarification?.technicalPlanningStep
   return gate?.phase === 'planning_stage_entry' && gate.gateId && step && step >= 1 && step <= 4
     ? { gateId: gate.gateId, step, reachedStep: gate.clarification?.technicalPlanningReachedStep ?? step,
         visitedStep: gate.clarification?.technicalPlanningVisitedStep ?? step,
-        inputs: gate.clarification?.planningInputs } : undefined
+        inputs: readPlanningInputs(gate.clarification?.planningInputs) } : undefined
 }
 
 /** 本地浏览始终沿用真实确认门，模板等待阶段没有挂起门时绑定当前运行。 */
@@ -210,8 +234,7 @@ export function planningViewIdentity(workflow?: WorkflowRunPayload): string {
 /** 通过标准 AG-UI 操作当前步骤的应用配置，响应不含已保存的私钥。 */
 export async function requestTechnicalConfiguration(
   { workflow, workspaceRoot, applicationId }: Context,
-  request: TechnicalConfigurationRequest,
-  onComposing?: (target: string) => void
+  request: TechnicalConfigurationRequest
 ): Promise<TechnicalPlanningConfiguration> {
   const gateId = planningViewIdentity(workflow)
   if (!gateId) throw new Error('技术规划步骤已更新，请刷新后重试。')
@@ -222,11 +245,8 @@ export async function requestTechnicalConfiguration(
   /** 只消费配置动作的当前 AG-UI 状态。 */
   const receive = (value: unknown): void => {
     if (!value || typeof value !== 'object' || !('status' in value)) return
-    const event = value as Result & { progress?: { stage?: string }; target?: string }
-    if (event.status === 'in_progress') {
-      if (event.progress?.stage === 'composing' && event.target) onComposing?.(event.target)
-      return
-    }
+    const event = value as Result
+    if (event.status === 'in_progress') return
     latest = event
   }
   // 每次只发当前接口的身份，避免把已生成的全部 Markdown 随每个请求重复传输。
@@ -242,7 +262,7 @@ export async function requestTechnicalConfiguration(
     onStateSnapshotEvent: ({ event }) => receive((event.snapshot as { technicalPlanningConfiguration?: unknown })?.technicalPlanningConfiguration)
   })
   receive((result.result as { technicalPlanningConfiguration?: unknown })?.technicalPlanningConfiguration)
-  const batchAction = request.action === 'confirmSources' || request.action === 'reviseSource' || request.action === 'recommendSource' || request.action === 'discardRevision' || request.action === 'saveAnswers' || request.action === 'readBatch' || request.action === 'startBatch' ||
+  const batchAction = request.action === 'cancelQuestion' || request.action === 'confirmSources' || request.action === 'reviseSource' || request.action === 'recommendSource' || request.action === 'discardRevision' || request.action === 'saveAnswers' || request.action === 'readBatch' || request.action === 'startBatch' ||
     request.action === 'processBatchItem' || request.action === 'retryBatchItem'
   if (latest?.status !== 'completed' || typeof latest.configRevision !== 'number' ||
     (batchAction ? !latest.batch?.entries || !Array.isArray(latest.batch.order) :
@@ -250,7 +270,6 @@ export async function requestTechnicalConfiguration(
       request.action === 'inspectTables' || request.action === 'verifyTables' ? !latest.statuses :
       request.action === 'designTables' ? !latest.tableUsage?.length && !latest.question :
       request.action === 'generateTableSql' ? !latest.sql && !latest.question :
-      request.action === 'composeRules' ? !latest.rules && !latest.question :
       request.action === 'contract' ? !latest.contract?.group?.endpoints?.length && !latest.question :
       request.action === 'inventory' ? !Array.isArray(latest.items) : request.action !== 'prepare' && (!latest.auth || !latest.runiu || !latest.authorization))) {
     throw new Error(latest?.error?.message || '技术配置尚未同步，请重试。')

@@ -143,6 +143,18 @@ def endpoint_planning_source(workspace: str, contract_id: str, endpoint: dict) -
         return _source_fields(Resource.model_validate(rows[0]["source"]).model_dump())
 
 
+def scoped_inventory(workspace: str, scope_id: str) -> dict:
+    """技术规划重新入场时仅接续同一规划作用域的已确认清单。"""
+    with LOCK:
+        path = _paths(workspace, "planning-inputs.json")
+        if not scope_id or not path.is_file():
+            return {}
+        basis = _read_object(path).get("inventoryBasis")
+        if not basis or basis["scope"] != scope_id:
+            return {}
+        return read_planning_inputs(workspace)
+
+
 def read_planning_inputs(workspace: str) -> dict:
     """从固定清单和当前引用的契约文件恢复规划步骤输入。"""
     from app.services.application_config.repository import ApplicationConfigRepository

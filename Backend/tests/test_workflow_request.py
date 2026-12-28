@@ -1267,84 +1267,10 @@ class WorkflowRequestTests(unittest.TestCase):
             "var/specs/requirement-spec.md",
         )
 
-    def test_extracts_structured_entity_source_binding_submission(self) -> None:
-        submission = {
-            "review_status": "confirmed",
-            "target_changes": [
-                {
-                    "target_type": "entity",
-                    "target_id": "Inventory",
-                    "changes": {"risks": []},
-                }
-            ],
-        }
-        inputs = workflow_run_inputs(
-            {
-                "clarificationAnswers": {"entity_source_binding": submission},
-                "forwardedProps": {},
-            }
-        ,server_state={'pending_project_plan':{"confirmation_status": "pending_user_confirmation"}})
-
-        self.assertEqual(inputs["resume_from"], "entity_source_binding")
-        self.assertEqual(
-            inputs["resume_values"]["entity_source_binding_submission"],
-            submission,
-        )
-
-    def test_extracts_entity_table_selection_action_with_resume_state(self) -> None:
-        """AI 智能选表请求应同时恢复实体节点、结构化动作和交互令牌。"""
-
-        action = {
-            "action": "ai_assist",
-            "entity_id": "entity_category",
-            "assist_type": "table_selection",
-            "context": {
-                "fields": [{"name": "id", "type": "text", "required": True}],
-                "available_tables": [{"name": "category", "comment": "商品分类"}],
-            },
-        }
-        inputs = workflow_run_inputs(
-            {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": "已请求 AI 辅助，请查看表单内的建议并采纳。",
-                    }
-                ],
-                "forwardedProps": {
-                    "clarificationAnswers": {"entity_design": action},
-                    "selectedEntityId": "entity_category",
-                    "detailTargetType": "entity",
-
-                },
-            }
-        ,server_state={'phase':"entity_source_binding",'status':"requires_user_input",'selected_entity_id':"entity_category",'pending_project_plan':{
-                                "confirmation_status": "pending_user_confirmation"
-                            },'lifecycle':{
-                                "activeExecutions": {
-                                    "run-entity-binding": {
-                                        "pendingInteraction": {
-                                            "id": "interaction-entity-binding",
-                                            "basedOnRevision": 8,
-                                        }
-                                    }
-                                }
-                            },'active_run_id':"run-entity-binding"})
-
-        self.assertEqual(inputs["resume_from"], "entity_source_binding")
-        self.assertEqual(inputs["resume_values"]["entity_design_action"], action)
-        self.assertEqual(
-            inputs["resume_values"]["selected_entity_id"],
-            "entity_category",
-        )
-        self.assertEqual(
-            inputs["resume_values"]["lifecycle_interaction_submission"],
-            {
-                "id": "interaction-entity-binding",
-                "basedOnRevision": 8,
-                "runId": "run-entity-binding",
-            },
-        )
+    def test_rejects_entity_workflow(self) -> None:
+        """禁止绕过已确认的接口来源提交独立实体操作。"""
+        with self.assertRaisesRegex(ValueError, "开发阶段仅支持页面和接口"):
+            workflow_run_inputs({"forwardedProps": {"selectedEntityId": "Order"}})
 
     def test_project_planning_resume_preserves_plan_state(self) -> None:
         inputs = workflow_run_inputs(

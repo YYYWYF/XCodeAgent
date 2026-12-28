@@ -51,12 +51,8 @@ class OperationRef(InputModel):
     operationId: str = Field(min_length=1, max_length=256)
 
 
-RULE_HEADINGS = {"【业务目标】", "【前置条件】", "【数据获取】", "【处理规则（执行顺序、条件与循环）】",
-                 "【特殊情况】", "【异常处理】", "【业务结果】"}
-
-
 class Resource(InputModel):
-    """编排来源携带规则正文，未配置行允许暂时只选来源类型。"""
+    """规划只选择编排依赖，已有规则仅供开发阶段预填。"""
 
     kind: Literal["table", "external", "compose"]
     tables: list[TableRef] = Field(default_factory=list)
@@ -64,6 +60,7 @@ class Resource(InputModel):
     table: str = Field(default="", max_length=256)
     directoryId: str = Field(default="", max_length=256)
     operationId: str = Field(default="", max_length=256)
+    # 已有的数据使用说明随来源传递给开发阶段，不作为选源或契约生成的必填项。
     usageRules: str = Field(default="", max_length=2000)
     rules: str = Field(default="", max_length=4000)
     operations: list[OperationRef] = Field(default_factory=list)
@@ -81,9 +78,9 @@ class Resource(InputModel):
     @field_validator("usageRules")
     @classmethod
     def normalize_usage_rules(cls, value: str, info: ValidationInfo) -> str:
-        """编排只维护一份逻辑，普通来源统一使用规则换行。"""
+        """数据使用说明仅适用于数据库和外部接口，编排另有独立的业务逻辑。"""
         if value and info.data.get("kind") == "compose":
-            raise ValueError("业务编排请只填写编排逻辑。")
+            raise ValueError("业务编排只选择依赖资源，编排逻辑在开发阶段配置。")
         return value.replace("\r\n", "\n").replace("\r", "\n")
 
     @field_validator("rules")
@@ -111,6 +108,7 @@ class VerifiedDesign(InputModel):
 class Choices(InputModel):
     """按确认清单的下标逐项对应资源。"""
 
+    targets: list[str] = Field(default_factory=list, max_length=160)
     sources: list[Resource] = Field(max_length=160)
     tableDesigns: dict[str, VerifiedDesign] = Field(default_factory=dict, max_length=160)
     usage: str = Field(default="", max_length=1000)
@@ -242,7 +240,6 @@ def check_sources(
     *,
     frontend_only: bool = False,
     backend_source_id: str = "",
-    drafting_rules: bool = False,
 ) -> None:
     """拒绝选源缺项、资源类型混填、纯前端非外部 API 或跨接口域来源，以及共用接口指向不同来源。"""
     if len(items) != len(sources):
@@ -254,10 +251,6 @@ def check_sources(
         keys = {k for k, value in ref.items() if value and k not in {"kind", "usageRules"}}
         expected = {"table": {"tables"}, "external": {"sourceId", "directoryId", "operationId"},
                     "compose": keys & {"tables", "operations", "rules"}}[ref["kind"]]
-        if ref["kind"] == "compose" and not drafting_rules and not any(
-            line.strip() and line.strip() not in RULE_HEADINGS for line in ref.get("rules", "").splitlines()
-        ):
-            raise ValueError(f"请填写「{item['name']}」的业务编排规则，不能只保留模板标题。")
         if keys != expected:
             raise ValueError(f"请检查「{item['name']}」的数据来源或表名。")
         if frontend_only and backend_source_id and ref.get("sourceId") != backend_source_id:
@@ -283,43 +276,15 @@ def affected_planning_step(before: dict, after: dict, step: int) -> int | None:
     return 3
 
 
-def retain_inventory_contracts(workspace: str, data: dict, rows: list[dict]) -> dict:
-    """调用时机或操作绑定改变时重新核对原指纹，并保留接口契约正文。"""
-    from app.services.planning_contracts import fingerprint, scope
-
-    retained = {}
-    old_sources = {r["name"]: source for r, source in zip(data["items"], data.get("sources", []))}
-    for name, contract in data.get("contracts", {}).items():
-        original = [r for r in data["items"] if r["name"] == name]
-        updated = [r for r in rows if r["name"] == name]
-        if original == updated:
-            retained[name] = contract
-            continue
-        # 用途及所在页面参与契约设计。仅页面绑定变化可以复用原契约。
-        old_context = sorted((row["pageId"], row["purpose"], row.get("requiresLogin")) for row in original)
-        new_context = sorted((row["pageId"], row["purpose"], row.get("requiresLogin")) for row in updated)
-        if not updated or old_context != new_context:
-            continue
-        source = old_sources.get(name)
-        if not source:
-            continue
-        try:
-            _, resources, stamp = scope(
-                data, name, source, workspace, frontend_only=bool(data.get("frontendOnly")),
-            )
-        except ValueError:
-            continue
-        if stamp == contract["fingerprint"]:
-            retained[name] = {**contract, "fingerprint": fingerprint(updated, source, resources)}
-    return retained
-
-
 def advance(state: dict, step: int, confirmation: dict) -> dict:
     """只接收当前步骤允许修改的内容，修改清单后按页面和接口名保留可复用选择。"""
+    from app.services.planning_inventory_revision import changed_contracts, inventory_basis, prepare_inventory_review
     from app.workspace.planning_input_documents import planning_capabilities
 
     config = ApplicationConfigRepository(state["workspace"]).load()
     data = dict(state.get("technical_planning_inputs") or {})
+    if step >= 3 and data.get("inventoryReview"):
+        raise ValueError("需求已变更，请先确认更新后的接口清单。")
     data.update(planning_capabilities(config))
     if not data["runiu"]:
         data.pop("usage", None)
@@ -333,9 +298,12 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
             artifact_dir = Path(state["workspace"]).expanduser().resolve() / WORKSPACE_ARTIFACT_DIR
             if (artifact_dir / PRD).is_file() and (artifact_dir / PRODUCT).is_file():
                 # 步骤 1 可能修改了页面根路由并重编 product.json，按最新磁盘页面路径生成清单。
-                effective_state = {**state, "product_plan": read_prd(artifact_dir).plan}
+                bundle = read_prd(artifact_dir)
+                effective_state = {**state, "product_plan": bundle.plan, "requirement_spec": bundle.spec}
         pages = page_items(effective_state)
         if confirmation.get("configurationChanged"):
+            for key in ("inventoryBasis", "inventoryReview", "pendingUpdates"):
+                data.pop(key, None)
             data.update(items=[], sources=[], contracts={})
             data.pop("tablePlans", None)
             data.pop("usage", None)
@@ -344,6 +312,7 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
             data["contracts"] = {name: record for name, record in data.get("contracts", {}).items()
                                  if not record["group"]["authentication"]["required"]
                                  and not record["group"]["endpoints"][0]["authentication"]["required"]}
+        prepare_inventory_review(effective_state, data)
         data["pages"] = pages
         data.setdefault("items", [])
     elif step == 2:
@@ -355,13 +324,31 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
             confirm=True,
         )
         old = {row["name"]: ref for row, ref in zip(data["items"], data.get("sources", []))}
-        data["contracts"] = retain_inventory_contracts(state["workspace"], data, rows)
+        basis = inventory_basis(state, rows)
+        changed = changed_contracts(data, rows, basis)
+        # 只在用户确认清单后失效受影响契约。仍存在的接口沿用原来源，新接口留待匹配。
+        data["contracts"] = {name: record for name, record in data.get("contracts", {}).items()
+                             if name not in changed}
+        data["pendingUpdates"] = sorted((set(data.get("pendingUpdates", [])) | changed) & set(basis["contracts"]))
+        data.pop("inventoryReview", None)
+        data["inventoryBasis"] = basis
         data.update(items=rows, sources=[old.get(r["name"]) for r in rows])
     elif step == 3:
         choices = Choices.model_validate({k: v for k, v in confirmation.items() if k != "step"}).model_dump()
+        # 按接口名绑定，同名跨页引用共享一份来源。其他接口可暂时未配置。
+        targets = choices.pop("targets")
+        scoped = data
+        if "targets" in confirmation:
+            names = {item["name"] for item in data["items"]}
+            if not targets or len(set(targets)) != len(targets) or not set(targets) <= names or len(targets) != len(choices["sources"]):
+                raise ValueError("请选择清单内的接口，并逐项提供来源。")
+            selected = dict(zip(targets, choices["sources"], strict=True))
+            rows = [item for item in data["items"] if item["name"] in selected]
+            scoped = {**data, "items": rows}
+            choices["sources"] = [selected[item["name"]] for item in rows]
         frontend_only = bool(data.get("frontendOnly"))
         check_sources(
-            data["items"],
+            scoped["items"],
             choices["sources"],
             frontend_only=frontend_only,
             backend_source_id=str(data.get("backendSourceId") or ""),
@@ -370,9 +357,18 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
             raise ValueError("请填写孺牛审批的使用位置和用途。")
         from app.services.planning_contract_confirmation import bind_sources
 
-        return bind_sources(state, data, choices)
+        bound = bind_sources(state, scoped, choices)
+        if not targets:
+            return bound
+        remaining = {name: record for name, record in data.get("contracts", {}).items() if name not in selected}
+        return {**bound, "items": data["items"], "contracts": {**remaining, **bound["contracts"]},
+                "sources": [selected.get(row["name"], source)
+                            for row, source in zip(data["items"], data["sources"], strict=True)]}
     elif step == 4:
-        if len(data.get("sources", [])) != len(data["items"]) or not all(data["sources"]):
+        # 草稿确认只核对所选接口，最终汇总和整份契约提交必须核对完整绑定。
+        if "selections" not in confirmation and "discardContract" not in confirmation and (
+            len(data.get("sources", [])) != len(data["items"]) or not all(data["sources"])
+        ):
             raise ValueError("请先为全部接口确认数据来源。")
         if "discardContract" in confirmation:
             # 共用接口只保存一份契约，撤销引用时保留所有页面关联和来源。
@@ -390,8 +386,14 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
             from app.services.planning_contract_confirmation import confirm_selections
 
             return confirm_selections(state, data, confirmation)
+        if state.get("active_thread_id"):
+            from app.workspace.planning_contract_drafts import batch_store
+
+            with batch_store(state) as batch:
+                if any(row.review or row.execution for row in batch.entries.values()):
+                    raise ValueError("请先完成接口冲突决策和澄清，再生成技术规划。")
         verify_contracts(
-            data, evidence(state["workspace"], data),
+            data, evidence(state["workspace"], data), state=state,
             login=config["auth"]["enable"], frontend_only=bool(data.get("frontendOnly")),
         )
     return data
@@ -399,12 +401,22 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
 
 def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
     """按本次实际变化发布草稿，向原生流程返回继续步骤所需的标记。"""
-    from app.workspace.planning_input_documents import save_planning_inputs
+    from app.workspace.planning_input_documents import save_planning_inputs, scoped_inventory
 
     step = confirmation["step"]
     before = state.get("technical_planning_inputs") or {}
+    if step == 1 and not before and not confirmation.get("configurationChanged"):
+        # 需求修订交接后新线程没有下游状态。只把同一轮已确认清单带回第二步，保留并发写入校验。
+        before = scoped_inventory(state["workspace"], state.get("planning_scope_id") or state.get("active_thread_id", ""))
+        state = {**state, "technical_planning_inputs": before}
     inputs = advance(state, step, confirmation)
     inputs.setdefault("contracts", {})
+    if "pendingUpdates" in inputs:
+        pending = [name for name in inputs["pendingUpdates"] if name not in inputs["contracts"]]
+        if pending:
+            inputs["pendingUpdates"] = pending
+        else:
+            inputs.pop("pendingUpdates")
     inputs.setdefault("sources", [None] * len(inputs["items"]))
     if not inputs.get("runiu") or not inputs.get("usage", "").strip():
         inputs.pop("usage", None)
@@ -416,7 +428,8 @@ def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
     else:
         inputs.pop("tablePlans", None)
     affected = None
-    if step == 1 and confirmation.get("configurationChanged"):
+    if step == 1 and (confirmation.get("configurationChanged") or inputs.get("inventoryReview")):
+        # 增量核对期间仅允许审阅清单，不能从已访问的步骤直接跳到旧来源或契约。
         affected = 2
     else:
         affected = affected_planning_step(before, inputs, step)
@@ -433,6 +446,8 @@ def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
 
         if confirmed or discarded:
             clear_confirmed(state, confirmed | discarded)
+            if confirmed:
+                clear_confirmed({**state, "planning_batch_mode": "match"}, confirmed)
         elif step == 3:
             # 同名接口只清理一次，避免旧来源的预览覆盖本次已确认的绑定。
             changed = {row["name"] for row, old, new in zip(inputs["items"], before["sources"], inputs["sources"])
@@ -441,8 +456,17 @@ def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
             if changed:
                 clear_confirmed(state, changed)
             # 确认后以清单为准，结束本轮匹配，不影响未改动接口的契约队列。
-            clear_confirmed({**state, "planning_batch_mode": "match"}, {item["name"] for item in inputs["items"]})
+            clear_confirmed({**state, "planning_batch_mode": "match"},
+                            set(confirmation.get("targets") or [item["name"] for item in inputs["items"]]))
         elif step in {1, 2} and affected is not None:
+            if step == 2:
+                # 同线程重新确认时，旧问题和暂存结果也不能跨业务版本继续使用。
+                previous = (before.get("inventoryBasis") or {}).get("contracts", {})
+                current = saved["inventoryBasis"]["contracts"]
+                stale = {name for name in previous if previous[name] != current.get(name)}
+                if stale:
+                    for mode in ("match", "generate"):
+                        clear_confirmed({**state, "planning_batch_mode": mode, "technical_planning_inputs": saved}, stale)
             reconcile_drafts(state, saved)
     except Exception:
         logger.warning("技术规划清单已保存，未能同步清理契约缓存。", exc_info=True)
@@ -467,7 +491,7 @@ def evidence(workspace: str, data: dict) -> list[dict]:
     grouped = {}
     composition_apis = set()
     for item, ref in zip(data["items"], data["sources"], strict=True):
-        # 编排的规则单独展示，依赖的表与外部接口沿用统一目录、脱敏和去重规则。
+        # 编排保留接口标识，所选表与外部接口沿用统一目录、脱敏和去重规则。
         refs = [] if ref["kind"] == "table" else [ref]
         if ref["kind"] in {"table", "compose"}:
             for t in ref["tables"]:
@@ -492,9 +516,8 @@ def evidence(workspace: str, data: dict) -> list[dict]:
     for ref, users in grouped.values():
         row = {"apis": users, "kind": ref["kind"], "table": ref["table"]}
         result.append(row)
-        # 编排按共享接口归并，不能把不同接口的规则混到同一个空资源中。
+        # 技术规划只汇总依赖，详细编排由开发阶段的字段映射生成。
         if ref["kind"] == "compose":
-            row["rules"] = ref["rules"]
             continue
         sid = ref["sourceId"]
         try:

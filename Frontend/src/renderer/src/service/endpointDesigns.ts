@@ -10,6 +10,7 @@ import type {
 } from '../typings'
 import type { BindingDraft, BindingSelection } from '../typings/endpointDesign'
 import type { MappingAssistAction, MappingAssistRequest, MappingAssistProgress, MappingAssistFailure } from '../typings/endpointDesignAssist'
+import type { SourceChoice } from './technicalPlanningConfiguration'
 import { createAgUiHttpAgent } from './authentication'
 import { AgUiBusinessError } from './agUiBusinessError'
 
@@ -101,9 +102,25 @@ export async function saveEndpointDesign(
   return payload.saved
 }
 
+export type CompositionContext = Pick<BindingDraft, 'technicalPlanHash' | 'baseRevision'> & {
+  workspaceRoot: string; apiContractId: string; endpointId: string
+}
+
+/** 只发送当前资源标识与编辑内容，正式契约和资源结构由后端读取。 */
+export async function requestComposition(context: CompositionContext, source: SourceChoice, feedback: string, question: string, signal: AbortSignal) {
+  const { workspaceRoot, apiContractId, endpointId, technicalPlanHash, baseRevision } = context
+  const result = await runEndpointDesignAction('generate_composition', workspaceRoot, apiContractId, endpointId, {
+    technicalPlanHash, baseRevision, composition: { tables: source.tables || [], operations: source.operations || [] },
+    rules: source.rules || '', feedback, question
+  }, '根据当前契约生成业务编排逻辑。', { signal })
+  const suggestion = result.compositionSuggestion
+  if (!suggestion?.rules && !suggestion?.question) throw new Error('未收到有效的编排建议，请重试。')
+  return suggestion
+}
+
 /** 运行一次独立 Endpoint 设计 AG-UI 动作并收敛最终状态。 */
 async function runEndpointDesignAction(
-  action: 'get' | 'prepare' | 'save' | 'save_draft' | 'discard_draft' | MappingAssistAction,
+  action: 'get' | 'prepare' | 'save' | 'save_draft' | 'discard_draft' | 'generate_composition' | MappingAssistAction,
   workspaceRoot: string,
   apiContractId: string,
   endpointId: string,

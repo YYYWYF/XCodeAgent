@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { Button, Input, Select, Tag } from 'antd'
 import { ApiOutlined, ExclamationCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import type { SourceChoice, TableRef } from '../../../../service/technicalPlanningConfiguration'
-import { compositionLabels, type CatalogEntry } from './CompositionResources'
+import { compositionLabels, CompositionResourceSummary, type CatalogEntry } from './CompositionResources'
 import type { BatchRow } from './planningBatch'
 import { keyOf, tableKey } from './planningSources'
 
@@ -18,6 +18,7 @@ type SourceRowProps = {
   runiuPending: boolean
   disabled: boolean
   readOnly?: boolean
+  cells?: boolean
   loading: boolean
   issue: string
   row?: BatchRow
@@ -28,7 +29,7 @@ type SourceRowProps = {
 }
 
 /** 来源类型与资源并排展示，契约状态统一由接口标题呈现。 */
-export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, runiuPending, disabled, readOnly, loading, issue,
+export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, runiuPending, disabled, readOnly, cells, loading, issue,
   row, recommending, onChange, onCreate, onRestore }: SourceRowProps): ReactElement {
   // 孺牛待选类型仅用于当前控件，选定接口后仍提交原有目录引用。
   const selected = source?.operationId ? catalog.find(option => keyOf(option.ref) === keyOf(source)) : undefined
@@ -36,11 +37,10 @@ export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, r
     ? 'runiu' : source?.kind
   const choices = catalog.filter(option => option.ref.kind === source?.kind &&
     (option.ref.kind !== 'external' || Boolean(option.runiu) === (kind === 'runiu')))
-  // 只有直接使用多张表的数据库来源才展示联查，业务编排可以包含相同的表。
-  const joined = source?.kind === 'table' && (source.tables?.length ?? 0) > 1
+  // 多选只改变数据库查询涉及的表，来源类型始终为数据库。
   const kindOptions = Object.entries(kinds)
     .filter(([value]) => value !== 'runiu' || runiuEnabled)
-    .map(([value, label]) => ({ value, label: joined && value === 'table' ? '多表联查' : label }))
+    .map(([value, label]) => ({ value, label }))
 
   /** 将展示类型转换为当前选择，等待用户选定具体孺牛接口。 */
   function changeKind(next: SourceKind): void {
@@ -48,30 +48,30 @@ export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, r
   }
 
   if (readOnly) {
+    if (source?.kind === 'compose') return <CompositionResourceSummary source={source} options={catalog} />
     const labels = source?.kind === 'external'
       ? [choices.find(option => keyOf(option.ref) === keyOf(source))?.label || source.operationId].filter(Boolean)
       : source ? compositionLabels(source, catalog) : []
-    return <div className="pc-resources" aria-label={name + '的已确认来源'}>
-      <strong>{joined ? '多表联查' : kind ? kinds[kind] : '来源未配置'}</strong>
+    return <div className="pc-resources" aria-label={name + '的已配置来源'}>
+      <strong>{kind ? kinds[kind] : '来源未配置'}</strong>
       {labels.map((label, index) => <Tag key={index}>{label}</Tag>)}
     </div>
   }
   const progress = row?.entry?.status
   const waiting = progress === 'queued' || progress === 'interrupted' || progress === 'running'
   const showIssue = !loading && !recommending && source && issue && (source.kind !== 'external' || source.operationId)
-  return <div className="pi-source-row">
-    {frontendOnly ? <span className="pi-kind"><ApiOutlined />外部 API</span> :
+  const typeControl = frontendOnly ? <span className="pi-kind"><ApiOutlined />外部 API</span> :
       <Select<SourceKind> className="pi-source-type" aria-label={name + '的来源类型'}
         disabled={disabled || loading || waiting} placeholder="选择来源类型"
-        value={kind} options={kindOptions} onChange={changeKind} />}
-    <div className="pi-resource">
+        value={kind} options={kindOptions} onChange={changeKind} />
+  const resourceControl = <div className="pi-resource">
       {source?.kind === 'table' ? <TablePicker choices={choices}
         selected={source.tables || []} disabled={disabled || waiting || loading}
         createLabel={row?.entry?.problemKind === 'gap' && source.tables?.length ? '设计表变更' : '新建表'}
         onCreate={onCreate}
         onChange={tables => onChange({ kind: 'table', tables })} />
         : source?.kind === 'compose' ? <span className="pi-rule-summary">
-          {source.rules ? '已填写编排规则' : '待填写编排规则'}
+          开发阶段配置编排逻辑
           {!!source.tables?.length && ` · ${source.tables.length} 张表`}
           {!!source.operations?.length && ` · ${source.operations.length} 个外部 API`}
         </span> : source ? <Select aria-label={name + '的' + (kind === 'runiu' ? kinds.runiu : kinds.external)} disabled={disabled || waiting || loading}
@@ -82,6 +82,14 @@ export function SourceRow({ name, source, catalog, frontendOnly, runiuEnabled, r
           onChange={value => onChange(choices.find(o => keyOf(o.ref) === value)!.ref)} />
           : <span className="pi-rule-summary">可由 AI 自动匹配</span>}
     </div>
+  // 表格和独立编辑器共用同一组选源控件与校验，避免不同入口的资源过滤不一致。
+  if (cells) return <>
+    <td className="pi-source-row">{typeControl}</td>
+    <td className="pi-source-row">{resourceControl}</td>
+  </>
+  return <div className="pi-source-row">
+    {typeControl}
+    {resourceControl}
     {showIssue && <div className="pi-row-message" role="status"><ExclamationCircleOutlined />{issue}</div>}
     {onRestore && <div className="pi-row-message">
       <ExclamationCircleOutlined />来源已修改，需重新生成契约。

@@ -3,10 +3,11 @@ import { DownOutlined, EditOutlined, NodeIndexOutlined, UpOutlined } from '@ant-
 import { Alert, Button, Empty, Radio, Select, Space, Spin, Tag } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { DevelopmentPlanningApiContract, DevelopmentPlanningEntityOption, EndpointDesignSaveResult, WorkflowApiDesignDraft } from '../../../../typings'
+import type { DevelopmentPlanningApiContract, EndpointDesignSaveResult, WorkflowApiDesignDraft } from '../../../../typings'
 import type { BindingSelection } from '../../../../typings/endpointDesign'
 import type { ApiDesignConfigTarget } from '../WorkflowRunCard/ApiDesignConfigModal'
 import { apiDesignFieldKey, createUnconfiguredFieldMapping, defaultDatabaseOperation, validateApiDesignDraft } from '../WorkflowRunCard/apiDesignSerialization'
+import { hasRules } from './CompositionRules'
 import CompositionBinding, { compositionSource } from './CompositionBinding'
 import CompositionDetail from './CompositionDetail'
 import ExternalMapping from './ExternalMapping'
@@ -26,7 +27,7 @@ import { MappingReviewContext } from './MappingAssistReview'
 import type { MappingAssistRequest } from '../../../../typings/endpointDesignAssist'
 import { staticFields } from './staticData'
 import { useMockDataAssist } from './useMockDataAssist'
-import { resolveDatabaseGuideEntities, resolveDatabasePrerequisite, type DatabaseModeHint } from './databasePrerequisite'
+import { resolveDatabasePrerequisite, type DatabaseModeHint } from './databasePrerequisite'
 
 type SourceChoice = BindingSelection['sourceType'] | 'database_join' | 'runiu' | 'compose'
 
@@ -35,14 +36,12 @@ type Props = {
   workspaceRoot: string; target?: ApiDesignConfigTarget; contracts: DevelopmentPlanningApiContract[]
   onSaved: (target: ApiDesignConfigTarget, result: EndpointDesignSaveResult) => void | Promise<void>
   databaseMode?: DatabaseModeHint
-  entities?: DevelopmentPlanningEntityOption[]
   onOpenDatabaseSources?: (intent: 'configure_connection' | 'add_tables') => void
-  onOpenBuiltinEntityTable?: (entityId?: string) => void
   sourceRefreshKey?: number
 }
 
 /** 在常驻页签内编辑直接映射，复杂映射仍交给原有编辑器。 */
-export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, target, contracts, onSaved, databaseMode, entities = [], onOpenDatabaseSources, onOpenBuiltinEntityTable, sourceRefreshKey }: Props): ReactElement {
+export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, target, contracts, onSaved, databaseMode, onOpenDatabaseSources, sourceRefreshKey }: Props): ReactElement {
   // 映射失败只归属当前工作台，不参与主工作流的错误与恢复投影。
   const recovery = useEndpointDesignRecovery(workspaceRoot, [endpointRecoveryScope(workspaceRoot), endpointRecoveryScope(workspaceRoot, target)], ['binding'])
   const state = useBindingWorkspace(workspaceRoot, target, onSaved, recovery.report)
@@ -52,7 +51,6 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
   const trackRuleEditing = useCallback((delta: number) => setEditingRules((count) => count + delta), [])
   const [sourceChoice, setSourceChoice] = useState<SourceChoice>()
   const kind = sourceChoice === 'database_join' ? 'database' : sourceChoice === 'compose' ? undefined : sourceChoice
-  const [guideEntityId, setGuideEntityId] = useState<string>()
   const [sourceChanging, setSourceChanging] = useState(false)
   const [pendingSelection, setPendingSelection] = useState<BindingSelection | null>(null)
   const [pendingComposition, setPendingComposition] = useState<ReturnType<typeof compositionSource>>()
@@ -167,7 +165,7 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
 
   // 返回时仅刷新候选与真实元数据；保持当前 Endpoint、来源选择及全部内存输入。
   useEffect(() => { if (sourceRefreshKey) state.refreshSourceCandidates() }, [sourceRefreshKey])
-  useEffect(() => { setGuideEntityId(undefined); setPendingComposition(undefined) }, [state.key])
+  useEffect(() => { setPendingComposition(undefined) }, [state.key])
 
   useEffect(() => { setSourceChoice(undefined); setSourceChanging(false); setPendingSelection(null); setSourceCollapsed(false); setValidation(undefined) }, [state.key, entry?.readOnly])
   useEffect(() => { setSourceChoice(activeSourceChoice) }, [state.key, entry?.readOnly, activeSourceChoice])
@@ -181,7 +179,6 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
   const sourceLabel = selection?.sourceType === 'static' ? '自定义静态数据' : candidates.find((item) => item.value === selectionKey(selection))?.label || (selection?.sourceType === 'database' ? selection.table : selection?.operationId) || '尚未选择'
   const activeContract = target ? contracts.find((contract) => contract.id === target.apiContractId || contract.endpoints.some((endpoint) => endpoint.id === target.endpointId && (endpoint.apiContractId || contract.id) === target.apiContractId)) : undefined
   const activeEndpoint = activeContract?.endpoints.find((endpoint) => endpoint.id === target?.endpointId)
-  const { relatedEntities, targetEntityId } = resolveDatabaseGuideEntities(activeContract?.entityIds, entities, guideEntityId)
   const activeContractName = activeContract?.name || '未命名接口分组'
   const activeEndpointName = activeEndpoint?.name || String(entry?.preparation.payload.endpoint.name || '') || target?.label || target?.endpointId || '未命名接口'
   const activeEndpointPath = String(entry?.preparation.payload.endpoint.path || activeEndpoint?.path || target?.endpointId || '/')
@@ -208,7 +205,7 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
       const operation = next.sourceType === 'database'
         ? multiTable ? 'select' : defaultDatabaseOperation(String(entry.preparation.payload.endpoint.method || ''))
         : undefined
-      editMapping({ ...current, sourceBinding: next, staticData: undefined, databaseOperation: operation,
+      editMapping({ ...current, sourceBinding: next, staticData: undefined, databaseOperation: operation, implementationDescription: '',
         databaseQuery: undefined, databaseJoins: multiTable ? [] : undefined, databaseWrites: [],
         externalApiBindings: [], fieldMappings: fields.map(createUnconfiguredFieldMapping) }, next)
     }
@@ -293,7 +290,7 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
       {(recovery.issue || error) ? <Alert type="error" showIcon message={recovery.issue ? (recovery.issue.reason instanceof Error ? recovery.issue.reason.message : String(recovery.issue.reason)) : error} action={<Space><Button loading={recovery.retrying} disabled={busy} onClick={() => { if (recovery.issue) void recovery.retry(); else state.refreshSources() }}>同步状态</Button>{entry && <Button disabled={busy} onClick={() => confirmWorkspaceAction({ title: '放弃草稿并重新加载？', content: '未确认的修改将被清除，正式映射不变。', okText: '放弃并加载', cancelText: '继续编辑', onOk: state.discard })}>重新加载</Button>}</Space>} /> : null}
       {entry && displayedDraft && <>
         <header className="binding-heading"><div className="binding-heading-copy"><span className="binding-heading-contract">{activeContractName}</span><strong className="binding-heading-name">{activeEndpointName}</strong><div className="binding-heading-endpoint"><Tag>{String(entry.preparation.payload.endpoint.method || 'API')}</Tag><code>{activeEndpointPath}</code></div></div><Space className="binding-heading-actions">{entry.readOnly ? <Button className="binding-edit-button" icon={<EditOutlined />} onClick={enterManualMapping}>{composing ? '修改编排' : '修改映射'}</Button> : composing || !entry.complex ? <>
-          <Button className="binding-stash-button" loading={busy} disabled={composing ? entry.conflict : assist.open || mock.blocking || mock.phase !== 'idle' || entry.conflict || sourceChanging || editingRules > 0 || assist.phase !== 'idle'} onClick={() => saveMapping(false)}>暂存</Button><Button className="binding-confirm-button" type="primary" loading={busy} disabled={composing ? entry.conflict || !composition?.rules?.trim() : !canConfirm} onClick={confirmMapping}>保存并确认</Button></> : null}</Space></header>
+          <Button className="binding-stash-button" loading={busy} disabled={composing ? entry.conflict : assist.open || mock.blocking || mock.phase !== 'idle' || entry.conflict || sourceChanging || editingRules > 0 || assist.phase !== 'idle'} onClick={() => saveMapping(false)}>暂存</Button><Button className="binding-confirm-button" type="primary" loading={busy} disabled={composing ? entry.conflict || !hasRules(composition?.rules || '') : !canConfirm} onClick={confirmMapping}>保存并确认</Button></> : null}</Space></header>
         {entry.conflict ? <Alert type="warning" message="草稿基于的契约或正式映射已变化，当前草稿已保留。" description="请核对当前内容后，明确放弃旧草稿并重新加载。" action={<Button disabled={busy} onClick={() => confirmWorkspaceAction({ title: '放弃旧草稿并重新加载？', okText: '放弃并加载', cancelText: '保留草稿', onOk: state.discard })}>重新加载</Button>} /> : null}
           {entry.readOnly && selection && <section className="binding-section database-source-section">
             <div className="database-section-heading"><div className="database-section-title is-card"><h4>数据来源</h4></div></div>
@@ -326,12 +323,8 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
                 {kind === 'external_api' && !candidates.length ? <p>暂无可绑定来源，请先配置外部 API 接口。</p> : null}
                 {prerequisite !== 'hidden' && prerequisite !== 'ready' && <div className="binding-database-guide" role="status" aria-live="polite">
                   <strong>{prerequisite === 'loading' ? '正在读取可绑定数据表' : prerequisite === 'load_error' ? '无法读取数据源信息' : prerequisite === 'builtin_create_table' ? '尚未创建模拟数据表' : prerequisite === 'external_config_connection' ? '尚未配置数据库连接' : '尚未添加数据表'}</strong>
-                  <p>{prerequisite === 'load_error' ? state.sourcesError || '数据源状态无法确认，请检查应用配置并重新读取。' : prerequisite === 'builtin_create_table' ? '请先在“开发产物 → 实体 → 模拟数据表”中创建数据表，完成真实结构核验后即可进行字段映射。运行中或结果未知时，请在原面板刷新结果。' : prerequisite === 'external_config_connection' ? '请先配置数据库连接，连接成功后再添加需要绑定的数据表。' : prerequisite === 'external_add_table' ? '请从已配置数据库中选择需要参与当前应用字段映射的数据表。添加候选不会创建物理表。' : '请稍候，正在读取当前数据库目录。'}</p>
-                  {prerequisite === 'loading' ? <Spin size="small" /> : prerequisite === 'load_error' ? <Button onClick={state.refreshSourceCandidates}>重试读取</Button> : prerequisite === 'builtin_create_table' ? <>
-                    {relatedEntities.length > 1 && <Select aria-label="选择关联实体" placeholder="请选择关联实体" value={targetEntityId} options={relatedEntities.map((entity) => ({ value: entity.id, label: entity.label }))} onChange={setGuideEntityId} />}
-                    {!relatedEntities.length && <p>未能确定关联实体，请先核对技术规划，或到开发产物列表选择实体。</p>}
-                    <Button disabled={busy || !onOpenBuiltinEntityTable || relatedEntities.length > 1 && !targetEntityId} onClick={() => onOpenBuiltinEntityTable?.(targetEntityId)}>{relatedEntities.length ? '前往实体建表' : '前往开发产物'}</Button>
-                  </> : <Button disabled={busy || !onOpenDatabaseSources} onClick={() => onOpenDatabaseSources?.(prerequisite === 'external_config_connection' ? 'configure_connection' : 'add_tables')}>{prerequisite === 'external_config_connection' ? '去配置连接' : '去添加数据表'}</Button>}
+                  <p>{prerequisite === 'load_error' ? state.sourcesError || '数据源状态无法确认，请检查应用配置并重新读取。' : prerequisite === 'builtin_create_table' ? '请返回计划阶段，在 API 契约设计中创建或选择数据表，核验后再配置映射。' : prerequisite === 'external_config_connection' ? '请先配置数据库连接，连接成功后再添加需要绑定的数据表。' : prerequisite === 'external_add_table' ? '请从已配置数据库中选择需要参与当前应用字段映射的数据表。添加候选不会创建物理表。' : '请稍候，正在读取当前数据库目录。'}</p>
+                  {prerequisite === 'loading' ? <Spin size="small" /> : prerequisite === 'load_error' ? <Button onClick={state.refreshSourceCandidates}>重试读取</Button> : prerequisite === 'builtin_create_table' ? null : <Button disabled={busy || !onOpenDatabaseSources} onClick={() => onOpenDatabaseSources?.(prerequisite === 'external_config_connection' ? 'configure_connection' : 'add_tables')}>{prerequisite === 'external_config_connection' ? '去配置连接' : '去添加数据表'}</Button>}
                 </div>}
               </>}
               {!composing && <>
@@ -346,7 +339,15 @@ export default function FieldMappingWorkspace({ runiuEnabled, workspaceRoot, tar
               </>}
             </div> : null}
           </section>}
-          {!entry.readOnly && composition && <CompositionBinding source={composition} catalog={catalog} tables={tables} loading={state.sourcesLoading}
+          {!entry.readOnly && composition && <CompositionBinding key={state.key}
+            context={{ workspaceRoot, apiContractId: entry.value.draft.apiContractId, endpointId: entry.value.draft.endpointId,
+              technicalPlanHash: entry.value.technicalPlanHash, baseRevision: entry.value.baseRevision }}
+            tableOptions={entry.preparation.payload.tableDesignMode && target ? {
+            context: { workspaceRoot, apiContractId: target.apiContractId, endpointId: target.endpointId,
+              technicalPlanHash: entry.preparation.technicalPlanHash },
+            target: String(entry.preparation.payload.endpoint.name), builtin: entry.preparation.payload.tableDesignMode === 'builtin',
+            refresh: state.refreshSourceCandidates, openSources: onOpenDatabaseSources
+          } : undefined} source={composition} catalog={catalog} tables={tables} loading={state.sourcesLoading}
             disabled={busy || entry.conflict}
             onChange={next => sourceChanging ? setPendingComposition(next) : state.update({ ...entry, composition: next, dirty: true })} />}
           {!composing && <>

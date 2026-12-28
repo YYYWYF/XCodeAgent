@@ -187,6 +187,17 @@ export function useBindingWorkspace(workspaceRoot: string, target: ApiDesignConf
   const edit: BindingWorkspaceState['edit'] = (draft, selection = entry?.value.selection, manualMapping): void => {
     if (!entry) return
     const sameSource = selectionKey(selection) === selectionKey(entry.value.selection)
+    // 首次进入时带入的来源说明仅适用于原资源，换源或增减关联表时保留用户另行编辑的正文。
+    const initial = entry.preparation.payload.draft
+    if (!entry.preparation.artifactRevision && !entry.preparation.bindingDraft && initial.sourceBinding &&
+      initial.implementationDescription && draft.implementationDescription === initial.implementationDescription) {
+      const tables = new Set((initial.databaseJoins ?? []).map(join => join.table))
+      const joins = draft.databaseJoins ?? []
+      if (selectionKey(selection) !== selectionKey(initial.sourceBinding) ||
+        tables.size !== joins.length || joins.some(join => !tables.has(join.table))) {
+        draft = { ...draft, implementationDescription: '' }
+      }
+    }
     update({ ...entry, readOnly: false, dirty: true, complex: sameSource && entry.complex,
       composition: sameSource ? entry.composition : undefined, manualMapping: sameSource && (manualMapping ?? entry.manualMapping),
       value: { ...entry.value, draft, selection: selection || null } })

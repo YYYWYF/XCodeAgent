@@ -13,7 +13,7 @@ def _terminated_sql(sql: str) -> str:
 
 
 def full_schema_sql(tables: list[DeliveryTable]) -> str:
-    """将当前全部实体按表名稳定排序，输出可用于空库初始化的脚本。"""
+    """将当前全部业务表按表名稳定排序，输出可用于空库初始化的脚本。"""
 
     statements = [_terminated_sql(table.sql) for table in sorted(tables, key=lambda table: table.name)]
     return "\n\n".join(statements) + ("\n" if statements else "")
@@ -122,3 +122,26 @@ def incremental_schema_sql(before: list[DeliveryTable], after: list[DeliveryTabl
     header = ("-- 从上一交付版本升级使用；执行前核对目标版本、备份数据，并评估删表、删列及类型变更。\n"
               "-- 新增非空字段需评估存量数据回填；字段或表改名按删除加新增表达，不推断数据搬迁。\n")
     return header + "\n\n".join(statements) + "\n"
+
+
+def additional_columns_sql(previous: DeliveredDatabase | None, additions: list[dict]) -> str:
+    """只交付未交付过的可空列，不对已有表推断建表、删列或重建。"""
+    from app.services.planning_tables import validated_columns
+
+    baseline = {row["table"]: row for row in previous.additions} if previous else {}
+    statements = []
+    for plan in additions:
+        table = plan["table"]
+        before = validated_columns(baseline.pop(table)) if table in baseline else {}
+        after = validated_columns(plan)
+        if any(key not in after or col.group().strip() != after[key].group().strip() for key, col in before.items()):
+            raise ValueError(f"存量表 {table} 的已交付字段被修改，请核对增量基线。")
+        if not before:
+            statements.append(_terminated_sql(plan["sql"]))
+        elif new := [col.group().strip() for key, col in after.items() if key not in before]:
+            statements.append(f"ALTER TABLE `{table}` ADD COLUMN " + ", ADD COLUMN ".join(new) + ";")
+    if baseline:
+        raise ValueError("存量表扩列记录缺失，请核对增量基线。")
+    if not statements:
+        return ""
+    return "-- 以下变更依赖已有数据表，请先核对目标库。\n" + "\n".join(statements) + "\n"

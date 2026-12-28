@@ -2,6 +2,7 @@
 
 import json
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 from typing import Iterator, Literal
 from uuid import uuid4
@@ -27,8 +28,11 @@ class DraftEntry(BaseModel):
     source: Resource | None = None
     contract: dict | None = None
     question: str = ""
+    questionId: str = ""
     review: Review | None = None
-    problemKind: Literal["unmatched", "gap", "clarify", ""] = ""
+    replaceSource: bool = False
+    revisionBase: str = ""
+    problemKind: Literal["unmatched", "gap", "clarify", "conflict", ""] = ""
     reason: str = ""
     matchId: str = ""
     sourceConfirmed: bool = False
@@ -55,9 +59,15 @@ class DraftEntry(BaseModel):
             raise ValueError("当前状态不能包含待确认的契约。")
         return self
 
+    def question_key(self) -> str:
+        """结构化问答沿用审阅轮次，纯文本追问使用独立的轮次标识。"""
+        return self.review.id if self.review else self.questionId
+
     def view(self) -> dict:
         """返回界面所需字段，省去内部执行标识、重复的用途和空引用。"""
-        view = self.model_dump(exclude={"purpose", "pages", "execution"}, exclude_defaults=True)
+        view = self.model_dump(exclude={"purpose", "pages", "execution", "revisionBase"}, exclude_defaults=True)
+        if self.status == "question":
+            view["questionId"] = self.question_key()
         if self.review:
             view["review"] = self.review.model_dump(exclude={"stamp", "history", "inferred"})
         if self.execution:
@@ -106,9 +116,20 @@ class DraftBatch(BaseModel):
             if (entry.purpose, entry.pages) != contexts[name]:
                 purpose, pages = contexts[name]
                 self.entries[name] = DraftEntry(
-                    status="question", source=entry.source, purpose=purpose, pages=pages, revision=entry.revision,
+                    status="question", questionId=uuid4().hex, source=entry.source, purpose=purpose, pages=pages, revision=entry.revision,
                     question="接口需求或所属页面已变化，请核对来源并重新生成。",
                 )
+
+
+def revision_base(state: dict, name: str) -> str:
+    """记录本次修订的正式来源、正文及业务需求，防止旧草稿覆盖后续修订。"""
+    from app.agents.main.planning_requirement_contract import requirement_context
+
+    data = state["technical_planning_inputs"]
+    items = [item for item in data["items"] if item["name"] == name]
+    sources = [ref for item, ref in zip(data["items"], data.get("sources", [])) if item["name"] == name]
+    baseline = [sources, data.get("contracts", {}).get(name), requirement_context(state, items)]
+    return sha256(json.dumps(baseline, sort_keys=True).encode()).hexdigest()
 
 
 def item_contexts(inputs: dict) -> dict[str, tuple[str, list[dict]]]:
@@ -186,7 +207,13 @@ def read_selections(state: dict, requested: dict[str, str]) -> dict[str, dict]:
             if (not row or row.execution or row.status != "ready" or not row.contract or not row.source
                     or not draft_id or row.draftId != draft_id):
                 raise ValueError(f"「{name}」草稿已变化或不可确认，请刷新后重新审阅。")
+            if row.revisionBase and row.revisionBase != revision_base(state, name):
+                raise ValueError(f"「{name}」的需求、原契约或来源已变化，请重新生成。")
             selected[name] = {"source": row.source.model_dump(), "contract": row.contract}
+            if row.replaceSource:
+                if not row.revision or not row.revisionBase:
+                    raise ValueError("换源草稿缺少修订依据。")
+                selected[name]["replaceSource"] = True
     return selected
 
 

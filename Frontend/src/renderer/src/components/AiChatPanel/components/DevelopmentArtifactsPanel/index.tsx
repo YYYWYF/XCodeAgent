@@ -2,10 +2,11 @@ import { Button } from 'antd'
 import type { ReactElement, ReactNode } from 'react'
 import type { WorkflowRunPayload } from '../../../../typings'
 import { cx } from '../../../../utils'
+import { ContractPanelHost } from '../TechnicalPlanningWorkspace/ContractSidePanel'
+import { PlanningContractContext, usePlanningContracts } from '../ApplicationOutline/PlanningContractOutline'
 import ApplicationOutline from '../ApplicationOutline'
 import type { ApplicationOutlineProps } from '../ApplicationOutline'
 import EndpointArtifactOverview from './EndpointArtifactOverview'
-import EntityInfoPanel from '../EntityInfoPanel'
 import type { EndpointRecoveryReporter } from '../../hooks/useEndpointDesignRecovery'
 import './DevelopmentArtifactsPanel.less'
 import ArtifactDocument from './ArtifactDocument'
@@ -21,10 +22,7 @@ import type {
 } from '../../../../service/pageArtifacts'
 
 type Props = Omit<ApplicationOutlineProps, 'artifactStatuses'> & OutlineProgressProps & {
-  theme: 'light' | 'dark'
   layoutControl?: ReactElement
-  useBuiltinDatabase?: boolean
-  initialEntityTab?: 'fields' | 'database'
   onBackToFieldMapping?: () => void
   onEndpointRecovery?: EndpointRecoveryReporter
   detailLabel?: string
@@ -35,6 +33,7 @@ type Props = Omit<ApplicationOutlineProps, 'artifactStatuses'> & OutlineProgress
   pageArtifactWorkflow?: WorkflowRunPayload
   initialUiDesignPageId?: string
   technicalPlanning?: ReactNode
+  planningWorkflow?: WorkflowRunPayload
   onPreviewArtifactPage?: (path: string) => void
   previewPrompt?: DevelopmentServiceStatus
   onShowArtifactFiles: (path?: string) => void
@@ -65,10 +64,7 @@ type Props = Omit<ApplicationOutlineProps, 'artifactStatuses'> & OutlineProgress
 
 /** 并排展示产物菜单与接口、实体详情，菜单选择不改变开发工作流。 */
 export default function DevelopmentArtifactsPanel({
-  theme,
   layoutControl,
-  useBuiltinDatabase,
-  initialEntityTab,
   onBackToFieldMapping,
   detailLabel,
   apiTarget,
@@ -77,7 +73,7 @@ export default function DevelopmentArtifactsPanel({
   pageArtifactRefreshKey,
   pageArtifactWorkflow,
   initialUiDesignPageId,
-  technicalPlanning,
+  technicalPlanning, planningWorkflow,
   onPreviewArtifactPage,
   previewPrompt,
   onShowArtifactFiles,
@@ -108,19 +104,19 @@ export default function DevelopmentArtifactsPanel({
     apiDesignRefreshKey, outlineRevision, outlineExecution, outlineFailure
   })
   const frontendOnly = Boolean(outlineProps.frontendOnly)
-  const selectedEntity = outlineProps.entities.find(
-    (entity) => entity.id === outlineProps.selectedEntityId
-  )
+  const navigation = usePlanningContracts(planningWorkflow, outlineProps.selectedDocumentKey === 'technical-plan')
   const selectedPage = outlineProps.pages.find((page) => page.pageId === outlineProps.selectedPageId)
   const endpointContract = apiTarget ? outlineProps.apiContracts.find((contract) =>
     contract.endpoints.some((endpoint) => (endpoint.apiContractId || contract.id) === apiTarget.apiContractId &&
       endpoint.id === apiTarget.endpointId)) : undefined
   const selectedEndpoint = endpointContract?.endpoints.find((endpoint) => endpoint.id === apiTarget?.endpointId)
   return (
+    <PlanningContractContext.Provider value={navigation}>
     <div className={cx('development-artifacts-panel')}>
       <ArtifactMenu layoutControl={layoutControl}>
         <ApplicationOutline {...outlineProps} artifactStatuses={artifactStatuses} />
       </ArtifactMenu>
+      <ContractPanelHost>
       <section
         aria-label={detailLabel ? `${detailLabel}详情` : '应用产物详情'}
         className={cx('development-artifacts-detail')}
@@ -187,14 +183,6 @@ export default function DevelopmentArtifactsPanel({
               label: endpoint.name
             })}
           />
-        ) : !frontendOnly && selectedEntity ? (
-          <EntityInfoPanel
-            entity={selectedEntity}
-            theme={theme}
-            workspaceRoot={workspaceRoot}
-            useBuiltinDatabase={useBuiltinDatabase}
-            initialTab={initialEntityTab}
-          />
         ) : (
           <div aria-atomic="true" className={cx('development-artifacts-placeholder')} role="status">
             <h3>{frontendOnly ? '请选择左侧页面' : detailLabel || '请选择应用产物'}</h3>
@@ -206,6 +194,8 @@ export default function DevelopmentArtifactsPanel({
           </div>
         )}
       </section>
+      </ContractPanelHost>
     </div>
+    </PlanningContractContext.Provider>
   )
 }

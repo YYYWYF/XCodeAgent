@@ -1,5 +1,4 @@
 """从已核验的技术规划推导资源引用和只读建表预览。"""
-from app.services.entity_ddl_validation import validate_entity_ddl
 
 
 def build_review(plan: dict, data: dict, resources: list) -> dict:
@@ -10,10 +9,8 @@ def build_review(plan: dict, data: dict, resources: list) -> dict:
 
     # 整体修订和自动修复也不允许修改已确认的接口正文。
     actual_groups = business(plan)["api_contracts"]
-    for group in actual_groups:
-        group["entity_ids"] = []
     if actual_groups != _technical_api_contracts(merge_groups(data.get("contracts", {}))):
-        raise ValueError("规划改动了已确认的接口，请返回第四步修改并重新确认。")
+        raise ValueError("规划改动了已确认的接口，请返回「API 契约设计」修改并重新确认。")
     expected = {r["name"] for r in data["items"]}
     endpoints = [e for g in plan["api_contracts"] if g.get("_change_status") != "deleted"
                  for e in g["endpoints"] if e.get("_change_status") != "deleted"]
@@ -32,7 +29,8 @@ def build_review(plan: dict, data: dict, resources: list) -> dict:
     for endpoint in endpoints:
         if "待核实" in endpoint.get("summary", ""):
             raise ValueError(f"「{endpoint['name']}」{endpoint['summary']}")
-    entities = [e for e in plan["entities"] if e.get("_change_status") != "deleted"]
+    if any(e.get("_change_status") != "deleted" for e in plan["entities"]):
+        raise ValueError("技术规划不再生成实体，请在契约设计中确认数据来源。")
     from app.services.planning_tables import identity, validated_columns
 
     ddl = {}
@@ -43,17 +41,9 @@ def build_review(plan: dict, data: dict, resources: list) -> dict:
             raise ValueError("表设计与已确认 SQL 不一致，请返回契约步骤。")
         table_name = design["table"]
         sql = design["sql"]
-        if design["builtin"] and design["operation"] == "create":
-            match = next((e for e in entities if e.get("table_name") == design["table"]), None)
-            if not match or {c["name"] for c in match["fields"]} != {c["name"] for c in design["fields"]}:
-                raise ValueError("内置表与确认的结构不一致。")
-            validate_entity_ddl(sql, match, require_primary=True)
-            entities.remove(match)
         key = f"{design['sourceName']} ({design['sourceId']}) / {design['schema'] or '内置库'} / {table_name}"
         row.update(ddlKey=key, operation=design["operation"], description=design["description"])
         ddl[key] = sql
-    if entities:
-        raise ValueError("存在未确认的内置表。")
     from app.services.planning_runiu_mapping import planning_runiu_drafts
 
     mappings = []

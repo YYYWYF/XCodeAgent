@@ -939,6 +939,8 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
             repo = ApplicationConfigRepository(root)
             config = repo.load()
             config.update(theme={"primaryColor": "#6b3cf0"}, appIcon="appstore", datasource={"type": "database"})
+            from app.services.application_config.schema import normalize_application_configuration
+            config = normalize_application_configuration(config)
             repo.save(config)
             state = {"workspace": str(root)}
             builtin = TechnicalConfiguration(useBuiltin=True)
@@ -1477,9 +1479,9 @@ class ApplicationPlanningInterruptTests(unittest.IsolatedAsyncioTestCase):
             }
             fullstack_prompt = contract_context(ctx, frontend_only=False)
             self.assertIn("## 访问与权限要求", fullstack_prompt)
-            self.assertIn("按当前应用对应的时区返回时间。", fullstack_prompt)
+            self.assertNotIn("按当前应用对应的时区返回时间。", fullstack_prompt)
             self.assertIn("需要登录：是", fullstack_prompt)
             self.assertIn("管理员 (admin)", fullstack_prompt)
             frontend_only_prompt = contract_context(ctx, frontend_only=True)
             self.assertNotIn("## 访问与权限要求", frontend_only_prompt)
-            self.assertIn("按当前应用对应的时区返回时间。", frontend_only_prompt)
+            self.assertNotIn("按当前应用对应的时区返回时间。", frontend_only_prompt)

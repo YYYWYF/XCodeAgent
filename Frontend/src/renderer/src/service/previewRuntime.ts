@@ -67,8 +67,7 @@ export type PreviewDatabaseCheck = {
   status: 'checking' | 'ready' | 'blocked' | 'error'
   message: string
   checkedAt?: string | null
-  entities: Array<{
-    entityId: string
+  tables: Array<{
     label: string
     tableName: string
     status: 'SYNCED' | 'NOT_CREATED' | 'STRUCTURE_MISMATCH' | 'TABLE_CONFLICT' | 'CHECKING' | 'NOT_CHECKED'

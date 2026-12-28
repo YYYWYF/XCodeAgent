@@ -5,7 +5,7 @@ import re
 
 from app.services.backend_business_schema import schema_lines, table_row
 from app.services.backend_snapshot_table import database_snapshot_table
-from app.services.runiu_endpoint import is_runiu_snapshot
+from app.services.runiu_endpoint import is_runiu_snapshot, runiu_request, runiu_snapshot
 
 
 def _literal(value):
@@ -24,9 +24,12 @@ def _value_cells(right):
         value = right.get("value")
         return "固定值", _literal(value), types[type(value)]
     description = right["businessDescription"]
-    for key, label in (("endpointFields", "接口依赖"), ("builtinFields", "内置依赖")):
-        if right.get(key):
-            description += f"；{label} " + _literal(right[key])
+    if right.get("endpointFields"):
+        description += "；接口依赖 " + _literal([
+            f"{item['location']}.{item['path']}" for item in right["endpointFields"]
+        ])
+    if right.get("builtinFields"):
+        description += "；内置依赖 " + _literal(right["builtinFields"])
     origin = {"endpoint": "接口字段规则", "builtin": "内置字段规则"}.get(right.get("origin"), "业务规则")
     return origin, description, "未声明"
 
@@ -34,6 +37,26 @@ def _value_cells(right):
 def _binding_header(target):
     """为各类绑定生成相同的四列表头。"""
     return [target + " | 来源类型 | 来源字段或值 | 来源值类型", "--- | --- | --- | ---"]
+
+
+def _query_group(query):
+    """保留嵌套条件和重复列，按表限定列名，避免逐条重复整份字段元数据。"""
+    parts = []
+    for item in query["items"]:
+        if item["kind"] == "group":
+            parts.append(_query_group(item))
+            continue
+        condition = {"列": item["table"] + "." + item["column"], "运算符": item["operator"]}
+        right = item.get("right")
+        if right and right["kind"] == "fixed":
+            condition["固定值"] = right["value"]
+        elif right:
+            origin, value, kind = _value_cells(right)
+            condition[origin] = value
+            if kind != "未声明":
+                condition["类型"] = kind
+        parts.append(condition)
+    return {query["join"].upper(): parts}
 
 
 def _write_rows(writes):
@@ -161,16 +184,20 @@ def endpoint_fact_lines(design, *, route=False):
 
     snapshots = design.get("sourceSnapshots", [])
     binding = design.get("sourceBinding") or {}
+    runiu = runiu_snapshot(design)
     if snapshots or binding or design.get("databaseOperation"):
         lines.append("### 数据源")
         if design.get("databaseOperation"):
             lines.append("数据库操作：" + design["databaseOperation"])
-        if binding and (not snapshots or binding.get("sourceType") not in {"database", "external_api"}):
+        if binding.get("sourceType") == "static":
+            lines.append("静态 JSON，执行时从本接口的 staticData 读取完整原值。")
+        elif design.get("databaseJoins"):
+            lines.append("联查主表：" + _literal(binding))
+        elif binding and not snapshots:
             lines.append(_literal(binding))
         for snapshot in snapshots:
             if is_runiu_snapshot(snapshot):
-                lines.append("孺牛模板服务 RuNiuApplicationService.createRuNiuTicket，关联 Key：" +
-                             _literal(snapshot["details"]["runiuRelatedKey"]))
+                lines.append("孺牛模板服务 RuNiuApplicationService.createRuNiuTicket")
             elif snapshot.get("sourceType") == "external_api" and snapshot.get("details", {}).get("operation"):
                 lines.extend(_external_operation(snapshot))
             else:
@@ -181,9 +208,11 @@ def endpoint_fact_lines(design, *, route=False):
     if design.get("databaseJoins"):
         lines.extend(["### 联查方案", _literal(design["databaseJoins"])])
     if design.get("databaseQuery"):
-        lines.extend(["### 查询规则", _literal(design["databaseQuery"])])
+        lines.extend(["### 查询规则", _literal(_query_group(design["databaseQuery"]))])
 
-    if design.get("externalApiBindings"):
+    if runiu:
+        lines.extend(["### 孺牛关联 Key 和有序工单字段", _literal(runiu_request(design, runiu))])
+    elif design.get("externalApiBindings"):
         lines.extend(["### 上游入参绑定", *_binding_header("目标上游参数")])
         for item in design["externalApiBindings"]:
             target = _external_field(item["externalField"], binding)
@@ -196,8 +225,6 @@ def endpoint_fact_lines(design, *, route=False):
             lines.append("需要认证：" + ("是" if auth.pop("required") else "否"))
         if auth:
             lines.append(_literal(auth))
-    if "staticData" in design:
-        lines.append("静态数据：" + _literal(design["staticData"]))
     for side, title, label in (("request", "请求字段绑定", "目标请求字段"),
                                ("response", "返回绑定", "目标响应字段")):
         mappings = [item for item in design.get("fieldMappings", [])

@@ -164,7 +164,7 @@ test('开发产物接口树展示 Contract 和 Endpoint 名称并通过悬停提
   assert.match(html, /查询商品列表，GET \/api\/product/)
 })
 
-test('实体目录只展示迭代变更，绑定状态不进入右侧进度、悬停说明或读屏文案', () => {
+test('开发产物目录不再展示实体和独立建表入口', () => {
   const html = renderToStaticMarkup(
     <ApplicationOutline
       apiContracts={[]}
@@ -192,14 +192,7 @@ test('实体目录只展示迭代变更，绑定状态不进入右侧进度、�
     />
   )
   assert.match(html, /页面|接口/)
-  assert.match(html, /订单实体，Order，新增/)
-  assert.match(html, /订单实体 · 新增 · 规划定义/)
-  assert.match(html, />新</)
-  assert.match(html, />已修改</)
-  assert.match(html, />已删除</)
-  assert.match(html, /aria-label="用户，User"/)
-  assert.doesNotMatch(html, /artifact-progress|progress-circle|未开始|进行中|已完成|已跳过|未变更/)
-  assert.match(html, /aria-current="true"/)
+  assert.doesNotMatch(html, /订单实体|规划定义|选择实体|>实体<|实体目录/)
 })
 
 test('完成比例只统计页面和 Endpoint，实体状态不影响阶段准入', () => {

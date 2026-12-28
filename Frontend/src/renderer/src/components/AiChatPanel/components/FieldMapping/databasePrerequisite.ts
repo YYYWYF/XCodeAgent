@@ -1,15 +1,8 @@
-import type { DataSourceCatalog, DatabaseSourceMode, DevelopmentPlanningEntityOption } from '../../../../typings'
+import type { DataSourceCatalog, DatabaseSourceMode } from '../../../../typings'
 import type { SelectedDataTable } from '../../../../service/dataSources'
 
 export type DatabaseGuideState = 'hidden' | 'loading' | 'load_error' | 'builtin_create_table' | 'external_config_connection' | 'external_add_table' | 'ready'
 export type DatabaseModeHint = DatabaseSourceMode | 'external'
-
-/** 只定位当前接口关联且仍存在的实体，多实体时必须由用户明确选择。 */
-export function resolveDatabaseGuideEntities(entityIds: string[] | undefined, entities: DevelopmentPlanningEntityOption[], selectedId?: string) {
-  const relatedEntities = entities.filter((entity) => entityIds?.includes(entity.id))
-  const targetEntityId = relatedEntities.length === 1 ? relatedEntities[0].id : relatedEntities.find((entity) => entity.id === selectedId)?.id
-  return { relatedEntities, targetEntityId }
-}
 
 /** 仅依据应用模式与成功读取的真实目录判断前置条件，失败与空目录不能互换。 */
 export function resolveDatabasePrerequisite(input: {

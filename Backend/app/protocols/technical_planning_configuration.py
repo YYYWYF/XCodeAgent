@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.protocols.ag_ui_action_stream import AgUiActionProgress, AgUiActionResult, ProgressReporter, build_ag_ui_action_stream
+from app.protocols.ag_ui_action_stream import AgUiActionResult, build_ag_ui_action_stream
 from app.protocols.application_planning_interrupt import application_planning_interrupt_from_snapshot
 from app.protocols.application_planning_run_lock import application_planning_run_lock
 from app.services.application_config.repository import ApplicationConfigRepository
@@ -37,7 +37,7 @@ class BatchTarget(InputModel):
 
 
 class SourceApproval(InputModel):
-    """确认当前推荐版本及用户审阅后的使用规则。"""
+    """确认当前推荐版本及所选资源。"""
 
     target: str = Field(min_length=1, max_length=128)
     matchId: str = Field(min_length=1, max_length=64)
@@ -47,7 +47,8 @@ class SourceApproval(InputModel):
 class ContractBatchAction(_PlanningRequest):
     """限制选源与契约批量操作的字段，读取进度与真正生成严格分离。"""
 
-    action: Literal["recommendSource", "reviseSource", "confirmSources", "readBatch", "startBatch", "processBatchItem", "retryBatchItem", "saveAnswers", "discardRevision"]
+    action: Literal["recommendSource", "reviseSource", "confirmSources", "readBatch", "startBatch", "processBatchItem", "retryBatchItem", "saveAnswers", "discardRevision", "cancelQuestion"]
+    questionId: str = Field(default="", max_length=64)
     draftId: str = Field(default="", max_length=128)
     reviewId: str = Field(default="", max_length=64)
     decisions: Decisions | None = None
@@ -66,6 +67,7 @@ class ContractBatchAction(_PlanningRequest):
         allowed = {"confirmSources": {"approvals"},
                    "reviseSource": {"target", "matchId", "source", "feedback"}, "recommendSource": {"target", "source", "draftId"}, "readBatch": {"mode"}, "startBatch": {"mode", "targets"},
                    "saveAnswers": {"target", "reviewId", "decisions"},
+                   "cancelQuestion": {"target", "mode", "questionId"},
                    "discardRevision": {"target", "reviewId", "draftId"},
                    "processBatchItem": {"target", "batchId", "mode"}, "retryBatchItem": {"mode", "target", "source", "feedback"}}
         if self.model_fields_set - {"workspaceRoot", "applicationId", "gateId", "action"} - allowed[self.action]:
@@ -86,6 +88,8 @@ class ContractBatchAction(_PlanningRequest):
             raise ValueError("请指定需要重试的接口。")
         if self.action == "saveAnswers" and not (self.target and self.reviewId and self.decisions):
             raise ValueError("请指定当前接口和问题。")
+        if self.action == "cancelQuestion" and not (self.mode and self.target and self.questionId):
+            raise ValueError("请指定队列、接口及当前澄清轮次。")
         if self.action == "discardRevision" and not self.target:
             raise ValueError("请指定需要放弃修订的接口。")
         return self
@@ -94,8 +98,10 @@ class ContractBatchAction(_PlanningRequest):
 class TechnicalPlanningConfigurationAction(_PlanningRequest):
     """校验既有配置、清单、单份契约与表设计动作。"""
 
-    action: Literal["read", "save", "prepare", "inventory", "contract", "composeRules", "designTables", "generateTableSql", "inspectTables", "executeTable", "verifyTables"]
+    action: Literal["read", "save", "prepare", "inventory", "contract", "designTables", "generateTableSql", "inspectTables", "executeTable", "verifyTables"]
+    incremental: bool = False
     saveDraft: bool = False
+    replaceSource: bool = False
     reviewId: str = Field(default="", max_length=64)
     decisions: Decisions | None = None
     draftId: str = Field(default="", max_length=128)
@@ -113,10 +119,8 @@ class TechnicalPlanningConfigurationAction(_PlanningRequest):
 
 
 def _check_contract_bindings(data: dict, request: ContractBatchAction | TechnicalPlanningConfigurationAction) -> None:
-    """生成只能消费第三步的绑定，禁止客户端重新选源或在第四步夹带表设计。"""
+    """逐项核对当前接口绑定，禁止生成时替换来源或夹带表设计。"""
     refs = {item["name"]: ref for item, ref in zip(data["items"], data["sources"], strict=True)}
-    if not all(refs.values()):
-        raise ValueError("请先确认全部接口的数据来源。")
     targets = request.targets if request.action == "startBatch" else [request]
     for target in targets:
         saved = refs.get(target.target)
@@ -128,23 +132,32 @@ def _check_contract_bindings(data: dict, request: ContractBatchAction | Technica
             if source["sourceId"] and any(t["sourceId"] != source["sourceId"] for t in source["tables"]):
                 raise ValueError("所选表不属于当前数据库。")
             source["sourceId"] = ""
+        # 仅允许对已有正式契约显式暂存换源。来源和契约在同一次草稿提交中生效。
+        if getattr(request, "replaceSource", False):
+            if target.target not in data.get("contracts", {}):
+                raise ValueError("请先绑定接口来源后再生成。")
+            continue
         if source != saved or getattr(request, "proposal", None):
-            raise ValueError("来源已变化，请返回数据来源步骤重新确认。")
+            raise ValueError("来源已变化，请在契约设计中重新配置来源。")
 
 
 def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: Any, accept: str | None):
     """通过 AG-UI 返回脱敏后的配置或确定性准备结果。"""
 
-    async def operation(report: ProgressReporter) -> AgUiActionResult:
+    async def operation() -> AgUiActionResult:
         """在当前线程步骤门和应用配置锁内完成读取或提交。"""
         try:
-            if isinstance(raw, dict) and raw.get("action") in ("recommendSource", "reviseSource", "confirmSources", "readBatch", "startBatch", "processBatchItem", "retryBatchItem", "saveAnswers", "discardRevision"):
+            if isinstance(raw, dict) and raw.get("action") in ("recommendSource", "reviseSource", "confirmSources", "readBatch", "startBatch", "processBatchItem", "retryBatchItem", "saveAnswers", "discardRevision", "cancelQuestion"):
                 request = ContractBatchAction.model_validate(raw)
             else:
                 request = TechnicalPlanningConfigurationAction.model_validate(raw)
                 if request.decisions or request.reviewId:
                     if not (request.saveDraft and request.decisions and request.reviewId):
                         raise ValueError("请关联本轮问题和回答。")
+                if request.incremental and (request.action != "inventory" or request.items):
+                    raise ValueError("增量核对仅使用服务端的已确认清单。")
+                if request.replaceSource and (request.action != "contract" or not request.saveDraft):
+                    raise ValueError("只有单份契约修订可暂存新来源。")
                 if request.coveredTargets and request.action != "designTables":
                     raise ValueError("只有表方案设计可以指定覆盖接口。")
                 if (request.saveDraft and request.action != "contract") or (request.draftId and not request.saveDraft):
@@ -169,9 +182,9 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
                 gate.get("phase") == "technical_planning" or (not gate and state.get("application_planning_confirmation"))
             ):
                 reached = state.get("technical_planning_reached_step") or 0
-            # 第三步允许匹配来源、编排和建表，契约生成及修订必须先确认来源。
+            # 第三步允许匹配来源、选择编排依赖和建表，契约生成及修订必须先确认来源。
             required_step = {"read": 1, "save": 1, "inventory": 2, "readBatch": 3,
-                             "recommendSource": 3, "reviseSource": 3, "confirmSources": 3, "composeRules": 3, "designTables": 3,
+                             "recommendSource": 3, "reviseSource": 3, "confirmSources": 3, "designTables": 3,
                              "generateTableSql": 3, "inspectTables": 3, "executeTable": 3,
                              "verifyTables": 3}.get(request.action, 4)
             matching = isinstance(request, ContractBatchAction) and request.mode == "match"
@@ -190,23 +203,7 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
                 from app.services.planning_contract_batches import batch_action
 
                 state = {**state, "active_thread_id": thread}
-                if matching or request.action in {"recommendSource", "reviseSource"}:
-                    loop = asyncio.get_running_loop()
-                    stage = loop.create_future()
-
-                    def report_composition(target: str) -> None:
-                        """工作线程只发出阶段信号，客户端断开时不阻塞模型调用。"""
-                        loop.call_soon_threadsafe(stage.set_result, target)
-
-                    state["report_composition"] = report_composition
-                    task = asyncio.create_task(asyncio.to_thread(batch_action, state, request, config))
-                    await asyncio.wait({stage, task}, return_when=asyncio.FIRST_COMPLETED)
-                    if stage.done():
-                        await report(AgUiActionProgress(stage="composing", message="生成编排中", percent=50,
-                                                        data={"target": stage.result()}))
-                    result, message = await task
-                else:
-                    result, message = await asyncio.to_thread(batch_action, state, request, config)
+                result, message = await asyncio.to_thread(batch_action, state, request, config)
                 return AgUiActionResult(data={**result, "configRevision": config["configRevision"]}, message=message)
             if request.action in {"designTables", "generateTableSql", "inspectTables", "executeTable", "verifyTables"}:
                 from app.services.planning_table_actions import table_action
@@ -214,12 +211,6 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
                 result = await asyncio.to_thread(table_action, state, request, config)
                 return AgUiActionResult(data={**result, "configRevision": config["configRevision"]},
                                         message="请核对生成的 SQL。" if result.get("sql") else "请核对表结构和变更范围。")
-            if request.action == "composeRules":
-                from app.services.planning_composition import suggest_rules
-
-                result = await asyncio.to_thread(suggest_rules, state, request, config)
-                return AgUiActionResult(data={**result, "configRevision": config["configRevision"]},
-                                        message="请补充编排信息。" if result.get("question") else "请核对编排规则。")
             if request.action == "contract":
                 from app.services.planning_contracts import preview
 
@@ -234,6 +225,7 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
                     state,
                     request.items,
                     request.feedback,
+                    incremental=request.incremental,
                     login_enabled=bool(config["auth"]["enable"]),
                     authorization_enabled=(
                         (config.get("engineering") or {}).get("type") != "frontend"
@@ -253,6 +245,6 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
 
     return build_ag_ui_action_stream(
         payload=payload, event_name="technical-planning-configuration", state_key="technicalPlanningConfiguration",
-        run_id_prefix="technical-planning-configuration", progress_operation=operation, emit_progress_text=False, accept=accept,
+        run_id_prefix="technical-planning-configuration", operation=operation, emit_progress_text=False, accept=accept,
         error_message_prefix="技术配置操作失败", register_workspace_run=False,
     )

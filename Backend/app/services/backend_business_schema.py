@@ -1,10 +1,9 @@
-"""为单接口业务规划选择并展示正式 DTO 定义。"""
+"""为后端任务规划和执行选择同一组正式 DTO 定义。"""
 
-from app.services.api_schema_refs import body_type_name
 import json
 from collections.abc import Mapping
 
-from app.services.api_schema_refs import normalize_local_schema_ref
+from app.services.api_schema_refs import body_type_name, normalize_local_schema_ref
 
 
 def _references(node):
@@ -23,22 +22,28 @@ def _references(node):
             yield from _references(child)
 
 
-def business_schema_selectors(contract, indexes, *, request_only=False):
-    """只授权本批接口的请求、响应类型及其可达引用，循环和共享类型只读取一次。"""
-    content = contract.content
-    schemas = content.get("schemas", {})
+def backend_schema_names(content, endpoints, *, request_only=False) -> set[str]:
+    """沿请求参数、请求体和响应体遍历本契约引用，数组取元素类型，循环引用只处理一次。"""
+    schemas = content.get("schemas") or {}
     keys = ("request_schema_ref",) if request_only else ("request_schema_ref", "response_schema_ref")
-    pending = [content["endpoints"][i].get(key) for i in indexes for key in keys]
-    if request_only:
-        for index in indexes:
-            for parameter in content["endpoints"][index].get("parameters", ()):
-                pending.extend(_references(parameter.get("schema", {})))
+    pending = []
+    for endpoint in endpoints:
+        pending.extend(endpoint.get(key) for key in keys)
+        for parameter in endpoint.get("parameters") or ():
+            pending.extend(_references(parameter.get("schema", {})))
     selected = set()
     while pending:
         name = body_type_name(normalize_local_schema_ref(pending.pop(), contract_id=content["id"]))
         if name in schemas and name not in selected:
             selected.add(name)
             pending.extend(_references(schemas[name]))
+    return selected
+
+
+def business_schema_selectors(contract, indexes, *, request_only=False):
+    """仅授权本批接口可达的 Schema，按 JSON Pointer 转义名称。"""
+    endpoints = (contract.content["endpoints"][i] for i in indexes)
+    selected = backend_schema_names(contract.content, endpoints, request_only=request_only)
     return {"/schemas/" + name.replace("~", "~0").replace("/", "~1") for name in selected}
 
 

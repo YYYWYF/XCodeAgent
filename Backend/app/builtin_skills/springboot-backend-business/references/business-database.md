@@ -13,14 +13,16 @@ fields and field mappings below apply only to mapped endpoints.
 Database-specific fields for mapped endpoints:
 
 - `databaseOperation`: `insert`, `select`, `update`, or `delete`.
+- `mainTable`: the driving alias for a joined select. Use it even if another
+  table appears first in `sources`.
 - `databaseJoins`: each relationship specifies its related table alias, connection kind,
   and a list of equality predicates in `keys`. Combine the predicates with AND in the
   same join's ON clause. Each pair compares a main-table column with a related-table
   column. Respect `kind: left` to preserve unmatched
   main rows and `kind: inner` to keep matching rows only.
-- `databaseQuery`: result filters, including source-qualified columns from selected
-  related tables, with grouping, sorting, and pagination. Apply result filters after
-  matching rows, and preserve their grouping.
+- `databaseQuery`: grouped filters on source-qualified columns. Keep these
+  filters separate from join predicates. Preserve AND/OR grouping, repeated
+  columns and operators. Null checks have no value operand.
 - `databaseWrites`: the target source, columns, and values.
 
 For example:
@@ -106,8 +108,8 @@ public class ProductRepositoryImpl implements ProductRepository {
 Use MyBatis-Plus `BaseMapper` for ordinary single-table operations and
 `LambdaQueryWrapper` or `LambdaUpdateWrapper` for conditions.
 
-Preserve confirmed condition grouping, sorting, and pagination. Do not execute an
-update or delete without an effective predicate.
+Apply sorting and pagination only when confirmed. Do not execute an update or
+delete without an effective predicate. Write only the columns in `databaseWrites`.
 
 Use custom Mapper methods and XML for complex joins, aggregations, or subqueries
 when `BaseMapper` cannot express them clearly.

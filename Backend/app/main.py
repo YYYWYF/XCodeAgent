@@ -73,14 +73,14 @@ from app.routes.internal_api_debug import router as internal_api_debug_router
 from app.routes.endpoint_designs import endpoint_designs_router
 from app.routes.workflow_artifacts import workflow_artifacts_router, artifact_capabilities
 from app.routes.page_artifacts import page_artifacts_router, page_artifacts_capabilities
-from app.routes.entity_tables import entity_tables_router
+from app.routes.development_tables import development_tables_router
 from app.routes.telemetry import telemetry_router
 from app.routes.backend_logs import backend_logs_router
 from app.protocols.backend_logs import backend_logs_capabilities
 from app.protocols.ui_design_generation import build_ui_design_generation_stream, ui_design_generation_capabilities
 from app.protocols.telemetry import telemetry_capabilities
 from app.protocols.app_update import app_update_capabilities, build_app_update_ag_ui_stream
-from app.protocols.entity_tables import entity_tables_capabilities
+from app.protocols.development_tables import development_tables_capabilities
 from app.protocols.revision_preview import (
     build_revision_preview_ag_ui_stream,
     revision_preview_capabilities,
@@ -197,7 +197,7 @@ app.include_router(external_api_debug_router)
 app.include_router(internal_api_debug_router)
 app.include_router(workflow_artifacts_router)
 app.include_router(page_artifacts_router)
-app.include_router(entity_tables_router)
+app.include_router(development_tables_router)
 app.include_router(builtin_authorization_router)
 app.include_router(telemetry_router)
 app.include_router(backend_logs_router)
@@ -253,7 +253,7 @@ async def health() -> dict[str, object]:
             "endpoint_designs": endpoint_designs_capabilities(),
             "external_api_debug": {"endpoint": "/external-api-debug/run", "transport": "ag-ui-sse", "customEventName": "external-api-debug", "stateSnapshotKey": "externalApiDebug"},
             "internal_api_debug": {"endpoint": "/internal-api-debug/run", "transport": "ag-ui-sse", "customEventName": "internal-api-debug", "stateSnapshotKey": "internalApiDebug"},
-            "entity_tables": entity_tables_capabilities(),
+            "development_tables": development_tables_capabilities(),
             "telemetry": telemetry_capabilities(),
             "app_update": app_update_capabilities(),
             "backend_logs": backend_logs_capabilities(),

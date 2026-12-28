@@ -19,7 +19,7 @@ from app.services.database_delivery import export_database_scripts
 from app.services.builtin_authorization_bootstrap import refresh_builtin_authorization, run_builtin_authorization_bootstrap
 from app.services.managed_database_client import ManagedDatabaseClient
 from tests.authorization_delivery_fixture import install_authorization
-from tests.entity_ddl_fixture import save_fixture_ddl
+from tests.application_tables_fixture import save_fixture_ddl, write_plan
 from tests.managed_database_http_fixture import saas_success
 
 
@@ -67,7 +67,7 @@ class AuthorizationDeliveryTests(unittest.TestCase):
                 name: "test-value" for name in ("clientId", "privateKey", "publicKey", "centerPublicKey")}}
             self.application["authorization"]["api"] = {"baseUrl": "", "viewId": ""}
         (self.root / ".devagentstudio/application.json").write_text(json.dumps(self.application), encoding="utf-8")
-        (self.root / ".devagentstudio/plans/technical-plan.json").write_text(json.dumps(self.plan), encoding="utf-8")
+        write_plan(self.root, self.application, self.plan)
         for entity in self.plan["entities"]:
             definitions = ["`code` VARCHAR(64) NOT NULL COMMENT '订单编码'"]
             if any(field["name"] == "note" for field in entity["fields"]):
@@ -92,7 +92,7 @@ class AuthorizationDeliveryTests(unittest.TestCase):
         compiled = self.enable()
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         export_database_scripts(self.root)
-        sql = self.script("v1").read_text()
+        sql = self.script("v1").read_bytes().decode("utf-8")
         self.assertEqual(sql.count("CREATE TABLE"), 5)
         self.assertTrue(sql.endswith("\n\n".join(compiled["sqls"])))
         self.assertEqual(self.script("v1", "alter.sql").read_bytes(), b"")
@@ -104,7 +104,7 @@ class AuthorizationDeliveryTests(unittest.TestCase):
         self.plan["entities"] = []
         self.write_inputs()
         export_database_scripts(self.root)
-        self.assertEqual(self.script("v1").read_text(), "\n\n".join(compiled["sqls"]))
+        self.assertEqual(self.script("v1").read_bytes().decode("utf-8"), "\n\n".join(compiled["sqls"]))
 
     def test_enable_on_next_version_then_manifest_changes_have_no_schema_delta(self) -> None:
         """首次开启追加原文四表 CREATE；后续角色、资源变化不会产生 Schema 增量。"""
@@ -114,7 +114,7 @@ class AuthorizationDeliveryTests(unittest.TestCase):
         compiled = self.enable()
         self.write_inputs("v2")
         export_database_scripts(self.root)
-        self.assertEqual(self.script("v2", "alter.sql").read_text(), "\n\n".join(compiled["sqls"]))
+        self.assertEqual(self.script("v2", "alter.sql").read_bytes().decode("utf-8"), "\n\n".join(compiled["sqls"]))
         self.assertEqual(self.script("v1").read_bytes(), original)
         self.plan["authorization_manifest"]["fingerprint"] = "sha256:new-resources"
         self.application["authorization"]["initialAdministratorSubjects"] = ["new-admin"]
@@ -128,7 +128,7 @@ class AuthorizationDeliveryTests(unittest.TestCase):
         export_database_scripts(self.root)
         self.enable()
         export_database_scripts(self.root)
-        self.assertEqual(self.script("v1").read_text().count("CREATE TABLE"), 5)
+        self.assertEqual(self.script("v1").read_bytes().decode("utf-8").count("CREATE TABLE"), 5)
         self.assertEqual(self.script("v1", "alter.sql").read_bytes(), b"")
         self.write_inputs("v2")
         export_database_scripts(self.root)
@@ -304,7 +304,7 @@ class AuthorizationDeliveryTests(unittest.TestCase):
         before = {self.root / relative: (self.root / relative).read_bytes() for relative in (*PO_FILES, *XML_FILES)}
         result = finalize_project({"workspace": str(self.root), "accepted": True})
         self.assertEqual(result["status"], "completed", result)
-        sql = self.script("v1_0").read_text()
+        sql = self.script("v1_0").read_bytes().decode("utf-8")
         self.assertIn("CREATE TABLE `12ab34cd56ef_order`", sql)
         for name in table_mapping("12ab34cd56ef").values():
             self.assertIn(f"CREATE TABLE `{name}`", sql)
@@ -434,4 +434,4 @@ class AuthorizationDeliveryTests(unittest.TestCase):
         self.assertEqual(len(calls), count)
         schema = DatabaseDeliveries.model_validate_json(self.history.read_bytes()).versions[0].authorizationSchema
         self.assertEqual(schema.sqls, batches[0])
-        self.assertTrue(self.script("v1").read_text().endswith("\n\n".join(batches[0])))
+        self.assertTrue(self.script("v1").read_bytes().decode("utf-8").endswith("\n\n".join(batches[0])))

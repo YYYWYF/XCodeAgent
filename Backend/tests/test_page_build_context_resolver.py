@@ -160,7 +160,9 @@ def _write_endpoint_designs(workspace: Path, plan: dict, *, source_type: str) ->
                                 "sourceType": source_type,
                                 "sourceId": data_field["sourceId"],
                                 "name": "测试来源",
-                                "details": {},
+                                "details": ({"schema": "app", "table": data_field["table"], "columns": []}
+                                            if source_type == "database" else
+                                            {"directoryId": "orders", "operation": {"id": "orders.list"}}),
                             }
                         ],
                         "basedOn": [
@@ -240,7 +242,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
             )
 
         self.assertEqual(context["endpoint_ids"], [])
-        self.assertEqual(context["entity_ids"], [])
+        self.assertNotIn("entity_ids", context)
 
     def test_page_context_uses_technical_plan_endpoint_contract(self) -> None:
         """页面 scope 直接加载 requiredEndpoints 对应的 TechnicalPlan 契约。"""
@@ -256,7 +258,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
             )
 
         self.assertEqual(context["endpoint_ids"], ["orders.list"])
-        self.assertEqual(context["entity_ids"], ["Order"])
+        self.assertNotIn("entity_ids", context)
         self.assertEqual(context["source_types"], ["database"])
         self.assertEqual(context["endpoint_designs"][0]["sourceSnapshots"][0]["sourceType"], "database")
         self.assertEqual(context["page_implementation_contract"]["pageId"], "orders")
@@ -273,7 +275,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
         self.assertFalse(any(unit.startswith("database:") for unit in context["required_unit_ids"]))
         self.assertIn("backend:bootstrap", context["required_unit_ids"])
         self.assertIn(
-            "backend:endpoint:orders-api:orders.list",
+            "backend:module:orders-api",
             context["required_unit_ids"],
         )
         self.assertIn("frontend:auth-guard", context["required_unit_ids"])
@@ -304,7 +306,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
             )
             validation_plan = _scoped_contract_validation_plan(plan, context)
 
-        self.assertEqual(context["entity_ids"], ["Order"])
+        self.assertNotIn("entity_ids", context)
         self._assert_no_source_or_contract_fields(context)
         self.assertEqual(
             [contract["id"] for contract in validation_plan["api_contracts"]],
@@ -319,7 +321,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
             ["orders.list"],
         )
         self.assertNotIn("data_sources", validation_plan)
-        self.assertEqual(validation_plan["entities"], [{"id": "Order"}])
+        self.assertEqual(validation_plan["entities"], [])
         self.assertEqual(validate_project_plan_dependencies(validation_plan), [])
         self.assertEqual(validate_api_contract_consistency(validation_plan), [])
 
@@ -390,14 +392,14 @@ class PageBuildContextResolverTests(unittest.TestCase):
         self.assertEqual(context["target"]["type"], "endpoint")
         self.assertEqual(context["target"]["api_contract_id"], "orders-api")
         self.assertEqual(context["endpoint_ids"], ["orders.list"])
-        self.assertEqual(context["entity_ids"], ["Order"])
+        self.assertNotIn("entity_ids", context)
         self.assertEqual(context["endpoint_designs"][0]["endpointId"], "orders.list")
         self.assertEqual(context["direct_endpoint_contracts"][0]["id"], "orders.list")
         self._assert_no_source_or_contract_fields(context)
         self.assertFalse(any(unit.startswith("database:") for unit in context["required_unit_ids"]))
         self.assertEqual(
             context["required_unit_ids"],
-            ["backend:bootstrap", "backend:endpoint:orders-api:orders.list"],
+            ["backend:bootstrap", "backend:module:orders-api"],
         )
 
     def test_external_api_endpoint_context_requires_openfeign_bootstrap(self) -> None:
@@ -420,7 +422,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
 
         self.assertEqual(
             context["required_unit_ids"],
-            ["backend:bootstrap", "backend:endpoint:orders-api:orders.list"],
+            ["backend:bootstrap", "backend:module:orders-api"],
         )
         self.assertIn("backend:bootstrap", context["required_unit_ids"])
 
@@ -442,7 +444,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
             )
 
         self.assertIn(
-            "backend:endpoint:orders-api:orders.list",
+            "backend:module:orders-api",
             context["required_unit_ids"],
         )
         self.assertIn("backend:bootstrap", context["required_unit_ids"])
@@ -478,7 +480,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
                 api_contract_id="orders-api",
                 project_plan_path=plan_path,
             )
-            self.assertEqual(context["entity_ids"], ["Order"])
+            self.assertNotIn("entity_ids", context)
 
     def test_legacy_static_entity_design_does_not_change_api_build_units(self) -> None:
         """旧实体静态设计不影响 Endpoint API 设计决定的 Build Unit。"""
@@ -500,7 +502,7 @@ class PageBuildContextResolverTests(unittest.TestCase):
         self.assertNotIn("frontend:data:static", context["required_unit_ids"])
         self.assertIn("backend:bootstrap", context["required_unit_ids"])
         self.assertFalse(any(unit.startswith("database:") for unit in context["required_unit_ids"]))
-        self.assertTrue(any(unit.startswith("backend:endpoint:") for unit in context["required_unit_ids"]))
+        self.assertTrue(any(unit.startswith("backend:module:") for unit in context["required_unit_ids"]))
 
     def test_page_context_rejects_unknown_endpoint(self) -> None:
         """页面实现契约引用未知 endpoint 时返回明确错误。"""

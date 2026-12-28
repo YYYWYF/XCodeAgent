@@ -7,7 +7,7 @@ from app.services.planning_tables import catalog, inspect_table, physical_name, 
 from app.services.technical_planning_inputs import Resource
 
 
-def run_table_action(state, request, config):
+def run_table_action(state, request, config, *, before_submit=None, receipts=None):
     """每次明确确认只执行一张表。多表共用只读核验，遇到在途任务停止提交。"""
     workspace = state["workspace"]
     data = state["technical_planning_inputs"]
@@ -53,6 +53,11 @@ def run_table_action(state, request, config):
         if ready:
             statuses.append("结构已核验")
             continue
+        # 历史里可能仍是上次失败的操作。仅本次回执明确失败才能解除防重限制。
+        receipt = (receipts or {}).get(table)
+        if receipt and (not pending or pending.operationId != receipt.get("operationId") or pending.status != "FAILED"):
+            statuses.append("结果待核对")
+            continue
         if not executing or request.table != table:
             if pending and pending.status == "FAILED":
                 statuses.append("执行失败 · 可重试")
@@ -65,11 +70,15 @@ def run_table_action(state, request, config):
         if plan["operation"] == "create":
             if table in names:
                 raise ValueError("同名表已存在，请重新读取结构。")
+            if before_submit:
+                before_submit(plan)
             receipt = remote.submit_table(key, mode="CREATE", sql=sql)
         else:
             existing = {c["name"].casefold() for c in fields}
             if any(c["name"].casefold() in existing for c in plan["fields"]):
                 raise ValueError("新增列已存在，请重新设计。")
+            if before_submit:
+                before_submit(plan)
             receipt = remote.submit_table_alter(key, table, sql)
         operation = OperationReceipt.model_validate(receipt)
         return {"operationId": operation.operationId, "table": table}

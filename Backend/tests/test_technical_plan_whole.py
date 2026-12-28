@@ -193,14 +193,18 @@ class WholeTechnicalPlanTests(TestCase):
     def test_suggest_rules_with_mixed_resources(self):
         """多源编排只读取选择的元数据，规则建议不写入已确认清单。"""
         from types import SimpleNamespace
-        from app.services.planning_composition import suggest_rules
+        from pathlib import Path
+        from app.services.endpoint_design_composition_assist import CompositionAssistRequest, suggest_composition
         from app.services.technical_planning_inputs import Resource
         from app.workspace.planning_input_documents import _source_fields
 
         source = {"kind": "compose", "tables": [{"sourceId": "db", "table": "products"}],
                   "operations": [{"sourceId": "erp", "directoryId": "inventory", "operationId": "query"}]}
-        original = {"items": [{"name": "详情", "pageId": "list", "purpose": "查询商品和库存"}]}
-        request = SimpleNamespace(target="详情", source=source, proposal=None, feedback="缺货时返回零")
+        original = {"endpoint": {"name": "详情", "summary": "查询商品和库存"}, "endpointFields": [
+            {"path": "skuCode"}, {"path": "stockCount"}]}
+        request = CompositionAssistRequest(workspaceRoot="workspace", apiContractId="erp", endpointId="detail",
+                                           technicalPlanHash="a" * 64, baseRevision=None,
+                                           composition={k: source[k] for k in ("tables", "operations")}, feedback="缺货时返回零")
         db = SimpleNamespace(id="db", type="database", mode="external", name="商品库",
                              managed_tables=[SimpleNamespace(table="products")])
         operation = {"sourceName": "库存中心", "operation": {"method": "GET", "path": "/stock"},
@@ -214,11 +218,14 @@ class WholeTechnicalPlanTests(TestCase):
             patch("app.agents.main.planner.Settings.from_env"),
             patch("app.agents.main.planner._invoke_prompt_with_chat_model", return_value="按商品编码查库存。") as invoke,
         ):
-            result = suggest_rules({"technical_planning_inputs": original, "workspace": "workspace"}, request, {})
-        load.assert_called_once_with("workspace", "erp", "inventory", "query")
+            with patch("app.services.endpoint_design_composition_assist.prepare_endpoint_design", return_value={
+                "technicalPlanHash": "a" * 64, "artifactRevision": None, "payload": original,
+            }), patch("app.services.endpoint_design_composition_assist.ApplicationConfigRepository.load", return_value={}):
+                result = suggest_composition(request)
+        load.assert_called_once_with(str(Path("workspace").resolve()), "erp", "inventory", "query")
         prompt = invoke.call_args.args[0]
         for fact in ("sku_code", "skuCode", "/stock", "data.items[].stock_count", "stockCount",
-                     "列名", "查询参数", "响应体", "lowerCamelCase", "缺货时返回零"):
+                     "列名", "查询参数", "响应体", "已确认接口契约", "缺货时返回零"):
             self.assertIn(fact, prompt)
         self.assertNotIn("privateHeader", prompt)
         self.assertEqual(result, {"rules": "按商品编码查库存。"})
@@ -238,7 +245,7 @@ class WholeTechnicalPlanTests(TestCase):
         self.assertIn("禁止改为 value、label", source_instructions({"kind": "compose"}))
 
     def test_composition_prompt_is_scoped(self):
-        """生成只传目标规则和临时意见，模型追问不写入已确认内容。"""
+        """生成只传目标契约的意见，不携带编排规则，追问不写入已确认内容。"""
         from types import SimpleNamespace
         from app.services.planning_contracts import preview
 
@@ -252,9 +259,9 @@ class WholeTechnicalPlanTests(TestCase):
             result = preview({"technical_planning_inputs": inputs, "workspace": "workspace"}, request,
                              {"auth": {"enable": False}})
         prompt = invoke.call_args.args[0]
-        self.assertIn("库存为零时返回零", prompt)
-        self.assertIn("直接读取或透传时必须使用建议名", prompt)
-        self.assertIn("# 业务编排规则", prompt)
+        self.assertNotIn("库存为零时返回零", prompt)
+        self.assertIn("仅根据需求生成契约", prompt)
+        self.assertNotIn("# 业务编排规则", prompt)
         self.assertNotIn('"resources":', prompt)
         self.assertIn("考虑超时", prompt)
         self.assertNotIn("会员折扣规则", prompt)
@@ -264,7 +271,7 @@ class WholeTechnicalPlanTests(TestCase):
         self.assertIsNone(inputs["sources"][0])
 
     def test_composition_contract_scope(self):
-        """跨页共用接口只保留一份规则，空模板和规则变更不能沿用旧契约。"""
+        """跨页共用接口只保留一份资源，规则正文不影响契约指纹或资源附录。"""
         from app.services.planning_contracts import scope
         from app.services.technical_planning_inputs import Resource, evidence
         from app.workspace.technical_plan_documents import append_resource_review
@@ -275,18 +282,17 @@ class WholeTechnicalPlanTests(TestCase):
         price = Resource(kind="compose", rules="折扣后保留两位小数").model_dump()
         data = {"items": items, "sources": [stock, stock, price]}
         for text in ("", "【业务目标】\n\n【异常处理】"):
-            with self.assertRaisesRegex(ValueError, "编排规则"):
-                scope(data, "库存", {**stock, "rules": text}, "workspace")
+            scope(data, "库存", {**stock, "rules": text}, "workspace")
         with self.assertRaises(ValueError):
             Resource(kind="table", rules="禁止混填")
         rows = evidence("workspace", data)
         self.assertEqual([r["apis"] for r in rows], [["库存"], ["价格"]])
         _, scoped, stamp = scope(data, "库存", stock, "workspace")
         self.assertEqual(scoped, rows[:1])
-        self.assertNotEqual(stamp, scope(data, "库存", {**stock, "rules": "超时返回错误"}, "workspace")[2])
+        self.assertEqual(stamp, scope(data, "库存", {**stock, "rules": "超时返回错误"}, "workspace")[2])
         markdown = append_resource_review("正文", {"resources": rows})
-        self.assertIn("库存为 0 时返回 0&#10;超时 &#124; 返回空值", markdown)
-        self.assertIn(price["rules"], markdown)
+        self.assertNotIn("库存为 0 时返回 0", markdown)
+        self.assertNotIn(price["rules"], markdown)
 
     def test_inventory_multiple_tables_per_api(self):
         """多表接口一次获取完整上下文，另一个接口只看自己选中的共享表。"""

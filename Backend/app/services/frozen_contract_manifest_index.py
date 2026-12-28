@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from app.services.endpoint_composition import composition_source_types
 from app.services.frozen_contract_catalog import ContractCatalogBindingError
 from app.services.frozen_contract_store import ContractKind, FrozenContract, FrozenContractStore
+from app.services.unit_generation_requirement_targets import endpoint_source_types
+from app.services.unit_generation_requirements_contracts import GenerationRequirementsError
 
 
 def exact_manifest_id(value: Any, label: str) -> str:
@@ -98,88 +99,15 @@ def endpoint_api_design_index(
     return result
 
 
-def endpoint_api_design_source_types(
-    contract: FrozenContract,
-) -> set[str]:
-    """从冻结的编排资源或字段映射中派生 Bootstrap 所需的数据源类型。"""
-
-    if contract.content.get("composition") is not None:
-        return set(composition_source_types(contract.content))
-    source_types: set[str] = set()
-    binding = contract.content.get("sourceBinding")
-    if isinstance(binding, Mapping) and binding.get("sourceType") in {"database", "external_api", "static"}:
-        source_types.add(binding["sourceType"])
-    for mapping in manifest_sequence(
-        contract.content.get("fieldMappings"),
-        "Endpoint API Design.fieldMappings",
-    ):
-        if not isinstance(mapping, Mapping):
-            raise ContractCatalogBindingError(
-                "Endpoint API Design.fieldMappings 项必须为对象。"
-            )
-        source_fields = mapping.get("sourceFields")
-        if source_fields is None:
-            continue
-        for source in manifest_sequence(
-            source_fields,
-            "Endpoint API Design.fieldMappings.sourceFields",
-        ):
-            if not isinstance(source, Mapping):
-                raise ContractCatalogBindingError(
-                    "Endpoint API Design.fieldMappings.sourceFields 项必须为对象。"
-                )
-            source_type = source.get("sourceType")
-            if source_type is not None:
-                source_types.add(
-                    exact_manifest_id(
-                        source_type,
-                        "Endpoint API Design.fieldMappings.sourceFields.sourceType",
-                    )
-                )
-    for write in manifest_sequence(
-        contract.content.get("databaseWrites"),
-        "Endpoint API Design.databaseWrites",
-    ):
-        if not isinstance(write, Mapping):
-            raise ContractCatalogBindingError(
-                "Endpoint API Design.databaseWrites 项必须为对象。"
-            )
-        source_type = write.get("sourceType")
-        if source_type is not None:
-            source_types.add(
-                exact_manifest_id(source_type, "Endpoint API Design.databaseWrites.sourceType")
-            )
-    for item in manifest_sequence(
-        contract.content.get("externalApiBindings", []),
-        "Endpoint API Design.externalApiBindings",
-    ):
-        if not isinstance(item, Mapping):
-            raise ContractCatalogBindingError(
-                "Endpoint API Design.externalApiBindings 项必须为对象。"
-            )
-        external_field = item.get("externalField")
-        if not isinstance(external_field, Mapping):
-            raise ContractCatalogBindingError(
-                "Endpoint API Design.externalApiBindings.externalField 必须为对象。"
-            )
-        source_type = external_field.get("sourceType")
-        if source_type is not None:
-            source_types.add(
-                exact_manifest_id(
-                    source_type,
-                    "Endpoint API Design.externalApiBindings.externalField.sourceType",
-                )
-            )
-    query = contract.content.get("databaseQuery")
-    if query is not None:
-        from app.services.api_design import _parse_database_query
-        from app.services.planning_frozen import plain_json
-        try:
-            _parse_database_query(plain_json(query))
-        except ValueError as exc:
-            raise ContractCatalogBindingError("Endpoint API Design.databaseQuery 条件树无效。") from exc
-        source_types.add("database")
-    return source_types
+def endpoint_api_design_source_types(contract: FrozenContract) -> set[str]:
+    """从冻结正文重算职责来源，避免把孺牛模板操作授权给普通外部 API 的 Bootstrap。"""
+    design = contract.content
+    key = (exact_manifest_id(design.get("apiContractId"), "Endpoint API Design.apiContractId"),
+           exact_manifest_id(design.get("endpointId"), "Endpoint API Design.endpointId"))
+    try:
+        return set(endpoint_source_types([design], {key: design})[key])
+    except GenerationRequirementsError as exc:
+        raise ContractCatalogBindingError(str(exc)) from exc
 
 
 def technical_contract(store: FrozenContractStore) -> FrozenContract:

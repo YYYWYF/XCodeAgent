@@ -8,7 +8,7 @@ from app.domain.endpoint_design_assist import MappingModelResult, MappingQuestio
 from app.domain.endpoint_design_external_assist import ExternalGenerateRequest, ExternalReplaceMappingRequest, ExternalRefineRequest
 from app.protocols.ag_ui_action_stream import AgUiActionProgress, ProgressReporter
 from app.services.api_design import load_external_operation, _endpoint_field_snapshot
-from app.services.endpoint_design_detail import EndpointDesignPrepareRequest, prepare_endpoint_design
+from app.services.endpoint_design_detail import EndpointDesignPrepareRequest, mapping_usage_rules, prepare_endpoint_design
 from app.services.endpoint_design_assist_validation import digest, field_key
 from app.services.endpoint_design_assist_steps import mapping_reviews
 from app.services.endpoint_design_assist_retry import MappingGenerationFailure, generation_identity, save_checkpoint, take_checkpoint
@@ -23,7 +23,7 @@ def load_external_assist_context(request: Any) -> dict:
     if len(str(request.draft)) > 1024 * 1024:
         raise ValueError("映射草稿超过 AI 辅助大小限制。")
     preparation = prepare_endpoint_design(EndpointDesignPrepareRequest(workspaceRoot=request.workspace_root,
-        apiContractId=request.api_contract_id, endpointId=request.endpoint_id))
+        apiContractId=request.api_contract_id, endpointId=request.endpoint_id), include_planned_source=True)
     if preparation["technicalPlanHash"] != request.technical_plan_hash or (preparation.get("artifactRevision") or None) != request.base_revision:
         raise ValueError("接口契约或正式映射已变化，请同步后重新生成。")
     draft, selection = request.draft, request.selection.model_dump(by_alias=True)
@@ -37,8 +37,9 @@ def load_external_assist_context(request: Any) -> dict:
     operation = {key: metadata["operation"].get(key, "") for key in ("name", "method", "path", "description")}
     fields = [{key: field.get(key, "" if key != "required" else False) for key in
                ("section", "path", "type", "required", "description")} for field in metadata["fields"]]
-    identity = {"selection": selection, "operation": operation, "fields": fields}
-    return {"endpoint": preparation["payload"]["endpoint"], "endpointFields": preparation["payload"]["endpointFields"],
+    rules = mapping_usage_rules(preparation, selection)
+    identity = {"selection": selection, "operation": operation, "fields": fields, "usageRules": rules}
+    return {"usageRules": rules, "endpoint": preparation["payload"]["endpoint"], "endpointFields": preparation["payload"]["endpointFields"],
             "selection": selection, "externalOperation": operation, "externalFields": fields, "draft": draft,
             "baseline": {"draftHash": digest(draft), "metadataHash": digest(identity)}}
 
@@ -70,7 +71,7 @@ async def generate_external_mapping(request: ExternalGenerateRequest, report: Pr
     await report(AgUiActionProgress("context", "正在读取应用契约和外部 API 结构", 10))
     context = await asyncio.to_thread(load_external_assist_context, request)
     model_context = {key: context[key] for key in ("endpoint", "endpointFields", "selection", "externalOperation", "externalFields")}
-    model_context.update(instruction=request.instruction, clarification=request.clarification)
+    model_context.update(usageRules=context["usageRules"], instruction=request.instruction, clarification=request.clarification)
     identity = generation_identity(request, context["baseline"])
     candidates, questions, start = [], [], 0
     if request.retry_token:

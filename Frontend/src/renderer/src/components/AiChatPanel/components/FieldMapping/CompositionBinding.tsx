@@ -1,9 +1,13 @@
 import { DownOutlined, UpOutlined } from '@ant-design/icons'
-import { Button, Input } from 'antd'
+import { Button } from 'antd'
 import { useState, type ReactElement } from 'react'
 import type { DataSourceCatalog } from '../../../../typings'
 import type { SelectedDataTable } from '../../../../service/dataSources'
 import type { SourceChoice } from '../../../../service/technicalPlanningConfiguration'
+import type { CompositionContext } from '../../../../service/endpointDesigns'
+import { CompositionRules } from './CompositionRules'
+import CompositionAssist from './CompositionAssist'
+import CompositionTables, { type TableOptions } from './CompositionTables'
 import { CompositionResources, type CatalogEntry } from '../TechnicalPlanningWorkspace/CompositionResources'
 import type { BindingEntry } from './useBindingWorkspace'
 import { mappingResources } from './model'
@@ -44,7 +48,9 @@ export function CompositionSection({ title, hint, children }: {
 }
 
 /** 编排复用规划选源控件，目录沿用当前字段映射工作区的快照。 */
-export default function CompositionBinding({ source, catalog, tables, loading, disabled, onChange }: {
+export default function CompositionBinding({ context, tableOptions, source, catalog, tables, loading, disabled, onChange }: {
+  context: CompositionContext
+  tableOptions?: TableOptions
   source: SourceChoice
   catalog: DataSourceCatalog
   tables: SelectedDataTable[]
@@ -67,14 +73,18 @@ export default function CompositionBinding({ source, catalog, tables, loading, d
   return <>
     <CompositionResources source={source} options={options} loading={loading} disabled={disabled} onChange={onChange}>
       {(tablePicker, operationPicker) => <>
-        <CompositionSection title="数据表选择" hint="选填">{tablePicker}</CompositionSection>
+        <CompositionSection title="数据表选择" hint="选填"><>
+          {tablePicker}
+          {tableOptions && <CompositionTables {...tableOptions} source={source} onChange={onChange} disabled={disabled || loading} />}
+        </></CompositionSection>
         <CompositionSection title="外部 API 选择" hint="选填">{operationPicker}</CompositionSection>
       </>}
     </CompositionResources>
-    <CompositionSection title="编排规则" hint="必填">
-      <Input.TextArea aria-label="编排规则" required placeholder="描述数据获取顺序、关联条件和结果处理方式"
-        autoSize={{ minRows: 4, maxRows: 12 }} maxLength={4000} spellCheck={false} disabled={disabled}
-        value={source.rules || ''} onChange={event => onChange({ ...source, rules: event.target.value })} />
-    </CompositionSection>
+    <CompositionSection title="编排规则" hint="必填"><>
+      {!source.rules?.trim() && <p>请根据已确认的 API 契约补充编排逻辑，确认后才能开发该接口。</p>}
+      <CompositionRules value={source.rules || ''} disabled={disabled} onChange={rules => onChange({ ...source, rules })} />
+      <CompositionAssist key={JSON.stringify([context, source.tables, source.operations, source.rules])}
+        context={context} source={source} disabled={disabled || loading} onApply={rules => onChange({ ...source, rules })} />
+    </></CompositionSection>
   </>
 }

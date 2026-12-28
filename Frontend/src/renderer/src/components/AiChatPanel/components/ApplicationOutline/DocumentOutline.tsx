@@ -1,8 +1,9 @@
 import { CaretDownOutlined } from '@ant-design/icons'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import type { ReactElement } from 'react'
 import { cx } from '../../../../utils'
 
+import { PlanningContractContext } from './PlanningContractOutline'
 import { ARTIFACT_DOCUMENTS, type ArtifactDocumentKey } from './artifactDocuments'
 
 type Props = {
@@ -13,6 +14,8 @@ type Props = {
 
 /** 在应用产物目录中集中展示上游文档，独立支持搜索、展开和键盘选择。 */
 export default function DocumentOutline({ query, selectedKey, onSelect }: Props): ReactElement {
+  const navigation = useContext(PlanningContractContext)
+  if (navigation?.focus) selectedKey = undefined
   const [expanded, setExpanded] = useState(true)
   const documents = ARTIFACT_DOCUMENTS.filter((doc) =>
     doc.key !== 'ui-design' && doc.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
@@ -35,7 +38,7 @@ export default function DocumentOutline({ query, selectedKey, onSelect }: Props)
               aria-current={selectedKey === key ? 'page' : undefined}
               className={cx('document-row', selectedKey === key && 'selected')}
               key={key}
-              onClick={() => onSelect(key)}
+              onClick={() => { navigation?.open(); onSelect(key) }}
               type="button"
             >
               <Icon aria-hidden="true" className={cx('document-icon-' + key)} />

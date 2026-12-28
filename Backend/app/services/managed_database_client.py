@@ -286,7 +286,7 @@ class ManagedDatabaseClient:
             if response.status_code in {401, 403}:
                 message = "内置数据库资源服务鉴权失败，请检查 Studio 后端服务密钥。"
             elif code == "RESOURCE_BUSY":
-                message = "内置数据库存在未完成操作，请先在实体中核对执行结果，再重新启动。"
+                message = "内置数据库存在未完成操作，请先核对表变更执行结果，再重新启动。"
             elif code == "RUNTIME_CONNECTION_NOT_CONFIGURED":
                 message = "SaaS 尚未配置当前挂载的专用调试连接，请配置后重新启动。"
             elif response.status_code == 404:

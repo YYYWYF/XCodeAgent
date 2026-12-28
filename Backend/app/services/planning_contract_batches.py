@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from app.services.planning_contracts import merge_groups, preview
 from app.services.planning_source_matching import needs_match, run_item
 from app.services.technical_planning_inputs import Resource, SourceUnavailable
-from app.workspace.planning_contract_drafts import DraftBatch, DraftEntry, batch_store, execution_id, item_contexts
+from app.workspace.planning_contract_drafts import DraftBatch, DraftEntry, batch_store, execution_id, item_contexts, revision_base
 from app.workspace.planning_input_documents import planning_capabilities
 
 
@@ -135,7 +135,10 @@ def _outcome(row: DraftEntry, result: dict, match_only: bool) -> DraftEntry:
         kind = result.get("problemKind", "")
         if review:
             kind = "gap" if review["problems"]["gaps"] else "clarify"
-        return DraftEntry(**values, status="question", question=result["question"], problemKind=kind,
+            if review["problems"].get("conflict"):
+                kind = "conflict"
+        return DraftEntry(**values, status="question", questionId="" if review else uuid4().hex,
+                          question=result["question"], problemKind=kind,
                           review=review, proposal=result.get("proposal"), changes=result.get("changes", []))
     if not source:
         raise ValueError("未匹配到可用资源。")
@@ -200,6 +203,9 @@ def _process(state: dict, request, config: dict, token: str) -> dict:
             drafts = _compatible_drafts(state["technical_planning_inputs"].get("contracts", {}), drafts)
         result = _generate(state, config, request, row, match_only, drafts)
         entry = _outcome(row, result, match_only)
+        if not match_only:
+            entry.revisionBase = revision_base(state, name)
+            entry.replaceSource = bool(getattr(request, "replaceSource", False))
     except SourceUnavailable as exc:
         result = {"source": _source(row.source), "question": str(exc)}
         entry = _outcome(row, result, match_only)
@@ -254,6 +260,17 @@ def batch_action(state: dict, request, config: dict) -> tuple[dict, str]:
     if request.action == "readBatch":
         with batch_store(state) as batch:
             return {"batch": batch.view()}, "已读取接口草稿和批次进度。"
+    if request.action == "cancelQuestion":
+        # 仅撤销用户看到的这一轮澄清，不影响同名接口的新问题、已确认契约或同批其他行。
+        with batch_store(state, write=True) as batch:
+            row = _check_turn(batch, request)
+            if row.status != "question" or row.execution or row.question_key() != request.questionId:
+                raise ValueError("澄清已变化，请刷新后重试。")
+            batch.remove({request.target})
+            batch.order = [name for name in batch.order if name != request.target]
+            if not batch.order:
+                batch.batchId = ""
+            return {"batch": batch.view()}, "已取消本轮澄清。"
     if request.action == "discardRevision":
         with batch_store(state, write=True) as batch:
             row = _check_turn(batch, request)

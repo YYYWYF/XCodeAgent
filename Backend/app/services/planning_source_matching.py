@@ -8,11 +8,10 @@ from typing import Literal
 from pydantic import Field, TypeAdapter, ValidationError
 
 from app.services.data_sources import public_catalog
-from app.services.planning_composition import suggest_rules
 from app.services.planning_contracts import preview
 from app.services.planning_tables import catalog
 from app.services.technical_planning_inputs import (
-    InputModel, Resource, RULE_HEADINGS, SourceUnavailable, check_sources, evidence, planning_operation_path,
+    InputModel, Resource, SourceUnavailable, check_sources, evidence, planning_operation_path,
 )
 from app.workspace.planning_input_documents import planning_capabilities
 
@@ -28,18 +27,9 @@ class _Candidate:
 
 
 class _Selection(InputModel):
-    """资源引用只允许使用当前目录的编号，说明与数据使用规则单独校验。"""
+    """所有来源仅返回已核对的资源编号与推荐理由，字段映射留到开发阶段。"""
 
-    kind: Literal["table", "join", "external"]
-    refs: list[str] = Field(max_length=12)
-    reason: str = Field(default="", max_length=500)
-    usageRules: str = Field(min_length=1, max_length=2000)
-
-
-class _CompositionSelection(InputModel):
-    """选源阶段只确定编排依赖，完整逻辑由独立的编排调用生成。"""
-
-    kind: Literal["compose"]
+    kind: Literal["table", "join", "external", "compose"]
     refs: list[str] = Field(max_length=12)
     reason: str = Field(min_length=1, max_length=500)
 
@@ -50,12 +40,12 @@ class _Question(InputModel):
     question: str = Field(min_length=1, max_length=2000)
 
 
-_ANSWER = TypeAdapter(_Selection | _CompositionSelection | _Question)
+_ANSWER = TypeAdapter(_Selection | _Question)
 
 
 @dataclass(frozen=True)
 class _Request:
-    """复用单项编排和预览逻辑，批量生成不接收表结构变更。"""
+    """复用单项选源和预览逻辑，批量生成不接收表结构变更。"""
 
     target: str
     source: dict
@@ -64,20 +54,15 @@ class _Request:
     previous: None = None
 
 
-def _has_rules(source: dict) -> bool:
-    """空模板不算已有的编排规则。"""
-    return any(line.strip() and line.strip() not in RULE_HEADINGS for line in source.get("rules", "").splitlines())
-
-
 def needs_match(source: dict | None) -> bool:
-    """仅补全未选择的资源，保留手选表、具体操作和用户已填写的纯计算规则。"""
+    """仅补全未选择的来源，明确选择业务编排后可在开发时补充依赖。"""
     if not source:
         return True
     if source["kind"] == "table":
         return not source.get("tables")
     if source["kind"] == "external":
         return not source.get("operationId")
-    return not (source.get("tables") or source.get("operations") or _has_rules(source))
+    return False
 
 
 def _terms(text: str) -> set[str]:
@@ -144,7 +129,7 @@ def _candidates(workspace: str, data: dict, source: dict, allowed: set[str],
             for i, entry in enumerate(_shortlist(group, target, purpose, preferred), 1)}
 
 
-def _resolve(answer: _Selection | _CompositionSelection, choices: dict[str, _Candidate], allowed: set[str]) -> dict:
+def _resolve(answer: _Selection, choices: dict[str, _Candidate], allowed: set[str]) -> dict:
     """严格核对编号与来源类型，外部接口只接受单一操作，编排可组合多项。"""
     refs = answer.refs
     if answer.kind not in allowed or len(set(refs)) != len(refs) or any(key not in choices for key in refs):
@@ -213,9 +198,8 @@ def match_source(workspace: str, data: dict, items: list[dict], source: dict | N
     if previous:
         refs = [ref for ref, entry in choices.items() if entry.ref in preferred]
         previous_kind = "join" if previous["kind"] == "table" and len(previous["tables"]) > 1 else previous["kind"]
-        prior = f"原编排逻辑：{previous['rules']}" if previous_kind == "compose" else f"原数据使用规则：{previous['usageRules']}"
         feedback = (f"当前来源类型：{previous_kind}\n当前可用资源编号：{'、'.join(refs) or '无'}"
-                    f"\n{prior}\n用户修改意见：{feedback.strip()}")
+                    f"\n用户修改意见：{feedback.strip()}")
     if not choices and "compose" not in allowed:
         missing = ("请先登记当前业务操作需要的孺牛 API。" if data.get("runiuRequired") else
                    "请先配置可用的外部 API。" if allowed == {"external"} else
@@ -263,15 +247,24 @@ def match_source(workspace: str, data: dict, items: list[dict], source: dict | N
     if unread:
         labels = _resource_copy("、".join(unread), choices)
         return {"source": source, "question": f"未能核对「{labels}」的结构，请检查来源定义后重新推荐。"}
-    # 只有已核对的匹配结果才携带使用规则，候选编号不进入确认清单。
-    if isinstance(answer, _Selection):
-        matched["usageRules"] = _resource_copy(answer.usageRules, choices)
+    # 修改推荐但未更换资源时，保留原有说明给字段映射使用，不让选源模型重写。
+    if previous and previous["kind"] == matched["kind"]:
+        if matched["kind"] == "external":
+            same = all(previous[key] == matched[key] for key in ("sourceId", "directoryId", "operationId"))
+        else:
+            # 资源顺序不影响依赖身份，操作列表已由 Resource 按完整引用排序。
+            same = previous["operations"] == matched["operations"] and {
+                (t["sourceId"], t["table"]) for t in previous["tables"]
+            } == {(t["sourceId"], t["table"]) for t in matched["tables"]}
+        if same:
+            key = "rules" if matched["kind"] == "compose" else "usageRules"
+            matched[key] = previous.get(key, "")
     return {"source": Resource.model_validate(matched).model_dump(), "reason": _resource_copy(answer.reason, choices)}
 
 
 def run_item(state: dict, config: dict, target: str, source: dict | None, *,
              match_only: bool, drafts: dict, feedback: str = "") -> dict:
-    """逐项复用选源、规则和契约能力，追问留给当前接口，未确认草稿仅参与冲突检查。"""
+    """逐项复用选源和契约能力，追问留给当前接口，未确认草稿仅参与冲突检查。"""
     data = {**state["technical_planning_inputs"], **planning_capabilities(config)}
     items = [item for item in data["items"] if item["name"] == target]
     if not items:
@@ -286,7 +279,6 @@ def run_item(state: dict, config: dict, target: str, source: dict | None, *,
         return {"source": choice, "question": "纯前端工程只支持绑定域内的外部 API，请重新选择。"}
     reason = ""
     revising = bool(match_only and feedback.strip() and choice)
-    previous_rules = choice["rules"] if revising and choice else ""
     requires_match = revising or needs_match(choice)
     if requires_match:
         # 只选类型还没有绑定具体资源，自动选源按工程能力比较所有适用来源。
@@ -301,8 +293,8 @@ def run_item(state: dict, config: dict, target: str, source: dict | None, *,
         choice["sourceId"] = ""
     try:
         check_sources(items[:1], [choice], frontend_only=data["frontendOnly"],
-                      backend_source_id=data["backendSourceId"], drafting_rules=True)
-        if match_only and not requires_match and (choice["kind"] != "compose" or _has_rules(choice)):
+                      backend_source_id=data["backendSourceId"])
+        if match_only and not requires_match:
             evidence(state["workspace"], {**data, "items": items[:1], "sources": [choice]})
     except ValueError as exc:
         return {"source": choice, "question": str(exc)}
@@ -312,15 +304,6 @@ def run_item(state: dict, config: dict, target: str, source: dict | None, *,
     scoped = {**state, "technical_planning_inputs": data}
     request = _Request(target, choice, feedback)
     try:
-        if choice["kind"] == "compose" and not _has_rules(choice):
-            # 仅在依赖已选定后起草逻辑。修订时旧正文只供参考，不能跳过生成或确认。
-            if match_only and state.get("report_composition"):
-                state["report_composition"](target)
-            rule_request = _Request(target, {**choice, "rules": previous_rules}, feedback)
-            result = suggest_rules(scoped, rule_request, config)
-            if result.get("question"):
-                return {"source": choice, "question": result["question"]}
-            choice["rules"] = result["rules"]
         if match_only:
             return {"source": choice, **({"reason": reason} if reason else {})}
         return preview(scoped, request, config)

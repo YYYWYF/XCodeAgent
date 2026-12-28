@@ -15,9 +15,6 @@ from app.graph.workflow import route_test_phase_confirmation
 from app.domain.development_artifacts import (
     DevelopmentArtifactProgress, EntityDevelopmentProgress, TestEntryGate,
 )
-from app.graph.nodes.planning import (
-    _entity_source_binding_implementation, entity_source_binding,
-)
 from app.protocols.workflow.projection import (
     _workflow_progress_summary,
     _workflow_summary,
@@ -131,46 +128,6 @@ class WorkflowTestPhaseConfirmationTests(unittest.TestCase):
                 asyncio.run(_source_entity_test_entry(graph, "/workspace", "entity-run")),
                 "",
             )
-
-    def test_final_entity_confirmation_projects_test_button_in_same_conversation(self) -> None:
-        """实体写盘后门禁放行时，原对话以测试确认卡收尾。"""
-
-        state = {
-            "workspace": "/workspace",
-            "selected_entity_id": "product",
-            "pending_project_plan": {"entities": []},
-            "entity_source_binding_submission": {"review_status": "confirmed"},
-            "build_execution_scope": {"type": "data_source", "targetId": "product"},
-        }
-        gate = TestEntryGate(
-            allowed=True, total=1, completed=1, pending=0, inProgress=0,
-            blockers=[], reason=None,
-        )
-        with (
-            patch("app.graph.nodes.planning._pending_entity_design_validation_errors", return_value=[]),
-            patch("app.graph.nodes.planning.apply_entity_source_binding_submission", return_value={"entities": []}),
-            patch("app.graph.nodes.planning._execute_confirmed_entity_database_operations", return_value={"entities": []}),
-            patch("app.graph.nodes.planning.write_project_plan_document", return_value="plan.md"),
-            patch("app.graph.nodes.planning._project_plan_json_path_for_state", return_value="plan.json"),
-            patch("app.graph.nodes.planning.refresh_development_artifacts"),
-            patch("app.graph.nodes.planning.test_entry_gate", return_value=gate),
-            patch("app.graph.nodes.planning._selected_detail_plans", return_value=[]),
-            patch("app.graph.nodes.planning._entity_design_confirmed_payload", return_value={"mode": "entity_source_binding"}),
-        ):
-            result = _entity_source_binding_implementation(state)
-            gate.allowed = False
-            blocked = _entity_source_binding_implementation(state)
-        self.assertEqual(result["status"], "requires_user_input")
-        self.assertEqual(result["clarification"]["mode"], "test_phase_confirmation")
-        self.assertEqual(result["entity_test_entry_id"], "product")
-        self.assertEqual(blocked["status"], "completed")
-        self.assertEqual(blocked["entity_test_entry_id"], "")
-        with patch(
-            "app.graph.nodes.planning._entity_source_binding_implementation",
-            return_value=result.copy(),
-        ):
-            projected = entity_source_binding({"selected_entity_id": "product"})
-        self.assertEqual(projected["phase"], "test_phase_confirmation")
 
     def test_missing_build_summary_is_omitted_from_public_projection(self) -> None:
         """增量状态未携带 Build 摘要时不得投影伪造的空对象。"""
@@ -327,7 +284,7 @@ class WorkflowTestPhaseConfirmationTests(unittest.TestCase):
             blockers=[], reason="完成全部开发产物后可进入测试，当前 0/1。",
         )
 
-        def fake_scope_completion(workspace: str, *, scope: dict[str, Any] | None,
+        def fake_scope_completion(workspace: str, *, build_state: dict[str, Any], scope: dict[str, Any] | None,
                                   run_id: str, thread_id: str) -> Any:
             """模拟兜底登记：本轮目标登记完成后，门禁才变为放行。"""
 

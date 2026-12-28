@@ -344,6 +344,8 @@ def validate_step_confirmation(state: dict[str, Any], step: int, answers: dict[s
         raise ValueError("请从技术规划产物页确认当前步骤。")
     expected_fields = {1: {"step", "configurationChanged"}, 2: {"step", "items"},
                        3: {"step", "sources", "usage"}, 4: {"step"}}[step]
+    if step == 3 and "targets" in confirmation:
+        expected_fields.add("targets")
     if step == 3 and "tableDesigns" in confirmation:
         expected_fields.add("tableDesigns")
     if step == 4 and "contract" in confirmation:
@@ -360,6 +362,8 @@ def validate_step_confirmation(state: dict[str, Any], step: int, answers: dict[s
     if step in {2, 3, 4}:
         from app.services.technical_planning_inputs import advance
         advance(state, step, confirmation)
+    if step == 3 and not state["technical_planning_inputs"]["items"]:
+        check_planning_configuration(ApplicationConfigRepository(state["workspace"]).load(), state, 4)
     if step == 1 or (step == 4 and len(confirmation) == 1):
         check_planning_configuration(ApplicationConfigRepository(state["workspace"]).load(), state, step)
 

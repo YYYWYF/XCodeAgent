@@ -320,15 +320,16 @@ export default function ApiDesignPanel({
           <div>
             <Text strong>接口映射说明</Text>
           </div>
-          <Text type="secondary">可选，用自然语言描述接口整体业务逻辑，例如参数校验、执行顺序、业务分支和返回结果处理。</Text>
+          <Text type="secondary">简述从各数据源获取的字段、匹配条件和业务规则。联查时说明表之间如何关联。</Text>
         </div>
         <Input.TextArea
           autoSize={{ minRows: 3, maxRows: 8 }}
           className="api-design-implementation-description-input"
+          spellCheck={false}
           disabled={disabled}
           maxLength={4000}
           onChange={(event) => setDraft({ ...draft, implementationDescription: event.target.value })}
-          placeholder="请输入该接口的实现思路，例如：先校验查询条件，再执行分页查询并统一处理空结果。"
+          placeholder="例如，从商品表获取名称和编码，按分类编号左连接分类表获取分类名称。关键词模糊匹配名称或编码，状态精确匹配。"
           showCount
           value={draft.implementationDescription || ''}
         />

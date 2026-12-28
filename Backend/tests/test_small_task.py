@@ -88,7 +88,7 @@ class SmallTaskScopeTests(unittest.TestCase):
             }
         )
 
-        self.assertEqual(database["workflowIntent"], "entity_source_binding")
+        self.assertEqual(database["workflowIntent"], "project_planning")
         self.assertEqual(formal["workflowIntent"], "prepare_build_tasks")
         self.assertEqual(formal["reasonCode"], "formal_artifact_change")
         self.assertEqual(command_only["workflowIntent"], "handle_failure")
@@ -206,7 +206,7 @@ class SmallTaskExecutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as workspace:
             skill_file = Path(workspace) / "skill" / "SKILL.md"
             skill_file.parent.mkdir()
-            skill_file.write_text("---\nname: sample\ndescription: test\n---\n", encoding="utf-8")
+            skill_file.write_bytes(b"---\nname: sample\ndescription: test\n---\n")
             backend = ScopedSmallTaskBackend(create_workspace_backend(workspace))
 
             responses = backend.download_files(["/skill/SKILL.md"])

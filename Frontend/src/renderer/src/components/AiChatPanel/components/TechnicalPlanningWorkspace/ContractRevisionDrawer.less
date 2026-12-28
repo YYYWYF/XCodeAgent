@@ -1,0 +1,64 @@
+.planning-contract-drawer.pc-revision {
+  .ant-drawer-header, .ant-drawer-footer {
+    background: var(--wb-canvas);
+    border-color: var(--wb-border);
+  }
+  .ant-drawer-title, .ant-drawer-close { color: var(--wb-text); }
+  .ant-drawer-header-title { flex-direction: row-reverse; }
+  .ant-drawer-close { margin: 0; &:hover { color: var(--wb-accent); } }
+  .ant-drawer-body { padding: 18px; line-height: 1.75; overflow-wrap: anywhere; }
+  .ant-drawer-footer { padding: 14px 18px 18px; border-top: 0; }
+  .pc-revision-target, .pc-revision-agent {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .pc-revision-target {
+    padding: 14px 16px;
+    background: var(--wb-surface-subtle);
+    border: 1px solid var(--wb-border);
+    border-radius: 10px;
+    .anticon { font-size: 18px; color: var(--wb-accent); }
+    strong { font-size: 15px; }
+    small { display: block; color: var(--wb-text-secondary); }
+  }
+  .pc-revision-agent {
+    margin: 20px 0 10px;
+    color: var(--wb-text-secondary);
+    span {
+      border-radius: 50%;
+      background: var(--wb-accent-soft);
+      color: var(--wb-accent);
+      text-align: center;
+      width: 28px;
+      line-height: 28px;
+      font-weight: 600;
+    }
+  }
+  .pc-revision-message {
+    margin-inline-start: auto;
+    width: fit-content;
+    max-width: 90%;
+    border-radius: 12px 12px 2px 12px;
+    background: var(--wb-accent-soft);
+    color: var(--wb-text);
+    padding: 10px 14px;
+    white-space: pre-wrap;
+  }
+  .pc-revision-input {
+    padding: 10px;
+    border: 1px solid var(--wb-border-strong);
+    border-radius: 12px;
+    background: var(--wb-surface);
+    &:focus-within { border-color: var(--wb-accent); box-shadow: 0 0 0 2px var(--wb-accent-soft); }
+    .ant-input {
+      border: 0;
+      box-shadow: none;
+      padding: 2px 4px;
+      resize: none;
+      &::placeholder { color: var(--wb-text-secondary); }
+    }
+    .pc-actions { margin-top: 10px; }
+    small { margin-inline-end: auto; color: var(--wb-text-secondary); }
+  }
+}

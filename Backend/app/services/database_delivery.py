@@ -10,14 +10,13 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.domain.database_delivery import AuthorizationDeliverySchema, DatabaseDeliveries, DeliveredDatabase, DeliveryTable
 from app.domain.managed_database import ManagedDatabaseRegistration
 from app.services.application_config.repository import ApplicationConfigRepository
-from app.services.database_delivery_sql import full_delivery_sql, incremental_delivery_sql
+from app.services.database_delivery_sql import full_delivery_sql, incremental_delivery_sql, additional_columns_sql
 from app.services.authorization_bootstrap import authorization_bootstrap_enabled
 from app.services.authorization_manifest import SYSTEM_RESOURCE_KEY
 from app.services.authorization_table_projection import compile_authorization_tables
 from app.services.authorization_workspace_projector import RUNTIME, read_record, verify_projection
 from app.services.builtin_authorization_state import builtin_binding, schema_ready
-from app.services.entity_ddl import require_confirmed_entity_ddl
-from app.services.entity_table_binding import bind_plan_entity_tables
+from app.services.application_tables import current_tables
 from app.services.git_branch import validate_branch_name
 from app.workspace.endpoint_design_documents import technical_plan_path
 
@@ -34,8 +33,8 @@ def _safe_path(root: Path, *parts: str) -> Path:
     for path in (target, *target.parents):
         if path == root:
             break
-        if path.is_symlink():
-            raise ValueError("数据库交付路径不能使用软链接。")
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            raise ValueError("数据库交付路径不能使用软链接或目录联接。")
     return target
 
 
@@ -111,24 +110,14 @@ def _write_files(contents: dict[Path, bytes]) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def _current_tables(root: Path, application: dict, plan: dict) -> list[DeliveryTable]:
-    """从当前规划版本读取各实体的正式 SQL，不读取 SaaS 或真实数据库。"""
-
-    if not isinstance(plan, dict) or plan.get("artifact_type") != "technical-plan" \
-            or plan.get("confirmation_status") != "confirmed":
+def _current_tables(root: Path, application: dict, plan: dict) -> tuple[list[DeliveryTable], list[dict]]:
+    """交付已确认的完整建表语句，复用表不会被反向生成。"""
+    if plan.get("artifact_type") != "technical-plan" or plan.get("confirmation_status") != "confirmed":
         raise ValueError("请先确认当前技术规划，再交付数据库脚本。")
-    entities = plan.get("entities")
-    if not isinstance(entities, list) or any(not isinstance(entity, dict) for entity in entities):
-        raise ValueError("数据库交付需要完整的当前实体清单。")
-    if bind_plan_entity_tables(plan, application).get("entities") != entities:
-        raise ValueError("实体尚未固定完整表名，请重新确认技术规划。")
-    tables = []
-    for entity in entities:
-        ddl = require_confirmed_entity_ddl(root, entity)
-        tables.append(DeliveryTable(name=ddl.table_name, sql=ddl.sql))
-    if len({table.name for table in tables}) != len(tables):
-        raise ValueError("当前实体包含重复表名，不能生成交付脚本。")
-    return sorted(tables, key=lambda table: table.name)
+    records, _ = current_tables(root, application, plan)
+    creates = [DeliveryTable(name=name, sql=record["sql"]) for name, record in sorted(records.items())
+               if record["operation"] == "create"]
+    return creates, [record for _, record in sorted(records.items()) if record["operation"] == "alter"]
 
 
 def _current_authorization_schema(root: Path, application: dict, plan: dict,
@@ -147,7 +136,7 @@ def _current_authorization_schema(root: Path, application: dict, plan: dict,
     schema = AuthorizationDeliverySchema(tableNames=compiled["tables"], sqls=compiled["sqls"],
                                         ddlFingerprint=compiled["ddlFingerprint"])
     if set(schema.tableNames) & {table.name for table in tables}:
-        raise ValueError("权限表与业务实体存在物理表名冲突，不能交付。")
+        raise ValueError("权限表与业务表存在物理表名冲突，不能交付。")
     verify_projection(root, binding["datasourceKey"])
     return schema
 
@@ -200,8 +189,10 @@ def export_database_scripts(workspace: str | Path) -> list[str]:
         original_plan = plan_path.read_bytes()
         from app.workspace.technical_plan_documents import read_technical
         plan = read_technical(plan_path, index_bytes=original_plan).plan
-        tables = _current_tables(root, application, plan)
+        tables, additions = _current_tables(root, application, plan)
         authorization_schema = _current_authorization_schema(root, application, plan, tables)
+        if authorization_schema and set(authorization_schema.tableNames) & {p["table"] for p in additions}:
+            raise ValueError("存量表变更与权限表冲突。")
         history_path = _safe_path(root, str(WORKSPACE_ARTIFACT_DIR), _HISTORY_NAME)
         original_history = history_path.read_bytes() if history_path.exists() else None
         history = DatabaseDeliveries.model_validate_json(original_history) if original_history is not None else DatabaseDeliveries()
@@ -215,9 +206,9 @@ def export_database_scripts(workspace: str | Path) -> list[str]:
         if existing is not None:
             _verify_files(root, existing)
             if existing != history.versions[-1]:
-                if tables == existing.tables and authorization_schema == existing.authorizationSchema:
+                if tables == existing.tables and additions == existing.additions and authorization_schema == existing.authorizationSchema:
                     _verify_authorization_readiness(root, application, authorization_schema, [existing])
-                    return [str((directory / name).relative_to(root)) for name in ("create.sql", "alter.sql")]
+                    return [(directory / name).relative_to(root).as_posix() for name in ("create.sql", "alter.sql")]
                 raise ValueError("不能覆盖后续版本已依赖的旧版脚本，请在新版本中交付变更。")
             previous = history.versions[-2] if len(history.versions) > 1 else None
         else:
@@ -229,10 +220,11 @@ def export_database_scripts(workspace: str | Path) -> list[str]:
             raise ValueError("同版权限 DDL 已变化或权限已关闭，需要明确迁移，未覆盖脚本。")
         create = full_delivery_sql(tables, authorization_schema)
         alter = incremental_delivery_sql(previous, tables, authorization_schema)
+        alter += additional_columns_sql(previous, additions)
         _verify_authorization_readiness(root, application, authorization_schema,
                                         [version for version in (existing, previous) if version is not None])
         version = DeliveredDatabase(branchName=branch, baseBranchName=previous.branchName if previous else None,
-                                    datasourceKey=binding.datasource_key, tables=tables,
+                                    datasourceKey=binding.datasource_key, tables=tables, additions=additions,
                                     authorizationSchema=authorization_schema,
                                     createHash=_digest(create.encode("utf-8")), alterHash=_digest(alter.encode("utf-8")))
         if existing is not None:
@@ -246,9 +238,9 @@ def export_database_scripts(workspace: str | Path) -> list[str]:
             raise ValueError("当前版本目录已有未登记的脚本，未覆盖用户文件。")
         if application_path.read_bytes() != original_application or plan_path.read_bytes() != original_plan \
                 or (history_path.read_bytes() if history_path.exists() else None) != original_history:
-            raise ValueError("交付期间应用配置、实体设计或基线发生变化，请重新交付。")
-        if _current_tables(root, application, plan) != tables:
-            raise ValueError("交付期间已确认的实体 DDL 发生变化，请重新交付。")
+            raise ValueError("交付期间应用配置、表设计或基线发生变化，请重新交付。")
+        if _current_tables(root, application, plan) != (tables, additions):
+            raise ValueError("交付期间已确认的业务表 DDL 发生变化，请重新交付。")
         if authorization_schema is not None:
             # SQL、受管文件或初始化状态在准备期间改变时，不能提交过期核验结果。
             if _current_authorization_schema(root, application, plan, tables) != authorization_schema:
@@ -257,4 +249,4 @@ def export_database_scripts(workspace: str | Path) -> list[str]:
                                             [item for item in (existing, previous) if item is not None])
         files[history_path] = (history.model_dump_json(indent=2) + "\n").encode("utf-8")
         _write_files(files)
-        return [str(path.relative_to(root)) for path in files if path != history_path]
+        return [path.relative_to(root).as_posix() for path in files if path != history_path]

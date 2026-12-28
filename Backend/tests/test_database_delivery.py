@@ -7,13 +7,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.domain.entity_tables import EntityTableRequest
 from app.graph.nodes.lifecycle import finalize_project
 from app.services.database_delivery import export_database_scripts
 from app.services.database_delivery_sql import full_delivery_sql, full_schema_sql, incremental_delivery_sql, incremental_schema_sql
 from app.domain.database_delivery import DatabaseDeliveries
-from app.services.entity_tables import prepare_entity_table
-from tests.entity_ddl_fixture import save_fixture_ddl
+from app.services.application_tables import read_registry
+from tests.application_tables_fixture import save_fixture_ddl, write_plan
 
 
 class DatabaseDeliveryTests(unittest.TestCase):
@@ -45,7 +44,7 @@ class DatabaseDeliveryTests(unittest.TestCase):
         """写入本次明确确认的配置和结构，不修改远端或任何真实工作区。"""
 
         (self.root / ".devagentstudio/application.json").write_text(json.dumps(self.application), encoding="utf-8")
-        (self.root / ".devagentstudio/plans/technical-plan.json").write_text(json.dumps(self.plan), encoding="utf-8")
+        write_plan(self.root, self.application, self.plan)
         if self.plan["confirmation_status"] != "confirmed":
             return
         types = {"decimal": "DECIMAL(16,2)", "text": "VARCHAR(128)", "number": "INT",
@@ -81,8 +80,7 @@ class DatabaseDeliveryTests(unittest.TestCase):
             {"name": "code", "label": "订单编码（唯一标识）", "type": "text", "required": True})
         self.write_inputs()
         paths = export_database_scripts(self.root)
-        expected = prepare_entity_table(EntityTableRequest(
-            action="prepare", workspaceRoot=str(self.root), entityId="Order"))
+        expected = read_registry(self.root)["tables"]["12ab34cd56ef_order"]
         self.assertEqual(paths, ["backend/db/v1_0/create.sql", "backend/db/v1_0/alter.sql"])
         self.assertEqual(self.script("v1_0", "create.sql").read_text(), expected["sql"] + "\n")
         self.assertEqual(self.script("v1_0", "alter.sql").read_bytes(), b"")
@@ -249,7 +247,11 @@ class DatabaseDeliveryTests(unittest.TestCase):
         """即使目录仍在工作区内，也不通过软链改写其他目录中的用户文件。"""
 
         (self.root / "elsewhere").mkdir()
-        (self.root / "backend/db").symlink_to(self.root / "elsewhere", target_is_directory=True)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(self.root / "elsewhere"), str(self.root / "backend/db"))
+        else:
+            (self.root / "backend/db").symlink_to(self.root / "elsewhere", target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "软链接"):
             export_database_scripts(self.root)
         self.assertEqual(list((self.root / "elsewhere").iterdir()), [])

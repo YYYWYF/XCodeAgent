@@ -72,8 +72,8 @@ def small_task_preflight(task: dict[str, Any]) -> dict[str, str]:
     ):
         return {
             "reasonCode": "database_change",
-            "reason": "数据库结构、迁移或 DDL 变更必须由实体设计确认或专门数据库流程处理。",
-            "workflowIntent": "entity_source_binding",
+            "reason": "数据库结构变更请返回契约设计，业务编排可在接口配置中按需建表。",
+            "workflowIntent": "project_planning",
         }
     if not paths or any(_is_placeholder_path(path) for path in paths):
         return {
@@ -102,7 +102,6 @@ def workflow_target_for_small_task(escalation: dict[str, Any]) -> str:
         or ""
     ).strip()
     if requested in {
-        "entity_source_binding",
         "project_planning",
         "inspect_workspace",
         "prepare_build_tasks",
@@ -113,7 +112,7 @@ def workflow_target_for_small_task(escalation: dict[str, Any]) -> str:
         escalation.get("reasonCode") or escalation.get("reason_code") or ""
     ).strip()
     if reason_code in {"database_change", "migration", "ddl_change"}:
-        return "entity_source_binding"
+        return "project_planning"
     if reason_code in {
         "formal_artifact_change",
         "new_page",

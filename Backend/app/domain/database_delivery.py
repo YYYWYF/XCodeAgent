@@ -56,6 +56,7 @@ class DeliveredDatabase(BaseModel):
     baseBranchName: str | None
     datasourceKey: str = Field(pattern=r"^[0-9a-f]{12}$")
     tables: list[DeliveryTable]
+    additions: list[dict] = Field(default_factory=list)
     authorizationSchema: AuthorizationDeliverySchema | None = None
     createHash: str = Field(pattern=r"^[0-9a-f]{64}$")
     alterHash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -76,6 +77,13 @@ class DatabaseDeliveries(BaseModel):
         previous = None
         for version in self.versions:
             names = [table.name for table in version.tables]
+            # 存量表只保存明确批准的新增列，禁止补造初始建表结构。
+            for plan in version.additions:
+                from app.services.application_tables import validate_table
+                if plan.get("operation") != "alter":
+                    raise ValueError("存量表交付只能包含追加列。")
+                validate_table(plan.get("table"), plan, {"key": version.datasourceKey})
+                names.append(plan["table"])
             if version.authorizationSchema is not None:
                 if version.authorizationSchema.tableNames != list(table_mapping(version.datasourceKey).values()):
                     raise ValueError("权限交付快照与版本数据库前缀不一致。")

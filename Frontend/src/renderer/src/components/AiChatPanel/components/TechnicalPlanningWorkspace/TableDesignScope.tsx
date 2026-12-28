@@ -59,7 +59,7 @@ export function TableDesignScope({ item, inputs, selectedTables, covered, disabl
             {name}
           </Checkbox>
           {info.shared ? <Tag>共用表</Tag> : info.samePage ? <Tag>同页</Tag> : null}
-          {Object.prototype.hasOwnProperty.call(inputs.contracts || {}, name) && <Tag>契约已确认</Tag>}
+          {Object.prototype.hasOwnProperty.call(inputs.contracts || {}, name) && <Tag>契约已保存</Tag>}
           <details><summary>接口用途</summary>{info.purpose}</details>
         </div>)}
     </div>

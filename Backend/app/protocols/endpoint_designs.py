@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator
 from app.protocols.ag_ui_action_stream import AgUiActionResult, ProgressReporter, build_ag_ui_action_stream
 from app.domain.endpoint_design_assist import ReplaceMappingRequest, RefineRuleRequest, GenerateMappingRequest
 from app.domain.endpoint_design_assist import AssistRequest
+from app.services.endpoint_design_composition_assist import CompositionAssistRequest, suggest_composition
 from app.services.endpoint_design_join_assist import recommend_join_tables
 from app.services.endpoint_design_assist import load_assist_context, replace_mapping, refine_rule, generate_mapping
 from app.domain.endpoint_design_external_assist import ExternalGenerateRequest, ExternalReplaceMappingRequest, ExternalRefineRequest
@@ -33,7 +34,7 @@ from app.services.endpoint_design_detail import (
 
 
 ENDPOINT_DESIGNS_EVENT_NAME = "endpoint-designs"
-_ASSIST_ACTIONS = {"recommend_join_tables", "generate_mapping", "refine_rule", "replace_mapping", "generate_mock_data", "apply_mock_data"}
+_ASSIST_ACTIONS = {"generate_composition", "recommend_join_tables", "generate_mapping", "refine_rule", "replace_mapping", "generate_mock_data", "apply_mock_data"}
 
 
 def endpoint_designs_capabilities() -> dict[str, Any]:
@@ -43,7 +44,7 @@ def endpoint_designs_capabilities() -> dict[str, Any]:
         "name": "endpoint-designs",
         "endpoint": "/endpoint-designs/run",
         "transport": "ag-ui-sse",
-        "actions": ["recommend_join_tables", "get", "prepare", "save", "save_draft", "discard_draft", "generate_mapping", "refine_rule", "replace_mapping", "generate_mock_data", "apply_mock_data"],
+        "actions": ["generate_composition", "recommend_join_tables", "get", "prepare", "save", "save_draft", "discard_draft", "generate_mapping", "refine_rule", "replace_mapping", "generate_mock_data", "apply_mock_data"],
         "customEventName": ENDPOINT_DESIGNS_EVENT_NAME,
         "stateSnapshotKey": "endpointDesigns",
         "workflowIndependent": True,
@@ -104,6 +105,11 @@ def build_endpoint_designs_ag_ui_stream(
             thread_id = str(payload.get("threadId") or "")
             # 来源决定严格请求模型，未知来源仍由数据库模型拒绝，不能混用生成结果。
             source_type = values["selection"].get("sourceType") if isinstance(values.get("selection"), dict) else None
+            if action == "generate_composition":
+                request = CompositionAssistRequest.model_validate(values)
+                suggestion = await asyncio.to_thread(suggest_composition, request)
+                message = "请补充编排信息。" if suggestion.get("question") else "编排建议已生成，请在字段映射中核对。"
+                return AgUiActionResult(data={"action": action, "compositionSuggestion": suggestion}, message=message)
             if action == "recommend_join_tables":
                 request = AssistRequest.model_validate(values)
                 context = await asyncio.to_thread(load_assist_context, request)

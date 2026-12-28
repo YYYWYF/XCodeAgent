@@ -5,6 +5,7 @@ from copy import deepcopy
 from hashlib import sha256
 
 from app.agents.main.technical_plan_line_errors import RowIssue, TableIssue
+from app.agents.main.planning_requirement_contract import REQUIREMENT_RULES, related_fields, requirement_context
 from app.services.frontend_only_contract_rules import (
     default_frontend_base_path,
     expected_external_spec,
@@ -14,9 +15,11 @@ from app.services.runiu_endpoint import RUNIU_API_BASE_PATH, RUNIU_FAILURE_CODE,
 
 
 RUNIU_RESPONSE_NOTE = f"响应使用统一格式 returnCode、errorMsg、body。成功为 {RUNIU_SUCCESS_CODE}，失败为 {RUNIU_FAILURE_CODE}，body 固定为 null。"
-from app.services.planning_composition import COMPOSITION_FIELD_RULES, composition_resources
+from app.services.planning_inventory_revision import contract_basis
+from app.services.planning_composition import composition_resources
 from app.services.planning_contract_questions import (
     MARKER,
+    Conflict,
     check_inferred,
     is_error_definition_only_problems,
     read_problems,
@@ -25,15 +28,20 @@ from app.services.planning_contract_questions import (
 from app.services.technical_planning_inputs import Resource, check_sources, evidence
 
 
-def fingerprint(items: list, source: dict, resources: list) -> str:
+def fingerprint(items: list, source: dict, resources: list, *, state: dict | None = None,
+                basis: str | None = None) -> str:
     """绑定用途、所属页面和真实结构，不受同表被其他接口使用的影响。"""
-    # 未使用的编排字段不参与其他来源的指纹。
-    if source.get("kind") != "compose":
-        source = {key: value for key, value in source.items() if key not in {"rules", "operations"}}
+    # 取数说明与详细编排仅在开发时使用，修改说明不改变对外契约的依据。
+    source = {key: value for key, value in source.items()
+              if key not in {"rules", "usageRules"} and (key != "operations" or source["kind"] == "compose")}
     selected = [{k: v for k, v in r.items() if k != "apis"} for r in resources]
     # 共享的外部接口可能被其他行先引用，汇总时按内容排序保持单接口指纹稳定。
     selected.sort(key=lambda r: (r.get("sourceId", ""), r.get("table", ""), json.dumps(r, sort_keys=True)))
-    return sha256(json.dumps([items, source, selected], sort_keys=True).encode()).hexdigest()
+    # 清单分组排序不改变共享接口的业务内容。运行时始终取已确认需求，离线读取沿用清单依据。
+    ordered = sorted(items, key=lambda row: row["pageId"])
+    business = contract_basis(state, ordered) if state is not None else basis or contract_basis({}, ordered)
+    inputs = [ordered, source, selected, business]
+    return sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 def validate_group(group: dict, name: str, login: bool, *, expected_external: dict | None = None) -> dict:
@@ -117,7 +125,7 @@ def merge_groups(contracts: dict) -> list:
     return list(groups.values())
 
 
-def scope(data: dict, name: str, source: dict, workspace: str, *, frontend_only: bool = False) -> tuple:
+def scope(data: dict, name: str, source: dict, workspace: str, *, frontend_only: bool = False, state: dict | None = None) -> tuple:
     """只读取当前接口的来源，不传入其他接口的表结构。"""
     items = [i for i in data["items"] if i["name"] == name]
     if not items:
@@ -132,7 +140,8 @@ def scope(data: dict, name: str, source: dict, workspace: str, *, frontend_only:
         "items": items[:1], "sources": [source], "builtin": data.get("builtin"), "frontendOnly": frontend_only,
         "tablePlans": data.get("tablePlans", []),
     })
-    return items, resources, fingerprint(items, source, resources)
+    basis = data.get("inventoryBasis", {}).get("contracts", {}).get(name)
+    return items, resources, fingerprint(items, source, resources, state=state, basis=basis)
 
 
 def parse_contract_markdown(
@@ -240,12 +249,10 @@ def confirmed_login(items: list[dict], login_enabled: bool) -> bool:
 def source_instructions(source: dict) -> str:
     """按来源限定字段证据与允许的派生方式。"""
     if source["kind"] == "compose":
-        return COMPOSITION_FIELD_RULES + """
-
-## 编排边界
-- 以本次编排规则和接口用途推导调用方输入、可见结果、必填、可空和错误码。区分零值、空值、空列表和失败分支。
-- 仅暴露对外结果，隐藏中间字段。允许有依据的计算和聚合，未选资源时可依据规则定义契约。
-- 规则与用途、所选结构或补充意见冲突时，指出具体冲突并追问。"""
+        return """## 业务编排的契约边界
+- 根据接口用途、页面需求和已选资源定义调用方的请求与响应字段。核对必需数据和操作能力，允许有业务依据的计算与聚合。
+- 直接读取或透传时沿用来源业务词和建议名。例如 product_code 对应 productCode，下拉选项的 code、name 禁止改为 value、label。仅明确指定别名、同名不同义或派生字段按业务含义命名。
+- 不设计或追问调用顺序、字段传递、合并步骤、连接方式、异常补偿等编排细节。仅缺少实现规则时直接生成契约。"""
     if source["kind"] == "table":
         return """## 数据表约束
 - 按实际列选取业务字段，表设计说明仅补充业务关系。单条记录沿用真实唯一键和类型，不虚构 id。
@@ -347,15 +354,22 @@ def preview(state: dict, request, config: dict) -> dict:
     source, data, changes, question = prepare_source(state, request, source, frontend_only)
     if question:
         return {"question": question, "source": source, "problemKind": "unmatched"}
-    items, resources, stamp = scope(data, request.target, source, state["workspace"], frontend_only=frontend_only)
+    items, resources, stamp = scope(data, request.target, source, state["workspace"], frontend_only=frontend_only, state=state)
+    requirements = requirement_context(state, items)
+    # 问题与正式需求和原契约绑定，跨版本回答不能复用。物理资源核验仍沿用契约指纹。
+    original = data.get("contracts", {}).get(request.target, {})
+    review_stamp = sha256(json.dumps([stamp, requirements, original], sort_keys=True).encode()).hexdigest()
     review = state.get("contract_review")
     history, inferred = "", set()
     if review and request.decisions is not None:
-        if review.stamp != stamp:
+        if review.stamp != review_stamp:
             raise ValueError("需求或来源结构已变化，请重新分析后回答。")
         history, inferred = review.resolve(request.decisions, frontend_only)
-    elif review and review.stamp == stamp:
+    elif review and review.stamp == review_stamp:
         raise ValueError("来源结构未变化，请先处理当前问题再生成契约。")
+    feedback = request.feedback
+    if review and request.decisions is not None:
+        feedback = request.decisions.note if review.problems.conflict else review.feedback
     expected_external = expected_external_spec(resources, source, frontend_only=frontend_only)
     login = bool(config["auth"]["enable"])
     requires_login = confirmed_login(items, login)
@@ -369,29 +383,35 @@ def preview(state: dict, request, config: dict) -> dict:
                              for e in g["endpoints"]]}
                  for g in existing_groups]
     context = {
-        "target": request.target, "kind": source["kind"], "items": items, "usageRules": source["usageRules"],
-        "pages": data.get("pages", []),
-        "resources": composition_resources(resources), "directory": directory, "feedback": request.feedback,
+        "target": request.target, "kind": source["kind"], "items": items,
+        "pages": data.get("pages", []), "inventory": data["items"],
+        "resources": composition_resources(resources), "directory": directory, "feedback": feedback, "requirements": requirements,
         "history": history, "inferred": inferred,
         "requiresLogin": requires_login,
         "authorization": _endpoint_authorization_context(
             state, items, authorization_enabled=authorization_enabled,
         ),
     }
-    if source["kind"] == "compose":
-        context["rules"] = source["rules"]
+    # 未选资源的纯计算或后续补充依赖场景，仍可按需求确定接口字段。
+    requirements_only = source["kind"] == "compose" and not (source["tables"] or source["operations"])
+    if requirements_only:
+        context.update(requirementsOnly=True, relatedFields=related_fields(data, items))
     if source["kind"] == "table":
         selected = {(t["sourceId"], t["table"]) for t in source["tables"]}
         context["tableDesigns"] = [{"table": p["table"], "description": p["description"]}
                                    for p in data.get("tablePlans", []) if (p["sourceId"], p["table"]) in selected]
-    if request.previous:
-        context["previous"] = {k: v for k, v in request.previous.items() if k != "entity_ids"}
+    if previous := original.get("group") or request.previous:
+        context["previous"] = {k: v for k, v in previous.items() if k != "entity_ids"}
     if frontend_only and expected_external is None:
         raise ValueError("所选外部 API 缺少方法或路径，请补充接口定义。")
     runiu = next((row for row in resources if row.get("runiuRelatedKey")), None) if source["kind"] == "external" else None
     if required and not runiu:
         return {"source": source, "question": "当前操作需要联动孺牛，请选择已登记的孺牛 API。"}
-    rules = "" if frontend_only else source_instructions(source)
+    if requirements_only:
+        rules, review_rules = REQUIREMENT_RULES, ""
+    else:
+        rules = "" if frontend_only else source_instructions(source)
+        review_rules = review_prompt(frontend_only)
     page_slug = ""
     if runiu:
         page_id = items[0]["pageId"]
@@ -409,13 +429,17 @@ def preview(state: dict, request, config: dict) -> dict:
                   "仅生成请求和接口身份，响应体和错误码两列留空，不输出错误码章节。"
                   "此规则优先于通用写操作响应规则。"
                   "工单由模板持久化，禁止创建实体、改写流程 Key 或虚构字段。")
-    prompt = contract_prompt(context, rules,
-                             review_prompt(frontend_only), frontend_only=frontend_only)
+    prompt = contract_prompt(context, rules, review_rules, frontend_only=frontend_only)
 
     def check(raw: str, retry: bool) -> dict:
         """只重新编译本接口，沿用同一批已确认来源、授权和其他接口。"""
         raw = raw.strip()
-        problems = read_problems(raw, stamp, request.feedback, history, inferred)
+        problems = read_problems(raw, review_stamp, feedback, history, inferred)
+        # 延后配置没有物理来源可补，要求模型重新按业务需求生成，避免误导用户去选表或授权推断。
+        if requirements_only and problems and (
+                problems["review"]["problems"].get("gaps")
+                or (problems["review"]["problems"].get("conflict") or {}).get("kind") == "source"):
+            raise ValueError("开发时配置无需核对来源，请直接根据业务需求定义字段，仅通过 questions 澄清业务歧义。")
         # 纯前端缺少错误码的原有补发与格式纠错共用一次机会。
         if not retry and frontend_only and is_error_definition_only_problems(problems):
             raise ValueError(
@@ -423,6 +447,11 @@ def preview(state: dict, request, config: dict) -> dict:
                 "请忽略上述缺少错误信息的缺口，直接按上游真实成功结构输出完整 Markdown 契约，接口表「错误码」列留空。"
             )
         if problems:
+            detail = problems["review"]["problems"]
+            if detail.get("conflict"):
+                conflict = Conflict.model_validate(detail["conflict"])
+                conflict.check_inventory(data)
+                detail["conflict"] = conflict.model_dump()
             if changes:
                 problems.update(proposal=request.proposal, changes=changes)
             return {"source": source, **problems}
@@ -514,7 +543,8 @@ def confirm_one(state: dict, data: dict, answer: dict) -> dict:
     return apply_contracts(state, data, {payload.target: {"source": selected, "contract": payload.contract}}, payload.usage)
 
 
-def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only: bool = False) -> list:
+def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only: bool = False,
+                     state: dict | None = None) -> list:
     """按本次选中的清单核对正文和真实结构，再与已有契约一起校验路由和类型。"""
     records = data.get("contracts", {})
     for name in dict.fromkeys(i["name"] for i in data["items"]):
@@ -523,10 +553,11 @@ def verify_contracts(data: dict, resources: list, *, login: bool, frontend_only:
         if frontend_only and (not isinstance(source, dict) or source.get("kind") != "external"):
             raise ValueError(f"纯前端模式仅支持外部 API，「{name}」请返回数据来源重新选择。")
         scoped_resources = [r for r in resources if name in r["apis"]]
-        stamp = fingerprint(items, source, scoped_resources)
+        basis = data.get("inventoryBasis", {}).get("contracts", {}).get(name)
+        stamp = fingerprint(items, source, scoped_resources, state=state, basis=basis)
         record = records.get(name, {})
         if record.get("fingerprint") != stamp:
-            raise ValueError(f"「{name}」尚未确认或来源、规则与需求发生变化，请重新生成契约。")
+            raise ValueError(f"「{name}」尚未确认或来源、需求发生变化，请重新生成契约。")
         expected_external = expected_external_spec(scoped_resources, source, frontend_only=frontend_only)
         if frontend_only and expected_external is None:
             raise ValueError(f"「{name}」所选外部 API 缺少方法或路径，请补充接口定义。")

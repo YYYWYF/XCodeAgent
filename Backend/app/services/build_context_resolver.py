@@ -220,7 +220,6 @@ def _page_context(
     if frontend_only:
         # 纯前端模式直接消费 TechnicalPlan 的外部 API 契约，不加载后端字段映射与后端 Unit。
         endpoint_designs: list[dict[str, Any]] = []
-        entity_ids: list[str] = []
         source_types: list[str] = []
         mapping_flows: list[dict[str, Any]] = []
         business_descriptions: list[dict[str, Any]] = []
@@ -231,7 +230,6 @@ def _page_context(
             project_plan,
             endpoint_ids,
         )
-        entity_ids = _technical_plan_entity_ids(project_plan, endpoint_ids)
         source_types = api_design_source_types(endpoint_designs)
         mapping_flows = api_design_mapping_flows(endpoint_designs)
         business_descriptions = api_design_business_descriptions(endpoint_designs)
@@ -257,7 +255,6 @@ def _page_context(
         "direct_endpoint_contracts": endpoint_contracts,
         "endpoint_ids": endpoint_ids,
         "required_endpoint_ids": endpoint_ids,
-        "entity_ids": entity_ids,
         "endpoint_designs": endpoint_designs,
         "mapping_flows": mapping_flows,
         "business_descriptions": business_descriptions,
@@ -322,11 +319,6 @@ def _endpoint_context(
         api_contract_id=contract_id,
     )
     source_types = api_design_source_types(endpoint_designs)
-    entity_ids = _technical_plan_entity_ids(
-        project_plan,
-        [endpoint_id],
-        api_contract_ids=[contract_id],
-    )
     mapping_flows = api_design_mapping_flows(endpoint_designs)
     business_descriptions = api_design_business_descriptions(endpoint_designs)
     required_unit_ids = ["backend:bootstrap", backend_module_unit_id(contract_id)]
@@ -340,7 +332,6 @@ def _endpoint_context(
         "direct_endpoint_contracts": [endpoint],
         "endpoint_ids": [endpoint_id],
         "required_endpoint_ids": [endpoint_id],
-        "entity_ids": entity_ids,
         "endpoint_designs": endpoint_designs,
         "mapping_flows": mapping_flows,
         "business_descriptions": business_descriptions,
@@ -426,40 +417,6 @@ def _endpoint_index(value: Any) -> dict[str, dict[str, Any]]:
             if contract_id:
                 index[f"{contract_id}\0{endpoint_id}"] = indexed_endpoint
     return index
-
-
-def _technical_plan_entity_ids(
-    project_plan: dict[str, Any],
-    endpoint_ids: list[str],
-    *,
-    api_contract_ids: list[str] | None = None,
-) -> list[str]:
-    """从 TechnicalPlan Contract 独立读取业务 Entity ID，不依赖物理来源映射。"""
-
-    target_endpoint_ids = {str(item).strip() for item in endpoint_ids if str(item).strip()}
-    target_contract_ids = {
-        str(item).strip() for item in (api_contract_ids or []) if str(item).strip()
-    }
-    if not target_endpoint_ids:
-        return []
-    result: list[str] = []
-    for contract in _dict_items(project_plan.get("api_contracts")):
-        contract_id = str(contract.get("id") or "")
-        contract_endpoints = {
-            str(endpoint.get("id") or "")
-            for endpoint in _dict_items(contract.get("endpoints"))
-        }
-        if target_contract_ids and contract_id not in target_contract_ids:
-            continue
-        if not (contract_endpoints & target_endpoint_ids):
-            continue
-        for entity_id in contract.get("entity_ids") or []:
-            normalized = str(entity_id).strip()
-            if normalized and normalized not in result:
-                result.append(normalized)
-    return result
-
-
 
 
 def _dict_items(value: Any) -> list[dict[str, Any]]:

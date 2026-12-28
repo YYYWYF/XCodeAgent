@@ -1,4 +1,4 @@
-import { Alert, Button, Spin, Tag, message } from 'antd'
+import { Alert, Button, Spin, message } from 'antd'
 import {
   ApiOutlined, ArrowUpOutlined, CodeOutlined, FileTextOutlined, PlayCircleOutlined,
   RightOutlined, SafetyOutlined, SwapOutlined
@@ -9,7 +9,6 @@ import { cx } from '../../../../utils'
 import { useEndpointArtifactOverview } from '../../hooks/usePageArtifactOverview'
 import { useEndpointDesignDetail } from '../../hooks/useEndpointDesignDetail'
 import type { EndpointRecoveryReporter } from '../../hooks/useEndpointDesignRecovery'
-import { endpointDesignSummary } from '../EndpointDesignResult/endpointDesignResultModel'
 import { authenticationLabel } from '../DocPanel/TechnicalPlanDocPanelData'
 import { WorkbenchChangeBadge, type WorkbenchChangeStatus } from '../ApplicationOutline/WorkbenchChangeBadge'
 import PageDevelopmentFlow from './PageDevelopmentFlow'
@@ -62,8 +61,7 @@ export default function EndpointArtifactOverview({
   const { overview, error, loading, refreshing, reload, checkPrerequisites } = useEndpointArtifactOverview(workspaceRoot, target, refreshKey, catalogLoading)
   const deletion = useDeletionDevelopment({ overview, target, name: overview?.endpoint.name, runtime,
     disabledReason, refreshing, error, reload, refreshOutline: onPrerequisitesChecked, onAction })
-  // 只有开发阶段下钻查看正式契约，其余阶段仍展示原来的映射摘要。
-  const mapping = useEndpointDesignDetail(workspaceRoot,
+  useEndpointDesignDetail(workspaceRoot,
     onModifyContract || changeStatus === 'deleted' || overview?.deletion ? undefined : target, mappingRefreshKey, onRecovery)
   const [showContract, setShowContract] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -89,11 +87,6 @@ export default function EndpointArtifactOverview({
   </div>
   const { endpoint, flow, progress, issues } = overview
   const { contractSummary } = endpoint
-  const detail = mapping.detail
-  const summary = detail ? endpointDesignSummary(detail) : undefined
-  // 编排说明包含完整执行步骤，仅在映射面板展示，概览使用契约摘要。
-  const isComposition = Boolean(detail?.design?.composition)
-  const description = String((!isComposition && detail?.design?.implementationDescription) || endpoint.summary || '接口功能尚未记录。')
   /** 当前操作携带完整接口身份；精确草稿确认在右侧完成，成功前不修改进度。 */
   const act = async (restart = false, unitTestDecision?: 'run' | 'skip', retryFailedTasks = false,
     currentFlow = flow): Promise<boolean> => {
@@ -174,17 +167,12 @@ export default function EndpointArtifactOverview({
         </section>
       ) : <section className={cx('endpoint-artifact-description')} aria-label="API 功能">
         <header className={cx('page-artifact-section-heading')}><h3><FileTextOutlined /> API 功能</h3>
-          {detail && <Tag>{detail.status === 'confirmed' ? '映射已确认' : detail.status === 'stale' ? '映射已失效' : '待设计'}</Tag>}
         </header>
         <div className={cx('endpoint-artifact-description-card')}>
-          <p>{description}</p>
+          <p>{endpoint.summary || '接口功能尚未记录。'}</p>
           <dl>
             <div><dt>API Contract</dt><dd><code>{endpoint.apiContractId}</code></dd></div>
             <div><dt>接口 ID</dt><dd><code>{endpoint.endpointId}</code></dd></div>
-            {isComposition ? <div><dt>数据来源</dt><dd>业务编排</dd></div> : <>
-              <div><dt>数据库操作</dt><dd>{detail ? String(detail.design?.databaseOperation || '无数据库映射') : '尚未读取'}</dd></div>
-              <div><dt>映射数量</dt><dd>{summary ? `请求 ${summary.requestCount} 项 · 返回 ${summary.responseCount} 项` : '尚未读取'}</dd></div>
-            </>}
           </dl>
         </div>
       </section>}

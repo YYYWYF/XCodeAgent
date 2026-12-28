@@ -12,7 +12,6 @@ from app.graph.workflow import (
     route_authorization_bootstrap,
     route_build_result,
     route_development_readiness,
-    route_entity_source_binding,
     route_api_design_readiness,
     route_prepare_build_tasks,
     route_project_planning,
@@ -61,11 +60,9 @@ class WorkflowRoutingTests(unittest.TestCase):
             "api_design_readiness_gate",
         )
 
-    def test_workflow_start_can_resume_from_entity_source_binding(self) -> None:
-        self.assertEqual(
-            route_workflow_start({"resume_from": "entity_source_binding"}),
-            "entity_source_binding",
-        )
+    def test_no_entity_route(self) -> None:
+        """开发工作流停留在接口门禁，不进入实体建表节点。"""
+        self.assertEqual(route_workflow_start({"selected_entity_id": "Order"}), "api_design_readiness_gate")
 
     def test_workflow_start_can_resume_from_project_planning(self) -> None:
         self.assertEqual(
@@ -159,16 +156,6 @@ class WorkflowRoutingTests(unittest.TestCase):
         self.assertEqual(
             route_development_readiness({"status": "completed"}),
             "inspect_workspace",
-        )
-
-    def test_entity_source_binding_always_ends_as_independent_interaction(self) -> None:
-        """实体数据源绑定确认后不自动进入页面/API开发。"""
-
-        self.assertEqual(
-            route_entity_source_binding(
-                {"status": "completed", "selected_entity_id": "product"}
-            ),
-            "await_user_input",
         )
 
     def test_prepare_build_tasks_waits_for_project_plan_confirmation(self) -> None:

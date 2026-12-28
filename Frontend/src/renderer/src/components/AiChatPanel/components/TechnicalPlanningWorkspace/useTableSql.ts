@@ -1,3 +1,4 @@
+import { requestDevelopmentTables, type DevelopmentTableContext } from '../../../../service/developmentTables'
 import { useState } from 'react'
 import { requestTechnicalConfiguration, type SourceChoice, type TablePlan, type TableProposal, type TableRelation } from '../../../../service/technicalPlanningConfiguration'
 
@@ -16,7 +17,7 @@ function orderedTables(plans: TablePlan[], links: TableRelation[]): string[] {
 }
 
 /** 逐表生成 SQL，按原设计顺序回填，让已完成的关联列参与下一次生成。 */
-export function useTableSql(context: Parameters<typeof requestTechnicalConfiguration>[0], target: string,
+export function useTableSql(context: Parameters<typeof requestTechnicalConfiguration>[0] | DevelopmentTableContext, target: string,
   source: SourceChoice, update: (proposal: TableProposal, plans: TablePlan[]) => void) {
   const [progress, setProgress] = useState('')
   const [issues, setIssues] = useState<Record<string, string>>({})
@@ -35,11 +36,13 @@ export function useTableSql(context: Parameters<typeof requestTechnicalConfigura
         setProgress(`正在生成 SQL（${index + 1}/${queue.length}） · ${table}`)
         try {
           const changes = next.map((plan, i) => plan.table === table ? plans[i] : plan)
-          const result = await requestTechnicalConfiguration(context, {
-            action: 'generateTableSql', target, source, table, proposal: { ...base, changes },
+          const action = {
+            action: 'generateTableSql' as const, target, source, table, proposal: { ...base, changes },
             feedback: [feedback, mode === 'retry' && issues[table] && '上次待处理问题：' + issues[table]]
               .filter(Boolean).join('\n').slice(0, 4000)
-          })
+          }
+          const result = 'technicalPlanHash' in context
+            ? await requestDevelopmentTables(context, action) : await requestTechnicalConfiguration(context, action)
           const sql = result.sql
           if (!sql) throw new Error(result.question || '未收到 SQL。')
           next = next.map(plan => plan.table === table ? { ...plan, sql } : plan)

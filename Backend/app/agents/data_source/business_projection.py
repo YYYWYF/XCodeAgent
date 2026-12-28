@@ -2,82 +2,43 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from typing import Any
 
+from app.services.backend_mapping_sources import snapshot_key, source_key, validate_mapping_sources
 from app.services.runiu_endpoint import is_runiu_snapshot, runiu_request, runiu_snapshot
 
 
-def _identity(field: dict[str, Any]) -> tuple[str, ...]:
-    """区分不同表或 Operation，并使用 Endpoint 内唯一的静态来源身份。"""
-
-    source_type = field.get("sourceType")
-    if source_type == "static":
-        return ("static",)
-    if source_type == "database":
-        keys = ("sourceType", "sourceId", "schema", "table")
-    else:
-        keys = ("sourceType", "sourceId", "directoryId", "operationId")
-    return tuple(str(field.get(key) or "") for key in keys)
-
-
-def _source_fields(value: Any) -> list[dict[str, Any]]:
-    """收集绑定和映射中的物理来源，避免只按数据源 ID 合并。"""
-
-    if isinstance(value, dict):
-        own = [value] if value.get("sourceType") in {"database", "external_api"} else []
-        return own + [field for item in value.values() for field in _source_fields(item)]
-    if isinstance(value, list):
-        return [field for item in value for field in _source_fields(item)]
-    return []
-
-
 def _sources(design: dict[str, Any]) -> tuple[dict[str, Any], dict[tuple[str, ...], str]]:
-    """从当前接口内容和来源快照生成 Business 使用的别名表。"""
-
+    """按经过核对的快照顺序分配别名，每张表或每个操作只展开一次。"""
     sources: dict[str, Any] = {}
     aliases: dict[tuple[str, ...], str] = {}
     binding = design.get("sourceBinding") or {}
     if binding.get("sourceType") == "static":
-        # 静态 JSON 隶属接口，正式设计不会为它生成物理来源快照。
-        aliases[_identity(binding)] = "static_1"
+        aliases[source_key(binding)] = "static_1"
         sources["static_1"] = {"sourceType": "static", "data": deepcopy(design["staticData"])}
-    refs = _source_fields({key: value for key, value in design.items() if key not in {"sourceSnapshots", "staticData"}})
-    for snapshot in design.get("sourceSnapshots") or []:
-        details = snapshot.get("details") or {}
-        source_type = snapshot["sourceType"]
-        base = {"sourceType": source_type, "sourceId": snapshot["sourceId"]}
-        if source_type == "external_api":
-            identity = {**base, "directoryId": details.get("directoryId"),
-                        "operationId": (details.get("operation") or {}).get("id")}
-            candidates = [identity]
+    counts = Counter()
+    for snapshot in design.get("sourceSnapshots", ()):
+        details = snapshot["details"]
+        key = snapshot_key(snapshot)
+        kind = key[0]
+        counts[kind] += 1
+        alias = f"{kind}_{counts[kind]}"
+        aliases[key] = alias
+        source = {"sourceType": kind, "sourceId": snapshot["sourceId"]}
+        if snapshot.get("name"):
+            source["name"] = snapshot["name"]
+        if is_runiu_snapshot(snapshot):
+            source.update({"sourceType": "runiu", "operationId": details["operation"]["id"]})
+        elif kind == "external_api":
+            source.update({"directoryId": details["directoryId"],
+                           "connection": deepcopy(details.get("connection") or {}),
+                           "operation": deepcopy(details["operation"])})
         else:
-            candidates = [ref for ref in refs if ref.get("sourceType") == source_type
-                          and ref.get("sourceId") == base["sourceId"] and ref.get("table")
-                          and (not details.get("table") or ref["table"] == details["table"])
-                          and ("schema" not in details or ref.get("schema", "") == details["schema"])]
-            if not candidates:
-                candidates = [{**base, "schema": details.get("schema"), "table": details.get("table")}]
-        for candidate in candidates:
-            key = _identity(candidate)
-            if key in aliases:
-                continue
-            number = 1 + sum(alias.startswith(f"{source_type}_") for alias in sources)
-            alias = f"{source_type}_{number}"
-            aliases[key] = alias
-            source = {**base, **({"name": snapshot["name"]} if snapshot.get("name") else {})}
-            if is_runiu_snapshot(snapshot):
-                source.update({"sourceType": "runiu", "operationId": identity["operationId"]})
-            elif source_type == "external_api":
-                source.update({"directoryId": details.get("directoryId"),
-                               "connection": deepcopy(details.get("connection") or {}),
-                               "operation": deepcopy(details.get("operation") or {})})
-            else:
-                table = candidate.get("table")
-                columns = (details.get("schemas") or {}).get(table, details.get("columns") or [])
-                source.update({"schema": candidate.get("schema", ""), "table": table,
-                               "columns": _columns(columns)})
-            sources[alias] = source
+            source.update({"schema": details["schema"], "table": details["table"],
+                           "columns": _columns(details.get("columns") or [])})
+        sources[alias] = source
     return sources, aliases
 
 
@@ -104,19 +65,8 @@ def _request(field: dict[str, Any]) -> str:
 
 
 def _source_ref(field: dict[str, Any], aliases: dict[tuple[str, ...], str]) -> str:
-    """把来源字段转换为别名引用；static 字段直读端点 staticData，不走外部别名。
-
-    `sourceType == "static"` 的字段是接口自身持有的静态数据（`endpointContract.staticData`），
-    不属于任何外部数据源——`_source_fields` 不收集它们（见 L23），aliases 里自然
-    没有它们的 key。如果沿用 aliases 查询会抛 KeyError（实测报错
-    `KeyError: ('static', '', '', '')`）。这里给 static 字段一个稳定的
-    `static:<path>` 形式引用，调用方据此到 staticData 取值；其他 sourceType
-    维持原别名查询，未解析来源在模型执行前明确失败。
-    """
-
-    if field.get("sourceType") == "static":
-        return f"static:{field.get('path', '')}"
-    alias = aliases[_identity(field)]
+    """直接映射和组合依赖都使用同一来源别名，根数组保留紧邻别名的 []。"""
+    alias = aliases[source_key(field)]
     if field["sourceType"] == "static":
         path = field["path"]
         return f"{alias}{path}" if path.startswith("[]") else f"{alias}.{path}"
@@ -125,13 +75,15 @@ def _source_ref(field: dict[str, Any], aliases: dict[tuple[str, ...], str]) -> s
 
 
 def _business(rule: dict[str, Any], aliases: dict[tuple[str, ...], str]) -> dict[str, Any]:
-    """保留业务说明、请求和来源依赖，暂不投影未实现的内置上下文。"""
+    """保留规则声明的依赖，只传递内置字段名称，不读取或注入运行时值。"""
 
     dependencies = {}
     if rule.get("sourceFields"):
         dependencies["sources"] = [_source_ref(item, aliases) for item in rule["sourceFields"]]
     if rule.get("endpointFields"):
         dependencies["requests"] = [_request(item) for item in rule["endpointFields"]]
+    if rule.get("builtinFields"):
+        dependencies["builtins"] = list(rule["builtinFields"])
     return {"business": rule["businessDescription"],
             **({"dependencies": dependencies} if dependencies else {})}
 
@@ -162,6 +114,7 @@ def _query(query: dict[str, Any], aliases: dict[tuple[str, ...], str]) -> dict[s
 def business_api_design(design: dict[str, Any]) -> dict[str, Any]:
     """生成 Business 专用投影，不修改正式接口设计或其他阶段的输入。"""
 
+    validate_mapping_sources(design)
     sources, aliases = _sources(design)
     result: dict[str, Any] = {"sources": sources}
     if design.get("composition") is not None:
@@ -172,8 +125,9 @@ def business_api_design(design: dict[str, Any]) -> dict[str, Any]:
         result["databaseOperation"] = design["databaseOperation"]
     if design.get("databaseJoins"):
         main = design["sourceBinding"]
+        result["mainTable"] = aliases[source_key(main)]
         result["databaseJoins"] = [
-            {"kind": join["kind"], "table": aliases[_identity({**main, "table": join["table"]})], "keys": [
+            {"kind": join["kind"], "table": aliases[source_key({**main, "table": join["table"]})], "keys": [
                 {"left": _source_ref({**main, "column": pair["mainColumn"]}, aliases),
                  "right": _source_ref({**main, "table": join["table"], "column": pair["right"]["column"]}, aliases)}
                 for pair in join["keys"]]}
@@ -183,7 +137,7 @@ def business_api_design(design: dict[str, Any]) -> dict[str, Any]:
         result["databaseQuery"] = _query(design["databaseQuery"], aliases)
     writes: dict[str, dict[str, Any]] = {}
     for item in design.get("databaseWrites") or []:
-        alias = aliases[_identity(item)]
+        alias = aliases[source_key(item)]
         values = writes.setdefault(alias, {})
         if item["column"] in values:
             raise ValueError("Business 投影包含重复的数据库写入列。")
@@ -198,18 +152,25 @@ def business_api_design(design: dict[str, Any]) -> dict[str, Any]:
             {"target": _source_ref(item["externalField"], aliases), "value": _value(item["right"], aliases)}
             for item in design["externalApiBindings"]
         ]
-    mappings = {}
+    requests = {}
+    responses = {}
     for item in design.get("fieldMappings") or []:
-        path = item["endpointField"]["path"]
+        # 请求字段可能在不同位置同名，也可能和返回字段同名；请求处理不产生响应赋值。
+        field = item["endpointField"]
+        is_request = field.get("side") == "request"
+        mappings = requests if is_request else responses
+        path = _request(field) if is_request else field["path"]
         if path in mappings:
-            raise ValueError("Business 投影包含重复的响应字段路径。")
+            raise ValueError(f"Business 投影包含重复的字段绑定：{path}。")
         if item["mappingType"] == "value_mapping":
             mappings[path] = _value(item["right"], aliases)
         elif item.get("processingType") == "direct":
             mappings[path] = {"source": _source_ref(item["sourceFields"][0], aliases)}
         else:
             mappings[path] = _business(item, aliases)
-    result["fieldMappings"] = mappings
+    if requests:
+        result["requestMappings"] = requests
+    result["fieldMappings"] = responses
     if design.get("implementationDescription"):
         result["implementationDescription"] = design["implementationDescription"]
     return result

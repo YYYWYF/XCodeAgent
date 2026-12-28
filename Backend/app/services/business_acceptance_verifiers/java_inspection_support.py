@@ -103,6 +103,26 @@ def _external_api_implemented(client: JavaType, method: str, path: str) -> bool:
     return False
 
 
+def service_call_facts(service: JavaType, entry: JavaMethod) -> tuple[set[tuple[str, str]], set[str]]:
+    """只沿当前入口可达的类内方法收集被调用的字段类型、方法和业务标识符。"""
+    fields = {field.name: field.type_name for field in service.fields}
+    pending = [entry]
+    visited = {entry.name}
+    dependencies = set()
+    identifiers = set()
+    while pending:
+        method = pending.pop()
+        identifiers.update(method.identifiers)
+        for call in method.calls:
+            if call.object_name in {"", "this"}:
+                if call.method not in visited:
+                    visited.add(call.method)
+                    pending.extend(candidate for candidate in service.methods if candidate.name == call.method)
+            elif (target := call.object_name.removeprefix("this.")) in fields:
+                dependencies.add((fields[target], call.method))
+    return dependencies, identifiers
+
+
 def _operation_present(methods: list[JavaMethod], model: JavaAstModel, operation_kind: str) -> bool:
     """检查 Java 方法或 XML Mapper 操作是否承载指定操作语义。"""
 
@@ -112,6 +132,7 @@ def _operation_present(methods: list[JavaMethod], model: JavaAstModel, operation
         "list": "select",
         "query": "select",
         "get": "select",
+        "read": "select",
         "create": "insert",
         "update": "update",
         "delete": "delete",
@@ -126,6 +147,7 @@ def _method_matches_operation(name: str, operation_kind: str) -> bool:
         "list": ("find", "select", "query", "list", "page"),
         "query": ("find", "select", "query", "list", "page"),
         "get": ("find", "get", "select", "query"),
+        "read": ("read", "find", "get", "select", "query", "count", "exists"),
         "create": ("save", "insert", "create"),
         "update": ("save", "update", "modify"),
         "delete": ("delete", "remove"),

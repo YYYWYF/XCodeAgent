@@ -46,14 +46,12 @@ def _route_prepare_build_tasks_resume(state: ProjectState) -> str:
 
 
 def route_workflow_start(state: ProjectState) -> str:
-    """让主 Workflow 从 API 门禁、开发检查、旧实体入口或指定节点开始。"""
+    """让主 Workflow 从 API 门禁、开发检查、指定节点开始。"""
 
     if state.get("resume_from") in {"delete_development_page", "delete_development_endpoint"}:
         return state["resume_from"]
     if state.get("resume_from") == "api_design_readiness_gate":
         return "api_design_readiness_gate"
-    if state.get("resume_from") == "entity_source_binding":
-        return "entity_source_binding"
     if state.get("resume_from") == "development_readiness_gate":
         return "development_readiness_gate"
     if state.get("resume_from") == "application_revision":
@@ -99,8 +97,6 @@ def route_workflow_start(state: ProjectState) -> str:
         return "acceptance"
     if state.get("resume_from") == "finalize_project":
         return "finalize_project"
-    if str(state.get("selected_entity_id") or "").strip():
-        return "entity_source_binding"
     # 本轮已删除的页面 / 接口不走常规开发（它们不在产物目录里），直接进入删除节点。
     if nodes.delete_development_page_if_deleted(state):
         return "delete_development_page"
@@ -158,7 +154,6 @@ def route_small_task_result(state: ProjectState) -> str:
         return "prepare_build_tasks"
     if target in {
         "integration_test",
-        "entity_source_binding",
         "unit_test",
         "project_planning",
         "inspect_workspace",
@@ -260,12 +255,6 @@ def route_acceptance_phase_confirmation(state: ProjectState) -> str:
     if state.get("status") == "completed":
         return "acceptance"
     return "handle_failure"
-
-
-def route_entity_source_binding(state: ProjectState) -> str:
-    """实体数据源绑定始终作为独立交互结束，不自动进入页面/API开发。"""
-
-    return "await_user_input"
 
 
 def route_api_design_readiness(state: ProjectState) -> str:
@@ -375,7 +364,6 @@ def build_graph(
     # TechnicalPlan 二次修改使用同一实现节点，但以真实 technical_planning
     # 入口暴露给运行时，避免把用户确认后的规划请求显示成未知的 revision 流程。
     builder.add_node("technical_planning", observe_model_node("technical_planning", nodes.start_application_revision))
-    builder.add_node("entity_source_binding", observe_model_node("entity_source_binding", nodes.entity_source_binding))
     builder.add_node("project_planning", observe_model_node("project_planning", nodes.project_planning))
     builder.add_node("inspect_workspace", observe_model_node("inspect_workspace", nodes.inspect_workspace))
     async def prepare_build_tasks_with_recovery(state: ProjectState) -> dict[str, Any]:
@@ -543,7 +531,6 @@ def build_graph(
             "delete_development_endpoint": "delete_development_endpoint",
             "application_revision": "application_revision",
             "technical_planning": "technical_planning",
-            "entity_source_binding": "entity_source_binding",
             "project_planning": "project_planning",
             "inspect_workspace": "inspect_workspace",
             "prepare_build_tasks": "prepare_build_tasks",
@@ -594,11 +581,6 @@ def build_graph(
             "inspect_workspace": "inspect_workspace",
             "await_user_input": END,
         },
-    )
-    builder.add_conditional_edges(
-        "entity_source_binding",
-        route_entity_source_binding,
-        {"await_user_input": END},
     )
     builder.add_conditional_edges(
         "project_planning",
@@ -727,7 +709,6 @@ def build_graph(
         route_small_task_result,
         {
             "integration_test": "integration_test",
-            "entity_source_binding": "entity_source_binding",
             "project_planning": "project_planning",
             "inspect_workspace": "inspect_workspace",
             "prepare_build_tasks": "prepare_build_tasks",

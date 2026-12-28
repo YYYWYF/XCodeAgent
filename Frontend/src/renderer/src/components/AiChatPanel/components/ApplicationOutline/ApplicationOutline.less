@@ -46,6 +46,43 @@
     }
   }
 
+  .@{class-prefix}-contract-outline-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .@{class-prefix}-contract-outline {
+    .@{class-prefix}-outline-section-heading,
+    .@{class-prefix}-api-group-title,
+    .@{class-prefix}-document-row {
+      box-sizing: border-box;
+      height: 32px;
+      gap: 6px;
+      padding-right: 8px;
+      font-weight: 400;
+      > .anticon { flex: none; color: var(--wb-text-secondary); }
+    }
+    .@{class-prefix}-api-group-title { padding-left: 16px; }
+    .@{class-prefix}-document-row { padding-left: 36px; }
+    .@{class-prefix}-development-count { flex: none; white-space: nowrap; font-size: 12px; }
+    .@{class-prefix}-contract-braces {
+      flex: none;
+      color: var(--wb-text-secondary);
+      white-space: nowrap;
+    }
+    .@{class-prefix}-contract-added {
+      flex: none;
+      padding: 0 5px;
+      font-size: 11px;
+      line-height: 17px;
+      white-space: nowrap;
+      border: 1px solid var(--wb-border);
+      border-radius: 999px;
+    }
+  }
+
   .@{class-prefix}-catalog-search-row {
     display: flex;
     align-items: center;

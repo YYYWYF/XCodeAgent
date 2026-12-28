@@ -17,6 +17,7 @@ from app.services.business_acceptance_verifiers.java_inspection_support import (
     _name_has_suffix,
     _operation_present,
     _type_has_suffix,
+    service_call_facts,
 )
 
 
@@ -103,24 +104,34 @@ def verify_repository_source(files: dict[str, str], expected: dict[str, Any]) ->
     )
 
 
-def _composition_dependencies(service, names: set[str]) -> set[str]:
-    """沿本接口入口和类内辅助方法追踪依赖，不借用同模块其他接口的调用证据。"""
-    pending = set(names)
-    visited = set()
-    fields = {field.name: field.type_name for field in service.fields}
-    dependencies = set()
-    while pending:
-        name = pending.pop()
-        visited.add(name)
-        for method in service.methods:
-            if method.name != name:
-                continue
-            for call in method.calls:
-                if call.object_name in {"", "this"} and call.method not in visited:
-                    pending.add(call.method)
-                elif (target := call.object_name.removeprefix("this.")) in fields:
-                    dependencies.add(fields[target])
-    return dependencies
+def _service_entry_errors(service, entry, operation, descriptions, converters) -> list[str]:
+    """在同一入口验证事务、来源调用和业务字段，禁止拼接多个入口的证据。"""
+    endpoint = operation.get("endpoint_id")
+    calls, identifiers = service_call_facts(service, entry)
+    errors = []
+    if operation.get("transaction_required") and not (
+        _has_annotation(entry.annotations, "Transactional") or _has_annotation(service.annotations, "Transactional")
+    ):
+        errors.append(f"操作 {endpoint} 缺少 @Transactional。")
+    for required, suffixes in (("requires_repository", ("Repository", "Mapper")),
+                               ("requires_upstream", ("Client", "Gateway", "Adapter"))):
+        if operation.get(required) and not any(_name_has_suffix(name, *suffixes) for name, _ in calls):
+            errors.append(f"操作 {endpoint} 未调用 {'/'.join(suffixes)}。")
+    if operation.get("operation_kind") == "runiu" and not any(
+        name.rsplit(".", 1)[-1] == "RuNiuApplicationService" and method == "createRuNiuTicket"
+        for name, method in calls
+    ):
+        errors.append(f"操作 {endpoint} 未调用孺牛模板的 createRuNiuTicket。")
+    for field in _dict_value(operation.get("selector")).get("fields") or []:
+        if str(field) not in identifiers:
+            errors.append(f"操作 {endpoint} 缺少 selector 字段 {field}。")
+    # 响应字段可交由本接口实际调用的 Assembler 或 Converter 组装。
+    for name, method in calls:
+        identifiers.update(converters.get((name.rsplit(".", 1)[-1], method), ()))
+    for item in descriptions:
+        if item.get("endpoint_id") == endpoint and not _behavior_token_present(identifiers, item.get("path")):
+            errors.append(f"操作 {endpoint} 未体现业务说明字段 {item.get('path')}。")
+    return errors
 
 
 def verify_application_service_source(files: dict[str, str], expected: dict[str, Any]) -> dict[str, Any]:
@@ -134,54 +145,24 @@ def verify_application_service_source(files: dict[str, str], expected: dict[str,
         return verification_result("failed", "未找到 ApplicationService 类型。")
     operations = _dict_items(expected.get("operations"))
     errors: list[str] = []
-    # 编排入口使用获批文件计划的签名，允许 Service 内部委托辅助方法执行不同分支。
+    descriptions = _dict_items(expected.get("business_descriptions"))
+    converters = {(item.name, method.name): method.identifiers for item in model.types
+                  if _type_has_suffix(item, "Assembler", "Converter", "Adapter") for method in item.methods}
     for operation in operations:
-        if operation.get("operation_kind") != "composition":
-            continue
         names = set(operation.get("service_methods", ()))
-        entries = [service for service in services if any(method.name in names for method in service.methods)]
+        kind = str(operation.get("operation_kind") or "")
+        # 优先匹配获批签名。只有明确的数据库操作才允许用常规 CRUD 命名定位。
+        entries = [
+            (service, method) for service in services for method in service.methods
+            if (method.name in names if names else
+                operation.get("requires_repository") and kind != "composition" and _method_matches_operation(method.name, kind))
+        ]
         if not entries:
-            errors.append(f"未找到计划中的业务编排入口（{operation.get('endpoint_id')}）。")
+            errors.append(f"未找到计划中的 Service 入口（{operation.get('endpoint_id')}）。")
             continue
-        dependencies = set().union(*(_composition_dependencies(service, names) for service in entries))
-        for required, suffixes in (("requires_repository", ("Repository", "Mapper")),
-                                   ("requires_upstream", ("Client", "Gateway", "Adapter"))):
-            if operation.get(required) and not any(_name_has_suffix(name, *suffixes) for name in dependencies):
-                errors.append(f"业务编排缺少 {'/'.join(suffixes)} 调用（{operation.get('endpoint_id')}）。")
-    mapped_operations = [item for item in operations if item.get("operation_kind") != "composition"]
-    for service in services:
-        repository_fields = {
-            field.name for field in service.fields if _name_has_suffix(field.type_name, "Repository", "Mapper")
-        }
-        requires_repository = any(operation.get("requires_repository") is True for operation in mapped_operations)
-        if requires_repository and not repository_fields:
-            errors.append(f"ApplicationService {service.name} 未声明 Repository/Mapper 依赖。")
-            continue
-        for operation in mapped_operations:
-            operation_kind = str(operation.get("operation_kind") or "").casefold()
-            candidates = [method for method in service.methods if _method_matches_operation(method.name, operation_kind)]
-            if not candidates:
-                errors.append(f"ApplicationService 缺少 {operation_kind} 操作入口（{operation.get('endpoint_id')}）。")
-                continue
-            method = candidates[0]
-            if operation.get("transaction_required") is True and not _has_annotation(method.annotations, "Transactional"):
-                errors.append(f"操作 {operation.get('endpoint_id')} 缺少 @Transactional。")
-            for field in _dict_value(operation.get("selector")).get("fields") or []:
-                if str(field) not in method.identifiers:
-                    errors.append(f"操作 {operation.get('endpoint_id')} 缺少 selector 字段 {field}。")
-            if repository_fields and not any(call.object_name in repository_fields for call in method.calls):
-                errors.append(f"操作 {operation.get('endpoint_id')} 未调用 Repository/Mapper。")
-        for description in _dict_items(expected.get("business_descriptions")):
-            description_methods = [
-                method
-                for method in service.methods
-                if _behavior_token_present(method.identifiers, description.get("path"))
-            ]
-            if not description_methods:
-                errors.append(
-                    f"ApplicationService 未体现业务说明字段 {description.get('path') or description.get('mapping_id')}。"
-                )
-                continue
+        results = [_service_entry_errors(service, method, operation, descriptions, converters)
+                   for service, method in entries]
+        errors.extend(min(results, key=len))
     if errors:
         return verification_result("failed", "；".join(errors), facts={"operation_count": len(operations)})
     return verification_result(
@@ -263,7 +244,10 @@ def _behavior_token_present(identifiers: set[str], value: Any) -> bool:
     """判断业务处理字段路径的末级标识是否出现在 Java 方法证据中。"""
 
     token = str(value or "").strip().replace("[]", "").split(".")[-1]
-    return bool(token and token in identifiers)
+    if not token:
+        return False
+    suffix = token[:1].upper() + token[1:]
+    return bool({token, "get" + suffix, "is" + suffix, "set" + suffix} & identifiers)
 
 
 def verify_external_client_source(files: dict[str, str], expected: dict[str, Any]) -> dict[str, Any]:
@@ -340,7 +324,8 @@ def verify_external_mapping_source(files: dict[str, str], expected: dict[str, An
             # Endpoint 直连时 endpoint_field 也是路径（如 items[].status），必须拆成
             # Java AST 可识别的逐级标识符，不能把整条路径当作一个变量名。
             required.update(_source_path_segments(semantic_field))
-            if not any(required.issubset(method.identifiers) for method in candidate_methods):
+            if not any(all(_behavior_token_present(method.identifiers, part) for part in required)
+                       for method in candidate_methods):
                 errors.append(f"缺少外部字段到 Endpoint 字段的同方法映射 {source_field} -> {semantic_field}。")
             mappings += 1
     if errors:

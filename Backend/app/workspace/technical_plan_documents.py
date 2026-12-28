@@ -45,8 +45,7 @@ def append_resource_review(source: str, resources: dict) -> str:
     """将资源审阅与建表预览写入 Markdown 正文，无需复制到 JSON 索引。"""
     rows = [{"类型": row["kind"], "数据源": row.get("name"), "表": row.get("table"),
              "上游接口": " ".join(filter(None, (row.get("method"), row.get("path")))),
-             "应用接口": row.get("apis", []),
-             **({"编排规则": row["rules"]} if row.get("kind") == "compose" else {})}
+             "应用接口": row.get("apis", [])}
             for row in resources.get("resources", [])]
     designs = {r["ddlKey"]: r for r in resources.get("resources", []) if r.get("ddlKey")}
     ddl = [{"表": name, "说明": designs.get(name, {}).get("description", ""), "SQL": sql} for name, sql in sorted(resources.get("ddl", {}).items())]
@@ -154,6 +153,7 @@ def prepare_technical(plan: dict, text: str | None = None) -> TechnicalDocument:
 
 def persist_technical(path: Path, plan: dict, *, text: str | None = None,
                       draft: Path | None = None, expected_source: str = "", expected_plan: dict | None = None,
+                      planning_inputs: dict | None = None,
                       endpoint_designs: list[dict] | None = None) -> TechnicalDocument:
     """校验旧版本并事务发布，确认时连同草稿一起保护，任一文件失败都恢复原状。"""
     with LOCK:
@@ -164,6 +164,21 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
                 raise ValueError("技术规划草稿已更新，请重新打开当前版本。")
             if draft is not None:
                 text = previous.markdown
+        # 不涉及选源的正式修订只能沿用完全相同的接口；草稿与其他工件不携带正式目录。
+        carried = None
+        registry = path.with_name("application-tables.json")
+        if (planning_inputs is None and path.name == "technical-plan.json" and path.parent.name == "plans"
+                and plan.get("confirmation_status") == "confirmed" and registry.exists()):
+            from app.services.application_tables import read_registry
+            previous = read_technical(path)
+            if business(previous.plan)["api_contracts"] != business(plan)["api_contracts"]:
+                raise ValueError("接口已变化，请返回 API 契约设计重新确认来源。")
+            carried = read_registry(path.parents[2])
+            if carried["pending"]:
+                raise ValueError("请先核验开发阶段已提交的表变更。")
+            original = render_source(business(plan)) if text is None else text
+            if previous.appendix:
+                text = _split_markdown(original)[0].rstrip() + "\n" + previous.appendix
         document = prepare_technical(plan, text)
         files = {path.with_suffix(".md"): document.markdown.encode("utf-8"), path: serialize_index(document.index)}
         cleanup = [draft, draft.with_suffix(".md")] if draft and draft != path else []
@@ -201,6 +216,14 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
                     existing = read_endpoint_design(workspace, group["id"], endpoint["id"], require_current=False)
                     if existing and runiu_snapshot(existing):
                         cleanup.append(target)
+        if carried is not None:
+            from app.services.application_tables import encoded
+            files[registry] = encoded({**carried, "planHash": sha256(files[path]).hexdigest()})
+        if planning_inputs is not None:
+            # 与正式规划同一事务发布，开发阶段不能从可编辑草稿读取表设计。
+            from app.services.application_tables import planning_registry
+            _validate_paths(registry)
+            files[registry] = planning_registry(path.parents[2], plan, planning_inputs, sha256(files[path]).hexdigest())
         originals = {p: p.read_bytes() if p.is_file() else None for p in [*files, *cleanup]}
         changed = []
         try:

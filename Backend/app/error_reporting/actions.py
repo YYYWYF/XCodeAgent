@@ -15,7 +15,7 @@ _ACTIONS = {
     "requirement-material", "requirement-material-references", "requirement-spec-draft",
     "technical-plan-document", "technical-planning-conversation",
     "planning-stage-handoff", "workflow-run", "planning-thread-resolved",
-    "ui-design-generation", "data-sources", "entity-tables", "endpoint-designs", "builtin-authorization",
+    "ui-design-generation", "data-sources", "development-tables", "endpoint-designs", "builtin-authorization",
     "build-task-repair", "build-task-retry", "execution-recovery", "revision-preview", "conversation",
     "temporary-chat", "code-changes", "agent-files", "page-artifact",
     "preview-runtime", "version-publish",

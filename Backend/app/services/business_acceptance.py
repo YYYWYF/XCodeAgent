@@ -16,6 +16,7 @@ from typing import Any
 from app.services.api_design_mapping_rules import mapping_business_description, mapping_sources
 from app.services.page_identity import canonical_page_entry_path
 from app.services.page_task_freshness import without_ui_references
+from app.services.runiu_endpoint import runiu_snapshot
 
 
 BUSINESS_ACCEPTANCE_KINDS = (
@@ -409,7 +410,7 @@ def _checks_for_deliverable(
         if not entity:
             return []
         endpoints = _endpoint_expectations(formal)
-        operations = _operation_expectations(formal)
+        operations = _operation_expectations(formal, frontend_static=True)
         return [
             _business_check(
                 task,
@@ -465,7 +466,7 @@ def _checks_for_deliverable(
             )
         ]
     if kind == "backend.repository":
-        # 无数据库 Source Field 的 Endpoint（例如纯分页/排序业务处理）不应生成 Repository 验收。
+        # 显式选表的查询即使返回值全由业务生成，也需要验收实际访问。
         operations = [
             operation
             for operation in _operation_expectations(formal)
@@ -487,14 +488,14 @@ def _checks_for_deliverable(
         ]
     if kind == "backend.application_service":
         operations = _operation_expectations(formal)
-        for operation in operations:
-            if operation.get("operation_kind") == "composition":
-                # 业务任务已按接口隔离，使用计划首行的 Service 签名定位入口，不猜测 CRUD 前缀。
-                operation["service_methods"] = sorted({
-                    match.group(1) for item in _dict_items(task.get("change_scope"))
-                    if item.get("path") in deliverable["paths"]
-                    if (match := re.search(r"([\w$]+)\s*\(", _text(item.get("description")).partition("\n")[0]))
-                })
+        if len(operations) == 1:
+            # 单接口业务任务只使用本次获批的 Service 签名，避免借用同类其他接口的调用。
+            operations[0]["service_methods"] = sorted({
+                match.group(1) for item in _dict_items(task.get("change_scope"))
+                if item.get("path") in deliverable["paths"]
+                and item["path"].endswith(("Service.java", "ServiceImpl.java"))
+                if (match := re.search(r"([\w$]+)\s*\(", _text(item.get("description")).split("\n", 1)[0]))
+            })
         descriptions = _business_description_expectations(formal)
         if not operations and not descriptions:
             return []
@@ -504,14 +505,16 @@ def _checks_for_deliverable(
                 task,
                 deliverable,
                 "backend.application_service_contract",
-                "ApplicationService 必须执行已确认 operation 语义和 Request 业务处理，并在需要时委托 Repository。",
+                "ApplicationService 须按已确认的接口规则处理请求、调用所选来源并组装响应。",
                 _endpoint_detail_sources(formal) + _api_sources(formal, endpoints),
                 {"operations": operations, "endpoints": endpoints, "business_descriptions": descriptions},
             )
         ]
     if kind == "backend.endpoint_controller":
         endpoints = _endpoint_expectations(formal)
-        descriptions = _business_description_expectations(formal)
+        # Controller 直接绑定路径、查询和请求头参数，DTO 内部字段与返回值由 Business 处理。
+        descriptions = [item for item in _business_description_expectations(formal)
+                        if item["side"] == "request" and item["location"] in {"path", "query", "header"}]
         if not endpoints and not descriptions:
             return []
         return [
@@ -634,6 +637,19 @@ def _business_check(
     """创建带稳定 ID、来源哈希和有界目标路径的业务检查。"""
 
     target_paths = _dedupe_paths(deliverable.get("paths"))
+    # 映射可能落在同一接口的 Service 或转换类。只读本任务已批准的兄弟交付物，不扩大写入范围。
+    if (kind == "backend.application_service_contract" and expected.get("business_descriptions")
+            or kind == "backend.upstream_contract" and any(
+                api.get("field_mappings") for api in expected.get("external_apis", ())
+            )):
+        related = [
+            path for item in _dict_items(task.get("deliverables"))
+            if item.get("target_id") in deliverable["target_ids"]
+            and item.get("kind") in {"backend.objects", "backend.application_service", "backend.upstream"}
+            for path in _string_list(item.get("paths"))
+            if path.endswith(("Assembler.java", "Converter.java", "Adapter.java", "Service.java", "ServiceImpl.java"))
+        ]
+        target_paths = _dedupe_paths([*target_paths, *related])
     payload = {
         "kind": kind,
         "deliverable_id": deliverable.get("id"),
@@ -774,13 +790,12 @@ def _required_endpoint_ids(formal: dict[str, Any]) -> list[str]:
     )
 
 
-def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
+def _operation_expectations(formal: dict[str, Any], *, frontend_static: bool = False) -> list[dict[str, Any]]:
     """从 Endpoint API 设计提取可转换为确定性断言的操作语义。"""
 
     result: list[dict[str, Any]] = []
     for design in _dict_items(formal.get("endpoint_designs")):
         endpoint = _dict_value(design.get("endpointContract"))
-        method = _text(endpoint.get("method"), "GET").upper()
         if design.get("composition") is not None:
             # 编排可能混合多次读写和上游调用，不能因没有字段映射就推断成单次详情查询。
             result.append({
@@ -797,11 +812,6 @@ def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
             for mapping in field_mappings
         )
         declared_operation = _text(design.get("databaseOperation"))
-        # 将 SQL 操作投影为业务验收使用的操作类型。
-        operation_kind = {"insert": "create", "select": "read"}.get(declared_operation, declared_operation) or ("list" if response_is_collection else "read")
-        # read 的列表/详情差异仍由响应集合形态投影给下游生成器。
-        if operation_kind == "read" and response_is_collection:
-            operation_kind = "list"
         source_fields = [
             source
             for mapping in field_mappings
@@ -815,11 +825,28 @@ def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
             }
             for item in _dict_items(design.get("externalApiBindings"))
         ]
-        database_fields = [
-            field for field in source_fields if field.get("sourceType") == "database"
-        ]
+        source_types = {field.get("sourceType") for field in source_fields}
+        source_types.add(_dict_value(design.get("sourceBinding")).get("sourceType"))
+        runiu = runiu_snapshot(design) is not None
+        upstream = not runiu and ("external_api" in source_types or bool(external_api_bindings))
         query = design.get("databaseQuery") if isinstance(design.get("databaseQuery"), dict) else None
         joins = design.get("databaseJoins") or []
+        database = "database" in source_types or bool(declared_operation or database_writes or query or joins)
+        # 仅数据库读操作区分列表和详情。上游、静态与孺牛的入口名由文件计划给出。
+        if frontend_static and not declared_operation:
+            operation_kind = "list" if response_is_collection else "read"
+        elif database:
+            operation_kind = {"insert": "create", "select": "list" if response_is_collection else "read"}.get(
+                declared_operation, declared_operation
+            )
+        elif runiu:
+            operation_kind = "runiu"
+        elif upstream:
+            operation_kind = "external_api"
+        elif "static" in source_types:
+            operation_kind = "static"
+        else:
+            operation_kind = "business"
         result.append(
             {
                 "api_contract_id": _text(design.get("apiContractId")),
@@ -840,7 +867,8 @@ def _operation_expectations(formal: dict[str, Any]) -> list[dict[str, Any]]:
                 "success_status_code": endpoint.get("successStatusCode"),
                 "side_effect": "write" if operation_kind in {"create", "update", "delete"} else "none",
                 "processing_logic": _mapping_descriptions(design),
-                "requires_repository": bool(database_fields or database_writes or query or joins),
+                "requires_repository": database,
+                "requires_upstream": upstream,
             }
         )
     return result[:_MAX_ITEMS]

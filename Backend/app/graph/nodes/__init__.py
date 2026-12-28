@@ -27,7 +27,7 @@ from app.graph.nodes.development_readiness import (
     development_readiness_gate,
 )
 from app.graph.nodes.api_design import api_design_readiness_gate
-from app.graph.nodes.planning import entity_source_binding, project_planning
+from app.graph.nodes.planning import project_planning
 from app.graph.nodes.product_planning import product_planning
 from app.graph.nodes.requirements import requirements
 from app.graph.nodes.testing import integration_test, quality_gate, unit_test
@@ -54,7 +54,6 @@ __all__ = [
     "development_readiness_gate",
     "api_design_readiness_gate",
     "direct_modification",
-    "entity_source_binding",
     "finalize_project",
     "handle_failure",
     "inspect_workspace",

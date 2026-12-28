@@ -13,20 +13,19 @@ export function keyOf(ref?: SourceChoice | null): string {
   return JSON.stringify([ref?.kind, ref?.sourceId || '', ref?.directoryId || '', ref?.operationId || '', ref?.table || ''])
 }
 
-/** 只比较实际资源，编辑使用规则时保留推荐理由和已核验表方案。 */
+/** 只比较选中的实际资源。 */
 export function sameResources(a?: SourceChoice | null, b?: SourceChoice | null): boolean {
   if (!a || !b || a.kind !== b.kind) return false
   if (a.kind === 'external') return keyOf(a) === keyOf(b)
   return selectionKey(a) === selectionKey(b)
 }
 
-/** 资源相同但使用规则变化时，旧契约也需要重新生成。 */
+/** 契约仅依赖来源类型和选中的资源。 */
 export function sameSource(a?: SourceChoice | null, b?: SourceChoice | null): boolean {
-  if (!a || !b || !sameResources(a, b) || (a.usageRules || '').trim() !== (b.usageRules || '').trim()) return false
-  return a.kind !== 'compose' || (!!a.rules && a.rules === b.rules)
+  return sameResources(a, b)
 }
 
-/** 具体表绑定保留已核对的数据使用规则，移除仅用于选择的数据库标识。 */
+/** 绑定表时保留已有的映射说明，移除仅用于选择的数据库标识。 */
 export function confirmedSource(ref: SourceChoice | null): SourceChoice | null {
   if (ref?.kind !== 'table' || !ref.tables?.length) return ref
   return { kind: 'table', tables: ref.tables, ...(ref.usageRules && { usageRules: ref.usageRules }) }

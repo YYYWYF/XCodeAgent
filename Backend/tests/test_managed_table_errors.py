@@ -7,7 +7,7 @@ from unittest.mock import patch
 import httpx
 
 from app.config import Settings
-from app.protocols.entity_tables import build_entity_tables_stream
+from app.protocols.development_tables import build_development_tables_stream
 from app.services.managed_database_client import ManagedDatabaseClient, ManagedDatabaseRegistrationError
 from app.services.managed_table_client import ManagedTableError
 
@@ -85,12 +85,14 @@ class ManagedTableErrorTests(unittest.TestCase):
 
         async def collect() -> str:
             """收集一次真实协议输出，不发起建表动作。"""
-            return "".join([part async for part in build_entity_tables_stream(payload={
+            return "".join([part async for part in build_development_tables_stream(payload={
                 "threadId": "table-error", "runId": "table-error-run",
-                "forwardedProps": {"entityTables": {"action": "execute", "workspaceRoot": "/tmp/table-error-test", "entityId": "Order"}},
+                "forwardedProps": {"developmentTables": {"action": "verifyTables", "workspaceRoot": "/tmp/table-error-test",
+                    "apiContractId": "orders", "endpointId": "list", "target": "订单",
+                    "technicalPlanHash": "0" * 64, "source": {"kind": "table"}}},
             })])
 
-        with patch("app.protocols.entity_tables.run_entity_table_action", side_effect=error):
+        with patch("app.protocols.development_tables.run_development_tables", side_effect=error):
             output = asyncio.run(collect())
         for event in ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_END", "STATE_SNAPSHOT", "RUN_FINISHED"]:
             self.assertIn(event, output)

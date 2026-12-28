@@ -75,7 +75,6 @@ class ApplicationLifecycleAction(BaseModel):
         "cleanup_session_failed_executions",
         "prepare_session_deletion",
         "clear_development_session",
-        "skip_entity_development",
         "register_managed_database",
         "end_planning_execution",
     ]
@@ -93,8 +92,6 @@ class ApplicationLifecycleAction(BaseModel):
     planning_thread_id: str | None = Field(default=None, alias="planningThreadId", min_length=1, max_length=256)
     include_recovery: bool = Field(default=True, alias="includeRecovery")
     reconcile_workspace: bool = Field(default=True, alias="reconcileWorkspace")
-    entity_id: str | None = Field(default=None, alias="entityId", min_length=1, max_length=256)
-    reason: str | None = Field(default=None, min_length=1, max_length=1000)
     # 发起新迭代时由调用方带入上一版本的产物进度，服务端只继承其中的 completed 事实。
     inherited_development_artifacts: dict[str, Any] | None = Field(
         default=None, alias="inheritedDevelopmentArtifacts"
@@ -132,10 +129,6 @@ class ApplicationLifecycleAction(BaseModel):
             raise ValueError("轻量生命周期读取仅用于无会话作用域的 Get。")
         if not self.reconcile_workspace and (self.action != "workspace_attach" or not self.session_id):
             raise ValueError("仅会话校准必须提供完整会话身份并使用 workspace_attach。")
-        if self.action == "skip_entity_development" and (
-            not str(self.entity_id or "").strip() or not str(self.reason or "").strip()
-        ):
-            raise ValueError("skip_entity_development 必须提供 entityId 和明确的跳过理由。")
         if self.action == "register_managed_database" and self.application is None:
             raise ValueError("注册模拟数据库必须提供当前应用身份。")
         return self
@@ -167,7 +160,6 @@ def application_lifecycle_capabilities() -> dict[str, Any]:
             "cleanup_session_failed_executions",
             "prepare_session_deletion",
             "clear_development_session",
-            "skip_entity_development",
             "register_managed_database",
             "end_planning_execution",
         ],
@@ -202,9 +194,6 @@ def application_lifecycle_capabilities() -> dict[str, Any]:
             "completionBoundary": "test_phase_confirmation",
             "gateField": "testEntryGate",
             "secondaryModificationResetsCompletion": False,
-            "entitySkipAction": "skip_entity_development",
-            "entitySkipStatus": "skipped",
-            "entitySkipScope": "current-workspace-entity",
         },
     }
 
@@ -459,14 +448,6 @@ def build_application_lifecycle_ag_ui_stream(
             message = ("开发会话已清理，保留开发进度和待确认计划。"
                        if request.action == "clear_development_session"
                        else "会话运行和 checkpoint 已清理，可以删除本地记录。")
-        elif request.action == "skip_entity_development":
-            from app.services.entity_development_skip import skip_entity_development
-
-            state = await asyncio.to_thread(
-                skip_entity_development, request.workspace_root,
-                entity_id=request.entity_id or "", reason=request.reason or "",
-            )
-            message = "已按用户决定跳过当前实体开发，保留实体定义。"
         data = {
             "action": request.action,
             # 只读当前元数据，不扫描规划进度或签发恢复资格。

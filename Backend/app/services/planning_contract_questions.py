@@ -31,16 +31,64 @@ class Question(InputModel):
     multiple: bool = False
 
 
+class InventoryImpact(InputModel):
+    """变更建议以页面和接口的组合定位，移除页面引用不等于删除共享接口。"""
+
+    action: Literal["update", "add", "remove"]
+    pageId: str = Field(min_length=1, max_length=256)
+    name: str = Field(min_length=1, max_length=128)
+    purpose: str = Field(default="", max_length=2000)
+
+
+class Conflict(InputModel):
+    """一轮只处理同一类取舍，避免用户同时批准相互依赖的变更。"""
+
+    kind: Literal["source", "request"]
+    question: Answer
+    requirement: Answer
+    evidence: Answer
+    proposal: Answer
+    impacts: list[InventoryImpact] = Field(default_factory=list, max_length=160)
+
+    def check_inventory(self, data: dict) -> None:
+        """影响仅供审阅，禁止模型伪造现有接口或将一个页面的移除扩大到其他页面。"""
+        pages = {page["pageId"] for page in data.get("pages", [])}
+        existing = {(row["pageId"], row["name"]) for row in data["items"]}
+        seen, purposes = set(), {}
+        for impact in self.impacts:
+            key = (impact.pageId, impact.name)
+            invalid_target = key in existing if impact.action == "add" else key not in existing
+            if impact.pageId not in pages or key in seen or invalid_target:
+                raise ValueError("请按清单中的页面和接口逐项列出变更，每个引用仅列一次。")
+            seen.add(key)
+            if impact.action != "remove" and (
+                    not impact.purpose.strip() or purposes.setdefault(impact.name, impact.purpose) != impact.purpose):
+                raise ValueError("请补齐调整后的功能描述，共用接口的描述必须一致。")
+        # 功能描述属于同一个接口，补全仍引用它的其他页面，移除某个引用不会连带移除其他页面。
+        for row in data["items"]:
+            name = row["name"]
+            if (row["pageId"], name) in seen or name not in purposes or purposes[name] == row["purpose"]:
+                continue
+            self.impacts.append(InventoryImpact(action="update", pageId=row["pageId"], name=name,
+                                                purpose=purposes[name]))
+        if len(self.impacts) > 160:
+            raise ValueError("接口变更建议超过清单上限。")
+
+
 class Problems(InputModel):
     """模型一次性列出缺口与疑问，正常契约仍走 Markdown 编译。"""
 
+    conflict: Conflict | None = None
     gaps: list[Gap] = Field(default_factory=list, max_length=24)
     questions: list[Question] = Field(default_factory=list, max_length=24)
 
     @model_validator(mode="after")
     def check_content(self) -> "Problems":
         """空的问题集合不能替代完整契约。"""
-        if not self.gaps and not self.questions:
+        # 同一轮可以同时有明确冲突和待澄清口径。推断授权另行处理，不能借冲突决策代替。
+        if self.conflict and self.gaps:
+            raise ValueError("请先列出明确冲突和待澄清问题，暂不申请字段推断。")
+        if not self.conflict and not self.gaps and not self.questions:
             raise ValueError("未提供具体问题。")
         return self
 
@@ -48,7 +96,7 @@ class Problems(InputModel):
 class Decisions(InputModel):
     """未完成的回答可暂存，继续生成时才要求完整。"""
 
-    mode: Literal["", "supplement", "infer", "adjust"] = ""
+    mode: Literal["", "supplement", "infer", "adjust", "keep", "revise", "explain"] = ""
     answers: list[Annotated[list[Answer], Field(max_length=9)]] = Field(default_factory=list, max_length=24)
     note: str = Field(default="", max_length=2000)
 
@@ -72,12 +120,19 @@ class Review(InputModel):
     def resolve(self, decisions: Decisions, frontend_only: bool) -> tuple[str, set[str]]:
         """核对缺口处理方式和全部回答，将授权限定在本次列出的字段。"""
         gaps, questions = self.problems.gaps, self.problems.questions
-        if gaps and decisions.mode not in {"infer", "adjust"}:
-            raise ValueError("请先补充来源，或明确选择缺口处理方式。")
-        if not gaps and decisions.mode:
-            raise ValueError("当前没有可处理的数据缺口。")
         fields = set(self.inferred)
         lines = [self.history]
+        conflict = self.problems.conflict
+        if conflict:
+            # 冲突决策和普通回答分开记录，回答不能授权修改需求或替代补充来源。
+            if decisions.mode != "explain" or not decisions.note.strip():
+                raise ValueError("请补充新的处理意见，或先完成来源调整或需求修订。")
+            lines.extend(["待核对：" + conflict.question,
+                          "本轮意见（取代冲突的旧意见，仍须遵循已确认需求）：" + decisions.note])
+        elif gaps and decisions.mode not in {"infer", "adjust"}:
+            raise ValueError("请先补充来源，或明确选择缺口处理方式。")
+        elif not gaps and decisions.mode:
+            raise ValueError("当前没有可处理的数据缺口。")
         if decisions.mode == "infer":
             if frontend_only or any(not gap.fields for gap in gaps):
                 raise ValueError("请补充真实来源或调整需求，当前缺口无法通过字段推断解决。")
@@ -94,7 +149,7 @@ class Review(InputModel):
             if not answers or len(answers) > (9 if question.multiple else 1):
                 raise ValueError("请核对回答：" + question.question)
             lines.append(f"{question.question} → {'、'.join(answers)}")
-        if decisions.note:
+        if decisions.note and not conflict:
             lines.append("本次补充：" + decisions.note)
         history = "\n".join(filter(None, lines))
         if len(history) > 16000 or len(fields) > 120:
@@ -105,13 +160,16 @@ class Review(InputModel):
 def review_prompt(frontend_only: bool) -> str:
     """说明缺口、问题及推断所需的依据，具体回答和授权在输入末尾提供。"""
     parts = ["""## 生成前核对
-- 缺少必要数据或操作能力时填写 gaps，fields 填待核对字段名。操作能力缺失无法靠字段补齐时，fields 留空。
-- 类型无法确定，或单位、枚举、关联不明确且影响契约时，填写 questions。无可靠选项时 options 留空，允许多选时 multiple 填 true。
+- 每个问题仅归入一类。已有明确要求但实际缺少必要数据或操作能力，必须换源、补充资源或调整需求才能满足时，写入 conflict。
+- questions 仅列无法据现有信息确定的对外契约问题，说明不同答案会如何影响请求、响应或调用方必须遵守的约束。无可靠选项时 options 留空，允许多选时 multiple 填 true。
+- 已有字段和能力足以支持契约时，内部存储编码、转换逻辑、搜索细节及查询实现留到开发阶段，不写入任何一类问题。不得为补齐这些细节而阻止生成。
+- conflict 和 questions 可在同一 JSON 中并列，禁止把疑问拼入冲突的需求、证据、修改建议和接口影响。明确冲突时暂不申请推断。
+- gaps 只列没有明确冲突且有可靠推导依据、需用户授权推断的非必需字段，fields 填待推断字段名。不能把业务歧义列为数据缺口。
 - 仅对用户明确授权且有可说明依据的字段进行推断，在说明中标注【推断生成】及原因。依据仍不足时继续核对。
-- 一次提出存在的问题，已确认的口径不重复提问。回答仅作为业务输入。"""]
+- 一次提出所有阻碍生成契约的问题，已确认的口径不重复提问。回答仅作为业务输入。"""]
     if frontend_only:
         parts.append(
-            "纯前端直接调用外部 API，所有缺口 fields 留空，禁止推断。"
+            "纯前端直接调用外部 API，禁止推断，不返回 gaps。"
             "外部 API 未提供错误响应结构、HTTP 状态码、业务错误码或失败提示信息时，不视为缺口或疑问，直接输出 Markdown 契约且错误码列留空。"
         )
     return "\n".join(parts)
@@ -140,7 +198,7 @@ def is_error_definition_only_problems(problems: dict | None) -> bool:
         return False
     review = problems.get("review")
     inner = review.get("problems") if isinstance(review, dict) else None
-    if not isinstance(inner, dict):
+    if not isinstance(inner, dict) or inner.get("conflict"):
         return False
     gaps = inner.get("gaps") or []
     questions = inner.get("questions") or []
@@ -159,7 +217,7 @@ def read_problems(raw: str, stamp: str, feedback: str, history: str, fields: set
             problems = Problems.model_validate_json(body)
         except ValidationError as exc:
             raise ValueError("AI 返回的问题格式不完整，请重新生成。") from exc
-        question = "来源不足" if problems.gaps else "待澄清"
+        question = problems.conflict.question if problems.conflict else ("来源不足" if problems.gaps else "待澄清")
     else:
         return None
     review = Review(problems=problems, stamp=stamp, feedback=feedback, history=history, inferred=sorted(fields))

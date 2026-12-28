@@ -18,8 +18,8 @@ from app.domain.entity_tables import TableReadiness
 from app.domain.managed_database import ManagedDatabaseRegistration
 from app.services.application_config.repository import ApplicationConfigRepository
 from app.services.database_credentials import DatabaseCredentialError, load_application_json
-from app.services.entity_ddl import EntityDdlRequiredError, require_confirmed_entity_ddl
-from app.services.entity_table_binding import bind_plan_entity_tables
+from app.services.application_tables import current_tables, registry_digest
+from app.services.planning_tables import physical_type
 from app.services.managed_database_client import ManagedDatabaseClient, ManagedDatabaseStartupError
 from app.services.managed_database_readiness import database_check_report
 from app.workspace.endpoint_design_documents import technical_plan_path
@@ -56,7 +56,9 @@ class StartupSnapshot:
     digest: str
     table_names: tuple[str, ...]
     sqls: tuple[str, ...]
-    entities: tuple[tuple[str, str, str], ...] = ()
+    tables: tuple[tuple[str, str], ...] = ()
+    dependencies: tuple = ()
+    registry_hash: str = ""
 
 
 def _current_documents(root: Path) -> tuple[dict, dict, str]:
@@ -73,8 +75,8 @@ def _current_documents(root: Path) -> tuple[dict, dict, str]:
     except (OSError, ValueError, DatabaseCredentialError):
         raise ManagedDatabaseStartupError("请先完成应用配置并确认技术规划，再启动内置数据库应用。") from None
     if not isinstance(plan, dict) or plan.get("artifact_type") != "technical-plan" or plan.get("confirmation_status") != "confirmed":
-        raise ManagedDatabaseStartupError("技术规划尚未确认，请先确认当前实体设计，再启动应用。")
-    # 启动检查仍绑定完整规划和配置，DDL 单独校验当前实体设计。
+        raise ManagedDatabaseStartupError("技术规划尚未确认，请先确认当前数据来源，再启动应用。")
+    # 启动检查仍绑定完整规划和配置，DDL 单独校验当前数据来源。
     plan_digest = hashlib.sha256(plan_bytes).hexdigest()
     digest = hashlib.sha256(json.dumps([application, plan_digest], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     return application, plan, digest
@@ -83,17 +85,31 @@ def _current_documents(root: Path) -> tuple[dict, dict, str]:
 def _require_current(root: Path, snapshot: StartupSnapshot) -> None:
     """等待、构建或取密期间发生配置和设计变更时拒绝旧启动快照。"""
 
-    _, plan, digest = _current_documents(root)
+    application, plan, digest = _current_documents(root)
     if digest != snapshot.digest:
-        raise ManagedDatabaseStartupError("应用配置或技术规划已变化，请重新启动，不能沿用本次数据库检查。")
+        raise ManagedDatabaseStartupError("应用配置或技术规划已变化，请重新启动。")
     try:
-        for (entity_id, _, table_name), sql in zip(snapshot.entities, snapshot.sqls):
-            entity = next(item for item in plan["entities"] if item["id"] == entity_id)
-            record = require_confirmed_entity_ddl(root, entity)
-            if record.table_name != table_name or record.sql != sql:
-                raise ValueError("已确认的 DDL 与启动快照不一致。")
-    except ValueError:
-        raise ManagedDatabaseStartupError("已确认的实体 DDL 已变化或不可读取，请核对后重新启动。") from None
+        if registry_digest(*current_tables(root, application, plan)) != snapshot.registry_hash:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError, OSError):
+        raise ManagedDatabaseStartupError("应用表或接口引用已变化，请核对后重新启动。") from None
+
+
+def _check_reused(root, snapshot, remote, readiness):
+    """复用表只对比真实列，不构造或执行 CREATE。"""
+    from app.services.managed_database_metadata import read_managed_columns
+    from app.domain.entity_tables import TableCheckEntry
+
+    for name, expected in snapshot.dependencies:
+        try:
+            columns = read_managed_columns(root, "application-database", name, client=remote)["columns"]
+        except (ValueError, RuntimeError):
+            raise ManagedDatabaseStartupError(f"无法核验依赖表 {name}，请检查绑定和实际表结构。") from None
+        actual = {c["name"]: c for c in columns}
+        valid = all((col := actual.get(field["name"])) and physical_type(field["type"]) == physical_type(col["type"])
+                    and all(field[k] == col.get(k) for k in ("primaryKey", "required", "autoIncrement", "defaultValue") if k in field)
+                    for field in expected)
+        readiness.tables.append(TableCheckEntry(tableName=name, status="SYNCED" if valid else "STRUCTURE_MISMATCH", differences=[]))
 
 
 def _client(client: ManagedDatabaseClient | None) -> ManagedDatabaseClient:
@@ -113,36 +129,39 @@ def _check(
 
     trusted = None
     if on_readiness:
-        on_readiness(database_check_report(snapshot.entities, status="checking", message="正在检查当前应用全部实体表。"))
+        on_readiness(database_check_report(snapshot.tables, status="checking", message="正在检查当前应用全部业务表。"))
     try:
         _require_current(root, snapshot)
         remote = _client(remote)
         try:
-            readiness = TableReadiness.model_validate(remote.check_runtime_tables(snapshot.datasource_key, snapshot.sqls))
+            # 没有正式 CREATE 时不提交空 SQL 列表，复用表另读元数据，取密前仍核对挂载身份。
+            readiness = (TableReadiness.model_validate(remote.check_runtime_tables(snapshot.datasource_key, snapshot.sqls))
+                         if snapshot.sqls else TableReadiness(ready=True, datasourceId=snapshot.datasource_id, tables=[]))
         except ValidationError:
             raise ManagedDatabaseStartupError("SaaS 表结构检查响应无效，请核对服务后重新启动。") from None
         if readiness.datasourceId != snapshot.datasource_id:
             raise ManagedDatabaseStartupError("SaaS 数据源与当前应用注册绑定不一致，已停止启动。")
         if readiness.reason:
-            raise ManagedDatabaseStartupError("内置数据库正在变更或存在未完成操作，请核对实体执行结果后重新启动。")
+            raise ManagedDatabaseStartupError("内置数据库正在变更或存在未完成操作，请核对表变更执行结果后重新启动。")
         names = [entry.tableName for entry in readiness.tables]
         if len(names) != len(set(names)) or set(names) != set(snapshot.table_names):
-            raise ManagedDatabaseStartupError("SaaS 未完整检查当前应用的全部实体表，已停止启动。")
-        # 身份和完整范围校验通过后才能关联实体；不展示部分或串应用的结构响应。
+            raise ManagedDatabaseStartupError("SaaS 未完整检查当前应用的全部业务表，已停止启动。")
+        _check_reused(root, snapshot, remote, readiness)
+        # 身份和完整范围校验通过后才能关联应用表；不展示部分或串应用的结构响应。
         _require_current(root, snapshot)
         trusted = readiness
         hints = {"NOT_CREATED": "尚未建表", "STRUCTURE_MISMATCH": "结构与当前设计不一致", "TABLE_CONFLICT": "表归属不可用"}
         failures = [f"{entry.tableName}：{hints.get(entry.status, '尚未就绪')}"
                     for entry in readiness.tables if entry.status != "SYNCED"]
         if not readiness.ready or failures:
-            raise ManagedDatabaseStartupError("内置数据库尚未就绪，请查看实体表检查清单并处理异常项，再重新启动。")
+            raise ManagedDatabaseStartupError("内置数据库尚未就绪，请查看业务表检查清单并处理异常项，再重新启动。")
     except ManagedDatabaseStartupError as exc:
         if on_readiness:
-            on_readiness(database_check_report(snapshot.entities, status="blocked" if trusted else "error",
+            on_readiness(database_check_report(snapshot.tables, status="blocked" if trusted else "error",
                                                message=str(exc), readiness=trusted))
         raise
     if on_readiness:
-        on_readiness(database_check_report(snapshot.entities, status="ready", message="当前应用全部实体表结构一致。", readiness=trusted))
+        on_readiness(database_check_report(snapshot.tables, status="ready", message="当前应用全部业务表结构一致。", readiness=trusted))
     return remote
 
 
@@ -170,21 +189,17 @@ def prepare_managed_startup(
         if (binding.status != "REGISTERED" or current_datasource.get("type") != "database"
                 or (current_datasource.get("db") or {}).get("useBuiltin") is not True):
             raise ValueError()
-        entities = plan.get("entities")
-        if not isinstance(entities, list) or len(entities) > 200:
-            raise ValueError()
-        if bind_plan_entity_tables(plan, application).get("entities") != entities:
-            raise ValueError()
-        records = [require_confirmed_entity_ddl(root, entity) for entity in entities]
-    except EntityDdlRequiredError as exc:
-        raise ManagedDatabaseStartupError(str(exc)) from None
-    except (ValueError, KeyError, TypeError):
-        raise ManagedDatabaseStartupError("内置数据库绑定或实体定义无效，请完成应用注册并重新确认技术规划。") from None
-    names = tuple(record.table_name for record in records)
+        tables, dependencies = current_tables(root, application, plan)
+        creates = {n: p for n, p in tables.items() if p["operation"] == "create"}
+        names = tuple(sorted(creates))
+        reused = tuple((name, dependencies[name]) for name in sorted(dependencies.keys() - creates.keys()))
+        if len(names) + len(reused) > 200:
+            raise ValueError("应用表数量超过上限。")
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise ManagedDatabaseStartupError("请核对内置库绑定和应用表目录。" + (str(exc) if type(exc) is ValueError else "")) from None
+    labels = tuple((tables.get(name, {}).get("name", name), name) for name in sorted(set(names) | dependencies.keys()))
     snapshot = StartupSnapshot(binding.datasource_key, binding.datasource_id, digest, names,
-                               tuple(record.sql for record in records),
-                               tuple((record.entity_id, str(entity.get("name") or record.entity_id), record.table_name)
-                                     for entity, record in zip(entities, records)))
+                               tuple(creates[n]["sql"] for n in names), labels, reused, registry_digest(tables, dependencies))
     _check(root, snapshot, client, on_readiness)
     return snapshot
 

@@ -211,7 +211,13 @@ def compile_expected_unit_formal_source_refs(
                     if key[0] != contract.content.get("id"):
                         continue
                     endpoint_api_design = _required_endpoint_api_design(endpoint_api_designs, key)
-                    grant(requirement_id, endpoint_api_design, {"/"})
+                    # 静态数据可达 256 KiB。文件规划只需要字段路径、类型与规则，原值由执行任务读取。
+                    if (requirement_kind in {"backend.objects", "backend.application_service"}
+                            and (endpoint_api_design.content.get("sourceBinding") or {}).get("sourceType") == "static"):
+                        grant(requirement_id, endpoint_api_design, {"/endpointId", "/endpointContract",
+                                                                     "/sourceBinding", "/fieldMappings"})
+                    else:
+                        grant(requirement_id, endpoint_api_design, {"/"})
 
         relevant_endpoint_ids = {key[1] for key in relevant_keys}
         for contract in authorization_matches(

@@ -22,7 +22,7 @@ from app.services.managed_database_runtime import (
 from app.services.preview_runtime_repair import prepare_repair
 from app.services.preview_runtime_state import begin_attempt, record_database_check, runtime_snapshot
 from app.services.runtime_log_redaction import attach_redacted_logs
-from tests.entity_ddl_fixture import save_fixture_ddl
+from tests.application_tables_fixture import save_fixture_ddl, write_plan
 from tests.managed_database_http_fixture import saas_success
 
 
@@ -50,7 +50,7 @@ class ManagedDatabaseRuntimeTests(unittest.TestCase):
             "fields": [{"name": "amount", "label": "金额", "description": "订单金额。", "type": "decimal", "required": True}],
         }]}
         self.plan_path = folder / "plans/technical-plan.json"
-        self.plan_path.write_text(json.dumps(self.plan))
+        write_plan(self.root, self.application, self.plan)
         self.sql = save_fixture_ddl(self.root, self.plan["entities"][0], ["`amount` DECIMAL(16,2) NOT NULL COMMENT '金额'"])
         self.ready = {"ready": True, "datasourceId": 2, "reason": None, "operationId": None, "operationStatus": None,
                       "tables": [{"tableName": "12ab34cd56ef_order", "status": "SYNCED", "differences": []}]}
@@ -123,7 +123,7 @@ class ManagedDatabaseRuntimeTests(unittest.TestCase):
 
         snapshot = prepare_managed_startup(self.root, client=self.client)
         self.plan["entities"][0]["description"] = "订单记录说明已变更。"
-        self.plan_path.write_text(json.dumps(self.plan))
+        write_plan(self.root, self.application, self.plan)
         with self.assertRaisesRegex(ManagedDatabaseStartupError, "已变化"):
             resolve_managed_runtime(self.root, snapshot, client=self.client)
         self.assertEqual(len(self.calls), 1)
@@ -181,7 +181,7 @@ class ManagedDatabaseRuntimeTests(unittest.TestCase):
             """模拟构建耗时期间用户重新确认了另一份实体说明。"""
 
             self.plan["entities"][0]["description"] = "构建期间修改的说明。"
-            self.plan_path.write_text(json.dumps(self.plan))
+            write_plan(self.root, self.application, self.plan)
             return {"returncode": 0}
 
         with patch("app.services.backend_project_launcher.prepare_managed_startup", side_effect=lambda root, **kwargs: prepare_managed_startup(root, client=self.client, **kwargs)), \
@@ -242,7 +242,7 @@ class ManagedDatabaseRuntimeTests(unittest.TestCase):
 
         self.plan["entities"].append({**self.plan["entities"][0], "id": "OrderItem", "name": "订单明细",
                                       "table_name": "12ab34cd56ef_order_item"})
-        self.plan_path.write_text(json.dumps(self.plan))
+        write_plan(self.root, self.application, self.plan)
         for entity in self.plan["entities"]:
             save_fixture_ddl(self.root, entity, ["`amount` DECIMAL(16,2) NOT NULL COMMENT '金额'"])
         self.ready.update(ready=False, tables=[
@@ -255,8 +255,8 @@ class ManagedDatabaseRuntimeTests(unittest.TestCase):
         with self.assertRaises(ManagedDatabaseStartupError):
             prepare_managed_startup(self.root, client=self.client, on_readiness=reports.append)
         self.assertEqual([report["status"] for report in reports], ["checking", "blocked"])
-        rows = reports[-1]["entities"]
-        self.assertEqual([(row["entityId"], row["label"]) for row in rows], [("Order", "订单"), ("OrderItem", "订单明细")])
+        rows = reports[-1]["tables"]
+        self.assertEqual([(row["tableName"], row["label"]) for row in rows], [("12ab34cd56ef_order", "订单"), ("12ab34cd56ef_order_item", "订单明细")])
         self.assertEqual(rows[0]["differences"][0]["target"], "is_deleted")
         self.assertEqual(rows[1]["status"], "NOT_CREATED")
         self.assertIsNotNone(reports[-1]["checkedAt"])
@@ -270,8 +270,8 @@ class ManagedDatabaseRuntimeTests(unittest.TestCase):
         with self.assertRaises(ManagedDatabaseStartupError):
             prepare_managed_startup(self.root, client=self.client, on_readiness=reports.append)
         self.assertEqual(reports[-1]["status"], "error")
-        self.assertEqual(reports[-1]["entities"][0]["status"], "NOT_CHECKED")
-        self.assertEqual(reports[-1]["entities"][0]["differences"], [])
+        self.assertEqual(reports[-1]["tables"][0]["status"], "NOT_CHECKED")
+        self.assertEqual(reports[-1]["tables"][0]["differences"], [])
 
     def test_fixed_checks_publish_progress_and_ready_without_extra_requests(self) -> None:
         """构建前后复核各发布检查中和终态，不新增轮询或取密请求。"""

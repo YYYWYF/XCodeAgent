@@ -7,7 +7,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from app.services.binding_workspace import BINDING_STATE_LOCK, BindingTarget, read_binding_draft, clear_binding_draft, validate_binding_selection
-from app.workspace.planning_input_documents import endpoint_planning_source
 
 from app.workspace.endpoint_design_documents import (
     endpoint_design_status,
@@ -82,7 +81,7 @@ def _initialize_planned_source(workspace: Path, payload: dict, source: dict) -> 
         payload["plannedComposition"] = {
             "tables": source.get("tables", []), "operations": source.get("operations", []),
         }
-        draft["implementationDescription"] = source["rules"]
+        draft["implementationDescription"] = source.get("rules", "")
         return
     if source["kind"] == "external":
         draft["sourceBinding"] = {
@@ -116,7 +115,23 @@ def _initialize_planned_source(workspace: Path, payload: dict, source: dict) -> 
         ]
 
 
-def prepare_endpoint_design(request: EndpointDesignPrepareRequest) -> dict[str, Any]:
+def mapping_usage_rules(preparation: dict, selection: dict, tables: tuple[str, ...] = ()) -> str:
+    """只沿用正式规划中同一接口、同一组资源的说明，切换来源后不复用原映射依据。"""
+    source = preparation.get("plannedSource") or {}
+    rules = source.get("usageRules", "")
+    if not rules:
+        return ""
+    if source["kind"] == "external" and selection["sourceType"] == "external_api":
+        keys = ("sourceId", "directoryId", "operationId")
+        return rules if all(source[key] == selection[key] for key in keys) else ""
+    if source["kind"] == "table" and selection["sourceType"] == "database":
+        planned = {(row["sourceId"], row["table"]) for row in source["tables"]}
+        if planned == {(selection["sourceId"], table) for table in tables}:
+            return rules
+    return ""
+
+
+def prepare_endpoint_design(request: EndpointDesignPrepareRequest, *, include_planned_source: bool = False) -> dict[str, Any]:
     """读取 TechnicalPlan 并构造独立 API 映射编辑器的完整输入。"""
 
     workspace = Path(request.workspace_root).expanduser().resolve()
@@ -134,11 +149,21 @@ def prepare_endpoint_design(request: EndpointDesignPrepareRequest) -> dict[str, 
         require_current=False,
     )
     saved = read_binding_draft(workspace, request.api_contract_id, request.endpoint_id)
-    if not existing and not saved and payload.get("endpoint"):
-        source = endpoint_planning_source(str(workspace), request.api_contract_id, payload["endpoint"])
-        if source and (payload["endpointFields"] or source["kind"] == "compose"):
+    source = None
+    if payload.get("endpoint"):
+        from app.services.application_tables import read_registry, registry_path
+        data = read_registry(workspace) if registry_path(workspace).exists() else {}
+        row = data.get("sources", {}).get(request.api_contract_id, {}).get(request.endpoint_id)
+        source = row["source"] if row else None
+        if source and source["kind"] == "compose":
+            payload["tableDesignMode"] = "builtin" if data["binding"] else "external"
+        if not existing and not saved and source:
             _initialize_planned_source(workspace, payload, source)
+            if source.get("usageRules") and payload["draft"].get("sourceBinding"):
+                payload["draft"]["implementationDescription"] = source["usageRules"]
     return {
+        # 仅后端映射助手需要对照原绑定，不向编辑器暴露额外的来源记录。
+        **({"plannedSource": source} if include_planned_source else {}),
         "apiContractId": request.api_contract_id,
         "endpointId": request.endpoint_id,
         "payload": payload,

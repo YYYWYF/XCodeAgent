@@ -29,7 +29,6 @@ from app.services.development_artifacts import (
     DevelopmentArtifactsIncompleteError, complete_initial_development,
     refresh_development_artifacts, require_test_entry, test_entry_gate as read_test_entry_gate,
 )
-from app.services.entity_development_skip import skip_entity_development
 from app.workspace.prd_documents import PRD, PRODUCT, compile_prd
 from app.services.development_deletion import deletion_preview, snapshot_identity
 
@@ -340,101 +339,10 @@ class DevelopmentArtifactsTests(unittest.TestCase):
         self.assertFalse(gate.allowed)
         self.assertIn("变更快照", gate.reason or "")
 
-    def test_entity_skip_persists_without_confirming_formal_binding(self) -> None:
-        """显式跳过仅移除实体门禁，冷读仍保留理由，正式技术规划保持原样。"""
-
-        self.technical["entities"] = [{"id": "entity"}]
-        self.write_plans()
-        original = (self.plans / "technical-plan.json").read_bytes()
-        for target in ("one", "two", "get"):
-            self.finish(target)
-        state = skip_entity_development(self.workspace, entity_id="entity", reason="当前应用不需要实体开发")
-        self.assertTrue(read_test_entry_gate(state).allowed)
-        self.assertEqual(read_test_entry_gate(state).total, 3)
-        refreshed = refresh_development_artifacts(self.workspace)
-        entity = refreshed.development_artifacts.entities["entity"]
-        self.assertEqual(entity.initial_development_status, "skipped")
-        self.assertEqual(entity.skip_reason, "当前应用不需要实体开发")
-        self.assertIsNotNone(entity.skipped_at)
-        self.assertEqual((self.plans / "technical-plan.json").read_bytes(), original)
-
-    def test_entity_skip_does_not_skip_other_entities_or_pages(self) -> None:
-        """实体是否跳过均不影响门禁，未完成页面和接口仍阻止进入测试。"""
-
-        self.technical["entities"] = [{"id": "entity"}, {"id": "other"}]
-        self.write_plans()
-        state = skip_entity_development(self.workspace, entity_id="entity", reason="只跳过该实体")
-        gate = read_test_entry_gate(state)
-        self.assertFalse(gate.allowed)
-        self.assertEqual(gate.total, 3)
-        self.assertNotIn("other", [target.entity_id for target in gate.blockers])
-        self.assertNotIn("entity", [target.entity_id for target in gate.blockers])
-        with self.assertRaisesRegex(ValueError, "不存在"):
-            skip_entity_development(self.workspace, entity_id="unknown", reason="无效目标")
-
-    def test_entity_skip_requires_binding_execution_to_end(self) -> None:
-        """运行或等待确认的实体绑定不能被跳过动作并发修改。"""
-
-        self.technical["entities"] = [{"id": "entity"}]
-        self.write_plans()
-        start_workbench_execution(
-            self.workspace, scope="data_source", target_id="entity", page_id=None,
-            thread_id="entity-thread", run_id="entity-run", phase="entity_source_binding",
-        )
-        with self.assertRaisesRegex(ValueError, "先结束"):
-            skip_entity_development(self.workspace, entity_id="entity", reason="不再需要")
-        end_workbench_execution(self.workspace, run_id="entity-run")
-        state = skip_entity_development(self.workspace, entity_id="entity", reason="不再需要")
-        revision = state.revision
-        self.assertEqual(skip_entity_development(self.workspace, entity_id="entity", reason="再次请求").revision, revision)
-
-    def test_entity_confirmation_does_not_affect_test_entry(self) -> None:
-        """实体绑定状态独立保留，页面和 Endpoint 完成后即可进入测试。"""
-
-        self.technical["entities"] = [{"id": "entity"}]
-        self.write_plans()
-        for target in ("one", "two", "get"):
-            self.finish(target)
+    def test_catalog_contains_only_pages_and_endpoints(self) -> None:
+        """开发目录不产生独立实体任务。"""
         state = refresh_development_artifacts(self.workspace)
-        self.assertEqual((read_test_entry_gate(state).completed, read_test_entry_gate(state).total), (3, 3))
-        self.assertTrue(read_test_entry_gate(require_test_entry(self.workspace)).allowed)
-        self.assertEqual(read_test_entry_gate(state).blockers, [])
-        start_workbench_execution(
-            self.workspace, scope="data_source", target_id="entity", page_id=None,
-            thread_id="entity-thread", run_id="entity-run", phase="entity_source_binding",
-        )
-        state = update_workbench_execution(
-            self.workspace, run_id="entity-run", phase="entity_source_binding",
-            status=WorkbenchExecutionStatus.AWAITING_USER,
-            pending_type=PendingInteractionType.ENTITY_SOURCE_BINDING,
-        )
-        self.assertEqual(state.development_artifacts.entities["entity"].initial_development_status, "in_progress")
-        state = update_workbench_execution(
-            self.workspace, run_id="entity-run", phase="entity_source_binding",
-            status=WorkbenchExecutionStatus.FAILED,
-        )
-        self.assertEqual(state.development_artifacts.entities["entity"].initial_development_status, "pending")
-        start_workbench_execution(
-            self.workspace, scope="data_source", target_id="entity", page_id=None,
-            thread_id="entity-thread", run_id="entity-retry", phase="entity_source_binding",
-            replaces_run_id="entity-run",
-        )
-        self.assertEqual(refresh_development_artifacts(self.workspace).development_artifacts.entities["entity"].initial_development_status, "in_progress")
-        directory = self.plans / "entities"
-        directory.mkdir()
-        path = directory / "entity--entity.json"
-        path.write_text(json.dumps({"entity_id": "entity", "status": "pending_user_confirmation"}))
-        self.assertTrue(read_test_entry_gate(refresh_development_artifacts(self.workspace)).allowed)
-        path.write_text(json.dumps({"entity_id": "entity", "status": "confirmed"}))
-        state = refresh_development_artifacts(self.workspace)
-        self.assertEqual(state.development_artifacts.entities["entity"].initial_development_status, "completed")
-        self.assertTrue(read_test_entry_gate(state).allowed)
-        path.write_text("invalid json")
-        self.assertTrue(read_test_entry_gate(refresh_development_artifacts(self.workspace)).allowed)
-        self.technical["entities"] = []
-        self.write_plans()
-        state = refresh_development_artifacts(self.workspace)
-        self.assertEqual(state.development_artifacts.entities, {})
+        self.assertFalse(state.development_artifacts.entities)
         self.assertEqual(read_test_entry_gate(state).total, 3)
 
     def test_start_wait_fail_retry_and_complete(self) -> None:
@@ -454,9 +362,6 @@ class DevelopmentArtifactsTests(unittest.TestCase):
     def test_page_without_api_execution_evidence_does_not_complete_endpoint(self) -> None:
         """缺少同轮接口执行证据时仍独立计数，最后完成项先写盘再解锁。"""
 
-        self.technical["entities"] = [{"id": "Order", "fields": [{"name": "number"}]}]
-        self.technical["api_contracts"][0]["entity_ids"] = ["Order"]
-        self.write_plans()
         original = (self.plans / "technical-plan.json").read_bytes()
         self.finish("one")
         self.finish("two")
@@ -471,7 +376,7 @@ class DevelopmentArtifactsTests(unittest.TestCase):
             thread_id="test-thread", run_id="test-run", phase="integration_test",
         )
         self.assertIn("test-run", state.active_executions)
-        self.assertEqual(state.development_artifacts.entities["Order"].initial_development_status, "pending")
+        self.assertFalse(state.development_artifacts.entities)
         self.assertEqual((self.plans / "technical-plan.json").read_bytes(), original)
 
     def test_endpoint_build_scope_cannot_unlock_test_at_two_of_three(self) -> None:

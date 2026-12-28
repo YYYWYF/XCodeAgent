@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
-import { resolveDatabaseGuideEntities, resolveDatabasePrerequisite } from '../src/renderer/src/components/AiChatPanel/components/FieldMapping/databasePrerequisite'
+import { resolveDatabasePrerequisite } from '../src/renderer/src/components/AiChatPanel/components/FieldMapping/databasePrerequisite'
 import { useBindingWorkspace } from '../src/renderer/src/components/AiChatPanel/components/FieldMapping/useBindingWorkspace'
 import { notifyDataSourcesChanged } from '../src/renderer/src/service/dataSourceEvents'
 import type { DatabaseDataSource, DevelopmentPlanningEntityOption } from '../src/renderer/src/typings'
@@ -11,15 +11,6 @@ import type { DatabaseDataSource, DevelopmentPlanningEntityOption } from '../src
 const base = { kind: 'database', catalog: { sources: [] }, tables: [], loading: false, error: '' }
 const table = { sourceId: 'db', schema: '', table: 'products', description: '' }
 
-/** 多关联不能默认首个，缺失/过期关联不能挪用其他实体。 */
-test('实体导航只接受当前 Contract 的有效关联与明确选择', () => {
-  const entities = [{ id: 'one', label: '商品' }, { id: 'two', label: '订单' }] as DevelopmentPlanningEntityOption[]
-  assert.equal(resolveDatabaseGuideEntities(['one'], entities).targetEntityId, 'one')
-  assert.equal(resolveDatabaseGuideEntities(['one', 'two'], entities).targetEntityId, undefined)
-  assert.equal(resolveDatabaseGuideEntities(['one', 'two'], entities, 'two').targetEntityId, 'two')
-  assert.deepEqual(resolveDatabaseGuideEntities(['deleted'], entities, 'one').relatedEntities, [])
-  assert.equal(resolveDatabaseGuideEntities(undefined, entities, 'one').targetEntityId, undefined)
-})
 
 /** 构造脱敏数据库目录，模式与表清单分别参与判断。 */
 function source(mode: DatabaseDataSource['mode']): DatabaseDataSource {
@@ -40,7 +31,7 @@ test('数据库前置判断隔离加载、异常、未知模式及其他来源�
 })
 
 /** 三类导航互斥，只有当前数据库的真实已添加表才允许映射。 */
-test('内置仅引导实体建表，外部按连接和添加表依次引导', () => {
+test('内置引导回到规划，外部按连接和添加表依次引导', () => {
   assert.equal(resolveDatabasePrerequisite({ ...base, mode: 'builtin' }), 'builtin_create_table')
   for (const mode of ['builtin', 'direct', 'dbid'] as const) {
     const catalog = { sources: [source(mode)] }

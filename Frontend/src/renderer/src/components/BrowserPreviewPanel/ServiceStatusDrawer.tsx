@@ -132,12 +132,6 @@ export function ServiceStatusDrawerBody(
     setFollowing(true)
   }
 
-  /** 关闭服务抽屉后定位实体，只改变浏览选择，不执行建表或推进工作流。 */
-  const openEntity = (entityId: string): void => {
-    props.setOpen(false)
-    props.onOpenEntity?.(entityId)
-  }
-
   return (
     <div className="preview-service-drawer__body">
         <section
@@ -339,8 +333,7 @@ export function ServiceStatusDrawerBody(
             onCopy={copyLogs}
           />
         </section>
-        {props.showDatabaseCheck && <DatabaseCheckPanel report={runtime?.databaseCheck}
-          onOpenEntity={props.onOpenEntity ? openEntity : undefined} />}
+        {props.showDatabaseCheck && <DatabaseCheckPanel report={runtime?.databaseCheck} />}
       </div>
   )
 }

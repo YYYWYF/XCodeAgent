@@ -19,6 +19,10 @@ Each binding has a `target` such as `external_api_1.query.offset` and a `value`
 such as `{ "fixed": 0 }`. External response references include their section,
 for example `external_api_1.response_body.data.id`.
 
+Match the alias and section as well as the path. A query value and a header
+with the same name are independent. Resolve values before invoking the Client,
+preserving confirmed empty strings, zero and false.
+
 Apply the entrypoint's `request`, `source`, `fixed`, and `business` value forms.
 Use `fieldMappings` for the internal response values.
 

@@ -210,12 +210,8 @@ def _service_rules(sources: set[str]) -> tuple[str, ...]:
         "The first responsible business task creates a missing shared class with only its own methods; "
         "later tasks modify the same path, append their own methods and preserve prior methods and injected "
         "dependencies. Do not move business implementations into foundation or merge Endpoint tasks. "
-        "Reuse domain entities and error enums across the module. Reuse converters by source/target model "
-        "pair: database Endpoints share PO-to-domain converters; external API Endpoints share compatible "
-        "transport-to-domain adapters, Clients and transport DTOs by upstream contract. Database and external "
-        "API Endpoints may share the module Service, Assembler and compatible domain models, but keep their "
-        "transport types, access layers and conversion boundaries distinct. Never create duplicate mapping "
-        "methods for the same semantics or one generic converter mixing unrelated sources.",
+        "Reuse domain entities and error enums across the module. Share converters only for matching "
+        "source, target and semantics. Keep unrelated source types and access layers separate.",
         "Reuse request/response DTOs only when fields, types, validation and "
         "business semantics match, otherwise keep distinct DTOs and mapping methods in the shared Assembler. "
         "Keep internal DTOs separate from "
@@ -227,18 +223,30 @@ def _service_rules(sources: set[str]) -> tuple[str, ...]:
     ]
     if "database" in sources:
         rules.append("Service uses domain Repository interfaces, never PO, Mapper or RepositoryImpl. "
-                     "Keep PO-to-domain conversion in infrastructure and domain-to-API composition in application.")
+                     "Share PO-to-domain converters in infrastructure and compose API results in application.")
+    if "external_api" in sources:
+        rules.append("Reuse transport DTOs and adapters for the same upstream contract. "
+                     "Group Client methods by connection, keeping each operation's bindings separate.")
     return tuple(rules)
 
 
 def _field_planning_rules(sources: set[str]) -> tuple[str, ...]:
     """按来源概括字段实现职责，格式与空值语义直接引用已确认契约。"""
 
-    rules = ["按已确认的数据源规划。返回字段按「返回绑定」取值；业务说明与绑定不一致时，以绑定为准。"]
+    rules = ["Use sourceBinding and confirmed fieldMappings as the authority for mapped endpoints. "
+             "「请求字段绑定」按位置和路径处理入参，"
+             "不自动写入、透传或返回。「返回绑定」区分直取、固定值和业务加工，保留依赖、类型和数组元素对应关系。"
+             "同一接口内完成所有映射，不逐字段拆任务。"]
     if "database" in sources:
-        rules.append("数据库读写以用户配置的「查询规则」和「写入规则」为准。若有「联查方案」，按确认的连接方式合并同一关联的所有匹配条件，保留 ON 匹配和查询结果筛选的语义。")
+        rules.append("以 databaseOperation 决定读写，按「查询规则」保留条件分组与运算符，仅写入「写入规则」指定的列。"
+                     "更新、删除必须有有效条件。联查以已选主表为起点，同一关联的键对在 ON 内用 AND 合并，"
+                     "保留 LEFT/INNER 语义，结果筛选独立处理。")
     if "external_api" in sources:
-        rules.append("调用上游时按「上游入参绑定」取值，以已配置的绑定为准。")
+        rules.append("以 externalApiBindings（上游入参绑定）区分路径、查询、请求头和请求体。"
+                     "先组装入参，再调用已选操作，最后按返回绑定处理上游响应。")
+    if "static" in sources:
+        rules.append("静态接口只用本接口的 staticData、请求和已确认规则。保留根数组、嵌套列表和字面值，"
+                     "复用 Service 和 DTO，不规划数据库、上游调用或另造样例数据。")
     rules.append("按接口字段定义处理类型、格式、必填性和可空性。仅指出影响实现的未决事项，"
                  "避免自行补充默认值、时区或校验逻辑。")
     return tuple(rules)
@@ -311,10 +319,10 @@ def resolve_backend_unit_task_rules(
         rules.append("Start shared file descriptions with the exact methods added or reused. "
                      "Expand only nontrivial conversions and business constraints.")
         rules.extend(_service_rules(business_sources))
-        rules.append("If the selected source snapshot has details.runiuRelatedKey, plan the mapped "
-                     "ReleaseConfirmItem list and the call to the installed RuNiuApplicationService "
-                     "in Business. Reuse the template types without planning a new HTTP Client, "
-                     "upstream transport DTOs, or edits to the template.")
+        if "runiu" in business_sources:
+            rules.append("孺牛接口按已确认顺序一一映射 ReleaseConfirmItem，复用模板类型，调用一次 "
+                         "RuNiuApplicationService.createRuNiuTicket，Service 向 Controller 返回 boolean。"
+                         "不生成 HTTP Client、工单响应 DTO 或模板改动。")
         if "backend.repository" in kinds:
             rules.extend(_repository_rules())
         if "backend.upstream" in kinds:
@@ -322,6 +330,7 @@ def resolve_backend_unit_task_rules(
         if composed:
             rules.extend(_composition_rules())
         mapped = [item for item in manifest if item["stage"] == "business"
+                  and "runiu" not in item["data_source_types"]
                   and not composed.intersection(item["endpoint_ids"])]
         if mapped:
             if composed:
@@ -329,4 +338,7 @@ def resolve_backend_unit_task_rules(
             rules.extend(_field_planning_rules({source for item in mapped for source in item["data_source_types"]}))
     if "controller" in stages:
         rules.extend(("### controller — shared web adapter", *_controller_rules()))
+        if "runiu" in sources:
+            rules.append("仅对清单标记的孺牛接口，根据 Service 返回的 boolean 直接返回模板 RuNiuResponse，"
+                         "不再包装 BeeResponseEntity。其余接口沿用标准包装。")
     return tuple(rules)

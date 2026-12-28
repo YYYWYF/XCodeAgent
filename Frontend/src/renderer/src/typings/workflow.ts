@@ -652,6 +652,7 @@ export type WorkflowApiDesignAction = {
 /** API 设计节点向前端投影的契约和草稿；来源元数据由独立数据源接口补充。 */
 export type WorkflowApiDesignPayload = {
   /** 首次配置业务编排时带入技术规划已确认的资源引用。 */
+  tableDesignMode?: 'builtin' | 'external'
   plannedComposition?: {
     tables: Array<{ sourceId: string; table: string }>
     operations: Array<{ sourceId: string; directoryId: string; operationId: string }>

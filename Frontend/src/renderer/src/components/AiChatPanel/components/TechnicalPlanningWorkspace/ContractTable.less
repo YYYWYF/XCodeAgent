@@ -1,0 +1,161 @@
+// 抽屉挂载到窗口根节点，在两种主题下复用产物详情的颜色和控件。
+.planning-contract-drawer.pct-panel {
+  .ant-drawer-title { overflow-wrap: anywhere; }
+  .planning-inventory.pi-drawer-view {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    .pi-contract-layout .pi-contract-detail { --pc-inset: 0px; }
+    .pc-dialog-purpose { margin: 0 0 16px; }
+    .pc-source-question p { margin: 0; color: var(--wb-text); }
+  }
+}
+
+.@{class-prefix}-technical-planning-workspace {
+  .pct-crumb {
+    margin-bottom: 14px;
+    color: var(--wb-text-secondary);
+    font-size: 13px;
+  }
+
+  .planning-inventory.pi-choices.pi-table-view {
+    border: 0;
+    border-radius: 0;
+    > .pi-tools {
+      padding: 4px 0 12px;
+      border: 0;
+      .pi-contract-title { gap: 8px; }
+      .pct-count { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--wb-text-secondary); }
+    }
+    .pct-scroll { overflow-x: auto; }
+    .pct-table {
+      width: 100%;
+      min-width: 810px;
+      table-layout: fixed;
+      border-spacing: 0;
+      border-collapse: collapse;
+      font-size: 14px;
+      color: var(--wb-text);
+      text-align: left;
+      > thead > tr > th,
+      > tbody > tr > :is(th, td) {
+        padding: 10px;
+        border-bottom: 1px solid var(--wb-border);
+        vertical-align: middle;
+        text-align: left;
+      }
+      > thead > tr > th {
+        background: var(--wb-surface-hover);
+        color: var(--wb-text);
+        font-weight: 600;
+        &:first-child { padding-left: 46px; }
+      }
+      > tbody > .pct-page {
+        background: var(--wb-surface-subtle);
+        > th { padding-block: 0; }
+        .ant-tag {
+          margin-right: 12px;
+          color: var(--wb-text-secondary);
+          background: var(--wb-canvas);
+          border-color: var(--wb-border-strong);
+        }
+        button {
+          position: relative;
+          display: flex;
+          align-items: center;
+          width: 100%;
+          min-height: 52px;
+          gap: 7px;
+          padding: 0 0 0 36px;
+          text-align: left;
+          .anticon { color: var(--wb-text-secondary); }
+          .anticon-caret-down { position: absolute; left: 4px; font-size: 11px; }
+          strong { overflow-wrap: anywhere; }
+          small {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+      }
+      .pct-page > th > button, .pct-name > button {
+        border: 0;
+        background: transparent;
+        font: inherit;
+        color: var(--wb-text);
+        &:not(:disabled) {
+          cursor: pointer;
+          &:hover, &:hover strong { color: var(--wb-accent); }
+          &:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 1px; }
+        }
+      }
+      > tbody > .pct-api {
+        &:hover { background: var(--wb-surface-subtle); }
+        &[data-open='true'], &[data-checked='true'] { background: var(--wb-accent-soft); }
+        &[data-checked='true'] .pct-name button { color: var(--wb-accent); }
+        .ant-checkbox-wrapper { flex: none; display: inline-flex; align-items: center; }
+        .ant-checkbox { top: 0; }
+        > td:first-child {
+          position: relative;
+          padding-left: 46px;
+          &::before, &::after {
+            position: absolute;
+            left: 19px;
+            background: var(--wb-border-strong);
+            content: '';
+          }
+          &::before { width: 1px; top: -1px; bottom: -1px; }
+          &::after { height: 1px; width: 13px; top: 50%; }
+        }
+        &[data-last='true'] > td:first-child::before { bottom: 50%; }
+        .pct-name {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          > span { flex: none; color: var(--wb-text-secondary); }
+          > button {
+            min-width: 0;
+            text-align: left;
+            font-weight: 600;
+            padding: 0;
+            overflow-wrap: anywhere;
+          }
+        }
+        .ant-select { width: 100%; }
+        .ant-select-selector {
+          background: var(--wb-canvas);
+          color: var(--wb-text);
+          border-color: var(--wb-border-strong);
+          border-radius: 4px;
+        }
+        .ant-select-disabled .ant-select-selector { background: var(--wb-surface-subtle); color: var(--wb-text-secondary); }
+        .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+        .ant-select-focused .ant-select-selector { border-color: var(--wb-accent); }
+        .ant-select-selection-placeholder { color: var(--wb-text-secondary); }
+        .pct-status {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          font-size: 13px;
+          color: var(--wb-text-secondary);
+          i { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--wb-border-strong); }
+          &[data-done='true'] i { background: var(--wb-code-add-text); border-color: var(--wb-code-add-text); }
+          .anticon { color: var(--wb-accent); }
+        }
+        .ant-btn {
+          padding-inline: 10px;
+          color: var(--wb-text);
+          background: var(--wb-surface);
+          border-color: var(--wb-border-strong);
+          &:hover:not(:disabled), &:focus-visible { border-color: var(--wb-accent); color: var(--wb-accent); }
+          &:disabled { background: var(--wb-surface-subtle); color: var(--wb-text-secondary); }
+        }
+      }
+    }
+    @container (max-width: 860px) {
+      .pi-tools .pct-count { margin-left: auto; }
+      .pi-management { order: 3; width: 100%; }
+    }
+  }
+}

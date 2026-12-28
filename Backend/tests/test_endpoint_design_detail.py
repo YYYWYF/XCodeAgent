@@ -24,7 +24,7 @@ class EndpointDesignDetailTests(unittest.TestCase):
 
     def test_prepare_planned_sources(self) -> None:
         """首次准备按已确认契约带入来源，暂存草稿优先且不自动确认。"""
-        from app.workspace.planning_input_documents import _paths, _interface_files
+        from app.services.application_tables import registry_path
         from types import SimpleNamespace
 
         endpoint = {"id": "orders.list", "name": "订单列表", "method": "GET", "path": "/orders"}
@@ -39,16 +39,18 @@ class EndpointDesignDetailTests(unittest.TestCase):
             "app.services.endpoint_design_detail.initial_api_design_payload"
         ) as initial, patch("app.services.data_sources.public_catalog", return_value=SimpleNamespace(sources=[database])):
             request = EndpointDesignPrepareRequest(workspaceRoot=workspace, apiContractId="orders", endpointId=endpoint["id"])
-            index, _ = _interface_files(workspace, endpoint["id"])
-            index.parent.mkdir(parents=True)
-            index.write_text(json.dumps({"group": {"id": "orders", "endpoints": [endpoint]}}), encoding="utf-8")
+            registry = registry_path(workspace)
+            registry.parent.mkdir(parents=True)
+            registry.touch()
 
             def prepare(source: dict) -> dict:
                 """替换本次清单的来源并重新准备空白映射。"""
                 row = {"name": endpoint["name"], "contractId": endpoint["id"], "source": source}
-                _paths(workspace, "planning-inputs.json").write_text(json.dumps({"items": [row]}), encoding="utf-8")
                 initial.return_value = {"endpoint": endpoint, "endpointFields": [{}], "draft": {}}
-                return prepare_endpoint_design(request)["payload"]
+                with patch("app.services.application_tables.read_registry", return_value={
+                    "sources": {"orders": {endpoint["id"]: row}}, "binding": None,
+                }):
+                    return prepare_endpoint_design(request)["payload"]
 
             single = prepare({"kind": "table", "tables": [table]})["draft"]
             self.assertEqual(single["sourceBinding"], {"sourceType": "database", "schema": "shop", **table})
@@ -62,6 +64,9 @@ class EndpointDesignDetailTests(unittest.TestCase):
             payload = prepare(composition)
             self.assertEqual(payload["plannedComposition"], {"tables": [table], "operations": [operation]})
             self.assertEqual(payload["draft"], {"implementationDescription": composition["rules"]})
+            deferred = prepare({"kind": "compose"})
+            self.assertEqual(deferred["plannedComposition"], {"tables": [], "operations": []})
+            self.assertEqual(deferred["draft"], {"implementationDescription": ""})
             saved.return_value = {"draft": {"fieldMappings": []}}
             self.assertNotIn("plannedComposition", prepare(composition))
 

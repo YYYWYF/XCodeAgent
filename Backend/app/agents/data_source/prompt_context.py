@@ -11,6 +11,7 @@ from app.agents.data_source.execution_config import (
     task_required_instruction_paths,
 )
 from app.agents.data_source.business_projection import business_api_design
+from app.services.backend_business_schema import backend_schema_names
 from app.services.runiu_endpoint import RUNIU_RESPONSE_JAVA_TYPE, runiu_response_envelope, runiu_snapshot
 
 
@@ -247,38 +248,6 @@ def _task_scope_ids(tasks: list[dict[str, Any]]) -> tuple[set[str], set[str], se
     return contract_ids, endpoint_ids, entity_ids
 
 
-def _referenced_schema_names(value: Any) -> set[str]:
-    """递归提取契约对象中的本地 Schema 引用名称。"""
-
-    result: set[str] = set()
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key in {"$ref", "schema_ref", "request_schema_ref", "response_schema_ref"}:
-                reference = str(item or "").strip()
-                if reference:
-                    result.add(reference.rsplit("/", 1)[-1])
-            result.update(_referenced_schema_names(item))
-    elif isinstance(value, list):
-        for item in value:
-            result.update(_referenced_schema_names(item))
-    return result
-
-
-def _scoped_contract_schemas(schemas: Any, endpoints: list[dict[str, Any]]) -> dict[str, Any]:
-    """保留目标 Endpoint 直接或传递引用的命名 Schema。"""
-
-    schema_map = schemas if isinstance(schemas, dict) else {}
-    selected: dict[str, Any] = {}
-    pending = list(_referenced_schema_names(endpoints))
-    while pending:
-        name = pending.pop()
-        if name in selected or name not in schema_map:
-            continue
-        selected[name] = schema_map[name]
-        pending.extend(_referenced_schema_names(schema_map[name]) - set(selected))
-    return selected
-
-
 def _scoped_api_contracts(
     project_plan: dict[str, Any],
     contract_ids: set[str],
@@ -299,6 +268,7 @@ def _scoped_api_contracts(
         ]
         if not endpoints:
             continue
+        schema_names = backend_schema_names(contract, endpoints)
         result.append(
             {
                 "id": contract_id,
@@ -309,7 +279,7 @@ def _scoped_api_contracts(
                 ),
                 "base_path": contract.get("base_path"),
                 "authentication": contract.get("authentication"),
-                "schemas": _scoped_contract_schemas(contract.get("schemas"), endpoints),
+                "schemas": {name: contract["schemas"][name] for name in sorted(schema_names)},
                 "endpoints": endpoints,
             }
         )

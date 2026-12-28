@@ -172,12 +172,15 @@ def merge_delivery(previous, addition):
 
 def physical_name(config, logical):
     """在设计阶段即绑定真实表名，执行前再次按当前挂载复核。"""
-    from app.services.entity_table_binding import bind_plan_entity_tables
+    from app.services.application_tables import database_binding
 
-    if not re.fullmatch(r"[a-z][a-z0-9_]*", logical) or logical.endswith("_"):
-        raise ValueError("请使用小写字母开头的逻辑表名。")
-    bound = bind_plan_entity_tables({"entities": [{"id": logical}]}, config)
-    return bound["entities"][0]["table_name"]
+    binding = database_binding(config)
+    if not binding or not re.fullmatch(r"[a-z][a-z0-9_]*", logical) or logical.endswith("_"):
+        raise ValueError("请使用小写字母开头的逻辑表名，并确认模拟库已注册。")
+    name = f"{binding['key']}_{logical}"
+    if len(name) > 64:
+        raise ValueError("包含数据源前缀的表名不能超过 64 个字符。")
+    return name
 
 
 def inspect_table(workspace, plan, database):

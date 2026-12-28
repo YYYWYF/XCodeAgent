@@ -9,7 +9,7 @@ import {
   type SectionKey
 } from './TechnicalPlanDocSections'
 import { AuthorizationSection } from './TechnicalPlanAuthorizationSection'
-import PlanningResources from './PlanningResources'
+import PlanningResources, { referencedResources } from './PlanningResources'
 import { asRecord, recordItems, textValue, type JsonRecord } from './TechnicalPlanDocPanelData'
 import type { ChangeGroup } from './technicalPlanDiff'
 import './TechnicalPlanDocPanel.less'
@@ -52,7 +52,7 @@ export default function TechnicalPlanDocPanel({
   if (entities.length) sections.push({ key: 'entities', label: '新建表' })
   sections.push({ key: 'api-contracts', label: 'API 契约' })
   if (pages.length) sections.push({ key: 'page-bindings', label: '页面绑定' })
-  if (recordItems(review.resources).length || review.usage) sections.push({ key: 'resources', label: '资源引用' })
+  if (referencedResources(review).length || review.usage) sections.push({ key: 'resources', label: '资源引用' })
   if (!frontendOnly) sections.push({ key: 'authorization', label: '接口权限绑定' })
   if (resourceReview && !frontendOnly) sections.push({ key: 'ddl', label: '建表 DDL' })
   // 正在重新生成时对比结果不可信：不展示任何变更标识，避免用户误判。
@@ -100,7 +100,7 @@ export default function TechnicalPlanDocPanel({
           const count =
             section.key === 'api-contracts'
               ? endpointCount
-              : changes?.find((group) => group.name === section.label)?.objects.length || undefined
+              : changes?.find((group) => group.name === (section.key === 'entities' ? '实体' : section.label))?.objects.length || undefined
           return (
             <button
               aria-controls={`technical-plan-panel-${section.key}`}

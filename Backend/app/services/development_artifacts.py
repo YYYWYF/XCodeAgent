@@ -284,15 +284,6 @@ def catalog_targets(workspace: str | Path) -> list[DevelopmentArtifactTarget]:
                         for target in targets if target.type == "endpoint"}
     targets.extend(DevelopmentArtifactTarget(type="endpoint", apiContractId=contract_id, endpointId=endpoint_id)
                    for contract_id, endpoint_id in sorted(deleted_endpoints - listed_endpoints))
-    deleted_entities = {
-        entity_id for entity_id, status in (changes.get("entities") or {}).items() if status == "deleted"
-    }
-    for entity in _records(technical.get("entities", []), "TechnicalPlan.entities"):
-        entity_id = _identifier(entity.get("id"))
-        if (entity_id in deleted_entities
-                or entity.get("_change_status") == "deleted" and isinstance(changes.get("entities"), dict)):
-            continue
-        targets.append(DevelopmentArtifactTarget(type="entity", entityId=entity_id))
     keys = [target.model_dump_json() for target in targets]
     if len(set(keys)) != len(keys):
         raise ValueError("开发产物标识重复。")
@@ -337,7 +328,7 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
 
     old = state.development_artifacts
     try:
-        targets, technical, changes = _read_development_catalog(workspace)
+        targets, _, changes = _read_development_catalog(workspace)
     except (OSError, UnicodeError, ValueError) as exc:
         # 草稿/文件错误不删除原完成事实，但必须关闭测试入口。
         return state.model_copy(update={"development_artifacts": old.model_copy(update={
@@ -346,12 +337,9 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
     artifacts = DevelopmentArtifacts(catalogError=None)
     # Build 计划按当前开发目标裁剪；这里仅保留范围诊断，不改变应用级门禁。
     artifacts.out_of_scope = out_of_scope_keys(workspace, targets)
-    # 本次 reconcile 所在的迭代（用于给"本轮才完成"的实体打归属标签）。只读一次。
-    current_branch = read_workspace_branch_name(workspace)
     # 本轮的变更结论来自技术规划确认时冻结的快照。它决定"已完成但本轮改过"的产物
     # 必须重做（见 test_entry_gate 与 completed_page_backend_endpoints）。
     changed_pages = changes.get("pages") or {}
-    changed_entities = changes.get("entities") or {}
     changed_endpoints = changes.get("endpoints") or {}
     snapshot_change_id = str(changes.get("changeId") or "").strip()
     # 本轮已按最新正式产物重新开发并通过门禁的产物：快照是"本轮相对基线"的一次性冻结结论，
@@ -365,37 +353,6 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
             "catalog_error": "缺少本轮变更快照，无法判断已完成产物是否需要重做，请重新确认技术规划。",
         })
     for target in targets:
-        if target.type == "entity":
-            # 只认当前正式绑定的显式确认；选表、生成设计和等待确认都不算完成。
-            confirmed = any(
-                detail.get("entity_id") == target.entity_id and detail.get("status") == "confirmed"
-                for detail in technical.get("entity_detail_plans", [])
-            )
-            active = any(
-                execution.scope == "data_source" and execution.target_id == target.entity_id
-                and execution.status in ACTIVE_STATUSES
-                for execution in state.active_executions.values()
-            )
-            # 实体完成状态每次 reconcile 都按技术规划重算，所以归属标签必须显式继承：
-            # 已经是 completed 的实体保留它首次完成时的分支，不能每轮都被改写成当前分支。
-            previous_entity = old.entities.get(target.entity_id or "")
-            # 跳过仅属于当前工作区的当前实体，不继承到其他应用或新迭代。
-            if previous_entity and previous_entity.initial_development_status == "skipped" and not confirmed:
-                artifacts.entities[target.entity_id or ""] = previous_entity
-                continue
-            entity_completed_branch = (
-                previous_entity.completed_branch_name
-                if previous_entity is not None
-                and previous_entity.initial_development_status == "completed"
-                else None
-            )
-            if confirmed and not entity_completed_branch:
-                entity_completed_branch = current_branch or None
-            artifacts.entities[target.entity_id or ""] = EntityDevelopmentProgress(
-                initialDevelopmentStatus="completed" if confirmed else "in_progress" if active else "pending",
-                completedBranchName=entity_completed_branch,
-            )
-            continue
         progress = artifact_progress(old, target) or DevelopmentArtifactProgress()
         if progress.initial_development_status != "completed":
             # 调试重启可能登记为 revision；运行圆点仍跟随目标，首次完成资格另行校验。

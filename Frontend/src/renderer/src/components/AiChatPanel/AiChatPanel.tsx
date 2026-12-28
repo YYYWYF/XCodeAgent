@@ -120,6 +120,7 @@ import DevelopmentArtifactsPanel from './components/DevelopmentArtifactsPanel'
 import { usePageDesign } from './components/DevelopmentArtifactsPanel/usePageDesign'
 import CodeReviewRetryAdvice from './components/CodeReviewRetryAdvice'
 import TechnicalPlanningWorkspace from './components/TechnicalPlanningWorkspace'
+import type { InventoryBaseline } from './components/TechnicalPlanningWorkspace/InventoryChanges'
 import { technicalPlanningGate } from '../../service/technicalPlanningConfiguration'
 import PageTaskPlanPanel from './components/DevelopmentArtifactsPanel/PageTaskPlanPanel'
 import { useTemporaryChats } from './components/SessionSidebar/useTemporaryChats'
@@ -905,7 +906,7 @@ export default function AiChatPanel({
     () => new Set()
   )
   const [apiDesignRefreshKey, setApiDesignRefreshKey] = useState(0)
-  const [mappingJourney, setMappingJourney] = useState<{ workspaceRoot: string; target: ApiDesignConfigTarget; destination: 'sources' | 'entity' }>()
+  const [mappingJourney, setMappingJourney] = useState<{ workspaceRoot: string; target: ApiDesignConfigTarget; destination: 'sources' }>()
   const [mappingSourceRefreshKey, setMappingSourceRefreshKey] = useState(0)
   const currentMappingJourney = mappingJourney?.workspaceRoot === application.workspaceRoot
     && mappingJourney.target.apiContractId === apiDesignConfigTarget?.apiContractId
@@ -1036,6 +1037,8 @@ export default function AiChatPanel({
   )
   // 当前工作台进入计划阶段时创建独立聊天线程；后端 Graph 继续复用原 planningThreadId。
   // 同一 impact 只允许创建一个前端二次修改会话，失败后才放开重试。
+  // 仅在本次工作台会话内保留修订前清单供对照，不作为新需求或契约的事实来源。
+  const contractInventoryRef = useRef<{ root: string; scope: string; from: string; baseline: InventoryBaseline }>()
   const designRevisionStartInteractionRef = useRef('')
   const formalRevisionSessionIdentitiesRef = useRef<Record<string, SessionIdentity>>({})
   const formalRevisionSourcePhasesRef = useRef<Record<string, WorkbenchPhase>>({})
@@ -1262,7 +1265,7 @@ export default function AiChatPanel({
       setRightPanel(undefined)
     }
   }, [activeWorkbenchPhase, rightPanel?.type, setRightPanel, setRightPanelLayout])
-  const { artifactDetailLabel, artifactOutlineProps, apiTarget, openArtifactOverview } = useDevelopmentArtifactDetail({
+  const { artifactDetailLabel, artifactOutlineProps, apiTarget } = useDevelopmentArtifactDetail({
     applicationId: application.id,
     defaultDocumentKey: isTechnicalPlanningPhase ? 'technical-plan' : undefined,
     pages: developmentPlanningPages,
@@ -1280,27 +1283,12 @@ export default function AiChatPanel({
       setRightPanelLayout('full')
     }
   }, [planningArtifactScope, artifactOutlineProps.onDocumentSelect, setRightPanelLayout])
-  /** 从启动检查定位当前应用的实体详情，不修改会话目标或自动发起实体开发。 */
-  const handleOpenDatabaseEntity = (entityId: string): void => {
-    const entity = developmentPlanningEntities.find((item) => item.id === entityId)
-    if (entity) artifactOutlineProps.onEntitySelect?.(entity)
-  }
   /** 记录原接口后进入既有抽屉，连接与选表仍由抽屉的原按钮负责。 */
   const handleMappingDatabaseSources = (): void => {
     if (!workspaceRoot || !apiDesignConfigTarget) return
     handleSidebarNavigation(() => {
       setMappingJourney({ workspaceRoot, target: apiDesignConfigTarget, destination: 'sources' })
       setActiveView('dataSources')
-    })
-  }
-  /** 只定位明确关联的实体，无法定位时保留开发产物菜单供用户选择。 */
-  const handleMappingBuiltinEntity = (entityId?: string): void => {
-    if (!workspaceRoot || !apiDesignConfigTarget) return
-    handleSidebarNavigation(() => {
-      setMappingJourney({ workspaceRoot, target: apiDesignConfigTarget, destination: 'entity' })
-      const entity = developmentPlanningEntities.find((item) => item.id === entityId)
-      if (entity) artifactOutlineProps.onEntitySelect?.(entity)
-      else openArtifactOverview()
     })
   }
   /** 返回同一常驻映射实例，只刷新来源和真实列，不替换或保存草稿。 */
@@ -2264,7 +2252,6 @@ export default function AiChatPanel({
     handleResumePlan,
     handleSend,
     handleStartEndpointDevelopment,
-    handleStartEntityDetailConfirmation,
     handleStartDetailConfirmation,
     handleStartApplicationTesting,
     handleSubmitClarification,
@@ -4340,29 +4327,6 @@ export default function AiChatPanel({
     return started
   }
 
-  /** 从快捷任务启动独立实体数据源绑定，并刷新开发产物状态。 */
-  const handleStartEntityDesign = async (
-    entityId: string,
-    entityLabel: string,
-    hasDetailPlan: boolean
-  ): Promise<void> => {
-    if (pendingPlanActionable) return
-    const targetKey = `entity:${entityId}`
-    setInteractingDetailTargetKey(targetKey)
-    setGeneratingDetailTargetKey(hasDetailPlan ? '' : targetKey)
-    setActiveDetailTarget({ type: 'entity', entityId, label: entityLabel })
-    const started = await handleStartEntityDetailConfirmation({
-      entityId,
-      entityLabel,
-      hasDetailPlan
-    })
-    if (started) {
-      onPlanningArtifactsRefresh()
-    } else {
-      setGeneratingDetailTargetKey((current) => (current === targetKey ? '' : current))
-    }
-  }
-
   /** 从空白对话快捷任务创建通用历史会话，并仅为本次正式运行设置页面、Endpoint 或实体目标。 */
   const handleQuickTaskStart = async (task: QuickTaskItem): Promise<void> => {
     if (pendingPlanActionable) return
@@ -4376,10 +4340,7 @@ export default function AiChatPanel({
       await handleStartPageDesign(task.pageId, task.pageLabel, task.hasDetailPlan)
       return
     }
-    if (task.kind === 'entity') {
-      await handleStartEntityDesign(task.entityId, task.entityLabel, task.hasDetailPlan)
-      return
-    }
+    if (task.kind === 'entity') return
     await handleStartEndpointDevelopment({
       apiContractId: task.apiContractId,
       endpointId: task.endpointId,
@@ -4441,7 +4402,6 @@ export default function AiChatPanel({
       !isFrontendOnly &&
       application.datasource.type === 'database' &&
       application.datasource.db?.useBuiltin === true,
-    onOpenEntity: handleOpenDatabaseEntity
   }
   const developmentPreview = useDevelopmentPreview(serviceControl,
     workspaceOnLeft ? JSON.stringify([assistantScope, rightPanel?.type, artifactView, showRightPanel]) : '',
@@ -5146,7 +5106,7 @@ export default function AiChatPanel({
 
   /** 自由输入分离正文与执行目标；指定上游节点或识别出上游修改后交接独立线程。 */
   const handleInitialProductConversationSend = async (
-    sourceRequest = draft, conversationTarget?: PlanningConversationInput['conversationTarget']
+    sourceRequest = draft, conversationTarget?: PlanningConversationInput['conversationTarget'], inventoryBaseline?: InventoryBaseline
   ): Promise<void> => {
     const trimmed = sourceRequest.trim()
     const displayRequest = planningConversationText({ request: trimmed, conversationTarget })
@@ -5176,13 +5136,18 @@ export default function AiChatPanel({
     planningNewRoundRef.current = true
     lastUiDesignRunIdRef.current = undefined
     const submission = appendPlanningUserMessage({ design_change_request: displayRequest })
-    const restoreDraft = clearPlanningComposerDraft()
+    // 契约冲突从独立卡片发起，保留主输入框里尚未发送的内容。
+    const restoreDraft = inventoryBaseline ? () => {} : clearPlanningComposerDraft()
     if (isTechnicalPlanningPhase) {
       try {
         await onSubmitPlanningClarification(currentPlanningWorkflow, {}, undefined, undefined, trimmed, true,
           async () => {
             // 指定上游节点或无目标时识别为上游修改，才创建独立 DESIGN 线程。
             const identity = await prepareDesignThread()
+            if (inventoryBaseline && workspaceRoot) {
+              contractInventoryRef.current = { root: workspaceRoot, scope: iterationToken,
+                from: currentPlanningWorkflow.threadId, baseline: inventoryBaseline }
+            }
             if (submission) {
               setSessionMessagesRef.current(submission.sessionKey, (messages) =>
                 messages.filter((item) => !(submission.messageIds.includes(item.id) && item.planningLoading)))
@@ -5316,9 +5281,7 @@ export default function AiChatPanel({
     databaseMode: application.datasource.type === 'database'
       ? application.datasource.db?.useBuiltin === true ? 'builtin' : application.datasource.db?.dbidMode
         ? 'dbid' : application.datasource.db?.plantMode ? 'direct' : 'external' : undefined,
-    entities: developmentPlanningEntities,
     onOpenDatabaseSources: handleMappingDatabaseSources,
-    onOpenBuiltinEntityTable: handleMappingBuiltinEntity,
     sourceRefreshKey: mappingSourceRefreshKey,
     onSaved: handleApiDesignConfigSaved
   }
@@ -6182,7 +6145,14 @@ export default function AiChatPanel({
               documentsOnly={isTechnicalPlanningPhase}
               hideEntityGroup={workspaceOnLeft}
               frontendOnly={application.engineering?.type === 'frontend'}
+              planningWorkflow={isTechnicalPlanningPhase ? currentPlanningWorkflow : undefined}
               technicalPlanning={isTechnicalPlanningPhase && workspaceRoot ? <TechnicalPlanningWorkspace
+                inventoryBaseline={contractInventoryRef.current?.root === workspaceRoot && contractInventoryRef.current.scope === iterationToken &&
+                  contractInventoryRef.current.from !== currentPlanningWorkflow?.threadId
+                  ? contractInventoryRef.current.baseline : undefined}
+                onInventoryConfirmed={() => { contractInventoryRef.current = undefined }}
+                onReviseRequirements={productConversationSendDisabled || workflowInputLocked || !currentPlanningWorkflow
+                  ? undefined : (request, baseline) => handleInitialProductConversationSend(request, 'requirements', baseline)}
                 onOpenSources={(type) => {
                   if (type === 'runiu') handleShowRuniuApis()
                   else setActiveView(type === 'table' ? 'dataSources' : 'externalApis')
@@ -6246,10 +6216,6 @@ export default function AiChatPanel({
               pageDesign={pageDesign}
               planningCatalogStatus={planningCatalogStatus}
               onPlanningCatalogRetry={onPlanningCatalogRetry}
-              theme={theme}
-              initialEntityTab={currentMappingJourney?.destination === 'entity' ? 'database' : undefined}
-              onBackToFieldMapping={currentMappingJourney?.destination === 'entity' ? handleBackToFieldMapping : undefined}
-              useBuiltinDatabase={application.datasource.type === 'database' && application.datasource.db?.useBuiltin === true}
               onConfigureApi={(target) => handleOpenApiDesignConfig(target)}
               developmentArtifacts={applicationLifecycle?.developmentArtifacts}
               apiContracts={developmentPlanningApiContracts}

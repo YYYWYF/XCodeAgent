@@ -309,7 +309,7 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
                 inputs.pop("usage", None)
             resources = evidence(_technical_workspace(state), inputs)
             groups = verify_contracts(
-                inputs, resources,
+                inputs, resources, state=state,
                 login=config["auth"]["enable"],
                 frontend_only=bool(inputs.get("frontendOnly")),
             )
@@ -671,7 +671,7 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
             from app.workspace.technical_plan_documents import append_resource_review, read_technical
 
             verify_contracts(
-                inputs, resources,
+                inputs, resources, state=state,
                 login=config["auth"]["enable"],
                 frontend_only=bool(inputs.get("frontendOnly")),
             )
@@ -705,7 +705,7 @@ def technical_planning_confirm(state: ProjectState) -> dict[str, Any]:
 
     workspace = _technical_workspace(state)
     technical_plan_json = commit_technical_plan_document(
-        state,
+        {**state, "technical_planning_inputs": {**inputs, "verifiedResources": resources}} if inputs else state,
         confirmed_plan,
         expected_source=state.get("technical_plan_source_sha256") or "",
         expected_plan=plan,

@@ -1,4 +1,4 @@
-import { Select } from 'antd'
+import { Select, Tag } from 'antd'
 import { ApiOutlined, DatabaseOutlined } from '@ant-design/icons'
 import type { ReactElement } from 'react'
 import type { OperationRef, SourceChoice, TableRef } from '../../../../service/technicalPlanningConfiguration'
@@ -30,13 +30,36 @@ function refsOf(options: CatalogEntry[]) {
   return { tables, operations }
 }
 
-/** 在汇总处展示已选资源，目录不可用时仍保留可识别的原引用。 */
-export function compositionLabels(source: SourceChoice, options: CatalogEntry[]): string[] {
+/** 按资源类型解析名称，目录不可用时仍保留可识别的原引用。 */
+function groupedLabels(source: SourceChoice, options: CatalogEntry[]) {
   const { operations } = refsOf(options)
-  return [
-    ...(source.tables || []).map(t => t.table),
-    ...(source.operations || []).map(op => operations.get(resourceKey(op))?.label || op.operationId)
-  ]
+  return {
+    tables: (source.tables || []).map(t => t.table),
+    operations: (source.operations || []).map(op => operations.get(resourceKey(op))?.label || op.operationId)
+  }
+}
+
+/** 汇总列表按数据表、外部接口的顺序展示资源。 */
+export function compositionLabels(source: SourceChoice, options: CatalogEntry[]): string[] {
+  const { tables, operations } = groupedLabels(source, options)
+  return [...tables, ...operations]
+}
+
+/** 契约配置沿用编辑时的分组，避免将表名与外部接口混在一起。 */
+export function CompositionResourceSummary({ source, options }: { source: SourceChoice; options: CatalogEntry[] }): ReactElement {
+  const { tables, operations } = groupedLabels(source, options)
+  return <div className="pc-catalog">
+    <strong>业务编排</strong>
+    {[
+      { title: '数据库表', icon: <DatabaseOutlined />, labels: tables },
+      { title: '外部 API', icon: <ApiOutlined />, labels: operations }
+    ].map(({ title, icon, labels }) => <div key={title} className="pc-resource-row">
+      <span>{icon}{title}</span>
+      <div className="pc-resources">
+        {labels.length ? labels.map((label, index) => <Tag key={index}>{label}</Tag>) : <small>未选择</small>}
+      </div>
+    </div>)}
+  </div>
 }
 
 /** 失效资源仍可从选择框中移除，禁止静默删除后继续生成。 */
@@ -82,7 +105,7 @@ export function CompositionResources({ source, options, loading, disabled, onCha
       <small>AI 只读取所选资源的结构</small>
     </div>
     <div className="pc-resource-row">
-      <span><DatabaseOutlined />数据表</span>
+      <span><DatabaseOutlined />数据库表</span>
       {tablePicker}
     </div>
     <div className="pc-resource-row">

@@ -2,14 +2,20 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import ShallowRenderer from 'react-test-renderer/shallow'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { Checkbox, Form } from 'antd'
 import { installRendererDom } from './rendererDomHarness'
 import DocPanel from '../src/renderer/src/components/AiChatPanel/components/DocPanel'
 import { ArchitectureSection } from '../src/renderer/src/components/AiChatPanel/components/DocPanel/TechnicalPlanDocSections'
+import PlanningContractOutline, { PlanningContractContext } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/PlanningContractOutline'
+import { SourceRow } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/InventoryFields'
+import { describeImpacts, inventoryChanges } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/InventoryChanges'
+import { ContractSidePanel } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/ContractSidePanel'
+import { ContractConversation } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/ContractQuestions'
 import TechnicalPlanningWorkspace from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace'
 import TechnicalConfigurationForm from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/TechnicalConfigurationForm'
-import { batchRows, contractListView, isSelected, remainingTargets, selectedDrafts } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/planningBatch'
+import { batchCandidates, batchRows, contractListView, generatedDrafts, isSelected, remainingTargets, selectedDrafts, sourceApprovals } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/planningBatch'
 import type { PlanningBatch, SourceChoice, TechnicalPlanningConfiguration } from '../src/renderer/src/service/technicalPlanningConfiguration'
 import {
   reduceApplicationPlanningCurrentState,
@@ -48,19 +54,132 @@ test('待确认及正式技术规划均展示结构化文档', () => {
   }
 })
 
+test('左侧按页面列出共用契约，总进度去重，选中后打开独立接口', () => {
+  const item = { name: '查询订单', pageId: 'list', purpose: '读取订单列表' }
+  const inputs = { items: [item, { ...item, pageId: 'detail' }], sources: [null, null], builtin: false, runiu: false,
+    pages: ['list', 'detail'].map(pageId => ({ pageId, name: pageId, path: '/' + pageId, actions: [] })) }
+  const value = { inputs, focus: item, open: () => undefined }
+  const html = renderToStaticMarkup(createElement(PlanningContractContext.Provider, { value },
+    createElement(PlanningContractOutline, { query: '订单', onSelect: () => undefined })))
+  assert.equal(html.match(/api-group-title/g)?.length, 2)
+  assert.equal(html.match(/0 \/ 1/g)?.length, 3)
+  assert.equal(html.match(/aria-current="page"/g)?.length, 1)
+  assert.equal(html.match(/aria-label="查询订单 · 待配置来源 · 新增"/g)?.length, 2)
+  assert.match(html, /development-status-dot[^>]*data-status="pending"/)
+  assert.doesNotMatch(html, />待配置来源</)
+  const detail = renderToStaticMarkup(createElement(PlanningContractContext.Provider, { value },
+    createElement(TechnicalPlanningWorkspace, {
+      workspaceRoot: '/workspace/app', applicationId: 'app', generating: false, preparingTemplate: false,
+      readOnly: false, onSubmit: async () => undefined, workflow: planningWorkflow({ state: {
+        application_planning_interrupt: { phase: 'planning_stage_entry', gateId: 'contract',
+          clarification: { technicalPlanningStep: 3, planningInputs: inputs } }
+      } })
+    })))
+  assert.match(detail, /API 契约 · 查询订单/)
+  assert.match(detail, /生成契约/)
+  assert.doesNotMatch(detail, /技术规划步骤|接口目录/)
+})
+
+test('用途不变时列出访问要求、触发时机和绑定动作的差异', () => {
+  const row = { pageId: 'list', name: '查询商品', purpose: '返回商品名', requiresLogin: false }
+  const changes = inventoryChanges([row], [{ ...row, requiresLogin: true, trigger: '点击查询',
+    bindings: [{ actionId: 'query', stepId: null }] }])
+  assert.deepEqual(changes[0].details, ['访问要求：公开访问 → 登录后访问', '调用时机：未填写 → 点击查询', '绑定动作：无 → query'])
+})
+
+test('需求修订同步核对接口用途和页面引用，保留共享接口', () => {
+  const shared = { pageId: 'list', name: '查询商品', purpose: '按分类筛选商品' }
+  const items = [shared, { ...shared, pageId: 'detail' }, { ...shared, name: '删除商品' }]
+  const after = [{ ...shared, purpose: '按名称筛选商品' }, { ...shared, name: '查询品牌', purpose: '获取品牌列表' }]
+  const changes = describeImpacts({ items, pages: [] }, inventoryChanges(items, after))
+  assert.deepEqual(changes.map(row => row.title), [
+    '修改 · list · 查询商品', '新增接口 · list · 查询品牌', '解除引用 · detail · 查询商品', '删除接口 · list · 删除商品'
+  ])
+  assert.equal(changes[0].before, shared.purpose)
+  assert.equal(changes[0].after, after[0].purpose)
+})
+
+test('普通澄清只在点击后打开侧栏，取消不触发生成', () => {
+  const renderer = new ShallowRenderer()
+  let generated = 0
+  let cancelled = 0
+  try {
+    renderer.render(createElement(ContractConversation, {
+      inventory: { pages: [], items: [] }, pages: [], onConfigure: () => undefined, flushAnswers: async () => undefined,
+      name: '查询订单', question: '缺少订单状态', feedback: '', error: '',
+      locked: false, frontendOnly: false, pending: false, onFeedback: () => undefined,
+      onSave: () => undefined, onGenerate: () => { generated += 1 }, onCancel: () => { cancelled += 1 }
+    }))
+    const [trigger, closed] = renderer.getRenderOutput().props.children
+    assert.equal(closed, false)
+    trigger.props.onClick()
+    const panel = renderer.getRenderOutput().props.children[1]
+    assert.equal(panel.type, ContractSidePanel)
+    assert.match(panel.props.title, /查询订单/)
+    panel.props.onCancel()
+    assert.equal(cancelled, 1)
+    assert.equal(generated, 0)
+  } finally {
+    renderer.unmount()
+  }
+})
+
+test('有冲突时直接呈现右侧对话，提供收起与取消两种操作', () => {
+  const html = renderToStaticMarkup(createElement(ContractConversation, {
+    inventory: { pages: [], items: [] }, pages: [], onConfigure: () => undefined, flushAnswers: async () => undefined,
+    name: '查询商品', question: '是否展示分类名称', feedback: '', error: '',
+    review: { id: 'review', feedback: '', decisions: { mode: '', note: '', answers: [] },
+      problems: { gaps: [], questions: [], conflict: { kind: 'source', question: '是否展示分类名称',
+        requirement: '展示分类名称', evidence: '只有分类编号', proposal: '改为展示分类编号', impacts: [] } } },
+    locked: false, frontendOnly: false, pending: false, onFeedback: () => undefined,
+    onSave: () => undefined, onGenerate: () => undefined, onCancel: () => undefined
+  }))
+  assert.match(html, /修改：API 契约/)
+  assert.match(html, /收起/)
+  assert.match(html, /取消澄清/)
+  assert.doesNotMatch(html, /ant-drawer-mask/)
+})
+
+test('契约侧栏左拖加宽，收起和全屏切回分栏后保留宽度', () => {
+  const renderer = new ShallowRenderer()
+  try {
+    renderer.render(createElement(ContractSidePanel, {
+      title: '修改：API 契约', children: '冲突说明', disabled: false, onCancel: () => undefined
+    }))
+    /** 每次操作都读取最新的分隔线事件，模拟同一指针持续拖动。 */
+    const handle = () => renderer.getRenderOutput().props.children[0].props
+    const initial = handle()['aria-valuenow']
+    handle().onPointerDown({ pointerId: 1, button: 0, isPrimary: true, clientX: 600,
+      currentTarget: { setPointerCapture: () => undefined } })
+    handle().onPointerMove({ pointerId: 1, clientX: 480 })
+    handle().onPointerUp({ pointerId: 1 })
+    assert.equal(handle()['aria-valuenow'], initial + 120)
+    for (const layout of ['hidden', 'full']) {
+      renderer.getRenderOutput().props.children[1].props.onChange(layout)
+      assert.equal(renderer.getRenderOutput().props.children[0], false)
+      renderer.getRenderOutput().props.children[1].props.onChange('split')
+      assert.equal(handle()['aria-valuenow'], initial + 120)
+    }
+    handle().onKeyDown({ key: 'ArrowRight', preventDefault: () => undefined })
+    assert.equal(handle()['aria-valuenow'], initial + 110)
+  } finally {
+    renderer.unmount()
+  }
+})
+
 test('计划阶段首帧显示全部五个步骤并定位技术配置', () => {
   const html = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, {
     workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: true,
     generating: false, preparingTemplate: false, onSubmit: async () => undefined
   }))
   assert.match(html, /aria-current="step"[^>]*>.*?技术配置/)
-  for (const step of ['技术配置', '页面/API 清单', 'API 契约', '生成规划', '确认规划']) {
+  for (const step of ['技术配置', 'API 契约清单', 'API 契约设计', '生成规划', '确认规划']) {
     assert.ok(html.includes(step), step)
   }
   assert.doesNotMatch(html, /文档将在此生成|已完成/)
 })
 
-test('第四步执行生成规划，第五步展示规划并由确认技术规划自动进入开发阶段', async () => {
+test('契约确认仍在第三步，第四步只展示汇总，第五步确认后独立进入开发', async () => {
   const step4Html = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, {
     workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: false,
     generating: false, preparingTemplate: false,
@@ -76,8 +195,9 @@ test('第四步执行生成规划，第五步展示规划并由确认技术规�
     }),
     onSubmit: async () => undefined
   }))
-  assert.match(step4Html, /aria-current="step"[^>]*>.*?生成规划/)
-  assert.match(step4Html, />生成规划<\/span><\/button>|>生成规划<\/button>/)
+  assert.match(step4Html, /aria-current="step"[^>]*>.*?API 契约设计/)
+  assert.match(step4Html, /生成技术规划/)
+  assert.doesNotMatch(step4Html, /正在生成技术规划/)
 
   const generatingHtml = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, {
     workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: false,
@@ -123,7 +243,7 @@ test('第四步执行生成规划，第五步展示规划并由确认技术规�
       }))
     })
     const buttons = root!.root.findAllByType('button').map((node) => node.findAllByType('span').map((s) => s.children.join('')).join('').replaceAll(' ', ''))
-    assert.ok(buttons.includes('回到第一步'))
+    assert.ok(!buttons.includes('生成技术规划'))
     assert.ok(buttons.includes('AI对话修改'))
     assert.ok(buttons.includes('确认技术规划'))
     const confirmButton = root!.root.findAllByType('button').find((node) =>
@@ -143,6 +263,11 @@ test('第四步执行生成规划，第五步展示规划并由确认技术规�
         onEnterDevelopment: async () => { entered += 1 }
       }))
     })
+    assert.equal(entered, 0)
+    const enter = root!.root.findAllByType('button').find(node =>
+      node.findAllByType('span').some(span => span.children.join('') === '进入开发阶段'))
+    assert.ok(enter)
+    await act(async () => { enter.props.onClick() })
     assert.equal(entered, 1)
   } finally {
     await act(async () => root?.unmount())
@@ -173,11 +298,11 @@ test('从契约本地切换清单，往返保留草稿，点击确认时才提�
       act(() => { root!.root.findByProps({ 'aria-label': '打开' + label }).props.onClick() })
       assert.equal(submitted.length, 0)
     }
-    openStep('页面/API 清单')
+    openStep('API 契约清单')
     const checkbox = root!.root.findByType(Checkbox)
     act(() => { checkbox.props.onChange({ target: { checked: true } }) })
-    openStep('API 契约')
-    openStep('页面/API 清单')
+    openStep('API 契约设计')
+    openStep('API 契约清单')
     assert.equal(root!.root.findByType(Checkbox).props.checked, true)
     const submit = root!.root.findAllByType('button').find(button =>
       button.findAllByType('span').some(span => span.children.join('') === '确认清单'))
@@ -239,7 +364,7 @@ test('步骤切换的稀疏运行帧保留计划阶段交接与当前步骤，�
               gateId: 'ui_designs:step2', phase: 'planning_stage_entry',
               clarification: { technicalPlanningStep: 2, planningInputs: {
                 pages: [{ pageId: 'list', name: '列表', path: '/list' }],
-                items: [{ pageId: 'list', name: '查询列表', purpose: '分页读取列表' }], sources: []
+                items: [], sources: []
               } }
             }
           }
@@ -247,6 +372,8 @@ test('步骤切换的稀疏运行帧保留计划阶段交接与当前步骤，�
         onSubmit: () => new Promise<void>((resolve) => { releaseSubmit = resolve })
       }))
     })
+    // 使用无需接口的清单，隔离文本框布局测量，只验证提交过渡帧。
+    act(() => root!.root.findByType(Checkbox).props.onChange({ target: { checked: true } }))
     const confirmButton = root!.root.findAllByType('button').find((node) =>
       node.findAllByType('span').map((s) => s.children.join('')).join('').replaceAll(' ', '') === '确认清单'
     )
@@ -262,7 +389,7 @@ test('步骤切换的稀疏运行帧保留计划阶段交接与当前步骤，�
     })
     const currentItem = root!.root.findAllByType('li').find((li) => li.props['aria-current'] === 'step')
     assert.ok(currentItem)
-    assert.equal(currentItem.findByType('strong').children.join(''), '页面/API 清单')
+    assert.equal(currentItem.findByType('strong').children.join(''), 'API 契约清单')
     assert.equal(root!.root.findAllByProps({ className: 'devagent-technical-planning-progress' }).length, 0)
     await act(async () => { releaseSubmit() })
   } finally {
@@ -307,7 +434,53 @@ test('工程类型切换后只显示对应技术配置字段', () => {
   assert.doesNotMatch(defaultMode, /后端接口域/)
 })
 
-test('批量选源只补缺项，共用接口去重，勾选生成不代表确认', () => {
+test('多选数据库表只改变关联资源，选源控件和只读详情均显示数据库', () => {
+  const source: SourceChoice = { kind: 'table', tables: [
+    { sourceId: 'db', table: 'product' }, { sourceId: 'db', table: 'category' }
+  ] }
+  for (const readOnly of [false, true]) {
+    const html = renderToStaticMarkup(createElement(SourceRow, {
+      name: '查询商品', source, readOnly, catalog: [], frontendOnly: false, runiuEnabled: false,
+      runiuPending: false, disabled: false, loading: false, issue: '', onChange: () => undefined, onCreate: () => undefined
+    }))
+    assert.match(html, /数据库/)
+    assert.doesNotMatch(html, /多表联查/)
+  }
+})
+
+test('自动采用推荐时保留已有映射说明，手动换表不复用原推荐版本', () => {
+  const source: SourceChoice = { kind: 'table', tables: [{ sourceId: 'db', table: 'product' }] }
+  const snapshot: PlanningBatch = { mode: 'match', batchId: '', order: [], entries: {
+    查询商品: { status: 'matched', source, matchId: 'match-product' }
+  } }
+  const edited = { ...source, usageRules: '只返回上架商品' }
+  assert.deepEqual(sourceApprovals(snapshot, ['查询商品'], [edited]), [
+    { target: '查询商品', matchId: 'match-product', source: edited }
+  ])
+  assert.deepEqual(sourceApprovals(snapshot, ['查询商品'], [
+    { kind: 'table', tables: [{ sourceId: 'db', table: 'category' }] }
+  ]), [])
+})
+
+test('批量生成统一勾选已绑定、手选和缺少来源的接口，仅匹配缺失项', () => {
+  const items = ['已绑定', '待匹配', '已手选', '待匹配', '失效表', '待澄清'].map((name, index) =>
+    ({ name, purpose: name, pageId: String(index) }))
+  const table: SourceChoice = { kind: 'table', tables: [{ sourceId: 'db', table: 'product' }] }
+  const issues = ['', '待选择', '', '待选择', '存在失效表', '']
+  const sources = batchRows(items, [table, null, table, null, table, table], {}, issues, undefined, true)
+  const batch: PlanningBatch = { batchId: '', mode: 'generate', order: [],
+    entries: { 待澄清: { status: 'question', source: table, question: '需要哪些字段？' } } }
+  const contracts = batchRows([items[0], items[5]], [table, table], {}, [], batch)
+  const rows = batchCandidates({ items, builtin: false, runiu: false, pages: [] }, issues, sources, contracts)
+  assert.deepEqual([...rows.values()].map(row => [row.target, row.selectable]), [
+    ['已绑定', 'generate'], ['待匹配', 'match'], ['已手选', 'generate']
+  ])
+  const selected = new Map([['待匹配', '']])
+  assert.ok(isSelected(rows.get('待匹配')!, selected))
+  assert.ok(isSelected({ ...rows.get('待匹配')!, source: table, selectable: 'generate' }, selected))
+})
+
+test('批量选源只补缺项，共用接口去重，保存失败时按草稿版本重试', () => {
   const names = ['商品列表', '查询库存', '已确认', '查询分类', '商品列表', '商品详情', '待编排']
   const items = names.map((name, index) => ({ name, pageId: String(index), purpose: name }))
   const table: SourceChoice = { kind: 'table', tables: [{ sourceId: 'db', table: 'product' }] }
@@ -364,6 +537,10 @@ test('契约目录保留清单下标，批量确认对跨页共享接口去重',
       商品分类: { status: 'ready', source, draftId: 'category', contract }
     }
   }
+  // 本轮只生成价格，不能重复保存共用接口、待澄清接口或上一轮的分类草稿。
+  assert.deepEqual(generatedDrafts(batch, ['查询价格', '查询库存', '查询价格']), [
+    { target: '查询价格', draftId: 'price' }
+  ])
   const rows = batchRows(items, [source, null, source, source, null], {}, [], batch)
   assert.deepEqual(Array.from(contractListView(items)), [['list', [0, 1, 2]], ['detail', [3, 4]]])
   assert.equal(rows.size, 4)
@@ -389,8 +566,40 @@ test('续跑只包含本批中断项和排队项，跳过已确认、已返回�
   assert.deepEqual(remainingTargets(batch), ['未开始'])
 })
 
+/** 手选编排后不触发推荐，已有说明不影响契约预览。 */
+test('仅根据需求生成契约时不要求输入规则或选择资源', () => {
+  const items = [{ pageId: 'orders', name: '查询订单', purpose: '订单分页查询' }]
+  const source: SourceChoice = { kind: 'compose' }
+  const contract = { markdown: '订单', group: { endpoints: [{}] }, fingerprint: 'fp' }
+  const batch: PlanningBatch = {
+    mode: 'generate', batchId: 'test', order: ['查询订单'],
+    entries: { 查询订单: { status: 'ready', source, draftId: 'd', contract } }
+  }
+  assert.equal(batchRows(items, [source], {}, [], undefined, true).get('查询订单')?.missingSource, false)
+  assert.equal(batchRows(items, [source], {}, []).get('查询订单')?.selectable, 'generate')
+  assert.equal(batchRows(items, [source], {}, [], batch).get('查询订单')?.selectable, 'confirm')
+  assert.equal(batchRows(items, [{ kind: 'compose', rules: '返回订单' }], {}, [], batch).get('查询订单')?.changed, false)
+  const html = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, {
+    workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: false,
+    generating: false, preparingTemplate: false, onSubmit: async () => undefined,
+    workflow: planningWorkflow({ state: {
+      phase: 'planning_stage_entry', planning_stage_handoff: { targetPhase: 'planning' },
+      application_planning_interrupt: {
+        gateId: 'ui_designs:step3', phase: 'planning_stage_entry',
+        clarification: { technicalPlanningStep: 3, planningInputs: {
+          pages: [{ pageId: 'orders', name: '订单', path: '/orders' }], items,
+          sources: [source], contracts: {}, builtin: false, runiu: false
+        } }
+      }
+    } })
+  }))
+  assert.match(html, /开发阶段配置编排逻辑/)
+  assert.doesNotMatch(html, /请填写编排规则|AI 生成编排逻辑|选择数据表|待填写编排规则/)
+})
+
 test('步骤 2–5 统一以前后端完整契约流渲染，不含纯前端跳过分支', () => {
-  const pages = [{ pageId: 'button-page', name: '按钮页面', path: '/page/button-page' }]
+  const pages = [{ pageId: 'intro', name: '简介', path: '/page/intro' },
+    { pageId: 'button-page', name: '按钮页面', path: '/page/button-page' }]
   const items = [{ pageId: 'button-page', name: '查询订单', purpose: '查询订单列表' }]
   const contract = {
     group: {
@@ -412,7 +621,7 @@ test('步骤 2–5 统一以前后端完整契约流渲染，不含纯前端跳�
             technicalPlanningStep: 3,
             planningInputs: {
               pages, items, sources: [{ kind: 'compose', rules: '按订单编号查询，无结果返回空列表' }],
-              contracts: { 查询订单: contract }, builtin: false, runiu: false
+              contracts: {}, builtin: false, runiu: false
             }
           }
         }
@@ -420,17 +629,22 @@ test('步骤 2–5 统一以前后端完整契约流渲染，不含纯前端跳�
     }),
     onSubmit: async () => undefined
   }))
-  assert.match(step3Html, /aria-label="契约确认进度"/)
+  assert.match(step3Html, /aria-label="契约完成进度"/)
   assert.match(step3Html, /管理数据库表/)
   assert.match(step3Html, /管理与调试外部 API/)
-  assert.match(step3Html, /查看编排规则/)
+  assert.match(step3Html, /生成契约/)
+  assert.doesNotMatch(step3Html, /确认并生成|核对来源|确认来源并设计契约/)
+  assert.match(step3Html, /回到第一步/)
+  assert.match(step3Html, /静态页面.*无需调用接口/)
+  assert.match(step3Html, /动态页面.*1 项契约/)
+  assert.match(step3Html, /页面 \/ API 契约.*来源类型.*具体资源.*状态.*操作/)
   assert.doesNotMatch(step3Html, /搜索接口或页面|筛选接口状态/)
-  assert.match(step3Html, /核对规划/)
+  assert.match(step3Html, /生成技术规划/)
   assert.match(step3Html, /aria-label="页面与接口"/)
-  assert.match(step3Html, /aria-label="接口目录"/)
-  assert.match(step3Html, /aria-label="契约视图"/)
-  assert.match(step3Html, /aria-label="查询订单的处理页面"/)
-  assert.match(step3Html, /放弃契约/)
+  assert.doesNotMatch(step3Html, /接口目录/)
+  assert.doesNotMatch(step3Html, /aria-label="契约视图"/)
+  assert.match(step3Html, /aria-label="查询订单的来源类型"/)
+  assert.doesNotMatch(step3Html, /放弃契约/)
   assert.doesNotMatch(step3Html, /AI 批量生成契约|确认所选契约/)
   assert.doesNotMatch(step3Html, /跳过应用 API/)
 
@@ -455,9 +669,10 @@ test('步骤 2–5 统一以前后端完整契约流渲染，不含纯前端跳�
     }),
     onSubmit: async () => undefined
   }))
-  assert.match(step4Html, /生成前核对/)
-  assert.match(step4Html, /按订单编号查询，无结果返回空列表/)
-  assert.match(step4Html, /GET \/api\/orders/)
+  assert.match(step4Html, /查看契约/)
+  assert.match(step4Html, /1 \/ 1 已完成/)
+  assert.doesNotMatch(step4Html, /已填写编排规则|待填写编排规则/)
+  assert.doesNotMatch(step4Html, /接口目录|放弃契约/)
   assert.doesNotMatch(step4Html, /跳过应用 API/)
 
   const step5Html = renderToStaticMarkup(createElement(DocPanel, {

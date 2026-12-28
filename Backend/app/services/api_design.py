@@ -7,7 +7,6 @@ import hashlib
 import json
 import math
 from collections import defaultdict
-from collections.abc import Mapping
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +15,7 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 
-from app.services.endpoint_composition import composition_source_types
+from app.services.endpoint_composition import composition_source_types, has_composition_rules
 from app.domain.api_design import (
     API_DESIGN_SCHEMA_VERSION,
     ApiDesignAction,
@@ -48,6 +47,7 @@ from app.domain.api_design_database import DatabaseJoin, parse_database_joins
 from app.domain.api_design_static import StaticBinding, StaticSourceField, validate_static_design
 from app.services.api_design_values import validate_value_references, value_rule_summary
 from app.services.api_design_mapping_rules import (
+    database_query_leaves,
     endpoint_change_reason,
     mapping_business_description,
     mapping_field_changes,
@@ -56,6 +56,7 @@ from app.services.api_design_mapping_rules import (
     validate_unique_sources,
 )
 from app.services.api_design_schema import resolve_mapping_schema
+from app.services.backend_mapping_sources import validate_mapping_sources
 from app.services.data_sources import (
     DataSourceError,
     public_catalog,
@@ -163,7 +164,7 @@ def endpoint_api_fields(
                 path=path,
                 type=_schema_type(parameter.get("schema")),
                 required=location == "path" or bool(parameter.get("required")),
-                description=str(parameter.get("description") or ""),
+                description=str((parameter.get("schema") or {}).get("description") or parameter.get("description") or ""),
             )
         )
     schemas = contract.get("schemas") if isinstance(contract.get("schemas"), dict) else {}
@@ -582,6 +583,11 @@ def api_design_source_types(designs: list[dict[str, Any]]) -> list[str]:
 
     result: list[str] = []
     for design in designs:
+        if runiu_snapshot(design):
+            # 孺牛使用外部映射格式，但依赖由模板提供，与规划阶段保持一致。
+            if "runiu" not in result:
+                result.append("runiu")
+            continue
         for kind in composition_source_types(design):
             if kind not in result:
                 result.append(kind)
@@ -674,24 +680,6 @@ def api_design_mapping_flows(designs: list[dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(flows))
 
 
-def database_query_leaves(query: Any) -> list[Mapping[str, Any]]:
-    """按树顺序读取查询条件叶子，不丢失重复列或参数。"""
-
-    if not isinstance(query, Mapping):
-        return []
-    leaves: list[Mapping[str, Any]] = []
-    for item in query.get("items", ()) if isinstance(query.get("items"), (list, tuple)) else ():
-        if not isinstance(item, Mapping):
-            continue
-        if item.get("kind") == "condition":
-            leaves.append(item)
-        elif item.get("kind") == "group":
-            children = item.get("items")
-            if isinstance(children, (list, tuple)):
-                leaves.extend(child for child in children if isinstance(child, Mapping))
-    return leaves
-
-
 def _database_query_flow(query: dict[str, Any]) -> str:
     """把查询树转换为保留括号的生成和验收说明。"""
 
@@ -754,7 +742,7 @@ def _validate_design(
     if draft.get("composition") is not None:
         resources = CompositionResources.model_validate(draft["composition"])
         rules = _normalize_implementation_description(draft.get("implementationDescription"))
-        if not rules:
+        if not rules or not has_composition_rules(rules):
             raise ApiDesignError("请填写编排规则。")
         if any(draft.get(key) for key in ("sourceBinding", "databaseQuery", "databaseOperation", "databaseWrites",
                                           "databaseJoins", "externalApiBindings", "staticData", "fieldMappings")):
@@ -1079,10 +1067,9 @@ def _validate_persisted_design(
     reason = endpoint_change_reason(design["endpointContract"], endpoint)
     if reason:
         raise ApiDesignError(reason)
+    validate_mapping_sources(design)
     if design.get("composition") is not None:
-        # 编排规则覆盖整个接口，契约变更仍由上方检查阻断。
-        if not str(design.get("implementationDescription") or "").strip():
-            raise ApiDesignError("请填写编排规则。")
+        # 选源和规则已核对，编排无需普通字段映射。
         return
     field_mappings = _parse_confirmed_field_mappings(design.get("fieldMappings"))
     database_writes = _parse_database_writes(design.get("databaseWrites"))

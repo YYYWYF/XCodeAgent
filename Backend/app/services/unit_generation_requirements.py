@@ -46,7 +46,8 @@ def _backend_requirements(
         "api_contract_id": key[0],
         "endpoint_id": key[1],
         "target_id": key[1],
-        "data_source_types": list(physical_types),
+        # 保留静态与孺牛标识供 Business 和 Controller 选规则，基础设施职责仍只看物理来源。
+        "data_source_types": sorted(set(source_types)),
         **({"composition": True} if composing else {}),
     }
     result = [responsibility(

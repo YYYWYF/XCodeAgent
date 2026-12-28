@@ -1,6 +1,25 @@
 """当前 Endpoint 映射的来源遍历与身份校验。"""
 
+from collections.abc import Mapping
 from typing import Any
+
+
+def database_query_leaves(query: Any) -> list[Mapping[str, Any]]:
+    """按树顺序读取查询条件叶子，不丢失重复列或参数。"""
+
+    if not isinstance(query, Mapping):
+        return []
+    leaves: list[Mapping[str, Any]] = []
+    for item in query.get("items", ()) if isinstance(query.get("items"), (list, tuple)) else ():
+        if not isinstance(item, Mapping):
+            continue
+        if item.get("kind") == "condition":
+            leaves.append(item)
+        elif item.get("kind") == "group":
+            children = item.get("items")
+            if isinstance(children, (list, tuple)):
+                leaves.extend(child for child in children if isinstance(child, Mapping))
+    return leaves
 
 
 def _parameters(endpoint: dict) -> dict | None:

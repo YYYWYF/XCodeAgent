@@ -979,7 +979,8 @@ def commit_technical_plan_document(
     from app.workspace.technical_plan_documents import persist_technical
     persist_technical(json_path, compact_plan, text=text, expected_source=expected_source,
                       expected_plan=expected_plan, draft=technical_plan_draft_json_path(state) if confirmed else None,
-                      endpoint_designs=endpoint_designs)
+                      endpoint_designs=endpoint_designs,
+                      planning_inputs=state.get("technical_planning_inputs") if confirmed and endpoint_designs is not None else None)
     return str(json_path)
 
 

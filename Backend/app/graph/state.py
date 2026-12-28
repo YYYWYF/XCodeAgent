@@ -163,8 +163,6 @@ class ProjectState(TypedDict, total=False):
     page_template: dict[str, Any]
     data_source_spec_draft: dict[str, Any]
     detail_plans: list[dict[str, Any]]
-    entity_source_binding_submission: dict[str, Any]
-    entity_design_action: dict[str, Any]
     development_readiness: dict[str, Any]
     api_design_gate_action: dict[str, Any]
     api_design_readiness: dict[str, Any]

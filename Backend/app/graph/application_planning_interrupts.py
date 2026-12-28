@@ -394,6 +394,12 @@ def prepare_application_planning_review_resume(
             # 单份与批量确认都只刷新当前步骤，只有「生成规划」可以推进。
             if confirmation["stayOnStep"]:
                 next_step = step
+            elif step == 2 and any(inputs.get("sources", [])):
+                # 增量确认后已有正式绑定，直接使用能同时处理已绑定与未绑定行的契约门。
+                next_step = 4
+            elif step == 3 and not inputs["items"]:
+                # 空清单没有待确认契约，点击生成后直接进入汇总节点。
+                next_step = 5
             reached = max(step, state.get("technical_planning_reached_step") or 0)
             affected = confirmation["affectedStep"]
             if affected is not None:

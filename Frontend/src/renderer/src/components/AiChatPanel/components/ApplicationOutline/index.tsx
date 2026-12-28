@@ -18,10 +18,9 @@ import type {
 import { cx } from '../../../../utils'
 import './ApplicationOutline.less'
 import { OutlineRow } from './outlineHelpers'
-import { isDeletedStatus } from './WorkbenchChangeBadge'
-import OutlineArtifact, { outlineEntity } from './OutlineArtifact'
 import ApiOutlineGroup from './ApiOutlineGroup'
 import CatalogReadNotice from './CatalogReadNotice'
+import PlanningContractOutline from './PlanningContractOutline'
 import DocumentOutline from './DocumentOutline'
 import type { ArtifactDocumentKey } from './artifactDocuments'
 import { developmentCompletedCount } from '../../../../developmentArtifacts'
@@ -80,21 +79,17 @@ export default function ApplicationOutline({
   artifactStatuses,
   currentBranch,
   apiContracts = [],
-  entities = [],
   onApiEndpointSelect,
-  onEntitySelect,
   onPageSelect,
   outlineLocked,
   pages,
   pageTree,
   selectedApiEndpointKey,
-  selectedEntityId,
   selectedPageId
 }: ApplicationOutlineProps): ReactElement {
   const [outlineQuery, setOutlineQuery] = useState('')
   const [pagesExpanded, setPagesExpanded] = useState(true)
   const [apiExpanded, setApiExpanded] = useState(true)
-  const [entitiesExpanded, setEntitiesExpanded] = useState(true)
   const [collapsedApiContractIds, setCollapsedApiContractIds] = useState<Set<string>>(
     () => new Set()
   )
@@ -102,7 +97,7 @@ export default function ApplicationOutline({
     ? '搜索文档'
     : frontendOnly
       ? '搜索文档或页面'
-      : hideEntityGroup ? '搜索文档、页面或接口' : '搜索文档、页面、接口或实体'
+      : '搜索文档、页面或接口'
   const productAvailable = planningCatalogStatus?.productAvailable !== false
   const technicalAvailable = planningCatalogStatus?.technicalAvailable !== false
   const pagesById = useMemo(() => new Map(documentsOnly ? [] : pages.map((page) => [page.pageId, page])), [documentsOnly, pages])
@@ -125,7 +120,7 @@ export default function ApplicationOutline({
           })),
     [documentsOnly, pageTree, pages]
   )
-  const selectedKey = selectedDocumentKey || selectedApiEndpointKey || selectedEntityId
+  const selectedKey = selectedDocumentKey || selectedApiEndpointKey
     ? ''
     : containsMenuKey(pageItems, selectedPageId)
       ? selectedPageId
@@ -151,12 +146,6 @@ export default function ApplicationOutline({
       return endpoints.length > 0 ? [{ ...contract, endpoints }] : []
     })
   }, [apiContracts, documentsOnly, frontendOnly, outlineQuery])
-  const query = outlineQuery.trim().toLocaleLowerCase()
-  const visibleEntities = documentsOnly || frontendOnly || hideEntityGroup ? [] : entities.filter((entity) =>
-    [entity.id, entity.label, entity.purpose].some((value) =>
-      value.toLocaleLowerCase().includes(query)
-    )
-  )
   /** 独立切换一个 API contract 分组，避免多个资源同时收起或展开。 */
   const handleApiContractToggle = (contractId: string): void => {
     setCollapsedApiContractIds((current) => {
@@ -202,6 +191,8 @@ export default function ApplicationOutline({
             {onDocumentSelect ? (
               <DocumentOutline query={outlineQuery} selectedKey={selectedDocumentKey} onSelect={onDocumentSelect} />
             ) : null}
+            {documentsOnly && onDocumentSelect && <PlanningContractOutline query={outlineQuery}
+              onSelect={() => onDocumentSelect('technical-plan')} />}
             {!documentsOnly && <><section className={cx('outline-section')}>
               <button
                 aria-expanded={pagesExpanded}
@@ -296,53 +287,7 @@ export default function ApplicationOutline({
                 </div>
               ) : null}
             </section>
-            {!hideEntityGroup && <section className={cx('outline-section')}>
-              <button
-                aria-expanded={entitiesExpanded}
-                className={cx('outline-section-heading')}
-                onClick={() => setEntitiesExpanded((current) => !current)}
-                type="button"
-              >
-                <CaretDownOutlined className={cx(!entitiesExpanded && 'collapsed')} />
-                <span>实体</span>
-                <span className={cx('development-count')}>{technicalAvailable ? entities.length : '—'}</span>
-              </button>
-              {entitiesExpanded ? (
-                <div className={cx('api-list', 'artifact-list')}>
-                  {visibleEntities.map((entity) => {
-                    // 已删除的实体不能进入开发 workflow。
-                    const deleted = isDeletedStatus(entity.changeStatus)
-                    const artifact = outlineEntity(entity.changeStatus)
-                    return (
-                      <button
-                        aria-current={selectedEntityId === entity.id ? 'true' : undefined}
-                        aria-label={[entity.label, entity.id, artifact.change].filter(Boolean).join('，')}
-                        className={cx(
-                          'api-row',
-                          'entity-row',
-                          selectedEntityId === entity.id && 'selected',
-                          deleted && 'is-deleted'
-                        )}
-                        disabled={deleted}
-                        key={entity.id}
-                        onClick={() => {
-                          if (!deleted) onEntitySelect(entity)
-                        }}
-                        title={[entity.label, artifact.change, entity.purpose].filter(Boolean).join(' · ')}
-                        type="button"
-                      >
-                        <OutlineArtifact name={entity.label} artifact={artifact} />
-                      </button>
-                    )
-                  })}
-                  {visibleEntities.length === 0 ? (
-                    <div className={cx('outline-empty')}>
-                      {!technicalAvailable ? '实体目录尚未读取成功' : entities.length === 0 ? '当前计划中暂无实体' : '没有匹配的实体'}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </section>}</>}
+                        </>}
             </>}
           </div>
         </div>

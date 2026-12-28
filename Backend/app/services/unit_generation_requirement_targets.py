@@ -8,7 +8,8 @@ from app.services.authorization_resource_catalog import (
     compile_frontend_resource_catalog,
     resource_catalog_fingerprint as fingerprint_catalog,
 )
-from app.services.endpoint_composition import composition_source_types, validate_composition_inputs
+from app.services.backend_mapping_sources import validate_mapping_sources
+from app.services.endpoint_composition import composition_source_types
 from app.services.runiu_endpoint import runiu_snapshot
 from app.services.unit_generation_contracts import GenerationRequirement
 from app.services.unit_generation_requirements_contracts import fail_requirement_input
@@ -123,11 +124,12 @@ def endpoint_source_types(
                 "FORMAL_GENERATION_INPUT_INVALID",
                 f"Endpoint {key[0]}/{key[1]} 的 fieldMappings 必须为数组。",
             )
-        if design.get("composition") is not None:
+        if design.get("composition") is not None or design.get("sourceBinding") is not None:
             try:
-                validate_composition_inputs(design)
+                validate_mapping_sources(design)
             except (KeyError, TypeError, ValueError) as exc:
-                fail_requirement_input("FORMAL_GENERATION_INPUT_INVALID", f"Endpoint {key[0]}/{key[1]} 编排输入无效：{exc}")
+                fail_requirement_input("FORMAL_GENERATION_INPUT_INVALID", f"Endpoint {key[0]}/{key[1]} 来源无效：{exc}")
+        if design.get("composition") is not None:
             result[key] = frozenset(composition_source_types(design))
             continue
         source_types: set[str] = set()

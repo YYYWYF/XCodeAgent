@@ -1,6 +1,10 @@
 import { useState, type ReactElement } from 'react'
-import { Alert, Button, Checkbox, Input, Radio } from 'antd'
+import { Alert, Button, Input, Radio } from 'antd'
 import type { ContractDecisions, ContractReview, PlanningContract } from '../../../../service/technicalPlanningConfiguration'
+import type { InventoryBaseline, ReviseRequirements } from './InventoryChanges'
+import { ContractSidePanel } from './ContractSidePanel'
+import { ContractQuestionFields } from './ContractQuestionFields'
+import { ContractConflict } from './ContractConflict'
 
 type Props = {
   review: ContractReview
@@ -9,6 +13,90 @@ type Props = {
   pending: boolean
   onSave: (value: ContractDecisions) => void
   onGenerate: (value?: ContractDecisions) => void
+}
+
+type ConversationProps = Omit<Props, 'review'> & {
+  embedded?: boolean
+  autoOpen?: boolean
+  onCancel: () => void
+  pages: string[]
+  inventory: InventoryBaseline
+  onConfigure: () => void
+  onCancelRevision?: () => void
+  onReviseRequirements?: ReviseRequirements
+  flushAnswers: () => Promise<void>
+  name: string
+  review?: ContractReview
+  question: string
+  feedback: string
+  onFeedback: (text: string) => void
+  error: string
+}
+
+/** 问题按轮次挂载在最右侧，收起后保留已填写的答案，只有用户提交时才继续生成。 */
+export function ContractConversation({ embedded, autoOpen, onCancel, name, review, question, feedback, onFeedback,
+  locked, pending, error, onGenerate, pages, inventory, onConfigure, onCancelRevision, onReviseRequirements, flushAnswers, ...props }: ConversationProps): ReactElement {
+  const conflict = review?.problems.conflict
+  // 对话按问题轮次挂载，只在首次展示时自动展开，暂存回答不会打断用户的收起操作。
+  const [open, setOpen] = useState(!!autoOpen || !!conflict)
+  const [reopen, setReopen] = useState<object>({})
+  const questions = review && conflict
+    ? <ContractConflict inventory={inventory} name={name} pages={pages} review={review} locked={locked} pending={pending}
+        onSave={props.onSave} onGenerate={onGenerate} onReviseRequirements={onReviseRequirements}
+        flushAnswers={flushAnswers} onCancelRevision={onCancelRevision}
+        onConfigure={() => { setOpen(false); onConfigure() }} />
+    : review
+    ? <ContractQuestions {...props} review={review} locked={locked} pending={pending} onGenerate={onGenerate} />
+    : <section className="pc-questions">
+      <header><strong>需要补充信息</strong></header>
+      <section><p style={{ whiteSpace: 'pre-wrap' }}>{question}</p>
+        <Input.TextArea aria-label="契约澄清回答" value={feedback} disabled={locked}
+          placeholder="补充接口请求或返回字段的要求" autoSize={{ minRows: 3, maxRows: 8 }}
+          maxLength={4000} onChange={event => onFeedback(event.target.value)} />
+        <Button type="primary" disabled={locked || !feedback.trim()} loading={pending}
+          onClick={() => onGenerate()}>提交回答并重新生成</Button>
+      </section>
+    </section>
+  if (embedded) return questions
+  return <>
+    <Button type="link" onClick={() => { setOpen(true); setReopen({}) }}>
+      {conflict ? '处理契约冲突' : '查看契约问题并继续对话'}
+    </Button>
+    {open && <ContractSidePanel title={conflict ? '修改：API 契约' : '契约澄清 · ' + name}
+      request={reopen} disabled={locked || pending} onCancel={onCancel} error={error}>
+      {questions}
+    </ContractSidePanel>}
+  </>
+}
+
+/** 匹配来源时可能尚无可选资源，允许直接回答问题后重新匹配。 */
+export function SourceQuestion({ question, locked, pending, error, initialAnswer, onDraft, onAnswer }: {
+  question: string
+  locked: boolean
+  pending: boolean
+  error?: string
+  initialAnswer: string
+  onDraft: (answer: string) => void
+  onAnswer: (feedback: string) => void
+}): ReactElement {
+  const [answer, setAnswer] = useState(initialAnswer)
+  return <section className="planning-contract-drawer pc-source-question" aria-label="来源澄清">
+    <section className="pc-questions">
+      <header><strong>请补充数据来源</strong></header>
+      <section>
+        <p style={{ whiteSpace: 'pre-wrap' }}>{question}</p>
+        <Input.TextArea aria-label="来源澄清回答" value={answer} disabled={locked}
+          placeholder="说明可用的表、字段或接口，以及它们之间的关系"
+          autoSize={{ minRows: 3, maxRows: 8 }} maxLength={4000} onChange={event => {
+            setAnswer(event.target.value)
+            onDraft(event.target.value)
+          }} />
+        {error && <Alert type="error" showIcon message={error} />}
+        <Button type="primary" disabled={locked || !answer.trim()} loading={pending}
+          onClick={() => onAnswer(answer.trim())}>提交回答并重新匹配</Button>
+      </section>
+    </section>
+  </section>
 }
 
 /** 只统计已编译字段中的推断标记，普通接口说明不计入字段数。 */
@@ -35,9 +123,6 @@ export function ContractQuestions({ review, frontendOnly, locked, pending, onSav
     ...review.decisions,
     answers: questions.map((_, index) => review.decisions.answers[index] || [])
   }))
-  // 自定义输入可能以某个选项开头，输入期间保持独立，避免命中选项后文本被清空。
-  const [customText, setCustomText] = useState(() => questions.map((q, i) =>
-    value.answers[i].find(text => !q.options.includes(text)) ?? ''))
   const canInfer = !frontendOnly && gaps.every(gap => gap.fields.length > 0)
   const answered = value.answers.filter(row => row.some(answer => answer.trim())).length
   const complete = answered === questions.length && (!gaps.length ||
@@ -50,17 +135,12 @@ export function ContractQuestions({ review, frontendOnly, locked, pending, onSav
     if (save) onSave(next)
   }
 
-  /** 空白回答保留为空数组，避免将空白业务意见计入完成数。 */
-  function answer(index: number, values: string[], save = true): void {
-    update({ answers: value.answers.map((old, i) => i === index ? values : old) }, save)
-  }
-
   return <section className="pc-questions" aria-label="生成前核对">
-    <header className="pc-heading"><strong>生成前核对</strong>
+    <header className="pc-heading"><strong>{gaps.length ? '生成前核对' : '待澄清'}</strong>
       <span>{!!gaps.length && `${gaps.length} 项数据缺口　`}{!!questions.length && `已回答 ${answered} / ${questions.length}`}</span>
     </header>
     {!!gaps.length && <section>
-      <strong>当前来源无法满足全部需求</strong>
+      <strong>需核对的数据缺口</strong>
       {gaps.map((gap, index) => <div className="pc-gap" key={index}>
         <b>{gap.requirement}</b><span>{gap.reason}</span><small>{gap.suggestion}</small>
         {canInfer && <small>可推断字段　{gap.fields.join('、')}</small>}
@@ -72,33 +152,10 @@ export function ContractQuestions({ review, frontendOnly, locked, pending, onSav
       </Radio.Group>
       {!canInfer && <small>{frontendOnly ? '纯前端工程需沿用外部 API 的真实字段。' : '缺少操作能力，需补充来源或调整需求。'}</small>}
       {value.mode === 'infer' && <Alert type="warning" showIcon message="仅推断上方缺失的业务字段。开发阶段需落实数据来源或实现逻辑。" />}
-      {value.mode === 'supplement' && <small>请在上方调整来源，或在资源管理中补充后重新分析。</small>}
+      {value.mode === 'supplement' && <small>请返回接口配置，重新配置来源或补充资源后再分析。</small>}
     </section>}
-    {questions.map((q, i) => {
-      const selected = value.answers[i]
-      const custom = customText[i]
-      const choices = selected.filter(text => q.options.includes(text) && text !== custom)
-      return <section key={i}>
-        <strong>{q.question}</strong><small>{q.evidence}</small>
-        {!!q.options.length && (q.multiple
-          ? <Checkbox.Group disabled={locked} options={q.options} value={choices}
-              onChange={next => answer(i, [...next.map(String), ...(custom ? [custom] : [])])} />
-          : <Radio.Group disabled={locked} value={choices[0]} onChange={event => {
-              setCustomText(texts => texts.map((text, index) => index === i ? '' : text))
-              answer(i, [event.target.value])
-            }}>
-              {q.options.map(option => <Radio value={option} key={option}>{option}</Radio>)}
-            </Radio.Group>)}
-        <Input aria-label={q.question} maxLength={500} disabled={locked}
-          placeholder={q.options.length ? '也可以填写自己的答案' : '填写答案'} value={custom}
-          onChange={event => {
-            const next = event.target.value
-            setCustomText(texts => texts.map((text, index) => index === i ? next : text))
-            answer(i, [...new Set([...(q.multiple ? choices : []), ...(next ? [next] : [])])], false)
-          }}
-          onBlur={() => onSave(value)} />
-      </section>
-    })}
+    <ContractQuestionFields questions={questions} answers={value.answers} disabled={locked}
+      onChange={(answers, save) => update({ answers }, save)} />
     <section>
       <Input.TextArea aria-label="本次处理意见" autoSize={{ minRows: 2, maxRows: 5 }} maxLength={2000}
         placeholder={value.mode === 'adjust' ? '请说明需要调整的接口需求（必填）' : '补充意见（选填）'}
@@ -107,7 +164,7 @@ export function ContractQuestions({ review, frontendOnly, locked, pending, onSav
       <div className="pc-actions">
         <Button disabled={locked} onClick={() => onGenerate()}>重新核对来源</Button>
         <Button type="primary" disabled={locked || !complete} loading={pending}
-          onClick={() => onGenerate({ ...value, answers: value.answers.map(row => row.filter(text => text.trim())) })}>确认并生成契约</Button>
+          onClick={() => onGenerate({ ...value, answers: value.answers.map(row => row.filter(text => text.trim())) })}>提交回答并生成契约</Button>
       </div>
     </section>
   </section>

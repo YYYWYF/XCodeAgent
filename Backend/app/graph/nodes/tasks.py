@@ -720,27 +720,14 @@ def _scoped_contract_errors(
 
 
 def _scoped_contract_validation_plan(project_plan: dict, build_context: dict) -> dict:
-    """投射当前页面、API Contract 与实体 id，排除数据源及范围外设计。"""
+    """投射当前页面和 API Contract，排除数据源及范围外设计。"""
 
     endpoint_ids = {str(item) for item in build_context.get("endpoint_ids") or []}
     target = build_context.get("target") if isinstance(build_context.get("target"), dict) else {}
     target_page_id = str(target.get("id") or "") if target.get("type") == "page" else ""
     pages = _scoped_pages(project_plan, target_page_id)
     contracts = _scoped_contracts(project_plan, build_context)
-    # TechnicalPlan 的全局 entity_ids 约束在本阶段保持原语义；物理来源映射
-    # 只作为 Build 上下文的 Endpoint 局部事实，不应污染 Contract 一致性校验投影。
-    entity_ids = [
-        str(entity_id).strip()
-        for contract in contracts
-        for entity_id in contract.get("entity_ids") or []
-        if str(entity_id).strip()
-    ]
-    if not entity_ids:
-        entity_ids = [
-            str(item).strip()
-            for item in build_context.get("entity_ids") or []
-            if str(item).strip()
-        ]
+    # 开发依据当前接口映射，表依赖不参与业务实体校验。
     page_field = (
         "pages"
         if project_plan.get("artifact_type") == "technical-plan"
@@ -749,9 +736,9 @@ def _scoped_contract_validation_plan(project_plan: dict, build_context: dict) ->
     return {
         "artifact_type": project_plan.get("artifact_type"),
         page_field: pages,
-        "entities": [{"id": entity_id} for entity_id in dict.fromkeys(entity_ids)],
+        "entities": [],
         "api_contracts": [
-            _scoped_api_contract(contract, endpoint_ids) for contract in contracts
+            _scoped_api_contract({**contract, "entity_ids": []}, endpoint_ids) for contract in contracts
         ],
         "page_implementation_contracts": (
             [build_context["page_implementation_contract"]]

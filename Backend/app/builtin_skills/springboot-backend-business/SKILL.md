@@ -24,6 +24,9 @@ response, and business error definitions.
 Read the shared information in `implementation_contract.api_design`:
 
 - `sources`: source information indexed by alias.
+- `requestMappings`: confirmed input rules keyed by location and path, such as
+  `query.id` or `request_body.id`. Apply these in the Service. Only explicit
+  bindings can write, forward, or return a request value.
 - `fieldMappings` supplies response values for mapped endpoints.
 - `implementationDescription` contains the confirmed rules for composition endpoints
   and optional guidance for mapped endpoints.
@@ -132,6 +135,10 @@ Calculate the response's `amount` from the requested quantity and the database u
 
 - `dependencies.requests`: request fields required by the business rule.
 - `dependencies.sources`: source fields required by the business rule.
+- `dependencies.builtins`: names of confirmed server-side inputs. Resolve
+  `current_user_id` from the project's authenticated identity and `current_time`
+  from its server clock. Never substitute request fields or hardcoded values.
+  If a required input is unavailable, report `contract_mismatch`.
 
 Implement only explicitly required field and business validation; do not add extra
 field-value checks. Preserve array-element correspondence.

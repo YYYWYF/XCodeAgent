@@ -73,10 +73,10 @@
       flex: none;
       color: var(--wb-text-secondary);
       font-size: 12px;
-      &[data-status='ready'], &[data-status='running'] { color: var(--wb-accent); }
-      &[data-status='matched'], &[data-status='confirmed'] { color: var(--wb-code-add-text); }
+      &[data-status='running'] { color: var(--wb-accent); }
+      &[data-status='matched'], &[data-status='ready'], &[data-status='confirmed'] { color: var(--wb-code-add-text); }
       &[data-status='question'], &[data-status='changed'] { color: var(--wb-warning); }
-      &[data-status='failed'] { color: var(--wb-danger); }
+      &[data-status='failed'], &[data-status='saveFailed'] { color: var(--wb-danger); }
       .anticon { margin-inline-end: 4px; }
     }
   }

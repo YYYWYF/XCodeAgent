@@ -19,7 +19,7 @@ type Props = {
 
 const taskLabels = {
   queued: '排队中', running: '生成中', interrupted: '已中断', matched: '已匹配',
-  ready: '待确认', question: '待处理', failed: '失败', confirmed: '已确认', changed: '待更新'
+  ready: '已生成', question: '待处理', failed: '失败', saveFailed: '保存失败', confirmed: '已生成', changed: '待更新'
 }
 
 /** 用已落盘的批次和当前执行项展示任务，收起浮层时只改变可见性。 */
@@ -29,20 +29,23 @@ export function BatchTaskPanel({ sourcing, controller, rows, confirmed, disabled
   const active = processing || work === 'retry' || !!running
   const tasks = (batch?.order || []).map(name => {
     const entry = entryFor(batch, name)
-    const status: keyof typeof taskLabels = active && target === name ? 'running' : confirmed.has(name) ? 'confirmed'
-      : sourcing && rows.get(name)?.selectable === 'approve' ? 'ready'
-      : sourcing && entry?.status === 'matched' ? 'question'
+    // 最后一项返回后队列还在统一保存，不能继续把它标成生成中。
+    const status: keyof typeof taskLabels = active && target === name && entry?.status !== 'ready' ? 'running'
+      : confirmed.has(name) ? 'confirmed' : controller.saveFailed(name) ? 'saveFailed'
+      : sourcing && !entry ? 'matched'
       : rows.get(name)?.changed ? 'changed' : entry?.status || 'changed'
     return { name, status }
   })
   if (!tasks.length && !active && !needsRead && !error) return null
   const completed = tasks.filter(({ status }) => status !== 'queued' && status !== 'running' && status !== 'interrupted').length
-  const successful = tasks.filter(({ status }) => status === 'matched' || (!sourcing && status === 'ready') || status === 'confirmed').length
-  const failed = tasks.filter(({ status }) => status === 'failed')
-  const pending = tasks.filter(({ status }) => status === 'question' || status === 'changed' || (sourcing && status === 'ready'))
+  const successful = tasks.filter(({ status }) => status === 'matched' || status === 'ready' || status === 'confirmed').length
+  const failed = tasks.filter(({ status }) => status === 'failed' || status === 'saveFailed')
+  const pending = tasks.filter(({ status }) => status === 'question' || status === 'changed')
   const canResume = !!batch && !!remaining.length && !needsRead && !active
-  const result = tasks.find(({ status }) => status === 'ready') || pending[0] || failed[0] || tasks[0]
-  const retryRows = failed.flatMap(({ name }) => {
+  const result = pending[0] || failed[0] || tasks[0]
+  const retryRows = failed.flatMap(({ name, status }) => {
+    // 保存失败保留原草稿，从详情重试保存，无需再次调用生成。
+    if (status === 'saveFailed') return []
     const row = rows.get(name)
     return row ? [{ target: row.target, source: row.source }] : []
   })
@@ -66,7 +69,8 @@ export function BatchTaskPanel({ sourcing, controller, rows, confirmed, disabled
             <span className="ptq-name">{name}</span>
             <span className="ptq-state" data-status={status}>
               {status === 'running' && <LoadingOutlined spin />}
-              {sourcing && status === 'running' ? controller.sourceStage : taskLabels[status]}
+              {sourcing && status === 'running' ? controller.sourceStage
+                : status === 'question' && entryFor(batch, name)?.problemKind === 'conflict' ? '待决策' : taskLabels[status]}
             </span>
             <RightOutlined aria-hidden="true" />
           </button>
@@ -76,7 +80,7 @@ export function BatchTaskPanel({ sourcing, controller, rows, confirmed, disabled
     {error && <Alert showIcon type="error" message={error} />}
     <footer>
       {active && <small>收起后继续执行</small>}
-      {!active && successful > 0 && <small>{sourcing ? '已确认的来源将随第三步提交' : '已生成的契约可按需确认'}</small>}
+      {!active && successful > 0 && <small>{sourcing ? '已匹配的来源可修改' : '已生成的契约可修改'}</small>}
       {(needsRead || !!running) && <Button size="small" disabled={disabled || !!work}
         onClick={() => controller.refresh()}>刷新进度</Button>}
       {processing && remaining.length > 1 &&

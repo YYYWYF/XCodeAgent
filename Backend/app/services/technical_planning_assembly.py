@@ -6,19 +6,9 @@ from app.services.project_plan import create_technical_plan
 def assemble_plan(requirement: dict, inputs: dict, groups: list, resources: list) -> dict:
     """按确认清单装配页面和数据设计，沿用正式规划的结构及权限校验。"""
     endpoints = {ep["name"]: ep for group in groups for ep in group["endpoints"]}
-    entities = []
-    from app.services.planning_tables import entity_projection, identity
-
-    # 内置新表沿用受管建表执行器，外部变更仅交付 SQL。
-    for design in inputs.get("tablePlans", []):
-        if not design["builtin"] or design["operation"] != "create":
-            continue
-        resource = next(r for r in resources if r["kind"] == "table" and identity(r) == identity(design))
-        entities.append(entity_projection(design))
-        for group in groups:
-            if any(ep["name"] in resource["apis"] for ep in group["endpoints"]):
-                group["entity_ids"].append(entities[-1]["id"])
-
+    # 物理表归应用管理，契约只描述接口，不派生业务实体。
+    for group in groups:
+        group["entity_ids"] = []
     pages = []
     for page in requirement["confirmed_product_plan"]["pages"]:
         if page.get("_change_status") == "deleted":
@@ -49,5 +39,5 @@ def assemble_plan(requirement: dict, inputs: dict, groups: list, resources: list
             "endpoint_dependencies": dependencies, "action_implementations": list(actions.values()),
         }})
     return create_technical_plan(requirement, agent_plan={
-        "architecture": {}, "entities": entities, "api_contracts": groups, "pages": pages,
+        "architecture": {}, "entities": [], "api_contracts": groups, "pages": pages,
     })

@@ -51,9 +51,13 @@ def _task_manifest(context: UnitGenerationContext) -> str:
                 for index, item in enumerate(task["deliverables"], start=1)
             )
             rows.append(f"| {_cell(task['key'])} | {', '.join(task['data_source_types'])} | {coverage} |")
-        rows.append("Assign each file only the indices it implements. Shared files may cover multiple indices.")
+        rows.append("Each file covers only responsibilities it actually implements. Shared files may cover multiple indices.")
         if composed:
             rows.append("业务编排接口：" + _json(sorted(composed)))
+        runiu = {item.source_refs["endpoint_id"] for item in context.generation_requirements
+                 if "runiu" in item.source_refs.get("data_source_types", ())}
+        if runiu:
+            rows.append("孺牛接口：" + _json(sorted(runiu)))
         if any(item.source_refs.get("kind") == "backend.objects" for item in context.generation_requirements):
             rows.append("Request/response DTOs and typed mappings cover backend.objects.")
     else:

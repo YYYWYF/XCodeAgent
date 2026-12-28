@@ -1,6 +1,6 @@
 .@{class-prefix}-technical-planning-workspace .planning-inventory.pi-choices {
   .pi-tools { gap: 8px 12px; margin-bottom: 4px; }
-  .pi-management, .pi-progress, .pb-actions, .pb-selection, .pb-buttons {
+  .pi-management, .pb-actions, .pb-selection, .pb-buttons {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -11,6 +11,10 @@
   .pi-management {
     margin-left: auto;
     gap: 4px;
+    .ant-btn[aria-expanded='true'] {
+      color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+    }
     .ant-btn {
       padding-inline: 8px;
       color: var(--wb-text-secondary);
@@ -19,30 +23,6 @@
       &:disabled { opacity: .65; }
     }
   }
-  .pi-progress {
-    gap: 9px;
-    font-variant-numeric: tabular-nums;
-    progress {
-      width: clamp(64px, 9cqi, 130px);
-      appearance: none;
-      height: 5px;
-      border: none;
-      border-radius: 8px;
-      overflow: hidden;
-      &::-webkit-progress-bar { background: var(--wb-border-strong); }
-      &::-webkit-progress-value { background: var(--wb-accent); border-radius: 8px; }
-    }
-  }
-  .pi-progress {
-    padding-inline-start: 12px;
-    border-inline-start: 1px solid var(--wb-border-strong);
-    [role=status] { font-size: 13px; font-weight: 500; }
-    &[data-complete] {
-      [role=status] { color: var(--wb-code-add-text); }
-      progress::-webkit-progress-value { background: var(--wb-code-add-text); }
-    }
-  }
-
   .pi-contracts {
     min-width: 0;
     .pi-page { scroll-margin-top: 100px; }
@@ -65,7 +45,16 @@
   }
 
   .pb-tools {
-    .ant-btn { font-size: 13px; }
+    margin: 0 0 10px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--wb-accent-border);
+    background: var(--wb-accent-soft);
+    .ant-btn { font-size: 13px; border-radius: 6px; }
+    .ant-btn-link { padding-inline: 2px; }
+    .ant-btn-link:not(:disabled) { color: var(--wb-accent); }
+    .ant-checkbox-wrapper { font-size: 13px; color: var(--wb-text); margin-inline-start: 0; }
+    .ant-checkbox-wrapper-disabled span { color: var(--wb-text-secondary); }
     .ant-btn-default {
       color: var(--wb-accent);
       background: var(--wb-canvas);
@@ -87,30 +76,48 @@
       .ant-alert-icon { color: var(--wb-danger); }
     }
   }
-  .pb-tools {
-    margin: 0 10px 8px;
-    border: 1px solid var(--wb-border);
-    border-radius: 8px;
-    padding: 9px;
-    background: var(--wb-surface-subtle);
-  }
   .pb-actions {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 8px;
-    .ant-checkbox-wrapper { font-size: 13px; color: var(--wb-text); margin-inline-start: 0; }
-    .ant-checkbox-wrapper-disabled span { color: var(--wb-text-secondary); }
-    .pb-selection { gap: 6px 10px; }
-    .pb-buttons { gap: 6px; .ant-btn { flex: 1 1 auto; padding-inline: 9px; } }
-    .pb-number { margin-left: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    gap: 10px 16px;
+    justify-content: space-between;
+    .pb-selection { gap: 6px 12px; }
+    .pb-count {
+      padding-inline-start: 12px;
+      border-inline-start: 1px solid var(--wb-accent-border);
+      font-variant-numeric: tabular-nums;
+      strong { color: var(--wb-accent); }
+    }
+    .pb-hint { font-size: 12px; }
+    .pb-buttons {
+      margin-inline-start: auto;
+      gap: 8px;
+      .ant-btn { padding-inline: 12px; }
+    }
+    .pb-number {
+      display: inline-block;
+      min-width: 20px;
+      margin-inline-start: 6px;
+      padding: 0 5px;
+      line-height: 18px;
+      border-radius: 9px;
+      color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .ant-btn-primary .pb-number { background: var(--wb-canvas); }
+    .ant-btn:disabled .pb-number { color: var(--wb-text-secondary); }
+  }
+  @container (max-width: 730px) {
+    .pb-actions .pb-buttons {
+      width: 100%;
+      .ant-btn { flex: 1 1 auto; }
+    }
   }
   @container (max-width: 860px) {
     .pi-management { margin-left: 0; }
     .pi-management .ant-btn:first-child { padding-left: 0; }
   }
   @container (max-width: 620px) {
-    .pi-progress { border: 0; padding: 0; }
-    .pi-progress progress { display: none; }
     .pi-management { width: 100%; gap: 2px; .ant-btn { padding-inline: 4px; font-size: 12px; } }
     .pi-management .ant-btn-icon-only { margin-left: auto; }
   }
