@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
+import { macNotificationExecutable } from '../scripts/macNotificationIcon'
 import { setupDesktopNotificationIpc } from '../src/main/desktopNotification'
 import {
   TASK_NOTIFICATION,
@@ -393,6 +397,58 @@ test('发送时读取用户当前阶段，跨阶段、跨应用、同 ID 不同�
     })
     restore()
   }
+})
+
+test('Windows 启动和 macOS 正式构建不切换 Electron', () => {
+  assert.equal(macNotificationExecutable('serve', 'win32', ''), undefined)
+  assert.equal(macNotificationExecutable('build', 'darwin', ''), undefined)
+})
+
+test('Mac 源码通知使用 Studio 图标，保留原始 Electron，图标更新时刷新副本', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'Studio 通知 '))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'node_modules/electron/dist/Electron.app/Contents')
+  const icon = join(root, 'build/icon.icns')
+  mkdirSync(join(source, 'MacOS'), { recursive: true })
+  mkdirSync(join(source, 'Resources'))
+  mkdirSync(join(root, 'build'))
+  writeFileSync(join(source, 'MacOS/Electron'), 'binary')
+  writeFileSync(join(source, 'Info.plist'), 'plist')
+  writeFileSync(join(source, 'Resources/electron.icns'), 'original')
+  writeFileSync(icon, 'studio')
+
+  const calls: string[][] = []
+  /** 仅模拟 macOS 系统命令，实际执行复制和缓存逻辑。 */
+  function prepare(): string {
+    const path = macNotificationExecutable('serve', 'darwin', root, (file, args) => {
+      calls.push([file, ...args])
+    })
+    assert.ok(path)
+    return path
+  }
+  const first = prepare()
+  assert.ok(first.endsWith(join('Electron.app', 'Contents', 'MacOS', 'Electron')))
+  assert.equal(readFileSync(join(first, '../../Resources/electron.icns'), 'utf8'), 'studio')
+  assert.equal(readFileSync(join(source, 'Resources/electron.icns'), 'utf8'), 'original')
+  assert.equal(prepare(), first)
+  assert.deepEqual(
+    calls.map((call) => call.slice(0, -1)),
+    [
+      [
+        '/usr/bin/plutil',
+        '-replace',
+        'CFBundleIdentifier',
+        '-string',
+        'com.devagentstudio.app.dev'
+      ],
+      ['/usr/bin/codesign', '--force', '--sign', '-'],
+      ['/usr/bin/codesign', '--verify']
+    ]
+  )
+  writeFileSync(icon, 'changed')
+  const updated = prepare()
+  assert.notEqual(updated, first)
+  assert.equal(readFileSync(join(updated, '../../Resources/electron.icns'), 'utf8'), 'changed')
 })
 
 test('其他平台不注册任务通知', () => {

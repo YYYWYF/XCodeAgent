@@ -1,6 +1,7 @@
 import { resolve } from 'path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import { macNotificationExecutable } from './scripts/macNotificationIcon'
 import styleConfig from './src/renderer/src/config/style.json';
 
 const supportedAppEnvs = ['dev', 'st', 'uat', 'prd'] as const
@@ -19,7 +20,7 @@ const appEnvDefine = {
   'process.env.APP_ENV': JSON.stringify(appEnv)
 }
 
-export default defineConfig({
+const config = defineConfig({
   main: {
     define: appEnvDefine,
     build: {
@@ -67,4 +68,13 @@ export default defineConfig({
     },
     plugins: [react()]
   }
+})
+
+/** 只为源码启动选择带 Studio 通知图标的运行程序，尊重已有的启动路径。 */
+export default defineConfig(({ command }) => {
+  if (!process.env.ELECTRON_EXEC_PATH) {
+    const executable = macNotificationExecutable(command, process.platform, __dirname)
+    if (executable) process.env.ELECTRON_EXEC_PATH = executable
+  }
+  return config
 })
