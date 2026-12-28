@@ -1,11 +1,12 @@
-import { CloudUploadOutlined, DeleteOutlined, LoadingOutlined, SettingOutlined } from '@ant-design/icons'
-import { Alert, Button, Input, Modal, Progress, Steps, message } from 'antd'
+import { CloudUploadOutlined, LoadingOutlined, SettingOutlined } from '@ant-design/icons'
+import { Alert, Input, Modal, Progress, Steps, message } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import { VersionPublishActionError, type VersionEffortDraft, type VersionEffortErrors } from '../service/versionPublish'
 import { cx } from '../utils'
 import { dispatchOpenSettings } from '../utils/openSettingsEvent'
-import { deleteRepositoryBranch } from '../service/repositoryBranch'
+import { deleteRepositoryBranch, type RepositoryBranchRenameResult } from '../service/repositoryBranch'
 import DatabaseDeliveryPreview from './DatabaseDeliveryPreview'
+import PublishBranchConflictCard from './PublishBranchConflictCard'
 import PublishEffortFields from './PublishEffortFields'
 import './WorkbenchVersionModals.less'
 
@@ -28,10 +29,15 @@ type PublishModalProps = {
   onPrefixChange: (value: string) => void
   /** 仓库地址：提交与推送的远程落点，弹框内回显。 */
   repoUrl?: string
-  /** 普通推送已因远端历史分叉被拒绝，可由用户显式删除远端当前分支。 */
+  /** 普通推送已因远端历史分叉被拒绝，可由用户显式改名或删除远端当前分支。 */
   branchConflict?: boolean
-  /** 远端分支删除成功后解除冲突阻断，等待用户重新确认提交。 */
+  /** 当前应用内全部已有本地分支名，用于冲突时改名查重。 */
+  localBranchNames?: string[]
+  /** 当前分支尚未成功发布且未被派生，允许在冲突提示里直接重命名当前分支。 */
+  canRenameBranch?: boolean
+  /** 远端分支删除或当前分支改名成功后解除冲突阻断，等待用户重新确认提交。 */
   onBranchConflictResolved: () => void
+  onBranchRenamed?: (result: RepositoryBranchRenameResult) => void | Promise<void>
   generating: VersionGenerateState
   onCancel: () => void
   onGenerate: (effort?: VersionEffortDraft) => Promise<Error | undefined>
@@ -50,7 +56,10 @@ export default function PublishBranchModal({
   onPrefixChange,
   repoUrl,
   branchConflict = false,
+  localBranchNames = [],
+  canRenameBranch = false,
   onBranchConflictResolved,
+  onBranchRenamed,
   generating,
   onCancel,
   onGenerate
@@ -200,23 +209,18 @@ export default function PublishBranchModal({
             />
           )}
           {branchConflict && !generating ? (
-            <Alert
-              className={cx('workbench-generate-repo-missing', 'workbench-publish-branch-conflict')}
-              type="warning"
-              showIcon
-              message={`远端分支 ${branchName} 与本地提交历史已分叉`}
-              description="本地提交已保留。你可以删除远端当前分支后重新提交；删除会丢失远端该分支上的提交，请确认已备份或不再需要。"
-              action={
-                <Button
-                  danger
-                  size="small"
-                  icon={<DeleteOutlined aria-hidden="true" />}
-                  loading={deletingRemoteBranch}
-                  onClick={confirmDeleteRemoteBranch}
-                >
-                  删除远端分支
-                </Button>
-              }
+            <PublishBranchConflictCard
+              workspaceRoot={workspaceRoot}
+              repoUrl={repoUrl}
+              branchName={branchName}
+              localBranchNames={localBranchNames}
+              canRenameBranch={canRenameBranch}
+              deletingRemoteBranch={deletingRemoteBranch}
+              onDeleteRemoteBranch={confirmDeleteRemoteBranch}
+              onBranchRenamed={async (result) => {
+                onBranchConflictResolved()
+                await onBranchRenamed?.(result)
+              }}
             />
           ) : null}
           {generating ? (
@@ -266,6 +270,7 @@ export default function PublishBranchModal({
               </div>
               {isBuiltinDatabase && (
                 <DatabaseDeliveryPreview
+                  key={branchName}
                   workspaceRoot={workspaceRoot}
                   branchName={branchName}
                 />

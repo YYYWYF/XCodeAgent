@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -247,23 +248,31 @@ def _publish_git_version(
 
     pushed = False
     try:
-        _run_git_checked(
-            repository_root,
-            # 必须用全限定 refspec：仓库里可能同时存在同名的分支与**标签**
-            # （旧版本号体系给每个版本打过 tag，如 v1.0），`HEAD:v1.0` 会被 git
-            # 判成"匹配到多个"直接拒绝（dst refspec v1.0 matches more than one）。
-            ["push", remote_name, f"{commit_sha if pin_commit else 'HEAD'}:refs/heads/{branch}"],
-            "普通推送到远程仓库失败，本地提交已保留；若远端已更新，请先处理分叉后重试",
-            timeout=120,
-        )
+        push_args = [
+            "push",
+            remote_name,
+            f"{commit_sha if pin_commit else 'HEAD'}:refs/heads/{branch}",
+        ]
+        # 与 repository_branch.py 保持一致：对 VPN/代理导致的 TLS/连接抖动自动短重试，
+        # 避免偶发 SSL_ERROR_SYSCALL 直接打断发布；真正的历史分叉或认证失败不重试。
+        completed = _run_git(repository_root, push_args, timeout=120)
+        for _ in range(_PUBLISH_NETWORK_RETRIES):
+            if completed.returncode == 0:
+                break
+            detail = git_failure_detail(completed)
+            if not _is_transient_network_push_error(detail):
+                break
+            time.sleep(_PUBLISH_RETRY_DELAY_SECONDS)
+            completed = _run_git(repository_root, push_args, timeout=120)
+        if completed.returncode != 0:
+            detail = git_failure_detail(completed)
+            if is_non_fast_forward_rejection(detail):
+                raise VersionPublishConflictError(
+                    f"远端分支 {branch} 与本地提交历史已分叉，本地提交已保留；"
+                    f"可在发布弹窗中修改当前分支名，或确认不再需要远端旧分支后删除重试。{detail}"
+                )
+            raise VersionPublishError(_format_push_failure_message(detail, branch))
         pushed = True
-    except VersionPublishError as exc:
-        if is_non_fast_forward_rejection(str(exc)):
-            raise VersionPublishConflictError(
-                f"远端分支 {branch} 与本地提交历史已分叉，本地提交已保留；"
-                f"如确认不再需要远端该分支，可在发布弹窗中显式删除后重试。{exc}"
-            ) from exc
-        raise
     finally:
         if not pushed:
             # 推送失败时仅清理临时 remote，本地提交保留便于用户手动重推。
@@ -282,6 +291,79 @@ def _publish_git_version(
 
 # 发布用的远端名。version_control 读取"远端已到哪"来界定本次推送范围，必须与此一致。
 PUBLISH_REMOTE_NAME = "devagentstudio-publish"
+_PUBLISH_NETWORK_RETRIES = 2
+_PUBLISH_RETRY_DELAY_SECONDS = 1.5
+
+
+def _is_transient_network_push_error(detail: str) -> bool:
+    """识别可重试的瞬时网络/TLS 握手错误（如 VPN 代理引发的 SSL_ERROR_SYSCALL）。"""
+
+    lowered = detail.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "ssl_error",
+            "ssl_connect",
+            "connection reset",
+            "connection timed out",
+            "operation timed out",
+            "could not resolve",
+            "failed to connect",
+            "rpc failed",
+            "early eof",
+            "the remote end hung up",
+        )
+    )
+
+
+def _format_push_failure_message(detail: str, branch: str) -> str:
+    """按真实 Git 错误类型生成清晰可操作的中文提示，不把网络/权限错误误报成分支分叉。"""
+
+    lowered = detail.lower()
+    # 先判认证/权限与仓库不存在：Git 报 403/404 时也会带 "unable to access"，必须优先识别。
+    if any(
+        marker in lowered
+        for marker in (
+            "authentication failed",
+            "permission denied",
+            "could not read username",
+            "returned error: 401",
+            "returned error: 403",
+            " 401",
+            " 403",
+            "access denied",
+        )
+    ):
+        return (
+            "远程仓库认证或推送权限校验失败（本地提交已保留）。"
+            f"请检查 Git 凭据／Token 配置及该仓库的写入权限后重试。（详情：{detail}）"
+        )
+    if "repository not found" in lowered or "returned error: 404" in lowered:
+        return (
+            "远程仓库不存在或无权访问（本地提交已保留）。"
+            f"请检查「设置 → 码云地址」是否填写正确。（详情：{detail}）"
+        )
+    if any(
+        marker in lowered
+        for marker in (
+            "ssl_error",
+            "ssl_connect",
+            "could not resolve",
+            "connection refused",
+            "connection reset",
+            "connection timed out",
+            "operation timed out",
+            "failed to connect",
+            "unable to access",
+            "the remote end hung up",
+            "early eof",
+        )
+    ):
+        return (
+            "无法连接远程仓库（网络或 TLS/代理连接中断，本地提交已保留）。"
+            f"请检查网络、VPN/代理配置及「设置 → 码云地址」是否可访问后重新点击「确认提交」。（详情：{detail}）"
+        )
+    return f"推送到分支 {branch} 失败（本地提交已保留）：{detail}"
 
 _RUNTIME_ARTIFACT_PATHS = (
     ".devagentstudio/runtime",

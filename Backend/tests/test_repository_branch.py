@@ -413,7 +413,7 @@ class RepositoryBranchProtocolTests(unittest.TestCase):
         self.assertEqual(result["branchStatus"], "deleted")
         self.assertEqual(result["branchName"], "v1_27")
         self.assertIn("delete", repository_branch_capabilities()["actions"])
-        self.assertNotIn("rename", repository_branch_capabilities()["actions"])
+        self.assertIn("rename", repository_branch_capabilities()["actions"])
         with self.assertRaises(ValidationError):
             RepositoryBranchAction(action="delete", repoUrl="repo")
 

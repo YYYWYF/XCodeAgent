@@ -47,6 +47,11 @@ type Props = {
   workspaceRoot?: string
   /** 点击“+ 添加接口域”或“维护接口域”时打开左侧外部 API 抽屉。 */
   onOpenExternalApis?: () => void
+  /** 设置页当前分支是否允许在输入框直接改名；不传或 allowed=false 时保持只读展示。 */
+  branchRename?: {
+    allowed: boolean
+    reason?: string
+  }
   onSelectProjectParent?: () => void
   selectingParent?: boolean
   children?: ReactNode
@@ -86,6 +91,7 @@ export default function ApplicationForm({
   showFrontendProxy = false,
   workspaceRoot = '',
   onOpenExternalApis,
+  branchRename,
   children
 }: Props): ReactElement {
   const isSettingsMode = mode === 'settings'
@@ -230,10 +236,16 @@ export default function ApplicationForm({
           <Input aria-label="码云地址" prefix={<GithubOutlined />} placeholder={defaultRepoUrl} />
         </Form.Item>
         <Form.Item
-          extra={isSettingsMode ? '当前版本固定对应此分支，此处不允许修改。' : undefined}
+          extra={
+            isSettingsMode
+              ? branchRename?.allowed
+                ? '当前分支尚未推送发布，可直接修改后点击右上角「保存设置」同步更名；不会删除或覆盖远端已有分支。'
+                : branchRename?.reason || '当前版本固定对应此分支，此处不允许修改。'
+              : undefined
+          }
           label="版本号（对应码云仓库中的分支名）"
         >
-          {isSettingsMode ? (
+          {isSettingsMode && !branchRename?.allowed ? (
             <Text className={cx('application-form-readonly-value')}>{branchName || '—'}</Text>
           ) : (
             <>

@@ -49,8 +49,11 @@ import { useBranchNameValidation } from '../hooks/useBranchNameValidation'
 import {
   asMessageClause,
   createRepositoryBranch,
-  listLocalBranchVersions
+  listLocalBranchVersions,
+  WORKSPACE_BRANCH_RENAMED_EVENT,
+  type WorkspaceBranchRenamedDetail
 } from '../service/repositoryBranch'
+import { saveApplication } from '../components/Welcome/applicationService'
 import type {
   RequirementSpecDraftSaveResult,
   WorkflowRevisionContinuationHandoff
@@ -184,6 +187,63 @@ function WorkbenchPage({
   useWorkbenchLifecycleRecovery(application, entryLifecycle, onApplicationLifecycleChange)
   useApplicationConfigRefresh(application.workspaceRoot, setWorkspaceApplication)
 
+  // 监听当前工作区安全重命名分支完成事件：以磁盘权威配置同步当前分支指针、分支表、顶部栏视图与欢迎页索引。
+  useEffect(() => {
+    let active = true
+    const handleRenamed = (event: Event): void => {
+      const detail = (event as CustomEvent<WorkspaceBranchRenamedDetail>).detail
+      if (!detail || detail.workspaceRoot !== application.workspaceRoot) return
+      void loadWorkspaceApplicationConfig(application.workspaceRoot)
+        .then(async (disk) => {
+          if (!active) return
+          const nextBranchName = disk.branchName || detail.branchName
+          const currentApp = workspaceApplicationRef.current
+          const existingByName = new Map((currentApp.branches || []).map((item) => [item.name, item]))
+          const diskBranches = (disk.branches || []).map((item) => {
+            const matched =
+              existingByName.get(item.name) ||
+              (item.name === nextBranchName ? existingByName.get(detail.previousBranchName) : undefined)
+            return matched ? { ...matched, ...item, name: item.name } : item
+          })
+          const nextBranches = diskBranches.length
+            ? diskBranches
+            : (currentApp.branches || []).map((item) =>
+                item.name === detail.previousBranchName ? { ...item, name: nextBranchName } : item
+              )
+          const nextApp: ApplicationConfig = {
+            ...currentApp,
+            ...disk,
+            branchName: nextBranchName,
+            branches: nextBranches
+          }
+          setWorkspaceApplication(nextApp)
+          setViewingBranchName((prev) =>
+            !prev || prev === detail.previousBranchName ? nextBranchName : prev
+          )
+          setPublishBranchConflict(false)
+          try {
+            await saveApplication(nextApp, { settingsOnly: true })
+          } catch {
+            // 首页索引同步失败不覆盖已生效的工作区磁盘改名结果。
+          }
+          try {
+            const refreshedLifecycle = await getApplicationLifecycle(nextApp)
+            if (active && refreshedLifecycle) onApplicationLifecycleChange(refreshedLifecycle)
+          } catch {
+            // 生命周期读取失败由现有同步机制兜底。
+          }
+        })
+        .catch(() => {
+          if (active) message.error('读取重命名后的应用配置失败，请重新打开应用。')
+        })
+    }
+    window.addEventListener(WORKSPACE_BRANCH_RENAMED_EVENT, handleRenamed)
+    return () => {
+      active = false
+      window.removeEventListener(WORKSPACE_BRANCH_RENAMED_EVENT, handleRenamed)
+    }
+  }, [application.workspaceRoot, onApplicationLifecycleChange])
+
   const {
     entryStage,
     configurationLoaded,
@@ -197,6 +257,8 @@ function WorkbenchPage({
   // —— 应用分支（提交并推送/发起新迭代/切换分支）状态 ——
   // 当前查看的分支名；为空时取当前分支（branchName）。
   const [viewingBranchName, setViewingBranchName] = useState<string>('')
+  // 仅在发起全新迭代时递增，用于重挂载阶段 Provider；当前分支原地改名不递增，避免整页与弹窗闪烁。
+  const [branchScopeEpoch, setBranchScopeEpoch] = useState(0)
   // 提交推送弹框：推送中三步进度（打包/提交/推送分支），null 表示未在提交。
   const [versionGenerating, setVersionGenerating] = useState<{ stepIndex: number } | null>(null)
   // 提交推送弹框：变更说明草稿。
@@ -392,11 +454,12 @@ function WorkbenchPage({
   const planningThreadId = planningWorkflowScope(
     planningState?.workflow, planningState?.threadId || workspaceApplication.planningThreadId
   )
-  // 阶段 Provider 的重挂载键：分支名 + 迭代令牌。同一条分支上继续迭代时分支名不变，
-  // 必须靠迭代令牌让 Provider 重挂载，否则它会沿用上一轮的手动阶段覆盖、界面停在
-  // 上一轮阶段（详见 branchIterationScope 的说明）。
+  // 阶段 Provider 的重挂载键：仅在切换历史分支回看、发起新迭代（branchScopeEpoch/planningThreadId 变化）时换键；
+  // 当前分支原地重命名（v1_0 -> v1_42）属于同一轮迭代，不换键，防止工作台整页与发布弹窗重挂载闪烁及清空耗时草稿。
   const phaseProviderKey = branchIterationScope(
-    viewedBranch?.name || workspaceApplication.id,
+    isViewingActiveVersion
+      ? `${workspaceApplication.id}:active:${branchScopeEpoch}`
+      : (viewedBranch?.name || workspaceApplication.id),
     planningThreadId
   )
   const isFrontendOnlyWorkspace = workspaceApplication.engineering?.type === 'frontend'
@@ -904,6 +967,7 @@ function WorkbenchPage({
       // 7. 重置前端规划状态，新迭代从空白开始。
       catalog.reset()
       setViewingBranchName('')
+      setBranchScopeEpoch((epoch) => epoch + 1)
       autoPublishShownRef.current = false
       setSwitchingTargetLabel(undefined)
       setIterationChoice({ mode: 'new', branchName: '' })
@@ -1037,6 +1101,7 @@ function WorkbenchPage({
       //    新的当前分支上。
       catalog.reset()
       setViewingBranchName('')
+      setBranchScopeEpoch((epoch) => epoch + 1)
       autoPublishShownRef.current = false
       setSwitchingTargetLabel(undefined)
       // 历史迭代已完成：清掉「基于此版本迭代」的暂存起点（防御性兜底，

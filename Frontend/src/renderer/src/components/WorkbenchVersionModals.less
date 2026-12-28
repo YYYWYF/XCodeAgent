@@ -152,6 +152,133 @@
   color: var(--wb-danger);
 }
 
+// 提交推送远端分叉冲突行内处理卡：轻柔暖色警示底 + 紫色主输入动作，完整兼容明暗双主题。
+.@{class-prefix}-workbench-branch-conflict-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--wb-warning, #d97706) 36%, var(--wb-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--wb-warning, #d97706) 6%, var(--wb-surface));
+}
+
+.@{class-prefix}-workbench-branch-conflict-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.@{class-prefix}-workbench-branch-conflict-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.@{class-prefix}-workbench-branch-conflict-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--wb-warning, #d97706);
+  background: color-mix(in srgb, var(--wb-warning, #d97706) 14%, transparent);
+  font-size: 13px;
+}
+
+.@{class-prefix}-workbench-branch-conflict-title {
+  color: var(--wb-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.@{class-prefix}-workbench-branch-conflict-delete.ant-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--wb-danger) !important;
+
+  &:hover:not(:disabled),
+  &:focus:not(:disabled) {
+    background: color-mix(in srgb, var(--wb-danger) 10%, transparent) !important;
+  }
+}
+
+.@{class-prefix}-workbench-branch-conflict-desc {
+  margin: 0;
+  color: var(--wb-text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.@{class-prefix}-workbench-branch-conflict-rename {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--wb-warning, #d97706) 20%, var(--wb-border));
+}
+
+.@{class-prefix}-workbench-branch-conflict-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.@{class-prefix}-workbench-branch-conflict-input.ant-input-affix-wrapper {
+  flex: 1 1 auto;
+  height: 34px;
+  border-radius: 8px;
+  border-color: var(--wb-border-strong);
+  background: var(--wb-canvas);
+  color: var(--wb-text);
+
+  .ant-input {
+    background: transparent;
+    color: var(--wb-text);
+    font-size: 13px;
+  }
+
+  .ant-input-prefix {
+    color: var(--wb-accent);
+  }
+
+  &:hover,
+  &.ant-input-affix-wrapper-focused {
+    border-color: var(--wb-accent);
+    box-shadow: 0 0 0 2px var(--wb-accent-soft);
+  }
+}
+
+.@{class-prefix}-workbench-branch-conflict-confirm.ant-btn {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border-color: var(--wb-accent);
+  background: var(--wb-accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: none;
+
+  &:hover:not(:disabled),
+  &:focus:not(:disabled) {
+    border-color: var(--wb-accent-hover, var(--wb-accent));
+    background: var(--wb-accent-hover, var(--wb-accent));
+  }
+
+  &:disabled {
+    border-color: var(--wb-border);
+    color: var(--wb-text-tertiary);
+    background: var(--wb-surface-subtle);
+  }
+}
+
 @media (max-width: 475px) {
   .@{class-prefix}-publish-effort-row {
     grid-template-columns: minmax(0, 1fr) minmax(92px, 0.65fr);

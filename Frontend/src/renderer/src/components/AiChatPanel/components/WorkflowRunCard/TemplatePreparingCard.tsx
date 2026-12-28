@@ -14,6 +14,7 @@ import MilestoneCommitModal from '../MilestoneCommitReminder/MilestoneCommitModa
 import { useMilestoneCommit } from '../MilestoneCommitReminder/useMilestoneCommit'
 import { resolveTemplateCommitRow } from './templateCommitRow'
 import { planningWorkflowStage } from '../../../../service/applicationPlanningWorkflowState'
+import { dispatchOpenSettings } from '../../../../utils/openSettingsEvent'
 
 const { Text } = Typography
 
@@ -81,6 +82,11 @@ export default function TemplatePreparingCard({
   const ready = stage === 'ready_for_workbench'
 
   if ((failed || preparationFailed) && !retrying) {
+    const errorMessage =
+      templatePreparation?.errorMessage ||
+      String((workflow?.state?.template_bootstrap as { error?: string } | undefined)?.error || '') ||
+      '应用模板文件生成失败，请查看错误信息。'
+    const branchConflictError = /(已存在于码云仓库|修改分支名|分支.*冲突|已存在.*分支)/.test(errorMessage)
     return (
       <div className={cx('template-preparing-card', 'template-preparing-error')}>
         <div className={cx('template-preparing-head')}>
@@ -88,25 +94,30 @@ export default function TemplatePreparingCard({
           <Text strong>{reconcilingTemplate ? '模板能力更新失败' : '应用模板生成失败'}</Text>
         </div>
         <Text type="secondary" className={cx('template-preparing-desc')}>
-          {templatePreparation?.errorMessage ||
-            String((workflow?.state?.template_bootstrap as { error?: string } | undefined)?.error || '') ||
-            '应用模板文件生成失败，请查看错误信息。'}
+          {errorMessage}
         </Text>
-        <Button
-          className={cx('template-preparing-retry-btn')}
-          disabled={!onRetry}
-          loading={retrying}
-          onClick={onRetry}
-          type="primary"
-        >
-          {retrying
-            ? reconcilingTemplate
-              ? '正在重试模板更新'
-              : '正在重新生成模板'
-            : reconcilingTemplate
-              ? '重试模板更新'
-              : '重新生成模板'}
-        </Button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {branchConflictError ? (
+            <Button onClick={() => dispatchOpenSettings()}>
+              去设置修改分支名
+            </Button>
+          ) : null}
+          <Button
+            className={cx('template-preparing-retry-btn')}
+            disabled={!onRetry}
+            loading={retrying}
+            onClick={onRetry}
+            type="primary"
+          >
+            {retrying
+              ? reconcilingTemplate
+                ? '正在重试模板更新'
+                : '正在重新生成模板'
+              : reconcilingTemplate
+                ? '重试模板更新'
+                : '重新生成模板'}
+          </Button>
+        </div>
       </div>
     )
   }

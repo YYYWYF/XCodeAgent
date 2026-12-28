@@ -145,6 +145,59 @@ def read_application_lifecycle_snapshot(workspace: str | Path) -> ApplicationLif
     return load_application_lifecycle(workspace)
 
 
+def rename_development_artifact_branch(
+    workspace: str | Path,
+    old_branch: str,
+    new_branch: str,
+) -> bool:
+    """当前分支改名时同步更新本轮已开发产物的 completedBranchName，不触碰历史版本归属。"""
+
+    path = application_lifecycle_path(workspace)
+    with _application_lifecycle_lock(path):
+        state = _read_application_lifecycle(path)
+        if state is None:
+            return False
+        changed = False
+        artifacts = state.development_artifacts
+        pages = {}
+        for key, item in artifacts.pages.items():
+            if item.completed_branch_name == old_branch:
+                pages[key] = item.model_copy(update={"completed_branch_name": new_branch})
+                changed = True
+            else:
+                pages[key] = item
+        entities = {}
+        for key, item in artifacts.entities.items():
+            if item.completed_branch_name == old_branch:
+                entities[key] = item.model_copy(update={"completed_branch_name": new_branch})
+                changed = True
+            else:
+                entities[key] = item
+        endpoints = {}
+        for contract_id, group in artifacts.endpoints.items():
+            next_group = {}
+            for ep_id, item in group.items():
+                if item.completed_branch_name == old_branch:
+                    next_group[ep_id] = item.model_copy(update={"completed_branch_name": new_branch})
+                    changed = True
+                else:
+                    next_group[ep_id] = item
+            endpoints[contract_id] = next_group
+        if not changed:
+            return False
+        updated = state.model_copy(
+            update={
+                "updated_at": utc_now(),
+                "revision": state.revision + 1,
+                "development_artifacts": artifacts.model_copy(
+                    update={"pages": pages, "entities": entities, "endpoints": endpoints}
+                ),
+            }
+        )
+        _write_reconciled_application_lifecycle(workspace, updated, expected_revision=state.revision)
+        return True
+
+
 def load_application_lifecycle(workspace: str | Path) -> ApplicationLifecycle | None:
     """读取当前生命周期并实时投影目录诊断，不写盘、扫描代码或计算文件指纹。"""
 

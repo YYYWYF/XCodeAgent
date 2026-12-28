@@ -7,6 +7,7 @@ import {
 } from '@ant-design/icons'
 import { Input, Modal, Radio } from 'antd'
 import PublishBranchModal from './PublishBranchModal'
+import { canRenameCurrentBranch } from '../service/repositoryBranch'
 import type { VersionEffortDraft } from '../service/versionPublish'
 import RichLoading from './AiChatPanel/components/DesignProgress/RichLoading'
 import type { BranchNameValidation } from '../hooks/useBranchNameValidation'
@@ -363,6 +364,8 @@ export default function WorkbenchVersionModals({
 }: WorkbenchVersionModalsProps): JSX.Element {
   const allBranches = application.branches || []
   const currentBranchName = application.branchName || allBranches.at(-1)?.name || ''
+  const localBranchNames = allBranches.map((item) => item.name).filter(Boolean)
+  const canRenamePublishedBranch = canRenameCurrentBranch(application).allowed && publishBranchName === currentBranchName
   const isBuiltinDatabase =
     application.engineering?.type !== 'frontend' &&
     application.datasource?.type === 'database' &&
@@ -372,9 +375,10 @@ export default function WorkbenchVersionModals({
     <>
       {publishBranchName ? (
         <PublishBranchModal
+          // 不把 publishBranchName 放进 Modal 的 React key：在弹窗内完成分支改名时复用同一个弹窗实例，
+          // 避免整窗关闭再重弹闪烁，同时完整保留用户已输入的变更说明与开发耗时。
           key={JSON.stringify([
             application.workspaceRoot,
-            publishBranchName,
             application.datasource?.type,
             isBuiltinDatabase
           ])}
@@ -389,6 +393,8 @@ export default function WorkbenchVersionModals({
           onPrefixChange={onPrefixChange}
           repoUrl={publishRepoUrl}
           branchConflict={publishBranchConflict}
+          localBranchNames={localBranchNames}
+          canRenameBranch={canRenamePublishedBranch}
           onBranchConflictResolved={onPublishBranchConflictResolved}
           generating={generating}
           onCancel={onCancelPublish}

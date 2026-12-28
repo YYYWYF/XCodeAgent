@@ -122,6 +122,21 @@ def record_iteration_artifacts(
     _write_rounds(workspace, rounds)
 
 
+def rename_current_iteration_branch(
+    workspace: str | Path,
+    old_branch: str,
+    new_branch: str,
+) -> None:
+    """当前分支改名时同步更新末轮迭代记录的分支名，不改写任何历史版本轮次。"""
+
+    rounds = read_iteration_artifacts(workspace)
+    if not rounds:
+        return
+    if rounds[-1].get("branch") == old_branch:
+        rounds[-1]["branch"] = new_branch
+        _write_rounds(workspace, rounds)
+
+
 def _write_rounds(workspace: str | Path, rounds: list[dict[str, Any]]) -> None:
     """把轮次列表落盘；写失败只记日志，不中断设计流程。"""
 

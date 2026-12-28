@@ -250,3 +250,87 @@ def export_database_scripts(workspace: str | Path) -> list[str]:
         files[history_path] = (history.model_dump_json(indent=2) + "\n").encode("utf-8")
         _write_files(files)
         return [path.relative_to(root).as_posix() for path in files if path != history_path]
+
+
+def _prune_empty_db_parents(db_root: Path, directory: Path) -> None:
+    """清理改名后留在 backend/db 内的空层级目录，绝不触及 backend/db 之外。"""
+
+    current = directory.parent
+    while current != db_root and db_root in current.parents:
+        try:
+            current.rmdir()
+        except OSError:
+            break
+        current = current.parent
+
+
+def validate_database_delivery_branch_rename(
+    workspace: str | Path,
+    old_branch: str,
+    new_branch: str,
+) -> bool:
+    """核对内置数据库交付历史是否允许把当前版本从 old_branch 改名为 new_branch。
+
+    返回值表示是否存在需要同步迁移目录与快照的末版交付记录。
+    """
+
+    root = Path(workspace).expanduser().resolve()
+    history_path = _safe_path(root, str(WORKSPACE_ARTIFACT_DIR), _HISTORY_NAME)
+    with _lock:
+        if not history_path.is_file():
+            return False
+        history = DatabaseDeliveries.model_validate_json(history_path.read_bytes())
+        if any(v.branchName == new_branch for v in history.versions):
+            raise ValueError(f"数据库交付历史已存在版本 {new_branch}，请换一个分支名。")
+        if any(v.baseBranchName == old_branch for v in history.versions):
+            raise ValueError(f"数据库交付历史中已有后续版本依赖 {old_branch}，不允许改名。")
+        if any(v.branchName == old_branch for v in history.versions[:-1]):
+            raise ValueError(f"数据库交付历史中 {old_branch} 已成为历史基线，不允许改名。")
+        if not history.versions or history.versions[-1].branchName != old_branch:
+            return False
+        old_dir = _version_directory(root, old_branch)
+        new_dir = _version_directory(root, new_branch)
+        if not old_dir.is_dir():
+            raise ValueError(f"数据库交付目录 {old_dir.relative_to(root).as_posix()} 缺失，无法重命名分支。")
+        if new_dir.exists():
+            raise ValueError(f"目标数据库交付目录 {new_dir.relative_to(root).as_posix()} 已存在，未覆盖文件。")
+        return True
+
+
+def rename_database_delivery_branch(
+    workspace: str | Path,
+    old_branch: str,
+    new_branch: str,
+) -> bool:
+    """把当前未发布末版的数据库交付目录与历史快照原子迁移到新分支名。"""
+
+    root = Path(workspace).expanduser().resolve()
+    history_path = _safe_path(root, str(WORKSPACE_ARTIFACT_DIR), _HISTORY_NAME)
+    with _lock:
+        if not validate_database_delivery_branch_rename(root, old_branch, new_branch):
+            return False
+        history = DatabaseDeliveries.model_validate_json(history_path.read_bytes())
+        old_dir = _version_directory(root, old_branch)
+        new_dir = _version_directory(root, new_branch)
+        db_root = _safe_path(root, "backend", "db")
+        new_dir.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(old_dir, new_dir)
+        try:
+            updated_last = history.versions[-1].model_copy(update={"branchName": new_branch})
+            history.versions[-1] = updated_last
+            DatabaseDeliveries.model_validate(history.model_dump())
+            staged = _stage_file(history_path, (history.model_dump_json(indent=2) + "\n").encode("utf-8"))
+            try:
+                os.replace(staged, history_path)
+            except BaseException:
+                staged.unlink(missing_ok=True)
+                raise
+        except BaseException:
+            # 历史快照写入失败时把已移动目录原样移回，保持目录与快照一致。
+            if new_dir.exists() and not old_dir.exists():
+                old_dir.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(new_dir, old_dir)
+                _prune_empty_db_parents(db_root, new_dir)
+            raise
+        _prune_empty_db_parents(db_root, old_dir)
+        return True

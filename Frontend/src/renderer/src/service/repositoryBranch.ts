@@ -2,7 +2,7 @@ import { randomUUID } from '@ag-ui/client'
 import type { AgentSubscriber } from '@ag-ui/client'
 import type { Message } from '@ag-ui/core'
 import { createAgUiHttpAgent } from './authentication'
-import type { ApplicationBranch } from '../typings'
+import type { ApplicationBranch, ApplicationConfig } from '../typings'
 
 /**
  * 远端分支动作：新建应用时校验分支名，并检查远端是否已存在同名分支。
@@ -42,6 +42,51 @@ export type RepositoryBranchDeleteResult = {
   message: string
 }
 
+/** 安全重命名当前未发布分支的返回结果。 */
+export type RepositoryBranchRenameResult = {
+  previousBranchName: string
+  branchName: string
+  status: 'renamed'
+  localBranchRenamed: boolean
+  message: string
+}
+
+export const WORKSPACE_BRANCH_RENAMED_EVENT = 'devagentstudio:workspace-branch-renamed'
+
+export type WorkspaceBranchRenamedDetail = {
+  workspaceRoot: string
+  previousBranchName: string
+  branchName: string
+}
+
+/** 广播当前工作区分支重命名完成事件，通知工作台顶部栏与弹窗即时同步最新分支名。 */
+export function dispatchWorkspaceBranchRenamed(detail: WorkspaceBranchRenamedDetail): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  window.dispatchEvent(new CustomEvent<WorkspaceBranchRenamedDetail>(WORKSPACE_BRANCH_RENAMED_EVENT, { detail }))
+}
+
+/**
+ * 判断应用当前分支是否允许安全改名：
+ * 仅允许修改尚未成功推送发布（无 gitRef.commitSha）且未被后续子分支派生的当前分支。
+ */
+export function canRenameCurrentBranch(
+  app: Pick<ApplicationConfig, 'branchName' | 'branches'>
+): { allowed: boolean; reason?: string } {
+  const current = (app.branchName || '').trim()
+  if (!current) {
+    return { allowed: false, reason: '当前应用尚未配置分支名，暂不支持修改。' }
+  }
+  const branches = app.branches || []
+  const record = branches.find((item) => item.name === current)
+  if (record?.gitRef?.commitSha) {
+    return { allowed: false, reason: '当前分支已成功推送发布，不支持直接改名；如需新分支请发起新迭代。' }
+  }
+  if (branches.some((item) => item.baseBranch === current)) {
+    return { allowed: false, reason: '已有后续迭代分支基于当前分支派生，不支持改名。' }
+  }
+  return { allowed: true }
+}
+
 /** 句末标点。后端消息是完整句子（以 。结尾），嵌进前端文案前要去掉。 */
 const TRAILING_SENTENCE_PUNCTUATION = /[。．.；;！!？?]+$/
 
@@ -63,8 +108,10 @@ type RepositoryBranchAgUiPayload = {
   runId: string
   threadId: string
   status: 'completed' | 'failed'
-  action?: 'list' | 'list_local' | 'check' | 'create' | 'push' | 'delete'
+  action?: 'list' | 'list_local' | 'check' | 'create' | 'rename' | 'push' | 'delete'
+  previousBranchName?: string
   branchName?: string
+  localBranchRenamed?: boolean
   exists?: boolean
   branches?: string[]
   /** list_local 返回带真实历史生命周期的当前应用版本记录。 */
@@ -162,7 +209,7 @@ export function validateRepoUrl(value: string): string | undefined {
 }
 
 type RepositoryBranchActionInput = {
-  action: 'list_local' | 'create' | 'push' | 'delete'
+  action: 'list_local' | 'create' | 'rename' | 'push' | 'delete'
   workspaceRoot?: string
   applicationId?: string
   repoUrl?: string
@@ -183,9 +230,11 @@ async function runRepositoryBranchAction(
     ? '读取当前应用的本地版本及真实历史生命周期。'
     : input.action === 'create'
       ? `创建并推送分支 ${input.branchName}。`
-      : input.action === 'delete'
-        ? `删除远端分支 ${input.branchName}。`
-        : '重试把当前版本推送到远端仓库。'
+      : input.action === 'rename'
+        ? `重命名当前分支为 ${input.branchName}。`
+        : input.action === 'delete'
+          ? `删除远端分支 ${input.branchName}。`
+          : '重试把当前版本推送到远端仓库。'
   agent.addMessage({ id: randomUUID(), role: 'user', content })
 
   let payload: RepositoryBranchAgUiPayload | undefined
@@ -224,7 +273,9 @@ async function runRepositoryBranchAction(
       ? '读取本地版本失败。'
       : input.action === 'create'
         ? '创建版本失败。'
-        : input.action === 'delete' ? '删除远端分支失败。' : '推送失败。'
+        : input.action === 'rename'
+          ? '重命名分支失败。'
+          : input.action === 'delete' ? '删除远端分支失败。' : '推送失败。'
     throw new Error(payload.error?.message || fallback)
   }
   return payload
@@ -280,6 +331,25 @@ export async function createRepositoryBranch(input: {
     status: payload.branchStatus === 'created' ? 'pushed' : 'skipped',
     commitSha: payload.commitSha || '',
     message: payload.message || ''
+  }
+}
+
+/** 通过标准 AG-UI 客户端安全重命名当前未发布分支，并同步本地 Git、配置与附属归属记录。 */
+export async function renameRepositoryBranch(input: {
+  workspaceRoot: string
+  branchName: string
+  threadId?: string
+}): Promise<RepositoryBranchRenameResult> {
+  const payload = await runRepositoryBranchAction({ ...input, action: 'rename' })
+  if (payload.branchStatus !== 'renamed' || !payload.branchName) {
+    throw new Error(payload.message || '重命名分支失败。')
+  }
+  return {
+    previousBranchName: payload.previousBranchName || '',
+    branchName: payload.branchName,
+    status: 'renamed',
+    localBranchRenamed: Boolean(payload.localBranchRenamed),
+    message: payload.message || `当前分支已重命名为 ${payload.branchName}。`
   }
 }
 

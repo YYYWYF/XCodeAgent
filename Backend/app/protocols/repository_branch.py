@@ -19,22 +19,23 @@ from app.services.repository_branch import (
     delete_remote_branch,
     push_workspace_branch,
 )
+from app.services.repository_branch_rename import rename_workspace_branch
 
 
 REPOSITORY_BRANCH_EVENT_NAME = "repository-branch"
 
 
 class RepositoryBranchAction(BaseModel):
-    """校验远端分支动作：检查存在性、新建、推送与显式删除分支。"""
+    """校验远端分支动作：检查存在性、新建、重命名、推送与显式删除分支。"""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    action: Literal["list", "list_local", "check", "create", "push", "delete"]
+    action: Literal["list", "list_local", "check", "create", "rename", "push", "delete"]
     # push 的分支名从工作区配置读，所以不是所有动作都需要它；按动作校验。
     branch_name: str | None = Field(default=None, alias="branchName", max_length=255)
     # list_local 只恢复当前应用的版本，避免同仓库其他应用混入。
     application_id: str | None = Field(default=None, alias="applicationId", max_length=256)
-    # check/delete 只需要仓库地址；create/push 从工作区配置里读仓库地址，因此需要工作区。
+    # check/delete 只需要仓库地址；create/rename/push 从工作区配置里读仓库地址，因此需要工作区。
     repo_url: str | None = Field(default=None, alias="repoUrl")
     workspace_root: str | None = Field(default=None, alias="workspaceRoot", max_length=4096)
     # create 动作的可选起点（历史分支名 / 提交 sha）。「基于历史版本继续开发」用：
@@ -45,13 +46,13 @@ class RepositoryBranchAction(BaseModel):
     def validate_required_fields(self) -> "RepositoryBranchAction":
         """按动作校验各自必需的字段。"""
 
-        if self.action in {"check", "create", "delete"} and not str(
+        if self.action in {"check", "create", "rename", "delete"} and not str(
             self.branch_name or ""
         ).strip():
             raise ValueError(f"{self.action} 必须提供 branchName。")
         if self.action in {"list", "check", "delete"} and not str(self.repo_url or "").strip():
             raise ValueError(f"{self.action} 必须提供 repoUrl。")
-        if self.action in {"create", "push", "list_local"} and not str(self.workspace_root or "").strip():
+        if self.action in {"create", "rename", "push", "list_local"} and not str(self.workspace_root or "").strip():
             raise ValueError(f"{self.action} 必须提供 workspaceRoot。")
         if self.action == "list_local" and not str(self.application_id or "").strip():
             raise ValueError("list_local 必须提供 applicationId。")
@@ -68,7 +69,7 @@ def repository_branch_capabilities() -> dict[str, Any]:
         "name": "repository-branch",
         "endpoint": "/repository-branch/run",
         "transport": "ag-ui-sse",
-        "actions": ["list", "list_local", "check", "create", "push", "delete"],
+        "actions": ["list", "list_local", "check", "create", "rename", "push", "delete"],
         "customEventName": REPOSITORY_BRANCH_EVENT_NAME,
         "stateSnapshotKey": "repositoryBranch",
         "workflowIndependent": True,
@@ -149,6 +150,24 @@ def build_repository_branch_ag_ui_stream(
                 message=message,
             )
 
+        if request.action == "rename":
+            result = await asyncio.to_thread(
+                rename_workspace_branch,
+                request.workspace_root or "",
+                branch,
+            )
+            return AgUiActionResult(
+                data={
+                    "action": "rename",
+                    "previousBranchName": result["previousBranchName"],
+                    "branchName": result["branchName"],
+                    "branchStatus": result["status"],
+                    "localBranchRenamed": result["localBranchRenamed"],
+                    "message": result["message"],
+                },
+                message=result["message"],
+            )
+
         if request.action == "push":
             # 重试把当前分支推到远端。分支名/仓库地址都从工作区配置读，
             # 所以不需要请求里带 branchName；返回值同样把 branchName 带出来。
@@ -199,11 +218,11 @@ def build_repository_branch_ag_ui_stream(
         error_message_prefix="本地版本恢复失败" if action == "list_local" else "远端版本操作失败",
         error_data=lambda _exc: {"action": action},
         accept=accept,
-        # 只有 create 会改动本地 Git 与工作区分支，需要参与工作区互斥和删除保护。
+        # create 和 rename 都会改动本地 Git 与工作区分支配置，参与工作区互斥和删除保护。
         workspace_root=str(branch_input.get("workspaceRoot") or "") or None
-        if action == "create"
+        if action in {"create", "rename"}
         else None,
-        register_workspace_run=action == "create",
+        register_workspace_run=action in {"create", "rename"},
     )
 
 

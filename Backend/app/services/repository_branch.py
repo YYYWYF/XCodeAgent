@@ -169,7 +169,7 @@ def assert_remote_branch_available(repo_url: str, branch_name: str) -> list[str]
     branch = validate_branch_name(branch_name)
     branches = list_remote_branches(repo_url)
     if branch in branches:
-        raise GitBranchError(f"分支 {branch} 已存在于码云仓库，请修改分支名。")
+        raise GitBranchError(f"分支 {branch} 已存在于码云仓库，请在左侧设置菜单中修改分支名。")
     return branches
 
 
