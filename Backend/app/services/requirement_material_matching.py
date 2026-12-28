@@ -110,7 +110,9 @@ def _extract_response_text(content: Any) -> str:
 
 
 def _resolve_matching_settings(settings: Settings) -> Settings:
-    """优先复用材料模型配置（通常更轻量）；转发模式未单配时回落 UI 设计模型。"""
+    """优先复用直连材料模型配置；内部多模态网关或转发模式未单配时回落 UI 设计模型。"""
+    if getattr(settings, "material_model_transport", "direct") == "subagent":
+        return settings.for_ui_design_model()
     try:
         return settings.for_material_model()
     except ValueError:

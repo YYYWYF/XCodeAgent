@@ -21,6 +21,14 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import Settings
+from app.services.material_subagent_client import MaterialSubagentError
+from app.services.material_subagent_recognition import (
+    PrimaryTextOutputLimitError,
+    PrimaryTextRefusalError,
+    astream_primary_text_model,
+    stream_subagent_images,
+)
+from app.services.model_transmit_client import ModelTransmitError
 from app.services.requirement_image_preprocessing import (
     IMAGE_MIME_TYPES, MAX_IMAGE_BASE64_LENGTH, MAX_SOURCE_BYTES, PreparedImage,
     decode_source_image, prepare_image, smaller_jpeg,
@@ -276,6 +284,12 @@ def _parse_result(text: str) -> RequirementImageEvidence:
 
 def _failure(error: Exception) -> tuple[bool, str]:
     """只重试连接、流式超时和常见瞬态状态。"""
+    if isinstance(error, MaterialSubagentError):
+        return error.retryable, str(error)
+    if isinstance(error, ModelTransmitError):
+        if error.retryable:
+            return True, "图片识别服务暂时不可用，请稍后重试。"
+        return False, "图片识别服务返回异常，请检查模型服务配置。"
     if isinstance(error, (TimeoutError, httpx.TransportError, httpx2.TransportError,
                           openai.APIConnectionError, anthropic.APIConnectionError)):
         return True, "图片识别服务响应超时或连接中断，请稍后重试；若持续出现，请检查材料模型服务。"
@@ -335,25 +349,47 @@ async def recognize_requirement_images(
         raise MaterialRecognitionError(str(error)) from None
     session_id = str(uuid4())
     raw = ""
+    extra_omitted = 0
+    is_subagent = getattr(active, "material_model_transport", "direct") == "subagent"
+    if is_subagent:
+        # 内部多模态网关单次仅接受一张图，过滤专供多图同框对照的 orientation-guide 拼图。
+        images = [item for item in images if item.label != "orientation-guide"] or images
     for attempt in (0, 1):
         started = monotonic()
         try:
             async with asyncio.timeout(active.material_model_total_timeout_seconds):
-                raw = await _stream_text(active, images, session_id, context=context, omitted=omitted,
-                                         on_progress=on_progress)
+                if is_subagent:
+                    raw, extra_omitted = await stream_subagent_images(
+                        active, images, session_id,
+                        system_prompt=_SYSTEM_PROMPT,
+                        user_prompt=_user_prompt(context, images, omitted),
+                        schema_text=_schema_text(),
+                        context=context, omitted=omitted,
+                        max_tokens=_MAX_OUTPUT_TOKENS, max_chars=_MAX_TEXT_CHARS,
+                        on_progress=on_progress,
+                    )
+                else:
+                    raw = await _stream_text(active, images, session_id, context=context, omitted=omitted,
+                                             on_progress=on_progress)
             break
         except MaterialRecognitionError:
             raise
+        except PrimaryTextOutputLimitError:
+            raise MaterialRecognitionError("图片识别结果超出模型输出预算，请减少截图内容后重试。") from None
+        except PrimaryTextRefusalError:
+            raise MaterialRecognitionError("识图模型拒绝了本次请求，请核对材料或更换识图模型。") from None
         except Exception as error:
             retry, message = _failure(error)
+            provider_label = "subagent" if is_subagent else active.model_provider
             logger.warning("图片识别模型调用失败：session=%s provider=%s attempt=%d error=%s status=%s elapsed=%.1fs",
-                           session_id, active.model_provider, attempt + 1, type(error).__name__,
+                           session_id, provider_label, attempt + 1, type(error).__name__,
                            getattr(error, "status_code", None), monotonic() - started)
             if not retry or attempt:
                 raise MaterialRecognitionError(message) from None
         await on_retry()
         await asyncio.sleep(0.5)
         images = await asyncio.to_thread(_smaller_views, images)
+    omitted += extra_omitted
     if on_progress is not None:
         await on_progress("validating", "模型结果接收完成，正在校验识别内容…", 90)
     try:
@@ -365,8 +401,19 @@ async def recognize_requirement_images(
             await on_progress("repairing", "识别结果结构不完整，正在进行一次纯文本修复…", 90)
         try:
             async with asyncio.timeout(active.material_model_total_timeout_seconds):
-                repaired = await _stream_text(active, [], session_id, repair_prompt=_repair_prompt(raw, error),
-                                             on_progress=on_progress)
+                if is_subagent:
+                    repaired = await astream_primary_text_model(
+                        active,
+                        system_prompt=_SYSTEM_PROMPT + "\n本轮只修复上轮文本结构。",
+                        user_prompt=_repair_prompt(raw, error),
+                        max_tokens=_MAX_OUTPUT_TOKENS,
+                        timeout_seconds=active.material_model_timeout_seconds,
+                        max_chars=_MAX_TEXT_CHARS,
+                        disable_thinking=True,
+                    )
+                else:
+                    repaired = await _stream_text(active, [], session_id, repair_prompt=_repair_prompt(raw, error),
+                                                 on_progress=on_progress)
             evidence = _parse_candidate(repaired)
         except MaterialRecognitionError:
             raise

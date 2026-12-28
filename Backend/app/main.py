@@ -227,6 +227,19 @@ async def health() -> dict[str, object]:
             "modelInfoEndpoint": "/model-info/run",
             "inferenceEndpoint": "/model-inference/run",
         } if settings.model_transport == "transmit" else None),
+        "material_model_transport": settings.material_model_transport,
+        "material_subagent": ({
+            "url": settings.material_subagent_url,
+            "transport": "subagent-sse",
+            "fileExistsEndpoint": "/file/exists",
+            "fileUploadEndpoint": "/file/upload",
+            "imageEndpoint": "/model/multi-modal/stream",
+            "documentEndpoints": {
+                "pdf": "/model/vqa/pdf/stream",
+                "docx": "/model/vqa/docx/stream",
+                "pptx": "/model/vqa/pptx/stream",
+            },
+        } if settings.material_model_transport == "subagent" else None),
         "builtin_skills": available_builtin_skills(),
         "observability": {
             "langsmith": {

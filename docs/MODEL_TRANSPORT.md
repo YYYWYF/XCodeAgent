@@ -68,6 +68,27 @@ MODEL_TRANSMIT_TRUST_ENV=false
 
 `/health` 的 `model_transport` 表示实际配置模式；`provider`、`base_url` 指向当前接入方式。`model_transmit` 在转发时返回协议元数据，直连时为 null；不返回密钥。健康检查不代表上游模型请求成功。
 
+## 材料识别接入方式（公司外部直连 vs 公司内部多模态网关）
+
+新建应用材料识别（截图、文档、HTML、合并润色）与 UI 设计阶段参考截图识别/解析通过 `MATERIAL_MODEL_TRANSPORT` 切换，默认 `direct`，修改后重启后端生效，不自动探测或回退：
+
+- `MATERIAL_MODEL_TRANSPORT=direct`（默认，公司外部）：继续走 OpenAI / Anthropic 原生 SDK 直连（`MATERIAL_MODEL_*` 或同连接 `MODEL_*`），UI 设计稿生成继续按 `image_url` 直接附带参考截图。
+- `MATERIAL_MODEL_TRANSPORT=subagent`（公司内部）：对接公司内部 `dev-subagent` 多模态网关：
+  ```ini
+  MATERIAL_MODEL_TRANSPORT=subagent
+  MATERIAL_SUBAGENT_URL=http://lt5404-aicode-gateway.paasoa.cmbchina.cn/dev-subagent
+  MATERIAL_SUBAGENT_TOKEN=replace-with-your-aicode-token
+  MATERIAL_SUBAGENT_SAP_ID=public
+  MATERIAL_SUBAGENT_TRUST_ENV=false
+  MATERIAL_SUBAGENT_VQA_SCENE_TYPE=vqa
+  ```
+  - 鉴权仅通过请求头 `cookie: x-aicode-token=<TOKEN>` 传递，并禁用 3xx 重定向防止凭据外泄。
+  - 文件按 `input_{md5}.{ext}` 幂等命名，先调 `/file/exists`，缺失再调 `/file/upload`（图片 `scene_type=multi-modal`）。
+  - 图片识别（新建应用单图/多图与 UI 设计阶段“添加 UI 截图”）调用 `/model/multi-modal/stream`；多视图汇总与 JSON 修复走当前主聊天模型。
+  - 二进制文档（`.docx`、`.pdf`、`.pptx`）调用 `/model/vqa/{pdf|docx|pptx}/stream`（data URL 前缀严格为 `data:{pdf|docx|pptx};base64,`）；纯文本 `.md` / `.html`、需求合并润色与 UI 默认截图匹配走当前主聊天模型（内部即 `TransmitChatModel`）。
+  - UI 设计稿生成带参考截图时，先同步经 `/model/multi-modal/stream` 提取页面视觉布局规范（支持中途停止取消），再以纯文本送入 UI 生成模型，避免内部纯文本代码模型因 `image_url` 载荷报错。
+  - `/health` 同步公开 `material_model_transport` 与非敏感的 `material_subagent` 端点元数据，不返回 Token。
+
 ## 手动验证
 
 本次适配在既有 `Backend/tests/test_model_transport_retry.py` 中补充当前合同的同步、异步、HTTP 拒绝及 SSE 错误回归，不新增测试文件。可分别配置两种模式并重启后端，观察需求、技术规划、UI 设计、工具调用及停止行为；转发模式在服务端核对业务身份、操作上下文及调用预算。不要将凭据提交到仓库。

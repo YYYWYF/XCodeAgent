@@ -17,6 +17,12 @@ import openai
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings
+from app.services.material_subagent_recognition import (
+    PrimaryTextOutputLimitError,
+    PrimaryTextRefusalError,
+    astream_primary_text_model,
+)
+from app.services.model_transmit_client import ModelTransmitError
 
 _MAX_OUTPUT_TOKENS = 8000
 _MAX_RESPONSE_CHARS = 200_000
@@ -83,7 +89,24 @@ def _merge_user_content(request: RequirementMaterialMergeRequest) -> str:
 
 
 async def _stream_merge_text(settings: Settings, content: str, session_id: str) -> str:
-    """通过材料模型原生 SDK 流式接收需求正文，并核对真实结束原因。"""
+    """通过材料模型原生 SDK 或内部主聊天模型流式接收需求正文，并核对真实结束原因。"""
+    if getattr(settings, "material_model_transport", "direct") == "subagent":
+        try:
+            text = await astream_primary_text_model(
+                settings,
+                system_prompt=_PROMPT,
+                user_prompt=content,
+                max_tokens=_MAX_OUTPUT_TOKENS,
+                timeout_seconds=settings.material_model_timeout_seconds,
+                max_chars=_MAX_RESPONSE_CHARS,
+                disable_thinking=True,
+            )
+        except PrimaryTextOutputLimitError:
+            raise RequirementMaterialMergeError("整理后的需求超出模型输出预算，请减少材料后重试。") from None
+        except PrimaryTextRefusalError:
+            raise RequirementMaterialMergeError("材料模型拒绝了本次整理，请核对材料或更换材料模型。") from None
+        logger.info("需求描述整理响应完成：provider=%s chars=%d", settings.provider_api_name, len(text))
+        return text
     headers = dict(settings.model_custom_headers)
     if settings.model_opencode_go_headers_enabled:
         headers.update({"User-Agent": "devagentstudio/0.1", "x-opencode-session": session_id})
@@ -167,6 +190,10 @@ def _merge_failure(error: Exception) -> tuple[bool, str]:
     """区分可补试的瞬态故障和已耗尽的总时限，不回传上游敏感细节。"""
     if isinstance(error, TimeoutError):
         return False, "需求整理服务响应超时或连接中断，请重试。"
+    if isinstance(error, ModelTransmitError):
+        if error.retryable:
+            return True, "需求整理服务暂时不可用，请稍后重试。"
+        return False, "需求整理服务返回异常，请检查模型服务配置。"
     if isinstance(error, (httpx.TransportError, httpx2.TransportError,
                           openai.APIConnectionError, anthropic.APIConnectionError)):
         return True, "需求整理服务响应超时或连接中断，请重试。"
