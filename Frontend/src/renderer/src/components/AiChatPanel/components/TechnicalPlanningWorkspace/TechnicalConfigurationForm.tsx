@@ -109,14 +109,6 @@ function validateMenuRootPathValue(value: string, rejectRootSlash: boolean): str
   return undefined
 }
 
-/** 根据当前输入的根路由生成首页示例路径。 */
-function formatHomePathPreview(rootPath?: string): string {
-  const trimmed = (rootPath || '').trim()
-  if (!trimmed || trimmed === '/') return '/home'
-  const normalized = trimmed.replace(/\/+$/u, '')
-  return `${normalized || ''}/home`
-}
-
 /** 展示工程类型单选卡片、前后端共用页面根路由、纯前端后端接口域下拉及双端后端能力。 */
 export default function TechnicalConfigurationForm({
   config,
@@ -137,7 +129,6 @@ export default function TechnicalConfigurationForm({
 }): ReactElement {
   // 仅判断 engineering.type === 'frontend'；用空字符串占位避免切回默认模式时回退到初始 config。
   const watchedType = Form.useWatch(['engineering', 'type'], form)
-  const watchedRootPath = Form.useWatch(['menus', 'rootPath'], form)
   const watchedAuthEnabled = Form.useWatch(['auth', 'enable'], form)
   const frontendOnly = (watchedType ?? config.engineering?.type) === 'frontend'
   const databaseLocked = Boolean(config.lockedCapabilities.database)
@@ -153,7 +144,6 @@ export default function TechnicalConfigurationForm({
   const authorizationRequired = Boolean(requirementCapabilities?.authorizationRequired)
   const pageRuleCount = requirementCapabilities?.pageRuleCount ?? 0
   const operationRuleCount = requirementCapabilities?.operationRuleCount ?? 0
-  const homePathPreview = formatHomePathPreview(watchedRootPath ?? config.menuRootPath)
 
   /** 切回前后端工程时，若需求包含权限规则则自动开启一号通登录与权限控制并补齐默认地址。 */
   const handleEngineeringTypeChange = (event: RadioChangeEvent): void => {
@@ -247,7 +237,7 @@ export default function TechnicalConfigurationForm({
         <div className={cx('technical-configuration-group-title')}>前端配置</div>
         <Form.Item
           className={cx('technical-configuration-inline-field')}
-          extra={`所有页面路径的公共前缀。首页路径为 ${homePathPreview}`}
+          extra="所有页面路径的公共前缀。默认进入首个可见且有访问权限的站内页面。"
           label="页面根路由"
           name={['menus', 'rootPath']}
           rules={[
