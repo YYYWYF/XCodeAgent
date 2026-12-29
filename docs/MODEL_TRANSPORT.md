@@ -85,7 +85,8 @@ MODEL_TRANSMIT_TRUST_ENV=false
   - 鉴权仅通过请求头 `cookie: x-aicode-token=<TOKEN>` 传递，并禁用 3xx 重定向防止凭据外泄。
   - 文件按 `input_{md5}.{ext}` 幂等命名，先调 `/file/exists`，缺失再调 `/file/upload`（图片 `scene_type=multi-modal`）。
   - 图片识别（新建应用单图/多图与 UI 设计阶段“添加 UI 截图”）调用 `/model/multi-modal/stream`；多视图汇总与 JSON 修复走当前主聊天模型。
-  - 二进制文档（`.docx`、`.pdf`、`.pptx`）调用 `/model/vqa/{pdf|docx|pptx}/stream`（data URL 前缀严格为 `data:{pdf|docx|pptx};base64,`）；纯文本 `.md` / `.html`、需求合并润色与 UI 默认截图匹配走当前主聊天模型（内部即 `TransmitChatModel`）。
+  - 二进制文档（`.docx`、`.pdf`、`.pptx`）调用 `/model/vqa/{pdf|docx|pptx}/stream`（data URL 前缀严格为 `data:{pdf|docx|pptx};base64,`）；若 VQA 返回自然语言总结且篇幅较长或单轮结构化触及输出上限，自动降级为分段识别与分层汇总。纯文本 `.md` / `.html`、需求合并润色与 UI 默认截图匹配走当前主聊天模型（内部即 `TransmitChatModel`）。
+  - 材料识别与正文润色的单次输出预算由 `MATERIAL_MODEL_MAX_TOKENS` 控制（默认跟随 `AGENT_MAX_TOKENS`，即 `32768`），给推理模型的思考与结构化正文留足余量。
   - UI 设计稿生成带参考截图时，先同步经 `/model/multi-modal/stream` 提取页面视觉布局规范（支持中途停止取消），再以纯文本送入 UI 生成模型，避免内部纯文本代码模型因 `image_url` 载荷报错。
   - `/health` 同步公开 `material_model_transport` 与非敏感的 `material_subagent` 端点元数据，不返回 Token。
 

@@ -40,8 +40,13 @@ from app.services.requirement_materials import MAX_REQUIREMENT_IMAGES, Requireme
 from app.services.requirement_spec import _authorization_enabled_from_request
 from app.utils.model_output import extract_json_object
 
-_MAX_OUTPUT_TOKENS = 8192
+_MAX_OUTPUT_TOKENS = 32768
 _MAX_TEXT_CHARS = 60_000
+
+
+def _output_max_tokens(settings: Settings) -> int:
+    """读取材料模型输出 token 预算，兼容未显式设置该字段的轻量配置对象。"""
+    return int(getattr(settings, "material_model_max_tokens", _MAX_OUTPUT_TOKENS))
 _ProgressCallback = Callable[[str, str, int], Awaitable[None]]
 _MAX_PREPARED_IMAGES = 24
 _RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504, 520, 522, 524, 529}
@@ -208,7 +213,7 @@ async def _stream_text(
                 content.extend({"type": "image", "source": {"type": "base64", "media_type": item.media_type,
                     "data": base64.b64encode(item.pixels).decode("ascii")}} for item in images)
             system = _SYSTEM_PROMPT + ("\n本轮只修复上轮文本结构。" if repair_prompt is not None else "")
-            async with client.messages.stream(model=settings.model_api_name, max_tokens=_MAX_OUTPUT_TOKENS,
+            async with client.messages.stream(model=settings.model_api_name, max_tokens=_output_max_tokens(settings),
                     system=system, messages=[{"role": "user", "content": content}]) as stream:
                 await report("connected", "上游已建立响应流，等待模型分析或返回结果…", 30)
                 async for event in stream:
@@ -233,7 +238,7 @@ async def _stream_text(
             content = prompt if repair_prompt is not None else [{"type": "text", "text": prompt}, *[
                 {"type": "image_url", "image_url": {"url": f"data:{item.media_type};base64,"
                     f"{base64.b64encode(item.pixels).decode('ascii')}", "detail": "high"}} for item in images]]
-            stream = await client.chat.completions.create(model=settings.model_api_name, max_tokens=_MAX_OUTPUT_TOKENS,
+            stream = await client.chat.completions.create(model=settings.model_api_name, max_tokens=_output_max_tokens(settings),
                 stream=True, messages=[{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": content}])
             async with stream:
                 await report("connected", "上游已建立响应流，等待模型分析或返回结果…", 30)
@@ -365,7 +370,7 @@ async def recognize_requirement_images(
                         user_prompt=_user_prompt(context, images, omitted),
                         schema_text=_schema_text(),
                         context=context, omitted=omitted,
-                        max_tokens=_MAX_OUTPUT_TOKENS, max_chars=_MAX_TEXT_CHARS,
+                        max_tokens=_output_max_tokens(active), max_chars=_MAX_TEXT_CHARS,
                         on_progress=on_progress,
                     )
                 else:
@@ -406,7 +411,7 @@ async def recognize_requirement_images(
                         active,
                         system_prompt=_SYSTEM_PROMPT + "\n本轮只修复上轮文本结构。",
                         user_prompt=_repair_prompt(raw, error),
-                        max_tokens=_MAX_OUTPUT_TOKENS,
+                        max_tokens=_output_max_tokens(active),
                         timeout_seconds=active.material_model_timeout_seconds,
                         max_chars=_MAX_TEXT_CHARS,
                         disable_thinking=True,

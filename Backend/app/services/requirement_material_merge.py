@@ -24,8 +24,13 @@ from app.services.material_subagent_recognition import (
 )
 from app.services.model_transmit_client import ModelTransmitError
 
-_MAX_OUTPUT_TOKENS = 8000
+_MAX_OUTPUT_TOKENS = 32768
 _MAX_RESPONSE_CHARS = 200_000
+
+
+def _output_max_tokens(settings: Settings) -> int:
+    """读取材料正文润色的输出 token 预算，给推理模型的思考与正文留足余量。"""
+    return int(getattr(settings, "material_model_max_tokens", _MAX_OUTPUT_TOKENS))
 _MAX_INPUT_CHARS = 4_000_000
 _RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 _PROCESS_HEADING = re.compile(r"(?m)^#{1,6}\s*(?:材料识别结果|UI 截图|PRD 文档|HTML 原型)(?:\s|：|$)")
@@ -96,7 +101,7 @@ async def _stream_merge_text(settings: Settings, content: str, session_id: str) 
                 settings,
                 system_prompt=_PROMPT,
                 user_prompt=content,
-                max_tokens=_MAX_OUTPUT_TOKENS,
+                max_tokens=_output_max_tokens(settings),
                 timeout_seconds=settings.material_model_timeout_seconds,
                 max_chars=_MAX_RESPONSE_CHARS,
                 disable_thinking=True,
@@ -135,7 +140,7 @@ async def _stream_merge_text(settings: Settings, content: str, session_id: str) 
                 http_client=http, timeout=timeout,
             )
             async with client.messages.stream(
-                model=settings.model_api_name, max_tokens=_MAX_OUTPUT_TOKENS, system=_PROMPT,
+                model=settings.model_api_name, max_tokens=_output_max_tokens(settings), system=_PROMPT,
                 messages=[{"role": "user", "content": content}],
             ) as stream:
                 async for text in stream.text_stream:
@@ -155,7 +160,7 @@ async def _stream_merge_text(settings: Settings, content: str, session_id: str) 
                 max_retries=0, default_headers=headers, http_client=http, timeout=timeout,
             )
             stream = await client.chat.completions.create(
-                model=settings.model_api_name, max_tokens=_MAX_OUTPUT_TOKENS, stream=True,
+                model=settings.model_api_name, max_tokens=_output_max_tokens(settings), stream=True,
                 messages=[{"role": "system", "content": _PROMPT}, {"role": "user", "content": content}],
             )
             async with stream:

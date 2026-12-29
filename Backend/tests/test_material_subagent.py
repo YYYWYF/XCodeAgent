@@ -601,6 +601,171 @@ class MaterialSubagentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 should_cancel=lambda: True,
             )
 
+    async def test_material_model_max_tokens_config_and_propagation(self) -> None:
+        """MATERIAL_MODEL_MAX_TOKENS 默认 32768（跟随 AGENT_MAX_TOKENS），可配置且拒绝非法值。"""
+        with self.assertRaisesRegex(ValueError, "MATERIAL_MODEL_MAX_TOKENS"):
+            _subagent_settings(material_model_max_tokens=0).for_material_model()
+        with patch.dict(os.environ, {
+            "MODEL_TRANSPORT": "transmit",
+            "MODEL_TRANSMIT_URL": "http://transmit.invalid:8100",
+            "AGENT_MAX_TOKENS": "24576",
+            "MATERIAL_MODEL_TRANSPORT": "subagent",
+            "MATERIAL_SUBAGENT_URL": "http://subagent.invalid/dev-subagent",
+            "MATERIAL_SUBAGENT_TOKEN": "tok-123",
+        }, clear=False):
+            os.environ.pop("MATERIAL_MODEL_MAX_TOKENS", None)
+            loaded = Settings.from_env()
+        self.assertEqual(loaded.material_model_max_tokens, 24576)
+
+        settings = _subagent_settings(material_model_max_tokens=16384)
+        md_request = MaterialFileRequest(
+            kind="document",
+            name="规则.md",
+            mediaType="text/markdown",
+            data=base64.b64encode("# 规则\n\n支持筛选。\n".encode("utf-8")).decode("ascii"),
+        )
+        observed_max_tokens: list[int | None] = []
+        fake_chat = _FakeAsyncChatModel([_valid_doc_result_json(), "整理后的自然需求描述。"])
+
+        def capture_create(s, *, max_tokens_override=None, **_kwargs):
+            observed_max_tokens.append(max_tokens_override)
+            return fake_chat
+
+        with patch("app.services.material_subagent_recognition.create_chat_model", side_effect=capture_create):
+            await recognize_requirement_file(md_request, settings)
+            await merge_requirement_materials(
+                RequirementMaterialMergeRequest(
+                    description="需求",
+                    materials=[RequirementMaterialMergeItem(name="规则.md", kind="document", observations="支持筛选")],
+                ),
+                settings,
+            )
+        self.assertEqual(observed_max_tokens, [16384, 16384])
+
+    async def test_docx_vqa_output_limit_falls_back_to_chunked_structuring_and_summary(self) -> None:
+        """DOCX VQA 自然语言总结单轮结构化超限时，自动拆段结构化并汇总，不再直接失败。"""
+        settings = _subagent_settings()
+        docx_raw = _docx_bytes()
+        request = MaterialFileRequest(
+            kind="document",
+            name="排期逻辑说明.docx",
+            mediaType="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            data=base64.b64encode(docx_raw).decode("ascii"),
+        )
+        # 构造大于 1024 字节的多行 VQA 自然语言总结，满足二分细化条件。
+        long_vqa_prose = "\n".join(
+            f"第 {idx} 条业务规则：当团队排期出现跨封网期冲突时，须在试算弹窗内展示延期警告并经确认回写。"
+            for idx in range(1, 35)
+        )
+
+        async def fake_astream_document(self, raw, doc_type, media_type, prompt, **kwargs):
+            return long_vqa_prose
+
+        part1 = json.dumps({
+            "observations": "前半段规则：封网期冲突需试算预警。",
+            "visualNotes": "顶部汇总指标卡。",
+            "issues": [],
+            "facts": [{"text": "跨封网期冲突须展示延期警告", "source": "行 1"}],
+            "inferences": [],
+            "questions": [],
+        }, ensure_ascii=False)
+        part2 = json.dumps({
+            "observations": "后半段规则：变更确认后回写排期并发起审批。",
+            "visualNotes": "试算弹窗含纵向审批时间线。",
+            "issues": [],
+            "facts": [{"text": "确认后回写排期", "source": "行 20"}],
+            "inferences": [],
+            "questions": [],
+        }, ensure_ascii=False)
+        merged = json.dumps({
+            "observations": "完整汇总：封网期冲突试算预警并确认回写审批。",
+            "visualNotes": "顶部指标卡与试算审批时间线。",
+            "issues": [],
+            "facts": [{"text": "跨封网期冲突须展示延期警告", "source": "行 1"}],
+            "inferences": [],
+            "questions": [],
+        }, ensure_ascii=False)
+
+        class _TruncateThenSucceedModel:
+            """首次单轮结构化模拟 finish_reason=length，后续分段与汇总正常返回。"""
+
+            def __init__(self) -> None:
+                self.call_count = 0
+                self.payloads = [part1, part2, merged]
+
+            async def astream(self, messages):
+                self.call_count += 1
+                if self.call_count == 1:
+                    yield AIMessageChunk(content="{truncated", response_metadata={"finish_reason": "length"})
+                    return
+                yield AIMessageChunk(content=self.payloads.pop(0), response_metadata={"finish_reason": "stop"})
+
+        model = _TruncateThenSucceedModel()
+        progress_phases: list[str] = []
+        with patch.object(MaterialSubagentClient, "astream_document", fake_astream_document), \
+             patch("app.services.material_subagent_recognition.create_chat_model", return_value=model):
+            result = await recognize_requirement_file(
+                request, settings, on_progress=lambda p: progress_phases.append(p["phase"]),
+            )
+
+        self.assertEqual(model.call_count, 4)
+        self.assertIn("refining", progress_phases)
+        self.assertIn("summarizing", progress_phases)
+        self.assertIn("完整汇总", result["entries"][0]["observations"])
+        self.assertTrue(len(result["entries"][0]["facts"]) >= 1)
+
+    async def test_docx_vqa_over_64kb_goes_straight_to_chunked_structuring(self) -> None:
+        """超过 64 KiB 的 VQA 自然语言总结跳过必然超限的单轮整理，直接走分段+汇总。"""
+        settings = _subagent_settings()
+        docx_raw = _docx_bytes()
+        request = MaterialFileRequest(
+            kind="document",
+            name="超长排期PRD.docx",
+            mediaType="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            data=base64.b64encode(docx_raw).decode("ascii"),
+        )
+        huge_vqa_prose = "\n".join(
+            f"章节 {idx}：排期总表支持按研发团队筛选、自动顺排、影响试算与审批回写，确保节假日和封网期规则严格执行。"
+            for idx in range(1, 650)
+        )
+        self.assertGreater(len(huge_vqa_prose.encode("utf-8")), 64 * 1024)
+
+        async def fake_astream_document(self, raw, doc_type, media_type, prompt, **kwargs):
+            return huge_vqa_prose
+
+        class _ChunkModel:
+            """为每个片段和最终汇总返回有效 JSON，验证全程走分段与汇总链路。"""
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def astream(self, messages):
+                self.calls += 1
+                yield AIMessageChunk(
+                    content=json.dumps({
+                        "observations": f"整理结果 {self.calls}",
+                        "visualNotes": "",
+                        "issues": [],
+                        "facts": [{"text": "严格执行封网期规则", "source": "行 1"}],
+                        "inferences": [],
+                        "questions": [],
+                    }, ensure_ascii=False),
+                    response_metadata={"finish_reason": "stop"},
+                )
+
+        model = _ChunkModel()
+        progress_phases: list[str] = []
+        with patch.object(MaterialSubagentClient, "astream_document", fake_astream_document), \
+             patch("app.services.material_subagent_recognition.create_chat_model", return_value=model):
+            result = await recognize_requirement_file(
+                request, settings, on_progress=lambda p: progress_phases.append(p["phase"]),
+            )
+
+        self.assertGreaterEqual(model.calls, 3)
+        self.assertIn("segment", progress_phases)
+        self.assertIn("summarizing", progress_phases)
+        self.assertTrue(result["entries"][0]["observations"])
+
 
 if __name__ == "__main__":
     unittest.main()

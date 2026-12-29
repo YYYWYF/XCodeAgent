@@ -74,6 +74,8 @@ class Settings:
     material_subagent_sap_id: str = "public"
     material_subagent_trust_env: bool = False
     material_subagent_vqa_scene_type: str = "vqa"
+    # 材料识别与需求正文润色的单次输出 token 上限；推理模型的思考过程与正文共用该预算，默认对齐主工作流 32768。
+    material_model_max_tokens: int = 32768
     # 截图、文档识别与需求正文润色分别限制连续无响应时长和单轮总时长，避免推理流被短总时限截断。
     material_model_timeout_seconds: float = 300.0
     material_model_total_timeout_seconds: float = 900.0
@@ -179,6 +181,8 @@ class Settings:
 
     def for_material_model(self) -> "Settings":
         """解析材料识别与需求正文润色配置；支持外部直连与公司内部多模态网关，且不跨连接继承凭据。"""
+        if isinstance(self.material_model_max_tokens, bool) or self.material_model_max_tokens < 1:
+            raise ValueError("MATERIAL_MODEL_MAX_TOKENS 必须为正整数。")
         if (not 0 < self.material_model_timeout_seconds < float("inf")
                 or not self.material_model_timeout_seconds <= self.material_model_total_timeout_seconds < float("inf")):
             raise ValueError("截图模型超时必须为有限正数，且总时限不能小于读取超时。")
@@ -255,6 +259,7 @@ class Settings:
             raise RuntimeError("Only MODEL_PROVIDER=openai or anthropic is supported.")
         custom_headers_raw = os.getenv("MODEL_CUSTOM_HEADERS", "")
         custom_headers = _parse_custom_headers(custom_headers_raw)
+        default_max_tokens = int(os.getenv("AGENT_MAX_TOKENS", "32768"))
         material_transport = validate_material_model_transport(
             os.getenv("MATERIAL_MODEL_TRANSPORT", "direct")
         )
@@ -290,7 +295,7 @@ class Settings:
                 "You are a helpful local agent. Answer clearly and concisely.",
             ),
             default_temperature=float(os.getenv("AGENT_TEMPERATURE", "0.2")),
-            default_max_tokens=int(os.getenv("AGENT_MAX_TOKENS", "32768")),
+            default_max_tokens=default_max_tokens,
             ui_design_model_base_url=os.getenv("UI_DESIGN_MODEL_BASE_URL", "").strip(),
             ui_design_model_api_key=os.getenv("UI_DESIGN_MODEL_API_KEY", "").strip(),
             ui_design_model_name=os.getenv("UI_DESIGN_MODEL_NAME", "").strip(),
@@ -316,6 +321,9 @@ class Settings:
             material_model_trust_env=(
                 _env_bool("MATERIAL_MODEL_TRUST_ENV", default=False)
                 if os.getenv("MATERIAL_MODEL_TRUST_ENV") is not None else None
+            ),
+            material_model_max_tokens=_env_int(
+                "MATERIAL_MODEL_MAX_TOKENS", default=default_max_tokens, minimum=1,
             ),
             material_model_timeout_seconds=_env_float(
                 "MATERIAL_MODEL_TIMEOUT_SECONDS", default=300.0, minimum=0.1,
