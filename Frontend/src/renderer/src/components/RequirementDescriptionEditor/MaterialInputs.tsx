@@ -10,9 +10,11 @@ import {
   requirementImageMediaType
 } from '../../service/requirementMaterials'
 import {
+  MAX_REQUIREMENT_FILES,
   MAX_REQUIREMENT_FILE_BYTES,
   REQUIREMENT_DOCUMENT_ACCEPT,
   REQUIREMENT_HTML_ACCEPT,
+  countRequirementFileUnits,
   mergeRequirementMaterials,
   requirementFileMediaType
 } from '../../service/requirementMaterialFiles'
@@ -47,7 +49,8 @@ function MaterialRecognitionRules({ recognizing, queuedCount }: { recognizing: b
   const rules = `${current}识别规则：同一时间只处理一个识别任务；同批多张截图联合识别，会同时显示“识别中”，并非多个请求并发。` +
     '图片识别时添加 PRD／HTML，或 PRD／HTML 识别时添加图片，点击“开始识别”后都先排队，当前任务结束后自动继续。' +
     '每轮调度优先联合识别已入队截图，再按材料列表顺序逐份处理 PRD／HTML，并非按点击顺序。' +
-    '上传不会自动入队，新增材料需要手动开始；已入队项无需重复点击。停止当前任务后仍会继续后续队列；停止或移除联合识别中的任一截图会中断整批。'
+    '上传不会自动入队，新增材料需要手动开始；已入队项无需重复点击。停止当前任务后仍会继续后续队列；停止或移除联合识别中的任一截图会中断整批。' +
+    `上传上限：UI 截图最多 ${MAX_REQUIREMENT_IMAGES} 张，PRD 文档与 HTML 原型合计最多 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目）。`
 
   return <div className={cx('requirement-material-rules')}>
     <InfoCircleOutlined aria-hidden="true" />
@@ -116,6 +119,7 @@ export default function RequirementMaterialInputs({
     if (busy || !picked.length) return
     const next = [...files]
     const notices = new Set<string>()
+    let usedUnits = countRequirementFileUnits(next)
     for (const file of picked) {
       if (!requirementFileMediaType(file, kind) || !file.size || file.size > MAX_REQUIREMENT_FILE_BYTES) {
         notices.add(kind === 'document' ? 'PRD 仅支持不超过 16 MB 的 DOCX、MD 或 ZIP。' : 'HTML 原型仅支持不超过 16 MB 的 HTML 或 ZIP。')
@@ -123,7 +127,12 @@ export default function RequirementMaterialInputs({
       }
       if (next.some((draft) => draft.kind === kind && draft.file.name === file.name &&
         draft.file.size === file.size && draft.file.lastModified === file.lastModified)) continue
+      if (next.length >= MAX_REQUIREMENT_FILES || usedUnits >= MAX_REQUIREMENT_FILES) {
+        notices.add(`PRD 文档与 HTML 原型合计最多添加 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目）。`)
+        break
+      }
       next.push({ id: randomUUID(), file, kind, status: 'pending' })
+      usedUnits += 1
     }
     setSelectionError([...notices].join(' '))
     onFilesChange?.(next)
@@ -161,10 +170,20 @@ export default function RequirementMaterialInputs({
     }] : [])
   ]
 
+  const fileUnitCount = countRequirementFileUnits(files)
+  const fileLimitReached = files.length >= MAX_REQUIREMENT_FILES || fileUnitCount >= MAX_REQUIREMENT_FILES
+  const fileLimitExceeded = files.length > MAX_REQUIREMENT_FILES || fileUnitCount > MAX_REQUIREMENT_FILES
+  const fileLimitError = fileLimitExceeded
+    ? `PRD 文档与 HTML 原型合计已达 ${fileUnitCount} 份，超过最多 ${MAX_REQUIREMENT_FILES} 份的上限（含 ZIP 展开条目），请移除部分材料。`
+    : ''
+  const displayError = fileLimitError
+    ? (selectionError && !selectionError.includes(`最多添加 ${MAX_REQUIREMENT_FILES} 份`) ? `${selectionError} ${fileLimitError}` : fileLimitError)
+    : selectionError
+
   /** 不打开预览弹窗；合并成功后直接更新原需求输入框，并避免未编辑时重复叠加。 */
   const startMerge = async (): Promise<void> => {
     const materials = recognizedMaterials()
-    if (busy || !materials.length || value.some((image) => image.status !== 'recognized') ||
+    if (busy || fileLimitExceeded || !materials.length || value.some((image) => image.status !== 'recognized') ||
       files.some((file) => file.status !== 'recognized')) return
     const base = lastMerge.current?.applied === description ? lastMerge.current.base : description
     const controller = new AbortController()
@@ -219,13 +238,13 @@ export default function RequirementMaterialInputs({
         hoverBorderColor="color-mix(in srgb, var(--modal-info) 48%, var(--modal-border))"
         hoverBackground="color-mix(in srgb, var(--modal-info) 10%, var(--modal-surface))"
         icon={<FileTextOutlined className={cx('requirement-material-upload-icon--prd')} />}
-        disabled={busy} onClick={() => documentPicker.current?.click()}>PRD 文档</MaterialUploadButton>
+        disabled={busy || fileLimitReached} onClick={() => documentPicker.current?.click()}>PRD 文档</MaterialUploadButton>
         <MaterialUploadButton className={cx('requirement-material-upload-button--html')}
         color="var(--modal-warning, var(--wb-warning))"
         hoverBorderColor="color-mix(in srgb, var(--modal-warning, var(--wb-warning)) 48%, var(--modal-border))"
         hoverBackground="color-mix(in srgb, var(--modal-warning, var(--wb-warning)) 10%, var(--modal-surface))"
         icon={<Html5Outlined className={cx('requirement-material-upload-icon--html')} />}
-        disabled={busy} onClick={() => htmlPicker.current?.click()}>HTML 原型</MaterialUploadButton>
+        disabled={busy || fileLimitReached} onClick={() => htmlPicker.current?.click()}>HTML 原型</MaterialUploadButton>
         <MaterialUploadButton className={cx('requirement-material-upload-button--image')}
         color="var(--modal-success, var(--wb-development-completed))"
         hoverBorderColor="color-mix(in srgb, var(--modal-success, var(--wb-development-completed)) 48%, var(--modal-border))"
@@ -246,25 +265,25 @@ export default function RequirementMaterialInputs({
       {`开始识别（${pendingCount}）`}
     </Button>
   </div>
-  const materialContent = !children || hasMaterials || selectionError ? <div className={cx('requirement-materials', Boolean(children) && 'requirement-materials--embedded')}>
+  const materialContent = !children || hasMaterials || displayError ? <div className={cx('requirement-materials', Boolean(children) && 'requirement-materials--embedded')}>
     {!children ? uploadActions : null}
-    {selectionError ? <p className={cx('requirement-material-error')} role="alert">{selectionError}</p> : null}
+    {displayError ? <p className={cx('requirement-material-error')} role="alert">{displayError}</p> : null}
     {hasMaterials ? <MaterialRecognitionRules recognizing={recognizing} queuedCount={queuedIds.size} /> : null}
     {hasMaterials ? <ul className={cx('requirement-material-list')}>
       {files.map((draft) => <MaterialFileRow key={draft.id} draft={draft} disabled={busy} queued={queuedIds.has(draft.id)}
         progress={recognition.progress[draft.id]} liveOutput={recognition.liveOutputs[draft.id]}
         onStart={() => recognition.start(draft.id)}
-        onStop={() => recognition.stop(draft.id)} onRemove={() => recognition.removeFile(draft.id)} />)}
+        onStop={() => recognition.stop(draft.id)} onRemove={() => { setSelectionError(''); recognition.removeFile(draft.id) }} />)}
       {value.map((image) => <MaterialImageRow key={image.id} image={image} disabled={busy} queued={queuedIds.has(image.id)}
         progress={recognition.progress[image.id]} liveOutput={recognition.liveOutputs[image.id]}
         onStart={() => recognition.start(image.id)}
-        onStop={() => recognition.stop(image.id)} onRemove={() => recognition.removeImage(image.id)} />)}
+        onStop={() => recognition.stop(image.id)} onRemove={() => { setSelectionError(''); recognition.removeImage(image.id) }} />)}
     </ul> : null}
     {hasMaterials ? <>
       <div className={cx('requirement-material-merge')}>
         <Button type="primary" icon={<ActionTooltip title="由模型整理为连贯需求并直接回填，可继续编辑；不在此做冲突或合理性评审。">
           <InfoCircleOutlined aria-hidden="true" />
-        </ActionTooltip>} disabled={!allRecognized || busy} style={{ borderRadius: 6 }}
+        </ActionTooltip>} disabled={!allRecognized || fileLimitExceeded || busy} style={{ borderRadius: 6 }}
           onClick={() => void startMerge()}>材料合并</Button>
         {merging ? <span className={cx('requirement-material-merge-progress')} role="status">{mergeProgress}</span> : null}
         {merging ? <Button type="text" size="small" onClick={cancelMerge}>取消</Button> : null}

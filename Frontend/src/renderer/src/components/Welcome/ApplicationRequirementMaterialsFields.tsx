@@ -1,6 +1,8 @@
 import { Form, Input } from 'antd'
 import type { FormInstance } from 'antd'
 import type { ReactElement } from 'react'
+import { MAX_REQUIREMENT_IMAGES } from '../../service/requirementMaterials'
+import { MAX_REQUIREMENT_FILES, countRequirementFileUnits } from '../../service/requirementMaterialFiles'
 import type { ApplicationDraft } from '../../typings'
 import RequirementDescriptionEditor from '../RequirementDescriptionEditor'
 import RequirementMaterialInputs from '../RequirementDescriptionEditor/MaterialInputs'
@@ -32,6 +34,12 @@ export default function ApplicationRequirementMaterialsFields({
         /** 失败、待识别和未合并的材料不能静默略过，必须由用户重试、移除或确认合并。 */
         validator: (_rule, currentImages?: ApplicationDraft['requirementImages']) => {
           const currentFiles = form.getFieldValue('requirementFiles') as ApplicationDraft['requirementFiles'] ?? []
+          if ((currentImages?.length ?? 0) > MAX_REQUIREMENT_IMAGES) {
+            return Promise.reject(new Error(`UI 截图最多添加 ${MAX_REQUIREMENT_IMAGES} 张，请移除多余截图。`))
+          }
+          if (currentFiles.length > MAX_REQUIREMENT_FILES || countRequirementFileUnits(currentFiles) > MAX_REQUIREMENT_FILES) {
+            return Promise.reject(new Error(`PRD 文档与 HTML 原型合计最多支持 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目），请移除部分材料后再创建。`))
+          }
           if (currentImages?.some((image) => image.status !== 'recognized' || !image.evidence) ||
               currentFiles.some((file) => file.status !== 'recognized' || !file.evidence?.entries.length)) {
             return Promise.reject(new Error('请等待材料识别完成，并重试或移除失败材料。'))

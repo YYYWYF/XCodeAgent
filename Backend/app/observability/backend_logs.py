@@ -58,6 +58,16 @@ class CapturedStream:
         return getattr(self.original, name)
 
 
+class _ConsoleWarningHandler(logging.StreamHandler):
+    """在根日志器挂载 BackendLogHandler 后保留控制台 WARNING+ 输出，避免屏蔽 Python 默认 lastResort。"""
+
+    def __init__(self, stream: TextIO) -> None:
+        """直连原始 stderr 输出 WARNING 及以上诊断，不经 CapturedStream 二次写回日志文件。"""
+        super().__init__(stream)
+        self.setLevel(logging.WARNING)
+        self.setFormatter(logging.Formatter("%(levelname)s: %(name)s: %(message)s"))
+
+
 class BackendLogHandler(logging.Handler):
     """以完整 LogRecord 为单位保存级别、来源和异常堆栈。"""
 
@@ -112,13 +122,19 @@ def install_backend_log_capture() -> None:
             sys.stderr = CapturedStream(sys.stderr, "stderr", store)  # type: ignore[assignment]
             threading.Thread(target=_flush_loop, args=(store,), name="backend-log-writer", daemon=True).start()
             atexit.register(_shutdown)
-        loggers = [logging.getLogger(), *(item for item in logging.root.manager.loggerDict.values()
-                                         if isinstance(item, logging.Logger))]
+        root_logger = logging.getLogger()
+        raw_stderr = sys.stderr.original if isinstance(sys.stderr, CapturedStream) else sys.stderr
+        if raw_stderr is not None and not any(
+            isinstance(handler, logging.StreamHandler) for handler in root_logger.handlers
+        ):
+            root_logger.addHandler(_ConsoleWarningHandler(raw_stderr))
+        loggers = [root_logger, *(item for item in logging.root.manager.loggerDict.values()
+                                  if isinstance(item, logging.Logger))]
         for logger in loggers:
             for handler in logger.handlers:
                 if isinstance(handler, logging.StreamHandler) and isinstance(handler.stream, CapturedStream):
                     handler.setStream(handler.stream.original)
             if not any(isinstance(handler, BackendLogHandler) for handler in logger.handlers):
                 # 根日志捕获传播链；有独立 console handler 的 logger 也直接捕获。
-                if logger is logging.getLogger() or not logger.propagate or logger.handlers:
+                if logger is root_logger or not logger.propagate or logger.handlers:
                     logger.addHandler(BackendLogHandler(store))

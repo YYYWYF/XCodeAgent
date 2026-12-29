@@ -9,9 +9,19 @@ import type {
 import { createMaterialAgent, readLocalFileBase64 } from './requirementMaterials'
 import { readMaterialLiveOutput, type MaterialLiveOutput } from './requirementMaterialLiveOutput'
 
+export const MAX_REQUIREMENT_FILES = 64
 export const MAX_REQUIREMENT_FILE_BYTES = 16 * 1024 * 1024
 export const REQUIREMENT_DOCUMENT_ACCEPT = '.docx,.md,.zip'
 export const REQUIREMENT_HTML_ACCEPT = '.html,.zip'
+
+/** 统计当前已上传文档与 HTML 占用的数量配额：已识别文件按展开条目数计，未识别文件按 1 份计。 */
+export function countRequirementFileUnits(files: RequirementFileDraft[]): number {
+  return files.reduce((total, draft) => total + (
+    draft.status === 'recognized' && draft.evidence?.entries.length
+      ? draft.evidence.entries.length
+      : 1
+  ), 0)
+}
 
 export type RequirementMergeMaterial = {
   name: string
@@ -152,7 +162,11 @@ export async function mergeRequirementMaterials(
 
 /** 创建时提交原文件和识别摘要，后端重新安全解析并核对每份结果所属材料。 */
 export async function prepareRequirementFileUploads(files: RequirementFileDraft[]): Promise<RequirementFileUpload[]> {
+  if (files.length > MAX_REQUIREMENT_FILES || countRequirementFileUnits(files) > MAX_REQUIREMENT_FILES) {
+    throw new Error(`PRD 文档与 HTML 原型合计最多支持 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目），请移除部分材料后重试。`)
+  }
   const uploads: RequirementFileUpload[] = []
+  let totalEntries = 0
   for (const draft of files) {
     const mediaType = requirementFileMediaType(draft.file, draft.kind)
     const recognizedEntries = draft.evidence?.entries
@@ -160,6 +174,10 @@ export async function prepareRequirementFileUploads(files: RequirementFileDraft[
         new Set(recognizedEntries.map((entry) => entry.materialId)).size !== recognizedEntries.length ||
         recognizedEntries.some((entry) => entry.kind !== draft.kind) || !mediaType || !draft.file.size ||
         draft.file.size > MAX_REQUIREMENT_FILE_BYTES) throw new Error('请先识别材料文件，或移除不使用的文件。')
+    totalEntries += recognizedEntries.length
+    if (totalEntries > MAX_REQUIREMENT_FILES) {
+      throw new Error(`PRD 文档与 HTML 原型合计最多支持 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目），请移除部分材料后重试。`)
+    }
     // 创建合同只保留已声明的结果字段，不把识别专用的扩展证据或前端状态带入持久化请求。
     const entries = recognizedEntries.map(({ materialId, name, kind, observations, visualNotes, issues, sourceLocations }) => ({
       materialId, name, kind, observations, visualNotes, issues: [...issues],

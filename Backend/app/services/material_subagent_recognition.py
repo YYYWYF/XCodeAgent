@@ -7,6 +7,7 @@ import base64
 import binascii
 import inspect
 import logging
+import os
 import re
 from time import monotonic
 from typing import Any, Awaitable, Callable
@@ -99,6 +100,14 @@ async def _call_maybe_async(callback: Callable[..., Any] | None, *args: Any, **k
         await result
 
 
+def _material_thinking_disabled_kwargs() -> dict[str, Any]:
+    """内部材料纯文本任务默认主动关闭思考，仅在显式配置 MODEL_DISABLE_THINKING=false 时保留思考。"""
+    raw = os.getenv("MODEL_DISABLE_THINKING", "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return {}
+    return thinking_disabled_kwargs() or {"thinking": {"type": "disabled"}}
+
+
 async def astream_primary_text_model(
     settings: Settings,
     *,
@@ -113,7 +122,7 @@ async def astream_primary_text_model(
     on_text: Callable[[str], Awaitable[None] | None] | None = None,
 ) -> str:
     """通过当前主聊天模型（内部即 TransmitChatModel，外部即直连模型）流式执行纯文本材料任务。"""
-    extra = thinking_disabled_kwargs() if disable_thinking else None
+    extra = _material_thinking_disabled_kwargs() if disable_thinking else None
     model = create_chat_model(
         settings,
         max_tokens_override=max_tokens,

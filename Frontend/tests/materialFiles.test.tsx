@@ -9,6 +9,8 @@ import { MaterialFileRow, MaterialImageRow } from '../src/renderer/src/component
 import RequirementMaterialInputs from '../src/renderer/src/components/RequirementDescriptionEditor/MaterialInputs'
 import ActionTooltip from '../src/renderer/src/components/RequirementDescriptionEditor/ActionTooltip'
 import {
+  MAX_REQUIREMENT_FILES,
+  countRequirementFileUnits,
   mergeRequirementMaterials,
   prepareRequirementFileUploads,
   recognizeRequirementFile
@@ -1477,7 +1479,8 @@ test('识别规则默认最多一行，末尾展开收起仅改变说明并保�
     assert.equal(paragraph.props.ellipsis.symbol, '展开', '展开入口由排版组件放在省略文本末尾')
     const text = paragraph.props.children[0] as string
     for (const rule of ['同一时间只处理一个识别任务', '并非多个请求并发', '图片识别时添加 PRD／HTML',
-      'PRD／HTML 识别时添加图片', '每轮调度优先联合识别已入队截图', '并非按点击顺序', '上传不会自动入队']) {
+      'PRD／HTML 识别时添加图片', '每轮调度优先联合识别已入队截图', '并非按点击顺序', '上传不会自动入队',
+      '上传上限：UI 截图最多 4 张，PRD 文档与 HTML 原型合计最多 64 份（含 ZIP 展开条目）。']) {
       assert.ok(text.includes(rule), `规则应说明：${rule}`)
     }
     assert.equal(root.root.findAllByType(Button).some((button) => button.props.children === '收起'), false)
@@ -1943,6 +1946,84 @@ test('文件识别 AG-UI 流把 STATE_SNAPSHOT 中的 liveOutput 透传给进度
   } finally {
     globalThis.fetch = originalFetch
     globalThis.FileReader = originalFileReader
+    restoreDom()
+  }
+})
+
+test('PRD 文档与 HTML 原型合计上限 64 份，选文件截断提示、禁用入口并拦截超限 ZIP 展开', async () => {
+  const restoreDom = installRendererDom()
+  let root: ReactTestRenderer | undefined
+  let latestFiles: RequirementFileDraft[] = []
+  /** 受控承载材料列表，验证选文件、移除和 ZIP 展开超限的真实交互状态。 */
+  function Host({ initial = [] }: { initial?: RequirementFileDraft[] }): ReactElement {
+    const [files, setFiles] = useState<RequirementFileDraft[]>(initial)
+    latestFiles = files
+    return <RequirementMaterialInputs files={files} onFilesChange={setFiles} />
+  }
+  const makeFile = (name: string, index: number): File => ({
+    name, type: name.endsWith('.html') ? 'text/html' : 'text/markdown', size: 16, lastModified: index + 1
+  }) as File
+  try {
+    await act(async () => { root = create(<Host />) })
+    const pickers = (): ReactTestInstance[] => root!.root.findAllByType('input').filter((item) => item.props.type === 'file')
+    const buttonByLabel = (label: string): ReactTestInstance => root!.root.findAllByType(Button)
+      .find((item) => item.props.children === label)!
+
+    const prds = Array.from({ length: 62 }, (_, index) => makeFile(`doc-${index}.md`, index))
+    await act(async () => pickers()[1].props.onChange({ target: { files: prds, value: '' } }))
+    assert.equal(latestFiles.length, 62)
+    assert.equal(buttonByLabel('PRD 文档').props.disabled, false)
+    assert.equal(buttonByLabel('HTML 原型').props.disabled, false)
+
+    const htmls = Array.from({ length: 5 }, (_, index) => makeFile(`page-${index}.html`, 100 + index))
+    await act(async () => pickers()[2].props.onChange({ target: { files: htmls, value: '' } }))
+    assert.equal(latestFiles.length, MAX_REQUIREMENT_FILES, 'PRD 与 HTML 共享 64 份总上限')
+    assert.equal(buttonByLabel('PRD 文档').props.disabled, true)
+    assert.equal(buttonByLabel('HTML 原型').props.disabled, true)
+    const alert = root.root.findByProps({ role: 'alert' })
+    assert.match(alert.children.join(''), /PRD 文档与 HTML 原型合计最多添加 64 份（含 ZIP 展开条目）/)
+
+    // 移除 1 份后两个入口重新可用，且清理旧的选择上限提示。
+    const firstRemove = root.root.findAllByType(MaterialFileRow)[0].findAllByType(Button)
+      .find((item) => item.props.children === '移除')!
+    await act(async () => firstRemove.props.onClick())
+    assert.equal(latestFiles.length, MAX_REQUIREMENT_FILES - 1)
+    assert.equal(buttonByLabel('PRD 文档').props.disabled, false)
+    assert.equal(buttonByLabel('HTML 原型').props.disabled, false)
+    assert.equal(root.root.findAllByProps({ role: 'alert' }).length, 0)
+
+    await act(async () => root!.unmount())
+
+    // 3 个已识别 ZIP 展开后达到 65 份：阻止继续上传、禁用材料合并并拒绝构建创建上传负载。
+    const makeZipDraft = (id: string, count: number): RequirementFileDraft => ({
+      id,
+      file: { name: `${id}.zip`, type: 'application/zip', size: 64, lastModified: 1 } as File,
+      kind: 'html',
+      status: 'recognized',
+      evidence: {
+        entries: Array.from({ length: count }, (_, idx) => ({
+          materialId: `${id}-${String(idx).padStart(2, '0')}`.padEnd(64, '0'),
+          name: `${id}/p-${idx}.html`,
+          kind: 'html' as const,
+          observations: '页面结构',
+          visualNotes: '',
+          issues: []
+        }))
+      }
+    })
+    const expandedDrafts = [makeZipDraft('a', 32), makeZipDraft('b', 32), makeZipDraft('c', 1)]
+    assert.equal(countRequirementFileUnits(expandedDrafts), 65)
+    await act(async () => { root = create(<Host initial={expandedDrafts} />) })
+    assert.equal(buttonByLabel('PRD 文档').props.disabled, true)
+    assert.equal(buttonByLabel('HTML 原型').props.disabled, true)
+    assert.equal(buttonByLabel('材料合并').props.disabled, true)
+    assert.match(root.root.findByProps({ role: 'alert' }).children.join(''), /已达 65 份，超过最多 64 份的上限/)
+    await assert.rejects(
+      () => prepareRequirementFileUploads(expandedDrafts),
+      /PRD 文档与 HTML 原型合计最多支持 64 份（含 ZIP 展开条目）/
+    )
+  } finally {
+    if (root) await act(async () => root!.unmount())
     restoreDom()
   }
 })

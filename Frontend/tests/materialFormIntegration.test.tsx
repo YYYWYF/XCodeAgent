@@ -292,3 +292,45 @@ test('关闭真实材料表单中止在途识别，重开不接收旧结果', as
     restore()
   }
 })
+
+test('ZIP 展开条目超过 64 份时表单校验阻止提交创建', async () => {
+  const restore = services(() => ({ requirementMaterial: { status: 'completed', entries } }))
+  let root: ReactTestRenderer | undefined
+  let form!: FormInstance<ApplicationDraft>
+  /** 使用真实 ApplicationForm 校验超限材料。 */
+  function Host(): ReactElement {
+    ;[form] = Form.useForm<ApplicationDraft>()
+    return <ApplicationForm form={form} initialValues={{ ...initialApplicationDraft, appName: '示例', projectPath: '/local/app', senario: '需求' }} />
+  }
+  const makeZip = (prefix: string, count: number) => ({
+    id: prefix,
+    file: { name: `${prefix}.zip`, type: 'application/zip', size: 32 } as File,
+    kind: 'document' as const,
+    status: 'recognized' as const,
+    evidence: {
+      entries: Array.from({ length: count }, (_, idx) => ({
+        materialId: `${prefix}-${String(idx).padStart(2, '0')}`.padEnd(64, 'a'),
+        name: `${prefix}/${idx}.md`,
+        kind: 'document' as const,
+        observations: '需求摘要',
+        visualNotes: '',
+        issues: []
+      }))
+    }
+  })
+  try {
+    await act(async () => { root = create(<Host />) })
+    await act(async () => form.setFields([
+      { name: 'requirementFiles', value: [makeZip('z1', 32), makeZip('z2', 32), makeZip('z3', 1)] },
+      { name: 'requirementMaterialsMerged', value: true }
+    ]))
+    await assert.rejects(
+      () => form.validateFields(['requirementImages']),
+      (error: { errorFields?: Array<{ errors: string[] }> }) =>
+        Boolean(error.errorFields?.some((field) => field.errors.some((msg) => msg.includes('合计最多支持 64 份'))))
+    )
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})

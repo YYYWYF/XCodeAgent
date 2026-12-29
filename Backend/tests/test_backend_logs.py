@@ -15,7 +15,9 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
 from app.observability.backend_log_store import BackendLogStore, MAX_WINDOW_BYTES
-from app.observability.backend_logs import BackendLogHandler, CapturedStream, model_log_record
+from app.observability.backend_logs import (
+    BackendLogHandler, CapturedStream, _ConsoleWarningHandler, install_backend_log_capture, model_log_record,
+)
 from app.protocols.backend_logs import backend_logs_capabilities, build_backend_logs_stream
 from app.services.model_output_logger import ModelOutputLogHandler, log_model_output
 
@@ -201,4 +203,43 @@ class BackendLogsProtocolTests(unittest.IsolatedAsyncioTestCase):
                 store.record("关闭后继续采集", source="test")
                 self.assertIn("关闭后继续采集", store.snapshot()["entries"][-1]["text"])
             finally:
+                store.close()
+
+    def test_install_preserves_console_warning_output_without_duplicating_store(self) -> None:
+        """安装根采集器后仍把 app.* 的 WARNING 输出到原始 stderr，且只入库一次、INFO 不刷控制台。"""
+        with tempfile.TemporaryDirectory() as directory:
+            store = BackendLogStore(Path(directory) / "backend.log")
+            fake_out, fake_err = io.StringIO(), io.StringIO()
+            root = logging.getLogger()
+            saved_handlers = list(root.handlers)
+            saved_level = root.level
+            try:
+                root.handlers = []
+                root.setLevel(logging.NOTSET)
+                with patch("app.observability.backend_logs.get_backend_log_store", return_value=store), \
+                     patch("app.observability.backend_logs.sys.stdout", fake_out), \
+                     patch("app.observability.backend_logs.sys.stderr", fake_err), \
+                     patch("app.observability.backend_logs.threading.Thread.start"), \
+                     patch("app.observability.backend_logs.atexit.register"):
+                    install_backend_log_capture()
+                    install_backend_log_capture()
+                    self.assertEqual(
+                        sum(isinstance(handler, _ConsoleWarningHandler) for handler in root.handlers),
+                        1,
+                        "重复安装不能叠加控制台 WARNING 处理器",
+                    )
+                    app_logger = logging.getLogger(f"app.test_console_warning.{uuid4().hex}")
+                    app_logger.setLevel(logging.INFO)
+                    app_logger.info("仅入库不刷屏的 INFO 诊断")
+                    app_logger.warning("控制台与日志窗口都可见的 WARNING 诊断")
+                self.assertNotIn("仅入库不刷屏的 INFO 诊断", fake_err.getvalue())
+                self.assertIn("WARNING: app.test_console_warning.", fake_err.getvalue())
+                self.assertIn("控制台与日志窗口都可见的 WARNING 诊断", fake_err.getvalue())
+                entries = store.snapshot()["entries"]
+                warning_entries = [item for item in entries if "控制台与日志窗口都可见的 WARNING 诊断" in item["text"]]
+                self.assertEqual(len(warning_entries), 1, "直连原始 stderr 不得经 CapturedStream 二次入库")
+                self.assertTrue(any("仅入库不刷屏的 INFO 诊断" in item["text"] for item in entries))
+            finally:
+                root.handlers = saved_handlers
+                root.setLevel(saved_level)
                 store.close()

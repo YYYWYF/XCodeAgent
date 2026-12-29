@@ -52,6 +52,9 @@ def _output_max_tokens(settings: Settings) -> int:
     return int(getattr(settings, "material_model_max_tokens", _MAX_OUTPUT_TOKENS))
 # 单段摘要控制在 12 KiB 内，保证多段结果可一次汇总并让每一层稳定收敛。
 _MAX_COMPACT_RESULT_BYTES = min(MATERIAL_MODEL_INPUT_BYTES // 2 - 64, 12 * 1024)
+# 内部 subagent 模式下，3 段及以上大摘要单次合并易因长思考撞首段超时；
+# 以两段满载摘要（2 * 12 KiB + 64B）为分组上限，稠密多段直接两两平衡归约，同时保证两段必可同组收敛。
+_SUBAGENT_SUMMARY_INPUT_BYTES = _MAX_COMPACT_RESULT_BYTES * 2 + 64
 _MIN_SLOW_SPLIT_BYTES = MATERIAL_MODEL_INPUT_BYTES // 2
 _MAX_REFINEMENTS = 8
 _SEGMENT_CONCURRENCY = 3
@@ -647,14 +650,14 @@ def _first_and_last(items: list[_T]) -> Iterator[_T]:
             yield items[-1 - index]
 
 
-def _summary_groups(notes: list[str]) -> list[list[str]]:
+def _summary_groups(notes: list[str], *, max_bytes: int = MATERIAL_MODEL_INPUT_BYTES) -> list[list[str]]:
     """按顺序分组，先核算每个真实 JSON 数组再调用模型。"""
     groups: list[list[str]] = []
     group: list[str] = []
     size = 2
     for item in notes:
         item_size = len(item.encode("utf-8")) + int(bool(group))
-        if size + item_size > MATERIAL_MODEL_INPUT_BYTES:
+        if group and size + item_size > max_bytes:
             groups.append(group)
             group, size = [], 2
             item_size -= 1
@@ -817,7 +820,12 @@ class _EntryRecognition:
             """中间层的单元素原样晋级，其余小组压缩后才能进入下一层。"""
             return group[0] if len(group) == 1 else _compact_result(await merge(group, part))
 
-        while len(groups := _summary_groups(notes)) > 1:
+        is_subagent = getattr(self.settings, "material_model_transport", "direct") == "subagent"
+        group_budget = _SUBAGENT_SUMMARY_INPUT_BYTES if is_subagent else MATERIAL_MODEL_INPUT_BYTES
+        while len(groups := _summary_groups(notes, max_bytes=group_budget)) > 1:
+            if len(groups) >= len(notes):
+                # 兜底：若异常单条超出分组预算未缩减组数，按两两配对强制收敛。
+                groups = [notes[index:index + 2] for index in range(0, len(notes), 2)]
             notes = await _map_in_order(groups, reduce_group)
         return await merge(groups[0], 1)
 

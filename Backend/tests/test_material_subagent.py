@@ -886,6 +886,90 @@ class MaterialSubagentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("第 1 段摘要", merged.observations)
         self.assertIn("第 3 段摘要", merged.observations)
 
+    async def test_primary_text_model_disables_thinking_by_default_unless_opted_out(self) -> None:
+        """内部材料纯文本识别默认传 thinking.type=disabled，显式设 MODEL_DISABLE_THINKING=false 时不传。"""
+        from types import SimpleNamespace
+        from app.services.material_subagent_recognition import astream_primary_text_model
+
+        settings = _subagent_settings()
+        captured_kwargs: list[dict | None] = []
+
+        class _FakeModel:
+            """返回最小单帧流，记录 create_chat_model 收到的 extra_model_kwargs。"""
+
+            async def astream(self, _messages):
+                yield SimpleNamespace(content="ok", response_metadata={"finish_reason": "stop"}, additional_kwargs={})
+
+        def spy_create(_settings, **kwargs):
+            captured_kwargs.append(kwargs.get("extra_model_kwargs"))
+            return _FakeModel()
+
+        with patch("app.services.material_subagent_recognition.create_chat_model", side_effect=spy_create):
+            with patch.dict("os.environ", {}, clear=False) as env:
+                env.pop("MODEL_DISABLE_THINKING", None)
+                await astream_primary_text_model(
+                    settings, system_prompt="s", user_prompt="u",
+                    max_tokens=1024, timeout_seconds=30.0, max_chars=4096, disable_thinking=True,
+                )
+            with patch.dict("os.environ", {"MODEL_DISABLE_THINKING": "false"}, clear=False):
+                await astream_primary_text_model(
+                    settings, system_prompt="s", user_prompt="u",
+                    max_tokens=1024, timeout_seconds=30.0, max_chars=4096, disable_thinking=True,
+                )
+            with patch.dict("os.environ", {}, clear=False) as env:
+                env.pop("MODEL_DISABLE_THINKING", None)
+                await astream_primary_text_model(
+                    settings, system_prompt="s", user_prompt="u",
+                    max_tokens=1024, timeout_seconds=30.0, max_chars=4096, disable_thinking=False,
+                )
+        self.assertEqual(captured_kwargs, [{"thinking": {"type": "disabled"}}, None, None])
+
+    async def test_subagent_dense_three_and_four_segment_summaries_reduce_in_pairs_directly(self) -> None:
+        """内部 subagent 模式下 3~4 段大摘要直接两两平衡归约，不先白试 3/4 合 1 撞首段超时。"""
+        from app.services.requirement_document_parser import ParsedMaterial
+        from app.services.requirement_document_recognition import _EntryRecognition
+
+        settings = _subagent_settings()
+        entry = ParsedMaterial(
+            material_id="b" * 64, name="大原型.html", kind="html", content="[行 1] 内容",
+            raw=b"<main/>", media_type="text/html", relative_path="inputs/materials/x/大原型.html",
+        )
+
+        def make_dense_note(idx: int) -> str:
+            """构造接近 11 KiB 的真实体量紧凑分段摘要。"""
+            return json.dumps({
+                "observations": f"第 {idx} 段详细业务与交互规则：" + ("排期与封网规则说明" * 350),
+                "visualNotes": "视觉布局说明" * 80,
+                "issues": [],
+                "facts": [{"text": f"规则 {idx}", "source": f"行 {idx}"}],
+                "inferences": [],
+                "questions": [],
+            }, ensure_ascii=False, separators=(",", ":"))
+
+        for count, expected_groups in ((3, [2, 2]), (4, [2, 2, 2])):
+            notes = [make_dense_note(idx) for idx in range(1, count + 1)]
+            observed_sizes: list[int] = []
+
+            async def fake_stream(_active_settings, req, _session_id, timing):
+                timing.connected = 1.0
+                items = json.loads(req.content)
+                observed_sizes.append(len(items))
+                return json.dumps({
+                    "observations": " + ".join(item["observations"].split("：", 1)[0] for item in items),
+                    "visualNotes": "",
+                    "issues": [],
+                    "facts": [item["facts"][0] for item in items],
+                    "inferences": [],
+                    "questions": [],
+                }, ensure_ascii=False)
+
+            run = _EntryRecognition(entry, settings, None, 0, 1)
+            with patch("app.services.requirement_document_recognition._stream_text", side_effect=fake_stream):
+                merged = await run.summarize(notes)
+            self.assertEqual(observed_sizes, expected_groups)
+            self.assertIn("第 1 段", merged.observations)
+            self.assertIn(f"第 {count} 段", merged.observations)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -289,7 +289,7 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
         base = dict(model_base_url="https://primary.invalid/v1", model_api_key="primary-key", model_name="primary")
         active = Settings(**base).for_material_model()
         self.assertEqual(active.material_model_timeout_seconds, 300.0)
-        self.assertEqual(active.material_model_total_timeout_seconds, 900.0)
+        self.assertEqual(active.material_model_total_timeout_seconds, 1500.0)
         self.assertEqual(active.material_file_first_text_timeout_seconds, 180.0)
         self.assertEqual(active.material_file_text_idle_timeout_seconds, 60.0)
         invalid = (

@@ -78,7 +78,7 @@ class Settings:
     material_model_max_tokens: int = 32768
     # 截图、文档识别与需求正文润色分别限制连续无响应时长和单轮总时长，避免推理流被短总时限截断。
     material_model_timeout_seconds: float = 300.0
-    material_model_total_timeout_seconds: float = 900.0
+    material_model_total_timeout_seconds: float = 1500.0
     # 文档和 HTML 单次模型请求的正文时限；心跳与推理事件不重置时限。
     material_file_first_text_timeout_seconds: float = 180.0
     material_file_text_idle_timeout_seconds: float = 60.0
@@ -329,7 +329,7 @@ class Settings:
                 "MATERIAL_MODEL_TIMEOUT_SECONDS", default=300.0, minimum=0.1,
             ),
             material_model_total_timeout_seconds=_env_float(
-                "MATERIAL_MODEL_TOTAL_TIMEOUT_SECONDS", default=900.0, minimum=0.1,
+                "MATERIAL_MODEL_TOTAL_TIMEOUT_SECONDS", default=1500.0, minimum=0.1,
             ),
             material_file_first_text_timeout_seconds=_env_float(
                 "MATERIAL_FILE_FIRST_TEXT_TIMEOUT_SECONDS", default=180.0, minimum=0.1,
