@@ -8,14 +8,15 @@ import { Checkbox, Form } from 'antd'
 import { installRendererDom } from './rendererDomHarness'
 import DocPanel from '../src/renderer/src/components/AiChatPanel/components/DocPanel'
 import { ArchitectureSection } from '../src/renderer/src/components/AiChatPanel/components/DocPanel/TechnicalPlanDocSections'
-import PlanningContractOutline, { PlanningContractContext } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/PlanningContractOutline'
+import PlanningContractOutline from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/PlanningContractOutline'
+import { PlanningContractContext } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/planningContractNavigation'
 import { SourceRow } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/InventoryFields'
 import { describeImpacts, inventoryChanges } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/InventoryChanges'
 import { ContractSidePanel } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/ContractSidePanel'
 import { ContractConversation } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/ContractQuestions'
 import TechnicalPlanningWorkspace from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace'
 import TechnicalConfigurationForm from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/TechnicalConfigurationForm'
-import { batchCandidates, batchRows, contractListView, generatedDrafts, isSelected, remainingTargets, selectedDrafts, sourceApprovals } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/planningBatch'
+import { batchCandidates, batchRows, contractListView, generatedDrafts, isSelected, remainingTargets, retryableSaves, selectedDrafts, sourceApprovals } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/planningBatch'
 import type { PlanningBatch, SourceChoice, TechnicalPlanningConfiguration } from '../src/renderer/src/service/technicalPlanningConfiguration'
 import {
   reduceApplicationPlanningCurrentState,
@@ -67,6 +68,13 @@ test('左侧按页面列出共用契约，总进度去重，选中后打开独�
   assert.equal(html.match(/aria-label="查询订单 · 待配置来源 · 新增"/g)?.length, 2)
   assert.match(html, /development-status-dot[^>]*data-status="pending"/)
   assert.doesNotMatch(html, />待配置来源</)
+  // 工作流回传已保存的契约后，共用接口在两页同步变绿，总数仍按接口去重。
+  const saved = { markdown: '查询订单', group: { endpoints: [] }, fingerprint: 'saved' }
+  const progress = renderToStaticMarkup(createElement(PlanningContractContext.Provider, {
+    value: { ...value, inputs: { ...inputs, contracts: { [item.name]: saved } } }
+  }, createElement(PlanningContractOutline, { query: '', onSelect: () => undefined })))
+  assert.equal(progress.match(/1 \/ 1/g)?.length, 3)
+  assert.equal(progress.match(/data-status="completed"/g)?.length, 2)
   const detail = renderToStaticMarkup(createElement(PlanningContractContext.Provider, { value },
     createElement(TechnicalPlanningWorkspace, {
       workspaceRoot: '/workspace/app', applicationId: 'app', generating: false, preparingTemplate: false,
@@ -537,6 +545,10 @@ test('契约目录保留清单下标，批量确认对跨页共享接口去重',
       商品分类: { status: 'ready', source, draftId: 'category', contract }
     }
   }
+  // 重新进入时只允许重试完整结果，自动保存中的单项和批量结果均不显示重试入口。
+  assert.deepEqual([...retryableSaves(batch, new Set())], ['查询价格', '商品分类'])
+  assert.deepEqual([...retryableSaves(batch, new Set(['查询价格']))], ['商品分类'])
+  assert.deepEqual([...retryableSaves(batch, new Set(['查询价格']), '商品分类')], [])
   // 本轮只生成价格，不能重复保存共用接口、待澄清接口或上一轮的分类草稿。
   assert.deepEqual(generatedDrafts(batch, ['查询价格', '查询库存', '查询价格']), [
     { target: '查询价格', draftId: 'price' }

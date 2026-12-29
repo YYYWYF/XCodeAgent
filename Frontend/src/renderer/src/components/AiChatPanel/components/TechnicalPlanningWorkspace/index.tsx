@@ -1,13 +1,13 @@
 import { CheckOutlined, ProfileOutlined } from '@ant-design/icons'
 import { Alert, Button, Form, Input, Modal, Spin } from 'antd'
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { ApplicationDraft, WorkflowClarificationAnswers, WorkflowRunPayload } from '../../../../typings'
 import { planningWorkflowClarification, planningWorkflowPhase, planningWorkflowStage } from '../../../../service/applicationPlanningWorkflowState'
 import { planningViewIdentity, readPlanningInputs, requestTechnicalConfiguration, technicalPlanningGate } from '../../../../service/technicalPlanningConfiguration'
 import type { SourceChoice, TechnicalPlanningConfiguration } from '../../../../service/technicalPlanningConfiguration'
 import { cx } from '../../../../utils'
-import { PlanningContractContext } from '../ApplicationOutline/PlanningContractOutline'
+import { PlanningContractContext } from '../ApplicationOutline/planningContractNavigation'
 import TechnicalPlanReviewPanel from '../DocPanel/TechnicalPlanReviewPanel'
 import TechnicalConfigurationForm, { technicalConfigurationFormValues, technicalConfigurationInput } from './TechnicalConfigurationForm'
 import PlanningInventory, { type StepValue, type LocalDraft } from './PlanningInventory'
@@ -61,15 +61,23 @@ export default function TechnicalPlanningWorkspace({ workflow: liveWorkflow, wor
   const [contractView, setContractView] = useState<{
     workspaceRoot: string; applicationId: string; workflow: WorkflowRunPayload
   }>()
-  const workflow = contractView && contractView.workspaceRoot === workspaceRoot &&
+  const heldWorkflow = contractView && contractView.workspaceRoot === workspaceRoot &&
     contractView.applicationId === applicationId && contractView.workflow.threadId === liveWorkflow?.threadId
-    ? contractView.workflow : liveWorkflow
+    ? contractView.workflow : undefined
+  const workflow = heldWorkflow ?? liveWorkflow
   const serverGate = technicalPlanningGate(workflow)
   const identity = planningViewIdentity(workflow)
   const scope = JSON.stringify([workspaceRoot, applicationId, workflow?.threadId, identity])
   const [view, setView] = useState<{ scope: string; step: number }>()
   const localDraft = useMemo<LocalDraft>(() => ({}), [scope])
   const navigation = useContext(PlanningContractContext)
+  const holdContractView = navigation?.holdContractView
+  // 在绘制前同步目录，提交结束、切换工作区或卸载时立即释放旧视图。
+  useLayoutEffect(() => {
+    if (!heldWorkflow || !holdContractView) return
+    holdContractView(heldWorkflow)
+    return () => holdContractView(undefined)
+  }, [heldWorkflow, holdContractView])
   const focus = navigation?.focus
   const selected = focus ? (serverGate?.reachedStep ?? 5) >= 4 ? 4 : 3 : view?.scope === scope && !readOnly && workflow?.state?.planning_development_entered !== true
     ? view.step : undefined

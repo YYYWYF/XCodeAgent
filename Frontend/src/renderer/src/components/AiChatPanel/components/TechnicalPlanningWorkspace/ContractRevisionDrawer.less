@@ -1,4 +1,11 @@
 .planning-contract-drawer.pc-revision {
+  &.pc-side-panel {
+    > header { padding: 6px 12px 6px 16px; }
+    > .pc-side-body { padding: 16px; line-height: 1.75; }
+    > footer { padding: 12px 16px 16px; border-top: 0; }
+    .pc-revision-input { width: 100%; min-width: 0; }
+    .pc-actions { align-items: center; justify-content: flex-end; }
+  }
   .ant-drawer-header, .ant-drawer-footer {
     background: var(--wb-canvas);
     border-color: var(--wb-border);

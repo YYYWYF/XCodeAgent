@@ -79,7 +79,7 @@ def _check_turn(batch: DraftBatch, request) -> DraftEntry:
     name = request.target
     row = batch.entries.get(name)
     if not row:
-        raise ValueError(f"「{name}」已确认或不在当前草稿中，请刷新进度。")
+        raise ValueError(f"「{name}」已保存或不在当前任务中，请刷新进度。")
     if request.action == "processBatchItem":
         if batch.batchId != request.batchId or name not in batch.order:
             raise ValueError("生成批次已更换，请刷新后重新选择。")
@@ -163,7 +163,7 @@ def _process(state: dict, request, config: dict, token: str) -> dict:
             data = state["technical_planning_inputs"]
             contexts = item_contexts(data)
             if name not in contexts or request.draftId or request.reviewId:
-                raise ValueError("接口或草稿已变化，请刷新后再试。")
+                raise ValueError("接口或契约版本已变化，请刷新后再试。")
             purpose, pages = contexts[name]
             batch.entries[name] = DraftEntry(status="matched", purpose=purpose, pages=pages,
                                              source=request.source if match_only else Resource.model_validate(request.source),
@@ -186,7 +186,7 @@ def _process(state: dict, request, config: dict, token: str) -> dict:
                     (not original.revision or original.source == request.source))):
                 raise ValueError("当前接口已有来源或待确认契约，请刷新后核对。")
             if (match_only or request.action == "contract") and original.draftId != request.draftId:
-                raise ValueError("草稿已更新，请关闭预览并刷新列表后再修改。")
+                raise ValueError("契约版本已更新，请刷新列表后再修改。")
             row.source = Resource.model_validate(request.source) if request.source else None
             if request.action == "contract":
                 review = _review(original, request) if request.reviewId else original.review
@@ -259,7 +259,7 @@ def batch_action(state: dict, request, config: dict) -> tuple[dict, str]:
             return {"batch": batch.view()}, "已确认所选数据来源。"
     if request.action == "readBatch":
         with batch_store(state) as batch:
-            return {"batch": batch.view()}, "已读取接口草稿和批次进度。"
+            return {"batch": batch.view()}, "已读取接口生成结果和批次进度。"
     if request.action == "cancelQuestion":
         # 仅撤销用户看到的这一轮澄清，不影响同名接口的新问题、已确认契约或同批其他行。
         with batch_store(state, write=True) as batch:

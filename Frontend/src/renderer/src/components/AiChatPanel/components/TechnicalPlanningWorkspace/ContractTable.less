@@ -79,7 +79,7 @@
           }
         }
       }
-      .pct-page > th > button, .pct-name > button {
+      .pct-page > th > button, .pct-name button {
         border: 0;
         background: transparent;
         font: inherit;
@@ -113,8 +113,10 @@
           display: flex;
           align-items: center;
           gap: 7px;
-          > span { flex: none; color: var(--wb-text-secondary); }
-          > button {
+          > span[aria-hidden='true'] { flex: none; color: var(--wb-text-secondary); }
+          // Tooltip 会为禁用按钮包裹一层 span，长名称仍需允许收缩换行。
+          > .ant-tooltip-disabled-compatible-wrapper { min-width: 0; }
+          button {
             min-width: 0;
             text-align: left;
             font-weight: 600;

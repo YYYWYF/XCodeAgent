@@ -3,7 +3,7 @@ import { useContext, useState } from 'react'
 import type { ReactElement } from 'react'
 import { cx } from '../../../../utils'
 
-import { PlanningContractContext } from './PlanningContractOutline'
+import { PlanningContractContext } from './planningContractNavigation'
 import { ARTIFACT_DOCUMENTS, type ArtifactDocumentKey } from './artifactDocuments'
 
 type Props = {

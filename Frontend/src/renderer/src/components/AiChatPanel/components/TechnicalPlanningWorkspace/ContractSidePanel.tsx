@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Button } from 'antd'
+import { CloseOutlined } from '@ant-design/icons'
 import RightPanelLayoutControl, { type RightPanelLayout } from '../RightPanelLayoutControl'
 import './ContractSidePanel.less'
 
@@ -91,27 +92,31 @@ type Props = {
   disabled: boolean
   onCancel: () => void
   error?: string
+  composer?: ReactElement
 }
 
-/** 收起只改变布局。重新点击同一接口展开原表单，取消才会丢弃本轮问题。 */
-export function ContractSidePanel({ title, request, children, disabled, onCancel, error }: Props): ReactElement {
+/** 修改契约时固定底部输入区，澄清时保留收起和取消澄清操作。 */
+export function ContractSidePanel({ title, request, children, disabled, onCancel, error, composer }: Props): ReactElement {
   const context = useContext(PanelHost)
   const host = context?.host ?? null
   const localWidth = useRef(DEFAULT_WIDTH)
   const { width, splitter } = usePanelWidth(host, context?.preferred ?? localWidth)
   const [layout, setLayout] = useState<RightPanelLayout>('split')
   useEffect(() => { setLayout('split') }, [request])
-  const panel = <aside className="planning-contract-drawer pc-conversation pct-panel pc-side-panel"
+  const panel = <aside className={'planning-contract-drawer pc-conversation pct-panel pc-side-panel' + (composer ? ' pc-revision' : '')}
     data-layout={layout} aria-label={title} style={layout === 'split' ? { width } : undefined}>
     {layout === 'split' && splitter}
-    <RightPanelLayoutControl value={layout} onChange={setLayout} />
+    {!composer && <RightPanelLayoutControl value={layout} onChange={setLayout} />}
     <header><strong>{title}</strong>
-      <Button type="text" onClick={() => setLayout('hidden')}>收起</Button>
+      {composer ? <Button type="text" aria-label="关闭契约修改" icon={<CloseOutlined />} disabled={disabled} onClick={onCancel} />
+        : <Button type="text" onClick={() => setLayout('hidden')}>收起</Button>}
     </header>
     <div className="pc-side-body">{children}</div>
     <footer>
-      {error && <span role="alert">{error}</span>}
-      <Button disabled={disabled} onClick={onCancel}>取消澄清</Button>
+      {composer ?? <>
+        {error && <span role="alert">{error}</span>}
+        <Button disabled={disabled} onClick={onCancel}>取消澄清</Button>
+      </>}
     </footer>
   </aside>
   return host ? createPortal(panel, host) : panel

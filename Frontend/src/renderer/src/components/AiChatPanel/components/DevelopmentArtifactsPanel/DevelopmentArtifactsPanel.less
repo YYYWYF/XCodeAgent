@@ -85,6 +85,17 @@
   background: var(--wb-canvas);
   container: artifact-detail / inline-size;
 
+  &:has(.@{class-prefix}-technical-planning-workspace) {
+    &::-webkit-scrollbar { width: 6px; height: 6px; }
+    &::-webkit-scrollbar-button { display: none; }
+    &::-webkit-scrollbar-track, &::-webkit-scrollbar-corner { background: transparent; }
+    &::-webkit-scrollbar-thumb {
+      border-radius: 6px;
+      background: var(--wb-border-strong);
+      &:hover { background: color-mix(in srgb, var(--wb-text-secondary) 55%, transparent); }
+    }
+  }
+
   // 嵌入产物详情时由工作区提供外边界，避免文档卡片圆角在页签下方露出缝隙。
   > .@{class-prefix}-doc-panel {
     border: 0;

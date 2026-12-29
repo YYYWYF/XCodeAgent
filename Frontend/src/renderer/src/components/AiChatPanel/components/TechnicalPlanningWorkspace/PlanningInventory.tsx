@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Input, Modal, Select, Tag } from 'antd'
 import { ApiOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined, RightOutlined, AppstoreOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import { requestTechnicalConfiguration, type ApiItem, type PlanningBatch, type PlanningInputs, type SourceChoice } from '../../../../service/technicalPlanningConfiguration'
 import type { WorkflowRunPayload } from '../../../../typings'
-import { PlanningContractContext } from '../ApplicationOutline/PlanningContractOutline'
+import { PlanningContractContext } from '../ApplicationOutline/planningContractNavigation'
 import { TableReview } from './TableReview'
 import { SourceQuestion } from './ContractQuestions'
 import { ContractList } from './ContractList'
@@ -138,7 +138,8 @@ export default function PlanningInventory({ step, inputs, contractActions, local
   const [loading, setLoading] = useState(needCatalog && !!items.length)
   const context = { applicationId, workflow, workspaceRoot }
   const revision = useInventoryRevision(context, inputs, editing, disabled, inventoryBaseline, localDraft, setItems)
-  const matches = usePlanningBatch(context, !editing && !!items.length, (snapshot, names, initial) => {
+  /** 从已读取的队列或已完成绑定的推荐结果回填来源。 */
+  function applyMatches(snapshot: PlanningBatch, names: string[], initial = false): void {
     // 恢复或更新当前批次涉及的行，其余接口保留用户尚未提交的选择。
     const affected = new Set(names.filter(name => entryFor(snapshot, name)?.status === 'matched' &&
       (!initial || (!manualSources?.has(name) && !inputs.sources?.[items.findIndex(item => item.name === name)]))))
@@ -157,11 +158,15 @@ export default function PlanningInventory({ step, inputs, contractActions, local
       if (!affected.has(name) || !selected || (initial && !entryFor(snapshot, name)?.matchId && current[i] && !needsMatch(current[i]))) return current[i]
       return frontendOnly && selected.kind !== 'external' ? current[i] : selected
     }))
-  }, async () => {}, 'match', openTask, async (names, snapshot) => {
+  }
+  const matches = usePlanningBatch(context, !editing && !!items.length, applyMatches, async () => {}, 'match', openTask, async (names, snapshot) => {
     // 审批用途仍由用户填写。已有契约换源时先保留原稿，直到用户发起重新生成。
-    if (inputs.runiu && !usage.trim()) return
-    const fresh = names.filter(name => !Object.prototype.hasOwnProperty.call(inputs.contracts || {}, name))
+    const fresh = inputs.runiu && !usage.trim() ? [] :
+      names.filter(name => !Object.prototype.hasOwnProperty.call(inputs.contracts || {}, name))
     if (fresh.length) await bind(fresh, snapshot)
+    // 需要手动补充审批用途或确认换源的接口只显示建议，不自动提交。
+    const suggestions = names.filter(name => !fresh.includes(name))
+    if (suggestions.length) applyMatches(snapshot, suggestions)
   })
   // 两类队列独立保存，切换接口时不能把匹配建议当作契约草稿。
   const contracts = usePlanningBatch(context, step === 4 && !!items.length, (snapshot, _names, initial) => {
@@ -173,16 +178,22 @@ export default function PlanningInventory({ step, inputs, contractActions, local
       return entry?.replaceSource && entry.source && !manualSources?.has(name) ? entry.source : ref
     }))
   },
-    selections => submitContracts({ selections, usage }, selections.map(row => row.target)), 'generate', openTask)
+    selections => submitContracts({ selections, usage }, selections.map(row => row.target)), 'generate', openTask, undefined, runningContract)
   const batch = selecting ? matches : contracts
+  // 首条来源回填后当前行可能切到契约视图，页头仍需跟踪正在执行的整批任务。
+  const matchingBatch = matches.work === 'match' || matches.work === 'retry' || !!matches.running
+  const generatingBatch = contracts.work === 'generate' || contracts.work === 'retry' || !!contracts.running
+  const showMatchQueue = matchingBatch || (!generatingBatch && selecting)
   useEffect(() => {
     if (editing || !contracts.batch || !reportQuestions) return
     const problems = new Map<string, string>()
     for (const [name, entry] of Object.entries(contracts.batch.entries)) {
       if (entry.status === 'question') problems.set(name, entry.problemKind === 'conflict' ? '待决策' : '待澄清')
+      else if (contracts.saveRetries.has(name)) problems.set(name, '保存失败')
+      else if (entry.status === 'failed') problems.set(name, '生成失败')
     }
     reportQuestions({ thread: workflow.threadId, problems })
-  }, [contracts.batch, editing, reportQuestions, workflow.threadId])
+  }, [contracts.batch, contracts.saveRetries, editing, reportQuestions, workflow.threadId])
 
   /** 工作流成功后只清理本次提交的接口，失败时保留编辑内容和勾选。 */
   async function submitContracts(value: Record<string, unknown>, targets: string[]): Promise<void> {
@@ -209,7 +220,6 @@ export default function PlanningInventory({ step, inputs, contractActions, local
     if (discarded) setRefs(current => current.map((ref, i) =>
       names.has(items[i].name) ? inputs.sources?.[i] ?? null : ref))
   }
-  const locked = disabled || revision.waiting || generating || matches.locked || contracts.locked || !!runningContract
   // 纯前端模式异步就绪或切换步骤 3 时，自动将未选或非外部 API 的行收口为外部 API。
   useEffect(() => {
     if (!frontendOnly || !selecting) return
@@ -302,35 +312,32 @@ export default function PlanningInventory({ step, inputs, contractActions, local
       !Object.prototype.hasOwnProperty.call(inputs.contracts || {}, name))) contractRows.delete(name)
   })
   const rows = editing ? new Map<string, BatchRow>() : selecting ? sourceRows : contractRows
+  // 清单、步骤条和任务队列共用已保存的契约，自动保存期间仍显示生成中。
   const confirmed = new Set(items.filter((item, i) => !status[i] &&
     Object.prototype.hasOwnProperty.call(inputs.contracts || {}, item.name) && !entryFor(contracts.batch, item.name)?.revision &&
     sameSource(refs[i], inputs.sources?.[i])).map(item => item.name))
-  // 生成进度即时计入本批成功的接口，进入下一步仍以工作流实际保存的契约为准。
-  const completed = new Set(confirmed)
-  const batchRunning = contracts.work === 'generate' || contracts.work === 'retry'
-  for (const name of batchRunning ? contracts.batch?.order ?? [] : []) {
-    const row = contractRows.get(name)
-    if (row?.entry?.status === 'ready' && !row.changed && !contracts.saveFailed(name)) completed.add(name)
-  }
   const total = new Set(items.map(item => item.name.trim()).filter(Boolean)).size
   const batchGeneration = useBatchGeneration({
     step, inputs, issues: status, sources: sourceRows, contracts: contractRows, matching: matches, generation: contracts,
+    validMatch: source => !needsMatch(source) && !sourceStatus(source, options, frontendOnly),
     busy: disabled || generating || editorBusy || loading || !!sourcesOpen, bind, openTask, onError: setError
   })
+  const sequence = batchGeneration.sequence
+  const locked = disabled || revision.waiting || generating || matches.locked || contracts.locked || !!runningContract || !!sequence
   const processing = revision.running || batchGeneration.preparing || generating || editorBusy || !!matches.work || !!contracts.work || !!matches.running || !!contracts.running
   const invalid = revision.waiting || (!editing && (confirmed.size !== total || (step === 3 && total > 0))) ||
     batchGeneration.preparing || matches.locked || contracts.locked || editorBusy || !!missing || generating || loading || sourcesOpen ||
     (!editing && inputs.runiu && (!usage.trim() || (step === 4 && usage.trim() !== inputs.usage))) ||
     (editing && !items.length && !noApi)
   useEffect(() => {
-    onChange({ gateId, step, processing, progress: completed.size + ' / ' + total, value: invalid ? undefined : editing ? { items }
+    onChange({ gateId, step, processing, progress: confirmed.size + ' / ' + total, value: invalid ? undefined : editing ? { items }
       : step === 3 ? { sources: [], usage } : {} })
-  }, [gateId, step, items, editing, usage, invalid, processing, completed.size, total, onChange])
+  }, [gateId, step, items, editing, usage, invalid, processing, confirmed.size, total, onChange])
 
   /** 自动采用推荐或保存手动选择。只提交本次接口，按精确版本核对推荐来源。 */
   async function bind(targets: string[], recommended?: PlanningBatch): Promise<boolean> {
     const snapshot = recommended ?? matches.batch
-    // 单次请求返回时 React 可能尚未回填下拉框，直接读取该请求返回的来源。
+    // 自动匹配读取本轮推荐，手选来源使用当前配置。
     const sources = targets.map(name => recommended
       ? confirmedSource(entryFor(recommended, name)?.source ?? null)
       : normalized[items.findIndex(item => item.name === name)])
@@ -350,6 +357,7 @@ export default function PlanningInventory({ step, inputs, contractActions, local
       }
       await onConfirmContract({ step: 3, targets, usage, sources,
         ...(Object.keys(tableDesigns).length && { tableDesigns }) })
+      if (recommended) applyMatches(recommended, targets)
       const names = new Set(targets)
       matches.settleContracts(names, true)
       // 换源时服务端已清除过期契约，不能继续拿旧草稿标识生成。
@@ -468,6 +476,12 @@ export default function PlanningInventory({ step, inputs, contractActions, local
     setTasksOpen(mode === 'progress')
   }
 
+  /** 手动退出和任务启动后都清空勾选，包括本次无需匹配的接口。 */
+  function exitBatchSelection(): void {
+    contracts.toggle([...batchGeneration.candidates.values()], false)
+    setBatchOpen(false)
+  }
+
   return <section className={'planning-inventory ' + (editing ? 'pi-editor' : focus ? 'pi-choices' : 'pi-choices pi-table-view')}>
     <div className="pi-tools">
       {!editing ? <strong className="pi-contract-title">{focus ? <><AppstoreOutlined />API 契约设计</> : <><span aria-hidden="true">{'{ }'}</span>API 契约清单</>}</strong>
@@ -492,16 +506,16 @@ export default function PlanningInventory({ step, inputs, contractActions, local
         }} />
         {!focus && total > 0 && <Button type="text" icon={<UnorderedListOutlined />}
           aria-expanded={batchOpen} disabled={locked || batchGeneration.preparing}
-          onClick={() => {
-            if (batchOpen) contracts.toggle([...batchGeneration.candidates.values()], false)
-            setBatchOpen(open => !open)
-          }}>{batchOpen ? '退出批量' : '批量操作'}</Button>}
-        <BatchTaskPanel sourcing={selecting} controller={batch} rows={rows} confirmed={confirmed} open={tasksOpen}
+          onClick={() => batchOpen ? exitBatchSelection() : setBatchOpen(true)}>{batchOpen ? '退出批量' : '批量操作'}</Button>}
+        <BatchTaskPanel sequence={sequence} sourcing={!sequence && showMatchQueue}
+          controller={!sequence && showMatchQueue ? matches : contracts}
+          rows={sequence ? new Map([...sourceRows, ...contractRows]) : showMatchQueue ? sourceRows : contractRows}
+          confirmed={confirmed} open={tasksOpen}
           disabled={disabled || editorBusy || !!sourcesOpen || loading}
           onOpenChange={setTasksOpen} onPick={openTask} />
       </div>}
       {!editing && <span className="pct-count" role="status" aria-label="契约完成进度">
-        {completed.size} / {total} 已完成
+        {confirmed.size} / {total} 已完成
       </span>}
     </div>
     {!editing && (matches.error || contracts.error) && <Alert type="error" showIcon message={matches.error || contracts.error} />}
@@ -545,12 +559,13 @@ export default function PlanningInventory({ step, inputs, contractActions, local
     {editing && !!items.length && <p>点击名称或描述即可编辑。修改共用接口的描述会同步到其他页面，移除时只解除当前页面的引用。</p>}
     {!editing && (total > 0 || !focus) && <ContractList standalone={!!focus} sourcing={selecting} inputs={inputs} sources={refs} issues={status}
       catalog={options} databaseId={databaseId} frontendOnly={frontendOnly} loading={loading}
-      disabled={disabled || batchGeneration.preparing || generating || navigationLocked || !!sourcesOpen || (selecting ? contracts.locked : matches.locked)} completed={completed} rows={rows} batch={batch}
+      disabled={disabled || batchGeneration.preparing || generating || navigationLocked || !!sourcesOpen || (selecting ? contracts.locked : matches.locked)} completed={confirmed} rows={rows} batch={batch}
       runningContract={runningContract} failedContracts={failedContracts}
+      generationTargets={batchGeneration.generationTargets}
+      activeGeneration={sequence && !sequence.paused ? sequence.order[sequence.index] : undefined}
       sourceRows={sourceRows} contractRows={contractRows} matches={matches} contracts={contracts}
       batchOptions={batchGeneration.candidates} onBatchRun={(mode, selected) => {
-        if (mode === 'generate') setBatchOpen(false)
-        batchGeneration.start(mode, selected)
+        if (batchGeneration.start(mode, selected)) exitBatchSelection()
       }}
       backgroundTarget={runningContract ?? generateOnce.current?.name} onCancelQuestion={cancelQuestion}
       panelOpen={panelOpen} onClosePanel={() => setPanelOpen(false)} panelBusy={generating || navigationLocked || disabled}
@@ -613,8 +628,8 @@ export default function PlanningInventory({ step, inputs, contractActions, local
             if (!result.batch) throw new Error('来源核对结果缺失，请刷新进度。')
             matches.accept(result.batch, [])
           } : undefined}
-          autoSaving={runningContract === item.name || (batchRunning && completed.has(item.name))}
-          saveFailed={contracts.saveFailed(item.name)}
+          autoSaving={runningContract === item.name || contracts.generated.has(item.name)}
+          saveFailed={contracts.saveRetries.has(item.name)}
           embeddedConversation={!focus}
           autoOpenQuestion={!!generatedQuestionId && generatedQuestionId === row?.entry?.questionId}
           onCancelQuestion={() => cancelQuestion(index)}

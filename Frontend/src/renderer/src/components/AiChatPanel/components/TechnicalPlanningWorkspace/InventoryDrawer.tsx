@@ -88,7 +88,7 @@ export function InventoryDrawer({ batch, row, sourceBatch, sourceRow, issue, usa
 
   /** 自动保存失败时，重试前核对草稿版本。 */
   async function confirm(draftId: string): Promise<void> {
-    if (!draftId || draftId !== row?.entry?.draftId) throw new Error('草稿已更新，请重新打开预览。')
+    if (!draftId || draftId !== row?.entry?.draftId || row.changed) throw new Error('契约版本或来源已变化，请刷新进度。')
     await onConfirmContract({ selections: [{ target, draftId }], usage })
   }
 

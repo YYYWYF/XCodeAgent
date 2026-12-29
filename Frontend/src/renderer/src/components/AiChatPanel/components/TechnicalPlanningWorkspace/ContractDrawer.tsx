@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { Alert, Button, Drawer, Input, Popconfirm } from 'antd'
-import { CheckOutlined, CodeOutlined, DownloadOutlined, EditOutlined, ReloadOutlined, SettingOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { CheckOutlined, CodeOutlined, EditOutlined, ReloadOutlined, SettingOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import {
   requestTechnicalConfiguration, type ApiItem, type ContractDecisions, type PlanningBatch, type PlanningBatchEntry, type PlanningContract,
   type PlanningInputs, type TablePlan, type TableProposal, type TableRelation, type TableUsage, type SourceChoice
@@ -79,7 +79,6 @@ export default function ContractDrawer({
 }: Props): ReactElement {
   // 换源后隐藏旧正文，但修订提交仍须携带打开抽屉时的版本，防止覆盖其他窗口的新结果。
   const initial = !resetPreview && !createTable && cached?.status === 'ready' ? cached.contract : undefined
-  const [draft, setDraft] = useState<PlanningContract | undefined>(initial)
   const [draftId, setDraftId] = useState(cached?.draftId)
   const composing = source.kind === 'compose'
   const review = createTable || resetPreview ? undefined : cached?.review
@@ -116,9 +115,11 @@ export default function ContractDrawer({
     setChanges(plans)
   })
   const designing = createTable && !proposal && !reuseOnly
-  const current = draft || (proposal || createTable ? undefined : saved)
+  // 预览只读取工作流已保存的版本，队列中的临时结果仅用于恢复保存。
+  const awaitingSave = !!initial && !!autoSaving
+  const current = initial || proposal || createTable ? undefined : saved
   const inferred = inferredFields(current)
-  const viewLocked = !!pending
+  const viewLocked = !!pending || awaitingSave
   const locked = viewLocked || disabled
   useEffect(() => {
     // 单契约生成由目录按接口跟踪，其他操作仍锁定导航。
@@ -130,7 +131,7 @@ export default function ContractDrawer({
   const sourceChanged = !!onRebind || (!!beforeReplace && !initial)
   const reviewing = !!current && !editing && !sourceChanged && !conversation
   const previewAvailable = !!current && !sourceChanged && !question
-  const canConfirm = !!draft && !!draftId && reviewing && !locked && !question
+  const canRetrySave = !!initial && !!saveFailed && !!draftId && !locked && !question && !review
   const verifying = !!proposal && !verified
   const tableMode = designing || verifying
 
@@ -151,7 +152,6 @@ export default function ContractDrawer({
     if (!inputs.builtin || !proposal || missingSql || locked || scopeChanged || question) return
     setPending(table ? 'execute' : 'verify')
     setError('')
-    setDraft(undefined)
     try {
       const result = await requestTechnicalConfiguration(context, {
         action: table ? 'executeTable' : 'verifyTables', target: item.name,
@@ -216,18 +216,16 @@ export default function ContractDrawer({
           request?.feedback ?? feedback, !review && question && '上次待澄清的问题：' + question
         ].filter(Boolean).join('\n').slice(0, 4000)
       })
-      // 暂存成功后立即同步清单，关闭抽屉也能从最新草稿继续审阅。
+      // 核对暂存版本，正式保存由清单统一处理。
       if (!design && onDraft) {
         const next = entryFor(result.batch, item.name)
         if (!result.batch || !next || (result.contract && !next.draftId)) {
-          throw new Error('未收到最新的接口草稿，请刷新进度。')
+          throw new Error('未收到最新的契约生成结果，请刷新进度。')
         }
         setDraftId(next.draftId)
-        if (!result.contract) setDraft(undefined)
       }
       if (result.source && !proposal) setSelection(result.source)
       if (design) {
-        setDraft(undefined)
         if (result.tableUsage?.length) {
           setStatuses([])
           setProposal(result.proposal)
@@ -248,13 +246,11 @@ export default function ContractDrawer({
       if (result.contract) {
         if (proposal && (result.contract.changes?.length !== changes.length ||
           changes.some((plan, i) => result.contract?.changes?.[i]?.sql !== plan.sql))) {
-          setDraft(undefined)
           setStatuses([])
           setChanges(result.contract.changes || [])
           setError('目标表结构已变化，请重新核验。')
           return
         }
-        setDraft(result.contract)
         setFeedback('')
         setEditing(false)
       }
@@ -275,9 +271,9 @@ export default function ContractDrawer({
     }
   }
 
-  /** 服务端接受后当前步骤门刷新，仅持久化这一份已确认契约。 */
-  async function confirm(): Promise<void> {
-    if (!draftId || !canConfirm) return
+  /** 保存失败后只重试原版本，不重新生成契约。 */
+  async function retrySave(): Promise<void> {
+    if (!draftId || !canRetrySave) return
     setPending('confirm')
     setError('')
     try {
@@ -299,18 +295,6 @@ export default function ContractDrawer({
     } finally {
       setPending(undefined)
     }
-  }
-
-  /** 导出工作区确认时保存的 Markdown 正文。 */
-  function exportConfirmed(): void {
-    if (!saved || locked) return
-    const id = String(saved.group.endpoints[0]?.id || 'api-contract').replace(/[^a-z0-9._-]/gi, '_')
-    const url = URL.createObjectURL(new Blob([saved.markdown], { type: 'text/markdown;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'contract-' + id + '.md'
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   /** 显式进入编辑后才开放已确认契约的配置操作。 */
@@ -344,22 +328,27 @@ export default function ContractDrawer({
   const revisionAction = <Button type="primary" icon={<EditOutlined />} disabled={revisionDisabled}
     onClick={openRevision}>AI 修改契约</Button>
 
+  // 未保存成功时只提供恢复操作，避免把临时结果展示成正式契约。
+  if (initial && saveFailed && !question && !review) {
+    return <div className="planning-contract-drawer planning-contract-inline">
+      <Alert type="error" showIcon message={error || '契约未能保存，请重试。'}
+        action={<Button type="primary" loading={pending === 'confirm'} disabled={!canRetrySave}
+          icon={<ReloadOutlined />} onClick={() => void retrySave()}>重试保存</Button>} />
+    </div>
+  }
+
   // 已确认版本在契约预览内提供放弃入口。
   const footer = <div className="pc-footer">
     <div className="pc-actions">
       {onCancelConfiguration && <Button disabled={locked} onClick={onCancelConfiguration}>取消编辑</Button>}
       {reviewing ? <>
-        {saved && !draft && onDiscard && <Popconfirm
+        {saved && onDiscard && <Popconfirm
           title={<div style={{ maxWidth: 260 }}>放弃后需重新生成此接口的契约。已选来源会保留。</div>}
           okText="放弃契约" cancelText="取消" okButtonProps={{ danger: true }}
           disabled={locked} onConfirm={discard}>
           <Button danger disabled={locked} loading={pending === 'discard'}>放弃契约</Button>
         </Popconfirm>}
         {!contractActions && revisable && revisionAction}
-        {saved && !draft && <Button type="primary" disabled={locked} icon={<DownloadOutlined />}
-          onClick={exportConfirmed}>导出契约</Button>}
-        {draft && !autoSaving && <Button type="primary" loading={pending === 'confirm'} disabled={!canConfirm}
-          icon={<CheckOutlined />} onClick={() => void confirm()}>{saveFailed ? '重试保存' : '保存草稿'}</Button>}
       </> : configurationReadOnly ? <>
         <Button disabled={locked} icon={<EditOutlined />} onClick={editConfiguration}>编辑配置</Button>
         {!contractActions && revisable && revisionAction}
@@ -376,7 +365,7 @@ export default function ContractDrawer({
       ) : conversation ? null : taskAction ?? (sourceChanged ?
         <Button type="primary" disabled={revisionDisabled} onClick={openRevision}>应用配置并修改契约</Button>
         : current ? (!contractActions && revisionAction)
-        : <Button type="primary" icon={<ThunderboltOutlined />} loading={pending === 'contract'}
+        : <Button type="primary" icon={<ThunderboltOutlined />} loading={pending === 'contract' || awaitingSave}
             disabled={revisionDisabled} onClick={() => void generate()}>AI 生成契约</Button>)}
     </div>
   </div>
@@ -385,7 +374,7 @@ export default function ContractDrawer({
   const answeringInPanel = embeddedConversation && !!conversation && !configureConflict
   const content = <>
     {revisable && contractActions && createPortal(revisionAction, contractActions)}
-    {revisable && revisionOpen && <ContractRevisionDrawer name={item.name} source={source} catalog={catalog}
+    {revisable && revisionOpen && <ContractRevisionDrawer split={!!contractActions} name={item.name} source={source} catalog={catalog}
       changed={sourceChanged} feedback={feedback} pending={pending === 'contract'} disabled={revisionDisabled}
       error={error} onChange={text => { setFeedback(text); onFeedbackChange(text) }}
       onClose={() => setRevisionOpen(false)} onSubmit={submitRevision} />}
@@ -437,7 +426,7 @@ export default function ContractDrawer({
       </div>}
       {reviewing && current ? <section className="pc-preview">
         <div className="pc-heading"><strong>契约预览</strong>
-          <span role="status">{draft && saveFailed ? '保存失败' : '已生成'}</span>
+          <span role="status">已生成</span>
         </div>
         {!!inferred.length && <Alert showIcon type="warning" message={`含 ${inferred.length} 个推断生成字段，开发阶段需落实来源或实现逻辑`}
           description={inferred.join('、')} />}

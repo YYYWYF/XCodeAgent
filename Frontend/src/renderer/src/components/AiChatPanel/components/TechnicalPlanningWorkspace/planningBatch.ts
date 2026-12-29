@@ -38,7 +38,8 @@ export function batchRows(items: ApiItem[], sources: (SourceChoice | null)[], co
     if (revision && !entry?.revision) return
     const ready = entry?.status === 'ready'
     const changed = !!entry && (ready || !!entry.review) && (!sameSource(source, entry.source) || !!issues[index])
-    const canConfirm = !revision && ready && !changed && !!entry.draftId && !!entry.contract
+    const canConfirm = !revision && ready && !changed && !!entry.draftId && !!entry.contract &&
+      !!entry.source && !entry.question && !entry.review
     // 未选来源和仅选外部类型可以自动匹配。已经失效的具体引用需先由用户修复。
     const canMatch = !source || (source.kind === 'external' && !source.operationId)
     const canGenerate = !revision && (!entry || entry.status === 'matched') && (!issues[index] || canMatch)
@@ -119,6 +120,13 @@ export function generatedDrafts(batch: PlanningBatch, names: string[]): DraftSel
     }
   }
   return selections
+}
+
+/** 恢复进度时只为未保存的完整结果提供重试，排除正在自动保存的单项和批量结果。 */
+export function retryableSaves(batch: PlanningBatch | undefined, generated: ReadonlySet<string>, running?: string): Set<string> {
+  if (!batch || batch.mode !== 'generate') return new Set()
+  const names = Object.keys(batch.entries).filter(name => name !== running && !generated.has(name))
+  return new Set(generatedDrafts(batch, names).map(row => row.target))
 }
 
 /** 保存失败后允许重试，仅提交勾选时看到的草稿版本。 */

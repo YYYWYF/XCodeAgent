@@ -206,13 +206,13 @@ def read_selections(state: dict, requested: dict[str, str]) -> dict[str, dict]:
             row = batch.entries.get(name)
             if (not row or row.execution or row.status != "ready" or not row.contract or not row.source
                     or not draft_id or row.draftId != draft_id):
-                raise ValueError(f"「{name}」草稿已变化或不可确认，请刷新后重新审阅。")
+                raise ValueError(f"「{name}」契约版本已变化或无法保存，请刷新进度后重试。")
             if row.revisionBase and row.revisionBase != revision_base(state, name):
                 raise ValueError(f"「{name}」的需求、原契约或来源已变化，请重新生成。")
             selected[name] = {"source": row.source.model_dump(), "contract": row.contract}
             if row.replaceSource:
                 if not row.revision or not row.revisionBase:
-                    raise ValueError("换源草稿缺少修订依据。")
+                    raise ValueError("更换数据来源后的契约缺少修订依据。")
                 selected[name]["replaceSource"] = True
     return selected
 

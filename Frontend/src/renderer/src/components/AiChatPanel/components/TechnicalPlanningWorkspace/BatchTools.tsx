@@ -35,7 +35,7 @@ function StartButton({ mode, count, disabled, replacing, onStart }: {
   </Button>
   if (locked || !replacing) return button
   return <Popconfirm overlayClassName="planning-batch-prompt" placement="bottomRight"
-    title="新批次将替换未完成的队列，保留已有草稿和问题。"
+    title="新批次将替换未完成的队列，保留已生成的契约和待处理问题。"
     okText={match ? '开始匹配' : '开始生成'} cancelText="取消" onConfirm={onStart}>{button}</Popconfirm>
 }
 
@@ -52,7 +52,7 @@ export function BatchTools({ matches, contracts, rows, disabled, canGenerate, on
     : !canGenerate ? '请先填写孺牛审批用途'
     : !selected.length ? '生成契约时自动匹配缺少的来源'
     : missing.length ? missing.length + ' 项将自动匹配来源'
-    : retry.length ? retry.length + ' 项待保存' : '已配置来源'
+    : retry.length ? retry.length + ' 项可重试保存' : '已配置来源'
   return <section className="pb-tools" aria-label="批量处理接口">
     <div className="pb-actions">
       <div className="pb-selection">

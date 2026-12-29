@@ -530,7 +530,7 @@ def confirm_one(state: dict, data: dict, answer: dict) -> dict:
         with batch_store(state) as batch:
             row = batch.entries.get(payload.target)
             if row and (row.execution or row.status != "ready" or row.contract != payload.contract):
-                raise ValueError("该接口存在未解决的问题或更新的草稿，请重新审阅。")
+                raise ValueError("该接口有待处理的问题或新的生成结果，请刷新进度后查看。")
             approved_draft = row is not None
     # 未绑定工作区预览的提交没有字段推断授权。
     if not approved_draft and "【推断生成】" in str(payload.contract.get("markdown", "")):

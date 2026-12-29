@@ -734,9 +734,9 @@ class ContractBatchTests(TestCase):
         self.assertEqual(self.action()["entries"][a], previous)
         with patch("app.services.planning_contract_batches.preview", return_value=previous):
             self.action("contract", target=a, source=self.source, saveDraft=True, draftId=previous["draftId"])
-            with self.assertRaisesRegex(ValueError, "草稿已更新"):
+            with self.assertRaisesRegex(ValueError, "契约版本已更新"):
                 self.action("contract", target=a, source=self.source, saveDraft=True, draftId=previous["draftId"])
-        with self.assertRaisesRegex(ValueError, "草稿已变化"):
+        with self.assertRaisesRegex(ValueError, "契约版本已变化"):
             self.confirm(stale)
         from app.workspace.prd_documents import _replace
 

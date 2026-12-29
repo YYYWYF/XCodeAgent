@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { requestTechnicalConfiguration, type ContractDecisions, type PlanningBatch, type PlanningBatchTarget,
   type TechnicalConfigurationRequest } from '../../../../service/technicalPlanningConfiguration'
-import { entryFor, generatedDrafts, remainingTargets, selectedDrafts, type BatchRow, type DraftSelection } from './planningBatch'
+import { entryFor, generatedDrafts, remainingTargets, retryableSaves, selectedDrafts, type BatchRow, type DraftSelection } from './planningBatch'
 
 type Context = Parameters<typeof requestTechnicalConfiguration>[0]
 type Work = PlanningBatch['mode'] | 'recommend' | 'read' | 'confirm' | 'retry'
 
 type Continuation = {
   matched?: (snapshot: PlanningBatch) => void
+  deferQuestions?: boolean
 }
 
 /** 只接收 AG-UI 返回的工作区进度，不能用本地计数推断请求是否生效。 */
@@ -22,14 +23,15 @@ export function usePlanningBatch(context: Context, enabled: boolean,
   applySources: (batch: PlanningBatch, names: string[], initial: boolean) => void,
   confirmDrafts: (selections: DraftSelection[]) => Promise<void>, queueMode: PlanningBatch['mode'] = 'generate',
   onQuestion?: (name: string) => void,
-  saveMatches?: (names: string[], snapshot: PlanningBatch) => Promise<void>) {
+  saveMatches?: (names: string[], snapshot: PlanningBatch) => Promise<void>, runningContract?: string) {
   const [batch, setBatch] = useState<PlanningBatch>()
   const [selection, setSelection] = useState(new Map<string, string>())
   const [work, setWork] = useState<Work | undefined>(enabled ? 'read' : undefined)
   const [recommendation, setRecommendation] = useState<{ name: string; error?: string }>()
   const [target, setTarget] = useState('')
+  const [generationTargets, setGenerationTargets] = useState<Set<string>>()
   const [error, setError] = useState('')
-  const [failedSaves, setFailedSaves] = useState(new Map<string, string>())
+  const [pendingDrafts, setPendingDrafts] = useState(new Map<string, string>())
   const [needsRead, setNeedsRead] = useState(false)
   const [pausing, setPausing] = useState(false)
   const pauseRequested = useRef(false)
@@ -108,7 +110,7 @@ export function usePlanningBatch(context: Context, enabled: boolean,
   /** 单接口操作只替换目标行的来源，避免批量回读覆盖其他手动调整。 */
   function accept(result: PlanningBatch, names: string[], initial = false): void {
     setBatch(result)
-    applySources(result, names, initial)
+    if (names.length) applySources(result, names, initial)
     // 勾选确认只对当时看到的草稿有效。匹配来源不改变原本用于生成的勾选。
     setSelection(previous => {
       const next = new Map(previous)
@@ -159,6 +161,8 @@ export function usePlanningBatch(context: Context, enabled: boolean,
     } finally {
       if (alive()) {
         setWork(undefined)
+        setGenerationTargets(undefined)
+        setPendingDrafts(previous => previous.size ? new Map() : previous)
         setPausing(false)
         setTarget('')
         busy.current = false
@@ -183,7 +187,8 @@ export function usePlanningBatch(context: Context, enabled: boolean,
           action: 'recommendSource', target: name, source: row.source, draftId: row.entry?.draftId
         })
         if (!alive()) return
-        accept(result, [name])
+        // 先更新任务记录，来源由保存回调在绑定完成后回填。
+        accept(result, [])
         toggle([row], false)
         setRecommendation(undefined)
         await saveResults(result, [name])
@@ -230,9 +235,27 @@ export function usePlanningBatch(context: Context, enabled: boolean,
     setPausing(true)
   }
 
+  /** 切换到下一条时同步回显上一条成功的匹配，最后一条仍等批次绑定成功后回填。 */
+  function advanceTarget(snapshot: PlanningBatch, completed: string[], name: string): void {
+    const previous = completed[completed.length - 1]
+    // 一键生成需要用原始选择核对推荐结果，不能提前覆盖待匹配的来源。
+    const autoMatch = continuation.current?.id === snapshot.batchId && continuation.current.next.matched
+    if (queueMode === 'match' && previous && !autoMatch) {
+      const entry = entryFor(snapshot, previous)
+      if (entry?.status === 'matched' && entry.source && entry.matchId && !entry.question) {
+        applySources(snapshot, [previous], false)
+      }
+    }
+    setTarget(name)
+  }
+
   /** 续跑前重新核对批次及在途结果，已完成的草稿、问题和失败均留给用户处理。 */
   function run(mode: PlanningBatch['mode'], rows?: BatchRow[], next?: Continuation): void {
     if (rows && !rows.length) return
+    // 发起请求时即保留生成意图，自动补来源期间也沿用生成操作。
+    if (rows && (mode === 'generate' || next?.matched) && enabled && !busy.current) {
+      setGenerationTargets(new Set(rows.map(row => row.target)))
+    }
     void perform(mode, async alive => {
       let current = await requestBatch(context, rows
         ? { action: 'startBatch', mode, targets: rows.map(({ target, source }) => ({ target, source })) }
@@ -243,10 +266,13 @@ export function usePlanningBatch(context: Context, enabled: boolean,
         continuation.current = next ? { id: current.batchId, next } : undefined
         toggle(rows, false)
       }
-      accept(current, rows ? current.order : remaining)
+      accept(current, [])
       if (!rows && (!prior || current.batchId !== prior.batchId || current.mode !== mode)) {
         setError('批次已变化，已刷新进度，请核对后继续。')
         return
+      }
+      if (!rows && continuation.current?.id === current.batchId && continuation.current.next.matched) {
+        setGenerationTargets(new Set(remainingTargets(current)))
       }
       if (Object.values(current.entries).some(entry => entry.status === 'running')) return
       const completed: string[] = []
@@ -254,12 +280,12 @@ export function usePlanningBatch(context: Context, enabled: boolean,
         if (!alive()) return
         if (pauseRequested.current) break
         if (!remainingTargets(current).includes(name)) continue
-        setTarget(name)
+        advanceTarget(current, completed, name)
         current = await requestBatch(context, {
           action: 'processBatchItem', batchId: current.batchId, target: name, current
         })
         if (!alive()) return
-        accept(current, [name])
+        acceptProcessed(current, name)
         completed.push(name)
         const state = entryFor(current, name)?.status
         if (!state || state === 'queued' || state === 'running' || state === 'interrupted') {
@@ -271,12 +297,12 @@ export function usePlanningBatch(context: Context, enabled: boolean,
       const follow = saved?.id === current.batchId ? saved.next : undefined
       const paused = remainingTargets(current).length > 0
       if (!paused) continuation.current = undefined
-      // 一键生成先汇总本批来源，交给清单统一绑定，再用新步骤的上下文生成。
+      // 自动匹配只返回当前接口的结果，由串行队列绑定后再生成。
       if (mode === 'match' && follow?.matched) {
         if (!paused) follow.matched(current)
         return
       }
-      await finishBatch(current, completed, alive)
+      await finishBatch(current, completed, alive, follow?.deferQuestions)
     })
   }
 
@@ -295,18 +321,37 @@ export function usePlanningBatch(context: Context, enabled: boolean,
       for (const name of current.order) {
         const row = rows.find(candidate => candidate.target === name)
         if (!alive() || !row || entryFor(current, name)?.status !== 'failed') continue
-        setTarget(name)
+        advanceTarget(current, completed, name)
         current = await requestBatch(context, { action: 'retryBatchItem', mode: queueMode, ...row, feedback: '' })
         if (!alive()) return
-        accept(current, [name])
+        acceptProcessed(current, name)
         completed.push(name)
       }
       await finishBatch(current, completed, alive)
     })
   }
 
+  /** 只跟踪本轮将自动保存的版本，避免把队列中原有的草稿也显示成生成中。 */
+  function acceptProcessed(snapshot: PlanningBatch, name: string): void {
+    accept(snapshot, [])
+    if (queueMode !== 'generate') return
+    const [draft] = generatedDrafts(snapshot, [name])
+    if (draft) setPendingDrafts(previous => new Map(previous).set(name, draft.draftId))
+  }
+
+  // 逐条显示本轮已生成的接口，保存失败、版本变化或批次结束后移除临时进度。
+  const generated = useMemo(() => {
+    const names = new Set<string>()
+    for (const [name, id] of pendingDrafts) {
+      const entry = entryFor(batch, name)
+      if (entry?.status === 'ready' && entry.draftId === id) names.add(name)
+    }
+    return names
+  }, [batch, pendingDrafts])
+  const saveRetries = useMemo(() => retryableSaves(batch, generated, runningContract), [batch, generated, runningContract])
+
   /** 保存失败时保留可重试的草稿，不影响同批其它接口继续澄清。 */
-  async function finishBatch(snapshot: PlanningBatch, names: string[], alive: () => boolean): Promise<void> {
+  async function finishBatch(snapshot: PlanningBatch, names: string[], alive: () => boolean, deferQuestions = false): Promise<void> {
     try {
       await saveResults(snapshot, names)
     } catch (cause) {
@@ -316,7 +361,7 @@ export function usePlanningBatch(context: Context, enabled: boolean,
     const questions = names.filter(name => entryFor(snapshot, name)?.status === 'question')
     const target = queueMode === 'match' ? questions[0]
       : questions.find(name => entryFor(snapshot, name)?.problemKind === 'conflict') ?? questions[0]
-    if (alive() && target) onQuestion?.(target)
+    if (!deferQuestions && alive() && target) onQuestion?.(target)
   }
 
   /** 仅在执行生成、推荐或重试后采用本轮结果。读取进度不会写入工作流。 */
@@ -330,24 +375,14 @@ export function usePlanningBatch(context: Context, enabled: boolean,
       return
     }
     const selections = generatedDrafts(snapshot, names)
-    if (!selections.length) return
-    try {
-      await confirmDrafts(selections)
-    } catch (cause) {
-      // 只标记本次提交失败的版本，重新生成的契约不继承旧错误。
-      setFailedSaves(previous => {
-        const next = new Map(previous)
-        for (const { target, draftId } of selections) next.set(target, draftId)
-        return next
-      })
-      throw cause
-    }
+    if (selections.length) await confirmDrafts(selections)
   }
 
-  /** 尚在批量生成中的就绪条目已经生成成功，保存错误必须有对应版本的失败记录。 */
-  function saveFailed(name: string): boolean {
-    const draftId = entryFor(batch, name)?.draftId
-    return !!draftId && failedSaves.get(name) === draftId
+  /** 清单直接重试当前接口，不改变其他勾选项，也不重新调用模型。 */
+  function retrySave(row: BatchRow): void {
+    const id = row.entry?.draftId
+    if (!id || !batch || !saveRetries.has(row.target) || row.changed || entryFor(batch, row.target)?.draftId !== id) return
+    void perform('confirm', () => saveResults(batch, [row.target]))
   }
 
   /** 提交时从当前可确认集合再筛一次，排除已改来源、过期和未选草稿。 */
@@ -358,9 +393,9 @@ export function usePlanningBatch(context: Context, enabled: boolean,
   }
 
   return {
-    sourceStage: '匹配中',
+    sourceStage: '匹配中', generated, generationTargets,
     batch, work, error, recommend, recommendation, target: target || running, remaining, needsRead, running,
-    selection, toggle, refresh, run, pause, pausing, confirm, saveResults, saveFailed, retryFailed, accept, saveAnswers, flushAnswers, cancelQuestion, discardRevision, settleContracts,
+    selection, toggle, refresh, run, pause, pausing, confirm, saveResults, saveRetries, retrySave, retryFailed, accept, saveAnswers, flushAnswers, cancelQuestion, discardRevision, settleContracts,
     locked: !!work || !!running || needsRead
   }
 }

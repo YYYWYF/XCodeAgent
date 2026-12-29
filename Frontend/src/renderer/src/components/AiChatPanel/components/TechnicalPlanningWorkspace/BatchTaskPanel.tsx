@@ -4,9 +4,11 @@ import { CheckCircleOutlined, ClockCircleOutlined, CloseOutlined, DownOutlined,
   ExclamationCircleOutlined, LoadingOutlined, RightOutlined } from '@ant-design/icons'
 import { entryFor, type BatchRow } from './planningBatch'
 import type { PlanningBatchController } from './usePlanningBatch'
+import type { useBatchGeneration } from './useBatchGeneration'
 import './BatchTaskPanel.less'
 
 type Props = {
+  sequence?: ReturnType<typeof useBatchGeneration>['sequence']
   sourcing?: boolean
   controller: PlanningBatchController
   rows: Map<string, BatchRow>
@@ -23,15 +25,20 @@ const taskLabels = {
 }
 
 /** 用已落盘的批次和当前执行项展示任务，收起浮层时只改变可见性。 */
-export function BatchTaskPanel({ sourcing, controller, rows, confirmed, disabled, open, onOpenChange, onPick }: Props): ReactElement | null {
+export function BatchTaskPanel({ sequence, sourcing, controller, rows, confirmed, disabled, open, onOpenChange, onPick }: Props): ReactElement | null {
   const { batch, work, running, target, remaining, needsRead, error, locked, pausing } = controller
   const processing = work === 'generate' || work === 'match'
-  const active = processing || work === 'retry' || !!running
-  const tasks = (batch?.order || []).map(name => {
-    const entry = entryFor(batch, name)
-    // 最后一项返回后队列还在统一保存，不能继续把它标成生成中。
-    const status: keyof typeof taskLabels = active && target === name && entry?.status !== 'ready' ? 'running'
-      : confirmed.has(name) ? 'confirmed' : controller.saveFailed(name) ? 'saveFailed'
+  const active = sequence ? !sequence.paused && sequence.order.some(name => !confirmed.has(name))
+    : processing || work === 'retry' || !!running
+  // 串行生成每次只向后端提交一条，进度按整份选择展示，已处理项取实际结果。
+  const tasks = (sequence?.order ?? batch?.order ?? []).map((name, index) => {
+    const entry = sequence ? rows.get(name)?.entry : entryFor(batch, name)
+    // 工作流保存成功与队列游标推进可能分两次渲染，已保存结果优先。
+    const status: keyof typeof taskLabels = !sourcing && confirmed.has(name) ? 'confirmed'
+      : sequence && index >= sequence.index
+      ? index === sequence.index && active ? 'running' : 'queued'
+      : active && (target === name || controller.generated.has(name)) ? 'running'
+      : controller.saveRetries.has(name) ? 'saveFailed'
       : sourcing && !entry ? 'matched'
       : rows.get(name)?.changed ? 'changed' : entry?.status || 'changed'
     return { name, status }
@@ -41,7 +48,7 @@ export function BatchTaskPanel({ sourcing, controller, rows, confirmed, disabled
   const successful = tasks.filter(({ status }) => status === 'matched' || status === 'ready' || status === 'confirmed').length
   const failed = tasks.filter(({ status }) => status === 'failed' || status === 'saveFailed')
   const pending = tasks.filter(({ status }) => status === 'question' || status === 'changed')
-  const canResume = !!batch && !!remaining.length && !needsRead && !active
+  const canResume = sequence ? sequence.paused : !!batch && !!remaining.length && !needsRead && !active
   const result = pending[0] || failed[0] || tasks[0]
   const retryRows = failed.flatMap(({ name, status }) => {
     // 保存失败保留原草稿，从详情重试保存，无需再次调用生成。
@@ -65,14 +72,14 @@ export function BatchTaskPanel({ sourcing, controller, rows, confirmed, disabled
         <span>成功 {successful} · 待处理 {pending.length} · 失败 {failed.length}</span></div>
       <ul className="ptq-list">
         {tasks.map(({ name, status }) => <li key={name}>
-          <button type="button" disabled={disabled} onClick={() => onPick(name)} title={name}>
+          <button type="button" disabled={disabled || active || !!sequence} onClick={() => onPick(name)} title={name}>
             <span className="ptq-name">{name}</span>
             <span className="ptq-state" data-status={status}>
               {status === 'running' && <LoadingOutlined spin />}
               {sourcing && status === 'running' ? controller.sourceStage
                 : status === 'question' && entryFor(batch, name)?.problemKind === 'conflict' ? '待决策' : taskLabels[status]}
             </span>
-            <RightOutlined aria-hidden="true" />
+            {!active && !sequence && <RightOutlined aria-hidden="true" />}
           </button>
         </li>)}
       </ul>
@@ -80,18 +87,23 @@ export function BatchTaskPanel({ sourcing, controller, rows, confirmed, disabled
     {error && <Alert showIcon type="error" message={error} />}
     <footer>
       {active && <small>收起后继续执行</small>}
-      {!active && successful > 0 && <small>{sourcing ? '已匹配的来源可修改' : '已生成的契约可修改'}</small>}
+      {!sequence && !active && successful > 0 && <small>{sourcing ? '已匹配的来源可修改' : '已生成的契约可修改'}</small>}
       {(needsRead || !!running) && <Button size="small" disabled={disabled || !!work}
         onClick={() => controller.refresh()}>刷新进度</Button>}
-      {processing && remaining.length > 1 &&
+      {sequence && !sequence.paused && sequence.index + 1 < sequence.order.length &&
+        <Button size="small" disabled={sequence.pausing} onClick={sequence.pause}>
+          {sequence.pausing ? '本项结束后暂停…' : '暂停'}
+        </Button>}
+      {sequence?.paused && <Button size="small" type="primary" onClick={sequence.resume}>继续生成</Button>}
+      {!sequence && processing && remaining.length > 1 &&
         <Button size="small" disabled={disabled || pausing} onClick={controller.pause}>
           {pausing ? '本项结束后暂停…' : '暂停'}
         </Button>}
-      {canResume && batch && <Button size="small" type="primary" disabled={disabled || locked}
+      {!sequence && canResume && batch && <Button size="small" type="primary" disabled={disabled || locked}
         onClick={() => controller.run(batch.mode)}>{sourcing ? '继续匹配' : '继续生成'}</Button>}
-      {!active && !remaining.length && !!retryRows.length && <Button size="small" type="primary"
+      {!sequence && !active && !remaining.length && !!retryRows.length && <Button size="small" type="primary"
         disabled={disabled || locked} onClick={() => controller.retryFailed(retryRows)}>重试失败项</Button>}
-      {!active && result && <Button size="small" type="link" disabled={disabled}
+      {!sequence && !active && result && <Button size="small" type="link" disabled={disabled}
         onClick={() => onPick(result.name)}>查看结果</Button>}
     </footer>
   </section>

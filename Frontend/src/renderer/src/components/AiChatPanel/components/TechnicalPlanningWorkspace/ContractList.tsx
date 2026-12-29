@@ -38,6 +38,8 @@ type Props = {
   frontendOnly: boolean
   disabled: boolean
   runningContract?: string
+  generationTargets?: Set<string>
+  activeGeneration?: string
   failedContracts: Set<string>
   loading: boolean
   completed: Set<string>
@@ -57,7 +59,7 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
   sourceRows, contractRows, matches, contracts, onGenerate, canGenerate, batchOptions, onBatchRun,
   contractsEnabled, sourcing, inputs, sources, issues, catalog, databaseId, frontendOnly, disabled, loading, completed,
   rows, batch, view, onViewChange, onBatchStart, onChoose, summary, renderEditor, configurationReadOnly,
-  runningContract, failedContracts }: Props): ReactElement {
+  runningContract, generationTargets, activeGeneration, failedContracts }: Props): ReactElement {
   const [tableIndex, setTableIndex] = useState<number>()
   const canDesignTable = !inputs.builtin || !!databaseId
   const [collapsed, setCollapsed] = useState(new Set<string>())
@@ -122,12 +124,12 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
       : row?.entry?.status === 'queued' ? '排队中' : row?.entry?.status === 'interrupted' ? '已中断'
       : !issues[index] ? (original ? '待更新' : '已配置') : row?.entry?.status === 'question' ? '待处理'
       : row?.entry?.status === 'failed' ? '匹配失败' : '待绑定'
-    const state = sourcing ? sourceState : contracts.saveFailed(name) ? '保存失败'
+    const state = sourcing ? sourceState : contracts.saveRetries.has(name) && !row?.changed ? '保存失败'
       : runningContract === name ? '生成中' : done ? '已生成' : batch.target === name ? '生成中'
       : failedContracts.has(name) ? '生成失败'
       : row?.entry?.status === 'queued' ? '排队中' : row?.entry?.status === 'interrupted' ? '已中断'
       : row?.changed || !row ? '待更新'
-      : row.entry?.status === 'ready' ? '草稿' : row.entry?.status === 'failed' ? '生成失败'
+      : row.entry?.status === 'failed' ? '生成失败'
       : row.entry?.problemKind === 'unmatched' ? '待补充来源' : row.entry?.problemKind === 'gap' ? '来源不足'
       : row.entry?.problemKind === 'conflict' ? '待决策'
       : row.entry?.problemKind === 'clarify' ? '待澄清' : row.entry?.status === 'question' ? '待处理'
@@ -165,31 +167,40 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
     const contract = contractRows.get(name)
     const entry = bound ? contract?.entry : sourceRow?.entry
     const matching = matches.target === name || (matches.work === 'recommend' && matches.recommendation?.name === name)
-    const generating = runningContract === name || (!done && contracts.target === name)
+    const inGeneration = generationTargets?.has(name)
+    const generating = runningContract === name || (!done && (activeGeneration === name || contracts.target === name || (matching && inGeneration)))
     const queued = entry?.status === 'queued' || entry?.status === 'interrupted'
     // 手动补全资源后，旧的匹配问题不再阻止用户确认该来源。
     const problem = entry?.status === 'question' && !contract?.changed && (bound || !!issues[index])
     const decision = problem && entry?.problemKind === 'conflict'
     const failed = (entry?.status === 'failed' && (bound || !!issues[index])) || failedContracts.has(name)
-    const preview = bound && entry?.status === 'ready' && !contract?.changed
+    const retrySave = bound && !!contract && !contract.changed && contracts.saveRetries.has(name)
     const recommend = !bound && !problem && source?.kind !== 'compose' && sourceRow?.selectable === 'match'
-    const ready = !issues[index] && !done && !queued && !problem && !preview && !failed &&
+    const ready = !issues[index] && !done && !queued && !problem && !retrySave && !failed &&
       (!bound || contract?.selectable === 'generate')
+    const waitingForGeneration = inGeneration && !done && !problem && !failed && !retrySave && !generating
     const state = generating ? '生成中' : matching ? matches.sourceStage : done ? '已完成'
-      : preview && contracts.saveFailed(name) ? '保存失败'
+      : waitingForGeneration ? '排队中'
+      : retrySave ? '保存失败'
       : queued ? entry?.status === 'queued' ? '排队中' : '已中断'
-      : decision ? '待决策' : problem ? '待澄清' : failed ? '待处理'
-      : preview ? '草稿' : loading ? '读取中' : issues[index] ? '待配置'
-      : inputs.pendingUpdates?.includes(name) ? '待更新' : '未开始'
-    const action = done ? '查看契约' : preview ? '查看草稿' : decision ? '处理冲突' : problem ? '继续澄清' : queued ? '查看任务'
+      : decision ? '待决策' : problem ? '待澄清' : failed ? bound ? '生成失败' : '匹配失败'
+      : loading ? '读取中' : issues[index] ? '待配置'
+      : inputs.pendingUpdates?.includes(name) ? '待更新' : '待生成'
+    const generateLabel = inputs.pendingUpdates?.includes(name) ? '重新生成' : '生成契约'
+    const blocked = locked || loading || matches.locked || contracts.locked
+    // 只有能打开任务时才展示入口，运行中的队列保留对应操作。
+    const queueAction = bound ? generateLabel : 'AI 推荐来源'
+    const action = generating || waitingForGeneration ? generateLabel
+      : matching ? 'AI 推荐来源' : done ? '查看契约' : retrySave ? '重试保存'
+      : decision ? '处理冲突' : problem ? '继续澄清'
+      : queued ? (blocked ? queueAction : '查看任务')
       : recommend ? 'AI 推荐来源' : failed ? '查看详情'
-      : ready ? inputs.pendingUpdates?.includes(name) ? '重新生成' : '生成契约' : '配置来源'
+      : ready ? generateLabel : '配置来源'
     const opened = panelOpen && active === index
     const batchRow = batchOptions.get(name)
     const checked = !!batchRow && isSelected(batchRow, contracts.selection)
-    const blocked = locked || loading || matches.locked || contracts.locked
-    // 已生成契约和待审阅草稿从详情编辑，避免在清单中直接覆盖。
-    const frozen = revision || done || preview || (problem && bound) || queued
+    // 重试时沿用生成时的来源，避免清单改选后覆盖已有结果。
+    const frozen = revision || done || retrySave || (problem && bound) || queued
     return <tr key={name} className="pct-api" data-last={last} data-open={opened} data-checked={batchOpen && checked}>
       <td><div className="pct-name">
         {batchOpen && <Checkbox aria-label={'选择' + name} checked={checked} disabled={blocked || !batchRow}
@@ -209,7 +220,8 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
         {generating || matching ? <LoadingOutlined /> : <i />}{state}
       </span></td>
       <td><Button disabled={blocked || (ready && !canGenerate)} onClick={() => {
-        if (done || preview) return openArtifact(index)
+        if (done) return openArtifact(index)
+        if (retrySave && contract) return contracts.retrySave(contract)
         if (queued) return onBatchStart(name)
         if (recommend && sourceRow) return matches.recommend(sourceRow, '', () => select(index))
         select(index, ready ? 'generate' : 'panel')
