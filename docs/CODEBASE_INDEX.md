@@ -801,7 +801,7 @@ For small local edits that do not change structure or ownership, leave the index
 
 `version_publish.py` 从正式生命周期和应用配置读取应用 ID、分支与基线，首版分支表为空时使用 `branchName`。同一进程内同一版本的 Git 发布互斥。已有 `gitRef.commitSha` 或待上报记录时，补提无需重新填写。仅在 Git 推送明确成功后，`version_effort_store.py` 按应用 ID 和版本号将耗时及北京时间 `publishedAt` 加入内存队列。推送失败不留草稿或仓库绑定，更新应用仓库配置后可重新提交。耗时统计不再额外查询 Git 远端。
 
-`main.py` 在 FastAPI 生命周期内启动 `version_effort_reporter.py`。上报沿用 `DEVAGENTSTUDIO_TEMPLATE_ENGINE_BASE_URL`（远程使用 HTTPS）和两端共享的 `DEVAGENTSTUDIO_VERSION_EFFORT_SERVICE_KEY`。地址或密钥缺失时记录警告并跳过上报，不影响必填校验和 Git 发布。队列通过 AG-UI 调用模板服务 `/v1/studio-version-efforts/run`，收到完整成功回执、数据冲突或输入无效回执后移除记录。其他失败依次等待 10 秒、30 秒、1 分钟、5 分钟，此后每 10 分钟重试，沿用首次推送时间。待上报记录不落盘，后端进程退出即丢失，不读取历史 SQLite 文件。回归见 `tests.test_version_effort` 和 `tests.test_repository_branch`。
+`main.py` 在 FastAPI 生命周期内启动 `version_effort_reporter.py`。上报沿用 `DEVAGENTSTUDIO_TEMPLATE_ENGINE_BASE_URL`（支持 HTTP 和 HTTPS，HTTP 会明文传输服务密钥和耗时数据）和两端共享的 `DEVAGENTSTUDIO_VERSION_EFFORT_SERVICE_KEY`。地址或密钥缺失时记录警告并跳过上报，不影响必填校验和 Git 发布。队列通过 AG-UI 调用模板服务 `/v1/studio-version-efforts/run`，收到完整成功回执、数据冲突或输入无效回执后移除记录。其他失败依次等待 10 秒、30 秒、1 分钟、5 分钟，此后每 10 分钟重试，沿用首次推送时间。待上报记录不落盘，后端进程退出即丢失，不读取历史 SQLite 文件。回归见 `tests.test_version_effort` 和 `tests.test_repository_branch`。
 
 ## Version and Artifact Telemetry
 

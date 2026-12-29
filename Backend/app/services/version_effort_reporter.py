@@ -25,7 +25,7 @@ class VersionEffortReporter:
     """仅在当前后端进程存续期间发送并重试已推送的版本耗时。"""
 
     def __init__(self, settings: Settings) -> None:
-        """只有配置了安全地址和服务密钥才接收待上报记录。"""
+        """只有配置了有效地址和服务密钥才接收待上报记录。"""
         self._service_key = settings.version_effort_service_key.strip()
         self._endpoint = _endpoint(settings.template_engine_base_url)
         self.store = VersionEffortStore() if self._endpoint and self._service_key else None
@@ -33,7 +33,7 @@ class VersionEffortReporter:
     async def run(self) -> None:
         """由单个后台任务处理所有应用的待上报记录。"""
         if self.store is None:
-            logger.warning("版本耗时上报缺少模板服务安全地址或服务密钥，本次启动期间无法上报。")
+            logger.warning("版本耗时上报缺少有效的模板服务地址或服务密钥，本次启动期间无法上报。")
             return
 
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
@@ -108,16 +108,16 @@ class VersionEffortReporter:
 
 
 def _endpoint(base_url: str) -> str:
-    """保留模板服务转发路径前缀，拒绝带凭据、查询或片段的基址。"""
+    """支持 HTTP 和 HTTPS 模板服务，保留转发路径前缀。"""
     try:
-        url = httpx.URL(base_url)
+        url = httpx.URL(base_url.strip())
     except httpx.InvalidURL:
         return ""
     if not url.host or url.userinfo or url.query or url.fragment:
         return ""
-    if url.scheme == "https" or url.scheme == "http" and url.host in ("localhost", "127.0.0.1", "::1"):
-        return str(url).rstrip("/") + "/v1/studio-version-efforts/run"
-    return ""
+    if url.scheme not in ("http", "https"):
+        return ""
+    return str(url).rstrip("/") + "/v1/studio-version-efforts/run"
 
 
 def _outcome(receipt: dict | None) -> ReportOutcome | None:

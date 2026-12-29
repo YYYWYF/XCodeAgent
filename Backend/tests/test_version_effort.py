@@ -190,7 +190,7 @@ class VersionEffortTests(unittest.IsolatedAsyncioTestCase):
         """不完整回执保留记录，重试沿用首次推送时间，收到完整回执后释放记录。"""
         version = ApplicationVersion("app-effort", "v1_0", "initial", _REPO, "")
         sent = []
-        settings = Settings(template_engine_base_url="https://template.invalid/engine",
+        settings = Settings(template_engine_base_url=" http://template.invalid/engine/ ",
                             version_effort_service_key="test-key")
 
         def respond(request: httpx.Request) -> httpx.Response:
