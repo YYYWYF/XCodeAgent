@@ -273,12 +273,14 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
         self.assertIn("Never add, rename or remove product facts", message.content[0]["text"])
 
     def test_material_connection_does_not_inherit_other_provider_credentials(self):
-        """换地址或协议必须配置独立密钥，转发模式不能意外使用旧直连秘密。"""
+        """拒绝不支持的协议，换地址或独立密钥时不复用主连接的认证。"""
         base = dict(model_base_url="https://primary.invalid/v1", model_api_key="primary-key", model_name="primary",
             model_custom_headers={"Authorization": "Bearer primary"})
         with self.assertRaisesRegex(ValueError, "MATERIAL_MODEL_API_KEY"):
             Settings(**base, material_model_base_url="https://other.invalid/v1").for_material_model()
-        active = Settings(**base, material_model_api_key="material-key", material_model_provider="anthropic").for_material_model()
+        with self.assertRaisesRegex(ValueError, "MATERIAL_MODEL_PROVIDER"):
+            Settings(**base, material_model_api_key="material-key", material_model_provider="anthropic").for_material_model()
+        active = Settings(**base, material_model_api_key="material-key", material_model_provider="openai").for_material_model()
         self.assertEqual(active.model_api_key, "material-key")
         self.assertEqual(active.model_custom_headers, {})
         with self.assertRaises(ValueError):

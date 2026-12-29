@@ -207,12 +207,12 @@ class ModelProviderConversionTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "MODEL_PROVIDER": "anthropic",
+                "MODEL_PROVIDER": "openai",
                 "MODEL_BASE_URL": "https://tunnel.example.com/v1",
                 "MODEL_API_KEY": "global-key",
                 "MODEL_NAME": "glm-5.2",
                 "MODEL_CUSTOM_HEADERS": "X-Global: 1",
-                "UI_DESIGN_MODEL_PROVIDER": "openai",
+                "UI_DESIGN_MODEL_PROVIDER": "openai-compatible",
                 "UI_DESIGN_MODEL_BASE_URL": "https://api.deepseek.com/v1",
                 "UI_DESIGN_MODEL_API_KEY": "deepseek-key",
                 "UI_DESIGN_MODEL_NAME": "deepseek-v4-pro",
@@ -234,7 +234,7 @@ class ModelProviderConversionTests(unittest.TestCase):
                 "MODEL_BASE_URL": "https://example.com/v1",
                 "MODEL_API_KEY": "test-key",
                 "MODEL_NAME": "test-model",
-                "UI_DESIGN_MODEL_PROVIDER": "other",
+                "UI_DESIGN_MODEL_PROVIDER": "anthropic",
                 "UI_DESIGN_MODEL_BASE_URL": "https://api.deepseek.com/v1",
                 "UI_DESIGN_MODEL_API_KEY": "deepseek-key",
                 "UI_DESIGN_MODEL_NAME": "deepseek-v4-pro",
@@ -245,10 +245,11 @@ class ModelProviderConversionTests(unittest.TestCase):
                 Settings.from_env().for_ui_design_model()
 
     def test_settings_reject_non_openai_provider(self) -> None:
+        """拒绝使用已移除的直连协议，避免误用地址和凭据。"""
         with patch.dict(
             os.environ,
             {
-                "MODEL_PROVIDER": "other",
+                "MODEL_PROVIDER": "anthropic",
                 "MODEL_BASE_URL": "https://example.com/v1",
                 "MODEL_API_KEY": "test-key",
                 "MODEL_NAME": "test-model",

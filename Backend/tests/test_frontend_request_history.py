@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_openai.chat_models.base import _convert_message_to_dict
-from langchain_anthropic.chat_models import _format_messages
 
 from app.agents.frontend.context_guard import CONTEXT_ID, STATIC_ID, FrontendContextGuard
 from app.agents.frontend.execution_scope import FrontendTaskExecutionScope
@@ -236,7 +235,7 @@ class FrontendRequestHistoryTests(unittest.TestCase):
             self.assertEqual(len(model.inputs), 6)
 
     def test_provider_serialized_static_prefix_stable_and_version_updates(self):
-        """核对 OpenAI 和 Anthropic 序列化：规范和契约在动态块前保持稳定。"""
+        """核对 OpenAI 序列化：规范和契约在动态块前保持稳定。"""
         scope = FrontendTaskExecutionScope(str(self.fixture.root), [_packet(PAGE)])
         agent, model = self.fixture.agent(scope, [harness.turn(harness.call(
             "advance_frontend_step", "a", task_id=PAGE, completion_evidence="已核对")), AIMessage(content="done")])
@@ -251,12 +250,10 @@ class FrontendRequestHistoryTests(unittest.TestCase):
             self.assertIn("core_documents", static["text"])
             snapshots.append(static)
         self.assertEqual(snapshots[0], snapshots[1])
-        for serialize in (lambda m: _convert_message_to_dict(m[0]),
-                          lambda m: _format_messages(m, model="test")[0]):
-            first, second = [json.dumps(serialize(messages), ensure_ascii=False) for messages in model.inputs]
-            prefix = first.split("平台状态为权威", 1)[0]
-            self.assertEqual(prefix, second.split("平台状态为权威", 1)[0])
-            self.assertIn("完整核心规范", prefix)
+        first, second = [json.dumps(_convert_message_to_dict(messages[0]), ensure_ascii=False) for messages in model.inputs]
+        prefix = first.split("平台状态为权威", 1)[0]
+        self.assertEqual(prefix, second.split("平台状态为权威", 1)[0])
+        self.assertIn("完整核心规范", prefix)
         initial = [next(m for m in messages if m.id == INITIAL_TASKS_ID) for messages in model.inputs]
         self.assertTrue(all(isinstance(m, HumanMessage) for m in initial))
         self.assertEqual(initial[0].content, prompt)

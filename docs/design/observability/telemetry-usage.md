@@ -189,11 +189,11 @@ DeepSeek 可以在工具调用过程中通过原 ID 恢复客户端未显式回�
 
 | 覆盖维度 | 字段与单位 | 生产边界及关联 | 可见性限制 |
 | --- | --- | --- | --- |
-| 模型传输 | `transport_*_ms`、`transport_attempt_count` | OpenAI HTTP 请求和响应钩子、Anthropic SDK 创建及读取、Transmit HTTP/SSE；模型 Span 与 Callback Run ID | Anthropic 可能有 SDK 内部重试，Transmit 上游重试不可见。OpenAI 多次可见尝试保留最后一次原始帧及传输时钟，标为不可用于跨层配对。 |
-| 原始流与 Callback | `raw_*`、`callback_*` 和原 `ttft_ms`，时间为 ms、参数为 UTF-8 字节 | OpenAI Chat Completions（含结构化流的底层 Chunk）、Anthropic Messages、Transmit 首候选 SSE；Callback 沿现有 LangChain 回调 | OpenAI Responses 原始协议数据为 N/A。已进入可观测流但没有帧时保留 0。非流式 TTFT 为 N/A。 |
+| 模型传输 | `transport_*_ms`、`transport_attempt_count` | OpenAI HTTP 请求和响应钩子、Transmit HTTP/SSE、模型 Span 与 Callback Run ID | Transmit 上游重试不可见。OpenAI 多次可见尝试保留最后一次原始帧及传输时钟，标为不可用于跨层配对。 |
+| 原始流与 Callback | `raw_*`、`callback_*` 和原 `ttft_ms`，时间为 ms、参数为 UTF-8 字节 | OpenAI Chat Completions（含结构化流的底层 Chunk）和 Transmit 首候选 SSE。Callback 沿用 LangChain 回调 | OpenAI Responses 原始协议数据为 N/A。已进入可观测流但没有帧时保留 0。非流式 TTFT 为 N/A。 |
 | 模型配置和用量 | `requested_*`、`input_tokens`、`output_tokens`、`reasoning_tokens`、`finish_reason` | 实际 SDK payload 和 Provider Usage，带运行、任务、尝试、步骤及模型轮次 | 网关实际选项只在它回传时可核对。总 Token 代表供应商用量，不折算价格。 |
 | 上下文 | 请求消息数与 `request_*_bytes`，已装配来源的 `*_prompt_bytes`、`task_context_bytes`、`project_plan_bytes`、`workspace_context_bytes` | 前后端 Agent 装配和实际 SDK 请求边界 | 字节使用紧凑 UTF-8 JSON 或原文 UTF-8。嵌入任务包的设计、规划及 Repair 不能独立分摊。消息比较最多检查 256 条。 |
-| 缓存 | `cached_input_tokens`、`cached_write_input_tokens`、`uncached_input_tokens` 和 `cache_usage_status` | OpenAI/DeepSeek/Transmit 输入计数包含缓存；Anthropic 原始输入排除读写，规范化时各加入一次 | 读取率按规范化总输入。Anthropic 的未命中保留为原生普通输入，缓存写入单列。同进程 HMAC 前缀摘要可核对请求一致性，服务端是否命中以用量为准。 |
+| 缓存 | `cached_input_tokens`、`cached_write_input_tokens`、`uncached_input_tokens` 和 `cache_usage_status` | OpenAI/DeepSeek/Transmit 输入计数包含缓存 | 读取率按规范化总输入。未提供未命中数时，用总输入减去缓存命中数。同进程 HMAC 前缀摘要可核对请求一致性，服务端是否命中以用量为准。 |
 | 工具 | 参数字节及摘要、返回字节、`request_tool_results` 中的实际注入字节、权限及重复读取事实 | 工具执行中间件和前端实际授权，按同一 Trace 和 `tool_call_id` 关联 | 逐请求和模型终态的工具身份各保留最多 16 项。缺失注入证据显示 N/A。 |
 | 执行和质量 | `dependency_wait_ms`、`dependency_ready_offset_ms`、`ready_wait_ms`、`start/end_offset_ms`、步骤与原验收计数 | 调度器在文件锁与容量过滤前登记就绪，任务执行包装器、真实前端步骤和文件事件记录其余边界 | 依赖等待从首次观察 Pending 计。关键路径要求同次完整 DAG 和唯一成功尝试，不含调度等待。API 任务无步骤。 |
 | 详细 Trace | `agent_trace_file`、`callback_run_id`、`tool_call_id` | 既有 Trace 目录下的相对文件路径及原日志中的 `runId`、`toolCallId` | 关闭前端或 Data Source Trace 后量化仍可采集。历史记录没有对应键时不可精确关联。 |

@@ -5,7 +5,6 @@ from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.middleware.summarization import create_summarization_middleware
 from langchain.agents import create_agent
-from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 from app.agents.execution_control import RunCancellationMiddleware
 
@@ -44,6 +43,5 @@ def create_data_source_runtime(
             ),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
-            AnthropicPromptCachingMiddleware(unsupported_model_behavior="ignore"),
         ],
     ).with_config({"recursion_limit": 9_999})

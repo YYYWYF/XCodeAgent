@@ -175,8 +175,8 @@ class TelemetryModelUsage(OptionalTelemetryModel):
     ttft_ms: int | None = None
     output_duration_ms: int | None = None
     model_transport: Literal["direct", "transmit"] | None = None
-    stream_observation_source: Literal["transmit_sse", "direct_openai", "direct_anthropic", "direct_sdk", "unavailable"] | None = None
-    stream_observation_status: Literal["multiple_client_attempts", "sdk_attempts_hidden", "raw_protocol_unavailable"] | None = None
+    stream_observation_source: Literal["transmit_sse", "direct_openai", "direct_sdk", "unavailable"] | None = None
+    stream_observation_status: Literal["multiple_client_attempts", "raw_protocol_unavailable"] | None = None
     streaming: bool | None = None
     transport_attempt_count: Count | None = None
     raw_first_chunk_ms: Count | None = None

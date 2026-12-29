@@ -8,8 +8,6 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID
 
-import anthropic
-import httpx2 as anthropic_httpx
 import httpx
 import openai
 from langchain_core.runnables import RunnableLambda
@@ -20,15 +18,13 @@ from app.config import Settings
 
 class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        """准备两个协议的本地 HTTP 客户端和请求记录。"""
+        """准备 OpenAI 的本地 HTTP 客户端和请求记录。"""
 
         self.requests = []
         self.failure = None
         self.failure_status = 400
         self.sync_client = self.enterContext(httpx.Client(transport=httpx.MockTransport(self._respond)))
         self.async_client = httpx.AsyncClient(transport=httpx.MockTransport(self._respond))
-        self.anthropic_sync_client = self.enterContext(anthropic_httpx.Client(transport=anthropic_httpx.MockTransport(self._respond)))
-        self.anthropic_async_client = anthropic_httpx.AsyncClient(transport=anthropic_httpx.MockTransport(self._respond))
         self.settings = Settings(
             model_base_url="https://example.com/v1", model_api_key="test-key",
             model_name="test-model", model_max_retries=0, default_max_tokens=128,
@@ -38,62 +34,41 @@ class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
         """关闭异步客户端，避免测试留下 HTTP 资源。"""
 
         await self.async_client.aclose()
-        await self.anthropic_async_client.aclose()
 
     def _respond(self, request: httpx.Request) -> httpx.Response:
-        """根据实际 SDK 请求返回两个协议各自的普通或流式响应。"""
+        """根据实际 SDK 请求返回 OpenAI 的普通或流式响应。"""
 
+        self.assertTrue(request.url.path.endswith("/chat/completions"))
+        self.assertEqual(request.headers["authorization"], "Bearer test-key")
         self.requests.append(request)
-        response_class = anthropic_httpx.Response if isinstance(request, anthropic_httpx.Request) else httpx.Response
         if self.failure and self.failure(request):
-            return response_class(self.failure_status, json={"error": {"type": "invalid_request_error", "message": self.failure_message}})
+            return httpx.Response(self.failure_status, json={"error": {"type": "invalid_request_error", "message": self.failure_message}})
         body = json.loads(request.content)
-        if request.url.path.endswith("messages"):
-            message = {
-                "id": "msg-test", "type": "message", "role": "assistant", "model": "test-model",
-                "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
-                "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1},
-            }
-            events = [
-                {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
-                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}},
-                {"type": "content_block_stop", "index": 0},
-                {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 1}},
-                {"type": "message_stop"},
-            ]
-            sse = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
-        else:
-            message = {
-                "id": "chat-test", "object": "chat.completion", "created": 0, "model": "test-model",
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
-            }
-            chunk = {
-                **message, "object": "chat.completion.chunk",
-                "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
-            }
-            sse = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+        message = {
+            "id": "chat-test", "object": "chat.completion", "created": 0, "model": "test-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        }
+        chunk = {
+            **message, "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        }
+        sse = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
         if body.get("stream"):
-            return response_class(200, headers={"content-type": "text/event-stream"}, content=sse)
-        return response_class(200, json=message)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        return httpx.Response(200, json=message)
 
-    async def _model(self, provider: str = "openai", *, enabled: bool = True):
+    async def _model(self, *, enabled: bool = True):
         """使用生产工厂创建模型，仅把 SDK 的实际网络出口替换成本地传输。"""
 
         model = create_chat_model(replace(
-            self.settings, model_provider=provider, model_opencode_go_headers_enabled=enabled,
-            model_custom_headers={"x-test-existing": "kept"},
+            self.settings, model_opencode_go_headers_enabled=enabled,
         ))
         model.streaming = False
-        if provider == "openai":
-            # 先关闭工厂创建的客户端，再注入测试传输；不改生产配置与 SDK 请求逻辑。
-            model.http_client.close()
-            await model.http_async_client.aclose()
-            model.client = openai.OpenAI(api_key="test-key", base_url=self.settings.model_base_url, http_client=self.sync_client, max_retries=0).chat.completions
-            model.async_client = openai.AsyncOpenAI(api_key="test-key", base_url=self.settings.model_base_url, http_client=self.async_client, max_retries=0).chat.completions
-        else:
-            model._client = anthropic.Anthropic(api_key="test-key", base_url=self.settings.model_base_url, default_headers=model.default_headers, http_client=self.anthropic_sync_client)
-            model._async_client = anthropic.AsyncAnthropic(api_key="test-key", base_url=self.settings.model_base_url, default_headers=model.default_headers, http_client=self.anthropic_async_client)
+        # 先关闭工厂创建的客户端，再注入测试传输；不改生产配置与 SDK 请求逻辑。
+        model.http_client.close()
+        await model.http_async_client.aclose()
+        model.client = openai.OpenAI(api_key="test-key", base_url=self.settings.model_base_url, http_client=self.sync_client, max_retries=0).chat.completions
+        model.async_client = openai.AsyncOpenAI(api_key="test-key", base_url=self.settings.model_base_url, http_client=self.async_client, max_retries=0).chat.completions
         return model
 
     def test_environment_switch_defaults_off_and_can_be_enabled(self) -> None:
@@ -107,36 +82,32 @@ class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(settings.model_opencode_go_headers_enabled, expected)
                 self.assertEqual(settings.for_ui_design_model().model_opencode_go_headers_enabled, expected)
 
-    async def test_disabled_omits_headers_in_both_protocols_and_all_call_modes(self) -> None:
+    async def test_disabled_omits_headers_in_all_call_modes(self) -> None:
         """关闭时四种调用路径都不自动发送 Go session 或客户端身份请求头。"""
 
-        for provider in ("openai", "anthropic"):
-            model = await self._model(provider, enabled=False)
-            config = {"configurable": {"thread_id": "ignored"}}
-            model.invoke("hello", config=config)
-            list(model.stream("hello", config=config))
-            await model.ainvoke("hello", config=config)
-            _ = [chunk async for chunk in model.astream("hello", config=config)]
+        model = await self._model(enabled=False)
+        config = {"configurable": {"thread_id": "ignored"}}
+        model.invoke("hello", config=config)
+        list(model.stream("hello", config=config))
+        await model.ainvoke("hello", config=config)
+        _ = [chunk async for chunk in model.astream("hello", config=config)]
         for request in self.requests:
             self.assertNotIn("x-opencode-session", request.headers)
             self.assertNotEqual(request.headers["User-Agent"], "devagentstudio/0.1")
 
     async def test_enabled_uses_stable_thread_across_calls_and_inherited_config(self) -> None:
-        """两个协议在同步调用、工具绑定和嵌套 runnable 中使用同一会话 ID。"""
+        """在同步调用、工具绑定和嵌套 runnable 中使用同一会话 ID。"""
 
-        for provider in ("openai", "anthropic"):
-            model = await self._model(provider)
-            config = {"configurable": {"thread_id": "thread-a"}}
-            extras = {"x-test-call": "kept"}
-            model.invoke("hello", config=config, extra_headers=extras)
-            list(model.stream("hello", config=config))
-            # 模拟 Graph 节点的嵌套调用：节点内部不需要再次传 config。
-            RunnableLambda(lambda prompt: model.invoke(prompt)).invoke("hello", config=config)
-            model.bind_tools([{"name": "test_tool", "description": "test", "parameters": {"type": "object", "properties": {}}}]).invoke("hello", config=config)
-            self.assertEqual(extras, {"x-test-call": "kept"})
-            self.assertEqual(self.requests[-4].headers["x-test-call"], "kept")
-            if provider == "anthropic":
-                self.assertEqual(self.requests[-1].headers["x-test-existing"], "kept")
+        model = await self._model()
+        config = {"configurable": {"thread_id": "thread-a"}}
+        extras = {"x-test-call": "kept"}
+        model.invoke("hello", config=config, extra_headers=extras)
+        list(model.stream("hello", config=config))
+        # 模拟 Graph 节点的嵌套调用：节点内部不需要再次传 config。
+        RunnableLambda(lambda prompt: model.invoke(prompt)).invoke("hello", config=config)
+        model.bind_tools([{"name": "test_tool", "description": "test", "parameters": {"type": "object", "properties": {}}}]).invoke("hello", config=config)
+        self.assertEqual(extras, {"x-test-call": "kept"})
+        self.assertEqual(self.requests[-4].headers["x-test-call"], "kept")
         for request in self.requests:
             self.assertEqual(request.headers["x-opencode-session"], "thread-a")
             self.assertEqual(request.headers["User-Agent"], "devagentstudio/0.1")
@@ -145,62 +116,59 @@ class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_shared_model_concurrent_sessions_and_async_stream_do_not_leak(self) -> None:
         """同一缓存模型的并发异步请求及流式请求各自保留会话头。"""
 
-        for provider in ("openai", "anthropic"):
-            model = await self._model(provider)
-            await asyncio.gather(*[
-                model.ainvoke("hello", config={"configurable": {"thread_id": thread}})
-                for thread in ("thread-a", "thread-b", "thread-a")
-            ])
-            self.assertCountEqual([r.headers["x-opencode-session"] for r in self.requests[-3:]], ["thread-a", "thread-b", "thread-a"])
-            _ = [chunk async for chunk in model.astream("hello", config={"configurable": {"thread_id": "thread-c"}})]
-            self.assertEqual(self.requests[-1].headers["x-opencode-session"], "thread-c")
+        model = await self._model()
+        await asyncio.gather(*[
+            model.ainvoke("hello", config={"configurable": {"thread_id": thread}})
+            for thread in ("thread-a", "thread-b", "thread-a")
+        ])
+        self.assertCountEqual([r.headers["x-opencode-session"] for r in self.requests[-3:]], ["thread-a", "thread-b", "thread-a"])
+        _ = [chunk async for chunk in model.astream("hello", config={"configurable": {"thread_id": "thread-c"}})]
+        self.assertEqual(self.requests[-1].headers["x-opencode-session"], "thread-c")
 
     async def test_standalone_session_is_stable_and_unique_per_model(self) -> None:
         """无会话上下文时多轮请求共享实例 UUID，不同模型实例不共享它。"""
 
-        for provider in ("openai", "anthropic"):
-            model = await self._model(provider)
-            model.invoke("hello")
-            await model.ainvoke("hello")
-            first = self.requests[-1].headers["x-opencode-session"]
-            self.assertEqual(self.requests[-2].headers["x-opencode-session"], first)
-            UUID(first)
-            other = await self._model(provider)
-            other.invoke("hello")
-            self.assertNotEqual(self.requests[-1].headers["x-opencode-session"], first)
+        model = await self._model()
+        model.invoke("hello")
+        await model.ainvoke("hello")
+        first = self.requests[-1].headers["x-opencode-session"]
+        self.assertEqual(self.requests[-2].headers["x-opencode-session"], first)
+        UUID(first)
+        other = await self._model()
+        other.invoke("hello")
+        self.assertNotEqual(self.requests[-1].headers["x-opencode-session"], first)
 
     async def test_stream_rejection_uses_same_session_and_body_with_one_nonstream_request(self) -> None:
-        """两个协议四种调用只改变 stream，保留会话、工具及请求内容且不改变共享模型。"""
+        """四种调用只改变 stream，保留会话、工具及请求内容且不改变共享模型。"""
 
         self.settings = replace(self.settings, model_base_url="https://opencode.ai/zen/go/v1")
         self.failure_message = "Upstream request failed: [model_coming_soon] This model is coming soon."
         self.failure = lambda request: json.loads(request.content).get("stream")
-        for provider in ("openai", "anthropic"):
-            for mode in ("invoke", "ainvoke", "stream", "astream"):
-                thread = f"route-{provider}-{mode}"
-                config = {"configurable": {"thread_id": thread}}
-                model = await self._model(provider)
-                model.streaming = True
-                before = len(self.requests)
-                if mode == "invoke":
-                    model.invoke("hello", config=config)
-                elif mode == "ainvoke":
-                    await model.ainvoke("hello", config=config)
-                elif mode == "stream":
-                    list(model.stream("hello", config=config))
-                else:
-                    _ = [chunk async for chunk in model.astream("hello", config=config)]
-                self.assertEqual(len(self.requests) - before, 2)
-                self.assertEqual(self.requests[-1].headers["x-opencode-session"], thread)
-                before_body = json.loads(self.requests[-2].content)
-                after_body = json.loads(self.requests[-1].content)
-                self.assertTrue(before_body.pop("stream"))
-                self.assertFalse(after_body.pop("stream", False))
-                # SDK 只为流式请求附加 stream_options，非流式请求不支持该参数。
-                before_body.pop("stream_options", None)
-                self.assertEqual(before_body, after_body)
-                self.assertTrue(model.streaming)
-                self.assertEqual(config["configurable"]["thread_id"], thread)
+        for mode in ("invoke", "ainvoke", "stream", "astream"):
+            thread = f"route-{mode}"
+            config = {"configurable": {"thread_id": thread}}
+            model = await self._model()
+            model.streaming = True
+            before = len(self.requests)
+            if mode == "invoke":
+                model.invoke("hello", config=config)
+            elif mode == "ainvoke":
+                await model.ainvoke("hello", config=config)
+            elif mode == "stream":
+                list(model.stream("hello", config=config))
+            else:
+                _ = [chunk async for chunk in model.astream("hello", config=config)]
+            self.assertEqual(len(self.requests) - before, 2)
+            self.assertEqual(self.requests[-1].headers["x-opencode-session"], thread)
+            before_body = json.loads(self.requests[-2].content)
+            after_body = json.loads(self.requests[-1].content)
+            self.assertTrue(before_body.pop("stream"))
+            self.assertFalse(after_body.pop("stream", False))
+            # SDK 只为流式请求附加 stream_options，非流式请求不支持该参数。
+            before_body.pop("stream_options", None)
+            self.assertEqual(before_body, after_body)
+            self.assertTrue(model.streaming)
+            self.assertEqual(config["configurable"]["thread_id"], thread)
 
     async def test_nonstream_fallback_is_bounded_and_other_rejections_are_not_retried(self) -> None:
         """连续失败最多请求两次；额度、参数及非 OpenCode 服务不走非流式补发。"""

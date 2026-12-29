@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import replace
 import json
 import logging
 from typing import Any, Callable
@@ -330,14 +329,7 @@ def _invoke_prompt_with_chat_model(
 ) -> str:
     """调用无工具聊天模型执行给定规划提示，并按需转发流式文本。"""
 
-    thinking: dict[str, str | int] = {"type": "enabled" if thinking_enabled else "disabled"}
-    if thinking_enabled and settings.model_transport == "direct" and settings.model_provider == "anthropic":
-        # 原生 Anthropic 要求思考预算低于总输出上限。
-        thinking["budget_tokens"] = 1024
-        settings = replace(
-            settings,
-            default_max_tokens=max(settings.default_max_tokens, 2048),
-        )
+    thinking = {"type": "enabled" if thinking_enabled else "disabled"}
     model = create_chat_model(settings, extra_model_kwargs={"thinking": thinking})
     if on_token is None:
         # 未订阅公开输出时沿用完整调用；有订阅时逐片段提取正文并过滤思考内容。

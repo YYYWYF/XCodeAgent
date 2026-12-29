@@ -8,10 +8,9 @@ from uuid import uuid4
 import httpx
 
 from langchain_core.runnables.config import ensure_config
-from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
 
-from app.agents.model_request_headers import OpenCodeGoChatAnthropic, OpenCodeGoChatOpenAI
+from app.agents.model_request_headers import OpenCodeGoChatOpenAI
 from app.observability.model_usage_callback import BuildModelUsageCallback
 
 _active = ContextVar("direct_model_observation", default=None)
@@ -218,47 +217,9 @@ class _OpenAIObservation(_DirectObservation):
         return super()._convert_chunk_to_generation_chunk(chunk, *args, **kwargs)
 
 
-class _AnthropicObservation(_DirectObservation):
-    """观察 Anthropic Messages SDK 解码出的 content block 增量。"""
-
-    def _create(self, payload):
-        """保留原生客户端的内部重试，并标注只能看到一次 SDK 调用。"""
-        observation = _current()
-        if observation is not None:
-            _observe(observation.start_attempt, bool(payload.get("stream")))
-        response = super()._create(payload)
-        if observation is not None:
-            _observe(observation.headers)
-        return response
-
-    async def _acreate(self, payload):
-        """保留异步 SDK 所有调用参数、取消及异常。"""
-        observation = _current()
-        if observation is not None:
-            _observe(observation.start_attempt, bool(payload.get("stream")))
-        response = await super()._acreate(payload)
-        if observation is not None:
-            _observe(observation.headers)
-        return response
-
-    def _make_message_chunk_from_anthropic_event(self, event, *args, **kwargs):
-        """在 SDK event 被 LangChain 合并或过滤之前采集。"""
-        if (observation := _current()) is not None:
-            _observe(observation.observe_anthropic, event)
-        return super()._make_message_chunk_from_anthropic_event(event, *args, **kwargs)
-
-
 class ObservedChatOpenAI(_OpenAIObservation, ChatOpenAI):
     """直连 OpenAI 的可选原始流观测。"""
 
 
 class ObservedOpenCodeGoChatOpenAI(OpenCodeGoChatOpenAI, ObservedChatOpenAI):
     """继承原 OpenCodeGo 请求头透传。"""
-
-
-class ObservedChatAnthropic(_AnthropicObservation, ChatAnthropic):
-    """直连 Anthropic 的可选原始流观测。"""
-
-
-class ObservedOpenCodeGoChatAnthropic(OpenCodeGoChatAnthropic, ObservedChatAnthropic):
-    """继承原 Anthropic OpenCodeGo 请求头透传。"""

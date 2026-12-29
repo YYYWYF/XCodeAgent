@@ -12,7 +12,9 @@ MODEL_API_KEY=replace-with-your-token
 MODEL_NAME=your-model
 ```
 
-保留现有 OpenAI 兼容及 Anthropic 原生协议、OpenCode 可选请求头、取消 hooks 和调用预算。UI 独立直连继续使用 `UI_DESIGN_MODEL_BASE_URL/API_KEY/NAME`，三项齐全才启用。直连不校验、不使用转发配置。
+主模型、UI 设计和材料识别直连只支持 OpenAI 兼容协议。将 `MODEL_PROVIDER`、`UI_DESIGN_MODEL_PROVIDER` 和 `MATERIAL_MODEL_PROVIDER` 设为 `openai` 或留空。`openai-compatible` 也会归一化为 `openai`。选用其他协议时，对应直连配置会报错。更换服务时，请同时核对 API 根地址、密钥和模型名。以示例配置为例，聊天请求会发到 `https://api.openai.com/v1/chat/completions`。
+
+UI 独立直连使用 `UI_DESIGN_MODEL_BASE_URL/API_KEY/NAME`，三项齐全才启用。直连保留 OpenCode 可选请求头、取消钩子和调用预算。直连不校验、不使用转发配置。
 
 ## 转发
 
@@ -23,7 +25,7 @@ MODEL_TRANSMIT_TOKEN=replace-with-service-token
 MODEL_TRANSMIT_TRUST_ENV=false
 ```
 
-只要求转发服务连接，不要求上游模型地址、密钥或名称。服务需提供 AG-UI `/model-info/run` 和 `/model-inference/run`，当前适配的服务合同为 OpenAI Chat Completions 原始消息/工具载荷。原生 Anthropic 和 OpenCode 专用路由由直连模式提供，不能假定转发服务支持。
+只要求转发服务连接，不要求上游模型地址、密钥或名称。服务需提供 AG-UI `/model-info/run` 和 `/model-inference/run`，当前适配的服务合同为 OpenAI Chat Completions 原始消息/工具载荷。OpenCode 专用路由仅用于直连模式。
 
 可选 `MODEL_TRANSMIT_SPAID` 随调用传递。转发是全局模式：需求、规划、代码生成、UI 设计和辅助模型调用全部使用这一套服务配置。没有 UI 独立转发服务，直连的 UI 独立配置在转发模式下不生效。
 
@@ -72,7 +74,7 @@ MODEL_TRANSMIT_TRUST_ENV=false
 
 新建应用材料识别（截图、文档、HTML、合并润色）与 UI 设计阶段参考截图识别/解析通过 `MATERIAL_MODEL_TRANSPORT` 切换，默认 `direct`，修改后重启后端生效，不自动探测或回退：
 
-- `MATERIAL_MODEL_TRANSPORT=direct`（默认，公司外部）：继续走 OpenAI / Anthropic 原生 SDK 直连（`MATERIAL_MODEL_*` 或同连接 `MODEL_*`），UI 设计稿生成继续按 `image_url` 直接附带参考截图。
+- `MATERIAL_MODEL_TRANSPORT=direct`（默认，公司外部）：使用 OpenAI SDK 直连（`MATERIAL_MODEL_*` 或同连接 `MODEL_*`），UI 设计稿生成继续按 `image_url` 直接附带参考截图。
 - `MATERIAL_MODEL_TRANSPORT=subagent`（公司内部）：对接公司内部 `dev-subagent` 多模态网关：
   ```ini
   MATERIAL_MODEL_TRANSPORT=subagent

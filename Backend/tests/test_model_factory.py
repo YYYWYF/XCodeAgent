@@ -140,6 +140,23 @@ class ModelFactoryOverrideTests(unittest.TestCase):
         self.assertIsNone(self.model_factory.call_args.kwargs["extra_body"])
         self.assertIsNone(self.model_factory.call_args.kwargs["callbacks"])
 
+    def test_unsupported_protocol_fails_before_constructing_clients(self) -> None:
+        """手动构造配置也不能绕过直连协议检查。"""
+        with self.assertRaisesRegex(ValueError, "MODEL_PROVIDER"):
+            create_chat_model(replace(self.settings, model_provider="anthropic"))
+        self.sync_factory.assert_not_called()
+        self.async_factory.assert_not_called()
+
+    def test_agent_requires_explicit_model(self) -> None:
+        """未传模型或只传名称时不允许框架自行选择协议。"""
+        from app.agents.execution_control import create_deep_agent
+
+        with patch("app.agents.execution_control._create_deep_agent") as factory:
+            for options in ({}, {"model": None}, {"model": "test-model"}):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "模型实例"):
+                    create_deep_agent(**options)
+            factory.assert_not_called()
+
     def test_missing_api_key_still_fails_before_constructing_clients(self) -> None:
         """增加 override 后仍保留原有缺失凭据校验，不创建无效客户端。"""
 
@@ -152,11 +169,16 @@ class ModelFactoryOverrideTests(unittest.TestCase):
     def test_telemetry_callback_registration_is_independent_of_output_log(self):
         """原有开关分别启用 Usage 和输出日志，不改变模型流式配置。"""
         from app.observability.model_usage_callback import BuildModelUsageCallback
-        for enabled in (True, False):
-            for output_log in (True, False):
-                with patch("app.observability.telemetry.enabled", return_value=enabled):
-                    create_chat_model(replace(self.settings, model_output_log_enabled=output_log))
-                callbacks = self.model_factory.call_args.kwargs["callbacks"] or []
-                self.assertEqual(sum(isinstance(item, BuildModelUsageCallback) for item in callbacks), int(enabled))
-                self.assertEqual(self.handler_factory.return_value in callbacks, output_log)
-                self.assertTrue(self.model_factory.call_args.kwargs["streaming"])
+        with patch("app.agents.direct_model_observation.ObservedChatOpenAI") as observed:
+            for enabled in (True, False):
+                # 埋点打开时必须使用带观测的 OpenAI 类，关闭时使用标准类。
+                factory = observed if enabled else self.model_factory
+                for output_log in (True, False):
+                    factory.reset_mock()
+                    with patch("app.observability.telemetry.enabled", return_value=enabled):
+                        create_chat_model(replace(self.settings, model_output_log_enabled=output_log))
+                    factory.assert_called_once()
+                    callbacks = factory.call_args.kwargs["callbacks"] or []
+                    self.assertEqual(sum(isinstance(item, BuildModelUsageCallback) for item in callbacks), int(enabled))
+                    self.assertEqual(self.handler_factory.return_value in callbacks, output_log)
+                    self.assertTrue(factory.call_args.kwargs["streaming"])

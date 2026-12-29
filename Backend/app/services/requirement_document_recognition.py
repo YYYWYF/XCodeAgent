@@ -15,9 +15,7 @@ from time import monotonic
 from typing import Annotated, Any, Awaitable, Callable, Literal, TypeVar
 from uuid import uuid4
 
-import anthropic
 import httpx
-import httpx2
 import openai
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -65,7 +63,7 @@ _LOCATOR = re.compile(r"(段落|表格|行|列)\s*(\d{1,8})(?!\d)")
 _SOURCE_RECORD = re.compile(r"(?m)^(?:\[表格 \d+\]\[行 \d+\]\[列 \d+\]|\[(?:行|段落) \d+\])")
 _RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 _VQA_SUFFIXES = {".pdf": "pdf", ".docx": "docx", ".pptx": "pptx"}
-_CONNECTION_ERRORS = (httpx.TransportError, httpx2.TransportError, openai.APIConnectionError, anthropic.APIConnectionError)
+_CONNECTION_ERRORS = (httpx.TransportError, openai.APIConnectionError)
 _LogText = Annotated[str, Field(min_length=1, max_length=2000)]
 _T = TypeVar("_T")
 _U = TypeVar("_U")
@@ -268,66 +266,6 @@ class _TextCollector:
         return "".join(self.parts)
 
 
-async def _stream_anthropic(
-    settings: Settings, entry: ParsedMaterial | _RecognitionInput, session_id: str, timing: _StreamTiming | None = None,
-) -> str:
-    """通过 Anthropic 原生 SDK 流式请求纯文本 JSON，不挂载工具。"""
-    timing = timing if timing is not None else _StreamTiming()
-    headers = dict(settings.model_custom_headers)
-    if settings.model_opencode_go_headers_enabled:
-        headers.update({"User-Agent": "devagentstudio/0.1", "x-opencode-session": session_id})
-    timeout = anthropic.Timeout(settings.material_model_timeout_seconds, connect=10.0)
-    transport_options = {}
-    if not settings.model_trust_env:
-        transport_options["transport"] = httpx2.AsyncHTTPTransport(trust_env=False)
-    collector = _TextCollector()
-    async with anthropic.DefaultAsyncHttpxClient(
-        timeout=timeout, trust_env=settings.model_trust_env, follow_redirects=False, **transport_options,
-    ) as http:
-        client = anthropic.AsyncAnthropic(
-            base_url=settings.model_base_url, api_key=settings.model_api_key, max_retries=0,
-            default_headers={"anthropic-version": settings.anthropic_api_version, **headers},
-            http_client=http, timeout=timeout,
-        )
-        extra = thinking_disabled_kwargs()
-        stream_kwargs = {"extra_body": extra} if extra else {}
-        async with client.messages.stream(
-            model=settings.model_api_name, max_tokens=_output_max_tokens(settings), system=_prompt(entry),
-            messages=[{"role": "user", "content": f"材料名称：{entry.name}\n\n{entry.content}"}],
-            **stream_kwargs,
-        ) as stream:
-            timing.connected = monotonic()
-            finished = False
-            async for event in stream:
-                block = getattr(event, "content_block", None) if event.type == "content_block_start" else (
-                    event.delta if event.type == "content_block_delta" else None
-                )
-                kind = getattr(block, "type", None)
-                is_reasoning = kind in {"thinking", "thinking_delta", "redacted_thinking", "signature_delta"}
-                timing.observe_event(reasoning=is_reasoning)
-                if kind in {"thinking", "thinking_delta"}:
-                    thinking_piece = getattr(block, "thinking", None)
-                    if isinstance(thinking_piece, str) and thinking_piece:
-                        await emit_material_live_chunk("thinking", thinking_piece)
-                text = getattr(block, "text", None) if kind in {"text", "text_delta"} else None
-                if isinstance(text, str) and text:
-                    timing.receive(text)
-                    collector.append(text)
-                    await emit_material_live_chunk("output", text)
-                if event.type == "message_stop":
-                    finished = True
-            if not finished:
-                raise _IncompleteStreamError()
-            message = await stream.get_final_message()
-            if message.stop_reason == "max_tokens":
-                raise _ModelOutputLimit("材料识别结果超出模型输出预算。")
-            if message.stop_reason == "refusal":
-                raise DocumentRecognitionError("材料模型拒绝了本次请求，请核对材料或更换材料模型。")
-            if message.stop_reason not in {"end_turn", "stop_sequence"}:
-                raise DocumentRecognitionError("材料模型未正常完成本次识别，请检查模型配置后重试。")
-    return collector.text()
-
-
 async def _stream_openai(
     settings: Settings, entry: ParsedMaterial | _RecognitionInput, session_id: str, timing: _StreamTiming | None = None,
 ) -> str:
@@ -429,8 +367,6 @@ async def _stream_text(
     """按当前材料模型提供方分派，传输细节不暴露给 AG-UI 编排。"""
     if getattr(settings, "material_model_transport", "direct") == "subagent":
         return await _stream_langchain(settings, entry, session_id, timing)
-    if settings.model_provider == "anthropic":
-        return await _stream_anthropic(settings, entry, session_id, timing)
     return await _stream_openai(settings, entry, session_id, timing)
 
 
@@ -486,10 +422,10 @@ def _failure(error: Exception, timing: _StreamTiming) -> tuple[str, bool, str]:
             return "first_text_timeout", True, "材料识别服务未及时返回正文，请稍后重试。"
         return "text_idle_timeout", True, "材料识别正文长时间未更新，请稍后重试。"
     causes = (error, error.__cause__)
-    if any(isinstance(item, (httpx.ConnectTimeout, httpx2.ConnectTimeout, httpx.PoolTimeout, httpx2.PoolTimeout))
+    if any(isinstance(item, (httpx.ConnectTimeout, httpx.PoolTimeout))
            for item in causes):
         return "connect_timeout", True, "连接材料识别服务超时，请检查网络后重试。"
-    if isinstance(error, (httpx.TimeoutException, httpx2.TimeoutException, openai.APITimeoutError, anthropic.APITimeoutError)):
+    if isinstance(error, (httpx.TimeoutException, openai.APITimeoutError)):
         return "read_timeout", True, "材料识别服务响应超时，请稍后重试。"
     if isinstance(error, (*_CONNECTION_ERRORS, _IncompleteStreamError)):
         if timing.connected is not None or isinstance(error, _IncompleteStreamError):

@@ -36,7 +36,6 @@ class Settings:
     model_output_log_enabled: bool = False
     model_timeout_seconds: float = 120.0
     model_max_retries: int = 2
-    anthropic_api_version: str = "2023-06-01"
     model_custom_headers: dict[str, str] = field(default_factory=dict)
     # OpenCode Go 请求元数据默认关闭；开启后按当前会话发送 session 和客户端身份。
     model_opencode_go_headers_enabled: bool = False
@@ -159,9 +158,9 @@ class Settings:
         provider = self.ui_design_model_provider or self.model_provider
         if provider == "openai-compatible":
             provider = "openai"
-        if provider not in ("openai", "anthropic"):
+        if provider != "openai":
             raise RuntimeError(
-                "Only UI_DESIGN_MODEL_PROVIDER=openai or anthropic is supported."
+                "Only OpenAI-compatible models are supported. Set UI_DESIGN_MODEL_PROVIDER=openai."
             )
         return dataclasses.replace(
             self,
@@ -214,8 +213,8 @@ class Settings:
         provider = self.material_model_provider or self.model_provider
         if provider == "openai-compatible":
             provider = "openai"
-        if provider not in {"openai", "anthropic"}:
-            raise ValueError("MATERIAL_MODEL_PROVIDER 必须为 openai 或 anthropic。")
+        if provider != "openai":
+            raise ValueError("MATERIAL_MODEL_PROVIDER 仅支持 OpenAI 兼容协议，请设置为 openai。")
         same_connection = (
             self.model_transport == "direct"
             and base_url == self.model_base_url.strip().rstrip("/")
@@ -255,8 +254,8 @@ class Settings:
         )
         if model_provider == "openai-compatible":
             model_provider = "openai"
-        if model_provider not in ("openai", "anthropic"):
-            raise RuntimeError("Only MODEL_PROVIDER=openai or anthropic is supported.")
+        if model_provider != "openai":
+            raise RuntimeError("Only OpenAI-compatible models are supported. Set MODEL_PROVIDER=openai.")
         custom_headers_raw = os.getenv("MODEL_CUSTOM_HEADERS", "")
         custom_headers = _parse_custom_headers(custom_headers_raw)
         default_max_tokens = int(os.getenv("AGENT_MAX_TOKENS", "32768"))
@@ -285,7 +284,6 @@ class Settings:
             ),
             model_timeout_seconds=float(os.getenv("MODEL_TIMEOUT_SECONDS", "120.0")),
             model_max_retries=int(os.getenv("MODEL_MAX_RETRIES", "2")),
-            anthropic_api_version=os.getenv("ANTHROPIC_API_VERSION", "2023-06-01"),
             model_custom_headers=custom_headers,
             model_opencode_go_headers_enabled=_env_bool(
                 "MODEL_OPENCODE_GO_HEADERS_ENABLED", default=False

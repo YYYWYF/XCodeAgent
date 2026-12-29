@@ -91,7 +91,7 @@ def model_metrics(row):
            and (fields.get("raw_effective_chunk_count") or 0) > 1
            and (fields.get("reasoning_tokens") == 0 or fields.get("requested_thinking_mode") == "disabled")
            and fields.get("raw_reasoning_chunk_count") == 0
-           and fields.get("finish_reason") in {"stop", "tool_calls", "tool_use", "end_turn"} else None)
+           and fields.get("finish_reason") in {"stop", "tool_calls"} else None)
     duration, transport_end = row["data"].get("duration_ms"), fields.get("transport_end_ms")
     return {
         "Callback TTFT": pair[1] if pair else None,

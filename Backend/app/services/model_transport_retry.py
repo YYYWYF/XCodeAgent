@@ -1,6 +1,6 @@
 """模型传输层错误的有界重试。
 
-OpenAI/Anthropic SDK 的 max_retries 只覆盖请求建立阶段（连接失败、超时、5xx、429）。
+OpenAI SDK 的 max_retries 只覆盖请求建立阶段（连接失败、超时、5xx、429）。
 流式读取中途断连（httpx.RemoteProtocolError: incomplete chunked read 等）发生在响应建立
 之后，SDK 不会重试，异常直接穿透到 Graph 节点导致整个 workflow 失败。模型服务与中间网关
 在长流式输出下偶发断连属于可恢复的传输抖动，这里在调用层做有界重试兜底。

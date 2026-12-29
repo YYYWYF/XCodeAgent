@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import anthropic
 import httpx
 import openai
 
@@ -39,26 +38,6 @@ class _StreamBase:
     async def __aexit__(self, *_args):
         """退出模拟响应流，不访问网络资源。"""
         return None
-
-
-class _AnthropicStream(_StreamBase):
-    """模拟 Anthropic 正文增量和最终结束原因。"""
-
-    def __init__(self, stop_reason="end_turn"):
-        """保存测试结束原因。"""
-        self.stop_reason = stop_reason
-
-    @property
-    def text_stream(self):
-        """交付自然需求正文。"""
-        async def values():
-            """返回合成正文。"""
-            yield _POLISHED
-        return values()
-
-    async def get_final_message(self):
-        """返回只含结束原因的最终消息。"""
-        return SimpleNamespace(stop_reason=self.stop_reason)
 
 
 class _OpenAIStream(_StreamBase):
@@ -182,21 +161,11 @@ class RequirementMaterialMergeTests(unittest.IsolatedAsyncioTestCase):
         stream.assert_awaited_once()
         retry.assert_not_awaited()
 
-    async def test_native_sdks_use_material_read_timeout_and_check_terminal_state(self) -> None:
-        """两种原生 SDK 都使用材料读取预算，并拒绝长度截断的正文。"""
+    async def test_openai_uses_material_read_timeout_and_checks_terminal_state(self) -> None:
+        """OpenAI SDK 使用材料读取预算，并拒绝长度截断的正文。"""
         settings = replace(
             self.settings, material_model_timeout_seconds=12.5, material_model_total_timeout_seconds=34.5,
         )
-        anthropic_stream = _AnthropicStream()
-        anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_kwargs: anthropic_stream))
-        with patch("app.services.requirement_material_merge.anthropic.Timeout", wraps=anthropic.Timeout) as timeout, \
-             patch("app.services.requirement_material_merge.anthropic.AsyncAnthropic", return_value=anthropic_client):
-            text = await _stream_merge_text(
-                replace(settings, model_provider="anthropic"), "content", "anthropic-test",
-            )
-        timeout.assert_called_once_with(12.5, connect=8.0)
-        self.assertEqual(text, _POLISHED)
-
         openai_stream = _OpenAIStream()
         openai_client = SimpleNamespace(chat=SimpleNamespace(
             completions=SimpleNamespace(create=AsyncMock(return_value=openai_stream)),
@@ -207,14 +176,10 @@ class RequirementMaterialMergeTests(unittest.IsolatedAsyncioTestCase):
         timeout.assert_called_once_with(12.5, connect=8.0)
         self.assertEqual(text, _POLISHED)
 
-        truncated_client = SimpleNamespace(messages=SimpleNamespace(
-            stream=lambda **_kwargs: _AnthropicStream(stop_reason="max_tokens"),
-        ))
-        with patch("app.services.requirement_material_merge.anthropic.AsyncAnthropic", return_value=truncated_client), \
+        openai_client.chat.completions.create.return_value = _OpenAIStream(finish_reason="length")
+        with patch("app.services.requirement_material_merge.openai.AsyncOpenAI", return_value=openai_client), \
              self.assertRaisesRegex(RequirementMaterialMergeError, "输出预算"):
-            await _stream_merge_text(
-                replace(settings, model_provider="anthropic"), "content", "anthropic-length",
-            )
+            await _stream_merge_text(settings, "content", "openai-length")
 
     async def test_merge_uses_complete_ag_ui_lifecycle(self) -> None:
         """合并动作沿材料端点返回标准开始、自然正文和结束事件。"""

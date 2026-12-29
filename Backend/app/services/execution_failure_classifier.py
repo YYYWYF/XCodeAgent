@@ -102,11 +102,7 @@ def classify_execution_failure(
     status = _http_status(exc)
     module_name = type(exc).__module__.lower()
     class_name = type(exc).__name__
-    is_model_exception = (
-        module_name.startswith("openai")
-        or module_name.startswith("anthropic")
-        or "model" in module_name
-    )
+    is_model_exception = module_name.startswith("openai") or "model" in module_name
     is_network_exception = class_name in _NETWORK_ERROR_NAMES or module_name.startswith(
         "httpx"
     )
@@ -177,8 +173,6 @@ def _provider_from_exception(exc: BaseException, module_name: str) -> str | None
         return provider.strip()[:128]
     if module_name.startswith("openai"):
         return "openai"
-    if module_name.startswith("anthropic"):
-        return "anthropic"
     return None
 
 

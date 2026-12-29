@@ -489,7 +489,7 @@ async def _generate_design(context, settings, policy, root, data, fingerprints, 
         max_tokens_override=policy.model_max_tokens,
         max_retries_override=policy.model_max_retries,
         timeout_seconds_override=policy.request_timeout,
-        extra_model_kwargs={"thinking": {"type": "disabled"}},
+        extra_model_kwargs={"thinking": {"type": "disabled"}, "reasoning_effort": "none"},
     )
     feedback = data.pop("validationFeedback", "")
     attempts = 4

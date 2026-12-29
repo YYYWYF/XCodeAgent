@@ -230,8 +230,8 @@ class PrdRetryStrategyTest(TestCase):
         self.assertEqual(self.model.stream.call_count, 5)
         self.assertNotIn("功能目录", read_prd(self.root / "drafts").text)
 
-    def test_section_replace_accepts_anthropic_content_block_list(self):
-        """Anthropic 返回含 thinking 与 text 块列表时，章节重建必须正常提取正文而非报错。"""
+    def test_section_replace_accepts_mixed_content_block_list(self):
+        """模型返回含 thinking 与 text 块列表时，章节重建必须正常提取正文而非报错。"""
         from langchain_core.messages import AIMessage
         from app.agents.main.prd_retry import _replace_section, section_range
 

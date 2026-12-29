@@ -115,7 +115,7 @@ class ExecutionFailureClassifierTests(unittest.TestCase):
             ('{"api_key":"key-secret"}', "key-secret"),
             ("{'token': 'token-secret'}", "token-secret"),
             ('{"access_token":"access-secret"}', "access-secret"),
-            ("{'x-api-key': 'anthropic-secret'}", "anthropic-secret"),
+            ("{'x-api-key': 'gateway-secret'}", "gateway-secret"),
         )
 
         for message, secret in cases:

@@ -308,13 +308,13 @@ class ChangeSetTests(unittest.TestCase):
             schemaVersion=1, baseSha256=application_planning_sha256(document),
             operations=[{"op": "replace", "path": "/接口 greeting_contract", "expectedBefore": "基线说明", "value": "新说明"}],
         )
-        for transport, provider in (("direct", "openai"), ("direct", "anthropic"), ("transmit", "openai")):
-            with self.subTest(transport=transport, provider=provider):
+        for transport in ("direct", "transmit"):
+            with self.subTest(transport=transport):
                 model = Mock()
                 model.with_structured_output.return_value.invoke.return_value = {
                     "raw": AIMessage(content=""), "parsed": batch, "parsing_error": None,
                 }
-                settings = Settings(model_transport=transport, model_provider=provider)
+                settings = Settings(model_transport=transport)
                 with (
                     patch("app.agents.main.technical_plan_revision.create_chat_model", return_value=model) as create,
                     patch("app.agents.main.technical_plan_revision.Settings.from_env", return_value=settings),
@@ -322,7 +322,7 @@ class ChangeSetTests(unittest.TestCase):
                 ):
                     result = plan_technical_plan_changeset({}, document, "改说明")
                 self.assertEqual(result, batch.bind_request("改说明"))
-                kwargs = {"thinking": {"type": "disabled"}} if transport == "direct" and provider == "openai" else {}
+                kwargs = {"thinking": {"type": "disabled"}} if transport == "direct" else {}
                 create.assert_called_once_with(settings, extra_model_kwargs=kwargs)
                 options = {"method": "function_calling"} if transport == "direct" else {}
                 model.with_structured_output.assert_called_once_with(MarkdownRevisionBatch, include_raw=True, **options)
