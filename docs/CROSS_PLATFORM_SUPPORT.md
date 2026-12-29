@@ -77,10 +77,12 @@ the normal electron-builder signing path and should receive Windows signing cred
 
 The Electron main process shows the update window, waits for the existing Python backend startup
 promise, then uses `@ag-ui/client` to call `/app-update/run` at the actual Python backend address
-(including the dynamically assigned port in packaged apps). It submits only the running version
-from `app.getVersion()` in `forwardedProps.appUpdate: { action: "check", currentVersion }`.
+(including the dynamically assigned port in packaged apps). It submits the running version
+from `app.getVersion()` in `forwardedProps.appUpdate: { action: "check", currentVersion }`
+on Windows/macOS (omitting `platform` so both old and new backends default to `windows`), and adds
+`platform: "linux"` on Linux/UOS.
 Python reads its existing `Settings.template_engine_base_url` and calls Java
-`{base}/v1/app-updates/check`. Success and failure both use the standard AG-UI lifecycle with
+`{base}/v1/app-updates/check` (forwarding `platform` only when supplied). Success and failure both use the standard AG-UI lifecycle with
 custom event `app-update` and snapshot key `appUpdate`. No model or workspace workflow is started.
 
 `DEVAGENTSTUDIO_TEMPLATE_ENGINE_BASE_URL` in the Python backend `.env` is the sole Java address
@@ -91,10 +93,15 @@ Restart the backend/app after changing the setting; rebuilding
 the frontend is unnecessary. Electron never reads or exposes the `.env` contents and has no separate
 Java update URL or build-time Java address injection.
 
-The Java response supplies the CDN URL for the target version directory. The client reads
-`latest.yml` on Windows or `latest-mac.yml` on macOS directly from that directory.
+The Java response supplies the CDN URL for the target version directory (from `appDownloadUrl`
+on Windows/macOS and `appDownloadUrlUOS` on Linux/UOS). Windows/macOS clients read
+`latest.yml` or `latest-mac.yml` directly from that directory.
 The manifest version must exactly match `latestAppVersion`. A target can be higher or lower
-than the current version. The user confirms the switch after the download completes.
+than the current version. On Windows/macOS, the user confirms the switch after the download completes.
+On Linux/UOS, the client reads `latest-linux.yml` from the returned version directory, verifies the
+version and `.deb` artifact metadata, and displays the exact `.deb` CDN link in the update dialog
+without auto-downloading or auto-installing; clicking the link opens it in the system browser via
+the controlled `app-update:open-download-url` IPC (`shell.openExternal`).
 Keep generated SHA-512, size and filenames intact. Windows uses NSIS EXE; macOS auto-update uses
 ZIP while DMG remains available for initial installation. The ZIP filenames must distinguish
 `arm64` and `x64`; when publishing both architectures, combine their `files` entries into the same

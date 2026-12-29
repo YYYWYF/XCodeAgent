@@ -1,9 +1,10 @@
-import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, ipcMain, net, shell, type IpcMainInvokeEvent } from 'electron'
 import path from 'node:path'
 import icon from '../../../resources/icon.png?asset'
 import { PRODUCT_DISPLAY_NAME } from '../branding'
 import { AppUpdateCoordinator } from './coordinator'
 import { checkAppRelease } from './checkRelease'
+import { resolveLinuxDebDownloadUrl } from './linuxManifest'
 import { createUpdaterDriver } from './updaterDriver'
 
 let activeWindow: BrowserWindow | null = null
@@ -11,6 +12,7 @@ let activeCoordinator: AppUpdateCoordinator | undefined
 const channels = [
   'app-update:state',
   'app-update:install',
+  'app-update:open-download-url',
   'app-update:continue',
   'app-update:quit'
 ]
@@ -36,7 +38,7 @@ export async function runStartupUpdate(
 ): Promise<boolean> {
   const window = new BrowserWindow({
     width: 480,
-    height: 300,
+    height: process.platform === 'linux' ? 360 : 300,
     resizable: false,
     maximizable: false,
     show: false,
@@ -54,14 +56,22 @@ export async function runStartupUpdate(
   activeWindow = window
   let backendBaseUrl = ''
   let startupFailure: unknown
+  // 仅 Linux/UOS 传递 platform='linux'；Windows/macOS 省略以完全保持原请求形态与双向兼容。
+  const requestPlatform = process.platform === 'linux' ? 'linux' : undefined
   const coordinator = new AppUpdateCoordinator({
     currentVersion: app.getVersion(),
     isPackaged: app.isPackaged,
+    platform: process.platform,
     prepare: async () => {
       backendBaseUrl = await prepareBackend()
     },
-    check: (signal) => checkAppRelease(backendBaseUrl, app.getVersion(), signal),
+    check: (signal) => checkAppRelease(backendBaseUrl, app.getVersion(), signal, requestPlatform),
     createDriver: createUpdaterDriver,
+    resolveManualDownloadUrl: (versionDirUrl, expectedVersion, signal) =>
+      resolveLinuxDebDownloadUrl(versionDirUrl, expectedVersion, signal, (input, init) =>
+        net.fetch(input, init)
+      ),
+    openExternal: (url) => shell.openExternal(url),
     prepareInstall,
     publish: (state) => {
       if (state.phase === 'error') console.warn('启动更新未完成：', state.message)
@@ -83,11 +93,15 @@ export async function runStartupUpdate(
     authorize(event)
     await coordinator.install()
   })
-  ipcMain.handle(channels[2], (event) => {
+  ipcMain.handle(channels[2], async (event) => {
+    authorize(event)
+    await coordinator.openDownloadUrl()
+  })
+  ipcMain.handle(channels[3], (event) => {
     authorize(event)
     coordinator.continueDevelopment()
   })
-  ipcMain.handle(channels[3], (event) => {
+  ipcMain.handle(channels[4], (event) => {
     authorize(event)
     coordinator.quit()
   })

@@ -15,6 +15,10 @@ import {
   type ReleaseCheck
 } from '../src/main/appUpdate/coordinator'
 import { parseReleaseCheck, checkAppRelease } from '../src/main/appUpdate/checkRelease'
+import {
+  parseLinuxManifestDebFilename,
+  resolveLinuxDebDownloadUrl
+} from '../src/main/appUpdate/linuxManifest'
 import { assertUpdateFiles } from '../src/main/appUpdate/manifest'
 import { prepareCdn, createCdnServer, parseRange } from '../scripts/app-update-cdn.mjs'
 
@@ -321,5 +325,159 @@ test('本地 CDN 真实传输、空格文件名、摘要检查及文件白名单
     await assert.rejects(prepareCdn(directory), /SHA-512/)
   } finally {
     await fs.rm(directory, { force: true, recursive: true })
+  }
+})
+
+test('Linux 清单解析校验版本、架构与 deb 文件安全，并保留原查询参数', async () => {
+  const validSha512 = Buffer.alloc(64, 7).toString('base64')
+  const singleManifest = [
+    'version: 1.2.0',
+    'files:',
+    '  - url: devagentstudio-1.2.0-amd64.deb',
+    `    sha512: ${validSha512}`,
+    '    size: 102400'
+  ].join('\n')
+  assert.equal(
+    parseLinuxManifestDebFilename(singleManifest, '1.2.0', 'x64'),
+    'devagentstudio-1.2.0-amd64.deb'
+  )
+
+  const multiArchManifest = [
+    'version: 1.2.0',
+    'files:',
+    '  - url: devagentstudio-1.2.0-amd64.deb',
+    `    sha512: ${validSha512}`,
+    '    size: 102400',
+    '  - url: devagentstudio-1.2.0-arm64.deb',
+    `    sha512: ${validSha512}`,
+    '    size: 102401'
+  ].join('\n')
+  assert.equal(
+    parseLinuxManifestDebFilename(multiArchManifest, '1.2.0', 'arm64'),
+    'devagentstudio-1.2.0-arm64.deb'
+  )
+  assert.throws(() => parseLinuxManifestDebFilename(singleManifest, '1.2.1', 'x64'), /不一致/)
+  assert.throws(
+    () =>
+      parseLinuxManifestDebFilename(
+        `version: 1.2.0\nfiles:\n  - url: ../evil.deb\n    sha512: ${validSha512}\n    size: 10`,
+        '1.2.0',
+        'x64'
+      ),
+    /非法/
+  )
+  assert.throws(
+    () =>
+      parseLinuxManifestDebFilename(
+        `version: 1.2.0\nfiles:\n  - url: devagentstudio-1.2.0-amd64.deb\n    sha512: bad\n    size: 10`,
+        '1.2.0',
+        'x64'
+      ),
+    /摘要/
+  )
+
+  let fetchedUrl = ''
+  const resolved = await resolveLinuxDebDownloadUrl(
+    'https://cdn-uos.example.com/releases/1.2.0?token=uos%2B1#ignored',
+    '1.2.0',
+    new AbortController().signal,
+    async (input) => {
+      fetchedUrl = input
+      return new Response(singleManifest, { status: 200 })
+    },
+    'x64'
+  )
+  assert.equal(
+    fetchedUrl,
+    'https://cdn-uos.example.com/releases/1.2.0/latest-linux.yml?token=uos%2B1'
+  )
+  assert.equal(
+    resolved,
+    'https://cdn-uos.example.com/releases/1.2.0/devagentstudio-1.2.0-amd64.deb?token=uos%2B1'
+  )
+})
+
+test('Linux 协调器展示精确 deb 下载链接，不自动下载安装，支持受控外部打开与继续/退出', async () => {
+  const opened: string[] = []
+  let driverCreated = 0
+  const events: string[] = []
+  const coordinator = new AppUpdateCoordinator({
+    currentVersion: '1.0.0',
+    isPackaged: true,
+    platform: 'linux',
+    check: async () => ({
+      updateAvailable: true,
+      latestAppVersion: '1.2.0',
+      appDownloadUrl: 'https://cdn-uos.example.com/releases/1.2.0/'
+    }),
+    createDriver: () => {
+      driverCreated++
+      throw new Error('Linux 不应创建自动更新驱动')
+    },
+    resolveManualDownloadUrl: async (dirUrl, version) => {
+      assert.equal(dirUrl, 'https://cdn-uos.example.com/releases/1.2.0/')
+      assert.equal(version, '1.2.0')
+      return 'https://cdn-uos.example.com/releases/1.2.0/devagentstudio-1.2.0-amd64.deb'
+    },
+    openExternal: async (url) => {
+      opened.push(url)
+    },
+    publish: (state) => {
+      events.push(state.phase)
+    },
+    prepareInstall: async () => undefined,
+    timings: { notice: 1, check: 20, manifest: 20 }
+  })
+
+  await coordinator.start()
+  const snapshot = coordinator.snapshot()
+  assert.equal(snapshot.phase, 'manual-update-required')
+  assert.equal(snapshot.latestAppVersion, '1.2.0')
+  assert.equal(
+    snapshot.downloadUrl,
+    'https://cdn-uos.example.com/releases/1.2.0/devagentstudio-1.2.0-amd64.deb'
+  )
+  assert.equal(driverCreated, 0)
+
+  await coordinator.openDownloadUrl()
+  assert.deepEqual(opened, [
+    'https://cdn-uos.example.com/releases/1.2.0/devagentstudio-1.2.0-amd64.deb'
+  ])
+
+  coordinator.continueDevelopment()
+  assert.equal(await coordinator.result, true)
+  assert.ok(events.includes('manual-update-required'))
+})
+
+test('Linux 清单读取失败或超时时展示短暂提示并自动放行进入应用', async () => {
+  for (const resolver of [
+    async () => {
+      throw new Error('获取更新清单失败（HTTP 404）')
+    },
+    () => new Promise<string>(() => undefined)
+  ]) {
+    const events: string[] = []
+    const coordinator = new AppUpdateCoordinator({
+      currentVersion: '1.0.0',
+      isPackaged: true,
+      platform: 'linux',
+      check: async () => ({
+        updateAvailable: true,
+        latestAppVersion: '1.2.0',
+        appDownloadUrl: 'https://cdn-uos.example.com/releases/1.2.0/'
+      }),
+      createDriver: () => {
+        throw new Error('Linux 不应创建自动更新驱动')
+      },
+      resolveManualDownloadUrl: resolver,
+      publish: (state) => {
+        events.push(state.phase)
+      },
+      prepareInstall: async () => undefined,
+      timings: { notice: 1, check: 20, manifest: 20 }
+    })
+    await coordinator.start()
+    assert.equal(await coordinator.result, true)
+    assert.ok(events.includes('error'))
   }
 })

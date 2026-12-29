@@ -28,6 +28,8 @@ const appUpdate: AppUpdateApi = {
   },
   /** 请求安装已校验的更新，不接受下载地址参数。 */
   install: () => ipcRenderer.invoke('app-update:install'),
+  /** 通过系统默认浏览器打开已校验的手动更新链接，不接受渲染进程传入地址。 */
+  openDownloadUrl: () => ipcRenderer.invoke('app-update:open-download-url'),
   /** 源码模式继续进入登录，不执行安装。 */
   continueDevelopment: () => ipcRenderer.invoke('app-update:continue'),
   /** 退出整个应用且不安装更新。 */

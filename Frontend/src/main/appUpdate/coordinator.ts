@@ -16,9 +16,16 @@ type Timings = { check: number; manifest: number; idle: number; download: number
 type Options = {
   currentVersion: string
   isPackaged: boolean
+  platform?: NodeJS.Platform
   prepare?: () => Promise<void>
   check: (signal: AbortSignal) => Promise<ReleaseCheck>
   createDriver: (url: string) => UpdateDriver
+  resolveManualDownloadUrl?: (
+    versionDirUrl: string,
+    expectedVersion: string,
+    signal: AbortSignal
+  ) => Promise<string>
+  openExternal?: (url: string) => Promise<void>
   publish: (state: AppUpdateState) => void
   prepareInstall: () => Promise<void>
   timings?: Partial<Timings>
@@ -83,16 +90,28 @@ export class AppUpdateCoordinator {
       if (this.finished) return
       if (!release.updateAvailable) return this.finish(true)
       this.update({ latestAppVersion: release.latestAppVersion })
-      // Linux 的 .deb 没有自动安装路径，检测到新版时停留在需人工获取新版本的提示，
-      // 等待用户"继续"进入应用或"退出"。
-      if (process.platform === 'linux') {
+      if (!release.appDownloadUrl) throw new Error('更新地址缺失')
+      // Linux/UOS 的 .deb 不自动下载和安装：读取版本目录下的 latest-linux.yml 校验版本并解析
+      // 精确的 deb CDN 地址，展示给用户点击手动下载，等待用户选择“继续”或“退出”。
+      if ((this.options.platform ?? process.platform) === 'linux') {
+        if (!this.options.resolveManualDownloadUrl) throw new Error('未配置 Linux 更新清单解析器')
+        const downloadUrl = await this.deadline(
+          this.options.resolveManualDownloadUrl(
+            release.appDownloadUrl,
+            release.latestAppVersion,
+            this.cancellation.signal
+          ),
+          this.timings.manifest,
+          '更新清单读取超时'
+        )
+        if (this.finished) return
         this.update({
           phase: 'manual-update-required',
-          message: 'UOS版本不支持自动更新，请联系孙博伟/80303865, 张蓉蓉/80280239 获取新版本链接'
+          downloadUrl,
+          message: 'UOS 版本不支持自动更新，请点击下方链接手动下载新版安装包（.deb）后自行安装。'
         })
         return
       }
-      if (!release.appDownloadUrl) throw new Error('更新地址缺失')
       this.driver = this.options.createDriver(release.appDownloadUrl)
       const manifest = await this.deadline(
         this.driver.check(),
@@ -132,6 +151,18 @@ export class AppUpdateCoordinator {
     } catch (error) {
       this.fail(error)
     }
+  }
+
+  /** 使用主进程已校验的手动更新链接打开系统浏览器触发下载。 */
+  async openDownloadUrl(): Promise<void> {
+    if (
+      this.finished ||
+      this.state.phase !== 'manual-update-required' ||
+      !this.state.downloadUrl ||
+      !this.options.openExternal
+    )
+      return
+    await this.options.openExternal(this.state.downloadUrl)
   }
 
   /** 源码运行不能替换 Electron 开发程序；Linux 人工更新提示也在此确认进入应用。 */

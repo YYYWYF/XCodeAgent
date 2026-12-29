@@ -54,7 +54,7 @@ function respond(
   response.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''))
 }
 
-test('SDK 通过 Python 动态地址调用独立 AG-UI，客户端不提交 Java 地址', async () => {
+test('SDK 通过 Python 动态地址调用独立 AG-UI，Windows 省略 platform 且 Linux 携带 platform', async () => {
   await withBackend(
     (payload, response) => {
       assert.deepEqual(payload.forwardedProps, {
@@ -68,6 +68,25 @@ test('SDK 通过 Python 动态地址调用独立 AG-UI，客户端不提交 Java
         latestAppVersion: '1.0.1',
         appDownloadUrl: 'http://cdn.example/'
       })
+    }
+  )
+
+  await withBackend(
+    (payload, response) => {
+      assert.deepEqual(payload.forwardedProps, {
+        appUpdate: { action: 'check', currentVersion: '1.0.0', platform: 'linux' }
+      })
+      respond(payload, response)
+    },
+    async (base) => {
+      assert.deepEqual(
+        await checkAppRelease(base, '1.0.0', new AbortController().signal, 'linux'),
+        {
+          updateAvailable: true,
+          latestAppVersion: '1.0.1',
+          appDownloadUrl: 'http://cdn.example/'
+        }
+      )
     }
   )
 })

@@ -31,11 +31,14 @@ export function parseReleaseCheck(value: unknown): ReleaseCheck {
   }
 }
 
+export type AppUpdatePlatform = 'windows' | 'linux'
+
 /** 通过隔离的 AG-UI Run 调用 Python，不读取 .env 或访问 Java 地址。 */
 export async function checkAppRelease(
   backendBaseUrl: string,
   currentVersion: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  platform?: AppUpdatePlatform
 ): Promise<ReleaseCheck> {
   if (signal.aborted) throw new Error('版本检测已取消')
   const agent = new HttpAgent({
@@ -50,9 +53,13 @@ export async function checkAppRelease(
     agent.abortRun()
   }
   signal.addEventListener('abort', cancel, { once: true })
+  // Windows/macOS 不传 platform 以完全兼容既有服务端；仅在显式指定平台（如 linux）时附加。
+  const appUpdate = platform
+    ? { action: 'check' as const, currentVersion, platform }
+    : { action: 'check' as const, currentVersion }
   try {
     await agent.runAgent(
-      { runId: randomUUID(), forwardedProps: { appUpdate: { action: 'check', currentVersion } } },
+      { runId: randomUUID(), forwardedProps: { appUpdate } },
       {
         onCustomEvent: ({ event }) => {
           if (event.name !== 'app-update') return

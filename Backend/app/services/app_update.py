@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -15,6 +16,7 @@ from app.services.template_engine_tls import build_template_engine_ssl_context
 
 APP_UPDATE_TIMEOUT_SECONDS = 5.0
 MAX_RESPONSE_BYTES = 64 * 1024
+AppUpdatePlatform = Literal["windows", "linux"]
 
 
 class AppUpdateRelease(BaseModel):
@@ -35,6 +37,7 @@ async def check_app_update(
     settings: Settings,
     current_version: str,
     *,
+    platform: AppUpdatePlatform | None = None,
     client_factory: Callable[..., httpx.AsyncClient] = httpx.AsyncClient,
 ) -> AppUpdateRelease:
     """从现有 Settings 获取模板服务地址，使用独立五秒预算检测更新。"""
@@ -57,6 +60,11 @@ async def check_app_update(
     async def request_release() -> AppUpdateRelease:
         """限量读取 Java JSON 响应，避免沿用模板生成的长超时和 ZIP 传输策略。"""
 
+        # 未传 platform 时保持原单字段报文，确保 Windows/macOS 与旧版 Java 服务完全兼容。
+        request_payload: dict[str, str] = {"currentVersion": current_version}
+        if platform is not None:
+            request_payload["platform"] = platform
+
         async with client_factory(
             timeout=httpx.Timeout(APP_UPDATE_TIMEOUT_SECONDS),
             trust_env=False,
@@ -65,7 +73,7 @@ async def check_app_update(
             async with client.stream(
                 "POST",
                 f"{base_url}/v1/app-updates/check",
-                json={"currentVersion": current_version},
+                json=request_payload,
                 headers={"Accept": "application/json"},
             ) as response:
                 if response.status_code != 200:

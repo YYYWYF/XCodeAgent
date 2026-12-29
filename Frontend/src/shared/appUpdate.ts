@@ -13,6 +13,7 @@ export type AppUpdateState = {
   phase: AppUpdatePhase
   currentVersion: string
   latestAppVersion?: string
+  downloadUrl?: string
   isPackaged: boolean
   percent: number
   transferred: number
@@ -24,6 +25,7 @@ export type AppUpdateApi = {
   getState: () => Promise<AppUpdateState>
   onStateChanged: (listener: (state: AppUpdateState) => void) => () => void
   install: () => Promise<void>
+  openDownloadUrl: () => Promise<void>
   continueDevelopment: () => Promise<void>
   quit: () => Promise<void>
 }

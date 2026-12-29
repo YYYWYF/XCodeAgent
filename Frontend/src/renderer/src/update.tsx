@@ -42,7 +42,9 @@ export function UpdateApp(): JSX.Element {
   }, [])
 
   /** 将用户动作交给受控 IPC，异常在原窗口展示而非产生未处理拒绝。 */
-  const act = async (action: 'install' | 'continueDevelopment' | 'quit'): Promise<void> => {
+  const act = async (
+    action: 'install' | 'openDownloadUrl' | 'continueDevelopment' | 'quit'
+  ): Promise<void> => {
     setActionError('')
     try {
       await window.devAgentStudio?.appUpdate[action]()
@@ -87,6 +89,20 @@ export function UpdateApp(): JSX.Element {
           <h1 id="manual-update-title">新版本需要人工更新</h1>
           <p>{state.message}</p>
           {state.latestAppVersion && <small>最新版本 {state.latestAppVersion}</small>}
+          {state.downloadUrl && (
+            <div className={cx('update-download-link-box')}>
+              <a
+                href={state.downloadUrl}
+                className={cx('update-download-link')}
+                onClick={(event) => {
+                  event.preventDefault()
+                  void act('openDownloadUrl')
+                }}
+              >
+                {state.downloadUrl}
+              </a>
+            </div>
+          )}
           <footer>
             <Button type="primary" onClick={() => void act('continueDevelopment')}>
               继续
@@ -94,7 +110,7 @@ export function UpdateApp(): JSX.Element {
             <Button onClick={() => void act('quit')}>退出</Button>
           </footer>
         </section>
-        ) : (
+      ) : (
         <section className={cx('update-status')} aria-live="polite">
           <h1>
             {failed

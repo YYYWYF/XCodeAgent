@@ -110,6 +110,31 @@
     margin-top: 12px;
   }
 }
+.@{class-prefix}-update-download-link-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: var(--update-soft);
+  border: 1px solid var(--update-border);
+  border-radius: 6px;
+}
+.@{class-prefix}-update-download-link {
+  display: inline-block;
+  color: var(--update-accent);
+  font-size: 12px;
+  line-height: 1.5;
+  text-decoration: underline;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  &:hover {
+    color: var(--update-accent);
+    opacity: 0.85;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--update-accent);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+}
 .@{class-prefix}-update-status {
   p {
     color: var(--update-secondary);

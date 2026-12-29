@@ -147,14 +147,52 @@ class AppUpdateTests(unittest.IsolatedAsyncioTestCase):
             result = next(event["value"] for event in events if event["type"] == "CUSTOM")
             self.assertEqual(result["status"], "failed" if failed else "completed")
             self.assertEqual(events[-1]["result"]["appUpdate"], result)
-            operation.assert_awaited_once_with(self.settings, "1.0.0")
+            operation.assert_awaited_once_with(self.settings, "1.0.0", platform=None)
             register.assert_not_called()
 
-    async def test_invalid_inputs_do_not_call_java(self) -> None:
-        """拒绝客户端注入服务地址、缺失字段及标量强制转换。"""
+    async def test_forwards_optional_platform_only_when_supplied(self) -> None:
+        """显式传入 linux/windows 时透传 platform；协议层同样正确转发给服务层。"""
 
-        for raw in [None, {}, {"action": "check", "currentVersion": 1},
-                    {"action": "check", "currentVersion": "1.0.0", "baseUrl": "http://attacker"}]:
+        for platform in ["linux", "windows"]:
+            seen_bodies: list[dict[str, object]] = []
+
+            def respond(request: httpx.Request) -> httpx.Response:
+                """记录发往 Java 的请求体并返回有效版本信息。"""
+
+                seen_bodies.append(json.loads(request.content))
+                return httpx.Response(200, json=self.release)
+
+            result = await check_app_update(
+                self.settings,
+                "1.0.0",
+                platform=platform,
+                client_factory=lambda **kw: httpx.AsyncClient(
+                    transport=httpx.MockTransport(respond), **kw
+                ),
+            )
+            self.assertEqual(result.model_dump(by_alias=True), self.release)
+            self.assertEqual(seen_bodies, [{"currentVersion": "1.0.0", "platform": platform}])
+
+            operation = AsyncMock(return_value=AppUpdateRelease.model_validate(self.release))
+            with patch("app.protocols.app_update.check_app_update", operation):
+                events = await self.read_events(
+                    {"action": "check", "currentVersion": "1.0.0", "platform": platform}
+                )
+            self.assertEqual(events[-1]["result"]["appUpdate"]["status"], "completed")
+            operation.assert_awaited_once_with(self.settings, "1.0.0", platform=platform)
+
+    async def test_invalid_inputs_do_not_call_java(self) -> None:
+        """拒绝客户端注入服务地址、缺失字段、非法 platform 及标量强制转换。"""
+
+        for raw in [
+            None,
+            {},
+            {"action": "check", "currentVersion": 1},
+            {"action": "check", "currentVersion": "1.0.0", "baseUrl": "http://attacker"},
+            {"action": "check", "currentVersion": "1.0.0", "platform": None},
+            {"action": "check", "currentVersion": "1.0.0", "platform": "win32"},
+            {"action": "check", "currentVersion": "1.0.0", "platform": 123},
+        ]:
             with patch("app.protocols.app_update.check_app_update", AsyncMock()) as operation:
                 events = await self.read_events(raw)
             self.assertEqual(events[-1]["type"], "RUN_FINISHED")
