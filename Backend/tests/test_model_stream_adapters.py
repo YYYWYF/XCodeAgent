@@ -354,7 +354,7 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
         actual = events[-1]["result"]["requirementMaterial"].get("evidence")
         self.assertEqual(actual["observations"], self.evidence["observations"])
         self.assertEqual(actual["recognition"]["pages"], self.evidence["recognition"]["pages"])
-        self.assertEqual(widths, [1536, 1024])
+        self.assertEqual(widths, [2048, 1024])
         self.assertTrue(any(event["type"] == "CUSTOM" and event["value"].get("progress", {}).get("stage") == "retrying"
                             for event in events))
 

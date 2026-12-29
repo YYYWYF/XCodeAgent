@@ -6,6 +6,7 @@ import type { MaterialLiveOutput } from '../../service/requirementMaterialLiveOu
 import type { RequirementFileDraft, RequirementImageDraft } from '../../typings'
 import { cx } from '../../utils'
 import MaterialLiveOutputDrawer from './MaterialLiveOutputDrawer'
+import { extractScreenshotDetails } from './screenshotEvidenceDetails'
 
 /** 为本地截图创建临时预览地址，切换文件或卸载时立即释放。 */
 function ImageThumbnail({ file }: { file: File }): ReactElement {
@@ -126,6 +127,7 @@ export function MaterialImageRow({ image, disabled, queued = false, progress, li
   const [expanded, setExpanded] = useRecognitionExpanded(image.status)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const evidence = image.evidence
+  const details = evidence ? extractScreenshotDetails(evidence.recognition) : undefined
   return <li className={cx('requirement-material-row')}>
     <div ref={toolbarRef} className={cx('requirement-material-toolbar')}>
       <ImageThumbnail file={image.file} />
@@ -153,6 +155,10 @@ export function MaterialImageRow({ image, disabled, queued = false, progress, li
       {evidence.pageName ? <p><strong>参考页面名：</strong>{evidence.pageName}</p> : null}
       <p><strong>识别到的内容：</strong>{evidence.observations}</p>
       {evidence.visualNotes ? <p><strong>视觉参考：</strong>{evidence.visualNotes}</p> : null}
+      {details?.visibleInformation.length ? <p><strong>可见信息项：</strong>{details.visibleInformation.join('、')}</p> : null}
+      {details?.visibleControls.length ? <p><strong>可见控件与操作：</strong>{details.visibleControls.join('、')}</p> : null}
+      {details?.entities.length ? <p><strong>业务对象：</strong>{details.entities.join('；')}</p> : null}
+      {details?.businessFlows.length ? <p><strong>业务流程：</strong>{details.businessFlows.join('；')}</p> : null}
       <MaterialResultBackToTop targetRef={toolbarRef} />
     </div> : null}
   </li>

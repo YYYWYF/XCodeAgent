@@ -2027,3 +2027,81 @@ test('PRD 文档与 HTML 原型合计上限 64 份，选文件截断提示、禁
     restoreDom()
   }
 })
+
+test('截图识别卡片展示 recognition 结构化明细，并在材料合并时透传 facts', async () => {
+  const originalCreate = URL.createObjectURL
+  const originalRevoke = URL.revokeObjectURL
+  Object.assign(URL, { createObjectURL: () => 'blob:rich-screenshot', revokeObjectURL: () => {} })
+  const mergedRequests: Array<Record<string, unknown>> = []
+  const services = installServices((props) => {
+    mergedRequests.push(props)
+    return { requirementMaterial: { status: 'completed', description: '整理后的完整需求描述' } }
+  })
+  const image: RequirementImageDraft = {
+    id: 'img-rich',
+    file: new File(['image'], '完整主图.jpg', { type: 'image/jpeg' }),
+    status: 'recognized',
+    evidence: {
+      pageName: '研发人员排期总表',
+      observations: '展示六张指标卡、筛选栏与甘特时间轴。',
+      visualNotes: '浅灰背景配白色卡片与彩色排期条。',
+      recognition: {
+        pages: [{
+          pageId: 'schedule_overview',
+          name: '研发人员排期总表',
+          path: '/schedule',
+          module_id: 'schedule',
+          description: '研发人员排期评审主视图',
+          visible_information: ['需求总数 43 项', '总工作量 2145 人天'],
+          visible_controls: ['自动顺排', '定位今天', '确认并回写']
+        }],
+        feature_modules: [{ id: 'schedule', name: '排期总览', description: '按人员与时间轴评审排期' }],
+        entities: [{
+          id: 'schedule_item',
+          name: '排期段',
+          fields: [{ label: '研发人员' }, { label: '工期' }]
+        }],
+        business_flows: [{
+          id: 'review_flow',
+          name: '排期回写流程',
+          steps: ['筛选冲突需求', '点击确认并回写']
+        }],
+        acceptance_criteria: ['支持按条线、部门、实施组筛选排期']
+      }
+    }
+  }
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => { root = create(<RequirementMaterialInputs value={[image]} description="初稿" />) })
+    const row = root.root.findByType(MaterialImageRow)
+    assert.ok(row.findAllByType(Button).some((button) => button.props.children === '收起结果'), '已识别截图挂载后默认展开结果')
+    const text = JSON.stringify(root.toJSON())
+    assert.match(text, /可见信息项：/)
+    assert.match(text, /需求总数 43 项、总工作量 2145 人天/)
+    assert.match(text, /可见控件与操作：/)
+    assert.match(text, /自动顺排、定位今天、确认并回写/)
+    assert.match(text, /业务对象：/)
+    assert.match(text, /排期段（研发人员、工期）/)
+    assert.match(text, /业务流程：/)
+    assert.match(text, /排期回写流程：筛选冲突需求 → 点击确认并回写/)
+
+    const mergeButton = root.root.findAllByType(Button).find((button) => button.props.children === '材料合并')!
+    await act(async () => mergeButton.props.onClick())
+    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(mergedRequests.length, 1)
+    const mergePayload = mergedRequests[0].requirementMaterialMerge as {
+      materials: Array<{ kind: string; facts?: string[] }>
+    }
+    assert.equal(mergePayload.materials[0].kind, 'image')
+    const facts = mergePayload.materials[0].facts ?? []
+    assert.ok(facts.includes('可见信息：需求总数 43 项'))
+    assert.ok(facts.includes('可见控件/操作：自动顺排'))
+    assert.ok(facts.includes('业务对象：排期段（研发人员、工期）'))
+    assert.ok(facts.includes('业务流程：排期回写流程：筛选冲突需求 → 点击确认并回写'))
+    assert.ok(facts.includes('可见行为/验收：支持按条线、部门、实施组筛选排期'))
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    Object.assign(URL, { createObjectURL: originalCreate, revokeObjectURL: originalRevoke })
+    services.restore()
+  }
+})

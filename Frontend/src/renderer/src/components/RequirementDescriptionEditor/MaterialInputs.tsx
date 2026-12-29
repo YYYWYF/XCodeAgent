@@ -26,6 +26,7 @@ import { MaterialFileRow, MaterialImageRow } from './MaterialEvidence'
 import MaterialLiveOutputDrawer from './MaterialLiveOutputDrawer'
 import MaterialUploadButton from './MaterialUploadButton'
 import ActionTooltip from './ActionTooltip'
+import { extractScreenshotMergeFacts } from './screenshotEvidenceDetails'
 import './MaterialInputs.less'
 
 type Props = {
@@ -164,10 +165,15 @@ export default function RequirementMaterialInputs({
         ...(facts.length ? { facts } : {})
       }
     }) ?? [] : []),
-    ...value.flatMap((image) => image.status === 'recognized' && image.evidence ? [{
-      name: image.file.name, kind: 'image' as const, observations: image.evidence.observations,
-      visualNotes: image.evidence.visualNotes
-    }] : [])
+    ...value.flatMap((image) => {
+      if (image.status !== 'recognized' || !image.evidence) return []
+      const facts = extractScreenshotMergeFacts(image.evidence.recognition)
+      return [{
+        name: image.file.name, kind: 'image' as const, observations: image.evidence.observations,
+        visualNotes: image.evidence.visualNotes,
+        ...(facts.length ? { facts } : {})
+      }]
+    })
   ]
 
   const fileUnitCount = countRequirementFileUnits(files)

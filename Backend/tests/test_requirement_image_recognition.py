@@ -226,6 +226,13 @@ class RequirementImageRecognitionTests(unittest.IsolatedAsyncioTestCase):
         with (patch("app.services.material_recognition._stream_text", new=model),
               patch("app.services.material_recognition.asyncio.sleep", new=AsyncMock())):
             evidence = await recognize_requirement_image(synthetic_request(1600, 3000), self.settings, on_retry=retry)
-        self.assertEqual(widths, [1536, 1024])
+        self.assertEqual(widths, [2048, 1024])
         retry.assert_awaited_once()
         self.assertEqual(evidence.visual_notes, "顶部阶段摘要，下方纵向内容。")
+
+    def test_system_prompt_requires_detailed_business_summary_without_preprocess_noise(self):
+        """识图提示词要求详尽输出可见区域/指标/控件，且禁止在摘要中提及内部预处理视图。"""
+        from app.services.material_recognition import _SYSTEM_PROMPT
+
+        self.assertIn("严禁在 observations、visualNotes 或业务字段中提及这些内部视图名称", _SYSTEM_PROMPT)
+        self.assertIn("每个统计指标卡及副指标/口径", _SYSTEM_PROMPT)
