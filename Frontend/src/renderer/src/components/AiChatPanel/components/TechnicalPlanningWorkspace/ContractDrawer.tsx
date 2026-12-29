@@ -16,6 +16,7 @@ import { TableReview } from './TableReview'
 import { useTableSql } from './useTableSql'
 import { TableDesignReview, TableDesignScope } from './TableDesignScope'
 import { EndpointInspector } from '../DocPanel/TechnicalPlanEndpointInspector'
+import { Za21ResponseNote } from './Za21ResponseNote'
 import './ContractDrawer.less'
 
 export type ContractGeneration = { previous?: PlanningContract['group']; feedback?: string }
@@ -430,7 +431,12 @@ export default function ContractDrawer({
         </div>
         {!!inferred.length && <Alert showIcon type="warning" message={`含 ${inferred.length} 个推断生成字段，开发阶段需落实来源或实现逻辑`}
           description={inferred.join('、')} />}
-        <EndpointInspector contract={current.group} endpoint={current.group.endpoints[0]} showAuthentication={false} />
+        <EndpointInspector
+          contract={current.group}
+          endpoint={current.group.endpoints[0]}
+          showAuthentication={false}
+          responseNote={frontendOnly ? null : <Za21ResponseNote />}
+        />
       </section> : configurationReadOnly ? null : <>
         {composing && onBindSource && <CompositionResources source={source} options={catalog} loading={catalogLoading}
           disabled={locked} onChange={next => {

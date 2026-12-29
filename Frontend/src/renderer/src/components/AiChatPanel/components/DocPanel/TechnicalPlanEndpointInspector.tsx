@@ -68,10 +68,11 @@ function SchemaTable({
 }
 
 /** 标题旁提供可悬停、聚焦或点击的说明入口，正文默认保持简洁。 */
-function SchemaHeading({ label, help }: { label: string; help?: string }): ReactElement {
+function SchemaHeading({ label, help, note }: { label: string; help?: string; note?: ReactNode }): ReactElement {
   return (
     <div className={cx('technical-plan-schema-heading')}>
       <strong>{label}</strong>
+      {note}
       {help ? (
         <Tooltip
           title={help}
@@ -112,21 +113,24 @@ function BodySchema({
   reference,
   contract,
   help,
+  note,
   isResponse = false
 }: {
   label: string
   reference: string
   contract: JsonRecord
   help?: string
+  note?: ReactNode
   isResponse?: boolean
 }): ReactElement {
   const schema = schemaFor(contract, reference)
+  const hasSchema = Object.keys(schema).length > 0
   return (
     <section className={cx('technical-plan-schema-card')} aria-label={label}>
-      <SchemaHeading label={label} help={help} />
+      <SchemaHeading label={label} help={help} note={reference && hasSchema ? note : null} />
       {!reference ? (
         <Text type="secondary">无{label}</Text>
-      ) : Object.keys(schema).length ? (
+      ) : hasSchema ? (
         <SchemaTable hideRequired={isResponse}>
           <SchemaTree
             name={reference}
@@ -148,12 +152,15 @@ export function EndpointInspector({
   contract,
   endpoint,
   overview,
+  responseNote,
   showAuthentication = true
 }: {
   contract: JsonRecord
   endpoint: JsonRecord
   /** 开发阶段的单接口详情可替换概述，字段解析和类型树与规划共用。 */
   overview?: ReactNode
+  /** 仅在调用方提供时为响应体标题补充说明，不改变契约字段。 */
+  responseNote?: ReactNode
   showAuthentication?: boolean
 }): ReactElement {
   const parameters = recordItems(endpoint.parameters)
@@ -231,6 +238,7 @@ export function EndpointInspector({
         label="响应体"
         reference={textValue(endpoint.response_schema_ref)}
         contract={contract}
+        note={responseNote}
         isResponse
       />
     </div>

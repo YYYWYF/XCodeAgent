@@ -139,6 +139,7 @@ export default function TechnicalPlanDocPanel({
         <ContractSection
           changeKinds={changeKinds}
           contracts={contracts}
+          frontendOnly={frontendOnly}
           hasBaseline={hasBaseline}
           onContractChange={(id) => {
             setSelectedContractId(id)

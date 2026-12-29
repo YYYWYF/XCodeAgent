@@ -21,6 +21,7 @@ import {
   type JsonRecord
 } from './TechnicalPlanDocPanelData'
 import { EndpointInspector } from './TechnicalPlanEndpointInspector'
+import { Za21ResponseNote } from '../TechnicalPlanningWorkspace/Za21ResponseNote'
 
 const { Text } = Typography
 
@@ -283,6 +284,7 @@ export function EntitiesSection({
 
 type ContractSectionProps = {
   contracts: JsonRecord[]
+  frontendOnly?: boolean
   selectedContract: JsonRecord
   selectedEndpoint: JsonRecord
   selectedContractId: string
@@ -295,6 +297,7 @@ type ContractSectionProps = {
 export function ContractSection({
   contracts,
   changeKinds,
+  frontendOnly,
   hasBaseline,
   selectedContract,
   selectedEndpoint,
@@ -448,7 +451,11 @@ export function ContractSection({
             </div>
           </div>
           {Object.keys(selectedEndpoint).length ? (
-            <EndpointInspector contract={selectedContract} endpoint={selectedEndpoint} />
+            <EndpointInspector
+              contract={selectedContract}
+              endpoint={selectedEndpoint}
+              responseNote={frontendOnly ? null : <Za21ResponseNote />}
+            />
           ) : null}
         </div>
       </div>
