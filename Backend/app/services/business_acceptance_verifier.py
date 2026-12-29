@@ -34,6 +34,7 @@ from app.services.business_acceptance_verifiers.common import MAX_FILES, read_ta
 
 
 Verifier = Callable[..., dict[str, Any]]
+MISSING_ROUTE_CHECK = "接口任务缺少当前正式契约检查。"
 
 BUSINESS_VERIFIER_REGISTRY: dict[str, Verifier] = {
     "frontend.api_contract": verify_api_contract_source,
@@ -82,7 +83,7 @@ class BusinessAcceptanceVerifier:
         for kind in sorted(required - {check.get("kind") for check in checks}):
             evidence.append({
                 "check_id": "", "kind": kind,
-                **verification_result("blocked", "接口任务缺少当前正式契约检查。"),
+                **verification_result("blocked", MISSING_ROUTE_CHECK),
             })
         for check in checks:
             if routes_only and check.get("kind") not in required:
@@ -203,9 +204,7 @@ class BusinessAcceptanceVerifier:
             }
         try:
             if kind in ROUTE_CHECKS.values():
-                sources = {(_pointer_contract_id(source["pointer"]), source["target_id"])
-                           for source in raw_sources if source["artifact"] == "api_contract"}
-                error = route_contract_error(check, _formal_items(formal_artifacts, "api_contracts"), sources)
+                error = check_route_contract(check, formal_artifacts)
                 if error:
                     return {**base, **verification_result("blocked", error)}
             if kind == "frontend.api_contract" and frontend_api_service_path is not None:
@@ -332,6 +331,13 @@ def _source_hash_errors(
     return errors
 
 
+def check_route_contract(check: dict, formal: dict) -> str:
+    """规划和开发使用同一组正式来源核对接口身份、路径和方法。"""
+    sources = {(_pointer_contract_id(source.get("pointer", "")), source.get("target_id"))
+               for source in check["sources"] if source.get("artifact") == "api_contract"}
+    return route_contract_error(check, _formal_items(formal, "api_contracts"), sources)
+
+
 def _runtime_check_contract_errors(check: dict[str, Any]) -> list[str]:
     """在执行边界再次阻断缺少结构化输入的业务检查。"""
 
@@ -340,10 +346,14 @@ def _runtime_check_contract_errors(check: dict[str, Any]) -> list[str]:
         errors.append("业务检查缺少 deliverable_id。")
     if not isinstance(check.get("sources"), list) or not check.get("sources"):
         errors.append("业务检查缺少正式 sources。")
+    elif not all(isinstance(source, dict) for source in check["sources"]):
+        errors.append("业务检查包含非法正式来源。")
     if not isinstance(check.get("expected"), dict):
         errors.append("业务检查缺少结构化 expected。")
     if not isinstance(check.get("target_paths"), list) or not check.get("target_paths"):
         errors.append("业务检查缺少 target_paths。")
+    elif len(check["target_paths"]) > MAX_FILES:
+        errors.append(f"业务检查目标文件超过 {MAX_FILES} 个，不能截断验收范围。")
     if check.get("required") is not True:
         errors.append("业务检查 required 必须为 true。")
     if check.get("verification_stage") != "build":

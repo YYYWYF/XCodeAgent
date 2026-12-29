@@ -571,7 +571,7 @@ def confirm_pending_build_task_plan(
             return ConfirmPromotionResult(status="stale_inputs", errors=(str(exc),))
 
         errors = _dag_gate_errors(pending, inputs) or pending_path_errors(
-            pending, inputs.workspace_snapshot, workspace_root(state),
+            pending, inputs.workspace_snapshot, workspace_root(state), inputs.project_plan,
         )
         if errors:
             return ConfirmPromotionResult(status="invalid_dag", errors=tuple(errors))

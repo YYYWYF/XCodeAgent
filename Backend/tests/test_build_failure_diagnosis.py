@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app.graph.subgraphs.build import run_build_scheduler
 from app.services.build_failure_diagnosis import recovery_flow, task_workspace_facts
@@ -20,25 +20,99 @@ TASK = {"id": "orders.ui", "unit_id": "page:orders", "owner": "frontend", "title
         "change_scope": [{"operation": "modify", "path": "frontend/src/Orders.tsx"}],
         "allowed_paths": ["frontend/src/Orders.tsx"]}
 FAILURE = {"task_id": "orders.ui", "owner": "frontend", "status": "failed",
-           "failure_category": "business_acceptance_blocked", "failure_reason": "缺少订单汇总前置依赖",
+           "failure_category": "business_acceptance_blocked", "failure_reason": "缺少订单汇总前置依赖 frontend/src/Orders.tsx",
            "business_acceptance_evidence": [{"status": "blocked", "evidence": "汇总任务未执行"}]}
 FAILURE["scheduler_decision"] = classify_task_result(FAILURE)
 
 
-def diagnosis(origin="task_plan", quote="必须使用订单汇总能力"):
+def diagnosis(origin="task_plan", quote="frontend/src/Orders.tsx"):
     """构造包含两处可核对引用的只读模型结论。"""
     return {"decision": "terminal_failure", "reason": "任务要求使用汇总能力，但未声明前置依赖。",
-            "diagnosis": {"origin": origin, "source_quote": quote, "failure_quote": "缺少订单汇总前置依赖"}}
+            "diagnosis": {"origin": origin, "source_quote": quote, "failure_quote": FAILURE["failure_reason"]}}
 
 
-def plan_for(response, *, failure=FAILURE, project=None, scope=PAGE, task=TASK):
+def plan_for(response, *, failure=FAILURE, project=None, scope=PAGE, task=TASK, workspace=None):
     """经真实修复计划归一化，不进行外部调用。"""
     return create_build_failure_repair_plan(tasks=[task], failed_results=[failure], project_plan=project,
-        diagnosis_scope=scope, repair_planner=lambda _: response)
+        diagnosis_scope=scope, workspace=workspace, repair_planner=lambda _: response)
 
 
 class BuildFailureDiagnosisTests(unittest.TestCase):
     """保持调度器的失败分类与确认边界。"""
+
+    def test_authorized_implementation_error_gets_bounded_reconsideration(self):
+        """前后端都不能用真实路径和真实报错证明文件未授权。"""
+        for owner, path in (("frontend", "frontend/src/pages/Orders/index.tsx"),
+                            ("backend", "backend/src/main/java/shop/OrdersController.java")):
+            with self.subTest(owner=owner), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                (root / path).parent.mkdir(parents=True)
+                (root / path).touch()
+                operation = {"operation": "modify", "path": path}
+                task = {**TASK, "owner": owner, "allowed_paths": [path], "target_files": [path],
+                        "change_scope": [operation]}
+                failure = {**FAILURE, "failure_category": "type_error", "failure_reason": f"{path} 类型错误",
+                           "business_acceptance_evidence": [], "scheduler_decision": {"action": "repair"}}
+                wrong = diagnosis(quote=path)
+                wrong["diagnosis"]["failure_quote"] = failure["failure_reason"]
+                planner = Mock(side_effect=[wrong, {"decision": "repair", "strategy": "修正变量类型",
+                                                     "repair_tasks": [{"change_scope": [operation]}]}])
+                plan = create_build_failure_repair_plan(tasks=[task], failed_results=[failure],
+                    repair_planner=planner, diagnosis_scope=PAGE, workspace=root)
+                self.assertEqual(planner.call_count, 2)
+                self.assertTrue(planner.call_args.args[0]["reconsider_repair"])
+                self.assertEqual(plan["decision"], "repair")
+                self.assertEqual(plan["tasks"][0]["allowed_paths"], [path])
+                self.assertFalse(plan["terminal_failures"])
+
+    def test_unproven_diagnosis_never_escalates_or_loops(self):
+        """未知证据、已有创建者或其他任务的错误不能触发重排，阻断验收不重试。"""
+        from app.services.artifact_regeneration_handoff import needs_task_regeneration
+
+        for action, count in (("terminal_failure", 1), ("repair", 2)):
+            failure = {**FAILURE, "scheduler_decision": {"action": action}}
+            planner = Mock(return_value={**diagnosis(), "failure_handling": "replan_build_dag"})
+            with TemporaryDirectory() as directory:
+                creator = {"id": "creator", "change_scope": [{"operation": "add", "path": TASK["allowed_paths"][0]}]}
+                plan = create_build_failure_repair_plan(tasks=[TASK, creator], failed_results=[failure],
+                    workspace=Path(directory).resolve(), diagnosis_scope=PAGE, repair_planner=planner)
+            self.assertEqual(planner.call_count, count)
+            saved = {"repair_task_plan": plan, "build_results": [failure]}
+            self.assertIsNone(recovery_flow(saved, [TASK]))
+            self.assertFalse(needs_task_regeneration(saved))
+            self.assertEqual(plan["reason"], failure["failure_reason"])
+        raw = {"decision": "terminal_failure", "failure_handling": "replan_build_dag"}
+        self.assertFalse(needs_task_regeneration({"repair_task_plan": plan_for(raw)}))
+
+    def test_skipped_acceptance_does_not_turn_implementation_defects_into_plan_errors(self):
+        """复现表单保存缺陷，关闭业务自检时仍只在原有授权内修复。"""
+        failure = {**FAILURE, "failure_category": "implementation_defect", "failure_reason": "日期格式转换错误",
+                   "business_acceptance_evidence": [{"status": "skipped"}]}
+        failure["scheduler_decision"] = classify_task_result(failure)
+        self.assertEqual(failure["scheduler_decision"]["action"], "repair")
+        plan = plan_for({"decision": "repair", "strategy": "保留表单日期类型"}, failure=failure)
+        self.assertEqual(plan["decision"], "repair")
+        self.assertEqual(plan["tasks"][0]["allowed_paths"], TASK["allowed_paths"])
+        for status in ("passed", "skipped"):
+            terminal = {**FAILURE, "business_acceptance_evidence": [{"status": status}]}
+            self.assertFalse(plan_for(diagnosis(), failure=terminal)["planner_inputs"])
+            mixed = {**FAILURE, "failure_reason": "其他校验失败",
+                     "acceptance_evidence": [{"status": status, "evidence": FAILURE["failure_reason"]}]}
+            with TemporaryDirectory() as directory:
+                plan = plan_for(diagnosis(), failure=mixed, workspace=Path(directory).resolve())
+            self.assertIsNone(recovery_flow({"repair_task_plan": plan, "build_results": [mixed]}, [TASK]))
+
+    def test_only_verified_source_change_can_trigger_regeneration(self):
+        """诊断文本提及哈希变化时，仍由正式验收的结构化事实决定是否重排。"""
+        from app.services.artifact_regeneration_handoff import needs_task_regeneration
+
+        evidence = {"status": "blocked", "evidence": "模型猜测哈希已变化"}
+        failure = {**FAILURE, "business_acceptance_evidence": [evidence]}
+        for changed in (False, True):
+            if changed:
+                evidence["facts"] = {"reason_code": "formal_source_changed"}
+            plan = plan_for({"decision": "terminal_failure"}, failure=failure)
+            self.assertEqual(needs_task_regeneration({"repair_task_plan": plan}), changed)
 
     def test_file_evidence_distinguishes_same_name_and_creator(self):
         """同名文件不是目标，截断的清单、越界路径和未来创建计划单独表达。"""
@@ -81,7 +155,12 @@ class BuildFailureDiagnosisTests(unittest.TestCase):
         self.assertIn(response["reason"], flow["failureReason"])
         unknown = plan_for(response, failure=failure)
         flow = recovery_flow({"repair_task_plan": unknown, "build_results": [failure]}, [TASK])
-        self.assertEqual(flow["failureSummary"], "当前计划无法满足开发要求，请重新生成任务。")
+        self.assertIsNone(flow)
+        # 模型截短引用也不能拿同前缀文件的报错证明原文件引发了失败。
+        other = {**failure, "failure_reason": f"未找到 {path}.backup"}
+        with TemporaryDirectory() as workspace:
+            unrelated = plan_for(response, failure=other, workspace=Path(workspace).resolve())
+        self.assertIsNone(recovery_flow({"repair_task_plan": unrelated, "build_results": [other]}, [TASK]))
 
     def test_blocked_build_diagnoses_and_persists_instead_of_executing_repair(self):
         """验收阻断也进入诊断，经过真实执行文件重读后仍能定位到生成任务。"""

@@ -105,8 +105,12 @@ def build_context(plan: dict, scope: dict) -> dict:
             formal_artifacts(plan)["technical_plan"],
         )
         write_confirmed_endpoint_designs(workspace, plan)
+        from app.workspace.technical_plan_documents import read_technical
+
+        # Build 与字段映射都读取同一份落盘契约，避免测试数据的缺省值被误判成接口变更。
+        canonical = read_technical(plan_path).plan
         context = resolve_target_build_context(
-            plan,
+            {**plan, "api_contracts": canonical["api_contracts"]},
             target_type=scope["type"],
             target_id=scope["targetId"],
             api_contract_id=scope.get("apiContractId"),
@@ -200,7 +204,10 @@ def write_confirmed_endpoint_designs(
                     "sourceType": source_field["sourceType"],
                     "sourceId": source_field["sourceId"],
                     "name": "测试来源",
-                    "details": {},
+                    "details": ({"schema": source_field["schema"], "table": source_field["table"]}
+                                if source_type == "database" else
+                                {"directoryId": source_field["directoryId"],
+                                 "operation": {"id": source_field["operationId"]}}),
                 }],
                 "implementationDescription": "实现当前 Endpoint。",
                 "basedOn": [{

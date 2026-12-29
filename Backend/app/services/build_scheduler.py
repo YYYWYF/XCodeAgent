@@ -36,6 +36,8 @@ REPAIRABLE_FAILURES = {
     "lint_failure",
     "plan_mismatch",
     "runtime_error",
+    # 开发 Agent 在最后一步只读核对中发现的实现缺陷，仍可在原授权内修复。
+    "implementation_defect",
     "acceptance_failed",
     "acceptance_verification_failed",
     "business_acceptance_failed",

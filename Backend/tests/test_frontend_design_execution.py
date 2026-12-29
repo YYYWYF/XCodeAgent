@@ -94,8 +94,11 @@ class FrontendDesignExecutionTests(unittest.TestCase):
         _write(self.root, DICTIONARY, "export const OTHER = 1;")
         check_shared_references(self.root, page, index)
         _write(self.root, DICTIONARY, "export const ORDER_STATUS = 1;")
-        with self.assertRaisesRegex(MissingSharedDependency, DICTIONARY):
-            check_shared_references(self.root, page, index)
+        for text in ("使用 `ORDER_STATUS`。", "使用ORDER_STATUS作为字典。", "引用 @/constants/orderStatus。"):
+            page["technical_decisions"] = text
+            with self.assertRaisesRegex(MissingSharedDependency, DICTIONARY):
+                check_shared_references(self.root, page, index)
+        page["technical_decisions"] = "使用ORDER_STATUS作为字典。"
         other = "frontend/src/constants/other.ts"
         _write(self.root, other, "export const ORDER_STATUS = 2;")
         index[other] = ["ORDER_STATUS"]

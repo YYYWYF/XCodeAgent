@@ -237,7 +237,7 @@ async def revise_pending_plan(state, action, settings, policy, *, generate_once=
         if revision.revision_type == "frontend_design_edit":
             break
         candidate = _apply_edits(plan, revision, editable, context, instruction=action["instruction"])
-        feedback = pending_path_errors(candidate, context.workspace_snapshot, workspace_root(state))
+        feedback = pending_path_errors(candidate, context.workspace_snapshot, workspace_root(state), context.project_plan)
         if not feedback:
             candidate.pop("draft_identity")
             break
@@ -282,8 +282,8 @@ async def revise_pending_plan(state, action, settings, policy, *, generate_once=
             fresh_context = _freeze_planning_context(state, fresh_base, design)
             if fresh_context.inputs.sequential_inputs().input_fingerprint() != fingerprint:
                 raise ValueError("新版任务的规划依据已变化，请刷新后重试。")
-        if errors := pending_path_errors(candidate, current.workspace_snapshot, workspace_root(state)):
-            raise ValueError("文件操作校验未通过，原草稿已保留：" + "；".join(errors))
+        if errors := pending_path_errors(candidate, current.workspace_snapshot, workspace_root(state), current.project_plan):
+            raise ValueError("任务执行条件校验未通过，原草稿已保留：" + "；".join(errors))
         provenance = candidate.pop("planning_provenance")
         write_pending_build_task_plan_atomic(state, candidate,
             owner_session_id=identity.owner_session_id, planning_run_id=planning_run_id,

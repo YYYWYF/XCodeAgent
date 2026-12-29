@@ -10,7 +10,8 @@ from typing import Any
 
 from app.services.build_repair_addition import validate_repair_addition
 from app.services.build_failure_diagnosis import (
-    diagnosis_only, diagnosis_sources, task_workspace_facts, validated_diagnosis,
+    diagnosis_only, diagnosis_sources, task_workspace_facts, unsupported_replan, validated_diagnosis,
+    verified_plan_conflicts,
 )
 from app.services.engineering_acceptance import compile_repair_engineering_acceptance
 from app.services.business_acceptance import compile_repair_business_acceptance
@@ -100,6 +101,9 @@ def create_build_failure_repair_plan(
             repair_input["workspace_snapshot"] = task_workspace_facts(
                 parent_task, tasks, repair_input["workspace_snapshot"], workspace,
             )
+            repair_input["diagnosis_sources"]["task_plan"]["verified_conflicts"] = verified_plan_conflicts(
+                repair_input, project_plan or {}, workspace,
+            )
         planner_inputs.append(repair_input)
         try:
             raw_plan = (
@@ -107,6 +111,9 @@ def create_build_failure_repair_plan(
                 if repair_planner
                 else _deterministic_repair_plan(repair_input)
             )
+            # 证据不足时只纠正一次规划判断，不扩大写入权限，不让只读诊断发起修复。
+            if diagnosis_scope and repair_planner and not read_only and unsupported_replan(raw_plan, repair_input):
+                raw_plan = repair_planner({**repair_input, "reconsider_repair": True})
         except Exception as exc:  # pragma: no cover - defensive runtime boundary
             raw_plan = {
                 "decision": "terminal_failure",
@@ -119,6 +126,9 @@ def create_build_failure_repair_plan(
         # 被阻断的验收只允许定位原因，模型不能把它升级成写代码或申请新权限。
         if read_only and (not isinstance(raw_plan, dict) or raw_plan.get("decision") != "terminal_failure"):
             raw_plan = {"decision": "terminal_failure", "reason": result.get("failure_reason")}
+        if diagnosis_scope and unsupported_replan(raw_plan, repair_input):
+            raw_plan = {"decision": "terminal_failure", "reason": result.get("failure_reason"),
+                        "failure_handling": "stop_build"}
         normalized = normalize_repair_plan(
             repair_input=repair_input,
             raw_plan=raw_plan,
@@ -274,7 +284,9 @@ def normalize_repair_plan(
         "decision": decision,
         "strategy": str(plan.get("strategy") or ""),
         "boundaries": _repair_boundaries(parent_task, plan.get("boundaries")),
-        "failure_handling": str(plan.get("failure_handling") or ""),
+        # 只有平台核对正式来源发生变化时才能触发工作流重新规划。
+        "failure_handling": ("stop_build" if plan.get("failure_handling") == "replan_build_dag"
+                             else str(plan.get("failure_handling") or "")),
         "reason": str(plan.get("reason") or ""),
         "raw_plan": plan,
         "repair_input_ref": {
@@ -967,10 +979,7 @@ def _formal_source_changed(result: dict[str, Any]) -> bool:
     return any(
         isinstance(item, dict)
         and item.get("status") == "blocked"
-        and (
-            _dict_value(item.get("facts")).get("reason_code") == "formal_source_changed"
-            or "哈希已变化" in str(item.get("evidence") or "")
-        )
+        and _dict_value(item.get("facts")).get("reason_code") == "formal_source_changed"
         for item in evidence
     )
 

@@ -7,6 +7,7 @@ from typing import Any
 
 from app.services.frontend_design_contracts import design_source_path
 from app.services.planning_issues import ValidationIssue
+from app.services.task_execution_preflight import execution_issues
 from app.services.unit_generation_contracts import UnitGenerationContext
 
 
@@ -145,12 +146,13 @@ class PlanningPaths:
         return tuple(issues)
 
 
-def pending_path_errors(plan: Mapping, snapshot: Mapping, workspace: Path) -> list[str]:
+def pending_path_errors(plan: Mapping, snapshot: Mapping, workspace: Path, project: Mapping) -> list[str]:
     """修订发布与确认共用相同的作用域，不把其他范围或已完成任务重新当作创建计划。"""
     provenance = plan["planning_provenance"]
     keys = dict.fromkeys([*provenance["review_task_ids"], *provenance["new_task_ids"]])
     tasks = [plan["task_registry"][key] for key in keys]
-    return [issue.message for issue in PlanningPaths(snapshot, workspace).issues(tasks, assembled=True)]
+    issues = PlanningPaths(snapshot, workspace).issues(tasks, assembled=True) or execution_issues(tasks, project=project)
+    return [issue.message for issue in issues]
 
 
 class BackendModulePaths(PlanningPaths):
@@ -179,7 +181,7 @@ class BackendModulePaths(PlanningPaths):
                 if reason:
                     problems.append(self.problem(path, operation, reason, earlier))
         if not problems:
-            return ()
+            return execution_issues(tasks)
         first = problems[0]
         return (ValidationIssue(
             code="BACKEND_BATCH_PATH_MISMATCH", level="unit", category="generation",

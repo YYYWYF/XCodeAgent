@@ -99,6 +99,30 @@ def task_implementation_contract(
             "verification_policy": _OUTER_VERIFICATION_POLICY,
         }
 
+    stage, api_contract, endpoint_designs = module_execution_inputs(project_plan, task)
+    contract = {
+        "kind": "endpoint",
+        "language": {"java_version": "8"},
+        "verification_policy": _OUTER_VERIFICATION_POLICY,
+    }
+    if stage == "foundation":
+        return {**contract, "source_snapshots": _foundation_source_snapshots(endpoint_designs, workspace)}
+    contract["api_contract"] = api_contract
+    if stage == "controller":
+        contract["authorization_constraints"] = _endpoint_authorization_constraints(task)
+        runiu_ids = [design["endpointId"] for design in endpoint_designs if runiu_snapshot(design)]
+        if runiu_ids:
+            contract.update(runiu_result=runiu_response_envelope(), runiu_response_type=RUNIU_RESPONSE_JAVA_TYPE,
+                            runiu_endpoint_ids=runiu_ids)
+        return contract
+    return {
+        "api_contract": api_contract,
+        "api_design": business_api_design(endpoint_designs[0]),
+    }
+
+
+def module_execution_inputs(project_plan: dict, task: dict) -> tuple[str, dict, list[dict]]:
+    """规划和执行共同验证模块阶段、正式接口与设计绑定，骨架表结构仍在执行时读取。"""
     stage = task_execution_config(task).stage
     contract_ids, endpoint_ids, entity_ids = _task_scope_ids([task])
     api_contracts = _scoped_api_contracts(
@@ -116,27 +140,9 @@ def task_implementation_contract(
     }
     if not endpoint_ids or design_ids != endpoint_ids or len(endpoint_designs) != len(design_ids):
         raise ValueError("后端模块任务必须为每个范围内的 Endpoint 携带一个已确认 API 设计。")
-    contract = {
-        "kind": "endpoint",
-        "language": {"java_version": "8"},
-        "verification_policy": _OUTER_VERIFICATION_POLICY,
-    }
-    if stage == "foundation":
-        return {**contract, "source_snapshots": _foundation_source_snapshots(endpoint_designs, workspace)}
-    contract["api_contract"] = api_contracts[0]
-    if stage == "controller":
-        contract["authorization_constraints"] = _endpoint_authorization_constraints(task)
-        runiu_ids = [design["endpointId"] for design in endpoint_designs if runiu_snapshot(design)]
-        if runiu_ids:
-            contract.update(runiu_result=runiu_response_envelope(), runiu_response_type=RUNIU_RESPONSE_JAVA_TYPE,
-                            runiu_endpoint_ids=runiu_ids)
-        return contract
-    if len(endpoint_designs) != 1:
+    if stage == "business" and len(endpoint_designs) != 1:
         raise ValueError("后端业务任务必须且只能携带一个已确认 Endpoint API 设计。")
-    return {
-        "api_contract": api_contracts[0],
-        "api_design": business_api_design(endpoint_designs[0]),
-    }
+    return stage, api_contracts[0], endpoint_designs
 
 
 def _foundation_source_snapshots(endpoint_designs: list[dict[str, Any]], workspace: str | None) -> list[dict[str, Any]]:

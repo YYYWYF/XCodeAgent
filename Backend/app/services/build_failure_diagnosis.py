@@ -2,19 +2,27 @@
 
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
+import re
 from typing import Any
 
 from app.services.backend_module_paths import planned_file_exists
 from app.services.backend_module_scope import scope_endpoint_keys, task_endpoint_keys
 from app.services.execution_failure_classifier import sanitize_failure_diagnostic
 from app.services.retry_guidance import prepare_retry_guidance
+from app.services.task_execution_preflight import check_errors, target_errors
+
+
+def _failed_checks(result: dict) -> list[dict]:
+    """已通过或跳过的检查不能触发诊断，也不能被模型引用为失败证据。"""
+    return [item for key in ("business_acceptance_evidence", "acceptance_evidence")
+            for item in result.get(key) or []
+            if isinstance(item, dict) and item.get("status") in {"blocked", "failed"}]
 
 
 def diagnosis_only(result: dict) -> bool:
     """验收被阻断时允许只读诊断，保留调度器禁止直接修复的决定。"""
     return ((result.get("scheduler_decision") or {}).get("action") == "terminal_failure"
-            and result.get("status") == "failed"
-            and bool(result.get("business_acceptance_evidence") or result.get("acceptance_evidence")))
+            and result.get("status") == "failed" and bool(_failed_checks(result)))
 
 
 def diagnosis_sources(task: dict, tasks: list[dict], project: dict, scope: dict) -> dict:
@@ -82,13 +90,62 @@ def task_workspace_facts(task: dict, tasks: list[dict], snapshot: dict, workspac
     return {"file_operations": facts, "entrypoints": snapshot.get("entrypoints", [])}
 
 
-def _contains_quote(value: Any, quote: str) -> bool:
-    """只接受原文中的连续片段，不能引用 JSON 键名或模型编造的事实。"""
+def _evidence_texts(value: Any) -> Iterable[str]:
+    """逐条保留证据原文，不能引用 JSON 键名或拼接多个字段。"""
     if isinstance(value, dict):
-        return any(_contains_quote(item, quote) for item in value.values())
+        value = list(value.values())
     if isinstance(value, list):
-        return any(_contains_quote(item, quote) for item in value)
-    return isinstance(value, str) and quote in value
+        for item in value:
+            yield from _evidence_texts(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def verified_plan_conflicts(repair_input: dict, project: dict, workspace: Path | None) -> list[dict]:
+    """只列出能由平台复核的计划矛盾，不能从模型的失败分类反推任务有错。"""
+    task = repair_input["original_task"]
+    result = repair_input["failed_attempt"]
+    conflicts = []
+    for item in repair_input["workspace_snapshot"]["file_operations"]:
+        path = item["path"]
+        # 新增文件可能刚被本次执行写入。原来存在、已被改动或将由前置任务创建的文件也不能归责于计划。
+        if (item["operation"] == "modify" and item["exact_file_now"] is False
+                and item["exact_path_in_snapshot"] is not True and not item["planned_creators"]
+                and path not in (result.get("changed_files") or [])):
+            conflicts.append({"reason": f"要求修改 {path}，但文件不存在且无创建任务。", "references": [path]})
+    for reason in [*target_errors(task), *check_errors(task, project)]:
+        conflicts.append({"reason": reason, "references": [reason]})
+    design = task.get("frontend_design")
+    if workspace and design:
+        from app.services.frontend_design_reuse import MissingSharedDependency, check_shared_references
+
+        try:
+            # 失败后只认已实际导入并核过导出的模块，不能根据相似名称猜测缺失依赖。
+            check_shared_references(workspace, design, {})
+        except MissingSharedDependency as exc:
+            conflicts.append({"reason": str(exc), "references": [exc.symbol, exc.path]})
+        except (OSError, ValueError, RuntimeError):
+            pass  # 源码无法核验时保留原失败，不据此要求重新规划。
+    return conflicts
+
+
+def _matches_conflict(conflict: dict, diagnosis: dict, failure: list) -> bool:
+    """要求同一条确切路径、符号或校验错误同时支持来源和失败，排除相似名称。"""
+    source = diagnosis["source_quote"]
+    if source not in conflict["reason"]:
+        return False
+    quote = diagnosis["failure_quote"]
+    for ref in conflict["references"]:
+        if ref not in source or ref not in quote:
+            continue
+        # 在报错原文中检查引用边界，防止截短文件名或符号后碰巧命中另一条冲突。
+        pattern = re.compile(rf"(?<![\w$./-]){re.escape(ref)}(?![\w$./-])", re.ASCII)
+        for text in _evidence_texts(failure):
+            for match in re.finditer(re.escape(quote), text):
+                hit = pattern.search(text, match.start(), min(len(text), match.end() + 1))
+                if hit and hit.end() <= match.end():
+                    return True
+    return False
 
 
 def validated_diagnosis(plan: dict, repair_input: dict) -> dict | None:
@@ -101,16 +158,31 @@ def validated_diagnosis(plan: dict, repair_input: dict) -> dict | None:
         return None
     source = repair_input.get("diagnosis_sources", {}).get(origin)
     result = repair_input["failed_attempt"]
-    failure = [result.get(key) for key in ("failure_reason", "acceptance_evidence", "business_acceptance_evidence")]
+    failure = [result.get("failure_reason"), *_failed_checks(result)]
     for key, data in (("source_quote", source), ("failure_quote", failure)):
         quote = diagnosis.get(key)
-        if not isinstance(quote, str) or not 4 <= len(quote.strip()) <= 300 or not _contains_quote(data, quote):
+        if (not isinstance(quote, str) or not 4 <= len(quote.strip()) <= 300
+                or not any(quote in text for text in _evidence_texts(data))):
+            return None
+    if origin == "task_plan":
+        # 两段真实文字不一定存在因果关系。必须指向同一个程序核实的冲突。
+        if not any(_matches_conflict(item, diagnosis, failure) for item in source.get("verified_conflicts", [])):
             return None
     reason = sanitize_failure_diagnostic(ValueError(plan["reason"])) if isinstance(plan.get("reason"), str) else None
     if not reason:
         return None
     return {"origin": origin, "reason": reason, "source_quote": diagnosis["source_quote"],
             "failure_quote": diagnosis["failure_quote"]}
+
+
+def unsupported_replan(plan: dict, repair_input: dict) -> bool:
+    """只对明确要求重排但缺乏证据的结论发起纠正，保留正常修复及权限申请。"""
+    if not isinstance(plan, dict) or plan.get("decision") != "terminal_failure":
+        return False
+    diagnosis = plan.get("diagnosis")
+    replan = (isinstance(diagnosis, dict) and diagnosis.get("origin") == "task_plan"
+              or plan.get("failure_handling") == "replan_build_dag")
+    return replan and not validated_diagnosis(plan, repair_input)
 
 
 def _failure_summary(diagnosis: dict, planner_input: dict) -> str:

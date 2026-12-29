@@ -229,7 +229,7 @@ class PageDevelopmentTests(PageArtifactTests):
         self.save_tasks()
         self.save_build()
         self.record["progress"].update(build_summary={"status": "failed"}, build_results=[FAILURE],
-                                       repair_task_plan=plan_for(diagnosis(), task=task))
+                                       repair_task_plan=plan_for(diagnosis(), task=task, workspace=self.root.resolve()))
         write_build_execution_record({"workspace": str(self.root)}, self.record)
         flow = self.overview()["flow"]
         self.assertEqual((flow["stage"], flow["status"], flow["action"]),

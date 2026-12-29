@@ -17,6 +17,7 @@ from app.services.deterministic_unit_candidates import build_auth_guard_candidat
 from app.services.backend_auth_resource_candidate import build_backend_auth_resource_candidate
 from app.services.backend_module_batches import BatchPrefixes
 from app.services.backend_module_paths import PlanningPaths
+from app.services.task_execution_preflight import execution_issues
 from app.services.backend_authorization_resources import BACKEND_AUTH_UNIT
 from app.services.frozen_contract_store import FrozenContractStore
 from app.services.global_issue_attribution import GlobalRepairDecision, attribute_global_issues
@@ -226,7 +227,7 @@ async def plan_dag_sequential(
 
     def validate_candidate(context, tasks, reuse_facts):
         """新生成与中断恢复的任务共用结构检查和磁盘校验，错误回到当前单元重试。"""
-        return validate_unit_candidate(context, tasks, reuse_facts) or paths.issues(tasks)
+        return validate_unit_candidate(context, tasks, reuse_facts) or paths.issues(tasks) or execution_issues(tasks)
 
     if generate_once is None:
         batch_prefixes: BatchPrefixes = {}
@@ -412,10 +413,9 @@ async def plan_dag_sequential(
         except ScopeAssemblyError as exc:
             return _attribute(snapshot, frozen, exc.issues)
         await controller.apply(GlobalValidationStarted(at=now()))
-        issues = _compiled_issues(assembled) or paths.issues(
-            [assembled.assembled_plan["task_registry"][key] for key in assembled.review_task_ids],
-            assembled=True,
-        )
+        review = [assembled.assembled_plan["task_registry"][key] for key in assembled.review_task_ids]
+        issues = (_compiled_issues(assembled) or paths.issues(review, assembled=True)
+                  or execution_issues(review, project=frozen.project_plan))
         return _attribute(snapshot, frozen, issues, assembled)
 
     try:

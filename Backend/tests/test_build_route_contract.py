@@ -9,6 +9,7 @@ from unittest.mock import patch
 from app.graph.subgraphs.build import _verify_business_results
 from app.services.business_acceptance import compile_business_acceptance, compile_repair_business_acceptance
 from app.services.page_development_request import page_development_inputs
+from app.services.task_execution_preflight import execution_issues
 from tests.test_business_acceptance import _formal_context, _task
 
 
@@ -64,6 +65,48 @@ class BuildRouteContractTests(TestCase):
         with patch("app.graph.subgraphs.build.dag_business_self_check_enabled", return_value=enabled):
             return _verify_business_results(self.state, [task], [{"task_id": task["id"], "status": status}],
                                             workspace_root=str(self.root))[0]
+
+    def test_planning_rejects_the_same_invalid_route_before_code_generation(self):
+        """前端请求和后端控制器在发布计划前都用正式路由与实际验收范围核对。"""
+        for task in (self.frontend, self.backend):
+            with self.subTest(owner=task["owner"]):
+                project = {**self.state["project_plan"], "frontend_pages": []}
+                self.assertFalse(execution_issues([task], project=project))
+                invalid = deepcopy(task)
+                invalid["business_acceptance_checks"][0]["expected"]["endpoints"][0]["path"] = "/wrong"
+                issue, = execution_issues([invalid], project=project)
+                self.assertIn("方法或路径", issue.message)
+                self.assertEqual(issue.retry_unit_ids, (task["unit_id"],))
+                invalid["business_acceptance_checks"] = []
+                self.assertIn("缺少当前正式契约检查", execution_issues([invalid], project=project)[0].message)
+
+    def test_planning_checks_actual_module_input_and_acceptance_limit(self):
+        """路由正确也要保证开发时能取到对应设计，验收范围不能被静默截断。"""
+        from app.services.business_acceptance_verifiers.common import MAX_FILES
+
+        project = self.state["project_plan"]
+        task = deepcopy(self.backend)
+        task["unit_id"] = "backend:module:orders"
+        task["source_refs"] = {"backend_stage": "controller", "endpoint_ids": ["orders.list"],
+                               "target": {"api_contract_id": project["api_contracts"][0]["id"]}}
+        issue, = execution_issues([task], project=project)
+        self.assertIn("携带一个已确认 API 设计", issue.message)
+        task["business_acceptance_checks"][0]["target_paths"] = [
+            f"backend/src/main/java/Record{index}.java" for index in range(MAX_FILES + 1)
+        ]
+        issue, = execution_issues([task], project=project)
+        self.assertIn("不能截断验收范围", issue.message)
+
+    def test_planning_honors_frontend_boundary_and_backend_delivery_kind(self):
+        """禁止在前端任务中越权写基础文件，也不能让 Java 业务只交 XML。"""
+        frontend = deepcopy(self.frontend)
+        frontend["allowed_paths"] = []
+        self.assertIn("未获授权", execution_issues([frontend])[0].message)
+        backend = _task("backend.application_service", path="backend/src/main/resources/mapper/Orders.xml",
+                        owner="backend", unit_id="backend:module:orders", target_id="orders.list")
+        self.assertIn("Java 源文件", execution_issues([backend])[0].message)
+        backend["deliverables"][0]["kind"] = "backend.repository"
+        self.assertFalse(execution_issues([backend]))
 
     def test_missing_prefix_blocks_until_repaired(self):
         """复现前端有 /api，后端缺少前缀，修复任务必须重新核对。"""

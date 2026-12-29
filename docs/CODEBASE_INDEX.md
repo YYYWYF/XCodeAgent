@@ -217,6 +217,10 @@ API 开发概览由 `DevelopmentArtifactsPanel/EndpointArtifactOverview.tsx/.les
 
 页面任务是否需要重新生成由当前计划的实际输入决定：`page_development_files.py::page_plan_covers_current_input` 复用既有范围裁剪及 `task_covers_current_input`，读取当前正式合同，对本页真实执行任务逐项判断覆盖；不使用旧的 Lifecycle `changeReason` 或 checkpoint 推断。不可用的 Pending/Formal 只在 `/page-artifacts/run` 读取结果中投影 `planning/needs_regeneration`，不落盘新状态；已完成 Build 的单测及已结束流程保留原语义。前端将原因和重新生成按钮统一放入 `PageDevelopmentFlow` 当前步骤卡片，移除上方旧变更提示；Pending 的重新生成沿既有 `regenerate` 动作携带原草稿身份，仍由原写入器放弃草稿、生成新计划并等待确认。右侧不可用草稿只提供重新生成入口。回归：`tests.test_page_development`、`tests.test_task_input_freshness`、`pnpm test:page-development`。
 
+页面与接口的任务生成、草稿修改和确认通过 `services/task_execution_preflight.py` 复用开发时的文件授权、交付物、任务输入和正式路由检查。生成期间的问题按原单元反馈重试。前端设计的公共依赖由 `services/frontend_design_reuse.py` 依据实际导出与导入核对，符号可带或不带反引号。需要读取新代码、数据库或运行编译的检查留在开发阶段。回归见 `tests.test_build_route_contract`、`tests.test_frontend_design_execution`。
+
+生成任务的失败归因还要求平台核实计划冲突，且本次失败和引用的冲突对应同一路径、符号或校验错误。证据不足时，可修复任务由 `services/build_repair_planner.py` 在原授权内再判断一次，验收阻断保持只读。正式来源变化由验收证据中的结构化原因判定。
+
 页面和 API 的 Build 失败由 `services/build_failure_diagnosis.py` 校验 RepairPlanner 引用的失败证据及对应来源。验收阻断只做只读诊断。概览仅对当前执行仍失败的任务返回 `flow.failureOrigin`。错误卡默认显示 `flow.failureSummary` 短提示，`flow.failureReason` 保留完整诊断，供展开查看、复制和本次重新规划使用。当来源是 `task_plan` 时，`PageDevelopmentFlow` 在生成任务步骤提供重新生成，通过 `/workflow/run` 的 `pageDevelopment.action=redevelop` 和 `sourceRunId` 核验当前执行。诊断与补充要求仅供本次规划参考，新草稿仍需明确确认。`technical_plan` 和 `product_design` 只引导返回技术规划和产品设计，沿原流程修改并确认。回归见 `tests.test_build_failure_diagnosis`、`tests.test_page_development`、`pnpm test:page-development`。
 
 右侧会话与计划按左侧当前产物切换显示：`AiChatPanel` 直接用已有页面／API／实体／文档选择作为显示范围，`useAssistantTabs.ts` 只在 Renderer 内存中保留各产物的标签和选中项；切走隐藏整组，切回显示原组，不关闭会话或放弃计划。开发动作直接把返回的会话放回点击时的视图，不新增归属查找、业务校验或持久化状态；切回会话复用原标签选择行为。回归：`Frontend/tests/assistantTabs.test.tsx`、`pnpm test:page-development`。

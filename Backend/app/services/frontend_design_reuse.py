@@ -14,6 +14,15 @@ from app.workspace.frontend_design_documents import design_digest
 class MissingSharedDependency(ValueError):
     """缓存设计缺少真实公共依赖，需要重新生成而非重复接受同一设计。"""
 
+    def __init__(self, owner, symbol, path):
+        """保留真实符号和路径，供开发失败时核对同一条引用。"""
+        self.symbol = symbol
+        self.path = path
+        super().__init__(
+            f"{owner} 的技术决策引用了 {symbol}，但未声明公共模块 {path}。"
+            "请补充公共模块的文件、契约和公开接口，在依赖中填写模块 ID；原样使用的已有文件标为 reuse。"
+        )
+
 
 def reuse_shared_contract(previous, candidate):
     """模型重复描述只读依赖时，沿用原契约；不把模型的说明当作新授权。"""
@@ -34,7 +43,12 @@ def check_shared_references(root, record, index):
     """只核对设计明确点名、且有实际导出或源码引用支撑的公共依赖。"""
     from app.agents.frontend.task_packet import SHARED, _business_path
 
-    names = set(re.findall(r"`([\w$./@-]+)`", record["technical_decisions"]))
+    text = record["technical_decisions"]
+    names = set(re.findall(r"`([\w$./@-]+)`", text))
+    # 无反引号时只扩展到模块路径、驼峰符号和常量，避免把普通说明文字当成代码依赖。
+    for word in re.findall(r"(?<![\w$])(?:@/|frontend/src/)[\w$./-]+|[a-zA-Z_$][\w$]*", text, re.ASCII):
+        if word.startswith(("@/", "frontend/src/")) or re.search(r"[a-z][A-Z]|[A-Z]_[A-Z]", word):
+            names.add(word)
     if not names:
         return
     owned = {item["path"] for item in record["files"]}
@@ -76,10 +90,7 @@ def check_shared_references(root, record, index):
     for symbol, paths in candidates.items():
         matches = paths & imported or paths
         if len(matches) == 1:
-            raise MissingSharedDependency(
-                f"{record['id']} 的技术决策引用了 {symbol}，但未声明公共模块 {next(iter(matches))}。"
-                "请补充公共模块的文件、契约和公开接口，在依赖中填写模块 ID；原样使用的已有文件标为 reuse。"
-            )
+            raise MissingSharedDependency(record["id"], symbol, next(iter(matches)))
 
 
 def bind_source_proofs(root, slices, registry):
