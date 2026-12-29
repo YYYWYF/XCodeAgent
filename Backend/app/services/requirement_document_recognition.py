@@ -202,6 +202,7 @@ def _prompt(entry: ParsedMaterial | _RecognitionInput) -> str:
             "observations 必须明确包含关键规则、例外以及具体交互触发链（写清“触发元素 + 触发方式如单击/双击/悬停/快捷键，以及对应目标界面反馈如展开右侧抽屉/弹出编辑弹窗/联动高亮/状态变更”），"
             "不得泛化省略具体触发控件；visualNotes 保留关键视觉与交互线索。"
             "只返回紧凑 JSON，中文概述和事实优先；只列选中的证据，事实和推断的 text、source 从输入原样复制。"
+            "按输入已有分段结果直接合并去重并立即输出紧凑 JSON，无需逐条反复推演、重新解读原文或冗长复核。"
             "避免在不同字段反复复述；JSON 的 UTF-8 大小控制在约 10 KB："
             '{"observations":"...","visualNotes":"...","issues":[],"facts":[{"text":"...","source":"行 1"}],'
             '"inferences":[],"questions":[]}。'
@@ -504,8 +505,18 @@ def _failure(error: Exception, timing: _StreamTiming) -> tuple[str, bool, str]:
 async def _read_attempt(
     settings: Settings, request: ParsedMaterial | _RecognitionInput, session_id: str, timing: _StreamTiming,
 ) -> str:
-    """从请求发出开始计首段正文时限；流的元数据、分析和心跳不续期。"""
-    budget = min(settings.material_file_first_text_timeout_seconds, settings.material_model_timeout_seconds)
+    """从请求发出开始计首段正文时限；流的元数据、分析和心跳不续期。
+
+    汇总请求需要综合多个分段结果，推理模型思考耗时通常高于单段抽取；
+    为汇总提供 1.5 倍首段正文宽限（不超过单次读取上限），仍保持明确有界超时。
+    """
+    is_summary = isinstance(request, _RecognitionInput) and request.phase == "summary"
+    first_text_budget = (
+        settings.material_file_first_text_timeout_seconds * 1.5
+        if is_summary
+        else settings.material_file_first_text_timeout_seconds
+    )
+    budget = min(first_text_budget, settings.material_model_timeout_seconds)
     timing.text_idle_seconds = min(settings.material_file_text_idle_timeout_seconds, settings.material_model_timeout_seconds)
     deadline = timing.text_deadline = asyncio.timeout(budget)
     try:
@@ -775,17 +786,32 @@ class _EntryRecognition:
         return results
 
     async def summarize(self, notes: list[str]) -> _RecognitionResult:
-        """各层独立小组低并发汇总，下一层仍按原文顺序读取上一层的有界结果。"""
+        """各层独立小组低并发汇总；3 段及以上汇总遇首段超时或输出超限时自动二分归约。"""
         async def retry(reason: str) -> None:
             """只补试当前汇总请求，不重跑分段识别。"""
             await self.report("summary_retrying", reason=reason)
 
-        async def merge(group: list[str], part: int) -> _RecognitionResult:
-            """汇总一组并验证所有证据来自该组。"""
+        async def merge(group: list[str], part: int, *, allow_split: bool = True) -> _RecognitionResult:
+            """汇总一组并验证所有证据来自该组；多段小组过慢或超限时二分归约一次。"""
             request = _RecognitionInput(self.entry.name, self.entry.kind, "[" + ",".join(group) + "]", "summary")
-            result = await _recognize_part(self.settings, request, self.session_id, retry, part=part)
-            _check_summary_evidence(result, group)
-            return result
+            can_split = allow_split and len(group) > 2
+            try:
+                result = await _recognize_part(
+                    self.settings, request, self.session_id, retry, part=part, allow_slow_split=can_split,
+                )
+                _check_summary_evidence(result, group)
+                return result
+            except (_ModelOutputLimit, _SlowFirstText) as error:
+                if not can_split:
+                    raise
+                await self.report(
+                    "summary_retrying",
+                    reason="first_text_timeout" if isinstance(error, _SlowFirstText) else "",
+                )
+                midpoint = (len(group) + 1) // 2
+                halves = [group[:midpoint], group[midpoint:]]
+                reduced = await _map_in_order(halves, reduce_group)
+                return await merge(reduced, part, allow_split=False)
 
         async def reduce_group(group: list[str], part: int) -> str:
             """中间层的单元素原样晋级，其余小组压缩后才能进入下一层。"""

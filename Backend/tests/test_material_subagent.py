@@ -811,6 +811,81 @@ class MaterialSubagentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final_result["status"], "completed")
         self.assertNotIn("liveOutput", final_result)
 
+    async def test_summary_prompt_budget_and_binary_split_on_first_text_timeout(self) -> None:
+        """汇总提示词抑制冗长推演，汇总首段正文预算放宽至 1.5x（上限读取超时），3 段超时自动二分归约。"""
+        from app.services.requirement_document_parser import ParsedMaterial
+        from app.services.requirement_document_recognition import (
+            _EntryRecognition,
+            _RecognitionInput,
+            _StreamTiming,
+            _TextDeadlineExceeded,
+            _prompt,
+            _read_attempt,
+        )
+
+        settings = _subagent_settings(
+            material_file_first_text_timeout_seconds=180.0,
+            material_model_timeout_seconds=300.0,
+        )
+        summary_req = _RecognitionInput("排期.html", "html", "[{}]", "summary")
+        fragment_req = _RecognitionInput("排期.html", "html", "[行 1] 内容", "fragment")
+        self.assertIn("直接合并去重并立即输出紧凑 JSON", _prompt(summary_req))
+
+        # 验证汇总首段正文预算为 270s（180 * 1.5 <= 300），片段仍保持 180s。
+        observed_budgets: list[float] = []
+        real_timeout = asyncio.timeout
+
+        def spy_timeout(delay):
+            observed_budgets.append(delay)
+            return real_timeout(delay)
+
+        with patch("app.services.requirement_document_recognition.asyncio.timeout", side_effect=spy_timeout), \
+             patch("app.services.requirement_document_recognition._stream_text", new=AsyncMock(return_value=_valid_doc_result_json())):
+            await _read_attempt(settings, fragment_req, "s1", _StreamTiming())
+            await _read_attempt(settings, summary_req, "s2", _StreamTiming())
+        self.assertEqual(observed_budgets, [180.0, 270.0])
+
+        # 验证 3 段汇总首次连接后遇首段正文超时，自动拆成 2 段归约再与第 3 段合并完成。
+        entry = ParsedMaterial(
+            material_id="a" * 64, name="排期.html", kind="html", content="[行 1] 内容",
+            raw=b"<main/>", media_type="text/html", relative_path="inputs/materials/x/排期.html",
+        )
+        notes = [
+            json.dumps({
+                "observations": f"第 {idx} 段摘要",
+                "visualNotes": "",
+                "issues": [],
+                "facts": [{"text": f"规则 {idx}", "source": f"行 {idx}"}],
+                "inferences": [],
+                "questions": [],
+            }, ensure_ascii=False, separators=(",", ":"))
+            for idx in (1, 2, 3)
+        ]
+        summary_group_sizes: list[int] = []
+
+        async def fake_stream(active_settings, req, session_id, timing):
+            timing.connected = 1.0
+            items = json.loads(req.content)
+            summary_group_sizes.append(len(items))
+            if len(items) == 3:
+                raise _TextDeadlineExceeded()
+            first_fact = items[0]["facts"][0]
+            return json.dumps({
+                "observations": " + ".join(item["observations"] for item in items),
+                "visualNotes": "",
+                "issues": [],
+                "facts": [first_fact],
+                "inferences": [],
+                "questions": [],
+            }, ensure_ascii=False)
+
+        run = _EntryRecognition(entry, settings, None, 0, 1)
+        with patch("app.services.requirement_document_recognition._stream_text", side_effect=fake_stream):
+            merged = await run.summarize(notes)
+        self.assertEqual(summary_group_sizes, [3, 2, 2])
+        self.assertIn("第 1 段摘要", merged.observations)
+        self.assertIn("第 3 段摘要", merged.observations)
+
 
 if __name__ == "__main__":
     unittest.main()
