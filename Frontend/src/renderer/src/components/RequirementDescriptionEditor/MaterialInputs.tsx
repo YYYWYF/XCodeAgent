@@ -40,7 +40,7 @@ type Props = {
   children?: (uploadActions: ReactNode, materialContent: ReactNode) => ReactNode
 }
 
-/** 两行内说明当前任务与排队规则，按需展开完整文案，不改变材料或识别任务。 */
+/** 默认单行省略说明当前任务与排队规则，按需展开完整文案，不改变材料或识别任务。 */
 function MaterialRecognitionRules({ recognizing, queuedCount }: { recognizing: boolean; queuedCount: number }): ReactElement {
   const [expanded, setExpanded] = useState(false)
   const current = recognizing ? `当前正在识别${queuedCount ? `，另有 ${queuedCount} 份材料等待` : ''}。` : ''
@@ -53,7 +53,7 @@ function MaterialRecognitionRules({ recognizing, queuedCount }: { recognizing: b
     <InfoCircleOutlined aria-hidden="true" />
     <Typography.Paragraph key={expanded ? 'expanded' : 'collapsed'}
       className={cx('requirement-material-rules-text')}
-      ellipsis={expanded ? false : { rows: 2, expandable: true, symbol: '展开', onExpand: () => setExpanded(true) }}>
+      ellipsis={expanded ? false : { rows: 1, expandable: true, symbol: '展开', onExpand: () => setExpanded(true) }}>
       {rules}
       {expanded ? <button className={cx('requirement-material-rules-collapse')} type="button"
         aria-label="收起识别规则" aria-expanded="true" onClick={() => setExpanded(false)}>收起</button> : null}

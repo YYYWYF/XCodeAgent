@@ -1463,7 +1463,7 @@ test('PRD或HTML识别中加入两张截图和另一份文件，只在当前请�
   }
 })
 
-test('识别规则默认最多两行，末尾展开收起仅改变说明并保留双向排队规则', async () => {
+test('识别规则默认最多一行，末尾展开收起仅改变说明并保留双向排队规则', async () => {
   const restoreDom = installRendererDom()
   const draft: RequirementFileDraft = {
     id: 'rule-file', file: { name: '需求.md' } as File, kind: 'document', status: 'pending'
@@ -1472,7 +1472,7 @@ test('识别规则默认最多两行，末尾展开收起仅改变说明并保�
   try {
     await act(async () => { root = create(<RequirementMaterialInputs files={[draft]} />) })
     const paragraph = root.root.findByType(Typography.Paragraph)
-    assert.equal(paragraph.props.ellipsis.rows, 2, '使用官方排版组件按实际宽度限制最多两行')
+    assert.equal(paragraph.props.ellipsis.rows, 1, '使用官方排版组件按实际宽度限制默认最多一行')
     assert.equal(paragraph.props.ellipsis.expandable, true)
     assert.equal(paragraph.props.ellipsis.symbol, '展开', '展开入口由排版组件放在省略文本末尾')
     const text = paragraph.props.children[0] as string
@@ -1491,7 +1491,7 @@ test('识别规则默认最多两行，末尾展开收起仅改变说明并保�
     assert.equal(expanded.findAllByType(Button).length, 0, '收起不使用继承弹窗紫色边框的 Ant Design 按钮')
     assert.equal(collapse.props['aria-expanded'], 'true')
     await act(async () => collapse.props.onClick())
-    assert.equal(root.root.findByType(Typography.Paragraph).props.ellipsis.rows, 2)
+    assert.equal(root.root.findByType(Typography.Paragraph).props.ellipsis.rows, 1)
     assert.equal(startAllButton(root).props.children, '开始识别（1）', '展开收起不启动材料识别或修改队列')
     assert.equal(draft.status, 'pending')
   } finally {
