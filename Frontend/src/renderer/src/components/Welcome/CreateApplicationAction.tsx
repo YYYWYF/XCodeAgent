@@ -88,10 +88,22 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
       try {
         await form.validateFields()
       } catch {
-        // 表单校验失败时就地展示错误，并定位首个无效字段，不提示创建失败。
-        const firstInvalidField = form.getFieldsError().find((field) => field.errors.length > 0)
+        // 表单校验失败时就地展示错误并给出顶部轻提示；隐藏材料字段映射回可见的 senario 区域滚动定位。
+        const hiddenMaterialFields = new Set(['requirementImages', 'requirementFiles', 'requirementMaterialsMerged'])
+        const invalidFields = form.getFieldsError().filter((field) => field.errors.length > 0)
+        const firstInvalidField = invalidFields.find((field) => !hiddenMaterialFields.has(String(field.name[0]))) ?? invalidFields[0]
         if (firstInvalidField) {
-          form.scrollToField(firstInvalidField.name, { block: 'center' })
+          const targetField = hiddenMaterialFields.has(String(firstInvalidField.name[0]))
+            ? ['senario']
+            : firstInvalidField.name
+          try {
+            form.scrollToField(targetField, { block: 'center' })
+          } catch {
+            // 非完整浏览器 DOM 环境可能不支持滚动定位，不能把表单校验误报成创建异常。
+          }
+          if (firstInvalidField.errors[0]) {
+            message.warning(firstInvalidField.errors[0])
+          }
         }
         return
       }

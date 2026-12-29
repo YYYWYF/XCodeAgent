@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ReactElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
-import { Button, Form, Modal, type FormInstance } from 'antd'
+import { Button, Form, Modal, message, type FormInstance } from 'antd'
 import ApplicationForm from '../src/renderer/src/components/Welcome/ApplicationForm'
 import CreateApplicationAction from '../src/renderer/src/components/Welcome/CreateApplicationAction'
 import RequirementMaterialInputs from '../src/renderer/src/components/RequirementDescriptionEditor/MaterialInputs'
@@ -355,6 +355,67 @@ test('应用需求描述超过 20,000 字时表单校验阻止提交，精简后
     await act(async () => form.setFieldsValue({ senario: '需'.repeat(20_000) }))
     await form.validateFields(['senario'])
   } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('未上传材料空描述提示输入需求，已识别材料未点合并时可见需求项与创建动作均明确提示点击材料合并', async () => {
+  const requests: Record<string, unknown>[] = []
+  const warnings: string[] = []
+  const originalWarning = message.warning
+  message.warning = ((content: unknown) => {
+    warnings.push(String(content))
+    return undefined as unknown as ReturnType<typeof message.warning>
+  }) as typeof message.warning
+  const restore = services((props) => {
+    requests.push(props)
+    if (props.repositoryBranch) return { repositoryBranch: { status: 'completed', branches: [], exists: false } }
+    return { requirementMaterial: { status: 'completed', entries } }
+  })
+  const storage = new Map<string, string>()
+  Object.assign(window, {
+    localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
+    devAgentStudio: {
+      isElectron: true, agentBaseUrl: '/local-test', telemetryEnabled: false,
+      workspace: { readApplication: async () => ({ application: null }), writeApplication: async ({ application }: { application: unknown }) => ({ application }) },
+      applications: { load: async () => ({ applications: [] }), save: async () => {} }
+    }
+  })
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => { root = create(<CreateApplicationAction theme="light" onStartPlanning={() => {}} />) })
+    await act(async () => root!.root.findAllByType(Button).find((button) => button.props.children === '新建应用')!.props.onClick())
+    const form = root!.root.findByType(ApplicationForm).props.form as FormInstance<ApplicationDraft>
+    const createModal = root!.root.findAllByType(Modal).find((modal) => modal.props.okText === '创建并规划页面')!
+    await act(async () => form.setFieldsValue({ appName: '排期台', projectPath: '/local/app', senario: '', repoUrl: '' }))
+
+    // 1. 未上传任何材料且需求描述为空：可见 senario 字段提示输入需求描述，并给出顶部提示。
+    await act(async () => { await createModal.props.onOk() })
+    assert.deepEqual(form.getFieldError('senario'), ['请输入应用需求描述。'])
+    assert.equal(warnings[warnings.length - 1], '请输入应用需求描述。')
+    assert.equal(requests.some((req) => Boolean(req.applicationLifecycle)), false)
+
+    // 2. 已上传待识别材料：可见 senario 字段提示先点击开始识别。
+    const file = { name: '需求.docx', type: '', size: 4 } as File
+    await act(async () => form.setFields([
+      { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'pending' }] },
+      { name: 'requirementMaterialsMerged', value: false }
+    ]))
+    await act(async () => { await createModal.props.onOk() })
+    assert.match(form.getFieldError('senario')[0], /开始识别/)
+
+    // 3. 材料已识别成功但未点「材料合并」：可见 senario 字段与顶部提示明确提醒点击「材料合并」，且不发起创建。
+    await act(async () => form.setFields([
+      { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'recognized', evidence: { entries } }] },
+      { name: 'requirementMaterialsMerged', value: false }
+    ]))
+    await act(async () => { await createModal.props.onOk() })
+    assert.match(form.getFieldError('senario')[0], /材料合并/)
+    assert.match(warnings[warnings.length - 1], /材料合并/)
+    assert.equal(requests.some((req) => Boolean(req.applicationLifecycle)), false)
+  } finally {
+    message.warning = originalWarning
     if (root) await act(async () => root!.unmount())
     restore()
   }

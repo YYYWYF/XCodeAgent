@@ -22,7 +22,9 @@ import {
 import DatasourceConfigFields from './DatasourceConfigFields'
 import ApplicationConfigEditor from './ApplicationConfigEditor'
 import RuniuConfigFields from './RuniuConfigFields'
-import ApplicationRequirementMaterialsFields from './ApplicationRequirementMaterialsFields'
+import ApplicationRequirementMaterialsFields, {
+  validateRequirementMaterialsError
+} from './ApplicationRequirementMaterialsFields'
 import FrontendBackendDomainSelect, { isValidFrontendProxyUrl } from './FrontendBackendDomainSelect'
 
 const { Text } = Typography
@@ -210,21 +212,27 @@ export default function ApplicationForm({
           className={cx('application-form-scenario')}
           label="应用需求描述"
           name="senario"
+          required={!isSettingsMode}
           rules={isSettingsMode ? undefined : [{
-            /** 允许先补材料，但最终创建仍须通过字数上限、材料合并和非空文字校验。 */
+            /** 统一在可见需求项上展示材料未识别/未合并与需求描述必填/超长提示，避免错误仅落在隐藏字段上不可见。 */
             validator: (_rule, value?: string) => {
+              const currentImages = (form.getFieldValue('requirementImages') as ApplicationDraft['requirementImages']) ?? []
+              const currentFiles = (form.getFieldValue('requirementFiles') as ApplicationDraft['requirementFiles']) ?? []
+              const merged = Boolean(form.getFieldValue('requirementMaterialsMerged'))
+              const materialError = validateRequirementMaterialsError(currentImages, currentFiles, merged)
+              if (materialError) return Promise.reject(new Error(materialError))
               if ((value?.length ?? 0) > MAX_REQUIREMENT_DESCRIPTION_LENGTH) {
                 return Promise.reject(
                   new Error(`应用需求描述最多支持 ${MAX_REQUIREMENT_DESCRIPTION_LENGTH.toLocaleString('en-US')} 字，请精简后再创建。`)
                 )
               }
-              return value?.trim() ||
-                (!form.getFieldValue('requirementMaterialsMerged') &&
-                  (form.getFieldValue('requirementImages')?.length || form.getFieldValue('requirementFiles')?.length))
-                ? Promise.resolve() : Promise.reject(new Error('请输入应用需求描述，或添加并合并需求材料。'))
+              if (!value?.trim()) {
+                return Promise.reject(new Error('请输入应用需求描述。'))
+              }
+              return Promise.resolve()
             }
           }]}
-          dependencies={isSettingsMode ? undefined : ['requirementImages', 'requirementFiles']}
+          dependencies={isSettingsMode ? undefined : ['requirementImages', 'requirementFiles', 'requirementMaterialsMerged']}
         >
           {isSettingsMode ? <RequirementDescriptionEditor readOnly rows={18} /> :
             <ApplicationRequirementMaterialsFields form={form} disabled={disabled} />}
